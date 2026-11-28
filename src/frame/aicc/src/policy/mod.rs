@@ -77,6 +77,15 @@ pub(crate) struct Inventory {
     pub disabled: BTreeSet<String>,
 }
 
+/// The Provider's own model id: a model view writes the variant into it
+/// (`<id>:<variant>`); prices, costs and policies key on the id alone.
+fn base_provider_model_id(provider_model_id: &str, variant: Option<&str>) -> String {
+    variant
+        .and_then(|variant| provider_model_id.strip_suffix(&format!(":{variant}")))
+        .unwrap_or(provider_model_id)
+        .to_string()
+}
+
 impl Inventory {
     pub(crate) fn from_runtime(snapshot: &crate::runtime::RuntimeSnapshot) -> Self {
         let mut providers = snapshot
@@ -87,8 +96,10 @@ impl Inventory {
             .collect::<BTreeMap<_, _>>();
         let costs = provider_costs(snapshot);
         for model in snapshot.models.model_views() {
+            let provider_model_id =
+                base_provider_model_id(&model.provider_model_id, model.variant.as_deref());
             let provider_cost = costs
-                .get(&(model.provider_instance_name.clone(), model.provider_model_id.clone()))
+                .get(&(model.provider_instance_name.clone(), provider_model_id.clone()))
                 .cloned();
             providers
                 .entry(model.provider_instance_name.clone())
@@ -98,7 +109,7 @@ impl Inventory {
                     InventoryModel {
                         exact_model: model.exact_model,
                         provider_instance_name: model.provider_instance_name,
-                        provider_model_id: model.provider_model_id,
+                        provider_model_id,
                         variant: model.variant,
                         model_driver_id: model.model_driver_id,
                         origin_model_id: model.origin_model_id,
@@ -163,16 +174,20 @@ impl Inventory {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                 });
+            let variant = model
+                .get("variant")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             providers.entry(provider.clone()).or_insert_with(BTreeMap::new).insert(
                 exact_model.clone(),
                 InventoryModel {
                     exact_model,
                     provider_instance_name: provider,
-                    provider_model_id: text(model, "provider_model_id"),
-                    variant: model
-                        .get("variant")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    provider_model_id: base_provider_model_id(
+                        &text(model, "provider_model_id"),
+                        variant.as_deref(),
+                    ),
+                    variant,
                     model_driver_id: text(model, "model_driver_id"),
                     origin_model_id: text(model, "origin_model_id"),
                     provider_cost,

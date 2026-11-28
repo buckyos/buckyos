@@ -10,7 +10,8 @@ import {
 import type { ndn } from 'buckyos'
 import { getMessageStableId, messageObjId, type MessageObject } from '../model/msgobj'
 import { effectiveContent, messageRelations } from '../history/relations'
-import type { ConversationMessageReader } from '../history/types'
+import type { ConversationMaterializedWindow, ConversationMessageReader } from '../history/types'
+import { preloadImageDimensions } from './imageDimensions'
 import { getObjectAccess, isLocalObjectId, objectFailure, type ObjectInfo } from '../history/objectAccess'
 
 export const MESSAGEHUB_OBJECT_SOURCE = 'messagehub-object'
@@ -108,6 +109,14 @@ export function messageAttachments(message: MessageObject, indexHint: number): M
     if (attachment) out.push(attachment)
   })
   return out
+}
+
+export async function preloadWindowImageDimensions(window: ConversationMaterializedWindow): Promise<ConversationMaterializedWindow> {
+  const attachments = window.items.flatMap(item => item.kind === 'message' && !messageRelations(item.data)?.redacted
+    ? messageAttachments(item.data, item.messageIndex)
+    : [])
+  if (attachments.length) await preloadImageDimensions(attachments)
+  return window
 }
 
 export function attachmentOfRef(ref: ndn.RefItem, id: string, context?: string, hasAccess = getObjectAccess() !== null): MessageAttachment | null {

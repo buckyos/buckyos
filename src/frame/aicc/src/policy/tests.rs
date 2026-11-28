@@ -554,3 +554,18 @@ fn counter_keys_separate_counter_resource_and_period() {
         scope(user, LimitPeriod::Week).key()
     );
 }
+
+#[test]
+fn a_variant_model_keys_its_prices_and_costs_on_the_providers_own_id() {
+    let inventory = Inventory::from_views(
+        [("gemini".to_string(), true)],
+        &json!({"models": [{
+            "exact_model": "flash:reasoning-high@gemini", "provider_instance_name": "gemini",
+            "provider_model_id": "flash:reasoning-high", "variant": "reasoning-high",
+            "provider_cost_currency": "USD"
+        }]}),
+    );
+    let model = inventory.model("flash:reasoning-high@gemini").unwrap();
+    assert_eq!(model.provider_model_id, "flash");
+    assert_eq!(model.variant.as_deref(), Some("reasoning-high"));
+}

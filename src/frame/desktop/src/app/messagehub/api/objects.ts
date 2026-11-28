@@ -10,6 +10,7 @@
  */
 import { collectAttachment, currentSessionToken, msgCenterServiceUrl, prepareSaveAttachment } from '../datamodel/sessionApi'
 import { ObjectRouteError, onObjectCachesReset, resetObjectCaches, retryingObjectRead, type ObjectAccess, type ObjectInfo } from '../../../components/conversation/history/objectAccess'
+import { imageDimensions, setImageDimensionViewer } from '../../../components/conversation/media/imageDimensions'
 
 export { ObjectRouteError }
 
@@ -25,9 +26,9 @@ onObjectCachesReset(() => {
 
 /** Binds the caches to the signed-in subject; a different one starts from nothing. */
 export function setObjectViewer(identityKey: string) {
-  if (identityKey === viewer) return
-  resetObjectCaches()
+  if (identityKey !== viewer) resetObjectCaches()
   viewer = identityKey
+  setImageDimensionViewer(identityKey)
 }
 
 /** `context` is the `context_path` of the message that shows the object (`objectContextOf`). */
@@ -72,6 +73,7 @@ export const apiObjectAccess: ObjectAccess = {
           name: typeof meta.name === 'string' ? meta.name : undefined,
           size: typeof meta.size === 'number' ? meta.size : typeof meta.total_size === 'number' ? meta.total_size : undefined,
           mimeType: typeof meta.mime === 'string' ? meta.mime : undefined,
+          ...imageDimensions(meta.width, meta.height),
           remote: response.headers.get('x-attachment-remote') === '1',
         } satisfies ObjectInfo
       })

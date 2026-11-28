@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import { createCodeAssistantMockReaders } from '../../codeassistant/mockHistory'
 import { InMemoryConversationMessageReader } from '../../../components/conversation/history/data-source'
 import { registerObjectAccess, rememberLocalObject } from '../../../components/conversation/history/objectAccess'
+import { setImageDimensionViewer } from '../../../components/conversation/media/imageDimensions'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import { notifyCategoryFromSessionId } from 'buckyos'
 import { getMessageStableId, messageAgentTaskId, messageNotify, messageVoice, type MessageObject, type MessageDeliveryStatus } from '../../../components/conversation/model/msgobj'
@@ -358,6 +359,7 @@ export class MessageHubMockStore implements MessageHubStore {
     return this.initializePromise
   }
   private async load() {
+    setImageDimensionViewer(`mock:${MOCK_SELF_DID}`)
     registerObjectAccess(mockObjectAccess)
     this.db = await openDatabase()
     const stored = await new Promise<Snapshot | undefined>((resolve, reject) => {

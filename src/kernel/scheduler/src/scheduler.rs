@@ -744,8 +744,11 @@ impl NodeScheduler {
                 None => true,
             };
             if is_need_update {
+                // A refresh time ahead of the clock (the clock was set back) is
+                // stale, not recent: otherwise the info would freeze until then.
                 if old_info.is_some()
-                    && now.saturating_sub(old_refresh_time) < SERVICE_INFO_REFRESH_INTERVAL
+                    && old_refresh_time <= now
+                    && now - old_refresh_time < SERVICE_INFO_REFRESH_INTERVAL
                 {
                     info!(
                         "spec_id:{} skip service_info refresh, last_refresh={} now={} interval={}",

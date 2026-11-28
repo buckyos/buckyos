@@ -720,6 +720,8 @@ caption 另起一个气泡，时间等页脚使用画布配色；含文件卡片
   `uri_hint` 只作提示。外部 HTTP(S) 图片仅对可信主机内联，其余外链只显示链接。
 - 消息流展示：Runtime 可直接解码的图片直接内联原图（GIF 默认自动播放）；视频及不可直接解码的图片走 Preview 缩略图流程
   （`components/preview/thumbnail.ts`：Pipeline `purpose: thumbnail` → 不可用时对 Runtime 可播放的视频截取一帧）；其余为文件卡片。
+- 附件描述中的显示宽高决定图片占位，按当前气泡宽度等比缩放，最大 420 × 320。没有尺寸的媒体先使用估算值，内联图片解码后补记自然宽高。
+  浏览器按查看者和对象 ID 保存尺寸，可信外链以 URL 为键。每次仅为当前渲染窗口预读 IndexedDB，以便重开会话时在图片内容到达前排版。
 - 点击任一附件打开 Preview：默认在 MessageHub 窗口内弹出 Preview Component（Esc / 关闭按钮 / 点击遮罩退出）；
   图片与视频以当前会话已加载的图片/视频为 Session（provider 形式，`navigation: bounded`），文件单独打开。
 - 媒体设置（`components/conversation/media/settings.ts`，localStorage `buckyos.messagehub.media.v1`）：`previewTarget: overlay | window`
@@ -1526,6 +1528,9 @@ export interface DataState<T> {
 | 错误 | reader 抛错 | 全区错误态 + 重试 |
 | 进度 | 出站消息 `ui_delivery_status = 'sending'` | 气泡内时钟图标 |
 | 瞬时状态 | 可信运行态来源及有效期内的条目 | 居中状态 pill；持久 notify 保留消息与记录上下文，见 3.5.1 |
+
+打开会话时最新一条消息贴底，短会话上方留下空白。用户向上翻阅后，列表记住视口顶部可见消息及其偏移；
+附件展开或插入更早的一页时保持该阅读位置。用户滚到底部或点击回到底部按钮后，列表重新跟随最新消息。
 
 未选中实体时 Panel B 显示 `EmptyConversation` 占位，这是**视图空态**而非数据空态。
 

@@ -456,7 +456,7 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 - [x] Z0-5 AICC 所在设备签 owner DID 的断言时，`check_custody` 是否按 SameZone 通过。
 - [x] Z0-6 `InventoryBuilder` 能否按 discovery 结果限定 variant；给 `DiscoveredModel` 加原厂身份对库存构建和三组快照的影响。
 - [x] Z0-7 产物桶：账号的 AICC 桶（`user/aicc/<user>/outputs`）对 Limited 账号能否创建、配额多少；组 token 不是系统账号，`BucketId::user(..., tenant, ...)` 能否用 `token:<id>` 作 tenant。不能的话，定下组 token 的产物存在哪里，写回 §4.10。
-- [~] Z0-8 （选了 b，未实测）跨 Zone 的长 Immediate 请求（5–10 分钟）经 RTCP 和 HTTPS 网关会不会被断开；上游的 HTTPS 入口在 SN 中继场景下是否可达。结论决定 §4.4 的传输选 a 还是 b。
+- [~] Z0-8 （选了 b；11-28 DV 经中继的短请求通过，长连接未测）跨 Zone 的长 Immediate 请求（5–10 分钟）经 RTCP 和 HTTPS 网关会不会被断开；上游的 HTTPS 入口在 SN 中继场景下是否可达。结论决定 §4.4 的传输选 a 还是 b。
 - [x] Z0-9 上游用同一个 `idempotency_key` 重放已完成的任务时返回什么。
 
 ### Z1 上游：账号侧
@@ -579,10 +579,29 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 ### 10.4 测试（全部在主工作树）
 
-- `cargo test -p aicc -- --test-threads=1`：904 过、0 失败。其中 `z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http` 是 §8 的合同测试：上游 `AiccHttpServer` 跑在本机端口上、真实校验 API Token，下游的 `aicc-models` discovery 和 `aicc-krpc` 经 HTTP 列出模型（按原厂身份）、调用一次对话（上游收到还原后的精确模型、组 token 主体、`<task>:<序号>:<重试>` 幂等 key，下游拿回 CREDIT 成本），伪造的 key 归为认证失败；产物下载这一段没有经过它。v1 请求快照另由 `z4_contract_v1_requests_are_accepted_by_this_aicc` 校验上游能接受。
+- `cargo test -p aicc -- --test-threads=1`：905 过、0 失败（含 DV 中修的 variant 定价）；`cargo test -p scheduler -- --test-threads=1`：114 过。其中 `z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http` 是 §8 的合同测试：上游 `AiccHttpServer` 跑在本机端口上、真实校验 API Token，下游的 `aicc-models` discovery 和 `aicc-krpc` 经 HTTP 列出模型（按原厂身份）、调用一次对话（上游收到还原后的精确模型、组 token 主体、`<task>:<序号>:<重试>` 幂等 key，下游拿回 CREDIT 成本），伪造的 key 归为认证失败；产物下载这一段没有经过它。v1 请求快照另由 `z4_contract_v1_requests_are_accepted_by_this_aicc` 校验上游能接受。
 - `cargo test -p buckyos-api -- --test-threads=1`：433 过（另有若干小测试集全过）；`cargo test -p node_updater -- --test-threads=1`：31 过。
 - B：`cargo test -p verify_hub`（50 过）、`-p control_panel`（244 过、1 忽略）、`-p buckyos-api cross_zone`（13 过）。
 - `cargo check --workspace --tests`：通过。
 - websdk：`pnpm test` 1433 过、1 失败（`file_meta` 的真实 PDF 样例，基线就失败）；`pnpm run test:cli` 183 过；`pnpm run build` 通过（`dist/` 已重新生成）。
 - Desktop：`npx tsc -p tsconfig.app.json --noEmit` 通过；`playwright.aicc.config.ts` 31 / 31 过（含新的 6 条，后端是 mock）；eslint 剩 6 个错误都在没改的文件里。
-- **没跑**：真实 Zone DV（§8 的六步）、官方 OpenAI SDK 与 curl 打协议服务端、Z0-8 的长连接与 SN 中继；部署要 websdk 先推送，再构建 buckyos，AICC、verify-hub、control-panel 都要重启。
+- **没跑**：Z0-8 的长连接（5–10 分钟的 Immediate 请求经中继会不会被断）；部署要 websdk 先推送，再构建 buckyos，AICC、verify-hub、control-panel 都要重启。
+
+### 10.5 真实 Zone DV（2026-11-28，PVE ssotest：alice 上游、bob 方式 L、charlie 方式 T）
+
+三台 OOD 换成本树构建的 aicc、verify_hub、control_panel 和 Desktop（旧文件留作 `*.bak-zoneaicc`）；AICC 打开时从 schema 3 直接升到 5。脚本 `test/aicc_test/zone_aicc_provider_dv.mjs`（23 项全过）与 `zone_aicc_provider_ui_dv.mjs`（7 项全过），OpenAI SDK 一步是 `zone_aicc_openai_sdk_dv.py`（7 项全过）。按 §8 的六步：
+
+1. alice 用真实 Gemini key 建 Provider（96 个模型），建组 `peers` 并加入 `bobfed`（alice 上这个账号的 DID 本来就是 bob 的 owner DID），组策略开放 Gemini、系数 1、`provider_access`、24h 50 Credit 的 limit；给两个模型定 `exact:` 价；为 `peers` 签发组 token 并充值 10，给 `bobfed` 充值；alice 给自己签发子账号 token。
+2. bob 用方式 L、charlie 用组 token 添加 alice（alice 是只能经 SN 中继访问的 NAT Zone），`provider.validate` 都识别出模型。
+3. 两边都按原厂身份列出 `gemini-dv/gemini-3.5-flash-lite:reasoning-high@zone-alice` 和 `gemini-dv/gemini-embedding-001@zone-alice`，对话回 `pong`、embedding 3072 维。xllm / OpenDAN Agent 没跑（这几台 Zone 没有 Agent），用的是直接的 AICC 调用。
+4. 官方 OpenAI Python SDK 3.60 用 alice 的子账号 key 经中继（解析到 SN）调 `/kapi/aicc/openai/v1`：列模型、对话、工具调用（OpenAI 形式）、embedding（SDK 默认要 base64）都通；`stream: true` 400、用途名 404、错 key 401。
+5. alice 从组 token 的余额扣了 0.00688、从 `bobfed` 扣了 0.00912（Credit 价 × 系数），组 token 记下最后使用时间；embedding 那次是 `unpriced`、金额 0（Gemini 的 embedding 不报 token 数，按现有规则不扣）。bob、charlie 的 usage 记在 `zone-alice` 上，成本是 `CREDIT:ALICE.WEB3.DEVTESTS.ORG`（币种被统一转成大写）。
+6. alice 停用 Gemini 后，charlie 的调用返回 `provider_error`（`details.upstream.code = resource_not_permitted`），没有换模型；alice 关掉 `peers` 的 `provider_access` 后，bob 立即被拒（`provider_access_disabled`）。另：第一次选的 `gemini-2.5-flash-lite` 被 Gemini 以 404“不再向新用户提供”拒绝，这个真实错误原样传到了 bob。
+7. Desktop：alice 的 API Token 页面列出真实的 key 与两个 base URL，策略页显示“允许对外使用”；bob 的 Providers 里有“BuckyOS AICC”（5 个模型、dynamic_login 有效、合同版本 1），添加卡片显示 bob 的 owner DID。
+
+DV 中发现并修复的两个问题（都不在本单设计内，属于既有缺陷）：
+
+- **带 variant 的模型定价错位**（用户策略那单留下的）：策略的清单从模型视图取 `provider_model_id`，而视图把 variant 拼进了它（`<id>:<variant>`），于是 `price.update` 拒绝 variant 模型的 `exact:` 价，`exact:<id>@<实例>` 的回退价永远匹配不上，Provider 成本也查不到（下游 `zone-aicc` 的 variant 模型对付费用户会变成未定价）。改为建清单时去掉后缀（`policy/mod.rs` 的 `base_provider_model_id`），加了测试。
+- **scheduler 在时钟被调回后冻结 service info**：节流判断是 `now.saturating_sub(上次刷新) < 30s`，上次刷新时间在未来时一直成立，bob 上 aicc、aiworkspace、nfs-server 的 service info 因此冻结到 12 月 3 日，网关一直答 `service_not_ready`（11-25 记录里 bob 的 `service_not_ready:nfs-server` 也是它）。改为未来的刷新时间视为过期（`kernel/scheduler/src/scheduler.rs`），加了测试，三台都换了 scheduler。
+
+DV 结束后删掉了 alice 上带真实 key 的 Gemini Provider，撤销了重复运行留下的 key（只保留 charlie 的 Provider 正在用的那把组 key）；组、策略、价目和 bob、charlie 的 `zone-alice` Provider 都留着，alice 再加一个真实 Provider 就能接着用（重跑 DV 脚本会再加一个）。charlie 磁盘满了，删了 11-07 到 11-10 已轮转的 scheduler / system-config 日志。

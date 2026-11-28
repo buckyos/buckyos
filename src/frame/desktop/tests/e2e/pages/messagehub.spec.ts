@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { truncate, writeFile } from 'node:fs/promises'
 import { closeSessionList, createNamedSession, newSessionButton, openNewSession, openSessionDetails } from '../fixtures/messagehub'
 
 async function getComposerMetrics(page: Page) {
@@ -761,10 +762,14 @@ test('touch controls have names and 44px targets; message status is readable tex
   await expect(page.getByTestId('conversation-history').getByRole('img', { name: 'Sent', exact: true })).toBeVisible()
 })
 
-test('attachments over the sendable size are refused before upload', async ({ page }) => {
+test('attachments over the sendable size are refused before upload', async ({ page }, testInfo) => {
   await openHub(page)
   await createSession(page, 'Large attachment')
-  await page.locator('input[type="file"]').first().setInputFiles({ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(64 * 1024 * 1024 + 1) })
+  // Playwright accepts files above 50 MiB by path.
+  const oversized = testInfo.outputPath('big.bin')
+  await writeFile(oversized, '')
+  await truncate(oversized, 64 * 1024 * 1024 + 1)
+  await page.locator('input[type="file"]').first().setInputFiles(oversized)
   await expect(page.getByTestId('attachment-too-large')).toContainText('big.bin')
   await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove big.bin', exact: true })).toHaveCount(0)
   await page.locator('input[type="file"]').first().setInputFiles('package.json')

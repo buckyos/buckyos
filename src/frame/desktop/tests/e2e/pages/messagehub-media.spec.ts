@@ -114,6 +114,39 @@ test('what a retry cannot change offers none; what it can, does', async ({ page 
   const missing = history.getByTestId('attachment-error').filter({ hasText: 'harbor-sunset.png' })
   await expect(missing).toHaveAttribute('data-failure', 'not_found')
   await expect(missing.getByRole('button')).toBeVisible()
+  await expect(missing).toHaveCSS('height', '150px')
+})
+
+test('a described picture keeps its space through failure, retry and sender acceptance', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, {
+    __mockObjectAnswers: { 'harbor-sunset.png': { status: 503, reason: 'attachment-source-unreachable', contentOnly: true } },
+  }))
+  const history = await openAlice(page)
+  const photo = history.locator('[data-attachment-box="harbor-sunset.png"]')
+  await expect(photo).toHaveAttribute('data-failure', 'unreachable')
+  await expect(photo).toHaveCSS('height', '280px')
+
+  await page.evaluate(() => Object.assign(window, {
+    __mockObjectAnswers: { 'harbor-sunset.png': { status: 503, reason: 'attachment-fetching', retryAfter: 1, contentOnly: true } },
+  }))
+  await photo.getByRole('button').click()
+  await expect(photo).toHaveAttribute('data-testid', 'attachment-fetching')
+  await expect(photo).toHaveCSS('height', '280px')
+
+  await page.evaluate(() => Object.assign(window, {
+    __mockObjectAnswers: { 'harbor-sunset.png': { status: 403, reason: 'attachment-awaiting-acceptance', contentOnly: true } },
+  }))
+  await expect(photo).toHaveAttribute('data-testid', 'attachment-awaiting')
+  await expect(photo).toHaveCSS('height', '280px')
+  await expect(photo.getByRole('button')).toHaveCount(0)
+  await page.evaluate(async () => {
+    delete (window as Window & { __mockObjectAnswers?: unknown }).__mockObjectAnswers
+    const cache = '/src/components/network/cache.ts'
+    const { networkActions } = await import(/* @vite-ignore */ cache)
+    await networkActions.allowMessages('did:web:stranger.example')
+  })
+  await expect(photo).toHaveAttribute('data-testid', 'attachment-image')
+  await expect(photo).toHaveCSS('height', '280px')
 })
 
 test('a video still in another Zone is a tile until it is clicked', async ({ page }) => {
@@ -176,7 +209,7 @@ test('media settings: GIF autoplay off shows the first frame; the window target 
   await page.getByRole('menuitem', { name: 'Media settings', exact: true }).click()
   const dialog = page.getByTestId('messagehub-media-settings')
   await expect(dialog.getByRole('radio', { name: 'Preview window' })).toBeDisabled()
-  await dialog.getByRole('checkbox', { name: 'Autoplay GIFs' }).uncheck()
+  await dialog.getByRole('switch', { name: 'Autoplay GIFs' }).uncheck()
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click()
   await expect(dialog).toHaveCount(0)
   const gif = history.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'orbit-loader.gif' }) })

@@ -1,5 +1,5 @@
 import { Bookmark, BookmarkCheck, Download, File, FileArchive, FileText, Film, FolderCheck, FolderDown, FolderOpen, Loader2, Music, Play } from 'lucide-react'
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { readZoneContent } from 'buckyos/content'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { writeTransferEvent } from '../../../transfer'
@@ -9,9 +9,11 @@ import { usePreviewThumbnail } from '../../preview/thumbnail'
 import { useI18n } from '../../../i18n/provider'
 import { getObjectAccess, isLocalObjectId, objectFailure, type ObjectFailure, type ObjectInfo } from '../history/objectAccess'
 import { useOpenAttachment } from './context'
-import { knownReadyObject, objectCacheKey, readyObjectKind, readyObjects, rememberReadyObject, type ReadyObjectState } from './objectCache'
+import { getImageDimensions, imageDimensions, rememberImageDimensions, type ImageDimensions } from './imageDimensions'
+import { knownReadyObject, objectCacheKey, readyObjectKind, rememberReadyObject, type ReadyObjectState } from './objectCache'
 import { useMediaSettings } from './settings'
 import {
+  attachmentKindOf,
   attachmentMediaType,
   installMessageHubPreviewSources,
   isInlineImageType,
@@ -22,8 +24,22 @@ import {
 installMessageHubPreviewSources()
 
 const THUMBNAIL_BOX = { width: 320, height: 240 }
+const ESTIMATED_MEDIA_SIZE: ImageDimensions = { width: 240, height: 150 }
 /** A local read answers well before this; anything slower is waiting for another Zone. */
 const FETCHING_HINT_MS = 1200
+
+/** Keep small media at natural size; cap larger media and scale down further on narrow screens. */
+function mediaBox(size: ImageDimensions = ESTIMATED_MEDIA_SIZE) {
+  return {
+    width: Math.min(size.width, 420, 320 * size.width / size.height),
+    maxWidth: '100%',
+    aspectRatio: `${size.width} / ${size.height}`,
+  }
+}
+
+function describedSize(info?: ObjectInfo): ImageDimensions | undefined {
+  return imageDimensions(info?.width, info?.height)
+}
 
 /** Dragging out of the history needs a fine pointer: on touch a press scrolls and long-presses. */
 const canDragOut = () => !window.matchMedia?.('(pointer: coarse)').matches
@@ -67,17 +83,17 @@ function formatDuration(seconds: number): string {
 export function MessageAttachmentView({ attachment, isSelf, onKind }: { attachment: MessageAttachment; isSelf: boolean; onKind?: (kind: AttachmentKind) => void }) {
   if (attachment.uri) {
     const mediaType = attachmentMediaType(undefined, attachment.uri)
-    return <InlineImage attachment={attachment} url={attachment.uri} isGif={mediaType === 'image/gif'} />
+    return <InlineImage key={attachment.uri} attachment={attachment} url={attachment.uri} isGif={mediaType === 'image/gif'} />
   }
-  return <ObjectAttachment attachment={attachment} isSelf={isSelf} onKind={onKind} />
+  return <ObjectAttachment key={objectCacheKey(attachment)} attachment={attachment} isSelf={isSelf} onKind={onKind} />
 }
 
 type ObjectState =
-  | { phase: 'loading' }
-  | { phase: 'fetching' }
-  | { phase: 'awaiting' }
+  | { phase: 'loading'; info?: ObjectInfo }
+  | { phase: 'fetching'; info?: ObjectInfo }
+  | { phase: 'awaiting'; info?: ObjectInfo }
   | ReadyObjectState
-  | { phase: 'error'; message: string; failure: ObjectFailure }
+  | { phase: 'error'; failure: ObjectFailure; info?: ObjectInfo }
 
 /** Failures a retry cannot change, with what to say about them. */
 const FINAL_FAILURES: Partial<Record<ObjectFailure, string>> = {
@@ -92,27 +108,36 @@ function ObjectAttachment({ attachment, isSelf, onKind }: { attachment: MessageA
   const cacheKey = objectCacheKey(attachment)
   const [state, setState] = useState<ObjectState>(() => knownReadyObject(attachment) ?? { phase: 'loading' })
   const [retry, setRetry] = useState(0)
+  const alreadyReady = state.phase === 'ready'
   useEffect(() => {
-    if (readyObjects.has(cacheKey) && retry === 0) return
+    if (alreadyReady) return
     const access = getObjectAccess()
     let cancelled = false
-    const slow = window.setTimeout(() => { if (!cancelled) setState(current => current.phase === 'loading' ? { phase: 'fetching' } : current) }, FETCHING_HINT_MS)
+    const slow = window.setTimeout(() => { if (!cancelled) setState(current => current.phase === 'loading' ? { ...current, phase: 'fetching' } : current) }, FETCHING_HINT_MS)
     const failed = (error: unknown) => {
       if (cancelled) return
       const failure = objectFailure(error)
-      setState(failure === 'awaiting_acceptance' ? { phase: 'awaiting' } : { phase: 'error', message: error instanceof Error ? error.message : String(error), failure })
+      setState(current => failure === 'awaiting_acceptance'
+        ? { phase: 'awaiting', info: current.info }
+        : { phase: 'error', failure, info: current.info })
     }
     const resolve = access ? access.describe(objId, attachment.context) : Promise.reject(new Error('unavailable'))
     void resolve.then(async (info) => {
       if (cancelled) return
-      const inline = info.isFile && isInlineImageType(attachmentMediaType(info, attachment.label))
+      const mediaType = attachmentMediaType(info, attachment.label)
+      const inline = info.isFile && isInlineImageType(mediaType)
+      const size = describedSize(info)
+      if (size && info.isFile && (mediaType?.startsWith('image/') || mediaType?.startsWith('video/'))) {
+        rememberImageDimensions({ objId }, size.width, size.height)
+      }
       let contentUrl: string | undefined
       if (inline && access) {
+        setState(current => current.phase === 'loading' || current.phase === 'fetching' ? { ...current, info } : current)
         try {
           contentUrl = await access.contentUrl(objId, attachment.context)
         } catch (error) {
           const failure = objectFailure(error)
-          if (failure === 'fetching' || failure === 'unreachable' || failure === 'corrupt') {
+          if (failure === 'fetching' || failure === 'unreachable' || failure === 'corrupt' || failure === 'awaiting_acceptance' || failure === 'denied') {
             failed(error)
             return
           }
@@ -124,35 +149,58 @@ function ObjectAttachment({ attachment, isSelf, onKind }: { attachment: MessageA
       setState(ready)
     }).catch(failed).finally(() => window.clearTimeout(slow))
     return () => { cancelled = true; window.clearTimeout(slow) }
-  }, [objId, attachment.label, attachment.context, cacheKey, retry])
+  }, [objId, attachment.label, attachment.context, cacheKey, retry, alreadyReady])
 
-  // Accepting the sender changes the answer: nothing was cached, ask again.
+  const retryRead = useCallback(() => {
+    setState(current => ({ phase: 'loading', info: current.info }))
+    setRetry(value => value + 1)
+  }, [])
+  // Accepting the sender changes access. Keep the geometry while checking again.
   const awaiting = state.phase === 'awaiting'
   useEffect(() => {
     if (!awaiting) return
     const seen = networkCache.getEpoch()
     return networkCache.subscribe(() => {
       if (networkCache.getEpoch() === seen) return
-      setState({ phase: 'loading' })
-      setRetry(value => value + 1)
+      retryRead()
     })
-  }, [awaiting])
+  }, [awaiting, retryRead])
 
   const label = attachment.label
-  const readyKind = state.phase === 'ready' ? readyObjectKind(state, label) : undefined
+  const described = state.info
+  const readyKind = described ? readyObjectKind({ phase: 'ready', info: described }, label) : undefined
   useEffect(() => { if (readyKind) onKind?.(readyKind) }, [readyKind, onKind])
-  if (state.phase === 'loading') {
-    return <span className="text-xs" data-testid="attachment-loading">{t('messagehub.attachmentLoading')} · {label}</span>
-  }
-  if (state.phase === 'fetching') {
-    return <span className="flex items-center gap-1.5 text-xs break-all" data-testid="attachment-fetching"><Loader2 size={12} className="shrink-0 animate-spin" />{t('messagehub.attachmentFetching')} · {label}</span>
-  }
-  if (state.phase === 'awaiting') {
-    return <span className="text-xs break-all" data-testid="attachment-awaiting">{label} · {t('messagehub.attachmentAwaitingAcceptance')}</span>
-  }
-  if (state.phase === 'error') {
-    const final = FINAL_FAILURES[state.failure]
-    return <span className="text-xs break-all" role="alert" data-testid="attachment-error" data-failure={state.failure}>{label} · {t(final ?? 'messagehub.attachmentUnavailable')} {final ? null : <button type="button" className="underline" onClick={() => { setState({ phase: 'loading' }); setRetry(value => value + 1) }}>{t('messagehub.retry')}</button>}</span>
+  if (state.phase !== 'ready') {
+    const size = describedSize(described) ?? getImageDimensions(attachment)
+    const kind = readyKind ?? attachmentKindOf(undefined, label)
+    const media = kind === 'image' || kind === 'video' || !!size
+    // Thumbnail tiles also have a filename and download controls below the picture.
+    const tile = kind === 'video' || (kind === 'image' && !isInlineImageType(attachmentMediaType(described, label)))
+    const fetching = state.phase === 'fetching'
+    let status: ReactNode
+    if (state.phase === 'error') {
+      const final = FINAL_FAILURES[state.failure]
+      status = <>{label} · {t(final ?? 'messagehub.attachmentUnavailable')} {final ? null : <button type="button" className="underline" onClick={retryRead}>{t('messagehub.retry')}</button>}</>
+    } else if (state.phase === 'awaiting') {
+      status = <>{label} · {t('messagehub.attachmentAwaitingAcceptance')}</>
+    } else {
+      status = <>{t(fetching ? 'messagehub.attachmentFetching' : 'messagehub.attachmentLoading')} · {label}</>
+    }
+    return (
+      <div
+        className={media ? `relative max-w-full overflow-hidden rounded-xl bg-[color:var(--cp-surface)] ${tile ? 'mb-9' : ''}` : 'flex items-center'}
+        style={media ? mediaBox(size) : kind ? { minHeight: 56 } : undefined}
+        data-testid={`attachment-${state.phase}`}
+        role={state.phase === 'error' ? 'alert' : undefined}
+        data-failure={state.phase === 'error' ? state.failure : undefined}
+        data-attachment-box={media ? label : undefined}
+      >
+        <span className={`flex items-center gap-1.5 break-all text-xs ${media ? 'absolute inset-0 justify-center p-2' : ''}`}>
+          {fetching && <Loader2 size={12} className="shrink-0 animate-spin" />}
+          <span>{status}</span>
+        </span>
+      </div>
+    )
   }
   const { info } = state
   if (info.isDirectory) return <div {...attachmentDragProps(attachment, info)}><DirectoryAttachment attachment={attachment} info={info} /></div>
@@ -166,7 +214,7 @@ function ObjectAttachment({ attachment, isSelf, onKind }: { attachment: MessageA
   if (kind === 'image' && state.contentUrl) {
     body = (
       <div className="group/collect relative w-fit max-w-full">
-        <InlineImage attachment={attachment} url={state.contentUrl} isGif={mediaType === 'image/gif'} dragOut={!!drag.draggable} />
+        <InlineImage attachment={attachment} url={state.contentUrl} size={describedSize(info)} isGif={mediaType === 'image/gif'} dragOut={!!drag.draggable} />
         <span className="absolute right-2 top-2 flex gap-1">
           <SaveButton attachment={attachment} name={info.name ?? label} kind="file" overlay />
           <CollectButton attachment={attachment} name={info.name ?? label} overlay />
@@ -178,69 +226,56 @@ function ObjectAttachment({ attachment, isSelf, onKind }: { attachment: MessageA
   } else {
     body = <FileCard attachment={attachment} kind={kind} info={info} mediaType={mediaType} isSelf={isSelf} />
   }
-  return <div className="flex min-w-0 flex-col gap-1" data-testid="attachment-ready" data-kind={kind} {...drag}>{body}</div>
-}
-
-// Natural sizes of images already decoded once, so a re-mounted image keeps
-// its box before it decodes again.
-const imageSizes = new Map<string, { width: number; height: number }>()
-
-function rememberImageSize(url: string, image: HTMLImageElement) {
-  if (image.naturalWidth > 0 && image.naturalHeight > 0) imageSizes.set(url, { width: image.naturalWidth, height: image.naturalHeight })
-}
-
-/** The box the unsized image would settle into (at most 420 × 320). */
-function knownImageBox(size: { width: number; height: number }) {
-  return {
-    width: Math.min(size.width, 420, Math.round((320 * size.width) / size.height)),
-    maxWidth: '100%',
-    height: 'auto',
-    aspectRatio: `${size.width} / ${size.height}`,
-  }
+  return <div className="flex min-w-0 max-w-full flex-col gap-1" data-testid="attachment-ready" data-kind={kind} {...drag}>{body}</div>
 }
 
 /** `dragOut`: the attachment around it drags its reference, so the picture does not drag itself. */
-function InlineImage({ attachment, url, isGif, dragOut = false }: { attachment: MessageAttachment; url: string; isGif: boolean; dragOut?: boolean }) {
+function InlineImage({ attachment, url, size, isGif, dragOut = false }: { attachment: MessageAttachment; url: string; size?: ImageDimensions; isGif: boolean; dragOut?: boolean }) {
   const { t } = useI18n()
   const open = useOpenAttachment()
   const { autoplayGif } = useMediaSettings()
   const still = isGif && !autoplayGif
-  const size = imageSizes.get(url)
+  const [decoded, setDecoded] = useState<ImageDimensions>()
+  const dimensions = decoded ?? size ?? getImageDimensions(attachment)
+  const loaded = (image: HTMLImageElement) => {
+    const { naturalWidth: width, naturalHeight: height } = image
+    if (!width || !height) return
+    rememberImageDimensions(attachment, width, height)
+    if (width !== dimensions?.width || height !== dimensions.height) setDecoded({ width, height })
+  }
   return (
     <button
       type="button"
       onClick={() => open(attachment, 'image')}
-      className="group relative block w-fit max-w-[min(100%,420px)] cursor-zoom-in overflow-hidden rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)]"
+      className="group relative block cursor-zoom-in overflow-hidden rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)]"
+      style={mediaBox(dimensions)}
+      data-attachment-box={attachment.label}
       title={t('messagehub.media.open', undefined, { name: attachment.label })}
       data-testid="attachment-image"
       data-gif={isGif ? (still ? 'still' : 'animated') : undefined}
     >
       {still
-        ? <GifStill url={url} label={attachment.label} />
-        : <img src={url} alt={attachment.label} onLoad={event => rememberImageSize(url, event.currentTarget)} className={size ? 'block' : 'block h-auto max-h-[320px] w-auto max-w-full'} style={size ? knownImageBox(size) : undefined} decoding="async" draggable={dragOut ? false : undefined} />}
+        ? <GifStill url={url} label={attachment.label} loaded={loaded} />
+        : <img src={url} alt={attachment.label} onLoad={event => loaded(event.currentTarget)} className="absolute inset-0 size-full object-contain" decoding="async" draggable={dragOut ? false : undefined} />}
       {isGif ? <span className="pointer-events-none absolute left-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold text-white" style={{ background: 'rgba(0,0,0,0.55)' }}>GIF</span> : null}
     </button>
   )
 }
 
-function GifStill({ url, label }: { url: string; label: string }) {
+function GifStill({ url, label, loaded }: { url: string; label: string; loaded: (image: HTMLImageElement) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    const image = new Image()
-    image.decoding = 'async'
-    image.onload = () => {
-      rememberImageSize(url, image)
-      const canvas = canvasRef.current
-      if (!canvas) return
-      canvas.width = image.naturalWidth
-      canvas.height = image.naturalHeight
-      canvas.getContext('2d')?.drawImage(image, 0, 0)
-    }
-    image.src = url
-    return () => { image.onload = null }
-  }, [url])
-  const size = imageSizes.get(url)
-  return <canvas ref={canvasRef} role="img" aria-label={label} width={size?.width ?? 160} height={size?.height ?? 100} className="block h-auto max-h-[320px] w-auto max-w-full" data-testid="attachment-gif-still" />
+  const draw = (image: HTMLImageElement) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    canvas.getContext('2d')?.drawImage(image, 0, 0)
+    loaded(image)
+  }
+  return <>
+    <img hidden src={url} alt="" decoding="async" onLoad={event => draw(event.currentTarget)} />
+    <canvas ref={canvasRef} role="img" aria-label={label} className="absolute inset-0 size-full object-contain" data-testid="attachment-gif-still" />
+  </>
 }
 
 function ThumbnailTile({ attachment, kind, info, dragOut = false }: { attachment: MessageAttachment; kind: AttachmentKind; info: ObjectInfo; dragOut?: boolean }) {
@@ -257,16 +292,17 @@ function ThumbnailTile({ attachment, kind, info, dragOut = false }: { attachment
         type="button"
         onClick={() => open(attachment, kind)}
         className="relative block w-fit max-w-[min(100%,420px)] cursor-pointer overflow-hidden rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)]"
-        style={{ background: ready ? undefined : 'color-mix(in srgb, var(--cp-text) 10%, transparent)' }}
+        style={{ ...mediaBox(describedSize(info) ?? getImageDimensions(attachment)), background: ready ? undefined : 'color-mix(in srgb, var(--cp-text) 10%, transparent)' }}
         title={t('messagehub.media.open', undefined, { name: attachment.label })}
         data-testid={isVideo ? 'attachment-video' : 'attachment-thumbnail'}
+        data-attachment-box={attachment.label}
         data-thumbnail={thumbnail.status}
         data-thumbnail-via={ready?.via}
       >
         {ready
-          ? <img src={ready.url} alt={attachment.label} className="block h-auto max-h-[320px] w-auto max-w-full" decoding="async" draggable={dragOut ? false : undefined} />
+          ? <img src={ready.url} alt={attachment.label} className="absolute inset-0 size-full object-contain" decoding="async" draggable={dragOut ? false : undefined} />
           : (
-            <div className="flex h-[150px] w-[240px] max-w-full items-center justify-center" style={{ color: 'var(--cp-muted)' }} role="img" aria-label={attachment.label}>
+            <div className="absolute inset-0 flex items-center justify-center" style={{ color: 'var(--cp-muted)' }} role="img" aria-label={attachment.label}>
               {thumbnail.status === 'loading' ? <Loader2 size={20} className="animate-spin" /> : isVideo ? <Film size={28} /> : <File size={28} />}
             </div>
           )}

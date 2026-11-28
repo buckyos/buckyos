@@ -1,9 +1,9 @@
-import { isActionMessage } from '../model/activity'
 import { useI18n } from '../../../i18n/provider'
 import {
   forwardRef,
   memo,
   startTransition,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -14,6 +14,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { DID } from 'buckyos'
 import { getMessageStableId } from '../model/msgobj'
+import { preloadWindowImageDimensions } from '../media/source'
 import {
   buildConversationProjection,
   extendConversationProjection,
@@ -38,22 +39,49 @@ function getReaderRevision(reader: ConversationMessageReader): number {
   return typeof value === 'number' ? value : 0
 }
 
-async function findMessageIndex(reader: ConversationMessageReader, messageId: string): Promise<number> {
-  const pageSize = 128
-  for (let start = 0; start < reader.totalCount; start += pageSize) {
-    const messages = await reader.readRange(start, pageSize)
-    const offset = messages.findIndex((message, index) => getMessageStableId(message, start + index) === messageId)
-    if (offset >= 0) return start + offset
-  }
-  return -1
+const DEFAULT_VISIBLE_ITEM_COUNT = 12
+const READING_BLOCKS = '[data-no-details] > *, p, li, pre, [data-testid="message-media-caption"]'
+
+interface ReadingAnchor {
+  key: string
+  offset: number
+  block?: { element: Element; index: number; offset: number }
 }
 
-const DEFAULT_VISIBLE_ITEM_COUNT = 12
-const BOTTOM_ANCHOR_THRESHOLD_PX = 24
-const CONTENT_GROWTH_LOCK_MS = 240
-const EXPLICIT_SCROLL_LOCK_MS = 1500
+function visibleMessageAnchors(container: HTMLElement, topInset: number): ReadingAnchor[] {
+  const viewport = container.getBoundingClientRect()
+  const visibleTop = viewport.top + topInset
+  const anchors: ReadingAnchor[] = []
+  for (const row of container.querySelectorAll<HTMLElement>('[data-message-key]')) {
+    const rect = row.getBoundingClientRect()
+    if (rect.bottom <= visibleTop) continue
+    if (rect.top >= viewport.bottom) break
+    const anchor: ReadingAnchor = { key: row.dataset.messageKey!, offset: rect.top - viewport.top }
+    // In a long message, keep the attachment or paragraph being read in place as earlier attachments expand.
+    if (rect.top < visibleTop) {
+      for (const [index, block] of row.querySelectorAll(READING_BLOCKS).entries()) {
+        const bounds = block.getBoundingClientRect()
+        if (bounds.top <= visibleTop && bounds.bottom > visibleTop) {
+          anchor.block = { element: block, index, offset: bounds.top - viewport.top }
+          break
+        }
+      }
+    }
+    anchors.push(anchor)
+  }
+  return anchors
+}
 
-type ScrollMode = 'bottom-anchored' | 'free-scroll'
+interface HistoryViewport {
+  // null follows the latest message. Otherwise the first surviving visible message is the reading position.
+  anchors: ReadingAnchor[] | null
+  offset: number
+}
+
+function setScrollOffset(container: HTMLElement, viewport: HistoryViewport, target: number) {
+  if (Math.abs(container.scrollTop - target) >= 0.5) container.scrollTop = target
+  viewport.offset = container.scrollTop
+}
 
 interface ViewportProfile {
   isMobileViewport: boolean
@@ -93,11 +121,9 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   topInset = 0,
 }, ref) {
   const { t } = useI18n()
-  const filterAnchor = useRef<{ messageIndex: number; messageId?: string; offset: number; targetIndex?: number } | null>(null)
   const loadingOlderRef = useRef(false)
   const visibleReportRef = useRef<string>('')
   const scrollRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
   const rowsRef = useRef<HTMLDivElement>(null)
   const [viewportProfile, setViewportProfile] = useState<ViewportProfile>({
     isMobileViewport: false,
@@ -105,15 +131,11 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   })
   const [projection, setProjection] = useState<PaneProjection | null>(null)
   const [windowState, setWindowState] = useState<PaneWindow | null>(null)
-  const previousTotalCountRef = useRef(0)
   const projectionRef = useRef<PaneProjection | null>(null)
-  const scrollModeRef = useRef<ScrollMode>('bottom-anchored')
-  const bottomAnchorLockUntilRef = useRef(0)
-  const bottomAnchorRequestIdRef = useRef(0)
-  const keepRowsInPlaceRef = useRef<() => void>(() => {})
-  const takeRowHeightsRef = useRef<(stop: (element: HTMLElement, rect: DOMRect) => boolean) => number>(() => 0)
-  const compensatingRef = useRef(false)
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+  const viewportRef = useRef<HistoryViewport>({ anchors: null, offset: 0 })
+  const restoreViewportRef = useRef<() => void>(() => {})
+  const [readingKey, setReadingKey] = useState<string | null | undefined>(null)
+  const showScrollToBottom = readingKey !== null
   const [focusRequest, setFocusRequest] = useState<{ messageId: string } | null>(null)
   const [highlightKey, setHighlightKey] = useState<string | null>(null)
   const hasProjection = projection !== null
@@ -140,9 +162,6 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     })
     return map
   }, [windowState, projection])
-
-  const windowItemsRef = useRef(itemsByIndex)
-  useEffect(() => { windowItemsRef.current = itemsByIndex }, [itemsByIndex])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -172,79 +191,12 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     }
   }, [hasProjection])
 
-  useEffect(() => {
+  const followBottom = useCallback(() => {
+    viewportRef.current.anchors = null
+    setReadingKey(null)
     const element = scrollRef.current
-    if (!element) {
-      return
-    }
-
-    const handleScroll = () => {
-      if (filterAnchor.current) return
-      const isAnchored = isNearBottom(element, BOTTOM_ANCHOR_THRESHOLD_PX)
-
-      if (isAnchored) {
-        scrollModeRef.current = 'bottom-anchored'
-        setShowScrollToBottom(false)
-        return
-      }
-
-      if (Date.now() < bottomAnchorLockUntilRef.current) {
-        return
-      }
-
-      scrollModeRef.current = 'free-scroll'
-      setShowScrollToBottom(true)
-      cancelBottomAnchorRequest(bottomAnchorRequestIdRef)
-    }
-
-    const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY >= 0) {
-        return
-      }
-
-      scrollModeRef.current = 'free-scroll'
-      bottomAnchorLockUntilRef.current = 0
-      cancelBottomAnchorRequest(bottomAnchorRequestIdRef)
-      setShowScrollToBottom(true)
-    }
-
-    element.addEventListener('scroll', handleScroll, { passive: true })
-    element.addEventListener('wheel', handleWheel, { passive: true })
-    handleScroll()
-
-    return () => {
-      element.removeEventListener('scroll', handleScroll)
-      element.removeEventListener('wheel', handleWheel)
-    }
-  }, [hasProjection])
-
-  useEffect(() => {
-    const contentElement = contentRef.current
-    if (!contentElement) {
-      return
-    }
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (scrollModeRef.current === 'bottom-anchored') {
-        bottomAnchorLockUntilRef.current = Math.max(
-          bottomAnchorLockUntilRef.current,
-          Date.now() + CONTENT_GROWTH_LOCK_MS,
-        )
-        stickToBottom(scrollRef.current)
-        return
-      }
-      keepRowsInPlaceRef.current()
-    })
-
-    resizeObserver.observe(contentElement)
-    // The rendered rows grow before the virtualizer re-measures them (media
-    // finishing loading), so they are observed directly as well.
-    if (rowsRef.current) resizeObserver.observe(rowsRef.current)
-
-    return () => {
-      resizeObserver.disconnect()
-    }
-  }, [hasProjection])
+    if (element) setScrollOffset(element, viewportRef.current, element.scrollHeight - element.clientHeight)
+  }, [])
 
   useEffect(() => {
     projectionRef.current = projection
@@ -313,42 +265,13 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       }
     }
 
-    const filterChanged = currentProjection?.readerKey === reader.readerKey && currentProjection.showActions !== showActions
-    // A same-reader rebuild (filter toggle, prepended older page, record
-    // update / removal) keeps the first visible message in place by its
-    // stable id instead of resetting to the bottom.
-    const keepAnchor = (filterChanged || revisionChanged) && scrollRef.current && scrollModeRef.current === 'free-scroll'
-    if (keepAnchor && currentProjection) {
-      const container = scrollRef.current!
-      const row = [...container.querySelectorAll<HTMLElement>('[data-index]')].find(element => {
-        const item = windowItemsRef.current.get(Number(element.dataset.index))
-        return element.getBoundingClientRect().bottom > container.getBoundingClientRect().top && item?.kind === 'message' && !isActionMessage(item.data)
-      })
-      const entry = row ? currentProjection.entries[Number(row.dataset.index)] : undefined
-      const item = row ? windowItemsRef.current.get(Number(row.dataset.index)) : undefined
-      if (entry?.kind === 'message' && row) filterAnchor.current = { messageIndex: entry.messageIndex, messageId: item?.kind === 'message' ? getMessageStableId(item.data, entry.messageIndex) : undefined, offset: row.getBoundingClientRect().top - container.getBoundingClientRect().top }
-    }
-    if (!filterChanged && !revisionChanged) { scrollModeRef.current = 'bottom-anchored'; setProjection(null) }
-    // A record update while pinned to the bottom (own send, delivery state)
-    // keeps any pending bottom anchoring; everything else starts over.
-    if (filterChanged || !revisionChanged || scrollModeRef.current !== 'bottom-anchored') {
-      bottomAnchorLockUntilRef.current = 0
-      cancelBottomAnchorRequest(bottomAnchorRequestIdRef)
+    if (currentProjection && currentProjection.readerKey !== reader.readerKey) {
+      followBottom()
+      setProjection(null)
     }
 
-    void buildConversationProjection(reader, statusItems, showActions).then(async (nextProjection) => {
-      if (cancelled) {
-        return
-      }
-      const anchor = filterAnchor.current
-      if (anchor?.messageId) {
-        // Resolve the anchored message's new raw index (older pages may have
-        // been prepended in front of it).
-        const index = await findMessageIndex(reader, anchor.messageId)
-        if (cancelled) return
-        if (index >= 0) anchor.messageIndex = index
-      }
-
+    void buildConversationProjection(reader, statusItems, showActions).then(nextProjection => {
+      if (cancelled) return
       startTransition(() => {
         setProjection({ ...nextProjection, readerRevision })
       })
@@ -357,7 +280,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     return () => {
       cancelled = true
     }
-  }, [reader, statusItems, showActions])
+  }, [reader, statusItems, showActions, followBottom])
 
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
@@ -371,80 +294,99 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     measureElement: (element, entry) => (
       entry?.borderBoxSize[0]?.blockSize ?? element.getBoundingClientRect().height
     ),
-    useAnimationFrameWithResizeObserver: true,
     overscan: isMobileViewport
       ? Math.max(visibleItemCount * 5, 72)
       : Math.max(visibleItemCount * 3, 36),
   })
 
-  const measuredTotalSize = virtualizer.getTotalSize()
-  useLayoutEffect(() => {
-    if (scrollModeRef.current === 'bottom-anchored') stickToBottom(scrollRef.current)
-  }, [measuredTotalSize])
-
-  useEffect(() => {
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => (
-      !compensatingRef.current
-      && !filterAnchor.current
-      && scrollModeRef.current === 'free-scroll'
-      && item.end <= (instance.scrollElement?.scrollTop ?? instance.scrollOffset ?? 0)
-    )
-    // The heights the rows before `stop` are laid out with are handed to the
-    // virtualizer without letting it move the scroll position; the total
-    // change is returned.
-    takeRowHeightsRef.current = (stop) => {
-      const rows = rowsRef.current
-      if (!rows) return 0
-      const sizes = new Map(virtualizer.getVirtualItems().map(item => [item.index, item.size]))
-      const updates: Array<[number, number]> = []
-      let delta = 0
-      for (const element of Array.from(rows.children) as HTMLElement[]) {
-        const rect = element.getBoundingClientRect()
-        if (stop(element, rect)) break
-        const index = Number(element.dataset.index)
-        const size = sizes.get(index)
-        if (size === undefined || Math.abs(rect.height - size) < 0.5) continue
-        delta += rect.height - size
-        updates.push([index, rect.height])
-      }
-      compensatingRef.current = true
-      try {
-        for (const [index, height] of updates) virtualizer.resizeItem(index, height)
-      } finally {
-        compensatingRef.current = false
-      }
-      return delta
-    }
-    // Rows are laid out in flow, so a row above the viewport that mounts or
-    // changes height moves every visible row at once. Before that frame is
-    // painted the difference is taken out of the scroll offset and the new
-    // heights are handed to the virtualizer, which would otherwise correct
-    // it only on its next (deferred) measurement.
-    keepRowsInPlaceRef.current = () => {
-      const scroller = scrollRef.current
-      if (!scroller || filterAnchor.current) return
-      const viewportTop = scroller.getBoundingClientRect().top
-      const delta = takeRowHeightsRef.current((_element, rect) => rect.bottom > viewportTop)
-      if (delta !== 0) scroller.scrollTop += delta
-    }
-  }, [virtualizer])
-
   const virtualItems = virtualizer.getVirtualItems()
 
+  // Native scrolling (including touch momentum, keyboard and the scrollbar) takes precedence over a pending layout.
+  const recordScroll = useCallback(() => {
+    const container = scrollRef.current
+    if (!container) return
+    const viewport = viewportRef.current
+    const end = Math.max(0, container.scrollHeight - container.clientHeight)
+    // Shrinking content can clamp scrollTop without any scrolling input.
+    if (Math.abs(container.scrollTop - Math.min(viewport.offset, end)) < 0.5) return
+    const atBottom = end - container.scrollTop <= 1
+    viewport.offset = container.scrollTop
+    viewport.anchors = atBottom ? null : visibleMessageAnchors(container, topInset)
+    setReadingKey(atBottom ? null : viewport.anchors?.[0]?.key)
+  }, [topInset])
+
+  useLayoutEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
+    const restore = () => {
+      const container = scrollRef.current
+      if (!container || !projection) return
+      recordScroll()
+      const viewport = viewportRef.current
+      if (!viewport.anchors) {
+        setScrollOffset(container, viewport, container.scrollHeight - container.clientHeight)
+        return
+      }
+      for (const anchor of viewport.anchors) {
+        const row = container.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(anchor.key)}"]`)
+        if (row) {
+          setReadingKey(anchor.key)
+          const block = anchor.block && (row.contains(anchor.block.element)
+            ? anchor.block.element
+            : row.querySelectorAll(READING_BLOCKS)[anchor.block.index])
+          const expected = block && anchor.block ? anchor.block.offset : anchor.offset
+          const drift = (block ?? row).getBoundingClientRect().top - container.getBoundingClientRect().top - expected
+          setScrollOffset(container, viewport, container.scrollTop + drift)
+          return
+        }
+        // Prepending a page can move this message out of the mounted window. Bring its key back into range.
+        const index = projection.entries.findIndex(entry => entry.key === anchor.key)
+        if (index >= 0) {
+          const estimate = virtualizer.getOffsetForIndex(index, 'start')
+          if (estimate) setScrollOffset(container, viewport, estimate[0] - anchor.offset)
+          return
+        }
+      }
+      viewport.anchors = visibleMessageAnchors(container, topInset)
+      setReadingKey(viewport.anchors[0]?.key)
+    }
+    restoreViewportRef.current = restore
+    restore()
+  })
+
+  useLayoutEffect(() => {
+    const container = scrollRef.current, rows = rowsRef.current
+    if (!container || !rows) return
+    container.addEventListener('scroll', recordScroll, { capture: true, passive: true })
+    const observer = new ResizeObserver(() => restoreViewportRef.current())
+    observer.observe(container)
+    observer.observe(rows)
+    return () => {
+      observer.disconnect()
+      container.removeEventListener('scroll', recordScroll, true)
+    }
+  }, [hasProjection, recordScroll])
+
+  // An image can change a sibling's position inside the same tall message in a child-only React commit.
+  useLayoutEffect(() => {
+    if (!readingKey) return
+    const row = rowsRef.current?.querySelector(`[data-message-key="${CSS.escape(readingKey)}"]`)
+    if (!row) return
+    const restore = () => restoreViewportRef.current()
+    const observer = new MutationObserver(restore)
+    observer.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class', 'width', 'height'] })
+    row.addEventListener('load', restore, true)
+    return () => {
+      observer.disconnect()
+      row.removeEventListener('load', restore, true)
+    }
+  }, [readingKey, windowState])
+
   useImperativeHandle(ref, () => ({
-    scrollToBottom() {
-      requestBottomAnchor(
-        scrollModeRef,
-        bottomAnchorLockUntilRef,
-        bottomAnchorRequestIdRef,
-        scrollRef.current,
-        EXPLICIT_SCROLL_LOCK_MS,
-      )
-    },
+    scrollToBottom: followBottom,
     scrollToMessage(messageId) {
       setFocusRequest({ messageId })
     },
-  }), [])
+  }), [followBottom])
 
   // A requested message is looked up again on every projection until its row
   // exists: its page may still be loading when the request is made.
@@ -455,9 +397,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       if (cancelled || !result) return
       const index = projection.entries.findIndex(entry => entry.kind === 'message' && entry.messageIndex === result.index)
       if (index < 0) return
-      scrollModeRef.current = 'free-scroll'
-      bottomAnchorLockUntilRef.current = 0
-      cancelBottomAnchorRequest(bottomAnchorRequestIdRef)
+      viewportRef.current.anchors = []
       virtualizer.scrollToIndex(index, { align: 'center' })
       setHighlightKey(projection.entries[index].key)
       setFocusRequest(null)
@@ -496,7 +436,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       reader,
       startIndex,
       endIndex,
-    ).then((nextWindow) => {
+    ).then(preloadWindowImageDimensions).then((nextWindow) => {
       if (!cancelled) {
         setWindowState({ ...nextWindow, projection })
       }
@@ -507,11 +447,12 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     }
   }, [projection, reader, virtualItems, visibleItemCount, windowState])
 
+  const firstVisibleIndex = virtualizer.range?.startIndex ?? Infinity
   useEffect(() => {
     if (!projection || virtualItems.length === 0) return
     // Older history: request the previous page when the top of the loaded
     // range comes into view. The anchor logic above keeps the viewport still.
-    if (hasOlder && onLoadOlder && !loadingOlderRef.current && virtualItems[0].index <= 4 && scrollModeRef.current === 'free-scroll') {
+    if (hasOlder && onLoadOlder && !loadingOlderRef.current && firstVisibleIndex <= 4 && viewportRef.current.anchors !== null) {
       loadingOlderRef.current = true
       void onLoadOlder().finally(() => { loadingOlderRef.current = false })
     }
@@ -527,93 +468,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
         onVisibleMessages(visible.map(item => item.id))
       }
     }
-  }, [projection, virtualItems, itemsByIndex, hasOlder, onLoadOlder, onVisibleMessages])
-
-  // An anchored row that is still rendered after the rebuild (a record update,
-  // a filter toggle) is put back before the frame is painted, and the rows
-  // above it hand over the heights they were laid out with so they are not
-  // compensated a second time. Scrolling to the row and restoring it over the
-  // following frames is left to a row that is no longer rendered (an older
-  // page prepended in front of it); doing that for every update made the
-  // history shake while an Agent was streaming.
-  useLayoutEffect(() => {
-    const anchor = filterAnchor.current, container = scrollRef.current
-    if (!anchor || !projection || !container) return
-    const index = findAnchorIndex(projection, anchor.messageIndex)
-    const row = index >= 0 ? container.querySelector<HTMLElement>(`[data-index="${index}"]`) : null
-    if (!row) return
-    filterAnchor.current = null
-    takeRowHeightsRef.current(element => element === row)
-    container.scrollTop += row.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset
-  }, [projection])
-
-  useEffect(() => {
-    if (!projection || projection.totalCount === 0) {
-      previousTotalCountRef.current = 0
-      return
-    }
-
-    const previousTotalCount = previousTotalCountRef.current
-    const countGrew = projection.totalCount > previousTotalCount
-
-    previousTotalCountRef.current = projection.totalCount
-
-    if (filterAnchor.current) {
-      const anchor = filterAnchor.current
-      const index = findAnchorIndex(projection, anchor.messageIndex)
-      if (index >= 0) {
-        anchor.targetIndex = index
-        const frame = requestAnimationFrame(() => virtualizer.scrollToIndex(index, { align: 'start' }))
-        return () => cancelAnimationFrame(frame)
-      } else filterAnchor.current = null
-      return
-    }
-    if (previousTotalCount === 0) {
-      requestBottomAnchor(
-        scrollModeRef,
-        bottomAnchorLockUntilRef,
-        bottomAnchorRequestIdRef,
-        scrollRef.current,
-      )
-      return
-    }
-
-    if (countGrew && scrollModeRef.current === 'bottom-anchored') {
-      requestBottomAnchor(
-        scrollModeRef,
-        bottomAnchorLockUntilRef,
-        bottomAnchorRequestIdRef,
-        scrollRef.current,
-        CONTENT_GROWTH_LOCK_MS,
-      )
-    }
-  }, [projection, virtualizer])
-
-  useEffect(() => {
-    const anchor = filterAnchor.current, container = scrollRef.current
-    if (!anchor || anchor.targetIndex === undefined || !container) return
-    let frame = 0, remaining = 8
-    const restore = () => {
-      const row = container.querySelector<HTMLElement>(`[data-index="${anchor.targetIndex}"][data-message-index]`)
-      if (row) container.scrollTop += row.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset
-      remaining--
-      if (remaining > 0) frame = requestAnimationFrame(restore)
-      else { filterAnchor.current = null; scrollModeRef.current = 'free-scroll' }
-    }
-    frame = requestAnimationFrame(restore)
-    return () => cancelAnimationFrame(frame)
-  }, [windowState])
-
-  const handleScrollToBottomClick = () => {
-    setShowScrollToBottom(false)
-    requestBottomAnchor(
-      scrollModeRef,
-      bottomAnchorLockUntilRef,
-      bottomAnchorRequestIdRef,
-      scrollRef.current,
-      EXPLICIT_SCROLL_LOCK_MS,
-    )
-  }
+  }, [projection, virtualItems, firstVisibleIndex, itemsByIndex, hasOlder, onLoadOlder, onVisibleMessages])
 
   if (!projection) {
     return (
@@ -629,12 +484,16 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     )
   }
 
+  const lastItem = virtualItems.at(-1)
+  const tailAtBottom = !showScrollToBottom && lastItem?.index === projection.totalCount - 1
+  const readingIndex = virtualItems.find(item => item.key === readingKey)?.index ?? -1
+
   return (
     <div className="relative h-full min-h-0 flex-1" data-testid="conversation-history" data-raw-count={reader.totalCount} data-visible-count={projection.totalCount}>
       {projection.totalCount === 0 && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-[color:var(--cp-muted)]" role="status">{reader.totalCount ? t('messagehub.filteredMessages') : emptyLabel ?? t('messagehub.noMessages')}</p>}
       <div
         ref={scrollRef}
-        className="h-full overflow-y-auto px-3 py-2 shell-scrollbar"
+        className="flex h-full flex-col overflow-y-auto px-3 py-2 shell-scrollbar"
         style={{
           contain: 'strict',
           overflowAnchor: 'none',
@@ -642,52 +501,45 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
         }}
       >
         <div
-          ref={contentRef}
-          style={{
-            height: virtualizer.getTotalSize(),
-            position: 'relative',
-            width: '100%',
+          className="relative mt-auto w-full shrink-0"
+          style={tailAtBottom ? { height: virtualizer.getTotalSize() } : {
+            paddingTop: virtualItems[0]?.start ?? 0,
+            paddingBottom: Math.max(0, virtualizer.getTotalSize() - (lastItem?.end ?? 0)),
           }}
         >
-          {/* Rows stay in normal flow below the first item's offset: a row
-              whose media is still loading pushes the following rows down
-              instead of being overlapped until it is re-measured. */}
-          <div
-            ref={rowsRef}
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              width: '100%',
-              transform: `translateY(${virtualItems[0]?.start ?? 0}px)`,
-            }}
-          >
+          <div ref={rowsRef} className={tailAtBottom ? 'absolute inset-x-0 bottom-0' : undefined}>
             {virtualItems.map((virtualItem) => {
               const item = itemsByIndex.get(virtualItem.index)
 
               return (
                 <div
                   key={virtualItem.key}
-                  ref={item ? virtualizer.measureElement : undefined}
-                  data-index={virtualItem.index}
-                  data-message-index={item?.kind === 'message' ? item.messageIndex : undefined}
-                  data-highlight={highlightKey !== null && virtualItem.key === highlightKey ? true : undefined}
-                  className="mh-row flow-root"
-                  style={{
-                    height: item ? undefined : virtualItem.size,
-                  }}
+                  // Before the reading anchor, commit a changed height together with its scroll correction.
+                  style={virtualItem.index < readingIndex ? { height: virtualItem.size, overflow: 'clip' } : undefined}
                 >
-                  {item ? (
-                    <ConversationListRow
-                      item={item}
-                      isGroup={isGroup}
-                      selfDid={selfDid}
-                      continued={continuesMessageRun(itemsByIndex.get(virtualItem.index - 1), item)}
-                      peerMarkdown={peerMarkdown}
-                    />
-                  ) : (
-                    <ListItemPlaceholder />
-                  )}
+                  <div
+                    ref={item ? virtualizer.measureElement : undefined}
+                    data-index={virtualItem.index}
+                    data-message-key={projection.entries[virtualItem.index]?.kind === 'message' ? virtualItem.key.toString() : undefined}
+                    data-message-index={item?.kind === 'message' ? item.messageIndex : undefined}
+                    data-highlight={highlightKey !== null && virtualItem.key === highlightKey ? true : undefined}
+                    className="mh-row flow-root"
+                    style={{
+                      height: item ? undefined : virtualItem.size,
+                    }}
+                  >
+                    {item ? (
+                      <ConversationListRow
+                        item={item}
+                        isGroup={isGroup}
+                        selfDid={selfDid}
+                        continued={continuesMessageRun(itemsByIndex.get(virtualItem.index - 1), item)}
+                        peerMarkdown={peerMarkdown}
+                      />
+                    ) : (
+                      <ListItemPlaceholder />
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -697,7 +549,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       {showScrollToBottom && (
         <button
           type="button"
-          onClick={handleScrollToBottomClick}
+          onClick={followBottom}
           className="absolute right-4 bottom-4 flex h-9 w-9 items-center justify-center rounded-full shadow-lg transition-opacity hover:opacity-80 active:scale-95"
           style={{
             background: 'var(--cp-surface)',
@@ -728,10 +580,6 @@ function getStatusItemsSignature(
   )).join('|')
 }
 
-function findAnchorIndex(projection: PaneProjection, messageIndex: number) {
-  return projection.entries.findIndex(entry => entry.kind === 'message' && entry.messageIndex >= messageIndex)
-}
-
 function getViewportProfile(width: number, height: number): ViewportProfile {
   const isMobileViewport = width > 0 && width < 769
   const effectiveViewportHeight = isMobileViewport
@@ -745,76 +593,6 @@ function getViewportProfile(width: number, height: number): ViewportProfile {
       Math.ceil(effectiveViewportHeight / 88),
     ),
   }
-}
-
-function stickToBottom(scrollElement: HTMLDivElement | null) {
-  if (!scrollElement) {
-    return
-  }
-
-  scrollElement.scrollTop = scrollElement.scrollHeight
-}
-
-function requestBottomAnchor(
-  scrollModeRef: { current: ScrollMode },
-  bottomAnchorLockUntilRef: { current: number },
-  bottomAnchorRequestIdRef: { current: number },
-  scrollElement: HTMLDivElement | null,
-  lockMs = EXPLICIT_SCROLL_LOCK_MS,
-) {
-  scrollModeRef.current = 'bottom-anchored'
-  bottomAnchorLockUntilRef.current = lockMs > 0 ? Date.now() + lockMs : 0
-  const requestId = bottomAnchorRequestIdRef.current + 1
-  bottomAnchorRequestIdRef.current = requestId
-  scheduleBottomAnchor(
-    scrollModeRef,
-    bottomAnchorRequestIdRef,
-    requestId,
-    scrollElement,
-    [0, 32, 80, 160, 320, 520],
-  )
-}
-
-function scheduleBottomAnchor(
-  scrollModeRef: { current: ScrollMode },
-  bottomAnchorRequestIdRef: { current: number },
-  requestId: number,
-  scrollElement: HTMLDivElement | null,
-  delaysMs: readonly number[],
-) {
-  delaysMs.forEach((delayMs) => {
-    window.setTimeout(() => {
-      if (
-        scrollModeRef.current !== 'bottom-anchored'
-        || bottomAnchorRequestIdRef.current !== requestId
-      ) {
-        return
-      }
-
-      stickToBottom(scrollElement)
-    }, delayMs)
-  })
-}
-
-function cancelBottomAnchorRequest(
-  bottomAnchorRequestIdRef: { current: number },
-) {
-  bottomAnchorRequestIdRef.current += 1
-}
-
-function isNearBottom(
-  scrollElement: HTMLDivElement | null,
-  thresholdPx: number,
-) {
-  if (!scrollElement) {
-    return false
-  }
-
-  return getDistanceToBottom(scrollElement) <= thresholdPx
-}
-
-function getDistanceToBottom(scrollElement: HTMLDivElement) {
-  return scrollElement.scrollHeight - scrollElement.clientHeight - scrollElement.scrollTop
 }
 
 function hasWindowCoverage(

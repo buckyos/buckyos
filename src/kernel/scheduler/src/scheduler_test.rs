@@ -1016,6 +1016,58 @@ fn test_service_info_refresh_allows_update_after_30_seconds() {
 }
 
 #[test]
+fn test_service_info_refresh_time_ahead_of_the_clock_does_not_freeze_the_info() {
+    let mut last_snapshot = NodeScheduler::new_empty(1);
+    last_snapshot.add_node(create_test_node(
+        "node1",
+        4000,
+        1024 * 1024 * 2048,
+        vec!["core".to_string()],
+        NodeState::Ready,
+        "zone-1",
+    ));
+
+    let mut api_service = create_test_service_spec("api-service");
+    api_service.state = ServiceSpecState::Deployed;
+    last_snapshot.add_service_spec(api_service.clone());
+
+    let now = buckyos_get_unix_timestamp();
+    last_snapshot.add_replica_instance(create_test_replica_instance(
+        "api-service",
+        "node1",
+        InstanceState::Running,
+        now,
+    ));
+    last_snapshot.schedule(None).unwrap();
+    // The clock was days ahead when the info was last written.
+    last_snapshot
+        .service_info_refresh_times
+        .insert("api-service".to_string(), now + 5 * 24 * 3600);
+
+    let mut scheduler = NodeScheduler::new_empty(2);
+    scheduler.add_node(create_test_node(
+        "node1",
+        4000,
+        1024 * 1024 * 2048,
+        vec!["core".to_string()],
+        NodeState::Ready,
+        "zone-1",
+    ));
+    scheduler.add_service_spec(api_service);
+
+    let actions = scheduler.schedule(Some(&last_snapshot)).unwrap();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert!(
+        scheduler
+            .service_info_refresh_times
+            .get("api-service")
+            .copied()
+            .unwrap()
+            <= buckyos_get_unix_timestamp()
+    );
+}
+
+#[test]
 fn test_deployed_service_without_instances_recreates_replica() {
     let mut scheduler = NodeScheduler::new_empty(1);
     scheduler.add_node(create_test_node(

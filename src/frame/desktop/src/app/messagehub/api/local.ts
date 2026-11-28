@@ -5,6 +5,7 @@
  */
 import type { ComposerAttachmentInput } from '../../../components/conversation/input/attachmentDraft'
 import { resetObjectCaches } from '../../../components/conversation/history/objectAccess'
+import { imageDimensionsDatabaseName } from '../../../components/conversation/media/imageDimensions'
 
 interface LocalRecord {
   drafts: Record<string, string>
@@ -25,24 +26,23 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 /**
- * Drops every viewer's unsent drafts on this device and the attachments
- * resolved in this page (their Blob URLs revoked). Called on logout so a
- * shared browser does not keep the previous user's data.
+ * Drops every viewer's unsent drafts and cached media dimensions on this
+ * device, and revokes this page's attachment Blob URLs on logout.
  */
-export function clearMessageHubLocalState(timeoutMs = 1_500): Promise<void> {
+export async function clearMessageHubLocalState(timeoutMs = 1_500): Promise<void> {
   resetObjectCaches()
-  if (typeof indexedDB === 'undefined') return Promise.resolve()
-  return new Promise(resolve => {
+  if (typeof indexedDB === 'undefined') return
+  await Promise.all([DB_NAME, imageDimensionsDatabaseName].map(name => new Promise<void>(resolve => {
     const timer = setTimeout(resolve, timeoutMs)
     const done = () => { clearTimeout(timer); resolve() }
     try {
-      const request = indexedDB.deleteDatabase(DB_NAME)
+      const request = indexedDB.deleteDatabase(name)
       request.onsuccess = done
       request.onerror = done
     } catch {
       done()
     }
-  })
+  })))
 }
 
 export class LocalStateStore {

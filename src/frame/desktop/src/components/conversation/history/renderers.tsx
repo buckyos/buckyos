@@ -22,6 +22,7 @@ import { MessageAttachmentView } from '../media/MediaAttachment'
 import { VoiceNoteView } from '../media/VoiceNote'
 import { emojiOnlyCount } from '../input/emoji'
 import { knownAttachmentKind } from '../media/objectCache'
+import { getImageDimensions } from '../media/imageDimensions'
 import { outgoingUpload } from '../model/outgoing'
 import type { OutgoingUpload } from '../model/outgoing'
 import { formatAttachmentSize } from '../input/attachmentDraft'
@@ -590,15 +591,14 @@ function isLikelyImageUri(uri: string): boolean {
   }
 }
 
-/** The kind a ref is expected to render as, from what is already known (resolved object, or its name). */
-function expectedKind(item: ndn.RefItem, id: string, context: string | undefined): AttachmentKind | null {
-  const attachment = attachmentOfRef(item, id, context)
-  if (!attachment) return null
-  if (attachment.uri) return 'image'
-  return knownAttachmentKind(attachment) ?? attachmentKindOf(attachmentMediaType(undefined, attachment.label), attachment.label)
-}
-
 const isMediaKind = (kind: AttachmentKind | null | undefined) => kind === 'image' || kind === 'video'
+
+function isMediaRef(item: ndn.RefItem, id: string, context: string | undefined): boolean {
+  const attachment = attachmentOfRef(item, id, context)
+  if (!attachment) return false
+  if (attachment.uri || getImageDimensions(attachment)) return true
+  return isMediaKind(knownAttachmentKind(attachment) ?? attachmentKindOf(attachmentMediaType(undefined, attachment.label), attachment.label))
+}
 
 function AttachmentMessage({ message, context }: { message: MessageObject; context: MessageRenderContext }) {
   const isSelf = message.from === context.selfDid
@@ -608,17 +608,21 @@ function AttachmentMessage({ message, context }: { message: MessageObject; conte
   const caption = displayedContent(message).trim()
   const format = effectiveContent(message).format
   const captionBody = format === 'text/markdown' || (context.peerMarkdown && !isSelf && (format ?? 'text/plain') === 'text/plain') ? <div className="whitespace-normal"><MessageMarkdown text={caption} /></div> : <LinkifiedText text={caption} />
-  const refs = effectiveContent(message).refs ?? []
   const messageId = getMessageStableId(message, context.messageIndex)
   const objectContext = objectContextOf(message)
-  // Kinds reported by the attachments once their objects resolve; until then
-  // the name decides.
-  const [resolved, setResolved] = useState<Record<number, AttachmentKind>>({})
-  const reportKind = useCallback((index: number, kind: AttachmentKind) => setResolved(previous => previous[index] === kind ? previous : { ...previous, [index]: kind }), [])
+  // An edit may replace a ref in the same slot. Its predecessor's type belongs to the old target.
+  const refs = (effectiveContent(message).refs ?? []).map((item, index) => ({
+    item, id: `${messageId}#${index}`, refKey: JSON.stringify([index, item.target, item.label]),
+  }))
+  // Resolve the layout from cached metadata or the filename until describe answers.
+  const [resolved, setResolved] = useState<Record<string, AttachmentKind>>({})
+  const reportKind = useCallback((refKey: string, kind: AttachmentKind) => setResolved(previous => previous[refKey] === kind ? previous : { ...previous, [refKey]: kind }), [])
   // Pictures and videos stand on the canvas: a coloured bubble around them only frames them.
-  const frameless = refs.length > 0 && refs.every((ref, index) => isMediaKind(resolved[index] ?? expectedKind(ref, `${messageId}#${index}`, objectContext)))
+  const frameless = refs.length > 0 && refs.every(({ item, id, refKey }) => resolved[refKey]
+    ? isMediaKind(resolved[refKey])
+    : isMediaRef(item, id, objectContext))
   const sender = !isSelf && context.isGroup && !context.continued ? <SenderName did={message.from} name={senderName} /> : null
-  const items = refs.map((ref, index) => <MessageRef key={`${index}:${ref.target.type === 'data_obj' ? ref.target.obj_id : ref.target.did}`} item={ref} id={`${messageId}#${index}`} objectContext={objectContext} isSelf={isSelf && !frameless} index={index} onKind={reportKind} />)
+  const items = refs.map(ref => <MessageRef key={ref.refKey} {...ref} objectContext={objectContext} isSelf={isSelf && !frameless} onKind={reportKind} />)
   const upload = outgoingUpload(message)
   const progress = upload ? <UploadProgress upload={upload} alignEnd={isSelf} /> : null
   if (frameless) {
@@ -674,9 +678,9 @@ function UploadProgress({ upload, alignEnd }: { upload: OutgoingUpload; alignEnd
   )
 }
 
-function MessageRef({ item, id, objectContext, isSelf, index, onKind }: { item: ndn.RefItem; id: string; objectContext: string | undefined; isSelf: boolean; index: number; onKind: (index: number, kind: AttachmentKind) => void }) {
+function MessageRef({ item, id, objectContext, isSelf, refKey, onKind }: { item: ndn.RefItem; id: string; objectContext: string | undefined; isSelf: boolean; refKey: string; onKind: (refKey: string, kind: AttachmentKind) => void }) {
   const target = item.target
-  const report = useCallback((kind: AttachmentKind) => onKind(index, kind), [onKind, index])
+  const report = useCallback((kind: AttachmentKind) => onKind(refKey, kind), [onKind, refKey])
   if (target.type === 'service_did') {
     return <span className="text-xs break-all" data-testid="attachment-service">{item.label ? `${item.label} · ` : ''}{target.did} · {item.role}</span>
   }

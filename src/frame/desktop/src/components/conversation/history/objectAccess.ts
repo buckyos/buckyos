@@ -12,6 +12,9 @@ export interface ObjectInfo {
   objId: string
   name?: string
   size?: number
+  /** Intrinsic display dimensions of a media file, after rotation. */
+  width?: number
+  height?: number
   mimeType?: string
   isFile: boolean
   isDirectory?: boolean
