@@ -246,6 +246,17 @@ impl AppState {
         Ok(Node::Native { root: root_id.to_string(), rel: rel.to_string(), meta, anchored })
     }
 
+    /// The native id read through a handle, which on Windows is the only real one (`NodeMeta.id` is 0).
+    fn handle_id(&self, root_id: &str, rel: &str) -> Option<FileId> {
+        let root = self.config.root(root_id)?;
+        let (path, follow) = if root_id == HOST_ROOT {
+            (host_join(&root.path, rel)?, true)
+        } else {
+            (join_root(&root.path, rel), false)
+        };
+        native_stat(&path, follow).ok().map(|(_, id)| id)
+    }
+
     pub fn native_meta(&self, root_id: &str, rel: &str) -> NfsResult<NodeMeta> {
         let root = self.config.root(root_id).ok_or_else(|| stale("root gone"))?;
         if root_id == HOST_ROOT {
@@ -323,7 +334,8 @@ impl AppState {
                 e
             }
         })?;
-        if h.i != meta.id.ino || h.d != meta.id.dev || h.b.is_some_and(|birth| Some(birth) != meta.birth) {
+        let id = if cfg!(windows) && h.i != 0 { self.handle_id(&h.r, &h.p) } else { Some(meta.id) };
+        if id.is_none_or(|id| h.i != id.ino || h.d != id.dev) || h.b.is_some_and(|birth| Some(birth) != meta.birth) {
             return Err(stale(format!(
                 "native id changed at '{}'; re-resolve from a trusted locator",
                 h.p
@@ -476,9 +488,13 @@ impl AppState {
             return (!a.is_dir()).then(|| self.archive_ref(a));
         }
         if let Node::Native { root, rel, meta, .. } = node {
-            Some(self.node_ref(&Node::Native {
-                root: root.clone(), rel: rel.clone(), meta: meta.clone(), anchored: None,
-            }))
+            let mut meta = meta.clone();
+            if cfg!(windows) {
+                if let Some(id) = self.handle_id(root, rel) {
+                    meta.id = id;
+                }
+            }
+            Some(self.node_ref(&Node::Native { root: root.clone(), rel: rel.clone(), meta, anchored: None }))
         } else {
             None
         }

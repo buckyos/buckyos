@@ -1,6 +1,8 @@
 use crate::acl::{Actor, Level, HOST_ROOT};
 use crate::error::*;
-use crate::fsutil::{file_id, join_root, normalize_rel, validate_name};
+use crate::fsutil::{
+    join_root, native_stat, native_stat_of, normalize_rel, open_for_times, sync_dir, validate_name, FileId,
+};
 use crate::namespace::Node;
 use crate::state::SharedState;
 use crate::types::WireRef;
@@ -22,8 +24,7 @@ struct Identity {
     birth: Option<SystemTime>,
 }
 impl Identity {
-    fn of(m: &Metadata) -> NfsResult<Self> {
-        let id = file_id(m);
+    fn of(m: &Metadata, id: FileId) -> NfsResult<Self> {
         if id.ino == 0 {
             return Err(NfsError::new(
                 ErrorCode::Unsupported,
@@ -34,35 +35,38 @@ impl Identity {
             dev: id.dev,
             ino: id.ino,
             birth: m.created().ok(),
-            kind: if m.is_dir() {
-                "dir"
-            } else if m.is_file() {
-                "file"
-            } else if m.is_symlink() {
-                "symlink"
-            } else {
-                "special"
-            }
-            .into(),
+            kind: kind_of(m).into(),
         })
+    }
+    fn at(path: &Path, follow: bool) -> NfsResult<(Self, Metadata)> {
+        let (m, id) = native_stat(path, follow)?;
+        Ok((Self::of(&m, id)?, m))
+    }
+    fn of_file(file: &File) -> NfsResult<(Self, Metadata)> {
+        let (m, id) = native_stat_of(file)?;
+        Ok((Self::of(&m, id)?, m))
     }
     fn check(&self, path: &Path) -> NfsResult<Metadata> {
         self.check_at(path, false)
     }
     fn check_at(&self, path: &Path, follow: bool) -> NfsResult<Metadata> {
-        let m = meta_of(path, follow)?;
-        if Self::of(&m)? != *self {
+        let (current, m) = Self::at(path, follow)?;
+        if current != *self {
             return Err(stale("file identity changed"));
         }
         Ok(m)
     }
 }
 
-fn meta_of(path: &Path, follow: bool) -> std::io::Result<Metadata> {
-    if follow {
-        std::fs::metadata(path)
+fn kind_of(m: &Metadata) -> &'static str {
+    if m.is_dir() {
+        "dir"
+    } else if m.is_file() {
+        "file"
+    } else if m.is_symlink() {
+        "symlink"
     } else {
-        std::fs::symlink_metadata(path)
+        "special"
     }
 }
 fn is_host_path(path: &str) -> bool {
@@ -273,7 +277,7 @@ fn native(state: &SharedState, value: &Value) -> NfsResult<(String, Identity)> {
         Node::Native { root, rel, .. } => {
             let path = format!("/{root}{}{}", if rel.is_empty() { "" } else { "/" }, rel);
             let full = local(state, &path)?;
-            Ok((path, Identity::of(&meta_of(&full, root == HOST_ROOT)?)?))
+            Ok((path, Identity::at(&full, root == HOST_ROOT)?.0))
         }
         _ => Err(NfsError::new(
             ErrorCode::Unsupported,
@@ -389,6 +393,11 @@ fn local(state: &SharedState, path: &str) -> NfsResult<PathBuf> {
         .config
         .root(root_id)
         .ok_or_else(|| stale("export no longer exists"))?;
+    if root.path.as_os_str().is_empty() {
+        let drive = crate::fsutil::windows_drive_path(rel)
+            .ok_or_else(|| invalid("copy needs a path on a drive"))?;
+        return Ok(PathBuf::from(format!(r"\\?\{drive}")));
+    }
     let root_path = std::fs::canonicalize(&root.path)?;
     let full = join_root(&root_path, rel);
     if !rel.is_empty() && root_id != HOST_ROOT {
@@ -467,7 +476,7 @@ pub async fn dispatch(
                     "copy task schema is disabled",
                 ));
             }
-            Ok(json!({"supported": cfg!(unix), "schema_id": NFS_COPY_SCHEMA_ID}))
+            Ok(json!({"supported": cfg!(any(unix, windows)), "schema_id": NFS_COPY_SCHEMA_ID}))
         }
         "copy_submit" => {
             let key = args["idempotency_key"]
@@ -810,8 +819,12 @@ fn check_parent(state: &SharedState, id: &str, row: &Row) -> NfsResult<PathBuf> 
     identity.check_at(&path, row.parent.is_none() && is_host_path(&row.target))?;
     Ok(path)
 }
-fn check_baseline(baseline: &Metadata, current: &Metadata) -> NfsResult<()> {
-    let changed = Identity::of(baseline)? != Identity::of(current)?
+fn check_baseline(
+    expected: &Identity,
+    baseline: &Metadata,
+    (identity, current): (Identity, Metadata),
+) -> NfsResult<()> {
+    let changed = identity != *expected
         || baseline.len() != current.len()
         || baseline.modified().ok() != current.modified().ok();
     #[cfg(unix)]
@@ -841,7 +854,7 @@ fn preserve(row: &Row, path: &Path) -> NfsResult<()> {
     if row.identity.as_ref().is_some_and(|i| i.kind == "symlink") {
         return Ok(());
     }
-    let file = File::open(path)?;
+    let file = open_for_times(path)?;
     if let Some(modified) = row.modified {
         file.set_times(std::fs::FileTimes::new().set_modified(modified))?;
     }
@@ -849,8 +862,8 @@ fn preserve(row: &Row, path: &Path) -> NfsResult<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(row.mode))?;
+        file.sync_all()?;
     }
-    file.sync_all()?;
     Ok(())
 }
 fn cleanup(state: &SharedState, row: &mut Row) -> NfsResult<()> {
@@ -865,7 +878,7 @@ fn cleanup(state: &SharedState, row: &mut Row) -> NfsResult<()> {
                 ));
             }
             std::fs::remove_file(&path)?;
-            File::open(path.parent().unwrap())?.sync_all()?;
+            sync_dir(path.parent().unwrap())?;
         }
         row.temporary = None;
         if row.state == "creating" {
@@ -1053,7 +1066,7 @@ fn choose_target(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<bool
     let kind = format!(
         "{}:{}",
         row.identity.as_ref().unwrap().kind,
-        Identity::of(&existing)?.kind
+        kind_of(&existing)
     );
     row.conflict_kind = Some(kind.clone());
     if row.choice == NfsCopyChoice::Ask {
@@ -1071,7 +1084,7 @@ fn choose_target(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<bool
         NfsCopyChoice::Ask | NfsCopyChoice::Cancel => {
             row.state = "conflict".into();
             row.error = Some(
-                json!({"code":"CONFLICT","message":"The destination name already exists","target_kind":Identity::of(&existing)?.kind,"target_size":existing.is_file().then_some(existing.len()),"target_mtime":existing.modified().ok().and_then(|time|time.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|time|time.as_secs_f64())}),
+                json!({"code":"CONFLICT","message":"The destination name already exists","target_kind":kind_of(&existing),"target_size":existing.is_file().then_some(existing.len()),"target_mtime":existing.modified().ok().and_then(|time|time.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|time|time.as_secs_f64())}),
             );
             state.copies.save(id, row)?;
             Ok(false)
@@ -1116,8 +1129,8 @@ fn notify_destination(state: &SharedState, row: &Row) {
 fn reconcile_prepared(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<()> {
     check_parent(state, id, row)?;
     let target = local(state, &row.target)?;
-    match std::fs::symlink_metadata(&target) {
-        Ok(m) if row.copy_identity.as_ref() == Some(&Identity::of(&m)?) => {
+    match native_stat(&target, false) {
+        Ok((m, fid)) if row.copy_identity.as_ref() == Some(&Identity::of(&m, fid)?) => {
             cleanup(state, row)?;
             row.state = "success".into();
             row.error = None;
@@ -1183,16 +1196,23 @@ async fn process(
     }
     let source = local(state, &row.source)?;
     let follow = row.follows_source();
-    let baseline = row
+    let identity = row
         .identity
-        .as_ref()
-        .ok_or_else(|| stale("source identity unavailable"))?
-        .check_at(&source, follow)?;
-    let kind = row.identity.as_ref().unwrap().kind.clone();
+        .clone()
+        .ok_or_else(|| stale("source identity unavailable"))?;
+    let baseline = identity.check_at(&source, follow)?;
+    let kind = identity.kind.clone();
     if kind == "special" {
         return Err(NfsError::new(
             ErrorCode::Unsupported,
             "device files, FIFO and sockets cannot be copied",
+        ));
+    }
+    #[cfg(not(unix))]
+    if kind == "symlink" {
+        return Err(NfsError::new(
+            ErrorCode::Unsupported,
+            "symlink copying is unsupported on this platform",
         ));
     }
     metadata_fields(row, &baseline);
@@ -1217,8 +1237,8 @@ async fn process(
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700))?;
         }
-        row.copy_identity = Some(Identity::of(&std::fs::symlink_metadata(&target)?)?);
-        File::open(target.parent().unwrap())?.sync_all()?;
+        row.copy_identity = Some(Identity::at(&target, false)?.0);
+        sync_dir(target.parent().unwrap())?;
         row.state = "committed".into();
         state.copies.save(id, row)?;
         notify_destination(state, row);
@@ -1230,17 +1250,14 @@ async fn process(
     state.copies.save(id, row)?;
     let temporary = local(state, &temporary)?;
     if kind == "symlink" {
-        let link = std::fs::read_link(&source)?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(link, &temporary)?;
-        #[cfg(not(unix))]
-        return Err(NfsError::new(
-            ErrorCode::Unsupported,
-            "symlink copying is unsupported on this platform",
-        ));
-        row.copy_identity = Some(Identity::of(&std::fs::symlink_metadata(&temporary)?)?);
-        state.copies.save(id, row)?;
-        check_baseline(&baseline, &std::fs::symlink_metadata(&source)?)?;
+        {
+            let link = std::fs::read_link(&source)?;
+            std::os::unix::fs::symlink(link, &temporary)?;
+            row.copy_identity = Some(Identity::at(&temporary, false)?.0);
+            state.copies.save(id, row)?;
+            check_baseline(&identity, &baseline, Identity::at(&source, false)?)?;
+        }
     } else {
         let mut source_options = OpenOptions::new();
         source_options.read(true);
@@ -1250,7 +1267,7 @@ async fn process(
             source_options.custom_flags(if follow { 0x800 } else { 0x20000 | 0x800 });
         }
         let source_file = source_options.open(&source)?;
-        check_baseline(&baseline, &source_file.metadata()?)?;
+        check_baseline(&identity, &baseline, Identity::of_file(&source_file)?)?;
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -1259,7 +1276,7 @@ async fn process(
             options.mode(0o600);
         }
         let file = options.open(&temporary)?;
-        row.copy_identity = Some(Identity::of(&file.metadata()?)?);
+        row.copy_identity = Some(Identity::of_file(&file)?.0);
         state.copies.save(id, row)?;
         let mut source_file = tokio::fs::File::from_std(source_file);
         let mut output = tokio::fs::File::from_std(file);
@@ -1292,11 +1309,14 @@ async fn process(
         }
         output.flush().await?;
         output.sync_all().await?;
-        check_baseline(&baseline, &source_file.metadata().await?)?;
-        check_baseline(&baseline, &meta_of(&source, follow)?)?;
+        // Closed before `preserve`: Windows stamps the write time when the writing handle closes.
+        drop(output.into_std().await);
+        let source_file = source_file.into_std().await;
+        check_baseline(&identity, &baseline, Identity::of_file(&source_file)?)?;
+        check_baseline(&identity, &baseline, Identity::at(&source, follow)?)?;
         preserve(row, &temporary)?;
     }
-    File::open(temporary.parent().unwrap())?.sync_all()?;
+    sync_dir(temporary.parent().unwrap())?;
     check_parent(state, id, row)?;
     if cancelled(api, id).await? {
         return Err(internal("copy cancellation requested"));
@@ -1326,7 +1346,7 @@ async fn process_archive(state: &SharedState, api: &TaskManagerClient, id: &str,
         options.mode(0o600);
     }
     let file = options.open(&temporary)?;
-    row.copy_identity = Some(Identity::of(&file.metadata()?)?);
+    row.copy_identity = Some(Identity::of_file(&file)?.0);
     state.copies.save(id, row)?;
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1348,7 +1368,7 @@ async fn process_archive(state: &SharedState, api: &TaskManagerClient, id: &str,
     result?;
     row.written = progress.load(std::sync::atomic::Ordering::Relaxed);
     preserve(row, &temporary)?;
-    File::open(temporary.parent().unwrap())?.sync_all()?;
+    sync_dir(temporary.parent().unwrap())?;
     check_parent(state, id, row)?;
     if cancelled(api, id).await? {
         return Err(internal("copy cancellation requested"));
@@ -1401,7 +1421,7 @@ fn commit_file(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<()> {
         }
         return Err(error.into());
     }
-    File::open(target.parent().unwrap())?.sync_all()?;
+    sync_dir(target.parent().unwrap())?;
     if state.config.copy_test.is_some()
         && std::env::var("NFS_COPY_TEST_FAULT").as_deref() == Ok("after-commit")
     {
@@ -1460,11 +1480,8 @@ fn expand_directory(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<(
             ctime: None,
             archive: None,
         };
-        match std::fs::symlink_metadata(entry.path())
-            .map_err(NfsError::from)
-            .and_then(|m| Identity::of(&m))
-        {
-            Ok(identity) => child.identity = Some(identity),
+        match Identity::at(&entry.path(), false) {
+            Ok((identity, _)) => child.identity = Some(identity),
             Err(e) => {
                 child.state = "failed".into();
                 child.error = Some(e.to_json());

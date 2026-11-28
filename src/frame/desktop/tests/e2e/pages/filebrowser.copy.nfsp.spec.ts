@@ -18,7 +18,7 @@ async function go(page: Page, path: string) {
   const win = page.getByTestId('window-files')
   await win.getByTestId('filebrowser').focus()
   await page.keyboard.press('Control+l')
-  const input = win.getByRole('textbox', { name: 'path', exact: true })
+  const input = win.getByRole('textbox', { name: 'Path', exact: true })
   await input.fill(path); await input.press('Enter')
   await expect(win.locator('[data-pane="left"]')).toHaveAttribute('data-location', `dfs://${path}`)
   await expect(win.locator('[data-pane="left"]')).toHaveAttribute('data-list-status', 'ready')
@@ -107,6 +107,7 @@ test.describe('FB-04 real copy tasks', () => {
   })
 
   test('recursive real filesystem, empty directories, paging, links, metadata and 128 MiB', async ({ page, services: fixture }, testInfo) => {
+    test.skip(process.platform === 'win32', 'creating symlinks needs elevation on Windows; the server reports them UNSUPPORTED there')
     const services = fixture!
     await services.directory('Documents/tree/empty')
     await services.directory('Documents/tree/deep/a/b')
@@ -149,6 +150,7 @@ test.describe('FB-04 real copy tasks', () => {
   })
 
   test('real read denial, partial directory retry reuses verified copies, and read-only target', async ({ page, services: fixture }) => {
+    test.skip(process.platform === 'win32', 'chmod cannot deny reads on Windows')
     const services = fixture!
     await services.write('Documents/partial/A.txt', 'success A')
     await services.write('Documents/partial/C.txt', 'denied C')
@@ -309,6 +311,7 @@ test.describe('FB-04 real copy tasks', () => {
   })
 
   test('special files fail without reading and virtual bindings are reported as skipped', async ({ page, services: fixture }) => {
+    test.skip(process.platform === 'win32', 'Windows has no FIFOs')
     const services = fixture!
     await services.write('Documents/virtual/normal.txt', 'normal')
     execFileSync('mkfifo', [services.path('Documents/virtual/pipe')])
@@ -462,6 +465,7 @@ test.describe('FB-04 real copy tasks', () => {
   })
 
   test('mixed success, skipped conflict and filesystem denial retry without duplicate success', async ({ page, services: fixture }) => {
+    test.skip(process.platform === 'win32', 'chmod cannot deny reads on Windows')
     const services = fixture!
     for (const name of ['A.txt', 'B.txt', 'C.txt']) await services.write(`Documents/mixed/${name}`, name)
     await services.write('Pictures/mixed/B.txt', 'keep existing B')
