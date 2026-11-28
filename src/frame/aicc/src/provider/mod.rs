@@ -2,6 +2,8 @@ mod builtin;
 mod inventory;
 mod runtime;
 
+#[cfg(test)]
+pub(crate) use builtin::AiccModelsDiscovery;
 pub(crate) use builtin::{
     builtin_provider_codecs, builtin_provider_registry, install_cross_zone_login,
     resolve_sn_provider_instance_with_config, BuiltinProviderRequest, SnCredentialBroker,

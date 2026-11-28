@@ -3417,3 +3417,258 @@ async fn z4_contract_v1_requests_are_accepted_by_this_aicc() {
     assert_eq!(methods.len(), 19);
     assert_eq!(inference.calls.lock().await.len(), 19);
 }
+
+/// Answers like an upstream AICC and records who called it.
+struct UpstreamInference {
+    calls: Mutex<Vec<(AuthorizedCaller, AiccCall)>>,
+}
+
+#[async_trait]
+impl InferencePort for UpstreamInference {
+    async fn resolve_route(
+        &self,
+        _caller: &AuthorizedCaller,
+        _request: RouteResolveRequest,
+    ) -> Result<RouteResolveResponse, RPCErrors> {
+        Err(RPCErrors::ReasonError("not used".into()))
+    }
+
+    async fn preview_routes(
+        &self,
+        _caller: &AuthorizedCaller,
+        _request: RoutingPreviewRequest,
+    ) -> Result<RoutingPreviewResponse, RPCErrors> {
+        Err(RPCErrors::ReasonError("not used".into()))
+    }
+
+    async fn invoke(&self, caller: &AuthorizedCaller, call: AiccCall) -> Result<Value, RPCErrors> {
+        self.calls.lock().await.push((caller.clone(), call));
+        Ok(json!({
+            "task_id": "upstream-task-1",
+            "status": "succeeded",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "pong"}]},
+            "finish_reason": "stop",
+            "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4,
+                      "cost": {"amount": 0.25, "currency": "CREDIT"}},
+            "cost": {"amount": 0.25, "currency": "CREDIT"},
+            "event_ref": "event-1"
+        }))
+    }
+}
+
+struct PeersDirectory;
+
+#[async_trait]
+impl UserDirectory for PeersDirectory {
+    async fn account(&self, _user_id: &str) -> Result<Option<identity::AccountFacts>, RPCErrors> {
+        Ok(None)
+    }
+    async fn agent_owner(&self, _agent_did: &str) -> Result<Option<(String, String)>, RPCErrors> {
+        Ok(None)
+    }
+    async fn accounts(&self) -> Result<Vec<identity::AccountFacts>, RPCErrors> {
+        Ok(Vec::new())
+    }
+    async fn defined_groups(&self) -> Result<BTreeSet<String>, RPCErrors> {
+        Ok(BTreeSet::from(["peers".to_string()]))
+    }
+    async fn user_apps(&self, _user_id: &str) -> Result<BTreeSet<String>, RPCErrors> {
+        Ok(BTreeSet::new())
+    }
+}
+
+/// §8 合同测试: this AICC as the upstream on a real local port (API Token
+/// checked for real), and the downstream's `aicc-models` discovery and
+/// `aicc-krpc` client talking to it over HTTP.
+#[tokio::test]
+async fn z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http() {
+    use crate::protocol::{
+        CodecContext, CodecInput, CodecLimits, HttpTransport, HttpTransportConfig,
+        ProtocolExecution, ResolvedCredential,
+    };
+    let catalog = crate::settings::MetadataSources {
+        builtin: crate::settings::load_builtin_metadata().unwrap(),
+        ..Default::default()
+    }
+    .build_snapshot(
+        crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
+        &crate::catalog::CatalogBuildOptions::default(),
+    )
+    .unwrap();
+    let (driver, model) = catalog
+        .llm_models()
+        .map(|(driver, model, _)| (driver.to_string(), model.to_string()))
+        .next()
+        .unwrap();
+
+    // Upstream: a group token of `peers`, one model of `openai-main`.
+    let storage = Arc::new(AiccStorage::open("sqlite::memory:", buckyos_api::RdbBackend::Sqlite).await.unwrap());
+    let secret = "cd".repeat(32);
+    storage
+        .insert_api_token(&crate::storage::ApiTokenRecord {
+            token_id: "0123456789abcdef".into(),
+            kind: buckyos_api::ApiTokenKind::Group,
+            group_id: Some("peers".into()),
+            owner_user_id: None,
+            name: "zone-a".into(),
+            secret_hash: identity::api_token_secret_hash(&secret),
+            created_by: "alice".into(),
+            created_at_ms: 1,
+            expires_at_ms: None,
+            revoked_at_ms: None,
+            last_used_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let api_key = buckyos_api::format_api_token("0123456789abcdef", &secret);
+    let runtime = FakeRuntime::new();
+    {
+        let mut snapshot = runtime.snapshot.lock().await;
+        let mut provider = sn_provider("openai-main", json!({"mode": "api_key", "credential_ref": "api_token"}));
+        provider.provider_profile_id = "openai".to_string();
+        snapshot.providers.push(provider_public_view(&provider));
+        let exact = format!("{model}@openai-main");
+        snapshot.models = json!({"models": [{"exact_model": exact, "provider_instance_name": "openai-main", "provider_model_id": model}]});
+        let mut entry = view_entry(&exact, "openai");
+        entry.model_driver_id = driver.clone();
+        entry.origin_model_id = model.clone();
+        snapshot.provider_view = vec![entry];
+    }
+    let inference = Arc::new(UpstreamInference { calls: Mutex::new(Vec::new()) });
+    let service = AiccService::new(
+        Arc::new(RuntimeAuthorizer::new(Arc::new(PeersDirectory)).with_api_tokens(storage)),
+        Arc::new(FakeSettingsStore::new()),
+        Arc::new(SharedFakeRuntime(runtime)),
+        Arc::new(FakeValidator { calls: AtomicUsize::new(0) }),
+        Arc::new(FakeUsage { tenant: Mutex::new(None), usage_request: Mutex::new(None) }),
+        Arc::new(FreePolicy),
+        Arc::new(FakeMetadata),
+    )
+    .with_inference(inference.clone());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let runner = Runner::with_addr(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+    runner
+        .add_http_server("/kapi/aicc".to_string(), Arc::new(AiccHttpServer::new(service)))
+        .unwrap();
+    let server = tokio::spawn(async move { runner.run().await });
+    let base_url = format!("http://127.0.0.1:{port}/kapi/aicc");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Downstream discovery: the upstream's Provider view, by original identity.
+    let registry = crate::provider::builtin_provider_registry(&catalog).unwrap();
+    let binding = registry
+        .resolve(crate::provider::BuiltinProviderRequest {
+            provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID,
+            protocol_adapter_id: crate::protocol::AICC_KRPC_ADAPTER_ID,
+            auth_mode: crate::provider::ProviderAuthMode::ApiKey,
+            credential_kind: None,
+            configured_inventory: None,
+        })
+        .unwrap();
+    let instance = crate::provider::ProviderInstanceConfig {
+        provider_instance_name: "zone-b".into(),
+        provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID.into(),
+        protocol_adapter_id: crate::protocol::AICC_KRPC_ADAPTER_ID.into(),
+        base_url: base_url.clone(),
+        operation_base_urls: BTreeMap::new(),
+        credential: crate::provider::CredentialReference { reference: "secret://zone-b".into() },
+        credential_kind: None,
+        provider_rules_id: Some(ZONE_AICC_PROVIDER_PROFILE_ID.into()),
+        region: None,
+        workspace: None,
+        account: None,
+        request_timeout: Duration::from_secs(60),
+        auto_sync_models: true,
+        instance_rules: None,
+    };
+    let credential = ResolvedCredential::bearer("secret://zone-b", &api_key).unwrap();
+    let transport = Arc::new(HttpTransport::new(HttpTransportConfig::default()).unwrap());
+    let discovery =
+        crate::provider::AiccModelsDiscovery::new(HttpTransport::new(HttpTransportConfig::default()).unwrap());
+    let snapshot = crate::provider::ProviderDiscovery::discover(
+        &discovery,
+        &crate::provider::DiscoveryContext {
+            profile: &binding.profile,
+            instance: &instance,
+            credential: &credential,
+        },
+    )
+    .await
+    .unwrap();
+    let listed = snapshot
+        .models
+        .iter()
+        .find(|item| item.provider_model_id == format!("openai-main/{model}"))
+        .unwrap_or_else(|| panic!("{:?}", snapshot.models));
+    assert_eq!(listed.identity.as_ref().map(|identity| identity.model_driver_id.as_str()), Some(driver.as_str()));
+
+    // Downstream call: encoded by aicc-krpc, executed upstream, decoded back.
+    let codecs = crate::provider::builtin_provider_codecs().unwrap();
+    let request = LlmChatInvokeRequest::new(
+        format!("openai-main/{model}@zone-b"),
+        vec![buckyos_api::AiMessage::text(buckyos_api::AiRole::User, "ping".to_string())],
+    );
+    let input = CodecInput {
+        canonical_request: AiccCall::ChatCompletionsCreate(request),
+        resolved_parameters: BTreeMap::from([
+            (crate::protocol::AICC_ATTEMPT_KEY_PARAMETER.to_owned(), json!("downstream-task:0:1")),
+            (crate::protocol::AICC_UPSTREAM_BASE_URL_PARAMETER.to_owned(), json!(base_url)),
+        ]),
+    };
+    let context = |credential: ResolvedCredential| CodecContext {
+        base_url: base_url.clone(),
+        state_coordinate: buckyos_api::ProviderStateCoordinate {
+            provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID.into(),
+            adapter_type: crate::protocol::AICC_KRPC_ADAPTER_ID.into(),
+            origin_provider: driver.clone(),
+            origin_model: model.clone(),
+        },
+        state_namespace: None,
+        credential: Some(credential),
+        resources: BTreeMap::new(),
+        limits: CodecLimits {
+            request_timeout: Duration::from_secs(60),
+            max_request_bytes: 32 * 1024 * 1024,
+            max_response_bytes: 32 * 1024 * 1024,
+        },
+    };
+    let call = |credential: ResolvedCredential| {
+        let codecs = codecs.clone();
+        let transport = transport.clone();
+        let input = input.clone();
+        let context = context(credential);
+        async move {
+            let method = buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE;
+            let http = codecs.encode(crate::protocol::AICC_KRPC_ADAPTER_ID, method, buckyos_api::ApiType::Llm, &input, &context)?;
+            let response = transport.send(http).await?;
+            codecs
+                .decode_with_input(crate::protocol::AICC_KRPC_ADAPTER_ID, method, buckyos_api::ApiType::Llm, response, &input)
+                .await
+        }
+    };
+    let ProtocolExecution::Immediate(output) = call(credential.clone()).await.unwrap() else {
+        panic!("aicc-krpc is immediate")
+    };
+    assert_eq!(output.value["message"]["content"][0]["text"], "pong");
+    assert_eq!(output.usage.as_ref().and_then(|usage| usage.reported_cost), Some(0.25));
+    {
+        let calls = inference.calls.lock().await;
+        let (caller, AiccCall::ChatCompletionsCreate(sent)) = &calls[0] else {
+            panic!("chat")
+        };
+        assert_eq!(sent.exact_model, format!("{model}@openai-main"));
+        assert_eq!(sent.idempotency_key.as_deref(), Some("downstream-task:0:1"));
+        assert_eq!(caller.user_id, "token:0123456789abcdef");
+        assert!(matches!(caller.principal, CallerPrincipal::GroupToken { .. }));
+    }
+
+    // A wrong key is the upstream refusing the credential.
+    let forged = ResolvedCredential::bearer(
+        "secret://zone-b",
+        &buckyos_api::format_api_token("0123456789abcdef", &"ef".repeat(32)),
+    )
+    .unwrap();
+    let error = call(forged).await.err().expect("refused");
+    assert_eq!(error.kind, crate::protocol::ProtocolErrorKind::Authentication, "{error:?}");
+    server.abort();
+}

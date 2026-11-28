@@ -437,6 +437,12 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 | N3 | 方式 L 的“允许”，是否就是账号有效策略里的 `provider_access`？ | 是。账号类型不限以后，家庭成员已有的 User 账号也可能绑定了 DID，需要一个开关表明“这个账号可以被别的 Zone 的 AICC 使用” |
 > 按建议
 
+### 6.3 实施后的裁决（owner 2026-11-28）
+
+- **产物由使用方保留，推理只是缓存**：下游不把上游产物拷进自己的桶是合理的（§10.3 第一条不再算偏差）。使用方完成推理后要尽快把结果拉回本地；最好有一个显式接口让调用方把产物完全拉回本地的应用桶。AICC 做 Provider，本身要承诺把推理结果保留一段时间（现在是 outputs 桶的 7 天）。
+- **DID 绑定的问题以后再改**，现在支持传统的 endpoint + token 就够用（§10.2 第 1 条维持现状）。
+- §10.2 的其余结论都先这么办。owner 会整体使用一遍再提下一步改进，现阶段专注在核心功能接通上。
+
 ## 7. 任务
 
 括号里是任务依赖的裁决；不依赖裁决的可以先做。
@@ -563,17 +569,17 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 ### 10.3 偏差与没做的
 
-- **产物没有拷进下游桶**（§4.10 要求拷贝）：下游把上游的产物变成上游 `artifact/open` 的 URL，按现有的 Provider URL 产物路径按需读取，受上游 7 天保留期限制。要拷贝需要在 `start_once` 里加“取回 → base64 → 现有的内联产物物化”一步。
+- **产物不拷进下游桶**（owner 11-28 认可，§6.3）：下游把上游的产物变成上游 `artifact/open` 的 URL，按现有的 Provider URL 产物路径按需读取，上游保留 7 天。Agent 侧已有拉回本地的路径（`buckyos-agent` 的 `deliverArtifact`：AICC 桶里的产物 `bucket.copy`，URL 产物经 AICC 的产物读取再上传到 Agent 自己的 `artifacts` 桶）；给普通 App 的显式接口（websdk）还没做。
 - **Z3-7 成功时的上游信息没有落点**：失败时上游 task_id 进 `request_id`、上游错误码与 details 进 `details.upstream`，合同不兼容带两边版本；成功时的上游 exact model 与合同版本没有记录处（`provider_trace_id` 一直为空，`ProtocolOutput` 没有元数据槽）。
 - 上游撤销授权（`resource_not_permitted`）时没有触发库存刷新；取消没有转发到上游 `cancel`；视频与长任务是第二期（Z6）。
 - 下游基础模型在上游只列出部分 variant 时仍然出现；variant 之间的价差合并为基础条目的价。
 - 下游跳过 revision 未变的刷新：发现框架不支持，revision 只记录为 `contract-<v>:<rev>`。
-- **Z2-5 第二批**（Responses、Claude Messages、Images）没做。§8 要求的“同一进程起两个 AICC”的端到端合同测试没做：下游用 mock transport 测、上游用 v1 请求快照测（`z4_contract_v1_requests_are_accepted_by_this_aicc`）。
+- **Z2-5 第二批**（Responses、Claude Messages、Images）没做。
 - 已知风险照 §4.15：请求体在验 token 前读入、token 泄露、上游管理员能看到请求内容。
 
 ### 10.4 测试（全部在主工作树）
 
-- `cargo test -p aicc -- --test-threads=1`：903 过、0 失败。
+- `cargo test -p aicc -- --test-threads=1`：904 过、0 失败。其中 `z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http` 是 §8 的合同测试：上游 `AiccHttpServer` 跑在本机端口上、真实校验 API Token，下游的 `aicc-models` discovery 和 `aicc-krpc` 经 HTTP 列出模型（按原厂身份）、调用一次对话（上游收到还原后的精确模型、组 token 主体、`<task>:<序号>:<重试>` 幂等 key，下游拿回 CREDIT 成本），伪造的 key 归为认证失败；产物下载这一段没有经过它。v1 请求快照另由 `z4_contract_v1_requests_are_accepted_by_this_aicc` 校验上游能接受。
 - `cargo test -p buckyos-api -- --test-threads=1`：433 过（另有若干小测试集全过）；`cargo test -p node_updater -- --test-threads=1`：31 过。
 - B：`cargo test -p verify_hub`（50 过）、`-p control_panel`（244 过、1 忽略）、`-p buckyos-api cross_zone`（13 过）。
 - `cargo check --workspace --tests`：通过。

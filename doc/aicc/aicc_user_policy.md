@@ -208,6 +208,7 @@
 - **不能链**：对外部调用者，Provider 视图、普通 `models.list` 和执行都排除 `provider_profile_id = "zone-aicc"` 的模型；Provider 视图对任何人都排除它们。
 - 响应的 `cost` 与 `usage.cost` 是这次给这个账户扣的 Credit（`currency: "CREDIT"`），去掉 `usage.reported_cost`。
 - `artifact/open` 接受 `{ "obj_id": … }`：只读调用者自己的调用产出的产物（按 `aicc_artifact_scope` 的租户与用户核对），否则一律“不存在”。也接受 API Token（`Authorization: Bearer`）。
+- **产物由使用方保留，推理只是缓存**（owner 2026-11-28）：做 Provider 的 AICC 承诺把产物保留 outputs 桶的保留期（7 天）；下游 AICC 不拷贝，把它们记成上游 `artifact/open` 的 URL，按需读取。调用方完成推理后要尽快把结果拉回自己的桶（Agent 用 `buckyos-agent` 的结果交付；普通 App 的显式接口待做）。
 
 **API Token**：`bkai_<16 位十六进制 token_id>_<64 位十六进制密钥>`，AICC 自己签发和校验，不经过 verify-hub。kRPC 请求把它放在 `sys[1]`，HTTP 入口放在 `Authorization: Bearer`。校验时先按 token_id 查行，常量时间比较 sha256，再看撤销与有效期；组 token 要求它的组仍存在，子账号 token 要求所有者是 Active 账号。API Token 只能用于 `authorize_opened` 的方法，其余方法拒绝。
 
