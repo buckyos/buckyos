@@ -65,6 +65,22 @@ const discoveredModelsByType: Record<string, string[]> = {
   qwen: ['qwen3-max@qwen-main'],
   fal: ['fal-ai/flux@fal-main'],
   custom: ['custom-chat-model@custom-provider', 'custom-embedding@custom-provider'],
+  'zone-aicc': ['openai-main/gpt-5.1@zone-aicc', 'anthropic-work/claude-sonnet-4.5@zone-aicc'],
+}
+
+/** `provider.validate` of a BuckyOS AICC: hosts starting `old.` have no Provider view, `closed.` open nothing to us;
+ * a token must have the `bkai_` form. */
+function zoneAiccValidation(draft: WizardDraft): ValidationResult {
+  let host = ''
+  try { host = new URL(draft.base_url).host } catch { host = '' }
+  const fail = (kind: NonNullable<ValidationResult['error_details']>[number]['kind'], message: string, authValid = true): ValidationResult => ({
+    base_url_reachable: kind !== 'base_url', auth_valid: authValid, models_discovered: [], balance_available: false, errors: [message], error_details: [{ kind, message }],
+  })
+  if (!host) return fail('base_url', 'the endpoint is not a URL', false)
+  if (draft.auth_mode === 'api_key' && !/^bkai_[0-9a-f]{16}_[0-9a-f]{64}$/.test(draft.api_key.trim())) return fail('authentication', 'the upstream AICC refused the API Token', false)
+  if (host.startsWith('old.')) return fail('protocol', 'the upstream AICC has no Provider view (models.list view=provider)')
+  if (host.startsWith('closed.')) return fail('models', 'the upstream AICC lists no model for this caller')
+  return { base_url_reachable: true, auth_valid: true, models_discovered: discoveredModelsByType['zone-aicc'], balance_available: false, resolved_protocol_adapter_id: 'aicc-krpc', errors: [], error_details: [] }
 }
 
 function modelsForDraft(draft: WizardDraft, instanceName: string): ModelMetadata[] {
@@ -225,7 +241,7 @@ export class MockDataStore {
         provider_rules_id: draft.provider_rules_id,
         instance_rules: toProviderInstanceRules(draft),
         discovered_model_ids: [...new Set(models.map((model) => model.provider_model_id))],
-        auth_mode: draft.api_key ? 'api_key' : undefined,
+        auth_mode: providerType === 'zone-aicc' && draft.auth_mode === 'dynamic_login' ? 'dynamic_login' : draft.api_key ? 'api_key' : undefined,
         credential_configured: Boolean(draft.api_key),
         base_url: draft.base_url,
         auto_sync_models: draft.auto_sync_models,
@@ -350,6 +366,7 @@ export class MockDataStore {
   }
 
   validateConnection(draft: WizardDraft): ValidationResult {
+    if (draft.provider_profile_id === 'zone-aicc') return zoneAiccValidation(draft)
     const errors: string[] = []
     const errorDetails: ValidationResult['error_details'] = []
     let baseUrlReachable = true

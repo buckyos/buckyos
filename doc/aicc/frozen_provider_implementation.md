@@ -88,6 +88,7 @@ Beta 2.2 内置 Provider Profile 基线：
 | `bailian` | `bailian-responses` | `standard-models` |
 | `sn` | `openai-responses` | `sn-models`；支持 API key 与动态登录 |
 | `typesafe` | `typesafe-systemone` | `catalog-only`；别名由 Provider Rules `model_driver_overrides` 映射 |
+| `zone-aicc` | `aicc-krpc` | `aicc-models`（上游的 Provider 视图）；支持 API Token 与跨 Zone 动态登录（`login_profile: zone-aicc`） |
 | `custom` | 用户显式选择的、对自定义开放的客户端 | `standard-models` 或 configured/static fallback |
 
 默认 adapter 之外的客户端由各 Known Provider 的 `extra_protocol_adapters` 声明，完整客户端清单见 [protocol_clients.md](protocol_clients.md)，各 Provider 的绑定见 [provider_operation_bindings.md](provider_operation_bindings.md)。`standard-models` 按默认客户端的协议族选择 OpenAI、Claude 或 Gemini 的模型列表。
@@ -206,3 +207,7 @@ Profile/adapter/operation/behavior ID、credential contract、来源优先级、
 ## TypeSafe System One（2026-09-25）
 
 Model Driver 只注册 `jev-1.13.0`；`typesafe.provider.json` 的 `model_driver_overrides` 把已核验的 `jev-latest` / `jev-preview` 映射到该原厂身份（discovery 为 `catalog-only`），别名仍须显式配置库存，响应版本漂移失败。默认静态库存只有精确版本。Provider Rules 绑定 `systemone.evaluate` 并声明渠道输入费率及已核验零输出费率；保留真实 output_tokens。Adapter 使用 Bearer、`POST /v1/systemone`，转换 choice/score/noul，错误不回显上游正文。`typesafe-systemone` 不对自定义 Provider 开放；profile/driver ID 无品牌白名单。限制、来源和价格见 [Decision API](decision_api.md)。
+
+## BuckyOS AICC（`zone-aicc`，2026-11-27）
+
+另一个 BuckyOS AICC 作为 Provider（[TODO](../../notepads/aicc-zone-aicc-provider-todo.md) §4.6）。`aicc-krpc` 每个 operation 就是上游的一个 typed 推理方法（`video.*` 留第二期），只有 Immediate，不声明流式：请求是规范请求本身，`exact_model` 还原成上游的精确模型，token 在 kRPC `sys[1]`，保留参数 `aicc_contract_version` 带下游的合同版本，`idempotency_key` 只用执行层给的 `<task_id>:<路由位置>`（调用方自己的 key 不上送），`task_options` 不上送；所有资源输入先物化再内联成 base64，超过上游 32 MiB 请求体在本地失败。版本表（`CONTRACT_ADDITIONS`）记录版本 1 之后才有的字段与枚举值，上游版本表达不了的请求在本地以 `unsupported_operation` 失败。`aicc-models` 读上游的 `models.list {view: "provider"}`：下游 `provider_model_id` 是 `<上游实例>/<上游 provider_model_id>`，原厂身份取上游给的 `model_driver_id`/`origin_model_id`（`DiscoveredModel.identity`，按目录核验、不按名字猜，目录里没有的只进 `unmatched_models`），variant 只取上游列出的（Provider Rules `discovered_variants: true`），API 类型只保留执行模式含 `immediate` 的；调用者的 Credit 价按两个系数换成每 token 费率，币种 `credit:<上游主机>`，`reported_cost` 用 `credit:{host}` 按实例的 base URL 得出。上游的 provider_state / thinking 包在下游块的 `aicc_upstream` 里，回放给同一客户端时还原；上游产物（Named Object 或上游登记的 URL）变成上游 `artifact/open?obj_id=…|url=…` 的 URL artifact，读取时由该客户端的 `ArtifactDownloadProtocol` POST JSON 并带 Bearer。错误按 TODO §4.14 归一：上游的额度、余额、授权拒绝都是这个 Provider 的 `provider_error`（`provider_code` 为 `upstream_*`，上游 details 在 `details.upstream`），`invalid_request` 一类记为 `upstream_contract_mismatch` 并带两边版本。合同样例在 `src/frame/aicc/src/protocol/testdata/aicc_contract/v1/`。

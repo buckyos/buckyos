@@ -20,6 +20,7 @@ import { useViewerIsAdmin } from '../../../../settings/hooks/use-viewer-is-admin
 import { applyProviderAccess, NO_PROVIDER_ACCESS, type ProviderAccess } from './providerAccess'
 import { ProviderCreatedPanel } from './ProviderCreatedPanel'
 import { isConnectionValid, wizardDraftSchema } from './connectionValidation'
+import { ZONE_AICC_PROFILE } from './zoneAicc'
 
 const INITIAL_DRAFT: WizardDraft = {
   provider_profile_id: null,
@@ -180,7 +181,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
       provider_profile_id: type,
       provider_instance_name: nextProviderInstanceName(type, displayName, providers.map((provider) => provider.config.provider_instance_name)),
       display_name: displayName,
-      base_url: requiresExplicitRegion
+      base_url: requiresExplicitRegion || type === ZONE_AICC_PROFILE
         ? ''
         : defaultRegion
         ? profile?.region_base_urls[defaultRegion] ?? profile?.base_url ?? ''
@@ -197,7 +198,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
       policy_region: profile?.connection_fields.policy_region
         ? profile.connection_fields.policy_region.default_value ?? 'unknown'
         : undefined,
-      auth_mode: 'api_key',
+      auth_mode: type === ZONE_AICC_PROFILE ? 'dynamic_login' : 'api_key',
       api_key: '',
       discovery_behavior_id: profile?.discovery_behavior_id,
       selectable_inventory_models: profile?.selectable_inventory_models?.map((model) => model.id),

@@ -1771,9 +1771,23 @@ impl ExecutionEngine {
                     Ok(charge) => charge,
                     Err(error) => break Err(AttemptFailure::Admission(error)),
                 };
+                // Another AICC as Provider: the attempt is its idempotency key,
+                // so a resend of this attempt is not executed (or charged) twice.
+                let keyed;
+                let attempt_call = if call.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID {
+                    let mut with_key = call.clone();
+                    with_key.input.resolved_parameters.insert(
+                        crate::protocol::AICC_ATTEMPT_KEY_PARAMETER.to_owned(),
+                        Value::String(attempt_id.clone()),
+                    );
+                    keyed = with_key;
+                    &keyed
+                } else {
+                    call
+                };
                 let started = self
                     .providers
-                    .start(request.runtime_generation, call, cancellation.clone())
+                    .start(request.runtime_generation, attempt_call, cancellation.clone())
                     .await
                     .map_err(|failure| failure.for_api(call.api_type));
                 if let Err(failure) = &started {

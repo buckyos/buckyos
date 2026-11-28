@@ -1,5 +1,5 @@
-// AICC user policies, Credit price list and Credit accounts (`policy.*`, `price.*`, `credit.*`); the mock
-// runtime answers from MockPolicyWorld.
+// AICC user policies, Credit price list, Credit accounts and API Tokens (`policy.*`, `price.*`, `credit.*`,
+// `api_token.*`); the mock runtime answers from MockPolicyWorld.
 import { buckyos } from 'buckyos'
 import { isMockRuntime } from '../runtime'
 import { prepareSessionToken, type AICCMgr } from './aicc_mgr'
@@ -9,6 +9,10 @@ import { fetchUserGroups, fetchUserList } from './user_mgr'
 import { MockPolicyError, MockPolicyWorld, type MockAccount, type MockInventoryModel } from '../app/ai-center/mock/policy'
 import type {
   AiccPolicyView,
+  ApiTokenCreateRequest,
+  ApiTokenCreateResponse,
+  ApiTokenListRequest,
+  ApiTokenView,
   CreditAccount,
   CreditEntry,
   CreditEntryResponse,
@@ -63,6 +67,10 @@ export interface PolicyApi {
   recharge(request: { user_id: string; recharge_id: string; amount: string; note?: string }): Promise<CreditEntryResponse>
   getRecharge(rechargeId: string): Promise<{ entry?: CreditEntry; account?: CreditAccount }>
   adjust(request: { user_id: string; adjust_id: string; amount: string; note: string }): Promise<CreditEntryResponse>
+  /** `api_token.*`: the returned `api_key` is shown once; AICC keeps only its hash. */
+  createApiToken(request: ApiTokenCreateRequest): Promise<ApiTokenCreateResponse>
+  listApiTokens(query?: ApiTokenListRequest): Promise<ApiTokenView[]>
+  revokeApiToken(tokenId: string): Promise<ApiTokenView>
 }
 
 interface RpcClient { call(method: string, params: Record<string, unknown>, options?: { sessionToken: string }): Promise<unknown> }
@@ -104,6 +112,9 @@ class RpcPolicyApi implements PolicyApi {
   recharge(request: { user_id: string; recharge_id: string; amount: string; note?: string }) { return this.call<CreditEntryResponse>('credit.recharge', { ...request }) }
   getRecharge(rechargeId: string) { return this.call<{ entry?: CreditEntry; account?: CreditAccount }>('credit.recharge.get', { recharge_id: rechargeId }) }
   adjust(request: { user_id: string; adjust_id: string; amount: string; note: string }) { return this.call<CreditEntryResponse>('credit.adjust', { ...request }) }
+  createApiToken(request: ApiTokenCreateRequest) { return this.call<ApiTokenCreateResponse>('api_token.create', { ...request }) }
+  async listApiTokens(query: ApiTokenListRequest = {}) { return (await this.call<{ tokens: ApiTokenView[] }>('api_token.list', { ...query })).tokens }
+  async revokeApiToken(tokenId: string) { return (await this.call<{ token: ApiTokenView }>('api_token.revoke', { token_id: tokenId })).token }
 }
 
 // One mock world per page, with the identity and inventory of the latest call: every MockPolicyApi (one per
@@ -200,6 +211,9 @@ class MockPolicyApi implements PolicyApi {
   recharge(request: { user_id: string; recharge_id: string; amount: string; note?: string }) { return this.run(() => this.world.recharge(request)) }
   getRecharge(rechargeId: string) { return this.run(() => this.world.rechargeGet(rechargeId)) }
   adjust(request: { user_id: string; adjust_id: string; amount: string; note: string }) { return this.run(() => this.world.adjust(request)) }
+  createApiToken(request: ApiTokenCreateRequest) { return this.run(() => this.world.tokenCreate(request)) }
+  listApiTokens(query: ApiTokenListRequest = {}) { return this.run(() => this.world.tokenList(query)) }
+  revokeApiToken(tokenId: string) { return this.run(() => this.world.tokenRevoke(tokenId)) }
 }
 
 export function createPolicyApi(store: AICCMgr): PolicyApi {

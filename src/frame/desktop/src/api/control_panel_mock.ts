@@ -153,6 +153,8 @@ interface MockState {
   user_invites?: Record<string, UserInviteRecord>
   /** `apps.app_login.*`: the owner's switch per App instance (EXT-09 / EXT-11). */
   app_logins?: Record<string, { enabled: boolean; updated_by: string; updated_at: number }>
+  /** `user.did_binding.*`: DIDs of other Zones that sign in as an account. */
+  did_bindings?: { did: string; user_id: string; created_by: string; created_at: number }[]
 }
 
 type MockSession =
@@ -605,6 +607,16 @@ function toEntry(state: MockState, agent: MockAgent): AgentEntry {
       }
       : null,
   }
+}
+
+/** `user.did_binding.add` / `user.create { bound_did }`: a DID of another Zone, a bare host meaning `did:web:<host>`. */
+function bindableDid(state: MockState, raw: string): string {
+  const text = raw.trim()
+  const did = text.startsWith('did:') ? text : `did:web:${text.toLowerCase()}`
+  if (!/^did:[a-z0-9]+:[A-Za-z0-9.%:_-]+$/.test(did) || did.includes('*')) throw new MockRpcError(`ParseRequestError: \`${raw}\` is not a DID`)
+  if (did.endsWith(`:${state.zone}`) || did === state.account.did) throw new MockRpcError('ParseRequestError: the DID belongs to this Zone')
+  if ((state.did_bindings ?? []).some((binding) => binding.did === did)) throw new MockRpcError(`NoPermission: ${did} is already bound to an account`)
+  return did
 }
 
 function zoneUser(state: MockState, userId: string): MockZoneUser {
@@ -1736,7 +1748,8 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       if (!check.available) throw new MockRpcError(`name_conflict: ${check.message}`)
       const userType = params.user_type ?? 'user'
       if (userType !== 'user' && userType !== 'limited') throw new MockRpcError('user.create supports the User and Limited types')
-      stringParam(params, 'password_hash')
+      const boundDid = typeof params.bound_did === 'string' && params.bound_did.trim() ? bindableDid(state, params.bound_did) : null
+      if (!boundDid) stringParam(params, 'password_hash')
       const groups = stringListParam(params, 'groups')
       for (const groupId of groups) {
         if (!state.user_groups.some((group) => group.group_id === groupId)) throw new MockRpcError(`Unknown group '${groupId}'`)
@@ -1753,7 +1766,30 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       for (const group of state.user_groups) {
         if (groups.includes(group.group_id)) group.members.push(userId)
       }
-      return { ok: true, created: true, user_id: userId, user_type: userType, state: 'active', rbac_refreshed: true }
+      if (boundDid) state.did_bindings = [...(state.did_bindings ?? []), { did: boundDid, user_id: userId, created_by: state.account.user_id, created_at: nowSecs() }]
+      return { ok: true, created: true, user_id: userId, user_type: userType, state: 'active', rbac_refreshed: true, ...(boundDid ? { bound_did: boundDid } : {}) }
+    }
+    case 'user.did_binding.list': {
+      requireAdmin(state)
+      const userId = typeof params.user_id === 'string' ? params.user_id.toLowerCase() : null
+      return { bindings: (state.did_bindings ?? []).filter((binding) => !userId || binding.user_id === userId).sort((a, b) => a.user_id.localeCompare(b.user_id) || a.did.localeCompare(b.did)) }
+    }
+    case 'user.did_binding.add': {
+      requireAdmin(state)
+      const userId = stringParam(params, 'user_id').toLowerCase()
+      const user = zoneUser(state, userId)
+      if (user.user_type === 'root' || user.state === 'deleted') throw new MockRpcError(`NoPermission: '${userId}' cannot be bound to a DID`)
+      const binding = { did: bindableDid(state, stringParam(params, 'did')), user_id: userId, created_by: state.account.user_id, created_at: nowSecs() }
+      state.did_bindings = [...(state.did_bindings ?? []), binding]
+      return { ok: true, binding }
+    }
+    case 'user.did_binding.remove': {
+      requireAdmin(state)
+      const did = stringParam(params, 'did')
+      const binding = (state.did_bindings ?? []).find((item) => item.did === did)
+      if (!binding) throw new MockRpcError(`no binding of ${did}`)
+      state.did_bindings = (state.did_bindings ?? []).filter((item) => item !== binding)
+      return { ok: true, binding }
     }
     case 'user.delete':
     case 'user.change_state': {

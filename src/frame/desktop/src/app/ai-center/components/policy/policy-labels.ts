@@ -30,8 +30,9 @@ export function useLimitStatusLabel() {
   }
 }
 
-/** A readable name for a policy subject; group names come from Users & Agents when known. */
-export function useSubjectLabel(groupNames: Record<string, string> = {}) {
+/** A readable name for a policy subject; group names come from Users & Agents and API Token names from
+ * `api_token.list` when known. */
+export function useSubjectLabel(groupNames: Record<string, string> = {}, tokenNames: Record<string, string> = {}) {
   const { t } = useI18n()
   return (subject: string) => {
     if (subject === 'type:admin') return t('aiCenter.policy.type.admin', 'Administrators')
@@ -44,6 +45,7 @@ export function useSubjectLabel(groupNames: Record<string, string> = {}) {
       case 'user': return t('aiCenter.policy.subject.user', 'User {{user}}', { user: parts.id })
       case 'app': return t('aiCenter.policy.subject.app', '{{app}} · all users', { app: parts.id })
       case 'user_app': return t('aiCenter.policy.subject.userApp', '{{app}} of {{user}}', { app: parts.appId ?? '', user: parts.userId ?? '' })
+      case 'token': return t('aiCenter.policy.subject.token', 'API Token {{name}}', { name: tokenNames[parts.id] ?? parts.id })
       default: return subject
     }
   }
@@ -56,6 +58,7 @@ export function useCounterLabel() {
       case 'user': return t('aiCenter.policy.counter.user', 'Counted for {{user}}', { user: counter.user_id })
       case 'app': return t('aiCenter.policy.counter.app', 'Shared by every user of {{app}}', { app: counter.app_id })
       case 'user_app': return t('aiCenter.policy.counter.userApp', 'Counted for {{user}} in {{app}}', { user: counter.user_id, app: counter.app_id })
+      case 'token': return t('aiCenter.policy.counter.token', 'Counted for API Token {{token}}', { token: counter.token_id })
     }
   }
 }

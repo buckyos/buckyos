@@ -277,12 +277,22 @@ pub(super) fn validate_provider_rules(
         }
     }
     if catalog.reported_cost.as_ref().is_some_and(|policy| {
-        policy.currency.len() != 3 || !policy.currency.bytes().all(|b| b.is_ascii_uppercase())
+        let per_instance = policy
+            .currency
+            .split_once(REPORTED_COST_HOST_PLACEHOLDER)
+            .is_some_and(|(prefix, suffix)| {
+                !prefix.is_empty()
+                    && suffix.is_empty()
+                    && prefix.bytes().all(|b| b.is_ascii_lowercase() || b == b':')
+            });
+        !per_instance
+            && (policy.currency.len() != 3
+                || !policy.currency.bytes().all(|b| b.is_ascii_uppercase()))
     }) {
         return Err(CatalogBuildError::InvalidValue {
             owner: catalog.provider_profile_id.clone(),
             field: "reported_cost.currency",
-            reason: "requires a three-letter uppercase currency".into(),
+            reason: "requires a three-letter uppercase currency or a `<prefix>:{host}` one".into(),
         });
     }
     validate_header(

@@ -186,6 +186,8 @@ mod tests {
             api_types: Some(api_types.into_iter().collect()),
             supported_features: Some(BTreeSet::new()),
             unsupported_features: BTreeSet::new(),
+            identity: None,
+            variants: None,
             remote_methods: Some(BTreeSet::from([FAL_QUEUE_OPERATION_ID.to_owned()])),
             availability: ModelAvailability::Available,
             deprecated: false,

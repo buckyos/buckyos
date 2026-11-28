@@ -10,6 +10,7 @@ import { useProviders, useUsageSummary } from './hooks/use-aicc-store'
 import { useMyEffective, usePolicyApi } from './hooks/use-policy-api'
 import {
   USER_TYPE_SUBJECTS,
+  allowsProviderAccess,
   editorModeOf,
   emptyPolicy,
   formatRate,
@@ -22,6 +23,7 @@ import {
   splitExactModel,
   summarizeBody,
   type AiccPolicyView,
+  type ApiTokenView,
   type PolicyBody,
   type PolicyDraft,
   type PolicySource,
@@ -35,8 +37,8 @@ import { buttonStyle, errorText, fieldStyle, formatLocal, panelStyle, useSubject
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 
 /** A Usage row opens a policy focused on its Provider or model: the user's own (`user:`), or the user's policy
- * on its App (`user_app:`). `userId` is the viewer when absent. */
-export interface PolicyIntent { userId?: string; appId?: string; provider?: string; model?: string }
+ * on its App (`user_app:`). `userId` is the viewer when absent. `subject` opens that policy (an API Token's). */
+export interface PolicyIntent { userId?: string; appId?: string; provider?: string; model?: string; subject?: string }
 
 interface PoliciesPageProps {
   intent?: PolicyIntent | null
@@ -59,6 +61,7 @@ function useBodySummary() {
       summary.providers ? t('aiCenter.policy.summary.providers', 'Providers: {{count}}', { count: summary.providers }) : '',
       summary.hiddenProviders ? t('aiCenter.policy.summary.hidden', 'Hidden: {{count}}', { count: summary.hiddenProviders }) : '',
       summary.limits ? t('aiCenter.policy.summary.limits', 'Limits: {{count}}', { count: summary.limits }) : '',
+      summary.providerAccess === true ? t('aiCenter.policy.summary.providerAccess', 'Open to outside use') : '',
     ].filter(Boolean)
     return parts.length ? parts.join(' · ') : t('aiCenter.policy.summary.empty', 'This policy sets nothing.')
   }
@@ -156,15 +159,17 @@ interface DetailProps {
   users?: string[]
   apps: string[]
   subjectLabel: (subject: string) => string
+  /** The API Token of a `token:` subject. */
+  token?: ApiTokenView
   generation: number
   onSaved: () => void
 }
 
-function PolicyDetail({ api, viewerId, selection, stored, adminPolicy, providers, focus, users, apps, subjectLabel, generation, onSaved }: DetailProps) {
+function PolicyDetail({ api, viewerId, selection, stored, adminPolicy, providers, focus, users, apps, subjectLabel, token, generation, onSaved }: DetailProps) {
   const { t, locale } = useI18n()
   const base = stored?.policy ?? emptyPolicy(selection.subject, selection.source)
   const editable = stored ? stored.editable : true
-  const mode = editorModeOf(selection.subject, selection.source)
+  const mode = editorModeOf(selection.subject, selection.source, token?.kind)
   const [body, setBody] = useState<PolicyBody>(() => structuredClone(base.body))
   const [enabled, setEnabled] = useState(base.enabled)
   const [pending, setPending] = useState<PolicyDraft | null>(null)
@@ -207,6 +212,13 @@ function PolicyDetail({ api, viewerId, selection, stored, adminPolicy, providers
           {stored ? ` · ${t('aiCenter.policy.updated', 'Updated {{time}} by {{user}}', { time: formatLocal(stored.policy.updated_at_ms, locale), user: stored.policy.updated_by })}` : ''}
         </span>
         {parts?.kind === 'app' && <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.appSharedHint', 'Applies to every user’s calls through this App or Agent.')}</span>}
+        {parts?.kind === 'token' && (
+          <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+            {token?.kind === 'group'
+              ? t('aiCenter.policy.groupTokenHint', 'Applies to calls made with this group token and overrides its group’s policy where it sets something. Its limits count for this token alone.')
+              : t('aiCenter.policy.subTokenHint', 'Narrows what this token may use within its owner’s policy and adds limits counted for this token alone. It is charged to its owner.')}
+          </span>
+        )}
       </header>
 
       {!editable ? (
@@ -224,7 +236,7 @@ function PolicyDetail({ api, viewerId, selection, stored, adminPolicy, providers
             <input type="checkbox" data-testid="policy-enabled" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
             {t('aiCenter.policy.enabled', 'Enabled')}
           </label>
-          <PolicyEditor key={editorKey} mode={mode} body={body} onChange={setBody} providers={providers} focus={focus} />
+          <PolicyEditor key={editorKey} mode={mode} body={body} onChange={setBody} providers={providers} focus={focus} providerAccess={mode === 'user_side' && allowsProviderAccess(selection.subject)} />
           {invalidLimits && <p className="text-xs" data-testid="policy-invalid" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.policy.invalidLimits', 'Fix the limits: each needs a valid amount, one per window and unit.')}</p>}
           {hiddenConflict && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.policy.hiddenConflict', 'A model is Visible while its Provider is Hidden in this policy.')}</p>}
           <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 py-2" style={{ background: 'var(--cp-bg)' }}>
@@ -301,7 +313,14 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
   const [added, setAdded] = useState<Selection[]>([])
   const [adding, setAdding] = useState<'user' | 'app' | 'user_app' | null>(null)
   const [focus, setFocus] = useState<{ provider?: string; model?: string } | undefined>(undefined)
+  const [tokens, setTokens] = useState<ApiTokenView[]>([])
 
+  useEffect(() => {
+    if (isAdmin === null) return
+    let live = true
+    api.listApiTokens({ include_revoked: true }).then((list) => { if (live) setTokens(list) }).catch(() => undefined)
+    return () => { live = false }
+  }, [api, isAdmin, generation])
   useEffect(() => {
     void fetchCurrentAccount().then((account) => setViewerId(account?.user_id ?? '')).catch(() => undefined)
     void fetchUserGroups().then(({ data }) => setGroups((data?.groups ?? []).map((group) => ({ id: group.group_id, name: group.name })))).catch(() => undefined)
@@ -320,7 +339,8 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
   }, [api, isAdmin, generation])
 
   const groupNames = useMemo(() => Object.fromEntries(groups.map((group) => [group.id, group.name])), [groups])
-  const subjectLabel = useSubjectLabel(groupNames)
+  const tokenNames = useMemo(() => Object.fromEntries(tokens.map((token) => [token.token_id, token.name])), [tokens])
+  const subjectLabel = useSubjectLabel(groupNames, tokenNames)
   const bodySummary = useBodySummary()
   const apps = useMemo(() => [...new Set(['aiworkspace', ...Object.keys(usage.by_app ?? {})])].filter((app) => app && !app.startsWith('system:')).sort(), [usage.by_app])
 
@@ -338,6 +358,7 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
   // viewer picks something else.
   const fromIntent = useMemo(() => {
     if (!intent || isAdmin === null || !viewerId) return null
+    if (intent.subject) return { selection: { subject: intent.subject, source: (isAdmin ? 'admin' : 'user') as PolicySource }, focus: {} }
     const user = intent.userId ?? viewerId
     // A user configures only their own Apps: a Provider or model row asks which App first.
     const subject = intent.appId ? `user_app:${user}/${intent.appId}` : isAdmin ? `user:${user}` : undefined
@@ -388,7 +409,7 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
         active={!!current && key(current) === key(selection)}
         label={subjectLabel(selection.subject)}
         summary={bodySummary(view)}
-        sourceNote={isAdmin && own ? t('aiCenter.policy.source.userOf', 'Own policy of {{user}}', { user: parseSubject(selection.subject)?.userId ?? '' }) : undefined}
+        sourceNote={isAdmin && own ? t('aiCenter.policy.source.userOf', 'Own policy of {{user}}', { user: parseSubject(selection.subject)?.userId ?? tokens.find((token) => `token:${token.token_id}` === selection.subject)?.owner_user_id ?? '' }) : undefined}
         onSelect={() => choose(selection)}
       />
     )
@@ -416,6 +437,10 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
       <Section title={t('aiCenter.policy.section.userApps', 'Users’ Apps')} action={addButton('user_app', t('aiCenter.policy.addUserApp', 'Policy for a user’s App'), 'policy-add-user-app-open')}>
         {ofKind(['user_app']).map(item)}
       </Section>
+      <Section title={t('aiCenter.policy.section.tokens', 'API Tokens')}>
+        {ofKind(['token']).map(item)}
+        {ofKind(['token']).length === 0 && <span className="px-1 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.tokensEmpty', 'No token policy. Open one from a token on the API Tokens page.')}</span>}
+      </Section>
     </nav>
   ) : (
     <nav className="flex flex-col gap-4" aria-label={t('aiCenter.policy.subjects', 'Who policies apply to')}>
@@ -423,6 +448,9 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
         {ofKind(['user_app'], 'user').map(item)}
         {ofKind(['user_app'], 'user').length === 0 && <span className="px-1 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.ownEmpty', 'No own policy. Your Apps and Agents use AI within the administrator policies below.')}</span>}
       </Section>
+      {ofKind(['token'], 'user').length > 0 && (
+        <Section title={t('aiCenter.tokens.mine', 'My API Tokens')}>{ofKind(['token'], 'user').map(item)}</Section>
+      )}
       <Section title={t('aiCenter.policy.section.adminOnMe', 'Administrator policies that apply to me')}>
         {selections.filter((selection) => selection.source === 'admin').map(item)}
         {selections.filter((selection) => selection.source === 'admin').length === 0 && <span className="px-1 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.adminEmpty', 'No administrator policy applies to you.')}</span>}
@@ -443,6 +471,7 @@ export function PoliciesPage({ intent, onIntentConsumed }: PoliciesPageProps) {
       users={isAdmin ? users : undefined}
       apps={apps}
       subjectLabel={subjectLabel}
+      token={tokens.find((token) => `token:${token.token_id}` === current.subject)}
       generation={generation}
       onSaved={() => setGeneration((value) => value + 1)}
     />

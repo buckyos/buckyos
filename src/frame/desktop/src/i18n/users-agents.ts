@@ -294,6 +294,16 @@ export const usersAgentsEn: Record<string, string> = {
   'usersAgents.newUser.notAllowed': 'Not allowed',
   'usersAgents.newUser.typeHint.user': 'An ordinary account: its own apps, files and messages.',
   'usersAgents.newUser.typeHint.limited': 'No access of its own until you add it to system user groups or share resources with it; it cannot change its password or address book by default.',
+  'usersAgents.newUser.boundDid': 'Other Zone’s DID (optional)',
+  'usersAgents.newUser.boundDidHint': 'For another Zone’s AICC: that Zone signs in as this account with this DID, so no password is needed. A host name means did:web:<host>.',
+  'usersAgents.newUser.passwordOptional': 'Optional: the other Zone signs in with its DID.',
+  'usersAgents.didBinding.title': 'Other Zones’ DIDs',
+  'usersAgents.didBinding.hint': 'Another Zone that proves one of these DIDs signs in as this account, for example its AICC using this Zone’s AI. It also needs “Allow use from outside” in AI Center › Policies.',
+  'usersAgents.didBinding.none': 'No DID is bound.',
+  'usersAgents.didBinding.add': 'Bind DID',
+  'usersAgents.didBinding.remove': 'Remove {{did}}',
+  'usersAgents.didBinding.removeConfirm': 'Remove {{did}}? That Zone can no longer sign in as this account.',
+  'usersAgents.didBinding.loadFailed': 'Could not load the bound DIDs: {{reason}}',
 }
 
 export const usersAgentsZh: Record<string, string> = {
@@ -592,4 +602,14 @@ export const usersAgentsZh: Record<string, string> = {
   'usersAgents.newUser.notAllowed': '不允许',
   'usersAgents.newUser.typeHint.user': '普通账号：有自己的应用、文件和消息。',
   'usersAgents.newUser.typeHint.limited': '本身没有任何权限，需要加入系统用户组或被授予资源后才能使用；默认不能修改密码和通讯录。',
+  'usersAgents.newUser.boundDid': '对方 DID（可选）',
+  'usersAgents.newUser.boundDidHint': '用于另一个 Zone 的 AICC：对方 Zone 用这个 DID 登录成这个账号，因此可以不设密码。只填域名表示 did:web:<域名>。',
+  'usersAgents.newUser.passwordOptional': '可选：对方 Zone 用 DID 登录。',
+  'usersAgents.didBinding.title': '绑定的对方 DID',
+  'usersAgents.didBinding.hint': '能证明自己持有其中某个 DID 的其他 Zone 可以登录成这个账号，例如对方的 AICC 使用本 Zone 的 AI。还需要在 AI 中心 › 策略中打开“允许对外使用”。',
+  'usersAgents.didBinding.none': '没有绑定 DID。',
+  'usersAgents.didBinding.add': '绑定 DID',
+  'usersAgents.didBinding.remove': '移除 {{did}}',
+  'usersAgents.didBinding.removeConfirm': '移除 {{did}}？对方 Zone 将不能再登录成这个账号。',
+  'usersAgents.didBinding.loadFailed': '无法读取绑定的 DID：{{reason}}',
 }

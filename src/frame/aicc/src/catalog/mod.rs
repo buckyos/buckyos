@@ -11,7 +11,7 @@ pub(crate) use schema::{
     ProviderFieldSchema, ProviderModelAccess, ProviderModelMatch, ProviderPatternRule,
     ProviderRuleAction, ProviderRulesCatalog, ProviderVariantRule, RequestRule,
     ResolvedModelSemantics, ResolvedProviderConfiguration, ResolvedProviderRule, TierDimension,
-    TierMode,
+    TierMode, REPORTED_COST_HOST_PLACEHOLDER,
 };
 #[cfg(test)]
 pub(crate) use schema::{Effort, ProviderRuleMatchKind};

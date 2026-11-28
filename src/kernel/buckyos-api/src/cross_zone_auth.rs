@@ -29,10 +29,31 @@ pub fn cross_zone_target_scopes(target: &AuthTarget) -> Option<&'static [crate::
             // Group sync acts as a federated External member would (`msg_group`).
             "msg-center" => Some(&[MsgInbox, MsgGroup]),
             "homestation" => Some(&[HomeStation]),
+            // Another Zone's AICC using this Zone's AICC as a Provider.
+            "aicc" => Some(&[Aicc]),
             _ => None,
         },
         AuthTarget::App { .. } => None,
     }
+}
+
+/// Whom a cross-Zone login of a target signs in as (contract §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossZoneSessionKind {
+    /// The DID itself, as an External of this Zone.
+    External,
+    /// The account of this Zone the DID is bound to (`native_login_binding`, or the account's
+    /// own DID); a DID without one is refused.
+    Account,
+}
+
+/// `None` for a target outside [`cross_zone_target_scopes`].
+pub fn cross_zone_session_kind(target: &AuthTarget) -> Option<CrossZoneSessionKind> {
+    cross_zone_target_scopes(target)?;
+    Some(match target {
+        AuthTarget::System { service_id } if service_id.as_str() == "aicc" => CrossZoneSessionKind::Account,
+        _ => CrossZoneSessionKind::External,
+    })
 }
 
 // ─── resolution ─────────────────────────────────────────────────────────────
@@ -475,15 +496,22 @@ pub enum CrossZoneLoginError {
     ZoneUnavailable,
     RtcpIdentityMismatch,
     TargetNotAllowed,
+    /// The target signs in accounts only ([`CrossZoneSessionKind::Account`]) and no account of
+    /// this Zone is bound to the DID: its administrator has not opened access for it.
+    AccountNotBound,
+    /// The DID's account exists but is not Active (suspended, deleted, pending).
+    AccountState,
 }
 
 impl CrossZoneLoginError {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::AssertionInvalid,
         Self::CustodyRejected,
         Self::ZoneUnavailable,
         Self::RtcpIdentityMismatch,
         Self::TargetNotAllowed,
+        Self::AccountNotBound,
+        Self::AccountState,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -493,6 +521,8 @@ impl CrossZoneLoginError {
             Self::ZoneUnavailable => "zone_unavailable",
             Self::RtcpIdentityMismatch => "rtcp_identity_mismatch",
             Self::TargetNotAllowed => "target_not_allowed",
+            Self::AccountNotBound => "account_not_bound",
+            Self::AccountState => "account_state",
         }
     }
 
@@ -865,6 +895,7 @@ pub(crate) mod tests {
         // A target outside the whitelist still verifies; verify-hub refuses it.
         let verified = verify_signed_assertion(&resolver, &unknown_target, &zone, "target.example", now).await.unwrap();
         assert!(cross_zone_target_scopes(&verified.target).is_none());
+        assert_eq!(cross_zone_session_kind(&verified.target), None);
         let unavailable = fixture().with_unavailable(&did("did:web:bob.example"));
         assert_eq!(code(verify_signed_assertion(&unavailable, &jwt, &zone, "target.example", now).await), CrossZoneLoginError::ZoneUnavailable);
     }
@@ -886,6 +917,20 @@ pub(crate) mod tests {
             };
             assert_eq!(outcome, case.outcome, "{} for {}", case.device, case.principal);
         }
+    }
+
+    #[test]
+    fn aicc_signs_in_bound_accounts_and_the_others_externals() {
+        use crate::SessionScope;
+        let target = |key: &str| AuthTarget::from_canonical_key(key).unwrap();
+        assert_eq!(cross_zone_target_scopes(&target("system:aicc")), Some(&[SessionScope::Aicc][..]));
+        assert_eq!(cross_zone_session_kind(&target("system:aicc")), Some(CrossZoneSessionKind::Account));
+        for key in ["system:msg-center", "system:homestation"] {
+            assert_eq!(cross_zone_session_kind(&target(key)), Some(CrossZoneSessionKind::External), "{key}");
+        }
+        assert_eq!(cross_zone_session_kind(&target("system:control-panel")), None);
+        assert!(!CrossZoneLoginError::AccountNotBound.is_retryable());
+        assert!(!CrossZoneLoginError::AccountState.is_retryable());
     }
 
     #[test]

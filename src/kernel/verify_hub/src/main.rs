@@ -1188,7 +1188,10 @@ impl VerifyHubServer {
                 // The same App's customer link targets the Zone root and keeps the policy.
                 let vouched_by_app = matches!(family.source, Some(SessionSource::AppLogin { .. } | SessionSource::ResourceShare { .. }))
                     && matches!(session.target, AuthTarget::App { .. });
-                if !vouched_by_app {
+                // A cross-Zone account family targets a service no one signs in to
+                // interactively; its binding is checked below.
+                let cross_zone = matches!(family.source, Some(SessionSource::CrossZone { .. }));
+                if !vouched_by_app && !cross_zone {
                     self.resolve_user_auth_target(&session.subject, &session.target)
                         .await?;
                 }
@@ -1210,6 +1213,19 @@ impl VerifyHubServer {
             }
             Some(SessionSource::ExclusiveInvite { invite_id, .. }) => {
                 self.require_active_invite(invite_id).await?;
+            }
+            Some(SessionSource::CrossZone { did }) => {
+                // Still the account the DID is bound to, for a target that signs in accounts.
+                let bound = match DID::from_str(did) {
+                    Ok(did) => matches!(self.account_for_did(&did).await?,
+                        DidAccount::Active(user) if user.user_id == session.subject),
+                    Err(_) => false,
+                };
+                if !bound || cross_zone_session_kind(&session.target) != Some(CrossZoneSessionKind::Account) {
+                    return Err(AccessDenial::new(DenyReason::AccountState)
+                        .with_detail("did_binding_removed")
+                        .into_rpc_error());
+                }
             }
             Some(SessionSource::AppLogin {
                 app_instance_id,
@@ -2524,7 +2540,8 @@ impl VerifyHubApiHandler for VerifyHubServer {
 
     /// A device of another Zone vouches for its user or Agent (跨Zone登录断言契约 §4): the
     /// assertion and its custody verify, the RTCP peer (if any) is of the same Zone, and the
-    /// result is an External family for the asserted target and scopes.
+    /// result is a family for the asserted target and scopes: an External one, or for an
+    /// account target (`aicc`) the account of this Zone the DID is bound to.
     async fn handle_login_by_cross_zone_assertion(
         &self,
         request: CrossZoneLoginRequest,
@@ -2552,9 +2569,9 @@ impl VerifyHubApiHandler for VerifyHubServer {
             }
             Err(_) => return Err(ZoneUnavailable.into_rpc_error("resolution timed out")),
         };
-        let allowed = cross_zone_target_scopes(&verified.target).ok_or_else(|| {
-            TargetNotAllowed.into_rpc_error(verified.target.canonical_key())
-        })?;
+        let (allowed, kind) = cross_zone_target_scopes(&verified.target)
+            .zip(cross_zone_session_kind(&verified.target))
+            .ok_or_else(|| TargetNotAllowed.into_rpc_error(verified.target.canonical_key()))?;
         if let Some(scope) = request.scopes.iter().find(|scope| !allowed.contains(scope)) {
             return Err(TargetNotAllowed.into_rpc_error(scope.as_str()));
         }
@@ -2573,22 +2590,46 @@ impl VerifyHubApiHandler for VerifyHubServer {
         }
         mark_used(&replay_key, verified.exp).await;
 
+        let device = verified.device.to_string();
+        let (subject, claims, source) = match kind {
+            CrossZoneSessionKind::External => (
+                requester.clone(),
+                FamilyClaims::cross_zone(scopes, device.clone(), verified.app),
+                None,
+            ),
+            CrossZoneSessionKind::Account => match self.account_for_did(&verified.requester).await? {
+                DidAccount::Active(user) => (
+                    user.user_id,
+                    FamilyClaims::cross_zone_account(user.user_type, scopes, device.clone(), verified.app),
+                    Some(SessionSource::CrossZone { did: requester.clone() }),
+                ),
+                DidAccount::Inactive => {
+                    info!("cross-zone login of {requester} refused: its account is not active");
+                    return Err(AccountState.into_rpc_error("the account bound to this DID is not active"));
+                }
+                DidAccount::Unknown => {
+                    info!("cross-zone login of {requester} refused: no account is bound to it");
+                    return Err(AccountNotBound.into_rpc_error("no account of this Zone is bound to this DID"));
+                }
+            },
+        };
         let session = SessionSubject {
-            subject: requester.clone(),
+            subject: subject.clone(),
             principal_kind: SessionPrincipalKind::User,
             target: verified.target.clone(),
             session_id: rand::thread_rng().gen(),
-            claims: FamilyClaims::cross_zone(scopes, verified.device.to_string(), verified.app),
+            claims,
         };
         let token_pair = self
-            .issue_family(session, None, Some(now + FEDERATION_SESSION_MAX_SECONDS))
+            .issue_family(session, source, Some(now + FEDERATION_SESSION_MAX_SECONDS))
             .await?;
         info!(
-            "cross-zone login of {} by {} ({:?}) for {}",
+            "cross-zone login of {} by {} ({:?}) for {} as {}",
             requester,
-            verified.device.to_string(),
+            device,
             verified.custody,
-            verified.target.canonical_key()
+            verified.target.canonical_key(),
+            if subject == requester { "External" } else { subject.as_str() }
         );
         Ok(token_pair)
     }
@@ -2848,6 +2889,7 @@ mod test {
         oauth_bindings: HashMap<(String, String), String>,
         resource_grants: HashSet<(String,String,String)>,
         removed_devices: HashSet<String>,
+        native_bindings: HashMap<String, String>,
     }
 
     struct MemoryDirectory(std::sync::Mutex<DirectoryData>);
@@ -2915,6 +2957,14 @@ mod test {
                 .insert((user_id.to_string(), app_instance_id.to_string()));
         }
 
+        /// `services/control_panel/native_login_bindings/<did>` → `user_id`; `None` removes it.
+        fn bind_did(&self, did: &str, user_id: Option<&str>) {
+            match user_id {
+                Some(user_id) => self.data().native_bindings.insert(did.to_string(), user_id.to_string()),
+                None => self.data().native_bindings.remove(did),
+            };
+        }
+
         fn set_app_login(&self, app_instance_id: &str, enabled: bool) {
             if enabled {
                 self.data().app_logins.insert(app_instance_id.to_string());
@@ -2940,6 +2990,10 @@ mod test {
 
         async fn list_users(&self) -> Result<Vec<String>> {
             Ok(self.data().users.keys().cloned().collect())
+        }
+
+        async fn native_login_binding(&self, did: &DID) -> Result<Option<String>> {
+            Ok(self.data().native_bindings.get(&did.to_string()).cloned())
         }
 
         async fn device_registered(&self, device: &str) -> Result<bool> {
@@ -5814,6 +5868,10 @@ MC4CAQAwBQYDK2VwBCIEIMDp9endjUnT2o4ImedpgvhVFyZEunZqG+ca0mka8oRp
     }
 
     fn cross_zone_hub() -> VerifyHubServer {
+        cross_zone_hub_with(MemoryDirectory::new("did:web:alice.example"))
+    }
+
+    fn cross_zone_hub_with(zone: Arc<MemoryDirectory>) -> VerifyHubServer {
         let did = |value: &str| DID::from_str(value).unwrap();
         let resolver = StaticCustodyResolver::default()
             .with_doc(&did("did:web:ood1.bob.example"), Some(DidDocType::Device),
@@ -5826,7 +5884,7 @@ MC4CAQAwBQYDK2VwBCIEIMDp9endjUnT2o4ImedpgvhVFyZEunZqG+ca0mka8oRp
                 json!({"@context": "https://www.buckyos.org/ns/owner", "id": "did:web:bob.example"}));
         VerifyHubServer::with_custody(
             FamilyStore::open_in_memory().unwrap(),
-            MemoryDirectory::new("did:web:alice.example"),
+            zone,
             Arc::new(UnreachableCanonical),
             Arc::new(resolver),
         )
@@ -5906,6 +5964,100 @@ MC4CAQAwBQYDK2VwBCIEIMDp9endjUnT2o4ImedpgvhVFyZEunZqG+ca0mka8oRp
                 cross_zone_assertion("did:web:ood1.mallory.example", "msg-center"), vec![])).await),
             CrossZoneLoginError::CustodyRejected
         );
+    }
+
+    /// 方式 L of the AICC Provider TODO: bob's Zone owner DID, bound to an account here, signs
+    /// in to `aicc` as that account, held to `aicc` whatever its type.
+    #[tokio::test]
+    async fn cross_zone_aicc_login_signs_in_the_bound_account_only() {
+        setup_test_environment().await;
+        let zone = MemoryDirectory::new("did:web:alice.example");
+        let hub = cross_zone_hub_with(zone.clone());
+        const BOB: &str = "did:web:bob.example";
+        let login = |service: &str, scopes: Vec<SessionScope>| {
+            let assertion = cross_zone_assertion("did:web:ood1.bob.example", service);
+            hub.handle_login_by_cross_zone_assertion(CrossZoneLoginRequest { assertion, scopes })
+        };
+
+        // Unknown: no account is bound to the DID, and no External session is issued.
+        assert_eq!(login_error(login("aicc", vec![]).await), CrossZoneLoginError::AccountNotBound);
+
+        zone.add_user("zone-b", UserType::Limited, None);
+        zone.bind_did(BOB, Some("zone-b"));
+        let before = buckyos_get_unix_timestamp();
+        let pair = login("aicc", vec![]).await.unwrap();
+        let token = decoded(&pair.session_token);
+        assert_eq!(token.sub.as_deref(), Some("zone-b"));
+        assert!(!token_is_external(&token));
+        assert_eq!(token_principal_kind(&token).unwrap(), SessionPrincipalKind::User);
+        assert_eq!(token_auth_method(&token), Some(AuthMethod::CrossZoneAssertion));
+        assert_eq!(ceiling_of(&pair.session_token), SessionCeiling::restricted([SessionScope::Aicc]));
+        assert_eq!(token.extra[TOKEN_SRC_DEVICE_CLAIM], json!("did:web:ood1.bob.example"));
+        assert_eq!(token.extra[TOKEN_SRC_APP_CLAIM], json!("app.example"));
+        let claims = validate_verify_hub_token_claims(&token, TokenUse::Session).unwrap();
+        assert_eq!(claims.target, system_target("aicc"));
+        let family = hub.families().get(&session_key_of(&pair.session_token)).unwrap().unwrap();
+        assert_eq!(family.source, Some(SessionSource::CrossZone { did: BOB.to_string() }));
+        let absolute = family.absolute_exp.unwrap();
+        assert!(absolute >= before + FEDERATION_SESSION_MAX_SECONDS && absolute <= buckyos_get_unix_timestamp() + FEDERATION_SESSION_MAX_SECONDS);
+        assert_eq!(
+            login_error(login("aicc", vec![SessionScope::AccountSelf]).await),
+            CrossZoneLoginError::TargetNotAllowed
+        );
+
+        // Any account type: an ordinary User account still gets `aicc` only.
+        zone.update_user("zone-b", |user| user.user_type = UserType::User);
+        let user_pair = login("aicc", vec![]).await.unwrap();
+        assert_eq!(ceiling_of(&user_pair.session_token), SessionCeiling::restricted([SessionScope::Aicc]));
+        // Refresh rechecks the account as every account session does, keeping the claims.
+        let refreshed = hub.handle_refresh_token(&user_pair.refresh_token).await.unwrap();
+        let refreshed_token = decoded(&refreshed.session_token);
+        assert_eq!(refreshed_token.sub.as_deref(), Some("zone-b"));
+        assert!(!token_is_external(&refreshed_token));
+        assert_eq!(token_auth_method(&refreshed_token), Some(AuthMethod::CrossZoneAssertion));
+        assert_eq!(ceiling_of(&refreshed.session_token), SessionCeiling::restricted([SessionScope::Aicc]));
+        assert_eq!(refreshed_token.extra[TOKEN_SRC_DEVICE_CLAIM], json!("did:web:ood1.bob.example"));
+
+        // Inactive: a suspended account neither logs in nor refreshes.
+        zone.update_user("zone-b", |user| user.state = UserState::Suspended("paused".into()));
+        assert_eq!(login_error(login("aicc", vec![]).await), CrossZoneLoginError::AccountState);
+        assert_eq!(
+            denial_reason(&hub.handle_refresh_token(&refreshed.refresh_token).await.unwrap_err()),
+            Some((DenyReason::AccountState, None))
+        );
+        // The family ended with the refusal.
+        assert_eq!(
+            denial_reason(&hub.handle_refresh_token(&refreshed.refresh_token).await.unwrap_err()).map(|(reason, _)| reason),
+            Some(DenyReason::CredentialState)
+        );
+
+        // Removing the binding ends the account's cross-Zone families on their next refresh.
+        zone.update_user("zone-b", |user| user.state = UserState::Active);
+        let pair = login("aicc", vec![]).await.unwrap();
+        zone.bind_did(BOB, None);
+        assert_eq!(
+            denial_reason(&hub.handle_refresh_token(&pair.refresh_token).await.unwrap_err()),
+            Some((DenyReason::AccountState, Some("did_binding_removed".into())))
+        );
+        assert_eq!(login_error(login("aicc", vec![]).await), CrossZoneLoginError::AccountNotBound);
+
+        // An account whose own document names the DID (onboarded) is bound as well.
+        zone.set_doc("zone-b", BOB, None);
+        assert_eq!(decoded(&login("aicc", vec![]).await.unwrap().session_token).sub.as_deref(), Some("zone-b"));
+
+        // msg-center and HomeStation keep signing in the DID as an External, bound or not.
+        zone.bind_did(BOB, Some("zone-b"));
+        for (service, ceiling) in [
+            ("msg-center", SessionCeiling::restricted([SessionScope::MsgInbox, SessionScope::MsgGroup])),
+            ("homestation", SessionCeiling::restricted([SessionScope::HomeStation])),
+        ] {
+            let pair = login(service, vec![]).await.unwrap();
+            let token = decoded(&pair.session_token);
+            assert_eq!(token.sub.as_deref(), Some(BOB), "{service}");
+            assert!(token_is_external(&token), "{service}");
+            assert_eq!(ceiling_of(&pair.session_token), ceiling, "{service}");
+            assert_eq!(hub.families().get(&session_key_of(&pair.session_token)).unwrap().unwrap().source, None);
+        }
     }
 
     #[tokio::test]

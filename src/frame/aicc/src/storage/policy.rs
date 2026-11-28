@@ -852,6 +852,20 @@ impl AiccStorage {
             .transpose()
     }
 
+    /// Credit charged so far for a task (its settled attempts); `None` when
+    /// no attempt of it was settled.
+    pub(crate) async fn task_credit_charged(&self, task_id: &str) -> StorageResult<Option<i64>> {
+        let sql = self.sql("SELECT credit_micro FROM aicc_credit_charge WHERE task_id=?");
+        let rows = sqlx::query(&sql).bind(task_id).fetch_all(&self.pool).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        rows.iter().try_fold(Some(0i64), |total, row| {
+            let amount: i64 = row.try_get("credit_micro")?;
+            Ok(total.map(|total| total.saturating_add(amount)))
+        })
+    }
+
     /// Current windows of the counters named by `keys`.
     pub(crate) async fn counters(&self, keys: &BTreeSet<String>) -> StorageResult<BTreeMap<String, CounterState>> {
         if keys.is_empty() {

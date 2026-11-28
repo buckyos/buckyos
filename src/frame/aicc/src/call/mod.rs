@@ -664,6 +664,19 @@ impl<'a> CallResolver<'a> {
         context
             .validate()
             .map_err(|error| CallLoweringError::InvalidCanonicalRequest(error.to_string()))?;
+        let reported_cost_currency = target
+            .provider_rules_id
+            .as_deref()
+            .and_then(|id| self.catalog.provider_rules(id))
+            .and_then(|rules| rules.reported_cost.as_ref())
+            .and_then(|policy| policy.currency_for(&context.base_url));
+        let mut input = input;
+        if decision.selected.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID {
+            input.resolved_parameters.insert(
+                crate::protocol::AICC_UPSTREAM_BASE_URL_PARAMETER.into(),
+                Value::String(context.base_url.clone()),
+            );
+        }
         Ok(ResolvedProviderCall {
             exact_model: exact_model.into(),
             provider_model_id: decision.selected.provider_model_id.clone(),
@@ -687,12 +700,7 @@ impl<'a> CallResolver<'a> {
             resource_leases: Vec::new(),
             pricing,
             pricing_context,
-            reported_cost_currency: target
-                .provider_rules_id
-                .as_deref()
-                .and_then(|id| self.catalog.provider_rules(id))
-                .and_then(|rules| rules.reported_cost.as_ref())
-                .map(|policy| policy.currency.clone()),
+            reported_cost_currency,
             revisions: LoweringRevisions {
                 catalog_target_seq: self.catalog.target_revision_seq(),
                 model_driver_revision_seq: model_revision,
@@ -750,6 +758,12 @@ impl<'a> CallResolver<'a> {
         let Some(variant) = variant else {
             return Ok(BTreeMap::new());
         };
+        if rules_id
+            .and_then(|rules_id| self.catalog.provider_rules(rules_id))
+            .is_some_and(|rules| rules.discovered_variants)
+        {
+            return Ok(BTreeMap::new());
+        }
         let rules_id = rules_id
             .or_else(|| {
                 if selected.provider_profile_id == "custom" || !variant.starts_with("reasoning-") {
@@ -2981,6 +2995,7 @@ mod tests {
                 "bailian",
                 "sn",
                 "typesafe",
+                "zone-aicc",
             ])
         );
 

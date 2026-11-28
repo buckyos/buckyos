@@ -15,6 +15,7 @@ import { PlaygroundPage } from './PlaygroundPage'
 import { PoliciesPage, type PolicyIntent } from './PoliciesPage'
 import { PricesPage } from './PricesPage'
 import { CreditPage } from './CreditPage'
+import { ApiTokensPage } from './ApiTokensPage'
 import { aiCenterLaunchSchema } from './launch'
 import type { AppContentLoaderProps } from '../types'
 
@@ -48,6 +49,8 @@ function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; nav
       return <PricesPage />
     case 'credit':
       return <CreditPage />
+    case 'api-tokens':
+      return <ApiTokensPage onSetPolicy={setPolicy} onOpenCredit={() => navigate('credit')} />
     case 'providers':
       return <ProvidersPage navigate={navigate} />
     case 'providers/add':

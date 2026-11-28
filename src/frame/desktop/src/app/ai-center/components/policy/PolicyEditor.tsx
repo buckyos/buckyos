@@ -21,6 +21,8 @@ interface PolicyEditorProps {
   providers: EditorProvider[]
   /** A Provider or model to open (from a Usage row). */
   focus?: { provider?: string; model?: string }
+  /** Show "Allow use from outside" (`provider_access`): user types, groups and users only. */
+  providerAccess?: boolean
 }
 
 type VisibilityChoice = 'unset' | ProviderVisibility
@@ -178,7 +180,32 @@ function ProviderCard({ mode, provider, body, onChange, focus }: {
 }
 
 /** The body of one policy: what this layer (or App) says about visibility, price coefficients and limits. */
-export function PolicyEditor({ mode, body, onChange, providers, focus }: PolicyEditorProps) {
+function ProviderAccessField({ value, onChange }: { value: boolean | undefined; onChange: (value: boolean | undefined) => void }) {
+  const { t } = useI18n()
+  const label = t('aiCenter.policy.providerAccess', 'Allow use from outside')
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl p-4" style={panelStyle} data-testid="policy-provider-access">
+      <span className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{label}</span>
+      <div className="sm:w-80">
+        <Segmented
+          label={label}
+          value={value === undefined ? 'unset' : value ? 'on' : 'off'}
+          onChange={(next) => onChange(next === 'unset' ? undefined : next === 'on')}
+          options={[
+            { value: 'unset', label: t('aiCenter.policy.providerAccess.unset', 'Not set') },
+            { value: 'on', label: t('aiCenter.policy.providerAccess.on', 'Allowed') },
+            { value: 'off', label: t('aiCenter.policy.providerAccess.off', 'Not allowed') },
+          ]}
+        />
+      </div>
+      <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+        {t('aiCenter.policy.providerAccessHint', 'Allowed: these users can create their own API Tokens for other software, and an account bound to another Zone’s DID can be used by that Zone’s AICC. Group tokens issued by an administrator do not need it. Off unless a policy turns it on.')}
+      </span>
+    </div>
+  )
+}
+
+export function PolicyEditor({ mode, body, onChange, providers, focus, providerAccess = false }: PolicyEditorProps) {
   const { t } = useI18n()
   const known = new Set(providers.map((provider) => provider.name))
   const knownModels = new Set(providers.flatMap((provider) => provider.models))
@@ -219,6 +246,7 @@ export function PolicyEditor({ mode, body, onChange, providers, focus }: PolicyE
               onChange={(price_coefficient) => onChange({ ...body, price_coefficient })}
             />
           </div>
+          {providerAccess && <ProviderAccessField value={body.provider_access} onChange={(provider_access) => onChange({ ...body, provider_access })} />}
         </>
       )}
       <div className="flex flex-col gap-2 rounded-xl p-4" style={panelStyle}>

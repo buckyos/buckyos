@@ -55,6 +55,7 @@ fn caller(facts: &AccountFacts, app_id: &str) -> AuthorizedCaller {
             mode: AiccAttributionMode::Direct,
             run_ref: None,
         },
+        external: None,
     }
 }
 
@@ -503,4 +504,274 @@ async fn c13_a_running_attempt_keeps_the_price_and_coefficients_it_was_admitted_
             .await,
         Some((0, CreditChargeStatus::Free))
     );
+}
+
+async fn issue(service: &PolicyService, who: &AuthorizedCaller, request: Value) -> Result<buckyos_api::ApiTokenCreateResponse, RPCErrors> {
+    service
+        .handle_api_token(who, buckyos_api::api_token_methods::API_TOKEN_CREATE, request)
+        .await
+        .map(|value| serde_json::from_value(value).unwrap())
+}
+
+fn group_token_caller(token: &buckyos_api::ApiTokenView) -> AuthorizedCaller {
+    let user_id = token.subject();
+    AuthorizedCaller {
+        tenant_id: user_id.clone(),
+        user_id,
+        app_id: Some(crate::service::identity::EXTERNAL_CALLER_APP.into()),
+        token: "bkai".into(),
+        principal: CallerPrincipal::GroupToken {
+            token_id: token.token_id.clone(),
+            group_id: token.group_id.clone().unwrap(),
+            issued_by: token.created_by.clone(),
+        },
+        external: Some(ExternalVia::ApiToken {
+            token_id: token.token_id.clone(),
+        }),
+    }
+}
+
+fn sub_token_caller(owner: &AuthorizedCaller, token: &buckyos_api::ApiTokenView) -> AuthorizedCaller {
+    let mut caller = owner.clone();
+    caller.app_id = Some(crate::service::identity::EXTERNAL_CALLER_APP.into());
+    if let CallerPrincipal::Account { operator_id, caller: target, .. } = &mut caller.principal {
+        *operator_id = Some(token.subject());
+        *target = crate::service::identity::EXTERNAL_CALLER_APP.into();
+    }
+    caller.external = Some(ExternalVia::ApiToken {
+        token_id: token.token_id.clone(),
+    });
+    caller
+}
+
+async fn upsert(fixture: &Fixture, who: &AuthorizedCaller, draft: Value) -> Result<AiccPolicyView, RPCErrors> {
+    call(&fixture.service, who, policy_methods::POLICY_UPSERT, json!({"draft": draft}))
+        .await
+        .map(|value| serde_json::from_value(value).unwrap())
+}
+
+#[tokio::test]
+async fn z1_group_token_is_an_independent_user_of_its_group() {
+    let fixture = fixture().await;
+    start_charging(&fixture).await;
+    let refused = issue(&fixture.service, &fixture.bob, json!({"name": "zone-a", "group_id": "students"})).await;
+    assert_eq!(code(refused.unwrap_err()), AiccErrorCode::PolicyDenied);
+    let missing = issue(&fixture.service, &fixture.admin, json!({"name": "zone-a", "group_id": "peers"})).await;
+    assert_eq!(code(missing.unwrap_err()), AiccErrorCode::InvalidRequest);
+    let created = issue(&fixture.service, &fixture.admin, json!({"name": "zone-a", "group_id": "students"}))
+        .await
+        .unwrap();
+    assert!(created.api_key.starts_with(&format!("bkai_{}_", created.token.token_id)));
+    assert_eq!(created.token.kind, buckyos_api::ApiTokenKind::Group);
+    assert_eq!(created.token.state, buckyos_api::ApiTokenState::Active);
+    assert_eq!(created.token.balance.as_deref(), Some("0"));
+    let token = group_token_caller(&created.token);
+    let principal = principal_of(&token).unwrap();
+    assert_eq!(principal.user_type, None);
+    assert_eq!(principal.subjects(), ["group:students"]);
+
+    // No type:* layer: nothing is open until the group's policy opens it.
+    let priced = llm_call("gpt-6@openrouter", "openai", "gpt-6");
+    assert_eq!(error_of(admit(&fixture, &token, &priced).await).code, AiccErrorCode::ResourceNotPermitted);
+    upsert(&fixture, &fixture.admin, json!({"subject": "group:students", "body": {"all_providers": true,
+        "limits": [{"period": "24h", "unit": "credit", "amount": "100"}]}}))
+    .await
+    .unwrap();
+    assert_eq!(error_of(admit(&fixture, &token, &priced).await).code, AiccErrorCode::CreditInsufficient);
+    let recharged: CreditEntryResponse = ok(&fixture.service, &fixture.admin, policy_methods::CREDIT_RECHARGE,
+        json!({"user_id": created.token.subject(), "recharge_id": "peer-1", "amount": "5"}))
+    .await;
+    assert_eq!(recharged.account.balance, "5");
+    let plan = admit(&fixture, &token, &priced).await.unwrap();
+    assert_eq!(plan.user_id, created.token.subject());
+    assert!(plan.price.needs_payment());
+    assert!(plan.counters.iter().any(|scope| scope.counter
+        == buckyos_api::LimitCounter::User { user_id: created.token.subject() }));
+
+    // `token:<id>` overrides its group like `user:` does for an account.
+    upsert(&fixture, &fixture.admin, json!({"subject": created.token.subject(), "body": {"price_coefficient": 0}}))
+        .await
+        .unwrap();
+    assert!(!admit(&fixture, &token, &priced).await.unwrap().price.needs_payment());
+    let balance: CreditAccount = ok(&fixture.service, &token, policy_methods::CREDIT_ACCOUNT_GET, json!({})).await;
+    assert_eq!(balance.balance, "5");
+    let accounts: buckyos_api::CreditAccountListResponse =
+        ok(&fixture.service, &fixture.admin, policy_methods::CREDIT_ACCOUNT_LIST, json!({})).await;
+    let listed = accounts.accounts.iter().find(|account| account.user_id == created.token.subject()).unwrap();
+    assert_eq!((listed.label.as_deref(), listed.balance.as_str()), (Some("zone-a"), "5"));
+    let error = upsert(&fixture, &fixture.admin, json!({"subject": created.token.subject(), "body": {"provider_access": true}}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::InvalidRequest);
+}
+
+#[tokio::test]
+async fn z1_sub_account_token_narrows_and_charges_its_account() {
+    let fixture = fixture().await;
+    start_charging(&fixture).await;
+    let refused = issue(&fixture.service, &fixture.bob, json!({"name": "script"})).await.unwrap_err();
+    assert_eq!(code(refused), AiccErrorCode::PolicyDenied);
+    upsert(&fixture, &fixture.admin, json!({"subject": "user:bob", "body": {"provider_access": true}}))
+        .await
+        .unwrap();
+    let effective: PolicyEffectiveResponse = ok(&fixture.service, &fixture.bob, policy_methods::POLICY_EFFECTIVE, json!({})).await;
+    assert_eq!((effective.provider_access, effective.provider_access_from.as_deref()), (true, Some("user:bob")));
+    let created = issue(&fixture.service, &fixture.bob, json!({"name": "script"})).await.unwrap();
+    assert_eq!(created.token.kind, buckyos_api::ApiTokenKind::SubAccount);
+    assert_eq!(created.token.owner_user_id.as_deref(), Some("bob"));
+    let token = sub_token_caller(&fixture.bob, &created.token);
+    let principal = principal_of(&token).unwrap();
+    assert!(principal.requires_provider_access);
+    assert_eq!(principal.sub_token.as_deref(), Some(created.token.token_id.as_str()));
+
+    let _: CreditEntryResponse = ok(&fixture.service, &fixture.admin, policy_methods::CREDIT_RECHARGE,
+        json!({"user_id": "bob", "recharge_id": "bob-1", "amount": "5"}))
+    .await;
+    let priced = llm_call("gpt-6@openrouter", "openai", "gpt-6");
+    assert_eq!(admit(&fixture, &token, &priced).await.unwrap().user_id, "bob");
+
+    // The owner narrows the token: hide a model, add a limit of its own.
+    let subject = created.token.subject();
+    let error = upsert(&fixture, &fixture.bob, json!({"subject": subject, "body": {"price_coefficient": 0}}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::InvalidRequest);
+    let view = upsert(&fixture, &fixture.bob, json!({"subject": subject, "body": {
+        "models": {"llama@local": {"visible": false}},
+        "limits": [{"period": "5h", "unit": "credit", "amount": "1"}]}}))
+    .await
+    .unwrap();
+    assert!(view.editable);
+    assert_eq!(error_of(admit(&fixture, &token, &llm_call("llama@local", "", "")).await).code,
+        AiccErrorCode::ResourceNotPermitted);
+    admit(&fixture, &fixture.bob, &llm_call("llama@local", "", "")).await.unwrap();
+    let plan = admit(&fixture, &token, &priced).await.unwrap();
+    assert!(plan.counters.iter().any(|scope| scope.counter
+        == buckyos_api::LimitCounter::Token { token_id: created.token.token_id.clone() }));
+    let sams = issue(&fixture.service, &fixture.sam, json!({"name": "x", "user_id": "bob"})).await.unwrap_err();
+    assert_eq!(code(sams), AiccErrorCode::PolicyDenied);
+    let error = upsert(&fixture, &fixture.sam, json!({"subject": subject, "body": {"models": {"llama@local": {"visible": false}}}}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::PolicyDenied);
+
+    // Turning provider_access off stops the token at once; it is not deleted.
+    let policies: PolicyListResponse =
+        ok(&fixture.service, &fixture.admin, policy_methods::POLICY_LIST, json!({"scope": "manage"})).await;
+    let user_bob = policies.policies.iter().find(|view| view.policy.subject.to_string() == "user:bob").unwrap();
+    let _: AiccPolicyView = ok(&fixture.service, &fixture.admin, policy_methods::POLICY_UPSERT, json!({
+        "draft": {"subject": "user:bob", "body": {"provider_access": false}},
+        "expected_version": user_bob.policy.version}))
+    .await;
+    let error = error_of(admit(&fixture, &token, &priced).await);
+    assert_eq!(error.code, AiccErrorCode::ResourceNotPermitted);
+    assert_eq!(error.details.unwrap()["reason"], "provider_access_disabled");
+    assert!(fixture.service.check_provider_access(&token).await.is_err());
+    assert!(fixture.service.check_provider_access(&fixture.bob).await.is_ok());
+    let listed: buckyos_api::ApiTokenListResponse = serde_json::from_value(
+        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({})).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed.tokens[0].state, buckyos_api::ApiTokenState::Suspended);
+
+    let foreign = fixture
+        .service
+        .handle_api_token(&fixture.sam, buckyos_api::api_token_methods::API_TOKEN_REVOKE,
+            json!({"token_id": created.token.token_id}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(foreign), AiccErrorCode::InvalidRequest);
+    let revoked: buckyos_api::ApiTokenRevokeResponse = serde_json::from_value(
+        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_REVOKE,
+            json!({"token_id": created.token.token_id})).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(revoked.token.state, buckyos_api::ApiTokenState::Revoked);
+    let listed: buckyos_api::ApiTokenListResponse = serde_json::from_value(
+        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({})).await.unwrap(),
+    )
+    .unwrap();
+    assert!(listed.tokens.is_empty());
+    let others = fixture
+        .service
+        .handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({"user_id": "sam"}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(others), AiccErrorCode::PolicyDenied);
+}
+
+#[tokio::test]
+async fn z1_provider_access_is_a_user_side_switch() {
+    let fixture = fixture().await;
+    for subject in ["app:writer", "user_app:bob/writer"] {
+        let error = upsert(&fixture, &fixture.admin, json!({"subject": subject, "body": {"provider_access": true}}))
+            .await
+            .unwrap_err();
+        assert_eq!(code(error), AiccErrorCode::InvalidRequest, "{subject}");
+    }
+    upsert(&fixture, &fixture.admin, json!({"subject": "group:students", "body": {"provider_access": true}}))
+        .await
+        .unwrap();
+    let effective: PolicyEffectiveResponse =
+        ok(&fixture.service, &fixture.admin, policy_methods::POLICY_EFFECTIVE, json!({"user_id": "sam"})).await;
+    assert_eq!((effective.provider_access, effective.provider_access_from.as_deref()), (true, Some("group:students")));
+    upsert(&fixture, &fixture.admin, json!({"subject": "user:sam", "body": {"provider_access": false}}))
+        .await
+        .unwrap();
+    let effective: PolicyEffectiveResponse =
+        ok(&fixture.service, &fixture.admin, policy_methods::POLICY_EFFECTIVE, json!({"user_id": "sam"})).await;
+    assert_eq!((effective.provider_access, effective.provider_access_from.as_deref()), (false, Some("user:sam")));
+    let effective: PolicyEffectiveResponse =
+        ok(&fixture.service, &fixture.bob, policy_methods::POLICY_EFFECTIVE, json!({})).await;
+    assert_eq!((effective.provider_access, effective.provider_access_from), (false, None));
+}
+
+#[tokio::test]
+async fn z1_api_keys_authenticate_by_hash_and_stop_when_revoked_or_expired() {
+    let storage = Arc::new(AiccStorage::open("sqlite::memory:", RdbBackend::Sqlite).await.unwrap());
+    let admin = account("alice", UserType::Admin, &[]);
+    let bob = account("bob", UserType::User, &[]);
+    let directory = Arc::new(Directory { accounts: vec![admin.clone(), bob.clone()] });
+    let service = PolicyService::new(storage.clone(), directory.clone());
+    let authorizer = crate::service::RuntimeAuthorizer::new(directory).with_api_tokens(storage.clone());
+    let context = |token: &str| {
+        let mut context = RPCContext::default();
+        context.token = Some(token.to_string());
+        context
+    };
+    let group = issue(&service, &caller(&admin, "system:control-panel"), json!({"name": "zone-a", "group_id": "students"}))
+        .await
+        .unwrap();
+    let caller_of = authorizer.authorize_opened(&context(&group.api_key), "read", "obj://config/services/aicc/info").await.unwrap();
+    assert_eq!(caller_of.user_id, group.token.subject());
+    assert!(matches!(caller_of.principal, CallerPrincipal::GroupToken { ref issued_by, .. } if issued_by == "alice"));
+    assert_eq!(caller_of.bucket_owner().as_deref(), Some("alice"));
+    assert!(caller_of.is_external());
+    let refused = authorizer.authorize(&context(&group.api_key), "read", "obj://config/services/aicc/info").await.unwrap_err();
+    assert_eq!(code(refused), AiccErrorCode::PolicyDenied);
+    let mut forged = group.api_key.clone();
+    let last = forged.pop().unwrap();
+    forged.push(if last == '0' { '1' } else { '0' });
+    assert!(matches!(
+        authorizer.authorize_opened(&context(&forged), "read", "obj://config/services/aicc/info").await,
+        Err(RPCErrors::InvalidToken(_))
+    ));
+    let expiring = issue(&service, &caller(&admin, "system:control-panel"),
+        json!({"name": "soon", "user_id": "bob", "expires_at_ms": now_i64() + 50}))
+    .await
+    .unwrap();
+    let sub = authorizer.authorize_opened(&context(&expiring.api_key), "read", "obj://config/services/aicc/info").await.unwrap();
+    assert_eq!(sub.user_id, "bob");
+    assert_eq!(sub.attribution().operator_id, Some(expiring.token.subject()));
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(matches!(
+        authorizer.authorize_opened(&context(&expiring.api_key), "read", "obj://config/services/aicc/info").await,
+        Err(RPCErrors::InvalidToken(_))
+    ));
+    storage.revoke_api_token(&group.token.token_id, now_i64()).await.unwrap();
+    assert!(matches!(
+        authorizer.authorize_opened(&context(&group.api_key), "read", "obj://config/services/aicc/info").await,
+        Err(RPCErrors::InvalidToken(_))
+    ));
+    assert!(storage.api_token(&group.token.token_id).await.unwrap().unwrap().last_used_at_ms.is_some());
 }

@@ -1,7 +1,11 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Check, ChevronDown, Eye, EyeOff, MapPin } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
 import type { ProviderSetupCatalog, WizardDraft } from '../../../../../api/aicc_mgr'
+import { Segmented } from '../../policy/PolicyWidgets'
+import { ZONE_AICC_PROFILE, baseUrlHost, zoneAiccBaseUrl, zoneAiccHost } from './zoneAicc'
+import { CopyValue } from '../../shared/CopyValue'
+import { fetchZoneDevices } from '../../../../../api/settings'
 
 interface StepConnectionProps {
   draft: WizardDraft
@@ -179,6 +183,90 @@ function EditableUrlCombobox({
   )
 }
 
+/** Another Zone's AICC: sign in to it as this Zone (no key), or its endpoint and an API Token it issued. */
+function ZoneAiccConnection({ draft, onUpdate }: Omit<StepConnectionProps, 'catalog'>) {
+  const { t } = useI18n()
+  const login = draft.auth_mode === 'dynamic_login'
+  const [zone, setZone] = useState(() => (login ? baseUrlHost(draft.base_url) : ''))
+  const [ownerDid, setOwnerDid] = useState<string | null>(null)
+  const host = login ? zoneAiccHost(zone) : baseUrlHost(draft.base_url)
+  useEffect(() => {
+    let live = true
+    void fetchZoneDevices().then(({ data }) => { if (live) setOwnerDid(data?.owner_did ?? null) }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
+  return (
+    <div className="flex flex-col gap-4" data-testid="zone-aicc-connection" data-mode={login ? 'zone' : 'token'}>
+      <Segmented
+        testId="zone-aicc-mode"
+        label={t('aiCenter.wizard.zoneAicc.mode', 'How to connect')}
+        value={login ? 'zone' : 'token'}
+        onChange={(next) => {
+          if (next === 'zone') {
+            const typed = zoneAiccHost(zone)
+            onUpdate({ auth_mode: 'dynamic_login', api_key: '', base_url: typed ? zoneAiccBaseUrl(typed) : '' })
+          } else {
+            onUpdate({ auth_mode: 'api_key', base_url: draft.base_url })
+          }
+        }}
+        options={[
+          { value: 'zone', label: t('aiCenter.wizard.zoneAicc.modeZone', 'Other Zone (no key needed)') },
+          { value: 'token', label: t('aiCenter.wizard.zoneAicc.modeToken', 'Endpoint + token') },
+        ]}
+      />
+      {login ? (
+        <>
+          <InputField
+            label={t('aiCenter.wizard.zoneAicc.zone', 'The other Zone')}
+            value={zone}
+            onChange={(value) => {
+              setZone(value)
+              const typed = zoneAiccHost(value)
+              onUpdate({ base_url: typed ? zoneAiccBaseUrl(typed) : '' })
+            }}
+            placeholder="zone-b.example.com · did:web:zone-b.example.com"
+            required
+          />
+          {zone.trim() && !host && <p className="-mt-2 text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.wizard.zoneAicc.zoneInvalid', 'Enter a host name such as zone-b.example.com, or did:web: followed by it.')}</p>}
+          <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
+            {t('aiCenter.wizard.zoneAicc.zoneHint', 'No key is exchanged: this Zone signs in with its owner’s DID. The other Zone’s administrator first binds exactly this DID to an account (Users & Agents) and turns on “Allow use from outside” for it.')}
+          </p>
+          {ownerDid && <CopyValue testId="zone-aicc-owner-did" label={t('aiCenter.wizard.zoneAicc.ownerDid', 'This Zone’s owner DID')} value={ownerDid} />}
+        </>
+      ) : (
+        <>
+          <InputField
+            label={t('aiCenter.wizard.zoneAicc.endpoint', 'Endpoint')}
+            value={draft.base_url}
+            onChange={(value) => onUpdate({ base_url: value.trim() })}
+            placeholder="https://zone-b.example.com/kapi/aicc"
+            required
+          />
+          <InputField
+            label={t('aiCenter.wizard.zoneAicc.token', 'API Token')}
+            value={draft.api_key}
+            onChange={(value) => onUpdate({ api_key: value })}
+            type="password"
+            placeholder="bkai_…"
+            required
+          />
+          <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
+            {t('aiCenter.wizard.zoneAicc.tokenHint', 'The other Zone’s administrator issues the endpoint and token in AI Center › API Tokens.')}
+          </p>
+        </>
+      )}
+      <p className="rounded-lg px-3 py-2 text-xs leading-5" data-testid="zone-aicc-privacy" style={{ background: 'color-mix(in srgb, var(--cp-warning) 12%, var(--cp-surface))', color: 'var(--cp-text)' }}>
+        {t('aiCenter.wizard.zoneAicc.privacy', 'The other Zone’s administrator can see what goes through this Provider: the prompts, images and files that people here send to its models.')}
+      </p>
+      {host && (
+        <p className="text-xs leading-5" data-testid="zone-aicc-currency" style={{ color: 'var(--cp-muted)' }}>
+          {t('aiCenter.wizard.zoneAicc.currency', 'Its cost is reported in the other Zone’s AI Credit ({{currency}}). Set a rate for that currency on the Price list, or its models stay unpriced for users who pay.', { currency: `credit:${host}` })}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps) {
   const { t } = useI18n()
   const [showPolicyRegion, setShowPolicyRegion] = useState(
@@ -211,6 +299,20 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
       : [{ key: 'unknown', url: profile.base_url, label: t('aiCenter.wizard.defaultEndpoint', 'Default') }]
     : []
   const selectedEndpointHint = profile?.endpoint_hints[draft.region ?? 'unknown']
+
+  if (providerType === ZONE_AICC_PROFILE) {
+    return (
+      <div className="flex flex-col gap-4 max-w-lg">
+        <InputField
+          label={t('aiCenter.wizard.instanceName', 'Instance Name')}
+          value={draft.provider_instance_name ?? ''}
+          onChange={(v) => onUpdate({ provider_instance_name: v })}
+          placeholder="zone-b"
+        />
+        <ZoneAiccConnection draft={draft} onUpdate={onUpdate} />
+      </div>
+    )
+  }
 
   const updateBaseUrl = (baseUrl: string, selectedRegion?: string) => {
     const endpoint = selectedRegion

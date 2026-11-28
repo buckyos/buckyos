@@ -89,7 +89,9 @@ pub(crate) fn resolve_sn_provider_instance_with_config(
 ) -> ProviderResult<ResolvedSnProviderInstance> {
     input.auth.validate()?;
     let mut connection_contract = connection_contract.clone();
-    if input.auth.mode() == ProviderAuthMode::DynamicLogin {
+    if input.auth.mode() == ProviderAuthMode::DynamicLogin
+        && profile.provider_profile_id == SN_PROVIDER_PROFILE_ID
+    {
         connection_contract.account = ProviderFieldSchema::required();
     }
     let connection = connection_contract.resolve(ProviderConnectionInput {
@@ -307,6 +309,8 @@ fn parse_sn_models(
                 api_types: None,
                 supported_features: None,
                 unsupported_features: BTreeSet::new(),
+                identity: None,
+                variants: None,
                 remote_methods: None,
                 availability: ModelAvailability::Available,
                 deprecated: false,
@@ -412,8 +416,8 @@ impl SnCredentialBroker {
                 "SN dynamic credential reference does not match its instance".to_owned(),
             ));
         }
-        if instance.runtime.provider_profile_id != SN_PROVIDER_PROFILE_ID
-            || instance.runtime.account.is_none()
+        if instance.runtime.provider_profile_id == SN_PROVIDER_PROFILE_ID
+            && instance.runtime.account.is_none()
         {
             return Err(ProviderError::InvalidConfiguration(
                 "SN dynamic login instance identity is invalid".to_owned(),
@@ -445,11 +449,15 @@ impl SnCredentialBroker {
                     .await
             }
             ProviderAuthConfig::DynamicLogin { .. } => {
-                let user_name = instance.runtime.account.as_deref().ok_or_else(|| {
-                    ProviderError::InvalidConfiguration(
-                        "SN dynamic login requires an account".to_owned(),
-                    )
-                })?;
+                let user_name = match instance.runtime.account.as_deref() {
+                    Some(account) => account,
+                    None if instance.runtime.provider_profile_id != SN_PROVIDER_PROFILE_ID => "",
+                    None => {
+                        return Err(ProviderError::InvalidConfiguration(
+                            "SN dynamic login requires an account".to_owned(),
+                        ))
+                    }
+                };
                 let context = instance.auth.dynamic_login_context(
                     instance.runtime.provider_instance_name.clone(),
                     user_name,
@@ -482,6 +490,18 @@ impl CredentialResolver for SnCredentialBroker {
             return self.resolve(&instance).await;
         }
         self.api_key_resolver.resolve(descriptor, reference).await
+    }
+
+    async fn invalidate(&self, reference: &CredentialReference) {
+        let instance = self
+            .dynamic_instances
+            .read()
+            .await
+            .get(&reference.reference)
+            .map(|instance| instance.runtime.provider_instance_name.clone());
+        if let Some(name) = instance {
+            self.dynamic_resolver.invalidate(&name).await;
+        }
     }
 }
 
@@ -545,6 +565,11 @@ impl DynamicLoginCredentialResolver for SnDynamicLoginResolver {
                 "SN dynamic login only supports login_profile={}",
                 self.supported_login_profile
             )));
+        }
+        if context.user_name.is_empty() {
+            return Err(ProviderError::InvalidConfiguration(
+                "SN dynamic login requires an account".to_owned(),
+            ));
         }
         let slot = self.slot(context.cache_key()).await;
         let mut cached = slot.lock().await;
@@ -1110,6 +1135,8 @@ mod tests {
                     api_types: None,
                     supported_features: None,
                     unsupported_features: BTreeSet::new(),
+                    identity: None,
+                    variants: None,
                     remote_methods: None,
                     availability: ModelAvailability::Available,
                     deprecated: false,
@@ -1264,6 +1291,8 @@ mod tests {
                         api_types: None,
                         supported_features: None,
                         unsupported_features: BTreeSet::new(),
+                        identity: None,
+                        variants: None,
                         remote_methods: None,
                         availability: ModelAvailability::Available,
                         deprecated: false,

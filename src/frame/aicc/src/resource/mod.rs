@@ -52,6 +52,10 @@ pub(crate) struct ResourceAccessContext {
     /// The App the call's artifacts are filed under (`AuthorizedCaller::artifact_app`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    /// The account whose buckets keep the artifacts when the tenant cannot
+    /// own one (a group API Token: its issuer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket_owner: Option<String>,
 }
 
 impl ResourceAccessContext {
@@ -65,6 +69,7 @@ impl ResourceAccessContext {
             caller_id: caller_id.into(),
             request_id: request_id.into(),
             app_id: None,
+            bucket_owner: None,
         };
         if context.tenant_id.trim().is_empty()
             || context.caller_id.trim().is_empty()
@@ -82,6 +87,11 @@ impl ResourceAccessContext {
         self.app_id = app_id;
         self
     }
+
+    pub fn with_bucket_owner(mut self, bucket_owner: Option<String>) -> Self {
+        self.bucket_owner = bucket_owner;
+        self
+    }
 }
 
 /// Where a written artifact is retained: one of AICC's buckets of the call's
@@ -94,7 +104,8 @@ pub(crate) struct ArtifactTarget {
 
 impl ArtifactTarget {
     pub fn new(context: &ResourceAccessContext, bucket: &str) -> Result<Self, ResourceError> {
-        let bucket = BucketId::user(AICC_SERVICE_SERVICE_NAME, &context.tenant_id, bucket)
+        let owner = context.bucket_owner.as_deref().unwrap_or(&context.tenant_id);
+        let bucket = BucketId::user(AICC_SERVICE_SERVICE_NAME, owner, bucket)
             .map_err(|_| {
                 ResourceError::new(
                     ResourceFailure::Unauthorized,
@@ -599,6 +610,12 @@ pub(crate) struct StoredFile {
     attributes: Map<String, Value>,
     /// `obj://bucket/...` of the binding that retains a written artifact.
     bucket_ref: Option<String>,
+}
+
+impl StoredFile {
+    pub(crate) fn mime(&self) -> Option<&str> {
+        self.mime.as_deref()
+    }
 }
 
 /// Request-owned lease. Clones share renewal; dropping the last guard releases
@@ -2282,6 +2299,21 @@ mod tests {
 
     fn context() -> ResourceAccessContext {
         ResourceAccessContext::new("tenant", "caller", "request").unwrap()
+    }
+
+    #[test]
+    fn a_group_token_files_its_artifacts_in_its_issuers_bucket() {
+        let token = ResourceAccessContext::new("token:0123456789abcdef", "token:0123456789abcdef", "r")
+            .unwrap()
+            .with_app(Some("token-0123456789abcdef".into()));
+        assert!(ArtifactTarget::new(&token, AICC_BUCKET_OUTPUTS).is_err());
+        let target = ArtifactTarget::new(
+            &token.with_bucket_owner(Some("alice".into())),
+            AICC_BUCKET_OUTPUTS,
+        )
+        .unwrap();
+        assert_eq!(target.bucket.owner, "alice");
+        assert_eq!(target.app_id.as_deref(), Some("token-0123456789abcdef"));
     }
 
     fn obj_id_for(file: &FileObject) -> ObjId {

@@ -37,6 +37,9 @@ export function PolicyBodySummary({ body }: { body: PolicyBody }) {
   if (body.price_coefficient !== undefined) top.push(t('aiCenter.policy.summary.coefficient', 'Coefficient {{value}}', { value: coefficient(body.price_coefficient) ?? '' }))
   if (body.limits?.length) top.push(<Limits key="limits" limits={body.limits} />)
   if (top.length) rows.push({ key: '', label: t('aiCenter.policy.resource.all', 'All models'), parts: top })
+  if (body.provider_access !== undefined) {
+    rows.push({ key: '\u0000provider_access', label: t('aiCenter.policy.providerAccess', 'Allow use from outside'), parts: [body.provider_access ? t('aiCenter.policy.providerAccess.on', 'Allowed') : t('aiCenter.policy.providerAccess.off', 'Not allowed')] })
+  }
   for (const [name, entry] of Object.entries(body.providers ?? {})) {
     rows.push({ key: name, label: name, parts: [visibility(entry.visible), coefficient(entry.price_coefficient), entry.limits?.length ? <Limits key="limits" limits={entry.limits} /> : null].filter(Boolean) })
   }

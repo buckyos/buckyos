@@ -128,7 +128,10 @@ Agent identity 与承载它的 runtime App 是两个独立对象：
 |---|---|---|
 | `user.list` | 已登录 | 列出用户（可选 `include_deleted`）；每项附带公开 profile 投影中的 `did` 与 `avatar`（遵守 `to_public_profile()` 可见性），以及 `groups`、`allow_password_change` / `allow_contact_edit`（覆盖值，可为 null）和生效值 `can_change_password` / `can_edit_contacts` |
 | `user.get` | 本人/Admin | 取单用户详情（含 `groups`，`allow_password_change` / `allow_contact_edit` 为生效值）；profile 私有扩展中的 `contact` / `did_document` 仅本人或 Admin 可见 |
-| `user.create` | **Admin** | 事务创建 settings+doc+key+profile；`user_type` 只接受 `user` / `limited`（Admin 经 `user.change_type` 提升）；可选 `groups`（已定义的系统用户组 id）、`allow_password_change`、`allow_contact_edit`；随后刷新 RBAC 并通知 msg-center |
+| `user.create` | **Admin** | 事务创建 settings+doc+key+profile；`user_type` 只接受 `user` / `limited`（Admin 经 `user.change_type` 提升）；可选 `groups`（已定义的系统用户组 id）、`allow_password_change`、`allow_contact_edit`；随后刷新 RBAC 并通知 msg-center。可选 `bound_did`：同一事务把另一个 Zone 的 DID 绑定到新账号（同 `user.did_binding.add`），此时须为 Control Panel 会话、`password_hash` 可省（`password_state: unset`），结果多一个 `bound_did` |
+| `user.did_binding.add` | **Admin**（Control Panel 会话） | `{ user_id, did }`：把另一个 Zone 的 DID 绑定到已有账号（类型不限，Root、已删除除外），写 `native_login_binding` 与 `services/control_panel/did_bindings/<sha256(did)>`；不要求对方 OwnerDocument 绑定本 Zone，但 DID 须能解析到归属 Zone、不属于本 Zone、没有对应账号，OAuth 合成 DID 不行，主机名按 `did:web:<host>`。返回 `{ ok, binding: { did, user_id, created_by, created_at } }`。对方 Zone 的设备之后可以用这个 DID 跨 Zone 登录 `aicc`（[用户类型](../../product/users_and_agents/UserType.md) §3.1） |
+| `user.did_binding.remove` | **Admin**（Control Panel 会话） | `{ did }`：移除管理员做的绑定（账号保留），返回 `{ ok, binding }`；已签发的会话在下次续期时结束 |
+| `user.did_binding.list` | **Admin**（Control Panel 会话） | `{ user_id? }` → `{ bindings: [{ did, user_id, created_by, created_at }] }`，按 `user_id`、`did` 排序；邀请入驻写的绑定不在其中（账号的 DID 文档就是那个 DID） |
 | `user.update` | 本人/Admin | 改 profile 中的显示名等 |
 | `user.update_contact` | 本人/Admin | 改 profile 私有扩展中的 DID/tags/消息平台绑定；传 `groups` 会被拒绝（系统用户组由 `user_group.set_members` 管理） |
 | `user.profile.get` / `user.profile.set` | 本人/Admin | `users/{uid}/profile` 中的私有 profile（DID profile 只读，响应中两源合并：本地显式字段优先，DID 文档 `profile`/`meta` 只补本地为空的字段）。`set` 的文本字段三态：省略=不改、`null` 或空串=清除（回落到 DID 文档值）、字符串=设置；`avatar` 只接受 ≤192px、≤512KB 的 base64 PNG/JPEG/WebP data URL。保存后通知 msg-center 重新同步 Zone 联系人 |

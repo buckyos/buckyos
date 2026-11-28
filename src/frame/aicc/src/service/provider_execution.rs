@@ -515,6 +515,39 @@ impl RuntimeProviderExecutionPort {
         Ok(retry)
     }
 
+    /// The bytes of an artifact one of the caller's own calls produced
+    /// (`artifact/open` by `obj_id`); another caller's object is "not found".
+    pub(crate) async fn open_artifact_object(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        obj_id: &str,
+    ) -> Result<crate::protocol::ArtifactUrlReader, AiccError> {
+        let not_found = || AiccError::new(AiccErrorCode::ResourceInvalid, "the artifact was not found");
+        let owner = self.storage.artifact_owner(obj_id).await.map_err(|_| {
+            AiccError::new(AiccErrorCode::InternalError, "artifact owner lookup failed")
+        })?;
+        if owner.as_ref().map(|(tenant, user)| (tenant.as_str(), user.as_str())) != Some((tenant_id, user_id)) {
+            return Err(not_found());
+        }
+        let object = ndn_lib::ObjId::new(obj_id).map_err(|_| not_found())?;
+        let stored = self
+            .resource_store
+            .inspect(&object)
+            .await
+            .map_err(|_| not_found())?;
+        let bytes = self
+            .resource_store
+            .read(&object, ResourceLimits::default().max_single_bytes)
+            .await
+            .map_err(|error| AiccError::new(AiccErrorCode::ResourceInvalid, error.to_string()))?;
+        Ok(crate::protocol::ArtifactUrlReader {
+            content_type: stored.mime().map(str::to_owned),
+            content_length: Some(bytes.len() as u64),
+            body: Box::pin(futures_util::stream::once(async move { Ok(Bytes::from(bytes)) })),
+        })
+    }
+
     pub(crate) async fn open_artifact_url_reader(
         &self,
         tenant_id: &str,
@@ -1736,6 +1769,30 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                     result = self.start_once(&attempted_call, &cancellation).await;
                 }
                 Err(error) => result = Err(ProviderStartFailure::before_accept(error, false)),
+            }
+        }
+        if attempted_call.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID
+            && result.as_ref().err().is_some_and(|failure| {
+                failure.error.kind == ProtocolErrorKind::Authentication
+            })
+        {
+            // The other AICC refused the session or token: a cross-Zone login
+            // signs in again, once (§4.14); a refused API key fails again.
+            let snapshot = self.runtime.capture().await;
+            if let Some(provider) = snapshot.providers.get(&call.provider_instance_name) {
+                provider.credential_rejected().await;
+                if let Ok(credential) = provider
+                    .resolve_client_credential(&attempted_call.protocol_adapter_id)
+                    .await
+                {
+                    log::warn!(
+                        "upstream AICC refused the credential; signing in again once: provider={} model={}",
+                        call.provider_instance_name,
+                        call.exact_model
+                    );
+                    attempted_call.context.credential = Some(credential);
+                    result = self.start_once(&attempted_call, &cancellation).await;
+                }
             }
         }
         let result = match result {

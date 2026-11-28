@@ -51,8 +51,8 @@ function EntryDialog({ api, account, onClose, onDone, kind }: EntryDialogProps &
     }
   }
   const title = kind === 'recharge'
-    ? t('aiCenter.credit.rechargeTitle', 'Recharge AI Credit for {{user}}', { user: account.user_id })
-    : t('aiCenter.credit.adjustTitle', 'Adjust AI Credit of {{user}}', { user: account.user_id })
+    ? t('aiCenter.credit.rechargeTitle', 'Recharge AI Credit for {{user}}', { user: account.label ?? account.user_id })
+    : t('aiCenter.credit.adjustTitle', 'Adjust AI Credit of {{user}}', { user: account.label ?? account.user_id })
   return (
     <Modal title={title} onClose={onClose} busy={busy} testId={kind === 'recharge' ? 'credit-recharge' : 'credit-adjust'}>
       <div className="mb-4 grid grid-cols-2 gap-3">
@@ -199,7 +199,7 @@ export function LedgerList({ api, userId, generation = 0 }: { api: PolicyApi; us
 export function LedgerPanel({ api, account, onClose, onRecharge, onAdjust, generation }: { api: PolicyApi; account: CreditAccount; onClose: () => void; onRecharge?: () => void; onAdjust?: () => void; generation: number }) {
   const { t } = useI18n()
   return (
-    <SidePanel title={t('aiCenter.credit.ledgerTitle', 'AI Credit of {{user}}', { user: account.user_id })} onClose={onClose} testId="credit-ledger-panel">
+    <SidePanel title={t('aiCenter.credit.ledgerTitle', 'AI Credit of {{user}}', { user: account.label ?? account.user_id })} onClose={onClose} testId="credit-ledger-panel">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-end gap-4">
           <Field label={t('aiCenter.credit.balance', 'AI Credit balance')}><span className="text-2xl"><CreditAmount value={account.balance} strong /></span></Field>

@@ -213,6 +213,8 @@ impl ProviderDiscovery for OpenRouterDiscovery {
                     api_types: Some(api_types),
                     supported_features: Some(supported_features),
                     unsupported_features: BTreeSet::new(),
+                    identity: None,
+                    variants: None,
                     remote_methods: Some(remote_methods),
                     availability,
                     deprecated: model.expiration_date.is_some(),

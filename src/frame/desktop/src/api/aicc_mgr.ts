@@ -145,6 +145,7 @@ const BUILTIN_PROVIDER_NAMES: Array<[ProviderType, string, string, string, strin
   ['doubao-speech', 'Doubao Speech (Volcengine Doubao Voice)', 'https://openspeech.bytedance.com/api/v3/tts', 'doubao-speech'],
   ['doubao-agent-plan', 'Doubao (Volcengine Ark Agent Plan)', 'https://ark.cn-beijing.volces.com/api/plan/v3', 'openai-responses', ['doubao-media', 'doubao-speech']],
   ['bailian', '阿里云百炼', 'https://{workspace}.{region}.maas.aliyuncs.com/compatible-mode/v1', 'bailian-responses', ['legacy-openai-chat-completions', 'bailian-media']],
+  ['zone-aicc', 'BuckyOS AICC', 'https://<zone>/kapi/aicc', 'aicc-krpc'],
 ]
 
 const PROVIDER_INFLUENCE_ORDER = new Map<ProviderType, number>(
@@ -204,7 +205,7 @@ const MOCK_PROVIDER_SETUP_CATALOG: ProviderSetupCatalog = {
     extra_protocol_adapters,
     discovery_behavior_id: provider_profile_id === 'doubao-speech' || provider_profile_id === 'fal'
       ? 'catalog-only'
-      : `${provider_profile_id}-models`,
+      : provider_profile_id === 'zone-aicc' ? 'aicc-models' : `${provider_profile_id}-models`,
     provider_rules_id: provider_profile_id,
     rules_catalog: {
       format: 'buckyos.aicc.provider-rules-catalog', schema_version: 1, schema_revision: 1,
@@ -1560,6 +1561,8 @@ function slugify(value: string): string {
 
 function toProviderWritePayload(draft: WizardDraft): Record<string, unknown> {
   const providerType = draft.provider_profile_id ?? 'custom'
+  // A BuckyOS AICC without a key: this Zone signs in to the other Zone with its owner's DID.
+  const zoneLogin = providerType === 'zone-aicc' && draft.auth_mode === 'dynamic_login'
   return {
     provider_instance_name: draft.provider_instance_name ?? defaultProviderInstanceName(providerType, draft.display_name),
     provider_type: 'cloud_api',
@@ -1573,13 +1576,19 @@ function toProviderWritePayload(draft: WizardDraft): Record<string, unknown> {
         .map(([operation, url]) => [operation, url.trim()])
         .filter(([, url]) => url.length > 0),
     ),
-    credentials: toCredential(draft.api_key),
+    // dynamic_login needs a runtime credential; AICC fills it by signing in across Zones.
+    credentials: zoneLogin ? { session: { runtime_ref: 'runtime://zone-aicc-login' } } : toCredential(draft.api_key),
+    ...(zoneLogin ? { auth: { mode: 'dynamic_login', login_profile: 'zone-aicc', login_endpoint: urlOrigin(draft.base_url) } } : {}),
     region: draft.region?.trim() || undefined,
     workspace: draft.workspace?.trim() || undefined,
     account: draft.account?.trim() || undefined,
     instance_rules: toProviderInstanceRules(draft),
     auto_sync_models: draft.auto_sync_models,
   }
+}
+
+function urlOrigin(url: string): string {
+  try { return new URL(url.trim()).origin } catch { return url.trim() }
 }
 
 function toCredential(apiKey: string): Record<string, unknown> {

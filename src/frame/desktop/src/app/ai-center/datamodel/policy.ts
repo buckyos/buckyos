@@ -5,6 +5,7 @@
 import type {
   AiccPolicy,
   AiccPolicyView,
+  ApiTokenKind,
   CreditInsufficientDetails,
   EffectiveLimit,
   LimitPeriod,
@@ -22,6 +23,12 @@ import type {
 export type {
   AiccPolicy,
   AiccPolicyView,
+  ApiTokenCreateRequest,
+  ApiTokenCreateResponse,
+  ApiTokenKind,
+  ApiTokenListRequest,
+  ApiTokenState,
+  ApiTokenView,
   CreditAccount,
   CreditCharge,
   CreditChargeStatus,
@@ -219,7 +226,7 @@ export function modelLimitStatus(limits: EffectiveLimit[], exactModel: string): 
 
 // ---------- Subjects ----------
 
-export type SubjectKind = 'type' | 'group' | 'user' | 'app' | 'user_app'
+export type SubjectKind = 'type' | 'group' | 'user' | 'app' | 'user_app' | 'token'
 
 export interface SubjectParts { kind: SubjectKind; id: string; userId?: string; appId?: string }
 
@@ -234,6 +241,7 @@ export function parseSubject(subject: string): SubjectParts | null {
     case 'group': return { kind, id: rest }
     case 'user': return rest.includes('/') ? null : { kind, id: rest, userId: rest }
     case 'app': return { kind, id: rest, appId: rest }
+    case 'token': return { kind, id: rest }
     case 'user_app': {
       const slash = rest.indexOf('/')
       if (slash <= 0 || slash === rest.length - 1) return null
@@ -248,9 +256,19 @@ export function isAppSide(subject: string): boolean {
   return subject.startsWith('app:') || subject.startsWith('user_app:')
 }
 
-const KIND_ORDER: Record<SubjectKind, number> = { type: 0, group: 1, user: 2, app: 3, user_app: 4 }
+const KIND_ORDER: Record<SubjectKind, number> = { type: 0, group: 1, user: 2, app: 3, user_app: 4, token: 5 }
 
-/** UserType groups first (admin, user, limited), then system groups, users, Apps and users' Apps. */
+/** `provider_access` ("allow use from outside") is written on UserType groups, system groups and users only. */
+export function allowsProviderAccess(subject: string): boolean {
+  const kind = parseSubject(subject)?.kind
+  return kind === 'type' || kind === 'group' || kind === 'user'
+}
+
+export function tokenSubject(tokenId: string): string {
+  return `token:${tokenId}`
+}
+
+/** UserType groups first (admin, user, limited), then system groups, users, Apps, users' Apps and API Tokens. */
 export function sortSubjects(subjects: string[]): string[] {
   const typeOrder = USER_TYPE_SUBJECTS as readonly string[]
   return [...subjects].sort((a, b) => {
@@ -302,6 +320,7 @@ export function normalizeBody(body: PolicyBody): PolicyBody {
       return compact ? [[name, compact] as const] : []
     })
   if (models.length) out.models = Object.fromEntries(models)
+  if (body.provider_access !== undefined) out.provider_access = body.provider_access
   return out
 }
 
@@ -366,12 +385,16 @@ export function restrictBody(body: PolicyBody, mode: EditorMode): PolicyBody {
   return normalizeBody(out)
 }
 
-/** `user_side`: UserType groups, system groups and users; `app_side`: an administrator's App or user + App
- * policy; `own_app`: a user's own policy on one of their Apps. */
+/** `user_side`: UserType groups, system groups, users and group API Tokens; `app_side`: an administrator's App or
+ * user + App policy, or a narrowing policy on a sub-account API Token; `own_app`: a user's own policy on one of
+ * their Apps or API Tokens. */
 export type EditorMode = 'user_side' | 'app_side' | 'own_app'
 
-export function editorModeOf(subject: string, source: 'admin' | 'user'): EditorMode {
+/** `tokenKind`: the kind of the API Token of a `token:` subject (a group token is its own user; a sub-account token
+ * only narrows its account). */
+export function editorModeOf(subject: string, source: 'admin' | 'user', tokenKind?: ApiTokenKind): EditorMode {
   if (source === 'user') return 'own_app'
+  if (parseSubject(subject)?.kind === 'token') return tokenKind === 'group' ? 'user_side' : 'app_side'
   return isAppSide(subject) ? 'app_side' : 'user_side'
 }
 
@@ -380,7 +403,7 @@ export function providerVisibilityChoices(mode: EditorMode): (ProviderVisibility
   return mode === 'user_side' ? [undefined, 'all_models', 'selected_models', 'hidden'] : [undefined, 'selected_models', 'hidden']
 }
 
-export interface BodySummary { allProviders: boolean; coefficient?: number; providers: number; hiddenProviders: number; models: number; limits: number }
+export interface BodySummary { allProviders: boolean; coefficient?: number; providers: number; hiddenProviders: number; models: number; limits: number; providerAccess?: boolean }
 
 export function summarizeBody(body: PolicyBody): BodySummary {
   const providers = Object.values(body.providers ?? {})
@@ -394,6 +417,7 @@ export function summarizeBody(body: PolicyBody): BodySummary {
     hiddenProviders: providers.filter((entry) => entry.visible === 'hidden').length,
     models: Object.keys(body.models ?? {}).length,
     limits,
+    providerAccess: body.provider_access,
   }
 }
 
@@ -578,6 +602,19 @@ export function policyRefusalOf(error: unknown): PolicyRefusal | undefined {
 
 export function isUnpricedRefusal(refusal: PolicyRefusal | undefined): boolean {
   return refusal?.code === 'resource_not_permitted' && (refusal.details as { reason?: unknown } | undefined)?.reason === 'unpriced'
+}
+
+// ---------- API Tokens ----------
+
+/** The base URLs another BuckyOS AICC (kRPC) and OpenAI compatible software use with an API Token of this Zone. */
+export function apiTokenBaseUrls(origin: string): { aicc: string; openai: string } {
+  const base = origin.replace(/\/+$/, '')
+  return { aicc: `${base}/kapi/aicc`, openai: `${base}/kapi/aicc/openai/v1` }
+}
+
+/** The group token behind a Credit account `token:<id>`, if it is one. */
+export function creditTokenId(userId: string): string | undefined {
+  return userId.startsWith('token:') ? userId.slice('token:'.length) : undefined
 }
 
 // ---------- Ids ----------

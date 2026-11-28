@@ -1,0 +1,14 @@
+{
+  "method": "images.generate",
+  "params": {
+    "aicc_contract_version": 1,
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "prompt": "A blue square"
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

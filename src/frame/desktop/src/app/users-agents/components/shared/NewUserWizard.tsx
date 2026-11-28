@@ -37,6 +37,7 @@ const defaultValues: NewZoneUserInput = {
   confirmPassword: '',
   userType: 'user',
   groups: [],
+  boundDid: '',
 }
 
 const stepLabelKeys = ['usersAgents.newUser.step.account', 'usersAgents.newUser.step.review']
@@ -140,9 +141,11 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
       return
     }
 
+    const boundDid = data.boundDid.trim()
     try {
-      setPhase('sudo')
-      const grant = await requestSudo({
+      // An account bound to another Zone's DID is written with the admin's Control Panel session.
+      setPhase(boundDid ? 'creating' : 'sudo')
+      const grant = boundDid ? null : await requestSudo({
         aud: 'system-config',
         appid: 'control-panel',
         username: store.getSnapshot().self.id,
@@ -151,22 +154,22 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
         reason: `Create local user ${userId}`,
         confirmLabel: t('usersAgents.newUser.sudo.confirm'),
       })
-      if (!grant) {
+      if (!boundDid && !grant) {
         setPhase('idle')
         return
       }
 
       setPhase('creating')
-      const passwordHash = buckyos.hashPassword(userId, data.password)
       const { data: result, error } = await createUser(
         {
           userId,
           showName: data.displayName.trim(),
-          passwordHash,
+          ...(data.password ? { passwordHash: buckyos.hashPassword(userId, data.password) } : {}),
+          ...(boundDid ? { boundDid } : {}),
           userType: data.userType,
           ...(data.groups.length > 0 ? { groups: data.groups } : {}),
         },
-        { sessionToken: grant.sessionToken },
+        grant ? { sessionToken: grant.sessionToken } : {},
       )
 
       if (error || !result?.ok || !result.created) {
@@ -329,7 +332,7 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
               fullWidth
               autoComplete="new-password"
               error={Boolean(form.formState.errors.password)}
-              helperText={form.formState.errors.password?.message ? t(form.formState.errors.password.message) : t('usersAgents.newUser.passwordHint')}
+              helperText={form.formState.errors.password?.message ? t(form.formState.errors.password.message) : values.boundDid.trim() ? t('usersAgents.newUser.passwordOptional') : t('usersAgents.newUser.passwordHint')}
               {...form.register('password')}
             />
             <TextField
@@ -341,6 +344,21 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
               error={Boolean(form.formState.errors.confirmPassword)}
               helperText={form.formState.errors.confirmPassword?.message ? t(form.formState.errors.confirmPassword.message) : undefined}
               {...form.register('confirmPassword')}
+            />
+            <TextField
+              label={t('usersAgents.newUser.boundDid')}
+              size="small"
+              fullWidth
+              autoComplete="off"
+              placeholder="did:web:zone-b.example.com"
+              inputProps={{ 'data-testid': 'new-user-bound-did' }}
+              helperText={t('usersAgents.newUser.boundDidHint')}
+              {...form.register('boundDid', {
+                onChange: (event: { target: { value: string } }) => {
+                  // An account another Zone signs in to is usually Limited: it only reaches what its groups open.
+                  if (event.target.value.trim() && !form.formState.dirtyFields.userType) form.setValue('userType', 'limited')
+                },
+              })}
             />
             <TextField
               select
@@ -404,6 +422,7 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
                     ? values.groups.map((groupId) => systemGroupName(groupId, userGroups?.groups)).join(', ')
                     : t('usersAgents.newUser.groupsNone'),
                 ],
+                ...(values.boundDid.trim() ? [[t('usersAgents.newUser.boundDid'), values.boundDid.trim()]] : []),
                 [t('usersAgents.newUser.state'), t('usersAgents.userStatus.active')],
                 [
                   t('usersAgents.newUser.passwordChanges'),

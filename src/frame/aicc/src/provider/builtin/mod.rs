@@ -10,6 +10,7 @@ mod openai_responses_compatible;
 mod openrouter;
 mod registry;
 mod sn;
+mod zone_aicc;
 
 #[cfg(test)]
 fn builtin_catalog_document<T: serde::de::DeserializeOwned>(
@@ -186,6 +187,10 @@ pub(crate) use sn::{
 };
 #[cfg(test)]
 pub(crate) use sn::SN_PROVIDER_PROFILE_ID;
+pub(crate) use zone_aicc::{
+    install_cross_zone_login, AiccModelsDiscovery, ZoneAiccLoginResolver, ZONE_AICC_LOGIN_PROFILE,
+    ZONE_AICC_PROVIDER_PROFILE_ID,
+};
 
 #[cfg(test)]
 mod wp08d_tests {
@@ -287,6 +292,8 @@ mod wp08d_tests {
                 api_types: Some(vec![ApiType::Llm]),
                 supported_features: None,
                 unsupported_features: BTreeSet::new(),
+                identity: None,
+                variants: None,
                 remote_methods: Some(BTreeSet::from([
                     OPENAI_CHAT_COMPLETIONS_OPERATION_ID.to_owned(),
                     OPENAI_RESPONSES_OPERATION_ID.to_owned(),

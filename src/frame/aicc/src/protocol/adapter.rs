@@ -844,6 +844,9 @@ struct RegisteredOperation {
 pub(crate) struct CodecRegistry {
     adapters: BTreeMap<String, AdapterDescriptor>,
     operations: HashMap<(String, String, ApiType), RegisteredOperation>,
+    /// How a client reads back the artifacts its Provider returned, when not
+    /// the default authenticated GET.
+    artifact_downloads: BTreeMap<String, Arc<dyn ArtifactDownloadProtocol>>,
 }
 
 pub(crate) trait ProtocolAdapterPlugin: Send + Sync {
@@ -1034,10 +1037,50 @@ impl CodecRegistry {
                 "protocol adapter is not registered",
             ));
         }
-        let protocol = DefaultArtifactDownloadProtocol;
+        let protocol = self
+            .artifact_downloads
+            .get(adapter_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(DefaultArtifactDownloadProtocol));
         let request = protocol.encode_download(url, context)?;
         let response = transport.send_streaming(request).await?;
         protocol.decode_download(response).await
+    }
+
+    pub(crate) fn register_artifact_download(
+        &mut self,
+        adapter_id: &str,
+        protocol: Arc<dyn ArtifactDownloadProtocol>,
+    ) -> ProtocolResultValue<()> {
+        if self.adapter(adapter_id).is_none() {
+            return Err(ProtocolError::new(
+                ProtocolErrorKind::UnknownAdapter,
+                "artifact download protocol names an unregistered adapter",
+            ));
+        }
+        if self
+            .artifact_downloads
+            .insert(adapter_id.to_owned(), protocol)
+            .is_some()
+        {
+            return Err(ProtocolError::invalid_configuration(
+                "adapter already has an artifact download protocol",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn artifact_download_request(
+        &self,
+        adapter_id: &str,
+        url: &str,
+        context: &CodecContext,
+    ) -> ProtocolResultValue<super::HttpRequest> {
+        match self.artifact_downloads.get(adapter_id) {
+            Some(protocol) => protocol.encode_download(url, context),
+            None => DefaultArtifactDownloadProtocol.encode_download(url, context),
+        }
     }
 
     fn validate_adapter_identity(&self, descriptor: &AdapterDescriptor) -> ProtocolResultValue<()> {

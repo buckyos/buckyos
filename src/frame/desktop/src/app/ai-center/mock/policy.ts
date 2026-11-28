@@ -7,6 +7,10 @@
 import type {
   AiccPolicy,
   AiccPolicyView,
+  ApiTokenCreateRequest,
+  ApiTokenCreateResponse,
+  ApiTokenListRequest,
+  ApiTokenView,
   CreditAccount,
   CreditCharge,
   CreditEntry,
@@ -88,6 +92,7 @@ function counterKey(counter: LimitCounter): string {
     case 'user': return `user:${counter.user_id}`
     case 'app': return `app:${counter.app_id}`
     case 'user_app': return `user_app:${counter.user_id}/${counter.app_id}`
+    case 'token': return `token:${counter.token_id}`
   }
 }
 
@@ -163,6 +168,17 @@ class Evaluator {
 
   providerVisible(provider: string): boolean {
     return this.userVisibility(provider)[0] && this.appHides(provider) === undefined
+  }
+
+  /** The most specific user side layer that sets `provider_access`; in the group layer one group allowing it is enough. */
+  providerAccess(): [boolean, string | undefined] {
+    for (const layer of [...this.layers].reverse()) {
+      const opinions = layer.filter((policy) => policy.body.provider_access !== undefined)
+      if (opinions.length === 0) continue
+      const allowing = opinions.find((policy) => policy.body.provider_access === true)
+      return allowing ? [true, allowing.subject] : [false, opinions[0].subject]
+    }
+    return [false, undefined]
   }
 
   private coefficient(value: (body: PolicyBody) => number | undefined): [number, string | undefined] {
@@ -255,6 +271,7 @@ export class MockPolicyWorld {
   private entries: CreditEntry[] = []
   private charges: CreditCharge[] = []
   private counters = new Map<string, Counter>()
+  private tokens: ApiTokenView[] = []
   private sequence = 0
   private seeded = false
 
@@ -447,11 +464,14 @@ export class MockPolicyWorld {
       case 'user':
       case 'user_app': return subject.userId === viewer.user_id
       case 'app': return true
+      case 'token': return this.ownToken(subject.id) !== undefined
     }
   }
 
   private editable(policy: AiccPolicy): boolean {
-    return policy.source === 'admin' ? this.manages() : parseSubject(policy.subject)?.userId === this.viewer().user_id
+    if (policy.source === 'admin') return this.manages()
+    const subject = parseSubject(policy.subject)
+    return subject?.kind === 'token' ? this.ownToken(subject.id) !== undefined : subject?.userId === this.viewer().user_id
   }
 
   private view(policy: AiccPolicy): AiccPolicyView {
@@ -519,18 +539,24 @@ export class MockPolicyWorld {
     }
     const hasCoefficient = body.price_coefficient !== undefined || entries.some((entry) => entry.price_coefficient !== undefined)
     if (isAppSide(draft.subject) && hasCoefficient) throw new MockPolicyError('an App policy cannot set a price coefficient')
+    if (body.provider_access !== undefined && !['type', 'group', 'user'].includes(subject.kind)) {
+      throw new MockPolicyError('provider_access is set on a user type, a user group or a user only')
+    }
     if (source === 'admin') {
       this.requireAdmin()
       if (subject.kind === 'group' && !this.groupIds().includes(subject.id)) throw new MockPolicyError('the policy names an undefined user group')
+      if (subject.kind === 'token' && !this.tokens.some((token) => token.token_id === subject.id)) throw new MockPolicyError('the policy names an unknown API Token')
       if (subject.userId) this.account(subject.userId)
       return source
     }
-    if (subject.kind !== 'user_app' || subject.userId !== this.viewer().user_id) throw new MockPolicyError('a personal policy applies to one of your own Apps', 'policy_denied')
+    if (hasCoefficient) throw new MockPolicyError('a personal policy cannot set a price coefficient')
+    const ownToken = subject.kind === 'token' && this.ownToken(subject.id) !== undefined
+    if (!ownToken && (subject.kind !== 'user_app' || subject.userId !== this.viewer().user_id)) throw new MockPolicyError('a personal policy applies to one of your own Apps or API Tokens', 'policy_denied')
     const widens = body.all_providers !== undefined ||
       Object.values(body.providers ?? {}).some((entry) => entry.visible === 'all_models') ||
       Object.entries(body.models ?? {}).some(([model, entry]) => entry.visible === true && body.providers?.[model.slice(model.lastIndexOf('@') + 1)]?.visible !== 'selected_models')
     if (widens) throw new MockPolicyError('a personal policy can only hide resources and add limits')
-    if (!this.appsOf(this.viewer().user_id).includes(subject.appId ?? '')) throw new MockPolicyError('the App is not one of yours', 'policy_denied')
+    if (!ownToken && !this.appsOf(this.viewer().user_id).includes(subject.appId ?? '')) throw new MockPolicyError('the App is not one of yours', 'policy_denied')
     return source
   }
 
@@ -584,6 +610,7 @@ export class MockPolicyWorld {
     }
     const now = Date.now()
     const hideFor = this.manages() ? undefined : this.viewerVisible()
+    const [providerAccess, providerAccessFrom] = evaluator.providerAccess()
     const response: PolicyEffectiveResponse = {
       user_id: account.user_id,
       ...(appId ? { app_id: appId } : {}),
@@ -591,6 +618,8 @@ export class MockPolicyWorld {
       models,
       limits: evaluator.allLimits(this.inventory()).map((limit) => this.effectiveLimit(limit, now, hideFor)),
       ...(unpriced.length ? { unpriced_models: unpriced } : {}),
+      provider_access: providerAccess,
+      ...(providerAccessFrom ? { provider_access_from: providerAccessFrom } : {}),
     }
     if (request.draft) {
       const draft = request.draft
@@ -697,23 +726,37 @@ export class MockPolicyWorld {
 
   private accountView(userId: string): CreditAccount {
     const balance = this.balances.get(userId)
-    return { user_id: userId, balance: formatCreditMicro(balance?.micro ?? 0n), updated_at_ms: balance?.updated ?? 0 }
+    const token = userId.startsWith('token:') ? this.tokens.find((item) => `token:${item.token_id}` === userId) : undefined
+    return { user_id: userId, balance: formatCreditMicro(balance?.micro ?? 0n), updated_at_ms: balance?.updated ?? 0, ...(token ? { label: token.name } : {}) }
+  }
+
+  /** A Credit account: an account of the Zone, or `token:<id>` of a group API Token that is not revoked (administrators). */
+  private creditTarget(userId?: string): string {
+    if (!userId?.startsWith('token:')) return this.target(userId).user_id
+    this.requireAdmin()
+    const token = this.tokens.find((item) => `token:${item.token_id}` === userId && item.kind === 'group' && item.revoked_at_ms === undefined)
+    if (!token) throw new MockPolicyError('the account is not an account of this Zone or a group API Token')
+    return userId
   }
 
   accountGet(userId?: string): CreditAccount {
     this.seed()
-    return this.accountView(this.target(userId).user_id)
+    return this.accountView(this.creditTarget(userId))
   }
 
   accountList(group?: string): CreditAccount[] {
     this.seed()
     this.requireAdmin()
-    return this.accounts().filter((account) => !group || account.groups.includes(group)).map((account) => this.accountView(account.user_id))
+    const tokens = this.tokens.filter((token) => token.kind === 'group' && token.revoked_at_ms === undefined && (!group || token.group_id === group))
+    return [
+      ...this.accounts().filter((account) => !group || account.groups.includes(group)).map((account) => this.accountView(account.user_id)),
+      ...tokens.map((token) => this.accountView(`token:${token.token_id}`)),
+    ]
   }
 
   ledger(request: { user_id?: string; cursor?: string; limit?: number }): CreditLedgerListResponse {
     this.seed()
-    const userId = this.target(request.user_id).user_id
+    const userId = this.creditTarget(request.user_id)
     const items: CreditLedgerItem[] = [
       ...this.entries.filter((entry) => entry.user_id === userId).map((entry) => ({ type: 'entry' as const, ...entry })),
       ...this.charges.filter((charge) => charge.user_id === userId).map((charge) => ({ type: 'charge' as const, ...charge })),
@@ -727,7 +770,7 @@ export class MockPolicyWorld {
   private apply(userId: string, requestId: string, kind: CreditEntry['kind'], amount: bigint, note?: string): CreditEntryResponse {
     this.requireAdmin()
     if (!requestId.trim() || requestId.length > 128) throw new MockPolicyError('the id is invalid')
-    this.account(userId)
+    this.creditTarget(userId)
     const previous = this.entries.find((entry) => entry.recharge_id === requestId)
     if (previous) {
       if (previous.user_id !== userId || previous.kind !== kind || creditMicro(previous.amount) !== amount || (previous.note ?? undefined) !== (note ?? undefined)) {
@@ -756,6 +799,73 @@ export class MockPolicyWorld {
     if (amount === null || amount === 0n) throw new MockPolicyError('an adjustment is a non-zero signed amount (up to six decimals)')
     if (!request.note.trim()) throw new MockPolicyError('an adjustment needs a note')
     return this.apply(request.user_id, request.adjust_id, 'adjust', amount, request.note)
+  }
+
+  // ---------- API Tokens ----------
+
+  private ownToken(tokenId: string): ApiTokenView | undefined {
+    return this.tokens.find((token) => token.token_id === tokenId && token.kind === 'sub_account' && token.owner_user_id === this.viewer().user_id)
+  }
+
+  private hex(bytes: number): string {
+    const values = new Uint8Array(bytes)
+    crypto.getRandomValues(values)
+    return [...values].map((value) => value.toString(16).padStart(2, '0')).join('')
+  }
+
+  private tokenView(token: ApiTokenView): ApiTokenView {
+    const now = Date.now()
+    const owner = token.owner_user_id ? this.accounts().find((item) => item.user_id === token.owner_user_id) ?? (token.owner_user_id === this.viewer().user_id ? this.viewer() : undefined) : undefined
+    const suspended = token.kind === 'group'
+      ? !this.groupIds().includes(token.group_id ?? '')
+      : !owner || !new Evaluator(this.policies, owner).providerAccess()[0]
+    const state: ApiTokenView['state'] = token.revoked_at_ms !== undefined ? 'revoked'
+      : token.expires_at_ms !== undefined && token.expires_at_ms <= now ? 'expired'
+      : suspended ? 'suspended' : 'active'
+    return { ...token, state, ...(token.kind === 'group' ? { balance: this.balance(`token:${token.token_id}`) } : {}) }
+  }
+
+  tokenCreate(request: ApiTokenCreateRequest): ApiTokenCreateResponse {
+    this.seed()
+    const name = request.name.trim()
+    if (!name || name.length > 64) throw new MockPolicyError('an API Token needs a name of at most 64 characters')
+    if (request.expires_at_ms !== undefined && request.expires_at_ms <= Date.now()) throw new MockPolicyError('the expiry must be in the future')
+    const viewer = this.viewer()
+    const token: ApiTokenView = { token_id: this.hex(8), kind: 'sub_account', name, created_by: viewer.user_id, created_at_ms: Date.now(), state: 'active', ...(request.expires_at_ms !== undefined ? { expires_at_ms: request.expires_at_ms } : {}) }
+    if (request.group_id) {
+      if (request.user_id) throw new MockPolicyError('a token is for a user group or a user, not both')
+      this.requireAdmin()
+      if (!this.groupIds().includes(request.group_id)) throw new MockPolicyError('the user group does not exist')
+      Object.assign(token, { kind: 'group', group_id: request.group_id })
+    } else {
+      const owner = this.target(request.user_id)
+      if (!this.manages() && !new Evaluator(this.policies, owner).providerAccess()[0]) {
+        throw new MockPolicyError('your policy does not allow use from outside', 'resource_not_permitted')
+      }
+      token.owner_user_id = owner.user_id
+    }
+    this.tokens.push(token)
+    return { token: this.tokenView(token), api_key: `bkai_${token.token_id}_${this.hex(32)}` }
+  }
+
+  tokenList(request: ApiTokenListRequest): ApiTokenView[] {
+    this.seed()
+    const viewer = this.viewer().user_id
+    if (!this.manages() && (request.group_id || (request.user_id && request.user_id !== viewer))) this.requireAdmin()
+    return this.tokens
+      .filter((token) => this.manages() || token.owner_user_id === viewer)
+      .filter((token) => (!request.group_id || token.group_id === request.group_id) && (!request.user_id || token.owner_user_id === request.user_id))
+      .filter((token) => request.include_revoked || token.revoked_at_ms === undefined)
+      .map((token) => this.tokenView(token))
+      .sort((a, b) => b.created_at_ms - a.created_at_ms)
+  }
+
+  tokenRevoke(tokenId: string): ApiTokenView {
+    this.seed()
+    const token = this.tokens.find((item) => item.token_id === tokenId)
+    if (!token || (!this.manages() && token.owner_user_id !== this.viewer().user_id)) throw new MockPolicyError('the API Token was not found')
+    if (token.revoked_at_ms === undefined) token.revoked_at_ms = Date.now()
+    return this.tokenView(token)
   }
 
   rechargeGet(rechargeId: string): { entry?: CreditEntry; account?: CreditAccount } {

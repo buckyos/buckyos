@@ -387,6 +387,29 @@ impl CrossZoneClient {
         Err(CrossZoneError::Auth { code: None, detail: format!("{service} of {host} refused a fresh token") })
     }
 
+    /// The session token for `service` of the Zone at `host` as `principal`: cached, refreshed
+    /// or a fresh login, exactly as [`Self::request_host`] gets it (the assertion is addressed to
+    /// `did:web:<host>`). For a caller that sends its own requests over HTTPS with the token
+    /// (kRPC `sys[1]` or `Authorization: Bearer`). When the Target refuses it, call
+    /// [`Self::forget_session_token_host`] and ask again.
+    pub async fn session_token_host(
+        &self,
+        host: &str,
+        service: &str,
+        principal: &Principal,
+    ) -> Result<String, CrossZoneError> {
+        let host = normalize_host(host);
+        let key = token_key(&host, service, principal);
+        self.bearer(&DID::new("web", &host), &host, service, principal, &key).await
+    }
+
+    /// Drop the token pair held for `(host, service, principal)`: the next
+    /// [`Self::session_token_host`] logs in again.
+    pub fn forget_session_token_host(&self, host: &str, service: &str, principal: &Principal) {
+        let key = token_key(&normalize_host(host), service, principal);
+        self.tokens.lock().unwrap().remove(&key);
+    }
+
     /// A kRPC call to `/kapi/<service>` of `zone` as `principal`.
     pub async fn call(
         &self,
@@ -892,6 +915,48 @@ mod tests {
         assert!(matches!(error, CrossZoneError::Auth { code: Some(CrossZoneLoginError::CustodyRejected), .. }), "{error}");
         assert!(!error.is_retryable());
         assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn hands_out_the_session_token_of_a_host_and_forgets_it_on_request() {
+        let bob = Principal::new(DID::from_str("did:web:bob.example").unwrap());
+        let fake = target(3600, None);
+        let origin = serve(fake.clone()).await;
+        let client = client(&origin, None);
+        let token = client.session_token_host("Target.Example.", "aicc", &bob).await.unwrap();
+        assert_eq!(token, *fake.current.lock().unwrap());
+        // The caller's own request carries it; the client does not log in again.
+        let response = reqwest::Client::new()
+            .get(format!("{origin}/kapi/aicc/x"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(client.session_token_host("target.example", "aicc", &bob).await.unwrap(), token);
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
+        // The same cache serves request_host; another service never shares it.
+        client.request_host("target.example", "aicc", &bob, get()).await.unwrap();
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 1);
+        client.session_token_host("target.example", "msg-center", &bob).await.unwrap();
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 2);
+        // Forgotten: the next ask logs in again.
+        client.forget_session_token_host("TARGET.example", "aicc", &bob);
+        client.session_token_host("target.example", "aicc", &bob).await.unwrap();
+        assert_eq!(fake.logins.load(Ordering::SeqCst), 3);
+
+        // A refused login keeps its code: the Target bound no account to the DID.
+        let refusing = target(3600, Some(CrossZoneLoginError::AccountNotBound));
+        let origin = serve(refusing.clone()).await;
+        let error = super::tests::client(&origin, None)
+            .session_token_host("target.example", "aicc", &bob)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, CrossZoneError::Auth { code: Some(CrossZoneLoginError::AccountNotBound), .. }),
+            "{error}"
+        );
+        assert!(!error.is_retryable());
     }
 
     /// A SOCKS5 entry that takes the credentials, then refuses every target the way the gateway

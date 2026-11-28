@@ -33,6 +33,7 @@ impl ServiceAuthorizer for FakeAuthorizer {
                 mode: buckyos_api::AiccAttributionMode::Direct,
                 run_ref: None,
             },
+            external: None,
         })
     }
 }
@@ -1326,6 +1327,8 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
                     api_types: None,
                     supported_features: None,
                     unsupported_features: BTreeSet::new(),
+                    identity: None,
+                    variants: None,
                     remote_methods: Some(BTreeSet::from(["responses.create".into()])),
                     availability: ModelAvailability::Available,
                     deprecated: false,
@@ -3004,4 +3007,413 @@ mod body_limit {
         assert_eq!(input["request"]["request"], small);
         assert!(input["request"].get("request_summary").is_none());
     }
+}
+
+/// A sub-account API Token of alice (an external caller).
+struct ExternalAuthorizer;
+
+#[async_trait]
+impl ServiceAuthorizer for ExternalAuthorizer {
+    async fn authorize(
+        &self,
+        _context: &RPCContext,
+        _action: &'static str,
+        _resource: &'static str,
+    ) -> Result<AuthorizedCaller, RPCErrors> {
+        Err(RPCErrors::NoPermission("management needs a session".to_string()))
+    }
+
+    async fn authorize_opened(
+        &self,
+        _context: &RPCContext,
+        _action: &'static str,
+        _resource: &'static str,
+    ) -> Result<AuthorizedCaller, RPCErrors> {
+        Ok(AuthorizedCaller {
+            tenant_id: "alice".to_string(),
+            user_id: "alice".to_string(),
+            app_id: Some(identity::EXTERNAL_CALLER_APP.to_string()),
+            token: "bkai_0123456789abcdef_00".to_string(),
+            principal: CallerPrincipal::Account {
+                user_type: buckyos_api::UserType::User,
+                groups: Vec::new(),
+                operator_id: Some("token:0123456789abcdef".to_string()),
+                caller: identity::EXTERNAL_CALLER_APP.to_string(),
+                mode: buckyos_api::AiccAttributionMode::Direct,
+                run_ref: None,
+            },
+            external: Some(ExternalVia::ApiToken {
+                token_id: "0123456789abcdef".to_string(),
+            }),
+        })
+    }
+}
+
+/// Every model is visible and free.
+struct FreePolicy;
+
+#[async_trait]
+impl PolicyPort for FreePolicy {
+    async fn access(
+        &self,
+        _caller: &AuthorizedCaller,
+        _inventory: &crate::policy::Inventory,
+    ) -> Result<crate::policy::Access, RPCErrors> {
+        Ok(crate::policy::Access::Unrestricted)
+    }
+
+    async fn model_prices(
+        &self,
+        _caller: &AuthorizedCaller,
+        inventory: &crate::policy::Inventory,
+    ) -> Result<BTreeMap<String, buckyos_api::ModelCreditPrice>, RPCErrors> {
+        Ok(inventory
+            .models()
+            .map(|model| {
+                (
+                    model.exact_model.clone(),
+                    buckyos_api::ModelCreditPrice {
+                        state: buckyos_api::CreditPriceState::Free,
+                        source: None,
+                        entry_key: None,
+                        pricing: None,
+                        provider_cost_currency: None,
+                        credit_rate: None,
+                        provider_coefficient: 0.0,
+                        model_coefficient: 1.0,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    async fn handle(
+        &self,
+        _caller: &AuthorizedCaller,
+        method: &str,
+        _params: Value,
+        _inventory: &crate::policy::Inventory,
+    ) -> Result<Value, RPCErrors> {
+        Ok(json!({"method": method}))
+    }
+}
+
+fn view_entry(exact_model: &str, profile: &str) -> ProviderViewEntry {
+    let (pmid, instance) = exact_model.rsplit_once('@').unwrap();
+    ProviderViewEntry {
+        provider_profile_id: profile.to_string(),
+        available: true,
+        exact_model: exact_model.to_string(),
+        provider_instance_name: instance.to_string(),
+        provider_model_id: pmid.to_string(),
+        variant: None,
+        model_driver_id: "openai".to_string(),
+        origin_model_id: "gpt-5.1".to_string(),
+        api_types: vec![buckyos_api::ApiType::Llm],
+        operations: vec![buckyos_api::AiccProviderViewOperation {
+            api_type: buckyos_api::ApiType::Llm,
+            execution_modes: vec![buckyos_api::ProtocolExecutionMode::Immediate],
+        }],
+        capabilities: BTreeMap::new(),
+        canonical_fields: BTreeMap::new(),
+    }
+}
+
+async fn external_fixture(authorizer: Arc<dyn ServiceAuthorizer>) -> (AiccService, Arc<FakeInference>) {
+    let runtime = FakeRuntime::new();
+    {
+        let mut snapshot = runtime.snapshot.lock().await;
+        for (name, profile) in [("openai-main", "openai"), ("zone-b", "zone-aicc")] {
+            let mut provider = sn_provider(name, json!({"mode": "api_key", "credential_ref": "api_token"}));
+            provider.provider_profile_id = profile.to_string();
+            snapshot.providers.push(provider_public_view(&provider));
+        }
+        snapshot.models = json!({"models": [
+            {"exact_model": "gpt-5.1@openai-main", "provider_instance_name": "openai-main", "provider_model_id": "gpt-5.1"},
+            {"exact_model": "openai-main/gpt-5.1@zone-b", "provider_instance_name": "zone-b", "provider_model_id": "openai-main/gpt-5.1"},
+        ]});
+        snapshot.provider_view = vec![
+            view_entry("gpt-5.1@openai-main", "openai"),
+            view_entry("openai-main/gpt-5.1@zone-b", "zone-aicc"),
+        ];
+    }
+    let inference = Arc::new(FakeInference {
+        calls: Mutex::new(Vec::new()),
+        execution_modes: Mutex::new(Vec::new()),
+    });
+    let service = AiccService::new(
+        authorizer,
+        Arc::new(FakeSettingsStore::new()),
+        Arc::new(SharedFakeRuntime(runtime)),
+        Arc::new(FakeValidator {
+            calls: AtomicUsize::new(0),
+        }),
+        Arc::new(FakeUsage {
+            tenant: Mutex::new(None),
+            usage_request: Mutex::new(None),
+        }),
+        Arc::new(FreePolicy),
+        Arc::new(FakeMetadata),
+    )
+    .with_inference(inference.clone());
+    (service, inference)
+}
+
+fn aicc_code(error: RPCErrors) -> AiccErrorCode {
+    AiccError::from_krpc_error(&error).expect("AICC error").code
+}
+
+#[tokio::test]
+async fn z1_external_callers_call_exact_models_only_and_never_stream() {
+    let (service, inference) = external_fixture(Arc::new(ExternalAuthorizer)).await;
+    let ctx = RPCContext::default;
+    let error = service
+        .handle_route_resolve(RouteResolveRequest::new(buckyos_api::ApiType::Llm, "llm.chat"), ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(aicc_code(error), AiccErrorCode::PolicyDenied);
+    let error = service
+        .handle_helper_llm_chat(LlmChatHelperRequest::new("llm.chat", Vec::new()), ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(aicc_code(error), AiccErrorCode::PolicyDenied);
+    let mut streaming = LlmChatInvokeRequest::new("gpt-5.1@openai-main", Vec::new());
+    streaming.execution_mode = buckyos_api::AiccExecutionMode::Stream;
+    let error = service
+        .handle_chat_completions_create(streaming, ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(aicc_code(error), AiccErrorCode::UnsupportedExecutionMode);
+    service
+        .handle_chat_completions_create(LlmChatInvokeRequest::new("gpt-5.1@openai-main", Vec::new()), ctx())
+        .await
+        .unwrap();
+    assert_eq!(inference.calls.lock().await.len(), 1);
+
+    for method in [
+        buckyos_api::policy_methods::POLICY_EFFECTIVE,
+        buckyos_api::policy_methods::PRICE_GET,
+        buckyos_api::policy_methods::CREDIT_LEDGER_LIST,
+    ] {
+        let error = service.handle_policy_rpc(method, json!({}), ctx()).await.unwrap_err();
+        assert_eq!(aicc_code(error), AiccErrorCode::PolicyDenied, "{method}");
+    }
+    for method in [
+        buckyos_api::policy_methods::POLICY_STATUS,
+        buckyos_api::policy_methods::CREDIT_ACCOUNT_GET,
+    ] {
+        service.handle_policy_rpc(method, json!({}), ctx()).await.unwrap();
+    }
+    let error = service
+        .handle_api_token_rpc(buckyos_api::api_token_methods::API_TOKEN_LIST, json!({}), ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(aicc_code(error), AiccErrorCode::PolicyDenied);
+    let error = service
+        .handle_usecase_rpc(buckyos_api::routing_methods::ROUTING_USECASES, json!({}), ctx())
+        .await
+        .unwrap_err();
+    assert_eq!(aicc_code(error), AiccErrorCode::PolicyDenied);
+    assert!(service.handle_list_providers(ProviderListRequest::new(None), ctx()).await.is_err());
+}
+
+#[tokio::test]
+async fn z1_provider_view_lists_usable_exact_models_and_never_chained_ones() {
+    let (service, _) = external_fixture(Arc::new(ExternalAuthorizer)).await;
+    let request = ListModelsRequest {
+        view: Some(buckyos_api::AiccListView::Provider),
+    };
+    let view: buckyos_api::AiccProviderView = serde_json::from_value(
+        service.handle_list_models(request.clone(), RPCContext::default()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view.contract_version, buckyos_api::AICC_CONTRACT_VERSION);
+    assert_eq!(view.revision.len(), 32);
+    assert_eq!(
+        view.models.iter().map(|model| model.exact_model.as_str()).collect::<Vec<_>>(),
+        ["gpt-5.1@openai-main"]
+    );
+    assert_eq!(view.models[0].credit_price.state, buckyos_api::CreditPriceState::Free);
+    let again: buckyos_api::AiccProviderView = serde_json::from_value(
+        service.handle_list_models(request, RPCContext::default()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(again.revision, view.revision);
+    let listed = service
+        .handle_list_models(ListModelsRequest::new(), RPCContext::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["exact_model"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["gpt-5.1@openai-main"]
+    );
+
+    // An account of this Zone still sees the chained model in its own list.
+    let local = Arc::new(FakeAuthorizer {
+        deny: false,
+        tenant: "tenant-a",
+        calls: Mutex::new(Vec::new()),
+    });
+    let (service, _) = external_fixture(local).await;
+    let listed = service
+        .handle_list_models(ListModelsRequest::new(), RPCContext::default())
+        .await
+        .unwrap();
+    assert_eq!(listed["models"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn z4_contract_version_is_a_reserved_parameter() {
+    let fixture = fixture(false);
+    let server = AiccHttpServer::new(fixture.service);
+    let mut params = serde_json::to_value(LlmChatInvokeRequest::new("model-a@primary", Vec::new())).unwrap();
+    params[buckyos_api::AICC_CONTRACT_VERSION_PARAM] = json!(1);
+    server
+        .handle_rpc_call(
+            RPCRequest {
+                method: buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE.to_string(),
+                params: params.clone(),
+                seq: 1,
+                token: Some("caller-token".to_string()),
+                trace_id: None,
+            },
+            "127.0.0.1".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    params[buckyos_api::AICC_CONTRACT_VERSION_PARAM] = json!("one");
+    assert!(server
+        .handle_rpc_call(
+            RPCRequest {
+                method: buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE.to_string(),
+                params,
+                seq: 2,
+                token: Some("caller-token".to_string()),
+                trace_id: None,
+            },
+            "127.0.0.1".parse().unwrap(),
+        )
+        .await
+        .is_err());
+}
+
+fn http_request(method: Method, path: &str, body: Value) -> http::Request<BoxBody<Bytes, ServerError>> {
+    http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(AUTHORIZATION, format!("Bearer bkai_0123456789abcdef_{}", "ab".repeat(32)))
+        .header(CONTENT_TYPE, "application/json")
+        .body(BoxBody::new(
+            http_body_util::Full::new(Bytes::from(serde_json::to_vec(&body).unwrap()))
+                .map_err(|never| match never {}),
+        ))
+        .unwrap()
+}
+
+async fn http_json(server: &AiccHttpServer, request: http::Request<BoxBody<Bytes, ServerError>>) -> (StatusCode, Value) {
+    let response = server
+        .serve_request(request, StreamInfo::new("127.0.0.1:9".to_string()))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn z2_openai_endpoints_are_served_next_to_krpc() {
+    let (service, inference) = external_fixture(Arc::new(ExternalAuthorizer)).await;
+    let server = AiccHttpServer::new(service);
+    let (status, body) = http_json(
+        &server,
+        http_request(Method::POST, "/kapi/aicc/openai/v1/chat/completions", json!({
+            "model": "gpt-5.1@openai-main",
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["model"], "gpt-5.1@openai-main");
+    assert_eq!(inference.calls.lock().await[0].0, "chat.completions.create");
+
+    let (status, body) = http_json(
+        &server,
+        http_request(Method::POST, "/kapi/aicc/openai/v1/chat/completions", json!({
+            "model": "gpt-5.1@openai-main", "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["param"], "stream");
+
+    let (status, body) = http_json(&server, http_request(Method::GET, "/kapi/aicc/openai/v1/models", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["data"].as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["gpt-5.1@openai-main"]
+    );
+    let (status, _) = http_json(&server, http_request(Method::GET, "/kapi/aicc/openai/v1/responses", Value::Null)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = http_json(&server, http_request(Method::GET, "/kapi/aicc/openai/v1/chat/completions", Value::Null)).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[test]
+fn z3_another_aicc_signed_in_across_zones_stays_deletable() {
+    let auth = serde_json::from_value::<ProviderAuthSettings>(json!({
+        "mode": "dynamic_login", "login_profile": "zone-aicc", "login_endpoint": "https://bob.example"
+    }))
+    .unwrap();
+    let mut request = ProviderAddRequest::new(
+        "zone-b",
+        ProviderInstanceType::CloudApi,
+        ZONE_AICC_PROVIDER_PROFILE_ID,
+        "https://bob.example/kapi/aicc",
+        BTreeMap::new(),
+    );
+    request.auth = Some(auth.clone());
+    assert!(!provider_from_add(request, None).unwrap().lifecycle.non_deletable);
+    let mut sn = ProviderAddRequest::new(
+        "sn",
+        ProviderInstanceType::CloudApi,
+        "sn",
+        "https://sn.buckyos.ai/api/v1/ai",
+        BTreeMap::new(),
+    );
+    sn.auth = Some(auth);
+    assert!(provider_from_add(sn, None).unwrap().lifecycle.non_deletable);
+}
+
+/// Z4-2, the upstream half: what `aicc-krpc` of contract version 1 sends
+/// (`protocol/testdata/aicc_contract/v1/requests`) is accepted by this AICC
+/// with the token it carries in `sys[1]`.
+#[tokio::test]
+async fn z4_contract_v1_requests_are_accepted_by_this_aicc() {
+    let (service, inference) = external_fixture(Arc::new(ExternalAuthorizer)).await;
+    let server = AiccHttpServer::new(service);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/protocol/testdata/aicc_contract/v1/requests");
+    let mut methods = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let mut golden: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        golden["sys"][1] = json!(format!("bkai_0123456789abcdef_{}", "ab".repeat(32)));
+        let request: RPCRequest = serde_json::from_value(golden).unwrap();
+        assert_eq!(request.token.as_deref().map(|token| token.starts_with("bkai_")), Some(true));
+        let method = request.method.clone();
+        server
+            .handle_rpc_call(request, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        methods.push(method);
+    }
+    assert_eq!(methods.len(), 19);
+    assert_eq!(inference.calls.lock().await.len(), 19);
 }

@@ -1,6 +1,6 @@
 # AICC 作为另一个 AICC 的 Provider TODO
 
-日期：2026-11-17 立项；2026-11-27 按 owner 的新想法（§0）改写，代码基线 `2ef6a8e0a`。状态：owner 已于 11-27 答复 §6 的 Q1–Q13，答复已写进正文（§6.1）；据答复新出现的 N1–N3（§6.2）待答；尚未实施。
+日期：2026-11-17 立项；2026-11-27 按 owner 的新想法（§0）改写，代码基线 `2ef6a8e0a`。状态：owner 已于 11-27 答复 §6 的 Q1–Q13 和 N1–N3，答复已写进正文（§6.1）；11-27 起实施（基线 `82fc3952a`），Z0 结论在 §3.4，实施记录在 §10。
 
 目标：Zone A（下游）的 AICC 把 Zone B（上游）的 AICC 加成一个 Provider。A 的应用、Agent、AIWorkspace 照常调用 A 的 AICC；A 的路由选中“来自 B 的模型”时，请求交给 B 的 AICC 执行，B 用自己的 API key 调真实厂商。B 向谁开放、开放什么、怎么收费，用 B 现有的用户组、用户策略和 Credit 表达。同一套机制还让 B 的用户能用 API Token 把自己的 AI 资源以标准协议开放给其他软件。
 
@@ -24,9 +24,9 @@
 2. **两种接入方式：**
    - **方式 T（endpoint + token）：** 管理员为这个组签发 API Token。一个组 token 就是一个独立用户：策略跟随组，有自己的 Credit 余额（Q1）。下游 AICC，或任何支持标准协议的软件，填 endpoint 和 token 调用。管理员允许时，用户也能在自己名下签发 token，这就是子账号（Q1，原话第 5 条）。
    - **方式 L（绑定 DID 的账号）：** 上游有一个绑定了下游 DID 的账号，类型不限（Q3）。管理员只要允许它对外使用即可，不签发 token（Q2）。下游 AICC 用跨 Zone 断言登录成这个账号，两边不交换任何密钥。
-3. **计费不新增扣费路径。** 组 token 按组策略求值，扣它自己的余额；方式 L 扣那个账号的余额；子账号 token 扣谁见 N1。全组共用一个额度池不在本单范围，owner 11-27 已定以后由虚拟 Provider 实现。下游把上游扣掉的 Credit 当成这个 Provider 的成本（§4.11）。
+3. **计费不新增扣费路径。** 组 token 按组策略求值，扣它自己的余额；方式 L 扣那个账号的余额；子账号 token 扣父账号的余额（N1）。全组共用一个额度池不在本单范围，owner 11-27 已定以后由虚拟 Provider 实现。下游把上游扣掉的 Credit 当成这个 Provider 的成本（§4.11）。
 4. **Provider 永远不做路由（Q7）。** 下游的形状沿用 11-17 版：一个 Known Provider `zone-aicc`、一个协议客户端 `aicc-krpc`（wire 就是上游的公共 kRPC）、一个 discovery `aicc-models`。下游只发精确模型，上游只执行那个模型。
-5. **AICC kRPC 从当前版本起向下兼容（Q5，§4.8）。** 这是仓库“默认不做向下兼容”规则的明确例外。高版本下游按上游的合同版本降级请求；低版本下游只识别自己目录里有的模型和 API 类型。
+5. **AICC kRPC 从 0.7.0（Beta 2.2）发布起向下兼容（Q5、N2，§4.8）。** 这是仓库“默认不做向下兼容”规则的明确例外。高版本下游按上游的合同版本降级请求；低版本下游只识别自己目录里有的模型和 API 类型。
 6. **协议服务端。** AICC 在 `/kapi/aicc/` 下实现几种标准 AI 协议的服务端，用 API Token 鉴权，只接受精确模型。第一批是 OpenAI Chat Completions、Models、Embeddings（Q6）。另一个好处：没有 `aicc-krpc` 的旧版本 AICC，可以在自定义 Provider 入口重开后，把新版本 AICC 当作普通的 OpenAI 兼容 Provider 加进来。
 7. **只做 Immediate，不支持流式（Q8）。** 原生长任务（视频等）需要上游新增任务观察接口，放到第二期。
 
@@ -91,6 +91,18 @@
 | 执行模式 | xllm 只用 Immediate；流式和长任务的结果在上游 TaskMgr 里，跨 Zone 读不到 | `execution/mod.rs` |
 | 上游 TaskMgr 的记录 | 小请求的原文会写进上游 TaskMgr 的 task input | `execution/mod.rs`、`service/ports.rs` |
 
+### 3.4 Z0 结论（2026-11-27 实施时核对）
+
+- **Z0-1 可行，补了一处。** `FamilyClaims::account(..)` 收窄到 `[Aicc]` 即“账号类型上限 ∩ aicc”，`src_device` / `src_app` 照常带上。刷新走 `recheck_principal`，与普通账号会话一样：账号不存在、停用或为 root 时返回 `account_state` 并结束 family，上限跟随当前账号类型、只收不放。缺口是刷新还要求 target 是交互式登录目标，`aicc` 不是，于是每次刷新都会失败（普通 `NoPermission`，family 不结束）。为此新增 `SessionSource::CrossZone { did }`：这类 family 不查交互式目标，改为每次刷新核对 DID 仍绑定在同一个 Active 账号上、target 仍签发账号会话，否则 `account_state`（detail `did_binding_removed`）并结束 family。没有把 `aicc` 加进 `SYSTEM_LOGIN_TARGETS`，那会顺带打开密码等交互式登录。
+- **Z0-2 可行。** 账号会话 + `aicc` scope 经 `enforce_opened(..., Aicc)`；Limited 的 RBAC 组能读 `obj://config/services/aicc/info`，User / Admin 本来就能。
+- **Z0-3 没有现成路径，已新增（§4.4）。** 定向邀请（含 `bind_existing`）需要对方在浏览器里用这个 DID 登录，还要求对方的 OwnerDocument 列出本 Zone；`require_unmapped_native_did` 只是检查，复用了；`resource_share.rs` 只读 `native_login_binding`。原来只有 `accept_user_invitation` 写这条绑定。
+- **Z0-4 可行。** AICC 以 `KernelService` 启动，与 msg-center、homestation、control-panel 相同；`load_device_private_key()` 只读本节点的设备私钥文件，不涉及 RBAC。AICC 只有一个实例，由它所在节点的设备签名；上游核对的是设备文档的 `zone_did`，不认具体设备，实例迁移到别的节点也可以（前提同 msg-center：签名节点的设备文档带 `zone_did`）。
+- **Z0-5 在常规配置下通过。** owner 的规范 Zone 是 `binded_zone_list` 的第一项（列表为空时就是这个 DID 本身），按主机名与设备的 Zone 比较。owner 文档把别的 Zone 排在第一位时返回 `custody_rejected`。
+- **Z0-6** 见 §10（下游）。
+- **Z0-7 组 token 不能直接拥有桶。** 桶的 owner 只允许 `[A-Za-z0-9._-]`，`token:<id>` 不合法，而且组 token 不是系统账号。定为：组 token 的产物存在签发它的管理员的 AICC 桶（`user/aicc/<签发人>/outputs`），键前缀 `token-<id>/`，保留期沿用 AICC 桶；`ResourceAccessContext` 加 `bucket_owner`。产物归属仍按租户 `token:<id>` 记在 `aicc_artifact_scope`，`artifact/open { obj_id }` 按它核对。
+- **Z0-8 没有实测**（需要 DV）。按 §4.4 的倾向选 b：`CrossZoneClient` 新增 `session_token_host` / `forget_session_token_host`，下游的 dynamic login resolver 用它取会话 token，请求走普通 HTTPS。网关空闲超时与 SN 中继场景留到 DV。
+- **Z0-9 可行。** `invoke` 先按 `(tenant, method, idempotency_key, 请求体)` 调 `execution.replay`，已完成的任务直接返回原结果；请求体不同时按现有规则报幂等冲突。
+
 ## 4. 方案
 
 ### 4.1 总体
@@ -126,7 +138,7 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 | 调用者 | 怎么来 | 策略 | 扣谁的 Credit | 用量归属 |
 | --- | --- | --- | --- | --- |
 | 组 token | 管理员为某个用户组签发，即原话的“把用户组 policy enable 成 provider” | 这个组的策略；管理员可以再写 `token:<id>` 策略单独覆盖，作用同 `user:` 层 | 它自己的账户 `token:<id>`：一个组 token 就是一个独立用户 | `token:<id>` |
-| 子账号 token | 用户在自己名下签发，要求管理员允许（`provider_access`） | 父账号的有效策略，只能收紧：`token:<id>` 策略，收紧规则同用户自己写的 `user_app` 策略 | 待定（N1，建议扣父账号的余额） | 父账号；operator 记 `token:<id>` |
+| 子账号 token | 用户在自己名下签发，要求管理员允许（`provider_access`） | 父账号的有效策略，只能收紧：`token:<id>` 策略，收紧规则同用户自己写的 `user_app` 策略 | 父账号的余额（N1）；token 自己只用 `token:<id>` 策略里的 limit 限制上限，不另开余额 | 父账号；operator 记 `token:<id>` |
 | 方式 L 的账号会话 | 下游以绑定的 DID 跨 Zone 登录；账号类型不限；要求管理员允许（`provider_access`）；不签发 token | 账号自己的有效策略 | 账号自己 | 账号；业务 App 记 `aicc` |
 
 共同规则：
@@ -146,7 +158,7 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 **开关 `provider_access`**（Q13 定名）：
 
 - `PolicyBody` 加一个布尔字段，只在用户侧三层有意义，按现有规则求值：取设置了它的最高一层；组这一层有多条时取 `true`。App 侧策略和 `token:<id>` 策略都不能写这个字段。
-- 它管两件事：用户能否签发和使用子账号 token；账号能否被方式 L 使用（这个理解待 N3 确认）。组 token 不看这个开关：管理员为组签发 token，本身就是开放。
+- 它管两件事：用户能否签发和使用子账号 token；账号能否被方式 L 使用（N3）。组 token 不看这个开关：管理员为组签发 token，本身就是开放。
 - 关掉后，已签发的子账号 token 和已登录的方式 L 会话立即不能用。准入时检查开关，不删除 token。默认策略不打开。
 - 拒绝时返回 `resource_not_permitted`，`details.reason = "provider_access_disabled"`，做法同现有的 `unpriced`。
 
@@ -258,12 +270,12 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 ### 4.8 合同版本与向下兼容
 
-原话第 4 条要求 AICC 的 kRPC API 向下兼容。这与仓库 AGENTS.md 的“默认不做向下兼容”、`frozen_user_api.md` 第 249 行的“直接切换，不保留旧字段 alias”冲突，需要写成明确的例外。owner 定从当前版本开始（Q5），“当前版本”的边界见 N2。覆盖范围按 Q5 的建议（owner 没有提出异议）：推理方法、Provider 视图、`artifact/open`、以后的任务观察接口和协议服务端；`provider.*`、`policy.*` 等管理方法不在承诺内。
+原话第 4 条要求 AICC 的 kRPC API 向下兼容。这与仓库 AGENTS.md 的“默认不做向下兼容”、`frozen_user_api.md` 第 249 行的“直接切换，不保留旧字段 alias”冲突，需要写成明确的例外。owner 定从当前版本开始（Q5），即 0.7.0（Beta 2.2）：AICC 还没有正式发布过，没有需要兼容的旧版本（N2）。覆盖范围按 Q5 的建议（owner 没有提出异议）：推理方法、Provider 视图、`artifact/open`、以后的任务观察接口和协议服务端；`provider.*`、`policy.*` 等管理方法不在承诺内。
 
 规则：
 
-- **合同版本号。** `AICC_CONTRACT_VERSION` 是一个整数，放在 `buckyos-api` 的 `aicc_client.rs`。当前版本为 1；本单新增 Provider 视图等接口时加 1，之后每改一次再加 1。Provider 视图返回它。`aicc-krpc` 的每个请求在 kRPC 保留参数里带上下游自己的版本，做法同 `on_behalf_of`：由 `AiccServerHandler` 取出，不进 DTO。
-- **能当 Provider 的最低版本。** 版本 1 的 AICC 没有 Provider 视图、API Token 和跨 Zone AICC 会话，不能被添加为 Provider。下游遇到这样的上游，提示对方升级。
+- **合同版本号。** `AICC_CONTRACT_VERSION` 是一个整数，放在 `buckyos-api` 的 `aicc_client.rs`。0.7.0 发布时为 1：发布前的所有调整（包括用途路由 TODO 删除公共类型、本单新增的接口）都算在版本 1 里，不受“只增不改”约束；发布后每改一次加 1。Provider 视图返回它。`aicc-krpc` 的每个请求在 kRPC 保留参数里带上下游自己的版本，做法同 `on_behalf_of`：由 `AiccServerHandler` 取出，不进 DTO。
+- **没有 Provider 视图的上游。** 如果本单没赶上 0.7.0，版本 1 的 AICC 就没有 Provider 视图、API Token 和跨 Zone AICC 会话，不能被添加为 Provider。下游遇到这样的上游，提示对方升级。
 - **只增不改。** 承诺范围内的接口只能加方法、加可选请求字段（缺省时保持旧行为）、加响应字段、加枚举值；不能改名、删除或改变语义。请求 DTO 保留 `deny_unknown_fields`：上游宁可拒绝不认识的字段，也不能悄悄忽略。
 - **高版本下游添加低版本上游。** `aicc-krpc` 维护一张表，记录每个可选请求字段、方法、枚举值从哪个合同版本开始有。discovery 时，把上游版本表达不了的能力和 API 类型从库存里去掉，路由就不会选到。直接调用用到了上游没有的字段时，下游本地返回 `unsupported_*`，不发给上游。这张表随客户端一起发版本。
 - **低版本下游添加高版本上游。** 下游发的是旧请求，上游按承诺接受。上游按请求里带的下游版本降级响应：不返回那个版本之后才有的字段和枚举值。枚举尤其要注意，旧版本解析不了未知的枚举值。请求没带版本时按 1 处理。
@@ -337,7 +349,7 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 - **请求内容进入上游。** 下游用户的提示词和图片会进入上游：上游 TaskMgr 保存小请求的原文，上游的 trace 和用量里也有记录，上游管理员都能看到。添加 Provider 的界面要明确告知。外部调用的任务是否只存摘要，见 Q11。
 - **不传最终用户。** 下游不把自己的最终用户和 App 告诉上游（Q10），上游只看到“账号 zone-a 通过 aicc 调用”。
-- **API Token 泄露。** 任何拿到 token 的人都能消耗它的 Credit：组 token 消耗它自己的余额，子账号 token 按 N1 而定。靠撤销、有效期、`token:<id>` 策略收紧和 limit 兜底。
+- **API Token 泄露。** 任何拿到 token 的人都能消耗它的 Credit：组 token 消耗它自己的余额，子账号 token 消耗父账号的余额。靠撤销、有效期、`token:<id>` 策略收紧和 limit 兜底。
 - **请求体在鉴权前读入。** AICC 在验证 token 之前就把最多 32 MiB 的请求体整段读入内存（`service/mod.rs:165-176`）。开放给外部以后，这会成为被外部消耗内存的入口。第一期记为已知风险，以后改成在 HTTP 入口先验 token 再读请求体。
 
 ### 4.16 管理界面
@@ -407,18 +419,23 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 - **Q1：** API Token 分两种（§4.2、§4.3）。管理员为用户组签发的组 token 是一个独立用户：策略跟随组，有自己的 Credit。用户在自己名下签发的是子账号 token。`provider_access` 因此不再是“把组变成 Provider”的开关，只管两件事：用户能否签发子账号 token（原话的“如果管理员允许”），以及账号能否被方式 L 使用（Q2 的“只要允许就好了”，见 N3）。
 - **Q2、Q3：** 方式 L 不签发 token，账号类型不限（§4.4）。
 - **Q4：** AICC 自己管，形态按行业惯例（§4.3 开头）。
-- **Q5：** 合同版本 1 是当前版本；覆盖范围按建议，owner 没有提出异议（§4.8）。边界见 N2。
+- **Q5、N2：** 合同版本 1 是 0.7.0（Beta 2.2）发布时的接口，发布前的调整都算在版本 1 里；覆盖范围按建议，owner 没有提出异议（§4.8）。
+- **N1：** 子账号 token 扣父账号的余额，只用 `token:<id>` 策略里的 limit 限制上限（§4.2）。
+- **N3：** 方式 L 的“允许”就是账号有效策略里的 `provider_access`（§4.2）。
 - **Q7：** Provider 永远不做路由。外部调用者只能用精确模型，上游不走“不可用时”策略和 fallback（§4.2 的共同规则、§4.5）。
 - **Q8：** AICC 统一不支持流式。协议服务端拒绝 `stream: true`，第二期也不做流式（§4.5、§4.12）。
 - **Q6、Q9–Q13：** 按建议。
 
-### 6.2 据答复新出现的问题
+### 6.2 据答复新出现的问题（owner 11-27 已答复）
 
 | # | 问题 | 建议 |
 | --- | --- | --- |
 | N1 | 子账号 token 的花费扣谁的余额？ | 扣父账号的余额（OpenAI 的项目密钥、OpenRouter 的密钥都是这样），token 只用 `token:<id>` 策略里的 limit 限制上限，不另开余额 |
+> 按建议
 | N2 | “当前版本”的边界在哪里？工作区里另一个会话正在按用途路由 TODO 删除 `AiccFallbackRule`、`AiccSessionLogicalProfile`、`cost_first` 等公共类型（未提交）。如果按现在的 HEAD 冻结，这些删除就不能再做 | 以 0.7.0 发布为界：合同版本 1 等于 0.7.0 发布时的接口，发布前的调整（含路由 TODO 的删除）照常进行 |
+> 当前 Beta 2.2（0.7.0）。目前 AICC 没有正式发布过，没有老版本
 | N3 | 方式 L 的“允许”，是否就是账号有效策略里的 `provider_access`？ | 是。账号类型不限以后，家庭成员已有的 User 账号也可能绑定了 DID，需要一个开关表明“这个账号可以被别的 Zone 的 AICC 使用” |
+> 按建议
 
 ## 7. 任务
 
@@ -426,59 +443,59 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 ### Z0 验证（先做，结论写回 §3）
 
-- [ ] Z0-1 target `aicc` 的跨 Zone 登录改发账号会话：`FamilyClaims::cross_zone`（`verify_hub/src/family_store.rs:68`）能否带账号类型的上限；会话刷新（`handle_refresh_token`）时，账号停用或类型变化能否按现有账号会话的规则收紧。
-- [ ] Z0-2 账号会话 + `aicc` scope 能否通过 AICC 的 `enforce_opened(..., Aicc)` 和 RBAC（Limited 只有 `obj://config/services/aicc/info` 的读权限）。
-- [ ] Z0-3 把归属别的 Zone 的 DID 绑定到本 Zone 账号，现有代码有没有可用路径：`user_mgr.rs` 的定向邀请、`require_unmapped_native_did`、`resource_share.rs` 里的 `native_login_binding`。没有就按 Q2 新增。
-- [ ] Z0-4 AICC 进程能否调用 `load_device_private_key`：需要什么权限；多节点 Zone 里由哪台设备签名。
-- [ ] Z0-5 AICC 所在设备签 owner DID 的断言时，`check_custody` 是否按 SameZone 通过。
-- [ ] Z0-6 `InventoryBuilder` 能否按 discovery 结果限定 variant；给 `DiscoveredModel` 加原厂身份对库存构建和三组快照的影响。
-- [ ] Z0-7 产物桶：账号的 AICC 桶（`user/aicc/<user>/outputs`）对 Limited 账号能否创建、配额多少；组 token 不是系统账号，`BucketId::user(..., tenant, ...)` 能否用 `token:<id>` 作 tenant。不能的话，定下组 token 的产物存在哪里，写回 §4.10。
-- [ ] Z0-8 跨 Zone 的长 Immediate 请求（5–10 分钟）经 RTCP 和 HTTPS 网关会不会被断开；上游的 HTTPS 入口在 SN 中继场景下是否可达。结论决定 §4.4 的传输选 a 还是 b。
-- [ ] Z0-9 上游用同一个 `idempotency_key` 重放已完成的任务时返回什么。
+- [x] Z0-1 target `aicc` 的跨 Zone 登录改发账号会话：`FamilyClaims::cross_zone`（`verify_hub/src/family_store.rs:68`）能否带账号类型的上限；会话刷新（`handle_refresh_token`）时，账号停用或类型变化能否按现有账号会话的规则收紧。
+- [x] Z0-2 账号会话 + `aicc` scope 能否通过 AICC 的 `enforce_opened(..., Aicc)` 和 RBAC（Limited 只有 `obj://config/services/aicc/info` 的读权限）。
+- [x] Z0-3 把归属别的 Zone 的 DID 绑定到本 Zone 账号，现有代码有没有可用路径：`user_mgr.rs` 的定向邀请、`require_unmapped_native_did`、`resource_share.rs` 里的 `native_login_binding`。没有就按 Q2 新增。
+- [x] Z0-4 AICC 进程能否调用 `load_device_private_key`：需要什么权限；多节点 Zone 里由哪台设备签名。
+- [x] Z0-5 AICC 所在设备签 owner DID 的断言时，`check_custody` 是否按 SameZone 通过。
+- [x] Z0-6 `InventoryBuilder` 能否按 discovery 结果限定 variant；给 `DiscoveredModel` 加原厂身份对库存构建和三组快照的影响。
+- [x] Z0-7 产物桶：账号的 AICC 桶（`user/aicc/<user>/outputs`）对 Limited 账号能否创建、配额多少；组 token 不是系统账号，`BucketId::user(..., tenant, ...)` 能否用 `token:<id>` 作 tenant。不能的话，定下组 token 的产物存在哪里，写回 §4.10。
+- [~] Z0-8 （选了 b，未实测）跨 Zone 的长 Immediate 请求（5–10 分钟）经 RTCP 和 HTTPS 网关会不会被断开；上游的 HTTPS 入口在 SN 中继场景下是否可达。结论决定 §4.4 的传输选 a 还是 b。
+- [x] Z0-9 上游用同一个 `idempotency_key` 重放已完成的任务时返回什么。
 
 ### Z1 上游：账号侧
 
-- [ ] Z1-1 `PolicyBody.provider_access`：类型（`aicc_quota.rs`）、求值（`policy/mod.rs`）、校验（App 侧和 `token:<id>` 策略不能写）、`policy.effective` 显示来源；默认策略不变。（N3）
-- [ ] Z1-2 API Token：存储（schema 4 → 5，node_updater 同步）、两种 token、`api_token.*` 方法与共享类型、`RuntimeAuthorizer` 校验、`last_used_at` 节流。
-- [ ] Z1-3 组 token 作为策略与 Credit 主体：策略主体 `token:<id>`（对组 token 是覆盖层，对子账号 token 是只能收紧的层）；组 token 的求值只有 `group:<G>` < `token:<id>`；Credit 账户、账本、计数器用 `token:<id>` 作键，`credit.*` 方法接受它；子账号 token 的扣费按 N1。
-- [ ] Z1-4 verify-hub：`cross_zone_target_scopes` 加 `aicc`；target `aicc` 发账号会话（§4.4）；测试覆盖 Active / Inactive / Unknown，以及 msg-center 的行为不变。
-- [ ] Z1-5 Control Panel：管理员为外部 DID 建账号，或把 DID 绑定到已有账号（Z0-3）。
-- [ ] Z1-6 AICC 外部调用者的共同规则（§4.2）：方法白名单、只接受精确模型、不走“不可用时”策略和 fallback、拒绝流式、检查 `provider_access`；用量归属按 §4.2 的表。
-- [ ] Z1-7 Provider 视图（§4.7）和合同版本（§4.8）；对外部调用者排除 `zone-aicc` 模型（§4.9）。
-- [ ] Z1-8 `artifact/open` 接受 `obj_id`（只读调用者自己的产物），并接受 API Token。
-- [ ] Z1-9 调用结果里返回本次扣费（§4.11）。
+- [x] Z1-1 `PolicyBody.provider_access`：类型（`aicc_quota.rs`）、求值（`policy/mod.rs`）、校验（App 侧和 `token:<id>` 策略不能写）、`policy.effective` 显示来源；默认策略不变。（N3）
+- [x] Z1-2 API Token：存储（schema 4 → 5，node_updater 同步）、两种 token、`api_token.*` 方法与共享类型、`RuntimeAuthorizer` 校验、`last_used_at` 节流。
+- [x] Z1-3 组 token 作为策略与 Credit 主体：策略主体 `token:<id>`（对组 token 是覆盖层，对子账号 token 是只能收紧的层）；组 token 的求值只有 `group:<G>` < `token:<id>`；Credit 账户、账本、计数器用 `token:<id>` 作键，`credit.*` 方法接受它；子账号 token 扣父账号的余额，`token:<id>` 的 limit 用自己的计数器（N1）。
+- [x] Z1-4 verify-hub：`cross_zone_target_scopes` 加 `aicc`；target `aicc` 发账号会话（§4.4）；测试覆盖 Active / Inactive / Unknown，以及 msg-center 的行为不变。
+- [x] Z1-5 Control Panel：管理员为外部 DID 建账号，或把 DID 绑定到已有账号（Z0-3）。
+- [x] Z1-6 AICC 外部调用者的共同规则（§4.2）：方法白名单、只接受精确模型、不走“不可用时”策略和 fallback、拒绝流式、检查 `provider_access`；用量归属按 §4.2 的表。
+- [x] Z1-7 Provider 视图（§4.7）和合同版本（§4.8）；对外部调用者排除 `zone-aicc` 模型（§4.9）。
+- [x] Z1-8 `artifact/open` 接受 `obj_id`（只读调用者自己的产物），并接受 API Token。
+- [x] Z1-9 调用结果里返回本次扣费（§4.11）。
 
 ### Z2 上游：协议服务端
 
-- [ ] Z2-1 `AiccHttpServer` 按路径分发、支持 GET；用 API Token 鉴权。
-- [ ] Z2-2 OpenAI Chat Completions 服务端 codec（含 tools、多模态；只接受精确模型；`stream: true` 返回 400）、`/models`、`/embeddings`。
-- [ ] Z2-3 错误映射表。
-- [ ] Z2-4 `protocol_clients.md` 加服务端清单，并加生成和校验测试。
+- [x] Z2-1 `AiccHttpServer` 按路径分发、支持 GET；用 API Token 鉴权。
+- [x] Z2-2 OpenAI Chat Completions 服务端 codec（含 tools、多模态；只接受精确模型；`stream: true` 返回 400）、`/models`、`/embeddings`。
+- [x] Z2-3 错误映射表。
+- [x] Z2-4 `protocol_clients.md` 加服务端清单，并加生成和校验测试。
 - [ ] Z2-5 第二批：Responses、Claude Messages、Images。
 
 ### Z3 下游：`zone-aicc` Provider
 
-- [ ] Z3-1 metadata：known provider（两种凭据）和 provider rules。
-- [ ] Z3-2 `aicc-krpc` 客户端：每个 Immediate typed method 对应一个 operation；按上游合同版本降级（§4.8 的版本表）；provider_state 包装（§4.13）；错误映射（§4.14）；自定义 `ArtifactDownloadProtocol`；进客户端清单。
-- [ ] Z3-3 凭据：方式 T 的 bearer；方式 L 的 `CrossZoneClient`（§4.4 的 a 或 b）。
-- [ ] Z3-4 `aicc-models` discovery：原厂身份、variant 限定、价格换算成实例币种、`canonical_fields`、视频事实、合同版本与 revision。
-- [ ] Z3-5 `reported_cost` 的币种改为可由实例给出（§4.11）。（Q12）
-- [ ] Z3-6 资源输入用 `BytesOnly`；产物下载后存进本地桶。
-- [ ] Z3-7 幂等 key 和取消；route trace 记下上游 task_id、上游 exact model、上游合同版本。
-- [ ] Z3-8 `provider.validate`、`provider.add` 对新 profile 的校验，以及 §4.16 的三种失败提示。
+- [x] Z3-1 metadata：known provider（两种凭据）和 provider rules。
+- [x] Z3-2 `aicc-krpc` 客户端：每个 Immediate typed method 对应一个 operation；按上游合同版本降级（§4.8 的版本表）；provider_state 包装（§4.13）；错误映射（§4.14）；自定义 `ArtifactDownloadProtocol`；进客户端清单。
+- [x] Z3-3 凭据：方式 T 的 bearer；方式 L 的 `CrossZoneClient`（§4.4 的 a 或 b）。
+- [x] Z3-4 `aicc-models` discovery：原厂身份、variant 限定、价格换算成实例币种、`canonical_fields`、视频事实、合同版本与 revision。
+- [x] Z3-5 `reported_cost` 的币种改为可由实例给出（§4.11）。（Q12）
+- [~] Z3-6 （产物没有拷进下游桶，见 §10.3）资源输入用 `BytesOnly`；产物下载后存进本地桶。
+- [~] Z3-7 （成功时上游信息没有落点，见 §10.3）幂等 key 和取消；route trace 记下上游 task_id、上游 exact model、上游合同版本。
+- [x] Z3-8 `provider.validate`、`provider.add` 对新 profile 的校验，以及 §4.16 的三种失败提示。
 
 ### Z4 兼容（N2）
 
-- [ ] Z4-1 `AICC_CONTRACT_VERSION`（当前为 1，本单落地时为 2）和 kRPC 保留参数（下游版本）；上游按调用者的版本降级响应；下游遇到没有 Provider 视图的上游时提示升级。
-- [ ] Z4-2 合同快照测试（§4.8 的验收）。
-- [ ] Z4-3 在 `frozen_user_api.md` 第 249 行和 `frozen_trait_protocol.md` 写明这个例外。
+- [x] Z4-1 `AICC_CONTRACT_VERSION`（0.7.0 发布时为 1）和 kRPC 保留参数（下游版本）；上游按调用者的版本降级响应；下游遇到没有 Provider 视图的上游时提示升级。
+- [x] Z4-2 合同快照测试（§4.8 的验收）。
+- [x] Z4-3 在 `frozen_user_api.md` 第 249 行和 `frozen_trait_protocol.md` 写明这个例外。
 
 ### Z5 界面与 CLI
 
-- [ ] 上游：策略开关、API Token 页面（组 token 与子账号 token）、点数页列出组 token、普通用户自己的 token 页面、新建账号时填 DID。
-- [ ] 下游：“BuckyOS AICC”卡片、两种接入方式、校验失败的提示。
-- [ ] websdk：`AiccClient` 加 `api_token.*` 方法和 TS 类型；CLI 加 `buckyos ai token create|list|revoke`。
-- [ ] e2e：在 Desktop 的 `playwright.aicc.config.ts` 下补用例。
+- [x] 上游：策略开关、API Token 页面（组 token 与子账号 token）、点数页列出组 token、普通用户自己的 token 页面、新建账号时填 DID。
+- [x] 下游：“BuckyOS AICC”卡片、两种接入方式、校验失败的提示。
+- [x] websdk：`AiccClient` 加 `api_token.*` 方法和 TS 类型；CLI 加 `buckyos ai token create|list|revoke`。
+- [x] e2e：在 Desktop 的 `playwright.aicc.config.ts` 下补用例。
 
 ### Z6 第二期
 
@@ -487,15 +504,15 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 
 ### Z7 文档与手册
 
-- [ ] `doc/aicc/`：`aicc_user_policy.md`（开关、两种 token、组 token 主体、外部调用者的共同规则、跨 Zone 会话）、`frozen_provider_implementation.md` 的内置表、`frozen_trait_protocol.md`、`frozen_user_api.md`、`protocol_clients.md`、provider operation bindings golden。
-- [ ] `doc/sdk/cross-zone-communication.md`：AICC 加入白名单、发账号会话。
-- [ ] `product/users_and_agents/UserType.md`：管理员把外部 DID 绑定到本 Zone 账号（类型不限，先只用于 AICC）。
-- [ ] 手册（按 AGENTS.md 的联动表）：`buckyos_admin`（开放流程、token、添加 BuckyOS AICC）；`aigc_*` 里的错误说明如有变化一并改。
+- [x] `doc/aicc/`：`aicc_user_policy.md`（开关、两种 token、组 token 主体、外部调用者的共同规则、跨 Zone 会话）、`frozen_provider_implementation.md` 的内置表、`frozen_trait_protocol.md`、`frozen_user_api.md`、`protocol_clients.md`、provider operation bindings golden。
+- [x] `doc/sdk/cross-zone-communication.md`：AICC 加入白名单、发账号会话。
+- [x] `product/users_and_agents/UserType.md`：管理员把外部 DID 绑定到本 Zone 账号（类型不限，先只用于 AICC）。
+- [x] 手册（按 AGENTS.md 的联动表）：`buckyos_admin`（开放流程、token、添加 BuckyOS AICC）；`aigc_*` 里的错误说明如有变化一并改。
 
 ## 8. 测试与 DV
 
 - **合同测试：** 同一进程起两个 AICC：上游用 `AiccServerHandler` 加一个假 Provider，下游用 mock transport 指向它。覆盖 discovery、命名还原、每个 Immediate method、§4.14 的错误映射、provider_state 回放、产物下载、幂等重发，以及合同版本降级（高版本下游加低版本上游、低版本下游加高版本上游各一组）。
-- **策略：** `provider_access` 的分层求值；关掉开关后，子账号 token 和方式 L 会话立即被拒；组 token 按组策略求值、扣自己的余额、组 limit 单独计一份；子账号 token 只能收紧，扣费按 N1。
+- **策略：** `provider_access` 的分层求值；关掉开关后，子账号 token 和方式 L 会话立即被拒；组 token 按组策略求值、扣自己的余额、组 limit 单独计一份；子账号 token 只能收紧，扣父账号的余额，`token:<id>` 的 limit 单独计数。
 - **token：** 明文只在创建时显示一次；只存 hash；撤销和过期立即生效；组被删除后组 token 被拒。
 - **外部调用者：** 管理方法、`helper.*`、`route.resolve` 被拒；非精确模型被拒；流式请求被拒；上游模型不可用时返回真实错误，不按上游的“不可用时”策略换模型。
 - **verify-hub：** target `aicc` 的 Active / Inactive / Unknown 三种情况；msg-center、homestation 仍然发 External 会话。
@@ -518,3 +535,48 @@ Zone A 应用 / Agent ──kRPC──> A.AICC ──路由──> "openai-main/
 - API Token 泄露会直接消耗持有者的 Credit。
 - 32 MiB 请求体上限限制了多图和长音频输入；对外开放后，它也是外部可以消耗服务内存的地方。
 - AICC 不支持流式：只能发流式请求的外部软件用不了协议服务端；非流式的长回答也可能撞上外部软件自己的超时。
+
+## 10. 实施记录（2026-11-27，基线 `82fc3952a`，未提交）
+
+做法：先在 `buckyos-api` 写好共享合同，再分五路并行：上游 AICC（我）、verify-hub / Control Panel / `CrossZoneClient`（B）、协议服务端（C，worktree）、下游 `zone-aicc`（D，worktree）、Desktop / websdk / CLI（E）。C、D 的补丁已合入主工作树，worktree 已删除。
+
+### 10.1 落点
+
+- **共享合同**（`kernel/buckyos-api`）：新文件 `aicc_api_token.rs`（`api_token_methods`、token 格式 `bkai_<16 hex>_<64 hex>`、`ApiToken*` 类型、Provider 视图 `AiccProviderView*`、`AICC_CONTRACT_VERSION = 1`、保留参数 `aicc_contract_version`）；`aicc_quota.rs`（`PolicyBody.provider_access`、`PolicySubject::Token`、`LimitCounter::Token`、`ProviderAccessDeniedDetails`、`CreditAccount.label`、`AiccListView::Provider`、`policy.effective` 的 `provider_access` / `provider_access_from`）；`aicc_client.rs`（`handle_api_token_rpc` 与分发、`api_token_call`、`provider_view()`、`current_aicc_contract_version()`）。B 改了 `cross_zone_auth.rs`（target `aicc`、`CrossZoneSessionKind`、错误码 `account_not_bound` / `account_state`）、`hybrid_sso.rs`（`SessionSource::CrossZone`）、`cross_zone_client.rs`（`session_token_host` / `forget_session_token_host`）。
+- **上游 AICC**（`frame/aicc/src`）：求值 `policy/mod.rs`（`PolicyPrincipal` 的组 token / 子账号 token、`provider_access()`、`Access::without_providers`）；存储 `storage/api_token.rs` + `policy.sql`（`aicc_api_token`，schema 5，4 → 5 在打开时补表）；鉴权 `service/identity.rs`（API Token 校验、`ExternalVia`、`CallerPrincipal::GroupToken`、跨 Zone 会话识别）；`service/api_tokens.rs`（`api_token.*`）；`service/policy.rs`（token 作为策略与 Credit 主体、`check_provider_access`）；`service/management.rs`（外部调用者的方法白名单、Provider 视图、不能链）；`service/inference.rs`（外部调用者的 Credit `cost`、执行时排除 `zone-aicc`）；`service/mod.rs`（`artifact/open { obj_id }`、协议服务端的 HTTP 分发、`run_service` 安装跨 Zone 登录）；`service/contract.rs`（按调用方合同版本去字段，版本 1 为空表）；`resource/mod.rs`（`bucket_owner`）；`execution/mod.rs`（`aicc-krpc` 的幂等 key 用尝试 id `<task>:<模型序号>:<同模型重试序号>`）；`service/provider_execution.rs`（`aicc-krpc` 认证失败时重新登录一次）。node_updater 认 schema 5（3、4 由 AICC 自己升级）。
+- **协议服务端**（C）：`protocol_server/{mod.rs,openai.rs}`，`/kapi/aicc/openai/v1` 下的 `POST /chat/completions`、`GET /models`、`POST /embeddings`；清单与错误表在 `doc/aicc/protocol_clients.md`“协议服务端”一节，由测试生成与校验。
+- **下游 `zone-aicc`**（D）：`driver_metadata/known-providers/zone-aicc.known-provider.json`、`providers/zone-aicc.provider.json`；客户端 `protocol/aicc_krpc.rs`（19 个 Immediate 方法、版本表 `CONTRACT_ADDITIONS`、§4.14 错误映射、provider_state / thinking 包装、`artifact/open` 下载）；`provider/builtin/zone_aicc.rs`（discovery `aicc-models`、`ZoneAiccLoginResolver`）；`DiscoveredModel` 加 `identity` 与 `variants`，规则加 `discovered_variants`；`reported_cost.currency` 支持 `credit:{host}`；合同快照 `protocol/testdata/aicc_contract/v1/`。
+- **verify-hub / Control Panel**（B）：target `aicc` 发账号会话（§3.4 Z0-1）；`user.create` 的 `bound_did`、`user.did_binding.add|remove|list`。
+- **界面与 SDK**（E）：websdk `apiTokenCreate/List/Revoke`、`providerView()` 与类型；CLI `buckyos ai token create|list|revoke`；Desktop AI Center › API Token 页面、策略的“允许对外使用”、`token:` 策略、点数页的组 token、Users & Agents 的对方 DID 与绑定、Add Provider 的“BuckyOS AICC”两种方式与三种校验提示、价目表接受 `credit:<host>` 汇率。
+- **文档与手册**：`doc/aicc/aicc_user_policy.md` §1、§2、§5–§11；`frozen_trait_protocol.md` §1 第 7 条与 §7、`frozen_user_api.md`（向下兼容的例外）；`protocol_clients.md`、`provider_operation_bindings.md`、`frozen_provider_implementation.md`（C、D）；`doc/sdk/cross-zone-communication.md`、`doc/arch/verify-hub/跨Zone登录断言契约.md`、`product/users_and_agents/UserType.md` §3.1、`doc/control_panel/Control_Panel_Service.md` §4.1（B）；手册 `buckyos_admin/references/{providers,settings}.md`。`aigc_*` 手册不受影响（本 Zone 内的调用、错误码都没变）。
+
+### 10.2 我替 owner 定的、需要过目的
+
+1. **DID 绑定复用 `native_login_binding`**（B）。被绑定的 DID 因此也能在浏览器里以这个账号登录 Control Panel、接收发给它的资源分享。UserType §3.1 的“为原生 DID 单独开通本 Zone 登录”本来就是这个含义，已写进文档；如果要“只用于 AICC”，需要单独的记录。
+2. **组 token 的产物存在签发管理员的 AICC 桶**（Z0-7），键前缀 `token-<id>/`。
+3. **外部调用者的业务 App 记为 `system:aicc`**（三种外部调用者一样），所以管理员可以用 `app:system:aicc` 一条策略收紧所有对外使用。
+4. 用户自己在 `provider_access` 关闭时调用 `api_token.create` 返回 `policy_denied`；子账号 token 的 `token:` 策略不论谁写都不能带系数；`provider_access` 在 `type:*` 层也能设，组 token 不看它。
+5. 外部调用者的响应里 `usage.reported_cost` 被去掉，`usage.cost` 与 `cost` 都改成本次扣的 Credit。
+6. 协议服务端（C）：拒绝 message 上的 `name`（AutoGen 会发）和工具的 `strict: true`（OpenAI Agents SDK 默认发）；接受但不使用 `user`、`safety_identifier`；`image_url.detail` 只接受 `auto`；输出丢弃 thinking，需要回放 thinking 的模型不能经这个端点做多轮工具调用；`/models` 列出暂时不可用的模型，不列图片、视频等本端点跑不了的；状态码 402 / 499 / 422、`no_candidate_model` 503、`provider_access_disabled` 403（其余拒绝 404，不透露模型是否存在）；接受 `Idempotency-Key` 头（OpenAI 没有定义）。
+7. 下游（D）：上游额度或余额不足允许换模型、不在同一模型重试；`resource_not_permitted` 不换模型；合同不兼容一律 `provider_error` 并带两边版本；上游不可达和 Provider 视图为空都按 `models` 报；Credit 价格 = 上游条目 × 两个系数，上游按自己 Provider 成本计价的模型没有调用前的估价；上游合同版本按 base URL 记在进程内；外来 provider_state 降为文本再发上游。
+8. Desktop（E）：导航名“API Token”；用户的 `provider_access` 关掉后看不到页面（他的 token 已被暂停）；管理员在对话框里只签发组 token；吊销要确认、签发不要；填了对方 DID 时账号类型默认 Limited；隐私提示在两种添加方式都显示。
+
+### 10.3 偏差与没做的
+
+- **产物没有拷进下游桶**（§4.10 要求拷贝）：下游把上游的产物变成上游 `artifact/open` 的 URL，按现有的 Provider URL 产物路径按需读取，受上游 7 天保留期限制。要拷贝需要在 `start_once` 里加“取回 → base64 → 现有的内联产物物化”一步。
+- **Z3-7 成功时的上游信息没有落点**：失败时上游 task_id 进 `request_id`、上游错误码与 details 进 `details.upstream`，合同不兼容带两边版本；成功时的上游 exact model 与合同版本没有记录处（`provider_trace_id` 一直为空，`ProtocolOutput` 没有元数据槽）。
+- 上游撤销授权（`resource_not_permitted`）时没有触发库存刷新；取消没有转发到上游 `cancel`；视频与长任务是第二期（Z6）。
+- 下游基础模型在上游只列出部分 variant 时仍然出现；variant 之间的价差合并为基础条目的价。
+- 下游跳过 revision 未变的刷新：发现框架不支持，revision 只记录为 `contract-<v>:<rev>`。
+- **Z2-5 第二批**（Responses、Claude Messages、Images）没做。§8 要求的“同一进程起两个 AICC”的端到端合同测试没做：下游用 mock transport 测、上游用 v1 请求快照测（`z4_contract_v1_requests_are_accepted_by_this_aicc`）。
+- 已知风险照 §4.15：请求体在验 token 前读入、token 泄露、上游管理员能看到请求内容。
+
+### 10.4 测试（全部在主工作树）
+
+- `cargo test -p aicc -- --test-threads=1`：903 过、0 失败。
+- `cargo test -p buckyos-api -- --test-threads=1`：433 过（另有若干小测试集全过）；`cargo test -p node_updater -- --test-threads=1`：31 过。
+- B：`cargo test -p verify_hub`（50 过）、`-p control_panel`（244 过、1 忽略）、`-p buckyos-api cross_zone`（13 过）。
+- `cargo check --workspace --tests`：通过。
+- websdk：`pnpm test` 1433 过、1 失败（`file_meta` 的真实 PDF 样例，基线就失败）；`pnpm run test:cli` 183 过；`pnpm run build` 通过（`dist/` 已重新生成）。
+- Desktop：`npx tsc -p tsconfig.app.json --noEmit` 通过；`playwright.aicc.config.ts` 31 / 31 过（含新的 6 条，后端是 mock）；eslint 剩 6 个错误都在没改的文件里。
+- **没跑**：真实 Zone DV（§8 的六步）、官方 OpenAI SDK 与 curl 打协议服务端、Z0-8 的长连接与 SN 中继；部署要 websdk 先推送，再构建 buckyos，AICC、verify-hub、control-panel 都要重启。

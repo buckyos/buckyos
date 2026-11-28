@@ -81,6 +81,23 @@ impl FamilyClaims {
         }
     }
 
+    /// The account of this Zone a DID of another Zone is bound to, signed in by that Zone's
+    /// device: the account type's ceiling held to `scopes` (an AICC using this Zone's AICC as
+    /// a Provider gets `aicc` only, whatever the account type).
+    pub fn cross_zone_account(
+        user_type: UserType,
+        scopes: impl IntoIterator<Item = SessionScope>,
+        src_device: String,
+        src_app: Option<String>,
+    ) -> Self {
+        Self {
+            src_device: Some(src_device),
+            src_app,
+            ..Self::account(AuthMethod::CrossZoneAssertion, user_type)
+                .narrowed(&SessionCeiling::restricted(scopes))
+        }
+    }
+
     /// An account session held below the account's own ceiling (App sign-in).
     pub fn restricted(auth_method: AuthMethod, scopes: impl IntoIterator<Item = SessionScope>) -> Self {
         Self::with_ceiling(auth_method, false, &SessionCeiling::restricted(scopes))

@@ -83,11 +83,7 @@ fn defaults() -> Vec<AiccPolicy> {
 }
 
 fn principal(user_id: &str, user_type: UserType, groups: &[&str]) -> PolicyPrincipal {
-    PolicyPrincipal {
-        user_id: user_id.into(),
-        user_type,
-        groups: groups.iter().map(|group| group.to_string()).collect(),
-    }
+    PolicyPrincipal::account(user_id, user_type, groups.iter().map(|group| group.to_string()).collect())
 }
 
 fn price(key: &str, pricing: Value) -> StoredPrice {

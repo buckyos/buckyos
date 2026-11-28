@@ -23,6 +23,7 @@ name-lib = { workspace = true }
 named_store = { workspace = true }
 ndn-lib = { workspace = true }
 ndn-toolkit = { workspace = true }
+rand = { workspace = true }
 reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

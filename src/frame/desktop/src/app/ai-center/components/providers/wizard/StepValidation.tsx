@@ -3,6 +3,7 @@ import { Check, X, AlertTriangle, Loader2 } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
 import { useAICCStore } from '../../../hooks/use-aicc-store'
 import type { ValidationResult, WizardDraft } from '../../../../../api/aicc_mgr'
+import { ZONE_AICC_PROFILE, zoneAiccHintKind, type ZoneAiccHintKind } from './zoneAicc'
 
 interface StepValidationProps {
   draft: WizardDraft
@@ -130,6 +131,15 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const zoneHint = draft.provider_profile_id === ZONE_AICC_PROFILE && readiness ? zoneAiccHintKind(readiness) : undefined
+  const zoneHintText = (kind: ZoneAiccHintKind) => {
+    switch (kind) {
+      case 'models': return t('aiCenter.wizard.zoneAicc.hintModels', 'The other Zone hasn’t opened AI access for you yet. Ask its administrator to allow use from outside for your account, or to issue you a group token.')
+      case 'authentication': return t('aiCenter.wizard.zoneAicc.hintAuth', 'The token is invalid or was revoked. Ask the other Zone’s administrator for a new one.')
+      case 'protocol': return t('aiCenter.wizard.zoneAicc.hintProtocol', 'The other Zone’s BuckyOS is too old to be added: it has no Provider view. It needs to be upgraded first.')
+    }
+  }
+
   const statusIcon = (status: CheckItem['status']) => {
     switch (status) {
       case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--cp-border)' }} />
@@ -142,6 +152,11 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
 
   return (
     <div className="flex flex-col gap-4 max-w-lg">
+      {zoneHint && (
+        <div role="alert" data-testid="zone-aicc-hint" data-kind={zoneHint} className="rounded-lg px-3 py-2 text-sm" style={{ background: 'color-mix(in oklch, var(--cp-danger), transparent 90%)', color: 'var(--cp-text)', border: '1px solid color-mix(in oklch, var(--cp-danger), transparent 60%)' }}>
+          {zoneHintText(zoneHint)}
+        </div>
+      )}
       {readiness && (
         <div className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--cp-border)' }}>
           <p>{t('aiCenter.wizard.recognizedModels', 'Recognized models')}: {readiness.models_recognized?.length ?? 0}</p>

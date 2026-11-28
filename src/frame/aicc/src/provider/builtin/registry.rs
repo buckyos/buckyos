@@ -25,10 +25,12 @@ enum BuiltinDiscoveryFactory {
     VolcengineArk,
     Sn,
     Standard,
+    AiccModels,
 }
 
 fn discovery_behaviors() -> BTreeMap<&'static str, BuiltinDiscoveryFactory> {
     BTreeMap::from([
+        ("aicc-models", BuiltinDiscoveryFactory::AiccModels),
         ("catalog-only", BuiltinDiscoveryFactory::CatalogOnly),
         ("openrouter-models", BuiltinDiscoveryFactory::OpenRouter),
         (
@@ -38,6 +40,37 @@ fn discovery_behaviors() -> BTreeMap<&'static str, BuiltinDiscoveryFactory> {
         ("sn-models", BuiltinDiscoveryFactory::Sn),
         ("standard-models", BuiltinDiscoveryFactory::Standard),
     ])
+}
+
+/// One credential broker serves every dynamic-login instance: it passes
+/// each to the behavior of its login profile.
+struct DynamicLoginDispatcher {
+    by_login_profile: BTreeMap<String, Arc<dyn DynamicLoginCredentialResolver>>,
+}
+
+#[async_trait::async_trait]
+impl DynamicLoginCredentialResolver for DynamicLoginDispatcher {
+    async fn resolve_dynamic(
+        &self,
+        context: &crate::provider::DynamicLoginContext,
+    ) -> ProviderResult<crate::protocol::ResolvedCredential> {
+        self.by_login_profile
+            .get(&context.login_profile)
+            .ok_or_else(|| {
+                ProviderError::InvalidConfiguration(format!(
+                    "unsupported dynamic login profile `{}`",
+                    context.login_profile
+                ))
+            })?
+            .resolve_dynamic(context)
+            .await
+    }
+
+    async fn invalidate(&self, provider_instance_name: &str) {
+        for resolver in self.by_login_profile.values() {
+            resolver.invalidate(provider_instance_name).await;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -150,13 +183,19 @@ impl BuiltinProviderRegistry {
                 .collect();
         }
         let dynamic_login_resolvers: BTreeMap<_, Arc<dyn DynamicLoginCredentialResolver>> =
-            BTreeMap::from([(
-                "sn".to_owned(),
-                Arc::new(SnDynamicLoginResolver::new(
-                    reqwest::Client::new(),
-                    SN_DYNAMIC_LOGIN_PROFILE_ID.to_owned(),
-                )) as Arc<dyn DynamicLoginCredentialResolver>,
-            )]);
+            BTreeMap::from([
+                (
+                    "sn".to_owned(),
+                    Arc::new(SnDynamicLoginResolver::new(
+                        reqwest::Client::new(),
+                        SN_DYNAMIC_LOGIN_PROFILE_ID.to_owned(),
+                    )) as Arc<dyn DynamicLoginCredentialResolver>,
+                ),
+                (
+                    ZONE_AICC_LOGIN_PROFILE.to_owned(),
+                    Arc::new(ZoneAiccLoginResolver::new()) as Arc<dyn DynamicLoginCredentialResolver>,
+                ),
+            ]);
         Ok(Self {
             providers,
             codecs,
@@ -179,11 +218,26 @@ impl BuiltinProviderRegistry {
         &self.custom_provider_adapter_ids
     }
 
+    /// Every dynamic-login behavior, chosen by the instance's login profile.
     pub(crate) fn dynamic_login_resolver(&self) -> Arc<dyn DynamicLoginCredentialResolver> {
-        self.dynamic_login_resolvers
-            .get("sn")
-            .expect("SN dynamic-login behavior must be registered")
-            .clone()
+        Arc::new(DynamicLoginDispatcher {
+            by_login_profile: BTreeMap::from([
+                (
+                    SN_DYNAMIC_LOGIN_PROFILE_ID.to_owned(),
+                    self.dynamic_login_resolvers
+                        .get("sn")
+                        .expect("SN dynamic-login behavior must be registered")
+                        .clone(),
+                ),
+                (
+                    ZONE_AICC_LOGIN_PROFILE.to_owned(),
+                    self.dynamic_login_resolvers
+                        .get(ZONE_AICC_LOGIN_PROFILE)
+                        .expect("zone-aicc dynamic-login behavior must be registered")
+                        .clone(),
+                ),
+            ]),
+        })
     }
 
     pub(crate) fn resolve(
@@ -325,6 +379,7 @@ impl BuiltinProviderRegistry {
                 Arc::new(OpenAiCompatibleModelsDiscovery::new(true, transport()?))
             }
             BuiltinDiscoveryFactory::Sn => Arc::new(SnDiscovery::new(transport()?)),
+            BuiltinDiscoveryFactory::AiccModels => Arc::new(AiccModelsDiscovery::new(transport()?)),
             BuiltinDiscoveryFactory::Standard => {
                 let adapter = self.codecs.adapter(protocol_adapter_id).ok_or_else(|| {
                     ProviderError::InvalidConfiguration(format!(
@@ -791,6 +846,7 @@ mod tests {
                 "bailian",
                 "sn",
                 "typesafe",
+                "zone-aicc",
             ])
         );
         assert_eq!(registry.profiles().len(), profile_ids.len());
@@ -820,7 +876,7 @@ mod tests {
             .map(|adapter| adapter.protocol_adapter_id.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(codecs.adapters().len(), adapter_ids.len());
-        assert_eq!(adapter_ids.len(), 22);
+        assert_eq!(adapter_ids.len(), 23);
         for profile in registry.profiles() {
             assert!(adapter_ids.contains(profile.default_protocol_adapter_id.as_str()));
         }
@@ -1061,20 +1117,20 @@ mod tests {
     fn metadata_source_manager_supplies_all_builtin_catalogs_to_registry() {
         let registry = registry();
         let files = load_builtin_metadata().unwrap();
-        assert_eq!(files.len(), 43);
+        assert_eq!(files.len(), 45);
         assert_eq!(
             files
                 .iter()
                 .filter(|file| file.kind == CatalogKind::KnownProvider)
                 .count(),
-            13
+            14
         );
         assert_eq!(
             files
                 .iter()
                 .filter(|file| file.kind == CatalogKind::ProviderRules)
                 .count(),
-            15
+            16
         );
         assert_eq!(
             files

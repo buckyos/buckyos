@@ -1308,6 +1308,11 @@ impl ControlPanelServer {
             "user.list" => Box::pin(self.handle_user_list(req, principal)),
             "user.get" => Box::pin(self.handle_user_get(req, principal)),
             "user.create" => Box::pin(self.handle_user_create(req, principal)),
+            "user.did_binding.add" => Box::pin(self.handle_user_did_binding_add(req, principal)),
+            "user.did_binding.remove" => {
+                Box::pin(self.handle_user_did_binding_remove(req, principal))
+            }
+            "user.did_binding.list" => Box::pin(self.handle_user_did_binding_list(req, principal)),
             "user.update" => Box::pin(self.handle_user_update(req, principal)),
             "user.update_contact" => Box::pin(self.handle_user_update_contact(req, principal)),
             "user.profile.get" => Box::pin(self.handle_user_profile_get(req, principal)),

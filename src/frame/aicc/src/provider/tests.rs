@@ -382,6 +382,8 @@ fn discovery(model_id: &str) -> ProviderDiscoverySnapshot {
             provider_model_id: model_id.into(),
             api_types: Some(vec![ApiType::Llm, ApiType::EmbeddingText]),
             unsupported_features: BTreeSet::new(),
+            identity: None,
+            variants: None,
             supported_features: Some(BTreeSet::from([
                 buckyos_api::features::TOOL_CALL.into(),
                 buckyos_api::features::JSON_SCHEMA.into(),
@@ -1639,6 +1641,8 @@ fn backoff_is_bounded_and_fingerprint_is_order_independent() {
             api_types: None,
             supported_features: None,
             unsupported_features: BTreeSet::new(),
+            identity: None,
+            variants: None,
             remote_methods: None,
             availability: ModelAvailability::Unknown,
             deprecated: false,

@@ -28,6 +28,7 @@ const CLIENTS: &[(&str, &str, &str)] = &[
         "Anthropic 兼容生态",
     ),
     ("gemini-interactions", "B 官方独有", "Google"),
+    ("aicc-krpc", "B 官方独有", "BuckyOS"),
     ("bailian-responses", "方言", "阿里云百炼"),
     ("openrouter-responses", "方言", "OpenRouter"),
     ("fal-queue", "C 原生", "fal"),

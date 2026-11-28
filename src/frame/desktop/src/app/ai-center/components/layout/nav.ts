@@ -1,5 +1,6 @@
-import { BarChart3, Coins, Home, Plug, HardDrive, GitFork, FlaskConical, Layers3, ListChecks, ShieldCheck, Tags } from 'lucide-react'
+import { BarChart3, Coins, Home, KeyRound, Plug, HardDrive, GitFork, FlaskConical, Layers3, ListChecks, ShieldCheck, Tags } from 'lucide-react'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
+import { useMyEffective } from '../../hooks/use-policy-api'
 
 export const navItems = [
   { key: 'home', icon: Home, labelKey: 'aiCenter.nav.home', label: 'Home', adminOnly: false },
@@ -13,12 +14,15 @@ export const navItems = [
   { key: 'policies', icon: ShieldCheck, labelKey: 'aiCenter.nav.policies', label: 'Policies', adminOnly: false },
   { key: 'prices', icon: Tags, labelKey: 'aiCenter.nav.prices', label: 'Price list', adminOnly: true },
   { key: 'credit', icon: Coins, labelKey: 'aiCenter.nav.credit', label: 'AI Credit', adminOnly: false },
+  { key: 'api-tokens', icon: KeyRound, labelKey: 'aiCenter.nav.apiTokens', label: 'API Tokens', adminOnly: false },
 ] as const
 
 export type AICenterPage = (typeof navItems)[number]['key'] | 'providers/add'
 
-/** Navigation entries the viewer may open (the price list is for administrators). */
+/** Navigation entries the viewer may open (the price list is for administrators; API Tokens for administrators
+ * and for users whose policy allows use from outside). */
 export function useNavItems() {
   const isAdmin = useViewerIsAdmin() === true
-  return navItems.filter((item) => !item.adminOnly || isAdmin)
+  const providerAccess = useMyEffective()?.provider_access === true
+  return navItems.filter((item) => (!item.adminOnly || isAdmin) && (item.key !== 'api-tokens' || isAdmin || providerAccess))
 }

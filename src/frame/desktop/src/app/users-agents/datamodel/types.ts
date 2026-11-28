@@ -202,12 +202,17 @@ export const newZoneUserInputSchema = z
         'usersAgents.newUser.error.usernameChars',
       ),
     displayName: z.string().trim().min(1, 'usersAgents.newUser.error.displayNameRequired').max(64),
-    password: z.string().min(8, 'usersAgents.newUser.error.passwordLength').max(128),
+    password: z.string().max(128),
     confirmPassword: z.string().max(128),
     userType: z.enum(['user', 'limited']),
     groups: z.array(z.string()),
+    /** A DID of another Zone that signs in as this account (its AICC); the password is then optional. */
+    boundDid: z.string().trim().max(512),
   })
   .superRefine((value, ctx) => {
+    if ((value.password || !value.boundDid) && value.password.length < 8) {
+      ctx.addIssue({ code: 'custom', path: ['password'], message: 'usersAgents.newUser.error.passwordLength' })
+    }
     if (['root', 'system', 'admin', 'guest'].includes(value.username.trim().toLowerCase())) {
       ctx.addIssue({
         code: 'custom',

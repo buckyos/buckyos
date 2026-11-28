@@ -110,6 +110,21 @@ pub(crate) trait PolicyPort: Send + Sync {
         params: Value,
         inventory: &Inventory,
     ) -> Result<Value, RPCErrors>;
+
+    /// `api_token.*`.
+    async fn handle_api_token(
+        &self,
+        _caller: &AuthorizedCaller,
+        method: &str,
+        _params: Value,
+    ) -> Result<Value, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(method.to_string()))
+    }
+
+    /// Refuses an external caller whose account has `provider_access` off.
+    async fn check_provider_access(&self, _caller: &AuthorizedCaller) -> Result<(), RPCErrors> {
+        Ok(())
+    }
 }
 
 pub(crate) struct PolicyService {
@@ -187,21 +202,40 @@ pub(crate) fn principal_of(caller: &AuthorizedCaller) -> Option<PolicyPrincipal>
     match &caller.principal {
         CallerPrincipal::Account {
             user_type, groups, ..
-        } => Some(PolicyPrincipal {
-            user_id: caller.user_id.clone(),
-            user_type: *user_type,
-            groups: groups.clone(),
-        }),
+        } => {
+            let mut principal =
+                PolicyPrincipal::account(caller.user_id.clone(), *user_type, groups.clone());
+            match &caller.external {
+                Some(ExternalVia::ApiToken { token_id }) => {
+                    principal.sub_token = Some(token_id.clone());
+                    principal.requires_provider_access = true;
+                }
+                Some(ExternalVia::CrossZone) => principal.requires_provider_access = true,
+                None => {}
+            }
+            Some(principal)
+        }
+        CallerPrincipal::GroupToken {
+            token_id, group_id, ..
+        } => Some(PolicyPrincipal::group_token(token_id, group_id.clone())),
         CallerPrincipal::System { .. } => None,
     }
 }
 
 fn principal_from(account: &AccountFacts) -> PolicyPrincipal {
-    PolicyPrincipal {
-        user_id: account.user_id.clone(),
-        user_type: account.user_type,
-        groups: account.groups.clone(),
-    }
+    PolicyPrincipal::account(account.user_id.clone(), account.user_type, account.groups.clone())
+}
+
+fn provider_access_denied() -> AiccError {
+    let mut error = AiccError::new(
+        AiccErrorCode::ResourceNotPermitted,
+        "this account is not open for use from outside the Zone",
+    );
+    error.details = serde_json::to_value(buckyos_api::ProviderAccessDeniedDetails {
+        reason: buckyos_api::PROVIDER_ACCESS_DISABLED_REASON.to_string(),
+    })
+    .ok();
+    error
 }
 
 /// The inventory view of the model a call resolved to, with the Provider
@@ -343,6 +377,18 @@ impl PolicyService {
         Self { storage, directory }
     }
 
+    pub(super) fn storage(&self) -> &AiccStorage {
+        &self.storage
+    }
+
+    pub(super) fn directory(&self) -> &dyn UserDirectory {
+        self.directory.as_ref()
+    }
+
+    pub(super) async fn stored_policies(&self) -> Result<Vec<AiccPolicy>, RPCErrors> {
+        self.policies().await
+    }
+
     /// Admin / Root account, or a system principal that passed the RBAC of
     /// the method.
     fn manages(caller: &AuthorizedCaller) -> bool {
@@ -415,6 +461,9 @@ impl PolicyService {
             .await
             .map_err(|error| unavailable("price_list", error))?;
         let evaluator = Evaluator::new(&policies, principal, app_id);
+        if principal.requires_provider_access && !evaluator.provider_access().0 {
+            return Err(provider_access_denied());
+        }
         let decision = evaluator.model(&call.provider_instance_name, &call.exact_model);
         if !decision.visible {
             return Err(not_permitted_error());
@@ -564,27 +613,76 @@ impl PolicyService {
         ))
     }
 
-    fn concerns(caller: &AuthorizedCaller, policy: &AiccPolicy) -> bool {
+    fn concerns(caller: &AuthorizedCaller, policy: &AiccPolicy, own_tokens: &BTreeSet<String>) -> bool {
         let Some(principal) = principal_of(caller) else {
             return false;
         };
         match &policy.subject {
-            subject @ PolicySubject::UserType(_) => {
-                *subject == PolicySubject::for_user_type(principal.user_type)
-            }
+            subject @ PolicySubject::UserType(_) => principal
+                .user_type
+                .is_some_and(|user_type| *subject == PolicySubject::for_user_type(user_type)),
             PolicySubject::Group(group) => principal.groups.contains(group),
             PolicySubject::User(user_id) | PolicySubject::UserApp { user_id, .. } => {
                 user_id == &principal.user_id
             }
             PolicySubject::App(_) => true,
+            subject @ PolicySubject::Token(token_id) => {
+                *subject == principal.own_subject() || own_tokens.contains(token_id)
+            }
         }
     }
 
-    fn editable(caller: &AuthorizedCaller, policy: &AiccPolicy) -> bool {
+    fn editable(caller: &AuthorizedCaller, policy: &AiccPolicy, own_tokens: &BTreeSet<String>) -> bool {
         match policy.source {
             PolicySource::Admin => Self::manages(caller),
-            PolicySource::User => policy.subject.user_id() == Some(caller.user_id.as_str())
-                && principal_of(caller).is_some(),
+            PolicySource::User => {
+                matches!(caller.principal, CallerPrincipal::Account { .. })
+                    && match &policy.subject {
+                        PolicySubject::Token(token_id) => own_tokens.contains(token_id),
+                        subject => subject.user_id() == Some(caller.user_id.as_str()),
+                    }
+            }
+        }
+    }
+
+    /// Ids of the sub-account API Tokens of the caller's account.
+    async fn own_tokens(&self, caller: &AuthorizedCaller) -> Result<BTreeSet<String>, RPCErrors> {
+        if !matches!(caller.principal, CallerPrincipal::Account { .. }) {
+            return Ok(BTreeSet::new());
+        }
+        Ok(self
+            .api_tokens()
+            .await?
+            .into_iter()
+            .filter(|token| {
+                token.kind == buckyos_api::ApiTokenKind::SubAccount
+                    && token.owner_user_id.as_deref() == Some(caller.user_id.as_str())
+            })
+            .map(|token| token.token_id)
+            .collect())
+    }
+
+    async fn api_tokens(&self) -> Result<Vec<crate::storage::ApiTokenRecord>, RPCErrors> {
+        self.storage
+            .api_tokens()
+            .await
+            .map_err(|_| storage_unavailable("api_token"))
+    }
+
+    /// An external caller of an account whose `provider_access` is off may
+    /// do nothing (§4.2): checked on every request, not only at admission.
+    pub(crate) async fn check_provider_access(&self, caller: &AuthorizedCaller) -> Result<(), RPCErrors> {
+        let Some(principal) = principal_of(caller).filter(|principal| principal.requires_provider_access) else {
+            return Ok(());
+        };
+        let policies = self.policies().await?;
+        if Evaluator::new(&policies, &principal, caller.app_id.as_deref())
+            .provider_access()
+            .0
+        {
+            Ok(())
+        } else {
+            Err(provider_access_denied().to_krpc_error())
         }
     }
 
@@ -594,6 +692,7 @@ impl PolicyService {
         mut policy: AiccPolicy,
         access: &Access,
         inventory: &Inventory,
+        own_tokens: &BTreeSet<String>,
     ) -> AiccPolicyView {
         let unavailable = unavailable_resources(&policy.body, inventory);
         if !Self::manages(caller) {
@@ -604,7 +703,7 @@ impl PolicyService {
             policy.body.models.retain(|model, _| access.allows_model(model));
         }
         AiccPolicyView {
-            editable: Self::editable(caller, &policy),
+            editable: Self::editable(caller, &policy, own_tokens),
             unavailable_resources: if Self::manages(caller) {
                 unavailable
             } else {
@@ -645,12 +744,39 @@ impl PolicyService {
             PolicySource::User
         });
         validate_body(source, &draft.subject, &draft.body).map_err(|message| {
-            if source == PolicySource::User && !matches!(draft.subject, PolicySubject::UserApp { .. }) {
-                denied("a personal policy applies to one of your own Apps")
+            if source == PolicySource::User
+                && !matches!(draft.subject, PolicySubject::UserApp { .. } | PolicySubject::Token(_))
+            {
+                denied("a personal policy applies to one of your own Apps or API Tokens")
             } else {
                 invalid(message)
             }
         })?;
+        let token = match &draft.subject {
+            PolicySubject::Token(token_id) => Some(
+                self.storage
+                    .api_token(token_id)
+                    .await
+                    .map_err(|_| storage_unavailable("api_token"))?
+                    .filter(|token| token.revoked_at_ms.is_none())
+                    .ok_or_else(|| invalid("the policy names an unknown or revoked API token"))?,
+            ),
+            _ => None,
+        };
+        if token
+            .as_ref()
+            .is_some_and(|token| token.kind == buckyos_api::ApiTokenKind::SubAccount)
+        {
+            let body = &draft.body;
+            let has_coefficient = body.price_coefficient.is_some()
+                || body.providers.values().any(|policy| policy.price_coefficient.is_some())
+                || body.models.values().any(|policy| policy.price_coefficient.is_some());
+            if has_coefficient {
+                return Err(invalid(
+                    "a sub-account API token's policy only narrows its account; it cannot set a price coefficient",
+                ));
+            }
+        }
         match source {
             PolicySource::Admin => {
                 Self::require_admin(caller)?;
@@ -665,7 +791,26 @@ impl PolicyService {
                             return Err(invalid("the user is not an account of this Zone"));
                         }
                     }
-                    PolicySubject::UserType(_) | PolicySubject::App(_) => {}
+                    PolicySubject::UserType(_) | PolicySubject::App(_) | PolicySubject::Token(_) => {}
+                }
+            }
+            PolicySource::User if matches!(draft.subject, PolicySubject::Token(_)) => {
+                let owned = token.as_ref().is_some_and(|token| {
+                    token.kind == buckyos_api::ApiTokenKind::SubAccount
+                        && token.owner_user_id.as_deref() == Some(caller.user_id.as_str())
+                });
+                if !owned || !matches!(caller.principal, CallerPrincipal::Account { .. }) {
+                    return Err(denied("a personal policy applies to one of your own API Tokens"));
+                }
+                let access = self.caller_access(caller, inventory).await?;
+                let names_hidden = draft
+                    .body
+                    .providers
+                    .keys()
+                    .any(|provider| !access.allows_provider(provider))
+                    || draft.body.models.keys().any(|model| !access.allows_model(model));
+                if names_hidden {
+                    return Err(not_permitted_error().to_krpc_error());
                 }
             }
             PolicySource::User => {
@@ -705,19 +850,23 @@ impl PolicyService {
                 Self::require_admin(caller)?;
                 policies
             }
-            PolicyListScope::Mine => policies
-                .into_iter()
-                .filter(|policy| Self::concerns(caller, policy))
-                .filter(|policy| {
-                    !matches!(policy.subject, PolicySubject::App(_)) || Self::manages(caller)
-                })
-                .collect(),
+            PolicyListScope::Mine => {
+                let own_tokens = self.own_tokens(caller).await?;
+                policies
+                    .into_iter()
+                    .filter(|policy| Self::concerns(caller, policy, &own_tokens))
+                    .filter(|policy| {
+                        !matches!(policy.subject, PolicySubject::App(_)) || Self::manages(caller)
+                    })
+                    .collect()
+            }
         };
         let access = self.caller_access(caller, inventory).await?;
+        let own_tokens = self.own_tokens(caller).await?;
         Ok(PolicyListResponse {
             policies: policies
                 .into_iter()
-                .map(|policy| Self::view(caller, policy, &access, inventory))
+                .map(|policy| Self::view(caller, policy, &access, inventory, &own_tokens))
                 .collect(),
         })
     }
@@ -729,7 +878,7 @@ impl PolicyService {
             .await
             .map_err(|_| storage_unavailable("policy_configuration"))?
             .ok_or_else(|| invalid("the policy was not found"))?;
-        if !Self::manages(caller) && !Self::concerns(caller, &policy) {
+        if !Self::manages(caller) && !Self::concerns(caller, &policy, &self.own_tokens(caller).await?) {
             return Err(invalid("the policy was not found"));
         }
         Ok(policy)
@@ -751,8 +900,9 @@ impl PolicyService {
             Vec::new()
         };
         let access = self.caller_access(caller, inventory).await?;
+        let own_tokens = self.own_tokens(caller).await?;
         Ok(PolicyGetResponse {
-            policy: Self::view(caller, policy, &access, inventory),
+            policy: Self::view(caller, policy, &access, inventory, &own_tokens),
             audit,
         })
     }
@@ -778,7 +928,8 @@ impl PolicyService {
             .await
             .map_err(write_error)?;
         let access = self.caller_access(caller, inventory).await?;
-        Ok(Self::view(caller, policy, &access, inventory))
+        let own_tokens = self.own_tokens(caller).await?;
+        Ok(Self::view(caller, policy, &access, inventory, &own_tokens))
     }
 
     async fn delete(
@@ -787,7 +938,7 @@ impl PolicyService {
         request: PolicyDeleteRequest,
     ) -> Result<PolicyDeleteResponse, RPCErrors> {
         let policy = self.policy_for(caller, &request.policy_id).await?;
-        if !Self::editable(caller, &policy) {
+        if !Self::editable(caller, &policy, &self.own_tokens(caller).await?) {
             return Err(denied("the policy cannot be changed by the caller"));
         }
         self.storage
@@ -805,10 +956,25 @@ impl PolicyService {
         })
     }
 
-    async fn account_of(&self, user_id: &str) -> Result<AccountFacts, RPCErrors> {
+    /// The Credit account `user_id`: an account of the Zone, or `token:<id>`
+    /// of a group API Token that is not revoked.
+    async fn account_of(&self, user_id: &str) -> Result<PolicyPrincipal, RPCErrors> {
+        if let Some(PolicySubject::Token(token_id)) = PolicySubject::parse(user_id) {
+            return self
+                .storage
+                .api_token(&token_id)
+                .await
+                .map_err(|_| storage_unavailable("api_token"))?
+                .filter(|token| {
+                    token.kind == buckyos_api::ApiTokenKind::Group && token.revoked_at_ms.is_none()
+                })
+                .map(|token| PolicyPrincipal::group_token(&token.token_id, token.group_id.unwrap_or_default()))
+                .ok_or_else(|| invalid("the API token is not a group token of this Zone"));
+        }
         self.directory
             .account(user_id)
             .await?
+            .map(|account| principal_from(&account))
             .ok_or_else(|| invalid("the user is not an account of this Zone"))
     }
 
@@ -821,7 +987,7 @@ impl PolicyService {
         match user_id.filter(|user_id| *user_id != caller.user_id) {
             Some(user_id) => {
                 Self::require_admin(caller)?;
-                Ok(principal_from(&self.account_of(user_id).await?))
+                self.account_of(user_id).await
             }
             None => principal_of(caller).ok_or_else(|| invalid("the caller has no AI policy")),
         }
@@ -915,6 +1081,7 @@ impl PolicyService {
             .map(|limit| effective_limit(limit, counters.get(&limit.scope().key()), now, viewer_access.as_ref()))
             .collect();
         let (balance, _) = self.balance(&principal.user_id).await?;
+        let (provider_access, provider_access_from) = evaluator.provider_access();
         let mut response = PolicyEffectiveResponse {
             user_id: principal.user_id.clone(),
             app_id: request.app_id.clone(),
@@ -926,6 +1093,8 @@ impl PolicyService {
             removed: Vec::new(),
             affected_users: Vec::new(),
             caller_loses: Vec::new(),
+            provider_access: provider_access && principal.user_type.is_some(),
+            provider_access_from,
         };
         if let Some(draft) = &request.draft {
             let before = Self::usable_models(&stored, &principal, app_id, inventory, &prices);
@@ -947,9 +1116,22 @@ impl PolicyService {
                         user_id == &account.user_id
                     }
                     PolicySubject::App(_) => true,
+                    PolicySubject::Token(_) => false,
                 })
                 .map(|account| account.user_id)
                 .collect();
+            if let PolicySubject::Token(token_id) = &draft.subject {
+                response.affected_users.push(draft.subject.to_string());
+                if let Some(owner) = self
+                    .storage
+                    .api_token(token_id)
+                    .await
+                    .map_err(|_| storage_unavailable("api_token"))?
+                    .and_then(|token| token.owner_user_id)
+                {
+                    response.affected_users.push(owner);
+                }
+            }
             if let Some(mine) = principal_of(caller) {
                 let caller_app = draft.subject.app_id();
                 let before = Self::usable_models(&stored, &mine, caller_app, inventory, &prices);
@@ -1116,6 +1298,7 @@ impl PolicyService {
             user_id: user_id.to_string(),
             balance: format_credit_micro(balance),
             updated_at_ms,
+            label: None,
         }
     }
 
@@ -1155,7 +1338,24 @@ impl PolicyService {
                 let balance = balances.get(&account.user_id).copied().unwrap_or((0, 0));
                 Self::account_view(&account.user_id, balance)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut accounts = accounts;
+        for token in self.api_tokens().await? {
+            if token.kind != buckyos_api::ApiTokenKind::Group
+                || token.revoked_at_ms.is_some()
+                || request
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| token.group_id.as_ref() != Some(group))
+            {
+                continue;
+            }
+            let user_id = PolicySubject::Token(token.token_id.clone()).to_string();
+            let balance = balances.get(&user_id).copied().unwrap_or((0, 0));
+            let mut account = Self::account_view(&user_id, balance);
+            account.label = Some(token.name);
+            accounts.push(account);
+        }
         Ok(CreditAccountListResponse { accounts })
     }
 
@@ -1389,6 +1589,19 @@ impl PolicyPort for PolicyService {
             }
             _ => Err(RPCErrors::UnknownMethod(method.to_string())),
         }
+    }
+
+    async fn handle_api_token(
+        &self,
+        caller: &AuthorizedCaller,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RPCErrors> {
+        PolicyService::handle_api_token(self, caller, method, params).await
+    }
+
+    async fn check_provider_access(&self, caller: &AuthorizedCaller) -> Result<(), RPCErrors> {
+        PolicyService::check_provider_access(self, caller).await
     }
 }
 

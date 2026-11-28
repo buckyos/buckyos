@@ -1,0 +1,47 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "revision_seq": 1,
+  "catalog_id": "zone-aicc",
+  "providers": [
+    {
+      "provider_profile_id": "zone-aicc",
+      "display_name": "BuckyOS AICC",
+      "base_url": "https://zone.invalid/kapi/aicc",
+      "protocol_adapter_id": "aicc-krpc",
+      "discovery_behavior_id": "aicc-models",
+      "dynamic_login_behavior_id": "zone-aicc",
+      "provider_rules_id": "zone-aicc",
+      "credential": { "kind": "bearer" },
+      "connection": {
+        "region": { "mode": "unsupported" },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "unsupported" }
+      },
+      "ui_hints": {
+        "base_url_template": "https://{host}/kapi/aicc",
+        "credential": {
+          "kind": "bearer",
+          "required": true,
+          "secret": true,
+          "prefix": "bkai_"
+        },
+        "instance_fields": {
+          "region": { "mode": "unsupported" },
+          "workspace": { "mode": "unsupported" },
+          "account": {
+            "api_key": { "mode": "unsupported" },
+            "dynamic_login": { "mode": "unsupported" }
+          }
+        },
+        "dynamic_login": {
+          "login_profile": "zone-aicc",
+          "login_endpoint_template": "https://{host}",
+          "credential": { "runtime_ref": "runtime://zone-aicc-login" }
+        },
+        "cost_currency_template": "credit:{host}"
+      }
+    }
+  ]
+}

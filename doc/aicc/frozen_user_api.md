@@ -262,6 +262,8 @@ let response = client.helper_llm_chat(request).await?;
 
 method 名、request/response 字段、enum wire 值、逻辑/exact model 格式、资源 tag、任务状态和错误 code 均是用户合同。任何修改必须同步 Rust SDK、TypeScript 声明、dispatcher、本文、`aicc_api设计.md` 和 DV/contract tests。Beta 2.2 直接切换，不保留旧字段 alias。
 
+例外：从 0.7.0（Beta 2.2）发布起，推理方法、Provider 视图、`artifact/open`、以后的任务观察接口和协议服务端向下兼容（另一个 AICC 把这个 AICC 当成 Provider，高低版本可以互相添加），合同版本 `AICC_CONTRACT_VERSION` 从 1 开始，规则见 [Trait 与 Protocol 冻结设计](frozen_trait_protocol.md) §1 第 7 条与 §7。管理方法不在承诺内。
+
 ## Decision 批量求值（2026-09-25）
 
 `decision` 是独立 API Type 与 Capability，method 为 `decision.evaluate`，逻辑入口为 `decision`。请求用共享 `state` 与带稳定 ID 的 `choice | score | boolean` 问题列表；答案保留完整概率分布或为真概率，`confidence` 可缺失且不等于答案概率。Score 为零起点等级索引的期望值。完整字段、校验和示例见 [Decision API](decision_api.md)。

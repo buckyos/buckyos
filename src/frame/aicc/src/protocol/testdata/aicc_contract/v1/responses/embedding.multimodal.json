@@ -1,0 +1,32 @@
+{
+  "result": {
+    "cost": {
+      "amount": 0.5,
+      "currency": "CREDIT"
+    },
+    "data": [
+      {
+        "embedding": [
+          0.25,
+          0.5
+        ],
+        "embedding_space_id": "openai:text-embedding",
+        "id": "a",
+        "index": 0
+      }
+    ],
+    "status": "succeeded",
+    "task_id": "upstream-task-1",
+    "usage": {
+      "cost": {
+        "amount": 0.5,
+        "currency": "CREDIT"
+      },
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "sys": [
+    0
+  ]
+}

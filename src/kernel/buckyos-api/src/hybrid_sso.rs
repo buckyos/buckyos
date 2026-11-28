@@ -858,6 +858,10 @@ pub enum SessionSource {
         invite_id: String,
         version: u32,
     },
+    /// A device of another Zone vouched for `did` with a cross-Zone assertion and the family is
+    /// the account of this Zone that DID is bound to (`CrossZoneSessionKind::Account` targets).
+    /// The binding is checked again on every refresh.
+    CrossZone { did: String },
 }
 
 // ─── App 代登录 (self-host-group-extension TODO EXT-09, D-7) ──────────────

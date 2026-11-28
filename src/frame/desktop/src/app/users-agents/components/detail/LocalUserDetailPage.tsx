@@ -9,6 +9,7 @@ import { HeaderSection } from '../sections/HeaderSection'
 import { SocialAccountsSection } from '../sections/SocialAccountsSection'
 import { InfoFieldsSection } from '../sections/InfoFieldsSection'
 import { AccountAdminSection } from '../sections/AccountAdminSection'
+import { DidBindingsSection } from '../sections/DidBindingsSection'
 import { MetricCard } from '../../../../components/AppPanelPrimitives'
 import { useUsersAgentsStore, useViewerIsAdmin } from '../../hooks/use-users-agents-store'
 import { useI18n } from '../../../../i18n/provider'
@@ -210,6 +211,8 @@ export function LocalUserDetailPage({ user, onRemoved, onNotice }: LocalUserDeta
       )}
 
       <AccountAdminSection user={user} />
+
+      <DidBindingsSection user={user} />
 
       <InfoFieldsSection title={t('usersAgents.section.profile')} fields={user.profile} editable={false} />
 

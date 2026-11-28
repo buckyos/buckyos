@@ -464,10 +464,13 @@ export const fetchUserDetail = async (
   return callControlPanel<UserDetail>('user.get', params)
 }
 
-/** Create a new user (User or Limited). Admin-only. */
+/** Create a new user (User or Limited). Admin-only. With `boundDid` the account is bound to a DID of another
+ * Zone (that Zone signs in as it, e.g. its AICC): the password is optional and the call needs the admin's
+ * Control Panel session rather than a sudo grant. */
 export const createUser = async (input: {
   userId: string
-  passwordHash: string
+  passwordHash?: string
+  boundDid?: string
   showName?: string
   userType?: Exclude<AssignableUserType, 'admin'>
   groups?: string[]
@@ -477,10 +480,9 @@ export const createUser = async (input: {
   data: UserCreateResponse | null
   error: unknown
 }> => {
-  const params: Record<string, unknown> = {
-    user_id: input.userId,
-    password_hash: input.passwordHash,
-  }
+  const params: Record<string, unknown> = { user_id: input.userId }
+  if (input.passwordHash !== undefined) params.password_hash = input.passwordHash
+  if (input.boundDid !== undefined) params.bound_did = input.boundDid
   if (input.showName !== undefined) params.show_name = input.showName
   if (input.userType !== undefined) params.user_type = input.userType
   if (input.groups !== undefined) params.groups = input.groups
@@ -492,6 +494,20 @@ export const createUser = async (input: {
   }
   return callControlPanel<UserCreateResponse>('user.create', params, options)
 }
+
+/** A DID of another Zone bound to an account of this Zone (`user.did_binding.*`, admin Control Panel session):
+ * that Zone proves the DID and signs in as the account. `created_at` is Unix seconds. */
+export interface DidBinding { did: string; user_id: string; created_by: string; created_at: number }
+
+export const listDidBindings = async (userId?: string) =>
+  callControlPanel<{ bindings: DidBinding[] }>('user.did_binding.list', userId ? { user_id: userId } : {})
+
+/** A bare host name is accepted and stored as `did:web:<host>`. */
+export const addDidBinding = async (userId: string, did: string) =>
+  callControlPanel<{ ok: boolean; binding: DidBinding }>('user.did_binding.add', { user_id: userId, did })
+
+export const removeDidBinding = async (did: string) =>
+  callControlPanel<{ ok: boolean; binding: DidBinding }>('user.did_binding.remove', { did })
 
 /** Update basic user profile fields (currently `display_name`, via `show_name` RPC param). */
 export const updateUser = async (input: {

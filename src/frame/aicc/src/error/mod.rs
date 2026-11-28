@@ -306,6 +306,10 @@ pub(crate) struct ProtocolError {
     /// that already consumed tokens, seconds, or money must still be settled
     /// and billed, so the error carries whatever the Provider told us.
     pub usage: Option<AiUsage>,
+    /// Structured facts the Provider reported with the failure (an upstream
+    /// AICC's error details); the public error carries them as
+    /// `details.upstream`.
+    pub details: Option<serde_json::Value>,
 }
 
 pub(crate) type ProtocolResultValue<T> = Result<T, ProtocolError>;
@@ -331,6 +335,10 @@ pub(crate) enum ProviderError {
     Discovery(String),
     #[error("invalid discovery response: {0}")]
     DiscoveryResponse(String),
+    /// The Provider answers in a protocol (version) this client cannot use,
+    /// such as an upstream AICC without a Provider view.
+    #[error("incompatible provider protocol: {0}")]
+    IncompatibleProtocol(String),
     #[error("inventory build failed: {0}")]
     Inventory(String),
     #[error("inventory storage failed: {0}")]
@@ -500,7 +508,13 @@ impl ProtocolError {
             request_id: None,
             retry_after: None,
             usage: None,
+            details: None,
         }
+    }
+
+    pub(crate) fn with_details(mut self, details: Option<serde_json::Value>) -> Self {
+        self.details = details;
+        self
     }
 
     pub(crate) fn with_usage(mut self, usage: Option<AiUsage>) -> Self {
@@ -646,13 +660,18 @@ impl From<ProtocolError> for AiccError {
         mapped.retriable = retriable;
         mapped.details = (error.request_id.is_some()
             || error.retry_after.is_some()
-            || error.http_status.is_some())
+            || error.http_status.is_some()
+            || error.details.is_some())
         .then(|| {
-            serde_json::json!({
+            let mut details = serde_json::json!({
                 "request_id": error.request_id,
                 "retry_after_ms": error.retry_after.map(|duration| duration.as_millis() as u64),
                 "http_status": error.http_status,
-            })
+            });
+            if let Some(upstream) = error.details {
+                details["upstream"] = upstream;
+            }
+            details
         });
         mapped
     }

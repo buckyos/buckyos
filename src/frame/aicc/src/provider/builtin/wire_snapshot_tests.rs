@@ -104,6 +104,8 @@ fn discovered(id: &str) -> DiscoveredModel {
         api_types: None,
         supported_features: None,
         unsupported_features: BTreeSet::new(),
+        identity: None,
+        variants: None,
         remote_methods: None,
         availability: ModelAvailability::Available,
         deprecated: false,
@@ -470,6 +472,28 @@ fn event_frame(event: &str, value: Value) -> String {
 /// choice never depends on which protocol client produced the request.
 fn decode_fixtures(url: &str) -> (Vec<(&'static str, Value)>, Vec<(&'static str, Vec<String>)>) {
     let path = reqwest::Url::parse(url).unwrap().path().to_owned();
+    if path.ends_with("/kapi/aicc") {
+        let upstream = json!({"provider_profile_id": "openai", "adapter_type": "openai-responses", "origin_provider": "openai", "origin_model": "upstream-model"});
+        return (
+            vec![(
+                "krpc",
+                json!({"result": {
+                    "task_id": "upstream-task-1",
+                    "status": "succeeded",
+                    "message": {"role": "assistant", "content": [
+                        {"type": "thinking", "source": upstream, "text": "plan", "provider_metadata": {"signature": "sig-1"}},
+                        {"type": "provider_state", "source": upstream, "provider": "openai", "value": {"type": "reasoning", "id": "rs_1"}},
+                        {"type": "image", "source": {"kind": "named_object", "obj_id": "chunk:123456"}},
+                        {"type": "text", "text": "hi"}
+                    ]},
+                    "finish_reason": "stop",
+                    "usage": {"input_tokens": 10, "output_tokens": 4, "cost": {"amount": 0.5, "currency": "CREDIT"}},
+                    "cost": {"amount": 0.5, "currency": "CREDIT"}
+                }, "sys": [0]}),
+            )],
+            Vec::new(),
+        );
+    }
     if path.ends_with("/chat/completions") {
         let message = json!({
             "id": "chatcmpl-1",
@@ -1029,6 +1053,9 @@ async fn profile_run<'a>(
     let discovery = match &binding.profile.default_inventory {
         Some(inventory) if binding.profile.discovery_mode == DiscoveryMode::CatalogOnly => {
             inventory.clone()
+        }
+        _ if profile_id == super::zone_aicc::ZONE_AICC_PROVIDER_PROFILE_ID => {
+            samples(super::zone_aicc::snapshot_samples(catalog))
         }
         _ => samples(
             sample_model_ids(catalog, profile_id, &configuration.provider_rules_id)

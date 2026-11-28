@@ -309,6 +309,10 @@ pub(crate) trait CredentialResolver: Send + Sync {
         descriptor: &CredentialDescriptor,
         reference: &CredentialReference,
     ) -> ProviderResult<ResolvedCredential>;
+
+    /// The Provider refused the credential: a dynamic login logs in again on
+    /// the next resolve; a static secret stays as it is.
+    async fn invalidate(&self, _reference: &CredentialReference) {}
 }
 
 #[derive(Clone)]
@@ -410,6 +414,14 @@ pub(crate) struct DiscoveredModel {
     pub supported_features: Option<BTreeSet<String>>,
     #[serde(default)]
     pub unsupported_features: BTreeSet<String>,
+    /// The Model Driver identity the channel itself reports (another AICC
+    /// does); it is checked against the catalog, never guessed from the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ModelIdentity>,
+    /// The only variants the channel offers for this model; it serves no
+    /// other, whatever the Provider Rules declare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variants: Option<BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_methods: Option<BTreeSet<String>>,
     pub availability: ModelAvailability,
@@ -570,6 +582,8 @@ pub(crate) fn catalog_only_inventory(
             api_types: None,
             supported_features: None,
             unsupported_features: BTreeSet::new(),
+            identity: None,
+            variants: None,
             remote_methods: None,
             availability: ModelAvailability::Available,
             deprecated: false,
@@ -810,7 +824,33 @@ impl InventoryBuilder {
                     || enabled.contains(&model.provider_model_id)
             });
         }
+        let reported_identities = discovery
+            .models
+            .iter()
+            .filter_map(|model| {
+                model
+                    .identity
+                    .clone()
+                    .map(|identity| (model.provider_model_id.clone(), identity))
+            })
+            .collect::<BTreeMap<_, _>>();
         let resolve_identity = |id: &str| {
+            if let Some(identity) = reported_identities
+                .get(id)
+                .filter(|_| !instance_rules.model_driver_overrides.contains_key(id))
+            {
+                return if catalog
+                    .resolve_model(&identity.model_driver_id, &identity.model_id)
+                    .is_ok()
+                {
+                    Ok((identity.clone(), ModelIdentitySource::Provider))
+                } else {
+                    Err(ModelMatchFailure::InvalidProviderMatch {
+                        model_driver_id: identity.model_driver_id.clone(),
+                        model_id: identity.model_id.clone(),
+                    })
+                };
+            }
             if let Some(target) = instance_rules.model_driver_overrides.get(id) {
                 target
                     .split_once('/')
@@ -882,6 +922,8 @@ impl InventoryBuilder {
                             api_types: None,
                             supported_features: None,
                             unsupported_features: BTreeSet::new(),
+                            identity: None,
+                            variants: None,
                             remote_methods: None,
                             availability: ModelAvailability::Available,
                             deprecated: false,
@@ -906,6 +948,8 @@ impl InventoryBuilder {
                         api_types: None,
                         supported_features: None,
                         unsupported_features: BTreeSet::new(),
+                        identity: None,
+                        variants: None,
                         remote_methods: None,
                         availability: ModelAvailability::Available,
                         deprecated: false,
@@ -1206,7 +1250,13 @@ impl InventoryBuilder {
             let variant_rules_id = rules
                 .map(|_| rules_id)
                 .or_else(|| default_rules_id.filter(|_| instance.provider_profile_id != "custom" && llm.is_some()));
-            let mut variant_rules = if let Some(rules_id) = variant_rules_id {
+            let channel_variants = rules
+                .is_some_and(|rules| rules.discovered_variants)
+                .then_some(discovered.variants.as_ref())
+                .flatten();
+            let mut variant_rules = if channel_variants.is_some() {
+                Vec::new()
+            } else if let Some(rules_id) = variant_rules_id {
                 catalog
                     .executable_variants(rules_id, &model_driver_id, &origin_model_id, &dimensions)
                     .map_err(|error| ProviderError::Inventory(error.to_string()))?
@@ -1217,10 +1267,19 @@ impl InventoryBuilder {
             } else {
                 Vec::new()
             };
-            let mut variants = variant_rules.iter().map(|variant| InventoryModelVariant {
-                name: variant.variant.clone(),
+            let mut variants = match channel_variants {
+                Some(names) => names.iter().cloned().collect::<Vec<_>>(),
+                None => variant_rules.iter().map(|variant| variant.variant.clone()).collect(),
+            }
+            .into_iter()
+            .map(|name| InventoryModelVariant {
+                name,
                 logical_mounts: Vec::new(),
-            }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
+            if let Some(offered) = &discovered.variants {
+                variants.retain(|variant| offered.contains(&variant.name));
+            }
             if let Some(llm) = llm {
                 variants.retain(|variant| {
                     (!discovered.unsupported_features.contains("reasoning")

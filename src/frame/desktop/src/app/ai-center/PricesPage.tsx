@@ -47,7 +47,8 @@ function RatesDialog({ rates, revision, onClose, onSave }: { rates: Record<strin
   const [rows, setRows] = useState(() => Object.entries(rates).map(([currency, rate]) => ({ currency, rate: String(rate) })))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const valid = rows.every((row) => /^[A-Za-z]{3,8}$/.test(row.currency.trim()) && /^\d+(\.\d+)?$/.test(row.rate.trim())) &&
+  // `credit:<host>` is the AI Credit of another Zone, the cost currency of a BuckyOS AICC Provider.
+  const valid = rows.every((row) => /^([A-Za-z]{3,8}|credit:[A-Za-z0-9.-]+(:\d{1,5})?)$/i.test(row.currency.trim()) && /^\d+(\.\d+)?$/.test(row.rate.trim())) &&
     new Set(rows.map((row) => row.currency.trim().toUpperCase())).size === rows.length
   const save = async () => {
     setBusy(true)
@@ -62,12 +63,12 @@ function RatesDialog({ rates, revision, onClose, onSave }: { rates: Record<strin
   }
   return (
     <Modal title={t('aiCenter.prices.ratesTitle', 'AI Credit rates')} onClose={onClose} busy={busy} testId="price-rates-dialog">
-      <p className="mb-3 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.prices.ratesHint', 'For models without a price list entry: the Provider’s own cost in a currency × this rate. Only the currencies listed here; nothing is converted automatically.')}</p>
+      <p className="mb-3 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.prices.ratesHint', 'For models without a price list entry: the Provider’s own cost in a currency × this rate. Only the currencies listed here; nothing is converted automatically.')} {t('aiCenter.prices.ratesZoneHint', 'A BuckyOS AICC Provider reports its cost in the other Zone’s AI Credit, credit:<host>.')}</p>
       <div className="flex flex-col gap-2">
         {rows.map((row, index) => (
           <div key={index} className="flex items-center gap-2" data-testid="price-rate-row">
             <span className="text-sm" style={{ color: 'var(--cp-muted)' }}>1</span>
-            <input aria-label={t('aiCenter.prices.currency', 'Currency')} data-testid="price-rate-currency" value={row.currency} placeholder="USD" onChange={(event) => setRows(rows.map((item, position) => position === index ? { ...item, currency: event.target.value } : item))} className="min-h-10 w-24 rounded-lg px-3 text-sm uppercase" style={fieldStyle} />
+            <input aria-label={t('aiCenter.prices.currency', 'Currency')} data-testid="price-rate-currency" value={row.currency} placeholder="USD" onChange={(event) => setRows(rows.map((item, position) => position === index ? { ...item, currency: event.target.value } : item))} className="min-h-10 w-24 min-w-0 flex-1 rounded-lg px-3 text-sm uppercase" style={fieldStyle} />
             <span className="text-sm" style={{ color: 'var(--cp-muted)' }}>=</span>
             <input aria-label={t('aiCenter.prices.rate', 'AI Credit')} data-testid="price-rate-value" value={row.rate} inputMode="decimal" placeholder="100" onChange={(event) => setRows(rows.map((item, position) => position === index ? { ...item, rate: event.target.value } : item))} className="min-h-10 w-28 min-w-0 flex-1 rounded-lg px-3 text-sm" style={fieldStyle} />
             <span className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.unit.credit', 'AI Credit')}</span>

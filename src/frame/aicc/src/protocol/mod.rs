@@ -1,4 +1,5 @@
 mod adapter;
+pub(crate) mod aicc_krpc;
 mod auth;
 mod binding;
 #[cfg(test)]
@@ -46,8 +47,9 @@ pub(crate) use binding::{
     resolve_binding, BindingQuery, BindingRef, BindingResolveError,
     ProtocolClientSet,
 };
+pub(crate) use aicc_krpc::{AICC_ATTEMPT_KEY_PARAMETER, AICC_KRPC_ADAPTER_ID, AICC_UPSTREAM_BASE_URL_PARAMETER};
 pub(crate) use adapter::{
-    AdapterCredentialContract, AdapterDescriptor, AdapterStatus, ArtifactUrlReader, CodecCall, CodecContext, CodecInput, CodecLimits,
+    AdapterCredentialContract, AdapterDescriptor, AdapterStatus, ArtifactDownloadProtocol, ArtifactUrlReader, CodecCall, CodecContext, CodecInput, CodecLimits,
     CodecRegistration, CodecRegistry, ExecutionMode, MaterializedResource, NativeTaskCodec,
     NativeTaskInput, NativeTaskOperation, NativeTaskOutput, OperationBinding, OperationCodec,
     OperationDescriptor, ProtocolAdapterPlugin,

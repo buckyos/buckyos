@@ -38,6 +38,7 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 | `legacy-openai-chat-completions` | A 标准，生态口径 | OpenAI 兼容生态 | `openai` | `openai-chat-completions` | 是 | `chat.completions.create` |
 | `legacy-claude-messages` | A 标准，生态口径 | Anthropic 兼容生态 | `claude` | `claude-messages` | 是 | `messages.create` |
 | `gemini-interactions` | B 官方独有 | Google | `gemini` | — | 否 | `interactions.background`<br>`interactions.create` |
+| `aicc-krpc` | B 官方独有 | BuckyOS | `aicc` | — | 否 | `agent.computer_use`<br>`audio.asr`<br>`audio.enhance`<br>`audio.music`<br>`audio.tts`<br>`chat.completions.create`<br>`decision.evaluate`<br>`embedding.multimodal`<br>`embedding.text`<br>`image.bg_remove`<br>`image.img2img`<br>`image.inpaint`<br>`image.upscale`<br>`images.generate`<br>`rerank`<br>`vision.caption`<br>`vision.detect`<br>`vision.ocr`<br>`vision.segment` |
 | `bailian-responses` | 方言 | 阿里云百炼 | `openai` | `openai-responses` | 否 | `responses.create` |
 | `openrouter-responses` | 方言 | OpenRouter | `openai` | `openai-responses` | 否 | `responses.create` |
 | `fal-queue` | C 原生 | fal | `fal` | — | 否 | `queue.submit` |
@@ -59,3 +60,176 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 ### `openrouter-responses`
 
 OpenRouter Responses 的差异（2026-11-27 按官方文档核对，都仍受支持）：OpenRouter 自己的请求参数（`provider`、`plugins`、`models`、`cache_control` 等；`route` 已标为废弃）透传进请求体；`web_search` 工具类型改写成官方推荐的 `openrouter:web_search`；用量里的 `cost` 按 USD 读。直接发文档（`input_file`）官方写明对所有模型可用，不再关掉，是否发出由 Model Driver 的 `document` 能力决定。
+
+## 协议服务端
+
+AICC 也挑了几种标准 AI 协议实现服务端（`notepads/aicc-zone-aicc-provider-todo.md` §4.5），让支持这些协议的软件，以及没有 `aicc-krpc` 的旧版本 AICC，用 API Token 使用本 Zone 的 AI 资源。服务端清单和客户端清单一样，代表我们对主流 AI API 类型的理解，改它需要发版本。下面的表由 `src/frame/aicc/src/protocol_server/catalog_tests.rs` 生成并校验；入口、参数规则、`finish_reason` 或错误映射变化后运行：
+
+```bash
+AICC_UPDATE_SERVER_CATALOG_DOC=1 cargo test -p aicc protocol_server_catalog_document_matches_the_registry
+```
+
+共同规则：
+
+- **入口：** 都在 `/kapi/aicc/` 下，不改网关。OpenAI 族的 base URL 是 `https://<zone>/kapi/aicc/openai/v1`。`/kapi/aicc/openai` 下的其它路径返回 404，不交给 kRPC。
+- **鉴权：** 只认 API Token：`Authorization: Bearer bkai_…`，组 token 和子账号 token 都可以；不接受会话 token 和 cookie。调用者是外部调用者，[用户策略](aicc_user_policy.md)里外部调用者的共同规则全部适用：只执行请求里的精确模型，不走路由和“不可用时”策略。
+- **`model`：** 只接受精确模型名 `<provider_model_id>[:<variant>]@<provider_instance_name>`。其它值（包括 `llm.chat` 这样的用途名）、不存在的模型和无权使用的模型得到同一个 404：“The model `…` does not exist or you do not have access to it.”，不透露模型是否存在。
+- **不支持流式：** `stream: true` 返回 400，不做伪流式。
+- **不静默丢弃：** 每一层对象只接受下面写明的字段，其余字段返回 400 并在 `param` 里写明路径（例如 `messages[0].content[1].image_url.detail`）。不能映射的参数只在取默认值、等于没写时接受。`null` 等于没写。
+- **幂等：** 可选的 `Idempotency-Key` 头（1–256 个可见 ASCII 字符）作为这次调用的 `idempotency_key`：同一个 key、同一个请求重发，不会再扣一次费。
+- **请求体上限：** 32 MiB，与 kRPC 相同；鉴权在读完请求体之后（已知风险，见 `notepads/aicc-zone-aicc-provider-todo.md` §4.15）。
+
+Chat Completions 的 `messages`：
+
+- `system`、`developer`：`content` 是字符串或 `text` 片段数组。
+- `user`：`content` 是字符串或片段数组。`text`；`image_url`：data URL 直接内联（MIME 必须是 `image/*`），http(s) URL 按现有资源规则抓取，受 `ResourceLimits` 约束；`detail` 只接受 `auto`；也接受 `image_url` 直接写成 URL 字符串。`file`：`file_data` 必须是 data URL，映射成文档，`filename` 是标题；`file_id` 拒绝（没有 Files API）。`input_audio` 拒绝。
+- `assistant`：`content`（字符串、`text` 或 `refusal` 片段、`null`）、`refusal`、`tool_calls`（只接受 `function`，`arguments` 必须是 JSON 对象的字符串，空串等于 `{}`）；`audio`、`function_call` 拒绝；`content` 和 `tool_calls` 至少有一个。`refusal` 按 Chat Completions 客户端的做法存成 `chat_completion_refusal` 的 Provider 状态块，回放给别的协议时降级成文本。
+- `tool`：`tool_call_id` 加字符串或 `text` 片段数组。
+- 任何角色的 `name` 都拒绝（AICC 的消息没有参与者名）；`function` 角色拒绝。
+- `tools[].function`：`name` 必填；`description` 缺省为空；`parameters` 缺省为无参数的对象 schema；`strict: true` 拒绝。
+- `response_format`：`text`；`json_schema` 的 `name`、`schema` 必填，`strict` 照传，`description` 拒绝；`json_object` 拒绝（AICC 不支持 JSON 模式）。
+
+Chat Completions 的响应：`id` 是 AICC 的 `task_id`，`model` 是请求里的精确模型，只有一个 choice。文本块拼成 `content`（只有工具调用或拒答时为 `null`），工具调用的 `arguments` 是 JSON 字符串，拒答块写进 `refusal`。thinking 和其它 Provider 状态没有对应字段，不返回（OpenAI 自己也不返回推理内容），所以要求回放 thinking 的模型做多轮工具调用时要用 `aicc-krpc`。模型输出图片或文档时返回 502：第一批不返回媒体。`usage` 来自 AICC 的用量：`prompt_tokens`（含缓存命中）、`completion_tokens`、`total_tokens`，有值时加 `prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens`。
+
+Embeddings 的响应：`data` 按 `index` 排序；`base64` 是小端 `f32` 字节；`usage` 只有 `prompt_tokens`、`total_tokens`。
+
+`/models`：Provider 视图里能用这个服务端执行的精确模型（API 类型是 `llm` 或 `embedding.text`，且有 immediate 执行模式），`id` 是精确模型，`owned_by` 是 Provider 实例名，`created` 为 0。暂时不可用的模型照样列出，调用时返回 503。
+
+<!-- BEGIN GENERATED SERVERS -->
+### 入口
+
+| 协议族 | 方法 | 路径 | AICC 方法 | API 类型 |
+| --- | --- | --- | --- | --- |
+| `openai` | `POST` | `/kapi/aicc/openai/v1/chat/completions` | `chat.completions.create` | `llm` |
+| `openai` | `GET` | `/kapi/aicc/openai/v1/models` | `models.list`（`view: provider`） | — |
+| `openai` | `POST` | `/kapi/aicc/openai/v1/embeddings` | `embedding.text` | `embedding.text` |
+
+### Chat Completions 参数
+
+| 参数 | 处理 | 说明 |
+| --- | --- | --- |
+| `model` | 映射 | `exact_model`：只接受精确模型名，其它值 404 |
+| `messages` | 映射 | `messages`，见下文 |
+| `tools` | 映射 | `tools`：只接受 `function` 工具 |
+| `response_format` | 映射 | `response_format`：`text`、`json_schema`；`json_object` 拒绝 |
+| `temperature` | 映射 | `temperature`（0–2） |
+| `top_p` | 映射 | `top_p`（0–1） |
+| `max_completion_tokens` | 映射 | `max_output_tokens` |
+| `max_tokens` | 映射 | `max_output_tokens`；与 `max_completion_tokens` 同时出现时必须相等 |
+| `stop` | 映射 | `stop`：字符串或字符串数组，不能有空串 |
+| `seed` | 映射 | `seed`：只接受非负整数 |
+| `web_search_options` | 映射 | `web_search = true`；子字段只接受 `search_context_size = medium` |
+| `stream` | 只接受默认值 | `false`：AICC 不支持流式 |
+| `tool_choice` | 只接受默认值 | `auto`；没有 `tools` 时也接受 `none` |
+| `parallel_tool_calls` | 只接受默认值 | `true` |
+| `n` | 只接受默认值 | `1` |
+| `presence_penalty` | 只接受默认值 | `0` |
+| `frequency_penalty` | 只接受默认值 | `0` |
+| `logit_bias` | 只接受默认值 | `{}` |
+| `logprobs` | 只接受默认值 | `false` |
+| `modalities` | 只接受默认值 | `["text"]` |
+| `service_tier` | 只接受默认值 | `auto` |
+| `store` | 只接受默认值 | `false` |
+| `metadata` | 只接受默认值 | `{}`：只用于 `store` |
+| `user` | 接受，不使用 | 最终用户标识，不传给 Provider |
+| `safety_identifier` | 接受，不使用 | 最终用户标识，不传给 Provider |
+| `stream_options` | 拒绝（只接受不写或 `null`） | 只用于流式 |
+| `top_logprobs` | 拒绝（只接受不写或 `null`） | AICC 不返回 logprobs |
+| `reasoning_effort` | 拒绝（只接受不写或 `null`） | 推理档位由精确模型的 variant 表达，例如 `gpt-5.1:reasoning-high@<实例>` |
+| `verbosity` | 拒绝（只接受不写或 `null`） | AICC 没有这个字段 |
+| `audio` | 拒绝（只接受不写或 `null`） | 不支持音频输出 |
+| `prediction` | 拒绝（只接受不写或 `null`） | AICC 没有这个字段 |
+| `prompt_cache_key` | 拒绝（只接受不写或 `null`） | 缓存由 Provider 自己决定 |
+| `prompt_cache_options` | 拒绝（只接受不写或 `null`） | 缓存由 Provider 自己决定 |
+| `prompt_cache_retention` | 拒绝（只接受不写或 `null`） | 缓存由 Provider 自己决定 |
+| `moderation` | 拒绝（只接受不写或 `null`） | AICC 没有这个字段 |
+| `functions` | 拒绝（只接受不写或 `null`） | 已废弃，用 `tools` |
+| `function_call` | 拒绝（只接受不写或 `null`） | 已废弃，用 `tool_choice` |
+
+### Embeddings 参数
+
+| 参数 | 处理 | 说明 |
+| --- | --- | --- |
+| `model` | 映射 | `exact_model`：只接受精确模型名，其它值 404 |
+| `input` | 映射 | `items`：字符串或字符串数组，不能有空串；token 数组拒绝 |
+| `dimensions` | 映射 | `dimensions` |
+| `encoding_format` | 映射 | `float`（缺省）或 `base64`（小端 `f32`）；结果总是内联返回（`prefer_artifact = false`） |
+| `user` | 接受，不使用 | 最终用户标识，不传给 Provider |
+
+### `finish_reason`
+
+AICC 的 `finish_reason` 是 Provider 的原值，按下表不分大小写换成 OpenAI 的值；表外的值是 `stop`。有工具调用时 `stop` 写成 `tool_calls`，没有时 `tool_calls` 写成 `stop`。
+
+| AICC | OpenAI |
+| --- | --- |
+| `stop` | `stop` |
+| `end_turn` | `stop` |
+| `stop_sequence` | `stop` |
+| `completed` | `stop` |
+| `length` | `length` |
+| `max_tokens` | `length` |
+| `max_output_tokens` | `length` |
+| `model_context_window_exceeded` | `length` |
+| `tool_calls` | `tool_calls` |
+| `tool_use` | `tool_calls` |
+| `function_call` | `tool_calls` |
+| `content_filter` | `content_filter` |
+| `refusal` | `content_filter` |
+| `safety` | `content_filter` |
+| `recitation` | `content_filter` |
+| `blocklist` | `content_filter` |
+| `prohibited_content` | `content_filter` |
+| `spii` | `content_filter` |
+| `image_safety` | `content_filter` |
+
+### 错误
+
+错误体是 `{"error": {"message", "type", "param", "code"}}`。服务端自己的错误：
+
+| 情况 | HTTP | `type` | `code` |
+| --- | --- | --- | --- |
+| 没有 `Authorization: Bearer` | 401 | `authentication_error` | `missing_api_key` |
+| 不是 `bkai_` API Token；token 无效、已撤销或已过期 | 401 | `authentication_error` | `invalid_api_key` |
+| 路径不存在 | 404 | `invalid_request_error` | `unknown_url` |
+| 方法不对（带 `Allow`） | 405 | `invalid_request_error` | `method_not_allowed` |
+| 请求体超过 32 MiB | 413 | `invalid_request_error` | `request_too_large` |
+| 请求体不是 JSON 对象 | 400 | `invalid_request_error` | `invalid_json` |
+| 缺少必填参数 | 400 | `invalid_request_error` | `missing_required_parameter` |
+| 参数类型不对 | 400 | `invalid_request_error` | `invalid_type` |
+| 参数取值不合法 | 400 | `invalid_request_error` | `invalid_value` |
+| 不认识的参数（任何一层） | 400 | `invalid_request_error` | `unknown_parameter` |
+| 拒绝的参数 | 400 | `invalid_request_error` | `unsupported_parameter` |
+| 只接受默认值的参数取了别的值 | 400 | `invalid_request_error` | `unsupported_value` |
+| `stream: true` | 400 | `invalid_request_error` | `stream_not_supported` |
+| `model` 不是精确模型名（含用途名） | 404 | `invalid_request_error` | `model_not_found` |
+| 结果无法用这个协议表达（媒体输出、产物形式的 embedding、`running`） | 502 | `server_error` | `unsupported_output` |
+
+AICC 错误码：
+
+| AICC 错误码 | HTTP | `type` | `code` | 说明 |
+| --- | --- | --- | --- | --- |
+| `invalid_request` | 400 | `invalid_request_error` | `invalid_request` |  |
+| `invalid_method` | 400 | `invalid_request_error` | `invalid_method` |  |
+| `schema_validation_failed` | 400 | `invalid_request_error` | `schema_validation_failed` |  |
+| `invalid_model_name` | 404 | `invalid_request_error` | `model_not_found` | 与不存在的模型同一说法 |
+| `resource_invalid` | 400 | `invalid_request_error` | `resource_invalid` | 输入资源（图片、文件）读不到或不合法 |
+| `no_provider_available` | 503 | `server_error` | `no_provider_available` | 精确模型的 Provider 停用、被标记故障或暂时不可用 |
+| `no_candidate_model` | 503 | `server_error` | `no_candidate_model` | 精确模型此刻不能执行这个请求 |
+| `provider_start_failed` | 502 | `server_error` | `provider_start_failed` |  |
+| `provider_error` | 502 | `server_error` | `provider_error` |  |
+| `unsupported_operation` | 400 | `invalid_request_error` | `unsupported_operation` |  |
+| `unsupported_execution_mode` | 400 | `invalid_request_error` | `unsupported_execution_mode` |  |
+| `timeout` | 504 | `server_error` | `timeout` |  |
+| `budget_exceeded` | 400 | `invalid_request_error` | `budget_exceeded` |  |
+| `policy_denied` | 403 | `permission_error` | `policy_denied` | 例如 token 所属的用户组已删除、父账号已停用 |
+| `idempotency_conflict` | 422 | `invalid_request_error` | `idempotency_conflict` | 同一 `Idempotency-Key` 用于不同的请求 |
+| `settings_revision_conflict` | 409 | `invalid_request_error` | `settings_revision_conflict` | 只出现在管理方法 |
+| `cancelled` | 499 | `invalid_request_error` | `cancelled` | 任务被 `cancel` 取消；499 是 gRPC CANCELLED 的 HTTP 映射 |
+| `internal_error` | 500 | `server_error` | `internal_error` |  |
+| `quota_exhausted` | 429 | `rate_limit_error` | `quota_exhausted` | `Retry-After` 取 `details.reset_at_ms` |
+| `credit_insufficient` | 402 | `insufficient_quota` | `credit_insufficient` | 402 不在 OpenAI SDK 的重试范围内 |
+| `quota_unavailable` | 503 | `server_error` | `quota_unavailable` |  |
+| `resource_not_permitted` | 404 | `invalid_request_error` | `model_not_found` | 与不存在的模型同一说法（含 `unpriced`）；`details.reason = provider_access_disabled` 和 `/models` 返回 403 `permission_error` |
+| `attribution_unavailable` | 403 | `permission_error` | `attribution_unavailable` |  |
+| `context_length_exceeded` | 400 | `invalid_request_error` | `context_length_exceeded` | `param` 为 `messages`（Embeddings 为 `input`） |
+<!-- END GENERATED SERVERS -->

@@ -133,12 +133,21 @@ impl RuntimeInferencePort {
         caller: &AuthorizedCaller,
         snapshot: &crate::runtime::RuntimeSnapshot,
     ) -> Result<crate::policy::Access, RPCErrors> {
-        self.governance
-            .access(
-                caller,
-                &crate::policy::Inventory::from_runtime(snapshot),
-            )
-            .await
+        let inventory = crate::policy::Inventory::from_runtime(snapshot);
+        let access = self.governance.access(caller, &inventory).await?;
+        if !caller.is_external() {
+            return Ok(access);
+        }
+        // No chains: an external caller never reaches a model this AICC
+        // gets from another AICC (§4.9).
+        let chained = snapshot
+            .settings
+            .providers
+            .iter()
+            .filter(|provider| provider.provider_profile_id == super::ZONE_AICC_PROVIDER_PROFILE_ID)
+            .map(|provider| provider.provider_instance_name.clone())
+            .collect::<BTreeSet<_>>();
+        Ok(access.without_providers(&chained, &inventory))
     }
 
     /// The layers of the usecase table that apply to `caller`: the zone layer
@@ -488,7 +497,8 @@ impl RuntimeInferencePort {
             request_id.to_string(),
         )
         .map_err(resource_rpc_error)?
-        .with_app(caller.artifact_app());
+        .with_app(caller.artifact_app())
+        .with_bucket_owner(caller.bucket_owner());
         call.resource_access_context = Some(context.clone());
         if call.resource_requirements.is_empty() {
             return Ok(());
@@ -1121,14 +1131,16 @@ impl InferencePort for RuntimeInferencePort {
                 .await
                 .map_err(|error| error.to_krpc_error())?
             {
-                return inference_response(
+                let task_id = receipt.task_id.clone();
+                let response = inference_response(
                     receipt,
                     RouteTrace {
                         attempts: Vec::new(),
                         final_model: exact_model,
                         fallback: None,
                     },
-                );
+                )?;
+                return self.with_credit_cost(caller, &task_id, response).await;
             }
         }
         // The first route applies privacy, local-only and visibility policy
@@ -1340,7 +1352,44 @@ impl InferencePort for RuntimeInferencePort {
             })
             .await
             .map_err(|error| inference_error(AiccErrorCode::InternalError, error.to_string()))?;
-        inference_response(receipt, public_route_trace(&routed.decision))
+        let task_id = receipt.task_id.clone();
+        let response = inference_response(receipt, public_route_trace(&routed.decision))?;
+        self.with_credit_cost(caller, &task_id, response).await
+    }
+}
+
+impl RuntimeInferencePort {
+    /// An external caller is told what this call cost it: the Credit charged
+    /// to its account, in currency `CREDIT` (§4.11).
+    async fn with_credit_cost(
+        &self,
+        caller: &AuthorizedCaller,
+        task_id: &str,
+        mut response: Value,
+    ) -> Result<Value, RPCErrors> {
+        if !caller.is_external() {
+            return Ok(response);
+        }
+        let charged = self
+            .storage
+            .task_credit_charged(task_id)
+            .await
+            .map_err(|error| inference_error(AiccErrorCode::InternalError, error.to_string()))?
+            .unwrap_or(0);
+        if let Some(object) = response.as_object_mut() {
+            let amount = buckyos_api::format_credit_micro(charged)
+                .parse::<f64>()
+                .unwrap_or_default();
+            let cost = serde_json::to_value(buckyos_api::AiCost::new(amount, "CREDIT"))
+                .expect("AiCost serializes");
+            // The Provider's own cost is this Zone's business, not the caller's.
+            if let Some(usage) = object.get_mut("usage").and_then(Value::as_object_mut) {
+                usage.remove("reported_cost");
+                usage.insert("cost".into(), cost.clone());
+            }
+            object.insert("cost".into(), cost);
+        }
+        Ok(response)
     }
 }
 

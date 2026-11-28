@@ -213,7 +213,8 @@ pub(crate) fn provider_costs(
             .as_deref()
             .and_then(|id| snapshot.catalog.provider_rules(id))
             .and_then(|rules| rules.reported_cost.as_ref())
-            .map(|policy| policy.currency.trim().to_ascii_uppercase())
+            .and_then(|policy| policy.currency_for(&provider.config.base_url))
+            .map(|currency| currency.trim().to_ascii_uppercase())
             .filter(|currency| !currency.is_empty());
         for model in &provider.inventory.models {
             let info = match &model.pricing {
@@ -290,20 +291,84 @@ impl Access {
     pub(crate) fn is_restricted(&self) -> bool {
         matches!(self, Self::Restricted(_))
     }
+
+    /// The same access without these Provider instances and their models.
+    pub(crate) fn without_providers(self, excluded: &BTreeSet<String>, inventory: &Inventory) -> Self {
+        if excluded.is_empty() {
+            return self;
+        }
+        let mut restricted = match self {
+            Self::Restricted(restricted) => restricted,
+            Self::Unrestricted => RestrictedAccess {
+                visible: inventory
+                    .providers
+                    .iter()
+                    .map(|(provider, models)| (provider.clone(), models.keys().cloned().collect()))
+                    .collect(),
+                unpriced: BTreeSet::new(),
+            },
+        };
+        restricted.visible.retain(|provider, _| !excluded.contains(provider));
+        Self::Restricted(restricted)
+    }
 }
 
 /// The charged user of a call as policies see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PolicyPrincipal {
+    /// The charged Credit account: an account of the Zone, or `token:<id>`
+    /// for a group API Token.
     pub user_id: String,
-    pub user_type: UserType,
+    /// `None` for a group API Token: it has no UserType layer.
+    pub user_type: Option<UserType>,
     pub groups: Vec<String>,
+    /// A sub-account API Token: its `token:<id>` policies narrow the account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_token: Option<String>,
+    /// The call came through a sub-account API Token or a cross-Zone login:
+    /// the account's `provider_access` must be on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_provider_access: bool,
 }
 
 impl PolicyPrincipal {
+    pub(crate) fn account(user_id: impl Into<String>, user_type: UserType, groups: Vec<String>) -> Self {
+        Self {
+            user_id: user_id.into(),
+            user_type: Some(user_type),
+            groups,
+            sub_token: None,
+            requires_provider_access: false,
+        }
+    }
+
+    /// A group API Token: its group's policies, then its own `token:<id>`.
+    pub(crate) fn group_token(token_id: &str, group_id: impl Into<String>) -> Self {
+        Self {
+            user_id: PolicySubject::Token(token_id.to_string()).to_string(),
+            user_type: None,
+            groups: vec![group_id.into()],
+            sub_token: None,
+            requires_provider_access: false,
+        }
+    }
+
+    /// The most specific user side subject: `user:<id>`, or `token:<id>` of a
+    /// group API Token.
+    pub(crate) fn own_subject(&self) -> PolicySubject {
+        match (self.user_type, self.user_id.strip_prefix("token:")) {
+            (None, Some(token_id)) => PolicySubject::Token(token_id.to_string()),
+            _ => PolicySubject::User(self.user_id.clone()),
+        }
+    }
+
     /// `type:*` then `group:*`: the user's subjects at the time of a call.
     pub(crate) fn subjects(&self) -> Vec<String> {
-        let mut subjects = vec![PolicySubject::for_user_type(self.user_type).to_string()];
+        let mut subjects = self
+            .user_type
+            .map(|user_type| PolicySubject::for_user_type(user_type).to_string())
+            .into_iter()
+            .collect::<Vec<_>>();
         subjects.extend(
             self.groups
                 .iter()
@@ -354,6 +419,7 @@ impl CounterScope {
             LimitCounter::User { user_id } => ("user", user_id.as_str(), ""),
             LimitCounter::App { app_id } => ("app", "", app_id.as_str()),
             LimitCounter::UserApp { user_id, app_id } => ("user_app", user_id.as_str(), app_id.as_str()),
+            LimitCounter::Token { token_id } => ("token", token_id.as_str(), ""),
         };
         let (resource_type, resource_id) = match &self.resource {
             LimitResource::All => ("all", ""),
@@ -463,7 +529,8 @@ pub(crate) struct Evaluator<'a> {
     app_id: Option<String>,
     /// User side, least specific first: `type:*`, the user's groups, `user:*`.
     layers: [Vec<&'a AiccPolicy>; 3],
-    /// App side: `app:*`, then the `user_app:*` policies of both sources.
+    /// App side: `app:*`, then the `user_app:*` policies of both sources,
+    /// then the `token:*` policies of a sub-account API Token.
     app_side: Vec<&'a AiccPolicy>,
 }
 
@@ -473,14 +540,14 @@ impl<'a> Evaluator<'a> {
         principal: &PolicyPrincipal,
         app_id: Option<&str>,
     ) -> Self {
-        let type_subject = PolicySubject::for_user_type(principal.user_type);
-        let user_subject = PolicySubject::User(principal.user_id.clone());
+        let type_subject = principal.user_type.map(PolicySubject::for_user_type);
+        let user_subject = principal.own_subject();
         let app_id = app_id.filter(|app| !app.is_empty()).map(str::to_owned);
         let mut layers: [Vec<&AiccPolicy>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let mut app_side = Vec::new();
         for policy in policies.iter().filter(|policy| policy.enabled) {
             match &policy.subject {
-                subject if *subject == type_subject => layers[0].push(policy),
+                subject if Some(subject) == type_subject.as_ref() => layers[0].push(policy),
                 PolicySubject::Group(group) if principal.groups.contains(group) => {
                     layers[1].push(policy)
                 }
@@ -492,11 +559,15 @@ impl<'a> Evaluator<'a> {
                 } if user_id == &principal.user_id && Some(app) == app_id.as_ref() => {
                     app_side.push(policy)
                 }
+                PolicySubject::Token(token_id) if principal.sub_token.as_ref() == Some(token_id) => {
+                    app_side.push(policy)
+                }
                 _ => {}
             }
         }
         app_side.sort_by_key(|policy| match policy.subject {
             PolicySubject::App(_) => 0,
+            PolicySubject::Token(_) => 3,
             _ if policy.source == PolicySource::Admin => 1,
             _ => 2,
         });
@@ -541,6 +612,31 @@ impl<'a> Evaluator<'a> {
             .iter()
             .find(|policy| layer_visibility(&policy.body, provider, exact_model) == Some(false))
             .map(|policy| policy.subject.to_string())
+    }
+
+    /// The effective `provider_access` and the subject it comes from: the
+    /// most specific user side layer that sets it; in the group layer one
+    /// group allowing it is enough. Off unless a policy turns it on.
+    pub(crate) fn provider_access(&self) -> (bool, Option<String>) {
+        for layer in self.layers.iter().rev() {
+            let opinions = layer
+                .iter()
+                .filter_map(|policy| {
+                    policy
+                        .body
+                        .provider_access
+                        .map(|allowed| (allowed, policy.subject.to_string()))
+                })
+                .collect::<Vec<_>>();
+            if let Some(first) = opinions.first().cloned() {
+                return opinions
+                    .into_iter()
+                    .find(|(allowed, _)| *allowed)
+                    .map(|(allowed, subject)| (allowed, Some(subject)))
+                    .unwrap_or((false, Some(first.1)));
+            }
+        }
+        (false, None)
     }
 
     pub(crate) fn provider_visible(&self, provider: &str) -> bool {
@@ -627,6 +723,9 @@ impl<'a> Evaluator<'a> {
             let counter = match &policy.subject {
                 PolicySubject::App(app_id) => LimitCounter::App {
                     app_id: app_id.clone(),
+                },
+                PolicySubject::Token(token_id) => LimitCounter::Token {
+                    token_id: token_id.clone(),
                 },
                 _ => LimitCounter::UserApp {
                     user_id: self.user_id.clone(),
@@ -767,11 +866,22 @@ pub(crate) fn validate_body(
     if subject.is_app_side() && has_coefficient {
         return Err("an App policy cannot set a price coefficient");
     }
+    if body.provider_access.is_some()
+        && !matches!(
+            subject,
+            PolicySubject::UserType(_) | PolicySubject::Group(_) | PolicySubject::User(_)
+        )
+    {
+        return Err("provider_access is set on a user type, a user group or a user only");
+    }
     match source {
         PolicySource::Admin => Ok(()),
         PolicySource::User => {
-            if !matches!(subject, PolicySubject::UserApp { .. }) {
-                return Err("a personal policy applies to one of your own Apps");
+            if !matches!(subject, PolicySubject::UserApp { .. } | PolicySubject::Token(_)) {
+                return Err("a personal policy applies to one of your own Apps or API Tokens");
+            }
+            if has_coefficient {
+                return Err("a personal policy cannot set a price coefficient");
             }
             let selects = |model: &str| {
                 model.rsplit_once('@').is_some_and(|(_, provider)| {

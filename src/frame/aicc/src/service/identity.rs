@@ -3,12 +3,18 @@
 
 use super::*;
 use buckyos_api::{
-    agent_spec_key, current_aicc_on_behalf_of, token_is_external, token_principal_kind, AgentId,
-    AgentSpec, AiccAttribution, AiccAttributionMode, AiccRunRef, AuthTarget, SessionScope,
+    agent_spec_key, current_aicc_on_behalf_of, parse_api_token, token_auth_method,
+    token_is_external, token_principal_kind, AgentId, AgentSpec, AiccAttribution,
+    AiccAttributionMode, AiccRunRef, ApiTokenKind, AuthMethod, AuthTarget, SessionScope,
     TokenPrincipalKind, UserSettings, UserState, UserType, AICC_ON_BEHALF_OF_RESOURCE,
     USER_GROUPS_CONFIG_PREFIX,
 };
 use kRPC::RPCSessionToken;
+
+/// The business App of every external caller (API Token, cross-Zone login).
+pub(crate) const EXTERNAL_CALLER_APP: &str = "system:aicc";
+/// `last_used_at_ms` of a token is written at most this often.
+const API_TOKEN_TOUCH_INTERVAL_MS: i64 = 60_000;
 
 /// What AICC needs to know about an account of this Zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,11 +195,151 @@ pub(crate) fn business_app(target: &str) -> String {
 
 pub(crate) struct RuntimeAuthorizer {
     directory: Arc<dyn UserDirectory>,
+    api_tokens: Option<Arc<AiccStorage>>,
+    /// Token id → when its `last_used_at_ms` was last written.
+    touched: std::sync::Mutex<HashMap<String, i64>>,
+}
+
+/// Equal-length comparison whose time does not depend on where they differ.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+            == 0
+}
+
+pub(crate) fn api_token_secret_hash(secret: &str) -> String {
+    Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn invalid_api_token(message: &str) -> RPCErrors {
+    RPCErrors::InvalidToken(message.to_string())
 }
 
 impl RuntimeAuthorizer {
     pub(crate) fn new(directory: Arc<dyn UserDirectory>) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            api_tokens: None,
+            touched: Default::default(),
+        }
+    }
+
+    pub(crate) fn with_api_tokens(mut self, storage: Arc<AiccStorage>) -> Self {
+        self.api_tokens = Some(storage);
+        self
+    }
+
+    /// A `bkai_…` key: its row, secret, revocation and expiry, then the user
+    /// it stands for (§4.3).
+    async fn resolve_api_token(
+        &self,
+        token: &str,
+        token_id: &str,
+        secret: &str,
+        scope: Option<SessionScope>,
+    ) -> Result<AuthorizedCaller, RPCErrors> {
+        let storage = self
+            .api_tokens
+            .as_ref()
+            .ok_or_else(|| invalid_api_token("API keys are not accepted here"))?;
+        let record = storage
+            .api_token(token_id)
+            .await
+            .map_err(|error| {
+                log::warn!("API token lookup failed: {error}");
+                super::policy::unavailable_error("api_token", now_ms() as i64).to_krpc_error()
+            })?
+            .ok_or_else(|| invalid_api_token("the API key is invalid"))?;
+        if !constant_time_eq(
+            api_token_secret_hash(secret).as_bytes(),
+            record.secret_hash.as_bytes(),
+        ) {
+            return Err(invalid_api_token("the API key is invalid"));
+        }
+        let now = now_ms() as i64;
+        if record.revoked_at_ms.is_some() {
+            return Err(invalid_api_token("the API key was revoked"));
+        }
+        if record.expires_at_ms.is_some_and(|expires| expires <= now) {
+            return Err(invalid_api_token("the API key has expired"));
+        }
+        if scope.is_none() {
+            return Err(aicc_rpc_error(
+                AiccErrorCode::PolicyDenied,
+                "an API key may only call inference, list models and read its own status",
+            ));
+        }
+        let touch = {
+            let mut touched = self.touched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let due = touched
+                .get(token_id)
+                .is_none_or(|last| now - last >= API_TOKEN_TOUCH_INTERVAL_MS);
+            if due {
+                touched.insert(token_id.to_string(), now);
+            }
+            due
+        };
+        if touch {
+            if let Err(error) = storage.touch_api_token(token_id, now).await {
+                log::warn!("record API token use failed: {error}");
+            }
+        }
+        let external = Some(ExternalVia::ApiToken {
+            token_id: token_id.to_string(),
+        });
+        match record.kind {
+            ApiTokenKind::Group => {
+                let group_id = record.group_id.clone().unwrap_or_default();
+                if !self.directory.defined_groups().await?.contains(&group_id) {
+                    return Err(aicc_rpc_error(
+                        AiccErrorCode::PolicyDenied,
+                        "the user group of this API key no longer exists",
+                    ));
+                }
+                let user_id = buckyos_api::PolicySubject::Token(token_id.to_string()).to_string();
+                Ok(AuthorizedCaller {
+                    tenant_id: user_id.clone(),
+                    user_id,
+                    app_id: Some(EXTERNAL_CALLER_APP.to_string()),
+                    token: token.to_string(),
+                    principal: CallerPrincipal::GroupToken {
+                        token_id: token_id.to_string(),
+                        group_id,
+                        issued_by: record.created_by,
+                    },
+                    external,
+                })
+            }
+            ApiTokenKind::SubAccount => {
+                let owner = record.owner_user_id.clone().unwrap_or_default();
+                let account = self
+                    .active_account(&owner, AiccAttributionMode::Direct)
+                    .await?;
+                Ok(AuthorizedCaller {
+                    tenant_id: owner.clone(),
+                    user_id: owner,
+                    app_id: Some(EXTERNAL_CALLER_APP.to_string()),
+                    token: token.to_string(),
+                    principal: CallerPrincipal::Account {
+                        user_type: account.user_type,
+                        groups: account.groups,
+                        operator_id: Some(
+                            buckyos_api::PolicySubject::Token(token_id.to_string()).to_string(),
+                        ),
+                        caller: EXTERNAL_CALLER_APP.to_string(),
+                        mode: AiccAttributionMode::Direct,
+                        run_ref: None,
+                    },
+                    external,
+                })
+            }
+        }
     }
 
     async fn active_account(
@@ -225,6 +371,17 @@ impl RuntimeAuthorizer {
             .token
             .clone()
             .ok_or_else(|| RPCErrors::InvalidToken("session token is required".to_string()))?;
+        if let Some((token_id, secret)) = parse_api_token(&token) {
+            if current_aicc_on_behalf_of().is_some() {
+                return Err(aicc_rpc_error(
+                    AiccErrorCode::PolicyDenied,
+                    "only a system service may call on behalf of a user",
+                ));
+            }
+            return self
+                .resolve_api_token(&token, token_id, secret, scope)
+                .await;
+        }
         let mut request = RPCRequest::new("aicc.authorize", Value::Null);
         request.token = Some(token.clone());
         let runtime = get_buckyos_api_runtime()?;
@@ -256,12 +413,31 @@ impl RuntimeAuthorizer {
                 mode: AiccAttributionMode::Direct,
                 run_ref: None,
             },
+            external: None,
         };
         match kind {
             TokenPrincipalKind::User if token_is_external(&session) => Err(aicc_rpc_error(
                 AiccErrorCode::ResourceNotPermitted,
                 "you have no AI resources in this Zone",
             )),
+            TokenPrincipalKind::User
+                if token_auth_method(&session) == Some(AuthMethod::CrossZoneAssertion) =>
+            {
+                // Another Zone's AICC signed in as the account bound to its
+                // DID (§4.4): an external caller of that account.
+                if scope.is_none() {
+                    return Err(aicc_rpc_error(
+                        AiccErrorCode::PolicyDenied,
+                        "a cross-Zone session may only call inference, list models and read its own status",
+                    ));
+                }
+                let account = self
+                    .active_account(&subject, AiccAttributionMode::Direct)
+                    .await?;
+                let mut caller = direct(subject, business_app(&target), account);
+                caller.external = Some(ExternalVia::CrossZone);
+                Ok(caller)
+            }
             TokenPrincipalKind::User | TokenPrincipalKind::App => {
                 let account = self
                     .active_account(&subject, AiccAttributionMode::Direct)
@@ -293,6 +469,7 @@ impl RuntimeAuthorizer {
                         app_id: Some(target.clone()),
                         token,
                         principal: CallerPrincipal::System { caller: target },
+                        external: None,
                     });
                 };
                 if runtime
@@ -331,6 +508,7 @@ impl RuntimeAuthorizer {
                         mode: on_behalf_of.mode,
                         run_ref: on_behalf_of.run_ref,
                     },
+                    external: None,
                 })
             }
         }
@@ -371,6 +549,19 @@ impl AuthorizedCaller {
         )
     }
 
+    pub(crate) fn is_external(&self) -> bool {
+        self.external.is_some()
+    }
+
+    /// The account whose AICC buckets keep this call's artifacts when it is
+    /// not the tenant itself: the issuer of a group API Token.
+    pub(crate) fn bucket_owner(&self) -> Option<String> {
+        match &self.principal {
+            CallerPrincipal::GroupToken { issued_by, .. } => Some(issued_by.clone()),
+            _ => None,
+        }
+    }
+
     /// The App AICC files this call's artifacts under in the user's buckets:
     /// the business App of a direct call, `system:<service>` otherwise.
     pub(crate) fn artifact_app(&self) -> Option<String> {
@@ -382,6 +573,7 @@ impl AuthorizedCaller {
             CallerPrincipal::Account { caller, .. } | CallerPrincipal::System { caller } => {
                 Some(business_app(caller))
             }
+            CallerPrincipal::GroupToken { token_id, .. } => Some(format!("token-{token_id}")),
         }
     }
 
@@ -406,6 +598,14 @@ impl AuthorizedCaller {
                 app_id: self.app_id.clone(),
                 operator_id: None,
                 caller: caller.clone(),
+                mode: AiccAttributionMode::Direct,
+                run_ref: None::<AiccRunRef>,
+            },
+            CallerPrincipal::GroupToken { .. } => AiccAttribution {
+                user_id: self.user_id.clone(),
+                app_id: self.app_id.clone(),
+                operator_id: None,
+                caller: EXTERNAL_CALLER_APP.to_string(),
                 mode: AiccAttributionMode::Direct,
                 run_ref: None::<AiccRunRef>,
             },

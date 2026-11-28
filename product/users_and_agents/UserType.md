@@ -89,6 +89,17 @@ UserType.md 早期的 friends（非系统登录用户，有 SNS 读、评论写�
 - 每次发邀请都保存记录。仅获得 App 访问资格的 DID 可以显示在管理员的「不可登录用户」中。该记录表示外部 DID 在本 Zone 获得过哪些邀请或授权。写入记录本身不创建密码、Profile 或系统用户组关系。开放链接可以先记录入口，兑换后再记录已经验证的 DID。
 - 管理员可以为原生 DID 单独开启本 Zone 登录。受邀者之后仍通过归属 Zone 证明该 DID。若希望 OAuth 访问者用 Google 登录本系统，则须创建或选定本地普通账户并明确绑定 Google 凭据。已有 App 会话按原授权使用。账号停用、封禁和 Root 登录限制继续生效。
 
+#### 管理员把外部 DID 绑定到本 Zone 账号（已实现，先只用于 AICC）
+
+上一条“为原生 DID 单独开启本 Zone 登录”的第一个落地场景：另一个 Zone 的 AICC 把本 Zone 的 AICC 当作 Provider（[AICC 作为另一个 AICC 的 Provider TODO](../../notepads/aicc-zone-aicc-provider-todo.md) §4.4 方式 L）。
+
+- 管理员在 Control Panel 新建账号时填对方 DID（`user.create` 的 `bound_did`，此时密码可省），或把 DID 绑定到已有账号（`user.did_binding.add`）；`user.did_binding.list` 列出、`user.did_binding.remove` 移除，账号本身保留。都只能从管理员的 Control Panel 会话调用。
+- 账号类型不限（Root 除外），推荐 Limited。与邀请入驻不同，不要求对方的 OwnerDocument 绑定本 Zone；绑定时只要求这个 DID 能解析到它的归属 Zone、不属于本 Zone、还没有对应账号。对方填写主机名时按 `did:web:<主机名>` 处理。
+- 写入 `native_login_binding` 记录。对方之后每次登录仍由自己 Zone 的设备签断言证明这个 DID（[跨 Zone 登录断言契约](../../doc/arch/verify-hub/跨Zone登录断言契约.md) §3）；verify-hub 对 target `aicc` 签这个账号的会话，scope 只有 `aicc`，账号是 User 或 Admin 也一样。msg-center、HomeStation 的跨 Zone 登录仍是 External。
+- 绑定移除、账号停用后，已签发的会话在下一次续期时结束（access token 最长 15 分钟）。
+- 账号还要在 AICC 策略里打开 `provider_access` 才能被对方 AICC 使用；能用哪些模型、价格系数和 limit 由它的组策略决定，扣它自己的 Credit。
+- 已知影响：绑定后这个 DID 的浏览器联合登录（`login_by_remote_verify_hub`）和定向给它的资源分享也会映射到这个账号，按账号类型的上限生效；这就是“单独开启本 Zone 登录”的本意，不另加限制。
+
 客服场景中，客户可以在受邀 Zone 领取临时的本地身份（本 Zone 的二级 DID）。现有专属邀请使用本地 Limited 账号和临时免密凭据，验证由该 Zone 完成。这条本地身份路径独立于访客持自己已有 DID 的联合登录。[用户管理的目标交互](Users_Agents_PRD.md) · [跨 Zone 实施与验收](../../notepads/cross-zone-resource-share-sso-todo.md)
 
 ### 3.2 匿名访问者
@@ -140,6 +151,7 @@ AI Workspace、HomeStation 等资源方可以把“owner 的某个联系人分�
 - 引导期：Root + Admin。
 - `user.create`（管理员）：支持 User、Limited，可同时指定系统用户组与改密码 / 改通讯录覆盖；Admin 只能经改类型提升。
 - `user.invite.create`：类型为 User 或 Limited（混合 SSO P-2，2026-10-21），Admin 经 `user.change_type` 提升；`groups` 指系统用户组。
+- `user.create` 带 `bound_did`、`user.did_binding.add`：把另一个 Zone 的 DID 绑定到账号（§3.1 末尾），先只用于 AICC。
 - `user.change_type`：只在 Admin、User、Limited 之间转换。类型或组变更后，旧会话不自动获得新权限。
 - External 不创建账号记录。
 

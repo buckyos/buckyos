@@ -1,7 +1,7 @@
 # AICC 用户策略、价目表与 Credit：实现说明
 
-- 需求与裁决：[AICC 用户策略与 Credit 计费 TODO](../../notepads/aicc-user-policy-credit-todo.md)（owner 2026-11-27 定案）。它取代 [AI Center Quota PRD](../../product/ai_center/AI_Center_Quota_PRD.md) 的额度模型与可见性存放方式；该 PRD 中调用身份、许愿格归属、隐藏资源不泄露、只按错误码判断的部分仍然有效。
-- 共享类型与方法名：`src/kernel/buckyos-api/src/aicc_quota.rs`（`policy_methods`）；错误码：`aicc_client.rs` 的 `AiccErrorCode`；用量：`aicc_usage_log.rs`。
+- 需求与裁决：[AICC 用户策略与 Credit 计费 TODO](../../notepads/aicc-user-policy-credit-todo.md)（owner 2026-11-27 定案）；API Token、`provider_access` 与外部调用者（§11）见 [AICC 作为另一个 AICC 的 Provider TODO](../../notepads/aicc-zone-aicc-provider-todo.md)。它取代 [AI Center Quota PRD](../../product/ai_center/AI_Center_Quota_PRD.md) 的额度模型与可见性存放方式；该 PRD 中调用身份、许愿格归属、隐藏资源不泄露、只按错误码判断的部分仍然有效。
+- 共享类型与方法名：`src/kernel/buckyos-api/src/aicc_quota.rs`（`policy_methods`）、`aicc_api_token.rs`（`api_token_methods`、Provider 视图、合同版本）；错误码：`aicc_client.rs` 的 `AiccErrorCode`；用量：`aicc_usage_log.rs`。
 - 服务实现：`src/frame/aicc/src/`：求值 `policy/mod.rs`、价目表与算价 `policy/pricing.rs`（纯函数）；存储 `storage/policy.rs` + `storage/policy.sql`；方法、准入与扣费 `service/policy.rs`；执行引擎 `execution/mod.rs`（`ChargePlan` 钉在 `PinnedProviderTask.charge`）。
 - 本文记录当前实现；行为以代码和测试为准。
 
@@ -16,8 +16,11 @@
 | Agent | AgentSpec 的 owner（缓存） | AgentId | Agent 的消耗扣其 owner |
 | System / Device | 自身 | 服务名 | 不受策略约束、不扣费，只记用量 |
 | System + `on_behalf_of` | 被代表的用户 | 服务名（目前只有 `aiworkspace`） | 只有 RBAC 允许 `obj://aicc/on_behalf_of` write 的主体可以代表 |
+| 组 API Token（`bkai_…`） | 它自己 `token:<id>` | `system:aicc` | 外部调用者（§11）；策略只有 `group:<G>` < `token:<id>` 两层；产物存在签发它的管理员的 AICC 桶，键前缀 `token-<id>/` |
+| 子账号 API Token | token 的所有者 | `system:aicc` | 外部调用者；operator 记 `token:<id>`；要求所有者有效的 `provider_access` |
+| 跨 Zone 账号会话（`auth_method = cross_zone_assertion`） | 绑定了对方 DID 的本 Zone 账号 | `system:aicc` | 外部调用者；要求账号有效的 `provider_access`；会话由 verify-hub 只在 target `aicc` 时签发，只含 `aicc` scope |
 
-`ExecutionRequest` / `ExecutionRecord` 带 `principal: Option<PolicyPrincipal>`（用户、UserType、调用时的组），System 主体为 `None`。用量的 `operator_id` / `attribution` 不变。
+`ExecutionRequest` / `ExecutionRecord` 带 `principal: Option<PolicyPrincipal>`（用户、UserType（组 token 为空）、调用时的组、子账号 token、是否要求 `provider_access`），System 主体为 `None`。用量的 `operator_id` / `attribution` 不变。
 
 ## 2. 策略与求值
 
@@ -30,6 +33,7 @@
 | 用户 | `user:<id>` | 管理员 |
 | App | `app:<app_id>` | 管理员 |
 | 用户 + App | `user_app:<user>/<app>` | 管理员；用户本人（只能是自己的 App / Agent / aiworkspace / 用量里出现过的 App，`source = user`） |
+| API Token | `token:<id>`（未撤销的 token） | 管理员；子账号 token 的所有者（`source = user`） |
 
 `body`（`PolicyBody`，未写的字段表示这一层没有意见）：
 
@@ -51,7 +55,8 @@
 - `providers.<p>.visible`：`all_models` / `selected_models`（只有 `models` 里 `visible: true` 的）/ `hidden`；`models.<m>.visible`：`true` / `false`；`all_providers: true` 跟随清单（`false` 视为没有意见）。
 - `price_coefficient`：非负；Provider 下的覆盖顶层；模型系数与 Provider 系数相乘；`0` 即免费。App 侧策略不能写系数。
 - `limits`：`period` 为 `5h` / `24h` / `7d`，`unit` 为 `credit`（最多 6 位小数）或 `token`（整数），`amount` 为十进制字符串，`0` 禁止使用；同一位置同一 `(period, unit)` 只能有一条。
-- 用户自己的 `user_app` 策略只能收紧：不能写 `all_providers`、`all_models` 和系数，`visible: true` 只能配合同一 Provider 的 `selected_models`；不能提及自己看不到的资源。
+- 用户自己的 `user_app` / `token:` 策略只能收紧：不能写 `all_providers`、`all_models` 和系数，`visible: true` 只能配合同一 Provider 的 `selected_models`；不能提及自己看不到的资源。子账号 token 的 `token:` 策略（谁写的都一样）不能写系数。
+- `provider_access`（布尔）：账号能否签发子账号 API Token、能否被别的 Zone 的 AICC 通过跨 Zone 登录使用。只能写在用户侧三层（`type:*`、`group:*`、`user:*`），按第 1 条求值（组这一层任何一条 `true` 即为 `true`），没有任何一层设置时为关。
 - 策略可以引用清单里还没有的 Provider / 模型；`policy.list` 对管理员在 `unavailable_resources` 里标出。
 
 **求值**（`policy::Evaluator`，输入：主体、业务 App、`provider` + `exact_model`）：
@@ -60,8 +65,9 @@
 2. 可见性：先看模型的 `visible`，再看 Provider 的 `visible`，再看 `all_providers`；全部层都没意见 → 不可见。
 3. 系数：Provider 系数和模型系数各自按第 1 条求值，都没有意见为 1.0。
 4. limit：以 `(资源, period, unit)` 为键按第 1 条覆盖，不同键全部生效。资源为顶层（`all`）、Provider 下或模型下。用户侧全部计在用户自己的计数器上（组上的 limit 是每个成员各一份）。
-5. App 侧依次叠加 `app:A`、管理员的 `user_app:U/A`、用户自己的 `user_app:U/A`：任何一条说不可见就不可见；limit 全部追加（`app:A` 用 App 全局计数器，`user_app` 用该用户该 App 的计数器）。
-6. 与 Provider 实际清单取交集（停用的 Provider 没有清单）。
+5. App 侧依次叠加 `app:A`、管理员的 `user_app:U/A`、用户自己的 `user_app:U/A`，子账号 token 再叠加它的 `token:<id>`：任何一条说不可见就不可见；limit 全部追加（`app:A` 用 App 全局计数器，`user_app` 用该用户该 App 的计数器，`token:<id>` 用该 token 自己的计数器 `LimitCounter::Token`）。
+6. 组 token 的用户侧只有 `group:<G>` < `token:<id>` 两层（没有 `type:*`），`token:<id>` 的作用同 `user:` 层；它的 limit 计在 `token:<id>` 自己的用户计数器上（组上的 limit 每个组 token 各一份）。
+7. 与 Provider 实际清单取交集（停用的 Provider 没有清单）。
 
 `Access`（`policy::Access`）是一个调用者的结果：可见的 Provider → 模型，以及其中未定价（§3）的模型。`models.list`、`provider.list`、usage / trace 的隐藏处理、路由预览看“可见”；逻辑路由的候选、直接调用看“可用”（可见且不是未定价）。
 
@@ -108,7 +114,7 @@
 
 ## 5. Credit 账户
 
-- 每个用户一个余额（`aicc_credit_account.balance_micro`，可以为负）；没有行的用户余额为 0，新用户不赠送。
+- 每个用户一个余额（`aicc_credit_account.balance_micro`，可以为负）；没有行的用户余额为 0，新用户不赠送。组 API Token 是独立的账户 `token:<id>`：`credit.recharge` / `credit.adjust` / `credit.account.get` / `credit.ledger.list` 的 `user_id` 都接受它，`credit.account.list` 列出所有未撤销的组 token（`label` 是 token 的名字）。子账号 token 没有余额，扣所有者的余额。
 - 充值与调整是 `aicc_credit_entry`（`request_id` 唯一）；扣费是 `aicc_credit_charge`。余额行与它们在同一事务里维护。账本永久保留，Usage 明细清理不影响余额。
 - `credit.recharge { user_id, recharge_id, amount, note?, external_ref? }`：`amount` 为正的十进制字符串；`recharge_id` 是幂等键，同号同参（含 note、external_ref）返回原记录（`replayed: true`），同号不同参返回 `idempotency_conflict`；成功即已持久入账。超时后用 `credit.recharge.get { recharge_id }` 查。
 - `credit.adjust { user_id, adjust_id, amount, note }`：带符号、不为 0、必须写备注，用于退款、冲正、补扣 `unpriced` / `unknown_usage`。
@@ -120,7 +126,7 @@
 
 | `AiccErrorCode` | 含义 | `details` |
 | --- | --- | --- |
-| `resource_not_permitted` | 不可见；或逻辑路由没有可用候选；或模型没有价格而调用者要付费 | 不可见时没有；未定价时 `ResourceUnpricedDetails { reason: "unpriced", provider_instance_name, exact_model }` |
+| `resource_not_permitted` | 不可见；或逻辑路由没有可用候选；或模型没有价格而调用者要付费；或外部调用者的账号 `provider_access` 已关 | 不可见时没有；未定价时 `ResourceUnpricedDetails { reason: "unpriced", provider_instance_name, exact_model }`；`provider_access` 关闭时 `ProviderAccessDeniedDetails { reason: "provider_access_disabled" }` |
 | `quota_exhausted` | 某条适用 limit 当前窗口已用满（含 amount 为 0） | `QuotaDenialDetails { provider_instance_name, exact_model, blocking: [{ policy_id, source, subject, resource, period, unit, used, amount, reset_at_ms? }], reset_at_ms }`；`reset_at_ms` 只在所有阻断 limit 都会自己恢复（amount 不为 0、有窗口）时给出 |
 | `credit_insufficient` | 本次可能付费且余额 ≤ 0；与 Provider 账户的“余额不足”无关 | `CreditInsufficientDetails { balance, provider_instance_name, exact_model }` |
 | `quota_unavailable` | 策略、价目表、余额或计数器读不到；可重试，不当成不限 | `QuotaUnavailableDetails { scope, occurred_at_ms }` |
@@ -146,12 +152,15 @@
 | `credit.account.list` | `group?` | 管理员；全部账户（含没有账户行的，余额 0） |
 | `credit.ledger.list` | `user_id?, start_time_ms?, end_time_ms?, cursor?, limit?` | 本人；管理员可指定。充值、调整、扣费按时间倒序 |
 | `credit.recharge` / `credit.recharge.get` / `credit.adjust` | 见 §5 | `obj://aicc/credit/recharge` write |
+| `api_token.create` | `name, expires_at_ms?`，再加 `group_id`（组 token）或 `user_id?`（子账号 token，缺省为本人） | 组 token 只有管理员；子账号 token：本人且本人有效的 `provider_access` 为真，管理员可以为任何 Active 账号建。响应里的 `api_key` 只出现这一次 |
+| `api_token.list` | `group_id?, user_id?, include_revoked?` | 管理员看全部；用户只看自己名下的 |
+| `api_token.revoke` | `token_id` | 管理员；子账号 token 的所有者 |
 
-`models.list` 的每个模型带调用者的 `credit_price`（`ModelCreditPrice`：状态、来源、条目、Credit 价格、汇率、两个系数）；管理员 `view: "manage"` 时每个模型另有 `accessible`（可见）与 `usable`（可用）。
+`policy.effective` 另给 `provider_access` 与它的来源 `provider_access_from`。`models.list` 的每个模型带调用者的 `credit_price`（`ModelCreditPrice`：状态、来源、条目、Credit 价格、汇率、两个系数）；管理员 `view: "manage"` 时每个模型另有 `accessible`（可见）与 `usable`（可用）；`view: "provider"` 返回 Provider 视图（§11）。
 
 ## 8. 存储
 
-`STORAGE_SCHEMA_VERSION = 4`（`storage/mod.rs`）。新库建全套表；版本 3 的库在打开时做一次性升级：删除 `aicc_quota_rule`、`aicc_quota_counter`、`aicc_quota_account`、`aicc_quota_grant`、`aicc_quota_attempt`、`aicc_visibility_policy` 和可见性的 `aicc_state` 键，`aicc_usage_event` 加 `credit_micro`、`credit_status`，建 `policy.sql` 的新表，再写默认策略。旧额度规则和 token 账户不迁移，用量历史保留。其它版本仍拒绝启动。
+`STORAGE_SCHEMA_VERSION = 5`（`storage/mod.rs`）。新库建全套表；版本 3 的库在打开时做一次性升级：删除 `aicc_quota_rule`、`aicc_quota_counter`、`aicc_quota_account`、`aicc_quota_grant`、`aicc_quota_attempt`、`aicc_visibility_policy` 和可见性的 `aicc_state` 键，`aicc_usage_event` 加 `credit_micro`、`credit_status`，建 `policy.sql` 的新表，再写默认策略。旧额度规则和 token 账户不迁移，用量历史保留。版本 4 的库在打开时补建 `policy.sql` 里缺的表（`aicc_api_token`），数据不动。其它版本仍拒绝启动。node_updater 的 AICC reader 对版本 3、4 只看标记放行，校验版本 5 的布局。
 
 | 表 | 内容 |
 | --- | --- |
@@ -163,17 +172,18 @@
 | `aicc_quota_counter` | 每个作用域 + 周期一行：窗口起止、已用 Credit 与 token |
 | `aicc_quota_audit` | 策略、价目表、Credit 的变更审计 |
 | `aicc_usage_event_subject` | 用量事件在调用时的 `type:*` / `group:*`，`usage.query` 的 `user_group` 分组与 `user_groups` 过滤用它（只对管理员开放）；组成员后来变化不改历史 |
+| `aicc_api_token` | API Token：种类、组或所有者、名字、密钥的 sha256、签发人、有效期、撤销时间、最后使用时间（每个 token 每分钟最多写一次） |
 
 `aicc_usage_event` 的 `credit_micro` / `credit_status`（`charged` / `free` / `unpriced` / `unknown_usage`）是该任务最终那次尝试的扣费；`UsageAggregate` 增加 `credit_total` 与 `credit_complete`（有 `unpriced` 或 `unknown_usage` 时为 false）。
 
 ## 9. 调用方
 
-- websdk：`AiccClient` 的 policy / price / credit 方法（`AICC_POLICY_METHODS`）、`aiccRefusalOf`；CLI `buckyos ai policy | policy-effective | policies | prices | credit | credit-ledger | credit-recharge | credit-recharge-get | credit-adjust`。
+- websdk：`AiccClient` 的 policy / price / credit 方法（`AICC_POLICY_METHODS`）、API Token 方法 `apiTokenCreate` / `apiTokenList` / `apiTokenRevoke`（`AICC_API_TOKEN_METHODS`）与 `providerView()`、`aiccRefusalOf`；CLI `buckyos ai policy | policy-effective | policies | prices | credit | credit-ledger | credit-recharge | credit-recharge-get | credit-adjust | token create|list|revoke`（`token create` 只在这一次输出 `bkai_…` 和两个 base URL；组 token 的充值用 `credit-recharge --user token:<id>`）。
 - `buckyos-agent`：`ai_quota` 输出余额与 limit 状态（`policy.status`）；AICC 失败输出 `error_code` 与 `details`。
 - xllm（Rust `agent_tool` 与 TS）：拒绝映射为 `ProviderFailure::Refused { code }`（`quota_exhausted`、`credit_insufficient`、`resource_not_permitted`、`attribution_unavailable`），不重试；`quota_unavailable` 为临时错误。
 - OpenDAN：拒绝的 Turn 以 `error.kind = "ai_quota"` 结束；私聊向 owner 发 `ai_credit_insufficient_owner` / `ai_quota_limited_owner` / `ai_resource_not_permitted_owner`，群聊只发 `ai_quota_limited`。
 - AIWorkspace：拒绝映射为子码 `AI_QUOTA_EXHAUSTED` / `AI_CREDIT_INSUFFICIENT` / `AI_RESOURCE_NOT_PERMITTED` / `AI_ATTRIBUTION_UNAVAILABLE`，协作者只看到通用文字。
-- Desktop：AI Center › 策略 / 价目表 / 点数页面，Usage 的 Credit 列与按用户组，Models / Playground 的价格标记与拒绝说明，首页余额与 limit 提示，Add Provider 的开放范围。
+- Desktop：AI Center › 策略 / 价目表 / 点数页面，Usage 的 Credit 列与按用户组，Models / Playground 的价格标记与拒绝说明，首页余额与 limit 提示，Add Provider 的开放范围；策略编辑器用户侧三层的“允许对外使用”（`provider_access`）、`token:<id>` 策略，AI Center › API Token 页面（管理员签发组 token、查看与撤销全部 token；用户自己的子账号 token 在 `provider_access` 打开时出现），点数页列出组 token；Users & Agents 新建账号时的“对方 DID”和账号详情里的 DID 绑定；Add Provider 的“BuckyOS AICC”（对方 Zone 免密钥 / endpoint + token），价目表的 Credit 汇率接受 `credit:<host>` 币种。
 
 ## 10. 已知限制
 
@@ -183,3 +193,24 @@
 - 一个任务只有一条用量事件，记在实际执行的模型上（由“不可用时”策略切换而来时带 `fallback_from`）；失败但已上报 usage 的尝试有扣费记录，但不单独出现在 usage 明细里（这类失败不会触发切换）。
 - 未代表他人的 System / Device 主体不受策略约束、不扣费。
 - 用户目录除 Agent owner 外不缓存，每次准入读取 system-config。
+- 外部调用者（§11）的请求内容进入本 Zone：小请求的原文进 TaskMgr，trace 与用量也有记录，管理员都能看到（Q11 记为已知风险）。
+- API Token 泄露后任何人都能消耗它的 Credit（组 token 消耗它自己的余额，子账号 token 消耗所有者的余额）；靠撤销、有效期、`token:` 策略收紧和 limit 兜底。
+- 请求体在验证 token 之前整段读入（最多 32 MiB），对外开放后是外部可以消耗服务内存的地方。
+
+## 11. 对外提供：外部调用者
+
+经 API Token 或跨 Zone 登录来的调用者是“外部调用者”（另一个 AICC，或用标准协议的其他软件）。`AuthorizedCaller.external` 标出它们，规则是：
+
+- **Provider 不做路由**：只能调用精确模型的 typed 推理方法；`helper.*`、`route.resolve`、用途表、管理方法、`provider.list`、`policy.effective`、`price.get`、`credit.ledger.list`、`api_token.*` 一律 `policy_denied`。精确模型本来就不走“不可用时”策略和 fallback。
+- **不流式**：`execution_mode = stream` 返回 `unsupported_execution_mode`。
+- 能用的还有 `models.list`（普通视图与 Provider 视图）、`cancel`、`policy.status`、`credit.account.get`、`artifact/open`。
+- 子账号 token 和跨 Zone 会话每个请求都检查 `provider_access`（`check_provider_access`），准入时再查一次：关掉后已签发的 token、已登录的会话立即不能用，token 不删除。组 token 不看这个开关。
+- **不能链**：对外部调用者，Provider 视图、普通 `models.list` 和执行都排除 `provider_profile_id = "zone-aicc"` 的模型；Provider 视图对任何人都排除它们。
+- 响应的 `cost` 与 `usage.cost` 是这次给这个账户扣的 Credit（`currency: "CREDIT"`），去掉 `usage.reported_cost`。
+- `artifact/open` 接受 `{ "obj_id": … }`：只读调用者自己的调用产出的产物（按 `aicc_artifact_scope` 的租户与用户核对），否则一律“不存在”。也接受 API Token（`Authorization: Bearer`）。
+
+**API Token**：`bkai_<16 位十六进制 token_id>_<64 位十六进制密钥>`，AICC 自己签发和校验，不经过 verify-hub。kRPC 请求把它放在 `sys[1]`，HTTP 入口放在 `Authorization: Bearer`。校验时先按 token_id 查行，常量时间比较 sha256，再看撤销与有效期；组 token 要求它的组仍存在，子账号 token 要求所有者是 Active 账号。API Token 只能用于 `authorize_opened` 的方法，其余方法拒绝。
+
+**Provider 视图**（`models.list { view: "provider" }` → `AiccProviderView`）：`contract_version`、`revision`（模型与价格变化时变化）、每个调用者“可用”（可见且不是未定价）的精确模型：`exact_model`、`provider_model_id` 与 `variant`、`model_driver_id` + `origin_model_id`（原厂身份）、`api_types`、每个 API 类型的执行模式、`capabilities`、`canonical_fields`、视频事实、调用者的 `credit_price`、可用状态（Provider 停用或被标为故障时为 `unavailable`）。
+
+**合同版本**：`AICC_CONTRACT_VERSION`（`aicc_api_token.rs`），0.7.0 发布时为 1。调用方可在 kRPC 参数里带保留参数 `aicc_contract_version`，`AiccServerHandler` 取出后不进 DTO；AICC 按 `service/contract.rs` 的表去掉该版本之后才有的响应字段（版本 1 时表为空）。0.7.0 发布后，推理方法、Provider 视图、`artifact/open` 与协议服务端只增不改；管理方法不在承诺内。

@@ -136,6 +136,25 @@ sn|openai-videos|video.edit|videos.create
 sn|openai-videos|video.extend|videos.create
 sn|openai-videos|video.generate|videos.create
 typesafe|typesafe-systemone|decision|systemone.evaluate
+zone-aicc|aicc-krpc|agent.computer_use|agent.computer_use
+zone-aicc|aicc-krpc|audio.asr|audio.asr
+zone-aicc|aicc-krpc|audio.enhance|audio.enhance
+zone-aicc|aicc-krpc|audio.music|audio.music
+zone-aicc|aicc-krpc|audio.tts|audio.tts
+zone-aicc|aicc-krpc|decision|decision.evaluate
+zone-aicc|aicc-krpc|embedding.multimodal|embedding.multimodal
+zone-aicc|aicc-krpc|embedding.text|embedding.text
+zone-aicc|aicc-krpc|image.bg_remove|image.bg_remove
+zone-aicc|aicc-krpc|image.img2img|image.img2img
+zone-aicc|aicc-krpc|image.inpaint|image.inpaint
+zone-aicc|aicc-krpc|image.txt2img|images.generate
+zone-aicc|aicc-krpc|image.upscale|image.upscale
+zone-aicc|aicc-krpc|llm|chat.completions.create
+zone-aicc|aicc-krpc|rerank|rerank
+zone-aicc|aicc-krpc|vision.caption|vision.caption
+zone-aicc|aicc-krpc|vision.detect|vision.detect
+zone-aicc|aicc-krpc|vision.ocr|vision.ocr
+zone-aicc|aicc-krpc|vision.segment|vision.segment
 <!-- END GENERATED BINDINGS -->
 
 百炼的 `responses.create`（`bailian-responses`）委托 `openai-responses` 完成输出解码：若 provider 返回 `image_generation_call.result` 内联数据，基础 codec 必须先将其规范化为结构化 `ResourceRef`；ProviderState 的命名空间 `qwen` 由 Known Provider 的 `state_namespace` 声明，执行层统一改写。结果物化后公开 output 与 ProviderState 中不得残留 base64，回放时再恢复 Qwen/OpenAI-compatible wire 字符串。`qwen-image-3*` 的文生图和图生图都绑定 `dashscope.image_generation`，以 `X-DashScope-Async: enable` 提交到 `/api/v1/services/aigc/image-generation/generation`，再通过 `/api/v1/tasks/{task_id}` 查询状态和结果；官方协议未声明取消端点，因此该 operation 不声明 cancel。旧版 Qwen 与 Wan 的 `dashscope.image_synthesis`、`dashscope.image_edit` 绑定保持独立。DashScope 图片和视频的官方结果是 URL，作为 URL artifact 保留，不属于内联数据泄漏。

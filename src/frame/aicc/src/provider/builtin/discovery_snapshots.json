@@ -164,5 +164,20 @@
         "request": "GET /api/v1/ai/models HTTP/1.1"
       }
     ]
+  },
+  "zone-aicc|*|discovery": {
+    "outcome": {
+      "error": "incompatible provider protocol: the upstream AICC is too old: it has no Provider view (AICC contract version 1); ask its administrator to upgrade"
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "content-type": "application/json",
+          "x-request-id": "<id>"
+        },
+        "request": "POST /kapi/aicc HTTP/1.1"
+      }
+    ]
   }
 }

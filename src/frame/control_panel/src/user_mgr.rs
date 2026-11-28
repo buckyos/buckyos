@@ -452,6 +452,140 @@ async fn require_unmapped_native_did(kv: &dyn AgentKv, did: &DID) -> Result<(), 
     Ok(())
 }
 
+const DID_BINDING_PREFIX: &str = "services/control_panel/did_bindings";
+
+/// A DID of another Zone an administrator bound to an account of this Zone (UserType.md §3.1,
+/// `user.did_binding.add` / `user.create` with `bound_did`): that Zone still proves the DID with
+/// its own device's signature, and verify-hub then signs it in as the account (for now only to
+/// AICC, the cross-Zone target `aicc`). The login mapping itself is the
+/// `native_login_binding_key(did)` record; this one keeps the DID so the binding can be listed
+/// and removed. Unlike an invitation, nothing requires the DID's OwnerDocument to name this Zone.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct DidBindingRecord {
+    did: String,
+    user_id: String,
+    created_by: String,
+    created_at: u64,
+}
+
+/// `services/control_panel/did_bindings/<sha256(did)>`, the same digest as the login mapping.
+fn did_binding_key(did: &str) -> String {
+    let login_key = buckyos_api::native_login_binding_key(did);
+    let digest = login_key.rsplit('/').next().unwrap_or_default();
+    format!("{DID_BINDING_PREFIX}/{digest}")
+}
+
+/// A native DID an administrator may bind; an OAuth identity this Zone synthesizes is bound
+/// through its login source instead.
+fn bindable_did(settings: &buckyos_api::SsoSettings, raw: &str) -> Result<DID, RPCErrors> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(RPCErrors::ParseRequestError("Missing did".into()));
+    }
+    if raw.contains('*') || buckyos_api::external_source_for_did(settings, raw).is_some() {
+        return Err(RPCErrors::ParseRequestError(
+            "Bind the native DID of the other Zone (its owner DID), not an OAuth identity".into(),
+        ));
+    }
+    DID::from_str(raw).map_err(|e| RPCErrors::ParseRequestError(format!("invalid DID: {e}")))
+}
+
+/// The records binding `did` to `user_id`, all `Create`: a DID already bound (or an account's
+/// own DID) is refused, and two bindings of one DID cannot both commit.
+async fn did_binding_actions(
+    kv: &dyn AgentKv,
+    did: &DID,
+    user_id: &str,
+    created_by: &str,
+    now: u64,
+) -> Result<(HashMap<String, KVAction>, DidBindingRecord), RPCErrors> {
+    require_unmapped_native_did(kv, did).await?;
+    let record = DidBindingRecord {
+        did: did.to_string(),
+        user_id: user_id.to_string(),
+        created_by: created_by.to_string(),
+        created_at: now,
+    };
+    let actions = HashMap::from([
+        (
+            buckyos_api::native_login_binding_key(&record.did),
+            KVAction::Create(to_json(&record.user_id)?),
+        ),
+        (did_binding_key(&record.did), KVAction::Create(to_json(&record)?)),
+    ]);
+    Ok((actions, record))
+}
+
+/// Bind `did` to an existing account of any type but root that is not deleted; the account must
+/// not change meanwhile.
+async fn bind_did_to_account(
+    kv: &dyn AgentKv,
+    did: &DID,
+    user_id: &str,
+    created_by: &str,
+    now: u64,
+) -> Result<DidBindingRecord, RPCErrors> {
+    let settings_key = format!("users/{user_id}/settings");
+    let (raw, version) = kv
+        .get(&settings_key)
+        .await?
+        .ok_or_else(|| RPCErrors::ReasonError(format!("User '{user_id}' not found")))?;
+    let settings: UserSettings = serde_json::from_str(&raw)
+        .map_err(|e| RPCErrors::ReasonError(format!("Corrupted user settings: {e}")))?;
+    if settings.user_id != user_id
+        || !settings.user_type.can_login()
+        || matches!(settings.state, UserState::Deleted)
+    {
+        return Err(RPCErrors::NoPermission(
+            "Only an account other than root that is not deleted can be bound to a DID".into(),
+        ));
+    }
+    let (actions, record) = did_binding_actions(kv, did, user_id, created_by, now).await?;
+    kv.exec_tx(actions, Some((settings_key, version))).await?;
+    Ok(record)
+}
+
+/// Remove a binding an administrator made; the account itself stays. Sessions it signed in end
+/// at their next refresh (verify-hub checks the binding again).
+async fn unbind_did(kv: &dyn AgentKv, did: &DID) -> Result<DidBindingRecord, RPCErrors> {
+    let did = did.to_string();
+    let record_key = did_binding_key(&did);
+    let (raw, version) = kv.get(&record_key).await?.ok_or_else(|| {
+        RPCErrors::ReasonError("No administrator binding of this DID exists".into())
+    })?;
+    let record: DidBindingRecord = serde_json::from_str(&raw)
+        .map_err(|e| RPCErrors::ReasonError(format!("Corrupted DID binding: {e}")))?;
+    let mut actions = HashMap::from([(record_key.clone(), KVAction::Remove)]);
+    let login_key = buckyos_api::native_login_binding_key(&did);
+    if let Some((raw, _)) = kv.get(&login_key).await? {
+        if serde_json::from_str::<String>(&raw).ok().as_deref() == Some(record.user_id.as_str()) {
+            actions.insert(login_key, KVAction::Remove);
+        }
+    }
+    kv.exec_tx(actions, Some((record_key, version))).await?;
+    Ok(record)
+}
+
+async fn list_did_bindings(
+    kv: &dyn AgentKv,
+    user_id: Option<&str>,
+) -> Result<Vec<DidBindingRecord>, RPCErrors> {
+    let mut records = Vec::new();
+    for name in kv.list(DID_BINDING_PREFIX).await? {
+        let key = format!("{DID_BINDING_PREFIX}/{name}");
+        let Some((raw, _)) = kv.get(&key).await? else {
+            continue;
+        };
+        let record: DidBindingRecord = serde_json::from_str(&raw)
+            .map_err(|e| RPCErrors::ReasonError(format!("Corrupted {key}: {e}")))?;
+        if user_id.map_or(true, |user_id| user_id == record.user_id) {
+            records.push(record);
+        }
+    }
+    records.sort_by(|a, b| (&a.user_id, &a.did).cmp(&(&b.user_id, &b.did)));
+    Ok(records)
+}
+
 async fn verified_owner_document(did: &DID) -> Result<OwnerDocument, RPCErrors> {
     buckyos_api::resolve_federation_owner(did)
         .await
@@ -1126,8 +1260,20 @@ impl ControlPanelServer {
         let user_id = user_id.trim().to_lowercase();
         validate_username(&user_id)?;
 
-        let password_hash = Self::require_param_str(&req, "password_hash")?;
-        validate_password_hash(&password_hash)?;
+        // A DID of another Zone the account is bound to (UserType.md §3.1): that Zone signs it in
+        // here, so a password is optional. The binding is written with the Control Panel identity.
+        let bound_did = Self::param_str(&req, "bound_did").filter(|did| !did.trim().is_empty());
+        if bound_did.is_some() {
+            require_control_panel_admin(principal)?;
+        }
+        let password_hash = match Self::param_str(&req, "password_hash").filter(|h| !h.is_empty()) {
+            Some(hash) => {
+                validate_password_hash(&hash)?;
+                Some(hash)
+            }
+            None if bound_did.is_some() => None,
+            None => return Err(RPCErrors::ParseRequestError("Missing password_hash".to_string())),
+        };
 
         let show_name = Self::param_str(&req, "show_name").unwrap_or_else(|| user_id.clone());
         let user_type = Self::param_str(&req, "user_type")
@@ -1144,25 +1290,47 @@ impl ControlPanelServer {
         }
         let groups = parse_system_groups(&req).await?;
 
-        let kv = ZoneKv::with_client(system_config_client_for_caller(&req).await?);
+        let kv = match bound_did {
+            Some(_) => ZoneKv::connect().await?,
+            None => ZoneKv::with_client(system_config_client_for_caller(&req).await?),
+        };
+        let bound_did = match bound_did {
+            Some(raw) => Some(Self::resolve_bindable_did(&kv, &raw).await?),
+            None => None,
+        };
         let runtime = get_buckyos_api_runtime()?;
         require_user_not_deleted(&kv, &user_id).await?;
         crate::agent_mgr::ensure_name_available(&runtime.zone_id, &user_id).await?;
 
         // Build UserSettings
+        let password_state = match password_hash {
+            Some(_) => buckyos_api::PasswordState::Set,
+            None => buckyos_api::PasswordState::Unset,
+        };
         let new_settings = UserSettings {
             user_id: user_id.clone(),
             user_type,
-            password: password_hash,
+            password: password_hash.unwrap_or_default(),
             state: UserState::Active,
             res_pool_id: "default".to_string(),
             is_local: true,
             allow_password_change,
             allow_contact_edit,
             groups,
-            password_state: buckyos_api::PasswordState::Set,
+            password_state,
         };
-        let (tx, _) = new_account_actions(&new_settings, &show_name, &runtime.zone_id, true)?;
+        let (mut tx, _) = new_account_actions(&new_settings, &show_name, &runtime.zone_id, true)?;
+        if let Some(did) = &bound_did {
+            let (binding, _) = did_binding_actions(
+                &kv,
+                did,
+                &user_id,
+                &principal.username,
+                buckyos_get_unix_timestamp(),
+            )
+            .await?;
+            tx.extend(binding);
+        }
         kv.exec_tx(tx, None)
             .await
             .map_err(|e| RPCErrors::ReasonError(format!("Failed to create user: {}", e)))?;
@@ -1171,12 +1339,100 @@ impl ControlPanelServer {
 
         info!("User '{}' created by '{}'", user_id, principal.username);
 
+        let mut result = user_create_result(&user_id, &new_settings.user_type, refresh_result);
+        if let Some(did) = bound_did {
+            result["bound_did"] = Value::String(did.to_string());
+        }
+        Ok(RPCResponse::new(RPCResult::Success(result), req.seq))
+    }
+
+    /// A DID an administrator may bind: native, resolvable to its canonical Zone (whose devices
+    /// will sign it in), and of another Zone than this one.
+    async fn resolve_bindable_did(kv: &dyn AgentKv, raw: &str) -> Result<DID, RPCErrors> {
+        use crate::federation::{NameServiceDirectory, ZoneDirectory};
+        let settings = crate::sso_settings::load_sso_settings(kv).await?;
+        let did = bindable_did(&settings, raw)?;
+        let host = NameServiceDirectory.canonical_host(&did).await.map_err(|error| {
+            RPCErrors::ReasonError(format!(
+                "Cannot resolve the Zone of {}: {error}",
+                did.to_string()
+            ))
+        })?;
+        let own = Self::sso_zone_host(get_buckyos_api_runtime()?)?;
+        if host.trim_end_matches('.').eq_ignore_ascii_case(own.trim_end_matches('.')) {
+            return Err(RPCErrors::ParseRequestError(
+                "This DID belongs to this Zone; bind a DID of another Zone".into(),
+            ));
+        }
+        Ok(did)
+    }
+
+    // ── user.did_binding.* ──────────────────────────────────────────────
+
+    /// `user.did_binding.add { user_id, did }`: bind a DID of another Zone to an existing account.
+    pub(crate) async fn handle_user_did_binding_add(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        require_control_panel_admin(principal)?;
+        let user_id = Self::require_param_str(&req, "user_id")?.trim().to_lowercase();
+        validate_username(&user_id)?;
+        let raw = Self::require_param_str(&req, "did")?;
+        let kv = ZoneKv::connect().await?;
+        let did = Self::resolve_bindable_did(&kv, &raw).await?;
+        let record = bind_did_to_account(
+            &kv,
+            &did,
+            &user_id,
+            &principal.username,
+            buckyos_get_unix_timestamp(),
+        )
+        .await?;
+        info!("DID {} bound to '{user_id}' by '{}'", record.did, principal.username);
         Ok(RPCResponse::new(
-            RPCResult::Success(user_create_result(
-                &user_id,
-                &new_settings.user_type,
-                refresh_result,
-            )),
+            RPCResult::Success(json!({ "ok": true, "binding": record })),
+            req.seq,
+        ))
+    }
+
+    /// `user.did_binding.remove { did }`: remove a binding made by `user.did_binding.add` or
+    /// `user.create`; the account stays.
+    pub(crate) async fn handle_user_did_binding_remove(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        require_control_panel_admin(principal)?;
+        let raw = Self::require_param_str(&req, "did")?;
+        let did = DID::from_str(raw.trim())
+            .map_err(|e| RPCErrors::ParseRequestError(format!("invalid DID: {e}")))?;
+        let kv = ZoneKv::connect().await?;
+        let record = unbind_did(&kv, &did).await?;
+        info!(
+            "DID {} unbound from '{}' by '{}'",
+            record.did, record.user_id, principal.username
+        );
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({ "ok": true, "binding": record })),
+            req.seq,
+        ))
+    }
+
+    /// `user.did_binding.list { user_id? }`: the bindings administrators made.
+    pub(crate) async fn handle_user_did_binding_list(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        require_control_panel_admin(Self::require_rpc_principal(principal)?)?;
+        let user_id = Self::param_str(&req, "user_id").map(|id| id.trim().to_lowercase());
+        let kv = ZoneKv::connect().await?;
+        let bindings = list_did_bindings(&kv, user_id.as_deref()).await?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({ "bindings": bindings })),
             req.seq,
         ))
     }
@@ -2181,8 +2437,21 @@ mod tests {
             Ok(self.data.lock().unwrap().get(key).cloned())
         }
 
-        async fn list(&self, _key: &str) -> Result<Vec<String>, RPCErrors> {
-            unreachable!()
+        /// Direct children of `key`, as system-config lists them.
+        async fn list(&self, key: &str) -> Result<Vec<String>, RPCErrors> {
+            let prefix = format!("{}/", key.trim_end_matches('/'));
+            let mut names: Vec<String> = self
+                .data
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|key| key.strip_prefix(&prefix))
+                .filter_map(|rest| rest.split('/').next())
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            names.dedup();
+            Ok(names)
         }
 
         async fn exec_tx(
@@ -2212,6 +2481,9 @@ mod tests {
                 match action {
                     KVAction::Create(value) | KVAction::Update(value) => {
                         data.insert(key, (value, version));
+                    }
+                    KVAction::Remove => {
+                        data.remove(&key);
                     }
                     _ => unreachable!(),
                 }
@@ -3042,6 +3314,131 @@ mod tests {
         assert!(require_user_not_deleted(&InviteKv::default(), "carol")
             .await
             .is_ok());
+    }
+
+    fn did(value: &str) -> DID {
+        DID::from_str(value).unwrap()
+    }
+
+    fn account_settings(user_id: &str, user_type: UserType, state: UserState) -> UserSettings {
+        UserSettings {
+            user_id: user_id.to_string(),
+            user_type,
+            password: String::new(),
+            state,
+            res_pool_id: "default".to_string(),
+            is_local: true,
+            allow_password_change: None,
+            allow_contact_edit: None,
+            groups: Vec::new(),
+            password_state: PasswordState::Unset,
+        }
+    }
+
+    #[test]
+    fn only_native_dids_can_be_bound() {
+        let settings = buckyos_api::SsoSettings::default();
+        assert_eq!(
+            bindable_did(&settings, " did:web:zone-b.example ").unwrap(),
+            did("did:web:zone-b.example")
+        );
+        assert!(bindable_did(&settings, "did:bns:bob").is_ok());
+        // A bare hostname names its did:web DID.
+        assert_eq!(bindable_did(&settings, "zone-b.example").unwrap(), did("did:web:zone-b.example"));
+        for raw in ["did:web:bob.google.com", "did:web:*.example", " "] {
+            assert!(
+                matches!(bindable_did(&settings, raw), Err(RPCErrors::ParseRequestError(_))),
+                "{raw}"
+            );
+        }
+    }
+
+    /// Z1-5: an administrator binds a DID of another Zone to an account of any type here,
+    /// lists and removes the binding; verify-hub reads `native_login_binding_key(did)`.
+    #[tokio::test]
+    async fn did_bindings_map_a_foreign_did_to_one_account_and_can_be_removed() {
+        let kv = InviteKv::default();
+        let bob = did("did:web:bob.example");
+        for (user_id, user_type, state) in [
+            ("zone-b", UserType::Limited, UserState::Active),
+            ("carol", UserType::User, UserState::Suspended("paused".into())),
+            ("root", UserType::Root, UserState::Active),
+            ("gone", UserType::User, UserState::Deleted),
+        ] {
+            kv.put(&format!("users/{user_id}/settings"), &account_settings(user_id, user_type, state));
+        }
+        kv.put("users/carol/doc", &json!({"id": "did:web:carol.example"}));
+
+        let record = bind_did_to_account(&kv, &bob, "zone-b", "admin", 10).await.unwrap();
+        assert_eq!(
+            record,
+            DidBindingRecord {
+                did: bob.to_string(),
+                user_id: "zone-b".into(),
+                created_by: "admin".into(),
+                created_at: 10
+            }
+        );
+        assert_eq!(kv.read::<String>(&buckyos_api::native_login_binding_key(&bob.to_string())), "zone-b");
+        assert_eq!(*kv.guard.lock().unwrap(), Some(("users/zone-b/settings".to_string(), 1)));
+
+        // One DID, one account; an account's own DID is never bound to another.
+        let denied = |result: Result<DidBindingRecord, RPCErrors>| matches!(result, Err(RPCErrors::NoPermission(_)));
+        assert!(denied(bind_did_to_account(&kv, &bob, "carol", "admin", 11).await));
+        assert!(denied(bind_did_to_account(&kv, &did("did:web:carol.example"), "zone-b", "admin", 11).await));
+        // Any type but root; a suspended account may be bound (it signs in once Active again).
+        assert!(denied(bind_did_to_account(&kv, &did("did:web:dave.example"), "root", "admin", 11).await));
+        assert!(denied(bind_did_to_account(&kv, &did("did:web:dave.example"), "gone", "admin", 11).await));
+        assert!(bind_did_to_account(&kv, &did("did:web:dave.example"), "nobody", "admin", 11).await.is_err());
+        let dave = bind_did_to_account(&kv, &did("did:web:dave.example"), "carol", "admin", 12).await.unwrap();
+
+        assert_eq!(list_did_bindings(&kv, None).await.unwrap(), vec![dave.clone(), record.clone()]);
+        assert_eq!(list_did_bindings(&kv, Some("zone-b")).await.unwrap(), vec![record.clone()]);
+
+        assert_eq!(unbind_did(&kv, &bob).await.unwrap(), record);
+        let snapshot = kv.snapshot();
+        assert!(!snapshot.contains_key(&buckyos_api::native_login_binding_key(&bob.to_string())));
+        assert!(!snapshot.contains_key(&did_binding_key(&bob.to_string())));
+        assert!(snapshot.contains_key("users/zone-b/settings"));
+        assert!(unbind_did(&kv, &bob).await.is_err());
+        // The DID is free again.
+        assert!(bind_did_to_account(&kv, &bob, "zone-b", "admin", 13).await.is_ok());
+
+        // A login mapping that no longer names the bound account (an invitation rebound the
+        // DID) is left alone; only the administrator's record goes.
+        kv.put(&buckyos_api::native_login_binding_key("did:web:dave.example"), &"someone-else");
+        unbind_did(&kv, &did("did:web:dave.example")).await.unwrap();
+        assert_eq!(
+            kv.read::<String>(&buckyos_api::native_login_binding_key("did:web:dave.example")),
+            "someone-else"
+        );
+    }
+
+    /// `user.create` with `bound_did`: the account and its binding commit together or not at all.
+    #[tokio::test]
+    async fn a_new_account_and_its_did_binding_commit_in_one_transaction() {
+        let kv = InviteKv::default();
+        let zone = DID::new("bns", "home");
+        let bob = did("did:web:bob.example");
+        let settings = account_settings("zone-b", UserType::Limited, UserState::Active);
+        let (mut tx, _) = new_account_actions(&settings, "Zone B", &zone, true).unwrap();
+        let (binding, _) = did_binding_actions(&kv, &bob, "zone-b", "admin", 1).await.unwrap();
+        tx.extend(binding);
+        kv.exec_tx(tx, None).await.unwrap();
+        assert_eq!(kv.read::<UserSettings>("users/zone-b/settings").password_state, PasswordState::Unset);
+        assert_eq!(kv.read::<String>(&buckyos_api::native_login_binding_key(&bob.to_string())), "zone-b");
+
+        // The DID is taken: the second account is refused before anything is written ...
+        assert!(did_binding_actions(&kv, &bob, "zone-c", "admin", 2).await.is_err());
+        // ... and one bound concurrently fails the whole transaction.
+        let carol = did("did:web:carol.example");
+        let settings = account_settings("zone-c", UserType::Limited, UserState::Active);
+        let (mut tx, _) = new_account_actions(&settings, "Zone C", &zone, true).unwrap();
+        let (binding, _) = did_binding_actions(&kv, &carol, "zone-c", "admin", 2).await.unwrap();
+        tx.extend(binding);
+        kv.put(&buckyos_api::native_login_binding_key(&carol.to_string()), &"zone-b");
+        assert!(kv.exec_tx(tx, None).await.is_err());
+        assert!(!kv.snapshot().contains_key("users/zone-c/settings"));
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub use agent_daemon_transport::agent_daemon_byte_stream;
 mod agent_permissions;
 mod aicc_client;
 mod aicc_decision;
+mod aicc_api_token;
 mod aicc_quota;
 mod aicc_routing;
 mod aicc_usage_log;
@@ -92,6 +93,7 @@ mod runtime;
 pub mod test_config;
 
 pub use agent_permissions::*;
+pub use aicc_api_token::*;
 pub use aicc_client::*;
 pub use aicc_decision::*;
 pub use aicc_quota::*;

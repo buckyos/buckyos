@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n/provider'
 import { fetchUserGroups } from '../../api/user_mgr'
 import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { usePolicyApi } from './hooks/use-policy-api'
-import { isNegativeCredit, isPositiveCredit, type CreditAccount } from './datamodel/policy'
+import { creditTokenId, isNegativeCredit, isPositiveCredit, type CreditAccount } from './datamodel/policy'
 import { AdjustDialog, LedgerList, LedgerPanel, RechargeDialog } from './components/credit/CreditDialogs'
 import { CreditAmount, Field } from './components/policy/PolicyWidgets'
 import { buttonStyle, errorText, fieldStyle, formatLocal, panelStyle } from './components/policy/policy-labels'
@@ -42,7 +42,7 @@ export function CreditPage() {
 
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return (accounts ?? []).filter((account) => !needle || account.user_id.toLowerCase().includes(needle))
+    return (accounts ?? []).filter((account) => !needle || account.user_id.toLowerCase().includes(needle) || (account.label ?? '').toLowerCase().includes(needle))
   }, [accounts, query])
   const changed = (account: CreditAccount) => {
     setAccounts((list) => list?.map((item) => item.user_id === account.user_id ? account : item) ?? list)
@@ -102,7 +102,7 @@ export function CreditPage() {
                 {shown.map((account) => (
                   <div key={account.user_id} data-testid="credit-account" data-user-id={account.user_id} className="flex flex-col gap-2 rounded-xl p-4" style={panelStyle}>
                     <button type="button" onClick={() => setLedgerFor(account)} className="flex items-center justify-between gap-2 text-left">
-                      <span className="min-w-0 break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{account.user_id}</span>
+                      <span className="min-w-0 break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{account.label ?? account.user_id}{creditTokenId(account.user_id) && <span className="block text-xs font-normal" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.credit.groupToken', 'Group API Token')}</span>}</span>
                       <span className="text-base"><CreditAmount value={account.balance} strong testId="credit-balance" /></span>
                     </button>
                     <div className="flex gap-2">
@@ -126,7 +126,10 @@ export function CreditPage() {
                   <tbody>
                     {shown.map((account) => (
                       <tr key={account.user_id} data-testid="credit-account" data-user-id={account.user_id} style={{ borderTop: '1px solid var(--cp-border)' }}>
-                        <td className="px-4 py-1"><button type="button" onClick={() => setLedgerFor(account)} className="min-h-10 break-all text-left underline-offset-2 hover:underline" style={{ color: 'var(--cp-accent)' }}>{account.user_id}</button></td>
+                        <td className="px-4 py-1">
+                          <button type="button" onClick={() => setLedgerFor(account)} className="min-h-10 break-all text-left underline-offset-2 hover:underline" style={{ color: 'var(--cp-accent)' }}>{account.label ?? account.user_id}</button>
+                          {creditTokenId(account.user_id) && <span className="block pb-1 text-xs" data-testid="credit-token-tag" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.credit.groupToken', 'Group API Token')}</span>}
+                        </td>
                         <td className="px-4 py-2 text-right"><CreditAmount value={account.balance} strong testId="credit-balance" /></td>
                         <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{account.updated_at_ms ? formatLocal(account.updated_at_ms, locale) : t('aiCenter.credit.never', 'Never')}</td>
                         <td className="px-4 py-2">

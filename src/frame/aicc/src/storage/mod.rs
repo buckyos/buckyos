@@ -22,12 +22,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Once;
 use std::time::Duration;
 
+mod api_token;
 mod policy;
 mod routing;
+pub(crate) use api_token::ApiTokenRecord;
 pub(crate) use policy::{ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteError};
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 4;
+const STORAGE_SCHEMA_VERSION: i64 = 5;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -277,9 +279,9 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or version 3, which is
-    /// upgraded once (its token quota and visibility tables are dropped, the
-    /// usage history is kept).
+    /// must already record `STORAGE_SCHEMA_VERSION`, or version 3 or 4, which
+    /// are upgraded once (version 3 loses its token quota and visibility
+    /// tables, the usage history is kept; version 4 gains the API Tokens).
     async fn init_schema(&self) -> StorageResult<()> {
         let tables_sql = match self.backend {
             RdbBackend::Sqlite => "SELECT name FROM main.sqlite_schema",
@@ -324,6 +326,7 @@ impl AiccStorage {
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
                 Some(3) => self.upgrade_from_v3(&mut transaction).await?,
+                Some(4) => self.upgrade_from_v4(&mut transaction).await?,
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -337,6 +340,28 @@ impl AiccStorage {
             }
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 4 → 5 adds the API Token table; every policy table is created if
+    /// missing, the rows are kept.
+    async fn upgrade_from_v4(&self, transaction: &mut sqlx::Transaction<'_, Any>) -> StorageResult<()> {
+        for statement in policy::POLICY_SCHEMA
+            .split(';')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            transaction.execute(statement).await?;
+        }
+        let update = self.sql(
+            "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
+        );
+        sqlx::query(&update)
+            .bind(STORAGE_SCHEMA_VERSION)
+            .bind(now_ms_i64())
+            .execute(&mut **transaction)
+            .await?;
+        log::info!("AICC storage upgraded from schema version 4 to {STORAGE_SCHEMA_VERSION}");
         Ok(())
     }
 

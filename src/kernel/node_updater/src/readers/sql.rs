@@ -416,9 +416,10 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
         &[REPO_SERVICE_RDB_SCHEMA_SQLITE],
     )
 }
-/// Schema 3 is kept as it is: AICC upgrades it to 4 itself the first time it
-/// opens it (token quota and visibility tables dropped, usage kept).
-const AICC_SELF_UPGRADED_SCHEMA: i64 = 3;
+/// Schemas 3 and 4 are kept as they are: AICC upgrades them to 5 itself the
+/// first time it opens them (3: token quota and visibility tables dropped,
+/// usage kept; 4: the API Token table added).
+const AICC_SELF_UPGRADED_SCHEMAS: [i64; 2] = [3, 4];
 const AICC_SCHEMA_MARKER: &str = "SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'";
 
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
@@ -437,7 +438,7 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
             .optional()
             .ok()
             .flatten();
-        if marker == Some(AICC_SELF_UPGRADED_SCHEMA) {
+        if marker.is_some_and(|version| AICC_SELF_UPGRADED_SCHEMAS.contains(&version)) {
             continue;
         }
         let schema = match expected.as_ref() {
@@ -450,7 +451,7 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 ],
             )?),
         };
-        verify_schema(ctx, &db, 4, Some(AICC_SCHEMA_MARKER), schema)?;
+        verify_schema(ctx, &db, 5, Some(AICC_SCHEMA_MARKER), schema)?;
     }
     Ok(())
 }

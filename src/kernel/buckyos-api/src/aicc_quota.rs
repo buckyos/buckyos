@@ -167,7 +167,9 @@ impl PolicySource {
 
 /// Who a policy applies to. UserType groups, system user groups and users
 /// are the user side (more specific overrides); Apps and user + App
-/// combinations are the App side (only narrows).
+/// combinations are the App side (only narrows). `token:<id>` is the most
+/// specific layer of a group API Token, and narrows the account of a
+/// sub-account API Token.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PolicySubject {
     /// `type:admin` / `type:user` / `type:limited`.
@@ -180,6 +182,8 @@ pub enum PolicySubject {
     App(String),
     /// `user_app:<user_id>/<app_id>`.
     UserApp { user_id: String, app_id: String },
+    /// `token:<token_id>`, an AICC API Token.
+    Token(String),
 }
 
 pub const POLICY_USER_TYPES: [&str; 3] = ["admin", "user", "limited"];
@@ -202,12 +206,20 @@ impl PolicySubject {
                     app_id: app_id.to_string(),
                 })
             }
+            "token" => crate::valid_api_token_id(rest).then(|| Self::Token(rest.to_string())),
             _ => None,
         }
     }
 
     pub fn is_app_side(&self) -> bool {
         matches!(self, Self::App(_) | Self::UserApp { .. })
+    }
+
+    pub fn token_id(&self) -> Option<&str> {
+        match self {
+            Self::Token(token_id) => Some(token_id),
+            _ => None,
+        }
     }
 
     pub fn user_id(&self) -> Option<&str> {
@@ -245,6 +257,7 @@ impl fmt::Display for PolicySubject {
             Self::User(user_id) => write!(formatter, "user:{user_id}"),
             Self::App(app_id) => write!(formatter, "app:{app_id}"),
             Self::UserApp { user_id, app_id } => write!(formatter, "user_app:{user_id}/{app_id}"),
+            Self::Token(token_id) => write!(formatter, "token:{token_id}"),
         }
     }
 }
@@ -260,7 +273,7 @@ impl<'de> Deserialize<'de> for PolicySubject {
         let value = String::deserialize(deserializer)?;
         Self::parse(&value).ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "`{value}` is not a policy subject (type:<admin|user|limited>, group:<id>, user:<id>, app:<id>, user_app:<user>/<app>)"
+                "`{value}` is not a policy subject (type:<admin|user|limited>, group:<id>, user:<id>, app:<id>, user_app:<user>/<app>, token:<id>)"
             ))
         })
     }
@@ -392,6 +405,10 @@ pub struct PolicyBody {
     /// Exact model (`provider_model_id[:variant]@instance`) → its settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, ModelPolicy>,
+    /// The account may issue sub-account API Tokens and may be used by another
+    /// Zone's AICC through a cross-Zone login. User side layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_access: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -513,14 +530,17 @@ pub struct PolicyAuditRecord {
     pub created_at_ms: i64,
 }
 
-/// Counter a limit is measured on: the charged user, an App shared by all of
-/// its users, or one user's calls through one App.
+/// Counter a limit is measured on: the charged user (a group API Token is its
+/// own user, `token:<id>`), an App shared by all of its users, one user's
+/// calls through one App, or the calls made with one sub-account API Token.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LimitCounter {
     User { user_id: String },
     App { app_id: String },
     UserApp { user_id: String, app_id: String },
+    /// A sub-account API Token's own limits.
+    Token { token_id: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -664,6 +684,13 @@ pub struct PolicyEffectiveResponse {
     /// Exact models the caller would no longer be able to use with the draft.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caller_loses: Vec<String>,
+    /// The effective `provider_access`: the user may issue sub-account API
+    /// Tokens and may be used by another Zone's AICC.
+    #[serde(default)]
+    pub provider_access: bool,
+    /// The policy (subject) the effective `provider_access` comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_access_from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -823,9 +850,13 @@ pub struct CreditCharge {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CreditAccount {
+    /// An account of the Zone, or `token:<id>` for a group API Token.
     pub user_id: String,
     pub balance: String,
     pub updated_at_ms: i64,
+    /// The name of a group API Token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -847,7 +878,8 @@ pub struct CreditAccountListRequest {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CreditAccountListResponse {
-    /// Every account of the Zone; users never charged or recharged have 0.
+    /// Every account of the Zone and every group API Token that is not
+    /// revoked; accounts never charged or recharged have 0.
     pub accounts: Vec<CreditAccount>,
 }
 
@@ -983,6 +1015,17 @@ pub struct ResourceUnpricedDetails {
     pub exact_model: String,
 }
 
+/// `details` of `resource_not_permitted` when the caller came through an API
+/// Token or a cross-Zone login and the account's `provider_access` is off.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAccessDeniedDetails {
+    /// Always `provider_access_disabled`.
+    pub reason: String,
+}
+
+pub const PROVIDER_ACCESS_DISABLED_REASON: &str = "provider_access_disabled";
+
 /// `details` of `quota_unavailable`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1007,6 +1050,9 @@ pub enum AiccListView {
     /// The complete inventory (admin only), each model marked with whether
     /// the caller may use it.
     Manage,
+    /// What another AICC needs to add this one as a Provider
+    /// ([`crate::AiccProviderView`]).
+    Provider,
 }
 
 #[cfg(test)]
@@ -1039,12 +1085,13 @@ mod tests {
             "user:bob",
             "app:writer.test.buckyos.io",
             "user_app:bob/writer",
+            "token:0123456789abcdef",
         ] {
             let subject = PolicySubject::parse(text).unwrap();
             assert_eq!(subject.to_string(), text);
             assert_eq!(serde_json::to_value(&subject).unwrap(), text);
         }
-        for invalid in ["type:root", "group:", "user:a/b", "user_app:bob", "team:x", "bob"] {
+        for invalid in ["type:root", "group:", "user:a/b", "user_app:bob", "team:x", "bob", "token:a_b", "token:"] {
             assert!(PolicySubject::parse(invalid).is_none(), "{invalid}");
         }
         assert!(PolicySubject::parse("app:writer").unwrap().is_app_side());

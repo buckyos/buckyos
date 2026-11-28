@@ -1,0 +1,32 @@
+{
+  "result": {
+    "cost": {
+      "amount": 0.5,
+      "currency": "CREDIT"
+    },
+    "results": [
+      {
+        "document": {
+          "id": "d1",
+          "text": "hello world"
+        },
+        "id": "d1",
+        "index": 0,
+        "score": 0.9
+      }
+    ],
+    "status": "succeeded",
+    "task_id": "upstream-task-1",
+    "usage": {
+      "cost": {
+        "amount": 0.5,
+        "currency": "CREDIT"
+      },
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "sys": [
+    0
+  ]
+}

@@ -154,21 +154,29 @@ verify-hub 使用 `X-Cyfs-Rtcp-Device` 做一致性检查：允许同一设备�
 
 ### 4.4 Target 签发什么 Token
 
-登录结果沿用 External 会话家族，不为外部主体自动创建本地账号：
+`msg-center` 和 `homestation` 的登录结果沿用 External 会话家族，不为外部主体自动创建本地账号：
 
 - `sub` 保留完整主体 DID；当前 `principal_kind=user`，包括以 Agent DID 登录的情况。
 - `external=true`、`restricted=true`，携带允许的 `scopes`、`target`、签发 `zone`。
 - `auth_method=cross_zone_assertion`，`src_device` 记录签名设备，`src_app` 记录可选来源应用。
 - access Token 15 分钟、refresh Token 7 天，会话家族最长 30 天。External 续期不再次向 Source 查询 custody。
 
-当前跨 Zone 登录白名单仅有：
+`aicc` 不签 External，而是签**主体 DID 在 Target 绑定的账号**的会话：下游 Zone 的 AICC 以本 Zone owner DID 登录上游 AICC，把它当作 Provider（[AICC 作为另一个 AICC 的 Provider TODO](../../notepads/aicc-zone-aicc-provider-todo.md) §4.4）。
 
-| Target | 可签发的 scope |
-| --- | --- |
-| `system:msg-center` | `msg_inbox`、`msg_group` |
-| `system:homestation` | `homestation` |
+- 上游管理员先在 Control Panel 把这个 DID 绑定到一个本地账号：新建账号时 `user.create` 带 `bound_did`，或对已有账号调用 `user.did_binding.add`（[用户类型](../../product/users_and_agents/UserType.md) §3.1）。账号类型不限，推荐 Limited。
+- `sub` 是账号的 `user_id`，没有 `external`；`restricted=true`，scope 只有 `aicc`（账号类型上限 ∩ `[aicc]`），`auth_method=cross_zone_assertion`，`src_device`、`src_app` 照常。家族最长 30 天。
+- 续期按账号会话复核：账号停用、绑定被移除都会在下一次 refresh 结束家族。
+- 没有绑定账号返回 `account_not_bound`，账号不是 Active 返回 `account_state`，都不退回 External。AICC 是否接受这个会话还要看上游策略的 `provider_access`。
 
-`CrossZoneClient` 当前请求空 scope 列表，表示取得该 target 允许的全部 scope。新增服务不能只把 service 字符串传给客户端：还需设计该服务的开放能力、调整 `cross_zone_target_scopes`，并在服务端实现相应授权。
+当前跨 Zone 登录白名单：
+
+| Target | 会话 | 可签发的 scope |
+| --- | --- | --- |
+| `system:msg-center` | External | `msg_inbox`、`msg_group` |
+| `system:homestation` | External | `homestation` |
+| `system:aicc` | 绑定账号 | `aicc` |
+
+`CrossZoneClient` 当前请求空 scope 列表，表示取得该 target 允许的全部 scope。新增服务不能只把 service 字符串传给客户端：还需设计该服务的开放能力、调整 `cross_zone_target_scopes`（签账号会话的 target 还要调整 `cross_zone_session_kind`），并在服务端实现相应授权。
 
 ## 5. 系统服务如何接入
 
@@ -218,6 +226,7 @@ async fn read_bob_feed(
 | `request_host(host, ...)` | 只知道目标服务主机名，如群绑定或 HomeStation home 地址 |
 | `request_to(zone, host, ...)` | 调用方已经解析并核实 Zone 与主机名的对应关系 |
 | `call(zone, service, principal, method, params)` | 调用 `/kapi/<service>` 的 kRPC 方法；Token 放在 `RPCRequest.token` |
+| `session_token_host(host, service, principal)` / `forget_session_token_host(...)` | 调用方自己发 HTTPS 请求（如下游 AICC 的 dynamic login）：取同一缓存里的 session token（登录、续期同上）；对方拒绝该 token 时先 forget 再取 |
 | `with_origins(...)` | 为已知 Zone 主机名声明部署入口；只影响 HTTPS/回退客户端，RTCP 仍使用目标主机名 |
 | `with_local_zone(host, origin)` | 使用 `new` 构造客户端时声明本 Zone 的主机名和直连入口 |
 
@@ -271,7 +280,8 @@ let token = runtime
 | `assertion_invalid` | `aud`、`dev`/`kid`、时钟、断言有效期、是否复用同一 `jti` |
 | `custody_rejected` | 设备文档中的 `zone_did`、主体的 Owner/Agent 文档、显式授权或托管关系 |
 | `rtcp_identity_mismatch` | 签名设备与实际出站网关是否属于同一来源 Zone；受保护头是否由正确网关路径生成 |
-| `target_not_allowed` | 是否只请求已开放的两个服务及其允许 scope |
+| `target_not_allowed` | 是否只请求已开放的三个服务及其允许 scope |
+| `account_not_bound` / `account_state` | `aicc`：Target 管理员是否已把这个 DID 绑定到账号（`user.did_binding.list`），账号是否 Active；登录主体是否就是被绑定的 DID（下游用的是 Zone owner DID） |
 | 新 Token 仍 401 / 业务 403 | 是否使用对应 Target Token、服务是否开放该 scope，以及主体是否满足业务权限 |
 | 登录成功但 `503 service_not_ready` | scheduler 路由和服务实例是否就绪；收到 HTTP 响应说明已到达网关，认证成功不等于服务已可用 |
 | 群刚建立就出现 `remote-group-not-found` | 检查群文档是否已发布可解析；用户再次接受邀请会绕过消息目录的错误缓存，并强制重查 name-client 权威来源，成功缓存仍可复用；邀请卡片的普通查询不触发强制刷新 |
@@ -282,7 +292,7 @@ let token = runtime
 
 ## 7. 当前实现边界
 
-- 这是一套系统服务间的调用机制；当前白名单不包含任意 App、control-panel 或其他内核管理接口。
+- 这是一套系统服务间的调用机制；当前白名单不包含任意 App、control-panel 或其他内核管理接口。`aicc` 的账号会话只有 `aicc` scope，进不了 Control Panel 或 system-config 的 `account_self`。
 - 现有网关具备 SN 转发、既有隧道双向复用及经本 Zone 网关借道的能力；本轮尚未接入新的跨 Zone Relay 节点发现/准入流程，也没有在 HTTPS 登录成功后主动通知网关新建反向跨 Zone 隧道。
 - `SameZone` 允许托管 Zone 代表主体签名；Token refresh 不重新验证 Source custody。密钥、托管关系或权限变更的即时撤销不能仅依赖重新登录校验。
 - 断言重用检查目前使用 verify-hub 进程内缓存，不应描述为跨重启、跨多副本的全局一次性保证。

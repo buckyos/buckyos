@@ -56,6 +56,8 @@ fn discovery(ids: &[&str]) -> ProviderDiscoverySnapshot {
                 api_types: None,
                 supported_features: None,
                 unsupported_features: BTreeSet::new(),
+                identity: None,
+                variants: None,
                 remote_methods: None,
                 availability: ModelAvailability::Available,
                 deprecated: false,

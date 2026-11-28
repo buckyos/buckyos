@@ -3,8 +3,9 @@ mod inventory;
 mod runtime;
 
 pub(crate) use builtin::{
-    builtin_provider_codecs, builtin_provider_registry, resolve_sn_provider_instance_with_config,
-    BuiltinProviderRequest, SnCredentialBroker, SnProviderInstanceInput,
+    builtin_provider_codecs, builtin_provider_registry, install_cross_zone_login,
+    resolve_sn_provider_instance_with_config, BuiltinProviderRequest, SnCredentialBroker,
+    SnProviderInstanceInput, ZONE_AICC_PROVIDER_PROFILE_ID,
 };
 pub(crate) use inventory::{
     catalog_only_inventory, CatalogOnlyDiscovery, CredentialResolver, DiscoveredModel,
@@ -325,7 +326,9 @@ impl DynamicLoginContext {
             login_endpoint: login_endpoint.into(),
         };
         validate_id("provider_instance_name", &result.provider_instance_name)?;
-        validate_nonempty("user_name", &result.user_name)?;
+        if !result.user_name.is_empty() {
+            validate_nonempty("user_name", &result.user_name)?;
+        }
         validate_id("login_profile", &result.login_profile)?;
         validate_provider_url("login_endpoint", &result.login_endpoint)?;
         Ok(result)
@@ -436,7 +439,9 @@ impl ProviderRefreshFailure {
                 Self::UnknownDependency
             }
             ProviderError::Credential(_) => Self::Credential,
-            ProviderError::Discovery(_) | ProviderError::DiscoveryResponse(_) => Self::Discovery,
+            ProviderError::Discovery(_)
+            | ProviderError::DiscoveryResponse(_)
+            | ProviderError::IncompatibleProtocol(_) => Self::Discovery,
             ProviderError::Inventory(_) => Self::Inventory,
             ProviderError::Storage(_) => Self::Storage,
             ProviderError::Stopped => Self::Stopped,
@@ -576,6 +581,12 @@ impl ExecutableProviderInstance {
             .await
     }
 
+    /// The Provider refused the credential (HTTP 401, kRPC InvalidToken): a
+    /// dynamic login logs in again on the next resolve (§4.14).
+    pub(crate) async fn credential_rejected(&self) {
+        self.runtime.credential_rejected().await;
+    }
+
     #[cfg(test)]
     pub(crate) async fn health(&self) -> ProviderHealth {
         self.runtime.health.read().await.clone()
@@ -607,7 +618,7 @@ impl ExecutableProviderInstance {
         let max_response_bytes = 1024 * 1024 * 1024;
         let limits = CodecLimits {
             request_timeout: self.config.request_timeout,
-            max_request_bytes: 1024,
+            max_request_bytes: 64 * 1024,
             max_response_bytes,
         };
         let context = CodecContext {

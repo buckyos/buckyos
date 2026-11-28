@@ -10,6 +10,7 @@ pub(crate) mod media;
 pub(crate) mod model;
 pub(crate) mod observability;
 pub(crate) mod protocol;
+pub(crate) mod protocol_server;
 pub(crate) mod policy;
 pub(crate) mod provider;
 pub(crate) mod resource;

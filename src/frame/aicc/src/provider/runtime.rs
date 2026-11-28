@@ -31,6 +31,12 @@ impl ProviderRuntime {
             .await
     }
 
+    pub(super) async fn credential_rejected(&self) {
+        self.credential_resolver
+            .invalidate(&self.config.credential)
+            .await;
+    }
+
     pub(super) async fn resolve_client_credential(
         &self,
         protocol_adapter_id: &str,
@@ -471,14 +477,7 @@ impl ProviderRuntimeManager {
                 (reference, credential)
             }
             ProviderAuthConfig::DynamicLogin { .. } => {
-                let user_name = draft.dynamic_login_user_name.as_deref().ok_or_else(|| {
-                    ProviderDraftValidationError::from_provider_error(
-                        ProviderDraftValidationStage::Authentication,
-                        &ProviderError::InvalidConfiguration(
-                            "dynamic login requires a user name".into(),
-                        ),
-                    )
-                })?;
+                let user_name = draft.dynamic_login_user_name.as_deref().unwrap_or_default();
                 let context = draft
                     .auth
                     .dynamic_login_context(&draft.provider_instance_name, user_name)
@@ -494,10 +493,14 @@ impl ProviderRuntimeManager {
                     message: "dynamic login credential resolver is unavailable".into(),
                 })?;
                 let credential = resolver.resolve_dynamic(&context).await.map_err(|error| {
-                    ProviderDraftValidationError::from_provider_error(
-                        ProviderDraftValidationStage::Authentication,
-                        &error,
-                    )
+                    let stage = match error {
+                        ProviderError::Discovery(_) => ProviderDraftValidationStage::Discovery,
+                        ProviderError::IncompatibleProtocol(_) => {
+                            ProviderDraftValidationStage::Protocol
+                        }
+                        _ => ProviderDraftValidationStage::Authentication,
+                    };
+                    ProviderDraftValidationError::from_provider_error(stage, &error)
                 })?;
                 (
                     CredentialReference {
@@ -537,10 +540,10 @@ impl ProviderRuntimeManager {
             })
             .await
             .map_err(|error| {
-                let stage = if matches!(error, ProviderError::Credential(_)) {
-                    ProviderDraftValidationStage::Authentication
-                } else {
-                    ProviderDraftValidationStage::Discovery
+                let stage = match error {
+                    ProviderError::Credential(_) => ProviderDraftValidationStage::Authentication,
+                    ProviderError::IncompatibleProtocol(_) => ProviderDraftValidationStage::Protocol,
+                    _ => ProviderDraftValidationStage::Discovery,
                 };
                 ProviderDraftValidationError::from_provider_error(stage, &error)
             })?;

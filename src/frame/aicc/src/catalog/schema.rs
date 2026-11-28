@@ -574,6 +574,10 @@ pub(crate) struct ProviderRulesCatalog {
     pub reported_cost: Option<ReportedCostPolicy>,
     #[serde(default)]
     pub custom_provider_adapters: Vec<String>,
+    /// Variants are the ones the channel's discovery lists and carry no
+    /// provider options: the channel resolves them itself (another AICC).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discovered_variants: bool,
     #[serde(default)]
     pub static_inventory_models: Vec<String>,
     #[serde(default)]
@@ -990,8 +994,28 @@ pub(crate) enum ProviderModelMatch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReportedCostPolicy {
+    /// A three-letter currency, or a per-instance one with the `{host}`
+    /// placeholder (the host of the instance's base URL), such as the
+    /// `credit:{host}` of another AICC's Credit.
     pub currency: String,
     pub semantics: ReportedCostSemantics,
+}
+
+pub(crate) const REPORTED_COST_HOST_PLACEHOLDER: &str = "{host}";
+
+impl ReportedCostPolicy {
+    /// The currency an instance with this base URL reports its costs in.
+    pub(crate) fn currency_for(&self, base_url: &str) -> Option<String> {
+        if !self.currency.contains(REPORTED_COST_HOST_PLACEHOLDER) {
+            return Some(self.currency.clone());
+        }
+        let host = reqwest::Url::parse(base_url)
+            .ok()?
+            .host_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        Some(self.currency.replace(REPORTED_COST_HOST_PLACEHOLDER, &host))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

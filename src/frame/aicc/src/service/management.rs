@@ -54,6 +54,9 @@ impl AiccHandler for AiccService {
         ctx: RPCContext,
     ) -> Result<RouteResolveResponse, RPCErrors> {
         let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        if caller.is_external() {
+            return Err(external_refused("route.resolve"));
+        }
         let inference = self.inference.as_ref().ok_or_else(|| {
             inference_error(
                 AiccErrorCode::InternalError,
@@ -362,6 +365,9 @@ impl AiccHandler for AiccService {
         ctx: RPCContext,
     ) -> Result<Value, RPCErrors> {
         let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        if caller.is_external() {
+            return Err(external_refused("the usecase table"));
+        }
         let inference = self.inference.as_ref().ok_or_else(|| {
             inference_error(
                 AiccErrorCode::InternalError,
@@ -433,10 +439,28 @@ impl AiccHandler for AiccService {
             methods::PRICE_UPDATE => self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?,
             _ => self.authorize(&ctx, "read", RESOURCE_INFO).await?,
         };
+        if caller.is_external()
+            && !matches!(method, methods::POLICY_STATUS | methods::CREDIT_ACCOUNT_GET)
+        {
+            return Err(external_refused(method));
+        }
         let snapshot = self.runtime.capture().await?;
         self.policy
             .handle(&caller, method, params, &admin_inventory(&snapshot))
             .await
+    }
+
+    async fn handle_api_token_rpc(
+        &self,
+        method: &str,
+        params: Value,
+        ctx: RPCContext,
+    ) -> Result<Value, RPCErrors> {
+        let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        if caller.is_external() {
+            return Err(external_refused("API key management"));
+        }
+        self.policy.handle_api_token(&caller, method, params).await
     }
 
     async fn handle_query_usage(
@@ -587,6 +611,9 @@ impl AiccHandler for AiccService {
         ctx: RPCContext,
     ) -> Result<ProviderListResponse, RPCErrors> {
         let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        if caller.is_external() {
+            return Err(external_refused("provider.list"));
+        }
         let snapshot = self.runtime.capture().await?;
         let manages = caller.is_admin() || matches!(caller.principal, CallerPrincipal::System { .. });
         if request.view == Some(buckyos_api::AiccListView::Manage) {
@@ -848,11 +875,18 @@ impl AiccHandler for AiccService {
     ) -> Result<Value, RPCErrors> {
         let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
         let snapshot = self.runtime.capture().await?;
-        let access = self.access(&caller, &snapshot).await?;
+        let mut access = self.access(&caller, &snapshot).await?;
+        if caller.is_external() {
+            access = without_chained_models(access, &snapshot);
+        }
         let prices = self
             .policy
             .model_prices(&caller, &admin_inventory(&snapshot))
             .await?;
+        if request.view == Some(buckyos_api::AiccListView::Provider) {
+            return serde_json::to_value(provider_view(&snapshot, &access, &prices))
+                .map_err(to_rpc_error);
+        }
         let mut models = snapshot.models;
         if request.view == Some(buckyos_api::AiccListView::Manage) {
             if !(caller.is_admin() || matches!(caller.principal, CallerPrincipal::System { .. })) {
@@ -915,6 +949,65 @@ impl AiccHandler for AiccService {
             ));
         }
         Ok(response)
+    }
+}
+
+/// An external caller never sees a model this AICC gets from another AICC.
+fn without_chained_models(
+    access: crate::policy::Access,
+    snapshot: &RuntimeAdminSnapshot,
+) -> crate::policy::Access {
+    let chained = snapshot
+        .providers
+        .iter()
+        .filter(|provider| provider.provider_profile_id == ZONE_AICC_PROVIDER_PROFILE_ID)
+        .map(|provider| provider.provider_instance_name.clone())
+        .collect::<BTreeSet<_>>();
+    access.without_providers(&chained, &admin_inventory(snapshot))
+}
+
+/// What another AICC lists as this one's models: the exact models the
+/// caller may use (visible and priced or free), with its Credit price.
+fn provider_view(
+    snapshot: &RuntimeAdminSnapshot,
+    access: &crate::policy::Access,
+    prices: &BTreeMap<String, buckyos_api::ModelCreditPrice>,
+) -> buckyos_api::AiccProviderView {
+    let models = snapshot
+        .provider_view
+        .iter()
+        .filter(|model| model.provider_profile_id != ZONE_AICC_PROVIDER_PROFILE_ID)
+        .filter(|model| access.usable_model(&model.exact_model))
+        .filter_map(|model| {
+            Some(buckyos_api::AiccProviderViewModel {
+                exact_model: model.exact_model.clone(),
+                provider_instance_name: model.provider_instance_name.clone(),
+                provider_model_id: model.provider_model_id.clone(),
+                variant: model.variant.clone(),
+                model_driver_id: model.model_driver_id.clone(),
+                origin_model_id: model.origin_model_id.clone(),
+                api_types: model.api_types.clone(),
+                operations: model.operations.clone(),
+                capabilities: model.capabilities.clone(),
+                canonical_fields: model.canonical_fields.clone(),
+                video: model
+                    .capabilities
+                    .get(crate::video::VIDEO_CONTRACT_CAPABILITY)
+                    .cloned(),
+                credit_price: prices.get(&model.exact_model)?.clone(),
+                availability: if model.available {
+                    buckyos_api::AiccProviderViewAvailability::Available
+                } else {
+                    buckyos_api::AiccProviderViewAvailability::Unavailable
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let digest = Sha256::digest(serde_json::to_vec(&models).unwrap_or_default());
+    buckyos_api::AiccProviderView {
+        contract_version: buckyos_api::AICC_CONTRACT_VERSION,
+        revision: digest[..16].iter().map(|byte| format!("{byte:02x}")).collect(),
+        models,
     }
 }
 

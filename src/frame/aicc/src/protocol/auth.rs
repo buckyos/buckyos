@@ -182,6 +182,15 @@ impl ResolvedCredential {
         &self.audit
     }
 
+    /// The token of a Bearer credential, for a protocol that carries it in
+    /// the request body (kRPC `sys[1]`).
+    pub(crate) fn bearer_token(&self) -> Option<&str> {
+        match &self.material {
+            CredentialMaterial::Bearer(secret) => Some(secret),
+            _ => None,
+        }
+    }
+
     pub(crate) fn apply(&self, headers: &mut HeaderMap) -> ProtocolResultValue<()> {
         let (name, value) = match &self.material {
             CredentialMaterial::Bearer(secret) | CredentialMaterial::GlmJwt(secret) => {

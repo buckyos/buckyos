@@ -1,0 +1,23 @@
+{
+  "method": "decision.evaluate",
+  "params": {
+    "aicc_contract_version": 1,
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "questions": [
+      {
+        "id": "q1",
+        "instructions": "Is it a greeting?",
+        "type": "boolean"
+      }
+    ],
+    "state": {
+      "text": "hello"
+    }
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

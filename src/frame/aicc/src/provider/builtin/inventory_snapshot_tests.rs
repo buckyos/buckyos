@@ -43,6 +43,8 @@ fn discovered(id: &str) -> DiscoveredModel {
         api_types: None,
         supported_features: None,
         unsupported_features: BTreeSet::new(),
+        identity: None,
+        variants: None,
         remote_methods: None,
         availability: ModelAvailability::Available,
         deprecated: false,
@@ -175,6 +177,9 @@ fn snapshot_profile(
     let discovery = match &binding.profile.default_inventory {
         Some(inventory) if binding.profile.discovery_mode == DiscoveryMode::CatalogOnly => {
             inventory.clone()
+        }
+        _ if profile_id == super::zone_aicc::ZONE_AICC_PROVIDER_PROFILE_ID => {
+            samples(super::zone_aicc::snapshot_samples(catalog))
         }
         _ => samples(
             sample_model_ids(catalog, profile_id, &configuration.provider_rules_id)

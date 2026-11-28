@@ -17,6 +17,7 @@
 4. Protocol Adapter 的复用单位是 `(protocol_adapter_id, operation_id, api_type)`，不是 Provider 品牌。
 5. Provider Rules 选择 operation 并做声明式 lowering；codec 只负责无法声明化的 wire、认证、流、任务生命周期和错误差异。
 6. Beta 2.2 不保留旧 method、旧字段别名或兼容 dispatcher。
+7. **向下兼容的例外**（owner 2026-11-27，[AICC 作为 Provider TODO](../../notepads/aicc-zone-aicc-provider-todo.md) §4.8）：从 0.7.0（Beta 2.2）发布起，推理方法、Provider 视图（`models.list { view: "provider" }`）、`artifact/open`、以后的任务观察接口和协议服务端只增不改，因为另一个 AICC 会把这个 AICC 当成 Provider。合同版本 `AICC_CONTRACT_VERSION` 在 0.7.0 发布时为 1，发布前的调整都算在版本 1 里，发布后每改一次加 1。管理方法（`provider.*`、`policy.*` 等）不在承诺内。
 
 ## 2. 公共 kRPC 契约
 
@@ -178,7 +179,7 @@ Protocol 内部错误还保留 request id、retry-after 与是否可重试等信
 2. 同步 `buckyos-api`、AICC dispatcher 和 TypeScript 产物；
 3. 同步 Provider operation bindings、前后端映射和验收矩阵；
 4. 增加 request/response round-trip、未知字段、dispatcher、错误映射与 protocol golden tests；
-5. Beta 2.2 直接切换，不加兼容 alias。
+5. Beta 2.2 直接切换，不加兼容 alias；§1 第 7 条覆盖的接口在 0.7.0 发布后只能加方法、加可选请求字段（缺省保持旧行为）、加响应字段、加枚举值：请求 DTO 保留 `deny_unknown_fields`；每次添加让 `AICC_CONTRACT_VERSION` 加 1，并在 `frame/aicc/src/service/contract.rs`（上游按调用方版本去掉之后才有的响应字段）与 `aicc-krpc` 的版本表（下游不发上游不认识的字段）各登记一行，合同快照测试同步加一组样例。
 
 ## 8. 关联文档
 

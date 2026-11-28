@@ -9,7 +9,7 @@
 Source Zone 的服务进程要访问 Target Zone 的系统服务时：
 
 1. 用本节点设备私钥签一份**登录断言**（§2），说明“设备 D 代表主体 P，要访问 Target Zone 的服务 S”。
-2. 把断言交给 Target verify-hub 的 `login_by_cross_zone_assertion`（§4），换回 Target 本 Zone 签的 External token pair。
+2. 把断言交给 Target verify-hub 的 `login_by_cross_zone_assertion`（§4），换回 Target 本 Zone 签的 token pair：多数 target 是 External 会话；`aicc` 是 P 在 Target 绑定的账号会话（§4.2）。
 3. 之后对 S 的请求带 `Authorization: Bearer <session_token>`；S 只认本 Zone token。
 
 Token 不跨 Zone：调用方按 Target 主机名、服务、主体和应用隔离缓存（§7）；Target 的 token 只在 Target 有效（§5）。RTCP 与 HTTPS 使用同一断言验证规则，但客户端每次登录传输尝试都签新断言；RTCP 路径多一项一致性校验（§4.3）。端到端接入与排障见[跨 Zone 通信开发者指南](../../sdk/cross-zone-communication.md)。
@@ -70,10 +70,12 @@ JWT，`alg=EdDSA`。header `kid = <设备 DID>#<key id>`（如 `did:web:ood1.ali
 | `zone_unavailable` | 解析设备或主体的 Zone 暂不可用 | 可重试 |
 | `rtcp_identity_mismatch` | RTCP 隧道对端设备与断言设备不同 Zone | 认证失败 |
 | `target_not_allowed` | `target` 不在白名单或请求了 target 不允许的 scope | 认证失败 |
+| `account_not_bound` | 账号类 target（`aicc`）：本 Zone 没有账号绑定到 `iss` | 认证失败；对方管理员尚未为这个 DID 开通 |
+| `account_state` | 账号类 target：绑定的账号不是 Active（停用、删除、待激活） | 认证失败；由对方管理员处理 |
 
 ### 4.2 签发的会话
 
-External 家族（混合 SSO §2.1），不映射本 Zone 账号：
+target 分两类（`buckyos_api::cross_zone_session_kind`）。`msg-center`、`homestation` 签 External 家族（混合 SSO §2.1），不映射本 Zone 账号：
 
 | 项 | 值 |
 | --- | --- |
@@ -87,12 +89,24 @@ External 家族（混合 SSO §2.1），不映射本 Zone 账号：
 | `src_app` | 断言 `app`（有则带） |
 | 寿命 | access 15 min、refresh 7 d、家族 30 d 封顶；`refresh_token` 续期不向 Source 复核 |
 
+`aicc` 签**账号家族**：另一个 Zone 的 AICC 以该 Zone owner DID 登录，把本 Zone 的 AICC 当作 Provider（[AICC 作为另一个 AICC 的 Provider TODO](<../../../notepads/aicc-zone-aicc-provider-todo.md>) §4.4 方式 L）。verify-hub 用 `iss` 查本 Zone 账号（`native_login_binding` 记录，否则按 `users/<id>/doc` 的 DID；Root 不映射）：Active 则签下表的会话；不是 Active 返回 `account_state`；没有返回 `account_not_bound`，不退回 External。与上表不同的项：
+
+| 项 | 值 |
+| --- | --- |
+| `sub` | 绑定账号的 `user_id` |
+| `principal_kind` / `external` | `user` / 无（不是 External） |
+| `restricted` / `scopes` | `true` / 账号类型上限 ∩ `[aicc]`，账号类型不限，User、Admin 也只有 `aicc` |
+| 家族来源 | `cross_zone { did }`：每次 refresh 按账号会话的规则复核账号（停用即结束、按当前类型收窄），并确认 `did` 仍绑定这个账号；绑定被移除时 refresh 返回 D-4 `account_state`（detail `did_binding_removed`）并结束家族 |
+
+管理员用 Control Panel `user.create`（`bound_did`）或 `user.did_binding.add` 把外部 DID 绑定到账号（[用户类型](<../../../product/users_and_agents/UserType.md>) §3.1），不要求对方 OwnerDocument 绑定本 Zone；对方每次登录仍要由自己 Zone 的设备签断言证明这个 DID（§3）。AICC 识别这种会话：`token_auth_method = cross_zone_assertion` 且不是 External。
+
 target 白名单与可请求 scope：
 
-| target | scopes |
-| --- | --- |
-| `system:msg-center` | `msg_inbox`（`PUT/GET /kapi/msg-center/<did>/inbox`，跨 Zone 专用）、`msg_group`（`/kapi/msg-center/groups/...` 群同步 HTTP 路径；与联合登录 External 同一 scope，即同一 DID 的成员能力） |
-| `system:homestation` | `homestation`（与联合登录 External 同一 scope：协议读取、评论、`/home/<user>/inbox` 投递） |
+| target | 会话 | scopes |
+| --- | --- | --- |
+| `system:msg-center` | External | `msg_inbox`（`PUT/GET /kapi/msg-center/<did>/inbox`，跨 Zone 专用）、`msg_group`（`/kapi/msg-center/groups/...` 群同步 HTTP 路径；与联合登录 External 同一 scope，即同一 DID 的成员能力） |
+| `system:homestation` | External | `homestation`（与联合登录 External 同一 scope：协议读取、评论、`/home/<user>/inbox` 投递） |
+| `system:aicc` | 绑定账号 | `aicc`（AICC 推理、模型列表、本账号的 `policy.status` / `credit.account.get`；能用什么由 AICC 用户策略与 `provider_access` 决定） |
 
 ### 4.3 RTCP 一致性校验
 
@@ -120,6 +134,7 @@ target 白名单与可请求 scope：
 - HTTPS 降级：`https://<zone hostname>/...`。
 - 传输状态按 Target 主机名维护：初始 `Probing`，随后为 `RtcpOk`、`HttpsFallback` 或 `Unreachable`。RTCP 失败进入 `HttpsFallback`，5 min 窗口内使用 HTTPS，之后由下次请求重探 RTCP；没有独立后台探测。两条都失败返回可重试错误。任意 HTTP 响应都结束传输选择，不因 401/403/5xx 换协议。
 - Token 缓存键 `(target_host, service, principal_did, app_id)`，进程内存；同一键登录/续期串行，access 进入过期前 60 s 时优先 refresh。refresh 传输失败返回可重试错误，其他刷新拒绝再登录。HTTP `request*` 遇 401 清除缓存、重新登录并重发一次，仍 401 返回认证错误；403 原样返回。
+- 自己发请求的调用方（下游 AICC 的 dynamic login，请求走普通 HTTPS）用 `session_token_host(host, service, principal)` 取同一缓存里的 session token（断言 `aud` 为 `did:web:<host>`，同 `request_host`），对方拒绝该 token 时先 `forget_session_token_host` 再取。
 - 网络超时的写请求不自动重放，调用方按消息 id 幂等重试。
 - 错误：`CrossZoneError::Transport`（可重试）、`Auth`（不可重试，`zone_unavailable` 除外）、`Unroutable`（Target Zone 没有可用文档）、`Target`（kRPC 业务错误）。HTTP 请求（`request`/`request_to`/`request_host`）除 401 外的应答原样返回给调用方。
 - 同 Zone 访问也走同一路径：HomeStation 把本 Zone 主机名映射到本机网关 `http://127.0.0.1:3180`（同时承载 `/kapi/verify-hub` 与 `/home/`）。

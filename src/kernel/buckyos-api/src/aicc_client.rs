@@ -169,6 +169,7 @@ pub mod ai_methods {
                 | DRIVER_METADATA_UPDATE_SET
         ) || crate::policy_methods::is_policy_method(method)
             || crate::routing_methods::is_usecase_method(method)
+            || crate::api_token_methods::is_api_token_method(method)
     }
 }
 
@@ -5452,6 +5453,32 @@ impl AiccClient {
         self.policy_call(policy_methods::POLICY_STATUS, &request).await
     }
 
+    /// One `api_token.*` method (see [`crate::api_token_methods`]).
+    pub async fn api_token_call<Req, Resp>(
+        &self,
+        method: &str,
+        request: &Req,
+    ) -> std::result::Result<Resp, RPCErrors>
+    where
+        Req: Serialize,
+        Resp: serde::de::DeserializeOwned,
+    {
+        let params = serde_json::to_value(request).map_err(|error| {
+            RPCErrors::ReasonError(format!("Failed to serialize {method} request: {error}"))
+        })?;
+        let result = match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_api_token_rpc(method, params, RPCContext::default())
+                    .await?
+            }
+            Self::KRPC(client) => client.call(method, params).await?,
+        };
+        serde_json::from_value(result).map_err(|error| {
+            RPCErrors::ParserResponseError(format!("Failed to parse {method} response: {error}"))
+        })
+    }
+
     pub async fn set_context(&self, context: RPCContext) {
         match self {
             Self::InProcess(_) => {}
@@ -6077,6 +6104,29 @@ impl AiccClient {
         }
     }
 
+    /// `models.list` with `view: "provider"`.
+    pub async fn provider_view(&self) -> std::result::Result<crate::AiccProviderView, RPCErrors> {
+        let request = ListModelsRequest {
+            view: Some(AiccListView::Provider),
+        };
+        let value = match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_list_models(request, RPCContext::default())
+                    .await?
+            }
+            Self::KRPC(client) => {
+                let request = serde_json::to_value(request).map_err(|error| {
+                    RPCErrors::ReasonError(format!("Failed to serialize ListModelsRequest: {error}"))
+                })?;
+                client.call(ai_methods::MODELS_LIST, request).await?
+            }
+        };
+        serde_json::from_value(value).map_err(|error| {
+            RPCErrors::ParserResponseError(format!("Failed to parse AiccProviderView: {error}"))
+        })
+    }
+
     pub async fn get_driver_metadata_update(
         &self,
     ) -> std::result::Result<DriverMetadataUpdateView, RPCErrors> {
@@ -6478,6 +6528,17 @@ pub trait AiccHandler: Send + Sync {
         Err(RPCErrors::UnknownMethod(method.to_string()))
     }
 
+    /// Every `api_token.*` method; the typed requests and responses are in
+    /// `aicc_api_token`.
+    async fn handle_api_token_rpc(
+        &self,
+        method: &str,
+        _params: Value,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Value, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(method.to_string()))
+    }
+
     async fn handle_query_usage(
         &self,
         _request: QueryUsageRequest,
@@ -6638,14 +6699,55 @@ impl<T: AiccHandler> RPCHandler for AiccServerHandler<T> {
         ip_from: IpAddr,
     ) -> std::result::Result<RPCResponse, RPCErrors> {
         let on_behalf_of = take_on_behalf_of(&mut req.params)?;
-        AICC_REQUEST_ON_BEHALF_OF
-            .scope(on_behalf_of, self.dispatch(req, ip_from))
+        let contract_version = take_contract_version(&mut req.params)?;
+        AICC_REQUEST_CONTRACT_VERSION
+            .scope(
+                contract_version,
+                AICC_REQUEST_ON_BEHALF_OF.scope(on_behalf_of, self.dispatch(req, ip_from)),
+            )
             .await
     }
 }
 
 tokio::task_local! {
     static AICC_REQUEST_ON_BEHALF_OF: Option<AiccOnBehalfOf>;
+    static AICC_REQUEST_CONTRACT_VERSION: Option<u32>;
+}
+
+/// The contract version the calling AICC sent ([`AICC_CONTRACT_VERSION_PARAM`]);
+/// `None` when it sent none (version 1).
+pub fn current_aicc_contract_version() -> Option<u32> {
+    AICC_REQUEST_CONTRACT_VERSION
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+}
+
+/// Run `future` as a request that declared `contract_version` (tests).
+pub async fn with_aicc_contract_version<F: std::future::Future>(
+    contract_version: Option<u32>,
+    future: F,
+) -> F::Output {
+    AICC_REQUEST_CONTRACT_VERSION.scope(contract_version, future).await
+}
+
+fn take_contract_version(params: &mut Value) -> std::result::Result<Option<u32>, RPCErrors> {
+    let Some(value) = params
+        .as_object_mut()
+        .and_then(|params| params.remove(crate::AICC_CONTRACT_VERSION_PARAM))
+    else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .filter(|version| *version >= 1 && *version <= u32::MAX as u64)
+        .map(|version| Some(version as u32))
+        .ok_or_else(|| {
+            RPCErrors::ParseRequestError(format!(
+                "invalid {}: a positive integer is required",
+                crate::AICC_CONTRACT_VERSION_PARAM
+            ))
+        })
 }
 
 /// The `on_behalf_of` parameter of the AICC request being served; AICC
@@ -6902,6 +7004,9 @@ impl<T: AiccHandler> AiccServerHandler<T> {
             }
             method if policy_methods::is_policy_method(method) => {
                 RPCResult::Success(self.0.handle_policy_rpc(method, req.params, ctx).await?)
+            }
+            method if crate::api_token_methods::is_api_token_method(method) => {
+                RPCResult::Success(self.0.handle_api_token_rpc(method, req.params, ctx).await?)
             }
             ai_methods::USAGE_QUERY => RPCResult::Success(json!(
                 self.0

@@ -1,0 +1,41 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "revision_seq": 1,
+  "provider_profile_id": "zone-aicc",
+  "reported_cost": {
+    "currency": "credit:{host}",
+    "semantics": "total_request_cost"
+  },
+  "discovered_variants": true,
+  "models": [],
+  "patterns": [
+    {
+      "match": "*",
+      "operations": {
+        "llm": "chat.completions.create",
+        "embedding.text": "embedding.text",
+        "embedding.multimodal": "embedding.multimodal",
+        "rerank": "rerank",
+        "decision": "decision.evaluate",
+        "image.txt2img": "images.generate",
+        "image.img2img": "image.img2img",
+        "image.inpaint": "image.inpaint",
+        "image.upscale": "image.upscale",
+        "image.bg_remove": "image.bg_remove",
+        "vision.ocr": "vision.ocr",
+        "vision.caption": "vision.caption",
+        "vision.detect": "vision.detect",
+        "vision.segment": "vision.segment",
+        "audio.tts": "audio.tts",
+        "audio.asr": "audio.asr",
+        "audio.music": "audio.music",
+        "audio.enhance": "audio.enhance",
+        "agent.computer_use": "agent.computer_use"
+      }
+    }
+  ],
+  "variants": [],
+  "model_pricing": []
+}

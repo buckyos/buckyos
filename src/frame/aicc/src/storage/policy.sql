@@ -46,4 +46,9 @@ CREATE TABLE IF NOT EXISTS aicc_routing_group (
 CREATE INDEX IF NOT EXISTS idx_aicc_routing_group_owner ON aicc_routing_group(owner);
 CREATE TABLE IF NOT EXISTS aicc_routing_binding (
  owner TEXT NOT NULL, scope TEXT NOT NULL, group_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL,
- PRIMARY KEY (owner, scope))
+ PRIMARY KEY (owner, scope));
+CREATE TABLE IF NOT EXISTS aicc_api_token (
+ token_id TEXT PRIMARY KEY, kind TEXT NOT NULL, group_id TEXT, owner_user_id TEXT, name TEXT NOT NULL,
+ secret_hash TEXT NOT NULL, created_by TEXT NOT NULL, created_at_ms BIGINT NOT NULL,
+ expires_at_ms BIGINT, revoked_at_ms BIGINT, last_used_at_ms BIGINT);
+CREATE INDEX IF NOT EXISTS idx_aicc_api_token_owner ON aicc_api_token(owner_user_id)

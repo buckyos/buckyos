@@ -80,7 +80,8 @@ impl RuntimeInferencePort {
             request_id.to_string(),
         )
         .map_err(resource_rpc_error)?
-        .with_app(caller.artifact_app());
+        .with_app(caller.artifact_app())
+        .with_bucket_owner(caller.bucket_owner());
         let manager = ResourceManager::new(
             Arc::new(AuthenticatedResourceAuthorizer {
                 tenant_id: caller.tenant_id.clone(),
