@@ -67,6 +67,7 @@ export interface ArchivePreviewProps {
 }
 
 export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: ArchivePreviewProps) {
+  installFileBrowserData()
   const { t } = useI18n()
   const [pages, setPages] = useState<FolderPage[]>(() => [{ url: target.dirUrl }])
   const [file, setFile] = useState<ContentRef | null>(target.file ?? null)
@@ -79,7 +80,6 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
   const exit = viewerProps.onRequestExit
   const select = useSelectContent()
 
-  useEffect(() => { installFileBrowserData() }, [])
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(null), 3200)
