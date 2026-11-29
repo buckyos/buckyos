@@ -97,7 +97,7 @@ For the request below, decide what it needs:
 
 - Two parties: a work session builds it and ends; a goal operates it from then on. Nothing special about the work: choose its shape, workspace (registered: the goal works there too) and manuals as for any other.
 - Its message carries the last step as part of the task. Under *done when*: "the goal that operates it exists (or goal <id> is revised), starts with a check, and its check ran". Under *report*: "`result.goal_id`; what the goal does from now on, how often it checks, when the user hears from it". Say what the goal is to keep, how often it looks, what to tell the user, and the goal to revise when one already operates this.
-- Simple: add `--cmd-skill goal_handover`. Plan: no Todo may set up a goal — write into the message that the plan does it itself at the end, as `$OPENDAN_AGENT_ROOT/cmd_skills/goal_handover/SKILL.md` says, after a Todo wrote and tried out the check script.
+- Simple: add `--cmd-skill goal_handover`. Plan: no Todo may set up or change a goal — its definition, its check or its jobs (a new version of a job is a deployment) — write into the message that the plan does it itself, as `$OPENDAN_AGENT_ROOT/cmd_skills/goal_handover/SKILL.md` says, after a Todo wrote and tried out the check script and the job's program; a Todo after that can verify what is installed.
 - Nothing to be made (watching, judging at a time, reminding): create the goal yourself; it writes its check script in its first activation.
 
 ## Upgrades

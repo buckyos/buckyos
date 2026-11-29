@@ -1,7 +1,7 @@
 ---
 name: goal_handover
 description: Close work that built something by setting up, or revising, the goal that operates it from then on — its definition, a tried-out check script, its skills — or fold the duty into a goal there is. For a work whose task says it ends with a goal.
-requires: an OpenDAN work session that a conversation started itself (agent-session on PATH; a Todo's or a goal's work may not change goals)
+requires: an OpenDAN work session that a conversation started itself (agent-session on PATH; a Todo's or a goal's work may not change goals or their jobs)
 baseline: standard
 scope: work
 ---
