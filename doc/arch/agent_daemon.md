@@ -4,7 +4,7 @@
 
 ## 使用与构建
 
-控制面 Settings → Cluster Manager → Nodes/Devices 创建轻量设备，设置获准 Agent 的 profile 和到期时间。桌面访问单独选择“截图”或“截图和输入”，默认禁用。创建记录不会使执行端上线。解压独立包，核对 `.sha256` 和 `manifest.json` 中的摘要后，运行其中的 `buckyos_agent_daemon`。
+控制面 Settings → Cluster Manager → Nodes/Devices 创建轻量设备，设置获准 Agent 的 profile 和到期时间。桌面访问单独选择“截图”或“截图和输入”，默认禁用。创建记录不会使执行端上线。创建和重置 URL 时返回 `start_command`（Linux/macOS 的 sh）与 `windows_start_command`（Windows PowerShell），两者都经 stdin 把 URL 交给 `run --url-stdin`。解压独立包，核对 `.sha256` 和 `manifest.json` 中的摘要后，运行其中的 `buckyos_agent_daemon`。
 
 ```sh
 # 在 buckyos/src 执行；只构建独立宿主，不准备 Web/SDK 分发包

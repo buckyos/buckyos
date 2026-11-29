@@ -974,6 +974,7 @@ export interface ExecutorDeviceIssued {
   device: ExecutorDevice
   access_url: string
   start_command: string
+  windows_start_command: string
 }
 
 export const fetchExecutorDevices = async (): Promise<{ data: { devices: ExecutorDeviceRow[] } | null; error: unknown }> =>

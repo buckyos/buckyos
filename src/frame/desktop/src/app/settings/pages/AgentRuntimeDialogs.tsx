@@ -115,7 +115,7 @@ export function AddDeviceDialog({ open, agents, onClose, onIssued }: {
     <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
       <DialogTitle>{t('settings.cluster.addDevice', 'Add device')}</DialogTitle>
       <DialogContent className="space-y-4">
-        <SectionNote>{t('settings.runtimes.addDescription', 'Run the Linux or macOS daemon with the generated URL. The device runs as the current OS user and is available only while the daemon is running. What it allows is fixed here; expiry or revocation disconnects it.')}</SectionNote>
+        <SectionNote>{t('settings.runtimes.addDescription', 'Run the Linux, macOS or Windows daemon with the generated URL. The device runs as the current OS user and is available only while the daemon is running. What it allows is fixed here; expiry or revocation disconnects it.')}</SectionNote>
         {error ? <Alert severity="error" onClose={() => setError(null)}>{error}</Alert> : null}
         <TextField autoFocus fullWidth label={t('settings.runtimes.deviceName', 'Device name')} value={name} onChange={(event) => setName(event.target.value)} />
         <TextField fullWidth multiline minRows={2} label={t('settings.runtimes.roots', 'Allowed working directories (one absolute path per line)')} placeholder="/home/alice/work" value={roots} onChange={(event) => setRoots(event.target.value)} helperText={t('settings.runtimes.shellScope', 'These paths limit file operations and working directories. Shell commands retain the current OS user’s permissions.')} />
@@ -150,9 +150,11 @@ export function IssuedDeviceDialog({ issued, onClose }: { issued: ExecutorDevice
     <Dialog open={issued !== null} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>{t('settings.runtimes.startDevice', 'Start your device')}</DialogTitle>
       <DialogContent className="space-y-3">
-        <SectionNote>{t('settings.runtimes.keepUrlPrivate', 'Keep this URL private. Use the daemon package for your Linux or macOS device. Closing the daemon takes this device offline. Resetting this URL disconnects existing access.')}</SectionNote>
-        <TextField fullWidth multiline label={t('settings.runtimes.startCommand', 'Startup command')} value={issued?.start_command ?? ''} slotProps={{ input: { readOnly: true } }} />
+        <SectionNote>{t('settings.runtimes.keepUrlPrivate', 'Keep this URL private. Use the daemon package for your Linux, macOS or Windows device. Closing the daemon takes this device offline. Resetting this URL disconnects existing access.')}</SectionNote>
+        <TextField fullWidth multiline label={t('settings.runtimes.startCommand', 'Startup command: Linux / macOS')} value={issued?.start_command ?? ''} slotProps={{ input: { readOnly: true } }} />
         <CopyButton label={t('settings.runtimes.copyCommand', 'Copy command')} text={() => issued?.start_command ?? ''} />
+        <TextField fullWidth multiline label={t('settings.runtimes.startCommandWindows', 'Startup command: Windows (PowerShell)')} value={issued?.windows_start_command ?? ''} slotProps={{ input: { readOnly: true } }} />
+        <CopyButton label={t('settings.runtimes.copyCommand', 'Copy command')} text={() => issued?.windows_start_command ?? ''} />
         <CopyButton label={t('settings.runtimes.copyUrl', 'Copy URL')} text={() => issued?.access_url ?? ''} />
       </DialogContent>
       <DialogActions><Button onClick={onClose}>{t('settings.runtimes.close', 'Close')}</Button></DialogActions>

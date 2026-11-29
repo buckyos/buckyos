@@ -5312,7 +5312,6 @@ mod publish_tests {
     }
 
     fn ext_tools_project(name: &str, platforms: &[&str]) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_test_dir(name);
         let manifest = json!({
             "schema": buckyos_api::EXT_TOOLS_MANIFEST_SCHEMA,
@@ -5329,7 +5328,15 @@ mod publish_tests {
             std::fs::create_dir_all(payload.join("bin")).expect("payload dir");
             std::fs::write(payload.join(buckyos_api::EXT_TOOLS_MANIFEST_FILE), &manifest).expect("payload manifest");
             std::fs::write(payload.join("bin/demo"), "#!/bin/sh\n").expect("launcher");
-            std::fs::set_permissions(payload.join("bin/demo"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    payload.join("bin/demo"),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .expect("chmod");
+            }
         }
         dir
     }

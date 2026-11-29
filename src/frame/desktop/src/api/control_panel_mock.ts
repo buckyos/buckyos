@@ -546,7 +546,12 @@ function handleExecutorDevice(state: MockState, method: string, params: Record<s
   }
   const issued = (device: MockExecutorDevice) => {
     const access_url = `wss://${state.zone}.web3.buckyos.ai/kapi/control-panel/executor/manage?executor_id=${device.executor_id}#mock-credential-for-desktop-preview-only`
-    return { device, access_url, start_command: `./start-buckyos-agent-daemon.sh '${access_url}'` }
+    return {
+      device,
+      access_url,
+      start_command: `printf '%s\\n' '${access_url}' | ./buckyos_agent_daemon run --url-stdin`,
+      windows_start_command: `'${access_url}' | .\\buckyos_agent_daemon.exe run --url-stdin`,
+    }
   }
   if (method === 'executor.device.create') {
     const profiles = Object.fromEntries(Object.entries((params.profiles ?? {}) as MockExecutorDevice['profiles']).map(([id, profile]) => [id, {

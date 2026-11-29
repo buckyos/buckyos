@@ -176,7 +176,7 @@ pub(crate) fn task_result_payload(output: &ExecutionOutput) -> Result<Value, Aic
     }))
 }
 
-fn check_result_payload(output: &ExecutionOutput) -> Result<(), AiccError> {
+fn check_result_payload(output: &ExecutionOutput, retriable: bool) -> Result<(), AiccError> {
     let payload = task_result_payload(output)?;
     let serialized_bytes = serde_json::to_vec(&payload)
         .map_err(|_| {
@@ -193,11 +193,13 @@ fn check_result_payload(output: &ExecutionOutput) -> Result<(), AiccError> {
     let mut error = aicc_error(
         AiccErrorCode::InternalError,
         "AICC result exceeds the TaskMgr payload limit",
-        false,
+        retriable,
     );
     error.details = Some(serde_json::json!({
         "serialized_bytes": serialized_bytes,
         "max_bytes": MAX_TASK_RESULT_PAYLOAD_BYTES,
+        "finish_reason": output.value.get("finish_reason"),
+        "output_tokens": output.usage.output_tokens,
     }));
     Err(error)
 }
@@ -2608,7 +2610,7 @@ impl ExecutionEngine {
         };
         output.usage.cost = finance_snapshot.clone();
         output.cost = finance_snapshot.clone();
-        if let Err(error) = check_result_payload(&output) {
+        if let Err(error) = check_result_payload(&output, binding.api_type == ApiType::Llm) {
             return self.finish_failure(task_id, error).await;
         }
         if let Err(error) = self
@@ -2717,7 +2719,7 @@ impl ExecutionEngine {
         task_id: &str,
         output: ExecutionOutput,
     ) -> Result<ExecutionReceipt, AiccError> {
-        if let Err(error) = check_result_payload(&output) {
+        if let Err(error) = check_result_payload(&output, false) {
             return self.finish_failure(task_id, error).await;
         }
         if let Err(error) = self.tasks.commit_result(task_id, &output).await {
@@ -4506,11 +4508,12 @@ pub(crate) mod tests {
             error.message,
             "AICC result exceeds the TaskMgr payload limit"
         );
-        assert!(!error.retriable);
+        assert!(error.retriable);
+        let details = error.details.unwrap();
         assert!(
-            error.details.unwrap()["serialized_bytes"].as_u64().unwrap()
-                > MAX_TASK_RESULT_PAYLOAD_BYTES as u64
+            details["serialized_bytes"].as_u64().unwrap() > MAX_TASK_RESULT_PAYLOAD_BYTES as u64
         );
+        assert_eq!(details["output_tokens"], 1);
         assert!(usage.writes.lock().unwrap().is_empty());
         assert!(store
             .get_task("task-1")
@@ -4557,6 +4560,7 @@ pub(crate) mod tests {
         let receipts = engine.recover().await.unwrap();
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].state, ExecutionState::Failed);
+        assert!(!receipts[0].error.as_ref().unwrap().retriable);
         assert_eq!(tasks.failed.lock().unwrap().len(), 1);
         assert!(engine.recover().await.unwrap().is_empty());
         assert_eq!(tasks.failed.lock().unwrap().len(), 1);

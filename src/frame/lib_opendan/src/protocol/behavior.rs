@@ -941,4 +941,18 @@ impl SessionConfig {
             }
         }
     }
+
+    pub fn clear_frozen_entries(&mut self, frozen: &FrozenPrompt) {
+        let Some(table) = self
+            .extensions
+            .get_mut("opendan")
+            .and_then(|o| o.get_mut("behaviors"))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        for name in frozen.behaviors.keys() {
+            table.remove(name);
+        }
+    }
 }
