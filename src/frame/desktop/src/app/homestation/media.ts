@@ -1,7 +1,7 @@
 import { bucketObjectRef, resolveBucketSource } from '../../components/preview/bucketSource'
 import { registerPreviewSourceResolver } from '../../components/preview/hostSources'
 import { PreviewError, type ContentRef, type ResolvedPreviewSource } from '../../components/preview/types'
-import { homeStationTransport } from './api/transport'
+import { homeStationTransport, personalContentHome } from './api/transport'
 import { placeholderSvg } from './mock/media'
 import type { ndn } from 'buckyos'
 import type { ObjId } from './protocol/feed'
@@ -15,6 +15,7 @@ export interface HomeStationFileSourceValue {
   alt?: string
   file?: ndn.FileObjectJson
   url?: string
+  personalHome?: string
 }
 
 export function mediaUrl(objId: ObjId, file: ndn.FileObjectJson | undefined, label?: string) {
@@ -25,7 +26,7 @@ export function mediaUrl(objId: ObjId, file: ndn.FileObjectJson | undefined, lab
 export function fileSourceRef(objId: ObjId, file: ndn.FileObjectJson | undefined, alt?: string): ContentRef {
   const transport = homeStationTransport()
   const value: HomeStationFileSourceValue = transport
-    ? { objId, name: file?.name ?? alt ?? objId, reference: objId, alt, file, url: transport.contentUrl(objId) }
+    ? { objId, name: file?.name ?? alt ?? objId, reference: objId, alt, file, url: transport.contentUrl(objId), personalHome: personalContentHome }
     : { objId, name: `${alt ?? file?.name ?? 'image'}.svg`, reference: objId, alt, file }
   return { kind: HOMESTATION_FILE_SOURCE, value }
 }
@@ -36,8 +37,8 @@ function cancelled(error: unknown, signal?: AbortSignal): boolean {
 
 /**
  * A HomeStation file reads from its bucket binding on the nfs-server data
- * plane (Range, a read token; the Pipeline can convert it), else from
- * `/home/<user>/objects/<id>/content`, which streams with Range as well.
+ * plane, or through HomeStation's content route. In the personal feed,
+ * the viewer's session can request conversion of an unbound file by ID.
  */
 async function resolveFile(source: ContentRef, { signal }: { signal?: AbortSignal }): Promise<ResolvedPreviewSource> {
   const value = (source as { value?: HomeStationFileSourceValue }).value
@@ -73,6 +74,9 @@ async function resolveFile(source: ContentRef, { signal }: { signal?: AbortSigna
     objectType: 'file',
     mediaTypeHints: hints,
     readRef: { kind: 'url', url: value.url },
+    pipelineObjectId: value.personalHome && transport
+      ? async () => (await transport.prepareSave(value.objId, value.personalHome)).objId
+      : undefined,
   }
 }
 

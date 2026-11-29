@@ -171,7 +171,7 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
           bootAgain = false
           const data = await call<Bootstrap>('ui.bootstrap')
           boot = data
-          setContentHome(data.user)
+          setContentHome(data.user, 'owner')
           identities = new Map(data.identities.map(identity => [identity.did ?? '', identity]))
           versions ??= data.versions
           status = 'ready'

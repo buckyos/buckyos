@@ -1,6 +1,7 @@
 import { buckyos, ndm, type ndn } from 'buckyos'
 import { isMockRuntime } from '../../../runtime'
 import type { ObjId } from '../protocol/feed'
+import type { ViewPerspective } from '../types'
 
 export const SERVICE_NAME = 'homestation'
 export const DEV_OVERRIDE_KEY = 'homestation.dev'
@@ -46,7 +47,7 @@ export interface Transport {
   /** The file's bucket binding, or null when it is not bound (read `contentUrl` then). */
   contentRef(objId: ObjId, signal?: AbortSignal): Promise<ContentRefInfo | null>
   /** Hands a posted file or folder to the viewer's own session, to commit into their files (`…/objects/<id>/save`). */
-  prepareSave(objId: ObjId): Promise<{ objId: ObjId; kind: 'file' | 'dir' }>
+  prepareSave(objId: ObjId, home?: string): Promise<{ objId: ObjId; kind: 'file' | 'dir' }>
 }
 
 async function fetchContentRef(url: string, signal?: AbortSignal): Promise<ContentRefInfo | null> {
@@ -60,9 +61,11 @@ async function fetchContentRef(url: string, signal?: AbortSignal): Promise<Conte
 // HomeStation app (it holds everything shown there), the portal's feed (`<user>` or `~zone`)
 // on a portal page. One HomeStation view is mounted at a time, so a module value is enough.
 let contentHome = ''
+export let personalContentHome: string | undefined
 
-export function setContentHome(home: string) {
+export function setContentHome(home: string, perspective: ViewPerspective = 'visitor') {
   contentHome = home
+  personalContentHome = perspective === 'owner' ? home : undefined
 }
 
 interface DevOverride { token: string; baseUrl?: string }
@@ -120,8 +123,8 @@ async function importAttachment(transport: Transport, endpoint: string, token: s
   return result
 }
 
-async function postSave(origin: string, objId: ObjId, token: string): Promise<{ objId: ObjId; kind: 'file' | 'dir' }> {
-  const url = `${origin}/home/${encodeURIComponent(contentHome)}/objects/${encodeURIComponent(objId)}/save`
+async function postSave(origin: string, home: string, objId: ObjId, token: string): Promise<{ objId: ObjId; kind: 'file' | 'dir' }> {
+  const url = `${origin}/home/${encodeURIComponent(home)}/objects/${encodeURIComponent(objId)}/save`
   let response: Response
   try {
     response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, credentials: 'omit' })
@@ -189,8 +192,8 @@ class DevOverrideTransport implements Transport {
     return fetchContentRef(this.contentUrl(objId).replace('/content', '/ref'), signal)
   }
 
-  prepareSave(objId: ObjId) {
-    return postSave(this.origin, objId, this.token)
+  prepareSave(objId: ObjId, home = contentHome) {
+    return postSave(this.origin, home, objId, this.token)
   }
 }
 
@@ -235,8 +238,8 @@ class ZoneTransport implements Transport {
     return fetchContentRef(this.contentUrl(objId).replace('/content', '/ref'), signal)
   }
 
-  async prepareSave(objId: ObjId) {
-    return postSave('', objId, await this.token())
+  async prepareSave(objId: ObjId, home = contentHome) {
+    return postSave('', home, objId, await this.token())
   }
 }
 

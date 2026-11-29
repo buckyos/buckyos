@@ -38,16 +38,17 @@ async function scrollToCard(page: Page, target: Locator) {
   return target.first()
 }
 
-// The Vite proxy only knows the HomeStation service; in a zone the gateway routes `/ndm` to the nfs-server.
-async function routeUploadsToNfsServer(page: Page) {
+// In a zone the gateway serves the upload, representation and bucket endpoints on this origin.
+async function routeToNfsServer(page: Page) {
   const nfs = readFileSync(join(process.env.HS_E2E_DATA_DIR ?? '', 'me', 'nfs.url'), 'utf8').trim()
-  await page.route('**/ndm/v1/**', async route => {
+  await page.route(/\/(?:(?:ndm|bucket)\/v1\/|nfs\/v1\/(?:hello|repr|get_repr)$)/, async route => {
     const url = new URL(route.request().url())
     const response = await route.fetch({ url: `${nfs}${url.pathname}${url.search}` })
     const headers = { ...response.headers() }
     if (headers.location) headers.location = headers.location.replace(nfs, url.origin)
     await route.fulfill({ response, headers })
   })
+  return nfs
 }
 
 test.describe('HomeStation on the homestation service (devnet)', () => {
@@ -156,7 +157,7 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await page.getByTestId('hs-info-open').click()
     // A 6000x4000 JPEG header with EXIF and GPS: `jpeg_exif_little_endian` of the SDK's tests/media_meta_vectors.json.
     const photo = Buffer.from('/9j/4AAQSkZJRgABAgAAAQABAAD/4QAraHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8eDp4bXBtZXRhLz7/4QHURXhpZgAASUkqAAgAAAAEAA8BAgAFAAAAPgAAABABAgAJAAAAQwAAAGmHBAABAAAATAAAACWIBAABAAAAHgEAAAAAAABTb255AElMQ0UtN00zAAoAmoIFAAEAAADKAAAAnYIFAAEAAADSAAAAJ4gDAAEAAACQAQAAA5ACABQAAADaAAAABJACABQAAADuAAAAEZACAAcAAAACAQAAkZICAAQAAAAxMjUACpIFAAEAAAAJAQAABaQDAAEAAABLAAAANKQCAA0AAAARAQAAAAAAAAoAAACwBAAAHAAAAAoAAAAyMDI0OjAyOjI5IDEzOjA1OjA5ADIwMjA6MDE6MDEgMDA6MDA6MDAAKzA4OjAwAIgTAABkAAAARkUgNTBtbSBGMS44AAgAAQACAAIAAABOAAAAAgAFAAMAAACEAQAAAwACAAIAAABFAAAABAAFAAMAAACcAQAABQABAAEAAAAAAAAABgAFAAEAAAC0AQAAEQAFAAEAAAC8AQAAHwAFAAEAAADEAQAAAAAAACIAAAABAAAAOwAAAAEAAABEEAAAZAAAAIcAAAABAAAALQAAAAEAAABsCQAAZAAAANIEAABkAAAAWiMAAGQAAABBAAAACgAAAP/AAAsID6AXcAEBEQD/2gAC/9k=', 'base64')
-    await routeUploadsToNfsServer(page)
+    await routeToNfsServer(page)
     const registered = page.waitForResponse(response => response.url().endsWith('/kapi/homestation') && (response.request().postData() ?? '').includes('"object.register"'))
     await page.getByTestId('hs-quick-file').setInputFiles({ name: 'shot.bin', mimeType: 'application/octet-stream', buffer: photo })
     const response = await registered
@@ -314,5 +315,57 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await expect(page.getByTestId('hs-profile-list')).toContainText('Testing my HomeStation')
     await expect(page.getByTestId('hs-portal-zone')).toHaveAttribute('href', `http://localhost:${port}/homestation/~zone`)
     expect(errors).toEqual([])
+  })
+
+  test('a friend’s HEIC photo without a bucket reference displays as a decoded JPEG', async ({ page }) => {
+    const nfs = await routeToNfsServer(page)
+    const hello = await page.request.post(`${nfs}/nfs/v1/hello`, { data: { args: {} } })
+    expect(hello.ok()).toBe(true)
+    test.skip(!(await hello.json()).result.repr?.heif, 'requires HEIC conversion on the devnet nfs-server')
+    await page.goto('/homestation?hsDevToken=tok-kai')
+    await page.getByTestId('hs-info-open').click()
+    const text = `A portrait from Kai’s iPhone (${Date.now().toString(36)})`
+    const photo = readFileSync(join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview/portrait_grid.heic'))
+    const registered = page.waitForResponse(response => response.url().endsWith('/kapi/homestation') && response.request().postDataJSON()?.method === 'object.register')
+    await page.getByTestId('hs-quick-file').setInputFiles({ name: 'IMG_1687.HEIC', mimeType: '', buffer: photo })
+    const { result: { objId } } = await (await registered).json() as { result: { objId: string } }
+    await expect(page.getByTestId('hs-quick-attachments').locator('li')).toHaveAttribute('data-status', 'uploaded')
+    await page.getByTestId('hs-quick-text').fill(text)
+    await page.getByTestId('hs-quick-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
+
+    const objectPath = `/home/me/objects/${encodeURIComponent(objId)}`
+    await page.route(url => url.pathname === `${objectPath}/ref`, route => route.fulfill({ status: 404, body: 'not bound' }))
+    const [granted] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === `${objectPath}/save` && response.request().method() === 'POST'),
+      page.goto(`/homestation?${DEV}&fbData=nfsp`),
+    ])
+    expect(granted.ok()).toBe(true)
+    const target = post(page, text)
+    await expect(target.getByTestId('hs-card-publisher')).toHaveText('Kai Wen', { timeout: 45_000 })
+    const image = target.getByTestId('hs-media-grid').locator('img')
+    await expect(image).toHaveAttribute('data-thumb', 'pipeline', { timeout: 30_000 })
+    await expect(image).toHaveAttribute('src', /\/bucket\/v1\/zone\/nfs-server\/_\/preview-cache\//)
+    const size = await image.evaluate(async (element: HTMLImageElement) => {
+      await element.decode()
+      const response = await fetch(element.currentSrc)
+      return { type: response.headers.get('Content-Type'), width: element.naturalWidth, height: element.naturalHeight }
+    })
+    expect(size.type).toBe('image/jpeg')
+    expect(size.height).toBeGreaterThan(size.width)
+    expect(size.width).toBeGreaterThan(0)
+    expect(size.height).toBeLessThanOrEqual(640)
+
+    await page.route('**/nfs/v1/hello', async route => {
+      const response = await route.fetch({ url: `${nfs}/nfs/v1/hello` })
+      const body = await response.json()
+      body.result.features = body.result.features.filter((feature: string) => feature !== 'repr')
+      body.result.repr = { available: false }
+      await route.fulfill({ response, json: body })
+    })
+    await page.reload()
+    const grid = target.getByTestId('hs-media-grid')
+    await expect(grid.locator('[data-thumb="error"]')).toBeVisible()
+    await expect(grid.locator('img')).toHaveCount(0)
   })
 })
