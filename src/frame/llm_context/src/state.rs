@@ -47,8 +47,9 @@ pub struct LLMContextState {
     /// successful inference.
     pub consecutive_errors: u32,
 
-    /// Correction rounds spent on a reply that broke the reply contract
-    /// (`OutputSpec::Json { max_repairs }`), this run.
+    /// Correction rounds spent on the current reply that broke the reply
+    /// contract (`OutputSpec::Json { max_repairs }`); 0 again once a reply
+    /// passes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub output_repairs: u32,
 

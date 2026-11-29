@@ -366,7 +366,7 @@ pub enum ContextOutput {
 }
 ```
 
-**回复契约**（`OutputSpec::Json { max_repairs: Some(n) }`）：最终回复（无工具调用的 assistant 文本）必须是一个 JSON 值（容忍一层 Markdown 代码围栏）、符合 `schema`（`json_check`：JSON Schema 子集——`type`、`enum`、`const`、`properties`、`required`、`additionalProperties`、`items`、`min/maxItems`、`min/maxLength`、`minimum/maximum`、`anyOf/oneOf/allOf`，其余关键字忽略），并通过宿主的 `LLMContextDeps.output_validator`（schema 说不了的检查，如文件存在、计数一致）。不满足时把失败的回复留在历史里，追加一条 user 纠正消息（原因 + schema），再推理一次；每个 run 至多 `n` 次（`LLMContextState.output_repairs`，不计入连续错误）。用完仍不满足返回 `ContextOutput::Invalid`，由宿主决定如何出站。schema 同时作为 provider 原生结构化输出交给 adapter（AICC 映射 Claude `output_config.format` 与 OpenAI `response_format.json_schema`），waist 的校验只是兜底。没有 `max_repairs` 时保持原语义（只解析：`strict` 决定解析失败走 ErrorPolicy 还是原文返回 `Text`）。fork 可以用 `ForkOptions.output` 换掉分支的回复约束（只换约束，不换 system / tools / model，前缀缓存不变）。
+**回复契约**（`OutputSpec::Json { max_repairs: Some(n) }`）：最终回复（无工具调用的 assistant 文本）必须是一个 JSON 值（容忍一层 Markdown 代码围栏）、符合 `schema`（`json_check`：JSON Schema 子集——`type`、`enum`、`const`、`properties`、`required`、`additionalProperties`、`items`、`min/maxItems`、`min/maxLength`、`minimum/maximum`、`anyOf/oneOf/allOf`，其余关键字忽略），并通过宿主的 `LLMContextDeps.output_validator`（schema 说不了的检查，如文件存在、计数一致）。不满足时把失败的回复留在历史里，追加一条 user 纠正消息（原因 + schema），再推理一次；每条回复至多 `n` 次（`LLMContextState.output_repairs`，不计入连续错误；回复满足契约后清零，同一 run 里后来的回复——例如等过任务结果再答——有自己的次数）。用完仍不满足返回 `ContextOutput::Invalid`，由宿主决定如何出站。schema 同时作为 provider 原生结构化输出交给 adapter（AICC 映射 Claude `output_config.format` 与 OpenAI `response_format.json_schema`），waist 的校验只是兜底。没有 `max_repairs` 时保持原语义（只解析：`strict` 决定解析失败走 ErrorPolicy 还是原文返回 `Text`）。fork 可以用 `ForkOptions.output` 换掉分支的回复约束（只换约束，不换 system / tools / model，前缀缓存不变）。
 
 waist **不内置任何 scheduler-specific 复合输出类型**（见 §A.1）。Agent 的 `actions / next_behavior / set_memory` 等字段由 `LLMAgentContext` 在 lowering 时声明为 `Json { schema = BehaviorSchema }`，并在收到 `ContextOutput::Json` 后自己 deserialize（Behavior Loop 模式下这一步已经被 §6 的 `LLMResultParser` 内化）。
 
@@ -982,6 +982,7 @@ run_inner():                              // function call 模式；也是 behav
     ├─> if no tool_calls or ToolMode::None:
     │     reply contract (Json{max_repairs: Some(n)})? parse / json_check / output_validator fail
     │       ⇒ push reply + correction user msg, output_repairs += 1, next inference; n used up ⇒ Done{Invalid}
+    │       pass ⇒ output_repairs = 0 (each reply has its own n)
     │     native `report` tool (hosted)? → tool_checkpoint_hook.validate_report, written to the OUTER state
     │     → Done; strict JSON parse failure ⇒ push output + diagnostic, bump, next inference
     ├─> tool_iterations_left == 0 and not a wrap-up batch (§3.3) → BudgetExhausted(ToolIterations)

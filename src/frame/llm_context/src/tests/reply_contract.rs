@@ -75,8 +75,44 @@ async fn a_mismatch_is_repaired_once() {
     assert!(repair.contains("JSON Schema"), "{repair}");
     assert_eq!(seen[1][seen[1].len() - 2].role, AiRole::Assistant);
     let state = ctx.snapshot().state;
-    assert_eq!(state.output_repairs, 1);
+    assert_eq!(state.output_repairs, 0, "the next reply has its own repair");
     assert_eq!(state.consecutive_errors, 0, "repairs are not errors");
+}
+
+#[tokio::test]
+async fn each_reply_of_a_run_has_its_own_repair() {
+    let llm = Arc::new(ScriptedRecordingLlm::new(vec![
+        text_response("plain words"),
+        text_response(r#"{"reply": "first"}"#),
+    ]));
+    let mut ctx = LLMContext::new(
+        contract_request(),
+        LLMContextDeps::new(llm.clone(), Arc::new(EchoTools)),
+    );
+    let LLMContextOutcome::Done { output, .. } = ctx.run().await else {
+        panic!("expected Done");
+    };
+    assert_eq!(output, ContextOutput::Json { content: json!({"reply": "first"}) });
+
+    let llm = Arc::new(ScriptedRecordingLlm::new(vec![
+        text_response("plain words again"),
+        text_response(r#"{"reply": "second"}"#),
+    ]));
+    let mut resumed = LLMContext::resume(
+        ctx.snapshot(),
+        crate::outcome::ResumeFill::ResumeFromMidRun,
+        LLMContextDeps::new(llm.clone(), Arc::new(EchoTools)),
+    )
+    .unwrap();
+    resumed.inject(crate::deps::Injection {
+        messages: vec![AiMessage::text(AiRole::User, "the task finished")],
+        host: None,
+    });
+    let LLMContextOutcome::Done { output, .. } = resumed.run().await else {
+        panic!("expected Done");
+    };
+    assert_eq!(output, ContextOutput::Json { content: json!({"reply": "second"}) });
+    assert_eq!(llm.seen().len(), 2);
 }
 
 #[tokio::test]

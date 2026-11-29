@@ -1381,10 +1381,16 @@ impl LLMContext {
                 let plain_text = self.accepts_text().await
                     && Self::parse_reply(&text, schema.as_ref()).is_err();
                 match self.check_reply(&text, schema.as_ref()).await {
-                    Ok(value) => ContextOutput::Json { content: value },
-                    Err(_) if plain_text => ContextOutput::Text {
-                        content: text.clone(),
-                    },
+                    Ok(value) => {
+                        self.state.output_repairs = 0;
+                        ContextOutput::Json { content: value }
+                    }
+                    Err(_) if plain_text => {
+                        self.state.output_repairs = 0;
+                        ContextOutput::Text {
+                            content: text.clone(),
+                        }
+                    }
                     Err(error) => {
                         self.deps
                             .worklog

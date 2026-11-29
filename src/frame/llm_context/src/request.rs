@@ -139,9 +139,10 @@ pub enum OutputSpec {
     /// reply must parse, match `schema` (`json_check`, a subset of JSON
     /// Schema) and pass the host's `OutputValidator`. A reply that fails gets
     /// a correction message and another inference, at most `n` times per
-    /// run (`LLMContextState.output_repairs`); after that the raw text is
-    /// returned as `ContextOutput::Invalid` and the host decides. Repairs do
-    /// not count as consecutive errors.
+    /// reply (`LLMContextState.output_repairs`, back to 0 once a reply
+    /// passes, so a later reply of the same run has its own); after that
+    /// the raw text is returned as `ContextOutput::Invalid` and the host
+    /// decides. Repairs do not count as consecutive errors.
     Json {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schema: Option<Value>,

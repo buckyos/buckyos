@@ -2572,7 +2572,7 @@
         },
         "state": {
           "consecutive_errors": 0,
-          "output_repairs": 1,
+          "output_repairs": 0,
           "tool_iterations_left": 4
         }
       },
