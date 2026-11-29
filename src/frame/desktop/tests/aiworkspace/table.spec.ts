@@ -291,6 +291,10 @@ test('a selected column keeps its edge controls while its menu is in use and rel
     await expect(trigger).not.toBeVisible()
   }
   await select()
+  for (const control of [grip, trigger]) {
+    await expect(control).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(control.locator('svg')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  }
   await expect.poll(() => table.getByTestId('aiws-cell-task-44-budget').evaluate((el) => getComputedStyle(el, '::after').borderBottomWidth)).toBe('2px')
   await expect.poll(() => table.evaluate((el) => {
     const bounds = (id: string) => el.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect()
@@ -1032,7 +1036,6 @@ test('a resting canvas table exposes handles and preserves a late-page anchor ac
   const gridBox = (await table.getByRole('grid').boundingBox())!
   const fieldBox = (await table.getByTestId('aiws-th-label').boundingBox())!
   await expect(table.getByTestId('aiws-th-label')).toHaveCSS('width', '60px')
-  expect(Math.abs(fieldBox.x - gridBox.x)).toBeLessThan(4)
   await table.getByTestId('aiws-table-heading-menu-touch-table').click()
   await page.getByTestId('aiws-ctl-menu-table-select').click()
   await expect(table.getByTestId('aiws-row-check-all-touch-table')).toBeVisible()
@@ -1042,6 +1045,14 @@ test('a resting canvas table exposes handles and preserves a late-page anchor ac
   await table.getByTestId('aiws-cell-t238-label').hover()
   const handle = table.getByTestId('aiws-row-handle-t238')
   await expect(handle).toHaveCSS('opacity', '1')
+  await expect(handle).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const idleGrip = (await handle.boundingBox())!
+  const firstCell = table.getByTestId('aiws-cell-t238-label')
+  await expect(firstCell).toHaveCSS('border-left', /^1px solid /)
+  const firstBox = (await firstCell.boundingBox())!
+  expect(Math.abs(idleGrip.x + idleGrip.width / 2 - firstBox.x)).toBeLessThan(1)
+  expect(Math.abs(fieldBox.x - firstBox.x)).toBeLessThan(1)
+  expect(idleGrip.x).toBeGreaterThanOrEqual(gridBox.x - 1)
   await expect(table.getByTestId('aiws-col-handle-label')).toHaveCSS('opacity', '1')
   await expect(table).toHaveAttribute('data-compact', 'true')
   const grid = table.getByRole('grid')
@@ -1125,6 +1136,17 @@ test.describe('iPad grid', () => {
     await expect(frame.getByTestId('aiws-table-touch-table')).toHaveAttribute('data-compact', 'true')
     await tapCenter(grip)
     await expect(grip).toHaveAttribute('aria-pressed', 'true')
+    const columnMenu = grid.getByTestId('aiws-col-menu-label')
+    const menuBox = (await columnMenu.boundingBox())!
+    await page.touchscreen.tap(menuBox.x + menuBox.width / 2, menuBox.y + 2)
+    await expect(page.getByTestId('aiws-ctl-menu-insert-column-before')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await tapCenter(grid.getByTestId('aiws-row-handle-t01'))
+    const rowMenu = await expectRowMenuAtLeft(page, frame, 't01')
+    const rowBox = (await rowMenu.boundingBox())!
+    await page.touchscreen.tap(rowBox.x + 2, rowBox.y + rowBox.height / 2)
+    await expect(page.getByTestId('aiws-ctl-menu-open-record')).toBeVisible()
+    await page.keyboard.press('Escape')
     await fitByTouch()
     await expect(grip).toHaveAttribute('aria-pressed', 'false')
     await tapCenter(header.getByRole('button', { name: 'Label', exact: true }))
@@ -1179,6 +1201,17 @@ test.describe('iPad grid', () => {
     await expect(grid.locator('.aiws-grid-frame')).toHaveAttribute('data-pointer', 'touch')
     await expect(handle).toHaveAttribute('aria-pressed', 'true')
     const rowMenu = await expectRowMenuAtLeft(page, grid, 'task-41')
+    const rowButton = (await rowMenu.boundingBox())!
+    const rowGrip = (await handle.boundingBox())!
+    expect(rowButton.width).toBeGreaterThanOrEqual(44)
+    expect(rowButton.height).toBeGreaterThanOrEqual(44)
+    expect(rowGrip.x - rowButton.x - rowButton.width).toBeGreaterThanOrEqual(6)
+    const firstCell = (await grid.getByTestId('aiws-cell-task-41-title').boundingBox())!
+    expect(Math.abs(rowGrip.x + rowGrip.width / 2 - firstCell.x)).toBeLessThan(1)
+    for (const control of [handle, rowMenu]) {
+      await expect(control).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      await expect(control.locator('svg')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    }
     await expect(grid.getByTestId(/^aiws-row-check-/)).toHaveCount(0)
     await expect(grid.getByTestId('aiws-table-selection-cell-all-tasks')).toHaveCount(0)
     expect(await gridLayoutAtRow(scroller, 'task-41')).toEqual(beforeRowSelection)
@@ -1215,7 +1248,13 @@ test.describe('iPad grid', () => {
     const column = grid.getByTestId('aiws-col-handle-title')
     await column.tap()
     await expect(column).toHaveAttribute('aria-pressed', 'true')
-    await grid.getByTestId('aiws-col-menu-title').tap()
+    const columnMenu = grid.getByTestId('aiws-col-menu-title')
+    const columnButton = (await columnMenu.boundingBox())!
+    const columnGrip = (await column.boundingBox())!
+    expect(columnButton.width).toBeGreaterThanOrEqual(44)
+    expect(columnButton.height).toBeGreaterThanOrEqual(44)
+    expect(columnGrip.y - columnButton.y - columnButton.height).toBeGreaterThanOrEqual(6)
+    await page.touchscreen.tap(columnButton.x + columnButton.width / 2, columnButton.y + 2)
     await page.getByTestId('aiws-ctl-menu-insert-column-before').tap()
     await expect(grid.getByRole('columnheader').first()).toContainText('列 A')
   })

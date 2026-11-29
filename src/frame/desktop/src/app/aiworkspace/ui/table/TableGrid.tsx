@@ -17,6 +17,7 @@ import { TableCell } from './TableCell'
 import { anchorOf, TableMenu, type AnchorRect, type MenuItem } from './TablePop'
 
 const PHONE_ROW_HEIGHT = 44
+const TRACK_MENU_GAP = 8
 type Axis = 'row' | 'column'
 type Side = 'before' | 'after'
 type Track = { axis: Axis; id: string }
@@ -46,7 +47,7 @@ function positionRowMenu(button: HTMLButtonElement | null) {
       const y = bounds.top + bounds.height / 2
       const a = (centerX - x) / halfWidth
       const b = (centerY - y) / halfWidth
-      const transform = `matrix(${a},${b},${-b},${a},${x},${y}) translate(calc(-100% - ${rail.style.left}), -50%)`
+      const transform = `matrix(${a},${b},${-b},${a},${x},${y}) translate(calc(-100% - ${rail.style.left} - var(--track-menu-gap)), -50%)`
       if (transform !== lastTransform) {
         button.style.transform = transform
         lastTransform = transform
@@ -133,21 +134,29 @@ export function TableGrid(props: TableGridProps) {
   const touchControls = coarsePointer || navigator.maxTouchPoints > 0 || touch
   const defaultHeight = touchControls && (showHandles || selection) ? PHONE_ROW_HEIGHT : ROW_HEIGHT
   const controlSize = touchControls ? 44 : 24
-  const headWidth = selection ? controlSize : 0
-  const touchGripWidth = touchControls && showHandles ? controlSize : 0
+  const gripInset = showHandles ? controlSize / 2 : 0
+  const checkWidth = selection ? controlSize : 0
+  const fieldStart = checkWidth + gripInset
+  // In selection mode the checkbox column provides the space to the left of the fields.
+  const headWidth = selection ? fieldStart : 0
+  const gridInset = selection ? 0 : gripInset
   const rowToolsWidth = controlSize * (props.onResizeRow ? 3 : 2)
-  const columnToolsHeight = props.onInsertColumn ? (touchControls ? 68 : 34) : (touchControls ? 60 : 28)
+  const columnToolsHeight = props.onInsertColumn ? controlSize * 1.5 + TRACK_MENU_GAP + 2 : (touchControls ? 60 : 28)
   const railHeight = showHandles ? columnToolsHeight : controlSize
   const headerHeight = (showHandles || selection ? railHeight : 0) + (props.showHeader !== false ? 33 : 0)
   const widthOf = (c: Column, i: number) => {
     const width = preview?.axis === 'column' && preview.id === c.field.field_id ? preview.size : c.width
     if (i !== 0 || !showHandles) return width
     const firstWidth = phone ? Math.min(width, WIDTHS.narrow) : width
-    return Math.max(firstWidth, MIN_WIDTH + touchGripWidth, columns.length === 1 ? rowToolsWidth : 0)
+    return Math.max(firstWidth, MIN_WIDTH + (touchControls ? controlSize : 0), columns.length === 1 ? rowToolsWidth : 0)
   }
   const fieldsWidth = columns.reduce((sum, c, i) => sum + widthOf(c, i), 0)
   const totalWidth = headWidth + (showHandles && !columns.length ? rowToolsWidth : fieldsWidth)
-  const frameStyle = { maxWidth: totalWidth + (props.onInsertColumn ? 20 : 0), '--row-control-size': `${controlSize}px` }
+  const frameStyle = {
+    maxWidth: gridInset + totalWidth + (props.onInsertColumn ? 20 : 0),
+    '--grid-inset': `${gridInset}px`, '--row-grip-inset': `${gripInset}px`,
+    '--row-control-size': `${controlSize}px`, '--track-menu-gap': `${TRACK_MENU_GAP}px`,
+  }
   const rowPreview = preview?.axis === 'row' ? preview : null
   const geometry = useMemo(() => ({
     getItemKey: (i: number) => rows.rows[i]?.record_id ?? i,
@@ -231,10 +240,10 @@ export function TableGrid(props: TableGridProps) {
       const rect = button.getBoundingClientRect(), bounds = root.getBoundingClientRect()
       const scale = bounds.width / (root.offsetWidth || 1) || 1
       if (rect.right > bounds.right) root.scrollLeft += (rect.right - bounds.right) / scale
-      else if (rect.left < bounds.left + headWidth * scale) root.scrollLeft -= (bounds.left + headWidth * scale - rect.left) / scale
+      else if (rect.left < bounds.left + fieldStart * scale) root.scrollLeft -= (bounds.left + fieldStart * scale - rect.left) / scale
     }
     if (request?.action === 'edit') button.click()
-  }, [destination, focusRequest, loaded, rows.total, columns, items, pager, scrollRef, virtualizer, props.editable, headWidth])
+  }, [destination, focusRequest, loaded, rows.total, columns, items, pager, scrollRef, virtualizer, props.editable, fieldStart])
 
   const navigate = (row: number, col: number) => {
     if (row >= 0 && row < rows.total && col >= 0 && col < columns.length) setDestination({ row, col })
@@ -337,7 +346,7 @@ export function TableGrid(props: TableGridProps) {
     <button type="button" className="aiws-track-menu" aria-label={t('aiworkspace.table.grid.actions', { name })} aria-haspopup="menu"
       popover={target.axis === 'row' ? 'manual' : undefined} ref={target.axis === 'row' ? positionRowMenu : undefined}
       aria-expanded={menuOpen(target)} aria-controls={menuOpen(target) ? menuId : undefined}
-      data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-menu-${target.id}`} onClick={(e) => setMenu({ track: target, anchor: anchorOf(e.currentTarget) })}><Menu size={14} /></button>
+      data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-menu-${target.id}`} onClick={(e) => setMenu({ track: target, anchor: anchorOf(e.currentTarget) })}><Menu size={16} /></button>
   )
   const grip = (target: Track, label: string, active: boolean) => (
     <button type="button" className="aiws-track-grip" aria-pressed={active} aria-label={label} title={label} data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-handle-${target.id}`}
@@ -361,7 +370,7 @@ export function TableGrid(props: TableGridProps) {
     }
   }
 
-  const headStyle = (col: Column, i: number) => ({ width: widthOf(col, i), ...(phone && showHandles && i === 0 ? { left: headWidth } : {}) })
+  const headStyle = (col: Column, i: number) => ({ width: widthOf(col, i), ...(phone && showHandles && i === 0 ? { left: fieldStart } : {}) })
   const separator = (target: Track, size: number, label: string, dot: boolean) => (
     <span role="separator" aria-orientation={target.axis === 'column' ? 'vertical' : 'horizontal'} aria-label={label}
       className={`aiws-grid-resize is-${target.axis}${dot ? ' has-dot' : ''}`}
@@ -393,7 +402,7 @@ export function TableGrid(props: TableGridProps) {
         if (cell?.dataset.fieldId) setHoveredField(cell.dataset.fieldId)
       }} onPointerLeave={(e) => { delete e.currentTarget.dataset.near; setHoveredField(null) }}>
       <span className="aiws-grid-help" id={helpId}>{t('aiworkspace.table.grid.keys')}</span>
-      <div ref={scrollRef} className="aiws-table-scroll" style={{ maxHeight: props.maxHeight ?? undefined, scrollPaddingInlineStart: phone ? headWidth + (columns[0] ? widthOf(columns[0], 0) : 0) : headWidth }}
+      <div ref={scrollRef} className="aiws-table-scroll" style={{ maxHeight: props.maxHeight ?? undefined, scrollPaddingInlineStart: phone && columns[0] ? fieldStart + widthOf(columns[0], 0) : checkWidth }}
         onScroll={({ currentTarget }) => {
           const { scrollLeft, scrollTop } = currentTarget
           if (viewportRef) viewportRef.current = { left: scrollLeft, top: scrollTop }
@@ -452,7 +461,7 @@ export function TableGrid(props: TableGridProps) {
                     <label className="aiws-row-check-hit"><input type="checkbox" className="aiws-row-check"
                       aria-label={t('aiworkspace.table.selectRecord', { name: title })} data-testid={`aiws-row-check-${id}`} checked={checked} onChange={(e) => props.onToggle(id, e.target.checked)} /></label>
                   </div>}
-                  {showHandles && <div className="aiws-row-tools" ref={active ? trackControls : undefined} style={{ left: headWidth }}>
+                  {showHandles && <div className="aiws-row-tools" ref={active ? trackControls : undefined} style={{ left: checkWidth }}>
                     {grip({ axis: 'row', id }, t('aiworkspace.table.selectRecord', { name: title }), active)}
                     {active && trackMenu({ axis: 'row', id }, title)}
                     {active && props.onResizeRow && separator({ axis: 'row', id }, item.size, t('aiworkspace.table.grid.resizeRow', { name: title }), true)}
@@ -460,7 +469,7 @@ export function TableGrid(props: TableGridProps) {
                   {columns.map((column, col) => <TableCell key={column.field.field_id} {...props} field={column.field} row={row} rowIndex={item.index} colIndex={col}
                     resizeColumn={!touch && props.columnsEditable ? (event) => resize(event, { axis: 'column', id: column.field.field_id }, widthOf(column, col)) : undefined}
                     activeColumn={track?.axis === 'column' && track.id === column.field.field_id}
-                    width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? headWidth : null} onNavigate={navigate} onTab={tab} onExit={exited}
+                    width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? fieldStart : null} onNavigate={navigate} onTab={tab} onExit={exited}
                     annotation={props.annotations.find((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
                       && mark.payload.target.selector.record_id === id && mark.payload.target.selector.field_id === column.field.field_id)} />)}
                   {!touch && props.onResizeRow && <span className="aiws-grid-resize is-row" style={{ left: headWidth }} aria-hidden="true"
