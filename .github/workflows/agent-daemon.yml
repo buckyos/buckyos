@@ -50,6 +50,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   PYTHONUTF8: '1'
+  TZ: UTC
 
 jobs:
   build:
@@ -74,6 +75,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
+      # buckyos-kit uses the local calendar date for the binary's build number.
+      - name: Use UTC for the Windows build date
+        if: runner.os == 'Windows'
+        run: tzutil /s UTC
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

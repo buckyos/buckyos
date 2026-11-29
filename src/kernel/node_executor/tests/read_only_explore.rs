@@ -110,7 +110,7 @@ fn copy(name: &str, to: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_exploration_reads_on_a_read_only_runtime() {
     let dir = tempfile::Builder::new().prefix("nx-ro").tempdir_in("/tmp").unwrap();
-    let host = dir.path();
+    let host = dir.path().canonicalize().unwrap();
     let work = host.join("work");
     std::fs::create_dir_all(work.join("logs")).unwrap();
     std::fs::write(work.join("notes.txt"), "the port is 9100\n").unwrap();
@@ -237,7 +237,7 @@ async fn an_exploration_reads_on_a_read_only_runtime() {
         println!("{id}: {}", text.chars().take(400).collect::<String>());
     }
     assert!(r.is_finished(), "{r:?} {:?}", sd.state().unwrap().last_error);
-    assert_eq!(sd.binding_opt().unwrap().unwrap().workdir, work.canonicalize().unwrap().display().to_string());
+    assert_eq!(sd.binding_opt().unwrap().unwrap().workdir, work.display().to_string());
     assert!(results["c0"].contains("the port is 9100"), "it reads the files there");
     assert!(results["c4"].contains("disk full"), "paths start from the directory it works in");
     for id in ["c2", "c3", "c6"] {
