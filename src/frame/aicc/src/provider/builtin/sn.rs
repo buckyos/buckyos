@@ -492,16 +492,20 @@ impl CredentialResolver for SnCredentialBroker {
         self.api_key_resolver.resolve(descriptor, reference).await
     }
 
-    async fn invalidate(&self, reference: &CredentialReference) {
+    /// Only a dynamic-login instance (SN, another AICC) has a session to
+    /// retire; an API Key stays as it is.
+    async fn invalidate(&self, reference: &CredentialReference) -> bool {
         let instance = self
             .dynamic_instances
             .read()
             .await
             .get(&reference.reference)
             .map(|instance| instance.runtime.provider_instance_name.clone());
-        if let Some(name) = instance {
-            self.dynamic_resolver.invalidate(&name).await;
-        }
+        let Some(name) = instance else {
+            return false;
+        };
+        self.dynamic_resolver.invalidate(&name).await;
+        true
     }
 }
 
@@ -1047,6 +1051,120 @@ mod tests {
             "credential resolution failed: SN dynamic login failed (fatal)"
         );
         assert!(!error.to_string().contains("secret"));
+    }
+
+    fn dynamic_broker(client: Arc<FakeLoginClient>) -> SnCredentialBroker {
+        SnCredentialBroker::new(
+            Arc::new(StaticCredentialResolver::new(BTreeMap::from([(
+                "secret://sn/api-key".to_owned(),
+                "static-secret".to_owned(),
+            )]))),
+            Arc::new(SnDynamicLoginResolver::with_dependencies(
+                client,
+                Arc::new(FakeClock(AtomicU64::new(1_000))),
+                sn_dynamic_login_profile(),
+            )),
+        )
+    }
+
+    fn bearer_header(credential: &ResolvedCredential) -> String {
+        let mut headers = HeaderMap::new();
+        credential.apply(&mut headers).unwrap();
+        headers[AUTHORIZATION].to_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_refused_dynamic_login_is_retired_and_signs_in_again() {
+        let client = Arc::new(FakeLoginClient {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        });
+        let broker = dynamic_broker(client.clone());
+        let dynamic = dynamic_instance();
+        broker
+            .register_dynamic_instance(dynamic.clone())
+            .await
+            .unwrap();
+        let reference = dynamic.runtime.credential.clone();
+        let descriptor = bearer_credential_descriptor();
+        let first = CredentialResolver::resolve(&broker, &descriptor, &reference)
+            .await
+            .unwrap();
+        assert_eq!(bearer_header(&first), "Bearer dynamic-secret-1");
+        // Cached until refused.
+        CredentialResolver::resolve(&broker, &descriptor, &reference)
+            .await
+            .unwrap();
+        assert_eq!(client.calls.load(Ordering::Acquire), 1);
+
+        assert!(broker.invalidate(&reference).await, "a dynamic login");
+        let again = CredentialResolver::resolve(&broker, &descriptor, &reference)
+            .await
+            .unwrap();
+        assert_eq!(bearer_header(&again), "Bearer dynamic-secret-2");
+        assert_eq!(client.calls.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_login_after_a_refusal_is_not_cached() {
+        let client = Arc::new(FakeLoginClient {
+            calls: AtomicUsize::new(0),
+            fail: true,
+        });
+        let broker = dynamic_broker(client.clone());
+        let dynamic = dynamic_instance();
+        broker
+            .register_dynamic_instance(dynamic.clone())
+            .await
+            .unwrap();
+        let reference = dynamic.runtime.credential.clone();
+        let descriptor = bearer_credential_descriptor();
+        assert!(broker.invalidate(&reference).await);
+        assert!(CredentialResolver::resolve(&broker, &descriptor, &reference)
+            .await
+            .is_err());
+        // The next resolve tries to sign in again instead of replaying the failure.
+        assert!(CredentialResolver::resolve(&broker, &descriptor, &reference)
+            .await
+            .is_err());
+        assert_eq!(client.calls.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_api_key_is_not_a_login_to_redo() {
+        let client = Arc::new(FakeLoginClient {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        });
+        let broker = dynamic_broker(client.clone());
+        broker
+            .register_dynamic_instance(dynamic_instance())
+            .await
+            .unwrap();
+        let api_key = resolve_sn_provider_instance(SnProviderInstanceInput {
+            provider_instance_name: "sn-key",
+            base_url: None,
+            account: None,
+            auth: ProviderAuthConfig::ApiKey {
+                credential_ref: "secret://sn/api-key".to_owned(),
+                credential_kind: None,
+            },
+        })
+        .unwrap();
+        let reference = api_key.runtime.credential.clone();
+        assert!(!broker.invalidate(&reference).await, "an API Key");
+        let credential =
+            CredentialResolver::resolve(&broker, &bearer_credential_descriptor(), &reference)
+                .await
+                .unwrap();
+        assert_eq!(bearer_header(&credential), "Bearer static-secret");
+        assert_eq!(client.calls.load(Ordering::Acquire), 0);
+        // The static resolver alone never has a login to redo either.
+        let static_only = StaticCredentialResolver::new(BTreeMap::from([(
+            "secret://sn/api-key".to_owned(),
+            "static-secret".to_owned(),
+        )]));
+        assert!(!static_only.invalidate(&reference).await);
     }
 
     #[test]

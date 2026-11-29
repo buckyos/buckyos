@@ -259,6 +259,75 @@ fn base_request(api_type: ApiType, exact: &str) -> AiccCall {
         .unwrap_or_else(|error| panic!("{api_type:?} sample request is invalid: {error}"))
 }
 
+/// Image-to-image with every tuning option set, recorded as its own case so
+/// the plain `request` entries stay as they were: each client either maps an
+/// option onto its wire or drops it with a warning, never refuses it.
+fn img2img_params_request(exact: &str) -> AiccCall {
+    AiccCall::from_method_and_params(
+        "image.img2img",
+        json!({
+            "exact_model": exact,
+            "images": [resource("image")],
+            "prompt": "Make it red",
+            "negative_prompt": "blurry",
+            "aspect_ratio": "16:9",
+            "quality": "high",
+            "seed": 42,
+            "strength": 0.6,
+            "output": {"size": "1600x900"}
+        }),
+    )
+    .unwrap()
+}
+
+/// Gemini-only cases, kept apart from the shared samples: text-to-image with
+/// its options at the top level (`size` a K tier), and a chat turn whose
+/// documents are audio, video and a PDF with a title.
+fn gemini_extra_requests(api_type: ApiType, exact: &str) -> Vec<(&'static str, AiccCall)> {
+    match api_type {
+        ApiType::ImageTextToImage => vec![(
+            "txt2img_options",
+            AiccCall::from_method_and_params(
+                "images.generate",
+                json!({
+                    "exact_model": exact,
+                    "prompt": "A blue square",
+                    "size": "2K",
+                    "aspect_ratio": "16:9",
+                    "seed": 7,
+                    "negative_prompt": "blurry",
+                    "quality": "high"
+                }),
+            )
+            .unwrap(),
+        )],
+        ApiType::Llm => {
+            let document = |source: Value, title: Option<&str>| AiContent::Document {
+                source: serde_json::from_value(source).unwrap(),
+                title: title.map(str::to_owned),
+            };
+            let pdf = json!({"kind": "base64", "mime": "application/pdf", "data_base64": base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4")});
+            let mut request = LlmChatInvokeRequest::new(
+                exact,
+                vec![AiMessage::new(
+                    AiRole::User,
+                    vec![
+                        AiContent::Text {
+                            text: "compare".into(),
+                        },
+                        document(resource("audio"), Some("talk")),
+                        document(resource("video"), None),
+                        document(pdf, Some("report.pdf")),
+                    ],
+                )],
+            );
+            request.max_output_tokens = Some(256);
+            vec![("media_documents", AiccCall::ChatCompletionsCreate(request))]
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn history_request(exact: &str, coordinate: &buckyos_api::ProviderStateCoordinate) -> AiccCall {
     let mut request = LlmChatInvokeRequest::new(
         exact,
@@ -932,6 +1001,26 @@ impl ProfileRun<'_> {
                 else {
                     continue;
                 };
+                if *api_type == ApiType::ImageImageToImage {
+                    self.record_request(
+                        snapshot,
+                        format!("{key}|request:img2img_params"),
+                        &exact,
+                        &img2img_params_request(&exact),
+                    )
+                    .await;
+                }
+                if self.profile.provider_profile_id == "gemini" {
+                    for (case, request) in gemini_extra_requests(*api_type, &exact) {
+                        self.record_request(
+                            snapshot,
+                            format!("{key}|request:{case}"),
+                            &exact,
+                            &request,
+                        )
+                        .await;
+                    }
+                }
                 if *api_type != ApiType::Llm {
                     continue;
                 }

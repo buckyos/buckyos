@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "추론 수준 매핑",
   "aiCenter.title": "AI 센터",
   "aiCenter.usage.routeTraceAudit": "경로 감사",
+  "aiCenter.usage.matchingTotal": "조건에 맞는 호출 합계",
   "aiCenter.usage.usageDetail": "사용량 상세 정보",
   "aiCenter.usecases.allGood": "모든 용도에 자체 모델이 있습니다.",
   "aiCenter.usecases.chooseModel": "모델 선택",

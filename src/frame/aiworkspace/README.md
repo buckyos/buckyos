@@ -1201,8 +1201,10 @@ one person's executor never answers another's runs), `zone.fetch` → the execut
 only (`ZONE_READ_ONLY`), under a prefix of `declare.zone` only (`ZONE_NOT_DECLARED`; 权限需求 R34), `ai.image` / `ai.video` → one AICC
 generation with the executor's session (`helper.text_to_image`, `image.img2img` after `route.resolve` when the macro gives reference
 pictures, `helper.video_generate`; a running AICC task is followed in the task manager up to `budget.media_timeout_secs`), whose
-output (a named object) the executor imports with `asset.import_object { obj_id }`: the macro gets a media reference `{ kind,
-object_id, media_type, size, … }`, never the bytes, and writes it with `aiws.result.file(name, media)` — a file result
+output (a named object) the executor imports with `asset.import_object { obj_id, aspect? }` (`aspect`: the shape the picture was asked
+in, its `aspect` or the one a `WxH` `size` gives; a picture more than 5% off it is staged as its centred crop, never scaled, the
+picture as it came staged beside it and named as `original`): the macro gets a media reference `{ kind, object_id, media_type, size,
+width?, height?, original_object_id?, … }`, never the bytes, and writes it with `aiws.result.file(name, media)` — a file result
 `{ object_id }` that staging accepts only for an asset this Workspace has or staged (else the run fails: `… is not a file of this
 Workspace`), re-staged with its sniffed image size and a file name. Generations are cached in `llm_cache` by the request (the hit is
 imported again for the run). Waits for generated media do not count against the macro's time limit. Limits: the smaller of what the
@@ -1868,7 +1870,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `doc.get_changes` | stable | `epoch`, `after_seq`, `limit?`, `filter: { detail: "touched" }?` — each change carries `touched`, and (unless `touched` only) `ops` and the row delta `rows` (D20); `after_seq` below `base_seq` is `BASE_TOO_OLD` |
 | `doc.wait_changes` | stable | `epoch?`, `after_seq`, `timeout_ms?` (long poll) → `epoch`, `head_seq`, `timed_out`, `show_lock`, `server_ms` (unix ms when answering: clients calibrate against half the round trip, 控件机制 TODO G16) |
 | `doc.checkpoint`, `doc.export` | experimental | `mode: "share" \| "personal_backup"`, `self_contained`, `include_notes?`; `doc.export` → `export_id`, `manifest`, `download: { bucket_id, key, version, obj_id, token }` (the package in the owner's `exports` bucket, 7 days; `GET /bucket/v1/<bucket_id>/<key>?token=`) |
-| `asset.import_object` | stable | `workspace_id` and either `bucket_id` + `key` (the uploader's own binding in `user/aiworkspace/<user>/assets`) or `obj_id` (an unbound, ready NDM FileObject the caller may read) → `object_id`, `media_type`, `size`, `expires_at`, `bucket_id`, `key`, `version` (staged under `<workspace_id>/<object_id>` in the owner's `assets` bucket) |
+| `asset.import_object` | stable | `workspace_id` and either `bucket_id` + `key` (the uploader's own binding in `user/aiworkspace/<user>/assets`) or `obj_id` (an unbound, ready NDM FileObject the caller may read), `aspect?` (`W:H`: a PNG / JPEG / WebP more than 5% off it is staged as its centred crop, in its own format — WebP lossless — and answered with `original` `{ object_id, media_type, size, image }`, the picture as it came, staged too; any other picture as it came) → `object_id`, `media_type`, `size`, `image?` `{ width, height }`, `expires_at`, `bucket_id`, `key`, `version` (staged under `<workspace_id>/<object_id>` in the owner's `assets` bucket) |
 | `replica.bootstrap` | internal | → `replica_id`, `epoch`, `head_seq`, `principal`, `prepared_at`, `download` (as `doc.export`) |
 | `print.package` | experimental | `surface_id`, `path_id?` (a free canvas: a presentation path through it), `paper: { name, width_mm, height_mm }` (as printed), `frame_id?` (a PDF Frame), `date`, `locale` → `obj_id` (the print package, a FileObject the caller's App session holds), `size`, `job`, `issues` — see “Printing” |
 | `source.bind_contacts` | experimental | `workspace_id, epoch, entity_id, idempotency_key, mode?`, with `create {parent_id,order_key,name}` or `expect_content_rev` → refresh run or `configured` |

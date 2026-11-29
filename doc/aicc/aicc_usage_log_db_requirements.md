@@ -76,6 +76,7 @@ Table: `aicc_usage_event`
 | `finance_snapshot_json` | TEXT | YES | Optional provider/server reported finance snapshot. Non-authoritative. |
 | `created_at_ms` | INTEGER | NO | Event creation time in Unix milliseconds. |
 | `fallback_from` | TEXT | YES | Set when the usecase's "when unavailable" policy replaced the selected model: the exact model that failed. `provider_model` is the model that actually ran ([aicc_router.md §9.3](aicc_router.md#93-不可用时策略on_unavailable)). |
+| metered dimensions | BIGINT / DOUBLE PRECISION | YES | One column per other metered field of `usage_json`, named as the `AiUsage` field: `cache_read_input_tokens`, `cache_write_input_tokens`, `cache_write_1h_input_tokens`, `reasoning_tokens`, `audio_input_tokens`, `audio_output_tokens`, `image_input_tokens`, `image_output_tokens`, `video_input_tokens`, `video_output_tokens`, `image_units`, `reference_images`, `characters` (BIGINT); `audio_seconds`, `video_seconds`, `compute_seconds`, `megapixels` (DOUBLE PRECISION). Filled from `usage_json` on write (schema 7); events written before keep them only in `usage_json`. The column list is `usage_dimensions` in `frame/aicc/src/storage/mod.rs`. |
 
 Indexes:
 
@@ -130,12 +131,19 @@ Array filter fields use exact multi-value matching. Empty arrays mean no filter 
   - `day`
   - no bucket
 - optional output mode
-  - `summary`: aggregated rows only
-  - `events`: raw usage events
+  - `summary`: `total`, plus grouped / bucketed rows when asked
+  - `events`: `total` and one page of raw usage events
   - `summary_and_events`: both, for debugging
+  - `page`: only one page of raw events and `total_count` (the number of matching events); no aggregate, no `group_by` or `time_bucket`
+  - `groups`: only one page of grouped rows; requires `group_by`, no `time_bucket`
+  - `page` and `groups` let a dashboard load its list, totals and breakdowns as separate requests, so paging one does not recompute the others
 - pagination for raw events
   - `limit`
   - `cursor`
+- pagination for grouped rows (every mode that returns them)
+  - `group_limit` (default and maximum 1000) and `group_offset`
+  - groups are ordered by total tokens, then requests (both descending), then their values; `next_group_offset` is set while more groups remain
+  - `caller_app_id` groups calls without an App, with an empty one or from `system` as `system`, as the filter does
 
 Output:
 
@@ -143,10 +151,14 @@ Output:
 - aggregated usage values
 - `finance_totals`: valid finance snapshots grouped by normalized currency and sorted by currency
 - `finance_complete`: false when any event lacks a valid finance snapshot or a currency subtotal overflows; valid subtotals remain available
+- `credit_total` / `credit_complete`: AI Credit charged; incomplete when a charge is `unpriced` or `unknown_usage`
+- `dimensions`: sums of the metered dimension columns by `AiUsage` field name, over the events that reported each; a field no event reported is absent
 - grouped rows when grouping is set
 - bucketed rows when a time bucket is set
-- raw events when requested
+- raw events when requested, with `total_count` and `execution_states`
 - `next_cursor` when more raw events are available
+- `next_group_offset` when more groups are available
+- `total` is absent in the `page` and `groups` modes
 - zero events return an empty `finance_totals` with `finance_complete=true`
 
 Required common queries:
@@ -173,11 +185,14 @@ For LLM calls it should include token usage when available:
 The token fields must also be copied to top-level columns so SQL can aggregate common statistics without parsing JSON.
 
 For non-token providers, `usage_json` represents usage with `request_units`,
-`image_units`, `audio_seconds`, and `video_seconds`. Token usage additionally records
-cache-read, cache-write, and reasoning token counts. Provider-reported cost remains a
-currency-bearing object. The dedicated SQL projection keeps the stable aggregate
-columns; detailed dimensions remain authoritative in `usage_json` until a concrete
-indexed query requires a schema migration.
+`image_units`, `reference_images`, `characters`, `audio_seconds`, `video_seconds`,
+`compute_seconds`, and `megapixels`. Token usage additionally records cache-read,
+cache-write, reasoning, and per-modality (audio / image / video, input and output) token
+counts. The full field set is `buckyos_api::AiUsage`. A Provider-reported cost is the
+number `reported_cost`, in the currency the Provider Rules' `reported_cost` declaration
+names; `cost` is the Provider cost AICC settled the call at. The dedicated SQL projection keeps the stable aggregate
+columns and one column per metered dimension (§6); `usage_json` keeps the full
+object.
 
 ## 9. Finance Snapshot Semantics
 

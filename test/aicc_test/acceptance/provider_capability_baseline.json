@@ -1311,7 +1311,8 @@
       "provider_driver": "google-gemini",
       "provider_profile_id": "gemini",
       "protocol_adapter_ids": [
-        "gemini-interactions"
+        "gemini-interactions",
+        "gemini-generate-content"
       ],
       "model_driver_ids": [
         "google-gemini"

@@ -208,15 +208,10 @@ impl TryFrom<ProtocolOutput> for ExecutionOutput {
     type Error = AiccError;
 
     fn try_from(value: ProtocolOutput) -> Result<Self, Self::Error> {
-        let usage_empty = value.usage.as_ref().is_none_or(|usage| {
-            usage.input_tokens.is_none()
-                && usage.output_tokens.is_none()
-                && usage.total_tokens.is_none()
-                && usage.image_units.is_none()
-                && usage.audio_seconds.is_none()
-                && usage.video_seconds.is_none()
-                && usage.request_units.is_none()
-        });
+        let usage_empty = value
+            .usage
+            .as_ref()
+            .is_none_or(|usage| *usage == AiUsage::default());
         let usage = if usage_empty {
             log::warn!(
                 "provider completed successfully without usage; billing for this completion is unknown"
@@ -256,9 +251,39 @@ pub(crate) struct PinnedProviderTask {
     /// The exact model the usecase's unavailable policy replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_from: Option<String>,
+    /// Length of a speech recognition input, read from its bytes; it stands
+    /// in for the duration when the Provider reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_audio_seconds: Option<f64>,
+}
+
+/// Seconds of the audio a speech recognition call sends, when its bytes are
+/// in this process (a URL handed over as is is never fetched for this).
+fn measured_input_audio_seconds(call: &ResolvedProviderCall) -> Option<f64> {
+    let buckyos_api::AiccCall::AudioSpeechRecognition(request) = &call.input.canonical_request
+    else {
+        return None;
+    };
+    let resource = call.context.materialized_resource(&request.audio).ok()?;
+    if resource.bytes.is_empty() {
+        return None;
+    }
+    crate::media::probe(&resource.bytes)
+        .ok()
+        .filter(|facts| facts.has_audio)?
+        .duration_seconds
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
 }
 
 impl PinnedProviderTask {
+    /// Usage dimensions the Provider left out but this call measured itself.
+    fn fill_measured_usage(&self, output: &mut ProtocolOutput) {
+        if let Some(seconds) = self.input_audio_seconds {
+            let usage = output.usage.get_or_insert_with(AiUsage::default);
+            usage.audio_seconds = usage.audio_seconds.or(Some(seconds));
+        }
+    }
+
     fn completion_cost(&self, usage: &AiUsage) -> Option<AiCost> {
         if let (Some(currency), Some(amount)) = (&self.reported_cost_currency, usage.reported_cost)
         {
@@ -290,6 +315,7 @@ impl PinnedProviderTask {
             reported_cost_currency: call.reported_cost_currency.clone(),
             charge: None,
             fallback_from: call.fallback_from.clone(),
+            input_audio_seconds: measured_input_audio_seconds(call),
         })
     }
 }
@@ -560,10 +586,8 @@ fn unit_count(unit: PricingUnit, usage: &AiUsage) -> Option<f64> {
         PricingUnit::VideoSecond => usage.video_seconds?,
         PricingUnit::Character => usage.characters? as f64,
         PricingUnit::ReferenceImage => usage.reference_images? as f64,
-        // Billable by compute-second or megapixel (for example fal.ai); the
-        // vocabulary is expressible but no adapter reports these counters yet,
-        // so the cost stays unresolved rather than wrong.
-        PricingUnit::Second | PricingUnit::Megapixel => return None,
+        PricingUnit::Second => usage.compute_seconds?,
+        PricingUnit::Megapixel => usage.megapixels?,
     })
 }
 
@@ -2576,9 +2600,10 @@ impl ExecutionEngine {
         task_id: &str,
         scope: &IdempotencyScope,
         binding: PinnedProviderTask,
-        output: ProtocolOutput,
+        mut output: ProtocolOutput,
     ) -> Result<ExecutionReceipt, AiccError> {
         self.providers.release_native_inputs(&binding, false).await;
+        binding.fill_measured_usage(&mut output);
         let finance_snapshot = self
             .providers
             .completion_cost(&binding, &output)
@@ -3679,23 +3704,7 @@ pub(crate) mod tests {
         AiUsage {
             input_tokens: Some(input_tokens),
             output_tokens: Some(output_tokens),
-            total_tokens: None,
-            cache_read_input_tokens: None,
-            cache_write_input_tokens: None,
-            cache_write_1h_input_tokens: None,
-            reasoning_tokens: None,
-            image_units: None,
-            audio_seconds: None,
-            video_seconds: None,
-            reference_images: None,
-            request_units: None,
-            characters: None,
-            audio_input_tokens: None,
-            image_input_tokens: None,
-            audio_output_tokens: None,
-            image_output_tokens: None,
-            reported_cost: None,
-            cost: None,
+            ..Default::default()
         }
     }
 
@@ -6430,6 +6439,223 @@ mod billing_boundary_tests {
                 amount: 0.25,
                 currency: "CNY".into()
             })
+        );
+    }
+
+    use super::tests::call;
+    use buckyos_api::AiccCall;
+
+    fn speech_call(audio: &[u8]) -> ResolvedProviderCall {
+        let source = buckyos_api::ResourceRef::base64("audio/wav".into(), "AA==".into());
+        let mut call = call("asr");
+        call.api_type = ApiType::AudioSpeechRecognition;
+        call.input.canonical_request = AiccCall::AudioSpeechRecognition(
+            buckyos_api::AudioSpeechRecognitionRequest::new("model@asr", source.clone()),
+        );
+        call.context.resources.insert(
+            crate::resource::ResourceKey::from_ref(&source).into_string(),
+            crate::protocol::MaterializedResource::new(audio.to_vec(), "audio/wav", None).unwrap(),
+        );
+        call
+    }
+
+    #[test]
+    fn speech_input_length_fills_a_missing_duration_and_never_overrides_the_provider() {
+        const WAV: &[u8] =
+            include_bytes!("../../../../../test/jarvis_media_dv/assets/audio_speech.wav");
+        let measured = crate::media::probe(WAV).unwrap().duration_seconds.unwrap();
+        let binding = PinnedProviderTask::from_call(1, &speech_call(WAV)).unwrap();
+        assert_eq!(binding.input_audio_seconds, Some(measured));
+
+        let mut output = ProtocolOutput {
+            value: json!({"text": "hello"}),
+            usage: Some(AiUsage::request_units(1)),
+            artifacts: Vec::new(),
+        };
+        binding.fill_measured_usage(&mut output);
+        assert_eq!(output.usage.as_ref().unwrap().audio_seconds, Some(measured));
+        let pricing = PinnedPricingSnapshot::from_pricing(
+            &serde_json::from_value(json!({"currency":"USD","unit":"audio_second","amount":0.01}))
+                .unwrap(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            (pricing.completion_cost(output.usage.as_ref().unwrap()).unwrap().amount
+                - measured * 0.01)
+                .abs()
+                < 1e-12
+        );
+
+        output.usage.as_mut().unwrap().audio_seconds = Some(2.5);
+        binding.fill_measured_usage(&mut output);
+        assert_eq!(output.usage.unwrap().audio_seconds, Some(2.5));
+
+        let mut bare = ProtocolOutput {
+            value: json!({"text": "hello"}),
+            usage: None,
+            artifacts: Vec::new(),
+        };
+        binding.fill_measured_usage(&mut bare);
+        assert_eq!(bare.usage.unwrap().audio_seconds, Some(measured));
+
+        assert_eq!(
+            PinnedProviderTask::from_call(1, &speech_call(b"not audio"))
+                .unwrap()
+                .input_audio_seconds,
+            None
+        );
+        assert_eq!(
+            PinnedProviderTask::from_call(1, &call("llm"))
+                .unwrap()
+                .input_audio_seconds,
+            None
+        );
+    }
+
+    /// OpenRouter's image endpoint answering with `usage.cost` (or not).
+    async fn openrouter_image_usage(cost: Option<f64>) -> AiUsage {
+        let mut usage = json!({"prompt_tokens": 1000, "completion_tokens": 2000, "total_tokens": 3000});
+        if let Some(cost) = cost {
+            usage["cost"] = json!(cost);
+        }
+        let body = json!({"data": [{"b64_json": "aW1hZ2U=", "media_type": "image/png"}], "usage": usage});
+        let codec = crate::protocol::builtin_codecs_for_test()
+            .codec(
+                "openrouter-native",
+                crate::protocol::OPENROUTER_IMAGES_OPERATION_ID,
+                ApiType::ImageTextToImage,
+            )
+            .unwrap();
+        let response = crate::protocol::HttpResponse {
+            status: reqwest::StatusCode::OK,
+            headers: reqwest::header::HeaderMap::new(),
+            body: bytes::Bytes::from(serde_json::to_vec(&body).unwrap()),
+            request_id: "openrouter-image".into(),
+            retry_after: None,
+        };
+        let crate::protocol::ProtocolExecution::Immediate(output) =
+            codec.decode(response).await.unwrap()
+        else {
+            panic!("expected an immediate image result")
+        };
+        output.usage.unwrap()
+    }
+
+    /// The Credit charged for an OpenRouter image under `prices`, following
+    /// the admission order: a price list entry, else the Provider's cost.
+    fn openrouter_image_credit(
+        prices: &crate::policy::PriceList,
+        binding: &PinnedProviderTask,
+        usage: &AiUsage,
+    ) -> (i64, buckyos_api::CreditChargeStatus) {
+        use crate::policy::pricing::PinnedCreditKind;
+        let model = crate::policy::InventoryModel {
+            exact_model: "google/gemini-3-pro-image@openrouter".into(),
+            provider_instance_name: "openrouter".into(),
+            provider_model_id: "google/gemini-3-pro-image".into(),
+            variant: None,
+            model_driver_id: "gemini".into(),
+            origin_model_id: "gemini-3-pro-image".into(),
+            provider_cost: binding
+                .reported_cost_currency
+                .clone()
+                .map(|currency| crate::policy::ProviderCostInfo {
+                    currency,
+                    zero: false,
+                }),
+        };
+        let kind = match prices.unit_price(&model) {
+            crate::policy::UnitPrice::Credit { entry, .. } => PinnedCreditKind::Credit {
+                entry_key: entry.entry_key.clone(),
+                snapshot: PinnedPricingSnapshot::from_pricing(
+                    &entry.pricing,
+                    None,
+                    std::time::SystemTime::now(),
+                )
+                .unwrap()
+                .unwrap(),
+            },
+            crate::policy::UnitPrice::ProviderCost { currency, rate } => {
+                PinnedCreditKind::ProviderCost { currency, rate }
+            }
+            crate::policy::UnitPrice::None => PinnedCreditKind::Unpriced,
+        };
+        crate::policy::PinnedCreditPrice {
+            kind,
+            provider_coefficient: 1.0,
+            model_coefficient: 1.0,
+        }
+        .charge(usage, binding.completion_cost(usage).as_ref())
+    }
+
+    #[tokio::test]
+    async fn provider_reported_costs_become_credit_unless_a_price_entry_or_no_cost_says_otherwise() {
+        use buckyos_api::CreditChargeStatus;
+        let catalog = crate::settings::MetadataSources {
+            builtin: crate::settings::load_builtin_metadata().unwrap(),
+            ..Default::default()
+        }
+        .build_snapshot(
+            crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
+            &crate::catalog::CatalogBuildOptions::default(),
+        )
+        .unwrap();
+        let declared = catalog
+            .provider_rules("openrouter")
+            .and_then(|rules| rules.reported_cost.as_ref())
+            .and_then(|policy| policy.currency_for("https://openrouter.ai/api/v1"));
+        assert_eq!(declared.as_deref(), Some("USD"));
+        let mut call = call("openrouter");
+        call.reported_cost_currency = declared;
+        let binding = PinnedProviderTask::from_call(1, &call).unwrap();
+        let mut prices = crate::policy::PriceList::default();
+        prices.credit_rates.insert("USD".into(), 100.0);
+
+        let reported = openrouter_image_usage(Some(0.04)).await;
+        assert_eq!(reported.reported_cost, Some(0.04));
+        assert!(reported.cost.is_none());
+        assert_eq!(
+            openrouter_image_credit(&prices, &binding, &reported),
+            (4_000_000, CreditChargeStatus::Charged)
+        );
+
+        let mut with_entry = prices.clone();
+        let entry = crate::policy::pricing::StoredPrice {
+            entry_key: "model:gemini:gemini-3-pro-image".into(),
+            pricing: crate::policy::pricing::pricing_from_api(&json!({"unit": "image", "amount": 2}))
+                .unwrap(),
+            note: None,
+            updated_by: "admin".into(),
+            updated_at_ms: 0,
+        };
+        with_entry.entries.insert(entry.entry_key.clone(), entry);
+        assert_eq!(
+            openrouter_image_credit(&with_entry, &binding, &reported),
+            (2_000_000, CreditChargeStatus::Charged)
+        );
+
+        let unreported = openrouter_image_usage(None).await;
+        assert!(unreported.reported_cost.is_none());
+        assert_eq!(
+            openrouter_image_credit(&prices, &binding, &unreported),
+            (0, CreditChargeStatus::Unpriced)
+        );
+        let mut token_priced = binding.clone();
+        token_priced.pricing = PinnedPricingSnapshot::from_pricing(
+            &serde_json::from_value(
+                json!({"currency": "USD", "input_token": 0.000001, "output_token": 0.000002}),
+            )
+            .unwrap(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            openrouter_image_credit(&prices, &token_priced, &unreported),
+            (500_000, CreditChargeStatus::Charged)
         );
     }
 }

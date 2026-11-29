@@ -412,10 +412,12 @@ pub fn hand_edited(e: &EntityRow, generated_rev: u64) -> bool {
 
 /// Run codes that send a wish back to coding: the macro failed, its code changed, or it no longer fits its inputs.
 const CODING_CODES: &[&str] = &["PROGRAM_FAILED", "MACRO_CODE_CHANGED", "NEEDS_CODING"];
-/// Run codes that say the wish cannot run here now (permissions, AI policy or Credit, execution environment).
+/// Run codes that say the wish cannot run here now (permissions, AI policy or Credit, AI configuration: no model takes the
+/// request or the model does not support it, execution environment).
 const CANNOT_RUN_CODES: &[&str] = &[
-    "AI_QUOTA_EXHAUSTED", "AI_CREDIT_INSUFFICIENT", "AI_RESOURCE_NOT_PERMITTED", "AI_ATTRIBUTION_UNAVAILABLE", "AI_UNAVAILABLE",
-    "EXECUTION_CONTEXT_MISSING", "SNAPSHOT_TOO_LARGE", "PERMISSION_DENIED", "ACCESS_DENIED",
+    "AI_QUOTA_EXHAUSTED", "AI_CREDIT_INSUFFICIENT", "AI_RESOURCE_NOT_PERMITTED", "AI_ATTRIBUTION_UNAVAILABLE", "AI_NO_CANDIDATE_MODEL",
+    "AI_UNSUPPORTED_OPERATION", "AI_POLICY_DENIED", "AI_UNAVAILABLE", "EXECUTION_CONTEXT_MISSING", "SNAPSHOT_TOO_LARGE", "PERMISSION_DENIED",
+    "ACCESS_DENIED",
 ];
 
 fn run_code(run: &Value) -> Option<&str> {
@@ -668,6 +670,11 @@ mod tests {
         assert_eq!(main_of(&g, &failed("INVALID_OPERATION", Some("PROGRAM_FAILED"))).0, "needs_coding");
         // cannot run: permissions, AI quota, execution environment — by code when there is no sub code
         for code in ["PERMISSION_DENIED", "EXECUTION_CONTEXT_MISSING", "SNAPSHOT_TOO_LARGE"] {
+            assert_eq!(main_of(&f, &failed(code, None)), s("cannot_run", "fix", false), "{code}");
+        }
+        // an AI refusal: as the sub code of the service's run (the macro's call), or as the code a browser run reports
+        for code in ["AI_NO_CANDIDATE_MODEL", "AI_UNSUPPORTED_OPERATION", "AI_POLICY_DENIED", "AI_CREDIT_INSUFFICIENT", "AI_UNAVAILABLE"] {
+            assert_eq!(main_of(&f, &failed("DEPENDENCY_UNAVAILABLE", Some(code))), s("cannot_run", "fix", false), "{code}");
             assert_eq!(main_of(&f, &failed(code, None)), s("cannot_run", "fix", false), "{code}");
         }
         // any other failure (a failed error-level check included) leaves the state to what the wish is: here current

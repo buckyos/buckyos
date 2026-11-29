@@ -287,8 +287,12 @@ async fn schema_five_preserves_existing_policy_id_version_and_subject() {
          enabled INTEGER, version BIGINT, created_by TEXT, created_at_ms BIGINT, updated_by TEXT, updated_at_ms BIGINT)",
         "INSERT INTO aicc_policy VALUES ('pol_1','admin','group:students','{}',1,7,'alice',10,'bob',15)",
         "UPDATE aicc_schema_meta SET schema_version=5 WHERE schema_key='aicc'",
-    ] {
-        db.pool.execute(sql).await.unwrap();
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(crate::storage::drop_usage_dimension_columns())
+    {
+        db.pool.execute(sql.as_str()).await.unwrap();
     }
     db.init_schema().await.unwrap();
     let catalog = db.policy_catalog().await.unwrap();

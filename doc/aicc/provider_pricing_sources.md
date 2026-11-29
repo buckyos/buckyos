@@ -27,8 +27,9 @@ Provider Rules；缺失时宁可 unknown，也不使用未经确认的价格。
 
 1. 与地区、账号套餐或 credits/units 折算绑定的价格；
 2. 需要同时按多个维度分档、单一 `tiers` 表达不了的价格；
-3. `second` / `megapixel` 计价：口径可以声明，但当前没有 adapter 上报对应 usage 计数器，
-   `completion_cost` 返回 unknown，不会算成 0；
+3. `megapixel` 计价：口径可以声明，但当前没有 adapter 上报 `megapixels`（fal 的队列结果里没有这一项），
+   `completion_cost` 返回 unknown，不会算成 0。`second` 按 `compute_seconds` 结算，目前只有 fal 上报
+   （完成状态的 `metrics.inference_time`）；
 4. 按次计费的 `tiers`：档位只在 token 计量下参与选档。
 
 ## Provider 价格核验入口

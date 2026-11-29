@@ -30,7 +30,7 @@ pub(crate) fn openrouter_responses_adapter() -> (AdapterDescriptor, CodecRegistr
 /// OpenRouter's own endpoints: speech, images, music through its audio chat
 /// output, decisions and video jobs.
 pub(crate) fn openrouter_native_adapter() -> (AdapterDescriptor, CodecRegistration) {
-    let (openai_operations, _) = super::openai_responses::openai_platform_registration(None);
+    let (openai_operations, _) = super::openai_responses::openai_platform_registration();
     let speech = openai_operations
         .get(OPENAI_AUDIO_SPEECH_OPERATION_ID)
         .expect("OpenAI speech operation must exist")

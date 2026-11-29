@@ -204,6 +204,12 @@ impl RuntimeProviderExecutionPort {
         mentions_media_ref && mentions_invalid_ref
     }
 
+    /// The Provider refused the credential before it reported any usage: a
+    /// billed attempt is never repeated.
+    fn is_credential_rejection(error: &ProtocolError) -> bool {
+        error.kind == ProtocolErrorKind::Authentication && error.usage.is_none()
+    }
+
     fn has_passthrough_url(call: &ResolvedProviderCall) -> bool {
         call.resource_requirements.iter().any(|requirement| {
             matches!(requirement.resource, buckyos_api::ResourceRef::Url { .. })
@@ -883,7 +889,9 @@ impl RuntimeProviderExecutionPort {
                     ArtifactSpec {
                         name,
                         mime: mime.clone(),
-                        attributes: Map::new(),
+                        attributes: crate::resource::audio_format_attributes(
+                            previous_metadata.as_ref(),
+                        ),
                         embedding: None,
                     },
                 )
@@ -1771,27 +1779,37 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                 Err(error) => result = Err(ProviderStartFailure::before_accept(error, false)),
             }
         }
-        if attempted_call.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID
-            && result.as_ref().err().is_some_and(|failure| {
-                failure.error.kind == ProtocolErrorKind::Authentication
-            })
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(|failure| Self::is_credential_rejection(&failure.error))
         {
-            // The other AICC refused the session or token: a cross-Zone login
-            // signs in again, once (§4.14); a refused API key fails again.
+            // The Provider refused the session: a dynamic login (SN, another
+            // AICC's cross-Zone login, §4.14) signs in again and the same
+            // Provider and model are called once more with the new credential;
+            // a static API Key would only be refused again.
             let snapshot = self.runtime.capture().await;
             if let Some(provider) = snapshot.providers.get(&call.provider_instance_name) {
-                provider.credential_rejected().await;
-                if let Ok(credential) = provider
-                    .resolve_client_credential(&attempted_call.protocol_adapter_id)
-                    .await
-                {
-                    log::warn!(
-                        "upstream AICC refused the credential; signing in again once: provider={} model={}",
-                        call.provider_instance_name,
-                        call.exact_model
-                    );
-                    attempted_call.context.credential = Some(credential);
-                    result = self.start_once(&attempted_call, &cancellation).await;
+                if provider.credential_rejected().await {
+                    match provider
+                        .resolve_client_credential(&attempted_call.protocol_adapter_id)
+                        .await
+                    {
+                        Ok(credential) => {
+                            log::warn!(
+                                "Provider refused the dynamic login; signing in again once: provider={} model={}",
+                                call.provider_instance_name,
+                                call.exact_model
+                            );
+                            attempted_call.context.credential = Some(credential);
+                            result = self.start_once(&attempted_call, &cancellation).await;
+                        }
+                        Err(error) => log::warn!(
+                            "Provider refused the dynamic login and signing in again failed: provider={} error={}",
+                            call.provider_instance_name,
+                            error
+                        ),
+                    }
                 }
             }
         }
@@ -2115,30 +2133,39 @@ fn merge_native_result_usage(
     status_usage: Option<buckyos_api::AiUsage>,
     fallback_video_seconds: Option<f64>,
 ) {
-    let reported_cost = status_usage.as_ref().and_then(|usage| usage.reported_cost);
-    let settled_cost = status_usage.as_ref().and_then(|usage| usage.cost.clone());
-    let video_seconds = status_usage
-        .and_then(|usage| usage.video_seconds)
-        .or(fallback_video_seconds);
-    if reported_cost.is_none() && settled_cost.is_none() && video_seconds.is_none() {
+    let mut status = status_usage.unwrap_or_default();
+    status.video_seconds = status.video_seconds.or(fallback_video_seconds);
+    if status == buckyos_api::AiUsage::default() {
         return;
     }
     let usage = output.usage.get_or_insert_with(Default::default);
-    if usage.reported_cost.is_none() {
-        usage.reported_cost = reported_cost;
+    macro_rules! fill {
+        ($($field:ident),*) => {
+            let buckyos_api::AiUsage { $($field),* } = status;
+            $(if usage.$field.is_none() {
+                usage.$field = $field;
+            })*
+        };
     }
-    if usage.cost.is_none() {
-        usage.cost = settled_cost;
-    }
-    if usage.video_seconds.is_none() {
-        usage.video_seconds = video_seconds;
-    }
+    fill!(input_tokens, output_tokens, total_tokens, cache_read_input_tokens,
+        cache_write_input_tokens, cache_write_1h_input_tokens, reasoning_tokens,
+        audio_input_tokens, image_input_tokens, video_input_tokens, audio_output_tokens,
+        image_output_tokens, video_output_tokens, image_units, audio_seconds, video_seconds,
+        reference_images, request_units, characters, compute_seconds, megapixels,
+        reported_cost, cost);
 }
 
 fn merge_continuation_usage(target: &mut buckyos_api::AiUsage, source: buckyos_api::AiUsage) -> Result<(), ProtocolError> {
+    let buckyos_api::AiUsage {
+        input_tokens, output_tokens, total_tokens, cache_read_input_tokens,
+        cache_write_input_tokens, cache_write_1h_input_tokens, reasoning_tokens,
+        audio_input_tokens, image_input_tokens, video_input_tokens, audio_output_tokens,
+        image_output_tokens, video_output_tokens, image_units, reference_images, request_units,
+        characters, audio_seconds, video_seconds, compute_seconds, megapixels, reported_cost, cost,
+    } = source;
     macro_rules! add {
         ($($field:ident),*) => {$(
-            target.$field = match (target.$field, source.$field) {
+            target.$field = match (target.$field, $field) {
                 (None, None) => None,
                 (left, right) => Some(left.unwrap_or(0).checked_add(right.unwrap_or(0))
                     .ok_or_else(|| ProtocolError::invalid_response("continuation usage overflow"))?),
@@ -2147,19 +2174,20 @@ fn merge_continuation_usage(target: &mut buckyos_api::AiUsage, source: buckyos_a
     }
     add!(input_tokens, output_tokens, total_tokens, cache_read_input_tokens,
         cache_write_input_tokens, cache_write_1h_input_tokens, reasoning_tokens,
-        audio_input_tokens, image_input_tokens, audio_output_tokens, image_output_tokens,
-        image_units, request_units, characters);
+        audio_input_tokens, image_input_tokens, video_input_tokens, audio_output_tokens,
+        image_output_tokens, video_output_tokens, image_units, reference_images, request_units,
+        characters);
     macro_rules! add_float {
         ($($field:ident),*) => {$(
-            if source.$field.is_some() {
-                let sum = target.$field.unwrap_or(0.0) + source.$field.unwrap_or(0.0);
+            if let Some(value) = $field {
+                let sum = target.$field.unwrap_or(0.0) + value;
                 if !sum.is_finite() { return Err(ProtocolError::invalid_response("continuation usage overflow")); }
                 target.$field = Some(sum);
             }
         )*};
     }
-    add_float!(audio_seconds, video_seconds, reported_cost);
-    if let Some(cost) = source.cost {
+    add_float!(audio_seconds, video_seconds, compute_seconds, megapixels, reported_cost);
+    if let Some(cost) = cost {
         if let Some(target_cost) = target.cost.as_mut() {
             if target_cost.currency != cost.currency {
                 return Err(ProtocolError::invalid_response("continuation usage currency mismatch"));
@@ -2368,6 +2396,43 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unbilled_credential_refusal_signs_in_again() {
+        let refused = ProtocolError::new(
+            ProtocolErrorKind::Authentication,
+            "OpenAI HTTP 401 Unauthorized",
+        );
+        assert!(RuntimeProviderExecutionPort::is_credential_rejection(
+            &refused
+        ));
+
+        // The Provider reported usage with the refusal: the attempt is billed
+        // and is never repeated.
+        let mut billed = ProtocolError::new(ProtocolErrorKind::Authentication, "unauthorized");
+        billed.usage = Some(buckyos_api::AiUsage {
+            input_tokens: Some(12),
+            ..Default::default()
+        });
+        assert!(!RuntimeProviderExecutionPort::is_credential_rejection(
+            &billed
+        ));
+        billed.usage = Some(buckyos_api::AiUsage::default());
+        assert!(!RuntimeProviderExecutionPort::is_credential_rejection(
+            &billed
+        ));
+
+        for kind in [
+            ProtocolErrorKind::ProviderRejected,
+            ProtocolErrorKind::Timeout,
+            ProtocolErrorKind::InvalidRequest,
+            ProtocolErrorKind::Transport,
+        ] {
+            assert!(!RuntimeProviderExecutionPort::is_credential_rejection(
+                &ProtocolError::new(kind, "unauthorized")
+            ));
+        }
+    }
+
+    #[test]
     fn url_fallback_requires_an_explicit_resource_rejection() {
         for error in [
             ProtocolError::invalid_request("input image URL is inaccessible"),
@@ -2449,4 +2514,60 @@ mod tests {
         assert_eq!(target.cost.as_ref().unwrap().amount, 0.02);
         assert!(merge_continuation_usage(&mut target,buckyos_api::AiUsage {
             cost:Some(buckyos_api::AiCost::new(1.0,"CNY")),..Default::default()}).is_err());
+    }
+
+    #[test]
+    fn continuation_usage_adds_every_media_dimension() {
+        let source = buckyos_api::AiUsage {
+            reference_images: Some(1),
+            video_input_tokens: Some(3),
+            video_output_tokens: Some(5),
+            compute_seconds: Some(0.25),
+            megapixels: Some(2.0),
+            reported_cost: Some(0.5),
+            ..Default::default()
+        };
+        let mut target = buckyos_api::AiUsage::default();
+        merge_continuation_usage(&mut target, source.clone()).unwrap();
+        merge_continuation_usage(&mut target, source).unwrap();
+        assert_eq!(target.reference_images, Some(2));
+        assert_eq!(target.video_input_tokens, Some(6));
+        assert_eq!(target.video_output_tokens, Some(10));
+        assert_eq!(target.compute_seconds, Some(0.5));
+        assert_eq!(target.megapixels, Some(4.0));
+        assert_eq!(target.reported_cost, Some(1.0));
+        assert_eq!(target.input_tokens, None);
+    }
+
+    #[test]
+    fn native_result_usage_fills_every_dimension_the_result_lacks() {
+        let mut output = ProtocolOutput {
+            value: Value::Null,
+            usage: Some(buckyos_api::AiUsage {
+                image_units: Some(1),
+                request_units: Some(1),
+                ..Default::default()
+            }),
+            artifacts: Vec::new(),
+        };
+        merge_native_result_usage(
+            &mut output,
+            Some(buckyos_api::AiUsage {
+                compute_seconds: Some(3.42),
+                megapixels: Some(1.5),
+                audio_seconds: Some(6.9),
+                input_tokens: Some(12),
+                image_units: Some(4),
+                request_units: Some(2),
+                ..Default::default()
+            }),
+            None,
+        );
+        let usage = output.usage.unwrap();
+        assert_eq!(usage.compute_seconds, Some(3.42));
+        assert_eq!(usage.megapixels, Some(1.5));
+        assert_eq!(usage.audio_seconds, Some(6.9));
+        assert_eq!(usage.input_tokens, Some(12));
+        assert_eq!(usage.image_units, Some(1));
+        assert_eq!(usage.request_units, Some(1));
     }

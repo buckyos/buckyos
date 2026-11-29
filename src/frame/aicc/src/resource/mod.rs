@@ -511,12 +511,24 @@ impl MaterializedResource {
         if self.url.is_none() {
             validate_resource_file_name(self.metadata.file_name.as_deref())?;
         }
+        let audio_format = |name: &str| {
+            self.metadata
+                .attributes
+                .get(name)
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value > 0)
+        };
+        let audio_sample_rate = audio_format(AUDIO_SAMPLE_RATE_ATTRIBUTE);
+        let audio_channels = audio_format(AUDIO_CHANNELS_ATTRIBUTE);
         Ok(CodecResourceParts {
             key: self.key,
             bytes: self.bytes,
             mime,
             file_name: self.metadata.file_name,
             url: self.url,
+            audio_sample_rate,
+            audio_channels,
         })
     }
 
@@ -542,6 +554,9 @@ pub(crate) struct CodecResourceParts {
     pub mime: Option<String>,
     pub file_name: Option<String>,
     pub url: Option<String>,
+    /// Stated sampling format of a stored raw-audio object.
+    pub audio_sample_rate: Option<u32>,
+    pub audio_channels: Option<u32>,
 }
 
 impl fmt::Debug for CodecResourceParts {
@@ -553,8 +568,33 @@ impl fmt::Debug for CodecResourceParts {
             .field("mime", &self.mime)
             .field("file_name", &self.file_name)
             .field("has_url", &self.url.is_some())
+            .field("audio_sample_rate", &self.audio_sample_rate)
+            .field("audio_channels", &self.audio_channels)
             .finish()
     }
+}
+
+/// Object attributes that keep the sampling format a Provider stated for raw
+/// audio it returned, so the object can be sent back as input. Named after
+/// the Gemini `AudioContent` fields; nothing infers them.
+pub(crate) const AUDIO_SAMPLE_RATE_ATTRIBUTE: &str = "sample_rate";
+pub(crate) const AUDIO_CHANNELS_ATTRIBUTE: &str = "channels";
+
+/// The stated sampling format in an artifact's metadata, as object attributes.
+pub(crate) fn audio_format_attributes(metadata: Option<&Value>) -> Map<String, Value> {
+    let Some(metadata) = metadata.and_then(Value::as_object) else {
+        return Map::new();
+    };
+    [AUDIO_SAMPLE_RATE_ATTRIBUTE, AUDIO_CHANNELS_ATTRIBUTE]
+        .into_iter()
+        .filter_map(|name| {
+            let value = metadata.get(name)?;
+            value
+                .as_u64()
+                .filter(|value| *value > 0 && u32::try_from(*value).is_ok())
+                .map(|_| (name.to_string(), value.clone()))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2266,6 +2306,9 @@ mod tests {
                 "digest".to_string(),
                 json!(format!("sha256:{}", sha256_hex(bytes))),
             );
+            for (key, value) in &spec.attributes {
+                file.meta.insert(key.clone(), value.clone());
+            }
             let (obj_id, _) = file.gen_obj_id();
             let key = target.key(&obj_id, &spec.name);
             let mut stored = stored_file_from_object(obj_id, file)?;
@@ -3149,6 +3192,92 @@ mod tests {
         )
         .unwrap();
         assert_eq!(system.reader(), None);
+    }
+
+    #[tokio::test]
+    async fn stated_audio_format_of_a_stored_object_reaches_the_codec() {
+        for (attributes, expected) in [
+            (
+                vec![("sample_rate", json!(24000)), ("channels", json!(1))],
+                (Some(24000), Some(1)),
+            ),
+            (vec![], (None, None)),
+            (
+                vec![("sample_rate", json!(0)), ("channels", json!("2"))],
+                (None, None),
+            ),
+        ] {
+            let store = Arc::new(FakeStore::default());
+            let mut stored = stored_named(&[0u8; 4], "audio/l16");
+            for (name, value) in attributes {
+                stored.attributes.insert(name.to_string(), value);
+            }
+            let source = ResourceRef::NamedObject {
+                obj_id: stored.obj_id.clone(),
+            };
+            store.insert(stored, vec![0; 4]);
+            let manager = manager(
+                Arc::new(RecordingAuthorizer::default()),
+                store,
+                ResourceLimits::default(),
+            );
+            let inspected = manager
+                .inspect(&context(), std::slice::from_ref(&source))
+                .await
+                .unwrap();
+            let parts = manager
+                .materialize_after_provider_selected(&context(), "provider-call", inspected)
+                .await
+                .unwrap()
+                .remove(0)
+                .into_codec_parts()
+                .unwrap();
+            assert_eq!((parts.audio_sample_rate, parts.audio_channels), expected);
+        }
+        let store = Arc::new(FakeStore::default());
+        let writer = manager(
+            Arc::new(RecordingAuthorizer::default()),
+            store,
+            ResourceLimits::default(),
+        );
+        let artifact = writer
+            .write_artifact(
+                &context(),
+                &[0u8; 4],
+                ArtifactSpec {
+                    name: "audio-0".to_string(),
+                    mime: "audio/l16".to_string(),
+                    attributes: audio_format_attributes(Some(
+                        &json!({"sample_rate": 16000, "channels": 2}),
+                    )),
+                    embedding: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(artifact.metadata.as_ref().unwrap()["sample_rate"], 16000);
+        let inspected = writer
+            .inspect(&context(), std::slice::from_ref(&artifact.resource))
+            .await
+            .unwrap();
+        let parts = writer
+            .materialize_after_provider_selected(&context(), "provider-call", inspected)
+            .await
+            .unwrap()
+            .remove(0)
+            .into_codec_parts()
+            .unwrap();
+        assert_eq!(
+            (parts.audio_sample_rate, parts.audio_channels),
+            (Some(16000), Some(2))
+        );
+        assert_eq!(
+            audio_format_attributes(Some(
+                &json!({"sample_rate": 24000, "channels": 0, "aicc_provider_artifact_id": "x"})
+            )),
+            Map::from_iter([("sample_rate".to_string(), json!(24000))])
+        );
+        assert!(audio_format_attributes(None).is_empty());
     }
 
     #[test]

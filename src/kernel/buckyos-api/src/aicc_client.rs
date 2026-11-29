@@ -814,7 +814,7 @@ mod canonical_contract_tests {
     }
 
     #[test]
-    fn quota_refusals_travel_as_detailed_errors_with_their_code() {
+    fn every_aicc_error_travels_as_a_detailed_error_with_its_code() {
         let mut error = AiccError::new(AiccErrorCode::QuotaExhausted, "a usage limit is used up");
         error.details = Some(json!({"blocking": []}));
         let wire = error.to_krpc_error();
@@ -823,11 +823,36 @@ mod canonical_contract_tests {
         };
         assert_eq!(detail.code, "quota_exhausted");
         assert_eq!(AiccError::from_krpc_error(&wire), Some(error));
-        let other = AiccError::new(AiccErrorCode::ProviderError, "upstream failed");
-        assert!(matches!(other.to_krpc_error(), RPCErrors::ReasonError(_)));
+
+        // Not only policy refusals: every code, including the ones that used
+        // to travel as ReasonError / ParseRequestError / NoPermission text.
+        for code in [
+            AiccErrorCode::InvalidRequest,
+            AiccErrorCode::InvalidModelName,
+            AiccErrorCode::NoCandidateModel,
+            AiccErrorCode::UnsupportedOperation,
+            AiccErrorCode::ProviderError,
+            AiccErrorCode::PolicyDenied,
+            AiccErrorCode::SettingsRevisionConflict,
+            AiccErrorCode::InternalError,
+        ] {
+            let mut other = AiccError::new(code, "failed");
+            other.retriable = code == AiccErrorCode::ProviderError;
+            let wire = other.to_krpc_error();
+            let RPCErrors::Detailed(detail) = &wire else {
+                panic!("{} is not a detailed error", code.as_str());
+            };
+            assert_eq!(detail.code, code.as_str());
+            assert_eq!(detail.message, "failed");
+            assert_eq!(detail.data.as_ref().unwrap()["code"], code.as_str());
+            assert_eq!(AiccError::from_krpc_error(&wire), Some(other));
+        }
+
+        // Text errors never carry an AICC error, even when the text is JSON.
+        let text = serde_json::to_string(&AiccError::new(AiccErrorCode::Timeout, "slow")).unwrap();
         assert_eq!(
-            AiccError::from_krpc_error(&other.to_krpc_error()),
-            Some(other)
+            AiccError::from_krpc_error(&RPCErrors::ReasonError(text)),
+            None
         );
     }
 
@@ -1593,32 +1618,17 @@ impl AiccError {
         }
     }
 
+    /// Every AICC error travels as a detailed kRPC error: the wire carries
+    /// `code` beside the text and the whole error as `data`, so every client
+    /// branches on `code` (doc/aicc/frozen_user_api.md) instead of parsing text.
     pub fn to_krpc_error(&self) -> RPCErrors {
-        if self.code.is_policy_refusal() {
-            // The wire carries the code and the whole error as data, so every
-            // client branches on `code` (PRD §7.4) instead of parsing text.
-            return RPCErrors::Detailed(RPCErrorDetail {
-                code: self.code.as_str().to_string(),
-                message: self.message.clone(),
-                data: serde_json::to_value(self).ok(),
-            });
-        }
-        let body = serde_json::to_string(self).unwrap_or_else(|_| {
-            format!(
-                "{{\"code\":\"internal_error\",\"message\":{:?}}}",
-                self.message
-            )
-        });
-        match self.code {
-            AiccErrorCode::InvalidRequest
-            | AiccErrorCode::InvalidMethod
-            | AiccErrorCode::SchemaValidationFailed
-            | AiccErrorCode::InvalidModelName => RPCErrors::ParseRequestError(body),
-            AiccErrorCode::PolicyDenied
-            | AiccErrorCode::ResourceNotPermitted
-            | AiccErrorCode::AttributionUnavailable => RPCErrors::NoPermission(body),
-            _ => RPCErrors::ReasonError(body),
-        }
+        RPCErrors::Detailed(RPCErrorDetail {
+            code: self.code.as_str().to_string(),
+            message: self.message.clone(),
+            data: Some(serde_json::to_value(self).unwrap_or_else(|_| {
+                json!({"code": self.code.as_str(), "message": self.message})
+            })),
+        })
     }
 
     pub fn to_task_event_data(&self) -> Value {
@@ -1631,20 +1641,15 @@ impl AiccError {
         })
     }
 
+    /// The AICC error a kRPC error carries; only a detailed error carries one.
     pub fn from_krpc_error(error: &RPCErrors) -> Option<Self> {
-        if let RPCErrors::Detailed(detail) = error {
-            return detail
-                .data
-                .clone()
-                .and_then(|data| serde_json::from_value(data).ok());
-        }
-        let body = match error {
-            RPCErrors::ParseRequestError(body)
-            | RPCErrors::ReasonError(body)
-            | RPCErrors::NoPermission(body) => body,
-            _ => return None,
+        let RPCErrors::Detailed(detail) = error else {
+            return None;
         };
-        serde_json::from_str(body).ok()
+        detail
+            .data
+            .clone()
+            .and_then(|data| serde_json::from_value(data).ok())
     }
 }
 
@@ -2701,9 +2706,13 @@ pub struct AiUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2734,31 +2743,18 @@ pub struct AiUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub characters: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub megapixels: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<AiCost>,
 }
 
 impl AiUsage {
     pub fn request_units(request_units: u64) -> Self {
         Self {
-            input_tokens: None,
-            output_tokens: None,
-            total_tokens: None,
-            cache_read_input_tokens: None,
-            audio_input_tokens: None,
-            image_input_tokens: None,
-            audio_output_tokens: None,
-            image_output_tokens: None,
-            reported_cost: None,
-            cache_write_input_tokens: None,
-            cache_write_1h_input_tokens: None,
-            reasoning_tokens: None,
-            image_units: None,
-            audio_seconds: None,
-            video_seconds: None,
-            reference_images: None,
             request_units: Some(request_units),
-            characters: None,
-            cost: None,
+            ..Default::default()
         }
     }
 }
@@ -3315,13 +3311,23 @@ impl TextToImageInvokeRequest {
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
-        let request: Self = serde_json::from_value(value).map_err(|error| {
+        let mut request: Self = serde_json::from_value(value).map_err(|error| {
             RPCErrors::ParseRequestError(format!(
                 "Failed to parse TextToImageInvokeRequest: {}",
                 error
             ))
         })?;
         validate_exact_model_name(&request.exact_model).map_err(|error| error.to_krpc_error())?;
+        normalize_image_dimensions(
+            request.aspect_ratio.as_deref(),
+            std::iter::once((&mut request.size, "/size")).chain(
+                request
+                    .output
+                    .as_mut()
+                    .map(|output| (&mut output.size, "/output/size")),
+            ),
+        )
+        .map_err(|error| error.to_krpc_error())?;
         Ok(request)
     }
 }
@@ -3391,7 +3397,7 @@ impl TextToImageHelperRequest {
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
-        let request: Self = serde_json::from_value(value).map_err(|error| {
+        let mut request: Self = serde_json::from_value(value).map_err(|error| {
             RPCErrors::ParseRequestError(format!(
                 "Failed to parse TextToImageHelperRequest: {}",
                 error
@@ -3399,6 +3405,16 @@ impl TextToImageHelperRequest {
         })?;
         validate_logical_model_name(&request.logical_model)
             .map_err(|error| error.to_krpc_error())?;
+        normalize_image_dimensions(
+            request.aspect_ratio.as_deref(),
+            std::iter::once((&mut request.size, "/size")).chain(
+                request
+                    .output
+                    .as_mut()
+                    .map(|output| (&mut output.size, "/output/size")),
+            ),
+        )
+        .map_err(|error| error.to_krpc_error())?;
         Ok(request)
     }
 }
@@ -3448,6 +3464,7 @@ macro_rules! typed_request {
         $name:ident,
         required { $( $required:ident : $required_ty:ty ),* $(,)? },
         optional { $( $optional:ident : $optional_ty:ty ),* $(,)? }
+        $(normalize $normalize:ident)?
         $(validate $validate:ident)?
     ) => {
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3485,7 +3502,8 @@ macro_rules! typed_request {
 
         impl $name {
             pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
-                let request: Self = serde_json::from_value(value).map_err(|error| {
+                #[allow(unused_mut)]
+                let mut request: Self = serde_json::from_value(value).map_err(|error| {
                     RPCErrors::ParseRequestError(format!(
                         "Failed to parse {}: {}",
                         stringify!($name),
@@ -3494,6 +3512,9 @@ macro_rules! typed_request {
                 })?;
                 validate_exact_model_name(&request.exact_model)
                     .map_err(|error| error.to_krpc_error())?;
+                // Rewrites accepted spellings into the canonical one, so
+                // protocol clients never see the variants.
+                $(request.$normalize().map_err(|error| error.to_krpc_error())?;)?
                 $(request.$validate().map_err(|error| error.to_krpc_error())?;)?
                 Ok(request)
             }
@@ -3673,10 +3694,275 @@ pub enum MaskSemantics {
     AlphaZeroIsEditArea,
 }
 
+/// Largest relative difference, in percent, between the ratio a pixel `size`
+/// implies and the requested `aspect_ratio` that still counts as one shape.
+pub const IMAGE_ASPECT_RATIO_TOLERANCE_PERCENT: u64 = 5;
+
+/// The canonical spelling of an image `size`, and its pixels when it names
+/// them: `WxH` with a lower-case `x` (`WXH` and `W*H` are accepted), an
+/// upper-case K tier such as `2K` or `0.5K`, or `auto`.
+pub fn canonical_image_size(value: &str) -> Option<(String, Option<(u32, u32)>)> {
+    if value == "auto" {
+        return Some((value.to_owned(), None));
+    }
+    if let Some((width, height)) = value.split_once(['x', 'X', '*']) {
+        let edge = |part: &str| {
+            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse::<u32>().ok())
+                .flatten()
+                .filter(|edge| *edge > 0)
+        };
+        let (width, height) = (edge(width)?, edge(height)?);
+        return Some((format!("{width}x{height}"), Some((width, height))));
+    }
+    let tier = value.strip_suffix(['k', 'K'])?;
+    let mut parts = tier.split('.');
+    let whole = parts.next()?;
+    let fraction = parts.next();
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let well_formed = parts.next().is_none() && digits(whole) && fraction.is_none_or(digits);
+    (well_formed && tier.parse::<f64>().is_ok_and(|tier| tier > 0.0))
+        .then(|| (format!("{tier}K"), None))
+}
+
+/// Whether `width`x`height` has the shape of `ratio` within
+/// [`IMAGE_ASPECT_RATIO_TOLERANCE_PERCENT`]: |W/H - w/h| / (w/h) for the
+/// ratio `w:h`.
+pub fn image_size_matches_aspect_ratio(width: u32, height: u32, ratio: (u32, u32)) -> bool {
+    let actual = u64::from(width) * u64::from(ratio.1);
+    let expected = u64::from(height) * u64::from(ratio.0);
+    expected > 0 && actual.abs_diff(expected) * 100 <= expected * IMAGE_ASPECT_RATIO_TOLERANCE_PERCENT
+}
+
+fn image_field_error(message: String, field: &str, expected: Option<Value>, actual: &str) -> AiccError {
+    video_error(
+        AiccErrorCode::InvalidRequest,
+        message,
+        field,
+        None,
+        expected,
+        Some(json!(actual)),
+    )
+}
+
+/// Settles image size spellings once at the contract entry (see
+/// doc/aicc/aicc_api设计.md): every `size` becomes its canonical spelling,
+/// `aspect_ratio` must be `W:H` and is kept as written, and a pixel size whose
+/// shape differs from `aspect_ratio` by more than 5% is rejected. K tiers and
+/// `auto` name no shape, so they never conflict.
+fn normalize_image_dimensions<'a>(
+    aspect_ratio: Option<&str>,
+    sizes: impl IntoIterator<Item = (&'a mut Option<String>, &'static str)>,
+) -> std::result::Result<(), AiccError> {
+    let ratio = aspect_ratio
+        .map(|value| {
+            crate::parse_aspect_ratio(value).ok_or_else(|| {
+                image_field_error(
+                    "aspect_ratio must be `W:H` with integers in 1..=100".into(),
+                    "/aspect_ratio",
+                    None,
+                    value,
+                )
+            })
+        })
+        .transpose()?;
+    for (size, field) in sizes {
+        let Some(value) = size.as_deref() else {
+            continue;
+        };
+        let name = field.trim_start_matches('/').replace('/', ".");
+        let (canonical, pixels) = canonical_image_size(value).ok_or_else(|| {
+            image_field_error(
+                format!("{name} must be `WxH` with positive integers, a K tier such as `2K`, or `auto`"),
+                field,
+                None,
+                value,
+            )
+        })?;
+        if let (Some((width, height)), Some(ratio), Some(aspect_ratio)) = (pixels, ratio, aspect_ratio) {
+            if !image_size_matches_aspect_ratio(width, height, ratio) {
+                return Err(image_field_error(
+                    format!("{name} {canonical} conflicts with aspect_ratio {aspect_ratio} (shapes differ by more than 5%)"),
+                    field,
+                    Some(json!({"aspect_ratio": aspect_ratio})),
+                    &canonical,
+                ));
+            }
+        }
+        *size = Some(canonical);
+    }
+    Ok(())
+}
+
+impl ImageToImageRequest {
+    fn normalize_image_dimensions(&mut self) -> std::result::Result<(), AiccError> {
+        normalize_image_dimensions(
+            self.aspect_ratio.as_deref(),
+            self.output
+                .as_mut()
+                .map(|output| (&mut output.size, "/output/size")),
+        )
+    }
+}
+
 typed_request!(ImageToImageRequest,
     required { images: Vec<ResourceRef>, prompt: String },
-    optional { strength: f64, output: AiOutputOptions }
+    optional {
+        negative_prompt: String,
+        aspect_ratio: String,
+        quality: String,
+        seed: u64,
+        strength: f64,
+        output: AiOutputOptions
+    }
+    normalize normalize_image_dimensions
 );
+
+#[cfg(test)]
+mod image_dimension_tests {
+    use super::*;
+
+    fn failure_field(error: RPCErrors) -> String {
+        let error = AiccError::from_krpc_error(&error).expect("detailed AICC error");
+        assert_eq!(error.code, AiccErrorCode::InvalidRequest);
+        error.details.unwrap()["field"].as_str().unwrap().to_owned()
+    }
+
+    fn text_to_image(fields: Value) -> std::result::Result<TextToImageInvokeRequest, RPCErrors> {
+        let mut value = json!({"exact_model": "image@provider", "prompt": "fox"});
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        TextToImageInvokeRequest::from_json(value)
+    }
+
+    fn helper(fields: Value) -> std::result::Result<TextToImageHelperRequest, RPCErrors> {
+        let mut value = json!({"logical_model": "image.txt2img", "prompt": "fox"});
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        TextToImageHelperRequest::from_json(value)
+    }
+
+    fn image_to_image(fields: Value) -> std::result::Result<ImageToImageRequest, RPCErrors> {
+        let mut value = json!({"exact_model": "image@provider", "images": [], "prompt": "edit"});
+        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        ImageToImageRequest::from_json(value)
+    }
+
+    #[test]
+    fn every_accepted_size_spelling_becomes_its_canonical_form() {
+        for (input, canonical) in [
+            ("1024x768", "1024x768"),
+            ("1024X768", "1024x768"),
+            ("1024*768", "1024x768"),
+            ("01024x0768", "1024x768"),
+            ("2k", "2K"),
+            ("2K", "2K"),
+            ("4k", "4K"),
+            ("0.5k", "0.5K"),
+            ("auto", "auto"),
+        ] {
+            let request = text_to_image(json!({"size": input})).unwrap();
+            assert_eq!(request.size.as_deref(), Some(canonical), "size {input}");
+            let request = text_to_image(json!({"output": {"size": input}})).unwrap();
+            assert_eq!(request.output.unwrap().size.as_deref(), Some(canonical), "output.size {input}");
+            let request = helper(json!({"size": input})).unwrap();
+            assert_eq!(request.size.as_deref(), Some(canonical), "helper size {input}");
+            let request = image_to_image(json!({"output": {"size": input}})).unwrap();
+            assert_eq!(request.output.unwrap().size.as_deref(), Some(canonical), "img2img {input}");
+        }
+    }
+
+    #[test]
+    fn aspect_ratio_is_kept_as_written_reduced_or_not() {
+        for ratio in ["16:9", "32:18", "04:03", "21:9", "1:1"] {
+            assert_eq!(
+                text_to_image(json!({"aspect_ratio": ratio})).unwrap().aspect_ratio.as_deref(),
+                Some(ratio)
+            );
+            assert_eq!(
+                image_to_image(json!({"aspect_ratio": ratio})).unwrap().aspect_ratio.as_deref(),
+                Some(ratio)
+            );
+        }
+    }
+
+    #[test]
+    fn other_spellings_are_invalid_requests_naming_the_field() {
+        for size in ["", "512", "1024", "0x1024", "1024x", "x768", "1024x768x2", "-1x5", "1.5x2", "4294967296x1",
+            "2KB", "K", "0K", ".5K", "1.K", "1.2.3K", "AUTO", "large"] {
+            assert_eq!(failure_field(text_to_image(json!({"size": size})).unwrap_err()), "/size", "{size}");
+            assert_eq!(
+                failure_field(text_to_image(json!({"output": {"size": size}})).unwrap_err()),
+                "/output/size",
+                "{size}"
+            );
+            assert_eq!(failure_field(helper(json!({"size": size})).unwrap_err()), "/size", "{size}");
+            assert_eq!(
+                failure_field(image_to_image(json!({"output": {"size": size}})).unwrap_err()),
+                "/output/size",
+                "{size}"
+            );
+        }
+        for ratio in ["16x9", "16:0", "0:1", "16:", "1.5:1", "101:1", "landscape", "16:9:1"] {
+            assert_eq!(failure_field(text_to_image(json!({"aspect_ratio": ratio})).unwrap_err()), "/aspect_ratio");
+            assert_eq!(failure_field(image_to_image(json!({"aspect_ratio": ratio})).unwrap_err()), "/aspect_ratio");
+        }
+    }
+
+    #[test]
+    fn size_and_aspect_ratio_must_agree_within_five_percent() {
+        // 1792x1024 is 1.75 against 16:9 = 1.778 (1.6% off); 1050x1000 is 5% off.
+        for (ratio, size) in [("16:9", "1792x1024"), ("16:9", "1600X900"), ("32:18", "1600*900"),
+            ("1:1", "1050x1000"), ("1:1", "1000x1050"), ("16:9", "2K"), ("9:16", "auto")] {
+            assert!(text_to_image(json!({"aspect_ratio": ratio, "size": size})).is_ok(), "{ratio} {size}");
+            assert!(helper(json!({"aspect_ratio": ratio, "size": size})).is_ok(), "{ratio} {size}");
+            assert!(image_to_image(json!({"aspect_ratio": ratio, "output": {"size": size}})).is_ok(), "{ratio} {size}");
+        }
+        for (ratio, size) in [("1:1", "1051x1000"), ("16:9", "1024x1024"), ("16:9", "900x1600")] {
+            let error = AiccError::from_krpc_error(
+                &text_to_image(json!({"aspect_ratio": ratio, "size": size})).unwrap_err(),
+            )
+            .unwrap();
+            let details = error.details.unwrap();
+            assert_eq!(details["field"], "/size");
+            assert_eq!(details["expected"]["aspect_ratio"], ratio);
+            assert_eq!(details["actual"], size);
+            assert_eq!(
+                failure_field(text_to_image(json!({"aspect_ratio": ratio, "output": {"size": size}})).unwrap_err()),
+                "/output/size"
+            );
+            assert_eq!(failure_field(helper(json!({"aspect_ratio": ratio, "size": size})).unwrap_err()), "/size");
+            assert_eq!(
+                failure_field(image_to_image(json!({"aspect_ratio": ratio, "output": {"size": size}})).unwrap_err()),
+                "/output/size"
+            );
+        }
+    }
+
+    #[test]
+    fn server_entry_normalizes_before_protocol_clients_see_the_request() {
+        let call = AiccCall::from_method_and_params(
+            ai_methods::IMAGE_IMG2IMG,
+            json!({"exact_model": "image@provider", "images": [], "prompt": "edit",
+                "aspect_ratio": "16:9", "seed": 7, "negative_prompt": "blur", "quality": "high",
+                "output": {"size": "1600*900"}}),
+        )
+        .unwrap();
+        let AiccCall::ImageToImage(request) = call else { panic!("img2img") };
+        assert_eq!(request.output.unwrap().size.as_deref(), Some("1600x900"));
+        assert_eq!(request.seed, Some(7));
+        let call = AiccCall::from_method_and_params(
+            ai_methods::IMAGES_GENERATE,
+            json!({"exact_model": "image@provider", "prompt": "fox", "size": "2k"}),
+        )
+        .unwrap();
+        let AiccCall::ImagesGenerate(request) = call else { panic!("txt2img") };
+        assert_eq!(request.size.as_deref(), Some("2K"));
+        assert!(AiccCall::from_method_and_params(
+            ai_methods::IMAGE_IMG2IMG,
+            json!({"exact_model": "image@provider", "images": [], "prompt": "edit", "size": "2K"}),
+        )
+        .is_err());
+    }
+}
 typed_request!(
     ImageInpaintRequest,
     required {

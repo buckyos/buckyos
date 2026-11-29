@@ -31,10 +31,10 @@ impl ProviderRuntime {
             .await
     }
 
-    pub(super) async fn credential_rejected(&self) {
+    pub(super) async fn credential_rejected(&self) -> bool {
         self.credential_resolver
             .invalidate(&self.config.credential)
-            .await;
+            .await
     }
 
     pub(super) async fn resolve_client_credential(

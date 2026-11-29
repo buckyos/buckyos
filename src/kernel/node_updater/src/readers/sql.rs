@@ -417,8 +417,9 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
     )
 }
 /// AICC migrates these versions on first open. Current databases must already
-/// contain the reusable policy definitions and entity assignments.
-const AICC_SELF_UPGRADED_SCHEMAS: [i64; 3] = [3, 4, 5];
+/// contain the reusable policy definitions and entity assignments, and the
+/// usage dimension columns.
+const AICC_SELF_UPGRADED_SCHEMAS: [i64; 4] = [3, 4, 5, 6];
 const AICC_SCHEMA_MARKER: &str = "SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'";
 
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
@@ -450,7 +451,7 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 ],
             )?),
         };
-        verify_schema(ctx, &db, 6, Some(AICC_SCHEMA_MARKER), schema)?;
+        verify_schema(ctx, &db, 7, Some(AICC_SCHEMA_MARKER), schema)?;
     }
     Ok(())
 }

@@ -70,12 +70,10 @@ pub(crate) fn openai_responses_compatible_adapters(
 pub(crate) fn responses_dialect_adapter(
     dialect: ResponsesDialectKind,
 ) -> ProtocolResultValue<(AdapterDescriptor, CodecRegistration)> {
-    let reported_cost_currency = (dialect == ResponsesDialectKind::OpenRouter).then_some("USD");
     let (base_descriptor, base_registration) = super::openai_responses::openai_platform_client(
         OPENAI_RESPONSES_ADAPTER_ID,
         None,
         &[OPENAI_RESPONSES_OPERATION_ID],
-        reported_cost_currency,
     );
     let operation = base_descriptor
         .operations
@@ -562,7 +560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openrouter_assigns_usd_to_reported_numeric_cost() {
+    async fn openrouter_hands_its_numeric_cost_on_as_reported_cost() {
         let (_, registration) =
             responses_dialect_adapter(ResponsesDialectKind::OpenRouter).unwrap();
         let response = HttpResponse {
@@ -581,9 +579,9 @@ mod tests {
         else {
             panic!("expected immediate response")
         };
-        let cost = output.usage.unwrap().cost.unwrap();
-        assert_eq!(cost.amount, 0.001);
-        assert_eq!(cost.currency, "USD");
+        let usage = output.usage.unwrap();
+        assert_eq!(usage.reported_cost, Some(0.001));
+        assert!(usage.cost.is_none());
     }
 
     #[tokio::test]

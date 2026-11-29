@@ -283,10 +283,21 @@ impl OperationCodec for MiniMaxImmediateCodec {
                 }
                 ("/v1/t2a_v2", Value::Object(body))
             }
-            (AiccCall::ImagesGenerate(request), ApiType::ImageTextToImage) => (
-                "/v1/image_generation",
-                Value::Object(image_body(request, &model)),
-            ),
+            (AiccCall::ImagesGenerate(request), ApiType::ImageTextToImage) => {
+                call.context.ignore_unsupported_options(
+                    "MiniMax image generation",
+                    &[
+                        ("negative_prompt", request.negative_prompt.is_some()),
+                        ("quality", request.quality.is_some()),
+                        ("style", request.style.is_some()),
+                        ("size", request.size.is_some()),
+                    ],
+                );
+                (
+                    "/v1/image_generation",
+                    Value::Object(image_body(request, &model)),
+                )
+            }
             (AiccCall::ImageToImage(request), ApiType::ImageImageToImage) => {
                 if request.images.len() != 1 {
                     return Err(ProtocolError::new(
@@ -294,11 +305,37 @@ impl OperationCodec for MiniMaxImmediateCodec {
                         "MiniMax image-to-image requires exactly one subject image",
                     ));
                 }
+                // The reference shares the generation schema: `aspect_ratio`
+                // and `seed`, no negative prompt, quality or strength; pixel
+                // `width`/`height` are image-01 only, so `output.size` is
+                // left to the ratio.
+                // https://platform.minimax.io/docs/api-reference/image-generation-i2i
+                call.context.ignore_unsupported_options(
+                    "MiniMax image-to-image",
+                    &[
+                        ("negative_prompt", request.negative_prompt.is_some()),
+                        ("quality", request.quality.is_some()),
+                        ("strength", request.strength.is_some()),
+                        (
+                            "output.size",
+                            request
+                                .output
+                                .as_ref()
+                                .is_some_and(|output| output.size.is_some()),
+                        ),
+                    ],
+                );
                 let mut body = Map::from_iter([
                     ("model".to_string(), json!(model)),
                     ("prompt".to_string(), json!(request.prompt)),
                     ("response_format".to_string(), json!("url")),
                 ]);
+                if let Some(ratio) = &request.aspect_ratio {
+                    body.insert("aspect_ratio".to_string(), json!(ratio));
+                }
+                if let Some(seed) = request.seed {
+                    body.insert("seed".to_string(), json!(seed));
+                }
                 body.insert(
                     "subject_reference".to_string(),
                     json!([{"type":"character","image_file":resource_string(&request.images[0], call.context)?}]),
@@ -701,6 +738,9 @@ fn image_body(request: &TextToImageInvokeRequest, model: &str) -> Map<String, Va
     }
     if let Some(value) = &request.aspect_ratio {
         body.insert("aspect_ratio".to_string(), json!(value));
+    }
+    if let Some(value) = request.seed {
+        body.insert("seed".to_string(), json!(value));
     }
     body
 }
@@ -1251,6 +1291,67 @@ mod tests {
         let written = body(Some(false), Some("la la"));
         assert_eq!(written["lyrics"], "la la");
         assert!(written.get("lyrics_optimizer").is_none());
+    }
+
+    #[test]
+    fn image_requests_send_ratio_and_seed_and_drop_what_minimax_lacks() {
+        let descriptor = minimax_media_adapter().0.operations[IMAGE_OPERATION_ID].clone();
+        let context = context();
+        let encode = |api_type: ApiType, canonical_request: AiccCall| {
+            let codec = MiniMaxImmediateCodec {
+                descriptor: descriptor.clone(),
+                api_type,
+            };
+            let input = CodecInput {
+                canonical_request,
+                resolved_parameters: BTreeMap::from([(
+                    "provider_model_id".to_owned(),
+                    json!("image-01"),
+                )]),
+            };
+            let wire = codec
+                .encode(&CodecCall {
+                    api_type,
+                    input: &input,
+                    context: &context,
+                })
+                .unwrap();
+            let HttpBody::Json(body) = wire.body else {
+                panic!("expected JSON")
+            };
+            body
+        };
+        let mut edit = buckyos_api::ImageToImageRequest::new(
+            "ignored",
+            vec![ResourceRef::url(
+                "https://example.com/source.png".into(),
+                Some("image/png".into()),
+            )],
+            "portrait".into(),
+        );
+        edit.aspect_ratio = Some("16:9".into());
+        edit.seed = Some(7);
+        edit.negative_prompt = Some("blur".into());
+        edit.quality = Some("high".into());
+        edit.strength = Some(0.5);
+        edit.output = Some(buckyos_api::AiOutputOptions {
+            size: Some("1600x900".into()),
+            ..Default::default()
+        });
+        let body = encode(ApiType::ImageImageToImage, AiccCall::ImageToImage(edit));
+        assert_eq!(body["aspect_ratio"], "16:9");
+        assert_eq!(body["seed"], 7);
+        assert_eq!(body["subject_reference"][0]["type"], "character");
+        for absent in ["negative_prompt", "quality", "strength", "size", "width", "height"] {
+            assert!(body.get(absent).is_none(), "{absent}");
+        }
+
+        let mut generate = TextToImageInvokeRequest::new("ignored", "portrait");
+        generate.seed = Some(9);
+        generate.size = Some("1024x1024".into());
+        let body = encode(ApiType::ImageTextToImage, AiccCall::ImagesGenerate(generate));
+        assert_eq!(body["seed"], 9);
+        assert!(body.get("size").is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // the stdio bridge when the test plays the executor), and the executor's side of the bridge (host.js).
 
 import { assert, assertEquals } from './test_assert.js'
-import { canonical, createBridgeHost, extractJson, sha256Hex, validate } from './host.js'
+import { askedAspect, canonical, createBridgeHost, extractJson, sha256Hex, validate } from './host.js'
 
 const here = new URL('.', import.meta.url)
 
@@ -223,12 +223,12 @@ export default async function main(aiws) {
   const clip = await aiws.ai.video({ prompt: 'the courier from @{hero} runs', duration: 6, references: { hero: sheet } })
   aiws.result.file('sheet', sheet, { title: '设定图' })
   aiws.result.file('clip', clip)
-  aiws.facts({ kinds: [logo.kind, sheet.kind, clip.kind], frozen: Object.isFrozen(sheet) })
+  aiws.facts({ kinds: [logo.kind, sheet.kind, clip.kind], frozen: Object.isFrozen(sheet), sheet: [sheet.width, sheet.height, sheet.original_object_id] })
 }`, { logo: { entity_id: 'logo', type_id: 'buckyos.asset-ref', dir: 'context/entities/logo', label: 'Logo' } })
   Deno.mkdirSync(`${dir}/context/entities/logo`, { recursive: true })
   Deno.writeTextFileSync(`${dir}/context/entities/logo/meta.json`, JSON.stringify({ object_id: 'cyfile:' + '1'.repeat(64), media_type: 'image/png', image: { width: 10, height: 20 } }))
   const { code, results, stderr, calls } = await runBridged(dir, (op, req) => {
-    if (op === 'ai.image') return { kind: 'image', object_id: 'cyfile:' + '2'.repeat(64), media_type: 'image/png', size: 1000, cached: false }
+    if (op === 'ai.image') return { kind: 'image', object_id: 'cyfile:' + '2'.repeat(64), media_type: 'image/png', size: 1000, width: 768, height: 1024, original_object_id: 'cyfile:' + '4'.repeat(64), cached: false }
     if (op === 'ai.video') return { kind: 'video', object_id: 'cyfile:' + '3'.repeat(64), media_type: 'video/mp4', size: 9000, duration: 6.04, cached: true }
   })
   assertEquals(code, 0, stderr)
@@ -239,7 +239,7 @@ export default async function main(aiws) {
     { name: 'sheet', type: 'file', object_id: 'cyfile:' + '2'.repeat(64), media_type: 'image/png', size: 1000, title: '设定图' },
     { name: 'clip', type: 'file', object_id: 'cyfile:' + '3'.repeat(64), media_type: 'video/mp4', size: 9000 },
   ])
-  assertEquals(results.facts, { kinds: ['image', 'image', 'video'], frozen: true })
+  assertEquals(results.facts, { kinds: ['image', 'image', 'video'], frozen: true, sheet: [768, 1024, 'cyfile:' + '4'.repeat(64)] })
   assertEquals(results.ai.image, { calls: 1, cached: 0 })
   assertEquals(results.ai.video, { calls: 0, cached: 1 })
 })
@@ -272,13 +272,15 @@ Deno.test('host.js: pictures and clips are generated with the session, imported,
         value: { videos: [{ media_type: 'video/mp4', resource: { kind: 'named_object', obj_id: id('9') }, measured_metadata: { duration_seconds: 4.03, width: 1280, height: 720 } }] } } } } } }
   }
   const imported = []
-  const importAsset = async (obj) => { imported.push(obj); return obj === id('9') ? { object_id: obj, media_type: 'video/mp4', size: 123 } : { object_id: obj, media_type: 'image/png', size: 123, image: { width: 864, height: 1536 } } }
+  const shapes = []
+  const importAsset = async (obj, options) => { imported.push(obj); shapes.push(options); return obj === id('9') ? { object_id: obj, media_type: 'video/mp4', size: 123 } : { object_id: obj, media_type: 'image/png', size: 123, image: { width: 864, height: 1536 } } }
   const budget = { image_model: 'image.txt2img', video_model: 'video.generate', image_max_calls: 2, video_max_calls: 1, media_timeout_secs: 30 }
   const host = createBridgeHost({ tool, infer: async () => ({}), aicc, task, importAsset, budget })
   const declare = { inputs: {}, ai: { image: { max_calls: 5 }, video: { max_calls: 1 } } }
   const a = await host.handle('ai.image', { prompt: '海报', aspect: '3:4', format: 'jpeg', declare })
   assertEquals(a, { kind: 'image', object_id: id('1'), media_type: 'image/png', size: 123, width: 864, height: 1536, cached: false })
   assertEquals(sent[0], ['helper.text_to_image', { prompt: '海报', aspect_ratio: '3:4', output: { media_type: 'image/jpeg' }, logical_model: 'image.txt2img', requirements: {}, disable: {} }])
+  assertEquals(shapes[0], { aspect: '3:4' }, 'the picture is imported in the shape asked for')
   // the same request: the same picture, staged again for this run, nothing generated
   const b = await host.handle('ai.image', { prompt: '海报', aspect: '3:4', format: 'jpeg', declare })
   assertEquals([b.object_id, b.cached, b.width, n, imported.length], [id('1'), true, 864, 1, 2])
@@ -287,6 +289,7 @@ Deno.test('host.js: pictures and clips are generated with the session, imported,
   assertEquals(c.object_id, id('2'))
   assertEquals(sent[1], ['route.resolve', { api_type: 'image.img2img', logical_model: 'image.img2img', requirements: {}, disable: {} }])
   assertEquals(sent[2], ['image.img2img', { prompt: '换成雨夜', images: [{ kind: 'named_object', obj_id: id('1') }], exact_model: 'gpt-image-2@codex-proxy' }])
+  assertEquals(shapes.at(-1), undefined, 'no shape asked: imported as it came')
   assertEquals((await host.handle('ai.image', { prompt: 'third', declare })).code, 'AI_BUDGET_EXCEEDED', 'the stage allows two')
   // a clip runs as a task: followed until it ends, with what AICC measured
   const v = await host.handle('ai.video', { prompt: 'the courier from @{hero} runs', duration: 4, aspect: '16:9', resolution: '720p', references: { hero: a }, declare })
@@ -309,9 +312,107 @@ Deno.test('host.js: pictures and clips are generated with the session, imported,
   assert((await host.handle('ai.image', { prompt: 'x', images: ['logo.png'], declare })).error.includes('an image of the workspace'))
   const refusing = createBridgeHost({ tool, infer: async () => ({}), aicc: async () => { const e = new Error('quota'); e.code = 'AI_QUOTA_EXHAUSTED'; throw e }, importAsset, budget })
   assertEquals((await refusing.handle('ai.image', { prompt: 'new', declare })).code, 'AI_QUOTA_EXHAUSTED')
-  // a request no model takes: refused before any cost, with what to change
-  const unrouted = createBridgeHost({ tool, infer: async () => ({}), aicc: async () => { throw new Error('{"code":"no_candidate_model","message":"no permitted model is available for this request"}') }, importAsset, budget })
-  assert((await unrouted.handle('ai.video', { prompt: 'x', first_frame: a, declare })).error.includes('try references instead of first_frame'))
+  // a request no model takes: refused before any cost (the executor classifies the call), with what to change
+  const throwing = (code) => createBridgeHost({ tool, infer: async () => ({}), importAsset, budget, aicc: async () => { throw Object.assign(new Error('aicc helper.video_generate failed: no permitted model is available for this request'), { code }) } })
+  const unrouted = await throwing('AI_NO_CANDIDATE_MODEL').handle('ai.video', { prompt: 'x', first_frame: a, declare })
+  assertEquals(unrouted.code, 'AI_NO_CANDIDATE_MODEL')
+  assert(unrouted.error.includes('try references instead of first_frame'), unrouted.error)
+  const unroutedImage = await throwing('AI_NO_CANDIDATE_MODEL').handle('ai.image', { prompt: 'y', declare })
+  assert(unroutedImage.error.includes('another size or aspect'), unroutedImage.error)
+  // an error without a code is no refusal: as it came, whatever its text says
+  const plain = await createBridgeHost({ tool, infer: async () => ({}), importAsset, budget, aicc: async () => { throw new Error('{"code":"no_candidate_model"}') } }).handle('ai.video', { prompt: 'z', declare })
+  assertEquals([plain.code, plain.error], [undefined, '{"code":"no_candidate_model"}'])
+  // a failed answer or a failed task carries AICC's code: its refusals reach the macro as the run's sub-codes
+  const answering = (response, rec = null) => createBridgeHost({ tool, infer: async () => ({}), importAsset, budget, aicc: async () => response, task: async () => ({ task: rec }) })
+  const failed = await answering({ status: 'failed', error: { code: 'unsupported_operation', message: 'the model does not edit pictures' } }).handle('ai.image', { prompt: 'f1', declare })
+  assertEquals(failed.code, 'AI_UNSUPPORTED_OPERATION')
+  assert(failed.error.includes('the model does not edit pictures'), failed.error)
+  const noModel = await answering({ status: 'failed', error: { code: 'no_candidate_model', message: 'none' } }).handle('ai.image', { prompt: 'f2', declare })
+  assertEquals(noModel.code, 'AI_NO_CANDIDATE_MODEL')
+  assert(noModel.error.includes('another size or aspect'), noModel.error)
+  const denied = await answering({ status: 'running', task_id: 't-d' }, { phase: 'Terminal', outcome: 'Failed', error: { code: 'policy_denied', message: 'AICC artifact belongs to another user' } }).handle('ai.image', { prompt: 'f3', declare })
+  assertEquals(denied.code, 'AI_POLICY_DENIED')
+  assert(denied.error.includes('AICC artifact belongs to another user'), denied.error)
+  const broken = await answering({ status: 'failed', error: { code: 'provider_error', message: 'upstream 500' } }).handle('ai.image', { prompt: 'f4', declare })
+  assertEquals(broken.code, 'provider_error', 'a failure that is no refusal keeps AICC\'s code: the run fails as the program')
+})
+
+Deno.test('host.js: an edit of reference pictures takes its size in output, the generation params beside it', async () => {
+  const sent = []
+  const aicc = async (method, params) => {
+    sent.push([method, params])
+    return method === 'route.resolve' ? { selected_exact_model: 'flux-kontext@fal' } : { status: 'succeeded', images: [{ kind: 'named_object', obj_id: 'cyfile:' + 'e'.repeat(64) }] }
+  }
+  const tool = async (_name, args) => (args.get ? { status: 'ok', hits: {} } : { status: 'ok' })
+  const importAsset = async (obj) => ({ object_id: obj, media_type: 'image/png', size: 1 })
+  const host = createBridgeHost({ tool, infer: async () => ({}), aicc, importAsset, budget: { image_model: 'image.txt2img', image_max_calls: 5 } })
+  const declare = { inputs: {}, ai: { image: { max_calls: 5 } } }
+  const ref = 'cyfile:' + 'd'.repeat(64)
+  await host.handle('ai.image', { prompt: 'edit', images: [ref], size: '1024x1536', aspect: '2:3', seed: 7, negative: 'blur', quality: 'high', format: 'webp', declare })
+  assertEquals(sent.at(-1), ['image.img2img', { prompt: 'edit', negative_prompt: 'blur', seed: 7, aspect_ratio: '2:3', quality: 'high', images: [{ kind: 'named_object', obj_id: ref }], output: { media_type: 'image/webp', size: '1024x1536' }, exact_model: 'flux-kontext@fal' }])
+  // a new picture takes it on top; the AI service normalizes any written form (2K, 1024X1536, auto)
+  await host.handle('ai.image', { prompt: 'new', size: '2K', declare })
+  assertEquals(sent.at(-1)[1].size, '2K')
+  assertEquals(sent.at(-1)[1].output, undefined)
+})
+
+Deno.test('host.js: a picture comes back in the shape asked for; the cache keeps the crop', async () => {
+  const cache = new Map()
+  const tool = async (name, args) => {
+    if (name !== 'llm_cache') return { status: 'error', text: 'no' }
+    if (args.get) return { status: 'ok', hits: Object.fromEntries(args.get.filter((k) => cache.has(k)).map((k) => [k, cache.get(k)])) }
+    for (const { key, value } of args.put) cache.set(key, value)
+    return { status: 'ok' }
+  }
+  const id = (c) => 'cyfile:' + c.repeat(64)
+  let generated = 0
+  // the model makes what it can: always 1536×1024, and AICC measured that in its artifact
+  const aicc = async () => {
+    generated += 1
+    const obj = id(String(generated))
+    return { status: 'succeeded', images: [{ kind: 'named_object', obj_id: obj }], artifacts: [{ mime: 'image/png', resource: { kind: 'named_object', obj_id: obj }, metadata: { width: 1536, height: 1024 } }] }
+  }
+  // the Workspace crops as asset.import_object does: more than 5% off the asked aspect → the centred crop, staged beside it
+  const pictures = new Map()
+  const imports = []
+  const importAsset = async (obj, options) => {
+    imports.push([obj, options])
+    const [w, h] = pictures.get(obj) ?? [1536, 1024]
+    const staged = { object_id: obj, media_type: 'image/png', size: w * h, image: { width: w, height: h } }
+    if (!options?.aspect) return staged
+    const [aw, ah] = options.aspect.split(':').map(Number)
+    if (Math.abs(w / h - aw / ah) / (aw / ah) <= 0.05) return staged
+    const crop = `${obj.slice(0, 7)}c${obj.slice(8)}`
+    const box = w / h > aw / ah ? [Math.round(h * aw / ah), h] : [w, Math.round(w * ah / aw)]
+    pictures.set(crop, box)
+    return { object_id: crop, media_type: 'image/png', size: box[0] * box[1], image: { width: box[0], height: box[1] }, original: staged }
+  }
+  const host = createBridgeHost({ tool, infer: async () => ({}), aicc, importAsset, budget: { image_model: 'image.txt2img', image_max_calls: 10 } })
+  const declare = { inputs: {}, ai: { image: { max_calls: 10 } } }
+
+  // off the asked 2:3 (a landscape for a portrait): cropped, never generated again; what AICC measured is the original's
+  const a = await host.handle('ai.image', { prompt: 'poster', aspect: '2:3', declare })
+  assertEquals(a, { kind: 'image', object_id: `cyfile:c${'1'.repeat(63)}`, media_type: 'image/png', size: 683 * 1024, width: 683, height: 1024, original_object_id: id('1'), cached: false })
+  assertEquals([generated, imports[0]], [1, [id('1'), { aspect: '2:3' }]])
+  // the cache hit: the crop, imported again in the same shape (nothing cut, nothing generated), still naming its original
+  const b = await host.handle('ai.image', { prompt: 'poster', aspect: '2:3', declare })
+  assertEquals([b.object_id, b.width, b.height, b.original_object_id, b.cached, generated], [a.object_id, 683, 1024, id('1'), true, 1])
+  assertEquals(imports[1], [a.object_id, { aspect: '2:3' }])
+  // a size names a shape too; a size tier or auto does not
+  const c = await host.handle('ai.image', { prompt: 'square', size: '1024x1024', declare })
+  assertEquals([c.width, c.height, imports.at(-1)[1]], [1024, 1024, { aspect: '1024:1024' }])
+  const d = await host.handle('ai.image', { prompt: 'tier', size: '2K', declare })
+  assertEquals([d.width, d.height, d.original_object_id, imports.at(-1)[1]], [1536, 1024, undefined, undefined])
+  // within 5% of the asked shape, or no shape asked: the picture as it came
+  const e = await host.handle('ai.image', { prompt: 'wide', aspect: '3:2', declare })
+  assertEquals([e.object_id, e.width, e.original_object_id], [id(String(generated)), 1536, undefined])
+  const f = await host.handle('ai.image', { prompt: 'free', declare })
+  assertEquals([f.width, f.height, imports.at(-1)[1]], [1536, 1024, undefined])
+  assertEquals(generated, 5)
+
+  assertEquals(askedAspect({ aspect_ratio: '16:9', size: '1024x1024' }), '16:9', 'aspect_ratio first')
+  assertEquals([askedAspect({ size: '1024X1536' }), askedAspect({ size: '1024*1536' }), askedAspect({ output: { size: '640x480' } })], ['1024:1536', '1024:1536', '640:480'])
+  assertEquals([askedAspect({ size: 'auto' }), askedAspect({ size: '4K' }), askedAspect({ aspect_ratio: '0:1' }), askedAspect({})], [null, null, null, null])
 })
 
 Deno.test('host.js: llm.map batches, checks, retries and caches per item', async () => {

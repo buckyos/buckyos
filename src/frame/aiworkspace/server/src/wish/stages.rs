@@ -647,13 +647,10 @@ fn judge_run(st: &Arc<StageState>, results: Option<&Value>, log: &str) -> WsResu
     let raw = results.cloned().ok_or_else(|| fail("PROGRAM_FAILED", "The macro wrote no results".into()))?;
     if let Some(e) = raw.get("error").and_then(Value::as_str) {
         // a refusal of the AI the macro called is the run's reason, as for any model call (§7.4)
-        let code = match raw.get("error_code").and_then(Value::as_str) {
-            Some(c @ ("AI_QUOTA_EXHAUSTED" | "AI_CREDIT_INSUFFICIENT" | "AI_RESOURCE_NOT_PERMITTED" | "AI_ATTRIBUTION_UNAVAILABLE" | "AI_UNAVAILABLE")) => {
-                return Err(WsError::sub(Code::DependencyUnavailable, ai_code(c), format!("The macro's AI call was refused: {}", e.lines().next().unwrap_or(""))).with_data(json!({ "program_log": log })));
-            }
-            _ => "PROGRAM_FAILED",
-        };
-        return Err(fail(code, format!("The macro threw an error: {}", e.lines().next().unwrap_or(""))));
+        if let Some(c) = raw.get("error_code").and_then(Value::as_str).filter(|c| AI_REFUSALS.contains(c)) {
+            return Err(WsError::sub(Code::DependencyUnavailable, ai_code(c), format!("The macro's AI call was refused: {}", e.lines().next().unwrap_or(""))).with_data(json!({ "program_log": log })));
+        }
+        return Err(fail("PROGRAM_FAILED", format!("The macro threw an error: {}", e.lines().next().unwrap_or(""))));
     }
     let source = std::fs::read_to_string(st.workdir.join("program/main.js")).unwrap_or_default();
     let mut c = st.collector.lock().unwrap();
@@ -681,14 +678,15 @@ fn judge_run(st: &Arc<StageState>, results: Option<&Value>, log: &str) -> WsResu
     Ok("The macro ran; its results are collected.".into())
 }
 
+/// The run sub-codes of a refusal of the AI service (schemas/error-codes.json, under `DEPENDENCY_UNAVAILABLE`).
+const AI_REFUSALS: &[&str] = &[
+    "AI_QUOTA_EXHAUSTED", "AI_CREDIT_INSUFFICIENT", "AI_RESOURCE_NOT_PERMITTED", "AI_ATTRIBUTION_UNAVAILABLE", "AI_NO_CANDIDATE_MODEL",
+    "AI_UNSUPPORTED_OPERATION", "AI_POLICY_DENIED", "AI_UNAVAILABLE",
+];
+
+/// A refusal's sub-code; one this service does not know is "no AI available", never a used-up quota.
 fn ai_code(c: &str) -> &'static str {
-    match c {
-        "AI_CREDIT_INSUFFICIENT" => "AI_CREDIT_INSUFFICIENT",
-        "AI_RESOURCE_NOT_PERMITTED" => "AI_RESOURCE_NOT_PERMITTED",
-        "AI_ATTRIBUTION_UNAVAILABLE" => "AI_ATTRIBUTION_UNAVAILABLE",
-        "AI_UNAVAILABLE" => "AI_UNAVAILABLE",
-        _ => "AI_QUOTA_EXHAUSTED",
-    }
+    AI_REFUSALS.iter().copied().find(|k| *k == c).unwrap_or("AI_UNAVAILABLE")
 }
 
 /// The run of the stored macro becomes the candidate.

@@ -167,7 +167,7 @@ internal_error, context_length_exceeded
 
 `context_length_exceeded`：请求放不进模型的上下文窗口，来自 Provider 的结构化码（OpenAI 兼容接口的 `error.code = context_length_exceeded`，adapter 归为 `ProtocolErrorKind::ContextLengthExceeded`）或路由层（有候选仅因 `context_length_insufficient` 被过滤）。`retriable = false`，补救是缩小输入；调用方按码分支（xllm 归为 `ProviderFailure::ContextLimit`）。用户策略的拒绝码见 [AICC 用户策略](aicc_user_policy.md) §6。
 
-请求/schema/模型名错误映射为 `ParseRequestError`，权限错误映射为 `NoPermission`，其它业务错误映射为 `ReasonError`，其 body 为序列化后的 `AiccError`。调用方应优先用 `AiccError::from_krpc_error` 解码，不能按 message 文本分支。
+所有 `AiccError` 都以 kRPC 的详细错误发出（`AiccError::to_krpc_error` 返回 `RPCErrors::Detailed { code, message, data }`）：wire 上 `error` 是文本，`code` 是错误码，`data` 是序列化后的整个 `AiccError`。调用方用 `AiccError::from_krpc_error`（Rust，只认详细错误）或 `code` / `data`（TypeScript `aiccErrorOf`）解码，不能按 message 文本分支。较早的 AICC 只给用户策略的拒绝码带 `code` / `data`，其它错误的 JSON 在文本里；`aicc-krpc` 调用这样的上游时仍从文本读出（§1 第 7 条的向下兼容）。
 
 Protocol 内部错误还保留 request id、retry-after 与是否可重试等信息（用于同模型重试和判断能否触发用途的“不可用时”策略）；对外必须先归一化，不泄露响应正文、header 或凭据。
 

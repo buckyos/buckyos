@@ -457,17 +457,21 @@ Response 直接复用 `buckyos_api::QueryUsageResponse`：
 - 从 `AIComputeCenter::usage_log_db()` 获取 DB。
 - DB 未初始化时返回空 aggregate，不报错，避免首页不可用。
 - UI 的 `UsageSummary` 应优先使用 `usage.query` 的 summary / grouped / bucketed 结果；时间范围由前端按浏览器时区换算成 `explicit` 的 `start_time_ms` / `end_time_ms` 传给后端，避免依赖服务端本地时区。
-- `Usage Detail` 原始事件必须使用 `output_mode=events` + `limit` + `cursor` 分页加载，不应为了前端分页或统计一次性加载全部事件。
+- `Usage Detail` 原始事件用 `output_mode=page` + `limit` + `cursor` 分页加载：只查当前页和匹配条数（`total_count`），不算总计；不应为了前端分页或统计一次性加载全部事件。
+- 分组用 `output_mode=groups` + `group_by` + `group_limit` / `group_offset` 分页，只返回这一页分组（按总 Token、请求数从大到小，再按分组值），还有下一页时带 `next_group_offset`。`summary` 里的分组同样分页，默认和上限都是 1000 组。
+- `page` 和 `groups` 不返回 `total`；需要总计时单独发一次不带 `group_by` 的 `summary`。
+- 聚合里的 `dimensions` 按 `AiUsage` 字段名累加各计量维度（缓存 / 推理 / 各模态 Token、图片张数、参考图、字符、音视频秒数、计算秒数、百万像素），只含有事件上报过的维度。
 - 事件响应的 `execution_states` 按本页的 `event_id` 给出关联任务的当前执行状态。缺少关联执行记录时，该事件的状态显示为未知。
 - `Usage Detail` 的 Provider / Model / App 筛选应通过 `provider_instance_names`、`provider_instance_query`、`provider_models`、`provider_model_query`、`caller_app_ids`、`caller_app_query` 下推到后端；数组字段表示多选精确匹配，`*_query` 表示前端输入框的模糊匹配文本。
 - `time_bucket` 支持 `five_minutes`、`hour`、`day`，按 Unix 时间对齐分桶；`explicit` 查询区间为 `[start_time_ms, end_time_ms)`，边缘桶只统计区间内事件。`buckets` 仅返回有事件的桶，前端按需补零。
 - `filters.fallback_only = true` 只返回由用途的“不可用时”策略切换而来的用量；这类事件带 `fallback_from`（被替换的精确模型），用量记在实际执行的模型上。
 - 聚合的 `total_tokens` 逐事件优先使用已上报总量（包括显式的 `0`）；事件未上报总量时累加其输入与输出 Token，缺失的单项按 `0` 计算。该规则统一适用于 `total`、`grouped` 和 `buckets`，原始事件保留上报值。
 
-建议前端调用：
+建议前端调用（首页各部分各自加载、各自重试）：
 
-- Summary：`time_range.kind=explicit`, `output_mode=summary`, `group_by=["provider_model"]`。
-- Trend：`time_range.kind=explicit`, `time_bucket=day`, `output_mode=summary`。
+- 总计与趋势：`time_range.kind=explicit`, `time_bucket=day`, `output_mode=summary`；今天、本月各一次不带分组的 `summary`。
+- 分类：每个维度一次 `output_mode=groups`，模型 / Provider 首批 `group_limit=20`，按需用 `next_group_offset` 加载更多。
+- 明细：`output_mode=page`；筛选后的合计另发一次带同样 `filters` 的 `summary`。
 - Desktop 系统状态：Token 柱状图使用 `time_bucket=five_minutes`，读取各桶的 `aggregate.input_tokens` / `aggregate.output_tokens`；最近 1、5、24 小时总量分别用对应 `explicit` 区间的 `total`。管理员可指定 `zone_wide=true` 查看整个 Zone，默认仅统计当前租户。
 
 ### 4.8 `driver_metadata_update.get` / `driver_metadata_update.set`
@@ -654,7 +658,7 @@ let next = config_client.get("services/aicc/settings").await?;
 
 并发冲突：
 
-- 若 `exec_tx` 返回 revision mismatch，AICC 管理接口返回 `ReasonError("settings_conflict")`。
+- 若 `exec_tx` 返回 revision mismatch，AICC 管理接口返回 `settings_revision_conflict`：和所有 AICC 错误一样是 kRPC 详细错误，`data.details` 带 `expected_revision` / `actual_revision`，前端按 `code` 判断，不解析文本。
 - 前端应提示用户刷新后重试。
 - `settings_revision` 来自写后重新读取 `services/aicc/settings` 的 `version`，不能使用 `exec_tx` 返回值；当前 `SystemConfigClient::exec_tx` 不返回新 revision。
 

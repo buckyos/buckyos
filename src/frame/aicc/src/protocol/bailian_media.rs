@@ -178,7 +178,11 @@ fn encode_qwen_image_request(
 ) -> ProtocolResultValue<Value> {
     require_only_model(resolved_parameters)?;
     let model = provider_model_id(resolved_parameters)?;
-    let (content, size, n, seed) = match canonical_request {
+    // Both endpoints document `parameters.negative_prompt` and
+    // `parameters.seed` (0..=2147483647) and no ratio, quality or strength:
+    // https://www.alibabacloud.com/help/en/model-studio/qwen-image-edit-api
+    // https://help.aliyun.com/en/model-studio/qwen-image-generation-and-editing-api-reference
+    let (content, size, n, seed, negative_prompt) = match canonical_request {
         AiccCall::ImagesGenerate(request) if api_type == ApiType::ImageTextToImage => {
             context.ignore_unsupported_options(
                 "Qwen image generation",
@@ -193,6 +197,7 @@ fn encode_qwen_image_request(
                 request.size.as_ref(),
                 request.n,
                 request.seed,
+                request.negative_prompt.as_ref(),
             )
         }
         AiccCall::ImageToImage(request) if api_type == ApiType::ImageImageToImage => {
@@ -203,7 +208,11 @@ fn encode_qwen_image_request(
             }
             context.ignore_unsupported_options(
                 "Qwen image edit",
-                &[("strength", request.strength.is_some())],
+                &[
+                    ("aspect_ratio", request.aspect_ratio.is_some()),
+                    ("quality", request.quality.is_some()),
+                    ("strength", request.strength.is_some()),
+                ],
             );
             let mut content = request
                 .images
@@ -218,7 +227,8 @@ fn encode_qwen_image_request(
                     .as_ref()
                     .and_then(|output| output.size.as_ref()),
                 None,
-                None,
+                request.seed,
+                request.negative_prompt.as_ref(),
             )
         }
         _ => {
@@ -231,7 +241,7 @@ fn encode_qwen_image_request(
     if let Some(size) = size {
         parameters.insert(
             "size".to_owned(),
-            json!(size.replace('x', "*").replace('X', "*")),
+            json!(size.replace('x', "*")),
         );
     }
     if let Some(n) = n {
@@ -239,6 +249,9 @@ fn encode_qwen_image_request(
     }
     if let Some(seed) = seed {
         parameters.insert("seed".to_owned(), json!(seed));
+    }
+    if let Some(negative_prompt) = negative_prompt {
+        parameters.insert("negative_prompt".to_owned(), json!(negative_prompt));
     }
     Ok(
         json!({"model":model,"input":{"messages":[{"role":"user","content":content}]},"parameters":parameters}),
@@ -538,7 +551,7 @@ fn encode_submit(
             if let Some(value) = &request.size {
                 parameters.insert(
                     "size".to_owned(),
-                    json!(value.replace('x', "*").replace('X', "*")),
+                    json!(value.replace('x', "*")),
                 );
             }
             if let Some(value) = request.seed {
@@ -897,6 +910,48 @@ mod tests {
                 max_response_bytes: MAX_RESPONSE_BYTES,
             },
         }
+    }
+
+    #[test]
+    fn image_edit_and_generation_send_seed_and_negative_prompt_in_parameters() {
+        let source = ResourceRef::url(
+            "https://public.example/a.png".to_owned(),
+            Some("image/png".to_owned()),
+        );
+        let mut edit = ImageToImageRequest::new("ignored", vec![source], "edit".to_owned());
+        edit.negative_prompt = Some("watermark".into());
+        edit.seed = Some(7);
+        edit.aspect_ratio = Some("16:9".into());
+        edit.quality = Some("high".into());
+        edit.strength = Some(0.4);
+        edit.output = Some(buckyos_api::AiOutputOptions {
+            size: Some("1536x1024".into()),
+            ..Default::default()
+        });
+        let parameters =
+            BTreeMap::from([("provider_model_id".to_owned(), json!("qwen-image-edit"))]);
+        let body = encode_qwen_image_request(
+            &AiccCall::ImageToImage(edit),
+            &parameters,
+            &context(),
+            ApiType::ImageImageToImage,
+        )
+        .unwrap();
+        assert_eq!(
+            body["parameters"],
+            json!({"size": "1536*1024", "seed": 7, "negative_prompt": "watermark"})
+        );
+
+        let mut generate = buckyos_api::TextToImageInvokeRequest::new("ignored", "cat");
+        generate.negative_prompt = Some("blur".into());
+        let body = encode_qwen_image_request(
+            &AiccCall::ImagesGenerate(generate),
+            &parameters,
+            &context(),
+            ApiType::ImageTextToImage,
+        )
+        .unwrap();
+        assert_eq!(body["parameters"], json!({"negative_prompt": "blur"}));
     }
 
     #[test]

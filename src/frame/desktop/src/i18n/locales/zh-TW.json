@@ -1753,6 +1753,7 @@
   "aiCenter.title": "AI 中心",
   "aiCenter.usage.creditWithUsd": "{{credit}}（{{usd}}\u00a0usd）",
   "aiCenter.usage.routeTraceAudit": "路由 Trace 審計",
+  "aiCenter.usage.matchingTotal": "篩選結果合計",
   "aiCenter.usage.usageDetail": "用量明細",
   "aiCenter.usecases.allGood": "每個用途都有自己的模型。",
   "aiCenter.usecases.chooseModel": "選擇模型",

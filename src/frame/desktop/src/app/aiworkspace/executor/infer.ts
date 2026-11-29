@@ -14,12 +14,15 @@ import { aiwsT } from '../i18n'
 
 export type Infer = (req: InferRequest) => Promise<InferAnswer>
 
-/** The run's sub-code of an AICC refusal (§7.4). */
+/** The run's sub-code of an AICC refusal (§7.4); one this does not know is `AI_UNAVAILABLE`, never a used-up quota. */
 const REFUSALS: Record<string, string> = {
   quota_exhausted: 'AI_QUOTA_EXHAUSTED',
   credit_insufficient: 'AI_CREDIT_INSUFFICIENT',
   resource_not_permitted: 'AI_RESOURCE_NOT_PERMITTED',
   attribution_unavailable: 'AI_ATTRIBUTION_UNAVAILABLE',
+  no_candidate_model: 'AI_NO_CANDIDATE_MODEL',
+  unsupported_operation: 'AI_UNSUPPORTED_OPERATION',
+  policy_denied: 'AI_POLICY_DENIED',
   credentials: 'AI_UNAVAILABLE',
 }
 
@@ -34,7 +37,7 @@ export function classified(error: unknown): Error & { code?: string } {
     const failure = error.error.failure
     if (typeof failure === 'object' && failure && 'refused' in failure) {
       const e = new Error(error.message) as Error & { code?: string }
-      e.code = REFUSALS[failure.refused.code] ?? 'AI_QUOTA_EXHAUSTED'
+      e.code = REFUSALS[failure.refused.code] ?? 'AI_UNAVAILABLE'
       return e
     }
   }

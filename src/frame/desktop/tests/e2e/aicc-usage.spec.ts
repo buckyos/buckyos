@@ -172,3 +172,133 @@ test.describe('touch viewport', () => {
     await expectOwner(page.getByTestId('recent-usage-row'), 'bob')
   })
 })
+
+/** Wraps the store's usage reads; `patch` runs in the page with the original methods. */
+async function patchUsageReads(page: Page, patch: string) {
+  await page.evaluate(async (body) => {
+    const path = '/src/api/aicc_mgr.ts'
+    const { AICCModelStore } = await import(path)
+    const proto = AICCModelStore.prototype
+    const original = { totals: proto.queryUsageTotals, breakdown: proto.queryUsageBreakdown }
+    const win = window as unknown as { __usageCalls: string[] }
+    win.__usageCalls = []
+    new Function('proto', 'original', 'calls', body)(proto, original, win.__usageCalls)
+  }, patch)
+}
+
+const usageCalls = (page: Page) => page.evaluate(() => (window as unknown as { __usageCalls: string[] }).__usageCalls)
+
+test('usage parts load and retry on their own, and a late answer for an earlier scope is dropped', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await openAiCenter(page)
+  await expect(page.getByTestId('usage-totals')).toBeVisible()
+  await patchUsageReads(page, `
+    proto.queryUsageBreakdown = async function (scope, dimension, request) {
+      if (dimension === 'model' && !scope.zoneWide && !window.__modelBack) throw new Error('model breakdown unavailable')
+      return original.breakdown.call(this, scope, dimension, request)
+    }
+    proto.queryUsageTotals = async function (scope) {
+      const value = await original.totals.call(this, scope)
+      if (scope.userId !== 'bob') return value
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      return { ...value, today_tokens: 987654321 }
+    }
+  `)
+  const scope = page.getByTestId('usage-scope')
+  await scope.selectOption('user:bob')
+  await scope.selectOption('mine')
+  await expect(page.getByTestId('usage-scope-content')).toHaveAttribute('data-scope', 'mine')
+  const model = page.getByTestId('usage-breakdown-model')
+  await expect(model.getByRole('alert')).toContainText('Could not load usage statistics.')
+  // The other parts do not wait for the failed one.
+  await expect(page.getByTestId('usage-breakdown-provider').getByTestId('usage-breakdown-row').first()).toBeVisible()
+  await expect(page.getByTestId('usage-totals')).toBeVisible()
+  await expectOwner(page.getByTestId('recent-usage-row'), 'alice')
+  await page.waitForTimeout(1800)
+  await expect(page.getByTestId('usage-totals')).not.toContainText('987.7M')
+  await page.evaluate(() => { (window as unknown as { __modelBack: boolean }).__modelBack = true })
+  await model.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(model.getByTestId('usage-breakdown-row').first()).toBeVisible()
+  await expect(model.getByRole('alert')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('model and Provider breakdowns show the 20 largest first and load more on demand', async ({ page }) => {
+  await openAiCenter(page)
+  await expect(page.getByTestId('usage-totals')).toBeVisible()
+  await patchUsageReads(page, `
+    const rows = Array.from({ length: 25 }, (_, index) => ({
+      key: 'model-' + String(index + 1).padStart(2, '0') + '@openai-main', total_tokens: 2500 - index * 10, total_requests: 1,
+      finance_totals: [], finance_complete: true, credit_total: '0', credit_complete: true,
+    }))
+    proto.queryUsageBreakdown = async function (scope, dimension, request) {
+      calls.push(dimension + ':' + request.limit + ':' + (request.offset ?? 0))
+      if (dimension !== 'model') return original.breakdown.call(this, scope, dimension, request)
+      const offset = request.offset ?? 0
+      const end = offset + request.limit
+      return { rows: rows.slice(offset, end), nextOffset: end < rows.length ? end : undefined }
+    }
+  `)
+  await page.getByTestId('usage-scope').selectOption('mine')
+  const model = page.getByTestId('usage-breakdown-model')
+  await expect(model.getByTestId('usage-breakdown-count')).toHaveText('20+')
+  expect(await usageCalls(page)).toEqual(expect.arrayContaining(['provider:20:0', 'model:20:0']))
+  await model.getByRole('button', { name: 'View all (16+)', exact: true }).click()
+  await expect(model.getByTestId('usage-breakdown-row')).toHaveCount(20)
+  await model.getByTestId('usage-breakdown-more').click()
+  await expect(model.getByTestId('usage-breakdown-row')).toHaveCount(25)
+  await expect(model.getByTestId('usage-breakdown-count')).toHaveText('25')
+  await expect(model.getByTestId('usage-breakdown-more')).toHaveCount(0)
+  expect(await usageCalls(page)).toContain('model:20:20')
+})
+
+test.describe('phone usage parts', () => {
+  test.use({ hasTouch: true })
+
+  test('only the breakdown on screen is queried and each part fits the phone', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await openAiCenter(page)
+    await expect(page.getByTestId('usage-totals')).toBeVisible()
+    await patchUsageReads(page, `
+      proto.queryUsageBreakdown = async function (scope, dimension, request) {
+        calls.push(dimension)
+        return original.breakdown.call(this, scope, dimension, request)
+      }
+    `)
+    await page.getByTestId('usage-scope').selectOption('mine')
+    // The dev build's StrictMode runs each load twice (dropping the first answer): compare which parts were asked for.
+    const queried = async () => [...new Set(await usageCalls(page))]
+    await expect(page.getByTestId('usage-breakdown-provider').getByTestId('usage-breakdown-row').first()).toBeVisible()
+    expect(await queried()).toEqual(['provider'])
+    await page.getByTestId('usage-breakdown-select').selectOption('model')
+    await expect(page.getByTestId('usage-breakdown-model').getByTestId('usage-breakdown-row').first()).toBeVisible()
+    expect(await queried()).toEqual(['provider', 'model'])
+    const content = page.getByTestId('usage-scope-content')
+    expect(await content.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('home-phone.png'), fullPage: true })
+
+    await page.getByRole('button', { name: 'Usage', exact: true }).click()
+    await page.getByRole('button', { name: 'Filters', exact: true }).tap()
+    const total = page.getByTestId('usage-filtered-total')
+    await expect(total).toContainText('Total of matching calls')
+    const count = await page.getByRole('button', { name: 'Filters', exact: true }).innerText()
+    await expect(total.locator('dd').first()).toHaveText(count.trim())
+    expect(await page.getByTestId('usage-scope-content').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('usage-phone.png'), fullPage: true })
+  })
+
+  test('a failed part shows its own retry on the phone', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await openAiCenter(page, { chinese: true })
+    await expect(page.getByTestId('usage-totals')).toBeVisible()
+    await patchUsageReads(page, `
+      proto.queryUsageTotals = async function () { throw new Error('totals unavailable') }
+    `)
+    await page.getByTestId('usage-scope').selectOption('mine')
+    const alerts = page.getByTestId('usage-scope-content').getByRole('alert')
+    await expect(alerts.first()).toContainText('无法加载用量统计。')
+    await expect(page.getByTestId('usage-breakdown-provider').getByTestId('usage-breakdown-row').first()).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('home-phone-failed-totals.png'), fullPage: true })
+  })
+})

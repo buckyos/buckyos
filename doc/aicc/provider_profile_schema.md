@@ -549,8 +549,8 @@ Model Driver 不参与价格查找。查找发生在技术规则解析
 ```
 
 结算时 image 单价乘以归一化请求中的生成数量，audio/video second 与 character 单价乘以归一化
-时长或字符数。`second` / `megapixel` 目前没有 adapter 上报对应计数器，`completion_cost` 返回
-unknown 而不是 0——先让价格口径可表达，等计数器落地即自动生效。按次计费的 `tiers` 不参与选档：
+时长或字符数，`second` 乘以 `compute_seconds`（算力秒，目前只有 fal 上报），`megapixel` 乘以 `megapixels`
+（目前没有 adapter 上报）；缺对应计数器时 `completion_cost` 返回 unknown 而不是 0。按次计费的 `tiers` 不参与选档：
 档位只在 token 计量下生效。
 
 ### 5.6 能力收窄

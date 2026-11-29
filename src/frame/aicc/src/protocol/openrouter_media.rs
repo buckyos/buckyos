@@ -170,14 +170,10 @@ impl OperationCodec for OpenRouterImageCodec {
                 .get("completion_tokens")
                 .and_then(Value::as_u64);
             usage.total_tokens = provider_usage.get("total_tokens").and_then(Value::as_u64);
-            if let Some(cost) = provider_usage
+            usage.reported_cost = provider_usage
                 .get("cost")
                 .and_then(Value::as_f64)
-                .filter(|cost| cost.is_finite() && *cost >= 0.0)
-            {
-                usage.reported_cost = Some(cost);
-                usage.cost = Some(buckyos_api::AiCost::new(cost, "USD"));
-            }
+                .filter(|cost| cost.is_finite() && *cost >= 0.0);
         }
         Ok(ProtocolExecution::Immediate(ProtocolOutput {
             value: json!({"images": images, "provider_states": []}),
@@ -201,16 +197,7 @@ fn encode_text_to_image(
     );
     body.insert("prompt".to_owned(), json!(request.prompt));
     insert_optional(body, "n", request.n.map(Value::from));
-    insert_optional(
-        body,
-        "size",
-        request.size.as_ref().map(|value| json!(value)),
-    );
-    insert_optional(
-        body,
-        "aspect_ratio",
-        request.aspect_ratio.as_ref().map(|value| json!(value)),
-    );
+    insert_image_shape(body, request.size.as_deref(), request.aspect_ratio.as_deref());
     insert_optional(
         body,
         "quality",
@@ -239,7 +226,10 @@ fn encode_image_to_image(
     }
     context.ignore_unsupported_options(
         "OpenRouter Image API",
-        &[("strength", request.strength.is_some())],
+        &[
+            ("negative_prompt", request.negative_prompt.is_some()),
+            ("strength", request.strength.is_some()),
+        ],
     );
     body.insert("prompt".to_owned(), json!(request.prompt));
     body.insert(
@@ -255,13 +245,41 @@ fn encode_image_to_image(
                 .collect::<ProtocolResultValue<Vec<_>>>()?,
         ),
     );
-    if let Some(output) = &request.output {
-        insert_optional(body, "size", output.size.as_ref().map(|value| json!(value)));
-        if let Some(media_type) = output.media_type.as_deref() {
-            body.insert("output_format".to_owned(), json!(image_format(media_type)?));
-        }
+    insert_image_shape(
+        body,
+        request
+            .output
+            .as_ref()
+            .and_then(|output| output.size.as_deref()),
+        request.aspect_ratio.as_deref(),
+    );
+    insert_optional(
+        body,
+        "quality",
+        request.quality.as_ref().map(|value| json!(value)),
+    );
+    insert_optional(body, "seed", request.seed.map(Value::from));
+    if let Some(media_type) = request
+        .output
+        .as_ref()
+        .and_then(|output| output.media_type.as_deref())
+    {
+        body.insert("output_format".to_owned(), json!(image_format(media_type)?));
     }
     Ok(())
+}
+
+/// The Image API's `size` is a K tier or pixels and `aspect_ratio` a ratio.
+/// Pixels are authoritative there: providers reject a ratio that does not
+/// match them exactly (and some reject any ratio beside them), so a pixel
+/// size is sent alone; a tier or `auto` goes with the ratio.
+/// https://openrouter.ai/docs/api/api-reference/images/generate-an-image
+fn insert_image_shape(body: &mut Map<String, Value>, size: Option<&str>, aspect_ratio: Option<&str>) {
+    let pixels = size.is_some_and(|size| size.contains('x'));
+    insert_optional(body, "size", size.map(|value| json!(value)));
+    if !pixels {
+        insert_optional(body, "aspect_ratio", aspect_ratio.map(|value| json!(value)));
+    }
 }
 
 fn image_format(media_type: &str) -> ProtocolResultValue<&'static str> {
@@ -422,7 +440,6 @@ impl OperationCodec for OpenRouterMusicCodec {
                             .filter(|cost| cost.is_finite() && *cost >= 0.0)
                         {
                             usage.reported_cost = Some(cost);
-                            usage.cost = Some(buckyos_api::AiCost::new(cost, "USD"));
                         }
                     }
                     if let Some(error) = stream_failure(&value) {
@@ -711,6 +728,79 @@ mod tests {
         assert_eq!(error.retry_after, Some(Duration::from_secs(3)));
     }
 
+    fn image_context(image: &ResourceRef) -> CodecContext {
+        let mut resources = BTreeMap::new();
+        resources.insert(
+            crate::resource::ResourceKey::from_ref(image).into_string(),
+            crate::protocol::MaterializedResource::new(
+                Bytes::from_static(b"png"),
+                "image/png",
+                Some("a.png".into()),
+            )
+            .unwrap(),
+        );
+        CodecContext {
+            state_namespace: None,
+            base_url: "https://openrouter.ai/api/v1".to_owned(),
+            state_coordinate: buckyos_api::ProviderStateCoordinate {
+                provider_profile_id: "openrouter".to_owned(),
+                adapter_type: "openrouter-native".to_owned(),
+                origin_provider: "openai".to_owned(),
+                origin_model: "model".to_owned(),
+            },
+            credential: None,
+            resources,
+            limits: crate::protocol::CodecLimits {
+                request_timeout: Duration::from_secs(10),
+                max_request_bytes: 1 << 20,
+                max_response_bytes: 1 << 20,
+            },
+        }
+    }
+
+    #[test]
+    fn image_edit_maps_shape_quality_and_seed_and_drops_negative_prompt() {
+        let image = ResourceRef::base64("image/png".into(), STANDARD.encode(b"png"));
+        let context = image_context(&image);
+        let mut edit = ImageToImageRequest::new("ignored", vec![image], "red".into());
+        edit.aspect_ratio = Some("16:9".into());
+        edit.quality = Some("high".into());
+        edit.seed = Some(7);
+        edit.negative_prompt = Some("blur".into());
+        edit.strength = Some(0.5);
+        edit.output = Some(buckyos_api::AiOutputOptions {
+            size: Some("2K".into()),
+            media_type: Some("image/webp".into()),
+            ..Default::default()
+        });
+        let encode = |request: &ImageToImageRequest| {
+            let mut body = Map::new();
+            encode_image_to_image(request, &mut body, &context).unwrap();
+            body
+        };
+        let body = encode(&edit);
+        assert_eq!(body["size"], "2K");
+        assert_eq!(body["aspect_ratio"], "16:9");
+        assert_eq!(body["quality"], "high");
+        assert_eq!(body["seed"], 7);
+        assert_eq!(body["output_format"], "webp");
+        assert!(body.get("negative_prompt").is_none());
+        assert!(body.get("strength").is_none());
+        // Pixels carry the shape on their own.
+        edit.output.as_mut().unwrap().size = Some("1600x900".into());
+        let body = encode(&edit);
+        assert_eq!(body["size"], "1600x900");
+        assert!(body.get("aspect_ratio").is_none());
+
+        let mut generate = TextToImageInvokeRequest::new("ignored", "cat");
+        generate.size = Some("1600x900".into());
+        generate.aspect_ratio = Some("16:9".into());
+        let mut body = Map::new();
+        encode_text_to_image(&generate, &mut body, &context).unwrap();
+        assert_eq!(body["size"], "1600x900");
+        assert!(body.get("aspect_ratio").is_none());
+    }
+
     #[test]
     fn speech_voice_prefers_the_canonical_voice_over_the_provider_default() {
         let parameters = BTreeMap::from([
@@ -755,7 +845,7 @@ mod tests {
         let usage = output.usage.unwrap();
         assert_eq!(usage.total_tokens, Some(7));
         assert_eq!(usage.reported_cost, Some(0.125));
-        assert_eq!(usage.cost.unwrap().currency, "USD");
+        assert!(usage.cost.is_none());
     }
 
     #[tokio::test]

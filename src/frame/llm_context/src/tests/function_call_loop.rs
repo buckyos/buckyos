@@ -42,10 +42,14 @@ async fn done_without_tool_calls() {
             reference_images: None,
             request_units: Some(1),
             characters: None,
+            compute_seconds: Some(0.25),
+            megapixels: Some(4.0),
             audio_input_tokens: None,
             image_input_tokens: None,
+            video_input_tokens: Some(7),
             audio_output_tokens: None,
             image_output_tokens: None,
+            video_output_tokens: Some(9),
             reported_cost: None,
             cost: Some(AiCost {
                 amount: 0.25,
@@ -71,6 +75,10 @@ async fn done_without_tool_calls() {
             assert_eq!(usage.audio_seconds, Some(1.5));
             assert_eq!(usage.video_seconds, Some(2.5));
             assert_eq!(usage.request_units, Some(1));
+            assert_eq!(usage.compute_seconds, Some(0.25));
+            assert_eq!(usage.megapixels, Some(4.0));
+            assert_eq!(usage.video_input_tokens, Some(7));
+            assert_eq!(usage.video_output_tokens, Some(9));
             assert_eq!(
                 usage.cost,
                 Some(AiCost {

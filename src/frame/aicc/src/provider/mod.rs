@@ -584,9 +584,10 @@ impl ExecutableProviderInstance {
     }
 
     /// The Provider refused the credential (HTTP 401, kRPC InvalidToken): a
-    /// dynamic login logs in again on the next resolve (§4.14).
-    pub(crate) async fn credential_rejected(&self) {
-        self.runtime.credential_rejected().await;
+    /// dynamic login logs in again on the next resolve (§4.14). `true` when
+    /// the credential was a dynamic login, so signing in again may help.
+    pub(crate) async fn credential_rejected(&self) -> bool {
+        self.runtime.credential_rejected().await
     }
 
     #[cfg(test)]

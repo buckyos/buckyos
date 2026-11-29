@@ -63,6 +63,8 @@ function media(v) {
   const kind = type?.startsWith('image/') ? 'image' : type?.startsWith('video/') ? 'video' : type?.startsWith('audio/') ? 'audio' : 'file'
   const out = { kind, object_id: v.object_id, media_type: type }
   for (const k of ['size', 'width', 'height', 'duration']) if (typeof v[k] === 'number') out[k] = v[k]
+  // a generated picture cropped to the asked aspect names the picture as it came
+  if (typeof v.original_object_id === 'string') out.original_object_id = v.original_object_id
   return Object.freeze(out)
 }
 
@@ -376,9 +378,11 @@ export class ProgramHost {
         },
         /**
          * One generated picture: `{ prompt, aspect?, size?, quality?, format?, negative?, seed?, images?, model? }` →
-         * a media reference `{ kind: 'image', object_id, media_type, size }` (the picture is kept in the Workspace;
-         * write it with `result.file`). `images`: reference pictures (earlier answers, `input(...).media()`) to edit
-         * or follow. Cached by the request: the same request gives the same picture.
+         * a media reference `{ kind: 'image', object_id, media_type, size, width?, height?, original_object_id? }` (the
+         * picture is kept in the Workspace; write it with `result.file`). `images`: reference pictures (earlier answers,
+         * `input(...).media()`) to edit or follow. A picture more than 5% off the shape `aspect` (or `size`) asks for
+         * is cropped to it around the centre, `original_object_id` naming it as it came. Cached by the request: the same
+         * request gives the same picture.
          */
         async image(req) {
           if (!req || typeof req !== 'object') throw new Error('aiws.ai.image({ prompt, aspect?, size?, quality?, format?, images?, model? })')

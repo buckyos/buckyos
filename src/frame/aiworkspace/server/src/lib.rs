@@ -8,6 +8,7 @@ mod availability;
 pub mod buckets;
 pub mod contacts;
 pub mod control;
+pub mod crop;
 pub mod ext;
 pub mod media;
 pub mod mixer;
@@ -1057,9 +1058,14 @@ async fn import_package(state: &Arc<AppState>, p: &Value, caller: &Caller, token
 
 /// `asset.import_object { workspace_id, bucket_id, key }` (the uploader bound the FileObject) or `{ workspace_id,
 /// obj_id }` (an unbound upload: the NDM gateway judges with the caller's own token whether it may read it). Either
-/// way the Workspace owner's `assets` bucket binds it under `<ws>/<object_id>`; nothing is copied.
+/// way the Workspace owner's `assets` bucket binds it under `<ws>/<object_id>`; nothing is copied. `aspect` (`W:H`, a
+/// generated picture's asked shape): a picture off it by more than 5% is answered cropped ([`in_aspect`]).
 async fn import_asset_object(state: &Arc<AppState>, params: &Value, caller: &Caller, token: &str) -> WsResult<Value> {
     let workspace = s(params, "workspace_id")?.to_string();
+    let aspect = match params.get("aspect").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_str().and_then(crop::parse_aspect).ok_or_else(|| WsError::invalid_op("aspect is W:H with positive integers, such as 3:4"))?),
+        None => None,
+    };
     if params.get("bucket_id").is_none() {
         let id = ndn_lib::ObjId::new(s(params, "obj_id")?).map_err(|e| WsError::invalid_op(e.to_string()))?;
         authorize_object(state, token, &id).await?;
@@ -1081,9 +1087,49 @@ async fn import_asset_object(state: &Arc<AppState>, params: &Value, caller: &Cal
                 st.svc.objects.unbind(&bucket, &key)?;
             }
         }
-        Ok(result)
+        Ok(match aspect {
+            Some(aspect) => in_aspect(&st, &workspace, &c, result, aspect),
+            None => result,
+        })
     })
     .await
+}
+
+/// A staged picture off the asked `aspect` by more than 5%: its centred crop, staged beside it and
+/// answered with `original` (the picture as it came, which stays staged too). Within 5%, not a picture, or one that cannot
+/// be cropped (logged): the picture as it came.
+fn in_aspect(st: &Arc<AppState>, workspace: &str, caller: &Caller, staged: Value, aspect: (u32, u32)) -> Value {
+    let media_type = staged["media_type"].as_str().unwrap_or_default();
+    if !media_type.starts_with("image/") {
+        return staged;
+    }
+    if let (Some(w), Some(h)) = (staged["image"]["width"].as_u64(), staged["image"]["height"].as_u64()) {
+        if !crop::off_aspect(w, h, aspect) {
+            return staged;
+        }
+    }
+    let original = staged["object_id"].as_str().unwrap_or_default().to_string();
+    let cropped = || -> WsResult<Option<Value>> {
+        if !crop::CROPPABLE.contains(&media_type) {
+            return Err(WsError::invalid_op(format!("{media_type} pictures are not cropped")));
+        }
+        let bytes = st.svc.objects.file_head(&original, staged["size"].as_u64().unwrap_or(0))?;
+        let Some(bytes) = crop::crop_to_aspect(&bytes, aspect).map_err(WsError::invalid_op)? else { return Ok(None) };
+        let id = aiworkspace_core::materialize::ObjectSink::put_file(&mut aiworkspace_store::objects::StoreSink::new(&st.svc.objects), &bytes)?.to_string();
+        let (max, media) = (st.limits.max_asset_bytes, st.limits.max_media_bytes);
+        st.with_ws(workspace, |ws| ws.stage_upload(caller, &id, max, media)).map(Some)
+    };
+    match cropped() {
+        Ok(Some(mut out)) => {
+            out["original"] = json!({ "object_id": original, "media_type": staged["media_type"], "size": staged["size"], "image": staged["image"] });
+            out
+        }
+        Ok(None) => staged,
+        Err(e) => {
+            log::warn!("{original} was not cropped to {}:{}: {e}", aspect.0, aspect.1);
+            staged
+        }
+    }
 }
 
 /// The caller of an HTTP route, its memberships settled for `workspace_id` (when the route names one).

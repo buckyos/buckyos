@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Activity, Check, ChevronDown, ChevronUp, Copy, CreditCard, DollarSign, Filter, HelpCircle, Route, ShieldCheck, Wallet } from 'lucide-react'
 import { useMediaQuery } from '@mui/material'
 import { useI18n } from '../../../../i18n/provider'
@@ -12,7 +12,8 @@ import { SummaryCard } from '../shared/SummaryCard'
 import { PagedListFooter } from '../shared/paged-list'
 import { LongField } from '../shared/LongField'
 import { RouteTraceAuditPanel } from '../usage/RouteTraceAuditPanel'
-import type { GroupUsageSummary, RouteTrace, UsageEvent, UsageEventsPage, UsageOverview, UsageScope, UsageSummary, UsageTimeRange, UserUsageSummary } from '../../../../api/aicc_mgr'
+import type { RouteTrace, UsageAmount, UsageEvent, UsageEventsPage, UsageScope, UsageSummary, UsageTimeRange } from '../../../../api/aicc_mgr'
+import { useUsageBreakdown, useUsageSection, type UsageBreakdownSection } from './usage-sections'
 import { exactCredit, formatCredit, formatTokens as formatQuotaTokens, splitExactModel } from '../../datamodel/policy'
 import { useSubjectLabel } from '../policy/policy-labels'
 import type { PolicyIntent } from '../../PoliciesPage'
@@ -22,11 +23,6 @@ function formatTokens(n: number, locale: string): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return String(n)
-}
-
-function sortedEntries(record: Record<string, number>, limit?: number): Array<[string, number]> {
-  const entries = Object.entries(record).sort((a, b) => b[1] - a[1])
-  return limit == null ? entries : entries.slice(0, limit)
 }
 
 type TFn = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
@@ -235,6 +231,12 @@ type KpiCard = {
 }
 const PAGE_SIZE = 10
 const HOME_USAGE_LIMIT = 5
+/** Rows per page of a home breakdown; more load on demand. */
+const BREAKDOWN_PAGE_SIZE = 20
+/** Filter options of the Usage page: the most used values; any other is typed into the filter. */
+const FILTER_OPTION_LIMIT = 100
+/** Users and user groups are few: one page holds them all. */
+const ALL_GROUPS = 1000
 const EMPTY_MULTI_FILTER: MultiFilter = { query: '', selected: [] }
 const EMPTY_FILTER_TEXT: FilterText = { provider: '', model: '', app: '' }
 // Free-text filters are debounced before they reach the usage query so typing does not issue an RPC per keystroke.
@@ -259,8 +261,6 @@ export function UsageDashboard({ mode = 'home', onSetPolicy, initialFallbackOnly
   useEffect(() => {
     if (fallbackStart) onIntentConsumed?.()
   }, [fallbackStart, onIntentConsumed])
-  const store = useAICCStore()
-  const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
   const isAdmin = useViewerIsAdmin()
   const [selection, setSelection] = useState('system')
   const scopeKey = isAdmin ? selection : 'mine'
@@ -269,9 +269,6 @@ export function UsageDashboard({ mode = 'home', onSetPolicy, initialFallbackOnly
     userId: scopeKey.startsWith('user:') ? scopeKey.slice(5) : undefined,
   }, [scopeKey])
   const [users, setUsers] = useState<string[]>([])
-  const [result, setResult] = useState<{ key: string; overview: UsageOverview } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     if (!isAdmin) return
@@ -281,22 +278,8 @@ export function UsageDashboard({ mode = 'home', onSetPolicy, initialFallbackOnly
     }).catch(() => undefined)
     return () => { live = false }
   }, [isAdmin])
+  const addUsers = useCallback((seen: string[]) => setUsers((current) => uniqueSorted([...current, ...seen])), [])
 
-  useEffect(() => {
-    if (isAdmin === null) return
-    let live = true
-    void store.queryUsageOverview(scope).then((overview) => {
-      if (!live) return
-      setError(null)
-      setResult({ key: scopeKey, overview })
-      if (isAdmin) setUsers((current) => uniqueSorted([...current, ...overview.users.map((user) => user.user_id)]))
-    }).catch(() => {
-      if (live) setError(t('aiCenter.home.overviewLoadFailed', 'Could not load usage statistics.'))
-    })
-    return () => { live = false }
-  }, [isAdmin, retry, scope, scopeKey, store, t, version])
-
-  const ready = isAdmin !== null && result?.key === scopeKey
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
@@ -309,7 +292,7 @@ export function UsageDashboard({ mode = 'home', onSetPolicy, initialFallbackOnly
             data-testid="usage-scope"
             aria-label={t('aiCenter.home.usageScope', 'Usage scope')}
             value={scopeKey}
-            onChange={(event) => { setError(null); setSelection(event.target.value) }}
+            onChange={(event) => setSelection(event.target.value)}
             className="min-h-10 max-w-full rounded-lg px-3 text-sm"
             style={{ color: 'var(--cp-text)', background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
           >
@@ -319,42 +302,42 @@ export function UsageDashboard({ mode = 'home', onSetPolicy, initialFallbackOnly
           </select>
         ) : <span className="text-sm" style={{ color: 'var(--cp-text)' }}>{isAdmin === null ? t('common.loading', 'Loading...') : t('aiCenter.home.myUsage', 'My usage')}</span>}
       </section>
-      {error ? (
-        <div role="alert" className="rounded-xl p-4 text-sm" style={{ color: 'var(--cp-danger)', background: 'var(--cp-surface)' }}>
-          {error}
-          <button type="button" onClick={() => { setError(null); setResult(null); setRetry((value) => value + 1) }} className="ml-3 min-h-10 underline">{t('common.retry', 'Retry')}</button>
-        </div>
-      ) : ready ? (
+      {isAdmin === null ? (
+        <div role="status" className="p-4 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</div>
+      ) : (
+        // Keyed by scope: every part of the previous scope is dropped, together with its pending responses.
         <div data-testid="usage-scope-content" data-scope={scopeKey}>
           <ScopedUsageDashboard
             key={scopeKey}
             mode={mode}
             scope={scope}
-            overview={result.overview}
             onSelectUser={isAdmin && scopeKey === 'system' ? (user) => setSelection(`user:${user}`) : undefined}
+            onUsersSeen={isAdmin ? addUsers : undefined}
             onSetPolicy={scopeKey === 'system' ? undefined : onSetPolicy}
             policyUser={scopeKey.startsWith('user:') ? scopeKey.slice(5) : undefined}
             initialFallbackOnly={fallbackStart}
           />
         </div>
-      ) : <div role="status" className="p-4 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</div>}
+      )}
     </div>
   )
 }
 
-function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, overview, onSelectUser, initialFallbackOnly = false }: UsageDashboardProps & {
+function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, onSelectUser, onUsersSeen, initialFallbackOnly = false }: UsageDashboardProps & {
   scope: UsageScope
-  overview: UsageOverview
   onSelectUser?: (user: string) => void
+  /** Users that have usage in this scope, for the scope picker. */
+  onUsersSeen?: (users: string[]) => void
   /** The user a "set policy" row action is for; the viewer when absent. */
   policyUser?: string
 }) {
   const { t, locale } = useI18n()
   const store = useAICCStore()
+  const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
   const status = useAIStatus()
   const providers = useProviders()
-  const { summary, trend } = overview
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  // Read the width on the first render: it decides which breakdowns are queried.
+  const isMobile = useMediaQuery('(max-width: 767px)', { noSsr: true })
   const [timeRange, setTimeRange] = useState<TimeRangeFilter>('all')
   const [providerFilter, setProviderFilter] = useState<MultiFilter>(EMPTY_MULTI_FILTER)
   const [modelFilter, setModelFilter] = useState<MultiFilter>(EMPTY_MULTI_FILTER)
@@ -379,32 +362,63 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
   const [linkedTraceLoading, setLinkedTraceLoading] = useState(false)
   const [linkedTraceError, setLinkedTraceError] = useState<string | null>(null)
   const [filtersSheetOpen, setFiltersSheetOpen] = useState(initialFallbackOnly)
+  // Filter options load the first time the filters open and stay for this scope.
+  const [filterOptionsWanted, setFilterOptionsWanted] = useState(initialFallbackOnly)
   const [usageTab, setUsageTab] = useState<'usage' | 'trace'>('usage')
   const [homeBreakdownKey, setHomeBreakdownKey] = useState<HomeBreakdownKey>('provider')
   const [costExpanded, setCostExpanded] = useState(false)
+  const [seenBreakdowns, setSeenBreakdowns] = useState<ReadonlySet<HomeBreakdownKey>>(() => new Set(['provider']))
   const detailRef = useRef<HTMLElement | null>(null)
   const linkedTraceRef = useRef<HTMLElement | null>(null)
   const isUsagePage = mode === 'usage'
   const pageLimit = isUsagePage ? PAGE_SIZE : HOME_USAGE_LIMIT
-  const hasMultipleCurrencies = summary.finance_totals.length > 1
+
+  const totalsSection = useUsageSection(useMemo(
+    () => isUsagePage ? null : () => store.queryUsageTotals(scope),
+    // A snapshot refresh reloads every part.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isUsagePage, scope, store, version],
+  ))
+  const totals = totalsSection.data
+  // On a phone only the breakdown on screen is queried; the Usage page only needs them as filter options.
+  const breakdownEnabled = (key: HomeBreakdownKey) => isUsagePage
+    ? filterOptionsWanted && key !== 'apiType'
+    : !isMobile || seenBreakdowns.has(key)
+  const breakdownPageSize = isUsagePage ? FILTER_OPTION_LIMIT : BREAKDOWN_PAGE_SIZE
+  const providerBreakdown = useUsageBreakdown(store, scope, 'provider', breakdownPageSize, breakdownEnabled('provider'), version)
+  const modelBreakdown = useUsageBreakdown(store, scope, 'model', breakdownPageSize, breakdownEnabled('model'), version)
+  const appBreakdown = useUsageBreakdown(store, scope, 'app', breakdownPageSize, breakdownEnabled('appAgent'), version)
+  const apiTypeBreakdown = useUsageBreakdown(store, scope, 'apiType', breakdownPageSize, breakdownEnabled('apiType'), version)
+  const usersSection = useUsageBreakdown(store, scope, 'user', ALL_GROUPS, !isUsagePage && onSelectUser != null, version)
+  const groupsSection = useUsageBreakdown(store, scope, 'group', ALL_GROUPS, onSelectUser != null, version)
+  useEffect(() => {
+    if (usersSection.loaded) onUsersSeen?.(usersSection.rows.map((row) => row.key))
+  }, [onUsersSeen, usersSection.loaded, usersSection.rows])
+
+  const hasMultipleCurrencies = (totals?.finance_totals.length ?? 0) > 1
   const trendDates = useMemo(() => ({
     axis: new Intl.DateTimeFormat(locale, { day: 'numeric' }),
     tooltip: new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }),
   }), [locale])
-  const costValue = formatFinanceTotals(summary.finance_totals, locale, costExpanded)
+  const costValue = totals
+    ? formatFinanceTotals(totals.finance_totals, locale, costExpanded)
+    : totalsSection.failed ? '—' : t('common.loading', 'Loading...')
   const currencyInteraction = hasMultipleCurrencies
     ? costExpanded
       ? t('aiCenter.home.collapseCurrenciesHint', 'Click to collapse currencies')
-      : t('aiCenter.home.expandCurrenciesHint', '{{count}} currencies · click to expand', { count: summary.finance_totals.length })
+      : t('aiCenter.home.expandCurrenciesHint', '{{count}} currencies · click to expand', { count: totals?.finance_totals.length ?? 0 })
     : t('aiCenter.home.costEstimated', 'Estimated from usage events')
-  const costSubtitle = summary.finance_complete
-    ? currencyInteraction
-    : `${currencyInteraction} · ${t('aiCenter.home.partialFinance', 'Partial financial total')}`
+  const costSubtitle = !totals
+    ? totalsSection.failed ? `${t('aiCenter.home.overviewLoadFailed', 'Could not load usage statistics.')} ${t('common.retry', 'Retry')}` : undefined
+    : totals.finance_complete
+      ? currencyInteraction
+      : `${currencyInteraction} · ${t('aiCenter.home.partialFinance', 'Partial financial total')}`
 
   const snProvider = providers.find((p) => p.config.provider_profile_id === 'sn')
   const snCredit = snProvider?.account.balance_value
   const balanceProviders = providers.filter((p) => p.account.balance_supported && p.account.balance_value != null)
   const usageOnlyProviders = providers.filter((p) => p.account.usage_supported && !p.account.balance_supported)
+  const trend = totals?.trend ?? []
   const maxTrendTokens = Math.max(...trend.map((p) => p.tokens), 1)
   const providerNames = useMemo(() => {
     const names = new Map<string, string>()
@@ -417,9 +431,9 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
     }
     return names
   }, [providers])
-  const providerOptions = useMemo(() => uniqueSorted(Object.keys(summary.by_provider)), [summary.by_provider])
-  const modelOptions = useMemo(() => uniqueSorted(Object.keys(summary.by_model)), [summary.by_model])
-  const appAgentOptions = useMemo(() => uniqueSorted(Object.keys(summary.by_app)), [summary.by_app])
+  const providerOptions = useMemo(() => uniqueSorted(providerBreakdown.rows.map((row) => row.key)), [providerBreakdown.rows])
+  const modelOptions = useMemo(() => uniqueSorted(modelBreakdown.rows.map((row) => row.key)), [modelBreakdown.rows])
+  const appAgentOptions = useMemo(() => uniqueSorted(appBreakdown.rows.map((row) => row.key)), [appBreakdown.rows])
   const usageQueryRange = useMemo(
     () => timeRangeToQuery(timeRange, customStartDate, customEndDate, nowMs),
     [customEndDate, customStartDate, nowMs, timeRange],
@@ -454,6 +468,13 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
     ['custom', t('aiCenter.home.customRange', 'Custom range')],
   ], [t])
   const activeUsageFilterCount = usageFilterCount(timeRange, providerFilter, modelFilter, appAgentFilter) + (fallbackOnly ? 1 : 0)
+  const filteredTotalSection = useUsageSection(useMemo(
+    () => isUsagePage && usageTab === 'usage'
+      ? () => store.queryUsageFilteredTotal({ scope, timeRange: usageQueryRange, filters: usageQueryFilters })
+      : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isUsagePage, scope, store, usageQueryFilters, usageQueryRange, usageTab, usageRetryKey, version],
+  ))
 
   useEffect(() => {
     let cancelled = false
@@ -583,33 +604,36 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
       detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }
-  const homeBreakdowns = [
+  const homeBreakdowns: Array<{ key: HomeBreakdownKey; title: string; section: UsageBreakdownSection; activeLabel?: string }> = [
     {
-      key: 'provider' as const,
+      key: 'provider',
       title: t('aiCenter.home.byProvider', 'By Provider Instance'),
-      rows: sortedEntries(summary.by_provider),
+      section: providerBreakdown,
       activeLabel: providerFilter.selected.length === 1 && !providerFilter.query ? providerFilter.selected[0] : undefined,
     },
     {
-      key: 'model' as const,
+      key: 'model',
       title: t('aiCenter.home.byModel', 'By Exact Model'),
-      rows: sortedEntries(summary.by_model),
+      section: modelBreakdown,
       activeLabel: modelFilter.selected.length === 1 && !modelFilter.query ? modelFilter.selected[0] : undefined,
     },
     {
-      key: 'appAgent' as const,
+      key: 'appAgent',
       title: t('aiCenter.home.byApp', 'By App / Agent'),
-      rows: sortedEntries(summary.by_app),
+      section: appBreakdown,
       activeLabel: appAgentFilter.selected.length === 1 && !appAgentFilter.query ? appAgentFilter.selected[0] : undefined,
     },
     {
-      key: 'apiType' as const,
+      key: 'apiType',
       title: t('aiCenter.home.byApiType', 'By API Type'),
-      rows: sortedEntries(summary.by_api_namespace),
-      activeLabel: undefined,
+      section: apiTypeBreakdown,
     },
   ]
   const activeHomeBreakdown = homeBreakdowns.find((item) => item.key === homeBreakdownKey) ?? homeBreakdowns[0]
+  const selectMobileBreakdown = (key: HomeBreakdownKey) => {
+    setHomeBreakdownKey(key)
+    setSeenBreakdowns((current) => current.has(key) ? current : new Set([...current, key]))
+  }
   const setPolicyFor = (key: HomeBreakdownKey, label: string) => {
     if (key === 'provider') onSetPolicy?.({ userId: policyUser, provider: label })
     if (key === 'model') onSetPolicy?.({ userId: policyUser, model: label, provider: splitExactModel(label).provider })
@@ -676,8 +700,10 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               title: t('aiCenter.home.periodCost', 'Est. cost · 30 days'),
               value: costValue,
               subtitle: costSubtitle,
-              onClick: hasMultipleCurrencies ? () => setCostExpanded((value) => !value) : undefined,
-              tone: summary.finance_totals.some((money) => money.amount > 0) ? 'warning' : 'default',
+              onClick: totalsSection.failed && !totals
+                ? totalsSection.retry
+                : hasMultipleCurrencies ? () => setCostExpanded((value) => !value) : undefined,
+              tone: totals?.finance_totals.some((money) => money.amount > 0) ? 'warning' : 'default',
             },
             {
               icon: <Wallet size={18} />,
@@ -690,33 +716,6 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
         />
       )}
 
-      {!isUsagePage && <div className="hidden">
-        <SummaryCard
-          icon={<Activity size={18} />}
-          title={t('aiCenter.home.status', 'AI Status')}
-          value={status.state === 'disabled' ? t('aiCenter.home.disabled', 'Disabled') : t('aiCenter.home.enabled', 'Enabled')}
-          subtitle={t('aiCenter.home.statusSummary', '{{providers}} Provider instances / {{models}} Models / {{degraded}} degraded', { providers: status.provider_count, models: status.model_count, degraded: status.health_counts.degraded })}
-        />
-        <SummaryCard
-          icon={<CreditCard size={18} />}
-          title={t('aiCenter.home.credit', 'SN Credit')}
-          value={snCredit != null ? t('aiCenter.home.creditAmount', '{{amount}} Credit', { amount: snCredit }) : t('aiCenter.home.unavailable', 'Not available')}
-          subtitle={snProvider ? t('aiCenter.home.snBalanceUnavailable', 'SN Router does not expose a balance query.') : undefined}
-        />
-        <SummaryCard
-          icon={<DollarSign size={18} />}
-          title={t('aiCenter.home.estimatedCost', 'Est. Cost')}
-          value={costValue}
-          subtitle={t('aiCenter.home.costEstimated', 'Estimated from usage events')}
-        />
-        <SummaryCard
-          icon={<Wallet size={18} />}
-          title={t('aiCenter.home.balanceOverview', 'Balance Overview')}
-          value={balanceOverviewValue}
-          subtitle={balanceOverviewSubtitle}
-        />
-      </div>}
-
       {!isUsagePage && <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)] gap-4">
         <section className="rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
           <div className="flex items-center justify-between mb-4">
@@ -727,7 +726,9 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               {t('aiCenter.home.last30Days', 'Last 30 days')}
             </span>
           </div>
-          <div className="flex items-end gap-1 h-40 md:h-52">
+          {!totals ? (
+            <UsageSectionState section={totalsSection} className="h-40 md:h-52" />
+          ) : <div className="flex items-end gap-1 h-40 md:h-52">
             {trend.map((point) => {
               // Older fixtures use MM-DD; the service sends YYYY-MM-DD local calendar dates.
               const date = new Date(`${point.timestamp.length === 5 ? '2000-' : ''}${point.timestamp}T00:00:00`)
@@ -750,39 +751,28 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
                 </div>
               )
             })}
-          </div>
+          </div>}
         </section>
 
         <section className="rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
           <h3 className="text-sm font-medium mb-3" style={{ color: 'var(--cp-text)' }}>
             {t('aiCenter.home.usageSummary', 'Usage Summary')}
           </h3>
-          <div className="grid grid-cols-2 gap-4 items-stretch">
-            <Stat label={t('aiCenter.home.today', 'Today')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.today_tokens, locale) })} />
-            <Stat label={t('aiCenter.home.thisMonth', 'This Month')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.this_month_tokens, locale) })} />
-            <Stat label={t('aiCenter.home.last30Days', 'Last 30 days')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.total_tokens, locale) })} />
-            <Stat label={t('aiCenter.home.periodCost', 'Est. cost · 30 days')} value={formatFinanceTotals(summary.finance_totals, locale)} />
-            <Stat label={t('aiCenter.home.periodCredit', 'AI Credit · 30 days')} value={creditTotalText(summary.credit_total, summary.credit_complete, locale, t)} />
-          </div>
+          {totals ? (
+            <div data-testid="usage-totals" className="grid grid-cols-2 gap-4 items-stretch">
+              <Stat label={t('aiCenter.home.today', 'Today')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(totals.today_tokens, locale) })} />
+              <Stat label={t('aiCenter.home.thisMonth', 'This Month')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(totals.this_month_tokens, locale) })} />
+              <Stat label={t('aiCenter.home.last30Days', 'Last 30 days')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(totals.total_tokens, locale) })} />
+              <Stat label={t('aiCenter.home.periodCost', 'Est. cost · 30 days')} value={formatFinanceTotals(totals.finance_totals, locale)} />
+              <Stat label={t('aiCenter.home.periodCredit', 'AI Credit · 30 days')} value={creditTotalText(totals.credit_total, totals.credit_complete, locale, t)} />
+            </div>
+          ) : <UsageSectionState section={totalsSection} className="min-h-32" />}
         </section>
       </div>}
 
-      {!isUsagePage && <section className="hidden rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
-        <h3 className="text-sm font-medium mb-3" style={{ color: 'var(--cp-text)' }}>
-          {t('aiCenter.home.usageSummary', 'Usage Summary')}
-        </h3>
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4 items-stretch">
-          <Stat label={t('aiCenter.home.today', 'Today')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.today_tokens, locale) })} />
-          <Stat label={t('aiCenter.home.thisMonth', 'This Month')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.this_month_tokens, locale) })} />
-          <Stat label={t('aiCenter.home.total', 'Total')} value={t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(summary.total_tokens, locale) })} />
-          <Stat label={t('aiCenter.home.requests', 'Requests')} value={summary.total_requests.toString()} />
-          <Stat label={t('aiCenter.home.totalCost', 'Total Est. Cost')} value={formatFinanceTotals(summary.finance_totals, locale)} />
-        </div>
-      </section>}
+      {!isUsagePage && onSelectUser && <UserUsageTable section={usersSection} onSelect={onSelectUser} />}
 
-      {!isUsagePage && onSelectUser && <UserUsageTable users={overview.users} onSelect={onSelectUser} />}
-
-      {onSelectUser && overview.groups && <GroupUsageTable groups={overview.groups} />}
+      {onSelectUser && <GroupUsageTable section={groupsSection} />}
 
       {!isUsagePage && (
         <section className="rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
@@ -793,8 +783,10 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
             {isMobile && (
               <label className="relative min-w-[180px]">
                 <select
+                  data-testid="usage-breakdown-select"
+                  aria-label={t('aiCenter.home.secondaryBreakdowns', 'AI Spend Breakdown')}
                   value={homeBreakdownKey}
-                  onChange={(event) => setHomeBreakdownKey(event.target.value as HomeBreakdownKey)}
+                  onChange={(event) => selectMobileBreakdown(event.target.value as HomeBreakdownKey)}
                   className="h-9 w-full appearance-none rounded-lg px-3 pr-8 text-xs outline-none"
                   style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
                 >
@@ -806,13 +798,14 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               </label>
             )}
           </div>
-          <div className="hidden grid-cols-4 gap-4 md:grid">
-            {homeBreakdowns.map((item) => (
+          <div className={isMobile ? '' : 'grid grid-cols-4 gap-4'}>
+            {(isMobile ? [activeHomeBreakdown] : homeBreakdowns).map((item) => (
               <Breakdown
                 key={item.key}
+                testId={`usage-breakdown-${item.key}`}
                 title={item.title}
-                rows={item.rows}
-                total={summary.total_tokens}
+                section={item.section}
+                total={totals?.total_tokens}
                 activeLabel={item.activeLabel}
                 onSelect={item.key === 'apiType' ? undefined : (label) => selectHomeBreakdown(item.key, label)}
                 onSetPolicy={item.key === 'apiType' || !onSetPolicy ? undefined : (label) => setPolicyFor(item.key, label)}
@@ -822,20 +815,6 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
                 emptyLabel={t('aiCenter.home.noBreakdownData', 'No usage data yet.')}
               />
             ))}
-          </div>
-          <div className="md:hidden">
-            <Breakdown
-              title={activeHomeBreakdown.title}
-              rows={activeHomeBreakdown.rows}
-              total={summary.total_tokens}
-              activeLabel={activeHomeBreakdown.activeLabel}
-              onSelect={activeHomeBreakdown.key === 'apiType' ? undefined : (label) => selectHomeBreakdown(activeHomeBreakdown.key, label)}
-              onSetPolicy={activeHomeBreakdown.key === 'apiType' || !onSetPolicy ? undefined : (label) => setPolicyFor(activeHomeBreakdown.key, label)}
-              viewAllLabel={t('aiCenter.home.viewAll', 'View all')}
-              showLessLabel={t('aiCenter.home.showLess', 'Show less')}
-              filterLabel={t('aiCenter.home.filterToDetail', 'Filter Usage Detail')}
-              emptyLabel={t('aiCenter.home.noBreakdownData', 'No usage data yet.')}
-            />
           </div>
         </section>
       )}
@@ -901,7 +880,10 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
             </h3>
             <button
               type="button"
-              onClick={() => setFiltersSheetOpen((value) => !value)}
+              onClick={() => {
+                setFiltersSheetOpen((value) => !value)
+                setFilterOptionsWanted(true)
+              }}
               className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
               style={{ color: filtersSheetOpen || activeUsageFilterCount > 0 ? 'var(--cp-accent)' : 'var(--cp-text)', background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
               aria-label={t('aiCenter.home.filters', 'Filters')}
@@ -910,6 +892,7 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               <span>{usageLoading ? '-' : usagePage.totalRequests}</span>
             </button>
           </div>
+          <FilteredUsageTotal section={filteredTotalSection} />
           <div className="flex flex-col gap-2">
             {filtersSheetOpen && (
               <div className="grid grid-cols-1 gap-2 rounded-lg p-2 sm:grid-cols-2 xl:grid-cols-4" style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}>
@@ -1165,11 +1148,12 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
   )
 }
 
-function UserUsageTable({ users, onSelect }: { users: UserUsageSummary[]; onSelect: (user: string) => void }) {
+function UserUsageTable({ section, onSelect }: { section: UsageBreakdownSection; onSelect: (user: string) => void }) {
   const { t, locale } = useI18n()
   const [page, setPage] = useState(0)
-  const sorted = useMemo(() => [...users].sort((left, right) => right.total_tokens - left.total_tokens || left.user_id.localeCompare(right.user_id)), [users])
-  const rows = sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+  // Largest first, as AICC returns them.
+  const users = section.rows
+  const rows = users.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   return (
     <section data-testid="usage-by-user" className="min-w-0 overflow-hidden rounded-xl" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2 p-4">
@@ -1185,15 +1169,15 @@ function UserUsageTable({ users, onSelect }: { users: UserUsageSummary[]; onSele
           </thead>
           <tbody>
             {rows.map((user) => (
-              <tr key={user.user_id} data-testid="user-usage-row" data-user-id={user.user_id} style={{ borderTop: '1px solid var(--cp-border)' }}>
-                <td className="max-w-48 px-3 py-1"><button type="button" onClick={() => onSelect(user.user_id)} className="min-h-11 max-w-full break-all text-left underline-offset-2 hover:underline" style={{ color: 'var(--cp-accent)' }}>{user.user_id}</button></td>
+              <tr key={user.key} data-testid="user-usage-row" data-user-id={user.key} style={{ borderTop: '1px solid var(--cp-border)' }}>
+                <td className="max-w-48 px-3 py-1"><button type="button" onClick={() => onSelect(user.key)} className="min-h-11 max-w-full break-all text-left underline-offset-2 hover:underline" style={{ color: 'var(--cp-accent)' }}>{user.key}</button></td>
                 <td className="px-3 py-2 tabular-nums">{user.total_requests.toLocaleString(locale)}</td>
                 <td className="px-3 py-2 tabular-nums" title={user.total_tokens.toLocaleString(locale)}>{formatTokens(user.total_tokens, locale)}</td>
                 <td className="px-3 py-2"><span className="whitespace-pre-line">{formatFinanceTotals(user.finance_totals, locale, true)}</span>{!user.finance_complete && <div style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.partialFinance', 'Partial financial total')}</div>}</td>
                 <td className="px-3 py-2 tabular-nums" data-testid="user-usage-credit" title={exactCredit(user.credit_total)}>{formatCredit(user.credit_total, locale)}{!user.credit_complete && <div style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.creditPartial', 'some calls not priced')}</div>}</td>
               </tr>
             ))}
-            {users.length === 0 && <tr><td colSpan={5} className="px-3 py-8 text-center" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.noBreakdownData', 'No usage data yet.')}</td></tr>}
+            {(users.length === 0 || section.failed) && <tr><td colSpan={5} className="px-3 py-1"><UsageSectionState section={section} className="min-h-20" empty={t('aiCenter.home.noBreakdownData', 'No usage data yet.')} /></td></tr>}
           </tbody>
         </table>
       </div>
@@ -1215,9 +1199,10 @@ function UserUsageTable({ users, onSelect }: { users: UserUsageSummary[]; onSele
 }
 
 /** Usage of each user type and system group (the groups each call's user was in at the time). */
-function GroupUsageTable({ groups }: { groups: GroupUsageSummary[] }) {
+function GroupUsageTable({ section }: { section: UsageBreakdownSection }) {
   const { t, locale } = useI18n()
   const subjectLabel = useSubjectLabel()
+  const groups = section.rows
   return (
     <section data-testid="usage-by-group" className="min-w-0 overflow-hidden rounded-xl" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2 p-4">
@@ -1233,14 +1218,14 @@ function GroupUsageTable({ groups }: { groups: GroupUsageSummary[] }) {
           </thead>
           <tbody>
             {groups.map((group) => (
-              <tr key={group.subject} data-testid="group-usage-row" data-subject={group.subject} style={{ borderTop: '1px solid var(--cp-border)' }}>
-                <td className="max-w-48 break-all px-3 py-2">{subjectLabel(group.subject)}<div style={{ color: 'var(--cp-muted)' }}>{group.subject}</div></td>
+              <tr key={group.key} data-testid="group-usage-row" data-subject={group.key} style={{ borderTop: '1px solid var(--cp-border)' }}>
+                <td className="max-w-48 break-all px-3 py-2">{subjectLabel(group.key)}<div style={{ color: 'var(--cp-muted)' }}>{group.key}</div></td>
                 <td className="px-3 py-2 tabular-nums">{group.total_requests.toLocaleString(locale)}</td>
                 <td className="px-3 py-2 tabular-nums" title={group.total_tokens.toLocaleString(locale)}>{formatTokens(group.total_tokens, locale)}</td>
                 <td className="px-3 py-2 tabular-nums" title={exactCredit(group.credit_total)}>{creditTotalText(group.credit_total, group.credit_complete, locale, t)}</td>
               </tr>
             ))}
-            {groups.length === 0 && <tr><td colSpan={4} className="px-3 py-8 text-center" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.noBreakdownData', 'No usage data yet.')}</td></tr>}
+            {(groups.length === 0 || section.failed) && <tr><td colSpan={4} className="px-3 py-1"><UsageSectionState section={section} className="min-h-20" empty={t('aiCenter.home.noBreakdownData', 'No usage data yet.')} /></td></tr>}
           </tbody>
         </table>
       </div>
@@ -2023,9 +2008,58 @@ function MeterRow({
   )
 }
 
+/** Loading, failure (with retry) or empty state of a dashboard part that has nothing to show yet. */
+function UsageSectionState({ section, className = '', empty }: {
+  section: { loading: boolean; failed: boolean; retry: () => void }
+  className?: string
+  empty?: string
+}) {
+  const { t } = useI18n()
+  const box = `flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-md px-2 text-center text-xs ${className}`
+  if (section.failed) {
+    return (
+      <div role="alert" className={box} style={{ color: 'var(--cp-danger)', background: 'var(--cp-bg)' }}>
+        <span>{t('aiCenter.home.overviewLoadFailed', 'Could not load usage statistics.')}</span>
+        <button type="button" onClick={section.retry} className="min-h-10 underline">{t('common.retry', 'Retry')}</button>
+      </div>
+    )
+  }
+  if (section.loading || empty == null) {
+    return <div role="status" className={box} style={{ color: 'var(--cp-muted)', background: 'var(--cp-bg)' }}>{t('common.loading', 'Loading...')}</div>
+  }
+  return <div className={box} style={{ color: 'var(--cp-muted)', background: 'var(--cp-bg)' }}>{empty}</div>
+}
+
+/** Requests, tokens and AI Credit of every call matching the usage detail filters. */
+function FilteredUsageTotal({ section }: { section: { data?: UsageAmount; loading: boolean; failed: boolean; retry: () => void } }) {
+  const { t, locale } = useI18n()
+  const total = section.data
+  return (
+    <section data-testid="usage-filtered-total" aria-label={t('aiCenter.usage.matchingTotal', 'Total of matching calls')} className="flex flex-col gap-1">
+      <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.usage.matchingTotal', 'Total of matching calls')}</div>
+      {total && !section.failed ? (
+        <dl className="grid grid-cols-3 gap-2" style={{ opacity: section.loading ? 0.6 : 1 }}>
+          {([
+            [t('aiCenter.home.requests', 'Requests'), total.total_requests.toLocaleString(locale), undefined],
+            [t('aiCenter.home.colTokens', 'Tokens'), formatTokens(total.total_tokens, locale), total.total_tokens.toLocaleString(locale)],
+            [t('aiCenter.home.colCredit', 'AI Credit'), formatCredit(total.credit_total, locale), exactCredit(total.credit_total)],
+          ] as Array<[string, string, string | undefined]>).map(([label, value, title]) => (
+            <div key={label} className="min-w-0 rounded-lg px-2 py-1.5" style={{ background: 'var(--cp-bg)' }}>
+              <dt className="truncate text-[11px]" style={{ color: 'var(--cp-muted)' }}>{label}</dt>
+              <dd className="truncate text-sm font-medium tabular-nums" title={title} style={{ color: 'var(--cp-text)' }}>{value}</dd>
+            </div>
+          ))}
+          {!total.credit_complete && <div className="col-span-3 text-[11px]" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.creditPartial', 'some calls not priced')}</div>}
+        </dl>
+      ) : <UsageSectionState section={section} className="min-h-12" />}
+    </section>
+  )
+}
+
 function Breakdown({
   title,
-  rows,
+  testId,
+  section,
   total,
   activeLabel,
   onSelect,
@@ -2036,8 +2070,10 @@ function Breakdown({
   emptyLabel,
 }: {
   title: string
-  rows: Array<[string, number]>
-  total: number
+  testId: string
+  section: UsageBreakdownSection
+  /** Tokens of the whole scope; until they load, bars compare with the largest row. */
+  total?: number
   activeLabel?: string
   onSelect?: (label: string) => void
   onSetPolicy?: (label: string) => void
@@ -2048,39 +2084,42 @@ function Breakdown({
 }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
+  const rows = section.rows
   const hiddenCount = Math.max(0, rows.length - 4)
   const visibleRows = expanded ? rows : rows.slice(0, 4)
+  const max = total ?? Math.max(0, ...rows.map((row) => row.total_tokens))
+  const more = section.hasMore ? '+' : ''
 
   return (
-    <section className="rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
+    <section data-testid={testId} className="min-w-0 rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
       <div className="mb-3 flex items-center justify-between gap-3">
         <h3 className="min-w-0 truncate text-sm font-medium" title={title} style={{ color: 'var(--cp-text)' }}>
           {title}
         </h3>
-        <span className="shrink-0 text-xs" style={{ color: 'var(--cp-muted)' }}>
-          {rows.length}
+        <span data-testid="usage-breakdown-count" className="shrink-0 text-xs tabular-nums" style={{ color: 'var(--cp-muted)' }}>
+          {section.loaded ? `${rows.length}${more}` : ''}
         </span>
       </div>
       <div className={`flex flex-col gap-1 ${expanded ? 'max-h-80 overflow-y-auto pr-1' : ''}`}>
-        {visibleRows.map(([label, value]) => (
-          <div key={label} className="flex min-w-0 items-center gap-1">
+        {visibleRows.map((row) => (
+          <div key={row.key} data-testid="usage-breakdown-row" className="flex min-w-0 items-center gap-1">
             <div className="min-w-0 flex-1">
               <MeterRow
-                label={label}
-                value={value}
-                max={total}
-                active={activeLabel === label}
+                label={row.key}
+                value={row.total_tokens}
+                max={max}
+                active={activeLabel === row.key}
                 actionLabel={filterLabel}
-                onClick={onSelect ? () => onSelect(label) : undefined}
+                onClick={onSelect ? () => onSelect(row.key) : undefined}
               />
             </div>
             {onSetPolicy && (
               <button
                 type="button"
                 data-testid="usage-set-policy"
-                onClick={() => onSetPolicy(label)}
-                title={`${t('aiCenter.policy.setPolicy', 'Set policy')}: ${label}`}
-                aria-label={`${t('aiCenter.policy.setPolicy', 'Set policy')}: ${label}`}
+                onClick={() => onSetPolicy(row.key)}
+                title={`${t('aiCenter.policy.setPolicy', 'Set policy')}: ${row.key}`}
+                aria-label={`${t('aiCenter.policy.setPolicy', 'Set policy')}: ${row.key}`}
                 className="shrink-0 rounded-md p-2 outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--cp-accent)]"
                 style={{ color: 'var(--cp-muted)' }}
               >
@@ -2089,23 +2128,33 @@ function Breakdown({
             )}
           </div>
         ))}
-        {rows.length === 0 && (
-          <div className="rounded-md px-2 py-6 text-center text-xs" style={{ color: 'var(--cp-muted)', background: 'var(--cp-bg)' }}>
-            {emptyLabel}
-          </div>
+        {expanded && section.hasMore && !section.failed && (
+          <button
+            type="button"
+            data-testid="usage-breakdown-more"
+            onClick={section.loadMore}
+            disabled={section.loading}
+            className="mt-1 min-h-10 w-full shrink-0 rounded-md text-xs font-medium outline-none disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-[color:var(--cp-accent)]"
+            style={{ color: 'var(--cp-accent)', border: '1px dashed var(--cp-border)' }}
+          >
+            {section.loading ? t('common.loading', 'Loading...') : t('common.loadMore', 'Load more')}
+          </button>
+        )}
+        {(rows.length === 0 || section.failed) && (
+          <UsageSectionState section={section} className="py-6" empty={emptyLabel} />
         )}
       </div>
       {hiddenCount > 0 && (
         <button
           type="button"
           onClick={() => setExpanded((value) => !value)}
-          className="mt-3 h-8 w-full rounded-md text-xs font-medium outline-none transition hover:bg-[color:color-mix(in_srgb,var(--cp-accent)_8%,transparent)] focus-visible:ring-2 focus-visible:ring-[color:var(--cp-accent)]"
+          className="mt-3 min-h-10 w-full rounded-md text-xs font-medium outline-none transition hover:bg-[color:color-mix(in_srgb,var(--cp-accent)_8%,transparent)] focus-visible:ring-2 focus-visible:ring-[color:var(--cp-accent)]"
           style={{
             color: 'var(--cp-accent)',
             border: '1px solid var(--cp-border)',
           }}
         >
-          {expanded ? showLessLabel : `${viewAllLabel} (${hiddenCount})`}
+          {expanded ? showLessLabel : `${viewAllLabel} (${hiddenCount}${more})`}
         </button>
       )}
     </section>

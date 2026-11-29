@@ -247,11 +247,13 @@ let response = client.helper_llm_chat(request).await?;
 
 ## 10. 错误处理与重试
 
-业务错误可通过 `AiccError::from_krpc_error` 解码。稳定 code 见
-[Trait 与 Protocol 冻结设计](frozen_trait_protocol.md)。
+所有 AICC 错误都以 kRPC 的详细错误发出：wire 上除了 `error` 文本，还有 `code`（稳定错误码）和 `data`（整个 `AiccError`）。Rust 用 `AiccError::from_krpc_error` 解码，TypeScript 用 `aiccErrorOf` 或直接读 `RPCError` 的 `code` / `data`。稳定 code 见
+[Trait 与 Protocol 冻结设计](frozen_trait_protocol.md) §6。
 
 重试规则：
 
+- `no_candidate_model`：没有能服务这个请求的模型（逻辑入口下没有接入的模型，或者没有模型满足请求要求的能力）。检查 Provider 的模型清单和请求要求的能力。`unsupported_operation`：模型不支持所请求的操作或参数，修改参数，或者显式换一个模型。两者原样重试都不会成功，即使标了 `retriable`。AICC 不会自动换模型或 Provider（[aicc_router.md §9](aicc_router.md#9-fallback-与失败处理)）。
+- Provider 拒绝动态登录的凭证（SN、另一个 AICC 的跨 Zone 登录）且错误里没有用量时，AICC 重新登录，用新凭证对同一 Provider、同一模型再调用一次；Provider 和模型都不变。静态 API Key 不重试。重新登录失败或再次被拒时返回 Provider 的错误。
 - `invalid_*`、schema、permission、policy、budget、idempotency conflict 不自动重试；
 - 仅当 `retriable=true` 且请求具有可靠 `idempotency_key` 时重试计费操作；
 - 尊重 Provider 的 retry-after；

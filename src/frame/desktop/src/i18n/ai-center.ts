@@ -165,6 +165,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.usage.usageDetail': ['Usage Detail', '用量明细'],
   'aiCenter.usage.creditWithUsd': ['{{credit}} ({{usd}}\u00a0usd)', '{{credit}}（{{usd}}\u00a0usd）'],
   'aiCenter.usage.routeTraceAudit': ['Route Trace Audit', '路由 Trace 审计'],
+  'aiCenter.usage.matchingTotal': ['Total of matching calls', '筛选结果合计'],
 
   'aiCenter.providers.systemManaged': ['System managed', '系统托管'],
   'aiCenter.providers.disabled': ['Disabled', '已禁用'],

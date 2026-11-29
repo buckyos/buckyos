@@ -258,3 +258,34 @@ Deno.test('import preview resolves inherited rules through Rust without updating
     sdk.getServiceRpcClient = originalClient
   }
 })
+
+Deno.test('AICC errors are read by their wire code and data, never by parsing the text', async () => {
+  const { toPolicyApiError } = await import('../../src/api/aicc_policy.ts')
+  const { isSettingsRevisionConflict, parseSettingsConflict } = await import('../../src/api/aicc_mgr.ts')
+  // What AICC sends for every error (Rust `AiccError::to_krpc_error`): the text, `code` and the whole error as `data`.
+  const failing = (code: string, message: string, details?: Record<string, unknown>) => new buckyos.kRPCClient('https://example.com/kapi/aicc', null, null, {
+    fetcher: async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as { sys: unknown[] }
+      return new Response(JSON.stringify({
+        error: `${message} (${code})`, code, data: { code, message, ...(details ? { details } : {}) }, sys: [request.sys[0]],
+      }), { headers: { 'content-type': 'application/json' } })
+    },
+  })
+  const rejected = async (code: string, message: string, details?: Record<string, unknown>) =>
+    failing(code, message, details).call('policy.definition.upsert', {}).then(() => undefined, (error: unknown) => error)
+
+  const conflict = await rejected('settings_revision_conflict', 'settings revision conflict', { expected_revision: 12, actual_revision: 13 })
+  const parsed = parseSettingsConflict(conflict)
+  assert(parsed?.expectedRevision === 12 && parsed.actualRevision === 13, 'the revisions come from data.details')
+  assert(isSettingsRevisionConflict(conflict), 'a conflict is recognized by its code')
+  const policy = toPolicyApiError(conflict)
+  assert(policy.code === 'settings_revision_conflict' && policy.message === 'settings revision conflict', 'policy errors keep code and AICC message')
+
+  const denied = await rejected('policy_denied', 'this operation requires an administrator')
+  assert(parseSettingsConflict(denied) === null && !isSettingsRevisionConflict(denied), 'another code is not a conflict')
+  assert(toPolicyApiError(denied).code === 'policy_denied', 'the wire code is kept')
+  // A text that merely contains the code or a JSON body is not an AICC error.
+  const text = new Error('Failed due to reason: {"code":"settings_revision_conflict","message":"x"}')
+  assert(parseSettingsConflict(text) === null, 'the text is not parsed')
+  assert(toPolicyApiError(text).code === undefined, 'no code without a detailed error')
+})

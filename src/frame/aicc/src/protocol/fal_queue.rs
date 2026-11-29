@@ -379,8 +379,17 @@ fn decode_status(response: HttpResponse) -> ProtocolResultValue<NativeTaskOutput
             ));
         }
     };
+    // https://fal.ai/docs/model-apis/model-endpoints/queue: a COMPLETED
+    // status carries `metrics.inference_time`, the seconds the runner spent.
+    let result_usage = value
+        .pointer("/metrics/inference_time")
+        .and_then(non_negative)
+        .map(|seconds| AiUsage {
+            compute_seconds: Some(seconds),
+            ..Default::default()
+        });
     Ok(NativeTaskOutput::Status {
-        result_usage: None,
+        result_usage,
         state,
         retry_after,
         result_ref: None,
@@ -402,6 +411,16 @@ fn decode_result(
             None,
         ));
     }
+    // Output files carry their own length: `AudioFile.duration` (for example
+    // fal-ai/deepfilternet3's `audio_file`) and `VideoFile.duration`.
+    let mut usage = AiUsage {
+        audio_seconds: value
+            .pointer("/audio_file/duration")
+            .or_else(|| value.pointer("/audio/duration"))
+            .and_then(non_negative),
+        video_seconds: value.pointer("/video/duration").and_then(non_negative),
+        ..AiUsage::request_units(1)
+    };
     if api_type == ApiType::AudioSpeechRecognition {
         let text = value
             .get("text")
@@ -412,7 +431,7 @@ fn decode_result(
                 "text": text,
                 "segments": value.get("chunks").or_else(|| value.get("segments")).cloned().unwrap_or_else(|| json!([]))
             }),
-            usage: Some(AiUsage::request_units(1)),
+            usage: Some(usage),
             artifacts: Vec::new(),
         }));
     }
@@ -439,8 +458,7 @@ fn decode_result(
             })
             .collect();
         return Ok(NativeTaskOutput::Result(super::video::video_output(
-            videos,
-            AiUsage::request_units(1),
+            videos, usage,
         )?));
     }
     let normalized = Value::Object(Map::from_iter([(
@@ -455,7 +473,7 @@ fn decode_result(
             })?
         },
     )]));
-    let image_units = (field == "images").then_some(resources.len() as u64);
+    usage.image_units = matches!(field, "images" | "image").then_some(resources.len() as u64);
     let artifacts = resources
         .into_iter()
         .enumerate()
@@ -476,12 +494,13 @@ fn decode_result(
         .collect();
     Ok(NativeTaskOutput::Result(ProtocolOutput {
         value: normalized,
-        usage: Some(AiUsage {
-            image_units,
-            ..AiUsage::request_units(1)
-        }),
+        usage: Some(usage),
         artifacts,
     }))
+}
+
+fn non_negative(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 fn decode_cancel(response: HttpResponse) -> ProtocolResultValue<NativeTaskOutput> {
@@ -1157,6 +1176,84 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind, ProtocolErrorKind::InvalidResponse);
+    }
+
+    #[tokio::test]
+    async fn reads_inference_time_output_durations_and_single_image_counts() {
+        let NativeTaskOutput::Status { result_usage, .. } = codec(ApiType::ImageUpscale)
+            .decode_native(
+                NativeTaskOperation::Status,
+                response(
+                    StatusCode::OK,
+                    json!({"status":"COMPLETED","request_id":"r","logs":[],"metrics":{"inference_time":3.42}}),
+                ),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected status")
+        };
+        assert_eq!(result_usage.unwrap().compute_seconds, Some(3.42));
+        let NativeTaskOutput::Status { result_usage, .. } = codec(ApiType::ImageUpscale)
+            .decode_native(
+                NativeTaskOperation::Status,
+                response(StatusCode::OK, json!({"status":"IN_PROGRESS"})),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected status")
+        };
+        assert!(result_usage.is_none());
+
+        let NativeTaskOutput::Result(output) = codec(ApiType::ImageUpscale)
+            .decode_native(
+                NativeTaskOperation::Result,
+                response(
+                    StatusCode::OK,
+                    json!({"image":{"url":"https://fal.media/up.png","content_type":"image/png"}}),
+                ),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected result")
+        };
+        let usage = output.usage.unwrap();
+        assert_eq!(usage.image_units, Some(1));
+        assert_eq!(usage.request_units, Some(1));
+
+        let NativeTaskOutput::Result(output) = codec(ApiType::AudioEnhance)
+            .decode_native(
+                NativeTaskOperation::Result,
+                response(
+                    StatusCode::OK,
+                    json!({"audio_file":{"url":"https://fal.media/clean.mp3","content_type":"audio/mpeg","duration":6.9544375,"sample_rate":48000,"channels":1},"timings":{}}),
+                ),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected result")
+        };
+        let usage = output.usage.unwrap();
+        assert_eq!(usage.audio_seconds, Some(6.9544375));
+        assert_eq!(usage.image_units, None);
+
+        let NativeTaskOutput::Result(output) = codec(ApiType::VideoUpscale)
+            .decode_native(
+                NativeTaskOperation::Result,
+                response(
+                    StatusCode::OK,
+                    json!({"video":{"url":"https://fal.media/up.mp4","content_type":"video/mp4","duration":5.0}}),
+                ),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected result")
+        };
+        assert_eq!(output.usage.unwrap().video_seconds, Some(5.0));
     }
 
     #[tokio::test]

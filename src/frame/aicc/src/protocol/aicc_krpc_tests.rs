@@ -529,15 +529,26 @@ async fn upstream_state_round_trips_through_the_downstream_block() {
     );
 }
 
+/// A failed kRPC answer of an upstream AICC: every AICC error is a detailed
+/// error (`error` text + `code` + the error as `data`).
 fn failure(error: AiccError) -> HttpResponse {
-    let detail = error.code.is_policy_refusal();
     let wire = error.to_krpc_error();
-    let mut value = json!({"error": wire.to_string(), "sys": [0]});
-    if detail {
-        value["code"] = json!(error.code.as_str());
-        value["data"] = serde_json::to_value(&error).unwrap();
-    }
+    let kRPC::RPCErrors::Detailed(detail) = &wire else {
+        panic!("AICC errors are detailed");
+    };
+    let mut value = json!({"error": wire.to_string(), "sys": [0], "code": detail.code});
+    value["data"] = detail.data.clone().unwrap();
     answer(value)
+}
+
+/// What an AICC older than detailed errors answers with for a non-policy
+/// error: only the text, with the error's JSON after the kRPC prefix.
+fn text_failure(error: &AiccError) -> HttpResponse {
+    let text = format!(
+        "Failed due to reason: {}",
+        serde_json::to_string(error).unwrap()
+    );
+    answer(json!({"error": text, "sys": [0]}))
 }
 
 #[tokio::test]
@@ -596,6 +607,18 @@ async fn upstream_errors_map_to_provider_failures_of_this_provider() {
     .unwrap_err();
     assert_eq!(error.kind, ProtocolErrorKind::ContextLengthExceeded);
     assert_eq!(AiccError::from(error).code, AiccErrorCode::ContextLengthExceeded);
+    // An older upstream (§4.14: versions add each other both ways) still
+    // carries the error in its text.
+    let error = decode(
+        ApiType::Llm,
+        text_failure(&AiccError::new(
+            AiccErrorCode::ContextLengthExceeded,
+            "too long",
+        )),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, ProtocolErrorKind::ContextLengthExceeded);
 
     for code in [
         AiccErrorCode::InvalidRequest,

@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "تعيين مستويات الاستدلال",
   "aiCenter.title": "مركز الذكاء الاصطناعي",
   "aiCenter.usage.routeTraceAudit": "تتبع المسار التدقيق",
+  "aiCenter.usage.matchingTotal": "إجمالي الاستدعاءات المطابقة",
   "aiCenter.usage.usageDetail": "تفاصيل الاستخدام",
   "aiCenter.usecases.allGood": "لكل حالة استخدام نموذجها الخاص.",
   "aiCenter.usecases.chooseModel": "اختيار النموذج",

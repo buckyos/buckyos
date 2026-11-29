@@ -493,15 +493,23 @@ async function addCustomProvider(
     throw new Error(`unknown T1.5 custom Provider protocol ${driver}`);
   }
   const selected = selectOfficialModels(catalog, driver, runId);
+  const contracts = provider.custom_protocol_adapter_id
+    ? provider.contracts.filter((contract) =>
+      contract.protocol_adapter_id === provider.custom_protocol_adapter_id
+    )
+    : provider.contracts;
   const modelApiTypes = new Map<
     string,
     { apiTypes: string[]; remoteMethods: string[] }
   >();
   for (const [apiType, modelId] of Object.entries(selected)) {
+    if (!contracts.some((contract) => contract.api_types.includes(apiType))) {
+      continue;
+    }
     const model = modelApiTypes.get(modelId) ??
       { apiTypes: [], remoteMethods: [] };
     model.apiTypes.push(apiType);
-    const operation = provider.contracts.find((contract) =>
+    const operation = contracts.find((contract) =>
       contract.api_types.includes(apiType)
     )?.operation;
     if (!operation) {
@@ -515,7 +523,7 @@ async function addCustomProvider(
     provider_type: "cloud_api",
     provider_profile_id: "custom",
     provider_rules_id: provider.provider_profile_id,
-    protocol_adapter_id: provider.contracts[0].protocol_adapter_id,
+    protocol_adapter_id: contracts[0].protocol_adapter_id,
     base_url: `${mockBaseUrl}${provider.endpoint_path}`,
     operation_base_urls: Object.fromEntries(
       Object.entries(provider.operation_endpoint_paths ?? {}).map(
@@ -527,9 +535,9 @@ async function addCustomProvider(
       mode: "api_key",
       credential_ref: "api_token",
       credential_kind:
-        provider.contracts[0].auth.name.toLowerCase() !== "authorization"
+        contracts[0].auth.name.toLowerCase() !== "authorization"
           ? "named_header"
-          : provider.contracts[0].auth.prefix === "Key "
+          : contracts[0].auth.prefix === "Key "
           ? "fal_key"
           : "bearer",
     },

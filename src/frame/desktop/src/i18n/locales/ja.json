@@ -1753,6 +1753,7 @@
   "aiCenter.title": "AI センター",
   "aiCenter.usage.creditWithUsd": "{{credit}}（{{usd}}\u00a0usd）",
   "aiCenter.usage.routeTraceAudit": "ルートトレースオーディット",
+  "aiCenter.usage.matchingTotal": "条件に一致する呼び出しの合計",
   "aiCenter.usage.usageDetail": "使用量の詳細",
   "aiCenter.usecases.allGood": "すべての用途に専用のモデルがあります。",
   "aiCenter.usecases.chooseModel": "モデルを選ぶ",

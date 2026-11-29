@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "Mapeos de nivel de pensamiento",
   "aiCenter.title": "Centro de IA",
   "aiCenter.usage.routeTraceAudit": "Auditoría de seguimiento de ruta",
+  "aiCenter.usage.matchingTotal": "Total de las llamadas coincidentes",
   "aiCenter.usage.usageDetail": "Detalle de uso",
   "aiCenter.usecases.allGood": "Todos los casos de uso tienen su propio modelo.",
   "aiCenter.usecases.chooseModel": "Elegir modelo",

@@ -93,3 +93,67 @@ fn generated_pictures_are_staged_assets_the_macro_writes_by_id() {
         assert!(f["error"]["detail"].as_str().unwrap_or("").contains("is not a file of this Workspace"), "{f}");
     });
 }
+
+/// A `w`×`h` picture in `format`: red on the left, blue on the right.
+fn picture(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img).write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+/// A picture off the aspect the macro asked for by more than 5% is cropped around its centre when
+/// the executor imports it (`asset.import_object { obj_id, aspect }`), never scaled; the picture as it came stays staged
+/// and is named; within 5%, without an aspect, or a picture this cannot crop, it is staged as it came.
+#[test]
+fn a_generated_picture_off_the_asked_aspect_is_cropped_on_import() {
+    run_test(|| async move {
+        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        srv.ws = srv.rpc("ws.create", json!({ "title": "pictures" })).await["workspace_id"].as_str().unwrap().to_string();
+        let mut n = 0;
+        let mut generated = |bytes: Vec<u8>| {
+            n += 1;
+            let key = format!("aicc/{n}");
+            let nfs = &srv.nfs;
+            async move { nfs.put("alice", "assets", &key, bytes).await["obj_id"].as_str().unwrap().to_string() }
+        };
+        let png = generated(picture(600, 400, image::ImageFormat::Png)).await;
+        let jpeg = generated(picture(600, 400, image::ImageFormat::Jpeg)).await;
+        let webp = generated(picture(600, 400, image::ImageFormat::WebP)).await;
+        let gif = generated(b"GIF89a\x02\x00\x01\x00\x00\x00\x00;".to_vec()).await;
+        let import = |obj: &str, aspect: serde_json::Value| srv.rpc("asset.import_object", json!({ "obj_id": obj, "aspect": aspect }));
+
+        // a landscape picture for a portrait asked: the full height, the middle third of the width
+        let crop = import(&png, json!("2:3")).await;
+        assert_eq!((crop["media_type"].as_str(), &crop["image"]), (Some("image/png"), &json!({ "width": 267, "height": 400 })), "{crop}");
+        assert_eq!(crop["original"], json!({ "object_id": png, "media_type": "image/png", "size": crop["original"]["size"], "image": { "width": 600, "height": 400 } }));
+        let id = crop["object_id"].as_str().unwrap().to_string();
+        assert_ne!(id, png);
+        assert_eq!(crop["key"], json!(format!("{}/{id}", srv.ws)));
+        let bytes = srv.asset_bytes(&srv.ws, &id).await;
+        let back = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!((back.width(), back.height(), back.get_pixel(0, 0).0, back.get_pixel(266, 399).0), (267, 400, [255, 0, 0], [0, 0, 255]), "the centre: red, then blue");
+        assert_eq!(srv.asset_bytes(&srv.ws, &png).await, picture(600, 400, image::ImageFormat::Png), "the picture as it came is kept");
+        // what a cache hit does: the crop imported again for the run is already in shape — the same object, nothing cut
+        let again = import(&id, json!("2:3")).await;
+        assert_eq!((again["object_id"].as_str(), again.get("original")), (Some(id.as_str()), None), "{again}");
+
+        // within 5% (1.48 for 1.5), or no aspect asked: as it came
+        for aspect in [json!("3:2"), json!("37:25"), serde_json::Value::Null] {
+            let same = import(&png, aspect.clone()).await;
+            assert_eq!((same["object_id"].as_str(), same.get("original"), &same["image"]), (Some(png.as_str()), None, &json!({ "width": 600, "height": 400 })), "{aspect}: {same}");
+        }
+
+        // each format stays itself: a JPEG, a WebP (its size read from its header)
+        let square = import(&jpeg, json!("1:1")).await;
+        assert_eq!((square["media_type"].as_str(), &square["image"], square["original"]["object_id"].as_str()), (Some("image/jpeg"), &json!({ "width": 400, "height": 400 }), Some(jpeg.as_str())), "{square}");
+        let wide = import(&webp, json!("16:9")).await;
+        assert_eq!((wide["media_type"].as_str(), &wide["image"], wide["original"]["image"].clone()), (Some("image/webp"), &json!({ "width": 600, "height": 338 }), json!({ "width": 600, "height": 400 })), "{wide}");
+
+        // a picture this cannot decode is kept as it came; an aspect that is no W:H is refused
+        let kept = import(&gif, json!("1:1")).await;
+        assert_eq!((kept["object_id"].as_str(), kept["media_type"].as_str(), kept.get("original")), (Some(gif.as_str()), Some("image/gif"), None), "{kept}");
+        let bad = srv.rpc_raw("asset.import_object", json!({ "obj_id": png, "aspect": "wide" })).await;
+        assert_eq!(bad["result"]["error"]["code"], "INVALID_OPERATION", "{bad}");
+    });
+}

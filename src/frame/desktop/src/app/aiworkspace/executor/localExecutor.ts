@@ -103,7 +103,7 @@ export interface ExecutorSession {
   procTool(runId: string, attempt: number, name: string, args: Json): Promise<WishToolAnswer>
   procProgram(runId: string, attempt: number, body: { source: string; results: Json | null; log: string; files: Json }): Promise<WishToolAnswer>
   procFiles(runId: string, attempt: number): Promise<WishStageFiles>
-  importObject(objId: string): Promise<StagedAsset>
+  importObject(objId: string, aspect?: string): Promise<StagedAsset>
 }
 
 /** The Zone a macro may reach from this page (第一期 §2.6): this page's host and the hosts under it. */
@@ -218,7 +218,7 @@ export class LocalExecutor {
       zoneFetch,
       aicc: aiccCall,
       task: aiccTask,
-      importAsset: (objId) => this.session.importObject(objId),
+      importAsset: (objId, options) => this.session.importObject(objId, options?.aspect),
       zoneHosts: zoneHosts(),
       zoneOrigin: window.location.origin,
       budget: budget as Record<string, unknown>,

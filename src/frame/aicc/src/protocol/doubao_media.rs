@@ -295,22 +295,25 @@ impl OperationCodec for DoubaoImageCodec {
                 ))
             }
         };
+        // Seedream 4.x/5.x document `size` (a K tier or `WxH`) for generation
+        // with or without reference images, and no seed, quality, negative
+        // prompt or strength: https://docs.volcengine.com/docs/82379/1541523
         if let AiccCall::ImagesGenerate(request) = &call.input.canonical_request {
-            if let Some(size) = &request.size {
-                body.insert("size".to_owned(), json!(size));
-            } else if let Some(ratio) = &request.aspect_ratio {
-                match seedream_size(ratio) {
-                    Some(size) => {
-                        body.insert("size".to_owned(), json!(size));
-                    }
-                    None => call
-                        .context
-                        .ignore_unsupported_options("Seedream", &[("aspect_ratio", true)]),
-                }
-            }
-            if let Some(seed) = request.seed {
-                body.insert("seed".to_owned(), json!(seed));
-            }
+            call.context.ignore_unsupported_options(
+                "Seedream image generation",
+                &[
+                    ("negative_prompt", request.negative_prompt.is_some()),
+                    ("quality", request.quality.is_some()),
+                    ("style", request.style.is_some()),
+                    ("seed", request.seed.is_some()),
+                ],
+            );
+            insert_seedream_size(
+                &mut body,
+                request.size.as_deref(),
+                request.aspect_ratio.as_deref(),
+                call.context,
+            );
             if request.n == Some(0) {
                 return Err(ProtocolError::invalid_request(
                     "image count must be greater than zero",
@@ -323,6 +326,26 @@ impl OperationCodec for DoubaoImageCodec {
                     json!({"max_images":n}),
                 );
             }
+        }
+        if let AiccCall::ImageToImage(request) = &call.input.canonical_request {
+            call.context.ignore_unsupported_options(
+                "Seedream image edit",
+                &[
+                    ("negative_prompt", request.negative_prompt.is_some()),
+                    ("quality", request.quality.is_some()),
+                    ("seed", request.seed.is_some()),
+                    ("strength", request.strength.is_some()),
+                ],
+            );
+            insert_seedream_size(
+                &mut body,
+                request
+                    .output
+                    .as_ref()
+                    .and_then(|output| output.size.as_deref()),
+                request.aspect_ratio.as_deref(),
+                call.context,
+            );
         }
         json_request(
             call.context,
@@ -584,16 +607,38 @@ fn encode_video_submit(
     )
 }
 
+/// Seedream takes no aspect ratio, so a ratio without a size picks the
+/// matching pixel size; an explicit size (canonical `WxH` or a K tier, which
+/// is Seedream's own spelling) always wins.
+fn insert_seedream_size(
+    body: &mut Map<String, Value>,
+    size: Option<&str>,
+    ratio: Option<&str>,
+    context: &super::CodecContext,
+) {
+    if let Some(size) = size {
+        body.insert("size".to_owned(), json!(size));
+    } else if let Some(ratio) = ratio {
+        match seedream_size(ratio) {
+            Some(size) => {
+                body.insert("size".to_owned(), json!(size));
+            }
+            None => context.ignore_unsupported_options("Seedream", &[("aspect_ratio", true)]),
+        }
+    }
+}
+
 fn seedream_size(ratio: &str) -> Option<&'static str> {
-    Some(match ratio {
-        "1:1" => "2048x2048",
-        "4:3" => "2304x1728",
-        "3:4" => "1728x2304",
-        "16:9" => "2848x1600",
-        "9:16" => "1600x2848",
-        "3:2" => "2496x1664",
-        "2:3" => "1664x2496",
-        "21:9" => "3136x1344",
+    let (width, height) = buckyos_api::parse_aspect_ratio(ratio)?;
+    Some(match buckyos_api::reduce_ratio(width, height) {
+        (1, 1) => "2048x2048",
+        (4, 3) => "2304x1728",
+        (3, 4) => "1728x2304",
+        (16, 9) => "2848x1600",
+        (9, 16) => "1600x2848",
+        (3, 2) => "2496x1664",
+        (2, 3) => "1664x2496",
+        (7, 3) => "3136x1344",
         _ => return None,
     })
 }
@@ -950,6 +995,63 @@ mod tests {
                 assert!(body.get("sequential_image_generation_options").is_none());
             }
         }
+    }
+
+    fn seedream_body(api_type: ApiType, canonical_request: AiccCall) -> Value {
+        let (descriptor, registration) = doubao_media_adapter();
+        let mut registry = CodecRegistry::default();
+        registry.register_codecs(descriptor, registration).unwrap();
+        let input = CodecInput {
+            canonical_request,
+            resolved_parameters: BTreeMap::from([(
+                "provider_model_id".into(),
+                json!("doubao-seedream-5-0-pro"),
+            )]),
+        };
+        let wire = registry
+            .encode(DOUBAO_MEDIA_ADAPTER_ID, DOUBAO_IMAGE_OPERATION_ID, api_type, &input, &context())
+            .unwrap();
+        let HttpBody::Json(body) = wire.body else {
+            panic!("expected JSON");
+        };
+        body
+    }
+
+    #[test]
+    fn image_edit_sends_its_output_size_and_drops_what_seedream_lacks() {
+        let mut edit = buckyos_api::ImageToImageRequest::new("ignored", vec![url("a.png")], "red".into());
+        edit.output = Some(buckyos_api::AiOutputOptions {
+            size: Some("2K".into()),
+            ..Default::default()
+        });
+        edit.aspect_ratio = Some("16:9".into());
+        edit.seed = Some(7);
+        edit.negative_prompt = Some("blur".into());
+        edit.quality = Some("high".into());
+        edit.strength = Some(0.5);
+        let body = seedream_body(ApiType::ImageImageToImage, AiccCall::ImageToImage(edit.clone()));
+        assert_eq!(body["size"], "2K");
+        assert_eq!(body["image"], json!(["https://media.example/a.png"]));
+        for absent in ["seed", "negative_prompt", "quality", "strength", "aspect_ratio"] {
+            assert!(body.get(absent).is_none(), "{absent}");
+        }
+        // Without a size, a ratio picks Seedream's pixel size, reduced or not.
+        edit.output = None;
+        for ratio in ["16:9", "32:18"] {
+            edit.aspect_ratio = Some(ratio.into());
+            let body = seedream_body(ApiType::ImageImageToImage, AiccCall::ImageToImage(edit.clone()));
+            assert_eq!(body["size"], "2848x1600");
+        }
+        edit.aspect_ratio = Some("5:4".into());
+        let body = seedream_body(ApiType::ImageImageToImage, AiccCall::ImageToImage(edit));
+        assert!(body.get("size").is_none());
+
+        let mut generate = TextToImageInvokeRequest::new("ignored", "cat");
+        generate.seed = Some(7);
+        generate.aspect_ratio = Some("21:9".into());
+        let body = seedream_body(ApiType::ImageTextToImage, AiccCall::ImagesGenerate(generate));
+        assert_eq!(body["size"], "3136x1344");
+        assert!(body.get("seed").is_none());
     }
 
     fn seedance_submit(

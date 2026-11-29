@@ -1,6 +1,6 @@
 # AICC 配置订阅更新 TODO：可信订阅源、通用组件与价格基准
 
-2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。没有待答的问题。未实施。
+2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核，11-28 晚按 `40e63ce11` 再对齐一次（这次的差异见 §2.2）。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。没有待答的问题。未实施。
 
 本文是 [Driver Metadata 云更新上线 TODO](aicc-driver-metadata-cloud-update-todo.md)（2026-09-25）的超集。owner 11-28 要求结合现有实现把旧 TODO 整体过一遍，去掉不再需要的流程，结果在 §9、§10。两份不一致时以本文为准。
 
@@ -67,7 +67,8 @@
 - 只有 API 类型和协议客户端升级需要发版本，其余（包括内置 Provider 的能力升级）都靠配置更新（[协议客户端 TODO](aicc-provider-protocol-client-todo.md) 目标第 7 条）。本单就是交付这条“配置更新”通道。
 - 模型事实只从 Model Driver 读，目录不认识的模型名就是不识别，不给默认值。
 - AICC 不自动换模型或 Provider，Provider 不可用不影响默认路由（[aicc_router.md §9](../doc/aicc/aicc_router.md)、[用户视角路由 TODO](aicc-user-centric-routing-todo.md)，后者已在 `82fc3952a` 实施）。metadata 更新直接改变默认路由，不钉住、不要求确认（它的 Q1）。价格对路由的影响见 §7.6，与它的交点汇总在 §15。
-- 价格分两套（[用户策略与 Credit TODO](aicc-user-policy-credit-todo.md)，已在 `413814fe1` 实施）：本单管的是 Provider 成本价；面向用户的 Credit 价目表是 Zone 管理员的本地配置，不走订阅。两者的交点见 §7.7。
+- 价格分两套（[用户策略与 Credit TODO](aicc-user-policy-credit-todo.md)，已在 `413814fe1` 实施；`4a823aa86` 把策略拆成“定义”和“分配”，并且不再预置默认策略）：本单管的是 Provider 成本价；面向用户的 Credit 价目表是 Zone 管理员的本地配置，不走订阅。两者的交点见 §7.6 第 3 条、§7.7。
+- Provider 在返回里报的费用要折算成 Credit，不做货币化（owner 11-28，见 [旧 PR 回收 TODO](aicc-stale-pr-salvage-todo.md) B2-8）。走 Provider Rules 里 Provider 级的 `reported_cost {currency, semantics}` 声明，不按模型声明。
 - 默认允许 breaking change，不做旧格式兼容（`AGENTS.md`）。旧的 index / manifest / track 协议、`revisions/` 缓存、catalog 文件里的 `revision_seq` 直接删除，不迁移。
 
 ### 1.3 对原话的理解（owner 已确认，裁决见 §12）
@@ -80,26 +81,28 @@
 - **本机管理员的手工覆盖**（现在的 local 目录和 system-config 两层）是两个最高信用的本地来源，不需要签名。
 - **“宁可不准确也不估算”**：按比例算出的价格可以和渠道真实价格有出入，例如某个模型单独打折、或者有峰谷价，这可以接受。但凡是没有显式集成、或者官方没有机制维护的地方一律不出价格，不从官方价、相近模型或别的渠道推一个出来。
 
-## 2. 现状（2026-11-28 按 `6cd56b362` 核对）
+## 2. 现状（2026-11-28 晚按 `40e63ce11` 核对）
+
+行号都按 `40e63ce11`（HEAD）。11-28 晚另一处的旧 PR 回收工作正在改 AICC 的 `storage/`、`provider/`、`runtime/`、`service/inference.rs`、`call/`、`protocol/` 和 `buckyos-api/src/aicc_client.rs`，还没有提交，工作区里这些文件的行号会对不上，按函数名找。
 
 | 方面 | 现在的代码 | 与原则的差距 |
 | --- | --- | --- |
 | 订阅源 | 只有一个源：`CloudUpdateConfig { enabled, source_url, interval_secs }`（[cloud_update.rs:119](../src/frame/aicc/src/service/cloud_update.rs#L119)），默认关闭、没有默认地址，存在 `services/aicc/driver_metadata_update` | P1 |
 | 来源验证 | index 不带期望 ObjId 直接取（`fetch(&index_url, None)`）。manifest 和文件按 index 给的 ObjId 校验。没有任何发布者签名，信任根是 index，而 index 只靠传输层保护 | P2、P9 |
-| 凭据 | 把 AICC 的 service session token 当 `Authorization: Bearer` 发给任意 `source_url`（[cloud_update.rs:196-273](../src/frame/aicc/src/service/cloud_update.rs#L196-L273)，[service/mod.rs:494](../src/frame/aicc/src/service/mod.rs#L494)） | 安全缺陷，随 `cloud_update.rs` 删除 |
-| 版本 | 全局 manifest `revision_seq` 加本机高水位 `metadata_target_seq`。builtin 用常量 `BUILTIN_CATALOG_REVISION_SEQ = 26`（[settings/mod.rs:23](../src/frame/aicc/src/settings/mod.rs#L23)），二进制升级不推进它。每个 catalog 文件还各有一个手工维护的 `revision_seq`，aicc 源码里约 90 处引用 | P3，旧 D7，Q10 |
-| 合并 | `system-config > local > cloud > builtin` 固定四层，按 `(kind, id)` 整文件选择（[settings/mod.rs:668](../src/frame/aicc/src/settings/mod.rs#L668)）。没有信用概念，也没有时间比较 | P3、P9 |
+| 凭据 | 把 AICC 的 service session token 交给 `CyfsNdnClient`，由它以 `Authorization: Bearer` 发给任意 `source_url`（[cloud_update.rs:239-246](../src/frame/aicc/src/service/cloud_update.rs#L239-L246) 的 `fetch_ndn_object`，token 来自 [service/mod.rs:545](../src/frame/aicc/src/service/mod.rs#L545)、在 [:585](../src/frame/aicc/src/service/mod.rs#L585) 传入） | 安全缺陷，随 `cloud_update.rs` 删除 |
+| 版本 | 全局 manifest `revision_seq` 加本机高水位 `metadata_target_seq`。builtin 用常量 `BUILTIN_CATALOG_REVISION_SEQ = 26`（[settings/mod.rs:23](../src/frame/aicc/src/settings/mod.rs#L23)），二进制升级不推进它。每个 catalog 文件还各有一个手工维护的 `revision_seq`，aicc 源码里约 90 处引用（不含 `cloud_update.rs` 和测试） | P3，旧 D7，Q10 |
+| 合并 | `system-config > local > cloud > builtin` 固定四层，按 `(kind, id)` 整文件选择（[settings/mod.rs:674](../src/frame/aicc/src/settings/mod.rs#L674) `MetadataSources::resolve`）。没有信用概念，也没有时间比较 | P3、P9 |
 | 本地保存 | cloud 层存成 `data_dir/driver_metadata/cloud/revisions/<seq>/` 加 `state.json`，从不清理。合并结果不落盘，每次在内存里由四层重建 | P4 只做了一半 |
-| 通道与灰度 | 只有 AICC 读 `BUCKYOS_UPDATE_CHANNEL` / `BUCKYOS_ROLLOUT_GROUP` 环境变量，`supported_features` 写死为空（[service/mod.rs:497-501](../src/frame/aicc/src/service/mod.rs#L497-L501)）。系统里没有升级通道 | 删除（§9 D6） |
+| 通道与灰度 | 只有 AICC 读 `BUCKYOS_UPDATE_CHANNEL` / `BUCKYOS_ROLLOUT_GROUP` 环境变量，`supported_features` 写死为空（[service/mod.rs:586-593](../src/frame/aicc/src/service/mod.rs#L586-L593)）。系统里没有升级通道 | 删除（§9 D6） |
 | 收敛失败 | Provider 的库存刷新失败、或者没跟上当前序号时 `routable = false`，它的模型全部退出路由（[runtime/mod.rs:299](../src/frame/aicc/src/runtime/mod.rs#L299)）。失败后只在下一次更新事件或 Provider 定时刷新时再试 | 违反“Provider 不可用不影响默认路由”（§6.5） |
 | metadata 变化时的收敛 | `reconcile_inventory` 对每个 Provider 都重新做一次网络 discovery（[provider/runtime.rs:774](../src/frame/aicc/src/provider/runtime.rs#L774)） | 放大单个 Provider 故障（§6.2） |
 | 可更新种类 | `model_driver`、`provider_rules`、`known_provider`。逻辑树仍写在 Rust 里（[model_defaults.rs:616](../src/frame/aicc/src/service/model_defaults.rs#L616) `builtin_logical_model_definitions()`、[:944](../src/frame/aicc/src/service/model_defaults.rs#L944) `builtin_logical_tree_overlay()`）；路由 TODO 的 R0–R2 已在 `82fc3952a` 改完 | 旧 D10，现在可以做 |
-| 价格 | 只在 Provider Rules 顶层 `model_pricing`（[catalog/schema.rs:600](../src/frame/aicc/src/catalog/schema.rs#L600)），每条都是绝对价：15 份 Provider Rules 里有 12 份带静态价，共 334 条（glm 101、qwen 96、openai 34、gemini 34……），没有静态价的是 OpenRouter（实时价）、SN、豆包 Agent Plan | P8：全部删除（§7） |
-| 默认无价格 | custom Provider 的规则体是 `{}`，没有价格；OpenRouter 用 discovery 实时价加 `reported_cost` | 已满足 |
-| 价格来源顺序 | Provider Rules 静态价优先于 discovery 价（[provider/inventory.rs:1034-1066](../src/frame/aicc/src/provider/inventory.rs#L1034-L1066)）。结算时 Provider 响应里的实际费用优先 | 改为实时价优先（Q12） |
-| Rust 里的价格特判 | 豆包 `/plan/` 端点清空价格（[inventory.rs:1047](../src/frame/aicc/src/provider/inventory.rs#L1047)、[call/mod.rs:638](../src/frame/aicc/src/call/mod.rs#L638)）；fal 的价格查询挂在 `provider_profile_id == "fal"` 上（[registry.rs:313](../src/frame/aicc/src/provider/builtin/registry.rs#L313)） | Provider 事实不该写在 Rust 里 |
-| 汇率 | `catalog.cost_in_usd`（[catalog/mod.rs:453](../src/frame/aicc/src/catalog/mod.rs#L453)）读 Known Provider catalog 上可选的 `exchange_rates`（没有任何内置文件写了它）；路由刚实施的 `not_pricier` 用它把两边折成 USD 比较（[policy/pricing.rs:469](../src/frame/aicc/src/policy/pricing.rs#L469)，`to_usd` 来自 [service/inference.rs:1797](../src/frame/aicc/src/service/inference.rs#L1797)、[:1954](../src/frame/aicc/src/service/inference.rs#L1954)），成本上限的预估成本也折成 USD（[inference.rs:1572](../src/frame/aicc/src/service/inference.rs#L1572)） | P11：删除汇率（§7.7） |
-| 管理接口 | `driver_metadata_update.get/set`（[management.rs:750](../src/frame/aicc/src/service/management.rs#L750)），Desktop 在 [CloudUpdateCard.tsx](../src/frame/desktop/src/app/ai-center/components/home/CloudUpdateCard.tsx)。`set` 清不掉 `source_url`（[ports.rs:204](../src/frame/aicc/src/service/ports.rs#L204)）。RBAC 在 [rbac_config.rs:188](../src/kernel/buckyos-api/src/rbac_config.rs#L188) | 重做 |
+| 价格 | 只在 Provider Rules 顶层 `model_pricing`（[catalog/schema.rs:604](../src/frame/aicc/src/catalog/schema.rs#L604)），每条都是绝对价：16 份 Provider Rules 里有 12 份带静态价，共 334 条（glm 101、bailian 96、openai 34、gemini 34、doubao 18、minimax 17、claude 15、kimi 6、fal 4、typesafe 3、doubao-speech 3、deepseek 3），没有静态价的是 OpenRouter（实时价）、SN、豆包 Agent Plan、zone-aicc（上游 AICC 经 discovery 给的 Credit 价） | P8：全部删除（§7） |
+| 默认无价格 | custom Provider 的规则体是 `{}`，没有价格；OpenRouter 用 discovery 实时价，加 Provider Rules 里声明为 USD 的 `reported_cost`；zone-aicc 同样，`reported_cost` 声明为 `credit:<上游主机>` | 已满足 |
+| 价格来源顺序 | Provider Rules 静态价优先于 discovery 价（[provider/inventory.rs:1078-1111](../src/frame/aicc/src/provider/inventory.rs#L1078-L1111)）。结算时，声明了 `reported_cost` 币种的 Provider 以它报的费用为先（`execution/mod.rs` 的 `completion_cost`） | 改为实时价优先（Q12） |
+| Rust 里的价格特判 | 豆包 `/plan/` 端点清空价格（[inventory.rs:1091](../src/frame/aicc/src/provider/inventory.rs#L1091)、[call/mod.rs:642](../src/frame/aicc/src/call/mod.rs#L642)）；fal 的价格查询挂在 `provider_profile_id == "fal"` 上（[registry.rs:367](../src/frame/aicc/src/provider/builtin/registry.rs#L367)） | Provider 事实不该写在 Rust 里 |
+| 汇率 | `catalog.cost_in_usd`（[catalog/mod.rs:453](../src/frame/aicc/src/catalog/mod.rs#L453)）读 Known Provider catalog 上可选的 `exchange_rates`（没有任何内置文件写了它）；路由刚实施的 `not_pricier` 用它把两边折成 USD 比较（[policy/pricing.rs:469](../src/frame/aicc/src/policy/pricing.rs#L469)，经 [routing/usecase.rs:278](../src/frame/aicc/src/routing/usecase.rs#L278) 的 `to_usd` 字段传入，它在 [service/inference.rs:1785](../src/frame/aicc/src/service/inference.rs#L1785)、[:1942](../src/frame/aicc/src/service/inference.rs#L1942) 构造，都调 [:1990](../src/frame/aicc/src/service/inference.rs#L1990) 的 `usd()`），成本上限的预估成本也折成 USD（[inference.rs:1560](../src/frame/aicc/src/service/inference.rs#L1560)） | P11：删除汇率（§7.7） |
+| 管理接口 | `driver_metadata_update.get/set`（[management.rs:916](../src/frame/aicc/src/service/management.rs#L916)），Desktop 在 [CloudUpdateCard.tsx](../src/frame/desktop/src/app/ai-center/components/home/CloudUpdateCard.tsx)（显示在 AI Center 的 Provider 页）。`set` 清不掉 `source_url`（[ports.rs:204](../src/frame/aicc/src/service/ports.rs#L204)）。RBAC 在 [rbac_config.rs:188](../src/kernel/buckyos-api/src/rbac_config.rs#L188) | 重做 |
 | 验收用例 | `test/aicc_test/acceptance/cloud_update_cases.ts`、`cloud_update_fixture_service.ts`、`cloud_update_transaction.ts` 按旧协议写 | 重写 |
 
 ### 2.1 能复用的部件
@@ -109,9 +112,22 @@
 | JSON 对象的 ObjId | JCS（RFC 8785）后取 sha256；签名形式和未签名形式的 ObjId 相同 | cyfs-ndn `ndn-lib/src/object.rs`：`try_build_named_object_by_json` :373、`named_obj_to_jwt` :463（EdDSA，header 带 kid）、`verify_named_object_from_jwt` :425 |
 | 用给定公钥验 JWT | `decode_json_from_jwt_with_pk(jwt, &DecodingKey)` | buckyos-base `name-lib/src/utility.rs` :163 |
 | 防回退的先例 | 新候选的 `iat` 比现有的小就拒绝；`iat` 相同但内容不同算冲突 | [node_daemon/src/zone_boot_resolve.rs:313](../src/kernel/node_daemon/src/zone_boot_resolve.rs#L313)（LKGS 写法：tmp 文件 + rename，:108） |
-| 发布订阅源的服务器 | cyfs-gateway 的 `cyfs-dir` server（`NdnDirServer`）：把一个目录（`semantic_root`）当静态目录发布，普通文件会被自动转成 FileObject（旁边生成 `.cyobj`），HTTP GET 返回文件内容 | cyfs-ndn `ndn-toolkit/src/cyfs_ndn_dir_server.rs`；cyfs-gateway `cyfs-gateway-lib/src/server/cyfs_dir_server.rs` :85-139 |
+| 发布订阅源的服务器 | cyfs-gateway 的 `cyfs-dir` server（`NdnDirServer`）：把一个目录（`semantic_root`）当静态目录发布，普通文件会被自动转成 FileObject（旁边生成 `.cyobj`），HTTP GET 返回文件内容 | cyfs-ndn `ndn-toolkit/src/cyfs_ndn_dir_server.rs`；cyfs-gateway `src/components/cyfs-gateway-lib/src/server/cyfs_dir_server.rs` :85-139（`CyfsDirServerConfig`） |
 
 按 P10 **不用**：name-client 的 DID 解析、DID Document 里的密钥作用域（`zone:publish`）、`CyfsNdnClient`（它的默认 path-obj 验证依赖 name-client，响应带了 `cyfs-path-obj` 就会验，验不过就失败）、homestation 的 `verify_jwt`（依赖 DID 目录）。`BuckyOSMachineConfig.trust_did`（`did:web:buckyos.org` / `.ai` / `.io`，没人读）也不复用，信用表另起一份（§3.2）。
+
+### 2.2 11-28 晚的新提交与本单的关系（按 `40e63ce11` 核对）
+
+`6cd56b362` 之后 AICC 又有 `4a823aa86`、`277b963de`、`40e63ce11` 三个提交。元数据、库存、价格、路由求值的代码（`catalog/`、`provider/`、`runtime/`、`settings/`、`cloud_update.rs`、`model_defaults.rs`、`driver_metadata/`）都没有动，§2 的差距全部还在，只是 `inference.rs`、`management.rs` 的位置变了；另有几处行号原来就没对准，这次一起改正。和本单有交集的是下面几处：
+
+| 变化 | 位置 | 对本单的影响 |
+| --- | --- | --- |
+| **不再预置默认策略**：原来首次建库写入 `type:admin`、`type:user` 各一条“全部可见、系数 0”，现在新 Zone 的策略列表是空的。没有可见模型的账户就没有可调用的模型；策略里不写系数时按 1.0。Add Provider 向导可以选“开放给谁”和“免费”（免费即在这些层把这个 Provider 的系数设为 0） | `4a823aa86`；`policy/mod.rs` 的 `coefficient`；[aicc_user_policy.md §2](../doc/aicc/aicc_user_policy.md)；`providers/wizard/providerAccess.ts` | 推翻原来 §7.6 第 3 条“开箱不计费、新装系统不受影响”，已改写 |
+| 策略拆成“定义”和“分配”（`policy.catalog.list`、`policy.definition.*`、`policy.assignment.*`），AICC 存储从版本 5 升到 6，node_updater 认 6 | `4a823aa86`；`storage/mod.rs`、`storage/policy/catalog.rs`、`node_updater/readers.toml` | §15 里“存储版本 4”改为 6；`generation_floor` 的做法不变（仍然不为本单升存储版本） |
+| **路由新增“分配给用户的策略组”一层**：管理员把自己的策略组分配给某个用户（`routing.bindings.set {user_id, group_id}`，存在 `aicc_routing_binding`，`owner = zone`、`scope = user:<id>`），层次变为 `默认 < 管理员 < 分配给该用户的策略组 < 用户 < App 组 < 会话组`；`routing.preview` 增加 `view` | `277b963de`；`service/inference/usecases.rs`、`routing/usecase.rs`、[aicc_router.md §11.2](../doc/aicc/aicc_router.md) | §6.2.1、§8.3 第 5–6 条的层次补上这一层；它也是本机数据，不走订阅 |
+| 用途界面改版：用途表改成用途卡片（`UsecaseCards.tsx`，每张卡片仍显示“来源”），编辑改成弹窗，“恢复为跟随下一层”改叫“使用默认设置” | `277b963de`、`40e63ce11`；[AI_Center_PRD.md](../product/ai_center/AI_Center_PRD.md) | §8.3 第 7 条按新界面改写 |
+| [旧 PR 回收 TODO](aicc-stale-pr-salvage-todo.md)（11-28 立项，未实施）把两件价格的事交给本单的 A7：`Pricing` 增加 `video_input_token` / `video_output_token`，允许 token 计价带附加费（来自 #757）；OpenRouter 实时价里的按次费记成 `Request` 附加费（现在被丢掉，只记一条说明，[provider/builtin/openrouter.rs:488-505](../src/frame/aicc/src/provider/builtin/openrouter.rs#L488-L505)）。它的 B2-2 给 `AiUsage` 补计量维度（视频 token、`compute_seconds`、`megapixels`），工作区里已有未提交的改动 | 该 TODO §3 末尾 | 并入 §7.3、§7.4、A7；`relative_pricing` 与 `Pricing` 同构，新增的维度两边一起有 |
+| 其余：API Token 改为选择配额策略签发、Usage 事件带执行状态、错误码改走 `Detailed`（工作区未提交） | — | 无关 |
 
 ## 3. 通用组件：配置订阅（`config_feed`）
 
@@ -282,7 +298,7 @@ impl ConfigFeed {
 - **默认信用表**随二进制发布（§3.2）：`did:web:buckyos.org`、`did:bns:buckyos`，信用 `{ "*": 100 }`。
 - **默认订阅源**随二进制发布：owner 在 buckyos.org 用 `cyfs-dir` 部署的地址（部署后填进代码），默认启用，6 小时加 ±10% 抖动（§12.1 第 9 条）。
 - **订阅源列表的系统配置**：Zone 级 system-config key `system/config_feed/sources`，`{ "sources": [ { "url", "enabled", "interval_secs", "channel" } ] }`，按 `url` 覆盖默认值；要停用默认地址就写一条 `enabled: false`。所有使用 `config_feed` 的服务共用，不按命名空间分。
-- **RBAC**：`system/publisher_trust` 和 `system/config_feed/sources` 管理员读写、各服务只读，替换 [rbac_config.rs](../src/kernel/buckyos-api/src/rbac_config.rs) 里 `driver_metadata_update` 那两处。
+- **RBAC**：`system/publisher_trust` 和 `system/config_feed/sources` 管理员读写、各服务只读，替换 [rbac_config.rs](../src/kernel/buckyos-api/src/rbac_config.rs) 里 `driver_metadata_update` 那两处（:188 的策略和测试里的断言）。
 - **本机测试**（Q7“可以先用本地配置做测试”）：节点本地文件 `etc/config_feed/local.json`，`{ "publishers": [...], "sources": [...] }`，格式同上，只在这个节点生效，覆盖在系统配置之上，状态里标“本机测试”。测试时自己生成一对密钥，公钥写进这里，私钥给 `config-feed sign` 用。
 - 没有网络、订阅源停用或从未成功时，靠预装版本工作。
 
@@ -327,7 +343,7 @@ impl ConfigFeed {
 | kind | 文件 | 说明 |
 | --- | --- | --- |
 | `model_driver` | `models/*.model.json` | 含本单新增的相对价格（§7） |
-| `provider_rules` | `providers/*.provider.json` | 官方 Provider 的配置，含 OpenRouter 的厂商前缀映射和模型改名；不再带任何价格（`model_pricing` 删除） |
+| `provider_rules` | `providers/*.provider.json` | 官方 Provider 的配置，含 OpenRouter 的厂商前缀映射和模型改名；不再带任何价格（`model_pricing` 删除）。Provider 级的 `reported_cost {currency, semantics}` 不是价格，只声明 Provider 报的费用是什么币种（openrouter 为 USD，zone-aicc 为 `credit:<上游主机>`），留在这里，照常预装 |
 | `provider_pricing` | `pricing/*.pricing.json`（新增） | 价格基准（§7.3）；**不预装**，只来自订阅 |
 | `known_provider` | `known-providers/*.known-provider.json` | 去掉 `exchange_rates` 字段（§7.7） |
 | `logical_tree` | `logical-tree/default.logical-tree.json`（新增，整棵树一个文件） | §8 |
@@ -347,14 +363,14 @@ custom Provider 实例的规则不走订阅，仍然是实例 settings 里的规
   - `validate_item`：`MetadataFile::parse` 加单文件 schema 校验（catalog 自己的 `required_features` 也在这里查）；
   - `validate_merged`：`CatalogSnapshot::from_current_files`，再用当前库存试建一次 `ModelRegistry`。
 - **`metadata_target_seq` 改为组件的 `generation`**。每次合成出的配置内容变了就推进它（订阅更新、二进制升级带来的预装变化、本地覆盖变化，以及信用调整之后的那次合成），Provider 收敛只看这一个值。删除 `BUILTIN_CATALOG_REVISION_SEQ`。`metadata_applied_seq` 的语义不变。
-  - `generation` 的起点必须高于库存里已经存着的 `metadata_applied_seq`（存在 AICC RDB，[storage/mod.rs:46](../src/frame/aicc/src/storage/mod.rs#L46)，现在的值在 26 左右）。否则 `generation` 涨到同一个数时，没收敛的旧库存会被当成已收敛。做法：AICC 把“所有库存 `metadata_applied_seq` 的最大值 + 1”作为 `generation_floor` 传给组件，不再升 AICC 存储版本。
+  - `generation` 的起点必须高于库存里已经存着的 `metadata_applied_seq`（存在 AICC RDB，[storage/mod.rs:51](../src/frame/aicc/src/storage/mod.rs#L51)，现在的值在 26 左右）。否则 `generation` 涨到同一个数时，没收敛的旧库存会被当成已收敛。做法：AICC 把“所有库存 `metadata_applied_seq` 的最大值 + 1”作为 `generation_floor` 传给组件，不再升 AICC 存储版本。
 - **只改 metadata 时不做全量 discovery**：新增“沿用已保存的模型列表，用新 metadata 重建库存”的路径，替换 `reconcile_inventory` 里逐个 Provider 的网络 discovery；discovery 只按它自己的定时器跑。只改了 `logical_tree` 的更新连库存都不重建，只重建 `ModelRegistry`。
 - **收敛失败后重试**：按指数退避再收敛，不依赖下一次更新事件。
 - local 和 system-config 的变化仍然从 settings reload 路径进来，由它调用 `reload_local()`。不做文件监听，文档里写明。
 
 ### 6.2.1 订阅更新与默认路由
 
-- 订阅只改变路由 TODO 里“默认配置”这一层（`默认 < 管理员 < 用户 < App 组 < 会话组`）。管理员层、用户层、策略组都是本机数据，不走订阅，也不受订阅影响。
+- 订阅只改变路由里“默认配置”这一层（`默认 < 管理员 < 分配给该用户的策略组 < 用户 < App 组 < 会话组`，[aicc_router.md §11.2](../doc/aicc/aicc_router.md)）。管理员层、分配给用户的策略组、用户层、App 和会话绑定的策略组都是本机数据（system-config 和 AICC RDB），不走订阅，也不受订阅影响。
 - 按路由 TODO 的 Q1，订阅带来的默认模型变化直接生效，不钉住、不要求确认。
 - **记事件**（Q17）：`generation` 变化后，用 `routing.usecases`（已实施，[service/inference/usecases.rs](../src/frame/aicc/src/service/inference/usecases.rs)）对 Zone 默认视角算一次前后对比，每个默认模型变了的用途记一条事件，写明原因（“metadata 更新：编码从 A 换成 B，来源：did:web:buckyos.org 2026-12-03”）。从“对计费用户不可用”变成可用、或者反过来的模型（§7.6 第 3 条）也记一条。
 
@@ -366,7 +382,7 @@ custom Provider 实例的规则不走订阅，仍然是实例 settings 里的规
   - `metadata_items.list`：每个 `(kind, id)` 当前生效的来源、信用、`iat`，以及被它遮住的候选。
 - 信用表和订阅源列表是系统配置，不在 AICC 里改：control_panel 提供 `system/publisher_trust`、`system/config_feed/sources` 的读写（管理员）。Desktop 在“设置”里加一页，像系统证书管理那样列出发布者（DID、信用、来自默认还是管理员修改）和订阅地址，可以加、改、停用。
 - 同步 `buckyos-api/src/aicc_client.rs` 和 Desktop 的 `api/aicc_mgr.ts`。`buckyos_admin` 等 skill 手册里提到这些 RPC 的地方要一起改（`AGENTS.md` 对 skill 同步的要求）。
-- Desktop：[CloudUpdateCard.tsx](../src/frame/desktop/src/app/ai-center/components/home/CloudUpdateCard.tsx) 改成“配置订阅”状态卡：各地址状态、立即检查、失败原因，链接到设置页。本地覆盖遮住了更新的官方版本时，要明确提示（“本地覆盖的 openai Model Driver 遮住了 2026-12-03 发布的官方版本”）。界面按手机宽度设计和验收。
+- Desktop：[CloudUpdateCard.tsx](../src/frame/desktop/src/app/ai-center/components/home/CloudUpdateCard.tsx)（现在显示在 AI Center 的 Provider 页）改成“配置订阅”状态卡：各地址状态、立即检查、失败原因，链接到设置页。本地覆盖遮住了更新的官方版本时，要明确提示（“本地覆盖的 openai Model Driver 遮住了 2026-12-03 发布的官方版本”）。界面按手机宽度设计和验收。
 
 ### 6.4 删除 catalog 文件里的 `revision_seq`（Q10）
 
@@ -374,8 +390,8 @@ custom Provider 实例的规则不走订阅，仍然是实例 settings 里的规
 
 - schema：`ModelDriverCatalog`、`ProviderRulesCatalog`、`KnownProviderCatalog` 的字段和校验（[catalog/schema.rs](../src/frame/aicc/src/catalog/schema.rs)、`catalog/validation.rs`）；新增的 `logical_tree` 不带它。
 - 全部内置 JSON 文件。
-- 用到它的地方改用配置项的 `iat`（来自生效配置的来源信息）：库存的 `provider_rules_revision`（[provider/inventory.rs:642](../src/frame/aicc/src/provider/inventory.rs#L642)）、`catalog_revision_seq`（[provider/mod.rs:460](../src/frame/aicc/src/provider/mod.rs#L460)）等；`rg revision_seq src/frame/aicc/src` 找全（约 90 处，不含测试）。
-- `ProviderCatalogResponse.catalog_revision`（[aicc_client.rs:4353](../src/kernel/buckyos-api/src/aicc_client.rs#L4353)）改为 `generation`。
+- 用到它的地方改用配置项的 `iat`（来自生效配置的来源信息）：库存的 `provider_rules_revision`（[provider/inventory.rs:656](../src/frame/aicc/src/provider/inventory.rs#L656)，在 [:1084](../src/frame/aicc/src/provider/inventory.rs#L1084) 取自 `rule.catalog_revision_seq`）、`catalog_revision_seq`（[provider/mod.rs:467](../src/frame/aicc/src/provider/mod.rs#L467)）等；`rg revision_seq src/frame/aicc/src` 找全（共 156 处，去掉 `cloud_update.rs` 的 39 处和测试后约 90 处）。
+- `buckyos-api/src/aicc_client.rs` 的 `ProviderCatalogResponse.catalog_revision` 改为 `generation`（这个文件工作区里有未提交的改动，按名字找，不按行号）。
 - Desktop：自定义 Provider 规则编辑器写入的 `revision_seq: 1`（`api/custom_provider_rules.ts`、`api/aicc_mgr.ts`）、`app/ai-center/UI_DATAMODEL.md`。custom Provider 的实例规则体同样不再带它。
 - 库存快照 golden 会因此变化，变化应只出现在这些字段上：先 dump 两份比对确认，再 `AICC_INVENTORY_SNAPSHOT_UPDATE=1`。
 
@@ -424,6 +440,7 @@ Model Driver 新增价格组和每个模型的相对价格：
 
 - 每个价格组的 1.0 等于基准模型在基准维度上的价格。token 维度一律按每百万 token 计，按单位计价的维度按每单位计。基准模型的基准维度必须是 1.0。
 - `relative_pricing` 的字段名和结构与现有 `Pricing` 一致（各 token 维度、`unit` + `amount`、`tiers`、`rules`、`addons`），只是没有 `currency`、`source_url`、`verified_at`，数值是相对 1.0 的倍数。不允许 `time_windows`（峰谷时段是渠道行为）。
+- 旧 PR 回收 TODO 交过来的 `Pricing` 扩展在这里一起做，`relative_pricing` 同步得到：新增 `video_input_token`、`video_output_token`；允许 token 计价同时带 `addons`（现在 [catalog/validation.rs:653-666](../src/frame/aicc/src/catalog/validation.rs#L653-L666) 要求 `addons` 必须配 `unit`）。实现时参考 #757 的对应改动。
 - 只在 `models[]` 的精确项上允许 `relative_pricing`，`patterns[]` 上不允许，免得一个通配规则给一批模型配上价格。
 - Model Driver 不能出现绝对价和币种。它的相对价格只是参考值，不单独生效（Q13）。
 
@@ -464,16 +481,16 @@ Model Driver 新增价格组和每个模型的相对价格：
 
 库存构建时按下面的顺序取第一个可用的价格：
 
-1. discovery 实时价（协议拿到的，例如 OpenRouter、fal、上游 AICC）；
+1. discovery 实时价（协议拿到的，例如 OpenRouter、fal、上游 AICC）。OpenRouter 的按次费不再丢掉，记成 `Request` 附加费（依赖 §7.3 的“token 计价带附加费”，改 [provider/builtin/openrouter.rs:488-505](../src/frame/aicc/src/provider/builtin/openrouter.rs#L488-L505)）；
 2. 价格项的 `pricing_basis` × Model Driver `relative_pricing`；
 3. unknown。
 
-结算仍然以 Provider 响应里带币种的实际费用为先，不变。库存和用量日志里的 `PricingSource` 增加一个 `ProviderBasis`，并记下用到的 `(model_driver, group, 基准条目)`，让界面和账单看得出这是按比例算出的价格。
+结算不变：Provider Rules 声明了 `reported_cost` 币种的 Provider，以它在返回里报的费用为先（`execution/mod.rs` 的 `completion_cost`）；其余按库存价格和 usage 计算。库存和用量日志里的 `PricingSource` 增加一个 `ProviderBasis`，并记下用到的 `(model_driver, group, 基准条目)`，让界面和账单看得出这是按比例算出的价格。
 
 ### 7.5 删除静态价格，改写成比例价
 
 - 删除全部内置 `model_pricing`（334 条）和这个字段。
-- 给有明确定价的官方直连 Provider 写比例价（N1），候选是 Q14 的清单：openai、claude、gemini、deepseek、glm、kimi、minimax、qwen、doubao、fal、typesafe。用各自的官方价格表推出 Model Driver 的相对价格和 `pricing/<id>.pricing.json`，不写例外。价格表不明确的（例如只有套餐、按账号议价）就不写。写了就要维护：官方调价后更新价格项再发布；维护不了的那家删掉它的价格项。
+- 给有明确定价的官方直连 Provider 写比例价（N1），候选是 Q14 的清单，按现在的 `provider_profile_id` 写：openai、claude、gemini、deepseek、glm、kimi、minimax、bailian（Q14 里写的 qwen，已在 `da4f5b04b` 改名）、doubao、doubao-speech（Q14 清单漏列，它有 3 条静态价，同属豆包官方直连，按“官方直连全部迁移”补上）、fal、typesafe。用各自的官方价格表推出 Model Driver 的相对价格和 `pricing/<id>.pricing.json`，不写例外。价格表不明确的（例如只有套餐、按账号议价）就不写。写了就要维护：官方调价后更新价格项再发布；维护不了的那家删掉它的价格项。
 - 第三方渠道（例如豆包上聚合的 DeepSeek、GLM，用的是方舟渠道价）不写比例价，除非维护者核实了它和官方价成比例。永远不自动推断。
 - **验收**：不再要求“价格不变”。价格项不预装，所以要在“已拉取过一次”的状态下比：用测试把价格项当作已拉取的订阅内容加载，迁移前后各导出一份库存快照（`AICC_INVENTORY_SNAPSHOT_DUMP`），生成一份逐模型的差异报告：价格不变、有误差（给出相对误差）、从有价变成 unknown（以及原因：峰谷价、第三方渠道、没有官方价格表……）。报告放进实施记录给 owner 看，确认后再 `AICC_INVENTORY_SNAPSHOT_UPDATE=1`。
 - 两处 Rust 特判：豆包 `/plan/` 端点不出价，改成价格项里 `pricing_basis` 的 `match` 条件（`plan` 端点不命中任何基准），删掉 Rust 代码；fal 的价格查询属于协议客户端 TODO 的 P1-11，这里只登记。
@@ -485,7 +502,9 @@ Model Driver 新增价格组和每个模型的相对价格：
 
 1. `not_pricier`（换下一个不更贵的模型）：逐维度比较单价，任何一边价格未知就算“不能证明不更贵”而排除。按 P11 改为只比较同一币种，币种不同同样算“不能证明”（§7.7）。
 2. 请求的 `max_estimated_cost` 上限：只和同币种的预估成本比较，币种不同按现有的 `cost_currency_mismatch` 处理。
-3. 计费用户的可用性：Credit 规定“没有价格且系数不为 0 的模型，逻辑路由不把它当候选”。它的价格来源第 3 种是“Provider 成本 × `credit_rates`”。删除静态价格会让一部分模型从有价变成 unknown；新装的系统在第一次拉取之前所有比例价都是 unknown。Zone 开始计费后，这些模型对计费用户就不可用，除非管理员在 Credit 价目表里给它配价，或者把它设成免费（Credit 默认系数是 0，开箱不计费，所以新装系统不受影响）。§7.5 的差异报告要列出这批模型。
+3. 计费用户的可用性：Credit 规定“没有价格且系数不为 0 的模型，逻辑路由不把它当候选，直接调用返回 `resource_not_permitted`（`reason: "unpriced"`）”。它的单价来源第 3 种是“Provider 成本 × `credit_rates[币种]`”。删除静态价格会让一部分模型从有价变成 unknown；新装的系统在第一次拉取之前，所有比例价都是 unknown。
+   - **11-28 晚的变化**（§2.2）：新 Zone 不再预置“全部可见、系数 0”的默认策略，策略里不写系数按 1.0。所以原来这里写的“开箱不计费、新装系统不受影响”不再成立，影响取决于管理员怎么配：把 Provider 设成免费（Add Provider 的“免费”，或者系数 0）的，不受影响；配了 `credit_rates` 按 Provider 成本计费、而系数不为 0 的，Provider 成本 unknown 的模型对这些用户不可用（管理员自己也一样，策略对管理员同样生效）。没配 `credit_rates`、也没给模型配 Credit 价的，不管 Provider 成本有没有，模型都是 unpriced，与本单无关。
+   - 落到新装系统上：管理员装好后接入官方直连 Provider、按 Provider 成本计费，在第一次拉取之前这个 Provider 的模型全部不可用，拉取之后有比例价的才可用。这是 N1（“系统需要在第一次更新后才能拿到价格”）和 Credit 的“没有价格不等于免费”叠加的结果，不加新机制。管理员在 `price.get` 的 `unpriced_models` 里能看到这批模型；§7.5 的差异报告也要列出它们。§6.2.1 的事件记下“第一次拉取后哪些模型变得可用”。
 
 价格变化（删除、比例价上线、订阅更新）按路由 TODO 的 Q1 直接生效，并记 §6.2.1 的事件。价格不能成为自动切换 Provider 的理由：`not_pricier` 只在管理员或用户手工打开后才生效。比例价可以不精确，trace 和用量里带 `PricingSource::ProviderBasis`，让人看得出用的是比例价。
 
@@ -494,8 +513,8 @@ Model Driver 新增价格组和每个模型的相对价格：
 - **Credit 价目表不走订阅。** 它是 Zone 管理员的本地配置（存在 AICC RDB），本单不碰。本单只改它的第 3 种来源“Provider 成本 × `credit_rates`”的输入：比例价的误差会按管理员的汇率进入用户的账单，所以 Credit 扣费记录里钉住的 `pricing_json` 要带上 Provider 成本的来源（`ProviderBasis` 及其基准条目）。`credit_rates` 是管理员定的结算比例，不是汇率转换，不受 P11 影响。
 - **删除汇率**（P11，推翻 Q16 的答复）：
   - 删除 `KnownProviderCatalog.exchange_rates`、`ExchangeRates` 类型和校验、`CatalogSnapshot::cost_in_usd`（[catalog/mod.rs:453](../src/frame/aicc/src/catalog/mod.rs#L453)）。
-  - `not_pricier`（[policy/pricing.rs:469](../src/frame/aicc/src/policy/pricing.rs#L469)）去掉 `to_usd` 参数，两边币种不同直接返回 false；`routing/usecase.rs` 的 `to_usd` 字段和 `service/inference.rs` 里构造它的两处一起删。
-  - 预估成本（[inference.rs:1572](../src/frame/aicc/src/service/inference.rs#L1572)）保留 Provider 的原币种，不折成 USD。
+  - `not_pricier`（[policy/pricing.rs:469](../src/frame/aicc/src/policy/pricing.rs#L469)）去掉 `to_usd` 参数，两边币种不同直接返回 false；`routing/usecase.rs` 的 `to_usd` 字段（:278）、`service/inference.rs` 里构造它的两处（:1785、:1942）和 `usd()`（:1990）一起删。
+  - 预估成本（[inference.rs:1560](../src/frame/aicc/src/service/inference.rs#L1560)）保留 Provider 的原币种，不折成 USD。
   - 界面上价格和费用都按 Provider 的币种显示；不同币种分开汇总（现有规则“不同币种分别聚合，不换算”）。
   - 这几处是路由 TODO 刚实施的代码，改完同步 [aicc_router.md](../doc/aicc/aicc_router.md) 里 `not_pricier` 的说明（“折成 USD 比较”改为“只比较同币种”）。
 
@@ -532,9 +551,9 @@ Model Driver 新增价格组和每个模型的相对价格：
 2. `ServiceModelAssembler::build`（[model_defaults.rs](../src/frame/aicc/src/service/model_defaults.rs)）的定义和 factory overlay 改为从 catalog 读。逻辑树本来就在每次收敛时重建，catalog 一变树就跟着变，不需要新的触发机制。
 3. 悬空引用：`overlay` 引用了当前 Model Driver 里不存在的规格时，忽略这条引用并记诊断事件（复用 `routing_command_stale` 一类事件），不让 registry 构建失败。
 4. 任务节点 path 与规格或家族名冲突时，在 catalog 校验阶段判为非法，拒绝该项；运行时不应该走到 `register_specs` 报错。
-5. 管理员层、用户层、策略组继续叠在默认层之上，订阅只改默认层。管理员层的 `routing_commands` 沿用已有的 stale 检测。
-6. **用途被订阅删除或改名时**（整棵树一起更新，所以可能发生）：管理员层、用户层、策略组里引用这个用途的配置保留不删，在用途表上标“这个用途已不存在”，并记事件，做法同路由 TODO 的“所选模型已不可用”。
-7. 界面不另做：路由的用途页已经有“来源”一列（默认 / 管理员 / 我 / 策略组）。来源是“默认”时，再标出它来自预装还是哪个发布者、发布日期。“恢复默认”就是它的“恢复为跟随下一层”。
+5. 管理员层、分配给用户的策略组、用户层、App 和会话绑定的策略组继续叠在默认层之上，订阅只改默认层。管理员层的 `routing_commands` 沿用已有的 stale 检测。
+6. **用途被订阅删除或改名时**（整棵树一起更新，所以可能发生）：管理员层、用户层、各策略组（包括分配给用户的）里引用这个用途的配置保留不删，在用途卡片上标“这个用途已不存在”，并记事件，做法同路由 TODO 的“所选模型已不可用”。
+7. 界面不另做：用途卡片已经显示“来源”（默认 / 管理员 / 我 / 策略组 / 兜底 LLM，`usecase-labels.ts` 的 `useSourceLabel`）。来源是“默认”时，再标出它来自预装还是哪个发布者、发布日期。“恢复默认”就是用途编辑弹窗里的“使用默认设置”（清除这一格，跟随下一层）。
 
 ## 9. 旧 TODO 决策项复查（11-28，结合现有实现）
 
@@ -580,7 +599,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 - [ ] A4 `metadata_target_seq` 改为 `generation`（含 `generation_floor`），删除 `BUILTIN_CATALOG_REVISION_SEQ`；“沿用模型列表重建库存”的路径；收敛失败的退避重试；收敛失败时 Provider 继续可路由（§6.5）。
 - [ ] A5 删除 catalog 文件里的 `revision_seq`（§6.4）。
 - [ ] A6 删除汇率，`not_pricier` 和成本上限只比较同币种（§7.7）。
-- [ ] A7 价格机制：`price_groups`、`relative_pricing`、`provider_pricing` 价格项的 schema、校验、算价纯函数（可用 `CREDIT` 调用）、`PricingSource::ProviderBasis`、来源顺序（§7.4）；删除 `model_pricing` 字段和它的编译、匹配代码；价格项不进预装。测试至少覆盖：没有价格项的 Provider 不出价；Model Driver 有比例但没有价格项时不出价；只有预装、还没拉取时所有比例价都是 unknown；`tiers` 和 `rules` 的缩放；多币种 `match` 与必须设结算币种；价格项里写 `CREDIT` 被拒；fal 的来源变成 `Discovery`。
+- [ ] A7 价格机制：`price_groups`、`relative_pricing`、`provider_pricing` 价格项的 schema、校验、算价纯函数（可用 `CREDIT` 调用）、`PricingSource::ProviderBasis`、来源顺序（§7.4）；删除 `model_pricing` 字段和它的编译、匹配代码；价格项不进预装。旧 PR 回收 TODO 交过来的两件一起做：`Pricing` 加 `video_input_token` / `video_output_token`、允许 token 计价带附加费（§7.3）；OpenRouter 的按次费记成 `Request` 附加费（§7.4）。测试至少覆盖：没有价格项的 Provider 不出价；Model Driver 有比例但没有价格项时不出价；只有预装、还没拉取时所有比例价都是 unknown；`tiers` 和 `rules` 的缩放；多币种 `match` 与必须设结算币种；价格项里写 `CREDIT` 被拒；fal 的来源变成 `Discovery`；OpenRouter 同时有 token 价和按次费的模型，两者都进库存价格。
 - [ ] A8 删除 334 条静态价格，给有明确定价的官方直连 Provider 写价格项，出差异报告（§7.5）；两处 Rust 价格特判。差异报告给 owner 过目后再更新 golden。
 - [ ] A9 逻辑树 §8.2、§8.3 的第 1–6 条（单文件导出 + golden、Assembler 读 catalog、悬空引用降级、用途删除的处理）。
 - [ ] A10 默认模型变化的事件（§6.2.1）。
@@ -589,7 +608,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 
 - [ ] B1 真实 fetcher（reqwest，不带凭据）、退避、过期告警。
 - [ ] B2 官方源上线：运维在 buckyos.org 部署 `cyfs-dir`，给出地址和两个官方 DID 的公钥（kid + JWK），写进默认信用表和默认订阅源；第一次发布（价格项随这次发布第一次到达各 Zone）；官方调价时更新价格项的维护流程（运维）。
-- [ ] B3 管理：AICC 新 RPC（`metadata_feed.*`、`metadata_items.list`）、control_panel 读写两个系统配置、RBAC、`aicc_client.rs`、`aicc_mgr.ts`、skill 手册、Desktop 设置页与 AI Center 状态卡（§6.3）、用途页“来源”里的发布者（§8.3 第 7 条）。
+- [ ] B3 管理：AICC 新 RPC（`metadata_feed.*`、`metadata_items.list`）、control_panel 读写两个系统配置、RBAC、`aicc_client.rs`、`aicc_mgr.ts`、skill 手册、Desktop 设置页与 AI Center 状态卡（§6.3）、用途卡片“来源”里的发布者（§8.3 第 7 条）。
 - [ ] B4 重写 `test/aicc_test/acceptance/cloud_update_*` 验收用例；`node_updater/readers.toml` 登记新的持久数据。
 - [ ] B5 文档（§14）。
 
@@ -685,6 +704,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 - `generation` 起点高于已有库存的 `metadata_applied_seq`；收敛失败的 Provider 继续可路由，退避后重试成功。
 - 锁文件 CI 检查：改了 metadata 内容但没跑 `lock` 时失败；预装版本里不含价格项。
 - 价格：只有预装、还没拉取时没有任何比例价；拉取一次之后出现；带 `model_pricing` 的 Provider Rules 被拒。
+- 与 Credit 的组合（§7.6 第 3 条）：策略开放了某个官方直连 Provider、系数为 1、配了 `credit_rates`，拉取之前它靠比例价的模型是 `unpriced`（逻辑路由不选，直接调用返回 `resource_not_permitted` / `unpriced`），拉取之后变成 `priced`；同一个 Provider 设成免费（系数 0）时，拉取前后都可用。
 - catalog 里不再有 `revision_seq`，带这个字段的文件被拒（schema `deny_unknown_fields`）。
 - 价格：§11 A7 列出的用例；`not_pricier` 遇到不同币种返回 false；成本上限遇到不同币种按 `cost_currency_mismatch` 处理。
 - 三组快照在 A3、A4 之后不变；A5 之后只有 `revision_seq` 相关字段变化；A8 之后的价格变化与差异报告一致。
@@ -708,15 +728,16 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 - 价格：[provider_pricing_sources.md](../doc/aicc/provider_pricing_sources.md) 整体重写，以及 §7.5 列的其余文档。
 - 货币：[aicc_router.md](../doc/aicc/aicc_router.md) 里 `not_pricier` 和成本上限的说明（只比较同币种）。
 - `revision_seq` 删除：[driver_metadata_schema.md](../doc/aicc/driver_metadata_schema.md)、[provider_profile_schema.md](../doc/aicc/provider_profile_schema.md)、Desktop `app/ai-center/UI_DATAMODEL.md`。
-- 逻辑树：[aicc 逻辑模型目录.md](../doc/aicc/aicc%20逻辑模型目录.md)、[frozen_model_driver_and_logical_model_fs.md](../doc/aicc/frozen_model_driver_and_logical_model_fs.md)。
+- 逻辑树：[aicc 逻辑模型目录.md](../doc/aicc/aicc%20逻辑模型目录.md)、[frozen_model_driver_and_logical_model_fs.md](../doc/aicc/frozen_model_driver_and_logical_model_fs.md)；[aicc_router.md §11.2](../doc/aicc/aicc_router.md) 存放表里“默认”一行（现在写的是 `model_defaults.rs` 的两个函数、“随发行版本”），改为生效配置里的 `logical_tree`、随订阅更新。
 - [doc/aicc/README.md](../doc/aicc/README.md) 和 [provider_architecture_durable_data_schema.md](../doc/aicc/provider_architecture_durable_data_schema.md) 里提到 `driver_metadata_update` 的地方。
 
 ## 15. 与其它 TODO 的关系
 
 | TODO | 交点 | 本单的处理 |
 | --- | --- | --- |
-| [用户视角路由](aicc-user-centric-routing-todo.md)（`82fc3952a` 已实施） | 订阅只改它的“默认”层，变化直接生效（它的 Q1）；R0–R2 已完成，逻辑树可以导出；`routing.usecases` 已有，事件可以做；它的 `not_pricier` 和成本上限按 USD 换算，要按 P11 改成只比较同币种 | §6.2.1、§7.6、§7.7、§8 |
-| [用户策略与 Credit](aicc-user-policy-credit-todo.md)（`413814fe1` 已实施） | 管理员给 Zone 内用户定价走它的价目表（N3）；它的价格来源第 3 种用 Provider 成本，删除静态价格、以及第一次拉取之前没有比例价，会让一批模型对计费用户不可用；它计划复用本单的相对价格（“某价格组的 1.0 = N Credit”）；它已把 AICC 存储升到版本 4 | §7.3 算价纯函数、§7.6 第 3 条、§7.7；`generation_floor` 代替再升存储版本（§6.2） |
+| [用户视角路由](aicc-user-centric-routing-todo.md)（`82fc3952a` 已实施，`277b963de` 加了“分配给用户的策略组”一层） | 订阅只改它的“默认”层，变化直接生效（它的 Q1）；R0–R2 已完成，逻辑树可以导出；`routing.usecases` 已有，事件可以做；它的 `not_pricier` 和成本上限按 USD 换算，要按 P11 改成只比较同币种 | §6.2.1、§7.6、§7.7、§8 |
+| [用户策略与 Credit](aicc-user-policy-credit-todo.md)（`413814fe1` 已实施，`4a823aa86` 拆成定义和分配、去掉默认策略） | 管理员给 Zone 内用户定价走它的价目表（N3）；它的单价来源第 3 种用 Provider 成本，删除静态价格、以及第一次拉取之前没有比例价，会让一批模型对按 Provider 成本计费的用户不可用，新 Zone 也不再默认免费；它计划复用本单的相对价格（“某价格组的 1.0 = N Credit”）；AICC 存储现在是版本 6 | §7.3 算价纯函数、§7.6 第 3 条、§7.7；`generation_floor` 代替再升存储版本（§6.2） |
+| [旧 PR 回收](aicc-stale-pr-salvage-todo.md)（11-28 立项，未实施） | 价格数据全部归本单；它交过来 `Pricing` 的视频 token 维度、token 计价带附加费、OpenRouter 按次费；Provider 报的费用折算成 Credit、走 Provider 级 `reported_cost`（它的 B2-8），本单保留这个声明 | §1.2、§6.1、§7.3、§7.4、A7 |
 | [协议客户端](aicc-provider-protocol-client-todo.md) | 目标第 7 条“除 API 类型和协议客户端外都靠配置更新”的通道就是本单；fal 价格地址在它的 P1-11 | §1.2、§7.5 |
 | [自定义 Provider 自动探测](aicc-custom-provider-auto-probe-todo.md) | custom Provider 默认没有价格（P8）；探测结果写进实例配置，不走订阅；实例规则体也不再带 `revision_seq` | §6.1、§6.4 |
 | [AICC 当另一个 AICC 的 Provider](aicc-zone-aicc-provider-todo.md) | 上游 AICC 的价格经 discovery 以 `credit:<上游主机>` 币种到达下游（它的 §4.11），属于本单 §7.4 的第 1 种来源；管理员定价的设计在它和 Credit 那边（N3） | §7.1、§7.4 |

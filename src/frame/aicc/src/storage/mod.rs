@@ -31,7 +31,7 @@ pub(crate) use policy::{
 };
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 6;
+const STORAGE_SCHEMA_VERSION: i64 = 7;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -40,6 +40,84 @@ static INSTALL_DRIVERS: Once = Once::new();
 /// The complete current table set, applied together with `policy::POLICY_SCHEMA`
 /// only when the database holds no AICC table yet.
 const SCHEMA: &str = include_str!("schema.sql");
+
+/// A metered `AiUsage` field stored in its own `aicc_usage_event` column.
+#[derive(Debug, Clone, Copy)]
+enum UsageDimension {
+    Count(Option<u64>),
+    Amount(Option<f64>),
+}
+
+impl UsageDimension {
+    fn sql_type(self) -> &'static str {
+        match self {
+            Self::Count(_) => "BIGINT",
+            Self::Amount(_) => "DOUBLE PRECISION",
+        }
+    }
+}
+
+/// The metered fields of `usage` that `UsageAggregate::dimensions` sums, in
+/// column order. The token totals and `request_units` have columns of their
+/// own; the reported cost is finance, not a quantity. Adding an `AiUsage`
+/// field fails to compile here until it is placed: a new dimension needs a
+/// column at the end of `schema.sql` and a schema version.
+fn usage_dimensions(usage: &AiUsage) -> [(&'static str, UsageDimension); 17] {
+    let AiUsage {
+        audio_input_tokens,
+        image_input_tokens,
+        video_input_tokens,
+        audio_output_tokens,
+        image_output_tokens,
+        video_output_tokens,
+        reported_cost: _,
+        input_tokens: _,
+        output_tokens: _,
+        total_tokens: _,
+        cache_read_input_tokens,
+        cache_write_input_tokens,
+        cache_write_1h_input_tokens,
+        reasoning_tokens,
+        image_units,
+        audio_seconds,
+        video_seconds,
+        reference_images,
+        request_units: _,
+        characters,
+        compute_seconds,
+        megapixels,
+        cost: _,
+    } = usage;
+    use UsageDimension::{Amount, Count};
+    [
+        ("cache_read_input_tokens", Count(*cache_read_input_tokens)),
+        ("cache_write_input_tokens", Count(*cache_write_input_tokens)),
+        ("cache_write_1h_input_tokens", Count(*cache_write_1h_input_tokens)),
+        ("reasoning_tokens", Count(*reasoning_tokens)),
+        ("audio_input_tokens", Count(*audio_input_tokens)),
+        ("audio_output_tokens", Count(*audio_output_tokens)),
+        ("image_input_tokens", Count(*image_input_tokens)),
+        ("image_output_tokens", Count(*image_output_tokens)),
+        ("video_input_tokens", Count(*video_input_tokens)),
+        ("video_output_tokens", Count(*video_output_tokens)),
+        ("image_units", Count(*image_units)),
+        ("reference_images", Count(*reference_images)),
+        ("characters", Count(*characters)),
+        ("audio_seconds", Amount(*audio_seconds)),
+        ("video_seconds", Amount(*video_seconds)),
+        ("compute_seconds", Amount(*compute_seconds)),
+        ("megapixels", Amount(*megapixels)),
+    ]
+}
+
+/// Turns the current usage table back into its version 6 layout.
+#[cfg(test)]
+fn drop_usage_dimension_columns() -> Vec<String> {
+    usage_dimensions(&AiUsage::default())
+        .into_iter()
+        .map(|(name, _)| format!("ALTER TABLE aicc_usage_event DROP COLUMN {name}"))
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct InventoryLkgsRecord {
@@ -281,9 +359,10 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 5, which
+    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 6, which
     /// are upgraded once (version 3 loses its token quota and visibility
-    /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings).
+    /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings;
+    /// earlier usage events keep their metered fields in `usage_json` only).
     async fn init_schema(&self) -> StorageResult<()> {
         let mut connection = self.pool.acquire().await?;
         self.init_schema_on(&mut connection).await
@@ -332,11 +411,7 @@ impl AiccStorage {
             };
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
-                Some(3) => self.upgrade_from_v3(&mut transaction).await?,
-                Some(version @ (4 | 5)) => {
-                    self.upgrade_policy_catalog(&mut transaction, version)
-                        .await?
-                }
+                Some(version @ 3..=6) => self.upgrade(&mut transaction, version).await?,
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -350,6 +425,40 @@ impl AiccStorage {
             }
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn upgrade(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Any>,
+        version: i64,
+    ) -> StorageResult<()> {
+        match version {
+            3 => self.upgrade_from_v3(transaction).await?,
+            4 | 5 => self.upgrade_policy_catalog(transaction, version).await?,
+            _ => {}
+        }
+        // Version 7 stores the metered usage fields in columns of their own.
+        for (name, dimension) in usage_dimensions(&AiUsage::default()) {
+            transaction
+                .execute(
+                    format!(
+                        "ALTER TABLE aicc_usage_event ADD COLUMN {name} {}",
+                        dimension.sql_type()
+                    )
+                    .as_str(),
+                )
+                .await?;
+        }
+        let update = self.sql(
+            "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
+        );
+        sqlx::query(&update)
+            .bind(STORAGE_SCHEMA_VERSION)
+            .bind(now_ms_i64())
+            .execute(&mut **transaction)
+            .await?;
+        log::info!("AICC storage upgraded from schema version {version} to {STORAGE_SCHEMA_VERSION}");
         Ok(())
     }
 
@@ -377,15 +486,6 @@ impl AiccStorage {
             SELECT policy_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms
             FROM aicc_policy").await?;
         transaction.execute("DROP TABLE aicc_policy").await?;
-        let update = self.sql(
-            "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
-        );
-        sqlx::query(&update)
-            .bind(STORAGE_SCHEMA_VERSION)
-            .bind(now_ms_i64())
-            .execute(&mut **transaction)
-            .await?;
-        log::info!("AICC storage upgraded to {STORAGE_SCHEMA_VERSION}");
         Ok(())
     }
 
@@ -414,15 +514,6 @@ impl AiccStorage {
         {
             transaction.execute(statement).await?;
         }
-        let update = self.sql(
-            "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
-        );
-        sqlx::query(&update)
-            .bind(STORAGE_SCHEMA_VERSION)
-            .bind(now_ms_i64())
-            .execute(&mut **transaction)
-            .await?;
-        log::info!("AICC storage upgraded from schema version 3 to {STORAGE_SCHEMA_VERSION}");
         Ok(())
     }
 
@@ -971,14 +1062,23 @@ impl AiccStorage {
                     .ok_or_else(|| StorageError::InvalidRecord("usage credit is invalid".into()))
             })
             .transpose()?;
-        let mut tx = self.pool.begin().await?;
-        let sql = self.sql("INSERT INTO aicc_usage_event
-          (event_id,tenant_id,user_id,caller_app_id,task_id,trace_id,idempotency_key,method,capability,
+        let dimensions = usage_dimensions(&e.usage_json);
+        let mut columns = String::from(
+            "event_id,tenant_id,user_id,caller_app_id,task_id,trace_id,idempotency_key,method,capability,
            request_model,provider_instance_name,provider_model,input_tokens,output_tokens,total_tokens,
            request_units,usage_json,finance_snapshot_json,finance_amount,finance_currency,finance_valid,
-           operator_id,attribution_json,credit_micro,credit_status,created_at_ms,fallback_from)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
-        let result = sqlx::query(&sql)
+           operator_id,attribution_json,credit_micro,credit_status,created_at_ms,fallback_from",
+        );
+        for (name, _) in &dimensions {
+            columns.push(',');
+            columns.push_str(name);
+        }
+        let values = vec!["?"; 27 + dimensions.len()].join(",");
+        let mut tx = self.pool.begin().await?;
+        let sql = self.sql(&format!(
+            "INSERT INTO aicc_usage_event ({columns}) VALUES ({values}) ON CONFLICT DO NOTHING"
+        ));
+        let mut insert = sqlx::query(&sql)
             .bind(&e.event_id)
             .bind(&e.tenant_id)
             .bind(&e.user_id)
@@ -1010,9 +1110,17 @@ impl AiccStorage {
             .bind(credit_micro)
             .bind(e.credit_status.map(|status| status.as_str()))
             .bind(e.created_at_ms)
-            .bind(&e.fallback_from)
-            .execute(&mut *tx)
-            .await?;
+            .bind(&e.fallback_from);
+        for (_, dimension) in dimensions {
+            insert = match dimension {
+                UsageDimension::Count(value) => insert.bind(opt_i64(value)?),
+                // A quantity that cannot be summed is not stored; usage_json keeps it.
+                UsageDimension::Amount(value) => {
+                    insert.bind(value.filter(|amount| amount.is_finite() && *amount >= 0.0))
+                }
+            };
+        }
+        let result = insert.execute(&mut *tx).await?;
         let inserted = result.rows_affected() == 1;
         if inserted {
             let subject_sql = self.sql(
@@ -1221,27 +1329,42 @@ impl AiccStorage {
         now_ms: i64,
     ) -> StorageResult<QueryUsageResponse> {
         let (start, end) = time_range(&req.time_range, now_ms)?;
-        let total = self
-            .usage_aggregates(start, end, &req.filters, &[], None)
-            .await?
-            .into_iter()
-            .next()
-            .map(|row| row.aggregate)
-            .unwrap_or_default();
-        let grouped = if req.group_by.is_empty() {
-            Vec::new()
+        let mode = req.output_mode;
+        let single = matches!(mode, UsageQueryOutputMode::Page | UsageQueryOutputMode::Groups);
+        if single && req.time_bucket.is_some() {
+            return Err(StorageError::InvalidRecord(
+                "page and groups outputs take no time_bucket".into(),
+            ));
+        }
+        if mode == UsageQueryOutputMode::Page && !req.group_by.is_empty() {
+            return Err(StorageError::InvalidRecord("page output takes no group_by".into()));
+        }
+        if mode == UsageQueryOutputMode::Groups && req.group_by.is_empty() {
+            return Err(StorageError::InvalidRecord("groups output requires group_by".into()));
+        }
+        let total = if single {
+            None
         } else {
-            self.usage_aggregates(start, end, &req.filters, &req.group_by, None)
-                .await?
-                .into_iter()
-                .map(|row| UsageGroupedRow {
-                    group: row.group,
-                    aggregate: row.aggregate,
-                })
-                .collect()
+            Some(
+                self.usage_aggregates(start, end, &req.filters, &[], None)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .map(|row| row.aggregate)
+                    .unwrap_or_default(),
+            )
         };
+        let (grouped, next_group_offset) =
+            if req.group_by.is_empty() || mode == UsageQueryOutputMode::Page {
+                (Vec::new(), None)
+            } else {
+                let rows = self
+                    .usage_aggregates(start, end, &req.filters, &req.group_by, None)
+                    .await?;
+                group_page(rows, req.group_limit, req.group_offset)
+            };
         let buckets = match req.time_bucket {
-            Some(bucket) => self
+            Some(bucket) if !single => self
                 .usage_aggregates(
                     start,
                     end,
@@ -1257,15 +1380,32 @@ impl AiccStorage {
                     aggregate: row.aggregate,
                 })
                 .collect(),
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         let mut raw = Vec::new();
         let mut execution_states = HashMap::new();
         let mut next_cursor = None;
-        if matches!(
-            req.output_mode,
-            UsageQueryOutputMode::Events | UsageQueryOutputMode::SummaryAndEvents
-        ) {
+        let mut total_count = None;
+        if mode.returns_events() {
+            total_count = Some(match &total {
+                Some(total) => total.total_requests,
+                None => {
+                    let mut query = usage_query(
+                        "SELECT COUNT(*) AS event_count FROM aicc_usage_event WHERE created_at_ms>="
+                            .to_owned(),
+                        start,
+                        end,
+                        &req.filters,
+                        None,
+                    );
+                    let count: i64 = query
+                        .build()
+                        .fetch_one(&self.pool)
+                        .await?
+                        .try_get("event_count")?;
+                    from_i64(count)?
+                }
+            });
             let cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
             let page_limit = limit(req.limit);
             let mut query = usage_query(
@@ -1301,6 +1441,8 @@ impl AiccStorage {
         Ok(QueryUsageResponse {
             total,
             grouped,
+            next_group_offset,
+            total_count,
             buckets,
             events: raw,
             execution_states,
@@ -1348,8 +1490,7 @@ impl AiccStorage {
             ));
         }
         for group in groups {
-            select.push_str(group.as_key());
-            select.push(',');
+            select.push_str(&format!("{} AS g_{},", group_expr(*group), group.as_key()));
         }
         select.push_str(
             "finance_currency,COUNT(*) AS total_requests,\
@@ -1360,9 +1501,14 @@ impl AiccStorage {
              COALESCE(SUM(CASE WHEN finance_valid=1 THEN finance_amount ELSE 0 END),0.0) AS finance_amount,\
              COALESCE(SUM(finance_valid),0) AS valid_finance_count,\
              COALESCE(SUM(COALESCE(credit_micro,0)),0) AS credit_micro,\
-             COALESCE(SUM(CASE WHEN credit_status IN ('unpriced','unknown_usage') THEN 1 ELSE 0 END),0) AS credit_incomplete_count \
-             FROM aicc_usage_event",
+             COALESCE(SUM(CASE WHEN credit_status IN ('unpriced','unknown_usage') THEN 1 ELSE 0 END),0) AS credit_incomplete_count",
         );
+        for (name, _) in usage_dimensions(&AiUsage::default()) {
+            select.push_str(&format!(
+                ",COALESCE(SUM(CAST({name} AS DOUBLE PRECISION)),0.0) AS sum_{name},COUNT({name}) AS count_{name}"
+            ));
+        }
+        select.push_str(" FROM aicc_usage_event");
         if groups.contains(&UsageQueryGroup::UserGroup) {
             select.push_str(
                 " JOIN (SELECT event_id AS subject_event_id, subject AS user_group FROM aicc_usage_event_subject) subjects \
@@ -1376,7 +1522,7 @@ impl AiccStorage {
             query.push(format!("(created_at_ms / {span}) * {span},"));
         }
         for group in groups {
-            query.push(group.as_key()).push(',');
+            query.push(group_expr(*group)).push(',');
         }
         query.push("finance_currency");
         let rows = query.build().fetch_all(&self.pool).await?;
@@ -2038,6 +2184,7 @@ struct SqlUsageAggregateAccumulator {
     finance: BTreeMap<String, Option<f64>>,
     credit_micro: i64,
     credit_incomplete_count: u64,
+    dimensions: BTreeMap<&'static str, f64>,
 }
 
 struct SqlUsageAggregateRow {
@@ -2061,7 +2208,7 @@ fn merge_usage_aggregate_rows(
         let values = groups
             .iter()
             .map(|group| {
-                row.try_get::<Option<String>, _>(group.as_key())
+                row.try_get::<Option<String>, _>(format!("g_{}", group.as_key()).as_str())
                     .map(|value| value.unwrap_or_default())
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -2078,6 +2225,12 @@ fn merge_usage_aggregate_rows(
             .credit_micro
             .saturating_add(row.try_get::<i64, _>("credit_micro")?);
         accumulator.credit_incomplete_count += from_i64(row.try_get("credit_incomplete_count")?)?;
+        for (name, _) in usage_dimensions(&AiUsage::default()) {
+            if row.try_get::<i64, _>(format!("count_{name}").as_str())? > 0 {
+                *accumulator.dimensions.entry(name).or_default() +=
+                    row.try_get::<f64, _>(format!("sum_{name}").as_str())?;
+            }
+        }
         if valid_finance_count > 0 {
             let currency: Option<String> = row.try_get("finance_currency")?;
             let amount: f64 = row.try_get("finance_amount")?;
@@ -2108,6 +2261,12 @@ fn merge_usage_aggregate_rows(
             accumulator.aggregate.credit_total =
                 buckyos_api::format_credit_micro(accumulator.credit_micro);
             accumulator.aggregate.credit_complete = accumulator.credit_incomplete_count == 0;
+            accumulator.aggregate.dimensions = accumulator
+                .dimensions
+                .into_iter()
+                .filter(|(_, amount)| amount.is_finite())
+                .map(|(name, amount)| (name.to_owned(), amount))
+                .collect();
             SqlUsageAggregateRow {
                 bucket_start_ms,
                 group: groups
@@ -2119,6 +2278,41 @@ fn merge_usage_aggregate_rows(
             }
         })
         .collect())
+}
+
+/// The SQL value of a group dimension. Calls without an App, with an empty
+/// one or from `system` form one `system` group, as the filter treats them.
+fn group_expr(group: UsageQueryGroup) -> &'static str {
+    match group {
+        UsageQueryGroup::CallerAppId => "COALESCE(NULLIF(caller_app_id,''),'system')",
+        other => other.as_key(),
+    }
+}
+
+/// One page of the groups, largest first: total tokens, then requests, then
+/// the group values (the order `merge_usage_aggregate_rows` returns them in).
+fn group_page(
+    mut rows: Vec<SqlUsageAggregateRow>,
+    group_limit: Option<u32>,
+    group_offset: Option<u32>,
+) -> (Vec<UsageGroupedRow>, Option<u32>) {
+    rows.sort_by(|left, right| {
+        (right.aggregate.total_tokens, right.aggregate.total_requests)
+            .cmp(&(left.aggregate.total_tokens, left.aggregate.total_requests))
+    });
+    let offset = group_offset.unwrap_or(0) as usize;
+    let end = offset.saturating_add(limit(Some(group_limit.unwrap_or(MAX_LIMIT as u32))));
+    let next = (end < rows.len()).then(|| u32::try_from(end).unwrap_or(u32::MAX));
+    let page = rows
+        .into_iter()
+        .skip(offset)
+        .take(end - offset)
+        .map(|row| UsageGroupedRow {
+            group: row.group,
+            aggregate: row.aggregate,
+        })
+        .collect();
+    (page, next)
 }
 
 #[cfg(test)]
@@ -2133,6 +2327,15 @@ fn aggregate<'a>(events: impl IntoIterator<Item = &'a AiccUsageEvent>) -> UsageA
             .total_tokens
             .unwrap_or_else(|| e.input_tokens.unwrap_or(0) + e.output_tokens.unwrap_or(0));
         a.consumed_request_units += e.request_units.unwrap_or(1).max(1);
+        for (name, dimension) in usage_dimensions(&e.usage_json) {
+            let amount = match dimension {
+                UsageDimension::Count(value) => value.map(|count| count as f64),
+                UsageDimension::Amount(value) => value.filter(|v| v.is_finite() && *v >= 0.0),
+            };
+            if let Some(amount) = amount {
+                *a.dimensions.entry(name.to_owned()).or_default() += amount;
+            }
+        }
         match e.finance_snapshot_json.as_ref().and_then(valid_finance) {
             Some((amount, currency)) => {
                 let total = finance.entry(currency).or_insert(Some(0.0));
@@ -2361,8 +2564,12 @@ mod tests {
                 "CREATE TABLE aicc_quota_grant (grant_id TEXT PRIMARY KEY)",
                 "CREATE TABLE aicc_quota_attempt (attempt_id TEXT PRIMARY KEY)",
                 "UPDATE aicc_schema_meta SET schema_version=3 WHERE schema_key='aicc'",
-            ] {
-                sqlx::query(statement).execute(&storage.pool).await.unwrap();
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(drop_usage_dimension_columns())
+            {
+                sqlx::query(&statement).execute(&storage.pool).await.unwrap();
             }
             storage.pool.close().await;
         }
@@ -2436,9 +2643,9 @@ mod tests {
         });
         request.group_by = vec![UsageQueryGroup::UserGroup];
         let response = storage.query_usage(&request, 100).await.unwrap();
-        assert_eq!(response.total.total_requests, 2);
-        assert_eq!(response.total.credit_total, "1.5");
-        assert!(!response.total.credit_complete);
+        assert_eq!(response.total.as_ref().unwrap().total_requests, 2);
+        assert_eq!(response.total.as_ref().unwrap().credit_total, "1.5");
+        assert!(!response.total.as_ref().unwrap().credit_complete);
         let by_group = response
             .grouped
             .iter()
@@ -2457,8 +2664,8 @@ mod tests {
         request.filters.user_groups = vec!["group:students".into()];
         request.output_mode = UsageQueryOutputMode::SummaryAndEvents;
         let response = storage.query_usage(&request, 100).await.unwrap();
-        assert_eq!(response.total.total_requests, 1);
-        assert!(response.total.credit_complete);
+        assert_eq!(response.total.as_ref().unwrap().total_requests, 1);
+        assert!(response.total.as_ref().unwrap().credit_complete);
         assert_eq!(response.events[0].subjects, ["group:students", "type:user"]);
         assert_eq!(response.events[0].credit.as_deref(), Some("1.5"));
     }
@@ -3185,6 +3392,7 @@ mod tests {
         let fingerprint = sha256_hex(reference.as_bytes())[..16].to_string();
         PinnedProviderTask {
             reported_cost_currency: None,
+            input_audio_seconds: None,
             charge: None,
             runtime_generation: 7,
             origin_provider: "openai".into(),
@@ -3479,10 +3687,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(result.total.total_requests, 1);
-        assert_eq!(result.total.consumed_request_units, 1);
-        assert_eq!(result.total.finance_totals, vec![Money::new(0.25, "EUR")]);
-        assert!(result.total.finance_complete);
+        assert_eq!(result.total.as_ref().unwrap().total_requests, 1);
+        assert_eq!(result.total.as_ref().unwrap().consumed_request_units, 1);
+        assert_eq!(result.total.as_ref().unwrap().finance_totals, vec![Money::new(0.25, "EUR")]);
+        assert!(result.total.as_ref().unwrap().finance_complete);
     }
 
     #[tokio::test]
@@ -3532,6 +3740,8 @@ mod tests {
                 UsageQueryGroup::Method,
                 UsageQueryGroup::UserId,
             ],
+            group_limit: None,
+            group_offset: None,
             time_bucket: Some(UsageQueryBucket::Hour),
             output_mode: UsageQueryOutputMode::SummaryAndEvents,
             limit: Some(1),
@@ -3539,11 +3749,11 @@ mod tests {
             zone_wide: false,
         };
         let first = db.query_usage(&request, 20_000).await.unwrap();
-        assert_eq!(first.total.total_requests, 3);
-        assert_eq!(first.total.total_tokens, 30);
-        assert_eq!(first.total.consumed_request_units, 3);
-        assert_eq!(first.total.finance_totals, vec![Money::new(0.75, "USD")]);
-        assert!(first.total.finance_complete);
+        assert_eq!(first.total.as_ref().unwrap().total_requests, 3);
+        assert_eq!(first.total.as_ref().unwrap().total_tokens, 30);
+        assert_eq!(first.total.as_ref().unwrap().consumed_request_units, 3);
+        assert_eq!(first.total.as_ref().unwrap().finance_totals, vec![Money::new(0.75, "USD")]);
+        assert!(first.total.as_ref().unwrap().finance_complete);
         assert_eq!(first.grouped.len(), 1);
         assert_eq!(first.grouped[0].group["user_id"], "user-a");
         assert_eq!(
@@ -3554,9 +3764,9 @@ mod tests {
             first.grouped[0].group["provider_instance_name"],
             "openai-primary"
         );
-        assert_eq!(first.grouped[0].aggregate, first.total);
+        assert_eq!(first.grouped[0].aggregate, first.total.clone().unwrap());
         assert_eq!(first.buckets.len(), 1);
-        assert_eq!(first.buckets[0].aggregate, first.total);
+        assert_eq!(first.buckets[0].aggregate, first.total.clone().unwrap());
         assert_eq!(first.events.len(), 1);
         assert_eq!(
             first.execution_states,
@@ -3616,13 +3826,13 @@ mod tests {
         }))
         .unwrap();
         let result = db.query_usage(&request, 1_200_000).await.unwrap();
-        assert_eq!(result.total.total_requests, 8);
-        assert_eq!(result.total.input_tokens, 102);
-        assert_eq!(result.total.output_tokens, 35);
-        assert_eq!(result.total.total_tokens, 144);
+        assert_eq!(result.total.as_ref().unwrap().total_requests, 8);
+        assert_eq!(result.total.as_ref().unwrap().input_tokens, 102);
+        assert_eq!(result.total.as_ref().unwrap().output_tokens, 35);
+        assert_eq!(result.total.as_ref().unwrap().total_tokens, 144);
         assert_eq!(result.grouped.len(), 1);
-        assert_eq!(result.grouped[0].aggregate, result.total);
-        assert_eq!(aggregate(&result.events), result.total);
+        assert_eq!(result.grouped[0].aggregate, result.total.clone().unwrap());
+        assert_eq!(aggregate(&result.events), result.total.clone().unwrap());
         assert_eq!(
             result
                 .buckets
@@ -3752,6 +3962,8 @@ mod tests {
                 ..UsageQueryFilters::default()
             },
             group_by: vec![],
+            group_limit: None,
+            group_offset: None,
             time_bucket: None,
             output_mode: UsageQueryOutputMode::Events,
             limit: None,
@@ -3759,7 +3971,7 @@ mod tests {
             zone_wide: false,
         };
         let response = db.query_usage(&request, 12_000).await.unwrap();
-        assert_eq!(response.total.total_requests, 1);
+        assert_eq!(response.total.as_ref().unwrap().total_requests, 1);
         assert_eq!(response.events[0].event_id, "start");
 
         let mut invalid = completion("bad", "task-bad", "idem-bad", 12_000);
@@ -3804,6 +4016,8 @@ mod tests {
                         },
                         filters,
                         group_by: vec![],
+                        group_limit: None,
+                        group_offset: None,
                         time_bucket: None,
                         output_mode: UsageQueryOutputMode::Events,
                         limit: None,
@@ -3814,12 +4028,277 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.total.total_requests, 3);
+            assert_eq!(response.total.as_ref().unwrap().total_requests, 3);
             assert!(response
                 .events
                 .iter()
                 .all(|event| event.event_id.ends_with("system")));
         }
+        let mut request = QueryUsageRequest::new(UsageQueryTimeRange::Explicit {
+            start_time_ms: 1,
+            end_time_ms: 20_000,
+        });
+        request.group_by = vec![UsageQueryGroup::CallerAppId];
+        request.output_mode = UsageQueryOutputMode::Groups;
+        let groups = db.query_usage(&request, 20_000).await.unwrap();
+        let groups = groups
+            .grouped
+            .iter()
+            .map(|row| (row.group["caller_app_id"].as_str(), row.aggregate.total_requests))
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [("system", 3), ("app-a", 1)]);
+    }
+
+    fn usage_request(output_mode: UsageQueryOutputMode) -> QueryUsageRequest {
+        QueryUsageRequest {
+            output_mode,
+            ..QueryUsageRequest::new(UsageQueryTimeRange::Explicit {
+                start_time_ms: 1,
+                end_time_ms: 20_000,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_page_counts_matches_without_aggregating() {
+        let db = db().await;
+        for index in 0..5 {
+            db.write_provider_completion(completion(
+                &format!("e{index}"),
+                &format!("t{index}"),
+                &format!("i{index}"),
+                10_000 + index,
+            ))
+            .await
+            .unwrap();
+        }
+        let mut request = usage_request(UsageQueryOutputMode::Page);
+        request.limit = Some(2);
+        let first = db.query_usage(&request, 20_000).await.unwrap();
+        assert_eq!(first.total, None);
+        assert_eq!(first.total_count, Some(5));
+        assert!(first.grouped.is_empty() && first.buckets.is_empty());
+        assert_eq!(
+            first.events.iter().map(|event| event.event_id.as_str()).collect::<Vec<_>>(),
+            ["e4", "e3"]
+        );
+        request.cursor = first.next_cursor;
+        request.filters.task_ids = vec!["t1".into(), "t2".into(), "t3".into()];
+        let second = db.query_usage(&request, 20_000).await.unwrap();
+        assert_eq!(second.total_count, Some(3));
+        assert_eq!(
+            second.events.iter().map(|event| event.event_id.as_str()).collect::<Vec<_>>(),
+            ["e2", "e1"]
+        );
+
+        // The summary modes keep their total; event modes also say how many matched.
+        let events = db
+            .query_usage(&usage_request(UsageQueryOutputMode::Events), 20_000)
+            .await
+            .unwrap();
+        assert_eq!(events.total.as_ref().unwrap().total_requests, 5);
+        assert_eq!(events.total_count, Some(5));
+        let summary = db
+            .query_usage(&usage_request(UsageQueryOutputMode::Summary), 20_000)
+            .await
+            .unwrap();
+        assert_eq!(summary.total_count, None);
+        assert!(summary.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn group_pages_are_largest_first_and_keep_every_currency() {
+        let db = db().await;
+        // model-b: 2 calls, 30 tokens in two currencies; model-a and model-c tie on
+        // tokens and are ordered by requests, then name.
+        let calls = [
+            ("b1", "model-b", 15, "USD"),
+            ("b2", "model-b", 15, "EUR"),
+            ("c1", "model-c", 10, "USD"),
+            ("a1", "model-a", 5, "USD"),
+            ("a2", "model-a", 5, "USD"),
+            ("d1", "model-d", 1, "USD"),
+        ];
+        for (index, (id, model, tokens, currency)) in calls.into_iter().enumerate() {
+            let mut call = completion(id, &format!("t-{id}"), &format!("i-{id}"), 10_000 + index as i64);
+            call.provider_model = model.into();
+            call.usage = Some(AiUsage {
+                total_tokens: Some(tokens),
+                ..AiUsage::default()
+            });
+            call.finance_snapshot = Some(json!({"amount": 1.0, "currency": currency}));
+            db.write_provider_completion(call).await.unwrap();
+        }
+        let mut request = usage_request(UsageQueryOutputMode::Groups);
+        request.group_by = vec![UsageQueryGroup::ProviderModel];
+        request.group_limit = Some(2);
+        let first = db.query_usage(&request, 20_000).await.unwrap();
+        assert_eq!(first.total, None);
+        let models = |response: &QueryUsageResponse| {
+            response
+                .grouped
+                .iter()
+                .map(|row| row.group["provider_model"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(models(&first), ["model-b", "model-a"]);
+        assert_eq!(
+            first.grouped[0].aggregate.finance_totals,
+            vec![Money::new(1.0, "EUR"), Money::new(1.0, "USD")]
+        );
+        assert_eq!(first.next_group_offset, Some(2));
+        request.group_offset = first.next_group_offset;
+        let second = db.query_usage(&request, 20_000).await.unwrap();
+        assert_eq!(models(&second), ["model-c", "model-d"]);
+        assert_eq!(second.next_group_offset, None);
+        request.group_offset = Some(10);
+        assert!(db.query_usage(&request, 20_000).await.unwrap().grouped.is_empty());
+
+        // A summary pages its groups the same way and still has its total.
+        request.output_mode = UsageQueryOutputMode::Summary;
+        request.group_offset = None;
+        let summary = db.query_usage(&request, 20_000).await.unwrap();
+        assert_eq!(models(&summary), ["model-b", "model-a"]);
+        assert_eq!(summary.total.as_ref().unwrap().total_requests, 6);
+    }
+
+    #[tokio::test]
+    async fn single_part_outputs_reject_parts_they_do_not_compute() {
+        let db = db().await;
+        let mut page = usage_request(UsageQueryOutputMode::Page);
+        page.group_by = vec![UsageQueryGroup::ProviderModel];
+        let mut bucketed_page = usage_request(UsageQueryOutputMode::Page);
+        bucketed_page.time_bucket = Some(UsageQueryBucket::Day);
+        let ungrouped = usage_request(UsageQueryOutputMode::Groups);
+        let mut bucketed_groups = usage_request(UsageQueryOutputMode::Groups);
+        bucketed_groups.group_by = vec![UsageQueryGroup::ProviderModel];
+        bucketed_groups.time_bucket = Some(UsageQueryBucket::Day);
+        for request in [page, bucketed_page, ungrouped, bucketed_groups] {
+            assert!(matches!(
+                db.query_usage(&request, 20_000).await,
+                Err(StorageError::InvalidRecord(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn metered_usage_fields_are_columns_summed_by_name() {
+        let db = db().await;
+        let mut speech = completion("speech", "t-speech", "i-speech", 10_000);
+        speech.usage = Some(AiUsage {
+            audio_seconds: Some(1.5),
+            characters: Some(40),
+            reported_cost: Some(9.0),
+            ..AiUsage::default()
+        });
+        let mut image = completion("image", "t-image", "i-image", 10_001);
+        image.provider_model = "image-model".into();
+        image.usage = Some(AiUsage {
+            image_units: Some(2),
+            megapixels: Some(2.25),
+            compute_seconds: Some(-1.0),
+            video_input_tokens: Some(7),
+            ..AiUsage::default()
+        });
+        let mut more_speech = completion("speech-2", "t-speech-2", "i-speech-2", 10_002);
+        more_speech.usage = Some(AiUsage {
+            audio_seconds: Some(2.0),
+            ..AiUsage::default()
+        });
+        for call in [speech, image, more_speech] {
+            db.write_provider_completion(call).await.unwrap();
+        }
+        let (seconds, images): (Option<f64>, Option<i64>) = sqlx::query_as(
+            "SELECT audio_seconds, image_units FROM aicc_usage_event WHERE event_id='speech'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!((seconds, images), (Some(1.5), None));
+
+        let mut request = usage_request(UsageQueryOutputMode::SummaryAndEvents);
+        request.group_by = vec![UsageQueryGroup::ProviderModel];
+        let response = db.query_usage(&request, 20_000).await.unwrap();
+        let total = response.total.clone().unwrap();
+        assert_eq!(
+            total.dimensions,
+            BTreeMap::from([
+                ("audio_seconds".to_string(), 3.5),
+                ("characters".to_string(), 40.0),
+                ("image_units".to_string(), 2.0),
+                ("megapixels".to_string(), 2.25),
+                ("video_input_tokens".to_string(), 7.0),
+            ])
+        );
+        assert_eq!(aggregate(&response.events), total);
+        let image_group = response
+            .grouped
+            .iter()
+            .find(|row| row.group["provider_model"] == "image-model")
+            .unwrap();
+        assert_eq!(
+            image_group.aggregate.dimensions.keys().collect::<Vec<_>>(),
+            ["image_units", "megapixels", "video_input_tokens"]
+        );
+        // An event keeps its full usage, including what has no column.
+        let speech = response.events.iter().find(|event| event.event_id == "speech").unwrap();
+        assert_eq!(speech.usage_json.reported_cost, Some(9.0));
+    }
+
+    #[tokio::test]
+    async fn schema_6_gains_the_usage_dimension_columns_keeping_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
+        {
+            let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+            storage
+                .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
+                .await
+                .unwrap();
+            for statement in drop_usage_dimension_columns() {
+                sqlx::query(&statement).execute(&storage.pool).await.unwrap();
+            }
+            sqlx::query("UPDATE aicc_schema_meta SET schema_version=6 WHERE schema_key='aicc'")
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            storage.pool.close().await;
+        }
+        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+        let version: i64 =
+            sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
+                .fetch_one(&storage.pool)
+                .await
+                .unwrap();
+        assert_eq!(version, STORAGE_SCHEMA_VERSION);
+        let layout = |pool: &AnyPool| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
+                .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
+        let mut call = completion("usage-new", "task-new", "idem-new", 6);
+        call.usage = Some(AiUsage {
+            image_units: Some(3),
+            ..AiUsage::default()
+        });
+        storage.write_provider_completion(call).await.unwrap();
+        let response = storage
+            .query_usage(&usage_request(UsageQueryOutputMode::Summary), 100)
+            .await
+            .unwrap();
+        let total = response.total.unwrap();
+        assert_eq!(total.total_requests, 2);
+        assert_eq!(total.dimensions, BTreeMap::from([("image_units".to_string(), 3.0)]));
     }
 
     #[tokio::test]

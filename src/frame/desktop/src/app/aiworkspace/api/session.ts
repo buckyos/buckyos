@@ -267,7 +267,7 @@ export interface WorkspaceSession {
   procProgram(runId: string, attempt: number, body: { source: string; results: Json | null; log: string; files: Json }): Promise<WishToolAnswer>
   procFiles(runId: string, attempt: number): Promise<WishStageFiles>
   /** A file object already in the Zone (a picture a wish macro generated) becomes a staged asset of this Workspace. */
-  importObject(objId: string): Promise<StagedAsset>
+  importObject(objId: string, aspect?: string): Promise<StagedAsset>
 
   /** Presence (UI 框架 PRD K2): this window (`sessionId` is its connection id) on `surfaceId`; a guest gives the name it
    * chose. In memory on the service, never a Commit, never queued: needs the backend. */
@@ -827,7 +827,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async procTool(runId: string, attempt: number, name: string, args: Json) { return unwrap(await this.client.procTool(this.ws, runId, attempt, name, args)) }
   async procProgram(runId: string, attempt: number, body: { source: string; results: Json | null; log: string; files: Json }) { return unwrap(await this.client.procProgram(this.ws, runId, attempt, body)) }
   async procFiles(runId: string, attempt: number) { return unwrap(await this.client.procFiles(this.ws, runId, attempt)) }
-  async importObject(objId: string) { return unwrap(await this.client.assetImportObject(this.ws, { obj_id: objId })) }
+  async importObject(objId: string, aspect?: string) { return unwrap(await this.client.assetImportObject(this.ws, { obj_id: objId, ...(aspect ? { aspect } : {}) })) }
   async presenceHeartbeat(surfaceId: string | null, name?: string) { return unwrap(await this.client.presenceHeartbeat(this.ws, this.sessionId, surfaceId, name)) }
   async presenceLeave() { unwrap(await this.client.presenceLeave(this.ws, this.sessionId)) }
   async presenceList() { return unwrap(await this.client.presenceList(this.ws)) }
@@ -882,8 +882,9 @@ const ADJUST_TEXT: Readonly<Partial<Record<AdjustLocation, string>>> = {
   'cp:exclusive_invites': 'aiworkspace.core.denial.adjustExclusiveInvites',
 }
 
-/** A wish run refused under the AI quota or resource policy (§7.4), by its sub-code: the run's own payer
- * learns it is their quota; anyone else only that the block is limited. `undefined` for other failures. */
+/** A wish run refused under the AI quota or resource policy (§7.4), or because no model takes its request, by its
+ * sub-code: the run's own payer learns it is their quota; anyone else only that the block is limited. `undefined` for
+ * other failures. */
 export function aiRefusalText(subCode: string | undefined, data: Record<string, unknown> | undefined): string | undefined {
   const aicc = (data?.aicc ?? {}) as { user_id?: string; operator_id?: string; mode?: string }
   const own = aicc.user_id !== undefined && aicc.user_id === aicc.operator_id
@@ -892,6 +893,9 @@ export function aiRefusalText(subCode: string | undefined, data: Record<string, 
     case 'AI_CREDIT_INSUFFICIENT': return aiwsT(own ? 'aiworkspace.wish.aicc.creditOwn' : 'aiworkspace.wish.aicc.quotaOther')
     case 'AI_RESOURCE_NOT_PERMITTED': return aiwsT(own ? 'aiworkspace.wish.aicc.notPermittedOwn' : 'aiworkspace.wish.aicc.notPermittedOther')
     case 'AI_ATTRIBUTION_UNAVAILABLE': return aiwsT(aicc.mode === 'current_user' ? 'aiworkspace.wish.aicc.noOwnResources' : 'aiworkspace.wish.aicc.noAttribution')
+    case 'AI_NO_CANDIDATE_MODEL': return aiwsT('aiworkspace.wish.aicc.noCandidate')
+    case 'AI_UNSUPPORTED_OPERATION': return aiwsT('aiworkspace.wish.aicc.unsupported')
+    case 'AI_POLICY_DENIED': return aiwsT('aiworkspace.wish.aicc.policyDenied')
     case 'AI_UNAVAILABLE': return aiwsT('aiworkspace.wish.error.aiUnavailable')
     default: return undefined
   }

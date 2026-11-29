@@ -6,6 +6,11 @@
           "refused": {
             "code": "quota_exhausted"
           }
+        },
+        "record": {
+          "condition": "an AI usage limit of this user is used up; wait for its window to reset or ask an administrator; do not retry right away",
+          "kind": "quota_exhausted",
+          "recoverable": false
         }
       },
       "input": {
@@ -26,6 +31,11 @@
           "refused": {
             "code": "quota_exhausted"
           }
+        },
+        "record": {
+          "condition": "an AI usage limit of this user is used up; wait for its window to reset or ask an administrator; do not retry right away",
+          "kind": "quota_exhausted",
+          "recoverable": false
         }
       },
       "input": {
@@ -47,6 +57,11 @@
           "refused": {
             "code": "credit_insufficient"
           }
+        },
+        "record": {
+          "condition": "the user's AI Credit balance is used up; ask an administrator to recharge it, or use a free model; do not retry right away",
+          "kind": "credit_insufficient",
+          "recoverable": false
         }
       },
       "input": {
@@ -67,6 +82,11 @@
           "refused": {
             "code": "resource_not_permitted"
           }
+        },
+        "record": {
+          "condition": "the model is not permitted to this user; choose a permitted model or ask an administrator",
+          "kind": "resource_not_permitted",
+          "recoverable": false
         }
       },
       "input": {
@@ -87,6 +107,11 @@
           "refused": {
             "code": "attribution_unavailable"
           }
+        },
+        "record": {
+          "condition": "the user whose AI resources this run uses cannot be determined",
+          "kind": "attribution_unavailable",
+          "recoverable": false
         }
       },
       "input": {
@@ -115,6 +140,107 @@
         "message": "aicc quota_unavailable (quota_unavailable)"
       },
       "name": "rpc_quota_unavailable",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "no_candidate_model"
+          }
+        },
+        "record": {
+          "condition": "no configured model can serve this request; check the Provider model inventory and the capabilities the request requires",
+          "kind": "no_candidate_model",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "code": "no_candidate_model",
+        "data": {
+          "code": "no_candidate_model",
+          "message": "aicc no_candidate_model"
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc no_candidate_model (no_candidate_model)"
+      },
+      "name": "rpc_no_candidate_model",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "no_candidate_model"
+          }
+        },
+        "record": {
+          "condition": "no configured model can serve this request; check the Provider model inventory and the capabilities the request requires",
+          "kind": "no_candidate_model",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "code": "no_candidate_model",
+        "data": {
+          "code": "no_candidate_model",
+          "message": "aicc no_candidate_model",
+          "retriable": true
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc no_candidate_model (no_candidate_model)"
+      },
+      "name": "rpc_no_candidate_model_marked_retriable",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "unsupported_operation"
+          }
+        },
+        "record": {
+          "condition": "the model does not support the requested operation or parameters; change the parameters, or explicitly choose another model",
+          "kind": "unsupported_operation",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "code": "unsupported_operation",
+        "data": {
+          "code": "unsupported_operation",
+          "message": "aicc unsupported_operation"
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc unsupported_operation (unsupported_operation)"
+      },
+      "name": "rpc_unsupported_operation",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "policy_denied"
+          }
+        },
+        "record": {
+          "condition": "the AI service denied this caller; check the caller's permission or API token, or ask an administrator",
+          "kind": "policy_denied",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "code": "policy_denied",
+        "data": {
+          "code": "policy_denied",
+          "message": "aicc policy_denied"
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc policy_denied (policy_denied)"
+      },
+      "name": "rpc_policy_denied",
       "ts": true
     },
     {
@@ -203,6 +329,56 @@
     },
     {
       "expect": {
+        "failure": "transient"
+      },
+      "input": {
+        "code": "provider_start_failed",
+        "data": {
+          "code": "provider_start_failed",
+          "message": "aicc provider_start_failed",
+          "retriable": true
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc provider_start_failed (provider_start_failed)"
+      },
+      "name": "rpc_provider_start_failed_retriable",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": "transient"
+      },
+      "input": {
+        "code": "internal_error",
+        "data": {
+          "code": "internal_error",
+          "message": "aicc internal_error",
+          "retriable": true
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc internal_error (internal_error)"
+      },
+      "name": "rpc_internal_error_retriable",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": "unknown"
+      },
+      "input": {
+        "code": "invalid_request",
+        "data": {
+          "code": "invalid_request",
+          "message": "aicc invalid_request"
+        },
+        "kind": "rpc_detailed",
+        "message": "aicc invalid_request (invalid_request)"
+      },
+      "name": "rpc_invalid_request",
+      "ts": true
+    },
+    {
+      "expect": {
         "failure": "unknown"
       },
       "input": {
@@ -255,6 +431,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -270,6 +451,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -318,6 +504,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -334,6 +525,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -350,6 +546,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -468,6 +669,11 @@
           "refused": {
             "code": "quota_exhausted"
           }
+        },
+        "record": {
+          "condition": "an AI usage limit of this user is used up; wait for its window to reset or ask an administrator; do not retry right away",
+          "kind": "quota_exhausted",
+          "recoverable": false
         }
       },
       "input": {
@@ -503,6 +709,63 @@
         }
       },
       "name": "aicc_failed_context_length",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "no_candidate_model"
+          }
+        },
+        "record": {
+          "condition": "no configured model can serve this request; check the Provider model inventory and the capabilities the request requires",
+          "kind": "no_candidate_model",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "kind": "aicc_response",
+        "response": {
+          "error": {
+            "code": "no_candidate_model",
+            "message": "aicc no_candidate_model"
+          },
+          "event_ref": "event-1",
+          "status": "failed",
+          "task_id": "aicc-task"
+        }
+      },
+      "name": "aicc_failed_no_candidate_model",
+      "ts": true
+    },
+    {
+      "expect": {
+        "failure": {
+          "refused": {
+            "code": "unsupported_operation"
+          }
+        },
+        "record": {
+          "condition": "the model does not support the requested operation or parameters; change the parameters, or explicitly choose another model",
+          "kind": "unsupported_operation",
+          "recoverable": false
+        }
+      },
+      "input": {
+        "kind": "aicc_response",
+        "response": {
+          "error": {
+            "code": "unsupported_operation",
+            "message": "aicc unsupported_operation",
+            "retriable": true
+          },
+          "event_ref": "event-1",
+          "status": "failed",
+          "task_id": "aicc-task"
+        }
+      },
+      "name": "aicc_failed_unsupported_operation",
       "ts": true
     },
     {
@@ -646,6 +909,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {
@@ -662,6 +930,11 @@
           "refused": {
             "code": "credentials"
           }
+        },
+        "record": {
+          "condition": "fix the credential referenced by the current identity, then resume",
+          "kind": "credentials",
+          "recoverable": true
         }
       },
       "input": {

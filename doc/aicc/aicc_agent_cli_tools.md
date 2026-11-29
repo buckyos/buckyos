@@ -174,12 +174,14 @@ gen_image "A precise product photo of a matte black desk lamp." result.png
 gen_image <prompt> [output_image]
   --negative <text>
   --n <count>
-  --aspect <1:1|16:9|9:16|4:3|3:4>
-  --size <1024x1024|...>
-  --quality <low|medium|high>
+  --aspect <W:H>
+  --size <WxH|2K|auto>
+  --quality <level>
   --seed <int>
   --format <png|jpg|webp>
 ```
+
+`--aspect`、`--size`、`--quality` 不在本地枚举：写法由 AICC 在契约入口规整和校验，取值由所选模型决定（[`aicc_api设计.md`](aicc_api设计.md) §8.0）。本地只检查 `--n` 是正整数、`--seed` 是非负整数。
 
 AICC mapping：
 
@@ -191,10 +193,10 @@ params:
   negative_prompt
   n
   aspect_ratio
+  size
   quality
   seed
   output.media_type
-  output.size
 ```
 
 示例：

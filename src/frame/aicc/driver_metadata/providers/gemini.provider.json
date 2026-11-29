@@ -2,7 +2,7 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 8,
+  "revision_seq": 9,
   "provider_profile_id": "gemini",
   "custom_provider_adapters": ["gemini-generate-content"],
   "models": [
@@ -50,6 +50,27 @@
     },
     {
       "id": "gemini-4-hydrogen",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create"
+      },
+      "capability_limits": { "max_output_tokens": 65536 },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/top_k"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-neon",
       "operations": {
         "llm": "interactions.create",
         "vision.ocr": "interactions.create",
@@ -185,6 +206,22 @@
       }
     },
     {
+      "id": "gemini-omni-1.2-flash",
+      "operations": {
+        "video.generate": "interactions.create",
+        "video.edit": "interactions.create",
+        "video.extend": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    },
+    {
       "id": "gemini-omni-1.1-flash",
       "operations": {
         "video.generate": "interactions.create",
@@ -269,6 +306,7 @@
           "gemini-3.8-flash",
           "gemini-4-argon",
           "gemini-4-carbon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.7-flash",
           "gemini-3.6-flash",
@@ -311,6 +349,7 @@
           "gemini-3.8-flash",
           "gemini-4-argon",
           "gemini-4-carbon",
+          "gemini-4-neon",
           "gemini-4-hydrogen"
         ],
         "variant": "reasoning-medium"
@@ -353,6 +392,7 @@
           "gemini-3.8-flash",
           "gemini-4-argon",
           "gemini-4-carbon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.7-flash",
           "gemini-3.6-flash",
@@ -380,7 +420,7 @@
       "model_driver": "gemini",
       "variant": "reasoning-xhigh",
       "match": {
-        "origin_model_id": "gemini-4-hydrogen",
+        "origin_model_id": ["gemini-4-neon", "gemini-4-hydrogen"],
         "variant": "reasoning-xhigh"
       },
       "provider_options": {

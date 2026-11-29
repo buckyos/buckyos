@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "Cartographies de niveau de pensée",
   "aiCenter.title": "Centre IA",
   "aiCenter.usage.routeTraceAudit": "Audit de trace de route",
+  "aiCenter.usage.matchingTotal": "Total des appels correspondants",
   "aiCenter.usage.usageDetail": "Détail de l’utilisation",
   "aiCenter.usecases.allGood": "Chaque cas d’usage a son propre modèle.",
   "aiCenter.usecases.chooseModel": "Choisir le modèle",

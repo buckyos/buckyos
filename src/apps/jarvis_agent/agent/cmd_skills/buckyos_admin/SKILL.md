@@ -15,7 +15,7 @@ buckyos system status
 
 Record the runtime, principal, appid, Zone and running build. An Agent acts with its own token and its owner's grants. A missing Tool mount or refused operation calls for the exact host/owner procedure. Never switch identity to bypass a refusal. Keep credentials, invite secrets, private keys and password hashes out of evidence.
 
-Discover available verbs with `buckyos command list` and `buckyos command describe <module> <verb>` (syntax, access, async mode). Read `data` or `error` and keep `meta.trace_id` from stdout; progress goes to stderr. Narrow a fault by time, App/instance, task and service:
+Discover available verbs with `buckyos command list` and `buckyos command describe <module> <verb>` (syntax, access, async mode). Read `data` or `error` and keep `meta.trace_id` from stdout; progress goes to stderr. An AICC failure ends with its stable code in parentheses (`… (no_candidate_model)`); branch on the code, not the text (`references/providers.md`). Narrow a fault by time, App/instance, task and service:
 
 ```text
 buckyos app status <app_instance_id_or_app_did>

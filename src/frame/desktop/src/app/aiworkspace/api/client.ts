@@ -203,7 +203,8 @@ export class AiwsClient {
   }
 
   // ---- assets: uploaded through NDM, then taken over into the Workspace owner's `assets` bucket
-  assetImportObject(ws: Ws, source: { obj_id: string } | BucketBinding) {
+  /** `aspect` (`W:H`): a generated picture more than 5% off it comes back as its centred crop, `original` naming it. */
+  assetImportObject(ws: Ws, source: { obj_id: string; aspect?: string } | BucketBinding) {
     return this.call<Result<StagedAsset>>('asset.import_object', { ...ws, ...source })
   }
 

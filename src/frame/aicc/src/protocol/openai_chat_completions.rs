@@ -1099,6 +1099,10 @@ fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
         reference_images: None,
         request_units: None,
         characters: None,
+        video_input_tokens: None,
+        video_output_tokens: None,
+        compute_seconds: None,
+        megapixels: None,
         audio_input_tokens: value
             .pointer("/prompt_tokens_details/audio_tokens")
             .and_then(Value::as_u64),
@@ -1115,36 +1119,8 @@ fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
             .get("cost")
             .and_then(Value::as_f64)
             .filter(|amount| amount.is_finite() && *amount >= 0.0),
-        cost: decode_reported_cost(value)?,
+        cost: None,
     }))
-}
-
-fn decode_reported_cost(value: &Value) -> ProtocolResultValue<Option<buckyos_api::AiCost>> {
-    let Some(cost) = value.get("cost") else {
-        return Ok(None);
-    };
-    let (amount, currency) = if let Some(cost) = cost.as_object() {
-        (
-            cost.get("amount").and_then(Value::as_f64),
-            cost.get("currency").and_then(Value::as_str),
-        )
-    } else {
-        (
-            cost.as_f64(),
-            value.get("cost_currency").and_then(Value::as_str),
-        )
-    };
-    let (Some(amount), Some(currency)) = (amount, currency) else {
-        return Ok(None);
-    };
-    if !amount.is_finite() || amount < 0.0 {
-        return Ok(None);
-    }
-    let currency = currency.trim().to_ascii_uppercase();
-    if currency.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(buckyos_api::AiCost { amount, currency }))
 }
 
 fn normalized_output(
@@ -2754,12 +2730,18 @@ mod billing_usage_tests {
 mod review_cost_tests {
     use super::*;
     #[test]
-    fn invalid_optional_cost_telemetry_is_ignored() {
+    fn a_reported_cost_is_only_a_non_negative_number_and_never_a_settled_cost() {
+        let usage = decode_usage(Some(&serde_json::json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":0.5})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(usage.reported_cost, Some(0.5));
+        assert!(usage.cost.is_none());
         for value in [
-            serde_json::json!({"cost":{"amount":-1,"currency":"USD"}}),
-            serde_json::json!({"cost":{"amount":1,"currency":" "}}),
+            serde_json::json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":-1}),
+            serde_json::json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":{"amount":1,"currency":"USD"}}),
         ] {
-            assert!(decode_reported_cost(&value).unwrap().is_none());
+            let usage = decode_usage(Some(&value)).unwrap().unwrap();
+            assert!(usage.reported_cost.is_none() && usage.cost.is_none());
         }
     }
 

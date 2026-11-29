@@ -16,7 +16,13 @@ CREATE TABLE IF NOT EXISTS aicc_usage_event (
  request_units BIGINT, usage_json TEXT NOT NULL, finance_snapshot_json TEXT,
  finance_amount REAL, finance_currency TEXT, finance_valid INTEGER NOT NULL DEFAULT 0,
  created_at_ms BIGINT NOT NULL, operator_id TEXT, attribution_json TEXT,
- credit_micro BIGINT, credit_status TEXT, fallback_from TEXT);
+ credit_micro BIGINT, credit_status TEXT, fallback_from TEXT,
+ cache_read_input_tokens BIGINT, cache_write_input_tokens BIGINT, cache_write_1h_input_tokens BIGINT,
+ reasoning_tokens BIGINT, audio_input_tokens BIGINT, audio_output_tokens BIGINT,
+ image_input_tokens BIGINT, image_output_tokens BIGINT, video_input_tokens BIGINT,
+ video_output_tokens BIGINT, image_units BIGINT, reference_images BIGINT, characters BIGINT,
+ audio_seconds DOUBLE PRECISION, video_seconds DOUBLE PRECISION, compute_seconds DOUBLE PRECISION,
+ megapixels DOUBLE PRECISION);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_time ON aicc_usage_event(created_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_tenant_time ON aicc_usage_event(tenant_id, created_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_trace_time ON aicc_usage_event(trace_id, created_at_ms);

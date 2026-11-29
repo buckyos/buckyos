@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "Модели уровней мышления",
   "aiCenter.title": "Центр ИИ",
   "aiCenter.usage.routeTraceAudit": "Аудит следования маршрута",
+  "aiCenter.usage.matchingTotal": "Итого по подходящим вызовам",
   "aiCenter.usage.usageDetail": "Подробности использования",
   "aiCenter.usecases.allGood": "У каждого сценария есть своя модель.",
   "aiCenter.usecases.chooseModel": "Выбрать модель",

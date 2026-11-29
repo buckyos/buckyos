@@ -92,6 +92,13 @@ NDN fixture 默认使用 `/opt/buckyos`；临时 devtest root 可通过 `AICC_ND
 
 T1.5 与其它层共用 `schema_version=1` 的 acceptance report，输出到 `<report-dir>/<run-id>/`，包含 `summary.json`、Markdown 摘要、逐 case evidence 和零费用 finance 文件；即使初始化失败，也会记录 runner failure、未执行 manifest 单元和 cleanup 结果。
 
+Gemini 部分按 2026-11-28 核对的官方文档同步到当前协议客户端：
+
+- `gemini.interactions.v1beta` 的 `generation_config.thinking_level_values_by_model` 按 [thinking 文档](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels) 的表逐模型列出允许档位，命中时整份替换 `thinking_level_values`：`gemini-4-neon`、`gemini-4-hydrogen` 是 low/medium/high/xhigh，Gemini 4 Carbon/Argon、3.8 Flash、3.1 Pro 和 2.5 系列是 low/medium/high（都不接受 minimal）。
+- Mock 按 Interactions `Content` 联合类型校验 `user_input` / `model_output` 的 content 和 `function_result` 的 result：媒体块的 `type` 必须是 MIME 对应的 image / audio / video / document，字段只能是官方定义的那些（没有 `display_name`），audio 可以带正整数的 `sample_rate`、`channels`。
+- Interactions 的错误形态是 `{error:{code:"snake_case",message}}`（[API errors](https://ai.google.dev/gemini-api/docs/api-errors)），用 `google-gemini-interactions` 这组错误 fixture；`embedContent` / `batchEmbedContents` 属于 `gemini-generate-content`，仍是 Google RPC 形态（`google-gemini`）。
+- 自定义 Gemini 实例只能用 `gemini-generate-content`（`custom_protocol_adapter_id`），自定义用例只从这个客户端的合同派生；`models.generateContent` 的 LLM 合同还没有写，自定义 Gemini 目前只覆盖向量。
+
 T1.5 契约的 endpoint、header、body、response、stream event、异步状态和错误形态只允许依据 Provider 官方 API 文档、官方 schema/SDK 协议定义和官方错误文档更新。AICC 设计文档只用于确定 typed method、adapter/operation 边界、稳定错误码和 Provider instance 配置，不用于生成 Provider wire 期望。官方资料不明确的协议点不得从 AICC 实现、metadata、日志或旧 Mock 猜测。成功用例同时检查 Provider 响应被映射成对应 canonical typed 输出、usage 和异步 operation 归因；错误用例检查 `provider_start_failed`、Provider 原始错误码摘要和 canonical `retriable`。
 
 真实调用必须通过 `allow_real_model_calls = true` 或命令行 `--allow-real-model-calls` 显式开启，并受调用数、成本和 timeout 上限约束。需要安全审计计划时，`--no-real-model-calls` 可强制覆盖 TOML 中的开启值，仍读取真实 inventory、生成完整 skipped/N/A/基线差异与零成本报告。Provider 返回 `request not allowed` 时记录为 `provider_restricted` 和 `platform_limitation`，不计入 passed、failed 或 skipped。报告会把能力基线不一致、路由/资源/安全断言失败和成功调用后的 usage/trace 归因失败写入结构化 `product_defects`，记录预期、实际结果和证据路径；测试不会修改 AICC/Jarvis 实现。

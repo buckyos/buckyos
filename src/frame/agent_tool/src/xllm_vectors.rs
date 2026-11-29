@@ -2303,6 +2303,25 @@ async fn provider_result(input: &Value) -> Result<(), LLMComputeError> {
 async fn provider_case(name: &str, input: Value) -> Value {
     let expect = match provider_result(&input).await {
         Ok(()) => json!({ "ok": true }),
+        // A refusal also fixes the run error record hosts show (kind and
+        // recovery condition), the same in Rust and TS.
+        Err(err @ LLMComputeError::Provider {
+            failure: ProviderFailure::Refused { .. },
+            ..
+        }) => {
+            let LLMComputeError::Provider { failure, .. } = &err else {
+                unreachable!()
+            };
+            let record = XllmRun::classify_error(&err, &ProviderConfig::default());
+            json!({
+                "failure": failure,
+                "record": {
+                    "kind": record.kind,
+                    "recoverable": record.recoverable,
+                    "condition": record.condition,
+                },
+            })
+        }
         Err(LLMComputeError::Provider { failure, .. }) => json!({ "failure": failure }),
         Err(other) => panic!("{name}: not a provider failure: {other:?}"),
     };
@@ -2310,17 +2329,21 @@ async fn provider_case(name: &str, input: Value) -> Value {
     json!({ "name": name, "input": input, "expect": expect, "ts": ts })
 }
 
-/// `rpc_detailed` input of an AICC error as the AICC service sends a
-/// policy refusal (`AiccError::to_krpc_error`: code + the error as data).
+/// `rpc_detailed` input of an AICC error as the AICC service sends every
+/// error (`AiccError::to_krpc_error`: code + the error as data) and a kRPC
+/// client receives it (the failure text is the detail's `message (code)`).
 fn aicc_detailed(code: AiccErrorCode, retriable: bool, details: Option<Value>) -> Value {
     let mut error = AiccError::new(code, format!("aicc {}", code.as_str()));
     error.retriable = retriable;
     error.details = details;
+    let RPCErrors::Detailed(detail) = error.to_krpc_error() else {
+        panic!("AICC sends {} as a detailed error", code.as_str());
+    };
     json!({
         "kind": "rpc_detailed",
-        "code": code.as_str(),
-        "message": format!("{} ({})", error.message, code.as_str()),
-        "data": error,
+        "code": detail.code,
+        "message": detail.to_string(),
+        "data": detail.data,
     })
 }
 
@@ -2391,6 +2414,22 @@ async fn provider_error_cases() -> Vec<Value> {
             aicc_detailed(C::QuotaUnavailable, false, None),
         ),
         (
+            "rpc_no_candidate_model",
+            aicc_detailed(C::NoCandidateModel, false, None),
+        ),
+        (
+            "rpc_no_candidate_model_marked_retriable",
+            aicc_detailed(C::NoCandidateModel, true, None),
+        ),
+        (
+            "rpc_unsupported_operation",
+            aicc_detailed(C::UnsupportedOperation, false, None),
+        ),
+        (
+            "rpc_policy_denied",
+            aicc_detailed(C::PolicyDenied, false, None),
+        ),
+        (
             "rpc_context_length_exceeded",
             aicc_detailed(C::ContextLengthExceeded, false, None),
         ),
@@ -2406,6 +2445,20 @@ async fn provider_error_cases() -> Vec<Value> {
         (
             "rpc_aicc_not_retriable",
             aicc_detailed(C::ProviderError, false, None),
+        ),
+        // Codes that used to travel as text (ReasonError / ParseRequestError):
+        // `retriable` decides, the same in Rust and TS.
+        (
+            "rpc_provider_start_failed_retriable",
+            aicc_detailed(C::ProviderStartFailed, true, None),
+        ),
+        (
+            "rpc_internal_error_retriable",
+            aicc_detailed(C::InternalError, true, None),
+        ),
+        (
+            "rpc_invalid_request",
+            aicc_detailed(C::InvalidRequest, false, None),
         ),
         (
             "rpc_detailed_without_aicc_data",
@@ -2498,6 +2551,14 @@ async fn provider_error_cases() -> Vec<Value> {
         (
             "aicc_failed_context_length",
             aicc_failed(Some(aicc_error(C::ContextLengthExceeded, false))),
+        ),
+        (
+            "aicc_failed_no_candidate_model",
+            aicc_failed(Some(aicc_error(C::NoCandidateModel, false))),
+        ),
+        (
+            "aicc_failed_unsupported_operation",
+            aicc_failed(Some(aicc_error(C::UnsupportedOperation, true))),
         ),
         (
             "aicc_failed_timeout",

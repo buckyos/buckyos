@@ -7138,3 +7138,142 @@ test("Doubao vision Mock accepts official reasoning levels and rejects unknown v
     }
   }
 });
+
+test("Gemini thinking levels follow the official per-model table in the protocol Mock", async (context) => {
+  const catalog = await loadProviderProtocolCatalog();
+  const contract = protocolContract(catalog, "google-gemini", "gemini.interactions.v1beta");
+  const handler = createT15MockHandler(catalog);
+  const server = createServer((request, response) => void handler(request, response));
+  await new Promise<void>((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  context.after(() => new Promise<void>((resolvePromise, reject) =>
+    server.close((error) => error ? reject(error) : resolvePromise())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  for (const apiType of contract.api_types) {
+    await fetch(`${baseUrl}/__mock/select`, {method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({provider_driver: "google-gemini", contract_id: contract.id, api_type: apiType, scenario: "success"})});
+    for (const [model, level, status] of [
+      ["gemini-4-hydrogen", "low", 200],
+      ["gemini-4-hydrogen", "xhigh", 200],
+      ["gemini-4-hydrogen", "minimal", 400],
+      ["gemini-4-neon", "medium", 200],
+      ["gemini-4-neon", "xhigh", 200],
+      ["gemini-4-neon", "minimal", 400],
+      ["gemini-4-carbon", "high", 200],
+      ["gemini-4-carbon", "xhigh", 400],
+      ["gemini-4-argon", "minimal", 400],
+      ["gemini-3.8-flash", "minimal", 400],
+      ["gemini-3.1-pro-preview", "xhigh", 400],
+      ["gemini-3.6-flash", "minimal", 200],
+      ["gemini-3.6-flash", "xhigh", 400],
+      ["unknown-model", "xhigh", 400],
+      ["constructor", "xhigh", 400],
+    ] as const) {
+      const extra: Record<string, unknown> = {generation_config: {thinking_level: level}};
+      if (["vision.detect", "vision.segment"].includes(apiType)) {
+        const fields = apiType === "vision.segment" ? ["box_2d", "mask", "label"] : ["box_2d", "label"];
+        extra.response_format = {type: "text", mime_type: "application/json", schema: {
+          type: "object", properties: {boxes: {type: "array", items: {type: "object",
+            properties: Object.fromEntries(fields.map((field) => [field,
+              field === "label" ? {type: "string"} : {type: "array", items:
+                field === "mask" ? {type: "array", items: {type: "integer"}} : {type: "integer"}}])),
+            required: fields}}}, required: ["boxes"],
+        }};
+      }
+      const request = t15ProviderRequest(baseUrl, contract, model, extra, apiType);
+      const response = await fetch(request.url, request.init);
+      assert.equal(response.status, status, `${apiType}/${model}/${level}: ${await response.text()}`);
+    }
+  }
+});
+
+test("Gemini per-model thinking levels must be non-empty arrays of strings", async () => {
+  for (const invalid of [[], {}, {"gemini-4-hydrogen": "xhigh"}, {"gemini-4-hydrogen": [1]}, {"": ["xhigh"]}]) {
+    const catalog = await loadProviderProtocolCatalog();
+    const contract = protocolContract(catalog, "google-gemini", "gemini.interactions.v1beta");
+    (contract.generation_config as unknown as Record<string, unknown>).thinking_level_values_by_model = invalid;
+    assert.throws(() => validateProviderProtocolCatalog(catalog), /thinking_level_values_by_model/);
+  }
+});
+
+test("Gemini Mock checks media content blocks against their MIME and the Content union", async () => {
+  const catalog = await loadProviderProtocolCatalog();
+  const contract = protocolContract(catalog, "google-gemini", "gemini.interactions.v1beta");
+  const errors = (input: unknown[]) => validateProviderRequest(contract, {
+    method: "POST", pathname: "/v1beta/interactions", query: new URLSearchParams(),
+    headers: new Headers({"x-goog-api-key": "mock", "content-type": "application/json"}),
+    body: {model: "gemini-3.5-flash", input},
+  }).filter((error) => error.includes("content") || error.includes("result"));
+  const user = (block: Record<string, unknown>) => [{type: "user_input", content: [{type: "text", text: "look"}, block]}];
+  const tool = (block: Record<string, unknown>) => [
+    {type: "function_call", id: "call-1", name: "inspect", arguments: {}},
+    {type: "function_result", call_id: "call-1", name: "inspect", result: [block]},
+  ];
+  for (const wrap of [user, tool]) {
+    for (const block of [
+      {type: "audio", data: "AAAA", mime_type: "audio/wav"},
+      {type: "audio", data: "AAAA", mime_type: "audio/l16", sample_rate: 24000, channels: 1},
+      {type: "video", uri: "https://media.example/a.mp4", mime_type: "video/mp4"},
+      {type: "image", data: "AAAA", mime_type: "image/png"},
+      {type: "document", data: "AAAA", mime_type: "application/pdf"},
+      {type: "document", uri: "https://media.example/a.pdf", mime_type: null},
+    ]) {
+      assert.deepEqual(errors(wrap(block)), [], JSON.stringify(block));
+    }
+    for (const [block, message] of [
+      [{type: "document", data: "AAAA", mime_type: "audio/wav"}, /not a Gemini document MIME/],
+      [{type: "document", data: "AAAA", mime_type: "video/mp4"}, /not a Gemini document MIME/],
+      [{type: "document", data: "AAAA", mime_type: "image/png"}, /not a Gemini document MIME/],
+      [{type: "image", data: "AAAA", mime_type: "application/pdf"}, /not a Gemini image MIME/],
+      [{type: "document", data: "AAAA", mime_type: "application/pdf", display_name: "a.pdf"}, /display_name is not defined/],
+      [{type: "audio", data: "AAAA", mime_type: "audio/l16", sample_rate: 0}, /sample_rate must be a positive integer/],
+      [{type: "audio", mime_type: "audio/wav"}, /exactly one of data or uri/],
+    ] as const) {
+      assert.match(errors(wrap(block as Record<string, unknown>)).join("\n"), message, JSON.stringify(block));
+    }
+  }
+});
+
+test("Gemini contracts follow the current clients and error envelopes", async () => {
+  const catalog = await loadProviderProtocolCatalog();
+  const gemini = catalog.providers.find((provider) => provider.provider_driver === "google-gemini")!;
+  for (const contract of gemini.contracts) {
+    if (contract.operation === "interactions.create") {
+      assert.equal(contract.protocol_adapter_id, "gemini-interactions", contract.id);
+      assert.equal(contract.error_fixture_key, "google-gemini-interactions", contract.id);
+    } else {
+      assert.equal(contract.protocol_adapter_id, "gemini-generate-content", contract.id);
+      assert.equal(contract.error_fixture_key, undefined, contract.id);
+    }
+  }
+  for (const fixture of catalog.error_fixtures["google-gemini-interactions"]) {
+    const error = fixture.body.error as Record<string, unknown>;
+    assert.match(String(error.code), /^[a-z_]+$/);
+    assert.equal(error.status, undefined);
+  }
+  for (const fixture of catalog.error_fixtures["google-gemini"]) {
+    const error = fixture.body.error as Record<string, unknown>;
+    assert.equal(error.code, fixture.status);
+    assert.match(String(error.status), /^[A-Z_]+$/);
+  }
+  assert.ok(gemini.official_first_party_model_ids!.llm.includes("gemini-4-neon"));
+  assert.ok(gemini.official_first_party_model_ids!["video.generate"].includes("gemini-omni-1.2-flash"));
+  const xhigh = gemini.official_variant_rules!.find((rule) => "reasoning-xhigh" in rule.variants)!;
+  assert.deepEqual([...xhigh.model_ids].sort(), ["gemini-4-hydrogen", "gemini-4-neon"]);
+  const custom = buildT15Manifest(catalog).filter((testCase) =>
+    testCase.tags.includes("custom_provider") && testCase.provider_driver === "google-gemini"
+  );
+  assert.ok(custom.length > 0);
+  for (const testCase of custom) {
+    assert.equal(
+      protocolContract(catalog, "google-gemini", testCase.protocol_contract_id!).protocol_adapter_id,
+      gemini.custom_protocol_adapter_id,
+      testCase.case_id,
+    );
+  }
+  const broken = await loadProviderProtocolCatalog();
+  broken.providers.find((provider) => provider.provider_driver === "google-gemini")!
+    .custom_protocol_adapter_id = "gemini-unknown";
+  assert.throws(() => validateProviderProtocolCatalog(broken), /custom_protocol_adapter_id/);
+});

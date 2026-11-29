@@ -414,6 +414,8 @@ interface RawUsageEvent {
 interface RawUsageQueryResponse {
   total?: RawUsageAggregate
   grouped?: RawUsageGroupedRow[]
+  next_group_offset?: unknown
+  total_count?: unknown
   buckets?: RawUsageBucketedRow[]
   events?: RawUsageEvent[]
   execution_states?: Record<string, unknown>
@@ -443,7 +445,9 @@ interface AiccDataProvider {
   validateConnection(draft: WizardDraft): Promise<ValidationResult>
   getUsageSummary(): UsageSummary
   getUsageTrend(granularity?: string): UsageTrendPoint[]
-  queryUsageOverview(scope: UsageScope): Promise<UsageOverview>
+  queryUsageTotals(scope: UsageScope): Promise<UsageTotals>
+  queryUsageBreakdown(scope: UsageScope, dimension: UsageBreakdownDimension, page: UsageBreakdownPageQuery): Promise<UsageBreakdownPage>
+  queryUsageFilteredTotal(params: UsageFilteredTotalQuery): Promise<UsageAmount>
   queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage>
   fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace>
   getRoutingState(): Promise<RoutingState>
@@ -467,7 +471,9 @@ export interface AICCMgr {
   fetchModelCatalog(): Promise<ModelCatalog>
   getUsageSummary(): UsageSummary
   getUsageTrend(granularity?: string): UsageTrendPoint[]
-  queryUsageOverview(scope: UsageScope): Promise<UsageOverview>
+  queryUsageTotals(scope: UsageScope): Promise<UsageTotals>
+  queryUsageBreakdown(scope: UsageScope, dimension: UsageBreakdownDimension, page: UsageBreakdownPageQuery): Promise<UsageBreakdownPage>
+  queryUsageFilteredTotal(params: UsageFilteredTotalQuery): Promise<UsageAmount>
   addProvider(draft: WizardDraft): Promise<ProviderView>
   deleteProvider(id: string): Promise<void>
   refreshProviderModels(id: string): Promise<void>
@@ -519,8 +525,8 @@ export interface UsageScope {
   userId?: string
 }
 
-export interface UserUsageSummary {
-  user_id: string
+/** Requests, tokens and charges of a set of usage events. */
+export interface UsageAmount {
   total_tokens: number
   total_requests: number
   finance_totals: UsageSummary['finance_totals']
@@ -529,21 +535,40 @@ export interface UserUsageSummary {
   credit_complete: boolean
 }
 
-/** Usage of one `type:*` / `group:*` subject (the user's groups at the time of each call). */
-export interface GroupUsageSummary {
-  subject: string
-  total_tokens: number
-  total_requests: number
-  credit_total: string
-  credit_complete: boolean
+/** The usage of a scope over the last 30 days, with today, this month and the daily trend. */
+export interface UsageTotals extends UsageAmount {
+  today_tokens: number
+  this_month_tokens: number
+  trend: UsageTrendPoint[]
 }
 
-export interface UsageOverview {
-  summary: UsageSummary
-  trend: UsageTrendPoint[]
-  users: UserUsageSummary[]
-  /** Zone-wide overviews of administrators only. */
-  groups?: GroupUsageSummary[]
+/**
+ * What a usage breakdown groups by over the last 30 days: Provider instance, exact model, App, API type
+ * (namespace), user, and `type:*` / `group:*` subject (the user's groups at the time of each call;
+ * Zone-wide, administrators only).
+ */
+export type UsageBreakdownDimension = 'provider' | 'model' | 'app' | 'apiType' | 'user' | 'group'
+
+export interface UsageBreakdownRow extends UsageAmount {
+  key: string
+}
+
+/** Rows come largest first; `offset` is the previous page's `nextOffset`. */
+export interface UsageBreakdownPageQuery {
+  limit: number
+  offset?: number
+}
+
+export interface UsageBreakdownPage {
+  rows: UsageBreakdownRow[]
+  /** Absent when no more rows remain. */
+  nextOffset?: number
+}
+
+export interface UsageFilteredTotalQuery {
+  timeRange: UsageTimeRange
+  scope?: UsageScope
+  filters?: UsageEventsQuery['filters']
 }
 
 export interface UsageEventsQuery {
@@ -603,7 +628,9 @@ export class SettingsRevisionConflictError extends Error {
 
 export function isSettingsRevisionConflict(error: unknown): error is SettingsRevisionConflictError {
   return error instanceof SettingsRevisionConflictError
-    || (error instanceof Error && error.message.includes('settings_revision_conflict'))
+    || parseSettingsConflict(error) !== null
+    // The mock routing world throws a plain Error.
+    || (error instanceof Error && error.message === 'settings_revision_conflict')
 }
 
 export class AICCModelStore implements AICCMgr {
@@ -667,8 +694,16 @@ export class AICCModelStore implements AICCMgr {
     return this.provider.getUsageTrend(granularity)
   }
 
-  queryUsageOverview(scope: UsageScope): Promise<UsageOverview> {
-    return this.provider.queryUsageOverview(scope)
+  queryUsageTotals(scope: UsageScope): Promise<UsageTotals> {
+    return this.provider.queryUsageTotals(scope)
+  }
+
+  queryUsageBreakdown(scope: UsageScope, dimension: UsageBreakdownDimension, page: UsageBreakdownPageQuery): Promise<UsageBreakdownPage> {
+    return this.provider.queryUsageBreakdown(scope, dimension, page)
+  }
+
+  queryUsageFilteredTotal(params: UsageFilteredTotalQuery): Promise<UsageAmount> {
+    return this.provider.queryUsageFilteredTotal(params)
   }
 
   async addProvider(draft: WizardDraft): Promise<ProviderView> {
@@ -945,50 +980,62 @@ class MockAiccProvider implements AiccDataProvider {
     )
   }
 
-  async queryUsageOverview(scope: UsageScope): Promise<UsageOverview> {
+  async queryUsageTotals(scope: UsageScope): Promise<UsageTotals> {
     const scopedEvents = await this.scopedUsageEvents(scope)
     const timeRange = localTrailingDaysRange(30)
-    const events = scopedEvents.filter((event) => usageEventMatchesQuery(event, { timeRange, limit: 0 }))
-    const summary = this.store.getUsageSummary(events)
+    const events = scopedEvents.filter((event) => usageEventMatchesQuery(event, { timeRange }))
     const current = this.store.getUsageSummary(scopedEvents)
-    summary.today_tokens = current.today_tokens
-    summary.this_month_tokens = current.this_month_tokens
-    const users = new Map<string, StoreSnapshot['usageEvents']>()
-    for (const event of events) {
-      const userId = event.user_id ?? event.tenant_id
-      const userEvents = users.get(userId) ?? []
-      userEvents.push(event)
-      users.set(userId, userEvents)
-    }
     return {
-      summary,
+      ...this.usageAmount(events),
+      today_tokens: current.today_tokens,
+      this_month_tokens: current.this_month_tokens,
       trend: this.store.getUsageTrend(events),
-      users: Array.from(users, ([user_id, userEvents]) => {
-        const usage = this.store.getUsageSummary(userEvents)
-        return { user_id, total_tokens: usage.total_tokens, total_requests: usage.total_requests, finance_totals: usage.finance_totals, finance_complete: usage.finance_complete, credit_total: usage.credit_total, credit_complete: usage.credit_complete }
-      }).sort((left, right) => right.total_tokens - left.total_tokens),
-      groups: scope.zoneWide && !scope.userId ? await this.groupUsage(events) : undefined,
+    }
+  }
+
+  async queryUsageBreakdown(scope: UsageScope, dimension: UsageBreakdownDimension, page: UsageBreakdownPageQuery): Promise<UsageBreakdownPage> {
+    const scopedEvents = await this.scopedUsageEvents(scope)
+    const timeRange = localTrailingDaysRange(30)
+    const events = scopedEvents.filter((event) => usageEventMatchesQuery(event, { timeRange }))
+    const keysOf = dimension === 'group' ? await this.subjectsOf() : (event: StoreSnapshot['usageEvents'][number]) => [mockBreakdownKey(event, dimension)]
+    const byKey = new Map<string, StoreSnapshot['usageEvents']>()
+    for (const event of events) {
+      for (const key of keysOf(event)) byKey.set(key, [...(byKey.get(key) ?? []), event])
+    }
+    const rows = [...byKey.entries()]
+      .map(([key, keyEvents]) => ({ key, ...this.usageAmount(keyEvents) }))
+      .sort((left, right) => right.total_tokens - left.total_tokens || right.total_requests - left.total_requests || left.key.localeCompare(right.key))
+    const offset = page.offset ?? 0
+    const end = offset + page.limit
+    return { rows: rows.slice(offset, end), nextOffset: end < rows.length ? end : undefined }
+  }
+
+  async queryUsageFilteredTotal(params: UsageFilteredTotalQuery): Promise<UsageAmount> {
+    const events = await this.scopedUsageEvents(params.scope ?? {})
+    return this.usageAmount(events.filter((event) => usageEventMatchesQuery(event, params)))
+  }
+
+  private usageAmount(events: StoreSnapshot['usageEvents']): UsageAmount {
+    const usage = this.store.getUsageSummary(events)
+    return {
+      total_tokens: usage.total_tokens,
+      total_requests: usage.total_requests,
+      finance_totals: usage.finance_totals,
+      finance_complete: usage.finance_complete,
+      credit_total: usage.credit_total,
+      credit_complete: usage.credit_complete,
     }
   }
 
   /** Each event counts once per `type:*` / `group:*` subject of its user. */
-  private async groupUsage(events: StoreSnapshot['usageEvents']): Promise<GroupUsageSummary[]> {
+  private async subjectsOf(): Promise<(event: StoreSnapshot['usageEvents'][number]) => string[]> {
     const { fetchUserList } = await import('./user_mgr')
     const users = (await fetchUserList()).data?.users ?? []
     const subjectsOf = new Map(users.map((user) => {
       const type = user.user_type === 'root' || user.user_type === 'admin' ? 'admin' : user.user_type === 'limited' ? 'limited' : 'user'
       return [user.user_id, [`type:${type}`, ...((user as { groups?: string[] }).groups ?? []).map((group) => `group:${group}`)]]
     }))
-    const bySubject = new Map<string, StoreSnapshot['usageEvents']>()
-    for (const event of events) {
-      for (const subject of event.subjects ?? subjectsOf.get(event.user_id ?? event.tenant_id) ?? []) {
-        bySubject.set(subject, [...(bySubject.get(subject) ?? []), event])
-      }
-    }
-    return [...bySubject.entries()].map(([subject, subjectEvents]) => {
-      const usage = this.store.getUsageSummary(subjectEvents)
-      return { subject, total_tokens: usage.total_tokens, total_requests: usage.total_requests, credit_total: usage.credit_total, credit_complete: usage.credit_complete }
-    }).sort((left, right) => left.subject.localeCompare(right.subject))
+    return (event) => event.subjects ?? subjectsOf.get(event.user_id ?? event.tenant_id) ?? []
   }
 
   async queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage> {
@@ -1075,61 +1122,24 @@ class MockAiccProvider implements AiccDataProvider {
 class BuckyOSAiccProvider implements AiccDataProvider {
   private client: AiccRpcClient | null = null
   private usageSummary = EMPTY_USAGE_SUMMARY
-  private usageTrend: UsageTrendPoint[] = []
   private settingsRevision = 0
 
   async fetchSnapshot(): Promise<StoreSnapshot> {
-    const dashboardRange = localTrailingDaysRange(30)
-    const todayRange = localTodayRange()
-    const monthRange = localCurrentMonthRange()
-    const [directory, providerList, routing, usageByModel, usageByCapability, usageByApp, usageTrend, usageToday, usageThisMonth, traceQuery] = await Promise.all([
+    // The usage dashboard loads its own parts; the snapshot keeps only the Apps that have used AI (Policies lists them).
+    const [directory, providerList, routing, usageByApp, traceQuery] = await Promise.all([
       this.call<RawModelDirectory>('models.list', {}),
       this.call<RawProviderListResponse>('provider.list', {}),
       this.call<Record<string, unknown>>('routing.get', {}),
-      this.queryUsage({
-        time_range: toRawTimeRange(dashboardRange),
-        filters: {},
-        group_by: ['provider_model'],
-        output_mode: 'summary',
-      }),
       this.queryUsageOrEmpty({
-        time_range: toRawTimeRange(dashboardRange),
-        filters: {},
-        group_by: ['capability'],
-        output_mode: 'summary',
-      }),
-      this.queryUsageOrEmpty({
-        time_range: toRawTimeRange(dashboardRange),
+        time_range: toRawTimeRange(localTrailingDaysRange(30)),
         filters: {},
         group_by: ['caller_app_id'],
-        output_mode: 'summary',
-      }),
-      this.queryUsageOrEmpty({
-        time_range: toRawTimeRange(dashboardRange),
-        filters: {},
-        time_bucket: 'day',
-        output_mode: 'summary',
-      }),
-      this.queryUsageOrEmpty({
-        time_range: toRawTimeRange(todayRange),
-        filters: {},
-        output_mode: 'summary',
-      }),
-      this.queryUsageOrEmpty({
-        time_range: toRawTimeRange(monthRange),
-        filters: {},
-        output_mode: 'summary',
+        output_mode: 'groups',
+        group_limit: USAGE_GROUP_LIMIT_MAX,
       }),
       this.queryRouteTracesOrEmpty({ limit: 20 }),
     ])
-    this.usageSummary = toUsageSummary({
-      byModel: usageByModel,
-      byCapability: usageByCapability,
-      byApp: usageByApp,
-      today: usageToday,
-      thisMonth: usageThisMonth,
-    })
-    this.usageTrend = toUsageTrend(usageTrend)
+    this.usageSummary = { ...EMPTY_USAGE_SUMMARY, by_app: toUsageByApp(usageByApp) }
     this.settingsRevision = asNumber(providerList.settings_revision, 0)
     directory.routing_settings = asRecord(routing.routing) as RawRoutingSettings
     return toStoreSnapshot(directory, providerList, [], traceQuery.traces)
@@ -1277,72 +1287,84 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     return this.usageSummary
   }
 
+  /** Only the usage dashboard shows a trend, and it queries its own (`queryUsageTotals`). */
   getUsageTrend(): UsageTrendPoint[] {
-    return this.usageTrend
+    return []
   }
 
-  async queryUsageOverview(scope: UsageScope): Promise<UsageOverview> {
-    const dashboardRange = localTrailingDaysRange(30)
+  async queryUsageTotals(scope: UsageScope): Promise<UsageTotals> {
     const query = (timeRange: UsageTimeRange, extra: Record<string, unknown> = {}) => this.queryUsage({
       time_range: toRawTimeRange(timeRange),
       zone_wide: scope.zoneWide === true,
-      filters: scope.userId ? { user_ids: [scope.userId] } : {},
+      filters: scopeUsageFilters(scope),
       output_mode: 'summary',
       ...extra,
     })
-    const byGroupScope = scope.zoneWide === true && !scope.userId
-    const [byModel, byCapability, byApp, trend, today, thisMonth, byUser, byGroup] = await Promise.all([
-      query(dashboardRange, { group_by: ['provider_model'] }),
-      query(dashboardRange, { group_by: ['capability'] }),
-      query(dashboardRange, { group_by: ['caller_app_id'] }),
-      query(dashboardRange, { time_bucket: 'day' }),
+    const [trailing, today, thisMonth] = await Promise.all([
+      query(localTrailingDaysRange(30), { time_bucket: 'day' }),
       query(localTodayRange()),
       query(localCurrentMonthRange()),
-      query(dashboardRange, { group_by: ['user_id'] }),
-      // Usage by user group is for administrators (zone-wide); an older AICC without it only loses this table.
-      byGroupScope
-        ? this.queryUsageOrEmpty({ time_range: toRawTimeRange(dashboardRange), zone_wide: true, filters: {}, output_mode: 'summary', group_by: ['user_group'] })
-        : Promise.resolve<RawUsageQueryResponse>({}),
     ])
     return {
-      summary: toUsageSummary({ byModel, byCapability, byApp, today, thisMonth }),
-      trend: toUsageTrend(trend),
-      users: groupedRows(byUser).map((row) => ({
-        user_id: asNonEmptyString(row.group?.user_id, ''),
-        total_tokens: aggregateTokens(row.aggregate),
-        total_requests: asNumber(row.aggregate?.total_requests, 0),
-        finance_totals: normalizeFinanceTotals(row.aggregate?.finance_totals),
-        finance_complete: asBoolean(row.aggregate?.finance_complete, true),
-        credit_total: creditTotal(row.aggregate),
-        credit_complete: asBoolean(row.aggregate?.credit_complete, true),
-      })).sort((left, right) => right.total_tokens - left.total_tokens),
-      groups: byGroupScope
-        ? groupedRows(byGroup).map((row) => ({
-          subject: asNonEmptyString(row.group?.user_group, ''),
-          total_tokens: aggregateTokens(row.aggregate),
-          total_requests: asNumber(row.aggregate?.total_requests, 0),
-          credit_total: creditTotal(row.aggregate),
-          credit_complete: asBoolean(row.aggregate?.credit_complete, true),
-        })).filter((row) => row.subject).sort((left, right) => left.subject.localeCompare(right.subject))
-        : undefined,
+      ...toUsageAmount(trailing.total),
+      today_tokens: aggregateTokens(today.total),
+      this_month_tokens: aggregateTokens(thisMonth.total),
+      trend: toUsageTrend(trailing),
     }
+  }
+
+  async queryUsageBreakdown(scope: UsageScope, dimension: UsageBreakdownDimension, page: UsageBreakdownPageQuery): Promise<UsageBreakdownPage> {
+    const group = USAGE_BREAKDOWN_GROUPS[dimension]
+    // API types merge capabilities, so every capability is read at once (there are only a few).
+    const merged = dimension === 'apiType'
+    const response = await this.queryUsage({
+      time_range: toRawTimeRange(localTrailingDaysRange(30)),
+      zone_wide: scope.zoneWide === true,
+      filters: scopeUsageFilters(scope),
+      output_mode: 'groups',
+      group_by: [group],
+      group_limit: merged ? USAGE_GROUP_LIMIT_MAX : page.limit,
+      group_offset: merged ? 0 : page.offset ?? 0,
+    })
+    const rows = groupedRows(response).map((row) => ({
+      key: asNonEmptyString(row.group?.[group], group === 'caller_app_id' ? 'system' : ''),
+      ...toUsageAmount(row.aggregate),
+    })).filter((row) => row.key)
+    if (!merged) return { rows, nextOffset: asOptionalNumber(response.next_group_offset) }
+    const namespaces = new Map<string, UsageBreakdownRow[]>()
+    for (const row of rows) {
+      const namespace = capabilityToApiNamespace(row.key)
+      namespaces.set(namespace, [...(namespaces.get(namespace) ?? []), row])
+    }
+    return {
+      rows: [...namespaces.entries()]
+        .map(([key, parts]) => ({ key, ...sumUsageAmounts(parts) }))
+        .sort((left, right) => right.total_tokens - left.total_tokens || left.key.localeCompare(right.key)),
+    }
+  }
+
+  async queryUsageFilteredTotal(params: UsageFilteredTotalQuery): Promise<UsageAmount> {
+    const response = await this.queryUsage({
+      time_range: toRawTimeRange(params.timeRange),
+      zone_wide: params.scope?.zoneWide === true,
+      filters: { ...toRawUsageFilters(params.filters), ...scopeUsageFilters(params.scope ?? {}) },
+      output_mode: 'summary',
+    })
+    return toUsageAmount(response.total)
   }
 
   async queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage> {
     const response = await this.queryUsage({
       time_range: toRawTimeRange(params.timeRange),
       zone_wide: params.scope?.zoneWide === true,
-      filters: {
-        ...toRawUsageFilters(params.filters),
-        ...(params.scope?.userId ? { user_ids: [params.scope.userId] } : {}),
-      },
-      output_mode: 'events',
+      filters: { ...toRawUsageFilters(params.filters), ...scopeUsageFilters(params.scope ?? {}) },
+      output_mode: 'page',
       limit: params.limit,
       cursor: params.cursor,
     })
     return {
       events: toUsageEvents(response),
-      totalRequests: asNumber(response.total?.total_requests, 0),
+      totalRequests: asNumber(response.total_count, 0),
       nextCursor: asOptionalString(response.next_cursor),
     }
   }
@@ -1616,73 +1638,63 @@ function toCredential(apiKey: string): Record<string, unknown> {
   return { api_token: { inline_secret: apiKey.trim() } }
 }
 
-function toUsageSummary(raw: {
-  byModel: RawUsageQueryResponse
-  byCapability: RawUsageQueryResponse
-  byApp: RawUsageQueryResponse
-  today: RawUsageQueryResponse
-  thisMonth: RawUsageQueryResponse
-}): UsageSummary {
-  const total = raw.byModel.total ?? {}
-  const byModel: Record<string, number> = {}
-  const byProvider: Record<string, number> = {}
-  for (const row of groupedRows(raw.byModel)) {
-    const model = asNonEmptyString(row.group?.provider_model, '')
-    if (!model) continue
-    const tokens = aggregateTokens(row.aggregate)
-    byModel[model] = tokens
-    const provider = providerInstanceFromExactModel(model)
-    if (provider) {
-      byProvider[provider] = (byProvider[provider] ?? 0) + tokens
-    }
-  }
-
-  const byApiNamespace = emptyApiNamespaceUsage()
-  for (const row of groupedRows(raw.byCapability)) {
-    const capability = asNonEmptyString(row.group?.capability, '')
-    const namespace = capabilityToApiNamespace(capability)
-    byApiNamespace[namespace] += aggregateTokens(row.aggregate)
-  }
-
+function toUsageByApp(raw: RawUsageQueryResponse): Record<string, number> {
   const byApp: Record<string, number> = {}
-  for (const row of groupedRows(raw.byApp)) {
+  for (const row of groupedRows(raw)) {
     const app = asNonEmptyString(row.group?.caller_app_id, 'system')
-    byApp[app || 'system'] = aggregateTokens(row.aggregate)
+    byApp[app] = (byApp[app] ?? 0) + aggregateTokens(row.aggregate)
   }
+  return byApp
+}
 
+/** The AICC `group_by` key of each breakdown. */
+const USAGE_BREAKDOWN_GROUPS: Record<UsageBreakdownDimension, string> = {
+  provider: 'provider_instance_name',
+  model: 'provider_model',
+  app: 'caller_app_id',
+  apiType: 'capability',
+  user: 'user_id',
+  group: 'user_group',
+}
+
+/** The largest page of groups AICC returns. */
+const USAGE_GROUP_LIMIT_MAX = 1000
+
+function scopeUsageFilters(scope: UsageScope): Record<string, unknown> {
+  return scope.userId ? { user_ids: [scope.userId] } : {}
+}
+
+function toUsageAmount(raw?: RawUsageAggregate): UsageAmount {
   return {
-    ...EMPTY_USAGE_SUMMARY,
-    by_api_namespace: byApiNamespace,
-    total_tokens: aggregateTokens(total),
-    total_requests: asNumber(total.total_requests, 0),
-    finance_totals: normalizeFinanceTotals(total.finance_totals),
-    finance_complete: asBoolean(total.finance_complete, true),
-    credit_total: creditTotal(total),
-    credit_complete: asBoolean(total.credit_complete, true),
-    today_tokens: aggregateTokens(raw.today.total),
-    this_month_tokens: aggregateTokens(raw.thisMonth.total),
-    by_provider: byProvider,
-    by_model: byModel,
-    by_app: byApp,
+    total_tokens: aggregateTokens(raw),
+    total_requests: asNumber(raw?.total_requests, 0),
+    finance_totals: normalizeFinanceTotals(raw?.finance_totals),
+    finance_complete: asBoolean(raw?.finance_complete, true),
+    credit_total: creditTotal(raw),
+    credit_complete: asBoolean(raw?.credit_complete, true),
+  }
+}
+
+/** Credit is a decimal string with at most six places. */
+function sumUsageAmounts(parts: UsageAmount[]): UsageAmount {
+  const money = new Map<string, number>()
+  let creditMicro = 0
+  for (const part of parts) {
+    for (const item of part.finance_totals) money.set(item.currency, (money.get(item.currency) ?? 0) + item.amount)
+    creditMicro += Math.round(Number(part.credit_total) * 1_000_000)
+  }
+  return {
+    total_tokens: parts.reduce((total, part) => total + part.total_tokens, 0),
+    total_requests: parts.reduce((total, part) => total + part.total_requests, 0),
+    finance_totals: [...money].map(([currency, amount]) => ({ currency, amount })).sort((left, right) => left.currency.localeCompare(right.currency)),
+    finance_complete: parts.every((part) => part.finance_complete),
+    credit_total: (creditMicro / 1_000_000).toFixed(6).replace(/\.?0+$/, '') || '0',
+    credit_complete: parts.every((part) => part.credit_complete),
   }
 }
 
 function groupedRows(raw: RawUsageQueryResponse): RawUsageGroupedRow[] {
   return Array.isArray(raw.grouped) ? raw.grouped : []
-}
-
-function emptyApiNamespaceUsage(): Record<ApiNamespace, number> {
-  return {
-    llm: 0,
-    embedding: 0,
-    decision: 0,
-    rerank: 0,
-    image: 0,
-    vision: 0,
-    audio: 0,
-    video: 0,
-    agent: 0,
-  }
 }
 
 function capabilityToApiNamespace(value: string): ApiNamespace {
@@ -2207,7 +2219,17 @@ function toRawUsageFilters(filters: UsageEventsQuery['filters'] = {}): Record<st
   return result
 }
 
-function usageEventMatchesQuery(event: StoreSnapshot['usageEvents'][number], params: UsageEventsQuery): boolean {
+function mockBreakdownKey(event: StoreSnapshot['usageEvents'][number], dimension: Exclude<UsageBreakdownDimension, 'group'>): string {
+  switch (dimension) {
+    case 'provider': return event.provider_instance_name
+    case 'model': return event.exact_model
+    case 'app': return event.app_id || 'system'
+    case 'apiType': return capabilityToApiNamespace(event.api_type)
+    case 'user': return event.user_id ?? event.tenant_id
+  }
+}
+
+function usageEventMatchesQuery(event: StoreSnapshot['usageEvents'][number], params: UsageFilteredTotalQuery): boolean {
   const eventTime = new Date(event.timestamp).getTime()
   if (!Number.isFinite(eventTime)) return false
   if (eventTime < params.timeRange.startTimeMs || eventTime >= params.timeRange.endTimeMs) return false
@@ -3058,39 +3080,12 @@ function toProviderEndpointHints(value: unknown): KnownProviderProfile['endpoint
   return result
 }
 
-function parseSettingsConflict(error: unknown): SettingsRevisionConflictError | null {
-  const direct = settingsConflictRecord(error)
-  if (direct) return conflictFromRecord(direct)
-  const message = error instanceof Error ? error.message : String(error)
-  if (!message.includes('settings_revision_conflict')) return null
-  const jsonStart = message.indexOf('{')
-  const jsonEnd = message.lastIndexOf('}')
-  if (jsonStart >= 0 && jsonEnd > jsonStart) {
-    try {
-      const parsed = JSON.parse(message.slice(jsonStart, jsonEnd + 1))
-      const record = settingsConflictRecord(parsed)
-      if (record) return conflictFromRecord(record)
-    } catch {
-      return new SettingsRevisionConflictError()
-    }
-  }
-  return new SettingsRevisionConflictError()
-}
-
-function settingsConflictRecord(value: unknown): RawRecord | null {
-  const record = asRecord(value)
-  if (record.code === 'settings_revision_conflict') return record
-  for (const key of ['error', 'data', 'aicc']) {
-    const nested = asRecord(record[key])
-    if (nested.code === 'settings_revision_conflict') return nested
-    const nestedError = asRecord(nested.error)
-    if (nestedError.code === 'settings_revision_conflict') return nestedError
-  }
-  return null
-}
-
-function conflictFromRecord(record: RawRecord): SettingsRevisionConflictError {
-  const details = asRecord(record.details)
+/** A `settings_revision_conflict` of an AICC call. Every AICC error is a detailed kRPC error: its `code` beside the
+ * text and the whole `AiccError` as `data` (`details`: expected / actual revision); the text is never parsed. */
+export function parseSettingsConflict(error: unknown): SettingsRevisionConflictError | null {
+  const record = asRecord(error)
+  if (record.code !== 'settings_revision_conflict') return null
+  const details = asRecord(asRecord(record.data).details)
   return new SettingsRevisionConflictError(
     asOptionalNumber(details.expected_revision),
     asOptionalNumber(details.actual_revision),

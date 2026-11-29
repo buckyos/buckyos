@@ -90,7 +90,7 @@
 
 **状态**（`PriceList::state`）：系数乘积为 0 → `free`；条目价格全为 0、或汇率为 0、或 Provider 价格全为 0 → `free`；有价 → `priced`；否则 `unpriced`。**没有价格不等于免费**：`unpriced` 的模型对这个调用者不可用，`models.list` 照常列出（`credit_price.state = "unpriced"`），逻辑路由不选它，直接调用返回 `resource_not_permitted`，`details.reason = "unpriced"`。
 
-**一次 usage 的扣费**（`PinnedCreditPrice::charge`）：`credit = 价格(usage) × Provider 系数 × 模型系数`，四舍五入到 1e-6 Credit，存为整数（micro-Credit）。价格按 Credit 条目时用 `PinnedPricingSnapshot::completion_cost`（与 Provider 成本同一套代码）；按汇率时用这次的 Provider 成本（上报费用优先），币种必须与汇率的币种一致。算不出金额（usage 缺价格需要的维度，或按汇率时 Provider 没给出成本）记 `unpriced`、金额 0。Credit 与 Provider 成本是两套数：usage 两个都存，路由的成本评分、`max_estimated_cost` 和 `not_pricier` 的价格比较只看 Provider 成本。
+**一次 usage 的扣费**（`PinnedCreditPrice::charge`）：`credit = 价格(usage) × Provider 系数 × 模型系数`，四舍五入到 1e-6 Credit，存为整数（micro-Credit）。价格按 Credit 条目时用 `PinnedPricingSnapshot::completion_cost`（与 Provider 成本同一套代码）；按汇率时用这次的 Provider 成本（上报费用优先），币种必须与汇率的币种一致。上报费用是协议客户端写进 `usage.reported_cost` 的数，币种只取 Provider Rules 的 Provider 级 `reported_cost` 声明（openrouter 为 USD，zone-aicc 为 `credit:{host}`）；没有声明的 Provider 只按 token 等用量计，不按货币金额另算。算不出金额（usage 缺价格需要的维度，或按汇率时 Provider 没给出成本）记 `unpriced`、金额 0。Credit 与 Provider 成本是两套数：usage 两个都存，路由的成本评分、`max_estimated_cost` 和 `not_pricier` 的价格比较只看 Provider 成本。
 
 ## 4. 准入与扣费
 
@@ -134,7 +134,7 @@
 | `quota_unavailable` | 策略、价目表、余额或计数器读不到；可重试，不当成不限 | `QuotaUnavailableDetails { scope, occurred_at_ms }` |
 | `attribution_unavailable` | 无法确定额度归属用户 | 不变 |
 
-这些码（`is_policy_refusal`）走 kRPC 的结构化错误，客户端只按 `code` 分类。只有额度归属用户本人和管理员看到详情；群成员、许愿格协作者只看到通用提示（OpenDAN、AIWorkspace 的文案层负责）。
+这些码（`is_policy_refusal`）和其它 AICC 错误一样，以 kRPC 的详细错误发出（`code` + 整个 `AiccError` 作为 `data`），客户端只按 `code` 分类。只有额度归属用户本人和管理员看到详情；群成员、许愿格协作者只看到通用提示（OpenDAN、AIWorkspace 的文案层负责）。
 
 ## 7. kRPC 方法
 
@@ -169,7 +169,7 @@
 
 ## 8. 存储
 
-`STORAGE_SCHEMA_VERSION = 6`（`storage/mod.rs`）。首次建库创建空策略目录。版本 4、5 的每条 `aicc_policy` 记录迁移为一条以原主体命名的定义及其绑定，保留原 ID、版本、内容和启用状态。版本 3 按原升级路径清理旧额度规则并保留用量历史。node_updater 允许服务自行升级版本 3、4、5，并校验版本 6 的表结构。
+`STORAGE_SCHEMA_VERSION = 7`（`storage/mod.rs`）。首次建库创建空策略目录。版本 4、5 的每条 `aicc_policy` 记录迁移为一条以原主体命名的定义及其绑定，保留原 ID、版本、内容和启用状态。版本 3 按原升级路径清理旧额度规则并保留用量历史。版本 6 到 7 只给用量表加计量维度的列（版本 3、4、5 升级时一并加上）。node_updater 允许服务自行升级版本 3 到 6，并校验版本 7 的表结构。
 
 | 表 | 内容 |
 | --- | --- |

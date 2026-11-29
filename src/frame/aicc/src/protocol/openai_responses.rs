@@ -55,7 +55,6 @@ pub(crate) fn openai_responses_adapter() -> (AdapterDescriptor, CodecRegistratio
         OPENAI_RESPONSES_ADAPTER_ID,
         Some("responses"),
         &[OPENAI_RESPONSES_OPERATION_ID],
-        None,
     );
     let (background, background_codecs) = background_responses_registration();
     descriptor
@@ -70,7 +69,6 @@ pub(crate) fn openai_embeddings_adapter() -> (AdapterDescriptor, CodecRegistrati
         OPENAI_EMBEDDINGS_ADAPTER_ID,
         None,
         &[OPENAI_EMBEDDINGS_OPERATION_ID],
-        None,
     )
 }
 
@@ -79,7 +77,6 @@ pub(crate) fn openai_images_adapter() -> (AdapterDescriptor, CodecRegistration) 
         OPENAI_IMAGES_ADAPTER_ID,
         None,
         &[OPENAI_IMAGES_GENERATE_OPERATION_ID, OPENAI_IMAGES_EDIT_OPERATION_ID],
-        None,
     )
 }
 
@@ -91,7 +88,6 @@ pub(crate) fn openai_audio_adapter() -> (AdapterDescriptor, CodecRegistration) {
             OPENAI_AUDIO_SPEECH_OPERATION_ID,
             OPENAI_AUDIO_TRANSCRIPTIONS_OPERATION_ID,
         ],
-        None,
     )
 }
 
@@ -100,7 +96,6 @@ pub(crate) fn openai_videos_adapter() -> (AdapterDescriptor, CodecRegistration) 
         OPENAI_VIDEOS_ADAPTER_ID,
         None,
         &[OPENAI_VIDEOS_OPERATION_ID],
-        None,
     )
 }
 
@@ -109,9 +104,8 @@ pub(super) fn openai_platform_client(
     protocol_adapter_id: &str,
     probe_path: Option<&str>,
     operation_ids: &[&str],
-    reported_cost_currency: Option<&'static str>,
 ) -> (AdapterDescriptor, CodecRegistration) {
-    let (operations, registration) = openai_platform_registration(reported_cost_currency);
+    let (operations, registration) = openai_platform_registration();
     let keep = |operation_id: &str| operation_ids.contains(&operation_id);
     (
         AdapterDescriptor {
@@ -145,9 +139,7 @@ pub(super) fn openai_platform_client(
 
 /// Every OpenAI platform operation with its codecs, before they are grouped
 /// into clients.
-pub(super) fn openai_platform_registration(
-    reported_cost_currency: Option<&'static str>,
-) -> (BTreeMap<String, OperationDescriptor>, CodecRegistration) {
+pub(super) fn openai_platform_registration() -> (BTreeMap<String, OperationDescriptor>, CodecRegistration) {
     let responses = operation(
         OPENAI_RESPONSES_OPERATION_ID,
         vec![
@@ -290,32 +282,26 @@ pub(super) fn openai_platform_registration(
         Arc::new(OpenAiResponsesCodec::new(
             responses.clone(),
             ApiType::Llm,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiResponsesCodec::new(
             responses.clone(),
             ApiType::VisionOcr,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiResponsesCodec::new(
             responses.clone(),
             ApiType::VisionCaption,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiResponsesCodec::new(
             responses.clone(),
             ApiType::ImageTextToImage,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiResponsesCodec::new(
             responses.clone(),
             ApiType::ImageImageToImage,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiResponsesCodec::new(
             responses,
             ApiType::AgentComputerUse,
-            reported_cost_currency,
         )),
         Arc::new(OpenAiEmbeddingCodec::new(embeddings)),
         Arc::new(OpenAiImageCodec::new(
@@ -382,19 +368,13 @@ fn binding(
 struct OpenAiResponsesCodec {
     descriptor: OperationDescriptor,
     api_type: ApiType,
-    reported_cost_currency: Option<&'static str>,
 }
 
 impl OpenAiResponsesCodec {
-    fn new(
-        descriptor: OperationDescriptor,
-        api_type: ApiType,
-        reported_cost_currency: Option<&'static str>,
-    ) -> Self {
+    fn new(descriptor: OperationDescriptor, api_type: ApiType) -> Self {
         Self {
             descriptor,
             api_type,
-            reported_cost_currency,
         }
     }
 }
@@ -467,13 +447,13 @@ impl OperationCodec for OpenAiResponsesCodec {
     async fn decode(&self, response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
         ensure_success(&response)?;
         if is_sse(response.headers.get(CONTENT_TYPE)) {
-            return decode_buffered_responses_stream(response, self.reported_cost_currency);
+            return decode_buffered_responses_stream(response);
         }
         let value: Value = response.json(self.descriptor.max_response_bytes)?;
         let output = if self.api_type == ApiType::AgentComputerUse {
-            decode_computer_use_response(&value, self.reported_cost_currency)?
+            decode_computer_use_response(&value)?
         } else {
-            decode_response_object(&value, self.reported_cost_currency)?
+            decode_response_object(&value)?
         };
         Ok(ProtocolExecution::Immediate(
             normalize_responses_api_output(output, self.api_type),
@@ -511,7 +491,7 @@ impl OperationCodec for OpenAiResponsesCodec {
         let mut body = encode_responses_computer_use(request, call)?;
         body["previous_response_id"] = Value::String(required_string(&value, "id", "computer response")?);
         body["input"] = Value::Array(outputs);
-        Ok(Some((json_request(call, Method::POST, "responses", body)?, decode_computer_usage(&value, self.reported_cost_currency)?)))
+        Ok(Some((json_request(call, Method::POST, "responses", body)?, decode_computer_usage(&value)?)))
     }
 
     async fn decode_stream(
@@ -538,7 +518,6 @@ impl OperationCodec for OpenAiResponsesCodec {
         responses_protocol_stream(
             response,
             self.descriptor.max_response_bytes,
-            self.reported_cost_currency,
         )
         .await
     }
@@ -736,16 +715,13 @@ fn encode_responses_computer_use(
     Ok(Value::Object(body))
 }
 
-fn decode_computer_usage(response: &Value, reported_cost_currency: Option<&str>) -> ProtocolResultValue<Option<AiUsage>> {
-    let mut usage = decode_usage(response.get("usage"), reported_cost_currency)?.unwrap_or_default();
+fn decode_computer_usage(response: &Value) -> ProtocolResultValue<Option<AiUsage>> {
+    let mut usage = decode_usage(response.get("usage")).unwrap_or_default();
     usage.request_units = Some(1);
     Ok(Some(usage))
 }
 
-fn decode_computer_use_response(
-    response: &Value,
-    reported_cost_currency: Option<&str>,
-) -> ProtocolResultValue<ProtocolOutput> {
+fn decode_computer_use_response(response: &Value) -> ProtocolResultValue<ProtocolOutput> {
     if response.get("status").and_then(Value::as_str) == Some("failed") {
         return Err(response_failure(response));
     }
@@ -781,7 +757,7 @@ fn decode_computer_use_response(
             "actions": actions,
             "requires_next_observation": true
         }),
-        usage: decode_computer_usage(response, reported_cost_currency)?,
+        usage: decode_computer_usage(response)?,
         artifacts: Vec::new(),
     })
 }
@@ -1292,7 +1268,12 @@ fn encode_responses_image_edit(
     }
     call.context.ignore_unsupported_options(
         "OpenAI Responses image edit",
-        &[("strength", request.strength.is_some())],
+        &[
+            ("negative_prompt", request.negative_prompt.is_some()),
+            ("aspect_ratio", request.aspect_ratio.is_some()),
+            ("seed", request.seed.is_some()),
+            ("strength", request.strength.is_some()),
+        ],
     );
     let mut content = vec![json!({"type": "input_text", "text": request.prompt})];
     for image in &request.images {
@@ -1303,7 +1284,7 @@ fn encode_responses_image_edit(
             .output
             .as_ref()
             .and_then(|output| output.size.as_deref()),
-        None,
+        request.quality.as_deref(),
         request
             .output
             .as_ref()
@@ -1343,10 +1324,7 @@ fn image_generation_tool(
     Ok(Value::Object(tool))
 }
 
-fn decode_response_object(
-    response: &Value,
-    reported_cost_currency: Option<&str>,
-) -> ProtocolResultValue<ProtocolOutput> {
+fn decode_response_object(response: &Value) -> ProtocolResultValue<ProtocolOutput> {
     let status = response
         .get("status")
         .and_then(Value::as_str)
@@ -1385,6 +1363,10 @@ fn decode_response_object(
         .filter(|block| matches!(block, AiContent::ProviderState { .. }))
         .cloned()
         .collect::<Vec<_>>();
+    let mut usage = decode_usage(response.get("usage"));
+    if !images.is_empty() {
+        usage.get_or_insert_with(AiUsage::default).image_units = Some(images.len() as u64);
+    }
     let value = json!({
         "message": message,
         "tool_calls": tool_calls,
@@ -1395,7 +1377,7 @@ fn decode_response_object(
     });
     Ok(ProtocolOutput {
         value,
-        usage: decode_usage(response.get("usage"), reported_cost_currency)?,
+        usage,
         artifacts,
     })
 }
@@ -1550,13 +1532,8 @@ fn provider_state(value: Value) -> AiContent {
     }
 }
 
-fn decode_usage(
-    value: Option<&Value>,
-    reported_cost_currency: Option<&str>,
-) -> ProtocolResultValue<Option<AiUsage>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+fn decode_usage(value: Option<&Value>) -> Option<AiUsage> {
+    let value = value?;
     let input_tokens = value.get("input_tokens").and_then(Value::as_u64);
     let output_tokens = value.get("output_tokens").and_then(Value::as_u64);
     let total_tokens = value
@@ -1566,7 +1543,7 @@ fn decode_usage(
             (Some(input), Some(output)) => input.checked_add(output),
             _ => None,
         });
-    Ok(Some(AiUsage {
+    Some(AiUsage {
         cache_write_1h_input_tokens: None,
         input_tokens,
         output_tokens,
@@ -1586,6 +1563,10 @@ fn decode_usage(
         reference_images: None,
         request_units: None,
         characters: None,
+        video_input_tokens: None,
+        video_output_tokens: None,
+        compute_seconds: None,
+        megapixels: None,
         audio_input_tokens: value
             .pointer("/input_tokens_details/audio_tokens")
             .and_then(Value::as_u64),
@@ -1602,58 +1583,21 @@ fn decode_usage(
             .get("cost")
             .and_then(Value::as_f64)
             .filter(|amount| amount.is_finite() && *amount >= 0.0),
-        cost: decode_reported_cost(value, reported_cost_currency)?,
-    }))
+        cost: None,
+    })
 }
 
-fn decode_reported_cost(
-    value: &Value,
-    reported_cost_currency: Option<&str>,
-) -> ProtocolResultValue<Option<buckyos_api::AiCost>> {
-    let Some(cost) = value.get("cost") else {
-        return Ok(None);
-    };
-    let (amount, currency) = if let Some(cost) = cost.as_object() {
-        (
-            cost.get("amount").and_then(Value::as_f64),
-            cost.get("currency").and_then(Value::as_str),
-        )
-    } else {
-        (
-            cost.as_f64(),
-            value
-                .get("cost_currency")
-                .and_then(Value::as_str)
-                .or(reported_cost_currency),
-        )
-    };
-    let (Some(amount), Some(currency)) = (amount, currency) else {
-        return Ok(None);
-    };
-    if !amount.is_finite() || amount < 0.0 {
-        return Ok(None);
-    }
-    let currency = currency.trim().to_ascii_uppercase();
-    if currency.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(buckyos_api::AiCost { amount, currency }))
-}
-
-fn decode_buffered_responses_stream(
-    response: HttpResponse,
-    reported_cost_currency: Option<&str>,
-) -> ProtocolResultValue<ProtocolExecution> {
+fn decode_buffered_responses_stream(response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
     let mut framer = SseFramer::new(SseConfig {
         termination_markers: Vec::new(),
         ..SseConfig::default()
     })?;
     let mut events = Vec::new();
     for frame in framer.push(&response.body)? {
-        events.extend(decode_response_frame(frame, reported_cost_currency)?);
+        events.extend(decode_response_frame(frame)?);
     }
     for frame in framer.finish(SseStreamEnd::EndOfStream)? {
-        events.extend(decode_response_frame(frame, reported_cost_currency)?);
+        events.extend(decode_response_frame(frame)?);
     }
     require_final_event(&events)?;
     Ok(ProtocolExecution::Stream(ProtocolStream {
@@ -1664,7 +1608,6 @@ fn decode_buffered_responses_stream(
 async fn responses_protocol_stream(
     response: StreamingHttpResponse,
     max_response_bytes: usize,
-    reported_cost_currency: Option<&'static str>,
 ) -> ProtocolResultValue<ProtocolStream> {
     let request_id = response.request_id.clone();
     let retry_after = response.retry_after;
@@ -1717,7 +1660,7 @@ async fn responses_protocol_stream(
             }
             match state.frames.next().await {
                 Some(Ok(SseFrame::Event(event))) => {
-                    match decode_response_frame(SseFrame::Event(event), reported_cost_currency) {
+                    match decode_response_frame(SseFrame::Event(event)) {
                         Ok(events) => state.pending.extend(events.into_iter().map(Ok)),
                         Err(error) => {
                             state.finished = true;
@@ -1759,7 +1702,6 @@ async fn responses_protocol_stream(
 
 fn decode_response_frame(
     frame: SseFrame,
-    reported_cost_currency: Option<&str>,
 ) -> ProtocolResultValue<Vec<ProtocolEvent>> {
     let SseFrame::Event(event) = frame else {
         return match frame {
@@ -1818,19 +1760,13 @@ fn decode_response_frame(
             let response = value.get("response").ok_or_else(|| {
                 ProtocolError::invalid_response("OpenAI completed event is missing response")
             })?;
-            Ok(vec![ProtocolEvent::Final(decode_response_object(
-                response,
-                reported_cost_currency,
-            )?)])
+            Ok(vec![ProtocolEvent::Final(decode_response_object(response)?)])
         }
         "response.incomplete" => {
             let response = value.get("response").ok_or_else(|| {
                 ProtocolError::invalid_response("OpenAI incomplete event is missing response")
             })?;
-            Ok(vec![ProtocolEvent::Final(decode_response_object(
-                response,
-                reported_cost_currency,
-            )?)])
+            Ok(vec![ProtocolEvent::Final(decode_response_object(response)?)])
         }
         "response.failed" | "error" => {
             Err(response_failure(value.get("response").unwrap_or(&value)))
@@ -2282,12 +2218,11 @@ fn decode_embedding_usage(value: Option<&Value>) -> ProtocolResultValue<Option<A
         .or_else(|| value.get("input_tokens"))
         .and_then(Value::as_u64);
     let total_tokens = value.get("total_tokens").and_then(Value::as_u64);
+    // An embedding generates no tokens; zero keeps token prices applicable.
     Ok(Some(AiUsage {
-        cache_write_1h_input_tokens: None,
         input_tokens,
-        output_tokens: None,
+        output_tokens: Some(0),
         total_tokens,
-        request_units: None,
         ..AiUsage::default()
     }))
 }
@@ -2357,7 +2292,7 @@ impl OperationCodec for OpenAiImageCodec {
             usage: Some(AiUsage {
                 image_units: Some(images.len() as u64),
                 request_units: Some(1),
-                ..decode_usage(value.get("usage"), None)?.unwrap_or_default()
+                ..decode_usage(value.get("usage")).unwrap_or_default()
             }),
             artifacts,
         }))
@@ -2421,11 +2356,19 @@ fn encode_image_edit(
     }
     call.context.ignore_unsupported_options(
         "OpenAI Images edit",
-        &[("strength", request.strength.is_some())],
+        &[
+            ("negative_prompt", request.negative_prompt.is_some()),
+            ("aspect_ratio", request.aspect_ratio.is_some()),
+            ("seed", request.seed.is_some()),
+            ("strength", request.strength.is_some()),
+        ],
     );
     let mut body = MultipartBody::new(32, call.context.limits.max_request_bytes)?;
     body.push(MultipartPart::bytes("model", provider_model_id(call)?))?;
     body.push(MultipartPart::bytes("prompt", request.prompt.clone()))?;
+    if let Some(quality) = &request.quality {
+        body.push(MultipartPart::bytes("quality", quality.clone()))?;
+    }
     for (index, source) in request.images.iter().enumerate() {
         push_multipart_resource(
             &mut body,
@@ -2476,6 +2419,10 @@ fn encode_image_inpaint(
         execution_mode: request.execution_mode,
         images: vec![request.image.clone()],
         prompt: request.prompt.clone(),
+        negative_prompt: None,
+        aspect_ratio: None,
+        quality: None,
+        seed: None,
         strength: None,
         output: request.output.clone(),
         idempotency_key: request.idempotency_key.clone(),
@@ -2818,12 +2765,19 @@ fn decode_audio_transcription(response: HttpResponse) -> ProtocolResultValue<Pro
         })
         .transpose()?
         .unwrap_or_default();
-    let usage = match value
+    let mut usage = match value
         .get("usage")
         .and_then(|usage| usage.get("type"))
         .and_then(Value::as_str)
     {
-        Some("tokens") => decode_usage(value.get("usage"), None)?,
+        Some("tokens") => decode_usage(value.get("usage")).map(|mut usage| {
+            usage.audio_input_tokens = usage.audio_input_tokens.or_else(|| {
+                value
+                    .pointer("/usage/input_token_details/audio_tokens")
+                    .and_then(Value::as_u64)
+            });
+            usage
+        }),
         Some("duration") => Some(AiUsage {
             audio_seconds: value
                 .pointer("/usage/seconds")
@@ -2836,8 +2790,18 @@ fn decode_audio_transcription(response: HttpResponse) -> ProtocolResultValue<Pro
         // `input_tokens`, `output_tokens`, `total_tokens`, `cost` — and no
         // `type` discriminator. Decoding by field presence keeps the OpenAI
         // shapes working and stops the flat shape settling as `unknown`.
-        None => flat_transcription_usage(&value)?,
+        None => flat_transcription_usage(&value),
     };
+    // `duration` of the verbose and diarized forms is the input audio length;
+    // seconds the usage reports are what was billed and win.
+    if let Some(duration) = value
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+    {
+        let usage = usage.get_or_insert_with(|| AiUsage::request_units(1));
+        usage.audio_seconds = usage.audio_seconds.or(Some(duration));
+    }
     Ok(ProtocolExecution::Immediate(ProtocolOutput {
         value: json!({
             "text": text,
@@ -2853,7 +2817,7 @@ fn decode_audio_transcription(response: HttpResponse) -> ProtocolResultValue<Pro
     }))
 }
 
-fn flat_transcription_usage(value: &Value) -> ProtocolResultValue<Option<AiUsage>> {
+fn flat_transcription_usage(value: &Value) -> Option<AiUsage> {
     const FIELDS: &[&str] = &[
         "seconds",
         "input_tokens",
@@ -2861,21 +2825,17 @@ fn flat_transcription_usage(value: &Value) -> ProtocolResultValue<Option<AiUsage
         "total_tokens",
         "cost",
     ];
-    let Some(raw) = value.get("usage").filter(|raw| raw.is_object()) else {
-        return Ok(None);
-    };
+    let raw = value.get("usage").filter(|raw| raw.is_object())?;
     if !FIELDS.iter().any(|field| raw.get(*field).is_some()) {
-        return Ok(None);
+        return None;
     }
-    let Some(mut usage) = decode_usage(Some(raw), None)? else {
-        return Ok(None);
-    };
+    let mut usage = decode_usage(Some(raw))?;
     usage.audio_seconds = raw
         .get("seconds")
         .and_then(Value::as_f64)
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .or(usage.audio_seconds);
-    Ok(Some(usage))
+    Some(usage)
 }
 
 fn value_string(value: &Value) -> String {
@@ -2906,7 +2866,7 @@ pub(super) fn background_responses_registration() -> (OperationDescriptor, Vec<A
         api_types.into_iter().map(|api_type| binding(api_type, [ExecutionMode::NativeTask],
             [if api_type == ApiType::VisionOcr { buckyos_api::features::VISION } else { "image_generation" }]).explicit_only()).collect(), true);
     let codecs = api_types.into_iter().map(|api_type| Arc::new(OpenAiBackgroundResponsesCodec {
-        descriptor:descriptor.clone(),api_type,reported_cost_currency:None,
+        descriptor:descriptor.clone(),api_type,
     }) as Arc<dyn NativeTaskCodec>).collect();
     (descriptor, codecs)
 }
@@ -2923,7 +2883,6 @@ fn validate_response_id(id: &str) -> ProtocolResultValue<()> {
 struct OpenAiBackgroundResponsesCodec {
     descriptor: OperationDescriptor,
     api_type: ApiType,
-    reported_cost_currency: Option<&'static str>,
 }
 
 #[async_trait]
@@ -2989,7 +2948,7 @@ impl NativeTaskCodec for OpenAiBackgroundResponsesCodec {
                 result_ref: None, result_usage: None, result_artifacts: BTreeMap::new(),
             }),
             NativeTaskOperation::Result if state == NativeTaskState::Succeeded => Ok(NativeTaskOutput::Result(
-                normalize_responses_api_output(decode_response_object(&value, self.reported_cost_currency)?, self.api_type))),
+                normalize_responses_api_output(decode_response_object(&value)?, self.api_type))),
             NativeTaskOperation::Result => Err(ProtocolError::invalid_response("background response is not completed")),
             NativeTaskOperation::Cancel => Ok(NativeTaskOutput::Cancelled { accepted: state == NativeTaskState::Cancelled }),
         }
@@ -3924,14 +3883,9 @@ mod tests {
         assert_eq!(usage.total_tokens, Some(12));
         assert_eq!(usage.cache_read_input_tokens, Some(2));
         assert_eq!(usage.reasoning_tokens, Some(3));
-        assert_eq!(
-            usage.cost,
-            Some(buckyos_api::AiCost {
-                amount: 0.0125,
-                currency: "USD".to_owned(),
-            })
-        );
-        assert!(usage.reported_cost.is_some());
+        assert_eq!(usage.reported_cost, Some(0.0125));
+        assert!(usage.cost.is_none());
+        assert_eq!(usage.image_units, Some(1));
         assert_eq!(output.value["message"]["content"][0]["type"], "thinking");
         assert_eq!(
             output.value["message"]["content"][1]["type"],
@@ -4409,6 +4363,76 @@ mod tests {
         assert_eq!(output.artifacts.len(), 1);
     }
 
+    /// Images edit and Responses edit send `quality` and `output.size`; the
+    /// options neither API has are dropped (with a warning), not refused.
+    #[test]
+    fn image_edit_sends_quality_and_size_and_drops_options_openai_lacks() {
+        let image = PublicResourceRef::base64("image/png".to_string(), "aW1hZ2U=".to_string());
+        let materialized_context =
+            context_with_resource(&image, b"image", "image/png", Some("input.png"));
+        let mut edit = ImageToImageRequest::new("ignored@instance", vec![image], "add clouds".into());
+        edit.quality = Some("high".into());
+        edit.aspect_ratio = Some("3:2".into());
+        edit.seed = Some(7);
+        edit.negative_prompt = Some("text".into());
+        edit.strength = Some(0.5);
+        edit.output = Some(buckyos_api::AiOutputOptions {
+            size: Some("1536x1024".into()),
+            ..Default::default()
+        });
+        let wire = registry()
+            .encode(
+                OPENAI_IMAGES_ADAPTER_ID,
+                OPENAI_IMAGES_EDIT_OPERATION_ID,
+                ApiType::ImageImageToImage,
+                &input(AiccCall::ImageToImage(edit.clone())),
+                &materialized_context,
+            )
+            .unwrap();
+        let GoldenBody::Multipart(parts) = ProtocolContractHarness::default()
+            .request(&wire)
+            .unwrap()
+            .body
+        else {
+            panic!("expected multipart")
+        };
+        let field = |name: &str| {
+            parts
+                .iter()
+                .find(|part| part.name == name)
+                .map(|part| String::from_utf8(part.bytes.clone()).unwrap())
+        };
+        assert_eq!(field("quality").as_deref(), Some("high"));
+        assert_eq!(field("size").as_deref(), Some("1536x1024"));
+        for absent in ["aspect_ratio", "seed", "negative_prompt", "strength"] {
+            assert!(field(absent).is_none(), "{absent}");
+        }
+
+        let wire = registry()
+            .encode(
+                OPENAI_RESPONSES_ADAPTER_ID,
+                OPENAI_RESPONSES_OPERATION_ID,
+                ApiType::ImageImageToImage,
+                &input(AiccCall::ImageToImage(edit)),
+                &materialized_context,
+            )
+            .unwrap();
+        let GoldenBody::Json(body) = ProtocolContractHarness::default()
+            .request(&wire)
+            .unwrap()
+            .body
+        else {
+            panic!("expected Responses JSON")
+        };
+        assert_eq!(
+            body["tools"][0],
+            json!({"type": "image_generation", "action": "edit", "size": "1536x1024", "quality": "high"})
+        );
+        for absent in ["aspect_ratio", "seed", "negative_prompt", "strength"] {
+            assert!(body.get(absent).is_none(), "{absent}");
+        }
+    }
+
     /// OpenRouter's transcription reports a flat usage object without the
     /// OpenAI `type` discriminator; decoding it keeps the tokens and the cost.
     #[tokio::test]
@@ -4450,6 +4474,76 @@ mod tests {
         assert_eq!(usage.total_tokens, Some(19));
         assert_eq!(usage.reported_cost, Some(0.000508));
         assert_eq!(usage.audio_seconds, Some(3.5));
+    }
+
+    async fn decode_transcription(body: Value) -> Option<AiUsage> {
+        let response = ProtocolContractHarness::default()
+            .response(
+                StatusCode::OK,
+                &[("content-type", "application/json")],
+                Bytes::from(body.to_string()),
+                "request-asr",
+                UNIX_EPOCH,
+            )
+            .unwrap();
+        let ProtocolExecution::Immediate(output) = registry()
+            .decode(
+                OPENAI_AUDIO_ADAPTER_ID,
+                OPENAI_AUDIO_TRANSCRIPTIONS_OPERATION_ID,
+                ApiType::AudioSpeechRecognition,
+                response,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate")
+        };
+        output.usage
+    }
+
+    #[tokio::test]
+    async fn transcription_duration_and_audio_tokens_follow_the_official_shapes() {
+        // verbose_json: `duration` is the input length; billed seconds win.
+        let usage = decode_transcription(json!({
+            "task": "transcribe", "language": "english", "duration": 8.47, "text": "hi",
+            "segments": [], "usage": {"type": "duration", "seconds": 9}
+        }))
+        .await
+        .unwrap();
+        assert_eq!(usage.audio_seconds, Some(9.0));
+        let usage = decode_transcription(json!({"language": "english", "duration": 8.47, "text": "hi"}))
+            .await
+            .unwrap();
+        assert_eq!(usage.audio_seconds, Some(8.47));
+        assert_eq!(usage.request_units, Some(1));
+        let usage = decode_transcription(json!({
+            "text": "hi", "duration": 3.32,
+            "usage": {"type": "tokens", "input_tokens": 14, "output_tokens": 45, "total_tokens": 59,
+                "input_token_details": {"text_tokens": 0, "audio_tokens": 14}}
+        }))
+        .await
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(14));
+        assert_eq!(usage.audio_input_tokens, Some(14));
+        assert_eq!(usage.audio_seconds, Some(3.32));
+        assert!(decode_transcription(json!({"text": "hi"})).await.is_none());
+    }
+
+    #[test]
+    fn embedding_usage_reports_zero_output_so_token_prices_apply() {
+        let usage = decode_embedding_usage(Some(&json!({"prompt_tokens": 42, "total_tokens": 42})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(usage.input_tokens, Some(42));
+        assert_eq!(usage.output_tokens, Some(0));
+        let pricing = crate::execution::PinnedPricingSnapshot::from_pricing(
+            &serde_json::from_value(json!({"currency": "USD", "input_token": 0.001})).unwrap(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!((pricing.completion_cost(&usage).unwrap().amount - 0.042).abs() < 1e-12);
     }
 
     #[tokio::test]
@@ -5028,7 +5122,7 @@ mod billing_usage_tests {
     #[test]
     fn normalized_usage_settles_with_cache_and_thinking_dimensions() {
         let wire = json!({"input_tokens":150,"output_tokens":40,"total_tokens":190,"input_tokens_details":{"cached_tokens":20,"cache_write_tokens":30},"output_tokens_details":{"reasoning_tokens":10}});
-        let usage = decode_usage(Some(&wire), None).unwrap().unwrap();
+        let usage = decode_usage(Some(&wire)).unwrap();
         assert_eq!(usage.input_tokens, Some(150));
         assert_eq!(usage.output_tokens, Some(40));
         assert_eq!(usage.total_tokens, Some(190));
@@ -5048,12 +5142,16 @@ mod billing_usage_tests {
 mod review_cost_tests {
     use super::*;
     #[test]
-    fn invalid_optional_cost_telemetry_is_ignored() {
+    fn a_reported_cost_is_only_a_non_negative_number_and_never_a_settled_cost() {
+        let usage = decode_usage(Some(&serde_json::json!({"cost":0.5}))).unwrap();
+        assert_eq!(usage.reported_cost, Some(0.5));
+        assert!(usage.cost.is_none());
         for value in [
-            serde_json::json!({"cost":{"amount":-1,"currency":"USD"}}),
-            serde_json::json!({"cost":{"amount":1,"currency":" "}}),
+            serde_json::json!({"cost":-1}),
+            serde_json::json!({"cost":{"amount":1,"currency":"USD"}}),
         ] {
-            assert!(decode_reported_cost(&value, None).unwrap().is_none());
+            let usage = decode_usage(Some(&value)).unwrap();
+            assert!(usage.reported_cost.is_none() && usage.cost.is_none());
         }
     }
 }

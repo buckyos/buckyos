@@ -76,7 +76,11 @@ fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
     db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',5,0)", [])
         .unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    // Version 6 lacks the usage dimension columns; AICC adds them on open.
     db.execute("UPDATE aicc_schema_meta SET schema_version=6", [])
+        .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    db.execute("UPDATE aicc_schema_meta SET schema_version=7", [])
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(err.unsupported && err.module == "aicc");

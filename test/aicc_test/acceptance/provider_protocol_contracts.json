@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "2026-11-16.1",
+  "revision": "2026-11-28.1",
   "checked_at": "2026-11-16",
   "providers": [
     {
@@ -1341,6 +1341,7 @@
         "llm": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.8-flash",
           "gemini-3.7-flash",
@@ -1361,6 +1362,7 @@
         "vision.ocr": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.8-flash",
           "gemini-3.7-flash",
@@ -1374,6 +1376,7 @@
         "vision.caption": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.8-flash",
           "gemini-3.7-flash",
@@ -1387,6 +1390,7 @@
         "vision.detect": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.8-flash",
           "gemini-3.7-flash",
@@ -1398,6 +1402,7 @@
         "vision.segment": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.8-flash",
           "gemini-3.7-flash",
@@ -1409,6 +1414,7 @@
         "audio.asr": [
           "gemini-4-carbon",
           "gemini-4-argon",
+          "gemini-4-neon",
           "gemini-4-hydrogen",
           "gemini-3.1-pro-preview-customtools",
           "gemini-3.5-transcribe"
@@ -1449,18 +1455,22 @@
           "lyria-3.5"
         ],
         "video.generate": [
+          "gemini-omni-1.2-flash",
           "gemini-omni-1.1-flash"
         ],
         "video.edit": [
+          "gemini-omni-1.2-flash",
           "gemini-omni-1.1-flash"
         ],
         "video.extend": [
+          "gemini-omni-1.2-flash",
           "gemini-omni-1.1-flash"
         ]
       },
       "official_variant_sources": [
         "https://ai.google.dev/gemini-api/docs/thinking",
-        "https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api"
+        "https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api",
+        "https://ai.google.dev/gemini-api/docs/whats-new-gemini-4-neon"
       ],
       "official_variant_rules": [
         {
@@ -1542,7 +1552,8 @@
         },
         {
           "model_ids": [
-            "gemini-4-hydrogen"
+            "gemini-4-hydrogen",
+            "gemini-4-neon"
           ],
           "variants": {
             "reasoning-low": {
@@ -1749,7 +1760,56 @@
               "low",
               "medium",
               "high"
-            ]
+            ],
+            "thinking_level_values_by_model": {
+              "gemini-4-carbon": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-4-argon": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-4-neon": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "gemini-4-hydrogen": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "gemini-3.8-flash": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-3.1-pro-preview": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-2.5-pro": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-2.5-flash": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "gemini-2.5-flash-lite": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
           },
           "stream_protocol": "gemini_interactions",
           "success_fixture": {
@@ -1806,12 +1866,14 @@
             "/steps/0/content/1/data"
           ],
           "official_sources": [
+            "https://ai.google.dev/gemini-api/docs/thinking#thinking-levels",
             "https://ai.google.dev/api/interactions-api",
             "https://ai.google.dev/gemini-api/docs/function-calling",
             "https://ai.google.dev/gemini-api/docs/image-understanding",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Interactions create uses POST /v1beta/interactions with model/input and x-goog-api-key; function_result requires name, call_id and result and must match its preceding function_call; detection uses a structured boxes schema with normalized box_2d and label, while segmentation additionally requires polygon mask coordinates."
+          "evidence_summary": "Interactions create uses POST /v1beta/interactions with model/input and x-goog-api-key; function_result requires name, call_id and result and must match its preceding function_call; detection uses a structured boxes schema with normalized box_2d and label, while segmentation additionally requires polygon mask coordinates. Thinking levels are model specific (official thinking table checked 2026-11-28): gemini-4-neon and gemini-4-hydrogen accept low/medium/high/xhigh; Gemini 4 Carbon/Argon, 3.8 Flash, 3.1 Pro and 2.5 models accept low/medium/high without minimal. Media content blocks use the type their MIME names (image, audio, video, document) with the fields of the Content union; audio may state sample_rate and channels, and no content block defines a display_name.",
+          "error_fixture_key": "google-gemini-interactions"
         },
         {
           "id": "gemini.interactions.transcription.v1beta",
@@ -1901,7 +1963,8 @@
             "https://ai.google.dev/gemini-api/docs/transcribe",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Gemini transcription uses POST /v1beta/interactions with an audio input and generation_config.transcription_config."
+          "evidence_summary": "Gemini transcription uses POST /v1beta/interactions with an audio input and generation_config.transcription_config.",
+          "error_fixture_key": "google-gemini-interactions"
         },
         {
           "id": "gemini.interactions.image.v1beta",
@@ -2007,7 +2070,8 @@
             "https://ai.google.dev/gemini-api/docs/image-generation",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Gemini image generation and editing use POST /v1beta/interactions with model/input and return image content blocks."
+          "evidence_summary": "Gemini image generation and editing use POST /v1beta/interactions with model/input and return image content blocks.",
+          "error_fixture_key": "google-gemini-interactions"
         },
         {
           "id": "gemini.interactions.tts.v1beta",
@@ -2102,7 +2166,8 @@
             "https://ai.google.dev/gemini-api/docs/speech-generation",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Gemini TTS uses POST /v1beta/interactions with audio response_format and generation_config.speech_config."
+          "evidence_summary": "Gemini TTS uses POST /v1beta/interactions with audio response_format and generation_config.speech_config.",
+          "error_fixture_key": "google-gemini-interactions"
         },
         {
           "id": "gemini.interactions.music.v1beta",
@@ -2166,11 +2231,12 @@
             "https://ai.google.dev/gemini-api/docs/music-generation",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Lyria 3 music generation uses POST /v1beta/interactions with model/input and returns audio content."
+          "evidence_summary": "Lyria 3 music generation uses POST /v1beta/interactions with model/input and returns audio content.",
+          "error_fixture_key": "google-gemini-interactions"
         },
         {
           "id": "gemini.embed-content.v1beta",
-          "protocol_adapter_id": "gemini-interactions",
+          "protocol_adapter_id": "gemini-generate-content",
           "api_version": "v1beta",
           "api_types": [
             "embedding.multimodal"
@@ -2216,7 +2282,7 @@
         },
         {
           "id": "gemini.batch-embed-contents.v1beta",
-          "protocol_adapter_id": "gemini-interactions",
+          "protocol_adapter_id": "gemini-generate-content",
           "api_version": "v1beta",
           "api_types": [
             "embedding.text"
@@ -2358,9 +2424,11 @@
             "https://ai.google.dev/api/interactions-api",
             "https://ai.google.dev/gemini-api/docs/api-errors"
           ],
-          "evidence_summary": "Gemini Omni video editing and extension use POST /v1beta/interactions with media input and generation_config.video_config."
+          "evidence_summary": "Gemini Omni video editing and extension use POST /v1beta/interactions with media input and generation_config.video_config.",
+          "error_fixture_key": "google-gemini-interactions"
         }
-      ]
+      ],
+      "custom_protocol_adapter_id": "gemini-generate-content"
     },
     {
       "provider_driver": "fal",
@@ -11522,7 +11590,7 @@
       "official_sources": [
         "https://ai.google.dev/gemini-api/docs/api-errors"
       ],
-      "evidence_summary": "Gemini documents Google RPC error code/message/status envelopes for request, auth, quota and service failures."
+      "evidence_summary": "generateContent, embedContent and predictLongRunning document Google RPC error envelopes (error.code is the HTTP status, error.status the gRPC name, error.message) for request, auth, quota and service failures."
     },
     "fal": {
       "applicable_api_versions": [
@@ -11629,6 +11697,16 @@
         "https://github.com/buckyos/sn-business/blob/main/src/modules/sn_aicc/src/http/error.rs"
       ],
       "evidence_summary": "SN source at main defines HTTP errors as code/message and the 429 insufficient-balance special case as an OpenAI-shaped nested error."
+    },
+    "google-gemini-interactions": {
+      "applicable_api_versions": [
+        "v1",
+        "v1beta"
+      ],
+      "official_sources": [
+        "https://ai.google.dev/gemini-api/docs/api-errors"
+      ],
+      "evidence_summary": "The Interactions API returns {error:{code,message}} where code is a snake_case name (invalid_request, authentication, permission_denied, model_not_found, rate_limit_exceeded, service_unavailable) and the HTTP status matches the code (official API errors page, checked 2026-11-28)."
     }
   },
   "error_fixtures": {
@@ -12719,6 +12797,68 @@
             "type": "invalid_request_error",
             "param": null,
             "code": "400"
+          }
+        }
+      }
+    ],
+    "google-gemini-interactions": [
+      {
+        "scenario": "invalid_argument",
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "invalid_request",
+            "message": "The value 'invalid_tool_type_xyz' is not supported for 'type' at 'tools[0]'."
+          }
+        }
+      },
+      {
+        "scenario": "authentication",
+        "status": 401,
+        "body": {
+          "error": {
+            "code": "authentication",
+            "message": "The API key is missing, invalid, or expired."
+          }
+        }
+      },
+      {
+        "scenario": "permission",
+        "status": 403,
+        "body": {
+          "error": {
+            "code": "permission_denied",
+            "message": "Your API key lacks permission for this resource."
+          }
+        }
+      },
+      {
+        "scenario": "not_found",
+        "status": 404,
+        "body": {
+          "error": {
+            "code": "model_not_found",
+            "message": "The specified model was not found."
+          }
+        }
+      },
+      {
+        "scenario": "quota",
+        "status": 429,
+        "body": {
+          "error": {
+            "code": "rate_limit_exceeded",
+            "message": "You have exceeded the per-minute request limit."
+          }
+        }
+      },
+      {
+        "scenario": "unavailable",
+        "status": 503,
+        "body": {
+          "error": {
+            "code": "service_unavailable",
+            "message": "The service is temporarily overloaded or down."
           }
         }
       }

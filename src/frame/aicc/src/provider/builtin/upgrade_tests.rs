@@ -2494,7 +2494,6 @@ fn custom_base_urls_override_inherited_operation_endpoints_and_policy_region_is_
 
 #[test]
 fn all_builtin_prices_with_supported_units_can_complete_finance() {
-    use crate::catalog::PricingUnit;
     let catalog = catalog();
     let usage = buckyos_api::AiUsage {
         input_tokens: Some(100),
@@ -2505,6 +2504,8 @@ fn all_builtin_prices_with_supported_units_can_complete_finance() {
         audio_seconds: Some(1.0),
         video_seconds: Some(1.0),
         characters: Some(1),
+        compute_seconds: Some(1.0),
+        megapixels: Some(1.0),
         ..Default::default()
     };
     for provider in catalog.known_providers() {
@@ -2550,18 +2551,11 @@ fn all_builtin_prices_with_supported_units_can_complete_finance() {
             )
             .unwrap()
             .unwrap();
-            if matches!(
-                price.unit,
-                Some(PricingUnit::Second | PricingUnit::Megapixel)
-            ) {
-                assert!(pinned.completion_cost(&usage).is_none());
-            } else {
-                assert!(
-                    pinned.completion_cost(&usage).is_some(),
-                    "{} pricing[{index}] cannot be billed",
-                    provider.provider_profile_id
-                );
-            }
+            assert!(
+                pinned.completion_cost(&usage).is_some(),
+                "{} pricing[{index}] cannot be billed",
+                provider.provider_profile_id
+            );
         }
     }
 }

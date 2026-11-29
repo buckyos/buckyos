@@ -102,6 +102,7 @@ export type ProviderProtocolContract = {
   generation_config?: {
     allowed_fields: string[];
     thinking_level_values?: string[];
+    thinking_level_values_by_model?: Record<string, string[]>;
   };
   thinking?: {
     allowed_types: string[];
@@ -182,6 +183,10 @@ export type ProviderProtocolCatalog = {
       variants: Record<string, Record<string, unknown>>;
     }>;
     test_model_ids: Record<string, string>;
+    /** The client a custom instance of this Provider uses when it differs
+     * from the first contract's (Gemini: Interactions is only for the
+     * official Provider, custom instances use generateContent). */
+    custom_protocol_adapter_id?: string;
     contracts: ProviderProtocolContract[];
   }>;
   error_evidence: Record<string, {
@@ -361,6 +366,21 @@ export function validateProviderProtocolCatalog(
             );
           }
         }
+      }
+    }
+    if (provider.custom_protocol_adapter_id !== undefined) {
+      const adapter = nonEmptyString(
+        provider.custom_protocol_adapter_id,
+        `${driver}.custom_protocol_adapter_id`,
+      );
+      if (
+        !(provider.contracts as ProviderProtocolContract[]).some((contract) =>
+          contract.protocol_adapter_id === adapter
+        )
+      ) {
+        throw new Error(
+          `${driver}.custom_protocol_adapter_id has no contract using ${adapter}`,
+        );
       }
     }
     if (provider.official_variant_rules !== undefined) {
@@ -771,6 +791,27 @@ export function validateProviderProtocolCatalog(
             generationConfig.thinking_level_values,
             `${id}.generation_config.thinking_level_values`,
           );
+        }
+        if (generationConfig.thinking_level_values_by_model !== undefined) {
+          const byModel = object(
+            generationConfig.thinking_level_values_by_model,
+            `${id}.generation_config.thinking_level_values_by_model`,
+          );
+          if (Object.keys(byModel).length === 0) {
+            throw new Error(
+              `${id}.generation_config.thinking_level_values_by_model must not be empty`,
+            );
+          }
+          for (const [modelId, levels] of Object.entries(byModel)) {
+            nonEmptyString(
+              modelId,
+              `${id}.generation_config.thinking_level_values_by_model key`,
+            );
+            stringArray(
+              levels,
+              `${id}.generation_config.thinking_level_values_by_model.${modelId}`,
+            );
+          }
         }
       }
       if (contract.thinking !== undefined) {
@@ -2111,6 +2152,11 @@ function validateGeminiInteractionInput(
         !Array.isArray(step.content) || step.content.length === 0 ||
         step.content.some((part) => !recordValue(part))
       ) errors.push(`${path}.content must be a non-empty content array`);
+      if (Array.isArray(step.content)) {
+        step.content.forEach((part, partIndex) =>
+          validateGeminiContentBlock(part, `${path}.content[${partIndex}]`, errors)
+        );
+      }
       if (
         step.type === "model_output" && Array.isArray(step.content) &&
         step.content.some((part) =>
@@ -2139,6 +2185,11 @@ function validateGeminiInteractionInput(
       ) errors.push(`${path} is an invalid Gemini function_result step`);
       if (step.id !== undefined) {
         errors.push(`${path}.id is invalid; function_result requires call_id`);
+      }
+      if (Array.isArray(step.result)) {
+        step.result.forEach((part, partIndex) =>
+          validateGeminiContentBlock(part, `${path}.result[${partIndex}]`, errors)
+        );
       }
       if (
         typeof step.call_id === "string" && !pendingCalls.has(step.call_id)
@@ -2171,6 +2222,87 @@ function validateGeminiInteractionInput(
   }
 }
 
+/** Media content blocks of the Interactions `Content` union (official
+ * create-interaction reference): the fields each type defines and its MIME
+ * enum. A medium labelled as `document`, or a field the schema does not define
+ * (such as a `display_name` title), is rejected. */
+const GEMINI_MEDIA_CONTENT: Record<string, { fields: Set<string>; mimes: Set<string> }> = {
+  image: {
+    fields: new Set(["type", "data", "uri", "mime_type", "resolution"]),
+    mimes: new Set([
+      "image/png", "image/jpeg", "image/webp", "image/heic", "image/heif",
+      "image/gif", "image/bmp", "image/tiff",
+    ]),
+  },
+  audio: {
+    fields: new Set([
+      "type", "data", "uri", "mime_type", "channels", "sample_rate", "processing",
+    ]),
+    mimes: new Set([
+      "audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg",
+      "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus",
+      "audio/alaw", "audio/mulaw", "audio/webm",
+    ]),
+  },
+  video: {
+    fields: new Set([
+      "type", "data", "uri", "mime_type", "resolution", "processing", "name",
+    ]),
+    mimes: new Set([
+      "video/mp4", "video/mpeg", "video/mpg", "video/mov", "video/avi",
+      "video/x-flv", "video/webm", "video/wmv", "video/3gpp",
+    ]),
+  },
+  document: {
+    fields: new Set(["type", "data", "uri", "mime_type", "resolution", "processing"]),
+    mimes: new Set([
+      "application/pdf", "text/csv",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/vnd.ms-powerpoint",
+      "application/vnd.oasis.opendocument.presentation",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+      "application/vnd.oasis.opendocument.text",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.ms-excel",
+      "application/vnd.oasis.opendocument.spreadsheet",
+    ]),
+  },
+};
+
+function validateGeminiContentBlock(
+  value: unknown,
+  path: string,
+  errors: string[],
+): void {
+  const block = recordValue(value);
+  const spec = block ? GEMINI_MEDIA_CONTENT[String(block.type)] : undefined;
+  if (!block || !spec) return;
+  for (const key of Object.keys(block)) {
+    if (!spec.fields.has(key)) {
+      errors.push(`${path}.${key} is not defined for Gemini ${block.type} content`);
+    }
+  }
+  if ((typeof block.data === "string") === (typeof block.uri === "string")) {
+    errors.push(`${path} must carry exactly one of data or uri`);
+  }
+  if (
+    block.mime_type !== undefined && block.mime_type !== null &&
+    !spec.mimes.has(String(block.mime_type))
+  ) {
+    errors.push(
+      `${path}.mime_type=${block.mime_type} is not a Gemini ${block.type} MIME type`,
+    );
+  }
+  for (const field of ["sample_rate", "channels"]) {
+    if (
+      block[field] !== undefined &&
+      (!Number.isInteger(block[field]) || Number(block[field]) <= 0)
+    ) errors.push(`${path}.${field} must be a positive integer`);
+  }
+}
+
 function validateGeminiInteractionConfig(
   contract: ProviderProtocolContract,
   body: Record<string, unknown>,
@@ -2189,7 +2321,15 @@ function validateGeminiInteractionConfig(
     }
   }
   if (generation?.thinking_level !== undefined) {
-    const allowed = new Set(contract.generation_config?.thinking_level_values);
+    // Levels are model specific (official thinking table): a listed model
+    // replaces the contract-wide enum, others keep it.
+    const byModel = new Map(Object.entries(
+      contract.generation_config?.thinking_level_values_by_model ?? {},
+    ));
+    const allowed = new Set(
+      byModel.get(String(body.model)) ??
+        contract.generation_config?.thinking_level_values,
+    );
     if (!allowed.has(String(generation.thinking_level))) {
       errors.push(
         `body field generation_config.thinking_level=${generation.thinking_level}; contract ${contract.id} supports ${
@@ -3037,9 +3177,19 @@ export function buildT15Manifest(
     }
   }
   const customDrivers = new Set(["openai", "claude", "google-gemini"]);
+  const customAdapter = (testCase: AcceptanceCase) => {
+    const provider = catalog.providers.find((candidate) =>
+      candidate.provider_driver === testCase.provider_driver
+    );
+    return !provider?.custom_protocol_adapter_id ||
+      provider.contracts.find((contract) =>
+          contract.id === testCase.protocol_contract_id
+        )?.protocol_adapter_id === provider.custom_protocol_adapter_id;
+  };
   cases.push(
     ...cases.filter((testCase) =>
       customDrivers.has(testCase.provider_driver ?? "") &&
+      customAdapter(testCase) &&
       testCase.mock_scenario === "success" &&
       !testCase.tags.includes("cloud_update") &&
       !testCase.tags.includes("history") &&

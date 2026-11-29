@@ -61,15 +61,14 @@ Positional:
 Options:
   --negative <text>
   --n <count>
-  --aspect <1:1|16:9|9:16|4:3|3:4>
-  --size <WxH>
-  --quality <low|medium|high>
+  --aspect <W:H>         e.g. 16:9, 21:9
+  --size <WxH|2K|auto>   e.g. 1536x1024, 2K
+  --quality <level>      whatever the model offers, e.g. low, medium, high
   --seed <int>
   --format <png|jpg|webp>
+Which values a model takes: ai_provider models --api-type image.txt2img.
+AICC checks --size and --aspect; a model ignores options it lacks.
 ${COMMON_OPTIONS_HELP}${DELIVERY_HELP}`;
-
-const ASPECT = new Set(["1:1", "16:9", "9:16", "4:3", "3:4"]);
-const QUALITY = new Set(["low", "medium", "high"]);
 
 function formatToMime(format: string | undefined): string | undefined {
   if (!format) return undefined;
@@ -77,6 +76,43 @@ function formatToMime(format: string | undefined): string | undefined {
   if (format === "jpg" || format === "jpeg") return "image/jpeg";
   if (format === "webp") return "image/webp";
   throw new ArgError(`--format invalid: ${format}`);
+}
+
+/**
+ * The canonical helper request for these flags. Size and aspect spellings
+ * and the values a model accepts are checked by AICC, not here; only `--n`
+ * and `--seed` must be integers of the right sign.
+ */
+export function buildRequest(
+  prompt: string,
+  flags: Map<string, string | true>,
+): TextToImageOptions["request"] {
+  const request: TextToImageOptions["request"] = { prompt };
+  const negative = requireString(flags, "negative");
+  if (negative !== undefined) request.negative_prompt = negative;
+  const n = flagInt(flags, "n");
+  if (n !== undefined) {
+    if (n < 1 || !Number.isSafeInteger(n)) {
+      throw new ArgError(`--n must be a positive integer, got ${n}`);
+    }
+    request.n = n;
+  }
+  const aspect = requireString(flags, "aspect");
+  if (aspect !== undefined) request.aspect_ratio = aspect;
+  const size = requireString(flags, "size");
+  if (size !== undefined) request.size = size;
+  const quality = requireString(flags, "quality");
+  if (quality !== undefined) request.quality = quality;
+  const seed = flagInt(flags, "seed");
+  if (seed !== undefined) {
+    if (seed < 0 || !Number.isSafeInteger(seed)) {
+      throw new ArgError(`--seed must be a non-negative integer, got ${seed}`);
+    }
+    request.seed = seed;
+  }
+  const mime = formatToMime(requireString(flags, "format"));
+  if (mime) request.output = { media_type: mime };
+  return request;
 }
 
 export async function run(argv: string[]): Promise<never> {
@@ -93,40 +129,12 @@ export async function run(argv: string[]): Promise<never> {
   const [prompt, outputPath] = parsed.positional;
 
   // ── 2. 构造 canonical helper request ──────────────────────────────────
-  // 字段名 (prompt / negative_prompt / aspect_ratio / quality / seed / n /
-  // output.media_type / output.size) 来自 aicc_api设计.md image capability
-  // 那一节。每个 method 的可选字段需要查 doc。
-  const request: TextToImageOptions["request"] = { prompt };
+  // 字段名 (prompt / negative_prompt / aspect_ratio / size / quality / seed /
+  // n / output.media_type) 来自 aicc_api设计.md image capability 那一节。
+  // 文生图的尺寸在顶层 size，图生图在 output.size。每个 method 的可选字段需要查 doc。
+  let request: TextToImageOptions["request"];
   try {
-    const negative = requireString(parsed.flags, "negative");
-    if (negative !== undefined) request.negative_prompt = negative;
-    const n = flagInt(parsed.flags, "n");
-    if (n !== undefined) request.n = n;
-    const aspect = requireString(parsed.flags, "aspect");
-    if (aspect !== undefined) {
-      if (!ASPECT.has(aspect)) {
-        throw new ArgError(`--aspect invalid: ${aspect}`);
-      }
-      request.aspect_ratio = aspect;
-    }
-    const size = requireString(parsed.flags, "size");
-    if (size !== undefined) {
-      if (!/^\d+x\d+$/i.test(size)) {
-        throw new ArgError(`--size must be WxH, got ${size}`);
-      }
-      request.size = size;
-    }
-    const quality = requireString(parsed.flags, "quality");
-    if (quality !== undefined) {
-      if (!QUALITY.has(quality)) {
-        throw new ArgError(`--quality invalid: ${quality}`);
-      }
-      request.quality = quality;
-    }
-    const seed = flagInt(parsed.flags, "seed");
-    if (seed !== undefined) request.seed = seed;
-    const mime = formatToMime(requireString(parsed.flags, "format"));
-    if (mime) request.output = { media_type: mime };
+    request = buildRequest(prompt, parsed.flags);
   } catch (err) {
     if (err instanceof ArgError) bailArgError(TOOL, err);
     throw err;

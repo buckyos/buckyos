@@ -46,6 +46,8 @@ chrono-tz = "0.10"
 str0m = { version = "0.24", default-features = false, features = ["aws-lc-rs"] }
 # the Host mixes the voices of a session: libopus 1.5, built from source with cmake (多人发言 TODO V1, owner 2026-11-16)
 opus = "0.4"
+# generated pictures are cropped to the aspect the macro asked for on import
+image = { version = "0.25.5", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

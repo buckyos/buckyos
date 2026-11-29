@@ -13,12 +13,14 @@
 //                  Cached in `proc.tool llm_cache` by the request: the same request gives the same picture.
 //
 // The executor gives: `tool(name, args)` (its `proc.tool`), `infer({ model, messages, schema, max_tokens })` →
-// `{ text, tokens?, input_tokens?, model? }` (the output and input tokens, the model that answered; throws with `code`
-// AI_QUOTA_EXHAUSTED / AI_CREDIT_INSUFFICIENT / AI_RESOURCE_NOT_PERMITTED / AI_UNAVAILABLE on a refusal),
-// `zoneFetch(url, { method, headers, body })` → `{ status, headers, text? | base64? }`, `aicc(method, params)` (one
-// AICC call; a refusal as for `infer`), `task(id)` (the task manager's record of an AICC task), `importAsset(obj_id)`
-// → `{ object_id, media_type, size }` (`asset.import_object` of this Workspace), `zoneHosts` (the Zone's host names),
-// `budget` (the stage's), and `manifest` (the stored macro's, when running it).
+// `{ text, tokens?, input_tokens?, model? }` (the output and input tokens, the model that answered; throws with the
+// run's sub-code as `code` on a refusal: AI_QUOTA_EXHAUSTED / AI_CREDIT_INSUFFICIENT / AI_RESOURCE_NOT_PERMITTED /
+// AI_ATTRIBUTION_UNAVAILABLE / AI_NO_CANDIDATE_MODEL / AI_UNSUPPORTED_OPERATION / AI_POLICY_DENIED, AI_UNAVAILABLE for
+// one it does not know), `zoneFetch(url, { method, headers, body })` → `{ status, headers, text? | base64? }`,
+// `aicc(method, params)` (one AICC call; a refusal as for `infer`), `task(id)` (the task manager's record of an AICC
+// task), `importAsset(obj_id, { aspect? })` → `{ object_id, media_type, size, image?, original? }` (`asset.import_object`
+// of this Workspace: a picture off `aspect` comes back cropped, `original` naming it as it came), `zoneHosts` (the
+// Zone's host names), `budget` (the stage's), and `manifest` (the stored macro's, when running it).
 // What the macro declares is the request's `declare` while coding, the manifest when running; this takes the smaller
 // of each declared limit and the budget, and refuses what the macro did not declare. `ai.complete` and `llm.map`
 // answer what they used (`tokens`, `input_tokens`, the model): the program host adds them up for the run's record.
@@ -29,6 +31,13 @@ const MAP_TOKENS = 4096
 const MEDIA_DEFAULTS = { image: { model: 'image.txt2img', max_calls: 20 }, video: { model: 'video.generate', max_calls: 2 } }
 const DEFAULT_MEDIA_TIMEOUT_SECS = 900
 const FORMATS = { png: 'image/png', jpeg: 'image/jpeg', jpg: 'image/jpeg', webp: 'image/webp' }
+/** The run's sub-code of an AICC error code that refuses a request (the executors classify a refused call the same way;
+ * a media call that fails in its answer or its task carries AICC's own code). */
+const AICC_REFUSALS = {
+  quota_exhausted: 'AI_QUOTA_EXHAUSTED', credit_insufficient: 'AI_CREDIT_INSUFFICIENT', resource_not_permitted: 'AI_RESOURCE_NOT_PERMITTED',
+  attribution_unavailable: 'AI_ATTRIBUTION_UNAVAILABLE', no_candidate_model: 'AI_NO_CANDIDATE_MODEL', unsupported_operation: 'AI_UNSUPPORTED_OPERATION',
+  policy_denied: 'AI_POLICY_DENIED',
+}
 const OBJECT_ID = /^cyfile:[0-9a-f]{16,}$/
 
 /** JSON with sorted keys and no spaces: the text a cache key is the digest of. */
@@ -113,9 +122,19 @@ function capped(declared, max) {
   return typeof declared === 'number' && declared > 0 ? Math.min(declared, m) : m
 }
 
+/** An error as the bridge answers it: its `code` kept (AICC's refusal codes as the run's sub-codes); an error without a
+ * code is the macro's to handle. */
 function refusal(error) {
-  const code = typeof error?.code === 'string' ? error.code : null
+  const raw = typeof error?.code === 'string' ? error.code : null
+  const code = raw && Object.hasOwn(AICC_REFUSALS, raw) ? AICC_REFUSALS[raw] : raw
   return { error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) }
+}
+
+/** An Error with AICC's code of a failed answer or task (`{ code, message }`), when it has one. */
+function aiccFailure(text, error) {
+  const e = new Error(text)
+  if (typeof error?.code === 'string' && error.code) e.code = error.code
+  return e
 }
 
 /** Whether `url` is on one of the Zone's hosts (the host itself or a subdomain of it). */
@@ -157,20 +176,23 @@ function mediaRequest(kind, req) {
   if (typeof req.negative === 'string' && req.negative) out.negative_prompt = req.negative
   if (Number.isInteger(req.seed)) out.seed = req.seed
   if (kind === 'image') {
+    // the AI service normalizes and checks `size` and `aspect_ratio` (and that they agree); `size` goes where each
+    // operation reads it: on top for a new picture, in `output` for an edit of reference pictures
     if (req.aspect) out.aspect_ratio = String(req.aspect)
-    if (req.size) {
-      if (!/^\d+x\d+$/.test(String(req.size))) throw new Error('aiws.ai.image: size is WxH, such as 1024x1536')
-      out.size = String(req.size)
-    }
+    const size = req.size ? String(req.size).trim() : ''
     if (req.quality) out.quality = String(req.quality)
+    const output = {}
     if (req.format) {
       const media = FORMATS[String(req.format).toLowerCase()]
       if (!media) throw new Error(`aiws.ai.image: format is one of ${Object.keys(FORMATS).join(', ')}`)
-      out.output = { media_type: media }
+      output.media_type = media
     }
     const images = req.images === undefined || req.images === null ? [] : Array.isArray(req.images) ? req.images : [req.images]
     if (images.length > 8) throw new Error('aiws.ai.image: at most 8 reference images')
     if (images.length) out.images = images.map((x) => mediaRef(x, 'aiws.ai.image images'))
+    if (size && images.length) output.size = size
+    else if (size) out.size = size
+    if (Object.keys(output).length) out.output = output
     return out
   }
   const output = {}
@@ -195,6 +217,17 @@ function mediaRequest(kind, req) {
   }
   if (conditions.length) out.conditions = conditions
   return out
+}
+
+/** The shape (`W:H`) an image request asks for: its `aspect_ratio`, else the one its `size` (`WxH`) gives; none for a size
+ * tier (`2K`) or `auto`. A picture off it is cropped when it is imported. */
+export function askedAspect(request) {
+  const pair = (m) => {
+    const [w, h] = m ? [Number(m[1]), Number(m[2])] : [0, 0]
+    return w > 0 && h > 0 && w <= 0xffffffff && h <= 0xffffffff ? `${w}:${h}` : null
+  }
+  return pair(/^(\d+):(\d+)$/.exec(String(request.aspect_ratio ?? '').trim()))
+    ?? pair(/^(\d+)[xX*](\d+)$/.exec(String(request.size ?? request.output?.size ?? '').trim()))
 }
 
 /** The width and height the Workspace found in a staged picture. */
@@ -394,7 +427,7 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
       response = await aicc('helper.text_to_image', { ...request, logical_model: model, requirements: {}, disable: {} })
     }
     if (response?.status === 'succeeded') return response
-    if (response?.status === 'failed') throw new Error(`the AI service failed: ${JSON.stringify(response.error ?? response.message ?? response)}`)
+    if (response?.status === 'failed') throw aiccFailure(`the AI service failed: ${JSON.stringify(response.error ?? response.message ?? response)}`, response.error)
     const id = response?.task_id
     if (typeof id !== 'string' || typeof task !== 'function') throw new Error(`the AI service answered without a result: ${JSON.stringify(response).slice(0, 500)}`)
     const secs = Number(budget.media_timeout_secs) || DEFAULT_MEDIA_TIMEOUT_SECS
@@ -403,7 +436,7 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
       const t = await task(id)
       const rec = t && typeof t === 'object' && 'task' in t ? t.task : t
       if (rec?.phase === 'Terminal') {
-        if (rec.outcome !== 'Succeeded') throw new Error(`AICC task ${id} ${String(rec.outcome ?? 'failed').toLowerCase()}: ${rec.message ?? JSON.stringify(rec.error ?? null)}`)
+        if (rec.outcome !== 'Succeeded') throw aiccFailure(`AICC task ${id} ${String(rec.outcome ?? 'failed').toLowerCase()}: ${rec.error?.message ?? rec.message ?? JSON.stringify(rec.error ?? null)}`, rec.error)
         return taskOutput(rec) ?? {}
       }
       if (Date.now() > deadline) throw new Error(`AICC task ${id} is still running after ${secs} s`)
@@ -427,11 +460,17 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
       return { error: error.message }
     }
     const key = await sha256Hex(canonical({ kind, model, request }))
+    // a picture comes back in the shape asked for: cropped on import when it is not (a crop is never cut again)
+    const aspect = kind === 'image' ? askedAspect(request) : null
+    const shape = aspect ? { aspect } : undefined
     const hit = (await cacheGet([key]))[key]
     if (hit && typeof hit === 'object' && typeof hit.object_id === 'string') {
       // the same request made this before: stage it again for this run (it may have been applied, or have expired)
-      const staged = await importAsset(hit.object_id).catch(() => null)
-      if (staged) return { ...hit, media_type: staged.media_type ?? hit.media_type, size: staged.size ?? hit.size, ...dims(staged), cached: true }
+      const staged = await importAsset(hit.object_id, shape).catch(() => null)
+      if (staged) {
+        const original = staged.original?.object_id ?? hit.original_object_id
+        return { ...hit, object_id: staged.object_id ?? hit.object_id, media_type: staged.media_type ?? hit.media_type, size: staged.size ?? hit.size, ...dims(staged), ...(original ? { original_object_id: original } : {}), cached: true }
+      }
     }
     if (spent[kind] >= maxCalls) return { error: `the ${kind} budget of this run is spent: at most ${maxCalls} calls`, code: 'AI_BUDGET_EXCEEDED' }
     spent[kind] += 1
@@ -439,17 +478,19 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
     try {
       const got = mediaOf(kind, await generate(kind, model, request))
       if (got.missing) return { error: got.missing, code: 'AI_INVALID_ANSWER' }
-      const staged = await importAsset(got.obj_id)
+      const staged = await importAsset(got.obj_id, shape)
       out = { kind, object_id: staged.object_id ?? got.obj_id, media_type: staged.media_type ?? got.media_type, size: staged.size ?? null, ...dims(staged) }
+      if (typeof staged.original?.object_id === 'string') out.original_object_id = staged.original.object_id
+      // what AICC measured, where the Workspace read no size (a clip; a picture is the one staged, cropped or not)
       const m = got.metadata
       if (m && typeof m === 'object') {
         if (Number(m.duration_seconds) > 0) out.duration = Number(m.duration_seconds)
-        if (Number(m.width) > 0 && Number(m.height) > 0) Object.assign(out, { width: Number(m.width), height: Number(m.height) })
+        if (!(out.width > 0) && Number(m.width) > 0 && Number(m.height) > 0) Object.assign(out, { width: Number(m.width), height: Number(m.height) })
       }
     } catch (error) {
       const r = refusal(error)
       // AICC refuses a request no model of this Zone can honour before any cost: say what to change
-      if (/no_candidate_model/.test(r.error)) {
+      if (r.code === 'AI_NO_CANDIDATE_MODEL') {
         r.error += kind === 'video'
           ? ' — no video model of this Zone takes this request; try references instead of first_frame / last_frame (or the other way round), another duration, aspect or resolution'
           : ' — no image model of this Zone takes this request; try fewer reference images, another size or aspect'

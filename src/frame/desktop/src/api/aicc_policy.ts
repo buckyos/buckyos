@@ -44,16 +44,13 @@ export class PolicyApiError extends Error {
   }
 }
 
-/** An AICC kRPC failure with its wire code: AICC errors carry their structured JSON body (`AiccError`) after
- * the kRPC prefix. */
+/** An AICC kRPC failure with its wire code: every AICC error is a detailed kRPC error, its `code` beside the text and
+ * the whole `AiccError` as `data`; the text is never parsed. */
 export function toPolicyApiError(error: unknown): PolicyApiError {
-  const e = error as { message?: string; code?: unknown; data?: unknown }
-  const message = typeof e.message === 'string' ? e.message : ''
-  const start = message.indexOf('{')
-  const end = message.lastIndexOf('}')
-  let parsed: { code?: string; message?: string } | undefined
-  try { parsed = start >= 0 && end > start ? JSON.parse(message.slice(start, end + 1)) : undefined } catch { parsed = undefined }
-  return new PolicyApiError(parsed?.message ?? e.message ?? String(error), typeof e.code === 'string' ? e.code : parsed?.code, e.data ?? parsed)
+  const e = (typeof error === 'object' && error !== null ? error : {}) as { message?: unknown; code?: unknown; data?: unknown }
+  const aiccMessage = (e.data as { message?: unknown } | undefined)?.message
+  const message = typeof aiccMessage === 'string' ? aiccMessage : typeof e.message === 'string' ? e.message : String(error)
+  return new PolicyApiError(message, typeof e.code === 'string' ? e.code : undefined, e.data)
 }
 
 export interface EffectiveQuery { userId?: string; appId?: string; draft?: PolicyDraft }

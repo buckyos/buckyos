@@ -313,14 +313,45 @@ fn encode_user_parts(
         .iter()
         .map(|block| match block {
             AiContent::Text { text } => Ok(json!({"text": text})),
-            AiContent::Image { source } | AiContent::Document { source, .. } => {
-                resource_part(source, context)
+            AiContent::Image { source } => resource_part(source, context),
+            AiContent::Document { source, title } => {
+                document_part(source, title.as_deref(), context)
             }
             _ => Err(ProtocolError::invalid_request(
                 "Gemini user content only accepts text, images and documents",
             )),
         })
         .collect()
+}
+
+/// A canonical document as an inline or file part; a document (anything that
+/// is not image, audio or video) carries its title as the part's
+/// `displayName`, the name the model refers to it by.
+fn document_part(
+    source: &buckyos_api::ResourceRef,
+    title: Option<&str>,
+    context: &CodecContext,
+) -> ProtocolResultValue<Value> {
+    let mut part = resource_part(source, context)?;
+    let Some(title) = title else {
+        return Ok(part);
+    };
+    let key = if part.get("inlineData").is_some() {
+        "inlineData"
+    } else {
+        "fileData"
+    };
+    if let Some(blob) = part.get_mut(key).and_then(Value::as_object_mut) {
+        let media = blob
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .and_then(|mime| mime.split('/').next())
+            .is_some_and(|kind| matches!(kind, "image" | "audio" | "video"));
+        if !media {
+            blob.insert("displayName".to_string(), json!(title));
+        }
+    }
+    Ok(part)
 }
 
 fn encode_model_parts(
@@ -367,8 +398,9 @@ fn encode_model_parts(
     for block in &message.content {
         match block {
             AiContent::Text { text } => parts.push(json!({"text": text})),
-            AiContent::Image { source } | AiContent::Document { source, .. } => {
-                parts.push(resource_part(source, context)?);
+            AiContent::Image { source } => parts.push(resource_part(source, context)?),
+            AiContent::Document { source, title } => {
+                parts.push(document_part(source, title.as_deref(), context)?);
             }
             AiContent::ToolUse {
                 call_id,
@@ -443,9 +475,9 @@ fn encode_function_response(
     for item in content {
         match item {
             AiToolResultContent::Text { text: value } => text.push(value.as_str()),
-            AiToolResultContent::Image { source }
-            | AiToolResultContent::Document { source, .. } => {
-                parts.push(resource_part(source, context)?)
+            AiToolResultContent::Image { source } => parts.push(resource_part(source, context)?),
+            AiToolResultContent::Document { source, title } => {
+                parts.push(document_part(source, title.as_deref(), context)?)
             }
         }
     }
@@ -737,6 +769,8 @@ fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
         image_input_tokens: modality("promptTokensDetails", "IMAGE"),
         audio_output_tokens: modality("candidatesTokensDetails", "AUDIO"),
         image_output_tokens: modality("candidatesTokensDetails", "IMAGE"),
+        video_input_tokens: modality("promptTokensDetails", "VIDEO"),
+        video_output_tokens: modality("candidatesTokensDetails", "VIDEO"),
         request_units: None,
         ..AiUsage::default()
     }))
@@ -1234,7 +1268,7 @@ mod tests {
         );
         assert_eq!(
             body["contents"][0]["parts"][2],
-            json!({"fileData":{"fileUri":"https://example.com/a.pdf","mimeType":"application/pdf"}})
+            json!({"fileData":{"fileUri":"https://example.com/a.pdf","mimeType":"application/pdf","displayName":"a"}})
         );
         assert_eq!(
             body["tools"][0]["functionDeclarations"][0],
@@ -1644,6 +1678,49 @@ mod tests {
         assert_eq!(
             output.value,
             json!({"text":"page one","pages":[],"artifacts":{}})
+        );
+    }
+
+    #[test]
+    fn documents_name_only_true_documents_and_usage_counts_video() {
+        let request = LlmChatInvokeRequest::new(
+            "gemini-test@google",
+            vec![AiMessage::new(
+                AiRole::User,
+                ["audio/wav", "video/mp4", "image/png", "text/plain"]
+                    .into_iter()
+                    .map(|mime| AiContent::Document {
+                        source: ResourceRef::base64(mime.to_string(), STANDARD.encode(b"x")),
+                        title: Some("named".to_string()),
+                    })
+                    .collect(),
+            )],
+        );
+        let wire = encode(&input(request, &[]), &context()).unwrap();
+        let parts = body(&wire)["contents"][0]["parts"].clone();
+        for (index, named) in [false, false, false, true].into_iter().enumerate() {
+            assert_eq!(
+                parts[index]["inlineData"].get("displayName").is_some(),
+                named,
+                "part {index}"
+            );
+        }
+        let usage = decode_usage(Some(&json!({
+            "promptTokenCount": 300,
+            "candidatesTokenCount": 10,
+            "promptTokensDetails": [
+                {"modality":"TEXT","tokenCount":50},
+                {"modality":"VIDEO","tokenCount":250}
+            ],
+            "candidatesTokensDetails": [{"modality":"TEXT","tokenCount":10}]
+        })))
+        .unwrap()
+        .unwrap();
+        assert_eq!(usage.video_input_tokens, Some(250));
+        assert_eq!(
+            usage.video_output_tokens,
+            Some(0),
+            "listed modalities without video count zero"
         );
     }
 }

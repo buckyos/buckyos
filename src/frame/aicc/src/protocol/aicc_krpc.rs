@@ -794,8 +794,8 @@ pub(crate) struct UpstreamFailure {
 
 impl UpstreamFailure {
     /// The failure of a kRPC answer (`error` + `code` [+ `data`]): the AICC
-    /// error from `data` (policy refusals) or from the JSON the error text
-    /// carries (every other AICC error).
+    /// error from `data` (every AICC error), or from the JSON the error text
+    /// carries (an older upstream that sent only policy refusals with `data`).
     pub(crate) fn from_response(value: &Value) -> Option<Self> {
         let text = value.get("error")?.as_str()?.to_owned();
         let error = value

@@ -310,9 +310,12 @@ pub(crate) trait CredentialResolver: Send + Sync {
         reference: &CredentialReference,
     ) -> ProviderResult<ResolvedCredential>;
 
-    /// The Provider refused the credential: a dynamic login logs in again on
-    /// the next resolve; a static secret stays as it is.
-    async fn invalidate(&self, _reference: &CredentialReference) {}
+    /// The Provider refused the credential: a dynamic login is retired and
+    /// signs in again on the next resolve (`true`); a static secret stays as
+    /// it is (`false`), so signing in again cannot help.
+    async fn invalidate(&self, _reference: &CredentialReference) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]

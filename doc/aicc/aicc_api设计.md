@@ -680,7 +680,7 @@ JSON 形态（注意图片块是 `type:image` + `source`，不再是 `type:resou
 }
 ```
 
-其中 `media_type` 通用于文本、图片、音频和视频；`size` 仅用于图片；`sample_rate` 仅用于音频；`fps` 仅用于视频。
+其中 `media_type` 通用于文本、图片、音频和视频；`size` 仅用于图片（文生图的尺寸写在顶层 `size`，见 §8.0）；`sample_rate` 仅用于音频；`fps` 仅用于视频。
 
 ### 3.4 Usage
 
@@ -696,6 +696,7 @@ JSON 形态（注意图片块是 `type:image` + `source`，不再是 `type:resou
   "audio_seconds": 12.4,
   "video_seconds": 8,
   "request_units": 1,
+  "reported_cost": 0.0123,
   "cost": {
     "amount": 0.0123,
     "currency": "USD"
@@ -703,10 +704,19 @@ JSON 形态（注意图片块是 `type:image` + `source`，不再是 `type:resou
 }
 ```
 
-这些字段都是可选字段，但成功结果必须至少包含一种用量。厂商直接返回的实际金额写入
-`cost`，币种不可省略；否则执行层使用固定在任务上的定价快照计算金额。缓存读取 token
-按 `cache_input_token` 结算，没有缓存价时回退普通输入价。媒体 provider 在响应可确认时
-上报实际图片数或音视频秒数，无法从响应确认时仅保留 `request_units`，不猜测时长。
+这些字段都是可选字段，但成功结果必须至少包含一种用量。完整字段以 `buckyos_api::AiUsage`
+为准：token 各维度（缓存读写、推理、音频 / 图片 / 视频输入输出 token），`image_units`、
+`audio_seconds`、`video_seconds`、`reference_images`、`request_units`、`characters`，
+算力秒 `compute_seconds`、百万像素 `megapixels`，以及 `reported_cost`、`cost`。
+
+厂商在响应里报出的费用，协议客户端只写进 `reported_cost`（一个数，不带币种）；币种和语义来自
+Provider Rules 的 Provider 级 `reported_cost {currency, semantics}` 声明，没有声明的 Provider 报的数不计入。
+`cost` 由执行层在完成时写入：有声明时取 `reported_cost`，否则用固定在任务上的定价快照按用量计算；
+Credit 再按价目表条目（优先）或 `credit_rates` 折算，见 [aicc_user_policy.md](aicc_user_policy.md) §3。
+视频 token 包含在输入 / 输出 token 里，按普通 token 价计（`Pricing` 没有视频 token 单独的费率）。
+缓存读取 token 按 `cache_input_token` 结算，没有缓存价时回退普通输入价。媒体 provider 在响应可确认时
+上报实际图片数或音视频秒数；语音识别的协议没给时长时，执行层用输入音频实测的时长补上
+（字节不在本进程、按 URL 交给 Provider 时不补），其余情况仅保留 `request_units`，不猜测时长。
 
 ### 3.5 Bounding Box
 
@@ -1019,6 +1029,44 @@ Response mapping：结果直接放入 typed `RerankResponse.results`；每项保
 
 ## 8. Image API
 
+### 8.0 参数位置、尺寸写法与各渠道的映射
+
+| 参数 | 文生图（`images.generate`、`helper.text_to_image`） | 图生图（`image.img2img`） |
+|---|---|---|
+| 提示词 | `prompt` | `prompt` |
+| 参考图 | 无 | `images` |
+| 尺寸 | 顶层 `size` | `output.size` |
+| 比例 | `aspect_ratio` | `aspect_ratio` |
+| 负面提示词、质量、种子 | `negative_prompt`、`quality`、`seed` | 同左 |
+| 张数、风格 | `n`、`style` | 无 |
+| 变换强度 | 无 | `strength` |
+| 输出格式 | `output.media_type` | 同左 |
+
+**尺寸写法在契约入口统一规整一次**：服务端收到的请求都经 `AiccCall::from_method_and_params` 进入各类型的 `from_json`（`buckyos-api` 的 `aicc_client.rs`），在那里规整；SDK 发送前不重复校验，协议客户端只看到规范值，只负责转成自家的 wire 写法（例如百炼的 `W*H`）。
+
+- `size`、`output.size`：`WxH`、`WXH`、`W*H`（正整数）统一成小写的 `WxH`；K 档位统一成大写（`2k` → `2K`，可带一位小数，如 `0.5K`）；`auto` 原样保留。其它写法（包括不带 K 的单个数字）报 `invalid_request`，`details.field` 是 `/size` 或 `/output/size`。文生图的 `output.size` 也照此规整，但协议客户端只读文生图的顶层 `size`。
+- `aspect_ratio`：`W:H`，两边是 1–100 的整数，约分前后都接受（`16:9`、`32:18`），原样保留，不改写。其它写法报 `invalid_request`，`details.field` 是 `/aspect_ratio`。
+- 同时给了像素尺寸和 `aspect_ratio` 时，两者比例的相对误差（|W/H − w/h| ÷ (w/h)）超过 5% 报 `invalid_request`：`details.field` 是尺寸所在的字段，`details.expected.aspect_ratio` 是要求的比例，`details.actual` 是规整后的尺寸。K 档位和 `auto` 不表示比例，不参与比较。
+
+**可选调参项**（`quality`、`seed`、`negative_prompt`、`aspect_ratio`、`strength`、`style`、`n`）：渠道不支持就忽略并打 warn，不报错（[how_to_add_provider.md](maintenance/how_to_add_provider.md) 的可选参数规则）。参数不参与路由筛选，也不触发换模型。取值是否被某个模型接受由模型决定（例如质量档位），AICC 不枚举；上游拒绝时返回真实错误。`output.media_type` 是输出格式契约，不支持时仍然报错。
+
+各内置渠道的映射（以协议客户端代码和 wire 快照为准；只列图片两个 API 类型）：
+
+| 渠道 | 文生图 | 图生图 | 依据 |
+|---|---|---|---|
+| OpenAI Images API | `size`、`quality`、`style`、`n`、`output_format`；忽略 `aspect_ratio`、`seed`、`negative_prompt` | `images/edits`：`size`（来自 `output.size`）、`quality`、`output_format`；忽略 `aspect_ratio`、`seed`、`negative_prompt`、`strength` | [images/edit](https://developers.openai.com/api/reference/resources/images/methods/edit) |
+| OpenAI Responses `image_generation` 工具 | 工具的 `size`、`quality`、`output_format`；忽略 `aspect_ratio`、`seed`、`negative_prompt`、`style`、`n` ≠ 1 | `action: edit`，同左；另忽略 `strength` | [responses/create](https://developers.openai.com/api/reference/resources/responses/methods/create) |
+| OpenRouter Image API | `size`、`aspect_ratio`、`quality`、`seed`、`n`、`output_format`；`size` 是像素时不发 `aspect_ratio`（像素为准，比例不完全一致会被上游拒绝）；忽略 `negative_prompt`、`style` | `input_references` 加同左各项；忽略 `negative_prompt`、`strength` | [images](https://openrouter.ai/docs/api/api-reference/images/generate-an-image) |
+| 豆包 Seedream | `size`（K 档位或 `WxH`，Seedream 自己的写法）；只给 `aspect_ratio` 时按客户端里的比例表换成像素，表里没有的比例忽略；忽略 `seed`、`quality`、`negative_prompt`、`style` | 同左，尺寸来自 `output.size`；忽略 `seed`、`quality`、`negative_prompt`、`strength` | [图片生成 API](https://docs.volcengine.com/docs/82379/1541523) |
+| 百炼 Qwen-Image（`image-generation` 异步任务；图生图另有同步的 `multimodal-generation`） | `parameters` 的 `size`（`W*H`）、`n`、`seed`、`negative_prompt`；忽略 `aspect_ratio`、`quality`、`style` | `parameters` 的 `size`（来自 `output.size`）、`seed`、`negative_prompt`；忽略 `aspect_ratio`、`quality`、`strength` | [图像编辑](https://www.alibabacloud.com/help/en/model-studio/qwen-image-edit-api)、[生成与编辑](https://help.aliyun.com/en/model-studio/qwen-image-generation-and-editing-api-reference) |
+| 百炼 `text2image/image-synthesis`（其余 qwen-image、万相文生图） | `input.negative_prompt`，`parameters` 的 `size`（`W*H`）、`n`、`seed` | 无 | — |
+| MiniMax `image_generation` | `aspect_ratio`、`n`、`seed`；忽略 `size`、`negative_prompt`、`quality`、`style` | `subject_reference` 加 `aspect_ratio`、`seed`；忽略 `output.size`、`negative_prompt`、`quality`、`strength` | [i2i](https://platform.minimax.io/docs/api-reference/image-generation-i2i) |
+| Gemini Interactions（`interactions.create`） | `response_format` 的 `image_size`（K 档位；`0.5K` 写成 Gemini 的 `512`）、`aspect_ratio`（约分后发）、`mime_type`（只有 `image/jpeg`），`generation_config.seed`；`auto` 不发；忽略像素尺寸 `WxH`（Gemini 只收档位）、`negative_prompt`、`quality`、`style`、`n` ≠ 1、文生图的 `output.size` | 同左，档位来自 `output.size`；忽略像素尺寸、`negative_prompt`、`quality`、`strength` | [create interaction](https://ai.google.dev/api/interactions-api)（`ImageResponseFormat`） |
+| fal Queue | 透传：canonical 字段按原名放在顶层（`n` 改名 `num_images`），`output` 不发 | 透传，`images` 改名 `image_urls` | fal 没有写明对模型不认识的字段如何处理 |
+| zone-aicc | 原样转发 canonical 请求 | 同左 | — |
+
+**AIWorkspace 按比例机械裁剪**：很多模型生成不了任意比例，AIWS 尊重已经花了 Token 的结果，比例不符时不重新生成、也不判失败。宏的 `aiws.ai.image` 给了 `aspect`，或者 `size` 是隐含比例的像素尺寸，而生成结果的实际比例与要求的相对误差超过 5%（算法同上）时，Workspace 服务在导入这一步（`asset.import_object` 的可选 `aspect`）把图片居中裁剪到要求的比例：只裁剪、不缩放；宏拿到的 `width` / `height` 是裁剪后的尺寸，结果里同时记下原图的 object id，原图不丢。没给比例、尺寸是 K 档位或 `auto`、误差在 5% 以内，都原样使用。缓存命中时用缓存的结果，不重新生成。
+
 ### 8.1 `images.generate`
 
 Request：
@@ -1029,14 +1077,16 @@ Request：
   "negative_prompt": "blurry, low quality",
   "n": 1,
   "aspect_ratio": "1:1",
+  "size": "1024x1024",
   "quality": "high",
   "seed": 12345,
   "output": {
-    "media_type": "image/png",
-    "size": "1024x1024"
+    "media_type": "image/png"
   }
 }
 ```
+
+尺寸写在顶层 `size`（`helper.text_to_image` 相同）。参数位置、尺寸写法和各渠道的映射见 §8.0。
 
 Response：
 
@@ -1074,12 +1124,19 @@ Request：
     }
   ],
   "prompt": "Change the background to a sunny beach.",
+  "negative_prompt": "text, watermark",
+  "aspect_ratio": "16:9",
+  "quality": "high",
+  "seed": 12345,
   "strength": 0.6,
   "output": {
-    "media_type": "image/png"
+    "media_type": "image/png",
+    "size": "2K"
   }
 }
 ```
+
+尺寸写在 `output.size`，顶层没有 `size`（按未知字段拒绝）。见 §8.0。
 
 Response：同 `images.generate`。
 
@@ -1914,7 +1971,7 @@ AICC 错误 payload schema：
 1. task data 固定写入 `task.data.aicc.error`。
 2. task event 的 error data 必须包含同一 payload，便于订阅方即时展示。
 3. `AiMethodResponse.status=failed` 且已创建 task 时，调用方应通过 `event_ref` 或 task data 获取该 payload。
-4. 早期 kRPC error 不创建 AICC task，使用 kRPC error body 表达。
+4. 早期 kRPC error 不创建 AICC task，以 kRPC 的详细错误表达：wire 上 `code` 是错误码，`data` 是同一 payload（整个 `AiccError`）。所有 AICC 错误都这样发出，调用方按 `code` 分支，不解析文本。
 
 建议错误码：
 
@@ -1930,6 +1987,7 @@ AICC 错误 payload schema：
 | `fallback_not_allowed` | 保留的错误码，当前路由不再产生；请求用 `policy.no_fallback` 关闭策略不算错误。 |
 | `provider_start_failed` | Provider 启动或提交失败。 |
 | `provider_error` | Provider 原生错误。 |
+| `unsupported_operation` | 所选模型不支持请求的操作或参数。修改参数，或者显式换一个模型；AICC 不自动换模型。 |
 | `unsupported_execution_mode` | 路由或选定 Adapter/operation 不支持请求的 canonical execution mode；不得静默切换模式。 |
 | `timeout` | 超时。 |
 | `budget_exceeded` | 成本或配额限制。 |

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use agent_tool::xllm::{RunStatus, REFUSED_CREDENTIALS};
+use agent_tool::xllm::{is_user_policy_refusal, RunStatus};
 use buckyos_api::AiUsage;
 use llm_context::error::{ErrorSource, LLMComputeError, ProviderFailure};
 use llm_context::outcome::{ContextOutput, LLMContextOutcome};
@@ -798,10 +798,12 @@ async fn interpret_outcome(
             next.error = Some(match &error {
                 // doc/aicc/aicc_user_policy.md §6: the session learns only
                 // that the Agent is limited; limits and balances stay with its owner.
+                // Other refusals (no model can serve the request, unsupported
+                // parameters, a denied caller, credentials) are ordinary errors.
                 LLMComputeError::Provider {
                     failure: ProviderFailure::Refused { code },
                     ..
-                } if code != REFUSED_CREDENTIALS => json!({
+                } if is_user_policy_refusal(code) => json!({
                     "kind": AI_QUOTA_ERROR_KIND,
                     "refusal": code,
                     "message": "the AI service refused the call under the AI policy of the Agent's owner",

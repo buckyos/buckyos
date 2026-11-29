@@ -8,8 +8,8 @@ use super::{
     HttpResponse, NativeTaskCodec, NativeTaskHandle, NativeTaskInput, NativeTaskOperation,
     NativeTaskOutput, NativeTaskState, OperationBinding, OperationCodec, OperationDescriptor,
     ProtocolError, ProtocolErrorKind, ProtocolEvent, ProtocolExecution, ProtocolOutput,
-    ProtocolResultValue, ProtocolStream, ProviderArtifactRef, SseConfig,
-    SseFrame, StreamingHttpResponse,
+    ProtocolResultValue, ProtocolStream, ProviderArtifactRef, SseConfig, SseFrame,
+    StreamingHttpResponse,
 };
 use crate::video::VideoScenario;
 use async_trait::async_trait;
@@ -700,11 +700,7 @@ fn encode_interaction_content(
             AiContent::Text { text } => Ok(json!({"type":"text", "text":text})),
             AiContent::Image { source } => encode_resource(source, "image", call.context),
             AiContent::Document { source, title } => {
-                let mut value = encode_resource(source, "document", call.context)?;
-                if let (Some(title), Some(object)) = (title, value.as_object_mut()) {
-                    object.insert("display_name".to_string(), Value::String(title.clone()));
-                }
-                Ok(value)
+                encode_document(source, title.as_deref(), call.context)
             }
             AiContent::ToolUse { .. } | AiContent::Thinking { .. } => {
                 Err(ProtocolError::invalid_request(
@@ -774,11 +770,7 @@ fn encode_assistant_steps(
                 model_content.push(encode_resource(source, "image", call.context)?);
             }
             AiContent::Document { source, title } => {
-                let mut value = encode_resource(source, "document", call.context)?;
-                if let (Some(title), Some(object)) = (title, value.as_object_mut()) {
-                    object.insert("display_name".to_string(), Value::String(title.clone()));
-                }
-                model_content.push(value);
+                model_content.push(encode_document(source, title.as_deref(), call.context)?);
             }
             AiContent::ToolUse {
                 call_id,
@@ -860,11 +852,7 @@ fn encode_tool_result(
             AiToolResultContent::Text { text } => Ok(json!({"type":"text", "text":text})),
             AiToolResultContent::Image { source } => encode_resource(source, "image", call.context),
             AiToolResultContent::Document { source, title } => {
-                let mut value = encode_resource(source, "document", call.context)?;
-                if let (Some(title), Some(object)) = (title, value.as_object_mut()) {
-                    object.insert("display_name".to_string(), Value::String(title.clone()));
-                }
-                Ok(value)
+                encode_document(source, title.as_deref(), call.context)
             }
         })
         .collect()
@@ -921,7 +909,7 @@ fn encode_vision_ocr(
 ) -> ProtocolResultValue<()> {
     body.insert("input".to_string(), Value::Array(vec![
         json!({"type":"text", "text":"Extract all text from this document and return structured OCR JSON."}),
-        encode_resource(&request.document, resource_kind(&request.document, "document"), call.context)?,
+        encode_resource(&request.document, resource_kind(&request.document, "document", call.context), call.context)?,
     ]));
     body.insert(
         "response_format".to_string(),
@@ -1082,26 +1070,30 @@ fn encode_text_to_image(
     body: &mut Map<String, Value>,
 ) -> ProtocolResultValue<()> {
     body.insert("input".to_string(), Value::String(request.prompt.clone()));
-    let mut response_format = image_response_format(request.output.as_ref())?;
-    let mut config = Map::new();
-    if let Some(ratio) = &request.aspect_ratio {
-        response_format.insert("aspect_ratio".to_string(), ratio.clone().into());
-    }
-    if let Some(seed) = request.seed {
-        config.insert("seed".to_string(), seed.into());
-    }
     context.ignore_unsupported_options(
         "Gemini Interactions image",
-        &[("n", request.n.is_some_and(|n| n != 1))],
+        &[
+            ("n", request.n.is_some_and(|n| n != 1)),
+            ("negative_prompt", request.negative_prompt.is_some()),
+            ("quality", request.quality.is_some()),
+            ("style", request.style.is_some()),
+            (
+                "output.size",
+                request
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| output.size.is_some()),
+            ),
+        ],
     );
-    body.insert(
-        "response_format".to_string(),
-        Value::Object(response_format),
-    );
-    if !config.is_empty() {
-        body.insert("generation_config".to_string(), Value::Object(config));
-    }
-    Ok(())
+    apply_image_options(
+        body,
+        request.output.as_ref(),
+        request.size.as_deref(),
+        request.aspect_ratio.as_deref(),
+        request.seed,
+        context,
+    )
 }
 
 fn encode_image_to_image(
@@ -1119,32 +1111,75 @@ fn encode_image_to_image(
         input.push(encode_resource(image, "image", call.context)?);
     }
     body.insert("input".to_string(), Value::Array(input));
-    body.insert(
-        "response_format".to_string(),
-        Value::Object(image_response_format(request.output.as_ref())?),
+    call.context.ignore_unsupported_options(
+        "Gemini Interactions image edit",
+        &[
+            ("negative_prompt", request.negative_prompt.is_some()),
+            ("quality", request.quality.is_some()),
+            ("strength", request.strength.is_some()),
+        ],
     );
-    Ok(())
+    apply_image_options(
+        body,
+        request.output.as_ref(),
+        request
+            .output
+            .as_ref()
+            .and_then(|output| output.size.as_deref()),
+        request.aspect_ratio.as_deref(),
+        request.seed,
+        call.context,
+    )
 }
 
-fn image_response_format(
+/// Image output options of both image API types. `size` is the contract's
+/// canonical spelling (lowercase `WxH`, an uppercase `K` tier or `auto`);
+/// Interactions only takes tiers (`512` for half a K), so an exact pixel size
+/// is dropped with a warning and `auto` leaves the choice to the model.
+fn apply_image_options(
+    body: &mut Map<String, Value>,
     output: Option<&buckyos_api::AiOutputOptions>,
-) -> ProtocolResultValue<Map<String, Value>> {
+    size: Option<&str>,
+    aspect_ratio: Option<&str>,
+    seed: Option<u64>,
+    context: &CodecContext,
+) -> ProtocolResultValue<()> {
     let mut format = Map::from_iter([("type".to_string(), json!("image"))]);
-    if let Some(output) = output {
-        if let Some(mime) = &output.media_type {
-            if mime != "image/jpeg" {
-                return Err(ProtocolError::new(
-                    ProtocolErrorKind::UnsupportedOperation,
-                    "Gemini Interactions image response format only supports image/jpeg",
-                ));
-            }
-            format.insert("mime_type".to_string(), json!(mime));
+    if let Some(mime) = output.and_then(|output| output.media_type.as_ref()) {
+        if mime != "image/jpeg" {
+            return Err(ProtocolError::new(
+                ProtocolErrorKind::UnsupportedOperation,
+                "Gemini Interactions image response format only supports image/jpeg",
+            ));
         }
-        if let Some(size) = &output.size {
-            format.insert("image_size".to_string(), json!(size));
-        }
+        format.insert("mime_type".to_string(), json!(mime));
     }
-    Ok(format)
+    let tier = size.filter(|size| *size != "auto" && size.ends_with('K'));
+    context.ignore_unsupported_options(
+        "Gemini Interactions image",
+        &[(
+            "size",
+            size.is_some_and(|size| size != "auto") && tier.is_none(),
+        )],
+    );
+    if let Some(tier) = tier {
+        let tier = if tier == "0.5K" { "512" } else { tier };
+        format.insert("image_size".to_string(), json!(tier));
+    }
+    if let Some(ratio) = aspect_ratio {
+        let ratio = buckyos_api::parse_aspect_ratio(ratio)
+            .map(|(width, height)| {
+                let (width, height) = buckyos_api::reduce_ratio(width, height);
+                format!("{width}:{height}")
+            })
+            .unwrap_or_else(|| ratio.to_string());
+        format.insert("aspect_ratio".to_string(), json!(ratio));
+    }
+    body.insert("response_format".to_string(), Value::Object(format));
+    if let Some(seed) = seed {
+        body.insert("generation_config".to_string(), json!({"seed": seed}));
+    }
+    Ok(())
 }
 
 fn encode_tts(
@@ -1389,6 +1424,18 @@ fn apply_interaction_parameters(
                 "resolved Gemini parameter `{name}` is not supported"
             )));
         }
+        // Rule options (thinking level, speech config) fill the request's own
+        // generation_config; they must not drop its max tokens, seed or stops.
+        if name == "generation_config" {
+            if let (Some(Value::Object(request)), Value::Object(options)) =
+                (body.get_mut(name), value)
+            {
+                for (key, option) in options {
+                    request.entry(key.clone()).or_insert_with(|| option.clone());
+                }
+                continue;
+            }
+        }
         body.insert(name.clone(), value.clone());
     }
     if let Some(value) = parameters.get(features::WEB_SEARCH) {
@@ -1490,6 +1537,19 @@ fn validate_response_format(format: &Map<String, Value>) -> ProtocolResultValue<
     Ok(())
 }
 
+/// A canonical document block in the content type its MIME names. Content
+/// blocks carry no title field in the Interactions schema, so a title is
+/// dropped with a warning.
+fn encode_document(
+    source: &ResourceRef,
+    title: Option<&str>,
+    context: &CodecContext,
+) -> ProtocolResultValue<Value> {
+    context
+        .ignore_unsupported_options("Gemini Interactions content", &[("title", title.is_some())]);
+    encode_resource(source, resource_kind(source, "document", context), context)
+}
+
 fn encode_resource(
     source: &ResourceRef,
     kind: &str,
@@ -1501,6 +1561,27 @@ fn encode_resource(
             return Ok(provider_artifact_resource(kind, artifact_id));
         }
     }
+    let mut value = encode_resource_payload(source, kind, context)?;
+    // Raw audio is only decodable with its sampling format, which travels with
+    // a stored object when the Provider that produced it stated one.
+    if kind == "audio" {
+        if let Ok(resource) = context.materialized_resource(source) {
+            if let Some(sample_rate) = resource.audio_sample_rate {
+                value["sample_rate"] = json!(sample_rate);
+            }
+            if let Some(channels) = resource.audio_channels {
+                value["channels"] = json!(channels);
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn encode_resource_payload(
+    source: &ResourceRef,
+    kind: &str,
+    context: &CodecContext,
+) -> ProtocolResultValue<Value> {
     // Materialization may have handed this resource over as a URL because the
     // protocol takes one (`ResourceInputForm`). The object's own MIME is used
     // as the label, since the request carries no payload to sniff.
@@ -1540,12 +1621,20 @@ fn provider_artifact_resource(kind: &str, artifact_id: &str) -> Value {
     Value::Object(resource)
 }
 
-fn resource_kind<'a>(source: &ResourceRef, fallback: &'a str) -> &'a str {
+/// The Interactions content type for a resource, by its MIME: a Named Object
+/// (or a URL without a hint) is labelled with the MIME materialization found.
+fn resource_kind<'a>(source: &ResourceRef, fallback: &'a str, context: &CodecContext) -> &'a str {
     let mime = match source {
         ResourceRef::Url { mime_hint, .. } => mime_hint.as_deref(),
         ResourceRef::Base64 { mime, .. } => Some(mime.as_str()),
         ResourceRef::NamedObject { .. } => None,
-    };
+    }
+    .or_else(|| {
+        context
+            .materialized_resource(source)
+            .ok()
+            .map(|resource| resource.mime.as_str())
+    });
     match mime.and_then(|mime| mime.split('/').next()) {
         Some("image") => "image",
         Some("audio") => "audio",
@@ -1795,6 +1884,18 @@ fn apply_embedding_parameters(
     Ok(())
 }
 
+/// `EmbeddingUsageMetadata.promptTokenDetails` entries of one modality.
+fn embedding_modality_tokens(usage: &Value, modality: &str) -> Option<u64> {
+    usage
+        .get("promptTokenDetails")?
+        .as_array()?
+        .iter()
+        .filter(|entry| entry.get("modality").and_then(Value::as_str) == Some(modality))
+        .try_fold(0u64, |total, entry| {
+            total.checked_add(entry.get("tokenCount")?.as_u64()?)
+        })
+}
+
 fn decode_embedding_usage(value: &Value) -> ProtocolResultValue<Option<AiUsage>> {
     let Some(usage) = value.get("usageMetadata") else {
         return Ok(None);
@@ -1821,8 +1922,12 @@ fn decode_embedding_usage(value: &Value) -> ProtocolResultValue<Option<AiUsage>>
         reference_images: None,
         request_units: None,
         characters: None,
-        audio_input_tokens: None,
-        image_input_tokens: None,
+        video_input_tokens: embedding_modality_tokens(usage, "VIDEO"),
+        video_output_tokens: None,
+        compute_seconds: None,
+        megapixels: None,
+        audio_input_tokens: embedding_modality_tokens(usage, "AUDIO"),
+        image_input_tokens: embedding_modality_tokens(usage, "IMAGE"),
         audio_output_tokens: None,
         image_output_tokens: None,
         reported_cost: None,
@@ -1840,15 +1945,25 @@ fn normalize_interaction(value: &Value, api_type: ApiType) -> ProtocolResultValu
         .ok_or_else(|| {
             ProtocolError::invalid_response("Gemini interaction response is missing status")
         })?;
-    if matches!(status, "failed" | "cancelled" | "canceled" | "incomplete") {
-        return Err(interaction_failure(value));
+    // A text turn cut short by `max_output_tokens` (`incomplete`) or by the
+    // single-request output cap (`requires_continuation`) keeps what the model
+    // produced and was billed for; the status is its finish reason.
+    let truncated =
+        api_type == ApiType::Llm && matches!(status, "incomplete" | "requires_continuation");
+    if !truncated {
+        if matches!(status, "failed" | "cancelled" | "canceled" | "incomplete") {
+            return Err(interaction_failure(value));
+        }
+        if !matches!(status, "completed" | "requires_action") {
+            return Err(ProtocolError::invalid_response(
+                "Gemini immediate interaction has not reached a terminal status",
+            ));
+        }
     }
-    if !matches!(status, "completed" | "requires_action") {
-        return Err(ProtocolError::invalid_response(
-            "Gemini immediate interaction has not reached a terminal status",
-        ));
-    }
-    let outputs = interaction_outputs(value)?;
+    let outputs = match interaction_outputs(value) {
+        Err(_) if truncated => Vec::new(),
+        outputs => outputs?,
+    };
     let usage = decode_usage(value.get("usage"))?;
     match api_type {
         ApiType::Llm => normalize_llm(value, &outputs, usage),
@@ -2120,11 +2235,22 @@ fn normalize_media(
             .get("mime_type")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let mut metadata = provider_artifact_metadata(output);
+        if kind == "audio" {
+            let format = audio_format_metadata(output);
+            if !format.is_empty() {
+                metadata
+                    .get_or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .expect("artifact metadata is an object")
+                    .extend(format);
+            }
+        }
         artifacts.push(AiArtifact {
             name: format!("{kind}-{index}"),
             resource: resource.clone(),
             mime,
-            metadata: provider_artifact_metadata(output),
+            metadata,
         });
         resources.push(resource);
     }
@@ -2133,6 +2259,13 @@ fn normalize_media(
             "Gemini response has no {kind} output"
         )));
     }
+    let usage = if kind == "image" {
+        let mut usage = usage.unwrap_or_default();
+        usage.image_units = Some(resources.len() as u64);
+        Some(usage)
+    } else {
+        usage
+    };
     let value = if field == "images" {
         json!({"images":resources,"provider_states":[]})
     } else {
@@ -2455,6 +2588,8 @@ fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
         image_input_tokens: modality_tokens(object, "input_tokens_by_modality", "image"),
         audio_output_tokens: modality_tokens(object, "output_tokens_by_modality", "audio"),
         image_output_tokens: modality_tokens(object, "output_tokens_by_modality", "image"),
+        video_input_tokens: modality_tokens(object, "input_tokens_by_modality", "video"),
+        video_output_tokens: modality_tokens(object, "output_tokens_by_modality", "video"),
         reasoning_tokens: reasoning,
         request_units: None,
         ..AiUsage::default()
@@ -2474,6 +2609,24 @@ fn provider_artifact_metadata(output: &Value) -> Option<Value> {
         );
     }
     Some(Value::Object(metadata))
+}
+
+/// The sampling format an audio content block states (`sample_rate`,
+/// `channels`), kept so a stored raw-audio result can be sent back as input.
+fn audio_format_metadata(output: &Value) -> Map<String, Value> {
+    [
+        crate::resource::AUDIO_SAMPLE_RATE_ATTRIBUTE,
+        crate::resource::AUDIO_CHANNELS_ATTRIBUTE,
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        output
+            .get(field)
+            .and_then(Value::as_u64)
+            .filter(|value| *value > 0 && u32::try_from(*value).is_ok())
+            .map(|value| (field.to_string(), json!(value)))
+    })
+    .collect()
 }
 
 fn provider_artifact_ref(output: &Value) -> Option<ProviderArtifactRef> {
@@ -3140,6 +3293,10 @@ fn ensure_stream_success(response: &StreamingHttpResponse) -> ProtocolResultValu
     .with_retry_after(response.retry_after))
 }
 
+/// Both Gemini error envelopes: the Google RPC one of `generateContent`,
+/// `embedContent` and `predictLongRunning` (`code` is the HTTP status,
+/// `status` the gRPC name) and the Interactions one (`code` is a snake_case
+/// name, no `status`).
 pub(super) fn gemini_http_error(
     status: StatusCode,
     body: &[u8],
@@ -3149,7 +3306,11 @@ pub(super) fn gemini_http_error(
     let value: Option<Value> = serde_json::from_slice(body).ok();
     let code = value
         .as_ref()
-        .and_then(|value| value.pointer("/error/status"))
+        .and_then(|value| {
+            value
+                .pointer("/error/status")
+                .or_else(|| value.pointer("/error/code"))
+        })
         .and_then(Value::as_str)
         .unwrap_or("http_error");
     let message = value
@@ -4497,5 +4658,403 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!((pinned.completion_cost(&usage).unwrap().amount - 0.000332).abs() < 1e-12);
+    }
+
+    fn encoded_body(
+        canonical_request: AiccCall,
+        api_type: ApiType,
+        model: &str,
+        context: &CodecContext,
+    ) -> Value {
+        encode_interaction(
+            &CodecCall {
+                api_type,
+                input: &CodecInput {
+                    canonical_request,
+                    resolved_parameters: BTreeMap::from([(
+                        "provider_model_id".to_string(),
+                        json!(model),
+                    )]),
+                },
+                context,
+            },
+            api_type,
+        )
+        .unwrap()
+    }
+
+    fn text_to_image(params: Value) -> AiccCall {
+        let mut params = params;
+        params["exact_model"] = json!("image@google");
+        params["prompt"] = json!("draw");
+        AiccCall::ImagesGenerate(TextToImageInvokeRequest::from_json(params).unwrap())
+    }
+
+    fn image_to_image(params: Value) -> AiccCall {
+        let mut params = params;
+        params["exact_model"] = json!("image@google");
+        params["prompt"] = json!("edit");
+        params["images"] =
+            json!([{"kind":"base64","mime":"image/png","data_base64":STANDARD.encode(b"png")}]);
+        AiccCall::ImageToImage(ImageToImageRequest::from_json(params).unwrap())
+    }
+
+    #[test]
+    fn text_to_image_reads_the_top_level_size_as_an_image_tier() {
+        let ctx = context();
+        for (size, tier) in [
+            ("2k", Some("2K")),
+            ("4K", Some("4K")),
+            ("1K", Some("1K")),
+            ("0.5K", Some("512")),
+            ("auto", None),
+            ("1024x1024", None),
+        ] {
+            let body = encoded_body(
+                text_to_image(json!({"size": size})),
+                ApiType::ImageTextToImage,
+                "gemini-3.1-flash-image",
+                &ctx,
+            );
+            assert_eq!(
+                body["response_format"]
+                    .get("image_size")
+                    .and_then(Value::as_str),
+                tier,
+                "size {size}"
+            );
+            assert!(body["response_format"].get("size").is_none());
+        }
+        let body = encoded_body(
+            text_to_image(json!({
+                "output": {"size": "4K"},
+                "aspect_ratio": "32:18",
+                "seed": 9,
+                "negative_prompt": "blur",
+                "quality": "high",
+                "style": "flat",
+                "n": 2
+            })),
+            ApiType::ImageTextToImage,
+            "gemini-3.1-flash-image",
+            &ctx,
+        );
+        assert_eq!(
+            body["response_format"],
+            json!({"type":"image","aspect_ratio":"16:9"}),
+            "output.size is not a text-to-image field; the ratio is sent reduced"
+        );
+        assert_eq!(body["generation_config"], json!({"seed": 9}));
+        for ignored in ["negative_prompt", "quality", "style", "n"] {
+            assert!(body.get(ignored).is_none());
+        }
+    }
+
+    #[test]
+    fn image_to_image_maps_ratio_seed_and_tier_and_drops_the_rest() {
+        let ctx = context();
+        let body = encoded_body(
+            image_to_image(json!({
+                "aspect_ratio": "16:9",
+                "seed": 42,
+                "output": {"size": "2K", "media_type": "image/jpeg"},
+                "negative_prompt": "blur",
+                "quality": "high",
+                "strength": 0.6
+            })),
+            ApiType::ImageImageToImage,
+            "gemini-3.1-flash-image",
+            &ctx,
+        );
+        assert_eq!(
+            body["response_format"],
+            json!({"type":"image","aspect_ratio":"16:9","image_size":"2K","mime_type":"image/jpeg"})
+        );
+        assert_eq!(body["generation_config"], json!({"seed": 42}));
+        assert_eq!(body["input"].as_array().unwrap().len(), 2);
+        let body = encoded_body(
+            image_to_image(json!({"output": {"size": "1600x900"}})),
+            ApiType::ImageImageToImage,
+            "gemini-3.1-flash-image",
+            &ctx,
+        );
+        assert_eq!(body["response_format"], json!({"type":"image"}));
+        assert!(body.get("generation_config").is_none());
+    }
+
+    #[test]
+    fn rule_generation_config_fills_the_request_without_dropping_its_fields() {
+        let mut request =
+            LlmChatInvokeRequest::new("m@google", vec![AiMessage::text(AiRole::User, "hello")]);
+        request.max_output_tokens = Some(256);
+        request.seed = Some(3);
+        let body = encode_interaction(
+            &CodecCall {
+                api_type: ApiType::Llm,
+                input: &CodecInput {
+                    canonical_request: AiccCall::ChatCompletionsCreate(request.clone()),
+                    resolved_parameters: BTreeMap::from([
+                        ("provider_model_id".to_string(), json!("gemini-4-hydrogen")),
+                        (
+                            "generation_config".to_string(),
+                            json!({"thinking_level": "low", "seed": 5}),
+                        ),
+                    ]),
+                },
+                context: &context(),
+            },
+            ApiType::Llm,
+        )
+        .unwrap();
+        assert_eq!(
+            body["generation_config"],
+            json!({"max_output_tokens": 256, "seed": 3, "thinking_level": "low"})
+        );
+        request.max_output_tokens = None;
+        request.seed = None;
+        let body = encode_interaction(
+            &CodecCall {
+                api_type: ApiType::Llm,
+                input: &CodecInput {
+                    canonical_request: AiccCall::ChatCompletionsCreate(request),
+                    resolved_parameters: BTreeMap::from([
+                        ("provider_model_id".to_string(), json!("gemini-4-hydrogen")),
+                        (
+                            "generation_config".to_string(),
+                            json!({"thinking_level": "low"}),
+                        ),
+                    ]),
+                },
+                context: &context(),
+            },
+            ApiType::Llm,
+        )
+        .unwrap();
+        assert_eq!(body["generation_config"], json!({"thinking_level": "low"}));
+    }
+
+    #[test]
+    fn documents_use_the_content_type_their_mime_names() {
+        for (mime, kind) in [
+            ("audio/wav", "audio"),
+            ("video/mp4", "video"),
+            ("image/png", "image"),
+            ("application/pdf", "document"),
+        ] {
+            for form in 0..4 {
+                let mut ctx = context();
+                let source = match form {
+                    0 => ResourceRef::base64(mime.to_string(), STANDARD.encode(b"media")),
+                    1 => ResourceRef::url(
+                        "https://media.example/asset".to_string(),
+                        Some(mime.to_string()),
+                    ),
+                    _ => ResourceRef::named_object(ndn_lib::ObjId::new("chunk:123456").unwrap()),
+                };
+                if form >= 2 {
+                    let resource = if form == 3 {
+                        crate::protocol::MaterializedResource::from_url(
+                            "https://media.example/materialized",
+                            mime,
+                            None,
+                        )
+                    } else {
+                        crate::protocol::MaterializedResource::new(b"media".as_slice(), mime, None)
+                    };
+                    ctx.resources.insert(
+                        crate::resource::ResourceKey::from_ref(&source).into_string(),
+                        resource.unwrap(),
+                    );
+                }
+                let document = || AiContent::Document {
+                    source: source.clone(),
+                    title: Some("attachment".to_string()),
+                };
+                let call_input = CodecInput {
+                    canonical_request: AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+                        "m@google",
+                        vec![AiMessage::text(AiRole::User, "inspect")],
+                    )),
+                    resolved_parameters: BTreeMap::new(),
+                };
+                let call = CodecCall {
+                    api_type: ApiType::Llm,
+                    input: &call_input,
+                    context: &ctx,
+                };
+                let user = encode_interaction_content(&[document()], &call).unwrap();
+                let tool = encode_tool_result(
+                    &[AiToolResultContent::Document {
+                        source: source.clone(),
+                        title: Some("attachment".to_string()),
+                    }],
+                    &call,
+                )
+                .unwrap();
+                let mut history = Vec::new();
+                encode_assistant_steps(&[document()], &call, &mut history).unwrap();
+                for block in [&user[0], &tool[0], &history[0]["content"][0]] {
+                    assert_eq!(block["type"], kind, "MIME {mime}, form {form}");
+                    assert_eq!(block["mime_type"], mime, "MIME {mime}, form {form}");
+                    assert!(block.get("display_name").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raw_audio_format_survives_output_and_returns_with_a_stored_object() {
+        for inline in [true, false] {
+            let mut content =
+                json!({"type":"audio","mime_type":"audio/l16","sample_rate":24000,"channels":1});
+            if inline {
+                content["data"] = json!(STANDARD.encode([0u8; 4]));
+            } else {
+                content["uri"] = json!("https://media.example/out.pcm");
+            }
+            let output = normalize_media(&[content], None, "audio", "audio").unwrap();
+            let metadata = output.artifacts[0].metadata.clone().unwrap();
+            assert_eq!(metadata["sample_rate"], 24000);
+            assert_eq!(metadata["channels"], 1);
+            assert_eq!(
+                crate::resource::audio_format_attributes(Some(&metadata)),
+                Map::from_iter([
+                    ("channels".to_string(), json!(1)),
+                    ("sample_rate".to_string(), json!(24000)),
+                ])
+            );
+        }
+        let unstated = normalize_media(
+            &[json!({"type":"audio","mime_type":"audio/l16","data":STANDARD.encode([0u8; 4])})],
+            None,
+            "audio",
+            "audio",
+        )
+        .unwrap();
+        assert!(unstated.artifacts[0].metadata.is_none());
+
+        let source = ResourceRef::named_object(ndn_lib::ObjId::new("chunk:123456").unwrap());
+        for url in [false, true] {
+            let mut ctx = context();
+            let resource = if url {
+                crate::protocol::MaterializedResource::from_url(
+                    "https://media.example/out.pcm",
+                    "audio/l16",
+                    None,
+                )
+            } else {
+                crate::protocol::MaterializedResource::new([0u8; 4].as_slice(), "audio/l16", None)
+            }
+            .unwrap();
+            ctx.resources.insert(
+                crate::resource::ResourceKey::from_ref(&source).into_string(),
+                resource.clone().with_audio_format(Some(16000), Some(2)),
+            );
+            let encoded = encode_resource(&source, "audio", &ctx).unwrap();
+            assert_eq!(encoded["sample_rate"], 16000);
+            assert_eq!(encoded["channels"], 2);
+            assert_eq!(encoded["mime_type"], "audio/l16");
+            assert_eq!(encoded.get("uri").is_some(), url);
+            ctx.resources.insert(
+                crate::resource::ResourceKey::from_ref(&source).into_string(),
+                resource,
+            );
+            let encoded = encode_resource(&source, "audio", &ctx).unwrap();
+            assert!(encoded.get("sample_rate").is_none());
+            assert!(encoded.get("channels").is_none());
+        }
+    }
+
+    #[test]
+    fn usage_counts_video_modalities_images_and_embedding_modalities() {
+        let usage = decode_usage(Some(&json!({
+            "total_input_tokens": 300,
+            "total_output_tokens": 5792,
+            "total_tokens": 6092,
+            "input_tokens_by_modality": [
+                {"modality":"text","tokens":10},
+                {"modality":"image","tokens":40},
+                {"modality":"video","tokens":250}
+            ],
+            "output_tokens_by_modality": [{"modality":"video","tokens":5792}]
+        })))
+        .unwrap()
+        .unwrap();
+        assert_eq!(usage.video_input_tokens, Some(250));
+        assert_eq!(usage.video_output_tokens, Some(5792));
+        assert_eq!(usage.image_input_tokens, Some(40));
+
+        let images = normalize_media(
+            &[
+                json!({"type":"image","mime_type":"image/jpeg","data":STANDARD.encode(b"a")}),
+                json!({"type":"text","text":"here"}),
+                json!({"type":"image","mime_type":"image/jpeg","data":STANDARD.encode(b"b")}),
+            ],
+            None,
+            "image",
+            "images",
+        )
+        .unwrap();
+        assert_eq!(images.usage.unwrap().image_units, Some(2));
+
+        let usage = decode_embedding_usage(&json!({"usageMetadata":{
+            "promptTokenCount": 14,
+            "promptTokenDetails": [
+                {"modality":"TEXT","tokenCount":2},
+                {"modality":"IMAGE","tokenCount":3},
+                {"modality":"IMAGE","tokenCount":4},
+                {"modality":"AUDIO","tokenCount":2},
+                {"modality":"VIDEO","tokenCount":3}
+            ]
+        }}))
+        .unwrap()
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(14));
+        assert_eq!(usage.image_input_tokens, Some(7));
+        assert_eq!(usage.audio_input_tokens, Some(2));
+        assert_eq!(usage.video_input_tokens, Some(3));
+        assert_eq!(usage.output_tokens, Some(0));
+    }
+
+    #[test]
+    fn truncated_text_turns_keep_their_output_and_other_types_still_fail() {
+        for status in ["incomplete", "requires_continuation"] {
+            let interaction = json!({
+                "id":"interaction-1","status":status,
+                "steps":[{"type":"model_output","content":[{"type":"text","text":"partial"}]}],
+                "usage":{"total_input_tokens":4,"total_output_tokens":32768,"total_tokens":32772}
+            });
+            let output = normalize_interaction(&interaction, ApiType::Llm).unwrap();
+            assert_eq!(output.value["finish_reason"], status);
+            assert_eq!(output.value["message"]["content"][0]["text"], "partial");
+            assert_eq!(output.usage.unwrap().output_tokens, Some(32768));
+            let thinking_only =
+                json!({"id":"interaction-2","status":status,"usage":{"total_input_tokens":4}});
+            let output = normalize_interaction(&thinking_only, ApiType::Llm).unwrap();
+            assert_eq!(output.value["finish_reason"], status);
+        }
+        let incomplete = json!({"id":"interaction-3","status":"incomplete","outputs":[{"type":"text","text":"x"}]});
+        assert!(normalize_interaction(&incomplete, ApiType::ImageTextToImage).is_err());
+        assert!(normalize_interaction(&incomplete, ApiType::AudioSpeechRecognition).is_err());
+    }
+
+    #[test]
+    fn http_errors_read_both_gemini_envelopes() {
+        let interactions = gemini_http_error(
+            StatusCode::BAD_REQUEST,
+            br#"{"error":{"code":"parameter_unknown","message":"Unknown field"}}"#,
+            "request-1",
+            None,
+        );
+        assert!(interactions.message.contains("parameter_unknown"));
+        assert!(interactions.message.contains("Unknown field"));
+        let rpc = gemini_http_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            br#"{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"#,
+            "request-1",
+            None,
+        );
+        assert!(rpc.message.contains("RESOURCE_EXHAUSTED"));
+        assert_eq!(rpc.provider_code.as_deref(), Some("429"));
     }
 }

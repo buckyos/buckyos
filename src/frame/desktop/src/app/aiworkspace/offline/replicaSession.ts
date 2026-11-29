@@ -822,10 +822,11 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.wishStart'))
     return this.direct.procFiles(runId, attempt)
   }
-  async importObject(objId: string) {
+  async importObject(objId: string, aspect?: string) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.wishStart'))
-    const asset = await this.direct.importObject(objId)
+    const asset = await this.direct.importObject(objId, aspect)
     await this.noteAsset(asset)
+    if (asset.original) await this.noteAsset(asset.original)
     return asset
   }
   // presence and the work log (UI 框架 PRD K2, K3): the service's, never queued

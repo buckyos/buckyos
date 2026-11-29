@@ -5632,11 +5632,33 @@ pub const REFUSED_QUOTA_EXHAUSTED: &str = "quota_exhausted";
 pub const REFUSED_CREDIT_INSUFFICIENT: &str = "credit_insufficient";
 pub const REFUSED_RESOURCE_NOT_PERMITTED: &str = "resource_not_permitted";
 pub const REFUSED_ATTRIBUTION_UNAVAILABLE: &str = "attribution_unavailable";
+/// No configured model can serve the request (the Provider model inventory or
+/// the capabilities the request requires); AICC never switches models itself.
+pub const REFUSED_NO_CANDIDATE_MODEL: &str = "no_candidate_model";
+/// The model does not support the requested operation or parameters.
+pub const REFUSED_UNSUPPORTED_OPERATION: &str = "unsupported_operation";
+/// AICC denied the caller under its access rules (RBAC, API token, identity).
+pub const REFUSED_POLICY_DENIED: &str = "policy_denied";
 /// The service refused the caller's credentials (kRPC token errors, HTTP
 /// 401 / 403): a run paused on it resumes once the credential is fixed.
 pub const REFUSED_CREDENTIALS: &str = "credentials";
 
-/// AICC 用户策略的拒绝（doc/aicc/aicc_user_policy.md §6）；暂不可用的策略状态可以稍后重试。
+/// A refusal under the user's AI policy (doc/aicc/aicc_user_policy.md §6):
+/// a limit, the Credit balance or the visibility of a model, as opposed to a
+/// request no configured model can serve or a denied caller.
+pub fn is_user_policy_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        REFUSED_QUOTA_EXHAUSTED
+            | REFUSED_CREDIT_INSUFFICIENT
+            | REFUSED_RESOURCE_NOT_PERMITTED
+            | REFUSED_ATTRIBUTION_UNAVAILABLE
+    )
+}
+
+/// AICC 的拒绝：用户策略（doc/aicc/aicc_user_policy.md §6）、没有能服务这个请求的
+/// 模型、模型不支持所请求的操作或参数、调用方被拒绝；原样重试不会成功，即使标了
+/// `retriable`。暂不可用的策略状态可以稍后重试。
 fn aicc_refusal(code: AiccErrorCode) -> Option<ProviderFailure> {
     let refused = |code: &str| {
         Some(ProviderFailure::Refused {
@@ -5648,6 +5670,9 @@ fn aicc_refusal(code: AiccErrorCode) -> Option<ProviderFailure> {
         AiccErrorCode::CreditInsufficient => refused(REFUSED_CREDIT_INSUFFICIENT),
         AiccErrorCode::ResourceNotPermitted => refused(REFUSED_RESOURCE_NOT_PERMITTED),
         AiccErrorCode::AttributionUnavailable => refused(REFUSED_ATTRIBUTION_UNAVAILABLE),
+        AiccErrorCode::NoCandidateModel => refused(REFUSED_NO_CANDIDATE_MODEL),
+        AiccErrorCode::UnsupportedOperation => refused(REFUSED_UNSUPPORTED_OPERATION),
+        AiccErrorCode::PolicyDenied => refused(REFUSED_POLICY_DENIED),
         AiccErrorCode::QuotaUnavailable => Some(ProviderFailure::Transient),
         _ => None,
     }
@@ -9254,6 +9279,15 @@ impl XllmRun {
                         REFUSED_ATTRIBUTION_UNAVAILABLE => {
                             "the user whose AI resources this run uses cannot be determined".into()
                         }
+                        REFUSED_NO_CANDIDATE_MODEL => {
+                            "no configured model can serve this request; check the Provider model inventory and the capabilities the request requires".into()
+                        }
+                        REFUSED_UNSUPPORTED_OPERATION => {
+                            "the model does not support the requested operation or parameters; change the parameters, or explicitly choose another model".into()
+                        }
+                        REFUSED_POLICY_DENIED => {
+                            "the AI service denied this caller; check the caller's permission or API token, or ask an administrator".into()
+                        }
                         _ => "the AI service refused this call under its policy; do not retry right away".into(),
                     }),
                 ),
@@ -11763,6 +11797,55 @@ there]]></write_file>
             assert!(!record.recoverable);
             assert_eq!(record.kind, REFUSED_QUOTA_EXHAUSTED);
         }
+    }
+
+    #[tokio::test]
+    async fn aicc_routing_and_access_refusals_keep_distinct_recovery_conditions() {
+        for (code, reason, hint) in [
+            (
+                AiccErrorCode::NoCandidateModel,
+                REFUSED_NO_CANDIDATE_MODEL,
+                "model inventory",
+            ),
+            (
+                AiccErrorCode::UnsupportedOperation,
+                REFUSED_UNSUPPORTED_OPERATION,
+                "explicitly choose another model",
+            ),
+            (
+                AiccErrorCode::PolicyDenied,
+                REFUSED_POLICY_DENIED,
+                "permission",
+            ),
+        ] {
+            let mut refusal = AiccError::new(code, "request cannot be served");
+            refusal.retriable = true;
+            for error in aicc_error_both_ways(refusal).await {
+                assert!(
+                    matches!(&error, LLMComputeError::Provider {
+                        failure: ProviderFailure::Refused { code }, ..
+                    } if code == reason),
+                    "{error:?}"
+                );
+                let record = XllmRun::classify_error(&error, &ProviderConfig::default());
+                assert!(!record.recoverable, "{reason}");
+                assert_eq!(record.kind, reason);
+                let condition = record.condition.unwrap();
+                assert!(condition.contains(hint), "{reason}: {condition}");
+                // AICC never switches models (doc/aicc/aicc_router.md §9).
+                assert!(!condition.contains("automatic"), "{reason}: {condition}");
+            }
+            assert!(!is_user_policy_refusal(reason));
+        }
+        for code in [
+            REFUSED_QUOTA_EXHAUSTED,
+            REFUSED_CREDIT_INSUFFICIENT,
+            REFUSED_RESOURCE_NOT_PERMITTED,
+            REFUSED_ATTRIBUTION_UNAVAILABLE,
+        ] {
+            assert!(is_user_policy_refusal(code));
+        }
+        assert!(!is_user_policy_refusal(REFUSED_CREDENTIALS));
     }
 
     #[tokio::test]

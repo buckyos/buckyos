@@ -1778,6 +1778,7 @@
   "aiCenter.rules.variants": "Denk-Levels-Maps",
   "aiCenter.title": "KI-Zentrale",
   "aiCenter.usage.routeTraceAudit": "Prüfung der Streckenspur",
+  "aiCenter.usage.matchingTotal": "Summe der passenden Aufrufe",
   "aiCenter.usage.usageDetail": "Nutzungsdetails",
   "aiCenter.usecases.allGood": "Jeder Anwendungsfall hat ein eigenes Modell.",
   "aiCenter.usecases.chooseModel": "Modell wählen",

@@ -232,11 +232,11 @@ usage event 的完整表结构见 [aicc_usage_log_db_requirements.md](aicc_usage
 
 ## 5. Schema Version
 
-`aicc_schema_meta.schema_version` 当前为 `6`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。版本 4、5 升级时保留旧策略及其主体，版本 3 保留用量历史并清理旧额度表。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
+`aicc_schema_meta.schema_version` 当前为 `7`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。版本 4、5 升级时保留旧策略及其主体，版本 3 保留用量历史并清理旧额度表；版本 3 到 6 都在同一次升级里给 `aicc_usage_event` 加上各计量维度的列（版本 7），旧事件的这些列为空，维度只留在 `usage_json` 里。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
 
 `finance_snapshot_json` 仍是权威数据，普通列是写入时生成且可直接信任的查询投影，读取时不反向解析 JSON，也不做双份校验。
 
-`usage.query` 的时间、身份、模型、Provider、method 等过滤条件、事件游标和页大小均进入 SQL；summary、group 和 time bucket 由数据库基于 typed projection 聚合，只将聚合行和请求页返回进程，不再先加载全部命中事件。
+`usage.query` 的时间、身份、模型、Provider、method 等过滤条件、事件游标和页大小均进入 SQL；summary、group 和 time bucket 由数据库基于 typed projection 聚合，只将聚合行和请求页返回进程，不再先加载全部命中事件。分组按页返回（`group_limit` / `group_offset`）；`page` 模式只查事件页和匹配条数，`groups` 模式只查一页分组，二者都不算总计。
 
 各业务表的 `*_json` 是完整权威 payload，普通 typed columns 是同一次写入生成、可直接信任的查询投影。读取列表、过滤、聚合和分页可以只读投影列，无需加载 JSON 或逐行复核两者相等；需要重建完整对象时才读取 JSON。
 

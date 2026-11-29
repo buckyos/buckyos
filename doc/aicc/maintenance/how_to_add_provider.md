@@ -114,8 +114,10 @@ SN 的标准示例是 `sn-openai -> openai-responses`：SN 层实现 `api_key` �
 - 恒等命名的 provider 不配置映射。
 
 Provider 不提供价格或价格无法由现有 schema 精确表达时，价格保持未知。禁止为了让
-`finance_complete` 变为 true 而填写估算常量。动态目录价格必须携带币种；响应费用只有在
-同时携带金额和币种时才作为实际金额使用，否则回退到本地定价并保留财务完整性状态。
+`finance_complete` 变为 true 而填写估算常量。动态目录价格必须携带币种。响应里报出的费用由协议客户端
+写进 `usage.reported_cost`（只是一个数），币种只来自该 Provider Rules 的 Provider 级
+`reported_cost {currency, semantics}` 声明，再按 `credit_rates` 折算成 Credit；没有声明时只记 token 等用量，
+回退到本地定价。客户端不写 `usage.cost`（那是执行层结算后的 Provider 成本），也不按模型声明币种。
 各内置 Provider 的事实源和静态/动态/unknown 决策见
 [`../provider_pricing_sources.md`](../provider_pricing_sources.md)。
 
@@ -131,6 +133,7 @@ canonical 请求里的可选参数按以下规则处理，不能让调用方为�
 - **仍然报错**：输出格式契约（`output` 下的媒体类型、采样率、fps，转写输出格式与时间戳，结构化输出）、
   输入要求（缺图、条目数不符）、编辑范围（`time_range`）、向量空间与 chunking。
 - canonical_fields 的 `fallback` 优先用 `default`；只有映射失败会改变结果语义时才用 `reject`。
+- 图片尺寸写法已在契约入口规整（`WxH`、大写 K 档位、`auto`，见 [`aicc_api设计.md`](../aicc_api设计.md) §8.0），客户端只把规范值转成自家写法，不再各自解析 `X`、`*`、小写 `k`；模型对尺寸、档位的限制写在 Model Driver metadata，不写进客户端。
 
 原生任务只有在 adapter 明确声明 `cancel_supported` 时才发送远端取消。Gemini/MiniMax
 视频当前不支持取消：`task.cancel` 返回 `unsupported_operation`，已有轮询不终止，任务仍会

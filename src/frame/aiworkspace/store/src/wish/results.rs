@@ -178,6 +178,7 @@ pub fn sniff_file(bytes: &[u8]) -> (String, Option<(u64, u64)>) {
     let dims = match media.as_str() {
         "image/png" if bytes.len() >= 24 => Some((u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as u64, u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as u64)),
         "image/jpeg" => jpeg_dims(bytes),
+        "image/webp" => webp_dims(bytes),
         "image/svg+xml" => {
             let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_string();
             let attr = |n: &str| -> Option<u64> {
@@ -199,6 +200,22 @@ pub fn sniff_file(bytes: &[u8]) -> (String, Option<(u64, u64)>) {
         _ => None,
     };
     (media, dims.filter(|(w, h)| *w > 0 && *h > 0 && *w <= 1 << 20 && *h <= 1 << 20))
+}
+
+/// The canvas size of a WebP from its first chunk: `VP8 ` (lossy: the key frame's 14-bit sizes), `VP8L` (lossless: 14-bit
+/// sizes minus one after the signature) or `VP8X` (extended: 24-bit sizes minus one).
+fn webp_dims(b: &[u8]) -> Option<(u64, u64)> {
+    let le16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u64;
+    let le24 = |i: usize| b[i] as u64 | ((b[i + 1] as u64) << 8) | ((b[i + 2] as u64) << 16);
+    match b.get(12..16)? {
+        b"VP8 " if b.len() >= 30 && b[23..26] == [0x9d, 0x01, 0x2a] => Some((le16(26) & 0x3fff, le16(28) & 0x3fff)),
+        b"VP8L" if b.len() >= 25 && b[20] == 0x2f => {
+            let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]) as u64;
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        b"VP8X" if b.len() >= 30 => Some((le24(24) + 1, le24(27) + 1)),
+        _ => None,
+    }
 }
 
 /// The size in a JPEG's frame header (SOF0–SOF15 but DHT, JPG and DAC), when the bytes reach it.
@@ -1052,5 +1069,26 @@ mod tests {
         assert!(!check_value("currency", &json!("twelve")));
         let (m, d) = sniff_file(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"></svg>"#);
         assert_eq!((m.as_str(), d), ("image/svg+xml", Some((640, 360))));
+    }
+
+    #[test]
+    fn webp_sizes_from_each_kind_of_first_chunk() {
+        // the first 30 bytes of 300×200 files libwebp wrote: lossy, lossless, and extended (with alpha)
+        let heads: [(&str, [u8; 30]); 3] = [
+            ("VP8 ", [0x52, 0x49, 0x46, 0x46, 0xd8, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0xcc, 0, 0, 0, 0xd0, 0x10, 0, 0x9d, 0x01, 0x2a, 0x2c, 0x01, 0xc8, 0]),
+            ("VP8L", [0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x17, 0, 0, 0, 0x2f, 0x2b, 0xc1, 0x31, 0, 0x07, 0x10, 0xf5, 0x8f, 0xfe]),
+            ("VP8X", [0x52, 0x49, 0x46, 0x46, 0x04, 0x01, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 0x0a, 0, 0, 0, 0x10, 0, 0, 0, 0x2b, 0x01, 0, 0xc7, 0, 0]),
+        ];
+        for (kind, head) in heads {
+            assert_eq!(sniff_file(&head), ("image/webp".to_string(), Some((300, 200))), "{kind}");
+            let short = if kind == "VP8L" { 25 } else { 30 };
+            assert_eq!(sniff_file(&head[..short - 1]).1, None, "{kind} cut before its size");
+        }
+        let mut no_start_code = heads[0].1;
+        no_start_code[23] = 0;
+        assert_eq!(sniff_file(&no_start_code).1, None);
+        let mut no_signature = heads[1].1;
+        no_signature[20] = 0;
+        assert_eq!(sniff_file(&no_signature).1, None);
     }
 }

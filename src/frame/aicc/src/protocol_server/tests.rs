@@ -368,7 +368,7 @@ fn rpc_errors_map_through_the_aicc_error_they_carry() {
         StatusCode::GATEWAY_TIMEOUT
     );
     let denied = AiccError::new(AiccErrorCode::PolicyDenied, "group gone").to_krpc_error();
-    assert!(matches!(denied, RPCErrors::NoPermission(_)));
+    assert!(matches!(denied, RPCErrors::Detailed(_)));
     assert_eq!(
         rpc_error(&denied, chat_facts(), 0).status,
         StatusCode::FORBIDDEN

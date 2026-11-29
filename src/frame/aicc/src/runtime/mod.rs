@@ -55,9 +55,10 @@ impl RuntimeProvider {
         self.executable.resolve_credential().await
     }
 
-    /// The Provider refused the credential: a dynamic login signs in again.
-    pub(crate) async fn credential_rejected(&self) {
-        self.executable.credential_rejected().await;
+    /// The Provider refused the credential: a dynamic login signs in again
+    /// (`true`); a static API Key cannot (`false`).
+    pub(crate) async fn credential_rejected(&self) -> bool {
+        self.executable.credential_rejected().await
     }
 
     pub(crate) async fn resolve_client_credential(

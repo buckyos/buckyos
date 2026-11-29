@@ -35,6 +35,7 @@ const language = (key = 'language') => select(key, ['en', 'zh', 'ja', 'ko', 'fr'
 const prompt = text('prompt', true)
 const output = object('output', [select('media_type', ['image/png', 'image/jpeg', 'image/webp', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'video/mp4']), select('size', ['512x512', '1024x1024', '1536x1024', '1024x1536']), num('sample_rate', 1), num('fps', 1)])
 const aspect = select('aspect_ratio', ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'])
+const quality = select('quality', ['auto', 'standard', 'hd', 'low', 'medium', 'high'])
 const resolution = (key = 'resolution', required = false) => select(key, ['480p', '720p', '1080p', '4k'], required)
 const duration = num('duration_seconds', 0.1, undefined, 0.1)
 // video.generate / video.edit `output` (doc/aicc/video_generation.md): a size is either a short edge or an exact width × height.
@@ -65,8 +66,9 @@ export const PLAYGROUND_APIS: Record<ApiType, PlaygroundApi> = {
   'embedding.multimodal': { method: 'embedding.multimodal', fields: [array('items', object('', [text('id', true), text('text'), resource('image', 'image/*', false)], true), true), num('dimensions', 1), bool('normalize')] },
   decision: { method: 'decision.evaluate', fields: [structuredText('state'), array('questions', question, true)] },
   rerank: { method: 'rerank', fields: [text('query', true), array('documents', object('', [text('id', true), text('text'), resource('resource', 'text/*,application/pdf', false), json('metadata')], true), true), num('n', 1), bool('return_documents')] },
-  'image.txt2img': { method: 'images.generate', fields: [prompt, text('negative_prompt'), num('n', 1), aspect, select('size', ['256x256', '512x512', '1024x1024', '1536x1024', '1024x1536']), select('quality', ['auto', 'standard', 'hd', 'low', 'medium', 'high']), select('style', ['natural', 'vivid']), num('seed'), output] },
-  'image.img2img': { method: 'image.img2img', fields: [array('images', resource(''), true), prompt, num('strength', 0, 1, 0.05), output] },
+  'image.txt2img': { method: 'images.generate', fields: [prompt, text('negative_prompt'), num('n', 1), aspect, select('size', ['256x256', '512x512', '1024x1024', '1536x1024', '1024x1536']), quality, select('style', ['natural', 'vivid']), num('seed'), output] },
+  // Image-to-image takes its size in `output.size` (doc/aicc/aicc_api设计.md).
+  'image.img2img': { method: 'image.img2img', fields: [array('images', resource(''), true), prompt, text('negative_prompt'), aspect, quality, num('seed'), num('strength', 0, 1, 0.05), output] },
   'image.inpaint': { method: 'image.inpaint', fields: [resource('image'), resource('mask'), prompt, select('mask_semantics', ['white_area_is_edit_area', 'black_area_is_edit_area', 'alpha_zero_is_edit_area']), output] },
   'image.upscale': { method: 'image.upscale', fields: [resource('image'), num('scale', 1, 16), num('target_width', 1), num('target_height', 1), bool('preserve_faces'), output] },
   'image.bg_remove': { method: 'image.bg_remove', fields: [resource('image'), select('mode', ['auto', 'foreground']), output] },

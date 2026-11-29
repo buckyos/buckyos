@@ -13,7 +13,7 @@
  *   not have to hand-roll SQL to read the log.
  */
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,8 +45,9 @@ pub fn aicc_usage_log_default_rdb_instance_config() -> RdbInstanceConfig {
 ///
 /// Token columns are flattened copies of `usage_json` so SQL aggregation can
 /// work without parsing JSON. `request_units` is the generic fallback for
-/// non-token providers; future extensions (image count, audio seconds, ...)
-/// should add their own top-level columns as the schema version bumps.
+/// non-token providers. The other metered fields of `usage_json` are stored in
+/// columns of their own as well (see [`UsageAggregate`]); they are not repeated
+/// on this struct.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AiccUsageEvent {
@@ -303,6 +304,14 @@ impl UsageQueryBucket {
     }
 }
 
+/// What a `query_usage` call computes.
+///
+/// `summary`, `events` and `summary_and_events` always compute `total`, plus
+/// `grouped` for a `group_by` and `buckets` for a `time_bucket`; the event
+/// modes add the event page. `page` and `groups` compute one thing each, so a
+/// dashboard can load its parts separately: `page` returns only the event page
+/// and `total_count`, `groups` only one page of `grouped`. Neither accepts a
+/// `time_bucket`; `page` takes no `group_by` and `groups` requires one.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageQueryOutputMode {
@@ -310,6 +319,14 @@ pub enum UsageQueryOutputMode {
     Summary,
     Events,
     SummaryAndEvents,
+    Page,
+    Groups,
+}
+
+impl UsageQueryOutputMode {
+    pub fn returns_events(self) -> bool {
+        matches!(self, Self::Events | Self::SummaryAndEvents | Self::Page)
+    }
 }
 
 /// The general query interface mandated by the requirements doc (section 7).
@@ -321,6 +338,14 @@ pub struct QueryUsageRequest {
     pub filters: UsageQueryFilters,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_by: Vec<UsageQueryGroup>,
+    /// Page size of `grouped` (default and maximum 1000). Groups are ordered
+    /// by total tokens (descending), then requests (descending), then their
+    /// values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_limit: Option<u32>,
+    /// Groups to skip; `next_group_offset` of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_offset: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_bucket: Option<UsageQueryBucket>,
     #[serde(default)]
@@ -344,6 +369,8 @@ impl QueryUsageRequest {
             time_range,
             filters: UsageQueryFilters::default(),
             group_by: Vec::new(),
+            group_limit: None,
+            group_offset: None,
             time_bucket: None,
             output_mode: UsageQueryOutputMode::default(),
             limit: None,
@@ -364,6 +391,12 @@ impl QueryUsageRequest {
 /// unit: `max(request_units.unwrap_or(1), 1)`. `credit_total` is the Credit
 /// charged (decimal string); `credit_complete` is false when an event's charge
 /// is `unpriced` or `unknown_usage`.
+///
+/// `dimensions` sums the other metered fields of [`AiUsage`] by field name
+/// (`cache_read_input_tokens`, `reasoning_tokens`, the audio / image / video
+/// tokens, `image_units`, `reference_images`, `audio_seconds`,
+/// `video_seconds`, `characters`, `compute_seconds`, `megapixels`) over the
+/// events that reported them; a field no event reported is absent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UsageAggregate {
@@ -376,6 +409,8 @@ pub struct UsageAggregate {
     pub finance_complete: bool,
     pub credit_total: String,
     pub credit_complete: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dimensions: BTreeMap<String, f64>,
 }
 
 impl Default for UsageAggregate {
@@ -390,6 +425,7 @@ impl Default for UsageAggregate {
             finance_complete: true,
             credit_total: "0".to_string(),
             credit_complete: true,
+            dimensions: BTreeMap::new(),
         }
     }
 }
@@ -414,9 +450,17 @@ pub struct UsageBucketedRow {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct QueryUsageResponse {
-    pub total: UsageAggregate,
+    /// Absent in the `page` and `groups` modes, which do not compute it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<UsageAggregate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grouped: Vec<UsageGroupedRow>,
+    /// Offset of the next page of `grouped`, when more groups remain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_group_offset: Option<u32>,
+    /// Events matching the filters, in the modes that return events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<UsageBucketedRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -636,5 +680,60 @@ mod tests {
             "finance_complete": true
         }))
         .is_err());
+    }
+
+    #[test]
+    fn page_and_group_queries_round_trip_their_paging_fields() {
+        let request: QueryUsageRequest = serde_json::from_value(json!({
+            "time_range": {"kind": "last30d"},
+            "group_by": ["provider_model"],
+            "group_limit": 20,
+            "group_offset": 40,
+            "output_mode": "groups"
+        }))
+        .expect("parse group page request");
+        assert_eq!(request.output_mode, UsageQueryOutputMode::Groups);
+        assert_eq!((request.group_limit, request.group_offset), (Some(20), Some(40)));
+        assert!(!request.output_mode.returns_events());
+        assert!(UsageQueryOutputMode::Page.returns_events());
+        let page: QueryUsageRequest = serde_json::from_value(json!({
+            "time_range": {"kind": "last1d"},
+            "output_mode": "page",
+            "limit": 10
+        }))
+        .expect("parse event page request");
+        assert_eq!(page.output_mode, UsageQueryOutputMode::Page);
+        assert!(serde_json::to_value(QueryUsageRequest::new(UsageQueryTimeRange::Last1d))
+            .unwrap()
+            .get("group_limit")
+            .is_none());
+    }
+
+    #[test]
+    fn a_response_without_a_total_omits_it_and_dimensions_are_named_sums() {
+        let response = QueryUsageResponse {
+            total_count: Some(3),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&response).expect("serialize response");
+        assert_eq!(value, json!({"total_count": 3}));
+        assert_eq!(
+            serde_json::from_value::<QueryUsageResponse>(value).expect("deserialize response"),
+            response
+        );
+
+        let aggregate = UsageAggregate {
+            dimensions: BTreeMap::from([
+                ("audio_seconds".to_string(), 12.5),
+                ("image_units".to_string(), 4.0),
+            ]),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&aggregate).expect("serialize aggregate");
+        assert_eq!(value["dimensions"], json!({"audio_seconds": 12.5, "image_units": 4.0}));
+        assert_eq!(
+            serde_json::from_value::<UsageAggregate>(value).expect("deserialize aggregate"),
+            aggregate
+        );
     }
 }
