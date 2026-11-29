@@ -49,11 +49,6 @@
   outline-offset: 2px;
 }
 
-.hs-file-tile {
-  position: relative;
-  min-width: 0;
-}
-
 .hs-file-select {
   display: flex;
   flex-direction: column;
@@ -102,61 +97,6 @@
 .hs-file-ending > :last-child {
   flex-shrink: 0;
   max-width: 100%;
-}
-
-.hs-file-save {
-  position: absolute;
-  inset-block-start: 3px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  width: max-content;
-  max-width: 100%;
-  min-height: 28px;
-  padding: 3px 6px;
-  border: 1px solid var(--hs-column);
-  border-radius: 7px;
-  background: var(--hs-ink);
-  color: var(--hs-on-ink);
-  box-shadow: 0 1px 4px var(--hs-line-strong);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 14px;
-  overflow-wrap: anywhere;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.hs-file-save svg {
-  flex-shrink: 0;
-}
-
-.hs-file-tile:has(:focus-visible) .hs-file-save,
-.hs-file-save:is([data-state='saving'], [data-state='failed']) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .hs-file-tile:hover .hs-file-save {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-@media (hover: none), (pointer: coarse) {
-  .hs-file-tile:has(.hs-file-select[aria-expanded='true']) .hs-file-save {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .hs-file-save {
-    inset-block-start: 0;
-    min-height: 44px;
-    min-width: min(44px, 100%);
-  }
 }
 
 .hs-file-details {

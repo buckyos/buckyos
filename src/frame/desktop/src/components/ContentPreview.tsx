@@ -946,6 +946,10 @@ function ContentViewer(props: ContentPreviewProps) {
     return { index, count: currentSession.items.length, id: item.id, title: item.title ?? refDisplayName(item.source), source: item.source }
   }, [currentSession, index, item])
   const displayName = current?.resolved?.displayName ?? itemInfo?.title ?? refDisplayName(source)
+  const originalReadRef = current?.resolved?.readRef
+  const canExport = allowExport && !!originalReadRef && (error
+    ? !!current?.classification && error.kind !== 'permission-denied' && error.kind !== 'not-found'
+    : !!current?.result)
 
   const capabilities: PreviewCapabilities = useMemo(() => {
     const ready = status === 'ready'
@@ -953,7 +957,6 @@ function ContentViewer(props: ContentPreviewProps) {
     const isText = ready && rendererType === 'text'
     // A PDF drawn by pdf.js and a sheet report their view; the built-in PDF viewer zooms by itself.
     const isZoomView = ready && (rendererType === 'pdf' || rendererType === 'sheet') && imageView !== null
-    const hasRead = Boolean(current?.result?.readRef)
     return {
       zoom: isImage || isText || isZoomView,
       pan: isImage,
@@ -963,12 +966,12 @@ function ContentViewer(props: ContentPreviewProps) {
       rotate: isImage,
       previous: canPrev,
       next: canNext,
-      export: allowExport && hasRead,
+      export: canExport,
       openWith: Boolean(onRequestOpenWith),
       share: Boolean(onRequestShare),
       fullscreen: fullscreenAvailable,
     }
-  }, [allowExport, canNext, canPrev, current?.result?.readRef, fullscreenAvailable, imageView, onRequestOpenWith, onRequestShare, rendererType, status])
+  }, [canExport, canNext, canPrev, fullscreenAvailable, imageView, onRequestOpenWith, onRequestShare, rendererType, status])
 
   const capabilitiesKey = JSON.stringify(capabilities)
   useEffect(() => {
@@ -1028,22 +1031,21 @@ function ContentViewer(props: ContentPreviewProps) {
 
   const downloadCurrent = useCallback(() => {
     // "Download original": the source's bytes, never a Pipeline result.
-    const readRef = current?.resolved?.readRef ?? current?.result?.readRef
-    if (!readRef || !capabilities.export) return
+    if (!originalReadRef || !canExport) return
     invokeAction('download')
     const anchor = document.createElement('a')
     anchor.download = displayName
     anchor.rel = 'noopener'
-    if (readRef.kind === 'url') {
-      anchor.href = readRef.downloadUrl ?? readRef.url
+    if (originalReadRef.kind === 'url') {
+      anchor.href = originalReadRef.downloadUrl ?? originalReadRef.url
       anchor.click()
       return
     }
-    const url = URL.createObjectURL(readRef.blob)
+    const url = URL.createObjectURL(originalReadRef.blob)
     anchor.href = url
     anchor.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-  }, [capabilities.export, current?.resolved?.readRef, current?.result?.readRef, displayName, invokeAction])
+  }, [canExport, originalReadRef, displayName, invokeAction])
 
   const copySource = useCallback(() => {
     if (!itemInfo) return
@@ -1305,7 +1307,7 @@ function ContentViewer(props: ContentPreviewProps) {
             t={t}
             onRetry={error.retryable || error.kind === 'permission-denied' || error.kind === 'not-found' ? retry : undefined}
             onOpenWith={capabilities.openWith ? requestOpenWith : undefined}
-            onDownload={allowExport && current?.resolved && error.kind !== 'permission-denied' && error.kind !== 'not-found' ? downloadCurrent : undefined}
+            onDownload={canExport ? downloadCurrent : undefined}
             onInfo={error.kind !== 'permission-denied' && current?.resolved ? () => setInfoOpen(true) : undefined}
           />
         ) : null}

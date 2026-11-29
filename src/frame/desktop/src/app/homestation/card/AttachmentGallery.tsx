@@ -2,7 +2,7 @@ import { ChevronUp, Paperclip } from 'lucide-react'
 import { useCallback, useId, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import type { ResolvedMedia } from '../datamodel/types'
-import { AttachmentDetails, ObjectAttachment } from './ObjectAttachment'
+import { AttachmentFolder, ObjectAttachment } from './ObjectAttachment'
 
 const TILE_WIDTH = 80
 const COVER_WIDTH = 64
@@ -15,7 +15,7 @@ export function AttachmentGallery({ items }: { items: ResolvedMedia[] }) {
   const gridId = useId()
   const [columns, setColumns] = useState(1)
   const [expanded, setExpanded] = useState(false)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [openFolder, setOpenFolder] = useState<number | null>(null)
 
   const measureGrid = useCallback((grid: HTMLUListElement | null) => {
     if (!grid) return
@@ -33,7 +33,7 @@ export function AttachmentGallery({ items }: { items: ResolvedMedia[] }) {
   const overflow = items.length > columns
   const collapsedCount = overflow ? columns - 1 : items.length
   const visibleCount = expanded ? items.length : collapsedCount
-  const current = selected !== null && selected < visibleCount ? items[selected] : undefined
+  const current = openFolder !== null && openFolder < visibleCount ? items[openFolder] : undefined
   const label = items.length === 1 ? t('homestation.attachment.countOne', '1 attachment') : t('homestation.attachment.count', '{{n}} attachments', { n: items.length })
   const toggleLabel = expanded ? t('homestation.attachment.collapse', 'Show fewer attachments') : t('homestation.attachment.more', 'Show {{n}} more attachments', { n: items.length - collapsedCount })
 
@@ -47,7 +47,7 @@ export function AttachmentGallery({ items }: { items: ResolvedMedia[] }) {
         {items.slice(0, visibleCount).map((part, index) => (
           <li key={`${index}-${part.object}`} className="min-w-0">
             <ObjectAttachment objId={part.object} name={filename(part)} file={part.file}
-              expanded={selected === index} onToggle={() => setSelected(selected === index ? null : index)} />
+              expanded={openFolder === index} onToggleFolder={() => setOpenFolder(openFolder === index ? null : index)} />
           </li>
         ))}
         {overflow && (
@@ -59,7 +59,7 @@ export function AttachmentGallery({ items }: { items: ResolvedMedia[] }) {
                 : 'flex aspect-square w-16 max-w-full items-center justify-center rounded-xl bg-[var(--hs-chip-bg)] text-[17px] font-medium tabular-nums text-[var(--hs-text-2)] hover:bg-[var(--hs-press-bg)]'}
               onClick={event => {
                 setExpanded(!expanded)
-                if (expanded && selected !== null && selected >= collapsedCount) setSelected(null)
+                if (expanded && openFolder !== null && openFolder >= collapsedCount) setOpenFolder(null)
                 if (!expanded && event.detail === 0) {
                   const grid = event.currentTarget.closest('ul')
                   requestAnimationFrame(() => grid?.children[collapsedCount]?.querySelector('button')?.focus())
@@ -70,7 +70,7 @@ export function AttachmentGallery({ items }: { items: ResolvedMedia[] }) {
           </li>
         )}
       </ul>
-      {current && <AttachmentDetails key={`${selected}-${current.object}`} objId={current.object} name={filename(current)} />}
+      {current && <AttachmentFolder key={`${openFolder}-${current.object}`} objId={current.object} name={filename(current)} />}
     </section>
   )
 }

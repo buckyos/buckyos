@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { pickLocal, pickZone, selectDialog } from '../fixtures/selectDialog'
 
@@ -232,6 +233,12 @@ test.describe('Preview App', () => {
     const preview = previewWindow.getByTestId('content-preview')
     await expect(preview).toHaveAttribute('data-status', 'error', { timeout: 15_000 })
     await expect(previewWindow.getByTestId('content-preview-error')).toHaveAttribute('data-error-kind', 'unsupported')
+    const [original] = await Promise.all([
+      page.waitForEvent('download', { timeout: 5000 }),
+      previewWindow.getByRole('button', { name: 'Download original' }).click(),
+    ])
+    expect(original.suggestedFilename()).toBe('keynote.pptx')
+    expect(await readFile((await original.path())!, 'utf8')).toBe('PK\u0003\u0004mock-pptx')
 
     // Session comes from the sample container: navigate to the locked file.
     await preview.focus()
@@ -239,6 +246,7 @@ test.describe('Preview App', () => {
     await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
     await page.keyboard.press('ArrowLeft')
     await expect(previewWindow.getByTestId('content-preview-error')).toHaveAttribute('data-error-kind', 'permission-denied', { timeout: 15_000 })
+    await expect(previewWindow.getByRole('button', { name: 'Download original' })).toHaveCount(0)
 
     // Spreadsheet: first Pipeline attempt fails (retryable), Retry succeeds.
     await page.keyboard.press('Home')
@@ -250,6 +258,14 @@ test.describe('Preview App', () => {
     await expect(preview).toHaveAttribute('data-renderer', 'sheet', { timeout: 20_000 })
     await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 20_000 })
     await expect(previewWindow.getByTestId('content-preview-fidelity')).toBeVisible()
+    await preview.hover()
+    await preview.getByTestId('content-preview-more').click()
+    const [workbook] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: 'Download original' }).click(),
+    ])
+    expect(workbook.suggestedFilename()).toBe('ledger.xls')
+    expect(await readFile((await workbook.path())!, 'utf8')).toBe('\u00d0\u00cf\u0011\u00e0mock-xls')
 
     // Info panel via shortcut.
     await preview.focus()

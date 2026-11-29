@@ -1,6 +1,5 @@
 // Selected local files stay byte-for-byte readable in the interactive mock.
 const objects = new Map<string, { body: Record<string, string> } | File>()
-const urls = new Map<string, string>()
 
 export function registerMockAttachment(selected: File | readonly File[], directory: boolean): string {
   const files = Array.isArray(selected) ? selected : [selected as File]
@@ -31,14 +30,6 @@ export function registerMockAttachment(selected: File | readonly File[], directo
 export function mockAttachmentFile(id: string): File | undefined {
   const file = objects.get(id)
   return file instanceof File ? file : undefined
-}
-
-export function mockAttachmentUrl(id: string): string | undefined {
-  const file = mockAttachmentFile(id)
-  if (!file) return undefined
-  let url = urls.get(id)
-  if (!url) { url = URL.createObjectURL(file); urls.set(id, url) }
-  return url
 }
 
 export async function readMockAttachment(id: string): Promise<Response> {

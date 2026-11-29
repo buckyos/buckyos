@@ -151,11 +151,11 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     expect(errors).toEqual([])
   })
 
-  test('a PDF file tile shows its rendered page and keeps the original available for download', async ({ page }) => {
+  test('a PDF tile opens the posted document in Preview and can download its original', async ({ page }) => {
     const nfs = await routeToNfsServer(page)
     const hello = await page.request.post(`${nfs}/nfs/v1/hello`, { data: { args: {} } })
     expect(hello.ok()).toBe(true)
-    test.skip(!(await hello.json()).result.repr?.pdftoppm, 'requires PDF thumbnails on the devnet nfs-server')
+    const hasPdfThumbnail = (await hello.json()).result.repr?.pdftoppm
     await page.goto(`/homestation?${DEV}&fbData=nfsp`)
     await page.getByTestId('hs-publish-open').click()
     const pdf = join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview/pages.pdf')
@@ -164,16 +164,25 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await page.getByTestId('hs-toast').getByRole('button', { name: 'View', exact: true }).click()
 
     const tile = page.locator('[data-testid="hs-object-attachment"][data-name="pages.pdf"]').first()
-    const thumbnail = tile.locator('img')
-    await expect(thumbnail).toHaveAttribute('src', /\/preview-cache\//, { timeout: 30_000 })
-    await thumbnail.evaluate((img: HTMLImageElement) => img.decode())
-    await expect(tile.getByTestId('thumb-type')).toBeVisible()
+    if (hasPdfThumbnail) {
+      const thumbnail = tile.locator('img')
+      await expect(thumbnail).toHaveAttribute('src', /\/preview-cache\//, { timeout: 30_000 })
+      await thumbnail.evaluate((img: HTMLImageElement) => img.decode())
+      await expect(tile.getByTestId('thumb-type')).toBeVisible()
+    }
     await tile.getByRole('button', { name: 'pages.pdf', exact: true }).click()
-    const link = page.getByRole('link', { name: 'Download pages.pdf', exact: true })
-    const url = await link.getAttribute('href')
-    const response = await page.request.get(url!)
-    expect(response.ok()).toBe(true)
-    expect(await response.body()).toEqual(readFileSync(pdf))
+    const preview = page.getByTestId('hs-attachment-preview')
+    await expect(preview).toHaveAttribute('data-renderer', 'pdf')
+    await expect(preview).toHaveAttribute('data-status', 'ready')
+    await expect(preview.getByTestId('content-preview-pdf').or(preview.getByTestId('content-preview-pdfjs'))).toBeVisible()
+    await preview.hover()
+    await preview.getByTestId('content-preview-more').click()
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: 'Download original' }).click(),
+    ])
+    expect(download.suggestedFilename()).toBe('pages.pdf')
+    expect(readFileSync((await download.path())!)).toEqual(readFileSync(pdf))
   })
 
   test('an uploaded photo carries what its bytes say in the object itself', async ({ page }) => {
