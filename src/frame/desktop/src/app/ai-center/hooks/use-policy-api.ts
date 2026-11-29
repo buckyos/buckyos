@@ -9,7 +9,7 @@ export function usePolicyApi(): PolicyApi {
 }
 
 /** The viewer's own effective policy (prices, usability, limits, balance), for marks outside the Policies page.
- * Reloads when the AICC snapshot changes (a Provider added or refreshed). */
+ * Reloads after quota policy changes and Provider inventory refreshes. */
 export function useMyEffective(): PolicyEffectiveResponse | null {
   const api = usePolicyApi()
   const store = useAICCStore()
@@ -33,11 +33,13 @@ export function useMyModelPrices(): { effective: PolicyEffectiveResponse | null;
 /** The viewer's balance and limit states (`policy.status`). */
 export function usePolicyStatus(): PolicyStatusResponse | null {
   const api = usePolicyApi()
+  const store = useAICCStore()
+  const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
   const [status, setStatus] = useState<PolicyStatusResponse | null>(null)
   useEffect(() => {
     let live = true
     api.status().then((result) => { if (live) setStatus(result) }).catch(() => undefined)
     return () => { live = false }
-  }, [api])
+  }, [api, version])
   return status
 }

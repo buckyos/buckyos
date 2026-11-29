@@ -421,6 +421,9 @@ pub struct QueryUsageResponse {
     pub buckets: Vec<UsageBucketedRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AiccUsageEvent>,
+    /// Current execution state by usage event ID, for events with a corresponding task record.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub execution_states: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }

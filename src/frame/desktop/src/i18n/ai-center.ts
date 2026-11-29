@@ -163,6 +163,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.home.showMoreOptions': ['Show more', '显示更多'],
 
   'aiCenter.usage.usageDetail': ['Usage Detail', '用量明细'],
+  'aiCenter.usage.creditWithUsd': ['{{credit}} ({{usd}}\u00a0usd)', '{{credit}}（{{usd}}\u00a0usd）'],
   'aiCenter.usage.routeTraceAudit': ['Route Trace Audit', '路由 Trace 审计'],
 
   'aiCenter.providers.systemManaged': ['System managed', '系统托管'],

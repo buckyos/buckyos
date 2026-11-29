@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::any::{install_default_drivers, AnyPoolOptions, AnyRow};
-use sqlx::{Any, AnyPool, Executor, QueryBuilder, Row};
+use sqlx::{Any, AnyConnection, AnyPool, Connection, Executor, QueryBuilder, Row};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Once;
 use std::time::Duration;
@@ -26,10 +26,12 @@ mod api_token;
 mod policy;
 mod routing;
 pub(crate) use api_token::ApiTokenRecord;
-pub(crate) use policy::{ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteError};
+pub(crate) use policy::{
+    new_policy_id, ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteError,
+};
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 5;
+const STORAGE_SCHEMA_VERSION: i64 = 6;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -260,15 +262,15 @@ impl AiccStorage {
         } else {
             storage.init_schema().await?;
         }
-        storage.seed_default_policies().await?;
         Ok(storage)
     }
 
     async fn init_sqlite_file(&self) -> StorageResult<()> {
         // Changing the journal mode would also modify an unsupported database.
-        self.init_schema().await?;
+        let mut connection = self.pool.acquire().await?;
+        self.init_schema_on(&mut connection).await?;
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *connection)
             .await?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(StorageError::InvalidRecord(format!(
@@ -279,10 +281,15 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or version 3 or 4, which
+    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 5, which
     /// are upgraded once (version 3 loses its token quota and visibility
-    /// tables, the usage history is kept; version 4 gains the API Tokens).
+    /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings).
     async fn init_schema(&self) -> StorageResult<()> {
+        let mut connection = self.pool.acquire().await?;
+        self.init_schema_on(&mut connection).await
+    }
+
+    async fn init_schema_on(&self, connection: &mut AnyConnection) -> StorageResult<()> {
         let tables_sql = match self.backend {
             RdbBackend::Sqlite => "SELECT name FROM main.sqlite_schema",
             RdbBackend::Postgres => {
@@ -291,8 +298,8 @@ impl AiccStorage {
             }
         };
         let mut transaction = match self.backend {
-            RdbBackend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await?,
-            RdbBackend::Postgres => self.pool.begin().await?,
+            RdbBackend::Sqlite => connection.begin_with("BEGIN IMMEDIATE").await?,
+            RdbBackend::Postgres => connection.begin().await?,
         };
         let tables: Vec<String> = sqlx::query_scalar(tables_sql)
             .fetch_all(&mut *transaction)
@@ -326,7 +333,10 @@ impl AiccStorage {
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
                 Some(3) => self.upgrade_from_v3(&mut transaction).await?,
-                Some(4) => self.upgrade_from_v4(&mut transaction).await?,
+                Some(version @ (4 | 5)) => {
+                    self.upgrade_policy_catalog(&mut transaction, version)
+                        .await?
+                }
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -343,9 +353,12 @@ impl AiccStorage {
         Ok(())
     }
 
-    /// 4 → 5 adds the API Token table; every policy table is created if
-    /// missing, the rows are kept.
-    async fn upgrade_from_v4(&self, transaction: &mut sqlx::Transaction<'_, Any>) -> StorageResult<()> {
+    /// Version 6 separates reusable definitions from entity assignments.
+    async fn upgrade_policy_catalog(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Any>,
+        version: i64,
+    ) -> StorageResult<()> {
         for statement in policy::POLICY_SCHEMA
             .split(';')
             .map(str::trim)
@@ -353,6 +366,17 @@ impl AiccStorage {
         {
             transaction.execute(statement).await?;
         }
+        if version == 5 {
+            transaction.execute("ALTER TABLE aicc_api_token ADD COLUMN policy_required INTEGER NOT NULL DEFAULT 0").await?;
+        }
+        transaction.execute("INSERT INTO aicc_policy_definition
+            (policy_id,name,source,body_json,enabled,version,implicit,created_by)
+            SELECT policy_id,subject,source,body_json,enabled,version,0,created_by FROM aicc_policy").await?;
+        transaction.execute("INSERT INTO aicc_policy_assignment
+            (assignment_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms)
+            SELECT policy_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms
+            FROM aicc_policy").await?;
+        transaction.execute("DROP TABLE aicc_policy").await?;
         let update = self.sql(
             "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
         );
@@ -361,7 +385,7 @@ impl AiccStorage {
             .bind(now_ms_i64())
             .execute(&mut **transaction)
             .await?;
-        log::info!("AICC storage upgraded from schema version 4 to {STORAGE_SCHEMA_VERSION}");
+        log::info!("AICC storage upgraded to {STORAGE_SCHEMA_VERSION}");
         Ok(())
     }
 
@@ -1236,6 +1260,7 @@ impl AiccStorage {
             None => Vec::new(),
         };
         let mut raw = Vec::new();
+        let mut execution_states = HashMap::new();
         let mut next_cursor = None;
         if matches!(
             req.output_mode,
@@ -1244,7 +1269,9 @@ impl AiccStorage {
             let cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
             let page_limit = limit(req.limit);
             let mut query = usage_query(
-                "SELECT * FROM aicc_usage_event WHERE created_at_ms>=".to_owned(),
+                "SELECT u.*, (SELECT e.state FROM aicc_execution_record e
+                   WHERE e.task_id=u.task_id AND e.tenant_id=u.tenant_id) AS execution_state
+                 FROM aicc_usage_event u WHERE created_at_ms>=".to_owned(),
                 start,
                 end,
                 &req.filters,
@@ -1253,19 +1280,21 @@ impl AiccStorage {
             query
                 .push(" ORDER BY created_at_ms DESC,event_id DESC LIMIT ")
                 .push_bind((page_limit + 1) as i64);
-            raw = query
-                .build()
-                .fetch_all(&self.pool)
-                .await?
-                .into_iter()
-                .map(usage_from_row)
-                .collect::<StorageResult<Vec<_>>>()?;
-            if raw.len() > page_limit {
+            let rows = query.build().fetch_all(&self.pool).await?;
+            let has_more = rows.len() > page_limit;
+            for row in rows.into_iter().take(page_limit) {
+                let state: Option<String> = row.try_get("execution_state")?;
+                let event = usage_from_row(row)?;
+                if let Some(state) = state {
+                    execution_states.insert(event.event_id.clone(), state);
+                }
+                raw.push(event);
+            }
+            if has_more {
                 next_cursor = Some(encode_cursor(
                     raw[page_limit - 1].created_at_ms,
                     &raw[page_limit - 1].event_id,
                 ));
-                raw.truncate(page_limit);
             }
             self.load_usage_subjects(&mut raw).await?;
         }
@@ -1274,6 +1303,7 @@ impl AiccStorage {
             grouped,
             buckets,
             events: raw,
+            execution_states,
             next_cursor,
         })
     }
@@ -2300,7 +2330,7 @@ mod tests {
     #[tokio::test]
     async fn schema_3_is_upgraded_once_keeping_usage_history() {
         // C24: the token quota and visibility tables go, usage stays, the
-        // default policies are written.
+        // new catalog starts empty.
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
         {
@@ -2310,7 +2340,8 @@ mod tests {
                 .await
                 .unwrap();
             for statement in [
-                "DROP TABLE aicc_policy",
+                "DROP TABLE aicc_policy_assignment",
+                "DROP TABLE aicc_policy_definition",
                 "DROP TABLE aicc_price_entry",
                 "DROP TABLE aicc_price_rate",
                 "DROP TABLE aicc_credit_account",
@@ -2364,14 +2395,7 @@ mod tests {
             .unwrap();
         assert_eq!(usage.events.len(), 1);
         assert_eq!(usage.events[0].credit, None);
-        let policies = storage.policies().await.unwrap();
-        assert_eq!(
-            policies.iter().map(|policy| policy.subject.to_string()).collect::<Vec<_>>(),
-            ["type:admin", "type:user"]
-        );
-        assert!(policies
-            .iter()
-            .all(|policy| policy.body.price_coefficient == Some(0.0) && policy.body.all_providers == Some(true)));
+        assert!(storage.policies().await.unwrap().is_empty());
         // The upgraded layout is the layout of a new database (node_updater
         // compares them), whitespace aside.
         let layout = |pool: &AnyPool| {
@@ -2392,7 +2416,7 @@ mod tests {
         assert_eq!(layout(&storage.pool).await, layout(&fresh.pool).await);
         storage.pool.close().await;
         let reopened = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        assert_eq!(reopened.policies().await.unwrap().len(), 2);
+        assert!(reopened.policies().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -3491,6 +3515,12 @@ mod tests {
         db.write_provider_completion(completion("e4", "t4", "i4", 10_000))
             .await
             .unwrap();
+        db.claim(execution_record("t4", "i4")).await.unwrap();
+        db.try_complete("t4", execution_output()).await.unwrap();
+        db.claim(execution_record("t1", "i1")).await.unwrap();
+        db.try_fail("t1", AiccError::new(AiccErrorCode::ProviderError, "failed"))
+            .await
+            .unwrap();
         let request = QueryUsageRequest {
             time_range: UsageQueryTimeRange::Explicit {
                 start_time_ms: 1,
@@ -3528,10 +3558,23 @@ mod tests {
         assert_eq!(first.buckets.len(), 1);
         assert_eq!(first.buckets[0].aggregate, first.total);
         assert_eq!(first.events.len(), 1);
+        assert_eq!(
+            first.execution_states,
+            HashMap::from([("e4".into(), "succeeded".into())])
+        );
         assert!(first.next_cursor.is_some());
         let mut next = request;
         next.cursor = first.next_cursor;
-        assert_eq!(db.query_usage(&next, 20_000).await.unwrap().events.len(), 1);
+        let second = db.query_usage(&next, 20_000).await.unwrap();
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(
+            second.execution_states,
+            HashMap::from([("e1".into(), "failed".into())])
+        );
+        next.cursor = second.next_cursor;
+        let last = db.query_usage(&next, 20_000).await.unwrap();
+        assert_eq!(last.events[0].event_id, "e0");
+        assert!(last.execution_states.is_empty());
     }
 
     #[tokio::test]

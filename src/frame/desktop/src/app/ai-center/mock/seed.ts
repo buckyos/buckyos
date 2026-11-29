@@ -569,6 +569,10 @@ function buildGlobalRoutingView(withPhysicalModels: boolean): GlobalRoutingView 
   }
 }
 
+function usageTaskId(index: number): string {
+  return `aicc-task-${String(index).padStart(3, '0')}`
+}
+
 function generateUsageEvents(): UsageEvent[] {
   const events: UsageEvent[] = []
   const now = Date.now()
@@ -609,7 +613,7 @@ function generateUsageEvents(): UsageEvent[] {
       user_id: user,
       app_id: apps[i % apps.length],
       agent_id: agents[i % agents.length],
-      session_id: `session-${Math.floor(i / 4).toString().padStart(2, '0')}`,
+      session_id: usageTaskId(i),
       tokens_in: tokensIn,
       tokens_out: tokensOut,
       token_equivalent: tokenEquivalent,
@@ -631,6 +635,12 @@ function generateUsageEvents(): UsageEvent[] {
   return events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
 }
 
+let usageEvents: UsageEvent[] | undefined
+
+export function getMockUsageEvents(): UsageEvent[] {
+  return usageEvents ??= generateUsageEvents()
+}
+
 function scoreInputs(cost: number, quality: number, preference: number, local: number) {
   return {
     cost,
@@ -644,7 +654,7 @@ function scoreInputs(cost: number, quality: number, preference: number, local: n
 const routeTraces: RouteTrace[] = [
   {
     request_id: 'trace-llm-plan-001',
-    session_id: 'session-04',
+    session_id: usageTaskId(16),
     api_type: 'llm',
     requested_model: 'llm.plan',
     requested_model_type: 'logical',
@@ -739,7 +749,7 @@ const routeTraces: RouteTrace[] = [
   },
   {
     request_id: 'trace-llm-code-018',
-    session_id: 'session-18',
+    session_id: usageTaskId(74),
     api_type: 'llm',
     requested_model: 'llm.code',
     requested_model_type: 'logical',
@@ -812,7 +822,7 @@ export function getEmptySeed(): SeedData {
 export function getPopulatedSeed(): SeedData {
   return {
     providers,
-    usageEvents: generateUsageEvents(),
+    usageEvents: getMockUsageEvents(),
     routingView: buildGlobalRoutingView(true),
     routeTraces,
     localModels,

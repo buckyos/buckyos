@@ -1,8 +1,13 @@
-CREATE TABLE IF NOT EXISTS aicc_policy (
- policy_id TEXT PRIMARY KEY, source TEXT NOT NULL, subject TEXT NOT NULL, body_json TEXT NOT NULL,
- enabled INTEGER NOT NULL, version BIGINT NOT NULL,
+CREATE TABLE IF NOT EXISTS aicc_policy_definition (
+ policy_id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, body_json TEXT NOT NULL,
+ enabled INTEGER NOT NULL, version BIGINT NOT NULL, implicit INTEGER NOT NULL,
+ created_by TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS aicc_policy_assignment (
+ assignment_id TEXT PRIMARY KEY, policy_id TEXT NOT NULL REFERENCES aicc_policy_definition(policy_id),
+ source TEXT NOT NULL, subject TEXT NOT NULL, version BIGINT NOT NULL,
  created_by TEXT NOT NULL, created_at_ms BIGINT NOT NULL, updated_by TEXT NOT NULL, updated_at_ms BIGINT NOT NULL,
  UNIQUE (source, subject));
+CREATE INDEX IF NOT EXISTS idx_aicc_policy_assignment_definition ON aicc_policy_assignment(policy_id);
 CREATE TABLE IF NOT EXISTS aicc_price_entry (
  entry_key TEXT PRIMARY KEY, pricing_json TEXT NOT NULL, note TEXT,
  updated_by TEXT NOT NULL, updated_at_ms BIGINT NOT NULL);
@@ -50,5 +55,5 @@ CREATE TABLE IF NOT EXISTS aicc_routing_binding (
 CREATE TABLE IF NOT EXISTS aicc_api_token (
  token_id TEXT PRIMARY KEY, kind TEXT NOT NULL, group_id TEXT, owner_user_id TEXT, name TEXT NOT NULL,
  secret_hash TEXT NOT NULL, created_by TEXT NOT NULL, created_at_ms BIGINT NOT NULL,
- expires_at_ms BIGINT, revoked_at_ms BIGINT, last_used_at_ms BIGINT);
+ expires_at_ms BIGINT, revoked_at_ms BIGINT, last_used_at_ms BIGINT, policy_required INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_aicc_api_token_owner ON aicc_api_token(owner_user_id)

@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { KeyRound, Plus, RefreshCw } from 'lucide-react'
 import { useMediaQuery } from '@mui/material'
 import { buckyos } from 'buckyos'
 import { useI18n } from '../../i18n/provider'
 import { isMockRuntime } from '../../runtime'
-import { fetchUserGroups } from '../../api/user_mgr'
 import type { PolicyApi } from '../../api/aicc_policy'
 import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { useMyEffective, usePolicyApi } from './hooks/use-policy-api'
-import { apiTokenBaseUrls, tokenSubject, type ApiTokenCreateResponse, type ApiTokenState, type ApiTokenView } from './datamodel/policy'
+import { apiTokenBaseUrls, eligibleForAssignment, tokenSubject, type PolicyDefinition, type ApiTokenCreateResponse, type ApiTokenState, type ApiTokenView } from './datamodel/policy'
 import { CreditAmount, Modal, StatusDot } from './components/policy/PolicyWidgets'
 import { buttonStyle, errorText, fieldStyle, formatLocal, panelStyle } from './components/policy/policy-labels'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
@@ -16,11 +15,10 @@ import { CopyValue } from './components/shared/CopyValue'
 import type { PolicyIntent } from './PoliciesPage'
 
 interface ApiTokensPageProps {
+  onOpenPolicies: () => void
   onSetPolicy: (intent: PolicyIntent) => void
   onOpenCredit: () => void
 }
-
-type Group = { id: string; name: string }
 
 const DAY_MS = 86_400_000
 
@@ -71,24 +69,27 @@ function expiryOf(choice: string, date: string): number | undefined | null {
   return Date.now() + Number(choice) * DAY_MS
 }
 
-function CreateTokenDialog({ api, group, groups, onClose, onCreated }: {
+function CreateTokenDialog({ api, group, policies, isAdmin, onOpenPolicies, onClose, onCreated }: {
   api: PolicyApi
-  /** Issue a group token (a group is picked); otherwise a sub-account token of the viewer. */
+  /** Independent credit account or a sub-account of the viewer. */
   group: boolean
-  groups: Group[]
+  policies: PolicyDefinition[]
+  isAdmin: boolean
+  onOpenPolicies: () => void
   onClose: () => void
   onCreated: (created: ApiTokenCreateResponse) => void
 }) {
   const { t } = useI18n()
   const [name, setName] = useState('')
-  const [picked, setPicked] = useState('')
-  const groupId = picked || groups[0]?.id || ''
+  const [policyId, setPolicyId] = useState('')
+  const kind = group ? 'group' : 'sub_account'
+  const available = policies.filter((policy) => eligibleForAssignment(policy, 'token:new', isAdmin ? 'admin' : 'user', kind))
   const [expiry, setExpiry] = useState('never')
   const [date, setDate] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const expiresAt = expiryOf(expiry, date)
-  const valid = name.trim().length > 0 && expiresAt !== null && (!group || !!groupId)
+  const valid = name.trim().length > 0 && expiresAt !== null && available.some((policy) => policy.policy_id === policyId)
 
   const submit = async () => {
     setBusy(true)
@@ -97,7 +98,8 @@ function CreateTokenDialog({ api, group, groups, onClose, onCreated }: {
       onCreated(await api.createApiToken({
         name: name.trim(),
         ...(expiresAt ? { expires_at_ms: expiresAt } : {}),
-        ...(group ? { group_id: groupId } : {}),
+        kind,
+        policy_id: policyId,
       }))
     } catch (reason) {
       setError(errorText(reason))
@@ -107,26 +109,28 @@ function CreateTokenDialog({ api, group, groups, onClose, onCreated }: {
   }
 
   return (
-    <Modal title={group ? t('aiCenter.tokens.issueGroup', 'Issue a group token') : t('aiCenter.tokens.newOwn', 'New API Token')} onClose={onClose} testId="api-token-create" busy={busy}>
+    <Modal title={group ? t('aiCenter.quota.issueToken', 'Issue an API Token') : t('aiCenter.tokens.newOwn', 'New API Token')} onClose={onClose} testId="api-token-create" busy={busy}>
       <div className="flex flex-col gap-3">
         <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
           {group
-            ? t('aiCenter.tokens.groupHint', 'A group token is a user of its own: it gets what the group’s policy allows and pays from its own AI Credit. Give it to another Zone or to software, and recharge it on the AI Credit page (or make the group’s models free).')
-            : t('aiCenter.tokens.ownHint', 'Your token uses your AI Credit and at most what you may use. Narrow it with a policy after it is created.')}
+            ? t('aiCenter.quota.independentHint', 'This token uses the selected quota policy and pays from its own AI Credit balance.')
+            : t('aiCenter.quota.ownHint', 'This token uses your AI Credit. Its quota policy applies within your own access permissions.')}
         </p>
-        {group && (
-          <label className="flex flex-col gap-1 text-sm">
-            <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.group', 'User group')}</span>
-            <select data-testid="api-token-group" value={groupId} onChange={(event) => setPicked(event.target.value)} className="min-h-10 rounded-lg px-3" style={fieldStyle}>
-              {groups.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-            </select>
-            {groups.length === 0 && <span className="text-xs" style={{ color: 'var(--cp-warning)' }}>{t('aiCenter.tokens.noGroups', 'Create a user group in Users & Agents first.')}</span>}
-          </label>
-        )}
         <label className="flex flex-col gap-1 text-sm">
           <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.name', 'Name')}</span>
           <input data-testid="api-token-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={group ? t('aiCenter.tokens.namePlaceholderGroup', 'Who it is for, such as zone-a') : t('aiCenter.tokens.namePlaceholder', 'What it is for, such as my scripts')} className="min-h-10 rounded-lg px-3" style={fieldStyle} />
         </label>
+        <label className="flex flex-col gap-1 text-sm">
+          <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</span>
+          <select data-testid="api-token-policy-select" value={policyId} onChange={(event) => setPolicyId(event.target.value)} className="min-h-10 rounded-lg px-3" style={fieldStyle}>
+            <option value="">{t('aiCenter.quota.choosePolicy', 'Select a policy')}</option>
+            {available.map((policy) => <option key={policy.policy_id} value={policy.policy_id}>{policy.name}</option>)}
+          </select>
+        </label>
+        {!available.length && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+          {t('aiCenter.quota.noTokenPolicies', 'Create an eligible quota policy before issuing this token.')}
+          {' '}<button type="button" style={{ color: 'var(--cp-accent)' }} onClick={onOpenPolicies}>{t('aiCenter.quota.tabPolicies', 'Policy list')}</button>
+        </p>}
         <label className="flex flex-col gap-1 text-sm">
           <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.expires', 'Expires')}</span>
           <select data-testid="api-token-expiry" value={expiry} onChange={(event) => setExpiry(event.target.value)} className="min-h-10 rounded-lg px-3" style={fieldStyle}>
@@ -171,20 +175,20 @@ function KeyDialog({ created, onClose, onSetPolicy, onOpenCredit }: {
         <CopyValue testId="api-token-key" label={t('aiCenter.tokens.key', 'API key')} value={created.api_key} />
         <CopyValue label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI compatible software')} value={urls.openai} />
         <CopyValue label={t('aiCenter.tokens.urlAicc', 'Endpoint for another BuckyOS AICC')} value={urls.aicc} />
-        {group && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.rechargeHint', 'Priced models need AI Credit: recharge this token on the AI Credit page, or make the models free for its group.')}</p>}
+        {group && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.rechargeHint', 'Recharge this token on the AI Credit page to use priced models.')}</p>}
       </div>
       <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
         {group && <button type="button" onClick={onOpenCredit} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.tokens.openCredit', 'Recharge')}</button>}
-        <button type="button" data-testid="api-token-key-policy" onClick={onSetPolicy} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.tokens.writePolicy', 'Write a policy for this token')}</button>
+        <button type="button" data-testid="api-token-key-policy" onClick={onSetPolicy} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.quota.viewAssignment', 'View policy assignment')}</button>
         <button type="button" data-testid="api-token-key-done" onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm font-medium" style={buttonStyle.primary}>{t('aiCenter.tokens.keySaved', 'I have saved the key')}</button>
       </div>
     </Modal>
   )
 }
 
-function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
+function TokenList({ tokens, policies, showOwner, onPolicy, onRevoke }: {
   tokens: ApiTokenView[]
-  groupNames: Record<string, string>
+  policies: PolicyDefinition[]
   /** Administrators: the kind and who each token belongs to. */
   showOwner: boolean
   onPolicy: (token: ApiTokenView) => void
@@ -193,16 +197,16 @@ function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
   const { t, locale } = useI18n()
   const isMobile = useMediaQuery('(max-width: 767px)')
   const when = (ms?: number) => ms ? formatLocal(ms, locale) : t('aiCenter.tokens.never', 'Never')
+  const policyName = (token: ApiTokenView) => policies.find((policy) => policy.policy_id === token.policy_id)?.name ?? (token.policy_id || t('aiCenter.policy.noPolicy', 'No policy'))
   const owner = (token: ApiTokenView) => token.kind === 'group'
-    ? t('aiCenter.tokens.ofGroup', 'Group {{group}}', { group: groupNames[token.group_id ?? ''] || token.group_id || '' })
+    ? token.group_id ? t('aiCenter.tokens.ofGroup', 'Group {{group}}', { group: token.group_id }) : t('aiCenter.quota.independentToken', 'Independent token')
     : t('aiCenter.tokens.ofUser', 'User {{user}}', { user: token.owner_user_id ?? '' })
-  const kind = (token: ApiTokenView) => token.kind === 'group' ? t('aiCenter.tokens.kind.group', 'Group token') : t('aiCenter.tokens.kind.subAccount', 'Sub-account token')
   const balance = (token: ApiTokenView) => token.kind === 'group'
     ? <CreditAmount value={token.balance} testId="api-token-balance" />
     : <span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.chargedTo', 'Charged to {{user}}', { user: token.owner_user_id ?? '' })}</span>
   const actions = (token: ApiTokenView) => (
     <div className="flex justify-end gap-2">
-      <button type="button" data-testid="api-token-policy" onClick={() => onPolicy(token)} className="min-h-9 rounded-lg px-3 text-xs" style={buttonStyle.secondary}>{t('aiCenter.tokens.policy', 'Policy')}</button>
+      {token.state !== 'revoked' && <button type="button" data-testid="api-token-policy" onClick={() => onPolicy(token)} className="min-h-9 rounded-lg px-3 text-xs" style={buttonStyle.secondary}>{t('aiCenter.tokens.policy', 'Policy')}</button>}
       {token.state !== 'revoked' && <button type="button" data-testid="api-token-revoke" onClick={() => onRevoke(token)} className="min-h-9 rounded-lg px-3 text-xs" style={buttonStyle.danger}>{t('aiCenter.tokens.revoke', 'Revoke')}</button>}
     </div>
   )
@@ -216,7 +220,8 @@ function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
               <span className="min-w-0 break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{token.name}</span>
               <TokenState token={token} />
             </div>
-            <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{showOwner ? `${kind(token)} · ${owner(token)}` : token.token_id}</span>
+            <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{showOwner ? owner(token) : token.token_id}</span>
+            <span className="break-words text-xs" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.assignedPolicy', 'Quota policy')} · {policyName(token)}</span>
             <span className="text-xs">{token.kind === 'group' ? <>{t('aiCenter.tokens.balance', 'AI Credit')}: </> : null}{balance(token)}</span>
             <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.lastUsed', 'Last used')}: {when(token.last_used_at_ms)} · {t('aiCenter.tokens.created', 'Created')}: {when(token.created_at_ms)}</span>
             {actions(token)}
@@ -231,6 +236,7 @@ function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
         <thead className="text-xs" style={{ background: 'var(--cp-bg)', color: 'var(--cp-muted)' }}>
           <tr>
             <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.name', 'Name')}</th>
+            <th className="px-4 py-2 font-medium">{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</th>
             {showOwner && <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.belongsTo', 'For')}</th>}
             <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.state', 'State')}</th>
             <th className="px-4 py-2 text-right font-medium">{t('aiCenter.tokens.balance', 'AI Credit')}</th>
@@ -246,10 +252,10 @@ function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
                 <span className="block break-all font-medium">{token.name}</span>
                 <span className="block text-xs" style={{ color: 'var(--cp-muted)' }}>{token.token_id}{token.expires_at_ms ? ` · ${t('aiCenter.tokens.expiresAt', 'expires {{time}}', { time: when(token.expires_at_ms) })}` : ''}</span>
               </td>
+              <td className="break-words px-4 py-2 text-xs">{policyName(token)}</td>
               {showOwner && (
                 <td className="px-4 py-2 text-xs">
                   <span className="block">{owner(token)}</span>
-                  <span className="block" style={{ color: 'var(--cp-muted)' }}>{kind(token)}</span>
                 </td>
               )}
               <td className="px-4 py-2"><TokenState token={token} /></td>
@@ -265,16 +271,16 @@ function TokenList({ tokens, groupNames, showOwner, onPolicy, onRevoke }: {
   )
 }
 
-/** API Tokens: administrators issue group tokens and see every token; a user whose policy allows use from
+/** API Tokens: administrators issue independent tokens and see every token; a user whose policy allows use from
  * outside creates and revokes their own sub-account tokens. The key is shown once. */
-export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps) {
+export function ApiTokensPage({ onSetPolicy, onOpenCredit, onOpenPolicies }: ApiTokensPageProps) {
   const { t } = useI18n()
   const api = usePolicyApi()
   const isAdmin = useViewerIsAdmin()
   const effective = useMyEffective()
   const providerAccess = effective?.provider_access === true
   const [tokens, setTokens] = useState<ApiTokenView[] | null>(null)
-  const [groups, setGroups] = useState<Group[]>([])
+  const [policies, setPolicies] = useState<PolicyDefinition[]>([])
   const [showRevoked, setShowRevoked] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
@@ -285,22 +291,17 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
   const [revokeError, setRevokeError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!isAdmin) return
-    void fetchUserGroups().then(({ data }) => setGroups((data?.groups ?? []).map((group) => ({ id: group.group_id, name: group.name })))).catch(() => undefined)
-  }, [isAdmin])
-  useEffect(() => {
     if (isAdmin === null) return
     let live = true
-    api.listApiTokens({ include_revoked: true })
-      .then((list) => { if (live) { setTokens(list); setError(null) } })
+    Promise.all([api.listApiTokens({ include_revoked: true }), api.listCatalog(isAdmin ? 'manage' : 'mine')])
+      .then(([list, catalog]) => { if (live) { setTokens(list); setPolicies(catalog.definitions); setError(null) } })
       .catch((reason: unknown) => { if (live) setError(errorText(reason)) })
     return () => { live = false }
   }, [api, isAdmin, generation])
 
-  const groupNames = useMemo(() => Object.fromEntries(groups.map((group) => [group.id, group.name])), [groups])
   const visible = (tokens ?? []).filter((token) => showRevoked || token.state !== 'revoked')
   const own = visible.filter((token) => token.kind === 'sub_account' && token.owner_user_id === effective?.user_id)
-  const openPolicy = (token: ApiTokenView) => onSetPolicy({ subject: tokenSubject(token.token_id) })
+  const openPolicy = (token: ApiTokenView) => onSetPolicy({ subject: tokenSubject(token.token_id), policyId: token.policy_id })
 
   const revoke = async () => {
     if (!revoking) return
@@ -318,7 +319,7 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
   }
 
   const list = (items: ApiTokenView[], showOwner: boolean) => (
-    <TokenList tokens={items} groupNames={groupNames} showOwner={showOwner} onPolicy={openPolicy} onRevoke={(token) => { setRevokeError(null); setRevoking(token) }} />
+    <TokenList tokens={items} policies={policies} showOwner={showOwner} onPolicy={openPolicy} onRevoke={(token) => { setRevokeError(null); setRevoking(token) }} />
   )
 
   return (
@@ -328,7 +329,7 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
           <h1 className="text-xl font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.title', 'API Tokens')}</h1>
           <p className="mt-1 max-w-3xl text-sm" style={{ color: 'var(--cp-muted)' }}>
             {isAdmin
-              ? t('aiCenter.tokens.subtitle', 'Let another Zone’s AICC, or software that speaks the OpenAI API, use this Zone’s AI. A group token follows its user group’s policy and pays from its own AI Credit. Users whose policy allows use from outside create their own tokens, charged to themselves.')
+              ? t('aiCenter.quota.tokensIntro', 'Issue tokens for other Zones or OpenAI-compatible software. Choose a quota policy for each token when you create it.')
               : t('aiCenter.tokens.subtitleUser', 'Let other software use your AI in this Zone. A token can use at most what you may use, and its calls are charged to your AI Credit.')}
           </p>
         </div>
@@ -345,7 +346,7 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
         <section className="flex flex-col gap-2" data-testid="api-tokens-mine">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.mine', 'My API Tokens')}</h2>
-            <button type="button" data-testid="api-token-new-own" onClick={() => setCreating('own')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><Plus size={16} />{t('aiCenter.tokens.newOwn', 'New API Token')}</button>
+            <button type="button" disabled={tokens === null} data-testid="api-token-new-own" onClick={() => setCreating('own')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><Plus size={16} />{t('aiCenter.tokens.newOwn', 'New API Token')}</button>
           </div>
           {tokens && list(own, false)}
         </section>
@@ -360,7 +361,7 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
                 <input type="checkbox" data-testid="api-token-show-revoked" checked={showRevoked} onChange={(event) => setShowRevoked(event.target.checked)} />
                 {t('aiCenter.tokens.showRevoked', 'Show revoked')}
               </label>
-              <button type="button" data-testid="api-token-issue-group" onClick={() => setCreating('group')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><KeyRound size={16} />{t('aiCenter.tokens.issueGroup', 'Issue a group token')}</button>
+              <button type="button" disabled={tokens === null} data-testid="api-token-issue-group" onClick={() => setCreating('group')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><KeyRound size={16} />{t('aiCenter.quota.issueToken', 'Issue an API Token')}</button>
             </div>
           </div>
           {!tokens && !error && <div role="status" className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</div>}
@@ -372,7 +373,9 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit }: ApiTokensPageProps)
         <CreateTokenDialog
           api={api}
           group={creating === 'group'}
-          groups={groups}
+          policies={policies}
+          isAdmin={isAdmin === true}
+          onOpenPolicies={onOpenPolicies}
           onClose={() => setCreating(null)}
           onCreated={(result) => { setCreating(null); setCreated(result); setGeneration((value) => value + 1) }}
         />

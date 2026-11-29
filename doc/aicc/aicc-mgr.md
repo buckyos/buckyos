@@ -30,6 +30,8 @@ Provider Instance、Provider Profile 和 Protocol Adapter 是不同身份：
 - `routing.get` / `routing.update` / `routing.preview`
 - `routing.usecases` / `routing.usecase.set`（用途表）
 - `routing.groups.list` / `.create` / `.update` / `.delete`、`routing.bindings.list` / `.set` / `.remove`（路由策略组与 App 绑定）
+- `policy.catalog.list`、`policy.definition.upsert/delete`、`policy.assignment.upsert/delete`（配额策略列表、实体绑定与引用）
+- `policy.effective`、`api_token.create/list/revoke`（预览用户配额、选择配额策略签发 Token）。字段及权限见[配额策略说明](aicc_user_policy.md#7-krpc-方法)。
 - `events.list`
 - `driver_metadata_update.get` / `driver_metadata_update.set`
 - `service.reload_settings`
@@ -456,6 +458,7 @@ Response 直接复用 `buckyos_api::QueryUsageResponse`：
 - DB 未初始化时返回空 aggregate，不报错，避免首页不可用。
 - UI 的 `UsageSummary` 应优先使用 `usage.query` 的 summary / grouped / bucketed 结果；时间范围由前端按浏览器时区换算成 `explicit` 的 `start_time_ms` / `end_time_ms` 传给后端，避免依赖服务端本地时区。
 - `Usage Detail` 原始事件必须使用 `output_mode=events` + `limit` + `cursor` 分页加载，不应为了前端分页或统计一次性加载全部事件。
+- 事件响应的 `execution_states` 按本页的 `event_id` 给出关联任务的当前执行状态。缺少关联执行记录时，该事件的状态显示为未知。
 - `Usage Detail` 的 Provider / Model / App 筛选应通过 `provider_instance_names`、`provider_instance_query`、`provider_models`、`provider_model_query`、`caller_app_ids`、`caller_app_query` 下推到后端；数组字段表示多选精确匹配，`*_query` 表示前端输入框的模糊匹配文本。
 - `time_bucket` 支持 `five_minutes`、`hour`、`day`，按 Unix 时间对齐分桶；`explicit` 查询区间为 `[start_time_ms, end_time_ms)`，边缘桶只统计区间内事件。`buckets` 仅返回有事件的桶，前端按需补零。
 - `filters.fallback_only = true` 只返回由用途的“不可用时”策略切换而来的用量；这类事件带 `fallback_from`（被替换的精确模型），用量记在实际执行的模型上。

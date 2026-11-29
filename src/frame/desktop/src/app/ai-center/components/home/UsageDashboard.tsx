@@ -4,6 +4,8 @@ import { useMediaQuery } from '@mui/material'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useAIStatus, useProviders } from '../../hooks/use-aicc-store'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
+import { openAppRequest } from '../../../openApp'
+import { appPath, systemAppAddress } from '../../../standalone/address'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { useDebouncedEffect } from '../../hooks/use-debounced-value'
 import { SummaryCard } from '../shared/SummaryCard'
@@ -29,8 +31,19 @@ function sortedEntries(record: Record<string, number>, limit?: number): Array<[s
 
 type TFn = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
 
-function usageStatusLabel(status: UsageEvent['status'], t: TFn): string {
-  return status === 'success' ? t('aiCenter.home.usageStatusSuccess', 'Success') : t('aiCenter.home.usageStatusFailed', 'Failed')
+const usageStatuses = {
+  success: { label: 'aiCenter.home.usageStatusSuccess', color: 'var(--cp-success)' },
+  failed: { label: 'aiCenter.home.usageStatusFailed', color: 'var(--cp-danger)' },
+  pending: { label: 'tray.task.running', color: 'var(--cp-accent)' },
+  cancelled: { label: 'taskCenter.status.cancelled', color: 'var(--cp-warning)' },
+  unknown: { label: 'aiCenter.playground.status.error', color: 'var(--cp-muted)' },
+} satisfies Record<UsageEvent['status'], { label: string; color: string }>
+
+function UsageStatusDot({ status }: { status: UsageEvent['status'] }) {
+  const { t } = useI18n()
+  const { color, label } = usageStatuses[status]
+  const text = t(label)
+  return <span role="img" aria-label={text} title={text} className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
 }
 
 function candidateWeightSummary(candidate: RouteTrace['ranked_candidates'][number], t: TFn, locale: string): string {
@@ -49,21 +62,28 @@ function formatWeight(weight: number, locale: string): string {
   return weight.toLocaleString(locale, { maximumFractionDigits: 2, useGrouping: false })
 }
 
-function usageFinanceAmount(event: UsageEvent): number {
-  return event.finance_snapshot?.amount ?? 0
-}
-
-function formatUsageEventMoney(event: UsageEvent, locale: string): string {
-  const currency = event.finance_snapshot?.currency
-  return currency ? formatMoney(usageFinanceAmount(event), currency, locale) : '-'
-}
-
-/** AI Credit of one event: the amount, or why there is none. */
 function usageCredit(event: UsageEvent, locale: string, t: TFn): string {
   if (event.credit_status === 'free') return t('aiCenter.home.creditFree', 'Free')
   if (event.credit_status === 'unpriced') return t('aiCenter.home.creditUnpriced', 'Not priced')
   if (event.credit_status === 'unknown_usage') return t('aiCenter.home.creditUnknown', 'Pending')
-  return event.credit === undefined ? '-' : formatCredit(event.credit, locale)
+  if (event.credit == null) return '—'
+  return new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 6 }).format(event.credit as `${number}`)
+}
+
+function usageCharge(event: UsageEvent, locale: string, t: TFn): string {
+  const credit = usageCredit(event, locale, t)
+  const snapshot = event.finance_snapshot
+  if (snapshot?.currency?.trim().toUpperCase() !== 'USD' || snapshot.amount == null) return credit
+  const usd = snapshot.amount.toLocaleString(locale, { maximumSignificantDigits: 12 })
+  return t('aiCenter.usage.creditWithUsd', '{{credit}} ({{usd}} usd)', { credit, usd })
+}
+
+function tokenDirections(t: TFn): string {
+  return `${t('aiCenter.prices.input')} | ${t('aiCenter.prices.output')}`
+}
+
+function usageTokenPair(event: UsageEvent, locale: string): string {
+  return `${event.tokens_in?.toLocaleString(locale) ?? '—'} | ${event.tokens_out?.toLocaleString(locale) ?? '—'}`
 }
 
 function creditTotalText(total: string, complete: boolean, locale: string, t: TFn): string {
@@ -950,34 +970,30 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
           </div>
         </div>
         <div className="hidden max-h-[560px] overflow-auto md:block">
-          <table className="w-full min-w-[1210px] table-fixed">
+          <table className="w-full min-w-[700px] table-fixed">
             <colgroup>
-              <col className="w-[108px]" />
-              <col className="w-[160px]" />
-              <col className="w-[250px]" />
-              <col className="w-[108px]" />
-              <col className="w-[180px]" />
-              <col className="w-[210px]" />
-              <col className="w-[90px]" />
-              <col className="w-[86px]" />
-              <col className="w-[90px]" />
-              <col className="w-[82px]" />
+              <col className="w-6" />
+              <col className="w-[12%]" />
+              <col className="w-[12%]" />
+              <col className="w-[18%]" />
+              <col className="w-[13%]" />
+              <col className="w-[14%]" />
+              <col className="w-[14%]" />
+              <col />
             </colgroup>
             <thead className="sticky top-0 z-10">
               <tr style={{ background: 'var(--cp-bg)', boxShadow: '0 1px 0 var(--cp-border)' }}>
+                <th scope="col"><span className="sr-only">{t('aiCenter.home.colStatus', 'Status')}</span></th>
                 {([
                   ['time', t('aiCenter.home.colTime', 'Time')],
                   ['provider', t('aiCenter.home.colProvider', 'Provider')],
                   ['model', t('aiCenter.home.colExactModel', 'Exact Model')],
-                  ['apiType', t('aiCenter.home.colApiType', 'API Type')],
                   ['appAgent', t('aiCenter.home.colAppAgent', 'App / Agent')],
                   ['taskSession', t('aiCenter.home.taskSession', 'Task / Session')],
-                  ['tokens', t('aiCenter.home.colTokens', 'Tokens')],
-                  ['cost', t('aiCenter.home.colCost', 'Cost')],
+                  ['tokens', <span>{t('aiCenter.home.colTokens')} <span className="block">{tokenDirections(t)}</span></span>],
                   ['credit', t('aiCenter.home.colCredit', 'AI Credit')],
-                  ['status', t('aiCenter.home.colStatus', 'Status')],
-                ] as Array<[string, string]>).map(([key, h]) => (
-                  <th key={key} className="text-left text-xs font-medium px-4 py-2" style={{ color: 'var(--cp-muted)' }}>
+                ] as Array<[string, ReactNode]>).map(([key, h]) => (
+                  <th key={key} scope="col" className="text-left text-xs font-medium px-2 py-2" style={{ color: 'var(--cp-muted)' }}>
                     <span className="inline-flex items-center gap-1">
                       {h}
                       {key === 'taskSession' && (
@@ -995,19 +1011,19 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
             </thead>
             <tbody>
               {pagedEvents.map((event) => {
-                const tokens = usageTokens(event)
                 const providerIdentifier = readableUsageProviderIdentifier(event)
                 const providerDisplayName = usageProviderDisplayName(event, providerNames)
                 return (
                   <tr key={event.id} data-testid="usage-event-row" data-user-id={event.user_id ?? event.tenant_id} style={{ borderTop: '1px solid var(--cp-border)' }}>
-                    <td className="px-4 py-2 text-xs whitespace-nowrap" style={{ color: 'var(--cp-muted)' }}>{formatLocalTime(event.timestamp, locale)}</td>
-                    <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>
+                    <td className="pl-2.5 align-middle"><UsageStatusDot status={event.status} /></td>
+                    <td className="px-2 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{formatLocalTime(event.timestamp, locale)}</td>
+                    <td className="px-2 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>
                       <CopyableText
                         value={providerDisplayName}
                         title={providerDisplayName === providerIdentifier ? providerDisplayName : `${providerDisplayName} (${providerIdentifier})`}
                       />
                     </td>
-                    <td className="px-4 py-2 text-xs font-mono" style={{ color: 'var(--cp-text)' }}>
+                    <td className="px-2 py-2 text-xs font-mono" style={{ color: 'var(--cp-text)' }}>
                       <CopyableText value={event.exact_model} mono />
                       {event.fallback_from && (
                         <div data-testid="usage-fallback-from" className="mt-1 break-all font-sans" style={{ color: 'var(--cp-warning)' }}>
@@ -1015,37 +1031,24 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-2 text-xs truncate" style={{ color: 'var(--cp-text)' }} title={event.api_type}>{event.api_type}</td>
-                    <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>
+                    <td className="px-2 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>
                       <CopyableText value={`${event.app_id ?? 'system'}${event.agent_id ? ` / ${event.agent_id}` : ''}`} />
                       <div className="mt-1" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.usageUser', 'User')}: {event.user_id ?? event.tenant_id}</div>
                     </td>
-                    <td className="px-4 py-2 text-xs">
-                      {event.session_id && !scope.zoneWide ? (
-                        <button
-                          type="button"
-                          onClick={() => void loadLinkedTraces(event.session_id ?? '')}
-                          className="block max-w-full truncate font-mono underline-offset-2 hover:underline"
-                          style={{ color: 'var(--cp-accent)' }}
-                          title={`${t('aiCenter.home.viewTaskRouteTraces', 'View route traces for this task')}: ${event.session_id}`}
-                        >
-                          {event.session_id}
-                        </button>
-                      ) : (
-                        <CopyableText value={event.session_id ?? '-'} mono />
-                      )}
+                    <td className="px-2 py-2 text-xs">
+                      {event.session_id ? (
+                        <UsageTaskLink taskId={event.session_id} onOpenTrace={scope.zoneWide ? undefined : loadLinkedTraces} />
+                      ) : '—'}
                     </td>
-                    <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>{formatTokens(tokens, locale)}</td>
-                    <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-text)' }}>{formatUsageEventMoney(event, locale)}</td>
-                    <td className="px-4 py-2 text-xs tabular-nums" data-testid="usage-event-credit" title={event.credit ? exactCredit(event.credit) : undefined} style={{ color: event.credit_status === 'unpriced' || event.credit_status === 'unknown_usage' ? 'var(--cp-warning)' : 'var(--cp-text)' }}>{usageCredit(event, locale, t)}</td>
-                    <td className="px-4 py-2 text-xs" style={{ color: event.status === 'success' ? 'var(--cp-success)' : 'var(--cp-danger)' }}>{usageStatusLabel(event.status, t)}</td>
+                    <td className="break-words px-2 py-2 text-xs tabular-nums" style={{ color: 'var(--cp-text)' }}>{usageTokenPair(event, locale)}</td>
+                    <td className="break-words px-2 py-2 text-xs tabular-nums" data-testid="usage-event-credit" style={{ color: event.credit_status === 'unpriced' || event.credit_status === 'unknown_usage' ? 'var(--cp-warning)' : 'var(--cp-text)' }}>{usageCharge(event, locale, t)}</td>
                   </tr>
                 )
               })}
               {usageLoading && pagedEvents.length === 0 && <UsageTableSkeletonRows />}
               {!usageLoading && pagedEvents.length === 0 && (
                 <tr style={{ borderTop: '1px solid var(--cp-border)' }}>
-                  <td className="px-4 py-8 text-center text-xs" colSpan={10} style={{ color: 'var(--cp-muted)' }}>
+                  <td className="px-4 py-8 text-center text-xs" colSpan={8} style={{ color: 'var(--cp-muted)' }}>
                     {t('aiCenter.home.noUsageEvents', 'No usage events match the current filters.')}
                   </td>
                 </tr>
@@ -1394,6 +1397,45 @@ function MobileKpiCard({
   )
 }
 
+function UsageTaskLink({ taskId, onOpenTrace }: { taskId: string; onOpenTrace?: (id: string) => void }) {
+  const { t } = useI18n()
+  const path = appPath('', { taskid: taskId })
+  const traceLabel = t('aiCenter.home.viewTaskRouteTraces', 'View route traces for this task')
+  return (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+      <a
+        href={systemAppAddress('task-center', path)}
+        title={`${t('aiCenter.playground.viewTask', 'Open in Task Center')}: ${taskId}`}
+        onClick={(event) => {
+          event.stopPropagation()
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          if (openAppRequest({ app: 'task-center', path }).ok) event.preventDefault()
+        }}
+        dir="rtl"
+        className="min-w-0 truncate text-left font-mono underline-offset-2 hover:underline focus-visible:underline"
+        style={{ color: 'var(--cp-accent)' }}
+      >
+        <bdi dir="ltr">{taskId}</bdi>
+      </a>
+      {onOpenTrace && (
+        <button
+          type="button"
+          aria-label={traceLabel}
+          title={traceLabel}
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpenTrace(taskId)
+          }}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded md:h-6 md:w-6"
+          style={{ color: 'var(--cp-muted)' }}
+        >
+          <Route size={13} aria-hidden />
+        </button>
+      )}
+    </span>
+  )
+}
+
 function UsageEventCard({
   event,
   providerNames,
@@ -1405,7 +1447,9 @@ function UsageEventCard({
 }) {
   const { t, locale } = useI18n()
   const [copied, setCopied] = useState(false)
-  const tokens = usageTokens(event)
+  const tokens = usageTokenPair(event, locale)
+  const tokenLabel = `${t('aiCenter.home.colTokens')} (${tokenDirections(t)})`
+  const charge = usageCharge(event, locale, t)
   const providerIdentifier = readableUsageProviderIdentifier(event)
   const providerDisplayName = usageProviderDisplayName(event, providerNames)
   const appAgent = `${event.app_id ?? 'system'}${event.agent_id ? ` / ${event.agent_id}` : ''}`
@@ -1413,11 +1457,10 @@ function UsageEventCard({
     `${t('aiCenter.home.usageUser')}: ${event.user_id ?? event.tenant_id}`,
     `${t('aiCenter.home.filterProvider')}: ${providerDisplayName}`,
     `${t('aiCenter.home.filterModel')}: ${event.exact_model}`,
-    `${t('aiCenter.home.colTokens')}: ${formatTokens(tokens, locale)}`,
-    `${t('aiCenter.home.colCost')}: ${formatUsageEventMoney(event, locale)}`,
-    `${t('aiCenter.home.colCredit')}: ${usageCredit(event, locale, t)}`,
+    `${tokenLabel}: ${tokens}`,
+    `${t('aiCenter.home.colCredit')}: ${charge}`,
     `${t('aiCenter.home.colTime')}: ${formatLocalTime(event.timestamp, locale)}`,
-    `${t('aiCenter.home.colStatus')}: ${usageStatusLabel(event.status, t)}`,
+    `${t('aiCenter.home.colStatus')}: ${t(usageStatuses[event.status].label)}`,
     event.session_id ? `${t('aiCenter.home.taskSession')}: ${event.session_id}` : '',
   ].filter(Boolean).join('\n')
 
@@ -1439,6 +1482,7 @@ function UsageEventCard({
       tabIndex={0}
       onClick={() => void copyDetails()}
       onKeyDown={(eventKey) => {
+        if (eventKey.target !== eventKey.currentTarget) return
         if (eventKey.key === 'Enter' || eventKey.key === ' ') {
           eventKey.preventDefault()
           void copyDetails()
@@ -1449,15 +1493,13 @@ function UsageEventCard({
       title={copied ? t('common.copied', 'Copied') : t('common.copy', 'Copy')}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{formatLocalTime(event.timestamp, locale)}</div>
-          <div className="mt-1 text-sm font-medium" style={{ color: event.status === 'success' ? 'var(--cp-success)' : 'var(--cp-danger)' }}>
-            {usageStatusLabel(event.status, t)}
-          </div>
+        <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
+          <UsageStatusDot status={event.status} />
+          {formatLocalTime(event.timestamp, locale)}
         </div>
-        <div className="text-right">
-          <div className="text-base font-semibold" style={{ color: 'var(--cp-text)' }}>{formatUsageEventMoney(event, locale)}</div>
-          <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.tokenCount', '{{count}} tokens', { count: formatTokens(tokens, locale) })}</div>
+        <div className="min-w-0 text-right">
+          <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.colCredit', 'AI Credit')}</div>
+          <div data-testid="usage-event-credit" className="text-sm font-semibold tabular-nums" style={{ color: 'var(--cp-text)' }}>{charge}</div>
         </div>
       </div>
       <div className="mt-3 grid grid-cols-1 gap-2 text-xs">
@@ -1466,22 +1508,11 @@ function UsageEventCard({
         <UsageCardRow label={t('aiCenter.home.filterModel', 'Model')} value={event.exact_model} mono allowWrap />
         {event.fallback_from && <UsageCardRow label={t('aiCenter.home.switchedFrom', 'Switched from')} value={event.fallback_from} mono allowWrap />}
         <UsageCardRow label={t('aiCenter.home.filterAppAgent', 'App / Agent')} value={appAgent} />
-        <UsageCardRow label={t('aiCenter.home.colCredit', 'AI Credit')} value={usageCredit(event, locale, t)} />
-        {event.session_id && !onOpenTrace && <UsageCardRow label={t('aiCenter.home.taskSession', 'Task / Session')} value={event.session_id} mono />}
-        {event.session_id && onOpenTrace && (
+        <UsageCardRow label={tokenLabel} value={tokens} />
+        {event.session_id && (
           <div className="flex min-w-0 items-center justify-between gap-2">
             <span className="shrink-0" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.taskSession', 'Task / Session')}</span>
-            <button
-              type="button"
-              onClick={(clickEvent) => {
-                clickEvent.stopPropagation()
-                onOpenTrace(event.session_id ?? '')
-              }}
-              className="min-w-0 truncate font-mono underline-offset-2 hover:underline"
-              style={{ color: 'var(--cp-accent)' }}
-            >
-              {event.session_id}
-            </button>
+            <UsageTaskLink taskId={event.session_id} onOpenTrace={onOpenTrace} />
           </div>
         )}
       </div>
@@ -1519,7 +1550,7 @@ function RecentUsageRow({
       <span className="truncate" title={providerDisplayName} style={{ color: 'var(--cp-text)' }}>{providerDisplayName}</span>
       <span className="truncate font-mono" title={event.exact_model} style={{ color: 'var(--cp-text)' }}>{event.exact_model}</span>
       <span style={{ color: 'var(--cp-muted)' }}>{formatTokens(tokens, locale)}</span>
-      <span style={{ color: event.status === 'success' ? 'var(--cp-success)' : 'var(--cp-danger)' }}>{usageStatusLabel(event.status, t)}</span>
+      <span style={{ color: usageStatuses[event.status].color }}>{t(usageStatuses[event.status].label)}</span>
       <span className="break-all md:col-span-5" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.home.usageUser', 'User')}: {event.user_id ?? event.tenant_id}</span>
     </div>
   )
@@ -1539,7 +1570,7 @@ function UsageTableSkeletonRows() {
     <>
       {[0, 1, 2, 3].map((index) => (
         <tr key={index} style={{ borderTop: '1px solid var(--cp-border)' }}>
-          {Array.from({ length: 9 }).map((_, cellIndex) => (
+          {Array.from({ length: 8 }).map((_, cellIndex) => (
             <td key={cellIndex} className="px-4 py-3">
               <div className="h-3 animate-pulse rounded" style={{ background: 'var(--cp-border)', width: `${cellIndex === 2 ? 90 : 62}%` }} />
             </td>

@@ -220,22 +220,22 @@ async fn policies_upsert_with_versions_and_prices_with_a_revision() {
         ..PolicyBody::default()
     };
     let created = db
-        .upsert_policy(PolicySource::Admin, &subject, true, &body, None, "admin", 5)
+        .upsert_policy(PolicySource::Admin, &subject, true, &body, None, None, "admin", 5)
         .await
         .unwrap();
     assert_eq!(created.version, 1);
     assert!(matches!(
-        db.upsert_policy(PolicySource::Admin, &subject, true, &body, None, "admin", 6).await,
+        db.upsert_policy(PolicySource::Admin, &subject, true, &body, None, None, "admin", 6).await,
         Err(PolicyWriteError::VersionConflict { expected: 0, actual: 1 })
     ));
     let updated = db
-        .upsert_policy(PolicySource::Admin, &subject, false, &body, Some(1), "admin", 7)
+        .upsert_policy(PolicySource::Admin, &subject, false, &body, Some(1), None, "admin", 7)
         .await
         .unwrap();
     assert_eq!((updated.version, updated.enabled), (2, false));
     assert_eq!(updated.policy_id, created.policy_id);
     let user = db
-        .upsert_policy(PolicySource::User, &subject, true, &body, None, "bob", 8)
+        .upsert_policy(PolicySource::User, &subject, true, &body, None, None, "bob", 8)
         .await
         .unwrap();
     assert_ne!(user.policy_id, created.policy_id, "one policy per source and subject");
@@ -274,4 +274,29 @@ async fn policies_upsert_with_versions_and_prices_with_a_revision() {
     let list = db.price_list().await.unwrap();
     assert!(list.entries.is_empty());
     assert_eq!(list.credit_rates, rates, "rates stay unless replaced");
+}
+
+#[tokio::test]
+async fn schema_five_preserves_existing_policy_id_version_and_subject() {
+    let db = db().await;
+    for sql in [
+        "DROP TABLE aicc_policy_assignment",
+        "DROP TABLE aicc_policy_definition",
+        "ALTER TABLE aicc_api_token DROP COLUMN policy_required",
+        "CREATE TABLE aicc_policy (policy_id TEXT PRIMARY KEY, source TEXT, subject TEXT, body_json TEXT,
+         enabled INTEGER, version BIGINT, created_by TEXT, created_at_ms BIGINT, updated_by TEXT, updated_at_ms BIGINT)",
+        "INSERT INTO aicc_policy VALUES ('pol_1','admin','group:students','{}',1,7,'alice',10,'bob',15)",
+        "UPDATE aicc_schema_meta SET schema_version=5 WHERE schema_key='aicc'",
+    ] {
+        db.pool.execute(sql).await.unwrap();
+    }
+    db.init_schema().await.unwrap();
+    let catalog = db.policy_catalog().await.unwrap();
+    assert_eq!(catalog.definitions.len(), 1);
+    assert_eq!(catalog.definitions[0].policy_id, "pol_1");
+    assert_eq!(catalog.assignments[0].subject.to_string(), "group:students");
+    assert_eq!(catalog.assignments[0].version, 7);
+    let applied = db.policy("pol_1").await.unwrap().unwrap();
+    assert_eq!(applied.created_at_ms, 10);
+    assert_eq!(applied.updated_by, "bob");
 }

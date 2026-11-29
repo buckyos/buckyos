@@ -362,7 +362,10 @@ impl PolicyPrincipal {
         Self {
             user_id: PolicySubject::Token(token_id.to_string()).to_string(),
             user_type: None,
-            groups: vec![group_id.into()],
+            groups: Some(group_id.into())
+                .filter(|id: &String| !id.is_empty())
+                .into_iter()
+                .collect(),
             sub_token: None,
             requires_provider_access: false,
         }

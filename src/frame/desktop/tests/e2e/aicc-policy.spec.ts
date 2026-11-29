@@ -1,8 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// AI Center user policies, price list and AI Credit against the mock policy world (src/app/ai-center/mock/policy.ts):
-// alice is an administrator (free: `type:admin` coefficient 0); `type:user` pays the price list (×1) except the SN
-// Provider (coefficient 0); bob has a 24 h limit at 17 / 20 AI Credit and 3.25 AI Credit; dave is at -2.5.
+// A fresh mock catalog has no assignments. Credit balances and historical usage are seeded independently.
 
 async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean; dark?: boolean } = {}) {
   await page.addInitScript(({ user, locale, theme }) => {
@@ -29,63 +27,79 @@ function trackErrors(page: Page) {
   return errors
 }
 
-test('administrator policies: layer editor, preview before saving, own loss, start of charging and per-user result', async ({ page }, testInfo) => {
+async function createPolicy(page: Page, name: string, limit?: string, openAll = true) {
+  await page.getByRole('tab', { name: 'Policy list' }).click()
+  await page.getByTestId('policy-create').click()
+  await page.getByTestId('policy-definition-name').fill(name)
+  if (openAll) await page.getByRole('radio', { name: 'Allow all providers' }).click()
+  if (limit) {
+    await page.getByTestId('policy-rule-add').click()
+    await expect(page.getByTestId('policy-rule-confirm')).toBeDisabled()
+    await page.getByTestId('limit-amount').fill(limit)
+    await page.getByTestId('policy-rule-confirm').click()
+  }
+  await page.getByTestId('policy-definition-save').click()
+  await expect(page.getByTestId('policy-definition-row').filter({ hasText: name })).toBeVisible()
+}
+
+async function applyToUser(page: Page, user: string, policy: string) {
+  await page.getByRole('tab', { name: 'Entity list' }).click()
+  await page.getByTestId('policy-entity-add').click()
+  await expect(page.getByTestId('policy-entity-policy')).toHaveCount(0)
+  await page.getByTestId('policy-entity-value').selectOption(user)
+  await page.getByRole('button', { name: 'Select a policy', exact: true }).click()
+  await page.getByTestId('policy-entity-policy').selectOption({ label: policy })
+  await page.getByTestId('policy-entity-save').click()
+  await expect(page.getByTestId('policy-assignment-dialog')).toHaveCount(0)
+}
+
+test('quota policies are reusable, update every reference, and can be detached independently', async ({ page }, testInfo) => {
   const errors = trackErrors(page)
   await openAiCenter(page)
-  await expect(page.getByTestId('credit-home-card')).toContainText('150.00')
-  await openPage(page, 'Policies')
-
-  const subjects = page.getByTestId('policy-subject')
-  await expect(subjects.filter({ hasText: 'Administrators' })).toContainText('Free')
-  await expect(page.locator('[data-testid="policy-subject"][data-subject="type:user"]')).toContainText('×1')
-  await page.screenshot({ path: testInfo.outputPath('policies.png'), fullPage: true })
-
-  // Charging administrators: unpriced models stop working, for the viewer too.
-  await page.locator('[data-testid="policy-subject"][data-subject="type:admin"]').click()
-  const detail = page.getByTestId('policy-detail')
-  await expect(detail).toHaveAttribute('data-subject', 'type:admin')
-  await detail.getByTestId('policy-coefficient').getByRole('radio', { name: 'Charged', exact: true }).click()
-  await detail.getByTestId('policy-review').click()
-  const confirm = page.getByTestId('policy-confirm')
-  await expect(confirm.getByTestId('policy-unpriced-warning')).toContainText('gpt-5.1-mini@openai-main')
-  await expect(confirm.getByTestId('policy-self-loss')).toContainText('gpt-5.1-mini@openai-main')
-  await page.screenshot({ path: testInfo.outputPath('policy-confirm-charging.png'), fullPage: true })
-  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await detail.getByRole('button', { name: 'Discard', exact: true }).click()
-
-  // Users: hide one Provider; the preview lists what bob loses, then it is saved.
-  await page.locator('[data-testid="policy-subject"][data-subject="type:user"]').click()
-  const anthropic = detail.locator('[data-testid="policy-provider"][data-provider="anthropic-work"]')
-  await anthropic.getByTestId('policy-provider-visibility').getByRole('radio', { name: 'Hidden', exact: true }).click()
-  await detail.getByTestId('policy-review').click()
-  await expect(confirm.getByTestId('policy-diff')).toContainText('claude-opus-4.7@anthropic-work')
-  await expect(confirm.getByTestId('policy-self-loss')).toHaveCount(0)
-  await confirm.getByTestId('policy-save').click()
-  await expect(confirm).toHaveCount(0)
-  await expect(page.locator('[data-testid="policy-subject"][data-subject="type:user"]')).toContainText('Hidden: 1')
-
-  // The per-user result says where each value comes from.
-  const effective = page.getByTestId('policy-effective')
-  await effective.getByTestId('policy-effective-user').selectOption('bob')
-  const result = effective.getByTestId('policy-effective-result')
-  await expect(result.locator('[data-testid="policy-effective-model"][data-model="gpt-5.1@openai-main"]')).toContainText('Users')
-  await expect(result.locator('[data-testid="policy-effective-model"][data-model="gpt-5.1-mini@openai-main"]')).toHaveAttribute('data-usable', 'false')
-  await expect(result.locator('[data-testid="policy-effective-model"][data-model="claude-opus-4.7@anthropic-work"]')).toHaveCount(0)
-  await expect(result.getByTestId('effective-limit').first()).toHaveAttribute('data-status', 'near_limit')
-  await page.screenshot({ path: testInfo.outputPath('policy-effective.png'), fullPage: true })
-
-  // A new user policy with a limit.
-  await page.getByTestId('policy-add-user-open').click()
-  await page.getByTestId('policy-add-user').selectOption('carol')
-  await page.getByTestId('policy-add-confirm').click()
-  await expect(detail).toHaveAttribute('data-subject', 'user:carol')
-  await detail.getByTestId('policy-limits-add').click()
-  await detail.getByTestId('policy-limits').getByTestId('limit-amount').fill('25')
-  await detail.getByTestId('policy-review').click()
-  await expect(confirm).toContainText('Applies to: carol')
-  await confirm.getByTestId('policy-save').click()
-  await expect(page.locator('[data-testid="policy-subject"][data-subject="user:carol"]')).toContainText('Limits: 1')
-
+  await openPage(page, 'Quota policies')
+  await page.getByRole('tab', { name: 'Entity list' }).click()
+  await expect(page.getByText('No entity has a quota policy yet.')).toBeVisible()
+  await createPolicy(page, 'Daily allowance', '20')
+  const definition = page.getByTestId('policy-definition-row').filter({ hasText: 'Daily allowance' })
+  await expect(definition.getByTestId('policy-references')).toContainText('No entities')
+  await page.getByRole('tab', { name: 'Entity list' }).click()
+  await expect(page.getByTestId('policy-entity-row')).toHaveCount(0)
+  await applyToUser(page, 'bob', 'Daily allowance')
+  await applyToUser(page, 'carol', 'Daily allowance')
+  await page.getByRole('tab', { name: 'Policy list' }).click()
+  await expect(definition.getByTestId('policy-references')).toContainText('User bob')
+  await expect(definition.getByTestId('policy-references')).toContainText('User carol')
+  await expect(definition.getByTestId('policy-definition-delete')).toBeDisabled()
+  await definition.getByTestId('policy-definition-edit').click()
+  await page.getByTestId('policy-rule-remove').click()
+  await expect(page.getByTestId('policy-rule-row')).toHaveCount(0)
+  await page.getByTestId('policy-rule-add').click()
+  await page.getByTestId('limit-amount').fill('25')
+  await page.getByTestId('policy-rule-confirm').click()
+  await page.getByTestId('policy-definition-save').click()
+  await expect(definition).toContainText('25.00')
+  await page.getByRole('tab', { name: 'Preview effects' }).click()
+  for (const user of ['bob', 'carol']) {
+    await page.getByTestId('policy-effective-user').selectOption(user)
+    await expect(page.getByTestId('effective-limit')).toContainText('25.00')
+    await expect(page.getByTestId('effective-limit')).toContainText(user)
+  }
+  await createPolicy(page, 'Short allowance', '3')
+  await page.getByRole('tab', { name: 'Entity list' }).click()
+  const bob = page.locator('[data-testid="policy-entity-row"][data-subject="user:bob"]')
+  await bob.getByRole('button', { name: 'Edit' }).click()
+  await page.getByTestId('policy-entity-policy').selectOption({ label: 'Short allowance' })
+  await page.getByTestId('policy-entity-save').click()
+  await expect(bob).toContainText('Short allowance')
+  await page.locator('[data-testid="policy-entity-row"][data-subject="user:carol"]').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).last().click()
+  await expect(page.getByTestId('policy-entity-row')).toHaveCount(1)
+  await page.getByRole('tab', { name: 'Policy list' }).click()
+  await expect(definition.getByTestId('policy-references')).toContainText('No entities')
+  await page.screenshot({ path: testInfo.outputPath('quota-policies.png'), fullPage: true })
+  await definition.getByTestId('policy-definition-delete').click()
+  await page.getByRole('button', { name: 'Delete policy', exact: true }).click()
+  await expect(definition).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
@@ -164,40 +178,20 @@ test('AI Credit: balances, recharge once with a preview, adjustment with a reaso
   expect(errors).toEqual([])
 })
 
-test('a user: own balance and limits on Home, prices on Models, own App policy, no price list', async ({ page }, testInfo) => {
+test('a user can create personal limits and apply them to their own App', async ({ page }) => {
   const errors = trackErrors(page)
   await openAiCenter(page, { user: 'bob' })
-  const card = page.getByTestId('credit-home-card')
-  await expect(card.getByTestId('credit-home-balance')).toHaveText('3.25')
-  await expect(card).toHaveAttribute('data-warnings', '1')
+  await expect(page.getByTestId('credit-home-balance')).toHaveText('3.25')
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Price list', exact: true })).toHaveCount(0)
-
-  await openPage(page, 'Models')
-  await expect(page.locator('[data-testid="model-card"][data-model="gpt-5.1-mini"]').getByTestId('credit-price')).toHaveAttribute('data-status', 'unpriced')
-  await expect(page.locator('[data-testid="model-card"][data-model="gpt-5.1"]').getByTestId('credit-price')).toContainText('In 10 · Out 40')
-  await expect(page.getByTestId('models-unpriced')).toHaveCount(0)
-
-  await openPage(page, 'Policies')
-  await expect(page.locator('[data-testid="policy-subject"][data-subject="user:bob"]')).toContainText('Limits: 1')
-  await page.locator('[data-testid="policy-subject"][data-subject="type:user"]').click()
-  await expect(page.getByTestId('policy-body-summary')).toBeVisible()
-  await expect(page.getByTestId('policy-review')).toHaveCount(0)
-  await page.getByTestId('policy-new-own').click()
-  await page.getByTestId('policy-add-app').fill('studio')
-  await page.getByTestId('policy-add-confirm').click()
-  const detail = page.getByTestId('policy-detail')
-  await expect(detail).toHaveAttribute('data-subject', 'user_app:bob/studio')
-  await expect(detail.getByTestId('policy-editor')).toHaveAttribute('data-mode', 'own_app')
-  await expect(detail.getByTestId('policy-coefficient')).toHaveCount(0)
-  await expect(detail.getByTestId('policy-provider-visibility').first().getByRole('radio', { name: 'All models', exact: true })).toHaveCount(0)
-  await detail.getByTestId('policy-limits-add').click()
-  await detail.getByTestId('policy-limits').getByTestId('limit-period').selectOption('5h')
-  await detail.getByTestId('policy-limits').getByTestId('limit-amount').fill('2')
-  await detail.getByTestId('policy-review').click()
-  await page.getByTestId('policy-confirm').getByTestId('policy-save').click()
-  await expect(page.locator('[data-testid="policy-subject"][data-subject="user_app:bob/studio"][data-source="user"]')).toContainText('Limits: 1')
-  await page.screenshot({ path: testInfo.outputPath('policies-user.png'), fullPage: true })
-
+  await openPage(page, 'Quota policies')
+  await createPolicy(page, 'My App limit', '2', false)
+  await page.getByRole('tab', { name: 'Entity list' }).click()
+  await page.getByTestId('policy-entity-add').click()
+  await page.getByTestId('policy-entity-value').fill('aiworkspace')
+  await page.getByRole('button', { name: 'Select a policy', exact: true }).click()
+  await page.getByTestId('policy-entity-policy').selectOption({ label: 'My App limit' })
+  await page.getByTestId('policy-entity-save').click()
+  await expect(page.locator('[data-testid="policy-entity-row"][data-subject="user_app:bob/aiworkspace"]')).toContainText('My App limit')
   await openPage(page, 'AI Credit')
   await expect(page.getByTestId('credit-own-balance')).toHaveText('3.25')
   await expect(page.getByTestId('ledger-item').first()).toBeVisible()
@@ -215,8 +209,8 @@ test('Usage: AI Credit per event and user, usage by user group, a breakdown row 
   await page.getByTestId('usage-scope').selectOption('user:bob')
   await expect(page.getByTestId('usage-by-group')).toHaveCount(0)
   await page.getByTestId('usage-set-policy').first().click()
-  const detail = page.getByTestId('policy-detail')
-  await expect(detail).toHaveAttribute('data-subject', 'user:bob')
+  await expect(page.getByTestId('policy-assignment-target')).toHaveAttribute('data-subject', 'user:bob')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
   await openPage(page, 'Usage')
   await page.getByTestId('usage-scope').selectOption('user:bob')
@@ -233,7 +227,10 @@ test('Playground explains an AI Credit refusal apart from a Provider balance', a
     export async function getPlaygroundTask() { return {} }
     export async function cancelPlaygroundTask() { return {} }
   ` }))
-  await openAiCenter(page, { user: 'bob' })
+  await openAiCenter(page)
+  await openPage(page, 'Quota policies')
+  await createPolicy(page, 'Priced models')
+  await applyToUser(page, 'alice', 'Priced models')
   await openPage(page, 'Playground')
   const model = page.getByRole('combobox', { name: 'Exact model', exact: true })
   await expect(model.locator('option[value="gpt-5.1@openai-main"]')).toContainText('In 10 · Out 40')
@@ -260,7 +257,8 @@ test('Add Provider: open it, see how much is priced and make it free', async ({ 
   await expect(page.getByTestId('wizard-coverage')).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   const access = page.getByTestId('provider-access')
-  await expect(access).toContainText('Gets it automatically (All Providers): Administrators, Users')
+  await expect(access).toContainText('No user type or group follows all Providers')
+  await access.locator('[data-testid="provider-access-subject"][data-subject="type:user"]').check()
   await expect(access.locator('[data-testid="provider-access-subject"][data-subject="type:limited"]')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('wizard-access.png'), fullPage: true })
   await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
@@ -272,17 +270,17 @@ test('Add Provider: open it, see how much is priced and make it free', async ({ 
   await page.screenshot({ path: testInfo.outputPath('wizard-created.png'), fullPage: true })
   await created.getByTestId('provider-created-done').click()
 
-  await openPage(page, 'Policies')
-  await page.locator('[data-testid="policy-subject"][data-subject="type:user"]').click()
-  const gemini = page.locator('[data-testid="policy-provider"][data-provider="google-gemini-main"]')
-  await expect(gemini.getByTestId('policy-provider-coefficient').getByRole('radio', { name: 'Free', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await openPage(page, 'Quota policies')
+  const granted = page.getByTestId('policy-definition-row').filter({ hasText: 'google-gemini-main' })
+  await expect(granted).toContainText('Free')
+  await expect(granted.getByTestId('policy-references')).toContainText('Users')
   expect(errors).toEqual([])
 })
 
 test('dark theme policies and credit pages', async ({ page }, testInfo) => {
   await openAiCenter(page, { dark: true })
-  await openPage(page, 'Policies')
-  await expect(page.getByTestId('policy-detail')).toBeVisible()
+  await openPage(page, 'Quota policies')
+  await expect(page.getByTestId('policy-definitions')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('policies-dark.png'), fullPage: true })
   await openPage(page, 'Price list')
   await expect(page.getByTestId('prices-models')).toBeVisible()
@@ -300,11 +298,16 @@ test.describe('touch viewport', () => {
     await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
     await page.goto('/?aiccScenario=populated')
     await page.getByTestId('desktop-app-ai-center').tap()
-    await page.getByRole('button', { name: '策略', exact: true }).tap()
+    await page.getByRole('button', { name: '配额策略', exact: true }).tap()
     const policies = page.getByTestId('policies-page')
-    await expect(policies.getByRole('heading', { name: '策略' })).toBeVisible()
-    await policies.locator('[data-testid="policy-subject"][data-subject="type:user"]').tap()
-    await expect(page.getByTestId('policy-detail')).toBeVisible()
+    await expect(policies.getByRole('heading', { name: '配额策略' })).toBeVisible()
+    await policies.getByRole('tab', { name: '实体列表' }).tap()
+    await expect(policies.getByRole('button', { name: '应用一条策略' })).toBeVisible()
+    await policies.getByRole('tab', { name: '策略列表' }).tap()
+    await policies.getByTestId('policy-create').tap()
+    await policies.getByTestId('policy-rule-add').tap()
+    await expect(policies.getByRole('dialog', { name: '添加一条策略' })).toBeVisible()
+    await policies.getByRole('dialog').getByRole('button', { name: '取消' }).tap()
     expect(await policies.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('policies-mobile.png'), fullPage: true })
 

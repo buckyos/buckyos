@@ -95,7 +95,31 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let storage = Arc::new(AiccStorage::open("sqlite::memory:", RdbBackend::Sqlite).await.unwrap());
+    let storage = Arc::new(
+        AiccStorage::open("sqlite::memory:", RdbBackend::Sqlite)
+            .await
+            .unwrap(),
+    );
+    // This fixture represents an existing Zone that granted these two groups access.
+    for subject in ["type:user", "type:admin"] {
+        storage
+            .upsert_policy(
+                PolicySource::Admin,
+                &PolicySubject::parse(subject).unwrap(),
+                true,
+                &buckyos_api::PolicyBody {
+                    all_providers: Some(true),
+                    price_coefficient: Some(0.0),
+                    ..Default::default()
+                },
+                None,
+                None,
+                "system",
+                0,
+            )
+            .await
+            .unwrap();
+    }
     let admin = account("alice", UserType::Admin, &[]);
     let bob = account("bob", UserType::User, &[]);
     let sam = account("sam", UserType::User, &["students"]);
@@ -454,7 +478,7 @@ async fn credit_methods_check_amounts_targets_and_readers() {
 #[tokio::test]
 async fn c19_unreadable_policy_state_refuses_instead_of_allowing() {
     let fixture = fixture().await;
-    sqlx::query("DROP TABLE aicc_policy")
+    sqlx::query("DROP TABLE aicc_policy_assignment")
         .execute(fixture.service.storage.pool_for_tests())
         .await
         .unwrap();
@@ -508,7 +532,12 @@ async fn c13_a_running_attempt_keeps_the_price_and_coefficients_it_was_admitted_
 
 async fn issue(service: &PolicyService, who: &AuthorizedCaller, request: Value) -> Result<buckyos_api::ApiTokenCreateResponse, RPCErrors> {
     service
-        .handle_api_token(who, buckyos_api::api_token_methods::API_TOKEN_CREATE, request)
+        .handle_api_token(
+            who,
+            buckyos_api::api_token_methods::API_TOKEN_CREATE,
+            request,
+            &inventory(),
+        )
         .await
         .map(|value| serde_json::from_value(value).unwrap())
 }
@@ -522,7 +551,7 @@ fn group_token_caller(token: &buckyos_api::ApiTokenView) -> AuthorizedCaller {
         token: "bkai".into(),
         principal: CallerPrincipal::GroupToken {
             token_id: token.token_id.clone(),
-            group_id: token.group_id.clone().unwrap(),
+            group_id: token.group_id.clone().unwrap_or_default(),
             issued_by: token.created_by.clone(),
         },
         external: Some(ExternalVia::ApiToken {
@@ -669,32 +698,67 @@ async fn z1_sub_account_token_narrows_and_charges_its_account() {
     assert!(fixture.service.check_provider_access(&token).await.is_err());
     assert!(fixture.service.check_provider_access(&fixture.bob).await.is_ok());
     let listed: buckyos_api::ApiTokenListResponse = serde_json::from_value(
-        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({})).await.unwrap(),
+        fixture
+            .service
+            .handle_api_token(
+                &fixture.bob,
+                buckyos_api::api_token_methods::API_TOKEN_LIST,
+                json!({}),
+                &inventory(),
+            )
+            .await
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(listed.tokens[0].state, buckyos_api::ApiTokenState::Suspended);
 
     let foreign = fixture
         .service
-        .handle_api_token(&fixture.sam, buckyos_api::api_token_methods::API_TOKEN_REVOKE,
-            json!({"token_id": created.token.token_id}))
+        .handle_api_token(
+            &fixture.sam,
+            buckyos_api::api_token_methods::API_TOKEN_REVOKE,
+            json!({"token_id": created.token.token_id}),
+            &inventory(),
+        )
         .await
         .unwrap_err();
     assert_eq!(code(foreign), AiccErrorCode::InvalidRequest);
     let revoked: buckyos_api::ApiTokenRevokeResponse = serde_json::from_value(
-        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_REVOKE,
-            json!({"token_id": created.token.token_id})).await.unwrap(),
+        fixture
+            .service
+            .handle_api_token(
+                &fixture.bob,
+                buckyos_api::api_token_methods::API_TOKEN_REVOKE,
+                json!({"token_id": created.token.token_id}),
+                &inventory(),
+            )
+            .await
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(revoked.token.state, buckyos_api::ApiTokenState::Revoked);
     let listed: buckyos_api::ApiTokenListResponse = serde_json::from_value(
-        fixture.service.handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({})).await.unwrap(),
+        fixture
+            .service
+            .handle_api_token(
+                &fixture.bob,
+                buckyos_api::api_token_methods::API_TOKEN_LIST,
+                json!({}),
+                &inventory(),
+            )
+            .await
+            .unwrap(),
     )
     .unwrap();
     assert!(listed.tokens.is_empty());
     let others = fixture
         .service
-        .handle_api_token(&fixture.bob, buckyos_api::api_token_methods::API_TOKEN_LIST, json!({"user_id": "sam"}))
+        .handle_api_token(
+            &fixture.bob,
+            buckyos_api::api_token_methods::API_TOKEN_LIST,
+            json!({"user_id": "sam"}),
+            &inventory(),
+        )
         .await
         .unwrap_err();
     assert_eq!(code(others), AiccErrorCode::PolicyDenied);
@@ -774,4 +838,164 @@ async fn z1_api_keys_authenticate_by_hash_and_stop_when_revoked_or_expired() {
         Err(RPCErrors::InvalidToken(_))
     ));
     assert!(storage.api_token(&group.token.token_id).await.unwrap().unwrap().last_used_at_ms.is_some());
+}
+
+#[tokio::test]
+async fn quota_definitions_are_reused_by_entities_and_tokens() {
+    let f = fixture().await;
+    let admin = &f.admin;
+    let def: buckyos_api::PolicyDefinition = ok(&f.service, admin, policy_methods::POLICY_DEFINITION_UPSERT,
+        json!({"name":"Inference", "enabled":true,"body":{"all_providers":true,"price_coefficient":0}})).await;
+    let catalog: buckyos_api::PolicyCatalog = ok(
+        &f.service,
+        admin,
+        policy_methods::POLICY_CATALOG_LIST,
+        json!({"scope":"manage"}),
+    )
+    .await;
+    assert!(catalog
+        .assignments
+        .iter()
+        .all(|a| a.policy_id != def.policy_id));
+
+    let assigned: buckyos_api::PolicyAssignment = ok(
+        &f.service,
+        admin,
+        policy_methods::POLICY_ASSIGNMENT_UPSERT,
+        json!({"subject":"user:bob","policy_id":def.policy_id}),
+    )
+    .await;
+    assert!(call(
+        &f.service,
+        &f.sam,
+        policy_methods::POLICY_ASSIGNMENT_DELETE,
+        json!({"subject":"user:bob","source":"admin","expected_version":assigned.version})
+    )
+    .await
+    .is_err());
+    let token = issue(
+        &f.service,
+        admin,
+        json!({"kind":"group","policy_id":def.policy_id,"name":"Workstation"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        token.token.policy_id.as_deref(),
+        Some(def.policy_id.as_str())
+    );
+    assert!(token.token.group_id.is_none());
+    let identity = group_token_caller(&token.token);
+    let model = llm_call("gpt-6@openrouter", "openai", "gpt-6");
+    assert!(admit(&f, &identity, &model).await.is_ok());
+    let updated:buckyos_api::PolicyDefinition=ok(&f.service,admin,policy_methods::POLICY_DEFINITION_UPSERT,
+        json!({"name":"Inference","body":{"all_providers":true,"price_coefficient":0,"limits":[{"period":"24h","unit":"token","amount":"0"}]},
+               "enabled":true,"policy_id":def.policy_id,"expected_version":def.version})).await;
+    for who in [&f.bob, &identity] {
+        assert_eq!(
+            admit(&f, who, &model).await.unwrap_err().code,
+            AiccErrorCode::QuotaExhausted
+        );
+    }
+    let delete = json!({"policy_id":def.policy_id, "expected_version":updated.version});
+    assert!(call(
+        &f.service,
+        admin,
+        policy_methods::POLICY_DEFINITION_DELETE,
+        delete.clone()
+    )
+    .await
+    .is_err());
+    assert!(call(
+        &f.service,
+        admin,
+        policy_methods::POLICY_ASSIGNMENT_DELETE,
+        json!({"subject":"user:bob","source":"admin","expected_version":assigned.version})
+    )
+    .await
+    .is_err());
+    call(
+        &f.service,
+        admin,
+        policy_methods::POLICY_ASSIGNMENT_DELETE,
+        json!({"subject":"user:bob","source":"admin","expected_version":assigned.version+1}),
+    )
+    .await
+    .unwrap();
+    f.service
+        .handle_api_token(
+            admin,
+            buckyos_api::api_token_methods::API_TOKEN_REVOKE,
+            json!({"token_id":token.token.token_id}),
+            &inventory(),
+        )
+        .await
+        .unwrap();
+    call(
+        &f.service,
+        admin,
+        policy_methods::POLICY_DEFINITION_DELETE,
+        delete,
+    )
+    .await
+    .unwrap();
+    let count = f.service.storage().api_tokens().await.unwrap().len();
+    assert!(issue(
+        &f.service,
+        admin,
+        json!({"kind":"group","policy_id":def.policy_id,"name":"No policy"})
+    )
+    .await
+    .is_err());
+    assert_eq!(f.service.storage().api_tokens().await.unwrap().len(), count);
+}
+
+#[tokio::test]
+async fn unassigned_direct_sub_account_tokens_cannot_fall_back_to_owner_quota() {
+    let f = fixture().await;
+    call(
+        &f.service,
+        &f.admin,
+        policy_methods::POLICY_UPSERT,
+        json!({"draft":{"subject":"user:bob","body":{"provider_access":true}}}),
+    )
+    .await
+    .unwrap();
+    let def: buckyos_api::PolicyDefinition = ok(&f.service,&f.bob,policy_methods::POLICY_DEFINITION_UPSERT,
+        json!({"name":"Personal limit","enabled":true,"body":{"limits":[{"amount":"10","unit":"token","period":"24h"}]}})).await;
+    let token = issue(
+        &f.service,
+        &f.bob,
+        json!({"kind":"sub_account","policy_id":def.policy_id,"name":"Client"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(token.token.state, buckyos_api::ApiTokenState::Active);
+    let token_caller = sub_token_caller(&f.bob, &token.token);
+    let model = llm_call("gpt-6@openrouter", "openai", "gpt-6");
+    assert!(admit(&f, &token_caller, &model).await.is_ok());
+    call(
+        &f.service,
+        &f.bob,
+        policy_methods::POLICY_ASSIGNMENT_DELETE,
+        json!({"source":"user","subject":token.token.subject(),"expected_version":1}),
+    )
+    .await
+    .unwrap();
+    let listed = f
+        .service
+        .handle_api_token(
+            &f.bob,
+            buckyos_api::api_token_methods::API_TOKEN_LIST,
+            json!({}),
+            &inventory(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed["tokens"][0]["state"], "suspended");
+    assert_eq!(
+        admit(&f, &token_caller, &model).await.unwrap_err().code,
+        AiccErrorCode::ResourceNotPermitted
+    );
+    assert!(admit(&f, &f.bob, &model).await.is_ok());
 }

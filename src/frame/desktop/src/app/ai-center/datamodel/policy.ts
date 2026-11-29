@@ -6,6 +6,9 @@ import type {
   AiccPolicy,
   AiccPolicyView,
   ApiTokenKind,
+  ApiTokenCreateRequest as SdkTokenCreateRequest,
+  ApiTokenView as SdkTokenView,
+  PolicySource,
   CreditInsufficientDetails,
   EffectiveLimit,
   LimitPeriod,
@@ -23,12 +26,9 @@ import type {
 export type {
   AiccPolicy,
   AiccPolicyView,
-  ApiTokenCreateRequest,
-  ApiTokenCreateResponse,
   ApiTokenKind,
   ApiTokenListRequest,
   ApiTokenState,
-  ApiTokenView,
   CreditAccount,
   CreditCharge,
   CreditChargeStatus,
@@ -64,6 +64,39 @@ export type {
   QuotaBlockingLimit,
   QuotaDenialDetails,
 } from 'buckyos'
+
+export interface PolicyDefinitionDraft {
+  policy_id?: string
+  name: string
+  enabled: boolean
+  body: PolicyBody
+}
+
+export interface PolicyDefinition extends PolicyDefinitionDraft {
+  policy_id: string
+  source: PolicySource
+  version: number
+  created_by: string
+  editable: boolean
+  assignable?: boolean
+}
+
+export interface PolicyAssignment {
+  subject: string
+  source: PolicySource
+  policy_id: string
+  version: number
+  editable: boolean
+}
+
+export interface PolicyCatalog {
+  definitions: PolicyDefinition[]
+  assignments: PolicyAssignment[]
+}
+
+export interface ApiTokenCreateRequest extends SdkTokenCreateRequest { kind?: ApiTokenKind; policy_id?: string }
+export interface ApiTokenView extends SdkTokenView { policy_id?: string }
+export interface ApiTokenCreateResponse { token: ApiTokenView; api_key: string }
 
 /** `details` of `resource_not_permitted` for a visible model without a price (buckyos-api `ResourceUnpricedDetails`). */
 export interface ResourceUnpricedDetails { reason: 'unpriced'; provider_instance_name: string; exact_model: string }
@@ -396,6 +429,26 @@ export function editorModeOf(subject: string, source: 'admin' | 'user', tokenKin
   if (source === 'user') return 'own_app'
   if (parseSubject(subject)?.kind === 'token') return tokenKind === 'group' ? 'user_side' : 'app_side'
   return isAppSide(subject) ? 'app_side' : 'user_side'
+}
+
+/** Whether the definition can be applied to this kind of entity by the given assignment source. */
+export function eligibleForAssignment(definition: PolicyDefinition, subject: string, source: PolicySource, tokenKind?: ApiTokenKind): boolean {
+  const target = parseSubject(subject)
+  if (!target || definition.assignable === false || (subject === 'token:new' && !definition.enabled)) return false
+  if (definition.source === 'user' && (source !== 'user' || !definition.editable)) return false
+  if (source === 'user' && target.kind !== 'user_app' && !(target.kind === 'token' && tokenKind === 'sub_account')) return false
+  return compatiblePolicyBody(definition.body, subject, source, tokenKind)
+}
+
+export function compatiblePolicyBody(body: PolicyBody, subject: string, source: PolicySource, tokenKind?: ApiTokenKind): boolean {
+  if (body.provider_access !== undefined && !allowsProviderAccess(subject)) return false
+  const hasCoefficient = body.price_coefficient !== undefined ||
+    [...Object.values(body.providers ?? {}), ...Object.values(body.models ?? {})].some((entry) => entry.price_coefficient !== undefined)
+  if (hasCoefficient && (source === 'user' || isAppSide(subject) || tokenKind === 'sub_account')) return false
+  if (source !== 'user') return true
+  return body.all_providers === undefined &&
+    !Object.values(body.providers ?? {}).some((entry) => entry.visible === 'all_models') &&
+    !Object.entries(body.models ?? {}).some(([key, entry]) => entry.visible === true && body.providers?.[splitExactModel(key).provider]?.visible !== 'selected_models')
 }
 
 /** Visibility choices a policy of this mode may store for a Provider (`undefined` = no opinion). */

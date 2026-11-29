@@ -27,7 +27,7 @@ import { isMockRuntime } from '../runtime'
 import { fetchAgentList } from './user_mgr'
 import { getSharedAppServiceStore } from '../app/app-service/hooks/use-app-service-store'
 import type { InstallTask } from '../app/app-service/types'
-import { TaskCenterMockStore } from './task_mgr_mock.ts'
+import { mockAiccTask, TaskCenterMockStore } from './task_mgr_mock.ts'
 import { subscribeZoneEvents } from './zone_link.ts'
 import { createDownloadTask, type CreateDownloadInput } from './downloads.ts'
 import { toProgressPercent } from './task_progress.ts'
@@ -928,8 +928,13 @@ export class TaskCenterMockModel
     this.syncDownloadTasks()
   }
 
-  async loadTaskDetail(): Promise<void> {
-    // Mock tasks already carry their payload inline.
+  async loadTaskDetail(taskId: string): Promise<void> {
+    if (this.getTaskById(taskId)) return
+    const task = await mockAiccTask(taskId)
+    if (task && !this.getTaskById(taskId)) {
+      this.tasks = [...this.tasks, task]
+      this.subscription.emitChange()
+    }
   }
 
   override handleNotification(id: string, action: string): void {

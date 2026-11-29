@@ -134,7 +134,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
   const zoneHint = draft.provider_profile_id === ZONE_AICC_PROFILE && readiness ? zoneAiccHintKind(readiness) : undefined
   const zoneHintText = (kind: ZoneAiccHintKind) => {
     switch (kind) {
-      case 'models': return t('aiCenter.wizard.zoneAicc.hintModels', 'The other Zone hasn’t opened AI access for you yet. Ask its administrator to allow use from outside for your account, or to issue you a group token.')
+      case 'models': return t('aiCenter.wizard.zoneAicc.hintModels', 'The other Zone hasn’t opened AI access for you yet. Ask its administrator to allow use from outside for your account, or to issue you an API token with a quota policy.')
       case 'authentication': return t('aiCenter.wizard.zoneAicc.hintAuth', 'The token is invalid or was revoked. Ask the other Zone’s administrator for a new one.')
       case 'protocol': return t('aiCenter.wizard.zoneAicc.hintProtocol', 'The other Zone’s BuckyOS is too old to be added: it has no Provider view. It needs to be upgraded first.')
     }

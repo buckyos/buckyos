@@ -4424,7 +4424,7 @@ const text: Record<string, string> = {
   'aiworkspace.wish.reason.inputProblem': '{{input}}：{{problem}}',
   'aiworkspace.wish.aicc.runOwner': 'AI 資源：{{user}}（工作區擁有者）',
   'aiworkspace.wish.aicc.runStarter': 'AI 資源：{{user}}（本次執行的發起者）',
-  'aiworkspace.wish.aicc.quotaOwn': '你的 AI 用量限額已用滿，無法完成這次執行。可在 AI Center › 策略 查看恢復時間。',
+  'aiworkspace.wish.aicc.quotaOwn': '你的 AI 用量限額已用滿，無法完成這次執行。可在 AI Center › 配額策略 查看恢復時間。',
   'aiworkspace.wish.aicc.creditOwn': '你的 AI 點數餘額已用完。請管理員儲值（AI Center › 點數）。',
   'aiworkspace.wish.aicc.quotaOther': '這個許願格暫時受 AI 額度限制。',
   'aiworkspace.wish.aicc.notPermittedOwn': '這個許願格使用的模型未開放給你。請聯絡管理員，或修改許願設定。',

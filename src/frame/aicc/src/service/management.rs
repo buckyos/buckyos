@@ -426,6 +426,7 @@ impl AiccHandler for AiccService {
         use buckyos_api::policy_methods as methods;
         let caller = match method {
             methods::POLICY_STATUS
+            | methods::POLICY_CATALOG_LIST
             | methods::POLICY_EFFECTIVE
             | methods::PRICE_GET
             | methods::CREDIT_ACCOUNT_GET
@@ -460,7 +461,17 @@ impl AiccHandler for AiccService {
         if caller.is_external() {
             return Err(external_refused("API key management"));
         }
-        self.policy.handle_api_token(&caller, method, params).await
+        // Only assigning a policy during issuance needs to check visible model names.
+        let inventory = if method == buckyos_api::api_token_methods::API_TOKEN_CREATE
+            && params.get("policy_id").is_some_and(|id| !id.is_null())
+        {
+            admin_inventory(&self.runtime.capture().await?)
+        } else {
+            crate::policy::Inventory::default()
+        };
+        self.policy
+            .handle_api_token(&caller, method, params, &inventory)
+            .await
     }
 
     async fn handle_query_usage(

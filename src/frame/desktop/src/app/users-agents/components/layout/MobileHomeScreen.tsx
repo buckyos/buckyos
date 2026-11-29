@@ -1,21 +1,18 @@
 /* ── Users & Agents – mobile first screen (full-width card layout) ── */
 
 import { useMemo, useState } from 'react'
-import { Bot, Search, UserPlus, Server, MessageSquare, Crown, User } from 'lucide-react'
-import { Button, Chip, IconButton } from '@mui/material'
+import { Server, MessageSquare, Crown, User } from 'lucide-react'
 import { EntityAvatar } from '../shared/EntityAvatar'
-import { SearchFilterBar } from '../shared/SearchFilterBar'
-import { entityFilterOptions, filterInternalEntities, getInternalEntities, type InternalEntityFilter } from '../shared/entityFilters'
+import { DirectoryToolbar, type DirectoryActions } from './DirectoryToolbar'
+import { ManagementNav } from './ManagementNav'
+import { filterInternalEntities, getInternalEntities, type InternalEntityFilter } from '../shared/entityFilters'
 import {
   useSelf,
   useAgents,
   useLocalUsers,
   useEntityGroups,
-  useViewerIsAdmin,
 } from '../../hooks/use-users-agents-store'
 import type { SidebarSelection } from '../../datamodel/types'
-import { UserGroupsNavItem } from '../groups/UserGroupsNavItem'
-import { ExclusiveInvitesNavItem } from '../invites/ExclusiveInvitesNavItem'
 import type { AnyEntity, LocalUserEntity, AgentEntity, SelfEntity, EntityGroupEntity } from '../../datamodel/types'
 import { useI18n } from '../../../../i18n/provider'
 import { agentStatusLabelKey } from '../shared/agentLabels'
@@ -270,12 +267,9 @@ function ServerCard({
 
 /* ── Main mobile home screen ── */
 
-interface MobileHomeScreenProps {
+interface MobileHomeScreenProps extends DirectoryActions {
   selection: SidebarSelection | null
   onSelect: (sel: SidebarSelection) => void
-  onAddUser?: () => void
-  onAddAgent?: () => void
-  canCreateAgents?: boolean
 }
 
 export function MobileHomeScreen({
@@ -286,14 +280,12 @@ export function MobileHomeScreen({
   canCreateAgents = true,
 }: MobileHomeScreenProps) {
   const { t } = useI18n()
-  const [showSearch, setShowSearch] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<InternalEntityFilter>('all')
   const self = useSelf()
   const agents = useAgents()
   const localUsers = useLocalUsers()
   const entityGroups = useEntityGroups()
-  const isAdmin = useViewerIsAdmin()
 
   const isEntityActive = (id: string) =>
     selection?.kind === 'entity' ? selection.entityId === id : selection?.kind === 'self' && id === self.id
@@ -313,57 +305,16 @@ export function MobileHomeScreen({
     >
       <div className="px-4 pt-4 pb-6 space-y-5">
         <div>
-          <div className="flex items-center justify-between mb-2.5">
-            <span
-              className="text-[11px] font-semibold uppercase tracking-[0.18em]"
-              style={{ color: 'var(--cp-muted)' }}
-            >
-              {t('usersAgents.internalEntities')}
-            </span>
-            <div className="flex items-center gap-1">
-              <IconButton size="small" onClick={() => setShowSearch((value) => !value)} aria-label={t('usersAgents.searchOrFilter')}>
-                <Search size={14} />
-              </IconButton>
-              {onAddAgent && (
-                <IconButton
-                  size="small"
-                  onClick={onAddAgent}
-                  aria-label={t('usersAgents.addAgent')}
-                  aria-disabled={!canCreateAgents || undefined}
-                  data-testid="users-agents-add-agent"
-                  style={canCreateAgents ? undefined : { opacity: 0.45 }}
-                >
-                  <Bot size={14} />
-                </IconButton>
-              )}
-              {onAddUser && (
-                <IconButton size="small" onClick={onAddUser} aria-label={t('usersAgents.addUser')}>
-                  <UserPlus size={14} />
-                </IconButton>
-              )}
-            </div>
-          </div>
-
-          {(showSearch || query || filter !== 'all') && (
-            <>
-              <SearchFilterBar
-                query={query}
-                onQueryChange={setQuery}
-                placeholder={t('usersAgents.searchPlaceholder')}
-              />
-              <div className="mb-3 mt-1 flex flex-wrap gap-1">
-                {entityFilterOptions.map((item) => (
-                  <Chip
-                    key={item.value}
-                    label={t(item.labelKey)}
-                    size="small"
-                    variant={filter === item.value ? 'filled' : 'outlined'}
-                    onClick={() => setFilter(item.value)}
-                  />
-                ))}
-              </div>
-            </>
-          )}
+          <DirectoryToolbar
+            count={filteredEntities.length}
+            query={query}
+            filter={filter}
+            onQueryChange={setQuery}
+            onFilterChange={setFilter}
+            onAddAgent={onAddAgent}
+            onAddUser={onAddUser}
+            canCreateAgents={canCreateAgents}
+          />
 
           {identityEntities.length > 0 && (
             <div className="grid grid-cols-2 gap-2.5 min-[390px]:grid-cols-3">
@@ -388,22 +339,7 @@ export function MobileHomeScreen({
           )}
         </div>
 
-        {isAdmin ? <Button
-          fullWidth
-          size="small"
-          data-testid="users-agents-deleted-users"
-          aria-current={selection?.kind === 'deleted-users' ? 'page' : undefined}
-          onClick={() => onSelect({ kind: 'deleted-users' })}
-        >{t('usersAgents.deleted.title')}</Button> : null}
-        <UserGroupsNavItem
-          isActive={selection?.kind === 'user-groups'}
-          onClick={() => onSelect({ kind: 'user-groups' })}
-        />
-        {isAdmin && <Button fullWidth onClick={() => onSelect({kind: 'invited-identities'})}>{t('sso.userInvite.directory','Invited identities')}</Button>}
-        <ExclusiveInvitesNavItem
-          isActive={selection?.kind === 'exclusive-invites'}
-          onClick={() => onSelect({ kind: 'exclusive-invites' })}
-        />
+        <ManagementNav selection={selection} onSelect={onSelect} />
 
         {hostedGroups.length > 0 && (
           <div>

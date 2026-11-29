@@ -13,6 +13,10 @@ Deno.test('usage overview and event requests apply the same explicit scope acros
   const originalAccountInfo = sdk.getAccountInfo
   const originalClient = sdk.getServiceRpcClient
   const sent: Record<string, unknown>[] = []
+  const executionStates = {
+    'event-1': 'succeeded', 'event-2': 'failed', 'event-3': 'submitted',
+    'event-4': 'queued', 'event-5': 'running', 'event-6': 'cancelled',
+  }
   const aggregate = {
     total_requests: 3,
     total_tokens: 120,
@@ -31,10 +35,11 @@ Deno.test('usage overview and event requests apply the same explicit scope acros
         total: aggregate,
         grouped: key ? [{ group: { [key]: key === 'user_id' ? 'bob' : key === 'user_group' ? 'type:user' : 'model@provider' }, aggregate }] : [],
         buckets: params.time_bucket ? [{ bucket_start_ms: 1_700_000_000_000, aggregate }] : [],
-        events: params.output_mode === 'events' ? [{
-          event_id: 'event-bob', tenant_id: 'tenant-bob', user_id: 'bob', created_at_ms: 1_700_000_000_000,
+        events: params.output_mode === 'events' ? [...Object.keys(executionStates), 'old-event'].map((id) => ({
+          event_id: id, tenant_id: 'tenant-bob', user_id: 'bob', created_at_ms: 1_700_000_000_000,
           provider_model: 'model@provider', total_tokens: 120, credit: '0.5', credit_status: 'charged',
-        }] : [],
+        })) : [],
+        execution_states: params.output_mode === 'events' ? executionStates : undefined,
       }
     },
   })
@@ -60,6 +65,7 @@ Deno.test('usage overview and event requests apply the same explicit scope acros
       })
       assert(page.events[0].user_id === 'bob' && page.events[0].tenant_id === 'tenant-bob', 'event ownership and tenant remain distinct')
       assert(page.events[0].credit === '0.5' && page.events[0].credit_status === 'charged', 'events carry their AI Credit')
+      assert(page.events.map((event) => event.status).join(',') === 'success,failed,pending,pending,pending,cancelled,unknown', 'event status reflects its execution, including a missing record')
       assert(sent.length === (system ? 9 : 8), 'all overview slices (plus user groups for the whole system) and events are requested')
       assert(sent.some((params) => (params.group_by as string[] | undefined)?.includes('user_group')) === system, 'user groups are queried zone-wide only')
       for (const params of sent) {

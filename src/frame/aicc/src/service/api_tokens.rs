@@ -41,6 +41,7 @@ impl PolicyService {
         caller: &AuthorizedCaller,
         method: &str,
         params: Value,
+        inventory: &crate::policy::Inventory,
     ) -> Result<Value, RPCErrors> {
         if caller.is_external() || !matches!(
             caller.principal,
@@ -54,9 +55,10 @@ impl PolicyService {
             })
         }
         let value = match method {
-            api_token_methods::API_TOKEN_CREATE => {
-                serde_json::to_value(self.create_token(caller, parse(params, method)?).await?)
-            }
+            api_token_methods::API_TOKEN_CREATE => serde_json::to_value(
+                self.create_token(caller, parse(params, method)?, inventory)
+                    .await?,
+            ),
             api_token_methods::API_TOKEN_LIST => {
                 serde_json::to_value(self.list_tokens(caller, parse(params, method)?).await?)
             }
@@ -76,6 +78,7 @@ impl PolicyService {
         &self,
         caller: &AuthorizedCaller,
         request: ApiTokenCreateRequest,
+        inventory: &crate::policy::Inventory,
     ) -> Result<ApiTokenCreateResponse, RPCErrors> {
         let name = request.name.trim().to_string();
         if name.is_empty() || name.chars().count() > MAX_TOKEN_NAME_LEN {
@@ -84,6 +87,14 @@ impl PolicyService {
         let now = now_ms() as i64;
         if request.expires_at_ms.is_some_and(|expires| expires <= now) {
             return Err(invalid("the expiry time has already passed"));
+        }
+        if request.kind.is_some() && request.policy_id.is_none() {
+            return Err(invalid("choose a quota policy for this API key"));
+        }
+        if request.policy_id.is_some() && request.group_id.is_some() {
+            return Err(invalid(
+                "a policy-based API key cannot also name a user group",
+            ));
         }
         let (kind, group_id, owner_user_id) = match (&request.group_id, &request.user_id) {
             (Some(_), Some(_)) => {
@@ -97,6 +108,17 @@ impl PolicyService {
                     return Err(invalid("the user group does not exist"));
                 }
                 (ApiTokenKind::Group, Some(group_id.clone()), None)
+            }
+            (None, _) if request.kind == Some(ApiTokenKind::Group) => {
+                if !Self::manages_tokens(caller) {
+                    return Err(denied(
+                        "only an administrator may issue an independent API key",
+                    ));
+                }
+                if request.user_id.is_some() {
+                    return Err(invalid("an independent key has its own account"));
+                }
+                (ApiTokenKind::Group, None, None)
             }
             (None, user_id) => {
                 let owner = user_id.clone().unwrap_or_else(|| caller.user_id.clone());
@@ -133,6 +155,7 @@ impl PolicyService {
             group_id,
             owner_user_id,
             name,
+            policy_required: request.policy_id.is_some(),
             secret_hash: api_token_secret_hash(&secret),
             created_by: caller.user_id.clone(),
             created_at_ms: now,
@@ -140,15 +163,22 @@ impl PolicyService {
             revoked_at_ms: None,
             last_used_at_ms: None,
         };
+        let binding = match request.policy_id.as_deref() {
+            Some(id) => Some(
+                self.new_token_assignment(caller, id, &token_id, kind, inventory)
+                    .await?,
+            ),
+            None => None,
+        };
+        let view = self
+            .token_view(record.clone(), now, request.policy_id)
+            .await?;
         self.storage()
-            .insert_api_token(&record)
+            .issue_api_token(&record, binding)
             .await
-            .map_err(|error| {
-                log::warn!("store API token failed: {error}");
-                unavailable()
-            })?;
+            .map_err(super::policy::write_error)?;
         Ok(ApiTokenCreateResponse {
-            token: self.token_view(record, now).await?,
+            token: view,
             api_key: format_api_token(&token_id, &secret),
         })
     }
@@ -187,7 +217,7 @@ impl PolicyService {
             {
                 continue;
             }
-            tokens.push(self.token_view(record, now).await?);
+            tokens.push(self.token_view(record, now, None).await?);
         }
         Ok(ApiTokenListResponse { tokens })
     }
@@ -216,16 +246,30 @@ impl PolicyService {
             .map_err(|_| unavailable())?
             .ok_or_else(|| invalid("the API key was not found"))?;
         Ok(ApiTokenRevokeResponse {
-            token: self.token_view(record, now).await?,
+            token: self.token_view(record, now, None).await?,
         })
     }
 
-    async fn token_view(&self, record: ApiTokenRecord, now: i64) -> Result<ApiTokenView, RPCErrors> {
+    async fn token_view(
+        &self,
+        record: ApiTokenRecord,
+        now: i64,
+        issuing_policy: Option<String>,
+    ) -> Result<ApiTokenView, RPCErrors> {
         let subject = PolicySubject::Token(record.token_id.clone()).to_string();
         let state = if record.revoked_at_ms.is_some() {
             ApiTokenState::Revoked
         } else if record.expires_at_ms.is_some_and(|expires| expires <= now) {
             ApiTokenState::Expired
+        } else if record.policy_required
+            && issuing_policy.is_none()
+            && !self
+                .storage()
+                .token_has_enabled_assignment(&record.token_id)
+                .await
+                .map_err(|_| unavailable())?
+        {
+            ApiTokenState::Suspended
         } else if self.token_usable(&record).await? {
             ApiTokenState::Active
         } else {
@@ -241,7 +285,16 @@ impl PolicyService {
             )),
             ApiTokenKind::SubAccount => None,
         };
+        let policy_id = match issuing_policy {
+            Some(id) => Some(id),
+            None => self
+                .storage()
+                .token_policy_id(&record.token_id)
+                .await
+                .map_err(|_| unavailable())?,
+        };
         Ok(ApiTokenView {
+            policy_id,
             token_id: record.token_id,
             kind: record.kind,
             group_id: record.group_id,
@@ -257,13 +310,13 @@ impl PolicyService {
         })
     }
 
-    /// A group token needs its group; a sub-account token an active owner
+    /// A legacy group-issued token needs its group; a sub-account token an active owner
     /// whose `provider_access` is on.
     async fn token_usable(&self, record: &ApiTokenRecord) -> Result<bool, RPCErrors> {
         match record.kind {
             ApiTokenKind::Group => Ok(match record.group_id.as_deref() {
                 Some(group) => self.directory().defined_groups().await?.contains(group),
-                None => false,
+                None => true,
             }),
             ApiTokenKind::SubAccount => {
                 let Some(account) = self

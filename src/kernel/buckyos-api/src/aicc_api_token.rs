@@ -2,7 +2,7 @@
 //! (notepads/aicc-zone-aicc-provider-todo.md, doc/aicc/aicc_user_policy.md §8).
 //!
 //! An API Token is issued and checked by AICC itself. A group token is an
-//! independent user: it follows its user group's policy and has its own
+//! independent user with a quota policy reference and its own
 //! Credit account `token:<id>`. A sub-account token is issued under a user's
 //! own name: it charges the user and may only narrow the user's policy.
 //! Callers that come through an API Token or a cross-Zone login are external
@@ -68,7 +68,7 @@ pub fn format_api_token(token_id: &str, secret: &str) -> String {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiTokenKind {
-    /// Issued by an administrator for a user group; its own Credit account.
+    /// Issued by an administrator with its own Credit account.
     Group,
     /// Issued under a user's name; charges that user.
     SubAccount,
@@ -97,8 +97,8 @@ pub enum ApiTokenState {
     Active,
     Expired,
     Revoked,
-    /// A group token whose group no longer exists, or a sub-account token
-    /// whose account is not active or has `provider_access` off.
+    /// A policy-issued token without an active assignment, a legacy group token
+    /// with a missing group, or a sub-account token whose owner cannot issue tokens.
     Suspended,
 }
 
@@ -108,7 +108,9 @@ pub enum ApiTokenState {
 pub struct ApiTokenView {
     pub token_id: String,
     pub kind: ApiTokenKind,
-    /// The user group of a group token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
+    /// The group of an older group-issued token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     /// The account of a sub-account token.
@@ -139,6 +141,10 @@ impl ApiTokenView {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ApiTokenCreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ApiTokenKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,

@@ -269,6 +269,17 @@ impl RuntimeAuthorizer {
         if record.expires_at_ms.is_some_and(|expires| expires <= now) {
             return Err(invalid_api_token("the API key has expired"));
         }
+        if record.policy_required
+            && !storage
+                .token_has_enabled_assignment(token_id)
+                .await
+                .map_err(|_| super::policy::unavailable_error("api_token", now).to_krpc_error())?
+        {
+            return Err(aicc_rpc_error(
+                AiccErrorCode::PolicyDenied,
+                "this API key has no enabled quota policy",
+            ));
+        }
         if scope.is_none() {
             return Err(aicc_rpc_error(
                 AiccErrorCode::PolicyDenied,
@@ -296,7 +307,9 @@ impl RuntimeAuthorizer {
         match record.kind {
             ApiTokenKind::Group => {
                 let group_id = record.group_id.clone().unwrap_or_default();
-                if !self.directory.defined_groups().await?.contains(&group_id) {
+                if record.group_id.is_some()
+                    && !self.directory.defined_groups().await?.contains(&group_id)
+                {
                     return Err(aicc_rpc_error(
                         AiccErrorCode::PolicyDenied,
                         "the user group of this API key no longer exists",

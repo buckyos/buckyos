@@ -1,3 +1,4 @@
+mod catalog;
 use super::identity::{aicc_rpc_error, AccountFacts, UserDirectory};
 use super::*;
 use crate::execution::{AdmissionPort, AttemptSettlement, ExecutionRecord, SettledCharge};
@@ -117,6 +118,7 @@ pub(crate) trait PolicyPort: Send + Sync {
         _caller: &AuthorizedCaller,
         method: &str,
         _params: Value,
+        _inventory: &Inventory,
     ) -> Result<Value, RPCErrors> {
         Err(RPCErrors::UnknownMethod(method.to_string()))
     }
@@ -183,10 +185,11 @@ fn not_permitted_error() -> AiccError {
     )
 }
 
-fn write_error(error: PolicyWriteError) -> RPCErrors {
+pub(super) fn write_error(error: PolicyWriteError) -> RPCErrors {
     match error {
         PolicyWriteError::NotFound => invalid("the policy was not found"),
         PolicyWriteError::VersionConflict { expected, actual } => conflict_error(expected, actual),
+        PolicyWriteError::InUse => invalid("the policy is still applied to an entity"),
         PolicyWriteError::IdempotencyConflict => aicc_rpc_error(
             AiccErrorCode::IdempotencyConflict,
             "the id was already used with different parameters",
@@ -455,6 +458,21 @@ impl PolicyService {
             .policies()
             .await
             .map_err(|error| unavailable("policy_configuration", error))?;
+        if let Some(token_id) = &principal.sub_token {
+            let assigned = policies
+                .iter()
+                .any(|p| p.enabled && p.subject.token_id() == Some(token_id));
+            if !assigned
+                && self
+                    .storage
+                    .api_token(token_id)
+                    .await
+                    .map_err(|error| unavailable("api_token", error))?
+                    .is_none_or(|record| record.policy_required)
+            {
+                return Err(not_permitted_error());
+            }
+        }
         let prices = self
             .storage
             .price_list()
@@ -913,6 +931,7 @@ impl PolicyService {
         request: PolicyUpsertRequest,
         inventory: &Inventory,
     ) -> Result<AiccPolicyView, RPCErrors> {
+        let revision = self.revision().await?;
         let source = self.validate_draft(caller, &request.draft, inventory).await?;
         let policy = self
             .storage
@@ -922,6 +941,7 @@ impl PolicyService {
                 request.draft.enabled,
                 &request.draft.body,
                 request.expected_version,
+                Some(revision),
                 &caller.user_id,
                 now_i64(),
             )
@@ -1544,6 +1564,24 @@ impl PolicyPort for PolicyService {
         inventory: &Inventory,
     ) -> Result<Value, RPCErrors> {
         match method {
+            policy_methods::POLICY_CATALOG_LIST => to_value(
+                self.catalog(caller, parse(params, method)?, inventory)
+                    .await?,
+            ),
+            policy_methods::POLICY_DEFINITION_UPSERT => to_value(
+                self.save_definition(caller, parse(params, method)?, inventory)
+                    .await?,
+            ),
+            policy_methods::POLICY_DEFINITION_DELETE => {
+                self.delete_definition(caller, parse(params, method)?).await
+            }
+            policy_methods::POLICY_ASSIGNMENT_UPSERT => to_value(
+                self.apply_assignment(caller, parse(params, method)?, inventory)
+                    .await?,
+            ),
+            policy_methods::POLICY_ASSIGNMENT_DELETE => {
+                self.unassign(caller, parse(params, method)?).await
+            }
             policy_methods::POLICY_LIST => {
                 to_value(self.list(caller, parse(params, method)?, inventory).await?)
             }
@@ -1596,8 +1634,9 @@ impl PolicyPort for PolicyService {
         caller: &AuthorizedCaller,
         method: &str,
         params: Value,
+        inventory: &Inventory,
     ) -> Result<Value, RPCErrors> {
-        PolicyService::handle_api_token(self, caller, method, params).await
+        PolicyService::handle_api_token(self, caller, method, params, inventory).await
     }
 
     async fn check_provider_access(&self, caller: &AuthorizedCaller) -> Result<(), RPCErrors> {

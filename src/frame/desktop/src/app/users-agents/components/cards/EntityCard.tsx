@@ -1,5 +1,6 @@
 /* ── Entity card for sidebar ── */
 
+import type { CSSProperties } from 'react'
 import { EntityAvatar } from '../shared/EntityAvatar'
 import type { AnyEntity } from '../../datamodel/types'
 import { useI18n } from '../../../../i18n/provider'
@@ -42,21 +43,14 @@ export function EntityCard({ entity, isActive, onClick }: EntityCardProps) {
     entity.kind === 'self' ? true :
     undefined
 
+  const subLabel = getSubLabel(entity, t)
   return (
     <button
       type="button"
       onClick={onClick}
       aria-current={isActive ? 'page' : undefined}
       data-entity-id={entity.id}
-      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-[16px] text-left transition-all duration-150"
-      style={{
-        background: isActive
-          ? 'color-mix(in srgb, var(--cp-accent-soft) 18%, var(--cp-surface))'
-          : 'transparent',
-        border: isActive
-          ? '1px solid color-mix(in srgb, var(--cp-accent) 24%, var(--cp-border))'
-          : '1px solid transparent',
-      }}
+      className="ua-entity-row"
     >
       <EntityAvatar
         name={entity.displayName}
@@ -65,33 +59,20 @@ export function EntityCard({ entity, isActive, onClick }: EntityCardProps) {
         size="sm"
         isOnline={isOnline}
       />
-
-      <div className="flex-1 min-w-0">
-        <div
-          className="truncate text-sm font-medium"
-          style={{ color: 'var(--cp-text)' }}
-        >
-          {entity.displayName}
-        </div>
-        <div
-          className="truncate text-[11px]"
-          style={{ color: 'var(--cp-muted)' }}
-        >
-          {getSubLabel(entity, t)}
-        </div>
-      </div>
-
-      {entity.kind === 'agent' && (
-        <span
-          className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-          style={{
-            background: `color-mix(in srgb, ${toneColor[agentStatusTone(entity.status)]} 18%, transparent)`,
-            color: `color-mix(in srgb, ${toneColor[agentStatusTone(entity.status)]} 75%, var(--cp-text))`,
-          }}
-        >
-          {t(agentStatusLabelKey(entity.status))}
+      <span className="min-w-0 flex-1">
+        <span className="ua-entity-title">
+          <span className="line-clamp-2 break-words min-w-0" title={entity.displayName}>{entity.displayName}</span>
+          {entity.kind === 'agent' && (
+            <span
+              className="ua-entity-status"
+              style={{ '--status-color': toneColor[agentStatusTone(entity.status)] } as CSSProperties}
+            >
+              {t(agentStatusLabelKey(entity.status))}
+            </span>
+          )}
         </span>
-      )}
+        <span className="ua-entity-meta block truncate" title={subLabel}>{subLabel}</span>
+      </span>
     </button>
   )
 }

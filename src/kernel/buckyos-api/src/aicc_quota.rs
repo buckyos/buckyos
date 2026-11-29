@@ -16,6 +16,11 @@ use serde_json::Value;
 
 pub mod policy_methods {
     pub const POLICY_LIST: &str = "policy.list";
+    pub const POLICY_CATALOG_LIST: &str = "policy.catalog.list";
+    pub const POLICY_DEFINITION_UPSERT: &str = "policy.definition.upsert";
+    pub const POLICY_DEFINITION_DELETE: &str = "policy.definition.delete";
+    pub const POLICY_ASSIGNMENT_UPSERT: &str = "policy.assignment.upsert";
+    pub const POLICY_ASSIGNMENT_DELETE: &str = "policy.assignment.delete";
     pub const POLICY_GET: &str = "policy.get";
     pub const POLICY_UPSERT: &str = "policy.upsert";
     pub const POLICY_DELETE: &str = "policy.delete";
@@ -435,6 +440,65 @@ pub struct AiccPolicyView {
     /// Providers or exact models the body names that are not in the inventory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_resources: Vec<String>,
+}
+
+/// A reusable quota policy. It takes effect only through an assignment.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PolicyDefinition {
+    pub policy_id: String,
+    pub name: String,
+    pub source: PolicySource,
+    pub enabled: bool,
+    pub body: PolicyBody,
+    pub version: u64,
+    pub created_by: String,
+    pub editable: bool,
+    /// False when the viewer has only a redacted resource list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignable: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PolicyAssignment {
+    pub subject: PolicySubject,
+    pub source: PolicySource,
+    pub policy_id: String,
+    pub version: u64,
+    pub editable: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct PolicyCatalog {
+    pub definitions: Vec<PolicyDefinition>,
+    pub assignments: Vec<PolicyAssignment>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyDefinitionUpsert {
+    pub policy_id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+    pub body: PolicyBody,
+    pub expected_version: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyAssignmentUpsert {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PolicySource>,
+    pub subject: PolicySubject,
+    pub policy_id: String,
+    pub expected_version: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyAssignmentDelete {
+    pub subject: PolicySubject,
+    pub source: PolicySource,
+    pub expected_version: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

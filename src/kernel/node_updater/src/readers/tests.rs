@@ -66,6 +66,26 @@ fn host_account_requires_its_inline_schema() {
 }
 
 #[test]
+fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
+    let root = tempdir().unwrap();
+    let db = database(
+        root.path(),
+        "data/aicc/aicc-usage-log.db",
+        include_str!("../../../../frame/aicc/src/storage/schema.sql"),
+    );
+    db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',5,0)", [])
+        .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    db.execute("UPDATE aicc_schema_meta SET schema_version=6", [])
+        .unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aicc");
+    db.execute_batch(include_str!("../../../../frame/aicc/src/storage/policy.sql"))
+        .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+}
+
+#[test]
 fn both_task_partitions_require_the_physical_version_and_full_schema() {
     let root = tempdir().unwrap();
     let work = tempdir().unwrap();

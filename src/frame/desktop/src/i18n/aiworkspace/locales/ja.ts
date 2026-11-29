@@ -4424,7 +4424,7 @@ const text: Record<string, string> = {
   'aiworkspace.wish.reason.inputProblem': '{{input}}: {{problem}}',
   'aiworkspace.wish.aicc.runOwner': 'AI リソース: {{user}}（ワークスペースのオーナー）',
   'aiworkspace.wish.aicc.runStarter': 'AI リソース: {{user}}（この実行を開始した人）',
-  'aiworkspace.wish.aicc.quotaOwn': 'AI の利用上限に達したため、この実行はできません。リセット時刻は AI Center › ポリシーで確認してください。',
+  'aiworkspace.wish.aicc.quotaOwn': 'AI の利用上限に達したため、この実行はできません。リセット時刻は AI Center › クォータポリシーで確認してください。',
   'aiworkspace.wish.aicc.creditOwn': 'AI クレジットの残高がありません。管理者にチャージを依頼してください（AI Center › クレジット）。',
   'aiworkspace.wish.aicc.quotaOther': 'このウィッシュは、AI クォータにより一時的に制限されています。',
   'aiworkspace.wish.aicc.notPermittedOwn': 'このウィッシュが使うモデルは、あなたには開放されていません。管理者に問い合わせるか、ウィッシュの設定を変更してください。',

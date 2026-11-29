@@ -3506,6 +3506,7 @@ async fn z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http() {
     let secret = "cd".repeat(32);
     storage
         .insert_api_token(&crate::storage::ApiTokenRecord {
+            policy_required: false,
             token_id: "0123456789abcdef".into(),
             kind: buckyos_api::ApiTokenKind::Group,
             group_id: Some("peers".into()),

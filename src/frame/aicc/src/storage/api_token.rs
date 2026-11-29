@@ -2,12 +2,13 @@
 //! keeping only the sha256 of its secret.
 
 use super::*;
-use buckyos_api::ApiTokenKind;
+use buckyos_api::{ApiTokenKind, PolicyAssignment, PolicySubject};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ApiTokenRecord {
     pub token_id: String,
     pub kind: ApiTokenKind,
+    pub policy_required: bool,
     pub group_id: Option<String>,
     pub owner_user_id: Option<String>,
     pub name: String,
@@ -26,6 +27,7 @@ fn token_from_row(row: &AnyRow) -> StorageResult<ApiTokenRecord> {
         token_id: row.try_get("token_id")?,
         kind: ApiTokenKind::parse(&kind)
             .ok_or_else(|| StorageError::InvalidRecord(format!("unknown API token kind {kind}")))?,
+        policy_required: row.try_get::<i64, _>("policy_required")? != 0,
         group_id: row.try_get("group_id")?,
         owner_user_id: row.try_get("owner_user_id")?,
         name: row.try_get("name")?,
@@ -39,12 +41,30 @@ fn token_from_row(row: &AnyRow) -> StorageResult<ApiTokenRecord> {
 }
 
 impl AiccStorage {
-    pub(crate) async fn insert_api_token(&self, record: &ApiTokenRecord) -> StorageResult<()> {
+    #[cfg(test)]
+    pub(crate) async fn insert_api_token(
+        &self,
+        record: &ApiTokenRecord,
+    ) -> Result<(), PolicyWriteError> {
+        self.issue_api_token(record, None).await
+    }
+
+    pub(crate) async fn issue_api_token(
+        &self,
+        record: &ApiTokenRecord,
+        binding: Option<(u64, PolicyAssignment)>,
+    ) -> Result<(), PolicyWriteError> {
+        let mut tx = self
+            .catalog_write(
+                binding.as_ref().map(|(revision, _)| *revision),
+                record.created_at_ms,
+            )
+            .await?;
         let sql = self.sql(
             "INSERT INTO aicc_api_token
              (token_id,kind,group_id,owner_user_id,name,secret_hash,created_by,created_at_ms,
-              expires_at_ms,revoked_at_ms,last_used_at_ms)
-             VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL)",
+              expires_at_ms,revoked_at_ms,last_used_at_ms,policy_required)
+             VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,?)",
         );
         sqlx::query(&sql)
             .bind(&record.token_id)
@@ -56,8 +76,15 @@ impl AiccStorage {
             .bind(&record.created_by)
             .bind(record.created_at_ms)
             .bind(record.expires_at_ms)
-            .execute(&self.pool)
+            .bind(i64::from(record.policy_required))
+            .execute(&mut *tx)
             .await?;
+        if let Some((_, a)) = binding {
+            let id = new_policy_id("as_", &record.token_id);
+            self.write_assignment(&mut tx, &a, &id, &record.created_by, record.created_at_ms)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -82,21 +109,55 @@ impl AiccStorage {
             .collect()
     }
 
+    pub(crate) async fn token_has_enabled_assignment(&self, token_id: &str) -> StorageResult<bool> {
+        let sql = self.sql(
+            "SELECT COUNT(*) FROM aicc_policy_assignment a JOIN aicc_policy_definition d
+            ON a.policy_id=d.policy_id WHERE a.subject=? AND d.enabled<>0",
+        );
+        let count: i64 = sqlx::query_scalar(&sql)
+            .bind(PolicySubject::Token(token_id.to_owned()).to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count > 0)
+    }
+
+    pub(crate) async fn token_policy_id(&self, token_id: &str) -> StorageResult<Option<String>> {
+        let sql = self.sql(
+            "SELECT policy_id FROM aicc_policy_assignment WHERE subject=? ORDER BY source LIMIT 1",
+        );
+        Ok(sqlx::query_scalar(&sql)
+            .bind(PolicySubject::Token(token_id.to_owned()).to_string())
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// Marks the token revoked (once); the row as stored afterwards.
     pub(crate) async fn revoke_api_token(
         &self,
         token_id: &str,
         now_ms: i64,
-    ) -> StorageResult<Option<ApiTokenRecord>> {
+    ) -> Result<Option<ApiTokenRecord>, PolicyWriteError> {
+        let mut tx = self.catalog_write(None, now_ms).await?;
         let sql = self.sql(
             "UPDATE aicc_api_token SET revoked_at_ms=? WHERE token_id=? AND revoked_at_ms IS NULL",
         );
         sqlx::query(&sql)
             .bind(now_ms)
             .bind(token_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        self.api_token(token_id).await
+        let ids: Vec<String> = sqlx::query_scalar(
+            &self.sql("SELECT assignment_id FROM aicc_policy_assignment WHERE subject=?"),
+        )
+        .bind(PolicySubject::Token(token_id.into()).to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        for id in ids {
+            self.drop_assignment(&mut tx, &id, "api_token.revoke", now_ms)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(self.api_token(token_id).await?)
     }
 
     pub(crate) async fn touch_api_token(&self, token_id: &str, now_ms: i64) -> StorageResult<()> {
@@ -122,6 +183,7 @@ mod tests {
         let record = ApiTokenRecord {
             token_id: "0123456789abcdef".into(),
             kind: ApiTokenKind::Group,
+            policy_required: false,
             group_id: Some("peers".into()),
             owner_user_id: None,
             name: "zone-a".into(),

@@ -33,6 +33,7 @@ fn write_error(error: crate::storage::PolicyWriteError) -> RPCErrors {
         crate::storage::PolicyWriteError::VersionConflict { expected, actual } => {
             AiccError::settings_revision_conflict(expected, actual).to_krpc_error()
         }
+        crate::storage::PolicyWriteError::InUse => invalid("the routing group is in use"),
         crate::storage::PolicyWriteError::IdempotencyConflict => invalid("conflicting write"),
         crate::storage::PolicyWriteError::Storage(error) => storage_error(error),
     }

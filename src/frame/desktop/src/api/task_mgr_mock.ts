@@ -32,6 +32,27 @@ function makeTask(
   }
 }
 
+/** The Task Manager record for a call in AI Center's populated usage fixture. */
+export async function mockAiccTask(taskId: string): Promise<Task | undefined> {
+  if (!taskId.startsWith('aicc-task-')) return
+  const { getMockUsageEvents } = await import('../app/ai-center/mock/seed.ts')
+  const event = getMockUsageEvents().find((call) => call.session_id === taskId)
+  if (!event) return
+  return makeTask({
+    taskId,
+    title: `AICC · ${event.requested_model}`,
+    summary: event.exact_model,
+    type: 'one-time',
+    source: event.agent_id ? 'agent' : 'app',
+    status: event.status === 'success' ? 'completed' : 'failed',
+    createdAt: event.timestamp,
+    startedAt: event.timestamp,
+    updatedAt: event.timestamp,
+    endedAt: event.timestamp,
+    payload: { usage: event },
+  })
+}
+
 const seedTasks: Task[] = [
   makeTask({
     taskId: 'task-001',

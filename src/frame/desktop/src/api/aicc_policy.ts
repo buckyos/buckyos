@@ -17,7 +17,12 @@ import type {
   CreditEntry,
   CreditEntryResponse,
   CreditLedgerListResponse,
+  PolicyAssignment,
+  PolicyCatalog,
+  PolicyDefinition,
+  PolicyDefinitionDraft,
   PolicyDraft,
+  PolicySource,
   PolicyEffectiveResponse,
   PolicyGetResponse,
   PolicyStatusResponse,
@@ -53,6 +58,11 @@ export function toPolicyApiError(error: unknown): PolicyApiError {
 export interface EffectiveQuery { userId?: string; appId?: string; draft?: PolicyDraft }
 
 export interface PolicyApi {
+  listCatalog(scope: 'mine' | 'manage'): Promise<PolicyCatalog>
+  upsertDefinition(draft: PolicyDefinitionDraft, expectedVersion?: number): Promise<PolicyDefinition>
+  deleteDefinition(policyId: string, expectedVersion: number): Promise<void>
+  upsertAssignment(subject: string, policyId: string, expectedVersion?: number, source?: PolicySource): Promise<PolicyAssignment>
+  deleteAssignment(subject: string, source: PolicySource, expectedVersion: number): Promise<void>
   listPolicies(scope: 'mine' | 'manage'): Promise<AiccPolicyView[]>
   getPolicy(policyId: string): Promise<PolicyGetResponse>
   upsertPolicy(draft: PolicyDraft, expectedVersion?: number): Promise<AiccPolicyView>
@@ -88,6 +98,20 @@ class RpcPolicyApi implements PolicyApi {
     }
   }
 
+  listCatalog(scope: 'mine' | 'manage') { return this.call<PolicyCatalog>('policy.catalog.list', { scope }) }
+  upsertDefinition(draft: PolicyDefinitionDraft, expectedVersion?: number) {
+    const { policy_id, name, enabled, body } = draft
+    return this.call<PolicyDefinition>('policy.definition.upsert', { policy_id, name, enabled, body, expected_version: expectedVersion })
+  }
+  async deleteDefinition(policyId: string, expectedVersion: number) {
+    await this.call('policy.definition.delete', { policy_id: policyId, expected_version: expectedVersion })
+  }
+  upsertAssignment(subject: string, policyId: string, expectedVersion?: number, source?: PolicySource) {
+    return this.call<PolicyAssignment>('policy.assignment.upsert', { subject, policy_id: policyId, expected_version: expectedVersion, source })
+  }
+  async deleteAssignment(subject: string, source: PolicySource, expectedVersion: number) {
+    await this.call('policy.assignment.delete', { subject, source, expected_version: expectedVersion })
+  }
   async listPolicies(scope: 'mine' | 'manage') { return (await this.call<{ policies: AiccPolicyView[] }>('policy.list', { scope })).policies }
   getPolicy(policyId: string) { return this.call<PolicyGetResponse>('policy.get', { policy_id: policyId }) }
   upsertPolicy(draft: PolicyDraft, expectedVersion?: number) {
@@ -197,6 +221,11 @@ class MockPolicyApi implements PolicyApi {
     }
   }
 
+  listCatalog(scope: 'mine' | 'manage') { return this.run(() => this.world.listCatalog(scope)) }
+  upsertDefinition(draft: PolicyDefinitionDraft, expectedVersion?: number) { return this.run(() => this.world.upsertDefinition(draft, expectedVersion)) }
+  deleteDefinition(policyId: string, expectedVersion: number) { return this.run(() => this.world.deleteDefinition(policyId, expectedVersion)) }
+  upsertAssignment(subject: string, policyId: string, expectedVersion?: number, source?: PolicySource) { return this.run(() => this.world.upsertAssignment(subject, policyId, expectedVersion, source)) }
+  deleteAssignment(subject: string, source: PolicySource, expectedVersion: number) { return this.run(() => this.world.deleteAssignment(subject, source, expectedVersion)) }
   listPolicies(scope: 'mine' | 'manage') { return this.run(() => this.world.listPolicies(scope)) }
   getPolicy(policyId: string) { return this.run(() => this.world.getPolicy(policyId)) }
   upsertPolicy(draft: PolicyDraft, expectedVersion?: number) { return this.run(() => this.world.upsertPolicy(draft, expectedVersion)) }

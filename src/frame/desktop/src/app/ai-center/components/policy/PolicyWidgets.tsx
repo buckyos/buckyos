@@ -1,11 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useMediaQuery } from '@mui/material'
-import { Plus, Trash2, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useMobileBackHandler, useMobileTitleOverride } from '../../../../desktop/windows/MobileNavContext'
 import {
-  LIMIT_PERIODS,
-  LIMIT_UNITS,
   exactCredit,
   formatCredit,
   formatTokens,
@@ -14,7 +12,6 @@ import {
   isUnpricedRefusal,
   limitRatio,
   limitTone,
-  parseLimitAmount,
   policyRefusalOf,
   splitExactModel,
   type EffectiveLimit,
@@ -23,7 +20,7 @@ import {
   type ModelCreditPrice,
   type PolicyLimit,
 } from '../../datamodel/policy'
-import { fieldStyle, formatLocal, remaining, timeZoneName, toneColor, useCounterLabel, useLimitStatusLabel, useNow, usePeriodLabel, usePriceText, useUnitLabel } from './policy-labels'
+import { formatLocal, remaining, timeZoneName, toneColor, useCounterLabel, useLimitStatusLabel, useNow, usePeriodLabel, usePriceText, useUnitLabel } from './policy-labels'
 
 /** Dot + label status, the AI Center's status idiom. */
 export function StatusDot({ tone, label, testId, status }: { tone: keyof typeof toneColor; label: string; testId?: string; status?: string }) {
@@ -171,18 +168,7 @@ export function SidePanel({ title, onClose, children, testId, wide = false }: { 
   )
 }
 
-/** A centered dialog on desktop, a bottom sheet on phones. */
-export function Modal({ title, onClose, children, testId, busy = false }: { title: string; onClose: () => void; children: ReactNode; testId?: string; busy?: boolean }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center" data-testid={testId}>
-      <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.4)' }} onClick={busy ? undefined : onClose} />
-      <div role="dialog" aria-label={title} className="relative max-h-[calc(100dvh-1rem)] w-full overflow-y-auto rounded-t-xl p-6 shadow-lg md:mx-4 md:max-w-lg md:rounded-xl" style={{ background: 'var(--cp-surface)', paddingBottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}>
-        <h3 className="mb-3 text-base font-semibold" style={{ color: 'var(--cp-text)' }}>{title}</h3>
-        {children}
-      </div>
-    </div>
-  )
-}
+export { Modal } from '../shared/Modal'
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -221,139 +207,6 @@ export function Segmented<T extends string>({ label, value, options, onChange, t
   )
 }
 
-/** A price coefficient: no opinion, free (0) or a multiplier of the price list. */
-export function CoefficientField({ label, value, onChange, testId, inherited }: { label: string; value: number | undefined; onChange: (value: number | undefined) => void; testId?: string; inherited?: string }) {
-  const { t } = useI18n()
-  const mode = value === undefined ? 'unset' : value === 0 ? 'free' : 'charged'
-  const [text, setText] = useState(value !== undefined && value !== 0 ? String(value) : '1')
-  const parsed = Number(text)
-  const invalid = mode === 'charged' && !(text.trim() !== '' && Number.isFinite(parsed) && parsed > 0)
-  return (
-    <div className="flex flex-col gap-1.5" data-testid={testId}>
-      <span className="text-sm" style={{ color: 'var(--cp-text)' }}>{label}</span>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="sm:w-80">
-          <Segmented
-            label={label}
-            value={mode}
-            onChange={(next) => onChange(next === 'unset' ? undefined : next === 'free' ? 0 : (Number.isFinite(parsed) && parsed > 0 ? parsed : 1))}
-            options={[
-              { value: 'unset', label: t('aiCenter.policy.coefficient.unset', 'Not set') },
-              { value: 'free', label: t('aiCenter.policy.coefficient.free', 'Free') },
-              { value: 'charged', label: t('aiCenter.policy.coefficient.charged', 'Charged') },
-            ]}
-          />
-        </div>
-        {mode === 'charged' && (
-          <label className="flex items-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}>
-            ×
-            <input
-              data-testid={testId ? `${testId}-value` : undefined}
-              aria-label={t('aiCenter.policy.coefficient.value', 'Multiplier of the price list')}
-              value={text}
-              inputMode="decimal"
-              onChange={(event) => {
-                setText(event.target.value)
-                const next = Number(event.target.value)
-                if (event.target.value.trim() !== '' && Number.isFinite(next) && next > 0) onChange(next)
-              }}
-              className="min-h-10 w-24 rounded-lg px-3 text-sm"
-              style={{ ...fieldStyle, borderColor: invalid ? 'var(--cp-danger)' : 'var(--cp-border)' }}
-            />
-          </label>
-        )}
-      </div>
-      <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
-        {mode === 'unset'
-          ? inherited ?? t('aiCenter.policy.coefficient.unsetHint', 'A less specific layer decides; with none, the price list applies as is (×1).')
-          : mode === 'free'
-            ? t('aiCenter.policy.coefficient.freeHint', 'Calls cost no AI Credit, priced or not.')
-            : t('aiCenter.policy.coefficient.chargedHint', 'The price list × this multiplier. Models without a price cannot be used.')}
-      </span>
-    </div>
-  )
-}
-
-function LimitRow({ limit, onChange, onRemove, testId }: { limit: PolicyLimit; onChange: (limit: PolicyLimit) => void; onRemove: () => void; testId?: string }) {
-  const { t } = useI18n()
-  const periodLabel = usePeriodLabel()
-  const unitLabel = useUnitLabel()
-  const [text, setText] = useState(limit.amount)
-  const invalid = parseLimitAmount(limit.unit, text) === null
-  return (
-    <div data-testid={testId} className="flex flex-wrap items-center gap-2">
-      <select aria-label={t('aiCenter.policy.limit.period', 'Window')} data-testid="limit-period" value={limit.period} onChange={(event) => onChange({ ...limit, period: event.target.value as PolicyLimit['period'] })} className="min-h-10 rounded-lg px-2 text-sm" style={fieldStyle}>
-        {LIMIT_PERIODS.map((period) => <option key={period} value={period}>{periodLabel(period)}</option>)}
-      </select>
-      <input
-        aria-label={t('aiCenter.policy.limit.amount', 'Amount')}
-        data-testid="limit-amount"
-        value={text}
-        inputMode="decimal"
-        placeholder={limit.unit === 'credit' ? '10' : '200K'}
-        onChange={(event) => {
-          setText(event.target.value)
-          const amount = parseLimitAmount(limit.unit, event.target.value)
-          onChange({ ...limit, amount: amount ?? event.target.value })
-        }}
-        className="min-h-10 w-28 min-w-0 flex-1 rounded-lg px-3 text-sm sm:flex-none"
-        style={{ ...fieldStyle, borderColor: invalid ? 'var(--cp-danger)' : 'var(--cp-border)' }}
-      />
-      <select aria-label={t('aiCenter.policy.limit.unit', 'Unit')} data-testid="limit-unit" value={limit.unit} onChange={(event) => {
-        const unit = event.target.value as PolicyLimit['unit']
-        onChange({ ...limit, unit, amount: parseLimitAmount(unit, text) ?? text })
-      }} className="min-h-10 rounded-lg px-2 text-sm" style={fieldStyle}>
-        {LIMIT_UNITS.map((unit) => <option key={unit} value={unit}>{unitLabel(unit)}</option>)}
-      </select>
-      <button type="button" onClick={onRemove} aria-label={t('aiCenter.policy.limit.remove', 'Remove limit')} className="min-h-10 min-w-10 rounded-lg p-2" style={{ color: 'var(--cp-muted)' }}>
-        <Trash2 size={16} />
-      </button>
-    </div>
-  )
-}
-
-/** Time window limits of one place of a policy; every limit applies (one per window and unit). */
-export function LimitsEditor({ limits, onChange, testId, hint }: { limits: PolicyLimit[] | undefined; onChange: (limits: PolicyLimit[]) => void; testId?: string; hint?: string }) {
-  const { t } = useI18n()
-  const list = limits ?? []
-  const [keys, setKeys] = useState(() => list.map((_, index) => index))
-  const [next, setNext] = useState(list.length)
-  const duplicate = new Set<string>()
-  const seen = new Set<string>()
-  list.forEach((limit) => {
-    const key = `${limit.period}/${limit.unit}`
-    if (seen.has(key)) duplicate.add(key)
-    seen.add(key)
-  })
-  const add = () => {
-    const used = new Set(list.map((limit) => `${limit.period}/${limit.unit}`))
-    const period = LIMIT_PERIODS.find((item) => !used.has(`${item}/credit`)) ?? '24h'
-    setKeys([...keys, next])
-    setNext(next + 1)
-    onChange([...list, { period, unit: 'credit', amount: '10' }])
-  }
-  return (
-    <div className="flex flex-col gap-2" data-testid={testId}>
-      {list.map((limit, index) => (
-        <LimitRow
-          key={keys[index] ?? `extra-${index}`}
-          testId="limit-row"
-          limit={limit}
-          onChange={(changed) => onChange(list.map((item, position) => position === index ? changed : item))}
-          onRemove={() => { setKeys(keys.filter((_, position) => position !== index)); onChange(list.filter((_, position) => position !== index)) }}
-        />
-      ))}
-      {duplicate.size > 0 && <span className="text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.policy.limit.duplicate', 'One limit per window and unit.')}</span>}
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" data-testid={testId ? `${testId}-add` : undefined} onClick={add} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-sm" style={{ color: 'var(--cp-accent)' }}>
-          <Plus size={14} />{t('aiCenter.policy.limit.add', 'Add a limit')}
-        </button>
-        {hint && <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{hint}</span>}
-      </div>
-    </div>
-  )
-}
-
 /** What an AICC refusal means for the caller (§3.7), from its code; shown next to the raw error. */
 export function PolicyRefusalNote({ error }: { error: unknown }) {
   const { t, locale } = useI18n()
@@ -365,7 +218,7 @@ export function PolicyRefusalNote({ error }: { error: unknown }) {
       const reset = refusal.details?.reset_at_ms
       text = reset
         ? t('aiCenter.policy.refusal.exhaustedUntil', 'An AI usage limit is used up until {{time}}.', { time: formatLocal(reset, locale) })
-        : t('aiCenter.policy.refusal.exhausted', 'An AI usage limit is used up or set to zero. An administrator can raise it under AI Center › Policies.')
+        : t('aiCenter.policy.refusal.exhausted', 'An AI usage limit is used up or set to zero. An administrator can raise it under AI Center › Quota policies.')
       break
     }
     case 'credit_insufficient':
@@ -377,7 +230,7 @@ export function PolicyRefusalNote({ error }: { error: unknown }) {
     case 'resource_not_permitted':
       text = isUnpricedRefusal(refusal)
         ? t('aiCenter.policy.refusal.unpriced', 'This model has no price for you, so it cannot be used. Ask an administrator to price it under AI Center › Price list, or make it free.')
-        : t('aiCenter.policy.refusal.notPermitted', 'This model is not open to you. An administrator can open it under AI Center › Policies.')
+        : t('aiCenter.policy.refusal.notPermitted', 'This model is not open to you. An administrator can open it under AI Center › Quota policies.')
       break
     case 'attribution_unavailable':
       text = t('aiCenter.policy.refusal.attribution', 'The call could not be attributed to a user, so it was not started.')

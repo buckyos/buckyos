@@ -50,7 +50,7 @@ function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; nav
     case 'credit':
       return <CreditPage />
     case 'api-tokens':
-      return <ApiTokensPage onSetPolicy={setPolicy} onOpenCredit={() => navigate('credit')} />
+      return <ApiTokensPage onOpenPolicies={() => navigate('policies')} onSetPolicy={setPolicy} onOpenCredit={() => navigate('credit')} />
     case 'providers':
       return <ProvidersPage navigate={navigate} />
     case 'providers/add':

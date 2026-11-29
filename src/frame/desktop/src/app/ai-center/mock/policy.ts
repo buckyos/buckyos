@@ -27,6 +27,10 @@ import type {
   ModelCreditPrice,
   PolicyAuditRecord,
   PolicyBody,
+  PolicyAssignment,
+  PolicyCatalog,
+  PolicyDefinition,
+  PolicyDefinitionDraft,
   PolicyDraft,
   PolicyEffectiveResponse,
   PolicyGetResponse,
@@ -37,7 +41,7 @@ import type {
   PriceGetResponse,
   PriceUpdateRequest,
 } from '../datamodel/policy'
-import { creditMicro, formatCreditMicro, isAppSide, isZeroPricing, parseLimitAmount, parsePriceKey, parseSubject } from '../datamodel/policy'
+import { compatiblePolicyBody, creditMicro, formatCreditMicro, isZeroPricing, parseLimitAmount, parsePriceKey, parseSubject } from '../datamodel/policy'
 
 export interface MockInventoryModel {
   exact_model: string
@@ -261,7 +265,11 @@ class Evaluator {
   }
 }
 
+type StoredDefinition = Omit<PolicyDefinition, 'editable' | 'assignable'> & { implicit: boolean }
+
 export class MockPolicyWorld {
+  private definitions = new Map<string, StoredDefinition>()
+  private bindings = new Map<string, string>()
   private policies: AiccPolicy[] = []
   private audit: PolicyAuditRecord[] = []
   private priceRevision = 1
@@ -272,6 +280,7 @@ export class MockPolicyWorld {
   private charges: CreditCharge[] = []
   private counters = new Map<string, Counter>()
   private tokens: ApiTokenView[] = []
+  private tokensRequiringPolicy = new Set<string>()
   private sequence = 0
   private seeded = false
 
@@ -312,17 +321,7 @@ export class MockPolicyWorld {
     if (this.seeded) return
     this.seeded = true
     const now = Date.now()
-    const add = (source: PolicySource, subject: string, body: PolicyBody, by = 'system') => {
-      const policy: AiccPolicy = { policy_id: this.id('pol_'), source, subject, enabled: true, body, version: 1, created_by: by, created_at_ms: now - 30 * 24 * HOUR, updated_by: by, updated_at_ms: now - 2 * 24 * HOUR }
-      this.policies.push(policy)
-      return policy
-    }
     const sn = this.inventory().find((model) => model.provider_instance_name.startsWith('sn-'))?.provider_instance_name
-    add('admin', 'type:admin', { all_providers: true, price_coefficient: 0 })
-    add('admin', 'type:user', { all_providers: true, price_coefficient: 1, ...(sn ? { providers: { [sn]: { price_coefficient: 0 } } } : {}) }, 'alice')
-    add('admin', 'user:bob', { limits: [{ period: '24h', unit: 'credit', amount: '20' }] }, 'alice')
-    add('admin', 'app:aiworkspace', { limits: [{ period: '7d', unit: 'credit', amount: '500' }] }, 'alice')
-    add('user', 'user_app:alice/aiworkspace', { limits: [{ period: '5h', unit: 'credit', amount: '5' }] }, 'alice')
     const window = (period: LimitPeriod, startAgo: number) => ({ start: now - startAgo, end: now - startAgo + PERIOD_MS[period] })
     this.counters.set('user:bob|all|24h', { ...window('24h', 6 * HOUR), credit: 17_000_000n, tokens: 410_000 })
     this.counters.set('app:aiworkspace|all|7d', { ...window('7d', 50 * HOUR), credit: 120_000_000n, tokens: 2_900_000 })
@@ -346,7 +345,7 @@ export class MockPolicyWorld {
       this.charges.push({ attempt_id: this.id('att_'), task_id: this.id('task_'), user_id: user, app_id: app, provider_instance_name: exact.slice(exact.lastIndexOf('@') + 1), exact_model: exact, admitted_at_ms: at - 2000, tokens, amount: formatCreditMicro(amount), status, settled_at_ms: at })
     }
     entry('alice', 'recharge', 150_000_000n, now - 20 * 24 * HOUR, 'Initial')
-    // Administrators are free (type:admin coefficient 0); bob pays.
+    // Historical usage is independent of the current policy catalog.
     charge('alice', 'aiworkspace', 'gpt-5.1@openai-main', 182_000, 0n, now - 3 * HOUR, 'free')
     charge('alice', 'jarvis', 'claude-opus-4.7@anthropic-work', 640_000, 0n, now - 30 * HOUR, 'free')
     entry('bob', 'recharge', 30_000_000n, now - 10 * 24 * HOUR, 'Monthly')
@@ -523,65 +522,202 @@ export class MockPolicyWorld {
     const subject = parseSubject(draft.subject)
     if (!subject) throw new MockPolicyError(`\`${draft.subject}\` is not a policy subject`)
     const body = draft.body ?? {}
+    this.validateBody(body)
+    const token = subject.kind === 'token' ? this.tokens.find((item) => item.token_id === subject.id && item.revoked_at_ms === undefined) : undefined
+    if (subject.kind === 'token' && !token) throw new MockPolicyError('the policy names an unknown or revoked API Token')
+    if (!compatiblePolicyBody(body, draft.subject, source, token?.kind)) throw new MockPolicyError('the policy body is incompatible with this entity')
+    if (source === 'admin') {
+      this.requireAdmin()
+      if (subject.kind === 'group' && !this.groupIds().includes(subject.id)) throw new MockPolicyError('the policy names an undefined user group')
+      if (subject.userId) this.account(subject.userId)
+      return source
+    }
+    const ownToken = subject.kind === 'token' && this.ownToken(subject.id) !== undefined
+    if (!ownToken && (subject.kind !== 'user_app' || subject.userId !== this.viewer().user_id)) throw new MockPolicyError('a personal policy applies to one of your own Apps or API Tokens', 'policy_denied')
+    if (this.hasHiddenResources(body)) throw new MockPolicyError('the policy names a hidden resource', 'resource_not_permitted')
+    if (!ownToken && !this.appsOf(this.viewer().user_id).includes(subject.appId ?? '')) throw new MockPolicyError('the App is not one of yours', 'policy_denied')
+    return source
+  }
+
+  private validateBody(body: PolicyBody) {
     const coefficientOk = (value?: number) => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1_000_000)
-    const limitsOk = (limits?: PolicyLimit[]) => {
+    const limitsOk = (limits: PolicyLimit[] = []) => {
       const keys = new Set<string>()
-      return (limits ?? []).every((limit) => {
+      return limits.every((limit) => {
         const key = `${limit.period}/${limit.unit}`
         if (keys.has(key) || limitValue(limit) === null) return false
         keys.add(key)
         return true
       })
     }
-    const entries = [...Object.values(body.providers ?? {}), ...Object.values(body.models ?? {})]
-    if (!coefficientOk(body.price_coefficient) || !limitsOk(body.limits) || !entries.every((entry) => coefficientOk(entry.price_coefficient) && limitsOk(entry.limits))) {
-      throw new MockPolicyError('a price coefficient must be a non-negative number and each limit a non-negative amount, one per period and unit')
+    if (!coefficientOk(body.price_coefficient) || !limitsOk(body.limits)) throw new MockPolicyError('invalid policy coefficient or limit')
+    for (const [key, entry] of Object.entries(body.providers ?? {})) {
+      if (!key.trim() || !coefficientOk(entry.price_coefficient) || !limitsOk(entry.limits)) throw new MockPolicyError('invalid Provider entry')
     }
-    const hasCoefficient = body.price_coefficient !== undefined || entries.some((entry) => entry.price_coefficient !== undefined)
-    if (isAppSide(draft.subject) && hasCoefficient) throw new MockPolicyError('an App policy cannot set a price coefficient')
-    if (body.provider_access !== undefined && !['type', 'group', 'user'].includes(subject.kind)) {
-      throw new MockPolicyError('provider_access is set on a user type, a user group or a user only')
+    for (const [key, entry] of Object.entries(body.models ?? {})) {
+      const at = key.lastIndexOf('@')
+      if (at < 1 || at === key.length - 1 || !coefficientOk(entry.price_coefficient) || !limitsOk(entry.limits)) throw new MockPolicyError('invalid model entry')
+      if (entry.visible && body.providers?.[key.slice(at + 1)]?.visible === 'hidden') throw new MockPolicyError('a visible model cannot have a hidden Provider')
     }
-    if (source === 'admin') {
-      this.requireAdmin()
-      if (subject.kind === 'group' && !this.groupIds().includes(subject.id)) throw new MockPolicyError('the policy names an undefined user group')
-      if (subject.kind === 'token' && !this.tokens.some((token) => token.token_id === subject.id)) throw new MockPolicyError('the policy names an unknown API Token')
-      if (subject.userId) this.account(subject.userId)
-      return source
+  }
+
+  private hasHiddenResources(body: PolicyBody): boolean {
+    const visible = this.viewerVisible()
+    return Object.keys(body.providers ?? {}).some((key) => !visible.providers.has(key)) ||
+      Object.keys(body.models ?? {}).some((key) => !visible.models.has(key))
+  }
+
+  private role(): PolicySource { return this.manages() ? 'admin' : 'user' }
+
+  private definitionView(definition: StoredDefinition): PolicyDefinition {
+    const { policy_id, name, source, enabled, version, created_by } = definition
+    let body = structuredClone(definition.body)
+    const redacted = !this.manages() && this.hasHiddenResources(body)
+    if (redacted) {
+      const visible = this.viewerVisible()
+      body = { ...body,
+        providers: Object.fromEntries(Object.entries(body.providers ?? {}).filter(([key]) => visible.providers.has(key))),
+        models: Object.fromEntries(Object.entries(body.models ?? {}).filter(([key]) => visible.models.has(key))),
+      }
     }
-    if (hasCoefficient) throw new MockPolicyError('a personal policy cannot set a price coefficient')
-    const ownToken = subject.kind === 'token' && this.ownToken(subject.id) !== undefined
-    if (!ownToken && (subject.kind !== 'user_app' || subject.userId !== this.viewer().user_id)) throw new MockPolicyError('a personal policy applies to one of your own Apps or API Tokens', 'policy_denied')
-    const widens = body.all_providers !== undefined ||
-      Object.values(body.providers ?? {}).some((entry) => entry.visible === 'all_models') ||
-      Object.entries(body.models ?? {}).some(([model, entry]) => entry.visible === true && body.providers?.[model.slice(model.lastIndexOf('@') + 1)]?.visible !== 'selected_models')
-    if (widens) throw new MockPolicyError('a personal policy can only hide resources and add limits')
-    if (!ownToken && !this.appsOf(this.viewer().user_id).includes(subject.appId ?? '')) throw new MockPolicyError('the App is not one of yours', 'policy_denied')
-    return source
+    const editable = source === 'admin' ? this.manages() : created_by === this.viewer().user_id
+    return { policy_id, name, source, enabled, body, version, created_by, editable, ...(redacted ? { assignable: false } : {}) }
+  }
+
+  private assignmentView(policy: AiccPolicy): PolicyAssignment {
+    return { subject: policy.subject, source: policy.source, policy_id: this.bindings.get(policy.policy_id)!, version: policy.version, editable: this.editable(policy) }
+  }
+
+  listCatalog(scope: 'mine' | 'manage'): PolicyCatalog {
+    this.seed()
+    if (scope === 'manage') this.requireAdmin()
+    const assignments = this.policies.filter((policy) => scope === 'manage' || (this.concerns(policy) && !policy.subject.startsWith('app:'))).map((policy) => this.assignmentView(policy))
+    const visibleIds = new Set(assignments.map((row) => row.policy_id))
+    const definitions = [...this.definitions.values()]
+      .filter((definition) => scope === 'manage' || visibleIds.has(definition.policy_id) ||
+        (definition.source === 'user' ? definition.created_by === this.viewer().user_id : this.manages() || !this.hasHiddenResources(definition.body)))
+      .map((definition) => this.definitionView(definition))
+    return { definitions, assignments }
+  }
+
+  private definitionOf(id: string): StoredDefinition {
+    const definition = this.definitions.get(id)
+    if (!definition) throw new MockPolicyError('the quota policy was not found')
+    return definition
+  }
+
+  private checkVersion(actual?: number, expected?: number) {
+    if (actual !== expected) throw new MockPolicyError('settings revision conflict', 'settings_revision_conflict')
+  }
+
+  upsertDefinition(draft: PolicyDefinitionDraft, expectedVersion?: number): PolicyDefinition {
+    this.seed()
+    const existing = draft.policy_id ? this.definitionOf(draft.policy_id) : undefined
+    const source = existing?.source ?? this.role()
+    if (existing && !this.definitionView(existing).editable) throw new MockPolicyError('the policy cannot be changed by the caller', 'policy_denied')
+    this.checkVersion(existing?.version, expectedVersion)
+    const name = draft.name.trim()
+    if (!name || [...name].length > 100) throw new MockPolicyError('a quota policy needs a name of at most 100 characters')
+    const body = structuredClone(draft.body)
+    if (source === 'user') {
+      const visible = this.viewerVisible()
+      if (this.hasHiddenResources(body)) throw new MockPolicyError('the quota policy names a hidden resource', 'resource_not_permitted')
+      for (const [name, rule] of Object.entries(existing?.body.providers ?? {})) {
+        if (!visible.providers.has(name)) (body.providers ??= {})[name] = rule
+      }
+      for (const [name, rule] of Object.entries(existing?.body.models ?? {})) {
+        if (!visible.models.has(name)) (body.models ??= {})[name] = rule
+      }
+      if (!compatiblePolicyBody(body, 'user_app:self/app', 'user')) throw new MockPolicyError('a personal definition can only narrow access')
+    }
+    this.validateBody(body)
+    const refs = existing ? this.policies.filter((policy) => this.bindings.get(policy.policy_id) === existing.policy_id) : []
+    for (const ref of refs) {
+      const token = this.tokens.find((item) => `token:${item.token_id}` === ref.subject)
+      if (!compatiblePolicyBody(body, ref.subject, ref.source, token?.kind)) throw new MockPolicyError('the policy body is incompatible with an assigned entity')
+    }
+    const definition: StoredDefinition = { policy_id: existing?.policy_id ?? this.id('def_'), source, name, enabled: draft.enabled, body,
+      version: (existing?.version ?? 0) + 1, created_by: existing?.created_by ?? this.viewer().user_id, implicit: false }
+    this.definitions.set(definition.policy_id, definition)
+    for (const ref of refs) {
+      Object.assign(ref, { body: structuredClone(definition.body), enabled: definition.enabled, updated_by: this.viewer().user_id, updated_at_ms: Date.now(), version: ref.version + 1 })
+    }
+    return this.definitionView(definition)
+  }
+
+  deleteDefinition(id: string, expectedVersion: number) {
+    this.seed()
+    const definition = this.definitionOf(id)
+    if (!this.definitionView(definition).editable) throw new MockPolicyError('the policy cannot be changed by the caller', 'policy_denied')
+    this.checkVersion(definition.version, expectedVersion)
+    if ([...this.bindings.values()].includes(id)) throw new MockPolicyError('the quota policy is still applied to an entity')
+    this.definitions.delete(id)
+  }
+
+  private bind(subject: string, source: PolicySource, definition: StoredDefinition, existing?: AiccPolicy, cleanupImplicit = false): AiccPolicy {
+    const now = Date.now()
+    const operator = this.viewer().user_id
+    const id = existing?.policy_id ?? (definition.implicit && !this.bindings.has(definition.policy_id) ? definition.policy_id : this.id('pol_'))
+    const previous = this.bindings.get(id)
+    const policy: AiccPolicy = { policy_id: id, source, subject, enabled: definition.enabled, body: structuredClone(definition.body),
+      version: (existing?.version ?? 0) + 1, created_by: existing?.created_by ?? operator, created_at_ms: existing?.created_at_ms ?? now, updated_by: operator, updated_at_ms: now }
+    this.bindings.set(id, definition.policy_id)
+    this.policies = existing ? this.policies.map((item) => item === existing ? policy : item) : [...this.policies, policy]
+    if (cleanupImplicit && previous && previous !== definition.policy_id) this.removeUnusedImplicit(previous)
+    this.audit.unshift({ audit_id: this.id('aud_'), target_type: 'policy', target_id: id, action: existing ? 'update' : 'create', operator,
+      before: existing as never, after: structuredClone(policy) as never, created_at_ms: now })
+    return policy
+  }
+
+  private removeUnusedImplicit(id: string) {
+    if (this.definitions.get(id)?.implicit && ![...this.bindings.values()].includes(id)) this.definitions.delete(id)
+  }
+
+  upsertAssignment(subject: string, policyId: string, expectedVersion?: number, source = this.role()): PolicyAssignment {
+    this.seed()
+    const definition = this.definitionOf(policyId)
+    if (definition.source === 'user' && (source !== 'user' || definition.created_by !== this.viewer().user_id)) {
+      throw new MockPolicyError('cannot apply another user’s definition', 'policy_denied')
+    }
+    this.validate({ source, subject, body: definition.body })
+    const existing = this.policies.find((item) => item.subject === subject && item.source === source)
+    this.checkVersion(existing?.version, expectedVersion)
+    return this.assignmentView(this.bind(subject, source, definition, existing))
+  }
+
+  deleteAssignment(subject: string, source: PolicySource, expectedVersion: number) {
+    this.seed()
+    const existing = this.policies.find((item) => item.subject === subject && item.source === source)
+    if (!existing) throw new MockPolicyError('the assignment was not found')
+    this.removeBinding(existing, expectedVersion, false)
   }
 
   upsertPolicy(draft: PolicyDraft, expectedVersion?: number): AiccPolicyView {
     this.seed()
     const source = this.validate(draft)
     const existing = this.policies.find((policy) => policy.source === source && policy.subject === draft.subject)
-    if ((existing?.version ?? undefined) !== expectedVersion) throw new MockPolicyError('settings revision conflict', 'settings_revision_conflict')
-    const now = Date.now()
-    const operator = this.viewer().user_id
-    const before = existing ? structuredClone(existing) : undefined
-    const policy: AiccPolicy = existing
-      ? { ...existing, enabled: draft.enabled ?? true, body: structuredClone(draft.body ?? {}), version: existing.version + 1, updated_by: operator, updated_at_ms: now }
-      : { policy_id: this.id('pol_'), source, subject: draft.subject, enabled: draft.enabled ?? true, body: structuredClone(draft.body ?? {}), version: 1, created_by: operator, created_at_ms: now, updated_by: operator, updated_at_ms: now }
-    this.policies = existing ? this.policies.map((item) => item === existing ? policy : item) : [...this.policies, policy]
-    this.audit.unshift({ audit_id: this.id('aud_'), target_type: 'policy', target_id: policy.policy_id, action: existing ? 'update' : 'create', operator, before: before as never, after: structuredClone(policy) as never, created_at_ms: now })
-    return this.view(policy)
+    this.checkVersion(existing?.version, expectedVersion)
+    const prior = existing ? this.definitionOf(this.bindings.get(existing.policy_id)!) : undefined
+    const implicit = prior?.implicit && [...this.bindings.values()].filter((id) => id === prior.policy_id).length === 1 ? prior : undefined
+    const definition: StoredDefinition = { policy_id: implicit?.policy_id ?? this.id('pol_'), source, name: draft.subject, enabled: draft.enabled ?? true,
+      body: structuredClone(draft.body ?? {}), version: (implicit?.version ?? 0) + 1, created_by: implicit?.created_by ?? this.viewer().user_id, implicit: true }
+    this.definitions.set(definition.policy_id, definition)
+    return this.view(this.bind(draft.subject, source, definition, existing, true))
   }
 
   deletePolicy(policyId: string, expectedVersion: number) {
     this.seed()
-    const policy = this.policyOf(policyId)
+    this.removeBinding(this.policyOf(policyId), expectedVersion, true)
+  }
+
+  private removeBinding(policy: AiccPolicy, expectedVersion: number, cleanupImplicit: boolean) {
+    const policyId = policy.policy_id
     if (!this.editable(policy)) throw new MockPolicyError('the policy cannot be changed by the caller', 'policy_denied')
-    if (policy.version !== expectedVersion) throw new MockPolicyError('settings revision conflict', 'settings_revision_conflict')
+    this.checkVersion(policy.version, expectedVersion)
+    const definitionId = this.bindings.get(policyId)!
+    this.bindings.delete(policyId)
     this.policies = this.policies.filter((item) => item !== policy)
+    if (cleanupImplicit) this.removeUnusedImplicit(definitionId)
     this.audit.unshift({ audit_id: this.id('aud_'), target_type: 'policy', target_id: policyId, action: 'delete', operator: this.viewer().user_id, before: structuredClone(policy) as never, created_at_ms: Date.now() })
   }
 
@@ -816,27 +952,36 @@ export class MockPolicyWorld {
   private tokenView(token: ApiTokenView): ApiTokenView {
     const now = Date.now()
     const owner = token.owner_user_id ? this.accounts().find((item) => item.user_id === token.owner_user_id) ?? (token.owner_user_id === this.viewer().user_id ? this.viewer() : undefined) : undefined
+    const assignments = this.policies.filter((policy) => policy.subject === `token:${token.token_id}`)
+    const applied = assignments.find((policy) => policy.source === 'admin') ?? assignments[0]
+    const policyId = applied ? this.bindings.get(applied.policy_id) : undefined
+    const requiresPolicy = this.tokensRequiringPolicy.has(token.token_id) && !assignments.some((policy) => policy.enabled)
     const suspended = token.kind === 'group'
-      ? !this.groupIds().includes(token.group_id ?? '')
+      ? token.group_id !== undefined && !this.groupIds().includes(token.group_id)
       : !owner || !new Evaluator(this.policies, owner).providerAccess()[0]
     const state: ApiTokenView['state'] = token.revoked_at_ms !== undefined ? 'revoked'
       : token.expires_at_ms !== undefined && token.expires_at_ms <= now ? 'expired'
-      : suspended ? 'suspended' : 'active'
-    return { ...token, state, ...(token.kind === 'group' ? { balance: this.balance(`token:${token.token_id}`) } : {}) }
+      : requiresPolicy || suspended ? 'suspended' : 'active'
+    return { ...token, state, ...(policyId ? { policy_id: policyId } : {}), ...(token.kind === 'group' ? { balance: this.balance(`token:${token.token_id}`) } : {}) }
   }
 
   tokenCreate(request: ApiTokenCreateRequest): ApiTokenCreateResponse {
     this.seed()
     const name = request.name.trim()
-    if (!name || name.length > 64) throw new MockPolicyError('an API Token needs a name of at most 64 characters')
+    if (!name || [...name].length > 100) throw new MockPolicyError('an API Token needs a name of at most 100 characters')
     if (request.expires_at_ms !== undefined && request.expires_at_ms <= Date.now()) throw new MockPolicyError('the expiry must be in the future')
     const viewer = this.viewer()
     const token: ApiTokenView = { token_id: this.hex(8), kind: 'sub_account', name, created_by: viewer.user_id, created_at_ms: Date.now(), state: 'active', ...(request.expires_at_ms !== undefined ? { expires_at_ms: request.expires_at_ms } : {}) }
-    if (request.group_id) {
-      if (request.user_id) throw new MockPolicyError('a token is for a user group or a user, not both')
+    if (request.kind && !request.policy_id) throw new MockPolicyError('choose a quota policy for the token')
+    if (request.group_id && (request.policy_id || request.kind || request.user_id)) throw new MockPolicyError('a group reference cannot be combined with a quota policy or owner')
+    const definition = request.policy_id ? this.definitionOf(request.policy_id) : undefined
+    const kind = request.kind ?? (request.group_id ? 'group' : 'sub_account')
+    if (kind === 'group') {
       this.requireAdmin()
-      if (!this.groupIds().includes(request.group_id)) throw new MockPolicyError('the user group does not exist')
-      Object.assign(token, { kind: 'group', group_id: request.group_id })
+      if (request.user_id) throw new MockPolicyError('an independent token cannot have a user owner')
+      if (request.group_id && !this.groupIds().includes(request.group_id)) throw new MockPolicyError('the user group does not exist')
+      token.kind = 'group'
+      if (request.group_id) token.group_id = request.group_id
     } else {
       const owner = this.target(request.user_id)
       if (!this.manages() && !new Evaluator(this.policies, owner).providerAccess()[0]) {
@@ -844,7 +989,18 @@ export class MockPolicyWorld {
       }
       token.owner_user_id = owner.user_id
     }
+    if (definition && (!definition.enabled || !compatiblePolicyBody(definition.body, 'token:new', this.role(), kind))) {
+      throw new MockPolicyError('the policy cannot be used for this API Token')
+    }
+    if (definition?.source === 'user' && (this.role() !== 'user' || definition.created_by !== viewer.user_id)) {
+      throw new MockPolicyError('cannot apply another user’s definition', 'policy_denied')
+    }
+    if (definition && !this.manages() && this.hasHiddenResources(definition.body)) throw new MockPolicyError('the quota policy names a hidden resource', 'resource_not_permitted')
     this.tokens.push(token)
+    if (definition) {
+      this.bind(`token:${token.token_id}`, this.role(), definition)
+      this.tokensRequiringPolicy.add(token.token_id)
+    }
     return { token: this.tokenView(token), api_key: `bkai_${token.token_id}_${this.hex(32)}` }
   }
 
@@ -864,7 +1020,14 @@ export class MockPolicyWorld {
     this.seed()
     const token = this.tokens.find((item) => item.token_id === tokenId)
     if (!token || (!this.manages() && token.owner_user_id !== this.viewer().user_id)) throw new MockPolicyError('the API Token was not found')
-    if (token.revoked_at_ms === undefined) token.revoked_at_ms = Date.now()
+    if (token.revoked_at_ms === undefined) {
+      token.revoked_at_ms = Date.now()
+      const subject = `token:${token.token_id}`
+      for (const policy of this.policies.filter((item) => item.subject === subject)) {
+        this.bindings.delete(policy.policy_id)
+      }
+      this.policies = this.policies.filter((item) => item.subject !== subject)
+    }
     return this.tokenView(token)
   }
 

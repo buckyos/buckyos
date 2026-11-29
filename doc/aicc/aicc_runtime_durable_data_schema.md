@@ -232,9 +232,9 @@ usage event 的完整表结构见 [aicc_usage_log_db_requirements.md](aicc_usage
 
 ## 5. Schema Version
 
-`aicc_schema_meta.schema_version` 当前为 `4`，对应 `storage/schema.sql`（`SCHEMA`）与 `storage/policy.sql`（`POLICY_SCHEMA`）组成的完整表集：route trace 过滤列 `fallback_applied` / `warning_count`、usage 归属列 `operator_id` / `attribution_json`、Credit 列 `credit_micro` / `credit_status`、路由列 `fallback_from`，用户策略与 Credit 各表，以及用途表的 `aicc_routing_layer` / `aicc_routing_group` / `aicc_routing_binding`。
+`aicc_schema_meta.schema_version` 当前为 `6`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。版本 4、5 升级时保留旧策略及其主体，版本 3 保留用量历史并清理旧额度表。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
 
-打开时：没有任何 `aicc_*` 表的空 RDB 在一个事务内建齐完整表集并写入版本 `4`；记录版本 `4` 的 RDB 在同一事务里补建缺少的用途表三张表和 `aicc_usage_event.fallback_from` 列（它们是版本 4 之内新增的，版本号不变）；记录版本 `3` 的 RDB 升级一次（删除旧的 token 额度与可见性表，保留 usage 历史，补齐版本 4 的列和表）。其它旧版本、未来版本，以及存在 `aicc_*` 表却缺少版本记录的 RDB 都报 unsupported schema，不补列、不回填、不改写版本、不删表。Beta 2.2 之前的开发期 RDB 不提供升级路径，需要重置时使用明确的全新安装。`finance_snapshot_json` 仍是权威数据，普通列是写入时生成且可直接信任的查询投影，读取时不反向解析 JSON，也不做双份校验。
+`finance_snapshot_json` 仍是权威数据，普通列是写入时生成且可直接信任的查询投影，读取时不反向解析 JSON，也不做双份校验。
 
 `usage.query` 的时间、身份、模型、Provider、method 等过滤条件、事件游标和页大小均进入 SQL；summary、group 和 time bucket 由数据库基于 typed projection 聚合，只将聚合行和请求页返回进程，不再先加载全部命中事件。
 

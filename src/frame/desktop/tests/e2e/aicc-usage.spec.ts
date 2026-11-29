@@ -71,6 +71,61 @@ test('administrator usage detail keeps every event within the selected user', as
   await expect(page.getByTestId('usage-scope-content')).toHaveAttribute('data-scope', 'mine')
   await expectOwner(page.getByTestId('usage-event-row').filter({ visible: true }), 'alice')
   await expect(page.getByText('Page 1', { exact: true })).toBeVisible()
+  const first = page.getByTestId('usage-event-row').filter({ visible: true }).first()
+  const task = first.getByRole('link')
+  const id = await task.innerText()
+  const model = await first.getByRole('cell').nth(3).getByRole('button').first().innerText()
+  await task.click()
+  const detail = page.getByTestId('task-detail')
+  await expect(detail.getByRole('heading', { name: /^AICC/ })).toBeVisible()
+  await expect(detail).toContainText(id)
+  await expect(detail).toContainText(model)
+})
+
+async function openBillingExamples(page: Page, chinese = false) {
+  await openAiCenter(page, { chinese })
+  await expect(page.getByTestId('recent-usage-row').first()).toBeVisible()
+  await page.evaluate(async () => {
+    const path = '/src/api/aicc_mgr.ts'
+    const { AICCModelStore } = await import(path)
+    const base = {
+      timestamp: new Date().toISOString(), tenant_id: 'alice', provider_instance_name: 'local',
+      api_type: 'llm', requested_model: 'llm.code', credit: '1', credit_status: 'charged',
+    }
+    AICCModelStore.prototype.queryUsageEvents = async () => ({
+      totalRequests: 2,
+      events: [
+        { ...base, id: 'usd', exact_model: 'usd-model', status: 'success', session_id: 'task-003-2',
+          tokens_in: 120, tokens_out: 0, token_equivalent: 999, finance_snapshot: { currency: 'USD', amount: 1 } },
+        { ...base, id: 'eur', exact_model: 'eur-model', status: 'failed',
+          tokens_out: 45, finance_snapshot: { currency: 'EUR', amount: 99 } },
+      ],
+    })
+  })
+  await page.getByRole('button', { name: chinese ? '用量' : 'Usage', exact: true }).click()
+}
+
+test('usage detail separates input and output, shows USD with credit and opens the associated task', async ({ page }) => {
+  await openBillingExamples(page)
+  const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Task / Session' }) })
+  await expect(table.getByRole('columnheader').first()).toHaveAccessibleName('Status')
+  await expect(table.getByRole('columnheader', { name: /Tokens.*Input \| Output/ })).toBeVisible()
+  await expect(table.getByRole('columnheader', { name: /^(API Type|Cost)$/i })).toHaveCount(0)
+
+  const usd = table.getByRole('row').filter({ hasText: 'usd-model' })
+  const eur = table.getByRole('row').filter({ hasText: 'eur-model' })
+  await expect(usd.getByRole('cell').first().getByRole('img', { name: 'Success' })).toBeVisible()
+  await expect(eur.getByRole('cell').first().getByRole('img', { name: 'Failed' })).toBeVisible()
+  await expect(usd.getByRole('cell', { name: '120 | 0', exact: true })).toBeVisible()
+  await expect(eur.getByRole('cell', { name: '— | 45', exact: true })).toBeVisible()
+  await expect(usd.getByTestId('usage-event-credit')).toHaveText('1.0 (1 usd)')
+  await expect(eur.getByTestId('usage-event-credit')).toHaveText('1.0')
+  await expect(eur.getByRole('link')).toHaveCount(0)
+
+  const task = usd.getByRole('link', { name: 'task-003-2', exact: true })
+  await expect(task).toHaveAttribute('href', '/taskcenter?taskid=task-003-2')
+  await task.click()
+  await expect(page.getByTestId('task-detail-panel').getByRole('heading', { name: 'Model training - Epoch 2/15' })).toBeVisible()
 })
 
 test('ordinary user only sees their own usage and no administrator scope controls', async ({ page }) => {
@@ -87,6 +142,17 @@ test('ordinary user only sees their own usage and no administrator scope control
 
 test.describe('touch viewport', () => {
   test.use({ hasTouch: true })
+
+  test('Chinese usage cards show split tokens, combined credit and a tappable task', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await openBillingExamples(page, true)
+    const usd = page.getByTestId('usage-event-row').filter({ visible: true, hasText: 'usd-model' })
+    await expect(usd.getByTitle('成功')).toBeVisible()
+    await expect(usd).toContainText('120 | 0')
+    await expect(usd).toContainText('1.0（1 usd）')
+    await usd.getByRole('link', { name: 'task-003-2', exact: true }).tap()
+    await expect(page.getByRole('heading', { name: 'Model training - Epoch 2/15' })).toBeVisible()
+  })
 
   test('mobile Chinese usage scope and user breakdown fit the viewport', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 375, height: 812 })

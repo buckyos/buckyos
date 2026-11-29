@@ -414,6 +414,7 @@ interface RawUsageQueryResponse {
   grouped?: RawUsageGroupedRow[]
   buckets?: RawUsageBucketedRow[]
   events?: RawUsageEvent[]
+  execution_states?: Record<string, unknown>
   next_cursor?: unknown
 }
 
@@ -456,6 +457,7 @@ export interface AICCMgr {
   subscribe(listener: Listener): () => void
   getSnapshot(): StoreSnapshot
   getSnapshotVersion(): number
+  notifyPolicyChanged(): void
   refresh(): Promise<void>
   fetchProviderSetupCatalog(): Promise<ProviderSetupCatalog>
   fetchProviderRuleOptions(): Promise<ProviderRuleOptions>
@@ -622,6 +624,12 @@ export class AICCModelStore implements AICCMgr {
   getSnapshot = (): StoreSnapshot => this.snapshot
 
   getSnapshotVersion = (): number => this.snapshotVersion
+
+  /** Effective policy reads use this revision even when the Provider inventory is unchanged. */
+  notifyPolicyChanged() {
+    this.snapshotVersion++
+    this.emit()
+  }
 
   async refresh(): Promise<void> {
     const seq = ++this.refreshSeq
@@ -1722,9 +1730,21 @@ function toUsageEvents(raw: RawUsageQueryResponse): StoreSnapshot['usageEvents']
       credit_status: toCreditStatus(event.credit_status),
       subjects: Array.isArray(event.subjects) ? event.subjects.filter((item): item is string => typeof item === 'string') : undefined,
       fallback_from: asOptionalString(event.fallback_from),
-      status: 'success',
+      status: toUsageStatus(typeof event.event_id === 'string' ? raw.execution_states?.[event.event_id] : undefined),
     }
   })
+}
+
+function toUsageStatus(state: unknown): StoreSnapshot['usageEvents'][number]['status'] {
+  switch (state) {
+    case 'succeeded': return 'success'
+    case 'failed': return 'failed'
+    case 'cancelled': return 'cancelled'
+    case 'submitted':
+    case 'queued':
+    case 'running': return 'pending'
+    default: return 'unknown'
+  }
 }
 
 function creditTotal(raw?: RawUsageAggregate): string {

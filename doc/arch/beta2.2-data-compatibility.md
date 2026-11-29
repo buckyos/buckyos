@@ -165,7 +165,7 @@ Beta2.2 应作为后续覆盖升级的第一份正式数据基线。凡升级后
 
 **兼容策略：** 历史用量及费用不因单位或投影变化被误读；正在执行的 Provider 任务不得按空库重发；产物归属不可从 URL/对象内容猜测。可重建的 inventory/search 等缓存与防回退水位分开处理。产物是 temp 档：升级不承诺保留过期产物，但不得缩短未到期绑定的 TTL；业务方需要长期保留时自行复制进自己的桶。
 
-已有 [Runtime Durable Data Schema](../aicc/aicc_runtime_durable_data_schema.md)、[Provider Durable Data Schema](../aicc/provider_architecture_durable_data_schema.md)。runtime 文档与 [storage/mod.rs](../../src/frame/aicc/src/storage/mod.rs) 的全局 schema 现均为 3：空库直接建当前表集，已有库只接受版本 3，开发期的迁移代码已删除；正式基线发布后的升级路径仍需单独定义。
+已有 [Runtime Durable Data Schema](../aicc/aicc_runtime_durable_data_schema.md)、[Provider Durable Data Schema](../aicc/provider_architecture_durable_data_schema.md)。AICC 当前使用 schema 6，服务首次打开时升级版本 3、4、5。版本 4、5 的配额策略迁移成定义和对应的实体绑定。参见[配额策略的存储说明](../aicc/aicc_user_policy.md#8-存储)。
 
 ### F12 OpenDAN Agent 与 Session
 

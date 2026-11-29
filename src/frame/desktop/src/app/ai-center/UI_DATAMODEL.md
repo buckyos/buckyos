@@ -66,11 +66,21 @@ Currencies are never converted or summed together. Codes are normalized to upper
 
 The transform is O(n + c log c), where `n` is the returned row count and `c` is the number of currencies; memory is O(c). It has no additional RPC reads. Raw usage events retain their own finance snapshot currency.
 
+Usage Detail reads each event's status from `execution_states[event_id]` and shows an unknown status when the execution record is unavailable. The token column shows input and output separately. The AI Credit column includes the recorded USD amount when available. Selecting the task ID opens its detail in Task Center.
+
 Home and Usage expose an explicit usage scope. Administrators default to the entire system and can select their own usage or a user; ordinary users see only their own usage. `queryUsageOverview(scope)` applies the same scope to summary, trend, and user aggregates, and `queryUsageEvents` applies it to paginated events. System and selected-user queries send `zone_wide: true`; selected-user queries additionally send `filters.user_ids`. The backend remains responsible for enforcing administrator access. An unscoped query, including one from an administrator, defaults to the caller's tenant.
 
 The Home overview, breakdowns, and user table cover the last 30 local calendar days; today and current-month counters use their respective local boundaries. Recent events and Usage details retain their own time filter. The user table groups by `user_id` and shows requests, tokens, separate currency totals, and incomplete-finance status. Agent usage belongs to its owner; autonomous system calls belong to the system account. Usage events retain both `user_id` and `tenant_id`. Scope switches discard the previous detail cursor and records; query failures show an error with retry rather than zero totals.
 
-AI Credit (the Zone's unit for AI use, `policy.*` / `price.*` / `credit.*`) is shown apart from Provider account balances and SN Credit: summaries, user rows and events carry `credit_total` / `credit` with `credit_complete` / `credit_status`, and the system scope adds a table grouped by `user_group` (`type:*` / `group:*` at the time of each call; administrators only). Route trace queries remain restricted to the current user's tenant, so cross-user usage rows show task identifiers without trace links. User-table rows only select the usage scope. Breakdown "set policy" shortcuts appear in the personal scope (the viewer's own `user:` policy, or `user_app:` for an App row; an ordinary user picks one of their own Apps) and in a selected user's scope (that user's policy); the system scope has no single user to set a policy for.
+AI Credit (the Zone's unit for AI use, `policy.*` / `price.*` / `credit.*`) is shown apart from Provider account balances and SN Credit: summaries, user rows and events carry `credit_total` / `credit` with `credit_complete` / `credit_status`, and the system scope adds a table grouped by `user_group` (`type:*` / `group:*` at the time of each call; administrators only). Route trace queries remain restricted to the current user's tenant, so cross-user usage rows show task identifiers without trace links. User-table rows only select the usage scope. Breakdown shortcuts open the quota assignment for the selected user or their App. An ordinary user can select one of their own Apps.
+
+## Quota policies and API Tokens
+
+The Policy list stores named definitions independently of their entities. The editor saves the name, enabled state and policy body. Rule changes stay in the draft until the policy is saved. Each definition lists the entities referencing it within the viewer’s scope.
+
+The Entity list reads explicit assignments from `policy.catalog.list`. A new Zone starts with an empty list. Applying a policy selects the entity first and then a compatible definition. Editing an assignment selects another policy for that entity. Removing it leaves the definition available for reuse. Preview effects reads `policy.effective` for a user and optional App, including inherited grants, prices, limits and remaining balance.
+
+API Token creation sends the selected `policy_id` and billing `kind` to `api_token.create`. Independent tokens have their own credit account. Sub-account tokens charge their owner and operate within the owner’s permissions. The token and its assignment are created together. API Tokens, the Entity list and each definition’s references read that assignment.
 
 ## KRPC mapping
 

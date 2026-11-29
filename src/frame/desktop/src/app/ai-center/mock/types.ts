@@ -172,7 +172,7 @@ export interface UsageEvent {
   subjects?: string[]
   /** The exact model the usecase's "when unavailable" policy replaced. */
   fallback_from?: string
-  status: 'success' | 'failed'
+  status: 'success' | 'failed' | 'pending' | 'cancelled' | 'unknown'
 }
 
 export interface UsageFinanceSnapshot {

@@ -11,7 +11,7 @@ export const navItems = [
   { key: 'routing', icon: GitFork, labelKey: 'aiCenter.nav.routingDetails', label: 'Routing details', adminOnly: false },
   { key: 'playground', icon: FlaskConical, labelKey: 'aiCenter.playground.title', label: 'Playground', adminOnly: false },
   { key: 'usage', icon: BarChart3, labelKey: 'aiCenter.nav.usage', label: 'Usage', adminOnly: false },
-  { key: 'policies', icon: ShieldCheck, labelKey: 'aiCenter.nav.policies', label: 'Policies', adminOnly: false },
+  { key: 'policies', icon: ShieldCheck, labelKey: 'aiCenter.nav.policies', label: 'Quota policies', adminOnly: false },
   { key: 'prices', icon: Tags, labelKey: 'aiCenter.nav.prices', label: 'Price list', adminOnly: true },
   { key: 'credit', icon: Coins, labelKey: 'aiCenter.nav.credit', label: 'AI Credit', adminOnly: false },
   { key: 'api-tokens', icon: KeyRound, labelKey: 'aiCenter.nav.apiTokens', label: 'API Tokens', adminOnly: false },

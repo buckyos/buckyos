@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const POLICY_SCHEMA: &str = include_str!("policy.sql");
 
-const POLICY_SEEDED_KEY: &str = "policy_seeded";
+mod catalog;
 const POLICY_REVISION_KEY: &str = "policy_revision";
 const PRICE_REVISION_KEY: &str = "price_revision";
 
@@ -60,6 +60,7 @@ pub(crate) enum PolicyWriteError {
     VersionConflict { expected: u64, actual: u64 },
     /// Same idempotency id with different parameters.
     IdempotencyConflict,
+    InUse,
     Storage(StorageError),
 }
 
@@ -204,42 +205,6 @@ macro_rules! bind_all {
 }
 
 impl AiccStorage {
-    /// The default policies of a new Zone (§3.1): `type:admin` and
-    /// `type:user` see everything for free. Written once; afterwards they are
-    /// ordinary policies.
-    pub(super) async fn seed_default_policies(&self) -> StorageResult<()> {
-        let mut tx = self.pool.begin().await?;
-        let insert = self.sql(
-            "INSERT INTO aicc_state (state_key,int_value,updated_at_ms) VALUES (?,1,0) ON CONFLICT(state_key) DO NOTHING",
-        );
-        let seeded = sqlx::query(&insert)
-            .bind(POLICY_SEEDED_KEY)
-            .execute(&mut *tx)
-            .await?;
-        if seeded.rows_affected() == 1 {
-            let body = serde_json::to_string(&PolicyBody {
-                all_providers: Some(true),
-                price_coefficient: Some(0.0),
-                ..PolicyBody::default()
-            })?;
-            let sql = self.sql(
-                "INSERT INTO aicc_policy (policy_id,source,subject,body_json,enabled,version,
-                 created_by,created_at_ms,updated_by,updated_at_ms)
-                 VALUES (?,'admin',?,?,1,1,'system',0,'system',0) ON CONFLICT DO NOTHING",
-            );
-            for subject in ["type:admin", "type:user"] {
-                sqlx::query(&sql)
-                    .bind(new_policy_id("pol_", subject))
-                    .bind(subject)
-                    .bind(&body)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
     async fn bump_state(
         &self,
         tx: &mut sqlx::Transaction<'_, Any>,
@@ -305,7 +270,7 @@ impl AiccStorage {
 
     pub(crate) async fn policy_audit(&self, target_id: &str) -> StorageResult<Vec<PolicyAuditRecord>> {
         let sql = self.sql(
-            "SELECT * FROM aicc_quota_audit WHERE target_id=? ORDER BY created_at_ms DESC LIMIT 200",
+            "SELECT * FROM aicc_quota_audit WHERE target_id=? AND target_type='policy' ORDER BY created_at_ms DESC LIMIT 200",
         );
         let rows = sqlx::query(&sql).bind(target_id).fetch_all(&self.pool).await?;
         rows.into_iter()
@@ -324,190 +289,6 @@ impl AiccStorage {
                 })
             })
             .collect()
-    }
-
-    pub(crate) async fn policies(&self) -> StorageResult<Vec<AiccPolicy>> {
-        sqlx::query("SELECT * FROM aicc_policy ORDER BY created_at_ms, subject, source")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(policy_from_row)
-            .collect()
-    }
-
-    pub(crate) async fn policy(&self, policy_id: &str) -> StorageResult<Option<AiccPolicy>> {
-        let sql = self.sql("SELECT * FROM aicc_policy WHERE policy_id=?");
-        sqlx::query(&sql)
-            .bind(policy_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .as_ref()
-            .map(policy_from_row)
-            .transpose()
-    }
-
-    /// Create the policy of `(source, subject)` or replace it when it is
-    /// still at `expected_version`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn upsert_policy(
-        &self,
-        source: PolicySource,
-        subject: &PolicySubject,
-        enabled: bool,
-        body: &PolicyBody,
-        expected_version: Option<u64>,
-        operator: &str,
-        now_ms: i64,
-    ) -> Result<AiccPolicy, PolicyWriteError> {
-        let mut tx = self.pool.begin().await?;
-        self.bump_state(&mut tx, POLICY_REVISION_KEY, now_ms).await?;
-        let read = self.sql("SELECT * FROM aicc_policy WHERE source=? AND subject=?");
-        let existing = sqlx::query(&read)
-            .bind(source.as_str())
-            .bind(subject.to_string())
-            .fetch_optional(&mut *tx)
-            .await?
-            .as_ref()
-            .map(policy_from_row)
-            .transpose()?;
-        let body_json = serde_json::to_string(body)?;
-        let policy = match existing {
-            Some(existing) => {
-                if expected_version != Some(existing.version) {
-                    tx.rollback().await?;
-                    return Err(PolicyWriteError::VersionConflict {
-                        expected: expected_version.unwrap_or(0),
-                        actual: existing.version,
-                    });
-                }
-                let update = self.sql(
-                    "UPDATE aicc_policy SET body_json=?, enabled=?, version=version+1, updated_by=?,
-                     updated_at_ms=? WHERE policy_id=? AND version=?",
-                );
-                sqlx::query(&update)
-                    .bind(&body_json)
-                    .bind(i64::from(enabled))
-                    .bind(operator)
-                    .bind(now_ms)
-                    .bind(&existing.policy_id)
-                    .bind(to_i64(existing.version)?)
-                    .execute(&mut *tx)
-                    .await?;
-                let next = AiccPolicy {
-                    enabled,
-                    body: body.clone(),
-                    version: existing.version + 1,
-                    updated_by: operator.to_string(),
-                    updated_at_ms: now_ms,
-                    ..existing.clone()
-                };
-                self.audit_tx(
-                    &mut tx,
-                    "policy",
-                    &existing.policy_id,
-                    "update",
-                    operator,
-                    Some(serde_json::to_value(&existing)?),
-                    Some(serde_json::to_value(&next)?),
-                    now_ms,
-                )
-                .await?;
-                next
-            }
-            None => {
-                if expected_version.is_some() {
-                    tx.rollback().await?;
-                    return Err(PolicyWriteError::NotFound);
-                }
-                let policy = AiccPolicy {
-                    policy_id: new_policy_id("pol_", &subject.to_string()),
-                    source,
-                    subject: subject.clone(),
-                    enabled,
-                    body: body.clone(),
-                    version: 1,
-                    created_by: operator.to_string(),
-                    created_at_ms: now_ms,
-                    updated_by: operator.to_string(),
-                    updated_at_ms: now_ms,
-                };
-                let insert = self.sql(
-                    "INSERT INTO aicc_policy (policy_id,source,subject,body_json,enabled,version,
-                     created_by,created_at_ms,updated_by,updated_at_ms) VALUES (?,?,?,?,?,1,?,?,?,?)",
-                );
-                sqlx::query(&insert)
-                    .bind(&policy.policy_id)
-                    .bind(source.as_str())
-                    .bind(subject.to_string())
-                    .bind(&body_json)
-                    .bind(i64::from(enabled))
-                    .bind(operator)
-                    .bind(now_ms)
-                    .bind(operator)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
-                self.audit_tx(
-                    &mut tx,
-                    "policy",
-                    &policy.policy_id,
-                    "create",
-                    operator,
-                    None,
-                    Some(serde_json::to_value(&policy)?),
-                    now_ms,
-                )
-                .await?;
-                policy
-            }
-        };
-        tx.commit().await?;
-        Ok(policy)
-    }
-
-    pub(crate) async fn delete_policy(
-        &self,
-        policy_id: &str,
-        expected_version: u64,
-        operator: &str,
-        now_ms: i64,
-    ) -> Result<(), PolicyWriteError> {
-        let mut tx = self.pool.begin().await?;
-        self.bump_state(&mut tx, POLICY_REVISION_KEY, now_ms).await?;
-        let read = self.sql("SELECT * FROM aicc_policy WHERE policy_id=?");
-        let Some(existing) = sqlx::query(&read)
-            .bind(policy_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .as_ref()
-            .map(policy_from_row)
-            .transpose()?
-        else {
-            tx.rollback().await?;
-            return Err(PolicyWriteError::NotFound);
-        };
-        if existing.version != expected_version {
-            tx.rollback().await?;
-            return Err(PolicyWriteError::VersionConflict {
-                expected: expected_version,
-                actual: existing.version,
-            });
-        }
-        let delete = self.sql("DELETE FROM aicc_policy WHERE policy_id=?");
-        sqlx::query(&delete).bind(policy_id).execute(&mut *tx).await?;
-        self.audit_tx(
-            &mut tx,
-            "policy",
-            policy_id,
-            "delete",
-            operator,
-            Some(serde_json::to_value(&existing)?),
-            None,
-            now_ms,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     pub(crate) async fn price_list(&self) -> StorageResult<PriceList> {
