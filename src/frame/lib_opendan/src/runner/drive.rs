@@ -527,14 +527,7 @@ async fn acquire_workspace_writer(sh: &Arc<Shared>) -> Result<()> {
             }
             for id in dir.runs().list()? {
                 let record = dir.runs().record(&id)?;
-                let background: Vec<String> = open(
-                    record
-                        .host
-                        .as_ref()
-                        .and_then(|h| h.extra.get("tasks"))
-                        .and_then(|t| serde_json::from_value(t.clone()).ok())
-                        .unwrap_or_default(),
-                );
+                let background = open(dir.runs().unsettled_tasks(&record));
                 if (!background.is_empty() && !delegated(&background))
                     || record.status == RunStatus::Running
                     || dir.runs().in_flight(&id)?.is_some()
@@ -1528,7 +1521,18 @@ async fn drive_inner(sh: &Arc<Shared>, until: StopWhen) -> Result<DriveResult> {
         }
     }
     verify_workspace_admission(sh).await?;
-    acquire_workspace_writer(sh).await?;
+    // A Work stopped before it ever ran writes nothing to the workspace: its
+    // stop does not wait for the writer.
+    let stops_unstarted = sh.deps.stop.requested() && {
+        let s = sh.session.lock().await;
+        !super::goal::is_goal(&s.config)
+            && s.state.turn_seq == 0
+            && s.state.live_run.is_none()
+            && s.state.last_run.is_none()
+    } && sh.dir.runs().list()?.is_empty();
+    if !stops_unstarted {
+        acquire_workspace_writer(sh).await?;
+    }
     // Behavior entry modes are checked before anything runs: an invalid
     // table never degrades into some default way of switching.
     sh.session

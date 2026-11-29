@@ -580,6 +580,7 @@ async fn serve_one(
     let mut bridges: Option<BridgeSet> = None;
     let mut idle_since: Option<Instant> = None;
     let mut backoff = host.options.poll_interval;
+    let mut waiting = false;
     let result = loop {
         if let Ok(cfg) = sd.config() {
             // Bridges live across drives; a changed configuration
@@ -595,6 +596,18 @@ async fn serve_one(
         if let Some(o) = &observer {
             o(&r);
         }
+        let busy = matches!(
+            r,
+            DriveResult::Busy { .. } | DriveResult::RunBusy { .. } | DriveResult::LeaseLost
+        );
+        if busy && !waiting {
+            log::warn!(
+                "session {}: cannot be advanced yet: {}",
+                sd.sid(),
+                serde_json::to_string(&r).unwrap_or_default()
+            );
+        }
+        waiting = busy;
         let pause = match &r {
             DriveResult::Finished { .. } => {
                 // Controls queued for a finished session (decide) were
@@ -1000,7 +1013,22 @@ impl Supervisor {
                         }
                         "pending decision"
                     }
-                    Some(_) if parent_stopped => "parent stopped",
+                    // A stop that could not get in is tried again every
+                    // `recheck`, not on every tick.
+                    Some(s) if parent_stopped => {
+                        let held = matches!(
+                            last,
+                            Some(
+                                DriveResult::Busy { .. }
+                                    | DriveResult::RunBusy { .. }
+                                    | DriveResult::LeaseLost
+                            )
+                        );
+                        if held && s.unloaded_at.is_some_and(|t| t.elapsed() < self.recheck) {
+                            continue;
+                        }
+                        "parent stopped"
+                    }
                     Some(_) if blocked(last.as_ref()) => continue,
                     // Without a queue only its own progress moves it, and
                     // that happens while it is hosted — except an answer

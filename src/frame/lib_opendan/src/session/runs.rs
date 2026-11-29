@@ -69,6 +69,35 @@ impl SessionRuns {
         Ok(self.store.read_record(run_id)?)
     }
 
+    /// The background tasks a run noted (`host.extra.tasks`) that may still
+    /// run: a `shell` task whose execution directory recorded its exit is
+    /// over, whoever started it and whether or not anyone read its end.
+    pub fn unsettled_tasks(&self, record: &RunRecord) -> Vec<String> {
+        let noted: Vec<String> = record
+            .host
+            .as_ref()
+            .and_then(|h| h.extra.get("tasks"))
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
+        if noted.is_empty() {
+            return noted;
+        }
+        let runs = self.list().unwrap_or_default();
+        noted
+            .into_iter()
+            .filter(|task_id| {
+                let Some(call) = task_id.strip_prefix("local:shell:") else {
+                    return true;
+                };
+                let ended = runs.iter().any(|run| {
+                    let exec = self.dir.join(run).join("exec").join(call);
+                    agent_tool::llm_bash::read_exit_file(&exec).is_some()
+                });
+                !ended
+            })
+            .collect()
+    }
+
     pub fn settle_background_task(&self, lease: &crate::lock::Lease, task_id: &str) -> Result<()> {
         lease.check()?;
         for id in self.list()? {

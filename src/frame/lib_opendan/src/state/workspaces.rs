@@ -536,12 +536,7 @@ impl FsWorkspaces {
                 let run = runs.record(&run_id)?;
                 unresolved |= run.status == agent_tool::xllm::RunStatus::Running
                     || runs.in_flight(&run_id)?.is_some()
-                    || run
-                        .host
-                        .as_ref()
-                        .and_then(|h| h.extra.get("tasks"))
-                        .and_then(|tasks| tasks.as_array())
-                        .is_some_and(|tasks| !tasks.is_empty());
+                    || !runs.unsettled_tasks(&run).is_empty();
             }
             if unresolved {
                 sessions.push(session.session_id);

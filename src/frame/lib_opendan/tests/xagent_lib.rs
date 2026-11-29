@@ -1209,15 +1209,16 @@ async fn a_waited_child_hands_the_workspace_back_to_its_parent() {
         DriveResult::Busy { .. }
     ));
     assert_eq!(llm.count(), 2);
-    {
-        let _lease = parent
-            .acquire(parent_deps.holder())
-            .unwrap()
-            .into_result("parent")
-            .unwrap();
-        let _run_lock = parent.runs().try_lock(&run_id).unwrap().unwrap();
-        parent.runs().store().write_record(&original).unwrap();
-    }
+    // The command ended: its execution directory recorded the exit, even
+    // though the run still lists it and nobody read its end.
+    let exec = parent
+        .runs()
+        .dir()
+        .join(&run_id)
+        .join("exec")
+        .join("unresolved-background-write");
+    std::fs::create_dir_all(&exec).unwrap();
+    std::fs::write(exec.join("exit"), "0").unwrap();
     let child_result = drive(&child, &child_deps, StopWhen::Finished).await;
     assert!(
         matches!(
@@ -1229,6 +1230,15 @@ async fn a_waited_child_hands_the_workspace_back_to_its_parent() {
         ),
         "{child_result:?}"
     );
+    {
+        let _lease = parent
+            .acquire(parent_deps.holder())
+            .unwrap()
+            .into_result("parent")
+            .unwrap();
+        let _run_lock = parent.runs().try_lock(&run_id).unwrap().unwrap();
+        parent.runs().store().write_record(&original).unwrap();
+    }
     let result = drive(&parent, &parent_deps, StopWhen::TurnClosed).await;
     assert!(
         matches!(
@@ -1245,6 +1255,40 @@ async fn a_waited_child_hands_the_workspace_back_to_its_parent() {
         "child\nparent\n"
     );
     assert_eq!(llm.count(), 6);
+}
+
+/// A Work stopped before it ever ran ends as stopped while another writer
+/// holds its workspace.
+#[tokio::test]
+async fn an_unstarted_work_stops_while_its_workspace_is_busy() {
+    let env = Env::new();
+    let directory = env.root.join("shared-project");
+    std::fs::create_dir(&directory).unwrap();
+    let mut spec = template_spec("work", "never started");
+    spec.workspace = Some(env.workspace(&directory).await);
+    let sd = env.create_work(spec).await;
+    let llm = ScriptedLlm::new(|_, _| text("a stopped Work does not infer"));
+    let mut deps = env.deps(llm.clone());
+    let workspace = sd.config().unwrap().workspace.unwrap().workspace_id;
+    let _writer = env
+        .agent()
+        .locks()
+        .acquire(&format!("workspace:{workspace}"), deps.holder())
+        .unwrap()
+        .into_result("writer")
+        .unwrap();
+    let busy = drive(&sd, &deps, StopWhen::Finished).await;
+    assert!(matches!(busy, DriveResult::Busy { .. }), "{busy:?}");
+    let stop = StopSignal::default();
+    stop.request();
+    deps.stop = stop;
+    let r = drive(&sd, &deps, StopWhen::Finished).await;
+    assert!(
+        matches!(r, DriveResult::Finished { outcome: Some(Outcome::Stopped), .. }),
+        "{r:?}"
+    );
+    assert_eq!(sd.state().unwrap().outcome, Some(Outcome::Stopped));
+    assert_eq!(llm.count(), 0);
 }
 
 #[tokio::test]
