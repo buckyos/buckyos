@@ -4,9 +4,11 @@ import type {
   CandidatePage,
   CardView,
   ContactGroup,
+  DraftView,
   FilterRule,
   HomeInfo,
   IdentityView,
+  MentionPage,
   MuteRule,
   PersonalState,
   ProfileView,
@@ -21,11 +23,13 @@ import type {
   StreamChange,
   SubscriptionIntent,
   SyncStatus,
+  TermsAcceptance,
   TopicView,
+  VersionInfo,
   WrappedBody,
 } from '../datamodel/types'
 import type { Did, ObjId } from '../protocol/feed'
-import type { CommentList, EntryDebugView, HomeStationStore, ReadingSummary, StoreDomain, StoreSettings, StoreStatus } from '../store/types'
+import type { CommentList, EntryDebugView, HomeStationStore, LinkPreviewResult, ReadingSummary, StoreDomain, StoreSettings, StoreStatus } from '../store/types'
 import { attachmentKindOf, fileMetaOf } from './fileKind'
 import { setContentHome, type Transport, type UploadMeta } from './transport'
 import { didDisplayName } from '../../../presentation/model'
@@ -34,7 +38,7 @@ const READING_PAGE = 8
 const PUBLISHED_PAGE = 10
 const POLL_MS = 3000
 const OWNER: ReaderIdentity = { kind: 'owner' }
-const STORE_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'published', 'comments', 'saved', 'sources', 'prefs', 'profile']
+const STORE_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'published', 'comments', 'saved', 'sources', 'prefs', 'profile', 'drafts', 'mentions']
 const BOOTSTRAP_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'sources', 'prefs']
 const CARD_DOMAINS: StoreDomain[] = ['published', 'comments', 'saved']
 const EMPTY_SUMMARY: ReadingSummary = { visible: 0, hiddenByRules: 0, hiddenByMute: 0 }
@@ -44,11 +48,13 @@ interface Bootstrap {
   owner: Did
   user: string
   home?: HomeInfo
-  settings: StoreSettings & { muteRules: MuteRule[]; filterRules: FilterRule[]; collectors: { did: Did; name: string }[] }
+  settings: StoreSettings & { muteRules: MuteRule[]; filterRules: FilterRule[]; collectors: { did: Did; name: string }[]; terms?: TermsAcceptance | null }
   groups: ContactGroup[]
   friends: Did[]
   followers: Did[]
   following: { did: Did; name: string }[]
+  /** People the user interacted with lately (commented on, mentioned, were mentioned by), newest first. */
+  recentPeople?: Did[]
   identities: IdentityView[]
   topics: TopicView[]
   syncStatus: SyncStatus
@@ -368,6 +374,20 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       return { follower: followers.find(did => !friends.includes(did)) ?? followers[0], friend: friends[0] }
     },
     peekHome: () => boot?.home ?? null,
+    peekTerms: () => boot?.settings.terms ?? null,
+    peekPeople() {
+      if (!boot) return []
+      const order = [...(boot.recentPeople ?? []), ...boot.friends, ...boot.following.map(entry => entry.did)]
+      const seen = new Set<Did>([boot.owner])
+      const people: IdentityView[] = []
+      for (const did of [...order, ...boot.identities.map(identity => identity.did ?? '')]) {
+        if (!did || seen.has(did)) continue
+        seen.add(did)
+        const identity = store.peekIdentity(did)
+        if (identity.kind === 'person' || identity.kind === 'agent') people.push(identity)
+      }
+      return people
+    },
 
     async listReading(query, cursor) {
       const page = await call<ReadingPage & { cards: CardView[] }>('reading.list', { query, cursor: cursor ?? null, limit: READING_PAGE })
@@ -408,6 +428,14 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       if (rows.length > 0) putCards(await call<CardView[]>('item.cards', { objIds: rows.map(row => row.objId) }))
       return rows
     },
+    listVersions: objId => call<VersionInfo[]>('item.versions', { objId }),
+    async listMentions(cursor) {
+      const page = await call<MentionPage & { cards: CardView[] }>('mentions.list', { cursor: cursor ?? null, limit: READING_PAGE })
+      putCards(page.cards)
+      return { items: page.items, nextCursor: page.nextCursor }
+    },
+    listDrafts: () => call<DraftView[]>('drafts.list'),
+    getDraft: id => call<DraftView | null>('drafts.get', { id }),
     async getProfile(did, reader) {
       const profile = await call<ProfileView | null>('profile.get', { did, reader })
       if (profile?.featured.length) putCards(await call<CardView[]>('item.cards', { objIds: profile.featured, reader }), reader)
@@ -423,13 +451,13 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
     setReadLater: (objId, on) => personalWrite('interact.read_later', objId, { on }, ['saved']),
     setDislike: (objId, on) => personalWrite('interact.dislike', objId, { on }, ['saved']),
     repost: (objId, on) => personalWrite('interact.repost', objId, { on }, ['published', 'comments', 'profile']),
-    async quote(objId, text, audience) {
-      const task = await call<PublishTask>('interact.quote', { objId, text, audience })
+    async quote(objId, text, audience, mentions) {
+      const task = await call<PublishTask>('interact.quote', { objId, text, audience, ...(mentions?.length ? { mentions } : {}) })
       await written(['published', 'comments', 'profile'], [objId])
       return task
     },
-    async comment(objId, text) {
-      const result = await call<{ task: PublishTask; audience: AudienceSpec }>('interact.comment', { objId, text })
+    async comment(objId, text, mentions) {
+      const result = await call<{ task: PublishTask; audience: AudienceSpec }>('interact.comment', { objId, text, ...(mentions?.length ? { mentions } : {}) })
       await written(['published', 'comments', 'profile'], [objId])
       return result
     },
@@ -439,6 +467,11 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
     },
     async editPost(entry, text) {
       const objId = await call<ObjId | null>('entry.edit', { entry, text })
+      await written(['published', 'profile', 'comments', 'reading'])
+      return objId
+    },
+    async editEntry(entry, input, { publicHistory }) {
+      const objId = await call<ObjId | null>('entry.edit', { entry, input, history: publicHistory ? 'public' : 'private' })
       await written(['published', 'profile', 'comments', 'reading'])
       return objId
     },
@@ -474,7 +507,24 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       const uploaded = await transport.upload(file, meta, options)
       return uploaded.objId
     },
-    fetchLinkPreview: url => call<{ title: string; summary: string }>('publish.link_preview', { url }),
+    fetchLinkPreview: url => call<LinkPreviewResult>('publish.link_preview', { url }),
+    async saveDraft(draft, id) {
+      const view = await call<DraftView>('drafts.save', { ...(id ? { id } : {}), draft })
+      await written(['drafts'])
+      return view
+    },
+    async deleteDraft(id) {
+      await call('drafts.delete', { id })
+      await written(['drafts'])
+    },
+    async publishDraft(id) {
+      const task = await call<PublishTask>('drafts.publish', { id })
+      await written(['drafts', 'published', 'profile', 'reading'])
+      return task
+    },
+    acceptTerms(version) {
+      return settingsWrite(settings => ({ ...settings, terms: { version, acceptedAt: Date.now() } }), 'terms.accept', { version }, ['prefs'])
+    },
 
     resolveSourceInput: (kind, text) => call<SourceResolution>('sources.resolve', { kind, text }),
     async follow(resolution) {

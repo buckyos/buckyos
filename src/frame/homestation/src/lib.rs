@@ -10,6 +10,7 @@ pub mod contacts;
 pub mod db;
 pub mod delivery;
 pub mod directory;
+pub mod drafts;
 pub mod error;
 pub mod evaluation;
 pub mod feedback;
@@ -18,6 +19,8 @@ pub mod http;
 pub mod ingress;
 pub mod interact;
 pub mod media_ref;
+pub mod mentions;
+pub mod notify;
 pub mod obj_provider;
 pub mod objects;
 pub mod projection;
@@ -146,9 +149,11 @@ pub struct Station {
     versions: Mutex<BTreeMap<&'static str, u64>>,
     /// The zone-level service holding this station (zone feed, the other users).
     host: OnceLock<Weak<crate::host::Host>>,
+    /// System Notify of the zone; none standalone (notifications are then dropped).
+    notifier: OnceLock<Arc<dyn crate::notify::Notifier>>,
 }
 
-pub const DOMAINS: &[&str] = &["reading", "candidates", "published", "comments", "saved", "sources", "prefs", "profile", "evaluation"];
+pub const DOMAINS: &[&str] = &["reading", "candidates", "published", "comments", "saved", "sources", "prefs", "profile", "evaluation", "drafts", "mentions"];
 
 impl Station {
     pub fn new(
@@ -180,6 +185,7 @@ impl Station {
             wake: Wakers::default(),
             versions: Mutex::new(DOMAINS.iter().map(|d| (*d, 0)).collect()),
             host: OnceLock::new(),
+            notifier: OnceLock::new(),
         })
     }
 
@@ -198,6 +204,19 @@ impl Station {
 
     pub fn host(&self) -> Option<Arc<crate::host::Host>> {
         self.host.get().and_then(Weak::upgrade)
+    }
+
+    pub fn set_notifier(&self, notifier: Arc<dyn crate::notify::Notifier>) {
+        let _ = self.notifier.set(notifier);
+    }
+
+    /// Tells the user something through System Notify; without one (standalone) or for an
+    /// Agent's home (not a zone user) nothing happens.
+    pub async fn notify(&self, title: &str, message: &str, key: &str) {
+        let Some(notifier) = self.notifier.get().filter(|_| self.cfg.agent.is_none()) else { return };
+        if let Err(e) = notifier.notify(&self.cfg.user, title, message, key).await {
+            log::warn!("notification {key} for {} not sent: {e}", self.cfg.user);
+        }
     }
 
     /// Change counters the UI polls to revalidate its lists.

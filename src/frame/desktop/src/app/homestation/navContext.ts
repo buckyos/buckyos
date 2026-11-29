@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
-import type { ObjId } from './protocol/feed'
-import type { ReaderIdentity } from './datamodel/types'
+import type { EntryUrl, ObjId } from './protocol/feed'
+import type { DraftMode, ReaderIdentity } from './datamodel/types'
 import type { ViewPerspective } from './types'
 
 export type HsPage =
@@ -13,7 +13,14 @@ export type HsPage =
   | { name: 'prefs' }
   | { name: 'detail'; objId: ObjId }
   | { name: 'me' }
-  | { name: 'publish' }
+  /** The full composer: a new post, a new version of an own post (`edit`, E1) or a saved draft (`draftId`, P4). */
+  | { name: 'publish'; edit?: { entry: EntryUrl; objId: ObjId }; draftId?: string; mode?: DraftMode }
+  | { name: 'drafts' }
+  | { name: 'mentions' }
+  /** The BuckyOS HomeStation publishing agreement (L3). */
+  | { name: 'terms' }
+  /** Edit history of the entry `objId` belongs to (E4). */
+  | { name: 'versions'; objId: ObjId }
 
 export interface HsNav {
   page: HsPage

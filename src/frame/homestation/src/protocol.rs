@@ -21,7 +21,12 @@ pub const MAX_OBJECT_BYTES: usize = 65536;
 /// Largest inline text of a self-contained Feed Object (§5.5); longer bodies are wrapped files.
 pub const MAX_INLINE_TEXT: usize = 8000;
 pub const MAX_MEDIA_PARTS: usize = 9;
-pub const MAX_TAGS: usize = 16;
+/// Author tags per dimension: plain tags are topics, `person:<name>` and `place:<name>` carry their dimension.
+pub const TAG_LIMITS: [(&str, usize); 3] = [("topic", 16), ("person", 16), ("place", 4)];
+pub const MAX_TAG_CHARS: usize = 64;
+pub const MAX_MENTIONS: usize = 20;
+pub const MAX_STATUS_TEXT: usize = 40;
+pub const MAX_STATUS_PRESET: usize = 64;
 
 pub const NS_FEED: &str = "feed";
 pub const NS_REACTIONS: &str = "reactions";
@@ -122,6 +127,29 @@ pub struct FeedContent {
     pub cover: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<MediaPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_status: Option<UserStatus>,
+}
+
+impl FeedContent {
+    pub fn new(content_type: ContentType, text: Option<String>) -> Self {
+        Self { content_type, text, title: None, summary: None, cover: None, media: vec![], user_status: None }
+    }
+}
+
+/// The publisher's status carried on this post (F7): a preset of the system list and/or a short text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// People the object @-mentions (the MsgObject `MsgMentions` shape without `all`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedMentions {
+    pub dids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,9 +195,15 @@ pub struct FeedObject {
     pub publication_category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<FeedMentions>,
 }
 
 impl FeedObject {
+    pub fn mentions(&self, did: &str) -> bool {
+        self.mentions.as_ref().is_some_and(|m| m.dids.iter().any(|d| d == did))
+    }
+
     /// The object a comment or interaction is about: the wrapped object for reposts and
     /// quotes, otherwise the `comment_on` reference (§5.9).
     pub fn comment_target(&self) -> Option<String> {
@@ -513,6 +547,64 @@ pub fn follow_key(publisher: &str, followed: &str) -> String {
     format!("f-{}", digest32(&["homestation/follow/v1", publisher, followed]))
 }
 
+/// `person` / `place` for tags with that prefix, `topic` otherwise.
+pub fn tag_dimension(tag: &str) -> &'static str {
+    if tag.starts_with("person:") {
+        "person"
+    } else if tag.starts_with("place:") {
+        "place"
+    } else {
+        "topic"
+    }
+}
+
+/// The tag without its dimension prefix.
+pub fn tag_value(tag: &str) -> &str {
+    match tag_dimension(tag) {
+        "topic" => tag,
+        dimension => &tag[dimension.len() + 1..],
+    }
+}
+
+pub fn validate_tags(tags: &[String]) -> Result<(), String> {
+    for tag in tags {
+        if tag_value(tag).trim().is_empty() || tag.chars().count() > MAX_TAG_CHARS {
+            return Err(format!("a tag has 1–{MAX_TAG_CHARS} characters"));
+        }
+    }
+    for (dimension, limit) in TAG_LIMITS {
+        if tags.iter().filter(|t| tag_dimension(t) == dimension).count() > limit {
+            return Err(if dimension == "topic" { format!("at most {limit} tags") } else { format!("at most {limit} {dimension} tags") });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_mentions(dids: &[String]) -> Result<(), String> {
+    if dids.len() > MAX_MENTIONS {
+        return Err(format!("at most {MAX_MENTIONS} mentions"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for did in dids {
+        if !did.starts_with("did:") || !seen.insert(did.as_str()) {
+            return Err("mentions are distinct DIDs".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_user_status(status: &UserStatus) -> Result<(), String> {
+    let text = status.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let preset = status.preset.as_deref().filter(|p| !p.is_empty());
+    if text.is_none() && preset.is_none() {
+        return Err("a status has a preset or a text".into());
+    }
+    if text.is_some_and(|t| t.chars().count() > MAX_STATUS_TEXT) || preset.is_some_and(|p| p.chars().count() > MAX_STATUS_PRESET) {
+        return Err(format!("a status text has at most {MAX_STATUS_TEXT} characters"));
+    }
+    Ok(())
+}
+
 pub fn is_http_url(value: &str) -> bool {
     match url::Url::parse(value) {
         Ok(url) => matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
@@ -563,6 +655,9 @@ pub fn validate_feed_object(obj: &FeedObject) -> Result<(), String> {
         for media in &content.media {
             check_obj_ref("content.media.object", &media.object)?;
         }
+        if let Some(status) = &content.user_status {
+            validate_user_status(status)?;
+        }
         let inline = [&content.text, &content.title, &content.summary]
             .into_iter()
             .flatten()
@@ -582,8 +677,9 @@ pub fn validate_feed_object(obj: &FeedObject) -> Result<(), String> {
             return Err("source.original_url must be an http(s) URL".into());
         }
     }
-    if obj.tags.len() > MAX_TAGS {
-        return Err(format!("at most {MAX_TAGS} tags"));
+    validate_tags(&obj.tags)?;
+    if let Some(mentions) = &obj.mentions {
+        validate_mentions(&mentions.dids)?;
     }
     let comment_on = obj.references.iter().filter(|r| r.relation == "comment_on").count();
     match obj.comment_type {
@@ -737,6 +833,37 @@ mod tests {
         }))
         .unwrap();
         assert!(validate_feed_object(&bad_quote).is_err());
+    }
+
+    #[test]
+    fn tags_by_dimension_mentions_and_status() {
+        let mut obj: FeedObject = serde_json::from_value(json!({ "kind": "post", "publisher": "did:bns:alice", "iat": 1, "content": { "type": "text", "text": "hi" } })).unwrap();
+        assert_eq!((tag_dimension("person:Ann"), tag_dimension("place:LA"), tag_dimension("garden")), ("person", "place", "topic"));
+        assert_eq!((tag_value("place:Los Angeles"), tag_value("garden")), ("Los Angeles", "garden"));
+        obj.tags = (0..16).map(|i| format!("t{i}")).chain((0..16).map(|i| format!("person:p{i}"))).chain((0..4).map(|i| format!("place:l{i}"))).collect();
+        validate_feed_object(&obj).unwrap();
+        obj.tags.push("place:one more".into());
+        assert_eq!(validate_feed_object(&obj).unwrap_err(), "at most 4 place tags");
+        obj.tags = vec!["t".repeat(65)];
+        assert!(validate_feed_object(&obj).is_err());
+        obj.tags = vec!["person:".into()];
+        assert!(validate_feed_object(&obj).is_err());
+        obj.tags = vec![];
+        obj.mentions = Some(FeedMentions { dids: vec!["did:bns:bob".into(), "did:bns:bob".into()] });
+        assert!(validate_feed_object(&obj).is_err(), "distinct");
+        obj.mentions = Some(FeedMentions { dids: (0..21).map(|i| format!("did:bns:u{i}")).collect() });
+        assert!(validate_feed_object(&obj).is_err(), "at most 20");
+        obj.mentions = Some(FeedMentions { dids: vec!["did:bns:bob".into()] });
+        validate_feed_object(&obj).unwrap();
+        assert!(obj.mentions("did:bns:bob") && !obj.mentions("did:bns:carol"));
+        let content = obj.content.as_mut().unwrap();
+        content.user_status = Some(UserStatus { preset: None, text: Some(" ".into()) });
+        assert!(validate_feed_object(&obj).is_err(), "a status says something");
+        obj.content.as_mut().unwrap().user_status = Some(UserStatus { preset: Some("swimming".into()), text: Some("在泳池".repeat(14)) });
+        assert!(validate_feed_object(&obj).is_err(), "at most 40 characters");
+        obj.content.as_mut().unwrap().user_status = Some(UserStatus { preset: Some("swimming".into()), text: None });
+        validate_feed_object(&obj).unwrap();
+        assert_eq!(obj.to_value()["content"]["user_status"], json!({ "preset": "swimming" }));
     }
 
     #[test]

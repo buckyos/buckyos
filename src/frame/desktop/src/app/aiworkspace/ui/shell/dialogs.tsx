@@ -43,6 +43,7 @@ const TEMPLATES = [
   { id: 'sample' as const, title: 'aiworkspace.shell.template.sample.title', description: 'aiworkspace.shell.template.sample.description', preview: 'aiworkspace.shell.template.sample.preview' },
   { id: 'quarterly' as const, title: 'aiworkspace.shell.template.quarterly.title', description: 'aiworkspace.shell.template.quarterly.description', preview: 'aiworkspace.shell.template.quarterly.preview' },
   { id: 'film' as const, title: 'aiworkspace.shell.template.film.title', description: 'aiworkspace.shell.template.film.description', preview: 'aiworkspace.shell.template.film.preview' },
+  { id: 'longread' as const, title: 'aiworkspace.shell.template.longread.title', description: 'aiworkspace.shell.template.longread.description', preview: 'aiworkspace.shell.template.longread.preview' },
 ]
 
 export function NewDialog({ client, store, initialTab, folderId, onClose, onCreatedSurface, onOpenWorkspace }: {

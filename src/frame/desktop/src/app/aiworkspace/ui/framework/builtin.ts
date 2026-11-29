@@ -19,6 +19,7 @@ import { listMacros, runMacro } from './macros'
 import { requestPageSettings } from './pageSettings'
 import { requestCoverDialog } from '../cover/cover'
 import { beginPrint, requestPrintFonts } from '../print/request'
+import { publishToHomeStation } from '../homestation/publish'
 
 const notOnCanvas = () => aiwsT('aiworkspace.shell.notOnCanvas')
 const caps = ({ store }: ActionContext) => store.session.info().capabilities
@@ -278,6 +279,11 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   { id: 'collab.share', label: () => aiwsT('aiworkspace.shell.share.label'), icon: 'share', phone: true,
     menu: { group: 'collab', order: 10, id: 'share' }, zone: { zone: 'collab', order: 60, control: 'share', testId: 'aiws-share' },
     run: ({ shell }) => shell.openDialog({ kind: 'share' }) },
+  // a work card of this workspace, or of the canvas shown, in HomeStation's composer (HomeStation UI 改进 P3)
+  { id: 'collab.homestation', label: () => aiwsT('aiworkspace.shell.homestation.publish'), phone: true, visible: (ctx) => member(ctx) && !ctx.shell.identity.restricted,
+    menu: { group: 'collab', order: 15, id: 'homestation' },
+    reason: ({ store }) => (store.session.info().public_base ? null : aiwsT('aiworkspace.home.noPage')),
+    run: ({ store, shell }) => { publishToHomeStation(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null, shell.home === null) } },
   { id: 'collab.members', label: () => aiwsT('aiworkspace.framework.collab.members'), icon: 'users', phone: true,
     menu: { group: 'collab', order: 20, id: 'members' }, run: ({ shell }) => shell.openPermissions() },
   // 评论 (Q14): the comment function (`comment` capability); a free canvas also takes notes from the collaboration zone

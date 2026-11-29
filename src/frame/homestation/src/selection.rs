@@ -43,7 +43,7 @@ pub fn dimension_of_tag(tag: &str) -> &'static str {
         "ai_full" | "ai_assisted" => "generation_method",
         "low_quality" => "quality",
         "ad" => "ad",
-        _ => "topic",
+        _ => tag_dimension(tag),
     }
 }
 
@@ -71,7 +71,7 @@ pub fn effective_tags(conn: &Conn, obj_id: &str, feed: &FeedObject, scope: &str)
             if tags.iter().any(|t| t.tag.eq_ignore_ascii_case(&a.tag)) {
                 continue;
             }
-            if a.source == "author" && a.dimension == "topic" {
+            if a.source == "author" && matches!(a.dimension.as_str(), "topic" | "person" | "place") {
                 continue;
             }
             tags.push(EffectiveTag {
@@ -204,6 +204,23 @@ pub struct ReadingPage {
     pub hidden_by_rules: usize,
     pub hidden_by_mute: usize,
     pub total: usize,
+    /// The owner's own posts among `total` (F1): not unread.
+    #[serde(skip)]
+    pub own: usize,
+}
+
+pub const OWN_REASON: &str = r#"{"code":"own","text":"You posted this","refs":[]}"#;
+
+/// The owner's own active posts, reposts and quotes as they join the reading list (F1): the
+/// current version and the time the entry was published, newest first.
+fn own_reading(conn: &Conn, limit: i64) -> HsResult<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT h.current, p.created_at FROM published p JOIN heads h ON h.owner=p.owner AND h.entry=p.entry
+         WHERE p.owner=?1 AND p.kind IN ('post','repost','quote') AND h.state='active' AND h.current IS NOT NULL
+         ORDER BY p.created_at DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![conn.owner, limit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,7 +279,7 @@ impl Station {
     async fn classify(&self, obj_id: &str, refresh: bool) -> HsResult<()> {
         let request = EvalRequest {
             target: EvalTarget { kind: "content".into(), object_id: Some(obj_id.to_string()), ..Default::default() },
-            dimensions: vec!["topic".into(), "generation_method".into(), "quality".into(), "ad".into()],
+            dimensions: crate::evaluation::CONTENT_DIMENSIONS.iter().map(|d| d.to_string()).collect(),
             profile_id: Some(RULES_PROFILE.into()),
             refresh,
             ..Default::default()
@@ -525,22 +542,31 @@ impl Station {
         let contacts = self.contacts.list().await;
         let names = self.identity_names().await;
         let since = now_ms() - self.cfg.candidate_retention_days * 86_400_000;
+        let window = self.cfg.reading_window as i64;
         self.db
             .call(move |c| {
                 // Admitted entries plus candidates the rules filtered before admission: both are
-                // "hidden by rules" and both can be shown on request (§8.5, A56).
+                // "hidden by rules" and both can be shown on request (§8.5, A56). The owner's
+                // own posts join by publication time and are never hidden (F1).
                 let mut stmt = c.prepare(
                     "SELECT obj_id, reason, order_key AS k FROM reading WHERE owner=?2
                      UNION ALL
                      SELECT obj_id, COALESCE(reason, '{}'), arrived_at AS k FROM candidates
-                       WHERE owner=?2 AND selection='filtered' AND arrived_at>=?1 AND obj_id NOT IN (SELECT obj_id FROM reading WHERE owner=?2)
-                     ORDER BY k DESC, obj_id",
+                       WHERE owner=?2 AND selection='filtered' AND arrived_at>=?1 AND obj_id NOT IN (SELECT obj_id FROM reading WHERE owner=?2)",
                 )?;
-                let rows = stmt.query_map(params![since, c.owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                let mut rows = stmt
+                    .query_map(params![since, c.owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, false)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (obj_id, at) in own_reading(c, window)? {
+                    if !rows.iter().any(|(id, ..)| id == &obj_id) {
+                        rows.push((obj_id, OWN_REASON.to_string(), at, true));
+                    }
+                }
+                rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
                 let mut visible = Vec::new();
-                let (mut hidden_rules, mut hidden_mute) = (0, 0);
+                let (mut hidden_rules, mut hidden_mute, mut own_count) = (0, 0, 0);
                 let search = query.search.trim().to_lowercase();
-                for (obj_id, reason) in rows {
+                for (obj_id, reason, _, own) in rows {
                     let Some(feed) = get_feed(c, &obj_id)? else { continue };
                     let reason: Value = serde_json::from_str(&reason).unwrap_or_default();
                     let code = reason.get("code").and_then(Value::as_str).unwrap_or_default();
@@ -574,6 +600,11 @@ impl Station {
                             continue;
                         }
                     }
+                    if own {
+                        own_count += 1;
+                        visible.push(obj_id);
+                        continue;
+                    }
                     if is_muted(&feed.publisher, &settings.mute_rules, &contacts) {
                         hidden_mute += 1;
                         continue;
@@ -590,7 +621,7 @@ impl Station {
                 };
                 let slice: Vec<String> = visible.iter().skip(start).take(page).cloned().collect();
                 let next_cursor = if start + page < visible.len() && !slice.is_empty() { slice.last().cloned() } else { None };
-                Ok(ReadingPage { obj_ids: slice, next_cursor, hidden_by_rules: hidden_rules, hidden_by_mute: hidden_mute, total: visible.len() })
+                Ok(ReadingPage { obj_ids: slice, next_cursor, hidden_by_rules: hidden_rules, hidden_by_mute: hidden_mute, total: visible.len(), own: own_count })
             })
             .await
     }
@@ -715,10 +746,22 @@ impl Station {
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
+                let row = match row {
+                    Some(row) => Some(row),
+                    None => c
+                        .query_row(
+                            "SELECT p.created_at FROM published p JOIN heads h ON h.owner=p.owner AND h.entry=p.entry
+                             WHERE p.owner=?2 AND h.current=?1 AND h.state='active' AND p.kind IN ('post','repost','quote')",
+                            params![&id, c.owner],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
+                        .map(|at| (at, OWN_REASON.to_string(), "local".to_string())),
+                };
                 let Some((admitted_at, reason, resources)) = row else { return Ok(None) };
                 let Some(feed) = get_feed(c, &id)? else { return Ok(None) };
                 let (tags, classified) = effective_tags(c, &id, &feed, "global")?;
-                let hits = filter_hits(&tags, &classified, &settings.filter_rules);
+                let hits = if reason == OWN_REASON { vec![] } else { filter_hits(&tags, &classified, &settings.filter_rules) };
                 let topics = topics_for(&tags, &settings);
                 Ok(Some(json!({
                     "objId": id,

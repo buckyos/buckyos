@@ -1,10 +1,11 @@
-import { Bug, Globe2, Lock, Send } from 'lucide-react'
+import { Bug, CalendarClock, Globe2, Lock, Send } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { FeedCard, PublishStatus } from '../card/FeedCard'
+import { formatScheduled } from '../drafts/schedule'
 import { audienceLabel, formatDateTime, shortObjId } from '../datamodel/format'
 import type { PublishedEntryView, PublishedKindFilter, PublishedPage } from '../datamodel/types'
 import { usePagedList } from '../feed/usePagedList'
@@ -63,7 +64,7 @@ function HeadDebugPanel() {
 }
 
 function PublishedRow({ row }: { row: PublishedEntryView }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const store = useHomeStationStore()
   const actions = useItemActions()
   const groups = useStoreSelector(selectGroups)
@@ -78,6 +79,12 @@ function PublishedRow({ row }: { row: PublishedEntryView }) {
         {row.audience.spec.kind === 'dids' && row.kind === 'comment' ? <span>{t('homestation.published.notOnHomepage', 'Not on your public homepage')}</span> : null}
         {row.zoneFeed ? <span className="hs-badge" data-testid="hs-published-zone"><Globe2 size={12} />{t('homestation.published.onZone', 'On {{zone}}', { zone: home?.zoneFeed.name ?? '' })}</span> : null}
         {!withdrawn ? <PublishStatus task={row.task} onRetry={row.task?.stage === 'failed' ? () => void store.retryPublish(row.task!.key) : row.task?.delivery?.state === 'partially_failed' ? () => void store.retryDelivery(row.entry) : undefined} /> : null}
+        {row.task?.delayed ? (
+          <span className="hs-badge is-warning" title={t('homestation.published.lateHint', 'Your HomeStation was offline at the scheduled time and published it once it was back.')} data-testid="hs-published-late">
+            <CalendarClock size={14} />
+            {row.task.scheduledAt ? t('homestation.published.lateAt', 'Published late · scheduled for {{time}}', { time: formatScheduled(row.task.scheduledAt, locale) }) : t('homestation.published.late', 'Published late')}
+          </span>
+        ) : null}
         <span className="tabular-nums" title={row.entry}>{t('homestation.published.head', 'Head seq {{seq}} · {{state}}', { seq: row.head.seq, state: withdrawn ? t('homestation.version.withdrawn', 'Withdrawn') : t('homestation.published.active', 'active') })}</span>
       </div>
       {!withdrawn ? (

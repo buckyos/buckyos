@@ -130,6 +130,8 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     peekCollector: () => null,
     peekPreviewReaders: () => ({}),
     peekHome: () => null,
+    peekTerms: () => null,
+    peekPeople: () => [],
 
     listReading: () => readOnly(),
     listFollowedCandidates: () => readOnly(),
@@ -150,6 +152,10 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     retryResources: () => readOnly(),
     listComments: (objId, { type }) => source.call<CommentList>('portal.comments', { feed, objId, type }),
     listSaved: () => Promise.resolve([]),
+    listVersions: () => Promise.resolve([]),
+    listMentions: () => Promise.resolve({ items: [], nextCursor: null }),
+    listDrafts: () => Promise.resolve([]),
+    getDraft: () => Promise.resolve(null),
     async getProfile() {
       const data = await loadProfile()
       if (data.featured.length) {
@@ -168,6 +174,7 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     comment: () => readOnly(),
     withdraw: () => readOnly(),
     editPost: () => readOnly(),
+    editEntry: () => readOnly(),
     setAudience: () => readOnly(),
     setZoneListing: () => readOnly(),
     publish: () => readOnly(),
@@ -176,6 +183,10 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     shareCapture: () => readOnly(),
     uploadAttachment: () => readOnly(),
     fetchLinkPreview: () => readOnly(),
+    saveDraft: () => readOnly(),
+    deleteDraft: () => readOnly(),
+    publishDraft: () => readOnly(),
+    acceptTerms: () => readOnly(),
 
     resolveSourceInput: () => readOnly(),
     follow: () => readOnly(),

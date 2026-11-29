@@ -52,7 +52,7 @@ export interface Transport {
 
 async function fetchContentRef(url: string, signal?: AbortSignal): Promise<ContentRefInfo | null> {
   const response = await fetch(url, { signal, credentials: 'include' })
-  if (response.status === 404) return null
+  if (response.status === 204 || response.status === 404) return null
   if (!response.ok) throw await httpError(response)
   return await response.json() as ContentRefInfo
 }

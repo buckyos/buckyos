@@ -77,7 +77,7 @@ function devRuns(endpoint: string, token: string | null): PageRuns {
   }
 }
 
-async function pageRuns(transport: Transport): Promise<PageRuns> {
+export async function pageRuns(transport: Transport): Promise<PageRuns> {
   if (transport.mode === 'dev-override') {
     const { endpoint, sessionToken } = await transport.importOptions()
     return devRuns(endpoint, sessionToken)

@@ -399,10 +399,11 @@ async fn object_ref(State(state): State<AppState>, headers: HeaderMap, Path((use
         // A token is one bearer link for every reader, which only a public entry
         // can afford; a restricted entry's readers go through `/content`, where
         // each read is judged against its audience (bucket design G3).
-        Ok(Some((station, reader, _))) if reader != Reader::Owner && !matches!(station.object_restricted(&id).await, Ok(false)) => (StatusCode::NOT_FOUND, "not bound").into_response(),
+        Ok(Some((station, reader, _))) if reader != Reader::Owner && !matches!(station.object_restricted(&id).await, Ok(false)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Some((station, _, _))) => match station.content_ref(&id).await {
             Ok(Some(found)) => no_store(Json(found).into_response()),
-            Ok(None) => (StatusCode::NOT_FOUND, "not bound").into_response(),
+            // Not bound (yet): an answer, not an error; the reader goes through `/content`.
+            Ok(None) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => error_response(e),
         },
         Ok(None) => (StatusCode::NOT_FOUND, "not found").into_response(),

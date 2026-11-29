@@ -261,7 +261,7 @@ async fn seed(net: &Net, fixture_port: u16) {
         json!({ "text": "Before and after of the garden weekend", "attachments": [
             { "id": "1", "kind": "image", "name": "Before", "status": "uploaded", "object": img1 },
             { "id": "2", "kind": "image", "name": "After", "status": "uploaded", "object": img2 }
-        ], "link": null, "audience": { "kind": "public" } }),
+        ], "link": null, "audience": { "kind": "public" }, "tags": ["garden", "person:Bob", "place:Fremont"], "userStatus": { "text": "Gardening" } }),
     )
     .await;
     let article = net
@@ -270,11 +270,13 @@ async fn seed(net: &Net, fixture_port: u16) {
             "a3",
             json!({ "text": "", "attachments": [], "link": null, "audience": { "kind": "public" }, "tags": ["garden", "tech"],
                 "article": { "title": "A week of balcony gardening", "summary": "Light, containers and watering, with notes on what failed.",
-                    "markdown": "# A week of balcony gardening\n\n## Light\nSix hours of sun is the minimum for tomatoes.\n\n## Containers\nTwo boxes beat one big one.\n\n## Watering\nMornings, not evenings." } }),
+                    "markdown": "# A week of balcony gardening\n\n## Light\nSix hours of sun is the minimum for tomatoes.\n\n## Containers\nTwo boxes beat one big one.\n\n![The boxes after a week](images/after.svg)\n\n## Watering\nMornings, not evenings.",
+                    "images": [{ "name": "after.svg", "object": img2 }] } }),
         )
         .await;
     net.post("alice", "a4", text("Family barbecue on Saturday — friends welcome!", json!({ "kind": "friends" }))).await;
     net.post("alice", "a5", json!({ "text": "AIGC experiment: a poem about soil", "attachments": [], "link": null, "audience": { "kind": "public" }, "tags": ["AI生成"] })).await;
+    net.post("alice", "a6", json!({ "text": "Thanks for the seed swap, @Me!", "attachments": [], "audience": { "kind": "public" }, "mentions": [did("me")] })).await;
     let trail = net.upload("bob", "trail.svg", svg(30, "Mission Peak")).await;
     net.post(
         "bob",

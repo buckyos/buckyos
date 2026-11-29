@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import FocusTrap from '@mui/material/Unstable_TrapFocus'
-import { Check, Copy, Globe, Link2, LockKeyhole, Users, X } from 'lucide-react'
+import { Check, Copy, Globe, Home, Link2, LockKeyhole, Users, X } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { Capability } from '../../api/types'
 import { useStore } from '../../state/hooks'
@@ -9,6 +9,7 @@ import { Modal } from './dialogs'
 import { useAcl, useAclRead } from '../permissions/aclData'
 import { PUBLIC_LINK_CAPABILITIES, shareLink, useShell } from './shellContext'
 import { ShareEntries } from './ShareEntries'
+import { publishToHomeStation } from '../homestation/publish'
 
 export function ShareDialog({ onClose }: { onClose: () => void }) {
   const store = useStore()
@@ -109,6 +110,15 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
                     {canManage && (isPublic
                       ? <button type="button" data-testid="aiws-share-unpublish" disabled={busy || grants.loading} onClick={() => change('aiworkspace.shell.share.unpublishFailed', unpublish)}>{t('aiworkspace.shell.share.unpublish')}</button>
                       : <button type="button" data-testid="aiws-share-publish" disabled={busy || grants.loading} title={t('aiworkspace.shell.share.publishHint')} onClick={() => change('aiworkspace.shell.share.publishFailed', publish)}><Globe size={16} aria-hidden="true" />{t('aiworkspace.shell.share.publish')}</button>)}
+                  </section>
+                )}
+                {!shell.identity.guest && !shell.identity.restricted && (
+                  <section className="aiws-share-section" data-testid="aiws-share-homestation">
+                    <button type="button" data-testid="aiws-share-homestation-publish" disabled={!store.session.info().public_base} title={store.session.info().public_base ? undefined : t('aiworkspace.home.noPage')}
+                      onClick={() => { if (publishToHomeStation(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null, shell.home === null)) onClose() }}>
+                      <Home size={16} aria-hidden="true" />{t('aiworkspace.shell.homestation.publish')}
+                    </button>
+                    <p className="aiws-muted">{t('aiworkspace.shell.homestation.note', { where })}</p>
                   </section>
                 )}
                 {grants.loading && !grants.data && <div className="aiws-muted" role="status">{t('aiworkspace.shell.share.loading')}</div>}

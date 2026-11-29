@@ -208,7 +208,9 @@ async fn service_main() {
             cfg.collector = collector && user.did == owner;
             cfg.agent = user.agent.clone();
             let contacts = CachedContacts::new(Box::new(MsgCenterContacts { owner: user.did.clone() }), Duration::from_secs(30));
-            Ok(Station::new(cfg, db, signer.clone(), directory.clone(), cross_zone.clone(), contacts, store.clone(), model.clone()))
+            let station = Station::new(cfg, db, signer.clone(), directory.clone(), cross_zone.clone(), contacts, store.clone(), model.clone());
+            station.set_notifier(Arc::new(homestation::notify::SystemNotify));
+            Ok(station)
         })
     };
     let mut host_cfg = HostConfig::new(&zone);

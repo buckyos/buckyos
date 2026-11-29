@@ -1,6 +1,6 @@
 # HomeStation — Durable Data Schema
 
-> **日期**：2026-10-26（Named Bucket 迁移 P1-3 / P2-2 / P3-2）
+> **日期**：2026-10-26（Named Bucket 迁移 P1-3 / P2-2 / P3-2）；2026-11-29 补充草稿、提及、不再提供的版本与撤回后删除副本（不改 schema 版本）
 > **服务**：`homestation`（`src/frame/homestation`），协议与 kRPC 见《HomeStation 协议与实现》；桶的模型见 `doc/arch/应用对象桶 Bucket 设计.md`，迁移规则见 `notepads/done/bucket-migration-todo.md` §1、§3.2。
 > **兼容**：开发期，**不兼容旧数据**：旧的 `<data>/users/<user>/homestation.db`、`<data>/zone.db`、单机 `<data>/chunks/` 与 `homestation:<entry>` pin 不再读取，DV 用 `uv run src/start.py --all` 全新安装。
 
@@ -21,10 +21,11 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | 投递与接收 | 持久 | RDB `outbox`、`inbox_receipts` |
 | 来源、意图、关注者、候选、待读、个人状态、评论来源、评价、约定、收录索引、设置 | 持久 | RDB 对应表（§4.1） |
 | Zone 汇总列表 | 持久 | RDB `zone_feed`、`zone_changes`（Zone 自己的行，无 `owner`） |
-| 本人发表版本的附件（图片、音视频、文件、目录、长文正文、分享的网页快照） | 持久，用户创作 | `published` 桶（documents） |
+| 本人发表版本的附件（图片、音视频、文件、目录、长文目录、分享的网页快照） | 持久，用户创作 | `published` 桶（documents） |
+| 草稿及其引用的附件、插图、封面 | 持久，用户创作 | 草稿在 RDB `settings`（`draft:<id>`），对象绑在 `published` 桶的 `drafts/<id>/<n>` |
 | 本人发表的 Feed Object 各版本 | 持久，用户创作 | `entries` 桶（documents） |
 | 别人动态的预取：Feed Object 与附件 | 描述持久，内容可再拉 | `following-entries` / `following` 桶（ambient） |
-| 浏览器上传、长文正文、网页快照（发表前） | 处理中间产物，7 天 | `scratch` 桶（temp） |
+| 浏览器上传、长文正文与目录、链接预览图、网页快照（发表前） | 处理中间产物，7 天 | `scratch` 桶（temp） |
 | 封面、缩略图等派生物 | 可丢弃 | `cache` 桶（声明，当前没有写入方） |
 | `behavior_events` | 可丢弃（默认 7 天清理） | RDB |
 | 进程内缓存（联系人、用户表、变化计数） | 可丢弃 | 内存 |
@@ -44,11 +45,11 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 
 | 桶 | kind | data_policy | key | 谁写（同一函数里先 put 后绑定） | 谁解绑 |
 | --- | --- | --- | --- | --- | --- |
-| `published` | data | documents，`versioning: false` | `<namespace>/<entry key>/<version ObjId>/<n>`（`n` 是该版本 `content_parts` 中第 n 个 FileObject / DirObject：wraps、cover、media 的顺序） | `publish_version` → `bind_version`：在写 RDB 之前绑定（设计 §15.1） | 撤回（Head → Withdrawn）后 `sync_entry_bindings` 解绑该条目全部 key；写 RDB 失败时同一函数撤回刚绑的 key |
-| `entries` | object | documents，`versioning: false` | `<namespace>/<entry key>/<version ObjId>`；值是该版本对象的规范 JSON（ObjId 由它算出；签名 JWT 留在 RDB `objects.jwt`，投递用） | 同上（`put_bound_object`：put_object + 绑定） | 同上；再次激活（如再次点赞指回旧版本）时重新绑定 |
-| `following-entries` | object | ambient（`origin` 必填） | `<feed ObjId>`；被它包裹的内层动态 `<feed ObjId>/<inner ObjId>` | `prepare_resources`（入列、打开候选、重试资源时）对**别人**的动态；本人的动态不进 | `release_following`：离开待读窗口、候选到期、取消收藏 / 稍后再看，且不再在待读、待选或收藏中 |
-| `following` | data | ambient（`origin` 必填） | `<feed ObjId>/<file ObjId>` | `prepare_file`（预取描述对象与 chunk 后）、`fetch_content_on_demand`（所有者按需取内容后） | 同上（按 `<feed ObjId>` 前缀） |
-| `scratch` | data | temp，`default_ttl_days: 7` | `uploads/<id>/<文件名>`（`object.upload_target` 分配，浏览器 finalize 时 `auto_bind`）、`articles/<id>/<slug>.md`、`snapshots/<capture ObjId>.html` | 浏览器上传（NDM finalize）、`store_file`（长文正文、网页快照） | 到期自动解绑；发表时内容另绑进 `published`，不依赖 scratch |
+| `published` | data | documents，`versioning: false` | `<namespace>/<entry key>/<version ObjId>/<n>`（`n` 是该版本 `content_parts` 中第 n 个 FileObject / DirObject：wraps、cover、media 的顺序）；`drafts/<draft id>/<n>`（草稿引用的第 n 个对象：附件、长文插图、封面、链接封面的顺序） | `publish_version` → `bind_version`：在写 RDB 之前绑定（设计 §15.1）；`drafts.save` → `bind_draft` | 撤回（Head → Withdrawn）后 `sync_entry_bindings` 解绑该条目全部 key；编辑时选“不公开历史”的版本（`hidden:<ObjId>`）同样解绑；写 RDB 失败时同一函数撤回刚绑的 key；草稿改存时解绑不再引用的 key，删除或发出后解绑 `drafts/<id>/` 全部 key |
+| `entries` | object | documents，`versioning: false` | `<namespace>/<entry key>/<version ObjId>`；值是该版本对象的规范 JSON（ObjId 由它算出；签名 JWT 留在 RDB `objects.jwt`，投递用） | 同上（`put_bound_object`：put_object + 绑定） | 同上（含不再提供的版本）；再次激活（如再次点赞指回旧版本）时重新绑定 |
+| `following-entries` | object | ambient（`origin` 必填） | `<feed ObjId>`；被它包裹的内层动态 `<feed ObjId>/<inner ObjId>` | `prepare_resources`（入列、打开候选、重试资源时）对**别人**的未撤回动态；本人的动态不进 | `release_following`：离开待读窗口、候选到期、取消收藏 / 稍后再看，且不再在待读、待选或收藏中，或条目已撤回；`forget_withdrawn`：收到 `feed` 条目的撤回 Head 时立即解绑其各版本及包裹它的 `<转发>/<版本>` |
+| `following` | data | ambient（`origin` 必填） | `<feed ObjId>/<file ObjId>` | `prepare_file`（预取描述对象与 chunk 后）、`fetch_content_on_demand`（所有者按需取内容后） | 同上（按 `<feed ObjId>` 前缀；撤回时另解绑 `<转发>/<内层的文件>`） |
+| `scratch` | data | temp，`default_ttl_days: 7` | `uploads/<id>/<文件名>`（`object.upload_target` 分配，浏览器 finalize 时 `auto_bind`）、`articles/<id>/index.md` 与 `articles/<id>/article`（长文目录 `cydir`）、`covers/<id>/cover.<ext>`（链接预览的 `og:image`）、`snapshots/<capture ObjId>.html` | 浏览器上传（NDM finalize）、`store_file`（长文正文、链接预览图、网页快照）、`store_article`（长文目录） | 到期自动解绑；发表时内容另绑进 `published`，草稿期间绑在 `drafts/<id>/<n>`，不依赖 scratch |
 | `cache` | data | cache，`quota_mib: 1024`（软） | — | 当前没有写入方（为封面 / 缩略图等派生物预留） | 软配额 LRU |
 
 - `origin`：`author` = 动态的发表者 DID，`source` = 动态的入口 `https://<zone>/home/<user>/<ns>/@/<key>`（没有入口时用发表者 DID），`collected_at` = 预取时刻。
@@ -70,8 +71,8 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | 表 | 主键 / 唯一 | 内容 |
 | --- | --- | --- |
 | `meta` | `key` | `schema_version` |
-| `settings` | `(owner, key)` | 用户设置 JSON（`user_settings`）、评论认领标记 `claimed:<obj>`、收录游标 `collector_cursor:<did>`、`stream_compacted_through` |
-| `objects` | `(owner, obj_id)` | 已验对象：`obj_type`、规范 JSON `body`、`jwt`、`signer`、`publisher`、`verified`、`local_only`、`origin`（self / fetch / upload / spider / named_store / push…） |
+| `settings` | `(owner, key)` | 用户设置 JSON（`user_settings`，含许可同意 `terms: {version, acceptedAt} \| null`）、评论认领标记 `claimed:<obj>`、收录游标 `collector_cursor:<did>`、`stream_compacted_through`；草稿 `draft:<id>`（`{id, mode, input, createdAt, updatedAt, scheduleAt?, state, error?, publishKey}`）、提及记录 `mention:<条目或 ObjId>`（`{objId, at, from}`）、不再提供给别人的本人版本 `hidden:<ObjId>`（值为条目） |
+| `objects` | `(owner, obj_id)` | 已验对象：`obj_type`、规范 JSON `body`、`jwt`、`signer`、`publisher`、`verified`、`local_only`、`origin`（self / fetch / upload / spider / named_store / push…）。关注内容撤回后，各版本的 `body` 换成占位（发表者、时间、入口、引用），`jwt` 清空，只被它们引用的附件描述删除 |
 | `feed_index` | `(owner, obj_id)` | Feed Object 可检索事实：publisher、kind、comment_type、content_type、entry、entry_valid、target、wraps、iat、category、text、tags |
 | `heads` | `(owner, entry)` | 每个入口最高 seq 的 Head、冲突、受限、档位 |
 | `entry_versions` | `(owner, entry, obj_id)` | 入口的已知版本 |
@@ -79,7 +80,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `head_history` | `(owner, entry, seq)` | 本人入口的 Head 历史 |
 | `stream_changes` | `cursor`（全库自增） | 本人发表流的变化序列；按 `(owner, cursor)` 读 |
 | `object_grants` | `(owner, obj_id, entry)` | 读取授权：对象可给能读该入口的人 |
-| `publish_tasks` | `(owner, key)` | 发布任务（按意图 key 幂等） |
+| `publish_tasks` | `(owner, key)` | 发布任务（按意图 key 幂等）；定时草稿发出的任务，`input` 另带 `schedule {scheduledAt, delayed}` |
 | `outbox` | `id`（全库自增），唯一 `(owner, obj_id, recipient)` | 投递任务与结果 |
 | `inbox_receipts` | `(owner, obj_id)` | 已接收 ObjId 与准入 |
 | `sources` | `(owner, id)`，唯一 `(owner, did)`、`(owner, url)` | 来源与采集进度 |
@@ -105,7 +106,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | --- | --- | --- | --- |
 | Feed Object | `cyfeed` | ObjId = 规范 JSON 的哈希 | 线格式见《协议与实现》§2.2；桶里存规范 JSON，签名形式在 RDB |
 | 关注声明等其他条目版本 | `cyfollow` 等 | 同上 | 同上 |
-| 附件、长文正文、网页快照 | `cyfile` / `cydir`（+ ChunkList、chunk） | ndn-lib 标准 | FileObject `meta.mime` 及展示元数据 |
+| 附件、长文、网页快照 | `cyfile` / `cydir`（+ ChunkList、chunk） | ndn-lib 标准 | FileObject `meta.mime` 及展示元数据；长文是 `cydir`：`index.md`（`text/markdown`）与 `images/` 子目录（登记过的图片 `cyfile`） |
 
 ## 5. Schema Version
 

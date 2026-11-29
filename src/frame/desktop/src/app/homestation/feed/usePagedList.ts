@@ -26,6 +26,9 @@ export function usePagedList<Page extends { nextCursor: string | null }>(
   const swr = useSWRInfinite<Page>(getKey, ([, , pageScope, cursor]: readonly [string, string, string, string | null]) => fetchPage(pageScope, cursor), {
     revalidateOnFocus: false,
     revalidateFirstPage: false,
+    // Back on a list, its pages are read again: what changed meanwhile (your own new post, F1) shows.
+    revalidateOnMount: true,
+    dedupingInterval: 0,
     shouldRetryOnError: false,
   })
   const { mutate, setSize, size } = swr

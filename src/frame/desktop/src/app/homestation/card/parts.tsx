@@ -1,6 +1,7 @@
 import { AttachmentGallery } from './AttachmentGallery'
 import clsx from 'clsx'
 import {
+  Camera,
   ExternalLink,
   FileText,
   Globe,
@@ -8,6 +9,7 @@ import {
   History,
   Loader2,
   Lock,
+  MapPin,
   Pause,
   Play,
   RefreshCw,
@@ -16,25 +18,31 @@ import {
   ShieldCheck,
   ShoppingBag,
   TriangleAlert,
+  UserRound,
+  UsersRound,
   VideoOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react'
-import { useCallback, useState } from 'react'
-import { LinkifiedText } from '../../../components/conversation/history/MessageMarkdown'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { audienceLabel, formatDuration, formatTimeAgo, restrictedLabel } from '../datamodel/format'
-import { actionText, GENERATION_TAGS, reasonLabel, tagLabel } from './labels'
-import type { CardView, EffectiveTag, EmbeddedView, FeedItemView, ReadingEntry, ResolvedMedia, ResourceState, Verification } from '../datamodel/types'
+import { actionText, GENERATION_TAGS, reasonLabel, statusLabel, tagLabel } from './labels'
+import type { CardView, EffectiveTag, EmbeddedView, FeedItemView, ReadingEntry, ResourceState, Verification } from '../datamodel/types'
+import { feedMuted, rememberPosition, setFeedMuted, useFeedMuted, useOriginalUrl, usePlaybackTurn, useReducedMotion } from '../feed/playback'
 import { MediaThumb } from '../MediaThumb'
+import { tagDimension, tagsOf } from '../protocol/feed'
 import type { HomeStationStore } from '../store/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore, useNow, useStoreSelector } from '../store/context'
 import type { ReadingMode } from '../types'
 import { Avatar } from '../ui/primitives'
+import { MediaGrid } from './MediaStrip'
+import { LinkPlaceholder, ON_MEDIA, PlayMark, TitleCard } from './Placeholders'
+import { PostText } from './PostText'
 import { ReasonDetail } from './ReasonDetail'
 import { Popover } from '../ui/Popover'
-
-const ON_MEDIA = 'rgba(0,0,0,0.6)'
 
 export function VerificationBadge({ verification }: { verification: Verification }) {
   const { t } = useI18n()
@@ -102,13 +110,87 @@ export function CardAvatar({ item, size = 36 }: { item: FeedItemView; size?: num
   return <Avatar identity={item.publisher} size={size} />
 }
 
-/** Name, signature, what they did and when, on one line; the capture line under it. */
+function absoluteTime(at: number, locale: string) {
+  return new Date(at).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** Relative time; the absolute time on hover (desktop) or a long press (phone), which then doesn't open the card menu. */
+function TimeStamp({ at }: { at: number }) {
+  const { t, locale } = useI18n()
+  const now = useNow()
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const timer = useRef(0)
+  const touch = useRef(false)
+  const close = useCallback(() => setAnchor(null), [])
+  const absolute = absoluteTime(at, locale)
+  const cancel = () => window.clearTimeout(timer.current)
+  return (
+    <>
+      <time
+        dateTime={new Date(at).toISOString()}
+        title={absolute}
+        className="hs-time tabular-nums"
+        data-testid="hs-card-time"
+        onPointerDown={event => {
+          touch.current = event.pointerType !== 'mouse'
+          if (!touch.current) return
+          event.stopPropagation()
+          const target = event.currentTarget
+          cancel()
+          timer.current = window.setTimeout(() => setAnchor(target), 450)
+        }}
+        onPointerUp={cancel}
+        onPointerLeave={cancel}
+        onPointerCancel={cancel}
+        onContextMenu={event => {
+          if (!touch.current) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
+        {formatTimeAgo(t, at, now)}
+      </time>
+      <Popover anchor={anchor} open={!!anchor} onClose={close} align="start" role="tooltip" autoFocus={false} testId="hs-time-absolute">
+        <p className="px-3 py-2 text-[13px] leading-5 tabular-nums">{absolute}</p>
+      </Popover>
+    </>
+  )
+}
+
+/** Where and with whom (F5): the first `place:` tag and the `person:` tags. */
+function PlaceAndPeople({ item }: { item: FeedItemView }) {
+  const { t } = useI18n()
+  const place = tagsOf(item.object, 'place')[0]
+  const people = tagsOf(item.object, 'person')
+  const shown = people.slice(0, 2).join(', ')
+  return (
+    <>
+      {place ? (
+        <span className="hs-head-meta" data-testid="hs-card-place" title={place}>
+          <MapPin size={13} aria-hidden="true" />
+          <span className="truncate">{place}</span>
+        </span>
+      ) : null}
+      {people.length ? (
+        <span className="hs-head-meta" data-testid="hs-card-people" title={people.join(', ')}>
+          <UsersRound size={13} aria-hidden="true" />
+          <span className="truncate">{people.length > 2 ? t('homestation.head.peopleMore', '{{names}} +{{n}}', { names: shown, n: people.length - 2 }) : shown}</span>
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * The head of a post (F5): name and the status it carries, then time · place · people. The status
+ * is the one written on this post, not the publisher's status now.
+ */
 export function CardByline({ item, trailing }: { item: FeedItemView; trailing?: React.ReactNode }) {
   const { t } = useI18n()
-  const now = useNow()
   const nav = useHsNav()
   const action = actionText(t, item)
   const name = item.isPrivateCapture ? item.capturedFrom ?? item.publisher.name : item.publisher.name
+  const status = statusLabel(item.object.content?.user_status)
   return (
     <div className="flex items-start gap-2">
       <div className="min-w-0 flex-1">
@@ -118,7 +200,11 @@ export function CardByline({ item, trailing }: { item: FeedItemView; trailing?: 
             <VerificationBadge verification={item.verification} />
           </span>
           {action ? <span style={{ color: 'var(--cp-muted)' }}>{action}</span> : null}
-          <span className="tabular-nums" style={{ color: 'var(--cp-muted)' }}>{formatTimeAgo(t, item.createdAt, now)}</span>
+          {status ? <span className="hs-head-status truncate" data-testid="hs-card-status">{status}</span> : null}
+        </div>
+        <div className="hs-head-line" data-testid="hs-card-head-line">
+          <TimeStamp at={item.createdAt} />
+          <PlaceAndPeople item={item} />
           <AudienceBadge item={item} />
           <VersionBadge item={item} onOpen={nav.openDetail} />
         </div>
@@ -145,36 +231,21 @@ export function CardHeader({ item, trailing }: { item: FeedItemView; trailing?: 
   )
 }
 
-function ratioOf(part: ResolvedMedia, fallback: number) {
-  const width = part.file?.width
-  const height = part.file?.height
-  if (!width || !height) return fallback
-  return Math.min(Math.max(width / height, 0.5), 2)
-}
+const TAKEN_APART_MS = 24 * 3600_000
 
-/** Pictures at their own proportions: one fits the column, several sit in a row you can swipe. */
-export function MediaGrid({ media, onOpen, large = false }: { media: ResolvedMedia[]; onOpen: () => void; large?: boolean }) {
-  const { t } = useI18n()
-  if (media.length === 0) return null
-  if (media.length === 1) {
-    const part = media[0]
-    const ratio = ratioOf(part, 4 / 3)
-    const maxHeight = large ? 560 : 440
-    return (
-      <button type="button" onClick={onOpen} className="hs-media mt-3 block" style={{ aspectRatio: String(ratio), width: `min(100%, ${Math.round(maxHeight * ratio)}px)` }} aria-label={t('homestation.media.open', 'Open images')} data-testid="hs-media-grid">
-        <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading="lazy" className="h-full w-full object-cover" />
-      </button>
-    )
-  }
-  const height = large ? 360 : 260
+/** Detail page: when the photo was taken long before it was posted, say when (F5). */
+export function TakenAtLine({ item }: { item: FeedItemView }) {
+  const { t, locale } = useI18n()
+  const capturedAt = (item.contentType === 'image' ? item.media[0]?.file : item.wrappedFile)?.captured_at
+  const at = capturedAt ? Date.parse(capturedAt) : NaN
+  if (!Number.isFinite(at) || Math.abs(item.createdAt - at) < TAKEN_APART_MS) return null
+  const sameYear = new Date(at).getFullYear() === new Date().getFullYear()
+  const date = new Date(at).toLocaleDateString(locale, { year: sameYear ? undefined : 'numeric', month: 'long', day: 'numeric' })
   return (
-    <div className="hs-media-strip mt-3" role="group" aria-label={t('homestation.media.open', 'Open images')} data-testid="hs-media-grid">
-      {media.map(part => (
-        <button key={part.object} type="button" onClick={onOpen} className="hs-media" style={{ height, aspectRatio: String(ratioOf(part, 4 / 5)) }} aria-label={part.alt ?? t('homestation.media.open', 'Open images')}>
-          <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading="lazy" className="h-full w-full object-cover" />
-        </button>
-      ))}
-    </div>
+    <p className="mt-2 flex items-center gap-1.5 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="hs-taken-at" title={absoluteTime(at, locale)}>
+      <Camera size={14} aria-hidden="true" />
+      {t('homestation.head.takenOn', 'Taken on {{date}}', { date })}
+    </p>
   )
 }
 
@@ -211,24 +282,105 @@ export function ResourceOverlay({ state, objId, kind }: { state: ResourceState; 
   )
 }
 
-export function VideoBlock({ item, resources, onOpen }: { item: FeedItemView; resources: ResourceState; onOpen: () => void }) {
+/** A video's box at its own proportions, from portrait 3:4 to 16:9. */
+function videoRatio(item: FeedItemView) {
+  const width = item.wrappedFile?.width
+  const height = item.wrappedFile?.height
+  return width && height ? Math.min(Math.max(width / height, 3 / 4), 16 / 9) : 16 / 9
+}
+
+/**
+ * A video in the feed (F2): muted and inline, it plays when the feed player gives it the turn (the
+ * middle of a phone screen, the pointer on desktop) and only with ready resources and motion allowed.
+ * Opening it hands the position on to the detail page.
+ */
+export function VideoBlock({ item, resources, onOpen, fill = false }: { item: FeedItemView; resources: ResourceState; onOpen: () => void; fill?: boolean }) {
   const { t } = useI18n()
   const ready = resources === 'local' || resources === 'reachable'
+  const reduced = useReducedMotion()
+  const muted = useFeedMuted()
+  const boxRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [started, setStarted] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const wraps = item.object.wraps
+  const turn = usePlaybackTurn(boxRef, ready && !!wraps && !reduced)
+  const src = useOriginalUrl(wraps, item.wrappedFile, item.object.content?.title, turn)
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (turn) {
+      video.muted = feedMuted()
+      void video.play().catch(() => {})
+    } else {
+      video.pause()
+    }
+  }, [src, turn])
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted
+  }, [muted])
   const duration = item.wrappedFile?.duration_ms
+  const ratio = videoRatio(item)
+  const open = (event: React.MouseEvent) => {
+    event.stopPropagation()
+    if (videoRef.current && wraps) rememberPosition(wraps, videoRef.current)
+    onOpen()
+  }
   return (
-    <div className="hs-media relative mt-3 w-full" style={{ aspectRatio: '16 / 9', background: '#000' }} data-testid="hs-video-block" data-resources={resources}>
-      {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: ready ? 1 : 0.5 }} /> : null}
-      <div className="absolute inset-0 flex items-center justify-center">
-        {ready ? (
-          <button type="button" onClick={onOpen} className="flex h-14 w-14 items-center justify-center rounded-full transition-transform active:scale-95" style={{ background: ON_MEDIA, color: 'white' }} aria-label={t('homestation.media.playVideo', 'Play video')} data-testid="hs-play">
-            <Play size={22} fill="white" />
-          </button>
-        ) : (
+    <div
+      ref={boxRef}
+      className={clsx('hs-media relative', !fill && 'mt-3')}
+      style={fill ? { position: 'absolute', inset: 0, border: 0, borderRadius: 0 } : { aspectRatio: String(ratio), width: `min(100%, ${Math.round(440 * ratio)}px)`, background: item.cover ? '#000' : undefined }}
+      data-testid="hs-video-block"
+      data-resources={resources}
+      data-playing={playing ? 'true' : 'false'}
+    >
+      {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: ready ? 1 : 0.5 }} /> : <span className="hs-cover-fallback is-video absolute inset-0" data-testid="hs-cover-placeholder" data-kind="video" />}
+      {src ? (
+        <video
+          ref={videoRef}
+          src={src}
+          muted
+          playsInline
+          loop
+          preload="metadata"
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{ opacity: started ? 1 : 0 }}
+          onPlaying={() => {
+            setStarted(true)
+            setPlaying(true)
+          }}
+          onPause={() => setPlaying(false)}
+          data-testid="hs-feed-video"
+        />
+      ) : null}
+      {ready ? (
+        <button type="button" onClick={open} className="absolute inset-0 flex items-center justify-center" aria-label={t('homestation.media.playVideo', 'Play video')} data-testid="hs-play">
+          {playing ? null : <PlayMark size={fill ? 40 : 56} />}
+        </button>
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center">
           <ResourceOverlay state={resources} objId={item.objId} kind="video" />
-        )}
-      </div>
+        </div>
+      )}
       {ready && duration ? (
-        <span className="absolute bottom-2 right-2 rounded-md px-2 text-[12px] font-medium leading-5 tabular-nums" style={{ background: ON_MEDIA, color: 'white' }}>{formatDuration(duration)}</span>
+        <span className="pointer-events-none absolute bottom-2 left-2 rounded-md px-2 text-[12px] font-medium leading-5 tabular-nums" style={{ background: ON_MEDIA, color: 'white' }}>{formatDuration(duration)}</span>
+      ) : null}
+      {started ? (
+        <button
+          type="button"
+          className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full"
+          style={{ background: ON_MEDIA, color: 'white' }}
+          aria-label={muted ? t('homestation.media.unmute', 'Turn sound on') : t('homestation.media.mute', 'Mute')}
+          aria-pressed={!muted}
+          onClick={event => {
+            event.stopPropagation()
+            setFeedMuted(!muted)
+          }}
+          data-testid="hs-video-mute"
+        >
+          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
       ) : null}
       {ready && resources === 'reachable' ? (
         <span className="absolute left-2 top-2 rounded-md px-2 text-[12px] font-medium leading-5" style={{ background: ON_MEDIA, color: 'white' }} title={t('homestation.resources.reachableHint', 'Not stored on your HomeStation yet; it streams from a reachable holder.')}>
@@ -287,7 +439,9 @@ export function LinkPreview({ item, onOpenLink }: { item: FeedItemView; onOpenLi
       data-testid="hs-link-card"
       aria-label={t('homestation.link.openNamed', 'Open {{host}} in a new tab', { host })}
     >
-      {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="h-auto w-28 flex-shrink-0 object-cover sm:w-36" style={{ borderRight: '1px solid var(--hs-line)' }} /> : null}
+      {item.cover
+        ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="h-auto w-28 flex-shrink-0 object-cover sm:w-36" style={{ borderRight: '1px solid var(--hs-line)' }} />
+        : <span className="flex w-28 flex-shrink-0 sm:w-36" style={{ borderRight: '1px solid var(--hs-line)' }}><LinkPlaceholder url={url} compact /></span>}
       <span className="min-w-0 flex-1 px-4 py-3">
         <span className="line-clamp-2 block text-[15px] font-semibold leading-[22px]">{content?.title}</span>
         {content?.summary ? <span className="mt-1 line-clamp-2 block text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{content.summary}</span> : null}
@@ -307,9 +461,7 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
   const text = content?.text
   const title = content?.title
   const textBlock = text ? (
-    <p className={clsx('hs-post-text mt-1 cursor-pointer whitespace-pre-line', clamp)} onClick={event => { if (!(event.target as Element).closest('a')) onOpen() }}>
-      <LinkifiedText text={text} />
-    </p>
+    <PostText object={item.object} text={text} className={clsx('hs-post-text mt-1 cursor-pointer whitespace-pre-line', clamp)} onClick={event => { if (!(event.target as Element).closest('a')) onOpen() }} />
   ) : null
   const heading = (value: string, clickable: boolean) => <h3 className={clsx('mt-1 text-[17px] font-semibold leading-6', clickable && 'cursor-pointer')} onClick={clickable ? onOpen : undefined}>{value}</h3>
 
@@ -320,7 +472,7 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
       return (
         <>
           {textBlock}
-          {mode !== 'longform' ? <MediaGrid media={item.media} onOpen={onOpen} large={mode === 'image'} /> : null}
+          {mode !== 'longform' ? <MediaGrid media={item.media} large={mode === 'image'} /> : null}
         </>
       )
     case 'video':
@@ -338,15 +490,20 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
           <AudioBlock item={item} resources={resources} />
         </>
       )
-    case 'article':
+    case 'article': {
+      // F4: a long read leads with its cover; without one, its title is set as the cover.
+      const cover = mode === 'longform' ? null : item.cover
+        ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="hs-media mt-3 w-full object-cover" style={{ aspectRatio: '16 / 9' }} />
+        : title ? <TitleCard title={title} className="mt-3" /> : null
       return (
         <div className="cursor-pointer" onClick={onOpen}>
-          {item.cover && mode === 'image' ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="hs-media mt-3 w-full object-cover" style={{ aspectRatio: '16 / 9' }} /> : null}
-          {title ? heading(title, false) : null}
+          {cover}
+          {title && (mode === 'longform' || item.cover) ? <h3 className={clsx('text-[17px] font-semibold leading-6', item.cover && mode !== 'longform' ? 'mt-2' : 'mt-1')}>{title}</h3> : null}
           {content?.summary ? <p className={clsx('hs-post-text mt-1', mode === 'longform' ? 'line-clamp-6' : 'line-clamp-3')} style={{ color: 'var(--hs-text-2)' }}>{content.summary}</p> : null}
           <span className="mt-2 inline-flex items-center gap-1 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}><FileText size={14} />{t('homestation.article.readFull', 'Long read')}</span>
         </div>
       )
+    }
     case 'link':
       return (
         <>
@@ -359,7 +516,7 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
         <>
           {title ? heading(title, false) : null}
           {content?.summary ? <p className="hs-post-text mt-1" style={{ color: 'var(--hs-text-2)' }}>{content.summary}</p> : null}
-          {mode !== 'longform' && item.media.length > 0 ? <MediaGrid media={item.media} onOpen={() => item.object.link && actions.openLink(item.object.link)} /> : null}
+          {mode !== 'longform' && item.media.length > 0 ? <MediaGrid media={item.media} /> : null}
           {item.object.link ? (
             <button type="button" className="hs-btn mt-3" onClick={event => { event.stopPropagation(); actions.openLink(item.object.link!) }} data-testid="hs-product-open">
               <ShoppingBag size={16} />
@@ -375,7 +532,6 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
 
 export function EmbeddedCard({ embedded, onOpen }: { embedded: EmbeddedView; onOpen: (objId: string) => void }) {
   const { t } = useI18n()
-  const now = useNow()
   if (embedded.visibility !== 'visible' || !embedded.item) {
     const text = embedded.visibility === 'not_visible'
       ? t('homestation.embed.notVisible', 'Original not visible — it was shared with a restricted audience you are not part of.')
@@ -412,14 +568,16 @@ export function EmbeddedCard({ embedded, onOpen }: { embedded: EmbeddedView; onO
           <span className="truncate font-semibold">{inner.isPrivateCapture ? inner.capturedFrom : inner.publisher.name}</span>
           <VerificationBadge verification={inner.verification} />
         </span>
-        <span className="tabular-nums" style={{ color: 'var(--cp-muted)' }}>{formatTimeAgo(t, inner.createdAt, now)}</span>
+        <span style={{ color: 'var(--cp-muted)' }}><TimeStamp at={inner.createdAt} /></span>
         <AudienceBadge item={inner} />
         <VersionBadge item={inner} onOpen={onOpen} />
       </div>
       <div className="mt-2 flex gap-3">
         <div className="min-w-0 flex-1">
           {content?.title ? <p className="line-clamp-2 text-[15px] font-semibold leading-[22px]">{content.title}</p> : null}
-          {content?.text || content?.summary ? <p className="line-clamp-3 text-[14px] leading-5" style={{ color: 'var(--hs-text-2)' }}>{content?.text ?? content?.summary}</p> : null}
+          {content?.text
+            ? <PostText object={inner.object} text={content.text} className="line-clamp-3 text-[14px] leading-5 text-[color:var(--hs-text-2)]" />
+            : content?.summary ? <p className="line-clamp-3 text-[14px] leading-5" style={{ color: 'var(--hs-text-2)' }}>{content.summary}</p> : null}
         </div>
         {firstImage ? <MediaThumb objId={firstImage.object} file={firstImage.file} className="hs-media h-16 w-16 flex-shrink-0 object-cover" /> : null}
       </div>
@@ -481,11 +639,12 @@ function TagChip({ tag, objId }: { tag: EffectiveTag; objId: string }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const close = useCallback(() => setAnchor(null), [])
   const generation = GENERATION_TAGS.has(tag.tag)
+  const dimension = tagDimension(tag.tag)
   return (
     <>
       <button
         type="button"
-        className={clsx('hs-tag', generation && 'is-generation', tag.source === 'model' && 'is-inferred')}
+        className={clsx('hs-tag', generation && 'is-generation', tag.source === 'model' && 'is-inferred', dimension !== 'topic' && 'has-icon')}
         title={tag.source === 'model' ? t('homestation.tags.localHint', 'Local classification') : undefined}
         aria-expanded={!!anchor}
         data-testid="hs-tag"
@@ -495,6 +654,7 @@ function TagChip({ tag, objId }: { tag: EffectiveTag; objId: string }) {
           setAnchor(anchor ? null : event.currentTarget)
         }}
       >
+        {dimension === 'person' ? <UserRound size={13} aria-label={t('homestation.tags.person', 'Person')} /> : dimension === 'place' ? <MapPin size={13} aria-label={t('homestation.tags.place', 'Place')} /> : null}
         {tagLabel(t, tag)}
       </button>
       <Popover anchor={anchor} open={!!anchor} onClose={close} align="start" width={320} label={t('homestation.tags.detail', 'Tag details')} testId="hs-tag-detail">
@@ -524,6 +684,14 @@ export function ReasonLine({ view }: { view: CardView }) {
   const close = useCallback(() => setAnchor(null), [])
   const reading = view.reading
   if (!reading) return null
+  if (reading.reason.code === 'own') {
+    return (
+      <p className="hs-provenance" data-testid="hs-reason" data-reason="own">
+        <span className="hs-provenance-dot" aria-hidden="true"><span /></span>
+        <span className="hs-provenance-text truncate">{reasonLabel(t, reading)}</span>
+      </p>
+    )
+  }
   const person = view.item.publisher.kind === 'person' && !view.item.isOwn && view.item.publisher.did
   return (
     <>

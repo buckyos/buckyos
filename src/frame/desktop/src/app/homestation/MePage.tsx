@@ -1,4 +1,4 @@
-import { Bookmark, ChevronRight, Clock, Filter, Inbox, Rss, Send, User } from 'lucide-react'
+import { AtSign, Bookmark, ChevronRight, Clock, FilePen, Filter, Inbox, Rss, ScrollText, Send, User } from 'lucide-react'
 import { useCallback } from 'react'
 import { useI18n } from '../../i18n/provider'
 import { formatCount } from './datamodel/format'
@@ -21,8 +21,11 @@ export function MePage() {
     { page: { name: 'candidates' }, label: t('homestation.nav.catchup', 'Catch up'), hint: t('homestation.me.catchupHint', '{{n}} from people you follow, not in your feed', { n: formatCount(sync.candidates) }), icon: <Inbox size={20} />, testId: 'hs-me-candidates' },
     { page: { name: 'saved', kind: 'bookmark' }, label: t('homestation.nav.bookmarks', 'Bookmarks'), hint: t('homestation.me.bookmarksHint', 'Private by default'), icon: <Bookmark size={20} />, testId: 'hs-me-bookmarks' },
     { page: { name: 'saved', kind: 'read_later' }, label: t('homestation.nav.readLater', 'Read later'), hint: t('homestation.me.readLaterHint', 'Only you can see it'), icon: <Clock size={20} />, testId: 'hs-me-read-later' },
+    { page: { name: 'drafts' }, label: t('homestation.nav.drafts', 'Drafts'), hint: t('homestation.me.draftsHint', 'Saved and scheduled posts'), icon: <FilePen size={20} />, testId: 'hs-me-drafts' },
+    { page: { name: 'mentions' }, label: t('homestation.nav.mentions', 'Mentions'), hint: t('homestation.me.mentionsHint', 'Posts that mention you'), icon: <AtSign size={20} />, testId: 'hs-me-mentions' },
     { page: { name: 'sources' }, label: t('homestation.nav.sources', 'Sources'), hint: t('homestation.me.sourcesHint', '{{n}} sources · {{failing}} with errors', { n: sync.sources, failing: sync.failingSources }), icon: <Rss size={20} />, testId: 'hs-me-sources' },
     { page: { name: 'prefs' }, label: t('homestation.nav.prefsShort', 'Filters & hidden'), hint: t('homestation.me.prefsHint', 'AI-content filters and people you don’t show'), icon: <Filter size={20} />, testId: 'hs-me-prefs' },
+    { page: { name: 'terms' }, label: t('homestation.nav.terms', 'Publishing agreement'), hint: t('homestation.me.termsHint', 'What you keep and what readers may do'), icon: <ScrollText size={20} />, testId: 'hs-me-terms' },
   ]
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="hs-me">

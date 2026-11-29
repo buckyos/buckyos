@@ -6,6 +6,9 @@ import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { useStandalonePage } from '../standalone/context'
 import './homestation.css'
+import './styles/feed.css'
+import './styles/compose.css'
+import './styles/pages.css'
 import { FollowedCandidates } from './candidates/FollowedCandidates'
 import type { ReadingQuery } from './datamodel/types'
 import { ItemDetail } from './detail/ItemDetail'
@@ -19,13 +22,19 @@ import { MePage } from './MePage'
 import { installHomeStationPreviewSource } from './media'
 import { MobileTabBar, NavRail, OwnerButton } from './NavRail'
 import { HsNavContext, useHsNav, type HsNav, type HsPage } from './navContext'
-import { ComposePrefillContext, type HomeStationCompose, type HomeStationLaunch } from './launch'
+import { awaitsWorkCard, ComposePrefillContext, type HomeStationCompose, type HomeStationLaunch } from './launch'
+import { AiwsWorkLaunch } from './publish/aiws/WorkLaunch'
 import { PublicProfileView, type PreviewReader } from './PublicProfileView'
 import { FeedPreferences } from './prefs/FeedPreferences'
 import { MyPublications } from './publish/MyPublications'
-import { PublishComposer } from './publish/PublishComposer'
+import { PublishPage } from './publish/PublishPage'
 import { SavedList } from './saved/SavedList'
 import { SourceManager } from './source/SourceManager'
+import { DraftsPage } from './drafts/DraftsPage'
+import { MentionsPage } from './mentions/MentionsPage'
+import { TermsGateProvider } from './terms/TermsGate'
+import { TermsPage } from './terms/TermsPage'
+import { VersionHistory } from './detail/VersionHistory'
 import { useHomeStationStore, useStoreSelector } from './store/context'
 import { HomeStationStoreProvider } from './store/HomeStationStoreProvider'
 import type { HomeStationStore } from './store/types'
@@ -40,6 +49,15 @@ const OWNER_READER = { kind: 'owner' } as const
 const DEFAULT_QUERY: ReadingQuery = { filter: 'all', topicId: null, search: '', showFiltered: false }
 const selectTopics = (store: HomeStationStore) => store.peekTopics()
 const selectHome = (store: HomeStationStore) => store.peekHome()
+const selectTerms = (store: HomeStationStore) => store.peekTerms()
+
+/** Every arrival counts (the app, a tab, the share dialog's composer): asked until the user agrees (L2). */
+function AppTermsGate({ isDesktop, children }: { isDesktop: boolean; children: React.ReactNode }) {
+  const store = useHomeStationStore()
+  const terms = useStoreSelector(selectTerms)
+  const accept = useCallback((version: number) => store.acceptTerms(version), [store])
+  return <TermsGateProvider acceptance={terms} accept={accept} askOnArrival isDesktop={isDesktop}>{children}</TermsGateProvider>
+}
 
 function PageContent({ page, query, onQueryChange, readingMode, onReadingModeChange, isMobile, header, previewReader, onPreviewReaderChange, showSearch, onCloseSearch }: { page: HsPage; query: ReadingQuery; onQueryChange: (patch: Partial<ReadingQuery>) => void; readingMode: ReadingMode; onReadingModeChange: (mode: ReadingMode) => void; isMobile: boolean; header?: React.ReactNode; previewReader: PreviewReader; onPreviewReaderChange: (reader: PreviewReader) => void; showSearch: boolean; onCloseSearch: () => void }) {
   const { t } = useI18n()
@@ -73,12 +91,15 @@ function PageContent({ page, query, onQueryChange, readingMode, onReadingModeCha
     case 'me':
       return <MePage />
     case 'publish':
-      return (
-        <div className="flex h-full min-h-0 flex-col">
-          <PublishHeader />
-          <ColumnBody><PublishComposer /></ColumnBody>
-        </div>
-      )
+      return <PublishPage page={page} />
+    case 'drafts':
+      return <DraftsPage />
+    case 'mentions':
+      return <MentionsPage />
+    case 'terms':
+      return <TermsPage />
+    case 'versions':
+      return <VersionHistory key={page.objId} objId={page.objId} />
     default:
       return <p className="p-4 text-sm">{t('homestation.state.unknownPage', 'Unknown page')}</p>
   }
@@ -110,12 +131,6 @@ function ProfileHeader() {
     </>
   ) : undefined
   return <PageHeader title={t('homestation.nav.profile', 'My homepage')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} actions={actions} />
-}
-
-function PublishHeader() {
-  const { t } = useI18n()
-  const nav = useHsNav()
-  return <PageHeader title={t('homestation.publish.title', 'New post')} onBack={nav.back} backLabel={t('common.back', 'Back')} />
 }
 
 /** `inTab`: without the tab bar, the places it leads to are here. */
@@ -151,7 +166,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
   const isDesktop = useMediaQuery('(min-width: 769px)')
   const standalone = useStandalonePage()
   const inTab = standalone?.presentation === 'tab'
-  const [pages, setPages] = useState<HsPage[]>(() => (launch ? [{ name: 'feed' }, { name: 'publish' }] : [{ name: 'feed' }]))
+  const [pages, setPages] = useState<HsPage[]>(() => (launch && !awaitsWorkCard(launch) ? [{ name: 'feed' }, { name: 'publish' }] : [{ name: 'feed' }]))
   const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
   const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
   const [query, setQuery] = useState<ReadingQuery>(DEFAULT_QUERY)
@@ -264,43 +279,46 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
         <div className={isDesktop ? 'hs-root hs-shell-desktop relative flex h-full w-full overflow-hidden' : 'hs-root hs-shell-mobile relative flex h-full w-full flex-col overflow-hidden'} style={{ background: isDesktop ? 'var(--hs-page)' : 'var(--hs-column)', cursor: resizing ? 'col-resize' : undefined }} data-testid="homestation" ref={layoutRef}>
           <ToastHost bottom={isDesktop || inTab ? 24 : 72}>
             <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>
-              {isDesktop ? (
-                <>
-                  <NavRail searchOpen={searchOpen} onSearch={toggleSearch} />
-                  <div className="hs-workspace relative h-full min-w-0 flex-1" style={{
-                    '--hs-column-max': `${COLUMN_MAX_WIDTH}px`,
-                    '--hs-context-space': `${infoOpen && docked ? COLUMN_GAP + infoWidth : 0}px`,
-                  } as CSSProperties}>
-                    <main className="flex h-full min-w-0 flex-col">{content}</main>
-                    {infoOpen && docked ? (
-                      <div className="hs-docked-context absolute inset-y-0 flex">
-                        <button
-                          type="button"
-                          className="group relative h-full flex-shrink-0"
-                          style={{ width: COLUMN_GAP, cursor: 'col-resize', touchAction: 'none' }}
-                          aria-label={t('homestation.info.resize', 'Resize context panel')}
-                          onPointerDown={onSplitterDown}
-                          onPointerMove={onSplitterMove}
-                          onPointerUp={onSplitterUp}
-                          onPointerCancel={onSplitterUp}
-                        >
-                          <span className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover:opacity-100" style={{ background: 'var(--hs-line-strong)', opacity: resizing ? 1 : undefined }} />
-                        </button>
-                        <aside className="flex h-full flex-shrink-0 flex-col" style={{ width: infoWidth }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
-                      </div>
+              <AppTermsGate isDesktop={isDesktop}>
+                {isDesktop ? (
+                  <>
+                    <NavRail searchOpen={searchOpen} onSearch={toggleSearch} />
+                    <div className="hs-workspace relative h-full min-w-0 flex-1" style={{
+                      '--hs-column-max': `${COLUMN_MAX_WIDTH}px`,
+                      '--hs-context-space': `${infoOpen && docked ? COLUMN_GAP + infoWidth : 0}px`,
+                    } as CSSProperties}>
+                      <main className="flex h-full min-w-0 flex-col">{content}</main>
+                      {infoOpen && docked ? (
+                        <div className="hs-docked-context absolute inset-y-0 flex">
+                          <button
+                            type="button"
+                            className="group relative h-full flex-shrink-0"
+                            style={{ width: COLUMN_GAP, cursor: 'col-resize', touchAction: 'none' }}
+                            aria-label={t('homestation.info.resize', 'Resize context panel')}
+                            onPointerDown={onSplitterDown}
+                            onPointerMove={onSplitterMove}
+                            onPointerUp={onSplitterUp}
+                            onPointerCancel={onSplitterUp}
+                          >
+                            <span className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover:opacity-100" style={{ background: 'var(--hs-line-strong)', opacity: resizing ? 1 : undefined }} />
+                          </button>
+                          <aside className="flex h-full flex-shrink-0 flex-col" style={{ width: infoWidth }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
+                        </div>
+                      ) : null}
+                    </div>
+                    {infoOpen && !docked ? (
+                      <aside className="absolute inset-y-0 right-0 z-40 flex flex-col pl-4 pr-4" style={{ width: infoWidth + 32, background: 'var(--hs-page)', boxShadow: 'var(--cp-panel-shadow)' }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
                     ) : null}
-                  </div>
-                  {infoOpen && !docked ? (
-                    <aside className="absolute inset-y-0 right-0 z-40 flex flex-col pl-4 pr-4" style={{ width: infoWidth + 32, background: 'var(--hs-page)', boxShadow: 'var(--cp-panel-shadow)' }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <div className="relative min-h-0 flex-1">{content}</div>
-                  {page.name !== 'publish' && !inTab ? <MobileTabBar searchOpen={searchOpen} onSearch={toggleSearch} /> : null}
-                </>
-              )}
-              {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}
+                  </>
+                ) : (
+                  <>
+                    <div className="relative min-h-0 flex-1">{content}</div>
+                    {page.name !== 'publish' && !inTab ? <MobileTabBar searchOpen={searchOpen} onSearch={toggleSearch} /> : null}
+                  </>
+                )}
+                {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}
+                {awaitsWorkCard(launch) ? <AiwsWorkLaunch compose={launch.compose} onReady={compose => { pendingCompose.current = compose; setPages(current => [...current, { name: 'publish' }]) }} /> : null}
+              </AppTermsGate>
             </WindowDialogProvider>
           </ToastHost>
         </div>

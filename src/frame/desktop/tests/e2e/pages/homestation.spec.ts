@@ -24,6 +24,8 @@ async function openHomeStation(page: Page, search = '') {
 }
 
 const card = (page: Page, text: string) => page.getByTestId('hs-card').filter({ hasText: text })
+/** Your own posts and reposts are in the feed too (F1): this one is someone else's. */
+const othersCard = (page: Page, text: string) => card(page, text).filter({ hasNot: page.locator('[data-reason="own"]') })
 
 async function scrollToCard(page: Page, text: string) {
   const target = card(page, text)
@@ -98,14 +100,14 @@ test.describe('HomeStation prototype (architecture v0.6)', () => {
   test('A74 first like explains that likes are public; bookmarks stay private', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
-    const target = card(page, 'New design explorations')
+    const target = othersCard(page, 'New design explorations')
     await target.getByTestId('hs-like').click()
     const notice = page.getByRole('dialog', { name: 'Likes are public' })
     await expect(notice).toBeVisible()
     await expect(notice).toContainText('Bookmarks stay private')
     await page.getByTestId('hs-like-confirm').click()
     await expect(target.getByTestId('hs-like')).toHaveAttribute('aria-pressed', 'true')
-    await card(page, 'Just shipped the new decentralized identity').getByTestId('hs-like').click()
+    await (await scrollToCard(page, 'Just shipped the new decentralized identity')).getByTestId('hs-like').click()
     await expect(page.getByRole('dialog', { name: 'Likes are public' })).toHaveCount(0)
     await openFromMore(page, 'hs-nav-published')
     await page.getByTestId('hs-published-kind-reactions').click()
@@ -153,7 +155,7 @@ test.describe('HomeStation prototype (architecture v0.6)', () => {
     await openFromMore(page, 'hs-nav-bookmarks')
     const saved = page.getByTestId('hs-card').filter({ hasText: 'withdrew this post' })
     await expect(saved.getByTestId('hs-saved-withdrawn')).toBeVisible()
-    await expect(saved).toContainText('Your bookmark is kept.')
+    await expect(saved).toContainText('Only this placeholder and your bookmark record remain.')
     expect(errors).toEqual([])
   })
 
@@ -208,7 +210,8 @@ test.describe('HomeStation prototype (architecture v0.6)', () => {
     await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published' })).toHaveCount(0)
     await page.getByTestId('hs-quick-retry').click()
     await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
-    await expect(card(page, text)).toHaveCount(0)
+    await expect(card(page, text)).toHaveCount(1)
+    await expect(card(page, text).getByTestId('hs-reason')).toHaveAttribute('data-reason', 'own')
     await openFromMore(page, 'hs-nav-published')
     await expect(card(page, text)).toHaveCount(1)
     await expect(card(page, text).getByTestId('hs-publish-status')).toHaveAttribute('data-stage', 'published')
@@ -437,7 +440,7 @@ test.describe('HomeStation on a phone', () => {
       expect(width).toBeLessThanOrEqual(375)
     }
     await noOverflow()
-    const target = card(page, 'New design explorations')
+    const target = othersCard(page, 'New design explorations')
     await target.getByTestId('hs-like').tap()
     await page.getByTestId('hs-like-confirm').tap()
     await expect(target.getByTestId('hs-like')).toHaveAttribute('aria-pressed', 'true')

@@ -75,7 +75,8 @@ export interface FeedItemView {
   isOwn: boolean
 }
 
-export type ReasonCode = 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule'
+/** `own`: one of your own posts, reposts or quotes, merged into your reading feed (F1). */
+export type ReasonCode = 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule' | 'own'
 
 export interface ReasonRef {
   kind: 'source' | 'topic' | 'rule' | 'intent' | 'collector'
@@ -210,6 +211,10 @@ export interface PublishTask {
   delivery?: DeliveryProgress
   error?: string
   createdAt: number
+  /** A scheduled draft's planned time (P5). */
+  scheduledAt?: number
+  /** Published noticeably later than scheduled (the HomeStation was offline at the time). */
+  delayed?: boolean
 }
 
 export type FollowBasis = 'active' | 'friend'
@@ -359,7 +364,8 @@ export interface PortalHome {
   zoneIcon?: string | null
   defaultFeed: string
   zoneFeed: string
-  viewer: { did: Did; user?: string; name?: string; zoneFeedWriter?: boolean } | null
+  /** `terms`: a signed-in zone user's acceptance of the publishing agreement (L2), null until they agree. */
+  viewer: { did: Did; user?: string; name?: string; zoneFeedWriter?: boolean; terms?: TermsAcceptance | null } | null
 }
 
 export interface SyncStatus {
@@ -377,8 +383,14 @@ export interface SavedItem {
   targetState: 'active' | 'withdrawn' | 'updated'
 }
 
+/** A long read's picture: a file of its `cydir`, referenced from the body as `images/<name>`. */
+export interface ArticleImageRef {
+  object: ObjId
+  file?: ndn.FileObjectJson
+}
+
 export type WrappedBody =
-  | { state: 'ready'; markdown: string; file: ndn.FileObjectJson }
+  | { state: 'ready'; markdown: string; file: ndn.FileObjectJson; images?: Record<string, ArticleImageRef> }
   | { state: 'preparing' }
   | { state: 'unavailable'; reason: string }
 
@@ -396,4 +408,59 @@ export const EMPTY_PERSONAL: PersonalState = {
   repost: { on: false, visibility: 'public', delivery: 'none' },
   readLater: false,
   dislike: false,
+}
+
+/** One version of an entry as this reader can know it (E4), oldest first. */
+export interface VersionInfo {
+  objId: ObjId
+  /** 1-based position among the entry's known versions. */
+  version: number
+  /** Publication time (ms). */
+  iat: number
+  /** This HomeStation holds the version (readers always keep what they fetched). */
+  held: boolean
+  current: boolean
+  /** Owner only: the author's HomeStation no longer provides it to others (an edit chose “don’t publish history”). */
+  hidden?: boolean
+}
+
+/** Acceptance of the BuckyOS HomeStation publishing agreement (L3). */
+export interface TermsAcceptance {
+  version: number
+  acceptedAt: number
+}
+
+export type DraftMode = 'post' | 'article'
+export type DraftState = 'draft' | 'scheduled' | 'failed'
+
+/** What a draft keeps: the composer's input (may be incomplete), its mode and an optional publish time. */
+export interface DraftInput {
+  mode: DraftMode
+  input: import('./inputs').PublishInput
+  scheduleAt?: number | null
+}
+
+export interface DraftView {
+  id: string
+  mode: DraftMode
+  input: import('./inputs').PublishInput
+  createdAt: number
+  updatedAt: number
+  scheduleAt?: number
+  state: DraftState
+  error?: string
+  /** The intent key the draft publishes with: the same key never makes a second post (P5). */
+  publishKey: string
+}
+
+/** A post that @-mentions you (P10): delivered to your HomeStation, not to your feed. */
+export interface MentionItem {
+  objId: ObjId
+  at: number
+  from: Did
+}
+
+export interface MentionPage {
+  items: MentionItem[]
+  nextCursor: string | null
 }

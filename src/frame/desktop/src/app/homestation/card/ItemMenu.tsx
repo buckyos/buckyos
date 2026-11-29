@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  History,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -19,6 +20,7 @@ import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import type { CardView } from '../datamodel/types'
+import { useHsNav } from '../navContext'
 import { useHomeStationStore } from '../store/context'
 import { Menu, type MenuItemSpec } from '../ui/Popover'
 import { ReasonDetail } from './ReasonDetail'
@@ -33,6 +35,7 @@ export const ItemMenu = forwardRef<ItemMenuHandle, { view: CardView; allowOwnerA
   const store = useHomeStationStore()
   const actions = useItemActions()
   const dialog = useWindowDialog()
+  const nav = useHsNav()
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
 
@@ -43,19 +46,22 @@ export const ItemMenu = forwardRef<ItemMenuHandle, { view: CardView; allowOwnerA
     const list: MenuItemSpec[] = []
     const entry = item.entry
     if (item.isOwn && allowOwnerActions && entry && entry.state !== 'withdrawn' && !item.isPrivateCapture) {
-      const text = item.object.content?.text
-      if (text !== undefined && item.contentType !== 'reaction') {
-        list.push({ id: 'edit', label: t('homestation.menu.edit', 'Edit (publish a new version)'), icon: <Pencil size={16} />, onSelect: () => void actions.edit(entry.entry, text) })
+      if (item.object.kind === 'post' ? !item.object.wraps || !!item.object.content : item.object.comment_type === 'text' || item.object.comment_type === 'quote') {
+        list.push({ id: 'edit', label: t('homestation.menu.edit', 'Edit (publish a new version)'), icon: <Pencil size={16} />, onSelect: () => void actions.edit(view) })
       }
       list.push({ id: 'audience', label: t('homestation.menu.audience', 'Change audience'), icon: <UsersRound size={16} />, onSelect: () => void actions.changeAudience(entry.entry, item.audience.spec) })
       list.push({ id: 'withdraw', label: t('homestation.menu.withdraw', 'Withdraw'), hint: t('homestation.menu.withdrawHint', 'Copies already delivered can’t be recalled'), icon: <Trash2 size={16} />, danger: true, onSelect: () => void actions.withdraw(entry.entry) })
+    }
+    if (entry && entry.versionCount > 1) {
+      list.push({ id: 'versions', label: t('homestation.menu.versions', 'Edit history'), hint: t('homestation.menu.versionsHint', '{{n}} versions', { n: entry.versionCount }), icon: <History size={16} />, testId: 'hs-menu-versions', onSelect: () => nav.navigate({ name: 'versions', objId: item.objId }) })
     }
     if (item.isPrivateCapture) {
       list.push(view.sharedAs
         ? { id: 'shared', label: t('homestation.menu.alreadyShared', 'Already shared to your homepage'), icon: <Share2 size={16} />, disabled: true, onSelect: () => {} }
         : { id: 'share', label: t('homestation.menu.share', 'Share to my homepage'), hint: t('homestation.menu.shareHint', 'Private captures are not published until you share them'), icon: <Share2 size={16} />, onSelect: () => void actions.shareCapture(view) })
     }
-    if (reading) {
+    const ownReading = reading?.reason.code === 'own'
+    if (reading && !ownReading) {
       list.push({
         id: 'why',
         label: t('homestation.menu.why', 'Why am I seeing this?'),
@@ -70,7 +76,7 @@ export const ItemMenu = forwardRef<ItemMenuHandle, { view: CardView; allowOwnerA
         list.push({ id: `mute-${group.id}`, label: t('homestation.menu.muteGroup', 'Don’t show the group “{{name}}”', { name: group.name }), icon: <EyeOff size={16} />, onSelect: () => void actions.mute({ kind: 'group', groupId: group.id, name: group.name }) })
       }
     }
-    if (reading) {
+    if (reading && !ownReading) {
       list.push({ id: 'less', label: t('homestation.menu.lessLike', 'Show less like this'), icon: <ThumbsDown size={16} />, onSelect: () => void actions.lessLike(view) })
       if (reading.effectiveTags.length > 0) {
         list.push({
@@ -98,7 +104,7 @@ export const ItemMenu = forwardRef<ItemMenuHandle, { view: CardView; allowOwnerA
     if (original) list.push({ id: 'original', label: t('homestation.menu.original', 'View original'), hint: original, icon: <ExternalLink size={16} />, onSelect: () => actions.openLink(original) })
     list.push({ id: 'copy', label: t('homestation.menu.copyId', 'Copy object ID'), hint: item.objId, icon: <Copy size={16} />, onSelect: () => void actions.copyObjId(item.objId) })
     return list
-  }, [actions, allowOwnerActions, dialog, store, t, view])
+  }, [actions, allowOwnerActions, dialog, nav, store, t, view])
 
   return (
     <>

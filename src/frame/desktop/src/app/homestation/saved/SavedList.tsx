@@ -38,7 +38,7 @@ export function SavedList({ kind }: { kind: 'bookmark' | 'read_later' }) {
     <div className="flex h-full min-h-0 flex-col" data-testid={`hs-saved-${kind}`}>
       <PageHeader title={title} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} />
       <ColumnBody>
-        <p className={nav.isDesktop ? 'px-6 py-4 text-[13px] leading-5' : 'px-4 py-4 text-[13px] leading-5'} style={{ color: 'var(--cp-muted)', borderBottom: '1px solid var(--hs-line)' }}>{kind === 'bookmark' ? t('homestation.saved.bookmarkSubtitle', 'Private unless you make one public. Kept even if the author withdraws the post.') : t('homestation.saved.laterSubtitle', 'Only you can see this list.')}</p>
+        <p className={nav.isDesktop ? 'px-6 py-4 text-[13px] leading-5' : 'px-4 py-4 text-[13px] leading-5'} style={{ color: 'var(--cp-muted)', borderBottom: '1px solid var(--hs-line)' }}>{kind === 'bookmark' ? t('homestation.saved.bookmarkNote', 'Private unless you make one public. If an author withdraws a post, its copy is deleted and only your bookmark record stays.') : t('homestation.saved.laterSubtitle', 'Only you can see this list.')}</p>
         {swr.isLoading ? <ListSkeleton rows={2} /> : null}
         {swr.error ? <ErrorState onRetry={() => void mutate()} /> : null}
         {swr.data && swr.data.length === 0 ? <EmptyState icon={kind === 'bookmark' ? <Bookmark size={28} /> : <Clock size={28} />} title={kind === 'bookmark' ? t('homestation.saved.emptyBookmarks', 'No bookmarks yet') : t('homestation.saved.emptyLater', 'Nothing saved for later')} /> : null}

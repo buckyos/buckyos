@@ -113,6 +113,7 @@ impl Station {
                     link: None,
                     publication_category: None,
                     base_on: None,
+                    mentions: None,
                 };
                 if comment_type == CommentType::Repost {
                     obj.wraps = Some(target.obj_id.clone());
@@ -224,6 +225,7 @@ impl Station {
                 link: None,
                 publication_category: None,
                 base_on: None,
+                mentions: None,
             };
             let body = obj.to_value();
             let (bid, _) = obj_id_of(OBJ_TYPE_FEED, &body).map_err(bad)?;
@@ -314,7 +316,7 @@ impl Station {
     }
 
     /// Quote: an independent publication wrapping the target, with its own entry (E13).
-    pub async fn quote(&self, obj_id: &str, text: &str, audience: AudienceSpec) -> HsResult<Published> {
+    pub async fn quote(&self, obj_id: &str, text: &str, audience: AudienceSpec, mentions: &[String]) -> HsResult<Published> {
         let target = self.target_info(obj_id).await?;
         self.check_repostable(&target).await?;
         audience.validate().map_err(bad)?;
@@ -322,6 +324,8 @@ impl Station {
         if text.is_empty() || text.chars().count() > 2000 {
             return Err(bad("homestation.validation.commentEmpty"));
         }
+        crate::publish::validate_mention_input(mentions)?;
+        let mentions = crate::publish::mentions_of(mentions);
         let entry = self.own_entry(EntryNamespace::Feed, &new_id("q"));
         let obj = FeedObject {
             kind: FeedKind::Comment,
@@ -330,7 +334,7 @@ impl Station {
             iat: now_s(),
             nonce: Some(new_id("n")),
             entry: Some(entry.clone()),
-            content: Some(FeedContent { content_type: ContentType::Text, text: Some(text.to_string()), title: None, summary: None, cover: None, media: vec![] }),
+            content: Some(FeedContent::new(ContentType::Text, Some(text.to_string()))),
             wraps: Some(target.obj_id.clone()),
             references: vec![],
             tags: vec![],
@@ -338,6 +342,7 @@ impl Station {
             link: None,
             publication_category: None,
             base_on: None,
+            mentions: mentions.clone(),
         };
         let published = self
             .publish_version(NewVersion {
@@ -350,7 +355,10 @@ impl Station {
                 claims: obj.to_value(),
             })
             .await?;
-        let recipients = self.interaction_recipients(&target, &audience, EntryKind::Quote).await?;
+        let mut recipients = self.interaction_recipients(&target, &audience, EntryKind::Quote).await?;
+        recipients.extend(self.mention_recipients(&audience, &mentions.map(|m| m.dids).unwrap_or_default()).await?);
+        recipients.sort();
+        recipients.dedup();
         let objects = vec![published.obj_id.clone().unwrap(), published.head_obj_id.clone()];
         self.enqueue_delivery(Some(&entry), &objects, &recipients, None, !audience.is_public()).await?;
         if target.publisher != self.cfg.owner {
@@ -362,12 +370,14 @@ impl Station {
 
     /// Text comment: the commenter's own publication; on a restricted target its audience is
     /// fixed to the author (§4.5, A71).
-    pub async fn comment(&self, obj_id: &str, text: &str) -> HsResult<(Published, AudienceSpec)> {
+    pub async fn comment(&self, obj_id: &str, text: &str, mentions: &[String]) -> HsResult<(Published, AudienceSpec)> {
         let target = self.target_info(obj_id).await?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 1000 {
             return Err(bad("homestation.validation.commentEmpty"));
         }
+        crate::publish::validate_mention_input(mentions)?;
+        let mentions = crate::publish::mentions_of(mentions);
         if target.withdrawn {
             return Err(HsError::Conflict("the target was withdrawn".into()));
         }
@@ -390,7 +400,7 @@ impl Station {
             iat: now_s(),
             nonce: Some(new_id("n")),
             entry: Some(entry.clone()),
-            content: Some(FeedContent { content_type: ContentType::Text, text: Some(text.to_string()), title: None, summary: None, cover: None, media: vec![] }),
+            content: Some(FeedContent::new(ContentType::Text, Some(text.to_string()))),
             wraps: None,
             references: vec![FeedReference { relation: "comment_on".into(), object_id: target.obj_id.clone() }],
             tags: vec![],
@@ -398,6 +408,7 @@ impl Station {
             link: None,
             publication_category: None,
             base_on: None,
+            mentions: mentions.clone(),
         };
         let published = self
             .publish_version(NewVersion {
@@ -410,7 +421,10 @@ impl Station {
                 claims: obj.to_value(),
             })
             .await?;
-        let recipients = self.interaction_recipients(&target, &audience, EntryKind::Comment).await?;
+        let mut recipients = self.interaction_recipients(&target, &audience, EntryKind::Comment).await?;
+        recipients.extend(self.mention_recipients(&audience, &mentions.map(|m| m.dids).unwrap_or_default()).await?);
+        recipients.sort();
+        recipients.dedup();
         let objects = vec![published.obj_id.clone().unwrap(), published.head_obj_id.clone()];
         self.enqueue_delivery(Some(&entry), &objects, &recipients, None, !audience.is_public()).await?;
         if target.publisher != self.cfg.owner {

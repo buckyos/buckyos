@@ -196,10 +196,20 @@ export class TemplateFailure extends Error {
   }
 }
 
-export type DemoKind = 'quarterly' | 'film'
+// ---- the long read (HomeStation UI 改进 P3): one flow page holding one rich text Block headed by the title
+
+export function longReadCommits(title: string): DemoCommit[] {
+  return [{ message: aiwsT('aiworkspace.shell.new.canvas.editLabel', { name: title }), operations: [
+    ...surface('sf-longread', title, 'a', 'flow'),
+    { op: 'entity.create', entity_id: 'longread', type_id: 'buckyos.richtext', parent_id: 'sf-longread-content', order_key: 'a', name: title, payload: { content: { type: 'doc', content: [text('longread-title', title, 'heading', 1)] } } },
+    { op: 'entity.create', entity_id: 'blk-longread', type_id: 'buckyos.cell', parent_id: 'sf-longread', order_key: 'a', payload: { view: { type: 'richtext' }, source_ref: { entity_id: 'longread' } } },
+  ] }]
+}
+
+export type DemoKind = 'quarterly' | 'film' | 'longread'
 
 export async function createDemoWorkspace(client: AiwsClient, kind: DemoKind, title: string): Promise<WorkspaceSummary> {
-  const commits = kind === 'quarterly' ? quarterlyDemoCommits() : filmDemoCommits()
+  const commits = kind === 'quarterly' ? quarterlyDemoCommits() : kind === 'film' ? filmDemoCommits() : longReadCommits(title)
   const workspace = unwrap(await client.wsCreate(title))
   for (const [index, commit] of commits.entries()) {
     try {

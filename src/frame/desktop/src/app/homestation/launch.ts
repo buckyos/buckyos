@@ -1,18 +1,29 @@
 import { createContext } from 'react'
 import { z } from 'zod'
 
-/** Launch parameters of HomeStation: a new post, empty or pre-filled by the system share dialog (`sysdlg/share`). */
+/** Launch parameters of HomeStation: a new post, empty or pre-filled by the system share dialog (`sysdlg/share`, with its
+ * share record `shareId`) or by AI Workspace's “发布到 HomeStation” (`work`, no share record). */
 export const homeStationLaunchSchema = z.union([z.object({ newPost: z.literal(true) }), z.object({
   compose: z.object({
-    shareId: z.string().min(1),
+    shareId: z.string().min(1).optional(),
     attachments: z.array(z.object({ kind: z.enum(['image', 'video', 'audio']), name: z.string().min(1).max(200), object: z.string().min(1), status: z.literal('uploaded') })).max(9).optional(),
-    link: z.object({ url: z.string().url(), title: z.string().min(1).max(120), summary: z.string().max(280).optional() }).optional(),
+    link: z.object({ url: z.string().url(), title: z.string().min(1).max(120), summary: z.string().max(280).optional(), cover: z.string().min(1).optional() }).optional(),
     text: z.string().max(2000).optional(),
+    /** `work`: the link is an AI workspace or canvas shared from AI Workspace (P3, P8). */
+    category: z.literal('work').optional(),
+    /** The workspace (and canvas) the link names: HomeStation makes the card's summary and cover from it before the
+     * composer opens, unless `link.cover` is already there. */
+    work: z.object({ workspaceId: z.string().min(1), surfaceId: z.string().min(1).optional() }).optional(),
   }),
 })])
 
 export type HomeStationLaunch = z.infer<typeof homeStationLaunchSchema>
 export type HomeStationCompose = Extract<HomeStationLaunch, { compose: unknown }>['compose']
+
+/** The launch's post still waits for its work card (summary, cover) from AI Workspace. */
+export function awaitsWorkCard(launch: HomeStationLaunch | undefined): launch is Extract<HomeStationLaunch, { compose: unknown }> {
+  return Boolean(launch && 'compose' in launch && launch.compose.work && !launch.compose.link?.cover)
+}
 
 /** The pending pre-filled post: full composers start from it until a post is published. */
 export const ComposePrefillContext = createContext<{ peek: () => HomeStationCompose | null; clear: () => void }>({ peek: () => null, clear: () => {} })

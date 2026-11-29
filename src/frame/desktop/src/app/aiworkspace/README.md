@@ -26,6 +26,9 @@ links.ts                  the only definition of the addresses: `https://aiws-<i
 launch.ts                 going to a workspace's origin signed in (Control Panel `auth.prepare_app_launch { service_id: 'aiworkspace' }`)
 ui/controls/              Block-controls (the mind map): registry, folds, node measuring — see "Block-controls" below
 ui/extensions/            HTML / declarative hosts, and extension controls (dialog, instance form, home sources, define as control) — see "Extension controls"
+ui/homestation/           a workspace or canvas as a HomeStation work card (HomeStation UI 改进 P3, P8): work.ts reads its address,
+                          title, summary, cover (`config.cover`, else a PNG of the canvas through print.package → media.page) and makes
+                          the long-read template; publish.ts is “发布到 HomeStation…” (collaboration menu, share panel)
 ui/print/                 导出可打印 PDF: the entry conditions, the dialog, generating (print.package → Workflow media.page) and saving, the
                           workspace's print fonts — see "Printing" below
 print/renderer/           the print renderer the print package carries (aiws-print/ of the build) — see "Printing" below

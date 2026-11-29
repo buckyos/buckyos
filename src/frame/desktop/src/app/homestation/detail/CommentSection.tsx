@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, History, Lock, MessageCircle } from 'lucide-
 import { useCallback, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import useSWR from 'swr'
-import { LinkifiedText } from '../../../components/conversation/history/MessageMarkdown'
+import { PostText } from '../card/PostText'
 import { useI18n } from '../../../i18n/provider'
 import { VerificationBadge } from '../card/parts'
 import { formatCount, formatDateTime, formatTimeAgo, viewLabel } from '../datamodel/format'
@@ -12,17 +12,23 @@ import type { CardView, CommentView, StatsViewKey } from '../datamodel/types'
 import type { CommentTypeFilter, HomeStationStore } from '../store/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore, useNow, useStoreRevalidate, useStoreSelector } from '../store/context'
+import type { Did } from '../protocol/feed'
+import { unseenMentions } from '../publish/audience'
+import { UnseenMentionsNote } from '../publish/dialogs'
+import { useRequireTerms } from '../terms/useTerms'
 import { EmojiPickerButton } from '../ui/EmojiPickerButton'
+import { MentionTextarea } from '../ui/MentionTextarea'
+import { mentionsInText, type MentionPick } from '../ui/mentions'
 import { Avatar, EmptyState, ErrorState, ListSkeleton } from '../ui/primitives'
 import { useToast } from '../ui/toastContext'
 
 const selectCollector = (store: HomeStationStore) => store.peekCollector()
 const selectOwner = (store: HomeStationStore) => store.peekIdentity(store.owner)
 
-function CommentRow({ comment, view }: { comment: CommentView; view: StatsViewKey }) {
+/** `openVersion`: the reader holds the version an old comment was written on, or its author provides it (E4). */
+function CommentRow({ comment, view, openVersion }: { comment: CommentView; view: StatsViewKey; openVersion?: () => void }) {
   const { t } = useI18n()
   const now = useNow()
-  const nav = useHsNav()
   const [open, setOpen] = useState(false)
   const text = comment.item.object.content?.text
   const kindLabel = comment.commentType === 'like' ? t('homestation.action.liked', 'liked') : comment.commentType === 'repost' ? t('homestation.action.reposted', 'reposted') : comment.commentType === 'quote' ? t('homestation.action.quoted', 'quoted') : null
@@ -43,10 +49,12 @@ function CommentRow({ comment, view }: { comment: CommentView; view: StatsViewKe
           </span>
           {kindLabel ? <span style={{ color: 'var(--cp-muted)' }}>{kindLabel}</span> : null}
           <span className="tabular-nums" style={{ color: 'var(--cp-muted)' }}>{formatTimeAgo(t, comment.item.createdAt, now)}</span>
-          {comment.onOldVersion ? <span className="hs-badge is-warning" data-testid="hs-old-version"><History size={14} />{t('homestation.comments.oldVersion', 'On an earlier version (v{{n}})', { n: comment.targetVersion })}</span> : null}
+          {comment.onOldVersion ? (openVersion
+            ? <button type="button" className="hs-badge is-warning" onClick={openVersion} title={t('homestation.comments.openVersion', 'Open the version it was written on')} data-testid="hs-old-version" data-openable="true"><History size={14} />{t('homestation.comments.onVersion', 'On version {{n}}', { n: comment.targetVersion })}</button>
+            : <span className="hs-badge is-warning" title={t('homestation.comments.versionNotHeld', 'Your HomeStation doesn’t hold that version and its author no longer provides it.')} data-testid="hs-old-version" data-openable="false"><History size={14} />{t('homestation.comments.onVersion', 'On version {{n}}', { n: comment.targetVersion })}</span>) : null}
           {comment.item.audience.restricted ? <span className="hs-badge"><Lock size={12} />{t('homestation.comments.authorOnly', 'Visible to the author only')}</span> : null}
         </div>
-        {text ? <p className="hs-post-text mt-1 whitespace-pre-line"><LinkifiedText text={text} /></p> : null}
+        {text ? <PostText object={comment.item.object} text={text} className="hs-post-text mt-1 whitespace-pre-line" /> : null}
         {view === 'local' && !comment.listedByAuthor ? (
           <p className="mt-1 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="hs-not-in-author-view">{t('homestation.comments.notInAuthorView', 'The author’s view doesn’t list this comment right now.')}</p>
         ) : null}
@@ -57,11 +65,6 @@ function CommentRow({ comment, view }: { comment: CommentView; view: StatsViewKe
         {open ? (
           <ul className="mt-1 space-y-1 pl-4 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="hs-comment-paths">
             {comment.sourcePaths.map(path => <li key={`${path.kind}-${path.label}`}>{pathLabel(path.kind, path.label)}</li>)}
-            {comment.onOldVersion ? (
-              <li>
-                <button type="button" className="hs-link" onClick={() => nav.openDetail(comment.targetObjId)}>{t('homestation.comments.openVersion', 'Open the version it was written on')}</button>
-              </li>
-            ) : null}
           </ul>
         ) : null}
       </div>
@@ -75,13 +78,28 @@ function CommentComposer({ view }: { view: CardView }) {
   const store = useHomeStationStore()
   const toast = useToast()
   const nav = useHsNav()
+  const requireTerms = useRequireTerms()
   const form = useForm<CommentInput>({ resolver: zodResolver(commentInputSchema), defaultValues: { text: '' } })
   const textField = form.register('text')
+  const [picked, setPicked] = useState<MentionPick[]>([])
+  const [dropped, setDropped] = useState<Did[]>([])
+  const [unseen, setUnseen] = useState<Did[]>([])
   const restricted = view.item.audience.restricted
   const error = form.formState.errors.text?.message
   const submit = form.handleSubmit(async values => {
-    const result = await store.comment(view.item.objId, values.text)
+    const mentions = mentionsInText(values.text, picked).filter(did => !dropped.includes(did))
+    // a comment on a restricted post goes to its author only; otherwise it has the default audience
+    const audience = restricted && view.item.publisher.did ? { kind: 'dids' as const, dids: [view.item.publisher.did] } : store.peekSettings().defaultAudience
+    const missing = unseenMentions(audience, mentions, store.peekGroups(), store.owner)
+    if (missing.length) {
+      setUnseen(missing)
+      return
+    }
+    if (!await requireTerms()) return
+    const result = await store.comment(view.item.objId, values.text, mentions)
     form.reset({ text: '' })
+    setPicked([])
+    setDropped([])
     toast({
       text: result.audience.kind === 'dids'
         ? t('homestation.comments.postedAuthorOnly', 'Comment published to the author only. It won’t appear on your public homepage.')
@@ -101,8 +119,9 @@ function CommentComposer({ view }: { view: CardView }) {
       <div className="flex items-start gap-3">
         <Avatar identity={owner} size={36} />
         <div className="min-w-0 flex-1">
-          <textarea
-            {...textField}
+          <MentionTextarea
+            field={textField}
+            onMention={person => setPicked(current => [...current.filter(entry => entry.did !== person.did), person])}
             rows={2}
             className="block w-full resize-none bg-transparent py-[7px] text-[15px] leading-[22px] outline-none placeholder:text-[color:var(--cp-muted)]"
             placeholder={t('homestation.comments.placeholder', 'Write a comment — it’s published as your own post')}
@@ -117,6 +136,16 @@ function CommentComposer({ view }: { view: CardView }) {
         </button>
       </div>
       {error ? <p className="mt-1 pl-12 text-[13px]" role="alert" style={{ color: 'var(--hs-danger-ink)' }}>{t(error, 'Write something first.')}</p> : null}
+      {unseen.length ? (
+        <UnseenMentionsNote
+          names={unseen.map(did => store.peekIdentity(did).name)}
+          canAdd={false}
+          onRemove={() => {
+            setDropped(current => [...current, ...unseen])
+            setUnseen([])
+          }}
+        />
+      ) : null}
     </form>
   )
 }
@@ -137,6 +166,8 @@ export function CommentSection({ view: card }: { view: CardView }) {
   const data = swr.data
   const current = data?.comments.filter(comment => !comment.onOldVersion) ?? []
   const older = data?.comments.filter(comment => comment.onOldVersion) ?? []
+  const versions = useSWR(older.length > 0 ? ['hs-versions', store.id, objId] : null, () => store.listVersions(objId), { revalidateOnFocus: false, shouldRetryOnError: false })
+  const known = new Set(versions.data?.map(version => version.objId))
   const views: StatsViewKey[] = owner ? ['local', 'author', ...(collector ? [`collector:${collector.id}` as const] : [])] : ['author']
   const types: { id: CommentTypeFilter; label: string }[] = [
     { id: 'text', label: t('homestation.comments.typeText', 'Comments') },
@@ -193,7 +224,7 @@ export function CommentSection({ view: card }: { view: CardView }) {
             <History size={14} />
             {t('homestation.comments.olderTitle', 'On earlier versions ({{n}}) — they don’t endorse this version', { n: older.length })}
           </p>
-          <ul style={{ borderTop: '1px solid var(--hs-line)' }}>{older.map(comment => <CommentRow key={comment.objId} comment={comment} view={view} />)}</ul>
+          <ul style={{ borderTop: '1px solid var(--hs-line)' }}>{older.map(comment => <CommentRow key={comment.objId} comment={comment} view={view} openVersion={known.has(comment.targetObjId) ? () => nav.openDetail(comment.targetObjId) : undefined} />)}</ul>
         </div>
       ) : null}
     </section>

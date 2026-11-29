@@ -8,6 +8,7 @@ import { reasonLabel } from './card/labels'
 import { ResourceOverlay, VerificationBadge } from './card/parts'
 import { formatCount } from './datamodel/format'
 import type { CardView, ReadingQuery } from './datamodel/types'
+import { feedMuted, resumeVideo, useReducedMotion, useSuspendFeedPlayback } from './feed/playback'
 import { useReadingList } from './feed/useReadingList'
 import { fileSourceRef } from './media'
 import { MediaThumb } from './MediaThumb'
@@ -48,6 +49,26 @@ function ArticlePages({ view, page, onPages }: { view: CardView; page: number; o
   )
 }
 
+/** The feed player's rules here too (F2): the current video starts muted where the card left it, unless motion is reduced. */
+function ImmersiveVideo({ view, onClose }: { view: CardView; onClose: () => void }) {
+  const { item } = view
+  const ref = useRef<HTMLDivElement>(null)
+  const reduced = useReducedMotion()
+  const started = useRef(false)
+  const wraps = item.object.wraps!
+  const onReady = () => {
+    const video = ref.current?.querySelector('video')
+    if (started.current || !video) return
+    started.current = true
+    resumeVideo(wraps, video, { muted: feedMuted(), autoplay: !reduced })
+  }
+  return (
+    <div ref={ref} className="h-full w-full">
+      <ContentPreview source={fileSourceRef(wraps, item.wrappedFile, item.object.content?.title)} variant="inline" uiMode="auto" fitMode="contain" onRequestExit={onClose} onReady={onReady} />
+    </div>
+  )
+}
+
 function ImmersiveItem({ objId, subIndex, onSubCount, onClose }: { objId: string; subIndex: number; onSubCount: (count: number) => void; onClose: () => void }) {
   const { t } = useI18n()
   const view = useCardView(objId)
@@ -67,7 +88,7 @@ function ImmersiveItem({ objId, subIndex, onSubCount, onClose }: { objId: string
     return (
       <div className="relative flex h-full w-full items-center justify-center" data-testid="hs-immersive-video" data-resources={resources}>
         {ready && item.object.wraps ? (
-          <ContentPreview source={fileSourceRef(item.object.wraps, item.wrappedFile, item.object.content?.title)} variant="inline" uiMode="auto" fitMode="contain" onRequestExit={onClose} />
+          <ImmersiveVideo view={view} onClose={onClose} />
         ) : (
           <>
             {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="max-h-full max-w-full object-contain opacity-[0.45]" /> : null}
@@ -115,6 +136,7 @@ export function ImmersiveMode({ query, onClose }: { query: ReadingQuery; onClose
   const safeIndex = Math.min(index, Math.max(objIds.length - 1, 0))
   const currentId = objIds[safeIndex]
   const view = useCardView(currentId ?? '')
+  useSuspendFeedPlayback()
 
   useEffect(() => {
     if (hasMore && !isLoadingMore && objIds.length > 0 && safeIndex >= objIds.length - 2) loadMore()

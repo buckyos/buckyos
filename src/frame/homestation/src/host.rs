@@ -525,7 +525,13 @@ impl Host {
                 "defaultFeed": self.default_feed().await,
                 "zoneFeed": ZONE_FEED,
                 "viewer": match &me {
-                    Some(u) => json!({ "did": u.did, "user": u.user, "name": u.name, "zoneFeedWriter": self.zone_feed_writer(&u.user).await }),
+                    Some(u) => {
+                        let terms = match self.station(&u.user).await? {
+                            Some(station) => station.settings().await?.terms,
+                            None => None,
+                        };
+                        json!({ "did": u.did, "user": u.user, "name": u.name, "zoneFeedWriter": self.zone_feed_writer(&u.user).await, "terms": terms })
+                    }
                     None => match viewer.did() {
                         Some(did) => json!({ "did": did }),
                         None => Value::Null,

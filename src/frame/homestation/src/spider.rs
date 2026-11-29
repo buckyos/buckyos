@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
+/// Largest preview picture taken from a page (`og:image`, F4).
+const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 const MAX_ITEMS_PER_CRAWL: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -140,6 +142,10 @@ pub struct PagePreview {
     pub summary: String,
     pub feed_url: Option<String>,
     pub site_name: Option<String>,
+    /// The page's `og:image` (or `twitter:image`), absolute.
+    pub image_url: Option<String>,
+    /// That picture stored as a `cyfile` in `scratch`.
+    pub cover: Option<String>,
 }
 
 pub fn preview_of_html(html: &str, base: &str) -> PagePreview {
@@ -154,6 +160,9 @@ pub fn preview_of_html(html: &str, base: &str) -> PagePreview {
             "og:title" | "twitter:title" if preview.title.is_empty() => preview.title = truncate(&content, 120),
             "og:description" | "description" | "twitter:description" if preview.summary.is_empty() => preview.summary = truncate(&content, 280),
             "og:site_name" => preview.site_name = Some(content),
+            "og:image" | "og:image:url" | "og:image:secure_url" | "twitter:image" | "twitter:image:src" if preview.image_url.is_none() => {
+                preview.image_url = url::Url::parse(base).ok().and_then(|b| b.join(content.trim()).ok()).map(|u| u.to_string()).filter(|u| is_http_url(u));
+            }
             _ => {}
         }
     }
@@ -199,7 +208,50 @@ impl Station {
         if preview.title.is_empty() {
             preview.title = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| url.to_string());
         }
+        if let Some(image) = preview.image_url.clone() {
+            match self.fetch_cover(&image).await {
+                Ok(cover) => preview.cover = Some(cover),
+                Err(e) => log::info!("preview picture {image} of {url} not taken: {e}"),
+            }
+        }
         Ok(preview)
+    }
+
+    /// The page's preview picture as a `cyfile` (URLs are not content references, §5.5):
+    /// images only, at most 5 MiB, kept in `scratch` until a post binds it.
+    async fn fetch_cover(&self, url: &str) -> HsResult<String> {
+        let response = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| HsError::Unavailable(format!("fetch {url}: {e}")))?;
+        if !response.status().is_success() {
+            return Err(HsError::Unavailable(format!("fetch {url}: HTTP {}", response.status())));
+        }
+        let mime = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().split(';').next().unwrap_or_default().trim().to_lowercase();
+        if !mime.starts_with("image/") {
+            return Err(HsError::Unavailable(format!("not an image: {mime}")));
+        }
+        if response.content_length().unwrap_or(0) as usize > MAX_COVER_BYTES {
+            return Err(HsError::Unavailable("picture too large".into()));
+        }
+        let mut data = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response.chunk().await.map_err(|e| HsError::Unavailable(e.to_string()))? {
+            data.extend_from_slice(&chunk);
+            if data.len() > MAX_COVER_BYTES {
+                return Err(HsError::Unavailable("picture too large".into()));
+            }
+        }
+        if data.is_empty() {
+            return Err(HsError::Unavailable("empty picture".into()));
+        }
+        let ext = mime.strip_prefix("image/").unwrap_or("img").split('+').next().unwrap_or("img").replace("jpeg", "jpg");
+        let name = format!("cover.{ext}");
+        let (id, _) = self.store_file(&format!("covers/{}/{name}", new_id("c")), &name, &mime, data, Value::Null).await?;
+        Ok(id)
     }
 
     /// Crawl an RSS or website source into private captures.
@@ -276,12 +328,9 @@ impl Station {
             nonce: Some(new_id("n")),
             entry: None,
             content: Some(FeedContent {
-                content_type: ContentType::Link,
-                text: None,
                 title: Some(item.title.clone()),
                 summary: (!item.summary.is_empty()).then(|| item.summary.clone()),
-                cover: None,
-                media: vec![],
+                ..FeedContent::new(ContentType::Link, None)
             }),
             wraps: None,
             references: vec![],
@@ -290,6 +339,7 @@ impl Station {
             link: Some(item.link.clone()),
             publication_category: None,
             base_on: None,
+            mentions: None,
         };
         validate_feed_object(&obj).map_err(bad)?;
         self.store_capture(obj, json!({ "transport": "pull", "subscription_id": source_id, "label": label }), existing.map(|e| e.0)).await?;
@@ -403,6 +453,9 @@ mod tests {
         assert_eq!(p.title, "Garden guide");
         assert_eq!(p.summary, "How to start");
         assert_eq!(p.feed_url.as_deref(), Some("https://example.org/rss"));
+        let p = preview_of_html(r#"<meta property="og:image" content="/img/cover.png"><meta name="twitter:image" content="https://cdn.example/t.png">"#, "https://example.org/a/b");
+        assert_eq!(p.image_url.as_deref(), Some("https://example.org/img/cover.png"));
+        assert_eq!(preview_of_html(r#"<meta property="og:image" content="data:image/png;base64,AA">"#, "https://example.org/").image_url, None);
         assert_eq!(html_to_text(html), "Fallback Body & more");
     }
 }

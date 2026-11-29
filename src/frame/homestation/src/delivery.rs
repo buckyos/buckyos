@@ -88,14 +88,22 @@ impl Station {
         Ok(())
     }
 
+    /// Outbox retries, and scheduled drafts when their time comes (P5: no scheduler of its own).
     pub(crate) async fn delivery_loop(self: std::sync::Arc<Self>) {
         loop {
+            if let Err(e) = self.publish_due_drafts().await {
+                log::warn!("scheduled drafts not published: {e}");
+            }
             match self.process_due_deliveries().await {
                 Ok(n) if n > 0 => continue,
                 Ok(_) => {}
                 Err(e) => log::warn!("delivery pass failed: {e}"),
             }
-            let _ = tokio::time::timeout(self.cfg.delivery_interval, self.wake.delivery.notified()).await;
+            let wait = match self.next_draft_due().await {
+                Some(at) => self.cfg.delivery_interval.min(Duration::from_millis((at - now_ms()).max(1000) as u64)),
+                None => self.cfg.delivery_interval,
+            };
+            let _ = tokio::time::timeout(wait, self.wake.delivery.notified()).await;
         }
     }
 

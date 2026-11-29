@@ -1,21 +1,22 @@
-import { FileText, History, Loader2, Lock, RefreshCw, Trash2 } from 'lucide-react'
-import { useMemo } from 'react'
-import useSWR from 'swr'
+import { History, Lock, Trash2 } from 'lucide-react'
+import { useMemo, useRef } from 'react'
 import { ContentPreview } from '../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../components/preview/types'
 import { useI18n } from '../../../i18n/provider'
-import { LinkifiedText, MessageMarkdown } from '../../../components/conversation/history/MessageMarkdown'
 import { ActionBar, ReadOnlyCounts } from '../card/ActionBar'
 import { AttachmentGallery } from '../card/AttachmentGallery'
 import { ItemMenu } from '../card/ItemMenu'
-import { AudioBlock, CardHeader, EmbeddedCard, LinkPreview, ReasonLine, ResourceOverlay, TagRow } from '../card/parts'
+import { AudioBlock, CardHeader, EmbeddedCard, LinkPreview, ReasonLine, ResourceOverlay, TagRow, TakenAtLine } from '../card/parts'
+import { PostText } from '../card/PostText'
 import { formatCount } from '../datamodel/format'
 import type { CardView } from '../datamodel/types'
 import { useItemActions } from '../actions'
+import { ArticleReader } from '../article/ArticleReader'
+import { resumeVideo } from '../feed/playback'
 import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
 import { useHsNav } from '../navContext'
-import { useCardView, useHomeStationStore } from '../store/context'
+import { useCardView } from '../store/context'
 import { ColumnBody, EmptyState, PageHeader } from '../ui/primitives'
 import { CommentSection } from './CommentSection'
 
@@ -24,11 +25,14 @@ function VersionBanner({ view }: { view: CardView }) {
   const nav = useHsNav()
   const entry = view.item.entry
   if (!entry) return null
+  const history = nav.perspective !== 'owner' ? null : <button type="button" className="hs-link" onClick={() => nav.navigate({ name: 'versions', objId: view.item.objId })} data-testid="hs-open-versions">{t('homestation.menu.versions', 'Edit history')}</button>
   if (entry.state === 'withdrawn') {
     return (
       <div className="hs-note is-danger mb-4" data-testid="hs-version-banner" data-state="withdrawn">
         <Trash2 size={16} />
-        {t('homestation.version.withdrawnBanner', 'The author withdrew this post. You are looking at a copy your HomeStation kept; it is no longer current and isn’t recommended.')}
+        {view.item.isOwn
+          ? t('homestation.version.withdrawnOwn', 'You withdrew this post. HomeStations that got the notice delete their copies; copies already passed on elsewhere can’t be recalled.')
+          : t('homestation.version.withdrawnNotice', 'The author withdrew this post. Your HomeStation deleted its copy as agreed; only this placeholder is left.')}
       </div>
     )
   }
@@ -38,53 +42,18 @@ function VersionBanner({ view }: { view: CardView }) {
         <History size={16} />
         <span className="min-w-0 flex-1">{t('homestation.version.outdatedBanner', 'You’re viewing version {{n}} of {{total}}. The author published a newer version; comments and likes here stay on this version.', { n: entry.version, total: entry.versionCount })}</span>
         <button type="button" className="hs-link" onClick={() => nav.openDetail(entry.currentObjId!)} data-testid="hs-open-latest">{t('homestation.version.openLatest', 'View latest')}</button>
+        {history}
       </div>
     )
   }
   if (entry.versionCount > 1) {
-    return <p className="mb-4 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.version.latestOf', 'Latest version ({{n}} of {{total}}). Earlier versions keep their own comments.', { n: entry.version, total: entry.versionCount })}</p>
+    return <p className="mb-4 flex flex-wrap items-baseline gap-x-3 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}><span>{t('homestation.version.latestOf', 'Latest version ({{n}} of {{total}}). Earlier versions keep their own comments.', { n: entry.version, total: entry.versionCount })}</span>{history}</p>
   }
   return null
 }
 
 function ArticleBody({ view }: { view: CardView }) {
-  const { t } = useI18n()
-  const store = useHomeStationStore()
-  const body = useSWR(['hs-body', store.id, view.item.objId], () => store.getWrappedBody(view.item.objId), { revalidateOnFocus: false, shouldRetryOnError: false })
-  const content = view.item.object.content
-  const state = body.isLoading ? 'loading' : body.data?.state ?? 'unavailable'
-  return (
-    <div className="mt-4" data-testid="hs-article-body" data-state={state}>
-      {content?.title ? <h1 className="text-[24px] font-semibold leading-8">{content.title}</h1> : null}
-      {content?.summary ? <p className="mt-2 text-[17px] leading-7" style={{ color: 'var(--hs-text-2)' }}>{content.summary}</p> : null}
-      {view.item.cover ? <MediaThumb objId={view.item.cover.object} file={view.item.cover.file} className="hs-media mt-4 w-full rounded-xl object-cover" style={{ aspectRatio: '16 / 9' }} /> : null}
-      <div className="mt-6">
-        {state === 'loading' ? (
-          <p className="flex items-center gap-2 text-[15px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.article.loading', 'Fetching the wrapped text by its object ID…')}</p>
-        ) : null}
-        {state === 'preparing' ? (
-          <div className="hs-note flex-wrap items-center">
-            <Loader2 size={16} className="animate-spin" />
-            <span className="min-w-0 flex-1">{t('homestation.article.preparing', 'Preparing the full text…')}</span>
-            <button type="button" className="hs-btn is-small" onClick={() => void body.mutate()} data-testid="hs-article-retry"><RefreshCw size={14} />{t('homestation.article.check', 'Check again')}</button>
-          </div>
-        ) : null}
-        {state === 'unavailable' ? (
-          <div className="hs-note is-warning flex-wrap items-center">
-            <FileText size={16} />
-            <span className="min-w-0 flex-1">{t('homestation.article.unavailable', 'The full text isn’t available from any known holder right now.')}</span>
-            <button type="button" className="hs-btn is-small" onClick={() => void body.mutate()}><RefreshCw size={14} />{t('common.retry', 'Retry')}</button>
-          </div>
-        ) : null}
-        {body.data?.state === 'ready' ? (
-          <div className="hs-article text-[16px] leading-7">
-            <MessageMarkdown text={body.data.markdown.replace(/^#\s+.*\n+/, '')} />
-            <p className="mt-6 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.article.fileInfo', 'Body: {{name}} · {{mime}} · verified by object ID', { name: body.data.file.name ?? '', mime: body.data.file.mime ?? '' })}</p>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  )
+  return <ArticleReader view={view} />
 }
 
 function ImageGallery({ view }: { view: CardView }) {
@@ -104,14 +73,23 @@ function ImageGallery({ view }: { view: CardView }) {
   )
 }
 
+/** Goes on from where the feed card was, with sound when the browser allows (F2). */
 function VideoPlayer({ view }: { view: CardView }) {
   const { item } = view
   const resources = view.resources
   const ready = resources === 'local' || resources === 'reachable'
+  const ref = useRef<HTMLDivElement>(null)
+  const resumed = useRef(false)
+  const onReady = () => {
+    const video = ref.current?.querySelector('video')
+    if (resumed.current || !video || !item.object.wraps) return
+    resumed.current = true
+    resumeVideo(item.object.wraps, video, { muted: false })
+  }
   return (
-    <div className="hs-media relative mt-3 w-full rounded-xl" style={{ aspectRatio: '16 / 9', background: '#000' }} data-testid="hs-video-player" data-resources={resources}>
+    <div ref={ref} className="hs-media relative mt-3 w-full rounded-xl" style={{ aspectRatio: '16 / 9', background: '#000' }} data-testid="hs-video-player" data-resources={resources}>
       {ready && item.object.wraps ? (
-        <ContentPreview source={fileSourceRef(item.object.wraps, item.wrappedFile, item.object.content?.title)} uiMode="auto" fitMode="contain" />
+        <ContentPreview source={fileSourceRef(item.object.wraps, item.wrappedFile, item.object.content?.title)} uiMode="auto" fitMode="contain" onReady={onReady} />
       ) : (
         <>
           {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="absolute inset-0 h-full w-full object-cover opacity-50" /> : null}
@@ -128,7 +106,7 @@ function DetailBody({ view }: { view: CardView }) {
   const actions = useItemActions()
   const { item } = view
   const content = item.object.content
-  const text = content?.text ? <p className="mt-3 whitespace-pre-line text-[16px] leading-6" style={{ overflowWrap: 'anywhere' }}><LinkifiedText text={content.text} /></p> : null
+  const text = content?.text ? <PostText object={item.object} text={content.text} className="mt-3 whitespace-pre-line text-[16px] leading-6 [overflow-wrap:anywhere]" /> : null
   switch (item.contentType) {
     case 'files':
       return <>{text}<AttachmentGallery key={item.objId} items={item.media} /></>
@@ -192,6 +170,7 @@ export function ItemDetail({ objId }: { objId: string }) {
           <VersionBanner view={view} />
           {owner ? <ReasonLine view={view} /> : null}
           <CardHeader item={view.item} />
+          <TakenAtLine item={view.item} />
           <DetailBody view={view} />
           {view.item.embedded ? <EmbeddedCard embedded={view.item.embedded} onOpen={nav.openDetail} /> : null}
           {owner ? <TagRow reading={view.reading} /> : null}

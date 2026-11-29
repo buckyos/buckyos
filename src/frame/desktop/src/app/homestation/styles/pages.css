@@ -1,0 +1,252 @@
+/* Publishing agreement, drafts box, mentions, edit history. */
+
+/* The publishing agreement: a page of plain text, then the gate that asks for it. */
+.hs-terms-text {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.hs-terms-text p,
+.hs-terms-text ul {
+  margin-top: 12px;
+}
+
+.hs-terms-text ul {
+  list-style: disc;
+  padding-inline-start: 20px;
+}
+
+.hs-terms-text li + li {
+  margin-top: 6px;
+}
+
+.hs-terms-meta {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+.hs-terms-section h3 {
+  margin-top: 24px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.hs-terms-section h3 + p {
+  margin-top: 4px;
+}
+
+.hs-terms-status {
+  margin-top: 32px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hs-line);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--hs-text-2);
+}
+
+.hs-terms-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px 8px;
+  padding: 0 16px 24px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--cp-muted);
+}
+
+.hs-terms-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+}
+
+.hs-terms-gate.is-dialog {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.hs-terms-backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--cp-shadow) 24%, transparent);
+}
+
+.hs-terms-panel {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--hs-column);
+}
+
+.hs-root .hs-terms-panel:focus-visible {
+  outline: none;
+}
+
+.hs-terms-gate.is-page .hs-terms-panel {
+  width: 100%;
+  height: 100%;
+}
+
+.hs-terms-gate.is-dialog .hs-terms-panel {
+  width: min(560px, 100%);
+  max-height: min(760px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--cp-border);
+  border-radius: 16px;
+  box-shadow: var(--cp-panel-shadow);
+}
+
+.hs-terms-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px 8px 8px 20px;
+  border-bottom: 1px solid var(--hs-line);
+}
+
+.hs-terms-head h2 {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.hs-terms-gate.is-page .hs-terms-head {
+  padding-top: calc(8px + var(--sat, 0px));
+}
+
+.hs-terms-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 20px 24px;
+}
+
+.hs-terms-lead {
+  border-radius: 12px;
+  background: var(--hs-subtle-bg);
+  padding: 12px 16px;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.hs-terms-actions {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hs-line);
+}
+
+.hs-terms-gate.is-page .hs-terms-actions {
+  flex-direction: column-reverse;
+  padding: 12px 16px calc(12px + var(--sab, 0px));
+}
+
+/* Drafts */
+.hs-draft-open {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  text-align: start;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.hs-draft-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* Edit history */
+.hs-versions-pick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.hs-versions-pick label {
+  display: block;
+  min-width: 0;
+}
+
+.hs-versions-pick select {
+  width: 100%;
+}
+
+.hs-versions-pick label > span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.hs-shell-mobile .hs-versions-pick {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hs-diff-block + .hs-diff-block {
+  margin-top: 16px;
+}
+
+.hs-diff-label {
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+.hs-diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 24px;
+}
+
+.hs-diff ins {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cp-success) 24%, transparent);
+  text-decoration: none;
+}
+
+.hs-diff del {
+  border-radius: 3px;
+  background: var(--hs-danger-bg);
+  color: var(--hs-danger-ink);
+}
+
+.hs-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.hs-diff-file > svg {
+  flex-shrink: 0;
+  color: var(--cp-muted);
+}
+
+.hs-diff-file.is-removed {
+  color: var(--hs-danger-ink);
+  text-decoration: line-through;
+}

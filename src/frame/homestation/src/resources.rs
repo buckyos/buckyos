@@ -196,7 +196,8 @@ impl Station {
     }
 
     /// Objects that left the reading list, expired as candidates or were unsaved stop holding
-    /// what was prepared for them, unless they are still read, pending or saved.
+    /// what was prepared for them, unless they are still read, pending or saved and their
+    /// entry is not withdrawn (L7: a withdrawal deletes the copies whoever kept them).
     pub(crate) async fn release_following(&self, obj_ids: Vec<String>) {
         if obj_ids.is_empty() {
             return;
@@ -207,9 +208,11 @@ impl Station {
                 let mut out = Vec::new();
                 for id in obj_ids {
                     let kept: bool = c.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM reading WHERE obj_id=?1 AND owner=?2)
+                        "SELECT (EXISTS(SELECT 1 FROM reading WHERE obj_id=?1 AND owner=?2)
                            OR EXISTS(SELECT 1 FROM candidates WHERE obj_id=?1 AND owner=?2 AND selection!='admitted')
-                           OR EXISTS(SELECT 1 FROM personal WHERE obj_id=?1 AND owner=?2 AND (bookmark_on=1 OR read_later=1))",
+                           OR EXISTS(SELECT 1 FROM personal WHERE obj_id=?1 AND owner=?2 AND (bookmark_on=1 OR read_later=1)))
+                           AND NOT EXISTS(SELECT 1 FROM feed_index f JOIN heads h ON h.owner=f.owner AND h.entry=f.entry
+                                          WHERE f.obj_id=?1 AND f.owner=?2 AND h.state='withdrawn')",
                         [&id, c.owner],
                         |r| r.get(0),
                     )?;
@@ -245,10 +248,111 @@ impl Station {
         Ok(())
     }
 
+    /// A followed entry was withdrawn (L7, §16.4 按通知删除): every copy of its versions goes,
+    /// whether it sits in the reading list, among candidates, in a private bookmark or in read
+    /// later — the prepared objects and files, the content of the stored object and the
+    /// descriptors of files nothing else uses. What stays is a placeholder of each version
+    /// (who, when, which entry) and the owner's own records, so cards and bookmarks show
+    /// "withdrawn". Only `feed` entries: interactions can be switched on again.
+    pub(crate) async fn forget_withdrawn(&self, entry: &str) {
+        if let Err(e) = self.forget_withdrawn_entry(entry).await {
+            log::warn!("copies of the withdrawn {entry} not deleted: {e}");
+        }
+    }
+
+    async fn forget_withdrawn_entry(&self, entry: &str) -> HsResult<()> {
+        if !matches!(EntryRef::parse(entry), Ok(EntryRef::Path { namespace: EntryNamespace::Feed, .. })) {
+            return Ok(());
+        }
+        let entry_s = entry.to_string();
+        let owner = self.cfg.owner.clone();
+        let forgotten: Vec<(String, Vec<String>, Vec<String>)> = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let mut out = Vec::new();
+                for version in crate::publish::entry_versions(&tx, &entry_s)? {
+                    let Some(obj) = get_object(&tx, &version)? else { continue };
+                    let Ok(feed) = serde_json::from_value::<FeedObject>(obj.body.clone()) else { continue };
+                    if obj.obj_type != OBJ_TYPE_FEED || feed.publisher == owner || obj.jwt.is_none() && feed.content.is_none() {
+                        continue;
+                    }
+                    let files = crate::publish::file_parts(&feed);
+                    let placeholder = FeedObject {
+                        content: None,
+                        wraps: feed.wraps.clone().filter(|w| obj_type_of(w).as_deref() == Some(OBJ_TYPE_FEED)),
+                        tags: vec![],
+                        source: None,
+                        link: None,
+                        publication_category: None,
+                        mentions: None,
+                        ..feed
+                    };
+                    tx.execute(
+                        "UPDATE objects SET body=?3, jwt=NULL WHERE obj_id=?1 AND owner=?2",
+                        params![version, tx.owner, canonical(&placeholder.to_value())],
+                    )?;
+                    tx.execute("UPDATE feed_index SET text='', tags='[]' WHERE obj_id=?1 AND owner=?2", params![version, tx.owner])?;
+                    let mut stmt = tx.prepare("SELECT obj_id FROM feed_index WHERE wraps=?1 AND owner=?2")?;
+                    let wrappers = stmt.query_map(params![version, tx.owner], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                    drop(stmt);
+                    out.push((version, files, wrappers));
+                }
+                for file in out.iter().flat_map(|(_, files, _)| files) {
+                    let used: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM objects WHERE owner=?2 AND obj_type=?3 AND instr(body, ?1)>0)
+                           OR EXISTS(SELECT 1 FROM object_grants WHERE owner=?2 AND obj_id=?1)",
+                        params![file, tx.owner, OBJ_TYPE_FEED],
+                        |r| r.get(0),
+                    )?;
+                    if !used {
+                        tx.execute("DELETE FROM objects WHERE obj_id=?1 AND owner=?2", params![file, tx.owner])?;
+                    }
+                }
+                tx.commit()?;
+                Ok(out)
+            })
+            .await?;
+        if forgotten.is_empty() {
+            return Ok(());
+        }
+        let client = self.store.buckets().await?;
+        for (version, files, wrappers) in &forgotten {
+            self.unbind_following(version).await?;
+            for wrapper in wrappers {
+                for (name, keys) in [(HOMESTATION_BUCKET_FOLLOWING_ENTRIES, vec![version.clone()]), (HOMESTATION_BUCKET_FOLLOWING, files.clone())] {
+                    let bucket = self.bucket(name)?;
+                    let wanted: Vec<String> = keys.iter().map(|k| format!("{wrapper}/{k}")).collect();
+                    for key in self.bound_keys(&bucket, &format!("{wrapper}/")).await? {
+                        if wanted.contains(&key) {
+                            client.delete(&bucket, &key, None).await.map_err(bucket_err)?;
+                        }
+                    }
+                }
+            }
+        }
+        self.bump(&["reading", "candidates", "saved"]);
+        Ok(())
+    }
+
     /// Prepare everything a Feed Object fixes as content (wrapped object, media, cover).
     pub async fn prepare_resources(&self, obj_id: &str) -> HsResult<ResourceState> {
         let id = obj_id.to_string();
-        let Some(feed) = self.db.call(move |c| crate::objects::get_feed(c, &id)).await? else { return Ok(ResourceState::Unavailable) };
+        let found = self
+            .db
+            .call(move |c| {
+                let Some(feed) = crate::objects::get_feed(c, &id)? else { return Ok(None) };
+                let withdrawn = match &feed.entry {
+                    Some(entry) => crate::publish::get_head(c, entry)?.is_some_and(|h| h.state == HeadState::Withdrawn),
+                    None => false,
+                };
+                Ok(Some((feed, withdrawn)))
+            })
+            .await?;
+        let Some((feed, withdrawn)) = found else { return Ok(ResourceState::Unavailable) };
+        if withdrawn && feed.publisher != self.cfg.owner {
+            return Ok(ResourceState::Local);
+        }
         let holders = self.holders_of(obj_id).await?;
         let following = self.following(&feed, normalize_obj_id(obj_id));
         if let Some(following) = &following {
@@ -390,7 +494,47 @@ impl Station {
         Ok(state)
     }
 
-    /// Body of a wrapped text/markdown file for the Reader (§9.4).
+    /// The body file of a long read and its pictures: a wrapped `cyfile` itself, or `index.md`
+    /// and the files under `images/` of a wrapped `cydir` (P1).
+    pub(crate) async fn article_parts(&self, wrapped: &str) -> HsResult<Option<(String, Vec<(String, String)>)>> {
+        let wrapped = normalize_obj_id(wrapped);
+        match obj_type_of(&wrapped).as_deref() {
+            Some(OBJ_TYPE_FILE) => Ok(Some((wrapped, vec![]))),
+            Some(OBJ_TYPE_DIR) => {
+                let Some(entries) = self.dir_entries(&wrapped).await? else { return Ok(None) };
+                let Some(index) = entries.iter().find(|(name, id)| name == crate::publish::ARTICLE_INDEX && id.starts_with(OBJ_TYPE_FILE)).map(|(_, id)| id.clone()) else {
+                    return Ok(None);
+                };
+                let mut images = Vec::new();
+                if let Some((_, folder)) = entries.iter().find(|(name, id)| name == crate::publish::ARTICLE_IMAGES && id.starts_with(OBJ_TYPE_DIR)) {
+                    for (name, id) in self.dir_entries(folder).await?.unwrap_or_default() {
+                        if id.starts_with(OBJ_TYPE_FILE) {
+                            images.push((format!("{}/{name}", crate::publish::ARTICLE_IMAGES), id));
+                        }
+                    }
+                }
+                Ok(Some((index, images)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Names and ObjIds of a held DirObject, by name.
+    async fn dir_entries(&self, dir_id: &str) -> HsResult<Option<Vec<(String, String)>>> {
+        let Some(dir) = crate::objects::load_local(&self.db, &self.store, dir_id).await? else { return Ok(None) };
+        let Ok(dir) = serde_json::from_value::<ndn_lib::DirObject>(dir.body) else { return Ok(None) };
+        let mut entries = Vec::new();
+        for (name, item) in dir.iter() {
+            if let Ok((id, _)) = item.get_obj_id() {
+                entries.push((name.clone(), id.to_string()));
+            }
+        }
+        entries.sort();
+        Ok(Some(entries))
+    }
+
+    /// Body of a long read for the Reader (§9.4): its Markdown, the body file, and for a
+    /// `cydir` the pictures it references as `images/<name>`.
     pub async fn wrapped_body(&self, obj_id: &str) -> HsResult<Value> {
         let id = normalize_obj_id(obj_id);
         let id2 = id.clone();
@@ -398,15 +542,34 @@ impl Station {
         let Some(wrapped) = feed.wraps.as_deref().map(normalize_obj_id) else {
             return Ok(serde_json::json!({ "state": "unavailable", "reason": "not_wrapped" }));
         };
-        if self.text_of(&wrapped).await?.is_none() {
+        let ready = match self.article_parts(&wrapped).await? {
+            Some((index, _)) => self.text_of(&index).await?.is_some(),
+            None => false,
+        };
+        if !ready {
             let state = self.prepare_resources(&id).await.unwrap_or(ResourceState::Unavailable);
             if state == ResourceState::Unavailable {
                 return Ok(serde_json::json!({ "state": "unavailable", "reason": "no_known_source" }));
             }
         }
-        let file = crate::objects::load_local(&self.db, &self.store, &wrapped).await?;
-        match (self.text_of(&wrapped).await?, file) {
-            (Some(text), Some(file)) => Ok(serde_json::json!({ "state": "ready", "markdown": text, "file": file.body })),
+        let Some((index, images)) = self.article_parts(&wrapped).await? else {
+            return Ok(serde_json::json!({ "state": "unavailable", "reason": "no_known_source" }));
+        };
+        let file = crate::objects::load_local(&self.db, &self.store, &index).await?;
+        match (self.text_of(&index).await?, file) {
+            (Some(text), Some(file)) => {
+                let mut body = serde_json::json!({ "state": "ready", "markdown": text, "file": file.body });
+                if !images.is_empty() {
+                    let mut map = serde_json::Map::new();
+                    for (path, image) in images {
+                        let lookup = image.clone();
+                        let file = self.db.call(move |c| get_object(c, &lookup)).await?.map(|o| o.body);
+                        map.insert(path, crate::projection::without_nulls(serde_json::json!({ "object": image, "file": file })));
+                    }
+                    body["images"] = Value::Object(map);
+                }
+                Ok(body)
+            }
             (None, Some(_)) => Ok(serde_json::json!({ "state": "unavailable", "reason": "not_text" })),
             _ => Ok(serde_json::json!({ "state": "unavailable", "reason": "no_known_source" })),
         }

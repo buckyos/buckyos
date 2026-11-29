@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { EyeOff, Plus, UsersRound } from 'lucide-react'
+import { ChevronRight, EyeOff, Plus, ScrollText, UsersRound } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { useI18n } from '../../../i18n/provider'
@@ -10,6 +10,7 @@ import type { HomeStationStore } from '../store/types'
 import { useHsNav } from '../navContext'
 import { AudiencePicker } from '../publish/AudiencePicker'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
+import { isTermsCurrent, useTermsGate } from '../terms/useTerms'
 import { ColumnBody, PageHeader } from '../ui/primitives'
 import { useToast } from '../ui/toastContext'
 
@@ -94,7 +95,7 @@ function RuleEditor({ rule }: { rule: FilterRule }) {
 }
 
 export function FeedPreferences() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const store = useHomeStationStore()
   const nav = useHsNav()
   const toast = useToast()
@@ -104,6 +105,7 @@ export function FeedPreferences() {
   const hidden = useStoreSelector(selectHidden)
   const settings = useStoreSelector(selectSettings)
   const dialogs = useNetworkDialogs()
+  const terms = useTermsGate().acceptance
   const [choice, setChoice] = useState('')
 
   const addGroupMute = () => {
@@ -166,6 +168,21 @@ export function FeedPreferences() {
           <div className="mt-3">
             <AudiencePicker idPrefix="hs-default" value={settings.defaultAudience} onChange={(value: AudienceSpec) => void store.setDefaultAudience(value)} />
           </div>
+        </section>
+
+        <section>
+          <h3 className="hs-section-title">{t('homestation.nav.terms', 'Publishing agreement')}</h3>
+          <p className="hs-section-note">{t('homestation.prefs.termsNote', 'Everything you publish here is published under it: your content stays yours, readers may keep and process what they receive, and withdrawn posts are deleted on notice.')}</p>
+          <button type="button" className="mt-3 flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-[15px] leading-[22px] transition-colors active:bg-[var(--hs-press-bg)]" style={{ background: 'var(--hs-subtle-bg)' }} onClick={() => nav.navigate({ name: 'terms' })} data-testid="hs-prefs-terms">
+            <ScrollText size={18} style={{ color: 'var(--cp-muted)' }} />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{t('homestation.terms.title', 'BuckyOS HomeStation Publishing Agreement')}</span>
+              <span className="block text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
+                {isTermsCurrent(terms) ? t('homestation.prefs.termsAgreed', 'Agreed on {{date}}', { date: new Date(terms!.acceptedAt).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }) }) : t('homestation.prefs.termsPending', 'Not agreed yet: you can browse, publishing asks first')}
+              </span>
+            </span>
+            <ChevronRight size={18} style={{ color: 'var(--cp-muted)' }} />
+          </button>
         </section>
       </ColumnBody>
     </div>

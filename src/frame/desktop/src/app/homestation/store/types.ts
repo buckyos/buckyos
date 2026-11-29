@@ -1,14 +1,17 @@
-import type { AttachmentInput, PublishInput } from '../datamodel/inputs'
+import type { AttachmentInput, EditInput, PublishInput } from '../datamodel/inputs'
 import type {
   AudienceSpec,
   CandidatePage,
   CardView,
   CommentView,
   ContactGroup,
+  DraftInput,
+  DraftView,
   FilterRule,
   HomeInfo,
   IdentityView,
   InteractionStats,
+  MentionPage,
   MuteRule,
   PersonalState,
   ProfileView,
@@ -27,12 +30,14 @@ import type {
   StreamChange,
   SubscriptionIntent,
   SyncStatus,
+  TermsAcceptance,
   TopicView,
+  VersionInfo,
   WrappedBody,
 } from '../datamodel/types'
 import type { Did, EntryUrl, ObjId } from '../protocol/feed'
 
-export type StoreDomain = 'reading' | 'candidates' | 'published' | 'comments' | 'saved' | 'sources' | 'prefs' | 'profile'
+export type StoreDomain = 'reading' | 'candidates' | 'published' | 'comments' | 'saved' | 'sources' | 'prefs' | 'profile' | 'drafts' | 'mentions'
 
 export type StoreStatus = 'loading' | 'ready' | 'error'
 
@@ -69,6 +74,13 @@ export interface PreviewReaders {
   friend?: Did
 }
 
+/** What `publish.link_preview` read from the page: title, summary and its preview picture as a `cyfile`. */
+export interface LinkPreviewResult {
+  title: string
+  summary: string
+  cover?: ObjId
+}
+
 export interface ReadingSummary {
   visible: number
   hiddenByRules: number
@@ -100,6 +112,10 @@ export interface HomeStationStore {
   peekPreviewReaders(): PreviewReaders
   /** The signed-in user's home and zone-feed rights; null on portal pages and before boot. */
   peekHome(): HomeInfo | null
+  /** Which version of the publishing agreement the user accepted (L3); null until they do. */
+  peekTerms(): TermsAcceptance | null
+  /** People to @-mention (P10): contacts, people you follow and people you interacted with recently, best first. */
+  peekPeople(): IdentityView[]
 
   listReading(query: ReadingQuery, cursor?: string | null): Promise<ReadingPage>
   listFollowedCandidates(cursor?: string | null, options?: { includeRead?: boolean }): Promise<CandidatePage>
@@ -111,6 +127,11 @@ export interface HomeStationStore {
   retryResources(objId: ObjId): Promise<ResourceState>
   listComments(objId: ObjId, options: { view: StatsViewKey; type: CommentTypeFilter }): Promise<CommentList>
   listSaved(kind: 'bookmark' | 'read_later'): Promise<SavedItem[]>
+  /** Versions of the entry `objId` belongs to, as far as this reader knows them (E4). */
+  listVersions(objId: ObjId): Promise<VersionInfo[]>
+  listMentions(cursor?: string | null): Promise<MentionPage>
+  listDrafts(): Promise<DraftView[]>
+  getDraft(id: string): Promise<DraftView | null>
   getProfile(did: Did, reader: ReaderIdentity): Promise<ProfileView | null>
 
   setLike(objId: ObjId, on: boolean): Promise<PersonalState>
@@ -118,10 +139,13 @@ export interface HomeStationStore {
   setReadLater(objId: ObjId, on: boolean): Promise<PersonalState>
   setDislike(objId: ObjId, on: boolean): Promise<PersonalState>
   repost(objId: ObjId, on: boolean): Promise<PersonalState>
-  quote(objId: ObjId, text: string, audience: AudienceSpec): Promise<PublishTask>
-  comment(objId: ObjId, text: string): Promise<{ task: PublishTask; audience: AudienceSpec }>
+  quote(objId: ObjId, text: string, audience: AudienceSpec, mentions?: Did[]): Promise<PublishTask>
+  comment(objId: ObjId, text: string, mentions?: Did[]): Promise<{ task: PublishTask; audience: AudienceSpec }>
   withdraw(entry: EntryUrl): Promise<void>
+  /** New text of a comment or quote. */
   editPost(entry: EntryUrl, text: string): Promise<ObjId | null>
+  /** A new version of an own post with all of its content (E2); `publicHistory: false` stops providing the replaced version to others (E4). */
+  editEntry(entry: EntryUrl, input: EditInput, options: { publicHistory: boolean }): Promise<ObjId | null>
   setAudience(entry: EntryUrl, audience: AudienceSpec): Promise<void>
   setZoneListing(entry: EntryUrl, listed: boolean): Promise<void>
   publish(input: PublishInput, key: string): Promise<PublishTask>
@@ -129,7 +153,13 @@ export interface HomeStationStore {
   retryDelivery(entry: EntryUrl): Promise<void>
   shareCapture(objId: ObjId): Promise<PublishTask>
   uploadAttachment(file: File | readonly File[], kind: AttachmentInput['kind'], options?: import('../api/transport').UploadOptions): Promise<ObjId>
-  fetchLinkPreview(url: string): Promise<{ title: string; summary: string }>
+  fetchLinkPreview(url: string): Promise<LinkPreviewResult>
+  /** Saves a draft (new when `id` is absent); attachments it references stay bound while it exists (P4). */
+  saveDraft(draft: DraftInput, id?: string): Promise<DraftView>
+  deleteDraft(id: string): Promise<void>
+  /** Publishes a draft now with its own publish key; the draft is removed once published (P5). */
+  publishDraft(id: string): Promise<PublishTask>
+  acceptTerms(version: number): Promise<void>
 
   resolveSourceInput(kind: SourceResolution['inputKind'], text: string): Promise<SourceResolution>
   follow(resolution: SourceResolution): Promise<SourceView[]>

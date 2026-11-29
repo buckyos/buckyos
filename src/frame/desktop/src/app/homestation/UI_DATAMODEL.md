@@ -1,6 +1,6 @@
 # HomeStation UI DataModel
 
-- 文档版本：v0.2（2026-10-09，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet）
+- 文档版本：v0.3（2026-11-29，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet；v0.3 按 `notepads/homestation-ui-improve-todo.md` 加入完整编辑与历史、发布协议、长文 / 草稿 / 定时 / @ 提及 / 人物与地点、自己的发表进 Feed、瀑布流）
 - 文档类型：UI DataModel 设计文档（WebUI Dev Loop 阶段三产物）
 - 模块位置：`src/frame/desktop/src/app/homestation`
 - 上游文档：
@@ -31,8 +31,12 @@
 
 | 视图 | 组件 | 数据来源 |
 | --- | --- | --- |
-| 待读 Feed（筛选、Topic、搜索、四种阅读模式） | `feed/FeedPage.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx` | `listReading` |
-| 内容详情 + 评论区 | `detail/ItemDetail.tsx`、`detail/CommentSection.tsx` | `getWrappedBody`、`listComments`、`peekCard` |
+| 待读 Feed（筛选、Topic、搜索、四种阅读模式；读图模式是瀑布流；自己的正文、转发、引用转发也在里面，理由 `own`） | `feed/FeedPage.tsx`、`feed/MasonryFeed.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx`；视频与动图的唯一播放控制器 `feed/playback.ts` | `listReading` |
+| 内容详情 + 评论区（长文阅读器 `article/ArticleReader.tsx`；旧版本评论标“针对第 n 版”） | `detail/ItemDetail.tsx`、`detail/CommentSection.tsx` | `getWrappedBody`、`listComments`、`peekCard`、`listVersions` |
+| 编辑历史（版本列表、任意两版对比） | `detail/VersionHistory.tsx`（页面 `versions`） | `listVersions`、`getItem` |
+| 发布协议（全文、首次进入的同意页 / 对话框、发表前的检查） | `terms/TermsPage.tsx`、`terms/TermsGate.tsx`、`terms/useTerms.ts`（页面 `terms`） | `peekTerms`、`acceptTerms` |
+| 草稿箱（草稿、定时、失败） | `drafts/DraftsPage.tsx`（页面 `drafts`） | `listDrafts`、`saveDraft`、`publishDraft`、`deleteDraft` |
+| 提到我的 | `mentions/MentionsPage.tsx`（页面 `mentions`） | `listMentions` |
 | 我的发表（发表 / 投递状态、编辑、撤回、调整受众、Head 调试面板） | `publish/MyPublications.tsx` | `listPublished(owner, { reader: owner, kind })`、`listChanges` |
 | 我的主页 + 以访客身份预览 | `PublicProfileView.tsx` | `getProfile`、`listPublished(owner, { reader })` |
 | 门户 `/homestation/<user>`、`/homestation/<user>/<key>`、`/homestation/~zone`；`www.`/`homestation.` 短域名的 `/`（默认发表流） | `HomeStationPortalRoute.tsx`、`links.ts` | 只读的门户 store（`api/portalStore.ts`，`portal.*`），读者是登录用户或匿名；Mock 下由 `mock/portal.ts` 以匿名读种子数据 |
@@ -40,7 +44,7 @@
 | 收藏 / 稍后再看 | `saved/SavedList.tsx` | `listSaved` |
 | 来源 | `source/SourceManager.tsx` | `listSources`、`resolveSourceInput`、`follow`、`unfollow`、`pauseSource` |
 | 过滤与不看 | `prefs/FeedPreferences.tsx` | `setMuteRule`、`setFilterRule`、`setDefaultAudience` |
-| 发布（桌面图标栏 / 手机底栏的“+”、Feed 顶部的发帖行打开整页编辑器；Context 列保留快速发布；有写权限时可勾选“同时发布到 Zone 主页”） | `publish/PublishComposer.tsx` | `publish`、`retryPublish`、`uploadAttachment`、`fetchLinkPreview`、`peekHome` |
+| 发布（桌面图标栏 / 手机底栏的“+”、Feed 顶部的发帖行打开整页编辑器；Context 列保留快速发布；有写权限时可勾选“同时发布到 Zone 主页”）；同一编辑器的编辑模式（页面 `publish {edit}`）、长文模式（`article/ArticleEditor.tsx`，封面模板 `covers/`）、草稿（`publish {draftId}`，自动保存）、定时、粘贴拖放、@ 提及（`ui/MentionTextarea.tsx`）、人物 / 地点 / 状态、附加 AI 工作区（`publish/aiws/`） | `publish/PublishPage.tsx`、`publish/PublishComposer.tsx` | `publish`、`retryPublish`、`editEntry`、`saveDraft`、`getDraft`、`uploadAttachment`、`fetchLinkPreview`、`peekHome`、`peekPeople` |
 | 桌面图标栏（首页 / 搜索 / 发布 / 补看 / 我的主页，其余页面在“更多”菜单，Topic 在 Feed 的筛选行）、Context 第二列（默认关闭，可手动展开）、手机底部五栏（首页 / 搜索 / 发布 / 补看 / 我）与“我”页 | `NavRail.tsx`、`InfoPanel.tsx`、`MePage.tsx` | `peekSyncStatus`、`peekTopics`、`peekReadingSummary` |
 
 ---
@@ -58,10 +62,11 @@ interface FeedObject {
   publisher: Did
   iat: number                    // Unix 秒，只用于展示
   entry?: EntryUrl               // 可变入口；缺省 = 终态对象
-  content?: { type: ContentType; text?; title?; summary?; cover?: ObjId; media?: { object: ObjId; alt? }[] }
-  wraps?: ObjId                  // 包裹形态
+  content?: { type: ContentType; text?; title?; summary?; cover?: ObjId; media?: { object: ObjId; alt? }[]; user_status?: { preset?; text? } }
+  wraps?: ObjId                  // 包裹形态；长文包裹 cydir（index.md + images/<name>）
   references?: { relation: 'comment_on'; object_id: ObjId }[]
-  tags?: string[]                // 作者标签
+  tags?: string[]                // 作者标签；`person:<名字>`、`place:<地名>` 带维度前缀，其余是话题（上限：话题 16、人物 16、地点 4，每个 ≤64 字）
+  mentions?: { dids: Did[] }     // @ 提及（MsgObject 的 MsgMentions，不带 all），通知只看它
   source?: { kind: 'web' | 'rss' | 'platform'; original_url; original_author?; captured_at_ms }
   link?: string                  // 跳转目标，不是内容引用
   publication_category?: 'work' | 'product'
@@ -72,6 +77,8 @@ interface FeedHead { kind: 'feed_head'; entry: EntryUrl; seq: number; state: 'ac
 
 - 媒体只以 ObjId 引用；mime、尺寸、时长是 `cyfile` 的常用 meta，在 `ndn.FileObjectJson` 的顶层。UI 通过 `media.ts` 把 ObjId 解析成地址：服务 store 下是同源 `/home/<user>/objects/<ObjId>/content?access=<session token>`，Mock 下是 `mock/media.ts` 生成的 SVG 占位图；图片详情把 `homestation-file` 源注册给 `ContentPreview`（服务 store 下取回该地址的 blob）。
 - URL 只出现在 `link` 与 `source.original_url`。
+- `tagDimension / tagValue / dimensionTag / tagsOf` 处理带前缀的标签；卡片头部第二行“时间 · 地点 · 人物”取第一个 `place:` 与全部 `person:`。
+- `content.user_status` 是这条动态带的状态，卡片显示它而不是发表者现在的状态。
 - `commentTarget(object)`：转发／引用转发的目标是 `wraps`，其他评论是 `references` 中的 `comment_on`。
 - 入口：正文与评论 `https://<zone>/home/<user>/feed/@/<key>`，公开互动 `https://<zone>/home/<user>/reactions/@/<互动键摘要>`，商品可用内容 DID（seed：`did:bns:echoes-of-the-void`）。
 
@@ -134,7 +141,7 @@ interface EntryState {
 interface ReadingEntry {
   objId: ObjId
   admittedAt: number
-  reason: { code: 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule'; text: string; refs: { kind: 'source' | 'topic' | 'rule' | 'intent' | 'collector'; id: string; label: string }[] }
+  reason: { code: 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule' | 'own'; text: string; refs: { kind: 'source' | 'topic' | 'rule' | 'intent' | 'collector'; id: string; label: string }[] }
   effectiveTags: EffectiveTag[]
   resources: ResourceState
   filteredBy: string[]            // 命中的过滤规则 id；非空时默认隐藏
@@ -196,14 +203,21 @@ interface CommentView {
 type AudienceSpec = { kind: 'public' } | { kind: 'followers' } | { kind: 'friends' } | { kind: 'group'; groupId } | { kind: 'dids'; dids: Did[] }
 type ReaderIdentity = { kind: 'owner' } | { kind: 'anonymous' } | { kind: 'did'; did: Did }
 interface PublishedEntryView { entry; objId?; head: EntryState; audience; task?: PublishTask; kind: 'post' | 'comment' | 'repost' | 'quote' | 'like' | 'bookmark'; publishedAt }
-interface PublishTask { key: string; stage: 'uploading' | 'failed' | 'published'; entry?; objId?; delivery?: { state: 'delivering' | 'delivered' | 'partially_failed'; delivered; total }; error?; createdAt }
+interface PublishTask { key: string; stage: 'uploading' | 'failed' | 'published'; entry?; objId?; delivery?: { state: 'delivering' | 'delivered' | 'partially_failed'; delivered; total }; error?; createdAt; scheduledAt?; delayed? }
+interface VersionInfo { objId; version: number; iat: number; held: boolean; current: boolean; hidden?: boolean }
+interface DraftView { id; mode: 'post' | 'article'; input: PublishInput; createdAt; updatedAt; scheduleAt?; state: 'draft' | 'scheduled' | 'failed'; error?; publishKey }
+interface MentionItem { objId; at; from: Did }
+interface TermsAcceptance { version: number; acceptedAt: number }
 interface StreamChange { cursor: number; entry; seq; state; current?; kind: 'head' | 'audience'; at }
 ```
 
 - 受众不写入对象，存在入口上；`listPublished` 按读者身份过滤：匿名只得公开；关注者得公开 + 关注者；好友另得好友与所在分组的条目；指定 DID 只给名单。所有者看到全部（含已撤回）。
 - 访客读取不含已撤回条目，也不含点赞／公开收藏（“我的发表”里才有）。
 - 每次点赞、取消、转发、取消、公开收藏、编辑、撤回都在对应入口签发 `seq + 1` 的 Head，并追加一条发表流级变化（`StreamChange.cursor`）。调整受众不产生 Head，只记一条 `kind: 'audience'` 的变化。“我的发表”的 Head 调试面板展示两者。
-- 发布幂等：`publish(input, key)` 对同一 `key` 只会产生一条发表；失败（`stage: 'failed'`）不显示为成功，`retryPublish(key)` 复用同一 key。发布不会插入待读列表。
+- 发布幂等：`publish(input, key)` 对同一 `key` 只会产生一条发表；失败（`stage: 'failed'`）不显示为成功，`retryPublish(key)` 复用同一 key。自己的正文、转发、引用转发按发布时间合入待读列表（理由 `own`，不计未读和补看，不受过滤规则、不看与推荐评价影响；评论、点赞、公开收藏不进），推翻 v0.6 的“不插入待读列表”。
+- 编辑（`editEntry`）在同一入口发表新版本：`publicHistory` 为真时新版本 `base_on` 上一版；为假时不写 `base_on`，被替换的版本只有作者自己还能读（`VersionInfo.hidden`），已被取走的副本收不回。评论和引用转发仍用 `editPost(entry, text)` 改文字。
+- 草稿存在服务端，引用的附件在草稿存在期间一直绑定；定时草稿到点用自己的 `publishKey` 发布，晚于计划 1 分钟以上的任务标 `delayed`。
+- 发布协议只在界面上把关：`peekTerms()` 为空或版本低于 `TERMS_VERSION` 时，发表、评论、点赞、公开收藏、转发、引用之前先同意；服务端不拒绝。
 
 ### 3.6 关注补看、来源
 
@@ -224,9 +238,12 @@ interface SubscriptionIntent { id; text; sourceIds: string[]; status: 'collectin
 | schema | 用途 | 约束 |
 | --- | --- | --- |
 | `audienceSchema` | 发布、引用转发、调整受众、默认受众 | 五档；`group` 需 `groupId`；`dids` 至少 1 个，格式 `did:<method>:…`，最多 20 |
-| `publishInputSchema` | 发布面板、快速发布（同一模型） | 文字 ≤2000；附件 ≤9，必须全部 `uploaded` 且有 ObjId；视频、语音各至多 1；文字、附件、链接卡片至少一项 |
-| `linkCardSchema` | 从 URL 导入链接卡片 | http(s) URL；标题 1–120；摘要 ≤280 |
-| `commentInputSchema` | 评论、编辑正文 | 1–1000 |
+| `publishInputSchema` | 发布面板、快速发布、编辑（`EditInput` = 去掉受众与 Zone 主页） | 文字 ≤2000；附件 ≤9，必须全部 `uploaded` 且有 ObjId；视频、语音各至多 1；文字、附件、链接卡片、长文至少一项；另有 `article`、`cover`、`tags`（`tagsSchema`）、`mentions`（≤20 个 DID）、`userStatus`、`category` |
+| `articleInputSchema` | 长文 | 标题 1–120；摘要 ≤280；Markdown ≤200 000；图片 ≤64，正文以 `images/<name>` 引用 |
+| `tagsSchema` | 话题、人物、地点 | 按维度：话题 16、人物 16、地点 4；每个 ≤64 字 |
+| `userStatusSchema` | 这条动态的状态 | 文字 ≤40 |
+| `linkCardSchema` | 从 URL 导入链接卡片、AI 工作区作品卡片 | http(s) URL；标题 1–120；摘要 ≤280；`cover`（预览图 `cyfile`） |
+| `commentInputSchema` | 评论、改评论文字 | 1–1000 |
 | `sourceInputSchema` | 来源输入 | `follow` ≥2 字符；`url` 为 http(s)；`natural` ≥4 字符 |
 | `filterRuleInputSchema` | 过滤规则编辑 | 至少 1 个条件；阈值 0.5–0.99；`unknown` 为 show／hide |
 
@@ -259,7 +276,7 @@ interface SubscriptionIntent { id; text; sourceIds: string[]; status: 'collectin
 | 主页 / 访客 | 骨架 | “这位读者在这里看不到内容” | 错误 + 重试 | — |
 | 视频 / 语音资源 | — | — | 不可用 + 重试 | 准备中（不显示播放和时长） |
 
-Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读与候选为空）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）。
+Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选、自己的正文 / 转发 / 引用转发与草稿为空）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）、`terms`（还没同意发布协议；默认视为已同意）。
 
 ---
 
@@ -269,7 +286,7 @@ Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读与候选�
 - 待读查询 `ReadingQuery = { filter, topicId, search, showFiltered }`；视图键是它的序列化（`feed/useReadingList.ts`）。搜索在整个视图范围内执行（store 在全量上过滤），不是只搜已加载的页。
 - 每个视图记住自己的滚动锚点（首个可见条目 id + 偏移，附 5 个后备 id）。切换视图、从详情返回、列表因规则变化重算时都按锚点恢复（`feed/useScrollMemory.ts`）。
 - 沉浸式模式读取同一个视图键，因此保留筛选、Topic 与搜索。
-- Store 写操作按领域（`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`）通知，列表据此在原地重新验证；卡片通过 `peekCard` 同步读取，点赞等操作立即反映（投递状态随后从 `delivering` 变为 `delivered`）。
+- Store 写操作按领域（`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`drafts`、`mentions`）通知，列表据此在原地重新验证；卡片通过 `peekCard` 同步读取，点赞等操作立即反映（投递状态随后从 `delivering` 变为 `delivered`）。
 
 ---
 
@@ -315,6 +332,8 @@ Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读与候选�
 | 作者自报 1.2K、本地验证 37 | David 的游戏商品 |
 | 来源 | Alice（好友 + 主动）、Bob（仅好友派生）、Sarah（主动）、David（通知重试中）、RSS（不支持通知）、自然语言意图映射 3 个来源 |
 
+| UI 改进补充（TODO §8） | Bob 的东峰日出（`place:Mount Tamalpais`、`person:Sarah Kim`、状态“Hiking”）；Sarah 的工作室延时视频（没有封面，竖屏）；Alice 的阳台花园长文（cydir 带两张图和封面）；一条提到我的好友动态；两份草稿（一份定时在约 20 小时后）；我的徒步计划是晚发的定时发布（`delayed`） |
+
 读者身份：关注者预览 = Sarah Kim（`did:bns:sarah`），好友预览 = Bob Zhang（`did:bns:bob`，属于“Hiking buddies”分组）。
 
 ---
@@ -344,11 +363,16 @@ Store 的选择（`store/createStore.ts`）：设置了开发覆盖（见 §11�
 | `listSaved` | `saved.list {kind}` + `item.cards` | |
 | `getProfile` | `profile.get {did, reader}` + `item.cards`（精选） | |
 | `setLike`、`setBookmark`、`setReadLater`、`setDislike`、`repost` | `interact.like {objId, on}`、`interact.bookmark {objId, on, public}`、`interact.read_later`、`interact.dislike`、`interact.repost` | 返回 `PersonalState`，直接写回卡片缓存 |
-| `quote`、`comment` | `interact.quote {objId, text, audience}`、`interact.comment {objId, text}` | |
-| `withdraw`、`editPost`、`setAudience`、`retryDelivery` | `entry.withdraw {entry}`、`entry.edit {entry, text}`、`entry.set_audience {entry, audience}`、`entry.retry_delivery {entry}` | |
+| `quote`、`comment` | `interact.quote {objId, text, audience, mentions?}`、`interact.comment {objId, text, mentions?}` | |
+| `withdraw`、`editPost`、`editEntry`、`setAudience`、`retryDelivery` | `entry.withdraw {entry}`、`entry.edit {entry, text}`（评论 / 引用转发）、`entry.edit {entry, input, history: 'public' \| 'private'}`（正文）、`entry.set_audience {entry, audience}`、`entry.retry_delivery {entry}` | |
+| `listVersions` | `item.versions {objId}` | 读者能看到的版本：自己持有的，加上作者仍提供的（沿 `base_on` 取） |
+| `listDrafts`、`getDraft`、`saveDraft`、`deleteDraft`、`publishDraft` | `drafts.list`、`drafts.get {id}`、`drafts.save {id?, draft: {mode, input, scheduleAt?}}`、`drafts.delete {id}`、`drafts.publish {id}` | |
+| `listMentions` | `mentions.list {cursor, limit: 8}` | 返回 `cards` |
+| `peekTerms`、`acceptTerms` | `ui.bootstrap` 的 `settings.terms`、`terms.accept {version}` | 门户里登录读者的同意记录在 `portal.home` 的 `viewer.terms` |
+| `peekPeople` | `ui.bootstrap` 的 `recentPeople`、`friends`、`following`、`identities` | @ 提及的候选，最近互动的人在前 |
 | `publish`、`retryPublish`、`shareCapture` | `publish.create {key, input}`、`publish.retry {key}`、`publish.share_capture {objId}` | |
 | `uploadAttachment(fileOrFolder, kind, {signal, onProgress})` | `object.upload_target {name}` → SDK `importFiles` → `ensureUploaded({ bind })`（finalize 时绑进本人 `scratch` 桶的该 key）→ `object.register {objId, key}` | 文件/目录均以就绪 ObjId 交付；SDK 的 `probeFileMeta` 读出 mime、尺寸、时长和拍摄信息，写进 `cyfile`，随内容分发 |
-| `fetchLinkPreview` | `publish.link_preview {url}` | |
+| `fetchLinkPreview` | `publish.link_preview {url}` | 返回 `{title, summary, cover?}`，`cover` 是服务端取回的 `og:image`（`cyfile`） |
 | `resolveSourceInput`、`follow`、`unfollow`、`pauseSource`、`listSources` | `sources.resolve {kind, text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.list` | |
 | `setMuteRule`、`setFilterRule`、`setTagOverride`、`markLessLike`、`setDefaultAudience` | `prefs.set_mute_rule {rule, on}`、`prefs.set_filter_rule {rule}`、`prefs.set_tag_override {objId, tag, override}`、`prefs.mark_less_like {objId}`、`prefs.set_default_audience {audience}` | 设置先在本地生效，写完后重取 bootstrap |
 | `setFeatured` | `profile.set_featured {order}` | |

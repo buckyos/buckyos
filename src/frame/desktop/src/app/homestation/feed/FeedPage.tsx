@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { useI18n } from '../../../i18n/provider'
@@ -9,6 +10,7 @@ import { useHsNav } from '../navContext'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
 import type { ReadingMode } from '../types'
 import { Avatar, ColumnBody, EmptyState, ErrorState, ListSkeleton } from '../ui/primitives'
+import { MasonryFeed } from './MasonryFeed'
 import { useReadingList } from './useReadingList'
 import { useScrollMemory } from './useScrollMemory'
 
@@ -85,7 +87,8 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
   const list = useReadingList(query)
   const { objIds, meta, viewKey } = list
   const ready = !list.isLoading && !list.error
-  useScrollMemory(scrollRef, `${store.id}:reading`, viewKey, objIds.join(','), ready)
+  const masonry = readingMode === 'image'
+  useScrollMemory(scrollRef, `${store.id}:reading${masonry ? ':masonry' : ''}`, viewKey, objIds.join(','), ready)
 
   const { hasMore, isLoadingMore, loadMore } = list
   useEffect(() => {
@@ -94,17 +97,17 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
     if (!sentinel || !root || !hasMore) return
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting) && !isLoadingMore) loadMore()
-    }, { root, rootMargin: '240px' })
+    }, { root, rootMargin: masonry ? '1200px' : '240px' })
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [hasMore, isLoadingMore, loadMore])
+  }, [hasMore, isLoadingMore, loadMore, masonry])
 
   const topic = topics.find(entry => entry.id === query.topicId)
   const searching = query.search.trim().length > 0
   const edge = isMobile ? 'px-4' : 'px-6'
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className={clsx('flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
       {header}
       <ColumnBody ref={scrollRef} testId="hs-feed-scroll">
         {!isMobile ? <ComposeRow /> : null}
@@ -147,7 +150,9 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
             body={searching ? t('homestation.empty.searchBody', 'Search covers every page of this view, not just what is loaded. Try another view or clear the search.') : t('homestation.empty.feedBody', 'Your HomeStation prepares items from your sources in the background. Add sources or check the catch-up list.')}
           />
         ) : null}
-        {objIds.map(objId => <FeedCard key={objId} objId={objId} mode={readingMode === 'immersive' ? 'standard' : readingMode} />)}
+        {masonry && ready
+          ? <MasonryFeed key={viewKey} objIds={objIds} scrollRef={scrollRef} isMobile={isMobile} hasMore={hasMore} isLoadingMore={isLoadingMore} loadMore={loadMore} />
+          : objIds.map(objId => <FeedCard key={objId} objId={objId} mode={readingMode === 'immersive' ? 'standard' : readingMode} />)}
         <div ref={sentinelRef} />
         {isLoadingMore ? (
           <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.state.loadingMore', 'Loading more…')}</div>

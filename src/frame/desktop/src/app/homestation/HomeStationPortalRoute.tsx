@@ -6,10 +6,13 @@ import useSWR from 'swr'
 import { WindowDialogProvider } from '../../desktop/windows/dialogs'
 import { useI18n } from '../../i18n/provider'
 import './homestation.css'
+import './styles/feed.css'
+import './styles/compose.css'
+import './styles/pages.css'
 import { createPortalStore, type PortalSource } from './api/portalStore'
 import { homeStationTransport } from './api/transport'
 import { FeedCard } from './card/FeedCard'
-import type { PortalHome, PublishedPage, ReaderIdentity } from './datamodel/types'
+import type { PortalHome, PublishedPage, ReaderIdentity, TermsAcceptance } from './datamodel/types'
 import { ItemDetail } from './detail/ItemDetail'
 import { usePagedList } from './feed/usePagedList'
 import { parseEntry, portalHref, portalPath, portalShareUrl, ZONE_FEED, zoneOrigin } from './links'
@@ -20,6 +23,8 @@ import type { ObjId } from './protocol/feed'
 import { PublicProfileView } from './PublicProfileView'
 import { useHomeStationStore } from './store/context'
 import { HomeStationStoreProvider } from './store/HomeStationStoreProvider'
+import { TermsGateProvider } from './terms/TermsGate'
+import { TermsPage } from './terms/TermsPage'
 import { ColumnBody, EmptyState, ErrorState, ListSkeleton, PageHeader } from './ui/primitives'
 import { ToastHost } from './ui/ToastHost'
 import { useToast } from './ui/toastContext'
@@ -33,6 +38,17 @@ let source: PortalSource | null = null
 function portalSource(): PortalSource {
   source ??= homeStationTransport() ?? createMockPortalSource()
   return source
+}
+
+/** A signed-in viewer's acceptance of the publishing agreement, when `portal.home` reports it (L2). */
+function viewerTerms(home: PortalHome): TermsAcceptance | null | undefined {
+  return home.viewer?.user ? home.viewer.terms : undefined
+}
+
+async function acceptTerms(version: number) {
+  const transport = homeStationTransport()
+  if (!transport) throw new Error('homestation.portal.readOnly')
+  await transport.call('terms.accept', { version })
 }
 
 /** Full page loads on a short host (its links point at the zone host), router moves otherwise. */
@@ -136,19 +152,23 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
   const go = useGo()
   const isDesktop = useMediaQuery('(min-width: 769px)')
   const [detail, setDetail] = useState<ObjId | null>(null)
+  const [termsOpen, setTermsOpen] = useState(false)
   const viewer = home.viewer
   const viewerDid = viewer?.did
   const reader = useMemo<ReaderIdentity>(() => (viewerDid ? { kind: 'did', did: viewerDid } : { kind: 'anonymous' }), [viewerDid])
 
   const nav = useMemo<HsNav>(() => ({
-    page: detail ? { name: 'detail', objId: detail } : { name: 'profile' },
+    page: termsOpen ? { name: 'terms' } : detail ? { name: 'detail', objId: detail } : { name: 'profile' },
     perspective: 'visitor',
     reader,
     isDesktop,
     inTab: false,
-    navigate: () => {},
+    navigate: next => {
+      if (next.name === 'terms') setTermsOpen(true)
+    },
     back: () => {
-      if (detail) setDetail(null)
+      if (termsOpen) setTermsOpen(false)
+      else if (detail) setDetail(null)
       else if (entryKey) go(feed)
       else window.history.back()
     },
@@ -158,7 +178,7 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
       else setDetail(objId)
     },
     showFilteredInFeed: () => {},
-  }), [detail, entryKey, feed, go, isDesktop, reader, store])
+  }), [detail, entryKey, feed, go, isDesktop, reader, store, termsOpen])
 
   const follow = viewer?.user && store.owner && viewer.did !== store.owner
     ? async () => {
@@ -171,7 +191,8 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
     : undefined
 
   let body
-  if (detail) body = <ItemDetail key={detail} objId={detail} />
+  if (termsOpen) body = <TermsPage />
+  else if (detail) body = <ItemDetail key={detail} objId={detail} />
   else if (entryKey) body = <EntryView feed={feed} entryKey={entryKey} />
   else if (feed === ZONE_FEED) body = <ZoneFeedView home={home} />
   else body = <PublicProfileView owner={store.owner} onFollow={follow} signInHref={viewer ? undefined : `${zoneOrigin()}/login?redirect_url=${encodeURIComponent(portalShareUrl(feed))}`} />
@@ -179,22 +200,29 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
   return (
     <HsNavContext.Provider value={nav}>
       <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>
-        <div className="flex h-full min-h-0 flex-col">
-          <PortalBar home={home} feed={feed} entryKey={entryKey} />
-          <div className="flex min-h-0 flex-1 justify-center md:px-6">
-            <div className="flex h-full min-w-0 flex-col" style={{ flex: '0 1 640px' }}>
-              {detail || entryKey ? body : (
-                <ColumnBody>
-                  {body}
-                  <p className="flex items-center justify-center gap-2 px-4 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}>
-                    <ExternalLink size={14} />
-                    <span className="truncate font-mono">{portalShareUrl(feed, entryKey)}</span>
-                  </p>
-                </ColumnBody>
-              )}
+        <TermsGateProvider acceptance={viewerTerms(home)} accept={viewer?.user ? acceptTerms : undefined} askOnArrival={!!viewer?.user} isDesktop={isDesktop}>
+          <div className="flex h-full min-h-0 flex-col">
+            <PortalBar home={home} feed={feed} entryKey={entryKey} />
+            <div className="flex min-h-0 flex-1 justify-center md:px-6">
+              <div className="flex h-full min-w-0 flex-col" style={{ flex: '0 1 640px' }}>
+                {termsOpen || detail || entryKey ? body : (
+                  <ColumnBody>
+                    {body}
+                    <p className="flex items-center justify-center gap-2 px-4 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}>
+                      <ExternalLink size={14} />
+                      <span className="truncate font-mono">{portalShareUrl(feed, entryKey)}</span>
+                    </p>
+                    <p className="hs-terms-footer" data-testid="hs-portal-terms-footer">
+                      <span>{t('homestation.terms.footerCopyright', 'Content © its authors')}</span>
+                      <span aria-hidden="true">·</span>
+                      <button type="button" className="hs-link" onClick={() => setTermsOpen(true)} data-testid="hs-portal-terms">{t('homestation.terms.footerAgreement', 'Published under the BuckyOS HomeStation Publishing Agreement')}</button>
+                    </p>
+                  </ColumnBody>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        </TermsGateProvider>
       </WindowDialogProvider>
     </HsNavContext.Provider>
   )

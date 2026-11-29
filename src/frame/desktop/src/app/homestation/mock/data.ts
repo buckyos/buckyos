@@ -1,4 +1,5 @@
 import type {
+  ArticleImageRef,
   AudienceSpec,
   ContactGroup,
   EffectiveTag,
@@ -86,6 +87,8 @@ export interface MockDb {
   objects: Map<ObjId, StoredObject>
   files: Map<ObjId, ndn.FileObjectJson>
   bodies: Map<ObjId, StoredBody>
+  /** Pictures of a long read's `cydir`, by the directory's ObjId (`images/<name>` → file). */
+  articleImages: Map<ObjId, Record<string, ArticleImageRef>>
   entries: Map<EntryUrl, StoredEntry>
   reading: StoredReading[]
   resources: Map<ObjId, ResourceState>
@@ -189,6 +192,7 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     objects: new Map(),
     files: new Map(),
     bodies: new Map(),
+    articleImages: new Map(),
     entries: new Map(),
     reading: [],
     resources: new Map(),
@@ -404,6 +408,9 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
   setTask(m3, { state: 'partially_failed', delivered: 4, total: 6 })
   setTask(m4, { state: 'delivered', delivered: 2, total: 2 })
   setTask(m5, { state: 'delivered', delivered: 1, total: 1 })
+  // A scheduled post that went out late while the HomeStation was offline (P5).
+  const m5Task = db.tasks.get(`seed-${m5}`)
+  if (m5Task) Object.assign(m5Task, { scheduledAt: m5Task.createdAt - 2 * HOUR, delayed: true })
   setTask(m7, { state: 'delivered', delivered: 1, total: 1 })
 
   db.featured.set(ME, [a2, m1, s4])
@@ -482,6 +489,17 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
   record(ALICE, 'text', m1, 2, everywhere, 'Welcome to the always-on club.')
   crowdRecords(b4, 'like', 4, 45)
 
+  /* ── Shapes added by the UI improvements (TODO §8): place / person / status, a video without a cover, a long read with pictures ── */
+  const b8 = put({ alias: 'bob-mount-tam', publisher: BOB, key: 'mount-tam', ageHours: 72, tags: ['hiking', 'place:Mount Tamalpais', 'person:Sarah Kim'], content: { type: 'image', text: 'Sunrise from the East Peak. Sarah carried the coffee, I carried the tripod.', user_status: { text: 'Hiking' }, media: [{ object: file('bob-tam-1.jpg', 'image/jpeg', { width: 1600, height: 1067 }), alt: 'Fog under the East Peak' }, { object: file('bob-tam-2.jpg', 'image/jpeg', { width: 1080, height: 1350 }), alt: 'Coffee on the summit rock' }] } })
+  const s5Video = file('sarah-studio-timelapse.mp4', 'video/mp4', { duration_ms: 38_000, width: 1080, height: 1920, size: 14_000_000 }, 'studio-timelapse.mp4')
+  const s5 = put({ alias: 'sarah-studio-timelapse', publisher: SARAH, key: 'studio-timelapse', ageHours: 74, wraps: s5Video, tags: ['design'], content: { type: 'video', title: 'Studio timelapse', text: 'Three hours of layout work in 38 seconds.' } })
+  const a6Dir = `cydir:${fid('alice-garden-journal-dir').slice('cyfile:'.length)}`
+  db.files.set(a6Dir, { name: 'index.md', mime: 'text/markdown', size: 6_200 })
+  const a6Images = { 'images/beds.jpg': file('alice-garden-beds.jpg', 'image/jpeg', { width: 1600, height: 1200 }, 'beds.jpg'), 'images/tomatoes.jpg': file('alice-garden-tomatoes.jpg', 'image/jpeg', { width: 1200, height: 1500 }, 'tomatoes.jpg') }
+  db.articleImages.set(a6Dir, Object.fromEntries(Object.entries(a6Images).map(([path, object]) => [path, { object, file: db.files.get(object) }])))
+  db.bodies.set(a6Dir, { state: 'ready', pendingReads: 0, markdown: '# A balcony garden journal\n\nTwo raised beds, one season, and a lot of notes.\n\n![The two beds in May](images/beds.jpg)\n\n## What worked\n\n- **Cherry tomatoes** on the sunny side\n- Basil between them, watered every morning\n\n![First tomatoes](images/tomatoes.jpg)\n\n## What I would change\n\nStart the seedlings indoors two weeks earlier.' })
+  const a6 = put({ alias: 'alice-garden-journal', publisher: ALICE, key: 'garden-journal', ageHours: 76, wraps: a6Dir, tags: ['life'], content: { type: 'article', title: 'A balcony garden journal', summary: 'Two raised beds, one season, and a lot of notes.', cover: a6Images['images/beds.jpg'] } })
+
   /* ── Reading list ── */
   const reason = (code: ReadingReason['code'], text: string, refs: ReadingReason['refs']): ReadingReason => ({ code, text, refs })
   const followed = (name: string, sourceId: string, basis: string) => reason('followed', `From ${name}, whom you follow (${basis})`, [{ kind: 'source', id: sourceId, label: name }])
@@ -521,6 +539,9 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     [x8, 55.9, sub('Bloomberg Markets', 'src-bloomberg'), [topicTag('finance')]],
     [s2, 59.9, followed('Sarah Kim', 'src-sarah', 'followed')],
     [a5, 69.9, followed('Alice Chen', 'src-alice', 'friend + followed')],
+    [b8, 71.9, friend('Bob Zhang', 'src-bob')],
+    [s5, 73.9, followed('Sarah Kim', 'src-sarah', 'followed')],
+    [a6, 75.9, followed('Alice Chen', 'src-alice', 'friend + followed')],
   ]
   db.reading = readings
     .map(([objId, ageHours, readingReason, tags = [], classified = true]) => ({ objId, admittedAt: now - ageHours * HOUR, reason: readingReason, modelTags: tags, classified }))
@@ -575,6 +596,7 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
   if (options.empty) {
     db.reading = []
     db.candidates = []
+    for (const [entry, stored] of db.entries) if (stored.publisher === db.owner && ['post', 'repost', 'quote'].includes(stored.kind)) db.entries.delete(entry)
   }
   return db
 }

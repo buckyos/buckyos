@@ -115,7 +115,7 @@ async fn uploads_are_published_into_buckets_and_withdrawn_from_them() {
     assert_eq!(past.status().as_u16(), 416);
     // A restricted entry hands out no bearer link: its readers stay on `/content`. The
     // owner may read their own file on the nfs-server data plane.
-    assert_eq!(net.get(&format!("{}/objects/{file_id}/ref", alice.home), Some(net.proof("bob", "alice").await)).await.0, 404);
+    assert_eq!(net.get(&format!("{}/objects/{file_id}/ref", alice.home), Some(net.proof("bob", "alice").await)).await.0, 204);
     assert_eq!(net.get(&format!("{}/objects/{file_id}/ref", alice.home), Some(net.proof("eve", "alice").await)).await.0, 404, "the same audience rules as /content");
     let (status, found, _) = net.get(&format!("{}/objects/{file_id}/ref?access={}", alice.home, alice.token), None).await;
     assert_eq!(status, 200, "{found}");
@@ -222,7 +222,7 @@ async fn a_public_entrys_files_stop_being_public_with_it() {
     let bucket: buckyos_api::bucket_client::BucketId = found["bucketId"].as_str().unwrap().parse().unwrap();
     let tokens = client.list_access_tokens(&bucket).await.unwrap();
     assert!(!tokens.is_empty() && tokens.iter().all(|t| t.revoked_at.is_some()), "{tokens:?}");
-    assert_eq!(net.get(&ref_url, Some(net.proof("bob", "carol").await)).await.0, 404);
+    assert_eq!(net.get(&ref_url, Some(net.proof("bob", "carol").await)).await.0, 204);
     let bob_reads = net.get(&format!("{}/objects/{file_id}/content", carol.home), Some(net.proof("bob", "carol").await)).await;
     assert_eq!(bob_reads.0, 200, "the audience still reads through the judged route");
 

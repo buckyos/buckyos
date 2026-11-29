@@ -72,7 +72,7 @@ impl Station {
                 let mut query: crate::selection::ReadingQuery = opt(p, "query")?.unwrap_or_default();
                 query.show_filtered = false;
                 let page = self.list_reading(query, None, 10_000).await?;
-                json!({ "visible": page.total, "hiddenByRules": page.hidden_by_rules, "hiddenByMute": page.hidden_by_mute })
+                json!({ "visible": page.total - page.own, "hiddenByRules": page.hidden_by_rules, "hiddenByMute": page.hidden_by_mute })
             }
             "candidates.list" => {
                 let page = self
@@ -93,6 +93,7 @@ impl Station {
             "item.get" => json!(self.card(&arg::<String>(p, "objId")?, reader_of(p, &self.cfg.owner)?).await?),
             "item.cards" => json!(self.cards(arg(p, "objIds")?, reader_of(p, &self.cfg.owner)?).await?),
             "item.wrapped_body" => self.wrapped_body(&arg::<String>(p, "objId")?).await?,
+            "item.versions" => json!(self.list_versions(&arg::<String>(p, "objId")?).await?),
             "item.retry_resources" => json!(self.retry_resources(&arg::<String>(p, "objId")?).await?.as_str()),
             "item.fetch" => {
                 let obj_id: String = arg(p, "objId")?;
@@ -125,11 +126,13 @@ impl Station {
                     Some(a) => a,
                     None => self.settings().await?.default_audience,
                 };
-                let published = self.quote(&arg::<String>(p, "objId")?, &arg::<String>(p, "text")?, audience).await?;
+                let mentions: Vec<String> = opt(p, "mentions")?.unwrap_or_default();
+                let published = self.quote(&arg::<String>(p, "objId")?, &arg::<String>(p, "text")?, audience, &mentions).await?;
                 self.task_view_for(&published.entry, published.obj_id.clone(), &format!("quote-{}", published.obj_id.clone().unwrap_or_default())).await?
             }
             "interact.comment" => {
-                let (published, audience) = self.comment(&arg::<String>(p, "objId")?, &arg::<String>(p, "text")?).await?;
+                let mentions: Vec<String> = opt(p, "mentions")?.unwrap_or_default();
+                let (published, audience) = self.comment(&arg::<String>(p, "objId")?, &arg::<String>(p, "text")?, &mentions).await?;
                 let task = self.task_view_for(&published.entry, published.obj_id.clone(), &format!("comment-{}", published.obj_id.clone().unwrap_or_default())).await?;
                 json!({ "task": task, "audience": audience })
             }
@@ -138,7 +141,21 @@ impl Station {
                 self.withdraw(&arg::<String>(p, "entry")?).await?;
                 json!({ "ok": true })
             }
-            "entry.edit" => json!(self.edit(&arg::<String>(p, "entry")?, &arg::<String>(p, "text")?).await?.obj_id),
+            "entry.edit" => {
+                let entry: String = arg(p, "entry")?;
+                let published = match opt::<crate::publish::ContentInput>(p, "input")? {
+                    Some(input) => {
+                        let public_history = match opt::<String>(p, "history")?.as_deref() {
+                            None | Some("public") => true,
+                            Some("private") => false,
+                            Some(other) => return Err(bad(format!("history is public or private, not {other}"))),
+                        };
+                        self.edit_post(&entry, input, public_history).await?
+                    }
+                    None => self.edit(&entry, &arg::<String>(p, "text")?).await?,
+                };
+                json!(published.obj_id)
+            }
             "entry.set_audience" => {
                 self.set_audience(&arg::<String>(p, "entry")?, arg(p, "audience")?).await?;
                 json!({ "ok": true })
@@ -177,8 +194,32 @@ impl Station {
             }
             "publish.link_preview" => {
                 let preview = self.link_preview(&arg::<String>(p, "url")?).await?;
-                json!({ "title": preview.title, "summary": preview.summary })
+                crate::projection::without_nulls(json!({ "title": preview.title, "summary": preview.summary, "cover": preview.cover }))
             }
+
+            "drafts.save" => json!(self.save_draft(opt(p, "id")?, arg(p, "draft")?).await?),
+            "drafts.list" => json!(self.list_drafts().await?),
+            "drafts.get" => json!(self.get_draft(&arg::<String>(p, "id")?).await?),
+            "drafts.delete" => {
+                self.delete_draft(&arg::<String>(p, "id")?).await?;
+                json!({ "ok": true })
+            }
+            "drafts.publish" => {
+                let row = self.publish_draft(&arg::<String>(p, "id")?, None).await?;
+                self.task_json(row).await?
+            }
+
+            "terms.accept" => {
+                let version: u32 = arg(p, "version")?;
+                if version == 0 {
+                    return Err(bad("terms version starts at 1"));
+                }
+                let terms = crate::settings::TermsAcceptance { version, accepted_at: crate::now_ms() };
+                let accepted = terms.clone();
+                self.update_settings(move |s| s.terms = Some(accepted)).await?;
+                json!(terms)
+            }
+            "mentions.list" => self.list_mentions(opt(p, "cursor")?, opt::<usize>(p, "limit")?.unwrap_or(8).clamp(1, 50)).await?,
 
             "saved.list" => self.list_saved(&arg::<String>(p, "kind")?).await?,
 
@@ -341,6 +382,7 @@ impl Station {
                         json!({ "admitted": self.run_selection().await? })
                     }
                     "comments" => json!({ "synced": self.sync_tracked().await? }),
+                    "drafts" => json!({ "published": self.publish_due_drafts().await? }),
                     "friends" => {
                         self.sync_friends().await?;
                         self.sync_zone_relations().await?;
@@ -383,7 +425,13 @@ impl Station {
             })
             .await?;
         let ctx = self.view_ctx(Reader::Owner).await?;
-        let identities: Vec<Value> = ctx.names.keys().map(|did| crate::projection::identity_view(&ctx, did)).collect();
+        let recent_people = self.recent_people().await?;
+        let identities: Vec<Value> = ctx
+            .names
+            .keys()
+            .chain(recent_people.iter().filter(|did| !ctx.names.contains_key(*did)))
+            .map(|did| crate::projection::identity_view(&ctx, did))
+            .collect();
         let followers = self.active_followers().await?;
         let following: Vec<Value> = self
             .db
@@ -404,6 +452,7 @@ impl Station {
             "groups": groups,
             "friends": friends,
             "identities": identities,
+            "recentPeople": recent_people,
             "topics": self.topic_views().await?,
             "syncStatus": {
                 "candidates": candidates.entries.len(),
@@ -431,6 +480,8 @@ impl Station {
             "delivery": delivery,
             "error": row.error,
             "createdAt": row.created_at,
+            "scheduledAt": row.scheduled_at,
+            "delayed": row.delayed.then_some(true),
         })))
     }
 

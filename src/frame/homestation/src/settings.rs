@@ -52,6 +52,15 @@ pub struct Profile {
     pub featured: Vec<String>,
 }
 
+/// Which version of the BuckyOS HomeStation publishing agreement the user accepted (L3).
+/// The UI asks before publishing; the service does not refuse without it (Agents publish too).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermsAcceptance {
+    pub version: u32,
+    pub accepted_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UserSettings {
@@ -67,6 +76,7 @@ pub struct UserSettings {
     pub profile: Profile,
     /// `latest` or `last_position` (§9.2).
     pub reading_start: String,
+    pub terms: Option<TermsAcceptance>,
 }
 
 impl Default for UserSettings {
@@ -98,6 +108,7 @@ impl Default for UserSettings {
             comments_open: true,
             profile: Profile::default(),
             reading_start: "latest".into(),
+            terms: None,
         }
     }
 }

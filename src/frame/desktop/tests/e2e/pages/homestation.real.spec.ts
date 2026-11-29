@@ -19,8 +19,19 @@ function trackErrors(page: Page) {
   return errors
 }
 
+/** The publishing agreement is asked once per user and remembered by the service (L2, L3). */
+async function acceptTermsIfAsked(page: Page) {
+  const gate = page.getByTestId('hs-terms-gate')
+  await expect(gate.or(page.getByTestId('hs-card').first())).toBeVisible()
+  if (await gate.isVisible()) {
+    await gate.getByTestId('hs-terms-agree').click()
+    await expect(gate).toHaveCount(0)
+  }
+}
+
 async function openHomeStation(page: Page) {
   await page.goto(`/homestation?${DEV}`)
+  await acceptTermsIfAsked(page)
   await expect(page.getByTestId('hs-card').first()).toBeVisible()
 }
 
@@ -54,6 +65,22 @@ async function routeToNfsServer(page: Page) {
 test.describe('HomeStation on the homestation service (devnet)', () => {
   test.skip(!process.env.HS_REAL_E2E, 'run through playwright.homestation.config.ts')
   test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('the publishing agreement is asked on the first visit and remembered by the service', async ({ page }) => {
+    const errors = trackErrors(page)
+    await page.goto(`/homestation?${DEV}`)
+    const gate = page.getByTestId('hs-terms-gate')
+    await expect(gate).toBeVisible()
+    await expect(gate).toContainText('BuckyOS HomeStation Publishing Agreement')
+    await gate.getByTestId('hs-terms-agree').click()
+    await expect(gate).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('hs-card').first()).toBeVisible()
+    await expect(gate).toHaveCount(0)
+    await openFromMore(page, 'hs-nav-terms')
+    await expect(page.getByTestId('hs-terms-status')).toHaveAttribute('data-accepted', 'true')
+    expect(errors).toEqual([])
+  })
 
   test('the reading list shows Alice’s seeded posts with their media and article body', async ({ page }) => {
     const errors = trackErrors(page)
@@ -139,7 +166,9 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await page.getByTestId('hs-quick-text').fill(text)
     await page.getByTestId('hs-quick-submit').click()
     await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
-    await expect(card(page, text)).toHaveCount(0)
+    // Own posts join the reading feed (TODO F1).
+    await expect(card(page, text)).toHaveCount(1)
+    await expect(card(page, text).getByTestId('hs-reason')).toHaveAttribute('data-reason', 'own')
     await openFromMore(page, 'hs-nav-published')
     const mine = card(page, text)
     await expect(mine).toHaveCount(1)
@@ -157,6 +186,7 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     expect(hello.ok()).toBe(true)
     const hasPdfThumbnail = (await hello.json()).result.repr?.pdftoppm
     await page.goto(`/homestation?${DEV}&fbData=nfsp`)
+    await acceptTermsIfAsked(page)
     await page.getByTestId('hs-publish-open').click()
     const pdf = join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview/pages.pdf')
     await page.getByTestId('hs-publish-generic-file').setInputFiles(pdf)
@@ -203,10 +233,11 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
       width: 6000,
       height: 4000,
       captured_at: '2024-02-29T13:05:09.125+08:00',
-      geo: { lat: 34.9949, lon: 135.7567 },
       camera: { make: 'Sony', model: 'ILCE-7M3' },
       exposure: { exposure_time: '1/120', f_number: 2.8 },
     })
+    // The location is removed from the bytes and the meta before upload (TODO F5).
+    expect(result.object).not.toHaveProperty('geo')
     await expect(page.getByTestId('hs-quick-attachments').locator('li')).toHaveAttribute('data-status', 'uploaded')
     const text = `A photo from the HomeStation e2e suite (${Date.now().toString(36)})`
     await page.getByTestId('hs-quick-text').fill(text)
@@ -305,6 +336,8 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await expect(list).not.toContainText('Friends only: dinner photos coming soon')
     // Kai lives in the same zone and is Lin's friend: the same page, read as Kai.
     await page.goto('/homestation/me?hsDevToken=tok-kai')
+    // Kai hasn't agreed to the publishing agreement yet: browsing doesn't need it.
+    await page.getByTestId('hs-terms-gate').getByTestId('hs-terms-later').click()
     await expect(page.getByTestId('hs-portal-my-page')).toHaveAttribute('href', '/homestation/kai')
     await expect(list).toContainText('Friends only: dinner photos coming soon')
     // A post has its own link: /homestation/<user>/<key>.
@@ -328,6 +361,7 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await expect(page.getByTestId('hs-profile-list')).toContainText('Only for my own home feed')
 
     await page.goto(`/homestation?${DEV}`)
+    await acceptTermsIfAsked(page)
     await page.getByTestId('hs-info-open').click()
     const text = `On the zone page too (${Date.now().toString(36)})`
     await page.getByTestId('hs-quick-text').fill(text)
@@ -357,6 +391,7 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     expect(hello.ok()).toBe(true)
     test.skip(!(await hello.json()).result.repr?.heif, 'requires HEIC conversion on the devnet nfs-server')
     await page.goto('/homestation?hsDevToken=tok-kai')
+    await acceptTermsIfAsked(page)
     await page.getByTestId('hs-info-open').click()
     const text = `A portrait from Kai’s iPhone (${Date.now().toString(36)})`
     const photo = readFileSync(join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview/portrait_grid.heic'))
@@ -375,6 +410,7 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
       page.goto(`/homestation?${DEV}&fbData=nfsp`),
     ])
     expect(granted.ok()).toBe(true)
+    await acceptTermsIfAsked(page)
     const target = post(page, text)
     await expect(target.getByTestId('hs-card-publisher')).toHaveText('Kai Wen', { timeout: 45_000 })
     const image = target.getByTestId('hs-media-grid').locator('img')

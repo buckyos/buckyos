@@ -1,0 +1,321 @@
+/* Feed cards: head line, media strip, autoplay, placeholders, masonry. */
+
+/* Post head (F5): name · status, then time · place · people. */
+.hs-head-status {
+  font-size: 14px;
+  color: var(--cp-muted);
+}
+
+.hs-head-status::before {
+  content: '·';
+  margin-inline-end: 8px;
+}
+
+.hs-head-line {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+.hs-head-line > :not(:first-child)::before {
+  content: '·';
+  margin-inline-end: 6px;
+}
+
+.hs-head-meta {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+}
+
+.hs-head-meta > svg {
+  flex-shrink: 0;
+}
+
+.hs-time {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.hs-tag.has-icon {
+  gap: 3px;
+}
+
+/* @-mentions (P10) */
+.hs-mention {
+  font-weight: 500;
+  color: var(--cp-accent);
+}
+
+.hs-mention:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.hs-mentions-note {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+/* Several pictures (F3): one height, free scrolling; at rest the strip starts at the text column,
+   scrolled it runs out to the card's edges and shows part of the next picture. */
+.hs-strip {
+  --hs-strip-before: 0px;
+  --hs-strip-after: 0px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin-inline: calc(-1 * var(--hs-strip-before)) calc(-1 * var(--hs-strip-after));
+  padding-inline: var(--hs-strip-before) var(--hs-strip-after);
+  scroll-padding-inline: var(--hs-strip-before) var(--hs-strip-after);
+  scrollbar-width: none;
+}
+
+.hs-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.hs-strip > * {
+  flex-shrink: 0;
+}
+
+.hs-card .hs-card-main .hs-strip {
+  --hs-strip-before: 72px;
+  --hs-strip-after: 24px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hs-strip {
+    cursor: grab;
+  }
+
+  .hs-strip[data-dragging] {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  .hs-strip[data-dragging] > * {
+    pointer-events: none;
+  }
+}
+
+/* Covers drawn for objects without one (F4). */
+.hs-cover-fallback {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  padding: 12px;
+  background: var(--hs-chip-bg);
+  color: var(--hs-text-2);
+  text-align: center;
+}
+
+.hs-cover-fallback.is-text {
+  align-items: flex-start;
+  justify-content: flex-end;
+  text-align: start;
+}
+
+.hs-cover-fallback.is-text.is-compact {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.hs-cover-site {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--cp-muted);
+}
+
+.hs-cover-site > svg {
+  flex-shrink: 0;
+}
+
+.hs-cover-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.hs-cover-fallback.is-title {
+  min-height: 128px;
+  align-items: flex-start;
+  justify-content: flex-end;
+  border: 1px solid var(--hs-line);
+  border-radius: 8px;
+  padding: 20px;
+  text-align: start;
+}
+
+.hs-cover-fallback.is-title .hs-cover-title {
+  font-size: 20px;
+  line-height: 27px;
+}
+
+/* Picture reading mode (F6): a masonry of tiles. On desktop it fills the content area. */
+.hs-workspace:has(.hs-masonry-page) {
+  --hs-reading-width: var(--hs-reading-space);
+  --hs-reading-start: 0px;
+}
+
+.hs-tile {
+  position: relative;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+}
+
+.hs-tile-cover {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--hs-chip-bg);
+}
+
+.hs-tile-cover .hs-cover-fallback.is-title {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 14px;
+}
+
+.hs-tile-cover .hs-cover-fallback.is-title .hs-cover-title {
+  font-size: 17px;
+  line-height: 23px;
+}
+
+.hs-tile-text {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  overflow: hidden;
+  padding: 14px;
+  background: color-mix(in srgb, hsl(var(--hs-tile-hue, 210) 45% 55%) 14%, var(--hs-column));
+  color: var(--cp-text);
+}
+
+.hs-tile-text-body {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.hs-tile-text.is-withdrawn {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--hs-chip-bg);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--cp-muted);
+  text-align: center;
+}
+
+.hs-tile-body {
+  padding: 8px 4px;
+}
+
+.hs-tile-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.hs-tile-meta {
+  display: flex;
+  height: 28px;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--hs-text-2);
+}
+
+.hs-tile-like {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  border-radius: 8px;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+  color: var(--cp-muted);
+}
+
+.hs-tile-like:hover:not(:disabled) {
+  color: var(--cp-text);
+}
+
+.hs-tile-like:disabled {
+  cursor: inherit;
+}
+
+.hs-tile-more {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border-radius: 10px;
+  background: var(--hs-panel-bg);
+  opacity: 0;
+  transition: opacity 150ms var(--hs-ease);
+}
+
+.hs-tile-more .hs-icon-btn {
+  margin: 0;
+}
+
+.hs-tile:hover .hs-tile-more,
+.hs-tile-more:focus-within,
+.hs-tile-more:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+@media (max-width: 768px) {
+  .hs-card .hs-card-main .hs-strip {
+    --hs-strip-before: 64px;
+    --hs-strip-after: 16px;
+  }
+
+  .hs-tile-cover {
+    border-radius: 8px;
+  }
+}
+
+@media (hover: none) {
+  .hs-tile-more {
+    pointer-events: none;
+  }
+}

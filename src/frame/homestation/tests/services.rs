@@ -57,18 +57,18 @@ async fn evaluation_targets_and_binding() {
     let r2 = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "object_path": path }, "dimensions": ["topic"] } })).await;
     assert_eq!(r2["target"]["object_id"], v2);
     assert_ne!(r2["result_id"], r1["result_id"]);
-    net.rpc("alice", "entry.withdraw", json!({ "entry": post["entry"] })).await;
-    let r3 = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "object_path": path }, "dimensions": ["topic"] } })).await;
-    assert_eq!((r3["state"].as_str(), r3["failure"].as_str()), (Some("unknown"), Some("withdrawn")));
-
     // Root ObjId + InnerPath (A60): a member that is an ObjId is resolved, a plain value is
     // bound as root + path.
-    let card = net.rpc("bob", "item.get", json!({ "objId": post["objId"] })).await;
-    let _ = card;
     let r4 = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "root_object_id": post["objId"], "inner_path": "/content/text" }, "dimensions": ["topic"] } })).await;
     assert_eq!(r4["target"]["root_object_id"], post["objId"]);
     assert_eq!(r4["target"]["inner_path"], "/content/text");
     assert_eq!(r4["coverage"]["scope"], "part");
+    net.rpc("alice", "entry.withdraw", json!({ "entry": post["entry"] })).await;
+    let r3 = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "object_path": path }, "dimensions": ["topic"] } })).await;
+    assert_eq!((r3["state"].as_str(), r3["failure"].as_str()), (Some("unknown"), Some("withdrawn")));
+    // A withdrawal deletes the reader's copy (L7): its parts are no longer evaluated.
+    let r5 = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "root_object_id": post["objId"], "inner_path": "/content/text" }, "dimensions": ["topic"], "refresh": true } })).await;
+    assert_eq!(r5["coverage"]["scope"], "none", "{r5}");
 
     // Asynchronous requests are queryable tasks.
     let task = net.rpc("bob", "eval.evaluate", json!({ "request": { "target": { "kind": "content", "object_id": doc }, "async": true } })).await;

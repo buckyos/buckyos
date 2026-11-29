@@ -1,5 +1,6 @@
 import type { Translate } from '../datamodel/format'
 import type { EffectiveTag, FeedItemView, ReaderIdentity, ReadingEntry } from '../datamodel/types'
+import { tagDimension, tagValue, type UserStatus } from '../protocol/feed'
 import type { PreviewReaderKey } from '../store/context'
 
 export const GENERATION_TAGS = new Set(['ai_full', 'ai_assisted', 'low_quality'])
@@ -32,8 +33,13 @@ export function tagLabel(t: Translate, tag: EffectiveTag): string {
     case 'low_quality':
       return inferred ? t('homestation.tags.lowQualityInferred', 'Possibly low quality · local inference') : t('homestation.tags.lowQuality', 'Low quality')
     default:
-      return `#${tag.label}`
+      return tagDimension(tag.tag) === 'topic' ? `#${tag.label}` : tagValue(tag.label)
   }
+}
+
+/** The status a post carries (F7): the preset as its ID (the system list has no labels yet) and the post's own words. */
+export function statusLabel(status: UserStatus | undefined): string {
+  return [status?.preset, status?.text?.trim()].filter(Boolean).join(' · ')
 }
 
 export function reasonLabel(t: Translate, reading: ReadingEntry): string {
@@ -53,5 +59,7 @@ export function reasonLabel(t: Translate, reading: ReadingEntry): string {
       return t('homestation.reason.topic', 'Matches your topic {{name}}', { name })
     case 'rule':
       return t('homestation.reason.rule', 'Shown by your rule {{name}}', { name })
+    case 'own':
+      return t('homestation.reason.own', 'You posted this')
   }
 }

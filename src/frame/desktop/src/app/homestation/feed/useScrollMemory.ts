@@ -30,8 +30,9 @@ function capture(container: HTMLElement): Anchor {
   }
 }
 
+/** At the top of a view it stays at the top, so what arrives first (your own new post, F1) is in sight. */
 function restore(container: HTMLElement, anchor: Anchor | undefined) {
-  if (!anchor) {
+  if (!anchor || anchor.scrollTop <= 0) {
     container.scrollTop = 0
     return
   }

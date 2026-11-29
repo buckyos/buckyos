@@ -5,7 +5,19 @@
  */
 
 import type { ShareHandoff } from '../api/shares'
+import type { HomeStationCompose } from '../app/homestation/launch'
+import { appPath, systemAppAddress } from '../app/standalone/address'
 import { desktopUIStore } from '../models/DesktopUIDataModel'
+
+/** A post handed to HomeStation without a share record (an AI Workspace work): a HomeStation window in the Desktop
+ * (`zoneOrigin` null), else HomeStation's page on the Zone host (`zoneOrigin`) in a new tab. */
+export function composeInHomeStation(compose: HomeStationCompose, zoneOrigin: string | null) {
+  if (zoneOrigin === null) {
+    desktopUIStore.openAppWindow('homestation', { launch: { requestId: crypto.randomUUID(), payload: { compose } } })
+    return
+  }
+  window.open(`${zoneOrigin}${systemAppAddress('homestation', appPath('', { compose: JSON.stringify(compose) }))}`, '_blank', 'noopener')
+}
 
 export async function openShareTarget(handoff: ShareHandoff) {
   const requestId = crypto.randomUUID()

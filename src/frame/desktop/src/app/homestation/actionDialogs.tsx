@@ -6,8 +6,14 @@ import { useI18n } from '../../i18n/provider'
 import { isNarrowerAudience, type Translate } from './datamodel/format'
 import { audienceSchema, commentInputSchema, type AudienceInput } from './datamodel/inputs'
 import type { AudienceSpec } from './datamodel/types'
+import type { Did } from './protocol/feed'
+import { unseenMentions } from './publish/audience'
 import { AudiencePicker } from './publish/AudiencePicker'
+import { UnseenMentionsNote } from './publish/dialogs'
+import { useHomeStationStore } from './store/context'
 import { EmojiPickerButton } from './ui/EmojiPickerButton'
+import { MentionTextarea } from './ui/MentionTextarea'
+import { mentionsInText, type MentionPick } from './ui/mentions'
 
 function DialogButtons({ onCancel, confirmLabel, onConfirm, danger, disabled, testId }: { onCancel: () => void; confirmLabel: string; onConfirm?: () => void; danger?: boolean; disabled?: boolean; testId?: string }) {
   const { t } = useI18n()
@@ -35,27 +41,57 @@ export function ConfirmBody({ controls, body, notes, confirmLabel, danger, testI
   )
 }
 
-export function QuoteBody({ controls, defaultAudience }: { controls: WindowDialogControls<{ text: string; audience: AudienceSpec }>; defaultAudience: AudienceSpec }) {
+export function QuoteBody({ controls, defaultAudience }: { controls: WindowDialogControls<{ text: string; audience: AudienceSpec; mentions?: Did[] }>; defaultAudience: AudienceSpec }) {
   const { t } = useI18n()
+  const store = useHomeStationStore()
   const schema = useMemo(() => commentInputSchema.extend({ audience: audienceSchema }), [])
   const form = useForm<{ text: string; audience: AudienceInput }>({ resolver: zodResolver(schema), defaultValues: { text: '', audience: defaultAudience } })
   const textField = form.register('text')
+  const [picked, setPicked] = useState<MentionPick[]>([])
+  const [dropped, setDropped] = useState<Did[]>([])
+  const [unseen, setUnseen] = useState<Did[]>([])
   const error = form.formState.errors.text?.message
+  const submit = form.handleSubmit(values => {
+    const mentions = mentionsInText(values.text, picked).filter(did => !dropped.includes(did))
+    const missing = unseenMentions(values.audience, mentions, store.peekGroups(), store.owner)
+    if (missing.length) {
+      setUnseen(missing)
+      return
+    }
+    controls.close({ ...values, mentions })
+  })
   return (
-    <form className="hs-root" onSubmit={form.handleSubmit(values => controls.close(values))}>
-      <textarea
-        {...textField}
+    <form className="hs-root" onSubmit={submit}>
+      <MentionTextarea
+        field={textField}
+        onMention={person => setPicked(current => [...current.filter(entry => entry.did !== person.did), person])}
         autoFocus
         rows={4}
         className="hs-input resize-none"
         aria-label={t('homestation.quote.placeholder', 'Add your thoughts…')}
         placeholder={t('homestation.quote.placeholder', 'Add your thoughts…')}
+        data-testid="hs-quote-text"
       />
       <EmojiPickerButton field={textField} testId="hs-quote-emoji" />
       {error ? <p className="mt-2 text-[13px]" role="alert" style={{ color: 'var(--hs-danger-ink)' }}>{t(error, 'Write something first.')}</p> : null}
       <div className="mt-3">
-        <Controller control={form.control} name="audience" render={({ field }) => <AudiencePicker idPrefix="hs-quote" value={field.value} onChange={field.onChange} />} />
+        <Controller control={form.control} name="audience" render={({ field }) => <AudiencePicker idPrefix="hs-quote" value={field.value} onChange={next => { setUnseen([]); field.onChange(next) }} />} />
       </div>
+      {unseen.length ? (
+        <UnseenMentionsNote
+          names={unseen.map(did => store.peekIdentity(did).name)}
+          canAdd={form.getValues('audience').kind === 'dids'}
+          onAdd={() => {
+            const audience = form.getValues('audience')
+            if (audience.kind === 'dids') form.setValue('audience', { kind: 'dids', dids: [...new Set([...audience.dids, ...unseen])] })
+            setUnseen([])
+          }}
+          onRemove={() => {
+            setDropped(current => [...current, ...unseen])
+            setUnseen([])
+          }}
+        />
+      ) : null}
       <p className="mt-3 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
         {t('homestation.quote.note', 'A quote is your own post that wraps this exact version. Edits to the original don’t change what you quoted.')}
       </p>

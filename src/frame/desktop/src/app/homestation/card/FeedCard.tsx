@@ -19,12 +19,12 @@ function WithdrawnCard({ view, variant, footer }: { view: CardView; variant: Car
       <div className="hs-card-main">
         <p className="text-[15px] font-medium leading-[22px]">{t('homestation.withdrawn.title', '{{name}} withdrew this post', { name: view.item.publisher.name })}</p>
         <p className="text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
-          {t('homestation.withdrawn.body', 'It is no longer recommended as current content. Comments and interactions by others keep their own identity.')}
+          {t('homestation.withdrawn.copyDeleted', 'Your HomeStation deleted its copy, as the author asked. Comments by others are their own posts.')}
           {' · '}
           {formatTimeAgo(t, view.item.createdAt, now)}
         </p>
         {variant === 'saved' && view.personal?.bookmark.on ? (
-          <p className="mt-1 flex items-center gap-1 text-[13px] leading-5" style={{ color: 'var(--hs-text-2)' }}><Bookmark size={14} />{t('homestation.withdrawn.bookmarkKept', 'Your bookmark is kept.')}</p>
+          <p className="mt-1 flex items-center gap-1 text-[13px] leading-5" style={{ color: 'var(--hs-text-2)' }}><Bookmark size={14} />{t('homestation.withdrawn.bookmarkRecord', 'Only this placeholder and your bookmark record remain.')}</p>
         ) : null}
         {footer}
       </div>
@@ -75,7 +75,7 @@ export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer }:
   if (withdrawn && variant !== 'published') return <WithdrawnCard view={view} variant={variant} footer={footer} />
 
   const open = () => nav.openDetail(objId)
-  const interactive = variant !== 'visitor' && variant !== 'profile'
+  const interactive = variant !== 'visitor'
   const startPress = (event: React.PointerEvent) => {
     if (event.pointerType !== 'touch' || !interactive) return
     window.clearTimeout(pressTimer.current)
@@ -103,7 +103,7 @@ export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer }:
       <div className="hs-card-row">
         <div className="hs-card-aside"><CardAvatar item={item} /></div>
         <div className="hs-card-main">
-          <CardByline item={item} trailing={interactive ? <ItemMenu ref={menuRef} view={view} allowOwnerActions={variant === 'published'} /> : null} />
+          <CardByline item={item} trailing={interactive ? <ItemMenu ref={menuRef} view={view} /> : null} />
           <ContentBody view={view} mode={mode} onOpen={open} />
           {item.embedded ? <EmbeddedCard embedded={item.embedded} onOpen={nav.openDetail} /> : null}
           {variant === 'feed' ? <TagRow reading={view.reading} /> : null}

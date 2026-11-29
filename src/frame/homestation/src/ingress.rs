@@ -347,7 +347,8 @@ impl Station {
                         return Ok(Ok(level(preferred)));
                     }
                 }
-                Ok(if preferred || relation.collector { Ok(level(preferred)) } else { Err("not-admitted".into()) })
+                // Being mentioned lets the object in, not into the feed (P10).
+                Ok(if preferred || relation.collector || feed.mentions(&self.cfg.owner) { Ok(level(preferred)) } else { Err("not-admitted".into()) })
             }
             _ => Ok(Err("unsupported-object".into())),
         }
@@ -380,6 +381,7 @@ impl Station {
         }
         let now = now_ms();
         let owner = self.cfg.owner.clone();
+        let withdrawn = (head.state == HeadState::Withdrawn).then(|| head.entry.clone());
         let result = self
             .db
             .call(move |c| {
@@ -414,11 +416,15 @@ impl Station {
         if result == HeadApply::New || result == HeadApply::Conflict {
             self.bump(&["reading", "candidates", "comments", "saved", "sources", "profile"]);
         }
+        if let (HeadApply::New, Some(entry)) = (&result, withdrawn) {
+            self.forget_withdrawn(&entry).await;
+        }
         Ok(result)
     }
 
     async fn ingest_feed(&self, v: Verified, arrival: Arrival, restricted_hint: bool) -> HsResult<()> {
         let feed: FeedObject = serde_json::from_value(v.claims.clone()).map_err(|e| bad(format!("invalid feed object: {e}")))?;
+        let (obj_id, arrived) = (v.obj_id.clone(), feed.clone());
         validate_feed_object(&feed).map_err(bad)?;
         let entry_valid = match &feed.entry {
             Some(entry) => entry_belongs_to(self.directory.as_ref(), &feed.publisher, entry)
@@ -483,6 +489,16 @@ impl Station {
         }
         if candidate {
             self.wake.select.notify_one();
+        }
+        if let Some(entry) = arrived.entry.clone().filter(|_| entry_valid) {
+            let e = entry.clone();
+            if self.db.call(move |c| Ok(get_head(c, &e)?.is_some_and(|h| h.state == HeadState::Withdrawn))).await? {
+                self.forget_withdrawn(&entry).await;
+                return Ok(());
+            }
+        }
+        if let Err(e) = self.note_mention(&obj_id, &arrived).await {
+            log::warn!("mention in {obj_id} not recorded: {e}");
         }
         Ok(())
     }
