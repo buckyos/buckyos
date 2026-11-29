@@ -284,6 +284,8 @@ well-known tag（`WELL_KNOWN_CONTACT_TAGS`，buckyos-api 与 websdk 各一份；
 2. `relation`：关键字匹配到的联系人（不含 owner 本人），以及 owner 的群：本 Zone 托管、owner 为 active / invited / pending_admin_approval 的群（按 DID 或名称匹配），和 owner 已同步的他 Zone 群（`joined_groups` 表，来自 `cyfs_dispatch.joined_groups` 绑定）。
 3. `zone`：带系统 tag 的联系人，即本 Zone 用户与 owner 的 Agent。
 
+按完整 DID 查找已保存的用户或 Agent 时，如果通讯录姓名为空或只是该 DID，结果会采用公开用户或 Agent 文档中的姓名，并补充缺失的头像。通讯录内的备注名和头像优先。公开文档不可用时仍返回已有联系人关系。这些展示字段只用于本次查询结果。
+
 每个候选含 `did`、`kind`（user / agent / group / zone / device / msgtunnel / unknown）、`name` / `avatar` / `note`、`reachability`、`relation`（`is_contact`、`friend_state`、`access_level`、有效临时授权的最晚到期时间、`tags`、任一方向的 pending `request_id`；群候选另有本人的 `group_state` / `group_role`）。群候选另有 `group`：`join_policy`、链接中的 `invite`、`hosted_here`、`host`、`owner`，以及成员数（仅当 `member_list_visibility = public`，或为 `members` 且本人是 active 成员，或本人是群主）。
 
 `reachability.state`：`local`（本 Zone）、`tunnel`（`did:msgtunnel`）、`routable`（他 Zone，附 `zone`）、`unreachable`（附 `reason`：`no-zone` / `not-found` / `resolve-failed`）、`unknown`（关系段与 Zone 段候选不做网络检查）。

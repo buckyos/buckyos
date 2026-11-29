@@ -6,6 +6,12 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { ConversationBackend } from './backendTypes'
 
 export { openPreview } from '../../app/preview/launch'
+export { classifyFileKind } from '../../app/filebrowser/data/fileKinds'
+export { registerReaderProvider } from '../../app/filebrowser/data/readerRegistry'
+export { sortEntriesForQuery } from '../../app/filebrowser/data/sortEntries'
+export { useFolderList } from '../../app/filebrowser/data/useFolderList'
+export type { FileItem, FolderReader } from '../../app/filebrowser/data/FolderReader'
+export type { FileEntry } from '../../app/filebrowser/types'
 
 let backend: ConversationBackend | null = null
 let loading: Promise<ConversationBackend> | null = null

@@ -319,7 +319,8 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const archivedSessions = selectedEntityId ? store.sessions(context, selectedEntityId, 'archived') : EMPTY_SESSIONS
   const otherSessionsUnread = selectedEntityId ? store.sessions(context, selectedEntityId).reduce((sum, session) => session.id === activeSessionId ? sum : sum + session.unreadCount, 0) : 0
   const ownSessionId = channel ? null : activeSessionId
-  useEffect(() => store.startSync(context, ownSessionId), [store, context.ownerDid, context.mode, context.viewerDid, ownSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const peerDid = selectedEntity?.id
+  useEffect(() => store.startSync(context, ownSessionId, peerDid), [store, context.ownerDid, context.mode, context.viewerDid, ownSessionId, peerDid]) // eslint-disable-line react-hooks/exhaustive-deps
   // A conversation on a channel is followed in the Agent's mailbox.
   useEffect(() => channel ? store.startSync(reading, activeSessionId) : undefined, [store, channel, reading.ownerDid, reading.viewerDid, activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const selectedAgentId = canManage && selectedEntity?.type === 'agent' ? selectedEntity.id : null

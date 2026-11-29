@@ -17,13 +17,12 @@ import { ensureDefaultSession } from '../store/defaultSession'
 import { noGroupCapabilities, type CreationPolicy, type Entity, type EntityDetail, type GroupInfo, type GroupInvitation, type GroupMemberState, type GroupProfileInput, type GroupRole, type GroupSessionInfo, type GroupSessionParticipant, type GroupSessionParticipants, type MessageHubContext, type ReadReceipt, type RuntimeState, type Session, type SessionAccess, type SessionBinding, type SessionPreferences } from '../types'
 import { createOutgoingMockMessage, getMockEntityDid, mockEntities, mockEntityDetails, mockMessageReaders, mockMessageSeeds, mockSessions } from './data'
 import { MOCK_SELF_DID } from '../../../components/conversation/mock/ids'
-import { isHiddenAccount } from '../api/projection'
+import { friendlyDidName, isHiddenAccount, peerDisplayName } from '../api/projection'
 import { mockObjectAccess, registerMockUpload, registerMockDirectory } from './objects'
 import { mockAgentGroupAllowed } from '../../../api/control_panel_mock'
 import { MOCK_NOTIFY_SENDER, mockNotifyEntity, mockNotifyMessages, mockNotifySessions } from './notify'
 import { translate } from '../translate'
 import { mockAgentPanel } from './agentpanel'
-import { didDisplayName } from '../../../presentation/model'
 import type { ConnectionChoice, DefaultSessionOptions, MessageHubStore, OwnerStatus, SyncStatus } from '../store/types'
 import type { OutgoingPayload, OutgoingUpload } from '../../../components/conversation/model/outgoing'
 import { registerNetworkMockHost, type NetworkMockGroup } from '../../../components/network/mock/hosts'
@@ -294,7 +293,7 @@ export class MessageHubMockStore implements MessageHubStore {
       const session = peer ? undefined : Object.values(this.snapshot.sessions).find(item => item.entityId === id && item.binding.kind === 'native')
       if (!peer && !session) return undefined
       const type = peer?.type ?? 'person'
-      return { id, type, name: peer?.name || session?.members[id]?.nickname || didDisplayName(id), tags: [], unreadCount: 0, lastActiveAt: 0, source: 'buckyos', sources: ['buckyos'], domain: 'managed' }
+      return { id, type, name: peerDisplayName(id, peer?.name) || peerDisplayName(id, session?.members[id]?.nickname) || friendlyDidName(id, type === 'agent'), tags: [], unreadCount: 0, lastActiveAt: 0, source: 'buckyos', sources: ['buckyos'], domain: 'managed' }
     }
     if (group.members[MOCK_SELF_DID]?.state !== 'active' && !Object.values(this.snapshot.sessions).some(session => session.entityId === id)) return undefined
     return { id, type: 'group', name: group.name, tags: ['group'], unreadCount: 0, lastActiveAt: group.createdAt, source: 'buckyos', sources: ['buckyos'], domain: 'managed' }

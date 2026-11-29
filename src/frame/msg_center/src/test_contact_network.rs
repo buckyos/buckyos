@@ -514,6 +514,88 @@ async fn lookup_merges_relations_zone_and_resolved_candidates() {
 }
 
 #[tokio::test]
+async fn exact_lookup_enriches_an_unnamed_contact_without_changing_the_address_book() {
+    let zone = "z.example";
+    let alice = user("alice", zone);
+    let peer = DID::new("web", "demo.buckyos.io");
+    let (c, _tmp) = open("lookup-unnamed-contact", zone, &[alice.clone()]).await;
+    c.contact_mgr
+        .mutate_contact(
+            Some(&alice),
+            &peer,
+            Some(buckyos_api::ContactSource::AutoInferred),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    let directory = StaticDirectory::with(vec![(
+        peer.clone(),
+        LookupKind::User,
+        "Demo User",
+        "demo.buckyos.io",
+    )]);
+    let public_avatar = "https://demo.buckyos.io/person.png";
+    directory
+        .0
+        .lock()
+        .unwrap()
+        .get_mut(&peer.to_string())
+        .unwrap()
+        .avatar = Some(public_avatar.into());
+    c.directory.set(directory.clone());
+    let lookup = || async {
+        let result: LookupResult = serde_json::from_value(
+            rpc(
+                &c,
+                "contact.lookup",
+                json!({"input":peer.to_string(),"contact_mgr_owner":alice}),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(result.error.is_none());
+        let candidate = result.candidates.into_iter().next().unwrap();
+        assert_eq!(candidate.did, peer);
+        assert!(candidate.relation.is_contact);
+        candidate
+    };
+
+    let enriched = lookup().await;
+    assert_eq!(enriched.name.as_deref(), Some("Demo User"));
+    assert_eq!(enriched.avatar.as_deref(), Some(public_avatar));
+    assert_eq!(
+        enriched.reachability.zone.as_deref(),
+        Some("demo.buckyos.io")
+    );
+    let stored = contact(&c, &alice, &peer).await.unwrap();
+    assert_eq!(stored.name, peer.to_string());
+    assert!(stored.avatar.is_none());
+
+    // One DID can publish both a Zone and an Owner. Only the latter names the person.
+    c.directory.set(StaticDirectory::with(vec![(
+        peer.clone(), LookupKind::Zone, "Demo Zone", "demo.buckyos.io",
+    )]));
+    let zone_only = lookup().await;
+    assert!(zone_only.name.is_none());
+    assert!(zone_only.avatar.is_none());
+    c.directory.set(StaticDirectory::with(vec![]));
+    assert!(lookup().await.name.is_none());
+
+    c.directory.set(directory);
+    c.contact_mgr
+        .mutate_contact(Some(&alice), &peer, None, |contact| {
+            contact.name = "Work contact".into();
+            contact.avatar = Some("https://z.example/saved.png".into());
+        })
+        .await
+        .unwrap();
+    let saved = lookup().await;
+    assert_eq!(saved.name.as_deref(), Some("Work contact"));
+    assert_eq!(saved.avatar.as_deref(), Some("https://z.example/saved.png"));
+}
+
+#[tokio::test]
 async fn lookup_finds_remote_user_from_zone_url_without_creating_contact() {
     let zone = "z.example";
     let alice = user("alice", zone);

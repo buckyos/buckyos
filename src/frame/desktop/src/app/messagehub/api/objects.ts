@@ -8,6 +8,7 @@
  * `collected` bucket (`msg.collect_attachment`); saving hands it to the viewer's
  * session to commit into their files (`msg.prepare_save_attachment`).
  */
+import { ndn } from 'buckyos'
 import { collectAttachment, currentSessionToken, msgCenterServiceUrl, prepareSaveAttachment } from '../datamodel/sessionApi'
 import { ObjectRouteError, onObjectCachesReset, resetObjectCaches, retryingObjectRead, type ObjectAccess, type ObjectInfo } from '../../../components/conversation/history/objectAccess'
 import { imageDimensions, setImageDimensionViewer } from '../../../components/conversation/media/imageDimensions'
@@ -69,7 +70,11 @@ export const apiObjectAccess: ObjectAccess = {
           objId,
           isFile,
           isDirectory,
-          entries: isDirectory ? Object.keys(json.body as object).sort() : undefined,
+          entries: isDirectory ? Array.from(ndn.SimpleObjectMap.fromJSON(json).body, ([name, item]) => {
+            const [id] = ndn.SimpleMapItem.getObjId(item)
+            const size = item.kind === 'object' && typeof item.obj === 'object' && item.obj !== null && 'size' in item.obj ? item.obj.size : undefined
+            return { name, objId: id.toString(), isDirectory: id.isDirObject(), size: typeof size === 'number' ? size : undefined }
+          }) : undefined,
           name: typeof meta.name === 'string' ? meta.name : undefined,
           size: typeof meta.size === 'number' ? meta.size : typeof meta.total_size === 'number' ? meta.total_size : undefined,
           mimeType: typeof meta.mime === 'string' ? meta.mime : undefined,

@@ -7,22 +7,21 @@
  * (`<file>/@/archive/...` paths or `ObjectRef { inner_path }` of objects).
  */
 
-import { useMediaQuery } from '@mui/material'
 import clsx from 'clsx'
-import { ArrowLeft, ChevronRight, Copy, FileArchive, FolderDown, KeyRound, Lock, MoreHorizontal, SquareArrowOutUpRight, X } from 'lucide-react'
+import { Copy, FileArchive, FolderDown, KeyRound, Lock, MoreHorizontal, SquareArrowOutUpRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type DragEvent } from 'react'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { useI18n } from '../../i18n/provider'
 import './files.css'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
-import { MainContent } from '../../app/filebrowser/MainContent'
+import { PreviewFolderPage } from './PreviewFolderPage'
 import type { FileItem } from '../../app/filebrowser/data/FolderReader'
 import { folderOps } from '../../app/filebrowser/data/folderOps'
 import { installFileBrowserData } from '../../app/filebrowser/data/install'
 import { ensureSession, nfspClient } from '../../app/filebrowser/data/nfsp/client'
 import { copyPathText, crumbsForUrl, normalizeUrl } from '../../app/filebrowser/data/urls'
 import { useFolderList } from '../../app/filebrowser/data/useFolderList'
-import type { FileEntry, ViewMode } from '../../app/filebrowser/types'
+import type { FileEntry } from '../../app/filebrowser/types'
 import { useSelectContent } from '../../sysdlg'
 import type { ArchiveSummary } from '../../api/nfsp_client'
 import { ArchivePasswordDialog as PasswordDialog } from './ArchivePasswordDialog'
@@ -208,6 +207,7 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
           key={`${page.url}#${folderKey}`}
           page={page}
           name={target.name}
+          autoFocus={viewerProps.autoFocus}
           canBack={canBack}
           showClose={!!exit && !viewerProps.titleInHost}
           onBack={back}
@@ -239,17 +239,10 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
   )
 }
 
-function readViewMode(): ViewMode {
-  try {
-    return localStorage.getItem('files.view') === 'icon' ? 'icon' : 'list'
-  } catch {
-    return 'list'
-  }
-}
-
 function ArchiveFolder({
   page,
   name,
+  autoFocus,
   canBack,
   showClose,
   onBack,
@@ -264,6 +257,7 @@ function ArchiveFolder({
 }: {
   page: FolderPage
   name: string
+  autoFocus?: boolean
   canBack: boolean
   showClose: boolean
   onBack: () => void
@@ -277,10 +271,7 @@ function ArchiveFolder({
   onNotice: (text: string) => void
 }) {
   const { t } = useI18n()
-  const isMobile = useMediaQuery('(max-width: 900px)')
   const list = useFolderList(page.url, 'name', 'asc')
-  const [viewMode] = useState(readViewMode)
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(page.selected ? [page.selected] : []))
   const [summary, setSummary] = useState<ArchiveSummary | null>(null)
   const [menu, setMenu] = useState(false)
   const root = isArchiveRootUrl(page.url)
@@ -303,13 +294,9 @@ function ArchiveFolder({
   const crumbs = useMemo(() => {
     const all = crumbsForUrl(page.url, name)
     const start = all.findIndex((c) => isArchiveRootUrl(c.url))
-    return start >= 0 ? all.slice(start) : all
+    const crumbs = start >= 0 ? all.slice(start) : all
+    return crumbs.map((crumb, i) => i === 0 ? { ...crumb, label: name } : crumb)
   }, [page.url, name])
-
-  const open = useCallback((item: FileItem) => {
-    if (item.entry.kind === 'folder') onOpenFolder(item.entry.path)
-    else onOpenFile(item)
-  }, [onOpenFolder, onOpenFile])
 
   // A member dragged out of the list (to Files, a conversation, another App): its own address — `obj://<archive>/archive/…`
   // for an archive object, the `cyfs://…/@/archive/…` path for an archive file — as a Zone reference.
@@ -317,14 +304,12 @@ function ArchiveFolder({
     const key = (event.target as HTMLElement).closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
     const item = key ? list.loadedItemByKey(key) : undefined
     if (!item) return
-    const items = (selected.has(item.key) ? [...selected].map((k) => list.loadedItemByKey(k)).filter((i): i is FileItem => !!i) : [item]).flatMap(({ entry }) => {
-      const ref = zoneContentOfPreviewSource(archiveSourceOf(entry.path), { name: entry.name, size: entry.sizeBytes }, entry.kind === 'folder' ? 'folder' : 'file')
-      return ref ? [ref] : []
-    })
-    if (!items.length) return
-    writeTransferEvent(event.dataTransfer, contentRefsRepresentations(items))
+    const { entry } = item
+    const ref = zoneContentOfPreviewSource(archiveSourceOf(entry.path), { name: entry.name, size: entry.sizeBytes }, entry.kind === 'folder' ? 'folder' : 'file')
+    if (!ref) return
+    writeTransferEvent(event.dataTransfer, contentRefsRepresentations([ref]))
     event.dataTransfer.effectAllowed = 'copy'
-  }, [list, selected])
+  }, [list])
 
   const forget = useCallback(() => {
     setMenu(false)
@@ -342,53 +327,54 @@ function ArchiveFolder({
           : list.error?.message ?? t('archive.error', 'This archive cannot be opened.')
 
   return (
-    <div className="flex h-full w-full flex-col" data-testid="archive-folder" data-archive-url={page.url}>
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b border-[color:var(--files-hairline)] px-2">
-        {canBack ? (
-          <button type="button" aria-label={t('archive.back', 'Back')} title={t('archive.back', 'Back')} onClick={onBack} className="files-icon-btn" data-testid="archive-back">
-            <ArrowLeft size={16} />
-          </button>
-        ) : null}
-        <FileArchive size={16} className="ml-1 shrink-0" style={{ color: 'var(--files-type-amber)' }} />
-        <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden pl-1 text-[13px]" aria-label={name}>
-          {crumbs.map((crumb, i) => (
-            <span key={crumb.url} className="flex min-w-0 items-center gap-0.5">
-              {i > 0 ? <ChevronRight size={14} className="shrink-0 text-[color:var(--cp-muted)]" /> : null}
-              {i === crumbs.length - 1 ? (
-                <span className="truncate px-1 font-medium text-[color:var(--cp-text)]">{i === 0 ? name : crumb.label}</span>
-              ) : (
-                <button type="button" className="h-6 truncate rounded-[6px] px-1 text-[color:var(--cp-muted)] transition-colors hover:bg-[color:var(--files-hover)] hover:text-[color:var(--cp-text)]" onClick={() => onOpenFolder(crumb.url)}>
-                  {i === 0 ? name : crumb.label}
+    <div className="flex h-full w-full flex-col" data-testid="archive-folder" data-archive-url={page.url} onDragStart={dragMembers}>
+      <PreviewFolderPage
+        currentUrl={page.url}
+        list={list}
+        crumbs={crumbs}
+        icon={<FileArchive size={16} className="ml-1 shrink-0" style={{ color: 'var(--files-type-amber)' }} />}
+        autoFocus={autoFocus}
+        selectedKey={page.selected}
+        onSelectKey={(selected) => onRemember({ selected })}
+        scroll={page.scroll}
+        onScroll={(scroll) => onRemember({ scroll })}
+        onBack={canBack ? onBack : undefined}
+        onClose={showClose ? onClose : undefined}
+        backTestId="archive-back"
+        onOpenFolder={onOpenFolder}
+        onOpenFile={onOpenFile}
+        readOnlyNote={t('archive.readOnly', 'Files in an archive are read-only')}
+        emptyState={{
+          title: crumbs.length <= 1 ? t('archive.empty.title', 'This archive is empty') : t('archive.emptyFolder.title', 'This folder is empty'),
+          body: crumbs.length <= 1 ? t('archive.empty.body', 'There are no files in it.') : '',
+          icon: <FileArchive size={32} strokeWidth={1.5} />,
+        }}
+        actions={<>
+          {summary && summary.encrypted_entries > 0 ? <Lock size={14} className="shrink-0 text-[color:var(--cp-muted)]" aria-label={t('archive.encrypted', 'Encrypted')} /> : null}
+          <div className="relative" onKeyDown={(event) => {
+            if (menu && event.key === 'Escape') {
+              event.preventDefault()
+              setMenu(false)
+            }
+          }}>
+            <button type="button" aria-label={t('archive.more', 'More')} onClick={() => setMenu((v) => !v)} className={clsx('files-icon-btn', menu && 'is-active')} data-testid="archive-menu">
+              <MoreHorizontal size={16} />
+            </button>
+            {menu ? (
+              <div className="absolute right-0 top-10 z-30 min-w-56 rounded-[12px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] p-1 text-[14px] shadow-[var(--cp-panel-shadow)]" role="menu">
+                <button type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[8px] px-2 text-left hover:bg-[color:var(--files-hover)]" onClick={forget}>
+                  <KeyRound size={16} className="text-[color:var(--cp-muted)]" /> {t('archive.forget', 'Forget this archive\'s password')}
                 </button>
-              )}
-            </span>
-          ))}
-        </nav>
-        {summary && summary.encrypted_entries > 0 ? <Lock size={14} className="shrink-0 text-[color:var(--cp-muted)]" aria-label={t('archive.encrypted', 'Encrypted')} /> : null}
-        <div className="relative">
-          <button type="button" aria-label={t('archive.more', 'More')} onClick={() => setMenu((v) => !v)} className={clsx('files-icon-btn', menu && 'is-active')} data-testid="archive-menu">
-            <MoreHorizontal size={16} />
-          </button>
-          {menu ? (
-            <div className="absolute right-0 top-10 z-30 min-w-56 rounded-[12px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] p-1 text-[14px] shadow-[var(--cp-panel-shadow)]" role="menu">
-              <button type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[8px] px-2 text-left hover:bg-[color:var(--files-hover)]" onClick={forget}>
-                <KeyRound size={16} className="text-[color:var(--cp-muted)]" /> {t('archive.forget', 'Forget this archive\'s password')}
-              </button>
-            </div>
-          ) : null}
-        </div>
-        {showClose && onClose ? (
-          <button type="button" aria-label={t('common.close', 'Close')} onClick={onClose} className="files-icon-btn">
-            <X size={16} />
-          </button>
+              </div>
+            ) : null}
+          </div>
+        </>}
+        banner={root && summary && summary.hidden_entries > 0 ? (
+          <p className="border-b border-[color:var(--files-hairline)] px-4 py-2 text-[12px] text-[color:var(--cp-muted)]" data-testid="archive-hidden">
+            {t('archive.hidden', '{{count}} item(s) in this archive cannot be shown (unsafe or duplicate names, or links).', { count: summary.hidden_entries })}
+          </p>
         ) : null}
-      </header>
-      {root && summary && summary.hidden_entries > 0 ? (
-        <p className="border-b border-[color:var(--files-hairline)] px-4 py-2 text-[12px] text-[color:var(--cp-muted)]" data-testid="archive-hidden">
-          {t('archive.hidden', '{{count}} item(s) in this archive cannot be shown (unsafe or duplicate names, or links).', { count: summary.hidden_entries })}
-        </p>
-      ) : null}
-      <div className="min-h-0 flex-1" onDragStart={dragMembers}>
+      >
         {list.status === 'error' && errorCode !== 'STALE' ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-10 text-center text-[14px] text-[color:var(--cp-muted)]" data-testid="archive-error" data-code={errorCode}>
             <FileArchive size={32} strokeWidth={1.5} />
@@ -410,37 +396,8 @@ function ArchiveFolder({
               ) : null}
             </div>
           </div>
-        ) : (
-          <MainContent
-            list={list}
-            viewMode={viewMode}
-            selectedKeys={selected}
-            onSelect={(item, modifiers) => {
-              // Phones: a plain tap opens (Files' rule); a desktop click selects.
-              if (isMobile && !modifiers?.shift && !modifiers?.toggle) {
-                open(item)
-                return
-              }
-              setSelected(new Set([item.key]))
-              onRemember({ selected: item.key })
-            }}
-            onOpenFolder={onOpenFolder}
-            onOpenFile={onOpenFile}
-            onClearSelection={() => setSelected(new Set())}
-            currentUrl={page.url}
-            isMobile={isMobile}
-            scroll={page.scroll}
-            onScroll={(scroll) => onRemember({ scroll })}
-            thumbnailSource={() => null}
-            readOnlyNote={t('archive.readOnly', 'Files in an archive are read-only')}
-            emptyState={{
-              title: crumbs.length <= 1 ? t('archive.empty.title', 'This archive is empty') : t('archive.emptyFolder.title', 'This folder is empty'),
-              body: crumbs.length <= 1 ? t('archive.empty.body', 'There are no files in it.') : '',
-              icon: <FileArchive size={32} strokeWidth={1.5} />,
-            }}
-          />
-        )}
-      </div>
+        ) : null}
+      </PreviewFolderPage>
     </div>
   )
 }

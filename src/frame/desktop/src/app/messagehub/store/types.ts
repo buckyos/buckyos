@@ -56,7 +56,7 @@ export interface MessageHubStore {
   /** Ensure the owner's data is loaded (idempotent); `refresh` forces a reload. */
   ensureOwner(context: MessageHubContext, refresh?: boolean): Promise<void>
   /** Start / stop background synchronisation for a context (events + polling). */
-  startSync(context: MessageHubContext, activeSessionId: string | null): () => void
+  startSync(context: MessageHubContext, activeSessionId: string | null, peerDid?: string): () => void
   findEntity(context: MessageHubContext, id: string): Entity | undefined
   /** The identity's own picture as the owner's contacts know it (the owner's own one included). */
   avatarOf(context: MessageHubContext, did: string): string | undefined

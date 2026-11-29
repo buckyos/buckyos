@@ -131,15 +131,18 @@ export function ConversationView({
 
           <button onClick={onOpenSessionSidebar} aria-label={t('messagehub.sessions')} title={otherSessionsUnread > 0 ? t('messagehub.otherSessionsUnread', '{{count}} unread in other sessions', { count: otherSessionsUnread }) : t('messagehub.sessions')} className="relative flex min-h-11 min-w-11 items-center justify-center" style={{ color: isSessionSidebarOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }} type="button"><Menu size={18} />{otherSessionsUnread > 0 && <span data-testid="other-sessions-unread" className="absolute right-0.5 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[color:var(--cp-accent)] px-1 text-[10px] font-semibold leading-none tabular-nums text-[color:var(--cp-surface-opaque)]">{otherSessionsUnread}</span>}</button>
           <div className="min-w-0 flex-1">
-            {/* On touch layouts the whole title block is one entity target; session
-                details open from the ⋮ menu. */}
-            <button onClick={onOpenDetails} className="flex min-h-11 w-full min-w-0 flex-col justify-center text-left md:hidden" type="button" aria-label={`${t('messagehub.entityDetails')}: ${entity.name}`}>
-              <span className="flex max-w-full items-center gap-1.5"><HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={20} systemNotify={entity.systemNotify} /><span className="truncate text-base font-medium">{entity.name}</span>{mutedMark}</span>
-              <span className="block max-w-full truncate text-xs text-[color:var(--cp-muted)]">{subtitle}</span>
-            </button>
-            <button onClick={onOpenDetails} className="hidden max-w-full items-center gap-1.5 text-left md:flex" type="button" aria-label={`${t('messagehub.entityDetails')}: ${entity.name}`} title={t('messagehub.entityDetails')}><HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={22} systemNotify={entity.systemNotify} /><span className="truncate text-[15px] font-medium">{entity.name}</span>{mutedMark}</button>
-            <button onClick={agentPanel ? onOpenDetails : onOpenSessionDetails} disabled={!session} type="button" className="hidden max-w-full truncate text-xs text-[color:var(--cp-muted)] md:block" aria-label={t('messagehub.sessionDetails')} title={t('messagehub.sessionDetails')}>{subtitle}</button>
-            <div role="status" data-testid="session-runtime" className="truncate text-xs text-[color:var(--cp-accent)]">{source.runtime.map(state => `${state.memberDid === context.ownerDid ? t('messagehub.you') : session?.members[state.memberDid]?.nickname || entity.name} · ${t(`messagehub.runtime.${state.status}`)}${state.statusLine ? ` · ${state.statusLine}` : ''}`).join(' · ')}</div>
+            <div className="relative flex min-h-11 min-w-0 flex-col justify-center" data-testid="conversation-identity">
+              {/* On phones the whole two-line title opens entity details. */}
+              <button onClick={onOpenDetails} className="flex min-h-11 min-w-0 flex-col justify-center pl-12 text-left md:min-h-0" type="button" aria-label={`${t('messagehub.entityDetails')}: ${entity.name}`} title={t('messagehub.entityDetails')}>
+                <span className="absolute left-0 top-1/2 flex -translate-y-1/2">
+                  <HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={40} systemNotify={entity.systemNotify} />
+                </span>
+                <span className="flex max-w-full items-center gap-1.5"><span className="truncate text-base font-medium md:text-[15px]">{entity.name}</span>{mutedMark}</span>
+                <span className="max-w-full truncate text-xs text-[color:var(--cp-muted)] md:hidden">{subtitle}</span>
+              </button>
+              <button onClick={agentPanel ? onOpenDetails : onOpenSessionDetails} disabled={!session} type="button" className="ml-12 hidden min-w-0 truncate text-left text-xs text-[color:var(--cp-muted)] md:block" aria-label={t('messagehub.sessionDetails')} title={t('messagehub.sessionDetails')}>{subtitle}</button>
+            </div>
+            <div role="status" data-testid="session-runtime" className="truncate pl-12 text-xs text-[color:var(--cp-accent)]">{source.runtime.map(state => `${state.memberDid === context.ownerDid ? t('messagehub.you') : session?.members[state.memberDid]?.nickname || entity.name} · ${t(`messagehub.runtime.${state.status}`)}${state.statusLine ? ` · ${state.statusLine}` : ''}`).join(' · ')}</div>
           </div>
           {refreshing ? <span role="status" className="flex min-w-0 max-w-28 items-center gap-1.5 text-xs text-[color:var(--cp-muted)]" data-testid="conversation-refresh-status"><Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /><span className="truncate">{t('states.loading')}</span></span> : null}
           {searchButton}

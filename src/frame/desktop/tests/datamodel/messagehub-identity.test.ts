@@ -92,3 +92,54 @@ Deno.test('MessageHub reloads for another subject or a sign-out, not while the Z
     delete (globalThis as { window?: unknown }).window
   }
 })
+
+Deno.test('the selected peer receives only their matching public profile from the owner-scoped lookup', async () => {
+  const owner = 'did:bns:alice'
+  const demo = 'did:web:demo.buckyos.io'
+  const privatePeer = 'did:web:private.buckyos.io'
+  const missing = 'did:web:missing.buckyos.io'
+  const colleague = 'did:bns:colleague'
+  const lookups: Array<{ did: unknown; owner: unknown }> = []
+  const avatar = '/icons/demo.jpg'
+  const saved = { getCurrentIdentity: buckyos.getCurrentIdentity, getAccountInfo: buckyos.getAccountInfo, getServiceRpcClient: buckyos.getServiceRpcClient, createEventReader: buckyos.createEventReader }
+  Object.assign(globalThis, { window: globalThis })
+  buckyos.getCurrentIdentity = async () => ({ kind: 'anonymous' })
+  buckyos.getAccountInfo = async () => ({ user_id: 'alice', user_name: 'Alice', session_token: 'test-only' })
+  buckyos.createEventReader = (async () => ({ pullEvent: () => new Promise(() => {}), close: async () => {} })) as unknown as typeof buckyos.createEventReader
+  buckyos.getServiceRpcClient = (() => ({
+    call: async (method: string, params: Record<string, unknown>) => {
+      if (method === 'user.get') return { local_profile: { did: owner } }
+      if (method === 'agent.list') return { agents: [] }
+      if (method === 'msg.list_sessions') return { items: [] }
+      if (method === 'group.list_by_member') return []
+      if (method === 'contact.list_contacts') return [demo, privatePeer, missing, colleague].map(did => ({ did, name: did === colleague ? 'My colleague' : did, source: 'auto_inferred', is_verified: false, access_level: 'stranger', created_at: 1, updated_at: 1 }))
+      if (method === 'contact.lookup') {
+        lookups.push({ did: params.input, owner: params.contact_mgr_owner })
+        if (params.input === privatePeer) throw Error('permission denied')
+        const candidates = [{ did: 'did:bns:other', kind: 'user', name: 'Another person' }, { did: params.input, kind: 'group', name: 'A group' }]
+        if (params.input === demo) return { candidates: [...candidates, { did: demo, kind: 'user', name: 'Demo User', avatar }] }
+        return { candidates }
+      }
+      throw Error(`Unexpected RPC ${method}`)
+    },
+  })) as unknown as typeof buckyos.getServiceRpcClient
+  try {
+    const store = new MessageHubApiStore()
+    await store.initialize()
+    const context = store.defaultContext()
+    equal(store.findEntity(context, demo)?.name, 'demo')
+    equal(lookups, [])
+    for (const [did, name] of [[demo, 'Demo User'], [privatePeer, 'private'], [missing, 'missing'], [colleague, 'My colleague']]) {
+      const stop = store.startSync(context, null, did)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        equal(store.findEntity(context, did)?.name, name)
+      } finally { stop() }
+    }
+    equal(lookups, [demo, privatePeer, missing].map(did => ({ did, owner })))
+    equal(store.entities(context).find(entity => entity.id === demo)?.avatar, avatar)
+  } finally {
+    Object.assign(buckyos, saved)
+    delete (globalThis as { window?: unknown }).window
+  }
+})

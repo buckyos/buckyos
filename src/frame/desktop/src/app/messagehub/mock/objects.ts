@@ -250,7 +250,13 @@ async function mockDescribe(objId: string, innerPath?: string): Promise<ObjectIn
   objId = resolveMockId(objId, innerPath)
   answerOf(objId, 'describe')
   const directory = directories.get(objId)
-  if (directory) return { objId, name: directory.name, isFile: false, isDirectory: true, entries: directory.children.map(child => child.kind === 'dir' ? child.name : child.file.name) }
+  if (directory) return {
+    objId, name: directory.name, isFile: false, isDirectory: true,
+    entries: directory.children.map(child => {
+      const name = child.kind === 'dir' ? child.name : child.file.name
+      return { name, objId: `${objId}/${name}`, isDirectory: child.kind === 'dir', size: child.kind === 'file' ? child.file.size : undefined }
+    }),
+  }
   const spec = specOf(objId)
   if (!spec) throw new Error('404 object unavailable')
   const blob = await blobOf(objId).catch(() => null)

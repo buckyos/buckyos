@@ -1,4 +1,4 @@
-import { accessDenialOf, buckyos, type AccessDenial, type EntryDescriptor, type DID, type NotifyCategory, type NotifyKind, type NotifyStatus, type ndn } from 'buckyos'
+import { accessDenialOf, buckyos, type AccessDenial, type EntryDescriptor, type DID, type LookupResult, type NotifyCategory, type NotifyKind, type NotifyStatus, type ndn } from 'buckyos'
 import { fetchUserDetail } from '../../../api/user_mgr'
 import type { ConversationMemoryMode } from '../../../components/conversation/backendTypes'
 import type { NotifyView } from '../notify/model'
@@ -159,6 +159,7 @@ export const updateUiSessionState = (sessionId: string, key: string, value: unkn
 /* ── Contacts and groups ── */
 
 export const listContacts = (contactMgrOwner?: DID) => call<Contact[] | null>('contact.list_contacts', contactMgrOwner ? { query: {}, contact_mgr_owner: contactMgrOwner } : { query: {} }).then(list => list ?? [])
+export const lookupContact = (owner: DID, did: DID) => call<LookupResult>('contact.lookup', { input: did, contact_mgr_owner: owner })
 export const getContact = (did: DID, contactMgrOwner?: DID) => call<Contact | null>('contact.get_contact', contactMgrOwner ? { did, contact_mgr_owner: contactMgrOwner } : { did })
 
 /* ── Self-host Group v2 (msg_center/doc/group-v2-backend.md) ── */

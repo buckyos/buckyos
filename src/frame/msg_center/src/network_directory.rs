@@ -54,10 +54,6 @@ pub trait NetworkDirectory: Send + Sync {
         did: &DID,
         refresh_negative: bool,
     ) -> Result<DidProfile, DirectoryError>;
-
-    async fn zone_of(&self, did: &DID) -> Result<Option<String>, DirectoryError> {
-        Ok(self.describe(did, false).await?.zone)
-    }
 }
 
 /// Production directory: DID documents through name_client.

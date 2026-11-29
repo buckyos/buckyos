@@ -192,13 +192,10 @@ impl MessageCenter {
         }
     }
 
-    /// Where native delivery to `did` would go.
-    pub(crate) async fn reachability(&self, did: &DID) -> Reachability {
-        let cheap = self.cheap_reachability(did);
-        if cheap.state != ReachabilityState::Unknown {
-            return cheap;
-        }
-        match self.directory.get().zone_of(did).await {
+    fn directory_reachability(
+        zone: std::result::Result<Option<String>, DirectoryError>,
+    ) -> Reachability {
+        match zone {
             Ok(Some(zone)) => Reachability {
                 state: ReachabilityState::Routable,
                 zone: Some(zone),
@@ -403,8 +400,27 @@ impl MessageCenter {
             .filter(|contact| self.contact_visible(Some(owner), contact))
         {
             let mut candidate = self.contact_candidate(owner, &contact).await?;
-            if candidate.reachability.state == ReachabilityState::Unknown {
-                candidate.reachability = self.reachability(&contact.did).await;
+            // Inferred contacts start with their DID as the address-book name.
+            let contact_id = contact.did.to_string();
+            let person = matches!(candidate.kind, LookupKind::User | LookupKind::Agent);
+            if person {
+                candidate.name = candidate.name.filter(|name| name.trim() != contact_id);
+            }
+            let needs_name = person && candidate.name.is_none();
+            let needs_route = candidate.reachability.state == ReachabilityState::Unknown;
+            if needs_name || needs_route {
+                let profile = self.directory.get().describe(&contact.did, false).await;
+                if let Some(public) = profile.as_ref().ok().filter(|p| {
+                    needs_name && matches!(p.kind, LookupKind::User | LookupKind::Agent)
+                }) {
+                    candidate.name = public.name.clone().filter(|name| name.trim() != contact_id);
+                    if candidate.avatar.is_none() {
+                        candidate.avatar = public.avatar.clone();
+                    }
+                }
+                if needs_route {
+                    candidate.reachability = Self::directory_reachability(profile.map(|p| p.zone));
+                }
             }
             return Ok(Ok(candidate));
         }
@@ -436,18 +452,7 @@ impl MessageCenter {
                 return Ok(Err(lookup_error("unreachable", error.to_string())))
             }
         };
-        let reachability = match profile.zone.clone() {
-            Some(zone) => Reachability {
-                state: ReachabilityState::Routable,
-                zone: Some(zone),
-                reason: None,
-            },
-            None => Reachability {
-                state: ReachabilityState::Unreachable,
-                zone: None,
-                reason: Some("no-zone".into()),
-            },
-        };
+        let reachability = Self::directory_reachability(Ok(profile.zone));
         let mut relation = self.relation_of(owner, None, did).await?;
         if profile.kind == LookupKind::Group {
             relation.group_state = self

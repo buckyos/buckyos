@@ -15,9 +15,31 @@ const contacts: Contact[] = [
 ]
 function equal(actual: unknown, expected: unknown) { if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`) }
 function chat(from: string, to: string[], text: string, created: number, extra: Partial<MessageObject> = {}): MessageObject { return { from, to, kind: 'chat', created_at_ms: created, content: { format: 'text/plain', content: text }, ...extra } }
-function summary(session_id: string, record: { box_kind: SessionSummary['last_record'] extends undefined ? never : 'INBOX' | 'SENT' | 'GROUP_INBOX' | 'REQUEST_BOX'; from: string; to: string; msg?: MessageObject | null; tags?: string[]; sort_key?: number } | null, extra: Partial<SessionSummary> = {}): SessionSummary {
-  return { session_id, unread_count: 0, updated_at_ms: 10, last_activity_ms: 10, request_count: 0, lifecycle: 'active', last_record: record ? { record: { record_id: `${owner}|${record.box_kind}|m|inbox`, owner, mailbox: `${owner}/${encodeURIComponent(session_id)}`, box_kind: record.box_kind, msg_id: 'm', state: 'UNREAD', from: record.from, to: record.to, session_id, sort_key: record.sort_key ?? 10, tags: record.tags, created_at_ms: 10, updated_at_ms: 10 }, msg: record.msg } : undefined, ...extra }
+function summary(session_id: string, record: { box_kind: SessionSummary['last_record'] extends undefined ? never : 'INBOX' | 'SENT' | 'GROUP_INBOX' | 'REQUEST_BOX'; from: string; from_name?: string; to: string; msg?: MessageObject | null; tags?: string[]; sort_key?: number } | null, extra: Partial<SessionSummary> = {}): SessionSummary {
+  return { session_id, unread_count: 0, updated_at_ms: 10, last_activity_ms: 10, request_count: 0, lifecycle: 'active', last_record: record ? { record: { record_id: `${owner}|${record.box_kind}|m|inbox`, owner, mailbox: `${owner}/${encodeURIComponent(session_id)}`, box_kind: record.box_kind, msg_id: 'm', state: 'UNREAD', from: record.from, from_name: record.from_name, to: record.to, session_id, sort_key: record.sort_key ?? 10, tags: record.tags, created_at_ms: 10, updated_at_ms: 10 }, msg: record.msg } : undefined, ...extra }
 }
+
+Deno.test('a peer uses their contact alias or their own sender name before falling back to the DID label', () => {
+  const peer = 'did:web:demo.buckyos.io'
+  const contact = { ...contacts[0], did: peer, name: peer }
+  const direct = (from: string, name: string) => summary(`dm:${peer}`, {
+    box_kind: from === owner ? 'SENT' : 'INBOX', from, from_name: name, to: from === owner ? peer : owner,
+  })
+  const projectedName = (record: SessionSummary, knownContacts: Contact[]) => {
+    const view = projectOwner({ ownerDid: owner, summaries: [record], contacts: knownContacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+    const id = view.sessions[0].entityId
+    equal(view.names[id], view.entities.find(entity => entity.id === id)?.name)
+    return view.names[id]
+  }
+  equal(projectedName(direct(peer, peer), [contact]), 'demo')
+  equal(projectedName(direct(peer, 'Demo User'), [contact]), 'Demo User')
+  equal(projectedName(direct(peerEndpoint, 'Demo User'), [contact]), 'Demo User')
+  equal(projectedName(direct(peer, 'Demo User'), [{ ...contact, name: 'My colleague' }]), 'My colleague')
+  equal(projectedName(direct(owner, 'My Name'), []), 'demo')
+  const group = 'did:web:hiking.buckyos.io'
+  const groupPost = summary('topic', { box_kind: 'INBOX', from: peer, from_name: 'Demo User', to: owner, tags: [`group:${group}`] })
+  equal(projectedName(groupPost, []), 'hiking')
+})
 
 Deno.test('group member INBOX copies attribute to the group, not the owner, in both directions', () => {
   const group = 'did:bns:team'

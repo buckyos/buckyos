@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { registerPreviewSourceResolver } from '../../preview/hostSources'
 import { detectRuntimeProfile, extensionOf, mediaTypeFromExtension, stripMediaTypeParams } from '../../preview/mediaTypes'
 import {
@@ -15,9 +16,12 @@ import { preloadImageDimensions } from './imageDimensions'
 import { getObjectAccess, isLocalObjectId, objectFailure, type ObjectInfo } from '../history/objectAccess'
 
 export const MESSAGEHUB_OBJECT_SOURCE = 'messagehub-object'
+export const MESSAGEHUB_FOLDER_SOURCE = 'messagehub-folder'
 
 export interface MessageObjectSourceValue {
   objId?: string
+  folderId?: string
+  innerPath?: string
   uri?: string
   name?: string
   reference: string
@@ -168,17 +172,18 @@ async function resolveMessageObject(source: ContentRef): Promise<ResolvedPreview
       readRef: { kind: 'url', url: value.uri },
     }
   }
-  if (!value.objId) throw new PreviewError('INVALID_SOURCE', 'Invalid attachment reference')
+  const rootId = value.folderId ?? value.objId
+  if (!rootId) throw new PreviewError('INVALID_SOURCE', 'Invalid attachment reference')
   const access = getObjectAccess()
   if (!access) throw new PreviewError('NOT_FOUND', 'Attachments are not available here')
-  const info = await access.describe(value.objId, value.context).catch((error: unknown) => {
+  const info = await access.describe(rootId, value.context, value.innerPath).catch((error: unknown) => {
     throw accessError(error)
   })
   if (!info.isFile) throw new PreviewError('UNSUPPORTED', 'This attachment is not a file')
-  const url = await access.contentUrl(value.objId, value.context).catch((error: unknown) => {
+  const url = await access.contentUrl(rootId, value.context, value.innerPath).catch((error: unknown) => {
     throw accessError(error)
   })
-  const name = info.name ?? value.name
+  const name = value.innerPath ? value.name : info.name ?? value.name
   const hint = attachmentMediaType(info, name ?? '')
   return {
     originalSource: source,
@@ -190,11 +195,9 @@ async function resolveMessageObject(source: ContentRef): Promise<ResolvedPreview
     mediaTypeHints: hint ? [hint] : [],
     readRef: { kind: 'url', url },
     pipelineObjectId: async () => {
-      const { objId: id, context } = value
-      if (!id) throw new PreviewError('INVALID_SOURCE', 'Invalid attachment reference')
-      if (isLocalObjectId(id)) throw new PreviewError('UNSUPPORTED', 'The attachment has not been sent yet')
-      if (!access.prepareSave || !context) throw new PreviewError('UNSUPPORTED', 'Converted previews need a Zone account')
-      return (await access.prepareSave(id, context).catch((error: unknown) => {
+      if (isLocalObjectId(rootId)) throw new PreviewError('UNSUPPORTED', 'The attachment has not been sent yet')
+      if (!access.prepareSave || !value.context) throw new PreviewError('UNSUPPORTED', 'Converted previews need a Zone account')
+      return (await access.prepareSave(rootId, value.context, value.innerPath).catch((error: unknown) => {
         throw accessError(error)
       })).objId
     },
@@ -206,6 +209,10 @@ let installed = false
 export function installMessageHubPreviewSources() {
   if (installed) return
   installed = true
+  registerPreviewSourceResolver(MESSAGEHUB_FOLDER_SOURCE, {
+    resolvePreviewSource: resolveMessageObject,
+    FolderView: lazy(() => import('./MessageFolderPreview').then(module => ({ default: module.MessageFolderPreview }))),
+  })
   registerPreviewSourceResolver(MESSAGEHUB_OBJECT_SOURCE, { resolvePreviewSource: resolveMessageObject })
 }
 

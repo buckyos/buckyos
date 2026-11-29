@@ -232,7 +232,7 @@ export async function resolveSessionContext(
   }
 
   // provider (P1 contract, minimal support): one-shot listing.
-  const listed = await context.provider.listItems()
+  const listed = await context.provider.listItems(signal)
   const items = toSessionItems(listed)
   let index = locateIndex(items, source, context.currentItemId)
   if (index < 0) {

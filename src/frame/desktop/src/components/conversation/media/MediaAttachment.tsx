@@ -1,14 +1,15 @@
-import { Bookmark, BookmarkCheck, Download, File, FileArchive, FileText, Film, FolderCheck, FolderDown, FolderOpen, Loader2, Music, Play } from 'lucide-react'
+import { Bookmark, BookmarkCheck, File, FileArchive, FileText, Film, FolderOpen, Loader2, Music, Play } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { readZoneContent } from 'buckyos/content'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { writeTransferEvent } from '../../../transfer'
 import { networkCache } from '../../network/cache'
-import { useSaveToZone } from '../../saveToZone'
 import { usePreviewThumbnail } from '../../preview/thumbnail'
 import { useI18n } from '../../../i18n/provider'
 import { getObjectAccess, isLocalObjectId, objectFailure, type ObjectFailure, type ObjectInfo } from '../history/objectAccess'
 import { useOpenAttachment } from './context'
+import { DownloadButton, SaveButton } from './AttachmentFileActions'
+import { messageFolderSource } from './folderSource'
 import { getImageDimensions, imageDimensions, rememberImageDimensions, type ImageDimensions } from './imageDimensions'
 import { knownReadyObject, objectCacheKey, readyObjectKind, rememberReadyObject, type ReadyObjectState } from './objectCache'
 import { useMediaSettings } from './settings'
@@ -391,141 +392,22 @@ function CollectButton({ attachment, name, compact = false, overlay = false }: {
   )
 }
 
-/** The bytes of an attachment, or of every file of a folder attachment by its path below it (the mock runtime's save). */
-async function attachmentFiles(objId: string, context: string | undefined, innerPath: string | undefined, kind: 'file' | 'dir'): Promise<Array<{ path: string; blob: Blob }>> {
-  const access = getObjectAccess()
-  if (!access) throw new Error('unavailable')
-  const read = async (path: string | undefined) => (await fetch(await access.contentUrl(objId, context, path))).blob()
-  if (kind === 'file') return [{ path: '', blob: await read(innerPath) }]
-  const files: Array<{ path: string; blob: Blob }> = []
-  const walk = async (path: string | undefined, below: string) => {
-    for (const name of (await access.describe(objId, context, path)).entries ?? []) {
-      const child = path ? `${path}/${name}` : name
-      const relative = below ? `${below}/${name}` : name
-      if ((await access.describe(objId, context, child)).isDirectory) await walk(child, relative)
-      else files.push({ path: relative, blob: await read(child) })
-    }
-  }
-  await walk(innerPath, '')
-  return files
-}
-
-/**
- * Saves the attachment (or what `innerPath` names in a folder attachment) into the viewer's own files, at a place
- * they pick in the Zone. The main way to keep what was received; downloading is the desktop's extra.
- */
-function SaveButton({ attachment, name, kind, innerPath, compact = false, overlay = false }: { attachment: MessageAttachment; name: string; kind: 'file' | 'dir'; innerPath?: string; compact?: boolean; overlay?: boolean }) {
+function DirectoryAttachment({ attachment, info }: { attachment: MessageAttachment; info: ObjectInfo }) {
   const { t } = useI18n()
-  const save = useSaveToZone(t('messagehub.media.saveNameTaken'))
-  const [state, setState] = useState<{ phase: 'idle' | 'saving' | 'failed' } | { phase: 'saved'; path: string }>({ phase: 'idle' })
-  const access = getObjectAccess()
-  const objId = attachment.objId
-  const context = attachment.context
-  if (!access?.prepareSave || !objId || !context || isLocalObjectId(objId)) return null
-  const prepare = access.prepareSave
-  const run = () => {
-    if (state.phase === 'saving') return
-    setState({ phase: 'saving' })
-    save({
-      name: name.split('/').pop() || name,
-      kind,
-      grant: () => prepare(objId, context, innerPath).then(prepared => prepared.objId),
-      mockFiles: () => attachmentFiles(objId, context, innerPath, kind),
-    }).then(result => setState(result.status === 'saved' ? { phase: 'saved', path: result.path } : { phase: 'idle' }), () => setState({ phase: 'failed' }))
-  }
-  const label = state.phase === 'saved' ? t('messagehub.media.saved', undefined, { path: state.path })
-    : state.phase === 'failed' ? `${t('messagehub.media.saveFailed')} · ${t('messagehub.retry')}`
-      : t('messagehub.media.save', undefined, { name })
-  const size = compact || overlay ? 14 : 18
-  const placement = overlay
-    ? `h-8 w-8 rounded-full text-white ${state.phase === 'idle' ? 'opacity-0 group-hover/collect:opacity-100 focus-visible:opacity-100' : ''}`
-    : `rounded-lg ${compact ? 'h-8 w-8' : 'h-11 w-11'}`
+  const open = useOpenAttachment()
+  const name = info.name || attachment.label
   return (
-    <button
-      type="button"
-      onClick={run}
-      className={`flex shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)] ${placement}`}
-      style={overlay ? { background: 'rgba(0,0,0,0.55)', color: state.phase === 'failed' ? 'var(--cp-danger)' : undefined } : { color: state.phase === 'failed' ? 'var(--cp-danger)' : 'inherit', opacity: state.phase === 'idle' ? 0.8 : 1 }}
-      aria-label={label}
-      title={label}
-      aria-busy={state.phase === 'saving'}
-      data-testid="attachment-save"
-      data-state={state.phase}
-    >
-      {state.phase === 'saving' ? <Loader2 size={size} className="animate-spin" /> : state.phase === 'saved' ? <FolderCheck size={size} /> : <FolderDown size={size} />}
-    </button>
+    <div className="flex min-w-0 items-center gap-1" data-testid="attachment-directory">
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)]"
+        title={t('messagehub.media.open', undefined, { name })}
+        onClick={() => open({ ...attachment, label: name, source: messageFolderSource(attachment, name) }, null)}
+      >
+        <FolderOpen size={18} className="shrink-0" />
+        <span className="truncate">{name}</span>
+      </button>
+      <SaveButton attachment={attachment} name={name} kind="dir" compact />
+    </div>
   )
-}
-
-/** Downloading to this device: a desktop's extra next to saving into the Zone, not offered on phones. */
-const canDownload = () => !window.matchMedia?.('(pointer: coarse)').matches
-
-function DownloadButton({ attachment, name, innerPath, compact = false }: { attachment: MessageAttachment; name: string; innerPath?: string; compact?: boolean }) {
-  const { t } = useI18n()
-  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
-  const [shown] = useState(canDownload)
-  if (!shown) return null
-  const download = () => {
-    const access = getObjectAccess()
-    if (!access || !attachment.objId || state === 'loading') return
-    setState('loading')
-    access.contentUrl(attachment.objId, attachment.context, innerPath).then(url => {
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = name.split('/').pop() || name
-      anchor.rel = 'noopener'
-      anchor.click()
-      setState('idle')
-    }, () => setState('failed'))
-  }
-  const label = state === 'failed' ? `${t('messagehub.media.downloadFailed')} · ${t('messagehub.retry')}` : t('messagehub.media.download', undefined, { name })
-  return (
-    <button
-      type="button"
-      onClick={download}
-      className={`flex shrink-0 items-center justify-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)] ${compact ? 'h-8 w-8' : 'h-11 w-11'}`}
-      style={{ color: state === 'failed' ? 'var(--cp-danger)' : 'inherit', opacity: state === 'failed' ? 1 : 0.8 }}
-      aria-label={label}
-      title={label}
-      aria-busy={state === 'loading'}
-      data-testid="attachment-download"
-      data-state={state}
-    >
-      {state === 'loading' ? <Loader2 size={compact ? 14 : 18} className="animate-spin" /> : <Download size={compact ? 14 : 18} />}
-    </button>
-  )
-}
-
-function DirectoryAttachment({ attachment, info, innerPath = '' }: { attachment: MessageAttachment; info: ObjectInfo; innerPath?: string }) {
-  const [opened, setOpened] = useState(false)
-  const [entries, setEntries] = useState<Array<{ name: string; path: string; info: ObjectInfo }>>([])
-  const [error, setError] = useState('')
-  const name = info.name || (innerPath ? innerPath.split('/').pop()! : attachment.label)
-  const load = async () => {
-    if (opened) { setOpened(false); return }
-    const access = getObjectAccess()
-    if (!access || !attachment.objId) return
-    try {
-      setEntries(await Promise.all((info.entries ?? []).map(async name => {
-        const path = innerPath ? `${innerPath}/${name}` : name
-        return { name, path, info: await access.describe(attachment.objId!, attachment.context, path) }
-      })))
-      setError('')
-      setOpened(true)
-    } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
-  }
-  return <div className="p-2" data-testid="attachment-directory">
-    <span className="flex items-center gap-1">
-      <button type="button" onClick={() => void load()} className="flex min-w-0 flex-1 items-center gap-2 text-left"><FolderOpen size={18} className="shrink-0" /><span className="truncate">{name}</span></button>
-      <SaveButton attachment={attachment} name={name} kind="dir" innerPath={innerPath || undefined} compact />
-    </span>
-    {error ? <p role="alert">{error}</p> : null}
-    {opened ? <ul className="ml-4">{entries.map(entry => <li key={entry.path}>{entry.info.isDirectory
-      ? <DirectoryAttachment attachment={attachment} info={entry.info} innerPath={entry.path} />
-      : <span className="flex items-center gap-1 p-1" data-testid="attachment-directory-file">
-        <File size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{entry.name}</span>
-        <SaveButton attachment={attachment} name={entry.name} kind="file" innerPath={entry.path} compact />
-        <DownloadButton attachment={attachment} name={entry.name} innerPath={entry.path} compact />
-      </span>}</li>)}</ul> : null}
-  </div>
 }

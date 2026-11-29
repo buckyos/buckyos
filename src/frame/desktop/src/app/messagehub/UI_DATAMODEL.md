@@ -255,9 +255,9 @@ export interface Entity {
   domain: EntityDomain
   /** 当前 owner 到该实体的手工创建策略与有效能力，见 3.3.3。 */
   sessionCreation: EntitySessionCreation
-  /** 展示名。优先级：Contact.name → GroupSummary.name → MailboxRecord.from_name → DID 友好名（did:web / did:bns 取域名首段，Agent 首字母大写，其余为 DID 短写）；完整 DID 在实体详情显示。 */
+  /** 实体名优先采用联系人名称或群名。打开缺少联系人名称的私聊时，按对端 DID 查询公开资料。缺少资料时采用已知的对端姓名或 DID 友好名（如 demo）。完整 DID 在实体详情显示。 */
   name: string
-  /** 头像：Contact.avatar 中可加载的图片（data:image / http(s) / 同源路径）。列表、详情、会话头、群成员由 HubAvatar 渲染，缺失或加载失败回落到 type 图标；Zone 用户/Agent 的头像由 msg-center Zone 同步按公开 profile 写入。 */
+  /** 头像优先采用 Contact.avatar，也可来自对端公开资料。会话头的头像跨两行，右侧的实体名与会话标题左对齐。HubAvatar 负责展示可加载的图片、姓名首字或类型图标。 */
   avatar?: string
 
   /** 单行状态说明，如 "online" / "12 members" / "last seen 2h ago"。由 presence 与实体类型派生。 */
@@ -1299,7 +1299,7 @@ export type ConversationComposerSubmitPayload = ComposerDraft
 - 每个叶文件上限 64 MiB，SDK 完成 FileObject / ChunkList / DirObject 登记且 `objectStatus === ready` 后才提交消息；msg-center 用 `NamedDataMgr::open_reader` 读取单 chunk 或 ChunkList，下载仍有 64 MiB 内存缓冲上限。
 - 文件夹作为一个 DirObject 附件，保留选中根、嵌套和同名不同路径；目录内文件保持原始字节，不进行图片规范化。目录拖拽保留空目录，FileList picker 无法提供空目录节点。枚举失败显示具体路径和原因，整个选择失败，不把失败当目录结束。
 - `importFiles` / `importDirectory` 接收已选对象，`ensureUploaded` 完成上传和登记；页面不覆盖全局 picker、不手工写对象。发送失败重用导入 session，发送成功释放客户端 session；取消中止当前导入并恢复草稿，移除附件释放本任务 session。
-- 接收端以附件根 ObjId 验证消息/群上下文权限，`inner_path` 只在该根之下解析；可浏览目录并逐叶下载。支持 File System Access 的浏览器可直接保存真实目录（含空目录），其他环境保留逐文件下载。消息保留继续按根递归 pin，检查完整依赖。
+- 会话中每个文件夹附件显示为一行。点击目录后按附件预览偏好打开 Preview，使用与压缩包相同的目录列表，可以进入子目录、查看文件并逐级返回。接收端以附件根 ObjId 验证消息/群上下文权限，`inner_path` 只在该根之下解析。支持 File System Access 的浏览器可直接保存真实目录（含空目录），其他环境保留逐文件下载。消息保留继续按根递归 pin，检查完整依赖。
 - 空草稿（无文本且无附件）不可提交，错误文案走 i18n key。
 - 提交即快照（2026-09-30，E2E MH2U-1）：Enter / 发送把当前文本与附件快照放入 Composer 发送队列，
   立即清空输入并持久化空草稿，用户可继续输入；发送中不锁输入框。队列按提交顺序逐条调用 `store.send`，

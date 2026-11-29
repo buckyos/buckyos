@@ -18,7 +18,7 @@ export interface ObjectInfo {
   mimeType?: string
   isFile: boolean
   isDirectory?: boolean
-  entries?: string[]
+  entries?: Array<{ name: string; objId: string; isDirectory: boolean; size?: number }>
   /** Described by another Zone; the bytes come only when asked for (a click, not a card). */
   remote?: boolean
 }

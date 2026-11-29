@@ -43,6 +43,8 @@ export interface ProjectionInput {
   groups: Record<string, { name: string }>
   /** DIDs listed before any conversation exists (`addPeer`). */
   peers?: Array<{ did: string; name?: string; type?: 'person' | 'agent' }>
+  /** Profiles returned by exact contact lookup in this owner's address book. */
+  peerProfiles?: ReadonlyMap<string, { name?: string; avatar?: string }>
   /** Shared titles of named group sessions, by local session key. */
   groupSessionTitles: Record<string, string>
   policies: Record<string, CreationPolicy>
@@ -120,6 +122,12 @@ export function friendlyDidName(did: string, isAgent: boolean): string {
   const label = short.split('.')[0]
   if (!label) return short
   return isAgent ? label.charAt(0).toUpperCase() + label.slice(1) : label
+}
+
+/** msg-center can seed a contact's name with its DID until a display name is known. */
+export function peerDisplayName(did: string, value: string | null | undefined): string | undefined {
+  const name = value?.trim()
+  return name && name !== did ? name : undefined
 }
 
 export function platformOfInstance(tunnelInstanceId: string): string {
@@ -209,7 +217,7 @@ export function summarizeMessage(msg: MessageObject | null | undefined, labels: 
 interface EntitySeed {
   id: string
   type: Entity['type']
-  name: string
+  name?: string
   domain: 'managed' | 'external'
   contact?: Contact
   sources: Set<string>
@@ -300,9 +308,14 @@ export function projectOwner(input: ProjectionInput): ProjectedOwner {
   const names: Record<string, string> = {}
 
   const ensureSeed = (did: string, hint?: { isGroup?: boolean; fromName?: string }): EntitySeed => {
+    const hintedName = peerDisplayName(did, hint?.fromName)
     const existing = seeds.get(did)
     if (existing) {
       if (hint?.isGroup) existing.type = 'group'
+      if (!existing.name && hintedName) {
+        existing.name = hintedName
+        names[did] = hintedName
+      }
       return existing
     }
     const contact = contactByDid.get(did)
@@ -313,30 +326,36 @@ export function projectOwner(input: ProjectionInput): ProjectedOwner {
     const isAgent = !isGroup && !isZoneUser && (agentSet.has(did) || contact?.tags?.includes('agent') === true)
     const type: Entity['type'] = isGroup ? 'group' : isAgent ? 'agent' : 'person'
     const domain: EntitySeed['domain'] = tunnel ? 'external' : group || isZoneUser || did.startsWith('did:bns:') || isAgent ? 'managed' : 'external'
-    const name = contact?.name?.trim() || group?.name || hint?.fromName?.trim() || friendlyDidName(did, isAgent)
+    const name = peerDisplayName(did, contact?.name) || group?.name || peerDisplayName(did, input.peerProfiles?.get(did)?.name) || hintedName
     const seed: EntitySeed = { id: did, type, name, domain, contact, sources: new Set() }
     if (tunnel) seed.sources.add(platformOfInstance(tunnel.tunnelInstanceId))
     contact?.bindings?.forEach(binding => seed.sources.add(binding.platform))
     if (!tunnel) seed.sources.add('buckyos')
     seeds.set(did, seed)
-    names[did] = name
+    names[did] = name ?? friendlyDidName(did, isAgent)
     return seed
   }
 
   const avatars: Record<string, string> = {}
+  for (const [did, profile] of input.peerProfiles ?? []) {
+    const avatar = usableImageUrl(profile.avatar)
+    if (avatar) avatars[did] = avatar
+  }
   for (const contact of contacts) {
     const avatar = usableImageUrl(contact.avatar)
     if (avatar) avatars[contact.did] = avatar
   }
   for (const contact of contacts) {
-    if (contact.did === ownerDid) { names[ownerDid] = contact.name || labels.you; continue }
+    if (contact.did === ownerDid) { names[ownerDid] = peerDisplayName(ownerDid, contact.name) || labels.you; continue }
     ensureSeed(contact.did)
   }
   for (const did of input.agentDids) ensureSeed(did)
   for (const did of Object.keys(input.groups)) ensureSeed(did, { isGroup: true })
   for (const peer of input.peers ?? []) {
-    if (seeds.has(peer.did) || peer.did === ownerDid) continue
+    if (peer.did === ownerDid) continue
+    const alreadyListed = seeds.has(peer.did)
     const seed = ensureSeed(peer.did, { fromName: peer.name })
+    if (alreadyListed) continue
     if (peer.type === 'agent') seed.type = 'agent'
     if (!parseTunnelDid(peer.did)) seed.domain = 'managed'
   }
@@ -353,12 +372,15 @@ export function projectOwner(input: ProjectionInput): ProjectedOwner {
     const peerDid = rawPeer ? canonicalizeDid(rawPeer, contacts) : null
     const entityId = peerDid ?? UNASSIGNED_ENTITY_ID
     if (peerDid) {
-      const seed = ensureSeed(peerDid, { isGroup: attribution.isGroup, fromName: summary.last_record?.record.from_name })
+      const record = summary.last_record?.record
+      const fromName = record?.from_name && !attribution.isGroup && record.from !== ownerDid && canonicalizeDid(record.from, contacts) === peerDid
+        ? peerDisplayName(record.from, record.from_name) : undefined
+      const seed = ensureSeed(peerDid, { isGroup: attribution.isGroup, fromName })
       if (notifyCategory) {
         seed.systemNotify = true
         seed.type = 'service'
         seed.domain = 'managed'
-        seed.name = labels.systemNotify ?? seed.name
+        seed.name = labels.systemNotify ?? names[peerDid]
         names[peerDid] = seed.name
       }
     }
@@ -414,7 +436,7 @@ export function projectOwner(input: ProjectionInput): ProjectedOwner {
     const entity: Entity = {
       id: seed.id,
       type: seed.type,
-      name: seed.name,
+      name: names[seed.id],
       avatar: avatars[seed.id],
       statusText: seed.contact?.access_level === 'stranger' ? 'stranger' : undefined,
       isOnline: undefined,

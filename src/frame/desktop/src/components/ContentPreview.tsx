@@ -47,6 +47,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import {
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -78,6 +79,7 @@ import {
 import { PdfJsRenderer } from './preview/PdfJsRenderer'
 import type { ZoomHandle } from './preview/pinchZoom'
 import { ensurePreviewProvider } from './preview/provider'
+import { previewSourceResolverFor } from './preview/hostSources'
 import { archiveTargetOf, type ArchiveTarget } from './preview/archive'
 import { ArchivePreview } from './preview/ArchiveBrowser'
 import { archiveSplit, isArchiveName } from '../app/filebrowser/data/urls'
@@ -425,6 +427,26 @@ const sameImageView = (a: ImageViewInfo | null, b: ImageViewInfo | null): boolea
  * back stack (`preview/ArchiveBrowser.tsx`); everything else goes straight to the viewer.
  */
 export function ContentPreview(props: ContentPreviewProps) {
+  const FolderView = previewSourceResolverFor(props.source.kind)?.FolderView
+  if (FolderView && props.variant !== 'inline') {
+    return (
+      <Suspense fallback={<PreviewLoading {...props} />}>
+        <FolderView key={refIdentity(props.source)} {...props} />
+      </Suspense>
+    )
+  }
+  return <FilePreview {...props} />
+}
+
+function PreviewLoading(props: ContentPreviewProps) {
+  return (
+    <div className={clsx('flex h-full w-full items-center justify-center', props.className)} style={props.style} data-testid={props['data-testid']} data-status="resolving" role="status">
+      <Loader2 className="animate-spin text-[color:var(--cp-muted)]" size={22} />
+    </div>
+  )
+}
+
+function FilePreview(props: ContentPreviewProps) {
   // Browsing onto an archive inside a session enters it; leaving its root returns to the item before it.
   const [returned, setReturned] = useState<{ key: number; source: ContentRef } | null>(null)
   const [entered, setEntered] = useState<{ target: ArchiveTarget; back: ContentRef } | null>(null)
@@ -465,13 +487,7 @@ export function ContentPreview(props: ContentPreviewProps) {
   }
   if (quick === 'viewer') return <ContentViewer key={returned?.key} {...props} source={source} onItemChanged={onItemChanged} />
   const current = decided?.identity === identity ? decided : null
-  if (!current) {
-    return (
-      <div className={clsx('flex h-full w-full items-center justify-center', props.className)} style={props.style} data-testid={props['data-testid']} data-status="resolving" role="status">
-        <Loader2 className="animate-spin text-[color:var(--cp-muted)]" size={22} />
-      </div>
-    )
-  }
+  if (!current) return <PreviewLoading {...props} />
   if (current.target && !current.fallback) {
     return <ArchivePreview target={current.target} viewerProps={props} Viewer={ContentViewer} onFallback={() => setDecided({ ...current, fallback: true })} />
   }

@@ -129,13 +129,13 @@ async function authorizeObject(objId: string, context: string | undefined) {
 }
 
 const guestObjects: ObjectAccess = {
-  async describe(objId, context) {
+  async describe(objId, context, innerPath) {
     await authorizeObject(objId, context)
-    return mockObjectAccess.describe(objId)
+    return mockObjectAccess.describe(objId, context, innerPath)
   },
-  async contentUrl(objId, context) {
+  async contentUrl(objId, context, innerPath) {
     await authorizeObject(objId, context)
-    return mockObjectAccess.contentUrl(objId)
+    return mockObjectAccess.contentUrl(objId, context, innerPath)
   },
 }
 

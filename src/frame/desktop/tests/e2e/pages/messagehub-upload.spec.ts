@@ -197,11 +197,14 @@ test('directory enumeration retains empty nodes and reports file or reader failu
   expect(result.failures[1]).toContain('旅行: directory unavailable')
 })
 
-test('a directory is one attachment with empty children and original file bytes after reload', async ({ page }) => {
+test('a directory is one attachment after reload and opens its folders and files in Preview', async ({ page }) => {
   const sessionId = await openSession(page, 'Directory attachment')
   const bytes = await page.evaluate(async ({ context, sessionId }) => {
     const directory = { kind: 'dir' as const, name: '旅行', children: [
       { kind: 'dir' as const, name: '空目录', children: [] },
+      { kind: 'dir' as const, name: 'day 1', children: [
+        { kind: 'file' as const, file: new File(['first stop'], '行程 #1.txt', { type: 'text/plain' }) },
+      ] },
       { kind: 'file' as const, file: new File(['original HEIC bytes'], 'photo.heic', { type: 'image/heic' }) },
     ] }
     await window.__messageHubMock.send(context, sessionId, { content: 'folder', attachments: [{ file: new File([], directory.name), directory }] }, undefined)
@@ -214,10 +217,35 @@ test('a directory is one attachment with empty children and original file bytes 
   }, { context: OWN, sessionId })
   expect(bytes).toMatchObject({ count: 1, id: expect.stringMatching(/^cydir:/), content: 'original HEIC bytes' })
   await page.reload()
-  const folder = page.getByTestId('conversation-history').getByTestId('attachment-directory').first()
+  const history = page.getByTestId('conversation-history')
+  const folder = history.getByTestId('attachment-directory')
+  await expect(folder).toHaveCount(1)
+  await expect(folder).not.toContainText('photo.heic')
+  await expect(folder).not.toContainText('空目录')
   await folder.getByRole('button', { name: '旅行', exact: true }).click()
-  await expect(folder.getByRole('button', { name: '空目录', exact: true })).toBeVisible()
-  await expect(folder.getByTestId('attachment-directory-file').filter({ hasText: 'photo.heic' })).toBeVisible()
+  const preview = page.getByTestId('attachment-folder-preview')
+  await expect(preview.getByText('photo.heic', { exact: true })).toBeVisible()
+  await expect(folder).not.toContainText('photo.heic')
+  await preview.getByText('空目录', { exact: true }).dblclick()
+  await expect(preview.getByTestId('filebrowser-empty')).toBeVisible()
+  await preview.getByRole('button', { name: 'Back', exact: true }).click()
+  await preview.getByText('day 1', { exact: true }).dblclick()
+  await preview.getByText('行程 #1.txt', { exact: true }).dblclick()
+  await expect(page.getByTestId('content-preview-text')).toHaveText('first stop')
+  await page.keyboard.press('Escape')
+  await expect(preview.getByText('行程 #1.txt', { exact: true })).toBeVisible()
+  await preview.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(preview.getByText('photo.heic', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  await expect(folder).toBeVisible()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/messagehub?entityId=${encodeURIComponent(CODER)}&sessionId=${encodeURIComponent(sessionId)}`)
+  await folder.getByRole('button', { name: '旅行', exact: true }).click()
+  await preview.getByText('day 1', { exact: true }).click()
+  await preview.getByText('行程 #1.txt', { exact: true }).click()
+  await expect(page.getByTestId('content-preview-text')).toHaveText('first stop')
 })
 
 /** What the mock Zone holds at `path`, as text; null when nothing is there. */
@@ -262,6 +290,7 @@ test('a received folder, or a file in it, is saved into my files', async ({ page
   const folder = page.getByTestId('conversation-history').getByTestId('attachment-directory').first()
   await expect(folder).toBeVisible()
   await folder.getByRole('button', { name: 'Save 旅行 to my files', exact: true }).click()
+  await expect(page.getByTestId('attachment-folder-preview')).toHaveCount(0)
   let dialog = selectDialog(page)
   await expect(dialog.getByTestId('select-name')).toHaveValue('旅行')
   await selectGoto(dialog, '/home/Documents')
@@ -280,13 +309,17 @@ test('a received folder, or a file in it, is saved into my files', async ({ page
 
   // One file inside it.
   await folder.getByRole('button', { name: '旅行', exact: true }).click()
-  const inner = folder.getByTestId('attachment-directory-file').filter({ hasText: 'photo.heic' })
-  await inner.getByRole('button', { name: 'Save photo.heic to my files', exact: true }).click()
+  const preview = page.getByTestId('attachment-folder-preview')
+  await preview.getByText('photo.heic', { exact: true }).click()
+  await preview.getByRole('button', { name: 'Save photo.heic to my files', exact: true }).click()
   dialog = selectDialog(page)
   await selectGoto(dialog, '/home/Downloads')
   await dialog.getByTestId('select-confirm').click()
-  await expect(inner.getByTestId('attachment-save')).toHaveAttribute('data-state', 'saved')
+  await expect(preview.getByTestId('attachment-save')).toHaveAttribute('data-state', 'saved')
   expect(await zoneText(page, '/home/Downloads/photo.heic')).toBe('photo bytes')
+  const download = page.waitForEvent('download')
+  await preview.getByRole('button', { name: 'Download photo.heic', exact: true }).click()
+  expect((await download).suggestedFilename()).toBe('photo.heic')
 })
 
 test('a directory read failure names the failed path in the composer', async ({ page }) => {

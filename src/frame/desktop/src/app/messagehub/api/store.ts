@@ -20,7 +20,7 @@ import { InMemoryConversationMessageReader } from '../../../components/conversat
 import { registerObjectAccess, rememberLocalObject, resetObjectCaches } from '../../../components/conversation/history/objectAccess'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import {
-  acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
+  acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
   type Contact, type DefaultSession, type GroupDoc, type GroupMemberRecord, type GroupSessionItem, type MailboxRecord, type PeerConversations, type SessionMessageItem, type SessionSummary, type UiSessionStateEntry,
 } from '../datamodel/sessionApi'
 import { createGroupSchema, DEFAULT_HISTORY_BEFORE_JOIN, groupSessionId, MAX_HISTORY_BEFORE_JOIN } from '../groupModel'
@@ -39,7 +39,7 @@ import type { OutgoingPayload, OutgoingUpload } from '../../../components/conver
 import { canStage, pendingBubble, pendingBubbleId } from '../store/outgoing'
 import { LocalStateStore } from './local'
 import { apiObjectAccess, setObjectViewer } from './objects'
-import { channelSession, parseTunnelDid, projectOwner, shortDid, UNASSIGNED_ENTITY_ID, type ProjectedOwner, type ProjectionLabels } from './projection'
+import { channelSession, parseTunnelDid, peerDisplayName, projectOwner, shortDid, UNASSIGNED_ENTITY_ID, type ProjectedOwner, type ProjectionLabels } from './projection'
 import { emptyHistory, itemToMessage, messageId as messageIdOf, newestRecord, recordMeta, removeMessage, SessionApiReader, upsertMessages, type SessionHistory } from './reader'
 import { releaseAttachmentUploads, uploadAttachments } from './upload'
 import { translate } from '../translate'
@@ -79,6 +79,7 @@ interface OwnerData {
   groups: Record<string, GroupSummaryEntry>
   /** DIDs opened without a conversation yet (`addPeer`). */
   peers: Map<string, { name?: string; type?: 'person' | 'agent' }>
+  peerProfiles: Map<string, { name?: string; avatar?: string; checkedAt: number }>
   groupInfo: Map<string, { status: 'loading' | 'ready' | 'error'; value?: GroupInfo; loading?: Promise<void> }>
   groupSessionTitles: Record<string, string>
   /** `group.check_access(session.post)` per local group session key; a `stale` answer holds until its recheck returns. */
@@ -285,7 +286,7 @@ export class MessageHubApiStore implements MessageHubStore {
   private owner(ownerDid: string): OwnerData {
     let data = this.owners.get(ownerDid)
     if (!data) {
-      data = { status: { phase: 'idle' }, summaries: [], contacts: [], agentDids: [], groups: {}, peers: new Map(), groupInfo: new Map(), groupSessionTitles: {}, postAccess: new Map(), postChecks: new Set(), postGeneration: 0, receipts: new Map(), sessionMembers: new Map(), invitationNames: new Map(), invitationStates: new Map(), groupLookups: new Set(), prefs: {}, prefsLoaded: new Set(), agentConversations: new Map(), version: 0, entitiesCache: new Map(), histories: new Map(), historyStatus: new Map(), runtime: new Map(), epoch: 0 }
+      data = { status: { phase: 'idle' }, summaries: [], contacts: [], agentDids: [], groups: {}, peers: new Map(), peerProfiles: new Map(), groupInfo: new Map(), groupSessionTitles: {}, postAccess: new Map(), postChecks: new Set(), postGeneration: 0, receipts: new Map(), sessionMembers: new Map(), invitationNames: new Map(), invitationStates: new Map(), groupLookups: new Set(), prefs: {}, prefsLoaded: new Set(), agentConversations: new Map(), version: 0, entitiesCache: new Map(), histories: new Map(), historyStatus: new Map(), runtime: new Map(), epoch: 0 }
       this.owners.set(ownerDid, data)
     }
     return data
@@ -467,16 +468,42 @@ export class MessageHubApiStore implements MessageHubStore {
     for (const [key, value] of data.postAccess) if (key === groupDid || key.startsWith(`${groupDid}/`)) data.postAccess.set(key, { ...value, stale: true })
   }
 
-  startSync(context: MessageHubContext, activeSessionId: string | null) {
+  /** Resolve only the open peer, in the address book whose conversation is being shown. */
+  private async refreshPeerProfile(context: MessageHubContext, did: string) {
+    const data = this.owner(context.ownerDid)
+    const entity = this.findEntity(context, did)
+    if (!entity || (entity.type !== 'person' && entity.type !== 'agent') || !did.startsWith('did:') || did.startsWith('did:msgtunnel:')) return
+    if (data.contacts.some(contact => contact.did === did && peerDisplayName(did, contact.name))) return
+    const cached = data.peerProfiles.get(did)
+    const now = Date.now()
+    if (cached && now - cached.checkedAt < CONTACT_POLL_MS) return
+    const request = { ...cached, checkedAt: now }
+    data.peerProfiles.set(did, request)
+    const identity = this.identity
+    const result = await lookupContact(context.ownerDid, did).catch(() => undefined)
+    if (this.identity !== identity || !this.canView(context) || data.peerProfiles.get(did) !== request) return
+    const peer = result?.candidates.find(item => item.did === did && (item.kind === 'user' || item.kind === 'agent'))
+    const name = peerDisplayName(did, peer?.name)
+    const avatar = peer?.avatar || undefined
+    if (request.name === name && request.avatar === avatar) return
+    data.peerProfiles.set(did, { name, avatar, checkedAt: now })
+    this.bump(data)
+  }
+
+  startSync(context: MessageHubContext, activeSessionId: string | null, peerDid?: string) {
     if (!this.canView(context)) return () => {}
     let stopped = false
     const data = this.owner(context.ownerDid)
     const summaryTimer = setInterval(() => { void this.refreshSummaries(context) }, SUMMARY_POLL_MS)
+    const refreshPeople = async () => {
+      await this.refreshPeople(context)
+      if (peerDid && !stopped) await this.refreshPeerProfile(context, peerDid)
+    }
+    if (peerDid) void this.refreshPeerProfile(context, peerDid)
     const peopleTimer = setInterval(() => {
-      void this.refreshPeople(context)
+      void refreshPeople()
       for (const agentDid of data.agentConversations.keys()) void this.loadConversations(context, agentDid)
     }, CONTACT_POLL_MS)
-    const refreshPeople = () => { void this.refreshPeople(context) }
     const refresh = () => {
       if (stopped || data.epoch === -1) return
       void this.refreshSummaries(context)
@@ -519,6 +546,7 @@ export class MessageHubApiStore implements MessageHubStore {
       ownerDid: context.ownerDid,
       summaries: data.summaries,
       contacts: data.contacts,
+      peerProfiles: data.peerProfiles,
       agentDids: data.agentDids,
       personalTitles: Object.fromEntries(Object.entries(data.prefs).map(([id, prefs]) => [id, prefs.title])),
       groups: Object.fromEntries(Object.entries(data.groups).map(([did, group]) => [did, { name: group.name }])),

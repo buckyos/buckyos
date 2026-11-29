@@ -108,6 +108,17 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 860 })
     await openHub(page, ALICE)
     const sessionId = await page.evaluate(({ context, alice }) => window.__messageHubMock.defaultSession(context, alice)!.id, { context: OWN, alice: ALICE })
+    const identity = page.getByTestId('conversation-identity')
+    const [avatar, name, title] = await Promise.all([
+      identity.getByTestId('hub-avatar').filter({ visible: true }).boundingBox(),
+      identity.getByText('Alice Chen', { exact: true }).filter({ visible: true }).boundingBox(),
+      identity.getByText('Direct Message', { exact: true }).filter({ visible: true }).boundingBox(),
+    ])
+    expect(Math.abs(name!.x - title!.x)).toBeLessThanOrEqual(1)
+    expect(title!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1)
+    expect(avatar!.x + avatar!.width).toBeLessThan(name!.x)
+    expect(avatar!.y).toBeLessThanOrEqual(name!.y + 2)
+    expect(avatar!.y + avatar!.height).toBeGreaterThanOrEqual(title!.y + title!.height - 2)
     await expect(page.getByRole('button', { name: 'New Session', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
 

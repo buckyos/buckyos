@@ -107,7 +107,7 @@ export interface PreviewSessionItemInput {
  * paged enumerator; the component only uses `listItems()` in v1.
  */
 export interface PreviewSessionProvider {
-  listItems(): Promise<PreviewSessionItemInput[]>
+  listItems(signal?: AbortSignal): Promise<PreviewSessionItemInput[]>
   /** Optional change signal; the component re-lists and keeps the current item. */
   subscribe?(listener: () => void): () => void
 }
