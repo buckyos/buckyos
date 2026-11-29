@@ -28,9 +28,14 @@ export function registerMockAttachment(selected: File | readonly File[], directo
   return root
 }
 
-export function mockAttachmentUrl(id: string): string | undefined {
+export function mockAttachmentFile(id: string): File | undefined {
   const file = objects.get(id)
-  if (!(file instanceof File)) return undefined
+  return file instanceof File ? file : undefined
+}
+
+export function mockAttachmentUrl(id: string): string | undefined {
+  const file = mockAttachmentFile(id)
+  if (!file) return undefined
   let url = urls.get(id)
   if (!url) { url = URL.createObjectURL(file); urls.set(id, url) }
   return url

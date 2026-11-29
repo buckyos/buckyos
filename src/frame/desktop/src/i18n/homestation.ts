@@ -1,4 +1,9 @@
 export const homeStationEn: Record<string, string> = {
+  "homestation.attachment.saveAs": "Save as",
+  "homestation.attachment.countOne": "1 attachment",
+  "homestation.attachment.count": "{{n}} attachments",
+  "homestation.attachment.more": "Show {{n}} more attachments",
+  "homestation.attachment.collapse": "Show fewer attachments",
   "homestation.attachment.save": "Save {{name}} to my files",
   "homestation.attachment.saved": "Saved to {{path}}",
   "homestation.attachment.saveFailed": "Could not save to my files",
@@ -568,6 +573,11 @@ export const homeStationEn: Record<string, string> = {
 }
 
 export const homeStationZh: Record<string, string> = {
+  "homestation.attachment.saveAs": "另存为",
+  "homestation.attachment.countOne": "1 个附件",
+  "homestation.attachment.count": "{{n}} 个附件",
+  "homestation.attachment.more": "展开其余 {{n}} 个附件",
+  "homestation.attachment.collapse": "收起附件",
   "homestation.attachment.save": "把 {{name}} 存到我的文件",
   "homestation.attachment.saved": "已存到 {{path}}",
   "homestation.attachment.saveFailed": "没能存到我的文件",

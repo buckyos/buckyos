@@ -1,4 +1,4 @@
-import { ObjectAttachment } from './ObjectAttachment'
+import { AttachmentGallery } from './AttachmentGallery'
 import clsx from 'clsx'
 import {
   ExternalLink,
@@ -315,7 +315,7 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
 
   switch (item.contentType) {
     case 'files':
-      return <>{textBlock}<ul className="mt-3 space-y-2">{(content?.media ?? []).map(part => <li key={part.object}><ObjectAttachment objId={part.object} name={part.alt ?? part.object} /></li>)}</ul></>
+      return <>{textBlock}<AttachmentGallery key={item.objId} items={item.media} /></>
     case 'image':
       return (
         <>

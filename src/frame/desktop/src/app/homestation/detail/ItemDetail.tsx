@@ -6,6 +6,7 @@ import type { PreviewSessionContext } from '../../../components/preview/types'
 import { useI18n } from '../../../i18n/provider'
 import { LinkifiedText, MessageMarkdown } from '../../../components/conversation/history/MessageMarkdown'
 import { ActionBar, ReadOnlyCounts } from '../card/ActionBar'
+import { AttachmentGallery } from '../card/AttachmentGallery'
 import { ItemMenu } from '../card/ItemMenu'
 import { AudioBlock, CardHeader, EmbeddedCard, LinkPreview, ReasonLine, ResourceOverlay, TagRow } from '../card/parts'
 import { formatCount } from '../datamodel/format'
@@ -129,6 +130,8 @@ function DetailBody({ view }: { view: CardView }) {
   const content = item.object.content
   const text = content?.text ? <p className="mt-3 whitespace-pre-line text-[16px] leading-6" style={{ overflowWrap: 'anywhere' }}><LinkifiedText text={content.text} /></p> : null
   switch (item.contentType) {
+    case 'files':
+      return <>{text}<AttachmentGallery key={item.objId} items={item.media} /></>
     case 'article':
       return <ArticleBody view={view} />
     case 'image':

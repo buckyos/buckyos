@@ -151,6 +151,31 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     expect(errors).toEqual([])
   })
 
+  test('a PDF file tile shows its rendered page and keeps the original available for download', async ({ page }) => {
+    const nfs = await routeToNfsServer(page)
+    const hello = await page.request.post(`${nfs}/nfs/v1/hello`, { data: { args: {} } })
+    expect(hello.ok()).toBe(true)
+    test.skip(!(await hello.json()).result.repr?.pdftoppm, 'requires PDF thumbnails on the devnet nfs-server')
+    await page.goto(`/homestation?${DEV}&fbData=nfsp`)
+    await page.getByTestId('hs-publish-open').click()
+    const pdf = join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview/pages.pdf')
+    await page.getByTestId('hs-publish-generic-file').setInputFiles(pdf)
+    await page.getByTestId('hs-publish-submit').click()
+    await page.getByTestId('hs-toast').getByRole('button', { name: 'View', exact: true }).click()
+
+    const tile = page.locator('[data-testid="hs-object-attachment"][data-name="pages.pdf"]').first()
+    const thumbnail = tile.locator('img')
+    await expect(thumbnail).toHaveAttribute('src', /\/preview-cache\//, { timeout: 30_000 })
+    await thumbnail.evaluate((img: HTMLImageElement) => img.decode())
+    await expect(tile.getByTestId('thumb-type')).toBeVisible()
+    await tile.getByRole('button', { name: 'pages.pdf', exact: true }).click()
+    const link = page.getByRole('link', { name: 'Download pages.pdf', exact: true })
+    const url = await link.getAttribute('href')
+    const response = await page.request.get(url!)
+    expect(response.ok()).toBe(true)
+    expect(await response.body()).toEqual(readFileSync(pdf))
+  })
+
   test('an uploaded photo carries what its bytes say in the object itself', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)

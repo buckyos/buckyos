@@ -1,4 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { selectDialog, selectGoto } from '../fixtures/selectDialog'
 
 /** Desktop: these pages live under the rail's "More" menu. */
@@ -23,6 +25,9 @@ async function openHomeStation(page: Page, search = '') {
 }
 
 const card = (page: Page, text: string) => page.getByTestId('hs-card').filter({ hasText: text })
+
+// Playwright's visibility assertion also considers fully transparent elements visible.
+const painted = (button: Locator) => button.evaluate(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
 
 async function scrollToCard(page: Page, text: string) {
   const target = card(page, text)
@@ -406,6 +411,28 @@ test.describe('HomeStation prototype (architecture v0.6)', () => {
 test.describe('HomeStation on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 
+  test('a folder occupies one tile and its nested file can be saved by touch', async ({ page }, testInfo) => {
+    const folder = testInfo.outputPath('review')
+    await mkdir(join(folder, 'reports'), { recursive: true })
+    await writeFile(join(folder, 'reports', 'notes.txt'), 'nested notes')
+    await openHomeStation(page)
+    await page.getByTestId('hs-publish-open').tap()
+    await page.getByTestId('hs-publish-folder').setInputFiles(folder)
+    await page.getByTestId('hs-publish-submit').tap()
+    await page.getByTestId('hs-toast').getByRole('button', { name: 'View', exact: true }).tap()
+
+    const post = page.getByTestId('hs-card').filter({ has: page.getByRole('button', { name: 'review', exact: true }) })
+    await expect(post.getByTestId('hs-object-attachment')).toHaveCount(1)
+    await post.getByRole('button', { name: 'review', exact: true }).tap()
+    await post.getByRole('button', { name: 'reports', exact: true }).tap()
+    const file = post.locator('[data-testid="hs-object-attachment"][data-name="notes.txt"]')
+    await file.getByRole('button', { name: 'notes.txt', exact: true }).tap()
+    await expect(post.getByRole('link', { name: 'Download notes.txt' })).toHaveCount(0)
+    await expect.poll(() => painted(file.getByTestId('hs-attachment-save'))).toBe(true)
+    await file.getByTestId('hs-attachment-save').tap()
+    await expect(selectDialog(page).getByTestId('select-name')).toHaveValue('notes.txt')
+  })
+
   test('main flow at 375px without horizontal scrolling', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
@@ -454,10 +481,15 @@ test('a generic file publishes as a downloadable file with unchanged bytes', asy
   await page.getByTestId('hs-publish-submit').click()
   await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
   await openFromMore(page, 'hs-nav-published')
-  const link = card(page, 'File attachment test').getByRole('link', { name: 'Download notes.txt', exact: true })
+  const post = card(page, 'File attachment test')
+  await expect(post.getByTestId('hs-attachment-more')).toHaveCount(0)
+  await post.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  const link = post.getByRole('link', { name: 'Download notes.txt', exact: true })
   await expect(link).toBeVisible()
   const bytes = await link.evaluate(async element => (await fetch((element as HTMLAnchorElement).href)).text())
   expect(bytes).toBe('original attachment bytes')
+  await post.getByText('File attachment test', { exact: true }).click()
+  await expect(page.getByTestId('hs-detail').getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible()
 })
 
 test('a posted file is saved into my files at a place I pick in the Zone', async ({ page }) => {
@@ -469,6 +501,7 @@ test('a posted file is saved into my files at a place I pick in the Zone', async
   await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
   await openFromMore(page, 'hs-nav-published')
   const save = card(page, 'Save attachment test').getByTestId('hs-attachment-save')
+  await card(page, 'Save attachment test').getByTestId('hs-object-attachment').hover()
   await save.click()
   const dialog = selectDialog(page)
   await expect(dialog).toHaveAttribute('data-mode', 'save')
@@ -483,4 +516,47 @@ test('a posted file is saved into my files at a place I pick in the Zone', async
     const entry = (await import(data)).mockEntryByPath('/home/Documents/notes.txt')
     return entry ? (await (await import(content)).mockReadContent(entry)).text() : null
   })).toBe('saved attachment bytes')
+})
+
+test('the file gallery fits one row, counts overflow on resize, and reveals Save as per tile', async ({ page }) => {
+  const names = ['RESULT.md', 'verification-summary.json', 'new-canvas-resolve.json', 'commit-result.json', 'translations.json', 'entity-map.json', 'page-access-check.txt']
+  await openHomeStation(page)
+  await page.getByTestId('hs-publish-open').click()
+  await page.getByTestId('hs-publish-generic-file').setInputFiles(names.map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })))
+  await page.getByTestId('hs-publish-submit').click()
+  await page.getByTestId('hs-toast').getByRole('button', { name: 'View', exact: true }).click()
+
+  const gallery = page.getByTestId('hs-attachment-gallery').first()
+  const tiles = gallery.getByTestId('hs-object-attachment')
+  const more = gallery.getByTestId('hs-attachment-more')
+  await page.setViewportSize({ width: 480, height: 800 })
+  await expect(more).toBeVisible()
+  const wideCount = await tiles.count()
+  await expect(more).toHaveText('+' + (names.length - wideCount))
+  await page.setViewportSize({ width: 350, height: 800 })
+  await expect.poll(() => tiles.count()).toBeLessThan(wideCount)
+  const narrowCount = await tiles.count()
+  await expect(more).toHaveText('+' + (names.length - narrowCount))
+  const rowTops = await tiles.evaluateAll(items => items.map(el => el.getBoundingClientRect().top))
+  expect(new Set(rowTops).size).toBe(1)
+  await more.click()
+  await expect(tiles).toHaveCount(names.length)
+  expect(await tiles.evaluateAll(items => items.map(el => el.getAttribute('data-name')))).toEqual(names)
+  await gallery.getByTestId('hs-attachment-collapse').click()
+  await expect(tiles).toHaveCount(narrowCount)
+
+  const firstSave = tiles.nth(0).getByTestId('hs-attachment-save')
+  const secondSave = tiles.nth(1).getByTestId('hs-attachment-save')
+  await tiles.nth(0).hover()
+  await expect(firstSave).toHaveText('Save as')
+  await expect.poll(() => painted(firstSave)).toBe(true)
+  await expect.poll(() => painted(secondSave)).toBe(false)
+  await page.mouse.move(0, 0)
+  await firstSave.focus()
+  await page.keyboard.press('Tab')
+  await expect(tiles.nth(1).getByRole('button', { name: names[1], exact: true })).toBeFocused()
+  await expect.poll(() => painted(firstSave)).toBe(false)
+  await expect.poll(() => painted(secondSave)).toBe(true)
+  await page.keyboard.press('Tab')
+  await expect(secondSave).toBeFocused()
 })

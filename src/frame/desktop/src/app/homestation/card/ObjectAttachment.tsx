@@ -1,6 +1,7 @@
 import { mockAttachmentUrl, readMockAttachment } from '../mock/attachments'
-import { Download, File, FolderCheck, FolderDown, FolderOpen, Loader2 } from 'lucide-react'
-import { useState, type DragEvent } from 'react'
+import { Download, FolderCheck, FolderDown, Loader2 } from 'lucide-react'
+import { useEffect, useState, type DragEvent } from 'react'
+import type { ndn } from 'buckyos'
 import { readZoneContent } from 'buckyos/content'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { writeTransferEvent } from '../../../transfer'
@@ -8,10 +9,13 @@ import { useSaveToZone } from '../../../components/saveToZone'
 import { isMockRuntime } from '../../../runtime'
 import { useI18n } from '../../../i18n/provider'
 import { homeStationTransport } from '../api/transport'
+import type { ResolvedMedia } from '../datamodel/types'
+import { AttachmentGallery } from './AttachmentGallery'
+import { AttachmentThumbnail } from './AttachmentThumbnail'
 
-const read = (id: string, content = false) => {
+const read = (id: string, content = false, signal?: AbortSignal) => {
   const transport = homeStationTransport()
-  return transport ? fetch(content ? transport.contentUrl(id) : transport.objectUrl(id)) : readMockAttachment(id)
+  return transport ? fetch(content ? transport.contentUrl(id) : transport.objectUrl(id), { signal }) : readMockAttachment(id)
 }
 
 /** The bytes of a posted file, or of every file of a posted folder by its path below it (the mock runtime's save). */
@@ -54,18 +58,21 @@ function SaveButton({ objId, name }: { objId: string; name: string }) {
     : state.phase === 'failed' ? t('homestation.attachment.saveFailed')
       : t('homestation.attachment.save', undefined, { name })
   return (
-    <button type="button" onClick={run} className="hs-icon-btn" style={{ minWidth: 32, height: 32, padding: 0, color: state.phase === 'failed' ? 'var(--hs-danger-ink)' : undefined }} aria-label={label} title={label}
+    <button type="button" onClick={run} className="hs-file-save" aria-label={label} title={label}
       aria-busy={state.phase === 'saving'} data-testid="hs-attachment-save" data-state={state.phase}>
-      {state.phase === 'saving' ? <Loader2 size={16} className="animate-spin" /> : state.phase === 'saved' ? <FolderCheck size={16} /> : <FolderDown size={16} />}
+      {state.phase === 'saving' ? <Loader2 size={14} className="animate-spin" /> : state.phase === 'saved' ? <FolderCheck size={14} /> : <FolderDown size={14} />}
+      <span>{state.phase === 'failed' ? t('common.retry') : t('homestation.attachment.saveAs')}</span>
     </button>
   )
 }
 
-export function ObjectAttachment({ objId, name }: { objId: string; name: string }) {
-  const { t } = useI18n()
-  const transport = homeStationTransport()
-  const [entries, setEntries] = useState<Record<string, string> | null>(null)
-  const [error, setError] = useState('')
+export function ObjectAttachment({ objId, name, file, expanded, onToggle }: {
+  objId: string
+  name: string
+  file?: ndn.FileObjectJson
+  expanded: boolean
+  onToggle: () => void
+}) {
   // Downloading to this device is a desktop's extra next to saving into the Zone; so is dragging it out.
   const [canDownload] = useState(() => !window.matchMedia?.('(pointer: coarse)').matches)
   const directory = objId.startsWith('cydir:')
@@ -77,27 +84,62 @@ export function ObjectAttachment({ objId, name }: { objId: string; name: string 
     writeTransferEvent(event.dataTransfer, contentRefsRepresentations([ref]))
     event.dataTransfer.effectAllowed = 'copy'
   }
-  const open = async () => {
-    if (entries) { setEntries(null); return }
-    try {
-      const response = await read(objId)
+  return <div className="hs-file-tile" data-testid="hs-object-attachment" data-name={name} draggable={ref ? true : undefined} onDragStart={ref ? dragOut : undefined}>
+    <button type="button" className="hs-file-select" onClick={onToggle} aria-label={name} title={name} aria-expanded={expanded}>
+      <span className="hs-file-cover"><AttachmentThumbnail objId={objId} name={name} file={file} /></span>
+      <AttachmentName name={name} />
+    </button>
+    <SaveButton objId={objId} name={name} />
+  </div>
+}
+
+function AttachmentName({ name }: { name: string }) {
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return <span className="hs-file-name line-clamp-2 [overflow-wrap:anywhere]" dir="auto">{name}</span>
+  const stem = name.slice(0, dot)
+  const split = stem.match(/^(.+[-_. ])(.+)$/u)
+  return <span className="hs-file-name" dir="auto">
+    <span className="hs-file-stem">{split?.[1] ?? stem}</span><wbr />
+    <span className="hs-file-ending"><span className="hs-file-stem">{split?.[2]}</span><span className="truncate">{name.slice(dot)}</span></span>
+  </span>
+}
+
+function FolderContents({ objId }: { objId: string }) {
+  const { t } = useI18n()
+  const [items, setItems] = useState<ResolvedMedia[]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    async function load() {
+      const response = await read(objId, false, controller.signal)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const object = await response.json() as { body: Record<string, string> }
-      setEntries(object.body)
-      setError('')
-    } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
-  }
-  return <div className="rounded-xl px-3 py-2 text-[14px]" style={{ border: '1px solid var(--hs-line-strong)' }} data-testid="hs-object-attachment" data-name={name} draggable={ref ? true : undefined} onDragStart={ref ? dragOut : undefined}>
-    <span className="flex items-center gap-1">
-      {directory
-        ? <button type="button" onClick={() => void open()} className="flex min-w-0 flex-1 items-center gap-2 text-left"><FolderOpen size={16} className="shrink-0" /><span className="truncate">{name}</span></button>
-        : <span className="flex min-w-0 flex-1 items-center gap-2"><File size={16} className="shrink-0" /><span className="truncate">{name}</span></span>}
-      <SaveButton objId={objId} name={name} />
-      {!directory && canDownload
-        ? <a href={transport ? transport.contentUrl(objId) : mockAttachmentUrl(objId)} download={name} className="hs-icon-btn" style={{ minWidth: 32, height: 32, padding: 0 }} aria-label={t('homestation.attachment.download', undefined, { name })} title={t('homestation.attachment.download', undefined, { name })}><Download size={16} /></a>
-        : null}
-    </span>
-    {error ? <p role="alert">{error}</p> : null}
-    {entries ? <ul className="ml-4 mt-1 space-y-1">{Object.entries(entries).map(([name, child]) => <li key={name}><ObjectAttachment objId={child} name={name} /></li>)}</ul> : null}
+      const { body } = await response.json() as { body: Record<string, string> }
+      if (!controller.signal.aborted) setItems(Object.entries(body).map(([alt, object]) => ({ alt, object })))
+    }
+    void load().catch((reason: unknown) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => controller.abort()
+  }, [objId])
+  if (error) return <p className="hs-meta" role="alert">{error}</p>
+  if (!items) return <p className="hs-meta" role="status">{t('homestation.state.loading')}</p>
+  if (!items.length) return <p className="hs-meta">{t('sysdlg.select.empty')}</p>
+  return <AttachmentGallery items={items} />
+}
+
+export function AttachmentDetails({ objId, name }: { objId: string; name: string }) {
+  const { t } = useI18n()
+  const directory = objId.startsWith('cydir:')
+  const transport = homeStationTransport()
+  const canDownload = !directory && !window.matchMedia('(pointer: coarse)').matches
+  return <div className="hs-file-details">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <span className="min-w-0 [overflow-wrap:anywhere]" dir="auto">{name}</span>
+      {canDownload && <a className="hs-link inline-flex items-center gap-1" href={transport ? transport.contentUrl(objId) : mockAttachmentUrl(objId)}
+        download={name} aria-label={t('homestation.attachment.download', undefined, { name })}>
+        <Download size={14} />{t('filebrowser.menu.download')}
+      </a>}
+    </div>
+    {directory && <FolderContents key={objId} objId={objId} />}
   </div>
 }

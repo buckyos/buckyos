@@ -2,6 +2,7 @@ import { bucketObjectRef, resolveBucketSource } from '../../components/preview/b
 import { registerPreviewSourceResolver } from '../../components/preview/hostSources'
 import { PreviewError, type ContentRef, type ResolvedPreviewSource } from '../../components/preview/types'
 import { homeStationTransport, personalContentHome } from './api/transport'
+import { mockAttachmentFile } from './mock/attachments'
 import { placeholderSvg } from './mock/media'
 import type { ndn } from 'buckyos'
 import type { ObjId } from './protocol/feed'
@@ -27,7 +28,7 @@ export function fileSourceRef(objId: ObjId, file: ndn.FileObjectJson | undefined
   const transport = homeStationTransport()
   const value: HomeStationFileSourceValue = transport
     ? { objId, name: file?.name ?? alt ?? objId, reference: objId, alt, file, url: transport.contentUrl(objId), personalHome: personalContentHome }
-    : { objId, name: `${alt ?? file?.name ?? 'image'}.svg`, reference: objId, alt, file }
+    : { objId, name: mockAttachmentFile(objId)?.name ?? `${alt ?? file?.name ?? 'image'}.svg`, reference: objId, alt, file }
   return { kind: HOMESTATION_FILE_SOURCE, value }
 }
 
@@ -44,8 +45,8 @@ async function resolveFile(source: ContentRef, { signal }: { signal?: AbortSigna
   const value = (source as { value?: HomeStationFileSourceValue }).value
   if (!value?.objId) throw new PreviewError('NOT_FOUND', 'Unknown HomeStation file')
   if (!value.url) {
-    const blob = new Blob([placeholderSvg(value.objId, value.file, value.alt)], { type: 'image/svg+xml' })
-    return { originalSource: source, sourceObjectId: value.objId, inputObjectId: value.objId, displayName: value.name, size: blob.size, objectType: 'file', mediaTypeHints: ['image/svg+xml'], readRef: { kind: 'blob', blob } }
+    const blob = mockAttachmentFile(value.objId) ?? new Blob([placeholderSvg(value.objId, value.file, value.alt)], { type: 'image/svg+xml' })
+    return { originalSource: source, sourceObjectId: value.objId, inputObjectId: value.objId, displayName: value.name, size: blob.size, objectType: 'file', mediaTypeHints: blob.type ? [blob.type] : [], readRef: { kind: 'blob', blob } }
   }
   const transport = homeStationTransport()
   let bound = null

@@ -14,7 +14,7 @@ import type { ContentRef } from './types'
 const noThumbnail = new Set<string>()
 
 export interface FileThumbProps {
-  entry: Pick<FileEntry, 'kind' | 'name' | 'thumbnailUrl' | 'modifiedAt'>
+  entry: Pick<FileEntry, 'kind' | 'name' | 'thumbnailUrl'> & { modifiedAt?: string; mime?: string }
   /** Where the Preview Pipeline reads the content; null = only the listing's own thumbnail. */
   source: ContentRef | null
   /** Fallback type icon edge. */
@@ -35,7 +35,7 @@ export interface FileThumbProps {
 export function FileThumb({ entry, source, iconSize, box, scope = 'all', marks = false }: FileThumbProps) {
   const visual = fileVisual(entry)
   const typed = scope === 'media' ? visual === 'image' || visual === 'video' : wantsThumbnail(entry)
-  const negativeKey = source ? `${refIdentity(source)}|${entry.modifiedAt}` : null
+  const negativeKey = source ? `${refIdentity(source)}|${entry.modifiedAt ?? ''}` : null
   const wanted = typed && !entry.thumbnailUrl && !!source && !noThumbnail.has(negativeKey!)
   const element = useRef<HTMLSpanElement>(null)
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
