@@ -7,42 +7,6 @@
       "model_driver": "qwen",
       "group": "image",
       "base_urls": [
-        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-      ],
-      "values": {
-        "CNY": 0.2
-      },
-      "source_url": "https://help.aliyun.com/zh/model-studio/model-pricing",
-      "verified_at": "2026-09-26"
-    },
-    {
-      "model_driver": "qwen",
-      "group": "token",
-      "base_urls": [
-        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-      ],
-      "values": {
-        "CNY": 14.988
-      },
-      "source_url": "https://help.aliyun.com/zh/model-studio/model-pricing",
-      "verified_at": "2026-09-26"
-    },
-    {
-      "model_driver": "qwen",
-      "group": "video_second",
-      "base_urls": [
-        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-      ],
-      "values": {
-        "CNY": 0.733924
-      },
-      "source_url": "https://help.aliyun.com/zh/model-studio/model-pricing",
-      "verified_at": "2026-09-26"
-    },
-    {
-      "model_driver": "qwen",
-      "group": "image",
-      "base_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         "https://*.eu-central-1.maas.aliyuncs.com/compatible-mode/v1",

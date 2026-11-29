@@ -2181,7 +2181,22 @@ fn builtin_metadata_carries_no_price_and_price_items_have_provenance() {
             assert_eq!(entry.verified_at.len(), 10, "{entry:?}");
         }
     }
-    assert_eq!(entries, 35);
+    assert_eq!(entries, 32);
+}
+
+/// Owner 11-29: Bailian Singapore's prices do not follow the China ratios,
+/// so it has no basis for now and its models stay unpriced.
+#[test]
+fn bailian_singapore_has_no_ratio_price_and_other_regions_keep_theirs() {
+    let catalog = catalog();
+    let model = "qwen3.7-plus";
+    assert!(inventory_price(&catalog, "bailian", Some("ap-southeast-1"), model).is_none());
+    for region in ["cn-beijing", "us-east-1", "cn-hongkong"] {
+        assert!(
+            inventory_price(&catalog, "bailian", Some(region), model).is_some(),
+            "{region}"
+        );
+    }
 }
 
 #[test]

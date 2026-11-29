@@ -777,8 +777,13 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 ### 16.3 价格：待 owner 决定的两件（详见差异报告）
 
 - **百炼新加坡站误差大**：原静态价是平价或没有缓存价，中国站是阶梯价，比例价沿用中国站结构，典型用量（1 万输入 + 1 千输出）误差 −73% 到 +25%。按 P8 保留了新加坡站的基准条目；另一个做法是删掉它，新加坡站的 Qwen 模型变成 unpriced。
-- **9 个原来没价的模型有了价**：4 个豆包无日期 id、1 个百炼 `qwen3.8-flash` 的别名（同一个模型的别的 id）；另外 3 个用另一个地区的比例得出（MiniMax 国内站的 `speech-2.6-hd/turbo`、国际站的 `image-01-live`），这 3 个接近 §1.3“不从相近模型推价”的边界。
+> 现删除吧 
 
+  已删（11-29）：`pricing/bailian.pricing.json` 去掉 `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` 的 3 条基准，新加坡站的 Qwen 模型 unpriced，其它 5 个地区不变；测试 `bailian_singapore_has_no_ratio_price_and_other_regions_keep_theirs`，`cargo test -p aicc` 967 passed，库存 golden 不变。
+- **9 个原来没价的模型有了价**：4 个豆包无日期 id、1 个百炼 `qwen3.8-flash` 的别名（同一个模型的别的 id）；另外 3 个用另一个地区的比例得出（MiniMax 国内站的 `speech-2.6-hd/turbo`、国际站的 `image-01-live`），这 3 个接近 §1.3“不从相近模型推价”的边界。
+> 好
+
+  保留，不改。
 另外：第三方渠道（百炼上的 DeepSeek / GLM / Kimi / MiniMax、方舟上的 DeepSeek / GLM）共 110 行从有价变成 unknown；第一次拉取之前，原来有静态价的 453 行全部 unpriced（§7.6 第 3 条）。golden 已更新（`inventory_snapshots.golden` 178 条，只有 `pricing` 字段变化）。
 
 ### 16.4 验证

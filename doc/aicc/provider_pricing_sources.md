@@ -72,7 +72,7 @@ Credit 的 `credit_rates` 是管理员定的结算比例，不是汇率转换，
 | GLM | [Official pricing](https://docs.bigmodel.cn/cn/guide/start/pricing)（只有中国站 URL 的 CNY 价） |
 | Kimi | [Chat pricing](https://platform.kimi.com/docs/pricing/chat)（只有中国站 URL 的 CNY 价） |
 | MiniMax | [国内按量价格](https://platform.minimaxi.com/docs/guides/pricing-paygo)（CNY）、[国际按量价格](https://platform.minimax.io/docs/guides/pricing-paygo)（USD） |
-| 百炼 | [Model Studio pricing](https://help.aliyun.com/zh/model-studio/model-pricing)（新加坡 `ap-southeast-1` 单独一组基准） |
+| 百炼 | [Model Studio pricing](https://help.aliyun.com/zh/model-studio/model-pricing)（基准只写中国大陆、美国、欧洲、日本、香港 5 个地区的地址；新加坡站 `dashscope-intl` 的价格结构和中国站不成比例，owner 11-29 定暂不出价） |
 | 豆包（方舟标准账号） | [Model pricing](https://docs.volcengine.com/docs/ark/model-pricing?lang=zh)；基准条目只写 `https://ark.cn-beijing.volces.com/api/v3`，`/plan/` 端点不在其中所以没有价格 |
 | 豆包语音 | [豆包语音计费](https://www.volcengine.com/docs/6561/1359370?lang=zh) |
 | fal | 各模型页；fal 的实时价优先 |
