@@ -442,14 +442,16 @@ impl CompositeTaskResolver {
     }
 
     async fn local_state(&self, task_id: &str) -> TaskState {
+        let state = self.local_peek(task_id).await;
+        if matches!(state, TaskState::Finished(_)) && self.local.get(task_id).is_some() {
+            self.local.mark_read(task_id);
+        }
+        state
+    }
+
+    async fn local_peek(&self, task_id: &str) -> TaskState {
         match self.local.get(task_id) {
-            Some(task) => {
-                let state = task.state().await;
-                if matches!(state, TaskState::Finished(_)) {
-                    self.local.mark_read(task_id);
-                }
-                state
-            }
+            Some(task) => task.state().await,
             None => {
                 let recovery = self.recovery.lock().expect("recovery").clone();
                 if let (Some(reader), Some(binding), Some(call_id)) = (
@@ -490,6 +492,18 @@ impl RunningTaskResolver for CompositeTaskResolver {
         }
     }
 
+    async fn peek(&self, task_id: &str) -> TaskState {
+        if task_id.starts_with(LOCAL_TASK_PREFIX) {
+            return self.local_peek(task_id).await;
+        }
+        match &self.buckyos {
+            Some(b) => b.peek(task_id).await,
+            None => TaskState::Unknown {
+                reason: "the buckyos task manager is not reachable from this executor".into(),
+            },
+        }
+    }
+
     async fn wait(&self, task_id: &str, until_ms: Option<u64>) -> TaskState {
         if task_id.starts_with(LOCAL_TASK_PREFIX) {
             return match self.local.get(task_id) {
@@ -516,9 +530,13 @@ impl RunningTaskResolver for CompositeTaskResolver {
                     task_id: task_id.into(),
                 });
             };
-            return task.cancel().await.map_err(|_| CancelUnsupported {
+            let state = task.cancel().await.map_err(|_| CancelUnsupported {
                 task_id: task_id.into(),
-            });
+            })?;
+            if matches!(state, TaskState::Finished(_)) {
+                self.local.mark_read(task_id);
+            }
+            return Ok(state);
         }
         match &self.buckyos {
             Some(b) => b.cancel(task_id).await,

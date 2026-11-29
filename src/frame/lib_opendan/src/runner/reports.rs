@@ -239,22 +239,50 @@ async fn accept_reply(sh: &Arc<Shared>, run: &RunHandle, call: &AiToolCall) -> R
     Ok(id)
 }
 
-pub(super) struct ReportTool;
+/// The `report` tool. `outcome` is offered only where the host accepts it:
+/// a Work session (whose top-level final report requires it); a Goal or UI
+/// session never gets the field, so its model cannot be refused for it.
+pub(super) struct ReportTool {
+    pub outcome: bool,
+}
+
+impl ReportTool {
+    pub fn for_kind(kind: SessionKind) -> Self {
+        Self {
+            outcome: kind == SessionKind::Work,
+        }
+    }
+}
+
+const REPORT_ARTIFACTS: &str = "Artifacts are explicit files relative to the work directory, bucket objects (`obj://bucket/…` a command returned) or object ids (e.g. `cyfile:…` from another report); the host keeps them in the agent's `artifacts` bucket and delivers them with the final report as attachments. Result is optional application JSON. Reports are delivered by the host, not sent as messages by this tool.";
 
 #[async_trait]
 impl AgentTool for ReportTool {
     fn spec(&self) -> ToolSpec {
+        let mut properties = json!({
+            "report":{"type":"string","minLength":1},
+            "artifacts":{"type":"array","items":{"type":"string"}},
+            "result":{}, "is_end":{"type":"boolean","default":false}
+        });
+        let (description, usage) = if self.outcome {
+            properties["outcome"] = json!({"type":"string","enum":["succeeded","failed","blocked"]});
+            (
+                format!("Submit a progress report, or finish this context with is_end=true. On a top-level Work session’s final report, set outcome to succeeded when the objective was verified, blocked when a prerequisite is missing, failed when the work or its verification failed. Only succeeded releases dependent Todos. Finish or cancel running tasks before the final report. Sub contexts and progress reports omit outcome. Accepted completion skips remaining calls in the batch. {REPORT_ARTIFACTS}"),
+                "report({report: \"...\", artifacts: [\"output.txt\"], is_end: true, outcome: \"succeeded\"})",
+            )
+        } else {
+            (
+                format!("Submit a progress report, or finish this context with is_end=true; say in the report text how it went (there is no outcome field here). Finish or cancel running tasks before the final report. Accepted completion skips remaining calls in the batch. {REPORT_ARTIFACTS}"),
+                "report({report: \"...\", artifacts: [\"output.txt\"], is_end: true})",
+            )
+        };
         ToolSpec {
             name: TOOL_REPORT.into(),
-            description: "Submit a progress report, or finish this context with is_end=true. On a top-level Work session’s final report, set outcome to succeeded when the objective was verified, blocked when a prerequisite is missing, failed when the work or its verification failed. Only succeeded releases dependent Todos. Finish or cancel running tasks before the final report. Other contexts and progress reports omit outcome. Accepted completion skips remaining calls in the batch. Artifacts are explicit files relative to the work directory, bucket objects (`obj://bucket/…` a command returned) or object ids (e.g. `cyfile:…` from another report); the host keeps them in the agent's `artifacts` bucket and delivers them with the final report as attachments. Result is optional application JSON. Reports are delivered by the host, not sent as messages by this tool.".into(),
-            args_schema: json!({"type":"object", "additionalProperties":false, "properties": {
-                "report":{"type":"string","minLength":1},
-                "artifacts":{"type":"array","items":{"type":"string"}},
-                "result":{}, "is_end":{"type":"boolean","default":false},
-                "outcome":{"type":"string","enum":["succeeded","failed","blocked"]}
-            },"required":["report"]}),
+            description,
+            args_schema: json!({"type":"object", "additionalProperties":false,
+                "properties": properties, "required":["report"]}),
             output_schema: json!({"type":"object"}),
-            usage: Some("report({report: \"...\", artifacts: [\"output.txt\"], is_end: true, outcome: \"succeeded\"})".into()),
+            usage: Some(usage.into()),
         }
     }
     fn calling(&self) -> CallingConventions {
@@ -387,7 +415,7 @@ pub(super) async fn validate(sh: &Shared, run: &RunHandle, args: &ReportArgs) ->
             continue;
         }
         let ended = match &resolver {
-            Some(r) => match r.state(&t).await {
+            Some(r) => match r.peek(&t).await {
                 agent_tool::TaskState::Finished(_) => true,
                 agent_tool::TaskState::Running { .. } => false,
                 agent_tool::TaskState::Unknown { .. } => {

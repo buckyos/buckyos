@@ -1061,6 +1061,10 @@ pub struct HostMeta {
     /// line); cleared when a Turn refills the budget.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_warned: bool,
+    /// The model was told that the tool budget is used up (only the wrap-up
+    /// tools remain); cleared when a Turn refills the budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_used_up_told: bool,
     /// Turn in which the run, out of time / tokens, was given its wrap-up
     /// (once per Turn).
     #[serde(default, skip_serializing_if = "is_zero")]

@@ -100,15 +100,18 @@ pub(super) fn refill(snapshot: &mut LLMContextSnapshot) {
     snapshot.state.tool_iterations_left = snapshot.request.tool_policy.max_tool_iterations;
     snapshot.state.wrap_up_rounds_used = 0;
     let mut meta = snapshot_host_meta(snapshot);
-    if meta.budget_warned {
+    if meta.budget_warned || meta.budget_used_up_told {
         meta.budget_warned = false;
+        meta.budget_used_up_told = false;
         snapshot.state.host = Some(with_host_meta(snapshot.state.host.as_ref(), &meta));
     }
 }
 
-/// The `<<budget>>` warning due before the next inference, if any: at most
-/// a fifth of the iterations left and not told since the budget was
-/// filled. The mark goes with the injection, so the next checkpoint
+/// The `<<budget>>` line due before the next inference, if any, each once
+/// per budget fill: the warning when at most a fifth of the iterations is
+/// left, and the notice when none is left (said even after the warning:
+/// the tools offered shrink to the wrap-up tools, and the model has to
+/// know why). The mark goes with the injection, so the next checkpoint
 /// commits both.
 pub(super) fn warning(snapshot: &LLMContextSnapshot) -> Option<Injection> {
     let policy = &snapshot.request.tool_policy;
@@ -121,7 +124,12 @@ pub(super) fn warning(snapshot: &LLMContextSnapshot) -> Option<Injection> {
         return None;
     }
     let mut meta = snapshot_host_meta(snapshot);
-    if meta.budget_warned {
+    if left == 0 {
+        if meta.budget_used_up_told {
+            return None;
+        }
+        meta.budget_used_up_told = true;
+    } else if meta.budget_warned {
         return None;
     }
     meta.budget_warned = true;
@@ -129,10 +137,17 @@ pub(super) fn warning(snapshot: &LLMContextSnapshot) -> Option<Injection> {
     let text = if left == 0 {
         match policy.wrap_up_tools.as_slice() {
             [] => format!("{BUDGET_TAG} The tool budget of this Turn ({max} iterations) is used up: no more tool calls. Now {hint}."),
-            tools => format!(
-                "{BUDGET_TAG} The tool budget of this Turn ({max} iterations) is used up: only {} remain. Now {hint}.",
-                tools.join(" / ")
-            ),
+            tools => {
+                let progress = if tools.iter().any(|t| t == TOOL_REPORT) {
+                    " A progress report (is_end false) is not accepted now: it would end nothing."
+                } else {
+                    ""
+                };
+                format!(
+                    "{BUDGET_TAG} The tool budget of this Turn ({max} iterations) is used up: only {} remain, no more work in this Turn. Now {hint}.{progress}",
+                    tools.join(" / ")
+                )
+            }
         }
     } else {
         format!("{BUDGET_TAG} {left} of {max} tool iterations left in this Turn. Wrap up: finish the step you are on and {hint} before they run out.")
@@ -264,6 +279,7 @@ pub(super) async fn wrap_up(
     }
     meta.budget_wrap_up_turn = turn;
     meta.budget_warned = true;
+    meta.budget_used_up_told = true;
     snapshot.state.host = Some(with_host_meta(snapshot.state.host.as_ref(), &meta));
     let mut ctx = LLMContext::resume(snapshot, ResumeFill::ResumeFromMidRun, lc.deps.clone())
         .map_err(|e| OpenDanError::blocked(format!("budget wrap-up: {e}"), Some(&run_id)))?;

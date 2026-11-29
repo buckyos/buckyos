@@ -1161,7 +1161,7 @@ async fn keep_while_running(
             continue;
         }
         let running = matches!(
-            lc.resolver.state(&task_id).await,
+            lc.resolver.peek(&task_id).await,
             agent_tool::TaskState::Running { .. }
         );
         let undelivered = !lc.resolver.result_seen(&task_id)

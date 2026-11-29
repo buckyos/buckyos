@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use agent_tool::agent_memory::{
     fts_enters, fts_tokens, item_search_text, phrase_hit, AmbiguousAlias, DispositionState,
-    GraphView, IndexUse, MemoryItem, RecallOutcome, RecallQuery,
+    GraphView, IndexUse, MemoryItem, RecallOutcome, RecallQuery, MAX_QUERY_TEXT_BYTES,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -340,6 +340,19 @@ pub(super) fn corrections_for<'a>(
     (out, precise)
 }
 
+/// `text` cut to what a recall takes ([`MAX_QUERY_TEXT_BYTES`]), at a
+/// character boundary.
+pub(super) fn clip_query_text(text: &str) -> String {
+    if text.len() <= MAX_QUERY_TEXT_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_QUERY_TEXT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 pub(super) fn cites_item(r: &PerceptionRecord, item_id: &str) -> bool {
     r.cites
         .iter()
@@ -412,7 +425,9 @@ impl Memory {
         let objects = topic_objects(&view, &spec.topic, caller);
         let q = RecallQuery {
             tags: spec.topic.tags.clone(),
-            text: Some(spec.topic.title.clone()).filter(|t| !t.trim().is_empty()),
+            // A Work's topic is its title and whole objective: its head is
+            // what a recall matches on, the rest would only refuse it.
+            text: Some(clip_query_text(&spec.topic.title)).filter(|t| !t.trim().is_empty()),
             objects: objects.iter().cloned().collect(),
             aliases: spec.aliases.to_vec(),
             scope: Some(spec.topic.query_scope()),

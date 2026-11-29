@@ -342,6 +342,10 @@
       "minimum": 0.0,
       "type": "integer"
     },
+    "budget_used_up_told": {
+      "description": "The model was told that the tool budget is used up (only the wrap-up tools remain); cleared when a Turn refills the budget.",
+      "type": "boolean"
+    },
     "budget_warned": {
       "description": "The model was told that the tool budget is running out (`<<budget>>` line); cleared when a Turn refills the budget.",
       "type": "boolean"

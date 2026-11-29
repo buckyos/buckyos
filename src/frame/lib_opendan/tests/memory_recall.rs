@@ -616,6 +616,37 @@ async fn a_work_starts_with_what_is_known_about_its_task() {
     assert_eq!(obs.read_set.len() + obs.pending.len(), 6, "{obs:?}");
 }
 
+/// A Work whose objective is longer than a recall takes (a plan's Todo with
+/// its whole brief) still recalls by the head of its topic: never `memory
+/// unavailable`.
+#[tokio::test]
+async fn a_work_with_a_long_objective_still_recalls() {
+    let env = Env::new();
+    let _h = seeded(&env);
+    let objective = format!("整理项目 A 本周的周报。{}", "补充说明：保持原有格式与附件，逐项核对数据来源。".repeat(200));
+    assert!(objective.len() > 4096);
+    let mut spec = SessionTemplate::load("work", None).unwrap().spec(&objective);
+    spec.title = Some("项目 A 周报".into());
+    spec.owner = Some(BOB.into());
+    spec.prompt.llm_context = json!({ "tools": { "enabled": true } });
+    let sd = env.create_work(spec).await;
+    let llm = ScriptedLlm::new(|req, n| {
+        let input = last_user_text(req);
+        assert!(!input.contains("memory unavailable"), "{n}: {input}");
+        if n == 0 {
+            assert!(hint_lines(&input).iter().any(|l| l.contains("周报")), "{input}");
+        }
+        text("started")
+    });
+    let r = drive(&sd, &hinted_deps(&env, llm.clone()), StopWhen::TurnClosed).await;
+    assert!(matches!(r, DriveResult::TurnClosed { .. }), "{r:?}");
+    let worklog = read_worklog(&sd);
+    assert!(
+        worklog.iter().all(|e| !matches!(&e.body, WorklogBody::TurnStarted { memory_error: Some(_), .. })),
+        "{worklog:?}"
+    );
+}
+
 /// TD-01: a store that cannot be read is said (one line, a worklog record),
 /// never an empty recall, and no observation progress moves.
 #[tokio::test]

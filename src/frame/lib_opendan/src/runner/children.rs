@@ -469,6 +469,16 @@ impl RunningTaskResolver for SessionTaskResolver {
         }
     }
 
+    async fn peek(&self, task_id: &str) -> TaskState {
+        if let Some(sid) = task_id.strip_prefix(SESSION_TASK_PREFIX) {
+            return self.session_state(sid).await;
+        }
+        match self.inner_for(task_id) {
+            Some(inner) => inner.peek(task_id).await,
+            None => self.not_a_task(task_id).await,
+        }
+    }
+
     async fn wait(&self, task_id: &str, until_ms: Option<u64>) -> TaskState {
         match task_id.strip_prefix(SESSION_TASK_PREFIX) {
             Some(sid) => self.session_state(sid).await,

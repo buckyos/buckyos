@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 
 use crate::lock::Lease;
 use crate::protocol::{
-    BehaviorEntry, BehaviorToolConfig, CallTrigger, ChildCall, Touching, BEHAVIOR_TOOL_PREFIX,
-    TOOL_CALL_BEHAVIOR, TOOL_REPORT, TOOL_SUBMIT_REPLY,
+    BehaviorEntry, BehaviorToolConfig, CallTrigger, ChildCall, SessionKind, Touching,
+    BEHAVIOR_TOOL_PREFIX, TOOL_CALL_BEHAVIOR, TOOL_REPORT, TOOL_SUBMIT_REPLY,
 };
 use crate::session::runs::RunHandle;
 
@@ -92,6 +92,8 @@ pub struct SessionToolManager {
     seen_tasks: Mutex<std::collections::BTreeSet<String>>,
     /// Every call states its intent ([`EXTRA_CALL_INTENT`]).
     call_intent: bool,
+    /// The session's `report` takes an `outcome` (a Work session).
+    report_outcome: bool,
 }
 
 impl SessionToolManager {
@@ -106,6 +108,10 @@ impl SessionToolManager {
     ) -> Self {
         let seen_tasks = Mutex::new(run.noted_tasks().into_iter().collect());
         let call_intent = run_flag(&run, EXTRA_CALL_INTENT) == Some(Value::Bool(true));
+        let report_outcome = shared
+            .dir
+            .config()
+            .map_or(true, |c| c.session.kind == SessionKind::Work);
         Self {
             shared,
             inner,
@@ -116,6 +122,7 @@ impl SessionToolManager {
             current_tool,
             seen_tasks,
             call_intent,
+            report_outcome,
         }
     }
 
@@ -228,6 +235,16 @@ impl ToolManager for SessionToolManager {
         super::turn_task::live_line_changed(&self.shared).await;
         super::turn_task::sync_turn_task(&self.shared).await;
         if call.name == TOOL_REPORT && self.inner.has_tool(TOOL_REPORT) {
+            // Out of tool iterations only a final report ends the Turn's
+            // work: a progress report would use up a wrap-up round and end
+            // nothing.
+            if ctx.wrap_up && exec.args.get("is_end").and_then(Value::as_bool) != Some(true) {
+                return Ok(Observation::Error {
+                    call_id: call.call_id.clone(),
+                    message: "The tool iterations of this Turn are used up: a progress report (is_end false) ends nothing and is not accepted now. Call `report` with is_end: true — what you did, where the results are and what is left.".into(),
+                    host: None,
+                });
+            }
             return super::reports::call(&self.shared, &self.run, &exec)
                 .await
                 .map_err(|e| ToolDispatchError::not_started(e.to_string()));
@@ -312,10 +329,14 @@ impl ToolManager for SessionToolManager {
 
     fn list_tool_specs(&self) -> Vec<ToolSpecLite> {
         let mut specs = self.inner.list_tool_specs();
+        // A Work run resumed with a `report` saved before it had `outcome`
+        // gets the field; other sessions keep their schema without it.
         if let Some(report) = specs.iter_mut().find(|spec| {
-            spec.name == TOOL_REPORT && spec.args_schema.pointer("/properties/outcome").is_none()
+            self.report_outcome
+                && spec.name == TOOL_REPORT
+                && spec.args_schema.pointer("/properties/outcome").is_none()
         }) {
-            let current = super::reports::ReportTool.spec();
+            let current = super::reports::ReportTool { outcome: true }.spec();
             report.args_schema["properties"]["outcome"] = current.args_schema["properties"]["outcome"].clone();
             report.description = current.description;
         }

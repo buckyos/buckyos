@@ -103,7 +103,17 @@ impl std::fmt::Display for CancelUnsupported {
 /// resolver's business.
 #[async_trait]
 pub trait RunningTaskResolver: Send + Sync {
+    /// The state as the model sees it: a finished task's result read this
+    /// way counts as given to the model (`result_seen`).
     async fn state(&self, task_id: &str) -> TaskState;
+
+    /// The state for the host's own bookkeeping (what is still running,
+    /// what to show, what to deliver): never counts as the model having
+    /// read a finished task's result. Default: `state`, for a resolver that
+    /// does not track reads.
+    async fn peek(&self, task_id: &str) -> TaskState {
+        self.state(task_id).await
+    }
 
     /// Wait until the task ends or `until_ms` (epoch ms) passes; the state
     /// at that moment is returned.

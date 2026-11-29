@@ -874,7 +874,7 @@ async fn end_open_work(
                     continue;
                 }
                 if matches!(
-                    lc.resolver.state(&task_id).await,
+                    lc.resolver.peek(&task_id).await,
                     TaskState::Running { cancellable: true, .. }
                 ) {
                     let _ = lc.resolver.cancel(&task_id).await;

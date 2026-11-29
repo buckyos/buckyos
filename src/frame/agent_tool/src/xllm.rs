@@ -13666,6 +13666,7 @@ there]]></write_file>
         let ctx = ToolCallCtx {
             abort: llm_context::InferenceAbortToken::noop(),
             deadline_ms: Some(crate::now_ms() + 1000),
+            wrap_up: false,
         };
         let started = std::time::Instant::now();
         let obs = manager
@@ -13699,6 +13700,7 @@ there]]></write_file>
         let ctx = ToolCallCtx {
             abort: handle.token(),
             deadline_ms: None,
+            wrap_up: false,
         };
         let m = manager.clone();
         let call = tokio::spawn(async move { m.call_tool(exec_call("sleep 30"), ctx).await });

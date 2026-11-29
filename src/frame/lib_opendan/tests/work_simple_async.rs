@@ -499,6 +499,49 @@ async fn a_plain_reply_without_work_is_nudged_once_then_fails() {
     assert_eq!(llm.count(), 2);
 }
 
+// A task that ends while the model works on (it did not wait for it) is not
+// used up by the host's own look at it: the reply that closes the Turn waits
+// for that end, which opens the next Turn with its result — never the
+// correction that says nothing runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_ends_while_the_model_works_on_comes_back_as_input() {
+    let s = setup();
+    // In-call wait of 2 s: the quick commands stay synchronous on a slow
+    // shell, the build outlives it.
+    let sd = create_with(&s, "build and check", json!({ "runtime": { "task_wait_ms": 2000 } })).await;
+    let llm = ScriptedLlm::new(|req, n| match n {
+        0 => shell("c1", "sleep 3; echo built", None),
+        1 => {
+            let r = has_tool_result(req, "c1").unwrap();
+            assert!(r.contains("it continues as task local:shell:c1"), "{r}");
+            shell("c2", "echo checked", None)
+        }
+        2 => {
+            assert!(has_tool_result(req, "c2").unwrap().contains("checked"));
+            text("The build is still running.")
+        }
+        3 => {
+            let input = new_inputs(req);
+            assert!(!input.contains("<runner_notice>"), "{input}");
+            assert!(
+                input.contains("<<task_result task=\"local:shell:c1\" call_id=\"c1\" status=\"finished\">>"),
+                "{input}"
+            );
+            assert!(input.contains("built"), "{input}");
+            report_end("built and checked")
+        }
+        _ => panic!("unexpected inference {n}: {}", new_inputs(req)),
+    });
+    // The build ends while inference 1 is still thinking.
+    let d = slow_deps(&s, &llm, vec![(1, Duration::from_secs(4))]);
+    let r = drive(&sd, &d, StopWhen::Finished).await;
+    assert!(r.is_finished(), "{r:?}");
+    let st = sd.state().unwrap();
+    assert_eq!(st.outcome, Some(Outcome::Succeeded), "{:?}", st.last_error);
+    assert_eq!(st.turns_completed, 2);
+    assert_eq!(llm.count(), 4);
+}
+
 // 7. `report(is_end=true)` is refused while a task runs; cancelled, the
 //    session can end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -875,7 +918,7 @@ fn last_error_kind(sd: &SessionDir) -> Option<String> {
 async fn the_tool_budget_warns_once_then_only_report_remains() {
     let s = setup();
     set_work_budget(&s, "max_tool_iterations = 5");
-    let sd = create(&s, "five steps", 0).await;
+    let sd = create_with(&s, "five steps", json!({ "runtime": { "task_wait_ms": 2000 } })).await;
     let llm = ScriptedLlm::new(|req, n| {
         let all = render(&req.messages);
         match n {
@@ -892,12 +935,18 @@ async fn the_tool_budget_warns_once_then_only_report_remains() {
             }
             5 => {
                 assert_eq!(tool_names(req), vec!["report".to_string()]);
+                let input = new_inputs(req);
+                assert!(
+                    input.contains("<<budget>> The tool budget of this Turn (5 iterations) is used up: only report remain"),
+                    "{input}"
+                );
+                assert!(input.contains("A progress report (is_end false) is not accepted now"), "{input}");
                 text("All five steps are done.")
             }
             6 => {
                 assert!(new_inputs(req).contains("<runner_notice>"), "{}", new_inputs(req));
                 assert_eq!(tool_names(req), vec!["report".to_string()]);
-                assert_eq!(all.matches("<<budget>>").count(), 1, "told once: {all}");
+                assert_eq!(all.matches("<<budget>>").count(), 2, "warned once, told once it is used up: {all}");
                 report_end("did five steps")
             }
             _ => panic!("unexpected inference {n}"),
@@ -919,6 +968,36 @@ async fn the_tool_budget_warns_once_then_only_report_remains() {
         (snap.state.tool_iterations_left, snap.state.wrap_up_rounds_used),
         (0, 1)
     );
+}
+
+// Out of tool iterations, a progress report is refused (it would use up a
+// wrap-up round and end nothing); the final report that follows ends the
+// session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_progress_report_in_wrap_up_mode_is_refused() {
+    let s = setup();
+    set_work_budget(&s, "max_tool_iterations = 1");
+    let sd = create_with(&s, "one step", json!({ "runtime": { "task_wait_ms": 2000 } })).await;
+    let llm = ScriptedLlm::new(|req, n| match n {
+        0 => shell("c0", "echo one", None),
+        1 => {
+            assert_eq!(tool_names(req), vec!["report".to_string()]);
+            tool_call("p1", "report", json!({ "report": "continuing" }))
+        }
+        2 => {
+            let r = has_tool_result(req, "p1").unwrap();
+            assert!(r.contains("a progress report (is_end false) ends nothing"), "{r}");
+            report_end("did one step")
+        }
+        _ => panic!("unexpected inference {n}: {}", new_inputs(req)),
+    });
+    let r = drive_to_end(&s, &llm, &sd).await;
+    assert!(r.is_finished(), "{r:?}");
+    let st = sd.state().unwrap();
+    assert_eq!(st.outcome, Some(Outcome::Succeeded), "{:?}", st.last_error);
+    assert_eq!(llm.count(), 3);
+    let (_, snap) = host_meta(&sd);
+    assert_eq!(snap.state.wrap_up_rounds_used, 2);
 }
 
 // A4. In wrap-up mode another tool still exhausts the budget.

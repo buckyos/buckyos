@@ -151,7 +151,7 @@ async fn xllm_deps_for(
     }
     *sh.behavior_functions.lock().expect("behavior functions") = functions;
     x.host_tools
-        .insert(TOOL_REPORT.into(), Arc::new(super::reports::ReportTool));
+        .insert(TOOL_REPORT.into(), Arc::new(super::reports::ReportTool::for_kind(kind)));
     if kind == SessionKind::Ui && function_call {
         x.host_tools
             .insert(TOOL_SUBMIT_REPLY.into(), Arc::new(super::reports::SubmitReplyTool));

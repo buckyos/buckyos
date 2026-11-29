@@ -924,6 +924,8 @@ impl LLMContext {
                 .budget
                 .max_wallclock_ms
                 .map(|m| self.state.started_at_ms.saturating_add(m)),
+            wrap_up: self.state.tool_iterations_left == 0
+                && !self.request.tool_policy.wrap_up_tools.is_empty(),
         }
     }
 

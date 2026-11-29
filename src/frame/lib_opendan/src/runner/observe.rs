@@ -116,7 +116,7 @@ pub(super) async fn task_lines(sh: &Arc<Shared>, state: &SessionState) -> Vec<Ba
             elapsed_ms,
             output_tail,
             ..
-        } = resolver.state(&task_id).await
+        } = resolver.peek(&task_id).await
         else {
             continue;
         };

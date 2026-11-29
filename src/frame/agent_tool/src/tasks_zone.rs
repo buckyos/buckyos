@@ -87,11 +87,16 @@ impl ZoneTaskResolver {
     }
 
     async fn state_of(&self, task_id: &str) -> TaskState {
+        let state = self.peek_of(task_id).await;
+        if matches!(state, TaskState::Finished(_)) {
+            self.mark_read(task_id);
+        }
+        state
+    }
+
+    async fn peek_of(&self, task_id: &str) -> TaskState {
         match self.backend.get(task_id).await {
-            Ok(Some(rec)) if rec.terminal => {
-                self.mark_read(task_id);
-                TaskState::Finished(result_of(&rec))
-            }
+            Ok(Some(rec)) if rec.terminal => TaskState::Finished(result_of(&rec)),
             Ok(Some(rec)) => {
                 let started = rec
                     .input
@@ -130,6 +135,10 @@ impl ZoneTaskResolver {
 impl RunningTaskResolver for ZoneTaskResolver {
     async fn state(&self, task_id: &str) -> TaskState {
         self.state_of(task_id).await
+    }
+
+    async fn peek(&self, task_id: &str) -> TaskState {
+        self.peek_of(task_id).await
     }
 
     async fn wait(&self, task_id: &str, until_ms: Option<u64>) -> TaskState {

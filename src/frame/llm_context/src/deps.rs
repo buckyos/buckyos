@@ -135,6 +135,9 @@ pub struct ToolCallCtx {
     pub abort: InferenceAbortToken,
     /// Epoch ms by which the run's wallclock budget ends, if any.
     pub deadline_ms: Option<u64>,
+    /// The call belongs to a wrap-up batch: the tool iterations are used up
+    /// and only the wrap-up tools run (`ToolPolicy.wrap_up_tools`).
+    pub wrap_up: bool,
 }
 
 impl ToolCallCtx {
@@ -143,6 +146,7 @@ impl ToolCallCtx {
         Self {
             abort: InferenceAbortToken::noop(),
             deadline_ms: None,
+            wrap_up: false,
         }
     }
 
