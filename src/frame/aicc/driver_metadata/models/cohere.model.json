@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "cohere",
-  "revision_seq": 2,
   "required_features": [],
   "models": [
     {

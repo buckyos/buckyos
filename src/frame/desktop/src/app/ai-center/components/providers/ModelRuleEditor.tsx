@@ -179,8 +179,8 @@ export function ModelRuleEditor({ id, row, options, resolved, clients, editing, 
         </section>
         <section className={section} style={{ borderColor: 'var(--cp-border)' }}>
           <h3 className="text-sm font-semibold">{t('aiCenter.rules.pricing', 'Pricing')}</h3>
-          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.rules.priceHelp', 'Token rates are per individual token in the specified currency. Use null to clear an explicit price override.')}</p>
-          <JsonRuleInput label={t('aiCenter.rules.pricing', 'Pricing')} value={row.pricing} kind="price" disabled={controlsDisabled} onChange={(value) => onChange('pricing', value)} />
+          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.rules.priceSource', "The price comes from the Provider's live price or an official ratio price, in the Provider's currency; Provider rules carry no price.")}</p>
+          <JsonRuleInput label={t('aiCenter.rules.pricing', 'Pricing')} value={row.pricing} kind="price" disabled onChange={() => undefined} />
         </section>
       </div>
       <div className="border-t p-4 text-right" style={{ borderColor: 'var(--cp-border)' }}>

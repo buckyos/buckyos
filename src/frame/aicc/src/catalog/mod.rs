@@ -1,30 +1,39 @@
 #[macro_use]
 mod schema;
 mod validation;
+mod pricing;
+mod logical_tree;
+
+pub(crate) use logical_tree::{validate_logical_tree, DEFAULT_LOGICAL_TREE};
 
 pub(crate) use schema::{
     family_segment, CatalogBuildOptions, CatalogDocuments, CatalogKind, CurrentCatalogFile,
-    KnownProvider, KnownProviderCatalog, LlmModel, ModelDriverCatalog, ModelIdentity,
-    ModelMatchFailure, ModelPricingRule, ModelSemantics, ModelStability, Pricing, PricingAddon,
+    KnownProvider, KnownProviderCatalog, LlmModel, LogicalTask, LogicalTreeCatalog, LogicalTreeNode, LogicalTreeOverlay, ModelDriverCatalog, ModelIdentity,
+    ModelMatchFailure, ModelSemantics, ModelStability, Pricing, PricingAddon, PricingBasisEntry,
+    PricingBasisRef, RelativePricing,
     PricingRule, PricingTierStep, PricingTiers, PricingTimeWindow, PricingUnit, PricingWeekday,
     ProviderCredentialDescriptor, ProviderCredentialKind, ProviderExactRule, ProviderFieldMode,
     ProviderFieldSchema, ProviderModelAccess, ProviderModelMatch, ProviderPatternRule,
-    ProviderRuleAction, ProviderRulesCatalog, ProviderVariantRule, RequestRule,
+    ProviderPricingCatalog, ProviderRuleAction, ProviderRulesCatalog, ProviderVariantRule, RequestRule,
     ResolvedModelSemantics, ResolvedProviderConfiguration, ResolvedProviderRule, TierDimension,
     TierMode, REPORTED_COST_HOST_PLACEHOLDER,
 };
 #[cfg(test)]
 pub(crate) use schema::{Effort, ProviderRuleMatchKind};
 pub(crate) use validation::validate_pricing;
+#[cfg(test)]
+pub(crate) use pricing::{
+    preinstalled_catalog, pricing_from_relative, pulled_catalog, pulled_pricing_files,
+};
 use validation::{
     llm_pattern_ids, validate_known_provider_catalog, validate_model_driver,
-    validate_provider_rules, validate_references, validate_revisions, validate_segment,
+    validate_provider_rules, validate_references, validate_segment,
 };
 
 use crate::error::{CatalogBuildError, CatalogResolveError, MatchCompileError};
 use crate::matching::{
-    CompiledMatchRule, CompiledRuleSet, MatchContext, MatchRule, MatchSchema, RuleEntry,
-    PRICING_RULE_MATCH_SCHEMA, PROVIDER_RULE_MATCH_SCHEMA, REQUEST_RULE_MATCH_SCHEMA,
+    CompiledMatchRule, CompiledRuleSet, MatchContext, MatchRule, RuleEntry,
+    PROVIDER_RULE_MATCH_SCHEMA, REQUEST_RULE_MATCH_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,6 +44,8 @@ use std::fmt;
 const MODEL_DRIVER_FORMAT: &str = "buckyos.aicc.model-driver-catalog";
 const PROVIDER_RULES_FORMAT: &str = "buckyos.aicc.provider-rules-catalog";
 const KNOWN_PROVIDER_FORMAT: &str = "buckyos.aicc.known-provider-catalog";
+const PROVIDER_PRICING_FORMAT: &str = "buckyos.aicc.provider-pricing-catalog";
+const LOGICAL_TREE_FORMAT: &str = "buckyos.aicc.logical-tree-catalog";
 const MODEL_DRIVER_SCHEMA_VERSION: u32 = 2;
 const PROVIDER_RULES_SCHEMA_VERSION: u32 = 1;
 const KNOWN_PROVIDER_SCHEMA_VERSION: u32 = 1;
@@ -47,88 +58,12 @@ struct CompiledModelDriverCatalog {
     document: ModelDriverCatalog,
     exact_index: BTreeMap<String, usize>,
     llm_models: BTreeMap<String, LlmModel>,
-}
-
-/// Prices, resolved independently of the technical rules.
-///
-/// An exact `id` always wins; wildcard entries are tried in declaration order,
-/// so a provider can give a family default and still override single models.
-#[derive(Clone, Debug)]
-struct CompiledPricingTable {
-    exact: BTreeMap<String, CompiledPricing>,
-    patterns: CompiledRuleSet,
-    pattern_pricing: Vec<CompiledPricing>,
-}
-
-#[derive(Clone, Debug)]
-struct CompiledPricing {
-    pricing: Pricing,
-    rules: Vec<CompiledMatchRule>,
-}
-
-impl CompiledPricingTable {
-    fn compile(
-        entries: &[ModelPricingRule],
-        schema: &MatchSchema,
-    ) -> Result<Self, MatchCompileError> {
-        let mut exact = BTreeMap::new();
-        let mut wildcard_rules = Vec::new();
-        let mut pattern_pricing = Vec::new();
-        for entry in entries {
-            let rules = entry
-                .pricing
-                .rules
-                .iter()
-                .map(|rule| {
-                    CompiledMatchRule::compile(rule.when.clone(), &PRICING_RULE_MATCH_SCHEMA)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let compiled = CompiledPricing {
-                pricing: entry.pricing.clone(),
-                rules,
-            };
-            match (&entry.id, &entry.match_rule) {
-                (Some(id), None) => {
-                    exact.insert(id.clone(), compiled);
-                }
-                (None, Some(rule)) => {
-                    wildcard_rules.push(RuleEntry {
-                        rule_id: None,
-                        rule: rule.clone(),
-                    });
-                    pattern_pricing.push(compiled);
-                }
-                // `validate_model_pricing` rejects the other two shapes.
-                _ => {}
-            }
-        }
-        let patterns = CompiledRuleSet::compile(wildcard_rules, schema)?;
-        Ok(Self {
-            exact,
-            patterns,
-            pattern_pricing,
-        })
-    }
-
-    fn lookup(&self, model_id: &str, context: &MatchContext) -> Option<&CompiledPricing> {
-        if let Some(pricing) = self.exact.get(model_id) {
-            return Some(pricing);
-        }
-        let trace = self.patterns.first_match(context)?;
-        self.pattern_pricing.get(trace.position)
-    }
-}
-
-fn pricing_context(model_id: &str, dimension: &str, base: &MatchContext) -> MatchContext {
-    let mut context = base.clone();
-    context.insert(dimension.to_owned(), Value::String(model_id.to_owned()));
-    context
+    relative_pricing: BTreeMap<String, usize>,
 }
 
 #[derive(Clone, Debug)]
 struct CompiledProviderRule {
     request_conditions: Vec<Option<CompiledMatchRule>>,
-    pricing_rules: Vec<CompiledMatchRule>,
 }
 
 #[derive(Clone, Debug)]
@@ -136,7 +71,6 @@ struct CompiledProviderRulesCatalog {
     document: ProviderRulesCatalog,
     exact_index: BTreeMap<String, usize>,
     patterns: CompiledRuleSet,
-    pricing: CompiledPricingTable,
     exact_compiled: Vec<CompiledProviderRule>,
     pattern_compiled: Vec<CompiledProviderRule>,
     compiled_access_rules: Vec<CompiledMatchRule>,
@@ -150,8 +84,45 @@ pub(crate) struct CatalogSnapshot {
     model_drivers: BTreeMap<String, CompiledModelDriverCatalog>,
     provider_rules: BTreeMap<String, CompiledProviderRulesCatalog>,
     known_provider_catalogs: BTreeMap<String, KnownProviderCatalog>,
+    provider_pricing: BTreeMap<String, pricing::CompiledProviderPricing>,
+    logical_trees: BTreeMap<String, LogicalTreeCatalog>,
     model_exact_index: BTreeMap<String, Vec<String>>,
     known_provider_index: BTreeMap<String, (String, usize)>,
+    provenance: BTreeMap<(CatalogKind, String), CatalogItemProvenance>,
+}
+
+/// The `schema_version` this binary reads for a catalog kind.
+pub(crate) fn supported_schema_version(kind: CatalogKind) -> u32 {
+    match kind {
+        CatalogKind::ModelDriver => MODEL_DRIVER_SCHEMA_VERSION,
+        CatalogKind::ProviderRules => PROVIDER_RULES_SCHEMA_VERSION,
+        CatalogKind::ProviderPricing => pricing::PROVIDER_PRICING_SCHEMA_VERSION,
+        CatalogKind::KnownProvider => KNOWN_PROVIDER_SCHEMA_VERSION,
+        CatalogKind::LogicalTree => logical_tree::LOGICAL_TREE_SCHEMA_VERSION,
+    }
+}
+
+impl CatalogKind {
+    pub(crate) const ALL: [CatalogKind; 5] = [
+        CatalogKind::ModelDriver,
+        CatalogKind::ProviderRules,
+        CatalogKind::ProviderPricing,
+        CatalogKind::KnownProvider,
+        CatalogKind::LogicalTree,
+    ];
+
+    /// The kind named by a `config_feed` item header.
+    pub(crate) fn from_feed_kind(kind: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|candidate| candidate.to_string() == kind)
+    }
+}
+
+/// Where an item of the effective configuration came from (`config_feed`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CatalogItemProvenance {
+    pub iat: u64,
+    pub obj_id: String,
+    pub origin: config_feed::ItemOrigin,
 }
 
 impl CatalogSnapshot {
@@ -185,9 +156,31 @@ impl CatalogSnapshot {
                             }
                         })?)
                 }
+                CatalogKind::ProviderPricing => {
+                    documents
+                        .provider_pricing
+                        .push(serde_json::from_slice(&file.contents).map_err(|source| {
+                            CatalogBuildError::InvalidJson {
+                                kind: file.kind,
+                                position,
+                                source,
+                            }
+                        })?)
+                }
                 CatalogKind::KnownProvider => {
                     documents
                         .known_providers
+                        .push(serde_json::from_slice(&file.contents).map_err(|source| {
+                            CatalogBuildError::InvalidJson {
+                                kind: file.kind,
+                                position,
+                                source,
+                            }
+                        })?)
+                }
+                CatalogKind::LogicalTree => {
+                    documents
+                        .logical_trees
                         .push(serde_json::from_slice(&file.contents).map_err(|source| {
                             CatalogBuildError::InvalidJson {
                                 kind: file.kind,
@@ -276,13 +269,32 @@ impl CatalogSnapshot {
             }
         }
 
+        let mut provider_pricing = BTreeMap::new();
+        for document in documents.provider_pricing {
+            let id = document.provider_profile_id.clone();
+            let compiled = pricing::compile_provider_pricing(document, &model_drivers)?;
+            if provider_pricing.insert(id.clone(), compiled).is_some() {
+                return Err(CatalogBuildError::DuplicateCatalog {
+                    kind: CatalogKind::ProviderPricing,
+                    id,
+                });
+            }
+        }
+
+        let mut logical_trees = BTreeMap::new();
+        for document in documents.logical_trees {
+            validate_logical_tree(&document)?;
+            logical_tree::validate_logical_tree_names(&document, &model_drivers)?;
+            let id = document.catalog_id.clone();
+            if logical_trees.insert(id.clone(), document).is_some() {
+                return Err(CatalogBuildError::DuplicateCatalog {
+                    kind: CatalogKind::LogicalTree,
+                    id,
+                });
+            }
+        }
+
         validate_references(&model_drivers, &provider_rules, &known_provider_catalogs)?;
-        validate_revisions(
-            target_revision_seq,
-            &model_drivers,
-            &provider_rules,
-            &known_provider_catalogs,
-        )?;
 
         let mut model_exact_index: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (driver_id, catalog) in &model_drivers {
@@ -316,13 +328,75 @@ impl CatalogSnapshot {
             model_drivers,
             provider_rules,
             known_provider_catalogs,
+            provider_pricing,
+            logical_trees,
             model_exact_index,
             known_provider_index,
+            provenance: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn with_provenance(
+        mut self,
+        provenance: BTreeMap<(CatalogKind, String), CatalogItemProvenance>,
+    ) -> Self {
+        self.provenance = provenance;
+        self
+    }
+
+    pub(crate) fn provenance(&self, kind: CatalogKind, id: &str) -> Option<&CatalogItemProvenance> {
+        self.provenance.get(&(kind, id.to_owned()))
+    }
+
+    pub(crate) fn provenances(&self) -> &BTreeMap<(CatalogKind, String), CatalogItemProvenance> {
+        &self.provenance
+    }
+
+    /// The `iat` of an item; `None` for catalogs built without `config_feed`.
+    pub(crate) fn item_iat(&self, kind: CatalogKind, id: &str) -> Option<u64> {
+        self.provenance(kind, id).map(|provenance| provenance.iat)
+    }
+
+    /// Identifies everything provider inventories are built from: every
+    /// item except the logical tree. `None` without provenance.
+    pub(crate) fn inventory_fingerprint(&self) -> Option<String> {
+        if self.provenance.is_empty() {
+            return None;
+        }
+        let mut digest = <sha2::Sha256 as sha2::Digest>::new();
+        for ((kind, id), provenance) in &self.provenance {
+            if *kind == CatalogKind::LogicalTree {
+                continue;
+            }
+            sha2::Digest::update(&mut digest, format!("{kind}\n{id}\n{}\n", provenance.obj_id));
+        }
+        Some(hex::encode(sha2::Digest::finalize(digest)))
     }
 
     pub(crate) fn target_revision_seq(&self) -> u64 {
         self.target_revision_seq
+    }
+
+    pub(crate) fn provider_pricing(&self, provider_profile_id: &str) -> Option<&ProviderPricingCatalog> {
+        self.provider_pricing
+            .get(provider_profile_id)
+            .map(|catalog| &catalog.document)
+    }
+
+    pub(crate) fn logical_tree(&self, catalog_id: &str) -> Option<&LogicalTreeCatalog> {
+        self.logical_trees.get(catalog_id)
+    }
+
+    /// The task nodes of the default logical tree, `None` without one.
+    pub(crate) fn logical_tasks(&self) -> Option<&[LogicalTask]> {
+        self.logical_tree(DEFAULT_LOGICAL_TREE)
+            .map(|tree| tree.tasks.as_slice())
+    }
+
+    /// The factory overlay of the default logical tree, `None` without one.
+    pub(crate) fn logical_overlay(&self) -> Option<&LogicalTreeOverlay> {
+        self.logical_tree(DEFAULT_LOGICAL_TREE)
+            .map(|tree| &tree.overlay)
     }
 
     pub(crate) fn model_driver(&self, id: &str) -> Option<&ModelDriverCatalog> {
@@ -448,26 +522,6 @@ impl CatalogSnapshot {
                 candidates: matches,
             }),
         })
-    }
-
-    pub(crate) fn cost_in_usd(
-        &self,
-        cost: buckyos_api::Money,
-        now_ms: i64,
-    ) -> Option<buckyos_api::Money> {
-        if cost.currency == "USD" {
-            return Some(cost);
-        }
-        let rate = self
-            .known_provider_catalogs
-            .values()
-            .filter_map(|catalog| catalog.exchange_rates.as_ref())
-            .filter(|table| table.observed_at_ms <= now_ms && now_ms < table.expires_at_ms)
-            .max_by_key(|table| table.observed_at_ms)?
-            .usd_per_unit
-            .get(&cost.currency)?;
-        let amount = cost.amount * rate;
-        (amount.is_finite() && amount >= 0.0).then(|| buckyos_api::Money::new(amount, "USD"))
     }
 
     pub(crate) fn custom_provider_adapter_ids(&self) -> BTreeSet<String> {
@@ -660,7 +714,7 @@ impl CatalogSnapshot {
                     model_id: model.into(),
                 })?;
         Ok(ResolvedModelSemantics {
-            catalog_revision_seq: catalog.document.revision_seq,
+            catalog_iat: self.item_iat(CatalogKind::ModelDriver, driver),
             semantics: catalog
                 .document
                 .defaults
@@ -746,17 +800,10 @@ impl CatalogSnapshot {
             })?;
         if let Some(position) = catalog.exact_index.get(provider_model_id) {
             let rule = &catalog.document.models[*position];
-            let mut action = provider_rule_action!(rule);
-            let mut compiled = catalog.exact_compiled[*position].clone();
-            apply_pricing(
-                &mut action,
-                &mut compiled,
-                catalog,
-                provider_model_id,
-                &pricing_context(provider_model_id, "provider_model_id", dimensions),
-            );
+            let action = provider_rule_action!(rule);
+            let compiled = catalog.exact_compiled[*position].clone();
             return Ok(Some(ResolvedProviderRule {
-                catalog_revision_seq: catalog.document.revision_seq,
+                catalog_iat: self.item_iat(CatalogKind::ProviderRules, provider_profile_id),
                 #[cfg(test)]
                 match_kind: ProviderRuleMatchKind::Exact,
                 #[cfg(test)]
@@ -776,17 +823,10 @@ impl CatalogSnapshot {
         };
         let position = trace.position;
         let rule = &catalog.document.patterns[position];
-        let mut action = provider_rule_action!(rule);
-        let mut compiled = catalog.pattern_compiled[position].clone();
-        apply_pricing(
-            &mut action,
-            &mut compiled,
-            catalog,
-            provider_model_id,
-            &context,
-        );
+        let action = provider_rule_action!(rule);
+        let compiled = catalog.pattern_compiled[position].clone();
         Ok(Some(ResolvedProviderRule {
-            catalog_revision_seq: catalog.document.revision_seq,
+            catalog_iat: self.item_iat(CatalogKind::ProviderRules, provider_profile_id),
             #[cfg(test)]
             match_kind: ProviderRuleMatchKind::Pattern,
             #[cfg(test)]
@@ -903,10 +943,12 @@ fn compile_model_driver(
             );
         }
     }
+    let relative_pricing = pricing::relative_pricing_index(&document, &exact_index)?;
     Ok(CompiledModelDriverCatalog {
         document,
         exact_index,
         llm_models,
+        relative_pricing,
     })
 }
 
@@ -930,8 +972,6 @@ fn compile_provider_rules(
         }),
         &PROVIDER_RULE_MATCH_SCHEMA,
     )?;
-    let pricing =
-        CompiledPricingTable::compile(&document.model_pricing, &PROVIDER_RULE_MATCH_SCHEMA)?;
     let exact_compiled = document
         .models
         .iter()
@@ -976,7 +1016,6 @@ fn compile_provider_rules(
         document,
         exact_index,
         patterns,
-        pricing,
         exact_compiled,
         pattern_compiled,
         compiled_access_rules,
@@ -1014,26 +1053,7 @@ fn compile_provider_rule(
                 .transpose()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // Conditional channel prices now come from `model_pricing`; the resolved
-    // rules are attached in `apply_pricing`.
-    Ok(CompiledProviderRule {
-        request_conditions,
-        pricing_rules: Vec::new(),
-    })
-}
-
-fn apply_pricing(
-    action: &mut ProviderRuleAction,
-    compiled: &mut CompiledProviderRule,
-    catalog: &CompiledProviderRulesCatalog,
-    provider_model_id: &str,
-    context: &MatchContext,
-) {
-    let Some(entry) = catalog.pricing.lookup(provider_model_id, context) else {
-        return;
-    };
-    action.pricing = Some(entry.pricing.clone());
-    compiled.pricing_rules = entry.rules.clone();
+    Ok(CompiledProviderRule { request_conditions })
 }
 
 impl From<MatchCompileError> for CatalogBuildError {
@@ -1074,15 +1094,6 @@ impl fmt::Display for CatalogBuildError {
             Self::UnsupportedFeature { owner, feature } => {
                 write!(formatter, "catalog {owner:?} requires unsupported feature {feature:?}")
             }
-            Self::RevisionAheadOfSnapshot {
-                kind,
-                id,
-                revision_seq,
-                target_revision_seq,
-            } => write!(
-                formatter,
-                "{kind} catalog {id:?} revision {revision_seq} is ahead of snapshot target {target_revision_seq}"
-            ),
             Self::DuplicateCatalog { kind, id } => {
                 write!(formatter, "duplicate {kind} catalog identity {id:?}")
             }

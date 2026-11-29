@@ -11,6 +11,7 @@ fn main() {
         ("models", "CatalogKind::ModelDriver"),
         ("providers", "CatalogKind::ProviderRules"),
         ("known-providers", "CatalogKind::KnownProvider"),
+        ("logical-tree", "CatalogKind::LogicalTree"),
     ];
     let mut entries = Vec::new();
     for (directory, kind) in groups {
@@ -24,7 +25,7 @@ fn main() {
                 continue;
             }
             let relative = file
-                .strip_prefix(&manifest_dir)
+                .strip_prefix(&metadata_dir)
                 .expect("metadata belongs to crate")
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -33,11 +34,12 @@ fn main() {
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0));
 
-    let mut generated =
-        String::from("const BUILTIN_METADATA_DOCUMENTS: &[(CatalogKind, &[u8])] = &[\n");
+    let mut generated = String::from(
+        "const BUILTIN_METADATA_DOCUMENTS: &[(CatalogKind, &str, &[u8])] = &[\n",
+    );
     for (relative, kind) in entries {
         generated.push_str(&format!(
-            "    ({kind}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{relative}\"))),\n"
+            "    ({kind}, {relative:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/driver_metadata/{relative}\"))),\n"
         ));
     }
     generated.push_str("];\n");

@@ -17,17 +17,17 @@ use buckyos_api::{
     AiccCall, AiccErrorCode, AiccExecutionMode, ApiType, CanonicalFieldRequirement, Money,
     ResourceRef,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PricingSource {
     Discovery,
-    ProviderRules,
+    ProviderBasis,
     RouteEstimate,
 }
 
@@ -37,6 +37,27 @@ pub(crate) struct ResolvedPricing {
     pub pricing: Option<Pricing>,
     pub matched_amount: Option<f64>,
     pub estimated_cost: Option<Money>,
+    /// The basis entry of a `ProviderBasis` price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<crate::catalog::PricingBasisRef>,
+}
+
+/// Where a pinned Provider price came from, kept with the usage it prices
+/// and the Credit charged from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PricingOrigin {
+    pub source: PricingSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<crate::catalog::PricingBasisRef>,
+}
+
+impl ResolvedPricing {
+    pub(crate) fn origin(&self) -> Option<PricingOrigin> {
+        self.pricing.as_ref().map(|_| PricingOrigin {
+            source: self.source,
+            basis: self.basis.clone(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -87,8 +108,9 @@ pub(crate) struct ResourceRequirement {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct LoweringRevisions {
     pub catalog_target_seq: u64,
-    pub model_driver_revision_seq: u64,
-    pub provider_rules_revision_seq: Option<u64>,
+    /// `iat` of the Model Driver and Provider Rules items the call used.
+    pub model_driver_iat: Option<u64>,
+    pub provider_rules_iat: Option<u64>,
     pub inventory_revision: String,
 }
 
@@ -585,23 +607,28 @@ impl<'a> CallResolver<'a> {
         } else {
             collect_resource_requirements(&rewritten_json)
         };
-        let model_revision = self
-            .catalog
+        self.catalog
             .model_driver(&decision.selected.model_driver_id)
             .ok_or_else(|| {
                 CallLoweringError::RouteMismatch(format!(
                     "model driver `{}` is absent from the catalog snapshot",
                     decision.selected.model_driver_id
                 ))
-            })?
-            .revision_seq;
+            })?;
+        let model_revision = self.catalog.item_iat(
+            crate::catalog::CatalogKind::ModelDriver,
+            &decision.selected.model_driver_id,
+        );
         let provider_revision = target
             .provider_rules_id
             .as_deref()
             .map(|rules_id| {
                 self.catalog
                     .provider_rules(rules_id)
-                    .map(|rules| rules.revision_seq)
+                    .map(|_| {
+                        self.catalog
+                            .item_iat(crate::catalog::CatalogKind::ProviderRules, rules_id)
+                    })
                     .ok_or_else(|| {
                         CallLoweringError::RouteMismatch(format!(
                             "provider rules `{rules_id}` are absent from the catalog snapshot"
@@ -621,16 +648,7 @@ impl<'a> CallResolver<'a> {
                     .and_then(|pricing| matched_rule_amount(pricing, &pricing_context));
             }
         }
-        let mut pricing = resolve_pricing(
-            target_pricing,
-            provider_rule
-                .as_ref()
-                .and_then(|rule| rule.action.pricing.clone()),
-            provider_rule
-                .as_ref()
-                .and_then(|rule| rule.price_for(&pricing_context)),
-            decision.selected.estimated_cost.clone(),
-        );
+        let pricing = resolve_pricing(target_pricing, decision.selected.estimated_cost.clone());
         let credential = target.credential.audit().clone();
         let credential_reference = target.credential_reference;
         let credential_header_name = target.credential_header_name;
@@ -639,15 +657,6 @@ impl<'a> CallResolver<'a> {
             .get(&operation)
             .cloned()
             .unwrap_or(target.base_url);
-        if decision.selected.provider_profile_id == "doubao"
-            && reqwest::Url::parse(&base_url)
-                .ok()
-                .is_some_and(|url| url.path().split('/').any(|part| part == "plan"))
-        {
-            pricing.pricing = None;
-            pricing.matched_amount = None;
-            pricing.estimated_cost = None;
-        }
         let context = CodecContext {
             state_namespace: target.state_namespace,
             base_url,
@@ -703,8 +712,8 @@ impl<'a> CallResolver<'a> {
             reported_cost_currency,
             revisions: LoweringRevisions {
                 catalog_target_seq: self.catalog.target_revision_seq(),
-                model_driver_revision_seq: model_revision,
-                provider_rules_revision_seq: provider_revision,
+                model_driver_iat: model_revision,
+                provider_rules_iat: provider_revision.flatten(),
                 inventory_revision: decision.selected.inventory_revision.clone(),
             },
             fallback_from: None,
@@ -1398,8 +1407,7 @@ pub(crate) fn collect_resource_requirements(value: &Value) -> Vec<ResourceRequir
     output
 }
 
-/// The first price rule of an inventory (discovery) price that matches the
-/// request; provider-rule prices are matched by the catalog itself.
+/// The first price rule of an inventory price that matches the request.
 pub(crate) fn matched_rule_amount(pricing: &Pricing, context: &MatchContext) -> Option<f64> {
     pricing.rules.iter().find_map(|rule| {
         crate::matching::CompiledMatchRule::compile(
@@ -1412,35 +1420,15 @@ pub(crate) fn matched_rule_amount(pricing: &Pricing, context: &MatchContext) -> 
     })
 }
 
-fn resolve_pricing(
-    target: Option<ResolvedPricing>,
-    provider_pricing: Option<Pricing>,
-    matched_amount: Option<f64>,
-    estimated_cost: Option<Money>,
-) -> ResolvedPricing {
-    if let Some(mut target) = target {
-        // A caller-supplied target (usually the provider inventory snapshot) still wins,
-        // but a conditional rule may refine it. The bare `return target` here used to
-        // discard `matched_amount` outright, which made `pricing.rules` dead code.
-        if target.matched_amount.is_none() {
-            target.matched_amount = matched_amount;
-        }
-        return target;
-    }
-    if let Some(pricing) = provider_pricing {
-        return ResolvedPricing {
-            source: PricingSource::ProviderRules,
-            pricing: Some(pricing),
-            matched_amount,
-            estimated_cost,
-        };
-    }
-    ResolvedPricing {
+/// The inventory price the caller pinned, else only the route's estimate.
+fn resolve_pricing(target: Option<ResolvedPricing>, estimated_cost: Option<Money>) -> ResolvedPricing {
+    target.unwrap_or(ResolvedPricing {
         source: PricingSource::RouteEstimate,
         pricing: None,
         matched_amount: None,
         estimated_cost,
-    }
+        basis: None,
+    })
 }
 
 #[cfg(test)]
@@ -1514,7 +1502,6 @@ mod tests {
             "schema_version": 2,
             "schema_revision": 0,
             "model_driver_id": "openai",
-            "revision_seq": 7,
             "specs": [{"id":"gpt-test","direct_only":true}],
             "models": [{
                 "id": "gpt-5.2", "api_types": ["llm", "embedding.text"],
@@ -1526,7 +1513,6 @@ mod tests {
             "format": "buckyos.aicc.provider-rules-catalog",
             "schema_version": 1,
             "schema_revision": 2,
-            "revision_seq": 9,
             "provider_profile_id": "openai",
             "models": [{
                 "id": "gpt-5.2",
@@ -1555,10 +1541,6 @@ mod tests {
                     }
                 ]
             }],
-            "model_pricing": [{
-                "id": "gpt-5.2",
-                "pricing": {"currency": "USD", "unit": "request", "amount": 0.01}
-            }],
             "patterns": [],
             "variants": [{
                 "model_driver": "openai",
@@ -1577,6 +1559,7 @@ mod tests {
                 model_drivers: vec![model],
                 provider_rules: vec![rules],
                 known_providers: Vec::new(),
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )
@@ -1598,6 +1581,7 @@ mod tests {
             ("models", CatalogKind::ModelDriver),
             ("providers", CatalogKind::ProviderRules),
             ("known-providers", CatalogKind::KnownProvider),
+            ("logical-tree", CatalogKind::LogicalTree),
         ] {
             let mut paths = std::fs::read_dir(root.join(directory))
                 .unwrap()
@@ -1956,8 +1940,10 @@ mod tests {
         assert_eq!(rewritten.temperature, None);
         assert_eq!(rewritten.top_p, None);
         assert_eq!(rewritten.max_output_tokens, Some(200));
-        assert_eq!(lowered.pricing.source, PricingSource::ProviderRules);
-        assert_eq!(lowered.pricing.matched_amount, Some(0.01));
+        // Provider Rules carry no price: without an inventory price only the
+        // route's estimate is left.
+        assert_eq!(lowered.pricing.source, PricingSource::RouteEstimate);
+        assert_eq!(lowered.pricing.pricing, None);
         assert_eq!(lowered.revisions.catalog_target_seq, 11);
         assert_eq!(
             lowered.context.limits.request_timeout,
@@ -2014,7 +2000,6 @@ mod tests {
                 lowered.input.resolved_parameters["reasoning"],
                 json!({"effort": effort})
             );
-            assert!(lowered.revisions.provider_rules_revision_seq.is_some());
             let AiccCall::ChatCompletionsCreate(request) = &lowered.input.canonical_request else {
                 panic!("expected chat request");
             };
@@ -2213,6 +2198,7 @@ mod tests {
             pricing: Some(pricing),
             matched_amount: None,
             estimated_cost: None,
+            basis: None,
         }
     }
 
@@ -3099,6 +3085,7 @@ mod tests {
                 model_drivers: original.model_drivers().cloned().collect(),
                 provider_rules: vec![rules],
                 known_providers: vec![],
+                ..Default::default()
             },
             &Default::default(),
         )

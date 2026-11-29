@@ -128,6 +128,7 @@ mod tests {
                 model_drivers: vec![glm_model_driver()],
                 provider_rules: vec![glm_provider_rules(1)],
                 known_providers: Vec::new(),
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )

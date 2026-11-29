@@ -43,7 +43,6 @@ fn catalog() -> CatalogSnapshot {
         "schema_version": 2,
         "schema_revision": 0,
         "model_driver_id": "driver",
-        "revision_seq": 1,
         "models": [],
         "patterns": [{
             "match": {"origin_model_id": ["flux", "sd", "mj"]},
@@ -121,6 +120,8 @@ fn registry(inventories: &[ProviderInventory], items: &[(&str, &str, f64)]) -> M
             scheduler_profile: AiccSchedulerProfile::Balanced,
             route_policy: AiccPolicyConfig::default(),
             user_visible_tier: None,
+            usecase: true,
+            fallback_llm: false,
         }],
         RegistryLayers {
             factory: Some(&factory),
@@ -357,13 +358,11 @@ fn the_default_route_ignores_observed_failures_and_is_stable() {
 
 fn search<'a>(
     price_of: &'a dyn Fn(&str) -> Option<Pricing>,
-    to_usd: &'a dyn Fn(f64, &str) -> Option<f64>,
     order: &'a [String],
     faulty: &'a BTreeSet<String>,
 ) -> FallbackSearch<'a> {
     FallbackSearch {
         price_of,
-        to_usd,
         provider_order: order,
         faulty,
     }
@@ -389,7 +388,6 @@ fn same_model_moves_to_another_provider_by_configuration_order() {
     let primary = resolve(&router, &table, &request(), true).unwrap();
     assert_eq!(primary.on_unavailable, OnUnavailable::SameModel);
     let none = |_: &str| None;
-    let usd = |amount: f64, _: &str| Some(amount);
     let order = vec!["c".to_string(), "a".to_string(), "b".to_string()];
     let faulty = BTreeSet::new();
     let backup = unavailable_fallback(
@@ -399,7 +397,7 @@ fn same_model_moves_to_another_provider_by_configuration_order() {
         false,
         &primary.decision.selected,
         OnUnavailable::SameModel,
-        &search(&none, &usd, &order, &faulty),
+        &search(&none, &order, &faulty),
     )
     .unwrap()
     .unwrap();
@@ -417,7 +415,7 @@ fn same_model_moves_to_another_provider_by_configuration_order() {
         false,
         &primary.decision.selected,
         OnUnavailable::SameModel,
-        &search(&none, &usd, &order, &faulty),
+        &search(&none, &order, &faulty),
     )
     .unwrap()
     .unwrap();
@@ -435,7 +433,6 @@ fn a_single_provider_has_no_backup_under_any_policy() {
     let router = Router::new(&registry, &policy, &states);
     let primary = resolve(&router, &UsecaseLayers::default(), &request(), true).unwrap();
     let price = |_: &str| Some(per_unit(0.01, "USD"));
-    let usd = |amount: f64, _: &str| Some(amount);
     let order = vec!["only".to_string()];
     let faulty = BTreeSet::new();
     for policy in [
@@ -451,7 +448,7 @@ fn a_single_provider_has_no_backup_under_any_policy() {
             false,
             &primary.decision.selected,
             policy,
-            &search(&price, &usd, &order, &faulty),
+            &search(&price, &order, &faulty),
         )
         .unwrap()
         .is_none());
@@ -477,11 +474,6 @@ fn next_model_and_not_pricier_route_again_without_the_failed_provider() {
     let router = Router::new(&registry, &policy, &states);
     let primary = resolve(&router, &UsecaseLayers::default(), &request(), true).unwrap();
     assert_eq!(primary.decision.selected.exact_model, "flux@a");
-    let usd = |amount: f64, currency: &str| match currency {
-        "USD" => Some(amount),
-        "CNY" => Some(amount / 7.0),
-        _ => None,
-    };
     let order = vec!["a".to_string(), "b".to_string(), "c".to_string()];
     let faulty = BTreeSet::new();
     let run = |prices: &dyn Fn(&str) -> Option<Pricing>, policy| {
@@ -492,7 +484,7 @@ fn next_model_and_not_pricier_route_again_without_the_failed_provider() {
             false,
             &primary.decision.selected,
             policy,
-            &search(prices, &usd, &order, &faulty),
+            &search(prices, &order, &faulty),
         )
         .unwrap()
         .map(|decision| decision.selected.exact_model)
@@ -520,17 +512,15 @@ fn next_model_and_not_pricier_route_again_without_the_failed_provider() {
         _ => None,
     };
     assert_eq!(run(&unknown, OnUnavailable::NotPricier), None);
-    // Converted through the exchange rate: 0.21 CNY = 0.03 USD.
+    // Never converted between currencies: a cheaper-looking CNY price is not
+    // proof against a USD one.
     let converted = |exact: &str| match exact {
         "flux@a" => Some(per_unit(0.04, "USD")),
-        "sd@b" => Some(per_unit(0.21, "CNY")),
+        "sd@b" => Some(per_unit(0.01, "CNY")),
         _ => None,
     };
-    assert_eq!(
-        run(&converted, OnUnavailable::NotPricier).as_deref(),
-        Some("sd@b")
-    );
-    // No rate for the currency: not proof.
+    assert_eq!(run(&converted, OnUnavailable::NotPricier), None);
+    // Another currency: not proof.
     let foreign = |exact: &str| match exact {
         "flux@a" => Some(per_unit(0.04, "USD")),
         "sd@b" => Some(per_unit(0.01, "EUR")),
@@ -548,7 +538,6 @@ fn next_model_and_not_pricier_route_again_without_the_failed_provider() {
 
 #[test]
 fn price_comparison_uses_every_dimension_and_the_worst_tier() {
-    let usd = |amount: f64, _: &str| Some(amount);
     let tokens = |input: f64, output: f64| -> Pricing {
         serde_json::from_value(
             json!({"currency": "USD", "input_token": input, "output_token": output}),
@@ -558,20 +547,15 @@ fn price_comparison_uses_every_dimension_and_the_worst_tier() {
     let original = tokens(2e-6, 8e-6);
     assert!(crate::policy::pricing::not_pricier(
         &tokens(1e-6, 8e-6),
-        &original,
-        &usd
-    ));
+        &original));
     assert!(!crate::policy::pricing::not_pricier(
         &tokens(1e-6, 9e-6),
-        &original,
-        &usd
-    ));
+        &original));
     // A dimension the original does not bill: not comparable.
     let mut cached = tokens(1e-6, 1e-6);
     cached.cache_input_token = Some(1e-7);
     assert!(!crate::policy::pricing::not_pricier(
-        &cached, &original, &usd
-    ));
+        &cached, &original));
     // Tiered prices compare the candidate's highest step with the original's lowest.
     let mut tiered = tokens(1e-6, 4e-6);
     tiered.tiers = Some(PricingTiers {
@@ -593,16 +577,17 @@ fn price_comparison_uses_every_dimension_and_the_worst_tier() {
         ],
     });
     assert!(!crate::policy::pricing::not_pricier(
-        &tiered, &original, &usd
-    ));
+        &tiered, &original));
     assert!(!crate::policy::pricing::not_pricier(
-        &original, &tiered, &usd
-    ));
+        &original, &tiered));
     assert!(crate::policy::pricing::not_pricier(
         &tokens(1e-6, 4e-6),
-        &tiered,
-        &usd
+        &tiered
     ));
+    // Prices in different currencies are never compared.
+    let mut cny = tokens(1e-7, 1e-7);
+    cny.currency = "CNY".into();
+    assert!(!crate::policy::pricing::not_pricier(&cny, &original));
     let _ = Money::new(0.0, "USD");
 }
 
@@ -634,6 +619,8 @@ fn the_fallback_llm_only_covers_llm_usecases_and_follows_its_own_row() {
     let router = Router::new(&registry, &policy, &states);
     assert!(resolve(&router, &layers, &request(), true).is_err());
     assert!(!UsecaseLayers::default().fallback_llm_enabled());
-    assert!(is_usecase("llm.plan") && is_usecase(AICC_FALLBACK_LLM));
-    assert!(!is_usecase("llm.gpt-pro") && !is_usecase("image.txt2img.flux"));
+    // The logical tree says which paths are usecases and which of them
+    // the fallback LLM serves.
+    assert!(registry.is_usecase(USECASE) && !registry.fallback_llm_serves(USECASE));
+    assert!(!registry.is_usecase("image.txt2img.flux") && !registry.is_usecase(AICC_FALLBACK_LLM));
 }

@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "kimi",
-  "revision_seq": 9,
   "required_features": [],
   "models": [
     {
@@ -193,5 +192,16 @@
     {
       "id": "kimi-general"
     }
+  ],
+  "price_groups": [
+    {"id": "token", "base": {"model": "kimi-k3", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "kimi-k2.6", "group": "token", "input_token": 0.325, "output_token": 1.35, "cache_input_token": 0.055},
+    {"id": "kimi-k2.7-code", "group": "token", "input_token": 0.325, "output_token": 1.35, "cache_input_token": 0.065},
+    {"id": "kimi-k2.7-code-highspeed", "group": "token", "input_token": 0.65, "output_token": 2.7, "cache_input_token": 0.13},
+    {"id": "kimi-k3", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.1, "cache_write_input_token": 1.0, "cache_write_1h_input_token": 2.0},
+    {"id": "kimi-k3.1-pro", "group": "token", "input_token": 0.65, "output_token": 3.4, "cache_input_token": 0.065, "cache_write_input_token": 0.65, "cache_write_1h_input_token": 1.3},
+    {"id": "kimi-k3.1-pro-highspeed", "group": "token", "input_token": 1.3, "output_token": 6.8, "cache_input_token": 0.065, "cache_write_input_token": 1.3, "cache_write_1h_input_token": 2.6}
   ]
 }

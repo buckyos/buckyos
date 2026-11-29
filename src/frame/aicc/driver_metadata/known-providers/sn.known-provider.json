@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.known-provider-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 4,
   "catalog_id": "sn",
   "providers": [
     {

@@ -8,7 +8,7 @@ AI Center management and inference use `/kapi/aicc`. Playground local files use 
 
 ```ts
 interface ProviderSetupCatalog {
-  catalog_revision: number
+  generation: number // the metadata generation the catalog was built from
   providers: KnownProviderProfile[]
   protocol_families: ProtocolFamilyOption[]
 }
@@ -52,6 +52,20 @@ Routing management opens with usecase cards. The profile selector determines the
 
 Routing assignments lists explicit App and user bindings. Users can assign their own groups to their Apps or Agents. Administrators can also assign a group they own as a user’s default. The usecase resolver applies this default before personal, App and session choices. Zone locks and model visibility still apply. Removing an assignment leaves the group available for reuse.
 
+## Configuration subscription
+
+AICC's metadata (Model Drivers, Provider rules, price items, Known Providers, the default usecase tree) comes from the configuration subscription (`doc/arch/config_feed.md`): a preinstalled set, publishers' signed releases chosen by trust and `iat`, and two local override layers (`local` directory, `system_config`). The Providers page shows a status card (`components/home/ConfigFeedStatusCard.tsx`) under the Provider list:
+
+- state dot and label: `ok`, `attention` (a failing address, a settings / compose / local-layer error, an expired publisher snapshot, or a Provider behind `generation`), `waiting` (no check yet), `none` (no enabled address, preinstalled only);
+- summary: `generation` (shown as "config revision") and the latest successful check;
+- a notice for each item whose `origin` is `local` and whose `shadowed` lists a `publisher` candidate ("The local override of openai Model Driver hides the official version released 2026-12-03"; "official" for `did:web:buckyos.org` / `did:bns:buckyos`);
+- details (expandable in place, so it works in the narrow list column and on phones): each address with its last success or failure and error, publishers with a snapshot, rejection or pending trust change, compose errors and conflicts, and Providers whose `metadata_applied_seq` is below `generation` or that are not routable;
+- administrators: "Check now" (`metadata_feed.check_now`; a changed `generation` refreshes the store) and a link to Settings › Configuration subscription.
+
+The publisher trust table and the addresses are system settings, edited in Settings (`app/settings/pages/ConfigFeedPage.tsx`, Control Panel `config_feed.publishers.*` / `config_feed.sources.*`), not through AICC. A trust change applies at the next pull or "Check now".
+
+Usecase cards: when a row's source is the default layer, the source line also says where the default usecase tree came from (`routing.usecases.default_tree`: preinstalled, a publisher DID or official, or a local override, with the release date from `iat`).
+
 ## Usage finance
 
 ```ts
@@ -72,7 +86,7 @@ Currencies are never converted or summed together. Codes are normalized to upper
 
 The transform is O(n + c log c), where `n` is the returned row count and `c` is the number of currencies; memory is O(c). It has no additional RPC reads. Raw usage events retain their own finance snapshot currency.
 
-Usage Detail reads each event's status from `execution_states[event_id]` and shows an unknown status when the execution record is unavailable. The token column shows input and output separately. The AI Credit column includes the recorded USD amount when available. Selecting the task ID opens its detail in Task Center.
+Usage Detail reads each event's status from `execution_states[event_id]` and shows an unknown status when the execution record is unavailable. The token column shows input and output separately. The AI Credit column includes the recorded Provider cost in its own currency when available (never converted). Route trace candidates show their pre-call estimate in the Provider's currency as well. Selecting the task ID opens its detail in Task Center.
 
 Home and Usage expose an explicit usage scope. Administrators default to the entire system and can select their own usage or a user; ordinary users see only their own usage. `queryUsageTotals(scope)`, `queryUsageBreakdown(scope, dimension, page)`, `queryUsageFilteredTotal` and `queryUsageEvents` apply the same scope to the totals and trend, each breakdown (Provider, model, App, API type, user, user group), the filtered total and the paginated events. Each is its own request (`summary`, `groups`, `summary` with filters, `page`), and the dashboard loads, shows and retries each part on its own; model and Provider breakdowns load 20 rows first and more on demand, a phone queries only the breakdown on screen, and the Usage page loads its filter options when the filters first open. The dashboard part of a scope is remounted on a scope switch, so a late answer for the previous scope is dropped. System and selected-user queries send `zone_wide: true`; selected-user queries additionally send `filters.user_ids`. The backend remains responsible for enforcing administrator access. An unscoped query, including one from an administrator, defaults to the caller's tenant.
 
@@ -103,6 +117,10 @@ API Token creation sends the selected `policy_id` and billing `kind` to `api_tok
 | Model catalog | `models.list` | `catalog.vendors[]` |
 | Usage totals | `usage.query` | `total.finance_totals[]` |
 | Route traces | `trace.query` | `traces[]` |
+| Configuration subscription status | `metadata_feed.status` | `generation`, `feed` (`config_feed::FeedStatus`: `sources[]`, `publishers[]`, errors), `providers[]` (`metadata_applied_seq`, `routable`, `last_error`) |
+| Check now (admin) | `metadata_feed.check_now` | `report` (`config_feed::CheckReport`), `status` |
+| Effective metadata items | `metadata_items.list` | `items[]` (`kind`, `id`, `iat`, `origin`, `trust`, `shadowed[]`) |
+| Default usecase tree origin | `routing.usecases` | `default_tree` (`kind`, `publisher`, `layer`, `iat`) |
 
 ## Model catalog
 
@@ -188,4 +206,4 @@ Imported JSON and builtin presets obtain per-model resolved rules through provid
 
 Provider files use the existing variants array exclusively. Model-specific effort changes are held only in local draft state, then serialized to variants with match.provider_model_id; the edited endpoint is excluded from inherited shared rules using existing match conditions. Preview/export/save never emit model_variants, and file import rejects it. Imported built-in variants are preserved unchanged until a model’s efforts are edited. Complex provider-model glob conditions that cannot be narrowed losslessly require editing the match in JSON instead of silently changing other models.
 
-The file audit round-trips every original top-level field of all 15 builtin provider catalogs with unchanged JSON values and nested structure. Runtime management returns the saved source catalog (or explicitly bound preset) without rewriting provider_profile_id or custom_provider_adapters. Absent task mappings do not insert an empty server_default_routes field; this field is an explicit optional schema extension, not an operation mapping. Prices retain per-token units and raw numeric values. The importer rejects unsafe revision_seq integers rather than silently rounding them.
+The file audit round-trips every original top-level field of all 15 builtin provider catalogs with unchanged JSON values and nested structure. Runtime management returns the saved source catalog (or explicitly bound preset) without rewriting provider_profile_id or custom_provider_adapters. Absent task mappings do not insert an empty server_default_routes field; this field is an explicit optional schema extension, not an operation mapping. Prices retain per-token units and raw numeric values. Catalogs carry no `revision_seq` (the item's `iat` in the configuration subscription replaced it); the importer rejects a file that still has one, as AICC does.

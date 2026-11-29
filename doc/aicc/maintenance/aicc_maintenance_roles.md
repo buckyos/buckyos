@@ -35,7 +35,7 @@
 
 metadata 基线和运营策略都有两种分发形态：
 
-- **云端更新**：每个完整发布使用严格递增、不可复用的 manifest `revision_seq` 并声明兼容客户端范围；云端可按客户端版本、更新通道或灰度分组配置不同目标。NDN 更新链路负责选择兼容版本、下载、校验、防回退和替换文件，成功后令 `metadata_target_seq = manifest.revision_seq`。每个 Provider inventory 保存 `metadata_applied_seq`；下一次推理前或任一 Provider 定时库存刷新时，AICC 统一收敛所有序列落后的库存。
+- **云端更新**：通过配置订阅（[config_feed](../../arch/config_feed.md)）发布：官方在 buckyos.org 用 `cyfs-dir` 发布签名快照，各 Zone 按信用表验签、合成，生效配置的 `generation` 变化后 AICC 统一收敛所有落后的 Provider 库存（[driver_metadata_update_protocol.md](../driver_metadata_update_protocol.md)）。没有灰度分组和多版本投放。
 - **随版本内置缓存更新**：面向新安装用户或离线安装场景。新版本应携带发布时最新的模型事实基线和默认运营策略基线，使新用户即使没有云端更新，也能直接体验发布时已知的新模型。
 
 ### 0.1 统一更新验收流程
@@ -71,16 +71,16 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 
 - **维护模型事实基线**：当已支持的厂商发布新模型时，项目方可以更新随版本携带的 driver metadata。应补充或修正模型 ID、`api_types`、`capabilities`、上下文长度、`logical_mounts`、是否弃用、替代模型建议等逻辑上较确定的信息。
 - **维护默认运营策略基线**：项目方可以维护估算延迟、基础健康度和默认推荐权重；不内置备用模型，兜底 LLM 默认关闭（[aicc_router.md §9](../aicc_router.md#9-fallback-与失败处理)）。价格只在渠道与计费条件已确认时维护于 Provider Rules，不在 Model Driver 中保存默认价格估算；无可靠来源时保持 unknown。
-- **维护云端发布内容**：通过 NDN 发布完整、自洽的 cloud 来源文件集合，不要求同步复制或替换 builtin 全集。Manifest 必须分配更高 `revision_seq`、声明客户端兼容范围和 required features，并为仍受支持的旧客户端保留可配置的兼容版本。文件版本、可信性、完整性、防回退和 cloud 来源替换由 NDN 保证；AICC 按 `system-config > local > cloud > builtin` 对每个 catalog 身份选择完整文件，不跨来源 merge，也不维护 manifest activation 或 remote cache。
+- **维护云端发布内容**：先把改动提交到仓库的 `src/frame/aicc/driver_metadata/`，运行 `config-feed lock`，再用 `config-feed build/sign/verify` 生成签名发布文件夹，交给 buckyos.org 的 `cyfs-dir` 发布（[driver_metadata_update_protocol.md](../driver_metadata_update_protocol.md) §4–§5）。每个配置项整文件覆盖，不跨来源合并；回滚就是用旧内容重新发布一次。官方给出比例价的 Provider 要跟踪其官方调价并更新价格项，跟不上就删掉那家的价格项。
 - **维护对应测试用例**：模型事实或运营策略更新都必须同步新增或更新验收用例，并明确会影响哪些旧用例。用例应覆盖新模型出现在 inventory、能力字段正确、逻辑目录挂载正确、成本/权重策略生效、用途覆盖与“不可用时”策略行为正确。
-- **期望效果**：新 metadata 文件下载、校验、替换完成并就绪后 NDN 才推进目标 seq；下一次推理或 Provider 定时库存刷新统一收敛全部落后库存，每个 Provider 只有在真正完成刷新后才推进自己的 applied seq。
-- **验收方法**：先验证云端对不同客户端版本投放各自兼容版本，NDN 拒绝低序列、同序列不同内容和不兼容发布；再分别在下载、校验、替换、文件就绪确认和 Provider 库存刷新阶段检查时序。文件未就绪时 target seq 不变；Provider 刷新未完成或失败时，其 applied seq 和原 inventory 不变。另验证 model 列表未变化且 seq 相同时仅探测、不重写 inventory，以及任一触发都不会只处理当前 Provider。
+- **期望效果**：Zone 拉取到新快照、验签与合成通过后 `generation` 才推进；之后统一收敛全部落后库存，每个 Provider 只有在真正完成重建后才推进自己的 applied seq，没跟上的继续用旧库存参与路由。
+- **验收方法**：按 [config_feed.md](../../arch/config_feed.md) §9 在测试环境发布一个测试发布者的文件夹，验证：信用表外、信用为负、kid 不符、`iat` 回退或超前的快照被拒；ObjId 不符的配置项被拒；合成后建不出 catalog 或 registry 时生效配置不变；`generation` 推进后各 Provider 收敛，失败的 Provider 继续可路由并退避重试；只改逻辑树时不重建库存。
 - **保底回滚**：如果模型事实配置导致错误能力或错误挂载，应回滚事实配置；如果运营策略导致错误路由，应优先回滚策略配置。回滚后重新 `service.reload_settings`，确认 `models.list` 和 route trace 恢复预期。
 
 #### 规划中 / 未完全实现
 
-- **官方云端自动更新服务**：版本发现、文件下载、校验、替换、失败恢复和目标 seq 属于 NDN 能力，AICC 只消费当前文件并维护各 Provider applied seq。NDN 能力不足时应向 NDN 提交 bug。
-- **metadata 可信来源展示**：可信校验属于 NDN；AICC 可以展示 NDN 提供的来源状态，但不重复验签。
+- **官方订阅源运维**：buckyos.org 上 `cyfs-dir` 的部署、官方发布者私钥保管和发布审批属于独立运维，不在 BuckyOS 仓库里。
+- **metadata 可信来源展示**：`metadata_feed.status` / `metadata_items.list` 给出每项的来源（预装 / 发布者 / 本机覆盖）、信用和被遮住的候选，Desktop AI Center 的“配置订阅”卡片和设置页展示它们。
 - **动态成本、套餐、免费额度、超额价格**：当前已有成本估算和 quota 字段入口，但不能完整获取真实套餐与余额。2026-09-25 已删除 builtin Model Driver 价表，目标只采信 Provider discovery、响应或已确认适用的 Provider Rules 价格；旧的运行时 Model Driver 价格 fallback 仍待删除，不得继续作为维护价格的入口。
 - **真实健康度和熔断恢复**：inventory 和 route 中已有 health / quota / error 相关字段，但完整云端健康度采集、熔断、恢复策略不能按已完成理解。
 - **产品化 Provider 管理 UI**：AI Center PRD / 原型中已有 Provider 管理、Usage / Balance、Routing UI、health / quota 展示等内容，但不能按当前完整产品能力理解。
@@ -90,7 +90,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 - 官方维护全球主流模型健康度、价格、推荐路由的实时服务。
 - 官方提供模型能力认证或兼容性认证。
 - 官方提供稳定的 BuckyOS Provider marketplace。
-- NDN 作为 metadata 文件可信交付边界，支持第三方来源、撤销和审计；AICC 不复制信任链。
+- 信用表（`system/publisher_trust`）决定谁发布的 metadata 可信，管理员可以像管理 CA 证书一样增删、调低或停止信任发布者；第三方发布者同样以 DID + 公钥加入。
 - 官方维护模型弃用 / 替代建议库，辅助逻辑目录自动迁移。
 
 ### 1.2 版本发布：新协议、新能力、新 Provider adapter
@@ -127,7 +127,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 
 #### 规划中 / 未完全实现
 
-- metadata 来源展示取决于 NDN 暴露的状态；AICC 不单独实现签名和可信更新链。
+- metadata 来源展示来自 `config_feed` 的合成记录；不做撤销，作废一项靠发修正版、本机覆盖或调低发布者信用。
 - 更细的隐私、合规、密钥托管 UI 需要产品化实现。
 
 #### 畅想
@@ -142,7 +142,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 
 #### 已实现
 
-- **接收 BuckyOS 的模型事实和运营策略基线**：服务商可以直接使用 builtin metadata，也可以由 NDN 获取并替换当前文件、推进目标 seq。AICC 在下一次推理或 Provider 定时库存刷新时统一收敛所有 applied seq 落后的 Provider，再叠加服务商运营策略。
+- **接收 BuckyOS 的模型事实和运营策略基线**：服务商可以直接使用预装 metadata，也可以订阅官方源；生效配置的 `generation` 变化后 AICC 统一收敛所有 applied seq 落后的 Provider，再叠加服务商运营策略。
 - **维护产品默认 Provider settings**：服务商可以预置或引导用户通过 AICC 管理 API 配置 `services/aicc/settings`，包括 Provider Instance、`provider_profile_id`、协议族、`base_url`、是否启用和模型发现策略等。`protocol_adapter_id` 由 Known Profile 固定或由自定义 Provider 接入测试解析；管理 RPC 和 Web UI DataModel 也直接使用 `base_url`。
 - **维护产品默认路由**：服务商可以管理系统级 `services/aicc/settings.routing`，设置用途表的管理员层（用途 → 精确模型、“不可用时”策略、是否打开兜底 LLM，可锁定）、默认逻辑目录、Provider 权重、禁用列表和 exact model 权重（[aicc_router.md §11](../aicc_router.md#11-用途表与配置层次)）。
 - **维护服务商相关用例集合**：服务商跟随 BuckyOS 更新时，应把本产品启用的 Provider、模型、逻辑目录和路由策略映射到测试用例命名或 tags 上，确保能筛选出本次更新相关用例。
@@ -164,7 +164,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 #### 已实现
 
 - **提供自营 Provider 网关**：如果服务商希望统一接入多个上游模型，可以提供已注册协议的服务入口，然后在产品侧把它配置成一个 Provider Instance，维护自己的 Profile、Adapter、`base_url`、授权策略和 discovery 设置。
-- **发布服务商模型事实包**：服务商可以把自家确认过的模型能力、上下文长度、api type、逻辑挂载和弃用状态作为 NDN 管理的 metadata 文件集合发布；AICC 不规定 index、manifest 或不可变对象布局。
+- **发布服务商模型事实包**：服务商可以用 `config-feed` 工具以自己的 DID 签名发布 metadata 配置项，用户把它加入信用表（信用低于官方时只补充、不覆盖官方的同名项）。
 - **发布服务商运营策略包**：服务商可以独立维护成本估算、额度策略、健康度、推荐权重、灰度和熔断策略。这类策略可以比模型事实更新更频繁，也应能单独回滚。
 - **发布服务商默认路由策略**：服务商可以更新 `services/aicc/settings.routing`，例如让 `llm.chat` 优先走新模型，让 `llm.code` 保持旧模型（管理员层 `usecases`），或为不同 Provider 设置权重。路由策略应优先引用模型事实中的逻辑目录，再叠加运营策略中的权重；健康度只用于展示和告警，不改变路由。
 - **新增或更新服务商测试用例**：服务商自己的 Provider 网关、metadata 包和默认路由策略都应有对应测试用例。用例命名应能反映服务商网关、上游 Provider、模型族、逻辑目录、成本或 quota 场景。
@@ -173,10 +173,10 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 
 #### 规划中 / 未完全实现
 
-- 官方发布源、发布工具和灰度运营流程仍需独立交付；定时同步、下载校验、文件替换、失败恢复和目标 seq 由 NDN 提供，AICC 只实现 Provider applied seq 驱动的全局收敛。
+- 官方发布源（buckyos.org 的 `cyfs-dir`、官方公钥）仍需运维交付；发布工具、锁文件和客户端的拉取、验签、合成、收敛已在仓库中实现，不做灰度分组。
 - 租户级 quota、套餐、动态 cost estimate：AICC 文档已有 `CostEstimateOutput`、`quota_state`、P1 条目，但完整商业账务不是 AICC 当前完成项。
 - 按 App / Agent / 会话使用不同路由：请求级 `session_overlay` 已删除，改用路由策略组（[aicc_router.md §12.2](../aicc_router.md#12-控制面设计)）。AICC 已有策略组和 App 绑定；会话绑定由 lib_opendan 的会话配置 `route_group` 传入，会话侧与界面不按已完成理解。
-- metadata 签名和可信分发链属于 NDN，不作为 AICC 待实现功能。
+- metadata 签名和可信分发由公共组件 `config_feed` 提供（信用表 + 发布者签名），官方源的部署属于运维。
 
 #### 畅想
 
@@ -198,7 +198,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 #### 规划中 / 未完全实现
 
 - 更完整的密钥托管 UI、来源标记、审计记录、租户隔离需要产品化实现。
-- metadata 来源、签名、文件版本回滚和灰度交付由服务商使用 NDN 能力完成，AICC 不提供第二套基础结构。
+- 服务商用 `config-feed` 工具以自己的 DID 签名发布 metadata；回滚就是重新发布旧内容，不做灰度交付。
 
 #### 畅想
 
@@ -268,7 +268,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 #### 规划中 / 未完全实现
 
 - 对不兼容任何已注册代际 Adapter 的全新 Provider，通常仍需要独立 Adapter 代码支持，用户无法只靠配置完整接入。
-- metadata 签名和第三方包可信管理由 NDN 负责，AICC 只展示可用状态。
+- 第三方发布者的可信由信用表管理（`system/publisher_trust`），AICC 展示每项来源与状态。
 - 对新模型自动测试能力并生成 override 目前没有明确已实现机制。
 
 #### 畅想
@@ -312,7 +312,7 @@ BuckyOS 项目方维护公共协议、默认模型事实基线、默认运营策
 - 主动维护 BuckyOS driver metadata，并在发布新模型、下线旧模型、调整价格时同步更新。
 - 提供 `inventory_revision`、全量 replace、`inventory_changed` 事件。
 - 提供模型弃用 / 替代建议，让 AICC 自动迁移逻辑挂点。
-- 通过 NDN 提供 metadata 文件签名、版本和回滚能力。
+- 通过 `config_feed` 提供 metadata 签名、`iat` 版本和重新发布即回滚的能力。
 
 ### 4.3 提供动态成本、额度和健康信息
 

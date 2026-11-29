@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 1,
-  "revision_seq": 4,
   "provider_profile_id": "doubao-speech",
   "static_inventory_models": [
     "doubao-seed-tts-2.0",
@@ -20,10 +19,5 @@
     {"id": "doubao-seed-asr-2.0-idle", "operations": {"audio.asr": "asr.recognize.idle.submit"}, "provider_options": {"doubao_asr_resource_id": "volc.bigasr.auc_idle"}}
   ],
   "patterns": [],
-  "variants": [],
-  "model_pricing": [
-    {"id": "doubao-seed-tts-2.0", "pricing": {"source_url": "https://www.volcengine.com/docs/6561/1359370?lang=zh", "verified_at": "2026-10-04", "currency": "CNY", "unit": "character", "amount": 0.0003}},
-    {"id": "doubao-seed-asr-2.0", "pricing": {"source_url": "https://www.volcengine.com/docs/6561/1359370?lang=zh", "verified_at": "2026-10-04", "currency": "CNY", "unit": "audio_second", "amount": 0.0002222222}},
-    {"id": "doubao-seed-asr-2.0-fast", "pricing": {"source_url": "https://www.volcengine.com/docs/6561/1359370?lang=zh", "verified_at": "2026-10-04", "currency": "CNY", "unit": "audio_second", "amount": 0.00125}}
-  ]
+  "variants": []
 }

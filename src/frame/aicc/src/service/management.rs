@@ -913,53 +913,28 @@ impl AiccHandler for AiccService {
         Ok(models)
     }
 
-    async fn handle_driver_metadata_update_get(
+    async fn handle_metadata_feed_status(
         &self,
         ctx: RPCContext,
-    ) -> Result<DriverMetadataUpdateView, RPCErrors> {
+    ) -> Result<MetadataFeedStatus, RPCErrors> {
         self.authorize(&ctx, "read", RESOURCE_INFO).await?;
-        self.metadata.get().await
+        self.metadata.status().await
     }
 
-    async fn handle_driver_metadata_update_set(
+    async fn handle_metadata_feed_check_now(
         &self,
-        request: DriverMetadataUpdateSetReq,
         ctx: RPCContext,
-    ) -> Result<DriverMetadataUpdateSetResponse, RPCErrors> {
-        let caller = self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?;
-        let _guard = self.settings_mutation.lock().await;
-        let current = self.settings.load(&caller.token).await?;
-        let next_revision = current.document.revision.saturating_add(1);
-        let candidate =
-            SettingsDocument::new(next_revision, current.document.settings.as_ref().clone())
-                .map_err(to_rpc_error)?;
-        let prepared = self.runtime.prepare_settings(candidate).await?;
-        if prepared.expected_revision() != current.document.revision
-            || prepared.settings_revision() != next_revision
-        {
-            prepared.discard().await;
-            return Err(RPCErrors::ReasonError(
-                "runtime settings revision changed while preparing metadata update".to_string(),
-            ));
-        }
-        let response = match self
-            .metadata
-            .set(&caller.token, current.document.revision, request)
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                prepared.discard().await;
-                return Err(error);
-            }
-        };
-        let snapshot = prepared.publish().await?;
-        if snapshot.settings_revision != response.settings_revision {
-            return Err(RPCErrors::ReasonError(
-                "metadata update runtime revision does not match persistence".to_string(),
-            ));
-        }
-        Ok(response)
+    ) -> Result<MetadataFeedCheckNowResponse, RPCErrors> {
+        self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?;
+        self.metadata.check_now().await
+    }
+
+    async fn handle_metadata_items_list(
+        &self,
+        ctx: RPCContext,
+    ) -> Result<MetadataItemsListResponse, RPCErrors> {
+        self.authorize(&ctx, "read", RESOURCE_INFO).await?;
+        self.metadata.items().await
     }
 }
 

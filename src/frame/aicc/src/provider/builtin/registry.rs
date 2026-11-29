@@ -1016,7 +1016,6 @@ mod tests {
                     "schema_version": 2,
                     "schema_revision": 0,
                     "model_driver_id": "vendor",
-                    "revision_seq": 2,
                     "models": [{"id": "vendor-model", "api_types": ["llm"], "llm":{"spec":"vendor-spec","effort":"native","default_effort":"native","supported_efforts":["native"],"stability":"stable","weight":1.0}}],
                     "patterns": [],
                     "defaults": {},
@@ -1029,7 +1028,6 @@ mod tests {
                     "format": "buckyos.aicc.provider-rules-catalog",
                     "schema_version": 1,
                     "schema_revision": 1,
-                    "revision_seq": 2,
                     "provider_profile_id": "vendor",
                     "static_inventory_models": ["vendor-model"],
                     "models": [],
@@ -1046,7 +1044,6 @@ mod tests {
                     "format": "buckyos.aicc.known-provider-catalog",
                     "schema_version": 1,
                     "schema_revision": 0,
-                    "revision_seq": 2,
                     "catalog_id": "vendor",
                     "providers": [{
                         "provider_profile_id": "vendor",
@@ -1117,7 +1114,14 @@ mod tests {
     fn metadata_source_manager_supplies_all_builtin_catalogs_to_registry() {
         let registry = registry();
         let files = load_builtin_metadata().unwrap();
-        assert_eq!(files.len(), 45);
+        assert_eq!(files.len(), 46);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|file| file.kind == CatalogKind::LogicalTree)
+                .count(),
+            1
+        );
         assert_eq!(
             files
                 .iter()
@@ -1169,22 +1173,21 @@ mod tests {
     }
 
     #[test]
-    fn cloud_provider_rules_control_custom_provider_adapter_visibility() {
+    fn updated_provider_rules_control_custom_provider_adapter_visibility() {
         let mut openai_rules: Value = serde_json::from_slice(include_bytes!(
             "../../../driver_metadata/providers/openai.provider.json"
         ))
         .unwrap();
-        openai_rules["revision_seq"] = json!(3);
         openai_rules["custom_provider_adapters"] = json!([OPENAI_RESPONSES_ADAPTER_ID]);
-        let cloud = MetadataFile::parse(
-            MetadataSource::Cloud,
+        let updated = MetadataFile::parse(
+            MetadataSource::Local,
             CatalogKind::ProviderRules,
             serde_json::to_vec(&openai_rules).unwrap(),
         )
         .unwrap();
         let catalog = MetadataSources {
             builtin: load_builtin_metadata().unwrap(),
-            cloud: vec![cloud],
+            local: vec![updated],
             ..MetadataSources::default()
         }
         .build_snapshot(
@@ -1421,7 +1424,7 @@ mod tests {
             })
             .unwrap();
         let inventory = binding.profile.default_inventory.unwrap();
-        assert_eq!(inventory.revision.as_deref(), Some("catalog-fal-3"));
+        assert_eq!(inventory.revision.as_deref(), Some("catalog-fal-0"));
         assert_eq!(inventory.models.len(), 4);
         assert!(inventory
             .models

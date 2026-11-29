@@ -3055,22 +3055,23 @@ export function buildT15Manifest(
       }
     }
   }
-  const cloudUpdateBase = cases.find((testCase) =>
+  const configFeedBase = cases.find((testCase) =>
     testCase.provider_driver === "openai" &&
     testCase.protocol_contract_id === "openai.responses.v1" &&
     testCase.api_type === "llm" &&
     testCase.mock_scenario === "success"
   );
-  if (!cloudUpdateBase) {
+  if (!configFeedBase) {
     throw new Error(
-      "OpenAI Responses LLM contract is required for the cloud update case",
+      "OpenAI Responses LLM contract is required for the config feed case",
     );
   }
+  // Provider Rules arrive through the configuration subscription (config_feed).
   cases.push({
-    ...cloudUpdateBase,
-    case_id: "t1.5.openai.openai.responses.v1.llm.cloud-update",
-    tags: [...cloudUpdateBase.tags, "cloud_update"],
-    cleanup: [...cloudUpdateBase.cleanup, "restore_cloud_provider_rules"],
+    ...configFeedBase,
+    case_id: "t1.5.openai.openai.responses.v1.llm.config-feed",
+    tags: [...configFeedBase.tags, "config_feed"],
+    cleanup: [...configFeedBase.cleanup, "revert_config_feed_provider_rules"],
   });
   const qwenResponsesBase = cases.find((testCase) =>
     testCase.provider_driver === "qwen" &&
@@ -3100,7 +3101,7 @@ export function buildT15Manifest(
     historyProviders.has(testCase.provider_driver ?? "") &&
     testCase.api_type === "llm" &&
     testCase.mock_scenario === "success" &&
-    !testCase.tags.includes("cloud_update") &&
+    !testCase.tags.includes("config_feed") &&
     !testCase.tags.includes("model_api_conformance") &&
     !testCase.tags.includes("history") &&
     !testCase.tags.includes("tool_history")
@@ -3191,7 +3192,7 @@ export function buildT15Manifest(
       customDrivers.has(testCase.provider_driver ?? "") &&
       customAdapter(testCase) &&
       testCase.mock_scenario === "success" &&
-      !testCase.tags.includes("cloud_update") &&
+      !testCase.tags.includes("config_feed") &&
       !testCase.tags.includes("history") &&
       !testCase.tags.includes("tool_history") &&
       !testCase.tags.includes("structured_output") &&

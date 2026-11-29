@@ -69,9 +69,14 @@ function usageCredit(event: UsageEvent, locale: string, t: TFn): string {
 function usageCharge(event: UsageEvent, locale: string, t: TFn): string {
   const credit = usageCredit(event, locale, t)
   const snapshot = event.finance_snapshot
-  if (snapshot?.currency?.trim().toUpperCase() !== 'USD' || snapshot.amount == null) return credit
-  const usd = snapshot.amount.toLocaleString(locale, { maximumSignificantDigits: 12 })
-  return t('aiCenter.usage.creditWithUsd', '{{credit}} ({{usd}} usd)', { credit, usd })
+  const currency = snapshot?.currency?.trim().toUpperCase()
+  if (!currency || snapshot?.amount == null) return credit
+  const amount = snapshot.amount.toLocaleString(locale, { maximumSignificantDigits: 12 })
+  // The Provider cost stays in the Provider's currency; it is never converted.
+  if (currency !== 'USD') {
+    return t('aiCenter.usage.creditWithCost', '{{credit}} ({{amount}} {{currency}})', { credit, amount, currency })
+  }
+  return t('aiCenter.usage.creditWithUsd', '{{credit}} ({{usd}} usd)', { credit, usd: amount })
 }
 
 function tokenDirections(t: TFn): string {

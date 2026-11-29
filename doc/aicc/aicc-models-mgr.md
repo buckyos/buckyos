@@ -45,9 +45,9 @@ Protocol Adapter 只执行已经解析好的 operation
 
 每个模型原厂都必须有独立 `.model.json`，每个官方支持的 Provider 厂商（包括内置专用 Provider）都必须有独立 `.provider.json`。内置 Provider 只把无法声明化的执行逻辑固定在代码中；常规模型事实、渠道规则及能够数据化的 dialect 差异仍由 catalog 管理并参与云更新。未被官方支持的 `custom` Provider 使用空规则 `{}`，按未改写的原始模型名搜索全部 Model Driver；协议族只决定调用协议，不决定模型原厂。
 
-三类 metadata/catalog 保持独立 schema 和 revision。同一 catalog 身份最多可同时有 builtin、cloud、local、system-config 四份当前候选，最终只启用其中一份；云端历史 revision 可以保留，但只有 NDN 当前选中的 cloud revision 参与候选。每个完整 cloud 发布使用严格递增、不可复用的 manifest `revision_seq` 并声明兼容客户端范围；云端可以按客户端版本、更新通道或灰度分组投放不同兼容版本。版本选择、下载、校验、防回退与 cloud 文件替换由 NDN 更新链路保证，AICC 不实现 manifest activation。文件替换后 NDN 令 `metadata_target_seq = manifest.revision_seq`；下一次推理前或任一 Provider Instance 定时库存刷新时，AICC 统一收敛所有 `metadata_applied_seq` 落后的 Provider 库存。
+metadata 通过配置订阅更新（[config_feed](../arch/config_feed.md)，命名空间 `aicc`，见 [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)）。每个 `(kind, id)` 是一个配置项：预装版本（编译进二进制、带锁文件给的 `iat`）、各发布者签名的远端快照、本机目录和 system-config 两层覆盖按信用与 `iat` 合成一份生效配置，同一项只启用一份完整文件。生效配置的 `generation` 就是 `metadata_target_seq`；它变化后 AICC 统一收敛所有 `metadata_applied_seq` 落后的 Provider 库存，落后的 Provider 继续用旧库存参与路由。
 
-四层来源的具体路径、key、枚举和优先级由 metadata source manager 统一管理。builtin 文件集中保存在 `src/frame/aicc/driver_metadata/` 并由该管理模块编译嵌入，不安装到运行时目录；云更新等管理模块只在改变自己负责的来源时接触该层。其它模块只消费 metadata source manager 发布的当前有效 `CatalogSnapshot`，不能接收或拼装四层候选文件。
+其它模块只消费由生效配置构建的 `CatalogSnapshot`，不能读取来源路径或自己选择来源。
 
 ## 3. 核心概念
 
@@ -471,13 +471,13 @@ ModelMetadata {
 - 使用保守的成本、延迟、质量估计；
 - 生成泛化挂载，例如 `llm.chat`、`llm.<driver>`、`llm.<driver>.<model>`。
 
-系统通过 NDN 更新 driver metadata。云端按客户端版本配置兼容发布，每个 manifest 有严格递增的 `revision_seq`；NDN 负责版本选择、下载、校验、防回退并替换当前文件。AICC 不维护按发布源隔离的水位、activation 或对象缓存。替换完成后 NDN 发布只递增的 `metadata_target_seq = manifest.revision_seq`，由下一次推理或任一 Provider Instance 的定时库存刷新触发全局收敛。
+系统通过配置订阅（[config_feed](../arch/config_feed.md)）更新 driver metadata：从订阅源取发布者签名的快照，按信用表验签，与预装版本和本机覆盖合成生效配置。生效配置的 `generation` 只增，就是 `metadata_target_seq`，它变化后触发全局收敛。
 
 如果仍没有，则使用 conservative fallback。这样系统可用性优先，但不会把未知模型误判成具备高级能力。
 
-Metadata 文件的信任、完整性和版本替换边界完全属于 NDN；如果这些保证不足，应向 NDN 提交 bug，不能在 AICC 中补第二套验证。每个 Provider inventory 记录 `metadata_applied_seq`；与目标不同即按目标 metadata 重建，成功后才推进已应用序列。定时探测发现 model 列表未变化且序列相同时只探测、不重写库存；触发点即使是某个具体 Provider，也必须同时收敛其它序列落后的 Provider。
+metadata 的信任与完整性由 `config_feed` 保证：快照按钉在信用表里的公钥验签，配置项按 ObjId 校验，合成结果还要能建出 catalog 和 registry 才生效。每个 Provider inventory 记录 `metadata_applied_seq`；与 `generation` 不同即用新 metadata 重建（沿用最近一次 discovery 的模型列表，不重新 discovery），成功后才推进已应用序列。定时探测发现 model 列表未变化且序列相同时只探测、不重写库存。
 
-NDN 只有在新 metadata 文件下载、校验、替换完成并就绪后才推进 `metadata_target_seq`。Provider 也只有在真正完成库存刷新后才把自己的 `metadata_applied_seq` 推进到本次捕获的目标；任一步未完成或失败时，对应序列和原有状态保持不变。
+Provider 只有在真正完成库存重建后才推进自己的 `metadata_applied_seq`；失败时保持原库存继续参与路由，按退避重试。
 
 ### 5.3 Driver 如何挂载到模型家族目录
 

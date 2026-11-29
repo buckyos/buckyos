@@ -9,6 +9,16 @@ pub(crate) fn openai_document() -> Value {
     .unwrap()
 }
 
+/// The OpenAI document without its relative prices, for tests that rewrite
+/// its model list (a relative price must name a model of the document).
+pub(crate) fn openai_document_without_prices() -> Value {
+    let mut value = openai_document();
+    let object = value.as_object_mut().unwrap();
+    object.remove("price_groups");
+    object.remove("relative_pricing");
+    value
+}
+
 pub(crate) fn documents() -> Vec<ModelDriverCatalog> {
     std::fs::read_dir(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -28,13 +38,33 @@ pub(crate) fn compile(
             model_drivers: documents,
             provider_rules: vec![],
             known_providers: vec![],
+            ..Default::default()
         },
         &CatalogBuildOptions::default(),
     )
 }
 
+/// The default logical tree as preinstalled.
+pub(crate) fn builtin_logical_tree() -> crate::catalog::LogicalTreeCatalog {
+    serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/driver_metadata/logical-tree/default.logical-tree.json"
+    )))
+    .unwrap()
+}
+
+/// The built-in Model Drivers and the default logical tree.
 pub(crate) fn builtin_catalog() -> CatalogSnapshot {
-    compile(documents()).unwrap()
+    CatalogSnapshot::build(
+        100,
+        CatalogDocuments {
+            model_drivers: documents(),
+            logical_trees: vec![builtin_logical_tree()],
+            ..Default::default()
+        },
+        &CatalogBuildOptions::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -159,6 +189,8 @@ pub(crate) fn definition(path: &str) -> LogicalModelDefinition {
         scheduler_profile: AiccSchedulerProfile::Balanced,
         route_policy: AiccPolicyConfig::default(),
         user_visible_tier: None,
+        usecase: false,
+        fallback_llm: false,
     }
 }
 
@@ -652,7 +684,7 @@ fn d07_d08_efforts_never_fabricate_channel_support_or_bypass_task_membership() {
 
 #[test]
 fn d04_metadata_weights_select_families_without_parsing_model_names() {
-    let mut value = openai_document();
+    let mut value = openai_document_without_prices();
     let template = value["models"]
         .as_array()
         .unwrap()
@@ -795,7 +827,7 @@ fn family_instance_weights_accept_overrides_but_not_new_members() {
 
 #[test]
 fn finite_llm_patterns_preserve_exact_and_first_match_precedence() {
-    let mut value = openai_document();
+    let mut value = openai_document_without_prices();
     let exact = value["models"]
         .as_array()
         .unwrap()

@@ -56,6 +56,7 @@ tar = { workspace = true }
 named_store = { workspace = true }
 ndn-toolkit = { workspace = true }
 buckyos-api = { path = "../../kernel/buckyos-api" }
+config_feed = { path = "../../kernel/config_feed" }
 
 [dev-dependencies]
 openssl = { workspace = true }

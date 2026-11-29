@@ -1,0 +1,43 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "gemini",
+  "pricing_basis": [
+    {
+      "model_driver": "gemini",
+      "group": "image",
+      "base_urls": [
+        "https://generativelanguage.googleapis.com/v1beta"
+      ],
+      "values": {
+        "USD": 0.039
+      },
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "gemini",
+      "group": "request",
+      "base_urls": [
+        "https://generativelanguage.googleapis.com/v1beta"
+      ],
+      "values": {
+        "USD": 0.04
+      },
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "gemini",
+      "group": "token",
+      "base_urls": [
+        "https://generativelanguage.googleapis.com/v1beta"
+      ],
+      "values": {
+        "USD": 2.0
+      },
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "verified_at": "2026-09-26"
+    }
+  ]
+}

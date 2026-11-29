@@ -1,10 +1,10 @@
 mod api_tokens;
-mod cloud_update;
 mod contract;
 mod events;
 mod identity;
 mod inference;
 mod management;
+mod metadata_events;
 mod model_defaults;
 mod ports;
 mod provider_execution;
@@ -19,8 +19,8 @@ pub(crate) use inference::{
     DriverMetadataPort, ProviderValidator, RuntimeInferencePort, UsageQueryPort,
 };
 use ports::{
-    CloudUpdateDriverMetadataPort, RuntimeServiceAdapter, StorageQueryPort,
-    SystemConfigSettingsStore, TaskManagerExecutionPort,
+    FeedMetadataPort, RuntimeServiceAdapter, StorageQueryPort, SystemConfigSettingsStore,
+    TaskManagerExecutionPort,
 };
 pub(crate) use provider_execution::RuntimeProviderExecutionPort;
 #[cfg(test)]
@@ -40,13 +40,14 @@ use buckyos_api::{
     AudioSpeechRecognitionResponse, AudioTextToSpeechRequest, AudioTextToSpeechResponse,
     BuckyOSRuntimeType, CancelResponse, ComputerUseRequest, ComputerUseResponse,
     CreateDelegatedTaskReq, DecisionEvaluateRequest, DecisionEvaluateResponse,
-    DriverMetadataRuntimeApply, DriverMetadataUpdateSetReq, DriverMetadataUpdateSetResponse,
-    DriverMetadataUpdateStatus, DriverMetadataUpdateView, EmbeddingMultimodalRequest,
+    EmbeddingMultimodalRequest,
     EmbeddingMultimodalResponse, EmbeddingTextRequest, EmbeddingTextResponse, EventsListRequest,
     EventsListResponse, ImageBackgroundRemoveRequest, ImageBackgroundRemoveResponse,
     ImageInpaintRequest, ImageInpaintResponse, ImageToImageRequest, ImageToImageResponse,
     ImageUpscaleRequest, ImageUpscaleResponse, ListModelsRequest, LlmChatHelperRequest,
-    LlmChatInvokeRequest, LlmChatInvokeResponse, ProtocolAdapterListRequest,
+    LlmChatInvokeRequest, LlmChatInvokeResponse, MetadataFeedCheckNowResponse,
+    MetadataFeedStatus, MetadataItemsListResponse, MetadataProviderStatus,
+    ProtocolAdapterListRequest,
     ProtocolAdapterListResponse, ProviderAddRequest, ProviderAddResponse, ProviderAuthSettings,
     ProviderRulesPreviewRequest, ProviderRulesPreviewResponse, ProviderCatalogRequest, ProviderCatalogResponse, ProviderCredential,
     ProviderCredentialKind as ApiProviderCredentialKind, ProviderCredentials,
@@ -145,23 +146,20 @@ use crate::runtime::{
 };
 use crate::runtime::{PreparedRuntimeMutation, RuntimeState};
 use crate::settings::{
-    AiccSettings, MetadataSourceManager, ProductionMetadataOverrideLoader, ProductionRuntimeInputs,
-    ProviderLifecyclePolicy, ProviderSettings, SettingsDocument,
+    preinstalled_items, AiccFeedConsumer, AiccSettings, FeedRuntimeInputs, LocalDirectoryLayer,
+    ProviderLifecyclePolicy, ProviderSettings, RegistryCheck, SettingsDocument,
+    SystemConfigFeedSettings, SystemConfigLayer, FEED_NAMESPACE,
 };
 use crate::storage::{
     AiccStorage, ArtifactUrlSourceRecord, ProviderArtifactKey, ProviderArtifactRecord,
     RouteTraceRecord,
 };
-use cloud_update::{
-    CloudUpdateClientProfile, CloudUpdateConfig, CloudUpdateManager, NdnCloudObjectFetcher,
-};
 use model_defaults::ServiceModelAssembler;
 #[cfg(test)]
-use model_defaults::{builtin_logical_model_definitions, builtin_logical_tree_overlay};
+use model_defaults::{assemble_registry, default_logical_tree};
 
 const RESOURCE_INFO: &str = "obj://config/services/aicc/info";
 const RESOURCE_SETTINGS: &str = "obj://config/services/aicc/settings";
-const CLOUD_UPDATE_CONFIG_KEY: &str = "services/aicc/driver_metadata_update";
 const ARTIFACT_OPEN_PATH: &str = "/kapi/aicc/artifact/open";
 const MAX_ARTIFACT_OPEN_REQUEST_BYTES: usize = 32 * 1024;
 /// kRPC request body limit of the AICC service itself. The shared default
@@ -457,7 +455,8 @@ impl HttpServer for AiccHttpServer {
 async fn serve_service(
     service: AiccService,
     runtime: Arc<RuntimeState>,
-    cloud_update: Arc<CloudUpdateManager>,
+    feed: Arc<config_feed::ConfigFeed>,
+    metadata_changes: metadata_events::MetadataChangeObserver,
     mut provider_events: broadcast::Receiver<ProviderRefreshEvent>,
 ) -> anyhow::Result<()> {
     let server = Arc::new(AiccHttpServer::new(service));
@@ -465,16 +464,20 @@ async fn serve_service(
     runner
         .add_http_server("/kapi/aicc".to_string(), server)
         .context("register /kapi/aicc failed")?;
-    let mut events = cloud_update.subscribe();
+    let mut generations = feed.subscribe();
     let event_runtime = runtime.clone();
     let convergence_task = tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(_) => {
-                    let _ = event_runtime.metadata_refreshed().await;
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+        let mut seen = metadata_changes.observe().await;
+        while generations.changed().await.is_ok() {
+            if let Err(error) = event_runtime.metadata_refreshed().await {
+                log::warn!("AICC metadata convergence failed: {error}");
+            }
+            let now = metadata_changes.observe().await;
+            if let (Some(before), Some(after)) = (&seen, &now) {
+                metadata_changes.report(before, after);
+            }
+            if now.is_some() {
+                seen = now;
             }
         }
     });
@@ -490,12 +493,15 @@ async fn serve_service(
             }
         }
     });
-    cloud_update.start().await;
+    let retry_task = tokio::spawn(runtime.clone().retry_lagging_providers());
+    feed.start().await;
     let result = tokio::select! {
         result = runner.run() => result.context("AICC HTTP runner failed"),
         signal = tokio::signal::ctrl_c() => signal.context("listen for shutdown signal failed"),
     };
-    cloud_update.shutdown().await;
+    feed.shutdown().await;
+    retry_task.abort();
+    let _ = retry_task.await;
     convergence_task.abort();
     let _ = convergence_task.await;
     provider_convergence_task.abort();
@@ -547,14 +553,6 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
         .get_local_named_store()
         .await
         .context("open AICC named resource store")?;
-    let client_version = api_runtime
-        .device_config
-        .as_ref()
-        .and_then(|document| document.extra_info.get("runtime_version"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| std::env::var("BUCKYOS_VERSION").ok())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     set_buckyos_api_runtime(api_runtime).map_err(anyhow::Error::msg)?;
 
     let system_config = SystemConfigClient::new(
@@ -567,47 +565,45 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
         .context("load AICC settings")?;
     let settings = SettingsDocument::parse(stored_settings.version, &stored_settings.value)
         .context("parse AICC settings")?;
-    let cloud_config = match system_config.get(CLOUD_UPDATE_CONFIG_KEY).await {
-        Ok(value) => serde_json::from_str(&value.value).context("parse cloud update config")?,
-        Err(SystemConfigError::KeyNotFound(_)) => CloudUpdateConfig::default(),
-        Err(error) => return Err(anyhow::Error::msg(error.to_string())),
-    };
-
     let codecs = builtin_provider_codecs().context("build builtin provider codecs")?;
-    let metadata_overrides = Arc::new(ProductionMetadataOverrideLoader::new(
-        buckyos_root_dir,
-        system_config_url.clone(),
-    ));
-    let metadata_sources = MetadataSourceManager::new(metadata_overrides)
-        .context("initialize metadata source manager")?;
-    let cloud_update = CloudUpdateManager::new_with_source_manager(
-        data_dir.join("driver_metadata").join("cloud"),
-        Arc::new(NdnCloudObjectFetcher::new(service_token.clone())),
-        CloudUpdateClientProfile {
-            client_version,
-            update_channel: std::env::var("BUCKYOS_UPDATE_CHANNEL")
-                .unwrap_or_else(|_| "stable".to_string()),
-            rollout_group: std::env::var("BUCKYOS_ROLLOUT_GROUP")
-                .unwrap_or_else(|_| "default".to_string()),
-            supported_features: Default::default(),
-        },
-        cloud_config,
-        metadata_sources.clone(),
-    )
-    .context("initialize cloud update manager")?;
     let storage = Arc::new(
         AiccStorage::open_from_service_spec()
             .await
             .context("open AICC storage")?,
     );
+    // A fresh feed state must not reuse a generation some stored inventory
+    // was already built for.
+    let generation_floor = storage
+        .max_metadata_applied_seq()
+        .await
+        .context("read applied metadata generations")?
+        .saturating_add(1);
+    let consumer = Arc::new(AiccFeedConsumer::default());
+    let feed = config_feed::ConfigFeed::open(config_feed::FeedOptions {
+        namespace: FEED_NAMESPACE.to_string(),
+        data_dir: data_dir.clone(),
+        preinstalled: preinstalled_items().context("load preinstalled metadata")?,
+        local_layers: vec![
+            Arc::new(LocalDirectoryLayer::new(&buckyos_root_dir)),
+            Arc::new(SystemConfigLayer::new(system_config_url.clone())),
+        ],
+        consumer: consumer.clone(),
+        system_settings: Arc::new(SystemConfigFeedSettings::new(system_config_url.clone())),
+        local_test_file: Some(config_feed::default_local_test_file(&buckyos_root_dir)),
+        fetcher: Arc::new(config_feed::HttpFetcher::new().context("build metadata fetcher")?),
+        generation_floor,
+        clock: config_feed::system_clock(),
+    })
+    .await
+    .context("open AICC metadata feed")?;
     let events = Arc::new(AiccEventLog::default());
     let service_factory = Arc::new(ServiceRuntimeFactory::new(storage.clone(), events.clone()));
     let provider_events = service_factory.subscribe_provider_refreshes();
     let factory: Arc<dyn RuntimeFactory> = service_factory;
-    let runtime_inputs = ProductionRuntimeInputs::new(metadata_sources, cloud_update.clone());
-    let runtime = RuntimeState::bootstrap(settings, runtime_inputs, factory)
+    let runtime = RuntimeState::bootstrap(settings, FeedRuntimeInputs::new(feed.clone()), factory)
         .await
         .context("bootstrap AICC runtime")?;
+    consumer.install_registry_check(Arc::new(RuntimeRegistryCheck(Arc::downgrade(&runtime))));
     let resource_store: Arc<dyn ResourceStore> =
         Arc::new(NamedDataMgrResourceStore::new(named_store));
     let url_fetcher: Arc<dyn UrlResourceFetcher> =
@@ -661,6 +657,12 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
     )
         .with_events(events.clone()),
     );
+    let metadata_changes = metadata_events::MetadataChangeObserver::new(
+        runtime.clone(),
+        inference.clone(),
+        policy_service.clone(),
+        events.clone(),
+    );
     let service = AiccService::new(
         Arc::new(RuntimeAuthorizer::new(directory).with_api_tokens(storage.clone())),
         Arc::new(SystemConfigSettingsStore::new(system_config_url.clone())),
@@ -671,17 +673,30 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
         )),
         Arc::new(StorageQueryPort::new(storage)),
         policy_service,
-        Arc::new(CloudUpdateDriverMetadataPort::new(
-            system_config_url,
-            cloud_update.clone(),
-            runtime.clone(),
-        )),
+        Arc::new(FeedMetadataPort::new(feed.clone(), runtime.clone())),
     )
     .with_execution(execution)
     .with_inference(inference)
     .with_events(events)
     .with_artifact_url_reader(provider_execution);
-    serve_service(service, runtime, cloud_update, provider_events).await
+    serve_service(service, runtime, feed, metadata_changes, provider_events).await
+}
+
+/// `validate_merged` builds the candidate registry with the inventories the
+/// runtime holds now.
+struct RuntimeRegistryCheck(std::sync::Weak<RuntimeState>);
+
+#[async_trait]
+impl RegistryCheck for RuntimeRegistryCheck {
+    async fn check(&self, catalog: Arc<crate::catalog::CatalogSnapshot>) -> Result<(), String> {
+        match self.0.upgrade() {
+            Some(runtime) => runtime
+                .trial_registry(catalog)
+                .await
+                .map_err(|error| error.to_string()),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A verified caller and whom its calls are charged to (PRD §3).
@@ -1736,19 +1751,13 @@ fn resolved_provider_model_rules(
                     .ok()
                     .flatten()
             });
-            let pricing = model
-                .and_then(|model| model.pricing.as_ref().map(|pricing| &pricing.value))
-                .or_else(|| rule.as_ref().and_then(|rule| rule.action.pricing.as_ref()));
+            let pricing = model.and_then(|model| model.pricing.as_ref().map(|pricing| &pricing.value));
             let operations = model
                 .map(|model| &model.operations)
                 .or_else(|| rule.as_ref().map(|rule| &rule.action.operations));
             let mut action = rule
                 .as_ref()
-                .and_then(|rule| serde_json::to_value(&rule.action).ok())
-                .map(|mut action| {
-                    action.as_object_mut().unwrap().remove("pricing");
-                    action
-                });
+                .and_then(|rule| serde_json::to_value(&rule.action).ok());
             let model_metadata = identity.as_ref().and_then(|identity| {
                 let resolved = catalog
                     .resolve_model(&identity.model_driver_id, &identity.model_id)
@@ -1987,7 +1996,7 @@ fn runtime_admin_snapshot(
         settings_revision: snapshot.settings_revision,
         catalog_revision: snapshot.catalog.target_revision_seq(),
         provider_catalog: ProviderCatalogResponse {
-            catalog_revision: snapshot.catalog.target_revision_seq(),
+            generation: snapshot.catalog.target_revision_seq(),
             providers: snapshot
                 .catalog
                 .known_providers()
@@ -2130,7 +2139,7 @@ fn model_catalog_json(
                     }).collect::<Vec<_>>();
                 json!({"id": spec.id, "path": path, "direct_only": spec.direct_only, "members": members})
             }).collect::<Vec<_>>();
-            json!({"id": driver.model_driver_id, "revision": driver.revision_seq, "models": models, "specs": specs})
+            json!({"id": driver.model_driver_id, "iat": catalog.item_iat(crate::catalog::CatalogKind::ModelDriver, &driver.model_driver_id), "models": models, "specs": specs})
         }).collect::<Vec<_>>(),
     })
 }
@@ -2331,57 +2340,28 @@ fn unique_values<T: PartialEq>(values: impl IntoIterator<Item = T>) -> Vec<T> {
 }
 
 #[cfg(test)]
-fn disabled_metadata_view(settings_revision: u64) -> DriverMetadataUpdateSetResponse {
-    DriverMetadataUpdateSetResponse {
-        ok: true,
-        settings_revision,
-        settings: DriverMetadataUpdateView {
-            enabled: false,
-            source_url: None,
-            source_configured: false,
-            interval_secs: 0,
-            metadata_target_seq: 0,
-            providers: Vec::new(),
-            status: DriverMetadataUpdateStatus::Disabled,
-            active_revision: None,
-            last_attempt_at_ms: None,
-            last_success_at_ms: None,
-            last_error: None,
-            consecutive_failures: 0,
-        },
-        runtime_apply: DriverMetadataRuntimeApply {
-            ok: true,
-            refresh_scheduled: Some(false),
-            error: None,
-        },
-    }
-}
-
+mod logical_tree_tests;
 #[cfg(test)]
 mod tests;
 
+/// The registry of the catalog's default logical tree over `inventories`.
 #[cfg(test)]
 pub(crate) fn builtin_registry_for_test(
     catalog: &crate::catalog::CatalogSnapshot,
     inventories: &[crate::model::ProviderInventory],
 ) -> crate::model::ModelRegistry {
-    crate::model::ModelRegistry::build(
-        catalog,
-        inventories,
-        builtin_logical_model_definitions(),
-        crate::model::RegistryLayers {
-            factory: Some(&builtin_logical_tree_overlay()),
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    assemble_registry(catalog, inventories, None).unwrap()
 }
 
+/// The task definitions and factory overlay of the catalog's default
+/// logical tree.
 #[cfg(test)]
-pub(crate) fn issue666_test_definitions() -> Vec<crate::model::LogicalModelDefinition> {
-    builtin_logical_model_definitions()
-}
-#[cfg(test)]
-pub(crate) fn issue666_test_overlay() -> buckyos_api::AiccRouteOverlay {
-    builtin_logical_tree_overlay()
+pub(crate) fn default_logical_tree_for_test(
+    catalog: &crate::catalog::CatalogSnapshot,
+) -> (
+    Vec<crate::model::LogicalModelDefinition>,
+    buckyos_api::AiccRouteOverlay,
+) {
+    let tree = default_logical_tree(catalog).unwrap();
+    (tree.definitions, tree.factory)
 }

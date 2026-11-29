@@ -69,6 +69,13 @@ export function useFallbackText() {
 export function useCoverageStatus() {
   const { t } = useI18n()
   return (row: UsecaseRow): { tone: Tone; label: string; detail?: string } => {
+    if (row.removed) {
+      return {
+        tone: 'warning',
+        label: t('aiCenter.usecases.status.removed', 'This usecase no longer exists'),
+        detail: t('aiCenter.usecases.status.removedHint', 'A logical tree update removed this usecase. The settings saved for it are kept but no longer used.'),
+      }
+    }
     if (row.enabled !== undefined) {
       return row.enabled
         ? { tone: 'ok', label: t('aiCenter.usecases.fallback.on', 'On') }

@@ -787,8 +787,9 @@ function formatCostAmount(amount: number): string {
 }
 
 function formatPreCallEstimate(snapshot: RouteTrace['pricing_snapshot']): string {
-  if (snapshot?.estimated_cost_usd == null) return '-'
-  const amount = formatCostAmount(snapshot.estimated_cost_usd)
+  if (snapshot?.estimated_cost == null || !snapshot.currency) return '-'
+  const amount = formatCostAmount(snapshot.estimated_cost)
+  if (snapshot.currency !== 'USD') return `${amount} ${snapshot.currency}`
   return amount.startsWith('-') ? `-$${amount.slice(1)}` : `$${amount}`
 }
 

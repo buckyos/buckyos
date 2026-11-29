@@ -134,14 +134,17 @@ graph cycles are validated when assembling the tree.
 LLM rules cannot declare nonempty `logical_mounts`. Their admission belongs to
 task-to-specification references. Independent non-LLM models retain mounts,
 capabilities and canonical mappings. Non-LLM tasks served by an LLM explicitly
-reference a specification in the builtin overlay; the leaf must support the
+reference a specification in the default logical tree (`logical_tree/default`,
+see [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)); the leaf must support the
 requested API. An LLM is never automatically admitted solely for its capabilities.
 
 The parser rejects schema v1 and removed fields: Model Driver `variants`,
 `version_rules`, `version_order`, `model_pricing` and inline `pricing`. No alias,
-upgrade path, old-directory redirect or default-price slot remains. Pricing
-structures shared with Provider Rules remain exclusively for that contract.
-Missing channel price remains unknown, never zero or an origin price estimate.
+upgrade path, old-directory redirect or default-price slot remains. A Model
+Driver holds no absolute price or currency; its only price data is the relative
+pricing of [价格组与相对价格](#价格组与相对价格2026-11-29), which produces no
+price by itself. Missing channel price remains unknown, never zero or an origin
+price estimate.
 
 ### Family weights and selection
 
@@ -327,21 +330,24 @@ Inventory schema 3 exposes `identity_source`, `inventory_source`,
 preset and unpriced diagnostics; refresh replies include `unmatched_count`.
 Old inventory caches and removed Provider fields are rejected.
 
-Pricing belongs to Provider Rules/discovery and supports `source_url`,
-`verified_at`, `ratio_exception`, cache reads/writes (including one-hour writes),
-audio/image token rates, tiers and time windows. Discovery and catalog share
-validation. Output/input token price ratios have no upper limit and do not
+A Provider price comes from discovery or from a ratio price (Model Driver
+relative pricing × the Provider's `provider_pricing` basis); Provider Rules carry
+no price ([provider_pricing_sources.md](provider_pricing_sources.md)). `Pricing`
+supports `source_url`, `verified_at`, `ratio_exception`, cache reads/writes
+(including one-hour writes), audio/image/video token rates, tiers, time windows
+and add-ons on top of token or unit billing. Discovery, ratio prices and the
+Credit price list share validation. Output/input token price ratios have no upper limit and do not
 require `ratio_exception`. Cache read prices above input prices and cache write
 prices above 10 times input prices require a non-empty `ratio_exception`.
 Missing active rates or uncovered tiers return unknown. `AiUsage`
 input/output totals include cache/reasoning tokens; modality/cache counts are
 subsets. Undeclared provider `reported_cost` is never assumed USD.
 
-A Known Provider catalog may carry `exchange_rates` with `source_url`,
-`observed_at_ms`, `expires_at_ms`, and `usd_per_unit`. Rates are usable only in the
-half-open observation/expiry interval. Routing uses a 1,000 input / 1,000 output
-reference (request estimates override it), the same tier/time-window resolver as
-settlement, and valid USD conversions. Within the expanded pool, the scheduler profile
+Known Provider catalogs carry no exchange rates (`exchange_rates` is rejected);
+prices are never converted between currencies. Routing estimates a request cost
+in the Provider's currency from a 1,000 input / 1,000 output reference (request
+estimates override it) with the same tier/time-window resolver as settlement.
+Within the expanded pool, the scheduler profile
 (default `balanced`; `cost_first` was removed) weighs this cost with quality and
 preference; latency and error observations never rank candidates. Unknown quotes are last and fail a hard cost
 budget. Specification and family weights only decide which branches expand.
@@ -356,6 +362,36 @@ verified sources, regional scope, remaining channel gaps and validation.
 OpenRouter Jev 渠道通过 Provider Rules `capability_limits` 将上述模型事实收窄到
 32000 context tokens 和 32000 input/state+question bytes；只对已有整数上限取 min，
 不添加模型能力。字段完整契约见 [Provider schema](provider_profile_schema.md#56-能力收窄)。
+
+## 价格组与相对价格（2026-11-29）
+
+Model Driver 可以给精确模型写相对价格，作为各 Provider 比例价的参考；它本身不产生价格，只有某个 Provider 的价格项（`pricing/<provider_profile_id>.pricing.json`）给出这个价格组的基准值，该 Provider 上才有价格（[provider_pricing_sources.md](provider_pricing_sources.md) §2）。
+
+```json
+{
+  "price_groups": [
+    {"id": "token", "base": {"model": "gpt-6.1-terra", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "sora-2", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "gpt-6.1-terra", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05},
+    {"id": "gpt-6.1-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1},
+    {"id": "sora-2-pro", "group": "video_second", "unit": "video_second", "amount": 3.0}
+  ]
+}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `price_groups[].id` | 小写字母、数字、`-`、`_`，不重复。内置文件按计费单位分组：`token` 一组，按单位计价的按单位名各一组（`image`、`character`、`audio_second`、`video_second`、`request`、`second`、`megapixel`） |
+| `price_groups[].base` | `model` 是本组的基准模型，`dimension` 是 `Pricing` 的一个 token 维度或 `amount`。基准模型必须在本组有相对价格，且这个维度正好是 1.0 |
+| `relative_pricing[].id` | 精确模型 ID，`patterns` 展开之后必须存在；不重复。不能写通配，也不在 `patterns` 上写，免得一条通配规则给一批模型配上价格 |
+| `relative_pricing[].group` | 必须是本文件的价格组 |
+| 其余字段 | 与 `Pricing` 同构（各 token 维度含 `video_input_token` / `video_output_token`、`unit` + `amount`、`tiers`、`rules`、`addons`、`ratio_exception`），但没有 `currency`、`source_url`、`verified_at`、`estimated_cost`，也不允许 `time_windows`（峰谷是渠道行为）。数值是相对 1.0 的倍数：token 维度按每百万 token，单位维度按每单位。按 1.0 换成 `Pricing` 后必须通过价格校验 |
+
+相对价格放在 `models` 之外的独立列表里：`models` 里出现的精确条目会遮住 `patterns` 展开出的同名模型，只为带一个价格就新增精确条目会改变模型的语义。
+
+同一价格组里，模型之间的比例对每个 Provider、每个币种都一样；某个模型单独打折、某个币种比例不同，都接受误差，不写例外。
 
 ## Video generation contract（2026-10-22）
 

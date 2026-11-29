@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "gemini",
-  "revision_seq": 9,
   "required_features": [],
   "models": [
     {
@@ -711,5 +710,45 @@
     {
       "id": "gemini-pro"
     }
+  ],
+  "price_groups": [
+    {"id": "image", "base": {"model": "gemini-2.5-flash-image", "dimension": "amount"}},
+    {"id": "request", "base": {"model": "lyria-3-clip-preview", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "gemini-3.1-pro-preview", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "gemini-2.5-flash", "group": "token", "input_token": 0.15, "output_token": 1.25, "cache_input_token": 0.015, "audio_input_token": 0.5},
+    {"id": "gemini-2.5-flash-image", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "gemini-2.5-flash-lite", "group": "token", "input_token": 0.05, "output_token": 0.2},
+    {"id": "gemini-2.5-flash-preview-tts", "group": "token", "input_token": 0.25, "audio_output_token": 5.0},
+    {"id": "gemini-2.5-pro", "group": "token", "input_token": 0.625, "output_token": 5.0, "cache_input_token": 0.0625, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0625, "input_token": 0.625, "output_token": 5.0, "up_to": 200000}, {"cache_input_token": 0.125, "input_token": 1.25, "output_token": 7.5}]}},
+    {"id": "gemini-2.5-pro-preview-tts", "group": "token", "input_token": 0.5, "audio_output_token": 10.0},
+    {"id": "gemini-3-flash-preview", "group": "token", "input_token": 0.25, "output_token": 1.5, "cache_input_token": 0.025},
+    {"id": "gemini-3-pro-image", "group": "image", "unit": "image", "amount": 3.4358974359, "rules": [{"amount": 6.15384615385, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-3.1-flash-image", "group": "image", "unit": "image", "amount": 1.71794871795, "rules": [{"amount": 1.15384615385, "unit": "image", "when": {"/resolution": ["0.5K", "0.5k", "512", "512p"]}}, {"amount": 2.58974358974, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}, {"amount": 3.87179487179, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-3.1-flash-lite", "group": "token", "input_token": 0.125, "output_token": 0.75, "cache_input_token": 0.0125, "audio_input_token": 0.25, "image_input_token": 0.125},
+    {"id": "gemini-3.1-flash-lite-image", "group": "image", "unit": "image", "amount": 0.871794871795},
+    {"id": "gemini-3.1-flash-tts-preview", "group": "token", "input_token": 0.5, "audio_output_token": 10.0},
+    {"id": "gemini-3.1-pro-preview", "group": "token", "input_token": 1.0, "output_token": 6.0, "cache_input_token": 0.1, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.1, "input_token": 1.0, "output_token": 6.0, "up_to": 200000}, {"cache_input_token": 0.2, "input_token": 2.0, "output_token": 9.0}]}},
+    {"id": "gemini-3.1-pro-preview-customtools", "group": "token", "input_token": 1.0, "output_token": 6.0, "cache_input_token": 0.1},
+    {"id": "gemini-3.5-flash", "group": "token", "input_token": 0.75, "output_token": 4.5, "cache_input_token": 0.075},
+    {"id": "gemini-3.5-flash-lite", "group": "token", "input_token": 0.15, "output_token": 1.25, "cache_input_token": 0.015, "audio_input_token": 0.15, "image_input_token": 0.15},
+    {"id": "gemini-3.5-transcribe", "group": "token", "output_token": 6.0, "audio_input_token": 1.0},
+    {"id": "gemini-3.6-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.7-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.8-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.8-flash-lite-tts", "group": "token", "input_token": 0.25, "audio_output_token": 3.0},
+    {"id": "gemini-3.8-flash-tts", "group": "token", "input_token": 0.25, "audio_output_token": 4.5},
+    {"id": "gemini-4-argon", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05},
+    {"id": "gemini-4-carbon", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05},
+    {"id": "gemini-4-hydrogen", "group": "token", "input_token": 0.75, "output_token": 3.75, "cache_input_token": 0.0375},
+    {"id": "gemini-embedding-001", "group": "token", "input_token": 0.075},
+    {"id": "gemini-embedding-2", "group": "token", "input_token": 0.1, "audio_input_token": 3.25, "image_input_token": 0.225},
+    {"id": "gemini-embedding-2-preview", "group": "token", "input_token": 0.1, "audio_input_token": 3.25, "image_input_token": 0.225},
+    {"id": "gemini-nano-banana-2.1", "group": "image", "unit": "image", "amount": 0.861538461538, "rules": [{"amount": 1.29230769231, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}, {"amount": 2.89743589744, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-omni-1.1-flash", "group": "token", "input_token": 0.75, "output_token": 4.5},
+    {"id": "lyria-3-clip-preview", "group": "request", "unit": "request", "amount": 1.0},
+    {"id": "lyria-3-pro-preview", "group": "request", "unit": "request", "amount": 2.0},
+    {"id": "lyria-3.5", "group": "request", "unit": "request", "amount": 2.0}
   ]
 }

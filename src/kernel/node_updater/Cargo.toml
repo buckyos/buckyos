@@ -9,6 +9,7 @@ anyhow.workspace = true
 aiworkspace-store = { path = "../../frame/aiworkspace/store" }
 aicc = { path = "../../frame/aicc" }
 agent_tool = { path = "../../frame/agent_tool" }
+config_feed = { path = "../config_feed" }
 libopendan = { path = "../../frame/lib_opendan" }
 kmsg = { path = "../kmsg" }
 node_executor = { path = "../node_executor" }

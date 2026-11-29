@@ -17,6 +17,7 @@ mod app_staging;
 mod ext_tools_mgr;
 mod buckets;
 mod cluster_mgr;
+mod config_feed_settings;
 mod dashboard;
 mod desktop_folder;
 mod diagnostic_mgr;
@@ -1303,6 +1304,14 @@ impl ControlPanelServer {
             "sso.oauth_source.accounts" => {
                 Box::pin(self.handle_sso_oauth_source_accounts(req, principal))
             }
+            "config_feed.publishers.get" => {
+                Box::pin(self.handle_config_feed_publishers_get(req, principal))
+            }
+            "config_feed.publishers.set" => {
+                Box::pin(self.handle_config_feed_publishers_set(req, principal))
+            }
+            "config_feed.sources.get" => Box::pin(self.handle_config_feed_sources_get(req, principal)),
+            "config_feed.sources.set" => Box::pin(self.handle_config_feed_sources_set(req, principal)),
 
             // User Mgr
             "user.list" => Box::pin(self.handle_user_list(req, principal)),

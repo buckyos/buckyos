@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "doubao",
-  "revision_seq": 13,
   "required_features": [],
   "models": [
     {
@@ -719,5 +718,30 @@
     {
       "id": "doubao-pro"
     }
+  ],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "doubao-seed-asr-2.0", "dimension": "amount"}},
+    {"id": "character", "base": {"model": "doubao-seed-tts-2.0", "dimension": "amount"}},
+    {"id": "image", "base": {"model": "doubao-seedream-4.0", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "doubao-seed-2.1-pro", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "doubao-seed-2-0-lite-260215", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.02, "input_token": 0.1, "output_token": 0.6, "up_to": 32768}, {"cache_input_token": 0.03, "input_token": 0.15, "output_token": 0.9, "up_to": 131072}, {"cache_input_token": 0.06, "input_token": 0.3, "output_token": 1.8}]}},
+    {"id": "doubao-seed-2-0-lite-260428", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.02, "input_token": 0.1, "output_token": 0.6, "up_to": 32768}, {"cache_input_token": 0.03, "input_token": 0.15, "output_token": 0.9, "up_to": 131072}, {"cache_input_token": 0.06, "input_token": 0.3, "output_token": 1.8}]}},
+    {"id": "doubao-seed-2-1-turbo-260628", "group": "token", "input_token": 0.5, "output_token": 2.5, "cache_input_token": 0.1},
+    {"id": "doubao-seed-2.0-mini", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.00666666666667, "input_token": 0.0333333333333, "output_token": 0.333333333333, "up_to": 32768}, {"cache_input_token": 0.0133333333333, "input_token": 0.0666666666667, "output_token": 0.666666666667, "up_to": 131072}, {"cache_input_token": 0.0266666666667, "input_token": 0.133333333333, "output_token": 1.33333333333}]}},
+    {"id": "doubao-seed-2.1-lite", "group": "token", "input_token": 0.133333333333, "output_token": 0.45, "cache_input_token": 0.0266666666667},
+    {"id": "doubao-seed-2.1-pro", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.2},
+    {"id": "doubao-seed-asr-2.0", "group": "audio_second", "unit": "audio_second", "amount": 1.0},
+    {"id": "doubao-seed-asr-2.0-fast", "group": "audio_second", "unit": "audio_second", "amount": 5.6250005625},
+    {"id": "doubao-seed-character", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0266666666667, "input_token": 0.133333333333, "output_token": 0.333333333333, "up_to": 32768}, {"cache_input_token": 0.0266666666667, "input_token": 0.2, "output_token": 1.0}]}},
+    {"id": "doubao-seed-evolving", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.2},
+    {"id": "doubao-seed-translation", "group": "token", "input_token": 0.2, "output_token": 0.6},
+    {"id": "doubao-seed-tts-2.0", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "doubao-seedance-2-0-260128", "group": "token", "output_token": 4.66666666667},
+    {"id": "doubao-seedance-2-0-fast-260128", "group": "token", "output_token": 3.66666666667},
+    {"id": "doubao-seedance-2-0-mini-260615", "group": "token", "output_token": 2.33333333333},
+    {"id": "doubao-seedance-2-5-260628", "group": "token", "output_token": 7.0},
+    {"id": "doubao-seedream-4.0", "group": "image", "unit": "image", "amount": 1.0}
   ]
 }

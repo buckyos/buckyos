@@ -27,7 +27,7 @@ Model Driver 把原厂模型身份转换为稳定的 AICC 语义；逻辑模型 
 | local Model Driver override | Durable | `$BUCKYOS_ROOT/etc/aicc/driver_metadata/local/models/*.json`，本机管理员拥有 |
 | cloud Model Driver 集合 | Durable | NDN 更新链路拥有；AICC 只消费当前完整发布 |
 | system-config Model Driver 集合 | Durable | `services/aicc/driver_metadata.model_drivers`，最高优先级 |
-| builtin 功能目录与功能到规格的偏好权重 | 版本化静态数据 | `service/model_defaults.rs`，随二进制发布 |
+| 默认逻辑树：任务节点、用途、功能到规格的偏好权重、兜底 LLM 的边 | 元数据配置项 `logical_tree/default` | `driver_metadata/logical-tree/default.logical-tree.json` 预装，随配置订阅整体更新，可被本机覆盖；见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29) |
 | LLM 规格、模型能力、规格归属与 effort | Model Driver 版本化数据 | 每个原厂一份 `models/*.model.json`；版本顺序从官方模型 ID 推导，与 inventory 分离 |
 | system 逻辑树、Provider 权重与用途表管理员层 | Durable | system-config `services/aicc/settings.routing`，通过 CAS 更新 |
 | 用途表用户层、路由策略组、App 绑定 | Durable | AICC 平台 RDB（`aicc_routing_layer` / `aicc_routing_group` / `aicc_routing_binding`），只选用途的精确模型，不改变逻辑树 |
@@ -68,18 +68,18 @@ system-config 使用一个原子 value，避免读取到多文件的混合版本
 - 家族默认是 `llm.{归一化官方模型ID}`，例如 `gpt-5.6-sol` 对应 `llm.gpt-5-6-sol`。原始 ID 保留用于匹配和调用；逻辑段归一化后须检查重名。同一家族是多个物理 instance 的汇集处，Provider 渠道 ID 先归一到官方身份，再挂入同一家族。
 - `llm.gpt-5-6-sol:high` 是家族的固定思考预设；其下引用 `gpt-5.6-sol:reasoning-high@provider-a` 等 exact model。`:high` 不是 `.high` 子目录，不能由请求改成其他强度。Provider 无法执行该预设时，该实例不成为此预设的候选。
 - `supported_efforts` 是模型支持强度的唯一声明，AICC 据此派生思考 variant 身份；Model Driver 不再维护重复的 `variants` 模型列表或参数模板。标准参数转换属于 Protocol Adapter，渠道差异与限制属于 Provider Rules；没有适用转换的实例不能执行该预设。库存生成和 lowering 共用有效渠道映射，并与模型 supported_efforts、已知渠道限制求交；无映射的 effort 产生独立诊断，不以其他强度替代。
-- 功能到规格的偏好权重继续由 `model_defaults.rs` 和显式 overlay 管理；规格到家族的关系从模型条目生成，不在两个地方重复维护。家族直选使用 metadata 声明的默认预设，默认 strict。
+- 功能到规格的偏好权重由默认逻辑树配置项的 `overlay` 和管理员 overlay 管理；规格到家族的关系从模型条目生成，不在两个地方重复维护。家族直选使用 metadata 声明的默认预设，默认 strict。
 
-已归入规格的模型不再声明 `logical_mounts`，包括原先逐模型列出的 `vision.*`、`image.*`、`agent_runtime.*` 路径。模型定义负责官方身份、能力、规格与预设，功能路径及引用由通用逻辑树编排。`api_types` 是可执行能力约束，不能仅凭它或 LLM 规格归属自动接入所有非 LLM 任务；这些入口须单独配置树引用并检查 API 能力。builtin overlay 已显式引用所需规格，并在展开时检查非 LLM API。独立 decision、图片、音频、视频和 embedding 模型保留现有挂点。
+已归入规格的模型不再声明 `logical_mounts`，包括原先逐模型列出的 `vision.*`、`image.*`、`agent_runtime.*` 路径。模型定义负责官方身份、能力、规格与预设，功能路径及引用由通用逻辑树编排。`api_types` 是可执行能力约束，不能仅凭它或 LLM 规格归属自动接入所有非 LLM 任务；这些入口须单独配置树引用并检查 API 能力。默认逻辑树的 overlay 已显式引用所需规格，并在展开时检查非 LLM API。独立 decision、图片、音频、视频和 embedding 模型保留现有挂点。
 
 LLM 装配顺序为：
 
 ```text
-有效厂商 metadata + builtin 功能定义
+有效厂商 metadata + 默认逻辑树的任务定义
   -> 声明规格目录（零 inventory 也存在）
   -> metadata 与有效 inventory 相交，注册 exact instances
   -> 动态家族 / 固定预设 / 规格到家族预设的版本引用
-  -> factory 功能偏好 -> system overlay（管理员 `routing`）
+  -> factory 功能偏好（默认逻辑树的 overlay，丢弃引用未声明规格的条目并记事件）-> system overlay（管理员 `routing`）
   -> 规格引用、归属、预设、版本顺序与图校验
   -> 原子发布 ModelRegistry
 ```
@@ -117,7 +117,7 @@ Naming Convention：一个原厂 vendor 一个稳定 `model_driver_id` 和一份
 
 Provider endpoint、认证、operation、渠道别名、渠道限制和渠道价格不属于 Model Driver，必须进入 Provider Profile/Rules。
 
-价格取当前 Provider 的 discovery 数据或适用的 Provider Rules `model_pricing`，实际结算优先采用 Provider 响应的费用。没有可靠来源时保持 unknown，不按 0 或原厂报价补齐；官方直连渠道也不例外。删除的价格不能未经渠道及计费条件确认就搬到 Provider Rules。完整规则见 [Provider Schema §7](provider_profile_schema.md#7-价格优先级)。
+价格取当前 Provider 的 discovery 实时价，或者 Model Driver 相对价格 × 该 Provider 价格项基准值算出的比例价（价格项只随订阅到达，预装没有）；实际结算优先采用 Provider 响应的费用。没有可靠来源时保持 unknown，不按 0 或原厂报价补齐。Model Driver 的相对价格只是参考值，单独不产生价格。完整规则见 [provider_pricing_sources.md](provider_pricing_sources.md)。
 
 ### 4.2 Object Type: Logical Route Overlay
 
@@ -204,7 +204,7 @@ video.generate, video.edit, video.extend, video.upscale,
 agent_runtime.computer_use
 ```
 
-具体模型家族挂点和权重属于可发布数据，不冻结为永久产品承诺；其当前实现值以 builtin metadata 和 `model_defaults.rs` 的代码为准。该文件头部契约已落实到 builtin definitions、overlay 和零 Provider 回归测试。
+具体模型家族挂点和权重属于可发布数据，不冻结为永久产品承诺；当前值以生效的 Model Driver 和默认逻辑树配置项为准，预装版本是 `driver_metadata/` 下的文件。`model_defaults.rs` 头部契约约束这份数据，由零 Provider 回归测试和注册表 golden（`service/logical_tree_tests.rs`）检查。上面的任务列表是预装版本的；订阅更新可以增删任务和用途，用途被删除时各层的设置保留（[逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）。
 
 ## 10. Validation Checklist
 

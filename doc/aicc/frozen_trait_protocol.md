@@ -62,7 +62,7 @@ AiccServerHandler<T: AiccHandler>
 | 路由/运行管理 | `service.reload_settings`, `routing.get`, `routing.update`, `routing.preview`, `events.list`, `models.list` |
 | Provider 管理 | `provider.catalog`, `protocol_adapter.list`, `provider.validate`, `provider.add`, `provider.list`, `provider.health`, `provider.update`, `provider.delete`, `provider.refresh_models` |
 | 用量/诊断 | `usage.query`, `trace.query`；用户策略与 Credit 见 [aicc_user_policy.md](aicc_user_policy.md) §7 |
-| Metadata 更新 | `driver_metadata_update.get`, `driver_metadata_update.set` |
+| Metadata 配置订阅 | `metadata_feed.status`, `metadata_feed.check_now`, `metadata_items.list`（[config_feed](../arch/config_feed.md) 的状态、立即检查与生效配置项来源；信用表与订阅地址由 control_panel `config_feed.*` 管理） |
 
 完整 request/response 类型映射由 `AiccHandler` 签名冻结。新增 method 必须同时增加常量、DTO、client、handler、dispatcher 和协议测试。
 

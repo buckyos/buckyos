@@ -1,25 +1,36 @@
+#[cfg(test)]
+use crate::catalog::{CatalogBuildOptions, CurrentCatalogFile};
 use crate::catalog::{
-    CatalogBuildOptions, CatalogKind, CatalogSnapshot, CurrentCatalogFile, KnownProviderCatalog,
-    ModelDriverCatalog, ProviderRulesCatalog,
+    CatalogKind, CatalogSnapshot, KnownProviderCatalog, LogicalTreeCatalog,
+    ModelDriverCatalog, ProviderPricingCatalog, ProviderRulesCatalog,
 };
 use crate::error::SettingsError;
 use async_trait::async_trait;
 use buckyos_api::{
-    get_buckyos_api_runtime, AiccRouteOverlay, ProviderAuthSettings, ProviderCredential,
-    ProviderCredentials, ProviderDiscoverySettings, ProviderInstanceRules, ProviderInstanceType,
-    SystemConfigClient, SystemConfigError,
+    AiccRouteOverlay, ProviderAuthSettings, ProviderCredential, ProviderCredentials,
+    ProviderDiscoverySettings, ProviderInstanceRules, ProviderInstanceType,
 };
+
+mod metadata_feed;
+pub(crate) use metadata_feed::{
+    preinstalled_items, AiccFeedConsumer, FeedRuntimeInputs,
+    LocalDirectoryLayer, RegistryCheck, SystemConfigFeedSettings, SystemConfigLayer,
+    FEED_NAMESPACE,
+};
+#[cfg(test)]
+pub(crate) use metadata_feed::{local_item, FEED_LAYOUT_JSON, FEED_LOCK_JSON};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) const AICC_SETTINGS_KEY: &str = "services/aicc/settings";
 pub(crate) const SYSTEM_CONFIG_METADATA_KEY: &str = "services/aicc/driver_metadata";
 pub(crate) const LOCAL_METADATA_RELATIVE_DIR: &str = "etc/aicc/driver_metadata/local";
+#[cfg(test)]
 pub(crate) const BUILTIN_CATALOG_REVISION_SEQ: u64 = 27;
 const SYSTEM_CONFIG_METADATA_SCHEMA_VERSION: u32 = 1;
 
@@ -325,7 +336,6 @@ fn validate_id(field: &'static str, value: &str) -> Result<(), SettingsError> {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum MetadataSource {
     Builtin,
-    Cloud,
     Local,
     SystemConfig,
 }
@@ -336,97 +346,6 @@ pub(crate) struct MetadataFile {
     pub kind: CatalogKind,
     pub catalog_id: String,
     pub contents: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct MetadataOverrideSnapshot {
-    pub local_revision: String,
-    pub system_config_revision: u64,
-    pub local: Vec<MetadataFile>,
-    pub system_config: Vec<MetadataFile>,
-}
-
-#[async_trait]
-pub(crate) trait MetadataOverrideLoader: Send + Sync {
-    async fn load(&self) -> Result<MetadataOverrideSnapshot, SettingsError>;
-}
-
-#[cfg(test)]
-pub(crate) struct StaticMetadataOverrideLoader {
-    snapshot: MetadataOverrideSnapshot,
-}
-
-#[cfg(test)]
-impl StaticMetadataOverrideLoader {
-    pub(crate) fn new(local: Vec<MetadataFile>, system_config: Vec<MetadataFile>) -> Self {
-        Self {
-            snapshot: MetadataOverrideSnapshot {
-                local,
-                system_config,
-                ..Default::default()
-            },
-        }
-    }
-}
-
-#[cfg(test)]
-#[async_trait]
-impl MetadataOverrideLoader for StaticMetadataOverrideLoader {
-    async fn load(&self) -> Result<MetadataOverrideSnapshot, SettingsError> {
-        Ok(self.snapshot.clone())
-    }
-}
-
-pub(crate) struct ProductionMetadataOverrideLoader {
-    local_root: PathBuf,
-    system_config_url: String,
-}
-
-impl ProductionMetadataOverrideLoader {
-    pub(crate) fn new(
-        buckyos_root: impl AsRef<Path>,
-        system_config_url: impl Into<String>,
-    ) -> Self {
-        Self {
-            local_root: buckyos_root.as_ref().join(LOCAL_METADATA_RELATIVE_DIR),
-            system_config_url: system_config_url.into(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn local_root(&self) -> &Path {
-        &self.local_root
-    }
-
-    async fn load_local(&self) -> Result<(String, Vec<MetadataFile>), SettingsError> {
-        let first = read_metadata_directory(&self.local_root, false).await?;
-        let second = read_metadata_directory(&self.local_root, false).await?;
-        if first != second {
-            return Err(SettingsError::MetadataSourceChanged(MetadataSource::Local));
-        }
-        let revision = metadata_content_revision(&first);
-        let files = parse_disk_metadata(first, MetadataSource::Local)?;
-        Ok((revision, files))
-    }
-
-    async fn load_system_config(&self) -> Result<(u64, Vec<MetadataFile>), SettingsError> {
-        let session_token = get_buckyos_api_runtime()
-            .map_err(|error| SettingsError::SystemConfig(error.to_string()))?
-            .get_session_token()
-            .await;
-        if session_token.is_empty() {
-            return Err(SettingsError::SystemConfig(
-                "AICC service credential is unavailable".to_string(),
-            ));
-        }
-        let client = SystemConfigClient::new(Some(&self.system_config_url), Some(&session_token));
-        let value = match client.get(SYSTEM_CONFIG_METADATA_KEY).await {
-            Ok(value) => value,
-            Err(SystemConfigError::KeyNotFound(_)) => return Ok((0, Vec::new())),
-            Err(error) => return Err(SettingsError::SystemConfig(error.to_string())),
-        };
-        Ok((value.version, parse_metadata(&value.value)?))
-    }
 }
 
 fn parse_metadata(contents: &str) -> Result<Vec<MetadataFile>, SettingsError> {
@@ -447,20 +366,6 @@ pub(crate) fn validate_persisted(key: &str, contents: &str) -> Result<(), Settin
     }
 }
 
-#[async_trait]
-impl MetadataOverrideLoader for ProductionMetadataOverrideLoader {
-    async fn load(&self) -> Result<MetadataOverrideSnapshot, SettingsError> {
-        let (local_revision, local) = self.load_local().await?;
-        let (system_config_revision, system_config) = self.load_system_config().await?;
-        Ok(MetadataOverrideSnapshot {
-            local_revision,
-            system_config_revision,
-            local,
-            system_config,
-        })
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SystemConfigMetadataDocument {
@@ -470,18 +375,22 @@ pub(crate) struct SystemConfigMetadataDocument {
     #[serde(default)]
     pub provider_rules: Vec<Value>,
     #[serde(default)]
+    pub provider_pricing: Vec<Value>,
+    #[serde(default)]
     pub known_providers: Vec<Value>,
+    #[serde(default)]
+    pub logical_trees: Vec<Value>,
 }
 
 impl SystemConfigMetadataDocument {
     fn into_files(self) -> Result<Vec<MetadataFile>, SettingsError> {
-        let mut files = Vec::with_capacity(
-            self.model_drivers.len() + self.provider_rules.len() + self.known_providers.len(),
-        );
+        let mut files = Vec::new();
         for (kind, documents) in [
             (CatalogKind::ModelDriver, self.model_drivers),
             (CatalogKind::ProviderRules, self.provider_rules),
+            (CatalogKind::ProviderPricing, self.provider_pricing),
             (CatalogKind::KnownProvider, self.known_providers),
+            (CatalogKind::LogicalTree, self.logical_trees),
         ] {
             for document in documents {
                 files.push(MetadataFile::parse(
@@ -502,10 +411,11 @@ struct DiskMetadataDocument {
     contents: Vec<u8>,
 }
 
+#[cfg(test)]
 pub(crate) fn load_builtin_metadata() -> Result<Vec<MetadataFile>, SettingsError> {
     let mut identities = BTreeSet::new();
     let mut files = Vec::with_capacity(BUILTIN_METADATA_DOCUMENTS.len());
-    for (kind, contents) in BUILTIN_METADATA_DOCUMENTS {
+    for (kind, _, contents) in BUILTIN_METADATA_DOCUMENTS {
         let file = MetadataFile::parse(MetadataSource::Builtin, *kind, contents.to_vec())?;
         let identity = file.identity();
         if !identities.insert(identity.clone()) {
@@ -528,7 +438,9 @@ async fn read_metadata_directory(
     for (directory, kind) in [
         ("models", CatalogKind::ModelDriver),
         ("providers", CatalogKind::ProviderRules),
+        ("pricing", CatalogKind::ProviderPricing),
         ("known-providers", CatalogKind::KnownProvider),
+        ("logical-tree", CatalogKind::LogicalTree),
     ] {
         let path = root.join(directory);
         let mut entries = match tokio::fs::read_dir(&path).await {
@@ -637,8 +549,14 @@ impl MetadataFile {
             CatalogKind::ProviderRules => {
                 serde_json::from_slice::<ProviderRulesCatalog>(&contents)?.provider_profile_id
             }
+            CatalogKind::ProviderPricing => {
+                serde_json::from_slice::<ProviderPricingCatalog>(&contents)?.provider_profile_id
+            }
             CatalogKind::KnownProvider => {
                 serde_json::from_slice::<KnownProviderCatalog>(&contents)?.catalog_id
+            }
+            CatalogKind::LogicalTree => {
+                serde_json::from_slice::<LogicalTreeCatalog>(&contents)?.catalog_id
             }
         };
         validate_id("catalog_id", &catalog_id)?;
@@ -654,6 +572,7 @@ impl MetadataFile {
         (self.kind, self.catalog_id.clone())
     }
 
+    #[cfg(test)]
     fn into_current_file(self) -> CurrentCatalogFile {
         CurrentCatalogFile {
             kind: self.kind,
@@ -662,32 +581,27 @@ impl MetadataFile {
     }
 }
 
+/// Whole-file selection by fixed priority, for tests that assemble a
+/// catalog from preinstalled files and local overrides without a feed.
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MetadataSources {
     pub builtin: Vec<MetadataFile>,
-    pub cloud: Vec<MetadataFile>,
     pub local: Vec<MetadataFile>,
     pub system_config: Vec<MetadataFile>,
 }
 
+#[cfg(test)]
 impl MetadataSources {
     pub(crate) fn resolve(self) -> Result<Vec<CurrentCatalogFile>, SettingsError> {
         let mut selected = BTreeMap::new();
         for (source, files) in [
             (MetadataSource::Builtin, self.builtin),
-            (MetadataSource::Cloud, self.cloud),
             (MetadataSource::Local, self.local),
             (MetadataSource::SystemConfig, self.system_config),
         ] {
             let mut identities = BTreeSet::new();
             for file in files {
-                if file.source != source {
-                    return Err(SettingsError::MetadataSourceMismatch {
-                        expected: source,
-                        actual: file.source,
-                        catalog_id: file.catalog_id,
-                    });
-                }
                 let identity = file.identity();
                 if !identities.insert(identity.clone()) {
                     return Err(SettingsError::DuplicateMetadataFile {
@@ -718,77 +632,14 @@ impl MetadataSources {
     }
 }
 
-#[async_trait]
-pub(crate) trait CloudMetadataSource: Send + Sync {
-    async fn target_seq(&self) -> Result<u64, SettingsError>;
-
-    async fn load_files(&self, target_seq: u64) -> Result<Vec<MetadataFile>, SettingsError>;
-}
-
+/// The metadata the runtime converges to.
 #[async_trait]
 pub(crate) trait RuntimeInputs: Send + Sync {
-    async fn metadata_target_seq(&self) -> Result<u64, SettingsError>;
+    /// The effective catalog; its target revision is the feed `generation`.
+    async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, SettingsError>;
 
-    async fn load_catalog(&self, target_seq: u64) -> Result<Arc<CatalogSnapshot>, SettingsError>;
-}
-
-pub(crate) struct MetadataSourceManager {
-    builtin: Vec<MetadataFile>,
-    overrides: Arc<dyn MetadataOverrideLoader>,
-    options: CatalogBuildOptions,
-}
-
-impl MetadataSourceManager {
-    pub(crate) fn new(
-        overrides: Arc<dyn MetadataOverrideLoader>,
-    ) -> Result<Arc<Self>, SettingsError> {
-        Ok(Arc::new(Self {
-            builtin: load_builtin_metadata()?,
-            overrides,
-            options: CatalogBuildOptions::default(),
-        }))
-    }
-
-    pub(crate) async fn build_snapshot(
-        &self,
-        target_seq: u64,
-        cloud: Vec<MetadataFile>,
-    ) -> Result<Arc<CatalogSnapshot>, SettingsError> {
-        let overrides = self.overrides.load().await?;
-        MetadataSources {
-            builtin: self.builtin.clone(),
-            cloud,
-            local: overrides.local,
-            system_config: overrides.system_config,
-        }
-        .build_snapshot(target_seq, &self.options)
-    }
-}
-
-pub(crate) struct ProductionRuntimeInputs {
-    sources: Arc<MetadataSourceManager>,
-    cloud: Arc<dyn CloudMetadataSource>,
-}
-
-impl ProductionRuntimeInputs {
-    pub(crate) fn new(
-        sources: Arc<MetadataSourceManager>,
-        cloud: Arc<dyn CloudMetadataSource>,
-    ) -> Arc<Self> {
-        Arc::new(Self { sources, cloud })
-    }
-}
-
-#[async_trait]
-impl RuntimeInputs for ProductionRuntimeInputs {
-    async fn metadata_target_seq(&self) -> Result<u64, SettingsError> {
-        self.cloud.target_seq().await
-    }
-
-    async fn load_catalog(&self, target_seq: u64) -> Result<Arc<CatalogSnapshot>, SettingsError> {
-        let cloud = self.cloud.load_files(target_seq).await?;
-        self.sources.build_snapshot(target_seq, cloud).await
-    }
+    /// Re-reads the local directory and system-config overrides.
+    async fn reload_local(&self) -> Result<(), SettingsError>;
 }
 
 #[cfg(test)]
@@ -972,11 +823,10 @@ mod tests {
             "schema_version": 2,
             "schema_revision": 0,
             "model_driver_id": id,
-            "revision_seq": revision,
             "required_features": [],
             "models": [],
             "patterns": [],
-            "defaults": {},
+            "defaults": {"parameter_scale": format!("r{revision}")},
             "specs": []
         })
     }
@@ -1006,7 +856,6 @@ mod tests {
                 "format": "buckyos.aicc.provider-rules-catalog",
                 "schema_version": 1,
                 "schema_revision": 0,
-                "revision_seq": 1,
                 "provider_profile_id": "vendor",
                 "models": [],
                 "patterns": [],
@@ -1022,7 +871,6 @@ mod tests {
                 "format": "buckyos.aicc.known-provider-catalog",
                 "schema_version": 1,
                 "schema_revision": 0,
-                "revision_seq": 1,
                 "catalog_id": "vendor",
                 "providers": []
             }))
@@ -1031,27 +879,25 @@ mod tests {
         .await
         .unwrap();
 
-        let loader =
-            ProductionMetadataOverrideLoader::new(temp.path(), "http://system-config.invalid");
-        assert_eq!(loader.local_root(), local_root);
-        let (first_revision, files) = loader.load_local().await.unwrap();
+        use config_feed::LocalLayer;
+        let loader = LocalDirectoryLayer::new(temp.path());
+        let (first_revision, files) = loader.load().await.unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(
-            files.iter().map(|file| file.kind).collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                CatalogKind::ModelDriver,
-                CatalogKind::ProviderRules,
-                CatalogKind::KnownProvider,
-            ])
+            files
+                .iter()
+                .map(|file| file.header.kind.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["model_driver", "provider_rules", "known_provider"])
         );
 
         tokio::fs::write(
-            loader.local_root().join("models/vendor.json"),
+            local_root.join("models/vendor.json"),
             serde_json::to_vec(&model_driver_document("vendor", 2)).unwrap(),
         )
         .await
         .unwrap();
-        let (second_revision, _) = loader.load_local().await.unwrap();
+        let (second_revision, _) = loader.load().await.unwrap();
         assert_ne!(first_revision, second_revision);
     }
 
@@ -1065,6 +911,7 @@ mod tests {
             ("models", CatalogKind::ModelDriver),
             ("providers", CatalogKind::ProviderRules),
             ("known-providers", CatalogKind::KnownProvider),
+            ("logical-tree", CatalogKind::LogicalTree),
         ] {
             for entry in std::fs::read_dir(source_root.join(directory)).unwrap() {
                 let path = entry.unwrap().path();
@@ -1092,6 +939,7 @@ mod tests {
                 CatalogKind::ModelDriver,
                 CatalogKind::ProviderRules,
                 CatalogKind::KnownProvider,
+                CatalogKind::LogicalTree,
             ])
         );
         let catalog = MetadataSources {
@@ -1106,6 +954,7 @@ mod tests {
         assert!(catalog.model_driver("openai").is_some());
         assert!(catalog.provider_rules("openai").is_some());
         assert!(catalog.known_provider("openai").is_some());
+        assert!(catalog.logical_tasks().is_some_and(|tasks| !tasks.is_empty()));
     }
 
     #[tokio::test]
@@ -1115,12 +964,9 @@ mod tests {
         tokio::fs::create_dir_all(local_root.join("nested"))
             .await
             .unwrap();
-        let loader =
-            ProductionMetadataOverrideLoader::new(temp.path(), "http://system-config.invalid");
-        assert!(matches!(
-            loader.load_local().await,
-            Err(SettingsError::InvalidMetadataPath { .. })
-        ));
+        use config_feed::LocalLayer;
+        let error = LocalDirectoryLayer::new(temp.path()).load().await.unwrap_err();
+        assert!(error.contains("invalid metadata path"), "{error}");
     }
 
     #[test]
@@ -1132,7 +978,6 @@ mod tests {
                 "format": "buckyos.aicc.provider-rules-catalog",
                 "schema_version": 1,
                 "schema_revision": 0,
-                "revision_seq": 1,
                 "provider_profile_id": "vendor",
                 "models": [],
                 "patterns": [],
@@ -1142,7 +987,6 @@ mod tests {
                 "format": "buckyos.aicc.known-provider-catalog",
                 "schema_version": 1,
                 "schema_revision": 0,
-                "revision_seq": 1,
                 "catalog_id": "vendor",
                 "providers": []
             }]
@@ -1164,7 +1008,6 @@ mod tests {
                 "schema_version": 2,
                 "schema_revision": 0,
                 "model_driver_id": id,
-                "revision_seq": revision,
                 "required_features": [],
                 "models": [],
                 "patterns": [],
@@ -1183,7 +1026,6 @@ mod tests {
                 model_driver(MetadataSource::Builtin, "openai", 1, "builtin"),
                 model_driver(MetadataSource::Builtin, "claude", 1, "builtin"),
             ],
-            cloud: vec![model_driver(MetadataSource::Cloud, "openai", 2, "cloud")],
             local: vec![model_driver(MetadataSource::Local, "openai", 3, "local")],
             system_config: vec![model_driver(
                 MetadataSource::SystemConfig,

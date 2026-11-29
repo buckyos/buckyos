@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 1,
   "model_driver_id": "minimax",
-  "revision_seq": 10,
   "required_features": [],
   "models": [
     {
@@ -477,5 +476,25 @@
     {
       "id": "minimax-standard"
     }
+  ],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "asr-1.0", "dimension": "amount"}},
+    {"id": "character", "base": {"model": "speech-2.8-hd", "dimension": "amount"}},
+    {"id": "image", "base": {"model": "image-01", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "MiniMax-M3.1-Flash", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "MiniMax-H3", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "MiniMax-H3", "group": "video_second", "unit": "video_second", "amount": 1.0, "rules": [{"amount": 1.6, "unit": "video_second", "when": {"/video/resolution": "2K"}}]},
+    {"id": "MiniMax-H3-Max", "group": "video_second", "unit": "video_second", "amount": 1.0, "rules": [{"amount": 0.66, "unit": "video_second", "when": {"/video/resolution": "480P"}}]},
+    {"id": "MiniMax-M3", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.42, "input_token": 2.1, "output_token": 8.4, "up_to": 524288}, {"cache_input_token": 0.84, "input_token": 4.2, "output_token": 16.8}]}},
+    {"id": "MiniMax-M3.1-Flash", "group": "token", "input_token": 1.0, "output_token": 4.0, "cache_input_token": 0.1},
+    {"id": "asr-1.0", "group": "audio_second", "unit": "audio_second", "amount": 1.0},
+    {"id": "image-01", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "image-01-live", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "speech-2.6-hd", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "speech-2.6-turbo", "group": "character", "unit": "character", "amount": 0.6},
+    {"id": "speech-2.8-hd", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "speech-2.8-turbo", "group": "character", "unit": "character", "amount": 0.571428571429}
   ]
 }

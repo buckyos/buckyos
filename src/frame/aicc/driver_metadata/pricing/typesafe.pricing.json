@@ -1,0 +1,19 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "typesafe",
+  "pricing_basis": [
+    {
+      "model_driver": "typesafe",
+      "group": "token",
+      "base_urls": [
+        "https://api.typesafe.ai/v1"
+      ],
+      "values": {
+        "USD": 0.042
+      },
+      "source_url": "https://docs.typesafe.ai/models",
+      "verified_at": "2026-09-25"
+    }
+  ]
+}

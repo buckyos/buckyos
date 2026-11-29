@@ -1,0 +1,43 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "fal",
+  "pricing_basis": [
+    {
+      "model_driver": "fal",
+      "group": "audio_second",
+      "base_urls": [
+        "https://queue.fal.run"
+      ],
+      "values": {
+        "USD": 0.001
+      },
+      "source_url": "https://fal.ai/models/fal-ai/deepfilternet3",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "fal",
+      "group": "megapixel",
+      "base_urls": [
+        "https://queue.fal.run"
+      ],
+      "values": {
+        "USD": 0.0008
+      },
+      "source_url": "https://fal.ai/models/fal-ai/video-upscaler",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "fal",
+      "group": "second",
+      "base_urls": [
+        "https://queue.fal.run"
+      ],
+      "values": {
+        "USD": 0.00111
+      },
+      "source_url": "https://fal.ai/models/fal-ai/esrgan",
+      "verified_at": "2026-09-26"
+    }
+  ]
+}

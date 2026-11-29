@@ -828,13 +828,7 @@ mod tests {
                 .display_name,
             "BuckyOS SN"
         );
-        assert_eq!(
-            catalog
-                .provider_rules(SN_PROVIDER_PROFILE_ID)
-                .unwrap()
-                .revision_seq,
-            19
-        );
+        assert!(catalog.provider_rules(SN_PROVIDER_PROFILE_ID).is_some());
         assert!(catalog.model_driver(SN_PROVIDER_PROFILE_ID).is_none());
         for driver in ["bytedance", "glm", "kimi", "mistral", "openai", "qwen"] {
             assert!(catalog.model_driver(driver).is_some(), "missing {driver}");
@@ -1504,12 +1498,13 @@ mod tests {
                 .server_default_routes
                 .insert("my-model".into(), BTreeSet::from([path.into()]));
             let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+            let (definitions, factory) = crate::service::default_logical_tree_for_test(&catalog);
             assert!(crate::model::ModelRegistry::build(
                 &catalog,
                 &[inventory.as_model_inventory()],
-                crate::service::issue666_test_definitions(),
+                definitions,
                 crate::model::RegistryLayers {
-                    factory: Some(&crate::service::issue666_test_overlay()),
+                    factory: Some(&factory),
                     ..Default::default()
                 }
             )
@@ -1527,12 +1522,13 @@ mod tests {
             .server_default_routes
             .insert("my-model".into(), BTreeSet::from(["llm.chat".into()]));
         let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+        let (definitions, factory) = crate::service::default_logical_tree_for_test(&catalog);
         assert!(crate::model::ModelRegistry::build(
             &catalog,
             &[inventory.as_model_inventory()],
-            crate::service::issue666_test_definitions(),
+            definitions,
             crate::model::RegistryLayers {
-                factory: Some(&crate::service::issue666_test_overlay()),
+                factory: Some(&factory),
                 ..Default::default()
             }
         )

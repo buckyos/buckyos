@@ -164,6 +164,7 @@ export class MockUsecaseWorld {
       fallback_llm_enabled: this.fallbackEnabled(context),
       can_edit: canEdit,
       rows: [...USECASES, FALLBACK_LLM].map((usecase) => this.row(context, usecase, viewer.admin)),
+      default_tree: { kind: 'preinstalled', iat: Math.floor(Date.UTC(2026, 11, 2) / 1000) },
     }
   }
 

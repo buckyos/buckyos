@@ -295,6 +295,17 @@ impl ProviderInstanceConfig {
                 }
             }
         }
+        if let Some(currency) = self
+            .instance_rules
+            .as_ref()
+            .and_then(|rules| rules.settlement_currency.as_deref())
+        {
+            if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+                return Err(ProviderError::InvalidConfiguration(
+                    "settlement_currency must be a three-letter uppercase currency".into(),
+                ));
+            }
+        }
         if let Some(provider_rules_id) = &self.provider_rules_id {
             validate_id("provider_rules_id", provider_rules_id)?;
         }
@@ -466,6 +477,11 @@ pub(crate) trait ProviderDiscovery: Send + Sync {
         Ok(())
     }
 
+    /// `discover` answers from the catalog without contacting the Provider.
+    fn discovers_locally(&self) -> bool {
+        false
+    }
+
     async fn discover(
         &self,
         context: &DiscoveryContext<'_>,
@@ -560,6 +576,10 @@ impl ProviderDiscovery for CatalogOnlyDiscovery {
         Ok(())
     }
 
+    fn discovers_locally(&self) -> bool {
+        true
+    }
+
     async fn discover(
         &self,
         _context: &DiscoveryContext<'_>,
@@ -597,7 +617,9 @@ pub(crate) fn catalog_only_inventory(
     Some(ProviderDiscoverySnapshot {
         revision: Some(format!(
             "catalog-{provider_profile_id}-{}",
-            rules.revision_seq
+            catalog
+                .item_iat(crate::catalog::CatalogKind::ProviderRules, provider_profile_id)
+                .unwrap_or(0)
         )),
         discovered_at_ms: 0,
         health: ProviderHealthState::Healthy,
@@ -608,8 +630,10 @@ pub(crate) fn catalog_only_inventory(
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PricingSource {
+    /// The Provider's own live price, from its discovery.
     Discovery,
-    ProviderRules,
+    /// The Model Driver's relative pricing times the Provider's price basis.
+    ProviderBasis,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -617,6 +641,18 @@ pub(crate) enum PricingSource {
 pub(crate) struct InventoryPricing {
     pub source: PricingSource,
     pub value: Pricing,
+    /// The basis entry of a `ProviderBasis` price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<crate::catalog::PricingBasisRef>,
+}
+
+/// Every URL the instance calls; a price basis must name all of them
+/// (a price belongs to the Provider URL, not to the Provider).
+fn pricing_endpoints(instance: &ProviderInstanceConfig) -> Vec<String> {
+    std::iter::once(&instance.base_url)
+        .chain(instance.operation_base_urls.values())
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -972,6 +1008,7 @@ impl InventoryBuilder {
         let mut filtered_capabilities = Vec::new();
         let mut unmatched_models = Vec::new();
         let mut unavailable_presets = Vec::new();
+        let pricing_endpoints = pricing_endpoints(instance);
 
         for mut discovered in discovery.models {
             if instance_rules
@@ -1068,7 +1105,26 @@ impl InventoryBuilder {
             let mut static_api_types = resolved.semantics.api_types.unwrap_or_default();
             let mut capabilities = resolved.semantics.capabilities.unwrap_or_default();
             let mut canonical_fields = resolved.semantics.canonical_fields.unwrap_or_default();
-            let mut pricing = None;
+            let pricing = match discovered.pricing.clone() {
+                Some(value) => Some(InventoryPricing {
+                    source: PricingSource::Discovery,
+                    value,
+                    basis: None,
+                }),
+                None => catalog
+                    .basis_pricing(
+                        &instance.provider_profile_id,
+                        &model_driver_id,
+                        &origin_model_id,
+                        &pricing_endpoints,
+                        instance_rules.settlement_currency.as_deref(),
+                    )
+                    .map(|(value, basis)| InventoryPricing {
+                        source: PricingSource::ProviderBasis,
+                        value,
+                        basis: Some(basis),
+                    }),
+            };
             let mut provider_rules_revision = None;
             let rule_adapter_id = provider_rule
                 .as_ref()
@@ -1078,40 +1134,13 @@ impl InventoryBuilder {
                 static_api_types = narrowed.api_types;
                 capabilities = narrowed.capabilities;
                 canonical_fields.extend(rule.action.canonical_fields.clone());
-                if let Some(value) = &rule.action.pricing {
-                    pricing = Some(InventoryPricing {
-                        source: PricingSource::ProviderRules,
-                        value: value.clone(),
-                    });
-                }
-                provider_rules_revision = Some(rule.catalog_revision_seq);
+                provider_rules_revision = rule.catalog_iat;
                 &rule.action.operations
             } else {
                 static EMPTY_OPERATIONS: std::sync::LazyLock<BTreeMap<String, String>> =
                     std::sync::LazyLock::new(BTreeMap::new);
                 &EMPTY_OPERATIONS
             };
-            if instance.provider_profile_id == "doubao"
-                && std::iter::once(&instance.base_url)
-                    .chain(instance.operation_base_urls.values())
-                    .any(|url| {
-                        reqwest::Url::parse(url)
-                            .ok()
-                            .is_some_and(|url| url.path().split('/').any(|part| part == "plan"))
-                    })
-            {
-                pricing = None;
-            }
-            if let Some(value) = discovered
-                .pricing
-                .clone()
-                .filter(|_| instance_rules.catalog.is_none() || pricing.is_none())
-            {
-                pricing = Some(InventoryPricing {
-                    source: PricingSource::Discovery,
-                    value,
-                });
-            }
 
             let discovered_api_types = discovered.api_types.as_ref().map(|items| {
                 items
@@ -1359,7 +1388,7 @@ impl InventoryBuilder {
                 deprecated: discovered.deprecated,
                 remote_methods: discovered.remote_methods,
                 pricing,
-                model_catalog_revision: Some(resolved.catalog_revision_seq),
+                model_catalog_revision: resolved.catalog_iat,
                 provider_rules_revision,
             });
         }

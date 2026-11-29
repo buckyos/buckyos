@@ -16,7 +16,6 @@ pub(crate) enum MatchRule {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DimensionType {
     String,
-    Version,
     JsonScalar,
 }
 
@@ -56,6 +55,8 @@ const PROVIDER_RULE_DIMENSIONS: &[DimensionSpec] = &[
 const REQUEST_DIMENSIONS: &[DimensionSpec] =
     &[string_dimension("api_type"), string_dimension("operation")];
 
+/// What selects a price basis for an instance: its connection and every
+/// endpoint it calls (`base_url`).
 const ROUTING_PROVIDER_DIMENSIONS: &[DimensionSpec] = &[
     string_dimension("provider_instance_name"),
     string_dimension("api_type"),
@@ -67,16 +68,6 @@ const ROUTING_MODEL_DIMENSIONS: &[DimensionSpec] = &[
     string_dimension("exact_model"),
     string_dimension("api_type"),
     string_dimension("logical_path"),
-];
-
-const RELEASE_TRACK_DIMENSIONS: &[DimensionSpec] = &[
-    DimensionSpec {
-        name: "client_version",
-        value_type: DimensionType::Version,
-        allow_range: true,
-    },
-    string_dimension("update_channel"),
-    string_dimension("rollout_group"),
 ];
 
 const fn string_dimension(name: &'static str) -> DimensionSpec {
@@ -128,13 +119,6 @@ pub(crate) const ROUTING_MODEL_MATCH_SCHEMA: MatchSchema = MatchSchema {
     name: "routing_model_scope",
     primary_dimension: Some("exact_model"),
     dimensions: ROUTING_MODEL_DIMENSIONS,
-    allow_json_pointer_dimensions: false,
-};
-
-pub(crate) const RELEASE_TRACK_MATCH_SCHEMA: MatchSchema = MatchSchema {
-    name: "release_track",
-    primary_dimension: Some("client_version"),
-    dimensions: RELEASE_TRACK_DIMENSIONS,
     allow_json_pointer_dimensions: false,
 };
 
@@ -344,7 +328,7 @@ fn compile_scalar(
     value_type: DimensionType,
 ) -> Result<CompiledScalar, MatchCompileErrorKind> {
     match (value_type, value) {
-        (DimensionType::String | DimensionType::Version, Value::String(value)) => {
+        (DimensionType::String, Value::String(value)) => {
             Ok(CompiledScalar::String(CompiledGlob::compile(value)?))
         }
         (DimensionType::JsonScalar, Value::String(value)) => {
@@ -370,7 +354,6 @@ struct CompiledRange {
 #[derive(Clone, Debug)]
 enum RangeBound {
     Number(serde_json::Number),
-    Version(ParsedVersion),
 }
 
 impl RangeBound {
@@ -379,10 +362,6 @@ impl RangeBound {
             Self::Number(expected) => actual
                 .as_number()
                 .and_then(|actual| compare_numbers(actual, expected)),
-            Self::Version(expected) => actual
-                .as_str()
-                .and_then(|actual| ParsedVersion::parse(actual).ok())
-                .map(|actual| actual.cmp(expected)),
         }
     }
 }
@@ -427,7 +406,6 @@ fn compile_range(
     }
 
     let range_type = match value_type {
-        DimensionType::Version => RangeType::Version,
         DimensionType::JsonScalar => RangeType::Number,
         _ => return Err(MatchCompileErrorKind::RangeNotAllowed),
     };
@@ -445,8 +423,6 @@ fn compile_range(
     if let (Some(min), Some(max)) = (&min, &max) {
         let ordering = match (min, max) {
             (RangeBound::Number(min), RangeBound::Number(max)) => compare_numbers(min, max),
-            (RangeBound::Version(min), RangeBound::Version(max)) => Some(min.cmp(max)),
-            _ => None,
         };
         if !matches!(ordering, Some(Ordering::Less | Ordering::Equal)) {
             return Err(MatchCompileErrorKind::ReversedRange);
@@ -464,7 +440,6 @@ fn compile_range(
 #[derive(Clone, Copy)]
 enum RangeType {
     Number,
-    Version,
 }
 
 fn compile_range_bound(
@@ -476,9 +451,6 @@ fn compile_range_bound(
             .as_f64()
             .map(|_| RangeBound::Number(value.clone()))
             .ok_or(MatchCompileErrorKind::InvalidRangeBound),
-        (RangeType::Version, Value::String(value)) => ParsedVersion::parse(value)
-            .map(RangeBound::Version)
-            .map_err(|_| MatchCompileErrorKind::InvalidRangeBound),
         _ => Err(MatchCompileErrorKind::InvalidRangeBound),
     }
 }
@@ -592,122 +564,6 @@ impl CompiledGlob {
         }
         token_index == self.tokens.len()
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ParsedVersion {
-    core: Vec<u64>,
-    prerelease: Option<Vec<VersionIdentifier>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum VersionIdentifier {
-    Numeric(u64),
-    Text(String),
-}
-
-impl ParsedVersion {
-    fn parse(input: &str) -> Result<Self, ()> {
-        let (without_build, build) = input
-            .split_once('+')
-            .map_or((input, None), |(version, build)| (version, Some(build)));
-        if input.is_empty()
-            || without_build.contains('+')
-            || build.is_some_and(|build| !valid_version_identifiers(build))
-        {
-            return Err(());
-        }
-        let (core, prerelease) = without_build
-            .split_once('-')
-            .map_or((without_build, None), |(core, prerelease)| {
-                (core, Some(prerelease))
-            });
-        let core = core
-            .split('.')
-            .map(|part| {
-                (!part.is_empty())
-                    .then(|| part.parse::<u64>().ok())
-                    .flatten()
-                    .ok_or(())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if core.is_empty() {
-            return Err(());
-        }
-        let prerelease = prerelease
-            .map(|value| {
-                if !valid_version_identifiers(value) {
-                    return Err(());
-                }
-                value
-                    .split('.')
-                    .map(|part| {
-                        Ok(part.parse::<u64>().map_or_else(
-                            |_| VersionIdentifier::Text(part.to_owned()),
-                            VersionIdentifier::Numeric,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        Ok(Self { core, prerelease })
-    }
-}
-
-fn valid_version_identifiers(value: &str) -> bool {
-    !value.is_empty()
-        && value.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
-        })
-}
-
-impl Ord for ParsedVersion {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let core_length = self.core.len().max(other.core.len());
-        for index in 0..core_length {
-            let ordering = self
-                .core
-                .get(index)
-                .copied()
-                .unwrap_or(0)
-                .cmp(&other.core.get(index).copied().unwrap_or(0));
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-        }
-        match (&self.prerelease, &other.prerelease) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(left), Some(right)) => compare_prerelease(left, right),
-        }
-    }
-}
-
-impl PartialOrd for ParsedVersion {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-fn compare_prerelease(left: &[VersionIdentifier], right: &[VersionIdentifier]) -> Ordering {
-    for (left, right) in left.iter().zip(right) {
-        let ordering = match (left, right) {
-            (VersionIdentifier::Numeric(left), VersionIdentifier::Numeric(right)) => {
-                left.cmp(right)
-            }
-            (VersionIdentifier::Numeric(_), VersionIdentifier::Text(_)) => Ordering::Less,
-            (VersionIdentifier::Text(_), VersionIdentifier::Numeric(_)) => Ordering::Greater,
-            (VersionIdentifier::Text(left), VersionIdentifier::Text(right)) => left.cmp(right),
-        };
-        if ordering != Ordering::Equal {
-            return ordering;
-        }
-    }
-    left.len().cmp(&right.len())
 }
 
 impl MatchCompileError {
@@ -937,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn number_and_version_ranges_observe_inclusive_boundaries() {
+    fn number_ranges_observe_inclusive_boundaries() {
         let number = compile(
             json!({"/duration": {"min": 2, "max": 4, "include_max": false}}),
             &REQUEST_RULE_MATCH_SCHEMA,
@@ -945,24 +801,6 @@ mod tests {
         .unwrap();
         assert!(number.matches(&context(&[("/duration", json!(2))])));
         assert!(!number.matches(&context(&[("/duration", json!(4))])));
-
-        let version = compile(
-            json!({"client_version": {"min": "2.2.0-beta.1", "max": "2.3.0", "include_max": false}}),
-            &RELEASE_TRACK_MATCH_SCHEMA,
-        )
-        .unwrap();
-        assert!(version.matches(&context(&[("client_version", json!("2.2.0"))])));
-        assert!(!version.matches(&context(&[("client_version", json!("2.3.0"))])));
-        assert!(!version.matches(&context(&[("client_version", json!("invalid"))])));
-        assert_eq!(
-            compile(
-                json!({"client_version": {"min": "2.2.0+"}}),
-                &RELEASE_TRACK_MATCH_SCHEMA,
-            )
-            .unwrap_err()
-            .kind,
-            MatchCompileErrorKind::InvalidRangeBound
-        );
 
         let large_integer = compile(
             json!({"/tokens": {"min": 9007199254740993_u64}}),
@@ -1048,11 +886,6 @@ mod tests {
                 &PRICING_RULE_MATCH_SCHEMA,
                 json!({"/model": "gpt-*"}),
                 "/model",
-            ),
-            (
-                &RELEASE_TRACK_MATCH_SCHEMA,
-                json!("gpt-*"),
-                "client_version",
             ),
         ];
         for (schema, rule, dimension) in cases {

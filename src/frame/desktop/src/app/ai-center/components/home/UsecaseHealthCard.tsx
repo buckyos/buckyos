@@ -44,7 +44,7 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
   const providers = useProviders()
   const { data: table } = useUsecaseTable('self')
   const { data: events } = useSWR(['aicc-events', store, version], () => store.listEvents(50), { refreshInterval: 30000, keepPreviousData: true })
-  const rows = (table?.rows ?? []).filter((row) => row.usecase !== FALLBACK_LLM)
+  const rows = (table?.rows ?? []).filter((row) => row.usecase !== FALLBACK_LLM && !row.removed)
   const uncovered = rows.filter((row) => row.coverage !== 'covered')
   const servedByFallback = uncovered.filter((row) => row.coverage === 'fallback_llm').length
   const faulty = providers.filter((provider) => provider.config.marked_faulty)

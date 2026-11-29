@@ -1,6 +1,6 @@
 use buckyos_api::{AiccEventLevel, AiccRoutingCommand, AiccRoutingCommandStatus, AiccSystemEvent};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use super::inference::now_ms;
@@ -20,6 +20,10 @@ pub(crate) const EVENT_PROVIDER_MARKED_FAULTY: &str = "provider_marked_faulty";
 pub(crate) const EVENT_PROVIDER_FAULT_CLEARED: &str = "provider_fault_cleared";
 pub(crate) const EVENT_USECASE_MODEL_MISSING: &str = "usecase_model_missing";
 pub(crate) const EVENT_USECASE_MODEL_RECOVERED: &str = "usecase_model_recovered";
+pub(crate) const EVENT_LOGICAL_REFERENCE_DANGLING: &str = "logical_reference_dangling";
+pub(crate) const EVENT_LOGICAL_REFERENCE_RECOVERED: &str = "logical_reference_recovered";
+pub(crate) const EVENT_USECASE_REMOVED: &str = "usecase_removed";
+pub(crate) const EVENT_USECASE_RESTORED: &str = "usecase_restored";
 
 #[derive(Default)]
 struct EventLogState {
@@ -29,6 +33,11 @@ struct EventLogState {
     build_error: Option<String>,
     /// Zone-layer usecase → model that is in no inventory.
     missing_models: BTreeMap<String, String>,
+    /// `path/item` of a logical tree item → the specification it names
+    /// that no Model Driver declares.
+    dangling: BTreeMap<String, String>,
+    /// Zone-layer usecases the logical tree no longer has.
+    removed_usecases: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -132,6 +141,92 @@ impl AiccEventLog {
             );
         }
         state.missing_models = missing;
+    }
+
+    /// Report once when a default logical tree item names a specification
+    /// no Model Driver declares (the item is left out of the registry), and
+    /// once when it applies again.
+    pub(crate) fn observe_dangling_references(
+        &self,
+        dangling: &[super::model_defaults::DanglingReference],
+    ) {
+        let mut state = self.state.lock().expect("event log lock");
+        let current = dangling
+            .iter()
+            .map(|reference| {
+                (
+                    format!("{}/{}", reference.path, reference.item),
+                    reference.target.clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let recovered = state
+            .dangling
+            .iter()
+            .filter(|(key, target)| current.get(*key) != Some(target))
+            .map(|(key, target)| (key.clone(), target.clone()))
+            .collect::<Vec<_>>();
+        for (key, target) in recovered {
+            push_event(
+                &mut state,
+                AiccEventLevel::Info,
+                EVENT_LOGICAL_REFERENCE_RECOVERED,
+                format!("logical tree item {key} applies again"),
+                json!({ "item": key, "target": target }),
+            );
+        }
+        for (key, target) in &current {
+            if state.dangling.get(key) == Some(target) {
+                continue;
+            }
+            push_event(
+                &mut state,
+                AiccEventLevel::Warning,
+                EVENT_LOGICAL_REFERENCE_DANGLING,
+                format!(
+                    "logical tree item {key} names {target}, which no Model Driver declares; the item is ignored"
+                ),
+                json!({ "item": key, "target": target }),
+            );
+        }
+        state.dangling = current;
+    }
+
+    /// Report once when a usecase the Zone default configures is no longer
+    /// in the logical tree, and once when it is back. The configuration is
+    /// kept either way.
+    pub(crate) fn observe_removed_usecases(&self, removed: BTreeSet<String>) {
+        let mut state = self.state.lock().expect("event log lock");
+        let restored = state
+            .removed_usecases
+            .difference(&removed)
+            .cloned()
+            .collect::<Vec<_>>();
+        for usecase in restored {
+            push_event(
+                &mut state,
+                AiccEventLevel::Info,
+                EVENT_USECASE_RESTORED,
+                format!("usecase {usecase} is in the logical tree again"),
+                json!({ "usecase": usecase }),
+            );
+        }
+        let new = removed
+            .difference(&state.removed_usecases)
+            .cloned()
+            .collect::<Vec<_>>();
+        for usecase in new {
+            push_event(
+                &mut state,
+                AiccEventLevel::Warning,
+                EVENT_USECASE_REMOVED,
+                format!(
+                    "usecase {usecase} is no longer in the logical tree; its settings are kept"
+                ),
+                json!({ "usecase": usecase }),
+            );
+        }
+        state.removed_usecases = removed;
     }
 
     /// A model started failing or recovered (reported once per period).
@@ -248,6 +343,41 @@ mod tests {
         let (events, active) = log.list(10);
         assert_eq!(events[0].kind, EVENT_ROUTING_COMMAND_RECOVERED);
         assert!(active.is_empty());
+    }
+
+    #[test]
+    fn dangling_references_and_removed_usecases_are_reported_once_and_recover() {
+        let log = AiccEventLog::default();
+        let dangling = [super::super::model_defaults::DanglingReference {
+            path: "llm.chat".into(),
+            item: "grok".into(),
+            target: "llm.grok-standard".into(),
+        }];
+        log.observe_dangling_references(&dangling);
+        log.observe_dangling_references(&dangling);
+        log.observe_removed_usecases(BTreeSet::from(["llm.poetry".to_string()]));
+        log.observe_removed_usecases(BTreeSet::from(["llm.poetry".to_string()]));
+        let (events, active) = log.list(10);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![EVENT_USECASE_REMOVED, EVENT_LOGICAL_REFERENCE_DANGLING]
+        );
+        assert_eq!(events[1].details["item"], "llm.chat/grok");
+        assert!(active.is_empty());
+
+        log.observe_dangling_references(&[]);
+        log.observe_removed_usecases(BTreeSet::new());
+        let (events, _) = log.list(2);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![EVENT_USECASE_RESTORED, EVENT_LOGICAL_REFERENCE_RECOVERED]
+        );
     }
 
     #[test]

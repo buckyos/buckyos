@@ -2,7 +2,7 @@ import { decisionInput, assertDecisionResult } from "./decision.ts";
 import { T15_PROVIDER_DISCOVERY_CONTRACTS } from "./t15_mock_provider.ts";
 import {firstReusableResource} from "./payloads.ts";
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildFinancialReport } from "./finance.ts";
@@ -13,18 +13,28 @@ import {
   openAiccArtifact,
   type RpcClient,
 } from "./gateway.ts";
+import { buildT15OpenAiRulesItems } from "./config_feed_cases.ts";
 import {
-  buildT15OpenAiRules,
-  t15OpenAiTombstone,
-} from "./cloud_update_cases.ts";
-import { CloudUpdateFixtureService } from "./cloud_update_fixture_service.ts";
+  ConfigFeedCli,
+  createFeedWorkRoot,
+  FeedPublisher,
+  StaticFeedServer,
+  testPublisherDid,
+} from "./config_feed_fixture_service.ts";
 import {
-  backupCloudUpdateConfig,
-  isolateCloudMetadataOverrides,
-  disableCloudUpdate,
-  setCloudUpdateSource,
-  waitCloudUpdateConverged,
-} from "./cloud_update_transaction.ts";
+  controlPanelClient,
+  ControlPanelFeedSettings,
+  expectSnapshotTaken,
+  type FeedSettingsWriter,
+  isFromPublisher,
+  isolateMetadataOverrides,
+  LOCAL_METADATA_RELATIVE_DIR,
+  LocalTestFileSettings,
+  metadataFeedCheckNow,
+  metadataItems,
+  requireItem,
+  waitMetadataConverged,
+} from "./config_feed_transaction.ts";
 import { validateCaseManifest, validateProviderBaseline } from "./manifest.ts";
 import {
   buildT15Manifest,
@@ -67,11 +77,15 @@ type Options = {
   reportDir: string;
   timeoutMs: number;
   providerMinIntervalMs: number;
-  ndnGatewayBinary: string;
-  ndnNamedStoreConfigPath: string;
-  ndnGatewayControlUrl: string;
-  ndnSystemRoot: string;
-  cloudCacheRoot: string;
+  /** `$BUCKYOS_ROOT` of the AICC node: local metadata overrides and `etc/config_feed/local.json`. */
+  systemRoot: string;
+  /** Where the test publisher and source are registered (`AICC_CONFIG_FEED_SETTINGS`). */
+  configFeedSettings: "local_test" | "control_panel";
+  configFeedBindHost: string;
+  /** The host AICC uses to reach the static feed server. */
+  configFeedPublicHost: string;
+  /** A built `config-feed` binary; empty runs it with `cargo run` in `src/`. */
+  configFeedBinary: string;
 };
 
 type CaseResult = {
@@ -153,16 +167,21 @@ function options(args: string[]): Options {
     reportDir: "reports/acceptance",
     timeoutMs: 120_000,
     providerMinIntervalMs: 50,
-    ndnGatewayBinary: process.env.AICC_NDN_GATEWAY_BINARY ??
-      "/opt/buckyos/bin/cyfs-gateway/cyfs_gateway",
-    ndnNamedStoreConfigPath: process.env.AICC_NDN_NAMED_STORE_CONFIG ??
-      "/opt/buckyos/storage/named_store.json",
-    ndnGatewayControlUrl: process.env.AICC_NDN_GATEWAY_CONTROL_URL ??
-      "http://127.0.0.1:13451",
-    ndnSystemRoot: process.env.AICC_NDN_SYSTEM_ROOT ?? "/opt/buckyos",
-    cloudCacheRoot: process.env.AICC_CLOUD_CACHE_ROOT ??
-      "/opt/buckyos/data/aicc/driver_metadata/cloud",
+    systemRoot: process.env.AICC_SYSTEM_ROOT ?? "/opt/buckyos",
+    configFeedSettings: process.env.AICC_CONFIG_FEED_SETTINGS === "control_panel"
+      ? "control_panel"
+      : "local_test",
+    configFeedBindHost: process.env.AICC_CONFIG_FEED_BIND_HOST ?? "127.0.0.1",
+    configFeedPublicHost: process.env.AICC_CONFIG_FEED_PUBLIC_HOST ??
+      process.env.AICC_CONFIG_FEED_BIND_HOST ?? "127.0.0.1",
+    configFeedBinary: process.env.AICC_CONFIG_FEED_BIN ?? "",
   };
+  if (
+    process.env.AICC_CONFIG_FEED_SETTINGS &&
+    !["local_test", "control_panel"].includes(process.env.AICC_CONFIG_FEED_SETTINGS)
+  ) {
+    throw new Error("AICC_CONFIG_FEED_SETTINGS must be local_test or control_panel");
+  }
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--") continue;
@@ -1744,14 +1763,14 @@ async function executeCase(
   if (expectedVariantModel) {
     diagnostics.push(...variantWireDiagnostics(expectedVariantModel,testCase.expected_provider_options ?? {},requests));
   }
-  if (testCase.tags.includes("cloud_update")) {
+  if (testCase.tags.includes("config_feed")) {
     const body = requests.at(-1)?.body;
     const record = body && typeof body === "object" && !Array.isArray(body)
       ? body as Record<string, unknown>
       : {};
     if (record.service_tier !== "default") {
       diagnostics.push(
-        `cloud Provider Rules did not lower service_tier=default: ${
+        `subscribed Provider Rules did not lower service_tier=default: ${
           JSON.stringify(record.service_tier)
         }`,
       );
@@ -2427,15 +2446,16 @@ async function main(): Promise<void> {
   let session: GatewaySession | undefined;
   let fatalError: unknown;
   let phase = "startup";
-  const cloudCaseId = "t1.5.openai.openai.responses.v1.llm.cloud-update";
-  const cloudCaseRequested = selectedProviders.has("openai") &&
-    (input.caseIds.length === 0 || input.caseIds.includes(cloudCaseId));
-  let cloudFixture: CloudUpdateFixtureService | undefined;
-  let cloudAdmin: RpcClient | undefined;
-  let cloudSystemConfig: RpcClient | undefined;
-  let restoreCloudConfig:
-    | ((refreshedSystemConfig?: RpcClient) => Promise<void>)
-    | undefined;
+  const feedCaseId = "t1.5.openai.openai.responses.v1.llm.config-feed";
+  const feedCaseRequested = selectedProviders.has("openai") &&
+    (input.caseIds.length === 0 || input.caseIds.includes(feedCaseId));
+  let feedAdmin: RpcClient | undefined;
+  let feedSystemConfig: RpcClient | undefined;
+  let feedWork: string | undefined;
+  let feedServer: StaticFeedServer | undefined;
+  let feedPublisher: FeedPublisher | undefined;
+  let feedSettings: FeedSettingsWriter | undefined;
+  let feedUrl = "";
   let restoreMetadataOverrides:
     | ((refreshedSystemConfig?: RpcClient) => Promise<void>)
     | undefined;
@@ -2444,9 +2464,22 @@ async function main(): Promise<void> {
     | undefined;
   let namedObjectSystemConfig: RpcClient | undefined;
   let namedObjectAicc: RpcClient | undefined;
-  let cloudRevision = 0;
-  let cloudCleanupRevision = 0;
-  let cloudActive = false;
+  let feedActive = false;
+  /** Drops the test publisher and pulls once, so the preinstalled OpenAI rules come back. */
+  const revertFeed = async (instance?: string) => {
+    await feedSettings!.restore();
+    const { report } = await metadataFeedCheckNow(feedAdmin!);
+    if (report.compose_error) throw new Error(`closing compose failed: ${report.compose_error}`);
+    if (instance) {
+      await feedAdmin!.call("provider.refresh_models", { provider_instance_name: instance });
+    }
+    await waitMetadataConverged(feedAdmin!, report.generation, input.timeoutMs);
+    const rules = requireItem(await metadataItems(feedAdmin!), "provider_rules", "openai");
+    if (isFromPublisher(rules, feedPublisher!.did)) {
+      throw new Error("the test publisher still provides provider_rules/openai");
+    }
+    feedActive = false;
+  };
   try {
     await waitMock(input.mockControlUrl);
     session = await loginGateway({
@@ -2471,34 +2504,30 @@ async function main(): Promise<void> {
         baseUrl: input.publicNamedObjectBaseUrl,
       });
     }
-    if (cloudCaseRequested) {
-      cloudAdmin = session.aicc;
-      cloudSystemConfig = sudoSystemConfig;
-      restoreCloudConfig = await backupCloudUpdateConfig(sudoSystemConfig);
-      const cloudView = await cloudAdmin.call(
-        "driver_metadata_update.get",
-        {},
-      ) as { metadata_target_seq?: unknown };
-      const currentSeq = typeof cloudView.metadata_target_seq === "number"
-        ? cloudView.metadata_target_seq
-        : 1;
-      cloudRevision = Math.max(Date.now(), currentSeq + 10);
-      cloudCleanupRevision = cloudRevision + 1;
-      restoreMetadataOverrides = await isolateCloudMetadataOverrides({
+    if (feedCaseRequested) {
+      feedAdmin = session.aicc;
+      feedSystemConfig = sudoSystemConfig;
+      restoreMetadataOverrides = await isolateMetadataOverrides({
         systemConfig: sudoSystemConfig,
-        localRoot: join(input.ndnSystemRoot, "etc/aicc/driver_metadata/local"),
-        catalogs: await buildT15OpenAiRules(cloudRevision),
+        localRoot: join(input.systemRoot, LOCAL_METADATA_RELATIVE_DIR),
+        items: await buildT15OpenAiRulesItems(),
       });
-      await cloudAdmin.call("service.reload_settings", {});
-      cloudFixture = await CloudUpdateFixtureService.start({
-        gatewayUrl: input.gatewayUrl,
-        sessionToken: session.sessionToken,
-        runId,
-        gatewayBinary: input.ndnGatewayBinary,
-        namedStoreConfigPath: input.ndnNamedStoreConfigPath,
-        gatewayControlUrl: input.ndnGatewayControlUrl,
-        systemRoot: input.ndnSystemRoot,
+      await feedAdmin.call("service.reload_settings", {});
+      feedWork = await createFeedWorkRoot(runId);
+      feedPublisher = await FeedPublisher.create({
+        cli: new ConfigFeedCli({ binary: input.configFeedBinary || undefined }),
+        workRoot: feedWork,
+        name: "t15",
+        did: testPublisherDid(runId, "t15"),
       });
+      feedServer = await StaticFeedServer.start({
+        bindHost: input.configFeedBindHost,
+        publicHost: input.configFeedPublicHost,
+      });
+      feedUrl = feedServer.mount("t15", feedPublisher.feedRoot);
+      feedSettings = input.configFeedSettings === "control_panel"
+        ? await ControlPanelFeedSettings.open(await controlPanelClient(input.gatewayUrl, session.sessionToken))
+        : await LocalTestFileSettings.open(input.systemRoot);
     }
     process.stdout.write(`${
       JSON.stringify(
@@ -2604,14 +2633,11 @@ async function main(): Promise<void> {
             testCase.provider_instance = instance;
             testCase.expected_provider_instance = instance;
             let effectiveInventory = inventory;
-            if (testCase.tags.includes("cloud_update")) {
-              if (!cloudFixture || !cloudAdmin) {
-                throw new Error("cloud update fixture was not initialized");
+            if (testCase.tags.includes("config_feed")) {
+              if (!feedPublisher || !feedAdmin || !feedSettings) {
+                throw new Error("config feed fixture was not initialized");
               }
-              const release = await cloudFixture.publish({
-                revisionSeq: cloudRevision,
-                files: await buildT15OpenAiRules(cloudRevision),
-              }).catch((error: unknown) => {
+              const release = await feedPublisher.publish(await buildT15OpenAiRulesItems()).catch((error: unknown) => {
                 results.push({
                   case_id: testCase.case_id,
                   provider_driver: driver,
@@ -2621,7 +2647,7 @@ async function main(): Promise<void> {
                   protocol_contract_id: testCase.protocol_contract_id,
                   scenario: testCase.mock_scenario ?? null,
                   status: "failed",
-                  diagnostic: `cloud fixture publish failed: ${String(error)}`,
+                  diagnostic: `config-feed publish failed: ${String(error)}`,
                   captured_requests: 0,
                   started_at: new Date().toISOString(),
                   elapsed_ms: 0,
@@ -2629,33 +2655,26 @@ async function main(): Promise<void> {
                 return undefined;
               });
               if (!release) continue;
-              await setCloudUpdateSource(cloudAdmin, release.sourceUrl);
+              await feedSettings.apply({
+                publishers: [feedPublisher.entry],
+                sources: [{ url: feedUrl, interval_secs: 3600 }],
+              });
+              feedActive = true;
+              const checked = await metadataFeedCheckNow(feedAdmin);
+              expectSnapshotTaken(checked, feedUrl, feedPublisher.did, release.iat);
               await session!.aicc.call("provider.refresh_models", {
                 provider_instance_name: instance,
               });
-              await waitCloudUpdateConverged(
-                cloudAdmin,
-                cloudRevision,
+              await waitMetadataConverged(
+                feedAdmin,
+                checked.report.generation,
                 input.timeoutMs,
               );
-              cloudActive = true;
-              const cacheState = JSON.parse(
-                await readFile(
-                  join(
-                    input.cloudCacheRoot,
-                    "revisions",
-                    String(cloudRevision),
-                    "state.json",
-                  ),
-                  "utf8",
-                ),
-              ) as { target_seq?: unknown; files?: unknown[] };
-              if (
-                cacheState.target_seq !== cloudRevision ||
-                cacheState.files?.length !== 1
-              ) {
+              const rules = requireItem(await metadataItems(feedAdmin), "provider_rules", "openai");
+              const published = release.items.find((item) => item.kind === "provider_rules" && item.id === "openai");
+              if (!isFromPublisher(rules, feedPublisher.did) || rules.obj_id !== published?.obj_id) {
                 throw new Error(
-                  `T1.5 cloud Provider Rules revision ${cloudRevision} was not committed to cache`,
+                  `T1.5 subscribed Provider Rules are not in effect: ${JSON.stringify(rules)}`,
                 );
               }
               effectiveInventory = await waitInventory(
@@ -2759,21 +2778,8 @@ async function main(): Promise<void> {
                 }
               }
             }
-            if (testCase.tags.includes("cloud_update")) {
-              const cleanup = await cloudFixture!.publish({
-                revisionSeq: cloudCleanupRevision,
-                files: [],
-                tombstones: t15OpenAiTombstone(cloudCleanupRevision),
-              });
-              await setCloudUpdateSource(cloudAdmin!, cleanup.sourceUrl);
-              await session!.aicc.call("provider.refresh_models", {
-                provider_instance_name: instance,
-              });
-              await waitCloudUpdateConverged(
-                cloudAdmin!,
-                cloudCleanupRevision,
-                input.timeoutMs,
-              );
+            if (testCase.tags.includes("config_feed")) {
+              await revertFeed(instance);
               providerInventories.set(
                 driver,
                 await refreshProviderInventory(
@@ -2786,7 +2792,6 @@ async function main(): Promise<void> {
                   input.timeoutMs,
                 ),
               );
-              cloudActive = false;
             }
           }
         },
@@ -3060,8 +3065,8 @@ async function main(): Promise<void> {
           password: input.password,
           appId: input.appId,
         });
-        cloudAdmin = session.aicc;
-        cloudSystemConfig = await loginRefreshingSudoSystemConfig({
+        feedAdmin = session.aicc;
+        feedSystemConfig = await loginRefreshingSudoSystemConfig({
           gatewayUrl: input.gatewayUrl,
           username: input.username,
           password: input.password,
@@ -3097,8 +3102,8 @@ async function main(): Promise<void> {
         }
       }
     }
-    const restoreSystemConfig = cloudSystemConfig ?? namedObjectSystemConfig;
-    const restoreAicc = cloudAdmin ?? namedObjectAicc;
+    const restoreSystemConfig = feedSystemConfig ?? namedObjectSystemConfig;
+    const restoreAicc = feedAdmin ?? namedObjectAicc;
     if (restoreNamedObjectSettings && restoreSystemConfig && restoreAicc) {
       await restoreNamedObjectSettings(restoreSystemConfig, restoreAicc).catch(
         (error) =>
@@ -3115,103 +3120,46 @@ async function main(): Promise<void> {
           }),
       );
     }
-    if (cloudFixture && cloudAdmin) {
-      let shouldRemoveCloudRules = cloudActive;
-      if (!shouldRemoveCloudRules) {
-        try {
-          const view = await cloudAdmin.call(
-            "driver_metadata_update.get",
-            {},
-          ) as { active_revision?: unknown };
-          shouldRemoveCloudRules = view.active_revision === cloudRevision;
-        } catch {
-        }
+    const cleanupFailure = (caseId: string, method: string, error: unknown) =>
+      results.push({
+        case_id: caseId,
+        provider_driver: null,
+        method,
+        scenario: null,
+        status: "failed",
+        diagnostic: String(error),
+        captured_requests: 0,
+        started_at: new Date().toISOString(),
+        elapsed_ms: 0,
+      });
+    if (feedSettings && feedAdmin) {
+      // The case reverts by itself; this covers a failure in between.
+      if (feedActive) {
+        await revertFeed().catch((error) =>
+          cleanupFailure("t1.5.cleanup.config-feed", "metadata_feed.check_now", error)
+        );
+      } else {
+        await feedSettings.restore().catch((error) =>
+          cleanupFailure("t1.5.cleanup.config-feed-settings", feedSettings!.description, error)
+        );
       }
-      if (shouldRemoveCloudRules) {
-        try {
-          const cleanup = await cloudFixture.publish({
-            revisionSeq: cloudCleanupRevision,
-            files: [],
-            tombstones: t15OpenAiTombstone(cloudCleanupRevision),
-          });
-          await setCloudUpdateSource(cloudAdmin, cleanup.sourceUrl);
-          await waitCloudUpdateConverged(
-            cloudAdmin,
-            cloudCleanupRevision,
-            input.timeoutMs,
-          );
-        } catch (error) {
-          results.push({
-            case_id: "t1.5.cleanup.cloud-update",
-            provider_driver: null,
-            method: "driver_metadata_update.set",
-            scenario: null,
-            status: "failed",
-            diagnostic: String(error),
-            captured_requests: 0,
-            started_at: new Date().toISOString(),
-            elapsed_ms: 0,
-          });
-        }
-      }
-      await disableCloudUpdate(cloudAdmin).catch((error) =>
-        results.push({
-          case_id: "t1.5.cleanup.cloud-update-disable",
-          provider_driver: null,
-          method: "driver_metadata_update.set",
-          scenario: null,
-          status: "failed",
-          diagnostic: String(error),
-          captured_requests: 0,
-          started_at: new Date().toISOString(),
-          elapsed_ms: 0,
-        })
-      );
     }
     if (restoreMetadataOverrides) {
       try {
-        await restoreMetadataOverrides(cloudSystemConfig);
-        await cloudAdmin?.call("service.reload_settings", {});
+        await restoreMetadataOverrides(feedSystemConfig);
+        await feedAdmin?.call("service.reload_settings", {});
       } catch (error) {
-        results.push({
-          case_id: "t1.5.cleanup.cloud-metadata-overrides",
-          provider_driver: null,
-          method: "sys_config_set/service.reload_settings",
-          scenario: null,
-          status: "failed",
-          diagnostic: String(error),
-          captured_requests: 0,
-          started_at: new Date().toISOString(),
-          elapsed_ms: 0,
-        });
+        cleanupFailure("t1.5.cleanup.config-feed-metadata-overrides", "sys_config_set/service.reload_settings", error);
       }
     }
-    await restoreCloudConfig?.(cloudSystemConfig).catch((error) =>
-      results.push({
-        case_id: "t1.5.cleanup.cloud-update-config",
-        provider_driver: null,
-        method: "sys_config_set",
-        scenario: null,
-        status: "failed",
-        diagnostic: String(error),
-        captured_requests: 0,
-        started_at: new Date().toISOString(),
-        elapsed_ms: 0,
-      })
+    await feedServer?.stop().catch((error) =>
+      cleanupFailure("t1.5.cleanup.config-feed-server", "http.close", error)
     );
-    await cloudFixture?.stop().catch((error) =>
-      results.push({
-        case_id: "t1.5.cleanup.cloud-update-ndn",
-        provider_driver: null,
-        method: "cyfs-gateway.remove_router",
-        scenario: null,
-        status: "failed",
-        diagnostic: String(error),
-        captured_requests: 0,
-        started_at: new Date().toISOString(),
-        elapsed_ms: 0,
-      })
-    );
+    if (feedWork) {
+      await rm(feedWork, { recursive: true, force: true }).catch((error) =>
+        cleanupFailure("t1.5.cleanup.config-feed-workdir", "rm", error)
+      );
+    }
     try {
       await resetMock(input.mockControlUrl);
     } catch (error) {

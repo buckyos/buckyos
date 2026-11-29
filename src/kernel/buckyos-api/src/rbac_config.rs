@@ -185,7 +185,8 @@ p, admin,obj://config/users/{admin}/apps/{app}/{key},read|write,allow
 p, admin,obj://config/users/{admin}/agents,list|query,allow
 p, admin,obj://config/users/{admin}/agents/{agent}/{key},read|write,allow
 p, admin,obj://config/services/aicc/settings,read|write,allow
-p, admin,obj://config/services/aicc/driver_metadata_update,read|write,allow
+p, admin,obj://config/system/publisher_trust,read|write,allow
+p, admin,obj://config/system/config_feed/sources,read|write,allow
 # AICC Credit recharge and adjustment. A payment gateway gets its own line in
 # the policy tail (`p, app:<gateway>,obj://aicc/credit/recharge,write,allow`);
 # being an App of an administrator is not enough.
@@ -1095,12 +1096,33 @@ g, did:bns:jarvis, agent
             rbac::enforce(
                 "alice",
                 "system:control-panel",
-                "obj://config/services/aicc/driver_metadata_update",
+                "obj://config/system/publisher_trust",
                 "write",
                 None,
             )
             .await
         );
+        assert!(
+            rbac::enforce(
+                "alice",
+                "system:control-panel",
+                "obj://config/system/config_feed/sources",
+                "write",
+                None,
+            )
+            .await
+        );
+        assert!(
+            !rbac::enforce(
+                "bob",
+                "system:control-panel",
+                "obj://config/system/publisher_trust",
+                "write",
+                None,
+            )
+            .await
+        );
+
         assert!(
             !rbac::enforce(
                 "bob",

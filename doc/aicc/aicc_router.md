@@ -410,7 +410,7 @@ Provider 需要通过声明式接口返回自身当前可提供的模型及其�
 
 这份模型列表是 Provider 的运行时能力声明，不是 AICC 的静态配置。AICC Registry 应周期性或按需调用 Provider 的 inventory/metadata 接口刷新能力清单，避免出现“厂商新增或下线模型后必须修改 AICC 配置才能生效”的情况。Provider 可以自行决定自己的能力清单何时更新，例如启动时加载、本地模型安装完成后更新、云端 inventory 变化后更新，或凭据/套餐变化后更新。
 
-> **Provider 自发现只负责发现 provider model id；能力 metadata 由 driver metadata resolver 产出。** Provider（如 OpenAI）可以只通过 `/models` 报告模型 id。AICC 对每个 `(catalog_kind, catalog_id)` 按 `system-config > local > cloud > builtin` 选择最高优先级来源中的完整 JSON，不跨来源 merge；高优先级来源未包含的身份继续使用低优先级文件。例如 cloud OpenAI 与 builtin MiniMax 可以同时生效。Resolver 再在获选 Driver 文件内在有限精确身份匹配成功后按 exact → pattern → default，把模型 id 转成最终 `ModelMetadata.capabilities` 与非 LLM `logical_mounts`；LLM 家族/effort 关系由 catalog 与库存交集派生；unknown model 不进入可执行库存。云端按客户端版本投放兼容且 manifest `revision_seq` 更高的 cloud 来源版本，NDN 保证防回退并在文件替换后令 `metadata_target_seq = manifest.revision_seq`；每个 Provider inventory 保存 `metadata_applied_seq`，推理前或 Provider 定时库存刷新触发所有落后 Provider 的全局收敛。model 列表未变化且 seq 相同时只探测、不重写库存。详见 `driver_metadata_update_protocol.md`。
+> **Provider 自发现只负责发现 provider model id；能力 metadata 由 driver metadata resolver 产出。** Provider（如 OpenAI）可以只通过 `/models` 报告模型 id。Driver metadata 来自配置订阅合成的生效配置（[driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)）：每个 `(kind, id)` 只启用一份完整 JSON（本机覆盖 > 远端发布与预装中更新、更可信的那份），不跨来源 merge。Resolver 再在获选 Driver 文件内在有限精确身份匹配成功后按 exact → pattern → default，把模型 id 转成最终 `ModelMetadata.capabilities` 与非 LLM `logical_mounts`；LLM 家族/effort 关系由 catalog 与库存交集派生；unknown model 不进入可执行库存。生效配置的 `generation` 变化后，所有落后的 Provider 用新 metadata 重建库存（沿用最近一次 discovery 的模型列表）；没跟上的 Provider 继续用旧库存参与路由。model 列表未变化且 seq 相同时只探测、不重写库存。详见 `driver_metadata_update_protocol.md`。
 
 建议接口返回 schema：
 
@@ -636,7 +636,7 @@ function route(request: AICCRequest, caller: Caller): RouteDecision {
 1. 策略只对在 AICC 内按用途路由的请求生效，也就是 `helper.llm_chat`、`helper.text_to_image`、`helper.video_generate`。typed 推理方法只收精确模型，从不切换；调用方先 `route.resolve` 再用拿到的精确模型调 typed 方法时同样不切换。规格、家族目录（如 `llm.gpt-mini`）没有这一格，失败即报错。
 2. 三种策略都把原模型所在的 Provider 实例视作停用，不区分是整个 Provider 故障还是单个模型故障；所有被标记为故障的 Provider 也一并视作停用。所以只接了一个 Provider 时没有任何备选，这是预期的。
 3. 备选用的是同一个路由器（`routing/usecase.rs` 的 `unavailable_fallback`），不另写一套展开逻辑：仍受原请求和原用途的能力、上下文、隐私、`local_only`、可见性约束，执行前重新做额度准入和资源物化。不跨 API 类型。
-4. “不更贵”（`not_pricier`）：备选的每个计费维度单价都不高于原模型（LLM 是输入、输出、缓存读写；媒体是各自的计费单位），按价目的币种换算成 USD 比较。任何一边价格未知、币种无法换算、计费维度对不上，都算“不能证明不更贵”，排除。价格取库存里的价格，与调用时固定的价格快照同源；比较的是 Provider 成本价。
+4. “不更贵”（`not_pricier`）：备选和原模型的价格是同一币种，并且每个计费维度单价都不高于原模型（LLM 是输入、输出、缓存读写；媒体是各自的计费单位），直接按原币种比较，不做汇率换算。任何一边价格未知、两边币种不同、计费维度对不上，都算“不能证明不更贵”，排除。价格取库存里的价格（Provider 实时价或比例价，见 [provider_pricing_sources.md](provider_pricing_sources.md)），与调用时固定的价格快照同源；比较的是 Provider 成本价。
 5. **每次请求最多换一次。** 备选也失败就返回错误，错误里同时给出两边的原因（`details.fallback.from` / `to`：精确模型、错误码、原文）。
 6. 异步任务只在拿到 remote task ID 之前允许切换。
 7. 用量只记在实际执行的模型上，用量记录的 `fallback_from` 写明被替换的原模型；失败的原模型如果没有产生用量就不记。
@@ -850,7 +850,7 @@ profile 权重字段为 `cost`、`quality`、`preference`、`cache`、`local`，
 
 ### 10.6 成本模型需求
 
-成本不参与调度评分（§10.3），只用于预算上限、`not_pricier` 的比较（§9.3）和展示。成本并不总是简单的 token 单价，调度器需要支持：
+成本不参与调度评分（§10.3），只用于预算上限、`not_pricier` 的比较（§9.3）和展示。成本一律保持 Provider 的原币种，不做汇率换算：请求的 `max_estimated_cost` 只和同币种的预估成本比较，币种不同按 `cost_currency_mismatch` 拒绝该候选；`not_pricier` 只比较同币种价格。成本并不总是简单的 token 单价，调度器需要支持：
 
 1. 按输入 token、输出 token、cached token 分别估算；
 2. 支持包月、免费额度、阶梯价格、超额价格；
@@ -912,7 +912,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 ### 11.1 用途与配置格
 
-**用途**就是逻辑目录里 kind 为 `task` 的节点，来自 `service/model_defaults.rs` 的 `builtin_logical_model_definitions()`，共 29 个：
+**用途**是默认逻辑树（元数据配置项 `logical_tree/default`，见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）里标为 `usecase` 的任务节点，按树里的顺序列出。预装版本有 29 个：
 
 - `decision`
 - `llm.chat`、`llm.plan`、`llm.code`、`llm.swift`、`llm.summarize`、`llm.translate`、`llm.vision`
@@ -923,7 +923,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 - `video.generate`、`video.edit`、`video.extend`、`video.upscale`
 - `agent_runtime.computer_use`
 
-用途表另有一行兜底 LLM `llm.fallback`（§9.5）。规格和家族目录（如 `llm.gpt-mini`、`image.txt2img.flux`）仍可被请求直接使用，但不出现在用途表里，也不能单独配置。
+用途表另有一行兜底 LLM `llm.fallback`（§9.5），总在最后；它服务哪些用途由树里的 `fallback_llm` 决定（预装版本是七个 LLM 用途）。规格和家族目录（如 `llm.gpt-mini`、`image.txt2img.flux`）仍可被请求直接使用，但不出现在用途表里，也不能单独配置。
 
 每个用途有两格：**模型**和**不可用时**。各层（§11.2）的内容是同一种形状（共享类型 `AiccUsecaseRoute`，见 `buckyos-api/src/aicc_routing.rs`）：
 
@@ -950,6 +950,8 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 字段只是配置，不保证资源存在。所选模型后来不在库存里、对调用者不可见、或不再满足用途要求时，配置保留，这一格跟随下一层；用途表在该层标出原因（`model_state`：`missing` / `not_permitted` / `unsuitable`），trace 的 `usecase.skipped_models` 记录被跳过的模型。管理员层选的模型离开所有库存时记一次事件 `usecase_model_missing`，回来时记 `usecase_model_recovered`。系统不把配置迁移到别的模型。
 
+用途本身也可能被订阅更新删除或改名（整棵树一起更新）。各层里引用它的设置同样保留，不删除，请求不再使用；`routing.usecases` 在表尾为它给出一行（`removed: true`，`coverage_reason: usecase_removed`，`layers` 列出各层保留的值），用途卡片标“这个用途已不存在”。这一行只能清除（`routing.usecase.set` 只带 `clear`），其余写入报 `unknown usecase`。管理员层引用的用途不在树里时记一次事件 `usecase_removed`，回来时记 `usecase_restored`。
+
 ### 11.2 层次与存放
 
 ```text
@@ -963,7 +965,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 | 层 | 存放 | 谁写 |
 |---|---|---|
-| 默认 | 代码：`builtin_logical_model_definitions()` + `builtin_logical_tree_overlay()`（`service/model_defaults.rs`） | 随发行版本 |
+| 默认 | 生效配置里的元数据配置项 `logical_tree/default`（预装 `driver_metadata/logical-tree/default.logical-tree.json`，本机目录或 system-config 可整项覆盖） | 配置订阅整体更新，直接生效（[配置订阅 TODO §6.2.1](../../notepads/aicc-config-subscription-todo.md)） |
 | 管理员层 | system-config `services/aicc/settings` 的 `routing.usecases` | 管理员：`routing.usecase.set {target: "zone"}`，版本号是 settings revision |
 | 用户绑定 | AICC RDB `aicc_routing_binding`（`owner = zone`，`scope = user:<user_id>`） | 管理员分配自己拥有的策略组 |
 | 用户层 | AICC RDB `aicc_routing_layer`，主体 `user:<user_id>` | 用户本人：`target: "user"` |

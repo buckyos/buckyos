@@ -1,0 +1,117 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+/* Settings › Configuration subscription and AI Center's status card, at phone width first.
+ * The mock runtime keeps the two documents in memory (api/config_feed.ts). */
+
+test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+
+/** RFC 8032 test vector 1, as `config-feed keygen` prints an entry. */
+const KEYGEN_ENTRY = JSON.stringify({
+  did: 'did:web:acme.example',
+  keys: [{ kid: 'did:web:acme.example#feed-1', jwk: { kty: 'OKP', crv: 'Ed25519', x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo' } }],
+  trust: { '*': 50 },
+})
+
+async function openPage(page: Page) {
+  await page.goto('/?scenario=normal')
+  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await page.getByPlaceholder('Search settings').fill('Configuration subscription')
+  await page.getByRole('button', { name: 'Configuration subscription' }).first().tap()
+  const view = page.getByTestId('settings-config-feed-page')
+  await expect(view).toBeVisible()
+  return view
+}
+
+async function noHorizontalScroll(locator: Locator) {
+  const overflow = await locator.evaluate((node) => {
+    let element: HTMLElement | null = node as HTMLElement
+    while (element && element.scrollWidth <= element.clientWidth) element = element.parentElement
+    return element ? { tag: element.tagName, scroll: element.scrollWidth, client: element.clientWidth } : null
+  })
+  expect(overflow).toBeNull()
+}
+
+test('publishers: defaults, add a publisher by pasting the keygen entry, stop trusting and restore', async ({ page }) => {
+  const view = await openPage(page)
+  await expect(view.getByTestId('config-feed-effect-hint')).toBeVisible()
+  const official = view.getByTestId('config-feed-publisher-did:web:buckyos.org')
+  await expect(official).toContainText('Default')
+  await expect(official).toContainText('Trust: all domains 100')
+  await noHorizontalScroll(official)
+
+  await view.getByTestId('config-feed-publisher-add').tap()
+  const dialog = page.getByTestId('config-feed-publisher-dialog')
+  await dialog.getByTestId('config-feed-key-jwk').fill(KEYGEN_ENTRY)
+  await expect(dialog.getByTestId('config-feed-publisher-did')).toHaveValue('did:web:acme.example')
+  await expect(dialog).toContainText('did:web:acme.example#feed-1')
+  await dialog.getByTestId('config-feed-trust-value-0').fill('900')
+  await expect(dialog.getByTestId('config-feed-publisher-save')).toBeDisabled()
+  await dialog.getByTestId('config-feed-trust-value-0').fill('50')
+  await dialog.getByTestId('config-feed-publisher-save').tap()
+  await expect(dialog).toHaveCount(0)
+  const added = view.getByTestId('config-feed-publisher-did:web:acme.example')
+  await expect(added).toContainText('Added by administrator')
+  await expect(added).toContainText('1 signing keys')
+
+  await view.getByTestId('config-feed-stop-did:web:buckyos.org').tap()
+  await expect(official).toContainText('Changed by administrator')
+  await expect(official).toContainText('Not trusted')
+  await expect(official).toContainText('Trust: all domains -1')
+  await view.getByTestId('config-feed-restore-did:web:buckyos.org').tap()
+  await expect(official).toContainText('Default')
+  await expect(official).toContainText('Trust: all domains 100')
+
+  await added.getByRole('button', { name: 'Delete did:web:acme.example' }).tap()
+  await page.getByTestId('config-feed-confirm-delete').getByRole('button', { name: 'Delete' }).tap()
+  await expect(added).toHaveCount(0)
+})
+
+test('sources: add, refuse a bad address, turn a default off and back', async ({ page }) => {
+  const view = await openPage(page)
+  const builtin = view.getByTestId('config-feed-source-https://buckyos.org/config_feed')
+  await expect(builtin).toContainText('Channel stable · every 6 h')
+
+  await view.getByTestId('config-feed-source-add').tap()
+  const dialog = page.getByTestId('config-feed-source-dialog')
+  await dialog.getByTestId('config-feed-source-url').fill('https://mirror.example/feed?token=1')
+  await expect(dialog).toContainText('Use an http or https address')
+  await dialog.getByTestId('config-feed-source-url').fill('https://mirror.example/feed/')
+  await dialog.getByTestId('config-feed-source-interval').fill('30')
+  await dialog.getByTestId('config-feed-source-save').tap()
+  await expect(dialog).toHaveCount(0)
+  const mirror = view.getByTestId('config-feed-source-https://mirror.example/feed')
+  await expect(mirror).toContainText('Added by administrator')
+  await expect(mirror).toContainText('every 30 min')
+  await noHorizontalScroll(mirror)
+
+  await builtin.getByRole('switch').tap()
+  await expect(builtin).toContainText('Off')
+  await expect(builtin).toContainText('Changed by administrator')
+  await builtin.getByRole('button', { name: 'Restore default' }).tap()
+  await expect(builtin).not.toContainText('Off')
+  await expect(builtin).toContainText('Default')
+})
+
+test('AI Center status card fits the phone and names the shadowed official release', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated')
+  await page.getByRole('button', { name: 'AI Center' }).first().tap()
+  await page.getByRole('button', { name: 'Providers', exact: true }).first().tap()
+  const card = page.getByTestId('aicenter-config-feed')
+  await card.scrollIntoViewIfNeeded()
+  await expect(card.getByTestId('aicenter-config-feed-shadow')).toContainText('openai Model Driver')
+  await card.getByTestId('aicenter-config-feed-details').tap()
+  await expect(card.getByTestId('aicenter-config-feed-source')).toBeVisible()
+  await noHorizontalScroll(card)
+})
+
+test('a default-layer usecase card says where the default tree came from', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated')
+  await page.getByRole('button', { name: 'AI Center' }).first().tap()
+  await page.getByRole('button', { name: 'Routing management', exact: true }).first().tap()
+  const chat = page.locator('[data-testid="usecase-row"][data-usecase="llm.chat"]')
+  await expect(chat.getByTestId('usecase-source')).toHaveText('Default')
+  await expect(chat.getByTestId('usecase-default-tree')).toHaveText('built in, 2026-12-02')
+  const plan = page.locator('[data-testid="usecase-row"][data-usecase="llm.plan"]')
+  await expect(plan.getByTestId('usecase-source')).toHaveText('Zone default')
+  await expect(plan.getByTestId('usecase-default-tree')).toHaveCount(0)
+})

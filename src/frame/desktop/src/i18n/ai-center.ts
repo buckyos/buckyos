@@ -47,6 +47,7 @@ const messages: Record<string, [string, string]> = {
   "aiCenter.rules.operations": ["Protocol mappings", "协议映射"],
   "aiCenter.rules.variants": ["Thinking level mappings", "思考档位映射"],
   "aiCenter.rules.pricing": ["Pricing", "价格"],
+  "aiCenter.rules.priceSource": ["The price comes from the Provider's live price or an official ratio price, in the Provider's currency; Provider rules carry no price.", "价格来自 Provider 的实时价或官方比例价，按 Provider 的币种显示；Provider 规则不带价格。"],
   "aiCenter.rules.edit": ["Edit rules", "编辑规则"],
   "aiCenter.rules.finish": ["Finish editing and apply", "结束编辑并生效"],
   "aiCenter.rules.export": ["Export full JSON", "导出完整 JSON"],
@@ -164,6 +165,7 @@ const messages: Record<string, [string, string]> = {
 
   'aiCenter.usage.usageDetail': ['Usage Detail', '用量明细'],
   'aiCenter.usage.creditWithUsd': ['{{credit}} ({{usd}}\u00a0usd)', '{{credit}}（{{usd}}\u00a0usd）'],
+  'aiCenter.usage.creditWithCost': ['{{credit}} ({{amount}}\u00a0{{currency}})', '{{credit}}（{{amount}}\u00a0{{currency}}）'],
   'aiCenter.usage.routeTraceAudit': ['Route Trace Audit', '路由 Trace 审计'],
   'aiCenter.usage.matchingTotal': ['Total of matching calls', '筛选结果合计'],
 

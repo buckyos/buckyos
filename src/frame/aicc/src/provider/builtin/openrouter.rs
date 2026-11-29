@@ -415,6 +415,8 @@ fn parse_video_pricing(
                 image_input_token: None,
                 audio_output_token: None,
                 image_output_token: None,
+                video_input_token: None,
+                video_output_token: None,
             });
         } else if sku == "reference_images" {
             addons.push(crate::catalog::PricingAddon {
@@ -450,6 +452,8 @@ fn parse_video_pricing(
         tiers: None,
         time_windows: Vec::new(),
         addons,
+        video_input_token: None,
+        video_output_token: None,
     }))
 }
 
@@ -485,11 +489,6 @@ fn parse_pricing(pricing: Option<ModelPricing>) -> ProviderResult<Option<Pricing
     {
         return Ok(None);
     }
-    let mut ratio_exception: Option<String> = None;
-    // `Pricing` cannot express a per-request fee together with token rates: catalog validation
-    // rejects that combination and `discover()` validates the whole snapshot, so keeping both
-    // would let one model block the entire provider catalog. Token rates stay authoritative and
-    // the omitted fee is recorded so the catalog snapshot still explains the discrepancy.
     let has_token_rates = input_token.is_some()
         || output_token.is_some()
         || cache_input_token.is_some()
@@ -497,27 +496,28 @@ fn parse_pricing(pricing: Option<ModelPricing>) -> ProviderResult<Option<Pricing
         || cache_write_1h_input_token.is_some()
         || audio_input_token.is_some()
         || audio_output_token.is_some();
-    if has_token_rates {
-        if let Some(fee) = amount {
-            let note = format!(
-                "OpenRouter also charges {fee} USD per request; AICC bills the declared token rates"
-            );
-            ratio_exception = Some(match ratio_exception {
-                Some(existing) => format!("{existing}; {note}"),
-                None => note,
-            });
-        }
-    }
-    let (unit, amount) = if has_token_rates {
-        (None, None)
+    // A per-request fee next to token rates is a `Request` add-on on top of them.
+    let (unit, amount, addons) = if has_token_rates {
+        let addons = amount
+            .map(|amount| crate::catalog::PricingAddon {
+                unit: crate::catalog::PricingUnit::Request,
+                amount,
+            })
+            .into_iter()
+            .collect();
+        (None, None, addons)
     } else {
-        (amount.map(|_| crate::catalog::PricingUnit::Request), amount)
+        (
+            amount.map(|_| crate::catalog::PricingUnit::Request),
+            amount,
+            Vec::new(),
+        )
     };
     Ok(Some(Pricing {
         currency: "USD".to_owned(),
         source_url: Some("https://openrouter.ai/api/v1/models?output_modalities=all".into()),
         verified_at: Some(super::super::now_ms()?.to_string()),
-        ratio_exception,
+        ratio_exception: None,
         cache_write_input_token,
         audio_input_token,
         image_input_token: None,
@@ -534,7 +534,9 @@ fn parse_pricing(pricing: Option<ModelPricing>) -> ProviderResult<Option<Pricing
         tiers: None,
 
         time_windows: Vec::new(),
-        addons: Vec::new(),
+        addons,
+        video_input_token: None,
+        video_output_token: None,
     }))
 }
 
@@ -825,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn non_zero_request_fee_with_token_rates_never_breaks_the_snapshot() {
+    fn request_fee_with_token_rates_is_a_request_add_on() {
         let pricing = parse_pricing(Some(ModelPricing {
             prompt: Some("0.00003".into()),
             completion: Some("0.00006".into()),
@@ -836,11 +838,31 @@ mod tests {
         .unwrap();
         assert_eq!(pricing.unit, None);
         assert_eq!(pricing.amount, None);
-        assert!(pricing
-            .ratio_exception
-            .as_deref()
-            .is_some_and(|note| note.contains("0.002 USD per request")));
+        assert_eq!(pricing.input_token, Some(0.00003));
+        assert_eq!(
+            pricing.addons,
+            vec![crate::catalog::PricingAddon {
+                unit: crate::catalog::PricingUnit::Request,
+                amount: 0.002
+            }]
+        );
         crate::catalog::validate_pricing("openrouter/example", &pricing).unwrap();
+        let pinned = crate::execution::PinnedPricingSnapshot::from_pricing(
+            &pricing,
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap()
+        .unwrap();
+        let cost = pinned
+            .completion_cost(&buckyos_api::AiUsage {
+                input_tokens: Some(1000),
+                output_tokens: Some(100),
+                request_units: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!((cost.amount - (1000.0 * 0.00003 + 100.0 * 0.00006 + 0.002)).abs() < 1e-12);
     }
 
     #[test]

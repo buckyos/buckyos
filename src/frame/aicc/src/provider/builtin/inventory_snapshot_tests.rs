@@ -1,7 +1,9 @@
 //! Inventory snapshots of every built-in Provider: for each sample model, the
 //! API types, capabilities, operation IDs, presets and mounts it ends up with.
 //! Protocol client IDs are left out, so regrouping operations into clients
-//! must not change an entry. The golden file holds one digest per entry;
+//! must not change an entry. The catalog is the one a system holds after its
+//! first pull, so the ratio prices of the price items are part of an entry.
+//! The golden file holds one digest per entry;
 //! `AICC_INVENTORY_SNAPSHOT_DUMP=<file>` writes the full contents and
 //! `AICC_INVENTORY_SNAPSHOT_UPDATE=1` rewrites the golden file.
 
@@ -9,12 +11,11 @@ use super::registry::{
     BuiltinProviderRegistry, BuiltinProviderRequest, CUSTOM_PROVIDER_PROFILE_ID,
 };
 use super::*;
-use crate::catalog::{CatalogBuildOptions, CatalogSnapshot};
+use crate::catalog::CatalogSnapshot;
 use crate::protocol::CredentialKind;
 use crate::provider::inventory::ProviderConnectionInput;
 use crate::provider::inventory::{DiscoveryContext, StaticCredentialResolver};
 use crate::provider::*;
-use crate::settings::{load_builtin_metadata, MetadataSources};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,15 +27,7 @@ const GOLDEN_FILE: &str = concat!(
 );
 
 fn catalog() -> std::sync::Arc<CatalogSnapshot> {
-    MetadataSources {
-        builtin: load_builtin_metadata().unwrap(),
-        ..Default::default()
-    }
-    .build_snapshot(
-        crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
-        &CatalogBuildOptions::default(),
-    )
-    .unwrap()
+    crate::catalog::pulled_catalog()
 }
 
 fn discovered(id: &str) -> DiscoveredModel {
@@ -106,13 +99,13 @@ pub(super) fn bare_operations(operations: &BTreeMap<String, String>) -> BTreeMap
         .collect()
 }
 
-fn snapshot_profile(
+fn profile_inventory(
     catalog: &CatalogSnapshot,
     registry: &BuiltinProviderRegistry,
     profile_id: &str,
     credential_kind: Option<CredentialKind>,
-    entries: &mut BTreeMap<String, Value>,
-) {
+    region: Option<&str>,
+) -> ProviderInventorySnapshot {
     let default_adapter = registry
         .profiles()
         .find(|profile| profile.provider_profile_id == profile_id)
@@ -130,7 +123,17 @@ fn snapshot_profile(
         .unwrap();
     let connection = binding
         .connection
-        .resolve(ProviderConnectionInput::default())
+        .resolve(ProviderConnectionInput {
+            region,
+            ..Default::default()
+        })
+        .or_else(|_| {
+            binding.connection.resolve(ProviderConnectionInput {
+                region,
+                workspace: Some("snapshot"),
+                ..Default::default()
+            })
+        })
         .unwrap();
     let configuration = catalog.resolve_provider_configuration(profile_id).unwrap();
     let mut instance_rules = binding.instance_rules.clone();
@@ -189,7 +192,17 @@ fn snapshot_profile(
                 .collect(),
         ),
     };
-    let inventory = build(discovery).unwrap();
+    build(discovery).unwrap()
+}
+
+fn snapshot_profile(
+    catalog: &CatalogSnapshot,
+    registry: &BuiltinProviderRegistry,
+    profile_id: &str,
+    credential_kind: Option<CredentialKind>,
+    entries: &mut BTreeMap<String, Value>,
+) {
+    let inventory = profile_inventory(catalog, registry, profile_id, credential_kind, None);
     let label = match credential_kind {
         Some(kind) => format!("{profile_id}#{}", kind.as_str()),
         None => profile_id.to_owned(),
@@ -318,6 +331,150 @@ async fn builtin_provider_inventory_snapshots_are_stable() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// Before the first pull no built-in Provider has a ratio price, though the
+/// Model Drivers carry relative prices; after it only the Providers with a
+/// price item have them, and channels without one (OpenRouter, Agent Plan,
+/// a plan endpoint) stay unknown.
+#[test]
+fn ratio_prices_need_the_pulled_price_items() {
+    let profiles = |catalog: &CatalogSnapshot| {
+        let registry = builtin_provider_registry(catalog).unwrap();
+        let mut priced = BTreeMap::new();
+        for profile in registry.profiles() {
+            let profile_id = &profile.provider_profile_id;
+            if profile_id == CUSTOM_PROVIDER_PROFILE_ID {
+                continue;
+            }
+            let inventory = profile_inventory(catalog, &registry, profile_id, None, None);
+            let count = inventory
+                .models
+                .iter()
+                .filter(|model| {
+                    model.pricing.as_ref().is_some_and(|pricing| {
+                        assert_eq!(pricing.source, PricingSource::ProviderBasis);
+                        assert!(pricing.basis.is_some());
+                        true
+                    })
+                })
+                .count();
+            priced.insert(profile_id.clone(), count);
+        }
+        priced
+    };
+    let preinstalled = crate::catalog::preinstalled_catalog();
+    assert!(preinstalled.relative_pricing("openai", "gpt-6.1-terra").is_some());
+    assert!(profiles(&preinstalled).values().all(|count| *count == 0));
+    let pulled = profiles(&catalog());
+    for profile in ["openai", "claude", "gemini", "deepseek", "doubao", "doubao-speech", "fal", "typesafe", "minimax", "bailian"] {
+        assert!(pulled[profile] > 0, "{profile}");
+    }
+    for profile in ["openrouter", "doubao-agent-plan", "sn", "zone-aicc"] {
+        assert_eq!(pulled[profile], 0, "{profile}");
+    }
+    // A Doubao instance pointed at a plan endpoint matches no price basis.
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let binding = registry
+        .resolve(BuiltinProviderRequest {
+            provider_profile_id: "doubao",
+            protocol_adapter_id: "openai-responses",
+            auth_mode: ProviderAuthMode::ApiKey,
+            credential_kind: None,
+            configured_inventory: None,
+        })
+        .unwrap();
+    let mut instance = ProviderInstanceConfig {
+        provider_instance_name: "plan".into(),
+        provider_profile_id: "doubao".into(),
+        protocol_adapter_id: "openai-responses".into(),
+        base_url: "https://ark.cn-beijing.volces.com/api/v3".into(),
+        operation_base_urls: BTreeMap::new(),
+        credential: CredentialReference {
+            reference: "secret://snapshot".into(),
+        },
+        credential_kind: None,
+        provider_rules_id: Some("doubao".into()),
+        region: Some("cn-beijing".into()),
+        workspace: None,
+        account: None,
+        request_timeout: Duration::from_secs(120),
+        auto_sync_models: true,
+        instance_rules: None,
+    };
+    let price = |instance: &ProviderInstanceConfig| {
+        InventoryBuilder::build_with_matcher(
+            &binding.profile,
+            instance,
+            ProviderDiscoverySnapshot {
+                revision: None,
+                discovered_at_ms: 10,
+                health: ProviderHealthState::Healthy,
+                models: vec![discovered("doubao-seed-2-1-pro-260915")],
+            },
+            &catalog,
+            &registry.codecs(),
+            Some(binding.discovery.as_ref()),
+        )
+        .unwrap()
+        .models[0]
+            .pricing
+            .clone()
+    };
+    assert!(price(&instance).is_some());
+    instance
+        .operation_base_urls
+        .insert("ark.images.generate".into(), "https://ark.cn-beijing.volces.com/api/plan/v3".into());
+    assert!(price(&instance).is_none());
+}
+
+/// `AICC_INVENTORY_PRICING_DUMP=<file>` writes the price of every sample
+/// model of every built-in Provider under each region it accepts.
+#[tokio::test]
+async fn builtin_provider_inventory_pricing_by_region() {
+    let Ok(path) = std::env::var("AICC_INVENTORY_PRICING_DUMP") else {
+        return;
+    };
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let mut rows = Vec::new();
+    for profile in registry.profiles() {
+        let profile_id = &profile.provider_profile_id;
+        if profile_id == CUSTOM_PROVIDER_PROFILE_ID {
+            continue;
+        }
+        let binding = registry
+            .resolve(BuiltinProviderRequest {
+                provider_profile_id: profile_id,
+                protocol_adapter_id: &profile.default_protocol_adapter_id,
+                auth_mode: ProviderAuthMode::ApiKey,
+                credential_kind: None,
+                configured_inventory: None,
+            })
+            .unwrap();
+        let regions = binding.connection.region.allowed_values.clone();
+        let regions = if regions.is_empty() {
+            vec![None]
+        } else {
+            regions.into_iter().map(Some).collect()
+        };
+        for region in regions {
+            let inventory =
+                profile_inventory(&catalog, &registry, profile_id, None, region.as_deref());
+            for model in &inventory.models {
+                rows.push(json!({
+                    "profile": profile_id,
+                    "region": region,
+                    "provider_model_id": model.provider_model_id,
+                    "model_driver_id": model.model_driver_id,
+                    "origin_model_id": model.origin_model_id,
+                    "pricing": model.pricing,
+                }));
+            }
+        }
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&rows).unwrap()).unwrap();
 }
 
 /// What each built-in discovery sends. The Provider's base path is kept and

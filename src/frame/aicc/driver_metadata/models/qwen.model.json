@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "qwen",
-  "revision_seq": 12,
   "required_features": [],
   "models": [
     {
@@ -929,5 +928,37 @@
       "id": "qwen-legacy",
       "direct_only": true
     }
+  ],
+  "price_groups": [
+    {"id": "image", "base": {"model": "wanx2.1-t2i-turbo", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "qwen3.8-max", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "wan2.6-t2v", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "qwen-image-3.0-pro", "group": "image", "unit": "image", "amount": 1.25, "rules": [{"amount": 2.5, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}]},
+    {"id": "qwen-image-edit", "group": "image", "unit": "image", "amount": 1.25},
+    {"id": "qwen3.5-122b-a10b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0666666666667, "output_token": 0.533333333333, "up_to": 131072}, {"input_token": 0.166666666667, "output_token": 1.33333333333}]}},
+    {"id": "qwen3.5-27b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.05, "output_token": 0.4, "up_to": 131072}, {"input_token": 0.15, "output_token": 1.2}]}},
+    {"id": "qwen3.5-35b-a3b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0333333333333, "output_token": 0.266666666667, "up_to": 131072}, {"input_token": 0.133333333333, "output_token": 1.06666666667}]}},
+    {"id": "qwen3.5-397b-a17b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.1, "output_token": 0.6, "up_to": 131072}, {"input_token": 0.25, "output_token": 1.5}]}},
+    {"id": "qwen3.5-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0166666666667, "output_token": 0.166666666667, "up_to": 131072}, {"input_token": 0.0666666666667, "output_token": 0.666666666667, "up_to": 262144}, {"input_token": 0.1, "output_token": 1.0}]}},
+    {"id": "qwen3.5-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0666666666667, "output_token": 0.4, "up_to": 131072}, {"input_token": 0.166666666667, "output_token": 1.0, "up_to": 262144}, {"input_token": 0.333333333333, "output_token": 2.0}]}},
+    {"id": "qwen3.6-35b-a3b", "group": "token", "input_token": 0.15, "output_token": 0.9},
+    {"id": "qwen3.6-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.1, "output_token": 0.6, "up_to": 262144}, {"input_token": 0.4, "output_token": 2.4}]}},
+    {"id": "qwen3.6-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0166666666667, "input_token": 0.166666666667, "output_token": 1.0, "up_to": 262144}, {"cache_input_token": 0.08, "input_token": 0.666666666667, "output_token": 4.0}]}},
+    {"id": "qwen3.7-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.00333333333333, "input_token": 0.0166666666667, "output_token": 0.0666666666667, "up_to": 32768}, {"cache_input_token": 0.01, "input_token": 0.05, "output_token": 0.2, "up_to": 262144}, {"cache_input_token": 0.02, "input_token": 0.1, "output_token": 0.4}]}},
+    {"id": "qwen3.7-max", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.2},
+    {"id": "qwen3.7-max-2026-06-08", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.2},
+    {"id": "qwen3.7-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0333333333333, "input_token": 0.166666666667, "output_token": 0.666666666667, "up_to": 262144}, {"cache_input_token": 0.1, "input_token": 0.5, "output_token": 2.0}]}},
+    {"id": "qwen3.8-2.4t-a95b", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.1},
+    {"id": "qwen3.8-27b", "group": "token", "input_token": 0.25, "output_token": 1.0, "cache_input_token": 0.025},
+    {"id": "qwen3.8-flash", "group": "token", "input_token": 0.0666666666667, "output_token": 0.225, "cache_input_token": 0.00833333333333},
+    {"id": "qwen3.8-max", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.125},
+    {"id": "qwen3.8-max-0902", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.125},
+    {"id": "qwen3.8-omni-flash", "group": "token", "input_token": 0.0666666666667, "output_token": 0.225, "cache_input_token": 0.00833333333333},
+    {"id": "qwen4-max", "group": "token", "input_token": 0.833333333333, "output_token": 2.5, "cache_input_token": 0.0416666666667, "cache_write_input_token": 1.04166666667, "cache_write_1h_input_token": 1.66666666667},
+    {"id": "wan2.6-t2v", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "wan3.0-video", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "wanx2.1-t2i-turbo", "group": "image", "unit": "image", "amount": 1.0}
   ]
 }

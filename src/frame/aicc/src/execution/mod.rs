@@ -244,6 +244,9 @@ pub(crate) struct PinnedProviderTask {
     pub cancel_supported: bool,
     pub resume: Option<NativeTaskResumeDescriptor>,
     pub pricing: Option<PinnedPricingSnapshot>,
+    /// Where the pinned Provider price came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_origin: Option<crate::call::PricingOrigin>,
     pub reported_cost_currency: Option<String>,
     /// Credit charge plan of the attempt this binding was started by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,16 +288,31 @@ impl PinnedProviderTask {
     }
 
     fn completion_cost(&self, usage: &AiUsage) -> Option<AiCost> {
-        if let (Some(currency), Some(amount)) = (&self.reported_cost_currency, usage.reported_cost)
-        {
-            if !invalid_price(amount) {
-                return Some(AiCost {
-                    currency: currency.clone(),
-                    amount,
-                });
-            }
+        if let Some(cost) = self.reported_cost(usage) {
+            return Some(cost);
         }
         self.pricing.as_ref()?.completion_cost(usage)
+    }
+
+    fn reported_cost(&self, usage: &AiUsage) -> Option<AiCost> {
+        let (Some(currency), Some(amount)) = (&self.reported_cost_currency, usage.reported_cost)
+        else {
+            return None;
+        };
+        (!invalid_price(amount)).then(|| AiCost {
+            currency: currency.clone(),
+            amount,
+        })
+    }
+
+    /// The origin of the pinned price, when the cost of `usage` comes from
+    /// it rather than from the Provider's own report.
+    fn cost_origin(&self, usage: &AiUsage) -> Option<crate::call::PricingOrigin> {
+        if self.reported_cost(usage).is_some() {
+            return None;
+        }
+        self.pricing.as_ref()?;
+        self.pricing_origin.clone()
     }
 
     fn from_call(runtime_generation: u64, call: &ResolvedProviderCall) -> Result<Self, AiccError> {
@@ -312,6 +330,7 @@ impl PinnedProviderTask {
             cancel_supported: false,
             resume: None,
             pricing: PinnedPricingSnapshot::from_call(call)?,
+            pricing_origin: call.pricing.origin(),
             reported_cost_currency: call.reported_cost_currency.clone(),
             charge: None,
             fallback_from: call.fallback_from.clone(),
@@ -336,11 +355,18 @@ pub(crate) enum PinnedPricingBasis {
         cache_write_1h_input_token: Option<f64>,
         audio_input_token: Option<f64>,
         image_input_token: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video_input_token: Option<f64>,
         audio_output_token: Option<f64>,
         image_output_token: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video_output_token: Option<f64>,
         output_token: Option<f64>,
         #[serde(default)]
         tiers: Option<PricingTiers>,
+        /// Unit charges on top of the token charge, such as a per-request fee.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        addons: Vec<crate::catalog::PricingAddon>,
     },
     Units {
         unit: PricingUnit,
@@ -436,8 +462,10 @@ fn apply_time_window(base: &Pricing, window: Option<&PricingTimeWindow>) -> Pric
             .or(base.cache_write_1h_input_token),
         audio_input_token: window.audio_input_token.or(base.audio_input_token),
         image_input_token: window.image_input_token.or(base.image_input_token),
+        video_input_token: window.video_input_token.or(base.video_input_token),
         audio_output_token: window.audio_output_token.or(base.audio_output_token),
         image_output_token: window.image_output_token.or(base.image_output_token),
+        video_output_token: window.video_output_token.or(base.video_output_token),
         estimated_cost: base.estimated_cost,
         unit: window.unit.or(base.unit),
         amount: window.amount.or(base.amount),
@@ -475,7 +503,12 @@ impl PinnedPricingSnapshot {
         );
         let pricing = &effective;
         let currency = pricing.currency.trim().to_ascii_uppercase();
-        if currency.is_empty() {
+        if currency.is_empty()
+            || pricing
+                .addons
+                .iter()
+                .any(|addon| invalid_price(addon.amount))
+        {
             return Err(invalid_pinned_pricing());
         }
         let basis = if pricing.has_token_rates() {
@@ -493,23 +526,19 @@ impl PinnedPricingSnapshot {
                 cache_write_1h_input_token: pricing.cache_write_1h_input_token,
                 audio_input_token: pricing.audio_input_token,
                 image_input_token: pricing.image_input_token,
+                video_input_token: pricing.video_input_token,
                 audio_output_token: pricing.audio_output_token,
                 image_output_token: pricing.image_output_token,
+                video_output_token: pricing.video_output_token,
                 output_token: pricing.output_token,
                 tiers: pricing.tiers.clone(),
+                addons: pricing.addons.clone(),
             }
         } else if let Some(unit) = pricing.unit {
             let Some(amount) = matched_amount.or(pricing.amount) else {
                 return Ok(None);
             };
             if invalid_price(amount) {
-                return Err(invalid_pinned_pricing());
-            }
-            if pricing
-                .addons
-                .iter()
-                .any(|addon| invalid_price(addon.amount))
-            {
                 return Err(invalid_pinned_pricing());
             }
             PinnedPricingBasis::Units {
@@ -532,10 +561,13 @@ impl PinnedPricingSnapshot {
                 cache_write_1h_input_token,
                 audio_input_token,
                 image_input_token,
+                video_input_token,
                 audio_output_token,
                 image_output_token,
+                video_output_token,
                 output_token,
                 tiers,
+                addons,
             } => {
                 let base = TokenRates {
                     input_token: *input_token,
@@ -544,15 +576,21 @@ impl PinnedPricingSnapshot {
                     cache_write_1h_input_token: *cache_write_1h_input_token,
                     audio_input_token: *audio_input_token,
                     image_input_token: *image_input_token,
+                    video_input_token: *video_input_token,
                     audio_output_token: *audio_output_token,
                     image_output_token: *image_output_token,
+                    video_output_token: *video_output_token,
                     output_token: *output_token,
                 };
                 let resolved = match tiers {
                     Some(tiers) => tier_rates(tiers, &base, usage)?,
                     None => base,
                 };
-                resolved.apply(usage)?
+                let mut total = resolved.apply(usage)?;
+                for addon in addons.iter().filter(|addon| addon.amount != 0.0) {
+                    total += unit_count(addon.unit, usage)? * addon.amount;
+                }
+                total
             }
             PinnedPricingBasis::Units {
                 unit,
@@ -599,8 +637,10 @@ struct TokenRates {
     cache_write_1h_input_token: Option<f64>,
     audio_input_token: Option<f64>,
     image_input_token: Option<f64>,
+    video_input_token: Option<f64>,
     audio_output_token: Option<f64>,
     image_output_token: Option<f64>,
+    video_output_token: Option<f64>,
     output_token: Option<f64>,
 }
 
@@ -623,15 +663,27 @@ impl TokenRates {
         let image_in = usage.image_input_tokens.unwrap_or(0);
         let audio_out = usage.audio_output_tokens.unwrap_or(0);
         let image_out = usage.image_output_tokens.unwrap_or(0);
-        if read > 0 && (audio_in > 0 || image_in > 0) {
+        // Video tokens are billed apart only by a price that names them;
+        // otherwise they stay in the text totals, as before they were metered.
+        let video_in = self
+            .video_input_token
+            .map_or(0, |_| usage.video_input_tokens.unwrap_or(0));
+        let video_out = self
+            .video_output_token
+            .map_or(0, |_| usage.video_output_tokens.unwrap_or(0));
+        if read > 0 && (audio_in > 0 || image_in > 0 || video_in > 0) {
             return None;
         }
         let text_in = input
             .checked_sub(read)?
             .checked_sub(write)?
             .checked_sub(audio_in)?
-            .checked_sub(image_in)?;
-        let text_out = output.checked_sub(audio_out)?.checked_sub(image_out)?;
+            .checked_sub(image_in)?
+            .checked_sub(video_in)?;
+        let text_out = output
+            .checked_sub(audio_out)?
+            .checked_sub(image_out)?
+            .checked_sub(video_out)?;
         [
             (text_in, self.input_token),
             (read, self.cache_input_token),
@@ -642,6 +694,8 @@ impl TokenRates {
             (image_in, self.image_input_token),
             (audio_out, self.audio_output_token),
             (image_out, self.image_output_token),
+            (video_in, self.video_input_token),
+            (video_out, self.video_output_token),
         ]
         .into_iter()
         .try_fold(0.0, |total, (tokens, rate)| {
@@ -687,8 +741,10 @@ impl PricingTierStep {
                 .or(base.cache_write_1h_input_token),
             audio_input_token: self.audio_input_token.or(base.audio_input_token),
             image_input_token: self.image_input_token.or(base.image_input_token),
+            video_input_token: self.video_input_token.or(base.video_input_token),
             audio_output_token: self.audio_output_token.or(base.audio_output_token),
             image_output_token: self.image_output_token.or(base.image_output_token),
+            video_output_token: self.video_output_token.or(base.video_output_token),
             output_token: self.output_token.or(base.output_token),
         }
     }
@@ -1188,6 +1244,9 @@ pub(crate) struct UsageCompletion {
     pub provider_model: String,
     pub usage: AiUsage,
     pub finance_snapshot: Option<AiCost>,
+    /// Where the Provider price of `finance_snapshot` came from, when it was
+    /// computed from a pinned price rather than reported by the Provider.
+    pub pricing_origin: Option<crate::call::PricingOrigin>,
     pub operator_id: Option<String>,
     pub attribution: Option<AiccAttribution>,
     /// Credit charged for this usage and how; `None` for a system principal.
@@ -2728,6 +2787,9 @@ impl ExecutionEngine {
                 provider_instance_name: binding.provider_instance_name.clone(),
                 provider_model: binding.exact_model.clone(),
                 usage: usage.clone(),
+                pricing_origin: finance_snapshot
+                    .as_ref()
+                    .and_then(|_| binding.cost_origin(usage)),
                 finance_snapshot,
                 operator_id,
                 attribution: record.attribution,
@@ -3487,11 +3549,12 @@ pub(crate) mod tests {
                 pricing: None,
                 matched_amount: None,
                 estimated_cost: None,
+                basis: None,
             },
             revisions: LoweringRevisions {
                 catalog_target_seq: 1,
-                model_driver_revision_seq: 1,
-                provider_rules_revision_seq: Some(1),
+                model_driver_iat: Some(1),
+                provider_rules_iat: Some(1),
                 inventory_revision: "inv-1".into(),
             },
         }
@@ -3520,6 +3583,8 @@ pub(crate) mod tests {
             cache_input_token: None,
             unit: None,
             amount: None,
+            video_input_token: None,
+            video_output_token: None,
         }
     }
 
@@ -3590,6 +3655,8 @@ pub(crate) mod tests {
             tiers: None,
             time_windows: Vec::new(),
             addons: Vec::new(),
+            video_input_token: None,
+            video_output_token: None,
         };
         let window = time_window("09:00", "12:00", None, Some(9e-6), None);
         let merged = apply_time_window(&base, Some(&window));
@@ -3624,6 +3691,8 @@ pub(crate) mod tests {
             tiers: None,
             time_windows: vec![time_window("09:00", "12:00", None, Some(9e-6), None)],
             addons: Vec::new(),
+            video_input_token: None,
+            video_output_token: None,
         };
         let unchanged = apply_time_window(&base, None);
         assert_eq!(unchanged.input_token, Some(1e-6));
@@ -3637,7 +3706,7 @@ pub(crate) mod tests {
     ) -> ResolvedProviderCall {
         let mut call = call(instance);
         call.pricing = ResolvedPricing {
-            source: PricingSource::ProviderRules,
+            source: PricingSource::ProviderBasis,
             pricing: Some(Pricing {
                 source_url: None,
                 verified_at: None,
@@ -3660,9 +3729,12 @@ pub(crate) mod tests {
 
                 time_windows: Vec::new(),
                 addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             }),
             matched_amount: None,
             estimated_cost: Some(buckyos_api::Money::new(777.0, "USD")),
+            basis: None,
         };
         call
     }
@@ -3670,7 +3742,7 @@ pub(crate) mod tests {
     fn unit_priced_call(instance: &str, amount: f64) -> ResolvedProviderCall {
         let mut call = call(instance);
         call.pricing = ResolvedPricing {
-            source: PricingSource::ProviderRules,
+            source: PricingSource::ProviderBasis,
             pricing: Some(Pricing {
                 source_url: None,
                 verified_at: None,
@@ -3693,9 +3765,12 @@ pub(crate) mod tests {
 
                 time_windows: Vec::new(),
                 addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             }),
             matched_amount: None,
             estimated_cost: None,
+            basis: None,
         };
         call
     }
@@ -3726,6 +3801,8 @@ pub(crate) mod tests {
                     cache_input_token: None,
                     amount: None,
                     unit: None,
+                    video_input_token: None,
+                    video_output_token: None,
                 },
                 PricingTierStep {
                     cache_write_input_token: None,
@@ -3740,6 +3817,8 @@ pub(crate) mod tests {
                     cache_input_token: None,
                     amount: None,
                     unit: None,
+                    video_input_token: None,
+                    video_output_token: None,
                 },
             ],
         }
@@ -3781,6 +3860,9 @@ pub(crate) mod tests {
                 cache_input_token: None,
                 output_token: Some(24e-6),
                 tiers: Some(input_tiers(TierMode::Volume)),
+                addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             },
         };
         let below = pricing.completion_cost(&token_usage(1_000, 1_000)).unwrap();
@@ -3807,6 +3889,9 @@ pub(crate) mod tests {
                 cache_input_token: None,
                 output_token: Some(24e-6),
                 tiers: Some(input_tiers(TierMode::Graduated)),
+                addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             },
         };
         let cost = pricing.completion_cost(&token_usage(40_000, 0)).unwrap();
@@ -3829,6 +3914,9 @@ pub(crate) mod tests {
                 cache_input_token: None,
                 output_token: Some(24e-6),
                 tiers: Some(input_tiers(TierMode::Volume)),
+                addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             },
         };
         let boundary = 32 * 1024;
@@ -3878,6 +3966,9 @@ pub(crate) mod tests {
                 cache_input_token: Some(0.001),
                 output_token: Some(0.02),
                 tiers: None,
+                addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             },
         };
         let usage = AiUsage {
@@ -4573,6 +4664,34 @@ pub(crate) mod tests {
         assert_eq!(tasks.failed.lock().unwrap().len(), 1);
         assert!(engine.recover().await.unwrap().is_empty());
         assert_eq!(tasks.failed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn video_tokens_and_token_add_ons_are_billed() {
+        let pricing = |extra: serde_json::Value| {
+            let mut value = json!({"currency": "USD", "input_token": 1e-6, "output_token": 2e-6});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let pricing: crate::catalog::Pricing = serde_json::from_value(value).unwrap();
+            crate::catalog::validate_pricing("video", &pricing).unwrap();
+            PinnedPricingSnapshot::from_pricing(&pricing, None, std::time::SystemTime::now())
+                .unwrap()
+                .unwrap()
+        };
+        let usage = AiUsage {
+            input_tokens: Some(1000),
+            output_tokens: Some(100),
+            video_input_tokens: Some(600),
+            request_units: Some(1),
+            ..Default::default()
+        };
+        let cost = |snapshot: &PinnedPricingSnapshot| snapshot.completion_cost(&usage).unwrap().amount;
+        // Without a video rate the video tokens stay in the text input.
+        assert!((cost(&pricing(json!({}))) - (1000.0 * 1e-6 + 100.0 * 2e-6)).abs() < 1e-12);
+        let priced = pricing(json!({"video_input_token": 5e-6, "addons": [{"unit": "request", "amount": 0.01}]}));
+        assert!((cost(&priced) - (400.0 * 1e-6 + 600.0 * 5e-6 + 100.0 * 2e-6 + 0.01)).abs() < 1e-12);
+        let mut no_requests = usage.clone();
+        no_requests.request_units = None;
+        assert!(priced.completion_cost(&no_requests).is_none());
     }
 
     #[tokio::test]
@@ -6579,7 +6698,11 @@ mod billing_boundary_tests {
                 .unwrap(),
             },
             crate::policy::UnitPrice::ProviderCost { currency, rate } => {
-                PinnedCreditKind::ProviderCost { currency, rate }
+                PinnedCreditKind::ProviderCost {
+                    currency,
+                    rate,
+                    provider_pricing: None,
+                }
             }
             crate::policy::UnitPrice::None => PinnedCreditKind::Unpriced,
         };

@@ -173,7 +173,8 @@ pub(crate) struct ProviderInventory {
     pub models: Vec<InventoryModel>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum MountMode {
     Manual,
     #[default]
@@ -191,6 +192,11 @@ pub(crate) struct LogicalModelDefinition {
     pub scheduler_profile: AiccSchedulerProfile,
     pub route_policy: AiccPolicyConfig,
     pub user_visible_tier: Option<String>,
+    /// A row of the usecase table (doc/aicc/aicc_router.md §11).
+    pub usecase: bool,
+    /// With the fallback LLM on, `llm.fallback` serves this usecase while
+    /// it has no model (the usecase table does this, not the registry).
+    pub fallback_llm: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -395,6 +401,9 @@ pub(crate) struct ModelRegistry {
     provider_weights: BTreeMap<String, f64>,
     known_models: BTreeSet<(String, String)>,
     command_status: Vec<AiccRoutingCommandStatus>,
+    /// The usecase rows in definition order.
+    usecases: Vec<String>,
+    fallback_llm_usecases: BTreeSet<String>,
 }
 
 impl ModelRegistry {
@@ -424,6 +433,8 @@ impl ModelRegistry {
                 })
                 .collect(),
             command_status: Vec::new(),
+            usecases: Vec::new(),
+            fallback_llm_usecases: BTreeSet::new(),
         };
         registry.register_definitions(definitions)?;
         registry.register_specs(catalog)?;
@@ -451,6 +462,81 @@ impl ModelRegistry {
         Ok(registry)
     }
 
+    /// Everything the logical tree decides, one entry per node plus a few
+    /// registry-wide entries, for golden comparisons. Model capabilities
+    /// and attributes (prices) are left out: they come from inventories.
+    #[cfg(test)]
+    pub(crate) fn tree_snapshot(&self) -> BTreeMap<String, Value> {
+        use serde_json::json;
+        let source = |source: LogicalItemSource| logical_item_source_name(source);
+        let mut entries = BTreeMap::new();
+        for (path, node) in &self.logical_nodes {
+            let definition = node.definition.as_ref().map(|definition| {
+                json!({
+                    "api_type": definition.api_type,
+                    "min_line": definition.min_line,
+                    "disable_line": definition.disable_line,
+                    "default_options": definition.default_options,
+                    "mount_mode": definition.mount_mode,
+                    "scheduler_profile": definition.scheduler_profile,
+                    "route_policy": definition.route_policy,
+                    "tier": definition.user_visible_tier,
+                    "usecase": definition.usecase,
+                    "fallback_llm": definition.fallback_llm,
+                })
+            });
+            entries.insert(
+                format!("node:{path}"),
+                json!({
+                    "kind": self.directory_kind(path, node),
+                    "definition": definition,
+                    "family": node.family.as_ref().map(|family| &family.family),
+                    "family_members": node.family_members,
+                    "items": node.items.iter().map(|item| json!([
+                        item.name,
+                        item.target,
+                        item.weight,
+                        item.default_weight,
+                        source(item.source),
+                        source(item.weight_source),
+                    ])).collect::<Vec<_>>(),
+                    "exact_model_weights": node.exact_model_weights,
+                    "disable_line": node.disable_line,
+                    "admissions": node.admissions.values().map(|record| json!([
+                        record.exact_model,
+                        record.admitted,
+                        record.missing_requirements,
+                    ])).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        entries.insert(
+            "registry:models".into(),
+            json!(self
+                .models
+                .iter()
+                .map(|(name, model)| (name.clone(), model.logical_mounts.clone()))
+                .collect::<BTreeMap<_, _>>()),
+        );
+        entries.insert("registry:specs".into(), json!(self.specs));
+        entries.insert("registry:family_names".into(), json!(self.family_names));
+        entries.insert(
+            "registry:global_exact_model_weights".into(),
+            json!(self.global_exact_model_weights),
+        );
+        entries.insert(
+            "registry:provider_weights".into(),
+            json!(self.provider_weights),
+        );
+        entries.insert("registry:usecases".into(), json!(self.usecases));
+        entries.insert(
+            "registry:fallback_llm_usecases".into(),
+            json!(self.fallback_llm_usecases),
+        );
+        entries.insert("registry:command_status".into(), json!(self.command_status));
+        entries
+    }
+
     /// The registry with one more administrator overlay on top.
     #[cfg(test)]
     pub(crate) fn with_overlay(&self, overlay: &AiccRouteOverlay) -> Result<Self, ModelRegistryError> {
@@ -469,6 +555,22 @@ impl ModelRegistry {
 
     pub(crate) fn exact_model(&self, exact_model: &str) -> Option<&RegisteredModel> {
         self.models.get(exact_model)
+    }
+
+    /// The rows of the usecase table, `llm.fallback` among them, in the
+    /// order the logical tree lists them.
+    pub(crate) fn usecases(&self) -> &[String] {
+        &self.usecases
+    }
+
+    pub(crate) fn is_usecase(&self, path: &str) -> bool {
+        self.usecases.iter().any(|usecase| usecase == path)
+    }
+
+    /// With the fallback LLM on, `llm.fallback` serves `usecase` while it
+    /// has no model.
+    pub(crate) fn fallback_llm_serves(&self, usecase: &str) -> bool {
+        self.fallback_llm_usecases.contains(usecase)
     }
 
     /// The routing weight of a Provider instance (1 when not configured).
@@ -813,6 +915,12 @@ impl ModelRegistry {
                 return Err(ModelRegistryError::DuplicateLogicalDefinition(path));
             }
             node.disable_line = definition.disable_line.clone();
+            if definition.usecase {
+                self.usecases.push(path.clone());
+            }
+            if definition.fallback_llm {
+                self.fallback_llm_usecases.insert(path);
+            }
             node.definition = Some(definition);
         }
         Ok(())
@@ -1727,7 +1835,7 @@ fn path_matches_api_namespace(path: &str, api_type: ApiType) -> bool {
     path_namespace(path) == api_namespace(api_type)
 }
 
-fn api_namespace(api_type: ApiType) -> &'static str {
+pub(crate) fn api_namespace(api_type: ApiType) -> &'static str {
     match api_type {
         ApiType::AgentComputerUse => "agent_runtime",
         _ => api_type_name(api_type)
@@ -2080,7 +2188,6 @@ mod tests {
             "schema_version": 2,
             "schema_revision": 0,
             "model_driver_id": "openai",
-            "revision_seq": 1,
             "models": [],
             "patterns": [{
                 "match": {"origin_model_id": ["gpt-5.2", "a", "b", "capable", "basic", "gpt", "mini", "unrecognizable-model", "computer", "bad"]},
@@ -2149,6 +2256,8 @@ mod tests {
             scheduler_profile: AiccSchedulerProfile::Balanced,
             route_policy: AiccPolicyConfig::default(),
             user_visible_tier: None,
+            usecase: false,
+            fallback_llm: false,
         }
     }
 
@@ -2829,6 +2938,8 @@ mod tests {
                 scheduler_profile: AiccSchedulerProfile::Balanced,
                 route_policy: AiccPolicyConfig::default(),
                 user_visible_tier: None,
+                usecase: false,
+                fallback_llm: false,
             }],
             RegistryLayers::default(),
         )

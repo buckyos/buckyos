@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.known-provider-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 3,
   "catalog_id": "gemini",
   "providers": [
     {

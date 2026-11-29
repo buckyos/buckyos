@@ -57,6 +57,9 @@
 12) Node Executor：ThunkObject 执行 / Agent Command Stream / 最终恢复通道（设计稿）
 - `node_exector.md`
 
+13) 配置订阅：签名快照、信用表、多源合并、本地保存、发布文件夹（AICC 的 metadata 更新用它）
+- `config_feed.md`
+
 
 ## 术语与端口（当前实现的关键常量）
 - system-config 服务主端口：`3200`（见 `src/kernel/sys_config_service/src/main.rs`）

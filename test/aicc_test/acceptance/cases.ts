@@ -269,7 +269,13 @@ const CROSS_CUTTING_CASES: AcceptanceCase[] = [
   ["config.provider_validate_rejects_duplicate", "provider_validate_rejects_duplicate", null],
   ["config.provider_delete_isolation", "provider_delete_isolation", null],
   ["config.provider_update_rollback", "provider_update_rollback", null],
-  ["config.cloud_update_dynamic_catalog", "cloud_update_dynamic_catalog", null],
+  ["config.config_feed.accept_and_route", "config_feed_accept_and_route", null],
+  ["config.config_feed.mirror_unchanged", "config_feed_mirror_unchanged", null],
+  ["config.config_feed.reject_tampered_and_replayed", "config_feed_reject_tampered_and_replayed", null],
+  ["config.config_feed.reject_untrusted_publisher", "config_feed_reject_untrusted_publisher", null],
+  ["config.config_feed.trust_order", "config_feed_trust_order", null],
+  ["config.config_feed.republish_rollback", "config_feed_republish_rollback", null],
+  ["config.config_feed.local_override_shadows", "config_feed_local_override_shadows", null],
   ["config.restart_consistency", "restart_consistency", null],
   ["observability.correlation", "correlation", null],
   ["observability.redaction", "redaction", null],
@@ -278,8 +284,10 @@ const CROSS_CUTTING_CASES: AcceptanceCase[] = [
   layer: "T1",
   priority: "P0",
   tags: [String(suffix).split(".")[0]],
-  method: String(suffix) === "config.cloud_update_dynamic_catalog"
-    ? "driver_metadata_update.set"
+  method: String(suffix) === "config.config_feed.local_override_shadows"
+    ? "service.reload_settings"
+    : String(suffix).startsWith("config.config_feed.")
+    ? "metadata_feed.check_now"
     : String(suffix).startsWith("config.")
     ? "service.reload_settings"
     : ["task.running_succeeded", "task.running_failed", "task.cancelled", "task.terminal_idempotent", "task.reload_recovery", "task.restart_recovery"].includes(String(suffix))

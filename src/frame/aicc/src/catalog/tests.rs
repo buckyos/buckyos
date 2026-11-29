@@ -14,7 +14,6 @@ fn model_driver(id: &str, models: Value, patterns: Value) -> Value {
         "schema_version": 2,
         "schema_revision": 0,
         "model_driver_id": id,
-        "revision_seq": 7,
         "required_features": [],
         "models": models,
         "patterns": patterns,
@@ -31,7 +30,6 @@ fn provider_rules() -> Value {
         "format": PROVIDER_RULES_FORMAT,
         "schema_version": 1,
         "schema_revision": 0,
-        "revision_seq": 9,
         "provider_profile_id": "openai",
         "model_driver_overrides": {"ark-gpt-special": "openai/gpt-special"},
         "models": [{
@@ -51,18 +49,6 @@ fn provider_rules() -> Value {
             "match": "*",
             "exclude": true
         }],
-        "model_pricing": [{
-            "match": "gpt-*",
-            "pricing": {
-                "currency": "USD",
-                "unit": "request",
-                "amount": 1.0,
-                "rules": [{
-                    "when": {"/quality": "high"},
-                    "amount": 2.0
-                }]
-            }
-        }],
         "variants": [{
             "model_driver": "openai",
             "variant": "reasoning.high",
@@ -77,7 +63,6 @@ fn known_providers() -> Value {
         "format": KNOWN_PROVIDER_FORMAT,
         "schema_version": 1,
         "schema_revision": 0,
-        "revision_seq": 11,
         "catalog_id": "builtin",
         "providers": [{
             "provider_profile_id": "openai",
@@ -135,8 +120,8 @@ fn current_file_set_builds_immutable_indexes_and_deterministic_snapshot() {
 
     assert_eq!(first.target_revision_seq(), 42);
     assert_eq!(
-        first.model_driver("openai").unwrap().revision_seq,
-        second.model_driver("openai").unwrap().revision_seq
+        first.model_driver("openai").unwrap(),
+        second.model_driver("openai").unwrap()
     );
     assert_eq!(
         first.known_provider("openai"),
@@ -306,7 +291,6 @@ fn known_provider_enumeration_is_read_only_and_sorted_by_profile_id() {
             "format": KNOWN_PROVIDER_FORMAT,
             "schema_version": 1,
             "schema_revision": 0,
-            "revision_seq": 11,
             "catalog_id": catalog_id,
             "providers": [{
                 "provider_profile_id": provider_profile_id,
@@ -357,8 +341,6 @@ fn provider_exact_and_ordered_pattern_indexes_preserve_actions() {
     assert_eq!(pattern.action.operations["llm"], "responses.create");
     let high_quality = BTreeMap::from([("/quality".to_owned(), json!("high"))]);
     assert_eq!(pattern.matching_request_rules(&high_quality).len(), 1);
-    assert_eq!(pattern.price_for(&high_quality), Some(2.0));
-    assert_eq!(pattern.price_for(&MatchContext::new()), Some(1.0));
     let variant_context = BTreeMap::from([("provider_model_id".to_owned(), json!("gpt-5-new"))]);
     assert_eq!(
         snapshot
@@ -423,20 +405,6 @@ fn schema_revision_required_features_and_references_are_validated() {
         &options,
     )
     .unwrap();
-
-    let future_revision = model_driver("openai", json!([]), json!([]));
-    assert!(matches!(
-        CatalogSnapshot::from_current_files(
-            6,
-            vec![file(CatalogKind::ModelDriver, future_revision)],
-            &CatalogBuildOptions::default(),
-        ),
-        Err(CatalogBuildError::RevisionAheadOfSnapshot {
-            revision_seq: 7,
-            target_revision_seq: 6,
-            ..
-        })
-    ));
 
     let mut revision_zero_static_inventory = provider_rules();
     revision_zero_static_inventory["static_inventory_models"] = json!(["gpt-special"]);
@@ -729,34 +697,26 @@ fn provider_identity_matching_examples_and_boundaries() {
 }
 
 #[test]
-fn exchange_rates_are_effective_only_inside_their_validity_window() {
+fn catalogs_carry_no_exchange_rates_or_static_prices() {
     let mut files = complete_files();
     let mut known = known_providers();
     known["exchange_rates"] = json!({"source_url":"https://rates.example/2026-09-25", "observed_at_ms":100, "expires_at_ms":200, "usd_per_unit":{"CNY":0.14}});
     files[0] = file(CatalogKind::KnownProvider, known);
-    let catalog = build(files).unwrap();
-    assert_eq!(
-        catalog
-            .cost_in_usd(buckyos_api::Money::new(1.0, "CNY"), 150)
-            .unwrap()
-            .amount,
-        0.14
-    );
-    for time in [99, 200, 201] {
-        assert!(catalog
-            .cost_in_usd(buckyos_api::Money::new(1.0, "CNY"), time)
-            .is_none());
-    }
-    assert!(catalog
-        .cost_in_usd(buckyos_api::Money::new(1.0, "EUR"), 150)
-        .is_none());
-    assert_eq!(
-        catalog
-            .cost_in_usd(buckyos_api::Money::new(1.0, "USD"), 201)
-            .unwrap()
-            .amount,
-        1.0
-    );
+    assert!(matches!(build(files), Err(CatalogBuildError::InvalidJson { .. })));
+    let mut rules = provider_rules();
+    rules["model_pricing"] =
+        json!([{"id":"gpt-special","pricing":{"currency":"USD","unit":"request","amount":0.25}}]);
+    let mut files = complete_files();
+    let position = files
+        .iter()
+        .position(|file| file.kind == CatalogKind::ProviderRules)
+        .unwrap();
+    files[position] = file(CatalogKind::ProviderRules, rules.clone());
+    assert!(matches!(build(files), Err(CatalogBuildError::InvalidJson { .. })));
+    assert!(build(complete_files())
+        .unwrap()
+        .with_instance_catalog("one", &rules)
+        .is_err());
 }
 
 #[test]
@@ -836,8 +796,6 @@ fn instance_catalogs_are_isolated_and_override_per_model_variants() {
     let mut value = provider_rules();
     value["models"] =
         json!([{"id":"gpt-special","operations":{"image.txt2img":"images.generate"}}]);
-    value["model_pricing"] =
-        json!([{"id":"gpt-special","pricing":{"currency":"USD","unit":"request","amount":0.25}}]);
     value["model_variants"] = json!({"gpt-special":[]});
     let snapshot = base.with_instance_catalog("one", &value).unwrap();
     let id = CatalogSnapshot::instance_rules_id("one");
@@ -847,7 +805,6 @@ fn instance_catalogs_are_isolated_and_override_per_model_variants() {
         .unwrap()
         .unwrap();
     assert_eq!(rule.action.operations["image.txt2img"], "images.generate");
-    assert_eq!(rule.action.pricing.unwrap().amount, Some(0.25));
     assert!(snapshot
         .matching_provider_variants_for_model(&id, &context)
         .unwrap()
@@ -879,7 +836,7 @@ fn instance_catalogs_are_isolated_and_override_per_model_variants() {
             .variant,
         "custom-high"
     );
-    value["model_pricing"][0]["pricing"]["amount"] = json!(-1);
+    value["model_variants"]["gpt-special"][0]["model_driver"] = json!("");
     assert!(changed.with_instance_catalog("one", &value).is_err());
 }
 
@@ -901,7 +858,7 @@ fn image_count_capacity_is_positive_and_channel_limits_only_narrow() {
     build(vec![file(CatalogKind::ModelDriver, model)]).unwrap();
     let provider = json!({
         "format": PROVIDER_RULES_FORMAT, "schema_version": 1, "schema_revision": 0,
-        "revision_seq": 1, "provider_profile_id": "openai",
+        "provider_profile_id": "openai",
         "models": [{"id":"image","capability_limits":{"max_images":4}}]
     });
     build(vec![file(CatalogKind::ProviderRules, provider)]).unwrap();

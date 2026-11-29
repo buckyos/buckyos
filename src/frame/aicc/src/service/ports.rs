@@ -117,145 +117,60 @@ impl UsageQueryPort for StorageQueryPort {
     }
 }
 
-pub(crate) struct CloudUpdateDriverMetadataPort {
-    service_url: String,
-    manager: Arc<CloudUpdateManager>,
+pub(crate) struct FeedMetadataPort {
+    feed: Arc<config_feed::ConfigFeed>,
     runtime: Arc<RuntimeState>,
 }
 
-impl CloudUpdateDriverMetadataPort {
-    pub(crate) fn new(
-        service_url: impl Into<String>,
-        manager: Arc<CloudUpdateManager>,
-        runtime: Arc<RuntimeState>,
-    ) -> Self {
-        Self {
-            service_url: service_url.into(),
-            manager,
-            runtime,
-        }
+impl FeedMetadataPort {
+    pub(crate) fn new(feed: Arc<config_feed::ConfigFeed>, runtime: Arc<RuntimeState>) -> Self {
+        Self { feed, runtime }
     }
 
-    fn client(&self, token: &str) -> SystemConfigClient {
-        SystemConfigClient::new(Some(&self.service_url), Some(token))
-    }
-
-    async fn view(&self) -> DriverMetadataUpdateView {
-        let config = self.manager.config().await;
-        let status = self.manager.status().await;
+    async fn view(&self) -> Result<MetadataFeedStatus, RPCErrors> {
+        let feed = serde_json::to_value(self.feed.status().await).map_err(to_rpc_error)?;
         let runtime = self.runtime.metadata_status().await;
-        let providers = runtime
-            .providers
-            .iter()
-            .map(|(name, state)| {
-                buckyos_api::DriverMetadataProviderStatus::new(
-                    name.clone(),
-                    state.metadata_applied_seq,
-                )
-            })
-            .collect::<Vec<_>>();
-        let convergence_degraded = runtime.providers.values().any(|provider| {
-            provider.last_error.is_some() || provider.metadata_applied_seq < runtime.target_seq
-        });
-        DriverMetadataUpdateView {
-            enabled: config.enabled,
-            source_url: config.source_url.clone(),
-            source_configured: config.source_url.is_some(),
-            interval_secs: config.interval_secs,
-            metadata_target_seq: runtime.target_seq,
-            providers,
-            status: if !config.enabled {
-                DriverMetadataUpdateStatus::Disabled
-            } else if status.updating {
-                DriverMetadataUpdateStatus::Updating
-            } else if status.last_error.is_some() {
-                DriverMetadataUpdateStatus::Error
-            } else if convergence_degraded {
-                DriverMetadataUpdateStatus::Degraded
-            } else if status.last_success_at_ms.is_some() {
-                DriverMetadataUpdateStatus::Healthy
-            } else {
-                DriverMetadataUpdateStatus::Idle
-            },
-            active_revision: status.active_revision,
-            last_attempt_at_ms: status.last_attempt_at_ms,
-            last_success_at_ms: status.last_success_at_ms,
-            last_error: status.last_error,
-            consecutive_failures: status.consecutive_failures,
-        }
+        Ok(MetadataFeedStatus {
+            generation: self.feed.current().generation,
+            feed,
+            providers: runtime
+                .providers
+                .into_iter()
+                .map(|(name, state)| MetadataProviderStatus {
+                    provider_instance_name: name,
+                    metadata_applied_seq: state.metadata_applied_seq,
+                    routable: state.routable,
+                    last_error: state.last_error,
+                })
+                .collect(),
+        })
     }
 }
 
 #[async_trait]
-impl DriverMetadataPort for CloudUpdateDriverMetadataPort {
-    async fn get(&self) -> Result<DriverMetadataUpdateView, RPCErrors> {
-        Ok(self.view().await)
+impl DriverMetadataPort for FeedMetadataPort {
+    async fn status(&self) -> Result<MetadataFeedStatus, RPCErrors> {
+        self.view().await
     }
 
-    async fn set(
-        &self,
-        token: &str,
-        expected_settings_revision: u64,
-        request: DriverMetadataUpdateSetReq,
-    ) -> Result<DriverMetadataUpdateSetResponse, RPCErrors> {
-        let current = self.manager.config().await;
-        let next = CloudUpdateConfig {
-            enabled: request.enabled,
-            source_url: request.source_url.or(current.source_url),
-            interval_secs: request.interval_secs.unwrap_or(current.interval_secs),
-        };
-        next.validate().map_err(to_rpc_error)?;
-        let client = self.client(token);
-        let settings = client
-            .get(crate::settings::AICC_SETTINGS_KEY)
-            .await
-            .map_err(to_rpc_error)?;
-        if settings.version != expected_settings_revision {
-            return Err(conflict_error(expected_settings_revision, settings.version));
-        }
-        let action = match client.get(CLOUD_UPDATE_CONFIG_KEY).await {
-            Ok(_) => KVAction::Update(serde_json::to_string(&next).map_err(to_rpc_error)?),
-            Err(SystemConfigError::KeyNotFound(_)) => {
-                KVAction::Create(serde_json::to_string(&next).map_err(to_rpc_error)?)
-            }
-            Err(error) => return Err(to_rpc_error(error)),
-        };
-        let mut actions = HashMap::new();
-        actions.insert(CLOUD_UPDATE_CONFIG_KEY.to_string(), action);
-        actions.insert(
-            crate::settings::AICC_SETTINGS_KEY.to_string(),
-            KVAction::Update(settings.value.clone()),
-        );
-        client
-            .exec_tx(
-                actions,
-                Some((
-                    crate::settings::AICC_SETTINGS_KEY.to_string(),
-                    expected_settings_revision,
-                )),
-            )
-            .await
-            .map_err(to_rpc_error)?;
-        let persisted_revision = client
-            .get(crate::settings::AICC_SETTINGS_KEY)
-            .await
-            .map_err(to_rpc_error)?
-            .version;
-        if persisted_revision != expected_settings_revision.saturating_add(1) {
-            return Err(RPCErrors::ReasonError(
-                "metadata update CAS returned an unexpected settings revision".to_string(),
-            ));
-        }
-        self.manager.set_config(next).await.map_err(to_rpc_error)?;
-        Ok(DriverMetadataUpdateSetResponse {
-            ok: true,
-            settings_revision: persisted_revision,
-            settings: self.view().await,
-            runtime_apply: DriverMetadataRuntimeApply {
-                ok: true,
-                refresh_scheduled: Some(request.enabled),
-                error: None,
-            },
+    async fn check_now(&self) -> Result<MetadataFeedCheckNowResponse, RPCErrors> {
+        let report = self.feed.check_now().await.map_err(to_rpc_error)?;
+        Ok(MetadataFeedCheckNowResponse {
+            report: serde_json::to_value(report).map_err(to_rpc_error)?,
+            status: self.view().await?,
+        })
+    }
+
+    async fn items(&self) -> Result<MetadataItemsListResponse, RPCErrors> {
+        let merged = self.feed.current();
+        Ok(MetadataItemsListResponse {
+            generation: merged.generation,
+            items: merged
+                .summaries()
+                .into_iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()
+                .map_err(to_rpc_error)?,
         })
     }
 }

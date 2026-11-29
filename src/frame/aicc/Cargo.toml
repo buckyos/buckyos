@@ -13,8 +13,10 @@ base64 = { workspace = true }
 buckyos-api = { path = "../../kernel/buckyos-api" }
 buckyos-http-server = { workspace = true }
 buckyos-kit = { workspace = true }
+config_feed = { path = "../../kernel/config_feed" }
 bytes = { workspace = true }
 futures-util = { workspace = true }
+hex = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 kRPC = { workspace = true }
@@ -22,7 +24,6 @@ log = { workspace = true }
 name-lib = { workspace = true }
 named_store = { workspace = true }
 ndn-lib = { workspace = true }
-ndn-toolkit = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde = { workspace = true }

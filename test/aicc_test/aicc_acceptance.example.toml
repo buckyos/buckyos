@@ -146,4 +146,14 @@ ndn_gateway_control_url = "http://127.0.0.1:13451"
 ndn_system_root = "/opt/buckyos"
 # Optional public ZoneGateway base used only for Provider-downloadable NDN fixture URLs.
 ndn_public_gateway_url = ""
-aicc_cloud_cache_root = "/opt/buckyos/data/aicc/driver_metadata/cloud"
+# T1 configuration subscription cases (doc/arch/config_feed.md): $BUCKYOS_ROOT of the AICC node,
+# where etc/config_feed/local.json and etc/aicc/driver_metadata/local live.
+system_root = "/opt/buckyos"
+# local_test writes the test publisher and source into etc/config_feed/local.json on that node;
+# control_panel writes system/publisher_trust and system/config_feed/sources through Control Panel.
+config_feed_settings = "local_test"
+# The static feed server binds here; AICC fetches from config_feed_public_host (default: the bind host).
+config_feed_bind_host = "127.0.0.1"
+config_feed_public_host = ""
+# A built config-feed binary; empty runs `cargo run -p config_feed --bin config-feed` in src/.
+config_feed_bin = ""

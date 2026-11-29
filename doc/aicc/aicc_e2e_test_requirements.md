@@ -818,15 +818,15 @@ T1 的 `task.restart_recovery` 和 `config.restart_consistency` 必须通过受�
 - `service.reload_settings` 成功和失败，并验证 `buckyos-api::aicc_client` 及全部调用方只发送该 method；`reload_settings` 和错误拼写均被拒绝。
 - 非法新配置失败后继续使用旧配置。
 - Provider validate/add/update/delete/refresh models；`provider.update` 覆盖 enable/disable、base_url/credential/Profile/Adapter/discovery 修改、revision 冲突和实例停止/替换生命周期。
-- `driver_metadata_update.get/set` 覆盖三类 metadata catalog 的云更新配置、target/applied seq 状态和 RBAC。
+- 配置订阅（[config_feed](../arch/config_feed.md)，命名空间 `aicc`）的管理面：`metadata_feed.status`、`metadata_feed.check_now`、`metadata_items.list` 的字段、`generation` / 各 Provider `metadata_applied_seq` 状态和 RBAC（`check_now` 要求写 settings 权限）；control_panel `config_feed.publishers.get/set`、`config_feed.sources.get/set` 只接受管理员，写入前按组件的解析器校验，`version` 过期时拒绝（`config_feed_settings_conflict`）。
 - 多 instance 独立更新与删除。
 - Provider 停止、禁用、删除、reload 替换和 AICC 服务退出都必须向对应库存刷新定时任务循环发送幂等 `Stop` 事件并等待优雅退出；验证停止后没有新探测、孤儿定时器或迟到的 inventory/health 写入，重新启用后创建新循环并从持久 seq 继续收敛。
-- metadata 云端发布使用严格递增且不可复用的 manifest `revision_seq`，按客户端版本/通道/灰度分组配置兼容目标；验证新旧客户端各自获得兼容版本，低序列回退、同序列不同内容和不兼容版本均被 NDN 更新链路拒绝。
-- NDN 替换文件后令 `metadata_target_seq = manifest.revision_seq`；分别验证推理前和 Provider 定时库存刷新触发同一全局收敛，所有落后 Provider 成功后才推进各自 `metadata_applied_seq`。
-- 在 NDN 下载、校验、替换和文件就绪确认各阶段注入失败，确认 `metadata_target_seq` 不提前推进；在 Provider inventory 刷新进行中和失败时，确认该 Provider 的 `metadata_applied_seq` 不提前推进且原 inventory 不变，并在 health/trace 中暴露 applied/target seq 落后及失败原因。
+- metadata 发布：用 `config-feed build` + `sign` 生成发布文件夹，由测试的静态服务（或本机 `cyfs-dir`）发布；测试发布者的公钥和地址写进节点本地 `etc/config_feed/local.json`（本机测试文件）或经 control_panel 写进 `system/publisher_trust`、`system/config_feed/sources`。调用 `metadata_feed.check_now` 后，`metadata_feed.status` 显示这个地址成功、这个发布者已接受的快照，`metadata_items.list` 里改过的项来源变为该发布者；未信任或信用为负的发布者、kid 不符、错命名空间或通道、快照回退、同 `iat` 不同内容、ObjId 与内容不符都被拒收，生效配置和 `generation` 不变。
+- `generation` 变化后，分别验证推理前和 Provider 定时库存刷新触发同一全局收敛，所有落后 Provider 成功后才推进各自 `metadata_applied_seq`；收敛失败的 Provider 保留旧库存继续可路由，`metadata_feed.status` 里给出落后的序号和 `last_error`。
+- 拉取失败（地址不可达、对象缺失、`validate_merged` 不过）时生效配置和 `generation` 不变，失败原因记在地址状态里；在 Provider inventory 刷新进行中和失败时，确认该 Provider 的 `metadata_applied_seq` 不提前推进且原 inventory 不变。改信用表后生效配置不变，下一次拉取或 `check_now` 后才变。
 - variants、version rules 和 routing config 更新。
 - inventory 与发布基线同步。
-- metadata 文件更新失败恢复由 NDN 验证；AICC 刷新失败不得推进对应 Provider 的 applied seq。服务重启后 target/applied seq 和配置保持一致。
+- AICC 刷新失败不得推进对应 Provider 的 applied seq。服务重启后直接使用保存的生效配置（不联网），`generation`、各 Provider 的 applied seq 和配置保持一致。
 
 Gateway、消息入口、登录信息、Provider API token 和选定 instance 必须通过 `aicc_acceptance.toml`、`jarvis_media_dv.toml` 或等价的显式参数配置。测试在授权范围内可以临时新增 Provider instance 或修改 AICC settings，但必须：
 

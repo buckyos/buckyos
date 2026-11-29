@@ -15,6 +15,7 @@ import { FilePermissionsPage } from './pages/FilePermissionsPage'
 import { DeveloperModePage } from './pages/DeveloperModePage'
 import { ZonePage } from './pages/ZonePage'
 import { SsoPage } from './pages/SsoPage'
+import { ConfigFeedPage } from './pages/ConfigFeedPage'
 import { StoragePage } from './pages/StoragePage'
 
 function PageRouter({ page, appProps }: { page: SettingsPage; appProps: AppContentLoaderProps }) {
@@ -41,6 +42,8 @@ function PageRouter({ page, appProps }: { page: SettingsPage; appProps: AppConte
       return <FilePermissionsPage />
     case 'sso':
       return <SsoPage />
+    case 'config-feed':
+      return <ConfigFeedPage />
     case 'developer':
       return <DeveloperModePage />
     default:

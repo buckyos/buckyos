@@ -162,7 +162,6 @@ mod tests {
             known.ui_hints["instance_fields"]["region"]["mode"],
             "unsupported"
         );
-        assert_eq!(rules.revision_seq, 9);
         assert_eq!(
             rules.patterns[0].operations["image.txt2img"],
             OPENAI_RESPONSES_OPERATION_ID
@@ -217,8 +216,8 @@ mod tests {
             catalog.known_provider("openai").unwrap().display_name,
             "OpenAI"
         );
-        assert_eq!(catalog.provider_rules("openai").unwrap().revision_seq, 9);
-        assert_eq!(catalog.model_driver("openai").unwrap().revision_seq, 10);
+        assert!(catalog.provider_rules("openai").is_some());
+        assert!(catalog.model_driver("openai").is_some());
     }
 
     #[tokio::test]

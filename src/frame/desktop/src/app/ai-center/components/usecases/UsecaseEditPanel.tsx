@@ -54,6 +54,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
   const isZone = view === 'zone'
   const target = targetOfView(view)
   const editable = table.can_edit && target !== null
+  const removed = row.removed === true
   const own = ownLayer(row, view)
   const modelLocked = !isZone && row.model_locked === true
   const policyLocked = !isZone && row.on_unavailable_locked === true
@@ -71,6 +72,12 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
     if (!editable || !target) return null
     const next: UsecaseSetRequest = { target, usecase: row.usecase, revision: table.revision }
     const clear: UsecaseField[] = []
+    if (removed) {
+      // A removed usecase keeps its settings until they are cleared; nothing else can be set.
+      if (own?.model) clear.push('model')
+      if (own?.on_unavailable) clear.push('on_unavailable')
+      return clear.length ? { ...next, clear } : null
+    }
     let changed = false
     if (!modelLocked) {
       if (model === 'follow') {
@@ -127,7 +134,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           {t('common.close', 'Close')}
         </button>
         {editable && <button type="submit" form={formId} data-testid="usecase-save" disabled={!request || busy || modelPending} className="min-h-11 rounded-lg px-5 text-sm font-medium disabled:opacity-40" style={buttonStyle.primary}>
-          {busy ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
+          {busy ? t('common.saving', 'Saving...') : removed ? t('aiCenter.usecases.removedClear', 'Remove saved settings') : t('common.save', 'Save')}
         </button>}
       </>}
     >
@@ -144,9 +151,9 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           </p>
           {row.model && status.detail && <p className="text-xs leading-5" style={muted}>{status.detail}</p>}
           {row.detail && <p className="break-words font-mono text-xs" style={muted}>{row.detail}</p>}
-          <p className="text-xs leading-5" data-testid="usecase-edit-prediction" style={{ color: outcome.warning ? 'var(--cp-warning)' : 'var(--cp-muted)' }}>
+          {!removed && <p className="text-xs leading-5" data-testid="usecase-edit-prediction" style={{ color: outcome.warning ? 'var(--cp-warning)' : 'var(--cp-muted)' }}>
             {t('aiCenter.usecases.now', 'Active fallback policy: {{policy}}', { policy: outcome.outcome ? `${outcome.policy}, ${outcome.outcome}` : outcome.policy })}
-          </p>
+          </p>}
           {!editable && <p className="text-xs leading-5" data-testid="usecase-edit-readonly" style={muted}>
             {view.startsWith('app:')
               ? t('aiCenter.usecases.readonlyApp', 'This is what calls from this App see. To change it, edit the routing group bound to the App.')
@@ -154,6 +161,11 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           </p>}
         </div>
 
+        {removed && <p data-testid="usecase-edit-removed" className="text-sm leading-5" style={{ color: 'var(--cp-warning)' }}>
+          {t('aiCenter.usecases.removedClearHint', 'Remove the settings this view saved for the usecase. If a later update brings the usecase back, it uses the default settings.')}
+        </p>}
+
+        {!removed && <>
         <fieldset disabled={!editable || modelLocked || busy} className="min-w-0">
           <legend className="sr-only">{t('aiCenter.usecases.col.model', 'Model')}</legend>
           <UsecaseModelPicker row={row} value={model} onChange={setModel} onPendingChange={setModelPending} ownModel={own?.model} disabled={!editable || modelLocked || busy} followHint={followHint} />
@@ -181,6 +193,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
             </label>}
           </fieldset>
         </div>
+        </>}
 
         <details className="text-xs" style={muted}>
           <summary className="cursor-pointer py-1 font-medium">{t('aiCenter.usecases.policyDetails', 'Fallback details')}</summary>

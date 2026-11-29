@@ -11,6 +11,7 @@ members = [
     "./kernel/node_daemon",
     "./kernel/node_updater",
     "./kernel/node_executor",
+    "./kernel/config_feed",
     "./kernel/computer_driver",
     "./kernel/buckyos_agent_daemon",
     "./kernel/scheduler",

@@ -70,12 +70,14 @@ export interface UsecaseRow {
   /** Why `fallback_to` is empty under a policy other than `none`. */
   fallback_note?: string
   coverage: UsecaseCoverage
-  /** `no_model_for_api_type` or `requirements_unmet` when uncovered. */
+  /** `no_model_for_api_type` or `requirements_unmet` when uncovered; `usecase_removed` on a `removed` row. */
   coverage_reason?: string
   /** The routing error, for administrators. */
   detail?: string
   /** The `llm.fallback` row: whether the fallback LLM is on. */
   enabled?: boolean
+  /** A logical tree update removed this usecase: the settings in `layers` are kept but not used, and can only be cleared. */
+  removed?: boolean
 }
 
 /** `self`, `zone` (administrators), `group:<id>`, `app:<app_id>`. */
@@ -89,6 +91,19 @@ export interface RoutingUsecasesResponse {
   fallback_llm_enabled: boolean
   can_edit: boolean
   rows: UsecaseRow[]
+  /** Where the default layer (the logical tree) of these rows came from. */
+  default_tree?: DefaultTreeSource
+}
+
+/** The origin of the effective default usecase tree in the configuration subscription. */
+export interface DefaultTreeSource {
+  kind: 'preinstalled' | 'publisher' | 'local'
+  /** The publisher DID, for `publisher`. */
+  publisher?: string
+  /** `local` or `system_config`, for `local`. */
+  layer?: string
+  /** Release time (`iat`, seconds); 0 for a local override. */
+  iat: number
 }
 
 export interface UsecaseSetRequest {

@@ -413,6 +413,8 @@ fn discovery(model_id: &str) -> ProviderDiscoverySnapshot {
 
                 time_windows: Vec::new(),
                 addons: Vec::new(),
+                video_input_token: None,
+                video_output_token: None,
             }),
             video: None,
         }],
@@ -429,7 +431,6 @@ fn catalog_with_revision(revision_seq: u64, context_tokens: u64) -> Arc<CatalogS
         "schema_version": 2,
         "schema_revision": 0,
         "model_driver_id": "openai",
-        "revision_seq": revision_seq,
         "models": [{
             "id": "gpt-test",
             "api_types": ["llm", "embedding.text"],
@@ -449,14 +450,12 @@ fn catalog_with_revision(revision_seq: u64, context_tokens: u64) -> Arc<CatalogS
         "format": "buckyos.aicc.provider-rules-catalog",
         "schema_version": 1,
         "schema_revision": 0,
-        "revision_seq": revision_seq,
         "provider_profile_id": "openai",
         "model_driver_overrides": {"ark-gpt-test-260101": "openai/gpt-test"},
         "models": [{
             "id": "gpt-test",
             "operations": {"llm": "responses.create"}
         }],
-        "model_pricing": [{"id": "gpt-test", "pricing": {"currency": "USD", "input_token": 2.0}}],
         "patterns": [],
         "variants": []
     }))
@@ -468,6 +467,7 @@ fn catalog_with_revision(revision_seq: u64, context_tokens: u64) -> Arc<CatalogS
                 model_drivers: vec![model_driver],
                 provider_rules: vec![provider_rules],
                 known_providers: vec![],
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )
@@ -494,7 +494,6 @@ fn catalog_with_model_ids(revision_seq: u64, model_ids: &[&str]) -> Arc<CatalogS
         "schema_version": 2,
         "schema_revision": 0,
         "model_driver_id": "vendor",
-        "revision_seq": revision_seq,
         "models": models,
         "patterns": [],
         "defaults": {},
@@ -505,7 +504,6 @@ fn catalog_with_model_ids(revision_seq: u64, model_ids: &[&str]) -> Arc<CatalogS
         "format": "buckyos.aicc.provider-rules-catalog",
         "schema_version": 1,
         "schema_revision": 1,
-        "revision_seq": revision_seq,
         "provider_profile_id": "vendor",
         "static_inventory_models": model_ids,
         "models": provider_models,
@@ -520,6 +518,7 @@ fn catalog_with_model_ids(revision_seq: u64, model_ids: &[&str]) -> Arc<CatalogS
                 model_drivers: vec![model_driver],
                 provider_rules: vec![provider_rules],
                 known_providers: vec![],
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )
@@ -766,7 +765,7 @@ fn inventory_intersects_capabilities_and_uses_dynamic_pricing() {
         model.pricing.as_ref().unwrap().source,
         PricingSource::Discovery
     );
-    assert_eq!(model.provider_rules_revision, Some(7));
+    assert_eq!(model.provider_rules_revision, None);
     assert!(!inventory.provider_model_list_fingerprint.is_empty());
 }
 
@@ -1047,6 +1046,7 @@ fn openai_inventory_satisfies_canonical_tool_and_schema_requirements() {
                 model_drivers: vec![document],
                 provider_rules: vec![original.provider_rules("openai").unwrap().clone()],
                 known_providers: vec![],
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )
@@ -1078,6 +1078,8 @@ fn openai_inventory_satisfies_canonical_tool_and_schema_requirements() {
             scheduler_profile: buckyos_api::AiccSchedulerProfile::Balanced,
             route_policy: buckyos_api::AiccPolicyConfig::default(),
             user_visible_tier: None,
+            usecase: false,
+            fallback_llm: false,
         }],
         RegistryLayers { factory: Some(&serde_json::from_value(serde_json::json!({
             "logical_tree":{"llm.contract":{"items":[{"name":"model","target":"llm.openai-spec","weight":1.0}]}}
@@ -1207,7 +1209,7 @@ async fn reconciliation_uses_latest_catalog_and_atomically_publishes_registry() 
     let mut events = manager.subscribe_refresh_events();
 
     let report = manager
-        .reconcile_inventory(catalog_with_revision(8, 16_384))
+        .reconcile_inventory(catalog_with_revision(8, 16_384), None)
         .await;
 
     assert_eq!(manager.current_catalog().await.target_revision_seq(), 8);
@@ -1260,7 +1262,7 @@ async fn candidate_commit_rejects_catalog_or_build_order_staleness() {
 
     let stale_catalog = manager.build_inventory_candidate("primary").await.unwrap();
     manager
-        .reconcile_inventory(catalog_with_revision(8, 16_384))
+        .reconcile_inventory(catalog_with_revision(8, 16_384), None)
         .await;
     assert!(matches!(
         manager
@@ -1401,6 +1403,7 @@ fn instance_rules_exclude_models_before_inventory_publication() {
         exclude_models: BTreeSet::from(["gpt-test".to_string()]),
         model_driver_overrides: BTreeMap::new(),
         enabled_inventory_models: None,
+        settlement_currency: None,
     });
     let inventory = InventoryBuilder::build(
         &profile(),
@@ -1426,6 +1429,7 @@ fn instance_driver_override_maps_endpoint_ids_without_global_provider_rules() {
             "openai/gpt-test".into(),
         )]),
         enabled_inventory_models: None,
+        settlement_currency: None,
     });
     let inventory = InventoryBuilder::build(
         &profile(),
@@ -1907,7 +1911,6 @@ fn custom_provider_explicit_efforts_populate_logical_directories() {
             "{}",
             model.provider_model_id
         );
-        assert!(model.provider_rules_revision.is_some());
     }
     let registry = crate::model::llm_tests::gpt_registry(&[inventory.as_model_inventory()]);
     for (path, exact) in [
@@ -2425,8 +2428,6 @@ fn custom_multi_operation_defaults_respect_every_discovered_subset() {
 fn custom_instance_catalog_updates_inventory_and_retains_disabled_discovery() {
     let base = catalog();
     let mut value = serde_json::to_value(base.provider_rules("openai").unwrap()).unwrap();
-    value["model_pricing"] =
-        serde_json::json!([{"id":"gpt-test","pricing":{"currency":"USD","input_token":0.25}}]);
     value["server_default_routes"] = serde_json::json!({"gpt-test":["llm.chat"]});
     let catalog = base.with_instance_catalog("rules-test", &value).unwrap();
     let mut config = instance("rules-test");
@@ -2441,15 +2442,10 @@ fn custom_instance_catalog_updates_inventory_and_retains_disabled_discovery() {
     let inventory =
         InventoryBuilder::build(&profile(), &config, discovered.clone(), &catalog, &codecs())
             .unwrap();
-    assert_eq!(
-        inventory.models[0]
-            .pricing
-            .as_ref()
-            .unwrap()
-            .value
-            .input_token,
-        Some(0.25)
-    );
+    // Instance rules carry no price; the live price is the one that counts.
+    let pricing = inventory.models[0].pricing.as_ref().unwrap();
+    assert_eq!(pricing.source, PricingSource::Discovery);
+    assert_eq!(pricing.value.input_token, Some(9.0));
     assert_eq!(inventory.models[0].operation_ids()["llm"], "responses.create");
     assert_eq!(inventory.models[0].server_default_routes, BTreeSet::from(["llm.chat".into()]));
     config
@@ -2516,4 +2512,191 @@ fn provider_catalog_server_default_routes_reject_non_task_paths() {
         value["server_default_routes"] = serde_json::json!({"gpt-test":[route]});
         assert_eq!(base.with_instance_catalog("route-validation", &value).is_ok(), route == "llm.chat", "{route}");
     }
+}
+
+#[tokio::test]
+async fn metadata_reconciliation_rebuilds_from_the_last_discovery() {
+    let store = Arc::new(MemoryStore::default());
+    let scripted = Arc::new(ScriptedDiscovery::new([], discovery("gpt-test")));
+    let (manager, discovery) = manager(store, scripted.clone());
+    manager.start(instance("primary"), discovery).await.unwrap();
+    assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
+
+    let report = manager
+        .reconcile_inventory(catalog_with_revision(8, 16_384), None)
+        .await;
+
+    assert!(matches!(
+        report[0].outcome,
+        ProviderRefreshOutcome::Committed {
+            metadata_applied_seq: 8,
+            ..
+        }
+    ));
+    assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
+    let inventory = manager
+        .registry()
+        .await
+        .get("primary")
+        .unwrap()
+        .current_inventory()
+        .await;
+    assert_eq!(
+        inventory.models[0].capabilities["context_tokens"],
+        Value::from(16_384)
+    );
+    manager.refresh("primary").await.unwrap();
+    assert_eq!(scripted.calls.load(Ordering::SeqCst), 2);
+    manager.shutdown().await;
+}
+
+struct RecordingAssembler {
+    inventories: Mutex<Vec<crate::model::ProviderInventory>>,
+}
+
+#[async_trait]
+impl crate::runtime::ModelRegistryAssembler for RecordingAssembler {
+    async fn build(
+        &self,
+        catalog: Arc<CatalogSnapshot>,
+        inventories: Vec<crate::model::ProviderInventory>,
+    ) -> Result<Arc<ModelRegistry>, crate::error::RuntimeError> {
+        *self.inventories.lock().await = inventories;
+        Ok(Arc::new(
+            ModelRegistry::build(&catalog, &[], Vec::new(), RegistryLayers::default()).unwrap(),
+        ))
+    }
+}
+
+async fn lkgs_only_backend(
+    next_catalog: Arc<CatalogSnapshot>,
+) -> (
+    crate::runtime::RuntimePreparedState,
+    Arc<RecordingAssembler>,
+    Arc<ScriptedDiscovery>,
+) {
+    use crate::runtime::RuntimeBackend;
+    let store = Arc::new(MemoryStore::default());
+    let first = Arc::new(ScriptedDiscovery::new([], discovery("gpt-test")));
+    let (earlier, first) = manager(store.clone(), first);
+    earlier.start(instance("primary"), first).await.unwrap();
+    earlier.shutdown().await;
+
+    let unreachable = Arc::new(ScriptedDiscovery::new(
+        [
+            Err("provider offline at startup".into()),
+            Err("provider still offline".into()),
+        ],
+        discovery("gpt-test"),
+    ));
+    let (later, offline) = manager(store, unreachable.clone());
+    later.start(instance("primary"), offline).await.unwrap();
+    let manager = later;
+    let assembler = Arc::new(RecordingAssembler {
+        inventories: Mutex::new(Vec::new()),
+    });
+    let backend = crate::runtime::ProviderRuntimeBackend::new(
+        manager,
+        assembler.clone(),
+        BTreeMap::new(),
+    );
+    let target = next_catalog.target_revision_seq();
+    let state = backend
+        .converge(
+            next_catalog,
+            target,
+            crate::runtime::ConvergenceTrigger::MetadataRefresh,
+        )
+        .await
+        .unwrap();
+    backend.shutdown().await;
+    (state, assembler, unreachable)
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_converge_keeps_routing_on_its_last_inventory() {
+    let (state, assembler, unreachable) = lkgs_only_backend(catalog_with_revision(8, 16_384)).await;
+
+    assert_eq!(unreachable.calls.load(Ordering::SeqCst), 2);
+    let primary = &state.provider_metadata["primary"];
+    assert!(primary.routable);
+    assert_eq!(primary.metadata_applied_seq, 7);
+    assert!(primary.last_error.is_some());
+    let inventories = assembler.inventories.lock().await;
+    assert_eq!(inventories.len(), 1);
+    assert_eq!(inventories[0].models[0].provider_model_id, "gpt-test");
+}
+
+#[tokio::test]
+async fn a_lagging_inventory_loses_only_models_the_new_metadata_dropped() {
+    let (state, assembler, _) = lkgs_only_backend(catalog_with_model_ids(8, &["vendor-model-a"])).await;
+
+    assert!(state.provider_metadata["primary"].routable);
+    let inventories = assembler.inventories.lock().await;
+    assert_eq!(inventories.len(), 1);
+    assert!(inventories[0].models.is_empty());
+}
+
+fn with_provenance(catalog: Arc<CatalogSnapshot>, tree_obj_id: &str) -> Arc<CatalogSnapshot> {
+    let origin = config_feed::ItemOrigin::Preinstalled;
+    let provenance = [
+        (crate::catalog::CatalogKind::ModelDriver, "openai", "cfgitem:driver"),
+        (crate::catalog::CatalogKind::ProviderRules, "openai", "cfgitem:rules"),
+        (crate::catalog::CatalogKind::LogicalTree, "default", tree_obj_id),
+    ]
+    .into_iter()
+    .map(|(kind, id, obj_id)| {
+        (
+            (kind, id.to_owned()),
+            crate::catalog::CatalogItemProvenance {
+                iat: 1,
+                obj_id: obj_id.to_owned(),
+                origin: origin.clone(),
+            },
+        )
+    })
+    .collect();
+    Arc::new(catalog.as_ref().clone().with_provenance(provenance))
+}
+
+#[tokio::test]
+async fn a_logical_tree_only_update_marks_inventories_applied_without_rebuilding() {
+    let store = Arc::new(MemoryStore::default());
+    let scripted = Arc::new(ScriptedDiscovery::new([], discovery("gpt-test")));
+    let (manager, discovery) = manager(store, scripted.clone());
+    manager.start(instance("primary"), discovery).await.unwrap();
+    manager
+        .reconcile_inventory(with_provenance(catalog_with_revision(8, 8192), "cfgitem:tree-1"), None)
+        .await;
+
+    let report = manager
+        .reconcile_inventory(
+            with_provenance(catalog_with_revision(9, 16_384), "cfgitem:tree-2"),
+            None,
+        )
+        .await;
+
+    assert!(matches!(
+        report[0].outcome,
+        ProviderRefreshOutcome::Committed {
+            metadata_applied_seq: 9,
+            ..
+        }
+    ));
+    let inventory = manager
+        .registry()
+        .await
+        .get("primary")
+        .unwrap()
+        .current_inventory()
+        .await;
+    assert_eq!(inventory.metadata_applied_seq, 9);
+    assert_eq!(
+        inventory.models[0].capabilities["context_tokens"],
+        Value::from(8192)
+    );
+    assert_eq!(inventory.models[0].provider_rules_revision, Some(1));
+    assert_eq!(inventory.models[0].model_catalog_revision, Some(1));
+    assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
+    manager.shutdown().await;
 }

@@ -1264,6 +1264,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cost_ceiling_never_converts_a_provider_currency() {
+        let patch = RoutingPolicyPatch {
+            route: AiccPolicyConfig {
+                max_estimated_cost: Some(LockedValue::new(Money::new(1.0, "USD"))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let quota = FakeQuota {
+            result: Ok(QuotaSnapshot {
+                state: Some(QuotaState::Normal),
+                remaining_request_units: Some(10),
+                remaining_cost: None,
+                reset_at: None,
+            }),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        };
+        let engine = engine(&patch, quota);
+        let caller = caller();
+        let scope = CredentialScope::Tenant {
+            tenant_id: "tenant-a".into(),
+        };
+        let cloud = trust(ProviderType::CloudApi);
+        let decision = engine.evaluate(
+            &RequestPolicyInput {
+                caller: &caller,
+                method: "chat.completions.create",
+                capability: Capability::Llm,
+                estimated_cost: Some(Money::new(0.01, "CNY")),
+                request_units: 1,
+            },
+            &CandidatePolicyInput {
+                provider_instance_name: "openai_primary",
+                api_type: ApiType::Llm,
+                logical_path: Some("llm.plan"),
+                provider_privacy: ProviderPrivacy::PublicCloud,
+                trust: Some(&cloud),
+                credential_scope: &scope,
+            },
+        );
+        let codes = decision
+            .reasons
+            .iter()
+            .map(|reason| reason.code)
+            .collect::<Vec<_>>();
+        assert!(codes.contains(&PolicyReasonCode::CostCurrencyMismatch));
+        assert!(!codes.contains(&PolicyReasonCode::CostCeilingExceeded));
+    }
+
     #[tokio::test]
     async fn invalid_policy_is_rejected_and_invalid_quota_is_unknown() {
         let invalid_policy = RoutingPolicyPatch {

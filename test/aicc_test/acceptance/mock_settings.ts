@@ -47,7 +47,9 @@ function customDiscovery(
     if (protocol === "google-gemini") {
       if (apiType.startsWith("embedding.")) return "models.embedContent";
       if (apiType.startsWith("video.")) return "models.predictLongRunning";
-      return "interactions.create";
+      // A custom Provider may only use the Gemini clients the Provider Rules
+      // offer to custom instances (`custom_provider_adapters`: generateContent).
+      return "models.generateContent";
     }
     if (protocol === "fal") return "queue.submit";
     if (apiType === "embedding.text") return "embeddings.create";
@@ -299,7 +301,7 @@ export function buildMockSettings(
     provider({
       name: `dv-custom-gemini-${suffix}`,
       profile: "custom",
-      adapter: "gemini-interactions",
+      adapter: "gemini-generate-content",
       providerRulesId: null,
       baseUrl: `${baseUrl}/instance-custom-gemini/v1beta`,
       token: `mock-custom-gemini-${suffix}`,

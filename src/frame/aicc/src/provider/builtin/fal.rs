@@ -241,7 +241,6 @@ mod tests {
         );
 
         let rules = fal_provider_rules(7);
-        assert_eq!(rules.revision_seq, 3);
         assert_eq!(
             rules.patterns[0].operations["video.upscale"],
             FAL_QUEUE_OPERATION_ID
@@ -355,5 +354,68 @@ mod tests {
             FAL_QUEUE_OPERATION_ID
         );
         assert_eq!(inventory.protocol_adapter_id, FAL_QUEUE_ADAPTER_ID);
+    }
+
+    #[test]
+    fn the_live_fal_price_wins_over_the_ratio_price() {
+        let mut files = fal_catalog_files();
+        files.extend(
+            crate::catalog::pulled_pricing_files()
+                .into_iter()
+                .filter(|file| {
+                    serde_json::from_slice::<serde_json::Value>(&file.contents).unwrap()
+                        ["provider_profile_id"]
+                        == FAL_PROVIDER_PROFILE_ID
+                }),
+        );
+        let catalog = CatalogSnapshot::from_current_files(
+            crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
+            files,
+            &CatalogBuildOptions::default(),
+        )
+        .unwrap();
+        let (descriptor, registration) = fal_queue_adapter();
+        let mut codecs = CodecRegistry::default();
+        codecs.register_codecs(descriptor, registration).unwrap();
+        let mut models = vec![
+            model("fal-ai/esrgan", [ApiType::ImageUpscale]),
+            model("fal-ai/deepfilternet3", [ApiType::AudioEnhance]),
+        ];
+        apply_prices(
+            &mut models,
+            &json!({"prices": [{"endpoint_id": "fal-ai/esrgan", "unit_price": 0.002, "currency": "USD", "unit": "second"}]}),
+            1,
+        )
+        .unwrap();
+        let inventory = InventoryBuilder::build(
+            &fal_profile(),
+            &instance(),
+            ProviderDiscoverySnapshot {
+                revision: None,
+                discovered_at_ms: 1,
+                health: ProviderHealthState::Healthy,
+                models,
+            },
+            &catalog,
+            &codecs,
+        )
+        .unwrap();
+        let pricing = |id: &str| {
+            inventory
+                .models
+                .iter()
+                .find(|model| model.provider_model_id == id)
+                .unwrap()
+                .pricing
+                .clone()
+                .unwrap()
+        };
+        let live = pricing("fal-ai/esrgan");
+        assert_eq!(live.source, crate::provider::PricingSource::Discovery);
+        assert_eq!(live.value.estimated_cost, Some(0.002));
+        assert!(live.basis.is_none());
+        let ratio = pricing("fal-ai/deepfilternet3");
+        assert_eq!(ratio.source, crate::provider::PricingSource::ProviderBasis);
+        assert_eq!(ratio.basis.unwrap().group, "audio_second");
     }
 }

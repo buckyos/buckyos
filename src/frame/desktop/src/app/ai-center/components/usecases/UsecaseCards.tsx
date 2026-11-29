@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronRight, Lock } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
-import { agentRequiredUsecase, skippedLayers, type UsecaseRow } from '../../datamodel/usecases'
+import { agentRequiredUsecase, skippedLayers, type DefaultTreeSource, type UsecaseRow } from '../../datamodel/usecases'
+import { defaultTreeLabel } from '../home/config-feed-labels'
 import { ExactModelLabel, StatusDot } from '../policy/PolicyWidgets'
 import { panelStyle } from '../policy/policy-labels'
 import { useCoverageStatus, useFallbackText, useModelStateLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
@@ -21,10 +22,15 @@ function ModelCell({ row, groupNames }: { row: UsecaseRow; groupNames: Record<st
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="inline-flex min-w-0 items-center gap-1" data-testid="usecase-model">
-        {row.model ? <ExactModelLabel exactModel={row.model} /> : <span className="leading-5" data-testid="usecase-reason" style={muted}>{status.detail ?? '—'}</span>}
+        {row.model ? <ExactModelLabel exactModel={row.model} /> : <span className="leading-5" data-testid="usecase-reason" style={muted}>{(!row.removed && status.detail) || '—'}</span>}
         {row.model_locked && <LockMark />}
       </span>
-      {skippedLayers(row).map((layer) => (
+      {row.removed && (row.layers ?? []).filter((layer) => layer.model).map((layer) => (
+        <span key={layer.layer} data-testid="usecase-kept" className="break-words text-xs" style={muted}>
+          {t('aiCenter.usecases.removedKept', '{{layer}} selected {{model}} (kept, not used)', { layer: sourceLabel(layer.layer), model: layer.model ?? '' })}
+        </span>
+      ))}
+      {!row.removed && skippedLayers(row).map((layer) => (
         <span key={layer.layer} data-testid="usecase-skipped" data-state={layer.model_state} className="flex items-start gap-1 text-xs" style={{ color: 'var(--cp-warning)' }}>
           <AlertTriangle size={12} className="mt-0.5 shrink-0" />
           <span className="min-w-0 break-words">
@@ -60,7 +66,13 @@ function StatusCell({ row }: { row: UsecaseRow }) {
   )
 }
 
-export function UsecaseCards({ rows, groupNames, onOpen }: { rows: UsecaseRow[]; groupNames: Record<string, string>; onOpen: (row: UsecaseRow) => void }) {
+export function UsecaseCards({ rows, groupNames, defaultTree, onOpen }: {
+  rows: UsecaseRow[]
+  groupNames: Record<string, string>
+  /** Where the default layer came from (`routing.usecases.default_tree`). */
+  defaultTree?: DefaultTreeSource
+  onOpen: (row: UsecaseRow) => void
+}) {
   const { t } = useI18n()
   const name = useUsecaseName()
   const sourceLabel = useSourceLabel(groupNames)
@@ -75,6 +87,7 @@ export function UsecaseCards({ rows, groupNames, onOpen }: { rows: UsecaseRow[];
             data-usecase={row.usecase}
             data-coverage={row.coverage}
             data-required={required}
+            data-removed={row.removed === true}
             className="group relative flex min-w-0 flex-col gap-3 rounded-xl p-4 text-sm hover:shadow-sm"
             style={panelStyle}
           >
@@ -90,21 +103,28 @@ export function UsecaseCards({ rows, groupNames, onOpen }: { rows: UsecaseRow[];
               <ChevronRight size={16} aria-hidden className="mt-1 shrink-0" style={muted} />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="rounded-md px-2 py-1 text-xs font-medium" style={required
+              {!row.removed && <span className="rounded-md px-2 py-1 text-xs font-medium" style={required
                 ? { color: 'var(--cp-accent)', background: 'color-mix(in srgb, var(--cp-accent) 10%, var(--cp-surface))' }
                 : { ...muted, background: 'var(--cp-surface-2)' }}>
                 {required ? t('aiCenter.manage.required', 'Required by the built-in Agent') : t('aiCenter.manage.optional', 'Optional')}
-              </span>
+              </span>}
               <StatusCell row={row} />
             </div>
             <p data-testid="usecase-description" className="grow text-sm leading-5" style={{ color: 'var(--cp-text)' }}>
-              {t(`aiCenter.usecases.description.${row.usecase}`, t('aiCenter.manage.customUsecase', 'Routes {{type}} requests for this usecase.', { type: row.api_type }))}
+              {row.removed
+                ? t('aiCenter.usecases.status.removedHint', 'A logical tree update removed this usecase. The settings saved for it are kept but no longer used.')
+                : t(`aiCenter.usecases.description.${row.usecase}`, t('aiCenter.manage.customUsecase', 'Routes {{type}} requests for this usecase.', { type: row.api_type }))}
             </p>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t pt-3 text-xs" style={{ color: 'var(--cp-text)', borderColor: 'var(--cp-border)' }}>
               <dt style={muted}>{t('aiCenter.usecases.col.model', 'Model')}</dt>
               <dd className="min-w-0"><ModelCell row={row} groupNames={groupNames} /></dd>
               <dt style={muted}>{t('aiCenter.usecases.col.source', 'Source')}</dt>
-              <dd className="min-w-0 break-words" data-testid="usecase-source">{row.model ? sourceLabel(row.model_source) : '—'}</dd>
+              <dd className="min-w-0 break-words">
+                <span data-testid="usecase-source">{row.model ? sourceLabel(row.model_source) : '—'}</span>
+                {row.model && (!row.model_source || row.model_source === 'default') && defaultTree && (
+                  <span className="block" style={muted} data-testid="usecase-default-tree" data-kind={defaultTree.kind}>{defaultTreeLabel(t, defaultTree)}</span>
+                )}
+              </dd>
               <dt style={muted}>{t('aiCenter.usecases.col.unavailable', 'When unavailable')}</dt>
               <dd className="min-w-0"><PolicyCell row={row} /></dd>
             </dl>

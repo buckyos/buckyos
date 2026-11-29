@@ -22,7 +22,7 @@
 ### 2.1 建立基线
 
 1. 记录日期、`git log -1` 提交号、本轮范围（至少 OpenAI、Anthropic、Google Gemini；其余仓库已有厂商逐项标记“已检查 / 需要更新 / 本轮未覆盖 + 原因”）。
-2. 列出现有 metadata：每个 `driver_metadata/models/*.model.json` 的规格、家族、`effort`/`default_effort`/`supported_efforts`、能力、`stability`、`weight`；每个 `providers/*.provider.json` 的 variants（effort lowering）、`capability_limits`、`model_pricing`。
+2. 列出现有 metadata：每个 `driver_metadata/models/*.model.json` 的规格、家族、`effort`/`default_effort`/`supported_efforts`、能力、`stability`、`weight`；每个 `providers/*.provider.json` 的 variants（effort lowering）、`capability_limits`；Model Driver 的 `price_groups` / `relative_pricing` 与 `pricing/*.pricing.json` 的基准值。
 
 ### 2.2 核对官方变化
 
@@ -40,7 +40,8 @@
 ### 2.3 更新配置
 
 - **原厂事实**写 Model Driver：canonical ID、别名、稳定性、上下文与输出上限、输入模态、tools、结构化输出、`supported_efforts`、`default_effort`、所属规格及固定 `effort`、同规格内的版本 `weight`。
-- **渠道事实**写 Provider Rules：operation、effort lowering（variants 的 `origin_model_id` 列表）、`capability_limits`、请求改写、`model_pricing`（`source_url`、`verified_at`、币种、输入/输出/缓存读写、长上下文 `tiers`）。只有 endpoint/adapter/发现方式变化时才改 Known Provider。
+- **渠道事实**写 Provider Rules：operation、effort lowering（variants 的 `origin_model_id` 列表）、`capability_limits`、请求改写。Provider Rules 不带价格。
+- **价格**：新模型在 Model Driver 的 `relative_pricing` 写它相对所在价格组 1.0 的倍数（精确 ID，token 维度按每百万 token）；官方调价时改 `pricing/<provider_profile_id>.pricing.json` 的基准值（带 `source_url`、`verified_at`），组内比例变了才改相对价格；第三方渠道不写价格项。见 [provider_pricing_sources.md](../provider_pricing_sources.md) §5。只有 endpoint/adapter/发现方式变化时才改 Known Provider。
 - 新型号先归入已有规格；只有厂商发布新产品线或新用途时才新增规格。新增规格应加入合适的用途，否则标记 `direct_only`。单模型覆盖测试如果还要求非 `direct_only` 规格出现在 `llm.fallback`，照加并在记录里写明。
 - 低档预设只能通过合法的 `spec` / `additional_specs` 绑定表达；不要为降低兜底 LLM 的成本改写所有用途共用的规格 effort 或 `default_effort`，也不要伪造 `none`。
 - 只被 swift、summarize、translate 和 `llm.fallback` 引用的廉价规格（如 `qwen-flash`、`gpt-mini`、`minimax-highspeed`）绑定 `none`/`low` 档：这些调用方的输出上限只有几千 token（会话压缩 6144），`xhigh`/`max` 档会把额度全部用在思考上、返回空正文。

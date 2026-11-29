@@ -1,6 +1,5 @@
-use super::model_defaults::{builtin_logical_model_definitions, builtin_logical_tree_overlay};
+use super::model_defaults::assemble_registry;
 use super::*;
-use crate::model::ModelRegistry;
 use buckyos_api::ApiType;
 
 pub(crate) struct ServiceRuntimeFactory {
@@ -596,16 +595,7 @@ fn provider_inventory_validation(
         resolved_protocol_adapter_id: Some(adapter),
         ..Default::default()
     };
-    let factory = builtin_logical_tree_overlay();
-    let registry = match ModelRegistry::build(
-        catalog,
-        &[inventory.as_model_inventory()],
-        builtin_logical_model_definitions(),
-        crate::model::RegistryLayers {
-            factory: Some(&factory),
-            ..Default::default()
-        },
-    ) {
+    let registry = match assemble_registry(catalog, &[inventory.as_model_inventory()], None) {
         Ok(registry) => registry,
         Err(error) => {
             response.errors.push(error.to_string());
@@ -659,15 +649,12 @@ mod startup_tests {
 
     #[async_trait]
     impl RuntimeInputs for BuiltinRuntimeInputs {
-        async fn metadata_target_seq(&self) -> Result<u64, SettingsError> {
-            Ok(self.catalog.target_revision_seq())
+        async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, SettingsError> {
+            Ok(self.catalog.clone())
         }
 
-        async fn load_catalog(
-            &self,
-            _target_seq: u64,
-        ) -> Result<Arc<CatalogSnapshot>, SettingsError> {
-            Ok(self.catalog.clone())
+        async fn reload_local(&self) -> Result<(), SettingsError> {
+            Ok(())
         }
     }
 
@@ -1033,11 +1020,8 @@ mod startup_tests {
             );
             stream.write_all(response.as_bytes()).await.unwrap();
         });
-        let catalog = crate::settings::MetadataSources {
-            builtin: crate::settings::load_builtin_metadata().unwrap(),
-            ..Default::default()
-        }.build_snapshot(crate::settings::BUILTIN_CATALOG_REVISION_SEQ, &Default::default()).unwrap();
-        assert!(!catalog.provider_rules("gemini").unwrap().model_pricing.is_empty());
+        let catalog = crate::catalog::pulled_catalog();
+        assert!(catalog.provider_pricing("gemini").is_some());
         let codecs = builtin_provider_registry(&catalog).unwrap().codecs();
         let provider: ProviderSettings = serde_json::from_value(json!({
             "provider_instance_name":"my-gemini",

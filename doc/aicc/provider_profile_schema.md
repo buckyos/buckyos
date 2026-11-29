@@ -25,7 +25,7 @@ AICC 不应把所有 Provider 都实现成同一种声明式配置，但 Provide
 
 这些逻辑不作为外部 Provider 参数配置暴露。Provider API 升级且确实改变上述执行逻辑时，由专用实现和测试一起升级。
 
-专用 Provider 仍然必须使用本厂商独立的 `.provider.json`，并复用 Model Driver metadata。Provider variant 转换、operation、请求参数差异、能力收窄和静态价格写入 `.provider.json`。已确认的 moving alias 和聚合渠道的 vendor 前缀写进 `.provider.json` 的 `model_driver_overrides`、`model_driver_vendor_prefixes`；配置表达不了的身份特例才由可选 `match_model_driver` 实现，不再配置 origin 变换 DSL。只有统一配置 schema 无法安全表达的个性逻辑才允许留在代码中。
+专用 Provider 仍然必须使用本厂商独立的 `.provider.json`，并复用 Model Driver metadata。Provider variant 转换、operation、请求参数差异和能力收窄写入 `.provider.json`；`.provider.json` 不带价格，官方直连 Provider 的比例价基准写在单独的价格项 `pricing/<provider_profile_id>.pricing.json`（§5.5）。已确认的 moving alias 和聚合渠道的 vendor 前缀写进 `.provider.json` 的 `model_driver_overrides`、`model_driver_vendor_prefixes`；配置表达不了的身份特例才由可选 `match_model_driver` 实现，不再配置 origin 变换 DSL。只有统一配置 schema 无法安全表达的个性逻辑才允许留在代码中。
 
 ### 1.2 配置型 Provider
 
@@ -37,7 +37,7 @@ AICC 不应把所有 Provider 都实现成同一种声明式配置，但 Provide
 - 模型名增加固定前后缀的代理服务；
 - 只支持少量 Model Driver 的小型聚合平台；
 - 少量模型需要指定不同 operation；
-- Provider 无法查询实时价格，但有已核实且适用的渠道静态价格时，可在 Provider Rules 中声明；否则保持 unknown。
+- Provider 无法查询实时价格时没有价格（unknown）：Provider Rules 不能声明价格，只有官方通过订阅维护的价格项能给出比例价（§5.5）。
 
 正式发布的配置型 Provider 由有效 Known Provider 和 Provider Rules 装配。静态库存仅来自 `static_inventory_models` 或实例明确配置的 discovery snapshot；`models[]` 技术规则和 Model Driver 全量定义均不是上线清单。默认库存随当前有效 catalog 刷新。发现失败的显式 fallback 标为 Degraded，认证和整份响应格式错误必须报告。
 
@@ -212,8 +212,9 @@ Model Driver v2 声明精确模型 ID、API/能力、LLM 规格和 supported_eff
 | `supplemental_inventory_api_types` | 动态查询未覆盖、允许静态补充的 API 集合 |
 | `models` / `patterns` | 客户端与 operation、参数、排除、能力收窄 |
 | `variants` | 渠道可准确执行的参数映射，与 Model Driver supported_efforts 求交 |
-| `model_pricing` | 渠道价格；可按模型和 region/workspace/account 匹配 |
-| `reported_cost` | 自报实际费用的 currency 和 `total_request_cost` 语义 |
+| `reported_cost` | 自报实际费用的 currency 和 `total_request_cost` 语义；它不是价格，只声明 Provider 报来的费用是什么币种 |
+
+Provider Rules 没有任何价格字段：`model_pricing` 已删除，写了会因 `deny_unknown_fields` 被拒（内置文件、本机覆盖和实例规则体都一样）。价格来源见 [provider_pricing_sources.md](provider_pricing_sources.md)。
 
 native 使用 base；其他预设为 `reasoning-{effort}`，包括 minimal 和 thinking。模型侧不再重复定义 variants。非法 exact/cached 预设被拒绝；无映射的合法 effort 进入 unavailable_presets。调用参数不能覆盖已选定预设。
 
@@ -271,7 +272,6 @@ Custom Provider 只能选择 Provider Rules 的 `custom_provider_adapters` 显�
 | `provider_options` | `{}` | 调用该模型时附加的 Provider 参数 | 从 Model Driver metadata 移入 |
 | `canonical_fields` | `{}` | 以 Rust converter 和失败策略覆盖 Model Driver 的 canonical 字段映射 | 新增 |
 | `request_rules` | `[]` | 请求默认值、条件改写和不兼容参数删除 | 新增 |
-| `pricing` | 无 | 不再是模型规则字段：价格声明在顶层 `model_pricing` 表中 | 已从 `models` / `patterns` 移出 |
 | `remove_api_types` | `[]` | 删除当前 Provider 无法提供的 API type | 新增 |
 | `remove_features` | `[]` | 删除当前 Provider 无法提供的 feature | 新增 |
 | `capability_limits` | `{}` | 对已有数值容量取 min；不新增能力 | 新增 |
@@ -279,11 +279,6 @@ Custom Provider 只能选择 Provider Rules 的 `custom_provider_adapters` 显�
 | `estimated_latency_ms` | 无 | 渠道默认延迟估计 | 从 Model Driver metadata 移入 |
 | `latency_class` | 无 | 渠道延迟分类 | 从 Model Driver metadata 移入 |
 | `cost_class` | 无 | 渠道成本分类 | 从 Model Driver metadata 移入 |
-
-`model_pricing` 只属于 Provider Rules，是与 `models` / `patterns` 并列的顶层数组，不属于单个模型规则。把价格从模型
-规则里拆出来，是为了让"哪些模型走哪个接口、带哪些默认参数"继续由 `patterns` 通配批量声明，
-而"每个模型的单价"逐个精确声明，两者互不牵连：此前为给出差异化价格而新增的精确条目，会同时
-顶掉 `patterns` 的批量技术参数（exact 优先），拆开后不再有这个问题。
 
 未配置的字段不覆盖 adapter 默认值。示例：
 
@@ -300,11 +295,6 @@ Custom Provider 只能选择 Provider Rules 的 `custom_provider_adapters` 显�
       }
     }
   ],
-  "pricing": {
-    "currency": "USD",
-    "estimated_cost": 0.4,
-    "unit": "request"
-  },
   "remove_api_types": [],
   "remove_features": [],
   "provider_options": {}
@@ -327,7 +317,7 @@ Provider model rule 的字符串 `match` 默认匹配 `provider_model_id`。需�
 允许的模型身份维度包括：
 
 - `provider_model_id`：默认值，用于渠道命名、排除和 operation 规则；
-- `origin_model_id`：用于模型被 Provider 重命名后仍需应用的模型级 wire 参数和价格规则。
+- `origin_model_id`：用于模型被 Provider 重命名后仍需应用的模型级 wire 参数。
 
 使用 `origin_model_id` 时，Model Driver 必须已经唯一匹配成功。配置规则不能修改实际调用使用的 `provider_model_id`。
 
@@ -467,91 +457,47 @@ converter 按厂商对字段语义的演进命名，不包含首次采用该规�
 
 条件基于 AICC 已归一化、准备交给 adapter 的 options，而不是直接查询任意原始 JSON。规则执行顺序固定为：Provider defaults、用户显式参数、条件 `set/remove`；因此用户参数通常覆盖默认值，但不能恢复 Provider 明确禁止的字段。
 
-### 5.5 Pricing
+### 5.5 价格
 
-价格只在 Provider Rules 中声明，放在与 `models` / `patterns` 并列的顶层 `model_pricing` 表中，每项只允许 `id` 与 `match`
-二选一：
+Provider Rules 不带价格。Provider 的价格只来自 discovery 的实时价，或者“Model Driver 相对价格 × 这个 Provider 价格项里的基准值”算出的比例价（[provider_pricing_sources.md](provider_pricing_sources.md)）。
+
+**价格项**是单独的一种 catalog（kind `provider_pricing`，文件 `pricing/<provider_profile_id>.pricing.json`，format `buckyos.aicc.provider-pricing-catalog`），只通过配置订阅到达，从不预装：
 
 ```json
 {
-  "model_pricing": [
-    { "id": "vendor/image-model", "pricing": { "currency": "USD", "unit": "image", "amount": 0.042 } },
-    { "match": "vendor/fast-*", "pricing": { "currency": "USD", "input_token": 5e-07, "output_token": 2e-06 } }
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "minimax",
+  "pricing_basis": [
+    {"model_driver": "minimax", "group": "token", "base_urls": ["https://api.minimax.io/anthropic"],
+     "values": {"USD": 0.15},
+     "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo", "verified_at": "2026-11-16"},
+    {"model_driver": "minimax", "group": "token", "base_urls": ["https://api.minimax.cn/anthropic"],
+     "values": {"CNY": 1.0},
+     "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo", "verified_at": "2026-11-16"}
   ]
 }
 ```
 
-解析顺序固定为：以 `provider_model_id` 先查精确 `id`，未命中再按声明顺序取第一条命中的 `match`。
-Model Driver 不参与价格查找。查找发生在技术规则解析
-之后，与模型本身命中 `models` 还是 `patterns` 无关，因此通配技术规则与逐模型价格可以并存。
+| 字段 | 约束 |
+| --- | --- |
+| `provider_profile_id` | 价格项的 id，对应 Known Provider 的 Provider Profile；custom Provider 没有价格项 |
+| `pricing_basis[].model_driver` / `group` | 必须是已有 Model Driver 和它的价格组（[driver_metadata_schema.md](driver_metadata_schema.md#价格组与相对价格2026-11-29)） |
+| `pricing_basis[].base_urls` | 必填、非空。**价格属于 Provider 的 URL，不属于 Provider**：同一个 Provider，不同的 URL（另一个地区、代理、`/plan/` 套餐端点）价格就可能不同，所以每条基准都写明它是哪些官方 URL 的价格。实例的每一个端点（Base URL 和各 operation 的 Base URL）都必须在列表里，基准才适用；指向代理或其它地址的同一 Provider 实例没有价格。比较时协议、主机（不分大小写）、端口、路径都要相同，末尾的 `/` 不计；只有主机的第一段可以写 `*`，对应 Known Provider 里 `{workspace}` 这样的主机名（例如 `https://*.eu-central-1.maas.aliyuncs.com/compatible-mode/v1`）。只能写 https，不带凭据、查询串和片段。URL 必须是这个 Provider 的 Known Provider 声明过的地址（`cargo test` 检查） |
+| `pricing_basis[].values` | 这个组的 1.0 在各币种下值多少钱；三位大写货币代码，有限非负。不要求符合汇率。不允许 `CREDIT`（那是 Zone 自己的单位，管理员定价走 Credit 价目表） |
+| `pricing_basis[].source_url` / `verified_at` | 必填：官方价格表的 https 地址和核对日期 |
 
-`pricing` 本身支持三类正交的计量方式：
+选价：对一个实例上的一个模型，取它在 Model Driver 里的相对价格所在的组，找出 `model_driver`、`group` 相同、并且 `base_urls` 覆盖实例全部端点的条目，每个币种取第一条给出它的条目。只有一个币种时用它；有多个币种时用实例 `instance_rules.settlement_currency` 指定的那个，没有设置、或者设置的币种不在其中，价格就是 unknown，不自动换算。
 
-- token 计量：`currency` 与 `input_token` / `output_token` / `cache_input_token`，都是**每 token**
-  单价（官方"元/百万 Tokens"要除以 1e6）；
-- 非 token 计量：`unit` + `amount`，`unit` 取值 `request`、`image`、`audio_second`、
-  `video_second`、`character`、`reference_image`、`second`（算力秒）、`megapixel`（百万像素）；同一份 `pricing` 内
-  token 字段与 `unit` 互斥；`addons: [{unit, amount}]` 在主单位之外叠加按其它单位计的费用（如视频按秒 +
-  每张参考图），任一单位用量未知时整笔费用未知而不是按 0 计；
-- `estimated_cost`：仅在有可靠渠道依据时显式声明的估值，只作展示与路由参考，不能用于补造缺失价格或实际账单。
+`Pricing`（实时价与比例价算出的结果共用）支持：
 
-在计量之上还有三种取价修饰：
+- token 计量：`input_token`、`output_token`、`cache_input_token`、`cache_write_input_token`、`cache_write_1h_input_token`、`audio_input_token` / `audio_output_token`、`image_input_token` / `image_output_token`、`video_input_token` / `video_output_token`，都是**每 token** 单价；
+- 非 token 计量：`unit` + `amount`，`unit` 取值 `request`、`image`、`audio_second`、`video_second`、`character`、`reference_image`、`second`（算力秒）、`megapixel`（百万像素）；同一份价格内 token 字段与 `unit` 互斥；
+- `addons: [{unit, amount}]`：在 token 计费或主单位之外叠加按其它单位计的费用（例如 OpenRouter 的按次费是 `request` 附加费，视频按秒加每张参考图）；非零附加费的用量未知时整笔费用未知，不按 0 算；
+- `estimated_cost`：Provider 实时价只给出单次估值时使用（fal），只作展示与路由参考；
+- `tiers`：按实际用量选档，结算时确定；`rules`：按请求参数选价，在请求前确定；`time_windows`：按挂钟时间分时取价（只出现在实时价里，相对价格不允许）。
 
-- `tiers`：按本次请求的**实际用量**选档，因此只能在结算时确定。`dimension` 取值
-  `input_tokens`、`output_tokens`、`total_tokens`、`context_tokens`、`request_units`、
-  `characters`；`mode` 为 `volume`（整单按命中档计价）或 `graduated`（逐档累进）；`steps[].up_to`
-  是**不含**的上界，最后一档省略。适合厂商按输入长度分档的价表。
-- `time_windows`：按**挂钟时间**分时取价，在请求时刻钉住。外层字段是默认（闲时）价，命中窗口
-  只覆盖窗口内声明过的字段，其余继承。`from` / `to` 为本地 `HH:MM`，`from > to` 表示跨午夜；
-  `days` 可限定星期；`utc_offset_minutes` 定义该分时表使用的时钟（默认 0 即 UTC，不感知夏令时，
-  同一份 `pricing` 内必须一致）。窗口之间不得重叠。
-- `rules`：按**请求参数**选价，在请求前确定，使用与 `request_rules.when` 相同的 `MatchRule`。
-  `rules` 使用第一条命中的价格，均未命中时退回外层 `amount` / `estimated_cost`。`rules` 是
-  Provider Rules 专属能力；`tiers` 与 `time_windows` 同样只在 Provider 价格中声明。
-  `video.generate` 的规则可匹配 lowering 计划给出的 `/video/resolution`、`/video/duration_seconds`、
-  `/video/audio`、`/video/reference_images`、`/video/scenario`（见 [统一视频生成协议](video_generation.md)）；
-  OpenRouter discovery 的 `pricing_skus` 也落成同样的 `rules` / `addons`。
-  Model Driver 不接受任何 `model_pricing`，而不只是拒绝其中的条件规则。
-
-以下仅示意 Provider 按 quality/size 计价的结构，金额不是已核验的实际报价：
-
-```json
-{
-  "model_pricing": [
-    {
-      "id": "vendor/image-model",
-      "pricing": {
-        "currency": "USD",
-        "unit": "image",
-        "amount": 0.042,
-        "rules": [
-          {
-            "when": {
-              "/quality": "high",
-              "/size": [
-                "1536x1024",
-                "1024x1536"
-              ]
-            },
-            "amount": 0.167
-          },
-          {
-            "when": {
-              "/quality": "low"
-            },
-            "amount": 0.011
-          }
-        ]
-      }
-    }
-  ]
-}
-```
-
-结算时 image 单价乘以归一化请求中的生成数量，audio/video second 与 character 单价乘以归一化
-时长或字符数，`second` 乘以 `compute_seconds`（算力秒，目前只有 fal 上报），`megapixel` 乘以 `megapixels`
-（目前没有 adapter 上报）；缺对应计数器时 `completion_cost` 返回 unknown 而不是 0。按次计费的 `tiers` 不参与选档：
-档位只在 token 计量下生效。
+结算时 image 单价乘以生成数量，audio/video second 与 character 单价乘以时长或字符数，`second` 乘以 `compute_seconds`，`megapixel` 乘以 `megapixels`；缺对应计数器时 `completion_cost` 返回 unknown 而不是 0。按次计费的 `tiers` 不参与选档。
 
 ### 5.6 能力收窄
 
@@ -574,22 +520,19 @@ Model Driver 静态能力
 
 实例 `model_driver_overrides` → Provider Rules `model_driver_overrides` → Provider matcher → Provider Rules `model_driver_vendor_prefixes`（仅在声明时，且 ID 为 `<vendor>/<model>`；先精确、再唯一的忽略大小写匹配，未命中为 unresolved_alias，多个为歧义，都不再继续通用匹配）→ 完全匹配 → 忽略大小写的最长受限包含 → unmatched。实例映射用于用户自己的 endpoint ID 等本地事实；Provider Rules 映射用于官方聚合渠道稳定发布、但不与原厂 ID 恒等的物理模型名。两者的目标都必须是已存在的精确 `<model_driver_id>/<model_id>`，且只确定 AICC 身份，实际调用仍保留 discovery 返回的 `provider_model_id`。匹配段前须为字符串开头或非字母数字，末尾只允许空或日期形状后缀；同长候选为歧义。Provider Failed 和无效 Matched 均不得继续通用匹配。已知浮动别名未确认版本或缺 metadata 时使用 unresolved_alias。
 
-匹配成功后求交模型事实、Adapter 支持和真实渠道限制，再应用参数/价格映射并生成合法预设。warning 对未变化的 `(instance, model, reason)` 去重。`list_providers.inventory` 暴露 `unmatched_models`、`unavailable_presets`、`unpriced_models`，刷新响应增加 `unmatched_count`。
+匹配成功后求交模型事实、Adapter 支持和真实渠道限制，再应用参数映射、取价格并生成合法预设。warning 对未变化的 `(instance, model, reason)` 去重。`list_providers.inventory` 暴露 `unmatched_models`、`unavailable_presets`、`unpriced_models`，刷新响应增加 `unmatched_count`。
 
 ## 7. 价格优先级
 
 目标价格优先级由程序固定：
 
 ```text
-Provider 实时 discovery 价格
-> Provider Rules 的 model_pricing（渠道价）
-> unknown（无可靠渠道价格）
+Provider 实时 discovery 价格（source: discovery）
+> 价格项基准 × Model Driver 相对价格（source: provider_basis）
+> unknown
 ```
 
-Provider Rules 的静态价格不能覆盖更新鲜且适用于本次调用的实时价格。Model Driver 不参与
-价格解析，不提供原厂默认价或保守估值兜底；官方直连 Provider 也遵守这一边界。没有匹配价格
-时保持 unknown，不填 0、不视为免费、不从型号或其他渠道推测。只有确认了渠道、币种和计费
-条件的价格才能写入 Provider Rules，不能把删除的 Model Driver 价表直接搬过去。
+实时价总是优先，包括 fal 这种同时有比例价的 Provider。没有价格时保持 unknown，不填 0、不视为免费、不从型号或其他渠道推测。还没拉取过订阅的系统没有任何比例价。
 
 结算时 Provider 响应中的实际费用优先；没有实际费用且缺少完整适用的价格与用量时，费用仍为
 unknown，不得标记为财务完整。估值与实际费用必须区分。
@@ -626,10 +569,10 @@ OpenRouter 是内置专用 Provider，而不是配置型 Provider。
 - 未经核验的 moving alias、Provider variant alias 和虚拟模型不可执行；有限 Jev alias 按下述身份链验证；
 - 保留原始 `provider_model_id` 完成实际调用；
 - 按模型和 AICC `api_type` 选择客户端与 operation：LLM 走默认的 `openrouter-responses`，向量、转写走 `openai-embeddings`、`openai-audio`，rerank 走 `rerank`，语音、图片、音乐、视频和 `decisions.create` 走 `openrouter-native`；
-- 从 OpenRouter discovery 获取价格并覆盖 `model_pricing` 里的静态价；
+- 价格只来自 OpenRouter discovery（OpenRouter 没有价格项）；按次费在 token 价之外记成 `request` 附加费；
 - 对可声明差异随 metadata catalog 进行版本发布。
 
-OpenRouter 仍从 OpenAI、Claude、Gemini 等 Model Driver metadata 获取模型固有能力，候选范围、命名解析、排除规则、operation 和静态价格规则均以 `openrouter.provider.json` 为真相源。只有 Models API 交互、无法声明化的响应/事件解析等执行逻辑留在专用实现中。
+OpenRouter 仍从 OpenAI、Claude、Gemini 等 Model Driver metadata 获取模型固有能力，候选范围、命名解析、排除规则和 operation 均以 `openrouter.provider.json` 为真相源。只有 Models API 交互、无法声明化的响应/事件解析等执行逻辑留在专用实现中。
 
 ## 10. 特殊命名和浮动别名
 

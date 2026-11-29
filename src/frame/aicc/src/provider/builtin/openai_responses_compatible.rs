@@ -774,20 +774,9 @@ mod tests {
     }
 
     #[test]
-    fn provider_rules_are_loaded_without_rust_generated_revisions() {
+    fn provider_rules_are_loaded_from_the_builtin_metadata() {
         for provider in openai_responses_compatible_builtin_providers() {
             let rules = provider.provider_rules(7);
-            assert_eq!(
-                rules.revision_seq,
-                match provider.profile.provider_profile_id.as_str() {
-                    DOUBAO_PROFILE_ID => 18,
-                    DOUBAO_AGENT_PLAN_PROFILE_ID => 15,
-                    DEEPSEEK_PROFILE_ID => 7,
-                    BAILIAN_PROFILE_ID => 17,
-                    "openai" => 4,
-                    _ => 3,
-                }
-            );
             if matches!(
                 provider.profile.provider_profile_id.as_str(),
                 DOUBAO_PROFILE_ID

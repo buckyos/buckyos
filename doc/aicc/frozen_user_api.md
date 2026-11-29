@@ -215,18 +215,20 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 | 立即刷新库存 | `provider.refresh_models` |
 | 事件 | `events.list` |
 | 用量/route trace | `usage.query`, `trace.query`；用户策略、价目表与 Credit（`policy.*` / `price.*` / `credit.*`）见 [aicc_user_policy.md](aicc_user_policy.md) |
-| metadata 更新状态/目标 | `driver_metadata_update.get`, `driver_metadata_update.set` |
+| 配置订阅（metadata）状态、立即检查（管理员）、生效配置项的来源 | `metadata_feed.status`, `metadata_feed.check_now`, `metadata_items.list` |
 
 配置写入使用 `expected_settings_revision` 做 CAS。收到 `settings_revision_conflict` 后必须重新读取、重放用户意图，不能盲目覆盖。`provider.validate` 不写配置；`provider.add/update/delete` 才改变 system-config 并发布新 runtime。
 
 路由相关的字段与语义（字段级以 `buckyos-api/src/aicc_routing.rs` 为准，说明见 [aicc_api设计.md §2.12–§2.13](aicc_api设计.md)）：
 
 - `routing.usecases {view?, without_provider?}` 返回 29 个用途加兜底 LLM 一行的用途表：当前模型及来源层、各层的值与锁、`on_unavailable` 及其来源、“不可用时会换到谁”（`fallback_to`）和覆盖状态（`covered` / `fallback_llm` / `uncovered`）。`view` 为 `self`（默认）、`zone`（管理员）、`group:<id>` 或 `app:<app_id>`；`without_provider`（管理员）预演删除或停用某个 Provider 后的表。
+- `routing.usecases` 的 `default_tree {kind: preinstalled | publisher | local, publisher?, layer?, iat}` 说明默认层（逻辑树）来自预装、哪个发布者还是本地覆盖，以及发布时间。
 - `routing.usecase.set {target: zone | user | group:<id>, usecase, model?, on_unavailable?, enabled?, clear?, revision}`。`model` 必须是对调用者可见、满足用途要求的精确模型 `model@provider`；`locked` 只能写在 `zone`；`enabled` 只用于 `llm.fallback`、只能写在 `zone`。`revision` 取 `routing.usecases` 对应视角的 `revision`，不一致返回 `settings_revision_conflict`。
 - 用户管理自己的策略组和 App 绑定。管理员可通过 `routing.bindings.set {user_id, group_id}` 将自己的组分配给指定用户作为默认路由。删除组同时清除应用和用户绑定。
 - `provider.update` 的 `marked_faulty: true | false` 手工标记故障，`provider.list` 的实例带 `marked_faulty`。被标记的 Provider 仍参与路由，但不再收到请求：有“不可用时”策略的用途直接改用备选，其余立即返回 `no_provider_available`（`details.reason = "marked_faulty"`）。
 - `provider.validate` 的 `usecase_coverage` 列出整个 Zone 每个用途在加上这个 Provider 前后的模型与覆盖状态（取代 `routing_candidates`）。
 - `usage.query` 的用量事件带 `fallback_from`（被策略替换掉的精确模型），过滤条件 `fallback_only` 只看这类用量。
+- metadata 经[配置订阅](../arch/config_feed.md)（命名空间 `aicc`）更新：`metadata_feed.status` 返回生效配置的 `generation`、组件状态 `feed`（各订阅地址、各发布者、冲突与错误）和各 Provider 的 `metadata_applied_seq` / `routable` / `last_error`；`metadata_feed.check_now`（写 settings 权限）立即拉取并合成，返回 `report` 与新的状态；`metadata_items.list` 列出每个 `(kind, id)` 的来源（`preinstalled` / `publisher` / `local`）、信用、`iat` 和被遮住的候选。信用表与订阅地址是系统配置，由 control_panel 的 `config_feed.publishers.*` / `config_feed.sources.*` 读写，不在 AICC 里改；修改在下一次拉取或 `check_now` 时生效。字段见 [aicc-mgr.md §4.8](aicc-mgr.md#48-metadata_feedstatus--metadata_feedcheck_now--metadata_itemslist)。
 - `events.list` 的路由事件：`unavailable_fallback`、`provider_marked_faulty`、`provider_fault_cleared`、`usecase_model_missing`、`usecase_model_recovered`、`usecase_updated`。
 
 管理权限与普通推理权限分离。所有管理响应必须脱敏。

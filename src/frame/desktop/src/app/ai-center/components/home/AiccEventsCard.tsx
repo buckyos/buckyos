@@ -108,6 +108,14 @@ function eventTitle(event: AiccEvent, t: ReturnType<typeof useI18n>['t']): strin
       return t('aiCenter.events.usecaseModelMissing', 'The model chosen for {{usecase}} is no longer offered', { usecase: String(event.details.usecase ?? '') })
     case 'usecase_model_recovered':
       return t('aiCenter.events.usecaseModelRecovered', 'The model chosen for {{usecase}} is available again', { usecase: String(event.details.usecase ?? '') })
+    case 'usecase_removed':
+      return t('aiCenter.events.usecaseRemoved', '{{usecase}} is no longer in the logical tree; its settings are kept', { usecase: String(event.details.usecase ?? '') })
+    case 'usecase_restored':
+      return t('aiCenter.events.usecaseRestored', '{{usecase}} is in the logical tree again', { usecase: String(event.details.usecase ?? '') })
+    case 'logical_reference_dangling':
+      return t('aiCenter.events.logicalReferenceDangling', 'Default routing entry {{item}} names {{target}}, which no Model Driver declares; it is ignored', { item: String(event.details.item ?? ''), target: String(event.details.target ?? '') })
+    case 'logical_reference_recovered':
+      return t('aiCenter.events.logicalReferenceRecovered', 'Default routing entry {{item}} applies again', { item: String(event.details.item ?? '') })
     case 'usecase_updated':
       return t('aiCenter.events.usecaseUpdated', 'The Zone default of {{usecase}} changed', { usecase: String(event.details.usecase ?? '') })
     default:

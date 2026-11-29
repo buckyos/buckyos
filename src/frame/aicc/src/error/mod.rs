@@ -73,12 +73,6 @@ pub(crate) enum CatalogBuildError {
         owner: String,
         feature: String,
     },
-    RevisionAheadOfSnapshot {
-        kind: CatalogKind,
-        id: String,
-        revision_seq: u64,
-        target_revision_seq: u64,
-    },
     DuplicateCatalog {
         kind: CatalogKind,
         id: String,
@@ -137,22 +131,6 @@ pub(crate) enum CatalogResolveError {
         model_driver_id: String,
         model_id: String,
     },
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum CloudUpdateError {
-    #[error("invalid cloud update config: {0}")]
-    InvalidConfig(String),
-    #[error("invalid cloud update protocol: {0}")]
-    InvalidProtocol(String),
-    #[error("cloud update download failed: {0}")]
-    Download(String),
-    #[error("cloud update cache I/O failed: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("cloud update JSON failed: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("cloud catalog is invalid: {0}")]
-    Catalog(String),
 }
 
 #[derive(Clone, Debug)]
@@ -401,14 +379,6 @@ pub(crate) enum RuntimeError {
     },
     #[error("candidate provider `{0}` still has metadata_updating_seq")]
     CandidateStillUpdating(String),
-    #[error(
-        "candidate provider `{provider_instance_name}` is routable at applied seq {applied}, target is {target}"
-    )]
-    MixedCatalogRevision {
-        provider_instance_name: String,
-        applied: u64,
-        target: u64,
-    },
     #[error("model `{exact_model}` references non-routable provider `{provider_instance_name}`")]
     UnconvergedModel {
         exact_model: String,
@@ -430,14 +400,6 @@ pub(crate) enum SettingsError {
         kind: CatalogKind,
         catalog_id: String,
     },
-    #[error(
-        "metadata file `{catalog_id}` declares {actual:?} source but was placed in {expected:?}"
-    )]
-    MetadataSourceMismatch {
-        expected: MetadataSource,
-        actual: MetadataSource,
-        catalog_id: String,
-    },
     #[error("effective catalog is invalid: {0}")]
     InvalidCatalog(#[from] CatalogBuildError),
     #[error("metadata filesystem I/O failed: {0}")]
@@ -448,10 +410,8 @@ pub(crate) enum SettingsError {
     MetadataSourceChanged(MetadataSource),
     #[error("unsupported system-config metadata schema version {0}")]
     UnsupportedMetadataSchema(u32),
-    #[error("system-config metadata read failed: {0}")]
-    SystemConfig(String),
-    #[error("cloud metadata read failed: {0}")]
-    Cloud(String),
+    #[error("metadata feed failed: {0}")]
+    Feed(String),
 }
 
 #[derive(Debug, Error)]

@@ -7,7 +7,7 @@
 新增渠道或模型时，依次判断：
 
 1. 已有 Provider Profile、Protocol Adapter 和 Model Driver 均适用：只新增 Provider Instance。
-2. 渠道的认证声明、默认 `base_url`、模型别名、价格、operation 选择或其它常规差异不同：新增该厂商独立的 `.provider.json` / Provider Rules。
+2. 渠道的认证声明、默认 `base_url`、模型别名、operation 选择或其它常规差异不同：新增该厂商独立的 `.provider.json` / Provider Rules。官方直连 Provider 有明确公开价格表、且有人维护时，另写价格项 `pricing/<provider_profile_id>.pricing.json`（不预装，随订阅发布）。
 3. 上游 HTTP、SSE、异步任务或错误协议不同：先判断能否增加统一、受限的 `.provider.json` 声明；仍无法安全表达时才实现并注册 Protocol Adapter。
 4. 模型语义、variants、能力或参数约束不同：新增或更新 Model Driver catalog。
 5. 新增 AICC 业务能力：先扩展 typed API 和 operation registry，再实现 Driver、Adapter 与验收用例。
@@ -22,7 +22,7 @@
 
 ### Provider Rules
 
-负责 `ModelUID + variant + api_type` 到 `provider_model_id + operation + resolved options` 的渠道映射，也承载渠道价格上下文。Rules 生成的参数只进入内部 `ResolvedProviderCall`，不能暴露为公开 `provider_options`。
+负责 `ModelUID + variant + api_type` 到 `provider_model_id + operation + resolved options` 的渠道映射。Rules 不带价格（`model_pricing` 已删除）；Rules 生成的参数只进入内部 `ResolvedProviderCall`，不能暴露为公开 `provider_options`。
 
 ### Protocol Adapter
 
@@ -88,15 +88,19 @@ SN 的标准示例是 `sn-openai -> openai-responses`：SN 层实现 `api_key` �
    如现有 discovery 行为可复用，直接引用已注册的稳定 behavior ID；只有出现新的机器发现 wire 行为时才实现并注册新 behavior。不得在中心代码增加 `provider_profile_id == ...` 或按厂商 ID 的 `match`。
    Adapter 插件在 `src/protocol/plugins/*.rs` 实现 `ProtocolAdapterPlugin`；`build.rs` 按文件名排序自动生成注册表。新增插件文件后不需要再修改 `provider/builtin/registry.rs` 或中心 Adapter 列表。
 3. 在 Model Driver catalog 声明 ModelUID、origin model、variants、能力与限制。
-4. 在 Provider Rules 中声明 provider model 映射、operation 选择、参数 lowering 和价格解析。
+4. 在 Provider Rules 中声明 provider model 映射、operation 选择和参数 lowering。价格只来自 discovery 实时价，或者 Model Driver 相对价格 × 价格项基准值；第三方渠道不写价格项。
    对拟新增的 dialect 先完成声明化评审；schema 不足时优先扩展统一 schema，禁止在 dialect 代码中直接维护常规模型/参数/operation 表。
 5. 让 discovery 只收窄 catalog 声明，不能自行抬高模型能力。
 6. 通过 `provider.validate` 校验实例草案，再写入 system-config。返回的 `usecase_coverage` 列出整个 Zone 29 个用途加上这个 Provider 前后的模型和覆盖状态（`covered` / `fallback_llm` / `uncovered`），确认新覆盖了哪些用途、哪些用途的默认模型会变；不想变的，把旧模型写进管理员层（`routing.usecase.set`，`target: "zone"`）。
 7. 调用 `service.reload_settings`，用 `models.list` 和 `route.resolve` 验证完整身份链；用 `routing.usecases`（或 `buckyos ai routing --view zone`）回读用途表，确认覆盖与预期一致（[aicc_router.md §11.4](../aicc_router.md#11-用途表与配置层次)）。
 
-内置 metadata 文件放入 `driver_metadata/models`、`driver_metadata/providers` 或
-`driver_metadata/known-providers` 后由 build script 自动嵌入；不再维护 Rust
-`include_bytes!` 清单。聚合 Provider 的 discovery/Rules 必须至少确定
+内置 metadata 文件放入 `driver_metadata/models`、`driver_metadata/providers`、
+`driver_metadata/known-providers` 或 `driver_metadata/logical-tree` 后由 build script 自动嵌入成预装版本；
+价格项 `driver_metadata/pricing` 不预装，只随配置订阅发布。不再维护 Rust `include_bytes!` 清单。
+catalog 文件里不写 `revision_seq`；改完任何 metadata 文件都要在 `src/` 下运行
+`cargo run -p config_feed --bin config-feed -- lock frame/aicc/driver_metadata` 更新锁文件
+（[`../driver_metadata_update_protocol.md`](../driver_metadata_update_protocol.md) §4），否则 `cargo test -p aicc`
+失败、AICC 拒绝启动。上线到已部署的 Zone 靠官方配置订阅发布，不需要发新版本。聚合 Provider 的 discovery/Rules 必须至少确定
 `origin_model_id`；没有直接给出 Model Driver 时，库存构建器在全部 Model Driver metadata
 中做唯一匹配并补全 `origin_provider`，多重命中拒绝发布库存。
 
@@ -113,12 +117,12 @@ SN 的标准示例是 `sn-openai -> openai-responses`：SN 层实现 `api_key` �
 - SN 的 `provider_actual_model_id` 来自网关动态 discovery，继续以动态响应为事实源；
 - 恒等命名的 provider 不配置映射。
 
-Provider 不提供价格或价格无法由现有 schema 精确表达时，价格保持未知。禁止为了让
-`finance_complete` 变为 true 而填写估算常量。动态目录价格必须携带币种。响应里报出的费用由协议客户端
+Provider 不提供价格、也没有官方维护的价格项，或者价格无法由现有 schema 精确表达时，价格保持未知。禁止为了让
+`finance_complete` 变为 true 而填写估算常量，也不写静态价格。动态目录价格必须携带币种，不做汇率换算。响应里报出的费用由协议客户端
 写进 `usage.reported_cost`（只是一个数），币种只来自该 Provider Rules 的 Provider 级
 `reported_cost {currency, semantics}` 声明，再按 `credit_rates` 折算成 Credit；没有声明时只记 token 等用量，
 回退到本地定价。客户端不写 `usage.cost`（那是执行层结算后的 Provider 成本），也不按模型声明币种。
-各内置 Provider 的事实源和静态/动态/unknown 决策见
+价格从哪几处来、比例价的写法和维护责任见
 [`../provider_pricing_sources.md`](../provider_pricing_sources.md)。
 
 canonical 请求里的可选参数按以下规则处理，不能让调用方为了适配某个 Provider 而必须填写或删掉参数：

@@ -1,4 +1,4 @@
-import { Bell, Code, FolderLock, Globe, HardDrive, KeyRound, Laptop, Network, Package, Palette, Settings, Shield } from 'lucide-react'
+import { Bell, Code, FolderLock, Globe, HardDrive, KeyRound, Laptop, Network, Package, Palette, Settings, Shield, ShieldCheck } from 'lucide-react'
 
 /** Stable id of the Agent Runtimes page; other apps open Settings on it (`openSettings`). */
 export const AGENT_RUNTIMES_SETTINGS_PAGE = 'agent-runtimes'
@@ -91,6 +91,14 @@ export const settingsPageDefinitions = [
     icon: KeyRound,
     labelKey: 'settings.nav.sso',
     label: 'Sign-in & Sharing',
+    adminOnly: true,
+  },
+  {
+    key: 'config-feed',
+    group: 'network-security',
+    icon: ShieldCheck,
+    labelKey: 'settings.nav.configFeed',
+    label: 'Configuration subscription',
     adminOnly: true,
   },
   {

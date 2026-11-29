@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "fal",
-  "revision_seq": 2,
   "required_features": [],
   "models": [
     {
@@ -37,5 +36,16 @@
   ],
   "patterns": [],
   "defaults": {},
-  "specs": []
+  "specs": [],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "fal-ai/deepfilternet3", "dimension": "amount"}},
+    {"id": "megapixel", "base": {"model": "fal-ai/video-upscaler", "dimension": "amount"}},
+    {"id": "second", "base": {"model": "fal-ai/esrgan", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "fal-ai/deepfilternet3", "group": "audio_second", "unit": "audio_second", "amount": 1.0},
+    {"id": "fal-ai/esrgan", "group": "second", "unit": "second", "amount": 1.0},
+    {"id": "fal-ai/imageutils/rembg", "group": "second", "unit": "second", "amount": 0.0},
+    {"id": "fal-ai/video-upscaler", "group": "megapixel", "unit": "megapixel", "amount": 1.0}
+  ]
 }

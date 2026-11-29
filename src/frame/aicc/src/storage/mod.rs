@@ -963,6 +963,15 @@ impl AiccStorage {
         Ok(())
     }
 
+    /// The highest metadata generation any stored inventory was built for.
+    pub(crate) async fn max_metadata_applied_seq(&self) -> StorageResult<u64> {
+        let sql = self.sql(
+            "SELECT COALESCE(MAX(metadata_applied_seq), 0) AS seq FROM aicc_provider_inventory_lkgs",
+        );
+        let row = sqlx::query(&sql).fetch_one(&self.pool).await?;
+        from_i64(row.try_get("seq")?)
+    }
+
     pub(crate) async fn load_inventory(
         &self,
         name: &str,
@@ -1748,7 +1757,21 @@ impl UsageCompletionPort for AiccStorage {
             usage: Some(completion.usage),
             finance_snapshot: completion
                 .finance_snapshot
-                .map(serde_json::to_value)
+                .map(|cost| {
+                    let mut value = serde_json::to_value(cost)?;
+                    if let (Some(origin), Some(object)) =
+                        (&completion.pricing_origin, value.as_object_mut())
+                    {
+                        object.insert(
+                            "pricing_source".into(),
+                            serde_json::to_value(origin.source)?,
+                        );
+                        if let Some(basis) = &origin.basis {
+                            object.insert("pricing_basis".into(), serde_json::to_value(basis)?);
+                        }
+                    }
+                    Ok::<_, serde_json::Error>(value)
+                })
                 .transpose()
                 .map_err(|_| {
                     AiccError::new(
@@ -3392,6 +3415,7 @@ mod tests {
         let fingerprint = sha256_hex(reference.as_bytes())[..16].to_string();
         PinnedProviderTask {
             reported_cost_currency: None,
+            pricing_origin: None,
             input_audio_seconds: None,
             charge: None,
             runtime_generation: 7,
@@ -3447,6 +3471,9 @@ mod tests {
                     cache_input_token: Some(0.000_000_125),
                     output_token: Some(0.000_01),
                     tiers: None,
+                    addons: Vec::new(),
+                    video_input_token: None,
+                    video_output_token: None,
                 },
             }),
             fallback_from: None,
@@ -3465,6 +3492,7 @@ mod tests {
     #[tokio::test]
     async fn inventory_round_trip_and_corrupt_row_rebuild() {
         let db = db().await;
+        assert_eq!(db.max_metadata_applied_seq().await.unwrap(), 0);
         let mut record = InventoryLkgsRecord::new(
             "openai-primary",
             "openai",
@@ -3481,6 +3509,7 @@ mod tests {
         record.metadata_applied_seq = 5;
         record.updated_at_ms = 20;
         db.upsert_inventory(&record).await.unwrap();
+        assert_eq!(db.max_metadata_applied_seq().await.unwrap(), 5);
         assert_eq!(
             db.load_inventory("openai-primary")
                 .await
@@ -3667,6 +3696,7 @@ mod tests {
                 amount: 0.25,
                 currency: "EUR".into(),
             }),
+            pricing_origin: None,
             operator_id: None,
             attribution: None,
             credit: Some((250_000, buckyos_api::CreditChargeStatus::Charged)),

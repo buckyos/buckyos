@@ -332,7 +332,7 @@ impl RuntimeInferencePort {
             } else {
                 AiccError::new(code, error.to_string())
             };
-            if crate::routing::usecase::is_usecase(&request.model) {
+            if models.is_usecase(&request.model) {
                 error.details = Some(json!({ "usecase": request.model }));
             }
             error.to_krpc_error()
@@ -407,13 +407,14 @@ impl RuntimeInferencePort {
             .map(|pricing| ResolvedPricing {
                 source: match pricing.source {
                     crate::provider::PricingSource::Discovery => CallPricingSource::Discovery,
-                    crate::provider::PricingSource::ProviderRules => {
-                        CallPricingSource::ProviderRules
+                    crate::provider::PricingSource::ProviderBasis => {
+                        CallPricingSource::ProviderBasis
                     }
                 },
                 pricing: Some(pricing.value.clone()),
                 matched_amount: None,
                 estimated_cost: selected.estimated_cost.clone(),
+                basis: pricing.basis.clone(),
             });
         let mut match_dimensions = BTreeMap::new();
         for (name, value) in [
@@ -1555,11 +1556,6 @@ async fn runtime_states_for(
                             estimated_output_tokens,
                             video.map(|video| video_usage_estimate(video, &model.capabilities)),
                         )
-                    })
-                    .and_then(|cost| {
-                        snapshot
-                            .catalog
-                            .cost_in_usd(cost, now_ms().min(i64::MAX as u64) as i64)
                     }),
                 p95_latency_ms: observed.p95_latency_ms,
                 cache_hit_probability: None,
@@ -1784,7 +1780,6 @@ impl RuntimeInferencePort {
         let order = provider_order(preview.snapshot);
         let faulty = faulty_providers(preview.snapshot);
         let price_of = |exact: &str| model_pricing(preview.snapshot, exact);
-        let to_usd = |amount: f64, currency: &str| usd(preview.snapshot, amount, currency);
         let restrict = |decision: &mut RouteDecision| {
             if access.is_restricted() {
                 decision.trace.retain_models(&|model| access.allows_model(model));
@@ -1860,7 +1855,6 @@ impl RuntimeInferencePort {
                                 route.on_unavailable,
                                 &crate::routing::usecase::FallbackSearch {
                                     price_of: &price_of,
-                                    to_usd: &to_usd,
                                     provider_order: &order,
                                     faulty: &faulty,
                                 },
@@ -1900,11 +1894,11 @@ fn usecase_reachable_models(
 ) -> Result<Vec<crate::model::RegisteredModel>, crate::error::ModelRegistryError> {
     let mut reachable = models.reachable_models(path, api_type)?;
     let mut rows = vec![path.to_owned()];
-    if crate::routing::usecase::LLM_USECASES.contains(&path) && layers.fallback_llm_enabled() {
+    if models.fallback_llm_serves(path) && layers.fallback_llm_enabled() {
         reachable.extend(models.reachable_models(AICC_FALLBACK_LLM, api_type)?);
         rows.push(AICC_FALLBACK_LLM.to_owned());
     }
-    for row in rows.iter().filter(|row| crate::routing::usecase::is_usecase(row)) {
+    for row in rows.iter().filter(|row| models.is_usecase(row)) {
         for choice in layers.cells(row).models {
             if let Some(model) = models.exact_model(&choice.model) {
                 reachable.push(model.clone());
@@ -1941,7 +1935,6 @@ impl RouteContext {
         let router = Router::new(self.snapshot.models.as_ref(), &self.policy, &self.runtime_states);
         let snapshot = self.snapshot.as_ref();
         let price_of = |exact: &str| model_pricing(snapshot, exact);
-        let to_usd = |amount: f64, currency: &str| usd(snapshot, amount, currency);
         let order = provider_order(snapshot);
         let faulty = faulty_providers(snapshot);
         let mut decision = crate::routing::usecase::unavailable_fallback(
@@ -1953,7 +1946,6 @@ impl RouteContext {
             self.on_unavailable,
             &crate::routing::usecase::FallbackSearch {
                 price_of: &price_of,
-                to_usd: &to_usd,
                 provider_order: &order,
                 faulty: &faulty,
             },
@@ -1987,20 +1979,6 @@ pub(super) fn model_pricing(
         .pricing
         .as_ref()
         .map(|pricing| pricing.value.clone())
-}
-
-pub(super) fn usd(
-    snapshot: &crate::runtime::RuntimeSnapshot,
-    amount: f64,
-    currency: &str,
-) -> Option<f64> {
-    snapshot
-        .catalog
-        .cost_in_usd(
-            buckyos_api::Money::new(amount, currency.to_ascii_uppercase()),
-            now_ms().min(i64::MAX as u64) as i64,
-        )
-        .map(|cost| cost.amount)
 }
 
 pub(super) fn provider_order(snapshot: &crate::runtime::RuntimeSnapshot) -> Vec<String> {
@@ -2364,18 +2342,27 @@ pub(crate) trait UsageQueryPort: Send + Sync {
 
 #[async_trait]
 pub(crate) trait DriverMetadataPort: Send + Sync {
-    async fn get(&self) -> Result<DriverMetadataUpdateView, RPCErrors>;
-    async fn set(
-        &self,
-        token: &str,
-        expected_settings_revision: u64,
-        request: DriverMetadataUpdateSetReq,
-    ) -> Result<DriverMetadataUpdateSetResponse, RPCErrors>;
+    async fn status(&self) -> Result<MetadataFeedStatus, RPCErrors>;
+    async fn check_now(&self) -> Result<MetadataFeedCheckNowResponse, RPCErrors>;
+    async fn items(&self) -> Result<MetadataItemsListResponse, RPCErrors>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ratio price in CNY gives a CNY estimate: no currency is converted
+    /// (a USD cost ceiling then rejects it, `routing::policy` tests).
+    #[test]
+    fn cost_estimates_stay_in_the_provider_currency() {
+        let pricing: crate::catalog::Pricing = serde_json::from_value(
+            json!({"currency": "cny", "input_token": 1e-6, "output_token": 4e-6}),
+        )
+        .unwrap();
+        let estimate = estimate_model_cost(&pricing, Some(1000), Some(1000), None).unwrap();
+        assert_eq!(estimate.currency, "CNY");
+        assert!((estimate.amount - 0.005).abs() < 1e-12);
+    }
 
     #[test]
     fn provider_url_input_policy_uses_instance_and_protocol_form() {

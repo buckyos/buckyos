@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 1,
   "provider_profile_id": "zone-aicc",
   "reported_cost": {
     "currency": "credit:{host}",
@@ -36,6 +35,5 @@
       }
     }
   ],
-  "variants": [],
-  "model_pricing": []
+  "variants": []
 }

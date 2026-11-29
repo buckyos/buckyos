@@ -676,10 +676,8 @@ const routeTraces: RouteTrace[] = [
     selected_exact_model: 'claude-opus-4.7@anthropic-work',
     selected_provider_instance_name: 'anthropic-work',
     pricing_snapshot: {
-      input_token_usd: 0.00001,
-      output_token_usd: 0.00004,
-      cache_input_token_usd: 0.0000025,
-      estimated_cost_usd: 0.023,
+      estimated_cost: 0.023,
+      currency: 'USD',
     },
     ranked_candidates: [
       {
@@ -687,10 +685,8 @@ const routeTraces: RouteTrace[] = [
         final_score: 0.94,
         selected: true,
         pricing_snapshot: {
-          input_token_usd: 0.00001,
-          output_token_usd: 0.00004,
-          cache_input_token_usd: 0.0000025,
-          estimated_cost_usd: 0.023,
+          estimated_cost: 0.023,
+          currency: 'USD',
         },
         exact_model_weight: 1,
         provider_weight: 1,
@@ -709,10 +705,8 @@ const routeTraces: RouteTrace[] = [
         final_score: 0.9,
         selected: false,
         pricing_snapshot: {
-          input_token_usd: 0.000003,
-          output_token_usd: 0.000012,
-          cache_input_token_usd: 0.00000075,
-          estimated_cost_usd: 0.008,
+          estimated_cost: 0.008,
+          currency: 'USD',
         },
         exact_model_weight: 1,
         provider_weight: 0.3,
@@ -731,7 +725,8 @@ const routeTraces: RouteTrace[] = [
         final_score: 0.62,
         selected: false,
         pricing_snapshot: {
-          estimated_cost_usd: 0.0,
+          estimated_cost: 0.0,
+          currency: 'USD',
         },
         exact_model_weight: 1.2,
         provider_weight: 1,

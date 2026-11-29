@@ -21,6 +21,15 @@ import type {
 import { normalizeFinanceTotals } from '../app/ai-center/datamodel/transforms'
 import { toUsecaseRequirement, type UsecaseCoverageChange } from '../app/ai-center/datamodel/usecases'
 import { toAiccRpcCallOptions } from './aicc_rpc_options'
+import {
+  MockMetadataFeed,
+  toMetadataFeedCheckNow,
+  toMetadataFeedStatus,
+  toMetadataItemsList,
+  type MetadataFeedCheckNow,
+  type MetadataFeedStatus,
+  type MetadataItemsList,
+} from './aicc_metadata_feed'
 import { parseProviderAdvancedRules, toProviderInstanceRules } from './provider_model_selection'
 import type {
   AIStatus,
@@ -175,7 +184,7 @@ function isDoubaoProfile(provider_profile_id: ProviderType): boolean {
 }
 
 const MOCK_PROVIDER_SETUP_CATALOG: ProviderSetupCatalog = {
-  catalog_revision: 1,
+  generation: 1,
   providers: BUILTIN_PROVIDER_NAMES.map(([provider_profile_id, display_name, base_url, protocol_adapter_id, extra_protocol_adapters = []]) => ({
     provider_profile_id,
     display_name,
@@ -211,7 +220,7 @@ const MOCK_PROVIDER_SETUP_CATALOG: ProviderSetupCatalog = {
     provider_rules_id: provider_profile_id,
     rules_catalog: {
       format: 'buckyos.aicc.provider-rules-catalog', schema_version: 1, schema_revision: 1,
-      revision_seq: 1, provider_profile_id, models: [], patterns: [{ match: '*',
+      provider_profile_id, models: [], patterns: [{ match: '*',
         ...(provider_profile_id === 'openrouter' ? { operations: { llm: 'responses.create' } } : {}),
       }],
       model_driver_overrides: provider_profile_id === 'deepseek'
@@ -370,7 +379,7 @@ interface RawProviderListResponse {
 }
 
 interface RawProviderCatalogResponse {
-  catalog_revision?: unknown
+  generation?: unknown
   providers?: unknown[]
 }
 
@@ -455,8 +464,9 @@ interface AiccDataProvider {
   saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState>
   listEvents(limit: number): Promise<AiccEventFeed>
   queryRouteTraces(params: RouteTracesQuery): Promise<RouteTracesPage>
-  getCloudUpdateSettings(): Promise<CloudUpdateSettings>
-  setCloudUpdateSettings(settings: CloudUpdateSettingsUpdate): Promise<CloudUpdateSettings>
+  getMetadataFeedStatus(): Promise<MetadataFeedStatus>
+  checkMetadataFeedNow(): Promise<MetadataFeedCheckNow>
+  listMetadataItems(): Promise<MetadataItemsList>
 }
 
 export interface AICCMgr {
@@ -490,30 +500,12 @@ export interface AICCMgr {
   saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState>
   listEvents(limit: number): Promise<AiccEventFeed>
   queryRouteTraces(params: RouteTracesQuery): Promise<RouteTracesPage>
-  getCloudUpdateSettings(): Promise<CloudUpdateSettings>
-  setCloudUpdateSettings(settings: CloudUpdateSettingsUpdate): Promise<CloudUpdateSettings>
+  getMetadataFeedStatus(): Promise<MetadataFeedStatus>
+  checkMetadataFeedNow(): Promise<MetadataFeedCheckNow>
+  listMetadataItems(): Promise<MetadataItemsList>
 }
 
-export interface CloudUpdateSettings {
-  enabled: boolean
-  sourceUrl?: string
-  sourceConfigured: boolean
-  intervalSecs: number
-  status: CloudUpdateStatus
-  activeRevision?: number
-  lastAttemptAtMs?: number
-  lastSuccessAtMs?: number
-  lastError?: string
-  consecutiveFailures: number
-}
-
-export type CloudUpdateStatus = 'disabled' | 'idle' | 'updating' | 'healthy' | 'degraded' | 'error'
-
-export interface CloudUpdateSettingsUpdate {
-  enabled: boolean
-  sourceUrl?: string
-  intervalSecs?: number
-}
+export type { MetadataFeedCheckNow, MetadataFeedStatus, MetadataItemsList } from './aicc_metadata_feed'
 
 export interface UsageTimeRange {
   startTimeMs: number
@@ -823,12 +815,16 @@ export class AICCModelStore implements AICCMgr {
     return this.provider.queryRouteTraces(params)
   }
 
-  getCloudUpdateSettings(): Promise<CloudUpdateSettings> {
-    return this.provider.getCloudUpdateSettings()
+  getMetadataFeedStatus(): Promise<MetadataFeedStatus> {
+    return this.provider.getMetadataFeedStatus()
   }
 
-  setCloudUpdateSettings(settings: CloudUpdateSettingsUpdate): Promise<CloudUpdateSettings> {
-    return this.provider.setCloudUpdateSettings(settings)
+  checkMetadataFeedNow(): Promise<MetadataFeedCheckNow> {
+    return this.provider.checkMetadataFeedNow()
+  }
+
+  listMetadataItems(): Promise<MetadataItemsList> {
+    return this.provider.listMetadataItems()
   }
 
   private emit() {
@@ -861,13 +857,7 @@ class MockAiccProvider implements AiccDataProvider {
     }
   }
 
-  private cloudUpdateSettings: CloudUpdateSettings = {
-    enabled: false,
-    sourceConfigured: false,
-    intervalSecs: 3600,
-    status: 'disabled',
-    consecutiveFailures: 0,
-  }
+  private readonly metadataFeed = new MockMetadataFeed()
 
   fetchSnapshotSync(): StoreSnapshot {
     return this.store.getSnapshot()
@@ -1100,22 +1090,20 @@ class MockAiccProvider implements AiccDataProvider {
     return this.routing.eventFeed(limit)
   }
 
-  async getCloudUpdateSettings(): Promise<CloudUpdateSettings> {
-    return this.cloudUpdateSettings
+  private providerNames(): string[] {
+    return this.store.getSnapshot().providers.map((provider) => provider.config.provider_instance_name)
   }
 
-  async setCloudUpdateSettings(settings: CloudUpdateSettingsUpdate): Promise<CloudUpdateSettings> {
-    this.cloudUpdateSettings = {
-      enabled: settings.enabled,
-      sourceUrl: settings.sourceUrl ?? this.cloudUpdateSettings.sourceUrl,
-      sourceConfigured: Boolean(settings.sourceUrl ?? this.cloudUpdateSettings.sourceUrl),
-      intervalSecs: this.cloudUpdateSettings.intervalSecs,
-      status: settings.enabled ? 'healthy' : 'disabled',
-      lastAttemptAtMs: Date.now(),
-      lastSuccessAtMs: settings.enabled ? Date.now() : this.cloudUpdateSettings.lastSuccessAtMs,
-      consecutiveFailures: 0,
-    }
-    return this.cloudUpdateSettings
+  async getMetadataFeedStatus(): Promise<MetadataFeedStatus> {
+    return this.metadataFeed.status(this.providerNames())
+  }
+
+  async checkMetadataFeedNow(): Promise<MetadataFeedCheckNow> {
+    return this.metadataFeed.checkNow(this.providerNames())
+  }
+
+  async listMetadataItems(): Promise<MetadataItemsList> {
+    return this.metadataFeed.items()
   }
 }
 
@@ -1408,26 +1396,17 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     }
   }
 
-  async getCloudUpdateSettings(): Promise<CloudUpdateSettings> {
-    const result = await this.call<Record<string, unknown>>(
-      'driver_metadata_update.get',
-      {},
-      { requireSession: true },
-    )
-    return toCloudUpdateSettings(result)
+  async getMetadataFeedStatus(): Promise<MetadataFeedStatus> {
+    return toMetadataFeedStatus(await this.call<Record<string, unknown>>('metadata_feed.status', {}, { requireSession: true }))
   }
 
-  async setCloudUpdateSettings(settings: CloudUpdateSettingsUpdate): Promise<CloudUpdateSettings> {
-    const result = await this.call<Record<string, unknown>>(
-      'driver_metadata_update.set',
-      {
-        enabled: settings.enabled,
-        source_url: settings.sourceUrl?.trim() || undefined,
-        interval_secs: settings.intervalSecs,
-      },
-      { requireSession: true },
-    )
-    return cloudUpdateSettingsFromSetResult(result)
+  /** Pulls every enabled source and recomposes; also how a trust change takes effect at once (admin). */
+  async checkMetadataFeedNow(): Promise<MetadataFeedCheckNow> {
+    return toMetadataFeedCheckNow(await this.call<Record<string, unknown>>('metadata_feed.check_now', {}, { requireSession: true }))
+  }
+
+  async listMetadataItems(): Promise<MetadataItemsList> {
+    return toMetadataItemsList(await this.call<Record<string, unknown>>('metadata_items.list', {}, { requireSession: true }))
   }
 
   private async call<T>(
@@ -1545,40 +1524,6 @@ function withProviderInstanceName(draft: WizardDraft, snapshot: StoreSnapshot): 
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function toCloudUpdateSettings(raw: Record<string, unknown>): CloudUpdateSettings {
-  const status = asOptionalString(raw.status)
-  return {
-    enabled: asBoolean(raw.enabled, false),
-    sourceUrl: asOptionalString(raw.source_url),
-    sourceConfigured: asBoolean(raw.source_configured, false),
-    intervalSecs: asOptionalNumber(raw.interval_secs) ?? 3600,
-    status: isCloudUpdateStatus(status) ? status : 'disabled',
-    activeRevision: asOptionalNumber(raw.active_revision),
-    lastAttemptAtMs: asOptionalNumber(raw.last_attempt_at_ms),
-    lastSuccessAtMs: asOptionalNumber(raw.last_success_at_ms),
-    lastError: asOptionalString(raw.last_error),
-    consecutiveFailures: asOptionalNumber(raw.consecutive_failures) ?? 0,
-  }
-}
-
-function cloudUpdateSettingsFromSetResult(
-  result: Record<string, unknown>,
-): CloudUpdateSettings {
-  if (result.ok !== true) {
-    throw new Error(asNonEmptyString(result.error, asNonEmptyString(result.reason, 'aicc.cloud_update_save_failed')))
-  }
-  return toCloudUpdateSettings(isRecord(result.settings) ? result.settings : result)
-}
-
-function isCloudUpdateStatus(value: string | undefined): value is CloudUpdateStatus {
-  return value === 'disabled'
-    || value === 'idle'
-    || value === 'updating'
-    || value === 'healthy'
-    || value === 'degraded'
-    || value === 'error'
 }
 
 function defaultProviderInstanceName(providerType: ProviderType, name: string): string {
@@ -1863,13 +1808,14 @@ function toRouteTrace(value: unknown, index: number): RouteTrace | null {
 }
 
 // AICC route traces only carry the selected route's pre-call `estimated_cost`
-// (`Money { amount, currency }`); per-token pricing is not part of the trace.
+// (`Money { amount, currency }`) in the Provider's currency; it is never
+// converted, and per-token pricing is not part of the trace.
 function toRoutePricingSnapshot(value: unknown): RouteTrace['pricing_snapshot'] {
   const money = asRecord(value)
   const amount = asOptionalNumber(money.amount)
-  const currency = asOptionalString(money.currency)
-  if (amount == null || currency?.toUpperCase() !== 'USD') return undefined
-  return { estimated_cost_usd: amount }
+  const currency = asOptionalString(money.currency)?.toUpperCase()
+  if (amount == null || !currency) return undefined
+  return { estimated_cost: amount, currency }
 }
 
 function toRankedCandidates(value: unknown): RouteTrace['ranked_candidates'] {
@@ -3007,7 +2953,7 @@ function toProviderSetupCatalog(
     })
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
   return {
-    catalog_revision: asNumber(catalog.catalog_revision, 0),
+    generation: asNumber(catalog.generation, 0),
     providers: sortProviderProfiles(providers),
     protocol_families,
   }

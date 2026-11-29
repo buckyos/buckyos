@@ -1,0 +1,353 @@
+{
+  "namespace": "aicc",
+  "items": [
+    {
+      "kind": "known_provider",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:7d6ea9735ed9562e7b05f140210b506670ba2928e68c8052a703554bb3f0418e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:b2249dc03da4c2c464651207e4145d031996d383e84c1e5faa894995cd569579",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:5842069119809c3ef226df93ec609238c809e578c31d574dadab2a92c048de91",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:3223fa295d77d5841b7d4bf521002ebdbb6816511eff58b0c57618c41b64b354",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:1fe6783f9a0778419ce7dc463c187aeab68fb46ccb45d9c6deee402f5b11180d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:66ba8b2da88981cd953df67b8cac409049660055b04111f857ceed5a3807759e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:2b77f07996e30043e4cccd246e704ff1895d195bba94529eaa531a04b51057f5",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:f0be6ed19d33fd36244d61a37f8b1bbe8ba2598097f692cc93d995cfbc8b493d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:27e922b7335cfe062bea875ba0d2e2f3317db08180b83a9939d6defb5bb88e7d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:036eba11d523e2e86cce4893cb0c38bd3bf26cc746ddadfbdd498526bba1a909",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "openrouter",
+      "content_obj_id": "cfgcontent:5b1060b8e44109a424f3ab20ee6b8449c51c3f45313509e9335b7a11a13429af",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "sn",
+      "content_obj_id": "cfgcontent:964bf0894a28f61a85343191b8e0ada530c6aea164a4d3e2d39087d2d7661451",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:5f1045d4cc297e821885cdfc09d52fc3de2fbbe0c4b79f6117566445c3d13628",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "zone-aicc",
+      "content_obj_id": "cfgcontent:95ee8021687090b16d7ad174c960b76796cbbdb2fdc72b753021e0a8f00c427c",
+      "iat": 1795974861
+    },
+    {
+      "kind": "logical_tree",
+      "id": "default",
+      "content_obj_id": "cfgcontent:08d47d10b377a1692e8da8911f9189bf052a260c3aa9947b65060d6308c04b0d",
+      "iat": 1795973281
+    },
+    {
+      "kind": "model_driver",
+      "id": "bytedance",
+      "content_obj_id": "cfgcontent:c2426bac2b3088743ab98bae0e19dcb35a22e1ee064e58eb0c72f19f237c12ef",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:7af4419d96c8b7cc7d4fcf7b4d16bdefef3d2720dda282365e060c792638ff07",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "cohere",
+      "content_obj_id": "cfgcontent:9bfefb12cdd1ae00a0cdf5b72a2b1973fe761d5f4b544b69386149f0c586e8c2",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:46b0f5eed2a955c42688eead1c5e5dd2e303672a65481a3005bb11243f42dc42",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:02ac4c4de590a973704faefc43c4db70a33edded20fba7ee388c66e59a52932c",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:ba87494a3f6946cf19d84ffb9e3eab0f6e88c0a3fce84cbb1b8bab3bcecd6d98",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:a42f69bac8247aa4c221045e0a694261e409b5bd33d03510f90acbc72e176a5b",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:810d6f4d71d36f52dc9368eef5e2048ed180338be189702ef070080c67a9cee3",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:51e0f43dec2b64c3610bae1a85ef5fbd3643a41caf2f8470709ccdc2733eb5c7",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:16b3cd793336234406c3129f906a3a941962a19744ad8249df17f8e43a9a195e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "mistral",
+      "content_obj_id": "cfgcontent:c12828f7a4b5e3c7391f69596cffaf1ac625d1d3e9556d438d799930b78da8b8",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:46a7a20a2aae93e14821db592fca5c1858eb157d6a656bf650a6233cac769916",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "qwen",
+      "content_obj_id": "cfgcontent:d186a203bdfeb3407f9e0a2632742f3ad76222493a9bb8c9135c7c9c4c0de524",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:ce304014652a72d7c3e6741de93459add1640ee0e9013a9db4ddf181ba284fa5",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "xai",
+      "content_obj_id": "cfgcontent:b9d1282a3cd13fe2216f74b6c538173d0fe313629bc517080ab3a9e9074b3d66",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:ad70fb3ebe0a443d79ee35cb6ea282216c05d98215229dfc12fc746f7181904b",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:b310c3e184024422c99a9cc78922ac6431be089f3d5ea64396edd311327e2817",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:9bb00ff789e97047ff9656aba538bbff75b98ce5eca8332a4e172b244b44a747",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:87c2cca2e7299fb48f55ec196b7581fc02ef102513a0322a98fc5d7c985640ce",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "doubao-speech",
+      "content_obj_id": "cfgcontent:91214626ab283022f89948f65b98dec7ecdbae2443f158dd6d25bbb220b8a634",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:4fd51b79c6d119d6694b91febb657bae2c217d6bb76679a03b2bd021afcb714c",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:af7ceb96934f6d19c87ada77f2d5db4eb3285d8b7592293b43b0eacd5d8b54f2",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:a64e3f10077490dd6381b9c453f1151a36db1f77efe23559b175053c41913d38",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:6c1a3f60e00919e05bf847a0b7956cbeb0d51ab268980a825bcb0fcb935a1048",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:e68f2287f07bd47e1dcb332c0c79efd59029c16f1fa8aa8022ef126fe49cc352",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:73ca7cb3820a8fa7c33cc0e2da7b3cbd06b6e5dfd29cfadda1b228193fd96cbb",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:6e2fbc4001cabe882c7d372e0a463b872f4c0a3e8c42eb143fd74dc8fb40866d",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_rules",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:971659f2e2ec39fec831170767b9fcfc8859014a68b72d170a514886ea4b5c19",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:4f06c1dfd8f3f684c788291ea0a3763119e068db6e153f014eca5c3b6a96f65f",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:5c763ad50e54da13a8822b2f5b0b23905acf241fc58794f9317f01c27ed38e19",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:fed72e3a3f6f7c1058505c1133fc2bf6db168a134829f2c94437f8fd148ee370",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao-agent-plan",
+      "content_obj_id": "cfgcontent:b491d7e91643ebeb01815b727377c4932cf118476450c5f2cd536b26c7618fd6",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao-speech",
+      "content_obj_id": "cfgcontent:2b80d56d06635051b63fe74d4588d20e162a95d4efa13e87a021b3c98e8cf0bb",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:47f9e7d8886ba88f763aefe6e80676f7e688c708ef136d9ea8d3850b143020b6",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:53bf5ce304696bc7fe85e1e28b4a13be0f5acace0cd29956a9f9817a41f57f54",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:d3ac348361368eba21e53b9f655661e3a230a57da6c9494934019717bda858db",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:20bf6fd56ab21ba992b2b3b80d78dd147a7b5e4c286d15dcf0527630c339ae20",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:8433996a2ed090ea3b4bc95d442b3cb70f38a0b961ad07aba046b2701534ea0d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:a171f9732464261933f574c20a39818ff5cb07fc6d128d3489b15a88c69a3cae",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "openrouter",
+      "content_obj_id": "cfgcontent:048c5bdce317151fe0d366e4a4eb8e99d3425c4355aafcc8f44c935fbfd1ed3f",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "sn",
+      "content_obj_id": "cfgcontent:3573c4ca7be803e146f128cd707a85b339b8bc8967740ef99ed02c61ef3b2bc4",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:253016ea2096b360746ef3d4e1ec88a26b78cd6e97142ec95758187f7849d764",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "zone-aicc",
+      "content_obj_id": "cfgcontent:3ef4931d04e3ca8acdd107fb203ae0d5a708e0c9e080cf4be131935539d6ee7a",
+      "iat": 1795974861
+    }
+  ]
+}

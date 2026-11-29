@@ -249,7 +249,6 @@ mod wp08d_tests {
             "schema_version": 2,
             "schema_revision": 0,
             "model_driver_id": id,
-            "revision_seq": 1,
             "models": models,
             "patterns": [],
             "defaults": {},
@@ -329,11 +328,9 @@ mod wp08d_tests {
                     glm_provider_rules(1),
                 ],
                 known_providers: vec![KnownProviderCatalog {
-                    exchange_rates: None,
                     format: "buckyos.aicc.known-provider-catalog".to_owned(),
                     schema_version: 1,
                     schema_revision: 2,
-                    revision_seq: 1,
                     catalog_id: "wp08d-builtins".to_owned(),
                     providers: vec![
                         openrouter_known_provider(),
@@ -341,6 +338,7 @@ mod wp08d_tests {
                         glm_known_provider(),
                     ],
                 }],
+                ..Default::default()
             },
             &CatalogBuildOptions::default(),
         )

@@ -491,6 +491,7 @@ fn c25_charging_users_makes_unpriced_models_unusable_and_free_providers_stay_fre
         kind: PinnedCreditKind::ProviderCost {
             currency: "USD".into(),
             rate: 100.0,
+            provider_pricing: None,
         },
         provider_coefficient: 1.0,
         model_coefficient: 1.0,

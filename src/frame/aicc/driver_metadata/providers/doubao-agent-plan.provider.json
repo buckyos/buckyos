@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 15,
   "provider_profile_id": "doubao-agent-plan",
   "static_inventory_models": [
     "doubao-seed-2.0-mini",
@@ -118,6 +117,5 @@
     {"model_driver": "kimi", "variant": "reasoning-low", "match": {"origin_model_id": ["kimi-k3", "kimi-k3.1-pro"], "variant": "reasoning-low"}, "provider_options": {"reasoning": {"effort": "low"}}},
     {"model_driver": "kimi", "variant": "reasoning-high", "match": {"origin_model_id": ["kimi-k3", "kimi-k3.1-pro"], "variant": "reasoning-high"}, "provider_options": {"reasoning": {"effort": "high"}}},
     {"model_driver": "kimi", "variant": "reasoning-max", "match": {"origin_model_id": ["kimi-k3", "kimi-k3.1-pro"], "variant": "reasoning-max"}, "provider_options": {"reasoning": {"effort": "max"}}}
-  ],
-  "model_pricing": []
+  ]
 }

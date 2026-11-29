@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.model-driver-catalog",
   "schema_version": 2,
   "schema_revision": 0,
-  "revision_seq": 1,
   "model_driver_id": "typesafe",
   "models": [
     {
@@ -33,5 +32,11 @@
   ],
   "patterns": [],
   "defaults": {},
-  "specs": []
+  "specs": [],
+  "price_groups": [
+    {"id": "token", "base": {"model": "jev-1.13.0", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "jev-1.13.0", "group": "token", "input_token": 1.0, "output_token": 0.0}
+  ]
 }

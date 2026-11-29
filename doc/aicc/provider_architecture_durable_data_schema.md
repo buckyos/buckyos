@@ -11,7 +11,7 @@
 - [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)
 - [driver_metadata_update_storage.md](driver_metadata_update_storage.md)
 
-本文定义 Model Driver catalog、Provider mapping/rules catalog、Known Provider catalog、Provider Instance 配置和 Provider Instance 级 inventory LKGS 的持久数据边界。渠道静态价格属于 Provider Rules，不单独建立 Pricing catalog。目标是让静态模型语义、渠道规则、动态可用性和实例私有配置分别拥有唯一真相源，并能在服务重启、catalog 更新失败或 discovery 失败后确定性恢复。
+本文定义 Model Driver catalog、Provider mapping/rules catalog、Known Provider catalog、Provider Instance 配置和 Provider Instance 级 inventory LKGS 的持久数据边界。价格基准是单独的 `provider_pricing` 价格项，只来自配置订阅。目标是让静态模型语义、渠道规则、动态可用性和实例私有配置分别拥有唯一真相源，并能在服务重启、catalog 更新失败或 discovery 失败后确定性恢复。
 
 ## 2. Data Classification
 
@@ -20,11 +20,11 @@
 | 数据项 | 所有者 | 说明 |
 | --- | --- | --- |
 | Provider Instance 配置 | system-config | 用户配置的实例名称、Provider profile、protocol adapter、`base_url`、区域及凭据引用 |
-| builtin metadata 文件 | BuckyOS 发布包 | Model Driver、Provider Rules、Known Provider 的最低优先级只读来源 |
-| 当前 cloud metadata 文件集合 | NDN | 当前云来源版本；下载、校验和替换由 NDN 保证 |
-| local metadata 文件 | 本机管理员 | 高于 cloud、低于 system-config 的持久来源 |
-| system-config metadata 来源 | system-config | 最高优先级的 Zone 配置来源 |
-| metadata 发布选择与目标序列 | NDN 更新链路 | 云端按客户端版本/通道/灰度分组选择兼容发布；本机 `metadata_target_seq` 等于严格递增的 manifest `revision_seq`，持续保留且不允许回退 |
+| 预装 metadata 文件 | BuckyOS 发布包 | Model Driver、Provider Rules、Known Provider、逻辑树（价格项不预装），每项带锁文件给的 `iat` |
+| 远端快照与生效配置 | `config_feed` | `<data_dir>/config_feed/aicc/`：各发布者最近一次验证通过的快照、按 ObjId 存的配置项、合成后的生效配置和 `generation` |
+| local metadata 文件 | 本机管理员 | 信用 900 的本机覆盖 |
+| system-config metadata 来源 | system-config | 信用 1000 的本机覆盖 |
+| 信用表与订阅地址 | system-config | `system/publisher_trust`、`system/config_feed/sources`，Zone 级系统配置 |
 | Provider inventory LKGS | AICC RDB | 每个 Provider Instance 最近一次成功 discovery 并解析后的动态库存快照 |
 
 Provider Instance 使用 `inline_secret|secret_ref|runtime_ref` 枚举描述凭据来源。`inline_secret` 是由 system-config 持久化的敏感值，另外两种只保存引用。Metadata 文件替换和刷新不能修改 Provider Instance 私有配置。
@@ -51,17 +51,13 @@ Protocol Adapter 是随程序发布并注册的代码，不属于可云更新 ca
 
 同一协议族的新旧 API 形态必须使用不同 Adapter ID，例如 `openai-responses` / `openai-chat-completions` 和 `gemini-interactions` / `gemini-generate-content`。官方 Known Provider 默认新接口；历史 Adapter 只在首个实际 Provider 需求出现时按需实现和注册，但注册后是协议族级共享能力，不归触发它的派生 Provider 私有。其它 Provider 使用相同历史 API 代际时直接引用该 Adapter；存在渠道差异时，其派生 Adapter 通过 `base_adapter_id` 复用它，且与它同属一个协议族。自定义 Provider 创建/更新时由用户显式选择默认客户端，后端不探测、不按新旧接口试选；所选客户端保存到 Provider Instance，不能由运行时调用失败触发隐式切换。客户端清单见 [protocol_clients.md](protocol_clients.md)。
 
-### 3.2 Metadata 来源、NDN 云来源与目标序列
+### 3.2 Metadata 来源与目标序列
 
-NDN 只管理当前 cloud metadata 文件集合，负责版本发现、下载、校验和替换。Index、manifest、三类 catalog 发布路径及必要字段由更新协议固定；具体 ObjId 表达、下载缓存、水位存储和文件替换布局属于 NDN 实现，AICC 不持久化 activation。
+metadata 通过公共组件 `config_feed` 更新（[config_feed.md](../arch/config_feed.md)、[driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)）。组件把预装版本、各发布者签名的远端快照和两层本机覆盖（local 目录、system-config）按 `(kind, id)` 合成一份生效配置：远端按 `(信用, iat)` 选，再和预装比 `iat`，本机覆盖在最上面。每项整文件生效，不跨来源合并字段。合成结果通过 AICC 校验（能建出 `CatalogSnapshot` 和 `ModelRegistry`）后才生效。
 
-AICC 加载 `builtin`、`cloud`、`local`、`system-config` 四个独立来源，并按 `(catalog_kind, catalog_id)` 以 `system-config > local > cloud > builtin` 逐项选择。每个身份只启用最高优先级来源的完整文件，不跨来源合并字段、数组或规则。高优先级来源只遮蔽其中实际存在的身份，因此 cloud 只有 OpenAI 更新时，builtin MiniMax 仍参与最终有效集合。选择完成后才校验整个有效集合并构建不可变 snapshot。
+生效配置的 `generation` 就是 `metadata_target_seq`：内容变化时加 1，持续保留、不回退；起点高于库存里已有的 `metadata_applied_seq`。Provider、Service、Routing 和 Execution 只使用由生效配置构建的 `CatalogSnapshot`，不得自行加载或选择来源。
 
-上述四层加载和选择全部属于 metadata source manager。builtin JSON 由该管理模块从 `src/frame/aicc/driver_metadata/` 统一编译嵌入，不存在生产运行时 builtin 目录；其它三层仅由其管理入口和统一 loader 接触具体路径或 key。Provider、Service、Routing 和 Execution 只能使用 metadata source manager 已发布的有效 snapshot，不得自行加载、缓存或选择来源。
-
-每个 metadata manifest 声明严格递增且不可复用的 `revision_seq`、兼容客户端版本范围和 required features。云更新服务可以给不同客户端版本配置不同发布版本；NDN 更新链路只接受与本机客户端兼容且序列高于已接受水位的发布，替换成功后令持久的 `metadata_target_seq = manifest.revision_seq`。回退必须把旧内容重新发布为更高序列的新版本，不能降低本机水位。
-
-每个 Provider inventory 保存 `metadata_applied_seq`；下一次推理前或任一 Provider Instance 定时库存刷新时，AICC 统一收敛所有序列不一致的 Provider，不能只处理当前请求或当前 Provider。每个 Provider 重建前临时捕获 `metadata_updating_seq`，成功提交 inventory 后才把 applied seq 更新为该值。
+每个 Provider inventory 保存 `metadata_applied_seq`；`generation` 变化后 AICC 统一收敛所有落后的 Provider，沿用最近一次 discovery 的模型列表重建库存。没跟上的 Provider 继续用旧库存参与路由，按退避重试。
 
 ### 3.3 Provider inventory LKGS
 
@@ -73,13 +69,13 @@ inventory LKGS 的生命周期与刷新任务分离。停止 Provider 不删除 
 
 ### 4.1 Metadata File Sources
 
-Cloud 来源的 index、manifest 和 catalog 路径由 [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md) 定义；本节只展开各来源 catalog 文件被选择后的业务 schema。Cloud 文件版本、来源可信性、下载和替换由 NDN 保证；builtin 由 metadata source manager 编译进 AICC，local 由本机管理员管理，system-config 由配置服务管理。metadata source manager 负责按身份整文件择优，并校验最终有效集合的 schema、唯一性和跨 catalog 引用。
+配置项的 kind、仓库路径和发布方式见 [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md) §2；本节只展开各 catalog 文件的业务 schema。来源选择和签名验证由 `config_feed` 负责，AICC 校验最终有效集合的 schema、唯一性和跨 catalog 引用。
 
 ### 4.2 Object Type: Model Driver Catalog
 
 Description：模型静态技术语义的唯一真相源。
 
-Naming Convention：`v2/model-drivers/<model_driver_id>-<revision_seq>.json`。
+Naming Convention：`driver_metadata/models/<model_driver_id>.model.json`（配置项 kind `model_driver`）。
 
 Content Format：UTF-8 JSON。
 
@@ -88,7 +84,6 @@ Content Schema：
 - `format: "buckyos.aicc.model-driver-catalog"`
 - `schema_version: 1`
 - `schema_revision: u32`
-- `revision_seq: u64`
 - `model_driver_id: string`
 - `required_features: string[]`
 - `models: ModelRule[]`
@@ -97,7 +92,7 @@ Content Schema：
 - `variants: ModelVariant[]`
 - `version_rules: VersionRule[]`
 
-ModelRule 只允许模型技术字段：`id/match`、`parameter_scale`、`api_types`、`logical_mounts`、`capabilities`、`quality_score` 和 `version_rules` 引用。`match` 遵循 [match_rule.md](match_rule.md)，普通规则直接使用 wildcard 字符串。Model Driver 禁止 `model_pricing`、默认价格、成本估值兜底、endpoint、认证、protocol adapter、operation、Provider 请求参数、availability、实例健康状态和对象内嵌签名。Catalog 文件真实性与完整性由 NDN 文件交付契约保证，AICC 不重复校验。
+ModelRule 只允许模型技术字段：`id/match`、`parameter_scale`、`api_types`、`logical_mounts`、`capabilities`、`quality_score` 和 `version_rules` 引用。`match` 遵循 [match_rule.md](match_rule.md)，普通规则直接使用 wildcard 字符串。Model Driver 禁止绝对价格、币种、成本估值兜底、endpoint、认证、protocol adapter、operation、Provider 请求参数、availability、实例健康状态和对象内嵌签名。Catalog 文件的来源与完整性由 `config_feed` 的发布者签名和 ObjId 校验保证。价格见 Model Driver 的相对价格和 `provider_pricing` 价格项（[provider_pricing_sources.md](provider_pricing_sources.md)）。
 
 2026-09-25 价格边界修订：builtin Model Driver 已全部移除价格表；schema 和库存构建中的旧价格 fallback 尚待 Review 后删除。无渠道价格时保留 unknown，库存重建不得继续沿用旧 Model Driver 价格。
 
@@ -114,7 +109,7 @@ ModelRule 只允许模型技术字段：`id/match`、`parameter_scale`、`api_ty
 
 Description：连接 Provider 渠道模型 ID、Model Driver 和已注册 operation 的规则。
 
-Naming Convention：`v2/provider-rules/<provider_profile_id>-<revision_seq>.json`。
+Naming Convention：`driver_metadata/providers/<provider_profile_id>.provider.json`（配置项 kind `provider_rules`）。
 
 Content Format：UTF-8 JSON。
 
@@ -123,7 +118,6 @@ Content Schema：
 - `format: "buckyos.aicc.provider-rules-catalog"`
 - `schema_version: 1`
 - `schema_revision: u32`
-- `revision_seq: u64`
 - `provider_profile_id: string`
 - `metadata_drivers: optional string[]`
 - `origin_provider_aliases: object<string,string>`
@@ -131,21 +125,20 @@ Content Schema：
 - `models: ProviderModelRule[]`
 - `patterns: ProviderModelRule[]`，每项使用统一 `MatchRule`，有序、首个命中生效
 - `variants: ProviderVariantRule[]`
-- `model_pricing: ModelPricingRule[]`，可选；独立的渠道价格表
 
-ProviderModelRule 可包含 `match`、`exclude`、`protocol_adapter_id`（规则级客户端）、`operations`（值可写成 `<protocol_adapter_id>/<operation_id>` 指定客户端；这两项要求 `schema_revision: 2`）、`provider_options`、`request_rules`、`remove_api_types`、`remove_features`、`estimated_latency_ms`、`latency_class`、`cost_class`。`match` 通常是匹配 `provider_model_id` 的 wildcard 字符串，需要联合 `origin_model_id`、Model Driver、variant 或 API type 时才使用对象。request/pricing 条件也复用同一 `MatchRule`。静态价格和条件计价规则保存在 Provider Rules 顶层 `model_pricing[].pricing`，与技术规则独立匹配；未确认适用的价格不填写。配置只能收窄 Model Driver 能力。
+ProviderModelRule 可包含 `match`、`exclude`、`protocol_adapter_id`（规则级客户端）、`operations`（值可写成 `<protocol_adapter_id>/<operation_id>` 指定客户端；这两项要求 `schema_revision: 2`）、`provider_options`、`request_rules`、`remove_api_types`、`remove_features`、`estimated_latency_ms`、`latency_class`、`cost_class`。`match` 通常是匹配 `provider_model_id` 的 wildcard 字符串，需要联合 `origin_model_id`、Model Driver、variant 或 API type 时才使用对象。request 条件复用同一 `MatchRule`。Provider Rules 不带价格：价格基准在单独的 `provider_pricing` 价格项里，只来自订阅（[provider_pricing_sources.md](provider_pricing_sources.md)）。配置只能收窄 Model Driver 能力。
 
 `metadata_drivers` 缺失表示搜索系统当前安装的全部 Model Driver；显式空数组表示不匹配任何 Model Driver。每个官方支持的 Provider 厂商（包括内置专用 Provider）都必须有独立文件。
 
-空对象 `{}` 是未被官方 catalog 收录的 `custom` Provider 的标准运行时规则：默认客户端由用户显式选择，后端不探测；模型解析保留原始 `provider_model_id`，在全部 Model Driver 中要求唯一匹配，不执行 prefix/suffix stripping、vendor alias 或其它渠道映射。该空规则属于 Provider Instance 的解析结果，不冒充 NDN 发布的官方 Provider Rules catalog。
+空对象 `{}` 是未被官方 catalog 收录的 `custom` Provider 的标准运行时规则：默认客户端由用户显式选择，后端不探测；模型解析保留原始 `provider_model_id`，在全部 Model Driver 中要求唯一匹配，不执行 prefix/suffix stripping、vendor alias 或其它渠道映射。该空规则属于 Provider Instance 的解析结果，不冒充官方订阅发布的 Provider Rules catalog。
 
-Provider Rules 是模型映射、operation、请求参数、能力收窄、静态价格及可声明 dialect 差异的唯一持久真相源。Rust builtin 或 dialect 不得构造另一份生产规则；遇到现有 schema 无法表达的差异时，应先评审有界 schema 扩展，只有无法安全声明化的执行逻辑才进入代码。
+Provider Rules 是模型映射、operation、请求参数、能力收窄及可声明 dialect 差异的唯一持久真相源。Rust builtin 或 dialect 不得构造另一份生产规则；遇到现有 schema 无法表达的差异时，应先评审有界 schema 扩展，只有无法安全声明化的执行逻辑才进入代码。
 
 ### 4.4 Object Type: Known Provider Catalog
 
 Description：管理 UI 使用的已知服务商列表。
 
-Naming Convention：`v2/known-providers/<catalog_id>-<revision_seq>.json`。
+Naming Convention：`driver_metadata/known-providers/<catalog_id>.known-provider.json`（配置项 kind `known_provider`）。
 
 Content Format：UTF-8 JSON。
 
@@ -154,7 +147,6 @@ Content Schema：
 - `format: "buckyos.aicc.known-provider-catalog"`
 - `schema_version: 1`
 - `schema_revision: u32`
-- `revision_seq: u64`
 - `catalog_id: string`
 - `providers[]`：
   - `provider_profile_id`、`display_name`；
@@ -211,7 +203,7 @@ Description：每个 Provider Instance 最近一次成功 discovery 后的已验
 | provider_profile_id | TEXT | NO | | 生成快照时使用的 Provider profile |
 | protocol_adapter_id | TEXT | NO | | 生成快照时使用的 adapter |
 | provider_model_list_fingerprint | TEXT | NO | | 最近一次 discovery model 列表摘要，只用于变化判断 |
-| metadata_applied_seq | INTEGER | NO | | 该库存已经正式应用的 NDN metadata 目标序列 |
+| metadata_applied_seq | INTEGER | NO | | 该库存已经正式应用的 metadata `generation` |
 | inventory_revision | TEXT | YES | | Provider discovery revision |
 | discovered_at_ms | INTEGER | NO | | 最近成功 discovery 时间 |
 | snapshot_json | TEXT | NO | | 完整 `ProviderInventorySnapshot` JSON |
@@ -262,7 +254,7 @@ inventory 行迁移或重建失败不能阻止 AICC 使用已验证的内置 def
 
 ### Catalog objects
 
-- Frozen：业务 identity、ordered pattern 首命中语义、capability 只能收窄、原始 `provider_model_id` 用于调用。文件 revision、ObjId 和可信交付属于 NDN。
+- Frozen：业务 identity、ordered pattern 首命中语义、capability 只能收窄、原始 `provider_model_id` 用于调用。配置项的 `iat`、ObjId 和可信交付属于 `config_feed`。
 - Extensible：带缺省行为的 optional UI hints、诊断字段和新 pricing context。
 - 禁止通用 `extra` 改变安全或调用语义；新增解释能力必须提升 AICC 支持的 metadata schema。
 
@@ -284,13 +276,13 @@ inventory 行迁移或重建失败不能阻止 AICC 使用已验证的内置 def
 | --- | --- | --- |
 | 按实例加载 LKGS | inventory table PK | 启动及 discovery 失败时，高 |
 | discovery 成功原子替换实例 LKGS | inventory table PK upsert | 中 |
-| 目标序列触发全局 inventory 收敛 | `metadata_target_seq` + Provider `metadata_applied_seq` | 推理前或 Provider 定时库存刷新时，低 |
+| `generation` 变化触发全局 inventory 收敛 | `generation` + Provider `metadata_applied_seq` | metadata 更新时，低 |
 | 清理长期不存在的实例快照 | updated index + system-config 实例集合 | 维护任务，低 |
 | 按 catalog kind/id 读取对象 | 当前 metadata 内存 snapshot | 启动/全局刷新，中 |
 | Model Driver exact/pattern 匹配 | effective catalog 构建内存索引 | 每次 discovery，重启重建 |
 | pricing/provider rule 解析 | effective catalog 构建内存索引 | 每次调用，高 |
 
-云目标序列与所有 Provider applied seq 相同时，不允许在每次模型调用中扫描 metadata 文件。推理前或 Provider 定时库存刷新发现序列不一致时，必须捕获云目标序列、按 `system-config > local > cloud > builtin` 逐身份选择并加载对应完整有效 metadata snapshot，再统一收敛所有落后库存；不得按当前调用或 Provider 局部处理。local/system-config 变化由 reload 路径发布新 RuntimeSnapshot 并触发相应 inventory 重建。定时 discovery 的 model 列表未变化且序列相同时只探测，不写 inventory。
+不在每次模型调用中扫描 metadata 文件：`CatalogSnapshot` 每个 `generation` 构建一次。`generation` 变化时统一收敛所有落后库存；local/system-config 变化经 `service.reload_settings` 重读后同样推进 `generation`。定时 discovery 的 model 列表未变化且序列相同时只探测，不写 inventory。
 
 ## 显式默认用途
 

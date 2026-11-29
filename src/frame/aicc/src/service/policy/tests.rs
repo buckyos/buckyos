@@ -999,3 +999,95 @@ async fn unassigned_direct_sub_account_tokens_cannot_fall_back_to_owner_quota() 
     );
     assert!(admit(&f, &f.bob, &model).await.is_ok());
 }
+
+/// Notepad §13: a Provider charged at its cost × `credit_rates` has no price
+/// for its ratio-priced models until the price items arrive; a free Provider
+/// is usable either way.
+#[tokio::test]
+async fn ratio_prices_price_provider_cost_billing_only_after_the_first_pull() {
+    let fixture = fixture().await;
+    let policies: PolicyListResponse =
+        ok(&fixture.service, &fixture.admin, policy_methods::POLICY_LIST, json!({"scope": "manage"})).await;
+    let version = policies
+        .policies
+        .iter()
+        .find(|view| view.policy.subject.to_string() == "type:user")
+        .unwrap()
+        .policy
+        .version;
+    let charged: AiccPolicyView = ok(&fixture.service, &fixture.admin, policy_methods::POLICY_UPSERT, json!({
+        "draft": {"subject": "type:user", "body": {"all_providers": true, "price_coefficient": 1}},
+        "expected_version": version}))
+    .await;
+    let _: PriceGetResponse = ok(&fixture.service, &fixture.admin, policy_methods::PRICE_UPDATE, json!({
+        "expected_revision": 0, "credit_rates": {"USD": 100}}))
+    .await;
+    let _: CreditEntryResponse = ok(&fixture.service, &fixture.admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "bob", "recharge_id": "order-ratio", "amount": "10",
+        "external_ref": {"gateway": "test", "order": "ratio"}}))
+    .await;
+    let ratio_call = |catalog: &crate::catalog::CatalogSnapshot| {
+        let mut call = llm_call("gpt-6.1-terra@openai", "openai", "gpt-6.1-terra");
+        if let Some((pricing, basis)) = catalog.basis_pricing(
+            "openai",
+            "openai",
+            "gpt-6.1-terra",
+            &["https://api.openai.com/v1".to_string()],
+            None,
+        ) {
+            call.pricing.source = crate::call::PricingSource::ProviderBasis;
+            call.pricing.pricing = Some(pricing);
+            call.pricing.basis = Some(basis);
+        }
+        call
+    };
+    let before = ratio_call(&crate::catalog::preinstalled_catalog());
+    assert!(before.pricing.pricing.is_none());
+    let error = error_of(admit(&fixture, &fixture.bob, &before).await);
+    assert_eq!(error.code, AiccErrorCode::ResourceNotPermitted);
+    assert_eq!(error.details.unwrap()["reason"], "unpriced");
+
+    let after = ratio_call(&crate::catalog::pulled_catalog());
+    let plan = admit(&fixture, &fixture.bob, &after).await.unwrap();
+    assert!(plan.price.needs_payment());
+    let PinnedCreditKind::ProviderCost { currency, rate, provider_pricing } = &plan.price.kind else {
+        panic!("expected a Provider cost price: {:?}", plan.price.kind);
+    };
+    assert_eq!((currency.as_str(), *rate), ("USD", 100.0));
+    let origin = provider_pricing.as_ref().unwrap();
+    assert_eq!(origin.source, crate::call::PricingSource::ProviderBasis);
+    let basis = origin.basis.as_ref().unwrap();
+    assert_eq!((basis.model_driver.as_str(), basis.group.as_str()), ("openai", "token"));
+    let recorded = serde_json::to_value(&plan.price).unwrap();
+    assert_eq!(recorded["provider_pricing"]["basis"]["currency"], "USD");
+    let charged_credit = fixture
+        .service
+        .settle(
+            &plan,
+            AttemptSettlement::Usage(
+                AiUsage {
+                    input_tokens: Some(1_000_000),
+                    output_tokens: Some(0),
+                    ..AiUsage::default()
+                },
+                ApiType::Llm,
+                Some(buckyos_api::AiCost {
+                    amount: 1.0,
+                    currency: "USD".into(),
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(charged_credit, Some((100_000_000, CreditChargeStatus::Charged)));
+
+    // The same Provider made free: usable before and after the pull.
+    let _: AiccPolicyView = ok(&fixture.service, &fixture.admin, policy_methods::POLICY_UPSERT, json!({
+        "draft": {"subject": "type:user", "body": {"all_providers": true, "price_coefficient": 1,
+            "providers": {"openai": {"price_coefficient": 0}}}},
+        "expected_version": charged.policy.version}))
+    .await;
+    for call in [before, after] {
+        let plan = admit(&fixture, &fixture.bob, &call).await.unwrap();
+        assert!(!plan.price.needs_payment());
+    }
+}

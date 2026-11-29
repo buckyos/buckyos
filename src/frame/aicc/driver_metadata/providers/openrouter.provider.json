@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 2,
-  "revision_seq": 19,
   "provider_profile_id": "openrouter",
   "model_driver_vendor_prefixes": {
     "anthropic": "claude",

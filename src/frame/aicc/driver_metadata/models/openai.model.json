@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 1,
   "model_driver_id": "openai",
-  "revision_seq": 10,
   "specs": [
     {"id": "gpt-nano"},
     {"id": "gpt-mini"},
@@ -601,5 +600,44 @@
         }
       }
     }
+  ],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "whisper-1", "dimension": "amount"}},
+    {"id": "character", "base": {"model": "tts-1", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "gpt-6.1-terra", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "sora-2", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "gpt-4o-mini-transcribe", "group": "token", "input_token": 1.25, "output_token": 5.0},
+    {"id": "gpt-4o-mini-tts", "group": "token", "input_token": 0.6, "audio_output_token": 12.0},
+    {"id": "gpt-4o-transcribe", "group": "token", "input_token": 2.5, "output_token": 10.0},
+    {"id": "gpt-5.3-codex", "group": "token", "input_token": 1.75, "output_token": 14.0, "cache_input_token": 0.175},
+    {"id": "gpt-5.4", "group": "token", "input_token": 2.5, "output_token": 15.0, "cache_input_token": 0.25},
+    {"id": "gpt-5.4-mini", "group": "token", "input_token": 0.75, "output_token": 4.5, "cache_input_token": 0.075},
+    {"id": "gpt-5.4-nano", "group": "token", "input_token": 0.2, "output_token": 1.25, "cache_input_token": 0.02},
+    {"id": "gpt-5.4-pro", "group": "token", "input_token": 30.0, "output_token": 180.0},
+    {"id": "gpt-5.5", "group": "token", "input_token": 5.0, "output_token": 30.0, "cache_input_token": 0.5},
+    {"id": "gpt-5.5-pro", "group": "token", "input_token": 30.0, "output_token": 180.0},
+    {"id": "gpt-5.6", "group": "token", "input_token": 4.0, "output_token": 20.0, "cache_input_token": 0.4, "cache_write_input_token": 5.0},
+    {"id": "gpt-5.6-luna", "group": "token", "input_token": 0.2, "output_token": 1.2, "cache_input_token": 0.02, "cache_write_input_token": 0.25},
+    {"id": "gpt-5.6-sol", "group": "token", "input_token": 4.0, "output_token": 20.0, "cache_input_token": 0.4, "cache_write_input_token": 5.0},
+    {"id": "gpt-5.6-terra", "group": "token", "input_token": 2.0, "output_token": 12.0, "cache_input_token": 0.2, "cache_write_input_token": 2.5},
+    {"id": "gpt-6-astra", "group": "token", "input_token": 10.0, "output_token": 50.0, "cache_input_token": 1.0, "cache_write_input_token": 12.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 2.0, "cache_write_input_token": 25.0, "input_token": 20.0, "output_token": 75.0}]}},
+    {"id": "gpt-6-luna", "group": "token", "input_token": 0.1, "output_token": 0.5, "cache_input_token": 0.01, "cache_write_input_token": 0.125, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.02, "cache_write_input_token": 0.25, "input_token": 0.2, "output_token": 0.75}]}},
+    {"id": "gpt-6-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.2, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.4, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.1-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.2, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.1-terra", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05, "cache_write_input_token": 1.25, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.1, "cache_write_input_token": 2.5, "input_token": 2.0, "output_token": 7.5}]}},
+    {"id": "gpt-image-2", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-image-2.5-flare", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-image-2.5-sunburst", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-transcribe", "group": "audio_second", "unit": "audio_second", "amount": 0.75},
+    {"id": "sora-2", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "sora-2-pro", "group": "video_second", "unit": "video_second", "amount": 3.0},
+    {"id": "text-embedding-3-large", "group": "token", "input_token": 0.13},
+    {"id": "text-embedding-3-small", "group": "token", "input_token": 0.02},
+    {"id": "text-embedding-ada-002", "group": "token", "input_token": 0.1},
+    {"id": "tts-1", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "tts-1-hd", "group": "character", "unit": "character", "amount": 2.0},
+    {"id": "whisper-1", "group": "audio_second", "unit": "audio_second", "amount": 1.0}
   ]
 }

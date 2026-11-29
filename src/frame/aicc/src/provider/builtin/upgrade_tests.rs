@@ -1,7 +1,5 @@
 use super::*;
-use crate::catalog::{
-    CatalogBuildOptions, CatalogSnapshot, ModelIdentity, ModelMatchFailure, ProviderModelMatch,
-};
+use crate::catalog::{CatalogSnapshot, ModelIdentity, ModelMatchFailure, ProviderModelMatch};
 use crate::protocol::*;
 use crate::provider::inventory::ModelIdentitySource;
 use crate::provider::*;
@@ -13,18 +11,72 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The built-in catalog as a system holds it after pulling the price items.
 fn catalog() -> Arc<CatalogSnapshot> {
-    MetadataSources {
-        builtin: load_builtin_metadata().unwrap(),
-        ..Default::default()
-    }
-    .build_snapshot(
-        crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
-        &CatalogBuildOptions::default(),
-    )
-    .unwrap()
+    crate::catalog::pulled_catalog()
 }
+
+/// The inventory price of one model on a fresh instance of `profile_id`.
+fn inventory_price(
+    catalog: &CatalogSnapshot,
+    profile_id: &str,
+    region: Option<&str>,
+    model: &str,
+) -> Option<crate::provider::inventory::InventoryPricing> {
+    let registry = builtin_provider_registry(catalog).unwrap();
+    let profile = registry
+        .profiles()
+        .find(|profile| profile.provider_profile_id == profile_id)
+        .unwrap();
+    let mut config = instance(profile, profile_id);
+    at_official_url(&mut config, region);
+    InventoryBuilder::build(profile, &config, discovery(&[model]), catalog, &registry.codecs())
+        .unwrap()
+        .models
+        .into_iter()
+        .find(|item| item.provider_model_id == model)
+        .unwrap_or_else(|| panic!("{profile_id} has no {model}"))
+        .pricing
+}
+
+fn price(
+    catalog: &CatalogSnapshot,
+    profile_id: &str,
+    region: Option<&str>,
+    model: &str,
+) -> crate::catalog::Pricing {
+    let pricing = inventory_price(catalog, profile_id, region, model)
+        .unwrap_or_else(|| panic!("{profile_id} {model} has no price"));
+    assert_eq!(pricing.source, PricingSource::ProviderBasis, "{model}");
+    pricing.value
+}
+
+fn close(actual: Option<f64>, expected: f64) -> bool {
+    actual.is_some_and(|actual| (actual - expected).abs() <= expected.abs() * 1e-9)
+}
+/// Points `config` at the Known Provider's official URL for `region`:
+/// a price belongs to the Provider URL, so tests that check prices must
+/// call the URL the price item names.
+fn at_official_url(config: &mut ProviderInstanceConfig, region: Option<&str>) {
+    config.region = region.map(str::to_owned);
+    let Ok(known) = crate::catalog::pulled_catalog()
+        .resolve_provider_configuration(&config.provider_profile_id)
+    else {
+        return;
+    };
+    config.base_url = region
+        .and_then(|region| known.connection.region_base_urls.get(region).cloned())
+        .unwrap_or(known.default_base_url);
+    config.operation_base_urls = known.connection.operation_base_urls;
+}
+
 fn instance(profile: &ProviderProfile, name: &str) -> ProviderInstanceConfig {
+    let mut config = instance_at_test_url(profile, name);
+    at_official_url(&mut config, None);
+    config
+}
+
+fn instance_at_test_url(profile: &ProviderProfile, name: &str) -> ProviderInstanceConfig {
     ProviderInstanceConfig {
         provider_instance_name: name.into(),
         provider_profile_id: profile.provider_profile_id.clone(),
@@ -1325,7 +1377,10 @@ fn cn_vendor_models_reviewed_on_2026_11_16_close_the_discovery_to_route_loop() {
             .find(|p| p.provider_profile_id == profile_id)
             .unwrap();
         let mut config = instance(profile, instance_name);
-        config.region = matches!(profile_id, "kimi" | "minimax").then(|| "china".to_owned());
+        at_official_url(
+            &mut config,
+            matches!(profile_id, "kimi" | "minimax").then_some("china"),
+        );
         let inv = InventoryBuilder::build(
             profile,
             &config,
@@ -1353,7 +1408,12 @@ fn cn_vendor_models_reviewed_on_2026_11_16_close_the_discovery_to_route_loop() {
                 .find(|model| model.provider_model_id == *id)
                 .unwrap();
             assert_eq!(model.origin_model_id, *origin, "{id}");
-            assert!(model.pricing.is_some(), "{id}");
+            // DeepSeek on Ark is a third-party channel: no ratio price.
+            assert_eq!(
+                model.pricing.is_some(),
+                model.model_driver_id != "deepseek",
+                "{id}"
+            );
             assert_eq!(
                 model
                     .variants
@@ -1413,48 +1473,31 @@ fn cn_vendor_models_reviewed_on_2026_11_16_close_the_discovery_to_route_loop() {
             "{path}"
         );
     }
-    let context = BTreeMap::from([("region".into(), json!("china"))]);
-    for (provider, model, input, output, cache) in [
-        ("bailian", "qwen4-max", 1e-5, 3e-5, 5e-7),
-        ("kimi", "kimi-k3.1-pro-highspeed", 2.6e-5, 1.36e-4, 1.3e-6),
-        ("minimax", "MiniMax-M3.1-Flash", 1e-6, 4e-6, 1e-7),
-        ("doubao", "doubao-seed-2-1-pro-260915", 6e-6, 3e-5, 1.2e-6),
-        ("doubao", "deepseek-v4-1-flash-economy-261017", 8e-7, 3.2e-6, 1.6e-8),
+    for (provider, region, model, input, output, cache) in [
+        ("bailian", Some("cn-beijing"), "qwen4-max", 1e-5, 3e-5, 5e-7),
+        ("kimi", Some("china"), "kimi-k3.1-pro-highspeed", 2.6e-5, 1.36e-4, 1.3e-6),
+        ("minimax", Some("china"), "MiniMax-M3.1-Flash", 1e-6, 4e-6, 1e-7),
+        ("doubao", Some("cn-beijing"), "doubao-seed-2-1-pro-260915", 6e-6, 3e-5, 1.2e-6),
     ] {
-        let pricing = catalog
-            .resolve_provider_rule(provider, model, &context)
-            .unwrap()
-            .unwrap()
-            .action
-            .pricing
-            .unwrap();
+        let pricing = price(&catalog, provider, region, model);
         assert_eq!(pricing.currency, "CNY", "{model}");
-        assert_eq!(pricing.input_token, Some(input), "{model}");
-        assert_eq!(pricing.output_token, Some(output), "{model}");
-        assert_eq!(pricing.cache_input_token, Some(cache), "{model}");
-        assert_eq!(pricing.verified_at.as_deref(), Some("2026-11-16"), "{model}");
+        assert!(close(pricing.input_token, input), "{model}");
+        assert!(close(pricing.output_token, output), "{model}");
+        assert!(close(pricing.cache_input_token, cache), "{model}");
     }
-    let global = BTreeMap::from([("region".into(), json!("global"))]);
-    let flash = catalog
-        .resolve_provider_rule("minimax", "MiniMax-M3.1-Flash", &global)
-        .unwrap()
-        .unwrap()
-        .action
-        .pricing
-        .unwrap();
-    assert_eq!(
-        (flash.currency.as_str(), flash.input_token, flash.output_token),
-        ("USD", Some(1.5e-7), Some(6e-7))
-    );
-    let minimax = catalog.provider_rules("minimax").unwrap();
+    assert!(inventory_price(
+        &catalog,
+        "doubao",
+        Some("cn-beijing"),
+        "deepseek-v4-1-flash-economy-261017"
+    )
+    .is_none());
+    let flash = price(&catalog, "minimax", Some("global"), "MiniMax-M3.1-Flash");
+    assert_eq!(flash.currency, "USD");
+    assert!(close(flash.input_token, 1.5e-7) && close(flash.output_token, 6e-7));
     for retired in ["MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"] {
         assert!(
-            minimax
-                .model_pricing
-                .iter()
-                .all(|rule| !serde_json::to_string(&rule.match_rule)
-                    .unwrap()
-                    .contains(&format!("\"{retired}\""))),
+            catalog.relative_pricing("minimax", retired).is_none(),
             "{retired} is retired on the native channel but still carries pricing"
         );
     }
@@ -1809,7 +1852,7 @@ fn provider_normalization_is_scoped_and_reports_collisions() {
     )
     .unwrap();
     assert_eq!(inv.models[0].origin_model_id, "gpt-5.6");
-    let collision=crate::catalog::CatalogSnapshot::build(1,crate::catalog::CatalogDocuments {model_drivers:vec![serde_json::from_value(json!({"format":"buckyos.aicc.model-driver-catalog","schema_version":2,"schema_revision":0,"revision_seq":1,"model_driver_id":"collision","models":[{"id":"x-5.1","api_types":["image.txt2img"]},{"id":"x-5-1","api_types":["image.txt2img"]}],"specs":[]})).unwrap()],..Default::default()},&Default::default()).unwrap();
+    let collision=crate::catalog::CatalogSnapshot::build(1,crate::catalog::CatalogDocuments {model_drivers:vec![serde_json::from_value(json!({"format":"buckyos.aicc.model-driver-catalog","schema_version":2,"schema_revision":0,"model_driver_id":"collision","models":[{"id":"x-5.1","api_types":["image.txt2img"]},{"id":"x-5-1","api_types":["image.txt2img"]}],"specs":[]})).unwrap()],..Default::default()},&Default::default()).unwrap();
     assert!(
         matches!(Normalizing.match_model_driver("stable/x-5-1",&collision),ProviderModelMatch::Failed(ModelMatchFailure::Ambiguous{candidates}) if candidates.len()==2)
     );
@@ -1825,7 +1868,7 @@ fn domestic_prices_do_not_fill_global_regions() {
         .unwrap();
     let mut instance = instance(profile, "glm");
     for region in ["china", "global"] {
-        instance.region = Some(region.into());
+        at_official_url(&mut instance, Some(region));
         let inv = InventoryBuilder::build(
             profile,
             &instance,
@@ -2065,14 +2108,7 @@ fn reviewed_channel_limits_and_glm_variants_are_effective() {
                         .contains("glm-5.3-flash")
             }));
     }
-    let context = BTreeMap::from([("region".into(), json!("china"))]);
-    let pricing = catalog
-        .resolve_provider_rule("kimi", "kimi-k3.1-pro", &context)
-        .unwrap()
-        .unwrap()
-        .action
-        .pricing
-        .unwrap();
+    let pricing = price(&catalog, "kimi", Some("china"), "kimi-k3.1-pro");
     let snapshot = crate::execution::PinnedPricingSnapshot::from_pricing(
         &pricing,
         None,
@@ -2092,86 +2128,60 @@ fn reviewed_channel_limits_and_glm_variants_are_effective() {
 }
 
 #[test]
-fn provider_pricing_contains_all_rebased_model_defaults() {
+fn official_direct_providers_have_price_items_and_nothing_else_does() {
     let catalog = catalog();
-    for (provider, expected_count) in [
-        ("claude", 15),
-        ("deepseek", 3),
-        ("doubao", 18),
-        ("doubao-agent-plan", 0),
-        ("fal", 4),
-        ("gemini", 34),
-        ("glm", 101),
-        ("kimi", 6),
-        ("minimax", 17),
-        ("openai", 34),
-        ("bailian", 96),
+    for provider in [
+        "bailian",
+        "claude",
+        "deepseek",
+        "doubao",
+        "doubao-speech",
+        "fal",
+        "gemini",
+        "glm",
+        "kimi",
+        "minimax",
+        "openai",
+        "typesafe",
     ] {
-        assert_eq!(
-            catalog
-                .provider_rules(provider)
-                .unwrap()
-                .model_pricing
-                .len(),
-            expected_count,
-            "{provider} pricing migration is incomplete"
+        assert!(
+            catalog.provider_pricing(provider).is_some(),
+            "{provider} has no price item"
         );
     }
-
-    let fallback = catalog
-        .resolve_provider_rule("openai", "gpt-5.6", &Default::default())
-        .unwrap()
-        .unwrap()
-        .action
-        .pricing
-        .unwrap();
-    assert_eq!(fallback.input_token, Some(4e-6));
-
-    let verified = catalog
-        .resolve_provider_rule("openai", "gpt-6-astra", &Default::default())
-        .unwrap()
-        .unwrap()
-        .action
-        .pricing
-        .unwrap();
-    assert_eq!(verified.cache_write_input_token, Some(1.25e-5));
+    for provider in ["doubao-agent-plan", "openrouter", "sn", "zone-aicc", "custom"] {
+        assert!(catalog.provider_pricing(provider).is_none(), "{provider}");
+    }
+    assert!(close(
+        price(&catalog, "openai", None, "gpt-5.6").input_token,
+        4e-6
+    ));
+    let astra = price(&catalog, "openai", None, "gpt-6-astra");
+    assert!(close(astra.cache_write_input_token, 1.25e-5));
     assert_eq!(
-        verified.source_url.as_deref(),
-        Some("https://developers.openai.com/api/docs/models/gpt-6-astra")
+        astra.source_url.as_deref(),
+        Some("https://developers.openai.com/api/docs/models/gpt-6.1-terra")
     );
 }
 
 #[test]
-fn every_builtin_provider_price_has_provenance() {
-    let files = load_builtin_metadata().unwrap();
-    let mut pricing_count = 0;
-    for file in files
-        .iter()
-        .filter(|file| file.kind == crate::catalog::CatalogKind::ProviderRules)
-    {
-        let rules: crate::catalog::ProviderRulesCatalog =
+fn builtin_metadata_carries_no_price_and_price_items_have_provenance() {
+    for file in load_builtin_metadata().unwrap() {
+        assert_ne!(file.kind, crate::catalog::CatalogKind::ProviderPricing);
+        let value: Value = serde_json::from_slice(&file.contents).unwrap();
+        assert!(value.get("model_pricing").is_none());
+    }
+    let mut entries = 0;
+    for file in crate::catalog::pulled_pricing_files() {
+        let pricing: crate::catalog::ProviderPricingCatalog =
             serde_json::from_slice(&file.contents).unwrap();
-        for (index, rule) in rules.model_pricing.iter().enumerate() {
-            pricing_count += 1;
-            assert!(
-                rule.pricing
-                    .source_url
-                    .as_deref()
-                    .is_some_and(|url| url.starts_with("https://")),
-                "{} model_pricing[{index}] is missing source_url",
-                rules.provider_profile_id
-            );
-            assert!(
-                rule.pricing
-                    .verified_at
-                    .as_deref()
-                    .is_some_and(|date| date.len() == 10),
-                "{} model_pricing[{index}] is missing verified_at",
-                rules.provider_profile_id
-            );
+        for entry in &pricing.pricing_basis {
+            entries += 1;
+            assert!(entry.source_url.starts_with("https://"), "{entry:?}");
+            assert_eq!(entry.verified_at.len(), 10, "{entry:?}");
         }
     }
-    assert_eq!(pricing_count, 334);
+    assert_eq!(entries, 35);
 }
 
 #[test]
@@ -2182,69 +2192,41 @@ fn corrected_provider_prices_match_official_billing_dimensions() {
         ("gpt-6.1-sol", 2e-6, 1e-5, 1e-7, 2.5e-6),
         ("gpt-6.1-terra", 1e-6, 5e-6, 5e-8, 1.25e-6),
     ] {
-        let pricing = catalog
-            .resolve_provider_rule("openai", model, &Default::default())
-            .unwrap()
-            .unwrap()
-            .action
-            .pricing
-            .unwrap();
-        assert_eq!(pricing.input_token, Some(input), "{model}");
-        assert_eq!(pricing.output_token, Some(output), "{model}");
-        assert_eq!(pricing.cache_input_token, Some(cache), "{model}");
-        assert_eq!(pricing.cache_write_input_token, Some(write), "{model}");
-        assert_eq!(
-            pricing.source_url,
-            Some(format!(
-                "https://developers.openai.com/api/docs/models/{model}"
-            ))
-        );
+        let pricing = price(&catalog, "openai", None, model);
+        assert!(close(pricing.input_token, input), "{model}");
+        assert!(close(pricing.output_token, output), "{model}");
+        assert!(close(pricing.cache_input_token, cache), "{model}");
+        assert!(close(pricing.cache_write_input_token, write), "{model}");
         assert_eq!(pricing.verified_at.as_deref(), Some("2026-10-26"));
         let tiers = pricing.tiers.as_ref().unwrap();
         assert_eq!(tiers.dimension, crate::catalog::TierDimension::InputTokens);
         assert_eq!(tiers.mode, crate::catalog::TierMode::Volume);
         assert_eq!(tiers.steps[0].up_to, Some(272_001));
         assert_eq!(tiers.steps[1].up_to, None);
-        assert_eq!(tiers.steps[1].input_token, Some(input * 2.0), "{model}");
-        assert!(
-            (tiers.steps[1].output_token.unwrap() - output * 1.5).abs() < 1e-15,
-            "{model}"
-        );
-        assert_eq!(
-            tiers.steps[1].cache_input_token,
-            Some(cache * 2.0),
-            "{model}"
-        );
-        assert_eq!(
-            tiers.steps[1].cache_write_input_token,
-            Some(write * 2.0),
-            "{model}"
-        );
+        assert!(close(tiers.steps[1].input_token, input * 2.0), "{model}");
+        assert!(close(tiers.steps[1].output_token, output * 1.5), "{model}");
+        assert!(close(tiers.steps[1].cache_input_token, cache * 2.0), "{model}");
+        assert!(close(tiers.steps[1].cache_write_input_token, write * 2.0), "{model}");
     }
 
-    let claude = catalog.provider_rules("claude").unwrap();
-    let haiku = claude
-        .model_pricing
-        .iter()
-        .find(|rule| rule.id.as_deref() == Some("claude-haiku-5-5"))
-        .unwrap();
-    let tiers = haiku.pricing.tiers.as_ref().unwrap();
+    let haiku = price(&catalog, "claude", None, "claude-haiku-5-5");
+    let tiers = haiku.tiers.as_ref().unwrap();
     assert_eq!(tiers.dimension, crate::catalog::TierDimension::InputTokens);
     assert_eq!(tiers.mode, crate::catalog::TierMode::Volume);
     assert_eq!(tiers.steps[0].up_to, Some(100_001));
-    assert_eq!(tiers.steps[0].input_token, Some(1e-7));
-    assert_eq!(tiers.steps[0].output_token, Some(5e-7));
-    assert_eq!(tiers.steps[0].cache_input_token, Some(1e-8));
-    assert_eq!(tiers.steps[0].cache_write_input_token, Some(1.25e-7));
-    assert_eq!(tiers.steps[0].cache_write_1h_input_token, Some(2e-7));
+    assert!(close(tiers.steps[0].input_token, 1e-7));
+    assert!(close(tiers.steps[0].output_token, 5e-7));
+    assert!(close(tiers.steps[0].cache_input_token, 1e-8));
+    assert!(close(tiers.steps[0].cache_write_input_token, 1.25e-7));
+    assert!(close(tiers.steps[0].cache_write_1h_input_token, 2e-7));
     assert_eq!(tiers.steps[1].up_to, None);
-    assert_eq!(tiers.steps[1].input_token, Some(5e-7));
-    assert_eq!(tiers.steps[1].output_token, Some(2.5e-6));
-    assert_eq!(tiers.steps[1].cache_input_token, Some(5e-8));
-    assert_eq!(tiers.steps[1].cache_write_input_token, Some(6.25e-7));
-    assert_eq!(tiers.steps[1].cache_write_1h_input_token, Some(1e-6));
+    assert!(close(tiers.steps[1].input_token, 5e-7));
+    assert!(close(tiers.steps[1].output_token, 2.5e-6));
+    assert!(close(tiers.steps[1].cache_input_token, 5e-8));
+    assert!(close(tiers.steps[1].cache_write_input_token, 6.25e-7));
+    assert!(close(tiers.steps[1].cache_write_1h_input_token, 1e-6));
     let pricing = crate::execution::PinnedPricingSnapshot::from_pricing(
-        &haiku.pricing,
+        &haiku,
         None,
         std::time::SystemTime::now(),
     )
@@ -2267,34 +2249,21 @@ fn corrected_provider_prices_match_official_billing_dimensions() {
         .unwrap();
     assert!((high.amount - 0.1025).abs() < 1e-12);
 
-    let agent_plan = catalog.provider_rules("doubao-agent-plan").unwrap();
-    assert!(agent_plan.model_pricing.is_empty());
+    assert!(catalog.provider_pricing("doubao-agent-plan").is_none());
 
-    let seedream = catalog
-        .resolve_provider_rule(
-            "doubao",
-            "doubao-seedream-4-0-20260415",
-            &Default::default(),
-        )
-        .unwrap();
-    let seedream = seedream.unwrap().action.pricing.unwrap();
+    let seedream = price(&catalog, "doubao", None, "doubao-seedream-4-0-20260415");
     assert_eq!(seedream.unit, Some(crate::catalog::PricingUnit::Image));
-    assert_eq!(seedream.amount, Some(0.2));
-    let doubao = catalog.provider_rules("doubao").unwrap();
-    assert!(doubao
-        .model_pricing
-        .iter()
-        .all(|rule| rule.id.as_deref() != Some("doubao-seed-tts-2.0")));
+    assert!(close(seedream.amount, 0.2));
+    // The speech models are priced by Doubao Speech, never by the Ark card.
+    assert!(inventory_price(&catalog, "doubao", None, "doubao-seed-tts-2.0").is_none());
+    assert!(close(
+        price(&catalog, "doubao-speech", None, "doubao-seed-tts-2.0").amount,
+        3e-4
+    ));
 
-    let fal = catalog.provider_rules("fal").unwrap();
-    let rembg = fal
-        .model_pricing
-        .iter()
-        .find(|rule| rule.id.as_deref() == Some("fal-ai/imageutils/rembg"))
-        .unwrap();
-    assert_eq!(rembg.pricing.amount, Some(0.0));
+    let rembg = price(&catalog, "fal", None, "fal-ai/imageutils/rembg");
+    assert_eq!(rembg.amount, Some(0.0));
 
-    let gemini = catalog.provider_rules("gemini").unwrap();
     // The Veo 3.1 previews were shut down on the Gemini API on 2026-10-22; they
     // must not linger as priced entries that discovery can still advertise.
     for retired in [
@@ -2303,49 +2272,27 @@ fn corrected_provider_prices_match_official_billing_dimensions() {
         "veo-3.1-lite-generate-preview",
     ] {
         assert!(
-            gemini
-                .model_pricing
-                .iter()
-                .all(|rule| rule.id.as_deref() != Some(retired)),
+            catalog.relative_pricing("gemini", retired).is_none(),
             "{retired} is retired but still carries pricing"
         );
     }
-    let omni = gemini
-        .model_pricing
-        .iter()
-        .find(|rule| rule.id.as_deref() == Some("gemini-omni-1.1-flash"))
-        .unwrap();
-    assert_eq!(omni.pricing.input_token, Some(1.5e-6));
-    assert_eq!(omni.pricing.output_token, Some(9e-6));
+    let omni = price(&catalog, "gemini", None, "gemini-omni-1.1-flash");
+    assert!(close(omni.input_token, 1.5e-6));
+    assert!(close(omni.output_token, 9e-6));
 
-    let kimi = catalog.provider_rules("kimi").unwrap();
-    let k3 = kimi
-        .model_pricing
-        .iter()
-        .find(|rule| rule.pricing.cache_write_input_token == Some(2e-5))
-        .unwrap();
-    assert_eq!(k3.pricing.cache_write_input_token, Some(2e-5));
-    assert_eq!(k3.pricing.cache_write_1h_input_token, Some(4e-5));
+    let k3 = price(&catalog, "kimi", Some("china"), "kimi-k3");
+    assert!(close(k3.cache_write_input_token, 2e-5));
+    assert!(close(k3.cache_write_1h_input_token, 4e-5));
 
-    let minimax = catalog.provider_rules("minimax").unwrap();
-    let h3 = minimax
-        .model_pricing
-        .iter()
-        .find(|rule| rule.pricing.rules.iter().any(|rule| rule.amount == 0.8))
-        .unwrap();
-    assert_eq!(h3.pricing.amount, Some(0.5));
-    assert!(h3.pricing.rules.iter().any(|rule| rule.amount == 0.8));
+    let h3 = price(&catalog, "minimax", Some("china"), "MiniMax-H3");
+    assert!(close(h3.amount, 0.5));
+    assert!(h3.rules.iter().any(|rule| close(Some(rule.amount), 0.8)));
     assert_eq!(
-        h3.pricing.source_url.as_deref(),
+        h3.source_url.as_deref(),
         Some("https://platform.minimaxi.com/docs/guides/pricing-paygo")
     );
-
-    let h3_max = minimax
-        .model_pricing
-        .iter()
-        .find(|rule| rule.pricing.rules.iter().any(|rule| rule.amount == 0.33))
-        .unwrap();
-    assert!(h3_max.pricing.rules.iter().any(|rule| rule.amount == 0.33));
+    let h3_max = price(&catalog, "minimax", Some("china"), "MiniMax-H3-Max");
+    assert!(h3_max.rules.iter().any(|rule| close(Some(rule.amount), 0.33)));
 }
 
 #[test]
@@ -2356,13 +2303,9 @@ fn domestic_currency_never_matches_global_and_minimax_vision_matches_contract() 
         ("minimax", "MiniMax-M3"),
         ("kimi", "kimi-k3"),
     ] {
-        let context = BTreeMap::from([("region".into(), json!("global"))]);
-        let pricing = catalog
-            .resolve_provider_rule(provider, model, &context)
-            .unwrap()
-            .and_then(|rule| rule.action.pricing);
+        let pricing = inventory_price(&catalog, provider, Some("global"), model);
         assert!(
-            pricing.is_none_or(|pricing| pricing.currency != "CNY"),
+            pricing.is_none_or(|pricing| pricing.value.currency != "CNY"),
             "{provider}/{model}"
         );
     }
@@ -2508,12 +2451,9 @@ fn all_builtin_prices_with_supported_units_can_complete_finance() {
         megapixels: Some(1.0),
         ..Default::default()
     };
-    for provider in catalog.known_providers() {
-        let Some(rules) = catalog.provider_rules(&provider.provider_profile_id) else {
-            continue;
-        };
-        for (index, entry) in rules.model_pricing.iter().enumerate() {
-            let price = &entry.pricing;
+    for driver in catalog.model_drivers() {
+        for (index, relative) in driver.relative_pricing.iter().enumerate() {
+            let price = &crate::catalog::pricing_from_relative(relative, 1.0, "USD");
             let mut usage = usage.clone();
             let first_tier = price.tiers.as_ref().and_then(|tiers| tiers.steps.first());
             if price.has_token_rates() {
@@ -2553,8 +2493,8 @@ fn all_builtin_prices_with_supported_units_can_complete_finance() {
             .unwrap();
             assert!(
                 pinned.completion_cost(&usage).is_some(),
-                "{} pricing[{index}] cannot be billed",
-                provider.provider_profile_id
+                "{} relative_pricing[{index}] cannot be billed",
+                driver.model_driver_id
             );
         }
     }
@@ -2823,6 +2763,29 @@ fn doubao_november_inventory_resolves_official_models_and_operations() {
             assert_eq!(video["references"]["audio"]["max"], 5);
             assert_eq!(video["output"]["durations"]["max"], 30);
             assert_eq!(video["output"]["resolutions"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+/// A price belongs to a Provider URL: every URL a built-in price item names
+/// is one its Known Provider declares (`{workspace}` hosts as `*`).
+#[test]
+fn price_items_name_only_official_provider_urls() {
+    let catalog = catalog();
+    for file in crate::catalog::pulled_pricing_files() {
+        let item: Value = serde_json::from_slice(&file.contents).unwrap();
+        let profile = item["provider_profile_id"].as_str().unwrap();
+        let known = catalog.resolve_provider_configuration(profile).unwrap();
+        let official = std::iter::once(known.default_base_url.clone())
+            .chain(known.connection.region_base_urls.values().cloned())
+            .chain(known.connection.operation_base_urls.values().cloned())
+            .map(|url| url.replace("{workspace}", "*").trim_end_matches('/').to_owned())
+            .collect::<BTreeSet<_>>();
+        for entry in item["pricing_basis"].as_array().unwrap() {
+            for url in entry["base_urls"].as_array().unwrap() {
+                let url = url.as_str().unwrap().trim_end_matches('/');
+                assert!(official.contains(url), "{profile}: {url} is not an official URL");
+            }
         }
     }
 }

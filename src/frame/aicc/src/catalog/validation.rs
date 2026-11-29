@@ -401,7 +401,6 @@ pub(super) fn validate_provider_rules(
                 .to_owned(),
         });
     }
-    validate_model_pricing(&catalog.provider_profile_id, &catalog.model_pricing)?;
     for variant in catalog
         .variants
         .iter()
@@ -585,50 +584,6 @@ fn validate_canonical_fields(
     Ok(())
 }
 
-fn validate_model_pricing(
-    owner: &str,
-    entries: &[ModelPricingRule],
-) -> Result<(), CatalogBuildError> {
-    let mut exact = BTreeSet::new();
-    for entry in entries {
-        match (entry.id.as_deref(), entry.match_rule.is_some()) {
-            (Some(id), false) => {
-                if id.trim().is_empty() {
-                    return Err(CatalogBuildError::InvalidValue {
-                        owner: owner.to_owned(),
-                        field: "model_pricing.id",
-                        reason: "must not be empty".to_owned(),
-                    });
-                }
-                if !exact.insert(id.to_owned()) {
-                    return Err(CatalogBuildError::InvalidValue {
-                        owner: owner.to_owned(),
-                        field: "model_pricing.id",
-                        reason: format!("duplicate price entry for {id:?}"),
-                    });
-                }
-            }
-            (None, true) => {}
-            _ => {
-                return Err(CatalogBuildError::InvalidValue {
-                    owner: owner.to_owned(),
-                    field: "model_pricing",
-                    reason: "each entry needs exactly one of `id` or `match`".to_owned(),
-                });
-            }
-        }
-        if !entry.pricing.has_token_rates() && entry.pricing.unit.is_none() {
-            return Err(CatalogBuildError::InvalidValue {
-                owner: owner.into(),
-                field: "model_pricing",
-                reason: "static pricing requires a billable dimension".into(),
-            });
-        }
-        validate_pricing(owner, &entry.pricing)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), CatalogBuildError> {
     if pricing.currency.trim().is_empty() {
         return Err(CatalogBuildError::InvalidValue {
@@ -651,7 +606,7 @@ pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), Cat
         });
     }
     if !pricing.addons.is_empty()
-        && (pricing.unit.is_none()
+        && ((pricing.unit.is_none() && !pricing.has_token_rates())
             || pricing
                 .addons
                 .iter()
@@ -660,7 +615,8 @@ pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), Cat
         return Err(CatalogBuildError::InvalidValue {
             owner: owner.to_owned(),
             field: "pricing.addons",
-            reason: "add-ons extend unit billing with finite non-negative amounts".into(),
+            reason: "add-ons extend token or unit billing with finite non-negative amounts"
+                .into(),
         });
     }
     let ratio_ok = |input: Option<f64>,
@@ -748,8 +704,10 @@ pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), Cat
         ),
         ("audio_input_token", pricing.audio_input_token),
         ("image_input_token", pricing.image_input_token),
+        ("video_input_token", pricing.video_input_token),
         ("audio_output_token", pricing.audio_output_token),
         ("image_output_token", pricing.image_output_token),
+        ("video_output_token", pricing.video_output_token),
         ("estimated_cost", pricing.estimated_cost),
         ("amount", pricing.amount),
     ] {
@@ -788,8 +746,10 @@ pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), Cat
             ),
             ("audio_input_token", rule.audio_input_token),
             ("image_input_token", rule.image_input_token),
+            ("video_input_token", rule.video_input_token),
             ("audio_output_token", rule.audio_output_token),
             ("image_output_token", rule.image_output_token),
+            ("video_output_token", rule.video_output_token),
         ] {
             if amount.is_some_and(|amount| !amount.is_finite() || amount < 0.0) {
                 return Err(CatalogBuildError::InvalidValue {
@@ -807,8 +767,10 @@ pub(crate) fn validate_pricing(owner: &str, pricing: &Pricing) -> Result<(), Cat
             rule.cache_write_1h_input_token,
             rule.audio_input_token,
             rule.image_input_token,
+            rule.video_input_token,
             rule.audio_output_token,
             rule.image_output_token,
+            rule.video_output_token,
         ]
         .iter()
         .any(Option::is_some);
@@ -920,8 +882,10 @@ fn validate_pricing_time_windows(
                 window.cache_write_1h_input_token,
                 window.audio_input_token,
                 window.image_input_token,
+                window.video_input_token,
                 window.audio_output_token,
                 window.image_output_token,
+                window.video_output_token,
             ]
             .iter()
             .any(Option::is_some)
@@ -943,8 +907,10 @@ fn validate_pricing_time_windows(
             ),
             ("audio_input_token", window.audio_input_token),
             ("image_input_token", window.image_input_token),
+            ("video_input_token", window.video_input_token),
             ("audio_output_token", window.audio_output_token),
             ("image_output_token", window.image_output_token),
+            ("video_output_token", window.video_output_token),
             ("amount", window.amount),
         ] {
             if amount.is_some_and(|amount| !amount.is_finite() || amount < 0.0) {
@@ -961,8 +927,10 @@ fn validate_pricing_time_windows(
             window.cache_write_1h_input_token,
             window.audio_input_token,
             window.image_input_token,
+            window.video_input_token,
             window.audio_output_token,
             window.image_output_token,
+            window.video_output_token,
         ]
         .iter()
         .any(Option::is_some);
@@ -1010,8 +978,10 @@ fn validate_pricing_tiers(owner: &str, tiers: &PricingTiers) -> Result<(), Catal
             ),
             ("audio_input_token", step.audio_input_token),
             ("image_input_token", step.image_input_token),
+            ("video_input_token", step.video_input_token),
             ("audio_output_token", step.audio_output_token),
             ("image_output_token", step.image_output_token),
+            ("video_output_token", step.video_output_token),
             ("amount", step.amount),
         ] {
             if amount.is_some_and(|amount| !amount.is_finite() || amount < 0.0) {
@@ -1028,8 +998,10 @@ fn validate_pricing_tiers(owner: &str, tiers: &PricingTiers) -> Result<(), Catal
             step.cache_write_1h_input_token,
             step.audio_input_token,
             step.image_input_token,
+            step.video_input_token,
             step.audio_output_token,
             step.image_output_token,
+            step.video_output_token,
         ]
         .iter()
         .any(Option::is_some);
@@ -1063,25 +1035,6 @@ fn validate_pricing_tiers(owner: &str, tiers: &PricingTiers) -> Result<(), Catal
 pub(super) fn validate_known_provider_catalog(
     catalog: &KnownProviderCatalog,
 ) -> Result<(), CatalogBuildError> {
-    if let Some(rates) = &catalog.exchange_rates {
-        if !rates.source_url.starts_with("https://")
-            || rates.observed_at_ms < 0
-            || rates.expires_at_ms <= rates.observed_at_ms
-            || rates.usd_per_unit.iter().any(|(currency, rate)| {
-                currency.len() != 3
-                    || !currency.bytes().all(|c| c.is_ascii_uppercase())
-                    || !rate.is_finite()
-                    || *rate <= 0.0
-                    || (currency == "USD" && *rate != 1.0)
-            })
-        {
-            return Err(CatalogBuildError::InvalidValue {
-                owner: catalog.catalog_id.clone(),
-                field: "exchange_rates",
-                reason: "exchange rates require a source, positive rates and a valid expiry".into(),
-            });
-        }
-    }
     validate_header(
         CatalogKind::KnownProvider,
         &catalog.catalog_id,
@@ -1463,40 +1416,6 @@ pub(super) fn validate_references(
                     });
                 }
             }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_revisions(
-    target_revision_seq: u64,
-    model_drivers: &BTreeMap<String, CompiledModelDriverCatalog>,
-    provider_rules: &BTreeMap<String, CompiledProviderRulesCatalog>,
-    known_providers: &BTreeMap<String, KnownProviderCatalog>,
-) -> Result<(), CatalogBuildError> {
-    for (kind, id, revision_seq) in model_drivers
-        .iter()
-        .map(|(id, catalog)| (CatalogKind::ModelDriver, id, catalog.document.revision_seq))
-        .chain(provider_rules.iter().map(|(id, catalog)| {
-            (
-                CatalogKind::ProviderRules,
-                id,
-                catalog.document.revision_seq,
-            )
-        }))
-        .chain(
-            known_providers
-                .iter()
-                .map(|(id, catalog)| (CatalogKind::KnownProvider, id, catalog.revision_seq)),
-        )
-    {
-        if revision_seq > target_revision_seq {
-            return Err(CatalogBuildError::RevisionAheadOfSnapshot {
-                kind,
-                id: id.clone(),
-                revision_seq,
-                target_revision_seq,
-            });
         }
     }
     Ok(())

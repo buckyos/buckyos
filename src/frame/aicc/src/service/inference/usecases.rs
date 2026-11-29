@@ -2,7 +2,7 @@
 //! (doc/aicc/aicc_router.md §11–§12).
 
 use super::*;
-use crate::routing::usecase::{is_usecase, UsecaseCells, USECASES};
+use crate::routing::usecase::UsecaseCells;
 use buckyos_api::{
     routing_methods as methods, AiccRouteOverlay, AiccUsecaseRoute, AiccUsecaseRoutes,
     RoutingBindingRemoveRequest, RoutingBindingSetRequest, RoutingBindingTarget,
@@ -122,7 +122,8 @@ impl RuntimeInferencePort {
     /// Check one layer entry (doc/aicc/aicc_router.md §11.1): the usecase
     /// exists; only the zone layer locks or switches the fallback LLM; the
     /// model exists, has the usecase's API type, meets its requirements and
-    /// is visible to the caller.
+    /// is visible to the caller. A usecase a logical tree update removed
+    /// can only have its kept cells cleared.
     pub(crate) async fn validate_usecase_route(
         &self,
         caller: &AuthorizedCaller,
@@ -130,7 +131,11 @@ impl RuntimeInferencePort {
         usecase: &str,
         route: &AiccUsecaseRoute,
     ) -> Result<(), RPCErrors> {
-        if !is_usecase(usecase) {
+        let snapshot = self.runtime.capture().await;
+        if !snapshot.models.is_usecase(usecase) {
+            if route.is_empty() {
+                return Ok(());
+            }
             return Err(invalid(format!("unknown usecase `{usecase}`")));
         }
         let locked = route.model.as_ref().is_some_and(|model| model.locked)
@@ -146,7 +151,6 @@ impl RuntimeInferencePort {
                 "enabled only switches the fallback LLM in the administrator layer",
             ));
         }
-        let snapshot = self.runtime.capture().await;
         if !zone {
             let admin = snapshot
                 .settings
@@ -466,6 +470,56 @@ impl RuntimeInferencePort {
         Ok((layers, revision, can_edit))
     }
 
+    /// The model each usecase gets in the Zone view (default layer plus the
+    /// administrator's layer); `None` when the usecase is uncovered.
+    pub(crate) async fn zone_default_models(
+        &self,
+    ) -> Result<BTreeMap<String, Option<String>>, RPCErrors> {
+        let snapshot = self.runtime.capture().await;
+        let caller = AuthorizedCaller {
+            tenant_id: buckyos_api::AICC_SERVICE_SERVICE_NAME.to_string(),
+            user_id: buckyos_api::AICC_SERVICE_SERVICE_NAME.to_string(),
+            app_id: None,
+            token: String::new(),
+            principal: CallerPrincipal::System {
+                caller: format!("system:{}", buckyos_api::AICC_SERVICE_SERVICE_NAME),
+            },
+            external: None,
+        };
+        let mut layers = UsecaseLayers::default();
+        layers.layers.push((
+            LayerId::Zone,
+            snapshot
+                .settings
+                .routing
+                .as_ref()
+                .map(|routing| routing.usecases.clone())
+                .unwrap_or_default(),
+        ));
+        let paths = snapshot.models.usecases().to_vec();
+        let preview = Preview {
+            snapshot: snapshot.as_ref(),
+            models: snapshot.models.as_ref(),
+            layers: &layers,
+            assume_ready: None,
+            excluded_providers: BTreeSet::new(),
+            requirements: Default::default(),
+            with_backup: false,
+        };
+        Ok(self
+            .preview(&caller, &preview, &paths)
+            .await?
+            .into_iter()
+            .map(|path| {
+                let model = path
+                    .route
+                    .ok()
+                    .map(|route| route.decision.selected.exact_model);
+                (path.path, model)
+            })
+            .collect())
+    }
+
     /// The table one view sees (`routing.usecases`).
     pub(crate) async fn usecase_table(
         &self,
@@ -486,10 +540,18 @@ impl RuntimeInferencePort {
             excluded_providers.insert(provider);
         }
         let access = self.access(caller, snapshot.as_ref()).await?;
-        let paths = USECASES
+        let registry = snapshot.models.as_ref();
+        // The fallback LLM's row comes last, wherever the tree lists it.
+        let paths = registry
+            .usecases()
             .iter()
-            .map(|usecase| usecase.to_string())
-            .chain([AICC_FALLBACK_LLM.to_string()])
+            .filter(|usecase| *usecase != AICC_FALLBACK_LLM)
+            .cloned()
+            .chain(
+                registry
+                    .is_usecase(AICC_FALLBACK_LLM)
+                    .then(|| AICC_FALLBACK_LLM.to_string()),
+            )
             .collect::<Vec<_>>();
         let preview = Preview {
             snapshot: snapshot.as_ref(),
@@ -504,6 +566,7 @@ impl RuntimeInferencePort {
         let rows = previewed
             .into_iter()
             .map(|path| usecase_row(&snapshot, &layers, &access, path))
+            .chain(removed_usecase_rows(&snapshot, &layers, &access))
             .collect();
         Ok(RoutingUsecasesResponse {
             view,
@@ -512,6 +575,7 @@ impl RuntimeInferencePort {
             fallback_llm_enabled: layers.fallback_llm_enabled(),
             can_edit,
             rows,
+            default_tree: default_tree_source(&snapshot.catalog),
         })
     }
 
@@ -547,9 +611,12 @@ impl RuntimeInferencePort {
             zone.as_ref(),
         )
         .map_err(|error| invalid(error.to_string()))?;
-        let paths = USECASES
+        let paths = snapshot
+            .models
+            .usecases()
             .iter()
-            .map(|usecase| usecase.to_string())
+            .filter(|usecase| *usecase != AICC_FALLBACK_LLM)
+            .cloned()
             .collect::<Vec<_>>();
         let before = self
             .preview(
@@ -623,6 +690,26 @@ fn group_name(name: &str) -> Result<String, RPCErrors> {
     Ok(name.to_owned())
 }
 
+fn default_tree_source(
+    catalog: &crate::catalog::CatalogSnapshot,
+) -> Option<buckyos_api::DefaultTreeSource> {
+    let provenance = catalog.provenance(
+        crate::catalog::CatalogKind::LogicalTree,
+        crate::catalog::DEFAULT_LOGICAL_TREE,
+    )?;
+    let (kind, publisher, layer) = match &provenance.origin {
+        config_feed::ItemOrigin::Preinstalled => ("preinstalled", None, None),
+        config_feed::ItemOrigin::Publisher { did, .. } => ("publisher", Some(did.clone()), None),
+        config_feed::ItemOrigin::Local { layer_id } => ("local", None, Some(layer_id.clone())),
+    };
+    Some(buckyos_api::DefaultTreeSource {
+        kind: kind.to_owned(),
+        publisher,
+        layer,
+        iat: provenance.iat,
+    })
+}
+
 fn usecase_row(
     snapshot: &crate::runtime::RuntimeSnapshot,
     layers: &UsecaseLayers,
@@ -637,36 +724,7 @@ fn usecase_row(
         .and_then(|route| route.decision.trace.usecase.as_ref())
         .map(|usecase| usecase.skipped_models.clone())
         .unwrap_or_default();
-    let model_state = |model: &str| {
-        if snapshot.models.exact_model(model).is_none() {
-            UsecaseModelState::Missing
-        } else if !access.allows_model(model) {
-            UsecaseModelState::NotPermitted
-        } else if skipped.iter().any(|step| step.from == model) {
-            UsecaseModelState::Unsuitable
-        } else {
-            UsecaseModelState::Available
-        }
-    };
-    let layer_values = layers
-        .layers
-        .iter()
-        .filter_map(|(layer, routes)| {
-            let route = routes.get(&path.path)?;
-            Some(UsecaseLayerValue {
-                layer: layer.name(),
-                model: route.model.as_ref().map(|model| model.value.clone()),
-                model_locked: route.model.as_ref().is_some_and(|model| model.locked),
-                model_state: route.model.as_ref().map(|model| model_state(&model.value)),
-                on_unavailable: route.on_unavailable.as_ref().map(|policy| policy.value),
-                on_unavailable_locked: route
-                    .on_unavailable
-                    .as_ref()
-                    .is_some_and(|policy| policy.locked),
-                enabled: route.enabled,
-            })
-        })
-        .collect();
+    let layer_values = layer_values(snapshot, layers, access, &path.path, &skipped);
     let (model, model_source, coverage, coverage_reason, detail) = match &path.route {
         Ok(route) => (
             Some(route.decision.selected.exact_model.clone()),
@@ -732,7 +790,90 @@ fn usecase_row(
         coverage,
         coverage_reason,
         detail,
+        removed: false,
     }
+}
+
+/// What each layer of the view sets for `usecase`.
+fn layer_values(
+    snapshot: &crate::runtime::RuntimeSnapshot,
+    layers: &UsecaseLayers,
+    access: &crate::policy::Access,
+    usecase: &str,
+    skipped: &[crate::routing::FallbackTraceStep],
+) -> Vec<UsecaseLayerValue> {
+    let model_state = |model: &str| {
+        if snapshot.models.exact_model(model).is_none() {
+            UsecaseModelState::Missing
+        } else if !access.allows_model(model) {
+            UsecaseModelState::NotPermitted
+        } else if skipped.iter().any(|step| step.from == model) {
+            UsecaseModelState::Unsuitable
+        } else {
+            UsecaseModelState::Available
+        }
+    };
+    layers
+        .layers
+        .iter()
+        .filter_map(|(layer, routes)| {
+            let route = routes.get(usecase)?;
+            Some(UsecaseLayerValue {
+                layer: layer.name(),
+                model: route.model.as_ref().map(|model| model.value.clone()),
+                model_locked: route.model.as_ref().is_some_and(|model| model.locked),
+                model_state: route.model.as_ref().map(|model| model_state(&model.value)),
+                on_unavailable: route.on_unavailable.as_ref().map(|policy| policy.value),
+                on_unavailable_locked: route
+                    .on_unavailable
+                    .as_ref()
+                    .is_some_and(|policy| policy.locked),
+                enabled: route.enabled,
+            })
+        })
+        .collect()
+}
+
+/// A row for each usecase that a layer of the view still configures but
+/// the logical tree no longer has (an update removed or renamed it). The
+/// settings are kept and shown; requests do not use them, and the only
+/// change allowed is clearing them.
+fn removed_usecase_rows(
+    snapshot: &crate::runtime::RuntimeSnapshot,
+    layers: &UsecaseLayers,
+    access: &crate::policy::Access,
+) -> Vec<UsecaseRow> {
+    let removed = layers
+        .layers
+        .iter()
+        .flat_map(|(_, routes)| routes.keys())
+        .filter(|usecase| !snapshot.models.is_usecase(usecase))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    removed
+        .into_iter()
+        .map(|usecase| {
+            let cells = layers.cells(&usecase);
+            UsecaseRow {
+                layers: layer_values(snapshot, layers, access, &usecase, &[]),
+                api_type: String::new(),
+                usecase,
+                model: None,
+                model_source: None,
+                on_unavailable: cells.on_unavailable,
+                on_unavailable_source: cells.on_unavailable_source,
+                model_locked: cells.model_locked,
+                on_unavailable_locked: cells.on_unavailable_locked,
+                fallback_to: None,
+                fallback_note: None,
+                coverage: UsecaseCoverage::Uncovered,
+                coverage_reason: Some("usecase_removed".into()),
+                detail: None,
+                enabled: None,
+                removed: true,
+            }
+        })
+        .collect()
 }
 
 /// Apply a zone-layer `routing.usecase.set` to the settings' routing.
@@ -817,6 +958,68 @@ mod tests {
             },
         );
         assert!(routes.is_empty());
+    }
+
+    #[test]
+    fn a_usecase_the_tree_removed_keeps_its_layers_in_a_row_of_its_own() {
+        let catalog = Arc::new(crate::model::llm_tests::builtin_catalog());
+        let snapshot = crate::runtime::RuntimeSnapshot {
+            generation: 1,
+            settings_revision: 1,
+            metadata_target_seq: 1,
+            settings: Arc::new(crate::settings::AiccSettings::default()),
+            models: Arc::new(crate::service::builtin_registry_for_test(&catalog, &[])),
+            catalog,
+            providers: Arc::new(crate::runtime::RuntimeProviderRegistry::default()),
+            provider_metadata: BTreeMap::new(),
+        };
+        let route = |model: Option<&str>, policy: Option<OnUnavailable>| AiccUsecaseRoute {
+            model: model.map(|model| LockedValue::new(model.to_owned())),
+            on_unavailable: policy.map(LockedValue::new),
+            enabled: None,
+        };
+        let layers = UsecaseLayers {
+            layers: vec![
+                (
+                    LayerId::Zone,
+                    BTreeMap::from([
+                        ("llm.poetry".to_owned(), route(Some("verse@p"), None)),
+                        (
+                            "llm.chat".to_owned(),
+                            route(None, Some(OnUnavailable::SameModel)),
+                        ),
+                    ]),
+                ),
+                (
+                    LayerId::User,
+                    BTreeMap::from([(
+                        "llm.poetry".to_owned(),
+                        route(None, Some(OnUnavailable::NextModel)),
+                    )]),
+                ),
+            ],
+            ..UsecaseLayers::default()
+        };
+        let rows = removed_usecase_rows(&snapshot, &layers, &crate::policy::Access::Unrestricted);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert!(row.removed && row.usecase == "llm.poetry");
+        assert!(row.model.is_none() && row.coverage == UsecaseCoverage::Uncovered);
+        assert_eq!(row.coverage_reason.as_deref(), Some("usecase_removed"));
+        assert_eq!(
+            row.layers
+                .iter()
+                .map(|layer| layer.layer.as_str())
+                .collect::<Vec<_>>(),
+            ["zone", "user"]
+        );
+        assert_eq!(row.layers[0].model_state, Some(UsecaseModelState::Missing));
+        assert_eq!(row.on_unavailable, OnUnavailable::NextModel);
+        assert_eq!(row.on_unavailable_source, "user");
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["removed"],
+            serde_json::json!(true)
+        );
     }
 
     #[test]

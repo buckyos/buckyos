@@ -1,6 +1,6 @@
 # AICC 配置订阅更新 TODO：可信订阅源、通用组件与价格基准
 
-2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核，11-28 晚按 `40e63ce11` 再对齐一次（这次的差异见 §2.2）。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。没有待答的问题。未实施。
+2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核，11-28 晚按 `40e63ce11` 再对齐一次（这次的差异见 §2.2）。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。11-29 已实施（阶段 A 全部，阶段 B 除 B2 运维项），未提交、未部署，实施记录与待 owner 过目的取舍在 §16。
 
 本文是 [Driver Metadata 云更新上线 TODO](aicc-driver-metadata-cloud-update-todo.md)（2026-09-25）的超集。owner 11-28 要求结合现有实现把旧 TODO 整体过一遍，去掉不再需要的流程，结果在 §9、§10。两份不一致时以本文为准。
 
@@ -61,6 +61,7 @@
 - **P9** 信用由系统配置决定：一个函数 `trust(发布者 DID, 领域)` 返回整数，小于 0 就是不允许。官方发布者只是在这份配置里预设的信用高，用户可以像管理 SSL 的 CA 证书一样自己调整。信用只在合成远端配置时起作用：调整之后，下一次拉取合成出新配置、覆盖当前生效的配置，才生效。
 - **P10** 核心配置的发布和验证不依赖 BuckyOS 自己的设施，避免循环依赖：发布用独立运维的 `cyfs-dir`；客户端用钉在信用表里的公钥验签，不在运行时解析 DID，不用 Zone 的密钥作用域，取文件用普通 HTTP(S)。
 - **P11** 不做汇率转换。Provider 用什么货币就显示什么货币；不同币种的价格不互相比较。
+- **P12** 价格和 Provider 的 URL 绑定（owner 11-29：“价格信息是和 Provider url 绑定的，即使是同一个 provider，不同的 URL 价格也会不同。这个和价格配置下发有关。”）。价格项里每条基准写明它是哪些官方 URL 的价格；实例的全部端点都在其中才有比例价，同一个 Provider Profile 指向代理、其它地区或套餐端点的实例没有价格。官方地址变了，价格项要跟着发新地址的价格。
 
 已有裁决里和本单相关的，继续有效：
 
@@ -453,7 +454,7 @@ Model Driver 新增价格组和每个模型的相对价格：
     {
       "model_driver": "minimax",
       "group": "text",
-      "match": { "region": "global" },
+      "base_urls": ["https://api.minimax.io/anthropic"],
       "values": { "USD": 0.15 },
       "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
       "verified_at": "2026-11-27"
@@ -461,7 +462,7 @@ Model Driver 新增价格组和每个模型的相对价格：
     {
       "model_driver": "minimax",
       "group": "text",
-      "match": { "region": "china" },
+      "base_urls": ["https://api.minimax.cn/anthropic"],
       "values": { "CNY": 1.0 },
       "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo",
       "verified_at": "2026-11-27"
@@ -471,7 +472,7 @@ Model Driver 新增价格组和每个模型的相对价格：
 ```
 
 - `values` 是“这个组的 1.0 在各币种下值多少钱”。不同币种的值不要求符合汇率（P7）。
-- **选币种**（Q11、§12.1 第 6 条）：`match` 的维度和现在 `model_pricing` 用的一样（例如 `region`），用它为实例选出币种。同一个实例匹配到多个币种时，实例必须设置结算币种，没设就 unknown，不自动换算。
+- **按 URL 选**（P12，11-29 改；原来写的是按 `region` 等维度的 `match`）：基准条目的 `base_urls` 列出它适用的官方 URL，实例的每个端点都在其中才命中。**选币种**（Q11、§12.1 第 6 条）：同一个实例命中多个币种时，实例必须设置结算币种，没设就 unknown，不自动换算。
 - 算价：渠道价 = 相对倍数 × 该组基准值；token 维度再除以 1e6，得到现有 `Pricing` 的每 token 单价。`tiers` 和 `rules` 里的数值按同一倍数缩放。
 - **显式集成**：只有这个 Provider 的价格项里有 `pricing_basis` 命中了 `(model_driver, group)`，并且该模型在 Model Driver 里有 `relative_pricing`，才产生价格。任何一边缺失，结果都是 unknown。custom Provider、没有价格项的 Provider、以及还没拉取过更新的系统，默认都没有价格（P8）。
 - **算价函数要能复用**：写成 `catalog` 里的纯函数（输入 `relative_pricing`、基准值、币种，输出一个普通 `Pricing`）。Credit TODO §3.3 末尾计划让管理员在价目表里只写“某价格组的 1.0 = N Credit”，就是用币种 `CREDIT` 调同一个函数。价格项的 `values` 里不允许出现 `CREDIT`。
@@ -593,24 +594,24 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 
 **阶段 A：可以直接开始**
 
-- [ ] A1 `config_feed` crate：数据结构、信用函数、合成规则、本地保存、启动恢复、清理、`iat` 超前拒绝、冲突处理、读信用表和订阅源列表（system-config + `etc/config_feed/local.json`）；fetcher 用假实现，测试自己生成密钥签快照。单测覆盖 §3.2–§3.4 的每条规则。
-- [ ] A2 `config-feed` 工具：`lock` / `build` / `sign` / `verify`、锁文件、CI 检查（含“价格项不进预装”）（§5）。`build` 的文件夹要能在本机 cyfs-gateway 的 `cyfs-dir` 上原样发布（§13 的端到端用例）。
-- [ ] A3 AICC 接入组件，先只接预装和两个本地层，删除 `cloud_update.rs`。验收：三组快照（wire、库存、发现请求）不变，local / system-config 覆盖行为不变。
-- [ ] A4 `metadata_target_seq` 改为 `generation`（含 `generation_floor`），删除 `BUILTIN_CATALOG_REVISION_SEQ`；“沿用模型列表重建库存”的路径；收敛失败的退避重试；收敛失败时 Provider 继续可路由（§6.5）。
-- [ ] A5 删除 catalog 文件里的 `revision_seq`（§6.4）。
-- [ ] A6 删除汇率，`not_pricier` 和成本上限只比较同币种（§7.7）。
-- [ ] A7 价格机制：`price_groups`、`relative_pricing`、`provider_pricing` 价格项的 schema、校验、算价纯函数（可用 `CREDIT` 调用）、`PricingSource::ProviderBasis`、来源顺序（§7.4）；删除 `model_pricing` 字段和它的编译、匹配代码；价格项不进预装。旧 PR 回收 TODO 交过来的两件一起做：`Pricing` 加 `video_input_token` / `video_output_token`、允许 token 计价带附加费（§7.3）；OpenRouter 的按次费记成 `Request` 附加费（§7.4）。测试至少覆盖：没有价格项的 Provider 不出价；Model Driver 有比例但没有价格项时不出价；只有预装、还没拉取时所有比例价都是 unknown；`tiers` 和 `rules` 的缩放；多币种 `match` 与必须设结算币种；价格项里写 `CREDIT` 被拒；fal 的来源变成 `Discovery`；OpenRouter 同时有 token 价和按次费的模型，两者都进库存价格。
-- [ ] A8 删除 334 条静态价格，给有明确定价的官方直连 Provider 写价格项，出差异报告（§7.5）；两处 Rust 价格特判。差异报告给 owner 过目后再更新 golden。
-- [ ] A9 逻辑树 §8.2、§8.3 的第 1–6 条（单文件导出 + golden、Assembler 读 catalog、悬空引用降级、用途删除的处理）。
-- [ ] A10 默认模型变化的事件（§6.2.1）。
+- [x] A1 `config_feed` crate：数据结构、信用函数、合成规则、本地保存、启动恢复、清理、`iat` 超前拒绝、冲突处理、读信用表和订阅源列表（system-config + `etc/config_feed/local.json`）；fetcher 用假实现，测试自己生成密钥签快照。单测覆盖 §3.2–§3.4 的每条规则。
+- [x] A2 `config-feed` 工具：`lock` / `build` / `sign` / `verify`、锁文件、CI 检查（含“价格项不进预装”）（§5）。`build` 的文件夹要能在本机 cyfs-gateway 的 `cyfs-dir` 上原样发布（§13 的端到端用例）。
+- [x] A3 AICC 接入组件，先只接预装和两个本地层，删除 `cloud_update.rs`。验收：三组快照（wire、库存、发现请求）不变，local / system-config 覆盖行为不变。
+- [x] A4 `metadata_target_seq` 改为 `generation`（含 `generation_floor`），删除 `BUILTIN_CATALOG_REVISION_SEQ`；“沿用模型列表重建库存”的路径；收敛失败的退避重试；收敛失败时 Provider 继续可路由（§6.5）。
+- [x] A5 删除 catalog 文件里的 `revision_seq`（§6.4）。
+- [x] A6 删除汇率，`not_pricier` 和成本上限只比较同币种（§7.7）。
+- [x] A7 价格机制：`price_groups`、`relative_pricing`、`provider_pricing` 价格项的 schema、校验、算价纯函数（可用 `CREDIT` 调用）、`PricingSource::ProviderBasis`、来源顺序（§7.4）；删除 `model_pricing` 字段和它的编译、匹配代码；价格项不进预装。旧 PR 回收 TODO 交过来的两件一起做：`Pricing` 加 `video_input_token` / `video_output_token`、允许 token 计价带附加费（§7.3）；OpenRouter 的按次费记成 `Request` 附加费（§7.4）。测试至少覆盖：没有价格项的 Provider 不出价；Model Driver 有比例但没有价格项时不出价；只有预装、还没拉取时所有比例价都是 unknown；`tiers` 和 `rules` 的缩放；多币种 `match` 与必须设结算币种；价格项里写 `CREDIT` 被拒；fal 的来源变成 `Discovery`；OpenRouter 同时有 token 价和按次费的模型，两者都进库存价格。
+- [x] A8 删除 334 条静态价格，给有明确定价的官方直连 Provider 写价格项，出差异报告（§7.5）；两处 Rust 价格特判。差异报告给 owner 过目后再更新 golden。
+- [x] A9 逻辑树 §8.2、§8.3 的第 1–6 条（单文件导出 + golden、Assembler 读 catalog、悬空引用降级、用途删除的处理）。
+- [x] A10 默认模型变化的事件（§6.2.1）。
 
 **阶段 B：依赖运维部署**
 
-- [ ] B1 真实 fetcher（reqwest，不带凭据）、退避、过期告警。
+- [x] B1 真实 fetcher（reqwest，不带凭据）、退避、过期告警。
 - [ ] B2 官方源上线：运维在 buckyos.org 部署 `cyfs-dir`，给出地址和两个官方 DID 的公钥（kid + JWK），写进默认信用表和默认订阅源；第一次发布（价格项随这次发布第一次到达各 Zone）；官方调价时更新价格项的维护流程（运维）。
-- [ ] B3 管理：AICC 新 RPC（`metadata_feed.*`、`metadata_items.list`）、control_panel 读写两个系统配置、RBAC、`aicc_client.rs`、`aicc_mgr.ts`、skill 手册、Desktop 设置页与 AI Center 状态卡（§6.3）、用途卡片“来源”里的发布者（§8.3 第 7 条）。
-- [ ] B4 重写 `test/aicc_test/acceptance/cloud_update_*` 验收用例；`node_updater/readers.toml` 登记新的持久数据。
-- [ ] B5 文档（§14）。
+- [x] B3 管理：AICC 新 RPC（`metadata_feed.*`、`metadata_items.list`）、control_panel 读写两个系统配置、RBAC、`aicc_client.rs`、`aicc_mgr.ts`、skill 手册、Desktop 设置页与 AI Center 状态卡（§6.3）、用途卡片“来源”里的发布者（§8.3 第 7 条）。
+- [x] B4 重写 `test/aicc_test/acceptance/cloud_update_*` 验收用例；`node_updater/readers.toml` 登记新的持久数据。
+- [x] B5 文档（§14）。
 
 ## 12. owner 裁决（2026-11-27）
 
@@ -741,3 +742,89 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 | [协议客户端](aicc-provider-protocol-client-todo.md) | 目标第 7 条“除 API 类型和协议客户端外都靠配置更新”的通道就是本单；fal 价格地址在它的 P1-11 | §1.2、§7.5 |
 | [自定义 Provider 自动探测](aicc-custom-provider-auto-probe-todo.md) | custom Provider 默认没有价格（P8）；探测结果写进实例配置，不走订阅；实例规则体也不再带 `revision_seq` | §6.1、§6.4 |
 | [AICC 当另一个 AICC 的 Provider](aicc-zone-aicc-provider-todo.md) | 上游 AICC 的价格经 discovery 以 `credit:<上游主机>` 币种到达下游（它的 §4.11），属于本单 §7.4 的第 1 种来源；管理员定价的设计在它和 Credit 那边（N3） | §7.1、§7.4 |
+
+## 16. 实施记录（2026-11-29）
+
+基线 `daf4beaec`（buckyos）、`4229d99`（websdk）。阶段 A 全部和阶段 B 的 B1、B3–B5 已实施；**未提交、未部署，没有在真实 Zone 上跑过**。B2 等运维：默认信用表里两个官方 DID 的 `keys` 为空、默认订阅地址列表为空（`src/kernel/config_feed/src/settings.rs` 的 `DEFAULT_SOURCE_URLS`、`trust.rs` 的 `default_publishers()`），所以现在官方快照一律被拒，系统只靠预装工作。
+
+### 16.1 落点
+
+| 部分 | 位置 |
+| --- | --- |
+| 公共组件 | `src/kernel/config_feed/`（lib + bin `config-feed`），文档 [config_feed.md](../doc/arch/config_feed.md) |
+| AICC 接入 | `src/frame/aicc/src/settings/metadata_feed.rs`（预装、两个本机层、`AiccFeedConsumer`、`FeedRuntimeInputs`）；`service/mod.rs` 启动与收敛循环；`service/cloud_update.rs` 已删除 |
+| 布局与锁文件 | `src/frame/aicc/driver_metadata/feed.layout.json`、`feed.lock.json`；改 metadata 后在 `src/` 下运行 `cargo run -p config_feed --bin config-feed -- lock frame/aicc/driver_metadata` |
+| 收敛 | `runtime/mod.rs`（落后的 Provider 继续可路由、只删新 metadata 不认的模型、30 秒到 30 分钟退避重试、`trial_registry`）；`provider/runtime.rs`（沿用最近一次 discovery、只改逻辑树时只改序号不重建） |
+| 价格 | `catalog/pricing.rs`、`provider/inventory.rs`、`driver_metadata/pricing/*.pricing.json`；差异报告 [aicc-config-subscription-pricing-report.md](aicc-config-subscription-pricing-report.md) |
+| 逻辑树 | `catalog/logical_tree.rs`、`driver_metadata/logical-tree/default.logical-tree.json`、`service/model_defaults.rs`、`service/logical_tree_registry.golden` |
+| 事件 | `service/metadata_events.rs`（`metadata_default_model_changed`、`metadata_model_priced`、`metadata_model_unpriced`） |
+| 管理 | AICC `metadata_feed.status` / `metadata_feed.check_now` / `metadata_items.list`；control_panel `config_feed.publishers.get/set`、`config_feed.sources.get/set`（`src/frame/control_panel/src/config_feed_settings.rs`）；`routing.usecases` 加 `default_tree` |
+| Desktop | AI Center `ConfigFeedStatusCard.tsx`（取代 `CloudUpdateCard.tsx`）、设置 › 网络与安全 › 配置订阅（`settings/pages/ConfigFeedPage.tsx`）、用途卡片显示默认树的来源 |
+| 其它 | `buckyos-api` 类型（`aicc_client.rs`、`aicc_routing.rs`、RBAC）、`node_updater/readers.toml` 的 `config-feed` reader、websdk `src/aicc_client.ts`（已重建 `dist/`）、验收 `test/aicc_test/acceptance/config_feed_*.ts` |
+
+### 16.2 与正文不同的地方（替 owner 定的，请过目）
+
+1. **相对价格的位置**：没有放在 `models[].relative_pricing`，而是 Model Driver 顶层单独的 `relative_pricing` 列表（按精确模型 id）。原因：`patterns[]` 编译时会展开成精确项，为了带价格而加一条 `models[]` 精确项会遮住 pattern 的语义。
+2. **价格组按计费单位分**（`token`、`image`、`character`、`audio_second`……），不是 §7.2 草图里的按模态。
+3. **结算币种**放在 `ProviderInstanceRules.settlement_currency`（可选）；一个实例匹配到多个币种且没设、或设的币种基准里没有，就是 unknown。同一币种取第一条命中的基准。基准的 `match` 支持 `region`、`workspace`、`account`、`policy_region` 和新增的 `base_url`，不允许按模型 id。
+4. **逻辑树 schema**：`overlay.logical_tree` 是嵌套结构（每层一段路径），因为旧的 Rust overlay 会建出 `image`、`vision`、`audio`、`video`、`agent_runtime` 这些目录节点，扁平映射会丢掉它们、registry 就不一致了。引用 `direct_only` 规格、或规格没有任何任务引用，仍然报错；只有引用了 Model Driver 没有声明的规格才忽略并记事件（§8.3 第 3 条）。
+5. **信用调整的生效时机**：`reload_local()` 和启动时的重新合成沿用上次拉取时记录的信用，所以信用表的修改只在下一次拉取或 `check_now` 时生效，本机层 reload 不会顺带让它生效。
+6. **快照里某一项 `validate_item` 失败**（本二进制支持的 schema）时整份快照拒收；本二进制不支持的 `schema_version` 的项照常保存，合成时跳过。
+7. **收敛时没有 discovery 结果**（启动时 Provider 不可达、用的是库存 LKGS）的 Provider，第一次 metadata 收敛仍联网 discovery 一次；之后都沿用最近一次 discovery。最近一次 discovery 结果只在内存里，不落盘。
+8. **custom Provider 实例规则里旧的 `revision_seq`**：按“不做兼容”直接拒绝，已有 Zone 里带它的 custom Provider 升级后启动失败（启动失败只影响那一个 Provider），需要重新保存规则。Desktop 规则编辑器已不再写它。
+9. **两处 metadata 事件的“来源”**写成“发布者 DID + 发布日期”“预装 + 日期”“本机覆盖 + 层名”，日期按 UTC。
+
+### 16.3 价格：待 owner 决定的两件（详见差异报告）
+
+- **百炼新加坡站误差大**：原静态价是平价或没有缓存价，中国站是阶梯价，比例价沿用中国站结构，典型用量（1 万输入 + 1 千输出）误差 −73% 到 +25%。按 P8 保留了新加坡站的基准条目；另一个做法是删掉它，新加坡站的 Qwen 模型变成 unpriced。
+- **9 个原来没价的模型有了价**：4 个豆包无日期 id、1 个百炼 `qwen3.8-flash` 的别名（同一个模型的别的 id）；另外 3 个用另一个地区的比例得出（MiniMax 国内站的 `speech-2.6-hd/turbo`、国际站的 `image-01-live`），这 3 个接近 §1.3“不从相近模型推价”的边界。
+
+另外：第三方渠道（百炼上的 DeepSeek / GLM / Kimi / MiniMax、方舟上的 DeepSeek / GLM）共 110 行从有价变成 unknown；第一次拉取之前，原来有静态价的 453 行全部 unpriced（§7.6 第 3 条）。golden 已更新（`inventory_snapshots.golden` 178 条，只有 `pricing` 字段变化）。
+
+### 16.4 验证
+
+- `cargo test -p aicc --no-fail-fast -- --test-threads=4`：964 passed，0 failed。三组快照：wire、发现请求不变；库存快照只有价格字段变化（见上）；`revision_seq` 删除没有改变 golden（快照条目里没有这几个字段）。
+- `cargo test -p config_feed`：50 passed（含 axum 本地静态服务器上的 build → sign → 拉取端到端、请求不带任何凭据）。
+- `cargo test -p control_panel`：251 passed；`cargo test -p buckyos-api --lib`、`cargo test -p node_updater` 通过（数字见最终报告）。
+- Desktop：`tsc -b` 通过；AI Center datamodel 测试 44/45，失败的是基线就有的 `custom-provider-rules`“existing builtin provider JSON files can be imported”（不认 `zone-aicc.provider.json` 的 `discovered_variants`）；Playwright `settings.config-feed.spec.ts`、`aicc-usecases.spec.ts` 10/10。
+- websdk：`jest tests/aicc_client.test.ts` 21/21，`pnpm build` 通过。
+- 验收（`test/aicc_test`）：只做了类型检查和离线自测（173 passed），T1 / T1.5 需要真实 Zone，没跑。
+
+### 16.4.1 11-29 owner 追加：价格和 URL 绑定（P12）
+
+- `pricing_basis[].match` 删除，改为必填的 `base_urls`（`catalog/schema.rs`、`catalog/pricing.rs`）：协议、主机、端口、路径都相同才算（末尾 `/` 不计、主机不分大小写），只有主机第一段可以写 `*`，对应 `{workspace}` 主机名。实例的全部端点（Base URL + 各 operation 的 Base URL）都要在列表里。`matching` 里 `pricing_basis` 的匹配维度一起删除。
+- 12 份价格项按 Known Provider 的地址改写：没有地区的写默认地址；GLM、Kimi 只写中国站；MiniMax 中国站、国际站分开；百炼新加坡一组、其它 5 个地区一组（欧洲、日本是 `https://*.<region>.maas.aliyuncs.com/...`）；豆包只写 `/api/v3`（`/plan/` 自然没有价格，原来的 `not */plan/*` 规则不再需要）；豆包语音写 TTS 和两个 ASR 地址。
+- 向导（`StepConnection.tsx`）：给已知 Provider 填了非官方地址时提示“官方价格不适用于这里”（9 种语言），判断时 `{workspace}` 主机名按单段匹配。
+- 新测试：同一 Provider 指向代理、另一端口、http、`/plan/` 路径、带查询串、多一层主机名时都没有价格；任何一个端点不在列表里也没有价格；价格项里写的每个 URL 必须是该 Provider 的 Known Provider 声明过的地址（`price_items_name_only_official_provider_urls`）。`upgrade_tests` 里检查价格的用例原来用 `https://example.test/v1` 建实例，改为用官方地址（`at_official_url`）。
+- 库存 golden 不变（快照样例本来就用官方地址）；`cargo test -p aicc` 966 passed。
+
+### 16.4.2 本机 Zone DV（11-29，test.buckyos.io / devtest）
+
+部署：`uv run buckyos-build.py -s aicc control_panel desktop`，`uv run start.py`（重启了整个本机 Zone）。实例：`codex-proxy`（openai Profile，地址是代理 `https://demo.buckyos.io/cli-proxy/v1`）、`gemini-default`（官方地址）、`fal-default`。脚本和证据在会话 scratchpad 的 `dv/`（`dv_feed.py`、`evidence.jsonl`），没有进仓库。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 部署前（旧版本） | `codex-proxy` 57 个模型全部带 OpenAI 官方静态价（代理沿用了官方价）；gemini 85/96、fal 4/4 是静态价 |
+| 启动 | `generation` = 27（库存原有最大 `metadata_applied_seq` 26 + 1），`startup = recomposed`，3 个 Provider 都收敛到 27、可路由；预装不带价格，三个 Provider 都没有比例价；AICC 日志没有 ERROR |
+| 第一次拉取（测试发布者 `did:web:dv-feed.test.buckyos.io`，信用 100，写在 `etc/config_feed/local.json`；完整 `driver_metadata` 58 项，用普通静态 HTTP 服务发布） | `accepted`，`generation` 27 → 28，Provider 收敛到 28；gemini 85/102、fal 4/4 变成 `provider_basis`；**`codex-proxy` 0/57**（P12：代理地址没有官方价）；每个新有价的模型记一条 `metadata_model_priced`，写明发布者和日期；59 个请求（1 个快照 + 58 项）只带 `accept`、`host` 两个头，没有任何凭据 |
+| 只改逻辑树的发布（对调 `llm.code` 前两名权重，重新 lock / build / sign） | 只下载快照和改过的那一项（2 个请求）；`generation` 28 → 29，Provider 收敛到 29，库存 revision 和模型数不变；事件“metadata 更新：llm.code 从 gpt-6.1-sol:reasoning-xhigh@codex-proxy 换成 gpt-6.1-sol:reasoning-medium@codex-proxy，来源：did:web:dv-feed.test.buckyos.io 2026-11-29” |
+| 把测试发布者信用设成 -1 再拉取 | 新快照被拒（“publisher is not allowed in `aicc` (trust -1)”），用新信用表重新合成：`generation` 29 → 30，比例价全部消失并记 `metadata_model_unpriced`，`llm.code` 换回 xhigh 并记事件；`routing.usecases.default_tree` 回到 `preinstalled` |
+| 清理 | 删除 `local.json`，没有订阅地址，生效配置是预装版本 |
+| Desktop（`tests/dv/config-feed.spec.ts`，375 px，真实后端） | 通过：设置 › 配置订阅列出两个官方发布者（默认、信用 100、“没有签名公钥，无法验证它的发布”），没有订阅地址；AI Center 配置订阅卡显示“配置版本 30 · 没有启用的订阅地址 · 仅预装配置”；`llm.code` 用途卡片的默认树来源是“预装” |
+
+验收 T1 的 7 条配置订阅用例：第一次跑卡在公共准备 `t1.execution.gateway_mock`——验收夹具里的 custom gemini 用了 `gemini-interactions`，而 11-27 协议客户端重构（`cbd8bbc4f`）以后 custom 实例只能用 `custom_provider_adapters` 里的 `gemini-generate-content`，实例起不来（基线问题，与本单无关）。已改 `test/aicc_test/acceptance/mock_settings.ts`（custom gemini 用 `gemini-generate-content`，Mock 发现里的远端方法改为 `models.generateContent`）和 `acceptance.test.ts` 的对应断言，自测 173 passed。
+
+之后又修了三处，第五次运行 **7/7 通过**（`--case t1.config.config_feed.*`，Mock Provider，零费用）：
+
+1. `config_feed_cases.ts`：v1 从 openai Model Driver 删掉 `text-embedding-3-small` 时没有删它在顶层 `relative_pricing` 里的相对价，AICC 判定整份 Model Driver 自相矛盾、拒收快照（`merge_rejected`）。这是夹具的问题：模型和它的相对价在同一份文件里，要一起删。
+2. `config_feed_transaction.ts`：`metadata_items.list` 里被遮住候选的 `reason` 在线上是 `{"reason": "lower_trust"}`（`ShadowReason` 的 serde tag），runner 按字符串比较；改为解析时展开。Desktop 原本就按对象解析，接口不改。
+3. **`config_feed` 组件：发布者从信用表里删掉后，下一次拉取时忘掉它**（删除缓存的快照，对象随后被清理，状态和候选里不再出现）；信用设成负数的仍保留缓存和防回退高水位。原来删掉的发布者会一直以 `not_trusted` 候选留在每一项里，每轮验收都留下测试发布者的缓存。新测试 `a_publisher_removed_from_the_trust_table_is_forgotten_at_the_next_pull`；`doc/arch/config_feed.md` §4 已写明。重新部署后一次 `check_now` 就清掉了 DV 和前几轮 T1 留下的 3 个发布者。
+
+DV 结束时 Zone 是干净的：只有原来的 3 个 Provider，生效配置全部来自预装（46 项），只有两个官方发布者，本机测试文件已删除。
+
+### 16.5 没做 / 风险
+
+- B2 运维：官方地址、两个官方 DID 的公钥、第一次发布、调价维护流程。
+- §13“测试环境”的 `cyfs-dir` 端到端（真实 cyfs-gateway）没跑；DV 两条没跑。
+- fal 的价格查询仍挂在 `provider_profile_id == "fal"` 上（协议客户端 TODO 的 P1-11）。
+- 提交顺序：websdk（`src/aicc_client.ts` + `dist/`）先于 buckyos。

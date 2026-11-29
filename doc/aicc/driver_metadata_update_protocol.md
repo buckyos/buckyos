@@ -1,192 +1,94 @@
-# AICC Provider Metadata 云更新协议
+# AICC Metadata 配置订阅
 
-版本：`v2`
-状态：Beta 2.2 目标规范
-
-本文定义 Model Driver、Provider Rules 和 Known Provider 三类 catalog 的发布结构、客户端版本选择、NDN 文件更新与 AICC 库存收敛边界。Metadata schema 见 [driver_metadata_schema.md](driver_metadata_schema.md) 和 [provider_profile_schema.md](provider_profile_schema.md)，持久化边界见 [driver_metadata_update_storage.md](driver_metadata_update_storage.md)。
+本文说明 AICC 的 metadata（Model Driver、Provider Rules、价格基准、Known Provider、逻辑树）怎样通过系统公共组件 `config_feed` 更新，以及 AICC 怎样把合成结果收敛到 Provider 库存。组件本身的格式、信用表和合成规则见 [config_feed.md](../arch/config_feed.md)，这里不重复。schema 见 [driver_metadata_schema.md](driver_metadata_schema.md)、[provider_profile_schema.md](provider_profile_schema.md)，持久化边界见 [driver_metadata_update_storage.md](driver_metadata_update_storage.md)。设计记录在 `notepads/aicc-config-subscription-todo.md`。
 
 ## 1. 边界
 
-- Model Driver catalog 保存模型固有能力、家族、variant 和逻辑挂载。
-- Provider Rules catalog 保存渠道模型映射、operation、请求规则、能力收窄及价格规则；价格不再单独发布 Pricing Catalog。
-- Known Provider catalog 保存管理 UI 使用的服务商默认 `base_url`、Profile 和 Adapter。
-- Provider Instance 名称、`base_url`、凭据、区域、账号和协议选择属于 system-config，catalog 无权修改。
-- Provider discovery 产生的 availability、deprecated、remote methods、实时价格和 health 属于实例级动态事实，不写入静态 catalog。
-- 三类 catalog 使用独立文件和 revision，但通过同一个 manifest 发布为完整的云来源版本；该版本不需要重复 builtin、local 或 system-config 已有的其它 catalog。
-- 内置专用 Provider 也属于这套发布集合；其 Rust 实现不能替代或旁路对应的 Model Driver、Provider Rules、Known Provider 文件。
-- 新 Provider Profile 只要复用客户端已经注册的 `protocol_adapter_id`，就复用该协议族的标准模型 discovery；Provider Rules `models[]` 或其明确引用的 Model Driver `models[]` 形成 discovery 失败时的静态 inventory。因此它可以仅通过 metadata 发布，不要求升级 AICC 客户端。只有新增或修改 wire protocol codec、标准 discovery 差异、签名认证或动态登录行为时才要求升级客户端实现。
-- 发布结构与文件交付由 NDN 更新链路负责；AICC 不重复实现文件下载、验签、完整性校验或 activation。
+- 订阅只交付 metadata 文件；Provider Instance 的名称、`base_url`、凭据、区域、账号、协议选择和 custom Provider 的实例规则体属于 AICC settings，不走订阅。
+- discovery 得到的模型列表、availability、实时价格和 health 是实例级动态事实，不写进 metadata。
+- 管理员层、分配给用户的策略组、用户层、App 和会话的路由配置，以及 Credit 价目表，都是本机数据，不走订阅。订阅只改变路由的“默认”层（[aicc_router.md](aicc_router.md) §11.2）。
+- 只有 API 类型和协议客户端升级需要发版本；新 Provider 复用已注册的协议客户端时，靠 metadata 更新即可上线。
 
-## 2. 发布路径
+## 2. AICC 的配置项
 
-```text
-/aicc/provider-catalog/index.json
-/aicc/provider-catalog/v2/manifest-<revision_seq>.json
-/aicc/provider-catalog/v2/model-drivers/<id>-<revision_seq>.json
-/aicc/provider-catalog/v2/provider-rules/<id>-<revision_seq>.json
-/aicc/provider-catalog/v2/known-providers/<id>-<revision_seq>.json
+命名空间 `aicc`。每个 `(kind, id)` 是一个配置项，整项覆盖，不做字段合并。
+
+| kind | 仓库目录 | id 字段 | 预装 |
+| --- | --- | --- | --- |
+| `model_driver` | `driver_metadata/models/*.model.json` | `model_driver_id` | 是 |
+| `provider_rules` | `driver_metadata/providers/*.provider.json` | `provider_profile_id` | 是 |
+| `provider_pricing` | `driver_metadata/pricing/*.pricing.json` | `provider_profile_id` | **否** |
+| `known_provider` | `driver_metadata/known-providers/*.known-provider.json` | `catalog_id` | 是 |
+| `logical_tree` | `driver_metadata/logical-tree/default.logical-tree.json` | `catalog_id`（`default`） | 是 |
+
+目录与 kind 的对应写在 `driver_metadata/feed.layout.json`，`config-feed` 工具和 AICC 都读它。catalog 文件里没有 `revision_seq`；一项的版本就是它的 `iat`。
+
+价格项不预装：系统第一次拉取到官方订阅之后才有比例价，装了旧版本也不会用上旧版本里过时的价格。价格的来源顺序见 [provider_pricing_sources.md](provider_pricing_sources.md)。
+
+## 3. 生效配置怎样合成
+
+AICC 把四类输入交给 `config_feed`：
+
+1. **预装版本**：编译进二进制的仓库文件（不含价格项），每项的 `iat` 来自锁文件 `driver_metadata/feed.lock.json`。它是一份已经合成好的配置，不受信用影响。
+2. **远端快照**：从订阅源取到、按信用表验签通过的发布者快照。信用只在合成时起作用。
+3. **本机目录**：节点上的 `etc/aicc/driver_metadata/local/{models,providers,pricing,known-providers,logical-tree}/*.json`，信用 900。
+4. **system-config**：key `services/aicc/driver_metadata`（`{"schema_version":1,"model_drivers":[],"provider_rules":[],"provider_pricing":[],"known_providers":[],"logical_trees":[]}`），信用 1000。
+
+合成规则（远端按 `(信用, iat)` 选、再和预装比 `iat`、本机两层在最上面）见 [config_feed.md](../arch/config_feed.md) §5。合成结果先由 AICC 校验：每一项能按自己的 kind 解析、`id` 一致、`schema_version` 是本二进制支持的；整份结果能建出 `CatalogSnapshot`，并且用当前库存能建出 `ModelRegistry`。校验不过的输入不被采用，生效配置不变。
+
+本机两层的变化不做文件监听：改完后调 `service.reload_settings`，它会先重读两层（`reload_local`）再重建运行时。
+
+## 4. 预装版本与锁文件
+
+- 仓库里的 `driver_metadata/` 是唯一事实源；发布文件夹和预装版本都由它生成。云端热修也必须先提交到仓库。
+- 改了任何 metadata 文件后运行（在 `src/` 下）：
+
+  ```bash
+  cargo run -p config_feed --bin config-feed -- lock frame/aicc/driver_metadata
+  ```
+
+  内容变了的项得到新的 `iat`，没变的沿用。`cargo test -p aicc` 里的 `the_lock_file_matches_the_metadata_directory` 会在忘记 lock 时失败；运行时锁文件与内容不符时 AICC 拒绝启动。
+- 二进制升级后，预装里只有真正改过的项 `iat` 变新，所以它们会盖过旧的云端项，没改过的项不会盖掉更新的云端热修。
+
+## 5. 发布
+
+发布在 BuckyOS 之外：buckyos.org 上用 `cyfs-dir` 发布一个静态文件夹，是单独的运维工作。仓库只提供工具：
+
+```bash
+cargo run -p config_feed --bin config-feed -- build frame/aicc/driver_metadata --channel stable --out <feed_root>
+cargo run -p config_feed --bin config-feed -- sign <feed_root> --namespace aicc --channel stable --key <pem> --kid <kid> --publisher <did>
+cargo run -p config_feed --bin config-feed -- verify <feed_root> --trust <信用表文件>
 ```
 
-发布顺序固定为：catalog 内容文件、manifest、index。Index 最后更新，客户端不得扫描目录猜测最新版本。这里没有 `pricing/` 路径；渠道静态价格及条件计价规则只包含在 Provider Rules 顶层 `model_pricing` 中，与技术规则独立匹配。
+签名前跑一次 `cargo test -p aicc`（含三组快照测试）。文件夹结构和 `cyfs-dir` 配置见 [config_feed.md](../arch/config_feed.md) §8，本机测试方法见 §9。
 
-## 3. Index
+## 6. `generation` 与 Provider 库存收敛
 
-Index 格式为 `buckyos.aicc.provider-catalog-index`，至少包含：
+- `metadata_target_seq` 就是 `config_feed` 的 `generation`：合成后的内容变了才加 1，订阅更新、二进制升级带来的预装变化、本地覆盖变化和信用调整后的那次合成都会推进它。
+- `generation` 的起点高于库存里已有的 `metadata_applied_seq`：AICC 启动时把“所有库存 `metadata_applied_seq` 的最大值 + 1”作为 `generation_floor` 交给组件，所以重建状态后旧库存不会被当成已收敛。
+- `generation` 变化后，每个 Provider 用新 metadata 重建库存：
+  - 沿用 Provider 最近一次 discovery 返回的模型列表，不再联网 discovery；discovery 只按 Provider 自己的定时器运行。进程刚启动、还没有 discovery 结果（例如启动时 Provider 不可达、用了库存 LKGS）时，才在收敛时联网取一次。只从 catalog 得出模型列表的 Provider 直接按新 catalog 计算。
+  - 除逻辑树以外的配置项都没变（只改了 `logical_tree`）时，不重建库存，只把已收敛的库存标记为已应用新的 `generation`，然后重建 `ModelRegistry`。
+- 收敛失败或没跟上的 Provider 继续用旧库存参与路由（“Provider 不可用不影响默认路由”），状态里能看到它落后的序号和失败原因；只有新 metadata 明确不再包含的模型（以及不再允许的 preset）从路由里移除。启动时从未建出库存的 Provider 仍然不可路由。
+- 有 Provider 落后时，AICC 按 30 秒起、翻倍、最长 30 分钟的退避再收敛，不等下一次更新事件。
 
-- `index_version: 2`；
-- 严格递增的 `index_revision_seq`；
-- `tracks[]`：可投放版本列表。
+## 7. 管理接口
 
-每个 track 至少声明：
+AICC（`/kapi/aicc`）：
 
-- manifest 的 `revision_seq`；
-- manifest 的 path 和对象身份；
-- `match: MatchRule`，字符串简写匹配客户端版本；需要联合版本、更新通道或灰度分组时才使用对象；
-- `required_features`；
-- 可选更新通道和灰度分组条件包含在 `match` 对象中。
-
-`MatchRule` 统一遵循 [match_rule.md](match_rule.md)。单一客户端版本范围保持简写，例如 `"2.2.*"`；多维投放才写成 `{ "client_version": "2.2.*", "update_channel": "stable", "rollout_group": "cn-*" }`，不为普通发布强制填写多层条件对象。
-
-云更新服务可以给不同客户端版本、更新通道或灰度分组配置不同 track。NDN 更新链路只能选择与本机客户端兼容的目标，不兼容或包含未知 required feature 的 track 必须拒绝。
-
-## 4. Manifest
-
-Manifest 格式为 `buckyos.aicc.provider-catalog-manifest`，描述一个完整可用的云来源发布版本，至少包含：
-
-- `protocol_version: 2`；
-- 全局唯一、严格递增且不可复用的 `revision_seq`；
-- 与 index track 一致的客户端兼容范围和 `required_features`；
-- `files[]`：`catalog_kind`、`catalog_id`、path、schema version、对象 revision 和对象身份；
-- `tombstones[]`：从完整 cloud 发布集合中删除的 catalog kind/id 及其 revision。
-
-`catalog_kind` 只允许 `model_driver`、`provider_rules`、`known_provider`。`catalog_kind + catalog_id` 在 manifest 内唯一；未变化文件可以保持自己的 revision 和对象身份，删除必须使用 tombstone。Manifest 指向的三类文件合起来构成该 `revision_seq` 的完整云来源文件集合，而不是机器最终生效的全部 metadata。Tombstone 从云来源删除对应身份；若低优先级来源仍有同一身份，该文件会在下一次来源选择时重新显现。
-
-## 4.1 来源选择
-
-AICC 构建 catalog snapshot 时，按 `(catalog_kind, catalog_id)` 独立选择文件，来源优先级固定为：
-
-```text
-system-config > local > cloud > builtin
-```
-
-同一身份只启用最高优先级来源中的完整 JSON 文件，不做字段、数组、规则或默认值合并。高优先级来源中没有某个身份时，继续使用低优先级来源中的该身份；因此 cloud 更新 OpenAI 不会使 builtin MiniMax 失效。最终生效集合是逐身份选择结果的并集，再对整个集合执行 schema、唯一性和跨 catalog 引用校验。
-
-Provider Profile ID 和 Model Driver ID 都是开放命名空间，不是客户端内置枚举。有效 snapshot 中新增的 Known Provider 必须进入 Provider catalog，并由运行时装配为配置型 Provider；不得因 ID 未出现在客户端源码中而忽略。配置型 Provider 使用 Known Provider 声明的已注册 Adapter 执行标准 discovery，并合并 Provider Rules `models[]` 与 `metadata_drivers` 明确引用的 Model Driver exact `models[]` 形成失败时的静态 inventory；Provider Rules 的显式 `exclude` 优先。客户端中已有专用行为实现的 Profile 只能覆盖其 discovery 差异、认证或任务状态机，不能形成阻止其它 Profile 加载的白名单。
-
-来源选择是 metadata source manager 的内部职责。builtin 由该管理模块集中编译嵌入；cloud、local 和 system-config 的具体路径或 key 只对统一 loader 及负责改变相应来源的管理模块可见。Service、Provider、Routing、Execution 等消费者只能读取 metadata source manager 发布的有效 `CatalogSnapshot`，不得接收四层文件集合或自行执行来源选择。
-
-Known Provider 的选择身份是 `catalog_id`。一个文件内包含多个 `providers[]` 时，该文件整体是原子覆盖单元；需要独立更新的 Provider 应使用独立且稳定的 catalog ID/文件。
-
-## 5. 发布文件内容
-
-### 5.1 Model Driver
-
-路径：`v2/model-drivers/<model_driver_id>-<revision_seq>.json`。
-
-内容定义原厂模型的静态技术语义，包括 API type、capability、家族、版本规则、variant 和逻辑挂载。不得包含 `model_pricing`、兜底成本估值、Provider endpoint、认证、渠道 operation、请求参数或实例动态状态。价格缺失不能由模型语义补齐。
-
-### 5.2 Provider Rules
-
-路径：`v2/provider-rules/<provider_profile_id>-<revision_seq>.json`。
-
-内容定义渠道模型到原厂 Model Driver/ModelUID 的映射，以及 operation、provider options、request rules、能力收窄、价格和条件计价规则。已确认适用于渠道的价格使用顶层 `model_pricing[].pricing`，不使用独立 `pricing_ref` 或 Pricing Catalog；缺失时保持 unknown，不发布 Model Driver 兜底价。2026-09-25 已清理 builtin Model Driver 价格配置，运行时拒绝该字段与删除 fallback 尚待实现。
-
-每个官方支持的 Provider 厂商都必须有独立 Provider Rules 文件，包括内置专用 Provider；发布文件必须包含本协议要求的完整 catalog envelope、身份和 revision。特殊 dialect 的常量、参数差异和能力限制也应优先放在这里；只有无法由受限 schema 安全表达的执行逻辑进入代码。
-
-未被官方 catalog 收录的小型 Provider 或用户自建代理不要求产生伪官方发布文件。用户明确选择兼容协议族后，AICC 为该 `custom` Provider 使用空规则体 `{}`：保留 discovery 返回的原始模型名，在当前全部 Model Driver 中唯一匹配 origin identity，不应用任何渠道改名规则。
-
-### 5.3 Known Provider
-
-路径：`v2/known-providers/<catalog_id>-<revision_seq>.json`。
-
-内容定义已知服务商的 typed 默认值，包括 `provider_profile_id`、显示名称、默认 `base_url`、`protocol_adapter_id`、`discovery_behavior_id`、可选的动态登录/连接 behavior ID、可选 `provider_rules_id`、默认 credential、credential variants、connection schema 和区域 URL；UI hints 只能承载展示信息。behavior ID 必须由客户端 registry 注册，未知 ID fail closed；它不能修改已经存在的 Provider Instance 私有配置。
-
-## 6. 版本兼容与防回退
-
-- 每个完整发布版本使用 manifest 中全局唯一且严格递增的 `revision_seq`；允许跳号，不允许复用序列或覆盖同序列内容。
-- 本机已接受的 `metadata_target_seq` 是持久高水位。NDN 只能接受更大的兼容 manifest `revision_seq`；更小序列必须拒绝，相同序列但内容不同视为发布冲突。
-- 云端可以同时保留多个 track：旧客户端取得其兼容轨道上的最新版本，新客户端可以取得使用新 schema/feature 的更高版本。
-- 云端修改某组客户端的目标时，新目标仍必须高于该客户端本机水位。恢复旧内容必须把旧内容重新发布为更高序列的新版本，不能通过普通更新降低序列。
-
-兼容性选择、发布文件校验和防回退由 NDN 更新链路保证。AICC 不重复验证 NDN 已交付文件的签名、ObjId、digest、manifest、兼容范围或版本水位；保证不足时应向 NDN 提交 bug。
-
-## 7. 更新时序
-
-```text
-读取 index，并按客户端版本/通道/灰度分组选择兼容且 revision_seq 更高的 manifest
-  -> 下载并校验 manifest 指定的完整云来源 catalog 文件集合
-  -> 原子替换当前云来源文件并确认新文件已可供 Provider 应用
-  -> 发布 metadata_target_seq = manifest.revision_seq
-  -> 收到下一次 AICC 推理请求，或进入任一 Provider Instance 定时库存刷新
-  -> 按 system-config > local > cloud > builtin 对每个 catalog 身份做整文件选择
-  -> 加载本轮有效 metadata snapshot
-  -> 收敛所有 applied_seq != target_seq 的 Provider inventory
-  -> 每个 Provider 真正完成库存刷新后提交 applied_seq = 本次捕获的 target_seq
-  -> 继续原推理或定时库存刷新
-```
-
-在 manifest 和全部 catalog 文件下载、校验、替换完成并已可供 Provider 应用之前，NDN 不得推进 `metadata_target_seq`。任一步失败时保持原文件和原目标序列；只有新文件就绪后才提交 `metadata_target_seq = manifest.revision_seq`。
-
-`metadata_target_seq` 持续存在且只递增，不在应用完成后清除。是否完成应用由各 Provider 的 `metadata_applied_seq` 与当前目标是否相等判断。
-
-## 8. NDN 更新链路责任
-
-- 读取并验证 index、所选 track、manifest 和 manifest 指定的完整云来源文件集合；
-- 根据客户端版本、更新通道和灰度分组选择兼容 track；
-- 检查 manifest `revision_seq` 高于本机已接受水位；没有更高兼容版本时保持现状；
-- 保证云来源文件可信、内容完整、版本匹配且集合可用；跨来源引用在 AICC 形成有效集合后校验；
-- 替换当前云来源文件集合并确认新文件可供 Provider 加载；
-- 仅在文件就绪后发布 `metadata_target_seq = manifest.revision_seq`。
-
-版本不兼容、序列未前进，或下载、校验、替换、就绪确认任一步失败时，都不得推进目标序列。签名、ObjId、digest、断点续传、具体替换方法和失败恢复属于 NDN 实现；本协议只固定发布结构及交付结果。
-
-## 9. AICC 触发时机
-
-以下两个入口在执行自身逻辑前读取 `metadata_target_seq`：
-
-- 推理请求进入路由和 Provider 选择前；
-- 任一具体 Provider Instance 开始定时库存刷新时。
-
-任一入口发现至少一个 Provider 的 `metadata_applied_seq` 与目标不一致时，都启动同一个全局收敛过程。定时任务只提供触发机会，不能把更新范围缩小为当前 Provider。
-
-Provider Instance 停止、禁用、删除、被 reload 替换或随 AICC 服务退出时，必须向其库存刷新定时任务循环发送 `Stop` 事件并等待优雅退出。循环收到停止事件后不得再发起新的定时探测或 metadata 收敛，也不得在实例停止后提交迟到结果；这只关闭该实例的定时触发源，不改变其它入口触发时“统一处理全部序列落后 Provider 库存”的范围。
-
-## 10. Provider 库存收敛
-
-全局收敛先以本次捕获的云目标序列解析四个来源，加载对应的完整有效 metadata snapshot，再遍历所有 Provider：
-
-1. 读取 Provider 当前 `metadata_applied_seq` 和已保存的 provider model 列表。
-2. 获取本轮可用的 provider model 列表：定时刷新触发的 Provider 使用刚探测的列表，其它 Provider 可以使用已保存列表。
-3. 若 `metadata_applied_seq != metadata_target_seq`，把本次捕获的目标临时记录为 `metadata_updating_seq`。
-4. 使用同一完整 metadata snapshot 重建该 Provider inventory。
-5. 真正完成库存刷新后，原子提交新 inventory 和 `metadata_applied_seq = metadata_updating_seq`，再清除临时值。
-6. 未完成或失败时保持该 Provider 原 inventory 和 `metadata_applied_seq`，不得把目标序列记为已应用；后续触发仍会发现不一致并重试。
-
-`metadata_updating_seq` 不是已应用状态。若刷新期间 NDN 又推进目标序列，本轮只提交自己开始时捕获的序列；完成后它仍与新目标不一致，下一轮继续收敛，不能把新目标误记为已应用。
-
-新建 Provider 没有旧库存时，首次 discovery 必须捕获当前目标序列，并把首份 inventory 与对应 `metadata_applied_seq` 一起提交。
-
-## 11. 无事实更新的探测
-
-Provider 定时库存刷新时，同时比较 provider model 列表和 metadata 序列：
-
-| model 列表 | `metadata_applied_seq` 与目标 | 行为 |
+| 方法 | 权限 | 内容 |
 | --- | --- | --- |
-| 未变化 | 相同 | 仅完成连通性/健康探测，不重建或重写 inventory |
-| 已变化 | 相同 | 按新 model 列表更新该 Provider inventory，序列保持不变 |
-| 未变化 | 不同 | 必须按目标 metadata 重建 inventory，并在成功后推进 `metadata_applied_seq` |
-| 已变化 | 不同 | 使用新 model 列表和目标 metadata 重建 inventory，并在成功后推进 `metadata_applied_seq` |
+| `metadata_feed.status` | 读 AICC 信息 | `generation`；`feed` 为组件的 `FeedStatus`（各订阅地址、各发布者、冲突、最近的合成错误）；`providers` 为每个 Provider 的 `metadata_applied_seq`、是否可路由和最近错误 |
+| `metadata_feed.check_now` | 写 AICC settings（管理员） | 立刻拉取并合成一次（也用于让信用调整立刻生效），返回 `CheckReport` 和新的状态 |
+| `metadata_items.list` | 读 AICC 信息 | 生效配置的每一项：kind、id、obj_id、`iat`、来源（预装 / 发布者 / 本机层）、信用、被它遮住的候选 |
 
-因此，列表未变化不能替代 metadata 序列比较；只有“列表未变化且序列相同”才是真正的 no-op probe。
+`routing.usecases` 的返回带 `default_tree`：默认层的逻辑树来自预装、哪个发布者还是本机覆盖，以及发布时间。
 
-## 12. 全局一致性与并发
+信用表（`system/publisher_trust`）和订阅地址（`system/config_feed/sources`）是 Zone 级系统配置，不在 AICC 里改，由 control_panel 读写，Desktop 在“设置”里提供管理页。旧的 `driver_metadata_update.get/set` 和 key `services/aicc/driver_metadata_update` 已删除。
 
-- 一次收敛使用同一个已捕获 `target_seq` 和完整 metadata snapshot。
-- 必须遍历所有序列落后的 Provider，不能先预测本次调用会命中哪个 Provider。
-- 并发触发合并为一个刷新执行者；其它请求等待结果或复用已完成结果。
-- 推理进入路由前，所有参与路由的 Provider 必须已收敛到本次捕获的目标序列。
-- 某个 Provider 失败时保持其原 inventory 和旧 `metadata_applied_seq`，记录可诊断错误，不得把目标序列或部分刷新结果标记为成功。
+## 8. 非目标
 
-## 13. 非目标
-
-AICC 不负责 NDN 文件二次验签、下载缓存、candidate/activation、按请求加载部分 metadata，或为 metadata 另建后台定时更新任务。AICC 也不维护独立 Pricing Catalog；静态价格规则属于 Provider Rules。云端 track 配置、客户端兼容匹配和防回退高水位属于 NDN 更新链路。
+- 不做字段级合并、不做撤销：要作废一项就发修正版，紧急情况用本机覆盖或调低发布者信用。
+- 不做灰度分组，不读 `BUCKYOS_UPDATE_CHANNEL` / `BUCKYOS_ROLLOUT_GROUP`；通道只在订阅地址的路径里。
+- 不上报更新状态。
+- 不做汇率换算；Provider 用什么币种就显示什么币种。

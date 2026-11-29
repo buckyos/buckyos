@@ -105,8 +105,9 @@ pub mod ai_methods {
     pub const PROVIDER_DELETE: &str = "provider.delete";
     pub const PROVIDER_REFRESH_MODELS: &str = "provider.refresh_models";
     pub const MODELS_LIST: &str = "models.list";
-    pub const DRIVER_METADATA_UPDATE_GET: &str = "driver_metadata_update.get";
-    pub const DRIVER_METADATA_UPDATE_SET: &str = "driver_metadata_update.set";
+    pub const METADATA_FEED_STATUS: &str = "metadata_feed.status";
+    pub const METADATA_FEED_CHECK_NOW: &str = "metadata_feed.check_now";
+    pub const METADATA_ITEMS_LIST: &str = "metadata_items.list";
 
     pub fn is_ai_method(method: &str) -> bool {
         matches!(
@@ -165,8 +166,9 @@ pub mod ai_methods {
                 | PROVIDER_DELETE
                 | PROVIDER_REFRESH_MODELS
                 | MODELS_LIST
-                | DRIVER_METADATA_UPDATE_GET
-                | DRIVER_METADATA_UPDATE_SET
+                | METADATA_FEED_STATUS
+                | METADATA_FEED_CHECK_NOW
+                | METADATA_ITEMS_LIST
         ) || crate::policy_methods::is_policy_method(method)
             || crate::routing_methods::is_usecase_method(method)
             || crate::api_token_methods::is_api_token_method(method)
@@ -781,34 +783,25 @@ mod canonical_contract_tests {
     }
 
     #[test]
-    fn metadata_view_exposes_target_and_per_provider_applied_sequences() {
-        let view = DriverMetadataUpdateView {
-            enabled: true,
-            source_url: Some("ndn://metadata.example/aicc".to_string()),
-            source_configured: true,
-            interval_secs: 900,
-            metadata_target_seq: 42,
-            providers: vec![DriverMetadataProviderStatus::new("openai-main", 41)],
-            status: DriverMetadataUpdateStatus::Updating,
-            active_revision: Some(42),
-            last_attempt_at_ms: None,
-            last_success_at_ms: None,
-            last_error: None,
-            consecutive_failures: 0,
+    fn metadata_feed_status_rejects_unknown_fields() {
+        let status = MetadataFeedStatus {
+            generation: 42,
+            feed: json!({"namespace": "aicc"}),
+            providers: vec![MetadataProviderStatus {
+                provider_instance_name: "openai-main".to_string(),
+                metadata_applied_seq: 41,
+                routable: true,
+                last_error: None,
+            }],
         };
-        let value = serde_json::to_value(&view).unwrap();
-        assert_eq!(value["metadata_target_seq"], 42);
+        let value = serde_json::to_value(&status).unwrap();
         assert_eq!(value["providers"][0]["metadata_applied_seq"], 41);
         assert_eq!(
-            serde_json::from_value::<DriverMetadataUpdateView>(value).unwrap(),
-            view
+            serde_json::from_value::<MetadataFeedStatus>(value).unwrap(),
+            status
         );
-        assert!(serde_json::from_value::<DriverMetadataUpdateView>(json!({
-            "enabled": true,
-            "source_configured": true,
-            "interval_secs": 900,
-            "status": "updating",
-            "consecutive_failures": 0
+        assert!(serde_json::from_value::<MetadataFeedStatus>(json!({
+            "generation": 1, "feed": {}, "providers": [], "metadata_target_seq": 1
         }))
         .is_err());
     }
@@ -4626,7 +4619,8 @@ pub struct ProviderCatalogEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderCatalogResponse {
-    pub catalog_revision: u64,
+    /// The metadata generation the catalog belongs to.
+    pub generation: u64,
     #[serde(default)]
     pub providers: Vec<ProviderCatalogEntry>,
 }
@@ -5168,6 +5162,10 @@ pub struct ProviderInstanceRules {
     /// live discovery response are never filtered by this list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_inventory_models: Option<BTreeSet<String>>,
+    /// The currency this instance is billed in, required when the Provider's
+    /// price basis gives it several; without it such ratio prices are unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement_currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -5443,118 +5441,63 @@ pub struct CancelResponse {
     pub accepted: bool,
 }
 
+/// Requests without parameters: `metadata_feed.status`,
+/// `metadata_feed.check_now`, `metadata_items.list`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct DriverMetadataUpdateGetReq {}
+pub struct MetadataFeedReq {}
 
-impl DriverMetadataUpdateGetReq {
+impl MetadataFeedReq {
     pub fn new() -> Self {
         Self {}
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
         serde_json::from_value(value).map_err(|error| {
-            RPCErrors::ParseRequestError(format!(
-                "Failed to parse DriverMetadataUpdateGetReq: {}",
-                error
-            ))
+            RPCErrors::ParseRequestError(format!("Failed to parse MetadataFeedReq: {}", error))
         })
     }
 }
 
+/// How far one Provider's inventory has caught up with the effective
+/// metadata (`generation`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct DriverMetadataUpdateSetReq {
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interval_secs: Option<u64>,
-}
-
-impl DriverMetadataUpdateSetReq {
-    pub fn new(enabled: bool, source_url: Option<String>, interval_secs: Option<u64>) -> Self {
-        Self {
-            enabled,
-            source_url,
-            interval_secs,
-        }
-    }
-
-    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
-        serde_json::from_value(value).map_err(|error| {
-            RPCErrors::ParseRequestError(format!(
-                "Failed to parse DriverMetadataUpdateSetReq: {}",
-                error
-            ))
-        })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DriverMetadataUpdateStatus {
-    Disabled,
-    Idle,
-    Updating,
-    Healthy,
-    Degraded,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DriverMetadataProviderStatus {
+pub struct MetadataProviderStatus {
     pub provider_instance_name: String,
     pub metadata_applied_seq: u64,
-}
-
-impl DriverMetadataProviderStatus {
-    pub fn new(provider_instance_name: impl Into<String>, metadata_applied_seq: u64) -> Self {
-        Self {
-            provider_instance_name: provider_instance_name.into(),
-            metadata_applied_seq,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DriverMetadataUpdateView {
-    pub enabled: bool,
-    #[serde(default)]
-    pub source_url: Option<String>,
-    pub source_configured: bool,
-    pub interval_secs: u64,
-    pub metadata_target_seq: u64,
-    pub providers: Vec<DriverMetadataProviderStatus>,
-    pub status: DriverMetadataUpdateStatus,
-    #[serde(default)]
-    pub active_revision: Option<u64>,
-    #[serde(default)]
-    pub last_attempt_at_ms: Option<u64>,
-    #[serde(default)]
-    pub last_success_at_ms: Option<u64>,
-    #[serde(default)]
+    pub routable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    pub consecutive_failures: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DriverMetadataRuntimeApply {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh_scheduled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+/// `metadata_feed.status`: the AICC namespace of the configuration
+/// subscription (doc/arch/config_feed.md) and the Providers' convergence.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataFeedStatus {
+    pub generation: u64,
+    /// `config_feed::FeedStatus`: sources, publishers, conflicts, errors.
+    pub feed: Value,
+    pub providers: Vec<MetadataProviderStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DriverMetadataUpdateSetResponse {
-    pub ok: bool,
-    pub settings_revision: u64,
-    pub settings: DriverMetadataUpdateView,
-    pub runtime_apply: DriverMetadataRuntimeApply,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataFeedCheckNowResponse {
+    /// `config_feed::CheckReport`.
+    pub report: Value,
+    pub status: MetadataFeedStatus,
+}
+
+/// `metadata_items.list`: every item of the effective configuration with
+/// its origin (`config_feed::ItemSummary`: kind, id, obj_id, iat, origin,
+/// trust, shadowed candidates).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataItemsListResponse {
+    pub generation: u64,
+    pub items: Vec<Value>,
 }
 
 impl CancelResponse {
@@ -6422,64 +6365,47 @@ impl AiccClient {
         })
     }
 
-    pub async fn get_driver_metadata_update(
+    async fn call_metadata_feed<R: serde::de::DeserializeOwned>(
         &self,
-    ) -> std::result::Result<DriverMetadataUpdateView, RPCErrors> {
-        match self {
+        method: &str,
+    ) -> std::result::Result<R, RPCErrors> {
+        let result = match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
-                handler.handle_driver_metadata_update_get(ctx).await
+                match method {
+                    ai_methods::METADATA_FEED_STATUS => {
+                        json!(handler.handle_metadata_feed_status(ctx).await?)
+                    }
+                    ai_methods::METADATA_FEED_CHECK_NOW => {
+                        json!(handler.handle_metadata_feed_check_now(ctx).await?)
+                    }
+                    _ => json!(handler.handle_metadata_items_list(ctx).await?),
+                }
             }
-            Self::KRPC(client) => {
-                let request = DriverMetadataUpdateGetReq::new();
-                let request = serde_json::to_value(request).map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Failed to serialize DriverMetadataUpdateGetReq: {}",
-                        error
-                    ))
-                })?;
-                let result = client
-                    .call(ai_methods::DRIVER_METADATA_UPDATE_GET, request)
-                    .await?;
-                serde_json::from_value(result).map_err(|error| {
-                    RPCErrors::ParserResponseError(format!(
-                        "Failed to parse driver metadata update view: {}",
-                        error
-                    ))
-                })
-            }
-        }
+            Self::KRPC(client) => client.call(method, json!(MetadataFeedReq::new())).await?,
+        };
+        serde_json::from_value(result).map_err(|error| {
+            RPCErrors::ParserResponseError(format!("Failed to parse {method} response: {error}"))
+        })
     }
 
-    pub async fn set_driver_metadata_update(
+    pub async fn metadata_feed_status(&self) -> std::result::Result<MetadataFeedStatus, RPCErrors> {
+        self.call_metadata_feed(ai_methods::METADATA_FEED_STATUS)
+            .await
+    }
+
+    pub async fn metadata_feed_check_now(
         &self,
-        request: DriverMetadataUpdateSetReq,
-    ) -> std::result::Result<DriverMetadataUpdateSetResponse, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                let ctx = RPCContext::default();
-                handler
-                    .handle_driver_metadata_update_set(request, ctx)
-                    .await
-            }
-            Self::KRPC(client) => {
-                let request = serde_json::to_value(request).map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Failed to serialize DriverMetadataUpdateSetReq: {}",
-                        error
-                    ))
-                })?;
-                let result = client
-                    .call(ai_methods::DRIVER_METADATA_UPDATE_SET, request)
-                    .await?;
-                serde_json::from_value(result).map_err(|error| {
-                    RPCErrors::ParserResponseError(format!(
-                        "Failed to parse driver metadata update set response: {}",
-                        error
-                    ))
-                })
-            }
-        }
+    ) -> std::result::Result<MetadataFeedCheckNowResponse, RPCErrors> {
+        self.call_metadata_feed(ai_methods::METADATA_FEED_CHECK_NOW)
+            .await
+    }
+
+    pub async fn metadata_items_list(
+        &self,
+    ) -> std::result::Result<MetadataItemsListResponse, RPCErrors> {
+        self.call_metadata_feed(ai_methods::METADATA_ITEMS_LIST)
+            .await
     }
 }
 
@@ -6958,22 +6884,30 @@ pub trait AiccHandler: Send + Sync {
         ))
     }
 
-    async fn handle_driver_metadata_update_get(
+    async fn handle_metadata_feed_status(
         &self,
         _ctx: RPCContext,
-    ) -> std::result::Result<DriverMetadataUpdateView, RPCErrors> {
+    ) -> std::result::Result<MetadataFeedStatus, RPCErrors> {
         Err(RPCErrors::UnknownMethod(
-            ai_methods::DRIVER_METADATA_UPDATE_GET.to_string(),
+            ai_methods::METADATA_FEED_STATUS.to_string(),
         ))
     }
 
-    async fn handle_driver_metadata_update_set(
+    async fn handle_metadata_feed_check_now(
         &self,
-        _request: DriverMetadataUpdateSetReq,
         _ctx: RPCContext,
-    ) -> std::result::Result<DriverMetadataUpdateSetResponse, RPCErrors> {
+    ) -> std::result::Result<MetadataFeedCheckNowResponse, RPCErrors> {
         Err(RPCErrors::UnknownMethod(
-            ai_methods::DRIVER_METADATA_UPDATE_SET.to_string(),
+            ai_methods::METADATA_FEED_CHECK_NOW.to_string(),
+        ))
+    }
+
+    async fn handle_metadata_items_list(
+        &self,
+        _ctx: RPCContext,
+    ) -> std::result::Result<MetadataItemsListResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::METADATA_ITEMS_LIST.to_string(),
         ))
     }
 }
@@ -7126,18 +7060,17 @@ impl<T: AiccHandler> AiccServerHandler<T> {
                 let result = self.0.handle_helper_text_to_image(method_req, ctx).await?;
                 RPCResult::Success(json!(result))
             }
-            ai_methods::DRIVER_METADATA_UPDATE_GET => {
-                DriverMetadataUpdateGetReq::from_json(req.params)?;
-                let result = self.0.handle_driver_metadata_update_get(ctx).await?;
-                RPCResult::Success(json!(result))
+            ai_methods::METADATA_FEED_STATUS => {
+                MetadataFeedReq::from_json(req.params)?;
+                RPCResult::Success(json!(self.0.handle_metadata_feed_status(ctx).await?))
             }
-            ai_methods::DRIVER_METADATA_UPDATE_SET => {
-                let update_req = DriverMetadataUpdateSetReq::from_json(req.params)?;
-                let result = self
-                    .0
-                    .handle_driver_metadata_update_set(update_req, ctx)
-                    .await?;
-                RPCResult::Success(json!(result))
+            ai_methods::METADATA_FEED_CHECK_NOW => {
+                MetadataFeedReq::from_json(req.params)?;
+                RPCResult::Success(json!(self.0.handle_metadata_feed_check_now(ctx).await?))
+            }
+            ai_methods::METADATA_ITEMS_LIST => {
+                MetadataFeedReq::from_json(req.params)?;
+                RPCResult::Success(json!(self.0.handle_metadata_items_list(ctx).await?))
             }
             ai_methods::EMBEDDING_TEXT => RPCResult::Success(json!(
                 self.0

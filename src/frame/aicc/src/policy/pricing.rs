@@ -339,6 +339,10 @@ pub(crate) enum PinnedCreditKind {
     ProviderCost {
         currency: String,
         rate: f64,
+        /// Where the pinned Provider price came from, such as a ratio
+        /// price's basis entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_pricing: Option<crate::call::PricingOrigin>,
     },
     /// Only admitted with a zero coefficient; kept for the ledger.
     Unpriced,
@@ -382,7 +386,7 @@ impl PinnedCreditPrice {
             PinnedCreditKind::Credit { snapshot, .. } => {
                 snapshot.completion_cost(usage).map(|cost| cost.amount)
             }
-            PinnedCreditKind::ProviderCost { currency, rate } => provider_cost
+            PinnedCreditKind::ProviderCost { currency, rate, .. } => provider_cost
                 .filter(|cost| cost.currency.trim().eq_ignore_ascii_case(currency))
                 .map(|cost| cost.amount * rate),
         };
@@ -462,15 +466,19 @@ fn price_bounds(pricing: &Pricing) -> Option<BTreeMap<String, (f64, f64)>> {
     valid.then_some(bounds)
 }
 
-/// The candidate is known not to cost more than the original: both have the
-/// same billing dimensions and, per dimension, the candidate's highest unit
-/// price is at most the original's lowest, once both are in USD. An unknown
-/// price, a currency without a rate or mismatched dimensions is not proof.
-pub(crate) fn not_pricier(
-    candidate: &Pricing,
-    original: &Pricing,
-    to_usd: &dyn Fn(f64, &str) -> Option<f64>,
-) -> bool {
+/// The candidate is known not to cost more than the original: both are in
+/// the same currency, have the same billing dimensions and, per dimension,
+/// the candidate's highest unit price is at most the original's lowest.
+/// An unknown price, another currency or mismatched dimensions is not proof:
+/// prices are never converted between currencies.
+pub(crate) fn not_pricier(candidate: &Pricing, original: &Pricing) -> bool {
+    if !candidate
+        .currency
+        .trim()
+        .eq_ignore_ascii_case(original.currency.trim())
+    {
+        return false;
+    }
     let (Some(candidate_bounds), Some(original_bounds)) =
         (price_bounds(candidate), price_bounds(original))
     else {
@@ -483,12 +491,6 @@ pub(crate) fn not_pricier(
     }
     candidate_bounds.iter().all(|(dimension, (_, highest))| {
         let (lowest, _) = original_bounds[dimension];
-        match (
-            to_usd(*highest, &candidate.currency),
-            to_usd(lowest, &original.currency),
-        ) {
-            (Some(candidate), Some(original)) => candidate <= original + 1e-12,
-            _ => false,
-        }
+        *highest <= lowest + 1e-12
     })
 }

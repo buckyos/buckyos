@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
+const CONVERGENCE_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(30);
+const CONVERGENCE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ProviderMetadataState {
     pub metadata_applied_seq: u64,
@@ -188,6 +191,12 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         trigger: ConvergenceTrigger,
     ) -> Result<RuntimePreparedState, RuntimeError>;
 
+    /// Builds the registry `catalog` would give with the inventories held
+    /// now, without publishing anything.
+    async fn trial_registry(&self, _catalog: Arc<CatalogSnapshot>) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     async fn shutdown(&self);
 }
 
@@ -253,16 +262,18 @@ impl RuntimeBackend for ProviderRuntimeBackend {
     ) -> Result<RuntimePreparedState, RuntimeError> {
         let before_catalog_seq = self.manager.current_catalog().await.target_revision_seq();
         let before_registry = self.manager.registry().await;
-        let mut has_lagging_provider = false;
+        let mut lagging = BTreeSet::new();
         for instance in before_registry.list() {
             if instance.current_inventory().await.metadata_applied_seq != target_seq {
-                has_lagging_provider = true;
-                break;
+                lagging.insert(instance.config.provider_instance_name.clone());
             }
         }
-        let must_reconcile = before_catalog_seq != target_seq || has_lagging_provider;
+        let catalog_changed = before_catalog_seq != target_seq;
+        let must_reconcile = catalog_changed || !lagging.is_empty();
         let reports = if must_reconcile {
-            self.manager.reconcile_inventory(catalog.clone()).await
+            self.manager
+                .reconcile_inventory(catalog.clone(), (!catalog_changed).then_some(&lagging))
+                .await
         } else {
             Vec::new()
         };
@@ -292,24 +303,29 @@ impl RuntimeBackend for ProviderRuntimeBackend {
                 )
             })
             .collect();
+        // A Provider that has not caught up keeps routing on its last
+        // inventory (doc/aicc/aicc_router.md §9): only models the new
+        // metadata no longer knows leave the registry.
         let mut inventories = Vec::new();
         for instance in providers.list() {
             let inventory = &instance.inventory;
             let name = inventory.provider_instance_name.clone();
             let last_error = failures.get(&name).cloned();
-            let routable = inventory.metadata_applied_seq == target_seq && last_error.is_none();
             provider_metadata.insert(
                 name,
                 ProviderMetadataState {
                     metadata_applied_seq: inventory.metadata_applied_seq,
                     metadata_updating_seq: None,
-                    routable,
+                    routable: true,
                     last_error,
                 },
             );
-            if routable {
-                inventories.push(inventory.as_model_inventory());
-            }
+            let model_inventory = inventory.as_model_inventory();
+            inventories.push(if inventory.metadata_applied_seq == target_seq {
+                model_inventory
+            } else {
+                retain_known_models(&catalog, model_inventory)
+            });
         }
         let models = self.models.build(catalog.clone(), inventories).await?;
         Ok(RuntimePreparedState {
@@ -319,6 +335,17 @@ impl RuntimeBackend for ProviderRuntimeBackend {
             provider_metadata,
             changed: must_reconcile || trigger.provider_inventory_changed(),
         })
+    }
+
+    async fn trial_registry(&self, catalog: Arc<CatalogSnapshot>) -> Result<(), RuntimeError> {
+        let registry = self.manager.registry().await;
+        let providers = RuntimeProviderRegistry::capture(&registry).await;
+        let inventories = providers
+            .list()
+            .into_iter()
+            .map(|provider| retain_known_models(&catalog, provider.inventory.as_model_inventory()))
+            .collect();
+        self.models.build(catalog, inventories).await.map(drop)
     }
 
     async fn shutdown(&self) {
@@ -431,8 +458,8 @@ impl RuntimeState {
         inputs: Arc<dyn RuntimeInputs>,
         factory: Arc<dyn RuntimeFactory>,
     ) -> Result<Arc<Self>, RuntimeError> {
-        let target_seq = inputs.metadata_target_seq().await?;
-        let catalog = inputs.load_catalog(target_seq).await?;
+        let catalog = inputs.load_catalog().await?;
+        let target_seq = catalog.target_revision_seq();
         let prepared = factory
             .prepare(settings.settings.clone(), catalog, target_seq)
             .await?;
@@ -468,10 +495,11 @@ impl RuntimeState {
         let convergence_guard = self.convergence.clone().lock_owned().await;
         self.ensure_running()?;
         let current_generation = self.current.read().await.clone();
-        let target_seq = self.inputs.metadata_target_seq().await?;
+        self.inputs.reload_local().await?;
+        let catalog = self.inputs.load_catalog().await?;
+        let target_seq = catalog.target_revision_seq();
         self.observed_target_seq
             .store(target_seq, Ordering::Release);
-        let catalog = self.inputs.load_catalog(target_seq).await?;
         let prepared = self
             .factory
             .prepare(settings.settings.clone(), catalog, target_seq)
@@ -562,6 +590,35 @@ impl RuntimeState {
         self.converge(ConvergenceTrigger::MetadataRefresh).await
     }
 
+    /// Providers that did not catch up with the metadata are converged
+    /// again with exponential backoff, without waiting for the next update.
+    pub(crate) async fn retry_lagging_providers(self: Arc<Self>) {
+        let mut delay = CONVERGENCE_RETRY_INITIAL;
+        loop {
+            tokio::time::sleep(delay).await;
+            if self.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            if !self.has_lagging_providers().await {
+                delay = CONVERGENCE_RETRY_INITIAL;
+                continue;
+            }
+            if let Err(error) = self.metadata_refreshed().await {
+                log::warn!("AICC metadata convergence retry failed: {error}");
+            }
+            delay = if self.has_lagging_providers().await {
+                delay.saturating_mul(2).min(CONVERGENCE_RETRY_MAX)
+            } else {
+                CONVERGENCE_RETRY_INITIAL
+            };
+        }
+    }
+
+    async fn has_lagging_providers(&self) -> bool {
+        let snapshot = self.capture().await;
+        !lagging_providers(&snapshot, snapshot.metadata_target_seq).is_empty()
+    }
+
     async fn converge(
         &self,
         trigger: ConvergenceTrigger,
@@ -583,7 +640,8 @@ impl RuntimeState {
         concurrent_run_completed: bool,
     ) -> Result<Arc<RuntimeSnapshot>, RuntimeError> {
         let current = current_generation.snapshot.clone();
-        let target_seq = self.inputs.metadata_target_seq().await?;
+        let latest = self.inputs.load_catalog().await?;
+        let target_seq = latest.target_revision_seq();
         self.observed_target_seq
             .store(target_seq, Ordering::Release);
         if target_seq < current.metadata_target_seq {
@@ -613,7 +671,7 @@ impl RuntimeState {
             let catalog = if target_seq == current.metadata_target_seq {
                 current.catalog.clone()
             } else {
-                self.inputs.load_catalog(target_seq).await?
+                latest
             };
             current_generation
                 .backend
@@ -641,6 +699,14 @@ impl RuntimeState {
         });
         *self.current.write().await = replacement;
         Ok(snapshot)
+    }
+
+    pub(crate) async fn trial_registry(
+        &self,
+        catalog: Arc<CatalogSnapshot>,
+    ) -> Result<(), RuntimeError> {
+        let backend = self.current.read().await.backend.clone();
+        backend.trial_registry(catalog).await
     }
 
     pub(crate) async fn metadata_status(&self) -> MetadataStatus {
@@ -691,9 +757,35 @@ fn lagging_providers(snapshot: &RuntimeSnapshot, target_seq: u64) -> BTreeSet<St
     snapshot
         .provider_metadata
         .iter()
-        .filter(|(_, state)| state.metadata_applied_seq != target_seq)
+        .filter(|(_, state)| state.routable && state.metadata_applied_seq != target_seq)
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// An inventory built for older metadata, without the models (and presets)
+/// the current metadata no longer has.
+fn retain_known_models(
+    catalog: &CatalogSnapshot,
+    mut inventory: ModelProviderInventory,
+) -> ModelProviderInventory {
+    inventory.models.retain_mut(|model| {
+        if catalog
+            .resolve_model(&model.model_driver_id, &model.origin_model_id)
+            .is_err()
+        {
+            return false;
+        }
+        if let Some(llm) = catalog.llm_model(&model.model_driver_id, &model.origin_model_id) {
+            model.variants.retain(|variant| {
+                llm.semantics
+                    .supported_efforts
+                    .iter()
+                    .any(|effort| effort.variant().as_deref() == Some(&variant.name))
+            });
+        }
+        true
+    });
+    inventory
 }
 
 fn build_snapshot(
@@ -716,13 +808,6 @@ fn build_snapshot(
     for (name, provider) in &state.provider_metadata {
         if provider.metadata_updating_seq.is_some() {
             return Err(RuntimeError::CandidateStillUpdating(name.clone()));
-        }
-        if provider.routable && provider.metadata_applied_seq != target_seq {
-            return Err(RuntimeError::MixedCatalogRevision {
-                provider_instance_name: name.clone(),
-                applied: provider.metadata_applied_seq,
-                target: target_seq,
-            });
         }
     }
     for model in state.models.model_views() {
@@ -877,15 +962,12 @@ mod tests {
 
     #[async_trait]
     impl RuntimeInputs for TestInputs {
-        async fn metadata_target_seq(&self) -> Result<u64, SettingsError> {
-            Ok(self.target.load(Ordering::SeqCst))
+        async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, SettingsError> {
+            Ok(catalog(self.target.load(Ordering::SeqCst)))
         }
 
-        async fn load_catalog(
-            &self,
-            target_seq: u64,
-        ) -> Result<Arc<CatalogSnapshot>, SettingsError> {
-            Ok(catalog(target_seq))
+        async fn reload_local(&self) -> Result<(), SettingsError> {
+            Ok(())
         }
     }
 

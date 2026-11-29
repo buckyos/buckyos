@@ -16,6 +16,7 @@ pub(super) struct ProviderRuntime {
     commit_gate: RwLock<()>,
     refresh_lock: Mutex<()>,
     inventory: RwLock<Arc<ProviderInventorySnapshot>>,
+    last_discovery: RwLock<Option<ProviderDiscoverySnapshot>>,
     pub(super) health: RwLock<ProviderHealth>,
     stopped: AtomicBool,
     stop_tx: watch::Sender<bool>,
@@ -62,21 +63,36 @@ impl ProviderRuntime {
         }
     }
 
-    async fn build_candidate(&self) -> ProviderResult<ProviderInventoryCandidate> {
+    async fn build_candidate(
+        &self,
+        reuse_discovery: bool,
+    ) -> ProviderResult<ProviderInventoryCandidate> {
         if !self.is_current() {
             return Err(ProviderError::Stopped);
         }
         let candidate_seq = self.current_candidate_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let catalog = self.catalog.read().await.clone();
-        let credential = self.resolve_credential().await?;
-        let snapshot = self
-            .discovery
-            .discover(&DiscoveryContext {
-                profile: &self.profile,
-                instance: &self.config,
-                credential: &credential,
-            })
-            .await?;
+        let reused = if reuse_discovery {
+            self.last_discovery.read().await.clone()
+        } else {
+            None
+        };
+        let snapshot = match reused {
+            Some(snapshot) => snapshot,
+            None => {
+                let credential = self.resolve_credential().await?;
+                let snapshot = self
+                    .discovery
+                    .discover(&DiscoveryContext {
+                        profile: &self.profile,
+                        instance: &self.config,
+                        credential: &credential,
+                    })
+                    .await?;
+                *self.last_discovery.write().await = Some(snapshot.clone());
+                snapshot
+            }
+        };
         let inventory = InventoryBuilder::build_with_matcher(
             &self.profile,
             &self.config,
@@ -102,10 +118,17 @@ impl ProviderRuntime {
     ) -> ProviderResult<Arc<ProviderInventorySnapshot>> {
         let _refresh = self.refresh_lock.lock().await;
         let attempt_at_ms = now_ms()?;
-        let candidate = match self.build_candidate().await {
+        // Metadata reconciliation rebuilds from the Provider's last answer;
+        // discovery itself only runs on the Provider's own timer.
+        let reuse_discovery = matches!(trigger, ProviderRefreshTrigger::Reconciliation)
+            && !self.discovery.discovers_locally()
+            && self.last_discovery.read().await.is_some();
+        let candidate = match self.build_candidate(reuse_discovery).await {
             Ok(built) => built,
             Err(error) => {
-                self.record_failure(attempt_at_ms, &error).await;
+                if !reuse_discovery {
+                    self.record_failure(attempt_at_ms, &error).await;
+                }
                 self.publish_refresh_event(
                     trigger,
                     ProviderRefreshOutcome::Failed {
@@ -139,7 +162,7 @@ impl ProviderRuntime {
             || current.discovered_model_ids != candidate.inventory.discovered_model_ids;
         if changed {
             if let Err(error) = self.commit_candidate(&candidate, publish).await {
-                if !matches!(error, ProviderError::StaleCandidate) {
+                if !reuse_discovery && !matches!(error, ProviderError::StaleCandidate) {
                     self.record_failure(attempt_at_ms, &error).await;
                 }
                 self.publish_refresh_event(
@@ -165,8 +188,10 @@ impl ProviderRuntime {
                 }
             }
         }
-        self.record_success(attempt_at_ms, candidate.inventory.health)
-            .await?;
+        if !reuse_discovery {
+            self.record_success(attempt_at_ms, candidate.inventory.health)
+                .await?;
+        }
         let inventory = if changed {
             candidate.inventory.clone()
         } else {
@@ -181,6 +206,32 @@ impl ProviderRuntime {
             },
         );
         Ok(inventory)
+    }
+
+    /// The new metadata changed nothing an inventory is built from (only
+    /// the logical tree): the current inventory is marked as applied to it.
+    async fn restamp(self: &Arc<Self>) -> ProviderResult<Arc<ProviderInventorySnapshot>> {
+        let _refresh = self.refresh_lock.lock().await;
+        let catalog = self.catalog.read().await.clone();
+        let mut inventory = self.inventory.read().await.as_ref().clone();
+        inventory.metadata_applied_seq = catalog.target_revision_seq();
+        let candidate = ProviderInventoryCandidate {
+            provider_instance_name: self.config.provider_instance_name.clone(),
+            generation: self.generation,
+            candidate_seq: self.current_candidate_seq.fetch_add(1, Ordering::AcqRel) + 1,
+            catalog_revision_seq: catalog.target_revision_seq(),
+            inventory: Arc::new(inventory),
+        };
+        self.commit_candidate(&candidate, true).await?;
+        self.publish_refresh_event(
+            ProviderRefreshTrigger::Reconciliation,
+            ProviderRefreshOutcome::Committed {
+                changed: true,
+                inventory_revision: candidate.inventory.inventory_revision.clone(),
+                metadata_applied_seq: candidate.inventory.metadata_applied_seq,
+            },
+        );
+        Ok(candidate.inventory)
     }
 
     async fn commit_candidate(
@@ -652,6 +703,7 @@ impl ProviderRuntimeManager {
             commit_gate: RwLock::new(()),
             refresh_lock: Mutex::new(()),
             inventory: RwLock::new(Arc::new(placeholder)),
+            last_discovery: RwLock::new(None),
             health: RwLock::new(ProviderHealth::default()),
             stopped: AtomicBool::new(false),
             stop_tx,
@@ -730,7 +782,7 @@ impl ProviderRuntimeManager {
     ) -> ProviderResult<ProviderInventoryCandidate> {
         let runtime = self.runtime(provider_instance_name).await?;
         let _refresh = runtime.refresh_lock.lock().await;
-        runtime.build_candidate().await
+        runtime.build_candidate(false).await
     }
 
     #[cfg(test)]
@@ -771,25 +823,42 @@ impl ProviderRuntimeManager {
         }
     }
 
+    /// Rebuilds inventories for `catalog`: every instance, or only `only`.
     pub(crate) async fn reconcile_inventory(
         &self,
         catalog: Arc<CatalogSnapshot>,
+        only: Option<&BTreeSet<String>>,
     ) -> Vec<ProviderRefreshEvent> {
-        *self.catalog.write().await = catalog.clone();
-        let runtimes: Vec<_> = self.runtimes.lock().await.values().cloned().collect();
+        let previous = std::mem::replace(&mut *self.catalog.write().await, catalog.clone());
+        let inventory_inputs_unchanged = previous.inventory_fingerprint().is_some()
+            && previous.inventory_fingerprint() == catalog.inventory_fingerprint();
+        let runtimes: Vec<_> = self
+            .runtimes
+            .lock()
+            .await
+            .iter()
+            .filter(|(name, _)| only.is_none_or(|only| only.contains(*name)))
+            .map(|(_, runtime)| runtime.clone())
+            .collect();
         let mut results = Vec::with_capacity(runtimes.len());
         for runtime in runtimes {
-            let refreshed = match runtime
-                .discovery
-                .refresh_catalog(&catalog, &runtime.profile.provider_profile_id)
-                .await
-            {
-                Ok(()) => {
-                    runtime
-                        .refresh_once(true, ProviderRefreshTrigger::Reconciliation, true)
-                        .await
+            let up_to_date = runtime.inventory.read().await.metadata_applied_seq
+                == previous.target_revision_seq();
+            let refreshed = if inventory_inputs_unchanged && up_to_date {
+                runtime.restamp().await
+            } else {
+                match runtime
+                    .discovery
+                    .refresh_catalog(&catalog, &runtime.profile.provider_profile_id)
+                    .await
+                {
+                    Ok(()) => {
+                        runtime
+                            .refresh_once(true, ProviderRefreshTrigger::Reconciliation, true)
+                            .await
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
             };
             let outcome = match refreshed {
                 Ok(inventory) => ProviderRefreshOutcome::Committed {

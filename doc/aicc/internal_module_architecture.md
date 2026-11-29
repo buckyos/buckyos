@@ -20,7 +20,8 @@ SN 作为扩展 Provider 保留，但不计入本次 11 个首版内置 Provider
 - [provider_profile_schema.md](provider_profile_schema.md)：Provider Profile、Protocol Adapter、Provider Rules 和价格边界；
 - [match_rule.md](match_rule.md)：全局统一匹配规则；
 - [aicc_router.md](aicc_router.md)：模型目录、路由、调度和快照；
-- [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)：metadata 更新与 inventory 收敛时序。
+- [driver_metadata_update_protocol.md](driver_metadata_update_protocol.md)：metadata 更新与 inventory 收敛时序；
+- [config_feed.md](../arch/config_feed.md)：metadata 的签名订阅、信用表与合成规则。
 
 ## 1. 官方接口调研结论
 
@@ -74,11 +75,11 @@ HTTP/SSE/JSON/异步轮询基础设施
 
 未被官方 catalog 收录的 `custom` Provider 使用空 Provider Rules `{}`。用户显式选择的默认客户端只确定协议，实例同时带上同族对自定义开放的其余客户端；模型归属使用 discovery 返回的原始模型名，在全部 Model Driver 的 exact/pattern 规则中要求唯一命中。只有命中后才使用该 Driver defaults；不做渠道前后缀、alias 或其它隐式改名。Known Provider 的 origin mapping 不得泄漏给 `custom` Provider。
 
-Catalog loader 对 `builtin`、`cloud`、`local`、`system-config` 四个来源按 `(catalog_kind, catalog_id)` 做整文件选择，优先级为 `system-config > local > cloud > builtin`。同一身份不做字段或规则 merge；某个高优先级来源未提供的其它身份仍从低优先级来源进入有效 snapshot。
+Metadata 是[配置订阅 `config_feed`](../arch/config_feed.md) 的命名空间 `aicc`：`src/frame/aicc/driver_metadata/` 的文件加锁文件是预装版本，订阅到的发布者快照按信用和 `iat` 合成在其上，local 目录（信用 900）和 system-config（1000）是两个本地层，永远在最上面。选择单位仍是 `(catalog_kind, catalog_id)` 整文件，同一身份不做字段或规则 merge；某个来源未提供的其它身份仍从其它来源进入有效 snapshot。合成结果（组件的 `MergedSet`）构建成 `CatalogSnapshot`，它的 `generation` 就是 Provider 收敛的目标序号。
 
-四层来源是 metadata source manager 的私有实现边界。该管理模块独占各来源的路径或 key、文件枚举、revision 捕获、整文件选择、校验及不可变 snapshot 发布。builtin 源文件统一保存在 `src/frame/aicc/driver_metadata/`，只由该管理模块集中编译嵌入；各 Provider builtin 模块不得分别 `include_*` metadata，也不得导出 catalog 文件集合。只有负责改变某一来源的管理模块可以接触该来源的写入位置，例如云更新模块驱动 cloud 文件更新；所有普通消费者只接收已发布的当前有效 `Arc<CatalogSnapshot>`。
+来源的组装是 metadata source manager（`settings/metadata_feed.rs`）的私有实现边界：它构造预装版本和两个本地层、实现组件的 `FeedConsumer`（单项校验与 `ModelRegistry` 试建），并发布不可变 snapshot；拉取、验签、合成、本地保存都在 `config_feed` 里。预装源文件统一保存在 `src/frame/aicc/driver_metadata/`，只由该管理模块集中编译嵌入；各 Provider builtin 模块不得分别 `include_*` metadata，也不得导出 catalog 文件集合。订阅内容只经组件写入它自己的数据目录，管理面通过 `metadata_feed.status` / `metadata_feed.check_now` / `metadata_items.list` 观察和触发；所有普通消费者只接收已发布的当前有效 `Arc<CatalogSnapshot>`。
 
-Service 启动模块是进程组合根，但不是 metadata 来源组合器。它只向 metadata source manager 提供平台能力和管理端口，并装配后者返回的生产 `RuntimeInputs`/`RuntimeSnapshot`；不得传入 builtin、cloud、local 或 system-config 文件集合。Provider runtime 枚举有效 snapshot 中的全部 Known Provider，并为普通 Profile 按其 Adapter 协议族装配标准模型发现行为；机器发现失败时才使用配置/catalog 静态 inventory。行为注册表只覆盖必须由代码实现的 credential/discovery 差异和 codec/dialect，不得作为 Provider ID 白名单。
+Service 启动模块是进程组合根，但不是 metadata 来源组合器。它只向 metadata source manager 提供平台能力和管理端口，并装配后者返回的生产 `RuntimeInputs`/`RuntimeSnapshot`；不得传入预装、订阅、local 或 system-config 文件集合。Provider runtime 枚举有效 snapshot 中的全部 Known Provider，并为普通 Profile 按其 Adapter 协议族装配标准模型发现行为；机器发现失败时才使用配置/catalog 静态 inventory。行为注册表只覆盖必须由代码实现的 credential/discovery 差异和 codec/dialect，不得作为 Provider ID 白名单。
 
 ### 2.2 operation 是最小协议复用单位
 
@@ -244,7 +245,7 @@ provider/
 
 `builtin/<provider>` 是专用行为实现，不是协议实现、配置真相源或完整 Provider 清单。Known Provider metadata 用 `discovery_behavior_id` 及可选 dynamic-login/connection behavior ID 选择 registry 实现；registry 不按 Provider ID 分派。通用行为也使用稳定 ID，新增复用者无需改 Rust。显示信息、默认 `base_url`、区域/workspace schema、credential 的声明信息、模型映射、operation/Adapter 选择、请求规则、能力收窄和静态价格等常规内容来自该 Provider 独立的 `.provider.json` 或 Known Provider catalog，不得在 Rust 中重复构造生产用 catalog。
 
-`service/` 的组合根只保留启动装配、service 状态和共享小工具；`management.rs`、`ports.rs`、`inference.rs`、`provider_execution.rs`、`quota.rs`、`settings_runtime.rs` 与 `model_defaults.rs` 分别拥有管理 RPC、系统端口适配、推理入口、Provider wire 执行、额度聚合、settings/runtime 装配和逻辑模型工厂。`provider/mod.rs` 保存 Provider 契约，`provider/runtime.rs` 保存刷新状态机和生命周期管理器，`provider/inventory.rs` 保存库存构建。`catalog/schema.rs` 保存 typed catalog 文档，`catalog/mod.rs` 负责 snapshot/索引/解析，`catalog/validation.rs` 负责 schema 与引用校验。上述子模块均使用显式 re-export，禁止星号 re-export 扩大 crate 内可见面。
+`service/` 的组合根只保留启动装配、service 状态和共享小工具；`management.rs`、`ports.rs`、`inference.rs`、`provider_execution.rs`、`quota.rs`、`settings_runtime.rs` 与 `model_defaults.rs` 分别拥有管理 RPC、系统端口适配、推理入口、Provider wire 执行、额度聚合、settings/runtime 装配和逻辑模型工厂。`provider/mod.rs` 保存 Provider 契约，`provider/runtime.rs` 保存刷新状态机和生命周期管理器，`provider/inventory.rs` 保存库存构建。`catalog/schema.rs` 保存 typed catalog 文档，`catalog/mod.rs` 负责 snapshot/索引/解析，`catalog/validation.rs` 负责 schema 与引用校验，`catalog/logical_tree.rs` 负责默认逻辑树配置项的校验和到注册表输入的转换。上述子模块均使用显式 re-export，禁止星号 re-export 扩大 crate 内可见面。
 
 Protocol Adapter 通过 `ProtocolAdapterPlugin` 注册。构建脚本自动扫描 `protocol/plugins/*.rs` 并生成确定顺序的插件表，因此新增 wire protocol 的代码注册点就是新增插件文件；Provider registry 不再维护 Adapter 厂商列表。
 

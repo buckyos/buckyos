@@ -33,7 +33,7 @@ Provider Instance、Provider Profile 和 Protocol Adapter 是不同身份：
 - `policy.catalog.list`、`policy.definition.upsert/delete`、`policy.assignment.upsert/delete`（配额策略列表、实体绑定与引用）
 - `policy.effective`、`api_token.create/list/revoke`（预览用户配额、选择配额策略签发 Token）。字段及权限见[配额策略说明](aicc_user_policy.md#7-krpc-方法)。
 - `events.list`
-- `driver_metadata_update.get` / `driver_metadata_update.set`
+- `metadata_feed.status` / `metadata_feed.check_now`、`metadata_items.list`（配置订阅状态、立即检查、生效配置项的来源）
 - `service.reload_settings`
 
 `provider.list` 返回带 `settings_revision` 的强类型 `ProviderInstanceView` 列表，包括 disabled 或尚未加载 runtime 的配置实例。view 中的 auth 只允许包含 `mode`、`credential_kind` 和 `configured` 状态，不得返回 secret 或 credential reference。Provider settings CAS 冲突统一返回 `settings_revision_conflict`，其 `details` 固定为 `expected_revision` 与 `actual_revision`。
@@ -474,74 +474,73 @@ Response 直接复用 `buckyos_api::QueryUsageResponse`：
 - 明细：`output_mode=page`；筛选后的合计另发一次带同样 `filters` 的 `summary`。
 - Desktop 系统状态：Token 柱状图使用 `time_bucket=five_minutes`，读取各桶的 `aggregate.input_tokens` / `aggregate.output_tokens`；最近 1、5、24 小时总量分别用对应 `explicit` 区间的 `total`。管理员可指定 `zone_wide=true` 查看整个 Zone，默认仅统计当前租户。
 
-### 4.8 `driver_metadata_update.get` / `driver_metadata_update.set`
+### 4.8 `metadata_feed.status` / `metadata_feed.check_now` / `metadata_items.list`
 
-AI Center 通过这两个接口配置和观察 NDN metadata 文件更新。AICC 不实现下载校验、activation、LKGS、水位或专用后台生效流程：
+AICC 的 Model Driver metadata、官方 Provider Rules、价格项、Known Provider 与默认逻辑树由通用组件[配置订阅 `config_feed`](../arch/config_feed.md)（命名空间 `aicc`）获取、验签与合成；AICC 只把组件的状态和生效配置原样暴露出来，不另做一套更新状态机。三个方法都没有参数（`{}`，未知字段按请求解析错误拒绝）：
 
-- `get` 返回配置状态、NDN 报告的 `metadata_target_seq`，以及各 Provider 的 `metadata_applied_seq`；不包装一套 AICC 更新状态机。
-- `set` 只把启停、源和检查周期配置交给 NDN。NDN 负责发现版本、下载、校验、替换文件，并在替换成功后推进目标序列。
-- `set.ok` 只表示配置已持久化并交给 NDN，不表示 metadata 已经进入 AICC 运行时。
-- 下一次推理前或任一 Provider Instance 定时库存刷新发现 applied/target seq 不一致时，AICC 统一收敛所有落后库存；model 列表未变化且 seq 相同的 Provider 只探测、不重写库存。
-- 写操作复用 settings revision CAS 和调用者 token，不允许前端直接写 `system_config`。
+| 方法 | 权限 | 返回 |
+| --- | --- | --- |
+| `metadata_feed.status` | 读 `obj://config/services/aicc/info` | `MetadataFeedStatus` |
+| `metadata_feed.check_now` | 写 `obj://config/services/aicc/settings`（管理员） | `MetadataFeedCheckNowResponse` |
+| `metadata_items.list` | 读 `obj://config/services/aicc/info` | `MetadataItemsListResponse` |
 
-`driver_metadata_update.get` Request：
-
-```json
-{}
-```
-
-Response：
+`metadata_feed.status` Response：
 
 ```json
 {
-  "enabled": true,
-  "source_url": "ndn://metadata.example/aicc/driver-metadata",
-  "source_configured": true,
-  "interval_secs": 900,
-  "metadata_target_seq": 42,
+  "generation": 42,
+  "feed": {
+    "namespace": "aicc",
+    "generation": 42,
+    "sources": [
+      { "url": "https://buckyos.org/config_feed", "origin": "default", "enabled": true,
+        "channel": "stable", "interval_secs": 21600,
+        "last_success_at": 1796000000, "last_failure_at": null, "last_error": null,
+        "consecutive_failures": 0, "next_check_at": 1796021600, "last_result": "unchanged" }
+    ],
+    "publishers": [
+      { "did": "did:web:buckyos.org", "origin": "default", "trust": 100, "trust_in_effect": 100,
+        "key_ids": ["did:web:buckyos.org#feed-1"],
+        "snapshot": { "iat": 1795990000, "exp": 1798582000, "obj_id": "cfgfeed:…", "items": 41 },
+        "expired": false, "last_rejection": null }
+    ],
+    "conflicts": [], "unselected": [], "last_compose_error": null, "settings_error": null,
+    "startup": "saved_state"
+  },
   "providers": [
-    {
-      "provider_instance_name": "openai-main",
-      "metadata_applied_seq": 41
-    }
+    { "provider_instance_name": "openai-main", "metadata_applied_seq": 41, "routable": true,
+      "last_error": "inventory refresh failed: …" }
   ]
 }
 ```
 
-文件下载和校验诊断直接使用 NDN 状态，不在 AICC API 中重新定义错误分类。
+- `generation` 是当前生效配置的代数，只在合成结果的内容摘要变化时加 1；Provider 收敛只看它，`metadata_applied_seq` 小于它的 Provider 就是还没跟上（`last_error` 是最近一次收敛失败的原因）。没跟上的 Provider 保留旧库存，继续可路由。
+- `feed` 是 `config_feed::FeedStatus` 的 JSON，字段见组件文档 §7：每个订阅地址的来源（`default` / `system` / `local_test`）、最近成功和失败时间与原因、下次检查时间；每个发布者的信用（`trust` 按最近读到的信用表，`trust_in_effect` 是生效配置合成时用的）、已接受快照的 `iat` / `exp`、是否过期、最近一次拒收；冲突、合成失败、信用表读取错误和启动方式。
 
-`driver_metadata_update.set` Request：
+`metadata_feed.check_now` 立即拉取所有启用的地址并合成一次，也用来让信用表或订阅地址的修改立刻生效（否则等下一次定时拉取）。Response：`{ "report": <config_feed::CheckReport>, "status": <MetadataFeedStatus> }`，`report` 给出逐个地址的结果（`not_published` / `unchanged` / `accepted` / `rejected` / `merge_rejected` / `fetch_failed` / `store_failed`）、前后 `generation` 和 `compose_error`。
 
-```json
-{
-  "enabled": true,
-  "source_url": "ndn://metadata.example/aicc/driver-metadata",
-  "interval_secs": 900
-}
-```
-
-`enabled` 必填；`source_url` 和 `interval_secs` 可选。未知字段按请求解析错误拒绝。源格式、检查周期和下载策略由 NDN 契约校验，AICC 不复制这些规则。
-
-Response：
+`metadata_items.list` 列出生效配置的每一项。Response：
 
 ```json
 {
-  "ok": true,
-  "settings_revision": 17,
-  "settings": {
-    "enabled": true,
-    "source_url": "ndn://metadata.example/aicc/driver-metadata",
-    "source_configured": true,
-    "interval_secs": 900
-  },
-  "runtime_apply": {
-    "ok": true,
-    "ndn_configured": true
-  }
+  "generation": 42,
+  "items": [
+    { "kind": "model_driver", "id": "openai", "obj_id": "cfgitem:…", "iat": 1795990000,
+      "schema_version": 1, "origin": { "type": "local", "layer_id": "system_config" }, "trust": 1000,
+      "shadowed": [
+        { "origin": { "type": "publisher", "did": "did:web:buckyos.org", "snapshot_iat": 1795990000 },
+          "trust": 100, "iat": 1796300000, "obj_id": "cfgitem:…", "schema_version": 1,
+          "reason": { "reason": "local_override" } }
+      ] }
+  ]
 }
 ```
 
-Rust 契约统一定义在 `buckyos-api::aicc_client` 的 `DriverMetadataUpdate*` 类型、`AiccClient`、`AiccHandler` 和 `AiccServerHandler` 中；服务端和其它 Rust 调用方不得再手写字段名。
+`kind` 是 `model_driver`、`provider_rules`、`provider_pricing`（只来自订阅，不预装）、`known_provider`、`logical_tree`；`origin.type` 是 `preinstalled`、`publisher`（`did`、`snapshot_iat`）或 `local`（`layer_id`：`local` 为节点目录 `etc/aicc/driver_metadata/local`，信用 900；`system_config` 为 key `services/aicc/driver_metadata`，信用 1000）；`shadowed` 是被它遮住的候选及原因。Desktop 用它提示“本地覆盖遮住了更新的官方版本”。
+
+信用表（`system/publisher_trust`）和订阅地址列表（`system/config_feed/sources`）是所有使用 `config_feed` 的服务共用的系统配置，不在 AICC 里改：管理员通过 control_panel 的 `config_feed.publishers.get/set`、`config_feed.sources.get/set`（Desktop 设置 › 配置订阅）读写，见[组件文档 §12](../arch/config_feed.md#12-管理)。
+
+Rust 契约统一定义在 `buckyos-api::aicc_client` 的 `MetadataFeedReq`、`MetadataFeedStatus`、`MetadataProviderStatus`、`MetadataFeedCheckNowResponse`、`MetadataItemsListResponse` 和 `AiccClient` / `AiccHandler` 中；`feed`、`report` 和 `items[]` 是 `config_feed` 类型的 JSON，客户端按组件文档解析。
 
 ### 4.9 `service.reload_settings`
 
@@ -597,7 +596,7 @@ Rust 契约统一定义在 `buckyos-api::aicc_client` 的 `DriverMetadataUpdate*
 
 所有能使用 AI 的用户都能调用，每个用户只能看、改自己的用户层、策略组和绑定；写管理员层（`target: "zone"`）、看 `view: "zone"` 和 `without_provider` 需要管理员。字段与语义见 [aicc_router.md §12](aicc_router.md#12-控制面设计)：
 
-- `routing.usecases {view?, without_provider?}`：对某个视角生效的用途表（29 个用途加 `llm.fallback` 一行），每行给出当前模型、来源层、各层的值与锁、`on_unavailable` 及其来源、“不可用时会换到谁”、覆盖状态与原因；`revision` 是改这个视角那一层时要带的版本。
+- `routing.usecases {view?, without_provider?}`：对某个视角生效的用途表（29 个用途加 `llm.fallback` 一行），每行给出当前模型、来源层、各层的值与锁、`on_unavailable` 及其来源、“不可用时会换到谁”、覆盖状态与原因；`revision` 是改这个视角那一层时要带的版本。`default_tree {kind, publisher?, layer?, iat}` 说明“默认”这一层（生效配置里的 `logical_tree`）来自哪里：`kind` 为 `preinstalled`、`publisher`（带发布者 DID）或 `local`（带本地层 `local` / `system_config`，`iat` 为 0），`iat` 是发布时间（秒）；用途卡片的“来源”是“默认”时据此标出预装、哪个发布者或本地覆盖及发布日期。
 - `routing.usecase.set {target, usecase, model?, on_unavailable?, enabled?, clear?, revision}`：改一格。`target: "zone"` 写 settings 的 `routing.usecases`（与 Provider 写接口相同的 CAS 与 reload，记 `usecase_updated` 事件），`user` / `group:<id>` 写 AICC RDB；版本不符返回 `settings_revision_conflict`。
 - `routing.groups.*`、`routing.bindings.*`：策略组的增删改与 App 绑定；删除策略组同时删除它的 App 绑定。
 
@@ -746,9 +745,9 @@ uv run buckyos-build.py --skip-web
 
 PC 的自定义 Provider 详情新增“模型规则”页；手机不展示或挂载编辑器。页面以 provider.list 的 discovered_model_ids 展示去重的发现模型，包括被 exclude_models 禁用、未识别或能力被滤除的条目，按启用优先、模型名升序排列，支持名称包含检索和每页 10/20/50/100 条。分页、检索使用同一次快照，不逐模型请求 RPC。
 
-ProviderInstanceRules.catalog 保存完整的 Provider Rules catalog，仅允许用于 custom。格式复用 [Provider Profile schema](provider_profile_schema.md)：协议映射为 models / patterns 的 operations，价格为 model_pricing。思考档位沿用现有 variants 数组；逐模型修改通过 match.provider_model_id 指定端点模型，不导出 model_variants。修改某模型时，将其从共享规则的匹配范围排除，再加入该模型启用的档位规则；全部关闭时不加入新规则，其他模型的匹配和参数保持原样。别名使用 model_driver_overrides；用途仍为 server_default_routes，表示基础模型使用上游默认思考参数参与明确的 LLM task。
+ProviderInstanceRules.catalog 保存完整的 Provider Rules catalog，仅允许用于 custom。格式复用 [Provider Profile schema](provider_profile_schema.md)：协议映射为 models / patterns 的 operations；目录不带价格（`model_pricing` 已删除，导入或保存带它的目录都会被拒绝）。思考档位沿用现有 variants 数组；逐模型修改通过 match.provider_model_id 指定端点模型，不导出 model_variants。修改某模型时，将其从共享规则的匹配范围排除，再加入该模型启用的档位规则；全部关闭时不加入新规则，其他模型的匹配和参数保持原样。别名使用 model_driver_overrides；用途仍为 server_default_routes，表示基础模型使用上游默认思考参数参与明确的 LLM task。
 
-编译时为每个实例生成独立规则索引，复用现有 schema、条件编译和引用校验，不修改共享预制 rules。实例目录价格优先于发现接口价格，没有目录价格时沿用发现价格。管理面额外返回不含凭据的 rules_catalog 和逐模型 resolved_model_rules。rules_catalog 仅返回该实例保存的目录，或实例显式绑定的 provider_rules_id 对应目录；未绑定规则时为空，不能根据协议族补入内置目录。resolved_model_rules 从实例模型 inventory 读取实际操作和价格，思考档位仅返回该实例已发布的档位映射；未配置且未发现的价格为空。页面使用这些实例值展示有效结果，接口默认值标注为默认，不写成显式覆盖；导出/保存仅包含实例的配置规则，不导入无关模型、默认映射或内置参考价。首次保存后，该快照成为实例的显式目录，后续预制目录更新不会覆盖它。
+编译时为每个实例生成独立规则索引，复用现有 schema、条件编译和引用校验，不修改共享预制 rules。实例的价格只来自发现接口的实时价（custom 实例没有价格项，不会有比例价）。管理面额外返回不含凭据的 rules_catalog 和逐模型 resolved_model_rules。rules_catalog 仅返回该实例保存的目录，或实例显式绑定的 provider_rules_id 对应目录；未绑定规则时为空，不能根据协议族补入内置目录。resolved_model_rules 从实例模型 inventory 读取实际操作和价格，思考档位仅返回该实例已发布的档位映射；未配置且未发现的价格为空。页面使用这些实例值展示有效结果，接口默认值标注为默认，不写成显式覆盖；导出/保存仅包含实例的配置规则，不导入无关模型、默认映射或内置参考价。首次保存后，该快照成为实例的显式目录，后续预制目录更新不会覆盖它。
 
 进入编辑时冻结本地草稿；“结束编辑并生效”通过已有 provider.update 提交完整 instance_rules，携带 settings revision 做 CAS。成功完成校验、重新加载和回读后退出编辑；失败保留草稿和错误。取消不提交。切换详情页内其他标签保留编辑器草稿。
 
@@ -764,8 +763,7 @@ ProviderInstanceRules.catalog 保存完整的 Provider Rules catalog，仅允许
       "server_default_routes": {},
       "models": [],
       "patterns": [],
-      "variants": [],
-      "model_pricing": []
+      "variants": []
     }
 
 规则里用到规则级 `protocol_adapter_id` 或 `<客户端>/<operation>` 限定写法时，保存会把 `schema_revision` 提到 2。
@@ -793,6 +791,6 @@ ProtocolAdapterView.default_operations 按运行时相同的操作解析器返�
 导入规则草稿后，页面调用 `provider.preview_rules`，提交当前实例名、完整 rules_catalog 和发现模型 ID 集合。该管理 RPC 要求 settings 写权限，使用现有 Rust 目录编译器与运行时相同的模型身份、精确/通配规则、思考档位和价格解析器，批量返回 resolved_model_rules；不修改配置、缓存或运行时，不调用上游。JSON 文件和内置预设导入共用此流程，预览解析失败时保留原草稿。原始 JSON 仍保留通配规则，不展开写成每模型覆盖。未知原厂模型仍能展示匹配的协议规则，但不伪造身份、思考档位、用途或价格。
 
 
-Provider 文件字段保持原 schema 的名称、值类型及嵌套结构：operations 留在 models/patterns，request_rules 保留 when/defaults/set/remove/canonical_fields，能力移除使用 remove_api_types/remove_features，思考映射使用 variants，价格使用 model_pricing[].pricing。价格数值不换算为每百万 token，零价格和复杂阶梯、时段、条件规则原样保留。导入时只作结构检查，最终由同一 Rust schema 编译校验；revision_seq 超出 JavaScript 安全整数范围时拒绝导入，避免静默改值。
+Provider 文件字段保持原 schema 的名称、值类型及嵌套结构：operations 留在 models/patterns，request_rules 保留 when/defaults/set/remove/canonical_fields，能力移除使用 remove_api_types/remove_features，思考映射使用 variants。编辑器里的价格只读，显示该实例 inventory 的实际价格（实时价，或第一次拉取订阅后的官方比例价），按 Provider 的币种、每 token 单价原样显示，不换算。导入时只作结构检查，最终由同一 Rust schema 编译校验；revision_seq 超出 JavaScript 安全整数范围时拒绝导入，避免静默改值。
 
 管理快照返回保存的原始实例规则目录，未保存时返回显式绑定的预设；保留 provider_profile_id、custom_provider_adapters 和 schema/revision 字段，不把文件标识重写成 custom 或清空 adapter 声明。实例的 provider_profile_id 和所选 protocol_adapter_id 继续由实例连接设置管理。实例编译器内部隔离规则 ID 和 adapter 声明，不影响文件回读。没有显式用途配置时，不自动补写 server_default_routes 空对象；该字段是本次新增的可选目录字段，并非 operations 的另一种名称。回归对 15 份内置 *.provider.json 的全部原有字段逐项检查导入导出后的 JSON 值与结构。

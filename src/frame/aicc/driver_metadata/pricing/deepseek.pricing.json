@@ -1,0 +1,19 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "deepseek",
+  "pricing_basis": [
+    {
+      "model_driver": "deepseek",
+      "group": "token",
+      "base_urls": [
+        "https://api.deepseek.com"
+      ],
+      "values": {
+        "USD": 0.66
+      },
+      "source_url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "verified_at": "2026-11-16"
+    }
+  ]
+}

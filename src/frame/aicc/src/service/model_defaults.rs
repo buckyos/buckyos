@@ -10,7 +10,7 @@
 //    llm.{vendor}-{spec}，例如 llm.claude-opus、llm.kimi-code、llm.glm-standard。
 //    规格名是稳定 ID，不带版本号；可包含架构和规模，如 llm.qwen-dense-27b。
 //    同一规格内是可替代的产品迭代；同代的不同规模、不同专用任务不能当作前后版本。
-// 2. 预定义树 = 功能目录 + 功能到规格的偏好权重（本文件）+ metadata 声明的规格目录。
+// 2. 预定义树 = 功能目录 + 功能到规格的偏好权重（默认逻辑树配置项）+ metadata 声明的规格目录。
 //    规格目录的存在只取决于已加载的 metadata，不取决于 inventory，内容初始为空。
 // 3. Metadata 定义模型所属家族、所属规格和固定思考 effort；版本顺序从官方模型 ID 推导。
 //    AICC 根据 metadata 与有效 Provider inventory 的交集，动态创建家族/预设目录，
@@ -121,7 +121,7 @@
 // - Doubao：Pro 为复杂 Agent 主力，Lite 为均衡服务，Mini 偏低成本/吞吐，Code 为编程
 //   专用；这些是产品定位，不承诺跨代始终 Pro 胜过 Lite，也不表示全部开放权重。[B1]
 //
-// 当前仓库模型的目标归档（下方树覆盖本批模型；已写入 metadata 并落实第 7 条校验）：
+// 当前仓库模型的目标归档（默认逻辑树覆盖本批模型；已写入 metadata 并落实第 7 条校验）：
 // - gpt：nano = gpt-6-luna:none、gpt-5.6-luna、gpt-5.4-nano；
 //   mini = gpt-6.1-terra:low、gpt-6-luna:low、gpt-5.6-terra、gpt-5.4-mini；
 //   standard = gpt-6.1-sol:medium、gpt-6-sol:medium、gpt-5.5、gpt-5.4；
@@ -161,7 +161,7 @@
 // - minimax：standard = MiniMax-M3.1-Flash(-Preview)、minimax-m3/MiniMax-M2.7/M2.5/M2.1/M2；
 //   highspeed = MiniMax-M3.1-Flash:low（additional_specs）及 M2.x 对应 -highspeed。
 //
-// 官方已发布、当前 metadata 尚待补齐的接入清单（不伪装成下方树已覆盖的库存）：
+// 官方已发布、当前 metadata 尚待补齐的接入清单（不伪装成默认逻辑树已覆盖的库存）：
 // - Qwen3.6-27B 可接 dense-27b；Qwen3.8-Flash-Next 是独立开放权重发布，不能被
 //   qwen3.8-flash* 自动当作托管 Flash 的新版本，须先补精确规则及独立部署规格。[Q7]
 // - Qwen3-Coder 有 480B-A35B、30B-A3B、Next 80B-A3B 等并列部署线；接入时分别声明
@@ -169,7 +169,7 @@
 //   Coder-Next 只支持非思考输出，不因它是代码 Agent 模型就生成 high 预设。[Q6,Q8]
 // - GLM-5.3-FlashX 等新服务需补各自 metadata；名称相近不代表已接入。[G2]
 //
-// 资料来源（模型规模/能力据官方资料；上述规格拆分及下方任务偏好属于 AICC 设计判断）：
+// 资料来源（模型规模/能力据官方资料；上述规格拆分及默认逻辑树的任务偏好属于 AICC 设计判断）：
 // [Q1] https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B
 // [Q2] https://huggingface.co/Qwen/Qwen3.5-397B-A17B
 // [Q3] https://huggingface.co/Qwen/Qwen3.5-122B-A10B
@@ -190,288 +190,17 @@
 // [B1] https://seed.bytedance.com/zh/seed2/
 // [B2] https://docs.volcengine.com/docs/ark/model-list?lang=zh
 //
-// 任务权重说明：下列 LLM 数值均为初始路由偏好，不是官方评分或跨榜单换算结果。
+// 任务权重说明：默认逻辑树里的 LLM 数值均为初始路由偏好，不是官方评分或跨榜单换算结果。
 // 开放权重规格按上述用途接入任务，默认作为候补；部署方可按质量、延迟、成本实测调整。
 // 新一代 Flash 可能超过旧一代 Pro，应调整任务权重，不通过改名或跨规格版本排序表达。
 // 未确认的能力不能从厂商整体宣传继承：如当前 Qwen 小模型 metadata 未声明 vision，
 // 则 vision 引用虽可见，运行时仍须拒绝不满足要求的候选；须补实测能力后才能执行。
 //
-// logical root（预定义结构；LLM 规格目录初始为空）
-// ├── llm
-// │   ├── chat [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_standard -> llm.gpt-standard (2.2)
-// │   │   ├── claude_sonnet -> llm.claude-sonnet (2.1)
-// │   │   ├── gemini_flash -> llm.gemini-flash (1.9)
-// │   │   ├── gpt_mini -> llm.gpt-mini (1.4)
-// │   │   ├── qwen_plus -> llm.qwen-plus (1.3)
-// │   │   ├── glm_standard -> llm.glm-standard (1.2)
-// │   │   ├── kimi_general -> llm.kimi-general (1.2)
-// │   │   ├── qwen_moe_400b -> llm.qwen-moe-400b (1.15)
-// │   │   ├── kimi_flagship -> llm.kimi-flagship (1.1)
-// │   │   ├── qwen_max -> llm.qwen-max (1.1)
-// │   │   ├── deepseek_flash -> llm.deepseek-flash (1.1)
-// │   │   ├── glm_flash -> llm.glm-flash (1.1)
-// │   │   ├── qwen_dense_27b -> llm.qwen-dense-27b (1.1)
-// │   │   ├── qwen_moe_120b -> llm.qwen-moe-120b (1.05)
-// │   │   ├── doubao_lite -> llm.doubao-lite (1.0)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (1.0)
-// │   │   └── minimax_standard -> llm.minimax-standard (0.9)
-// │   ├── plan [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_max -> llm.gpt-max (3.2) [初始值]
-// │   │   ├── gpt_pro -> llm.gpt-pro (3.1)
-// │   │   ├── gpt_standard -> llm.gpt-standard (3.0)
-// │   │   ├── claude_fable -> llm.claude-fable (2.6) [初始值]
-// │   │   ├── claude_opus -> llm.claude-opus (2.5)
-// │   │   ├── kimi_flagship -> llm.kimi-flagship (2.5)
-// │   │   ├── gemini_pro -> llm.gemini-pro (2.4)
-// │   │   ├── qwen_max -> llm.qwen-max (1.8)
-// │   │   ├── qwen_moe_2t -> llm.qwen-moe-2t (1.7)
-// │   │   ├── deepseek_pro -> llm.deepseek-pro (1.5)
-// │   │   ├── doubao_pro -> llm.doubao-pro (1.4)
-// │   │   ├── glm_standard -> llm.glm-standard (1.3)
-// │   │   ├── glm_flash -> llm.glm-flash (1.2)
-// │   │   ├── kimi_general -> llm.kimi-general (1.2)
-// │   │   ├── qwen_moe_400b -> llm.qwen-moe-400b (1.15)
-// │   │   ├── minimax_standard -> llm.minimax-standard (1.1)
-// │   │   ├── qwen_moe_120b -> llm.qwen-moe-120b (1.05)
-// │   │   └── claude_sonnet -> llm.claude-sonnet (1.0) [低优先级候补]
-// │   ├── code [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_codex -> llm.gpt-codex (3.2) [初始值]
-// │   │   ├── gpt_standard -> llm.gpt-standard (3.0)
-// │   │   ├── claude_opus -> llm.claude-opus (2.4)
-// │   │   ├── kimi_flagship -> llm.kimi-flagship (2.1)
-// │   │   ├── qwen_max -> llm.qwen-max (1.9)
-// │   │   ├── deepseek_pro -> llm.deepseek-pro (1.8)
-// │   │   ├── glm_standard -> llm.glm-standard (1.8)
-// │   │   ├── qwen_moe_2t -> llm.qwen-moe-2t (1.8)
-// │   │   ├── deepseek_flash -> llm.deepseek-flash (1.7)
-// │   │   ├── glm_flash -> llm.glm-flash (1.7)
-// │   │   ├── kimi_code -> llm.kimi-code (1.7)
-// │   │   ├── kimi_general -> llm.kimi-general (1.7)
-// │   │   ├── doubao_code -> llm.doubao-code (1.6)
-// │   │   ├── minimax_standard -> llm.minimax-standard (1.6)
-// │   │   ├── glm_vision_code -> llm.glm-vision-code (1.5)
-// │   │   ├── qwen_dense_27b -> llm.qwen-dense-27b (1.3)
-// │   │   ├── qwen_moe_400b -> llm.qwen-moe-400b (1.3)
-// │   │   ├── qwen_moe_120b -> llm.qwen-moe-120b (1.2)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (1.1)
-// │   │   └── claude_sonnet -> llm.claude-sonnet (1.05) [低优先级候补]
-// │   ├── swift [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_mini -> llm.gpt-mini (2.0)
-// │   │   ├── claude_haiku -> llm.claude-haiku (1.9)
-// │   │   ├── gemini_flash -> llm.gemini-flash (1.8)
-// │   │   ├── gemini_flash_lite -> llm.gemini-flash-lite (1.6)
-// │   │   ├── qwen_flash -> llm.qwen-flash (1.5)
-// │   │   ├── glm_flash -> llm.glm-flash (1.4)
-// │   │   ├── doubao_mini -> llm.doubao-mini (1.3)
-// │   │   ├── minimax_highspeed -> llm.minimax-highspeed (1.2)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (1.2)
-// │   │   └── gpt_nano -> llm.gpt-nano (1.1) [初始值]
-// │   ├── summarize [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_mini -> llm.gpt-mini (2.0)
-// │   │   ├── gemini_flash -> llm.gemini-flash (1.8)
-// │   │   ├── claude_haiku -> llm.claude-haiku (1.6)
-// │   │   ├── qwen_flash -> llm.qwen-flash (1.5)
-// │   │   ├── glm_flash -> llm.glm-flash (1.4)
-// │   │   ├── doubao_lite -> llm.doubao-lite (1.3)
-// │   │   ├── minimax_highspeed -> llm.minimax-highspeed (1.2)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (1.2)
-// │   │   └── qwen_dense_27b -> llm.qwen-dense-27b (1.1)
-// │   ├── translate [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gemini_flash -> llm.gemini-flash (1.9)
-// │   │   ├── gpt_mini -> llm.gpt-mini (1.8)
-// │   │   ├── claude_haiku -> llm.claude-haiku (1.6)
-// │   │   ├── qwen_flash -> llm.qwen-flash (1.5)
-// │   │   ├── glm_flash -> llm.glm-flash (1.4)
-// │   │   ├── doubao_lite -> llm.doubao-lite (1.3)
-// │   │   ├── minimax_highspeed -> llm.minimax-highspeed (1.2)
-// │   │   ├── qwen_dense_27b -> llm.qwen-dense-27b (1.1)
-// │   │   └── qwen_moe_35b -> llm.qwen-moe-35b (1.1)
-// │   ├── vision [无候选且兜底 LLM 打开时由 llm.fallback 提供]
-// │   │   ├── gpt_standard -> llm.gpt-standard (2.2)
-// │   │   ├── kimi_flagship -> llm.kimi-flagship (2.2)
-// │   │   ├── gemini_pro -> llm.gemini-pro (2.1)
-// │   │   ├── minimax_standard -> llm.minimax-standard (2.0)
-// │   │   ├── claude_opus -> llm.claude-opus (1.9)
-// │   │   ├── claude_sonnet -> llm.claude-sonnet (1.8)
-// │   │   ├── qwen_max -> llm.qwen-max (1.6)
-// │   │   ├── doubao_pro -> llm.doubao-pro (1.5)
-// │   │   ├── deepseek_flash -> llm.deepseek-flash (1.4)
-// │   │   ├── glm_flash -> llm.glm-flash (1.4)
-// │   │   ├── kimi_general -> llm.kimi-general (1.4)
-// │   │   ├── glm_vision_code -> llm.glm-vision-code (1.35)
-// │   │   ├── glm_vision -> llm.glm-vision (1.3)
-// │   │   ├── deepseek_vision -> llm.deepseek-vision (1.2)
-// │   │   ├── qwen_moe_400b -> llm.qwen-moe-400b (1.2)
-// │   │   ├── qwen_dense_27b -> llm.qwen-dense-27b (1.15)
-// │   │   ├── glm_vision_flash -> llm.glm-vision-flash (1.1)
-// │   │   ├── qwen_moe_120b -> llm.qwen-moe-120b (1.1)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (1.0)
-// │   │   └── gemini_flash -> llm.gemini-flash (0.95) [低优先级候补]
-// │   ├── fallback
-// │   │   [disabled，回退链终点；直接请求 cost_first，从用途回退沿用原用途 scheduler]
-// │   │   ├── gpt_nano -> llm.gpt-nano (4.0)
-// │   │   ├── claude_haiku -> llm.claude-haiku (4.0)
-// │   │   ├── gemini_flash_lite -> llm.gemini-flash-lite (4.0)
-// │   │   ├── qwen_flash -> llm.qwen-flash (4.0)
-// │   │   ├── glm_flash -> llm.glm-flash (4.0)
-// │   │   ├── deepseek_flash -> llm.deepseek-flash (4.0)
-// │   │   ├── doubao_mini -> llm.doubao-mini (4.0)
-// │   │   ├── minimax_highspeed -> llm.minimax-highspeed (4.0)
-// │   │   ├── gpt_mini -> llm.gpt-mini (3.0)
-// │   │   ├── gemini_flash -> llm.gemini-flash (3.0)
-// │   │   ├── qwen_plus -> llm.qwen-plus (3.0)
-// │   │   ├── doubao_lite -> llm.doubao-lite (3.0)
-// │   │   ├── kimi_general -> llm.kimi-general (3.0)
-// │   │   ├── qwen_moe_35b -> llm.qwen-moe-35b (3.0)
-// │   │   ├── qwen_dense_27b -> llm.qwen-dense-27b (3.0)
-// │   │   ├── gpt_standard -> llm.gpt-standard (2.0)
-// │   │   ├── claude_sonnet -> llm.claude-sonnet (2.0)
-// │   │   ├── glm_standard -> llm.glm-standard (2.0)
-// │   │   ├── deepseek_pro -> llm.deepseek-pro (2.0)
-// │   │   ├── kimi_flagship -> llm.kimi-flagship (2.0)
-// │   │   ├── minimax_standard -> llm.minimax-standard (2.0)
-// │   │   ├── qwen_max -> llm.qwen-max (2.0)
-// │   │   ├── doubao_pro -> llm.doubao-pro (2.0)
-// │   │   ├── qwen_moe_120b -> llm.qwen-moe-120b (2.0)
-// │   │   ├── qwen_moe_400b -> llm.qwen-moe-400b (2.0)
-// │   │   ├── gpt_pro -> llm.gpt-pro (1.0)
-// │   │   ├── gpt_max -> llm.gpt-max (1.0)
-// │   │   ├── gpt_codex -> llm.gpt-codex (1.0)
-// │   │   ├── claude_opus -> llm.claude-opus (1.0)
-// │   │   ├── claude_fable -> llm.claude-fable (1.0)
-// │   │   ├── gemini_pro -> llm.gemini-pro (1.0)
-// │   │   ├── qwen_moe_2t -> llm.qwen-moe-2t (1.0)
-// │   │   ├── kimi_code -> llm.kimi-code (1.0)
-// │   │   ├── doubao_code -> llm.doubao-code (1.0)
-// │   │   ├── glm_vision -> llm.glm-vision (1.0)
-// │   │   ├── glm_vision_code -> llm.glm-vision-code (1.0)
-// │   │   ├── glm_vision_flash -> llm.glm-vision-flash (1.0)
-// │   │   └── deepseek_vision -> llm.deepseek-vision (1.0)
-// │   │
-// │   │   以下规格目录由各厂商 metadata 声明（顺序无含义；均为空，由 metadata + inventory
-// │   │   动态填充；direct_only 表示未被功能引用、只能按规格名或家族名直选）
-// │   ├── gpt-nano
-// │   ├── gpt-mini
-// │   ├── gpt-standard
-// │   ├── gpt-pro
-// │   ├── gpt-max
-// │   ├── gpt-codex
-// │   ├── claude-haiku
-// │   ├── claude-sonnet
-// │   ├── claude-opus
-// │   ├── claude-fable
-// │   ├── gemini-flash-lite
-// │   ├── gemini-flash
-// │   ├── gemini-pro
-// │   ├── qwen-flash
-// │   ├── qwen-plus
-// │   ├── qwen-max
-// │   ├── qwen-moe-2t [集群级文本推理/代码；2.4T-A95B]
-// │   ├── qwen-moe-400b [大型通用多模态；397B-A17B]
-// │   ├── qwen-moe-120b [中型通用多模态；122B-A10B]
-// │   ├── qwen-moe-35b [轻量稀疏多模态；35B-A3B]
-// │   ├── qwen-dense-27b [中型稠密多模态；27B]
-// │   ├── glm-flash
-// │   ├── glm-flashx [direct_only]
-// │   ├── glm-air [direct_only]
-// │   ├── glm-airx [direct_only]
-// │   ├── glm-standard
-// │   ├── glm-dense-32b [direct_only]
-// │   ├── glm-x [direct_only]
-// │   ├── glm-turbo [direct_only]
-// │   ├── glm-vision
-// │   ├── glm-vision-code [视觉编程/Agent]
-// │   ├── glm-vision-flash [轻量视觉]
-// │   ├── glm-vision-flashx [direct_only]
-// │   ├── glm-long [direct_only]
-// │   ├── glm-code [direct_only]
-// │   ├── glm-character [direct_only]
-// │   ├── glm-emohaa [direct_only]
-// │   ├── kimi-flagship
-// │   ├── kimi-flagship-highspeed [direct_only]
-// │   ├── kimi-general
-// │   ├── kimi-code
-// │   ├── kimi-code-highspeed [direct_only]
-// │   ├── deepseek-flash
-// │   ├── deepseek-pro
-// │   ├── deepseek-vision [视觉实验分支]
-// │   ├── doubao-mini
-// │   ├── doubao-lite
-// │   ├── doubao-pro
-// │   ├── doubao-code
-// │   ├── minimax-highspeed
-// │   └── minimax-standard
-// ├── embedding
-// │   ├── text
-// │   └── multimodal
-// ├── rerank
-// ├── image
-// │   ├── txt2img
-// │   │   ├── gpt_image -> image.txt2img.gpt_image (3.0) [1381; gpt-image-2 (medium)]
-// │   │   ├── mai_image -> image.txt2img.mai_image (2.8) [1334; mai-image-2.6]
-// │   │   ├── grok_image -> image.txt2img.grok_image (2.6) [1302; grok-imagine-image-2.0 (low)]
-// │   │   ├── reve -> image.txt2img.reve (2.6) [1301; reve-2.1]
-// │   │   ├── muse_image -> image.txt2img.muse_image (2.5) [1276; muse-image]
-// │   │   ├── seedream -> image.txt2img.seedream (2.4) [1256; seedream-5.0-pro]
-// │   │   ├── qwen_image -> image.txt2img.qwen_image (2.4) [1254; qwen-image-3.0-pro]
-// │   │   ├── gemini -> image.txt2img.gemini (2.3) [1246; gemini-3-pro-image-2k]
-// │   │   ├── ideogram -> image.txt2img.ideogram (2.1) [1204; ideogram-4.0-quality]
-// │   │   ├── recraft -> image.txt2img.recraft (1.9) [1169; recraft-v4.1-utility-pro]
-// │   │   ├── flux -> image.txt2img.flux (1.9) [1162; flux-2-max]
-// │   │   ├── imagen -> image.txt2img.imagen (1.8) [1148; imagen-ultra-4.0-generate-001]
-// │   │   ├── glm -> image.txt2img.glm (1.1) [1010; glm-image]
-// │   │   ├── sd -> image.txt2img.sd (1.0) [938; stable-diffusion-v35-large]
-// │   │   └── minimax -> image.txt2img.minimax (1.0)
-// │   ├── img2img
-// │   │   ├── gpt_image -> image.img2img.gpt_image (3.0) [1461; gpt-image-2 (medium)]
-// │   │   ├── grok_image -> image.img2img.grok_image (2.8) [1430; grok-imagine-image-2.0 (low)]
-// │   │   ├── mai_image -> image.img2img.mai_image (2.8) [1429; mai-image-2.6]
-// │   │   ├── muse_image -> image.img2img.muse_image (2.7) [1402; muse-image]
-// │   │   ├── seedream -> image.img2img.seedream (2.7) [1394; seedream-5.0-pro]
-// │   │   ├── gemini -> image.img2img.gemini (2.6) [1390; gemini-3-pro-image-2k]
-// │   │   ├── reve -> image.img2img.reve (2.6) [1375; reve-2.1]
-// │   │   ├── qwen_image -> image.img2img.qwen_image (2.2) [1304; qwen-image-2.0-pro-2026-06-22]
-// │   │   ├── hunyuan_image -> image.img2img.hunyuan_image (2.2) [1302; hunyuan-image-3.0-instruct]
-// │   │   ├── wan_image -> image.img2img.wan_image (2.2) [1302; wan2.7-image-pro]
-// │   │   ├── flux -> image.img2img.flux (2.0) [1262; flux-2-max]
-// │   │   └── minimax -> image.img2img.minimax (1.0)
-// │   ├── inpaint
-// │   ├── upscale
-// │   └── bg_remove
-// ├── vision
-// │   ├── ocr
-// │   ├── caption
-// │   ├── detect
-// │   └── segment
-// ├── audio
-// │   ├── tts
-// │   ├── asr
-// │   ├── music
-// │   └── enhance
-// ├── video
-// │   ├── generate [文本、关键帧与参考条件统一入口；权重取原文生/图生视频榜单较高者]
-// │   │   ├── minimax_h3 -> video.generate.minimax_h3 (3.0) [1495; minimax-h3]
-// │   │   ├── gemini_omni -> video.generate.gemini_omni (3.0) [1516; gemini-omni-1.1-flash]
-// │   │   ├── seedance -> video.generate.seedance (2.9) [1477; dreamina-seedance-2.5-720p]
-// │   │   ├── wan -> video.generate.wan (2.9) [1480; wan3.0]
-// │   │   ├── grok_imagine -> video.generate.grok_imagine (2.8) [1456; grok-imagine-video-1.5-720p]
-// │   │   ├── flux_video -> video.generate.flux_video (2.8) [1449; flux-3-video-20260811]
-// │   │   ├── muse_video -> video.generate.muse_video (2.7) [1456; muse-video]
-// │   │   ├── happyhorse -> video.generate.happyhorse (2.7) [1442; happyhorse-1.0]
-// │   │   ├── sora -> video.generate.sora (2.3) [1368; sora-2-pro]
-// │   │   ├── vidu -> video.generate.vidu (2.3) [1363; vidu-q3-pro]
-// │   │   ├── kling -> video.generate.kling (2.3) [1354; kling-v3-pro]
-// │   │   ├── pixverse -> video.generate.pixverse (2.0) [1299; pixverse-v5.6]
-// │   │   ├── hailuo -> video.generate.hailuo (1.8) [1262; hailuo-2.3]
-// │   │   ├── runway -> video.generate.runway (1.5) [1225; runway-gen-4.5]
-// │   │   ├── hunyuan_video -> video.generate.hunyuan_video (1.5) [1198; hunyuan-video-1.5]
-// │   │   └── ltx -> video.generate.ltx (1.3) [1159; ltx-2-19b]
-// │   ├── edit
-// │   ├── extend
-// │   └── upscale
-// └── agent_runtime
-//     └── computer_use
+// 默认逻辑树的数据（任务节点、用途、功能到规格的权重、媒体家族权重、兜底 LLM 的边）
+// 是配置项 logical_tree/default：driver_metadata/logical-tree/default.logical-tree.json，
+// 随配置订阅整体更新（doc/aicc/aicc 逻辑模型目录.md）。上面的契约约束这份数据；
+// 2026-11-29 从 Rust 常量导出时的完整树和各权重的依据（[初始值]、榜单分数等）
+// 记录在该文档的附录里。
 
 // Provider inventory 接入后的动态展开示例（以下家族及引用不属于预定义结构）：
 // llm
@@ -492,17 +221,14 @@
 // 若 plan 的所有规格都无合格候选，则返回无候选（兜底 LLM 打开时由 llm.fallback 提供），不回退到 llm 根。
 
 use async_trait::async_trait;
-use buckyos_api::{
-    AiccLogicalNodeOverlay, AiccRouteOverlay, AiccSchedulerProfile, ApiType, LogicalItem,
-    ModelDisable, ModelRequirement,
-};
-use std::collections::BTreeMap;
+use buckyos_api::{AiccLogicalNodeOverlay, AiccRouteOverlay};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::catalog::CatalogSnapshot;
-use crate::error::RuntimeError;
+use crate::catalog::{CatalogSnapshot, LogicalTask, DEFAULT_LOGICAL_TREE};
+use crate::error::{ModelRegistryError, RuntimeError};
 use crate::model::{
-    LogicalModelDefinition, ModelRegistry, MountMode, ProviderInventory as ModelProviderInventory,
+    LogicalModelDefinition, ModelRegistry, ProviderInventory as ModelProviderInventory,
     RegistryLayers,
 };
 use crate::runtime::ModelRegistryAssembler;
@@ -521,15 +247,15 @@ impl ModelRegistryAssembler for ServiceModelAssembler {
         catalog: Arc<CatalogSnapshot>,
         inventories: Vec<ModelProviderInventory>,
     ) -> Result<Arc<ModelRegistry>, RuntimeError> {
-        let built = assemble_registry(catalog.as_ref(), &inventories, self.system.as_ref());
+        let built = assemble(catalog.as_ref(), &inventories, self.system.as_ref());
         if let Some(events) = &self.events {
             match &built {
-                Ok(registry) => {
+                Ok((registry, dangling)) => {
+                    let zone = self.system.iter().flat_map(|routing| &routing.usecases);
                     events.observe_routing_commands(registry.routing_command_status());
+                    events.observe_dangling_references(dangling);
                     events.observe_usecase_models(
-                        self.system
-                            .iter()
-                            .flat_map(|routing| &routing.usecases)
+                        zone.clone()
                             .filter_map(|(usecase, route)| {
                                 let model = &route.model.as_ref()?.value;
                                 registry
@@ -539,737 +265,114 @@ impl ModelRegistryAssembler for ServiceModelAssembler {
                             })
                             .collect(),
                     );
+                    events.observe_removed_usecases(
+                        zone.map(|(usecase, _)| usecase)
+                            .filter(|usecase| !registry.is_usecase(usecase))
+                            .cloned()
+                            .collect(),
+                    );
                 }
                 Err(error) => events.observe_registry_error(&error.to_string()),
             }
         }
         built
-            .map(Arc::new)
+            .map(|(registry, _)| Arc::new(registry))
             .map_err(|error| RuntimeError::Backend(error.to_string()))
     }
 }
 
-/// The registry of the built-in catalog over `inventories` with the
-/// administrator's routing on top.
+/// A default logical tree item naming a specification that no Model Driver
+/// of the catalog declares. It is left out of the registry and reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DanglingReference {
+    pub path: String,
+    pub item: String,
+    pub target: String,
+}
+
+/// The registry inputs the catalog's default logical tree gives.
+pub(crate) struct DefaultLogicalTree {
+    pub definitions: Vec<LogicalModelDefinition>,
+    pub factory: AiccRouteOverlay,
+    pub dangling: Vec<DanglingReference>,
+}
+
+/// The task definitions and factory overlay of the `logical_tree` item
+/// `default`. A catalog without it builds no registry: the item is
+/// preinstalled, so only a hand-made catalog can lack it.
+pub(crate) fn default_logical_tree(
+    catalog: &CatalogSnapshot,
+) -> Result<DefaultLogicalTree, ModelRegistryError> {
+    let (Some(tasks), Some(overlay)) = (catalog.logical_tasks(), catalog.logical_overlay()) else {
+        return Err(ModelRegistryError::InvalidLogicalTree(format!(
+            "the metadata has no logical tree `{DEFAULT_LOGICAL_TREE}`"
+        )));
+    };
+    let specs = catalog
+        .model_drivers()
+        .flat_map(|driver| driver.specs.iter().map(|spec| format!("llm.{}", spec.id)))
+        .collect::<BTreeSet<_>>();
+    let mut factory = overlay.route_overlay();
+    let mut dangling = Vec::new();
+    retain_declared(&mut factory.logical_tree, None, &specs, &mut dangling);
+    Ok(DefaultLogicalTree {
+        definitions: tasks.iter().map(LogicalTask::definition).collect(),
+        factory,
+        dangling,
+    })
+}
+
+/// Drop the items naming an undeclared specification. Every other target
+/// is a task of the same tree, which catalog validation already checked.
+fn retain_declared(
+    tree: &mut BTreeMap<String, AiccLogicalNodeOverlay>,
+    parent: Option<&str>,
+    specs: &BTreeSet<String>,
+    dangling: &mut Vec<DanglingReference>,
+) {
+    for (segment, node) in tree {
+        let path = parent.map_or_else(|| segment.clone(), |parent| format!("{parent}.{segment}"));
+        if let Some(items) = &mut node.items {
+            items.retain(|item| {
+                let declared = !item.target.starts_with("llm.") || specs.contains(&item.target);
+                if !declared {
+                    dangling.push(DanglingReference {
+                        path: path.clone(),
+                        item: item.name.clone(),
+                        target: item.target.clone(),
+                    });
+                }
+                declared
+            });
+        }
+        retain_declared(&mut node.children, Some(&path), specs, dangling);
+    }
+}
+
+fn assemble(
+    catalog: &CatalogSnapshot,
+    inventories: &[ModelProviderInventory],
+    system: Option<&AiccRouteOverlay>,
+) -> Result<(ModelRegistry, Vec<DanglingReference>), ModelRegistryError> {
+    let tree = default_logical_tree(catalog)?;
+    let registry = ModelRegistry::build(
+        catalog,
+        inventories,
+        tree.definitions,
+        RegistryLayers {
+            factory: Some(&tree.factory),
+            system,
+        },
+    )?;
+    Ok((registry, tree.dangling))
+}
+
+/// The registry of `catalog` (its default logical tree) over `inventories`
+/// with the administrator's routing on top.
 pub(super) fn assemble_registry(
     catalog: &CatalogSnapshot,
     inventories: &[ModelProviderInventory],
     system: Option<&AiccRouteOverlay>,
-) -> Result<ModelRegistry, crate::error::ModelRegistryError> {
-    ModelRegistry::build(
-        catalog,
-        inventories,
-        builtin_logical_model_definitions(),
-        RegistryLayers {
-            factory: Some(&builtin_logical_tree_overlay()),
-            system,
-        },
-    )
-}
-
-const MEDIA_FAMILIES: &[(&str, &str, f64)] = &[
-    ("gpt_image", "image.txt2img.gpt_image", 3.0),
-    ("mai_image", "image.txt2img.mai_image", 2.8),
-    ("grok_image", "image.txt2img.grok_image", 2.6),
-    ("reve", "image.txt2img.reve", 2.6),
-    ("muse_image", "image.txt2img.muse_image", 2.5),
-    ("seedream", "image.txt2img.seedream", 2.4),
-    ("qwen_image", "image.txt2img.qwen_image", 2.4),
-    ("gemini", "image.txt2img.gemini", 2.3),
-    ("ideogram", "image.txt2img.ideogram", 2.1),
-    ("recraft", "image.txt2img.recraft", 1.9),
-    ("flux", "image.txt2img.flux", 1.9),
-    ("imagen", "image.txt2img.imagen", 1.8),
-    ("glm", "image.txt2img.glm", 1.1),
-    ("sd", "image.txt2img.sd", 1.0),
-    ("minimax", "image.txt2img.minimax", 1.0),
-    ("gpt_image", "image.img2img.gpt_image", 3.0),
-    ("grok_image", "image.img2img.grok_image", 2.8),
-    ("mai_image", "image.img2img.mai_image", 2.8),
-    ("muse_image", "image.img2img.muse_image", 2.7),
-    ("seedream", "image.img2img.seedream", 2.7),
-    ("gemini", "image.img2img.gemini", 2.6),
-    ("reve", "image.img2img.reve", 2.6),
-    ("qwen_image", "image.img2img.qwen_image", 2.2),
-    ("hunyuan_image", "image.img2img.hunyuan_image", 2.2),
-    ("wan_image", "image.img2img.wan_image", 2.2),
-    ("flux", "image.img2img.flux", 2.0),
-    ("minimax", "image.img2img.minimax", 1.0),
-    ("minimax_h3", "video.generate.minimax_h3", 3.0),
-    ("gemini_omni", "video.generate.gemini_omni", 3.0),
-    ("seedance", "video.generate.seedance", 2.9),
-    ("wan", "video.generate.wan", 2.9),
-    ("grok_imagine", "video.generate.grok_imagine", 2.8),
-    ("flux_video", "video.generate.flux_video", 2.8),
-    ("muse_video", "video.generate.muse_video", 2.7),
-    ("happyhorse", "video.generate.happyhorse", 2.7),
-    ("sora", "video.generate.sora", 2.3),
-    ("vidu", "video.generate.vidu", 2.3),
-    ("kling", "video.generate.kling", 2.3),
-    ("pixverse", "video.generate.pixverse", 2.0),
-    ("hailuo", "video.generate.hailuo", 1.8),
-    ("runway", "video.generate.runway", 1.5),
-    ("hunyuan_video", "video.generate.hunyuan_video", 1.5),
-    ("ltx", "video.generate.ltx", 1.3),
-];
-
-pub(super) fn builtin_logical_model_definitions() -> Vec<LogicalModelDefinition> {
-    let mut definitions = vec![
-        logical_definition(
-            "decision",
-            ApiType::Decision,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::Balanced,
-            Some("general"),
-        ),
-        llm_logical_definition(
-            "llm",
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("general"),
-        ),
-        logical_definition(
-            "embedding.text",
-            ApiType::EmbeddingText,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("general"),
-        ),
-        logical_definition(
-            "embedding.multimodal",
-            ApiType::EmbeddingMultimodal,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("multimodal"),
-        ),
-        logical_definition(
-            "rerank",
-            ApiType::Rerank,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("general"),
-        ),
-    ];
-    definitions.extend([
-        llm_logical_definition(
-            "llm.chat",
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("general"),
-        ),
-        llm_logical_definition(
-            "llm.plan",
-            tool_json_requirement(32_768),
-            MountMode::Manual,
-            AiccSchedulerProfile::QualityFirst,
-            Some("pro"),
-        ),
-        llm_logical_definition(
-            "llm.code",
-            tool_json_requirement(32_768),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("pro"),
-        ),
-        llm_logical_definition(
-            "llm.swift",
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("fast"),
-        ),
-        llm_logical_definition(
-            "llm.summarize",
-            context_requirement(16_384),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("utility"),
-        ),
-        llm_logical_definition(
-            "llm.translate",
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("utility"),
-        ),
-        llm_logical_definition(
-            "llm.vision",
-            vision_requirement(32_768),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("multimodal"),
-        ),
-        llm_logical_definition(
-            "llm.fallback",
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::Balanced,
-            Some("fallback"),
-        ),
-    ]);
-    definitions.extend([
-        logical_definition(
-            "image.txt2img",
-            ApiType::ImageTextToImage,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("general"),
-        ),
-        logical_definition(
-            "image.img2img",
-            ApiType::ImageImageToImage,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("general"),
-        ),
-        logical_definition(
-            "image.inpaint",
-            ApiType::ImageInpaint,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("edit"),
-        ),
-        logical_definition(
-            "image.upscale",
-            ApiType::ImageUpscale,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("edit"),
-        ),
-        logical_definition(
-            "image.bg_remove",
-            ApiType::ImageBackgroundRemove,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("utility"),
-        ),
-        logical_definition(
-            "vision.ocr",
-            ApiType::VisionOcr,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("vision"),
-        ),
-        logical_definition(
-            "vision.caption",
-            ApiType::VisionCaption,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("vision"),
-        ),
-        logical_definition(
-            "vision.detect",
-            ApiType::VisionDetect,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("vision"),
-        ),
-        logical_definition(
-            "vision.segment",
-            ApiType::VisionSegment,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("vision"),
-        ),
-        logical_definition(
-            "audio.tts",
-            ApiType::AudioTextToSpeech,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("audio"),
-        ),
-        logical_definition(
-            "audio.asr",
-            ApiType::AudioSpeechRecognition,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::LatencyFirst,
-            Some("audio"),
-        ),
-        logical_definition(
-            "audio.music",
-            ApiType::AudioMusic,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("audio"),
-        ),
-        logical_definition(
-            "audio.enhance",
-            ApiType::AudioEnhance,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("audio"),
-        ),
-        logical_definition(
-            "video.generate",
-            ApiType::VideoGenerate,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("video"),
-        ),
-        logical_definition(
-            "video.edit",
-            ApiType::VideoEdit,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("video"),
-        ),
-        logical_definition(
-            "video.extend",
-            ApiType::VideoExtend,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("video"),
-        ),
-        logical_definition(
-            "video.upscale",
-            ApiType::VideoUpscale,
-            ModelRequirement::default(),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::QualityFirst,
-            Some("video"),
-        ),
-        logical_definition(
-            "agent_runtime.computer_use",
-            ApiType::AgentComputerUse,
-            vision_requirement(8_192),
-            MountMode::Hybrid,
-            AiccSchedulerProfile::Balanced,
-            Some("agent"),
-        ),
-    ]);
-    for (_, path, _) in MEDIA_FAMILIES {
-        let parent = path.rsplit_once('.').unwrap().0;
-        let api_type = definitions
-            .iter()
-            .find(|definition| definition.path == parent)
-            .unwrap()
-            .api_type;
-        definitions.push(logical_definition(
-            path,
-            api_type,
-            ModelRequirement::default(),
-            MountMode::Manual,
-            AiccSchedulerProfile::QualityFirst,
-            None,
-        ));
-    }
-    for definition in &mut definitions {
-        if MEDIA_FAMILIES
-            .iter()
-            .any(|(_, path, _)| path.rsplit_once('.').unwrap().0 == definition.path)
-        {
-            definition.mount_mode = MountMode::Manual;
-        }
-    }
-    definitions
-}
-
-fn llm_logical_definition(
-    path: &str,
-    min_line: ModelRequirement,
-    mount_mode: MountMode,
-    scheduler_profile: AiccSchedulerProfile,
-    tier: Option<&str>,
-) -> LogicalModelDefinition {
-    logical_definition(path, ApiType::Llm, min_line, mount_mode, scheduler_profile, tier)
-}
-
-fn logical_definition(
-    path: &str,
-    api_type: ApiType,
-    min_line: ModelRequirement,
-    mount_mode: MountMode,
-    scheduler_profile: AiccSchedulerProfile,
-    tier: Option<&str>,
-) -> LogicalModelDefinition {
-    LogicalModelDefinition {
-        path: path.to_string(),
-        api_type,
-        min_line,
-        disable_line: ModelDisable::default(),
-        default_options: BTreeMap::new(),
-        mount_mode,
-        scheduler_profile,
-        route_policy: buckyos_api::AiccPolicyConfig::default(),
-        user_visible_tier: tier.map(str::to_owned),
-    }
-}
-
-fn tool_json_requirement(min_context_tokens: u64) -> ModelRequirement {
-    ModelRequirement {
-        tool_call: true,
-        json_schema: true,
-        min_context_tokens: Some(min_context_tokens),
-        ..ModelRequirement::default()
-    }
-}
-
-fn context_requirement(min_context_tokens: u64) -> ModelRequirement {
-    ModelRequirement {
-        min_context_tokens: Some(min_context_tokens),
-        ..ModelRequirement::default()
-    }
-}
-
-fn vision_requirement(min_context_tokens: u64) -> ModelRequirement {
-    ModelRequirement {
-        vision: true,
-        min_context_tokens: Some(min_context_tokens),
-        ..ModelRequirement::default()
-    }
-}
-
-pub(super) fn builtin_logical_tree_overlay() -> AiccRouteOverlay {
-    let mut overlay = AiccRouteOverlay {
-        logical_tree: BTreeMap::from([
-            (
-                "llm".into(),
-                AiccLogicalNodeOverlay {
-                    children: BTreeMap::from([
-                        (
-                            "chat".into(),
-                            logical_node(&[
-                                ("gpt_standard", "llm.gpt-standard", 2.2),
-                                ("claude_sonnet", "llm.claude-sonnet", 2.1),
-                                ("gemini_flash", "llm.gemini-flash", 1.9),
-                                ("gpt_mini", "llm.gpt-mini", 1.4),
-                                ("qwen_plus", "llm.qwen-plus", 1.3),
-                                ("glm_standard", "llm.glm-standard", 1.2),
-                                ("kimi_general", "llm.kimi-general", 1.2),
-                                ("kimi_flagship", "llm.kimi-flagship", 1.1),
-                                ("qwen_max", "llm.qwen-max", 1.1),
-                                ("qwen_moe_400b", "llm.qwen-moe-400b", 1.15),
-                                ("deepseek_flash", "llm.deepseek-flash", 1.1),
-                                ("glm_flash", "llm.glm-flash", 1.1),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 1.1),
-                                ("qwen_moe_120b", "llm.qwen-moe-120b", 1.05),
-                                ("doubao_lite", "llm.doubao-lite", 1.0),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.0),
-                                ("minimax_standard", "llm.minimax-standard", 0.9),
-                            ]),
-                        ),
-                        (
-                            "plan".into(),
-                            logical_node(&[
-                                ("gpt_max", "llm.gpt-max", 3.2),
-                                ("gpt_pro", "llm.gpt-pro", 3.1),
-                                ("gpt_standard", "llm.gpt-standard", 3.0),
-                                ("claude_fable", "llm.claude-fable", 2.6),
-                                ("claude_opus", "llm.claude-opus", 2.5),
-                                ("kimi_flagship", "llm.kimi-flagship", 2.5),
-                                ("gemini_pro", "llm.gemini-pro", 2.4),
-                                ("qwen_max", "llm.qwen-max", 1.8),
-                                ("qwen_moe_2t", "llm.qwen-moe-2t", 1.7),
-                                ("deepseek_pro", "llm.deepseek-pro", 1.5),
-                                ("doubao_pro", "llm.doubao-pro", 1.4),
-                                ("glm_standard", "llm.glm-standard", 1.3),
-                                ("glm_flash", "llm.glm-flash", 1.2),
-                                ("kimi_general", "llm.kimi-general", 1.2),
-                                ("qwen_moe_400b", "llm.qwen-moe-400b", 1.15),
-                                ("minimax_standard", "llm.minimax-standard", 1.1),
-                                ("qwen_moe_120b", "llm.qwen-moe-120b", 1.05),
-                                ("claude_sonnet", "llm.claude-sonnet", 1.0),
-                            ]),
-                        ),
-                        (
-                            "code".into(),
-                            logical_node(&[
-                                ("gpt_codex", "llm.gpt-codex", 3.2),
-                                ("gpt_standard", "llm.gpt-standard", 3.0),
-                                ("claude_opus", "llm.claude-opus", 2.4),
-                                ("kimi_flagship", "llm.kimi-flagship", 2.1),
-                                ("qwen_max", "llm.qwen-max", 1.9),
-                                ("deepseek_pro", "llm.deepseek-pro", 1.8),
-                                ("glm_standard", "llm.glm-standard", 1.8),
-                                ("qwen_moe_2t", "llm.qwen-moe-2t", 1.8),
-                                ("deepseek_flash", "llm.deepseek-flash", 1.7),
-                                ("glm_flash", "llm.glm-flash", 1.7),
-                                ("kimi_code", "llm.kimi-code", 1.7),
-                                ("kimi_general", "llm.kimi-general", 1.7),
-                                ("doubao_code", "llm.doubao-code", 1.6),
-                                ("minimax_standard", "llm.minimax-standard", 1.6),
-                                ("glm_vision_code", "llm.glm-vision-code", 1.5),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 1.3),
-                                ("qwen_moe_400b", "llm.qwen-moe-400b", 1.3),
-                                ("qwen_moe_120b", "llm.qwen-moe-120b", 1.2),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.1),
-                                ("claude_sonnet", "llm.claude-sonnet", 1.05),
-                            ]),
-                        ),
-                        (
-                            "swift".into(),
-                            logical_node(&[
-                                ("gpt_mini", "llm.gpt-mini", 2.0),
-                                ("claude_haiku", "llm.claude-haiku", 1.9),
-                                ("gemini_flash", "llm.gemini-flash", 1.8),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 1.6),
-                                ("qwen_flash", "llm.qwen-flash", 1.5),
-                                ("glm_flash", "llm.glm-flash", 1.4),
-                                ("doubao_mini", "llm.doubao-mini", 1.3),
-                                ("minimax_highspeed", "llm.minimax-highspeed", 1.2),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.2),
-                                ("gpt_nano", "llm.gpt-nano", 1.1),
-                            ]),
-                        ),
-                        (
-                            "summarize".into(),
-                            logical_node(&[
-                                ("gpt_mini", "llm.gpt-mini", 2.0),
-                                ("gemini_flash", "llm.gemini-flash", 1.8),
-                                ("claude_haiku", "llm.claude-haiku", 1.6),
-                                ("qwen_flash", "llm.qwen-flash", 1.5),
-                                ("glm_flash", "llm.glm-flash", 1.4),
-                                ("doubao_lite", "llm.doubao-lite", 1.3),
-                                ("minimax_highspeed", "llm.minimax-highspeed", 1.2),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.2),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 1.1),
-                            ]),
-                        ),
-                        (
-                            "translate".into(),
-                            logical_node(&[
-                                ("gemini_flash", "llm.gemini-flash", 1.9),
-                                ("gpt_mini", "llm.gpt-mini", 1.8),
-                                ("claude_haiku", "llm.claude-haiku", 1.6),
-                                ("qwen_flash", "llm.qwen-flash", 1.5),
-                                ("glm_flash", "llm.glm-flash", 1.4),
-                                ("doubao_lite", "llm.doubao-lite", 1.3),
-                                ("minimax_highspeed", "llm.minimax-highspeed", 1.2),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 1.1),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.1),
-                            ]),
-                        ),
-                        (
-                            "vision".into(),
-                            logical_node(&[
-                                ("gpt_standard", "llm.gpt-standard", 2.2),
-                                ("kimi_flagship", "llm.kimi-flagship", 2.2),
-                                ("gemini_pro", "llm.gemini-pro", 2.1),
-                                ("minimax_standard", "llm.minimax-standard", 2.0),
-                                ("claude_opus", "llm.claude-opus", 1.9),
-                                ("claude_sonnet", "llm.claude-sonnet", 1.8),
-                                ("qwen_max", "llm.qwen-max", 1.6),
-                                ("doubao_pro", "llm.doubao-pro", 1.5),
-                                ("deepseek_flash", "llm.deepseek-flash", 1.4),
-                                ("glm_flash", "llm.glm-flash", 1.4),
-                                ("kimi_general", "llm.kimi-general", 1.4),
-                                ("glm_vision_code", "llm.glm-vision-code", 1.35),
-                                ("glm_vision", "llm.glm-vision", 1.3),
-                                ("deepseek_vision", "llm.deepseek-vision", 1.2),
-                                ("qwen_moe_400b", "llm.qwen-moe-400b", 1.2),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 1.15),
-                                ("glm_vision_flash", "llm.glm-vision-flash", 1.1),
-                                ("qwen_moe_120b", "llm.qwen-moe-120b", 1.1),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 1.0),
-                                ("gemini_flash", "llm.gemini-flash", 0.95),
-                            ]),
-                        ),
-                        (
-                            "fallback".into(),
-                            logical_node(&[
-                                ("gpt_nano", "llm.gpt-nano", 4.0),
-                                ("claude_haiku", "llm.claude-haiku", 4.0),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 4.0),
-                                ("qwen_flash", "llm.qwen-flash", 4.0),
-                                ("glm_flash", "llm.glm-flash", 4.0),
-                                ("deepseek_flash", "llm.deepseek-flash", 4.0),
-                                ("doubao_mini", "llm.doubao-mini", 4.0),
-                                ("minimax_highspeed", "llm.minimax-highspeed", 4.0),
-                                ("gpt_mini", "llm.gpt-mini", 3.0),
-                                ("gemini_flash", "llm.gemini-flash", 3.0),
-                                ("qwen_plus", "llm.qwen-plus", 3.0),
-                                ("doubao_lite", "llm.doubao-lite", 3.0),
-                                ("kimi_general", "llm.kimi-general", 3.0),
-                                ("qwen_moe_35b", "llm.qwen-moe-35b", 3.0),
-                                ("qwen_dense_27b", "llm.qwen-dense-27b", 3.0),
-                                ("gpt_standard", "llm.gpt-standard", 2.0),
-                                ("claude_sonnet", "llm.claude-sonnet", 2.0),
-                                ("glm_standard", "llm.glm-standard", 2.0),
-                                ("deepseek_pro", "llm.deepseek-pro", 2.0),
-                                ("kimi_flagship", "llm.kimi-flagship", 2.0),
-                                ("minimax_standard", "llm.minimax-standard", 2.0),
-                                ("qwen_max", "llm.qwen-max", 2.0),
-                                ("doubao_pro", "llm.doubao-pro", 2.0),
-                                ("qwen_moe_120b", "llm.qwen-moe-120b", 2.0),
-                                ("qwen_moe_400b", "llm.qwen-moe-400b", 2.0),
-                                ("gpt_pro", "llm.gpt-pro", 1.0),
-                                ("gpt_max", "llm.gpt-max", 1.0),
-                                ("gpt_codex", "llm.gpt-codex", 1.0),
-                                ("claude_opus", "llm.claude-opus", 1.0),
-                                ("claude_fable", "llm.claude-fable", 1.0),
-                                ("gemini_pro", "llm.gemini-pro", 1.0),
-                                ("qwen_moe_2t", "llm.qwen-moe-2t", 1.0),
-                                ("kimi_code", "llm.kimi-code", 1.0),
-                                ("doubao_code", "llm.doubao-code", 1.0),
-                                ("glm_vision", "llm.glm-vision", 1.0),
-                                ("glm_vision_code", "llm.glm-vision-code", 1.0),
-                                ("glm_vision_flash", "llm.glm-vision-flash", 1.0),
-                                ("deepseek_vision", "llm.deepseek-vision", 1.0),
-                            ]),
-                        ),
-                    ]),
-                    ..AiccLogicalNodeOverlay::default()
-                },
-            ),
-            (
-                "agent_runtime".into(),
-                AiccLogicalNodeOverlay {
-                    children: BTreeMap::from([(
-                        "computer_use".into(),
-                        logical_node(&[
-                            ("gpt_max", "llm.gpt-max", 1.0),
-                            ("gpt_mini", "llm.gpt-mini", 1.0),
-                            ("gpt_nano", "llm.gpt-nano", 1.0),
-                            ("gpt_pro", "llm.gpt-pro", 1.0),
-                        ]),
-                    )]),
-                    ..AiccLogicalNodeOverlay::default()
-                },
-            ),
-            (
-                "audio".into(),
-                AiccLogicalNodeOverlay {
-                    children: BTreeMap::from([(
-                        "asr".into(),
-                        logical_node(&[
-                            ("gemini_flash", "llm.gemini-flash", 1.0),
-                            ("gemini_flash_lite", "llm.gemini-flash-lite", 1.0),
-                            ("gemini_pro", "llm.gemini-pro", 1.0),
-                        ]),
-                    )]),
-                    ..AiccLogicalNodeOverlay::default()
-                },
-            ),
-            (
-                "vision".into(),
-                AiccLogicalNodeOverlay {
-                    children: BTreeMap::from([
-                        (
-                            "caption".into(),
-                            logical_node(&[
-                                ("claude_fable", "llm.claude-fable", 1.0),
-                                ("claude_haiku", "llm.claude-haiku", 1.0),
-                                ("claude_opus", "llm.claude-opus", 1.0),
-                                ("claude_sonnet", "llm.claude-sonnet", 1.0),
-                                ("deepseek_flash", "llm.deepseek-flash", 1.0),
-                                ("deepseek_vision", "llm.deepseek-vision", 1.0),
-                                ("doubao_lite", "llm.doubao-lite", 1.0),
-                                ("gemini_flash", "llm.gemini-flash", 1.0),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 1.0),
-                                ("gemini_pro", "llm.gemini-pro", 1.0),
-                                ("glm_flash", "llm.glm-flash", 1.0),
-                                ("glm_vision", "llm.glm-vision", 1.0),
-                                ("glm_vision_code", "llm.glm-vision-code", 1.0),
-                                ("glm_vision_flash", "llm.glm-vision-flash", 1.0),
-                                ("gpt_codex", "llm.gpt-codex", 1.0),
-                                ("gpt_max", "llm.gpt-max", 1.0),
-                                ("gpt_mini", "llm.gpt-mini", 1.0),
-                                ("gpt_nano", "llm.gpt-nano", 1.0),
-                                ("gpt_pro", "llm.gpt-pro", 1.0),
-                                ("gpt_standard", "llm.gpt-standard", 1.0),
-                                ("kimi_flagship", "llm.kimi-flagship", 1.0),
-                                ("kimi_general", "llm.kimi-general", 1.0),
-                                ("minimax_standard", "llm.minimax-standard", 1.0),
-                            ]),
-                        ),
-                        (
-                            "detect".into(),
-                            logical_node(&[
-                                ("gemini_flash", "llm.gemini-flash", 1.0),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 1.0),
-                                ("gemini_pro", "llm.gemini-pro", 1.0),
-                            ]),
-                        ),
-                        (
-                            "ocr".into(),
-                            logical_node(&[
-                                ("claude_fable", "llm.claude-fable", 1.0),
-                                ("claude_haiku", "llm.claude-haiku", 1.0),
-                                ("claude_opus", "llm.claude-opus", 1.0),
-                                ("claude_sonnet", "llm.claude-sonnet", 1.0),
-                                ("deepseek_flash", "llm.deepseek-flash", 1.0),
-                                ("deepseek_vision", "llm.deepseek-vision", 1.0),
-                                ("doubao_lite", "llm.doubao-lite", 1.0),
-                                ("gemini_flash", "llm.gemini-flash", 1.0),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 1.0),
-                                ("gemini_pro", "llm.gemini-pro", 1.0),
-                                ("glm_flash", "llm.glm-flash", 1.0),
-                                ("glm_vision", "llm.glm-vision", 1.0),
-                                ("glm_vision_code", "llm.glm-vision-code", 1.0),
-                                ("glm_vision_flash", "llm.glm-vision-flash", 1.0),
-                                ("gpt_codex", "llm.gpt-codex", 1.0),
-                                ("gpt_max", "llm.gpt-max", 1.0),
-                                ("gpt_mini", "llm.gpt-mini", 1.0),
-                                ("gpt_nano", "llm.gpt-nano", 1.0),
-                                ("gpt_pro", "llm.gpt-pro", 1.0),
-                                ("gpt_standard", "llm.gpt-standard", 1.0),
-                                ("kimi_flagship", "llm.kimi-flagship", 1.0),
-                                ("kimi_general", "llm.kimi-general", 1.0),
-                                ("minimax_standard", "llm.minimax-standard", 1.0),
-                            ]),
-                        ),
-                        (
-                            "segment".into(),
-                            logical_node(&[
-                                ("gemini_flash", "llm.gemini-flash", 1.0),
-                                ("gemini_flash_lite", "llm.gemini-flash-lite", 1.0),
-                                ("gemini_pro", "llm.gemini-pro", 1.0),
-                            ]),
-                        ),
-                    ]),
-                    ..AiccLogicalNodeOverlay::default()
-                },
-            ),
-        ]),
-        ..AiccRouteOverlay::default()
-    };
-    for (name, path, weight) in MEDIA_FAMILIES {
-        let (parent, _) = path.rsplit_once('.').unwrap();
-        let (namespace, task) = parent.split_once('.').unwrap();
-        let node = overlay
-            .logical_tree
-            .entry(namespace.into())
-            .or_default()
-            .children
-            .entry(task.into())
-            .or_default();
-        node.items
-            .get_or_insert_with(Vec::new)
-            .push(LogicalItem::new(*name, *path, *weight));
-    }
-    overlay
-}
-
-fn logical_node(items: &[(&str, &str, f64)]) -> AiccLogicalNodeOverlay {
-    AiccLogicalNodeOverlay {
-        items: Some(
-            items
-                .iter()
-                .map(|(name, target, weight)| LogicalItem::new(*name, *target, *weight))
-                .collect(),
-        ),
-        ..AiccLogicalNodeOverlay::default()
-    }
+) -> Result<ModelRegistry, ModelRegistryError> {
+    assemble(catalog, inventories, system).map(|(registry, _)| registry)
 }

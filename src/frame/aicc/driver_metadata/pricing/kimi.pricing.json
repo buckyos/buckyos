@@ -1,0 +1,19 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "kimi",
+  "pricing_basis": [
+    {
+      "model_driver": "kimi",
+      "group": "token",
+      "base_urls": [
+        "https://api.moonshot.cn/v1"
+      ],
+      "values": {
+        "CNY": 20.0
+      },
+      "source_url": "https://platform.kimi.com/docs/pricing/chat",
+      "verified_at": "2026-11-16"
+    }
+  ]
+}

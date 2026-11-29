@@ -9,6 +9,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "n
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createServer } from "node:http";
+import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -78,12 +79,33 @@ import {
   readNdnFixtureObject,
 } from "./ndn_fixture_service.ts";
 import {
-  buildCloudUpdateFiles,
-  CLOUD_TEST_MOUNT_V1,
-  CLOUD_TEST_MOUNT_V2,
-  cloudUpdateTombstones,
-} from "./cloud_update_cases.ts";
-import { backupCloudUpdateConfig, isolateCloudMetadataOverrides } from "./cloud_update_transaction.ts";
+  buildDynamicCatalogItems,
+  buildT15OpenAiRulesItems,
+  FEED_TEST_MOUNT_V1,
+  FEED_TEST_MOUNT_V2,
+} from "./config_feed_cases.ts";
+import {
+  AICC_METADATA_DIR,
+  ConfigFeedCli,
+  createFeedWorkRoot,
+  FeedPublisher,
+  readSnapshotClaims,
+  StaticFeedServer,
+  tamperPublishedItem,
+  testPublisherDid,
+} from "./config_feed_fixture_service.ts";
+import {
+  checkNowUnchanged,
+  ControlPanelFeedSettings,
+  expectOutcome,
+  expectSnapshotTaken,
+  isFromPublisher,
+  isolateMetadataOverrides,
+  LocalTestFileSettings,
+  overrideSystemConfigMetadata,
+  requireItem,
+  waitMetadataConverged,
+} from "./config_feed_transaction.ts";
 import { withMockQuotaTruth } from "./quota_transaction.ts";
 import type { ProviderInventory } from "./types.ts";
 import { buildT1Coverage } from "./coverage.ts";
@@ -451,63 +473,48 @@ test("T2 fixture NDN service is isolated and routed only for the run lifetime", 
     ],
   );
 });
-test("cloud update fixtures replace complete catalog files and tombstone every cloud identity", async () => {
-  const first = await buildCloudUpdateFiles(42, "v1");
-  const second = await buildCloudUpdateFiles(43, "v2");
+test("config feed items modify existing documents and add a feed-only profile without revision_seq", async () => {
+  const first = await buildDynamicCatalogItems("v1");
+  const second = await buildDynamicCatalogItems("v2");
   assert.deepEqual(
-    first.map((file) => `${file.catalog_kind}:${file.catalog_id}`),
+    first.map((file) => `${file.kind}:${file.id}`),
     [
       "model_driver:openai",
-      "provider_rules:aicc-cloud-update-openai",
+      "provider_rules:aicc-config-feed-openai",
       "provider_rules:sn",
-      "known_provider:aicc-cloud-update-openai",
+      "known_provider:aicc-config-feed-openai",
     ],
   );
-  const firstModels = first[0].contents.models as Array<
-    Record<string, unknown>
-  >;
-  const secondModels = second[0].contents.models as Array<
-    Record<string, unknown>
-  >;
-  assert.equal(
-    firstModels.some((model) => model.id === "text-embedding-3-small"),
-    false,
-  );
-  assert.equal(
-    secondModels.some((model) => model.id === "text-embedding-3-small"),
-    true,
-  );
-  assert.ok(
-    (firstModels.find((model) => model.id === "text-embedding-3-large")
-      ?.logical_mounts as string[]).includes(CLOUD_TEST_MOUNT_V1),
-  );
-  assert.ok(
-    !(firstModels.find((model) => model.id === "text-embedding-3-large")
-      ?.logical_mounts as string[]).includes(CLOUD_TEST_MOUNT_V2),
-  );
-  assert.ok(
-    (secondModels.find((model) => model.id === "text-embedding-3-large")
-      ?.logical_mounts as string[]).includes(CLOUD_TEST_MOUNT_V2),
-  );
-  assert.deepEqual(
-    cloudUpdateTombstones(44).map((item) =>
-      `${item.catalog_kind}:${item.catalog_id}`
-    ),
-    [
-      "model_driver:openai",
-      "provider_rules:aicc-cloud-update-openai",
-      "provider_rules:sn",
-      "known_provider:aicc-cloud-update-openai",
-    ],
-  );
+  for (const file of [...first, ...second]) {
+    assert.equal("revision_seq" in file.contents, false, `${file.kind}/${file.id}`);
+  }
+  const models = (files: typeof first) => files[0].contents.models as Array<Record<string, unknown>>;
+  const mounts = (files: typeof first) =>
+    models(files).find((model) => model.id === "text-embedding-3-large")?.logical_mounts as string[];
+  assert.equal(models(first).some((model) => model.id === "text-embedding-3-small"), false);
+  assert.equal(models(second).some((model) => model.id === "text-embedding-3-small"), true);
+  assert.ok(mounts(first).includes(FEED_TEST_MOUNT_V1) && !mounts(first).includes(FEED_TEST_MOUNT_V2));
+  assert.ok(mounts(second).includes(FEED_TEST_MOUNT_V2) && !mounts(second).includes(FEED_TEST_MOUNT_V1));
+  const known = (files: typeof first) =>
+    (files[3].contents.providers as Array<Record<string, unknown>>)[0];
+  assert.equal(known(first).display_name, "AICC Config Feed V1");
+  assert.equal(known(second).provider_rules_id, "aicc-config-feed-openai");
+  const sn = first[2].contents.model_driver_overrides as Record<string, unknown>;
+  assert.equal("text-embedding-3-small" in sn, false);
+  const t15 = await buildT15OpenAiRulesItems();
+  assert.deepEqual(t15.map((file) => `${file.kind}:${file.id}`), ["provider_rules:openai"]);
+  const rule = (t15[0].contents.models as Array<Record<string, unknown>>)[0];
+  assert.equal(rule.id, "gpt-5.6");
+  assert.equal((rule.provider_options as Record<string, unknown>).service_tier, "default");
 });
 
-test("cloud isolation removes whole catalog files by identity and restores their bytes and modes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aicc-cloud-isolation-"));
+test("metadata override isolation removes whole documents by identity and restores their bytes and modes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aicc-feed-isolation-"));
   const original = JSON.stringify({schema_version: 1, model_drivers: [
     {model_driver_id: "openai", models: [{id: "target"}, {id: "unrelated-model-in-same-file"}]},
     {model_driver_id: "kimi", models: [{id: "keep"}]},
-  ], provider_rules: [{provider_profile_id: "openai"}], known_providers: [{catalog_id: "cloud-test"}]}, null, 2) + "\n";
+  ], provider_rules: [{provider_profile_id: "openai"}], known_providers: [{catalog_id: "feed-test"}],
+    logical_trees: [{catalog_id: "default"}]}, null, 2) + "\n";
   let stored = original;
   const client: RpcClient = {call: async (method, params) => {
     if (method === "sys_config_get") return {value: stored};
@@ -518,6 +525,7 @@ test("cloud isolation removes whole catalog files by identity and restores their
   try {
     await mkdir(join(root, "models"));
     await mkdir(join(root, "providers"));
+    await mkdir(join(root, "logical-tree"));
     const file = join(root, "models", "custom-name.json");
     const bytes = ' {"model_driver_id":"openai","models":[{"id":"target"},{"id":"another"}]}\n';
     await writeFile(file, bytes);
@@ -525,14 +533,18 @@ test("cloud isolation removes whole catalog files by identity and restores their
     const before = await stat(file);
     await writeFile(join(root, "models", "kimi.json"), '{"model_driver_id":"kimi"}');
     await writeFile(join(root, "providers", "openai.json"), '{"provider_profile_id":"openai"}');
-    const restore = await isolateCloudMetadataOverrides({systemConfig: client, localRoot: root, catalogs: [
-      {catalog_kind: "model_driver", catalog_id: "openai"},
-      {catalog_kind: "known_provider", catalog_id: "cloud-test"},
+    await writeFile(join(root, "logical-tree", "tree.json"), '{"catalog_id":"default"}');
+    const restore = await isolateMetadataOverrides({systemConfig: client, localRoot: root, items: [
+      {kind: "model_driver", id: "openai"},
+      {kind: "known_provider", id: "feed-test"},
+      {kind: "logical_tree", id: "default"},
     ]});
     await assert.rejects(readFile(file), {code: "ENOENT"});
+    await assert.rejects(readFile(join(root, "logical-tree", "tree.json")), {code: "ENOENT"});
     assert.deepEqual(JSON.parse(stored).model_drivers, [{model_driver_id: "kimi", models: [{id: "keep"}]}]);
     assert.deepEqual(JSON.parse(stored).provider_rules, [{provider_profile_id: "openai"}]);
     assert.deepEqual(JSON.parse(stored).known_providers, []);
+    assert.deepEqual(JSON.parse(stored).logical_trees, []);
     assert.equal(await readFile(join(root, "providers", "openai.json"), "utf8"), '{"provider_profile_id":"openai"}');
     assert.equal(await readFile(join(root, "models", "kimi.json"), "utf8"), '{"model_driver_id":"kimi"}');
     await restore();
@@ -541,13 +553,14 @@ test("cloud isolation removes whole catalog files by identity and restores their
     assert.equal(await readFile(file, "utf8"), bytes);
     assert.equal((await stat(file)).mode, before.mode);
     assert.deepEqual((await readdir(join(root, "models"))).sort(), ["custom-name.json", "kimi.json"]);
+    assert.deepEqual(await readdir(join(root, "logical-tree")), ["tree.json"]);
   } finally {
     await rm(root, {recursive: true, force: true});
   }
 });
 
-test("cloud isolation rolls back moved files when setup fails after a system-config write", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aicc-cloud-rollback-"));
+test("metadata override isolation rolls back moved files when setup fails after a system-config write", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aicc-feed-rollback-"));
   const original = '{"schema_version":1,"provider_rules":[{"provider_profile_id":"openai"}]}';
   let stored = original;
   let writes = 0;
@@ -562,8 +575,8 @@ test("cloud isolation rolls back moved files when setup fails after a system-con
     const file = join(root, "providers", "override.json");
     const bytes = '{"provider_profile_id":"openai","models":[{"id":"whole-file"}]}';
     await writeFile(file, bytes);
-    await assert.rejects(isolateCloudMetadataOverrides({systemConfig: client, localRoot: root,
-      catalogs: [{catalog_kind: "provider_rules", catalog_id: "openai"}]}), /connection lost/);
+    await assert.rejects(isolateMetadataOverrides({systemConfig: client, localRoot: root,
+      items: [{kind: "provider_rules", id: "openai"}]}), /connection lost/);
     assert.equal(stored, original);
     assert.equal(await readFile(file, "utf8"), bytes);
     assert.deepEqual(await readdir(join(root, "providers")), ["override.json"]);
@@ -572,8 +585,8 @@ test("cloud isolation rolls back moved files when setup fails after a system-con
   }
 });
 
-test("cloud metadata restoration retries with refreshed authentication", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aicc-cloud-auth-"));
+test("metadata override restoration retries with refreshed authentication", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aicc-feed-auth-"));
   const original = '{"schema_version":1,"model_drivers":[{"model_driver_id":"openai"}]}';
   let expired = false;
   const client: RpcClient = {call: async (method) => {
@@ -582,8 +595,8 @@ test("cloud metadata restoration retries with refreshed authentication", async (
     return null;
   }};
   try {
-    const restore = await isolateCloudMetadataOverrides({systemConfig: client, localRoot: root,
-      catalogs: [{catalog_kind: "model_driver", catalog_id: "openai"}]});
+    const restore = await isolateMetadataOverrides({systemConfig: client, localRoot: root,
+      items: [{kind: "model_driver", id: "openai"}]});
     expired = true;
     await assert.rejects(restore(), AggregateError);
     let restored = 0;
@@ -600,41 +613,265 @@ test("cloud metadata restoration retries with refreshed authentication", async (
   }
 });
 
-test("cloud update config cleanup retries with refreshed authentication", async () => {
-  let expiredDeletes = 0;
-  let refreshedDeletes = 0;
-  const expired: RpcClient = {
-    call: async (method) => {
-      if (method === "sys_config_get") return null;
-      expiredDeletes += 1;
-      throw new Error("ExpiredSignature");
-    },
-  };
-  const refreshed: RpcClient = {
-    call: async (method) => {
-      assert.equal(method, "sys_config_delete");
-      refreshedDeletes += 1;
+test("system-config metadata override adds whole documents and restores or deletes the key", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  let stored: string | null = '{"schema_version":1,"model_drivers":[{"model_driver_id":"openai","models":[]},{"model_driver_id":"kimi"}]}';
+  const client: RpcClient = {call: async (method, params) => {
+    calls.push([method, params]);
+    if (method === "sys_config_get") {
+      if (stored === null) throw new Error("key not found");
+      return {value: stored};
+    }
+    if (method === "sys_config_delete") {
+      stored = null;
       return null;
-    },
-  };
-  const restore = await backupCloudUpdateConfig(expired);
-  await assert.rejects(restore(), /ExpiredSignature/);
-  await restore(refreshed);
-  await restore(refreshed);
-  assert.equal(expiredDeletes, 1);
-  assert.equal(refreshedDeletes, 1);
+    }
+    stored = (params as {value: string}).value;
+    return null;
+  }};
+  const original = stored;
+  const restore = await overrideSystemConfigMetadata({systemConfig: client, items: [
+    {kind: "model_driver", contents: {model_driver_id: "openai", models: [{id: "local"}]}},
+  ]});
+  assert.deepEqual(JSON.parse(stored!).model_drivers, [
+    {model_driver_id: "kimi"},
+    {model_driver_id: "openai", models: [{id: "local"}]},
+  ]);
+  await restore();
+  await restore();
+  assert.equal(stored, original);
+
+  stored = null;
+  const restoreAbsent = await overrideSystemConfigMetadata({systemConfig: client, items: [
+    {kind: "provider_rules", contents: {provider_profile_id: "openai"}},
+  ]});
+  assert.deepEqual(JSON.parse(stored!), {schema_version: 1, provider_rules: [{provider_profile_id: "openai"}]});
+  await restoreAbsent();
+  assert.equal(stored, null);
+  assert.equal(calls.filter(([method]) => method === "sys_config_delete").length, 1);
 });
 
-test("cloud update config cleanup accepts an already absent key", async () => {
-  const systemConfig: RpcClient = {
-    call: async (method) => {
-      if (method === "sys_config_get") return null;
-      throw new Error("key not found : services/aicc/driver_metadata_update");
-    },
+const publisherEntry = (did: string, trust = 50) => ({
+  did,
+  keys: [{kid: `${did}#feed-1`, jwk: {kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}}],
+  trust: {"*": trust},
+});
+
+test("the local test file keeps foreign entries, replaces the test's own and restores the original bytes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aicc-feed-local-"));
+  try {
+    const path = join(root, "etc/config_feed/local.json");
+    await mkdir(dirname(path), {recursive: true});
+    const original = JSON.stringify({
+      publishers: [publisherEntry("did:web:keep.example"), publisherEntry("did:web:test.example", 1)],
+      sources: [{url: "http://127.0.0.1:1/keep"}, {url: "http://127.0.0.1:2/feed/", enabled: false}],
+    }, null, 1);
+    await writeFile(path, original);
+    const settings = await LocalTestFileSettings.open(root);
+    assert.equal(settings.origin, "local_test");
+    await settings.apply({publishers: [publisherEntry("did:web:test.example")], sources: [{url: "http://127.0.0.1:2/feed", interval_secs: 3600}]});
+    await settings.apply({publishers: [publisherEntry("did:web:test.example", -1)], sources: [{url: "http://127.0.0.1:3/other"}]});
+    const written = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(written.publishers.map((entry: {did: string; trust: Record<string, number>}) => [entry.did, entry.trust["*"]]),
+      [["did:web:keep.example", 50], ["did:web:test.example", -1]]);
+    assert.deepEqual(written.sources.map((source: {url: string}) => source.url),
+      ["http://127.0.0.1:1/keep", "http://127.0.0.1:2/feed/", "http://127.0.0.1:3/other"]);
+    await settings.restore();
+    assert.equal(await readFile(path, "utf8"), original);
+
+    const fresh = await mkdtemp(join(tmpdir(), "aicc-feed-local-fresh-"));
+    const created = await LocalTestFileSettings.open(fresh);
+    await created.apply({publishers: [publisherEntry("did:web:test.example")], sources: [{url: "http://127.0.0.1:2/feed"}]});
+    assert.equal(JSON.parse(await readFile(join(fresh, "etc/config_feed/local.json"), "utf8")).publishers.length, 1);
+    await created.restore();
+    await assert.rejects(stat(join(fresh, "etc/config_feed")), {code: "ENOENT"});
+    await rm(fresh, {recursive: true, force: true});
+  } finally {
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test("Control Panel feed settings write with the version they read and restore the stored documents", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  let publishersVersion: number | null = 7;
+  let sourcesVersion: number | null = null;
+  const stored = {publishers: [publisherEntry("did:web:keep.example")]};
+  const client: RpcClient = {call: async (method, params) => {
+    calls.push([method, params]);
+    if (method === "config_feed.publishers.get") {
+      return {publishers: [], stored, version: publishersVersion};
+    }
+    if (method === "config_feed.sources.get") return {sources: [], stored: null, version: sourcesVersion};
+    if (method === "config_feed.publishers.set") {
+      assert.equal(params.version, publishersVersion);
+      publishersVersion = (publishersVersion ?? 0) + 1;
+      return {publishers: params.publishers, stored: {publishers: params.publishers}, version: publishersVersion};
+    }
+    assert.equal(method, "config_feed.sources.set");
+    assert.equal(params.version, sourcesVersion);
+    sourcesVersion = (sourcesVersion ?? 0) + 1;
+    return {sources: params.sources, stored: {sources: params.sources}, version: sourcesVersion};
+  }};
+  const settings = await ControlPanelFeedSettings.open(client);
+  assert.equal(settings.origin, "system");
+  await settings.apply({publishers: [publisherEntry("did:web:test.example")], sources: [{url: "http://127.0.0.1:9/feed"}]});
+  await settings.restore();
+  const sets = calls.filter(([method]) => method.endsWith(".set"));
+  assert.deepEqual(sets.map(([method, params]) => [method, params.version]), [
+    ["config_feed.publishers.set", 7],
+    ["config_feed.sources.set", null],
+    ["config_feed.publishers.set", 8],
+    ["config_feed.sources.set", 1],
+  ]);
+  assert.deepEqual((sets[0][1].publishers as Array<{did: string}>).map((entry) => entry.did),
+    ["did:web:keep.example", "did:web:test.example"]);
+  assert.deepEqual(sets[2][1].publishers, stored.publishers);
+  assert.deepEqual(sets[3][1].sources, []);
+});
+
+function fakeSnapshotJwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({alg: "EdDSA", kid: "k"})}.${part(claims)}.sig`;
+}
+
+test("the static feed server serves mounted folders only and records credential headers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aicc-feed-server-"));
+  const server = await StaticFeedServer.start();
+  try {
+    const itemPath = "items/abc.json";
+    await mkdir(join(root, "aicc/stable"), {recursive: true});
+    await mkdir(join(root, "aicc/items"), {recursive: true});
+    await writeFile(join(root, "aicc/stable/snapshot.jwt"), fakeSnapshotJwt({
+      publisher: "did:web:test.example", namespace: "aicc", channel: "stable", iat: 10, exp: 20,
+      items: [{kind: "known_provider", id: "x", obj_id: "cfgitem:abc", path: itemPath, iat: 9, schema_version: 1}],
+    }));
+    await writeFile(join(root, "aicc", itemPath), JSON.stringify({namespace: "aicc", kind: "known_provider", id: "x",
+      iat: 9, schema_version: 1, content: {catalog_id: "x"}}));
+    const url = server.mount("primary", root);
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/primary$/);
+    const snapshot = await fetch(`${url}/aicc/stable/snapshot.jwt`);
+    assert.equal(snapshot.status, 200);
+    assert.equal((await readSnapshotClaims(root)).iat, 10);
+    assert.equal((await fetch(`${url}/aicc/../../etc/passwd`)).status, 404);
+    assert.equal((await fetch(`${url.replace("/primary", "/other")}/aicc/stable/snapshot.jwt`)).status, 404);
+    assert.deepEqual(server.credentialedRequests(), []);
+    await fetch(`${url}/aicc/${itemPath}`, {headers: {authorization: "Bearer leaked"}});
+    assert.deepEqual(server.credentialedRequests().map((request) => request.path), [`/primary/aicc/${itemPath}`]);
+    server.unmount("primary");
+    assert.equal((await fetch(`${url}/aicc/stable/snapshot.jwt`)).status, 404);
+
+    const objId = await tamperPublishedItem(root, "known_provider", "x");
+    assert.equal(objId, "cfgitem:abc");
+    const tampered = JSON.parse(await readFile(join(root, "aicc", itemPath), "utf8"));
+    assert.equal(tampered.content.aicc_acceptance_tampered, true);
+    assert.equal(tampered.content.catalog_id, "x");
+    await assert.rejects(tamperPublishedItem(root, "known_provider", "missing"), /no known_provider\/missing/);
+    assert.equal(testPublisherDid("aicc-t1-2026-11-29T01-02-03-000Z-AbCd", "primary"),
+      "did:web:primary-aicc-t1-2026-11-29t01-02-03-000z-abcd.aicc-acceptance.test");
+  } finally {
+    await server.stop();
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test("check_now helpers accept a snapshot pulled by AICC's own scheduler and refuse a changed set", async () => {
+  const status = (generation: number, digest: string, iat: number | null) => ({
+    generation,
+    feed: {digest, publishers: [{did: "did:web:p.example", snapshot: iat === null ? null : {iat}}]},
+    providers: [{provider_instance_name: "a", metadata_applied_seq: generation, routable: true}],
+  });
+  const report = (outcome: Record<string, unknown>, generation: number, changed = false) => ({
+    started_at: 1, sources: [{url: "http://h/feed", channel: "stable", outcome}],
+    generation_before: generation, generation, digest_changed: changed, compose_error: null,
+  });
+  const unchanged = {result: "unchanged", publisher: "did:web:p.example", snapshot_iat: 5, repaired_items: 0};
+  expectSnapshotTaken({report: report(unchanged, 3), status: status(3, "d", 5)} as never, "http://h/feed/", "did:web:p.example", 5);
+  assert.throws(() => expectSnapshotTaken({report: report(unchanged, 3), status: status(3, "d", 4)} as never,
+    "http://h/feed", "did:web:p.example", 5), /reports snapshot/);
+  assert.throws(() => expectSnapshotTaken({report: report({result: "rejected", publisher: null, snapshot_iat: null, reason: "x"}, 3),
+    status: status(3, "d", 5)} as never, "http://h/feed", "did:web:p.example", 5), /expected the snapshot/);
+  assert.equal(expectOutcome(report({result: "rejected", publisher: null, snapshot_iat: null, reason: "kid"}, 3) as never,
+    "http://h/feed", "rejected").reason, "kid");
+  assert.throws(() => expectOutcome(report(unchanged, 3) as never, "http://h/other", "unchanged"), /did not check/);
+
+  let generation = 3;
+  let digest = "d";
+  const aicc: RpcClient = {call: async (method) => {
+    if (method === "metadata_feed.status") return status(generation, digest, 5);
+    assert.equal(method, "metadata_feed.check_now");
+    return {report: report(unchanged, generation, digest !== "d"), status: status(generation, digest, 5)};
+  }};
+  await checkNowUnchanged(aicc);
+  assert.equal((await waitMetadataConverged(aicc, 3, 1_000)).generation, 3);
+  await assert.rejects(waitMetadataConverged(aicc, 4, 300), /did not converge/);
+  const items = {generation: 3, items: [{kind: "model_driver", id: "openai", obj_id: "cfgitem:1", iat: 1, schema_version: 1,
+    origin: {type: "publisher", did: "did:web:p.example", snapshot_iat: 5}, trust: 50, shadowed: []}]};
+  assert.ok(isFromPublisher(requireItem(items as never, "model_driver", "openai"), "did:web:p.example"));
+  assert.throws(() => requireItem(items as never, "model_driver", "kimi"), /has no model_driver\/kimi/);
+  const realCheckNow = aicc.call;
+  aicc.call = async (method, params) => {
+    if (method === "metadata_feed.check_now") {
+      generation = 4;
+      digest = "e";
+      return {report: {...report(unchanged, 4, true), generation_before: 3}, status: status(4, "e", 5)};
+    }
+    return realCheckNow(method, params);
   };
-  const restore = await backupCloudUpdateConfig(systemConfig);
-  await restore();
-  await restore();
+  await assert.rejects(checkNowUnchanged(aicc), /effective metadata changed/);
+});
+
+test("the config-feed CLI builds, signs and verifies a publish folder the static server can serve", {
+  skip: process.env.AICC_ACCEPTANCE_CONFIG_FEED_CLI === "1"
+    ? false
+    : "set AICC_ACCEPTANCE_CONFIG_FEED_CLI=1 to build and run config-feed (cargo)",
+  timeout: 900_000,
+}, async () => {
+  const work = await createFeedWorkRoot("selftest");
+  const server = await StaticFeedServer.start();
+  try {
+    const cli = new ConfigFeedCli({binary: process.env.AICC_CONFIG_FEED_BIN || undefined});
+    const publisher = await FeedPublisher.create({cli, workRoot: work, name: "primary",
+      did: testPublisherDid("selftest", "primary")});
+    assert.equal(publisher.entry.trust["*"], 50);
+    assert.equal(publisher.entry.keys[0].kid, `${publisher.did}#feed-1`);
+    const v1 = await publisher.publish(await buildDynamicCatalogItems("v1"));
+    assert.deepEqual(v1.items.map((item) => `${item.kind}:${item.id}`).sort(), [
+      "known_provider:aicc-config-feed-openai",
+      "model_driver:openai",
+      "provider_rules:aicc-config-feed-openai",
+      "provider_rules:sn",
+    ]);
+    const lock = JSON.parse(await readFile(join(AICC_METADATA_DIR, "feed.lock.json"), "utf8")) as {
+      items: Array<{kind: string; id: string; iat: number}>;
+    };
+    const preinstalled = lock.items.find((item) => item.kind === "model_driver" && item.id === "openai")!;
+    const openAi = v1.items.find((item) => item.kind === "model_driver" && item.id === "openai")!;
+    assert.ok(openAi.iat > preinstalled.iat, "a changed item gets a newer iat than the preinstalled one");
+    const v2 = await publisher.publish(await buildDynamicCatalogItems("v2"));
+    assert.ok(v2.iat > v1.iat);
+    const rules = (snapshot: typeof v1) =>
+      snapshot.items.find((item) => item.kind === "provider_rules" && item.id === "aicc-config-feed-openai")!;
+    assert.equal(rules(v2).obj_id, rules(v1).obj_id, "unchanged content keeps its iat and ObjId");
+    const replay = await publisher.copyFolder("replay");
+    assert.equal((await readSnapshotClaims(replay)).iat, v2.iat);
+    const back = await publisher.publish(await buildDynamicCatalogItems("v1"));
+    const openAiBack = back.items.find((item) => item.kind === "model_driver" && item.id === "openai")!;
+    assert.ok(openAiBack.iat > openAi.iat && openAiBack.obj_id !== openAi.obj_id, "republished content gets a new iat");
+    const url = server.mount("primary", publisher.feedRoot);
+    const response = await fetch(`${url}/aicc/stable/snapshot.jwt`);
+    assert.equal(response.status, 200);
+    const item = await fetch(`${url}/aicc/${openAiBack.path}`);
+    assert.equal(item.status, 200);
+    assert.equal((await item.json() as {kind: string}).kind, "model_driver");
+    await tamperPublishedItem(replay, "known_provider", "aicc-config-feed-openai");
+    const trust = join(work, "trust.json");
+    await writeFile(trust, JSON.stringify({publishers: [publisher.entry]}));
+    await assert.rejects(cli.verify(replay, trust),
+      /known_provider\/aicc-config-feed-openai .*ObjId is \S+, the snapshot says/);
+  } finally {
+    await server.stop();
+    await rm(work, {recursive: true, force: true});
+  }
 });
 
 test("judge model selection prefers current exact Gemini and honors overrides", () => {
@@ -2216,7 +2453,7 @@ test("T1 mock settings append run-scoped instances without mutating backup", () 
     [
       ["custom", "openai-responses"],
       ["custom", "claude-messages"],
-      ["custom", "gemini-interactions"],
+      ["custom", "gemini-generate-content"],
     ],
   );
   const routing = patched.routing as {

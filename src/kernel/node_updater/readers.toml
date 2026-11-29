@@ -135,6 +135,16 @@ audit = ["kernel/sqlite_schema/src/lib.rs", "frame/repo_service/src/repo_db.rs",
 depends = ["rdb"]
 
 [[reader]]
+id = "config-feed"
+library = "config_feed"
+rust = "config::config_feed"
+owner = "aicc (config_feed)"
+areas = ["kv/system/publisher_trust", "kv/system/config_feed/sources", "file/etc/config_feed/local.json", "file/data/aicc/config_feed"]
+schema = "publisher trust 1, config feed sources 1, local test 1, buckyos.config-feed.state"
+audit = ["kernel/config_feed/src/settings.rs", "kernel/config_feed/src/trust.rs", "kernel/config_feed/src/store.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/control_panel/src/config_feed_settings.rs"]
+depends = ["system-config"]
+
+[[reader]]
 id = "aicc"
 library = "aicc"
 rust = "sql::aicc"

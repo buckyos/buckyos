@@ -261,11 +261,10 @@ export interface RouteTrace {
   selected_provider_instance_name?: string
   selected_provider_model_id?: string
   provider_trace_id?: string
+  /** The route's pre-call estimate, in the Provider's own currency. */
   pricing_snapshot?: {
-    input_token_usd?: number
-    output_token_usd?: number
-    cache_input_token_usd?: number
-    estimated_cost_usd?: number
+    estimated_cost?: number
+    currency?: string
   }
   created_at_ms?: number
   latency_ms?: number
@@ -421,7 +420,8 @@ export interface ProtocolFamilyOption {
 }
 
 export interface ProviderSetupCatalog {
-  catalog_revision: number
+  /** The metadata generation the catalog was built from. */
+  generation: number
   providers: KnownProviderProfile[]
   protocol_families: ProtocolFamilyOption[]
 }

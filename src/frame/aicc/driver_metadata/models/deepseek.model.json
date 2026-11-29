@@ -3,7 +3,6 @@
   "schema_version": 2,
   "schema_revision": 0,
   "model_driver_id": "deepseek",
-  "revision_seq": 6,
   "required_features": [],
   "models": [
     {
@@ -135,5 +134,13 @@
     {
       "id": "deepseek-vision"
     }
+  ],
+  "price_groups": [
+    {"id": "token", "base": {"model": "deepseek-v4-pro", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "deepseek-v4-pro", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.0333333333333},
+    {"id": "deepseek-v4.1-flash", "group": "token", "input_token": 0.227272727273, "output_token": 0.909090909091, "cache_input_token": 0.00454545454545},
+    {"id": "deepseek-v4.1-flash-economy", "group": "token", "input_token": 0.227272727273, "output_token": 0.909090909091, "cache_input_token": 0.00454545454545}
   ]
 }

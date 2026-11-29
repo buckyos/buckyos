@@ -1477,7 +1477,6 @@ mod tests {
             "schema_version": 2,
             "schema_revision": 0,
             "model_driver_id": "driver",
-            "revision_seq": 1,
             "models": [],
             "patterns": [{
                 "match": {"origin_model_id": ["cheap", "fast", "local"]},
@@ -1549,6 +1548,8 @@ mod tests {
             scheduler_profile: profile,
             route_policy: AiccPolicyConfig::default(),
             user_visible_tier: None,
+            usecase: false,
+            fallback_llm: false,
         }
     }
 
@@ -2857,21 +2858,17 @@ mod tests {
             crate::model::llm_tests::inventory("openai", "gpt-5.6-sol", "us", "us", &["high"]),
         ];
         let registry = llm_registry(&inventories, false);
-        let fx=CatalogSnapshot::build(1,CatalogDocuments {known_providers:vec![serde_json::from_value(json!({"format":"buckyos.aicc.known-provider-catalog","schema_version":1,"schema_revision":1,"revision_seq":1,"catalog_id":"fx","providers":[],"exchange_rates":{"source_url":"https://rates.example/test","observed_at_ms":100,"expires_at_ms":200,"usd_per_unit":{"CNY":0.14}}})).unwrap()],..Default::default()},&Default::default()).unwrap();
         let mut runtime: BTreeMap<_, _> = registry
             .model_views()
             .into_iter()
             .map(|m| {
                 let cn = m.provider_instance_name == "cn";
                 let mut state = state(false, 0.1, if cn { 1000.0 } else { 1.0 });
-                state.estimated_cost = fx.cost_in_usd(
-                    if cn {
-                        Money::new(0.5, "CNY")
-                    } else {
-                        Money::new(0.1, "USD")
-                    },
-                    150,
-                );
+                state.estimated_cost = Some(if cn {
+                    Money::new(0.5, "CNY")
+                } else {
+                    Money::new(0.1, "USD")
+                });
                 (m.exact_model, state)
             })
             .collect();
@@ -2887,9 +2884,10 @@ mod tests {
         runtime
             .get_mut("cn:reasoning-high@cn")
             .unwrap()
-            .estimated_cost = fx.cost_in_usd(Money::new(0.5, "CNY"), 200);
-        // Neither the cheaper converted price nor the lower latency of `us`
-        // moves the route: the instances keep their default order.
+            .estimated_cost = None;
+        // Neither a price in another currency, an unknown price nor the
+        // lower latency of `us` moves the route: the instances keep their
+        // default order.
         assert_eq!(
             Router::new(&registry, &policy, &runtime)
                 .route(&request)

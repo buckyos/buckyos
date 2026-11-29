@@ -172,7 +172,8 @@ pub struct UsecaseRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_note: Option<String>,
     pub coverage: UsecaseCoverage,
-    /// `no_model_for_api_type` or `requirements_unmet` when uncovered.
+    /// `no_model_for_api_type` or `requirements_unmet` when uncovered;
+    /// `usecase_removed` on a `removed` row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_reason: Option<String>,
     /// The routing error, for an administrator.
@@ -181,6 +182,10 @@ pub struct UsecaseRow {
     /// The row of `llm.fallback`: whether the fallback LLM is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// A logical tree update removed this usecase; the layers that still
+    /// configure it are kept and listed, and requests no longer use them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +212,24 @@ pub struct RoutingUsecasesResponse {
     /// The viewer may change this view's layer.
     pub can_edit: bool,
     pub rows: Vec<UsecaseRow>,
+    /// Where the default layer (the logical tree) of these rows came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tree: Option<DefaultTreeSource>,
+}
+
+/// The origin of the effective logical tree (`config_feed`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultTreeSource {
+    /// `preinstalled`, `publisher` or `local`.
+    pub kind: String,
+    /// The publisher DID, for `publisher`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// `local` or `system_config`, for `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// When the tree was released (`iat`, seconds); 0 for a local override.
+    pub iat: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

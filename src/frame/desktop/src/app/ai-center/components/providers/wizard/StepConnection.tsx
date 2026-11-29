@@ -267,6 +267,12 @@ function ZoneAiccConnection({ draft, onUpdate }: Omit<StepConnectionProps, 'cata
   )
 }
 
+/** `url` is the configured endpoint `template` (a `{workspace}` host label matches any one label). */
+function isEndpointOf(template: string, url: string): boolean {
+  const pattern = template.replace(/\/+$/, '').replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{workspace\}/g, '[^./]+')
+  return new RegExp(`^${pattern}$`, 'i').test(url.trim().replace(/\/+$/, ''))
+}
+
 export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps) {
   const { t } = useI18n()
   const [showPolicyRegion, setShowPolicyRegion] = useState(
@@ -276,7 +282,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
   const profile = catalog?.providers.find((item) => item.provider_profile_id === providerType)
   const isDynamicSn = providerType === 'sn' && draft.auth_mode === 'dynamic_login'
   const usesCustomBase = profile && draft.base_url && ![profile.base_url, ...Object.values(profile.region_base_urls)]
-    .some((url) => url.replace(/\/+$/, '') === draft.base_url.replace(/\/+$/, ''))
+    .some((url) => isEndpointOf(url, draft.base_url))
   const inheritedOperationUrls = Object.fromEntries(Object.entries(profile?.operation_base_urls ?? {})
     .map(([operation, url]) => [operation, usesCustomBase ? draft.base_url : url]))
   const operationBaseUrls = Object.entries({ ...inheritedOperationUrls, ...draft.operation_base_urls })
@@ -375,6 +381,11 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
           {selectedEndpointHint?.description && (
             <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-warning)' }}>
               {selectedEndpointHint.description}
+            </p>
+          )}
+          {usesCustomBase && (
+            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-warning)' }}>
+              {t('aiCenter.wizard.customBaseNoPrice', 'This is not an official address of the provider, so its official prices do not apply here: models get a price only if this endpoint reports one.')}
             </p>
           )}
           {operationBaseUrls.map(([operation, url]) => (

@@ -132,7 +132,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
         />
       </div>
       {visible.length > 0
-        ? <UsecaseCards rows={visible} groupNames={groupNames} onOpen={openEditor} />
+        ? <UsecaseCards rows={visible} groupNames={groupNames} defaultTree={table.default_tree} onOpen={openEditor} />
         : <p className="rounded-xl p-6 text-center text-sm" style={{ ...panelStyle, ...muted }}>{t('aiCenter.usecases.allGood', 'Every usecase has its own model.')}</p>}
       {fallbackRow && <FallbackLlmCard row={fallbackRow} table={table} isAdmin={isAdmin} groupNames={groupNames} onOpen={() => openEditor(fallbackRow)} onChanged={changed} />}
       {openRow && (

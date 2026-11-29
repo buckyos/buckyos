@@ -5,7 +5,9 @@ use crate::canonical::CanonicalFieldMapping;
 pub(crate) enum CatalogKind {
     ModelDriver,
     ProviderRules,
+    ProviderPricing,
     KnownProvider,
+    LogicalTree,
 }
 
 impl fmt::Display for CatalogKind {
@@ -13,7 +15,9 @@ impl fmt::Display for CatalogKind {
         formatter.write_str(match self {
             Self::ModelDriver => "model_driver",
             Self::ProviderRules => "provider_rules",
+            Self::ProviderPricing => "provider_pricing",
             Self::KnownProvider => "known_provider",
+            Self::LogicalTree => "logical_tree",
         })
     }
 }
@@ -28,7 +32,9 @@ pub(crate) struct CurrentCatalogFile {
 pub(crate) struct CatalogDocuments {
     pub model_drivers: Vec<ModelDriverCatalog>,
     pub provider_rules: Vec<ProviderRulesCatalog>,
+    pub provider_pricing: Vec<ProviderPricingCatalog>,
     pub known_providers: Vec<KnownProviderCatalog>,
+    pub logical_trees: Vec<LogicalTreeCatalog>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,7 +49,6 @@ pub(crate) struct ModelDriverCatalog {
     pub schema_version: u32,
     pub schema_revision: u32,
     pub model_driver_id: String,
-    pub revision_seq: u64,
     #[serde(default)]
     pub required_features: Vec<String>,
     #[serde(default)]
@@ -54,6 +59,74 @@ pub(crate) struct ModelDriverCatalog {
     pub defaults: ModelSemantics,
     #[serde(default)]
     pub specs: Vec<ModelSpec>,
+    /// Groups of `relative_pricing`: the 1.0 of a group is its base model's
+    /// price in the base dimension. A Model Driver holds no absolute price.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub price_groups: Vec<PriceGroup>,
+    /// Reference prices of exact model IDs (after `patterns` are expanded),
+    /// relative to their group's 1.0. Kept out of `models` so that carrying a
+    /// price never adds an exact rule that would shadow a pattern.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relative_pricing: Vec<RelativePricing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PriceGroup {
+    pub id: String,
+    pub base: PriceGroupBase,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PriceGroupBase {
+    pub model: String,
+    /// A token dimension of `Pricing` (`input_token`, ...) or `amount`.
+    pub dimension: String,
+}
+
+/// A model's price relative to its group's 1.0: the shape of `Pricing`
+/// without currency, provenance, estimate or time windows. Token dimensions
+/// count per million tokens, unit dimensions per unit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RelativePricing {
+    pub id: String,
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio_exception: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<PricingUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<PricingRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<PricingTiers>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addons: Vec<PricingAddon>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -288,24 +361,6 @@ pub(crate) fn family_segment(id: &str) -> String {
         .join("-")
 }
 
-/// A standalone price entry.
-///
-/// Prices live outside `models`/`patterns` on purpose: nearly every model has
-/// its own price, so carrying prices inside the technical rules meant an exact
-/// rule per model, and an exact rule shadows every wildcard `patterns` entry.
-/// Keeping prices here lets `models`/`patterns` stay grouped by model traits.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModelPricingRule {
-    /// Exact model id. Mutually exclusive with `match`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Wildcard selector, evaluated only when no exact `id` matches.
-    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
-    pub match_rule: Option<MatchRule>,
-    pub pricing: Pricing,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Pricing {
@@ -331,9 +386,13 @@ pub(crate) struct Pricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_cost: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,8 +405,9 @@ pub(crate) struct Pricing {
     pub tiers: Option<PricingTiers>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub time_windows: Vec<PricingTimeWindow>,
-    /// Further unit prices added to `amount`, such as a per-reference-image
-    /// charge on top of a per-second video price.
+    /// Further unit prices added to the token or unit charge, such as a
+    /// per-reference-image charge on top of a per-second video price or a
+    /// per-request fee on top of token rates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addons: Vec<PricingAddon>,
 }
@@ -369,8 +429,10 @@ impl Pricing {
             self.cache_write_1h_input_token,
             self.audio_input_token,
             self.image_input_token,
+            self.video_input_token,
             self.audio_output_token,
             self.image_output_token,
+            self.video_output_token,
         ]
         .into_iter()
         .chain(
@@ -386,8 +448,10 @@ impl Pricing {
                         step.cache_write_1h_input_token,
                         step.audio_input_token,
                         step.image_input_token,
+                        step.video_input_token,
                         step.audio_output_token,
                         step.image_output_token,
+                        step.video_output_token,
                     ]
                 }),
         )
@@ -431,9 +495,13 @@ pub(crate) struct PricingRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_token: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -480,9 +548,13 @@ pub(crate) struct PricingTierStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -553,9 +625,13 @@ pub(crate) struct PricingTimeWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_input_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_output_token: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_output_token: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<PricingUnit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -568,7 +644,6 @@ pub(crate) struct ProviderRulesCatalog {
     pub format: String,
     pub schema_version: u32,
     pub schema_revision: u32,
-    pub revision_seq: u64,
     pub provider_profile_id: String,
     #[serde(default)]
     pub reported_cost: Option<ReportedCostPolicy>,
@@ -599,9 +674,6 @@ pub(crate) struct ProviderRulesCatalog {
     /// regional decision cannot accidentally shadow an operation rule.
     #[serde(default)]
     pub access_rules: Vec<ProviderAccessRule>,
-    /// Prices, listed separately from the technical rules above.
-    #[serde(default)]
-    pub model_pricing: Vec<ModelPricingRule>,
     #[serde(default)]
     pub variants: Vec<ProviderVariantRule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -685,8 +757,6 @@ pub(crate) struct ProviderRuleAction {
     pub provider_options: BTreeMap<String, Value>,
     pub canonical_fields: BTreeMap<String, CanonicalFieldMapping>,
     pub request_rules: Vec<RequestRule>,
-    /// Resolved from `model_pricing`; rules never declare it inline.
-    pub pricing: Option<Pricing>,
     pub remove_api_types: BTreeSet<String>,
     pub remove_features: BTreeSet<String>,
     pub capability_limits: BTreeMap<String, u64>,
@@ -705,7 +775,6 @@ macro_rules! provider_rule_action {
             provider_options: $rule.provider_options.clone(),
             canonical_fields: $rule.canonical_fields.clone(),
             request_rules: $rule.request_rules.clone(),
-            pricing: None,
             remove_api_types: $rule.remove_api_types.clone(),
             remove_features: $rule.remove_features.clone(),
             capability_limits: $rule.capability_limits.clone(),
@@ -790,15 +859,151 @@ pub(crate) struct ProviderVariantRule {
     pub provider_options: BTreeMap<String, Value>,
 }
 
+/// A Provider's price basis (`pricing/<provider_profile_id>.pricing.json`):
+/// what 1.0 of a Model Driver price group costs. Never preinstalled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProviderPricingCatalog {
+    pub format: String,
+    pub schema_version: u32,
+    pub provider_profile_id: String,
+    #[serde(default)]
+    pub pricing_basis: Vec<PricingBasisEntry>,
+}
+
+/// What 1.0 of `group` in `model_driver` costs, per currency, at the
+/// Provider URLs `base_urls`. A price belongs to a URL: an instance of the
+/// same Provider at another URL (a proxy, another region, a plan endpoint)
+/// does not get it. The first entry that gives a currency wins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PricingBasisEntry {
+    pub model_driver: String,
+    pub group: String,
+    /// Endpoint URLs the price is for; `*` stands for one host label
+    /// (a workspace host such as `https://*.eu-central-1.maas.aliyuncs.com/...`).
+    pub base_urls: Vec<String>,
+    pub values: BTreeMap<String, f64>,
+    pub source_url: String,
+    pub verified_at: String,
+}
+
+/// The basis entry a ratio price was computed from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PricingBasisRef {
+    pub model_driver: String,
+    pub group: String,
+    pub currency: String,
+    pub value: f64,
+    pub source_url: String,
+    pub verified_at: String,
+}
+
+/// The default logical tree (`logical-tree/default.logical-tree.json`,
+/// doc/aicc/aicc 逻辑模型目录.md): the task nodes, which of them are
+/// usecases, and the factory overlay. The whole tree is one item, updated
+/// as a whole; `catalog/logical_tree.rs` validates it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogicalTreeCatalog {
+    pub format: String,
+    pub schema_version: u32,
+    pub catalog_id: String,
+    pub tasks: Vec<LogicalTask>,
+    #[serde(default)]
+    pub overlay: LogicalTreeOverlay,
+}
+
+/// A task node: a directory with its own API type and admission line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogicalTask {
+    pub path: String,
+    pub api_type: buckyos_api::ApiType,
+    /// A row of the usecase table, shown in the order of `tasks`
+    /// (doc/aicc/aicc_router.md §11).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usecase: bool,
+    /// The one edge to the fallback LLM: with it turned on, `llm.fallback`
+    /// serves this LLM usecase while the usecase has no model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback_llm: bool,
+    /// The hard requirements a model must meet to serve the task, written
+    /// the way `ModelRequirement` serializes (only `true` flags and limits).
+    #[serde(
+        default,
+        deserialize_with = "canonical_requirement",
+        skip_serializing_if = "is_default_requirement"
+    )]
+    pub min_line: buckyos_api::ModelRequirement,
+    pub mount_mode: crate::model::MountMode,
+    pub scheduler_profile: buckyos_api::AiccSchedulerProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+}
+
+fn is_default_requirement(requirement: &buckyos_api::ModelRequirement) -> bool {
+    requirement == &buckyos_api::ModelRequirement::default()
+}
+
+/// `ModelRequirement` ignores unknown fields; a published tree must not
+/// lose a requirement to a typo, so only its canonical form is accepted.
+fn canonical_requirement<'de, D>(deserializer: D) -> Result<buckyos_api::ModelRequirement, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let value = Value::deserialize(deserializer)?;
+    let requirement: buckyos_api::ModelRequirement =
+        serde_json::from_value(value.clone()).map_err(D::Error::custom)?;
+    if serde_json::to_value(&requirement).map_err(D::Error::custom)? != value {
+        return Err(D::Error::custom(
+            "min_line has unknown or non-canonical fields",
+        ));
+    }
+    Ok(requirement)
+}
+
+/// The factory overlay: the part of `AiccRouteOverlay` a published tree
+/// may set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogicalTreeOverlay {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub logical_tree: BTreeMap<String, LogicalTreeNode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_exact_model_weights: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_weights: BTreeMap<String, f64>,
+}
+
+/// One path segment of the overlay: its items, its child segments, or both.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogicalTreeNode {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, LogicalTreeNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<LogicalTreeItem>>,
+}
+
+/// A weighted reference to a specification (`llm.<spec>`) or to a task of
+/// the same namespace (a media family such as `image.txt2img.flux`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogicalTreeItem {
+    pub name: String,
+    pub target: String,
+    pub weight: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KnownProviderCatalog {
-    #[serde(default)]
-    pub exchange_rates: Option<ExchangeRates>,
     pub format: String,
     pub schema_version: u32,
     pub schema_revision: u32,
-    pub revision_seq: u64,
     pub catalog_id: String,
     #[serde(default)]
     pub providers: Vec<KnownProvider>,
@@ -918,7 +1123,8 @@ pub(crate) enum ProviderRuleMatchKind {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedProviderRule {
-    pub catalog_revision_seq: u64,
+    /// `iat` of the Provider Rules item; `None` without `config_feed`.
+    pub catalog_iat: Option<u64>,
     #[cfg(test)]
     pub match_kind: ProviderRuleMatchKind,
     #[cfg(test)]
@@ -941,22 +1147,12 @@ impl ResolvedProviderRule {
             })
             .collect()
     }
-
-    pub(crate) fn price_for(&self, context: &MatchContext) -> Option<f64> {
-        let pricing = self.action.pricing.as_ref()?;
-        pricing
-            .rules
-            .iter()
-            .zip(&self.compiled.pricing_rules)
-            .find_map(|(rule, condition)| condition.matches(context).then_some(rule.amount))
-            .or(pricing.amount)
-            .or(pricing.estimated_cost)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedModelSemantics {
-    pub catalog_revision_seq: u64,
+    /// `iat` of the Model Driver item; `None` without `config_feed`.
+    pub catalog_iat: Option<u64>,
     pub semantics: ModelSemantics,
 }
 
@@ -1022,13 +1218,4 @@ impl ReportedCostPolicy {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReportedCostSemantics {
     TotalRequestCost,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ExchangeRates {
-    pub source_url: String,
-    pub observed_at_ms: i64,
-    pub expires_at_ms: i64,
-    pub usd_per_unit: BTreeMap<String, f64>,
 }

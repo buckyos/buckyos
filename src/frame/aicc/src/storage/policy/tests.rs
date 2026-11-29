@@ -50,6 +50,7 @@ fn plan(attempt_id: &str, admitted_at_ms: i64) -> ChargePlan {
             kind: PinnedCreditKind::ProviderCost {
                 currency: "USD".into(),
                 rate: 100.0,
+                provider_pricing: None,
             },
             provider_coefficient: 1.0,
             model_coefficient: 1.0,

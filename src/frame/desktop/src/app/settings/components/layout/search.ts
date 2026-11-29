@@ -139,6 +139,12 @@ export const settingsSearchTerms: Record<SettingsPage, ReadonlyArray<readonly [s
     ["sso.settings.jump", "Jump entry"],
     ["sso.settings.jumpLabel", "Jump base URL"],
   ],
+  'config-feed': [
+    ["settings.configFeed.publishers", "Publishers"],
+    ["settings.configFeed.sources", "Subscription addresses"],
+    ["settings.configFeed.trust", "Trust"],
+    ["settings.configFeed.keys", "Signing keys"],
+  ],
   'developer': [
     ["settings.developer.diagnostics", "System Diagnostics"],
     ["settings.developer.configExplorer", "Config Explorer"],

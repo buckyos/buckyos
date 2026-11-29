@@ -4,6 +4,8 @@
 //! what to do when that model's Provider is unavailable — comes from the
 //! highest layer that sets it (zone < assigned user group < personal choices < App group < session group);
 //! otherwise the model is the default expansion of the logical directory.
+//! Which paths are usecases, and which of them the fallback LLM serves,
+//! comes from the default logical tree (`ModelRegistry::usecases`).
 //! Health, latency observations and request size never take part, so the
 //! same configuration and inventory always give the same model.
 
@@ -14,55 +16,6 @@ use buckyos_api::{
     AiccUsecaseRoutes, OnUnavailable, RouteFallback, RouteFallbackKind, AICC_FALLBACK_LLM,
 };
 use std::collections::BTreeSet;
-
-/// The usecases of the table, in display order.
-pub(crate) const USECASES: [&str; 29] = [
-    "decision",
-    "llm.chat",
-    "llm.plan",
-    "llm.code",
-    "llm.swift",
-    "llm.summarize",
-    "llm.translate",
-    "llm.vision",
-    "embedding.text",
-    "embedding.multimodal",
-    "rerank",
-    "image.txt2img",
-    "image.img2img",
-    "image.inpaint",
-    "image.upscale",
-    "image.bg_remove",
-    "vision.ocr",
-    "vision.caption",
-    "vision.detect",
-    "vision.segment",
-    "audio.tts",
-    "audio.asr",
-    "audio.music",
-    "audio.enhance",
-    "video.generate",
-    "video.edit",
-    "video.extend",
-    "video.upscale",
-    "agent_runtime.computer_use",
-];
-
-/// The LLM usecases the fallback LLM serves when they have no model.
-pub(crate) const LLM_USECASES: [&str; 7] = [
-    "llm.chat",
-    "llm.plan",
-    "llm.code",
-    "llm.swift",
-    "llm.summarize",
-    "llm.translate",
-    "llm.vision",
-];
-
-/// A row of the table: one of the usecases or the fallback LLM.
-pub(crate) fn is_usecase(path: &str) -> bool {
-    path == AICC_FALLBACK_LLM || USECASES.contains(&path)
-}
 
 /// A layer above the defaults.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,7 +138,7 @@ pub(crate) fn resolve<Q: QuotaSource>(
     allow_coverage: bool,
 ) -> Result<UsecaseRoute, RoutingError> {
     let usecase = request.model.as_str();
-    if !is_usecase(usecase) {
+    if !router.registry.is_usecase(usecase) {
         return router.route(request).map(|decision| UsecaseRoute {
             decision,
             on_unavailable: OnUnavailable::None,
@@ -236,7 +189,7 @@ pub(crate) fn resolve<Q: QuotaSource>(
         }
         Err(error)
             if allow_coverage
-                && LLM_USECASES.contains(&usecase)
+                && router.registry.fallback_llm_serves(usecase)
                 && layers.fallback_llm_enabled()
                 && matches!(error, RoutingError::NoCandidate { .. })
                 && !error.is_context_length_insufficient() =>
@@ -275,7 +228,6 @@ fn skip_reason(error: &RoutingError) -> String {
 pub(crate) struct FallbackSearch<'a> {
     /// Unit prices of an exact model, `None` when unknown.
     pub price_of: &'a dyn Fn(&str) -> Option<crate::catalog::Pricing>,
-    pub to_usd: &'a dyn Fn(f64, &str) -> Option<f64>,
     /// Provider instance names in configuration order.
     pub provider_order: &'a [String],
     /// Providers an administrator marked faulty.
@@ -323,7 +275,7 @@ pub(crate) fn unavailable_fallback<Q: QuotaSource>(
                 };
                 let selected = &route.decision.selected.exact_model;
                 if (search.price_of)(selected).is_some_and(|price| {
-                    crate::policy::pricing::not_pricier(&price, &original, search.to_usd)
+                    crate::policy::pricing::not_pricier(&price, &original)
                 }) {
                     found = Some(route.decision);
                     break;
@@ -407,7 +359,7 @@ fn same_model<Q: QuotaSource>(
     peers.into_iter().find_map(|peer| {
         let mut pinned = request.clone();
         pinned.model = usecase.clone();
-        if is_usecase(&usecase) {
+        if router.registry.is_usecase(&usecase) {
             router.route_pinned(&pinned, &peer.exact_model).ok()
         } else {
             pinned.model = peer.exact_model.clone();

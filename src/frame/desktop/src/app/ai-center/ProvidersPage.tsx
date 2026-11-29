@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n/provider'
 import { useProviders, useGlobalRoutingView } from './hooks/use-aicc-store'
 import { ProviderList } from './components/providers/ProviderList'
 import { ProviderDetailPanel } from './components/providers/ProviderDetailPanel'
-import { CloudUpdateCard } from './components/home/CloudUpdateCard'
+import { ConfigFeedStatusCard } from './components/home/ConfigFeedStatusCard'
 import { EmptyState } from './components/shared/EmptyState'
 import { Plug } from 'lucide-react'
 import type { AICenterPage } from './components/layout/Sidebar'
@@ -48,7 +48,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           }}
         />
         <div data-testid="aicenter-provider-global-settings">
-          <CloudUpdateCard />
+          <ConfigFeedStatusCard />
         </div>
       </div>
     )
@@ -84,7 +84,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           onAdd={() => navigate('providers/add')}
           footer={(
             <div data-testid="aicenter-provider-global-settings">
-              <CloudUpdateCard />
+              <ConfigFeedStatusCard />
             </div>
           )}
         />
@@ -106,7 +106,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           onAdd={() => navigate('providers/add')}
           footer={(
             <div data-testid="aicenter-provider-global-settings">
-              <CloudUpdateCard />
+              <ConfigFeedStatusCard />
             </div>
           )}
         />

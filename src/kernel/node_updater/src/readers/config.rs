@@ -107,6 +107,35 @@ fn require(ctx: &Context, key: &str, actual: u32, target: u32) -> Result<(), Fai
     }
 }
 
+/// The configuration subscription's trust table, source list, node-local
+/// test file and AICC's feed state (doc/arch/config_feed.md).
+pub(super) fn config_feed(ctx: &mut Context) -> Result<(), Failure> {
+    for (k, v) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(k) else {
+            continue;
+        };
+        if key == config_feed::PUBLISHER_TRUST_KEY || key == config_feed::SOURCES_KEY {
+            let raw = std::str::from_utf8(v).map_err(|e| ctx.unsupported(key, e))?;
+            let parsed = if key == config_feed::PUBLISHER_TRUST_KEY {
+                config_feed::parse_trust_document(raw).map(drop)
+            } else {
+                config_feed::parse_sources_document(raw).map(drop)
+            };
+            parsed.map_err(|e| ctx.unsupported(key, e))?;
+        }
+    }
+    let local = config_feed::default_local_test_file(&ctx.root);
+    if ctx.exists(&local)? {
+        let raw = std::fs::read_to_string(&local).map_err(|e| ctx.error(local.display(), e))?;
+        config_feed::parse_local_test_document(&raw).map_err(|e| ctx.unsupported(local.display(), e))?;
+    }
+    let store = ctx.root.join("data/aicc/config_feed/aicc");
+    if ctx.exists(&store)? {
+        config_feed::check_store(&store).map_err(|e| ctx.unsupported(store.display(), e))?;
+    }
+    Ok(())
+}
+
 pub(super) fn settings(ctx: &mut Context) -> Result<(), Failure> {
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {

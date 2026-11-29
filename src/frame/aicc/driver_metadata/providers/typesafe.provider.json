@@ -2,7 +2,6 @@
   "format": "buckyos.aicc.provider-rules-catalog",
   "schema_version": 1,
   "schema_revision": 1,
-  "revision_seq": 3,
   "provider_profile_id": "typesafe",
   "model_driver_overrides": {
     "jev-latest": "typesafe/jev-1.13.0",
@@ -32,37 +31,5 @@
     }
   ],
   "patterns": [],
-  "variants": [],
-  "model_pricing": [
-    {
-      "id": "jev-1.13.0",
-      "pricing": {
-        "currency": "USD",
-        "input_token": 4.2e-08,
-        "output_token": 0.0,
-        "source_url": "https://docs.typesafe.ai/models",
-        "verified_at": "2026-09-25"
-      }
-    },
-    {
-      "id": "jev-latest",
-      "pricing": {
-        "currency": "USD",
-        "input_token": 4.2e-08,
-        "output_token": 0.0,
-        "source_url": "https://docs.typesafe.ai/models",
-        "verified_at": "2026-09-25"
-      }
-    },
-    {
-      "id": "jev-preview",
-      "pricing": {
-        "currency": "USD",
-        "input_token": 4.2e-08,
-        "output_token": 0.0,
-        "source_url": "https://docs.typesafe.ai/models",
-        "verified_at": "2026-09-25"
-      }
-    }
-  ]
+  "variants": []
 }

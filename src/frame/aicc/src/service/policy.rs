@@ -299,7 +299,11 @@ fn pin_price(
             }
         }
         UnitPrice::ProviderCost { rate, .. } if rate == 0.0 => PinnedCreditKind::Free,
-        UnitPrice::ProviderCost { currency, rate } => PinnedCreditKind::ProviderCost { currency, rate },
+        UnitPrice::ProviderCost { currency, rate } => PinnedCreditKind::ProviderCost {
+            currency,
+            rate,
+            provider_pricing: call.pricing.origin(),
+        },
         UnitPrice::None => PinnedCreditKind::Unpriced,
     };
     PinnedCreditPrice {
@@ -411,6 +415,16 @@ impl PolicyService {
             .policies()
             .await
             .map_err(|_| storage_unavailable("policy_configuration"))
+    }
+
+    /// Models a Credit-billed caller cannot use for lack of a price
+    /// (doc/aicc/aicc_user_policy.md: no price is not free).
+    pub(crate) async fn unpriced_models(
+        &self,
+        snapshot: &crate::runtime::RuntimeSnapshot,
+    ) -> Result<BTreeSet<String>, RPCErrors> {
+        let inventory = Inventory::from_runtime(snapshot);
+        Ok(self.prices().await?.unpriced(&inventory).into_iter().collect())
     }
 
     async fn prices(&self) -> Result<PriceList, RPCErrors> {

@@ -301,19 +301,26 @@ struct FakeMetadata;
 
 #[async_trait]
 impl DriverMetadataPort for FakeMetadata {
-    async fn get(&self) -> Result<DriverMetadataUpdateView, RPCErrors> {
-        Ok(disabled_metadata_view(0).settings)
+    async fn status(&self) -> Result<MetadataFeedStatus, RPCErrors> {
+        Ok(MetadataFeedStatus {
+            generation: 1,
+            feed: json!({}),
+            providers: Vec::new(),
+        })
     }
 
-    async fn set(
-        &self,
-        _token: &str,
-        expected_settings_revision: u64,
-        _request: DriverMetadataUpdateSetReq,
-    ) -> Result<DriverMetadataUpdateSetResponse, RPCErrors> {
-        Ok(disabled_metadata_view(
-            expected_settings_revision.saturating_add(1),
-        ))
+    async fn check_now(&self) -> Result<MetadataFeedCheckNowResponse, RPCErrors> {
+        Ok(MetadataFeedCheckNowResponse {
+            report: json!({}),
+            status: self.status().await?,
+        })
+    }
+
+    async fn items(&self) -> Result<MetadataItemsListResponse, RPCErrors> {
+        Ok(MetadataItemsListResponse {
+            generation: 1,
+            items: Vec::new(),
+        })
     }
 }
 
@@ -794,22 +801,15 @@ async fn validate_is_side_effect_free() {
 }
 
 #[tokio::test]
-async fn metadata_update_advances_runtime_with_persisted_revision() {
+async fn metadata_feed_check_now_requires_settings_write() {
     let fixture = fixture(false);
     let response = fixture
         .service
-        .handle_driver_metadata_update_set(
-            DriverMetadataUpdateSetReq::new(false, None, None),
-            RPCContext::default(),
-        )
+        .handle_metadata_feed_check_now(RPCContext::default())
         .await
         .unwrap();
-    assert_eq!(response.settings_revision, 5);
-    assert_eq!(fixture.runtime.publishes.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fixture.runtime.capture().await.unwrap().settings_revision,
-        5
-    );
+    assert_eq!(response.status.generation, 1);
+    assert_eq!(fixture.runtime.publishes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1072,14 +1072,10 @@ async fn routing_update_validates_cas_weights_and_provider_references() {
 }
 
 fn builtin_tree(inventories: &[ModelProviderInventory]) -> ModelRegistry {
-    ModelRegistry::build(
+    assemble_registry(
         &crate::model::llm_tests::builtin_catalog(),
         inventories,
-        builtin_logical_model_definitions(),
-        RegistryLayers {
-            factory: Some(&builtin_logical_tree_overlay()),
-            ..RegistryLayers::default()
-        },
+        None,
     )
     .unwrap()
 }
@@ -1518,10 +1514,11 @@ fn builtin_logical_tree_rejects_custom_provider_auto_admission() {
     let mut inventory =
         crate::model::llm_tests::inventory("openai", "gpt-5.6-sol", "custom", "primary", &["high"]);
     inventory.models[0].origin_model_id = "unknown-llm".into();
+    let catalog = crate::model::llm_tests::builtin_catalog();
     assert!(ModelRegistry::build(
-        &crate::model::llm_tests::builtin_catalog(),
+        &catalog,
         &[inventory],
-        builtin_logical_model_definitions(),
+        default_logical_tree(&catalog).unwrap().definitions,
         RegistryLayers::default()
     )
     .is_err());
@@ -1619,58 +1616,30 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
             .sum::<usize>(),
         55
     );
-    let mut task = None;
+    // The directory carries every LLM item of the default tree unchanged.
+    let tree = crate::model::llm_tests::builtin_logical_tree();
     let mut count = 0;
-    for line in include_str!("model_defaults.rs").lines() {
-        if let Some(label) = line
-            .strip_prefix("// │   ├── ")
-            .or_else(|| line.strip_prefix("// │   └── "))
-        {
-            let label = label.split_whitespace().next().unwrap_or_default();
-            task = [
-                "plan",
-                "code",
-                "chat",
-                "summarize",
-                "swift",
-                "translate",
-                "vision",
-                "fallback",
-            ]
-            .iter()
-            .find(|name| label == **name)
-            .map(|name| format!("llm.{name}"));
-            continue;
-        }
-        let Some(task) = task.as_deref() else {
-            continue;
-        };
-        let Some((left, right)) = line.split_once(" -> ") else {
-            continue;
-        };
-        let mut fields = right.split_whitespace();
-        let target = fields.next().unwrap();
-        if !target.starts_with("llm.") {
-            continue;
-        }
-        let name = left.split_whitespace().last().unwrap();
-        let weight: f64 = fields
-            .next()
+    for path in llm_usecases().into_iter().chain(["llm.fallback".to_owned()]) {
+        let (namespace, task) = path.split_once('.').unwrap();
+        for item in tree.overlay.logical_tree[namespace].children[task]
+            .items
+            .as_ref()
             .unwrap()
-            .trim_matches(['(', ')'])
-            .parse()
-            .unwrap();
-        assert_eq!(
-            dir_item(&directory, task, name)["target"],
-            target,
-            "{task}/{name}"
-        );
-        assert_eq!(
-            dir_item(&directory, task, name)["weight"],
-            json!(weight),
-            "{task}/{name}"
-        );
-        count += 1;
+        {
+            assert_eq!(
+                dir_item(&directory, &path, &item.name)["target"],
+                item.target.as_str(),
+                "{path}/{}",
+                item.name
+            );
+            assert_eq!(
+                dir_item(&directory, &path, &item.name)["weight"],
+                json!(item.weight),
+                "{path}/{}",
+                item.name
+            );
+            count += 1;
+        }
     }
     assert_eq!(
         count,
@@ -1700,17 +1669,17 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
         document.models.reverse();
         document.specs.reverse();
     }
-    let catalog = crate::model::llm_tests::compile(reversed).unwrap();
-    let second = ModelRegistry::build(
-        &catalog,
-        &[],
-        builtin_logical_model_definitions(),
-        RegistryLayers {
-            factory: Some(&builtin_logical_tree_overlay()),
+    let catalog = crate::catalog::CatalogSnapshot::build(
+        100,
+        crate::catalog::CatalogDocuments {
+            model_drivers: reversed,
+            logical_trees: vec![crate::model::llm_tests::builtin_logical_tree()],
             ..Default::default()
         },
+        &Default::default(),
     )
     .unwrap();
+    let second = assemble_registry(&catalog, &[], None).unwrap();
     assert_eq!(
         model_directory_json(&registry),
         model_directory_json(&second)
@@ -1722,14 +1691,15 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
 }
 
 fn llm_usecases() -> Vec<String> {
-    builtin_logical_model_definitions()
+    crate::model::llm_tests::builtin_logical_tree()
+        .tasks
         .into_iter()
-        .filter(|definition| {
-            definition.api_type == buckyos_api::ApiType::Llm
-                && definition.path.starts_with("llm.")
-                && definition.path != "llm.fallback"
+        .filter(|task| {
+            task.usecase
+                && task.api_type == buckyos_api::ApiType::Llm
+                && task.path != "llm.fallback"
         })
-        .map(|definition| definition.path)
+        .map(|task| task.path)
         .collect()
 }
 
@@ -2265,7 +2235,7 @@ async fn management_reads_and_krpc_dispatch_use_one_runtime_view() {
             .provider_health
             .insert("model-a@primary".to_string(), json!({"state": "available"}));
         snapshot.provider_catalog = ProviderCatalogResponse {
-            catalog_revision: 12,
+            generation: 12,
             providers: vec![buckyos_api::ProviderCatalogEntry {
                 provider_profile_id: "openai".to_string(),
                 display_name: "OpenAI".to_string(),
@@ -2291,7 +2261,7 @@ async fn management_reads_and_krpc_dispatch_use_one_runtime_view() {
         .handle_provider_catalog(ProviderCatalogRequest::new(), RPCContext::default())
         .await
         .unwrap();
-    assert_eq!(catalog.catalog_revision, 12);
+    assert_eq!(catalog.generation, 12);
     assert!(fixture
         .service
         .handle_list_protocol_adapters(ProtocolAdapterListRequest::new(), RPCContext::default(),)
@@ -2506,15 +2476,16 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
     }
     #[async_trait]
     impl RuntimeInputs for Inputs {
-        async fn metadata_target_seq(&self) -> Result<u64, SettingsError> {
-            Ok(self.target.load(Ordering::SeqCst) as u64)
-        }
-        async fn load_catalog(&self, seq: u64) -> Result<Arc<CatalogSnapshot>, SettingsError> {
+        async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, SettingsError> {
+            let seq = self.target.load(Ordering::SeqCst) as u64;
             self.sources
                 .lock()
                 .await
                 .clone()
                 .build_snapshot(seq, &CatalogBuildOptions::default())
+        }
+        async fn reload_local(&self) -> Result<(), SettingsError> {
+            Ok(())
         }
     }
     struct MetadataOnlyBackend;
@@ -2571,7 +2542,7 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
         .unwrap()
     };
     let base_seq = crate::settings::BUILTIN_CATALOG_REVISION_SEQ as usize;
-    let mut document = crate::model::llm_tests::openai_document();
+    let mut document = crate::model::llm_tests::openai_document_without_prices();
     let inputs = Arc::new(Inputs {
         target: AtomicUsize::new(base_seq),
         sources: Mutex::new(MetadataSources {
@@ -2583,6 +2554,12 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
                         &serde_json::to_value(document).unwrap(),
                     )
                 })
+                .chain([MetadataFile::parse(
+                    MetadataSource::Builtin,
+                    CatalogKind::LogicalTree,
+                    serde_json::to_vec(&crate::model::llm_tests::builtin_logical_tree()).unwrap(),
+                )
+                .unwrap()])
                 .collect(),
             ..Default::default()
         }),
@@ -2597,11 +2574,9 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
     let initial = runtime.capture().await;
     assert!(initial.models.model_views().is_empty());
     for (seq, source, marker) in [
-        (base_seq + 1, MetadataSource::Cloud, "cloud"),
         (base_seq + 2, MetadataSource::Local, "local"),
         (base_seq + 3, MetadataSource::SystemConfig, "system"),
     ] {
-        document["revision_seq"] = json!(seq);
         document["defaults"] = json!({"parameter_scale": marker});
         document["models"]
             .as_array_mut()
@@ -2609,7 +2584,6 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
             .retain(|model| model["id"] != "gpt-5.6-sol");
         let mut sources = inputs.sources.lock().await;
         let target = match source {
-            MetadataSource::Cloud => &mut sources.cloud,
             MetadataSource::Local => &mut sources.local,
             _ => &mut sources.system_config,
         };
@@ -2638,7 +2612,6 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
         assert_eq!(snapshot.metadata_target_seq, seq as u64);
     }
     let last_good = runtime.capture().await;
-    document["revision_seq"] = json!(base_seq + 4);
     for spec in document["specs"].as_array_mut().unwrap() {
         if spec["id"] == "gpt-pro" {
             spec["id"] = json!("gpt-renamed");
@@ -2652,14 +2625,22 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
     }
     inputs.sources.lock().await.system_config = vec![file(MetadataSource::SystemConfig, &document)];
     inputs.target.store(base_seq + 4, Ordering::SeqCst);
-    assert!(runtime.before_inference().await.is_err());
-    assert!(Arc::ptr_eq(&last_good, &runtime.capture().await));
-    assert!(model_directory_json(&last_good.models)
-        .get("llm.gpt-renamed")
-        .is_none());
+    // The default tree still names llm.gpt-pro: those items are left out
+    // (and reported), the tree does not stop the update.
+    let renamed = runtime.before_inference().await.unwrap();
+    assert!(!Arc::ptr_eq(&last_good, &renamed));
+    let directory = model_directory_json(&renamed.models);
+    assert!(directory.get("llm.gpt-renamed").is_some());
+    assert!(directory.get("llm.gpt-pro").is_none());
+    assert!(directory["llm.plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["target"] != "llm.gpt-pro"));
     assert!(model_directory_json(&initial.models)
         .get("llm.gpt-pro")
         .is_some());
+    let last_good = renamed;
     document["models"][0]["llm"]["spec"] = json!("missing");
     inputs.sources.lock().await.system_config = vec![file(MetadataSource::SystemConfig, &document)];
     assert!(runtime.before_inference().await.is_err());
@@ -2764,35 +2745,29 @@ fn media_family_preferences_remain_static_and_cannot_be_bypassed_by_auto_mounts(
         }));
     }
     assert_eq!(media_count, 43);
+    let tree = crate::model::llm_tests::builtin_logical_tree();
     let mut contract_count = 0;
-    for line in include_str!("model_defaults.rs").lines() {
-        let Some((left, right)) = line.split_once(" -> ") else {
-            continue;
-        };
-        let mut fields = right.split_whitespace();
-        let target = fields.next().unwrap();
-        if !target.starts_with("image.") && !target.starts_with("video.") {
-            continue;
-        }
-        let name = left.split_whitespace().last().unwrap();
-        let task = target.rsplit_once('.').unwrap().0;
-        let weight: f64 = fields
-            .next()
+    for task in ["image.txt2img", "image.img2img", "video.generate"] {
+        let (namespace, name) = task.split_once('.').unwrap();
+        for item in tree.overlay.logical_tree[namespace].children[name]
+            .items
+            .as_ref()
             .unwrap()
-            .trim_matches(['(', ')'])
-            .parse()
-            .unwrap();
-        assert_eq!(
-            dir_item(&directory, task, name)["target"],
-            target,
-            "{task}/{name}"
-        );
-        assert_eq!(
-            dir_item(&directory, task, name)["weight"],
-            json!(weight),
-            "{task}/{name}"
-        );
-        contract_count += 1;
+        {
+            assert_eq!(
+                dir_item(&directory, task, &item.name)["target"],
+                item.target.as_str(),
+                "{task}/{}",
+                item.name
+            );
+            assert_eq!(
+                dir_item(&directory, task, &item.name)["weight"],
+                json!(item.weight),
+                "{task}/{}",
+                item.name
+            );
+            contract_count += 1;
+        }
     }
     assert_eq!(contract_count, 43);
 
