@@ -10,6 +10,12 @@ async function openPage(page: Page, name: string) {
   await page.getByRole('button', { name, exact: true }).click()
 }
 
+async function openRoutingDetails(page: Page, chinese = false) {
+  await openPage(page, chinese ? '路由管理' : 'Routing management')
+  await page.getByTestId('usecase-view-select').selectOption('zone')
+  await page.getByTestId('routing-mode').getByRole('radio', { name: chinese ? '路由细节' : 'Routing details' }).click()
+}
+
 function directory(page: Page, path: string) {
   return page.locator(`[data-testid="routing-directory"][data-path="${path}"]`)
 }
@@ -19,7 +25,7 @@ test('routing observation, manual and simple adjustments, events', async ({ page
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
   await openAiCenter(page)
-  await openPage(page, 'Routing details')
+  await openRoutingDetails(page)
 
   const rows = page.getByTestId('routing-directory')
   await expect(rows.first()).toBeVisible()
@@ -47,7 +53,7 @@ test('routing observation, manual and simple adjustments, events', async ({ page
   await expect(page.locator('[data-testid="routing-tree-row"][data-target="llm.gpt-mini"]')).toHaveAttribute('data-state', 'not_expanded')
   await page.screenshot({ path: testInfo.outputPath('routing-candidates.png'), fullPage: true })
 
-  await page.getByRole('button', { name: 'Advanced mode' }).click()
+  await page.getByRole('button', { name: 'Directory weights' }).click()
   const gpt = page.locator('[data-testid="routing-item"][data-item="gpt-standard"]')
   await gpt.getByRole('button', { name: 'Prefer' }).click()
   await expect(winner).toHaveText('gpt-5.1')
@@ -62,7 +68,7 @@ test('routing observation, manual and simple adjustments, events', async ({ page
   await vendorFactor.getByRole('button', { name: 'Apply' }).click()
   await expect(vendorFactor.getByTestId('weight-factor-value')).toHaveText('× 2.0')
 
-  await openPage(page, 'Routing details')
+  await openRoutingDetails(page)
   await page.getByRole('radio', { name: 'Use cases', exact: true }).click()
   await directory(page, 'llm.chat').click()
   await expect(winner).toHaveText('claude-sonnet-4.5')
@@ -78,10 +84,46 @@ test('routing observation, manual and simple adjustments, events', async ({ page
 
 test('routing page is localized', async ({ page }) => {
   await openAiCenter(page, true)
-  await openPage(page, '路由细节')
+  await openRoutingDetails(page, true)
   await expect(page.getByRole('heading', { name: '路由细节', exact: true })).toBeVisible()
   await expect(page.getByRole('radio', { name: '用途', exact: true })).toHaveAttribute('aria-checked', 'true')
   await page.locator('[data-testid="routing-directory"][data-path="llm.chat"]').click()
   await expect(page.getByText('当前胜出模型')).toBeVisible()
-  await expect(page.getByRole('button', { name: '高级模式' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '目录权重' })).toBeVisible()
+})
+
+
+test('editing a group directory changes its winner in both views and preserves the personal profile', async ({ page }) => {
+  await openAiCenter(page)
+  await openPage(page, 'Routing management')
+  await page.getByTestId('routing-group-new').click()
+  await page.getByTestId('routing-group-name').fill('Coding')
+  await page.getByTestId('routing-group-name-save').click()
+  const profiles = page.getByTestId('usecase-view-select')
+  await expect(profiles).toHaveValue(/^group:/)
+  const group = await profiles.inputValue()
+  const modes = page.getByTestId('routing-mode')
+  await modes.getByRole('radio', { name: 'Routing details' }).click()
+  await directory(page, 'llm.chat').click()
+  await page.getByTestId('routing-edit-usecase').click()
+  await page.locator('[data-testid="usecase-model-option"][data-value="gpt-5.1@openai-main"]').click()
+  await page.getByTestId('usecase-save').click()
+  await expect(page.getByTestId('usecase-edit-saved')).toBeVisible()
+  await page.getByTestId('usecase-edit').getByLabel('Close', { exact: true }).click()
+  const winner = page.getByTestId('routing-winner-model')
+  await expect(winner).toHaveText('gpt-5.1')
+  await expect(page.getByTestId('routing-winner-reason')).toContainText('Group Coding')
+  await expect(page.getByTestId('routing-adjustments')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Directory weights' }).click()
+  await expect(page.getByTestId('routing-readonly')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Prefer' })).toHaveCount(0)
+  await profiles.selectOption('self')
+  await directory(page, 'llm.chat').click()
+  await expect(winner).toHaveText('claude-sonnet-4.5')
+  await profiles.selectOption(group)
+  await directory(page, 'llm.chat').click()
+  await expect(winner).toHaveText('gpt-5.1')
+  await modes.getByRole('radio', { name: 'Usecase cards' }).click()
+  const card = page.locator('[data-testid="usecase-row"][data-usecase="llm.chat"]')
+  await expect(card.getByTestId('usecase-model')).toHaveText('gpt-5.1@openai-main')
 })

@@ -1210,7 +1210,7 @@ AI Center、Files、Task Center、Workflow 和 Control Panel 管理面板属于 
 | settings | `/<设置页>`（`general`、`appearance`、`notifications`、`zone`…，同“设置”的导航） |
 | files | `/?path=<目录>`；`/upload`（手机上打开“添加到此文件夹”） |
 | task-center | `/?taskid=<任务>` |
-| ai-center | `/<页>`（`providers`、`providers/add`、`models`、`routing`、`playground`、`usage`、`quota`、`visibility`） |
+| ai-center | `/<页>`（`providers`、`providers/add`、`models`、`routing`（路由管理）、`routing-assignments`（路由分配）、`playground`、`usage`、`policies`、`prices`、`credit`、`api-tokens`） |
 | app-service | `/install`；`/?service=<服务 id>` |
 | users-agents | `/self`；`/?entity=<用户或 Agent>` |
 | my-network | `/requests`；`/?entity=<DID>`；`/add-friend?input=…`、`/join-group?input=…` |

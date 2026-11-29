@@ -2,7 +2,7 @@
 //!
 //! A usecase routes to one exact model. Each of its two cells — the model and
 //! what to do when that model's Provider is unavailable — comes from the
-//! highest layer that sets it (zone < user < App group < session group);
+//! highest layer that sets it (zone < assigned user group < personal choices < App group < session group);
 //! otherwise the model is the default expansion of the logical directory.
 //! Health, latency observations and request size never take part, so the
 //! same configuration and inventory always give the same model.
@@ -111,6 +111,12 @@ pub(crate) struct UsecaseCells {
 }
 
 impl UsecaseLayers {
+    pub(crate) fn push_group(&mut self, group: buckyos_api::AiccRoutingGroup) {
+        let id = LayerId::Group(group.group_id);
+        self.layers.retain(|(layer, _)| *layer != id);
+        self.layers.push((id, group.usecases));
+    }
+
     pub(crate) fn fallback_llm_enabled(&self) -> bool {
         self.layers
             .iter()

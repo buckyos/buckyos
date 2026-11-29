@@ -25,7 +25,7 @@ export function HomePage({ navigate, onSetPolicy, onOpenSwitches }: HomePageProp
   return (
     <div className="flex flex-col gap-6">
       <CreditHomeCard onOpenCredit={() => navigate('credit')} onOpenPolicies={() => navigate('policies')} />
-      <UsecaseHealthCard onOpenUsecases={() => navigate('usecases')} onOpenProviders={() => navigate('providers')} onOpenSwitches={onOpenSwitches ?? (() => navigate('usage'))} />
+      <UsecaseHealthCard onOpenUsecases={() => navigate('routing')} onOpenProviders={() => navigate('providers')} onOpenSwitches={onOpenSwitches ?? (() => navigate('usage'))} />
       <AiccEventsCard onOpenRouting={() => navigate('routing')} />
       <UsageDashboard onSetPolicy={onSetPolicy} />
     </div>

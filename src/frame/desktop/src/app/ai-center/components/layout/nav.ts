@@ -1,4 +1,4 @@
-import { BarChart3, Coins, Home, KeyRound, Plug, HardDrive, GitFork, FlaskConical, Layers3, ListChecks, ShieldCheck, Tags } from 'lucide-react'
+import { BarChart3, Coins, Home, KeyRound, Plug, HardDrive, GitFork, FlaskConical, Users, ShieldCheck, Tags } from 'lucide-react'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
 import { useMyEffective } from '../../hooks/use-policy-api'
 
@@ -6,9 +6,8 @@ export const navItems = [
   { key: 'home', icon: Home, labelKey: 'aiCenter.nav.home', label: 'Home', adminOnly: false },
   { key: 'providers', icon: Plug, labelKey: 'aiCenter.nav.providers', label: 'Providers', adminOnly: false },
   { key: 'models', icon: HardDrive, labelKey: 'aiCenter.nav.models', label: 'Models', adminOnly: false },
-  { key: 'usecases', icon: ListChecks, labelKey: 'aiCenter.nav.usecases', label: 'Usecases', adminOnly: false },
-  { key: 'routing-groups', icon: Layers3, labelKey: 'aiCenter.nav.routingGroups', label: 'Routing groups', adminOnly: false },
-  { key: 'routing', icon: GitFork, labelKey: 'aiCenter.nav.routingDetails', label: 'Routing details', adminOnly: false },
+  { key: 'routing', icon: GitFork, labelKey: 'aiCenter.nav.routingManagement', label: 'Routing management', adminOnly: false },
+  { key: 'routing-assignments', icon: Users, labelKey: 'aiCenter.nav.routingAssignments', label: 'Routing assignments', adminOnly: false },
   { key: 'playground', icon: FlaskConical, labelKey: 'aiCenter.playground.title', label: 'Playground', adminOnly: false },
   { key: 'usage', icon: BarChart3, labelKey: 'aiCenter.nav.usage', label: 'Usage', adminOnly: false },
   { key: 'policies', icon: ShieldCheck, labelKey: 'aiCenter.nav.policies', label: 'Quota policies', adminOnly: false },

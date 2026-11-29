@@ -677,6 +677,13 @@ mod canonical_contract_tests {
             RoutingPreviewRequest::from_json(json!({"paths": ["llm.chat"], "explain": true}))
                 .is_ok()
         );
+        assert_eq!(
+            RoutingPreviewRequest::from_json(json!({"view": "group:code"}))
+                .unwrap()
+                .view
+                .as_deref(),
+            Some("group:code")
+        );
         assert!(RoutingPreviewRequest::from_json(json!({"unknown": true})).is_err());
         assert!(EventsListRequest::from_json(json!({"limit": 10})).is_ok());
 
@@ -4187,6 +4194,8 @@ impl RoutingUpdateRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingPreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requirements: Option<ModelRequirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

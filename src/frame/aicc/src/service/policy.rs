@@ -805,9 +805,7 @@ impl PolicyService {
                         }
                     }
                     PolicySubject::User(user_id) | PolicySubject::UserApp { user_id, .. } => {
-                        if self.directory.account(user_id).await?.is_none() {
-                            return Err(invalid("the user is not an account of this Zone"));
-                        }
+                        self.require_zone_user(user_id).await?;
                     }
                     PolicySubject::UserType(_) | PolicySubject::App(_) | PolicySubject::Token(_) => {}
                 }
@@ -974,6 +972,12 @@ impl PolicyService {
             ok: true,
             policy_id: request.policy_id,
         })
+    }
+
+    pub(super) async fn require_zone_user(&self, user_id: &str) -> Result<(), RPCErrors> {
+        self.directory.account(user_id).await?
+            .map(|_| ())
+            .ok_or_else(|| invalid("the user is not an account of this Zone"))
     }
 
     /// The Credit account `user_id`: an account of the Zone, or `token:<id>`

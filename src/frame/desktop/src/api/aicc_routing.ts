@@ -1,4 +1,4 @@
-// The usecase table, routing groups and App bindings (`routing.usecases`, `routing.usecase.set`, `routing.groups.*`,
+// The usecase table, routing groups and assignments (`routing.usecases`, `routing.usecase.set`, `routing.groups.*`,
 // `routing.bindings.*`); the mock runtime answers from MockUsecaseWorld.
 import { buckyos } from 'buckyos'
 import { isMockRuntime } from '../runtime'
@@ -8,11 +8,12 @@ import { PolicyApiError, toPolicyApiError } from './aicc_policy'
 import { fetchCurrentAccount } from './account'
 import { isPrivilegedUserType } from './user_type'
 import { fetchAppList } from './app_mgr'
-import { fetchAgentList } from './user_mgr'
+import { fetchAgentList, fetchUserList } from './user_mgr'
 import { MockRoutingError, mockUsecaseWorld, type MockRoutingViewer } from '../app/ai-center/mock/usecases'
 import type {
   RoutingApp,
-  RoutingBinding,
+  RoutingBindings,
+  RoutingBindingTarget,
   RoutingGroup,
   RoutingUsecasesResponse,
   UsecaseRoutes,
@@ -36,9 +37,9 @@ export interface RoutingApi {
   createGroup(name: string, usecases?: UsecaseRoutes): Promise<RoutingGroup>
   updateGroup(request: GroupUpdate): Promise<RoutingGroup>
   deleteGroup(groupId: string, version: number): Promise<void>
-  listBindings(): Promise<RoutingBinding[]>
-  bind(appId: string, groupId: string): Promise<void>
-  unbind(appId: string): Promise<void>
+  listBindings(): Promise<RoutingBindings>
+  bind(target: RoutingBindingTarget, groupId: string): Promise<void>
+  unbind(target: RoutingBindingTarget): Promise<void>
   /** Apps and Agents a group can be bound to. */
   listApps(): Promise<RoutingApp[]>
 }
@@ -55,7 +56,8 @@ function sortApps(apps: RoutingApp[]): RoutingApp[] {
 }
 
 async function agentApps(): Promise<RoutingApp[]> {
-  const { data } = await fetchAgentList()
+  const { data, error } = await fetchAgentList()
+  if (error) throw error
   return (data?.agents ?? []).map((agent) => ({ app_id: agent.agent_id, label: agent.display_name || agent.name || agent.agent_id, agent: true }))
 }
 
@@ -87,11 +89,12 @@ class RpcRoutingApi implements RoutingApi {
   }
   async updateGroup(request: GroupUpdate) { return (await this.call<{ group: RoutingGroup }>('routing.groups.update', { ...request })).group }
   async deleteGroup(groupId: string, version: number) { await this.call('routing.groups.delete', { group_id: groupId, version }) }
-  async listBindings() { return (await this.call<{ bindings: RoutingBinding[] }>('routing.bindings.list', {})).bindings }
-  async bind(appId: string, groupId: string) { await this.call('routing.bindings.set', { app_id: appId, group_id: groupId }) }
-  async unbind(appId: string) { await this.call('routing.bindings.remove', { app_id: appId }) }
+  listBindings() { return this.call<RoutingBindings>('routing.bindings.list', {}) }
+  async bind(target: RoutingBindingTarget, groupId: string) { await this.call('routing.bindings.set', { ...target, group_id: groupId }) }
+  async unbind(target: RoutingBindingTarget) { await this.call('routing.bindings.remove', { ...target }) }
   async listApps() {
-    const [{ data }, agents] = await Promise.all([fetchAppList(), agentApps()])
+    const [{ data, error }, agents] = await Promise.all([fetchAppList(), agentApps()])
+    if (error) throw error
     const apps = (data?.apps ?? [])
       .filter((app) => app.runtime_type !== 'agent')
       .map((app) => ({ app_id: String(app.app_id), label: app.show_name || app.name || String(app.app_id), agent: false }))
@@ -108,11 +111,11 @@ class MockRoutingApi implements RoutingApi {
     this.store = store
   }
 
-  private async run<T>(work: (snapshot: StoreSnapshot, viewer: MockRoutingViewer) => T): Promise<T> {
+  private async run<T>(work: (snapshot: StoreSnapshot, viewer: MockRoutingViewer) => T | Promise<T>): Promise<T> {
     const account = await fetchCurrentAccount().catch(() => null)
     const viewer = { user_id: account?.user_id ?? 'alice', admin: account ? isPrivilegedUserType(account.user_type) : true }
     try {
-      return structuredClone(work(this.store.getSnapshot(), viewer))
+      return structuredClone(await work(this.store.getSnapshot(), viewer))
     } catch (error) {
       if (error instanceof MockRoutingError) throw new PolicyApiError(error.message, error.code)
       throw error
@@ -128,8 +131,19 @@ class MockRoutingApi implements RoutingApi {
   updateGroup(request: GroupUpdate) { return this.run((snapshot, viewer) => mockUsecaseWorld().updateGroup(snapshot, viewer, request)) }
   async deleteGroup(groupId: string, version: number) { await this.run((_, viewer) => mockUsecaseWorld().deleteGroup(viewer, { group_id: groupId, version })) }
   listBindings() { return this.run((_, viewer) => mockUsecaseWorld().listBindings(viewer)) }
-  async bind(appId: string, groupId: string) { await this.run((_, viewer) => mockUsecaseWorld().setBinding(viewer, { app_id: appId, group_id: groupId })) }
-  async unbind(appId: string) { await this.run((_, viewer) => mockUsecaseWorld().removeBinding(viewer, { app_id: appId })) }
+  async bind(target: RoutingBindingTarget, groupId: string) {
+    await this.run(async (_, viewer) => {
+      if ('user_id' in target && viewer.admin) {
+        const { data, error } = await fetchUserList()
+        if (error) throw error
+        if (!data?.users.some((user) => user.user_id === target.user_id)) {
+          throw new MockRoutingError('the user is not an account of this Zone')
+        }
+      }
+      return mockUsecaseWorld().setBinding(viewer, { ...target, group_id: groupId })
+    })
+  }
+  async unbind(target: RoutingBindingTarget) { await this.run((_, viewer) => mockUsecaseWorld().removeBinding(viewer, target)) }
   async listApps() {
     return sortApps([...MOCK_APPS.map((app) => ({ app_id: app, label: app, agent: false })), ...await agentApps()])
   }

@@ -1,3 +1,5 @@
+import type { UsecaseRow } from '../datamodel/usecases'
+import { mockModelCatalog } from './model-catalog'
 import type { ModelCatalog } from '../datamodel/model-catalog'
 import {
   commandSubject,
@@ -43,11 +45,15 @@ export class MockRoutingWorld {
   private nextEventId = 1
   private stale = new Map<string, AiccEvent>()
 
-  workspace(snapshot: StoreSnapshot, catalog: ModelCatalog): RoutingWorkspace {
+  workspace(snapshot: StoreSnapshot, catalog: ModelCatalog, rows: UsecaseRow[] = []): RoutingWorkspace {
     const { nodes, status } = this.build(snapshot, catalog)
     const models = modelIndex(snapshot)
+    const byPath = new Map(rows.map((row) => [row.usecase, row]))
+    for (const row of rows) {
+      if (!nodes.has(row.usecase)) nodes.set(row.usecase, { path: row.usecase, kind: 'task', apiType: row.api_type, items: [] })
+    }
     const directories: RoutingDirectory[] = [...nodes.values()].map((node) => {
-      const preview = simulate(nodes, models, node.path)
+      const preview = previewForUsecase(simulate(nodes, models, node.path), byPath.get(node.path))
       return {
         path: node.path,
         kind: node.kind,
@@ -62,13 +68,19 @@ export class MockRoutingWorld {
     return { ...this.state(status), directories }
   }
 
+  adjustedUsecaseModels(snapshot: StoreSnapshot): Map<string, string | undefined> | undefined {
+    if (!this.commands.length) return undefined
+    const { directories } = this.workspace(snapshot, mockModelCatalog(snapshot))
+    return new Map(directories.filter((entry) => entry.kind === 'task').map((entry) => [entry.path, entry.selectedExactModel]))
+  }
+
   routingState(snapshot: StoreSnapshot, catalog: ModelCatalog): RoutingState {
     return this.state(this.build(snapshot, catalog).status)
   }
 
-  preview(snapshot: StoreSnapshot, catalog: ModelCatalog, path: string): RoutePreview {
+  preview(snapshot: StoreSnapshot, catalog: ModelCatalog, path: string, row?: UsecaseRow): RoutePreview {
     const { nodes } = this.build(snapshot, catalog)
-    return simulate(nodes, modelIndex(snapshot), path)
+    return previewForUsecase(simulate(nodes, modelIndex(snapshot), path), row)
   }
 
   save(snapshot: StoreSnapshot, catalog: ModelCatalog, commands: RoutingCommand[], expectedRevision: number): RoutingState {
@@ -113,6 +125,19 @@ export class MockRoutingWorld {
       this.stale.set(key, this.pushEvent('warning', 'routing_command_stale', `routing adjustment no longer applies: ${entry.staleReason}`, { command: entry.command, reason: entry.staleReason }))
     }
     return { nodes, status }
+  }
+}
+
+function previewForUsecase(base: RoutePreview, row?: UsecaseRow): RoutePreview {
+  if (!row || (base.available && row.model_source === 'default')) return base
+  const exact = row.model
+  return {
+    path: base.path, schedulerProfile: base.schedulerProfile, available: Boolean(exact),
+    selectedExactModel: exact, usecaseSource: row.model_source,
+    error: row.detail ?? row.coverage_reason,
+    expansion: [], filtered: [],
+    ranked: exact ? [{ exactModel: exact, providerInstanceName: exact.split('@')[1], defaultOrder: 0, finalScore: 0, selected: true }] : [],
+    ...(row.coverage === 'fallback_llm' ? { fallback: { kind: 'coverage', from: row.usecase, to: 'llm.fallback' } as const } : {}),
   }
 }
 

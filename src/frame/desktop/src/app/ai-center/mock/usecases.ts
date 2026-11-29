@@ -11,7 +11,8 @@ import {
   modelFits,
   type LockedValue,
   type OnUnavailable,
-  type RoutingBinding,
+  type RoutingBindings,
+  type RoutingBindingTarget,
   type RoutingGroup,
   type RoutingUsecasesResponse,
   type UsecaseCoverage,
@@ -61,7 +62,10 @@ export function usecaseApiType(usecase: string): string {
 
 interface Layer { name: string; routes: UsecaseRoutes }
 interface Entry { model: ModelMetadata; provider: string }
+type AdjustedModels = Map<string, string | undefined>
+
 interface Context {
+  adjustedModels?: AdjustedModels
   snapshot: StoreSnapshot
   layers: Layer[]
   excludedProviders: Set<string>
@@ -92,12 +96,14 @@ function applySet(routes: UsecaseRoutes, request: UsecaseSetRequest): UsecaseRou
 
 export class MockUsecaseWorld {
   private recorder?: Recorder
+  private adjustedModels?: (snapshot: StoreSnapshot) => AdjustedModels | undefined
   private zone: UsecaseRoutes
   private zoneRevision = 1
   private readonly users = new Map<string, { routes: UsecaseRoutes; version: number }>()
   private readonly groups = new Map<string, { owner: string; group: RoutingGroup }>()
   /** `<owner>\u0000<app_id>` → group id. */
   private readonly bindings = new Map<string, string>()
+  private readonly userBindings = new Map<string, string>()
   private nextGroup = 1
 
   constructor(populated: boolean) {
@@ -109,8 +115,9 @@ export class MockUsecaseWorld {
       : {}
   }
 
-  connect(recorder: Recorder) {
+  connect(recorder: Recorder, adjustedModels?: (snapshot: StoreSnapshot) => AdjustedModels | undefined) {
     this.recorder = recorder
+    this.adjustedModels = adjustedModels
   }
 
   table(snapshot: StoreSnapshot, viewer: MockRoutingViewer, request: { view?: string; without_provider?: string }): RoutingUsecasesResponse {
@@ -122,6 +129,9 @@ export class MockUsecaseWorld {
       if (!viewer.admin) throw new MockRoutingError('only an administrator may view the zone layer', 'no_permission')
       revision = this.zoneRevision
     } else {
+      const assignedId = this.userBindings.get(viewer.user_id)
+      const assigned = assignedId && this.groups.get(assignedId)?.group
+      if (assigned) layers.push({ name: `group:${assigned.group_id}`, routes: assigned.usecases ?? {} })
       const user = this.users.get(viewer.user_id)
       layers.push({ name: 'user', routes: user?.routes ?? {} })
       if (view === 'self') {
@@ -136,6 +146,7 @@ export class MockUsecaseWorld {
         if (groupId) {
           const group = this.ownGroup(viewer, groupId)
           revision = group.version
+          if (groupId === assignedId) layers.splice(1, 1)
           layers.push({ name: `group:${groupId}`, routes: group.usecases ?? {} })
         }
       }
@@ -145,7 +156,7 @@ export class MockUsecaseWorld {
       if (!viewer.admin) throw new MockRoutingError('only an administrator may preview removing a Provider', 'no_permission')
       excludedProviders.add(request.without_provider)
     }
-    const context: Context = { snapshot, layers, excludedProviders, excludedModels: new Set() }
+    const context: Context = { snapshot, layers, excludedProviders, excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) }
     return {
       view,
       revision,
@@ -214,34 +225,52 @@ export class MockUsecaseWorld {
     const group = this.ownGroup(viewer, request.group_id)
     if (request.version !== group.version) throw new MockRoutingError('settings revision conflict', 'settings_revision_conflict')
     this.groups.delete(group.group_id)
+    for (const [userId, groupId] of this.userBindings) if (groupId === group.group_id) this.userBindings.delete(userId)
     for (const [key, groupId] of this.bindings) if (groupId === group.group_id) this.bindings.delete(key)
     return { ok: true }
   }
 
-  listBindings(viewer: MockRoutingViewer): RoutingBinding[] {
-    return [...this.bindings.entries()]
+  listBindings(viewer: MockRoutingViewer): RoutingBindings {
+    const bindings = [...this.bindings.entries()]
       .filter(([key]) => key.startsWith(`${viewer.user_id}\u0000`))
       .map(([key, group_id]) => ({ app_id: key.slice(viewer.user_id.length + 1), group_id }))
+    const user_bindings = [...this.userBindings.entries()]
+      .filter(([user_id]) => viewer.admin || user_id === viewer.user_id)
+      .map(([user_id, group_id]) => ({ user_id, group_id, group_name: this.groups.get(group_id)!.group.name }))
+    return { bindings, user_bindings }
   }
 
-  setBinding(viewer: MockRoutingViewer, request: RoutingBinding): { ok: boolean } {
-    if (!request.app_id.trim()) throw new MockRoutingError('app_id must not be empty')
+  private bindingSlot(viewer: MockRoutingViewer, target: RoutingBindingTarget): [Map<string, string>, string] {
+    if ('user_id' in target) {
+      if (!viewer.admin) throw new MockRoutingError('only an administrator may assign a routing group to a user', 'no_permission')
+      if (!target.user_id.trim()) throw new MockRoutingError('user_id must not be empty')
+      return [this.userBindings, target.user_id]
+    }
+    if (!target.app_id.trim()) throw new MockRoutingError('app_id must not be empty')
+    return [this.bindings, `${viewer.user_id}\u0000${target.app_id}`]
+  }
+
+  setBinding(viewer: MockRoutingViewer, request: RoutingBindingTarget & { group_id: string }): { ok: boolean } {
+    const [bindings, key] = this.bindingSlot(viewer, request)
     this.ownGroup(viewer, request.group_id)
-    this.bindings.set(`${viewer.user_id}\u0000${request.app_id}`, request.group_id)
+    bindings.set(key, request.group_id)
     return { ok: true }
   }
 
-  removeBinding(viewer: MockRoutingViewer, request: { app_id: string }): { ok: boolean } {
-    return { ok: this.bindings.delete(`${viewer.user_id}\u0000${request.app_id}`) }
+  removeBinding(viewer: MockRoutingViewer, target: RoutingBindingTarget): { ok: boolean } {
+    const [bindings, key] = this.bindingSlot(viewer, target)
+    return { ok: bindings.delete(key) }
   }
 
   /** Every usecase of the Zone before and after a Provider is added (`provider.validate`). */
   coverage(before: StoreSnapshot, after: StoreSnapshot): UsecaseCoverageChange[] {
     const layers = [{ name: 'zone', routes: this.zone }]
-    const context = (snapshot: StoreSnapshot): Context => ({ snapshot, layers, excludedProviders: new Set(), excludedModels: new Set() })
+    const context = (snapshot: StoreSnapshot): Context => ({ snapshot, layers, excludedProviders: new Set(), excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) })
+    const wasContext = context(before)
+    const nextContext = context(after)
     return USECASES.map((usecase) => {
-      const was = this.resolve(context(before), usecase)
-      const will = this.resolve(context(after), usecase)
+      const was = this.resolve(wasContext, usecase)
+      const will = this.resolve(nextContext, usecase)
       return { usecase, before: was.model, before_coverage: was.coverage, after: will.model, after_coverage: will.coverage }
     })
   }
@@ -299,6 +328,9 @@ export class MockUsecaseWorld {
   private defaultModel(context: Context, usecase: string): string | undefined {
     const entries = this.inventory(context).filter((entry) => !context.excludedModels.has(entry.model.exact_model) && this.fits(context, usecase, entry.model))
     if (entries.length === 0) return undefined
+    if (!context.excludedProviders.size && !context.excludedModels.size && context.adjustedModels?.has(usecase)) {
+      return context.adjustedModels.get(usecase)
+    }
     if (usecase === FALLBACK_LLM) return (entries.find((entry) => entry.model.logical_mounts.includes(FALLBACK_LLM)) ?? entries[0]).model.exact_model
     for (const level of PREFERENCE[usecase] ?? []) {
       const pool = entries

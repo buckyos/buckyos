@@ -5,9 +5,9 @@ use super::*;
 use crate::routing::usecase::{is_usecase, UsecaseCells, USECASES};
 use buckyos_api::{
     routing_methods as methods, AiccRouteOverlay, AiccUsecaseRoute, AiccUsecaseRoutes,
-    RoutingBindingRemoveRequest, RoutingBindingSetRequest, RoutingBindingsListResponse,
-    RoutingGroupCreateRequest, RoutingGroupDeleteRequest, RoutingGroupResponse,
-    RoutingGroupUpdateRequest, RoutingGroupsListResponse, RoutingOkResponse,
+    RoutingBindingRemoveRequest, RoutingBindingSetRequest, RoutingBindingTarget,
+    RoutingBindingsListResponse, RoutingGroupCreateRequest, RoutingGroupDeleteRequest,
+    RoutingGroupResponse, RoutingGroupUpdateRequest, RoutingGroupsListResponse, RoutingOkResponse,
     RoutingUsecaseSetRequest, RoutingUsecaseSetResponse, RoutingUsecasesRequest,
     RoutingUsecasesResponse, UsecaseCoverage, UsecaseCoverageChange, UsecaseField,
     UsecaseLayerValue, UsecaseModelState, UsecaseRow,
@@ -50,6 +50,25 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RPCErrors> {
 
 fn subject(caller: &AuthorizedCaller) -> String {
     format!("user:{}", caller.user_id)
+}
+
+fn binding_scope(
+    owner: &str,
+    admin: bool,
+    target: &RoutingBindingTarget,
+) -> Result<(String, String), RPCErrors> {
+    match target {
+        RoutingBindingTarget::AppId(id) if !id.trim().is_empty() => {
+            Ok((owner.to_owned(), format!("app:{id}")))
+        }
+        RoutingBindingTarget::UserId(_) if !admin => Err(RPCErrors::NoPermission(
+            "only an administrator may assign a routing group to a user".into(),
+        )),
+        RoutingBindingTarget::UserId(id) if !id.trim().is_empty() => {
+            Ok(("zone".into(), format!("user:{id}")))
+        }
+        _ => Err(invalid("a binding requires a non-empty app_id or user_id")),
+    }
 }
 
 /// Where a write of the table goes.
@@ -252,7 +271,7 @@ impl RuntimeInferencePort {
         }
     }
 
-    /// `routing.groups.*` and `routing.bindings.*`: always the caller's own.
+    /// Personal groups and App bindings, plus administrator-assigned user defaults.
     pub(crate) async fn routing_store_rpc(
         &self,
         caller: &AuthorizedCaller,
@@ -316,29 +335,32 @@ impl RuntimeInferencePort {
                     .routing_bindings(&owner)
                     .await
                     .map_err(storage_error)?,
+                user_bindings: self
+                    .storage
+                    .user_routing_bindings((!caller.is_admin()).then_some(owner.as_str()))
+                    .await
+                    .map_err(storage_error)?,
             }),
             methods::ROUTING_BINDINGS_SET => {
                 let request: RoutingBindingSetRequest = parse(method, params)?;
-                if request.app_id.trim().is_empty() {
-                    return Err(invalid("app_id must not be empty"));
+                let (binding_owner, scope) =
+                    binding_scope(&owner, caller.is_admin(), &request.target)?;
+                if let RoutingBindingTarget::UserId(id) = &request.target {
+                    self.governance.require_zone_user(id).await?;
                 }
                 self.storage
-                    .routing_group(&request.group_id)
+                    .set_routing_binding(&owner, &binding_owner, &scope, &request.group_id, now)
                     .await
-                    .map_err(storage_error)?
-                    .filter(|(group_owner, _)| *group_owner == owner)
-                    .ok_or_else(|| invalid("the routing group was not found"))?;
-                self.storage
-                    .set_routing_binding(&owner, &request.app_id, &request.group_id, now)
-                    .await
-                    .map_err(storage_error)?;
+                    .map_err(write_error)?;
                 to_value(RoutingOkResponse { ok: true })
             }
             methods::ROUTING_BINDINGS_REMOVE => {
                 let request: RoutingBindingRemoveRequest = parse(method, params)?;
+                let (binding_owner, scope) =
+                    binding_scope(&owner, caller.is_admin(), &request.target)?;
                 let ok = self
                     .storage
-                    .remove_routing_binding(&owner, &request.app_id)
+                    .remove_routing_binding(&binding_owner, &scope)
                     .await
                     .map_err(storage_error)?;
                 to_value(RoutingOkResponse { ok })
@@ -359,14 +381,34 @@ impl RuntimeInferencePort {
         Ok(())
     }
 
-    /// The table one view sees (`routing.usecases`).
-    pub(crate) async fn usecase_table(
+    pub(super) async fn add_user_layers(
+        &self,
+        layers: &mut UsecaseLayers,
+        owner: &str,
+    ) -> Result<u64, RPCErrors> {
+        if let Some(group) = self
+            .storage
+            .user_routing_group(owner)
+            .await
+            .map_err(storage_error)?
+        {
+            layers.push_group(group);
+        }
+        let (user, revision) = self
+            .storage
+            .routing_layer(owner)
+            .await
+            .map_err(storage_error)?;
+        layers.layers.push((LayerId::User, user));
+        Ok(revision)
+    }
+
+    pub(super) async fn usecase_view_layers(
         &self,
         caller: &AuthorizedCaller,
-        request: RoutingUsecasesRequest,
-    ) -> Result<RoutingUsecasesResponse, RPCErrors> {
-        let snapshot = self.runtime.capture().await;
-        let view = request.view.clone().unwrap_or_else(|| "self".into());
+        snapshot: &crate::runtime::RuntimeSnapshot,
+        view: &str,
+    ) -> Result<(UsecaseLayers, u64, bool), RPCErrors> {
         let zone = snapshot
             .settings
             .routing
@@ -376,7 +418,7 @@ impl RuntimeInferencePort {
         let owner = subject(caller);
         let mut layers = UsecaseLayers::default();
         layers.layers.push((LayerId::Zone, zone));
-        let (revision, can_edit) = match view.as_str() {
+        let (revision, can_edit) = match view {
             "zone" => {
                 if !caller.is_admin() {
                     return Err(RPCErrors::NoPermission(
@@ -385,22 +427,9 @@ impl RuntimeInferencePort {
                 }
                 (snapshot.settings_revision, true)
             }
-            "self" => {
-                let (user, version) = self
-                    .storage
-                    .routing_layer(&owner)
-                    .await
-                    .map_err(storage_error)?;
-                layers.layers.push((LayerId::User, user));
-                (version, true)
-            }
+            "self" => (self.add_user_layers(&mut layers, &owner).await?, true),
             other => {
-                let (user, _) = self
-                    .storage
-                    .routing_layer(&owner)
-                    .await
-                    .map_err(storage_error)?;
-                layers.layers.push((LayerId::User, user));
+                self.add_user_layers(&mut layers, &owner).await?;
                 let (group_id, can_edit) = if let Some(group_id) = other.strip_prefix("group:") {
                     (Some(group_id.to_owned()), true)
                 } else if let Some(app_id) = other.strip_prefix("app:") {
@@ -429,13 +458,24 @@ impl RuntimeInferencePort {
                     }
                     version = group.version;
                     layers.app_group = other.starts_with("app:").then(|| group_id.clone());
-                    layers
-                        .layers
-                        .push((LayerId::Group(group_id), group.usecases));
+                    layers.push_group(group);
                 }
                 (version, can_edit)
             }
         };
+        Ok((layers, revision, can_edit))
+    }
+
+    /// The table one view sees (`routing.usecases`).
+    pub(crate) async fn usecase_table(
+        &self,
+        caller: &AuthorizedCaller,
+        request: RoutingUsecasesRequest,
+    ) -> Result<RoutingUsecasesResponse, RPCErrors> {
+        let snapshot = self.runtime.capture().await;
+        let view = request.view.clone().unwrap_or_else(|| "self".into());
+        let (layers, revision, can_edit) =
+            self.usecase_view_layers(caller, &snapshot, &view).await?;
         let mut excluded_providers = BTreeSet::new();
         if let Some(provider) = request.without_provider {
             if !caller.is_admin() {
@@ -707,6 +747,32 @@ pub(crate) fn apply_zone_usecase_set(
 mod tests {
     use super::*;
     use buckyos_api::LockedValue;
+
+    #[test]
+    fn assignments_keep_app_scope_and_require_admin_for_user_targets() {
+        let request: RoutingBindingSetRequest = parse(
+            "set",
+            serde_json::json!({"app_id":"studio", "group_id":"g"}),
+        )
+        .unwrap();
+        assert_eq!(
+            binding_scope("user:alice", false, &request.target).unwrap(),
+            ("user:alice".into(), "app:studio".into())
+        );
+        let remove: RoutingBindingRemoveRequest =
+            parse("remove", serde_json::json!({"user_id":"bob"})).unwrap();
+        assert!(binding_scope("user:bob", false, &remove.target).is_err());
+        assert_eq!(
+            binding_scope("user:alice", true, &remove.target).unwrap(),
+            ("zone".into(), "user:bob".into())
+        );
+        for params in [
+            serde_json::json!({"group_id":"g"}),
+            serde_json::json!({"group_id":"g", "user_id":"bob", "app_id":"studio"}),
+        ] {
+            assert!(parse::<RoutingBindingSetRequest>("set", params).is_err());
+        }
+    }
 
     fn set(usecase: &str) -> RoutingUsecaseSetRequest {
         RoutingUsecaseSetRequest {

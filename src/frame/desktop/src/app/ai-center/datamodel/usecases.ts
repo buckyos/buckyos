@@ -23,6 +23,11 @@ export const USECASES = [
   'agent_runtime.computer_use',
 ] as const
 
+/** The bundled Agent uses chat by default and plan for its standard planning behavior. */
+export function agentRequiredUsecase(usecase: string): boolean {
+  return usecase === 'llm.chat' || usecase === 'llm.plan'
+}
+
 /** The LLM usecases the fallback LLM serves when they have no model. */
 export const LLM_USECASES = ['llm.chat', 'llm.plan', 'llm.code', 'llm.swift', 'llm.summarize', 'llm.translate', 'llm.vision']
 
@@ -106,6 +111,9 @@ export interface RoutingGroup {
 }
 
 export interface RoutingBinding { app_id: string; group_id: string }
+export type RoutingBindingTarget = { app_id: string } | { user_id: string }
+export interface RoutingUserBinding { user_id: string; group_id: string; group_name: string }
+export interface RoutingBindings { bindings: RoutingBinding[]; user_bindings: RoutingUserBinding[] }
 
 /** One usecase before and after a Provider is added (`provider.validate`). */
 export interface UsecaseCoverageChange {

@@ -34,7 +34,7 @@ Helper 接受逻辑模型，一次完成路由与推理。目前冻结三个 Hel
 - `helper.text_to_image`
 - `helper.video_generate`
 
-适合按用途表选择模型的应用：模型由调用者的用途表决定（默认 < 管理员层 < 用户层 < App 绑定的策略组 < 会话绑定的策略组，见 [aicc_router.md §11](aicc_router.md#11-用途表与配置层次)），健康状态不参与选择。用途设置了“不可用时”策略时，只有 Helper 会在 Provider 不可用时换一次模型。
+适合按用途表选择模型的应用：模型由调用者的用途表决定（默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组，见 [aicc_router.md §11](aicc_router.md#11-用途表与配置层次)），健康状态不参与选择。用途设置了“不可用时”策略时，只有 Helper 会在 Provider 不可用时换一次模型。
 
 ```json
 {
@@ -206,7 +206,7 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 | --- | --- |
 | 获取/更新路由配置（管理员：Provider 权重与路由调整命令） | `routing.get`, `routing.update`, `routing.preview` |
 | 用途表（所有能用 AI 的用户；管理员层要求管理员） | `routing.usecases`, `routing.usecase.set` |
-| 自己的路由策略组与 App 绑定 | `routing.groups.list`, `routing.groups.create`, `routing.groups.update`, `routing.groups.delete`, `routing.bindings.list`, `routing.bindings.set`, `routing.bindings.remove` |
+| 路由策略组与应用、用户绑定 | `routing.groups.list`, `routing.groups.create`, `routing.groups.update`, `routing.groups.delete`, `routing.bindings.list`, `routing.bindings.set`, `routing.bindings.remove` |
 | 原子重载 settings | `service.reload_settings` |
 | 列出模型 | `models.list` |
 | Provider/adapter catalog | `provider.catalog`, `protocol_adapter.list` |
@@ -223,7 +223,7 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 
 - `routing.usecases {view?, without_provider?}` 返回 29 个用途加兜底 LLM 一行的用途表：当前模型及来源层、各层的值与锁、`on_unavailable` 及其来源、“不可用时会换到谁”（`fallback_to`）和覆盖状态（`covered` / `fallback_llm` / `uncovered`）。`view` 为 `self`（默认）、`zone`（管理员）、`group:<id>` 或 `app:<app_id>`；`without_provider`（管理员）预演删除或停用某个 Provider 后的表。
 - `routing.usecase.set {target: zone | user | group:<id>, usecase, model?, on_unavailable?, enabled?, clear?, revision}`。`model` 必须是对调用者可见、满足用途要求的精确模型 `model@provider`；`locked` 只能写在 `zone`；`enabled` 只用于 `llm.fallback`、只能写在 `zone`。`revision` 取 `routing.usecases` 对应视角的 `revision`，不一致返回 `settings_revision_conflict`。
-- 路由策略组和 App 绑定只属于创建它的用户，只对该用户的调用生效；删除组同时删除它的 App 绑定。
+- 用户管理自己的策略组和 App 绑定。管理员可通过 `routing.bindings.set {user_id, group_id}` 将自己的组分配给指定用户作为默认路由。删除组同时清除应用和用户绑定。
 - `provider.update` 的 `marked_faulty: true | false` 手工标记故障，`provider.list` 的实例带 `marked_faulty`。被标记的 Provider 仍参与路由，但不再收到请求：有“不可用时”策略的用途直接改用备选，其余立即返回 `no_provider_available`（`details.reason = "marked_faulty"`）。
 - `provider.validate` 的 `usecase_coverage` 列出整个 Zone 每个用途在加上这个 Provider 前后的模型与覆盖状态（取代 `routing_candidates`）。
 - `usage.query` 的用量事件带 `fallback_from`（被策略替换掉的精确模型），过滤条件 `fallback_only` 只看这类用量。

@@ -3,11 +3,11 @@ import { Loader2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { isRevisionConflict } from '../../../../api/aicc_routing'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from '../../hooks/use-routing-api'
-import { FALLBACK_LLM, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
+import { FALLBACK_LLM, agentRequiredUsecase, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
 import { ExactModelLabel, Segmented, StatusDot } from '../policy/PolicyWidgets'
 import { buttonStyle, errorText, panelStyle } from '../policy/policy-labels'
 import { Switch } from '../shared/Switch'
-import { UsecaseTable } from './UsecaseTable'
+import { UsecaseCards } from './UsecaseCards'
 import { UsecaseEditPanel } from './UsecaseEditPanel'
 import { useSourceLabel } from './usecase-labels'
 
@@ -27,6 +27,7 @@ function FallbackLlmCard({ row, table, isAdmin, groupNames, onOpen, onChanged }:
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const enabled = row.enabled === true
+  const canToggle = isAdmin && (table.view === 'zone' || table.view === 'self')
   const toggle = async (next: boolean) => {
     setBusy(true)
     setError(null)
@@ -48,11 +49,12 @@ function FallbackLlmCard({ row, table, isAdmin, groupNames, onOpen, onChanged }:
           <h3 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
             {t('aiCenter.usecases.name.llm.fallback', 'Fallback LLM')} <span className="font-mono text-xs font-normal" style={muted}>{FALLBACK_LLM}</span>
           </h3>
+          <span className="text-xs" style={muted}>{t('aiCenter.manage.optional', 'Optional')}</span>
           <p className="mt-1 text-xs leading-5" style={muted}>
             {t('aiCenter.usecases.fallback.hint', 'Turning it on means at least one LLM can keep the system running: LLM usecases without a model of their own use it, and sessions using it show a warning. A Provider failure never switches to it.')}
           </p>
         </div>
-        {isAdmin
+        {canToggle
           ? <Switch checked={enabled} disabled={busy} onChange={(next) => void toggle(next)} label={t('aiCenter.usecases.name.llm.fallback', 'Fallback LLM')} testId="fallback-llm-switch" />
           : <StatusDot tone={enabled ? 'ok' : 'muted'} label={enabled ? t('aiCenter.usecases.fallback.on', 'On') : t('aiCenter.usecases.fallback.off', 'Off')} />}
       </div>
@@ -105,6 +107,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
   }
 
   const rows = table.rows.filter((row) => row.usecase !== FALLBACK_LLM)
+    .sort((a, b) => Number(agentRequiredUsecase(b.usecase)) - Number(agentRequiredUsecase(a.usecase)))
   const fallbackRow = table.rows.find((row) => row.usecase === FALLBACK_LLM)
   const attention = rows.filter(needsAttention)
   const visible = filter === 'attention' ? attention : rows
@@ -129,7 +132,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
         />
       </div>
       {visible.length > 0
-        ? <UsecaseTable rows={visible} groupNames={groupNames} onOpen={openEditor} />
+        ? <UsecaseCards rows={visible} groupNames={groupNames} onOpen={openEditor} />
         : <p className="rounded-xl p-6 text-center text-sm" style={{ ...panelStyle, ...muted }}>{t('aiCenter.usecases.allGood', 'Every usecase has its own model.')}</p>}
       {fallbackRow && <FallbackLlmCard row={fallbackRow} table={table} isAdmin={isAdmin} groupNames={groupNames} onOpen={() => openEditor(fallbackRow)} onChanged={changed} />}
       {openRow && (

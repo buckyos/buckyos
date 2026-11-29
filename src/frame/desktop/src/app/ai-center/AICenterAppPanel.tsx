@@ -8,9 +8,8 @@ import { UsagePage } from './UsagePage'
 import { ProvidersPage } from './ProvidersPage'
 import { AddProviderPage } from './AddProviderPage'
 import { ModelsPage } from './ModelsPage'
-import { RoutingPage } from './RoutingPage'
-import { UsecasesPage } from './UsecasesPage'
-import { RoutingGroupsPage } from './RoutingGroupsPage'
+import { RoutingManagementPage } from './RoutingManagementPage'
+import { RoutingAssignmentsPage } from './RoutingAssignmentsPage'
 import { PlaygroundPage } from './PlaygroundPage'
 import { PoliciesPage, type PolicyIntent } from './PoliciesPage'
 import { PricesPage } from './PricesPage'
@@ -59,12 +58,10 @@ function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; nav
       return <ModelsPage navigate={navigate} />
     case 'playground':
       return null
-    case 'usecases':
-      return <UsecasesPage navigate={navigate} />
-    case 'routing-groups':
-      return <RoutingGroupsPage />
     case 'routing':
-      return <RoutingPage />
+      return <RoutingManagementPage />
+    case 'routing-assignments':
+      return <RoutingAssignmentsPage onManageRoutes={() => navigate('routing')} />
     default:
       return <HomePage navigate={navigate} onSetPolicy={setPolicy} onOpenSwitches={openSwitches} />
   }

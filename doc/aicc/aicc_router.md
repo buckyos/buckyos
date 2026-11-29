@@ -953,7 +953,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 ### 11.2 层次与存放
 
 ```text
-默认 < 管理员层（zone） < 用户层（user） < App 绑定的策略组 < 会话绑定的策略组（group:<id>）
+默认 < 管理员层（zone） < 分配给该用户的策略组 < 用户层（user） < App 绑定的策略组 < 会话绑定的策略组（group:<id>）
 ```
 
 1. 每一格由设了它的最高一层决定；没设就跟随下一层。模型这一格从高层到低层逐个尝试：某层的模型用不了（§11.1）就试下一层，都用不了就用默认展开（§10.4）。
@@ -965,6 +965,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 |---|---|---|
 | 默认 | 代码：`builtin_logical_model_definitions()` + `builtin_logical_tree_overlay()`（`service/model_defaults.rs`） | 随发行版本 |
 | 管理员层 | system-config `services/aicc/settings` 的 `routing.usecases` | 管理员：`routing.usecase.set {target: "zone"}`，版本号是 settings revision |
+| 用户绑定 | AICC RDB `aicc_routing_binding`（`owner = zone`，`scope = user:<user_id>`） | 管理员分配自己拥有的策略组 |
 | 用户层 | AICC RDB `aicc_routing_layer`，主体 `user:<user_id>` | 用户本人：`target: "user"` |
 | 策略组 | AICC RDB `aicc_routing_group`，属于建它的用户 | 用户本人：`routing.groups.*`、`target: "group:<id>"` |
 | App 绑定 | AICC RDB `aicc_routing_binding`（`owner = user:<user_id>`，`scope = app:<app_id>`） | 用户本人：`routing.bindings.*` |
@@ -978,7 +979,7 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 ```text
 resolve(用途 U, 调用者 C, 请求 R):
-  layers = [管理员层, C 的用户层, C 给 C.app_id 绑定的组, R.route_group（须属于 C 的用户）]
+  layers = [管理员层, 分配给 C 的路由策略组, C 的用户层, C 给 C.app_id 绑定的组, R.route_group（须属于 C 的用户）]
   cells  = 按 §11.2 合并 U 的两格，每格记下来源层和是否被锁
   for m in cells.models（从高层到低层）:
       if m 通过静态硬过滤，且满足 U 和 R 的硬要求:  return m，来源 = m 的层
@@ -1026,10 +1027,10 @@ resolve(用途 U, 调用者 C, 请求 R):
 | `routing.usecases` | 所有能使用 AI 的用户 | 一个视角下的用途表。`view`：`self`（默认，对调用者生效的表）/ `zone`（管理员层，需管理员）/ `group:<id>`（自己的某个组生效时）/ `app:<app_id>`（自己给这个 App 绑的组生效时）；管理员可加 `without_provider`（§11.4）。返回 `view`、`revision`（写这个视角的层时要带的版本：`zone` 是 settings revision，`self` 是用户层版本，没有时为 0，组视角是组的版本）、`settings_revision`、`fallback_llm_enabled`、`can_edit`、`rows`。 |
 | `routing.usecase.set` | 管理员写 `zone`；用户写 `user` 和自己的 `group:<id>` | `{target, usecase, model?, on_unavailable?, enabled?, clear?: ["model" \| "on_unavailable"], revision}` → `{ok, revision}`。版本不符返回 `settings_revision_conflict`；校验见 §11.1。改管理员层记事件 `usecase_updated`。 |
 | `routing.groups.list` / `.create` / `.update` / `.delete` | 用户本人 | 只能看、改自己的组；`update`、`delete` 带 `version`。 |
-| `routing.bindings.list` / `.set` / `.remove` | 用户本人 | 自己给 App 的绑定（§12.2）。 |
+| `routing.bindings.list` / `.set` / `.remove` | 用户和管理员 | 用户管理自己的 App 绑定、查看自己的用户绑定。管理员可查看和更改用户分配（§12.2）。 |
 | `provider.update` | 管理员 | `marked_faulty`（§9.6）。 |
 | `provider.validate` | 管理员 | `usecase_coverage`（§11.4）。 |
-| `routing.preview` | 不变 | 每个路径的选中模型与 trace；用途按调用者自己的层求值。留给高级视图。 |
+| `routing.preview` | 可选 `view`，取值与 `routing.usecases` 相同 | 每个路径的选中模型与 trace。高级视图按所选策略组或应用的生效层求值，默认使用 `self`。 |
 | `routing.get` / `routing.update` | 管理员 | 管理员的 `provider_weights` 与 `routing_commands`（§12.4）。 |
 
 用途表的每一行（`UsecaseRow`）包括：`usecase`、`api_type`；当前模型 `model` 及来源 `model_source`（`default` / `zone` / `user` / `group:<id>` / `fallback_llm`）；`on_unavailable` 及来源；两格是否被锁；每层的值 `layers[]`（含 `model_state`：`available` / `missing` / `not_permitted` / `unsuitable`）；“不可用时会换到谁” `fallback_to`（假设当前模型的 Provider 不可用时算出来），或算不出时的 `fallback_note`（`no_known_cheaper_model` / `no_other_model` / 错误原文）；覆盖状态 `coverage` 与原因 `coverage_reason`；管理员还能看到路由错误原文 `detail`。另有一行 `llm.fallback`，`enabled` 表示兜底 LLM 是否打开。
@@ -1042,9 +1043,9 @@ resolve(用途 U, 调用者 C, 请求 R):
 2. **绑定到 App**：`routing.bindings.set {app_id, group_id}`。这个用户通过该 App（或 Agent；Agent 的 `app_id` 就是 agent_id，它的所有会话共用）发出的调用生效。
 3. **绑定到 LLM 会话**：存在 lib_opendan 的会话配置 `route_group` 里，AICC 不存。lib_opendan 调 AICC 时沿 `parent_session` 链找最近一个设了 `route_group` 的会话，把组 ID 放进请求的 `route_group`（`route.resolve`、`helper.*`）。调用时才查链，所以给父会话改组立刻对已有的子会话生效；子会话自己绑了别的组就用自己的。
 4. 同一个调用同时命中 App 绑定和会话绑定时，会话绑定优先。
-5. 组只对建它的用户生效。请求里的 `route_group` 不属于这次调用的额度用户时当作没传，trace 标 `route_group_ignored`，不报错（避免把别人的组 ID 当探针）。
-6. 删除组时同时删除它的 App 绑定；会话里残留的组 ID 在调用时被忽略并在 trace 标出。
-7. 第一期管理员不建共享组、不替所有用户给 App 绑组；管理员用管理员层加锁。
+5. 请求里的 `route_group` 不属于这次调用的额度用户时当作没传，trace 标 `route_group_ignored`，不报错（避免把别人的组 ID 当探针）。
+6. 删除组时同时删除它的 App 和用户绑定；会话里残留的组 ID 在调用时被忽略并在 trace 标出。
+7. 管理员可以把自己拥有的策略组分配给指定用户（`routing.bindings.set {user_id, group_id}`）。每个用户最多有一个这样的默认组。用途按 §11.2 从低到高合并，个人、App 和会话的设置可以覆盖组中的未锁定项。
 
 典型用法是 Agent 的角色映射：Agent 内部的规划、编码、总结、快速问答分别使用 `llm.plan`、`llm.code`、`llm.summarize`、`llm.swift`，用户在用途表或某个策略组里分别给它们选模型、设“不可用时”策略，再把组绑到这个 Agent 或某个会话上。
 

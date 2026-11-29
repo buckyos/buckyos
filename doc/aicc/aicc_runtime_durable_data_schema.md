@@ -6,7 +6,7 @@
 
 Service：`aicc`
 
-本文定义 AICC 运行时中必须跨进程重启保留的 execution 幂等/恢复记录、route trace、用途表的用户层 / 路由策略组 / App 绑定、AICC 生成 artifact 的租户归属、Provider artifact URL/原生 ID 来源。公共请求契约见 [aicc_api设计.md](aicc_api设计.md)，路由语义见 [aicc_router.md](aicc_router.md)。Provider inventory LKGS 由 [provider_architecture_durable_data_schema.md](provider_architecture_durable_data_schema.md) 定义，usage event 由 [aicc_usage_log_db_requirements.md](aicc_usage_log_db_requirements.md) 定义。
+本文定义 AICC 运行时中必须跨进程重启保留的 execution 幂等/恢复记录、route trace、用途表的用户层 / 路由策略组 / 应用和用户绑定、AICC 生成 artifact 的租户归属、Provider artifact URL/原生 ID 来源。公共请求契约见 [aicc_api设计.md](aicc_api设计.md)，路由语义见 [aicc_router.md](aicc_router.md)。Provider inventory LKGS 由 [provider_architecture_durable_data_schema.md](provider_architecture_durable_data_schema.md) 定义，usage event 由 [aicc_usage_log_db_requirements.md](aicc_usage_log_db_requirements.md) 定义。
 
 ## 2. Data Classification
 
@@ -18,7 +18,7 @@ Service：`aicc`
 | `aicc_route_trace_event` | AICC 平台 RDB instance | 路由诊断与 task/request 关联 |
 | `aicc_routing_layer` | AICC 平台 RDB instance | 用户层：每个用户自己的用途表配置（[aicc_router.md §11.2](aicc_router.md#112-层次与存放)） |
 | `aicc_routing_group` | AICC 平台 RDB instance | 路由策略组：属于建它的用户 |
-| `aicc_routing_binding` | AICC 平台 RDB instance | 用户把自己的策略组绑定到 App 的记录 |
+| `aicc_routing_binding` | AICC 平台 RDB instance | App 绑定和管理员给用户分配默认策略组的记录 |
 | `aicc_artifact_scope` | AICC 平台 RDB instance | 记录 AICC 生成 Named Object 的租户归属，防止跨租户引用 |
 | `aicc_artifact_url_source` | AICC 平台 RDB instance | 记录 Provider 返回 URL 的来源实例和租户/用户归属，供直传判定与鉴权下载；配置通过来源实例读取，不另存 endpoint 快照 |
 | `aicc_provider_artifact` | AICC 平台 RDB instance | 按内容摘要**或**对象 ID、ProviderInstance、模型原厂和 tenant 保存图片、视频、音频等 artifact 的原生 ID；纯缓存 |
@@ -127,7 +127,7 @@ Description：路由策略组（[aicc_router.md §12.2](aicc_router.md#122-路�
 | Column | Type | Nullable | Description |
 |---|---|---:|---|
 | `group_id` | TEXT PK | NO | 服务生成，前缀 `rg_` |
-| `owner` | TEXT | NO | `user:<user_id>`，建组的用户；组只对它生效 |
+| `owner` | TEXT | NO | `user:<user_id>`，建组并编辑组内容的用户 |
 | `name` | TEXT | NO | 1–64 个字符 |
 | `content_json` | TEXT | NO | `AiccUsecaseRoutes`，同 `aicc_routing_layer` |
 | `version` | BIGINT | NO | 每次写入加 1；`routing.groups.update` / `.delete` 与 `routing.usecase.set {target: "group:<id>"}` 必须带当前值 |
@@ -139,18 +139,18 @@ Constraints：读写都按 `owner` 限定；请求里的 `route_group` 不属于
 
 ### 4.6 Table: `aicc_routing_binding`
 
-Description：用户把自己的策略组绑定到 App（Agent 的 `app_id` 就是 agent_id）。会话绑定不在这里，由 lib_opendan 保存。
+Description：用户将自己的组绑定到 App，管理员也可将组分配给用户。会话绑定不在这里，由 lib_opendan 保存。
 
 | Column | Type | Nullable | Description |
 |---|---|---:|---|
-| `owner` | TEXT | NO | `user:<user_id>` |
-| `scope` | TEXT | NO | `app:<app_id>` |
-| `group_id` | TEXT | NO | 属于同一 `owner` 的策略组 |
+| `owner` | TEXT | NO | App 绑定为 `user:<user_id>`，用户分配为 `zone` |
+| `scope` | TEXT | NO | 分别为 `app:<app_id>` 或 `user:<user_id>` |
+| `group_id` | TEXT | NO | 绑定写入者拥有的策略组 |
 | `updated_at_ms` | BIGINT | NO | Unix ms |
 
-Primary key：`(owner, scope)`，一个用户给一个 App 只绑一个组；`routing.bindings.set` 对已有的绑定直接改写。
+Primary key：`(owner, scope)`，一个用户给一个 App 只绑一个组，每个指定用户也只有一个分配的组；`routing.bindings.set` 对已有的绑定直接改写。
 
-Lifecycle：调用时按 `(caller.user_id, caller.app_id)` 查；绑定指向的组不存在时忽略。
+Lifecycle：使用调用者的额度用户查找用户分配，使用该用户和调用 App 查找 App 绑定；绑定指向的组不存在时忽略。
 
 ### 4.7 Table: `aicc_artifact_scope`
 

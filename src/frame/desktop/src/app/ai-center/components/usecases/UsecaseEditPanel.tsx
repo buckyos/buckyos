@@ -158,8 +158,8 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
   const followHint = isZone
     ? t('aiCenter.usecases.followHint.zone', 'The built-in default chooses.')
     : view === 'self'
-      ? t('aiCenter.usecases.followHint.self', 'The Zone default applies.')
-      : t('aiCenter.usecases.followHint.group', 'Your own choice or the Zone default applies.')
+      ? t('aiCenter.usecases.followHint.self', 'Use your assigned group’s settings, then the Zone default.')
+      : t('aiCenter.usecases.followHint.group', 'Use the caller’s personal or inherited settings.')
 
   return (
     <SidePanel title={name(row.usecase)} onClose={onClose} testId="usecase-edit">
@@ -176,7 +176,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           </p>
           {status.detail && <p className="text-xs leading-5" style={muted}>{status.detail}</p>}
           {row.detail && <p className="break-words font-mono text-xs" style={muted}>{row.detail}</p>}
-          {notice === 'saved' && <p role="status" data-testid="usecase-edit-saved" className="text-xs" style={{ color: 'var(--cp-success)' }}>{t('aiCenter.usecases.saved', 'Saved. The table shows the result.')}</p>}
+          {notice === 'saved' && <p role="status" data-testid="usecase-edit-saved" className="text-xs" style={{ color: 'var(--cp-success)' }}>{t('aiCenter.usecases.saved', 'Changes saved.')}</p>}
           {notice === 'conflict' && <p role="alert" className="text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.usecases.conflict', 'This table was changed elsewhere and has been reloaded. Check your choice and save again.')}</p>}
           {!editable && (
             <p className="text-xs leading-5" data-testid="usecase-edit-readonly" style={muted}>

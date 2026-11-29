@@ -583,7 +583,7 @@ Rust 契约统一定义在 `buckyos-api::aicc_client` 的 `DriverMetadataUpdate*
 
 ### 5.2 `routing.preview`
 
-对逻辑目录执行与真实请求相同的两阶段路由（不调用 Provider、不记录 session 历史），用于 UI 观察和测试当前路由配置；用途路径按调用者自己的各层（管理员层、用户层，以及发起调用的 App 绑定的策略组）求值。request：`{"paths": [...], "explain": false}`，`paths` 为空时预览全部逻辑目录。response 为 `settings_revision` 和 `entries`，每项包含 `path`、`api_type`、`kind`（`task` 用途目录 / `spec` 规格 / `family` 模型家族 / `directory` 其它目录）、`available`、`selected_exact_model`、`error`；`explain=true` 时额外返回完整路由 trace（`logical_expansion`、`ranked_candidates`、`filtered_candidates`、`usecase`、`fallback`、`scheduler_profile` 等）。`models.list` 的 `logical_definitions` 同样带 `kind`。
+对逻辑目录执行与真实请求相同的两阶段路由（不调用 Provider、不记录 session 历史），用于 UI 观察和测试当前路由配置；用途路径与 `routing.usecases` 共用 `view` 视角及权限，支持 `self`（默认）、`zone`、`group:<id>` 和 `app:<app_id>`。request：`{"view": "self", "paths": [...], "explain": false}`，`paths` 为空时预览全部逻辑目录。response 为 `settings_revision` 和 `entries`，每项包含 `path`、`api_type`、`kind`（`task` 用途目录 / `spec` 规格 / `family` 模型家族 / `directory` 其它目录）、`available`、`selected_exact_model`、`error`；`explain=true` 时额外返回完整路由 trace（`logical_expansion`、`ranked_candidates`、`filtered_candidates`、`usecase`、`fallback`、`scheduler_profile` 等）。`models.list` 的 `logical_definitions` 同样带 `kind`。
 
 ### 5.3 `events.list`
 

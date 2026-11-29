@@ -94,7 +94,7 @@ Helper 接受逻辑模型和对应业务字段，内部完成一次 route + type
 }
 ```
 
-`logical_model` 是用途（`llm.plan` 等）时，模型由对调用者生效的用途表决定：默认 < 管理员层 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11](../aicc_router.md#11-用途表与配置层次)）。规格、家族路径（如 `llm.gpt-mini`）不读用途表，按静态展开。
+`logical_model` 是用途（`llm.plan` 等）时，模型由对调用者生效的用途表决定：默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11](../aicc_router.md#11-用途表与配置层次)）。规格、家族路径（如 `llm.gpt-mini`）不读用途表，按静态展开。
 
 ### 2.3 策略组与请求策略
 

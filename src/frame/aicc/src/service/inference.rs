@@ -151,7 +151,7 @@ impl RuntimeInferencePort {
     }
 
     /// The layers of the usecase table that apply to `caller`: the zone layer
-    /// from the settings, the caller's own layer, the group bound to the
+    /// from the settings, the assigned user group, the caller's own layer, the group bound to the
     /// caller's App and the session group the request names (§12).
     pub(super) async fn usecase_layers(
         &self,
@@ -166,8 +166,7 @@ impl RuntimeInferencePort {
             layers.layers.push((LayerId::Zone, routing.usecases.clone()));
         }
         let subject = format!("user:{}", caller.user_id);
-        let (user, _) = self.storage.routing_layer(&subject).await.map_err(storage_error)?;
-        layers.layers.push((LayerId::User, user));
+        self.add_user_layers(&mut layers, &subject).await?;
         if let Some(app_id) = caller.app_id.as_deref() {
             if let Some(group_id) = self
                 .storage
@@ -179,7 +178,7 @@ impl RuntimeInferencePort {
                     self.storage.routing_group(&group_id).await.map_err(storage_error)?
                 {
                     layers.app_group = Some(group_id.clone());
-                    layers.layers.push((LayerId::Group(group_id), group.usecases));
+                    layers.push_group(group);
                 }
             }
         }
@@ -187,9 +186,7 @@ impl RuntimeInferencePort {
             match self.storage.routing_group(group_id).await.map_err(storage_error)? {
                 Some((owner, group)) if owner == subject => {
                     layers.session_group = Some(group_id.to_owned());
-                    layers
-                        .layers
-                        .push((LayerId::Group(group_id.to_owned()), group.usecases));
+                    layers.push_group(group);
                 }
                 _ => layers.route_group_ignored = true,
             }
@@ -995,17 +992,8 @@ impl InferencePort for RuntimeInferencePort {
         } else {
             request.paths.clone()
         };
-        // The caller's own view, as `routing.usecases` shows it.
-        let mut layers = UsecaseLayers::default();
-        if let Some(routing) = &snapshot.settings.routing {
-            layers.layers.push((LayerId::Zone, routing.usecases.clone()));
-        }
-        let (user, _) = self
-            .storage
-            .routing_layer(&format!("user:{}", caller.user_id))
-            .await
-            .map_err(|error| inference_error(AiccErrorCode::InternalError, error.to_string()))?;
-        layers.layers.push((LayerId::User, user));
+        let view = request.view.as_deref().unwrap_or("self");
+        let (layers, _, _) = self.usecase_view_layers(caller, &snapshot, view).await?;
         let preview = Preview {
             snapshot: snapshot.as_ref(),
             models,

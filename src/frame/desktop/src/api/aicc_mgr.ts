@@ -4,6 +4,8 @@ import { isMockRuntime } from '../runtime'
 import type { ModelCatalog } from '../app/ai-center/datamodel/model-catalog'
 import { mockModelCatalog } from '../app/ai-center/mock/model-catalog'
 import { MockDataStore } from '../app/ai-center/mock/store'
+import { fetchCurrentAccount } from './account'
+import { isPrivilegedUserType } from './user_type'
 import { MockRoutingWorld } from '../app/ai-center/mock/routing'
 import { mockUsecaseWorld } from '../app/ai-center/mock/usecases'
 import type {
@@ -443,9 +445,9 @@ interface AiccDataProvider {
   getUsageTrend(granularity?: string): UsageTrendPoint[]
   queryUsageOverview(scope: UsageScope): Promise<UsageOverview>
   queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage>
-  fetchRoutingWorkspace(): Promise<RoutingWorkspace>
+  fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace>
   getRoutingState(): Promise<RoutingState>
-  previewRoute(path: string): Promise<RoutePreview>
+  previewRoute(path: string, view?: string): Promise<RoutePreview>
   saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState>
   listEvents(limit: number): Promise<AiccEventFeed>
   queryRouteTraces(params: RouteTracesQuery): Promise<RouteTracesPage>
@@ -476,9 +478,9 @@ export interface AICCMgr {
   setProviderRoutingWeight(providerInstanceName: string, weight: number): Promise<void>
   validateConnection(draft: WizardDraft): Promise<ValidationResult>
   queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage>
-  fetchRoutingWorkspace(): Promise<RoutingWorkspace>
+  fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace>
   getRoutingState(): Promise<RoutingState>
-  previewRoute(path: string): Promise<RoutePreview>
+  previewRoute(path: string, view?: string): Promise<RoutePreview>
   saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState>
   listEvents(limit: number): Promise<AiccEventFeed>
   queryRouteTraces(params: RouteTracesQuery): Promise<RouteTracesPage>
@@ -754,16 +756,16 @@ export class AICCModelStore implements AICCMgr {
     return this.provider.queryUsageEvents(params)
   }
 
-  fetchRoutingWorkspace(): Promise<RoutingWorkspace> {
-    return this.provider.fetchRoutingWorkspace()
+  fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace> {
+    return this.provider.fetchRoutingWorkspace(view)
   }
 
   getRoutingState(): Promise<RoutingState> {
     return this.provider.getRoutingState()
   }
 
-  previewRoute(path: string): Promise<RoutePreview> {
-    return this.provider.previewRoute(path)
+  previewRoute(path: string, view?: string): Promise<RoutePreview> {
+    return this.provider.previewRoute(path, view)
   }
 
   async saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState> {
@@ -813,7 +815,10 @@ class MockAiccProvider implements AiccDataProvider {
   private readonly routing = new MockRoutingWorld()
 
   constructor() {
-    mockUsecaseWorld().connect((level, kind, message, details) => this.routing.record(level, kind, message, details))
+    mockUsecaseWorld().connect(
+      (level, kind, message, details) => this.routing.record(level, kind, message, details),
+      (snapshot) => this.routing.adjustedUsecaseModels(snapshot),
+    )
     if (this.store.getSnapshot().providers.length > 0) {
       this.routing.record('warning', 'unavailable_fallback', 'claude-sonnet-4.5@anthropic-work was unavailable; gpt-5.1@openai-main served the request', {
         from: 'claude-sonnet-4.5@anthropic-work', to: 'gpt-5.1@openai-main', policy: 'next_model', reason: 'upstream returned 503', usecase: 'llm.code',
@@ -1016,9 +1021,16 @@ class MockAiccProvider implements AiccDataProvider {
     }
   }
 
-  async fetchRoutingWorkspace(): Promise<RoutingWorkspace> {
+  private async routingRows(snapshot: StoreSnapshot, view: string) {
+    const account = await fetchCurrentAccount()
+    const viewer = { user_id: account?.user_id ?? 'alice', admin: account ? isPrivilegedUserType(account.user_type) : true }
+    return mockUsecaseWorld().table(snapshot, viewer, { view }).rows
+  }
+
+  async fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace> {
     const snapshot = this.store.getSnapshot()
-    return this.routing.workspace(snapshot, mockModelCatalog(snapshot))
+    const rows = view ? await this.routingRows(snapshot, view) : []
+    return this.routing.workspace(snapshot, mockModelCatalog(snapshot), rows)
   }
 
   async getRoutingState(): Promise<RoutingState> {
@@ -1026,9 +1038,10 @@ class MockAiccProvider implements AiccDataProvider {
     return this.routing.routingState(snapshot, mockModelCatalog(snapshot))
   }
 
-  async previewRoute(path: string): Promise<RoutePreview> {
+  async previewRoute(path: string, view?: string): Promise<RoutePreview> {
     const snapshot = this.store.getSnapshot()
-    return this.routing.preview(snapshot, mockModelCatalog(snapshot), path)
+    const rows = view ? await this.routingRows(snapshot, view) : []
+    return this.routing.preview(snapshot, mockModelCatalog(snapshot), path, rows.find((row) => row.usecase === path))
   }
 
   async saveRoutingCommands(commands: RoutingCommand[], expectedRevision: number): Promise<RoutingState> {
@@ -1334,13 +1347,13 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     }
   }
 
-  async fetchRoutingWorkspace(): Promise<RoutingWorkspace> {
+  async fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace> {
     const [directory, routing, preview] = await Promise.all([
       this.call<RawModelDirectory>('models.list', {}),
-      this.call<RawRecord>('routing.get', {}),
-      this.call<RawRecord>('routing.preview', {}),
+      !view || view === 'zone' ? this.call<RawRecord>('routing.get', {}) : undefined,
+      this.call<RawRecord>('routing.preview', view ? { view } : {}, { requireSession: Boolean(view) }),
     ])
-    const state = toRoutingState(routing)
+    const state = toRoutingState(routing ?? preview)
     this.settingsRevision = state.settingsRevision
     return { ...state, directories: toRoutingDirectories(directory, preview) }
   }
@@ -1351,8 +1364,8 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     return state
   }
 
-  async previewRoute(path: string): Promise<RoutePreview> {
-    const result = await this.call<RawRecord>('routing.preview', { paths: [path], explain: true })
+  async previewRoute(path: string, view?: string): Promise<RoutePreview> {
+    const result = await this.call<RawRecord>('routing.preview', { paths: [path], explain: true, ...(view ? { view } : {}) }, { requireSession: Boolean(view) })
     const entry = asRecord(Array.isArray(result.entries) ? result.entries[0] : undefined)
     return toRoutePreview(path, entry)
   }

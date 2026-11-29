@@ -18,6 +18,10 @@ import {
 import { useI18n } from '../../i18n/provider'
 import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { useAICCStore } from './hooks/use-aicc-store'
+import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from './hooks/use-routing-api'
+import { FALLBACK_LLM, USECASES } from './datamodel/usecases'
+import { UsecaseEditPanel } from './components/usecases/UsecaseEditPanel'
+import { useSourceLabel } from './components/usecases/usecase-labels'
 import { LongField } from './components/shared/LongField'
 import { CommandLabel, KindIcon } from './components/routing/RoutingKind'
 import { RouteTraceAuditPanel } from './components/usage/RouteTraceAuditPanel'
@@ -47,7 +51,7 @@ import {
 
 type Translate = ReturnType<typeof useI18n>['t']
 type ListFilter = 'all' | 'available' | 'spec' | 'task'
-type DetailMode = 'candidates' | 'advanced'
+type DetailMode = 'candidates' | 'weights'
 
 const surface = { background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }
 const muted = { color: 'var(--cp-muted)' }
@@ -60,17 +64,18 @@ function stateLabel(state: ExpansionState, t: Translate): string {
   return t(`aiCenter.routing.state.${state}`, state)
 }
 
-export function RoutingPage() {
+export function RoutingPage({ view, groupNames }: { view: string; groupNames: Record<string, string> }) {
   const { t } = useI18n()
   const store = useAICCStore()
   const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
   const isMobile = useMediaQuery('(max-width: 767px)')
   const isAdmin = useViewerIsAdmin() === true
   const { data, error, isLoading, isValidating, mutate } = useSWR(
-    ['aicc-routing-workspace', store, version],
-    () => store.fetchRoutingWorkspace(),
+    ['aicc-routing-workspace', store, view, version],
+    () => store.fetchRoutingWorkspace(view),
     { refreshInterval: 30000, keepPreviousData: true },
   )
+  const canEditWeights = isAdmin && view === 'zone'
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<ListFilter>('task')
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
@@ -95,7 +100,7 @@ export function RoutingPage() {
     ?? (isMobile ? undefined : visible[0])
 
   const saveCommands = async (commands: RoutingCommand[]) => {
-    if (!data) return
+    if (!data || !canEditWeights) return
     setSaving(true)
     setSaveError(null)
     try {
@@ -114,7 +119,7 @@ export function RoutingPage() {
       <div className="min-w-0">
         <h2 className="text-lg font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.routing.title', 'Routing details')}</h2>
         <p className="mt-1 max-w-3xl text-sm leading-6" style={muted}>
-          {t('aiCenter.routing.subtitle', 'The candidate tree, weights and traces behind the default route of each directory. Choose a usecase’s model on the Usecases page; weight adjustments here are for administrators and are re-applied whenever the tree is rebuilt.')}
+          {t('aiCenter.routing.subtitle', 'Inspect the model selected for each directory in this profile and how its candidates were evaluated.')}
         </p>
       </div>
       <button
@@ -156,11 +161,13 @@ export function RoutingPage() {
   const detail = selected && data ? (
     <DirectoryDetail
       key={selected.path}
+      view={view}
+      groupNames={groupNames}
       directory={selected}
       workspace={data}
       directories={directories}
       saving={saving}
-      canEdit={isAdmin}
+      canEdit={canEditWeights}
       onSave={saveCommands}
       onOpen={(path) => setSelectedPath(path)}
     />
@@ -175,7 +182,7 @@ export function RoutingPage() {
           <span className="min-w-0 break-words">{t('aiCenter.routing.saveFailed', 'Saving the adjustment failed: {{error}}', { error: saveError })}</span>
         </div>
       )}
-      {data && <AdjustmentsPanel workspace={data} saving={saving} canEdit={isAdmin} onSave={saveCommands} onOpen={setSelectedPath} />}
+      {data && canEditWeights && <AdjustmentsPanel workspace={data} saving={saving} canEdit={canEditWeights} onSave={saveCommands} onOpen={setSelectedPath} />}
       {isMobile && selected ? (
         <div className="flex flex-col gap-3">
           <button type="button" onClick={() => setSelectedPath(null)} className="inline-flex min-h-11 items-center gap-1 self-start text-sm" style={{ color: 'var(--cp-accent)' }}>
@@ -353,6 +360,8 @@ function DirectoryList({
 }
 
 function DirectoryDetail({
+  groupNames,
+  view,
   directory,
   workspace,
   directories,
@@ -361,6 +370,8 @@ function DirectoryDetail({
   onSave,
   onOpen,
 }: {
+  groupNames: Record<string, string>
+  view: string
   directory: RoutingDirectory
   workspace: RoutingWorkspace
   directories: RoutingDirectory[]
@@ -371,20 +382,44 @@ function DirectoryDetail({
 }) {
   const { t } = useI18n()
   const store = useAICCStore()
+  const api = useRoutingApi()
+  const invalidate = useInvalidateUsecases()
+  const [edit, setEdit] = useState(false)
+  const [notice, setNotice] = useState<'saved' | 'conflict' | null>(null)
+  const isUsecase = directory.path === FALLBACK_LLM || (USECASES as readonly string[]).includes(directory.path)
+  const { data: table, error: editError, mutate: reloadTable } = useUsecaseTable(edit ? view : null)
+  const row = table?.view === view ? table.rows.find((item) => item.usecase === directory.path) : undefined
   const [tab, setTab] = useState<'route' | 'traces'>('route')
   const [mode, setMode] = useState<DetailMode>('candidates')
   const [showSkipped, setShowSkipped] = useState(false)
   const { data: preview, error, isLoading } = useSWR(
-    ['aicc-routing-preview', store, directory.path, workspace.settingsRevision, workspace.directories],
-    () => store.previewRoute(directory.path),
+    ['aicc-routing-preview', store, view, directory.path, workspace.settingsRevision, workspace.directories],
+    () => store.previewRoute(directory.path, view),
     { keepPreviousData: false },
   )
   const kinds = useMemo(() => new Map(directories.map((entry) => [entry.path, entry.kind])), [directories])
 
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label={directory.path}>
-      <WinnerHeader directory={directory} preview={preview} loading={isLoading} error={error} />
-      <div className="flex min-h-10 items-center gap-1 rounded-xl p-1" style={surface} role="tablist">
+      <WinnerHeader directory={directory} preview={preview} loading={isLoading} error={error} groupNames={groupNames} />
+      {isUsecase && !view.startsWith('app:') && (
+        <button type="button" onClick={() => { setNotice(null); setEdit(true) }} data-testid="routing-edit-usecase" className="min-h-10 self-start rounded-lg px-3 text-sm" style={surface}>
+          {t('aiCenter.routing.editUsecase', 'Edit usecase')}
+        </button>
+      )}
+      {edit && !row && (editError ? (
+        <div role="alert" className="text-sm" style={{ color: 'var(--cp-danger)' }}>
+          {t('aiCenter.usecases.loadFailed', 'Could not load the usecase table: {{error}}', { error: String(editError) })}
+          <button type="button" className="min-h-10 px-3 underline" onClick={() => void reloadTable()}>{t('common.retry', 'Retry')}</button>
+        </div>
+      ) : <p role="status" className="text-sm" style={muted}>{t('aiCenter.usecases.loading', 'Loading usecases…')}</p>)}
+      {edit && table && row && (
+        <UsecaseEditPanel key={`${view}:${row.usecase}:${table.revision}:${table.settings_revision}`}
+          api={api} row={row} table={table} view={view} groupNames={groupNames} notice={notice}
+          onSaved={(kind) => { setNotice(kind); void invalidate() }}
+          onClose={() => setEdit(false)} />
+      )}
+      {(view === 'zone' || view === 'self') && <div className="flex min-h-10 items-center gap-1 rounded-xl p-1" style={surface} role="tablist">
         {([
           ['route', t('aiCenter.routing.tab.route', 'Routing details')],
           ['traces', t('aiCenter.routing.tab.traces', 'Recent traces')],
@@ -405,7 +440,7 @@ function DirectoryDetail({
             {label}
           </button>
         ))}
-      </div>
+      </div>}
       {tab === 'traces' ? (
         <RouteTraceAuditPanel
           compact={false}
@@ -423,7 +458,7 @@ function DirectoryDetail({
                 : t('aiCenter.routing.itemsTitle', 'Items in this directory')}
             </h3>
             <div className="flex items-center gap-2">
-              {mode === 'candidates' && (
+              {mode === 'candidates' && preview?.expansion.length !== 0 && (
                 <label className="flex min-h-8 cursor-pointer items-center gap-1.5 text-xs" style={muted}>
                   <input type="checkbox" checked={showSkipped} onChange={(event) => setShowSkipped(event.target.checked)} style={{ accentColor: 'var(--cp-accent)' }} />
                   {t('aiCenter.routing.showSkipped', 'Show skipped items')}
@@ -431,17 +466,17 @@ function DirectoryDetail({
               )}
               <button
                 type="button"
-                aria-pressed={mode === 'advanced'}
-                onClick={() => setMode(mode === 'advanced' ? 'candidates' : 'advanced')}
+                aria-pressed={mode === 'weights'}
+                onClick={() => setMode(mode === 'weights' ? 'candidates' : 'weights')}
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs"
-                style={{ ...surface, color: mode === 'advanced' ? 'var(--cp-accent)' : 'var(--cp-muted)', borderColor: mode === 'advanced' ? 'var(--cp-accent)' : 'var(--cp-border)' }}
+                style={{ ...surface, color: mode === 'weights' ? 'var(--cp-accent)' : 'var(--cp-muted)', borderColor: mode === 'weights' ? 'var(--cp-accent)' : 'var(--cp-border)' }}
               >
                 <SlidersHorizontal size={13} />
-                {t('aiCenter.routing.advancedMode', 'Advanced mode')}
+                {t('aiCenter.routing.directoryWeights', 'Directory weights')}
               </button>
             </div>
           </div>
-          {mode === 'advanced' ? (
+          {mode === 'weights' ? (
             <ItemsEditor directory={directory} workspace={workspace} preview={preview} kinds={kinds} saving={saving} canEdit={canEdit} onSave={onSave} onOpen={onOpen} />
           ) : preview ? (
             <CandidateTreeView preview={preview} kinds={kinds} showSkipped={showSkipped} onOpen={onOpen} />
@@ -461,14 +496,17 @@ function WinnerHeader({
   preview,
   loading,
   error,
+  groupNames,
 }: {
+  groupNames: Record<string, string>
   directory: RoutingDirectory
   preview?: RoutePreview
   loading: boolean
   error: unknown
 }) {
   const { t } = useI18n()
-  const winner = preview?.selectedExactModel ?? directory.selectedExactModel
+  const sourceLabel = useSourceLabel(groupNames)
+  const winner = preview ? preview.selectedExactModel : directory.selectedExactModel
   const tree = preview ? candidateTree(preview) : undefined
   const winningPath: string[] = []
   let level = tree?.nodes
@@ -506,7 +544,7 @@ function WinnerHeader({
               <p className="mt-1 break-all font-mono text-[11px]" style={muted}>{[directory.path, ...winningPath].join(' → ')}</p>
             )}
             <p className="mt-2 text-sm leading-6" data-testid="routing-winner-reason">
-              {preview ? winReasonText(preview, t) : t('aiCenter.routing.previewLoading', 'Resolving route…')}
+              {preview ? winReasonText(preview, t, sourceLabel) : t('aiCenter.routing.previewLoading', 'Resolving route…')}
             </p>
           </>
         ) : (
@@ -525,15 +563,16 @@ function WinnerHeader({
   )
 }
 
-function winReasonText(preview: RoutePreview, t: Translate): string {
+function winReasonText(preview: RoutePreview, t: Translate, sourceLabel: (source: string) => string): string {
   const reason = winReason(preview)
   const count = preview.ranked.length
   const profile = t(`aiCenter.routing.profile.${preview.schedulerProfile ?? 'balanced'}`, preview.schedulerProfile ?? 'balanced')
+  if (preview.usecaseSource && preview.usecaseSource !== 'default' && !preview.fallback) {
+    return t('aiCenter.routing.reason.usecaseTable', 'The usecase table chose this model ({{source}}).', { source: sourceLabel(preview.usecaseSource) })
+  }
   const fallback = preview.fallback?.kind === 'coverage'
     ? `${t('aiCenter.routing.reason.coverage', '{{usecase}} has no model of its own, so the fallback LLM ({{target}}) was routed instead.', { usecase: preview.fallback.from, target: preview.fallback.to })} `
-    : preview.usecaseSource && preview.usecaseSource !== 'default'
-      ? `${t('aiCenter.routing.reason.usecaseTable', 'The usecase table chose this model ({{source}}).', { source: usecaseSourceText(preview.usecaseSource, t) })} `
-      : ''
+    : ''
   switch (reason.code) {
     case 'only_candidate':
       return fallback + t('aiCenter.routing.reason.only', 'It is the only available candidate left after each level expanded its highest-weight items.')
@@ -554,13 +593,6 @@ function winReasonText(preview: RoutePreview, t: Translate): string {
   }
 }
 
-function usecaseSourceText(source: string, t: Translate): string {
-  if (source === 'zone') return t('aiCenter.usecases.source.zone', 'Zone default')
-  if (source === 'user') return t('aiCenter.usecases.source.user', 'Me')
-  if (source.startsWith('group:')) return t('aiCenter.usecases.source.group', 'Group {{name}}', { name: source.slice('group:'.length) })
-  return source
-}
-
 function CandidateTreeView({
   preview,
   kinds,
@@ -574,6 +606,11 @@ function CandidateTreeView({
 }) {
   const { t } = useI18n()
   const { root, nodes } = candidateTree(preview)
+  if (!root && preview.selectedExactModel && preview.usecaseSource && preview.usecaseSource !== 'default') {
+    return <p className="break-all rounded-lg px-3 py-2 font-mono text-xs" style={{ background: 'var(--cp-bg)' }}>
+      {[preview.path, ...(preview.fallback?.kind === 'coverage' ? [preview.fallback.to] : []), preview.selectedExactModel].join(' → ')}
+    </p>
+  }
   if (!root) {
     return <p className="py-4 text-sm" style={muted}>{t('aiCenter.routing.noExpansion', 'No expansion record is available for this directory.')}</p>
   }
@@ -713,7 +750,7 @@ function ItemsEditor({
       <p className="text-xs leading-5" style={muted}>
         {t('aiCenter.routing.manualHint', 'Each level only expands its highest-weight available items. Set a child weight here to change which one wins at this level; the value is saved as a command and re-applied after every tree update.')}
       </p>
-      {!canEdit && <p className="text-xs leading-5" data-testid="routing-readonly" style={muted}>{t('aiCenter.routing.adminOnly', 'Only administrators change weights. To use another model yourself, change it on the Usecases page.')}</p>}
+      {!canEdit && <p className="text-xs leading-5" data-testid="routing-readonly" style={muted}>{t('aiCenter.routing.adminOnly', 'Administrators can adjust the shared directory weights in the Zone default profile.')}</p>}
       {stale.map((status) => (
         <p key={commandSubject(status.command)} className="flex items-start gap-1.5 text-xs" style={{ color: 'var(--cp-warning)' }}>
           <AlertTriangle size={13} className="mt-0.5 shrink-0" />{status.staleReason}

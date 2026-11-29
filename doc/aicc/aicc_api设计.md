@@ -42,7 +42,7 @@ POST /kapi/aicc
 | `quota.query` | 查询调用方在 capability / method 维度的剩余额度和预算状态。 |
 | `routing.get` / `routing.update` | 管理员读取路由配置（settings 的 `routing`），或以 settings revision CAS 完整替换 Provider 权重与路由调整命令。 |
 | `routing.usecases` / `routing.usecase.set` | 读取对调用者生效的用途表，修改管理员层、自己的用户层或自己的路由策略组（§2.12）。 |
-| `routing.groups.*` / `routing.bindings.*` | 管理自己的路由策略组和 App 绑定（§2.12）。 |
+| `routing.groups.*` / `routing.bindings.*` | 管理路由策略组及其应用和用户绑定（§2.12）。 |
 | `provider.list` / `provider.health` | 查询 Provider inventory 和健康状态。 |
 
 不为核心调用另建 `/v1/invoke`、`/v1/jobs`、`/v1/objects`。如果未来需要 OpenAI-compatible 或 REST-compatible API，应放在 Gateway Adapter / SDK Facade 层，把请求转换成 AICC kRPC。
@@ -183,7 +183,7 @@ Response：
 说明：
 
 1. `selected_exact_model` 是 AICC 语义下的确定物理模型名，形如 `provider_model_id[:variant]@provider_instance_name`。
-2. `logical_model` 是用途时，模型由调用者的用途表决定：默认 < 管理员层 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11.2](aicc_router.md#11-用途表与配置层次)）。可选 `route_group` 是调用者（额度用户）自己的一个路由策略组 ID，通常由 lib_opendan 按会话绑定传入；不属于该用户的组被忽略并在 trace 中标出，不报错。请求不能直接改用途的模型，也不能打开“不可用时”策略。
+2. `logical_model` 是用途时，模型由调用者的用途表决定：默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11.2](aicc_router.md#11-用途表与配置层次)）。可选 `route_group` 是调用者（额度用户）自己的一个路由策略组 ID，通常由 lib_opendan 按会话绑定传入；不属于该用户的组被忽略并在 trace 中标出，不报错。请求不能直接改用途的模型，也不能打开“不可用时”策略。
 3. `provider_model_id` 是 Provider discovery 返回并用于 wire request 的原始模型名，不得替换为 `origin_model_id`。
 4. `operation` 由 Provider Rules 和 adapter 注册表解析；调用方不能指定任意 operation 或 URL。
 5. `enabled_capabilities` / `disabled_capabilities` 表达本次路由后实际启用 / 禁用的能力集合。
@@ -485,7 +485,7 @@ Response：
 
 `provider_weights` 是完整替换，不是 merge 或 patch；空对象表示清空。成功响应返回 `ok`、更新后的 revision 和完整 routing overlay。revision 冲突使用 `settings_revision_conflict`。
 
-`routing` 就是 settings 文档 `services/aicc/settings` 的 `routing` 字段（原名 `session_config`），也是用途表的管理员层：`usecases` 由 `routing.usecase.set {target: "zone"}` 修改（§2.12），`provider_weights`、`routing_commands` 是管理员的高级调权手段，只影响默认展开。`routing.preview` 的形状不变，用途按调用者自己的各层求值。
+`routing` 就是 settings 文档 `services/aicc/settings` 的 `routing` 字段（原名 `session_config`），也是用途表的管理员层：`usecases` 由 `routing.usecase.set {target: "zone"}` 修改（§2.12），`provider_weights`、`routing_commands` 是管理员的高级调权手段，只影响默认展开。`routing.preview` 可传与 `routing.usecases` 相同的 `view`，默认使用 `self`。
 
 ### 2.11 `service.reload_settings`
 
@@ -499,11 +499,11 @@ Response：
 4. 新请求只能看到旧快照或新快照，不允许看到半更新状态。
 5. Provider 连接池、health cache 等运行时状态可以延迟收敛，但不得改变已经启动的 task 归属。
 
-### 2.12 用途表、路由策略组与 App 绑定
+### 2.12 用途表、路由策略组与实体绑定
 
 用途（usecase）是逻辑目录里 kind 为 `task` 的 29 个入口（`decision`、`llm.chat` … `agent_runtime.computer_use`），另有一行兜底 LLM `llm.fallback`。每个用途路由到一个精确模型，每一格（模型、“不可用时”策略）由设了它的最高一层决定。设计见 [aicc_router.md §11](aicc_router.md#11-用途表与配置层次)、[§12](aicc_router.md#12-控制面设计)；共享类型在 `buckyos-api/src/aicc_routing.rs`。
 
-这些方法对所有能使用 AI 的用户开放（AICC 信息的 `read` 权限）；每个用户只能看、改自己的用户层、策略组和 App 绑定；写管理员层还需要 settings 的 `write` 权限。
+这些方法对所有能使用 AI 的用户开放（AICC 信息的 `read` 权限）；用户管理自己的用户层、策略组和 App 绑定，也可以查看分配给自己的策略组。管理员可以列出全部用户分配并更改用户分配。写 Zone 层另需 settings 的 `write` 权限。
 
 | method | 请求 | 响应 |
 |---|---|---|
@@ -512,10 +512,10 @@ Response：
 | `routing.groups.list` | `{}` | `{groups: [{group_id, name, usecases, version, updated_at_ms, app_ids}]}` |
 | `routing.groups.create` | `{name, usecases?}` | `{group}` |
 | `routing.groups.update` | `{group_id, version, name?, usecases?}` | `{group}` |
-| `routing.groups.delete` | `{group_id, version}`（同时删除它的 App 绑定） | `{ok}` |
-| `routing.bindings.list` | `{}` | `{bindings: [{app_id, group_id}]}` |
-| `routing.bindings.set` | `{app_id, group_id}`（Agent 的 `app_id` 就是 agent_id） | `{ok}` |
-| `routing.bindings.remove` | `{app_id}` | `{ok}` |
+| `routing.groups.delete` | `{group_id, version}`（同时删除它的 App 和用户绑定） | `{ok}` |
+| `routing.bindings.list` | `{}` | `{bindings: [{app_id, group_id}], user_bindings: [{user_id, group_id, group_name}]}` |
+| `routing.bindings.set` | `{app_id, group_id}` 或 `{user_id, group_id}`。管理员可把自己拥有的组分配给指定用户 | `{ok}` |
+| `routing.bindings.remove` | `{app_id}` 或 `{user_id}` | `{ok}` |
 
 `routing.usecases` 的 `rows` 是 29 个用途加 `llm.fallback` 一行，每行：
 

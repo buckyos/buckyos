@@ -1,10 +1,11 @@
-//! The user layer of the usecase table, routing groups and their App
-//! bindings (doc/aicc/aicc_router.md §11–§12). Subjects are written
-//! `user:<user_id>`, binding scopes `app:<app_id>`.
+//! The personal usecase layer, routing groups, App bindings scoped to their owner,
+//! and Zone-wide assignments to individual users (doc/aicc/aicc_router.md §11–§12).
 
 use super::policy::new_policy_id;
 use super::*;
-use buckyos_api::{AiccRoutingBinding, AiccRoutingGroup, AiccUsecaseRoutes};
+use buckyos_api::{
+    AiccRoutingBinding, AiccRoutingGroup, AiccRoutingUserBinding, AiccUsecaseRoutes,
+};
 
 fn group_from_row(row: &AnyRow) -> StorageResult<(String, AiccRoutingGroup)> {
     let content: String = row.try_get("content_json")?;
@@ -227,7 +228,7 @@ impl AiccStorage {
         Ok(group)
     }
 
-    /// Delete a group of `owner` and its App bindings.
+    /// Delete a group of `owner` and all its assignments.
     pub(crate) async fn delete_routing_group(
         &self,
         owner: &str,
@@ -256,9 +257,8 @@ impl AiccStorage {
                 _ => Err(PolicyWriteError::NotFound),
             };
         }
-        let unbind = self.sql("DELETE FROM aicc_routing_binding WHERE owner=? AND group_id=?");
+        let unbind = self.sql("DELETE FROM aicc_routing_binding WHERE group_id=?");
         sqlx::query(&unbind)
-            .bind(owner)
             .bind(group_id)
             .execute(&mut *tx)
             .await?;
@@ -287,6 +287,54 @@ impl AiccStorage {
             .collect()
     }
 
+    pub(crate) async fn user_routing_bindings(
+        &self,
+        subject: Option<&str>,
+    ) -> StorageResult<Vec<AiccRoutingUserBinding>> {
+        let query = "SELECT b.scope, g.group_id, g.name FROM aicc_routing_binding b
+             JOIN aicc_routing_group g ON g.group_id=b.group_id WHERE b.owner='zone'";
+        let filter = if subject.is_some() {
+            " AND b.scope=?"
+        } else {
+            ""
+        };
+        let sql = self.sql(&format!("{query}{filter} ORDER BY b.scope"));
+        let mut rows = sqlx::query(&sql);
+        if let Some(subject) = subject {
+            rows = rows.bind(subject);
+        }
+        rows.fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|row| {
+                let scope: String = row.try_get("scope")?;
+                Ok(AiccRoutingUserBinding {
+                    user_id: scope.strip_prefix("user:").unwrap_or(&scope).to_owned(),
+                    group_id: row.try_get("group_id")?,
+                    group_name: row.try_get("name")?,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn user_routing_group(
+        &self,
+        subject: &str,
+    ) -> StorageResult<Option<AiccRoutingGroup>> {
+        let sql = self.sql(
+            "SELECT g.* FROM aicc_routing_binding b JOIN aicc_routing_group g ON g.group_id=b.group_id
+             WHERE b.owner='zone' AND b.scope=?",
+        );
+        sqlx::query(&sql)
+            .bind(subject)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(group_from_row)
+            .transpose()
+            .map(|group| group.map(|(_, group)| group))
+    }
+
     /// The group `owner` bound to `app_id`.
     pub(crate) async fn routing_binding(
         &self,
@@ -303,35 +351,49 @@ impl AiccStorage {
 
     pub(crate) async fn set_routing_binding(
         &self,
-        owner: &str,
-        app_id: &str,
+        group_owner: &str,
+        binding_owner: &str,
+        scope: &str,
         group_id: &str,
         now_ms: i64,
-    ) -> StorageResult<()> {
+    ) -> Result<(), PolicyWriteError> {
+        let mut tx = self.pool.begin().await?;
+        let lock = self.sql("UPDATE aicc_routing_group SET name=name WHERE group_id=? AND owner=?");
+        if sqlx::query(&lock)
+            .bind(group_id)
+            .bind(group_owner)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 0
+        {
+            return Err(PolicyWriteError::NotFound);
+        }
         let upsert = self.sql(
             "INSERT INTO aicc_routing_binding (owner,scope,group_id,updated_at_ms) VALUES (?,?,?,?)
              ON CONFLICT(owner, scope) DO UPDATE SET group_id=excluded.group_id,
              updated_at_ms=excluded.updated_at_ms",
         );
         sqlx::query(&upsert)
-            .bind(owner)
-            .bind(app_scope(app_id))
+            .bind(binding_owner)
+            .bind(scope)
             .bind(group_id)
             .bind(now_ms)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
     pub(crate) async fn remove_routing_binding(
         &self,
         owner: &str,
-        app_id: &str,
+        scope: &str,
     ) -> StorageResult<bool> {
         let delete = self.sql("DELETE FROM aicc_routing_binding WHERE owner=? AND scope=?");
         Ok(sqlx::query(&delete)
             .bind(owner)
-            .bind(app_scope(app_id))
+            .bind(scope)
             .execute(&self.pool)
             .await?
             .rows_affected()

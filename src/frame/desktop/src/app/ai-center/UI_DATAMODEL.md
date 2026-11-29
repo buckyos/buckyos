@@ -46,6 +46,12 @@ Catalog loading has distinct loading, error/retry, empty, and success states. On
 
 `provider.list` supplies every enabled and disabled instance plus `settings_revision`. Provider updates and routing updates use this revision for CAS. `settings_revision_conflict` causes the store to reload the latest snapshot before the UI asks the user to retry. Credentials are write-only and represented in the UI only by `credential_configured` and `auth_mode`.
 
+## Routing management and assignments
+
+Routing management opens with usecase cards. The profile selector determines the view for both cards and the advanced directory preview. Creating a routing group selects its profile for editing. App profiles show the effective route for that App. The Zone profile also exposes administrator weight adjustments.
+
+Routing assignments lists explicit App and user bindings. Users can assign their own groups to their Apps or Agents. Administrators can also assign a group they own as a user’s default. The usecase resolver applies this default before personal, App and session choices. Zone locks and model visibility still apply. Removing an assignment leaves the group available for reuse.
+
 ## Usage finance
 
 ```ts

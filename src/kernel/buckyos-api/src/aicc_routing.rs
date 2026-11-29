@@ -310,19 +310,37 @@ pub struct RoutingBindingsListRequest {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingBindingsListResponse {
     pub bindings: Vec<AiccRoutingBinding>,
+    #[serde(default)]
+    pub user_bindings: Vec<AiccRoutingUserBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiccRoutingUserBinding {
+    pub user_id: String,
+    pub group_id: String,
+    pub group_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingBindingTarget {
+    AppId(String),
+    UserId(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingBindingSetRequest {
-    pub app_id: String,
+    #[serde(flatten)]
+    pub target: RoutingBindingTarget,
     pub group_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingBindingRemoveRequest {
-    pub app_id: String,
+    #[serde(flatten)]
+    pub target: RoutingBindingTarget,
 }
 
 /// One usecase before and after a Provider is added

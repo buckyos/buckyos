@@ -1,6 +1,7 @@
 const messages: Record<string, [string, string]> = {
   'aiCenter.routing.title': ['Routing details', '路由细节'],
-  'aiCenter.routing.subtitle': ['The candidate tree, weights and traces behind the default route of each directory. Choose a usecase’s model on the Usecases page; weight adjustments here are for administrators and are re-applied whenever the tree is rebuilt.', '每个目录默认路由背后的候选树、权重和 Trace。用途的模型请在“用途”页选择；这里的权重调整只供管理员使用，目录每次重建后都会重新应用。'],
+  'aiCenter.routing.subtitle': ['Inspect the model selected for each directory in this profile and how its candidates were evaluated.', '查看当前策略配置下各个目录选中的模型，以及候选模型的评估过程。'],
+  'aiCenter.routing.editUsecase': ['Edit usecase', '编辑用途'],
   'aiCenter.routing.refresh': ['Refresh routing', '刷新路由'],
   'aiCenter.routing.loadFailed': ['Could not load the routing directory.', '路由目录加载失败。'],
   'aiCenter.routing.loading': ['Loading routing directory…', '正在加载路由目录…'],
@@ -44,7 +45,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.routing.candidatesTitle': ['Candidates by path', '按路径列出的候选'],
   'aiCenter.routing.itemsTitle': ['Items in this directory', '此目录的子项'],
   'aiCenter.routing.showSkipped': ['Show skipped items', '显示未展开的子项'],
-  'aiCenter.routing.advancedMode': ['Advanced mode', '高级模式'],
+  'aiCenter.routing.directoryWeights': ['Directory weights', '目录权重'],
   'aiCenter.routing.noExpansion': ['No expansion record is available for this directory.', '此目录没有展开记录。'],
   'aiCenter.routing.stageTwoHint': ['Candidates reached above are compared together by the {{profile}} policy; lower score wins, ties keep default order.', '以上到达的候选会按 {{profile}} 策略一起比较：得分越低越优先，得分相同时保持默认顺序。'],
   'aiCenter.routing.skippedCount': ['+{{count}} lower-weight or unavailable items not expanded', '另有 {{count}} 个低权重或不可用的子项未展开'],

@@ -1,6 +1,6 @@
 # 通过 system_config 更新 AICC 配置
 
-本文说明如何把 AICC Provider settings 写入 `system_config`，并触发 AICC 在线重载。新版模型路由以 `doc/aicc/aicc_router.md` 为准：Provider settings 只负责声明 Provider instance、部署类型、凭据、`base_url` 和 discovery 配置；模型清单来自 Provider inventory；用途选哪个模型由用途表决定（默认 < 管理员层 < 用户层 < App 绑定的策略组 < 会话绑定的策略组，见 [aicc_router.md §11](../aicc_router.md#11-用途表与配置层次)）。settings 里只有管理员层，其余各层存在 AICC 自己的 RDB 里，不在 system-config。
+本文说明如何把 AICC Provider settings 写入 `system_config`，并触发 AICC 在线重载。新版模型路由以 `doc/aicc/aicc_router.md` 为准：Provider settings 只负责声明 Provider instance、部署类型、凭据、`base_url` 和 discovery 配置；模型清单来自 Provider inventory；用途选哪个模型由用途表决定（默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组，见 [aicc_router.md §11](../aicc_router.md#11-用途表与配置层次)）。settings 里只有管理员层，其余各层存在 AICC 自己的 RDB 里，不在 system-config。
 
 普通 AI Center 前端不得直接使用本文的 system-config 接口，而应调用 AICC `provider.add/update/delete` 管理 API，由 AICC 使用当前调用者 token 和 revision CAS 受控写入。本文的直接写法只供具备相应 RBAC 权限的管理员维护、调试和外部工具使用；无论通过哪条入口，system-config 都是唯一配置真相源。
 

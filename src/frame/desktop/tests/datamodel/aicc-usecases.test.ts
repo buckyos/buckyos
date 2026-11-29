@@ -1,9 +1,31 @@
 import { modelChoices, modelFits, needsAttention, summarizeCoverage, targetOfView, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
 import type { ModelMetadata } from '../../src/app/ai-center/mock/types.ts'
+import { MockDataStore } from '../../src/app/ai-center/mock/store.ts'
+import { MockUsecaseWorld } from '../../src/app/ai-center/mock/usecases.ts'
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
+
+Deno.test('only the assigned user inherits a group, with personal choices and Zone locks preserved', () => {
+  const world = new MockUsecaseWorld(true)
+  const snapshot = new MockDataStore('populated').getSnapshot()
+  const admin = { user_id: 'alice', admin: true }
+  const bob = { user_id: 'bob', admin: false }
+  const carol = { user_id: 'carol', admin: false }
+  const model = { value: 'gpt-5.1-mini@openai-main' }
+  const group = world.createGroup(snapshot, admin, { name: 'Lightweight', usecases: { 'llm.chat': { model }, 'llm.plan': { model } } })
+  world.setBinding(admin, { user_id: bob.user_id, group_id: group.group_id })
+
+  const table = world.table(snapshot, bob, {})
+  assert(table.rows.find((row) => row.usecase === 'llm.chat')?.model === model.value, 'the recipient uses the assigned model')
+  assert(table.rows.find((row) => row.usecase === 'llm.plan')?.model_source === 'zone', 'the Zone lock still wins')
+  const other = world.table(snapshot, carol, {})
+  assert(other.rows.find((row) => row.usecase === 'llm.chat')?.model_source === 'default', 'other users keep their default')
+  world.set(snapshot, bob, { target: 'user', usecase: 'llm.chat', model: 'gpt-5.1@openai-main', revision: table.revision })
+  const app = world.table(snapshot, bob, { view: 'app:studio' })
+  assert(app.rows.find((row) => row.usecase === 'llm.chat')?.model_source === 'user', 'personal choices override the assigned group in an unbound App')
+})
 
 function row(usecase: string, model: string | undefined, coverage: UsecaseRow['coverage'], extra: Partial<UsecaseRow> = {}): UsecaseRow {
   return { usecase, api_type: 'llm', model, on_unavailable: 'none', on_unavailable_source: 'default', coverage, ...extra }
