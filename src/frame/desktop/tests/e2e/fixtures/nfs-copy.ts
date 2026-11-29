@@ -7,6 +7,8 @@ import { join, resolve } from 'node:path'
 const target = resolve('../..', process.env.CARGO_TARGET_DIR ?? 'target')
 const endpoint = 'http://127.0.0.1:3262'
 const uid = process.getuid?.() === 0 ? 65534 : undefined
+const exe = process.platform === 'win32' ? '.exe' : ''
+const executable = (binary: string) => binary.replace('examples/', '') + exe
 export class CopyServices {
   root = ''
   token = ''
@@ -26,8 +28,8 @@ export class CopyServices {
     await this.directory('Dest/a/b')
     await this.write('Documents/notes.txt', Buffer.from('Real NFSP copy — 文件内容\n'))
     for (const binary of process.env.FB_NFSP_AUTO ? ['nfs_server'] : ['nfs_server', 'examples/nfs_copy_fixture']) {
-      const destination = join(this.root, binary.replace('examples/', ''))
-      await copyFile(join(target, 'debug', binary), destination)
+      const destination = join(this.root, executable(binary))
+      await copyFile(join(target, 'debug', binary + exe), destination)
       await chmod(destination, 0o755)
     }
     if (process.env.FB_NFSP_AUTO) { await this.restartNfs(); return }
@@ -38,7 +40,7 @@ export class CopyServices {
     await this.restartNfs()
   }
   startProcess(binary: string, args: string[], env: Record<string, string> = {}) {
-    const child = spawn(join(this.root, binary.replace('examples/', '')), args, { uid, gid: uid, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(join(this.root, executable(binary)), args, { uid, gid: uid, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     child.stdout?.on('data', (chunk) => this.logs.push(String(chunk)))
     child.stderr?.on('data', (chunk) => this.logs.push(String(chunk)))
     return child

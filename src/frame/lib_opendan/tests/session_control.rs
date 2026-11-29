@@ -460,6 +460,37 @@ async fn a_conversation_takes_the_current_prompt_after_its_history_is_compacted(
     assert_eq!(sd.state().unwrap().turns_completed, 3);
 }
 
+#[tokio::test]
+async fn a_conversation_freezes_again_after_a_frozen_behavior_changed() {
+    let env = Env::new();
+    let agent = env.agent();
+    common::plan::install_jarvis(&env);
+    let template = SessionTemplate::load("ui", Some(&env.agent_root)).unwrap();
+    let mut spec = ui();
+    spec.prompt = template.spec(template.objective_or_default(false)).prompt;
+    spec.prompt.llm_context = json!({ "tools": { "enabled": true, "tools": [{ "groupname": "bash_core" }] } });
+    spec.freeze = true;
+    let sd = env.create_work(spec).await;
+    let cfg = sd.config().unwrap();
+    assert_eq!(cfg.prompt.behavior.as_deref(), Some("chat_route"));
+    assert!(cfg.behaviors().unwrap().contains_key("analyze_intent"));
+
+    let route = env.agent_root.join("behaviors/chat_route.toml");
+    let text = std::fs::read_to_string(&route).unwrap();
+    let anchor = "A request unrelated to running work goes to a new analysis.";
+    assert!(text.contains(anchor));
+    std::fs::write(&route, text.replace(anchor, &format!("{anchor} Version two."))).unwrap();
+
+    let next = libopendan::state::refrozen(&cfg, agent.behaviors(), agent.agent_root(), APP).await.unwrap();
+    assert_eq!(
+        libopendan::state::frozen_changes(cfg.prompt.frozen.as_ref().unwrap(), next.prompt.frozen.as_ref().unwrap()),
+        ["behaviors/chat_route"]
+    );
+    let entries = next.behaviors().unwrap();
+    assert!(entries["chat_route"].prompt.system.as_deref().unwrap_or_default().contains("Version two."));
+    assert!(entries.contains_key("analyze_intent"));
+}
+
 /// Chat route TODO §4 (D11): a conversation that was not compacted takes a
 /// changed prompt when it comes back after the provider's cache is gone,
 /// with its history brought to the target; not before, and not when the

@@ -141,7 +141,8 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 - 上传 PATCH 分片整体读入内存后落盘,客户端应按 4–16MB 分片。
 - `move` 不支持跨设备(EXDEV 报错);export root 通常同盘。
 - 非 UTF-8 文件名不进协议(列举时跳过)。
-- 非 unix 平台原生 ID 降级为 0(handle 校验放宽);Windows 支持随 N6 决策。
+- 非 unix 平台原生 ID 降级为 0(handle 校验放宽);Windows 支持随 N6 决策。本地复制例外:
+  Windows 上 copy_ref 与复制执行器经句柄读取卷序列号 + 文件索引(`fsutil::native_stat`),见产品协议 §10。
 - probe 只走 (size,mtime) 快速通道,mtime 变化即诚实报 missing;
   `commit_file{hash}` 侧会做完整 hash 复验兜底。
 

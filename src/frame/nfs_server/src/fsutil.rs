@@ -145,6 +145,102 @@ pub fn file_id(_meta: &Metadata) -> FileId {
     FileId { ino: 0, dev: 0 }
 }
 
+/// Metadata and native id read from one handle; unlike `file_id`, real on Windows too.
+pub fn native_stat(path: &Path, follow: bool) -> std::io::Result<(Metadata, FileId)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let reparse = if follow { 0 } else { win::FILE_FLAG_OPEN_REPARSE_POINT };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | reparse)
+            .open(path)?;
+        native_stat_of(&file)
+    }
+    #[cfg(not(windows))]
+    {
+        let meta = if follow { std::fs::metadata(path)? } else { std::fs::symlink_metadata(path)? };
+        let id = file_id(&meta);
+        Ok((meta, id))
+    }
+}
+
+pub fn native_stat_of(file: &std::fs::File) -> std::io::Result<(Metadata, FileId)> {
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    let id = win::file_id(file)?;
+    #[cfg(not(windows))]
+    let id = file_id(&meta);
+    Ok((meta, id))
+}
+
+/// Opens a file or directory for changing its times (`File::set_times`).
+pub fn open_for_times(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .access_mode(win::FILE_WRITE_ATTRIBUTES)
+            .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(path)
+}
+
+/// Makes entries created in or removed from `dir` durable. NTFS journals directory changes and
+/// gives directory handles no flush, so on Windows this is a no-op.
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+mod win {
+    use std::os::windows::io::AsRawHandle;
+
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    pub const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+
+    /// `BY_HANDLE_FILE_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ByHandleFileInformation {
+        attributes: u32,
+        creation_time: [u32; 2],
+        last_access_time: [u32; 2],
+        last_write_time: [u32; 2],
+        volume_serial_number: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: std::os::windows::raw::HANDLE, info: *mut ByHandleFileInformation) -> i32;
+    }
+
+    pub fn file_id(file: &std::fs::File) -> std::io::Result<super::FileId> {
+        let mut info = ByHandleFileInformation::default();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(super::FileId {
+            ino: (info.index_high as u64) << 32 | info.index_low as u64,
+            dev: info.volume_serial_number as u64,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeMeta {
     pub kind: &'static str, // "file" | "dir" | "symlink"

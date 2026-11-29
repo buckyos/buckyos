@@ -63,11 +63,12 @@ async fn main() {
     let dir = std::path::PathBuf::from(args.get(1).expect("temporary fixture directory required"));
     let port: u16 = args.get(2).map(|p| p.parse().unwrap()).unwrap_or(3381);
     std::fs::create_dir_all(&dir).unwrap();
+    let url = |name: &str| format!("sqlite:{}?mode=rwc", dir.join(name).display().to_string().replace('\\', "/"));
     let store = task_store::TaskStore::open_partitioned(
-        &format!("sqlite://{}?mode=rwc", dir.join("user.db").display()),
+        &url("user.db"),
         RdbBackend::Sqlite,
         None,
-        &format!("sqlite://{}?mode=rwc", dir.join("system.db").display()),
+        &url("system.db"),
         RdbBackend::Sqlite,
         None,
     )

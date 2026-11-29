@@ -849,8 +849,8 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(metadata.size, size);
         assert_eq!(metadata.leases, vec!["task".to_string()]);
-        let reader = staging.reader(&obj_id, &digest).await.unwrap();
-        assert_eq!(reader.pikg_digest(), digest);
+        let staged = staging.reader(&obj_id, &digest).await.unwrap();
+        assert_eq!(staged.pikg_digest(), digest);
         let (mut pikg_reader, _) = manager.open_reader(&obj_id, None).await.unwrap();
         let mut staged_bytes = Vec::new();
         pikg_reader.read_to_end(&mut staged_bytes).await.unwrap();
@@ -871,8 +871,7 @@ pub(crate) mod tests {
             manager.query_chunk_state(&content).await.unwrap().0,
             named_store::ChunkStoreState::SameAs(_)
         ));
-        drop(reader);
-        drop(manager);
+        drop((reader, staged, pikg_reader, staging, manager));
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
@@ -943,7 +942,7 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .is_empty());
-        drop(manager);
+        drop((staging, manager));
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 

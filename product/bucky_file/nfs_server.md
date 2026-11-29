@@ -392,10 +392,13 @@ NFSP hello session 不参与创建者推断。Web SDK token 只发向当前页�
 其 `nh_*` payload 为 `{r,p,i,d,b,k}`：export、相对路径、inode、device、可用 birth time、
 kind。Copy 必须保存 copy_ref，Paste 不能重新仅按路径取得源，也不能使用会按编辑器
 覆盖规则重绑的 `n_*` 引用替代。不存在稳定原生身份的平台不开放复制。
+Windows 上浏览用的 `ref` 原生 ID 仍为 0；copy_ref 的 `i/d` 是经句柄读取的文件索引与卷序列号
+（每个条目多打开一次只取属性的句柄），解析 copy_ref 时同样按句柄核对，此后的复检与 Unix 一致。
+不能只靠创建时间：NTFS 的名称隧道会让 15 秒内删除或改名后再建的同名文件沿用原创建时间。
 
 | 方法 | args | result / 行为 |
 |---|---|---|
-| `copy_capabilities` | `{}` | 验证用户及 TaskMgr schema 可用后返回 `{supported,schema_id}`；Unix 本地 FS 支持 |
+| `copy_capabilities` | `{}` | 验证用户及 TaskMgr schema 可用后返回 `{supported,schema_id}`；Unix 与 Windows 本地 FS 支持 |
 | `copy_submit` | `{idempotency_key,input}` | 立即返回 `{task_id}`；每次主动 Paste 新键，同次提交重试同键同 Input |
 | `copy_list` | `{cursor?}` | TaskMgr `ListTasksResp`，同 creator 的本 schema 任务；每页 50 项及 `next_cursor` |
 | `copy_get` | `{task_id,after?}` | `{task,summary,items,next,conflict}`；明细按递增 id 分页，每页至多 100 项 |
@@ -448,14 +451,16 @@ copy_job 与分页 copy_item。每项记录源/目标父目录身份、所选名
 
 普通文件读取使用 1 MiB buffer，不经浏览器下载再上传。Linux 读取使用
 O_NOFOLLOW/O_NONBLOCK，读取前核对 open/fstat 与 lstat，提交前复检 inode/device/birth、
-size、mtime 及 Unix 纳秒 ctime。目录复制没有树级快照；允许 Copy 后同一文件内容更新，
+size、mtime 及 Unix 纳秒 ctime（Windows 不打开 O_NOFOLLOW 的等价项，打开后核对句柄身份；
+没有 ctime，不复制权限位和只读属性，符号链接与 junction 逐项报 UNSUPPORTED）。目录复制没有树级快照；允许 Copy 后同一文件内容更新，
 读取执行时内容；检测到替换、移动或读取中变化时报失败。祖先路径禁止软链接。
 不承诺检测所有本机进程并发修改，目录元数据只表示各目录执行时捕获的状态。
 
 提交用 `hard_link(新建临时文件,目标)` 实现不覆盖的原子名称创建，再同步父目录并删除
 临时名；绝不把源文件硬链接到目标。源硬链接分别读写成独立普通文件。EEXIST 回到冲突
 处理，不覆盖目标。目录用原子 create_dir，不合并已有目录。保留两者保持扩展名，并按
-UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝。
+UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝。Windows 上提交同样用硬链接，
+目标所在卷须支持硬链接（NTFS）；NTFS 记日志且目录句柄不能刷盘，同步父目录在 Windows 上省略。
 
 取消通过 TaskMgr 请求/ack 完成，读取循环约每 100 ms 检查控制，约每 500 ms 更新
 大文件字节进度。停止新工作、对账 prepared 项、清理已识别的未提交临时文件；保留
@@ -668,7 +673,7 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
   move 返回 `UNSUPPORTED`（`reason: "cross_device"`）。
 - 跨 realm 复制复用 §10 的复制任务：源可以是 host 的 `copy_ref`、目标是 DFS 目录，反之亦然。`source_path` 与
   条目结果里的 host 路径写作 `/@host/<path>`（例如 `/@host/Users/alice/a.txt`）。用户直接选中的源与目标目录若是
-  符号链接，按目标复制；目录内部的符号链接照 §10 复制为链接本身。复制按 Unix 原生 ID 校验，Windows 上与 DFS 一样不支持。
+  符号链接，按目标复制；目录内部的符号链接照 §10 复制为链接本身。复制按原生 ID 校验，Windows 上的身份与边界见 §10。
 - host 节点从不建锚点、实体、meta、ACL 记录、content index、最近使用或 watch 事件。以下能力对 host 节点返回
   `UNSUPPORTED`：`get_acl` / `set_acl`、`set_meta`、`bind_ref`（父目录或目标在 host）、Collection 添加、`grant`、
   `share.*`（`reason: "source_unsupported"`）、以 host 目录为范围的 `search`。`get_meta` 返回空记录。

@@ -482,6 +482,9 @@ pub async fn refrozen(
 ) -> Result<SessionConfig> {
     let mut next = cfg.clone();
     let old = next.prompt.frozen.take();
+    if let Some(old) = &old {
+        next.clear_frozen_entries(old);
+    }
     if cfg.session.kind == SessionKind::Ui {
         let mut names = crate::template::SessionTemplate::load(&cfg.session.class, agent_root)?.default_cmd_skills;
         for own in crate::template::own_cmd_skills(&cfg.extensions) {

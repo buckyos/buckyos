@@ -49,6 +49,12 @@ fn start_command(access_url: &str) -> String {
         access_url.replace('\'', "'\\''")
     )
 }
+fn windows_start_command(access_url: &str) -> String {
+    format!(
+        "'{}' | .\\buckyos_agent_daemon.exe run --url-stdin",
+        access_url.replace('\'', "''")
+    )
+}
 fn failure(message: impl ToString) -> RPCErrors {
     RPCErrors::ReasonError(message.to_string())
 }
@@ -603,9 +609,12 @@ impl ControlPanelServer {
         url.query_pairs_mut()
             .append_pair("executor_id", &record.device.executor_id);
         url.set_fragment(Some(credential));
-        Ok(
-            json!({"device": record.device, "access_url": url.as_str(), "start_command": start_command(url.as_str())}),
-        )
+        Ok(json!({
+            "device": record.device,
+            "access_url": url.as_str(),
+            "start_command": start_command(url.as_str()),
+            "windows_start_command": windows_start_command(url.as_str()),
+        }))
     }
 
     async fn open_executor_stream(&self, req: &RPCRequest) -> Result<Value, RPCErrors> {
@@ -1182,6 +1191,39 @@ mod tests {
             assert_eq!(output.stdout, format!("{url}\n").as_bytes());
             assert!(output.stderr.is_empty());
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_start_command_passes_the_literal_url_through_stdin() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let received = std::env::temp_dir().join(format!("executor-url-{}", uuid::Uuid::new_v4()));
+        for url in [
+            "wss://zone.example/kapi/agent-daemon/manage?executor_id=test#credential",
+            "wss://zone.example/#quote''$(echo injected)`$env:PATH\"%PATH%;echo injected\n",
+        ] {
+            let command = windows_start_command(url);
+            let producer = command
+                .strip_suffix(" | .\\buckyos_agent_daemon.exe run --url-stdin")
+                .unwrap();
+            let script = format!(
+                "{producer} | powershell.exe -NoProfile -NonInteractive -Command '[IO.File]::WriteAllText($env:RECEIVED,[Console]::In.ReadToEnd())'"
+            );
+            let script: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let output = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+                .arg(STANDARD.encode(script))
+                .env("RECEIVED", &received)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let input = std::fs::read_to_string(&received).unwrap();
+            let line = input
+                .strip_suffix('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line));
+            assert_eq!(line, Some(url));
+        }
+        let _ = std::fs::remove_file(received);
     }
 
     #[test]
