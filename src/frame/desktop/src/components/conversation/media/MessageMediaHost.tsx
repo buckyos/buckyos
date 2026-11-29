@@ -1,5 +1,5 @@
 import { SquareArrowOutUpRight } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ContentPreview, type PreviewHostAction } from '../../ContentPreview'
 import type { ContentRef, PreviewSessionContext } from '../../preview/types'
 import { useI18n } from '../../../i18n/provider'
@@ -31,8 +31,8 @@ export function MessageMediaHost({ windowId, children }: { windowId?: string; ch
   }, [windowId])
 
   const value = useMemo<MessageMediaHostValue>(() => ({
-    open({ attachment, kind, reader, hostContext }: MediaOpenRequest) {
-      const session = reader && (kind === 'image' || kind === 'video') ? conversationMediaSession(reader, attachment) : undefined
+    open({ attachment, kind, reader, session: requestedSession, hostContext }: MediaOpenRequest) {
+      const session = requestedSession ?? (reader && (kind === 'image' || kind === 'video') ? conversationMediaSession(reader, attachment) : undefined)
       if (mediaSettingsStore.getSnapshot().previewTarget === 'window' && openInWindow(attachment.source, session, hostContext)) return
       returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       viewerCounter += 1
@@ -43,12 +43,14 @@ export function MessageMediaHost({ windowId, children }: { windowId?: string; ch
     },
   }), [openInWindow])
 
-  const close = useCallback(() => {
-    setViewer(null)
+  const close = useCallback(() => setViewer(null), [])
+
+  useLayoutEffect(() => {
+    if (viewer) return
     const target = returnFocus.current
     returnFocus.current = null
-    if (target?.isConnected) window.setTimeout(() => target.focus(), 0)
-  }, [])
+    if (target?.isConnected) target.focus({ preventScroll: true })
+  }, [viewer])
 
   return (
     <MessageMediaHostContext.Provider value={value}>

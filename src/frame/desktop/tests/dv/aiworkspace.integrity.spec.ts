@@ -1,5 +1,5 @@
 import { unwrap } from '../../src/app/aiworkspace/api/client'
-import type { ChangesPage, QueryPage, QueryParams, Result, SqlResult, WorkspaceInfo, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
+import type { ChangesPage, QueryParams, Result, SqlResult, WorkspaceInfo, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
 import { createSample, expect, openWorkspace, screenshot, test, type Actor } from './aiworkspace.fixtures'
 
 type Workspace = Pick<WorkspaceSummary, 'workspace_id' | 'epoch'>

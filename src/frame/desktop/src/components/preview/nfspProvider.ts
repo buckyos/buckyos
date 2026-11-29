@@ -13,7 +13,8 @@
  * (with a short-lived token) the node signs.
  */
 
-import { bucket, getActiveSessionToken } from 'buckyos'
+import { bucket, getActiveSessionToken, ndm } from 'buckyos'
+import { parseObjRefString } from 'buckyos/content'
 import type { NfsBrowserClient } from '../../api/nfs_browser_client'
 import { NfspError, type LocatorLike, type NodeInfo, type ReprRecord, type ReprResult, type ReprSource, type WireRef } from '../../api/nfsp_client'
 import { effectiveListLimit, ensureSession, nfspBaseUrl, nfspClient } from '../../app/filebrowser/data/nfsp/client'
@@ -189,6 +190,31 @@ async function reprTarget(resolved: ResolvedPreviewSource): Promise<{ at: WireRe
 }
 
 export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_SESSION): PreviewProvider {
+  // A thumbnail and the open viewer can request the same bytes at the same time.
+  const zoneSnapshots = new WeakMap<File, Promise<string>>()
+  function snapshotForConversion(file: File): Promise<string> {
+    const existing = zoneSnapshots.get(file)
+    if (existing) return existing
+    const pending = (async () => {
+      const endpoint = session.client().raw.baseUrl
+      const sessionToken = new URL(endpoint, window.location.href).origin === window.location.origin ? await getActiveSessionToken() : null
+      // Materialize from the complete captured File, without reusing a server-side sampled quick hash.
+      const snapshot = await ndm.importFiles([file], { mode: 'single_file', endpoint: '', autoStartUpload: false })
+      try {
+        const status = await ndm.ensureUploaded(snapshot.sessionId, { endpoint, sessionToken })
+        if (status.objectStatus !== 'ready') throw new PreviewError('NETWORK', 'Could not prepare these bytes for preview', { retryable: true })
+        return snapshot.selection.objectId
+      } finally {
+        ndm.releaseImportSession(snapshot.sessionId)
+      }
+    })().catch(error => {
+      zoneSnapshots.delete(file)
+      throw error
+    })
+    zoneSnapshots.set(file, pending)
+    return pending
+  }
+
   return {
     id: 'nfsp',
 
@@ -201,8 +227,11 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
         return resolveNdmSource(source, endpoint, token, signal)
       }
       if (isBlobRef(source)) {
-        const { blob, name } = source.value
+        const { blob, name, zoneSource } = source.value
         const hint = blob.type || mediaTypeFromExtension(extensionOf(name))
+        const ref = zoneSource ? parseObjRefString(zoneSource) : undefined
+        // Only a whole immutable object was read by this ID. A path may have changed since the draft was added.
+        const objectId = ref?.kind === 'object-id' && !ref.innerPath ? ref.objectId : undefined
         return {
           originalSource: source,
           displayName: name ?? 'Dropped content',
@@ -210,6 +239,7 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
           objectType: 'file',
           mediaTypeHints: hint ? [hint] : [],
           readRef: { kind: 'blob', blob },
+          pipelineObjectId: objectId ? async () => objectId : zoneSource && blob instanceof File ? () => snapshotForConversion(blob) : undefined,
         }
       }
       const info = await resolveNode(source, session, signal)
@@ -283,7 +313,9 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
         return { kind: 'unsupported', reason: 'no-pipeline', detail: detail ?? 'The content server has no Preview Pipeline' }
       }
       const { source, runtimeProfile, targetProfile, options } = request
+      options?.signal?.throwIfAborted()
       const target = await reprTarget(source)
+      options?.signal?.throwIfAborted()
       if (!target) return { kind: 'unsupported', reason: 'not-content', detail: 'The source has no stable content identity' }
       try {
         const record = await raw.repr(target.at, {

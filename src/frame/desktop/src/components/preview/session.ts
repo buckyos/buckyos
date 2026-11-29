@@ -76,8 +76,8 @@ export function refIdentity(ref: ContentRef): string {
   if (isObjectIdRef(ref)) return `obj:${ref.objectId}${ref.innerPath ? `:${ref.innerPath}` : ''}${ref.version ? `@${ref.version}` : ''}`
   if (isBucketObjectRef(ref)) return `bucket:${ref.url}${ref.version !== undefined ? `@${ref.version}` : ''}`
   if (isBlobRef(ref)) {
-    const { blob, name } = ref.value
-    return `blob:${name ?? ''}#${blob.size}#${blob.type}`
+    const { blob, name, version } = ref.value
+    return `blob:${name ?? ''}#${blob.size}#${blob.type}${version ? `@${version}` : ''}`
   }
   let value = ''
   try {

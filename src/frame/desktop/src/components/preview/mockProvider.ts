@@ -17,7 +17,7 @@ import {
 } from '../../app/filebrowser/mock/data'
 import type { FileEntry } from '../../app/filebrowser/types'
 import { extensionOf, mediaTypeFromExtension } from './mediaTypes'
-import { cyfsPathToLocal, normalizeCyfsPath, parentCyfsPath } from './session'
+import { cyfsPathToLocal, normalizeCyfsPath, parentCyfsPath, refIdentity } from './session'
 import {
   isBlobRef,
   isCyfsPathRef,
@@ -761,7 +761,7 @@ export function createMockPreviewProvider(): PreviewProvider {
           objectType: 'file',
           mediaTypeHints: hint ? [hint] : [],
           readRef: { kind: 'blob', blob },
-          inputObjectId: `blob:${hash32(`${name}:${blob.size}:${blob.type}`).toString(16)}`,
+          inputObjectId: refIdentity(source),
         }
       }
       if (isCyfsPathRef(source)) {

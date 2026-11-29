@@ -14,12 +14,9 @@ import {
   AtSign,
   Circle,
   CircleDot,
-  File,
   FolderOpen,
-  ImageIcon,
   ListChecks,
   Loader2,
-  Mic,
   Paperclip,
   Send,
   Smile,
@@ -27,27 +24,32 @@ import {
   X,
 } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
+import { FileThumb } from '../../preview/FileThumb'
 import { LinkifiedText } from '../history/MessageMarkdown'
 import { displayedContent, effectiveContent, messageObjId } from '../history/relations'
 import type { ndn } from 'buckyos'
 import type { ZoneContent } from 'buckyos/content'
+import { useSelectContent } from '../../../sysdlg'
+import { filesFromLocalSelection } from '../../../sysdlg/select/pickFiles'
 import { readTransferEvent } from '../../../transfer'
 import { agentAskQuestionText, buildAgentAskAnswer, getMessageSenderName, type MessageObject, type VoiceNote } from '../model/msgobj'
 import { formatVoiceDuration, voiceRecordingSupported } from '../media/voice'
+import { attachmentKindOf } from '../media/source'
 import { EmojiPanel } from './EmojiPanel'
 import { VoiceRecorder } from './VoiceRecorder'
+import { useOpenDraftAttachment } from './useOpenDraftAttachment'
 import { isStopCommand, mergeMentions, type AnswerInputState } from './inputState'
 import { applyMention, collectMentions, matchMentionCandidates, mentionQueryAt, type MentionCandidate, type MentionQuery } from './mentions'
 import {
   oversizedAttachmentNames,
   attachmentSize,
   createAttachmentItem,
+  draftAttachmentSource,
   extractTransferFiles,
   filesFromInputList,
   formatAttachmentSize,
   getAttachmentKey,
   MAX_ATTACHMENT_BYTES,
-  revokeAttachmentItem,
   type ComposerAttachmentInput,
   type ComposerAttachmentItem,
 } from './attachmentDraft'
@@ -62,7 +64,8 @@ function sameAttachmentInputs(a: readonly ComposerAttachmentInput[], b: readonly
   return a.length === b.length && a.every((item, index) => item.file === b[index].file && item.relativePath === b[index].relativePath && item.voice === b[index].voice && item.directory === b[index].directory && item.zoneKey === b[index].zoneKey)
 }
 
-const attachmentInput = ({ file, relativePath, voice, directory, zoneKey }: ComposerAttachmentInput): ComposerAttachmentInput => ({ file, relativePath, directory, ...(voice ? { voice } : {}), ...(zoneKey ? { zoneKey } : {}) })
+const attachmentInput = ({ file, relativePath, voice, directory, zoneKey }: ComposerAttachmentInput): ComposerAttachmentInput =>
+  ({ file, relativePath, voice, directory, zoneKey })
 
 export interface ConversationComposerSubmitPayload {
   signal?: AbortSignal
@@ -160,6 +163,7 @@ const ConversationComposerInner = forwardRef<
   ref,
 ) {
   const { t } = useI18n()
+  const selectContent = useSelectContent()
   const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>(() => initialAttachments.map(createAttachmentItem))
   const [inputValue, setInputValue] = useState(initialDraft)
   // The `@word` at the caret drives the suggestions; Escape dismisses them
@@ -224,16 +228,13 @@ const ConversationComposerInner = forwardRef<
     flushDraft()
     if (attachmentsCallback.current) void attachmentsCallback.current(inputs)?.catch(() => setSendError('true'))
   }, [attachments, flushDraft])
-  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerError, setPickerError] = useState('')
   const [emojiOpen, setEmojiOpen] = useState(false)
   const [recording, setRecording] = useState(false)
   const [canRecord] = useState(voiceRecordingSupported)
-  const [canPickFolder] = useState(() => 'webkitdirectory' in document.createElement('input') && !window.matchMedia?.('(pointer: coarse)').matches)
   const attachmentsRef = useRef<ComposerAttachmentItem[]>([])
   const composerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const directoryInputRef = useRef<HTMLInputElement>(null)
   // An edit starts from the message's current text; the draft the user had is
   // restored when the edit is cancelled or sent (state adjusted on prop change).
   const [appliedRelation, setAppliedRelation] = useState<ComposerRelation | null>(null)
@@ -278,26 +279,10 @@ const ConversationComposerInner = forwardRef<
   }, [inputValue, messageInputMaxHeight, showInput])
 
   useEffect(() => {
-    const element = directoryInputRef.current
-    if (!element) {
-      return
-    }
-
-    element.setAttribute('webkitdirectory', '')
-    element.setAttribute('directory', '')
-  }, [])
-
-  useEffect(() => {
     attachmentsRef.current = attachments
   }, [attachments])
 
   const hasAttachments = attachments.length > 0
-
-  useEffect(() => {
-    return () => {
-      attachmentsRef.current.forEach(revokeAttachmentItem)
-    }
-  }, [])
 
   const mentionOptions = useMemo(() => mentionQuery ? matchMentionCandidates(mentionCandidates, mentionQuery.query, canMentionAll) : [], [mentionQuery, mentionCandidates, canMentionAll])
   const mentionOpen = mentionQuery !== null && mentionQuery.start !== dismissedMention && mentionOptions.length > 0
@@ -316,13 +301,12 @@ const ConversationComposerInner = forwardRef<
   }, [mentionOpen, activeMentionIndex]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!pickerOpen && !mentionOpen && !emojiOpen) {
+    if (!mentionOpen && !emojiOpen) {
       return
     }
 
     const handlePointerDown = (event: MouseEvent) => {
       if (!composerRef.current?.contains(event.target as Node)) {
-        setPickerOpen(false)
         setMentionQuery(null)
         setEmojiOpen(false)
       }
@@ -333,7 +317,7 @@ const ConversationComposerInner = forwardRef<
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown)
     }
-  }, [pickerOpen, mentionOpen, emojiOpen])
+  }, [mentionOpen, emojiOpen])
 
   const appendAttachmentInputs = useCallback((selected: ComposerAttachmentInput[]) => {
     const items = selected.filter(item => oversizedAttachmentNames(item).length === 0)
@@ -366,16 +350,13 @@ const ConversationComposerInner = forwardRef<
         ...nextInputs.map(createAttachmentItem),
       ]
     })
-    setPickerOpen(false)
     inputRef.current?.focus()
   }, [])
 
   const clearAttachments = useCallback(() => {
-    setAttachments((previous) => {
-      previous.forEach(revokeAttachmentItem)
-      return []
-    })
-  }, [])
+    onReleaseAttachments?.(attachmentsRef.current)
+    setAttachments([])
+  }, [onReleaseAttachments])
 
   const handleRemoveAttachment = useCallback((id: string) => {
     setAttachments((previous) => {
@@ -383,7 +364,6 @@ const ConversationComposerInner = forwardRef<
 
       if (target) {
         onReleaseAttachments?.([target])
-        revokeAttachmentItem(target)
       }
 
       return previous.filter((item) => item.id !== id)
@@ -396,7 +376,6 @@ const ConversationComposerInner = forwardRef<
     if (!mounted.current) {
       const draft = [text, latestDraft.current].filter(Boolean).join('\n')
       const inputs = [...items, ...attachmentsRef.current].map(attachmentInput)
-      items.forEach(revokeAttachmentItem)
       latestDraft.current = draft
       persistedDraft.current = draft
       persistedAttachments.current = inputs
@@ -429,7 +408,6 @@ const ConversationComposerInner = forwardRef<
         }
         sendQueue.current.shift()
         reportQueue()
-        next.attachments.forEach(revokeAttachmentItem)
         if (mounted.current) setPendingSends(sendQueue.current.length)
       }
     } finally {
@@ -482,7 +460,7 @@ const ConversationComposerInner = forwardRef<
 
   const handleRecordingChange = useCallback((active: boolean) => {
     setRecording(active)
-    if (active) { setEmojiOpen(false); setPickerOpen(false) }
+    if (active) setEmojiOpen(false)
   }, [])
 
   /** Puts the emoji at the caret; the input keeps its focus (and a phone its keyboard state). */
@@ -590,7 +568,6 @@ const ConversationComposerInner = forwardRef<
     }
 
     if (event.key === 'Escape') {
-      setPickerOpen(false)
       if (emojiOpen) setEmojiOpen(false)
       else if (relation) onCancelRelation?.()
     }
@@ -705,13 +682,18 @@ const ConversationComposerInner = forwardRef<
     await addTransferData(clipboardData)
   }
 
-  const handleFileInputChange = (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const inputs = filesFromInputList(event.target.files)
-    if (!inputs.length && event.target === directoryInputRef.current) setSendError('This browser did not enumerate the folder. Drag the folder to include empty directories.')
-    else appendAttachmentInputs(inputs)
-    event.target.value = ''
+  const pickAttachments = async (mode: 'open' | 'folder') => {
+    setEmojiOpen(false)
+    setPickerError('')
+    try {
+      const result = await selectContent({ mode, multiple: mode === 'open', allowLocal: true }, { id: 'messagehub.attachments' })
+      if (!mounted.current || result.action !== 'selected') return
+      const zoneItems = result.items.filter(item => item.origin === 'zone')
+      if (zoneItems.length) await addZoneContent(zoneItems)
+      else addFiles(result.items.filter(item => item.origin === 'local').flatMap(filesFromLocalSelection))
+    } catch (error) {
+      if (mounted.current) setPickerError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   const hasDraft = relation?.kind === 'edit' ? Boolean(inputValue.trim()) : hasAttachments || Boolean(inputValue.trim())
@@ -731,7 +713,7 @@ const ConversationComposerInner = forwardRef<
       ref={composerRef}
       data-testid="message-composer"
       aria-busy={pendingSends > 0}
-      onKeyDown={(event) => { if (event.key === 'Escape') { setPickerOpen(false); setEmojiOpen(false) } }}
+      onKeyDown={(event) => { if (event.key === 'Escape') setEmojiOpen(false) }}
       className="relative z-20 flex min-h-0 flex-shrink-0 flex-col"
       style={{
         borderTop: '1px solid var(--cp-border)',
@@ -739,58 +721,12 @@ const ConversationComposerInner = forwardRef<
         ...(maxHeight != null ? { maxHeight } : {}),
       }}
     >
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={handleFileInputChange}
-      />
-      <input
-        ref={directoryInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={handleFileInputChange}
-      />
-
+      {pickerError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{pickerError}</p>}
       {pendingSends > 0 && <button type="button" className="px-3 text-xs underline" onClick={() => uploadAbort.current?.abort()}>{t('messagehub.cancel')} · {t('messagehub.sendingQueue', undefined, { count: pendingSends })}</button>}
       {oversizeNames.length > 0 && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="attachment-too-large">{t('messagehub.attachmentTooLarge', undefined, { name: oversizeNames.join(', '), limit: formatAttachmentSize(MAX_ATTACHMENT_BYTES) })}</p>}
       {zonePending > 0 && <p role="status" className="flex items-center gap-1.5 px-3 pt-2 text-xs text-[color:var(--cp-muted)]" data-testid="zone-attach-pending"><Loader2 size={12} className="shrink-0 animate-spin" aria-hidden /><span className="min-w-0 flex-1">{t('messagehub.zoneAttach.reading', undefined, { count: zonePending })}</span><button type="button" className="underline" onClick={cancelZoneReads}>{t('messagehub.cancel')}</button></p>}
       {zoneFailures.length > 0 && <div role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="zone-attach-failed">{zoneFailures.map((failure, index) => <p key={index}>{t('messagehub.zoneAttach.failed', undefined, { name: failure.name, reason: failure.reason })}</p>)}</div>}
       {sendError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{t('messagehub.sendFailed')}{typeof sendError === 'string' && sendError !== 'true' ? ` ${describeSendError(sendError, t)}` : ''}</p>}
-      {/* Anchored to the composer root: the message input area is overflow-hidden
-          and would clip a menu popping upward from inside it. */}
-      {pickerOpen ? (
-        <div
-          className="absolute bottom-full left-4 z-40 mb-2 w-40 rounded-2xl p-1.5 shadow-lg"
-          style={{
-            background: 'color-mix(in srgb, var(--cp-surface) 96%, white)',
-            border: '1px solid var(--cp-border)',
-          }}
-        >
-          <button
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm"
-            style={{ color: 'var(--cp-text)' }}
-            onClick={() => fileInputRef.current?.click()}
-            type="button"
-          >
-            <File size={16} />
-            {t('messagehub.pickFile', 'Choose file')}
-          </button>
-          <button
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm"
-            style={{ color: 'var(--cp-text)' }}
-            onClick={() => directoryInputRef.current?.click()}
-            title={t('messagehub.composer.emptyFolders')}
-            type="button"
-          >
-            <FolderOpen size={16} />
-            {t('messagehub.pickFolder', 'Choose folder')}
-          </button>
-        </div>
-      ) : null}
-
       {emojiOpen && showInput ? (
         <div className="absolute bottom-full left-2 right-2 z-40 mb-2 flex justify-end sm:left-auto sm:right-3">
           <EmojiPanel onPick={insertEmoji} onClose={closeEmoji} />
@@ -871,20 +807,30 @@ const ConversationComposerInner = forwardRef<
           className="relative flex min-w-0 items-end gap-0.5 rounded-[22px] border px-0.5 transition-[border-color,box-shadow] focus-within:border-[color:color-mix(in_srgb,var(--cp-accent)_55%,var(--cp-border))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--cp-accent)_14%,transparent)]"
           style={{ background: 'var(--cp-message-canvas)', borderColor: 'var(--cp-border)' }}
         >
-          {allowFiles ? (
+          {allowFiles ? (<>
             <button
               className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
               style={{ color: 'var(--cp-muted)' }}
-              onClick={() => { if (canPickFolder) setPickerOpen((previous) => !previous); else fileInputRef.current?.click() }}
+              onClick={() => void pickAttachments('open')}
               type="button"
               aria-label={t('messagehub.addAttachment', 'Add attachment')}
-              aria-haspopup={canPickFolder ? 'menu' : undefined}
-              aria-expanded={canPickFolder ? pickerOpen : undefined}
+              aria-haspopup="dialog"
               title={t('messagehub.addAttachment', 'Add attachment')}
             >
               <Paperclip size={18} />
             </button>
-          ) : null}
+            <button
+              className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
+              style={{ color: 'var(--cp-muted)' }}
+              onClick={() => void pickAttachments('folder')}
+              type="button"
+              aria-label={t('messagehub.pickFolder', 'Choose folder')}
+              aria-haspopup="dialog"
+              title={t('messagehub.pickFolder', 'Choose folder')}
+            >
+              <FolderOpen size={18} />
+            </button>
+          </>) : null}
           {showMentions ? (
             <button
               className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
@@ -928,7 +874,6 @@ const ConversationComposerInner = forwardRef<
             style={{ color: emojiOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              setPickerOpen(false)
               setEmojiOpen(previous => !previous)
               if (window.matchMedia?.('(pointer: coarse)').matches) inputRef.current?.blur()
             }}
@@ -1046,133 +991,63 @@ const MemoAttachmentCard = memo(function AttachmentCard({
   onRemove: (id: string) => void
 }) {
   const { t } = useI18n()
-  const displayPath = attachment.relativePath || attachment.file.name
-  const metaLine = `${attachment.file.name} · ${formatAttachmentSize(attachmentSize(attachment))}`
+  const openDraft = useOpenDraftAttachment()
+  const { file, directory, voice } = attachment
+  const displayPath = attachment.relativePath || file.name
+  const entry = { name: file.name, kind: directory ? 'folder' : 'other', mime: file.type } as const
+  const source = directory ? null : draftAttachmentSource(attachment)
+  const kind = attachmentKindOf(file.type, file.name)
+  const large = !directory && (kind === 'image' || kind === 'video')
+  const description = voice
+    ? `${t('messagehub.voice.label')} · ${formatVoiceDuration(voice.duration_ms)}`
+    : `${file.name} · ${formatAttachmentSize(attachmentSize(attachment))}`
+  const openLabel = t('messagehub.media.open', undefined, { name: voice ? description : displayPath })
+  const removeLabel = t('messagehub.removeAttachment', 'Remove {{name}}', { name: displayPath })
 
   return (
     <div
-      className="relative overflow-hidden rounded-[18px]"
+      className="relative min-w-0 overflow-hidden rounded-[18px]"
       style={{
         border: '1px solid color-mix(in srgb, var(--cp-border) 72%, transparent)',
         background: 'color-mix(in srgb, var(--cp-surface) 95%, white)',
       }}
     >
       <button
-        className="absolute right-0 top-0 z-10 flex h-8 w-8 items-center justify-center"
+        className={`flex size-full min-w-0 rounded-[inherit] text-start focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color:var(--cp-accent)] ${large ? 'flex-col' : 'items-center gap-2 px-2.5 py-2 pr-8'}`}
+        type="button"
+        aria-label={openLabel}
+        title={openLabel}
+        onClick={() => openDraft(attachment)}
+        data-testid="draft-attachment-preview"
+      >
+        <span className={large ? 'block h-24 w-full overflow-hidden' : 'block size-10 shrink-0'}>
+          <FileThumb entry={entry} source={source} iconSize={large ? 36 : 24} box={large ? 160 : 40} marks={large} />
+        </span>
+        <span
+          className={`block min-w-0 max-w-full truncate text-[11px] font-medium ${large ? 'px-2.5 py-1.5' : ''}`}
+          style={{ color: 'var(--cp-text)' }}
+          title={displayPath}
+          data-testid={voice ? 'voice-draft' : undefined}
+        >
+          {description}
+        </span>
+      </button>
+      <button
+        className="absolute right-0 top-0 flex size-8 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color:var(--cp-accent)]"
         onClick={() => onRemove(attachment.id)}
         type="button"
-        aria-label={t('messagehub.removeAttachment', 'Remove {{name}}', { name: displayPath })}
-        title={t('messagehub.removeAttachment', 'Remove {{name}}', { name: displayPath })}
+        aria-label={removeLabel}
+        title={removeLabel}
       >
         <span className="rounded-full p-1" style={{ background: 'rgba(15, 23, 42, 0.72)', color: '#fff' }}>
           <X size={12} />
         </span>
       </button>
-
-      {attachment.previewUrl || attachment.kind === 'image' ? (
-        <div className="relative h-24 overflow-hidden">
-          {attachment.previewUrl ? (
-            <img
-              alt={attachment.file.name}
-              className="h-full w-full object-cover"
-              src={attachment.previewUrl}
-            />
-          ) : (
-            <div
-              className="flex h-full w-full items-center justify-center"
-              style={{
-                background: 'color-mix(in srgb, var(--cp-accent) 14%, transparent)',
-              }}
-            >
-              <ImageIcon size={24} style={{ color: 'var(--cp-muted)' }} />
-            </div>
-          )}
-
-          <div
-            className="absolute inset-x-0 bottom-0 px-2.5 py-2"
-            style={{
-              background: 'linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.72))',
-            }}
-          >
-            <p
-              className="truncate text-[11px] font-medium text-white"
-              title={displayPath}
-            >
-              {metaLine}
-            </p>
-          </div>
-        </div>
-      ) : attachment.voice ? (
-        <div className="flex items-center gap-2.5 px-2.5 py-2.5" data-testid="voice-draft">
-          <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full" style={{ background: 'var(--cp-accent)', color: 'var(--cp-message-self-text)' }}>
-            <Mic size={18} aria-hidden />
-          </span>
-          <p className="min-w-0 flex-1 truncate text-[11px] font-medium" style={{ color: 'var(--cp-text)' }} title={displayPath}>
-            {t('messagehub.voice.label')} · {formatVoiceDuration(attachment.voice.duration_ms)}
-          </p>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2.5 px-2.5 py-2.5">
-          <FileGlyph filename={attachment.file.name} />
-          <div className="min-w-0 flex-1">
-            <p
-              className="truncate text-[11px] font-medium"
-              style={{ color: 'var(--cp-text)' }}
-              title={displayPath}
-            >
-              {metaLine}
-            </p>
-          </div>
-        </div>
-      )}
     </div>
   )
 })
 
 MemoAttachmentCard.displayName = 'AttachmentCard'
-
-function FileGlyph({ filename }: { filename: string }) {
-  const extension = getFileExtension(filename)
-
-  return (
-    <div
-      className="relative h-12 w-10 flex-shrink-0 overflow-hidden rounded-[12px]"
-      style={{
-        background: 'linear-gradient(180deg, color-mix(in srgb, var(--cp-surface) 86%, white), color-mix(in srgb, var(--cp-text) 4%, transparent))',
-        border: '1px solid color-mix(in srgb, var(--cp-border) 92%, transparent)',
-        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.65)',
-      }}
-    >
-      <div
-        className="absolute right-0 top-0 h-4 w-4"
-        style={{
-          background: 'linear-gradient(135deg, color-mix(in srgb, var(--cp-border) 72%, white) 0%, color-mix(in srgb, var(--cp-surface) 96%, white) 100%)',
-          clipPath: 'polygon(0 0, 100% 0, 100% 100%)',
-        }}
-      />
-      <div className="flex h-full flex-col justify-between px-2 py-2">
-        <File size={18} style={{ color: 'var(--cp-muted)' }} />
-        <span
-          className="truncate text-[10px] font-medium uppercase"
-          style={{ color: 'var(--cp-muted)' }}
-        >
-          {extension}
-        </span>
-      </div>
-    </div>
-  )
-}
-
-function getFileExtension(filename: string): string {
-  const normalized = filename.split('/').pop() ?? filename
-  const parts = normalized.split('.')
-
-  if (parts.length < 2) {
-    return 'FILE'
-  }
-
-  return parts.at(-1)?.slice(0, 4).toUpperCase() || 'FILE'
-}
 
 /** Moves the caret once React has rendered `text`, unless typing has changed it since. */
 function placeCaret(textarea: HTMLTextAreaElement | null, text: string, caret: number) {

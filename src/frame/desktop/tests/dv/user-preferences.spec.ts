@@ -86,7 +86,8 @@ test('an App gets the appearance and the public profile, a system page the priva
 
     const app = await call(request, appOrigin, 'control-panel', 'user.preferences.get', {}, appToken)
     expect(app.error).toBeUndefined()
-    const { private_profile: _private, ...shared } = system.result ?? {}
+    const shared = { ...system.result }
+    delete shared.private_profile
     expect(app.result).toEqual(shared)
     expect(app.result).not.toHaveProperty('private_profile')
     // the gate cannot be walked around: the App's session reads no profile of its own accord

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { crc32, deflateSync } from 'node:zlib'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
-import { createNamedSession, openSessionDetails } from '../fixtures/messagehub'
+import { attachLocalFiles, createNamedSession, openSessionDetails } from '../fixtures/messagehub'
 
 /**
  * MessageHub against a real zone (UI_DATAMODEL §9.4 subset from the UI):
@@ -210,7 +210,7 @@ test.describe('MessageHub on a real zone (mobile and attachments)', () => {
     })
     expect(sessionId).toBeTruthy()
     try {
-      await page.locator('input[type="file"]').first().setInputFiles('package.json')
+      await attachLocalFiles(page, 'package.json')
       await page.locator('textarea').fill('attachment check')
       await page.locator('textarea').press('Enter')
       const alert = page.getByRole('alert')
@@ -257,7 +257,7 @@ test.describe('MessageHub on a real zone (mobile and attachments)', () => {
       await cdp.send('Network.enable')
       await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 256 * 1024, uploadThroughput: 64 * 1024 })
       const history = page.getByTestId('conversation-history')
-      await page.locator('input[type="file"]').first().setInputFiles({ name: 'slow-uplink.png', mimeType: 'image/png', buffer: noisePng(320, 240) })
+      await attachLocalFiles(page, { name: 'slow-uplink.png', mimeType: 'image/png', buffer: noisePng(320, 240) })
       await page.locator('textarea').fill('slow uplink picture')
       const started = Date.now()
       await page.locator('textarea').press('Enter')

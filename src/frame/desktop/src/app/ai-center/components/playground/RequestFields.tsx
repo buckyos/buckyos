@@ -30,7 +30,7 @@ function ResourceInput({ field, value, onChange, label }: { field: PlaygroundFie
   const [error, setError] = useState('')
   const generation = useRef(0)
   const abort = useRef<AbortController | null>(null)
-  const selectedFile = useRef<File | null>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const fileInput = useRef<HTMLInputElement | null>(null)
   const [percent, setPercent] = useState(0)
   const latestOnChange = useRef(onChange)
@@ -43,7 +43,7 @@ function ResourceInput({ field, value, onChange, label }: { field: PlaygroundFie
     input?.setCustomValidity('')
     const controller = new AbortController()
     abort.current = controller
-    selectedFile.current = file
+    setSelectedFile(file)
     const current = ++generation.current
     setError(''); setReading(true); setPercent(0)
     onChange({ kind: 'named_object', obj_id: '' })
@@ -83,7 +83,7 @@ function ResourceInput({ field, value, onChange, label }: { field: PlaygroundFie
       <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.fileHint')}</p>
     </>}
     {reading && <p role="status">{t('aiCenter.playground.reading')} {percent}% <button type="button" onClick={() => abort.current?.abort()}>{t('common.cancel')}</button></p>}
-    {error && selectedFile.current && mode === 'file' && <button type="button" onClick={() => void importFile(selectedFile.current!, fileInput.current ?? undefined)}>{t('common.retry')}</button>}
+    {error && selectedFile && mode === 'file' && <button type="button" onClick={() => void importFile(selectedFile, fileInput.current ?? undefined)}>{t('common.retry')}</button>}
     {mode === 'file' && !reading && ref.kind === 'named_object' && typeof ref.obj_id === 'string' && ref.obj_id && <p className="text-xs break-all">{String(ref.obj_id)}</p>}
     {error && <p role="alert" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
   </div>

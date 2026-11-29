@@ -273,7 +273,7 @@ export function ConversationSurface({
       <div className="relative flex min-h-0 flex-1">
         {leadingPane}
 
-        <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col">
+        <div ref={bodyRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex flex-1 min-h-0 flex-col" style={{ minHeight: MIN_HISTORY_PANE_HEIGHT }} {...swipe}>
             {source.panel ? (
               <SessionPanel key={`custom:${sessionId}`} icon={panelIcon} title={source.panel.title} text={source.panel.text} fields={source.panel.fields} onCollapsedHeight={setPanelInset} testId="session-panel">{panelDetails}</SessionPanel>

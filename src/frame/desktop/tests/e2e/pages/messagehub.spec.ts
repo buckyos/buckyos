@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { truncate, writeFile } from 'node:fs/promises'
-import { closeSessionList, createNamedSession, newSessionButton, openNewSession, openSessionDetails } from '../fixtures/messagehub'
+import { attachLocalFiles, closeSessionList, createNamedSession, newSessionButton, openNewSession, openSessionDetails } from '../fixtures/messagehub'
 
 async function getComposerMetrics(page: Page) {
   return page.evaluate(() => {
@@ -43,9 +43,7 @@ test('messagehub composer auto-resizes for multiline text and attachments', asyn
   const multiline = await getComposerMetrics(page)
   expect(multiline?.textareaHeight).toBeGreaterThan(initial?.textareaHeight ?? 0)
 
-  await page.locator('input[type="file"]').nth(0).setInputFiles([
-    'package.json',
-  ])
+  await attachLocalFiles(page, 'package.json')
 
   await expect.poll(async () => (await getComposerMetrics(page))?.composerHeight ?? 0)
     .toBeGreaterThan(multiline?.composerHeight ?? 0)
@@ -278,7 +276,7 @@ for (const width of [1440, 375]) {
     const second = await createSession(page, 'Release review')
     expect(second).not.toBe(first)
     await page.locator('textarea').fill('Keep this draft')
-    await page.locator('input[type="file"]').first().setInputFiles('package.json')
+    await attachLocalFiles(page, 'package.json')
     await expect.poll(() => page.evaluate(({ context, id }) => window.__messageHubMock.attachments(context, id).length, { context: OWN, id: second })).toBe(1)
     const panel = await details(page)
     await panel.getByLabel('Shared title', { exact: true }).fill('Shared release')
@@ -547,7 +545,7 @@ test('draft attachments survive refresh and failed send retries once in the same
   await openHub(page)
   const id = await createSession(page, 'Persistent draft', { setDefault: true })
   await page.locator('textarea').fill('Message with attachment')
-  await page.locator('input[type="file"]').first().setInputFiles('package.json')
+  await attachLocalFiles(page, 'package.json')
   await expect.poll(() => page.evaluate(({ context, id }) => window.__messageHubMock.attachments(context, id).length, { context: OWN, id })).toBe(1)
   await page.reload()
   await expect(page.locator('textarea')).toHaveValue('Message with attachment')
@@ -752,7 +750,7 @@ test('touch controls have names and 44px targets; message status is readable tex
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(44)
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(44)
   }
-  await page.locator('input[type="file"]').first().setInputFiles('package.json')
+  await attachLocalFiles(page, 'package.json')
   await expect(composer.getByRole('button', { name: 'Remove package.json', exact: true })).toBeVisible()
   await page.locator('textarea').fill('Status check')
   const send = await composer.getByRole('button', { name: 'Send', exact: true }).boundingBox()
@@ -769,10 +767,10 @@ test('attachments over the sendable size are refused before upload', async ({ pa
   const oversized = testInfo.outputPath('big.bin')
   await writeFile(oversized, '')
   await truncate(oversized, 64 * 1024 * 1024 + 1)
-  await page.locator('input[type="file"]').first().setInputFiles(oversized)
+  await attachLocalFiles(page, oversized)
   await expect(page.getByTestId('attachment-too-large')).toContainText('big.bin')
   await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove big.bin', exact: true })).toHaveCount(0)
-  await page.locator('input[type="file"]').first().setInputFiles('package.json')
+  await attachLocalFiles(page, 'package.json')
   await expect(page.getByTestId('attachment-too-large')).toHaveCount(0)
   await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove package.json', exact: true })).toBeVisible()
 })

@@ -46,7 +46,13 @@ export interface BucketObjectRef {
  */
 export interface BlobRef {
   kind: 'blob'
-  value: { blob: Blob; name?: string; version?: string }
+  value: {
+    blob: Blob
+    name?: string
+    version?: string
+    /** The Zone address from which the host captured these bytes, when server-side conversion is available. */
+    zoneSource?: string
+  }
 }
 
 /** Future extension slot (§12): unknown kinds resolve to Unsupported. */

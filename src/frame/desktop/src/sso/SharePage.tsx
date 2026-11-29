@@ -1,5 +1,5 @@
 import type { PublicOAuthSource } from 'buckyos'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, CircularProgress } from '@mui/material'
 import { useParams } from 'react-router-dom'
 import {
@@ -31,38 +31,42 @@ export default function SharePage() {
   const { t } = useI18n()
   const { identity, reload } = useCurrentIdentity()
   const signedIn = !!identity && identity.kind !== 'anonymous'
-  const [data, setData] = useState<ShareView | null>(null)
-  const [error, setError] = useState('')
+  // A different invitation or identity must hide the previous acceptance choices immediately.
+  const request = useMemo(() => ({ inviteId, identity, t }), [inviteId, identity, t])
+  const [loaded, setLoaded] = useState<{ request: typeof request; data?: ShareView; error?: string }>()
+  const { data, error } = loaded?.request === request ? loaded : {}
+  const setError = (error: string) => setLoaded(current => current?.request === request ? { ...current, error } : current)
   const [busy, setBusy] = useState(false)
   const [register, setRegister] = useState(false)
   useEffect(() => {
+    const { inviteId, identity, t } = request
     if (!identity) return
     let live = true
-    setData(null)
-    setError('')
     void Promise.all([describeShare(inviteId), shareIdentities(inviteId, signedIn), fetchSsoConfig()]).then(
       ([share, ids, config]) => {
         if (!live) return
         if (!share.data || !ids.data || !config.data) {
-          setError(
-            String(
-              share.error || ids.error || config.error || t('sso.share.unavailable', 'Invitation unavailable'),
-            ),
-          )
+          setLoaded({
+            request,
+            error: String(share.error || ids.error || config.error || t('sso.share.unavailable', 'Invitation unavailable')),
+          })
           return
         }
-        setData({
-          share: share.data,
-          identities: ids.data,
-          providers: config.data.oauth_sources ?? [],
-          didEnabled: config.data.did_login_enabled,
+        setLoaded({
+          request,
+          data: {
+            share: share.data,
+            identities: ids.data,
+            providers: config.data.oauth_sources ?? [],
+            didEnabled: config.data.did_login_enabled,
+          },
         })
       },
     )
     return () => {
       live = false
     }
-  }, [inviteId, identity, signedIn, t])
+  }, [request, signedIn])
   const accept = async (source: Source) => {
     setBusy(true)
     setError('')

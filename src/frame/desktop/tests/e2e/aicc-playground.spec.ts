@@ -68,7 +68,7 @@ async function openPlayground(page: Page, chinese = false) {
   await page.goto('/?aiccScenario=populated')
   if ((page.viewportSize()?.width ?? 1280) < 768) await page.getByTestId('desktop-app-ai-center').tap()
   else await page.getByTestId('desktop-app-ai-center').click()
-  await page.getByRole('button', { name: 'Playground', exact: true }).click()
+  await page.getByRole('button', { name: chinese ? '测试台' : 'Playground', exact: true }).click()
 }
 async function llmInput(page: Page) {
   await page.getByRole('combobox', { name: 'Exact model', exact: true }).selectOption('llm@test-provider')
@@ -297,7 +297,7 @@ test('mobile Chinese page fits the viewport', async ({ page }, testInfo) => {
   await page.getByRole('textbox', { name: 'messages[0].content[0].text', exact: true }).fill('你好')
   await page.getByRole('button', { name: '发起调用', exact: true }).click()
   await expect(page.getByRole('region', { name: '调用结果' })).toContainText('调用成功')
-  const main = page.locator('main').filter({ has: page.getByRole('heading', { name: 'Playground', exact: true }) }).last()
+  const main = page.locator('main').filter({ has: page.getByRole('heading', { name: '测试台', exact: true }) }).last()
   expect(await main.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('playground-mobile.png') })
 })

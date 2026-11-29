@@ -1,7 +1,15 @@
 import { expect, type Locator, type Page } from '@playwright/test'
+import { pickLocal, selectDialog } from './selectDialog'
 
 /** The page, or the desktop window MessageHub runs in. */
 type Scope = Page | Locator
+
+/** Adds local files to the current draft through the system picker's device chooser. */
+export async function attachLocalFiles(page: Page, files: Parameters<typeof pickLocal>[1]) {
+  await page.getByTestId('message-composer').getByRole('button', { name: 'Add attachment', exact: true }).click()
+  await pickLocal(page, files)
+  await expect(selectDialog(page)).toHaveCount(0)
+}
 
 /**
  * "New Session" lives in the session list. Opens the list when it is closed and

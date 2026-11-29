@@ -1269,9 +1269,9 @@ export const composerAttachmentSchema = z.object({
   file: z.instanceof(File),
   /** 目录拖拽 / 目录选择时的相对路径。 */
   relativePath: z.string().max(1024).optional(),
-  kind: z.enum(['image', 'file']),
-  /** 图片走 URL.createObjectURL，需在卸载时 revoke。 */
-  previewUrl: z.string().optional(),
+  directory: z.custom<AttachmentDirectory>().optional(),
+  voice: z.custom<VoiceNote>().optional(),
+  zoneKey: z.string().optional(),
 })
 
 export const composerDraftSchema = z.object({
@@ -1292,7 +1292,9 @@ export type ConversationComposerSubmitPayload = ComposerDraft
 - `content` 上限 32 KiB，超出时禁用发送并显示计数提示，不做静默截断。
 - `attachments` 上限 64 项；附件按 `relativePath || file.name`、大小与 `lastModified` 去重，
   同名不同内容的文件都保留（iOS 相机每张都叫 `image.jpg`，粘贴的截图都叫 `image.png`）。
-- 不支持选目录的环境（`webkitdirectory` 不可用或粗指针设备，如 iPhone）不显示“选择文件夹”，回形针直接打开系统文件选择器。
+- 回形针打开系统文件选择框（`sysdlg/select`），可从 BuckyOS Files 多选文件，也可选择本机文件。旁边的文件夹按钮打开同一选择框的目录模式。Zone 项按来源地址去重。
+- 草稿卡片使用 Files 的 `FileThumb` 显示缩略图或文件类型图标。点击卡片调用系统 Preview 查看待发送内容，目录内的文件按相对路径组成预览列表。关闭预览后可以继续编辑草稿，或通过卡片的移除按钮单独删除附件。
+- 预览读取加入草稿时的文件快照。Zone 文件需要服务端转换时，Preview 使用已读取的不可变对象，或从草稿字节生成该对象。同一路径之后被替换，草稿仍显示原先选中的内容。本机文件使用系统 Preview 的本地预览能力。
 - HEIC / HEIF 等浏览器不一定能显示的图片按原件上传，不在浏览器里转码。显示由 Preview 的转换管线负责（nfs_server `repr`，附件经 `msg.prepare_save_attachment` 交给查看者的会话后转换），下载得到的是原件。
 - 每个叶文件上限 64 MiB，SDK 完成 FileObject / ChunkList / DirObject 登记且 `objectStatus === ready` 后才提交消息；msg-center 用 `NamedDataMgr::open_reader` 读取单 chunk 或 ChunkList，下载仍有 64 MiB 内存缓冲上限。
 - 文件夹作为一个 DirObject 附件，保留选中根、嵌套和同名不同路径；目录内文件保持原始字节，不进行图片规范化。目录拖拽保留空目录，FileList picker 无法提供空目录节点。枚举失败显示具体路径和原因，整个选择失败，不把失败当目录结束。

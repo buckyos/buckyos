@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import type { ContentSelector, LocalFile, ZoneContent } from 'buckyos/content'
+import type { ContentSelector, LocalFile, LocalFolder, ZoneContent } from 'buckyos/content'
 import { installFileBrowserData } from '../../app/filebrowser/data/install'
 import { useSelectContent } from '..'
 import { readZoneFiles, readZoneFolder } from './zoneFiles'
@@ -32,9 +32,12 @@ export interface PickFilesOptions {
 export type PickFiles = (options?: PickFilesOptions) => Promise<File[] | null>
 
 // A File that crossed documents (path C) keeps its bytes but not its relative path.
-function withRelativePath(file: File, relativePath: string): File {
-  if (file.webkitRelativePath !== relativePath) Object.defineProperty(file, 'webkitRelativePath', { value: relativePath, configurable: true })
-  return file
+export function filesFromLocalSelection(item: LocalFile | LocalFolder): File[] {
+  if (item.kind === 'file') return [item.file]
+  return item.files.map(({ file, relativePath }) => {
+    if (file.webkitRelativePath !== relativePath) Object.defineProperty(file, 'webkitRelativePath', { value: relativePath, configurable: true })
+    return file
+  })
 }
 
 /**
@@ -53,9 +56,7 @@ export function usePickFiles(callerId: string): PickFiles {
     if (result.action !== 'selected' || !result.items.length) return null
     const first = result.items[0]
     if (first.origin === 'local') {
-      return first.kind === 'folder'
-        ? first.files.map(entry => withRelativePath(entry.file, entry.relativePath))
-        : (result.items as LocalFile[]).map(item => item.file)
+      return result.items.filter(item => item.origin === 'local').flatMap(filesFromLocalSelection)
     }
     installFileBrowserData()
     return folder ? readZoneFolder(first, signal) : readZoneFiles(result.items as ZoneContent[], signal)

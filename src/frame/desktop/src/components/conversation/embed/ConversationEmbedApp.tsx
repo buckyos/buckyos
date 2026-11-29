@@ -14,7 +14,7 @@ import { createSourcedSession, isSourced, loadSources, sourcedSessions } from '.
 import { InMemoryConversationMessageReader } from '../history/data-source'
 import { ConversationSurface } from '../ConversationSurface'
 import type { OutgoingPayload } from '../model/outgoing'
-import { SessionConversation } from '../SessionConversation'
+import { ConversationHosts, SessionConversation } from '../SessionConversation'
 import type { ConversationSource } from '../source'
 import '../conversation.css'
 
@@ -171,7 +171,11 @@ function NewConversation({ agent, placeholder, onTurnMode }: { agent: { did: DID
     peerMarkdown: true,
   }), [agent.name])
   useEffect(() => onTurnMode('idle'), [onTurnMode])
-  return <ConversationSurface source={source} features={{ search: false }} placeholder={placeholder} emptyLabel={t('messagehub.startConversation')} />
+  return (
+    <ConversationHosts>
+      <ConversationSurface source={source} features={{ search: false }} placeholder={placeholder} emptyLabel={t('messagehub.startConversation')} />
+    </ConversationHosts>
+  )
 }
 
 function EmbeddedConversation({ state, placeholder }: { state: Extract<Phase, { phase: 'ready' }>; placeholder?: string }) {

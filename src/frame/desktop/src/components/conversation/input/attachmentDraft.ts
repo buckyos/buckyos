@@ -1,4 +1,5 @@
 import type { VoiceNote } from '../model/msgobj'
+import type { BlobRef } from '../../preview/types'
 
 export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
 
@@ -20,8 +21,6 @@ export interface ComposerAttachmentInput {
 
 export interface ComposerAttachmentItem extends ComposerAttachmentInput {
   id: string
-  kind: 'image' | 'file' | 'dir'
-  previewUrl?: string
 }
 
 interface FileSystemEntryLike {
@@ -121,20 +120,11 @@ export async function extractTransferFiles(
 export function createAttachmentItem(
   input: ComposerAttachmentInput,
 ): ComposerAttachmentItem {
-  const previewUrl = input.file.type.startsWith('image/')
-    ? URL.createObjectURL(input.file)
-    : undefined
+  return { ...input, id: createAttachmentId(input) }
+}
 
-  return {
-    id: createAttachmentId(input),
-    file: input.file,
-    kind: input.directory ? 'dir' : input.file.type.startsWith('image/') ? 'image' : 'file',
-    directory: input.directory,
-    previewUrl,
-    relativePath: input.relativePath,
-    ...(input.voice ? { voice: input.voice } : {}),
-    ...(input.zoneKey ? { zoneKey: input.zoneKey } : {}),
-  }
+export function draftAttachmentSource({ file, id, zoneKey }: ComposerAttachmentItem): BlobRef {
+  return { kind: 'blob', value: { blob: file, name: file.name, version: id, zoneSource: zoneKey } }
 }
 
 export function getAttachmentKey(
@@ -143,12 +133,6 @@ export function getAttachmentKey(
   if (input.zoneKey) return `zone:${input.zoneKey}`
   const fingerprint = (entry: AttachmentDirectory | { kind: 'file'; file: File }): unknown => entry.kind === 'file' ? [entry.file.name, entry.file.size, entry.file.lastModified] : [entry.name, entry.children.map(fingerprint)]
   return input.directory ? JSON.stringify(fingerprint(input.directory)) : [normalizeAttachmentPath(input.relativePath || input.file.name), input.file.size, input.file.lastModified].join(':')
-}
-
-export function revokeAttachmentItem(item: ComposerAttachmentItem) {
-  if (item.previewUrl) {
-    URL.revokeObjectURL(item.previewUrl)
-  }
 }
 
 export function formatAttachmentSize(size: number): string {

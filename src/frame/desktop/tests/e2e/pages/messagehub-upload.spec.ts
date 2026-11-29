@@ -1,6 +1,6 @@
 import { crc32, deflateSync } from 'node:zlib'
-import { createNamedSession } from '../fixtures/messagehub'
-import { closeSelect, selectDialog, selectGoto } from '../fixtures/selectDialog'
+import { attachLocalFiles, createNamedSession } from '../fixtures/messagehub'
+import { closeSelect, pickZone, pickZoneFolder, putZoneFile, selectDialog, selectGoto } from '../fixtures/selectDialog'
 import { expect, test, type Page } from '@playwright/test'
 
 declare global {
@@ -50,7 +50,7 @@ for (const scheme of ['light', 'dark'] as const) {
     const history = page.getByTestId('conversation-history')
     const textarea = page.locator('textarea')
 
-    await page.locator('input[type="file"]').first().setInputFiles({ name: 'beach.png', mimeType: 'image/png', buffer: png(320, 200, [40, 140, 220]) })
+    await attachLocalFiles(page, { name: 'beach.png', mimeType: 'image/png', buffer: png(320, 200, [40, 140, 220]) })
     await textarea.fill('Look at this')
     await textarea.press('Enter')
     const progress = history.getByTestId('upload-progress')
@@ -95,7 +95,7 @@ test('a failed upload takes its bubble back and returns the draft to the compose
   await openSession(page, 'Upload failure')
   await page.evaluate(() => window.__messageHubMock.configure({ uploadMs: 800, failNext: 'send_failure' }))
   const history = page.getByTestId('conversation-history')
-  await page.locator('input[type="file"]').first().setInputFiles({ name: 'beach.png', mimeType: 'image/png', buffer: png(32, 20, [200, 80, 40]) })
+  await attachLocalFiles(page, { name: 'beach.png', mimeType: 'image/png', buffer: png(32, 20, [200, 80, 40]) })
   await page.locator('textarea').fill('Will fail')
   await page.locator('textarea').press('Enter')
   await expect(history.getByTestId('upload-progress')).toBeVisible({ timeout: 1_000 })
@@ -105,14 +105,16 @@ test('a failed upload takes its bubble back and returns the draft to the compose
   await expect(page.getByTestId('message-composer').getByRole('alert')).toBeVisible({ timeout: 10_000 })
   await expect(history).toHaveAttribute('data-raw-count', '0')
   await expect(page.locator('textarea')).toHaveValue('Will fail\nQueued behind')
-  await expect(page.getByTitle('beach.png', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Open beach.png', exact: true }).click()
+  await expect(page.getByTestId('messagehub-media-preview')).toHaveAttribute('data-renderer', 'image')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Remove beach.png', exact: true })).toBeVisible()
 })
 
 test('an iPhone HEIC photo goes out as the original file, whether or not the browser can decode it', async ({ page }) => {
   const id = await openSession(page, 'HEIC photos')
-  const input = page.locator('input[type="file"]').first()
-  await input.setInputFiles({ name: 'IMG_0001.HEIC', mimeType: 'image/heic', buffer: png(64, 48, [250, 200, 20]) })
-  await input.setInputFiles({ name: 'IMG_0002.HEIC', mimeType: 'image/heic', buffer: Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic', 'ascii'), Buffer.alloc(64)]) })
+  await attachLocalFiles(page, { name: 'IMG_0001.HEIC', mimeType: 'image/heic', buffer: png(64, 48, [250, 200, 20]) })
+  await attachLocalFiles(page, { name: 'IMG_0002.HEIC', mimeType: 'image/heic', buffer: Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic', 'ascii'), Buffer.alloc(64)]) })
   await page.locator('textarea').press('Enter')
   await expect.poll(() => page.evaluate(async ({ context, id }) => (await window.__messageHubMock.reader(context, id).readRange(0, 1)).map(message => message.ui_local_id ?? 'stored'), { context: OWN, id }), { timeout: 10_000 }).toEqual(['stored'])
   const sent = await page.evaluate(async ({ context, id }) => {
@@ -127,12 +129,17 @@ test('an iPhone HEIC photo goes out as the original file, whether or not the bro
   expect(sent).toEqual([{ label: 'IMG_0001.HEIC', mimeType: 'image/heic' }, { label: 'IMG_0002.HEIC', mimeType: 'image/heic' }])
 })
 
-test('photos with the same file name are all kept in the draft', async ({ page }) => {
+test('same-name files of equal size keep their own thumbnails and previews', async ({ page }) => {
   await openSession(page, 'Camera photos')
-  const input = page.locator('input[type="file"]').first()
-  await input.setInputFiles({ name: 'image.jpg', mimeType: 'image/png', buffer: png(30, 20, [10, 200, 10]) })
-  await input.setInputFiles({ name: 'image.jpg', mimeType: 'image/png', buffer: png(40, 20, [200, 10, 10]) })
-  await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove image.jpg', exact: true })).toHaveCount(2)
+  for (const width of [30, 40]) {
+    const buffer = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"><rect width="100%" height="100%"/></svg>`)
+    await attachLocalFiles(page, { name: 'image.svg', mimeType: 'image/svg+xml', buffer })
+  }
+  const files = page.getByTestId('message-composer').getByRole('button', { name: 'Open image.svg', exact: true })
+  await expect.poll(() => files.locator('img').evaluateAll(imgs => imgs.map(img => (img as HTMLImageElement).naturalWidth))).toEqual([30, 40])
+  await files.nth(1).click()
+  const previewImage = page.getByTestId('messagehub-media-preview').getByTestId('content-preview-image')
+  await expect.poll(() => previewImage.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(40)
 })
 
 test('a file attachment downloads from its own button', async ({ page }) => {
@@ -292,4 +299,61 @@ test('a directory read failure names the failed path in the composer', async ({ 
   })
   await expect(page.getByTestId('message-composer').getByRole('alert')).toContainText('unreadable.txt: permission denied')
   await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
+})
+
+test('the paperclip selects Zone files, shows standard thumbnails and previews the unsent bytes', async ({ page }) => {
+  await openSession(page, 'Preview a draft')
+  const composer = page.getByTestId('message-composer')
+  const add = composer.getByRole('button', { name: 'Add attachment', exact: true })
+  await add.click()
+  const dialog = selectDialog(page)
+  await expect(dialog).toHaveAttribute('data-mode', 'open')
+  const note = '/home/Documents/draft-note.txt'
+  const photo = '/home/Documents/draft-photo.png'
+  await putZoneFile(page, note, Buffer.from('Selected text'), 'text/plain')
+  await putZoneFile(page, photo, png(64, 48, [128, 36, 200]), 'image/png')
+  await pickZone(dialog, [note, photo])
+
+  const image = composer.getByRole('button', { name: 'Open draft-photo.png', exact: true })
+  await expect(image.locator('[data-thumb="image"] img')).toBeVisible()
+  const preview = page.getByTestId('messagehub-media-preview')
+  await image.click()
+  await expect(preview).toHaveAttribute('data-renderer', 'image')
+  await expect(preview.getByTestId('content-preview-image')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await putZoneFile(page, note, Buffer.from('Later changes in Files'), 'text/plain')
+  const textFile = composer.getByRole('button', { name: 'Open draft-note.txt', exact: true })
+  await expect(textFile.locator('[data-file-visual="text"]')).toBeVisible()
+  await textFile.focus()
+  await textFile.press('Enter')
+  await expect(preview.getByTestId('content-preview-text')).toHaveText('Selected text')
+  await page.keyboard.press('Escape')
+  await add.click()
+  await closeSelect(page)
+  await expect(textFile).toBeVisible()
+  await composer.getByRole('button', { name: 'Remove draft-photo.png', exact: true }).click()
+  await expect(image).toHaveCount(0)
+  await expect(preview).toHaveCount(0)
+  await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
+})
+
+test('a Zone folder in the draft previews its files in order', async ({ page }) => {
+  await openSession(page, 'Preview a folder')
+  const composer = page.getByTestId('message-composer')
+  await composer.getByRole('button', { name: 'Choose folder', exact: true }).click()
+  const dialog = selectDialog(page)
+  await expect(dialog).toHaveAttribute('data-mode', 'folder')
+  const folder = '/home/Documents/Draft folder'
+  await putZoneFile(page, folder + '/a.txt', Buffer.from('first'), 'text/plain')
+  await putZoneFile(page, folder + '/nested/b.txt', Buffer.from('second'), 'text/plain')
+  await pickZoneFolder(dialog, folder)
+  await composer.getByRole('button', { name: 'Open Draft folder', exact: true }).click()
+  const preview = page.getByTestId('messagehub-media-preview')
+  await expect(preview).toHaveAttribute('data-item-count', '2')
+  await expect(preview.getByTestId('content-preview-text')).toHaveText('first')
+  await page.keyboard.press('ArrowRight')
+  await expect(preview.getByTestId('content-preview-text')).toHaveText('second')
+  await page.keyboard.press('Escape')
+  await expect(composer.getByRole('button', { name: 'Remove Draft folder', exact: true })).toBeVisible()
 })
