@@ -28,7 +28,7 @@ function ModelCell({ row, groupNames }: { row: UsecaseRow; groupNames: Record<st
         <span key={layer.layer} data-testid="usecase-skipped" data-state={layer.model_state} className="flex items-start gap-1 text-xs" style={{ color: 'var(--cp-warning)' }}>
           <AlertTriangle size={12} className="mt-0.5 shrink-0" />
           <span className="min-w-0 break-words">
-            {t('aiCenter.usecases.skipped', '{{layer}} chose {{model}}, which {{state}}; the next layer applies.', {
+            {t('aiCenter.usecases.skipped', '{{layer}} selected {{model}} ({{state}}). This choice is currently skipped.', {
               layer: sourceLabel(layer.layer),
               model: layer.model ?? '',
               state: stateLabel(layer.model_state ?? 'missing'),

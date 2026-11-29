@@ -69,7 +69,7 @@ Deno.test('impact lists usecases whose model or coverage changes without a Provi
   assert(impact[1].usecase === 'video.generate' && impact[1].coverage === 'uncovered', 'becomes uncovered')
 })
 
-Deno.test('model choices fit the API type and requirements, grouped by family', () => {
+Deno.test('model choices fit the API type and requirements, sorted by driver', () => {
   const models = [
     model('gpt@openai', 'openai', ['llm'], { tool_call: true, max_context_tokens: 200000 }),
     model('mini@openai', 'openai', ['llm'], { max_context_tokens: 8000 }),
@@ -78,9 +78,9 @@ Deno.test('model choices fit the API type and requirements, grouped by family', 
   ]
   assert(!modelFits(models[1], 'llm', { tool_call: true }), 'missing tool calls')
   assert(!modelFits(models[0], 'llm', { min_context_tokens: 300000 }), 'context too short')
-  const families = modelChoices(models, 'llm', { tool_call: true })
-  assert(families.map((family) => family.family).join() === 'claude,openai', 'families sorted')
-  assert(families[1].models.map((entry) => entry.exact_model).join() === 'gpt@openai', 'only fitting models')
+  const choices = modelChoices(models, 'llm', { tool_call: true })
+  assert(choices.map((choice) => choice.driver).join() === 'claude,openai', 'drivers sorted')
+  assert(choices[1].variants[0].model.exact_model === 'gpt@openai', 'only fitting models')
 })
 
 Deno.test('views write their own layer; attention covers rows without their own model and skipped layers', () => {
@@ -90,4 +90,23 @@ Deno.test('views write their own layer; attention covers rows without their own 
   assert(needsAttention(row('llm.chat', 'a@x', 'covered', { layers: [{ layer: 'user', model: 'gone@x', model_state: 'missing' }] })), 'a skipped layer model')
   assert(!needsAttention(row('llm.chat', 'a@x', 'covered')), 'covered')
   assert(!needsAttention(row('llm.fallback', undefined, 'uncovered')), 'the fallback LLM row itself')
+})
+
+
+Deno.test('only available reasoning SKUs for the same model, driver and provider share a model choice', () => {
+  const inventory = [
+    'gpt:reasoning-high@main', 'gpt:reasoning-none@main', 'gpt@main', 'gpt:reasoning-high@main',
+    'gpt:reasoning-low@relay', 'gpt:fast@main', 'gpt:reasoning-custom@main',
+    'gpt-high@main', 'org/gpt:reasoning-thinking@third',
+  ].map((exact) => model(exact, 'openai', ['llm'], { tool_call: true }))
+  inventory.push(model('gpt:reasoning-medium@main', 'openai', ['llm'], { tool_call: false }))
+  inventory.push(model('gpt:reasoning-max@main', 'custom', ['llm'], { tool_call: true }))
+  const choices = modelChoices(inventory, 'llm', { tool_call: true })
+  const choice = (name: string, provider: string, driver = 'openai') =>
+    choices.find((entry) => entry.name === name && entry.provider === provider && entry.driver === driver)
+  assert(choice('gpt', 'main')?.variants.map((item) => item.level).join() === 'native,none,high', 'distinct native/off, sorted, deduplicated, filtered')
+  assert(choice('gpt', 'relay')?.variants[0].model.exact_model === 'gpt:reasoning-low@relay', 'no fabricated native or cross-provider level')
+  assert(choice('gpt', 'main', 'custom')?.variants.length === 1, 'drivers stay distinct')
+  assert(choice('gpt:fast', 'main') && choice('gpt:reasoning-custom', 'main') && choice('gpt-high', 'main'), 'other SKUs and literal suffixes retain their identity')
+  assert(choice('org/gpt', 'third')?.variants[0].level === 'thinking', 'qualified name with a toggle level')
 })

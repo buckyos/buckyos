@@ -1,6 +1,7 @@
 // The usecase table, its layers, routing groups and App bindings (`routing.usecases`, `routing.usecase.set`,
 // `routing.groups.*`, `routing.bindings.*`); the wire shapes are `buckyos-api/src/aicc_routing.rs`.
 import type { ModelMetadata } from '../mock/types'
+import { splitExactModel } from './policy'
 
 export type OnUnavailable = 'none' | 'same_model' | 'not_pricier' | 'next_model'
 export const ON_UNAVAILABLE: OnUnavailable[] = ['none', 'same_model', 'not_pricier', 'next_model']
@@ -212,20 +213,44 @@ export function modelFits(model: ModelMetadata, apiType: string, requirement: Us
   return true
 }
 
-export interface ModelFamily { family: string; models: ModelMetadata[] }
+const reasoningLevels = ['native', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking'] as const
+export type ReasoningLevel = typeof reasoningLevels[number]
 
-/** The models a usecase can choose, grouped by model family (Model Driver), each family sorted by name. */
-export function modelChoices(models: ModelMetadata[], apiType: string, requirement?: UsecaseRequirement): ModelFamily[] {
-  const families = new Map<string, ModelMetadata[]>()
+export interface UsecaseModelChoice {
+  name: string
+  provider: string
+  driver: string
+  variants: { model: ModelMetadata; level?: ReasoningLevel }[]
+}
+
+export function usecaseModelParts(exactModel: string) {
+  const { model, provider, variant } = splitExactModel(exactModel)
+  const level = variant
+    ? reasoningLevels.find((value) => value !== 'native' && variant === `reasoning-${value}`)
+    : 'native'
+  return { name: variant && !level ? `${model}:${variant}` : model, provider, level }
+}
+
+export function modelChoices(models: ModelMetadata[], apiType: string, requirement?: UsecaseRequirement): UsecaseModelChoice[] {
+  const choices = new Map<string, UsecaseModelChoice>()
   const seen = new Set<string>()
   for (const model of models) {
     if (seen.has(model.exact_model) || !modelFits(model, apiType, requirement)) continue
     seen.add(model.exact_model)
-    families.set(model.model_driver, [...(families.get(model.model_driver) ?? []), model])
+    const { name, provider, level } = usecaseModelParts(model.exact_model)
+    const key = JSON.stringify([model.model_driver, name, provider])
+    let choice = choices.get(key)
+    if (!choice) {
+      choice = { name, provider, driver: model.model_driver, variants: [] }
+      choices.set(key, choice)
+    }
+    choice.variants.push({ model, level })
   }
-  return [...families.entries()]
-    .map(([family, entries]) => ({ family, models: entries.sort((left, right) => left.exact_model.localeCompare(right.exact_model, undefined, { numeric: true })) }))
-    .sort((left, right) => left.family.localeCompare(right.family))
+  for (const choice of choices.values()) {
+    choice.variants.sort((a, b) => reasoningLevels.indexOf(a.level ?? 'native') - reasoningLevels.indexOf(b.level ?? 'native'))
+  }
+  return [...choices.values()].sort((a, b) => a.driver.localeCompare(b.driver)
+    || a.name.localeCompare(b.name, undefined, { numeric: true }) || a.provider.localeCompare(b.provider))
 }
 
 /** `min_line` of a logical definition as the picker checks it. */

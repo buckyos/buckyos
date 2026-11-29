@@ -43,10 +43,10 @@ export function usePolicyHint() {
   const { t } = useI18n()
   return (policy: OnUnavailable) => {
     switch (policy) {
-      case 'none': return t('aiCenter.usecases.policyHint.none', 'Return the real error, with the Provider and the reason.')
-      case 'same_model': return t('aiCenter.usecases.policyHint.same_model', 'Use the same model on another Provider. Useful when several Providers offer this model.')
-      case 'not_pricier': return t('aiCenter.usecases.policyHint.not_pricier', 'Route again as if this Provider were disabled, and use the result only if it does not cost more. The system judges by known prices; models without a known price are never chosen as “not pricier”.')
-      case 'next_model': return t('aiCenter.usecases.policyHint.next_model', 'Route again as if this Provider were disabled, and use the next model even if it costs more. The system judges by known prices; models without a known price are never chosen as “not pricier”.')
+      case 'none': return t('aiCenter.usecases.policyHint.none', 'Return the provider error to the caller.')
+      case 'same_model': return t('aiCenter.usecases.policyHint.same_model', 'Retry with another provider that offers the same model.')
+      case 'not_pricier': return t('aiCenter.usecases.policyHint.not_pricier', 'Only switch to a model with a known price no higher than the current model’s.')
+      case 'next_model': return t('aiCenter.usecases.policyHint.next_model', 'Try the next available model, even if it costs more.')
     }
   }
 }

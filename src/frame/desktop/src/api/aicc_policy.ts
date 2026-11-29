@@ -7,6 +7,7 @@ import { toAiccRpcCallOptions } from './aicc_rpc_options'
 import { fetchCurrentAccount } from './account'
 import { fetchUserGroups, fetchUserList } from './user_mgr'
 import { MockPolicyError, MockPolicyWorld, type MockAccount, type MockInventoryModel } from '../app/ai-center/mock/policy'
+import { splitExactModel } from '../app/ai-center/datamodel/policy'
 import type {
   AiccPolicyView,
   ApiTokenCreateRequest,
@@ -181,14 +182,16 @@ class MockPolicyApi implements PolicyApi {
     const snapshot = store.getSnapshot()
     return snapshot.providers.filter((provider) => provider.config.enabled).flatMap((provider) => provider.inventory.models.map((model) => {
       const driver = provider.config.provider_profile_id
-      const mapped = MOCK_DRIVER_MODELS[driver]?.includes(model.provider_model_id) ?? false
+      const baseId = model.variant ? splitExactModel(model.exact_model).model : model.provider_model_id
+      const origin = model.provider_actual_model_id ?? baseId
+      const mapped = MOCK_DRIVER_MODELS[driver]?.includes(origin) ?? false
       return {
         exact_model: model.exact_model,
         provider_instance_name: provider.config.provider_instance_name,
-        provider_model_id: model.provider_model_id,
+        provider_model_id: baseId,
         variant: model.variant,
         model_driver_id: mapped ? driver : '',
-        origin_model_id: mapped ? model.provider_model_id : '',
+        origin_model_id: mapped ? origin : '',
         token_metered: model.api_types.some(TOKEN_METERED),
         provider_cost_currency: model.pricing.input_token_usd !== undefined ? 'USD' : undefined,
       }

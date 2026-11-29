@@ -88,31 +88,45 @@ const snModels = [
   }),
 ]
 
+const gpt51 = model('gpt-5.1', 'openai-main', ['llm.gpt-standard', 'llm.openai.gpt-5-1'], ['llm'], {
+  parameter_scale: 'frontier',
+  capabilities: {
+    streaming: true,
+    tool_call: true,
+    json_schema: true,
+    web_search: true,
+    vision: true,
+    max_context_tokens: 256000,
+    max_output_tokens: 32768,
+  },
+  attributes: {
+    local: false,
+    privacy: 'public_cloud',
+    quality_score: 93,
+    latency_class: 'normal',
+    cost_class: 'high',
+    tier: 'flagship',
+  },
+  pricing: {
+    input_token_usd: 0.00001,
+    output_token_usd: 0.00004,
+    cache_input_token_usd: 0.0000025,
+  },
+})
+
 const openaiModels = [
-  model('gpt-5.1', 'openai-main', ['llm.gpt-standard', 'llm.openai.gpt-5-1'], ['llm'], {
-    parameter_scale: 'frontier',
-    capabilities: {
-      streaming: true,
-      tool_call: true,
-      json_schema: true,
-      web_search: true,
-      vision: true,
-      max_context_tokens: 256000,
-      max_output_tokens: 32768,
-    },
-    attributes: {
-      local: false,
-      privacy: 'public_cloud',
-      quality_score: 93,
-      latency_class: 'normal',
-      cost_class: 'high',
-      tier: 'flagship',
-    },
-    pricing: {
-      input_token_usd: 0.00001,
-      output_token_usd: 0.00004,
-      cache_input_token_usd: 0.0000025,
-    },
+  gpt51,
+  ...['low', 'high'].map((effort): ModelMetadata => {
+    const variant = `reasoning-${effort}`
+    const providerModelId = `${gpt51.provider_model_id}:${variant}`
+    return {
+      ...gpt51,
+      provider_model_id: providerModelId,
+      provider_actual_model_id: gpt51.provider_model_id,
+      exact_model: `${providerModelId}@openai-main`,
+      variant,
+      provider_options: { reasoning: { effort } },
+    }
   }),
   model('gpt-5.1-mini', 'openai-main', ['llm.gpt-mini', 'llm.openai.gpt-5-1-mini'], ['llm'], {
     attributes: {

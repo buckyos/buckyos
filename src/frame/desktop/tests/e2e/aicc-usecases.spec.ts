@@ -31,7 +31,15 @@ function trackErrors(page: Page) {
 }
 
 const row = (page: Page, usecase: string) => page.locator(`[data-testid="usecase-row"][data-usecase="${usecase}"]`)
-const option = (page: Page, kind: 'model' | 'policy', value: string) => page.getByTestId('usecase-edit').locator(`[data-testid="usecase-${kind}-option"][data-value="${value}"]`)
+const modelInput = (page: Page) => page.getByTestId('usecase-model-picker').getByRole('combobox')
+const modelOption = (page: Page, id: string) => page.locator(`[role="option"][data-testid="usecase-model-option"][data-value="${id}"]`)
+
+async function chooseModel(page: Page, id: string) {
+  const input = modelInput(page)
+  await input.click()
+  await input.fill(id === 'follow' ? '' : id.split('@')[0])
+  await modelOption(page, id).click()
+}
 
 async function closePanel(page: Page) {
   await page.getByTestId('usecase-edit').getByRole('button', { name: 'Close', exact: true }).last().click()
@@ -69,11 +77,20 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   // My own layer: another model and a policy; the explanation says how prices are judged.
   await row(page, 'llm.chat').click()
   const panel = page.getByTestId('usecase-edit')
+  const dialog = page.getByRole('dialog', { name: 'Chat' })
+  await expect(dialog).toHaveAttribute('aria-modal', 'true')
+  const paper = await dialog.boundingBox()
+  const backdrop = await panel.boundingBox()
+  expect(Math.abs(paper!.x + paper!.width / 2 - backdrop!.x - backdrop!.width / 2)).toBeLessThan(2)
+  await expect(modelInput(page)).toBeFocused()
   await expect(panel.getByTestId('usecase-save')).toBeDisabled()
-  await option(page, 'model', 'gpt-5.1-mini@openai-main').click()
-  await option(page, 'policy', 'not_pricier').click()
-  await expect(option(page, 'policy', 'not_pricier')).toContainText('models without a known price are never chosen as “not pricier”')
-  await expect(option(page, 'policy', 'next_model')).toContainText('models without a known price are never chosen as “not pricier”')
+  await chooseModel(page, 'gpt-5.1-mini@openai-main')
+  await expect(panel.getByTestId('usecase-reasoning-level')).toHaveCount(0)
+  const policy = panel.getByTestId('usecase-policy-select')
+  await policy.selectOption('next_model')
+  await expect(panel.getByTestId('usecase-policy-hint')).toContainText('costs more')
+  await policy.selectOption('not_pricier')
+  await expect(panel.getByTestId('usecase-policy-hint')).toContainText('known price')
   await page.screenshot({ path: testInfo.outputPath('usecase-edit.png'), fullPage: true })
   await panel.getByTestId('usecase-save').click()
   await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
@@ -86,7 +103,10 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   // A cell the administrator locked cannot be changed in my layer.
   await row(page, 'llm.plan').click()
   await expect(panel.getByTestId('usecase-edit-locked').first()).toBeVisible()
-  await expect(option(page, 'model', 'gpt-5.1-mini@openai-main').locator('input')).toBeDisabled()
+  await expect(modelInput(page)).toBeDisabled()
+  await expect(panel.getByTestId('usecase-policy-select')).toBeEnabled()
+  await panel.getByText('Fallback details', { exact: true }).click()
+  await expect(panel.locator('[data-testid="usecase-layer"][data-layer="zone"]')).toContainText('gpt-5.1@openai-main')
   await closePanel(page)
 
   // Zone default: my layer is not part of it; lock the policy of llm.chat for everyone.
@@ -94,7 +114,7 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   await expect(page.getByTestId('usecase-view')).toHaveAttribute('data-view', 'zone')
   await expect(row(page, 'llm.chat').getByTestId('usecase-source')).toHaveText('Default')
   await row(page, 'llm.chat').click()
-  await option(page, 'policy', 'same_model').click()
+  await policy.selectOption('same_model')
   await panel.getByTestId('usecase-lock-policy').check()
   await panel.getByTestId('usecase-save').click()
   await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
@@ -108,7 +128,8 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
 
   // Follow the lower layer again: the default model comes back.
   await row(page, 'llm.chat').click()
-  await option(page, 'model', 'follow').click()
+  await expect(policy).toBeDisabled()
+  await chooseModel(page, 'follow')
   await panel.getByTestId('usecase-save').click()
   await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
   await closePanel(page)
@@ -137,6 +158,78 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   expect(errors).toEqual([])
 })
 
+test('a model search lists one choice per provider model and saves its selected thinking level', async ({ page }) => {
+  await openAiCenter(page)
+  await openPage(page, 'Routing management')
+  const chat = row(page, 'llm.chat')
+  await chat.click()
+  const dialog = page.getByRole('dialog', { name: 'Chat' })
+  const input = modelInput(page)
+  const levels = dialog.getByTestId('usecase-reasoning-level')
+  const policy = dialog.getByTestId('usecase-policy-select')
+  const gpt = 'gpt-5.1@openai-main'
+  const high = 'gpt-5.1:reasoning-high@openai-main'
+  const low = 'gpt-5.1:reasoning-low@openai-main'
+  await policy.selectOption('none')
+  await input.fill('nonexistent-model')
+  await expect(dialog.getByTestId('usecase-save')).toBeDisabled()
+  await input.fill('gpt-5.1')
+  await expect(modelOption(page, gpt)).toBeVisible()
+  await expect(modelOption(page, high)).toHaveCount(0)
+  await input.press('Tab')
+  await expect(levels).toHaveValue(gpt)
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.evaluate((exact) => navigator.clipboard.writeText(exact), high)
+  await input.focus()
+  await input.press('ControlOrMeta+a')
+  await input.press('ControlOrMeta+v')
+  await expect(input).toHaveValue(high)
+  await input.press('Tab')
+  await expect(levels).toHaveValue(high)
+
+  await input.fill('')
+  await input.fill(gpt)
+  await expect(modelOption(page, gpt)).toBeVisible()
+  await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(levels).toHaveValue(gpt)
+  await expect(levels.locator('option')).toHaveCount(3)
+  await levels.selectOption(high)
+  await input.fill('')
+  await input.fill(gpt)
+  await modelOption(page, gpt).click()
+  await expect(levels).toHaveValue(gpt)
+
+  const levelBox = await levels.boundingBox()
+  const policyBox = await policy.boundingBox()
+  expect(policyBox!.y).toBeGreaterThan(levelBox!.y)
+  await levels.selectOption(high)
+  await expect(policy).toHaveValue('none')
+  await dialog.getByTestId('usecase-save').click()
+  await expect(dialog.getByTestId('usecase-edit-saved')).toBeVisible()
+  await closePanel(page)
+  await expect(chat.getByTestId('usecase-model')).toHaveText(high)
+
+  await chat.click()
+  await expect(levels).toHaveValue(high)
+  await expect(policy).toHaveValue('none')
+  await levels.selectOption(low)
+  await dialog.getByTestId('usecase-save').click()
+  await expect(dialog.getByTestId('usecase-edit-saved')).toBeVisible()
+  await closePanel(page)
+  await expect(chat.getByTestId('usecase-model')).toHaveText(low)
+
+  await chat.click()
+  await chooseModel(page, 'follow')
+  await policy.selectOption('follow')
+  await dialog.getByTestId('usecase-save').click()
+  await expect(dialog.getByTestId('usecase-edit-saved')).toBeVisible()
+  await closePanel(page)
+  await expect(chat.getByTestId('usecase-source')).toHaveText('Default')
+  await expect(chat.getByTestId('usecase-model')).toHaveText('claude-sonnet-4.5@anthropic-work')
+})
+
 test('an ordinary user changes only their own layer', async ({ page }) => {
   const errors = trackErrors(page)
   await openAiCenter(page, { user: 'bob' })
@@ -145,7 +238,7 @@ test('an ordinary user changes only their own layer', async ({ page }) => {
   await expect(page.getByTestId('fallback-llm-switch')).toHaveCount(0)
   await expect(page.getByTestId('fallback-llm')).toContainText('Only an administrator can turn it on or off.')
   await row(page, 'llm.summarize').click()
-  await option(page, 'model', 'gpt-5.1@openai-main').click()
+  await chooseModel(page, 'gpt-5.1@openai-main')
   await page.getByTestId('usecase-save').click()
   await expect(page.getByTestId('usecase-edit-saved')).toBeVisible()
   await closePanel(page)
@@ -168,7 +261,7 @@ test('create a routing profile, assign it to an App and a user, preview it, and 
   await expect(page.getByTestId('usecase-view')).toHaveAttribute('data-view', groupProfile)
 
   await row(page, 'llm.code').click()
-  await option(page, 'model', 'gpt-5.1@openai-main').click()
+  await chooseModel(page, 'gpt-5.1@openai-main')
   await page.getByTestId('usecase-save').click()
   await expect(page.getByTestId('usecase-edit-saved')).toBeVisible()
   await closePanel(page)
@@ -283,7 +376,15 @@ test.describe('touch viewport', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('usecases-phone.png'), fullPage: true })
     await row(page, 'llm.translate').click()
-    await option(page, 'model', 'gpt-5.1-mini@openai-main').click()
+    const dialog = page.getByRole('dialog', { name: 'Translation' })
+    await expect(dialog).toHaveAttribute('aria-modal', 'true')
+    const fits = await dialog.evaluate((element) => {
+      const bounds = element.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && bounds.top >= 0 && bounds.bottom <= window.innerHeight + 1
+        && element.scrollWidth <= element.clientWidth
+    })
+    expect(fits).toBe(true)
+    await chooseModel(page, 'gpt-5.1-mini@openai-main')
     await page.getByTestId('usecase-save').click()
     await expect(page.getByTestId('usecase-edit-saved')).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('usecase-edit-phone.png') })
