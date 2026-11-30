@@ -121,9 +121,27 @@ for (const file of existsSync(jsrDir) ? readdirSync(jsrDir, { recursive: true })
   const { manifest } = JSON.parse(readFileSync(join(jsrDir, file), "utf8"));
   if (!manifest["/LICENSE"]) continue;
   const url = `https://jsr.io/${module.replaceAll(sep, "/")}/LICENSE`;
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`license of a vendored module: ${url}: ${response.status}`);
+  writeFileSync(join(jsrDir, module, "LICENSE"), await fetchLicense(url));
+}
+
+// Network errors, timeouts, 429 and 5xx are retried; any other status fails at once.
+async function fetchLicense(url, attempts = 5) {
+  for (let attempt = 1; ; attempt++) {
+    let response;
+    let failure;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (response.ok) return await response.text();
+    } catch (error) {
+      failure = error;
+    }
+    if (!failure) {
+      failure = new Error(`license of a vendored module: ${url}: ${response.status}`);
+      if (response.status !== 429 && response.status < 500) throw failure;
+    }
+    if (attempt >= attempts) throw failure;
+    const delay = 1000 * 2 ** (attempt - 1);
+    console.warn(`fetch ${url} failed (${failure.cause?.code ?? failure.message}); retry ${attempt}/${attempts - 1} in ${delay}ms`);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  writeFileSync(join(jsrDir, module, "LICENSE"), await response.text());
 }

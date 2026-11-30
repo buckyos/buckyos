@@ -66,7 +66,7 @@ async function playAndPause(preview: Locator) {
 
 test.describe('HomeStation video with fixture feed metadata and real MP4 bytes', () => {
   // Players start paused here; feed autoplay and going on from the card are in homestation.feed.spec.ts.
-  test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+  test.use({ viewport: { width: 1440, height: 900 }, contextOptions: { reducedMotion: 'reduce' } })
 
   test('detail loads the wrapped video and plays and pauses actual media', async ({ page }) => {
     const contentRequests = await openVideoFeed(page)
