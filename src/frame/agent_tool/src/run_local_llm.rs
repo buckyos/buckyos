@@ -70,6 +70,8 @@ Model:
                                       execution mechanism (connection fields from config)
   --loop-model function_call|behavior
   --tools | --no-tools         override every file-level tool switch
+  --web-search                 the model's own web search (buckyos provider); fails when
+                               the routed model cannot search — no other model is used
 
 Limits:
   --max-tokens <n>  --max-tool-iterations <n>  --timeout <secs>  --llm-timeout <secs>
@@ -161,6 +163,7 @@ struct CliOpts {
     loop_model: Option<LoopModel>,
     runtime: Option<String>,
     tools: Option<bool>,
+    web_search: bool,
     run: Option<String>,
     max_tokens: Option<u32>,
     max_tool_iterations: Option<u32>,
@@ -221,6 +224,7 @@ impl CliOpts {
             loop_model: None,
             runtime: None,
             tools: None,
+            web_search: false,
             run: None,
             max_tokens: None,
             max_tool_iterations: None,
@@ -326,6 +330,7 @@ impl CliOpts {
                     }
                     o.tools = Some(false);
                 }
+                "--web-search" => o.web_search = true,
                 "--resume" => resume = true,
                 "--run" => {
                     let v = next_value(args, &mut idx, "--run")?;
@@ -427,6 +432,11 @@ impl CliOpts {
                 "--runtime only applies to new tasks; resume uses the saved target".into(),
             ));
         }
+        if o.command != Command::New && o.web_search {
+            return Err(ParseError::Bad(
+                "--web-search only applies to new tasks; resume keeps the run's setting".into(),
+            ));
+        }
         match o.command {
             Command::New => {
                 if o.run.is_some() {
@@ -504,8 +514,14 @@ impl CliOpts {
             json: self.json,
             json_schema: None,
             // A machine-read result has no use for the web search AICC turns
-            // on for llm.chat, which also costs thousands of input tokens.
-            disable_capabilities: if self.json { vec!["web_search".to_string()] } else { Vec::new() },
+            // on for llm.chat, which also costs thousands of input tokens,
+            // unless the task asks for it.
+            disable_capabilities: if self.json && !self.web_search {
+                vec!["web_search".to_string()]
+            } else {
+                Vec::new()
+            },
+            web_search: self.web_search,
         }
     }
 
@@ -1512,6 +1528,18 @@ mod tests {
         assert!(parse(&["--select", "a", "--system", "b"]).is_err());
         assert!(parse(&["--user", "a", "--user", "b"]).is_err());
         assert_eq!(parse(&["--resume"]).unwrap().command, Command::Resume);
+    }
+
+    #[test]
+    fn web_search_is_asked_for_new_tasks_and_survives_json() {
+        let o = parse(&["--web-search", "--json", "q"]).unwrap().overrides();
+        assert!(o.web_search);
+        assert!(o.disable_capabilities.is_empty(), "--web-search keeps search under --json");
+        let o = parse(&["--json", "q"]).unwrap().overrides();
+        assert!(!o.web_search);
+        assert_eq!(o.disable_capabilities, vec!["web_search".to_string()]);
+        assert!(parse(&["--resume", "--web-search"]).is_err());
+        assert!(parse(&["status", "--web-search"]).is_err());
     }
 
     #[test]

@@ -253,6 +253,8 @@ pub struct SessionEnvCtx {
     pub extra_env: Vec<(String, String)>,
     /// The session's workspace: where it is, beside the working directory.
     pub workspace: Option<WorkspaceBinding>,
+    /// A Goal Session's Goal (`OPENDAN_GOAL_ID`, as its jobs have it).
+    pub goal_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1685,6 +1687,9 @@ pub async fn session_env_vars(ctx: &SessionEnvCtx, runtime_id: &str) -> Result<V
     }
     if let Some(q) = &ctx.input_queue {
         v.push(("OPENDAN_INPUT_QUEUE".to_string(), q.clone()));
+    }
+    if let Some(g) = &ctx.goal_id {
+        v.push((crate::goal_jobs::ENV_GOAL_ID.to_string(), g.clone()));
     }
     if let Some(w) = &ctx.workspace {
         v.push(("OPENDAN_WORKSPACE_ID".to_string(), w.workspace_id.clone()));

@@ -260,7 +260,9 @@ function buildView(
       ],
     }),
     editable: isEditable,
-    attributes: { class: 'aiws-prose', spellcheck: 'false', 'data-testid': `aiws-richtext-${collab.entityId}` },
+    // a text the caller may not change still takes the focus on a click: a selection in it can be commented on (the
+    // format bubble follows the focus)
+    attributes: () => ({ class: 'aiws-prose', spellcheck: 'false', 'data-testid': `aiws-richtext-${collab.entityId}`, ...(isEditable() ? {} : { tabindex: '-1' }) }),
     nodeViews: {
       object_embed: (node) => {
         const dom = document.createElement('div')

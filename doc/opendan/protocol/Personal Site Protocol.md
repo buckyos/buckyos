@@ -12,6 +12,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 | --- | --- |
 | Spider 库 | 一个用户一个，在 HomeStation 为这个用户声明的桶里（§2）。它没有页面：文章经 `capture.put` 进 HomeStation 的 Inbox，花园经 HomeStation 的读取接口读它 |
 | 来源（source） | 主人长期阅读的一个网站或它的一个栏目。`<source>` 是它的 id：`[a-z0-9-]`，1–48 个字符，不以 `-` 开头或结尾；缺省取主主机名的 `<site>`（Agent Browser Protocol §5.1） |
+| 保留来源 `_found` | 不属于任何来源、一次性收进来的网页（搜索找到的一篇，`site capture`，§5.7）。它不在 `spider.json` 的 `sources[]` 里，没有来源包和作业，不能授权给花园；只有文章和 `feed/_found.json` 用这个名字 |
 | 来源包 | 取一个来源的程序和它的说明，一个目录（§4） |
 | 文章 | 收录的一篇内容。`<article>` 是规范化网址（Agent Browser Protocol §5.1）SHA-256 的前 16 个十六进制字符，和一期的 `<page>` 同一算法、同一组向量 |
 | 花园 | 主人自己的一个 `static-web` 或 `script` App，按 `spider.json` 的 `gardens` 读授权给它的来源（§3.1、§6） |
@@ -32,7 +33,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 | key | 写的人 | 内容 |
 | --- | --- | --- |
 | `_data/spider.json` | Work、主人的 UI 会话、App（主人）、Goal（只改参数，不改 `gardens`） | 库的定义（§3.1）。写入带 `If-Match`（第一次带 `If-None-Match: *`） |
-| `_data/feed/<source>.json` | 这个来源的作业 | 状态和最近的条目（§3.2）。一次同步里最后写它 |
+| `_data/feed/<source>.json` | 这个来源的作业；`feed/_found.json` 是 `site capture` | 状态和最近的条目（§3.2）。一次同步里最后写它 |
 | `_data/a/<article>.json` | 同上 | 文章（§3.3） |
 | `_data/md/<article>.md` | 同上 | 译文的 Markdown，FeedObject 的 `wraps` 指向它 |
 | `_data/img/<sha256>.<ext>` | 同上 | 图片，以存下来的字节的 SHA-256（64 个十六进制字符）命名，带 `immutable` |
@@ -82,6 +83,8 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
   - `job`：这个来源的 Goal 作业 id，`src-<source>`。`version`：桶里 `_src/<source>/` 的当前版本。
   - `every_secs`、`max_new`、`keep_days`、`comments`：同步间隔（≥ 300）、一次最多发布的新文章、文章保留天数、每篇收的评论数（0 关闭，至多 10）。缺省按 `kind`：新闻 1800、博客 21600、论坛 3600；`needs` 是 `login` 时缺省 21600；`max_new` 20、`keep_days` 30、`comments` 10。读过的文章保留 180 天，HomeStation 还 hold 着的不删（§5.4）。
   - `state`：`preparing`（Work 正在接入）、`active`、`paused`（主人暂停，作业停用）、`failed`（接入没成功，`note` 是原因）。作业不写这个字段。
+  - `added_at`、`added_by`：第一次 `site source put` 的时刻和人，以后再 `put` 不变。`added_by` 是 `goal:<goal_id>`（Goal 加的：`--goal` 或环境里的 `OPENDAN_GOAL_ID`）、`work:<会话 id>`（Work 加的）、`session:<会话 id>`，不在会话里时是写入者的 DID。
+  - `added_for`（可选）：为什么加的，一行字，`site source put --for` 写，以后的 `put` 不带 `--for` 时不变。画报单里 HomeStation Goal 为一个 Topic 加来源时写 Topic 的名字；「Agent 浏览器」的来源列表对 `added_by` 是 `goal:` 的来源显示“Agent 为 <added_for> 加的”（没有 `added_for` 时“Agent 加的”）。
 - `upgrades[]`：升级请求，`{ "id", "source"?, "title", "summary", "file", "goal_id", "opened_at", "state": "open" | "accepted" | "dismissed" | "closed", "decided_at"? }`。`id` 是短名；`file` 是工作区里那份说明的路径；带 `source` 的显示在那个来源上。Goal 用 `site upgrade open` 写，主人在 App 里点“升级 / 暂不”改 `state`，Work 做完用 `site upgrade close`。至多留 50 条，`closed`、`dismissed` 的超过后删旧的。
 - `reading.enabled`：阅读记录的开关（缺省开）。关着时花园不上报。
 - `limits.translate_tokens_per_day`：这个库的作业每天用于翻译的 token 上限，缺省 1000000；交接时写成它和 Goal 周期预算一半中较小的那个。
@@ -142,6 +145,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 }
 ```
 
+- `source` 是来源的 id，`site capture` 收进来的是 `_found`（§5.7）。
 - 双语文本一律是 `{ "o": 原文, "t": 译文 }`。原文语言和库的语言相同时 `t` 等于 `o`。花园按文本渲染，从不当 HTML 插入。
 - `blocks[].type`：`p`、`h2`、`h3`、`quote`、`li`、`code`（都带 `text`）；`img`（`src` 是桶里的 key，`object` 是它的 `cyfile` ID，`alt`、`w`、`h`；图片没取到时 `src`、`object` 为 `null`、带 `"missing": true`）；`table`（`rows` 是双语文本的二维数组）。正文里的链接收在 `links`，不做行内链接；`links[].article` 是这个网址在库里的文章 id（收录了才有）。
 - `comments` 至多 `sources[].comments` 条，按原站的默认排序。`author` 是原站显示的名字。
@@ -166,7 +170,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 - `wraps` 是 `_data/md/<article>.md` 的 `cyfile` ID；`cover`（第一张配图）、`media`（至多 9 张，其余只在 `blocks` 里）是 `_data/img/` 里图片的 `cyfile` ID。都取 `PUT /bucket/v1` 返回的 `obj_id`，不在脚本里自己算。没有配图就没有 `cover` 和 `media`。
 - `iat` 是抓取时刻（秒，`fetched_at / 1000` 取整），`captured_at_ms` 是 `fetched_at`。不带 `nonce`、`entry`。同一次抓取算出来的 ObjId 是确定的。
 - 更正（`rev` 加一）是新的对象，`base_on` 指前一个 `object_id`；第一版没有 `base_on`。
-- `tags` 就是文章的 `tags`（至多 3 个，取自 `spider.json` 的 `topics`）。空数组、空字符串、`null` 的字段都不写进对象。
+- `tags` 是文章的 `tags`（至多 3 个，取自 `spider.json` 的 `topics`）；`_found` 的文章后面再接上 `site capture --tags` 给的（§5.7）。合计至多 16 个，每个 1–64 个字符。空数组、空字符串、`null` 的字段都不写进对象。
 - 标题和摘要合计超过 8000 字符时摘要截短。对象超过 64 KiB、或校验不过时，这一篇不发布。
 - Markdown：`# 标题`，一行 `原文：<网址>`，然后各块按顺序（`p` 是段落，`h2`/`h3` 是 `##`/`###`，`quote` 是 `>`，`li` 是 `-`，`code` 是围栏代码块，`img` 是 `![alt](<图片的 cyfile ID>)`，没取到的图不写，`table` 是 Markdown 表格），只用译文，页面文字里的 Markdown 和 HTML 记号都转义。评论不进 Markdown。
 - 原站的评论不做成 FeedObject。原文、原文语言、发布时间在 FeedObject 里没有位置，留在文章里。
@@ -282,12 +286,13 @@ interface RawArticle {
 | `site status [--json]` | 每个来源的显示状态和最近同步、各花园的授权、开着的升级请求 |
 | `site match <网址>` | 已收录的文章（id、ObjId）、属于哪个来源、还是都不是 |
 | `site config get [<路径>]`、`site config set <路径> <JSON 值>` | 读写 `spider.json` 的一个字段（`language`、`topics`、`sources.<id>.<字段>`、`reading.enabled`、`limits.*`、`maintainer`；`gardens` 用 `site garden`），带 `If-Match`，冲突时重读再改，三次不成报错 |
-| `site source put <dir> [--state preparing\|active\|failed] [--note ..]` | 校验来源包，写 `_src/<source>/<新版本>/`，更新 `spider.json` 里这一项 |
-| `site source list`、`site source get <id> <dir>`、`site source rm <id>` | 列出；把桶里当前版本取到空目录；从 `spider.json` 和各花园的授权里去掉这一项，删 `_src/<id>/`、`feed/<id>.json`（删不掉的改成立刻过期；文章按保留期清理） |
+| `site source put <dir> [--state preparing\|active\|failed] [--note ..] [--for ..] [--goal <goal_id>]` | 校验来源包，写 `_src/<source>/<新版本>/`，更新 `spider.json` 里这一项。新加的一项记 `added_by`（给了 `--goal` 或环境里有 `OPENDAN_GOAL_ID` 时是 `goal:<goal_id>`）；`--for` 写 `added_for`（§3.1）；`--note` 是失败的原因 |
+| `site source list`、`site source get <id> <dir>`、`site source rm <id>` | 列出（含 `added_by`、`added_for`、`note`）；把桶里当前版本取到空目录；从 `spider.json` 和各花园的授权里去掉这一项，删 `_src/<id>/`、`feed/<id>.json`（删不掉的改成立刻过期；文章按保留期清理） |
 | `site garden grant <AppInstanceId> --sources a,b [--login] [--title ..]` | 写 `gardens` 里这一项：`sources`、`login` 整个替换，`title` 不给时留原来的、没有就取 AppId 的第一段，`granted_at`、`granted_by` 是这一次。App 也可以写成 AppId（补上 `@<主人的用户名>`）、AppDID（`did:bns:garden-news.alice`）或名字（`garden-news`：`owner_did` 是 `did:bns:<x>` 时补成 `garden-news.<x>.bns.did@<用户名>`，否则报错，要写全）；别的用户的 App 不收。来源必须在 `sources[]` 里，至多 32 个花园。带 `If-Match`，冲突时重读再改。只在主人要求时用 |
 | `site garden revoke <AppInstanceId>`、`site garden ls` | 删掉这一项，花园什么都读不到了；列出各花园的授权 |
 | `site try <dir> [--limit 3] [--no-translate] [--fixtures] [--record] [--out <dir>]` | 跑取数、核对、（翻译），结果按桶的布局写到本地目录（另有一份只有这个来源的 `_data/spider.json`），打印核对结论；不写桶，不送 HomeStation。`--fixtures` 只从包里的 `fixtures/` 取页面，`--record` 把这一次取到的页面存成 `fixtures/`。取不到的图片当场按 `missing` 处理 |
 | `site sync <source> [--dir <来源包>] [--time-limit <秒>] [--no-translate]` | 完整跑一遍（§5.1）。不给 `--dir` 时从桶里取当前版本 |
+| `site capture <网址> [--file <保存的页面>] [--tags a,b] [--no-translate]` | 把来源以外的一个公开网页收成 `_found` 的文章并送进 HomeStation（§5.7） |
 | `site preview <花园目录> [--data <dir>] [--port <n>]` | 在本机起服务看一个花园：`/` 是 `<花园目录>/web/`，`/home/<user>/garden/<app>/` 按 HomeStation 读取接口的形状给数据，取自 `--data`（`site try` 的输出）或真实的桶（只给 `garden.json` 栏目用到的来源）。程序在 `lib/site/preview.ts`（TODO §3.12 K13） |
 | `site upgrade open <id> --title .. --summary .. --file <路径> [--source <id>] [--goal <goal_id>]`、`site upgrade close <id>`、`site upgrade dismiss <id>`、`site upgrade list` | 升级请求（§3.1）。`goal_id` 取 `--goal`，没给时取环境里的 `OPENDAN_GOAL_ID`，再没有取 `maintainer.goal_id`。`close` 是升级做完了（`closed`），`dismiss` 是主人说了不做（`dismissed`，和 App 里点“暂不”写的是同一个状态），都记 `decided_at` |
 | `site reading [--days 7] [--json]`、`site reading --compact` | 阅读汇总；`--compact` 把 `_read/` 汇成 `reading.json`（汇总作业跑它）。同一次打开（`article` 和 `opened_at` 相同）的几条记录只算一次打开，停留相加。作业结果行的 `metrics`：`{ records, opens_7d, dwell_ms_7d, articles_7d, profile }`，`profile` 是最近 7 天按停留排的前 3 个标签和前 3 个来源（`tags:科技,经济;sources:news-yahoo-co-jp`），检查脚本拿它判断阅读有没有明显变化 |
@@ -295,7 +300,7 @@ interface RawArticle {
 | `site hs-sources [--json]` | 主人的 HomeStation 自己抓取的来源和其中出问题的（§5.5）；不读写桶 |
 | `site rules ls [--list feed\|th-<id>] [--json]`、`site rules put <file\|->`、`site rules test <file\|->`、`site rules rm <id>`、`site rules feed <source>` | 主人 HomeStation 的筛选规则（§5.6）；不读写桶 |
 
-二期的 `site template *`、`site events *`、`site supplement put` 没有了：模板进了花园 App 的工程，事件来自 HomeStation 的关联。
+二期的 `site template *`、`site events *`、`site supplement put` 没有了：模板进了花园 App 的工程，事件来自 HomeStation 的关联，一次性的材料由 `site capture` 收进 HomeStation 的 Inbox。
 
 Spider 维护 Goal 的作业：
 
@@ -403,6 +408,35 @@ Spider 维护 Goal 的作业：
 - `put`、`test` 的规则是一个 JSON 对象（文件，`-` 是 stdin）：`{ id?, list, when: { sources?, publishers?, tags_all?, tags_any?, keywords_any?, exclude_keywords?, within_days? }, scan?: { criterion } }`。没有 `id` 是新的一条；写进去的 `by` 总是 `agent`（文件里的 `by` 不算）。规则先在本地读，不是 JSON 对象的回退出码 1，不调 HomeStation。
 - HomeStation 校验规则：没有 `list`、`when` 的条件全空（`homestation.rules.emptyWhen`）等都回它的错误，退出码 2。
 - `site rules feed <source>` 写的是 `{ list: "feed", when: { sources: [<source>] }, by: "agent" }`。已经有一条 `feed` 的规则不带 `scan`、`when` 里除了 `sources` 没有别的条件、`sources` 里有这个来源时，什么都不写（`within_days` 不看）。加推荐来源、主人要在首页看到时 Work 用它（TODO §3.11）。
+
+### 5.7 一次性的网页（`site capture`）
+
+`site capture <网址> [--file <保存的页面>] [--tags a,b] [--no-translate]`：把来源以外的一个公开网页（比如 Goal 为一个 Topic 搜到的一篇）收成保留来源 `_found` 的文章，送进主人 HomeStation 的 Inbox。程序在 `lib/site/capture.ts`；设计来源是 [AI Topic 画报 TODO](<../../../notepads/ai-topic-goal-pictorial-todo.md>) FD1。
+
+1. **取页面。** 没有 `--file` 时用普通请求（同 `ctx.fetch` 的 UA 和间隔）：`200` 的 HTML 才收；`401`、`402` 是 `auth`；`404`、`410` 和不是网页的（PDF 等）是 `program`；别的状态（`403` 等）是 `program`，并提示用浏览器取；网络错误、`429`、`5xx` 是 `transient`。`--file` 是浏览器保存的页面：HTML 文件，或 `agent-browser run` 为一个返回 `{ url: page.url(), html: await page.content() }`（或只返回 HTML）的脚本打印的 JSON；其中的 `url` 用来解析相对地址，文章的地址仍是命令里的网址。
+2. **找正文。** 不写来源包：每个 `<p>`、`<pre>` 把它链接以外的字数记给它的父元素，直接含文字的其他元素记给自己，再各记一半给上一层；记得最多的元素就是正文（`nav`、`aside`、`footer`、`form`、隐藏元素不算），然后同 `ctx.blocks` 变成块，链接至多 20 个；正文只留前 12000 字（一次翻译请求带得下的量），后面的块去掉，全文看原文。开头那块和标题相同的标题块去掉；正文里没有图片时用 `og:image` 作第一张。标题取 `og:title`、JSON-LD 的 `headline`、`<h1>`、`<title>` 中第一个有的；语言取 `<html lang>` 或 `og:locale`；时间取 `article:published_time`、JSON-LD 的 `datePublished` 或正文里的 `<time datetime>`；作者取 `meta author` 或 JSON-LD 的 `author`；摘要取 `meta description`；送 HomeStation 的 `source_title` 是 `og:site_name`，没有时是去掉 `www.` 的主机名。
+3. **只收公开页面。** 页面的 JSON-LD 说 `isAccessibleForFree: false`（付费墙）时是 `auth`，不收；核对（§5.3 的单篇规则：有标题、正文至少 200 字、替换字符不过多）不过时，页面上有密码框的是 `auth`（要登录），否则是 `program`：“页面里没有正文”，提示用 `agent-browser` 打开、保存后再给 `--file`。不绕付费墙和登录墙，不借主人的登录态。
+4. **存。** 图片、翻译（`--no-translate` 时原文当译文，没有归类标签）、Markdown、FeedObject 外壳和文章同一次同步（§5.1 第 3–5 步），`source` 是 `_found`，图片取一次不成就按 `missing` 发布。外壳的 `tags` 是文章的 `tags` 再接上 `--tags`（至多 13 个，每个至多 64 个字符；以前收这一篇时带的也留着）。
+5. **同一个网址再来一次**（按规范化网址的 `<article>`）：
+   - 已经是某个来源的文章：不取、不改，原样再送一次 HomeStation（`stored: "source"`，标签不加）。那篇归它的作业管。
+   - 已经是 `_found` 的文章，原文没变、`--tags` 都已经在外壳里：不写，原样再送一次（`stored: "unchanged"`；HomeStation 回 `exists`，上次没送到的这次送到）。
+   - 原文没变、有新标签：不重取图片、不重译，`rev` 加一、外壳带 `base_on` 和合起来的标签（`stored: "revised"`，HomeStation 回 `replaced`，同 §5.4 的更正）。
+   - 原文变了：整个重做一遍，`rev` 加一、带 `base_on`（`stored: "revised"`）。
+6. **`feed/_found.json`。** 同 §3.2 的形状，按收进来的时刻从新到旧，至多 100 条；每次 capture 带 `If-Match` 改写它。
+7. **清理。** 每次 capture 顺带：`feed/_found.json` 里收进来超过 30 天（主人读过的 180 天）的，先问 `capture.held`，HomeStation 不再 hold 的连同 Markdown、不再被 `_found` 其他文章用到的图片删掉（删不掉就改成立刻过期），从 feed 里去掉。问不到 HomeStation 时这一次不清理。被挤出 feed 的 100 条以外的旧文章只靠桶的过期时间（§2）收走。
+8. **送进 HomeStation。** 同 §5.4 的 `capture.put`，`spider` 是 `{ source: "_found", source_title, needs: "http"（有 --file 时 "browser"）, article, url }`。没送到时文章已经存下，命令以 `transient`（HomeStation 不收这个对象时 `failed`）结束；同一条 `site capture` 再跑一次就会送。
+
+输出同其他子命令：stdout 一行 AgentToolResult。成功时 `title` 是 `site capture => done`，`detail`：
+
+```json
+{ "article": "0123456789abcdef", "object_id": "cyfeed:…", "url": "<规范化网址>", "title": "<译文标题>", "original_title": "<原文标题>",
+  "tags": ["体育", "topic:th-…"], "rev": 1, "stored": "new" | "revised" | "unchanged" | "source",
+  "source": "_found", "source_title": "Example Sports", "images": 2, "missing_images": 0, "removed": 0,
+  "homestation": { "obj_id": "cyfeed:…", "state": "new" | "exists" | "replaced", "replaced": null },
+  "tokens": 1830, "model": "…" }
+```
+
+失败时 `title` 是 `site capture => <kind>`，退出码 2：`program`（页面里没有正文、页面不存在、不是网页）、`auth`（要登录或付费，不收）、`transient`（连不上、稍后再试；或者文章存下了、HomeStation 没收）、`budget` / `config`（翻译额度用完 / 没有翻译用的模型）、`failed`（HomeStation 不收这个对象）。参数错误退出码 1，`--file` 读不到退出码 5。还没有 Spider 库时先 `site init`。
 
 ## 6. 花园模板的约定
 

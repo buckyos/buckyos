@@ -34,6 +34,7 @@ import { EditorToolbarContext, getIntent, requestIntent, ToolbarSink, type Canva
 import { blockRegistry, modePolicy, type CanvasMode, type ToolbarItem } from '../blocks/registry'
 import { RelationsPanel } from '../sources/RelationsPanel'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
+import { commentsIn } from '../annotationInfo'
 import type { CanvasCommands, Command } from '../shell/MainMenu'
 import { MainToolbar, PhoneTools } from '../shell/MainToolbar'
 import { useFilePicker } from '../shell/filePicker'
@@ -264,7 +265,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const insets = { top: topInset, right: 12, bottom: BOTTOM_INSET, left: leftInset }
   useEffect(() => { camera.setInsets({ top: topInset, right: 12, bottom: BOTTOM_INSET, left: leftInset }) }, [camera, topInset, leftInset])
 
-  const canComment = store.session.info().capabilities.includes('comment')
+  const canComment = commentsIn(store, surface.content_folder_id ?? null)
   /** One block picked while "add annotation" waits for a target. */
   const pickForAnnotation = (next: Set<string>) => {
     if (!annotatePick || next.size !== 1) return

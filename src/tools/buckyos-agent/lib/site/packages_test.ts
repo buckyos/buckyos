@@ -107,6 +107,21 @@ Deno.test("source put stores the next version and writes the entry; the owner's 
   }
 });
 
+Deno.test("a goal that adds a source says what for; who added it and what for stay with the source", async () => {
+  const { memory, bucket } = await library();
+  const dir = await pkg();
+  try {
+    const added = await putSource(bucket, dir, { state: "active", by: "did:bns:jarvis.alice", addedBy: "goal:g-1", addedFor: "湖人赛季", now: T });
+    assertEquals([added.entry.added_by, added.entry.added_for, added.entry.note], ["goal:g-1", "湖人赛季", null]);
+    const repaired = await putSource(bucket, dir, { by: "did:bns:jarvis.alice", addedBy: "goal:g-2" });
+    const failed = await putSource(bucket, dir, { state: "failed", note: "要登录", by: "a", addedBy: "a" });
+    assertEquals([repaired.entry.added_by, repaired.entry.added_for, failed.entry.added_for, failed.entry.note], ["goal:g-1", "湖人赛季", "湖人赛季", "要登录"]);
+    assertEquals((memory.json(SPIDER_KEY) as Spider).sources.at(-1)!.added_for, "湖人赛季");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("source get writes the current version into an empty directory; source rm takes the source out of the library and its gardens", async () => {
   const { memory, bucket } = await library();
   const dir = await pkg();

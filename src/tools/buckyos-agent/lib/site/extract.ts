@@ -405,6 +405,48 @@ export function domBlocks(
   return { blocks, links };
 }
 
+const MIN_PARAGRAPH = 25;
+
+/**
+ * Where the text of a page is when no extractor was written for it: each paragraph credits the characters it has
+ * outside links to the element that holds it, and half of them to that one's parent; the element credited most is
+ * the article. A `<p>` or `<pre>` is held by its parent, text straight inside another element by that element.
+ * Navigation, asides, forms and hidden elements count for nothing. `null`: no paragraph of text anywhere.
+ */
+export function mainElement(doc: Document): Element | null {
+  const credit = new Map<Element, number>();
+  const counts = (element: Element) => {
+    for (let at: Element | null = element; at; at = at.parentElement) {
+      if (SKIPPED.has(tag(at)) || hidden(at)) return false;
+    }
+    return true;
+  };
+  const add = (element: Element | null, chars: number) => {
+    if (element) credit.set(element, (credit.get(element) ?? 0) + chars);
+  };
+  for (const element of Array.from(doc.querySelectorAll("body *"))) {
+    const name = tag(element);
+    let chars: number;
+    if (name === "p" || name === "pre") {
+      const linked = Array.from(element.querySelectorAll("a")).reduce((sum, a) => sum + tidy(a.textContent ?? "").length, 0);
+      chars = tidy(element.textContent ?? "").length - linked;
+    } else {
+      chars = Array.from(element.childNodes).filter((node) => node.nodeType === 3)
+        .reduce((sum, node) => sum + tidy(node.nodeValue ?? "").length, 0);
+    }
+    if (chars < MIN_PARAGRAPH || !counts(element)) continue;
+    const holder = name === "p" || name === "pre" ? element.parentElement : element;
+    add(holder, chars);
+    add(holder?.parentElement ?? null, chars / 2);
+  }
+  let best: Element | null = null;
+  let most = 0;
+  for (const [element, chars] of credit) {
+    if (chars > most) [best, most] = [element, chars];
+  }
+  return best;
+}
+
 // ── the context ────────────────────────────────────────────────────────────
 
 /** Runs a script of the package in a background tab of the Agent's browser (Agent Browser Protocol §7.1). */

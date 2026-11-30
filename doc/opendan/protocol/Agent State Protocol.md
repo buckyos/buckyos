@@ -6,6 +6,8 @@
 
 2026-11-02：登记表 `status.retry_not_before_ms`（可重试错误的退避期，Session Directory Protocol §7“run 的预算”）。只是加法。
 
+2026-11-30：Goal Session 的环境带 `OPENDAN_GOAL_ID`（同作业，§9.9）；HomeStation Goal 加职责 `topics` 与作业 `topic-scan`，`policy_version` 2（§9.7）。
+
 2026-11-16：增加同步任务（§11，`sync/<task_id>/`，宿主 kRPC `sync.*`）。只是加法。
 
 2026-10-11：增加 Runtime 登记（§10，`state/runtimes/`，kRPC `runtimes.*`）；behavior 增加 `[tool]`（§7）。只是加法；Workspace 位置的 `runtime_id` 由 `local` 改称 `container`，旧记录照常读。
@@ -327,9 +329,13 @@ Goal Session 派生的 Work 的 `origin.goal = {goal_id, revision, epoch, activa
 **HomeStation Goal**（`homestation`，[Spider 与花园分离 TODO](../../../notepads/spider-garden-split-todo.md) §3.8、§3.9、K16）：
 
 - **只在主 Agent 里**：主 Agent 是 control-panel 的用户设置（`user.main_agent.get|set`，[Control Panel](../../control_panel/Control_Panel_Service.md) §4.3）。宿主在 Zone 里每 10 分钟以 Agent 自己的服务身份问一次 `user.main_agent.get`（失败了一分钟后再问）：是主 Agent 就播种；不是、却有活着的 `homestation` Goal，就以 owner 路径归档它，理由以 `this agent is not its owner's main agent` 开头并写明主 Agent 是谁。这样归档的，这个 Agent 再成为主 Agent 时 reopen（`keep = all`）；owner 自己归档或休眠的不动。Zone 外（`--dev`、xagent 宿主）不播种。
-- **定义**：`key = builtin:homestation`，`extensions.opendan = {builtin: "homestation", policy_version: 1, capabilities: [], records_perception: false}`，lifecycle `maintain`，职责 `scan`（skill `inbox_scan`，另有 `goal_upkeep`），`schedule.every_secs = 1800`，预算每次 300000 tokens / 6 runs，24 h 内 2000000 tokens / 24 次。约束：Goal 的推理只用来调扫描（规则、作业的提示词与限额、检查脚本），对象由作业判断；扫描作业按批调模型；不碰花园。`policy_version` 更高时用 owner 路径改写定义（预算保留）。
+- **定义**：`key = builtin:homestation`，`extensions.opendan = {builtin: "homestation", policy_version: 2, capabilities: [], records_perception: false}`，lifecycle `maintain`，职责 `scan`（skill `inbox_scan`）和 `topics`（skill `topic_desk`），另有 `goal_upkeep`，`schedule.every_secs = 1800`，预算每次 300000 tokens / 6 runs，24 h 内 2000000 tokens / 24 次（两项职责共用）。约束：Goal 的推理只用来调扫描（规则、作业的提示词与限额、检查脚本）和做 Topic 的画报，对象由作业判断；扫描作业按批调模型；画报只用 `buckyos aiws` 写，每次更新至多 3 次搜索、收 3 篇，每周至多自己加一个来源、不加主人删掉的，每期一条通知，登录来源的材料不进画报；不碰花园。`policy_version` 更高时用 owner 路径改写定义（预算保留），修订带来的新 skill 进入 `current_skills`。2026-11-30 起 `policy_version` 为 2（加 `topics`）。
 - **检查脚本**是 AgentRoot 的 `goal_checks/homestation.ts`，同步规则同 `self_improve`（`source = package:goal_checks/homestation.ts`）。
-- **包里的作业** `goal_jobs/<name>/`（现在只有 `hs_scan`）：目录里有 `job.json` `{id, title?, command[], every_secs? | cron? + timezone?, timeout_secs?}`（不认识的字段算错），整个目录（含 `job.json`）以 owner 路径 `job_put` 成作业 `id` 的一个版本，`command` 同 §9.9。Goal 还没有这个作业，或作业的 `updated_by` 是 `owner`、而包里目录的摘要（各文件的路径、内容、可执行位）和当前版本目录不同时，装新版本；`updated_by` 不是 `owner`（Goal、UI 会话或 Work 改过）时跳过。没有 `job.json` 跳过，`job.json` 有错记日志跳过，Goal 照常播种。
+- **职责 `topics`**（[AI Topic 画报 TODO](../../../notepads/ai-topic-goal-pictorial-todo.md) §3）：HomeStation 里 `follow` 不为空的 Thread 是 Topic（`threads.list`），Goal 为它出画报（AI Workspace 画布，`issue` 每期一张、`living` 一直用一张）。
+  - 作业 `topic-scan`（`goal_jobs/topic_scan/`，每 900 秒，超时 300 秒，不推理）：读 `threads.list`、每个 Topic 的 `reading.list`（`since` 与不带 `since` 各一次）、带 `topic:<thread id>` 标签的 `inbox.search`、画报上的评论（`buckyos aiws notes <folder> --workspace <ws> --since <ms>`，不计这个 Agent 自己的），以及工作台上的 `log.jsonl`。结果行 `metrics = {followed, topics}`，`topics` 每项 `{thread, name, mode, template, paper, last_at, keys, new, unread, items, notes, due, next, key, error?}`：`last_at` 是 `follow.last.at` 和最后一期 / 一次更新（含跳过）的较晚者；`keys` 是最近 8 期 / 次和 `follow.last.key`；`new` 是 `last_at`（之前没有时 `follow.since`）以后进 Thread 的条目加 Inbox 里带标签的；`unread` 是 Thread 最新 50 条里主人没打开过的；`notes` 是最后一行日志（含只看评论的 `mode: notes`）以后别人写的评论数，没有画报或读不到时 `null`；`due` / `next` 是 `issue` 的上一个与下一个出刊时刻 `{key, at}`（`schedule.cron` 数字 5 段，按 `timezone` 的墙上时间，夏令时跳过的不出、重复的取早的，`key = yyyymmdd-hhmm`）；`key` 在 `issue` 是 `due.key`，在 `living` 是最新一条新条目进 Thread 的 UTC 分钟（还没更新过时取 Thread 里最新的一条），没有新东西时 `null`。threads.list 失败按调用错误分类失败（`topics: null`）；全部 Topic 都读不到 HomeStation 时 `transient`。
+  - 工作台：作业的 `data/topics/<thread id>/`（Goal Session 写，作业读）：`TOPIC.md`、`issues/<key>.md`、`log.jsonl`（每期 / 次一行 `{key, at, mode, canvas?, url?, objects?, searches?, captured?, sources_added?, skipped?}`，只看评论一行 `{at, mode: "notes", …}`）；`data/topics/sources.jsonl` 是 Goal 自己加的来源。删掉作业 `topic-scan` 会连工作台一起删。
+  - 检查脚本的 `topics` 部分只读 `ctx.jobs` 里 `topic-scan` 的最近一次运行和 `ctx.last_inference_at_ms`，一次只给一个 Topic 的一项理由 `topics: <thread id> <…>`：`issue` 的出刊时刻（`due` 或 `next` 不晚于槽）已到、`keys` 里没有、迟到不足 2 小时（`issue <key> (<template>) is due since …`；更晚记“错过”，不补，下一次这个 Topic 的理由里写明一次）；`living` 新条目 ≥ 3，或 ≥ 1 且距上次满 24 小时，或第一次更新（`living: …`）；画报上有新评论，每个 Topic 一天至多一次（`notes: …`）；作业连续失败 3 次，每个版本一次。为某期唤醒后，Activation 之后作业的运行仍看到没做，再唤醒一次（`… (try 2)`），之后等下一期。和 `scan` 合并时只给一项理由：到期的期先，其次 `scan`，再其次 `living` 和评论，其余留到下一次检查。
+- **包里的作业** `goal_jobs/<name>/`（`hs_scan`、`topic_scan`；每个目录单独安装，不引用兄弟目录）：目录里有 `job.json` `{id, title?, command[], every_secs? | cron? + timezone?, timeout_secs?}`（不认识的字段算错），整个目录（含 `job.json`）以 owner 路径 `job_put` 成作业 `id` 的一个版本，`command` 同 §9.9。Goal 还没有这个作业，或作业的 `updated_by` 是 `owner`、而包里目录的摘要（各文件的路径、内容、可执行位）和当前版本目录不同时，装新版本；`updated_by` 不是 `owner`（Goal、UI 会话或 Work 改过）时跳过。没有 `job.json` 跳过，`job.json` 有错记日志跳过，Goal 照常播种。
 
 ### 9.8 问题的选项
 
@@ -356,7 +362,7 @@ jobs/
 - **命令**不经过 shell：是程序和参数的数组，`{dir}` 换成安装版本的目录，程序名先在安装版本的目录里找，再在 `PATH` 上找；命令行的 `--command` 按 shell 的引号规则拆成数组。由宿主进程直接启动，自成一个进程组。
 - **时间表**：`every_secs ≥ 300` 或 cron + 时区，算槽与检查相同，错过的槽合并成一次。`timeout_secs` 缺省 300，至多 600（借给它的会话令牌只保证至少 600 秒）。
 - **并发**：一个作业同时只有一次运行，一个 Agent 同时至多 2 个，一个 Goal 至多 64 个作业。
-- **环境**：宿主的环境（不含会话的变量），`PATH` 前面加 `<agent_root>/tools` 和托管的工具目录、最后加系统的 Deno 目录（`$BUCKYOS_ROOT/libexec/buckyos-tool/runtime`），借来的会话令牌（运行时当前的那个，剩不到 10 分钟先续期；不是宿主进程启动时拿到的），另有 `OPENDAN_GOAL_ID / OPENDAN_JOB_ID / OPENDAN_JOB_RUN_ID / OPENDAN_JOB_DIR`（安装版本的目录，只读使用）、`OPENDAN_USAGE_LOG`、`OPENDAN_MODEL_BUDGET`；工作目录是 `data/`。
+- **环境**：宿主的环境（不含会话的变量），`PATH` 前面加 `<agent_root>/tools` 和托管的工具目录、最后加系统的 Deno 目录（`$BUCKYOS_ROOT/libexec/buckyos-tool/runtime`），借来的会话令牌（运行时当前的那个，剩不到 10 分钟先续期；不是宿主进程启动时拿到的），另有 `OPENDAN_GOAL_ID`（Goal Session 的环境里也有）、`OPENDAN_JOB_ID / OPENDAN_JOB_RUN_ID / OPENDAN_JOB_DIR`（安装版本的目录，只读使用）、`OPENDAN_USAGE_LOG`、`OPENDAN_MODEL_BUDGET`；工作目录是 `data/`。
 - **结果**：退出码 0 为 `ok`，其余 `failed`，超时 `timeout`，被宿主结束 `killed`。stdout 最后一行是 JSON 对象时取 `summary / kind / metrics`（`kind = transient | auth | program | budget`）；`transient` 隔 30、120 秒再试，计在同一次运行里（`attempts`）。
 - **结束**：Goal 休眠、被关掉、归档、达成，作业停用，宿主关闭时，正在跑的运行连同它启动的进程被结束（`killed`）；Goal 醒来后补跑一次。宿主死掉时留下的运行由下一个宿主记成 `killed`（先结束还活着的进程组）并补跑。
 - **预算**：`xllm` 把每次模型调用的用量写进 `OPENDAN_USAGE_LOG`，计入 Goal 的周期预算和 Agent 总量；`OPENDAN_MODEL_BUDGET` 是本次运行还能用的 token，用完时模型调用以 `model_budget` 被拒绝，运行照常继续，失败的 `kind` 记为 `budget`。

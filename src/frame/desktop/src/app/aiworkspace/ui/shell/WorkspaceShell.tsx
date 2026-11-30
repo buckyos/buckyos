@@ -7,6 +7,7 @@
 import { ExtensionsDialog } from '../extensions/ExtensionsDialog'
 import { SaveTemplateDialog } from '../extensions/SaveTemplateDialog'
 import { isCanvasContainer } from '../controls/registry'
+import { commentsIn } from '../annotationInfo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
@@ -149,8 +150,10 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const [offlineBusy, setOfflineBusy] = useState<string | null>(null)
   const [offlineError, setOfflineError] = useState<string | null>(null)
-  const canComment = store.session.info().capabilities.includes('comment')
   const scopeParent = mode === 'canvas' ? (activeSurface?.content_folder_id ?? null) : (selected ? (store.outline.get(selected)?.type_id === 'buckyos.container' ? selected : store.outline.get(selected)?.parent_id ?? 'data') : 'data')
+  // a comment goes under the scope's folder and needs `comment` there: someone shared a canvas (or a canvas folder) holds
+  // it on the canvas's content folder only, with nothing on the Workspace itself (权限 PRD §2.8: entity capabilities)
+  const canComment = commentsIn(store, scopeParent)
   const annotations = useAnnotations(scopeParent, entities)
 
   const lockRequired = entities.some((entity) => entity.write_policy === 'lock_required')

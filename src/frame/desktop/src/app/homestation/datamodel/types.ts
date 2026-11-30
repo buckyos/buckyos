@@ -288,6 +288,10 @@ export interface ReadingMeta {
   corrected_from?: ObjId
   /** The source's display name (Spider `source_title` or the HomeStation source); the card's own byline otherwise. */
   source?: string
+  /** When it joined this list (ms). */
+  admitted_at?: number
+  /** When the owner first opened it (ms). */
+  opened_at?: number
 }
 
 /** One page of a Thread's list (`reading.list {list: 'th-…'}`). */
@@ -529,7 +533,27 @@ export interface Thread {
   query: string
   created_at: number
   updated_at: number
-  follow: unknown
+  /** Handed to the HomeStation Goal (the Topic pictorial); null when nobody follows it up. */
+  follow: ThreadFollow | null
+}
+
+/** `thread.follow` (pictorial TODO §3.2, contract C3). */
+export interface ThreadFollow {
+  /** `issue`: a new canvas per issue on `schedule`; `living`: one canvas updated as news comes. */
+  mode: 'issue' | 'living'
+  /** A pictorial template's name (`morning`, `season`); it decides `mode` and `kind`. */
+  template: string
+  kind: 'reading' | 'work' | 'private'
+  /** Only with `issue`: five numeric cron fields and an IANA time zone. */
+  schedule?: { cron: string; timezone: string }
+  /** The user's extra words for the Agent, at most 500 characters. */
+  prefs?: string
+  /** Where the Goal keeps the pictorial; written back on its first issue. */
+  paper?: { workspace_id: string; folder: string }
+  /** The latest issue or update. */
+  last?: { at: number; key: string; canvas_id: string; url?: string; title?: string }
+  /** When following started; HomeStation sets it. */
+  since: number
 }
 
 export interface ThreadCounts {

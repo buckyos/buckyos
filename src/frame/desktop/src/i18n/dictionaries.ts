@@ -10,6 +10,7 @@ import { configFeedEn, configFeedZh } from './config-feed'
 import { fileBrowserReviewEn, fileBrowserReviewZh } from './filebrowser-review'
 import { messageHubEn, messageHubZh } from './messagehub'
 import { homeStationEn, homeStationZh } from './homestation'
+import { homeStationFollowEn, homeStationFollowZh } from './homestation-follow'
 import { appServiceEn, appServiceZh } from './app-service'
 import { agentSetupEn, agentSetupZh } from './agent-setup'
 import { usersAgentsEn, usersAgentsZh } from './users-agents'
@@ -56,6 +57,7 @@ const en: Dictionary = {
   ...configFeedEn,
   ...messageHubEn,
   ...homeStationEn,
+  ...homeStationFollowEn,
   ...loadingTipsEn,
   'shell.title': 'BuckyOS Web Desktop',
   'shell.subtitle': 'Thin desktop layer for layout, launch, and in-place windows.',
@@ -866,6 +868,7 @@ const zhCN: Dictionary = {
   ...configFeedZh,
   ...messageHubZh,
   ...homeStationZh,
+  ...homeStationFollowZh,
   ...loadingTipsZh,
   'shell.title': 'BuckyOS 网页桌面',
   'shell.subtitle': '用于布局、启动与同容器窗口承载的轻量桌面层。',

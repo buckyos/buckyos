@@ -1,14 +1,19 @@
 //! Workspace templates (扩展控件 P3, Q32; README “Workspace templates”): a template is one `materialize` of chosen
 //! content — Surfaces with what their Blocks reference, the control definitions they use, chosen data — carried in a
-//! control package as `templates/<id>/{snapshot.json, objects/, chunks/}` and loaded as a new Workspace, never merged
-//! into an existing one. Ids are kept: the snapshot is a whole Workspace of its own.
+//! control package as `templates/<id>/{snapshot.json, objects/, chunks/}`. It is loaded as a new Workspace (ids kept:
+//! the snapshot is a whole Workspace of its own), or its Surfaces are added under a folder of an existing Workspace
+//! (ids remapped from a seed, as `tree.clone` does).
 
-use crate::ext::content_digest;
+use crate::ext::{content_digest, EXTENSIONS_FOLDER};
 use crate::workspace::{random_id, Caller, CommitOpts, Workspace};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::canonical::{obj_id_from_filename, obj_id_to_filename, parse_strict};
-use aiworkspace_core::materialize::{materialize_template, ObjectSource};
+use aiworkspace_core::materialize::{load_ops, materialize_template, ObjectSource};
 use aiworkspace_core::model::*;
+use aiworkspace_core::naming::{self, Base, Sibling};
+use aiworkspace_core::order_key::order_key_between;
+use aiworkspace_core::plan::clone_id;
+use aiworkspace_core::types::{asset_object_ids, ident_string, SOURCE_TYPES};
 use aiworkspace_core::{Code, WsError, WsResult};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +23,12 @@ pub const SNAPSHOT_FORMAT: &str = "aiws-template/1";
 /// `templates/<id>/permissions.json { format, design }`: the template's permission design (权限需求 R11).
 pub const PERMISSIONS_FORMAT: &str = "aiws-permissions/1";
 const PARAM_TYPES: &[&str] = &["string", "number", "boolean"];
+/// A template's `meta`: any JSON object of at most this many bytes (its JSON text), never read by the service.
+pub const MAX_META_BYTES: usize = 4096;
+
+fn meta_ok(v: &Value) -> bool {
+    v.is_object() && v.to_string().len() <= MAX_META_BYTES
+}
 
 fn invalid(detail: impl Into<String>) -> WsError {
     WsError::new(Code::LibraryPackageInvalid, detail)
@@ -48,6 +59,11 @@ pub fn check_params(v: &Value) -> WsResult<()> {
         }
     }
     Ok(())
+}
+
+/// Where `{{params.<k>}}` is replaced: titles, Cell and container `config`, record properties; never in rich text.
+fn substitutable(type_id: &str, key: &str) -> bool {
+    type_id != TYPE_RICHTEXT && (key == "title" || (key == "config" && matches!(type_id, TYPE_CELL | TYPE_CONTAINER)) || (type_id == TYPE_RECORD && key.starts_with("p:")))
 }
 
 /// The value `{{params.<k>}}` stands for: the given one, else the declared default, else an empty text.
@@ -137,7 +153,7 @@ pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, cont
     let mut seen = BTreeSet::new();
     for t in items {
         let o = t.as_object().ok_or_else(|| invalid("a workspace_templates entry is an object"))?;
-        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset")) {
+        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset" | "meta")) {
             return Err(invalid(format!("workspace_templates: unknown key {k}")));
         }
         let id = o.get("id").and_then(Value::as_str).filter(|i| is_template_id(i)).ok_or_else(|| invalid("a template id is [a-z0-9][a-z0-9-]{0,63}"))?;
@@ -153,6 +169,9 @@ pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, cont
         }
         if let Some(p) = o.get("params") {
             check_params(p).map_err(|e| invalid(format!("template {id}: {}", e.detail)))?;
+        }
+        if o.get("meta").is_some_and(|m| !meta_ok(m)) {
+            return Err(invalid(format!("template {id}: meta is a JSON object of at most {MAX_META_BYTES} bytes")));
         }
         let reset_ok = o.get("reset").is_none_or(|r| {
             r.as_object().is_some_and(|ro| ro.keys().all(|k| k == "tables")) && r.get("tables").is_none_or(|t| t.as_array().is_some_and(|a| a.len() <= 64 && a.iter().all(|x| x.as_str().is_some_and(aiworkspace_core::id::is_valid_id))))
@@ -191,7 +210,7 @@ fn follows(r: &RefEdge) -> bool {
 }
 
 impl Workspace {
-    /// `ext.export_template { surfaces, data?, template: { id, title, description?, params?, reset? } }` (README “Workspace
+    /// `ext.export_template { surfaces, data?, template: { id, title, description?, params?, reset?, meta? } }` (README “Workspace
     /// templates”): the template's manifest item, the control definitions it needs (`controls`: entity ids, for the
     /// package) and its files (`templates/<id>/…`) by bundle path.
     /// The fourth part: permission entries left behind because their resource is not in the template (reported, §4.3).
@@ -199,11 +218,14 @@ impl Workspace {
         let access = self.require_ws_any(caller)?;
         let id = spec.get("id").and_then(Value::as_str).filter(|i| is_template_id(i)).ok_or_else(|| WsError::invalid_op("template.id: [a-z0-9][a-z0-9-]{0,63}"))?;
         let title = spec.get("title").and_then(Value::as_str).filter(|t| !t.is_empty() && t.chars().count() <= 256).ok_or_else(|| WsError::invalid_op("template.title: 1…256 characters"))?;
-        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset")) {
+        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset" | "meta")) {
             return Err(WsError::invalid_op(format!("template: unknown key {k}")));
         }
         if let Some(p) = spec.get("params") {
             check_params(p)?;
+        }
+        if spec.get("meta").is_some_and(|m| !meta_ok(m)) {
+            return Err(WsError::invalid_op(format!("template.meta: a JSON object of at most {MAX_META_BYTES} bytes")));
         }
         if surfaces.is_empty() || surfaces.len() > 64 || data.len() > 256 {
             return Err(WsError::invalid_op("surfaces: 1…64 Surfaces; data: at most 256 entities"));
@@ -329,7 +351,7 @@ impl Workspace {
         }
         let mut item = json!({ "id": id, "title": title, "snapshot": format!("templates/{id}/snapshot.json"),
                                "digest": content_digest(rel.iter().map(|(n, b)| (n.as_str(), b.as_slice()))), "requires": { "host_api": host_api, "controls": idents } });
-        for k in ["description", "params"] {
+        for k in ["description", "params", "meta"] {
             if let Some(v) = spec.get(k) {
                 item[k] = v.clone();
             }
@@ -374,8 +396,7 @@ impl Workspace {
                 }
                 let mut keys = Vec::new();
                 for (k, v) in &e.payload {
-                    let replaceable = k == "title" || (k == "config" && matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER)) || (e.type_id == TYPE_RECORD && k.starts_with("p:"));
-                    if !replaceable || e.type_id == TYPE_RICHTEXT {
+                    if !substitutable(&e.type_id, k) {
                         continue;
                     }
                     let next = substitute(v, given, &declared);
@@ -424,6 +445,237 @@ impl Workspace {
             return Err(WsError::invalid_op("the template's parameters could not be applied").with_data(r));
         }
         Ok(())
+    }
+
+    /// `ext.add_from_template` (README “Workspace templates”): the template's Surfaces, in the snapshot's tree order, with
+    /// their subtrees, their content folders and the rest of the snapshot, loaded under `parent` (an id or a path) in one
+    /// `import` Commit as the caller. Every entity takes `clone_id(seed, its id)` and its references follow; the Surfaces
+    /// go under `parent` (the canvas folders above them stay behind), what sat under `data` / `canvas-content` goes there,
+    /// appended, a taken name moved aside. A control definition held here (by identity, in `data/extensions`) is used as
+    /// it is; a missing one comes along with its source snapshot. `{{params.<k>}}` and `reset.tables` as at creation;
+    /// `title` is the first Surface's. When the first Surface's id exists already nothing is written (`created: false`).
+    pub fn template_add(&mut self, caller: &Caller, tf: &TemplateFiles, parent: &str, seed: Option<&str>, title: Option<&str>, given: &Map<String, Value>) -> WsResult<Value> {
+        let seed = match seed {
+            None => random_id("seed-"),
+            Some(s) if !s.is_empty() && s.len() <= 64 => s.to_string(),
+            Some(_) => return Err(WsError::invalid_op("id_seed must be a string of 1…64 bytes")),
+        };
+        let access = self.require_ws_any(caller)?;
+        let now = self.now();
+        let parent = {
+            let ctx = self.ctx(&now);
+            let id = aiworkspace_core::path::resolve(&ctx, &access, parent)?;
+            access.require(&ctx, &id, Cap::Structure)?;
+            id
+        };
+        tf.load_into(&self.objects)?;
+        let plan = load_ops(self.objects.as_ref(), &tf.content_root()?, &|_| None)?;
+        let creates: BTreeMap<&str, &Value> = plan.ops.iter().filter(|o| o["op"] == "entity.create").filter_map(|o| Some((o["entity_id"].as_str()?, o))).collect();
+        let mut children: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for (id, o) in &creates {
+            children.entry(o["parent_id"].as_str().unwrap_or("")).or_default().push((o["order_key"].as_str().unwrap_or(""), id));
+        }
+        for c in children.values_mut() {
+            c.sort();
+        }
+        let kids = |id: &str| children.get(id).into_iter().flatten().rev().map(|(_, c)| *c);
+        // the Surfaces in tree order; the canvas folders above them are not loaded
+        let (mut surfaces, mut dropped): (Vec<&str>, BTreeSet<&str>) = (Vec::new(), BTreeSet::new());
+        let mut stack: Vec<&str> = kids(SURFACES_ID).collect();
+        while let Some(id) = stack.pop() {
+            if creates[id]["payload"]["kind"] == "surface" {
+                surfaces.push(id);
+            } else {
+                dropped.insert(id);
+                stack.extend(kids(id));
+            }
+        }
+        let first = *surfaces.first().ok_or_else(|| WsError::invalid_op(format!("template {} has no Surface", tf.item["id"])))?;
+        // control definitions by identity: the one held here, or the template's brought into the extensions folder
+        let (ext, ext_op) = self.ext_folder(&now, None)?;
+        let mut ids: BTreeMap<String, String> = BTreeMap::new();
+        let mut to_ext: BTreeSet<&str> = BTreeSet::new();
+        for (id, o) in creates.iter().filter(|(_, o)| o["type_id"] == TYPE_BLOCK_DEF) {
+            let Some(ident) = o["payload"].get("ident").and_then(|i| ident_string(i).ok()) else { continue };
+            let dir = o["payload"]["source_dir"]["entity_id"].as_str();
+            let held = if ext_op.is_none() { self.ext_existing(&now, &ext, &ident)? } else { None };
+            match held {
+                Some(def) => {
+                    if let (Some(d), Some(held_dir)) = (dir, def.payload.get("source_dir").and_then(|d| d.get("entity_id")).and_then(Value::as_str)) {
+                        ids.insert(d.to_string(), held_dir.to_string());
+                    }
+                    ids.insert(id.to_string(), def.entity_id);
+                    dropped.insert(id);
+                    dropped.extend(dir);
+                }
+                None => {
+                    to_ext.insert(id);
+                    to_ext.extend(dir);
+                }
+            }
+        }
+        if let Some(f) = kids(DATA_ID).find(|id| creates[id]["name"] == EXTENSIONS_FOLDER && creates[id]["type_id"] == TYPE_CONTAINER) {
+            ids.insert(f.to_string(), ext.clone());
+            dropped.insert(f);
+        }
+        for id in creates.keys().filter(|id| !dropped.contains(*id)) {
+            ids.entry(id.to_string()).or_insert_with(|| clone_id(&seed, id));
+        }
+        let roots: Vec<&String> = surfaces.iter().map(|s| &ids[*s]).collect();
+        let mut out = json!({ "ok": true, "workspace_id": self.workspace_id, "root_id": roots[0], "roots": roots, "ids": ids, "template": tf.item["id"] });
+        if let Some(e) = self.ctx(&now).entity(roots[0])? {
+            out["created"] = json!(false);
+            out["head_seq"] = json!(self.head_seq);
+            if !e.alive() {
+                out["deleted"] = json!(true);
+            }
+            return Ok(out);
+        }
+        let declared = tf.item.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+        let reset: BTreeSet<&str> = tf.item["reset"]["tables"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let mut created: BTreeSet<&str> = creates.keys().filter(|id| !dropped.contains(*id)).map(|id| ids[*id].as_str()).collect();
+        if ext_op.is_some() {
+            created.insert(&ext);
+        }
+        let (mut ops, mut assets, mut into_ext) = (Vec::new(), Vec::new(), false);
+        {
+            let ctx = self.ctx(&now);
+            // what goes under a parent that is here already: appended, with a free name
+            let mut placed: BTreeMap<String, (Vec<Sibling>, Option<String>)> = BTreeMap::new();
+            for o in &plan.ops {
+                let mut op = o.clone();
+                match o["op"].as_str().unwrap_or("") {
+                    "entity.create" => {
+                        let old = o["entity_id"].as_str().unwrap_or("");
+                        if dropped.contains(old) {
+                            continue;
+                        }
+                        let type_id = o["type_id"].as_str().unwrap_or("");
+                        // an import carries Sources as they are; where data comes from stays the owner's to set
+                        if !access.is_owner() && SOURCE_TYPES.contains(&type_id) && o["payload"].get("source").is_some_and(|s| !s.is_null()) {
+                            return Err(WsError::denied(format!("only the workspace owner adds content with a Source ({old})")));
+                        }
+                        let up = o["parent_id"].as_str().unwrap_or("");
+                        let new_parent = if surfaces.contains(&old) {
+                            parent.clone()
+                        } else if to_ext.contains(old) {
+                            ext.clone()
+                        } else if is_system_id(up) {
+                            up.to_string()
+                        } else {
+                            ids.get(up).cloned().ok_or_else(|| WsError::invalid_op(format!("template entity {old} sits under {up}, which is not loaded")))?
+                        };
+                        into_ext |= new_parent == ext;
+                        let original = o["payload"].as_object().cloned().unwrap_or_default();
+                        let mut payload = original.clone();
+                        for (k, v) in payload.iter_mut() {
+                            if substitutable(type_id, k) {
+                                *v = substitute(v, given, &declared);
+                            }
+                        }
+                        if let Some(t) = title.filter(|t| old == first && !t.trim().is_empty()) {
+                            payload.insert("title".into(), json!(t));
+                        }
+                        let new_id = ids[old].clone();
+                        if !created.contains(new_parent.as_str()) {
+                            if !placed.contains_key(&new_parent) {
+                                placed.insert(new_parent.clone(), (naming::siblings(&ctx, &new_parent)?, ctx.children(&new_parent)?.last().map(|e| e.order_key.clone())));
+                            }
+                            let (sibs, last) = placed.get_mut(&new_parent).expect("just placed");
+                            let key = order_key_between(last.as_deref(), None)?;
+                            *last = Some(key.clone());
+                            // a name the template gave stays (moved aside when taken); one following the title follows the new title
+                            let base = match o["name"].as_str() {
+                                Some(n) if !naming::follows(Some(n), &naming::base_of(type_id, &original)) => Base::Title(n.to_string()),
+                                _ => naming::base_of(type_id, &payload),
+                            };
+                            let name = naming::free_name(sibs, &base, SCOPE_SHARED, &new_id, None);
+                            sibs.push(Sibling { entity_id: new_id.clone(), name: Some(name.clone()), scope: SCOPE_SHARED.to_string(), alive: true });
+                            op["order_key"] = json!(key);
+                            op["name"] = json!(name);
+                        }
+                        let mut payload = Value::Object(payload);
+                        remap(&mut payload, &ids);
+                        assets.extend(asset_object_ids(type_id, payload.as_object().expect("an object")).into_iter().map(str::to_string));
+                        if let Some(p) = op.get_mut("placement") {
+                            remap(p, &ids);
+                        }
+                        op["entity_id"] = json!(new_id);
+                        op["parent_id"] = json!(new_parent);
+                        op["payload"] = payload;
+                    }
+                    "table.insert_records" => {
+                        let old = o["source_id"].as_str().unwrap_or("");
+                        if dropped.contains(old) || reset.contains(old) || !ids.contains_key(old) {
+                            continue;
+                        }
+                        op["source_id"] = json!(ids[old]);
+                        for r in op.get_mut("records").and_then(Value::as_array_mut).into_iter().flatten() {
+                            if let Some(values) = r.get_mut("values").and_then(Value::as_object_mut) {
+                                for v in values.values_mut().filter(|v| v.as_str().is_some_and(|t| t.contains("{{params."))) {
+                                    *v = substitute(v, given, &declared);
+                                }
+                            }
+                            remap(r, &ids);
+                        }
+                    }
+                    "entity.set_write_policy" | "entity.set_derived" => {
+                        let old = o["entity_id"].as_str().unwrap_or("");
+                        if dropped.contains(old) || !creates.contains_key(old) {
+                            continue;
+                        }
+                        op["entity_id"] = json!(ids[old]);
+                        if let Some(d) = op.get_mut("derived") {
+                            remap(d, &ids);
+                        }
+                    }
+                    // the session folder and the root's own keys belong to this Workspace
+                    _ => continue,
+                }
+                ops.push(op);
+            }
+        }
+        if let Some(f) = ext_op.filter(|_| into_ext) {
+            ops.insert(0, f);
+        }
+        self.stage_loaded(caller, &assets)?;
+        let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": random_id("template/"),
+                          "origin": "import", "message": format!("add from template {}", tf.item["id"].as_str().unwrap_or("")), "operations": ops });
+        let r = self.commit(&req, caller, &CommitOpts { internal: true, import: true, ..Default::default() });
+        if r["status"] != json!("accepted") {
+            let code = r["code"].as_str().and_then(Code::parse).unwrap_or(Code::InvalidOperation);
+            let detail = r["errors"][0]["detail"].as_str().unwrap_or("the template could not be added here").to_string();
+            return Err(WsError::new(code, detail).with_data(json!({ "commit": r })));
+        }
+        out["created"] = json!(true);
+        out["commit_id"] = r["commit_id"].clone();
+        out["head_seq"] = json!(self.head_seq);
+        Ok(out)
+    }
+}
+
+/// The keys whose text names an entity of the Workspace: references (`{ entity_id }`: bindings, sources, definitions,
+/// anchors, record bodies and values, rich text links, dependencies), a Surface's content folder and its way back, a
+/// wish's output, a selector's Cell, a result's wish.
+const ID_KEYS: &[&str] = &["entity_id", "content_folder_id", "surface_id", "container_id", "cell_id", "wish_id"];
+
+/// Every entity id `v` names, as `ids` maps it; another Workspace's references (`workspace_id`) are left as they are.
+fn remap(v: &mut Value, ids: &BTreeMap<String, String>) {
+    match v {
+        Value::Object(o) if !o.contains_key("workspace_id") => {
+            for (k, x) in o.iter_mut() {
+                match x {
+                    Value::String(id) if ID_KEYS.contains(&k.as_str()) => {
+                        if let Some(n) = ids.get(id.as_str()) {
+                            *id = n.clone();
+                        }
+                    }
+                    _ => remap(x, ids),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| remap(x, ids)),
+        _ => {}
     }
 }
 

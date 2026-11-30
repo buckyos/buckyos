@@ -99,7 +99,7 @@ export function sourceEntry(def: SourceDef, version: string | null, addedBy: str
 export async function putSource(
   bucket: SiteBucket,
   dir: string,
-  options: { state?: SourceState; note?: string; by: string; addedBy: string; now?: number },
+  options: { state?: SourceState; note?: string; by: string; addedBy: string; addedFor?: string; now?: number },
 ): Promise<{ id: string; version: string; files: string[]; entry: SourceEntry }> {
   const { def, files } = await readSourcePackage(dir);
   await bucket.requireSpider();
@@ -126,8 +126,10 @@ export async function putSource(
         note: old.note,
         added_at: old.added_at,
         added_by: old.added_by,
+        ...(old.added_for === undefined ? {} : { added_for: old.added_for }),
       }
       : fresh;
+    if (options.addedFor !== undefined) entry.added_for = options.addedFor;
     if (options.state) entry.state = options.state;
     if (options.note !== undefined) entry.note = options.note;
     else if (options.state && options.state !== "failed") entry.note = null;

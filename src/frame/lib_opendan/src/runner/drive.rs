@@ -1605,6 +1605,7 @@ async fn drive_inner(sh: &Arc<Shared>, until: StopWhen) -> Result<DriveResult> {
                 input_queue: s.config.channels.kmsg().map(|(_, q, _)| q.to_string()),
                 trace_id: s.sid().to_string(),
                 workspace: s.config.workspace_binding.clone(),
+                goal_id: s.config.session.goal.as_ref().map(|g| g.goal_id.clone()),
                 extra_env: s
                     .config
                     .runtime

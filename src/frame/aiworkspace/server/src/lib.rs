@@ -991,10 +991,11 @@ async fn wait_changes(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsRe
 // ---- imports through NDM and buckets ----
 
 /// An upload the caller bound itself (`ndm` finalize `auto_bind`, `PUT /bucket/v1/...`): it must sit in the
-/// caller's own `name` bucket of this service; `bucket.get` proves the binding and names the object.
+/// caller's own `name` bucket of this service — an Agent's are its owner's (R16), where its session writes;
+/// `bucket.get` proves the binding and names the object.
 fn own_binding(state: &AppState, caller: &Caller, p: &Value, name: &str) -> WsResult<(String, String, String)> {
     let (bucket, key) = (s(p, "bucket_id")?, s(p, "key")?);
-    if aiworkspace_store::objects::bucket_id(&caller.principal, name).ok().as_deref() != Some(bucket) {
+    if aiworkspace_store::objects::bucket_id(caller.owner_principal(), name).ok().as_deref() != Some(bucket) {
         return Err(WsError::denied(format!("an upload is bound into the caller's own {name} bucket")));
     }
     let (obj_id, _) = state.svc.objects.binding(bucket, key)?.ok_or_else(|| WsError::not_found("no upload is bound under that key"))?;

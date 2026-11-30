@@ -1,6 +1,7 @@
 //! Extension controls over kRPC (扩展控件 P0, README “Extension controls”): `ext.build` authorizes each file object at
 //! the NDM gateway with the caller's own token before the store stages and composes it; the library methods act on
-//! the caller's own library (`aiworkspace_store::library`); `ext.install` takes a `.pikg` object or a Workspace export.
+//! the caller's own library — an Agent's is its owner's (`aiworkspace_store::library`); `ext.install` takes a `.pikg`
+//! object or a Workspace export.
 
 use crate::{authorize_object, blocking, s, strings, AppState};
 use aiworkspace_core::{Code, WsError, WsResult};
@@ -88,19 +89,31 @@ pub async fn build(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &st
     .await
 }
 
+/// The library the caller's library methods use: its own; an Agent's is its owner's (权限需求 R16), as the Workspaces
+/// it creates are, so what it installs is there for the owner and what the owner installed is there for it.
+fn library_of(caller: &Caller) -> WsResult<&str> {
+    require_may_own(caller)?;
+    Ok(caller.owner_principal())
+}
+
+/// [`library_of`] for a change to it: a read-only Agent changes nothing of its owner's.
+fn library_to_change(caller: &Caller) -> WsResult<&str> {
+    if caller.agent_read_only {
+        return Err(WsError::denied("a read-only agent cannot change its owner's library"));
+    }
+    library_of(caller)
+}
+
 fn library_owner(caller: &Caller, p: &Value) -> WsResult<String> {
     match p.get("owner").and_then(Value::as_str) {
-        Some(owner) if owner != caller.principal => {
+        Some(owner) if owner != caller.owner_principal() => {
             if is_installer(caller) {
                 Ok(owner.to_string())
             } else {
                 Err(WsError::denied(format!("only the App Installer installs into another user's library (caller {} via {})", caller.principal, caller.app_id.as_deref().unwrap_or("-"))))
             }
         }
-        _ => {
-            require_may_own(caller)?;
-            Ok(caller.principal.clone())
-        }
+        _ => library_to_change(caller).map(str::to_string),
     }
 }
 
@@ -228,17 +241,34 @@ pub fn export_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsR
     Ok(json!({ "ok": true, "template": item, "controls": controls, "files": files, "dropped_permission_entries": dropped }))
 }
 
+/// `params` of a creation from a template: `{ <name>: value }`.
+fn template_params(p: &Value) -> WsResult<serde_json::Map<String, Value>> {
+    match p.get("params") {
+        None | Some(Value::Null) => Ok(serde_json::Map::new()),
+        Some(Value::Object(o)) => Ok(o.clone()),
+        Some(_) => Err(WsError::invalid_op("params must be { <name>: value }")),
+    }
+}
+
 /// `ext.create_from_template { pkg_id, template_id, title?, params? }` (P3): a new Workspace from a template of the
 /// caller's library; installing a template never creates one.
 pub fn create_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
-    require_may_own(caller)?;
-    let tf = state.library.template(&caller.principal, s(p, "pkg_id")?, s(p, "template_id")?)?;
-    let params = match p.get("params") {
-        None | Some(Value::Null) => serde_json::Map::new(),
-        Some(Value::Object(o)) => o.clone(),
-        Some(_) => return Err(WsError::invalid_op("params must be { <name>: value }")),
+    let tf = state.library.template(library_of(caller)?, s(p, "pkg_id")?, s(p, "template_id")?)?;
+    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &tf, &template_params(p)?)?;
+    out["pkg_id"] = p["pkg_id"].clone();
+    Ok(out)
+}
+
+/// `ext.add_from_template { workspace_id, pkg_id, template_id, parent_id, id_seed?, title?, params? }`: the Surfaces of a
+/// template of the caller's library added under `parent_id` of an existing Workspace (README “Workspace templates”).
+pub fn add_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let tf = state.library.template(library_of(caller)?, s(p, "pkg_id")?, s(p, "template_id")?)?;
+    let seed = match p.get("id_seed") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or_else(|| WsError::invalid_op("id_seed must be a string of 1…64 bytes"))?),
     };
-    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &tf, &params)?;
+    let params = template_params(p)?;
+    let mut out = state.with_ws(s(p, "workspace_id")?, |ws| ws.template_add(caller, &tf, s(p, "parent_id")?, seed, p.get("title").and_then(Value::as_str), &params))?;
     out["pkg_id"] = p["pkg_id"].clone();
     Ok(out)
 }
@@ -251,7 +281,7 @@ fn is_package_name(s: &str) -> bool {
 
 /// `ext.import { workspace_id, folder_id?, items: [{ pkg_id, ident }] }`: same-Zone, from the caller's library.
 pub fn import(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
-    require_may_own(caller)?;
+    let library = library_of(caller)?;
     let items = p.get("items").and_then(Value::as_array).filter(|i| !i.is_empty() && i.len() <= 64).ok_or_else(|| WsError::invalid_op("items: 1…64 { pkg_id, ident }"))?;
     let mut by_pkg: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for it in items {
@@ -260,7 +290,7 @@ pub fn import(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Val
     // what the items build on comes from the same package, once (P1, Q16)
     let mut controls = Vec::new();
     for (pkg, idents) in by_pkg {
-        for c in state.library.controls(&caller.principal, &pkg, Some(&idents), true)? {
+        for c in state.library.controls(library, &pkg, Some(&idents), true)? {
             let files = state.library.sources(&c)?;
             controls.push((c, files));
         }
@@ -284,7 +314,7 @@ pub fn import(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Val
 /// Q30): rebuild each definition from the version of its package in the caller's library (`pkg_id`, else its
 /// `provenance.pkg_id`), with the definitions of the same package it builds on, dependencies first.
 pub fn upgrade(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
-    require_may_own(caller)?;
+    let library = library_of(caller)?;
     let workspace = s(p, "workspace_id")?.to_string();
     let items = p.get("items").and_then(Value::as_array).filter(|i| !i.is_empty() && i.len() <= 64).ok_or_else(|| WsError::invalid_op("items: 1…64 { def_entity_id, pkg_id? }"))?;
     let mut opts = opts(p)?;
@@ -306,7 +336,7 @@ pub fn upgrade(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Va
         }
         let mut inputs = Vec::new();
         for (pkg, idents) in by_pkg {
-            for c in state.library.controls(&caller.principal, &pkg, Some(&idents), true)? {
+            for c in state.library.controls(library, &pkg, Some(&idents), true)? {
                 let files = state.library.sources(&c)?;
                 let incoming = files.iter().map(|f| IncomingFile::Object { name: f.name.clone(), obj_id: f.obj_id.clone() }).collect();
                 let staged: Vec<SourceFile> = ws.ext_stage_files(caller, incoming, max, opts.dry_run)?;
@@ -322,23 +352,22 @@ pub fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller)
     match method {
         "ext.export" => state.with_ws(s(p, "workspace_id")?, |ws| ws.ext_export(caller, &strings(p, "entity_ids")?, p.get("purpose").and_then(Value::as_str).unwrap_or("package"))),
         "ext.list_library" => {
-            require_may_own(caller)?;
-            state.library.list(&caller.principal)
+            let owner = library_of(caller)?;
+            let mut out = state.library.list(owner)?;
+            out["owner"] = json!(owner);
+            Ok(out)
         }
-        "ext.uninstall" => {
-            require_may_own(caller)?;
-            state.library.uninstall(&caller.principal, s(p, "pkg_id")?)
-        }
+        "ext.uninstall" => state.library.uninstall(library_to_change(caller)?, s(p, "pkg_id")?),
         "ext.library_bundle" => {
-            require_may_own(caller)?;
             let idents = p.get("idents").map(|_| strings(p, "idents")).transpose()?;
-            state.library.bundle(&caller.principal, s(p, "pkg_id")?, idents.as_deref())
+            state.library.bundle(library_of(caller)?, s(p, "pkg_id")?, idents.as_deref())
         }
         "ext.import" => import(state, p, caller),
         "ext.pack" => pack(state, p, caller),
         "ext.upgrade" => upgrade(state, p, caller),
         "ext.export_template" => export_template(state, p, caller),
         "ext.create_from_template" => create_from_template(state, p, caller),
+        "ext.add_from_template" => add_from_template(state, p, caller),
         _ => Err(WsError::new(Code::InvalidOperation, crate::UNKNOWN_METHOD)),
     }
 }

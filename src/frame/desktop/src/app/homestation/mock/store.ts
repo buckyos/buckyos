@@ -42,6 +42,7 @@ import type {
   StreamChange,
   SyncStatus,
   TermsAcceptance,
+  ThreadFollow,
   TopicView,
   VersionInfo,
   WrappedBody,
@@ -64,6 +65,8 @@ export interface StoreScenario {
   noThreads?: boolean
   /** The user has no Agent: Threads match keywords only (K8 `keyword_only`). */
   keywordOnly?: boolean
+  /** The seeded Thread is already handed to the Agent and has an issue (pictorial C3). */
+  followed?: boolean
 }
 
 const PAGE_SIZE = 8
@@ -84,7 +87,7 @@ function sleep(ms: number) {
 
 export function parseScenario(search: string): StoreScenario {
   const values = new URLSearchParams(search).getAll('scenario').flatMap(value => value.split(','))
-  return { empty: values.includes('empty'), error: values.includes('error'), publishFail: values.includes('publish-fail'), termsPending: values.includes('terms'), noThreads: values.includes('no-threads'), keywordOnly: values.includes('keyword-only') }
+  return { empty: values.includes('empty'), error: values.includes('error'), publishFail: values.includes('publish-fail'), termsPending: values.includes('terms'), noThreads: values.includes('no-threads'), keywordOnly: values.includes('keyword-only'), followed: values.includes('followed') }
 }
 
 let storeCounter = 0
@@ -92,7 +95,7 @@ let storeCounter = 0
 export function createHomeStationStore(scenario: StoreScenario = { empty: false, error: false, publishFail: false }): HomeStationStore {
   const startedAt = Date.now()
   const db = seedDatabase(startedAt, { empty: scenario.empty })
-  const threadMock = createThreadMock(db, { keywordOnly: !!scenario.keywordOnly, seedThread: !scenario.empty && !scenario.noThreads })
+  const threadMock = createThreadMock(db, { keywordOnly: !!scenario.keywordOnly, seedThread: !scenario.empty && !scenario.noThreads, followed: !!scenario.followed })
   const id = `hs-${++storeCounter}`
   registerNetworkMockHost({
     people: () => [...db.identities.values()]
@@ -1402,6 +1405,13 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       emit('threads')
       await delay()
     },
+    async setThreadFollow(threadId: string, follow: Omit<ThreadFollow, 'since'> | null) {
+      await delay()
+      const thread = threadMock.setFollow(threadId, follow)
+      emit('threads')
+      return thread
+    },
+    async markOpened() {},
 
     async setMuteRule(rule: MuteRule, on: boolean): Promise<void> {
       const same = (candidate: MuteRule) => candidate.kind === rule.kind && (candidate.kind === 'person' ? candidate.did === (rule as Extract<MuteRule, { kind: 'person' }>).did : candidate.groupId === (rule as Extract<MuteRule, { kind: 'group' }>).groupId)

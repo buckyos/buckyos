@@ -1017,7 +1017,7 @@ HomeStation 新开只读路由 `/home/<user>/garden/<AppInstanceId>/…`，挂�
 | V6 | `share_target` 允许附全文（430 KB）；空的话被拒（`commentEmpty`）；发出的是 `post` + `link` 卡片（标题、截到 200 字的摘要、封面、原文链接、`source.name`），不带 `wraps` |
 | V8 | 只验了管道：`events.put` 写的事件出现在花园的 `events.json`，成员换成文章 id、标题、来源和“增加了什么”。模型发现关联没验到：这批 Hacker News 文章之间没有关系 |
 | V9 | `hs-scan` 的 token 记在 HomeStation Goal 的 `usage.jsonl`；没有积压时 HomeStation Goal 一次也没被唤醒 |
-| V7 | 进行中：本机起一个 RSS 替身，HomeStation 关注后停掉它，`sources.list` 给出 `failingSince`，`hs-sources` 看到 1 个来源、还不到 6 小时。满 6 小时后的通知结果见下文补记 |
+| V7 | 6 小时部分通过：本机起一个 RSS 替身，HomeStation 关注后停掉它，`sources.list` 给出 `failingSince`。11-30 02:00 的 `hs-sources` 还是 0 个超 6 小时；02:30 那次报 1 个“failing for 6h”（地址和错误都在）；02:35 HomeStation Goal 发出一条通知（`notify.list`：category `agent`，标题“HomeStation cannot fetch 192.168.1.8 …”，正文说会自己重试、来源页有地址和错误，链接 `/homestation`），已投递到 devtest（native，ok）。恢复后不再提示、3 天唤醒没验 |
 | V10 | VM 303（charlie）：换 `product.json` 为 lite，换 node_daemon、control_panel、scheduler、homestation、nfs_server；用 charlie 的主人密钥重签设备文档 `support_container: false`（同 Lite 激活）。charlie 自己的 Deno `script` 花园装上，以原生 Deno 进程运行（只给 `--allow-net --allow-env` 和包、data、cache、log 的读），浏览器能打开、能读 HomeStation 读取接口给的内容；匿名去登录页。别人的（owner 是 alice）被拒，说明是 `product_foreign_script_app`；Python 入口被拒，`product_script_not_deno` |
 | 建花园 | 发 `CREATE_GARDEN_REQUEST`：Agent 加了 Solidot、建了 `garden-tech` 并安装（Agent 可以替主人装 owner 是主人的 App）、授权两个来源、默认只有主人能看；浏览器里主人看到 16 篇科技文章。但 Work 以 failed 结束：容器里开发 Zone 的域名解析到 127.0.0.1，打不开花园。花费约 312 万 token（Work 290 万，36 轮） |
 
@@ -1039,7 +1039,7 @@ HomeStation 新开只读路由 `/home/<user>/garden/<AppInstanceId>/…`，挂�
 
 **还没验**
 
-- V7 的通知（满 6 小时）和 3 天唤醒。
+- V7 的恢复后不再提示、3 天唤醒（来源 11-29 晚上 8 点多开始失败，满 3 天要到 12-02 晚上）。
 - V8 的模型关联。
 - 有窗口的浏览器以外的平台。
 - 真机 Lite（Windows / macOS 安装包）。

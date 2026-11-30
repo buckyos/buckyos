@@ -1,10 +1,17 @@
+import gzip
+import hashlib
 import importlib.util
+import io
 import json
+import shutil
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "finish_agent_tools_copy.py"
+PAPER = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "paper"
 
 
 def _load():
@@ -58,6 +65,78 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             directory = self._copy(temporary, {"linkedom": "npm:linkedom@0.18.12"})
             self.assertNotEqual(module.finish(directory, "/bin/false"), 0)
             self.assertEqual(json.loads((directory / "deno.json").read_text(encoding="utf-8"))["imports"]["linkedom"], "npm:linkedom@0.18.12")
+
+
+    def _package(self, directory: Path, snapshot: bytes = b'{"format":"aiws-template/1"}\n') -> Path:
+        source = directory / "aiws-packages" / "demo"
+        (source / "templates" / "board" / "objects").mkdir(parents=True)
+        files = {"snapshot.json": snapshot, "objects/abc.jobj": b'{"x":1}'}
+        for name, data in files.items():
+            (source / "templates" / "board" / name).write_bytes(data)
+        listed = sorted([name, hashlib.sha256(data).hexdigest()] for name, data in files.items())
+        digest = "sha256:" + hashlib.sha256(json.dumps(listed, separators=(",", ":")).encode()).hexdigest()
+        manifest = {"manifest_version": 5, "purpose": "aiws", "host_api": {}, "controls": [],
+                    "workspace_templates": [{"id": "board", "title": "Board", "snapshot": "templates/board/snapshot.json", "digest": digest}]}
+        (source / "aiws-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (source / "app.json").write_text(json.dumps({"name": "demo", "version": "1.2.3", "owner": "did:bns:buckyos"}), encoding="utf-8")
+        (source / "make.ts").write_text("// the generator stays out\n", encoding="utf-8")
+        return source
+
+    @staticmethod
+    def _read_pikg(path: Path) -> tuple[dict, dict, dict[str, bytes]]:
+        with zipfile.ZipFile(path) as archive:
+            app_doc = json.loads(archive.read("APPDOC.json"))
+            meta = json.loads(archive.read("PACKAGE_META.json"))
+            payload = archive.read("aiws.tar.gz")
+        (digest, entry), = meta["content_index"].items()
+        assert digest == entry["digest"] == "sha256:" + hashlib.sha256(payload).hexdigest() and entry["size"] == len(payload), meta
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(payload))) as tar:
+            files = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+        return app_doc, meta, files
+
+    def test_aiws_package_sources_become_pikg_files(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = self._copy(temporary, {})
+            source = self._package(directory)
+            self.assertEqual(module.finish(directory, "/nonexistent/deno"), 0)
+            self.assertFalse(source.exists())
+            pikg = directory / "aiws-packages" / "demo-1.2.3.pikg"
+            app_doc, meta, files = self._read_pikg(pikg)
+            self.assertEqual((app_doc["app_type"], app_doc["did"], app_doc["version"], list(app_doc["pkg_list"])), ("aiws", "did:bns:demo.buckyos", "1.2.3", ["aiws"]))
+            canonical = json.dumps(app_doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            self.assertEqual(meta["app_doc_id"], "appdoc:" + hashlib.sha256(canonical).hexdigest())
+            self.assertEqual(app_doc["pkg_list"]["aiws"]["pkg_id"], "all.aiws.demo.buckyos.bns.did#1.2.3")
+            # the bundle and nothing else of the source
+            self.assertEqual(sorted(files), ["aiws-manifest.json", "templates/board/objects/abc.jobj", "templates/board/snapshot.json"])
+
+    def test_a_template_changed_without_its_digest_fails_the_copy(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = self._copy(temporary, {})
+            source = self._package(directory)
+            (source / "templates" / "board" / "snapshot.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(module.finish(directory, "/nonexistent/deno"), 2)
+            self.assertFalse((directory / "aiws-packages" / "demo-1.2.3.pikg").exists())
+
+    def test_the_paper_package_packs(self) -> None:
+        module = _load()
+        app = json.loads((PAPER / "app.json").read_text(encoding="utf-8"))
+        pkg_id, pikg = module.pack_aiws(app, module._bundle(PAPER), 1796000000)
+        self.assertEqual(pkg_id, "paper.buckyos.bns.did")
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "paper.pikg"
+            path.write_bytes(pikg)
+            app_doc, _, files = self._read_pikg(path)
+        self.assertEqual(app_doc["version"], app["version"])
+        manifest = json.loads(files["aiws-manifest.json"])
+        templates = {t["id"]: t for t in manifest["workspace_templates"]}
+        self.assertEqual(sorted(templates), ["morning", "season"])
+        self.assertEqual({t["meta"]["mode"] for t in templates.values()}, {"issue", "living"})
+        for t in templates.values():
+            self.assertEqual(t["meta"]["kind"], "reading")
+            self.assertLessEqual(len(json.dumps(t["meta"], ensure_ascii=False, separators=(",", ":")).encode()), 4096)
+            self.assertIn(f"templates/{t['id']}/snapshot.json", files)
 
 
 if __name__ == "__main__":

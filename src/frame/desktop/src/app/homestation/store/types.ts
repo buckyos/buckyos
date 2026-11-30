@@ -38,6 +38,7 @@ import type {
   TermsAcceptance,
   Thread,
   ThreadDetail,
+  ThreadFollow,
   ThreadDraft,
   ThreadPage,
   ThreadSummary,
@@ -196,6 +197,10 @@ export interface HomeStationStore {
   deleteThread(id: string): Promise<void>
   /** “Not relevant”: out of the list, and a negative example for its rules. */
   removeThreadItem(id: string, objId: ObjId): Promise<void>
+  /** Hands the Thread to the Agent (`threads.set_follow`), replacing the whole setting; null stops following. */
+  setThreadFollow(id: string, follow: Omit<ThreadFollow, 'since'> | null): Promise<Thread>
+  /** The owner opened an item (its detail): HomeStation keeps the first time, so the Agent knows what is unread. */
+  markOpened(objId: ObjId): Promise<void>
 
   setMuteRule(rule: MuteRule, on: boolean): Promise<void>
   setFilterRule(rule: FilterRule): Promise<void>

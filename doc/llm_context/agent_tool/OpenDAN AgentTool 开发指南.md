@@ -463,6 +463,7 @@ shell 的环境由两部分组成：runtime 配置的 `env`，以及宿主注入
 | `OPENDAN_SESSION_ID` / `OPENDAN_TRACE_ID` / `OPENDAN_RUNTIME_ID` | 标识 |
 | `OPENDAN_AGENT_ROOT` | 有 Agent RootFS 时注入 |
 | `OPENDAN_INPUT_QUEUE` | 有输入队列时注入 |
+| `OPENDAN_GOAL_ID` | Goal Session 注入它的 Goal（与 Goal 的作业相同） |
 | `BUCKYOS_APPCLIENT_SESSION_TOKEN` | 宿主进程有该变量时透传 |
 
 `agent_tool` CLI 目前仍按 `OPENDAN_AGENT_ROOT` + `OPENDAN_SESSION_ID` 推导 session 目录，尚未读取 `OPENDAN_SESSION_DIR` / `OPENDAN_INPUT_QUEUE`。

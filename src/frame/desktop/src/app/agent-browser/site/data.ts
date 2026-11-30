@@ -30,6 +30,9 @@ export interface SpiderSource {
   job: string
   state: SourceState
   note: string | null
+  /** Who added it: `goal:<goal_id>` when a goal of an Agent did, for what `added_for` says (a topic it follows). */
+  added_by: string
+  added_for: string | null
 }
 
 export interface Upgrade {
@@ -114,6 +117,8 @@ function parseSpider(value: unknown): Spider | null {
     job: text(item.job),
     state: item.state === 'preparing' || item.state === 'paused' || item.state === 'failed' ? item.state : 'active',
     note: text(item.note) || null,
+    added_by: text(item.added_by),
+    added_for: text(item.added_for) || null,
   }))
   const upgrades = (Array.isArray(value.upgrades) ? value.upgrades : []).filter(isRecord).filter((item) => typeof item.id === 'string' && item.id).map((item): Upgrade => ({
     id: item.id as string,

@@ -37,7 +37,7 @@ agent-session goal revise <goal_id> --expected-revision <n> --objective "<its wh
 agent-session goal post <goal_id> --msg "The owner removed the source <Source>; its job and its package are gone."
 ```
 
-`site source rm` takes it out of every garden too. What HomeStation took in stays there; a rule that sends only it to the Feed (`site rules ls --list feed`) goes with it: `site rules rm <id>`. A maintainer that is another Agent's goal: only `site source rm`, and tell the owner that the other Agent's goal still has the job.
+`site source rm` takes it out of every garden too. A source `site source list` shows as added by `goal:<id>` (a goal that follows a topic added it, for what `added_for` says): also `agent-session goal post <id> --msg "The owner removed the source <Source>; do not add it again."`. What HomeStation took in stays there; a rule that sends only it to the Feed (`site rules ls --list feed`) goes with it: `site rules rm <id>`. A maintainer that is another Agent's goal: only `site source rm`, and tell the owner that the other Agent's goal still has the job.
 
 #### Small changes
 

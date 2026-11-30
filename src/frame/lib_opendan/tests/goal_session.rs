@@ -1911,6 +1911,30 @@ async fn a_workspace_lost_mid_activation_closes_it_as_failed() {
     h.shutdown().await;
 }
 
+/// A Goal Session's shell names its Goal in `OPENDAN_GOAL_ID`, as the
+/// Goal's jobs do: the manuals build paths and keys from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_sessions_shell_knows_its_goal() {
+    let env = Env::new();
+    let seen = Arc::new(std::sync::Mutex::new(None::<String>));
+    let out = seen.clone();
+    let llm = ScriptedLlm::new(move |req, _| {
+        if let Some(result) = this_result(req, "c1") {
+            *out.lock().unwrap() = Some(result);
+            return no_action();
+        }
+        tool_call("c1", "shell", json!({ "command": "echo \"goal=[$OPENDAN_GOAL_ID]\"" }))
+    });
+    let h = hosted(&env, llm);
+    let mut req = goal_req("look after the notes");
+    req.schedule.start_on_create = true;
+    let g = h.agent.goals().create(&req, &owner()).await.unwrap();
+    h.until("the activation", |h| !h.activations(&g.goal_id).is_empty()).await;
+    let result = seen.lock().unwrap().clone().expect("the shell ran");
+    assert!(result.contains(&format!("goal=[{}]", g.goal_id)), "{result}");
+    h.shutdown().await;
+}
+
 // ---- the gate of run opportunities (TODO H, architecture §12.1.1) ------
 
 fn schedule_of(h: &Hosted, id: &str) -> GoalSchedule {
@@ -3353,6 +3377,44 @@ async fn the_self_improvement_goal_is_seeded_and_takes_over() {
     h.shutdown().await;
 }
 
+/// TG3 (ai-topic-goal-pictorial-todo): a HomeStation Goal seeded by an older
+/// policy is rewritten to the one with `topics` — its definition, the goal
+/// skill handed over, the Topic job installed beside the scan — and keeps its
+/// budget and the scan job it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_homestation_goal_takes_up_topics_at_the_new_policy() {
+    use libopendan::host::maintenance::{homestation_create, seed_homestation};
+    let env = Env::new();
+    for (dir, id) in [("hs_scan", "hs-scan"), ("topic_scan", "topic-scan")] {
+        let job = env.agent_root.join("goal_jobs").join(dir);
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join("job.json"), format!(r#"{{ "id": "{id}", "command": ["sh", "{{dir}}/run.sh"], "every_secs": 900 }}"#)).unwrap();
+        std::fs::write(job.join("run.sh"), "echo '{\"summary\": \"looked\"}'\n").unwrap();
+    }
+    let h = hosted(&env, ScriptedLlm::new(|_, _| no_action()));
+    let mut old = homestation_create(AGENT);
+    old.objective = "Keep the owner's HomeStation Inbox sorted. Duties: `scan`.".into();
+    old.initial_skills.retain(|k| k.name != "topic_desk");
+    old.budget.period.max_total_tokens = Some(3_000_000);
+    let mut ext: OpendanGoalExtension = serde_json::from_value(old.extensions[OPENDAN_EXTENSION].clone()).unwrap();
+    ext.policy_version = 1;
+    old.extensions.insert(OPENDAN_EXTENSION.into(), serde_json::to_value(&ext).unwrap());
+    let g = h.agent.goals().create(&old, &owner()).await.unwrap();
+    let seeded = seed_homestation(h.agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    assert_eq!(seeded.goal_id, g.goal_id);
+    assert_eq!(seeded.opendan().unwrap().policy_version, HOMESTATION_POLICY_VERSION);
+    assert!(seeded.objective.contains("`topics`") && seeded.objective.contains("topic_desk"), "{}", seeded.objective);
+    let names: Vec<&str> = seeded.initial_skills.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, vec!["inbox_scan", "topic_desk", "goal_upkeep"]);
+    assert_eq!(seeded.budget.period.max_total_tokens, Some(3_000_000), "the owner's budget stays");
+    let mut jobs: Vec<String> = h.agent.goals().jobs(&g.goal_id).await.unwrap().into_iter().map(|j| j.job.job_id).collect();
+    jobs.sort();
+    assert_eq!(jobs, vec!["hs-scan", "topic-scan"]);
+    let again = seed_homestation(h.agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    assert_eq!(again.revision, seeded.revision, "the same policy revises nothing");
+    h.shutdown().await;
+}
+
 /// OG3: the HomeStation Goal lives in the owner's main Agent: seeded there
 /// with the package's check and scan job; archived, with the reason, once
 /// another Agent is the main one, and reopened when this one is again; one
@@ -3392,7 +3454,7 @@ async fn the_homestation_goal_follows_the_main_agent() {
     assert_eq!(g.idempotency_key.as_deref(), Some(BUILTIN_HOMESTATION_KEY));
     assert_eq!(g.schedule.check.as_ref().unwrap().source, "package:goal_checks/homestation.ts");
     let names: Vec<&str> = g.initial_skills.iter().map(|k| k.name.as_str()).collect();
-    assert_eq!(names, vec!["inbox_scan", "goal_upkeep"]);
+    assert_eq!(names, vec!["inbox_scan", "topic_desk", "goal_upkeep"]);
     let jobs = h.agent.goals().jobs(&g.goal_id).await.unwrap();
     assert_eq!(jobs.len(), 1);
     let scan = &jobs[0].job;

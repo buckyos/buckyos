@@ -1494,7 +1494,7 @@ impl Workspace {
 
     /// The folder builds go to: `folder_id`, or `data/extensions` (created by the build when missing — the op is
     /// returned to go into the same Commit).
-    fn ext_folder(&self, now: &str, folder_id: Option<&str>) -> WsResult<(String, Option<Value>)> {
+    pub(crate) fn ext_folder(&self, now: &str, folder_id: Option<&str>) -> WsResult<(String, Option<Value>)> {
         let ctx = self.ctx(now);
         if let Some(id) = folder_id {
             let e = ctx.entity(id)?.filter(|e| e.alive()).ok_or_else(|| WsError::not_found(format!("folder {id} not found")))?;
@@ -1518,7 +1518,7 @@ impl Workspace {
     }
 
     /// The live definition of `ident` in `folder`.
-    fn ext_existing(&self, now: &str, folder: &str, ident: &str) -> WsResult<Option<EntityRow>> {
+    pub(crate) fn ext_existing(&self, now: &str, folder: &str, ident: &str) -> WsResult<Option<EntityRow>> {
         let ctx = self.ctx(now);
         for edge in ctx.children(folder)? {
             if let Some(e) = ctx.entity(&edge.child_id)?.filter(|e| e.alive()) {

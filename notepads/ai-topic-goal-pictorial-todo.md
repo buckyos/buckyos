@@ -1,6 +1,6 @@
 # AI Topic Goal Session 与画报出版：实施 TODO
 
-2026-11-29 立项 · 代码基线 `d3d09d3df` · 状态：**未实施。owner 已于 2026-11-29 答复 Q1–Q10 和 R1–R3（§10），正文已按答复改写，目前没有待裁决的问题**
+2026-11-29 立项 · 代码基线 `d3d09d3df` · 状态：**2026-11-30 已实施，未提交（§11）。** owner 已于 2026-11-29 答复 Q1–Q10 和 R1–R3（§10）；实施中替 owner 定的 J1–J12 待确认（§11.2）
 
 需求来源：[BuckyOS Spider 开发纪要](<../product/agent_browser/BuckyOS_Spider_CodeAgent_开发纪要.md>)（下称“纪要”）§三.3、§四“画报出版”，[Personal Agent 如何帮用户更好地读互联网](<../product/agent_browser/buckyos的personal agent如何帮用户更好的读互联网.md>)（下称“方向”）§三、§五，以及 owner 2026-11-29 的流程图（§1.1）。
 
@@ -459,4 +459,80 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 ## 11. 实施记录
 
-（实施时按任务编号逐条记录：改了什么、跑了什么、结果、没验什么。）
+2026-11-30 实施，基线 `b637d2a75`（Spider 单已提交为 `048f00bbb`）。**未提交。** 两个仓库都有改动：buckyos 和 buckyos-websdk（`cli/modules/aiws.ts`、`src/aiws_*.ts`、`src/aiworkspace_client.ts`、`src/xllm/*`、`dist/`）。websdk 要先推，buckyos 里的 CLI 分发包才能用上新子命令。
+
+### 11.1 逐条记录
+
+| 任务 | 改了什么 | 验证 |
+| --- | --- | --- |
+| S0-2 | 本机 Zone、Chromium 390×844 实测 flow / free，见 11.3 的结论。测试工作区 `ws_2611tv1p`（版式）、`ws_26119lsg`（按路径授权）保留 | 截图和用例在当天会话的 scratchpad，结论写进了模板（AW4）和 `topic_desk` |
+| S0-3 | AIWS README（`ext.add_from_template`、模板 `meta`、Agent 的库）、`doc/workspace/kernel/12-接口治理与验收.md`、`doc/workspace/hello-controls/README.md`；HomeStation 协议文档（`thread.follow`、`threads.set_follow`、`inbox.search`、`reading.list since`、`reading.opened`、白名单）、Durable Data Schema 的 settings 一行；Personal Site Protocol §5.7（`site capture`、`_found`、`added_for`）；Agent State Protocol §9.7（HomeStation Goal 的 `topics`）、§9.9（Goal 会话也有 `OPENDAN_GOAL_ID`）；`doc/llm_context/local_llm_context_protocol.md` 与 `product/xllm/PRD.md`（`--web-search`） | 文档 |
+| AW1 | `ext.add_from_template`：`store/src/template.rs` `Workspace::template_add`（快照转 `entity.create` 等 op、按 `clone_id(id_seed, old)` 重映射、按调用方权限判、一次提交），`server/src/ext.rs`、`methods.rs`；模板条目 `meta`（≤4 KiB，`schemas/template.schema.json`、导出、校验、`ext.list_library`）。返回 `root_id`、`roots`、`ids`、`created`；同一种子再调不写；那张画布已删时多 `deleted: true` | `server/tests/ext.rs` `templates_added_into_existing_workspaces` |
+| AW1+ | Agent 的模板库就是主人的库（所有库操作用 `caller.owner_principal()`，`ext.list_library` 多 `owner`；只读 Agent 不能装卸）；`own_binding` 认主人的桶，CLI `library install` 上传到 `user/aiworkspace/<owner>/exports` | `an_agents_library_is_its_owners` |
+| AW2 | websdk：`aiws ws-ensure`、`new`（`--folder` / `--canvas [--layout]`）、`add`（`--richtext` / `--text` / `--asset`，`--after` / `--at`，`--title` 同时给数据起名）、`notes`（`--since`）、`rm`（块 / 画布连内容文件夹 / 画布文件夹）、`template create --workspace --parent --seed`（输出 `ids`、`path`、`url`）；`text append|replace|rm` 接受块 id，`text replace --all`；`acl-edit set|rm` 对画布和画布文件夹连带内容文件夹（返回 `linked`）；`aiws_ext.ts` 认模板 `meta`。顺手修了 `acl-edit publish|unpublish <路径>` 读错 `doc.resolve` 字段的既有缺陷 | `cli/tests` 193 条、jest `tests/aiws_*` 91 条；对独立起的 aiworkspace 后端实跑了每个子命令 |
+| AW3 | 本机 Zone 见 11.4 | — |
+| AW4 | 画报模板包 `paper.buckyos.bns.did` 0.1.0：源码 `src/tools/buckyos-agent/aiws-packages/paper/`（`make.ts` 起独立 aiworkspace 建画布并导出，输出确定），`finish_agent_tools_copy.py` 用标准库打成分发副本里的 `aiws-packages/paper-0.1.0.pikg`。`morning`（参数 `topic`、`date`、`edition`；块 `hd`、`lead`、`s1-title`…`s3-title`、`s1-i1`…`s3-i3`、`analysis`）、`season`（参数 `topic`；块 `hd`、`latest`、`u1-title`、`u1-i1`、`u1-i2`，新的更新在上）。`meta` 写 `kind`、`mode`、`roles`。说明在 `goal_skills/topic_desk/references/paper.md` | `tools/tests/test_finish_agent_tools_copy.py` 新增 3 例（tools 测试 152 全过）；`buckyos pikg info` valid；独立后端上装、升级、同种子两次只一张、填满一期、season 更新两次、手机 390 宽截图 |
+| FD1 | `site capture <url> [--file] [--tags] [--no-translate]`（`lib/site/capture.ts`）：正文定位 `mainElement`（`extract.ts`）、付费墙和登录墙按 `auth` 拒收、取不到正文以 `program` 失败并提示用 `agent-browser` 取了再给 `--file`；保留来源 `_found`（索引 `_data/feed/_found.json` ≤100 条，清理同来源）；重复收同一网址：没变不写、新标签出新版本、原文变了重做；已属某来源的文章不动 | `deno test -A lib/ commands/` 169 条；5 张 fixture 网页 |
+| FD2 | `agent_tool xllm --web-search`（`TaskOverrides.web_search`）：先 `route.resolve` 看路由到的模型能不能搜，不能就报 `unsupported_operation`，不让 AICC 换模型；提示词加一行要求写出所依据网页的完整网址。websdk 的 xllm TS 移植对等加了选项。手册 `cmd_skills/xllm` 加“Web search”一节 | `cargo test -p agent_tool` 375 条（`grep_tool` 3 条因本机没有 `rg` 失败）；websdk jest xllm 306 条 |
+| FD3 | `site source put --for <Topic> --goal <goal_id>`：`added_for`（`note` 已是接入失败的原因，没有复用）；`site source list` / `site status` 带出；Desktop「Agent 浏览器」来源列表和详情标“Agent 为“X”加的” | `packages_test.ts`；agent-browser e2e 4 个 spec |
+| HS1 | Thread 页 `thread/FollowSection.tsx`：持续跟进单页（每天几点出一期 / 有进展就更新同一张、补充偏好）、跟进中的显示（出刊方式、最新一期链接）、修改、停止跟进（确认、说明已有画报保留）、没有 Agent 时的说明；Mock 场景 `?scenario=followed`；`src/i18n/homestation-follow.ts` + 8 种语言 | `homestation.threads.spec.ts` 13/13（新 4 例）；真实 Zone 见 11.4 |
+| HS2 | `Thread.follow` 有类型（校验：数字 5 段 cron、IANA 形状的时区、多余字段拒收）；`threads.set_follow`（整体替换 / `patch: {paper, last}`，停止后补丁报 `notFollowed`）；`inbox.search`；`reading.list` 加 `since`，`meta` 带 `admitted_at`、`opened_at`；新 `reading.opened`（Desktop 打开详情时记）；Agent 白名单加 `threads.draft`、`threads.create`、`threads.set_follow`、`inbox.search` | `cargo test -p homestation`（含带 `topic:` 标签的 `capture.put` 被 `tags_any` 规则收进 Thread） |
+| TG1 | goal skill `topic_desk`（英文，含完整的出一期命令样例和收尾清单）+ `references/paper.md` | `--lib skills`、websdk skill lint |
+| TG2 | 作业 `goal_jobs/topic_scan/`（每 15 分钟，不推理；`cron.ts` 按 IANA 时区算出刊时刻；`buckyos aiws notes` 数新评论；附 `material.ts`、`search.mjs`、`page.mjs` 给 Goal 用）；检查脚本 `topics` 部分（到期的一期、一直用一张的新进展、新评论；一次只给一个理由；没完成的再唤醒一次；迟了记错过、不补） | Deno 32 条 |
+| TG3 | 播种：`HOMESTATION_JOBS` 加 `topic_scan`，skills 加 `topic_desk`，objective / 约束加 `topics`，`HOMESTATION_POLICY_VERSION` = 2。另修既有缺陷：Goal 会话的环境没有 `OPENDAN_GOAL_ID`（`spider_ops`、`inbox_scan` 里的 `$OPENDAN_GOAL_ID` 展开为空） | `--test goal_session` 59、`--test goal_jobs` 14 等 |
+| TG4 | 回放 `a_topic_issue_comes_out_when_there_is_material`、`a_topic_issue_with_nothing_new_is_skipped`：HomeStation 桩 + `buckyos aiws` / `agent-browser` / `xllm --web-search` / `site capture` 桩，用包里真实的 `paper.md` | 见 11.4 |
+| MN1 | `topic_desk`；`goal_delivery`（AIWS 交付物不再要求先开 Work）；`aiworkspace_template_dev`（`content.md`、`controls.md`、`sharing.md`）；`ui_core`（“持续看某件事 / 要一份报”）；`inbox_scan`（`topic:` 规则不收窄）；`opendan_agent_dev/references/authoring.md`；`reading_sources`、`browser/references/reading.md`（删 Goal 加的来源时告诉那个 Goal）；`spider_ops`（`added_for`）；`src/tools/buckyos-agent/readme.md` | 手册 lint |
+| MN2 | AGENTS.md 的 AIWS、Spider/HomeStation、Goal 三行 | — |
+
+### 11.2 替 owner 定的、待确认
+
+| 编号 | 事项 | 怎么定的 |
+| --- | --- | --- |
+| J1 | 按 Topic 文件夹分享时，画布的内容在 `/data/canvas-content/<每期>`，不在文件夹下，朋友看得到画布、看不到内容（S0-2） | 沿用权限 PRD“画布授权写两行”：CLI `acl-edit` 对画布文件夹连带下面每期的内容文件夹；新出的一期由 Goal 再 set 一次（`topic_desk`）。没有改服务端的判定规则（S0-2 建议过“内容文件夹跟着画布的权限走”）。Desktop 的规则编辑器对文件夹还不连带 |
+| J2 | flow 画布不能手写墨迹、不能贴便签 | 画报用 flow（S0-2：free 在手机上第一次打开缩到看不清，Agent 还要算坐标）；V1 的“圈画”第一期用选中文字评论代替。要手写得另开 AIWS 需求 |
+| J3 | Agent 的模板库 | 就是主人的库（同 R16：Agent 没被单独配置时按主人判定）。只读 Agent 不能装卸；Agent 的 `ws.import` / 带桶的资产导入也改为用主人的 exports 桶 |
+| J4 | “为哪个 Topic 加的” | 新字段 `added_for`（`--for`），不复用 `note`；`site source put --goal`（Goal 会话补了 `OPENDAN_GOAL_ID` 后可省） |
+| J5 | `site capture` 收到的页面已经是某个来源的文章 | 不动它、不加 `topic:` 标签（改它的版本会和来源作业冲突）；Goal 用 `reading.list` / `inbox.search` 找 |
+| J6 | 模型自带搜索 | xllm 先问 AICC 路由到哪个模型，不能搜就报错，不让 AICC 换模型；网址只靠提示词要求写在回答里（AICC 不回传引用） |
+| J7 | `follow` 的校验 | cron 只收数字 5 段；时区只查形状；`last.url` 可选；修改设置时保留原时区 |
+| J8 | “没看过”的依据 | 新方法 `reading.opened`，Desktop 打开详情时记；以前只有“关注补看”里打开才记 |
+| J9 | Topic 的位置与 Goal 的工作文件 | Topic 在 AIWS 里的文件夹 id 就是 Thread id（`follow.paper.folder` 存 id）；`TOPIC.md`、`issues/`、`log.jsonl` 放在 `topic-scan` 作业的 `data/topics/`（Goal 会话的目录随 epoch 变），删这个作业会删掉它们 |
+| J10 | 出刊时刻的精度 | 一次 Activation 一个 Topic；检查每 30 分钟一次，所以出刊最多晚 30 分钟；超过 2 小时记错过。预算没改（每次 30 万、24 小时 200 万） |
+| J11 | 模板 | 文字和占位用英文（Agent 全部替换成主人的语言）；一条新闻是一段（加粗标题加换行），不是 H3 加几段：按角色段落替换时重跑不多出段落，段落上的评论也跟得住；season 新的更新在上 |
+| J12 | CLI 细节 | `--param` 一个参数里逗号分隔（CLI 框架不支持重复选项）；`aiws rm` 不要求 `--yes` |
+
+### 11.3 S0-2 结论（摘要）
+
+- 画报一律 `flow`：手机上不横向滚动，正文 15px，图片铺满列宽；free 第一次打开缩到 0.16–0.27，每期都要先放大。
+- flow 上读者能评论整块、选中文字评论；不能墨迹、便签（J2）。删块会连带删数据，评论变成“目标已删除”；改写时保留原句，区间评论能跟过去。
+- `asset.import_object` 直接引用 Spider 的 `cyfile`：不拷贝字节，AIWS 这边的绑定不过期（Spider 那边 181 天）。Spider 的图里有 36×36、96×96 的图标和头像，只选宽 ≥400 的。
+- 按文件夹分享见 J1；朋友界面上评论入口是灰的（只看工作区级能力），已修（`ui/annotationInfo.ts` `commentsIn`）。flow 页图片下约 78px 空白是悬停才显示的文件信息行一直占位，已在 `@media (hover: none)` 里隐藏。
+- 朋友能看到工作日志：提交说明、块和数据的名字里不要出现别的 Topic（写进了 `topic_desk`）。
+
+### 11.4 验证
+
+（真实 Zone 的结果见 11.5。）
+
+- AIWS：`cargo test -p aiworkspace -p aiworkspace-core -p aiworkspace-store -- --test-threads=1`：新用例全过。已知失败 2 条与本单无关：core `apply_log.rs` `recorded_deltas_replay_without_the_planner`（HEAD 就失败，要 `AIWS_REGEN=1` 重录）、store `session.rs` `a_registry_from_before_gets_the_speaking_columns`（旧 fixture）；`activity.rs` 2 条在高负载下启动超时，单独重跑通过。
+- HomeStation：`cargo test -p homestation -- --test-threads=1` 全过。
+- libopendan：`--lib skills` 14、`--lib maintenance` 4、`--test goal_session` 59、`--test goal_jobs` 14、`--test memory_maintenance` 13、`--test tool_session_token`、`--test xagent_cli skills_are` 全过。
+- agent_tool：375 条过（`grep_tool` 3 条因本机没有 `rg`）。
+- buckyos-agent：`deno test -A lib/ commands/` 169 条；Jarvis 包 Deno（检查脚本、`topic_scan`、`hs_scan`、`spider_ops`）32 条；`deno check`、`deno lint`。
+- websdk：`cli/tests` 193、jest `tests/aiws_*` 91、`tests/xllm` 306；`tsc`；`pnpm run build`。`deno lint` 有一条基线失败（`cli/tests/aiws_run_exec_test.ts:190`）。
+- Desktop：`tsc -p tsconfig.app.json`；`homestation.threads.spec.ts` 13/13、aiworkspace 相关 10 个 spec（含 `permissions.spec.ts` 新的朋友评论用例、`flow.spec.ts` 图片下无空白）、agent-browser 4 个 spec。基线就失败的：`datamode.spec.ts:569`（手机树头高度）、homestation `compose:389`、`feed:267`、`feed:306`（手机宽度，`6544202b8` 改 app frame 之后）、`desktop-i18n.spec.ts`（别处的键缺翻译）。
+- tools：`uv run python -m unittest discover -s tools/tests -p 'test_*.py'` 152 条。
+- 真实模型回放（经本机 Zone 的 AICC）：
+
+| 样例 | 结果 | token | 用时 |
+| --- | --- | --- | --- |
+| `a_topic_issue_comes_out_when_there_is_material` | 过：装包、建工作区和文件夹、`template create`、6 次 `text replace`、给 2 条改名、删 9 个用不上的块、2 张图、`cat` 核对、加 `topic:` 规则、写回 `paper` / `last`、一条日志、一条通知；没搜索 | 197,551 | 98 s |
+| `a_topic_issue_with_nothing_new_is_skipped` | 过：搜了一次，`log.jsonl` 记 `skipped` 和原因，没建画布、没通知 | 120,411 | 42 s |
+| `a_scan_backlog_narrows_a_wide_rule`（既有） | 过：检查脚本 `scan` 部分重构后照旧 | 190,217 | 52 s |
+
+### 11.5 真实 Zone（本机 test.buckyos.io）
+
+（进行中）
+
+### 11.6 没做 / 没验
+
+（集成后补）

@@ -1,0 +1,95 @@
+{
+  "manifest_version": 5,
+  "purpose": "aiws",
+  "host_api": {},
+  "controls": [],
+  "workspace_templates": [
+    {
+      "description": "A reading paper for a Topic, a new canvas for every issue (morning or evening): a dateline, a lead, 3–4 sections of 2–5 stories with their pictures, and an analysis.",
+      "digest": "sha256:0a48704807ae3df1a09299af64d23451ae226be9bf7dceda660647a74642e231",
+      "id": "morning",
+      "meta": {
+        "fill": "text replace <ids[\"<role>-d\"]> <role> --file <md> (one Markdown block: a heading, or one paragraph whose lines end in \\)",
+        "kind": "reading",
+        "layout": "flow",
+        "mode": "issue",
+        "picture": "add <root_id> --asset <cyfile:…> --after <ids[story]> --id <unique> (400 px wide or more)",
+        "roles": {
+          "analysis": "**Analysis** (in the reader's language), then what the stories add up to and what to watch next, as one paragraph",
+          "hd": "dateline, one plain line (no italics: CJK has none): date and time, edition, how many stories from how many sources",
+          "lead": "the lead: 2–3 sentences on what matters most in this issue; an answer to a question a reader left",
+          "s1-i1": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s1-i2": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s1-i3": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s1-title": "section 1 title: a heading of a few words",
+          "s2-i1": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s2-i2": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s2-i3": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s2-title": "section 2 title: a heading of a few words",
+          "s3-i1": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s3-i2": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s3-i3": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "s3-title": "section 3 title: a heading of a few words"
+        },
+        "sections": "3–4 sections of 2–5 stories; remove unused Blocks, add more after the last story of a section",
+        "unused": "rm <ids[role]>",
+        "workspace": "paper-reading"
+      },
+      "params": {
+        "date": {
+          "title": "Date of the issue, as the reader says it",
+          "type": "string"
+        },
+        "edition": {
+          "default": "",
+          "title": "Edition (morning, evening, No. 12…), may be empty",
+          "type": "string"
+        },
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "requires": {
+        "controls": [],
+        "host_api": {}
+      },
+      "snapshot": "templates/morning/snapshot.json",
+      "title": "Morning paper"
+    },
+    {
+      "description": "A reading paper that follows a season or an event on one canvas: a dateline, the latest rewritten in place at the top, and dated updates below it, the newest first.",
+      "digest": "sha256:000f51c3b27314ad10271722afd380bf8ba55d3e2cbef1d283061a781d32cfcd",
+      "id": "season",
+      "meta": {
+        "fill": "text replace <ids[\"<role>-d\"]> <role> --file <md> (one Markdown block: a heading, or one paragraph whose lines end in \\)",
+        "kind": "reading",
+        "layout": "flow",
+        "mode": "living",
+        "picture": "add <root_id> --asset <cyfile:…> --after <ids[story]> --id <unique> (400 px wide or more)",
+        "roles": {
+          "hd": "dateline, one plain line (no italics): what is followed, since when, last updated (rewritten at every update)",
+          "latest": "**Latest** with the date, then where things stand now in 2–4 sentences, as one paragraph; rewritten in place at every update",
+          "u1-i1": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "u1-i2": "a story: **headline**, then 2–3 sentences, then [Original ↗](url) · domain, as one paragraph (line breaks: a trailing \\); its picture is a Block added after it",
+          "u1-title": "the first update's title: its date and what happened, a heading"
+        },
+        "unused": "rm <ids[role]>",
+        "updates": "newest first: a new update's Blocks go right after ids.latest — its title, then its stories, each followed by its picture",
+        "workspace": "paper-reading"
+      },
+      "params": {
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "requires": {
+        "controls": [],
+        "host_api": {}
+      },
+      "snapshot": "templates/season/snapshot.json",
+      "title": "Season paper"
+    }
+  ]
+}

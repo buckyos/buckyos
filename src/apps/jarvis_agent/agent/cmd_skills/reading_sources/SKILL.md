@@ -20,6 +20,8 @@ upgrades/            upgrade notes the goal writes
 gardens/<name>/      the owner's gardens (manual garden_build)
 ```
 
+Pages taken in one at a time, outside any source (`site capture <url>`: a goal following a topic keeps what it found), are articles of the reserved source `_found`: no package, no job, not for gardens; the same rules as below decide what may be taken.
+
 Paths here are relative to the workspace root: start commands there (`cd "$OPENDAN_WORKSPACE_DIR" && …`) and keep trial output in the session directory. Start with `site status`. No library yet: `site init --language <the owner's language, BCP 47> --topics <a,b,c>` (up to 16 topics in that language; articles are tagged with them). `maintainer` names another Agent: read "Taking over" in the hand-over reference first. The samples are in `/opt/buckyos/bin/opendan/buckyos-agent/site-sources/` (on a node: `$BUCKYOS_ROOT/libexec/buckyos-agent/site-sources/`); `recommended.json` there lists the recommended ones.
 
 #### A recommended source

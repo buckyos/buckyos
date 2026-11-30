@@ -1,5 +1,5 @@
 import { History, Lock, Trash2 } from 'lucide-react'
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { ContentPreview } from '../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../components/preview/types'
 import { useI18n } from '../../../i18n/provider'
@@ -17,7 +17,7 @@ import { resumeVideo } from '../feed/playback'
 import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
 import { useHsNav } from '../navContext'
-import { useCardView } from '../store/context'
+import { useCardView, useHomeStationStore } from '../store/context'
 import { ColumnBody, EmptyState, PageHeader } from '../ui/primitives'
 import { CommentSection } from './CommentSection'
 
@@ -146,8 +146,13 @@ function OwnerDetailHeader({ view, title }: { view: CardView; title: string }) {
 export function ItemDetail({ objId }: { objId: string }) {
   const { t } = useI18n()
   const nav = useHsNav()
+  const store = useHomeStationStore()
   const view = useCardView(objId)
   const owner = nav.perspective === 'owner'
+  // Opening it is what “read” means to the Agent following a Thread up (`reading.opened`).
+  useEffect(() => {
+    if (owner) store.markOpened(objId).catch(() => undefined)
+  }, [objId, owner, store])
   const titleOf = (card: CardView) => {
     switch (card.item.contentType) {
       case 'article':

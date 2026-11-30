@@ -418,7 +418,7 @@ impl Library {
         for (pkg_id, version, title, author, mode, installed_at) in pkgs {
             let controls: Vec<Value> = self.rows(&conn, owner, &pkg_id)?.into_iter().map(|r| r.summary()).collect();
             let templates: Vec<Value> = self.template_rows(&conn, owner, &pkg_id)?.into_iter()
-                .map(|(t, _)| json!({ "id": t["id"], "title": t["title"], "description": t.get("description"), "params": t.get("params").cloned().unwrap_or(json!({})), "requires": t["requires"] }))
+                .map(|(t, _)| json!({ "id": t["id"], "title": t["title"], "description": t.get("description"), "params": t.get("params").cloned().unwrap_or(json!({})), "requires": t["requires"], "meta": t.get("meta") }))
                 .collect();
             let manifest_version: Option<i64> = conn.query_row("SELECT manifest_json FROM library_packages WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg_id], |r| r.get::<_, String>(0))
                 .ok().and_then(|m| serde_json::from_str::<Value>(&m).ok()).and_then(|m| m["manifest_version"].as_i64());

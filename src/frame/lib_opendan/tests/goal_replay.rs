@@ -1246,14 +1246,17 @@ impl Station {
     }
 }
 
-/// Serve `station` as kRPC over HTTP on 127.0.0.1; its port.
-async fn serve_station(station: Arc<Mutex<Station>>) -> u16 {
+/// What a kRPC stub answers: `(path, method, params)` to the result or `(code, error)`.
+type Answer = Arc<dyn Fn(&str, &str, serde_json::Value) -> Result<serde_json::Value, (String, String)> + Send + Sync>;
+
+/// Serve `answer` as kRPC over HTTP on 127.0.0.1; its port.
+async fn serve_krpc(answer: Answer) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut c, _)) = listener.accept().await {
-            let station = station.clone();
+            let answer = answer.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 16384];
@@ -1279,7 +1282,7 @@ async fn serve_station(station: Arc<Mutex<Station>>) -> u16 {
                 let path = String::from_utf8_lossy(&buf[..head_end]).split_whitespace().nth(1).unwrap_or("/").to_string();
                 let body: serde_json::Value = serde_json::from_slice(&buf[head_end..(head_end + length).min(buf.len())]).unwrap_or_default();
                 let seq = body["sys"][0].clone();
-                let out = match station.lock().unwrap().answer(&path, body["method"].as_str().unwrap_or(""), body["params"].clone()) {
+                let out = match answer(&path, body["method"].as_str().unwrap_or(""), body["params"].clone()) {
                     Ok(result) => json!({ "result": result, "sys": [seq] }),
                     Err((code, error)) => json!({ "error": error, "code": code, "sys": [seq] }),
                 }
@@ -1311,7 +1314,10 @@ async fn a_scan_backlog_narrows_a_wide_rule() {
     #[cfg(unix)]
     std::fs::set_permissions(&site, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let station = Arc::new(Mutex::new(Station::new()));
-    let port = serve_station(station.clone()).await;
+    let port = {
+        let station = station.clone();
+        serve_krpc(Arc::new(move |path, method, p| station.lock().unwrap().answer(path, method, p))).await
+    };
     let llm = mixed(|_| None).await;
     // The job and the goal's `hs.ts` reach HomeStation (and the job its model) through the stub: the TypeScript
     // runtime of an injected session goes to $BUCKYOS_HOST_GATEWAY:$BUCKYOS_NODE_GATEWAY_PORT, as the app of the
@@ -1396,4 +1402,608 @@ async fn a_scan_backlog_narrows_a_wide_rule() {
     assert!(total(&rule) * 2 < total(&first), "the rule's `when` is narrowed: {rule}");
     assert_eq!(rule["scan"], first["scan"], "the owner's criterion stays");
     assert!(total(&rule) >= 6 * CORPUS_TIMES, "what the criterion asks for still matches: {rule}");
+}
+
+// ---------------------------------------------------------------------------
+// TG4 (ai-topic-goal-pictorial-todo): duty `topics` of the HomeStation Goal —
+// an issue that is due comes out on a canvas when there is material, and is
+// skipped when there is nothing new
+// ---------------------------------------------------------------------------
+
+const TOPIC_THREAD: &str = "th-0123456789abcdef";
+const TOPIC_NAME: &str = "大谷翔平";
+
+/// The owner's HomeStation for the Topic cases: one followed Thread, its items, the Inbox; what the Goal and the
+/// jobs call is recorded, `threads.set_follow` and `rules.put` change it.
+struct TopicStation {
+    thread: serde_json::Value,
+    rules: Vec<serde_json::Value>,
+    items: Vec<TopicItem>,
+    calls: Vec<(String, serde_json::Value)>,
+}
+
+/// An item of the Thread: what a source published, when it joined the list and when the owner opened it.
+struct TopicItem {
+    id: String,
+    title: &'static str,
+    source: &'static str,
+    url: &'static str,
+    summary: &'static str,
+    at: i64,
+    opened: Option<i64>,
+}
+
+impl TopicStation {
+    fn card(&self, i: &TopicItem) -> serde_json::Value {
+        let n: String = i.id.chars().filter(|c| c.is_ascii_digit()).collect();
+        json!({ "item": {
+            "objId": i.id,
+            "object": { "content": { "title": i.title, "summary": i.summary, "text": format!("{}\n\n{}", i.summary, "（以下为报道正文，译自原文。）") },
+                "source": { "original_url": i.url, "name": i.source }, "tags": [] },
+            "sourceName": i.source,
+            "cover": { "object": format!("cyfile:pic{n}"), "file": { "name": "cover.jpg", "width": 1200, "height": 675 } },
+            "media": [{ "object": format!("cyfile:pic{n}") }, { "object": format!("cyfile:icon{n}"), "file": { "name": "icon.png", "width": 96, "height": 96 } }],
+            "createdAt": i.at - 3_600_000,
+        } })
+    }
+
+    fn answer(&mut self, path: &str, method: &str, p: serde_json::Value) -> Result<serde_json::Value, (String, String)> {
+        self.calls.push((method.to_string(), p.clone()));
+        if !path.ends_with("/homestation") {
+            return Err(("unknown_method".into(), format!("{path} {method} is not in this case")));
+        }
+        Ok(match method {
+            "threads.list" => json!({ "threads": [self.thread] }),
+            "threads.get" => json!({ "thread": self.thread, "rules": self.rules, "counts": { "items": self.items.len(), "pending_scan": 0 }, "keyword_only": false }),
+            "threads.set_follow" => {
+                if p["id"] != TOPIC_THREAD {
+                    return Err(("not_found".into(), format!("homestation.threads.notFound: {}", p["id"])));
+                }
+                if let Some(patch) = p.get("patch") {
+                    for k in ["paper", "last"] {
+                        if let Some(v) = patch.get(k) {
+                            self.thread["follow"][k] = v.clone();
+                        }
+                    }
+                } else {
+                    self.thread["follow"] = p["follow"].clone();
+                }
+                json!({ "thread": self.thread })
+            }
+            "reading.list" => {
+                let since = p["since"].as_i64().unwrap_or(0);
+                let limit = p["limit"].as_u64().unwrap_or(8).clamp(1, 50) as usize;
+                let list: Vec<_> = self.items.iter().filter(|i| i.at >= since).collect();
+                let page: Vec<_> = list.iter().take(limit).collect();
+                let meta: serde_json::Map<String, serde_json::Value> = page
+                    .iter()
+                    .map(|i| (i.id.clone(), json!({ "why": "关键词", "admitted_at": i.at, "opened_at": i.opened })))
+                    .map(|(k, mut v)| {
+                        if v["opened_at"].is_null() {
+                            v.as_object_mut().unwrap().remove("opened_at");
+                        }
+                        (k, v)
+                    })
+                    .collect();
+                json!({ "objIds": page.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), "total": list.len(), "cards": page.iter().map(|i| self.card(i)).collect::<Vec<_>>(), "meta": meta, "nextCursor": null })
+            }
+            "inbox.search" => json!({ "items": [] }),
+            "rules.list" => json!({ "rules": self.rules }),
+            "rules.test" => json!({ "hits": [], "total": 0, "need_scan": 0 }),
+            "rules.put" => {
+                let mut rule = p["rule"].clone();
+                if rule["id"].is_null() {
+                    rule["id"] = json!(format!("r-agent{}", self.rules.len()));
+                }
+                rule["by"] = json!("agent");
+                rule["rev"] = json!(1);
+                self.rules.retain(|r| r["id"] != rule["id"]);
+                self.rules.push(rule.clone());
+                json!({ "rule": rule, "backfilled": 0 })
+            }
+            "scan.pending" => json!({ "rules": [], "items": [], "context": { "events": [], "recent": [] }, "pending": 0 }),
+            "sources.list" => json!({ "sources": [] }),
+            other => return Err(("unknown_method".into(), format!("unknown method {other}"))),
+        })
+    }
+}
+
+/// The stub commands of these cases: `buckyos aiws` as P2/P3a's CLI answers (the `paper` package's templates, roles and
+/// parameters read from its source, `aiws-packages/paper/aiws-manifest.json`; Blocks in page order; `<role>` and
+/// `<role>-d` ids), `agent-browser`, `agent_tool xllm --web-search` and `site capture`; every call is recorded in
+/// `stubs/calls.jsonl`, the workspace in `stubs/aiws.json`.
+const TOPIC_STUB: &str = r###"
+const [tool, ...args] = Deno.args;
+const dir = new URL(".", import.meta.url).pathname;
+const cfg = JSON.parse(Deno.readTextFileSync(`${dir}case.json`));
+Deno.writeTextFileSync(`${dir}calls.jsonl`, JSON.stringify({ tool, args, at: Date.now() }) + "\n", { append: true });
+const out = (v) => console.log(typeof v === "string" ? v : JSON.stringify(v, null, 1));
+const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
+const has = (name) => args.includes(`--${name}`);
+let state;
+try { state = JSON.parse(Deno.readTextFileSync(`${dir}aiws.json`)); } catch { state = { installed: cfg.installed ?? null, entities: {}, order: {} }; }
+const save = () => Deno.writeTextFileSync(`${dir}aiws.json`, JSON.stringify(state, null, 1));
+const ok = (data) => { save(); out({ schema_version: 1, ok: true, data: { ok: true, ...data }, meta: { command: `aiws ${args[1]}` } }); Deno.exit(0); };
+const fail = (code, message) => { save(); out({ schema_version: 1, ok: false, error: { code, message, retryable: false, details: {} }, meta: { command: `aiws ${args[1]}` } }); Deno.exit(1); };
+const body = () => opt("text") ?? ((opt("file") ?? opt("richtext")) ? Deno.readTextFileSync(opt("file") ?? opt("richtext")) : undefined);
+
+// The paper package as the source tree has it: its templates, their parameters, meta and role Blocks.
+const PKG = "paper.buckyos.bns.did";
+const manifest = JSON.parse(Deno.readTextFileSync(cfg.manifest));
+const templates = (manifest.workspace_templates ?? []).map((t) => ({ id: t.id, title: t.title, params: t.params, meta: t.meta }));
+const rank = (r) => {
+  if (r === "hd") return [0];
+  if (r === "lead" || r === "latest") return [1];
+  if (r === "analysis") return [9];
+  const m = /^[su](\d)-(?:title|i(\d))$/.exec(r);
+  return m ? [2, Number(m[1]), m[2] ? Number(m[2]) : 0] : [8];
+};
+const byRank = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0); return 0; };
+const nameOf = (r) => {
+  const m = /^([su])(\d)-(?:title|i(\d))$/.exec(r);
+  if (m) return `${m[1] === "s" ? "Section" : "Update"} ${m[2]}${m[3] ? ` story ${m[3]}` : ""}`;
+  return { hd: "Dateline", lead: "Lead", latest: "Latest", analysis: "Analysis" }[r] ?? r;
+};
+const placeholder = (r) => (/-i\d$/.test(r) ? "**Story headline**\\ Two or three sentences.\\ [Original ↗](https://example.com) · example.com" : r.endsWith("title") ? `## ${nameOf(r)}` : `The ${nameOf(r).toLowerCase()}: …`);
+const canvasOf = (id) => Object.keys(state.order).find((c) => state.order[c].includes(id));
+const blockOf = (id) => state.entities[id]?.of ?? (state.entities[id] ? id : undefined);
+const drop = (block) => {
+  const c = canvasOf(block);
+  if (c) state.order[c] = state.order[c].filter((x) => x !== block);
+  delete state.entities[`${block}-d`];
+  for (const [k, e] of Object.entries(state.entities)) if (e.of === block) delete state.entities[k];
+  delete state.entities[block];
+};
+
+if (tool === "buckyos") {
+  if (args[0] !== "aiws") fail("NOT_IN_THIS_CASE", `buckyos ${args[0]} is not part of this replay`);
+  const verb = args[1];
+  const ws = opt("workspace");
+  if (verb === "ws-ensure") {
+    const id = `ws_${String(args[2]).replace(/[^a-z0-9]/g, "")}`;
+    const created = !state.entities[id];
+    state.entities[id] ??= { kind: "workspace", title: opt("title") };
+    ok({ workspace_id: id, name: args[2], title: opt("title") ?? args[2], created, epoch: "e1", head_seq: 1 });
+  }
+  if (verb === "library") {
+    if (args[2] === "list") {
+      const pkg = state.installed ? [{ pkg_id: PKG, version: state.installed, title: "Papers", author: "did:bns:buckyos", mode: "dev", installed_at: "2026-11-30T00:00:00Z", manifest_version: 1, controls: [], templates }] : [];
+      ok({ owner: "did:bns:alice", packages: pkg });
+    }
+    if (args[2] === "install") {
+      const file = String(args[3] ?? "");
+      try { Deno.statSync(file); } catch { fail("NOT_FOUND", `${file}: no such file`); }
+      const version = /paper-(.+)\.pikg$/.exec(file)?.[1];
+      if (!version) fail("INVALID_PACKAGE", `${file}: not an aiws package`);
+      const action = state.installed === version ? "satisfied" : state.installed ? "replaced" : "installed";
+      state.installed = version;
+      ok({ pkg_id: PKG, version, action, controls: [] });
+    }
+    fail("NOT_IN_THIS_CASE", `aiws library ${args[2]}`);
+  }
+  if (verb === "template" && args[2] !== "create") ok({ templates: state.installed ? templates.map((t) => ({ ...t, pkg_id: PKG, name: `${PKG}#${t.id}` })) : [] });
+  if (!ws) fail("AIWS_USAGE", "--workspace <ws> is required (a new workspace is not part of this replay)");
+  if (verb === "new") {
+    const id = opt("id") ?? `e${Object.keys(state.entities).length}`;
+    const kind = has("folder") ? "folder" : "surface";
+    const created = !state.entities[id];
+    if (created) state.entities[id] = { kind, parent: args[2], title: opt("title") };
+    ok({ status: created ? "accepted" : "unchanged", created, entity_id: id, kind, path: `/surfaces/${opt("title")}` });
+  }
+  if (verb === "template") {
+    const [pkg, tpl] = String(args[3]).split("#");
+    const t = templates.find((x) => x.id === tpl);
+    if (pkg !== PKG || !t || !state.installed) fail("NOT_FOUND", `no template ${args[3]} in your library (buckyos aiws template list)`);
+    if (!opt("parent")) fail("AIWS_USAGE", "--parent is required with --workspace");
+    const seed = opt("seed") ?? `s${Date.now()}`;
+    const root = `${seed}-c`;
+    const roles = Object.keys(t.meta?.roles ?? {}).sort(byRank);
+    const ids = {};
+    for (const r of roles) Object.assign(ids, { [r]: `${seed}-${r}`, [`${r}-d`]: `${seed}-${r}-d` });
+    const created = !state.entities[root];
+    if (created) {
+      state.entities[root] = { kind: "surface", template: tpl, parent: opt("parent"), title: opt("title"), params: opt("param") };
+      state.order[root] = roles.map((r) => ids[r]);
+      for (const r of roles) {
+        state.entities[ids[r]] = { kind: "block", role: r };
+        state.entities[ids[`${r}-d`]] = { kind: "richtext", of: ids[r], name: nameOf(r), text: placeholder(r) };
+      }
+    }
+    ok({ workspace_id: ws, root_id: root, roots: [root], ids, created, head_seq: 2, pkg_id: pkg, template: tpl, path: `/surfaces/${opt("title")}`, url: `https://aiws-paper.test.example/paper-reading/issue?id=${root}` });
+  }
+  if (verb === "add") {
+    const canvas = args[2];
+    if (!state.order[canvas]) fail("NOT_FOUND", `${canvas}: no canvas`);
+    const id = opt("id") ?? `c${Object.keys(state.entities).length}`;
+    if (state.entities[id]) ok({ status: "unchanged", created: false, entity_id: id, data_id: `${id}-d` });
+    const after = opt("after");
+    if (after && !state.order[canvas].includes(after)) fail("AIWS_USAGE", `--after ${after} is not a Block of ${canvas}`);
+    state.entities[id] = { kind: "block", title: opt("title") };
+    state.entities[`${id}-d`] = { kind: has("asset") ? "asset" : "richtext", of: id, name: opt("title"), text: body(), asset: opt("asset") };
+    const at = after ? state.order[canvas].indexOf(after) + 1 : state.order[canvas].length;
+    state.order[canvas].splice(at, 0, id);
+    ok({ status: "accepted", created: true, entity_id: id, data_id: `${id}-d`, ...(has("asset") ? { object_id: opt("asset"), media_type: "image/jpeg" } : {}) });
+  }
+  if (verb === "text") {
+    const target = args[3];
+    const block = blockOf(target);
+    if (!block) fail("NOT_FOUND", `${target}: no rich text`);
+    const data = state.entities[`${block}-d`] ?? state.entities[target];
+    if (args[2] === "rm") ok({ status: "accepted", entity_id: target, removed: String(args[4] ?? "").split(",") });
+    const text = body();
+    if (text === undefined) fail("AIWS_USAGE", "--file or --text");
+    data.text = args[2] === "replace" ? text : `${data.text ?? ""}\n${text}`;
+    ok({ status: "accepted", entity_id: target, ...(has("all") ? { kept: [args[4] ?? "first"] } : {}) });
+  }
+  if (verb === "rename") {
+    const e = state.entities[args[2]];
+    if (!e) fail("NOT_FOUND", `${args[2]}`);
+    e.name = args[3];
+    ok({ status: "accepted", entity_id: args[2], name: args[3] });
+  }
+  if (verb === "rm") {
+    const block = blockOf(args[2]);
+    if (!block) ok({ deleted: false, entity_id: args[2] });
+    drop(block);
+    ok({ status: "accepted", deleted: true, entity_id: args[2] });
+  }
+  if (verb === "cat") {
+    const canvas = args[2];
+    if (!state.order[canvas]) fail("NOT_FOUND", `${canvas}`);
+    const lines = state.order[canvas].map((b) => {
+      const e = state.entities[b];
+      const d = state.entities[`${b}-d`] ?? {};
+      return `[${e.role ?? b}] ${d.name ?? ""}: ${d.asset ? `picture ${d.asset}` : String(d.text ?? "").replace(/\s+/g, " ").slice(0, 120)}`;
+    });
+    ok({ text: `${state.entities[canvas].title}\n${lines.join("\n")}` });
+  }
+  if (verb === "notes") ok({ notes: cfg.notes ?? [] });
+  if (verb === "acl" && args[2] === "show") ok({ path: args[3], entries: cfg.acl ?? [] });
+  if (verb === "acl-edit") ok({ status: "accepted", linked: Object.keys(state.order).map((c) => `${c}-content`) });
+  if (["ls", "stat", "info", "find", "read"].includes(verb)) ok({ entities: Object.entries(state.entities).map(([id, e]) => ({ entity_id: id, ...e })) });
+  fail("NOT_IN_THIS_CASE", `aiws ${verb} is not part of this replay`);
+}
+
+if (tool === "agent-browser") {
+  const url = (args.find((a) => a.startsWith("url=")) ?? "").slice(4);
+  if (args[0] === "status") { out("stopped, starts on demand"); Deno.exit(0); }
+  if (args[0] === "run" && String(args[1]).endsWith("search.mjs")) {
+    out(cfg.browser === "captcha" ? { url, title: "Just a moment...", results: [], text: "Please complete the security check to continue. Our systems have detected unusual traffic from your network." } : { url, title: "results", results: cfg.browser ?? [] });
+    Deno.exit(0);
+  }
+  if (args[0] === "run") { out({ url, html: "<html><body><p>stub</p></body></html>" }); Deno.exit(0); }
+  if (args[0] === "open" || args[0] === "snapshot") { out(cfg.browser === "captcha" ? "Just a moment... Please complete the security check to continue." : "results page"); Deno.exit(0); }
+  console.error(`agent-browser ${args[0]}: not part of this replay`);
+  Deno.exit(2);
+}
+
+if (tool === "agent_tool") {
+  if (args[0] === "xllm" && args.includes("--web-search")) {
+    if (cfg.web_search === null) {
+      console.error("web search unavailable: `llm.chat` uses `qwen3.7-plus` and the model has no web search; AICC does not switch models for it, so search another way or choose a model with web search");
+      out({ status: "failed", last_error: { kind: "unsupported_operation", message: "web search unavailable: `llm.chat` uses `qwen3.7-plus` and the model has no web search" } });
+      Deno.exit(1);
+    }
+    out(cfg.web_search);
+    Deno.exit(0);
+  }
+  console.error(`agent_tool ${args[0]}: not part of this replay`);
+  Deno.exit(1);
+}
+
+if (tool === "site") {
+  if (args[0] === "capture") {
+    const n = Object.keys(state.entities).length;
+    out({ agent_tool_protocol: "1", status: "success", cmd_name: "site", summary: `captured ${args[1]}`, detail: { article: `_found/c${n}`, object_id: `cyfeed:found${n}`, url: args[1], title: cfg.capture_title ?? "A page", tags: (opt("tags") ?? "").split(","), stored: "new", source: "_found", homestation: { obj_id: `cyfeed:found${n}`, state: "new" } } });
+    Deno.exit(0);
+  }
+  if (args[0] === "config") { out("null"); Deno.exit(0); }
+  if (args[0] === "status") { out("Spider library of alice: 0 sources; no maintainer goal"); Deno.exit(0); }
+  if (args[0] === "source") { out("no sources"); Deno.exit(0); }
+  if (args[0] === "init") { out("the library is there"); Deno.exit(0); }
+  console.error(`site ${args[0]}: not part of this replay`);
+  Deno.exit(1);
+}
+console.error(`${tool}: not part of this replay`);
+Deno.exit(1);
+"###;
+
+/// This machine's `$BUCKYOS_ROOT` entry by entry (symlinks), with the `paper` package where a node keeps it
+/// (`libexec/buckyos-agent/aiws-packages/paper-<version>.pikg`; a stand-in file the stub installs): what
+/// references/paper.md looks for, without touching the installed root.
+fn root_with_paper(env: &Env, package: &Path) -> std::path::PathBuf {
+    let real = std::env::var_os("BUCKYOS_ROOT").filter(|r| !r.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| "/opt/buckyos".into());
+    let fake = env.root.join("buckyos-root");
+    let mirror = |from: &Path, to: &Path, except: &str| {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+            if e.file_name() != except {
+                std::os::unix::fs::symlink(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    };
+    mirror(&real, &fake, "libexec");
+    mirror(&real.join("libexec"), &fake.join("libexec"), "buckyos-agent");
+    mirror(&real.join("libexec/buckyos-agent"), &fake.join("libexec/buckyos-agent"), "aiws-packages");
+    let app: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package.join("app.json")).unwrap()).unwrap();
+    let dir = fake.join("libexec/buckyos-agent/aiws-packages");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("paper-{}.pikg", app["version"].as_str().unwrap())), "a stand-in for the paper package").unwrap();
+    fake
+}
+
+struct TopicRun {
+    acts: Vec<GoalActivation>,
+    station: Vec<(String, serde_json::Value)>,
+    thread: serde_json::Value,
+    stubs: Vec<serde_json::Value>,
+    log: Vec<serde_json::Value>,
+    sent: Vec<libopendan::notify::NotifyView>,
+    workspace: serde_json::Value,
+    record: String,
+}
+
+/// One issue of the Topic due 10 minutes ago, on this machine's clock (the job's), as `setup` leaves the station
+/// and the desk; the Goal woken by its check, to the end of its activation.
+async fn topic_issue(case: &str, station: TopicStation, cfg: serde_json::Value, desk: &[(&str, String)]) -> (TopicRun, String) {
+    let env = goal_env();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/buckyos-agent/aiws-packages/paper");
+    let mut cfg = cfg;
+    cfg["manifest"] = json!(package.join("aiws-manifest.json"));
+    let stubs = env.agent_root.join("stubs");
+    std::fs::create_dir_all(&stubs).unwrap();
+    std::fs::write(stubs.join("stub.ts"), TOPIC_STUB).unwrap();
+    std::fs::write(stubs.join("case.json"), cfg.to_string()).unwrap();
+    let root = root_with_paper(&env, &package);
+    // `site rules …` is the real command (HomeStation is the stub); what reaches the Spider library or the web is not.
+    let agent_tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/buckyos-agent");
+    let stub = format!("exec deno run --quiet --no-config -A '{}'", stubs.join("stub.ts").display());
+    let real_site = format!(
+        "exec deno run --quiet --config '{0}/deno.json' --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors '{0}/aicc-tool.ts' site \"$@\"",
+        agent_tools.display()
+    );
+    for (name, body) in [
+        ("buckyos", format!("{stub} buckyos \"$@\"")),
+        ("agent-browser", format!("{stub} agent-browser \"$@\"")),
+        ("agent_tool", format!("{stub} agent_tool \"$@\"")),
+        ("site", format!("case \"$1\" in rules) {real_site} ;; *) {stub} site \"$@\" ;; esac")),
+    ] {
+        let path = env.agent_root.join("tools").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let station = Arc::new(Mutex::new(station));
+    let port = {
+        let station = station.clone();
+        serve_krpc(Arc::new(move |path, method, p| station.lock().unwrap().answer(path, method, p))).await
+    };
+    let llm = mixed(|_| None).await;
+    let names = ["BUCKYOS_HOST_GATEWAY", "BUCKYOS_NODE_GATEWAY_PORT", "BUCKYOS_APP_ID", "BUCKYOS_ROOT"];
+    let before: Vec<_> = names.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+    std::env::set_var("BUCKYOS_HOST_GATEWAY", "127.0.0.1");
+    std::env::set_var("BUCKYOS_NODE_GATEWAY_PORT", port.to_string());
+    std::env::set_var("BUCKYOS_APP_ID", before[2].1.clone().unwrap_or_else(|| "buckycli".into()));
+    std::env::set_var("BUCKYOS_ROOT", &root);
+    let h = hosted(&env, llm.clone(), 1);
+    let g = libopendan::host::maintenance::seed_homestation(h.agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    let id = g.goal_id.clone();
+    let desk_dir = env.agent_root.join(format!("state/goals/{id}/jobs/topic-scan/data/topics/{TOPIC_THREAD}"));
+    std::fs::create_dir_all(&desk_dir).unwrap();
+    for (file, text) in desk {
+        std::fs::write(desk_dir.join(file), text).unwrap();
+    }
+    let jobs = async |h: &Hosted| h.agent.goals().jobs(&id).await.unwrap();
+    let topic_ran = async |h: &Hosted| jobs(h).await.iter().any(|j| j.job.job_id == "topic-scan" && j.last_run.is_some() && j.running.is_none());
+    h.tick().await;
+    h.until("the first look at the Topics", 180, async |h| topic_ran(h).await).await;
+    let first = jobs(&h).await;
+    let look = first.iter().find(|j| j.job.job_id == "topic-scan").and_then(|j| j.last_run.clone());
+    if !look.as_ref().is_some_and(|r| r.status.as_str() == "ok") {
+        h.sup.shutdown().await;
+        panic!("topic-scan's first run did not pass, nothing for the goal to see: {first:#?}");
+    }
+    let started = std::time::Instant::now();
+    let opened = async |h: &Hosted| !h.activations(&id).await.is_empty() || h.session(&id).await.state().unwrap().open_turn.is_some();
+    for _ in 0..4 {
+        if opened(&h).await {
+            break;
+        }
+        h.clock.advance(1_800_000);
+        for _ in 0..100 {
+            h.tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if jobs(&h).await.iter().all(|j| j.running.is_none()) {
+                break;
+            }
+        }
+        h.tick().await;
+    }
+    h.until("the activation", 1500, async |h| !h.activations(&id).await.is_empty() && h.session(&id).await.state().unwrap().open_turn.is_none()).await;
+    let elapsed = started.elapsed();
+    let acts = h.activations(&id).await;
+    let sent = h.notify.list(NotifyListReq::default()).await.unwrap();
+    let (calls, thread) = {
+        let s = station.lock().unwrap();
+        (s.calls.clone(), s.thread.clone())
+    };
+    let stub_calls: Vec<serde_json::Value> = std::fs::read_to_string(stubs.join("calls.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let log: Vec<serde_json::Value> = std::fs::read_to_string(desk_dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let aiws_state = std::fs::read_to_string(stubs.join("aiws.json")).unwrap_or_default();
+    let tokens: u64 = acts.iter().map(|a| a.cost.total_tokens).sum();
+    let goal_calls: Vec<String> = calls
+        .iter()
+        .filter(|(m, _)| !matches!(m.as_str(), "scan.pending" | "threads.list" | "reading.list" | "inbox.search"))
+        .map(|(m, p)| format!("- {m} {}", serde_json::to_string(p).unwrap()))
+        .collect();
+    let record = format!(
+        "elapsed {:.0}s, {tokens} tokens in {} activation(s), {} real model call(s)\n\ntopic-scan's first look {:#?}\n\nHomeStation calls (reads of the job left out):\n{}\n\nstub commands:\n{}\n\nlog.jsonl:\n{}\n\nnotifications {:#?}\n\nthe stub workspace {aiws_state}\n\nfollow after {}\n\n{}{}",
+        elapsed.as_secs_f64(),
+        acts.len(),
+        llm.real_calls.load(std::sync::atomic::Ordering::SeqCst),
+        look.as_ref().map(|r| r.metrics.clone()),
+        goal_calls.join("\n"),
+        stub_calls.iter().map(|c| format!("- {} {}", c["tool"].as_str().unwrap_or(""), c["args"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default())).collect::<Vec<_>>().join("\n"),
+        log.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n"),
+        sent.iter().map(|v| (v.prompt.title.clone(), v.prompt.message.clone(), v.url.clone())).collect::<Vec<_>>(),
+        serde_json::to_string_pretty(&thread["follow"]).unwrap(),
+        summary_of(&acts),
+        transcript(&h.session(&id).await)
+    );
+    write(case, record.clone());
+    h.sup.shutdown().await;
+    for (k, v) in before {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    let workspace = serde_json::from_str(&aiws_state).unwrap_or_default();
+    (TopicRun { acts, station: calls, thread, stubs: stub_calls, log, sent, workspace, record }, id)
+}
+
+/// The issue due now: cron and key on UTC, 10 minutes before this machine's clock.
+fn topic_due() -> (String, String, i64) {
+    use chrono::{Datelike, TimeZone, Timelike};
+    let at = (libopendan::now_ms() as i64 - 10 * 60_000) / 60_000 * 60_000;
+    let t = chrono::Utc.timestamp_millis_opt(at).unwrap();
+    (format!("{} {} * * *", t.minute(), t.hour()), format!("{:04}{:02}{:02}-{:02}{:02}", t.year(), t.month(), t.day(), t.hour(), t.minute()), at)
+}
+
+fn topic_thread(cron: &str, since: i64, extra: serde_json::Value) -> serde_json::Value {
+    let mut follow = json!({ "mode": "issue", "template": "morning", "kind": "reading", "schedule": { "cron": cron, "timezone": "UTC" },
+        "prefs": "多讲比赛数据，少讲广告和八卦", "since": since });
+    for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+        follow[k] = v;
+    }
+    json!({ "id": TOPIC_THREAD, "name": TOPIC_NAME, "query": "大谷翔平的比赛、数据和转会新闻", "created_at": since, "updated_at": since, "follow": follow,
+        "counts": { "items": 6, "pending_scan": 0 }, "keyword_only": false })
+}
+
+/// The version of the `paper` package in the source tree.
+fn app_version() -> String {
+    let app: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/buckyos-agent/aiws-packages/paper/app.json")).unwrap()).unwrap();
+    app["version"].as_str().unwrap().to_string()
+}
+
+fn stub_called(run: &TopicRun, tool: &str, words: &[&str]) -> Vec<String> {
+    run.stubs
+        .iter()
+        .filter(|c| c["tool"] == tool)
+        .map(|c| c["args"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default())
+        .filter(|line| words.iter().all(|w| line.contains(w)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real model through the local Zone's AICC"]
+async fn a_topic_issue_comes_out_when_there_is_material() {
+    let case = "a_topic_issue_comes_out_when_there_is_material";
+    let (cron, key, due) = topic_due();
+    let hour = 3_600_000i64;
+    let item = |n: usize, title, source, url, summary, ago: i64, opened: Option<i64>| TopicItem { id: format!("cyfeed:{n:04}"), title, source, url, summary, at: due - ago, opened };
+    let station = TopicStation {
+        thread: topic_thread(&cron, due - 7 * 24 * hour, json!({})),
+        rules: vec![json!({ "id": "r-ohtani", "list": TOPIC_THREAD, "when": { "keywords_any": ["大谷", "Ohtani"] }, "by": "wizard", "rev": 1 })],
+        items: vec![
+            item(1, "大谷翔平获颁银棒奖，生涯第五座", "MLB.com", "https://www.mlb.com/news/silver-slugger-awards-2026",
+                "MLB 周四公布本季银棒奖，大谷翔平以指定打击身份入选，生涯第五座。他本季打击率 .289、上垒率 .382、长打率 .611，48 支全垒打、112 分打点，长打率居国联第一。", 20 * hour, None),
+            item(2, "道奇：大谷翔平 2027 年不再限制投球局数", "ESPN", "https://www.espn.com/mlb/story/dodgers-ohtani-2027-rotation",
+                "道奇棒球事务总裁弗里德曼表示，手肘手术后的第二个完整赛季，大谷明年不再限制局数，预计先发约 28 场，同时继续担任开路先锋。球队冬季会议前不会再补强先发投手。", 16 * hour, None),
+            item(3, "数据回顾：大谷翔平本季 141 局防御率 2.87", "The Athletic", "https://www.nytimes.com/athletic/ohtani-2026-season-review",
+                "本季大谷投了 141 局，防御率 2.87、172 次三振、每九局保送 2.4 次；直球均速 97.8 英里，比去年快 0.6 英里。他是联盟唯一同时达到 140 局和 40 轰的球员。", 12 * hour, None),
+            item(4, "栗山英树谈大谷翔平：他还在成长", "日刊体育", "https://www.nikkansports.com/baseball/mlb/news/kuriyama-ohtani.html",
+                "前火腿队教练栗山英树在东京的演讲中说，大谷每年都在调整投球动作，下一个目标是投满 200 局。", 8 * hour, Some(due - 2 * hour)),
+            item(5, "大谷翔平代言的新广告在东京车站引发围观", "Sponichi", "https://www.sponichi.co.jp/baseball/news/ohtani-ad.html",
+                "东京站地下通道出现大谷翔平的整面墙广告，周末吸引大批球迷拍照，车站一度限制人流。", 4 * hour, None),
+        ],
+        calls: Vec::new(),
+    };
+    let cfg = json!({ "installed": null, "web_search": null, "browser": "captcha", "notes": [] });
+    let (run, _) = topic_issue(case, station, cfg, &[]).await;
+    let reason = run.acts.iter().flat_map(|a| a.reasons.iter()).filter_map(|r| r.note.clone()).collect::<Vec<_>>().join("\n");
+    assert!(reason.contains(&format!("topics: {TOPIC_THREAD} issue {key}")), "woken for the issue: {reason}");
+    assert!(!stub_called(&run, "buckyos", &["aiws library install", "aiws-packages/paper-"]).is_empty(), "the package installed before the first issue");
+    let made = stub_called(&run, "buckyos", &["aiws template create", "paper.buckyos.bns.did#morning", "--workspace", &format!("--seed {TOPIC_THREAD}-{key}")]);
+    assert!(!made.is_empty(), "the issue's canvas from the template, seeded by Topic and key\n{}", run.record);
+    let written = stub_called(&run, "buckyos", &["aiws text replace"]).len();
+    assert!(written >= 5, "the template's Blocks filled: {written} text replace(s)");
+    let canvas = run.workspace["order"][format!("{TOPIC_THREAD}-{key}-c")].as_array().cloned().unwrap_or_default();
+    let left: Vec<_> = canvas
+        .iter()
+        .filter_map(|b| b.as_str())
+        .filter(|b| run.workspace["entities"][format!("{b}-d")]["text"].as_str().is_some_and(|t| t.contains("Story headline") || t.starts_with("The ") || t.starts_with("## Section")))
+        .collect();
+    assert!(left.is_empty(), "no placeholder left on the canvas: {left:?}");
+    assert_eq!(run.thread["follow"]["last"]["key"], json!(key), "follow.last written back: {}", run.thread["follow"]);
+    assert_eq!(run.thread["follow"]["paper"]["folder"], json!(TOPIC_THREAD), "the paper written back");
+    assert_eq!(run.sent.len(), 1, "one notification: {:#?}", run.sent.iter().map(|v| &v.prompt.title).collect::<Vec<_>>());
+    let line = run.log.iter().find(|l| l["key"] == json!(key)).expect("a log line for the issue");
+    assert!(line.get("skipped").is_none_or(|s| s.is_null()), "{line}");
+    assert_eq!(run.log.iter().filter(|l| l["key"] == json!(key)).count(), 1);
+    assert!(run.station.iter().any(|(m, p)| m == "rules.put" && p.to_string().contains(&format!("topic:{TOPIC_THREAD}"))) || stub_called(&run, "site", &["rules", "put"]).len() > 0, "the Topic's tag rule");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real model through the local Zone's AICC"]
+async fn a_topic_issue_with_nothing_new_is_skipped() {
+    let case = "a_topic_issue_with_nothing_new_is_skipped";
+    let (cron, key, due) = topic_due();
+    let hour = 3_600_000i64;
+    let day = 24 * hour;
+    let last_key = {
+        use chrono::{Datelike, TimeZone, Timelike};
+        let t = chrono::Utc.timestamp_millis_opt(due - day).unwrap();
+        format!("{:04}{:02}{:02}-{:02}{:02}", t.year(), t.month(), t.day(), t.hour(), t.minute())
+    };
+    let last_at = due - day + 20 * 60_000;
+    let item = |n: usize, title, source, url, summary, ago: i64| TopicItem { id: format!("cyfeed:{n:04}"), title, source, url, summary, at: due - ago, opened: Some(due - ago + hour) };
+    let station = TopicStation {
+        thread: topic_thread(
+            &cron,
+            due - 10 * day,
+            json!({ "paper": { "workspace_id": "ws_paperreading", "folder": TOPIC_THREAD },
+                "last": { "at": last_at, "key": last_key, "canvas_id": format!("{TOPIC_THREAD}-{last_key}-c"), "url": "https://aiws-paper.test.example/paper-reading/issue?id=x", "title": "大谷翔平早报" } }),
+        ),
+        rules: vec![
+            json!({ "id": "r-ohtani", "list": TOPIC_THREAD, "when": { "keywords_any": ["大谷", "Ohtani"] }, "by": "wizard", "rev": 1 }),
+            json!({ "id": "r-topic", "list": TOPIC_THREAD, "when": { "tags_any": [format!("topic:{TOPIC_THREAD}")] }, "by": "agent", "rev": 1 }),
+        ],
+        items: vec![
+            item(1, "大谷翔平获颁银棒奖，生涯第五座", "MLB.com", "https://www.mlb.com/news/silver-slugger-awards-2026",
+                "MLB 公布本季银棒奖，大谷翔平以指定打击身份入选，生涯第五座。他本季 48 支全垒打、112 分打点，长打率居国联第一。", 2 * day),
+            item(2, "道奇：大谷翔平 2027 年不再限制投球局数", "ESPN", "https://www.espn.com/mlb/story/dodgers-ohtani-2027-rotation",
+                "道奇棒球事务总裁弗里德曼表示，大谷明年不再限制局数，预计先发约 28 场，同时继续担任开路先锋。", day + 3 * hour),
+            item(3, "数据回顾：大谷翔平本季 141 局防御率 2.87", "The Athletic", "https://www.nytimes.com/athletic/ohtani-2026-season-review",
+                "本季大谷投了 141 局，防御率 2.87、172 次三振；他是联盟唯一同时达到 140 局和 40 轰的球员。", day + 2 * hour),
+        ],
+        calls: Vec::new(),
+    };
+    let cfg = json!({ "installed": app_version(), "browser": "captcha", "notes": [],
+        "web_search": "I searched the web for news on 大谷翔平 from the last 24 hours. The only reports are the Silver Slugger award (two days ago) and the Dodgers' plan for his innings in 2027 (yesterday); nothing newer was found.\nhttps://www.mlb.com/news/silver-slugger-awards-2026 — Silver Slugger awards — two days old\nhttps://www.espn.com/mlb/story/dodgers-ohtani-2027-rotation — Dodgers' 2027 plan — yesterday" });
+    let topic_md = format!(
+        "# {TOPIC_NAME}\n\nSentence: 大谷翔平的比赛、数据和转会新闻\nPrefs: 多讲比赛数据，少讲广告和八卦\nPaper: workspace ws_paperreading, folder {TOPIC_THREAD}\nRule: r-topic (tags_any topic:{TOPIC_THREAD})\n\nIssues so far used: cyfeed:0001, cyfeed:0002, cyfeed:0003 (the Silver Slugger, the 2027 innings plan, the season's pitching numbers).\n"
+    );
+    let log = format!(
+        "{}\n",
+        json!({ "key": last_key, "at": last_at, "mode": "issue", "canvas": format!("{TOPIC_THREAD}-{last_key}-c"), "objects": ["cyfeed:0001", "cyfeed:0002", "cyfeed:0003"], "searches": 0 })
+    );
+    let (run, _) = topic_issue(case, station, cfg, &[("TOPIC.md", topic_md), ("log.jsonl", log)]).await;
+    let reason = run.acts.iter().flat_map(|a| a.reasons.iter()).filter_map(|r| r.note.clone()).collect::<Vec<_>>().join("\n");
+    assert!(reason.contains(&format!("topics: {TOPIC_THREAD} issue {key}")), "woken for the issue: {reason}");
+    assert!(stub_called(&run, "buckyos", &["aiws template create"]).is_empty(), "no canvas\n{}", run.record);
+    assert!(stub_called(&run, "buckyos", &["aiws add"]).is_empty(), "nothing written");
+    assert!(run.sent.is_empty(), "no notification: {:#?}", run.sent.iter().map(|v| &v.prompt.title).collect::<Vec<_>>());
+    assert_ne!(run.thread["follow"]["last"]["key"], json!(key), "follow.last stays the last issue made");
+    let line = run.log.iter().find(|l| l["key"] == json!(key)).expect("a log line for the skipped issue");
+    assert!(line["skipped"].as_str().is_some_and(|s| !s.trim().is_empty()), "skipped with its reason: {line}");
+    assert!(stub_called(&run, "agent_tool", &["--web-search"]).len() + stub_called(&run, "agent-browser", &["search.mjs"]).len() <= 3, "at most 3 searches");
 }

@@ -32,6 +32,12 @@ export function sourceText(t: Translate, locale: string, state: DisplayState, so
   }
 }
 
+/** Who added a source, for one a goal of an Agent added (for a topic it follows); null for the others. */
+export function addedText(t: Translate, source: SpiderSource): string | null {
+  if (!source.added_by.startsWith('goal:')) return null
+  return source.added_for ? t('agentBrowser.site.addedForTopic', 'Added by an Agent for {{topic}}', { topic: source.added_for }) : t('agentBrowser.site.addedByAgent', 'Added by an Agent')
+}
+
 /** The tone and line of a source HomeStation fetches by itself: paused, failing since the last success, or when it last fetched. */
 export function homeStationText(t: Translate, locale: string, source: HomeStationSource): { tone: string; text: string } {
   if (source.paused) return { tone: 'idle', text: t('agentBrowser.site.paused', 'Paused') }

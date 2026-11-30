@@ -21,6 +21,8 @@ export const imageKey = (sha256: string, ext: string) => `_data/img/${sha256}.${
 export const sourcePrefix = (source: string, version?: string) =>
   version ? `_src/${source}/${version}/` : `_src/${source}/`;
 export const READ_PREFIX = "_read/";
+/** The reserved source of the pages `site capture` took in, found outside the sources (§5.7). */
+export const FOUND_SOURCE = "_found";
 
 export type FailureKind = "auth" | "transient" | "program";
 
@@ -61,6 +63,7 @@ export interface SourceEntry {
   note: string | null;
   added_at: number;
   added_by: string;
+  added_for?: string;
 }
 
 export interface Upgrade {

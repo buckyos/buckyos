@@ -4,7 +4,16 @@
 import type { AnchorInfo } from '../api/types'
 import { aiwsT } from '../i18n'
 import type { AnnotationMark } from '../state/hooks'
+import type { WorkspaceStore } from '../state/store'
 import { describeTarget } from './creators'
+
+/** Whether the caller may comment under `folderId` (an annotation's parent: a canvas's content folder, a data folder):
+ * `comment` on that folder as its envelope says — a grant on a path counts, and a refusal there too — else on the
+ * Workspace. */
+export function commentsIn(store: WorkspaceStore, folderId: string | null): boolean {
+  const folder = folderId ? store.outline.get(folderId) : undefined
+  return (folder?.capabilities ?? store.session.info().capabilities).includes('comment')
+}
 
 /** The anchor state as the backend resolved it, in words (`aiws-anchor-state`). */
 export function anchorStatus(anchor: AnchorInfo): string {

@@ -7,9 +7,11 @@
 //! while the Goal still runs the package's.
 //!
 //! The HomeStation Goal (`homestation`, notepads/spider-garden-split-todo.md
-//! K16) is built in the same way, only in the owner's main Agent: its check
-//! (`goal_checks/homestation.ts`) and its scan job (`goal_jobs/hs_scan/`) come
-//! with the package and are synced like the check above.
+//! K16, and its `topics` duty, notepads/ai-topic-goal-pictorial-todo.md TG3)
+//! is built in the same way, only in the owner's main Agent: its check
+//! (`goal_checks/homestation.ts`) and its jobs (`goal_jobs/hs_scan/`,
+//! `goal_jobs/topic_scan/`) come with the package and are synced like the
+//! check above.
 //!
 //! The script asks Memory through [`memory_status`] (the check's
 //! `memory.status` call); purely mechanical work of the consolidation
@@ -185,31 +187,33 @@ pub async fn seed_self_improve(goals: &dyn GoalStore, agent_did: &str, agent_roo
     Ok(goal)
 }
 
-/// Check timetable of the HomeStation Goal (30 minutes; its scan job runs on its own).
+/// Check timetable of the HomeStation Goal (30 minutes; its jobs run on their own).
 pub const HOMESTATION_SLOT_SECS: u64 = 1800;
 /// Its package check script (relative to the AgentRoot).
 pub const HOMESTATION_CHECK: &str = "goal_checks/homestation.ts";
 /// Its package jobs (`goal_jobs/<name>/job.json` and the program beside it).
-pub const HOMESTATION_JOBS: [&str; 1] = ["goal_jobs/hs_scan"];
+pub const HOMESTATION_JOBS: [&str; 2] = ["goal_jobs/hs_scan", "goal_jobs/topic_scan"];
 /// Goal skills it starts with: one per duty, and how it keeps itself cheap.
-pub const HOMESTATION_SKILLS: [&str; 2] = ["inbox_scan", "goal_upkeep"];
+pub const HOMESTATION_SKILLS: [&str; 3] = ["inbox_scan", "topic_desk", "goal_upkeep"];
 /// How the HomeStation Goal of an agent that is not its owner's main Agent is archived.
 pub const NOT_MAIN_AGENT: &str = "this agent is not its owner's main agent";
 
-/// The seeded definition of the HomeStation Goal: the owner's Inbox scanned into reading lists.
+/// The seeded definition of the HomeStation Goal: the owner's Inbox scanned into reading lists, the Topics the owner
+/// handed over followed up in pictorials.
 pub fn homestation_create(owner: &str) -> GoalCreate {
     GoalCreate {
         key: Some(BUILTIN_HOMESTATION_KEY.to_string()),
         title: Some("HomeStation".to_string()),
-        objective: "Keep the owner's HomeStation Inbox sorted into the reading lists the owner's rules ask for. Duties, each with a goal skill of its own that is read before the duty is worked on: `scan` (skill inbox_scan: the job hs-scan has the model judge, in batches, the objects a rule wants judged and relate new objects to each other and to events; you tune that scan). The reason of an activation names the duty that needs you: work on that one only.".to_string(),
+        objective: "Keep the owner's HomeStation working for them: its Inbox sorted into the reading lists the owner's rules ask for, and the Topics they handed to this Agent followed up in pictorials. Duties, each with a goal skill of its own that is read before the duty is worked on: `scan` (skill inbox_scan: the job hs-scan has the model judge, in batches, the objects a rule wants judged and relate new objects to each other and to events; you tune that scan), `topics` (skill topic_desk: an AI Thread whose `follow` is set is a Topic; the job topic-scan tells when its issue is due, when it has news, when someone wrote on its paper; you gather the material, put the issue or the update on its AI Workspace canvas and tell the owner). The reason of an activation names the duty that needs you, and for `topics` the Topic: work on that one only.".to_string(),
         scope: GoalScope::default(),
         lifecycle: GoalLifecycle::Maintain,
         achieved_when: None,
-        healthy_state: Some("Every object a scanning rule's conditions match has that rule's verdict within a day; the scan's backlog stays below what one day of its limit clears; verdicts, relations and events are seldom wrong (the owner rarely removes an item from a list, few objects are related to the wrong event); no rule's conditions match far more than it admits.".to_string()),
-        distance_evaluation: "From the runs of hs-scan: pending, scanned, hits, relations, events, tokens, failures in a row; per rule, how many matched its conditions against how many it admitted; items the owner removed from a Thread since the last look.".to_string(),
+        healthy_state: Some("Every object a scanning rule's conditions match has that rule's verdict within a day; the scan's backlog stays below what one day of its limit clears; verdicts, relations and events are seldom wrong (the owner rarely removes an item from a list, few objects are related to the wrong event); no rule's conditions match far more than it admits. Every issue of a followed Topic comes out at its time, or is skipped for a reason its log states, and never twice; a Topic kept on one canvas shows its news within a day; what people write on a paper is answered in the next issue or update.".to_string()),
+        distance_evaluation: "From the runs of hs-scan: pending, scanned, hits, relations, events, tokens, failures in a row; per rule, how many matched its conditions against how many it admitted; items the owner removed from a Thread since the last look. From the runs of topic-scan and the Topics' log.jsonl: per Topic, the issue due and whether it was made or skipped, new and unread items, notes not answered yet, issues missed.".to_string(),
         constraints: vec![
-            "Goal reasoning is used only to tune the scan: the rules' conditions and criteria (HomeStation `rules.*`), the scan job's prompt and limits, this Goal's check. Objects are judged by the job hs-scan, never one by one in an activation.".to_string(),
+            "Goal reasoning is used for two things only: tuning the scan (the rules' conditions and criteria, HomeStation `rules.*`; the scan job's prompt and limits; this Goal's check) and making a Topic's issues and updates (goal skill topic_desk). Objects are judged by the job hs-scan, never one by one in an activation.".to_string(),
             "The scan job batches model calls (at most 30 objects a request) within its daily limit and this Goal's budget; a backlog waits for the next day rather than spending more.".to_string(),
+            "A Topic is followed only while its Thread's `follow` is set; its papers are written only with `buckyos aiws`, in the owner's paper workspaces. One update gathers at most 3 searches and 3 captured pages, the Goal adds at most one source a week and never one the owner removed, and an issue is told in one notification (a Topic on one canvas: one a day at most). Material behind a sign-in never goes onto a paper.".to_string(),
             "Gardens are never touched: their code, versions, source grants and access belong to the owner, who changes them through a Work. A suggestion about a garden goes to the owner as a notification.".to_string(),
         ],
         initial_skills: HOMESTATION_SKILLS
@@ -457,20 +461,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_homestation_goal_is_built_in_and_scans_only() {
+    fn the_homestation_goal_is_built_in_and_scans_and_follows_topics() {
         let g = homestation_create("did:bns:jarvis.alice");
         assert_eq!(g.key.as_deref(), Some(BUILTIN_HOMESTATION_KEY));
         let ext: OpendanGoalExtension = serde_json::from_value(g.extensions[OPENDAN_EXTENSION].clone()).unwrap();
         assert!(ext.is_builtin(BUILTIN_HOMESTATION) && ext.policy_version == HOMESTATION_POLICY_VERSION);
         assert!(ext.capabilities.is_empty() && !ext.records_perception);
         let skills: Vec<&str> = g.initial_skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(skills, vec!["inbox_scan", "goal_upkeep"]);
-        assert!(g.objective.contains("`scan`") && g.healthy_state.is_some());
+        assert_eq!(skills, vec!["inbox_scan", "topic_desk", "goal_upkeep"]);
+        assert!(g.objective.contains("`scan`") && g.objective.contains("`topics`") && g.objective.contains("topic-scan"));
+        assert!(g.healthy_state.as_deref().is_some_and(|h| h.contains("followed Topic")));
         let rules = g.constraints.join("\n");
-        for must in ["only to tune the scan", "batches model calls", "Gardens are never touched"] {
+        for must in ["two things only", "batches model calls", "only with `buckyos aiws`", "at most one source a week", "Gardens are never touched"] {
             assert!(rules.contains(must), "{must}");
         }
         assert_eq!(g.budget.period.max_total_tokens, Some(2_000_000));
+        assert_eq!(HOMESTATION_JOBS, ["goal_jobs/hs_scan", "goal_jobs/topic_scan"]);
+    }
+
+    /// What the HomeStation Goal is seeded with is in the package: the jobs (their `job.json` parse) and the goal skills.
+    #[test]
+    fn the_package_has_what_the_homestation_goal_is_seeded_with() {
+        let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/jarvis_agent/agent");
+        for rel in HOMESTATION_JOBS {
+            let job: PackageJob = serde_json::from_str(&std::fs::read_to_string(package.join(rel).join("job.json")).unwrap()).unwrap();
+            assert!(job.every_secs.is_some_and(|s| s >= 300) && job.timeout_secs.is_some_and(|t| t <= 600), "{rel}");
+        }
+        for name in HOMESTATION_SKILLS {
+            assert!(package.join("goal_skills").join(name).join("SKILL.md").is_file(), "{name}");
+        }
+        assert!(package.join(HOMESTATION_CHECK).is_file());
     }
 
     #[test]

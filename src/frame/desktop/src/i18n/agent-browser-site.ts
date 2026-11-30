@@ -13,6 +13,8 @@ export const agentBrowserSiteEn: Record<string, string> = {
 
   'agentBrowser.site.addFailed': 'Could not be added: {{note}}',
   'agentBrowser.site.addFailedPlain': 'Could not be added',
+  'agentBrowser.site.addedByAgent': 'Added by an Agent',
+  'agentBrowser.site.addedForTopic': 'Added by an Agent for {{topic}}',
 
   'agentBrowser.site.bookmarks.add': 'Add selected: {{count}}',
   'agentBrowser.site.bookmarks.added': 'Already in your reading',
@@ -111,6 +113,7 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.manage.remove.title': 'Remove {{site}}?',
 
   'agentBrowser.manage.source.addAgain': 'Ask {{name}} to try adding it again',
+  'agentBrowser.manage.source.added': 'Added',
   'agentBrowser.manage.source.lastRun': 'Last run',
   'agentBrowser.manage.source.next': 'Next sync',
   'agentBrowser.manage.source.original': 'Open the original site',
@@ -249,6 +252,8 @@ export const agentBrowserSiteZh: Record<string, string> = {
 
   'agentBrowser.site.addFailed': '接入没有成功：{{note}}',
   'agentBrowser.site.addFailedPlain': '接入没有成功',
+  'agentBrowser.site.addedByAgent': 'Agent 加的',
+  'agentBrowser.site.addedForTopic': 'Agent 为“{{topic}}”加的',
 
   'agentBrowser.site.bookmarks.add': '加入所选：{{count}}',
   'agentBrowser.site.bookmarks.added': '已在你的阅读里',
@@ -347,6 +352,7 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.manage.remove.title': '移除 {{site}}？',
 
   'agentBrowser.manage.source.addAgain': '请 {{name}} 再接入一次',
+  'agentBrowser.manage.source.added': '来由',
   'agentBrowser.manage.source.lastRun': '上次运行',
   'agentBrowser.manage.source.next': '下次同步',
   'agentBrowser.manage.source.original': '打开原站',

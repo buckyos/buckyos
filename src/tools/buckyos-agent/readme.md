@@ -92,6 +92,8 @@ site try site-sources/news-yahoo-co-jp --limit 3 --no-translate      # 不碰桶
 site try <dir> --fixtures --no-translate                             # 只用包里的 fixtures/，不联网
 site source put <dir> --state active                                 # 校验来源包，存成 _src/<id>/s<n>/，写进 spider.json
 site sync <source> --dir <dir>                                       # 完整同步一次并送进 HomeStation；作业就是它
+site capture <url> --tags topic:th-1                                 # 来源以外的一个公开网页：收成 _found 的文章，送进 HomeStation
+site source put <dir> --state active --goal <goal_id> --for "<Topic>" # Goal 为一个 Topic 加的来源（added_by、added_for）
 site garden grant garden-news --sources news-yahoo-co-jp             # 花园 garden-news 能读哪些来源（整个替换）
 site rules feed news-yahoo-co-jp                                     # 这个来源的文章进 HomeStation 的默认 Feed
 site preview garden-template --data <site try 的输出目录>             # 本机看花园，数据按读取接口的形状给
@@ -142,6 +144,13 @@ site reading [--compact] | visits [--days 7]
   （`translate_budget` / `translate_config`；译文长度对不上、模型临时出错是 `translate_failed`，连续三次同步都失败就放弃这一篇），退出码仍是 0。
 - **送进 HomeStation**（协议 §5.4）：kRPC `/kapi/homestation`，用 Agent 的会话，参数带 `home: <主人>`。只进 Inbox，不指定列表。连不上、
   被拒（只读的 Agent）、超时的记进 `hs_pending.json`，下次先补送；HomeStation 不收的对象（`bad_request`）记一行日志、不再送。都不算同步失败。
+- **一次性的网页**（`lib/site/capture.ts`，协议 §5.7）：`site capture <url> [--file <保存的页面>] [--tags a,b] [--no-translate]` 用普通请求取页面
+  （`--file` 是浏览器保存的 HTML，或 `agent-browser run` 为返回 `{ url, html }` 的脚本打印的 JSON），在 `extract.ts` 的 `mainElement` 找正文（每段
+  的字数记给装它的元素、一半记给上一层，取最多的）再 `domBlocks`（只留前 12000 字），图片、翻译、外壳、文章同一次同步，`source` 是保留来源 `_found`，
+  `--tags` 接在 FeedObject 的 `tags` 后面，再 `capture.put`。找不到正文是 `program`（提示用 `agent-browser` 取了给 `--file`），付费墙
+  （JSON-LD `isAccessibleForFree: false`）和要登录的是 `auth`，不收。同一个网址再来：没变就原样再送一次，有新标签或原文变了就出新版本
+  （`base_on`），已经是某个来源的文章就不动。`feed/_found.json` 是它的索引（至多 100 条），每次 capture 顺带按来源的规则清理过期、
+  HomeStation 不再 hold 的。
 - **规则**：`site rules` 读写主人 HomeStation 的筛选规则（`rules.*`，至多 200 条）：`ls [--list feed|th-<id>]`、`put <file>`（一条规则的 JSON，
   没有 `id` 就是新的，`by` 缺省 `agent`）、`test <file>`（演练，不写）、`rm <id>`、`feed <source>`（这个来源的全部文章进默认 Feed，已有这样的
   规则就不动）。
@@ -168,10 +177,29 @@ site reading [--compact] | visits [--days 7]
 - **浏览记录**：`site visits [--days 7]`（`lib/site/visits.ts`）经 `lib/agent_service.ts` 调本 Agent 的 `browser.visits`，按主机和按页面列出主人在
   Agent 浏览器里看过什么；记录被主人关掉时写明；不在 Agent 自己的 runtime 上（没有 `$OPENDAN_BROWSER_RPC`）或服务连不上时是 `no_browser`。
 - **换维护者**：来源包用 `site source get` 取回。升级请求做完了是 `site upgrade close`，主人说不做是 `site upgrade dismiss`。
+- **谁加的来源**：`spider.json` 的来源记 `added_by`（`goal:<goal_id>`：给了 `--goal` 或环境里有 `OPENDAN_GOAL_ID`；`work:<会话>`；
+  `session:<会话>`）和可选的 `added_for`（`site source put --for`，一行字：Goal 为哪个 Topic 加的）。「Agent 浏览器」的来源列表对 Goal 加的
+  显示“Agent 为 <added_for> 加的”。
 - 只读权限的 Agent 写不了这个桶：写操作以 `permission_denied` 失败。
-- 测试：`deno test -A lib/ commands/`（内存桶、假的模型和 HomeStation；`news-yahoo-co-jp`、`news-web-nhk`、`news-ycombinator-com` 对着自己的 fixtures 同步，
+- 测试：`deno test -A lib/ commands/`（内存桶、假的模型和 HomeStation；`site capture` 对着 `lib/site/fixtures/capture/` 的几张网页；`news-yahoo-co-jp`、`news-web-nhk`、`news-ycombinator-com` 对着自己的 fixtures 同步，
   另外三个样板只核对包和推荐清单，用 `site try site-sources/<id> --fixtures --no-translate` 重跑）。要渲染、要登录的
   来源：`node test/agent_browser_dv/sources_check.mjs`（测试站点 + 代替 Agent Service 的 `browser_stub.mjs`，要本机有 ext-core 的 Chromium）。
+
+## AI Workspace 模板包 `aiws-packages/`
+
+随这些命令分发的 AIWS 包（AIWS README “AIWS manifest and the `aiws` package”“Workspace templates”）。现在只有 `paper`：
+HomeStation Goal 的 Topic 画报（goal skill `topic_desk`，用法在它的 `references/paper.md`），包 id `paper.buckyos.bns.did`，两个 `flow`
+模板 `morning`（每期一张）、`season`（一直用一张），每个块的 id 就是它的角色，模板条目的 `meta` 写 `{ kind, mode, workspace, roles … }`。
+
+- **源**：`paper/app.json`（名字、版本、owner `did:bns:buckyos`）、`paper/make.ts`（版式的定义）和它导出的 bundle（`aiws-manifest.json`、
+  `templates/<id>/`）。改版式：改 `make.ts`，在 `paper/` 下 `deno run -A make.ts`（起一个独立的 aiworkspace，默认
+  `src/target/debug/aiworkspace`，`--bin` 或 `AIWS_BIN` 另指；每个模板在自己的工作区里建成画布，再 `ext.export_template`），提交它写出的文件；
+  模板变了它把 `app.json` 的补丁版本加一（库里同一版本不收别的内容）。
+- **打包**：`finish_agent_tools_copy.py`（`buckyos-build.py` 和 `build_aios` 都调用）把分发副本里的 `aiws-packages/<名字>/` 打成
+  `aiws-packages/<名字>-<版本>.pikg`（不签名，格式同服务端 `ext.pack`），去掉源目录；bundle 里的文件和 manifest 的 digest 对不上时构建失败。
+  Goal 在 `/opt/buckyos/bin/opendan/buckyos-agent/aiws-packages/`（节点上 `$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/`）找到它，
+  版本和库里不同就 `buckyos aiws library install`。
+- 测试：`uv run python -m unittest discover -s tools/tests -p 'test_*.py'`（在 `src/` 下，含打包这份源）。
 
 ## AICC Agent CLI Tools
 

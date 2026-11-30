@@ -590,6 +590,14 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       await call('threads.remove_item', { id, obj_id: objId })
       await written(['threads', 'reading'])
     },
+    async setThreadFollow(id, follow) {
+      const result = await call<{ thread: Thread }>('threads.set_follow', { id, follow })
+      await written(['threads'])
+      return result.thread
+    },
+    async markOpened(objId) {
+      await call('reading.opened', { obj_id: objId })
+    },
 
     setMuteRule(rule, on) {
       const same = (candidate: MuteRule) => (candidate.kind === 'person' && rule.kind === 'person' && candidate.did === rule.did) || (candidate.kind === 'group' && rule.kind === 'group' && candidate.groupId === rule.groupId)

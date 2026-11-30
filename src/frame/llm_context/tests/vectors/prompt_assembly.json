@@ -2553,6 +2553,185 @@
     {
       "env": {},
       "expect": {
+        "mode": "standard",
+        "runtime_protocol": "You are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop: no tools or actions are available in this run. Answer directly in a single reply; do not request or describe tool calls. Your reply is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
+        "sections": [
+          {
+            "line": 10,
+            "name": "role",
+            "user_source": "default"
+          },
+          {
+            "line": 20,
+            "name": "contexts",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "user_source": "default"
+          },
+          {
+            "line": 30,
+            "name": "rules",
+            "system_text": "Capabilities for this run: no tools or actions can be called. Work only with the material submitted in this task.\nWeb search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.",
+            "user_source": "default"
+          },
+          {
+            "line": 40,
+            "name": "cmd_manual",
+            "user_source": "default"
+          },
+          {
+            "line": 100,
+            "name": "output_format",
+            "user_source": "default"
+          }
+        ],
+        "system_prompt": "## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nCapabilities for this run: no tools or actions can be called. Work only with the material submitted in this task.\nWeb search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop: no tools or actions are available in this run. Answer directly in a single reply; do not request or describe tool calls. Your reply is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
+        "template_vars": {}
+      },
+      "fn": "assemble_prompt",
+      "json": true,
+      "llm_context": {},
+      "loop_model": "function_call",
+      "name": "assemble_web_search_capability",
+      "origin": "/vectors/project/.llm_context",
+      "runtime_vars": {
+        "arch": "x86_64",
+        "baseline": "standard",
+        "current_time": "2026-11-07 10:00:00 +08:00",
+        "cwd": "/work/project",
+        "hostname": "devbox",
+        "id": "local",
+        "kind": "local",
+        "os": "linux",
+        "platform": "linux",
+        "shell": "/bin/bash",
+        "shell_kind": "bash",
+        "target": "{\"kind\":\"local\"}",
+        "timezone": "Asia/Shanghai",
+        "tools": "[\"git\",\"rg\"]"
+      },
+      "tools": {
+        "action_sources": [],
+        "actions": [],
+        "bash_tools": [],
+        "enabled": true,
+        "exec_enabled": false,
+        "filesystem_policy": "workspace",
+        "native": [],
+        "shell": {
+          "max_timeout_ms": 3600000,
+          "timeout_ms": 1800000,
+          "wait_ms": 25000
+        },
+        "sources": {},
+        "tool_sources": [],
+        "tools2actions": false
+      },
+      "web_search": true
+    },
+    {
+      "env": {},
+      "expect": {
+        "mode": "custom",
+        "runtime_protocol": "You are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
+        "sections": [],
+        "system_prompt": "Find recent reports.\n\n## capabilities\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\nWeb search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.\n\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n- rg: search Command: `rg`. Usage: `rg -n <pattern>`.\n- jq: Filter JSON. Command: `jq`.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
+        "template_vars": {}
+      },
+      "fn": "assemble_prompt",
+      "json": false,
+      "llm_context": {},
+      "loop_model": "function_call",
+      "name": "assemble_web_search_custom_system",
+      "origin": "/vectors/project/.llm_context",
+      "override_system": "Find recent reports.",
+      "runtime_vars": {
+        "arch": "x86_64",
+        "baseline": "standard",
+        "current_time": "2026-11-07 10:00:00 +08:00",
+        "cwd": "/work/project",
+        "hostname": "devbox",
+        "id": "local",
+        "kind": "local",
+        "os": "linux",
+        "platform": "linux",
+        "shell": "/bin/bash",
+        "shell_kind": "bash",
+        "target": "{\"kind\":\"local\"}",
+        "timezone": "Asia/Shanghai",
+        "tools": "[\"git\",\"rg\"]"
+      },
+      "tools": {
+        "action_sources": [],
+        "actions": [],
+        "bash_tools": [
+          {
+            "command": "rg",
+            "description": "search ",
+            "name": "rg",
+            "usage": "rg -n <pattern>"
+          },
+          {
+            "command": "jq",
+            "description": "Filter JSON.",
+            "name": "jq"
+          }
+        ],
+        "enabled": true,
+        "exec_enabled": true,
+        "filesystem_policy": "workspace",
+        "native": [
+          {
+            "args_schema": {
+              "properties": {
+                "path": {
+                  "description": "File path",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            },
+            "description": "Read a file",
+            "name": "read_file",
+            "source": "groupname:bash"
+          },
+          {
+            "args_schema": {
+              "properties": {
+                "command": {
+                  "description": "Command line",
+                  "type": "string"
+                },
+                "timeout_ms": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "type": "object"
+            },
+            "description": "Run a command",
+            "name": "shell",
+            "source": "groupname:bash"
+          }
+        ],
+        "shell": {
+          "max_timeout_ms": 3600000,
+          "timeout_ms": 1800000,
+          "wait_ms": 25000
+        },
+        "sources": {},
+        "tool_sources": [],
+        "tools2actions": false
+      },
+      "web_search": true
+    },
+    {
+      "env": {},
+      "expect": {
         "runtime_protocol": "You are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
         "system_prompt": "You help with the notes in /work/project on devbox.\n\n## capabilities\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n- rg: search Command: `rg`. Usage: `rg -n <pattern>`.\n- jq: Filter JSON. Command: `jq`.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
         "template_vars": {

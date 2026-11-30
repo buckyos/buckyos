@@ -1,6 +1,6 @@
 # HomeStation UI DataModel
 
-- 文档版本：v0.4（2026-11-29，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet；v0.3 按 `notepads/homestation-ui-improve-todo.md` 加入完整编辑与历史、发布协议、长文 / 草稿 / 定时 / @ 提及 / 人物与地点、自己的发表进 Feed、瀑布流；v0.4 按 `notepads/spider-garden-split-todo.md` 加入 AI Thread（SR6）、删掉来源页的 Describe 与订阅意图（SR7）、私人抓取改为引用转发（SH2））
+- 文档版本：v0.4（2026-11-29，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet；v0.3 按 `notepads/homestation-ui-improve-todo.md` 加入完整编辑与历史、发布协议、长文 / 草稿 / 定时 / @ 提及 / 人物与地点、自己的发表进 Feed、瀑布流；v0.4 按 `notepads/spider-garden-split-todo.md` 加入 AI Thread（SR6）、删掉来源页的 Describe 与订阅意图（SR7）、私人抓取改为引用转发（SH2）；2026-11-30 按 `notepads/ai-topic-goal-pictorial-todo.md` 加入 Thread 的“持续跟进”（HS1）和打开记录）
 - 文档类型：UI DataModel 设计文档（WebUI Dev Loop 阶段三产物）
 - 模块位置：`src/frame/desktop/src/app/homestation`
 - 上游文档：
@@ -33,6 +33,7 @@
 | --- | --- | --- |
 | 待读 Feed（筛选、Topic、搜索、四种阅读模式；读图模式是瀑布流；自己的正文、转发、引用转发也在里面，理由 `own`）；Topic 行先列 AI Thread 的 chip，最后一个 chip 是“＋ AI Thread” | `feed/FeedPage.tsx`、`feed/MasonryFeed.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx`；视频与动图的唯一播放控制器 `feed/playback.ts` | `listReading`、`listThreads` |
 | AI Thread 页（原句可改、状态、删除；列表每条的出处行“来自 <来源> · <命中理由>”、“已更正”、“不相关”） | `thread/ThreadPage.tsx`（页面 `thread {id}`） | `getThread`、`listThread`、`removeThreadItem`、`deleteThread` |
+| 持续跟进（交给 Agent 出画报：每天几点出一期 / 有进展就更新同一张、一句补充；之后显示出刊方式、最新一期或上次更新和链接、修改、停止跟进；没有 Agent 时按钮不可用并说明） | `thread/FollowSection.tsx`（Thread 页页头里的一块和它打开的单页） | `setThreadFollow` |
 | AI Thread 向导（一句话 → 推荐的关键词 / 排除词 / 来源可勾掉、是否让 Agent 逐条判断、即时命中预览 → 建立；改原句时重走一遍） | `thread/ThreadWizard.tsx`（页面 `thread-wizard {threadId?, topic?}`） | `draftThread`、`testRule`、`createThread`、`updateThread`、`putRule`、`recommendedTopics` |
 | 首次初始化：从推荐话题开始（空 Feed 下方；第一次有 Spider 对象时在 Feed 顶部，可关掉） | `thread/ThreadStarter.tsx` | `recommendedTopics`、`peekSyncStatus().spider` |
 | 内容详情 + 评论区（长文阅读器 `article/ArticleReader.tsx`；旧版本评论标“针对第 n 版”） | `detail/ItemDetail.tsx`、`detail/CommentSection.tsx` | `getWrappedBody`、`listComments`、`peekCard`、`listVersions` |
@@ -243,12 +244,13 @@ interface RuleWhen { sources?; publishers?; tags_all?; tags_any?; keywords_any?;
 interface ListRule { id; list: 'feed' | 'th-…'; when: RuleWhen; scan?: { criterion } | null; by: 'wizard' | 'agent' | 'user'; rev; updated_at }
 interface RuleDraft { id?; list?; when; scan? }                         // rules.test / threads.create / rules.put 送的
 interface RuleTestResult { hits: { obj_id; title; source; why; pending? }[]; total; need_scan }   // pending：满足 when、等扫描
-interface Thread { id: 'th-…'; name; query; created_at; updated_at; follow }
+interface Thread { id: 'th-…'; name; query; created_at; updated_at; follow: ThreadFollow | null }
+interface ThreadFollow { mode: 'issue' | 'living'; template; kind: 'reading' | 'work' | 'private'; schedule?: { cron; timezone }; prefs?; paper?: { workspace_id; folder }; last?: { at; key; canvas_id; url?; title? }; since }   // 协议 §5.13
 interface ThreadSummary extends Thread { counts: { items; pending_scan }; keyword_only }
 interface ThreadDetail { thread; rules: ListRule[]; counts; keyword_only }
 interface ThreadDraft { name; query; keywords; exclude_keywords; sources: { id; title; from: 'spider' | 'homestation' }[]; criterion: string | null; model; preview: RuleTestResult }
 interface RecommendedTopic { id; title: string | Record<lang, string>; lang; keywords: string[] | Record<lang, string[]>; sources: (string | { id; title })[] }   // 推荐清单 K15 原样，界面只用 title
-interface ReadingMeta { why?; rule?; corrected_from?; source? }       // reading.list 的 meta[objId]
+interface ReadingMeta { why?; rule?; corrected_from?; source?; admitted_at?; opened_at? }       // reading.list 的 meta[objId]
 interface ThreadPage extends ReadingPage { meta: Record<ObjId, ReadingMeta> }
 ```
 
@@ -258,6 +260,12 @@ interface ThreadPage extends ReadingPage { meta: Record<ObjId, ReadingMeta> }
 - **建立**：`threads.create {query, name?, rule: {when, scan?}}`，然后换成 Thread 页（导航栈变成 Feed → Thread）。**改原句**从 Thread 页进向导（`threadId`）：原句预填，下一步重新 `threads.draft`；保存时 `threads.update {id, name, query}`，再 `rules.put` 改它由向导建的那条规则（`by: 'wizard'`，没有就取第一条；没有规则时新建一条），名字保留原来的。
 - **Thread 页**：原句（铅笔进向导）、“找到 n 条”（`counts.items`）、“还有 n 条等 Agent 判断”（`counts.pending_scan`，`keyword_only` 时不显示，改为“只按关键词匹配”）、规则里的关键词、删除（确认后 `threads.delete`，回到 Feed）。卡片的出处行“来自 <来源名> · <命中理由>”沿用 `hs-provenance`：来源名取 `meta.source`，没有时私人抓取用抓取站点的主机名、其他用发布者；理由是 `meta.why`。`meta.corrected_from` 有值时多一个“已更正”，点开显示并可复制前一版的 ObjId。“不相关”先在本地移出，再 `threads.remove_item`。空列表显示“已有内容里没找到，新内容到了会出现在这里”。
 - **首次初始化**：还没有 Thread 时，空 Feed 下方是推荐话题（`threads.recommended`）加“自己写一句”；Feed 不空、但 Inbox 里已有 Spider 对象（`syncStatus.spider > 0`）时，Feed 顶部是同样的一块，可以关掉（记在本机 `localStorage`，每个主人一个键）。选一个话题就进向导的第二步。
+- **持续跟进**（画报单 HS1）：Thread 页页头的状态行下面。
+  - 没跟进时是“持续跟进”按钮和一句说明；`keyword_only`（主人没有 Agent）时按钮不可用，说明改为“要先在‘用户与 Agent’里添加 Agent”。
+  - 按钮打开一张单页（桌面是对话框，手机是底部单页）：选模板就是选模式——“每天出一期”（`morning`，`issue`，选时刻，时区取浏览器的，生成 `M H * * *`）或“有进展就更新同一张”（`season`，`living`）；`kind` 由模板决定（两者都是 `reading`）；一句补充偏好（至多 500 字）。保存写 `threads.set_follow {id, follow}`。
+  - 跟进中显示出刊方式（“每天 7:00 出一期”；时区和浏览器不同时注明时区；cron 不是每天一次时原样显示）、补充偏好、`follow.last`（“最新一期 / 上次更新 · 时间”，有 `url` 就是新标签页打开的链接，标题缺省“无标题”）或“还没有出刊”、“修改”、“停止跟进”（确认后 `threads.set_follow {id, follow: null}`，说明已有的画报保留）。跟进中而 `keyword_only` 时提示现在没有 Agent。
+  - 修改时整个替换：原样带回 `paper`、`last`；时区沿用原来的；Agent 设的 cron 只改分和时，后三段保留（单页注明），分或时不是单个数字的 cron 保存后改成每天一次（单页注明）。
+- **打开记录**：主人打开条目详情时 `markOpened` → `reading.opened {obj_id}`（只记第一次），HomeStation Goal 据此知道哪些还没看过。
 - **路由**：Thread 页和向导与其他页面一样只在应用内的导航栈里，没有 URL（应用内页面都没有 URL，只有门户有）。图标栏和底栏把它们算在“首页”下；向导页在手机上不显示底栏（同发布页）。
 
 ---
@@ -305,7 +313,7 @@ interface ThreadPage extends ReadingPage { meta: Record<ObjId, ReadingMeta> }
 | 主页 / 访客 | 骨架 | “这位读者在这里看不到内容” | 错误 + 重试 | — |
 | 视频 / 语音资源 | — | — | 不可用 + 重试 | 准备中（不显示播放和时长） |
 
-Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选、自己的正文 / 转发 / 引用转发与草稿为空，没有 Thread 和 Spider 对象：首次初始化）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）、`terms`（还没同意发布协议；默认视为已同意）、`no-threads`（Inbox 里有 Spider 对象、还没有 Thread：Feed 顶部的首次初始化）、`keyword-only`（主人没有 Agent：`keyword_only`，向导不给判定标准）。
+Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选、自己的正文 / 转发 / 引用转发与草稿为空，没有 Thread 和 Spider 对象：首次初始化）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）、`terms`（还没同意发布协议；默认视为已同意）、`no-threads`（Inbox 里有 Spider 对象、还没有 Thread：Feed 顶部的首次初始化）、`keyword-only`（主人没有 Agent：`keyword_only`，向导不给判定标准）、`followed`（种子 Thread 已交给 Agent：每天 7:00 出一期，有补充偏好、画报位置和带链接的最新一期）。
 
 ---
 
@@ -410,6 +418,8 @@ Store 的选择（`store/createStore.ts`）：设置了开发覆盖（见 §11�
 | `listThread` | `reading.list {list: <thread id>, query: {filter: 'all', topicId: null, search: '', showFiltered: false}, cursor, limit: 8}` | 结果多 `meta`（K7）和 `cards` |
 | `testRule`、`putRule` | `rules.test {rule}`、`rules.put {rule}` | K6；`hits[].pending` 见协议 §5.13 |
 | `createThread`、`updateThread`、`deleteThread`、`removeThreadItem` | `threads.create {query, name?, rule}`、`threads.update {id, name?, query?}`、`threads.delete {id}`、`threads.remove_item {id, obj_id}` | 写完通知 `threads`、`reading` |
+| `setThreadFollow` | `threads.set_follow {id, follow \| null}` → `{thread}` | 整个替换（C3）；写完通知 `threads`。Goal 写回的 `patch` 由服务端合并，界面经 `ui.versions` 的 `threads` 重取 |
+| `markOpened` | `reading.opened {obj_id}` → `{opened_at}` | 详情页打开时调，失败忽略；门户里不调 |
 | `peekSyncStatus().spider` | `ui.bootstrap` 的 `syncStatus.spider` | Inbox 里的 Spider 对象数，首次初始化用；没有这个字段时只在空 Feed 下出现首次初始化 |
 | `setMuteRule`、`setFilterRule`、`setTagOverride`、`markLessLike`、`setDefaultAudience` | `prefs.set_mute_rule {rule, on}`、`prefs.set_filter_rule {rule}`、`prefs.set_tag_override {objId, tag, override}`、`prefs.mark_less_like {objId}`、`prefs.set_default_audience {audience}` | 设置先在本地生效，写完后重取 bootstrap |
 | `setFeatured` | `profile.set_featured {order}` | |

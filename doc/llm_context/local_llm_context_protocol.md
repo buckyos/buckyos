@@ -70,7 +70,7 @@ xllm 执行一次独立任务（Run）：准备配置和输入，调用模型，
 | `prompt` | standard 模式 | `mode`、`select`、`groups`、`sections`、`tools`、`system` |
 | `runtime` | `kind: native` | 执行体，以及调用内等待预算 `task_wait_ms`（§9.1），见 [AgentRuntime 设计](<AgentRuntime 设计.md>) §4 |
 
-`context_window` / `context_yield_ratio` / `max_consecutive_errors` 当前没有 CLI flag，也不是 `TaskOverrides` 字段。`--json` 属于本次任务覆盖项，不能写成顶层 YAML `json`。SDK 另可设置 `json_schema` 和 `disable_capabilities`；CLI 没有对应参数。
+`context_window` / `context_yield_ratio` / `max_consecutive_errors` 当前没有 CLI flag，也不是 `TaskOverrides` 字段。`--json` 属于本次任务覆盖项，不能写成顶层 YAML `json`。SDK 另可设置 `json_schema` 和 `disable_capabilities`；CLI 没有对应参数（`--json` 会把 `web_search` 放进 `disable_capabilities`，同时给了 `--web-search` 时不放）。`--web-search`（SDK `web_search: true`）也是本次任务覆盖项，记入 `EffectiveConfig.web_search`，resume 沿用，不能写进 YAML；只能配 buckyos provider，与 `disable_capabilities` 里的 `web_search` 互斥（准备阶段报错，退出码 2）。开启后 `capabilities` 段多一行说明网页搜索已开、引用网页要给出搜索返回的完整 URL。
 
 ### 2.3 工具配置优先级
 
@@ -185,7 +185,7 @@ AICC 请求采用 `execution_mode: immediate`，传入消息、实际允许的�
 | `timeout`，或其它 `retriable: true`（AICC 已做过同模型重试与 fallback） | `Transient` | paused |
 | 其它 | `Unknown` | failed |
 
-不带 `AiccError` 的 kRPC 错误：可重试的 HTTP 传输错误、HTTP 408 / 504 为 `Transient`；HTTP 413（请求体超过 AICC kRPC 上限）为 `ContextLimit`；其余 HTTP 状态为 `Unknown`。`retry_after_ms` 不往上带，退避由调用方决定。当前 adapter 不使用 fallbacks / provider_options，也不实现远端任务取消；`disable_capabilities` 经逻辑 helper 的 `disable` 传递，精确选择器不走此字段。
+不带 `AiccError` 的 kRPC 错误：可重试的 HTTP 传输错误、HTTP 408 / 504 为 `Transient`；HTTP 413（请求体超过 AICC kRPC 上限）为 `ContextLimit`；其余 HTTP 状态为 `Unknown`。`retry_after_ms` 不往上带，退避由调用方决定。当前 adapter 不使用 fallbacks，也不实现远端任务取消；`disable_capabilities` 经逻辑 helper 的 `disable` 传递，精确选择器不走此字段。`provider_options` 只读 `web_search`（xllm 在 `EffectiveConfig.web_search` 为真时写 `{"web_search": true}`）：精确选择器发 `chat.completions.create` 的 `web_search: true`，由 AICC 按该模型的能力接受或返回 `no_candidate_model`（`required_feature_missing`）；逻辑选择器先用不带网页搜索要求的同一请求（要求、`disable`、`route_group`）调 `route.resolve`，选中模型的 `enabled_capabilities` 没有 `web_search` 时以 `Refused { unsupported_operation }` 失败、不发推理请求，有则带 `requirements.web_search = true` 调 `helper.llm_chat`。先解析是因为直接带要求时 AICC 会跳过用途表里不能搜索的模型、改用下一层或默认展开里能搜索的模型，这等于换模型（[aicc_router](../aicc/aicc_router.md) §8.2、§9）。错误文本形如 ``web search unavailable: `llm.chat` uses `deepseek-v4@sn` and the model has no web search; AICC does not switch models for it, …``（路由关闭了网页搜索时后半句是 ``web search is turned off on `llm.code` ``）；开启时错误里的方法名记作 `<method> with web search`。
 
 `ensure_buckyos_runtime` 优先复用现有 runtime。新初始化时，按环境中的 AppClient session token、OOD 本机设备私钥、开发目录用户私钥选择登录方式；默认 app id 为 `buckycli`，可用 `BUCKYOS_APP_ID` 覆盖。具体登录流程见 [SDK 参考 §8](xllm_rust_sdk.md#8-buckyos-provider-的登录方式)。
 
@@ -408,7 +408,7 @@ agent_tool xllm result [--run <id>]
 | --- | --- |
 | 输入 | `--user`、`--system`、`--select`、可重复 `--file` / `--image`、`--input-file` |
 | 目录 | `--dir`、`--runs-dir` |
-| 模型 / 工具 | `--provider buckyos\|openai`、`--model`、`--file-model`、`--loop-model function_call\|behavior`、`--tools` / `--no-tools` |
+| 模型 / 工具 | `--provider buckyos\|openai`、`--model`、`--file-model`、`--loop-model function_call\|behavior`、`--tools` / `--no-tools`、`--web-search`（只用于新任务） |
 | 额度 | `--max-tokens`、`--max-tool-iterations`、`--timeout`、`--llm-timeout` |
 | 交付 | `--result-format raw\|result.<path>`、`--json`、`--format text\|json`、`--output` |
 | 查询 / 日志 | `--run`、`--limit`、`--run-logs debug\|info\|warn\|result`、`--help`、`--version` |

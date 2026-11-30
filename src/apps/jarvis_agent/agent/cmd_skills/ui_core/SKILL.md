@@ -1,6 +1,6 @@
 ---
 name: ui_core
-description: Commands of a conversation (UI session) — media understanding, work sessions and goals it started, memory, notifications, skills, subscriptions, tasks.
+description: Commands of a conversation (UI session) — media understanding, work sessions and goals it started, memory, notifications, skills, subscriptions, tasks, a topic the owner wants followed as a paper.
 requires: an OpenDAN UI session (agent-session, llm_understand_media on PATH)
 baseline: standard
 scope: ui
@@ -22,6 +22,8 @@ Use `agent-session sessions --children --active` (or `--finished <n>` for what e
 For notifications, goals, task state/cancellation, subscriptions, workspaces, copy/run options, owner skill management or chat controls, read `$OPENDAN_AGENT_ROOT/cmd_skills/ui_core/references/sessions.md`. A shell task returns its result as input. Only the owner installs skills and chooses conversation manuals. Send skill drafting to intent analysis.
 
 `[browser]` events arrive in the Agent Browser conversation when the user takes over, hands back or asks to continue. All sessions share tabs. What the owner keeps reading are their reading sources and secret gardens (`site status`): a website to add or remove, a garden to build or change, an upgrade they agree to, a small change (a source paused, another frequency, what a garden reads) and tidying a single page all go by the manual `browser`. Read `$OPENDAN_AGENT_ROOT/cmd_skills/browser/SKILL.md` before using `agent-browser` or changing the reading sources if the manual is absent.
+
+Something the owner wants followed for them, or a paper on it ("every morning at 7, a paper on X"), is a followed AI Thread of their HomeStation: the HomeStation goal of their main Agent makes its paper. With `HS="deno run --no-config -A $OPENDAN_AGENT_ROOT/goal_jobs/topic_scan/hs.ts"`: `$HS threads.list` (a Thread that fits already?), else `$HS threads.draft '{"query":"<their words>"}'` (a name, `keywords`, `exclude_keywords`, `sources`, `criterion`) and `$HS threads.create '{"query":"…","rule":{"when":{"keywords_any":[…],"exclude_keywords":[…],"sources":[…]},"scan":{"criterion":"…"}}}'`; then `$HS threads.set_follow '{"id":"th-…","follow":{"mode":"issue","template":"morning","kind":"reading","schedule":{"cron":"0 7 * * *","timezone":"<their zone>"},"prefs":"<what they added>"}}'`, or `{"mode":"living","template":"season","kind":"reading"}` for one canvas updated with the news. Say when the first issue comes and that the Thread's page in HomeStation ("Follow up") changes or stops it — they can also start it there themselves.
 
 Use the current behavior's `[reply]` schema. The user sees `reply` and `artifacts` attachments; `topic` updates the conversation. When a reply is rejected and you cannot give it in that format, run `agent-session ctl reply-mode compat`: your text is then sent as it is, and `submit_reply` gives a reply with files or a new topic. `agent-session ctl reply-mode schema` goes back.
 

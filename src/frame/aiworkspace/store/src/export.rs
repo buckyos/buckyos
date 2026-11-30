@@ -348,6 +348,23 @@ impl Workspace {
         Ok(staged)
     }
 
+    /// The assets a loaded package or template names, their objects in the store: staged for the loading Commit. What
+    /// the Workspace holds already, or the store lacks (it reads back as `missing`), is left alone.
+    pub(crate) fn stage_loaded(&mut self, caller: &Caller, assets: &[ObjId]) -> WsResult<()> {
+        for a in assets {
+            let known = {
+                let now = self.now();
+                self.ctx(&now).asset(a)?.is_some()
+            };
+            if !known && self.objects.availability(a) == crate::objects::Availability::Available {
+                let size = self.objects.file_size(a)?;
+                let media_type = sniff_prefix(&self.objects.file_head(a, 512)?);
+                self.stage_bound(caller, a, media_type, size)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Bind a stored FileObject under `<ws>/<object_id>` in the owner's `assets` bucket and list it as staged.
     fn stage_bound(&mut self, caller: &Caller, object_id: &str, media_type: &str, size: u64) -> WsResult<Value> {
         let bucket = self.bucket(ASSETS)?;
@@ -644,13 +661,7 @@ pub fn load_workspace(
     let collab = &spec.collab;
     let plan = load_ops(objects.as_ref(), spec.content_root, &|id| collab.get(id).cloned())?;
     // assets the package brought along are available for the import commit: bound for the new Workspace now
-    for a in &plan.asset_objects {
-        if objects.availability(a) == crate::objects::Availability::Available {
-            let size = objects.file_size(a)?;
-            let media_type = sniff_prefix(&objects.file_head(a, 512)?);
-            ws.stage_bound(caller, a, media_type, size)?;
-        }
-    }
+    ws.stage_loaded(caller, &plan.asset_objects)?;
     let commit = |ws: &mut Workspace, key: &str, ops: Vec<Value>| -> WsResult<()> {
         if ops.is_empty() {
             return Ok(());

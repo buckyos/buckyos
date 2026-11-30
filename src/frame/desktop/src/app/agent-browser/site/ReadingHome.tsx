@@ -11,7 +11,7 @@ import { displayState } from './data'
 import { GardenNote, SiteNotes } from './notes'
 import { gardenName, type GardenApp } from './services'
 import { SiteStart } from './SiteStart'
-import { homeStationText, SOURCE_TONES, sourceText } from './status'
+import { addedText, homeStationText, SOURCE_TONES, sourceText } from './status'
 import { useSite, useSiteController } from './useSite'
 
 function AgentSources() {
@@ -36,6 +36,7 @@ function AgentSources() {
           : running || acting[item.id] === 'sync' ? t('agentBrowser.manage.source.syncing', 'Syncing…')
           : item.id in synced ? t('agentBrowser.manage.source.syncAsked', 'A sync was asked for')
           : ''
+        const added = addedText(t, item)
         return (
           <li key={item.id}>
             <button type="button" className="ab-list-item ab-source-row" aria-haspopup="dialog" data-tone={read ? SOURCE_TONES[state] : undefined} data-testid="ab-source" data-source={item.id} data-state={read ? state : undefined} data-doing={doing ? 'true' : undefined} onClick={() => controller.openSheet({ kind: 'source', id: item.id })}>
@@ -43,6 +44,7 @@ function AgentSources() {
               <span className="ab-list-text">
                 <span className="ab-list-title">{item.title}</span>
                 <span className="ab-list-detail">{read ? sourceText(t, locale, state, item, feeds[item.id] ?? null) : '…'}</span>
+                {added ? <span className="ab-list-detail" data-testid="ab-source-added">{added}</span> : null}
                 {doing ? <span className="ab-list-detail ab-source-doing">{doing}</span> : null}
               </span>
             </button>

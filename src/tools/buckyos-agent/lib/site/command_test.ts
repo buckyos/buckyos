@@ -7,6 +7,7 @@ import {
   configParent,
   configValue,
   decideUpgrade,
+  describeCapture,
   gardenInstanceId,
   grantGarden,
   HELP,
@@ -61,6 +62,8 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
       "site reading --compact", "Exit codes:", "OPENDAN_JOB_RUN_ID", "user/homestation/<user>/spider",
       "site rules ls [--list feed|th-<id>] [--json]", "site rules put <file|->", "site rules test <file|->",
       "site rules rm <id>", "site rules feed <source>",
+      "site capture <url> [--file <page>] [--tags a,b] [--no-translate]", "_found", "--for ..] [--goal <goal_id>]",
+      "site capture => program | auth | transient",
     ]
   ) assert(HELP.includes(form), `the help does not mention: ${form}`);
   for (const gone of ["site template", "site events", "site supplement", "reflow.<zone>", "site.json", "--title .. ] [--language"]) {
@@ -93,12 +96,46 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
     [["upgrade", "dismiss"], "expected: site upgrade"],
     [["visits", "today"], "expected: site visits"],
     [["visits", "--days", "0"], "--days must be at least 1"],
+    [["capture"], "expected: site capture <url>"],
+    [["capture", "https://a.example/", "x"], "expected: site capture <url>"],
+    [["capture", "https://a.example/", "--tags", "x".repeat(65)], "a tag has at most 64 characters"],
+    [["capture", "https://a.example/", "--tags", Array.from({ length: 14 }, (_, n) => `t${n}`).join(",")], "at most 13 tags"],
+    [["capture", "https://a.example/", "--event", "x"], "unsupported option: --event"],
+    [["source", "put", "x", "--for", " "], "--for is one line of text"],
   ];
   for (const [args, text] of bad) {
     const ran = await site(args);
     assertEquals([ran.code, ran.lines.length, ran.result?.status, ran.result?.title], [1, 1, "error", "site => arg_error"], args.join(" "));
     assert(ran.result.summary.includes(text), `${args.join(" ")}: ${ran.result.summary}`);
   }
+});
+
+Deno.test("site capture says what was stored and what HomeStation did with it", () => {
+  const report = {
+    article: "0123456789abcdef",
+    object_id: "cyfeed:aa",
+    url: "https://sports.example/a",
+    title: "湖人加时取胜",
+    original_title: "Lakers win in overtime",
+    tags: ["体育", "topic:th-lakers"],
+    rev: 1,
+    stored: "new" as const,
+    source: "_found",
+    source_title: "Example Sports",
+    images: 2,
+    missing_images: 1,
+    removed: 0,
+    homestation: { obj_id: "cyfeed:aa", state: "new" as const, replaced: null },
+  };
+  assertEquals(
+    describeCapture(report),
+    "stored 0123456789abcdef rev 1 of _found from Example Sports: 湖人加时取胜 — 2 image(s) (1 missing); tags 体育 topic:th-lakers; HomeStation: new cyfeed:aa",
+  );
+  assertEquals(
+    describeCapture({ ...report, stored: "unchanged", homestation: { error: "connection refused", refused: false } }),
+    "https://sports.example/a was captured already: the article 0123456789abcdef rev 1, unchanged; tags 体育 topic:th-lakers; HomeStation did not take it: connection refused",
+  );
+  assert(describeCapture({ ...report, stored: "source", source: "news-yahoo-co-jp" }).includes("of the source news-yahoo-co-jp: it stays as it is"), "source");
 });
 
 Deno.test("site rules put and test read the rule first: one that is no JSON object is an argument error", async () => {

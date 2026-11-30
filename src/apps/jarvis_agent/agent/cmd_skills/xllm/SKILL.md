@@ -1,6 +1,6 @@
 ---
 name: xllm
-description: Write or debug a model call in a macro or script using `agent_tool xllm`. Pass text, files or stdin, return text or structured JSON, and inspect or resume the run.
+description: Write or debug a model call in a macro or script using `agent_tool xllm`, or have the model search the web. Pass text, files or stdin, return text or structured JSON, and inspect or resume the run.
 requires: `agent_tool` on PATH and the session shell's own token (BUCKYOS_APPCLIENT_SESSION_TOKEN, BUCKYOS_APP_ID); models come from the Zone's AICC routes
 baseline: standard
 ---
@@ -31,6 +31,16 @@ json_schema:
 ```
 
 `--format json` wraps the CLI result with `run_id`, `status`, `answer`, `usage`, `error`, `response_model` and `resume_command`; it can be combined with `--json`. `--result-format result.a.b` selects a JSON/XML field. Set `--model` to a Zone route (default `llm.chat`) or exact `model[:variant]@provider`. Check the actual `response_model`.
+
+#### Web search
+
+`--web-search` lets the model use its Provider's own web search (AICC only; it also keeps search on under `--json`). Source URLs come back only in the answer: the model is told to give the full URL of every page it relies on, so ask for them in the shape you need. Open a URL before relying on it, for example with `site capture <url>`.
+
+```sh
+agent_tool xllm --web-search "Search the web for this week's reports on <topic>. List at most 5 pages, one per line: URL, title, why it matters."
+```
+
+It works on `llm.chat` (default), `llm.plan`, `llm.vision` and exact models; other routes keep it off. The model must declare it (GPT, Claude, Gemini, Qwen and DeepSeek models do) and its Provider's protocol must carry it: OpenAI Responses (OpenAI, SN, Bailian), OpenRouter Responses, Gemini, Claude Messages or another Zone's AICC. Chat Completions endpoints do not, and the DeepSeek, Doubao and MiniMax Providers and some SN models turn it off. None is tested against a real Provider yet. `buckyos ai routing` shows which model a route uses; xllm asks that model. When that model cannot search, the run exits 1 with `last_error.kind` `unsupported_operation` and ``web search unavailable: `llm.chat` uses `<model>` …``. An exact model fails with `no_candidate_model` (`required_feature_missing`). AICC never switches to a model that can search. When search is unavailable or finds nothing, open a search engine's result page with `agent-browser` (`browser` skill).
 
 #### Bounded tool work
 

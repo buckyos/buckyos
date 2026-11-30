@@ -206,6 +206,8 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     putRule: () => readOnly(),
     deleteThread: () => readOnly(),
     removeThreadItem: () => readOnly(),
+    setThreadFollow: () => readOnly(),
+    markOpened: () => Promise.resolve(),
 
     setMuteRule: () => readOnly(),
     setFilterRule: () => readOnly(),

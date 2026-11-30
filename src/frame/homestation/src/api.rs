@@ -70,7 +70,8 @@ impl Station {
                 if list != crate::rules::FEED && !self.settings().await?.threads.iter().any(|t| t.id == list) {
                     return Err(HsError::NotFound(format!("homestation.threads.notFound: {list}")));
                 }
-                let query = opt(p, "query")?.unwrap_or_default();
+                let mut query: crate::selection::ReadingQuery = opt(p, "query")?.unwrap_or_default();
+                query.since = opt(p, "since")?;
                 let page = self.list_reading(&list, query, opt(p, "cursor")?, opt::<usize>(p, "limit")?.unwrap_or(8).clamp(1, 50)).await?;
                 let cards = self.cards(page.obj_ids.clone(), Reader::Owner).await?;
                 let mut v = json!(page);
@@ -83,6 +84,8 @@ impl Station {
                 let page = self.list_reading(crate::rules::FEED, query, None, 10_000).await?;
                 json!({ "visible": page.total - page.own, "hiddenByRules": page.hidden_by_rules, "hiddenByMute": page.hidden_by_mute })
             }
+            "reading.opened" => json!({ "opened_at": self.reading_opened(&arg::<String>(p, "obj_id")?).await? }),
+            "inbox.search" => self.inbox_search(opt(p, "query")?, opt(p, "since")?, opt::<usize>(p, "limit")?.unwrap_or(20).clamp(1, 100)).await?,
             "capture.put" => self.capture_put(arg(p, "object")?, arg(p, "spider")?).await?,
             "capture.held" => json!({ "held": self.capture_held(arg(p, "obj_ids")?).await? }),
 
@@ -105,7 +108,17 @@ impl Station {
             "threads.create" => {
                 let rule: Value = arg(p, "rule")?;
                 let when: crate::rules::RuleWhen = arg(&rule, "when")?;
-                self.create_thread(arg(p, "query")?, opt(p, "name")?, when, opt(&rule, "scan")?).await?
+                let by = if caller.did == self.cfg.owner { "wizard" } else { "agent" };
+                self.create_thread(arg(p, "query")?, opt(p, "name")?, when, opt(&rule, "scan")?, by).await?
+            }
+            "threads.set_follow" => {
+                let id: String = arg(p, "id")?;
+                let thread = match (p.get("follow"), p.get("patch")) {
+                    (Some(_), None) => self.set_follow(&id, opt(p, "follow")?).await?,
+                    (None, Some(_)) => self.patch_follow(&id, arg(p, "patch")?).await?,
+                    _ => return Err(bad("homestation.threads.follow: give follow (an object, or null to stop) or patch")),
+                };
+                json!({ "thread": thread })
             }
             "threads.update" => json!({ "thread": self.update_thread(&arg::<String>(p, "id")?, opt(p, "name")?, opt(p, "query")?).await? }),
             "threads.delete" => {

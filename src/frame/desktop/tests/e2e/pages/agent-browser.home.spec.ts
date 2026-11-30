@@ -121,7 +121,12 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
     readOnly: [AGENT],
     homestation: HOMESTATION,
     spider: {
-      ...spiderObjects((spider) => { spider.maintainer = { agent: 'did:bns:assistant.alice', goal_id: 'g-1' } }),
+      ...spiderObjects((spider) => {
+        spider.maintainer = { agent: 'did:bns:assistant.alice', goal_id: 'g-1' }
+        // Two were put in by a goal that follows a topic: one says which, one does not.
+        Object.assign(spider.sources.find((source) => source.id === HN)!, { added_by: 'goal:g-home', added_for: '湖人赛季' })
+        spider.sources.find((source) => source.id === NIKKEI)!.added_by = 'goal:g-home'
+      }),
       // Nikkei was added in the end, and needs the owner to sign in.
       [`_data/feed/${NIKKEI}.json`]: JSON.stringify({ ...feed, source: NIKKEI, items: [], status: { ...feed.status, state: 'needs_login', pending: null, login_url: 'https://www.nikkei.com/login', error: { kind: 'auth', message: 'the session expired', at: 1764001800000 } } }),
     },
@@ -133,6 +138,9 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
   await expect(sourceRow(page, YAHOO)).toContainText(`Synced ${await moment(page, 1764001800000)}`)
   await expect(sourceRow(page, HN)).toContainText('Not updated until you decide on the upgrade')
   await expect(sourceRow(page, NIKKEI)).toContainText('Could not be added: 正文需要订阅，只能取到列表')
+  await expect(sourceRow(page, HN).getByTestId('ab-source-added')).toHaveText('Added by an Agent for 湖人赛季')
+  await expect(sourceRow(page, NIKKEI).getByTestId('ab-source-added')).toHaveText('Added by an Agent')
+  await expect(sourceRow(page, YAHOO).getByTestId('ab-source-added')).toHaveCount(0)
   // At the top: who maintains the sources, and that this Agent cannot.
   await expect(page.getByTestId('ab-site-maintainer')).toContainText('Your sources are maintained by BuckyOS Assistant, not by CodeAssistant.')
   await expect(page.getByTestId('ab-site-read-only')).toContainText('CodeAssistant has read-only access')
@@ -175,6 +183,7 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
   await chooseMode(page, 'home')
   await sourceRow(page, HN).tap()
   await expect(sheet.getByTestId('ab-site-upgrade')).toContainText('Hacker News 的评论页改版了')
+  await expect(sheet.getByTestId('ab-source-added')).toHaveText('Added by an Agent for 湖人赛季')
   await sheet.getByTestId('ab-site-upgrade-open').tap()
   await expect(page.getByTestId('ab-upgrade-sheet')).toContainText('评论改成按需加载')
   await expect(page.getByTestId('ab-upgrade-accept')).toBeDisabled()

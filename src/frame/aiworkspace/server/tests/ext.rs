@@ -602,29 +602,37 @@ fn upgrades_from_the_library() {
     })
 }
 
+/// The template source of the tests below in the current Workspace: the Surface `sf` with a `kpi` instance bound to
+/// `tasks` and a table view of `notes` (both under `data`), and `other`, which the Surface does not use. Answers the
+/// definition of `kpi`.
+async fn team_board_source(srv: &Srv) -> String {
+    let c = component("kpi", json!({}));
+    let kpi = srv.rpc("ext.build", json!({ "files": upload(srv, "kpi", &kpi_files(&c, "Total")).await })).await;
+    let def = kpi["def_entity_id"].as_str().unwrap().to_string();
+    srv.commit(surface_ops()).await;
+    srv.commit(json!([
+        { "op": "entity.create", "entity_id": "tasks", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "t",
+          "payload": { "fields": [{ "field_id": "title", "name": "title", "type": "text" }] } },
+        { "op": "table.insert_records", "source_id": "tasks", "records": [{ "record_id": "r1", "values": { "title": "first" } }] },
+        { "op": "entity.create", "entity_id": "notes", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "u",
+          "payload": { "fields": [{ "field_id": "text", "name": "text", "type": "text" }] } },
+        { "op": "table.insert_records", "source_id": "notes", "records": [{ "record_id": "n1", "values": { "text": "Welcome, {{params.team_name}}" } }] },
+        { "op": "entity.create", "entity_id": "kpi-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "a", "placement": { "x": 0, "y": 0, "w": 240, "h": 120 },
+          "payload": { "view": { "type": "declarative" }, "def_ref": { "entity_id": def }, "title": "{{params.team_name}} board", "config": { "label": "{{params.team_name}} tasks" }, "bindings": { "sales": { "entity_id": "tasks" } } } },
+        { "op": "entity.create", "entity_id": "notes-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "b", "placement": { "x": 0, "y": 200, "w": 240, "h": 120 },
+          "payload": { "view": { "type": "table" }, "source_ref": { "entity_id": "notes" } } },
+        // not part of the template: another Surface's content
+        { "op": "entity.create", "entity_id": "other", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "v", "payload": { "fields": [{ "field_id": "x", "name": "x", "type": "text" }] } },
+    ])).await;
+    def
+}
+
 #[test]
 fn workspace_templates_from_snapshot_to_new_workspaces() {
     run_test(|| async move {
         let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
         let ws1 = workspace(&mut srv, "Team Tasks").await;
-        let c = component("kpi", json!({}));
-        let kpi = srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi", &kpi_files(&c, "Total")).await })).await;
-        let def = kpi["def_entity_id"].as_str().unwrap().to_string();
-        srv.commit(surface_ops()).await;
-        srv.commit(json!([
-            { "op": "entity.create", "entity_id": "tasks", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "t",
-              "payload": { "fields": [{ "field_id": "title", "name": "title", "type": "text" }] } },
-            { "op": "table.insert_records", "source_id": "tasks", "records": [{ "record_id": "r1", "values": { "title": "first" } }] },
-            { "op": "entity.create", "entity_id": "notes", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "u",
-              "payload": { "fields": [{ "field_id": "text", "name": "text", "type": "text" }] } },
-            { "op": "table.insert_records", "source_id": "notes", "records": [{ "record_id": "n1", "values": { "text": "Welcome, {{params.team_name}}" } }] },
-            { "op": "entity.create", "entity_id": "kpi-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "a", "placement": { "x": 0, "y": 0, "w": 240, "h": 120 },
-              "payload": { "view": { "type": "declarative" }, "def_ref": { "entity_id": def }, "title": "{{params.team_name}} board", "config": { "label": "{{params.team_name}} tasks" }, "bindings": { "sales": { "entity_id": "tasks" } } } },
-            { "op": "entity.create", "entity_id": "notes-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "b", "placement": { "x": 0, "y": 200, "w": 240, "h": 120 },
-              "payload": { "view": { "type": "table" }, "source_ref": { "entity_id": "notes" } } },
-            // not part of the template: another Surface's content
-            { "op": "entity.create", "entity_id": "other", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "v", "payload": { "fields": [{ "field_id": "x", "name": "x", "type": "text" }] } },
-        ])).await;
+        let def = team_board_source(&srv).await;
         let spec = json!({ "id": "team-board", "title": "Team board", "params": { "team_name": { "type": "string", "title": "Team", "default": "Team" } }, "reset": { "tables": ["tasks"] } });
         let ex = srv.rpc("ext.export_template", json!({ "surfaces": ["sf"], "template": spec })).await;
         assert_eq!(ex["template"]["requires"]["controls"], json!(["did:bns:alice#kpi"]), "{ex}");
@@ -669,6 +677,188 @@ fn workspace_templates_from_snapshot_to_new_workspaces() {
         assert!(packed["key"].as_str().is_some(), "{packed}");
         let r = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         assert_eq!(r["templates"], json!(["team-board"]), "{r}");
+    })
+}
+
+/// `ext.add_from_template` (画报单 AW1): a template's Surface added under a canvas folder of an existing Workspace — every
+/// id from the seed, references following them, parameters and the reset table as at creation, the control it needs
+/// brought along (or the one held there used), the data it binds loaded under `data`; the same seed again writes
+/// nothing, another seed adds another canvas; without `structure` on the folder nothing is written. A template's `meta`
+/// travels through the package and the library as it is.
+#[test]
+fn templates_added_into_existing_workspaces() {
+    run_test(|| async move {
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" } });
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
+        let ws1 = workspace(&mut srv, "Team Tasks").await;
+        let def = team_board_source(&srv).await;
+        let meta = json!({ "kind": "reading", "mode": "issue", "roles": { "kpi-1": "lead", "notes-1": "item" } });
+        let spec = json!({ "id": "team-board", "title": "Team board", "params": { "team_name": { "type": "string", "title": "Team", "default": "Team" } },
+                           "reset": { "tables": ["tasks"] }, "meta": meta });
+        for bad in [json!("issue"), json!({ "pad": "x".repeat(4096) })] {
+            let mut t = spec.clone();
+            t["meta"] = bad;
+            let r = srv.rpc_raw("ext.export_template", json!({ "surfaces": ["sf"], "template": t })).await;
+            assert_eq!(r["result"]["error"]["code"], "INVALID_OPERATION", "{r}");
+        }
+        // through a package: the library checks the item and lists `meta` as it is
+        let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "team-kit", "version": "1.0.0" } })).await;
+        let inst = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        let pkg_id = inst["pkg_id"].as_str().unwrap_or_else(|| panic!("{inst}")).to_string();
+        let lib = srv.rpc("ext.list_library", json!({})).await;
+        let pkg = lib["packages"].as_array().unwrap().iter().find(|p| p["pkg_id"] == json!(pkg_id)).unwrap().clone();
+        assert_eq!(pkg["templates"][0]["meta"], meta, "{pkg}");
+
+        // a Workspace without the control; the canvas goes into /surfaces/topic/2026-11
+        let ws2 = workspace(&mut srv, "Paper").await;
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "topic", "type_id": "buckyos.container", "parent_id": "surfaces", "order_key": "a", "name": "topic", "payload": { "kind": "folder", "title": "topic" } },
+            { "op": "entity.create", "entity_id": "month", "type_id": "buckyos.container", "parent_id": "topic", "order_key": "a", "name": "2026-11", "payload": { "kind": "folder", "title": "2026-11" } },
+        ])).await;
+        let add = |ws: &str, parent: &str, seed: &str, extra: Value| {
+            let mut p = json!({ "workspace_id": ws, "pkg_id": pkg_id, "template_id": "team-board", "parent_id": parent, "id_seed": seed });
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            srv.rpc_raw("ext.add_from_template", p)
+        };
+        let seed = "topic-20261130-am";
+        let a = add(&ws2, "month", seed, json!({ "title": "Red board", "params": { "team_name": "Red" } })).await["result"].clone();
+        let id = |old: &str| aiworkspace_core::plan::clone_id(seed, old);
+        assert_eq!((a["created"].as_bool(), a["root_id"].as_str(), a["roots"].clone()), (Some(true), Some(id("sf").as_str()), json!([id("sf")])), "{a}");
+        for old in ["sf", "sf-content", "kpi-1", "notes-1", "tasks", "notes", def.as_str()] {
+            assert_eq!(a["ids"][old].as_str(), Some(id(old).as_str()), "{old}: {a}");
+        }
+        assert!(a["ids"].get("other").is_none(), "only what the Surface uses: {a}");
+        let root = id("sf");
+        let listed = srv.rpc("doc.list", json!({ "at": "/surfaces/topic/2026-11" })).await;
+        assert_eq!((listed["items"][0]["entity_id"].as_str(), listed["items"][0]["path"].as_str()), (Some(root.as_str()), Some("/surfaces/topic/2026-11/Red board")), "{listed}");
+        // what Desktop opens a canvas with: its content folder, pointing back
+        let surface = srv.rpc("doc.read", json!({ "entity_id": root })).await["content"]["payload"].clone();
+        assert_eq!((surface["title"].as_str(), surface["content_folder_id"].as_str()), (Some("Red board"), Some(id("sf-content").as_str())), "{surface}");
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id("sf-content") })).await["content"]["payload"]["surface_id"], json!(root));
+        let cell = srv.rpc("doc.read", json!({ "entity_id": id("kpi-1") })).await["content"]["payload"].clone();
+        assert_eq!((cell["config"]["label"].as_str(), cell["title"].as_str()), (Some("Red tasks"), Some("Red board")), "{cell}");
+        assert_eq!((cell["bindings"]["sales"]["entity_id"].as_str(), cell["def_ref"]["entity_id"].as_str()), (Some(id("tasks").as_str()), Some(id(&def).as_str())), "{cell}");
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id("notes-1") })).await["content"]["payload"]["source_ref"]["entity_id"], json!(id("notes")));
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id(&def) })).await["content"]["payload"]["ident"]["name"], "kpi", "the control came along");
+        assert!(srv.records(&id("tasks")).await.is_empty(), "reset");
+        assert_eq!(srv.records(&id("notes")).await[0]["values"]["text"], "Welcome, Red");
+
+        // the same seed: nothing written, the same answer
+        let head = srv.rpc("ws.get_info", json!({})).await["head_seq"].clone();
+        let again = add(&ws2, "month", seed, json!({ "params": { "team_name": "Blue" } })).await["result"].clone();
+        assert_eq!((again["created"].as_bool(), again["ids"].clone(), again["head_seq"].clone()), (Some(false), a["ids"].clone(), head.clone()), "{again}");
+        assert_eq!(srv.rpc("ws.get_info", json!({})).await["head_seq"], head);
+
+        // another seed (the folder by its path): another canvas, the definition now held here used, names moved aside
+        let b = add(&ws2, "/surfaces/topic/2026-11", "topic-20261201-am", json!({})).await["result"].clone();
+        assert_eq!(b["created"], json!(true), "{b}");
+        assert_ne!(b["root_id"], a["root_id"]);
+        assert_eq!(b["ids"][def.as_str()], a["ids"][def.as_str()], "{b}");
+        let defs = srv.rpc("doc.list", json!({ "at": "/data/extensions", "type": "buckyos.block-def" })).await;
+        assert_eq!(defs["items"].as_array().map(Vec::len), Some(1), "{defs}");
+        let data = srv.rpc("doc.list", json!({ "at": "/data" })).await;
+        let names: Vec<&str> = data["items"].as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+        assert_eq!(names.iter().filter(|n| n.starts_with("table-")).count(), 4, "each canvas its own copy of the data it binds: {names:?}");
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": b["ids"]["kpi-1"] })).await["content"]["payload"]["config"]["label"], "Team tasks", "defaults");
+
+        // into the Workspace the template came from: its own definition is used
+        let c = add(&ws1, "surfaces", "again", json!({})).await["result"].clone();
+        assert_eq!((c["created"].as_bool(), c["ids"][def.as_str()].as_str()), (Some(true), Some(def.as_str())), "{c}");
+
+        // a reader of the Workspace adds nothing (its own copy of the template in its library)
+        srv.rpc("acl.set", json!({ "workspace_id": ws1, "changes": [{ "subject": "bob", "resource": "/", "allow": ["read", "export"] }] })).await;
+        srv.rpc("acl.set", json!({ "changes": [{ "subject": "bob", "resource": "/", "allow": ["read"] }] })).await;
+        let mine = srv.call_as("tok-bob", "ext.install", json!({ "from": { "workspace_id": ws1, "templates": [{ "surfaces": ["sf"], "template": spec }] }, "package": { "name": "bob-kit" } })).await;
+        assert_eq!(mine["result"]["action"], "installed", "{mine}");
+        let head = srv.rpc("ws.get_info", json!({})).await["head_seq"].clone();
+        let denied = srv.call_as("tok-bob", "ext.add_from_template", json!({ "pkg_id": "bob-kit", "template_id": "team-board", "parent_id": "month", "id_seed": "bob" })).await;
+        assert_eq!(denied["result"]["error"]["code"], "PERMISSION_DENIED", "{denied}");
+        assert_eq!(srv.rpc("ws.get_info", json!({})).await["head_seq"], head);
+        let long = add(&ws2, "month", &"s".repeat(65), json!({})).await;
+        assert_eq!(long["result"]["error"]["code"], "INVALID_OPERATION", "{long}");
+
+        // two flow Surfaces in a canvas folder: added side by side in tree order, the folder stays behind; a rich text
+        // Block keeps its own text in the new content folder
+        srv.ws = ws1.clone();
+        let para = |id: &str, text: &str| json!({ "type": "paragraph", "attrs": { "block_id": id }, "content": [{ "type": "text", "text": text }] });
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "sec", "type_id": "buckyos.container", "parent_id": "surfaces", "order_key": "z", "payload": { "kind": "folder", "title": "sec" } },
+            { "op": "entity.create", "entity_id": "s2-content", "type_id": "buckyos.container", "parent_id": "canvas-content", "order_key": "y", "payload": { "kind": "folder", "system": "surface_content", "surface_id": "s2" } },
+            { "op": "entity.create", "entity_id": "s2", "type_id": "buckyos.container", "parent_id": "sec", "order_key": "a", "payload": { "kind": "surface", "layout": { "mode": "flow" }, "title": "{{params.topic}} daily", "content_folder_id": "s2-content" } },
+            { "op": "entity.create", "entity_id": "s3-content", "type_id": "buckyos.container", "parent_id": "canvas-content", "order_key": "z", "payload": { "kind": "folder", "system": "surface_content", "surface_id": "s3" } },
+            { "op": "entity.create", "entity_id": "s3", "type_id": "buckyos.container", "parent_id": "sec", "order_key": "b", "payload": { "kind": "surface", "layout": { "mode": "flow" }, "title": "notes", "content_folder_id": "s3-content" } },
+            { "op": "entity.create", "entity_id": "hd-doc", "type_id": "buckyos.richtext", "parent_id": "s2-content", "order_key": "a", "payload": { "content": { "type": "doc", "content": [para("p1", "Headline")] } } },
+        ])).await;
+        let png = srv.nfs.put("alice", "assets", "upload/pic.png", b"\x89PNG\r\n\x1a\nnot really".to_vec()).await;
+        let pic = srv.rpc("asset.import_object", json!({ "bucket_id": png["bucket_id"], "key": png["key"] })).await["object_id"].as_str().unwrap().to_string();
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "hd", "type_id": "buckyos.cell", "parent_id": "s2", "order_key": "a", "payload": { "view": { "type": "richtext" }, "source_ref": { "entity_id": "hd-doc" } } },
+            { "op": "entity.create", "entity_id": "pic", "type_id": "buckyos.asset-ref", "parent_id": "s2-content", "order_key": "b", "payload": { "object_id": pic, "media_type": "image/png", "size": 1 } },
+            { "op": "entity.create", "entity_id": "s1-i1", "type_id": "buckyos.cell", "parent_id": "s2", "order_key": "b", "payload": { "view": { "type": "asset" }, "source_ref": { "entity_id": "pic" } } },
+        ])).await;
+        let paper = json!({ "id": "daily", "title": "Daily", "params": { "topic": { "type": "string" } } });
+        let r = srv.rpc("ext.install", json!({ "from": { "workspace_id": ws1, "templates": [{ "surfaces": ["s3", "s2"], "template": paper }] }, "package": { "name": "paper-kit" } })).await;
+        let p = srv.rpc("ext.add_from_template", json!({ "workspace_id": ws2, "pkg_id": r["pkg_id"], "template_id": "daily", "parent_id": "topic", "id_seed": "p1", "params": { "topic": "Mars" } })).await;
+        let id = |old: &str| aiworkspace_core::plan::clone_id("p1", old);
+        assert_eq!((p["roots"].clone(), p["ids"].get("sec")), (json!([id("s2"), id("s3")]), None), "{p}");
+        srv.ws = ws2.clone();
+        let listed = srv.rpc("doc.list", json!({ "at": "topic" })).await;
+        let paths: Vec<&str> = listed["items"].as_array().unwrap().iter().filter_map(|i| i["path"].as_str()).collect();
+        assert_eq!(paths, ["/surfaces/topic/2026-11", "/surfaces/topic/Mars daily", "/surfaces/topic/notes"], "{listed}");
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id("hd") })).await["content"]["payload"]["source_ref"]["entity_id"], json!(id("hd-doc")));
+        let doc = srv.rpc("doc.read", json!({ "entity_id": id("hd-doc") })).await;
+        assert_eq!(doc["content"]["content"]["content"][0]["content"][0]["text"], "Headline", "{doc}");
+        // the picture is this Workspace's now
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id("s1-i1") })).await["content"]["payload"]["source_ref"]["entity_id"], json!(id("pic")));
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": id("pic") })).await["content"]["payload"]["object_id"], json!(pic));
+        assert_eq!(srv.asset_bytes(&ws2, &pic).await, b"\x89PNG\r\n\x1a\nnot really".to_vec());
+    })
+}
+
+/// An Agent's library is its owner's (权限需求 R16; 画报单 V8): what the Agent packs and installs, the owner lists and
+/// creates from; what the owner installed, the Agent lists and adds from; a read-only Agent reads it and changes nothing.
+#[test]
+fn an_agents_library_is_its_owners() {
+    run_test(|| async move {
+        let tokens = json!({ "tok-alice": { "principal": "alice" },
+                             "tok-paper": { "principal": "did:agent:paper", "class": "agent", "owner": "alice" },
+                             "tok-reader": { "principal": "did:agent:reader", "class": "agent", "owner": "alice", "agent_read_only": true } });
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
+        let ws = workspace(&mut srv, "Paper").await;
+        let def = team_board_source(&srv).await;
+        let spec = json!({ "id": "team-board", "title": "Team board" });
+        let ok = |r: Value| { assert!(r.get("error").is_none() && r["result"]["error"].is_null(), "{r}"); r["result"].clone() };
+        let listed = |r: &Value| -> Vec<String> { r["packages"].as_array().unwrap_or_else(|| panic!("{r}")).iter().map(|p| p["pkg_id"].as_str().unwrap().to_string()).collect() };
+
+        // a package bound in alice's exports bucket — where an Agent's session uploads (`aiws library install`): the
+        // Agent installs it into alice's library
+        let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "paper", "version": "1.0.0" } })).await;
+        assert_eq!(packed["bucket_id"], "user/aiworkspace/alice/exports", "{packed}");
+        let refused = srv.call_as("tok-reader", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "a read-only Agent installs nothing: {refused}");
+        let inst = ok(srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await);
+        let paper = inst["pkg_id"].as_str().unwrap_or_else(|| panic!("{inst}")).to_string();
+        let mine = srv.rpc("ext.list_library", json!({})).await;
+        assert_eq!((listed(&mine), mine["owner"].as_str()), (vec![paper.clone()], Some("alice")), "{mine}");
+        let created = srv.rpc("ext.create_from_template", json!({ "pkg_id": paper, "template_id": "team-board" })).await;
+        assert!(created["workspace_id"].as_str().is_some(), "{created}");
+
+        // what alice installs, the Agent lists and adds from
+        srv.rpc("ext.install", json!({ "from": { "workspace_id": ws, "templates": [{ "surfaces": ["sf"], "template": spec }] }, "package": { "name": "alice-kit" } })).await;
+        let theirs = ok(srv.call_as("tok-paper", "ext.list_library", json!({})).await);
+        assert_eq!((listed(&theirs), theirs["owner"].as_str()), (vec!["alice-kit".to_string(), paper.clone()], Some("alice")), "{theirs}");
+        let added = ok(srv.call_as("tok-paper", "ext.add_from_template", json!({ "pkg_id": "alice-kit", "template_id": "team-board", "parent_id": "surfaces", "id_seed": "agent" })).await);
+        assert_eq!(added["created"], json!(true), "{added}");
+
+        // a read-only Agent: reads, changes nothing
+        assert_eq!(listed(&ok(srv.call_as("tok-reader", "ext.list_library", json!({})).await)), vec!["alice-kit".to_string(), paper.clone()]);
+        let refused = srv.call_as("tok-reader", "ext.uninstall", json!({ "pkg_id": "alice-kit" })).await;
+        assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "{refused}");
+        // the Agent removes what it installed: gone for alice too
+        ok(srv.call_as("tok-paper", "ext.uninstall", json!({ "pkg_id": paper })).await);
+        assert_eq!(listed(&srv.rpc("ext.list_library", json!({})).await), vec!["alice-kit".to_string()]);
     })
 }
 

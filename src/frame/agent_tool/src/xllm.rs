@@ -64,9 +64,9 @@ use base64::{engine::general_purpose, Engine as _};
 use buckyos_api::{
     ai_methods, get_buckyos_api_runtime, init_buckyos_api_runtime, set_buckyos_api_runtime,
     AiContent, AiMessage, AiMethodStatus, AiResponse, AiRole, AiToolCall, AiToolSpec, AiUsage,
-    AiccClient, AiccError, AiccErrorCode, AiccExecutionMode, AiccOnBehalfOf, BuckyOSRuntimeType,
-    HelperModelRequirement, LlmChatHelperRequest, LlmChatInvokeRequest, LlmResponseFormat,
-    ModelDisable, ResourceRef,
+    AiccClient, AiccError, AiccErrorCode, AiccExecutionMode, AiccOnBehalfOf, ApiType,
+    BuckyOSRuntimeType, HelperModelRequirement, LlmChatHelperRequest, LlmChatInvokeRequest,
+    LlmResponseFormat, ModelDisable, ResourceRef, RouteResolveRequest, features,
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -1997,6 +1997,9 @@ pub struct TaskOverrides {
     /// 要求 Provider 关闭的能力（如 `web_search`），透传给模型策略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disable_capabilities: Vec<String>,
+    /// `--web-search`：要求模型用自带的网页搜索；当前模型不支持时报错，不换模型。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
 }
 
 /// 一个显式附件（保持命令行顺序）。
@@ -2340,6 +2343,9 @@ pub struct EffectiveConfig {
     pub json_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disable_capabilities: Vec<String>,
+    /// 模型自带的网页搜索（`--web-search`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
     pub tools: EffectiveTools,
     /// 参与合并的配置文件。
     #[serde(default)]
@@ -2889,6 +2895,19 @@ fn build_rules_system_text(loop_model: LoopModel, tools: &EffectiveTools) -> Str
     lines.join("\n")
 }
 
+/// The capabilities line of a run with the model's own web search on.
+pub const WEB_SEARCH_CAPABILITY: &str = "Web search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.";
+
+/// `capabilities`（30）的系统说明：工具，以及开启时模型自带的网页搜索。
+fn build_capabilities_text(loop_model: LoopModel, tools: &EffectiveTools, web_search: bool) -> String {
+    let mut text = build_rules_system_text(loop_model, tools);
+    if web_search {
+        text.push('\n');
+        text.push_str(WEB_SEARCH_CAPABILITY);
+    }
+    text
+}
+
 /// 依据 shell 是否启用与 bash_tools 生成 `cmd_manual`（40）的系统说明。
 fn build_cmd_manual_system_text(tools: &EffectiveTools) -> Option<String> {
     if !tools.enabled || !tools.exec_enabled {
@@ -3114,7 +3133,11 @@ pub fn assemble_prompt(a: &PromptAssembly<'_>) -> Result<PromptPlan, XllmError> 
         for sec in sections.iter_mut() {
             sec.system_text = match sec.line {
                 20 => build_contexts_system_text(a.env, &referenced),
-                30 => Some(build_rules_system_text(a.loop_model, a.tools)),
+                30 => Some(build_capabilities_text(
+                    a.loop_model,
+                    a.tools,
+                    a.overrides.web_search,
+                )),
                 40 => build_cmd_manual_system_text(a.tools),
                 _ => None,
             };
@@ -3135,7 +3158,11 @@ pub fn assemble_prompt(a: &PromptAssembly<'_>) -> Result<PromptPlan, XllmError> 
             }
             // 自定义模式仍需说明实际能力。
             system_prompt.push_str("## capabilities\n");
-            system_prompt.push_str(&build_rules_system_text(a.loop_model, a.tools));
+            system_prompt.push_str(&build_capabilities_text(
+                a.loop_model,
+                a.tools,
+                a.overrides.web_search,
+            ));
             if let Some(m) = build_cmd_manual_system_text(a.tools) {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&m);
@@ -5521,7 +5548,11 @@ impl AiccLlmClient {
         } else {
             Vec::new()
         };
-        let _ = provider_options;
+        let web_search = provider_options
+            .as_ref()
+            .and_then(|options| options.get(features::WEB_SEARCH))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let mut disable = ModelDisable::default();
         for feature in disable_capabilities {
             disable.set_feature_disabled(&feature);
@@ -5537,6 +5568,7 @@ impl AiccLlmClient {
             ),
         });
         let request = LlmChatInvokeRequest {
+            web_search,
             trace_id,
             execution_mode: AiccExecutionMode::Immediate,
             tools: advertised_tools,
@@ -5551,7 +5583,7 @@ impl AiccLlmClient {
                 client.chat_completions_create(request).await,
             )
         } else {
-            let request = LlmChatHelperRequest {
+            let mut request = LlmChatHelperRequest {
                 trace_id: request.trace_id,
                 execution_mode: request.execution_mode,
                 requirements: HelperModelRequirement {
@@ -5569,10 +5601,19 @@ impl AiccLlmClient {
                 route_group,
                 ..LlmChatHelperRequest::new(request.exact_model, request.messages)
             };
+            if web_search {
+                Self::check_web_search(client, &request).await?;
+                request.requirements.web_search = true;
+            }
             (
                 ai_methods::HELPER_LLM_CHAT,
                 client.helper_llm_chat(request).await,
             )
+        };
+        let method = if web_search {
+            format!("{method} with web search")
+        } else {
+            method.to_string()
         };
         let response =
             response.map_err(|e| provider_error_from_rpc(&format!("aicc {method} failed"), e))?;
@@ -5622,6 +5663,47 @@ impl AiccLlmClient {
                 ),
             )),
         }
+    }
+
+    /// The model a routed request lands on must search by itself: AICC never
+    /// switches models (doc/aicc/aicc_router.md §9), and requiring
+    /// `web_search` would route past the usecase's own model to one that
+    /// can. So the route is resolved as it would be without web search, and
+    /// a model that cannot search fails the call.
+    async fn check_web_search(
+        client: &AiccClient,
+        request: &LlmChatHelperRequest,
+    ) -> Result<(), LLMComputeError> {
+        let route = client
+            .route_resolve(RouteResolveRequest {
+                trace_id: request.trace_id.clone(),
+                requirements: request.requirements.clone().into(),
+                disable: request.disable.clone(),
+                route_group: request.route_group.clone(),
+                ..RouteResolveRequest::new(ApiType::Llm, request.logical_model.clone())
+            })
+            .await
+            .map_err(|e| {
+                provider_error_from_rpc(&format!("aicc {} failed", ai_methods::ROUTE_RESOLVE), e)
+            })?;
+        let has = |list: &[String]| list.iter().any(|f| f == features::WEB_SEARCH);
+        if has(&route.enabled_capabilities) {
+            return Ok(());
+        }
+        let why = if has(&route.disabled_capabilities) {
+            format!("web search is turned off on `{}`", request.logical_model)
+        } else {
+            "the model has no web search".to_string()
+        };
+        Err(LLMComputeError::provider(
+            ProviderFailure::Refused {
+                code: REFUSED_UNSUPPORTED_OPERATION.to_string(),
+            },
+            format!(
+                "web search unavailable: `{}` uses `{}` and {why}; AICC does not switch models for it, so search another way or choose a model with web search",
+                request.logical_model, route.selected_exact_model
+            ),
+        ))
     }
 }
 
@@ -6462,6 +6544,7 @@ impl RunRecord {
                 json: false,
                 json_schema: None,
                 disable_capabilities: Vec::new(),
+                web_search: false,
                 tools,
                 config_files: Vec::new(),
                 sources: BTreeMap::new(),
@@ -7459,6 +7542,23 @@ impl XllmTask {
                 "--json cannot be satisfied with `loop_model: behavior` and `result_format: raw` (the raw behavior response is XML); use e.g. `result_format: result.report`".into(),
             ));
         }
+        if overrides.web_search {
+            if provider_kind != ProviderKind::Buckyos {
+                return Err(XllmError::Capability(
+                    "--web-search needs the buckyos provider: the model's own web search goes through AICC".into(),
+                ));
+            }
+            if overrides
+                .disable_capabilities
+                .iter()
+                .any(|c| c == features::WEB_SEARCH)
+            {
+                return Err(XllmError::Input(
+                    "web_search is both enabled and in disable_capabilities".into(),
+                ));
+            }
+            sources.insert("web_search".into(), "cli".into());
+        }
 
         // ---- 模式与选组 ----
         let structured = input.structured.is_some();
@@ -7510,7 +7610,7 @@ impl XllmTask {
                 protocol_version: RUNTIME_PROTOCOL_VERSION.into(),
                 system_prompt: format!(
                     "## capabilities\n{}\n\n## runtime_protocol\n{}\n",
-                    build_rules_system_text(loop_model, &tools),
+                    build_capabilities_text(loop_model, &tools, overrides.web_search),
                     runtime_protocol.trim_end()
                 ),
                 user_request: None,
@@ -7687,6 +7787,7 @@ impl XllmTask {
             json: json_out,
             json_schema,
             disable_capabilities: overrides.disable_capabilities.clone(),
+            web_search: overrides.web_search,
             tools,
             config_files: merged.files.clone(),
             sources,
@@ -7946,6 +8047,7 @@ impl XllmTask {
             json,
             json_schema: merged.json_schema.clone(),
             disable_capabilities: Vec::new(),
+            web_search: false,
             tools,
             config_files: vec![origin.to_string()],
             sources,
@@ -8267,6 +8369,12 @@ pub async fn create_run_llm(
     )))
 }
 
+/// `ModelPolicy.provider_options` of a run: `{"web_search": true}` asks
+/// [`AiccLlmClient`] for the model's own web search.
+fn web_search_options(cfg: &EffectiveConfig) -> Option<Value> {
+    cfg.web_search.then(|| json!({ features::WEB_SEARCH: true }))
+}
+
 /// Waist request for an effective config (same policy as xllm's own runs).
 pub fn hosted_request(
     cfg: &EffectiveConfig,
@@ -8322,7 +8430,7 @@ pub fn hosted_request(
             fallbacks: Vec::new(),
             temperature: None,
             max_completion_tokens: cfg.limits.max_tokens,
-            provider_options: None,
+            provider_options: web_search_options(cfg),
         },
         tool_policy,
         // A JSON reply of a hosted run is a contract: one repair, then the
@@ -9498,7 +9606,7 @@ impl XllmRun {
                 fallbacks: Vec::new(),
                 temperature: None,
                 max_completion_tokens: cfg.limits.max_tokens,
-                provider_options: None,
+                provider_options: web_search_options(cfg),
             },
             tool_policy,
             output,
@@ -10165,6 +10273,7 @@ mod tests {
     struct RecordingAicc {
         calls: Arc<StdMutex<Vec<(&'static str, Value)>>>,
         response: LlmChatInvokeResponse,
+        route: Option<buckyos_api::RouteResolveResponse>,
     }
 
     #[async_trait]
@@ -10175,6 +10284,20 @@ mod tests {
             _ctx: RPCContext,
         ) -> Result<CancelResponse, RPCErrors> {
             panic!("unexpected cancellation")
+        }
+
+        async fn handle_route_resolve(
+            &self,
+            request: RouteResolveRequest,
+            _ctx: RPCContext,
+        ) -> Result<buckyos_api::RouteResolveResponse, RPCErrors> {
+            self.calls.lock().unwrap().push((
+                ai_methods::ROUTE_RESOLVE,
+                serde_json::to_value(request).unwrap(),
+            ));
+            self.route
+                .clone()
+                .ok_or_else(|| RPCErrors::UnknownMethod(ai_methods::ROUTE_RESOLVE.into()))
         }
 
         async fn handle_chat_completions_create(
@@ -10277,6 +10400,7 @@ mod tests {
                 let client = AiccClient::new_in_process(Box::new(RecordingAicc {
                     calls: calls.clone(),
                     response: response.clone(),
+                    route: None,
                 }));
                 let mut request = aicc_inference_request(model);
                 request.allow_tool_calls = mode == "json_schema";
@@ -10343,6 +10467,123 @@ mod tests {
         }
     }
 
+    fn web_search_request(model: &str) -> LlmInferenceRequest {
+        let mut request = aicc_inference_request(model);
+        request.disable_capabilities = Vec::new();
+        request.provider_options = Some(json!({"web_search": true}));
+        request.route_group = Some("grp-1".into());
+        request
+    }
+
+    fn resolved_route(enabled: &[&str], disabled: &[&str]) -> buckyos_api::RouteResolveResponse {
+        serde_json::from_value(json!({
+            "selected_exact_model": "gpt-5.6@sn",
+            "selected_model_uid": "uid",
+            "provider_instance_name": "sn",
+            "provider_profile_id": "sn",
+            "protocol_adapter_id": "openai-responses",
+            "model_driver_id": "openai",
+            "origin_model_id": "gpt-5.6",
+            "provider_model_id": "gpt-5.6",
+            "operation": "responses.create",
+            "enabled_capabilities": enabled,
+            "disabled_capabilities": disabled,
+            "inventory_revision": "1"
+        }))
+        .unwrap()
+    }
+
+    /// `--web-search` asks the model the route already uses: AICC resolves
+    /// the request as it is, and a model that cannot search fails the call
+    /// instead of AICC routing to one that can.
+    #[tokio::test]
+    async fn aicc_web_search_asks_the_routed_model_and_never_another() {
+        for (enabled, disabled) in [
+            (&["tool_call", "web_search"][..], &[][..]),
+            (&["tool_call"][..], &[][..]),
+            (&["tool_call"][..], &["web_search"][..]),
+        ] {
+            let calls = Arc::new(StdMutex::new(Vec::new()));
+            let client = AiccClient::new_in_process(Box::new(RecordingAicc {
+                calls: calls.clone(),
+                response: aicc_success_response(),
+                route: Some(resolved_route(enabled, disabled)),
+            }));
+            let result =
+                AiccLlmClient::infer_with_client(&client, web_search_request("llm.chat")).await;
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls[0].0, ai_methods::ROUTE_RESOLVE);
+            assert_eq!(calls[0].1["logical_model"], "llm.chat");
+            assert_eq!(calls[0].1["route_group"], "grp-1");
+            assert_eq!(
+                calls[0].1["requirements"],
+                json!({"tool_call": true, "json_schema": true}),
+                "resolved as the call would be without web search"
+            );
+            if enabled.contains(&"web_search") {
+                result.unwrap();
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[1].0, ai_methods::HELPER_LLM_CHAT);
+                assert_eq!(
+                    calls[1].1["requirements"],
+                    json!({"tool_call": true, "json_schema": true, "web_search": true})
+                );
+                assert!(calls[1].1.get("disable").is_none());
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(
+                        &error,
+                        LLMComputeError::Provider {
+                            failure: ProviderFailure::Refused { code },
+                            ..
+                        } if code == REFUSED_UNSUPPORTED_OPERATION
+                    ),
+                    "{error:?}"
+                );
+                let text = error.to_string();
+                assert!(text.contains("web search unavailable"), "{text}");
+                assert!(text.contains("`llm.chat` uses `gpt-5.6@sn`"), "{text}");
+                assert_eq!(text.contains("turned off on `llm.chat`"), !disabled.is_empty(), "{text}");
+                assert_eq!(calls.len(), 1, "no inference without web search");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aicc_web_search_on_an_exact_model_is_its_own_requirement() {
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let client = AiccClient::new_in_process(Box::new(RecordingAicc {
+            calls: calls.clone(),
+            response: aicc_success_response(),
+            route: None,
+        }));
+        AiccLlmClient::infer_with_client(&client, web_search_request("gpt-5.6-sol@openai-main"))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "an exact model is not resolved");
+        assert_eq!(calls[0].0, ai_methods::CHAT_COMPLETIONS_CREATE);
+        assert_eq!(calls[0].1["web_search"], true);
+        drop(calls);
+
+        let mut response = aicc_success_response();
+        response.status = AiMethodStatus::Failed;
+        let client = AiccClient::new_in_process(Box::new(RecordingAicc {
+            calls: Arc::new(StdMutex::new(Vec::new())),
+            response,
+            route: None,
+        }));
+        let error =
+            AiccLlmClient::infer_with_client(&client, web_search_request("gpt-5.6-sol@openai-main"))
+                .await
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("chat.completions.create with web search failed"),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     async fn aicc_route_trace_reaches_the_caller() {
         let mut response = aicc_success_response();
@@ -10354,6 +10595,7 @@ mod tests {
         let client = AiccClient::new_in_process(Box::new(RecordingAicc {
             calls: Arc::new(StdMutex::new(Vec::new())),
             response,
+            route: None,
         }));
         let result = AiccLlmClient::infer_with_client(&client, aicc_inference_request("llm.plan"))
             .await
@@ -10371,6 +10613,7 @@ mod tests {
         let client = AiccClient::new_in_process(Box::new(RecordingAicc {
             calls: calls.clone(),
             response: aicc_success_response(),
+            route: None,
         }));
         for model in ["@provider", "model@", "model@provider@other"] {
             let error = AiccLlmClient::infer_with_client(&client, aicc_inference_request(model))
@@ -10403,6 +10646,7 @@ mod tests {
                 let client = AiccClient::new_in_process(Box::new(RecordingAicc {
                     calls: calls.clone(),
                     response,
+                    route: None,
                 }));
                 let error =
                     AiccLlmClient::infer_with_client(&client, aicc_inference_request(model))
@@ -10423,6 +10667,7 @@ mod tests {
         tool_specs: Vec<ToolSpecLite>,
         allow_tool_calls: bool,
         force_json: bool,
+        provider_options: Option<Value>,
     }
 
     struct ScriptedLlm {
@@ -10457,6 +10702,7 @@ mod tests {
                 tool_specs: req.tool_specs.clone(),
                 allow_tool_calls: req.allow_tool_calls,
                 force_json: req.force_json,
+                provider_options: req.provider_options.clone(),
             });
             match self.script.lock().unwrap().pop() {
                 Some(r) => r,
@@ -10819,6 +11065,82 @@ tools:
             .contains_key("env.XLLM_TEST_PROJECT"));
         assert!(record.config.tools.enabled);
         assert_eq!(record.config.tools.native.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn web_search_reaches_the_provider_and_the_prompt() {
+        let env = Env::new();
+        let llm = ScriptedLlm::new(vec![text("ok"), text("ok")]);
+        let rec = env
+            .run(
+                TaskInput::question("q"),
+                TaskOverrides {
+                    web_search: true,
+                    ..env.overrides()
+                },
+                llm.clone(),
+            )
+            .await
+            .unwrap()
+            .record()
+            .clone();
+        assert!(rec.config.web_search);
+        assert_eq!(rec.config.sources.get("web_search").map(String::as_str), Some("cli"));
+        assert_eq!(llm.seen()[0].provider_options, Some(json!({"web_search": true})));
+        assert!(system_text(&llm.seen()[0]).contains(WEB_SEARCH_CAPABILITY));
+        // A custom system prompt keeps the capabilities line.
+        let rec = env
+            .run(
+                TaskInput::question("q"),
+                TaskOverrides {
+                    web_search: true,
+                    system: Some("Answer briefly.".into()),
+                    ..env.overrides()
+                },
+                llm.clone(),
+            )
+            .await
+            .unwrap()
+            .record()
+            .clone();
+        assert!(rec.config.web_search);
+        assert!(system_text(&llm.seen()[1]).contains(WEB_SEARCH_CAPABILITY));
+
+        let off = ScriptedLlm::new(vec![text("ok")]);
+        env.run(TaskInput::question("q"), env.overrides(), off.clone())
+            .await
+            .unwrap();
+        assert_eq!(off.seen()[0].provider_options, None);
+        assert!(!system_text(&off.seen()[0]).contains(WEB_SEARCH_CAPABILITY));
+
+        // Only AICC searches, and a run cannot both enable and disable it.
+        let err = env
+            .run(
+                TaskInput::question("q"),
+                TaskOverrides {
+                    web_search: true,
+                    provider: Some(ProviderKind::Openai),
+                    model: Some("gpt-test".into()),
+                    ..env.overrides()
+                },
+                ScriptedLlm::new(vec![]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, XllmError::Capability(_)), "{err}");
+        let err = env
+            .run(
+                TaskInput::question("q"),
+                TaskOverrides {
+                    web_search: true,
+                    disable_capabilities: vec!["web_search".into()],
+                    ..env.overrides()
+                },
+                ScriptedLlm::new(vec![]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, XllmError::Input(_)), "{err}");
     }
 
     #[tokio::test]
@@ -11740,6 +12062,7 @@ there]]></write_file>
         let client = AiccClient::new_in_process(Box::new(RecordingAicc {
             calls: calls.clone(),
             response,
+            route: None,
         }));
         let response_error =
             AiccLlmClient::infer_with_client(&client, aicc_inference_request("llm.chat"))

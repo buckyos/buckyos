@@ -345,6 +345,7 @@ struct AssembleInput<'a> {
     json: bool,
     override_system: Option<&'a str>,
     override_select: Option<&'a str>,
+    web_search: bool,
 }
 
 fn assemble_case(a: AssembleInput<'_>) -> Value {
@@ -357,6 +358,7 @@ fn assemble_case(a: AssembleInput<'_>) -> Value {
     let overrides = TaskOverrides {
         system: a.override_system.map(str::to_string),
         select: a.override_select.map(str::to_string),
+        web_search: a.web_search,
         ..Default::default()
     };
     let result = merged_from_json(&a.llm_context, ORIGIN).and_then(|merged| {
@@ -412,6 +414,9 @@ fn assemble_case(a: AssembleInput<'_>) -> Value {
     }
     if let Some(s) = a.override_select {
         case["override_select"] = json!(s);
+    }
+    if a.web_search {
+        case["web_search"] = json!(true);
     }
     case
 }
@@ -689,6 +694,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_select_override_and_alias_names",
@@ -715,6 +721,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: Some("b"),
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_exec_disabled_drops_cmd_manual",
@@ -730,6 +737,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: true,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_custom_mode",
@@ -740,6 +748,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_override_system_wins",
@@ -750,6 +759,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: Some("Answer briefly about {{runtime.hostname}}."),
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_template_escape_and_referenced_contexts",
@@ -765,6 +775,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_behavior_group_default_user",
@@ -780,6 +791,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_missing_runtime_variable",
@@ -790,6 +802,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_unset_env_variable",
@@ -800,6 +813,7 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
         }),
         assemble_case(AssembleInput {
             name: "assemble_unknown_group",
@@ -810,6 +824,29 @@ fn prompt_assembly_cases() -> Vec<Value> {
             json: false,
             override_system: None,
             override_select: None,
+            web_search: false,
+        }),
+        assemble_case(AssembleInput {
+            name: "assemble_web_search_capability",
+            llm_context: json!({}),
+            env: &[],
+            loop_model: FunctionCall,
+            tools: tools_of(vec![], vec![]),
+            json: true,
+            override_system: None,
+            override_select: None,
+            web_search: true,
+        }),
+        assemble_case(AssembleInput {
+            name: "assemble_web_search_custom_system",
+            llm_context: json!({}),
+            env: &[],
+            loop_model: FunctionCall,
+            tools: with_manual(),
+            json: false,
+            override_system: Some("Find recent reports."),
+            override_select: None,
+            web_search: true,
         }),
     ]);
 

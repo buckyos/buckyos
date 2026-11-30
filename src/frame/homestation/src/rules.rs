@@ -91,9 +91,174 @@ pub struct Thread {
     pub query: String,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Left to the Topic pictorial TODO.
+    /// Handed to the HomeStation Goal (the Topic pictorial); `None` when nobody follows it up.
     #[serde(default)]
-    pub follow: Option<Value>,
+    pub follow: Option<Follow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FollowMode {
+    /// A new canvas per issue, on `schedule`.
+    Issue,
+    /// One canvas, updated when there is news.
+    Living,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaperKind {
+    Reading,
+    Work,
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowSchedule {
+    pub cron: String,
+    pub timezone: String,
+}
+
+/// Where the Goal keeps the Topic's pictorial; written back on its first issue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowPaper {
+    pub workspace_id: String,
+    pub folder: String,
+}
+
+/// The latest issue (`issue`) or update (`living`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowLast {
+    pub at: i64,
+    pub key: String,
+    pub canvas_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `thread.follow` (pictorial TODO §3.2, contract C3). The template is a name of the pictorial
+/// templates; HomeStation does not know the list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Follow {
+    pub mode: FollowMode,
+    pub template: String,
+    pub kind: PaperKind,
+    /// Only with `issue`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<FollowSchedule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<FollowPaper>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<FollowLast>,
+    /// When following started; HomeStation sets it, a given value is ignored.
+    #[serde(default)]
+    pub since: i64,
+}
+
+/// What the Goal writes back into a followed Thread.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowPatch {
+    #[serde(default)]
+    pub paper: Option<FollowPaper>,
+    #[serde(default)]
+    pub last: Option<FollowLast>,
+}
+
+const MAX_PREFS: usize = 500;
+
+/// Five numeric cron fields: `*`, `n`, `a-b`, each with an optional `/step`, and lists of them; no names, no `@daily`.
+pub(crate) fn valid_cron(cron: &str) -> bool {
+    const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    let number = |s: &str, lo: u32, hi: u32| Some(s).filter(|s| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit())).and_then(|s| s.parse::<u32>().ok()).filter(|n| (lo..=hi).contains(n));
+    fields.len() == 5
+        && fields.iter().zip(RANGES).all(|(field, (lo, hi))| {
+            field.split(',').all(|item| {
+                let (range, step) = match item.split_once('/') {
+                    Some((range, step)) => (range, Some(step)),
+                    None => (item, None),
+                };
+                if step.is_some_and(|s| number(s, 1, hi).is_none()) {
+                    return false;
+                }
+                range == "*"
+                    || match range.split_once('-') {
+                        Some((a, b)) => matches!((number(a, lo, hi), number(b, lo, hi)), (Some(a), Some(b)) if a <= b),
+                        None => number(range, lo, hi).is_some(),
+                    }
+            })
+        })
+}
+
+/// An IANA zone name by its shape (`UTC`, `Asia/Tokyo`, `America/Argentina/Buenos_Aires`, `Etc/GMT+8`); the tz database is not consulted.
+pub(crate) fn valid_timezone(tz: &str) -> bool {
+    !tz.is_empty()
+        && tz.len() <= 64
+        && tz.split('/').count() <= 3
+        && tz.split('/').all(|part| part.starts_with(|c: char| c.is_ascii_alphabetic()) && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')))
+}
+
+fn plain_text(value: &str, max: usize) -> bool {
+    let n = value.chars().count();
+    n > 0 && n <= max && !value.chars().any(char::is_control)
+}
+
+fn check_paper(paper: &FollowPaper) -> HsResult<()> {
+    if !plain_text(&paper.workspace_id, 128) || !plain_text(&paper.folder, 512) {
+        return Err(bad("homestation.threads.follow.paper: workspace_id 1–128, folder 1–512 characters"));
+    }
+    Ok(())
+}
+
+fn check_last(last: &mut FollowLast) -> HsResult<()> {
+    last.title = last.title.take().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if last.at <= 0 || !plain_text(&last.key, 128) || !plain_text(&last.canvas_id, 128) || last.title.as_ref().is_some_and(|t| !plain_text(t, 200)) {
+        return Err(bad("homestation.threads.follow.last: at (ms), key and canvas_id 1–128, title at most 200 characters"));
+    }
+    if last.url.as_ref().is_some_and(|u| u.len() > 2048 || !crate::protocol::is_http_url(u)) {
+        return Err(bad("homestation.threads.follow.last.url: an http(s) URL"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_follow(follow: &mut Follow) -> HsResult<()> {
+    follow.template = follow.template.trim().to_string();
+    if !plain_text(&follow.template, 64) || !follow.template.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '#')) {
+        return Err(bad("homestation.threads.follow.template: 1–64 of a-z, 0-9, - _ . #"));
+    }
+    match (follow.mode, &follow.schedule) {
+        (FollowMode::Issue, None) => return Err(bad("homestation.threads.follow.schedule: issue needs a schedule")),
+        (FollowMode::Living, Some(_)) => return Err(bad("homestation.threads.follow.schedule: living has no schedule")),
+        (_, Some(schedule)) => {
+            if !valid_cron(&schedule.cron) {
+                return Err(bad("homestation.threads.follow.schedule.cron: five numeric fields"));
+            }
+            if !valid_timezone(&schedule.timezone) {
+                return Err(bad("homestation.threads.follow.schedule.timezone: an IANA time zone"));
+            }
+        }
+        _ => {}
+    }
+    follow.prefs = follow.prefs.take().map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if follow.prefs.as_ref().is_some_and(|p| p.chars().count() > MAX_PREFS) {
+        return Err(bad("homestation.threads.follow.prefs: at most 500 characters"));
+    }
+    if let Some(paper) = &follow.paper {
+        check_paper(paper)?;
+    }
+    if let Some(last) = &mut follow.last {
+        check_last(last)?;
+    }
+    Ok(())
 }
 
 /// An item the user took out of a Thread: its rules do not put it back.
@@ -135,6 +300,8 @@ pub(crate) struct Facts {
     pub tags: Vec<String>,
     haystack: String,
     pub at_ms: i64,
+    /// The original article: the object's link, else its source URL.
+    pub url: Option<String>,
 }
 
 pub(crate) fn facts(conn: &Conn, obj_id: &str) -> HsResult<Option<Facts>> {
@@ -182,6 +349,7 @@ pub(crate) fn facts(conn: &Conn, obj_id: &str) -> HsResult<Option<Facts>> {
         tags,
         haystack,
         at_ms: feed.iat as i64 * 1000,
+        url: feed.link.clone().or_else(|| feed.source.as_ref().map(|s| s.original_url.clone())),
     }))
 }
 
@@ -324,19 +492,27 @@ fn admit_to_thread(conn: &Conn, list: &str, name: &str, obj_id: &str, rule_id: &
     Ok(n > 0)
 }
 
-/// `reading.list` meta of a page: `{why?, rule?, corrected_from?, source?}`.
+/// `reading.list` meta of a page: `{why?, rule?, corrected_from?, source?, admitted_at?, opened_at?}`;
+/// `admitted_at` is when it joined this list, `opened_at` when the owner first opened it.
 pub(crate) fn reading_meta(conn: &Conn, list: &str, ids: &[String]) -> HsResult<BTreeMap<String, Value>> {
     let mut meta = BTreeMap::new();
     for id in ids {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
-            .query_row("SELECT why, rule_id, corrected_from FROM reading WHERE owner=?1 AND list=?2 AND obj_id=?3", params![conn.owner, list, id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
+        type Row = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<i64>);
+        let row: Option<Row> = conn
+            .query_row(
+                "SELECT r.why, r.rule_id, r.corrected_from, r.admitted_at, h.opened_at FROM reading r
+                 LEFT JOIN admission_history h ON h.owner=r.owner AND h.obj_id=r.obj_id WHERE r.owner=?1 AND r.list=?2 AND r.obj_id=?3",
+                params![conn.owner, list, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
             .optional()?;
-        let (why, rule, corrected_from) = row.unwrap_or_default();
+        let (why, rule, corrected_from, admitted_at, opened_at) = row.unwrap_or_default();
         let source = crate::spider::source_name(conn, id)?;
-        if why.is_some() || rule.is_some() || corrected_from.is_some() || source.is_some() {
-            meta.insert(id.clone(), crate::projection::without_nulls(json!({ "why": why, "rule": rule, "corrected_from": corrected_from, "source": source })));
+        if why.is_some() || rule.is_some() || corrected_from.is_some() || source.is_some() || admitted_at.is_some() {
+            meta.insert(
+                id.clone(),
+                crate::projection::without_nulls(json!({ "why": why, "rule": rule, "corrected_from": corrected_from, "source": source, "admitted_at": admitted_at, "opened_at": opened_at })),
+            );
         }
     }
     Ok(meta)
@@ -721,8 +897,8 @@ impl Station {
         Ok(json!({ "thread": thread, "rules": rules, "counts": counts, "keyword_only": self.keyword_only().await }))
     }
 
-    /// `threads.create`: the Thread and its first rule (`by: wizard`), backfilled at once.
-    pub async fn create_thread(&self, query: String, name: Option<String>, when: RuleWhen, scan: Option<RuleScan>) -> HsResult<Value> {
+    /// `threads.create`: the Thread and its first rule (`by`: `wizard` from the owner, `agent` from an Agent), backfilled at once.
+    pub async fn create_thread(&self, query: String, name: Option<String>, when: RuleWhen, scan: Option<RuleScan>, by: &str) -> HsResult<Value> {
         let query = query.trim().to_string();
         if query.is_empty() || query.chars().count() > 500 {
             return Err(bad("homestation.threads.query: 1–500 characters"));
@@ -732,13 +908,14 @@ impl Station {
         let thread = Thread { id: new_id("th"), name: cut(&name, 60), query, created_at: now, updated_at: now, follow: None };
         let rule = ListRule { id: String::new(), list: thread.id.clone(), when, scan, by: String::new(), rev: 0, updated_at: 0 };
         let stored = thread.clone();
+        let by = by.to_string();
         let rule = self
             .edit_settings(move |s| {
                 if s.threads.len() >= MAX_THREADS {
                     return Err(bad("homestation.threads.tooMany: at most 50"));
                 }
                 s.threads.push(stored);
-                upsert_rule(s, rule, "wizard")
+                upsert_rule(s, rule, &by)
             })
             .await?;
         let backfilled = self.backfill_rules(vec![rule.id.clone()]).await?;
@@ -759,6 +936,90 @@ impl Station {
             Ok(thread.clone())
         })
         .await
+    }
+
+    /// `threads.set_follow {follow}`: replaces the whole setting (`None` stops following). `since`
+    /// stays while the Thread is followed and starts again after a stop.
+    pub async fn set_follow(&self, id: &str, follow: Option<Follow>) -> HsResult<Thread> {
+        let mut follow = follow;
+        if let Some(follow) = &mut follow {
+            check_follow(follow)?;
+        }
+        let id = id.to_string();
+        let thread = self
+            .edit_settings(move |s| {
+                let thread = s.threads.iter_mut().find(|t| t.id == id).ok_or_else(|| HsError::NotFound(format!("homestation.threads.notFound: {id}")))?;
+                let now = now_ms();
+                let since = thread.follow.as_ref().map_or(now, |f| f.since);
+                thread.follow = follow.map(|f| Follow { since, ..f });
+                thread.updated_at = now;
+                Ok(thread.clone())
+            })
+            .await?;
+        self.bump(&["threads"]);
+        Ok(thread)
+    }
+
+    /// `threads.set_follow {patch}`: the Goal writes back where the pictorial is and its latest
+    /// issue. A Thread nobody follows any more is not followed again by it.
+    pub async fn patch_follow(&self, id: &str, mut patch: FollowPatch) -> HsResult<Thread> {
+        if patch.paper.is_none() && patch.last.is_none() {
+            return Err(bad("homestation.threads.follow.patch: give paper or last"));
+        }
+        if let Some(paper) = &patch.paper {
+            check_paper(paper)?;
+        }
+        if let Some(last) = &mut patch.last {
+            check_last(last)?;
+        }
+        let id = id.to_string();
+        let thread = self
+            .edit_settings(move |s| {
+                let thread = s.threads.iter_mut().find(|t| t.id == id).ok_or_else(|| HsError::NotFound(format!("homestation.threads.notFound: {id}")))?;
+                let follow = thread.follow.as_mut().ok_or_else(|| HsError::Conflict(format!("homestation.threads.notFollowed: {id}")))?;
+                if patch.paper.is_some() {
+                    follow.paper = patch.paper;
+                }
+                if patch.last.is_some() {
+                    follow.last = patch.last;
+                }
+                Ok(thread.clone())
+            })
+            .await?;
+        self.bump(&["threads"]);
+        Ok(thread)
+    }
+
+    /// `inbox.search`: objects still in the Inbox (in no reading list, not dropped), newest arrival
+    /// first, whose title, summary, text (first 4000 characters) or tags contain every word of
+    /// `query`. Looks at the newest 2000 arrivals since `since`.
+    pub async fn inbox_search(&self, query: Option<String>, since: Option<i64>, limit: usize) -> HsResult<Value> {
+        let words: Vec<String> = query.unwrap_or_default().split_whitespace().map(lower).collect();
+        self.db
+            .call(move |c| {
+                let mut stmt = c.prepare(
+                    "SELECT obj_id, arrived_at FROM candidates WHERE owner=?1 AND selection!='dropped' AND arrived_at>=?2
+                       AND obj_id NOT IN (SELECT obj_id FROM reading WHERE owner=?1) ORDER BY arrived_at DESC LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![c.owner, since.unwrap_or(0), SCOPE_LIMIT], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                let mut items = Vec::new();
+                for (id, at) in rows {
+                    let Some(f) = facts(c, &id)? else { continue };
+                    if !words.iter().all(|w| f.haystack.contains(w)) {
+                        continue;
+                    }
+                    let source = f.sources.first().cloned().unwrap_or_else(|| f.publisher.clone());
+                    items.push(crate::projection::without_nulls(json!({
+                        "obj_id": f.obj_id, "title": f.title, "summary": cut(&f.summary, 500), "source": source, "source_title": f.source_label,
+                        "url": f.url, "at": at, "published_at": f.at_ms, "tags": f.tags,
+                    })));
+                    if items.len() >= limit {
+                        break;
+                    }
+                }
+                Ok(json!({ "items": items }))
+            })
+            .await
     }
 
     /// `threads.delete`: the Thread, the rules of its list and the list itself; `feed` is untouched.
@@ -976,6 +1237,7 @@ mod tests {
             tags: tags.iter().map(|s| s.to_string()).collect(),
             haystack: format!("{}\n{}", text.to_lowercase(), tags.join(" ").to_lowercase()),
             at_ms: now_ms(),
+            url: None,
         }
     }
 
@@ -1011,5 +1273,21 @@ mod tests {
         assert!(recommended()["topics"].as_array().is_some_and(|t| !t.is_empty()));
         assert_eq!(query_keywords("Second-hand bikes near Palo Alto"), vec!["second", "hand", "bikes", "palo", "alto"]);
         assert_eq!(query_keywords("阳台种菜"), vec!["阳台种菜"]);
+    }
+
+    #[test]
+    fn follow_schedules_are_numeric_cron_and_iana_zones() {
+        for good in ["0 7 * * *", "30 18 * * 1-5", "*/15 6-22 * * *", "0 7,19 1 */2 0", "5/10 * * * 7"] {
+            assert!(valid_cron(good), "{good}");
+        }
+        for bad in ["0 7 * *", "0 7 * * * *", "60 7 * * *", "0 24 * * *", "0 7 0 * *", "0 7 * 13 *", "0 7 * * MON", "@daily", "0 7 * * 5-1", "*/0 * * * *", "+5 * * * *", ""] {
+            assert!(!valid_cron(bad), "{bad}");
+        }
+        for good in ["UTC", "Asia/Tokyo", "America/Los_Angeles", "America/Argentina/Buenos_Aires", "Etc/GMT+8", "America/Port-au-Prince"] {
+            assert!(valid_timezone(good), "{good}");
+        }
+        for bad in ["", "Asia/", "/Tokyo", "Asia/Tokyo Time", "a/b/c/d", "UTC+8:00", "1Asia/Tokyo"] {
+            assert!(!valid_timezone(bad), "{bad}");
+        }
     }
 }

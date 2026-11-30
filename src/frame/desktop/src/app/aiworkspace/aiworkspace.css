@@ -226,6 +226,8 @@
   .aiws-cell:focus-within > .aiws-flow-gutter > .aiws-flow-plus { visibility: visible; transition-delay: 0s; }
   [data-flow-item]:has(+ .aiws-cell:focus-within > .aiws-flow-gutter > .aiws-flow-plus) > .aiws-flow-gutter > .aiws-flow-grip:not(:focus-visible) { visibility: hidden; }
   .aiws-flow .aiws-fblock[data-view='table'] .aiws-table-bar .aiws-table-tool, .aiws-flow .aiws-table-foot .aiws-table-count, .aiws-root button.aiws-md-toggle, .aiws-root button.aiws-row-delete { opacity: 1; }
+  /* a picture's file facts wait for a hover that never comes: no blank under it ("replace" stays in its ⋯) */
+  .aiws-flow .aiws-asset-meta { display: none; }
 }
 /* a phone edits the page (UI improvement §16.5): the margin holds just the handle column */
 .aiws-workspace[data-phone='true'] .aiws-flow { padding-left: 28px; padding-right: 0; }

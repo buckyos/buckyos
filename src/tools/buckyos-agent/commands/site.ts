@@ -19,6 +19,8 @@ import {
   successResult,
 } from "../lib/result.ts";
 import type { JsonValue } from "../lib/types.ts";
+import { captureArticle, savedPage } from "../lib/site/capture.ts";
+import type { CaptureReport, SavedPage } from "../lib/site/capture.ts";
 import { Net } from "../lib/site/extract.ts";
 import { describeRule, describeRuleTest, feedRule, homestation, hsSourcesReport } from "../lib/site/homestation.ts";
 import type { HomeStation, Rule } from "../lib/site/homestation.ts";
@@ -44,7 +46,7 @@ import type { SiteStore } from "../lib/site/store.ts";
 import { createTranslator } from "../lib/site/translate.ts";
 import { describeVisits } from "../lib/site/visits.ts";
 import type { VisitsAnswer } from "../lib/site/visits.ts";
-import { SiteError, SPIDER_KEY, SPIDER_SCHEMA, spiderBucketId } from "../lib/site/types.ts";
+import { FOUND_SOURCE, SiteError, SPIDER_KEY, SPIDER_SCHEMA, spiderBucketId } from "../lib/site/types.ts";
 import type { Garden, SourceEntry, SourceState, Spider, Upgrade } from "../lib/site/types.ts";
 
 const TOOL = "site";
@@ -72,10 +74,14 @@ doc/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
   site config get [<path>]          read spider.json or one field of it
   site config set <path> <json>     change one field: language, topics, sources.<id>.<field>,
                                     reading.enabled, limits.<name>, maintainer
-  site source put <dir> [--state preparing|active|failed] [--note ..]
+  site source put <dir> [--state preparing|active|failed] [--note ..] [--for ..] [--goal <goal_id>]
                                     check the source package in <dir>, store it as the next
-                                    version and update its entry in spider.json
-  site source list                  the sources and their package versions
+                                    version and update its entry in spider.json. A new entry says
+                                    who added it: goal:<goal_id> with --goal (or $OPENDAN_GOAL_ID),
+                                    else work:<session> or session:<session>. --for: what it was
+                                    added for, one line (the topic a goal added it for); --note:
+                                    why it failed
+  site source list                  the sources, their package versions, who added them and what for
   site source get <id> <dir>        copy the current package of a source into <dir> (new or empty)
   site source rm <id>               take a source out of the library and of every garden, and remove
                                     its package and feed
@@ -97,6 +103,21 @@ doc/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
   site sync <source> [--dir <package>] [--time-limit <seconds>] [--no-translate]
                                     one full sync of a source; without --dir the package comes
                                     from the bucket
+  site capture <url> [--file <page>] [--tags a,b] [--no-translate]
+                                    one public page found outside the sources (a search result):
+                                    its text (the first 12000 characters), translated, stored as an
+                                    article of the reserved source _found and handed to the user's
+                                    HomeStation, --tags in its FeedObject besides its topics (at
+                                    most 13, 64 characters each). The same address again gives the
+                                    article stored, or its next version when the page changed or a
+                                    tag is new; the article of a source stays as it is (stored:
+                                    source). No article text: fails as program; open the page with
+                                    agent-browser and give what agent-browser run printed for a
+                                    script that returns { url: page.url(), html: await
+                                    page.content() } (or the HTML) with --file. A page behind a
+                                    sign-in or a paywall fails as auth: it is not captured. Articles
+                                    of _found are kept 30 days (180 when read) and as long as
+                                    HomeStation holds them
   site preview <garden dir> [--data <dir>] [--port <n>]
                                     serve the garden's web/ on this machine, with the data of
                                     --data (what site try wrote) or of the bucket, the way
@@ -203,12 +224,14 @@ fail with permission_denied. Keep what you made in the working directory and rep
 
 Exit codes: 0 done (site sync: the run passed the check, also when translation was refused or
 HomeStation did not answer), 1 bad arguments or an invalid package, 2 the service refused or
-failed, or the sync failed, 5 local file error.`;
+failed, or the sync or the capture failed (site capture => program | auth | transient | budget |
+config; transient also when the article was stored and HomeStation did not take it: the same
+site capture again sends it), 5 local file error.`;
 
 const BOOLEAN_FLAGS = ["no-translate", "fixtures", "record", "compact", "login"];
 const VALUE_FLAGS = [
-  "title", "language", "topics", "owner-did", "state", "note", "limit", "out", "dir", "time-limit", "data", "port",
-  "summary", "file", "source", "goal", "days", "sources", "list",
+  "title", "language", "topics", "owner-did", "state", "note", "for", "limit", "out", "dir", "time-limit", "data", "port",
+  "summary", "file", "source", "goal", "days", "sources", "list", "tags",
 ];
 const LOCAL_ERRORS = ["NotFound", "PermissionDenied", "AlreadyExists", "IsADirectory", "NotADirectory", "NotCapable"];
 
@@ -360,6 +383,8 @@ export async function siteStatus(bucket: SiteBucket, spider: Spider) {
       version: source.version,
       every_secs: source.every_secs,
       note: source.note,
+      added_by: source.added_by,
+      added_for: source.added_for ?? null,
       checked_at: feed?.status.checked_at ?? null,
       published_at: feed?.status.published_at ?? null,
       items: feed?.items.length ?? 0,
@@ -735,6 +760,73 @@ export function syncOutcome(report: SyncReport, job: boolean, model: string | nu
   };
 }
 
+// ── site capture (lib/site/capture.ts) ─────────────────────────────────────
+
+const MAX_CAPTURE_TAGS = 13;
+const MAX_TAG_CHARS = 64;
+
+export function describeCapture(report: CaptureReport): string {
+  const what = report.stored === "source"
+    ? `${report.url} is the article ${report.article} of the source ${report.source}: it stays as it is, without new tags`
+    : report.stored === "unchanged"
+    ? `${report.url} was captured already: the article ${report.article} rev ${report.rev}, unchanged`
+    : `${report.stored === "new" ? "stored" : "revised"} ${report.article} rev ${report.rev} of ${report.source} from ${report.source_title}: ${report.title} — ${report.images} image(s)${
+      report.missing_images ? ` (${report.missing_images} missing)` : ""
+    }`;
+  const hs = "error" in report.homestation
+    ? `HomeStation did not take it: ${report.homestation.error}`
+    : `HomeStation: ${report.homestation.state} ${report.homestation.obj_id}`;
+  return `${what}; tags ${report.tags.join(" ") || "none"}; ${hs}${report.removed ? `; ${report.removed} old object(s) of ${FOUND_SOURCE} removed` : ""}`;
+}
+
+async function captureCommand(url: string, options: { file?: string; tags: string[]; translate: boolean }): Promise<never> {
+  let page: SavedPage | undefined;
+  try {
+    if (options.file) page = savedPage(await Deno.readTextFile(options.file));
+  } catch (err) {
+    bail(err);
+  }
+  let report: CaptureReport | undefined;
+  let failure: unknown;
+  let model: MeteredModel | undefined;
+  const cache = await Deno.makeTempDir({ prefix: "site-capture-" });
+  try {
+    const { runtime, bucket } = await open();
+    const spider = await bucket.requireSpider();
+    let translator = null;
+    if (options.translate) ({ model, translator } = translatorFor(runtime, spider, cache));
+    report = await captureArticle({
+      bucket,
+      spider,
+      url,
+      ...(page ? { page } : {}),
+      tags: options.tags,
+      net: new Net(),
+      translator,
+      resize: await findResize(),
+      homestation: homestationOf(runtime),
+      log,
+    });
+  } catch (err) {
+    failure = err;
+  }
+  await Deno.remove(cache, { recursive: true }).catch(() => {});
+  if (!report) {
+    const kind = failure instanceof SiteError ? failure.kind : null;
+    if (kind && kind !== "invalid") {
+      const message = (failure as Error).message;
+      emitAndExit(errorResult(TOOL, `${TOOL} capture => ${kind}`, message, { error: message, kind, url }), EXIT_AICC_FAILED);
+    }
+    bail(failure, { write: true });
+  }
+  const detail = { ...report, tokens: model?.tokens ?? 0, model: model?.model ?? null } as unknown as JsonValue;
+  if ("error" in report.homestation) {
+    const kind = report.homestation.refused ? "failed" : "transient";
+    emitAndExit(errorResult(TOOL, `${TOOL} capture => ${kind}`, describeCapture(report), detail), EXIT_AICC_FAILED);
+  }
+  done("capture", describeCapture(report), detail);
+}
+
 // ── site preview (lib/site/preview.ts) ─────────────────────────────────────
 
 async function preview(gardenDir: string, options: { data?: string; port: number }): Promise<never> {
@@ -923,17 +1015,27 @@ export async function run(argv: string[]): Promise<never> {
         const state = text("state");
         if (state && !["preparing", "active", "failed"].includes(state)) usage("--state must be preparing, active or failed");
         const note = text("note");
+        const addedFor = text("for")?.replace(/\s+/g, " ").trim();
+        if (addedFor === "") usage("--for is one line of text: what the source was added for");
+        const goal = text("goal") ?? Deno.env.get("OPENDAN_GOAL_ID");
         return await inSite("source put", { write: true }, async ({ bucket, by }) => {
           const session = Deno.env.get("OPENDAN_SESSION_ID");
           const put = await putSource(bucket, rest[0], {
             ...(state ? { state: state as SourceState } : {}),
             ...(note === undefined ? {} : { note }),
             by,
-            addedBy: session ? `${session.startsWith("ws-") ? "work" : "session"}:${session}` : by,
+            addedBy: goal
+              ? `goal:${goal}`
+              : session
+              ? `${session.startsWith("ws-") ? "work" : "session"}:${session}`
+              : by,
+            ...(addedFor === undefined ? {} : { addedFor }),
           });
           return {
             summary:
-              `${put.id}: the package (${put.files.length} file(s)) is ${put.version}; the source is ${put.entry.state}, every ${put.entry.every_secs}s, job ${put.entry.job}`,
+              `${put.id}: the package (${put.files.length} file(s)) is ${put.version}; the source is ${put.entry.state}, every ${put.entry.every_secs}s, job ${put.entry.job}; added by ${put.entry.added_by}${
+                put.entry.added_for ? ` for ${put.entry.added_for}` : ""
+              }`,
             detail: put,
           };
         });
@@ -944,6 +1046,8 @@ export async function run(argv: string[]): Promise<never> {
           const lines = spider.sources.map((source) =>
             `${source.id}  ${source.title}  ${source.state}  package ${source.version ?? "none"}  ${source.needs}  every ${source.every_secs}s  ${
               source.match.map((rule) => `${rule.host}${rule.path ?? "/*"}`).join(" ")
+            }  added by ${source.added_by}${source.added_for ? ` for ${source.added_for}` : ""}${
+              source.note ? `  note: ${source.note}` : ""
             }`
           );
           return { summary: lines.length ? lines.join("\n") : "the library has no sources", detail: { sources: spider.sources } };
@@ -1029,6 +1133,14 @@ export async function run(argv: string[]): Promise<never> {
       }
       usage("expected: site garden grant <AppInstanceId> --sources a,b [--login] [--title ..] | revoke <AppInstanceId> | ls");
       break;
+    }
+    case "capture": {
+      expect(1, "capture <url> [--file <page>] [--tags a,b] [--no-translate]");
+      const tags = [...new Set((text("tags") ?? "").split(",").map((tag) => tag.trim()).filter(Boolean))];
+      const long = tags.find((tag) => Array.from(tag).length > MAX_TAG_CHARS);
+      if (long) usage(`a tag has at most ${MAX_TAG_CHARS} characters: ${long}`);
+      if (tags.length > MAX_CAPTURE_TAGS) usage(`at most ${MAX_CAPTURE_TAGS} tags: a FeedObject has 16, the article's topics take 3`);
+      return await captureCommand(args[0], { file: text("file"), tags, translate: flags.get("no-translate") !== true });
     }
     case "preview":
       expect(1, "preview <garden dir> [--data <dir>] [--port <n>]");

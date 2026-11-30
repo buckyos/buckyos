@@ -13,6 +13,7 @@ import type { ObjId } from '../protocol/feed'
 import { useCardView, useHomeStationStore, useStoreRevalidate } from '../store/context'
 import { ColumnBody, EmptyState, ErrorState, ListSkeleton, PageHeader } from '../ui/primitives'
 import { useToast } from '../ui/toastContext'
+import { FollowSection } from './FollowSection'
 
 /** Where the item came from when the list does not say: the Spider host of a capture, otherwise who published it. */
 function sourceName(view: CardView | null, meta?: ReadingMeta) {
@@ -56,7 +57,7 @@ function ThreadReason({ objId, meta, onRemove }: { objId: ObjId; meta?: ReadingM
   )
 }
 
-/** An AI Thread (SR6): its sentence, how much it found, and its own list (`reading.list {list: 'th-…'}`). */
+/** An AI Thread (SR6): its sentence, how much it found, whether the Agent follows it up, and its own list (`reading.list {list: 'th-…'}`). */
 export function ThreadPage({ id }: { id: string }) {
   const { t } = useI18n()
   const nav = useHsNav()
@@ -140,6 +141,7 @@ export function ThreadPage({ id }: { id: string }) {
                 {keywordOnly ? <span data-testid="hs-thread-keyword-only">{t('homestation.threads.keywordOnly', 'Keywords only')}</span> : null}
               </p>
               {keywords.length ? <p className="mt-1 truncate text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.threads.keywordList', 'Keywords: {{list}}', { list: keywords.join(', ') })}</p> : null}
+              <FollowSection thread={thread} keywordOnly={!!keywordOnly} />
             </section>
             {list.isLoading ? <ListSkeleton rows={3} /> : null}
             {list.error ? <ErrorState onRetry={list.reload} /> : null}

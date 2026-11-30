@@ -11,6 +11,7 @@ const MAX_OBJECT_BYTES = 65536;
 const MAX_INLINE_TEXT = 8000;
 const MAX_MEDIA_PARTS = 9;
 const MAX_TAGS = 16;
+const MAX_TAG_CHARS = 64;
 
 type ArticleBody = Omit<Article, "object" | "object_id">;
 
@@ -199,6 +200,8 @@ export function feedObjectProblems(object: unknown): string[] {
     problems.push("tags must be a list of text");
   } else if (tags.length > MAX_TAGS) {
     problems.push(`at most ${MAX_TAGS} tags`);
+  } else if (tags.some((tag) => !tag.trim() || chars(tag).length > MAX_TAG_CHARS)) {
+    problems.push(`a tag has 1–${MAX_TAG_CHARS} characters`);
   }
 
   if (
@@ -222,10 +225,13 @@ function withoutEmpty<T extends object>(value: T): T {
   ) as T;
 }
 
-/** The shell of an article whose Markdown is stored as `wraps`; `baseOn` is the one it corrects. */
+/**
+ * The shell of an article whose Markdown is stored as `wraps`; `baseOn` is the one it corrects, `tags` go into the
+ * shell after the article's own.
+ */
 export function buildFeedObject(
   article: ArticleBody,
-  opts: { ownerDid: string; wraps: string; baseOn?: string },
+  opts: { ownerDid: string; wraps: string; baseOn?: string; tags?: string[] },
 ): { object: FeedObject; object_id: string } {
   const media: NonNullable<FeedObject["content"]["media"]> = [];
   for (const block of article.blocks) {
@@ -246,7 +252,7 @@ export function buildFeedObject(
     iat: Math.floor(article.fetched_at / 1000),
     content: withoutEmpty({ type: "article", title, summary, cover: media[0]?.object, media }),
     wraps: opts.wraps,
-    ...withoutEmpty({ tags: article.tags, link: article.url }),
+    ...withoutEmpty({ tags: [...new Set([...article.tags, ...opts.tags ?? []])], link: article.url }),
     source: withoutEmpty({
       kind: "web" as const,
       original_url: article.url,

@@ -64,7 +64,7 @@ pub const SELF_IMPROVE_POLICY_VERSION: u64 = 1;
 /// Agent only.
 pub const BUILTIN_HOMESTATION: &str = "homestation";
 pub const BUILTIN_HOMESTATION_KEY: &str = "builtin:homestation";
-pub const HOMESTATION_POLICY_VERSION: u64 = 1;
+pub const HOMESTATION_POLICY_VERSION: u64 = 2;
 /// Capability that opens the `memory_consolidation_begin/commit` host tools
 /// and binds the drive to the consolidation lease.
 pub const CAP_MEMORY_CONSOLIDATION: &str = "memory_consolidation";

@@ -194,6 +194,9 @@ pub struct ReadingQuery {
     pub topic_id: Option<String>,
     pub search: String,
     pub show_filtered: bool,
+    /// Only what joined the list at or after this time (ms); `reading.list {since}`.
+    #[serde(skip)]
+    pub since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -263,6 +266,15 @@ fn source_label(conn: &Conn, path: &Value) -> HsResult<String> {
         return Ok(name.unwrap_or_else(|| sender.to_string()));
     }
     Ok(String::new())
+}
+
+fn mark_opened(conn: &Conn, obj_id: &str, now: i64) -> HsResult<()> {
+    conn.execute(
+        "INSERT INTO admission_history(owner, obj_id, opened_at) VALUES (?3, ?1, ?2)
+         ON CONFLICT(owner, obj_id) DO UPDATE SET opened_at=COALESCE(admission_history.opened_at, excluded.opened_at)",
+        params![obj_id, now, conn.owner],
+    )?;
+    Ok(())
 }
 
 impl Station {
@@ -566,17 +578,18 @@ impl Station {
                 // both are "hidden by rules" and both can be shown on request (§8.5, A56). The
                 // owner's own posts join by publication time and are never hidden (F1).
                 let feed = list == crate::rules::FEED;
+                let joined = query.since.unwrap_or(0);
                 let mut stmt = c.prepare(
-                    "SELECT obj_id, reason, order_key AS k FROM reading WHERE owner=?2 AND list=?3
+                    "SELECT obj_id, reason, order_key AS k FROM reading WHERE owner=?2 AND list=?3 AND admitted_at>=?5
                      UNION ALL
                      SELECT obj_id, COALESCE(reason, '{}'), arrived_at AS k FROM candidates
-                       WHERE ?4 AND owner=?2 AND selection='filtered' AND arrived_at>=?1 AND obj_id NOT IN (SELECT obj_id FROM reading WHERE owner=?2 AND list=?3)",
+                       WHERE ?4 AND owner=?2 AND selection='filtered' AND arrived_at>=MAX(?1, ?5) AND obj_id NOT IN (SELECT obj_id FROM reading WHERE owner=?2 AND list=?3)",
                 )?;
                 let mut rows = stmt
-                    .query_map(params![since, c.owner, list, feed], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, false)))?
+                    .query_map(params![since, c.owner, list, feed, joined], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, false)))?
                     .collect::<Result<Vec<_>, _>>()?;
                 if feed {
-                    for (obj_id, at) in own_reading(c, window)? {
+                    for (obj_id, at) in own_reading(c, window)?.into_iter().filter(|(_, at)| *at >= joined) {
                         if !rows.iter().any(|(id, ..)| id == &obj_id) {
                             rows.push((obj_id, OWN_REASON.to_string(), at, true));
                         }
@@ -730,19 +743,32 @@ impl Station {
         if state == ResourceState::Unavailable {
             return Ok((false, state));
         }
-        let now = now_ms();
-        self.db
-            .call(move |c| {
-                c.execute(
-                    "INSERT INTO admission_history(owner, obj_id, opened_at) VALUES (?3, ?1, ?2)
-                     ON CONFLICT(owner, obj_id) DO UPDATE SET opened_at=COALESCE(admission_history.opened_at, excluded.opened_at)",
-                    params![id, now, c.owner],
-                )?;
-                Ok(())
-            })
-            .await?;
+        self.db.call(move |c| mark_opened(c, &id, now_ms())).await?;
         self.bump(&["candidates"]);
         Ok((true, state))
+    }
+
+    /// `reading.opened`: the owner opened an object of the Inbox or a reading list; the first time
+    /// is kept. `None` for anything else.
+    pub async fn reading_opened(&self, obj_id: &str) -> HsResult<Option<i64>> {
+        let id = normalize_obj_id(obj_id);
+        self.db
+            .call(move |c| {
+                let known = c
+                    .query_row(
+                        "SELECT 1 WHERE EXISTS (SELECT 1 FROM candidates WHERE owner=?1 AND obj_id=?2) OR EXISTS (SELECT 1 FROM reading WHERE owner=?1 AND obj_id=?2)",
+                        params![c.owner, id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !known {
+                    return Ok(None);
+                }
+                mark_opened(c, &id, now_ms())?;
+                Ok(c.query_row("SELECT opened_at FROM admission_history WHERE owner=?1 AND obj_id=?2", params![c.owner, id], |r| r.get(0))?)
+            })
+            .await
     }
 
     /// Add an opened candidate to the reading list by the user's choice (§9.5).

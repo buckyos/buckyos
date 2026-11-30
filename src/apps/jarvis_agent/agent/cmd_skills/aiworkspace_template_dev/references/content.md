@@ -1,4 +1,16 @@
-#### Create a workspace, table and canvas
+#### Create a workspace, folders, canvases and Blocks
+For folders, canvases and text or picture Blocks use the CLI (`buckyos aiws <verb> --help` for every option):
+```bash
+buckyos aiws ws-ensure paper-reading --title 阅读画报              # your workspace of that name; created: true the first time
+buckyos aiws new /surfaces --folder --title "AI 芯片" --id ai-chips --workspace "$WS"
+buckyos aiws new ai-chips --canvas --title 赛季进展 --id ai-season --workspace "$WS"   # a flow page; --layout free for x,y
+buckyos aiws add ai-season --richtext update.md --id ai-season-1130 --workspace "$WS"
+buckyos aiws add ai-season --asset "$CYFILE" --title "英伟达 B300 发布" --after ai-season-1130 --workspace "$WS"   # a picture already in the Zone, not uploaded again
+buckyos aiws notes "/surfaces/AI 芯片" --since "$LAST_MS" --workspace "$WS"
+```
+`add` puts the data (a rich text, or the asset staged from the object id) in the canvas's content folder, owned by the Block; `--title` names the Block and its data (give an article's title: comments on it, its context window and comments left after it is deleted show that name); change it with `text replace|append <Block or data id>`, `set-prop`, `mv`; `text replace <Block> --all --file x.md` makes the whole text the Markdown (its first block keeps its id, so a rerun writes the same text), while `text replace <doc> <block_id>` replaces one block and inserts any further Markdown blocks after it again on every run. On a flow page it goes at the end or after `--after <Block id>`; on a free canvas below what is there, below `--after`, or at `--at x,y`. With `--id` a rerun answers `created: false` and writes nothing (another kind of entity with that id is `ID_CONFLICT`). `notes` lists comments (`block` is the Block it is on, `anchor: target_deleted` after that Block went) and sticky notes, with `created_at` / `updated_at` in unix ms. `buckyos aiws rm <path or id> --workspace "$WS"` deletes a Block (its own data goes with it), a canvas with its content folder, or a canvas folder with the canvases in it, in one Commit; nothing left to delete answers `deleted: false`, data another Block still shows is `REFERENCE_BROKEN`. Comments on a deleted Block stay with `target_deleted`: take in what they ask before deleting it. Canvases from a template: see `controls.md`.
+
+For tables, many Blocks in one Commit or anything `add` does not make, commit the operations:
 ```ts
 // a Deno script using the websdk; run it with: deno run -A build.ts
 import { buckyos } from "buckyos"            // or the local dist/node.mjs

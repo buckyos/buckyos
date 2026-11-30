@@ -12,7 +12,7 @@ import { jobOf, maintainedBy, type SourceAction } from './controller'
 import { displayState, openUpgrades } from './data'
 import { MaintainerNote } from './ManagePanel'
 import { UpgradeNote } from './notes'
-import { pendingText, sourceText } from './status'
+import { addedText, pendingText, sourceText } from './status'
 import { useGardenNames, useSite, useSiteController } from './useSite'
 
 export function SourceSheet({ id, onClose }: { id: string; onClose: () => void }) {
@@ -56,6 +56,7 @@ export function SourceSheet({ id, onClose }: { id: string; onClose: () => void }
   // A website that could not be added has no job to run: trying again is the Agent's.
   const added = source.state !== 'failed' && source.state !== 'preparing'
   const login = state === 'needs_login' ? feed?.status.login_url ?? source.home_url : ''
+  const addedBy = addedText(t, source)
   const actions: Array<{ id: SourceAction | 'sign-in' | 'original' | 'retry'; icon: React.ReactNode; label: string; run: () => void; off?: boolean; danger?: boolean }> = [
     ...(login ? [{ id: 'sign-in' as const, icon: <LogIn size={18} aria-hidden />, label: t('agentBrowser.manage.source.signIn', 'Sign in on the original site'), run: () => { onClose(); store.openInPage(login) } }] : []),
     ...(added && source.state !== 'paused' ? [{ id: 'sync' as const, icon: <RotateCw size={18} aria-hidden />, label: state === 'needs_login' ? t('agentBrowser.manage.source.signedIn', 'I have signed in — try again') : state === 'failed' ? t('agentBrowser.manage.source.retry', 'Try again') : t('agentBrowser.manage.source.sync', 'Sync now'), run: () => void controller.syncSource(source.id), off: !mine }] : []),
@@ -71,6 +72,7 @@ export function SourceSheet({ id, onClose }: { id: string; onClose: () => void }
         <dt>{t('agentBrowser.manage.source.state', 'Now')}</dt><dd data-testid="ab-source-state">{sourceText(t, locale, state, source, feed)}</dd>
         {job?.last_run ? <><dt>{t('agentBrowser.manage.source.lastRun', 'Last run')}</dt><dd data-testid="ab-source-last-run">{t(`agentBrowser.manage.run.${job.last_run.status}`, job.last_run.status)} · {formatMoment(job.last_run.ended_at_ms, locale)}{job.last_run.summary ? ` · ${job.last_run.summary}` : ''}</dd></> : null}
         {job ? <><dt>{t('agentBrowser.manage.source.next', 'Next sync')}</dt><dd data-testid="ab-source-next">{job.running ? t('agentBrowser.manage.job.running', 'Running now') : !job.enabled ? t('agentBrowser.manage.job.off', 'Off') : job.next_at_ms ? formatMoment(job.next_at_ms, locale) : t('agentBrowser.manage.job.unscheduled', 'Not scheduled')}</dd></> : null}
+        {addedBy ? <><dt>{t('agentBrowser.manage.source.added', 'Added')}</dt><dd data-testid="ab-source-added">{addedBy}</dd></> : null}
         <dt>{t('agentBrowser.manage.source.gardens', 'Gardens')}</dt><dd data-testid="ab-source-gardens">{gardens.length > 0 ? gardens.join(t('agentBrowser.site.listSeparator', ', ')) : t('agentBrowser.manage.source.noGarden', 'None reads it yet')}</dd>
       </dl>
       {feed?.status.pending ? <p className="ab-source-more" data-testid="ab-source-pending" data-reason={feed.status.pending.reason}>{pendingText(t, feed.status.pending)}</p> : null}

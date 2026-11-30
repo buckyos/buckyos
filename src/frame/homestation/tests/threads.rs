@@ -266,3 +266,145 @@ async fn the_wizard_drafts_without_a_model() {
     assert!(net.rpc("alice", "threads.recommended", json!({})).await["topics"].as_array().unwrap().len() >= 2);
     assert_eq!(net.rpc("alice", "threads.list", json!({})).await["threads"], json!([]));
 }
+
+fn morning(cron: &str) -> Value {
+    json!({ "mode": "issue", "template": "morning", "kind": "reading", "schedule": { "cron": cron, "timezone": "America/Los_Angeles" }, "prefs": "  Mostly the games, less gossip  " })
+}
+
+/// C3: an Agent drafts and creates a Thread for its owner and hands it to the Goal; the owner
+/// replaces or stops the setting; the Goal's write-backs merge in and cannot revive a stopped one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_is_followed_up_by_the_agent() {
+    let net = Net::new_zones_with_agents(&["lin"], &[], &[], &[], &[], &[("lin", "jarvis")]).await;
+    let draft = net.rpc("jarvis", "threads.draft", json!({ "home": "lin", "query": "Dodgers games and Ohtani" })).await;
+    assert_eq!(draft["model"], false);
+    let created = net.rpc("jarvis", "threads.create", json!({ "home": "lin", "query": draft["query"], "rule": { "when": { "keywords_any": draft["keywords"] } } })).await;
+    assert_eq!((created["rule"]["by"].as_str(), created["thread"]["follow"].clone()), (Some("agent"), Value::Null));
+    let id = created["thread"]["id"].as_str().unwrap().to_string();
+
+    let set = net.rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "follow": morning("0 7 * * *") })).await;
+    let follow = set["thread"]["follow"].clone();
+    let since = follow["since"].as_i64().unwrap();
+    assert!(since > 0, "{follow}");
+    assert_eq!(follow["prefs"], "Mostly the games, less gossip");
+    assert!(follow.get("paper").is_none() && follow.get("last").is_none(), "{follow}");
+    assert_eq!(net.rpc("lin", "threads.get", json!({ "id": id })).await["thread"]["follow"], follow);
+    assert_eq!(net.rpc("jarvis", "threads.list", json!({ "home": "lin" })).await["threads"][0]["follow"], follow);
+
+    // The Goal writes back where the pictorial is, then the latest issue; each merges in.
+    let paper = json!({ "workspace_id": "ws-paper-reading", "folder": "/surfaces/dodgers/" });
+    let patched = net.rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "patch": { "paper": paper } })).await;
+    assert_eq!(patched["thread"]["follow"]["paper"], paper);
+    let last = json!({ "at": 1764000000000_i64, "key": "2026-11-30-0700", "canvas_id": "c-0a1b", "url": "https://lin.example.zone/aiws/paper-reading/dodgers-2026-11-30?id=c-0a1b", "title": "Dodgers, Nov 30" });
+    let patched = net.rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "patch": { "last": last } })).await;
+    let follow = patched["thread"]["follow"].clone();
+    assert_eq!((follow["paper"].clone(), follow["last"].clone(), follow["template"].as_str(), follow["since"].as_i64()), (paper.clone(), last.clone(), Some("morning"), Some(since)));
+
+    // The owner changes the time: the whole setting is replaced, `since` stays (a given one is ignored).
+    let mut changed = follow.clone();
+    changed["schedule"]["cron"] = json!("30 6 * * 1-5");
+    changed["since"] = json!(1);
+    let replaced = net.rpc("lin", "threads.set_follow", json!({ "id": id, "follow": changed })).await["thread"]["follow"].clone();
+    assert_eq!((replaced["schedule"]["cron"].as_str(), replaced["since"].as_i64(), replaced["last"].clone()), (Some("30 6 * * 1-5"), Some(since), last.clone()));
+
+    // Shapes that are refused.
+    let refused = |e: Result<Value, String>| e.unwrap_err();
+    let living_with_schedule = json!({ "mode": "living", "template": "season", "kind": "reading", "schedule": { "cron": "0 7 * * *", "timezone": "UTC" } });
+    for (follow, why) in [
+        (json!({ "mode": "issue", "template": "morning", "kind": "reading" }), "issue needs a schedule"),
+        (living_with_schedule, "living has no schedule"),
+        (morning("0 7 * * MON"), "schedule.cron"),
+        (json!({ "mode": "issue", "template": "morning", "kind": "reading", "schedule": { "cron": "0 7 * * *", "timezone": "Pacific Time" } }), "schedule.timezone"),
+        (json!({ "mode": "living", "template": "season", "kind": "reading", "prefs": "x".repeat(501) }), "prefs"),
+        (json!({ "mode": "living", "template": "my season", "kind": "reading" }), "template"),
+        (json!({ "mode": "living", "template": "season", "kind": "news" }), "parameter follow"),
+        (json!({ "mode": "living", "template": "season", "kind": "reading", "every": "day" }), "parameter follow"),
+        (json!({ "mode": "living", "template": "season", "kind": "reading", "last": { "at": 1, "key": "k", "canvas_id": "c", "url": "ftp://x" } }), "last.url"),
+    ] {
+        let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "follow": follow })).await);
+        assert!(e.starts_with("bad_request") && e.contains(why), "{why}: {e}");
+    }
+    let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "patch": {} })).await);
+    assert!(e.contains("give paper or last"), "{e}");
+    let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "patch": { "paper": { "workspace_id": "", "folder": "/x" } } })).await);
+    assert!(e.contains("follow.paper"), "{e}");
+    let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id })).await);
+    assert!(e.contains("give follow"), "{e}");
+    let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": "th-nope", "follow": null })).await);
+    assert!(e.starts_with("not_found") && e.contains("homestation.threads.notFound"), "{e}");
+    assert_eq!(net.rpc("lin", "threads.get", json!({ "id": id })).await["thread"]["follow"]["schedule"]["cron"], "30 6 * * 1-5", "a refused call changes nothing");
+
+    // The owner stops: the Goal's late write-back is refused and does not revive it.
+    assert_eq!(net.rpc("lin", "threads.set_follow", json!({ "id": id, "follow": null })).await["thread"]["follow"], Value::Null);
+    let e = refused(net.try_rpc("jarvis", "threads.set_follow", json!({ "home": "lin", "id": id, "patch": { "last": last } })).await);
+    assert!(e.starts_with("conflict") && e.contains("homestation.threads.notFollowed"), "{e}");
+    assert_eq!(net.rpc("lin", "threads.get", json!({ "id": id })).await["thread"]["follow"], Value::Null);
+    // Following again starts afresh.
+    let again = net.rpc("lin", "threads.set_follow", json!({ "id": id, "follow": { "mode": "living", "template": "season", "kind": "reading" } })).await["thread"]["follow"].clone();
+    assert!(again["since"].as_i64().unwrap() >= since && again.get("paper").is_none() && again.get("schedule").is_none(), "{again}");
+
+    // Still closed to Agents: the Thread's own settings and deleting it.
+    for (method, params) in [("threads.update", json!({ "home": "lin", "id": id, "name": "x" })), ("threads.delete", json!({ "home": "lin", "id": id })), ("threads.remove_item", json!({ "home": "lin", "id": id, "obj_id": "x" }))] {
+        let e = refused(net.try_rpc("jarvis", method, params).await);
+        assert!(e.contains("homestation.agentNotAllowed") && e.contains(method), "{e}");
+    }
+}
+
+/// C3: what no reading list holds, found by words; a `topic:<id>` tag from `capture.put` puts it in
+/// the Thread whose rule asks for that tag; `reading.list` tells when each item joined and was opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_is_searched_and_topic_tags_fill_the_thread() {
+    let net = Net::new_zones_with_agents(&["lin"], &[], &[], &[], &[], &[("lin", "jarvis")]).await;
+    let lin = net.n("lin");
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+    let signs = capture(&net, "jarvis", "lin", "Ohtani signs again", "i1", None).await["obj_id"].as_str().unwrap().to_string();
+    pause().await;
+    let rain = capture(&net, "jarvis", "lin", "Rain in Tokyo", "i2", None).await["obj_id"].as_str().unwrap().to_string();
+    pause().await;
+    let talk = capture(&net, "jarvis", "lin", "Ohtani interview in Tokyo", "i3", None).await["obj_id"].as_str().unwrap().to_string();
+
+    let found = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["obj_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let ohtani = net.rpc("jarvis", "inbox.search", json!({ "home": "lin", "query": "OHTANI" })).await;
+    assert_eq!(found(&ohtani), vec![talk.clone(), signs.clone()], "newest first: {ohtani}");
+    let item = &ohtani["items"][0];
+    assert_eq!((item["title"].as_str(), item["source"].as_str(), item["source_title"].as_str(), item["url"].as_str()), (Some("Ohtani interview in Tokyo"), Some("news-x"), Some("news-x news"), Some("https://news.example/i3")));
+    assert!(item["summary"].as_str().unwrap().contains("the details") && item["at"].as_i64().is_some() && item["published_at"].as_i64().is_some() && item["tags"].is_array(), "{item}");
+    assert_eq!(found(&net.rpc("jarvis", "inbox.search", json!({ "home": "lin", "query": "ohtani tokyo" })).await), vec![talk.clone()], "every word");
+    assert_eq!(found(&net.rpc("lin", "inbox.search", json!({ "limit": 1 })).await), vec![talk.clone()]);
+    let since = ohtani["items"][0]["at"].as_i64().unwrap();
+    assert_eq!(found(&net.rpc("jarvis", "inbox.search", json!({ "home": "lin", "since": since })).await), vec![talk.clone()]);
+
+    // The Goal's Topic rule: its own finds carry `topic:<thread id>`.
+    let created = net.rpc("jarvis", "threads.create", json!({ "home": "lin", "query": "Rain", "rule": { "when": { "keywords_any": ["rain"] } } })).await;
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["backfilled"], 1);
+    assert_eq!(found(&net.rpc("jarvis", "inbox.search", json!({ "home": "lin" })).await), vec![talk.clone(), signs.clone()], "what a list holds is no longer in the Inbox");
+    let tag = format!("topic:{thread}");
+    let rule = net.rpc("jarvis", "rules.put", json!({ "home": "lin", "rule": { "list": thread, "when": { "tags_any": [tag] } } })).await;
+    assert_eq!(rule["backfilled"], 0);
+    let mut object = shell(&lin.did, "A forecast page found by a search", "i4", None);
+    object["tags"] = json!([tag]);
+    let found_one = net.rpc("jarvis", "capture.put", json!({ "home": "lin", "object": object, "spider": spider("_found", "00000000000000f4") })).await["obj_id"].as_str().unwrap().to_string();
+    net.rpc("lin", "admin.run", json!({ "task": "selection" })).await;
+    let page = list(&net, "lin", &thread).await;
+    let mut got = ids(&page);
+    got.sort();
+    let mut want = vec![rain.clone(), found_one.clone()];
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!((page["meta"][&found_one]["why"].as_str(), page["meta"][&found_one]["rule"].clone()), (Some(tag.as_str()), rule["rule"]["id"].clone()));
+
+    // When each item joined the list, and when the owner opened it.
+    let joined = page["meta"][&rain]["admitted_at"].as_i64().unwrap();
+    assert!(page["meta"][&rain].get("opened_at").is_none(), "{page}");
+    let opened = net.rpc("lin", "reading.opened", json!({ "obj_id": rain })).await["opened_at"].as_i64().unwrap();
+    assert_eq!(net.rpc("lin", "reading.opened", json!({ "obj_id": rain })).await["opened_at"].as_i64(), Some(opened), "the first time stays");
+    assert_eq!(net.rpc("lin", "reading.opened", json!({ "obj_id": "cyfeed:unknown" })).await["opened_at"], Value::Null);
+    let page = net.rpc("jarvis", "reading.list", json!({ "home": "lin", "list": thread, "limit": 50 })).await;
+    assert_eq!((page["meta"][&rain]["admitted_at"].as_i64(), page["meta"][&rain]["opened_at"].as_i64()), (Some(joined), Some(opened)));
+    let later = page["meta"][&found_one]["admitted_at"].as_i64().unwrap();
+    let newer = net.rpc("jarvis", "reading.list", json!({ "home": "lin", "list": thread, "since": later, "limit": 50 })).await;
+    assert!(ids(&newer).contains(&found_one) && (later > joined) == !ids(&newer).contains(&rain), "{newer}");
+    assert_eq!(ids(&net.rpc("lin", "reading.list", json!({ "list": thread, "since": later + 60_000 })).await), Vec::<String>::new());
+    assert!(net.try_rpc("jarvis", "reading.opened", json!({ "home": "lin", "obj_id": rain })).await.unwrap_err().contains("homestation.agentNotAllowed"));
+}

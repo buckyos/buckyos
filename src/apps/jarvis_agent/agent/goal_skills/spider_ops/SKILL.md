@@ -56,11 +56,11 @@ By kind of failure:
 
 Another goal of this Agent (HomeStation's, following a topic) may put a source package into the library with `site source put … --state active`; `spider.json` then names it as added by `goal:<goal_id>`. It cannot install jobs of yours, so the check wakes you.
 
-1. `site source list` and `site status`: the source, its package version, who added it. `agent-session goal show <goal_id>` of the goal that added it: what it is for.
+1. `site source list` and `site status`: the source, its package version, who added it and what for (`added_by`, `added_for`). `agent-session goal show <goal_id>` of the goal that added it: what it is for.
 2. `site source get <source> sources/<source>` into the workspace (an empty directory; move an older copy aside first), read its `NOTES.md`, then `site try sources/<source> --fixtures --no-translate` and `site try sources/<source> --no-translate --limit 1`.
 3. It passes: install it as any source (`goal job put src-<source> --dir sources/<source> --command "site sync <source> --dir {dir}" --every <its every_secs> --timeout 600 --title "<title>"`), `goal job run src-<source> --wait`, `site status`, and a line in your notes. A new package of a source you run already goes the same way: its job gets the new version.
 4. It does not pass, or it fetches more than twice as often as its package says, or through the browser or a sign-in: do not install it. `site config set sources.<source>.state '"failed"'` and `site config set sources.<source>.note '"<why, one line>"'`: the goal that added it sees that in `site status`.
-5. Installed and added by another goal: one notification, `agent-session notify send --title "<source title> added to your reading sources" --message "<for what: the other goal's title; how often it syncs>. Remove it in Agent Browser's sources if you do not want it." --key "added:$OPENDAN_GOAL_ID:<source>:<version>" --url "/?agent_browser=$OPENDAN_AGENT_DID&mode=home"`.
+5. Installed and added by another goal: one notification, `agent-session notify send --title "<source title> added to your reading sources" --message "<for what: its added_for, else the other goal's title; how often it syncs>. Remove it in Agent Browser's sources if you do not want it." --key "added:$OPENDAN_GOAL_ID:<source>:<version>" --url "/?agent_browser=$OPENDAN_AGENT_DID&mode=home"`.
 
 You cannot revise your own definition: the source is in your notes and your report; the next work session of the owner's that changes the sources revises the goal.
 

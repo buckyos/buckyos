@@ -92,3 +92,134 @@ Deno.test("the daily cap three days in a row wakes the goal even when what waits
   const gap = run(T0 + 6 * DAY, [job({ at: T0 + 6 * DAY, metrics: { pending: 5, stop: "done" } })], state);
   assertEquals([gap.run, gap.state.scan.told_backlog_at], [false, undefined], "the streak ended");
 });
+
+// ── topics ────────────────────────────────────────────────────────────────
+
+const ISSUE_AT = Date.UTC(2026, 10, 30, 15, 0, 0); // 07:00 in Los Angeles
+const issueTopic = (patch: Record<string, unknown> = {}) => ({
+  thread: "th-ohtani",
+  mode: "issue",
+  template: "morning",
+  last_at: ISSUE_AT - DAY + 10 * 60_000,
+  keys: ["20261129-0700"],
+  new: 3,
+  unread: 2,
+  items: 12,
+  notes: 0,
+  due: { key: "20261129-0700", at: ISSUE_AT - DAY },
+  next: { key: "20261130-0700", at: ISSUE_AT },
+  key: "20261129-0700",
+  ...patch,
+});
+const livingTopic = (patch: Record<string, unknown> = {}) => ({
+  thread: "th-season",
+  mode: "living",
+  template: "season",
+  last_at: ISSUE_AT - 2 * HOUR,
+  keys: ["20261130-1200"],
+  new: 2,
+  unread: 2,
+  items: 30,
+  notes: 0,
+  due: null,
+  next: null,
+  key: "20261130-1440",
+  ...patch,
+});
+const topicJob = (topics: unknown[], patch: { at?: number; failures?: number; version?: number; status?: string; summary?: string } = {}) => ({
+  job_id: "topic-scan",
+  version: patch.version ?? 1,
+  enabled: true,
+  failures: patch.failures ?? 0,
+  last_run: {
+    status: patch.status ?? "ok",
+    summary: patch.summary ?? "looked",
+    metrics: { followed: topics.length, topics },
+    ended_at_ms: patch.at ?? ISSUE_AT - 5 * 60_000,
+  },
+});
+// deno-lint-ignore no-explicit-any
+const at = (slot: number, jobs: unknown[], state: any, lastInference: number | null = null) =>
+  check({ slot_ms: slot, last_inference_at_ms: lastInference, jobs } as never, state) as Result;
+
+Deno.test("topics, quiet: no job, nothing followed, an issue not due yet, one done, a living Topic with little news", () => {
+  assertEquals(at(ISSUE_AT, [topicJob([])], null).run, false);
+  assertEquals(at(ISSUE_AT - 60_000, [topicJob([issueTopic()])], null).run, false, "07:00 has not come");
+  assertEquals(at(ISSUE_AT, [topicJob([issueTopic({ keys: ["20261129-0700", "20261130-0700"] })])], null).run, false, "done or skipped");
+  assertEquals(at(ISSUE_AT, [topicJob([livingTopic()])], null).run, false, "2 new, 2 hours after the last update");
+  assertEquals(at(ISSUE_AT, [{ ...topicJob([issueTopic()]), enabled: false }], null).run, false, "a switched-off job");
+});
+
+Deno.test("an issue that has come wakes the goal once, once more when the activation left it undone, never late", () => {
+  const first = at(ISSUE_AT, [topicJob([issueTopic()])], null);
+  assertEquals(first.run, true);
+  assertEquals(first.reason, "topics: th-ohtani issue 20261130-0700 (morning) is due since 2026-11-30T15:00:00.000Z: 3 new, 2 unread since the last one (2026-11-29T15:10:00.000Z)");
+  assertEquals(first.state.topics.by["th-ohtani"], { woke: "20261130-0700", woke_at: ISSUE_AT, tries: 1 });
+  const due = issueTopic({ due: { key: "20261130-0700", at: ISSUE_AT }, next: { key: "20261201-0700", at: ISSUE_AT + DAY } });
+  assertEquals(at(ISSUE_AT + 30 * 60_000, [topicJob([issueTopic()])], first.state).run, false, "not again before an activation");
+  const acted = ISSUE_AT + 20 * 60_000;
+  assertEquals(at(ISSUE_AT + 30 * 60_000, [topicJob([due], { at: acted - 60_000 })], first.state, acted).run, false, "no run of the job since the activation");
+  const retry = at(ISSUE_AT + 30 * 60_000, [topicJob([due], { at: acted + 60_000 })], first.state, acted);
+  assertEquals([retry.run, retry.reason.endsWith("the activation woken for it did not finish it (try 2)")], [true, true], retry.reason);
+  const again = ISSUE_AT + 50 * 60_000;
+  assertEquals(at(ISSUE_AT + HOUR, [topicJob([due], { at: again + 60_000 })], retry.state, again).run, false, "then it waits for the next issue");
+  const late = at(ISSUE_AT + 2 * HOUR + 60_000, [topicJob([due])], null);
+  assertEquals([late.run, late.state.topics.by["th-ohtani"].missed], [false, ["20261130-0700"]], "two hours late: missed, not made up for");
+  const tomorrow = issueTopic({ due: { key: "20261130-0700", at: ISSUE_AT }, next: { key: "20261201-0700", at: ISSUE_AT + DAY } });
+  const next = at(ISSUE_AT + DAY, [topicJob([tomorrow])], late.state);
+  assertEquals(next.reason.startsWith("topics: th-ohtani issue 20261201-0700 (morning)"), true, next.reason);
+  assertEquals(next.reason.endsWith(" (missed, not made up for: 20261130-0700)"), true, next.reason);
+  const after = at(ISSUE_AT + DAY + 30 * 60_000, [topicJob([tomorrow])], next.state, ISSUE_AT + DAY + 60_000);
+  assertEquals(after.run, false, "the missed issue is named once");
+  assertEquals(next.state.topics.by["th-ohtani"].missed_told, "20261130-0700");
+});
+
+Deno.test("a living Topic: three new items, or one after a quiet day, or its first update; each key once", () => {
+  const three = at(ISSUE_AT, [topicJob([livingTopic({ new: 3 })])], null);
+  assertEquals(three.reason, "topics: th-season living: 3 new since the last one (2026-11-30T13:00:00.000Z) (key 20261130-1440)");
+  assertEquals(at(ISSUE_AT + HOUR, [topicJob([livingTopic({ new: 3 })])], three.state).run, false, "the same update");
+  const quiet = at(ISSUE_AT, [topicJob([livingTopic({ new: 1, last_at: ISSUE_AT - DAY })])], null);
+  assertEquals(quiet.run, true, quiet.reason);
+  assertEquals(at(ISSUE_AT, [topicJob([livingTopic({ new: 1, last_at: ISSUE_AT - DAY + HOUR })])], null).run, false, "one, 23 hours after");
+  const first = at(ISSUE_AT, [topicJob([livingTopic({ new: 0, last_at: null, keys: [], key: "20261127-1410" })])], null);
+  assertEquals(first.reason, "topics: th-season living: first update (key 20261127-1410), 30 item(s) in the Thread");
+  assertEquals(at(ISSUE_AT, [topicJob([livingTopic({ new: 5, keys: ["20261130-1440"] })])], null).run, false, "done or skipped");
+  assertEquals(at(ISSUE_AT, [topicJob([livingTopic({ new: 5, key: null })])], null).run, false, "no key, nothing to update");
+});
+
+Deno.test("notes on a paper wake the goal once a day per Topic", () => {
+  const job = (notes: number) => topicJob([issueTopic({ notes, keys: ["20261130-0700"] }), livingTopic({ notes })]);
+  const one = at(ISSUE_AT, [job(2)], null);
+  assertEquals(one.reason, "topics: th-ohtani notes: 2 new note(s) on its paper since the last one (2026-11-29T15:10:00.000Z)");
+  const two = at(ISSUE_AT + 30 * 60_000, [job(2)], one.state);
+  assertEquals(two.reason.startsWith("topics: th-season notes: 2 new note(s)"), true, "the other Topic next");
+  assertEquals(at(ISSUE_AT + HOUR, [job(3)], two.state).run, false, "both once today");
+  assertEquals(at(ISSUE_AT + DAY, [job(3)], two.state).run, true, "and again tomorrow");
+});
+
+Deno.test("one reason at a time: a due issue, then the scan, then the rest; the others wait for the next check", () => {
+  const failing = job({ status: "failed", kind: "transient", failures: 3, summary: "transport error" });
+  const second = issueTopic({ thread: "th-dodgers" });
+  const jobs = [failing, topicJob([livingTopic({ new: 4 }), issueTopic(), second])];
+  const a = at(ISSUE_AT, jobs, null);
+  assertEquals(a.reason.startsWith("topics: th-ohtani issue 20261130-0700"), true, a.reason);
+  assertEquals(a.state.scan.told_failing, undefined, "the scan's reason is not given yet");
+  const b = at(ISSUE_AT + 30 * 60_000, jobs, a.state);
+  assertEquals(b.reason.startsWith("topics: th-dodgers issue 20261130-0700"), true, b.reason);
+  const c = at(ISSUE_AT + HOUR, jobs, b.state);
+  assertEquals(c.reason, "scan: job hs-scan v1 failed 3 times in a row: transient transport error");
+  const d = at(ISSUE_AT + 90 * 60_000, jobs, c.state);
+  assertEquals(d.reason.startsWith("topics: th-season living: 4 new"), true, d.reason);
+  assertEquals(at(ISSUE_AT + 2 * HOUR, jobs, d.state).run, false, "all given");
+});
+
+Deno.test("topics: a failing job wakes the goal once per version; a Topic no longer followed is forgotten", () => {
+  const failing = topicJob([], { failures: 3, status: "failed", summary: "HomeStation threads.list: transport error" });
+  failing.last_run.metrics = { followed: 0, topics: null } as never;
+  const first = at(ISSUE_AT, [failing], null);
+  assertEquals(first.reason, "topics: job topic-scan v1 failed 3 times in a row: failed HomeStation threads.list: transport error");
+  assertEquals(at(ISSUE_AT + HOUR, [failing], first.state).run, false);
+  assertEquals(at(ISSUE_AT + HOUR, [{ ...failing, version: 2 }], first.state).run, true);
+  const woke = at(ISSUE_AT, [topicJob([issueTopic()])], null);
+  assertEquals(Object.keys(at(ISSUE_AT + HOUR, [topicJob([])], woke.state).state.topics.by), []);
+});

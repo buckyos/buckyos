@@ -32,7 +32,7 @@ import type {
 import type { Translator } from "./translate.ts";
 
 const DAY_MS = 86_400_000;
-const KEEP_READ_DAYS = 180;
+export const KEEP_READ_DAYS = 180;
 const REJECTED_MEMORY_MS = DAY_MS;
 const FEED_EVERY = 10;
 const MAX_ARTICLE_IMAGES = 20;
@@ -191,7 +191,7 @@ function textsOf(raw: RawArticle, comments: number): string[] {
   return texts;
 }
 
-function sameOriginal(article: Article, raw: RawArticle): boolean {
+export function sameOriginal(article: Article, raw: RawArticle): boolean {
   const cells = (blocks: (Block | RawArticle["blocks"][number])[]) =>
     blocks.map((block) => {
       if (block.type === "img") return "img";
@@ -269,7 +269,8 @@ export async function storeImages(
 /**
  * Steps 4–5 for one article whose images are done: translation and tags, the
  * Markdown, the FeedObject shell, the article. `previous` is the revision it
- * corrects; `has` tells whether a link's target is an article of the library.
+ * corrects; `has` tells whether a link's target is an article of the library;
+ * `tags` go into the FeedObject besides the article's topics.
  */
 export async function writeArticle(
   bucket: SiteBucket,
@@ -282,6 +283,7 @@ export async function writeArticle(
     translator: Translator | null;
     previous: Article | null;
     has: (id: string) => boolean;
+    tags?: string[];
   },
 ): Promise<Article> {
   const { raw } = item;
@@ -356,6 +358,7 @@ export async function writeArticle(
     ownerDid: spider.owner_did,
     wraps,
     ...(options.previous ? { baseOn: options.previous.object_id } : {}),
+    ...(options.tags ? { tags: options.tags } : {}),
   });
   const article: Article = { ...body, ...shell };
   await bucket.writeArticle(article);

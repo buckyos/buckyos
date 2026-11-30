@@ -948,6 +948,7 @@ user：本次任务要求 → 显式附件（命令顺序）→ stdin（若作�
 | `--file-model <name>` | 选择附件理解模型 | `.llm_context` 配置；未配置时由主模型直接处理并校验能力 |
 | `--loop-model function_call\|behavior` | 选择执行循环 | function_call；与文件中的工具配置共同校验 |
 | `--tools` / `--no-tools` | 允许/关闭所有模型 tools/actions 调用 | 覆盖组和目录开关；未配置时默认关闭；两个参数互斥 |
+| `--web-search` | 让模型用自带的网页搜索（只经 AICC） | 默认不要求；当前模型不支持时任务失败，不换模型 |
 | `--resume` | 继续中断或可恢复错误暂停的任务；终态只展示结果 | 当前工作目录最近未完成任务；可配合 `--run` 指定编号 |
 | `--max-tokens <n>` | 限制单次模型输出长度 | 模型配置 |
 | `--max-tool-iterations <n>` | 限制工具迭代次数（原生工具批次 / 带 actions 的 step） | 8；0 表示不执行工具 |

@@ -1,4 +1,4 @@
-import type { ListRule, RecommendedTopic, RuleDraft, RuleHit, RuleTestResult, RuleWhen, Thread, ThreadCounts, ThreadDetail, ThreadDraft, ThreadDraftSource, ThreadPage, ThreadSummary } from '../datamodel/types'
+import type { ListRule, RecommendedTopic, RuleDraft, RuleHit, RuleTestResult, RuleWhen, Thread, ThreadCounts, ThreadDetail, ThreadDraft, ThreadDraftSource, ThreadFollow, ThreadPage, ThreadSummary } from '../datamodel/types'
 import type { ObjId } from '../protocol/feed'
 import { topicSources, topicTitle } from '../thread/recommended'
 import type { MockDb } from './data'
@@ -43,8 +43,8 @@ interface MockThread {
   negatives: Set<ObjId>
 }
 
-/** AI Threads and their rules over the mock Inbox (K6–K8): mechanical matching, the Agent's verdicts, negatives. */
-export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; seedThread: boolean }) {
+/** AI Threads and their rules over the mock Inbox (K6–K8): mechanical matching, the Agent's verdicts, negatives; `followed` hands the seeded Thread to the Agent (C3). */
+export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; seedThread: boolean; followed?: boolean }) {
   const threads: MockThread[] = []
   const rules: ListRule[] = []
   // `<rule id>@<rev>` → the Agent's scan verdict per object.
@@ -207,6 +207,19 @@ export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; se
       putRule({ id: 'r-chips-rapidus', list: id, when: { keywords_any: ['Rapidus'] } }, 'agent')
       putRule({ id: 'r-chips', list: id, when, scan: { criterion: 'Reports about Japan’s semiconductor industry: fabs, chip makers, subsidies and export rules.' } }, 'wizard')
     }
+    if (options.followed) {
+      const issued = now() - 3 * 3_600_000
+      threads[0].thread.follow = {
+        mode: 'issue',
+        template: 'morning',
+        kind: 'reading',
+        schedule: { cron: '0 7 * * *', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+        prefs: 'Fabs and subsidies first; skip stock tips.',
+        paper: { workspace_id: 'ws-paper-reading', folder: '/surfaces/japan-chips/' },
+        last: { at: issued, key: 'morning-0700', canvas_id: 'c-japan-chips-0700', url: 'https://alice.example.zone/aiws/paper-reading/japan-chips?id=c-japan-chips-0700', title: 'Japan’s chips this morning' },
+        since: created,
+      }
+    }
   }
 
   return {
@@ -230,7 +243,7 @@ export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; se
       const meta: ThreadPage['meta'] = {}
       for (const item of slice) {
         const correctedFrom = db.inbox.find(inbox => inbox.objId === item.objId)?.correctedFrom
-        meta[item.objId] = { why: item.why, rule: item.rule, ...(correctedFrom ? { corrected_from: correctedFrom } : {}), ...(sourceOf(item.objId) ? { source: sourceOf(item.objId)!.title } : {}) }
+        meta[item.objId] = { why: item.why, rule: item.rule, admitted_at: item.at, ...(correctedFrom ? { corrected_from: correctedFrom } : {}), ...(sourceOf(item.objId) ? { source: sourceOf(item.objId)!.title } : {}) }
       }
       return { objIds: slice.map(item => item.objId), nextCursor: start + PAGE_SIZE < items.length && slice.length ? slice[slice.length - 1].objId : null, hiddenByRules: 0, hiddenByMute: 0, total: items.length, meta }
     },
@@ -282,6 +295,13 @@ export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; se
       const index = threads.findIndex(entry => entry.thread.id === id)
       if (index >= 0) threads.splice(index, 1)
       for (let index = rules.length - 1; index >= 0; index -= 1) if (rules[index].list === id) rules.splice(index, 1)
+    },
+    setFollow(id: string, follow: Omit<ThreadFollow, 'since'> | null): Thread {
+      const entry = threads.find(candidate => candidate.thread.id === id)
+      if (!entry) throw new Error('homestation.threads.notFound')
+      const since = entry.thread.follow?.since ?? now()
+      entry.thread = { ...entry.thread, follow: follow ? { ...follow, since } : null, updated_at: now() }
+      return { ...entry.thread }
     },
     removeThreadItem(id: string, objId: ObjId) {
       const entry = threads.find(candidate => candidate.thread.id === id)

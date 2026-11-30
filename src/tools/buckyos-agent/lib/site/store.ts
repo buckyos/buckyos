@@ -9,6 +9,7 @@ import {
   articleKey,
   FEED_SCHEMA,
   feedKey,
+  FOUND_SOURCE,
   imageKey,
   markdownKey,
   READING_KEY,
@@ -76,6 +77,11 @@ export interface SiteStore {
 
 export function isSourceId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/.test(value);
+}
+
+/** The source of an article or a feed: a source of spider.json, or `_found` for what `site capture` took in. */
+export function isArticleSource(value: unknown): value is string {
+  return isSourceId(value) || value === FOUND_SOURCE;
 }
 
 export function isArticleId(value: unknown): value is string {
@@ -235,6 +241,7 @@ function sourceEntryProblems(value: unknown, at: string): string[] {
   if (value.note !== null && !isText(value.note)) problems.push(`${at}.note must be text or null`);
   if (!isMs(value.added_at)) problems.push(`${at}.added_at must be a millisecond timestamp`);
   if (!isName(value.added_by)) problems.push(`${at}.added_by must say who added it`);
+  if (value.added_for !== undefined && !isName(value.added_for)) problems.push(`${at}.added_for must be text`);
   return problems;
 }
 
@@ -332,7 +339,7 @@ export function feedProblems(value: unknown): string[] {
   if (!isRecord(value)) return ["a feed is a JSON object"];
   const problems: string[] = [];
   if (value.schema !== FEED_SCHEMA) problems.push(`schema must be "${FEED_SCHEMA}"`);
-  if (!isSourceId(value.source)) problems.push("source must be a source id");
+  if (!isArticleSource(value.source)) problems.push(`source must be a source id or ${FOUND_SOURCE}`);
   const status = value.status;
   if (!isRecord(status)) {
     problems.push("status must be an object");
@@ -415,7 +422,7 @@ export function articleProblems(value: unknown): string[] {
   const problems: string[] = [];
   if (value.schema !== ARTICLE_SCHEMA) problems.push(`schema must be "${ARTICLE_SCHEMA}"`);
   if (!isArticleId(value.id)) problems.push("id must be 16 hex characters");
-  if (!isSourceId(value.source)) problems.push("source must be a source id");
+  if (!isArticleSource(value.source)) problems.push(`source must be a source id or ${FOUND_SOURCE}`);
   if (!isHttpUrl(value.url)) problems.push("url must be an http(s) URL");
   if (!isName(value.lang)) problems.push("lang must be a language tag");
   if (!isMsOrNull(value.published_at)) problems.push("published_at must be a timestamp or null");

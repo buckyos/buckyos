@@ -53,7 +53,8 @@ impl HostConfig {
 pub const RESTRICTED_STATION_METHODS: &[&str] = &["comments.list", "interact.comment"];
 
 /// What a zone Agent may call on its owner's station (params carry `home: <owner>`): the
-/// Spider's captures, the reading rules and the Inbox scan of the HomeStation Goal.
+/// Spider's captures, the reading rules, the Inbox scan of the HomeStation Goal, and the
+/// Threads it follows up (pictorial TODO HS2).
 pub const AGENT_FOR_OWNER_METHODS: &[&str] = &[
     "capture.put",
     "capture.held",
@@ -63,6 +64,10 @@ pub const AGENT_FOR_OWNER_METHODS: &[&str] = &[
     "rules.test",
     "threads.list",
     "threads.get",
+    "threads.draft",
+    "threads.create",
+    "threads.set_follow",
+    "inbox.search",
     "reading.list",
     "sources.list",
     "scan.pending",

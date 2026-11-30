@@ -1,0 +1,7 @@
+{
+  "id": "topic-scan",
+  "title": "HomeStation Topics",
+  "command": ["deno", "run", "--no-config", "--allow-net", "--allow-read", "--allow-write", "--allow-env", "--allow-run", "--unsafely-ignore-certificate-errors", "{dir}/main.ts"],
+  "every_secs": 900,
+  "timeout_secs": 300
+}
