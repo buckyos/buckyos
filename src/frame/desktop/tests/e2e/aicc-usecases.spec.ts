@@ -370,7 +370,7 @@ test.describe('touch viewport', () => {
   test('the usecase table is one card per usecase and the editor fits the phone', async ({ page }, testInfo) => {
     const errors = trackErrors(page)
     await openAiCenter(page)
-    await page.getByRole('button', { name: 'Routing management', exact: true }).click()
+    await page.getByRole('tab', { name: 'Routing management', exact: true }).click()
     await expect(row(page, 'llm.chat')).toBeVisible()
     await expect(page.locator('table[data-testid="usecase-table"], [data-testid="usecase-table"] table')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

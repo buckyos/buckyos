@@ -6,6 +6,7 @@ import { useI18n } from '../../../i18n/provider'
 import { ActionBar, ReadOnlyCounts } from '../card/ActionBar'
 import { AttachmentGallery } from '../card/AttachmentGallery'
 import { ItemMenu } from '../card/ItemMenu'
+import { itemMenuActions, useItemMenuItems } from '../card/itemMenuItems'
 import { AudioBlock, CardHeader, EmbeddedCard, LinkPreview, ReasonLine, ResourceOverlay, TagRow, TakenAtLine } from '../card/parts'
 import { PostText } from '../card/PostText'
 import { formatCount } from '../datamodel/format'
@@ -134,6 +135,14 @@ function DetailBody({ view }: { view: CardView }) {
   }
 }
 
+/** The owner's actions on the item: the header's menu button, or on a phone the title row's "more" menu. */
+function OwnerDetailHeader({ view, title }: { view: CardView; title: string }) {
+  const { t } = useI18n()
+  const nav = useHsNav()
+  const items = useItemMenuItems(view, view.item.isOwn)
+  return <PageHeader title={title} onBack={nav.back} backLabel={t('common.back', 'Back')} actions={<ItemMenu view={view} allowOwnerActions={view.item.isOwn} />} menu={itemMenuActions(items)} />
+}
+
 export function ItemDetail({ objId }: { objId: string }) {
   const { t } = useI18n()
   const nav = useHsNav()
@@ -164,7 +173,7 @@ export function ItemDetail({ objId }: { objId: string }) {
   const restricted = view.item.audience.restricted
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="hs-detail" data-objid={objId}>
-      <PageHeader title={titleOf(view)} onBack={nav.back} backLabel={t('common.back', 'Back')} actions={owner ? <ItemMenu view={view} allowOwnerActions={view.item.isOwn} /> : undefined} />
+      {owner ? <OwnerDetailHeader view={view} title={titleOf(view)} /> : <PageHeader title={titleOf(view)} onBack={nav.back} backLabel={t('common.back', 'Back')} />}
       <ColumnBody>
         <div className={nav.isDesktop ? 'px-6 pb-6 pt-5' : 'px-4 pb-6 pt-4'}>
           <VersionBanner view={view} />

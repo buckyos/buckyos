@@ -53,6 +53,7 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.start.chatHint': 'Say in the conversation which websites you want to read.',
   'agentBrowser.site.start.open': 'Open a website',
   'agentBrowser.site.start.openHint': 'Go to a website you read, then press Reflow beside its address.',
+  'agentBrowser.site.start.openHintPhone': 'Go to a website you read, then choose Reflow in the ⋯ menu.',
   'agentBrowser.site.start.pickBookmarks': 'Choose a bookmarks file (HTML)',
   'agentBrowser.site.start.sheetTitle': 'Add a website',
 
@@ -288,6 +289,7 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.start.chatHint': '在对话里说想看哪些网站。',
   'agentBrowser.site.start.open': '打开网站',
   'agentBrowser.site.start.openHint': '打开常看的网站，再点地址旁的「重排」。',
+  'agentBrowser.site.start.openHintPhone': '打开常看的网站，再在「⋯」菜单里选「重排」。',
   'agentBrowser.site.start.pickBookmarks': '选择书签文件（HTML）',
   'agentBrowser.site.start.sheetTitle': '添加网站',
 

@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react'
-import { useMediaQuery } from '@mui/material'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 
 interface StepperProps {
   steps: string[]
@@ -7,7 +7,7 @@ interface StepperProps {
 }
 
 export function Stepper({ steps, current }: StepperProps) {
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
 
   if (isMobile) {
     return (

@@ -56,3 +56,5 @@
   width: min(440px, 100%); height: 100%; overflow-y: auto; padding: 16px;
   background: var(--cp-surface-opaque); border-left: 1px solid var(--cp-border); box-shadow: var(--cp-panel-shadow);
 }
+/* A phone: the panel fills the screen under the floating title row, so it starts below it. */
+.mc-root[data-phone] .mc-detail { padding-top: calc(var(--buckyos-inset-top, 0px) + 12px); border-left: 0; }

@@ -152,6 +152,12 @@ interface ConversationComposerProps {
   onStopTurn?: () => Promise<void>
   /** An attachment left the draft: what the data source prepared for its upload can go. */
   onReleaseAttachments?: (attachments: ComposerAttachmentInput[]) => void
+  /**
+   * A phone's composer floating over the end of the history: the attach and the send / voice buttons are glass
+   * circles beside a glass input capsule, with no bar behind them; notices, the reply line and the attachments are a
+   * glass card above the capsule.
+   */
+  floating?: boolean
 }
 
 
@@ -159,7 +165,7 @@ const ConversationComposerInner = forwardRef<
   ConversationComposerHandle,
   ConversationComposerProps
 >(function ConversationComposer(
-  { placeholder, maxHeight, onSendMessage, onQueueChange, initialDraft = '', initialAttachments = [], onAttachmentsChange, onDraftChange, relation = null, onCancelRelation, answer = null, mentionCandidates = [], canMentionAll = false, allowFiles = true, sendBlocked = false, commands, onStopTurn, onReleaseAttachments },
+  { placeholder, maxHeight, onSendMessage, onQueueChange, initialDraft = '', initialAttachments = [], onAttachmentsChange, onDraftChange, relation = null, onCancelRelation, answer = null, mentionCandidates = [], canMentionAll = false, allowFiles = true, sendBlocked = false, commands, onStopTurn, onReleaseAttachments, floating = false },
   ref,
 ) {
   const { t } = useI18n()
@@ -708,55 +714,118 @@ const ConversationComposerInner = forwardRef<
     </button>
   ) : null
 
-  return (
-    <div
-      ref={composerRef}
-      data-testid="message-composer"
-      aria-busy={pendingSends > 0}
-      onKeyDown={(event) => { if (event.key === 'Escape') setEmojiOpen(false) }}
-      className="relative z-20 flex min-h-0 flex-shrink-0 flex-col"
-      style={{
-        borderTop: '1px solid var(--cp-border)',
-        background: 'var(--cp-surface)',
-        ...(maxHeight != null ? { maxHeight } : {}),
-      }}
+  // The pieces of the input row: one capsule in a bar, or (floating) glass circles beside a glass capsule.
+  const sendEnabled = hasDraft && (!sendBlocked || Boolean(command))
+  const attachmentButton = (mode: 'open' | 'folder') => allowFiles ? (
+    <button
+      className={floating ? 'mh-composer-circle mobile-glass' : 'flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full'}
+      style={floating ? undefined : { color: 'var(--cp-muted)' }}
+      onClick={() => void pickAttachments(mode)}
+      type="button"
+      aria-label={mode === 'open' ? t('messagehub.addAttachment', 'Add attachment') : t('messagehub.pickFolder', 'Choose folder')}
+      aria-haspopup="dialog"
+      title={mode === 'open' ? t('messagehub.addAttachment', 'Add attachment') : t('messagehub.pickFolder', 'Choose folder')}
     >
+      {mode === 'open' ? <Paperclip size={floating ? 20 : 18} /> : <FolderOpen size={floating ? 20 : 18} />}
+    </button>
+  ) : null
+  const mentionButton = showMentions ? (
+    <button
+      className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
+      style={{ color: mentionOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={toggleMentions}
+      type="button"
+      aria-label={t('messagehub.mention.add')}
+      aria-haspopup="listbox"
+      aria-expanded={mentionOpen}
+      title={t('messagehub.mention.add')}
+      data-testid="mention-button"
+    >
+      <AtSign size={18} />
+    </button>
+  ) : null
+  const textInput = (
+    <textarea
+      ref={inputRef}
+      value={inputValue}
+      onChange={(event) => { setInputValue(event.target.value); trackMention(event.target.value, event.target) }}
+      onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget)}
+      onKeyDown={handleKeyDown}
+      onPaste={(event) => {
+        void handlePaste(event)
+      }}
+      placeholder={answer ? t('messagehub.answer.placeholder') : placeholder}
+      rows={1}
+      aria-label={answer ? t('messagehub.answer.placeholder') : placeholder}
+      aria-autocomplete={showMentions ? 'list' : undefined}
+      aria-controls={mentionOpen ? mentionListId : undefined}
+      aria-activedescendant={mentionOpen ? mentionOptionId(activeMentionIndex) : undefined}
+      className={`block min-h-11 min-w-0 flex-1 resize-none border-none bg-transparent ${floating && !showMentions ? 'pl-3.5 pr-1' : 'px-1'} py-[10px] text-[16px] leading-6 outline-none md:text-[15px]`}
+      style={{
+        color: 'var(--cp-text)',
+        overflowY: 'hidden',
+      }}
+    />
+  )
+  const emojiButton = (
+    <button
+      className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
+      style={{ color: emojiOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        setEmojiOpen(previous => !previous)
+        if (window.matchMedia?.('(pointer: coarse)').matches) inputRef.current?.blur()
+      }}
+      type="button"
+      aria-label={t('messagehub.emoji.open')}
+      aria-haspopup="dialog"
+      aria-expanded={emojiOpen}
+      title={t('messagehub.emoji.open')}
+      data-testid="emoji-button"
+    >
+      <Smile size={19} />
+    </button>
+  )
+  const sendControl = showVoice ? <VoiceRecorder onSend={sendVoice} onActiveChange={handleRecordingChange} floating={floating} /> : (
+    <button
+      onClick={handleSend}
+      disabled={!hasDraft || (sendBlocked && !command)}
+      data-blocked={sendBlocked || undefined}
+      className={floating
+        ? `mh-composer-circle disabled:cursor-not-allowed ${sendEnabled ? 'mh-composer-send' : 'mobile-glass'}`
+        : 'group flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center disabled:cursor-not-allowed'}
+      type="button"
+      aria-label={t('messagehub.send', 'Send')}
+      title={t('messagehub.send', 'Send')}
+    >
+      {floating ? <Send size={18} /> : (
+        <span
+          className="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
+          style={{
+            background: sendEnabled
+              ? 'var(--cp-message-self-bg)'
+              : 'color-mix(in srgb, var(--cp-text) 8%, transparent)',
+            color: sendEnabled ? 'var(--cp-message-self-text)' : 'color-mix(in srgb, var(--cp-muted) 70%, transparent)',
+          }}
+        >
+          <Send size={16} />
+        </span>
+      )}
+    </button>
+  )
+  const notices = (
+    <>
       {pickerError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{pickerError}</p>}
       {pendingSends > 0 && <button type="button" className="px-3 text-xs underline" onClick={() => uploadAbort.current?.abort()}>{t('messagehub.cancel')} · {t('messagehub.sendingQueue', undefined, { count: pendingSends })}</button>}
       {oversizeNames.length > 0 && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="attachment-too-large">{t('messagehub.attachmentTooLarge', undefined, { name: oversizeNames.join(', '), limit: formatAttachmentSize(MAX_ATTACHMENT_BYTES) })}</p>}
       {zonePending > 0 && <p role="status" className="flex items-center gap-1.5 px-3 pt-2 text-xs text-[color:var(--cp-muted)]" data-testid="zone-attach-pending"><Loader2 size={12} className="shrink-0 animate-spin" aria-hidden /><span className="min-w-0 flex-1">{t('messagehub.zoneAttach.reading', undefined, { count: zonePending })}</span><button type="button" className="underline" onClick={cancelZoneReads}>{t('messagehub.cancel')}</button></p>}
       {zoneFailures.length > 0 && <div role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="zone-attach-failed">{zoneFailures.map((failure, index) => <p key={index}>{t('messagehub.zoneAttach.failed', undefined, { name: failure.name, reason: failure.reason })}</p>)}</div>}
       {sendError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{t('messagehub.sendFailed')}{typeof sendError === 'string' && sendError !== 'true' ? ` ${describeSendError(sendError, t)}` : ''}</p>}
-      {emojiOpen && showInput ? (
-        <div className="absolute bottom-full left-2 right-2 z-40 mb-2 flex justify-end sm:left-auto sm:right-3">
-          <EmojiPanel onPick={insertEmoji} onClose={closeEmoji} />
-        </div>
-      ) : null}
-
-      {mentionOpen ? (
-        <div id={mentionListId} role="listbox" aria-label={t('messagehub.mention.pick')} data-testid="mention-picker" className="shell-scrollbar absolute bottom-full left-4 z-40 mb-2 max-h-56 w-60 max-w-[calc(100%-2rem)] overflow-y-auto rounded-2xl p-1.5 shadow-lg" style={{ background: 'color-mix(in srgb, var(--cp-surface) 96%, white)', border: '1px solid var(--cp-border)' }}>
-          {mentionOptions.map((option, index) => {
-            const active = index === activeMentionIndex
-            return (
-              <div
-                key={option === 'all' ? 'all' : option.did}
-                id={mentionOptionId(index)}
-                role="option"
-                aria-selected={active}
-                className={`flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-3 text-left text-sm ${option === 'all' ? 'font-medium' : ''}`}
-                style={{ color: 'var(--cp-text)', background: active ? 'color-mix(in srgb, var(--cp-accent) 12%, transparent)' : undefined }}
-                // Keep the caret in the input: picking replaces the `@word` around it.
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setActiveMention({ key: mentionKey, index })}
-                onClick={() => pickMention(option)}
-              >
-                {option === 'all' ? <><AtSign size={14} aria-hidden />{t('messagehub.mention.all')}</> : <span className="truncate">{option.name}</span>}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
-
+    </>
+  )
+  const banners = (
+    <>
       {answer && !choice ? (
         <div className="flex items-center gap-2 border-b px-3 py-1 text-[12px]" style={{ borderColor: 'var(--cp-border)' }} data-testid="composer-answer" data-kind="text">
           <span className="shrink-0 font-semibold" style={{ color: 'var(--cp-accent)' }}>{t('messagehub.answer.banner', undefined, { name: answer.askerName })}</span>
@@ -800,159 +869,127 @@ const ConversationComposerInner = forwardRef<
           <button type="button" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" aria-label={t('messagehub.cancel')} title={t('messagehub.cancel')} onClick={() => onCancelRelation?.()} style={{ color: 'var(--cp-muted)' }}><X size={14} /></button>
         </div>
       ) : null}
-
-      {/* Message input area – top, max 50% of composer */}
-      {showInput ? <div className="flex flex-shrink-0 flex-col px-2 py-2 md:px-3">
-        <div
-          className="relative flex min-w-0 items-end gap-0.5 rounded-[22px] border px-0.5 transition-[border-color,box-shadow] focus-within:border-[color:color-mix(in_srgb,var(--cp-accent)_55%,var(--cp-border))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--cp-accent)_14%,transparent)]"
-          style={{ background: 'var(--cp-message-canvas)', borderColor: 'var(--cp-border)' }}
-        >
-          {allowFiles ? (<>
-            <button
-              className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
-              style={{ color: 'var(--cp-muted)' }}
-              onClick={() => void pickAttachments('open')}
-              type="button"
-              aria-label={t('messagehub.addAttachment', 'Add attachment')}
-              aria-haspopup="dialog"
-              title={t('messagehub.addAttachment', 'Add attachment')}
-            >
-              <Paperclip size={18} />
-            </button>
-            <button
-              className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
-              style={{ color: 'var(--cp-muted)' }}
-              onClick={() => void pickAttachments('folder')}
-              type="button"
-              aria-label={t('messagehub.pickFolder', 'Choose folder')}
-              aria-haspopup="dialog"
-              title={t('messagehub.pickFolder', 'Choose folder')}
-            >
-              <FolderOpen size={18} />
-            </button>
-          </>) : null}
-          {showMentions ? (
-            <button
-              className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
-              style={{ color: mentionOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={toggleMentions}
-              type="button"
-              aria-label={t('messagehub.mention.add')}
-              aria-haspopup="listbox"
-              aria-expanded={mentionOpen}
-              title={t('messagehub.mention.add')}
-              data-testid="mention-button"
-            >
-              <AtSign size={18} />
-            </button>
-          ) : null}
-
-          <textarea
-            ref={inputRef}
-            value={inputValue}
-            onChange={(event) => { setInputValue(event.target.value); trackMention(event.target.value, event.target) }}
-            onSelect={(event) => trackMention(event.currentTarget.value, event.currentTarget)}
-            onKeyDown={handleKeyDown}
-            onPaste={(event) => {
-              void handlePaste(event)
-            }}
-            placeholder={answer ? t('messagehub.answer.placeholder') : placeholder}
-            rows={1}
-            aria-label={answer ? t('messagehub.answer.placeholder') : placeholder}
-            aria-autocomplete={showMentions ? 'list' : undefined}
-            aria-controls={mentionOpen ? mentionListId : undefined}
-            aria-activedescendant={mentionOpen ? mentionOptionId(activeMentionIndex) : undefined}
-            className="block min-h-11 min-w-0 flex-1 resize-none border-none bg-transparent px-1 py-[10px] text-[16px] leading-6 outline-none md:text-[15px]"
-            style={{
-              color: 'var(--cp-text)',
-              overflowY: 'hidden',
-            }}
-          />
-          <button
-            className="flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full"
-            style={{ color: emojiOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              setEmojiOpen(previous => !previous)
-              if (window.matchMedia?.('(pointer: coarse)').matches) inputRef.current?.blur()
-            }}
-            type="button"
-            aria-label={t('messagehub.emoji.open')}
-            aria-haspopup="dialog"
-            aria-expanded={emojiOpen}
-            title={t('messagehub.emoji.open')}
-            data-testid="emoji-button"
+    </>
+  )
+  const attachmentArea = hasAttachments && showInput ? (
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
+      <div
+        className="flex items-center justify-between gap-3 px-1"
+      >
+        <div className="min-w-0">
+          <p
+            className="text-[11px] font-medium"
+            style={{ color: 'var(--cp-text)' }}
           >
-            <Smile size={19} />
-          </button>
-          {showVoice ? <VoiceRecorder onSend={sendVoice} onActiveChange={handleRecordingChange} /> : (
-            <button
-              onClick={handleSend}
-              disabled={!hasDraft || (sendBlocked && !command)}
-              data-blocked={sendBlocked || undefined}
-              className="group flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center disabled:cursor-not-allowed"
-              type="button"
-              aria-label={t('messagehub.send', 'Send')}
-              title={t('messagehub.send', 'Send')}
-            >
-              <span
-                className="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
-                style={{
-                  background: hasDraft && (!sendBlocked || command)
-                    ? 'var(--cp-message-self-bg)'
-                    : 'color-mix(in srgb, var(--cp-text) 8%, transparent)',
-                  color: hasDraft && (!sendBlocked || command) ? 'var(--cp-message-self-text)' : 'color-mix(in srgb, var(--cp-muted) 70%, transparent)',
-                }}
-              >
-                <Send size={16} />
-              </span>
-            </button>
-          )}
+            {t('messagehub.attachmentsReady', 'Will send ({{count}}) items', {
+              count: attachments.length,
+            })}
+          </p>
         </div>
-      </div> : null}
+        <button
+          className="rounded-md px-1.5 py-0.5 text-[11px]"
+          style={{
+            color: 'var(--cp-muted)',
+          }}
+          onClick={clearAttachments}
+          type="button"
+        >
+          {t('messagehub.clearAttachments', 'Clear')}
+        </button>
+      </div>
 
-      {/* Attachment area – bottom, fills remaining space */}
-      {hasAttachments && showInput ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
-          <div
-            className="flex items-center justify-between gap-3 px-1"
-          >
-            <div className="min-w-0">
-              <p
-                className="text-[11px] font-medium"
-                style={{ color: 'var(--cp-text)' }}
-              >
-                {t('messagehub.attachmentsReady', 'Will send ({{count}}) items', {
-                  count: attachments.length,
-                })}
-              </p>
-            </div>
-            <button
-              className="rounded-md px-1.5 py-0.5 text-[11px]"
-              style={{
-                color: 'var(--cp-muted)',
-              }}
-              onClick={clearAttachments}
-              type="button"
-            >
-              {t('messagehub.clearAttachments', 'Clear')}
-            </button>
-          </div>
+      <div className="pt-1.5">
+        <div className="relative z-0 grid grid-cols-2 gap-1.5 px-1 pb-1 sm:grid-cols-3">
+          {attachments.map((attachment) => (
+            <MemoAttachmentCard
+              key={attachment.id}
+              attachment={attachment}
+              onRemove={handleRemoveAttachment}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  ) : null
+  // Floating, what would sit in the bar around the input goes on one glass card above it.
+  const cardShown = Boolean(pickerError) || pendingSends > 0 || oversizeNames.length > 0 || zonePending > 0 || zoneFailures.length > 0 || Boolean(sendError) || Boolean(answer || choice || relation) || (hasAttachments && showInput)
 
-          <div className="pt-1.5">
-            <div className="relative z-0 grid grid-cols-2 gap-1.5 px-1 pb-1 sm:grid-cols-3">
-              {attachments.map((attachment) => (
-                <MemoAttachmentCard
-                  key={attachment.id}
-                  attachment={attachment}
-                  onRemove={handleRemoveAttachment}
-                />
-              ))}
-            </div>
-          </div>
+  return (
+    <div
+      ref={composerRef}
+      data-testid="message-composer"
+      aria-busy={pendingSends > 0}
+      onKeyDown={(event) => { if (event.key === 'Escape') setEmojiOpen(false) }}
+      className={`relative z-20 flex min-h-0 flex-shrink-0 flex-col${floating ? ' mh-composer-floating' : ''}`}
+      style={{
+        ...(floating ? {} : { borderTop: '1px solid var(--cp-border)', background: 'var(--cp-surface)' }),
+        ...(maxHeight != null ? { maxHeight } : {}),
+      }}
+    >
+      {floating ? (cardShown ? <div className="mh-composer-card mobile-glass" data-testid="composer-card">{notices}{banners}{attachmentArea}</div> : null) : notices}
+      {emojiOpen && showInput ? (
+        <div className="absolute bottom-full left-2 right-2 z-40 mb-2 flex justify-end sm:left-auto sm:right-3">
+          <EmojiPanel onPick={insertEmoji} onClose={closeEmoji} />
         </div>
       ) : null}
+
+      {mentionOpen ? (
+        <div id={mentionListId} role="listbox" aria-label={t('messagehub.mention.pick')} data-testid="mention-picker" className="shell-scrollbar absolute bottom-full left-4 z-40 mb-2 max-h-56 w-60 max-w-[calc(100%-2rem)] overflow-y-auto rounded-2xl p-1.5 shadow-lg" style={{ background: 'color-mix(in srgb, var(--cp-surface) 96%, white)', border: '1px solid var(--cp-border)' }}>
+          {mentionOptions.map((option, index) => {
+            const active = index === activeMentionIndex
+            return (
+              <div
+                key={option === 'all' ? 'all' : option.did}
+                id={mentionOptionId(index)}
+                role="option"
+                aria-selected={active}
+                className={`flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-3 text-left text-sm ${option === 'all' ? 'font-medium' : ''}`}
+                style={{ color: 'var(--cp-text)', background: active ? 'color-mix(in srgb, var(--cp-accent) 12%, transparent)' : undefined }}
+                // Keep the caret in the input: picking replaces the `@word` around it.
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActiveMention({ key: mentionKey, index })}
+                onClick={() => pickMention(option)}
+              >
+                {option === 'all' ? <><AtSign size={14} aria-hidden />{t('messagehub.mention.all')}</> : <span className="truncate">{option.name}</span>}
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
+
+      {floating ? null : banners}
+
+      {/* Message input area – top, max 50% of composer */}
+      {!showInput ? null : floating ? (
+        <div className="mh-composer-input flex-shrink-0 px-2 pb-2 pt-1.5">
+          <div className="mh-composer-row relative flex items-end gap-1.5">
+            {attachmentButton('open')}
+            {attachmentButton('folder')}
+            <div className="mh-composer-field mobile-glass relative flex min-w-0 flex-1 items-end rounded-[23px] px-0.5">
+              {mentionButton}
+              {textInput}
+              {emojiButton}
+            </div>
+            {sendControl}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-shrink-0 flex-col px-2 py-2 md:px-3">
+          <div
+            className="relative flex min-w-0 items-end gap-0.5 rounded-[22px] border px-0.5 transition-[border-color,box-shadow] focus-within:border-[color:color-mix(in_srgb,var(--cp-accent)_55%,var(--cp-border))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--cp-accent)_14%,transparent)]"
+            style={{ background: 'var(--cp-message-canvas)', borderColor: 'var(--cp-border)' }}
+          >
+            {attachmentButton('open')}
+            {attachmentButton('folder')}
+            {mentionButton}
+            {textInput}
+            {emojiButton}
+            {sendControl}
+          </div>
+        </div>
+      )}
+
+      {floating ? null : attachmentArea}
     </div>
   )
 })

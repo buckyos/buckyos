@@ -8,10 +8,42 @@ import { extractOutline, type OutlineItem } from '../editor/outline/index.ts'
 import { Workspace, dirty, type EditorDocument, type Group } from '../model/workspace.ts'
 import { translate } from '../i18n/index.ts'
 import { readTabDrag, TAB_DRAG_FORMAT, tabDragValue } from '../platform/transfer.ts'
-import { ConversationEmbed, PreviewEmbed, type ConversationEmbedState, type PreviewEmbedState } from 'buckyos/app-frame'
+import { ConversationEmbed, PreviewEmbed, type ConversationEmbedState, type HeaderEvent, type HeaderState, type PreviewEmbedState } from 'buckyos/app-frame'
 
 export const controllers = new Map<string, DocumentEditor>()
 export let activeView: EditorView | undefined
+/** The editor's actions: the ☰ menu of a group, or the "more" menu of a phone host's title row. */
+const MENU = ['new', 'open', 'save', 'saveAs', 'close', 'single', 'columns', 'rows', 'quick', 'find', 'goto', 'buffers', 'recovery', 'settings', 'files', 'reload', 'preview', 'discuss'] as const
+type MenuKey = typeof MENU[number]
+const LAYOUTS: Partial<Record<MenuKey, Workspace['layout']>> = { single: 'single', columns: 'columns-2', rows: 'rows-2' }
+/** What the mounted App runs for each action; the title row's menu events arrive outside React. */
+let menuActions: Partial<Record<MenuKey, () => void>> = {}
+function tabLabel(w: Workspace, d: EditorDocument): string {
+  const t = (key: string) => translate(w.locale, key)
+  const duplicate = !d.preview?.of && [...w.documents.values()].some(other => other.id !== d.id && other.name === d.name && !other.preview?.of)
+  return `${d.preview ? '👁 ' : d.readOnly ? '🔒 ' : ''}${d.name}${d.preview?.reason === 'explicit' ? ` — ${t(d.preview.draft ? 'previewDraftTab' : 'previewTab')}` : ''}${duplicate && d.source?.kind === 'cyfs-path' ? ` — ${parentSource(d.source)?.kind === 'cyfs-path' ? d.source.path.split('/').at(-2) : ''}` : ''}${dirty(d) ? ' ●' : ''}`
+}
+/**
+ * The title row a phone host draws (`header.v2`) in place of the tab strip and the ☰ button: the file and its folder,
+ * the actions, the sidebar as the list button, and the open files as tabs.
+ */
+export function mobileHeader(w: Workspace): HeaderState {
+  const t = (key: string) => translate(w.locale, key)
+  const doc = w.active
+  const parent = doc?.source ? parentSource(doc.source) : undefined
+  return {
+    title: doc?.name ?? t('title'),
+    subtitle: parent ? contentRefString(parent).replace(/^cyfs:\/\//, '') : null,
+    list: { active: w.sidebar },
+    menu: MENU.map(key => ({ id: key, label: t(key), ...(key === 'files' ? { active: w.sidebar } : key in LAYOUTS ? { active: w.layout === LAYOUTS[key] } : {}) })),
+    second_row: w.group.tabs.length ? { kind: 'tabs', items: w.group.tabs.flatMap(tab => { const d = w.documents.get(tab.doc); return d ? [{ id: tab.doc, label: tabLabel(w, d), active: w.group.active === tab.doc }] : [] }) } : null,
+  }
+}
+export function headerEvent(w: Workspace, event: HeaderEvent): void {
+  if (event.kind === 'menu' && event.id && (MENU as readonly string[]).includes(event.id)) menuActions[event.id as MenuKey]?.()
+  if (event.kind === 'list') { w.sidebar = !w.sidebar; w.emit() }
+  if (event.kind === 'item' && event.id && w.group.tabs.some(tab => tab.doc === event.id)) { w.group.active = event.id; w.emit() }
+}
 function Editor({ workspace: w, doc, group, onCursor }: { workspace: Workspace; doc: EditorDocument; group: Group; onCursor: () => void }) {
   const parent = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -71,7 +103,8 @@ function AgentPanel({ workspace: w, ask, onClose }: { workspace: Workspace; ask:
     <iframe ref={frame} src={embed.url} title={t('discussTitle')} />
   </aside>
 }
-export function App({ workspace: w }: { workspace: Workspace }) {
+/** `onScroller`: the scroller of the active group (the editor's, or the welcome page's) whenever it changes. */
+export function App({ workspace: w, onScroller }: { workspace: Workspace; onScroller?: (element: Element | undefined) => void }) {
   useSyncExternalStore(w.subscribe, w.getSnapshot)
   const [menu, setMenu] = useState(false)
   const [cursor, setCursor] = useState(0)
@@ -94,7 +127,20 @@ export function App({ workspace: w }: { workspace: Workspace }) {
   }, [w.revision, cursor, doc?.id, w.theme, w.locale])
   const openLocation = () => w.chooseOpen()
   const saveAs = () => w.chooseSaveLocation()
-  const action = (fn: () => void) => { fn(); setMenu(false) }
+  const actions: Record<MenuKey, () => void> = {
+    new: () => w.newDocument(), open: openLocation, save: () => w.run(w.save()), saveAs, close: () => doc && w.run(w.close(doc)),
+    single: () => w.split('single'), columns: () => w.split('columns-2'), rows: () => w.split('rows-2'), quick: () => { w.panel = 'quick'; w.emit() },
+    find: () => activeView && openSearchPanel(activeView), goto: () => activeView && gotoLine(activeView),
+    buffers: () => { w.panel = 'buffers'; w.run(w.refreshRecords()) }, recovery: () => { w.panel = 'recovery'; w.run(w.refreshRecords()) }, settings: () => { w.panel = 'settings'; w.emit() },
+    files: () => { w.sidebar = !w.sidebar; w.emit() }, reload: () => doc && w.run(w.reload(doc)), preview: () => w.previewOf(doc), discuss: () => discuss(doc),
+  }
+  useEffect(() => { menuActions = actions })
+  const groups = useRef<HTMLElement>(null)
+  const scroller = useRef<Element | undefined | null>(null)
+  useEffect(() => {
+    const element = groups.current?.querySelector('.active-group .cm-scroller, .active-group .welcome') ?? undefined
+    if (element !== scroller.current) { scroller.current = element; onScroller?.(element) }
+  })
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (w.choice && event.key !== 'Escape') return
@@ -147,10 +193,10 @@ export function App({ workspace: w }: { workspace: Workspace }) {
     element.addEventListener('pointermove', move)
     element.addEventListener('pointerup', () => element.removeEventListener('pointermove', move), { once: true })
   }
-  return <main className="workspace">
+  return <main className={w.mobile ? 'workspace mobile' : 'workspace'}>
     {w.sessionLost && !w.sessionLostMuted && <div role="alert" className="session-banner"><span>{t('sessionLost')}</span><button className="primary" onClick={() => { if (w.onLogin) w.run(w.onLogin()) }}>{t('login')}</button><button onClick={() => { w.sessionLostMuted = true; w.emit() }}>{t('later')}</button></div>}
     <div className="body">
-      {w.sidebar && <aside style={{ width: w.sidebarWidth }}>
+      {w.sidebar && <aside className="sidebar" style={{ width: w.sidebarWidth }}>
         <details open className="file-section" style={{ flexBasis: `${w.outlineRatio}%` }}><summary>{t('files')} <button onClick={openLocation} aria-label={t('open')}>＋</button></summary>
           <nav role="listbox" aria-label={t('files')}>{w.items.map(item => { const open = [...w.documents.values()].find(d => d.source && contentRefString(d.source) === contentRefString(item.source)); return <button key={contentRefString(item.source)} role="option" aria-selected={doc === open} onClick={() => w.run(w.open({ requestId: crypto.randomUUID(), source: item.source, session: w.session }, true))} onDoubleClick={() => w.run(w.open({ requestId: crypto.randomUUID(), source: item.source, session: w.session }))} title={contentRefString(item.source)}>{open && dirty(open) ? '● ' : ''}{item.title}</button> })}</nav>
         </details>
@@ -158,25 +204,19 @@ export function App({ workspace: w }: { workspace: Workspace }) {
         <details open className="outline-section"><summary>{t('outline')}</summary><nav aria-label={t('outline')}>{outline.length ? outline.map(h => <button key={h.from} aria-current={h === currentHeading ? 'location' : undefined} style={{ paddingInlineStart: 12 + (h.level - 1) * 13 }} onClick={() => { const view = activeView; if (view) { view.dispatch({ selection: { anchor: h.from }, effects: EditorView.scrollIntoView(h.from, { y: 'center' }) }); view.focus() } }}>{h.title}</button>) : <p className="muted">{t('noOutline')}</p>}</nav></details>
       </aside>}
       {w.sidebar && <div role="separator" aria-orientation="vertical" tabIndex={0} className="divider vertical" onPointerDown={e => moveDivider(e, 'width')} onKeyDown={e => { if (e.key.startsWith('Arrow')) { w.sidebarWidth = Math.max(150, Math.min(450, w.sidebarWidth + ((e.key === 'ArrowLeft') !== (w.locale === 'ar') ? -10 : 10))); w.emit() } }} />}
-      <section className={`groups ${w.layout}`}>
+      <section ref={groups} className={`groups ${w.layout}`}>
         {w.groups.map(group => <section key={group.id} className={`group ${group.id === w.activeGroup ? 'active-group' : ''}`} onFocusCapture={() => { if (w.activeGroup !== group.id) { w.activeGroup = group.id; w.emit() } }}>
-          <div className="tabbar"><div className="tabs" role="tablist" aria-label={t('files')} onDragOver={e => { if (e.dataTransfer.types.includes(TAB_DRAG_FORMAT)) e.preventDefault() }} onDrop={e => { const tab = readTabDrag(e.dataTransfer.getData(TAB_DRAG_FORMAT)); if (!tab) return; e.preventDefault(); w.moveTab(tab.doc, tab.group, group.id) }}>
-            {group.tabs.map(tab => { const d = w.documents.get(tab.doc)!; const duplicate = !d.preview?.of && [...w.documents.values()].some(other => other.id !== d.id && other.name === d.name && !other.preview?.of); return <div className={`tab ${tab.transient ? 'transient' : ''}`} key={tab.doc} draggable onDragStart={e => { e.dataTransfer.setData(TAB_DRAG_FORMAT, tabDragValue(tab.doc, group.id)); e.dataTransfer.effectAllowed = 'move' }} onDrop={e => { const drag = readTabDrag(e.dataTransfer.getData(TAB_DRAG_FORMAT)); if (!drag) return; e.stopPropagation(); e.preventDefault(); w.moveTab(drag.doc, drag.group, group.id, tab.doc) }}>
-              <button role="tab" aria-selected={group.active === tab.doc} title={d.source ? contentRefString(d.source) : d.name} onClick={() => { w.activeGroup = group.id; group.active = tab.doc; w.emit() }} onDoubleClick={() => { tab.transient = false; w.emit() }} onAuxClick={e => { if (e.button === 1) w.run(w.close(d, group)) }}>{d.preview ? '👁 ' : d.readOnly ? '🔒 ' : ''}{d.name}{d.preview?.reason === 'explicit' ? ` — ${t(d.preview.draft ? 'previewDraftTab' : 'previewTab')}` : ''}{duplicate && d.source?.kind === 'cyfs-path' ? ` — ${parentSource(d.source)?.kind === 'cyfs-path' ? d.source.path.split('/').at(-2) : ''}` : ''}{dirty(d) ? ' ●' : ''}</button><button className="close-tab" aria-label={`${t('close')} ${d.name}`} onClick={() => w.run(w.close(d, group))}>×</button>
+          {!w.mobile && <div className="tabbar"><div className="tabs" role="tablist" aria-label={t('files')} onDragOver={e => { if (e.dataTransfer.types.includes(TAB_DRAG_FORMAT)) e.preventDefault() }} onDrop={e => { const tab = readTabDrag(e.dataTransfer.getData(TAB_DRAG_FORMAT)); if (!tab) return; e.preventDefault(); w.moveTab(tab.doc, tab.group, group.id) }}>
+            {group.tabs.map(tab => { const d = w.documents.get(tab.doc)!; return <div className={`tab ${tab.transient ? 'transient' : ''}`} key={tab.doc} draggable onDragStart={e => { e.dataTransfer.setData(TAB_DRAG_FORMAT, tabDragValue(tab.doc, group.id)); e.dataTransfer.effectAllowed = 'move' }} onDrop={e => { const drag = readTabDrag(e.dataTransfer.getData(TAB_DRAG_FORMAT)); if (!drag) return; e.stopPropagation(); e.preventDefault(); w.moveTab(drag.doc, drag.group, group.id, tab.doc) }}>
+              <button role="tab" aria-selected={group.active === tab.doc} title={d.source ? contentRefString(d.source) : d.name} onClick={() => { w.activeGroup = group.id; group.active = tab.doc; w.emit() }} onDoubleClick={() => { tab.transient = false; w.emit() }} onAuxClick={e => { if (e.button === 1) w.run(w.close(d, group)) }}>{tabLabel(w, d)}</button><button className="close-tab" aria-label={`${t('close')} ${d.name}`} onClick={() => w.run(w.close(d, group))}>×</button>
             </div> })}
-          </div><button aria-label={t('new')} title={t('new')} onClick={() => { w.activeGroup = group.id; w.newDocument() }}>＋</button><button aria-label={t('menu')} title={t('menu')} onClick={() => { w.activeGroup = group.id; setMenu(!menu) }}>☰</button></div>
+          </div><button aria-label={t('new')} title={t('new')} onClick={() => { w.activeGroup = group.id; w.newDocument() }}>＋</button><button aria-label={t('menu')} title={t('menu')} onClick={() => { w.activeGroup = group.id; setMenu(!menu) }}>☰</button></div>}
           {group.active && w.documents.get(group.active)?.preview ? <PreviewPane key={`${group.active}:${w.documents.get(group.active)!.preview!.serial}`} workspace={w} doc={w.documents.get(group.active)!} /> : group.active && w.documents.has(group.active) ? <Editor workspace={w} doc={w.documents.get(group.active)!} group={group} onCursor={refreshCursor} /> : <div className="welcome"><div className="wordmark">Aa<span>_</span></div><h1>{t('title')}</h1><p className="muted">{t('empty')}</p><div className="welcome-actions"><button onClick={() => w.newDocument()}>{t('new')} <kbd>Alt N</kbd></button><button onClick={openLocation}>{t('open')} <kbd>↗</kbd></button><button onClick={() => { w.panel = 'buffers'; w.run(w.refreshRecords()) }}>{t('buffers')} <span>{w.abandoned.length}</span></button><button onClick={() => { w.panel = 'recovery'; w.run(w.refreshRecords()) }}>{t('recovery')}</button></div>{w.recent.length > 0 && <><h2>{t('recent')}</h2>{w.recent.map(source => <button className="recent" key={contentRefString(source)} onClick={() => w.run(w.open({ requestId: crypto.randomUUID(), source }))}>{contentRefString(source)}</button>)}</>}</div>}
         </section>)}
       </section>
       {agent && <AgentPanel workspace={w} ask={agent} onClose={() => setAgent(null)} />}
     </div>
-    {menu && <div className="menu" role="menu">{[
-      ['new', () => w.newDocument()], ['open', openLocation], ['save', () => w.run(w.save())], ['saveAs', saveAs], ['close', () => doc && w.run(w.close(doc))],
-      ['single', () => w.split('single')], ['columns', () => w.split('columns-2')], ['rows', () => w.split('rows-2')], ['quick', () => { w.panel = 'quick'; w.emit() }],
-      ['find', () => activeView && openSearchPanel(activeView)], ['goto', () => activeView && gotoLine(activeView)],
-      ['buffers', () => { w.panel = 'buffers'; w.run(w.refreshRecords()) }], ['recovery', () => { w.panel = 'recovery'; w.run(w.refreshRecords()) }], ['settings', () => { w.panel = 'settings'; w.emit() }],
-      ['files', () => { w.sidebar = !w.sidebar; w.emit() }], ['reload', () => doc && w.run(w.reload(doc))], ['preview', () => w.previewOf(doc)], ['discuss', () => discuss(doc)],
-    ].map(([key, fn]) => <button role="menuitem" key={String(key)} onClick={() => action(fn as () => void)}>{t(String(key))}</button>)}</div>}
+    {menu && !w.mobile && <div className="menu" role="menu">{MENU.map(key => <button role="menuitem" key={key} onClick={() => { actions[key](); setMenu(false) }}>{t(key)}</button>)}</div>}
     <footer><button aria-label={t('files')} onClick={() => { w.sidebar = !w.sidebar; w.emit() }}>▤</button><span>{t('line')} {line?.number ?? 1}, {t('column')} {position - (line?.from ?? 0) + 1}{state && !state.selection.main.empty ? ` · ${state.selection.main.to - state.selection.main.from} ${t('selected')}` : ''}</span>
       {doc && !doc.preview && <><select aria-label={t('encoding')} value={doc.encoding} onChange={e => { const encoding = e.target.value; if (['utf-8', 'utf-16le', 'utf-16be'].includes(encoding)) w.convertEncoding(doc, encoding); else w.run(w.reload(doc, encoding)) }}>{['utf-8', 'utf-16le', 'utf-16be', 'gb18030', 'big5', 'shift_jis', 'euc-kr', 'windows-1252'].map(c => <option key={c}>{c}</option>)}</select>
       <select aria-label={t('eol')} disabled={doc.readOnly || doc.mutating} value={doc.eol} onChange={e => { doc.eol = e.target.value as '\n'; w.changed(doc) }}><option value={'\n'}>LF</option><option value={'\r\n'}>CRLF</option><option value={'\r'}>CR</option></select>
@@ -204,6 +244,7 @@ function Panel({ workspace: w }: { workspace: Workspace }) {
 export function handleBack(w: Workspace): boolean {
   if (activeView && closeSearchPanel(activeView)) return true
   if (w.panel) { w.panel = undefined; w.emit(); return true }
-  if (w.sidebar && matchMedia('(max-width: 719px)').matches) { w.sidebar = false; w.emit(); return true }
+  // The sidebar is a drawer over the editor on a phone, and in a narrow window.
+  if (w.sidebar && (w.mobile || matchMedia('(max-width: 719px)').matches)) { w.sidebar = false; w.emit(); return true }
   return false
 }

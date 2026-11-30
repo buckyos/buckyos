@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { Grip, House } from 'lucide-react'
+import { Grip, House, Info, Settings } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -30,9 +30,9 @@ import { openUsersAgents } from '../app/users-agents/launch'
 
 type SafeArea = { top: number; bottom: number; left: number; right: number }
 
-// The rail's avatar sits right over the status bar's (x 12–48).
-const railWidth = 60
-const avatarSize = 36
+// The rail's avatar sits right over the title row's (x 12–52).
+const railWidth = 64
+const avatarSize = 40
 const avatarInset = 12
 const appTileSize = 40
 const popupGap = 8
@@ -103,6 +103,8 @@ export function MobileTaskbar({
   onCloseAppWindows,
   onLogout,
   onOpenApp,
+  onOpenDiagnostics,
+  onOpenSettings,
   onSetAppPinned,
   onShowDesktop,
   open,
@@ -122,6 +124,8 @@ export function MobileTaskbar({
   onLogout: () => void | Promise<void>
   /** Launch an app (or bring its window up) and close the rail. */
   onOpenApp: (appId: string) => void
+  onOpenDiagnostics: () => void
+  onOpenSettings: () => void
   onSetAppPinned: (appId: string, pinned: boolean) => void
   onShowDesktop: () => void
   open: boolean
@@ -209,7 +213,7 @@ export function MobileTaskbar({
     <>
       <div
         className={clsx(
-          'absolute inset-0 z-[60] transition-opacity duration-200 ease-[var(--cp-ease-emphasis)]',
+          'fixed inset-0 z-[60] transition-opacity duration-200 ease-[var(--cp-ease-emphasis)]',
           open ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
         )}
         aria-hidden={!open}
@@ -303,6 +307,26 @@ export function MobileTaskbar({
             >
               <SystemStatusLines connectionState={connectionState} status={systemStatus} />
             </button>
+            <RailButton
+              label={t('apps.settings')}
+              onClick={() => {
+                closeCards()
+                onOpenSettings()
+              }}
+              testId="taskbar-settings"
+            >
+              <Settings className="size-5" />
+            </RailButton>
+            <RailButton
+              label={t('shell.systemInfo', 'System info')}
+              onClick={() => {
+                closeCards()
+                onOpenDiagnostics()
+              }}
+              testId="taskbar-system-info"
+            >
+              <Info className="size-5" />
+            </RailButton>
             <RailButton
               label={t('shell.showDesktop', 'Show desktop')}
               onClick={() => {

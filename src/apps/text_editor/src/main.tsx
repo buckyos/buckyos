@@ -4,7 +4,7 @@ import { NfspClient } from 'buckyos/nfsp'
 import { AppFrameClient, embedderOrigin, originInZone, TransferError, type AppFrameTransferHandlers, type FrameInit, type TransferPoint } from 'buckyos/app-frame'
 import { type OpenRequest } from 'buckyos/content'
 import { EditorView } from '@codemirror/view'
-import { App, activeView, handleBack } from './ui/App.tsx'
+import { App, activeView, handleBack, headerEvent, mobileHeader } from './ui/App.tsx'
 import { deliverToEditor, offeredSelection, probeAnswer, type OfferedSelection } from './platform/transfer.ts'
 import { Workspace, dirty } from './model/workspace.ts'
 import { APP_ID, AppData } from './fs/appData.ts'
@@ -100,12 +100,15 @@ const connectFrame = (shellOrigin: string, systemOrigin: string) => new AppFrame
     return 'pending'
   },
   onBack: () => workspace ? handleBack(workspace) : false,
+  onHeaderEvent: event => { if (workspace) headerEvent(workspace, event) },
   onFocus: focused => { if (focused && workspace) workspace.run(workspace.checkDisk()) },
 })
 function applyFrame(init: FrameInit): void {
   if (!workspace) return
   workspace.locale = locale; workspace.theme = init.theme.mode; workspace.origin.windowId = init.windowId
-  if (init.formFactor === 'mobile') workspace.sidebar = false
+  // A phone host (decided by the host, not by the page width) draws the title row: see `mobileHeader`.
+  workspace.mobile = init.formFactor === 'mobile'
+  if (workspace.mobile) workspace.sidebar = false
   workspace.emit()
 }
 async function open(request: OpenRequest): Promise<void> {
@@ -157,17 +160,24 @@ async function start(): Promise<void> {
   const config = test ? { get: async (key: string) => ({ value: localStorage.getItem(key) ?? '{}' }), set: async (key: string, value: string) => { localStorage.setItem(key, value) } } : buckyos.getSystemConfigClient()
   workspace = new Workspace(store, new BufferStore(data, local), new RecoveryStore(data), local, new SettingsStore(config, account.user_id))
   workspace.locale = locale
+  // Known before the first render when the host answered already, so a phone never shows the tab strip.
+  workspace.mobile = initial?.formFactor === 'mobile'
   workspace.home = `cyfs:///home/${account.user_id}`
   workspace.onLogin = relogin
   workspace.systemOrigin = system
   workspace.onOpenWith = ({ request, hints }) => frame.openContent(request, 'chooser', { hints })
   workspace.selectContent = params => frame.selectContent(params, { theme: workspace!.theme === 'dark' ? 'dark' : 'light', locale: workspace!.locale })
-  root.render(<App workspace={workspace} />)
+  root.render(<App workspace={workspace} onScroller={element => frame.observeScroll(element)} />)
   workspace.subscribe(scheduleOffer)
+  let header = ''
   workspace.subscribe(() => {
     const title = workspace!.active ? `${workspace!.active.name} — ${t('title')}` : t('title')
     const changed = [...workspace!.documents.values()].some(dirty)
     document.title = (changed ? '● ' : '') + title; frame.setTitle(title, changed)
+    if (!workspace!.mobile) return
+    const next = mobileHeader(workspace!)
+    const key = JSON.stringify(next)
+    if (key !== header) { header = key; frame.setHeader(next) }
   })
   await workspace.start()
   if (initial) applyFrame(initial)

@@ -630,7 +630,13 @@ async function main() {
     }
     const shellOrigin = embedderOrigin(origin => originInZone(origin, runtime.zoneHost))
     if (shellOrigin) {
-      const frame: AppFrameClient = new AppFrameClient({ shellOrigin, appId: APP_ID, onInit: init => setLocale(init.locale), onLocale: setLocale, transfer: transferHandlers(() => frame) })
+      // On a phone the host draws the only title row (`header.v2`) with this title, and the page hides its own heading
+      // (`data-form-factor`, styles.css). The document is the page's scroller.
+      const applyLocale = (tag: string) => { setLocale(tag); frame.setHeader({ title: t('title') }) }
+      const frame: AppFrameClient = new AppFrameClient({ shellOrigin, appId: APP_ID, transfer: transferHandlers(() => frame), onLocale: applyLocale,
+        onInit: init => { document.documentElement.dataset.formFactor = init.formFactor; applyLocale(init.locale) } })
+      frame.setHeader({ title: t('title') })
+      frame.observeScroll()
     }
     await buckyos.initBuckyOS(APP_ID, {
       appId: APP_ID,

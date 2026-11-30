@@ -26,7 +26,8 @@ export type DisplayMode = 'windowed' | 'maximized' | 'fullscreen'
 export type WindowState = 'windowed' | 'maximized' | 'minimized'
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error'
 export type IntegrationTier = 'system' | 'sdk' | 'external'
-export type MobileStatusBarMode = 'compact' | 'standard'
+/** The phone title row: `immersive` (全面屏) floats over the App's content, `standard` sits on its own ground. */
+export type MobileStatusBarMode = 'immersive' | 'standard'
 
 export interface DeadZone {
   top: number
@@ -139,7 +140,6 @@ export interface WindowManifest {
   allowMaximize: boolean
   allowClose: boolean
   allowFullscreen: boolean
-  mobileFullscreenBehavior: 'cover_dead_zone' | 'keep_dead_zone'
   mobileStatusBarMode: MobileStatusBarMode
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'

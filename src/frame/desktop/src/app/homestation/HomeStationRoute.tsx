@@ -18,7 +18,7 @@ export function HomeStationRoute() {
   }, [launch])
   const parsed = homeStationLaunchSchema.safeParse(launch?.payload)
   return (
-    <StandalonePage appId="homestation" ownHeader routed>
+    <StandalonePage appId="homestation" routed>
       {() => <div className="min-h-0 flex-1 overflow-hidden"><HomeStationView key={launch?.requestId ?? 'default'} launch={parsed.success ? parsed.data : undefined} /></div>}
     </StandalonePage>
   )

@@ -139,9 +139,10 @@ test('an invitation card joins the group and opens it; an admin manages the seed
 test('group creation is a full-height sheet-friendly dialog on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/messagehub')
-  await page.getByRole('button', { name: 'Back to conversation list', exact: true }).click()
-  await page.getByTestId('hub-create-menu').click()
-  await page.getByTestId('new-group').click()
+  // A phone: the title row's Back leads to the list, whose entries are in the title row's menu.
+  await page.getByTestId('mobile-header-back').click()
+  await page.getByTestId('mobile-header-more').click()
+  await page.getByRole('menuitem', { name: 'New group', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'New group' })
   await expect(dialog.getByTestId('people-picker')).toBeVisible()
   const box = await dialog.boundingBox()

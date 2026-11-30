@@ -11,6 +11,7 @@ import { actionableCount, networkErrorText, relationOfContact, tagLabel } from '
 import { kindOfContact, recentlyAdded } from '../datamodel/collections'
 import { useContactEditPermission, useUserGroupNames } from '../../../components/network/permissions'
 import type { CollectionSections, MyNetworkView } from '../datamodel/types'
+import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 
 function Metric({ label, value, onClick, testId }: { label: string; value: ReactNode; onClick: () => void; testId: string }) {
   return (
@@ -27,14 +28,20 @@ export function HomeOverview({
   onOpenPerson,
   onAddFriend,
   onJoinGroup,
+  phone = false,
+  scrollRef,
 }: {
   collections: CollectionSections
   onNavigate: (view: MyNetworkView) => void
   onOpenPerson: (did: string) => void
   onAddFriend: () => void
   onJoinGroup: () => void
+  /** The title is the phone's title row's; the page starts below it. */
+  phone?: boolean
+  scrollRef?: (element: HTMLElement | null) => void
 }) {
   const { t } = useI18n()
+  useMobileHeader(phone ? { title: t('myNetwork.view.home') } : null)
   const canEditContacts = useContactEditPermission()
   const groupNames = useUserGroupNames()
   const contacts = useNetworkResource('contacts')
@@ -46,8 +53,8 @@ export function HomeOverview({
   const recent = recentlyAdded(contacts.data ?? [])
 
   return (
-    <div className="desktop-scrollbar h-full min-w-0 flex-1 overflow-y-auto" data-testid="my-network-home">
-      <div className="mx-auto max-w-3xl space-y-5 px-5 py-5">
+    <div ref={scrollRef} className="desktop-scrollbar h-full min-w-0 flex-1 overflow-y-auto" data-testid="my-network-home">
+      <div className={`mx-auto max-w-3xl space-y-5 ${phone ? 'px-4 pb-5' : 'px-5 py-5'}`} style={phone ? { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : undefined}>
         <section className="shell-panel px-5 py-5">
           <h2 className="font-display text-xl font-semibold text-[color:var(--cp-text)]">{t('myNetwork.home.title')}</h2>
           <p className="mt-1 text-sm leading-6 text-[color:var(--cp-muted)]">{t('myNetwork.home.body')}</p>

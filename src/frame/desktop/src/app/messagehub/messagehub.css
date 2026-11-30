@@ -119,3 +119,11 @@
   background: var(--cp-text);
   color: var(--cp-surface-opaque);
 }
+
+/* A phone's conversation refreshing: a pill under the title row, over the history. */
+.mh-refresh-pill {
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface-opaque, var(--cp-surface));
+  color: var(--cp-muted);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--cp-shadow) 14%, transparent);
+}

@@ -102,13 +102,18 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas 
   await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-view-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-object-toolbar')).toHaveCount(0)
-  const toolbar = page.getByTestId('aiws-phone-title')
+  const toolbar = page.getByTestId('aiws-phone-tools')
   await expect(toolbar.getByTestId('aiws-surface-switch')).toContainText('经营分析')
   await expect(toolbar.getByTestId('aiws-surface-switch').locator('svg').first()).toBeVisible()
   await expect(toolbar.getByTestId('aiws-main-menu')).toBeVisible()
   const bar = (await toolbar.boundingBox())!
   expect(bar.x).toBeGreaterThanOrEqual(0)
   expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width + 0.5)
+  // one title row, the page's own on this origin (mobile-app-frame TODO T4.2): it names the workspace, the tools float below it
+  const header = page.getByTestId('mobile-app-header')
+  await expect(header).toHaveCount(1)
+  await expect(header.getByTestId('mobile-header-title')).toContainText('phone')
+  expect(bar.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
   for (const id of ['aiws-surface-switch', 'aiws-main-menu']) {
     const b = (await toolbar.getByTestId(id).boundingBox())!
     expect(b.x + b.width, id).toBeLessThanOrEqual(viewport.width)
@@ -427,7 +432,7 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   await expect(page.getByTestId('aiws-flow')).toHaveAttribute('data-mode', 'edit')
   await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-object-toolbar')).toHaveCount(0)
-  const toolbar = page.getByTestId('aiws-phone-title')
+  const toolbar = page.getByTestId('aiws-phone-tools')
   await expect(toolbar.getByTestId('aiws-undo')).toBeDisabled()
   await expect(toolbar.getByTestId('aiws-redo')).toBeDisabled()
   for (const id of ['aiws-surface-switch', 'aiws-undo', 'aiws-redo', 'aiws-main-menu']) {

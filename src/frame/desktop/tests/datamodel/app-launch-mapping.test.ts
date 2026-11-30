@@ -49,8 +49,7 @@ const systestCatalogEntry: AppDefinition = {
     allowMaximize: true,
     allowClose: true,
     allowFullscreen: false,
-    mobileFullscreenBehavior: 'cover_dead_zone',
-    mobileStatusBarMode: 'compact',
+    mobileStatusBarMode: 'immersive',
     titleBarMode: 'system',
     placement: 'inplace',
   },
@@ -199,10 +198,10 @@ Deno.test('backend app mapping remains linear through one million entries', () =
 
 Deno.test('an App window follows its AppDoc declaration, and what it does not declare follows the defaults', () => {
   const toDefinition = createBackendAppDefinitionMapper([])
-  const declared = toDefinition(summary({ web_hosts: ['notes'], window: { instance: 'multi', resizable: false, allow_maximize: false, width: 480, height: 360, mobile_header: 'compact' } })).manifest
+  const declared = toDefinition(summary({ web_hosts: ['notes'], window: { instance: 'multi', resizable: false, allow_maximize: false, width: 480, height: 360, mobile_header: 'standard' } })).manifest
   assertEquals(
     [declared.instance, declared.resizable, declared.allowMaximize, declared.allowMinimize, declared.desktopWindow, declared.mobileStatusBarMode, declared.contentPadding],
-    ['multi', false, false, true, { width: 480, height: 360 }, 'compact', 'none'],
+    ['multi', false, false, true, { width: 480, height: 360 }, 'standard', 'none'],
     'declared window',
   )
   const undeclared = toDefinition(summary({ web_hosts: ['notes'], window: null })).manifest

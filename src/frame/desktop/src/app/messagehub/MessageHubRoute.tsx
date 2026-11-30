@@ -1,4 +1,5 @@
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { MessageHubLink } from './MessageHubLink'
 import { useI18n } from '../../i18n/provider'
 import { useDocumentTitle } from '../../presentation/documentHead'
@@ -16,7 +17,9 @@ function RestrictedMessageHub() {
   return <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" data-testid="messagehub-restricted"><p role="alert">{denialText(t, { reason: 'session_kind_not_allowed', adjust: { party: 'product' } })}</p><p className="text-sm text-[color:var(--cp-muted)]">{guestText('restrictedHub')}</p><a className="min-h-11 rounded-lg border border-[color:var(--cp-border)] px-3 py-2 text-sm" href="/">{guestText('home')}</a></div>
 }
 
+/** The page's card on the desktop; a phone shows the hub edge to edge, under the page's title row. */
 function MessageHubFrame({ children }: { children: React.ReactNode }) {
+  if (useFormFactor() === 'mobile') return <div className="flex min-h-0 flex-1 flex-col" style={{ background: 'var(--cp-surface-opaque)' }}>{children}</div>
   return (
     <div className="min-h-0 flex-1 p-0 md:p-5">
       <div
@@ -49,5 +52,5 @@ export function MessageHubRoute() {
   if (isRestrictedIdentity(getBootIdentity())) {
     return <main className="flex h-dvh flex-col bg-[color:var(--cp-bg)]"><MessageHubFrame><RestrictedMessageHub /></MessageHubFrame></main>
   }
-  return <StandalonePage appId="messagehub" ownHeader routed>{() => <MessageHubPage />}</StandalonePage>
+  return <StandalonePage appId="messagehub" routed>{() => <MessageHubPage />}</StandalonePage>
 }

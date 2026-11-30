@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, asks, moment, noHorizontalScroll, openApp, put, rpc, sample, seed, shot, sourceRow as row, spiderNow, spiderObjects, stored, type MockWindow } from '../fixtures/agentBrowserSite'
+import { AGENT, chooseMenu, chooseMode, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, asks, moment, noHorizontalScroll, openApp, put, rpc, sample, seed, shot, sourceRow as row, spiderNow, spiderObjects, stored, type MockWindow } from '../fixtures/agentBrowserSite'
 
 /**
  * The Agent's sources at home and "manage" on a phone, on the mock runtime: the sources with their states and what the
@@ -32,6 +32,8 @@ const states = (page: Page) => page.getByTestId('ab-source').evaluateAll((rows) 
 async function openManage(page: Page, tab: 'goal' | 'records') {
   await page.getByTestId(tab === 'goal' ? 'ab-home-maintenance' : 'ab-home-records').tap()
   await expect(page.getByTestId('ab-manage')).toHaveAttribute('data-tab', tab)
+  await expect(page.getByTestId('mobile-header-tabs').getByRole('tab', { selected: true })).toBeVisible()
+  await expect(page.getByTestId('ab-manage-back')).toHaveCount(0)
 }
 
 test('the sources are listed at home with what each is doing; syncing and pausing are the owner’s own, without the Agent', async ({ page }, testInfo) => {
@@ -138,7 +140,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
   const spider = await spiderNow(page)
   spider.sources = spider.sources.filter((source) => source.id !== HN)
   await put(page, SPIDER_KEY, spider)
-  await page.getByTestId('ab-home-reload').tap()
+  await chooseMenu(page, 'Reload')
   await expect(row(page, HN)).toHaveCount(0)
 
   // A website that could not be added has no job: trying again is the Agent's, with the message of the first time.
@@ -167,8 +169,8 @@ test('sources another Agent maintains, or nobody yet, are listed but not changed
   const spider = await spiderNow(page)
   spider.maintainer = null
   await put(page, SPIDER_KEY, spider)
-  await page.getByTestId('ab-manage-back').tap()
-  await page.getByTestId('ab-home-reload').tap()
+  await page.getByTestId('mobile-header-back').tap()
+  await chooseMenu(page, 'Reload')
   await row(page, YAHOO).tap()
   await expect(note).toHaveAttribute('data-maintainer', 'none')
   await expect(note).toContainText('No Agent maintains reading sources for you yet.')
@@ -185,8 +187,8 @@ test('the maintenance Goal: its jobs with their last and next run, its recent ch
   await seed(page, { spider: managedObjects() })
   await openApp(page)
   // The menu goes to the reading, whatever is on the stage.
-  await page.getByTestId('ab-mode-chat').tap()
-  await page.getByTestId('ab-menu-button').tap()
+  await chooseMode(page, 'chat')
+  await chooseMenu(page, 'Browser settings')
   await page.getByTestId('ab-menu-manage').tap()
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'home')
   await openManage(page, 'goal')
@@ -228,7 +230,7 @@ test('the maintenance Goal: its jobs with their last and next run, its recent ch
   await shot(page, testInfo, 'manage-goal-conversation')
   await page.getByTestId('goal-back').tap()
   await expect(tab).toBeVisible()
-  await page.getByTestId('ab-manage-back').tap()
+  await page.getByTestId('mobile-header-back').tap()
   await expect(page.getByTestId('ab-manage')).toHaveCount(0)
   await expect(page.getByTestId('ab-home-reading')).toBeVisible()
 })
@@ -299,15 +301,15 @@ test('records: what is recorded is said plainly, shown, switched off and cleared
 
 test('without a source there is no reading record, and the browsing records are still the owner’s to see and clear', async ({ page }) => {
   await openApp(page)
-  await page.getByTestId('ab-mode-chat').tap()
-  await page.getByTestId('ab-menu-button').tap()
+  await chooseMode(page, 'chat')
+  await chooseMenu(page, 'Browser settings')
   await page.getByTestId('ab-menu-manage').tap()
   await expect(page.getByTestId('ab-site-start')).toBeVisible()
   await openManage(page, 'records')
   await expect(page.getByTestId('ab-reading-switch')).toBeDisabled()
   await expect(page.getByTestId('ab-reading-empty')).toHaveText('You have no reading sources yet.')
   await expect(page.getByTestId('ab-visits-list').locator('li')).toHaveCount(4)
-  await page.getByTestId('ab-manage-tab-goal').tap()
+  await page.getByRole('tab', { name: 'Maintenance', exact: true }).tap()
   await expect(page.getByTestId('ab-manage-maintainer')).toHaveAttribute('data-maintainer', 'none')
 })
 
@@ -317,7 +319,7 @@ test('manage follows the language', async ({ page }) => {
   await openApp(page)
   await expect(row(page, BLOG)).toContainText('已暂停')
   await openManage(page, 'records')
-  await expect(page.getByTestId('ab-manage').getByRole('tab')).toHaveText(['维护', '记录'])
+  await expect(page.getByTestId('mobile-header-tabs').getByRole('tab')).toHaveText(['维护', '记录'])
   await expect(page.getByTestId('ab-reading-switch')).toContainText('阅读记录')
   await expect(page.getByTestId('ab-visits-switch')).toContainText('浏览记录')
 })

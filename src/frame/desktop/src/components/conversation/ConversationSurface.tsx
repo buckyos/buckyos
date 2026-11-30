@@ -1,5 +1,5 @@
 import { FileUp, Lock, Pin, Search, Ticket } from 'lucide-react'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, transferTypes } from 'buckyos/transfer'
 import { useI18n } from '../../i18n/provider'
 import { isEditableTarget, readTransferEvent, registerWindowTransferTarget } from '../../transfer'
@@ -72,6 +72,12 @@ export interface ConversationSurfaceProps extends ConversationHostActions {
   historyReader?: ConversationMessageReader
   /** false: nothing under the history, not even the read-only note. */
   composer?: boolean
+  /**
+   * A phone: what is under the history (the runtime line, the blocked line, the composer or the read-only note)
+   * floats over its end, and the history runs on beneath it to the bottom of the page. `bottomInset` (a CSS length)
+   * is what the host's bars and the screen's edge cover there.
+   */
+  floatingComposer?: { bottomInset: string }
   /** Texts the host carries out as commands instead of sending them (`ConversationComposer`). */
   commands?: Record<string, () => void>
   /** A swipe to the left over the history (touch layouts). */
@@ -101,6 +107,7 @@ export function ConversationSurface({
   panelDetails,
   historyReader: filteredReader,
   composer = true,
+  floatingComposer,
   commands,
   onSwipeLeft,
   onTurnMode,
@@ -118,6 +125,19 @@ export function ConversationSurface({
   const historyReader = filteredReader ?? markedReader
   const bodyRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<ConversationComposerHandle>(null)
+  // Floating, the history keeps the height of what floats free under its last row.
+  const floating = Boolean(floatingComposer)
+  const floatingRef = useRef<HTMLDivElement>(null)
+  const [floatingHeight, setFloatingHeight] = useState(0)
+  useLayoutEffect(() => {
+    const element = floatingRef.current
+    if (!floating || !element) return
+    const measure = () => setFloatingHeight(element.offsetHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [floating])
   const historyPaneRef = useRef<ConversationHistoryPaneHandle>(null)
   const [isDropActive, setIsDropActive] = useState(false)
   const [composerMaxHeight, setComposerMaxHeight] = useState<number | undefined>(undefined)
@@ -255,6 +275,39 @@ export function ConversationSurface({
   const readOnlyReason = source.access?.readOnlyReason || source.unavailableReason
   const historyEmpty = source.historyStatus === 'loading' ? t('messagehub.loadingHistory') : source.historyStatus === 'error' ? t('messagehub.historyFailed') : emptyLabel ?? t(canSend ? 'messagehub.startConversation' : 'messagehub.noMessages')
 
+  // Under the history: who is working, the blocked line and the composer (or why nothing can be sent).
+  const underHistory = (
+    <>
+      {!header && runtime ? <div className={floating ? 'mh-conversation-runtime mh-floating-pill mobile-glass' : 'mh-conversation-runtime'} role="status" data-testid="session-runtime">{runtime}</div> : null}
+      {composer && canSend && sendBlocked ? <div className={floating ? 'mh-composer-card mobile-glass flex shrink-0 flex-wrap items-center gap-2 px-3 py-1.5 text-[12px]' : 'flex shrink-0 flex-wrap items-center gap-2 border-t border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-3 py-1.5 text-[12px]'} role="status" data-testid="composer-blocked" data-mode={sendBlockedReason ? 'archiving' : foreground.mode}>
+        <span className="min-w-0 flex-1 text-[color:var(--cp-muted)]">{sendBlockedReason ?? t(`messagehub.turn.blocked.${foreground.mode}`)}</span>
+        {!sendBlockedReason && foreground.anchor ? <TurnControls anchor={foreground.anchor.message} taskId={foreground.anchor.taskId} /> : null}
+      </div> : null}
+      {!composer ? null : canSend ? <ConversationComposer
+        initialDraft={source.draft?.text}
+        initialAttachments={source.draft?.attachments}
+        onAttachmentsChange={source.draft?.saveAttachments}
+        onDraftChange={source.draft?.saveText}
+        ref={composerRef}
+        placeholder={placeholder ?? t('messagehub.inputPlaceholder', 'Message')}
+        maxHeight={composerMaxHeight}
+        onSendMessage={handleSendMessage}
+        onQueueChange={handleQueueChange}
+        relation={answer ? null : relation}
+        onCancelRelation={() => setRelation(null)}
+        answer={answer}
+        mentionCandidates={group?.mentionCandidates}
+        canMentionAll={group?.canMentionAll ?? false}
+        allowFiles={source.attachments !== false}
+        sendBlocked={sendBlocked}
+        commands={commands}
+        onStopTurn={answerState ? stopAnswerTurn : undefined}
+        onReleaseAttachments={source.releaseAttachments}
+        floating={floating}
+      /> : <div className={floating ? 'mh-composer-card mobile-glass mb-2 flex shrink-0 items-center justify-center gap-2 px-4 py-3 text-[13px] text-[color:var(--cp-muted)]' : 'flex shrink-0 items-center justify-center gap-2 border-t border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-4 py-3 text-[13px] text-[color:var(--cp-muted)]'} data-testid="composer-readonly"><Lock size={14} className="shrink-0" aria-hidden /><span>{readOnlyReason ? t(`messagehub.reason.${readOnlyReason}`) : readOnlyLabel ?? t('messagehub.noSessions')}</span></div>}
+    </>
+  )
+
   const body = (
     <div
       className="relative flex flex-col h-full"
@@ -273,7 +326,7 @@ export function ConversationSurface({
       <div className="relative flex min-h-0 flex-1">
         {leadingPane}
 
-        <div ref={bodyRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={bodyRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex flex-1 min-h-0 flex-col" style={{ minHeight: MIN_HISTORY_PANE_HEIGHT }} {...swipe}>
             {source.panel ? (
               <SessionPanel key={`custom:${sessionId}`} icon={panelIcon} title={source.panel.title} text={source.panel.text} fields={source.panel.fields} onCollapsedHeight={setPanelInset} testId="session-panel">{panelDetails}</SessionPanel>
@@ -292,36 +345,12 @@ export function ConversationSurface({
               onLoadOlder={source.loadOlder}
               onVisibleMessages={source.markRead}
               topInset={panelInset > 0 ? panelInset + 12 : 0}
+              bottomInset={floating ? floatingHeight : 0}
             />
             {header || searching ? null : searchButton(true)}
           </div>
 
-          {!header && runtime ? <div className="mh-conversation-runtime" role="status" data-testid="session-runtime">{runtime}</div> : null}
-          {composer && canSend && sendBlocked ? <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-3 py-1.5 text-[12px]" role="status" data-testid="composer-blocked" data-mode={sendBlockedReason ? 'archiving' : foreground.mode}>
-            <span className="min-w-0 flex-1 text-[color:var(--cp-muted)]">{sendBlockedReason ?? t(`messagehub.turn.blocked.${foreground.mode}`)}</span>
-            {!sendBlockedReason && foreground.anchor ? <TurnControls anchor={foreground.anchor.message} taskId={foreground.anchor.taskId} /> : null}
-          </div> : null}
-          {!composer ? null : canSend ? <ConversationComposer
-            initialDraft={source.draft?.text}
-            initialAttachments={source.draft?.attachments}
-            onAttachmentsChange={source.draft?.saveAttachments}
-            onDraftChange={source.draft?.saveText}
-            ref={composerRef}
-            placeholder={placeholder ?? t('messagehub.inputPlaceholder', 'Message')}
-            maxHeight={composerMaxHeight}
-            onSendMessage={handleSendMessage}
-            onQueueChange={handleQueueChange}
-            relation={answer ? null : relation}
-            onCancelRelation={() => setRelation(null)}
-            answer={answer}
-            mentionCandidates={group?.mentionCandidates}
-            canMentionAll={group?.canMentionAll ?? false}
-            allowFiles={source.attachments !== false}
-            sendBlocked={sendBlocked}
-            commands={commands}
-            onStopTurn={answerState ? stopAnswerTurn : undefined}
-            onReleaseAttachments={source.releaseAttachments}
-          /> : <div className="flex shrink-0 items-center justify-center gap-2 border-t border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-4 py-3 text-[13px] text-[color:var(--cp-muted)]" data-testid="composer-readonly"><Lock size={14} className="shrink-0" aria-hidden /><span>{readOnlyReason ? t(`messagehub.reason.${readOnlyReason}`) : readOnlyLabel ?? t('messagehub.noSessions')}</span></div>}
+          {floating ? <div ref={floatingRef} className="mh-floating-composer absolute inset-x-0 bottom-0 z-20 flex max-h-full flex-col" style={{ paddingBottom: floatingComposer?.bottomInset }} data-testid="floating-composer">{underHistory}</div> : underHistory}
         </div>
       </div>
 

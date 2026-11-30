@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { WizardShell } from './components/providers/wizard/WizardShell'
 import type { AICenterPage } from './components/layout/Sidebar'
 
@@ -6,10 +7,12 @@ interface AddProviderPageProps {
 }
 
 export function AddProviderPage({ navigate }: AddProviderPageProps) {
+  const back = useCallback(() => navigate('providers'), [navigate])
+  const created = useCallback(() => navigate('home'), [navigate])
   return (
     <WizardShell
-      onBack={() => navigate('providers')}
-      onCreated={() => navigate('home')}
+      onBack={back}
+      onCreated={created}
       onOpenPrices={() => navigate('prices')}
     />
   )

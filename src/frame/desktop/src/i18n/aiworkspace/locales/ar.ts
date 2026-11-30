@@ -3420,7 +3420,6 @@ const text: Record<string, string> = {
   "aiworkspace.framework.status.connection": "الاتصال وعدم الاتصال",
   "aiworkspace.home.search": "البحث",
   "aiworkspace.home.searchPlaceholder": "عناوين البحث والبرامج التعليمية",
-  "aiworkspace.home.searchClose": "إغلاق البحث",
   "aiworkspace.home.filter": "الفلاتر والفرز",
   "aiworkspace.home.import": "استورد...",
   "aiworkspace.home.categories": "الفئات",

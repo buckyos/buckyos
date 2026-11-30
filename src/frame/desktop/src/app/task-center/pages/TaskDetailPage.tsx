@@ -1,13 +1,13 @@
 /* ── TaskCenter task detail: the side panel on a desktop, its own page on a phone ── */
 
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, CircleStop, MessageSquare, X } from 'lucide-react'
+import { CircleStop, MessageSquare, X } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useTaskCenterStore } from '../hooks/use-task-center-store'
 import { notifyCardPath, type Task } from '../../../api/task_mgr'
 import { ContentPreview } from '../../../components/ContentPreview'
 import { formatBytes } from '../../../sysdlg/shareFormat'
-import { NAV_LABELS, type TaskCenterNav, type TaskCenterPage } from '../components/layout/navigation'
+import type { TaskCenterNav, TaskCenterPage } from '../components/layout/navigation'
 import { Meter, StatusDot } from '../components/taskView'
 import { taskTone, useTaskText, type TaskText } from '../components/taskModel'
 
@@ -180,16 +180,7 @@ export function TaskDetailPage({ taskId, page, variant, onNavigate, onClose }: T
         <X size={16} strokeWidth={1.75} />
       </button>
     </div>
-  ) : (
-    <button
-      type="button"
-      onClick={onClose}
-      className="-ml-2 mb-3 inline-flex h-9 items-center gap-2 rounded-lg px-2 text-sm"
-    >
-      <ArrowLeft size={16} strokeWidth={1.75} />
-      {t(NAV_LABELS[page].key, NAV_LABELS[page].fallback)}
-    </button>
-  )
+  ) : null // A phone's page: its title and Back are the title row's.
 
   const frame = (body: React.ReactNode) =>
     variant === 'panel' ? (

@@ -1,14 +1,13 @@
 /* ── TaskCenter shell: pages beside a detail panel on a desktop, pages then detail on a phone ── */
 
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { useMediaQuery } from '@mui/material'
 import { useI18n } from '../../../../i18n/provider'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 import { Sidebar } from './Sidebar'
-import { MobileTabBar } from './MobileTabBar'
-import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { useAppPath } from '../../../pathContext'
 import { appPath } from '../../../standalone/address'
-import type { TaskCenterPage, TaskCenterNav } from './navigation'
+import { NAV_ITEMS, NAV_LABELS, type TaskCenterPage, type TaskCenterNav } from './navigation'
 import { useTaskCenterStore } from '../../hooks/use-task-center-store'
 import { HomePage } from '../../pages/HomePage'
 import { TasksPage } from '../../pages/TasksPage'
@@ -35,7 +34,7 @@ export function TaskCenterShell({ initialTaskId }: TaskCenterShellProps) {
   const [nav, setNav] = useState<TaskCenterNav>(
     initialTaskId ? { page: 'tasks', taskId: initialTaskId } : { page: 'home' },
   )
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
   const rootRef = useRef<HTMLDivElement | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
   const listScroll = useRef(0)
@@ -65,6 +64,16 @@ export function TaskCenterShell({ initialTaskId }: TaskCenterShellProps) {
   const close = useCallback(() => setNav((current) => ({ page: current.page })), [])
 
   useMobileBackHandler(isMobile && nav.taskId ? close : null)
+  // A phone's pages are the title row's tabs; an open task is a page of its own, titled by the task.
+  useMobileHeader(isMobile ? (nav.taskId ? { title: store.getTaskById(nav.taskId)?.title, second_row: null } : {
+    second_row: {
+      kind: 'tabs',
+      items: NAV_ITEMS.map((item) => ({ id: item.key, label: t(NAV_LABELS[item.key].key, NAV_LABELS[item.key].fallback), active: nav.page === item.key })),
+    },
+  }) : null, (event) => {
+    const page = NAV_ITEMS.find((item) => item.key === event.id)?.key
+    if (event.kind === 'item' && page) handlePage(page)
+  })
   useAppPath(appPath('', { taskid: nav.taskId }))
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -118,7 +127,6 @@ export function TaskCenterShell({ initialTaskId }: TaskCenterShellProps) {
   if (isMobile) {
     return (
       <div ref={rootRef} className="tc flex h-full w-full flex-col">
-        <MobileTabBar currentPage={nav.page} onNavigate={handlePage} />
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
           <div className="p-4">
             <div hidden={nav.taskId != null}>{pageBody}</div>

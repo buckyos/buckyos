@@ -44,6 +44,8 @@ export class Workspace {
   session?: TransferableSessionContext
   items: SessionItem[] = []
   sidebar = !matchMedia('(max-width: 719px)').matches; sidebarWidth = 235; outlineRatio = 50
+  /** The host is a phone (`FrameInit.formFactor`): it draws the only title row, so the editor leaves out its tab strip and menu button. */
+  mobile = false
   settings: Settings = { ...defaultSettings }
   locale = navigator.language; theme: 'dark' | 'light' = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   message = ''; failure?: Failure; retry?: () => Promise<unknown>

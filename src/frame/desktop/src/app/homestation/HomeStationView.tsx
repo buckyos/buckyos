@@ -1,9 +1,9 @@
-import { useMediaQuery } from '@mui/material'
-import { ExternalLink, Link2, PanelRight, Plus, Search, Waypoints } from 'lucide-react'
+import { ExternalLink, Link2, PanelRight } from 'lucide-react'
 import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react'
 import { WindowDialogProvider } from '../../desktop/windows/dialogs'
-import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { useStandalonePage } from '../standalone/context'
 import './homestation.css'
 import './styles/feed.css'
@@ -13,14 +13,13 @@ import { FollowedCandidates } from './candidates/FollowedCandidates'
 import type { ReadingQuery } from './datamodel/types'
 import { ItemDetail } from './detail/ItemDetail'
 import { FeedPage } from './feed/FeedPage'
-import { ReadingModeMenu } from './FilterBar'
 import { ImmersiveMode } from './ImmersiveMode'
 import { InfoPanel } from './InfoPanel'
 import { COLUMN_GAP, COLUMN_MAX_WIDTH, INFO_PANEL_DEFAULT_WIDTH, INFO_PANEL_HIDE_BELOW, INFO_PANEL_MAX_WIDTH, INFO_PANEL_MIN_WIDTH } from './layout'
 import { portalHref, portalShareUrl } from './links'
 import { MePage } from './MePage'
 import { installHomeStationPreviewSource } from './media'
-import { MobileTabBar, NavRail, OwnerButton } from './NavRail'
+import { MobileTabs, NavRail } from './NavRail'
 import { HsNavContext, useHsNav, type HsNav, type HsPage } from './navContext'
 import { awaitsWorkCard, ComposePrefillContext, type HomeStationCompose, type HomeStationLaunch } from './launch'
 import { AiwsWorkLaunch } from './publish/aiws/WorkLaunch'
@@ -41,7 +40,7 @@ import { useHomeStationStore, useStoreSelector } from './store/context'
 import { HomeStationStoreProvider } from './store/HomeStationStoreProvider'
 import type { HomeStationStore } from './store/types'
 import type { ReadingMode } from './types'
-import { ColumnBody, PageHeader } from './ui/primitives'
+import { ColumnBody, PageHeader, type PageMenuAction } from './ui/primitives'
 import { ToastHost } from './ui/ToastHost'
 import { useToast } from './ui/toastContext'
 
@@ -116,62 +115,37 @@ function ProfileHeader() {
   const nav = useHsNav()
   const toast = useToast()
   const home = useStoreSelector(selectHome)
+  const openLabel = t('homestation.profile.openPublic', 'Open my public page')
+  const copyLabel = t('homestation.profile.copyLink', 'Copy link to my page')
+  const copyLink = (user: string) => {
+    const url = portalShareUrl(user)
+    void navigator.clipboard?.writeText(url).then(() => toast({ text: t('homestation.profile.linkCopied', 'Link copied: {{url}}', { url }) }), () => toast({ text: url }))
+  }
   const actions = home ? (
     <>
-      <a className="hs-icon-btn" href={portalHref(home.user)} target="_blank" rel="noreferrer" title={t('homestation.profile.openPublic', 'Open my public page')} aria-label={t('homestation.profile.openPublic', 'Open my public page')} data-testid="hs-profile-open-public">
+      <a className="hs-icon-btn" href={portalHref(home.user)} target="_blank" rel="noreferrer" title={openLabel} aria-label={openLabel} data-testid="hs-profile-open-public">
         <ExternalLink size={18} />
       </a>
-      <button
-        type="button"
-        className="hs-icon-btn"
-        title={t('homestation.profile.copyLink', 'Copy link to my page')}
-        aria-label={t('homestation.profile.copyLink', 'Copy link to my page')}
-        data-testid="hs-profile-copy-link"
-        onClick={() => {
-          const url = portalShareUrl(home.user)
-          void navigator.clipboard?.writeText(url).then(() => toast({ text: t('homestation.profile.linkCopied', 'Link copied: {{url}}', { url }) }), () => toast({ text: url }))
-        }}
-      >
+      <button type="button" className="hs-icon-btn" title={copyLabel} aria-label={copyLabel} data-testid="hs-profile-copy-link" onClick={() => copyLink(home.user)}>
         <Link2 size={18} />
       </button>
     </>
   ) : undefined
-  return <PageHeader title={t('homestation.nav.profile', 'My homepage')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} actions={actions} />
-}
-
-/** `inTab`: without the tab bar, the places it leads to are here. */
-function MobileFeedHeader({ readingMode, onReadingModeChange, inTab, searchOpen, onSearch }: { readingMode: ReadingMode; onReadingModeChange: (mode: ReadingMode) => void; inTab: boolean; searchOpen: boolean; onSearch: () => void }) {
-  const { t } = useI18n()
-  const nav = useHsNav()
-  if (inTab) {
-    return (
-      <header className="hs-column-head flex-shrink-0" data-testid="hs-tab-header">
-        <div className="flex items-center justify-start gap-1">
-          <OwnerButton />
-          <button type="button" className="hs-icon-btn" aria-label={t('homestation.nav.search', 'Search')} aria-pressed={searchOpen} onClick={onSearch} data-testid="hs-search-toggle"><Search size={20} /></button>
-        </div>
-        <span className="hs-logo flex items-center justify-center" role="img" aria-label={t('homestation.title', 'HomeStation')}><Waypoints size={26} /></span>
-        <div className="flex items-center justify-end gap-1">
-          <button type="button" className="hs-icon-btn" aria-label={t('homestation.publish.title', 'New post')} onClick={() => nav.navigate({ name: 'publish' })} data-testid="hs-publish-open"><Plus size={20} /></button>
-          <ReadingModeMenu readingMode={readingMode} onChange={onReadingModeChange} />
-        </div>
-      </header>
-    )
-  }
-  return (
-    <header className="hs-column-head flex-shrink-0">
-      <span />
-      <span className="hs-logo flex items-center justify-center" role="img" aria-label={t('homestation.title', 'HomeStation')}><Waypoints size={26} /></span>
-      <div className="flex items-center justify-end"><ReadingModeMenu readingMode={readingMode} onChange={onReadingModeChange} /></div>
-    </header>
-  )
+  const menu: PageMenuAction[] | undefined = home ? [
+    { id: 'open-public', label: openLabel, icon: 'open', run: () => { window.open(portalHref(home.user), '_blank', 'noreferrer') } },
+    { id: 'copy-link', label: copyLabel, icon: 'link', run: () => copyLink(home.user) },
+  ] : undefined
+  return <PageHeader title={t('homestation.nav.profile', 'My homepage')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} actions={actions} menu={menu} />
 }
 
 export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {}) {
   const { t } = useI18n()
-  const isDesktop = useMediaQuery('(min-width: 769px)')
+  // Phone or desktop is the shell's call (a phone has the host's title row and the floating tab bar).
+  const isDesktop = useFormFactor() !== 'mobile'
   const standalone = useStandalonePage()
   const inTab = standalone?.presentation === 'tab'
+  /** The BuckyOS client's tab has the client's own navigation instead. */
+  const tabBar = !isDesktop && !inTab
   const [pages, setPages] = useState<HsPage[]>(() => (launch && !awaitsWorkCard(launch) ? [{ name: 'feed' }, { name: 'publish' }] : [{ name: 'feed' }]))
   const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
   const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
@@ -203,7 +177,8 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
     reader: OWNER_READER,
     isDesktop,
     inTab,
-    navigate: (next, options) => setPages(current => (options?.reset ? (next.name === 'feed' ? [next] : [{ name: 'feed' }, next]) : [...current, next])),
+    hostHeader: !isDesktop,
+    navigate: (next, options) => setPages(current => (options?.root ? [next] : options?.reset ? (next.name === 'feed' ? [next] : [{ name: 'feed' }, next]) : [...current, next])),
     back: () => setPages(current => (current.length > 1 ? current.slice(0, -1) : current)),
     openDetail: objId => setPages(current => [...current, { name: 'detail', objId }]),
     showFilteredInFeed: () => {
@@ -211,8 +186,18 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
       setPages([{ name: 'feed' }])
     },
   }), [inTab, isDesktop, page])
-  // Back of a page of its own (the client's header, the system key).
-  useMobileBackHandler(standalone && pages.length > 1 ? nav.back : null)
+  // Back of the title row on a phone, and of a page of its own (the client's header, the system key).
+  useMobileBackHandler((standalone || !isDesktop) && pages.length > 1 ? nav.back : null)
+  // Without the tab bar (a tab of the BuckyOS client) the places it leads to are in the title row's "more" menu.
+  const placeMenu: { id: string; label: string; icon?: string; page: HsPage }[] = !isDesktop && inTab ? [
+    { id: 'publish', label: t('homestation.publish.title', 'New post'), icon: 'add', page: { name: 'publish' } },
+    { id: 'candidates', label: t('homestation.nav.catchup', 'Catch up'), page: { name: 'candidates' } },
+    { id: 'me', label: t('homestation.me.title', 'Me'), page: { name: 'me' } },
+  ] : []
+  useWindowMenu(placeMenu.map(({ id, label, icon }) => ({ id, label, icon })), id => {
+    const place = placeMenu.find(entry => entry.id === id)
+    if (place) nav.navigate(place.page)
+  })
 
   const searchOpen = showSearch && page.name === 'feed'
   const toggleSearch = () => {
@@ -254,9 +239,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
         </button>
       ) : null}
     />
-  ) : (
-    <MobileFeedHeader readingMode={readingMode} onReadingModeChange={setReadingMode} inTab={inTab} searchOpen={searchOpen} onSearch={toggleSearch} />
-  )
+  ) : undefined
 
   const content = (
     <PageContent
@@ -283,7 +266,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
       <ComposePrefillContext.Provider value={prefill}>
       <HsNavContext.Provider value={nav}>
         <div className={isDesktop ? 'hs-root hs-shell-desktop relative flex h-full w-full overflow-hidden' : 'hs-root hs-shell-mobile relative flex h-full w-full flex-col overflow-hidden'} style={{ background: isDesktop ? 'var(--hs-page)' : 'var(--hs-column)', cursor: resizing ? 'col-resize' : undefined }} data-testid="homestation" ref={layoutRef}>
-          <ToastHost bottom={isDesktop || inTab ? 24 : 72}>
+          <ToastHost bottom={isDesktop ? 'calc(24px + var(--sab))' : 'max(var(--buckyos-inset-bottom, 0px), calc(24px + var(--sab)))'}>
             <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>
               <AppTermsGate isDesktop={isDesktop}>
                 {isDesktop ? (
@@ -319,7 +302,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
                 ) : (
                   <>
                     <div className="relative min-h-0 flex-1">{content}</div>
-                    {page.name !== 'publish' && page.name !== 'thread-wizard' && !inTab ? <MobileTabBar searchOpen={searchOpen} onSearch={toggleSearch} /> : null}
+                    {tabBar && page.name !== 'publish' && page.name !== 'thread-wizard' ? <MobileTabs active={pages[0].name} /> : null}
                   </>
                 )}
                 {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}

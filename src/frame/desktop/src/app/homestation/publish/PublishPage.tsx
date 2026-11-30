@@ -32,7 +32,7 @@ export function PublishPage({ page }: { page: Extract<HsPage, { name: 'publish' 
   )
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title={page.edit ? t('homestation.edit.title', 'Edit post') : t('homestation.publish.title', 'New post')} onBack={onBack} backLabel={t('common.back', 'Back')} actions={actions} />
+      <PageHeader title={page.edit ? t('homestation.edit.title', 'Edit post') : t('homestation.publish.title', 'New post')} onBack={onBack} backLabel={t('common.back', 'Back')} actions={actions} menu={page.edit ? undefined : [{ id: 'drafts', label: t('homestation.compose.drafts', 'Drafts'), run: () => nav.navigate({ name: 'drafts' }) }]} />
       <ColumnBody>
         <PublishComposer key={page.edit?.entry ?? page.draftId ?? page.mode ?? 'new'} edit={page.edit} draftId={page.draftId} mode={page.mode} guardRef={guard} />
       </ColumnBody>

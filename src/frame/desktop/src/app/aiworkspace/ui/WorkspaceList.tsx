@@ -1,8 +1,9 @@
 /* The home (UI framework PRD §9): workspace and public class cards in three categories — Recent, All workspaces, All
  * public classes — with search, filter settings, New (the same dialog as inside a workspace) and Import (a package
  * chosen in the system file picker, Zone first). A click on a card opens it; everything else about a workspace is in
- * its card's ⋯ menu. A phone gets one column of compact cards, a fixed category control, search behind an icon, the
- * filters in a bottom panel and New / Import as floating buttons (§9.4).
+ * its card's ⋯ menu. A phone gets one column of compact cards and New / Import as floating buttons (§9.4); its title,
+ * search, the categories (the second row) and "filters" / "refresh" (the "more" menu) are in the system's title row
+ * (mobile-app-frame TODO T4.2), the filters in a bottom panel.
  *
  * The cards carry what `ws.list` gives (K6: owner, last modification, public, live classes) and `session.list_open`
  * lists every public class I may open (K7). "Recent" is the service's record of what I opened, on any device (with
@@ -10,8 +11,10 @@
  * (home/prefs.ts). A card's cover is the picture the workspace's managers chose (Q37: its ⋯ menu sets it, ui/cover/),
  * loaded lazily; without one the card draws a placeholder. */
 
-import { useCallback, useMemo, useState } from 'react'
-import { Plus, RefreshCw, Search, SlidersHorizontal, Upload, X } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { Plus, RefreshCw, Upload } from 'lucide-react'
+import type { HeaderEvent } from 'buckyos/app-frame'
+import { useAppScrollContainer, useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { unwrap, type AiwsClient } from '../api/client'
 import { describeError } from '../api/session'
 import type { WorkspaceListItem } from '../api/types'
@@ -64,7 +67,6 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const setPrefs = (next: HomePrefs) => home.set(next)
   const choose = (category: HomeCategory) => home.set({ ...prefs, category })
   const [query, setQuery] = useState('')
-  const [searching, setSearching] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [busy, setBusy] = useState<CardAction | null>(null)
   const [busyText, setBusyText] = useState('')
@@ -164,50 +166,49 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const unfiltered = !category ? 0 : category === 'all' ? (list.data?.length ?? 0) : category === 'sessions' ? (sessions.data?.length ?? 0) : recentList.length
   const narrowed = query.trim() !== '' || (category !== null && filtersActive(category, prefs))
 
+  // the phone's title row: the title, search, the categories as its second row, filters and refresh in its "more" menu
+  useMobileHeader(phone ? {
+    title: t('aiworkspace.core.list.title'),
+    search: { placeholder: t('aiworkspace.home.searchPlaceholder'), value: query },
+    second_row: offline ? null : { kind: 'tabs', items: CATEGORIES.map((c) => ({ id: c, label: t(CATEGORY_KEY[c]), active: category === c })) },
+  } : null, (event: HeaderEvent) => {
+    if (event.kind === 'search') setQuery(event.value ?? '')
+    else if (event.kind === 'item' && CATEGORIES.includes(event.id as HomeCategory)) choose(event.id as HomeCategory)
+  })
+  useWindowMenu(phone ? [
+    ...(category ? [{ id: 'filter', label: t('aiworkspace.home.filter'), icon: 'filter', active: filtersActive(category, prefs) }] : []),
+    { id: 'refresh', label: t('aiworkspace.common.refresh'), icon: 'refresh' },
+  ] : [], (id) => {
+    if (id === 'filter') setSheet(true)
+    else if (id === 'refresh') refresh()
+  })
+  const scroller = useRef<HTMLDivElement>(null)
+  useAppScrollContainer(scroller)
+
   const tabs = (
-    <div className={`aiws-home-tabs${phone ? ' is-phone' : ''}`} role="tablist" aria-label={t('aiworkspace.home.categories')} data-testid="aiws-home-tabs">
+    <div className="aiws-home-tabs" role="tablist" aria-label={t('aiworkspace.home.categories')} data-testid="aiws-home-tabs">
       {CATEGORIES.map((c) => (
         <button key={c} type="button" role="tab" aria-selected={category === c} data-testid={`aiws-home-tab-${c}`} onClick={() => choose(c)}>{t(CATEGORY_KEY[c])}</button>
       ))}
     </div>
   )
-  const searchInput = (
-    <input type="search" className="aiws-home-search" data-testid="aiws-home-search" aria-label={t('aiworkspace.home.search')} placeholder={t('aiworkspace.home.searchPlaceholder')}
-      value={query} autoFocus={phone} enterKeyHint="search" onChange={(event) => setQuery(event.target.value)} />
-  )
-  const refreshButton = <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.common.refresh')} title={t('aiworkspace.common.refresh')} data-testid="aiws-home-refresh" onClick={refresh}><RefreshCw size={16} /></button>
-
   return (
     <div className={`aiws-list aiws-home${phone ? ' is-phone' : ''}`} data-testid="aiws-list" data-state={listState} data-category={category ?? undefined}>
-      {phone ? (
-        searching ? (
-          <header className="aiws-topbar aiws-home-top is-searching">
-            {searchInput}
-            <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.home.searchClose')} data-testid="aiws-home-search-close" onClick={() => { setSearching(false); setQuery('') }}><X size={18} /></button>
-          </header>
-        ) : (
-          <header className="aiws-topbar aiws-home-top">
-            <b className="aiws-title">{t('aiworkspace.core.list.title')}</b>
-            <span className="aiws-grow" />
-            <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.home.search')} data-testid="aiws-home-search-toggle" data-active={query ? true : undefined} onClick={() => setSearching(true)}><Search size={18} /></button>
-            {category && <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.home.filter')} data-testid="aiws-home-filter" data-active={filtersActive(category, prefs) || undefined} onClick={() => setSheet(true)}><SlidersHorizontal size={18} /></button>}
-            {refreshButton}
-          </header>
-        )
-      ) : (
+      {!phone && (
         <header className="aiws-topbar aiws-home-top">
           <b className="aiws-title">{t('aiworkspace.core.list.title')}</b>
           <span className="aiws-muted" data-testid="aiws-transport">{transport.mode === 'dev-override' ? t('aiworkspace.core.list.transportDev', { principal: transport.principalHint ?? '' }) : t('aiworkspace.core.list.transportZone')}</span>
           <span className="aiws-grow" />
-          {searchInput}
+          <input type="search" className="aiws-home-search" data-testid="aiws-home-search" aria-label={t('aiworkspace.home.search')} placeholder={t('aiworkspace.home.searchPlaceholder')}
+            value={query} enterKeyHint="search" onChange={(event) => setQuery(event.target.value)} />
           {category && <FilterButton category={category} prefs={prefs} onChange={setPrefs} />}
-          {refreshButton}
+          <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.common.refresh')} title={t('aiworkspace.common.refresh')} data-testid="aiws-home-refresh" onClick={refresh}><RefreshCw size={16} /></button>
           {!restricted && <button type="button" data-testid="aiws-home-import" onClick={startImport}><Upload size={16} /> {t('aiworkspace.home.import')}</button>}
           {!restricted && <button type="button" className="is-primary" data-testid="aiws-new" onClick={() => setCreating('workspace')}><Plus size={16} /> {t('aiworkspace.core.list.new')}</button>}
         </header>
       )}
-      {!offline && tabs}
-      <div className="aiws-home-scroll">
+      {!offline && !phone && tabs}
+      <div ref={scroller} className="aiws-home-scroll">
         {message && <div className={message.kind === 'error' ? 'aiws-error' : 'aiws-warning'} role={message.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-list-message">{message.text}</div>}
         {busy && <div className="aiws-muted" role="status" data-testid="aiws-list-busy">{busyText}</div>}
         {list.error && <div className="aiws-error" role="alert" data-testid="aiws-list-error">{t('aiworkspace.core.list.loadFailed', { error: list.error })}</div>}

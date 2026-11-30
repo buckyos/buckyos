@@ -18,12 +18,16 @@ const WEEKLY = 'goal-weekly-report'
 
 async function openHub(page: Page, sessionId = WORK) {
   await page.goto(`/messagehub?entityId=${encodeURIComponent(CODER)}&sessionId=${sessionId}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
 }
 
 async function openList(page: Page) {
   const toggle = page.getByTestId('agent-panel-toggle')
-  if (!await toggle.isVisible()) await page.getByRole('button', { name: 'Entity details: CodeAssistant' }).click()
+  // A phone opens the Agent panel from the title row's menu.
+  if (!await toggle.isVisible()) {
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Agent panel', exact: true }).click()
+  }
   else if (await toggle.getAttribute('aria-pressed') === 'false') await toggle.click()
   await page.getByTestId('summary-goals').click()
   await expect(page.getByTestId('goals-live')).toBeVisible()

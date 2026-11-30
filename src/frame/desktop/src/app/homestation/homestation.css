@@ -192,8 +192,6 @@
 .hs-rail-btn[aria-current='page'] svg.lucide,
 .hs-rail-btn[aria-pressed='true'] svg.lucide,
 .hs-rail-btn.is-current svg.lucide,
-.hs-tabbar-btn[aria-current='page'] svg.lucide,
-.hs-tabbar-btn[aria-pressed='true'] svg.lucide,
 .hs-logo svg.lucide {
   stroke-width: 2.25;
 }
@@ -223,38 +221,6 @@
   height: 6px;
   border-radius: 3px;
   background: var(--cp-accent);
-}
-
-.hs-tabbar {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid var(--hs-line);
-  background: var(--hs-column);
-  padding-bottom: var(--sab);
-}
-
-.hs-tabbar-btn {
-  position: relative;
-  display: flex;
-  height: 56px;
-  align-items: center;
-  justify-content: center;
-  color: var(--cp-muted);
-}
-
-.hs-tabbar-btn[aria-current='page'],
-.hs-tabbar-btn[aria-pressed='true'] {
-  color: var(--cp-text);
-}
-
-.hs-tabbar-btn.is-create > span {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--hs-chip-bg);
 }
 
 /* Text tabs: the view switch on top of a column and the tabs of a profile. */

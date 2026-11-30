@@ -16,16 +16,23 @@ export async function attachLocalFiles(page: Page, files: Parameters<typeof pick
  * clicks the entry; the returned function puts the list back as it was (a
  * created session closes the phone's drawer by itself).
  */
+/** The button that opens the session list: the conversation's own, or on a phone the title row's list button. */
+async function sessionsButton(page: Scope) {
+  const root = 'page' in page ? page.page() : page
+  const list = root.getByTestId('mobile-header-list')
+  return await list.count() ? list : page.getByRole('button', { name: 'Sessions', exact: true })
+}
+
 export async function openNewSession(page: Scope) {
   const sidebar = page.getByTestId('session-sidebar')
   const wasOpen = await sidebar.isVisible()
-  if (!wasOpen) await page.getByRole('button', { name: 'Sessions', exact: true }).click()
+  if (!wasOpen) await (await sessionsButton(page)).click()
   await sidebar.getByRole('button', { name: 'New Session', exact: true }).click()
   return async () => {
     if (wasOpen || !await sidebar.isVisible()) return
     const close = sidebar.getByRole('button', { name: 'Close', exact: true })
     if (await close.count()) await close.click()
-    else await page.getByRole('button', { name: 'Sessions', exact: true }).click()
+    else await (await sessionsButton(page)).click()
     await expect(sidebar).toHaveCount(0)
   }
 }
@@ -52,8 +59,16 @@ export async function createNamedSession(page: Scope, name: string, options: { d
 
 /** Session details open from the conversation's ⋮ menu ("Edit info"). */
 export async function openSessionDetails(page: Scope) {
-  await page.getByTestId('session-menu').click()
-  await page.getByTestId('session-menu-edit-info').click()
+  // A phone has the conversation's menu in the shell's title row ("more").
+  const root = 'page' in page ? page.page() : page
+  const more = root.getByTestId('mobile-header-more')
+  if (await more.count()) {
+    await more.click()
+    await root.getByRole('menuitem', { name: /^(Edit info|编辑信息)$/ }).click()
+  } else {
+    await page.getByTestId('session-menu').click()
+    await page.getByTestId('session-menu-edit-info').click()
+  }
   const panel = page.getByTestId('session-details')
   await expect(panel).toBeVisible()
   return panel

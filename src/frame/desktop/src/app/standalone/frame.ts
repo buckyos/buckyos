@@ -5,7 +5,7 @@
  */
 
 import { getBuckyApi, getRuntimeEnvironment } from 'buckyos'
-import { AppFrameClient, type AppOpenReply, type FrameInit, type HeaderState } from 'buckyos/app-frame'
+import { AppFrameClient, HEADER_V2_CAPABILITY, type AppOpenReply, type CloseDecision, type FrameInit, type FrameInsets, type HeaderEvent, type HeaderState } from 'buckyos/app-frame'
 import type { ContentHints, OpenRequest } from 'buckyos/content'
 import type { AppOpenRequest } from 'buckyos/open-app'
 import { matchSupportedLocale, type SupportedLocale, type ThemeMode } from '../../models/ui'
@@ -16,10 +16,19 @@ export interface FrameHandlers {
   back: () => boolean
   /** The app edits the account's appearance and is shown in it, not in the client's. */
   ownAppearance: boolean
+  /** The user used the header the client draws for this page. */
+  headerEvent?: (event: HeaderEvent) => void
 }
 
 /** How the client shows the page. It is not this page's setting: it is neither stored nor saved to the account. */
 export interface FrameAppearance { theme: ThemeMode; locale?: SupportedLocale }
+
+/** The client waits 3 s for the answer to "may this window close" (the websdk's `AppFrameHost`), and then closes it
+ * anyway: a page still asking its user after this long says so (`pending`), and closes the window itself once the user
+ * agrees. A shorter wait is answered as it is, so that a logout of the client goes on after a page's quick check. */
+const CLOSE_ANSWER_MS = 2000
+/** How long the client's next question is answered yes after the user agreed: it comes from the close the page asks for. */
+const AGREED_MS = 5000
 
 /** The client may say how it shows the page before the handshake, so that the first paint is right. */
 function initialPresentation(): StandalonePageValue['presentation'] {
@@ -34,6 +43,14 @@ class StandaloneFrame {
   private listeners = new Set<() => void>()
   private title: { title: string; dirty: boolean } | null = null
   private appearance: FrameAppearance | null = null
+  /** The page's answer while it asks its user, and whether the client was told to wait for it. */
+  private asking: { answer: Promise<boolean>; told: boolean } | null = null
+  private agreedUntil = 0
+  private insets: FrameInsets = { top: 0, bottom: 0 }
+  private headerV2 = false
+  /** The scroller to report to the client, kept until there is a connection. */
+  private scroller: { element?: Element } | null = null
+  private stopScroll: (() => void) | null = null
 
   get inClient(): boolean { return this.page.container !== 'browser' }
 
@@ -46,6 +63,12 @@ class StandaloneFrame {
 
   getAppearance = (): FrameAppearance | null => (this.handlers?.ownAppearance ? null : this.appearance)
 
+  /** How much of the page the client's header and bars cover (also on the document as `--buckyos-inset-*`). */
+  getInsets = (): FrameInsets => this.insets
+
+  /** Whether the client draws the header of this version (`header.v2`): the page then sends it the whole header. */
+  getDrawsHeader = (): boolean => this.headerV2
+
   /** Connects to the client (once) and takes over its requests; returns the function that gives them up. */
   connect(handlers: FrameHandlers): () => void {
     this.handlers = handlers
@@ -54,13 +77,74 @@ class StandaloneFrame {
         shellOrigin: window.location.origin,
         systemOrigin: window.location.origin,
         onInit: (init) => this.initialized(init),
-        onBeforeClose: async (reason) => (await (this.handlers?.beforeClose(reason) ?? true) ? 'allow' : 'deny'),
+        onBeforeClose: (reason) => this.beforeClose(reason),
         onBack: () => this.handlers?.back() ?? false,
         onTheme: (theme) => this.setAppearance(theme.mode, this.appearance?.locale),
         onLocale: (locale) => this.setAppearance(this.appearance?.theme ?? 'light', matchSupportedLocale(locale) ?? undefined),
+        onHeaderEvent: (event) => this.handlers?.headerEvent?.(event),
+        onInsets: (insets) => {
+          if (insets.top === this.insets.top && insets.bottom === this.insets.bottom) return
+          this.insets = insets
+          this.listeners.forEach((listener) => listener())
+        },
       })
+      if (this.scroller) this.stopScroll = this.client.observeScroll(this.scroller.element)
     }
     return () => { if (this.handlers === handlers) this.handlers = null }
+  }
+
+  private reported = ''
+
+  /** Reports a scroll sample of a scroller the page follows itself (`watchScrollWithin`); only a change is sent. */
+  reportScroll(sample: { top: number; end: boolean }) {
+    if (!this.headerV2 || !this.client) return
+    const top = Math.max(0, Math.round(sample.top))
+    const key = `${top}/${sample.end}`
+    if (key === this.reported) return
+    this.reported = key
+    this.client.send('frame.scroll', { top, end: sample.end })
+  }
+
+  /** Reports the page's main scroller (the document when none is given) to the client, which hides its bars while it scrolls on. */
+  observeScroll(element?: Element): () => void {
+    const scroller = { element }
+    this.scroller = scroller
+    this.stopScroll?.()
+    this.stopScroll = this.client?.observeScroll(element) ?? null
+    return () => {
+      if (this.scroller !== scroller) return
+      this.scroller = null
+      this.stopScroll?.()
+      this.stopScroll = null
+    }
+  }
+
+  /** The client asks whether the window may close. The page asks once at a time (another question waits for the same
+   * answer); one that takes longer than the client waits makes the client keep the window, and the page closes it when
+   * the user agrees. */
+  private async beforeClose(reason: 'user' | 'logout' | 'shell'): Promise<CloseDecision> {
+    if (Date.now() < this.agreedUntil) {
+      this.agreedUntil = 0
+      return 'allow'
+    }
+    if (!this.asking) {
+      const next = { answer: Promise.resolve().then(() => this.handlers?.beforeClose(reason) ?? true).catch(() => false), told: false }
+      this.asking = next
+      void next.answer.then((go) => {
+        this.asking = null
+        if (!go || !next.told) return
+        this.agreedUntil = Date.now() + AGREED_MS
+        this.client?.requestClose()
+      })
+    }
+    const asking = this.asking
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // told before the answer can come: an answer after this closes the window itself
+    const later = new Promise<null>((resolve) => { timer = setTimeout(() => { asking.told = true; resolve(null) }, CLOSE_ANSWER_MS) })
+    const go = await Promise.race([asking.answer, later])
+    clearTimeout(timer)
+    if (go === null) return 'pending'
+    return go ? 'allow' : 'deny'
   }
 
   private initialized(init: FrameInit) {
@@ -72,6 +156,9 @@ class StandaloneFrame {
     }
     this.setAppearance(init.theme.mode, matchSupportedLocale(init.locale) ?? undefined)
     if (this.title) this.client?.setTitle(this.title.title, this.title.dirty)
+    // Who draws the header is known now.
+    this.headerV2 = init.shellCapabilities.includes(HEADER_V2_CAPABILITY)
+    this.listeners.forEach((listener) => listener())
   }
 
   private setAppearance(theme: ThemeMode, locale: SupportedLocale | undefined) {

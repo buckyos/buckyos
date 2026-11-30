@@ -142,18 +142,35 @@ const CODER = 'did:buckyos:agent:codeassistant'
 const ALICE = 'did:buckyos:person:alice'
 const OWN = { viewerDid: SELF, ownerDid: SELF, mode: 'self' as const }
 
+/** The session list button: the conversation header's, or the phone's title row's. */
+const sessionsToggle = (page: Page) => page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))
+const isPhone = async (page: Page) => await page.getByTestId('mobile-app-header').count() > 0
+/** A phone's session list opens from the title row: open it first, and the shared helpers find it open. */
+async function prepareSessions(page: Page) {
+  if (!await isPhone(page) || await page.getByTestId('session-sidebar').isVisible()) return
+  await page.getByTestId('mobile-header-list').click()
+  await expect(page.getByTestId('session-sidebar')).toBeVisible()
+}
+
 async function openHub(page: import('@playwright/test').Page, entityId = CODER) {
   await page.route('https://upload.wikimedia.org/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>' }))
   await page.goto(`/messagehub?entityId=${encodeURIComponent(entityId)}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(sessionsToggle(page)).toBeVisible()
 }
 async function createSession(page: import('@playwright/test').Page, title: string, options?: { setDefault?: boolean }) {
+  await prepareSessions(page)
   await createNamedSession(page, title, options)
   await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
   return page.evaluate(({ context, entity }) => window.__messageHubMock.sessions(context, entity)[0].id, { context: OWN, entity: CODER })
 }
+/** Session details: "Edit info" in the conversation's ⋮ menu, or in the title row's menu on a phone. */
 async function details(page: import('@playwright/test').Page) {
-  return openSessionDetails(page)
+  if (!await isPhone(page)) return openSessionDetails(page)
+  await page.getByTestId('mobile-header-more').click()
+  await page.getByRole('menuitem', { name: 'Edit info', exact: true }).click()
+  const panel = page.getByTestId('session-details')
+  await expect(panel).toBeVisible()
+  return panel
 }
 
 test('New chat lists native users and selecting an empty user creates one reusable default', async ({ page }) => {
@@ -260,6 +277,7 @@ for (const width of [1440, 375]) {
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width, height: 900 })
     await openHub(page)
+    await prepareSessions(page)
     const restoreList = await openNewSession(page)
     await page.screenshot({ path: `test-results/messagehub-create-${width}.png` })
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
@@ -300,7 +318,7 @@ for (const width of [1440, 375]) {
     await filterPanel.getByLabel('Show Action Messages').check()
     await filterPanel.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(page.getByTestId('action-message')).toHaveCount(2)
-    await page.getByRole('button', { name: 'Sessions', exact: true }).click()
+    await sessionsToggle(page).click()
     const row = page.locator(`[data-session-id="${second}"]`)
     await row.hover()
     await page.screenshot({ path: `test-results/messagehub-sessions-${width}.png` })
@@ -318,7 +336,7 @@ for (const width of [1440, 375]) {
     await expect(archivedPanel.getByText('Archived', { exact: true })).toBeVisible()
     await archivedPanel.getByRole('button', { name: 'Manage session', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Restore', exact: true }).click()
-    if (width === 375) await page.getByRole('button', { name: 'Sessions', exact: true }).click()
+    if (width === 375) await sessionsToggle(page).click()
     await row.getByRole('button').first().click()
     await expect(page.locator('textarea')).toHaveValue('Keep this draft')
     const deletePanel = await details(page)
@@ -326,7 +344,7 @@ for (const width of [1440, 375]) {
     await page.getByRole('dialog').getByRole('button', { name: 'Delete permanently', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await page.reload()
-    await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+    await expect(sessionsToggle(page)).toBeVisible()
     expect(await page.evaluate(({ context, id }) => window.__messageHubMock.sessions(context).some(session => session.id === id), { context: OWN, id: second })).toBe(false)
     expect(await page.evaluate(({ context, id }) => window.__messageHubMock.draft(context, id), { context: OWN, id: second })).toBe('')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
@@ -476,6 +494,7 @@ for (const width of [1440, 375]) {
     await page.goto(`/messagehub?entityId=${encodeURIComponent(ALICE)}&ownerDid=${encodeURIComponent(CODER)}&mode=observe`)
     await expect(page.getByTestId('owner-banner')).toContainText('Read only')
     await expect(page.locator('textarea')).toHaveCount(0)
+    await prepareSessions(page)
     await expect(await newSessionButton(page)).toBeDisabled()
     await closeSessionList(page)
     const panel = await details(page)
@@ -734,12 +753,14 @@ test('touch controls have names and 44px targets; message status is readable tex
   await openHub(page)
   await createSession(page, 'Accessible controls')
   const composer = page.getByTestId('message-composer')
+  // The title row's controls are the host's (TODO.md §3.1: 40px round buttons, 36px buttons in a 40px capsule); they have names.
+  for (const [testId, name] of [['mobile-header-back', 'Back'], ['mobile-header-list', 'List'], ['mobile-header-more', 'App menu'], ['mobile-header-minimize', 'Minimize']]) {
+    await expect(page.getByTestId(testId)).toHaveAccessibleName(name)
+    const box = (await page.getByTestId(testId).boundingBox())!
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(36)
+  }
+  await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
   const targets = [
-    page.getByRole('button', { name: 'Back to conversation list', exact: true }),
-    page.getByRole('button', { name: 'Sessions', exact: true }),
-    page.getByRole('button', { name: /^Entity details:/ }),
-    page.getByRole('button', { name: 'Search messages', exact: true }),
-    page.getByRole('button', { name: 'Session menu', exact: true }),
     composer.getByRole('button', { name: 'Add attachment', exact: true }),
     composer.getByRole('button', { name: 'Emoji', exact: true }),
     // An empty input offers a voice message in place of Send.

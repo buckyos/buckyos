@@ -31,7 +31,7 @@ function app(id: string, extra: Partial<AppDefinition> = {}): AppDefinition {
     tier: 'system',
     manifest: {
       defaultMode: 'windowed', allowMinimize: true, allowMaximize: true, allowClose: true, allowFullscreen: false,
-      mobileFullscreenBehavior: 'keep_dead_zone', mobileStatusBarMode: 'standard', titleBarMode: 'system', placement: 'inplace',
+      mobileStatusBarMode: 'standard', titleBarMode: 'system', placement: 'inplace',
     },
     ...extra,
   }

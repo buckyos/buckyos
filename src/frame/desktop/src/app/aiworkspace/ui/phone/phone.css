@@ -1,17 +1,19 @@
-/* The phone (UI 框架 PRD §6): the title zone and the status bar are all that stays; the rest comes when it is needed —
+/* The phone (UI 框架 PRD §6): the tools under the system's title row and the status bar are all that stays; the rest
+   comes when it is needed —
    the context window of a Block, the full-screen editor of its data, the text format bar, the writing bar. Menus and
    panels are sheets (sheets.css), dialogs fill the screen, the side drawer comes up from the bottom. */
 
-/* ---- title zone (§6.1): the picker's trigger (icon, name ▾) takes the room, then undo / redo, then ⋯ */
-.aiws-workspace[data-phone='true'] .aiws-chrome-top > .aiws-phone-title-area { flex: 1 1 auto; min-width: 0; align-items: stretch; }
-.aiws-phone-title { display: flex; align-items: center; gap: 2px; padding: 2px 4px; min-height: 48px; box-sizing: border-box; width: 100%; }
-.aiws-phone-title > .aiws-surface-anchor { flex: 1 1 auto; min-width: 0; }
-.aiws-phone-title > .aiws-anchor:has(> button[hidden]:only-of-type) { display: none; }
+/* ---- the tools (§6.1), floating under the system's title row (mobile-app-frame TODO T4.2): the picker's trigger (icon,
+   name ▾), then undo / redo, then ⋯ — as wide as they are, never wider than the screen */
+.aiws-workspace[data-phone='true'] .aiws-chrome-top > .aiws-phone-tools-area { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.aiws-phone-tools { display: flex; align-items: center; gap: 2px; padding: 2px 4px; min-height: 48px; box-sizing: border-box; max-width: 100%; }
+.aiws-phone-tools > .aiws-surface-anchor { flex: 0 1 auto; min-width: 0; }
+.aiws-phone-tools > .aiws-anchor:has(> button[hidden]:only-of-type) { display: none; }
 
 .aiws-workspace[data-phone='true'] .aiws-status-dock:not(.is-bar) {
   --aiws-dock-width: min(440px, calc(100% - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
-  right: calc(8px + env(safe-area-inset-right)); bottom: calc(8px + env(safe-area-inset-bottom));
-  max-height: calc(100% - 72px);
+  right: calc(8px + env(safe-area-inset-right)); bottom: calc(8px + var(--aiws-inset-bottom));
+  max-height: calc(100% - 72px - var(--aiws-inset-top) - var(--aiws-inset-bottom));
 }
 .aiws-workspace[data-phone='true'] .aiws-status-dock > .aiws-status-row { --aiws-status-height: 36px; }
 
@@ -42,15 +44,15 @@
 
 /* ---- the full-screen editor of a Block's data (§6.4): the top bar, then the editor with the rest of the height */
 .aiws-phone-expand { position: absolute; inset: 0; z-index: 49; display: flex; flex-direction: column; background: var(--cp-bg, var(--cp-surface-opaque, var(--cp-surface))); }
-.aiws-phone-expand-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: 52px; padding: calc(4px + env(safe-area-inset-top)) 4px 4px; box-sizing: border-box; border-bottom: 1px solid var(--cp-border); background: var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-phone-expand-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: 52px; padding: calc(4px + var(--aiws-inset-top)) 4px 4px; box-sizing: border-box; border-bottom: 1px solid var(--cp-border); background: var(--cp-surface-opaque, var(--cp-surface)); }
 .aiws-phone-expand-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
 /* the status bar (z 50) stays over the bottom: the editor ends above it */
-.aiws-phone-expand-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(48px + env(safe-area-inset-bottom)); box-sizing: border-box; }
+.aiws-phone-expand-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: calc(48px + var(--aiws-inset-bottom)); box-sizing: border-box; }
 .aiws-phone-expand-body > * { flex: 1 1 auto; min-height: 0; }
 .aiws-phone-expand-body .aiws-dir-topbar { display: none; }
 .aiws-phone-expand-text { overflow: auto; padding: 12px 16px 24px; box-sizing: border-box; }
 .aiws-phone-expand-none { padding: 24px 16px; }
-.aiws-phone-expand > .aiws-context-zone { bottom: calc(56px + env(safe-area-inset-bottom)); }
+.aiws-phone-expand > .aiws-context-zone { bottom: calc(56px + var(--aiws-inset-bottom)); }
 
 /* ---- the writing bar on a phone (§6.3): wider than the screen, it scrolls; "done" stays in reach at its end */
 .aiws-workspace[data-phone='true'] .aiws-ink-bar > button[data-testid='aiws-ink-done'] {

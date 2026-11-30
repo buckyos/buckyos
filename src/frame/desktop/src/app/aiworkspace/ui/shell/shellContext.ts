@@ -3,7 +3,9 @@
  * whether this is a phone (§16). Layout preferences live in the user work state under the `ui:` prefix;
  * none of this is a document write. */
 
-import { createContext, useContext, useSyncExternalStore } from 'react'
+import { createContext, useContext } from 'react'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
+import type { FormFactor } from '../../../../models/ui'
 import type { AiwsClient } from '../../api/client'
 import type { EntityEnvelope, WorkspaceInfo } from '../../api/types'
 import { localizedLabels } from '../../i18n'
@@ -49,26 +51,17 @@ export interface GuideState { pathId: string; index: number }
 /** Size class of the application container (not the browser): §11 responsive rules. */
 export type SizeClass = 'wide' | 'medium' | 'narrow'
 
-// ---- phone (§16): touch is the primary pointer and the screen is small. Tablets and touch laptops are not phones.
+// ---- phone (§16): what the shell decided (`useFormFactor`, `max-width: 768px`; TODO mobile-app-frame T4.0) — the
+// Desktop, or the shared standalone page at `/workspace`. A Workspace's own origin has no shell: its page decides once,
+// as it starts, and says so through PageFormFactor. A container width (the size class below) never makes a phone.
 
-const COARSE_POINTER = '(pointer: coarse)'
-/** The short side of a phone screen is below this (CSS px); tablets start around 740. */
-const PHONE_SHORT_SIDE = 600
-
-function phoneNow(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia(COARSE_POINTER).matches && Math.min(window.screen.width, window.screen.height) < PHONE_SHORT_SIDE
-}
-
-function subscribePhone(listener: () => void): () => void {
-  const query = window.matchMedia(COARSE_POINTER)
-  query.addEventListener('change', listener)
-  window.addEventListener('resize', listener)
-  return () => { query.removeEventListener('change', listener); window.removeEventListener('resize', listener) }
-}
+/** The form factor a page outside the Desktop's shell decided for itself (a Workspace's own origin). */
+export const PageFormFactor = createContext<FormFactor | null>(null)
 
 export function usePhone(): boolean {
-  return useSyncExternalStore(subscribePhone, phoneNow, () => false)
+  const page = useContext(PageFormFactor)
+  const shell = useFormFactor()
+  return (page ?? shell) === 'mobile'
 }
 
 export interface ShellApi {

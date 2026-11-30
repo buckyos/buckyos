@@ -1,8 +1,10 @@
-import { useEffect, useState, type FocusEvent } from 'react'
+import { useCallback, useEffect, useState, type FocusEvent } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ArrowLeft } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
+import { useFormFactor } from '../../../../../models/DesktopUIDataModel'
+import { useMobileBackHandler, useMobileHeader } from '../../../../../desktop/windows/MobileNavContext'
 import { useAICCStore, useProviders } from '../../../hooks/use-aicc-store'
 import { type ProviderSetupCatalog, type ProviderType, type ValidationResult, type WizardDraft } from '../../../../../api/aicc_mgr'
 import { Stepper } from '../../shared/Stepper'
@@ -162,14 +164,19 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
     setStep((s) => s + 1)
   }
 
-  const handlePrev = () => {
+  const handlePrev = useCallback(() => {
     if (step === 0) {
       onBack()
     } else {
       if (currentStep === 'validation') setValidation(null)
       setStep((s) => s - 1)
     }
-  }
+  }, [currentStep, onBack, step])
+
+  // On a phone the wizard's title and Back (a step back, then out) are the title row's.
+  const isMobile = useFormFactor() === 'mobile'
+  useMobileHeader(isMobile ? { title: t('aiCenter.wizard.title', 'Add Provider'), second_row: null } : null)
+  useMobileBackHandler(isMobile ? handlePrev : null)
 
   const handleTypeSelect = (type: ProviderType) => {
     const profile = catalog?.providers.find((item) => item.provider_profile_id === type)
@@ -274,22 +281,24 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   return (
     <div className="-mx-4 -my-4 flex h-full min-h-0 flex-1 flex-col md:-mx-8 md:-mb-12 md:-mt-6">
       {/* Header */}
-      <div
-        className="flex items-center gap-3 px-4 md:px-6 py-3 shrink-0"
-        style={{ borderBottom: '1px solid var(--aic-line)' }}
-      >
-        <button
-          type="button"
-          onClick={handlePrev}
-          className="p-1 rounded-md hover:opacity-70"
-          style={{ color: 'var(--cp-muted)' }}
+      {!isMobile && (
+        <div
+          className="flex items-center gap-3 px-4 md:px-6 py-3 shrink-0"
+          style={{ borderBottom: '1px solid var(--aic-line)' }}
         >
-          <ArrowLeft size={18} />
-        </button>
-        <span className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
-          {t('aiCenter.wizard.title', 'Add Provider')}
-        </span>
-      </div>
+          <button
+            type="button"
+            onClick={handlePrev}
+            className="p-1 rounded-md hover:opacity-70"
+            style={{ color: 'var(--cp-muted)' }}
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <span className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
+            {t('aiCenter.wizard.title', 'Add Provider')}
+          </span>
+        </div>
+      )}
 
       {/* Stepper */}
       <div className="px-4 md:px-6 py-3 shrink-0" style={{ borderBottom: '1px solid var(--aic-line)' }}>
@@ -378,7 +387,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
           borderTop: '1px solid var(--aic-line)',
           background: 'var(--cp-surface-opaque)',
           bottom: keyboardInset > 0 ? `${keyboardInset}px` : 'env(keyboard-inset-height, 0px)',
-          paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))',
+          paddingBottom: 'calc(0.75rem + var(--buckyos-inset-bottom, 0px))',
         }}
       >
         <button

@@ -33,6 +33,14 @@ import { ObjectImage } from '../../presentation/ObjectIcon'
 
 installHomeStationPreviewSource()
 
+/**
+ * The public portal is a page of its own, outside the shell, so there is no shell form factor to follow
+ * (`useFormFactor`); it applies the shell's phone breakpoint itself.
+ */
+function usePortalIsDesktop() {
+  return !useMediaQuery('(max-width: 768px)')
+}
+
 let source: PortalSource | null = null
 
 function portalSource(): PortalSource {
@@ -150,7 +158,7 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
   const store = useHomeStationStore()
   const toast = useToast()
   const go = useGo()
-  const isDesktop = useMediaQuery('(min-width: 769px)')
+  const isDesktop = usePortalIsDesktop()
   const [detail, setDetail] = useState<ObjId | null>(null)
   const [termsOpen, setTermsOpen] = useState(false)
   const viewer = home.viewer
@@ -163,6 +171,8 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
     reader,
     isDesktop,
     inTab: false,
+    // A public page outside the shell: nothing draws a title row for it.
+    hostHeader: false,
     navigate: next => {
       if (next.name === 'terms') setTermsOpen(true)
     },
@@ -246,7 +256,7 @@ export function HomeStationPortalRoute() {
   const params = useParams()
   const home = useSWR('hs-portal-home', () => portalSource().call<PortalHome>('portal.home'), { revalidateOnFocus: false, shouldRetryOnError: false })
   const feed = params.feed ?? home.data?.defaultFeed
-  const isDesktop = useMediaQuery('(min-width: 769px)')
+  const isDesktop = usePortalIsDesktop()
   return (
     <main className={isDesktop ? 'hs-root hs-shell-desktop relative flex h-dvh w-full flex-col overflow-hidden' : 'hs-root hs-shell-mobile relative flex h-dvh w-full flex-col overflow-hidden'} style={{ background: isDesktop ? 'var(--hs-page)' : 'var(--hs-column)' }} data-testid="hs-portal" data-feed={feed ?? ''}>
       <ToastHost>

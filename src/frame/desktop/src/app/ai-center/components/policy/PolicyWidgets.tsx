@@ -1,8 +1,8 @@
 import { useEffect, type ReactNode } from 'react'
-import { useMediaQuery } from '@mui/material'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 import { X } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
-import { useMobileBackHandler, useMobileTitleOverride } from '../../../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import {
   exactCredit,
   formatCredit,
@@ -139,14 +139,21 @@ export function CreditPriceBadge({ price, testId = 'credit-price' }: { price: Mo
 /** Right-hand drawer on desktop, full screen on phones, where the shell's status bar shows its title and Back. */
 export function SidePanel({ title, onClose, children, testId, wide = false }: { title: string; onClose: () => void; children: ReactNode; testId?: string; wide?: boolean }) {
   const { t } = useI18n()
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
   useMobileBackHandler(isMobile ? onClose : null)
-  useMobileTitleOverride(isMobile ? { title } : null)
+  useMobileHeader(isMobile ? { title, second_row: null } : null)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+  if (isMobile) {
+    return (
+      <section role="dialog" aria-label={title} data-testid={testId} className="absolute inset-0 z-40 flex flex-col" style={{ background: 'var(--cp-bg)' }}>
+        <div className="flex-1 overflow-y-auto px-4 py-4" style={{ paddingBottom: 'calc(1rem + var(--buckyos-inset-bottom, 0px))' }}>{children}</div>
+      </section>
+    )
+  }
   return (
     <div className="fixed inset-0 z-40 flex justify-end" data-testid={testId}>
       <div className="absolute inset-0 hidden md:block" style={{ background: 'rgba(0,0,0,0.24)' }} onClick={onClose} />

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createNamedSession, openNewSession, openSessionDetails } from '../fixtures/messagehub'
 
 test.describe('Users & Agents app panel', () => {
@@ -124,14 +124,18 @@ test.describe('Users & Agents mobile panel', () => {
 
     await expect(page.getByText('Internal Entities', { exact: true })).toBeVisible()
     await expect(page.getByText('Collections', { exact: true })).toHaveCount(0)
-    await page.getByLabel('Search or filter').click()
-    await page.getByPlaceholder('Search name, DID, role, tag, status...').fill('Carol')
+    // The search is the title row's.
+    const search = page.getByPlaceholder('Search name, DID, role, tag, status...')
+    await page.getByTestId('mobile-header-search-button').click()
+    await search.fill('Carol')
     await page.getByRole('button', { name: /Carol/ }).click()
     await expect(page.getByText('Pending DID Confirmation')).toBeVisible()
 
     await page.getByRole('button', { name: 'Back', exact: true }).click()
-    await page.getByLabel('Search or filter').click()
-    await page.getByPlaceholder('Search name, DID, role, tag, status...').fill('assistant')
+    // Back on the list the search may still be open with what was typed.
+    await expect(page.getByText('Internal Entities', { exact: true })).toBeVisible()
+    if (!(await search.isVisible())) await page.getByTestId('mobile-header-search-button').click()
+    await search.fill('assistant')
     await page.getByRole('button', { name: /BuckyOS Assistant/ }).click()
     await page.getByRole('button', { name: 'View Agent sessions', exact: true }).click()
     const hub = page.getByTestId('owner-banner')
@@ -140,7 +144,9 @@ test.describe('Users & Agents mobile panel', () => {
     await expect(page.getByTestId('session-details').getByRole('button', { name: 'Manage session', exact: true })).toBeDisabled()
     await page.screenshot({ path: 'test-results/messagehub-mobile-embedded-observer.png' })
     await page.getByRole('button', { name: 'Return to my messages', exact: true }).click()
-    await page.getByRole('button', { name: 'Entity details: Alice Chen' }).click()
+    // On a phone the conversation's entity details are in the title row's "more" menu.
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Entity details' }).click()
     await page.getByLabel('Allow manual sessions with this entity').selectOption('allow')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await page.getByRole('button', { name: 'Close', exact: true }).last().click()
@@ -157,13 +163,75 @@ test.describe('Users & Agents mobile panel', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
 
-    const overflow = await page.evaluate(() => ({
-      horizontal: document.documentElement.scrollWidth > window.innerWidth,
-      vertical: document.documentElement.scrollHeight > window.innerHeight,
-    }))
+    // The phone home scrolls the document (its pages run down it); with an App open it is locked, and the App's
+    // layer is exactly the viewport.
+    const overflow = await page.evaluate(() => {
+      const layer = document.querySelector('[data-window-id]')!.getBoundingClientRect()
+      return {
+        horizontal: document.documentElement.scrollWidth > window.innerWidth,
+        vertical: layer.top < 0 || layer.bottom > window.innerHeight,
+        scrollable: getComputedStyle(document.documentElement).overflow !== 'hidden',
+      }
+    })
     expect(overflow.horizontal).toBeFalsy()
     expect(overflow.vertical).toBeFalsy()
+    expect(overflow.scrollable).toBeFalsy()
     expect(consoleErrors).toEqual([])
+  })
+})
+
+/** The phone's one title row is the shell's: nothing of the App's own above its content, which starts below the row. */
+async function expectOneTitleRow(page: Page, first: Locator) {
+  const header = page.getByTestId('mobile-app-header')
+  await expect(header).toHaveCount(1)
+  await expect(header).toHaveAttribute('data-kind', 'immersive')
+  await expect(page.locator('[data-window-content]').locator('header, [role=banner]')).toHaveCount(0)
+  await expect(first).toBeVisible()
+  await expect.poll(async () => {
+    const row = (await header.boundingBox())!
+    return (await first.boundingBox())!.y - (row.y + row.height)
+  }).toBeGreaterThanOrEqual(0)
+}
+
+test.describe('Users & Agents: the phone title row', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('the search and the add actions are the row’s; the list and a page start below it', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-users-agents').click()
+    const content = page.locator('[data-window-content]')
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Users & Agents')
+    // No section bar of the App's own: its search and add buttons are gone from the content.
+    await expect(content.getByRole('button', { name: 'Search or filter' })).toHaveCount(0)
+    await expect(content.getByTestId('users-agents-add-agent')).toHaveCount(0)
+    await expect(content.getByRole('button', { name: 'Add User' })).toHaveCount(0)
+    await expectOneTitleRow(page, content.getByTestId('users-agents-internal-label'))
+    expect(await content.getByTestId('users-agents-mobile-home').evaluate((element) => element.scrollTop)).toBe(0)
+
+    // The filters stay in the content; the search is the row's.
+    await content.getByTestId('users-agents-filters').getByRole('button', { name: 'Agent', exact: true }).click()
+    await expect(content.getByRole('button', { name: /BuckyOS Assistant/ })).toBeVisible()
+    await expect(content.getByRole('button', { name: /Carol/ })).toHaveCount(0)
+    await content.getByTestId('users-agents-filters').getByRole('button', { name: 'All', exact: true }).click()
+    await page.getByTestId('mobile-header-search-button').click()
+    await page.getByRole('searchbox', { name: 'Search name, DID, role, tag, status...' }).fill('carol')
+    await expect(content.getByRole('button', { name: /Carol/ })).toBeVisible()
+    await expect(content.getByRole('button', { name: /Bob/ })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(content.getByRole('button', { name: /Bob/ })).toBeVisible()
+
+    // Add Agent and Add User are in the "more" menu.
+    await page.getByTestId('mobile-header-more').click()
+    await expect(page.getByRole('menuitem', { name: 'Add Agent', exact: true })).toBeVisible()
+    await page.getByRole('menuitem', { name: 'Add User', exact: true }).click()
+    await expect(content.getByText('New Local User')).toBeVisible()
+    await expectOneTitleRow(page, content.locator('form').first())
+    await page.getByTestId('mobile-header-back').click()
+
+    // A page of one entity.
+    await content.getByRole('button', { name: /Bob/ }).click()
+    await expect(page.getByTestId('mobile-header-back')).toBeVisible()
+    await expectOneTitleRow(page, content.locator('main > div > *').first())
   })
 })
 

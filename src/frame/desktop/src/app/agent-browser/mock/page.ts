@@ -6,7 +6,7 @@ import type { SelectOption, Viewport } from '../api/types'
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
-export const MOCK_PAGE_HEIGHT = 2400
+export const MOCK_PAGE_HEIGHT = 3200
 export const MOCK_OPTIONS = ['Apple', 'Banana', 'Cherry', 'Durian']
 
 export type MockElement = 'input' | 'select' | 'alert' | 'confirm' | 'prompt' | 'upload' | 'download' | 'location' | 'newTab' | 'signIn'

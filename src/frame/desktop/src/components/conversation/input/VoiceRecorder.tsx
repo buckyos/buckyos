@@ -202,7 +202,8 @@ const levelOf = (value: number | undefined) => Math.min(1, (value ?? 0) * 5)
  * records hands-free: the button then sends and the bin discards. Escape
  * discards in either mode.
  */
-export function VoiceRecorder({ onSend, onActiveChange }: { onSend: (file: File, voice: VoiceNote) => void; onActiveChange: (active: boolean) => void }) {
+/** `floating`: the button is a glass circle of its own beside the input (a phone's floating composer). */
+export function VoiceRecorder({ onSend, onActiveChange, floating = false }: { onSend: (file: File, voice: VoiceNote) => void; onActiveChange: (active: boolean) => void; floating?: boolean }) {
   const { t } = useI18n()
   const [locked, setLocked] = useState(false)
   const [drag, setDrag] = useState({ dx: 0, dy: 0 })
@@ -346,7 +347,7 @@ export function VoiceRecorder({ onSend, onActiveChange }: { onSend: (file: File,
         {errorText ? <p role="alert" className="mh-voice-error" data-testid="voice-error">{errorText}</p> : null}
         <button
           type="button"
-          className="flex min-h-11 min-w-11 select-none items-center justify-center"
+          className={floating ? 'mh-composer-circle mobile-glass select-none' : 'flex min-h-11 min-w-11 select-none items-center justify-center'}
           style={{ touchAction: 'none', WebkitTouchCallout: 'none' }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}

@@ -2213,7 +2213,6 @@ const text: Record<string, string> = {
   // home
   'aiworkspace.home.search': '搜尋',
   'aiworkspace.home.searchPlaceholder': '搜尋標題、課件名稱',
-  'aiworkspace.home.searchClose': '關閉搜尋',
   'aiworkspace.home.filter': '篩選與排序',
   'aiworkspace.home.import': '匯入…',
   'aiworkspace.home.categories': '分類',

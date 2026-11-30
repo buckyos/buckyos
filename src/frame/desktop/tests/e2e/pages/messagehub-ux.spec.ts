@@ -4,6 +4,7 @@ import { closeSessionList, openNewSession, openSessionDetails } from '../fixture
 /**
  * Group sender pictures and profiles, the conversation header (search and the
  * ⋮ session menu), the list's "New chat" and the session list's "New Session".
+ * On a phone the host's title row has the peer's name and the menu.
  */
 
 declare global {
@@ -21,7 +22,15 @@ const TEAM_SESSION = 'session-team-1'
 async function openHub(page: Page, entityId: string) {
   await page.route('https://upload.wikimedia.org/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>' }))
   await page.goto(`/messagehub?entityId=${encodeURIComponent(entityId)}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
+}
+
+/** The conversation's ⋮ menu: its own on the desktop, the title row's on a phone. */
+async function openSessionMenu(page: Page, phone: boolean) {
+  await page.getByTestId(phone ? 'mobile-header-more' : 'session-menu').click()
+  const menu = page.getByRole('menu', { name: phone ? 'App menu' : 'Session menu' })
+  await expect(menu).toBeVisible()
+  return menu
 }
 
 const row = (page: Page, text: string) => page.locator('.mh-row', { hasText: text })
@@ -92,14 +101,17 @@ test('phone: a sender\'s picture opens their profile as a details page', async (
   const box = await profile.boundingBox()
   expect(Math.round(box!.width)).toBe(390)
   await page.screenshot({ path: 'test-results/messagehub-profile-phone.png' })
-  await profile.getByRole('button', { name: 'Close', exact: true }).click()
+  // The page sits below the title row; the title row's Back closes it.
+  const titleRow = (await page.getByTestId('mobile-app-header').boundingBox())!
+  expect(box!.y).toBeGreaterThanOrEqual(titleRow.y + titleRow.height - 1)
+  await page.getByTestId('mobile-header-back').click()
   await expect(profile).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Entity details: Product Team' })).toBeVisible()
+  await expect(page.getByTestId('mobile-header-title')).toHaveText('Product Team')
 
   await row(page, 'Sprint review at 3pm today').getByTestId('message-avatar').click()
   await profile.getByTestId('entity-info-message').click()
   await expect(profile).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Entity details: Bob Zhang' })).toBeVisible()
+  await expect(page.getByTestId('mobile-header-title')).toHaveText('Bob Zhang')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
@@ -108,63 +120,77 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 860 })
     await openHub(page, ALICE)
     const sessionId = await page.evaluate(({ context, alice }) => window.__messageHubMock.defaultSession(context, alice)!.id, { context: OWN, alice: ALICE })
-    const identity = page.getByTestId('conversation-identity')
-    const [avatar, name, title] = await Promise.all([
-      identity.getByTestId('hub-avatar').filter({ visible: true }).boundingBox(),
-      identity.getByText('Alice Chen', { exact: true }).filter({ visible: true }).boundingBox(),
-      identity.getByText('Direct Message', { exact: true }).filter({ visible: true }).boundingBox(),
-    ])
-    expect(Math.abs(name!.x - title!.x)).toBeLessThanOrEqual(1)
-    expect(title!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1)
-    expect(avatar!.x + avatar!.width).toBeLessThan(name!.x)
-    expect(avatar!.y).toBeLessThanOrEqual(name!.y + 2)
-    expect(avatar!.y + avatar!.height).toBeGreaterThanOrEqual(title!.y + title!.height - 2)
+    const phone = width < 769
+    if (!phone) {
+      const identity = page.getByTestId('conversation-identity')
+      const [avatar, name, title] = await Promise.all([
+        identity.getByTestId('hub-avatar').filter({ visible: true }).boundingBox(),
+        identity.getByText('Alice Chen', { exact: true }).filter({ visible: true }).boundingBox(),
+        identity.getByText('Direct Message', { exact: true }).filter({ visible: true }).boundingBox(),
+      ])
+      expect(Math.abs(name!.x - title!.x)).toBeLessThanOrEqual(1)
+      expect(title!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1)
+      expect(avatar!.x + avatar!.width).toBeLessThan(name!.x)
+      expect(avatar!.y).toBeLessThanOrEqual(name!.y + 2)
+      expect(avatar!.y + avatar!.height).toBeGreaterThanOrEqual(title!.y + title!.height - 2)
+    }
     await expect(page.getByRole('button', { name: 'New Session', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
+    const item = (name: string) => page.getByRole('menuitem', { name, exact: true })
 
-    await page.getByRole('button', { name: 'Session menu', exact: true }).click()
-    const menu = page.getByRole('menu', { name: 'Session menu' })
-    await expect(menu.getByRole('menuitem')).toHaveText(['Edit info', 'Mute', 'Clear history'])
+    const menu = await openSessionMenu(page, phone)
+    await expect(menu.getByRole('menuitem')).toHaveText([...(phone ? ['Entity details'] : []), 'Edit info', 'Mute', 'Clear history'])
     await page.screenshot({ path: `test-results/messagehub-session-menu-${width}.png` })
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Session menu', exact: true })).toBeFocused()
+    if (!phone) await expect(page.getByRole('button', { name: 'Session menu', exact: true })).toBeFocused()
 
-    const details = await openSessionDetails(page)
-    await expect(details.getByLabel('Personal display title')).toBeVisible()
-    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    if (phone) {
+      await (await openSessionMenu(page, true)).getByRole('menuitem', { name: 'Edit info' }).click()
+      const details = page.getByTestId('session-details')
+      await expect(details.getByLabel('Personal display title')).toBeVisible()
+      await page.getByTestId('mobile-header-back').click()
+      await expect(details).toHaveCount(0)
+    } else {
+      const details = await openSessionDetails(page)
+      await expect(details.getByLabel('Personal display title')).toBeVisible()
+      await details.getByRole('button', { name: 'Close', exact: true }).click()
+    }
 
-    await page.getByTestId('session-menu').click()
-    await page.getByTestId('session-menu-mute').click()
-    await expect(page.getByTestId('session-muted').filter({ visible: true })).toHaveCount(1)
+    // Muted shows beside the name, or after the status in the title row's subtitle.
+    const mutedMark = phone ? page.getByTestId('mobile-header-subtitle').filter({ hasText: /· Muted$/ }) : page.getByTestId('session-muted').filter({ visible: true })
+    await openSessionMenu(page, phone)
+    await item('Mute').click()
+    await expect(mutedMark).toHaveCount(1)
     expect(await page.evaluate(({ context, id }) => window.__messageHubMock.preferences(context, id).muted, { context: OWN, id: sessionId })).toBe(true)
-    await page.getByTestId('session-menu').click()
-    await expect(page.getByTestId('session-menu-mute')).toHaveText('Unmute')
-    await page.getByTestId('session-menu-mute').click()
-    await expect(page.getByTestId('session-muted')).toHaveCount(0)
+    await openSessionMenu(page, phone)
+    await item('Unmute').click()
+    await expect(mutedMark).toHaveCount(0)
     expect(await page.evaluate(({ context, id }) => window.__messageHubMock.preferences(context, id).muted, { context: OWN, id: sessionId })).toBe(false)
 
     const history = page.getByTestId('conversation-history')
     const before = Number(await history.getAttribute('data-raw-count'))
     expect(before).toBeGreaterThan(0)
-    await page.getByTestId('session-menu').click()
-    await page.getByTestId('session-menu-clear-history').click()
+    await openSessionMenu(page, phone)
+    await item('Clear history').click()
     const confirm = page.getByRole('dialog', { name: 'Clear history' })
     await expect(confirm).toContainText('cannot be restored')
     await page.screenshot({ path: `test-results/messagehub-clear-history-${width}.png` })
     await confirm.getByRole('button', { name: 'Cancel' }).click()
     await expect(history).toHaveAttribute('data-raw-count', String(before))
 
-    await page.getByTestId('session-menu').click()
-    await page.getByTestId('session-menu-clear-history').click()
+    await openSessionMenu(page, phone)
+    await item('Clear history').click()
     await confirm.getByRole('button', { name: 'Clear history', exact: true }).click()
     await expect(confirm).toHaveCount(0)
     await expect(history).toHaveAttribute('data-raw-count', '0')
     // The session and its entity stay; only the history is gone, and the entry has nothing left to clear.
-    await expect(page.getByRole('button', { name: 'Entity details: Alice Chen' })).toBeVisible()
+    await expect(phone ? page.getByTestId('mobile-header-title') : page.getByRole('button', { name: 'Entity details: Alice Chen' }).getByText('Alice Chen', { exact: true })).toHaveText('Alice Chen')
     expect(await page.evaluate(({ context, id }) => window.__messageHubMock.sessions(context).some(session => session.id === id), { context: OWN, id: sessionId })).toBe(true)
-    await page.getByTestId('session-menu').click()
-    await expect(page.getByTestId('session-menu-clear-history')).toBeDisabled()
+    await openSessionMenu(page, phone)
+    // The title row's menu leaves out what cannot be done.
+    if (phone) await expect(item('Clear history')).toHaveCount(0)
+    else await expect(page.getByTestId('session-menu-clear-history')).toBeDisabled()
     await page.keyboard.press('Escape')
 
     await page.locator('textarea').fill('A fresh start')
@@ -172,7 +198,7 @@ for (const width of [1280, 390]) {
     await expect(history).toHaveAttribute('data-raw-count', '1')
     await expect(history.getByTestId('delivery-status')).toHaveAttribute('data-status', 'sent')
     await page.reload()
-    await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
     await expect(history).toHaveAttribute('data-raw-count', '1')
     await expect(history.getByText('A fresh start', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
@@ -243,7 +269,7 @@ for (const width of [1280, 390]) {
     await input.press('Escape')
     await expect(bar).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeFocused()
-    await expect(page.getByRole('button', { name: 'Session menu', exact: true })).toBeVisible()
+    await expect(width < 769 ? page.getByTestId('mobile-header-more') : page.getByRole('button', { name: 'Session menu', exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 }
@@ -297,8 +323,8 @@ test('New chat filters entities fuzzily as you type, keeps one selected and open
 test('phone: New chat picks by tap and opens the conversation', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 })
   await openHub(page, ALICE)
-  await page.getByRole('button', { name: 'Back to conversation list', exact: true }).click()
-  await page.getByTestId('hub-create-menu').click()
+  await page.getByTestId('mobile-header-back').click()
+  await page.getByTestId('mobile-header-more').click()
   await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'New chat' })
   await dialog.getByTestId('new-chat-search').fill('team')
@@ -307,7 +333,7 @@ test('phone: New chat picks by tap and opens the conversation', async ({ page })
   await page.screenshot({ path: 'test-results/messagehub-new-chat-phone.png' })
   await dialog.getByRole('button', { name: 'Open', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Entity details: Product Team' })).toBeVisible()
+  await expect(page.getByTestId('mobile-header-title')).toHaveText('Product Team')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 

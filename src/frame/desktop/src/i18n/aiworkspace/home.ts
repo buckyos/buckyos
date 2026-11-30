@@ -4,7 +4,6 @@
 export const en: Record<string, string> = {
   'aiworkspace.home.search': 'Search',
   'aiworkspace.home.searchPlaceholder': 'Search titles and courseware',
-  'aiworkspace.home.searchClose': 'Close search',
   'aiworkspace.home.filter': 'Filters and sorting',
   'aiworkspace.home.import': 'Import…',
   'aiworkspace.home.categories': 'Categories',
@@ -86,7 +85,6 @@ export const en: Record<string, string> = {
 export const zh: Record<string, string> = {
   'aiworkspace.home.search': '搜索',
   'aiworkspace.home.searchPlaceholder': '搜索标题、课件名',
-  'aiworkspace.home.searchClose': '关闭搜索',
   'aiworkspace.home.filter': '过滤和排序',
   'aiworkspace.home.import': '导入…',
   'aiworkspace.home.categories': '分类',

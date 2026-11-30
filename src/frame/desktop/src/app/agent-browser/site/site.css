@@ -68,13 +68,9 @@
 .ab-remove-gardens { margin: 0 8px 6px; padding: 10px 12px; border-radius: 10px; background: var(--ab-wash); font-size: 13px; line-height: 1.5; }
 .ab-remove-gardens ul { margin-top: 4px; padding-left: 18px; list-style: disc; }
 
-/* Reflow beside the address, and what it offers */
+/* Reflow beside the address (a desktop; on a phone it is in the title row's menu), and what it offers */
 .ab-button.ab-reflow-button { min-height: 40px; padding: 0 12px; border-color: transparent; background: color-mix(in srgb, var(--cp-accent) 12%, transparent); color: var(--cp-accent); font-weight: 600; }
 .ab-button.ab-reflow-button:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-accent) 20%, transparent); }
-@media (max-width: 768px) {
-  .ab-button.ab-reflow-button { width: 40px; padding: 0; }
-  .ab-reflow-button-label { display: none; }
-}
 .ab-list-item.ab-choice { align-items: flex-start; min-height: 60px; padding: 10px; }
 .ab-choice svg { flex: none; margin-top: 2px; color: var(--cp-muted); }
 .ab-choice[data-first='true'] { background: color-mix(in srgb, var(--cp-accent) 10%, transparent); }

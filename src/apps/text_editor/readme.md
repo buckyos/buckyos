@@ -1015,7 +1015,8 @@ macOS 上非保留键用 `⌘` 替代 `Ctrl`；`⌥` 组合在 macOS 输入时�
 ### 9.13 主题、语言与移动端
 
 - 主题与语言优先取 `frame.init`，独立标签页取 `prefers-color-scheme` 与 `navigator.language`；P0 提供 en 与 zh-CN。
-- 移动端（`formFactor: "mobile"` 或窄屏）：导航区变为抽屉，不显示分屏，标签栏横向滚动；`frame.back` 依次关闭查找面板 → 关闭抽屉 → 回复 `handled:false`（由 Shell 关闭窗口，经关闭守卫）。
+- 手机由宿主判定（`frame.init.formFactor === "mobile"`，不看页面宽度）。手机宿主画唯一的标题行（AppDoc 声明 `window.mobile_header: "standard"`），编辑器不画自己的标签条和 ☰，改经 `frame.setHeader` 给出：标题 = 当前文件名，副标题 = 所在目录；`menu` = ☰ 菜单的全部动作（含新建）；列表按钮 = 侧栏开关（事件 `list`）；`second_row: { kind: "tabs" }` = 当前组打开的文件（事件 `item` 切换）。`window.setTitle` 照发，供桌面窗口用。导航区是抽屉，只显示当前组；状态脚注保留；页面顶部与脚注底部按 `--buckyos-inset-top` / `--buckyos-inset-bottom` 留白；当前组的滚动容器经 `observeScroll` 报给宿主。
+- 窄屏（≤719px）只影响排版：没有宿主或宿主是桌面时仍显示标签条，导航区同样变为抽屉。`frame.back` 依次关闭查找面板 → 关闭面板 → 关闭抽屉 → 回复 `handled:false`（由 Shell 关闭窗口，经关闭守卫）。
 - 无障碍：所有动作可用键盘完成；标签、文件列表、大纲有正确的 ARIA 角色；状态变化（保存成功、冲突、已存入恢复区）通过 `aria-live` 播报。
 
 ### 9.14 状态栏

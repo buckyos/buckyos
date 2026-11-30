@@ -995,8 +995,11 @@ export class DesktopUIStore {
    * The layout as shown, with `item` on the page it is added on: in the free spot nearest the cell asked for, else
    * after the page's items (on a later page when this one is full).
    */
-  private positionsWithNewItem(item: LayoutItem, placement: DesktopPlacement | undefined): LayoutState | undefined {
-    const shown = this.snapshot.resolvedLayout ?? this.snapshot.layoutState
+  private positionsWithNewItem(
+    item: LayoutItem,
+    placement: DesktopPlacement | undefined,
+    shown: LayoutState | null = this.snapshot.resolvedLayout ?? this.snapshot.layoutState,
+  ): LayoutState | undefined {
     if (!placement || !shown || shown.pages.length === 0) return undefined
     const pageIndex = clamp(placement.pageIndex, 0, shown.pages.length - 1)
     const { gridCols: cols, gridRows: rows } = this.snapshot.runtime
@@ -1607,6 +1610,24 @@ export class DesktopUIStore {
     this.persistLayout()
   }
 
+  /**
+   * A tile dropped on another page (the phone's launcher scrolls through all pages): into the free spot nearest the
+   * cell under the pointer there, else after that page's items.
+   */
+  moveItemToPage(itemId: string, placement: DesktopPlacement) {
+    const { layoutState, resolvedLayout } = this.snapshot
+    if (!layoutState || !resolvedLayout) return
+    const from = resolvedLayout.pages.findIndex((page) => page.items.some((item) => item.id === itemId))
+    if (from < 0 || from === placement.pageIndex) return
+    const item = resolvedLayout.pages[from].items.find((entry) => entry.id === itemId)
+    if (!item) return
+    const without = { ...resolvedLayout, pages: resolvedLayout.pages.map((page) => ({ ...page, items: page.items.filter((entry) => entry.id !== itemId) })) }
+    const next = this.positionsWithNewItem(item, placement, without)
+    if (!next) return
+    this.update({ layoutState: { ...layoutState, pages: next.pages }, runtime: { contextMenu: null, resizingItemId: null } })
+    this.persistLayout()
+  }
+
   moveItemBetweenPages(itemId: string, direction: -1 | 1) {
     const { layoutState, resolvedLayout, formFactor } = this.snapshot
     if (!layoutState || !resolvedLayout) return
@@ -2117,6 +2138,12 @@ export function useDesktopLayout() {
     layoutState: snap.layoutState,
     resolvedLayout: snap.resolvedLayout,
   }
+}
+
+/** Phone or desktop as the shell decided it (`max-width: 768px`): an app follows this, not a breakpoint of its own. */
+export function useFormFactor(): FormFactor {
+  const store = useDesktopUIStore()
+  return useSyncExternalStore(store.subscribe, () => store.getSnapshot().formFactor)
 }
 
 /** 运行时瞬态 */

@@ -1,13 +1,14 @@
-/* The App's frame, designed for a phone: the Agent and the mode on top, the address under them, the stage (the
- * reading of home mode, the screen, or the conversation), and the strip that says who operates. On a desktop
- * the top is one row — the Agent, the address, the mode, the tabs, the menu — unless the window is too narrow for
- * it. Before that: choosing one of the user's own Agents (D10). */
+/* The App's frame: the stage (the reading of home mode, the screen, or the conversation) and the strip that
+ * says who operates. On a phone the shell's title row carries the Agent, the mode and the address (`MobileChrome`).
+ * On a desktop the App's own top carries them: one row — the Agent, the address, the mode, the tabs, the menu —
+ * unless the window is too narrow for it, then the address goes under it. Before that: choosing one of the user's own
+ * Agents (D10). */
 
-import { useMediaQuery } from '@mui/material'
 import { EllipsisVertical, MonitorOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { openAgentSetup } from '../../agent-setup/launch'
 import { HubAvatar } from '../../messagehub/HubAvatar'
 import { useAppPath } from '../../pathContext'
@@ -27,6 +28,8 @@ import { browserUsable, canOperate } from '../store/store'
 import { AddressBar, TabsButton } from './AddressBar'
 import { BrowserDownload } from './BrowserDownload'
 import { HandoverBar } from './HandoverBar'
+import { MobileChrome } from './MobileChrome'
+import { useSafeBottomOverlap } from './safeBottom'
 import { MenuSheet, TabsSheet } from './sheets'
 
 function Message({ testId, title, detail, action }: { testId: string; title: string; detail?: string; action?: { label: string; onClick: () => void; testId: string } }) {
@@ -125,7 +128,7 @@ function BrowserFrame() {
   const usable = useAgentBrowser(browserUsable)
   const operable = useAgentBrowser(canOperate)
   const loading = useAgentBrowser((snapshot) => snapshot.state?.loading ?? false)
-  const desktop = useMediaQuery('(min-width: 769px)')
+  const mobile = useFormFactor() === 'mobile'
   const [roomy, setRoomy] = useState(true)
   const [sheet, setSheet] = useState<SheetName | null>(null)
   // Home is kept once it was shown, so what was being read is where it was after a look at the page or the conversation.
@@ -136,6 +139,8 @@ function BrowserFrame() {
     site.attach()
     return () => site.detach()
   }, [site])
+  const rootRef = useRef<HTMLDivElement>(null)
+  useSafeBottomOverlap(rootRef)
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const stage = stageRef.current
@@ -149,30 +154,32 @@ function BrowserFrame() {
   }, [store])
   const close = () => setSheet(null)
   const openTabs = () => setSheet('tabs')
-  const oneRow = desktop && roomy
-  const address = mode === 'chat' ? null : mode === 'home' ? <HomeAddressBar /> : <AddressBar onOpenTabs={oneRow ? undefined : openTabs} />
+  const oneRow = !mobile && roomy
+  const address = mobile || mode === 'chat' ? null : mode === 'home' ? <HomeAddressBar /> : <AddressBar onOpenTabs={oneRow ? undefined : openTabs} />
   return (
-    <div className="ab-root" data-testid="agent-browser" data-mode={mode} data-agent={agent?.agentId} data-operable={operable ? 'true' : 'false'}>
-      <div className="ab-top" data-layout={oneRow ? 'row' : 'stacked'} data-testid="ab-top">
-        <div className="ab-identity" title={agent ? t('agentBrowser.agent.browserOf', 'This is {{name}}’s browser', { name: agent.name }) : undefined} data-testid="ab-identity">
-          {agent ? <HubAvatar type="agent" name={agent.name} avatar={agent.avatar} size={24} /> : null}
-          <span className="ab-identity-name" data-testid="ab-agent-name">{agent?.name}</span>
+    <div ref={rootRef} className="ab-root" data-testid="agent-browser" data-form-factor={mobile ? 'mobile' : 'desktop'} data-mode={mode} data-agent={agent?.agentId} data-operable={operable ? 'true' : 'false'}>
+      {mobile ? <MobileChrome onOpenSheet={setSheet} /> : (
+        <div className="ab-top" data-layout={oneRow ? 'row' : 'stacked'} data-testid="ab-top">
+          <div className="ab-identity" title={agent ? t('agentBrowser.agent.browserOf', 'This is {{name}}’s browser', { name: agent.name }) : undefined} data-testid="ab-identity">
+            {agent ? <HubAvatar type="agent" name={agent.name} avatar={agent.avatar} size={24} /> : null}
+            <span className="ab-identity-name" data-testid="ab-agent-name">{agent?.name}</span>
+          </div>
+          {oneRow ? address ?? <span className="ab-top-fill" aria-hidden /> : null}
+          <div className="ab-modes" role="tablist" aria-label={t('agentBrowser.mode.label', 'View')}>
+            {browserModes.map((item) => (
+              <button key={item} type="button" role="tab" aria-selected={mode === item} className="ab-mode" data-testid={`ab-mode-${item}`} onClick={() => store.setMode(item)}>
+                {t(`agentBrowser.mode.${item}`, item)}
+              </button>
+            ))}
+          </div>
+          {/* The tabs are the original page's; in the other modes their place stays, so the mode buttons do not move. */}
+          {oneRow ? mode === 'page' ? <TabsButton onOpen={openTabs} /> : <span className="ab-tabs-slot" aria-hidden /> : null}
+          <button type="button" className="ab-icon-button" aria-label={t('agentBrowser.menu.title', 'Browser settings')} aria-haspopup="dialog" data-testid="ab-menu-button" onClick={() => setSheet('menu')}><EllipsisVertical size={18} aria-hidden /></button>
         </div>
-        {oneRow ? address ?? <span className="ab-top-fill" aria-hidden /> : null}
-        <div className="ab-modes" role="tablist" aria-label={t('agentBrowser.mode.label', 'View')}>
-          {browserModes.map((item) => (
-            <button key={item} type="button" role="tab" aria-selected={mode === item} className="ab-mode" data-testid={`ab-mode-${item}`} onClick={() => store.setMode(item)}>
-              {t(`agentBrowser.mode.${item}`, item)}
-            </button>
-          ))}
-        </div>
-        {/* The tabs are the original page's; in the other modes their place stays, so the mode buttons do not move. */}
-        {oneRow ? mode === 'page' ? <TabsButton onOpen={openTabs} /> : <span className="ab-tabs-slot" aria-hidden /> : null}
-        <button type="button" className="ab-icon-button" aria-label={t('agentBrowser.menu.title', 'Browser settings')} aria-haspopup="dialog" data-testid="ab-menu-button" onClick={() => setSheet('menu')}><EllipsisVertical size={18} aria-hidden /></button>
-      </div>
+      )}
       {oneRow ? null : address}
-      <div className="ab-progress" data-active={loading && mode === 'page' ? 'true' : 'false'} aria-hidden />
-      <div ref={stageRef} className="ab-stage" data-testid="ab-stage" role="tabpanel">
+      {mobile ? null : <div className="ab-progress" data-active={loading && mode === 'page' ? 'true' : 'false'} aria-hidden />}
+      <div ref={stageRef} className="ab-stage" data-testid="ab-stage" role={mobile ? undefined : 'tabpanel'}>
         {homeSeen ? <HomePanel hidden={mode !== 'home'} /> : null}
         {mode === 'home' ? null : mode === 'chat' ? <ConversationPanel /> : usable ? <ScreenView /> : <Unavailable />}
         {usable && mode !== 'home' ? <RequestLayer /> : null}

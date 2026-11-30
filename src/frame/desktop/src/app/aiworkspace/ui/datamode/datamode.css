@@ -159,7 +159,7 @@
 
 /* the phone (§5.6): one column, rows of 48 px with their ⋯, the editor full screen */
 .aiws-dm.is-phone { height: 100%; }
-.aiws-dm-phone-bar { flex: none; display: flex; align-items: center; gap: 4px; padding: max(4px, env(safe-area-inset-top)) 6px 4px; border-bottom: 1px solid var(--cp-border); background: var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-dm-phone-bar { flex: none; display: flex; align-items: center; gap: 4px; padding: max(4px, var(--aiws-inset-top)) 6px 4px; border-bottom: 1px solid var(--cp-border); background: var(--cp-surface-opaque, var(--cp-surface)); }
 .aiws-dm-phone-title { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
 .aiws-dm-phone-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-root .aiws-dm-phone-count span { display: inline-flex; min-width: 22px; height: 22px; align-items: center; justify-content: center; border: 2px solid currentColor; border-radius: 6px; font-size: 12px; font-weight: 600; }
@@ -170,11 +170,11 @@
 .aiws-root .aiws-dm.is-phone .aiws-dm-search input:not([type='checkbox']) { padding: 10px 0; font-size: 16px; }
 .aiws-dm.is-phone .aiws-dm-search-row .aiws-tool { min-width: 44px; height: 44px; }
 .aiws-dm.is-phone .aiws-dm-tree-head .aiws-tool { min-width: 44px; height: 44px; }
-/* the tree's head is the phone's top bar */
-.aiws-dm.is-phone .aiws-dm-left .aiws-dm-tree-head { padding: max(4px, env(safe-area-inset-top)) 4px 2px; }
+/* the tree's head is the data mode's top bar, below the system's title row */
+.aiws-dm.is-phone .aiws-dm-left .aiws-dm-tree-head { padding: max(4px, var(--aiws-inset-top)) 4px 2px; }
 .aiws-dm.is-phone .aiws-dm-detail { padding: 8px 12px 24px; }
 .aiws-dm.is-phone .aiws-dm-detail.is-bare { padding: 0; }
-.aiws-dm.is-phone .aiws-status-row.is-bar { padding-bottom: max(3px, env(safe-area-inset-bottom)); }
+.aiws-dm.is-phone .aiws-status-row.is-bar { padding-bottom: max(3px, var(--aiws-inset-bottom)); }
 /* a phone's status bar is narrow: the Workspace's icon and name only */
 .aiws-dm.is-phone .aiws-dm-ws-more { display: none; }
 @media (pointer: coarse) {

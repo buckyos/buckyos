@@ -8,6 +8,7 @@ import { useContactEditPermission, useUserGroupNames } from '../../../components
 import { parseUserGroupRef } from '../../../api/user_type'
 import type { CollectionSections, CollectionSummary, MyNetworkView } from '../datamodel/types'
 import { NavItem } from './CollectionCard'
+import { useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 
 export interface NavCounts {
   contacts?: number
@@ -36,6 +37,7 @@ export function NavSidebar({
   onJoinGroup,
   onCreateCollection,
   wide = false,
+  scrollRef,
 }: {
   view: MyNetworkView | null
   counts: NavCounts
@@ -44,11 +46,22 @@ export function NavSidebar({
   onAddFriend: () => void
   onJoinGroup: () => void
   onCreateCollection: () => void
+  /** The phone's root page: the App's name and its actions are the title row's, and the page starts below it. */
   wide?: boolean
+  scrollRef?: (element: HTMLElement | null) => void
 }) {
   const { t } = useI18n()
   const canEditContacts = useContactEditPermission()
   const groupNames = useUserGroupNames()
+  useWindowMenu(wide ? [
+    ...(canEditContacts ? [{ id: 'add-friend', label: t('myNetwork.addFriend'), icon: 'add' }] : []),
+    { id: 'join-group', label: t('myNetwork.joinGroup'), icon: 'add' },
+    ...(canEditContacts ? [{ id: 'create-collection', label: t('myNetwork.collection.create'), icon: 'folder-plus' }] : []),
+  ] : [], (id) => {
+    if (id === 'add-friend') onAddFriend()
+    else if (id === 'join-group') onJoinGroup()
+    else if (id === 'create-collection') onCreateCollection()
+  })
   const item = (target: MyNetworkView, icon: React.ReactNode, label: string, extra: { count?: number; badge?: number; hint?: string; testId?: string } = {}) => (
     <NavItem key={target.kind === 'collection' ? `c:${target.tag}` : target.kind} icon={icon} label={label} active={view ? sameView(view, target) : false} onClick={() => onSelect(target)} {...extra} />
   )
@@ -61,12 +74,17 @@ export function NavSidebar({
 
   return (
     <nav
+      ref={scrollRef}
       aria-label={t('myNetwork.nav')}
       className={`desktop-scrollbar flex h-full shrink-0 flex-col overflow-y-auto ${wide ? 'w-full' : 'w-64'}`}
-      style={wide ? undefined : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }}
+      style={wide ? { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }}
       data-testid="my-network-nav"
     >
-      <div className="px-3 pb-2 pt-3">
+      {wide ? (
+        !canEditContacts ? (
+          <p className="px-4 pb-2 text-[11px] leading-4 text-[color:var(--cp-muted)]" data-testid="my-network-nav-read-only">{t('myNetwork.readOnly.nav')}</p>
+        ) : null
+      ) : <div className="px-3 pb-2 pt-3">
         <div className="font-display text-base font-semibold text-[color:var(--cp-text)]">{t('apps.myNetwork', 'My Network')}</div>
         <div className={`mt-3 grid gap-2 ${canEditContacts ? 'grid-cols-2' : 'grid-cols-1'}`}>
           {canEditContacts ? (
@@ -81,7 +99,7 @@ export function NavSidebar({
         {!canEditContacts ? (
           <p className="mt-2 text-[11px] leading-4 text-[color:var(--cp-muted)]" data-testid="my-network-nav-read-only">{t('myNetwork.readOnly.nav')}</p>
         ) : null}
-      </div>
+      </div>}
 
       <div className="space-y-0.5 px-2">
         {item({ kind: 'home' }, <Home size={14} />, t('myNetwork.view.home'), { testId: 'nav-home' })}

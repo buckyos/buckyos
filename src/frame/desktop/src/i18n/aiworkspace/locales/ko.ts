@@ -2213,7 +2213,6 @@ const text: Record<string, string> = {
   // home
   'aiworkspace.home.search': '검색',
   'aiworkspace.home.searchPlaceholder': '제목 및 강의 자료 검색',
-  'aiworkspace.home.searchClose': '검색 닫기',
   'aiworkspace.home.filter': '필터 및 정렬',
   'aiworkspace.home.import': '가져오기…',
   'aiworkspace.home.categories': '카테고리',

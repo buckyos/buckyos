@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   Bell,
   BellOff,
   Eraser,
@@ -9,8 +8,9 @@ import {
   MoreVertical,
   Pencil,
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { notifyCategoryFromSessionId } from 'buckyos'
+import { useAppScrollContainer, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { ConversationSurface, type ConversationHeaderControls } from '../../components/conversation/ConversationSurface'
 import type { ConversationHostActions } from '../../components/conversation/messageActions'
@@ -22,6 +22,7 @@ import { useMessageHubConversationSource } from './conversationSource'
 import { RequestBanner } from './RelationPanel'
 import { HubAvatar } from './HubAvatar'
 import { HeaderMenu, type HeaderMenuItem } from './EntityListHeader'
+import { INSET_TOP, useHubWindowMenu, useInsetBottom } from './phoneChrome'
 
 interface ConversationViewProps extends ConversationHostActions {
   entity: Entity
@@ -30,7 +31,6 @@ interface ConversationViewProps extends ConversationHostActions {
   /** The write confirmation of a tunnel session, and whether the session's binding is confirmed. */
   confirmation?: string
   confirmed?: boolean
-  onBack: () => void
   onOpenSessionSidebar: () => void
   onOpenDetails: () => void
   title?: string
@@ -65,16 +65,21 @@ interface ConversationViewProps extends ConversationHostActions {
   agentPanel?: { open: boolean; onToggle: () => void }
   /** Why nothing may be sent right now, in words (the conversation is being archived). */
   sendBlockedReason?: string
+  /** The phone's layout: no header of its own; the peer, the session list button, the menu and the notification
+   * filters go to the host's title row (TODO.md T4.2). */
+  phone?: boolean
+  /** A details page lies over the conversation (phone): the title row keeps only the peer's name. */
+  covered?: boolean
 }
 
-/** MessageHub's conversation: its header (entity, sessions, search, Agent panel, ⋮ menu) around the conversation component. */
+/** MessageHub's conversation: its header (entity, sessions, search, Agent panel, ⋮ menu) around the conversation
+ * component; on a phone the host's title row in place of the header. */
 export function ConversationView({
   entity,
   session,
   context,
   confirmation,
   confirmed,
-  onBack,
   onOpenSessionSidebar,
   onOpenDetails,
   title = session?.title ?? '', onOpenSessionDetails, creationReason, muted = false, onToggleMute, onClearHistory, defaultSessionPending = false, defaultSessionError, onRetryDefaultSession, commands,
@@ -89,6 +94,8 @@ export function ConversationView({
   onForward,
   onOpenEntity,
   onOpenProfile,
+  phone = false,
+  covered = false,
 }: ConversationViewProps) {
   const { t } = useI18n()
   const store = useMessageHubStore()
@@ -110,56 +117,70 @@ export function ConversationView({
     ...(onClearHistory && !notifyCategory ? [{ key: 'clear-history', label: t('messagehub.sessionMenu.clearHistory'), icon: <Eraser size={16} />, onSelect: onClearHistory, disabled: !isOwner || source.reader.totalCount === 0, danger: true, testId: 'session-menu-clear-history' }] : []),
   ] : []
 
+  // A phone: the title row holds the peer's name and the first line of the status, the session list button and the
+  // menu; the title itself is not a button there, so the details (the Agent panel) open from the menu.
+  const insetBottom = useInsetBottom()
+  // The history lives in the shared surface and starts below the title row, so nothing runs under the row: the page
+  // itself, which does not scroll, is the main scroller, and the notification filters stay in place.
+  const pageRef = useRef<HTMLDivElement>(null)
+  useAppScrollContainer(phone ? pageRef : null)
+  useMobileHeader(!phone ? null : {
+    title: entity.name,
+    subtitle: covered ? null : [subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
+    list: covered ? null : { active: isSessionSidebarOpen },
+    search: null,
+    second_row: !covered && notifyCategory ? { kind: 'tabs', items: NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`), active: notifyFilter === value })) } : null,
+  }, (event) => {
+    if (event.kind === 'list') onOpenSessionSidebar()
+    else if (event.kind === 'item' && NOTIFY_FILTERS.some(value => value === event.id)) setNotifyFilter(event.id as NotifyFilter)
+  })
+  useHubWindowMenu(!phone || covered ? [] : [
+    // No icons: the title row has none for mute, and the entries stay aligned.
+    { key: 'details', label: t(agentPanel ? 'messagehub.agentPanel.toggle' : 'messagehub.entityDetails'), icon: null, onSelect: onOpenDetails },
+    ...menuItems,
+  ])
+
   const header = ({ searchButton }: ConversationHeaderControls) => (
         <div
-          className="flex items-center gap-1 px-2 py-1.5 flex-shrink-0 md:gap-2 md:px-3"
+          className="flex items-center gap-2 px-3 py-1.5 flex-shrink-0"
           style={{
             borderBottom: '1px solid var(--cp-border)',
             background: 'var(--cp-surface)',
           }}
         >
-          <button
-            onClick={onBack}
-            className="-ml-2 flex min-h-11 min-w-11 items-center justify-center rounded-lg md:hidden"
-            style={{ color: 'var(--cp-accent)' }}
-            type="button"
-            aria-label={t('messagehub.backToList')}
-            title={t('messagehub.backToList')}
-          >
-            <ArrowLeft size={20} />
-          </button>
-
           <button onClick={onOpenSessionSidebar} aria-label={t('messagehub.sessions')} title={otherSessionsUnread > 0 ? t('messagehub.otherSessionsUnread', '{{count}} unread in other sessions', { count: otherSessionsUnread }) : t('messagehub.sessions')} className="relative flex min-h-11 min-w-11 items-center justify-center" style={{ color: isSessionSidebarOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }} type="button"><Menu size={18} />{otherSessionsUnread > 0 && <span data-testid="other-sessions-unread" className="absolute right-0.5 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[color:var(--cp-accent)] px-1 text-[10px] font-semibold leading-none tabular-nums text-[color:var(--cp-surface-opaque)]">{otherSessionsUnread}</span>}</button>
           <div className="min-w-0 flex-1">
             <div className="relative flex min-h-11 min-w-0 flex-col justify-center" data-testid="conversation-identity">
-              {/* On phones the whole two-line title opens entity details. */}
-              <button onClick={onOpenDetails} className="flex min-h-11 min-w-0 flex-col justify-center pl-12 text-left md:min-h-0" type="button" aria-label={`${t('messagehub.entityDetails')}: ${entity.name}`} title={t('messagehub.entityDetails')}>
+              <button onClick={onOpenDetails} className="flex min-w-0 flex-col justify-center pl-12 text-left" type="button" aria-label={`${t('messagehub.entityDetails')}: ${entity.name}`} title={t('messagehub.entityDetails')}>
                 <span className="absolute left-0 top-1/2 flex -translate-y-1/2">
                   <HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={40} systemNotify={entity.systemNotify} />
                 </span>
-                <span className="flex max-w-full items-center gap-1.5"><span className="truncate text-base font-medium md:text-[15px]">{entity.name}</span>{mutedMark}</span>
-                <span className="max-w-full truncate text-xs text-[color:var(--cp-muted)] md:hidden">{subtitle}</span>
+                <span className="flex max-w-full items-center gap-1.5"><span className="truncate text-[15px] font-medium">{entity.name}</span>{mutedMark}</span>
               </button>
-              <button onClick={agentPanel ? onOpenDetails : onOpenSessionDetails} disabled={!session} type="button" className="ml-12 hidden min-w-0 truncate text-left text-xs text-[color:var(--cp-muted)] md:block" aria-label={t('messagehub.sessionDetails')} title={t('messagehub.sessionDetails')}>{subtitle}</button>
+              <button onClick={agentPanel ? onOpenDetails : onOpenSessionDetails} disabled={!session} type="button" className="ml-12 block min-w-0 truncate text-left text-xs text-[color:var(--cp-muted)]" aria-label={t('messagehub.sessionDetails')} title={t('messagehub.sessionDetails')}>{subtitle}</button>
             </div>
             <div role="status" data-testid="session-runtime" className="truncate pl-12 text-xs text-[color:var(--cp-accent)]">{source.runtime.map(state => `${state.memberDid === context.ownerDid ? t('messagehub.you') : session?.members[state.memberDid]?.nickname || entity.name} · ${t(`messagehub.runtime.${state.status}`)}${state.statusLine ? ` · ${state.statusLine}` : ''}`).join(' · ')}</div>
           </div>
           {refreshing ? <span role="status" className="flex min-w-0 max-w-28 items-center gap-1.5 text-xs text-[color:var(--cp-muted)]" data-testid="conversation-refresh-status"><Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /><span className="truncate">{t('states.loading')}</span></span> : null}
           {searchButton}
-          {agentPanel ? <button type="button" onClick={agentPanel.onToggle} aria-pressed={agentPanel.open} title={t('messagehub.agentPanel.toggle')} aria-label={t('messagehub.agentPanel.toggle')} className="hidden min-h-11 min-w-11 items-center justify-center rounded-lg md:flex" style={{ color: agentPanel.open ? 'var(--cp-accent)' : 'var(--cp-muted)' }} data-testid="agent-panel-toggle"><Info size={18} /></button> : null}
+          {agentPanel ? <button type="button" onClick={agentPanel.onToggle} aria-pressed={agentPanel.open} title={t('messagehub.agentPanel.toggle')} aria-label={t('messagehub.agentPanel.toggle')} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg" style={{ color: agentPanel.open ? 'var(--cp-accent)' : 'var(--cp-muted)' }} data-testid="agent-panel-toggle"><Info size={18} /></button> : null}
           <HeaderMenu label={t('messagehub.sessionMenu.label')} icon={<MoreVertical size={18} />} items={menuItems} testId="session-menu" buttonClassName="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[color:var(--cp-muted)] disabled:opacity-40" />
         </div>
   )
 
   // On a touch layout a swipe to the left over the history opens the Agent panel (a second way in beside the title).
-  return (
+  // A phone has no header: the surface keeps its own search button and runtime line, the content stays below the
+  // title row (the history is the shared surface's), and the composer floats over the end of the history, which runs
+  // on beneath it to the bottom of the screen.
+  const composer = !notifyCategory && !defaultSessionPending
+  const surface = (
     <ConversationSurface
       source={source}
       features={{ search: !notifyCategory }}
-      header={header}
+      header={phone ? undefined : header}
       banner={<>
         {session ? <RequestBanner entity={entity} context={context} requestCount={requestCount} /> : null}
-        {notifyCategory ? <div role="group" aria-label={t('messagehub.notify.filter.label')} className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-3 py-1.5" data-testid="notify-filter">
+        {notifyCategory && !phone ? <div role="group" aria-label={t('messagehub.notify.filter.label')} className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-3 py-1.5" data-testid="notify-filter">
           {NOTIFY_FILTERS.map(value => <button key={value} type="button" className="mh-notify-filter" aria-pressed={notifyFilter === value} onClick={() => setNotifyFilter(value)} data-filter={value}>{t(`messagehub.notify.filter.${value}`)}</button>)}
         </div> : null}
         {defaultSessionError && <div role="alert" className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-[color:var(--cp-danger)]"><span>{t('messagehub.operationFailed')}</span><button type="button" className="min-h-8 rounded-lg border border-[color:var(--cp-border)] px-2" onClick={onRetryDefaultSession}>{t('messagehub.retry')}</button></div>}
@@ -167,7 +188,8 @@ export function ConversationView({
       leadingPane={leadingPane}
       panelDetails={sessionPanelDetails}
       historyReader={notifyCategory ? notifyReader : undefined}
-      composer={!notifyCategory && !defaultSessionPending}
+      composer={composer}
+      floatingComposer={phone ? { bottomInset: insetBottom } : undefined}
       commands={commands}
       emptyLabel={!session ? t(defaultSessionPending ? 'messagehub.loadingHistory' : 'messagehub.noSessions') : notifyCategory ? t(`messagehub.notify.empty.${notifyFilter}`) : undefined}
       sendBlockedReason={sendBlockedReason}
@@ -178,6 +200,17 @@ export function ConversationView({
       onOpenEntity={onOpenEntity}
       onOpenProfile={onOpenProfile}
     />
+  )
+  if (!phone) return surface
+  return (
+    <div ref={pageRef} className="relative flex h-full flex-col" style={{ paddingTop: INSET_TOP, background: 'var(--cp-message-canvas)' }} data-testid="conversation-page">
+      <div className="min-h-0 flex-1">{surface}</div>
+      {refreshing ? (
+        <span role="status" className="mh-refresh-pill pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1 text-xs" style={{ top: `calc(${INSET_TOP} + 8px)` }} data-testid="conversation-refresh-status">
+          <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /><span>{t('states.loading')}</span>
+        </span>
+      ) : null}
+    </div>
   )
 }
 

@@ -439,42 +439,6 @@
   content: '';
 }
 
-/* Mobile tabs */
-
-.tc-tabs {
-  display: flex;
-  flex: none;
-  border-bottom: 1px solid var(--tc-line);
-}
-
-.tc-tab {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 56px;
-  padding: 0 4px;
-  color: var(--cp-muted);
-  font-size: 12px;
-  line-height: 16px;
-  transition: color 120ms var(--tc-ease);
-}
-
-.tc-tab > span {
-  overflow: hidden;
-  max-width: 100%;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tc-tab[aria-current='page'] {
-  color: var(--cp-text);
-  box-shadow: inset 0 -2px 0 var(--cp-accent);
-}
-
 /* Desktop navigation */
 
 .tc-nav-item {

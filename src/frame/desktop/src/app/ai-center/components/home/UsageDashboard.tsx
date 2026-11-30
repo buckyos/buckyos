@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronUp, Copy, Filter, HelpCircle, Route, ShieldCheck } from 'lucide-react'
-import { useMediaQuery } from '@mui/material'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useAIStatus, useProviders } from '../../hooks/use-aicc-store'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
@@ -336,8 +336,7 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
   const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
   const status = useAIStatus()
   const providers = useProviders()
-  // Read the width on the first render: it decides which breakdowns are queried.
-  const isMobile = useMediaQuery('(max-width: 767px)', { noSsr: true })
+  const isMobile = useFormFactor() === 'mobile'
   const [timeRange, setTimeRange] = useState<TimeRangeFilter>('all')
   const [providerFilter, setProviderFilter] = useState<MultiFilter>(EMPTY_MULTI_FILTER)
   const [modelFilter, setModelFilter] = useState<MultiFilter>(EMPTY_MULTI_FILTER)

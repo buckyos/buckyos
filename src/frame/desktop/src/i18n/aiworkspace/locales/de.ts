@@ -2279,7 +2279,6 @@ const text: Record<string, string> = {
   // home
   'aiworkspace.home.search': 'Suchen',
   'aiworkspace.home.searchPlaceholder': 'Titel und Kursmaterial durchsuchen',
-  'aiworkspace.home.searchClose': 'Suche schließen',
   'aiworkspace.home.filter': 'Filter und Sortierung',
   'aiworkspace.home.import': 'Importieren…',
   'aiworkspace.home.categories': 'Kategorien',

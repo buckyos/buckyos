@@ -7,7 +7,8 @@ import { Check, Copy, ExternalLink, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useI18n } from '../../i18n/provider'
 import { toShareError, type ShareDetail as Detail, type ShareError, type ShareService, type ShareStatsResult } from '../../api/shares'
-import { desktopUIStore } from '../../models/DesktopUIDataModel'
+import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
+import { useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import {
   EXPIRY_CHOICES,
   accessLabel,
@@ -74,6 +75,10 @@ export function ShareDetail({
   const [customDate, setCustomDate] = useState(() => localDateInput(7))
   const [password, setPassword] = useState('')
   const [copied, setCopied] = useState(false)
+  // A phone: the share's name and kind are the title row's, and its Back closes the panel.
+  const phone = useFormFactor() === 'mobile'
+  const kindLabel = detail ? (detail.kind === 'link' ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(detail.target_app) })) : null
+  useMobileHeader(phone && detail ? { title: detail.title, subtitle: kindLabel } : null)
 
   useEffect(() => {
     let alive = true
@@ -114,7 +119,7 @@ export function ShareDetail({
   if (!detail) {
     return (
       <aside className="mc-detail" data-testid="mc-detail">
-        <div className="flex justify-end"><button type="button" aria-label={t('myContent.detail.close')} onClick={onClose}><X size={18} /></button></div>
+        {phone ? null : <div className="flex justify-end"><button type="button" aria-label={t('myContent.detail.close')} onClick={onClose}><X size={18} /></button></div>}
         {error ? <p className="text-sm text-[var(--cp-danger)]">{shareErrorMessage(t, error)}</p> : <p className="text-sm text-[var(--cp-muted)]">…</p>}
       </aside>
     )
@@ -135,16 +140,22 @@ export function ShareDetail({
 
   return (
     <aside className="mc-detail" data-testid="mc-detail" aria-label={detail.title}>
-      <header className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <h2 className="break-words text-base font-semibold" data-testid="mc-detail-title">{detail.title}</h2>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--cp-muted)]">
-            <StatusChip status={detail.status} />
-            <span>{isLink ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(detail.target_app) })}</span>
-          </div>
+      {phone ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cp-muted)]" data-testid="mc-detail-status">
+          <StatusChip status={detail.status} />
         </div>
-        <button type="button" className="rounded-lg p-1" aria-label={t('myContent.detail.close')} data-testid="mc-detail-close" onClick={onClose}><X size={18} /></button>
-      </header>
+      ) : (
+        <header className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="break-words text-base font-semibold" data-testid="mc-detail-title">{detail.title}</h2>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--cp-muted)]">
+              <StatusChip status={detail.status} />
+              <span>{kindLabel}</span>
+            </div>
+          </div>
+          <button type="button" className="rounded-lg p-1" aria-label={t('myContent.detail.close')} data-testid="mc-detail-close" onClick={onClose}><X size={18} /></button>
+        </header>
+      )}
       {error && <p role="alert" className="mt-2 rounded-lg border border-[var(--cp-danger)] p-2 text-sm" data-testid="mc-detail-error">{shareErrorMessage(t, error)}</p>}
 
       {isLink && detail.url && active && (

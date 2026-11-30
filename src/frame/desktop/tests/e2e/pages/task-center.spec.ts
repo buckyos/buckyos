@@ -14,7 +14,9 @@ const panel = (page: Page) => page.getByTestId('task-detail-panel')
 
 async function openTasks(page: Page) {
   await page.goto('/taskcenter')
-  await page.getByRole('button', { name: 'Tasks', exact: true }).click()
+  // A phone's pages are tabs in the title row's second row.
+  const phone = (page.viewportSize()?.width ?? 1280) < 768
+  await page.getByRole(phone ? 'tab' : 'button', { name: 'Tasks', exact: true }).click()
   await expect(page.getByTestId('task-tree')).toBeVisible()
 }
 
@@ -130,11 +132,59 @@ test.describe('phone', () => {
     await expect(page.getByRole('heading', { name: 'Verify package integrity' })).toBeVisible()
     await expect(page.getByTestId('task-tree')).toBeHidden()
 
-    await page.getByRole('button', { name: 'Tasks', exact: true }).last().click()
+    await page.getByTestId('mobile-header-back').click()
     await expect(page.getByTestId('task-tree')).toBeVisible()
     await expect(row(page, 'Verify package integrity')).toBeVisible()
   })
 })
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test.describe(`phone title row (${colorScheme})`, () => {
+    test.use({ viewport: { width: 375, height: 812 }, colorScheme, hasTouch: true, isMobile: true })
+
+    test('Task Center opens as its own page with one title row: pages are its tabs, a task its title and Back', async ({ page }, testInfo) => {
+      await page.addInitScript((mode) => {
+        localStorage.setItem('buckyos.prototype.theme.v1', mode)
+        localStorage.setItem('buckyos.prototype.locale.v1', 'en')
+      }, colorScheme)
+      await page.goto('/?scenario=normal')
+      await page.getByTestId('desktop-app-task-center').click()
+      await expect(page).toHaveURL(/\/taskcenter/)
+
+      const standalone = page.getByTestId('standalone-task-center')
+      const header = page.getByTestId('mobile-app-header')
+      const title = page.getByTestId('mobile-header-title')
+      const tabs = page.getByTestId('mobile-header-tabs')
+      await expect(header).toHaveCount(1)
+      await expect(header).toHaveAttribute('data-kind', 'standard')
+      await expect(page.getByRole('banner')).toHaveCount(1)
+      await expect(title).toHaveText('Task Center')
+      // The pages are the second row's tabs; the page's own strip is gone.
+      await expect(tabs.getByRole('tab')).toHaveText(['Home', 'Tasks', 'Scheduled tasks', 'System events'])
+      await expect(tabs.getByRole('tab', { name: 'Home', exact: true })).toHaveAttribute('aria-selected', 'true')
+      await expect(standalone.locator('.tc-tabs')).toHaveCount(0)
+      await expect(standalone.getByRole('navigation')).toHaveCount(0)
+      const headerBox = (await header.boundingBox())!
+      expect((await standalone.locator('.tc main').boundingBox())!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1)
+      await page.screenshot({ path: testInfo.outputPath(`task-center-home-${colorScheme}.png`) })
+
+      await tabs.getByRole('tab', { name: 'Tasks', exact: true }).click()
+      await expect(page.getByTestId('task-tree')).toBeVisible()
+      await expect(tabs.getByRole('tab', { name: 'Tasks', exact: true })).toHaveAttribute('aria-selected', 'true')
+
+      // A task: titled in the row, no tabs, Back closes it and the tabs come back.
+      await row(page, 'Sync Photos to Cloud Backup').click()
+      await expect(title).toHaveText('Sync Photos to Cloud Backup')
+      await expect(tabs).toHaveCount(0)
+      await expect(page.getByTestId('task-detail').getByRole('button', { name: 'Tasks', exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath(`task-center-detail-${colorScheme}.png`) })
+      await page.getByTestId('mobile-header-back').click()
+      await expect(title).toHaveText('Task Center')
+      await expect(tabs.getByRole('tab', { name: 'Tasks', exact: true })).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByTestId('task-tree')).toBeVisible()
+    })
+  })
+}
 
 test('an old active task updates through Waiting and completion and is removed when access is revoked', async ({ page }) => {
   await page.goto('/taskcenter')

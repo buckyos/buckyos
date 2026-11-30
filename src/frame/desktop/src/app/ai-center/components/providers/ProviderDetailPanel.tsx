@@ -1,8 +1,9 @@
 import { ProviderRulesPanel } from './ProviderRulesPanel'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useMediaQuery } from '@mui/material'
-import { ArrowLeft, ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
+import { useFormFactor } from '../../../../models/DesktopUIDataModel'
+import { useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../../../desktop/windows/MobileNavContext'
 import { useAICCStore } from '../../hooks/use-aicc-store'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
 import { StatusBadge } from '../shared/StatusBadge'
@@ -16,6 +17,7 @@ import { providerProtocolClients } from '../../../../api/custom_provider_rules'
 type TFn = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
 type FilterKey = 'apiType' | 'logicalMount' | 'health' | 'costClass' | 'latencyClass' | 'tier'
 type ProviderDetailSection = 'overview' | 'routing' | 'inventory' | 'rules'
+type ProviderAction = 'refresh' | 'toggle' | 'key' | 'delete'
 type MultiFilter = {
   query: string
   selected: string[]
@@ -89,7 +91,7 @@ export function ProviderDetailPanel({ provider, routingWeight, onDeleted, onBack
 function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }: ProviderDetailPanelProps) {
   const { t, locale } = useI18n()
   const store = useAICCStore()
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
   const [activeSection, setActiveSection] = useState<ProviderDetailSection>('overview')
   const visibleSection = isMobile && activeSection === 'rules' ? 'overview' : activeSection
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -296,6 +298,39 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
       : routingWeight > 1
         ? t('aiCenter.providers.routingUpweighted', 'Upweighted')
         : t('aiCenter.providers.routingDefault', 'Default')
+  // A phone shows the detail as its own page: its name and Back are the title row's, its actions are the window's menu.
+  const runAction = (action: ProviderAction) => {
+    setActionsOpen(false)
+    switch (action) {
+      case 'refresh':
+        if (!refreshingModels && config.enabled) void handleRefreshModels()
+        return
+      case 'toggle':
+        if (updatingEnabled) return
+        if (config.enabled) setConfirmDisable(true)
+        else void handleSetProviderEnabled(true)
+        return
+      case 'key':
+        setShowKeyDialog(true)
+        setKeyError(null)
+        setKeyFeedback(null)
+        return
+      case 'delete':
+        setConfirmDelete(true)
+        setDeleteError(null)
+    }
+  }
+  useMobileHeader(isMobile ? { title: config.name, second_row: null } : null)
+  useMobileBackHandler(isMobile && onBack ? onBack : null)
+  useWindowMenu(isMobile ? [
+    ...(config.enabled ? [{ id: 'refresh', icon: 'refresh', label: refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models') }] : []),
+    { id: 'toggle', label: config.enabled ? t('aiCenter.providers.disable', 'Disable Provider') : t('aiCenter.providers.enable', 'Enable Provider') },
+    ...(managedSn ? [] : [
+      { id: 'key', icon: 'edit', label: t('aiCenter.providers.updateKey', 'Update Key') },
+      { id: 'delete', icon: 'delete', label: t('aiCenter.providers.delete', 'Delete'), danger: true },
+    ]),
+  ] : [], (id) => runAction(id as ProviderAction))
+
   const desktopMetrics = [
     { label: t('aiCenter.providers.inventoryModels', 'Inventory models'), value: models.length.toString(), detail: inventory.inventory_revision, tone: 'accent' as const },
     { label: t('aiCenter.providers.health', 'Health'), value: `${models.length - degradedCount}/${models.length}`, detail: t('aiCenter.providers.availableModels', 'available models'), tone: degradedCount > 0 ? 'warning' as const : 'ok' as const },
@@ -305,134 +340,57 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
 
   return (
     <div className="flex flex-col gap-4">
-      <div className={isMobile ? 'grid grid-cols-[2.25rem_minmax(0,1fr)_2.25rem] items-center gap-2' : 'flex items-center justify-between gap-3'}>
-        <div className={isMobile ? 'flex items-center' : 'flex min-w-0 flex-1 items-center gap-2'}>
-          {isMobile && onBack && (
+      {!isMobile && (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h2 className="aic-page-title min-w-0 flex-1 truncate">
+              {config.name}
+            </h2>
+          </div>
+          <div ref={actionsRef} className="relative shrink-0">
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => setActionsOpen((value) => !value)}
               className="aic-icon-btn"
-              aria-label={t('common.back', 'Back')}
+              aria-label={t('aiCenter.providers.actions', 'Provider actions')}
             >
-              <ArrowLeft size={18} strokeWidth={1.5} />
+              <MoreHorizontal size={18} strokeWidth={1.5} />
             </button>
-          )}
-          {!isMobile && <h2 className="aic-page-title min-w-0 flex-1 truncate">
-            {config.name}
-          </h2>}
-        </div>
-        {isMobile && <h2 className="min-w-0 truncate text-center text-base font-medium" style={{ color: 'var(--cp-text)' }}>{config.name}</h2>}
-        <div ref={actionsRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setActionsOpen((value) => !value)}
-            className="aic-icon-btn"
-            aria-label={t('aiCenter.providers.actions', 'Provider actions')}
-          >
-            <MoreHorizontal size={18} strokeWidth={1.5} />
-          </button>
-          {actionsOpen && (
-            isMobile ? (
-              <div className="fixed inset-0 z-40 flex items-end justify-center">
-                <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.32)' }} onClick={() => setActionsOpen(false)} />
-                <div className="relative w-full rounded-t-2xl p-3" style={{ background: 'var(--cp-surface-opaque)', borderTop: '1px solid var(--aic-line)' }}>
-                  <div className="mx-auto mb-3 h-1 w-10 rounded-full" style={{ background: 'var(--aic-line)' }} />
-                  <div className="flex flex-col gap-1 pb-[env(safe-area-inset-bottom)]">
-                    <MenuAction
-                      icon={<RefreshCw size={16} className={refreshingModels ? 'animate-spin' : ''} />}
-                      label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing models') : t('aiCenter.providers.refreshModels', 'Refresh models')}
-                      onClick={() => {
-                        setActionsOpen(false)
-                        void handleRefreshModels()
-                      }}
-                      disabled={refreshingModels || !config.enabled}
-                    />
-                    <MenuAction
-                      icon={<Power size={16} />}
-                      label={config.enabled
-                        ? t('aiCenter.providers.disable', 'Disable Provider')
-                        : t('aiCenter.providers.enable', 'Enable Provider')}
-                      onClick={() => {
-                        setActionsOpen(false)
-                        if (config.enabled) setConfirmDisable(true)
-                        else void handleSetProviderEnabled(true)
-                      }}
-                      disabled={updatingEnabled}
-                    />
-                    {!managedSn && <MenuAction
-                      icon={<ShieldCheck size={16} />}
-                      label={t('aiCenter.providers.updateKey', 'Update key')}
-                      onClick={() => {
-                        setActionsOpen(false)
-                        setShowKeyDialog(true)
-                        setKeyError(null)
-                        setKeyFeedback(null)
-                      }}
-                    />}
-                    {!managedSn && <MenuAction
-                      icon={<Trash2 size={16} />}
-                      label={t('aiCenter.providers.delete', 'Delete')}
-                      onClick={() => {
-                        setActionsOpen(false)
-                        setConfirmDelete(true)
-                        setDeleteError(null)
-                      }}
-                      danger
-                    />}
-                  </div>
-                </div>
+            {actionsOpen && (
+              <div
+                className="absolute right-0 top-11 z-10 flex w-52 flex-col rounded-lg p-1"
+                style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
+              >
+                <MenuAction
+                  icon={<RefreshCw size={14} className={refreshingModels ? 'animate-spin' : ''} />}
+                  label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models')}
+                  onClick={() => runAction('refresh')}
+                  disabled={refreshingModels || !config.enabled}
+                />
+                <MenuAction
+                  icon={<Power size={14} />}
+                  label={config.enabled
+                    ? t('aiCenter.providers.disable', 'Disable Provider')
+                    : t('aiCenter.providers.enable', 'Enable Provider')}
+                  onClick={() => runAction('toggle')}
+                  disabled={updatingEnabled}
+                />
+                {!managedSn && <MenuAction
+                  icon={<ShieldCheck size={14} />}
+                  label={t('aiCenter.providers.updateKey', 'Update Key')}
+                  onClick={() => runAction('key')}
+                />}
+                {!managedSn && <MenuAction
+                  icon={<Trash2 size={14} />}
+                  label={t('aiCenter.providers.delete', 'Delete')}
+                  onClick={() => runAction('delete')}
+                  danger
+                />}
               </div>
-            ) : (
-            <div
-              className="absolute right-0 top-11 z-10 flex w-52 flex-col rounded-lg p-1"
-              style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
-            >
-              <MenuAction
-                icon={<RefreshCw size={14} className={refreshingModels ? 'animate-spin' : ''} />}
-                label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing models') : t('aiCenter.providers.refreshModels', 'Refresh models')}
-                onClick={() => {
-                  setActionsOpen(false)
-                  void handleRefreshModels()
-                }}
-                disabled={refreshingModels || !config.enabled}
-              />
-              <MenuAction
-                icon={<Power size={14} />}
-                label={config.enabled
-                  ? t('aiCenter.providers.disable', 'Disable Provider')
-                  : t('aiCenter.providers.enable', 'Enable Provider')}
-                onClick={() => {
-                  setActionsOpen(false)
-                  if (config.enabled) setConfirmDisable(true)
-                  else void handleSetProviderEnabled(true)
-                }}
-                disabled={updatingEnabled}
-              />
-              {!managedSn && <MenuAction
-                icon={<ShieldCheck size={14} />}
-                label={t('aiCenter.providers.updateKey', 'Update key')}
-                onClick={() => {
-                  setActionsOpen(false)
-                  setShowKeyDialog(true)
-                  setKeyError(null)
-                  setKeyFeedback(null)
-                }}
-              />}
-              {!managedSn && <MenuAction
-                icon={<Trash2 size={14} />}
-                label={t('aiCenter.providers.delete', 'Delete')}
-                onClick={() => {
-                  setActionsOpen(false)
-                  setConfirmDelete(true)
-                  setDeleteError(null)
-                }}
-                danger
-              />}
-            </div>
-            )
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      )}
       <LongField
         value={`${config.provider_instance_name} / ${config.provider_runtime_type} / ${config.provider_origin}`}
         className={isMobile ? 'text-left text-xs' : '-mt-3 text-xs'}

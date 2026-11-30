@@ -9,10 +9,8 @@
 .ab-reflow-made-by { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cp-muted); font-size: 12px; }
 .ab-reflow-source { min-height: 36px; padding: 0 10px; font-size: 13px; }
 .ab-reflow-source svg { flex: none; }
-@media (max-width: 768px) {
-  .ab-reflow-source { width: 40px; min-height: 40px; padding: 0; }
-  .ab-reflow-source-label { display: none; }
-}
+.ab-root[data-form-factor='mobile'] .ab-reflow-source { width: 40px; min-height: 40px; padding: 0; }
+.ab-root[data-form-factor='mobile'] .ab-reflow-source-label { display: none; }
 .ab-reflow-body { position: relative; flex: 1 1 0; min-height: 0; }
 .ab-reflow-frame { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; background: #fff; }
 .ab-reflow-frame-status {

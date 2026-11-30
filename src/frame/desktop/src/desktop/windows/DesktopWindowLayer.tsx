@@ -13,6 +13,7 @@ import type {
 } from '../../models/ui'
 import { AppContentRenderer } from '../../app/registry'
 import { WindowAppPath } from './WindowAppPath'
+import { MobileWindowScope } from './MobileNavContext'
 import { DesktopWindowContainer } from './DesktopWindowContainer'
 import {
   desktopWindowTransform,
@@ -278,20 +279,22 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
       uiModel={windowItem}
       windowAppearance={windowAppearance}
     >
-      <WindowAppPath windowId={windowId} launchId={windowItem.launch?.requestId}>
-        <AppContentRenderer
-          activityLog={activityLog}
-          app={windowItem.app}
-          windowId={windowId}
-          launch={windowItem.launch}
-          layoutState={layoutState}
-          locale={locale}
-          onSaveSettings={onSaveSettings}
-          runtimeContainer={runtimeContainer}
-          themeMode={themeMode}
-          windowAppearance={windowAppearance}
-        />
-      </WindowAppPath>
+      <MobileWindowScope windowId={windowId}>
+        <WindowAppPath windowId={windowId} launchId={windowItem.launch?.requestId}>
+          <AppContentRenderer
+            activityLog={activityLog}
+            app={windowItem.app}
+            windowId={windowId}
+            launch={windowItem.launch}
+            layoutState={layoutState}
+            locale={locale}
+            onSaveSettings={onSaveSettings}
+            runtimeContainer={runtimeContainer}
+            themeMode={themeMode}
+            windowAppearance={windowAppearance}
+          />
+        </WindowAppPath>
+      </MobileWindowScope>
     </DesktopWindowContainer>
   )
 })

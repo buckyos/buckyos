@@ -2,7 +2,8 @@
  * mode | main menu (⋯). Online members are reached from the collaboration zone's avatars, permissions from
  * "成员与权限…". The save state is in the status bar, bottom right. Name editing and switching are separate controls; the
  * icon and the name are shared Surface properties written through the store (permission, version and undo rules
- * apply). A phone's title zone (§6.1) is its own: the canvas icon and name ▾ (the picker), undo and redo while a flow
+ * apply). A phone has no title zone of its own: the system's title row names the workspace (mobile-app-frame TODO
+ * T4.2), and its tools (§6.1) float below that row — the canvas icon and name ▾ (the picker), undo and redo while a flow
  * page is edited, and its own main menu ⋯ — the way to everything else a phone does. */
 
 import { useEffect, useState } from 'react'
@@ -72,10 +73,11 @@ export function MainToolbar({ canvas }: { canvas: CanvasCommands | null }) {
   )
 }
 
-/** The phone's title zone (UI 框架 PRD §6.1): the canvas icon and name ▾ — the whole title opens the picker, full screen —,
- * undo and redo while a flow page is edited, the phone's main menu ⋯ (only what a phone can do, from the bottom). The page
- * settings ("画布 ▸ 页面设置…") open from the menu: an explicit way in, so they follow the rights, not the view mode. */
-export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
+/** The phone's tools (UI 框架 PRD §6.1), floating under the system's title row (which shows the workspace's name): the
+ * canvas icon and name ▾ — it opens the picker, full screen —, undo and redo while a flow page is edited, the phone's main
+ * menu ⋯ (only what a phone can do, from the bottom). The page settings ("画布 ▸ 页面设置…") open from the menu: an
+ * explicit way in, so they follow the rights, not the view mode. */
+export function PhoneTools({ canvas }: { canvas: CanvasCommands | null }) {
   const store = useStore()
   const shell = useShell()
   const { t } = useAiwsText()
@@ -86,8 +88,8 @@ export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
   useMacroWatch()
   const surface = shell.activeSurface
   return (
-    <div className="aiws-main-area aiws-phone-title-area">
-      <div className="aiws-panel aiws-phone-title" role="toolbar" aria-label={t('aiworkspace.shell.toolbar.main')} data-testid="aiws-phone-title">
+    <div className="aiws-main-area aiws-phone-tools-area">
+      <div className="aiws-panel aiws-phone-tools" role="toolbar" aria-label={t('aiworkspace.shell.toolbar.main')} data-testid="aiws-phone-tools">
         <SurfacePicker phone />
         {surface && <SurfaceIconButton surface={surface} reason={surfaceWriteReason(store, surface, false, readOnlyNow)} menuOnly />}
         {surface && mode === 'edit' && shell.topMode === 'canvas' && <HistoryButtons size={18} />}

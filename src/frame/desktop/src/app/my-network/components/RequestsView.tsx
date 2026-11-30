@@ -13,6 +13,7 @@ import type { RequestItem } from '../../../components/network/types'
 import { openMessageHub } from '../datamodel/links'
 import { dangerOutlinedSx } from '../../../components/network/buttonStyles'
 import { useContactEditPermission } from '../../../components/network/permissions'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 
 type Run = (key: string, action: () => Promise<unknown>) => Promise<void>
 
@@ -179,9 +180,12 @@ const GROUPS: Array<{ key: string; match: (item: RequestItem) => boolean }> = [
   { key: 'friendOutgoing', match: item => item.type === 'friend_request' && item.request.direction === 'outgoing' },
 ]
 
-export function RequestsView() {
+/** `phone`: the title and Refresh are the title row's; `scrollRef` gets the page's scroller. */
+export function RequestsView({ phone = false, scrollRef }: { phone?: boolean; scrollRef?: (element: HTMLElement | null) => void } = {}) {
   const { t } = useI18n()
   const requests = useRequests()
+  useMobileHeader(phone ? { title: t('myNetwork.view.requests') } : null)
+  useWindowMenu(phone ? [{ id: 'refresh', label: t('myNetwork.refresh'), icon: 'refresh' }] : [], () => requests.retry())
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const run: Run = async (key, action) => {
@@ -190,15 +194,20 @@ export function RequestsView() {
     try { await action() } catch (failure) { setError(networkErrorText(t, failure)) } finally { setBusy(null) }
   }
   return (
-    <div className="desktop-scrollbar h-full min-w-0 flex-1 overflow-y-auto" data-testid="my-network-requests">
-      <div className="mx-auto max-w-3xl space-y-3 px-5 py-5">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-[color:var(--cp-text)]">{t('myNetwork.view.requests')}</h2>
-            <p className="text-[12px] text-[color:var(--cp-muted)]">{t('myNetwork.view.requests.hint')}</p>
+    <div ref={scrollRef} className="desktop-scrollbar h-full min-w-0 flex-1 overflow-y-auto" data-testid="my-network-requests">
+      {/* On a phone the page starts below the floating title row and scrolls under it. */}
+      <div className={`mx-auto max-w-3xl space-y-3 ${phone ? 'px-4 pb-5' : 'px-5 py-5'}`} style={phone ? { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : undefined}>
+        {phone ? (
+          <p className="text-[12px] text-[color:var(--cp-muted)]">{t('myNetwork.view.requests.hint')}</p>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[color:var(--cp-text)]">{t('myNetwork.view.requests')}</h2>
+              <p className="text-[12px] text-[color:var(--cp-muted)]">{t('myNetwork.view.requests.hint')}</p>
+            </div>
+            <Button variant="text" size="small" startIcon={<RefreshCw size={13} />} onClick={requests.retry}>{t('myNetwork.refresh')}</Button>
           </div>
-          <Button variant="text" size="small" startIcon={<RefreshCw size={13} />} onClick={requests.retry}>{t('myNetwork.refresh')}</Button>
-        </div>
+        )}
         {requests.status === 'loading' ? <ListSkeleton rows={4} /> : null}
         {requests.status === 'error' ? (
           <StateMessage tone="danger" testId="requests-error" action={<Button variant="text" size="small" onClick={requests.retry}>{t('network.retry')}</Button>}>{networkErrorText(t, requests.errors[0])}</StateMessage>

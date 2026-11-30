@@ -16,8 +16,9 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { useMediaQuery } from '@mui/material'
 import { useI18n } from '../../../i18n/provider'
+import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useServiceText } from '../useServiceText'
 import { callRpc } from '../../../api/rpc'
 import { AppIcon } from '../../../components/DesktopVisuals'
@@ -431,9 +432,11 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
   const store = useAppServiceStore()
   const { t } = useI18n()
   const serviceText = useServiceText()
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
   const [logsOpen, setLogsOpen] = useState(false)
   const service = store.getById(serviceId)
+  // A phone names the app in the title row (Back is the shell's); the card below keeps its header.
+  useMobileHeader(isMobile && service ? { title: serviceText(service).title } : null)
   const currentUser = useCurrentUser()
   const ownsInstance = !!service?.app_instance_id && !!service.owner_user_id && service.owner_user_id === currentUser?.userId
 

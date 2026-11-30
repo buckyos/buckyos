@@ -1,11 +1,13 @@
 /* ── Users & Agents – mobile first screen (full-width card layout) ── */
 
-import { useMemo, useState } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { Server, MessageSquare, Crown, User } from 'lucide-react'
+import { Chip } from '@mui/material'
+import type { HeaderMenuItem } from 'buckyos/app-frame'
 import { EntityAvatar } from '../shared/EntityAvatar'
-import { DirectoryToolbar, type DirectoryActions } from './DirectoryToolbar'
+import { entityFilterOptions, filterInternalEntities, getInternalEntities, type InternalEntityFilter } from '../shared/entityFilters'
+import { useMobileHeader, useWindowMenu } from '../../../../desktop/windows/MobileNavContext'
 import { ManagementNav } from './ManagementNav'
-import { filterInternalEntities, getInternalEntities, type InternalEntityFilter } from '../shared/entityFilters'
 import {
   useSelf,
   useAgents,
@@ -267,9 +269,21 @@ function ServerCard({
 
 /* ── Main mobile home screen ── */
 
-interface MobileHomeScreenProps extends DirectoryActions {
+interface MobileHomeScreenProps {
   selection: SidebarSelection | null
   onSelect: (sel: SidebarSelection) => void
+  onAddUser?: () => void
+  /** An account that may not create Agents is told so when it asks. */
+  onAddAgent?: () => void
+  /** The search is the title row's; the shell keeps it while a page is open. */
+  query: string
+  onQueryChange: (query: string) => void
+  filter: InternalEntityFilter
+  onFilterChange: (filter: InternalEntityFilter) => void
+  /** Shown at the top of the list. */
+  notice?: ReactNode
+  /** The screen's scroller (the window's main one). */
+  scrollRef?: (element: HTMLElement | null) => void
 }
 
 export function MobileHomeScreen({
@@ -277,11 +291,25 @@ export function MobileHomeScreen({
   onSelect,
   onAddUser,
   onAddAgent,
-  canCreateAgents = true,
+  query,
+  onQueryChange,
+  filter,
+  onFilterChange,
+  notice,
+  scrollRef,
 }: MobileHomeScreenProps) {
   const { t } = useI18n()
-  const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<InternalEntityFilter>('all')
+  // The title row holds the search; Add Agent and Add User are in its "more" menu.
+  useMobileHeader({ search: { placeholder: t('usersAgents.searchPlaceholder'), value: query } }, (event) => {
+    if (event.kind === 'search') onQueryChange(event.value ?? '')
+  })
+  const menu: HeaderMenuItem[] = []
+  if (onAddAgent) menu.push({ id: 'add-agent', label: t('usersAgents.addAgent'), icon: 'add' })
+  if (onAddUser) menu.push({ id: 'add-user', label: t('usersAgents.addUser'), icon: 'add' })
+  useWindowMenu(menu, (id) => {
+    if (id === 'add-agent') onAddAgent?.()
+    else if (id === 'add-user') onAddUser?.()
+  })
   const self = useSelf()
   const agents = useAgents()
   const localUsers = useLocalUsers()
@@ -300,21 +328,36 @@ export function MobileHomeScreen({
 
   return (
     <div
+      ref={scrollRef}
       className="flex flex-col h-full w-full overflow-y-auto desktop-scrollbar"
       style={{ background: 'var(--cp-bg)' }}
+      data-testid="users-agents-mobile-home"
     >
-      <div className="px-4 pt-4 pb-6 space-y-5">
+      {/* Below the floating title row; the list scrolls under it. */}
+      <div className="px-4 pb-6 space-y-5" style={{ paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' }}>
+        {notice}
         <div>
-          <DirectoryToolbar
-            count={filteredEntities.length}
-            query={query}
-            filter={filter}
-            onQueryChange={setQuery}
-            onFilterChange={setFilter}
-            onAddAgent={onAddAgent}
-            onAddUser={onAddUser}
-            canCreateAgents={canCreateAgents}
-          />
+          <div className="mb-2.5">
+            <span
+              className="text-[11px] font-semibold uppercase tracking-[0.18em]"
+              style={{ color: 'var(--cp-muted)' }}
+              data-testid="users-agents-internal-label"
+            >
+              <span>{t('usersAgents.internalEntities')}</span> <span className="ua-directory-count">{filteredEntities.length}</span>
+            </span>
+          </div>
+
+          <div className="mb-3 flex flex-wrap gap-1" role="group" aria-label={t('usersAgents.searchOrFilter')} data-testid="users-agents-filters">
+            {entityFilterOptions.map((item) => (
+              <Chip
+                key={item.value}
+                label={t(item.labelKey)}
+                size="small"
+                variant={filter === item.value ? 'filled' : 'outlined'}
+                onClick={() => onFilterChange(item.value)}
+              />
+            ))}
+          </div>
 
           {identityEntities.length > 0 && (
             <div className="grid grid-cols-2 gap-2.5 min-[390px]:grid-cols-3">

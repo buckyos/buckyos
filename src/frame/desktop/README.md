@@ -17,6 +17,25 @@ pnpm run build
 
 真实 Zone 开发代理由 [vite.config.ts](vite.config.ts) 的 `VITE_ZONE_PROXY`、`VITE_ZONE_HOST` 和 `VITE_ZONE_PROXY_IP` 控制，需关闭 Mock runtime。AI Workspace 的独立后台使用自己的 `AIWS_BACKEND` 与显式 dev override，详见 [AI Workspace README](src/app/aiworkspace/README.md)。HomeStation 的独立后台使用 `HS_BACKEND`。
 
+## 手机上的标题行与底部 Tab
+
+手机（壳的 `formFactor === 'mobile'`，即 `max-width: 768px`）上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳（`src/desktop/MobileAppHeader.tsx`，窗口用 `MobileWindowSheet`，独立页用 `StandalonePage`），BuckyOS 客户端里是它的移动容器。规格与决定见 [移动版 App Frame TODO](../../../proposals/mobile-app-frame/TODO.md) §2–§4。App 不在自己的内容里画顶部标题条或工具条，而用下面的接口把内容交给宿主；这是进程内 App 接入手机标题行的唯一方式（iframe 与第三方 App 用 `buckyos/app-frame` 的 `setHeader`，见 websdk `SDK.md`“移动端的 Header”）。
+
+| 接口（`src/desktop/windows/MobileNavContext.tsx`） | 作用 |
+| --- | --- |
+| `useMobileHeader(state, onEvent)` | 当前窗口的标题、`subtitle`、`title_menu`（标题下拉）、`list`（列表按钮）、`search`、`second_row`（`tabs` / `path` / `address`）。`state` 是 `HeaderState`，传 `null` 取消；后挂载的登记覆盖它给出的字段；事件 `search`、`item`、`title`、`list`、`address` 交给登记了对应字段的那一次调用 |
+| `useWindowMenu(items, onSelect)` | “更多”菜单里 App 的部分（`HeaderMenuItem`，`icon` 用 `src/desktop/headerIcons.tsx` 里的名字）；宿主的系统项排在后面 |
+| `useMobileBackHandler(handler)` | 有可返回的页面时登记返回；没有时传 `null`。有登记时左上角显示返回，否则主窗口根页显示头像 |
+| `useAppScrollContainer(ref)` | 登记主滚动容器：全面屏的第二行、顶部渐隐与 `FloatingTabBar` 随它显隐；不登记时宿主跟随内容根元素里被滚动的那个纵向容器 |
+| `useFormFactor()`（`src/models/DesktopUIDataModel.ts`） | 手机 / 桌面由壳判定，App 不再用自己的断点决定“手机模式” |
+
+标题行类型由 `WindowManifest.mobileStatusBarMode` 决定：`immersive`（全面屏，缺省）浮在内容上，内容从屏幕顶边开始；`standard` 有整条底色，内容从它下方开始。宿主在内容根元素上写两个 CSS 变量，App 用它们留白：
+
+- `--buckyos-inset-top`：全面屏时标题行（含第二行）盖住的高度，标准类型为 `0`。`contentPadding: 'default'` 的 App 由宿主留好；`'none'` 的 App 自己给首屏顶部加 `padding-top: var(--buckyos-inset-top)`（滚动容器内部的留白，让内容滚到标题行下面）。
+- `--buckyos-inset-bottom`：底部浮层（`FloatingTabBar`）盖住的高度；没有浮层时为 `0`，窗口内容本身已在 safe area 之上。
+
+底部导航只能用 `src/components/FloatingTabBar.tsx`：浮动玻璃胶囊，内容向上滚动时隐藏、向下滚动或到顶/到底时出现，键盘打开时隐藏，并把自己需要的留白写进 `--buckyos-inset-bottom`。
+
 ## 开源软件清单
 
 设置 → 通用 → 开源软件展示人工维护清单中的依赖版本、许可证标识、项目来源及随包提供的许可原文。清单位于 `public/open-source/`，按需使用 [`src/tools/generate_open_source.py`](../../tools/generate_open_source.py) 辅助生成，再由维护者核对、修订并提交。列表先合并同一仓库的组件及同名软件的多个版本，再按名称前缀、npm 命名空间及明确的软件系列归组，例如 `serde`、`react`、`tokio`、`proc-macro`。跨项目归组显示“系列”标记，每个项目只归入一个系列，避免桥接包把多个系列串成一个大组。点击分组后可搜索组件、逐项查看确切版本、来源及许可原文；主列表搜索组件名也能找到所属分组。名称归组不代表来自同一上游项目或使用同一许可证，不删减清单的原始软件包记录。

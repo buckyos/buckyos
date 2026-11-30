@@ -455,6 +455,25 @@ test.describe('in a window', () => {
   })
 })
 
+/* On a phone the shell's one title row carries the App's top (proposals/mobile-app-frame/TODO.md T4.2): the mode in
+ * the title's menu, the address as the second row. */
+const phoneAddress = (page: Page) => page.getByTestId('mobile-header-address').locator('input')
+
+async function chooseModeOnPhone(page: Page, label: 'Home' | 'Page' | 'Chat') {
+  await page.getByTestId('mobile-header-title-button').tap()
+  await page.getByRole('menuitem', { name: label, exact: true }).tap()
+  await expect(page.getByRole('menuitem')).toHaveCount(0)
+}
+
+async function browseOnPhone(page: Page, address: string) {
+  const input = phoneAddress(page)
+  await input.tap()
+  await input.fill(address)
+  await input.press('Enter')
+  await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
+  await expect(input).toHaveValue(address)
+}
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 
@@ -463,14 +482,9 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
     await openFromAllApps(page, 'agent-browser')
     await page.getByTestId(`ab-agent-${AGENT}`).tap()
-    await page.getByTestId('ab-mode-page').tap()
+    await chooseModeOnPhone(page, 'Page')
     await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
-    const address = page.getByTestId('ab-address-input')
-    await address.tap()
-    await address.fill('example.com')
-    await address.press('Enter')
-    await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
-    await expect(address).toHaveValue('example.com')
+    await browseOnPhone(page, 'example.com')
   }
 
   test('the conversation comes up from the bottom over the page and goes away again; in conversation mode it is the stage', async ({ page }) => {
@@ -507,7 +521,7 @@ test.describe('on a phone', () => {
     await expect(sheet).toHaveCount(0)
     await expect(page.getByTestId('ab-screen-canvas')).toBeVisible()
 
-    await page.getByTestId('ab-mode-chat').tap()
+    await chooseModeOnPhone(page, 'Chat')
     const panel = page.getByTestId('ab-chat-panel')
     await expect(panel.getByTestId('ab-conversation')).toHaveAttribute('data-session', DOCS)
     expect(await panel.boundingBox()).toEqual(await page.getByTestId('ab-stage').boundingBox())
@@ -559,11 +573,7 @@ test.describe('on an iPhone', () => {
     await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
     await openFromAllApps(page, 'agent-browser')
     await page.getByTestId(`ab-agent-${AGENT}`).tap()
-    const address = page.getByTestId('ab-address-input')
-    await address.tap()
-    await address.fill('example.com')
-    await address.press('Enter')
-    await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
+    await browseOnPhone(page, 'example.com')
     const input = page.getByTestId('ab-screen-input')
     const keyboard = page.getByTestId('ab-keyboard')
     const field = await elementAt(page, 'input')

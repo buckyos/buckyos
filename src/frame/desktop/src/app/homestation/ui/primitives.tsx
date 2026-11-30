@@ -1,7 +1,9 @@
 import clsx from 'clsx'
 import { AlertTriangle, ArrowLeft, RefreshCw } from 'lucide-react'
 import { forwardRef, type CSSProperties, type ReactNode } from 'react'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
+import { useHsNav } from '../navContext'
 import type { IdentityView } from '../datamodel/types'
 import { initialOf, usableImageUrl } from '../../../presentation/model'
 import { ObjectImage } from '../../../presentation/ObjectIcon'
@@ -83,8 +85,27 @@ export function ErrorState({ onRetry, body }: { onRetry: () => void; body?: stri
   )
 }
 
-/** The header of a column: back on the left, the title in the middle, the column's own actions on the right. */
-export function PageHeader({ title, subtitle, onBack, actions, backLabel, leading }: { title: ReactNode; subtitle?: string; onBack?: () => void; actions?: ReactNode; backLabel?: string; leading?: ReactNode }) {
+/** An action of a column's header that, on a phone, is an item of the title row's "more" menu. */
+export interface PageMenuAction {
+  id: string
+  label: string
+  /** A name of `src/desktop/headerIcons.tsx`. */
+  icon?: string
+  danger?: boolean
+  run: () => void
+}
+
+/**
+ * The header of a column: back on the left, the title in the middle, the column's own actions on the right.
+ * Where the host draws the phone's title row (`nav.hostHeader`) it draws nothing: the title goes into that row, Back is
+ * the row's (`useMobileBackHandler` of the view), and `menu` stands in for `actions` in its "more" menu.
+ */
+export function PageHeader({ title, subtitle, onBack, actions, menu, backLabel, leading }: { title: string; subtitle?: string; onBack?: () => void; actions?: ReactNode; menu?: PageMenuAction[]; backLabel?: string; leading?: ReactNode }) {
+  const { hostHeader } = useHsNav()
+  const items = hostHeader ? menu ?? [] : []
+  useMobileHeader(hostHeader ? { title, subtitle } : null)
+  useWindowMenu(items.map(item => ({ id: item.id, label: item.label, icon: item.icon, danger: item.danger })), id => items.find(item => item.id === id)?.run())
+  if (hostHeader) return null
   return (
     <header className="hs-column-head flex-shrink-0">
       <div className="flex min-w-0 items-center justify-start">
@@ -103,10 +124,16 @@ export function PageHeader({ title, subtitle, onBack, actions, backLabel, leadin
   )
 }
 
-/** Keep scrolling on the available viewport and the reading surface at its own width. */
+/**
+ * Keep scrolling on the available viewport and the reading surface at its own width. The content runs under the
+ * host's immersive title row and floating tab bar and keeps clear of them at its start and end (`--buckyos-inset-*`;
+ * unset, as on the desktop and the public portal, they are 0).
+ */
+const insetPadding: CSSProperties = { paddingTop: 'var(--buckyos-inset-top, 0px)', paddingBottom: 'var(--buckyos-inset-bottom, 0px)' }
+
 export const ColumnBody = forwardRef<HTMLDivElement, { children: ReactNode; className?: string; style?: CSSProperties; testId?: string }>(function ColumnBody({ children, className, style, testId }, ref) {
   return (
-    <div ref={ref} className="desktop-scrollbar relative min-h-0 flex-1 overflow-y-auto" data-testid={testId}>
+    <div ref={ref} className="desktop-scrollbar relative min-h-0 flex-1 overflow-y-auto" style={insetPadding} data-testid={testId}>
       <div className={clsx('hs-column-body relative min-h-full', className)} style={style}>
         {children}
       </div>

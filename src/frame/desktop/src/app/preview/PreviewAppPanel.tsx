@@ -1,5 +1,4 @@
-import { useMediaQuery } from '@mui/material'
-import { useMobileBackHandler, useMobileTitleOverride } from '../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 /**
  * Preview App — the system's standalone content viewer (PRD §13).
  *
@@ -8,6 +7,9 @@ import { useMobileBackHandler, useMobileTitleOverride } from '../../desktop/wind
  * title bar names the item, so the component's toolbar does not), "open in
  * new window", keeping a window for comparison, the Open-with sheet, Share,
  * settings and the landing page shown when the app is launched without content.
+ *
+ * On a phone the host's title row names the item (and its place in the session) and floats over the App: everything
+ * starts below `--buckyos-inset-top`, the auto-hiding toolbar included.
  */
 
 import { AppWindow, Columns2, Settings2 } from 'lucide-react'
@@ -21,7 +23,7 @@ import {
 import { refIdentity } from '../../components/preview/session'
 import type { ContentRef, PreviewShareRequest } from '../../components/preview/types'
 import { useI18n } from '../../i18n/provider'
-import { desktopUIStore } from '../../models/DesktopUIDataModel'
+import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { SHARE_DIALOG_PATH, useSystemDialog } from '../../sysdlg'
 import type { AppContentLoaderProps } from '../types'
 import { OpenWithSheet } from '../content/OpenWithSheet'
@@ -43,7 +45,7 @@ function nextLocalRequestId() {
 
 export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderProps) {
   const { t } = useI18n()
-  const isMobile = useMediaQuery('(max-width: 900px)')
+  const isMobile = useFormFactor() === 'mobile'
   const settings = usePreviewSettings()
   const launchPayload = launch && isPreviewLaunchPayload(launch.payload) ? launch.payload : null
   const launchId = launch?.requestId ?? null
@@ -57,9 +59,11 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
   const [openWithState, setOpenWithState] = useState<{ requestId: string; request: PreviewOpenWithRequest } | null>(null)
   const previewRef = useRef<ContentPreviewHandle | null>(null)
   const systemDialog = useSystemDialog()
-  const [mobileTitle, setMobileTitle] = useState<{ requestId: string; title: string; subtitle: string; source: ContentRef } | null>(null)
-  useAppPath((payload && previewPath(mobileTitle?.requestId === payload.requestId ? { ...payload, source: mobileTitle.source } : payload)) ?? '/')
-  useMobileTitleOverride(!onClose && isMobile && mobileTitle?.requestId === payload?.requestId && mobileTitle ? { title: mobileTitle.title, subtitle: mobileTitle.subtitle } : null)
+  const [shownItem, setShownItem] = useState<{ requestId: string; title: string; subtitle: string; source: ContentRef } | null>(null)
+  const shown = shownItem && shownItem.requestId === payload?.requestId ? shownItem : null
+  useAppPath((payload && previewPath(shown ? { ...payload, source: shown.source } : payload)) ?? '/')
+  // In a page's own preview (onClose) the page keeps its title row and the toolbar names the item.
+  useMobileHeader(isMobile && !onClose && shown ? { title: shown.title, subtitle: shown.subtitle || null } : null)
 
   useEffect(() => {
     if (windowId && payload) previewWindowManager.register(windowId, payload)
@@ -162,7 +166,8 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
 
   return (
     <div
-      className="relative h-full w-full"
+      className="relative h-full w-full bg-[color:var(--cp-bg-strong)]"
+      style={{ paddingTop: 'var(--buckyos-inset-top, 0px)' }}
       data-testid="preview-app"
       data-pinned={pinned ? 'true' : 'false'}
       onPointerDownCapture={() => {
@@ -187,7 +192,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         onItemChanged={(item) => {
           // Open with… belongs to the item it was asked for.
           setOpenWithState((prev) => (prev && refIdentity(prev.request.item.source) !== refIdentity(item.source) ? null : prev))
-          setMobileTitle({ requestId: payload.requestId, title: item.title, subtitle: item.count > 1 ? t('preview.counter', '{{index}} of {{count}}', { index: item.index + 1, count: item.count }) : '', source: item.source })
+          setShownItem({ requestId: payload.requestId, title: item.title, subtitle: item.count > 1 ? t('preview.counter', '{{index}} of {{count}}', { index: item.index + 1, count: item.count }) : '', source: item.source })
           if (!windowId) return
           desktopUIStore.updateWindow(windowId, { title: pinned ? `${item.title} · ${t('previewApp.kept', 'Kept')}` : item.title })
           previewWindowManager.touch(windowId, { currentKey: refIdentity(item.source) })

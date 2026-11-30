@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { AtSign, Bookmark, Clock, FilePen, Filter, Home, Inbox, Menu as MenuIcon, Plus, Rss, ScrollText, Search, Send, User, Waypoints } from 'lucide-react'
 import { useState } from 'react'
+import { FloatingTabBar, type FloatingTabItem } from '../../components/FloatingTabBar'
 import { useI18n } from '../../i18n/provider'
 import { useHsNav, type HsPage } from './navContext'
 import { useStoreSelector } from './store/context'
@@ -119,48 +120,41 @@ export function NavRail({ searchOpen, onSearch }: NavProps) {
   )
 }
 
-/** The way to "Me" where there is no tab bar. */
-export function OwnerButton() {
-  const { t } = useI18n()
-  const nav = useHsNav()
-  const sync = useStoreSelector(selectSync)
-  const owner = useStoreSelector(selectOwner)
-  return (
-    <button type="button" className="hs-icon-btn relative" aria-label={t('homestation.me.title', 'Me')} onClick={() => nav.navigate({ name: 'me' })} data-testid="hs-avatar">
-      <Avatar identity={owner} size={26} />
-      {sync.candidates > 0 ? <span className="hs-unread-dot" style={{ top: 4, right: 4 }} aria-hidden="true" /> : null}
-    </button>
-  )
-}
+const phoneTabs = ['feed', 'candidates', 'me'] as const
 
-/** Phone: five tabs along the bottom, the same five places as the desktop rail. */
-export function MobileTabBar({ searchOpen, onSearch }: NavProps) {
+/**
+ * Phone: the floating tab bar (search is in the title row). A tab is the root of its own pages, so it has no Back;
+ * `active` is the page those pages start from. "New post" is an action, not a tab.
+ */
+export function MobileTabs({ active }: { active: HsPage['name'] }) {
   const { t } = useI18n()
   const nav = useHsNav()
   const sync = useStoreSelector(selectSync)
   const owner = useStoreSelector(selectOwner)
-  const current = currentName(nav.page)
-  const me = current === 'me'
-  return (
-    <nav className="hs-tabbar flex-shrink-0" aria-label={t('homestation.nav.label', 'HomeStation')} data-testid="hs-tabbar">
-      <button type="button" className="hs-tabbar-btn" aria-label={t('homestation.nav.feed', 'Reading feed')} aria-current={current === 'feed' && !searchOpen ? 'page' : undefined} onClick={() => nav.navigate({ name: 'feed' }, { reset: true })} data-testid="hs-tab-feed">
-        <Home size={26} />
-      </button>
-      <button type="button" className="hs-tabbar-btn" aria-label={t('homestation.nav.search', 'Search')} aria-pressed={searchOpen} onClick={onSearch} data-testid="hs-search-toggle">
-        <Search size={26} />
-      </button>
-      <button type="button" className="hs-tabbar-btn is-create" aria-label={t('homestation.publish.title', 'New post')} onClick={() => nav.navigate({ name: 'publish' })} data-testid="hs-publish-open">
-        <span><Plus size={24} /></span>
-      </button>
-      <button type="button" className="hs-tabbar-btn" aria-label={t('homestation.nav.catchup', 'Catch up')} aria-current={current === 'candidates' ? 'page' : undefined} onClick={() => nav.navigate({ name: 'candidates' }, { reset: true })} data-testid="hs-tab-candidates">
-        <Inbox size={26} />
-        {sync.candidates > 0 ? <span className="hs-unread-dot" style={{ top: 14, right: 'calc(50% - 16px)' }} aria-hidden="true" /> : null}
-      </button>
-      <button type="button" className="hs-tabbar-btn" aria-label={t('homestation.me.title', 'Me')} aria-current={me ? 'page' : undefined} onClick={() => nav.navigate({ name: 'me' }, { reset: true })} data-testid="hs-avatar">
-        <span className="rounded-full" style={{ boxShadow: me ? '0 0 0 2px var(--hs-column), 0 0 0 3px var(--cp-text)' : undefined }}>
-          <Avatar identity={owner} size={26} />
+  const items: FloatingTabItem[] = [
+    { id: 'feed', label: t('homestation.nav.feed', 'Reading feed'), icon: <Home size={24} /> },
+    { id: 'publish', label: t('homestation.publish.title', 'New post'), icon: <Plus size={22} />, action: true },
+    { id: 'candidates', label: t('homestation.nav.catchup', 'Catch up'), icon: <Inbox size={24} />, badge: sync.candidates > 0 ? sync.candidates : undefined },
+    {
+      id: 'me',
+      label: t('homestation.me.title', 'Me'),
+      icon: (
+        <span className="rounded-full" style={{ boxShadow: active === 'me' ? '0 0 0 2px var(--cp-accent)' : undefined }} data-testid="hs-avatar">
+          <Avatar identity={owner} size={24} />
         </span>
-      </button>
-    </nav>
+      ),
+    },
+  ]
+  return (
+    <FloatingTabBar
+      items={items}
+      activeId={active}
+      ariaLabel={t('homestation.nav.label', 'HomeStation')}
+      onSelect={id => {
+        const tab = phoneTabs.find(name => name === id)
+        if (id === 'publish') nav.navigate({ name: 'publish' })
+        else if (tab) nav.navigate({ name: tab }, { root: true })
+      }}
+    />
   )
 }

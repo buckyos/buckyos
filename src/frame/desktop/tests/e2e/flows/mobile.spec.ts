@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { openFromAllApps, TILE_HOLD_MS, touchTile } from '../fixtures/desktop'
 
 test.use({
@@ -6,6 +6,9 @@ test.use({
   hasTouch: true,
   isMobile: true,
 })
+
+/** An App open on the phone: the one title row (the shell's) names it. */
+const appTitled = (page: Page, title: string) => page.getByTestId('mobile-app-header').getByTestId('mobile-header-title').filter({ hasText: title })
 
 test('mobile viewport opens in-place app with system title bar', async ({
   page,
@@ -21,7 +24,7 @@ test('mobile viewport opens in-place app with system title bar', async ({
 
   await expect(page.getByTestId('drag-settings')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
-  await expect(page.getByLabel('Status bar').locator('.shell-pill:visible')).toHaveCount(1)
+  await expect(page.getByTestId('mobile-home-trays')).toBeVisible()
   await expect(page.getByText('Secure session')).toHaveCount(0)
 
   const filesTile = page.getByTestId('desktop-item-Files.lnk')
@@ -38,13 +41,14 @@ test('mobile viewport opens in-place app with system title bar', async ({
   await page.reload()
   const settingsButton = page.getByRole('button', { name: 'Settings' })
   await settingsButton.tap()
-  await expect(page.getByPlaceholder('Search settings')).toBeVisible()
+  await expect(appTitled(page, 'Settings')).toBeVisible()
   await expect(page.getByRole('button', { name: 'General' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'App menu' })).toBeVisible()
+  // Settings' search is the title row's.
+  await expect(page.getByTestId('mobile-header-search-button')).toBeVisible()
   const minimizeButton = page.getByRole('button', { name: 'Minimize' })
   await expect(minimizeButton).toBeVisible()
   await minimizeButton.tap()
-  await expect(page.getByPlaceholder('Search settings')).toHaveCount(0)
+  await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
 
   expect(consoleErrors).toEqual([])
@@ -69,9 +73,10 @@ test('mobile launcher shows AI Center and opens panel content', async ({
 
   await expect(page.getByText('AI is not set up yet')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add a Provider' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'App menu' })).toBeVisible()
+  // One title row: the App's name (no summary under it any more), its pages as the second row, minimize.
+  await expect(appTitled(page, 'AI Center')).toBeVisible()
+  await expect(page.getByTestId('mobile-header-tabs')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Minimize' })).toBeVisible()
-  await expect(page.getByText('Manage AI providers, models, usage, and routing.')).toBeVisible()
 
   expect(consoleErrors).toEqual([])
 })
@@ -80,7 +85,7 @@ for (const offset of [{ x: 5, y: 0 }, { x: 7, y: 6 }]) {
   test(`mobile launcher opens after a short touch with ${offset.x},${offset.y}px drift`, async ({ page }) => {
     await page.goto('/?scenario=normal')
     await touchTile(page, page.getByRole('button', { name: 'Settings', exact: true }), [offset])
-    await expect(page.getByPlaceholder('Search settings')).toBeVisible()
+    await expect(appTitled(page, 'Settings')).toBeVisible()
   })
 }
 
@@ -102,7 +107,7 @@ test('mobile launcher touch drag after a hold moves an icon without opening the 
   await expect(page.getByRole('button', { name: 'Minimize' })).toHaveCount(0)
   await expect(page.getByTestId('desktop-menu-show-in-files')).toHaveCount(0)
   await settings.tap()
-  await expect(page.getByPlaceholder('Search settings')).toBeVisible()
+  await expect(appTitled(page, 'Settings')).toBeVisible()
 })
 
 test('mobile launcher touch move without a hold is a swipe: the icon stays and the app does not open', async ({ page }) => {
@@ -120,14 +125,14 @@ test('mobile launcher touch move without a hold is a swipe: the icon stays and t
   await expect(settings).toBeVisible()
   expect(await settings.boundingBox()).toEqual(before)
   await settings.tap()
-  await expect(page.getByPlaceholder('Search settings')).toBeVisible()
+  await expect(appTitled(page, 'Settings')).toBeVisible()
 })
 
 test('mobile launcher touch hold without moving opens the item menu', async ({ page }) => {
   await page.goto('/?scenario=normal')
   await touchTile(page, page.getByRole('button', { name: 'Settings', exact: true }), [], { holdMs: TILE_HOLD_MS })
   await expect(page.getByTestId('desktop-menu-show-in-files')).toBeVisible()
-  await expect(page.getByPlaceholder('Search settings')).toHaveCount(0)
+  await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
 })
 
 for (const input of ['mouse', 'Enter', 'Space']) {
@@ -139,7 +144,7 @@ for (const input of ['mouse', 'Enter', 'Space']) {
     } else {
       await settings.press(input)
     }
-    await expect(page.getByPlaceholder('Search settings')).toBeVisible()
+    await expect(appTitled(page, 'Settings')).toBeVisible()
   })
 }
 
@@ -223,7 +228,7 @@ test('mobile App Service opens without redundant back button on detail page', as
   await appServiceButton.tap()
 
   // Home page should be visible with app cards
-  await expect(page.getByRole('heading', { name: 'App Service' })).toBeVisible()
+  await expect(appTitled(page, 'App Service')).toBeVisible()
   const appCard = page.getByTestId('app-service-card-nostr-relay.buckyos.bns.did@alice')
   await expect(appCard).toBeVisible()
   await appCard.tap()

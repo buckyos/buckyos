@@ -312,14 +312,10 @@ main[data-wallpaper='image'] .swiper-pagination-bullet-active {
   bottom: 18px !important;
 }
 
-/* Mobile: the page dots are drawn into the pager row under the launcher, laid out in flow there. */
-.desktop-mobile-pager.swiper-pagination {
-  position: static;
-  bottom: auto !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
+/* The phone home scrolls the document under its floating title row: no rubber band dragging the row along, no
+   pull-to-refresh of the whole page. */
+html[data-mobile-home] {
+  overscroll-behavior-y: contain;
 }
 
 /* Phone launcher labels: the phone home-screen size (11px) whatever the density, which only changes the row
@@ -734,5 +730,66 @@ main[data-wallpaper='image'] .swiper-pagination-bullet-active {
   .cp-orb__ring {
     animation-duration: 1.4s !important;
     animation-iteration-count: infinite !important;
+  }
+}
+
+/* ── The phone's title row and footer tabs (proposals/mobile-app-frame §3) ── */
+
+/* Floating controls of an immersive title row and the footer tabs: glass over the content. */
+.mobile-glass {
+  background: var(--cp-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--cp-glass-border);
+  box-shadow: var(--cp-glass-shadow);
+}
+
+/* The same controls on a standard row's own ground. */
+.mobile-solid {
+  background: var(--cp-surface-opaque);
+  border: 1px solid var(--cp-border);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--cp-shadow) 10%, transparent);
+}
+
+/* Keeps the title readable once content runs under an immersive row. */
+.mobile-header-fade {
+  background: linear-gradient(to bottom, var(--cp-bg) 0%, color-mix(in srgb, var(--cp-bg) 78%, transparent) 55%, transparent 100%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+}
+
+.mobile-header-progress {
+  background: color-mix(in srgb, var(--cp-accent) 22%, transparent);
+}
+
+.mobile-header-progress::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--cp-accent);
+  animation: mobile-header-progress 1.1s var(--cp-ease-smooth) infinite;
+}
+
+@keyframes mobile-header-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-header-progress::after {
+    animation: none;
+    width: 100%;
   }
 }

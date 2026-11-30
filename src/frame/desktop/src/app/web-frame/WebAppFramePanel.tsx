@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buckyos, getRuntimeEnvironment } from 'buckyos'
-import { appFrameName, AppFrameHost, TRANSFER_CAPABILITY } from 'buckyos/app-frame'
+import { appFrameName, AppFrameHost, HEADER_V2_CAPABILITY, TRANSFER_CAPABILITY, type HeaderState } from 'buckyos/app-frame'
 import { contentDescriptor, isOpenRequest, type OpenRequest } from 'buckyos/content'
-import { desktopUIStore, useDesktopRuntime } from '../../models/DesktopUIDataModel'
+import { desktopUIStore, useDesktopRuntime, useFormFactor } from '../../models/DesktopUIDataModel'
 import { useZoneAccent } from '../../desktop/appearance/accent'
-import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useMobileHeader, useWindowChrome, useWindowChromeStore, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import type { AppContentLoaderProps } from '../types'
 import { appFrames, openContent } from '../content/open'
 import { webAppPath } from '../launchPath'
@@ -56,8 +56,16 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
   const systemDialog = useSystemDialog()
   const zoneDid = useZonePresentation().did
   const accent = useZoneAccent()
-  const latest = useRef({ request, themeMode, accent, locale, title, systemDialog, t, zoneDid })
-  useEffect(() => { latest.current = { request, themeMode, accent, locale, title, systemDialog, t, zoneDid } }, [request, themeMode, accent, locale, title, systemDialog, t, zoneDid])
+  const formFactor = useFormFactor()
+  // What the App sets with `frame.setHeader` goes to the shell's title row of this window, and the row's events back.
+  const [header, setHeader] = useState<HeaderState>({})
+  const { menu: appMenu, ...headerState } = header
+  useMobileHeader(formFactor === 'mobile' ? headerState : null, (event) => host.current?.headerEvent(event))
+  useWindowMenu(formFactor === 'mobile' ? appMenu ?? [] : [], (id) => host.current?.headerEvent({ kind: 'menu', id }))
+  const chromeStore = useWindowChromeStore()
+  const windowInsets = useWindowChrome(windowId).insets
+  const latest = useRef({ request, themeMode, accent, locale, title, systemDialog, t, zoneDid, formFactor, windowInsets })
+  useEffect(() => { latest.current = { request, themeMode, accent, locale, title, systemDialog, t, zoneDid, formFactor, windowInsets } }, [request, themeMode, accent, locale, title, systemDialog, t, zoneDid, formFactor, windowInsets])
   // Another page in this window: the App is asked first, as when the window is closed.
   useEffect(() => {
     if (requested === launch) return
@@ -76,13 +84,17 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
   }, [unopenable, request, title, t])
   useEffect(() => {
     if (!origin || !windowId || !frameUrl) return
-    const { request, themeMode, accent, locale } = latest.current
+    const { request, themeMode, accent, locale, formFactor, windowInsets } = latest.current
     const zoneHost = currentZoneHost()
+    const mobile = formFactor === 'mobile'
     const transfer = frameTransfer({ windowId, app: app.appInstanceId ?? app.id, frame: () => iframe.current })
     const frame = new AppFrameHost({ target: () => iframe.current?.contentWindow ?? null, origin,
-      init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor: matchMedia('(max-width: 900px)').matches ? 'mobile' : 'desktop', launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
-        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, TRANSFER_CAPABILITY] },
+      init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor, launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
+        ...(mobile ? { insets: windowInsets } : {}),
+        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY] : [])] },
       ...transfer.callbacks,
+      onHeader: (next) => setHeader(next),
+      onScroll: (scroll) => chromeStore?.scrolled(windowId, scroll),
       onTitle: (title, dirty) => desktopUIStore.updateWindow(windowId, { title: `${dirty ? '● ' : ''}${title}` }),
       onRequestClose: () => desktopUIStore.closeWindow(windowId, true),
       onContentOpen: (next, target, { newWindow, hints }) => {
@@ -113,8 +125,9 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       try { return await frame.beforeClose(reason) === 'allow' }
       catch { return window.confirm(latest.current.t('webFrame.forceClose')) }
     })
-    return () => { unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined }
-  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, nonce, payload?.handlerKey])
+    return () => { unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined; setHeader({}) }
+  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, nonce, payload?.handlerKey, chromeStore])
+  useEffect(() => { if (formFactor === 'mobile') host.current?.setInsets(windowInsets) }, [formFactor, windowInsets])
   useEffect(() => { host.current?.update({ theme: { mode: themeMode, accent }, locale }); host.current?.send('frame.themeChanged', { mode: themeMode, accent }); host.current?.send('frame.localeChanged', { locale }) }, [themeMode, accent, locale])
   // A click inside the (cross-origin) iframe never reaches the shell document, so the window
   // container's pointer handling cannot raise this window. What the shell does observe is that

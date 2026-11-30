@@ -33,7 +33,9 @@ function png(width: number, height: number, rgb: [number, number, number]): Buff
 
 async function openSession(page: Page, title: string) {
   await page.goto(`/messagehub?entityId=${encodeURIComponent(CODER)}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
+  // A phone's session list opens from the title row; the shared helper then finds it open.
+  if (await page.getByTestId('mobile-header-list').count()) await page.getByTestId('mobile-header-list').click()
   await createNamedSession(page, title, { setDefault: true })
   await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
   return page.evaluate(({ context, entity }) => window.__messageHubMock.sessions(context, entity)[0].id, { context: OWN, entity: CODER })

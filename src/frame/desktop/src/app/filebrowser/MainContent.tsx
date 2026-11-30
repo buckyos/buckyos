@@ -85,6 +85,8 @@ interface PresentationProps {
   onClearSelection?: () => void
   scroll?: number
   onScroll?: (scroll: number) => void
+  /** The list's scroller once it is shown, null when it goes (the phone's title row follows it). */
+  onScroller?: (element: HTMLElement | null) => void
   revealIndex?: number | null
   cutIds?: ReadonlySet<string>
   onSelectLoaded?: () => void
@@ -471,15 +473,20 @@ export function MainContent({
 
 function useScrollState(parent: React.RefObject<HTMLDivElement | null>, settings: PresentationProps, revealTop: number | null) {
   const onScroll = useRef(settings.onScroll)
+  const onScroller = useRef(settings.onScroller)
   const [initialScroll] = useState(settings.scroll ?? 0)
-  useLayoutEffect(() => { onScroll.current = settings.onScroll })
+  useLayoutEffect(() => { onScroll.current = settings.onScroll; onScroller.current = settings.onScroller })
   useLayoutEffect(() => {
     const el = parent.current
     if (!el) return
     el.scrollTo({ top: initialScroll })
     const listener = () => onScroll.current?.(el.scrollTop)
     el.addEventListener('scroll', listener)
-    return () => el.removeEventListener('scroll', listener)
+    onScroller.current?.(el)
+    return () => {
+      el.removeEventListener('scroll', listener)
+      onScroller.current?.(null)
+    }
   }, [parent, initialScroll])
   useEffect(() => { if (revealTop !== null && parent.current) parent.current.scrollTo({ top: revealTop }) }, [parent, revealTop])
 }

@@ -316,7 +316,8 @@ test.describe('on a phone', () => {
 
   test('a tidied page fits: the page, when it was made, the way back to the original', async ({ page }) => {
     await openHome(page, { tap: true })
-    const input = page.getByTestId('ab-address-input')
+    // On a phone the address is the second row of the shell's title row (proposals/mobile-app-frame/TODO.md T4.2).
+    const input = page.getByTestId('mobile-header-address').locator('input')
     await input.tap()
     await input.fill('news.example.com/story/1')
     await input.press('Enter')
@@ -324,7 +325,7 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('ab-reflow-made')).toContainText('Made from the site as of')
     await expect(page.getByTestId('ab-reflow-maker')).toContainText('CodeAssistant')
     // Everything of the strip and the page is inside the screen's width.
-    for (const testId of ['ab-reflow-strip', 'ab-reflow-made', 'ab-reflow-source', 'ab-reflow-frame', 'ab-address']) {
+    for (const testId of ['ab-reflow-strip', 'ab-reflow-made', 'ab-reflow-source', 'ab-reflow-frame', 'mobile-header-address']) {
       const box = await page.getByTestId(testId).boundingBox()
       expect(box, testId).not.toBeNull()
       expect(box!.x, testId).toBeGreaterThanOrEqual(0)

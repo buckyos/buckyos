@@ -1,8 +1,8 @@
 /* ── My Network layout: relation navigation | entries | details (PRD §5.2); a stack on phones ── */
 
-import { useMediaQuery } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMobileBackHandler } from '../../../desktop/windows/MobileNavContext'
+import { useAppScrollContainer, useMobileBackHandler } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useAppPath } from '../../pathContext'
 import { appPath } from '../../standalone/address'
 import { useI18n } from '../../../i18n/provider'
@@ -35,7 +35,11 @@ function DetailPlaceholder() {
 }
 
 export function MyNetworkShell({ launch }: { launch?: MyNetworkLaunch }) {
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
+  // The phone's page shown is one scroller, whichever it is; the title row follows it.
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  useAppScrollContainer(isMobile ? scroller : null)
+  const scrollRef = isMobile ? setScroller : undefined
   const dialogs = useNetworkDialogs()
   const collectionActions = useCollectionActions()
   const contacts = useNetworkResource('contacts')
@@ -113,6 +117,7 @@ export function MyNetworkShell({ launch }: { launch?: MyNetworkLaunch }) {
       onJoinGroup={() => void joinGroup()}
       onCreateCollection={() => void createCollection()}
       wide={isMobile}
+      scrollRef={scrollRef}
     />
   )
 
@@ -124,7 +129,7 @@ export function MyNetworkShell({ launch }: { launch?: MyNetworkLaunch }) {
   ) : null
 
   const list = view.kind === 'groups'
-    ? <JoinedGroupList selectedDid={selected} onSelect={select} onJoinGroup={() => void joinGroup()} wide={isMobile} />
+    ? <JoinedGroupList selectedDid={selected} onSelect={select} onJoinGroup={() => void joinGroup()} wide={isMobile} scrollRef={scrollRef} />
     : view.kind === 'contacts' || view.kind === 'friends' || view.kind === 'collection'
       ? (
         <CollectionList
@@ -134,19 +139,20 @@ export function MyNetworkShell({ launch }: { launch?: MyNetworkLaunch }) {
           onSelect={select}
           onCollectionGone={(renamed) => navigate(renamed ? { kind: 'collection', tag: renamed } : { kind: 'contacts' })}
           wide={isMobile}
+          scrollRef={scrollRef}
         />
       )
       : null
 
   const single = view.kind === 'home'
-    ? <HomeOverview collections={collections} onNavigate={navigate} onOpenPerson={openPerson} onAddFriend={() => void addFriend()} onJoinGroup={() => void joinGroup()} />
-    : view.kind === 'requests' ? <RequestsView /> : null
+    ? <HomeOverview collections={collections} onNavigate={navigate} onOpenPerson={openPerson} onAddFriend={() => void addFriend()} onJoinGroup={() => void joinGroup()} phone={isMobile} scrollRef={scrollRef} />
+    : view.kind === 'requests' ? <RequestsView phone={isMobile} scrollRef={scrollRef} /> : null
 
   if (isMobile) {
     return (
       <div className="flex h-full w-full flex-col overflow-hidden bg-[color:var(--cp-bg)]" data-testid="my-network" data-stage={stage}>
         {stage === 'nav' ? nav : stage === 'detail' && detail ? (
-          <main className="desktop-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4">{detail}</main>
+          <main ref={setScroller} className="desktop-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pb-4" style={{ paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' }}>{detail}</main>
         ) : (
           <div className="flex min-h-0 flex-1">{single ?? list}</div>
         )}

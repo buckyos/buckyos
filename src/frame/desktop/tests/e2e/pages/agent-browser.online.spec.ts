@@ -40,8 +40,11 @@ async function openUnavailable(page: Page, patch: Availability, tap = false) {
   await setAvailability(page, patch)
   const agent = page.getByTestId(`ab-agent-${AGENT}`)
   await (tap ? agent.tap() : agent.click())
-  const original = page.getByTestId('ab-mode-page')
-  await (tap ? original.tap() : original.click())
+  if (tap) {
+    // A phone: the mode is in the menu of the shell's title row (proposals/mobile-app-frame/TODO.md T4.2).
+    await page.getByTestId('mobile-header-title-button').tap()
+    await page.getByRole('menuitem', { name: 'Page', exact: true }).tap()
+  } else await page.getByTestId('ab-mode-page').click()
   const notice = page.getByTestId('ab-unavailable')
   await expect(notice).toBeVisible()
   return notice

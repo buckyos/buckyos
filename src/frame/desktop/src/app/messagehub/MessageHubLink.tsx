@@ -1,11 +1,13 @@
 /* ── MessageHub opened on an address (`/messagehub?…`): in a page of its own or in a window ── */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { messageHubLinkShare, messageHubRouteContext } from './launch'
 import { MessageHubView } from './MessageHubView'
 import { getNotifyWatch } from './notify'
 import { getMessageHubStore } from './store'
 import { useI18n } from '../../i18n/provider'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
+import { INSET_TOP } from './phoneChrome'
 
 interface NotifyLink {
   notifyId: string
@@ -47,10 +49,12 @@ export function MessageHubLink({ search, windowId, onHome, onExitObserver }: { s
   const share = search.get('share')
   const initialShare = useMemo(() => messageHubLinkShare(new URLSearchParams(share ? { share } : {})), [share])
   const { target } = notifyLink
+  // On a phone the alert sits below the title row, and the hub under it no longer runs under the row.
+  const phone = useFormFactor() === 'mobile'
   return (
     <>
-      {notifyLink.failed ? <p role="alert" className="shrink-0 border-b border-[color:var(--cp-border)] px-4 py-2 text-[13px] text-[color:var(--cp-danger)]" data-testid="notify-link-failed">{t('messagehub.notify.linkFailed')}</p> : null}
-      <div className="min-h-0 flex-1">
+      {notifyLink.failed ? <p role="alert" className="shrink-0 border-b border-[color:var(--cp-border)] px-4 py-2 text-[13px] text-[color:var(--cp-danger)]" style={phone ? { paddingTop: `calc(${INSET_TOP} + 8px)` } : undefined} data-testid="notify-link-failed">{t('messagehub.notify.linkFailed')}</p> : null}
+      <div className="min-h-0 flex-1" style={phone && notifyLink.failed ? { '--buckyos-inset-top': '0px' } as CSSProperties : undefined}>
         {notifyLink.loading
           ? <div className="flex h-full items-center justify-center"><p role="status">{t('messagehub.notify.opening')}</p></div>
           : <MessageHubView key={notifyId ?? ''} initialEntityId={target ? target.entityId : search.get('entityId')} initialSessionId={target?.sessionId ?? search.get('sessionId')} initialMessageId={target?.messageId ?? search.get('messageId')} linkedMessageDetails={!target} initialShare={initialShare} contextRequest={messageHubRouteContext(search)} windowId={windowId} onHome={onHome} onExitObserver={onExitObserver} />}

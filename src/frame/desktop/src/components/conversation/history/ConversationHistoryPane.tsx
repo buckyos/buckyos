@@ -107,6 +107,8 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   onVisibleMessages?: (recordIds: string[]) => void
   /** Space kept free above the first row (a floating session panel). */
   topInset?: number
+  /** Space kept free below the last row (a composer floating over the end of the history). */
+  bottomInset?: number
 }>(function ConversationHistoryPane({
   reader,
   selfDid,
@@ -119,6 +121,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   onLoadOlder,
   onVisibleMessages,
   topInset = 0,
+  bottomInset = 0,
 }, ref) {
   const { t } = useI18n()
   const loadingOlderRef = useRef(false)
@@ -288,6 +291,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => projection?.entries[index]?.key ?? index,
     paddingStart: topInset,
+    paddingEnd: bottomInset,
     estimateSize: (index) => (
       projection?.entries[index]?.kind === 'message' ? 180 : 52
     ),
@@ -490,7 +494,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
 
   return (
     <div className="relative h-full min-h-0 flex-1" data-testid="conversation-history" data-raw-count={reader.totalCount} data-visible-count={projection.totalCount}>
-      {projection.totalCount === 0 && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-[color:var(--cp-muted)]" role="status">{reader.totalCount ? t('messagehub.filteredMessages') : emptyLabel ?? t('messagehub.noMessages')}</p>}
+      {projection.totalCount === 0 && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-[color:var(--cp-muted)]" style={{ paddingBottom: bottomInset }} role="status">{reader.totalCount ? t('messagehub.filteredMessages') : emptyLabel ?? t('messagehub.noMessages')}</p>}
       <div
         ref={scrollRef}
         className="flex h-full flex-col overflow-y-auto px-3 py-2 shell-scrollbar"
@@ -550,8 +554,9 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
         <button
           type="button"
           onClick={followBottom}
-          className="absolute right-4 bottom-4 flex h-9 w-9 items-center justify-center rounded-full shadow-lg transition-opacity hover:opacity-80 active:scale-95"
+          className="absolute right-4 flex h-9 w-9 items-center justify-center rounded-full shadow-lg transition-opacity hover:opacity-80 active:scale-95"
           style={{
+            bottom: bottomInset + 16,
             background: 'var(--cp-surface)',
             color: 'var(--cp-text)',
             border: '1px solid color-mix(in srgb, var(--cp-text) 12%, transparent)',

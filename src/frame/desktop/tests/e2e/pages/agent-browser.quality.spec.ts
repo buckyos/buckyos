@@ -23,15 +23,24 @@ const received = (page: Page, type: string) =>
 const slowDown = (page: Page, bytesPerSecond: number | null) =>
   page.evaluate((rate) => { (window as unknown as MockWindow).__agentBrowserMock.network.bytesPerSecond = rate }, bytesPerSecond)
 
+/* On a phone the shell's one title row carries the App's top (proposals/mobile-app-frame/TODO.md T4.2): the mode in
+ * the title's menu, the address as the second row, the settings in the "more" menu. */
+async function openSettings(page: Page) {
+  await page.getByTestId('mobile-header-more').tap()
+  await page.getByRole('menuitem', { name: 'Browser settings' }).tap()
+  await expect(page.getByTestId('ab-menu')).toBeVisible()
+}
+
 /** `again`: the App remembers the Agent from before and shows its browser at once. */
 async function openBrowser(page: Page, again = false) {
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
   await openFromAllApps(page, 'agent-browser')
   if (!again) await page.getByTestId(`ab-agent-${AGENT}`).tap()
-  await page.getByTestId('ab-mode-page').tap()
+  await page.getByTestId('mobile-header-title-button').tap()
+  await page.getByRole('menuitem', { name: 'Page', exact: true }).tap()
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
-  const address = page.getByTestId('ab-address-input')
+  const address = page.getByTestId('mobile-header-address').locator('input')
   await address.tap()
   await address.fill('example.com')
   await address.press('Enter')
@@ -83,7 +92,7 @@ test('a choice in the menu holds whatever the connection, and is kept on this de
   const screen = page.getByTestId('ab-screen')
   await expect(screen).toHaveAttribute('data-tier', 'high')
 
-  await page.getByTestId('ab-menu-button').tap()
+  await openSettings(page)
   await expect(page.getByTestId('ab-quality-auto')).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId('ab-quality-detail')).toContainText(/clear|清晰/i)
   await page.getByTestId('ab-quality-saver').tap()
@@ -106,7 +115,7 @@ test('a choice in the menu holds whatever the connection, and is kept on this de
   await expect(screen).toHaveAttribute('data-tier', 'saver')
 
   // Clear: the screen's density, whatever the connection.
-  await page.getByTestId('ab-menu-button').tap()
+  await openSettings(page)
   await page.getByTestId('ab-quality-clear').tap()
   await expect(screen).toHaveAttribute('data-tier', 'high')
   await page.getByTestId('ab-menu-close').tap()

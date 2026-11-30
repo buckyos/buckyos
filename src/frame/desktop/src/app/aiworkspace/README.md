@@ -18,7 +18,7 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 
 ```text
 AIWorkspaceAppPanel.tsx   entry: what opens (Desktop window: most recent workspace > list; tab: the address),
-                          the leave check, the Desktop close / logout guard, the tab's beforeunload
+                          the leave check, the Desktop close / logout guard, the tab's beforeunload and client window
 AIWorkspaceRoute.tsx      Desktop route `/workspace`: the signed-in user's list in a tab (the phone's entry); opening goes to the workspace's origin
 standalone/StandalonePage.tsx
                           the workspace's own page on `aiws-<id>.<zone>` (entry src/aiws.tsx → aiws.html, served by the service, T4-8)
@@ -386,8 +386,23 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   Editors keep the text clipboard; an inner drop target (a directory) claims its drop.
 - **Leaving.** Close, switch, a changed tab address, window close and log out run `store.prepareLeave()`; what would
   be lost is asked about (返回处理 / 导出后离开 / 仍然离开). Closing or reloading a tab with such edits makes the
-  browser ask (`beforeunload`). In a Desktop window the identity menu logs out through the Desktop
+  browser ask (`beforeunload`). In the BuckyOS client the workspace's page is a window of its own, which asks the
+  page before closing (`TabHost.guardClose`, the app-frame `beforeClose` of `app/standalone/frame.ts`): while the
+  question is open the client keeps the window, and "仍然离开" closes it. In a Desktop window the identity menu logs out through the Desktop
   (`buckyos:request-logout`); in a tab it signs out itself (`src/auth/signOut.ts`, the same `/sso_logout` flow).
+- **A phone's title row** (proposals/mobile-app-frame TODO T4.0, T4.2). Phone or not is the shell's decision
+  (`useFormFactor`, `max-width: 768px`; on a Workspace's own origin the page decides once as it starts and says so
+  through `PageFormFactor`), never the pointer or the container's width. A phone screen has one title row, the
+  system's: the home puts its title, search and categories (the second row, `tabs`) into it with `useMobileHeader`,
+  and "filters" / "refresh" into its "more" menu with `useWindowMenu`; its card list is the registered scroller.
+  Inside a workspace the row names the workspace and its Back leaves the workspace for the list (the leave check
+  applies); the phone's tools (`PhoneTools`: canvas picker, undo / redo on a flow page, ⋯) float below the row. The
+  row of `/workspace` is the shared standalone page's (drawn in a phone-sized browser tab, by the client in the BuckyOS
+  client); a Workspace's own origin hosts it itself (`standalone/StandalonePage.tsx`: `MobileAppHeader` in a
+  phone-sized tab, the whole header handed to a client that draws `header.v2`). AI Workspace is immersive: the page
+  runs under the row, and `--aiws-inset-top` / `--aiws-inset-bottom` (`aiworkspace.css`) are the host's insets, or the
+  safe area where no host draws, for what must stay clear of it (the tools, the home's cards, New / Import, the status
+  dock, the data mode's bars).
 - **Layout preferences.** The tool zones' switches and whether the status bar is expanded are the person's across
   Workspaces (`user.get_prefs` keys `zones`, `status.expanded`; `ui/framework/personal.ts`); the grid, the side drawer
   and the pinned extensions stay in this Workspace's user state (`ui:grid`, `ui:side`, `ui:pinned-defs`). "恢复默认布局"

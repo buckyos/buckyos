@@ -204,7 +204,9 @@ test('?notify= opens the card on the desktop and on a phone; an unknown notifica
   await page.goto('/messagehub?notify=nt-app-sync')
   const sync = card(page, 'nt-app-sync')
   await expect(sync).toBeVisible()
-  await expect(page.getByTestId('notify-filter')).toBeVisible()
+  // The filters are the title row's tabs on a phone.
+  await expect(page.getByTestId('notify-filter')).toHaveCount(0)
+  await expect(page.getByTestId('mobile-header-tabs').getByRole('tab')).toHaveText(['All', 'Pending', 'Handled'])
   await expect(page.getByTestId('message-composer')).toHaveCount(0)
   await sync.getByTestId('notify-option').filter({ hasText: 'Keep both' }).click()
   await expect(sync).toHaveAttribute('data-status', 'answered')

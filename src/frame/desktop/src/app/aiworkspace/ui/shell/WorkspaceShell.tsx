@@ -9,6 +9,7 @@ import { SaveTemplateDialog } from '../extensions/SaveTemplateDialog'
 import { isCanvasContainer } from '../controls/registry'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import type { CapturedAnchor } from '../../anchors/registry'
 import type { AiwsClient } from '../../api/client'
 import type { EntityEnvelope } from '../../api/types'
@@ -108,6 +109,13 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const [phoneMode, setPhoneMode] = useState<TopMode>('canvas')
   const mode: TopMode = phone ? phoneMode : modeState === 'sources' ? 'sources' : 'canvas'
   const setTopMode = useCallback((next: TopMode) => { if (phone) setPhoneMode(next === 'sources' ? 'sources' : 'canvas'); else store.userState.set('mode', next) }, [store, phone])
+  // a phone's title row is the system's (mobile-app-frame TODO T4.2): it names the workspace, and its Back leaves the
+  // workspace for the list (after the leave check, as "close" does); the tools float below it (PhoneTools)
+  useMobileHeader(phone ? { title: store.session.info().title } : null)
+  const closeRef = useRef(onClose)
+  useEffect(() => { closeRef.current = onClose })
+  const back = useCallback(() => closeRef.current(), [])
+  useMobileBackHandler(phone ? back : null)
   const remembered = useUserState<string>('surface:active')
   const activeSurface = surfaces.find((s) => s.entity_id === remembered) ?? surfaces[0] ?? null
   const selectSurface = useCallback((surfaceId: string) => store.userState.set('surface:active', surfaceId), [store])

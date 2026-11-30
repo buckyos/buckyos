@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useMediaQuery } from '@mui/material'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { CheckCheck, ChevronRight, House, X, ImagePlay, LogIn, MessageSquare, MessageSquarePlus, PanelLeftClose, SquarePen, Users } from 'lucide-react'
 import './messagehub.css'
 import { useZoneReachable } from '../../api/useZoneReachable'
@@ -71,6 +70,8 @@ import type {
 } from './types'
 import { didDisplayName } from '../../presentation/model'
 import { useCurrentUser } from '../../presentation/currentUser'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
+import { INSET_TOP, useInsetBottom } from './phoneChrome'
 
 const EMPTY_READER = InMemoryConversationMessageReader.empty()
 /** The Agent panel is a little wider than the other details: its work tree has controls on every row. */
@@ -108,7 +109,8 @@ export function MessageHubView({ initialEntityId = null, initialSessionId = null
   const { t } = useI18n()
   const [exitFrom, setExitFrom] = useState<string | null>(null)
   const { status, retry } = useMessageHubReady()
-  const isDesktop = useMediaQuery('(min-width: 769px)')
+  // Phone or desktop as the shell (or a page of its own, when it started) decided it.
+  const isDesktop = useFormFactor() !== 'mobile'
   if (status !== 'ready') return <div className="flex h-full items-center justify-center gap-3"><p role="status">{t(status === 'loading' ? 'messagehub.loading' : 'messagehub.loadFailed')}</p>{status === 'error' && <button type="button" className={hubButtonClass} onClick={retry}>{t('messagehub.retry')}</button>}</div>
   const exit = (value: string | null) => { setExitFrom(value); onExitObserver?.() }
   return <MessageHubOwnerGate initialEntityId={initialEntityId} initialSessionId={initialSessionId} initialMessageId={initialMessageId} linkedMessageDetails={linkedMessageDetails} initialShare={initialShare} contextRequest={contextRequest} exitFrom={exitFrom} onExit={exit} isDesktop={isDesktop} windowId={windowId} onHome={onHome} />
@@ -145,9 +147,10 @@ function MessageHubOwnerGate({ initialEntityId, initialSessionId, initialMessage
   if (!store.canView(context)) return <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6"><p>{t('messagehub.reason.permission_denied')}</p>{context.mode === 'observe' && <button type="button" className={hubButtonClass} onClick={() => onExit(JSON.stringify(requested))}>{t('messagehub.exitObserver')}</button>}</div>
   if (ownerStatus.phase === 'loading' || ownerStatus.phase === 'idle') return <div className="flex h-full items-center justify-center"><p role="status">{t('messagehub.loading')}</p></div>
   if (ownerStatus.phase === 'error') return <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6"><p>{t('messagehub.loadFailed')}</p><p className="max-w-md break-words text-xs text-[color:var(--cp-muted)]">{ownerStatus.message}</p><button type="button" className={hubButtonClass} onClick={() => void store.ensureOwner(context, true)}>{t('messagehub.retry')}</button></div>
+  const observed = context.mode === 'observe'
   return <div className="relative flex h-full min-h-0 flex-col text-[color:var(--cp-text)]">
-    {context.mode === 'observe' && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--cp-border)] p-2 text-xs" data-testid="owner-banner"><span>{t('messagehub.observing')} · {didDisplayName(context.ownerDid)} · {t('messagehub.readOnly')}</span><button type="button" className={hubButtonClass} onClick={() => onExit(JSON.stringify(requested))}>{t('messagehub.exitObserver')}</button></div>}
-    <div className="relative min-h-0 flex-1"><ConversationClockContext.Provider value={messageHubClock(store)}><AgentControlsContext.Provider value={getAgentPanelSource()}><MessageMediaHost windowId={windowId}><WindowDialogProvider key={JSON.stringify(context)} surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>{initialShare && context.mode === 'self' ? <ShareIntake context={context} share={initialShare} confirmationFor={noConfirmation} /> : null}<ConversationWindowContext.Provider value={windowId}><MessageHubContent key={`${JSON.stringify(context)}:${initialEntityId}:${initialSessionId}:${initialMessageId}`} initialEntityId={initialEntityId} initialSessionId={initialSessionId} initialMessageId={initialMessageId} linkedMessageDetails={linkedMessageDetails} context={context} onHome={onHome} /></ConversationWindowContext.Provider></WindowDialogProvider></MessageMediaHost></AgentControlsContext.Provider></ConversationClockContext.Provider></div>
+    {observed && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--cp-border)] p-2 text-xs" style={isDesktop ? undefined : { paddingTop: `calc(${INSET_TOP} + 8px)` }} data-testid="owner-banner"><span>{t('messagehub.observing')} · {didDisplayName(context.ownerDid)} · {t('messagehub.readOnly')}</span><button type="button" className={hubButtonClass} onClick={() => onExit(JSON.stringify(requested))}>{t('messagehub.exitObserver')}</button></div>}
+    <div className="relative min-h-0 flex-1" style={observed && !isDesktop ? { '--buckyos-inset-top': '0px' } as CSSProperties : undefined}><ConversationClockContext.Provider value={messageHubClock(store)}><AgentControlsContext.Provider value={getAgentPanelSource()}><MessageMediaHost windowId={windowId}><WindowDialogProvider key={JSON.stringify(context)} surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>{initialShare && context.mode === 'self' ? <ShareIntake context={context} share={initialShare} confirmationFor={noConfirmation} /> : null}<ConversationWindowContext.Provider value={windowId}><MessageHubContent key={`${JSON.stringify(context)}:${initialEntityId}:${initialSessionId}:${initialMessageId}`} initialEntityId={initialEntityId} initialSessionId={initialSessionId} initialMessageId={initialMessageId} linkedMessageDetails={linkedMessageDetails} context={context} onHome={onHome} /></ConversationWindowContext.Provider></WindowDialogProvider></MessageMediaHost></AgentControlsContext.Provider></ConversationClockContext.Provider></div>
   </div>
 }
 
@@ -164,7 +167,8 @@ function useHubIdentity(context: MessageHubContext): HubIdentity {
 
 function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId, linkedMessageDetails, context, onHome }: { initialEntityId: string | null; initialSessionId: string | null; initialMessageId: string | null; linkedMessageDetails: boolean; context: MessageHubContext; onHome?: () => void }) {
   const { t } = useI18n()
-  const isDesktop = useMediaQuery('(min-width: 769px)')
+  const isDesktop = useFormFactor() !== 'mobile'
+  const insetBottom = useInsetBottom()
   const store = useMessageHubStore()
   const dialog = useWindowDialog()
   const dialogs = useNetworkDialogs()
@@ -479,8 +483,9 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     setMobileView('conversation')
   }
 
-  // Back of a page of its own (the client's header, the system key); in a window this view has its own buttons alone.
-  useMobileBackHandler(!standalone || isDesktop || mobileView === 'entity-list' ? null : mobileView === 'details' ? handleCloseDetails : handleBack)
+  // Back of the phone's title row (and the system key): the details, then the session list, then the conversation.
+  const closeSessionSidebar = useCallback(() => setShowSessionSidebar(false), [])
+  useMobileBackHandler(isDesktop || mobileView === 'entity-list' ? null : mobileView === 'details' ? handleCloseDetails : showSessionSidebar ? closeSessionSidebar : handleBack)
   const shown = isDesktop || mobileView !== 'entity-list'
   const observed = context.mode === 'observe'
   useAppPath(appPath('', { entityId: shown ? selectedEntityId : null, sessionId: shown ? selectedSessionId : null, ownerDid: observed ? context.ownerDid : null, mode: observed ? 'observe' : null }))
@@ -637,9 +642,9 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const newChatLabel = t('messagehub.newChat')
   const newGroupLabel = t('messagehub.group.create')
   const createItems: HeaderMenuItem[] = [
-    { key: 'chat', label: newChatLabel, icon: <MessageSquarePlus size={16} />, onSelect: openNewChat, disabled: !canManage, testId: 'new-chat' },
-    { key: 'group', label: newGroupLabel, icon: <Users size={16} />, onSelect: () => openCreateGroup(), disabled: !canManage, testId: 'new-group' },
-    { key: 'join', label: t('messagehub.group.joinGroup'), icon: <LogIn size={16} />, onSelect: () => { void openJoinGroup() }, disabled: !canManage, testId: 'join-group' },
+    { key: 'chat', label: newChatLabel, icon: <MessageSquarePlus size={16} />, menuIcon: 'new', onSelect: openNewChat, disabled: !canManage, testId: 'new-chat' },
+    { key: 'group', label: newGroupLabel, icon: <Users size={16} />, menuIcon: 'add', onSelect: () => openCreateGroup(), disabled: !canManage, testId: 'new-group' },
+    { key: 'join', label: t('messagehub.group.joinGroup'), icon: <LogIn size={16} />, menuIcon: 'link', onSelect: () => { void openJoinGroup() }, disabled: !canManage, testId: 'join-group' },
   ]
   const reportFailure = (title: string, body: string) => {
     if (contextActive.current) void dialog.open({
@@ -680,9 +685,10 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     }
   }
   const moreItems: HeaderMenuItem[] = [
-    ...(canManage ? [{ key: 'mark-all-read', label: t(markingAllRead ? 'messagehub.header.markingAllRead' : 'messagehub.header.markAllRead'), icon: <CheckCheck size={16} />, onSelect: () => { void markAllRead() }, disabled: markingAllRead || (!store.hasMoreEntities(context) && !store.sessions(context).some(session => session.unreadCount > 0)), testId: 'mark-all-read' }] : []),
-    ...(onHome ? [{ key: 'home', label: t('messagehub.home', 'Back to desktop'), icon: <House size={16} />, onSelect: onHome, testId: 'messagehub-home' }] : []),
-    ...(mediaHost ? [{ key: 'media', label: t('messagehub.media.settings', 'Media settings'), icon: <ImagePlay size={16} />, onSelect: () => mediaHost.openSettings(), testId: 'media-settings' }] : []),
+    ...(canManage ? [{ key: 'mark-all-read', label: t(markingAllRead ? 'messagehub.header.markingAllRead' : 'messagehub.header.markAllRead'), icon: <CheckCheck size={16} />, menuIcon: 'check', onSelect: () => { void markAllRead() }, disabled: markingAllRead || (!store.hasMoreEntities(context) && !store.sessions(context).some(session => session.unreadCount > 0)), testId: 'mark-all-read' }] : []),
+    // On a phone the title row's minimize leads to the desktop.
+    ...(onHome && isDesktop ? [{ key: 'home', label: t('messagehub.home', 'Back to desktop'), icon: <House size={16} />, onSelect: onHome, testId: 'messagehub-home' }] : []),
+    ...(mediaHost ? [{ key: 'media', label: t('messagehub.media.settings', 'Media settings'), icon: <ImagePlay size={16} />, menuIcon: 'settings', onSelect: () => mediaHost.openSettings(), testId: 'media-settings' }] : []),
     ...(isDesktop ? [{ key: 'collapse', label: t('messagehub.collapseEntityList', 'Collapse entity list'), icon: <PanelLeftClose size={16} />, onSelect: handleCollapseEntityList, testId: 'collapse-entity-list' }] : []),
   ]
   const ownerStatus = store.ownerStatus(context)
@@ -784,6 +790,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
             onSelectEntity={handleSelectEntity}
             onFilterChange={setFilter}
             onSearchChange={setSearchQuery}
+            phone
           />
         ) : null}
 
@@ -794,9 +801,11 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
               key={conversationKey}
               entity={selectedEntity}
               session={activeSession}
-                                          onBack={handleBack}
-              onOpenSessionSidebar={() => setShowSessionSidebar(true)}
-                                                        otherSessionsUnread={otherSessionsUnread}
+              onOpenSessionSidebar={() => setShowSessionSidebar(value => !value)}
+              otherSessionsUnread={otherSessionsUnread}
+              isSessionSidebarOpen={showSessionSidebar}
+              phone
+              covered={mobileView === 'details' && !!detailsPane}
             />
 
             {showSessionSidebar ? (
@@ -806,9 +815,10 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
                   style={{ background: 'color-mix(in srgb, var(--cp-shadow) 30%, transparent)' }}
                   onClick={() => setShowSessionSidebar(false)}
                 />
+                {/* Under the title row, whose list button closes it again. */}
                 <div
-                  className="absolute bottom-0 left-0 top-0 z-50"
-                  style={{ width: 280 }}
+                  className="absolute left-0 z-50"
+                  style={{ width: 280, top: INSET_TOP, bottom: 0, paddingBottom: insetBottom, background: 'var(--cp-surface)' }}
                 >
                   <SessionSidebar
           {...sidebarProps}
@@ -824,7 +834,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
         ) : null}
 
         {mobileView === 'details' && detailsPane ? (
-          <div className="absolute inset-0 z-50 h-full" style={{ background: 'var(--cp-surface-opaque)' }} data-testid="mobile-details" {...panelSwipe}>
+          <div className="absolute inset-x-0 bottom-0 z-50" style={{ top: INSET_TOP, paddingBottom: insetBottom, background: 'var(--cp-surface-opaque)' }} data-testid="mobile-details" {...panelSwipe}>
             {detailsPane}
           </div>
         ) : null}
@@ -914,9 +924,8 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
               key={conversationKey}
             entity={selectedEntity}
             session={activeSession}
-                                    onBack={handleBack}
             onOpenSessionSidebar={() => setShowSessionSidebar((prev) => !prev)}
-                                                otherSessionsUnread={otherSessionsUnread}
+            otherSessionsUnread={otherSessionsUnread}
             leadingPane={desktopSessionSidebarPane}
             isSessionSidebarOpen={showSessionSidebar}
           />

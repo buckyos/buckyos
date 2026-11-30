@@ -5,8 +5,9 @@
  */
 
 import { AlertTriangle, ExternalLink, FileText, Folder, Image as ImageIcon, Link2, Music, RefreshCw, Search, Send, Video } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { useAppScrollContainer, useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import {
   shareService,
   toShareError,
@@ -16,7 +17,7 @@ import {
   type ShareService,
   type ShareStatsResult,
 } from '../../api/shares'
-import { desktopUIStore } from '../../models/DesktopUIDataModel'
+import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { filesOpenLaunch } from '../filebrowser/launch'
 import { accessLabel, appName, displaySourcePath, formatBytes, formatTime, shareErrorMessage } from '../../sysdlg/shareFormat'
 import { ConsumptionChart } from './ConsumptionChart'
@@ -162,14 +163,31 @@ export function MyContentView({ launch }: { launch?: MyContentLaunch }) {
 
   const changed = useCallback(() => setVersion((n) => n + 1), [])
 
+  // A phone: the title row has the App's name, Refresh in its menu and the tabs as its second row; Back closes a share.
+  const phone = useFormFactor() === 'mobile'
+  const scroller = useRef<HTMLDivElement | null>(null)
+  useAppScrollContainer(scroller)
+  useMobileHeader(phone ? {
+    second_row: selected ? null : { kind: 'tabs', items: TABS.map((id) => ({ id, label: t(`myContent.tab.${id}`), active: tab === id })) },
+  } : null, (event) => {
+    const next = TABS.find((id) => id === event.id)
+    if (event.kind === 'item' && next) setTab(next)
+  })
+  useWindowMenu(phone ? [{ id: 'refresh', label: t('myContent.refresh'), icon: 'refresh' }] : [], changed)
+  const closeShare = useCallback(() => setSelected(null), [])
+  useMobileBackHandler(phone && selected ? closeShare : null)
+
   return (
-    <div className="mc-root relative flex h-full min-h-0 flex-col bg-[var(--cp-bg)] text-[var(--cp-text)]" data-testid="my-content">
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-5xl space-y-5 px-4 py-4 sm:px-6">
-          <header className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-lg font-semibold">{t('myContent.title')}</h1>
-            <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[var(--cp-border)] px-3 text-sm" data-testid="mc-refresh" onClick={changed}><RefreshCw size={14} />{t('myContent.refresh')}</button>
-          </header>
+    <div className="mc-root relative flex h-full min-h-0 flex-col bg-[var(--cp-bg)] text-[var(--cp-text)]" data-testid="my-content" data-phone={phone ? '' : undefined}>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" data-testid="my-content-scroller">
+        {/* On a phone the page starts below the floating title row (and its tabs) and scrolls under it. */}
+        <div className="mx-auto max-w-5xl space-y-5 px-4 pb-4 sm:px-6" style={{ paddingTop: phone ? 'calc(var(--buckyos-inset-top, 0px) + 8px)' : '1rem' }}>
+          {phone ? null : (
+            <header className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-lg font-semibold">{t('myContent.title')}</h1>
+              <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[var(--cp-border)] px-3 text-sm" data-testid="mc-refresh" onClick={changed}><RefreshCw size={14} />{t('myContent.refresh')}</button>
+            </header>
+          )}
 
           <section aria-label={t('myContent.overview')} className="space-y-3" data-testid="mc-overview">
             <div className="flex items-baseline justify-between">
@@ -192,13 +210,15 @@ export function MyContentView({ launch }: { launch?: MyContentLaunch }) {
             )}
           </section>
 
-          <div role="tablist" aria-label={t('myContent.title')} className="flex flex-wrap gap-1">
-            {TABS.map((id) => (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} className="mc-tab" data-testid={`mc-tab-${id}`} onClick={() => setTab(id)}>
-                {t(`myContent.tab.${id}`)}
-              </button>
-            ))}
-          </div>
+          {phone ? null : (
+            <div role="tablist" aria-label={t('myContent.title')} className="flex flex-wrap gap-1">
+              {TABS.map((id) => (
+                <button key={id} type="button" role="tab" aria-selected={tab === id} className="mc-tab" data-testid={`mc-tab-${id}`} onClick={() => setTab(id)}>
+                  {t(`myContent.tab.${id}`)}
+                </button>
+              ))}
+            </div>
+          )}
 
           {error && <p role="alert" className="rounded-lg border border-[var(--cp-danger)] p-2 text-sm" data-testid="mc-error">{shareErrorMessage(t, error)}</p>}
 

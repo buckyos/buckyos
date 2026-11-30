@@ -1,6 +1,7 @@
-/* `/workspace` on the Zone host: the signed-in user's workspace list in a tab of its own (the phone's entry). A
- * workspace itself lives on its own origin (T4-8): picking one goes there, signed in through the Control Panel's
- * launch (launch.ts). */
+/* `/workspace` on the Zone host: the signed-in user's workspace list in a tab of its own (the phone's entry). The page's
+ * title row is the shared standalone page's (in a phone-sized tab; in the BuckyOS client, the client's), filled by the
+ * list (ui/WorkspaceList.tsx). A workspace itself lives on its own origin (T4-8): picking one goes there, signed in
+ * through the Control Panel's launch (launch.ts). */
 
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -27,7 +28,7 @@ export function AIWorkspaceRoute() {
   }
 
   return (
-    <StandalonePage appId="aiworkspace" ownHeader routed title={shownTitle ? `${shownTitle} · ${appName}` : undefined}>
+    <StandalonePage appId="aiworkspace" routed title={shownTitle ? `${shownTitle} · ${appName}` : undefined}>
       {() => <div className="min-h-0 flex-1 overflow-hidden" data-testid="aiws-tab"><AIWorkspaceAppPanel tab={tab} /></div>}
     </StandalonePage>
   )

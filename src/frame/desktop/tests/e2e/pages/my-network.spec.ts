@@ -392,11 +392,77 @@ test.describe('My Network mobile', () => {
     await expect(page.getByTestId('contact-detail')).toBeVisible()
     await page.getByRole('button', { name: 'Back', exact: true }).click()
     await page.getByRole('button', { name: 'Back', exact: true }).click()
-    await page.getByTestId('my-network-add-friend').click()
+    // The nav's actions are in the title row's menu.
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Add Friend', exact: true }).click()
     await expect(page.getByRole('dialog', { name: 'Add Friend / Contact' })).toBeVisible()
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
     expect(overflow).toBeFalsy()
+    expect(errors).toEqual([])
+  })
+})
+
+/** The phone's one title row is the shell's: nothing of the App's own above its content, which starts below the row. */
+async function expectOneTitleRow(page: Page, first: Locator) {
+  const header = page.getByTestId('mobile-app-header')
+  await expect(header).toHaveCount(1)
+  await expect(header).toHaveAttribute('data-kind', 'immersive')
+  await expect(page.locator('[data-window-content]').locator('header, [role=banner]')).toHaveCount(0)
+  await expect(first).toBeVisible()
+  await expect.poll(async () => {
+    const row = (await header.boundingBox())!
+    return (await first.boundingBox())!.y - (row.y + row.height)
+  }).toBeGreaterThanOrEqual(0)
+}
+
+test.describe('My Network: the phone title row', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('a list’s name, count, search and actions are the row’s; the filters stay in the page', async ({ page }) => {
+    const errors = trackConsole(page)
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-my-network').click()
+    const content = page.locator('[data-window-content]')
+    const title = page.getByTestId('mobile-header-title')
+    await expect(title).toHaveText('My Network')
+    // The nav has no heading or buttons of its own: its actions are in the menu.
+    await expect(content.getByTestId('my-network-add-friend')).toHaveCount(0)
+    await expect(content.getByTestId('my-network-join-group')).toHaveCount(0)
+    await expectOneTitleRow(page, content.getByTestId('nav-home'))
+    await page.getByTestId('mobile-header-more').click()
+    await expect(page.getByRole('menuitem', { name: 'Join Group', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'New collection', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await content.getByTestId('nav-contacts').click()
+    await expect(title).toHaveText('Contacts')
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText(/^\d+ items$/)
+    await expect(content.getByTestId('my-network-list-title')).toHaveCount(0)
+    await expect(content.getByRole('searchbox')).toHaveCount(0)
+    await expect(content.getByTestId('my-network-filters')).toBeVisible()
+    await expectOneTitleRow(page, content.getByTestId('my-network-list').locator('p').first())
+    await page.getByTestId('mobile-header-search-button').click()
+    await page.getByRole('searchbox', { name: 'Search Contacts…' }).fill('eve')
+    await expect(content.getByRole('button', { name: 'Eve', exact: true })).toBeVisible()
+    await expect(content.getByTestId('my-network-person').filter({ hasText: 'Alice Chen' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.getByRole('button', { name: 'Back', exact: true }).click()
+
+    // A collection of one's own: its actions are in the menu.
+    await content.getByTestId('nav-collection-Project Alpha Team').click()
+    await expect(title).toHaveText('Project Alpha Team')
+    await expect(content.getByTestId('collection-rename')).toHaveCount(0)
+    await page.getByTestId('mobile-header-more').click()
+    await expect(page.getByRole('menuitem', { name: 'Add members', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Rename', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Delete collection', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Back', exact: true }).click()
+
+    await content.getByTestId('nav-requests').click()
+    await expect(title).toHaveText('Requests')
+    await expectOneTitleRow(page, content.getByTestId('my-network-requests').locator('p').first())
     expect(errors).toEqual([])
   })
 })

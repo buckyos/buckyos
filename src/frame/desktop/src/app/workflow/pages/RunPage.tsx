@@ -4,6 +4,8 @@ import { useI18n } from '../../../i18n/provider'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ExternalLink, OctagonX, RefreshCw } from 'lucide-react'
 import { useWorkflowStore } from '../hooks/use-workflow-store'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import type { NodeRunState, RunStepView, StepError, WorkflowSelection } from '../types'
 import { formatTime, runStatusStyle } from '../components/run-status'
 
@@ -39,6 +41,26 @@ export function RunPage({ runId, onSelect }: Props) {
   }, [store, runId])
 
   const run = store.getRunDetail(runId)
+  const isMobile = useFormFactor() === 'mobile'
+  const definitionName = run ? store.getDefinition(run.definitionId)?.name ?? run.definitionName : ''
+  const interruptedRun = run?.steps.some((s) => s.error?.code === 'interrupted') ?? false
+  const cancel = () => {
+    if (run) void store.cancelRun(run.runId, t('workflow.cancelReason')).then(setCancelError)
+  }
+  // A phone shows the run in the title row (Back is the shell's: to the definition) and its actions in the window's menu.
+  useMobileHeader(isMobile && run ? {
+    title: t('workflow.runTitle', undefined, { name: definitionName }),
+    subtitle: [t(`workflow.status.${run.status}`, run.status), interruptedRun ? t('workflow.status.interrupted') : null].filter(Boolean).join(' · '),
+  } : null)
+  useWindowMenu(isMobile && run ? [
+    { id: 'refresh', icon: 'refresh', label: t('workflow.refresh') },
+    { id: 'taskmgr', icon: 'open', label: t('workflow.taskMgrTree') },
+    ...(run.terminal ? [] : [{ id: 'cancel', label: t('workflow.cancelRun'), danger: true }]),
+  ] : [], (id) => {
+    if (id === 'refresh') void store.loadRunDetail(runId)
+    else if (id === 'taskmgr') window.open(taskCenterHref(runId), '_blank', 'noreferrer')
+    else if (id === 'cancel') cancel()
+  })
   if (!run) {
     return (
       <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--cp-muted)' }}>
@@ -47,78 +69,87 @@ export function RunPage({ runId, onSelect }: Props) {
     )
   }
   const sty = runStatusStyle[run.status]
-  const definition = store.getDefinition(run.definitionId)
-  const interrupted = run.steps.some((s) => s.error?.code === 'interrupted')
+  const interrupted = interruptedRun
+  const metadata = (
+    <>
+      {t('workflow.runMetadata', undefined, { who: run.requestedBy ?? '—', executor: run.executor })}{' '}
+      <span className="font-mono" title={run.revision}>{run.revision.slice(0, 12)}</span> · {t('workflow.runTimestamps', undefined, { epoch: run.executionEpoch, created: formatTime(run.createdAt, locale), updated: formatTime(run.updatedAt, locale) })}
+    </>
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-        <button
-          type="button"
-          onClick={() => onSelect({ kind: 'definition', definitionId: run.definitionId })}
-          className="flex h-7 w-7 items-center justify-center rounded-lg"
-          style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
-          title={t('workflow.backToDefinition')}
-        >
-          <ArrowLeft size={14} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--cp-muted)' }}>
-            {t('workflow.runTitle', undefined, { name: definition?.name ?? run.definitionName })}
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-base font-semibold" style={{ color: 'var(--cp-text)' }}>
-            <span className="truncate font-mono text-sm">{run.runId}</span>
-            <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] uppercase"
-              style={{ background: 'var(--cp-surface-2)', border: '1px solid var(--cp-border)', color: sty.color }}
-            >
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: sty.color }} />
-              {t(`workflow.status.${run.status}`, run.status)}
-            </span>
-            {interrupted && (
-              <span className="rounded-full px-2 py-0.5 text-[10px] uppercase" style={{ background: 'var(--cp-surface-2)', border: '1px solid var(--cp-border)', color: 'var(--cp-warning)' }}>
-                {t('workflow.status.interrupted')}
-              </span>
-            )}
-          </div>
-          <div className="mt-0.5 text-[11px]" style={{ color: 'var(--cp-muted)' }}>
-            {t('workflow.runMetadata', undefined, { who: run.requestedBy ?? '—', executor: run.executor })}{' '}
-            <span className="font-mono" title={run.revision}>{run.revision.slice(0, 12)}</span> · {t('workflow.runTimestamps', undefined, { epoch: run.executionEpoch, created: formatTime(run.createdAt, locale), updated: formatTime(run.updatedAt, locale) })}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => void store.loadRunDetail(runId)}
-          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
-          style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
-        >
-          <RefreshCw size={12} /> {t('workflow.refresh')}
-        </button>
-        <a
-          href={taskCenterHref(run.runId)}
-          title={t('workflow.taskMgrTask', undefined, { id: run.runId })}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
-          style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
-        >
-          {t('workflow.taskMgrTree')} <ExternalLink size={12} />
-        </a>
-        {!run.terminal && (
+      {isMobile ? null : (
+        <div className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--cp-border)' }}>
           <button
             type="button"
-            onClick={() => {
-              void store.cancelRun(run.runId, t('workflow.cancelReason')).then(setCancelError)
-            }}
-            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
-            style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-danger)', border: '1px solid var(--cp-border)' }}
+            onClick={() => onSelect({ kind: 'definition', definitionId: run.definitionId })}
+            className="flex h-7 w-7 items-center justify-center rounded-lg"
+            style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+            title={t('workflow.backToDefinition')}
           >
-            <OctagonX size={12} /> {t('workflow.cancelRun')}
+            <ArrowLeft size={14} />
           </button>
-        )}
-      </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--cp-muted)' }}>
+              {t('workflow.runTitle', undefined, { name: definitionName })}
+            </div>
+            <div className="mt-0.5 flex items-center gap-2 text-base font-semibold" style={{ color: 'var(--cp-text)' }}>
+              <span className="truncate font-mono text-sm">{run.runId}</span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] uppercase"
+                style={{ background: 'var(--cp-surface-2)', border: '1px solid var(--cp-border)', color: sty.color }}
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: sty.color }} />
+                {t(`workflow.status.${run.status}`, run.status)}
+              </span>
+              {interrupted && (
+                <span className="rounded-full px-2 py-0.5 text-[10px] uppercase" style={{ background: 'var(--cp-surface-2)', border: '1px solid var(--cp-border)', color: 'var(--cp-warning)' }}>
+                  {t('workflow.status.interrupted')}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+              {metadata}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void store.loadRunDetail(runId)}
+            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
+            style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+          >
+            <RefreshCw size={12} /> {t('workflow.refresh')}
+          </button>
+          <a
+            href={taskCenterHref(run.runId)}
+            title={t('workflow.taskMgrTask', undefined, { id: run.runId })}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
+            style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
+          >
+            {t('workflow.taskMgrTree')} <ExternalLink size={12} />
+          </a>
+          {!run.terminal && (
+            <button
+              type="button"
+              onClick={cancel}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
+              style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-danger)', border: '1px solid var(--cp-border)' }}
+            >
+              <OctagonX size={12} /> {t('workflow.cancelRun')}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="desktop-scrollbar flex-1 overflow-y-auto px-5 py-4">
+        {isMobile && (
+          <div className="mb-3 break-words text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+            <span className="font-mono">{run.runId}</span> · {metadata}
+          </div>
+        )}
         {cancelError && <Notice tone="danger" text={cancelError} />}
         {run.runError && (
           <Notice tone={run.runError.code === 'cancelled' ? 'muted' : 'danger'} text={`${run.runError.code}: ${run.runError.message}`} />

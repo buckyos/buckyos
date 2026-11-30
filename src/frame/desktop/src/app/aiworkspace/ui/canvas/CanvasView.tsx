@@ -35,7 +35,7 @@ import { blockRegistry, modePolicy, type CanvasMode, type ToolbarItem } from '..
 import { RelationsPanel } from '../sources/RelationsPanel'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
 import type { CanvasCommands, Command } from '../shell/MainMenu'
-import { MainToolbar, PhoneTitle } from '../shell/MainToolbar'
+import { MainToolbar, PhoneTools } from '../shell/MainToolbar'
 import { useFilePicker } from '../shell/filePicker'
 import { useOverlayOpen } from '../shell/popover'
 import { ViewToolbar } from '../shell/ViewToolbar'
@@ -174,7 +174,7 @@ function EmptyCanvas({ mode }: { mode: CanvasMode }) {
             ) : <p className="aiws-muted">{t(shell.phone ? 'aiworkspace.canvas.empty.phoneNoCreate' : 'aiworkspace.canvas.empty.noPermission')}</p>}
           </div>
           <div className="aiws-chrome-top">
-            {shell.phone ? <PhoneTitle canvas={null} /> : <MainToolbar canvas={null} />}
+            {shell.phone ? <PhoneTools canvas={null} /> : <MainToolbar canvas={null} />}
           </div>
           <StatusDock />
         </div>
@@ -1900,7 +1900,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {shell.guide && <GuideOverlay key={shell.guide.pathId} camera={camera} surfaceId={surfaceId} />}
             <div className="aiws-chrome-top">
               {/* App mode (UI 框架 PRD §4.6): no title zone; whoever may change the layout gets the collapsed ⋯ */}
-              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? <PhoneTitle canvas={commands} /> : <MainToolbar canvas={commands} />}
+              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? <PhoneTools canvas={commands} /> : <MainToolbar canvas={commands} />}
               {!phone && !toolbar.collab.hidden && <ViewToolbar canvas={commands} zone={toolbar.collab} />}
             </div>
             {showObjectToolbar && (

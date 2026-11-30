@@ -5,6 +5,7 @@
 import { BookmarkPlus, Globe, MessageSquare, Plus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useI18n } from '../../../i18n/provider'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { usePickFiles } from '../../../sysdlg/select/pickFiles'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
@@ -94,9 +95,13 @@ function useStartPoints(onChosen?: () => void): { list: ReactNode; over: ReactNo
       setPicking(false)
     }
   }
+  // Reflow is beside the address on a desktop, in the title row's "more" menu on a phone.
+  const openHint = useFormFactor() === 'mobile'
+    ? t('agentBrowser.site.start.openHintPhone', 'Go to a website you read, then choose Reflow in the ⋯ menu.')
+    : t('agentBrowser.site.start.openHint', 'Go to a website you read, then press Reflow beside its address.')
   const points = [
     { id: 'bookmarks', icon: <BookmarkPlus size={20} aria-hidden />, title: t('agentBrowser.site.start.bookmarks', 'Import bookmarks'), detail: t('agentBrowser.site.start.bookmarksHint', 'Pick the websites to read from the bookmarks file of another browser.'), run: () => void importBookmarks() },
-    { id: 'open', icon: <Globe size={20} aria-hidden />, title: t('agentBrowser.site.start.open', 'Open a website'), detail: t('agentBrowser.site.start.openHint', 'Go to a website you read, then press Reflow beside its address.'), run: () => { onChosen?.(); store.setMode('page') } },
+    { id: 'open', icon: <Globe size={20} aria-hidden />, title: t('agentBrowser.site.start.open', 'Open a website'), detail: openHint, run: () => { onChosen?.(); store.setMode('page') } },
     { id: 'chat', icon: <MessageSquare size={20} aria-hidden />, title: t('agentBrowser.site.start.chat', 'Tell {{name}}', { name }), detail: t('agentBrowser.site.start.chatHint', 'Say in the conversation which websites you want to read.'), run: () => { onChosen?.(); store.setChatOpen(true) } },
   ]
   const list = (

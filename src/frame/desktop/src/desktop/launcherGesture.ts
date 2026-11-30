@@ -15,7 +15,8 @@ import { longPressMs, longPressTolerance } from './taskbarHooks'
  *
  * - Mouse: a click opens, moving past `mouseDragDistance` drags, the right button opens the menu.
  * - Touch and pen: a tap opens; holding still for `longPressMs` lifts the tile, then moving drags it and letting go
- *   opens the menu; moving past `touchSlop` before that is a page swipe, left to the pager.
+ *   opens the menu; moving past `touchSlop` before that is a page swipe, left to the pager (on the phone, whose pages
+ *   run down the document, it is the browser's own scroll; a drag near the top or bottom edge scrolls on).
  *
  * react-grid-layout only places the tiles. Its own drag cancelled `touchstart` (so iOS never sends the click) and,
  * from 2.3.0, redrew the dragged tile only when it crossed into another cell; here the drag writes the tile's
@@ -47,7 +48,15 @@ export interface LauncherGestureOptions {
   onMove: (from: LauncherCell, to: LauncherCell) => LauncherCell | null
   /** Stops page swiping while a touch holds or drags the tile. */
   lockPaging: (locked: boolean) => void
+  /** A drop over another page; true when it took the tile there. */
+  onDropElsewhere?: (point: { x: number; y: number }) => boolean
+  /** The pages scroll the document: a drag this close to its top (below `top`) or bottom edge scrolls it. */
+  scrollEdges?: { top: number }
 }
+
+/** How near the edges of the scrolled launcher a drag scrolls it, and how fast at most (px a frame). */
+const autoScrollEdge = 48
+const autoScrollSpeed = 14
 
 interface Drag {
   /** Pointer position when the tile started to follow it. */
@@ -57,6 +66,9 @@ interface Drag {
   target: { x: number; y: number }
   placeholder: HTMLElement
   frame: number | null
+  /** The document's scroll when the drag began: the tile follows the pointer as the page scrolls under it. */
+  scrollY: number
+  autoScroll: number | null
 }
 
 interface Press {
@@ -124,7 +136,7 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
       drag.frame = null
     }
     const left = drag.origin.left + current.x - drag.fromX
-    const top = drag.origin.top + current.y - drag.fromY
+    const top = drag.origin.top + current.y - drag.fromY + window.scrollY - drag.scrollY
     current.item.style.transform = translate(left, top)
     const target = calcXY(grid, top, left, cell.w, cell.h)
     if (target.x === drag.target.x && target.y === drag.target.y) return
@@ -144,6 +156,7 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
     if (drag) {
       if (how === 'up') drawDrag(current)
       if (drag.frame !== null) cancelAnimationFrame(drag.frame)
+      if (drag.autoScroll !== null) cancelAnimationFrame(drag.autoScroll)
       drag.placeholder.remove()
     }
     delete current.item.dataset.gesture
@@ -171,6 +184,11 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
       return
     }
     if (!drag || !cell) return
+    if (latest.current.onDropElsewhere?.({ x: current.x, y: current.y })) {
+      const home = calcGridItemPosition(grid, cell.x, cell.y, cell.w, cell.h)
+      current.item.style.transform = translate(home.left, home.top)
+      return
+    }
     // From under the pointer to the cell the store put it in, carried by the transform transition. React draws the
     // same position when it catches up; writing the old cell meanwhile would send the tile back for a frame.
     const moved = drag.target.x !== cell.x || drag.target.y !== cell.y
@@ -205,10 +223,27 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
       target: { x: cell.x, y: cell.y },
       placeholder,
       frame: null,
+      scrollY: window.scrollY,
+      autoScroll: null,
     }
     current.phase = 'dragging'
     current.item.dataset.gesture = 'dragging'
     drawDrag(current)
+    const edges = latest.current.scrollEdges
+    if (!edges) return
+    const drag = current.drag
+    const tick = () => {
+      if (press.current !== current) return
+      const above = edges.top + autoScrollEdge - current.y
+      const below = current.y - (window.innerHeight - autoScrollEdge)
+      const step = above > 0 ? -Math.min(above, autoScrollEdge) : below > 0 ? Math.min(below, autoScrollEdge) : 0
+      if (step) {
+        window.scrollBy(0, Math.round((step / autoScrollEdge) * autoScrollSpeed))
+        drawDrag(current)
+      }
+      drag.autoScroll = requestAnimationFrame(tick)
+    }
+    drag.autoScroll = requestAnimationFrame(tick)
   }, [drawDrag])
 
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
@@ -259,6 +294,12 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
     window.addEventListener('pointermove', onWindowMove)
     window.addEventListener('pointerup', onWindowUp)
     window.addEventListener('pointercancel', onWindowCancel)
+    // Where the browser may pan (the phone's scrolled pages), a lifted tile keeps the touch: its moves drag, not scroll.
+    const scrolls = touch && latest.current.scrollEdges !== undefined
+    const onTouchMove = (touchEvent: TouchEvent) => {
+      if (press.current?.phase !== 'pending' && touchEvent.cancelable) touchEvent.preventDefault()
+    }
+    if (scrolls) document.addEventListener('touchmove', onTouchMove, { passive: false })
 
     const current: Press = {
       pointerId,
@@ -278,6 +319,7 @@ export function useLauncherGesture(options: LauncherGestureOptions) {
         window.removeEventListener('pointermove', onWindowMove)
         window.removeEventListener('pointerup', onWindowUp)
         window.removeEventListener('pointercancel', onWindowCancel)
+        if (scrolls) document.removeEventListener('touchmove', onTouchMove)
       },
     }
     if (touch) {

@@ -373,7 +373,7 @@ test.describe('the home on a phone', () => {
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
 
-  test('§15-30 one column, no horizontal scroll, five cards a screen; fixed categories, search behind an icon, filters from the bottom; floating New and Import (the Zone first)', async ({ page, api }) => {
+  test('§15-30 one column, no horizontal scroll, five cards a screen; title, search and categories in the one title row, filters from its menu and from the bottom; floating New and Import (the Zone first)', async ({ page, api }) => {
     test.setTimeout(150_000)
     const tag = tagOf(30)
     const made: string[] = []
@@ -386,13 +386,22 @@ test.describe('the home on a phone', () => {
     const list = page.getByTestId('aiws-list')
     await expect(list).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
     const viewport = page.viewportSize()!
-    // search behind an icon: it takes the whole top bar
-    await page.getByTestId('aiws-home-search-toggle').tap()
-    const search = page.getByTestId('aiws-home-search')
+    // one title row, the system's (mobile-app-frame TODO T4.2): the home draws no header of its own
+    const header = page.getByTestId('mobile-app-header')
+    await expect(header).toHaveCount(1)
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('AI 工作区')
+    await expect(list.locator('header')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-home-tabs')).toHaveCount(0)
+    // search: the title row turns into the search box
+    await header.getByTestId('mobile-header-search-button').tap()
+    const search = header.getByRole('searchbox')
     await expect(search).toBeFocused()
-    expect((await search.boundingBox())!.width).toBeGreaterThan(viewport.width * 0.7)
+    expect((await search.boundingBox())!.width).toBeGreaterThan(viewport.width * 0.6)
     await search.fill(tag)
-    await page.getByTestId('aiws-home-tab-all').tap()
+    // the categories are the row's second row
+    const tabs = header.getByTestId('mobile-header-tabs')
+    await tabs.getByRole('tab', { name: '所有工作区' }).tap()
+    await expect(tabs.getByRole('tab', { name: '所有工作区' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('aiws-workspace-card')).toHaveCount(9)
 
     // one column of cards as wide as the screen allows, nothing scrolls sideways, at least five on one screen
@@ -402,17 +411,17 @@ test.describe('the home on a phone', () => {
     expect(boxes.filter((b) => b.y >= 0 && b.bottom <= viewport.height).length).toBeGreaterThanOrEqual(5)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(await list.locator('.aiws-home-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-    // the categories stay at the top while the cards scroll
-    const tabs = page.getByTestId('aiws-home-tabs')
-    const before = (await tabs.boundingBox())!.y
+    // the cards start below the title row and scroll under it
+    const first = (await page.getByTestId('aiws-workspace-card').first().boundingBox())!
+    expect(first.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height - 1)
     await list.locator('.aiws-home-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight })
     await expect.poll(() => list.locator('.aiws-home-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
-    expect((await tabs.boundingBox())!.y).toBe(before)
-    await page.getByTestId('aiws-home-search-close').tap()
+    await header.getByRole('button', { name: '取消' }).tap()
     await expect(search).toHaveCount(0)
 
-    // the filter settings: a panel from the bottom
-    await page.getByTestId('aiws-home-filter').tap()
+    // the filter settings: from the row's menu, a panel from the bottom
+    await header.getByTestId('mobile-header-more').tap()
+    await page.getByRole('menuitem', { name: '过滤和排序' }).tap()
     const sheet = page.getByTestId('aiws-home-filter-sheet')
     await expect(sheet).toBeVisible()
     expect(Math.abs((await sheet.boundingBox())!.y + (await sheet.boundingBox())!.height - viewport.height)).toBeLessThan(2)

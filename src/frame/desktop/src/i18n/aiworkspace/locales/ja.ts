@@ -2213,7 +2213,6 @@ const text: Record<string, string> = {
   // home
   'aiworkspace.home.search': '検索',
   'aiworkspace.home.searchPlaceholder': 'タイトルや資料名を検索',
-  'aiworkspace.home.searchClose': '検索を閉じる',
   'aiworkspace.home.filter': 'フィルターと並べ替え',
   'aiworkspace.home.import': 'インポート…',
   'aiworkspace.home.categories': 'カテゴリ',

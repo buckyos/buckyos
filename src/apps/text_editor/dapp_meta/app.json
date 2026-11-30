@@ -20,6 +20,9 @@
       "exp": null
     }
   ],
+  "window": {
+    "mobile_header": "standard"
+  },
   "selector_type": "static",
   "service_config_tips": {
     "buckets": {

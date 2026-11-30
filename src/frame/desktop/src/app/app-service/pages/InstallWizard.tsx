@@ -3,6 +3,8 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ArrowLeft, FileArchive, FileUp, Loader2, Server } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
+import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import type { AppServiceNav } from '../components/layout/navigation'
 import { FilePickerDialog } from '../components/installer/FilePickerDialog'
 import { useAppServiceStore } from '../hooks/use-app-service-store'
@@ -25,6 +27,9 @@ export function InstallWizard({
 }) {
   const store = useAppServiceStore()
   const { t, locale } = useI18n()
+  // A phone shows the step's title in the title row, whose Back returns to the applications.
+  const isMobile = useFormFactor() === 'mobile'
+  useMobileHeader(isMobile ? { title: t('appService.source.title') } : null)
   const form = useForm<ManualInstallSourceInput>({
     resolver: zodResolver(manualInstallSourceSchema),
     defaultValues: { sourceText: '' },
@@ -123,19 +128,23 @@ export function InstallWizard({
   }
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <button
-        type="button"
-        className="hidden min-h-11 items-center gap-2 md:inline-flex"
-        onClick={() => onNavigate({ page: 'home' })}
-      >
-        <ArrowLeft size={16} />
-        {t('appService.detail.back')}
-      </button>
+      {!isMobile && (
+        <button
+          type="button"
+          className="inline-flex min-h-11 items-center gap-2"
+          onClick={() => onNavigate({ page: 'home' })}
+        >
+          <ArrowLeft size={16} />
+          {t('appService.detail.back')}
+        </button>
+      )}
       <header>
-        <h1 className="font-display text-2xl font-semibold">
-          {t('appService.source.title')}
-        </h1>
-        <p className="mt-2 text-sm text-[var(--cp-muted)]">
+        {!isMobile && (
+          <h1 className="font-display text-2xl font-semibold">
+            {t('appService.source.title')}
+          </h1>
+        )}
+        <p className={isMobile ? 'text-sm text-[var(--cp-muted)]' : 'mt-2 text-sm text-[var(--cp-muted)]'}>
           {t('app22.source.intro')}
         </p>
         {product?.edition === 'lite' && (

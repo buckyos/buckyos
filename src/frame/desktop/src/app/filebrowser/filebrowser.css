@@ -10,7 +10,6 @@
 .fb-list-head > .fb-column-size { justify-content: flex-end; }
 .fb-list-head > [role="columnheader"] { line-height: 32px; }
 .fb-mobile button, .fb-mobile .MuiIconButton-root { min-width: 44px; min-height: 44px; }
-.fb-mobile { padding-bottom: env(safe-area-inset-bottom); }
 .fb-pane { container-type: inline-size; }
 @container (max-width: 460px) {
   .fb-list-row { grid-template-columns: minmax(128px, 1fr) 88px; }

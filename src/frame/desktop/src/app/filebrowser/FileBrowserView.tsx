@@ -1,21 +1,14 @@
-import { IconButton, useMediaQuery } from '@mui/material'
 import clsx from 'clsx'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  ChevronRight,
   FolderPlus,
   Image as ImageIcon,
-  ListChecks,
-  Menu as MenuIcon,
-  MoreVertical,
   PanelRightClose,
   Plus,
-  RefreshCw,
-  Search,
-  Trash2,
   Upload as UploadIcon,
   X,
 } from 'lucide-react'
+import type { HeaderMenuItem } from 'buckyos/app-frame'
 import { ArchivePasswordDialog } from '../../components/preview/ArchivePasswordDialog'
 import { normalizeCyfsPath } from '../../components/preview/session'
 import type { ContentRef, PreviewSessionContext } from '../../components/preview/types'
@@ -27,9 +20,12 @@ import { useAppPath } from '../pathContext'
 import { appPath } from '../standalone/address'
 import type { FilesOpenRequest } from './launch'
 import {
+  useAppScrollContainer,
   useMobileBackHandler,
-  useMobileTitleOverride,
+  useMobileHeader,
+  useWindowMenu,
 } from '../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { MainContent } from './MainContent'
 import type { MenuPosition, SelectModifiers } from './MainContent'
 import { FileContextMenu } from './menu/FileContextMenu'
@@ -50,6 +46,7 @@ import { collectionDirectory, useCollections } from './data/collectionDirectory'
 import { availableName, folderOps } from './data/folderOps'
 import type { OperationResult, OperationConflict, ConflictChoice } from './data/folderOps'
 import { CopyTasks } from './dialogs/CopyTasks'
+import { useCopyTasks } from './dialogs/useCopyTasks'
 import { DeleteDialog, ConflictDialog, BatchResults } from './dialogs/OperationDialogs'
 import type { DeleteRequest } from './dialogs/OperationDialogs'
 import { operationFeedback, useOperationFeedback } from './data/operationFeedback'
@@ -156,6 +153,25 @@ type DropIntent = { copy: boolean; move: boolean }
 
 type FileBrowserProps = { windowId?: string; openRequest?: FilesOpenRequest }
 
+/** An item of the phone title row's "more" menu and what choosing it does. */
+type HeaderAction = { item: HeaderMenuItem; run: () => void }
+
+/** A display choice the folder already shows (list or icons, the icon size): checked in the menu. */
+function shownDisplay(action: FileMenuAction, context: FileMenuContext): boolean {
+  if (action.command === 'view-list') return context.viewMode === 'list'
+  if (action.command === 'view-icon') return context.viewMode === 'icon'
+  if (action.command === 'icon-size') return action.args?.size === context.iconSize
+  return false
+}
+
+/** The phone's "more" menu of a Files window: the file menu, then the copy tasks (with the uploads' progress). */
+function PhoneFilesMenu({ actions, ownerId, reveal, onShowTransfers }: { actions: HeaderAction[]; ownerId?: string; reveal: (path: string) => void; onShowTransfers: () => void }) {
+  const copyTasks = useCopyTasks({ ownerId, reveal, onShowTransfers })
+  const all = copyTasks.available ? [...actions, { item: { id: 'copy-tasks', label: copyTasks.label }, run: copyTasks.activate }] : actions
+  useWindowMenu(all.map((action) => action.item), (id) => all.find((action) => action.item.id === id)?.run())
+  return copyTasks.dialog
+}
+
 /** Files opens on "My files" — the signed-in user's own home — once it is known, so `/home` never flashes. */
 export function FileBrowserView(props: FileBrowserProps) {
   const home = useMyHome()
@@ -170,7 +186,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   // First open: one "My files" tab, or the folder the launch names (no extra history step).
   const [initialTabs] = useState<BrowserTab[]>(() => [{ id: 'tab-home', title: myFilesLabel, path: openRequest?.path ?? home.path }])
   const [openedAt] = useState(() => normalizeUrl(openRequest?.path ?? home.path))
-  const isMobile = useMediaQuery('(max-width: 900px)')
+  const isMobile = useFormFactor() === 'mobile'
   // Tailwind xl — the preview sidebar only exists at this width, so the
   // expand control in the status bar should follow the same gate.
   const rootRef = useRef<HTMLDivElement>(null)
@@ -1294,12 +1310,20 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
 
   // ─── Mobile menus: same registry data rendered as a bottom sheet ───
 
-  /** 0 items → view menu, 1 → item menu, 2+ → selection menu. */
-  const openMobileMenu = (items: FileItem[]) => {
+  /** 0 items → view menu, 1 → item menu, 2+ → selection menu; `submenu` shows only that submenu of it. */
+  const openMobileMenu = (items: FileItem[], submenu?: string) => {
     const context = contextFor(left, items)
+    const sectionsOf = (): FileMenuSection[] => {
+      const sections = fileBrowserMenuRegistry.build(context)
+      if (!submenu) return sections
+      const entry = sections.flat().find((item) => item.type === 'submenu' && item.id === submenu)
+      return entry?.type === 'submenu' ? [entry.items] : []
+    }
+    const submenuEntry = submenu ? fileBrowserMenuRegistry.build(context).flat().find((item) => item.id === submenu) : undefined
     setMobileMenu({
-      title:
-        items.length === 1
+      title: submenuEntry
+        ? t(submenuEntry.label.key, submenuEntry.label.fallback, submenuEntry.label.vars)
+        : items.length === 1
           ? items[0].entry.name
           : items.length > 1
             ? t('filebrowser.mobile.selectedCount', '{{count}} selected', {
@@ -1307,29 +1331,17 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
               })
             : undefined,
       context,
-      sections: fileBrowserMenuRegistry.build(context),
+      sections: sectionsOf(),
     })
     if (items.length === 1 && items[0].entry.kind !== 'folder') void contentHandlers({ source: previewSourceOf(items[0]), session: previewSessionOf(left, items[0]) }, { name: items[0].entry.name, size: items[0].entry.sizeBytes }).then(plans => {
       context.contentHandlers = plans.map(plan => ({ key: plan.handlerKey, label: handlerLabel(plan) }))
-      setMobileMenu(current => current?.context === context ? { ...current, sections: fileBrowserMenuRegistry.build(context) } : current)
+      setMobileMenu(current => current?.context === context ? { ...current, sections: sectionsOf() } : current)
     })
   }
 
   const handleMobileMenuAction = (action: FileMenuAction) => {
     if (!mobileMenu) return
     runMenuAction(left, mobileMenu.context, action)
-  }
-
-  const handleMobileDelete = () => {
-    const command = left.list.capabilities.removal === 'remove-ref' ? 'remove-from-collection' : 'delete'
-    if (commandState(command, contextFor(left, [...left.selectedItemsMap.values()])).state !== 'available') return
-    const keys = [...left.selectedKeys]
-    if (!keys.length) return
-    if (left.list.capabilities.removal === 'remove-ref') {
-      void removeFromCollection(left, keys)
-      return
-    }
-    void deleteSelected(left, [...left.selectedItemsMap.values()])
   }
 
   const handleCreateCollection = () => {
@@ -1350,11 +1362,47 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       ? t('filebrowser.mobile.rootHint', 'Root directory')
       : displayPath(left.currentUrl))
 
-  const mobileTitleOverride = useMemo(
-    () => (isMobile ? { title: mobileTitleText, subtitle: mobileSubtitleText } : null),
-    [isMobile, mobileTitleText, mobileSubtitleText],
-  )
-  useMobileTitleOverride(mobileTitleOverride)
+  // ─── Phone: the host's title row carries the title, Places, search, the path and the menu (TODO.md §3) ───
+
+  const crumbs = crumbsForUrl(left.currentUrl, left.list.meta?.title, hostInfo?.label)
+  useMobileHeader(isMobile ? {
+    title: mobileSelectMode ? t('filebrowser.mobile.selectedCount', '{{count}} selected', { count: left.selectedKeys.size }) : mobileTitleText,
+    subtitle: mobileSelectMode ? null : mobileSubtitleText,
+    list: mobileSelectMode ? null : { active: mobileSidebarOpen },
+    search: mobileSelectMode ? null : { placeholder: t('filebrowser.topbar.searchPlaceholder', 'Search files'), value: left.searchQuery },
+    second_row: { kind: 'path', items: crumbs.map((crumb, index) => ({ id: crumb.url, label: crumb.label, active: index === crumbs.length - 1 })) },
+  } : null, (event) => {
+    if (event.kind === 'list') setMobileSidebarOpen((open) => !open)
+    else if (event.kind === 'search') left.setSearchQuery(event.value ?? '')
+    else if (event.kind === 'item' && event.id) left.navigate(event.id)
+  })
+
+  /** The file menu of the folder (no items) or of the selection as "more" items; a submenu opens in the sheet. */
+  const headerActionsOf = (items: FileItem[]): HeaderAction[] => {
+    const context = contextFor(left, items)
+    const seen = new Set<string>()
+    return fileBrowserMenuRegistry.build(context).flat().flatMap((entry): HeaderAction[] => {
+      if (seen.has(entry.id)) return []
+      seen.add(entry.id)
+      const label = t(entry.label.key, entry.label.fallback, entry.label.vars)
+      if (entry.type === 'submenu') return [{ item: { id: entry.id, label }, run: () => openMobileMenu(items, entry.id) }]
+      const active = shownDisplay(entry, context)
+      if (entry.disabled && !active) return []
+      return [{ item: { id: entry.id, label, danger: entry.danger, active }, run: () => runMenuAction(left, context, entry) }]
+    })
+  }
+  const headerActions = (): HeaderAction[] => {
+    if (!mobileSelectMode) return headerActionsOf([])
+    const pasteHere = commandState('paste', contextFor(left, leftSelectedItems)).state === 'available'
+    return [
+      { item: { id: 'select-all', label: t('filebrowser.menu.selectAll', 'Select all') }, run: () => void left.selectAll() },
+      ...headerActionsOf(leftSelectedItems),
+      ...(pasteHere ? [{ item: { id: 'paste', label: t('filebrowser.menu.paste', 'Paste') }, run: () => void pasteCommand(left) }] : []),
+    ]
+  }
+
+  const [listScroller, setListScroller] = useState<HTMLElement | null>(null)
+  useAppScrollContainer(isMobile ? listScroller : null)
 
   const canMobileBack = isMobile && (mobileMenu || mobilePreviewOpen || mobileSidebarOpen || mobileUploadOpen || mobileSelectMode || left.activeHistory.back.length > 0)
   useMobileBackHandler(canMobileBack ? () => {
@@ -1616,6 +1664,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     thumbnailSource,
     onUnlock: () => void unlockComputer().then((ok) => { if (ok) pane.list.reload() }),
     scroll: pane.scroll, onScroll: pane.setScroll, revealIndex: pane.revealIndex,
+    onScroller: isMobile && pane === left ? setListScroller : undefined,
     cutIds: cutEntryIds(pendingCut),
     onSelectLoaded: pane.selectLoaded, onSelectAll: () => void pane.selectAll(),
     sortKey: pane.sortKey, sortDir: pane.sortDir,
@@ -1628,133 +1677,12 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   </>
 
   // ─── Mobile layout ───
+  // No bar of its own above the list: the title row has the title, Places, search, the path and the menu.
   if (isMobile) {
-    const crumbs = crumbsForUrl(left.currentUrl, left.list.meta?.title, hostInfo?.label)
-
     return (
       <div ref={rootRef} data-testid="filebrowser" tabIndex={-1} onKeyDown={handleKeyDown} {...dropProps(left)} className="filebrowser files-ui fb-mobile relative flex h-full w-full flex-col overflow-hidden" style={{ background: 'var(--cp-surface-opaque)' }}>
-        {/* Operations bar: drawer toggle + search + menu — or the selection bar */}
-        {mobileSelectMode ? (
-          <div className="flex items-center gap-1 px-2 pt-2 pb-1">
-            <IconButton
-              size="small"
-              onClick={exitMobileSelectMode}
-              aria-label={t('filebrowser.mobile.exitSelect', 'Exit selection')}
-            >
-              <X size={20} />
-            </IconButton>
-            <span className="min-w-0 flex-1 truncate text-[16px] font-medium tabular-nums text-[color:var(--cp-text)]">
-              {t('filebrowser.mobile.selectedCount', '{{count}} selected', {
-                count: left.selectedKeys.size,
-              })}
-            </span>
-            <IconButton
-              size="small"
-              onClick={left.selectAll}
-              aria-label={t('filebrowser.menu.selectAll', 'Select all')}
-            >
-              <ListChecks size={20} />
-            </IconButton>
-            {left.list.capabilities.removal !== null ? (
-              <IconButton
-                size="small"
-                onClick={handleMobileDelete}
-                aria-label={
-                  left.list.capabilities.removal === 'remove-ref'
-                    ? t('filebrowser.actions.removeFromCollection', 'Remove from collection')
-                    : t('filebrowser.actions.delete', 'Delete')
-                }
-              >
-                <Trash2 size={20} />
-              </IconButton>
-            ) : null}
-            <IconButton
-              size="small"
-              onClick={() => openMobileMenu([...left.selectedItemsMap.values()])}
-              aria-label={t('filebrowser.mobile.moreActions', 'More actions')}
-            >
-              <MoreVertical size={20} />
-            </IconButton>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1 px-2 pt-2 pb-1">
-            <IconButton
-              size="small"
-              onClick={() => setMobileSidebarOpen((v) => !v)}
-              aria-label={t('filebrowser.mobile.places', 'Places')}
-              className={clsx(mobileSidebarOpen && '!bg-[color:var(--files-pressed)]')}
-            >
-              <MenuIcon size={20} />
-            </IconButton>
-            <div className="relative flex h-10 min-w-0 flex-1 items-center gap-2 rounded-[10px] bg-[color:var(--cp-surface-2-opaque)] pl-3 pr-1">
-              <Search size={18} className="shrink-0 text-[color:var(--cp-muted)]" />
-              <input
-                type="text"
-                value={left.searchQuery}
-                onChange={(event) => left.setSearchQuery(event.target.value)}
-                placeholder={t('filebrowser.topbar.searchPlaceholder', 'Search files')}
-                className="min-w-0 flex-1 bg-transparent text-[16px] text-[color:var(--cp-text)] outline-none placeholder:text-[color:var(--cp-muted)] focus-visible:!outline-none"
-              />
-              {left.searchQuery ? (
-                <IconButton
-                  size="small"
-                  onClick={() => left.setSearchQuery('')}
-                  aria-label={t('common.close', 'Close')}
-                >
-                  <X size={16} />
-                </IconButton>
-              ) : null}
-            </div>
-            <IconButton
-              size="small"
-              onClick={() => openMobileMenu([])}
-              aria-label={t('filebrowser.mobile.moreActions', 'More actions')}
-            >
-              <MoreVertical size={20} />
-            </IconButton>
-          </div>
-        )}
-
-        {mobileSelectMode && <div className="flex gap-2 overflow-x-auto px-3 pb-2">{[
-          { command: 'download', label: t('filebrowser.menu.download', 'Download') },
-          { command: 'copy', label: t('filebrowser.menu.copyFiles', 'Copy files') },
-          { command: 'paste', label: t('filebrowser.menu.paste', 'Paste') },
-          { command: 'copy-to', label: t('filebrowser.actions.copyTo', 'Copy to') },
-          { command: 'copy-other', label: t('filebrowser.menu.copyOther', 'Copy to other pane') },
-          { command: 'move-to', label: t('filebrowser.actions.moveTo', 'Move to') },
-        ].map(({ command, label }) => <button type="button" key={command} className="files-btn !rounded-[10px]" disabled={commandState(command, contextFor(left, leftSelectedItems)).state !== 'available'} onClick={() => runMenuAction(left, contextFor(left, leftSelectedItems), { type: 'action', id: command, command, label: { key: '', fallback: label } })}>{label}</button>)}</div>}
+        <PhoneFilesMenu actions={headerActions()} ownerId={windowId} reveal={(path) => livePanes.current[0].revealOriginal(path)} onShowTransfers={transfersPanel.show} />
         {selectionProgress(left)}
-        {/* Address bar: path crumbs + refresh on the right */}
-        <div className="flex items-center border-b border-[color:var(--files-hairline)] px-2">
-          <div className="flex min-w-0 flex-1 items-center overflow-x-auto text-[14px] text-[color:var(--cp-muted)]">
-            {crumbs.map((crumb, idx) => (
-              <div key={crumb.url} className="flex shrink-0 items-center">
-                <button
-                  type="button"
-                  className={clsx(
-                    '!min-w-0 truncate rounded-[8px] px-2',
-                    idx === crumbs.length - 1 && 'font-medium text-[color:var(--cp-text)]',
-                  )}
-                  onClick={() => left.navigate(crumb.url)}
-                >
-                  {crumb.label}
-                </button>
-                {idx < crumbs.length - 1 ? (
-                  <ChevronRight size={16} className="shrink-0 opacity-70" />
-                ) : null}
-              </div>
-            ))}
-          </div>
-          <CopyTasks ownerId={windowId} reveal={(path) => livePanes.current[0].revealOriginal(path)} compact onShowTransfers={transfersPanel.show} />
-          <button
-            type="button"
-            onClick={() => left.list.reload()}
-            aria-label={t('filebrowser.topbar.refresh', 'Refresh')}
-            className="flex shrink-0 items-center justify-center rounded-full text-[color:var(--cp-muted)] active:bg-[color:var(--files-pressed)]"
-          >
-            <RefreshCw size={20} />
-          </button>
-        </div>
 
         <div className="flex-1 overflow-hidden">
           {leftSearchActive ? (
@@ -1790,7 +1718,9 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
             type="button"
             onClick={() => left.list.capabilities.acceptsReferences ? requestExisting(left) : setMobileUploadOpen(true)}
             aria-label={left.list.capabilities.acceptsReferences ? t('filebrowser.operation.addExisting', 'Add existing files') : t('filebrowser.actions.upload', 'Upload')}
-            className="absolute bottom-5 right-4 z-20 flex h-14 w-14 items-center justify-center rounded-[16px] bg-[color:var(--files-primary)] text-[color:var(--files-on-primary)] shadow-[var(--files-float-shadow)] transition-transform active:scale-95"
+            data-testid="files-fab"
+            className="absolute right-4 z-20 flex h-14 w-14 items-center justify-center rounded-[16px] bg-[color:var(--files-primary)] text-[color:var(--files-on-primary)] shadow-[var(--files-float-shadow)] transition-transform active:scale-95"
+            style={{ bottom: 'calc(var(--buckyos-inset-bottom, 0px) + 20px)' }}
           >
             <Plus size={24} />
           </button>
@@ -1925,7 +1855,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
         <NamePromptDialog request={namePrompt} onClose={() => setNamePrompt(null)} />
 
         {toast ? (
-          <div className="files-toast pointer-events-none absolute bottom-24 left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2">
+          <div className="files-toast pointer-events-none absolute left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2" style={{ bottom: 'calc(var(--buckyos-inset-bottom, 0px) + 96px)' }}>
             {toast}
           </div>
         ) : null}

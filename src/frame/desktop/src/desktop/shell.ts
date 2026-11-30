@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/provider'
 import type { AppDefinition } from '../models/ui'
+import { headerKind, type HeaderKind } from '../shared/appframe/header'
 import { desktopWindowTitleBarHeight } from './windows/geometry'
-
-const statusBarHeights = {
-  mobileHome: 40,
-  mobileCompact: 46,
-  mobileStandard: 58,
-} as const
 
 // Desktop has no status bar: a floating avatar in the top-left corner opens
 // a narrow taskbar (dock) on the left, which can be pinned open. The avatar
@@ -26,26 +21,11 @@ export function desktopWorkspaceInsets(taskbarPinned: boolean) {
   return { top: 0, left: taskbarPinned ? desktopTaskbarWidth : 0 }
 }
 
-/**
- * The mobile home screen keeps a row for the page dots above the bottom safe area; the wallpaper runs
- * edge to edge under it (and under the system status bar), as on a phone home screen.
- */
-export const mobilePagerRowHeight = 24
-
 export type ConnectionState = 'online' | 'offline'
 
-export function mobileStatusBarMode(app?: AppDefinition) {
-  return app?.manifest.mobileStatusBarMode ?? 'compact'
-}
-
-export function mobileStatusBarHeight(activeApp?: AppDefinition) {
-  if (!activeApp) {
-    return statusBarHeights.mobileHome
-  }
-
-  return mobileStatusBarMode(activeApp) === 'standard'
-    ? statusBarHeights.mobileStandard
-    : statusBarHeights.mobileCompact
+/** The App's phone title row (`immersive` unless it declares `standard`). */
+export function mobileHeaderKind(app?: AppDefinition): HeaderKind {
+  return headerKind(app?.manifest.mobileStatusBarMode)
 }
 
 export function connectionTone(state: ConnectionState) {

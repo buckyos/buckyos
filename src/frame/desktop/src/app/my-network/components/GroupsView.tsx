@@ -15,6 +15,7 @@ import { networkErrorText } from '../../../components/network/relation'
 import type { GroupRef } from '../../../components/network/types'
 import { openMessageHub } from '../datamodel/links'
 import { dangerOutlinedSx } from '../../../components/network/buttonStyles'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 
 function groupName(group: GroupRef) {
   return group.name || personName({ did: group.did })
@@ -24,19 +25,31 @@ function GroupAvatar({ group, size }: { group: GroupRef; size: number }) {
   return <ObjectAvatar title={groupName(group)} icons={[group.avatar]} size={size} shape="square" tone="var(--cp-warning)" fallbackIcon={<Users size={Math.round(size * 0.48)} />} decorative />
 }
 
-export function JoinedGroupList({ selectedDid, onSelect, onJoinGroup, wide = false }: { selectedDid: string | null; onSelect: (did: string) => void; onJoinGroup: () => void; wide?: boolean }) {
+/** `wide`: the phone's full-width page, whose title and count are the title row's and which scrolls as a whole. */
+export function JoinedGroupList({ selectedDid, onSelect, onJoinGroup, wide = false, scrollRef }: { selectedDid: string | null; onSelect: (did: string) => void; onJoinGroup: () => void; wide?: boolean; scrollRef?: (element: HTMLElement | null) => void }) {
   const { t } = useI18n()
   const groups = useNetworkResource('groups')
+  const title = t('myNetwork.view.groups')
+  const count = t('myNetwork.list.count', undefined, { count: groups.data?.length ?? 0 })
+  useMobileHeader(wide ? { title, subtitle: count } : null)
+  useWindowMenu(wide ? [{ id: 'join-group', label: t('myNetwork.joinGroup'), icon: 'add' }] : [], onJoinGroup)
   return (
-    <div className={`flex h-full min-h-0 flex-col overflow-hidden ${wide ? 'w-full' : 'w-80 shrink-0'}`} style={wide ? undefined : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }} data-testid="my-network-groups">
-      <div className="space-y-1 px-4 pb-2 pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-semibold text-[color:var(--cp-text)]">{t('myNetwork.view.groups')}</h2>
-          <span className="text-[11px] tabular-nums text-[color:var(--cp-muted)]">{t('myNetwork.list.count', undefined, { count: groups.data?.length ?? 0 })}</span>
-        </div>
+    <div
+      ref={scrollRef}
+      className={`flex h-full min-h-0 flex-col ${wide ? 'desktop-scrollbar w-full overflow-y-auto' : 'w-80 shrink-0 overflow-hidden'}`}
+      style={wide ? undefined : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }}
+      data-testid="my-network-groups"
+    >
+      <div className={`space-y-1 px-4 pb-2 ${wide ? '' : 'pt-3'}`} style={wide ? { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : undefined}>
+        {wide ? null : (
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-[color:var(--cp-text)]">{title}</h2>
+            <span className="text-[11px] tabular-nums text-[color:var(--cp-muted)]">{count}</span>
+          </div>
+        )}
         <p className="text-[11px] leading-4 text-[color:var(--cp-muted)]">{t('myNetwork.view.groups.hint')}</p>
       </div>
-      <div className="desktop-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-2">
+      <div className={`space-y-0.5 px-1.5 pb-2 ${wide ? '' : 'desktop-scrollbar min-h-0 flex-1 overflow-y-auto'}`}>
         {groups.status === 'loading' && !groups.data ? <ListSkeleton rows={4} /> : null}
         {groups.status === 'error' ? (
           <StateMessage tone="danger" action={<Button variant="text" size="small" startIcon={<RefreshCw size={13} />} onClick={() => networkCache.refresh('groups')}>{t('network.retry')}</Button>}>

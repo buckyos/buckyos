@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, asks, browse, home, moment, noHorizontalScroll, openApp, opened, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
+import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, addressInput, asks, browse, chooseMenu, chooseMode, home, moment, noHorizontalScroll, openApp, opened, openMenu, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 
 /**
@@ -24,7 +24,14 @@ test('home opens without the browser: with no source yet it offers the recommend
   await openApp(page)
   const app = page.getByTestId('agent-browser')
   await expect(app).toHaveAttribute('data-mode', 'home')
-  await expect(page.getByRole('tab')).toHaveText(['Home', 'Page', 'Chat'])
+  // One title row: the Agent with the mode in its menu, and the address; the App draws no top of its own.
+  await expect(page.locator('[data-window-content]').getByTestId('ab-top')).toHaveCount(0)
+  await expect(page.getByTestId('mobile-header-title')).toHaveText('CodeAssistant')
+  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Home')
+  await page.getByTestId('mobile-header-title-button').tap()
+  await expect(page.getByRole('menuitem')).toHaveText(['Home', 'Page', 'Chat'])
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menuitem')).toHaveCount(0)
   await expect(home(page)).toHaveAttribute('data-status', 'absent')
   const sources = page.getByTestId('ab-home-sources')
   await expect(sources.getByRole('heading', { level: 2 })).toHaveText('Sources')
@@ -41,8 +48,8 @@ test('home opens without the browser: with no source yet it offers the recommend
   await expect(page.getByTestId('ab-gardens-empty')).toContainText('A garden is a reading website of your own')
   await expect(page.getByTestId('ab-garden-new')).toHaveText('New secret garden')
   await expect(page.getByTestId('ab-home-maintenance')).toBeVisible()
-  await expect(page.getByTestId('ab-address-input')).toHaveValue('')
-  await expect(page.getByTestId('ab-back')).toBeDisabled()
+  await expect(addressInput(page)).toHaveValue('')
+  await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
   await expect(page.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is idle')
   await noHorizontalScroll(page)
   await shot(page, testInfo, 'home-empty')
@@ -68,7 +75,7 @@ test('home opens without the browser: with no source yet it offers the recommend
   await expect(app).toHaveAttribute('data-mode', 'page')
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   expect(await rpc(page, 'browser.ensure')).toHaveLength(1)
-  await page.getByTestId('ab-mode-home').tap()
+  await chooseMode(page, 'home')
   await browse(page, 'example.com')
   await expect.poll(async () => page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.log.filter((entry) => entry.message.type === 'tab').map((entry) => entry.message.url))).toEqual(['https://example.com'])
 })
@@ -155,17 +162,17 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
   const spider = await spiderNow(page)
   spider.sources.find((source) => source.id === NIKKEI)!.state = 'active'
   await put(page, SPIDER_KEY, spider)
-  await page.getByTestId('ab-home-reload').tap()
+  await chooseMenu(page, 'Reload')
   await expect(sourceRow(page, NIKKEI)).toHaveAttribute('data-state', 'needs_login')
   await expect(sourceRow(page, NIKKEI)).toContainText('Needs you to sign in on the original site')
   await sourceRow(page, NIKKEI).tap()
   await expect(page.getByTestId('ab-source-state')).toContainText(`Synced ${await moment(page, 1764001800000)}`)
   await page.getByTestId('ab-source-sign-in').tap()
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
-  await expect(page.getByTestId('ab-address-input')).toHaveValue('www.nikkei.com/login')
+  await expect(addressInput(page)).toHaveValue('www.nikkei.com/login')
 
   // A source with an open upgrade request shows it, whatever its feed says; it opens the request.
-  await page.getByTestId('ab-mode-home').tap()
+  await chooseMode(page, 'home')
   await sourceRow(page, HN).tap()
   await expect(sheet.getByTestId('ab-site-upgrade')).toContainText('Hacker News 的评论页改版了')
   await sheet.getByTestId('ab-site-upgrade-open').tap()
@@ -183,21 +190,25 @@ test('Reflow on a page the owner has opens it at home; on any other it offers th
   await seed(page, { spider: spiderObjects(), hints: { 'forms.example.org': 'task' } })
   await openApp(page)
   const app = page.getByTestId('agent-browser')
-  const button = page.getByTestId('ab-reflow-button')
-  await page.getByTestId('ab-mode-page').tap()
+  const reflow = () => chooseMenu(page, 'Reflow')
+  await chooseMode(page, 'page')
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   // No page, no reflow.
-  await expect(button).toBeDisabled()
+  const menu = await openMenu(page)
+  await expect(menu.getByRole('menuitem', { name: 'Tabs: 0' })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Reflow' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
 
   // A page of a source's website: home, with that source open.
   await browse(page, 'https://news.yahoo.co.jp/categories/it')
-  await expect(button).toHaveAccessibleName('Reflow')
-  for (const testId of ['ab-back', 'ab-address-input', 'ab-reflow-button', 'ab-tabs-button']) {
-    const box = await page.getByTestId(testId).boundingBox()
-    expect(box && box.x >= 0 && box.x + box.width <= 390, testId).toBe(true)
+  for (const [name, control] of [['address', addressInput(page)], ['more', page.getByTestId('mobile-header-more')]] as const) {
+    const box = await control.boundingBox()
+    expect(box && box.x >= 0 && box.x + box.width <= 390, name).toBe(true)
   }
+  await openMenu(page)
   await shot(page, testInfo, 'page-reflow-button')
-  await button.tap()
+  await menu.getByRole('menuitem', { name: 'Reflow' }).tap()
   await expect(app).toHaveAttribute('data-mode', 'home')
   await expect(page.getByTestId('ab-source-sheet')).toHaveAccessibleName('雅虎日本')
   await expect(page.getByTestId('ab-reflow-sheet')).toHaveCount(0)
@@ -206,9 +217,9 @@ test('Reflow on a page the owner has opens it at home; on any other it offers th
   await page.getByTestId('ab-source-sheet-close').tap()
 
   // A page that reads like an article: adding the website comes first.
-  await page.getByTestId('ab-mode-page').tap()
+  await chooseMode(page, 'page')
   await browse(page, 'https://news.example.net/story/7')
-  await button.tap()
+  await reflow()
   const choices = page.getByTestId('ab-reflow-choices')
   await expect(choices).toHaveAttribute('data-hint', 'reading')
   await expect(choices.getByRole('button')).toHaveText([/Add to my reading/, /Ask CodeAssistant to do something here/, /Tidy this page only/])
@@ -227,7 +238,7 @@ test('Reflow on a page the owner has opens it at home; on any other it offers th
 
   // A page with a form to fill in: handing it to the Agent comes first, and is the handover of the page.
   await browse(page, 'https://forms.example.org/licence')
-  await button.tap()
+  await reflow()
   await expect(choices).toHaveAttribute('data-hint', 'task')
   await expect(choices.getByRole('button')).toHaveText([/Ask CodeAssistant to do something here/, /Add to my reading/, /Tidy this page only/])
   await page.getByTestId('ab-reflow-choice-task').tap()
@@ -240,7 +251,7 @@ test('Reflow on a page the owner has opens it at home; on any other it offers th
 
   // Anything else: adding comes first.
   await browse(page, 'https://shop.example.org/')
-  await button.tap()
+  await reflow()
   await expect(choices).toHaveAttribute('data-hint', 'unknown')
   await expect(page.getByTestId('ab-reflow-choice-add')).toHaveAttribute('data-first', 'true')
 })
@@ -250,7 +261,7 @@ test('adding a website asks the Agent once in the fixed format; home shows it wa
   await openApp(page)
   const app = page.getByTestId('agent-browser')
   await browse(page, 'https://www3.nhk.or.jp/news/')
-  await page.getByTestId('ab-reflow-button').tap()
+  await chooseMenu(page, 'Reflow')
   await page.getByTestId('ab-reflow-choice-add').tap()
   const sheet = page.getByTestId('ab-add-sheet')
   await expect(sheet).toHaveAccessibleName('Add www3.nhk.or.jp to your reading')
@@ -277,9 +288,9 @@ test('adding a website asks the Agent once in the fixed format; home shows it wa
   await shot(page, testInfo, 'home-add-asked')
 
   // The same website is not asked for twice while it is pending: Reflow on it goes back to home.
-  await page.getByTestId('ab-mode-page').tap()
+  await chooseMode(page, 'page')
   await browse(page, 'https://www3.nhk.or.jp/news/html/20261125/k1.html')
-  await page.getByTestId('ab-reflow-button').tap()
+  await chooseMenu(page, 'Reflow')
   await expect(app).toHaveAttribute('data-mode', 'home')
   await expect(page.getByTestId('ab-reflow-sheet')).toHaveCount(0)
   await expect(add).toHaveCount(1)
@@ -307,9 +318,9 @@ test('adding a website asks the Agent once in the fixed format; home shows it wa
   await expect(sourceRow(page, 'www3-nhk-or-jp')).toHaveAttribute('data-state', 'ok')
 
   // A website the reading has is not asked for at all: Reflow on it opens its source.
-  await page.getByTestId('ab-mode-page').tap()
+  await chooseMode(page, 'page')
   await browse(page, 'https://www3.nhk.or.jp/news/html/20261126/k2.html')
-  await page.getByTestId('ab-reflow-button').tap()
+  await chooseMenu(page, 'Reflow')
   await expect(page.getByTestId('ab-source-sheet')).toHaveAccessibleName('NHK 新闻')
   expect(await asks(page)).toEqual([])
 })
@@ -318,7 +329,7 @@ test('a request that cannot be sent says so and goes out when the owner tries ag
   await openApp(page)
   await recordAsks(page, false)
   await browse(page, 'https://blog.example.net/')
-  await page.getByTestId('ab-reflow-button').tap()
+  await chooseMenu(page, 'Reflow')
   await page.getByTestId('ab-reflow-choice-add').tap()
   await page.getByTestId('ab-add-confirm').tap()
   // With no source yet, what is being added shows with the ways to start.
@@ -487,14 +498,17 @@ test('a link opens home where it says: the source of an address, or the original
   // A sign-in page a notification links to: original page mode on that address.
   await openApp(page, `&agent_browser=${AGENT}&mode=page&url=${encodeURIComponent('https://www.nikkei.com/login')}`)
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
-  await expect(page.getByTestId('ab-address-input')).toHaveValue('www.nikkei.com/login')
+  await expect(addressInput(page)).toHaveValue('www.nikkei.com/login')
 })
 
 test('home follows the language', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
   await seed(page, { homestation: HOMESTATION })
   await openApp(page)
-  await expect(page.getByRole('tab')).toHaveText(['首页', '原始页面', '对话'])
+  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('首页')
+  await page.getByTestId('mobile-header-title-button').tap()
+  await expect(page.getByRole('menuitem')).toHaveText(['首页', '原始页面', '对话'])
+  await page.keyboard.press('Escape')
   await expect(page.getByTestId('ab-home-sources').getByRole('heading', { level: 2 })).toHaveText('来源')
   await expect(page.getByTestId('ab-site-start')).toContainText('文章进你的 HomeStation')
   await expect(page.getByTestId('ab-recommended').getByRole('heading')).toHaveText('推荐的来源')

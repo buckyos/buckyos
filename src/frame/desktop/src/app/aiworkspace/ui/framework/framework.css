@@ -9,7 +9,7 @@
 .aiws-context-zone > .aiws-context-bar > * { flex: none; }
 /* on a stage the controls stay under the stage's own panels and overlays */
 .aiws-show > .aiws-context-zone, .aiws-session-room > .aiws-context-zone { z-index: 20; }
-.aiws-workspace[data-phone='true'] .aiws-context-zone { bottom: calc(12px + env(safe-area-inset-bottom)); }
+.aiws-workspace[data-phone='true'] .aiws-context-zone { bottom: calc(12px + var(--aiws-inset-bottom)); }
 
 /* ---- the avatar stack (§4.2): me first, the others overlapping to the right */
 .aiws-avatar-stack { display: inline-flex; align-items: center; }

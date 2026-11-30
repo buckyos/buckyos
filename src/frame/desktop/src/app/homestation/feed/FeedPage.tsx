@@ -1,10 +1,13 @@
 import clsx from 'clsx'
 import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import type { HeaderEvent } from 'buckyos/app-frame'
+import { useAppScrollContainer, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
 import type { ReadingQuery, TopicView } from '../datamodel/types'
 import { FilterBar } from '../FilterBar'
+import { filterOptions, readingModeOptions } from '../feedViews'
 import type { HomeStationStore } from '../store/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
@@ -57,10 +60,11 @@ function ComposeRow() {
   )
 }
 
-function SearchField({ query, onQueryChange, onClose, isMobile }: { query: ReadingQuery; onQueryChange: (patch: Partial<ReadingQuery>) => void; onClose: () => void; isMobile: boolean }) {
+/** Desktop: the search of the view, opened from the rail (on a phone it is the title row's search). */
+function SearchField({ query, onQueryChange, onClose }: { query: ReadingQuery; onQueryChange: (patch: Partial<ReadingQuery>) => void; onClose: () => void }) {
   const { t } = useI18n()
   return (
-    <div className={isMobile ? 'px-4 pt-3' : 'px-6 pt-4'}>
+    <div className="px-6 pt-4">
       <div className="hs-search-field flex h-10 items-center gap-2 rounded-[10px] px-3" style={{ background: 'var(--hs-chip-bg)' }}>
         <Search size={16} style={{ color: 'var(--cp-muted)' }} />
         <input
@@ -117,13 +121,30 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
   const starterInEmpty = ready && noThreads && wholeFeed && objIds.length === 0
   const starterBanner = ready && noThreads && wholeFeed && objIds.length > 0 && (sync.spider ?? 0) > 0 && !dismissed
 
+  // The feed is the window's main scroller: the host's tab bar and title row follow it.
+  useAppScrollContainer(scrollRef)
+  // Phone: the title row has the reading mode (its menu), the search and, as its second row, the kind of item.
+  const activeMode = readingModeOptions.find(mode => mode.id === readingMode) ?? readingModeOptions[0]
+  useMobileHeader(isMobile ? {
+    subtitle: t(activeMode.labelKey, activeMode.fallback),
+    title_menu: readingModeOptions.map(mode => ({ id: mode.id, label: t(mode.labelKey, mode.fallback), active: mode.id === readingMode })),
+    search: { placeholder: t('homestation.search.placeholder', 'Search this view'), value: query.search },
+    second_row: { kind: 'tabs', items: filterOptions.map(option => ({ id: option.id, label: t(option.labelKey, option.fallback), active: option.id === query.filter })) },
+  } : null, (event: HeaderEvent) => {
+    const filter = filterOptions.find(option => option.id === event.id)
+    const mode = readingModeOptions.find(option => option.id === event.id)
+    if (event.kind === 'search') onQueryChange({ search: event.value ?? '' })
+    else if (event.kind === 'item' && filter) onQueryChange({ filter: filter.id })
+    else if (event.kind === 'title' && mode) onReadingModeChange(mode.id)
+  })
+
   return (
     <div className={clsx('flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
       {header}
       <ColumnBody ref={scrollRef} testId="hs-feed-scroll">
         {!isMobile ? <ComposeRow /> : null}
-        <div className="sticky top-0 z-10" style={{ background: 'var(--hs-column)' }}>
-          {showSearch ? <SearchField query={query} onQueryChange={onQueryChange} onClose={() => onCloseSearch?.()} isMobile={isMobile} /> : null}
+        <div className={isMobile ? undefined : 'sticky top-0 z-10'} style={{ background: 'var(--hs-column)' }}>
+          {!isMobile && showSearch ? <SearchField query={query} onQueryChange={onQueryChange} onClose={() => onCloseSearch?.()} /> : null}
           <FilterBar
             query={query}
             readingMode={readingMode}

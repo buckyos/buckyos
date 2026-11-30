@@ -1,6 +1,6 @@
 import { useMessageHubClock } from './store'
 import { relativeActivity } from '../../components/conversation/model/activity'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import {
   ArrowLeft,
   BellOff,
@@ -11,6 +11,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
+import { useAppScrollContainer, useMobileBackHandler, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import type {
   Entity,
@@ -21,6 +22,7 @@ import type {
 import { HubAvatar } from './HubAvatar'
 import { EntityListHeader, type HeaderMenuItem, type HubIdentity } from './EntityListHeader'
 import { hubButtonClass } from '../../components/conversation/DialogFocus'
+import { INSET_TOP, useHubWindowMenu, useInsetBottom } from './phoneChrome'
 
 /** Pin and mute apply to every session of the chosen entities. */
 export type EntityPreferencePatch = { pinned: boolean } | { muted: boolean }
@@ -52,6 +54,8 @@ interface EntityListProps {
   onLoadMore?: () => Promise<void>
   /** Shown as the first row of the Groups filter. */
   onCreateGroup?: () => void
+  /** The phone's layout: the title, search, filters and menus go to the host's title row (TODO.md T4.2). */
+  phone?: boolean
 }
 
 const filters: { key: EntityFilter; labelKey: string }[] = [
@@ -62,6 +66,12 @@ const filters: { key: EntityFilter; labelKey: string }[] = [
   { key: 'groups', labelKey: 'messagehub.filter.groups' },
   { key: 'requests', labelKey: 'messagehub.filter.requests' },
 ]
+
+const searchPlaceholderOf = (t: ReturnType<typeof useI18n>['t'], filter: EntityFilter) => {
+  const label = t('messagehub.search', 'Search')
+  const active = filters.find((item) => item.key === filter)
+  return filter === 'all' || !active ? label : `${label} · ${t(active.labelKey, filter)}`
+}
 
 function entityMatchesFilter(entity: Entity, filter: EntityFilter): boolean {
   switch (filter) {
@@ -546,8 +556,7 @@ function FilterStrip({
     requestAnimationFrame(() => searchToggleRef.current?.focus())
   }
   const searchLabel = t('messagehub.search', 'Search')
-  const activeFilter = filters.find((item) => item.key === filter)
-  const searchPlaceholder = filter === 'all' || !activeFilter ? searchLabel : `${searchLabel} · ${t(activeFilter.labelKey, filter)}`
+  const searchPlaceholder = searchPlaceholderOf(t, filter)
 
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus()
@@ -679,10 +688,14 @@ function DrilldownPanel({
   entity,
   selectedEntityId,
   onSelectEntity,
+  scrollRef,
+  style,
 }: {
   entity: Entity
   selectedEntityId: string | null
   onSelectEntity: (id: string) => void
+  scrollRef?: RefObject<HTMLDivElement | null>
+  style?: CSSProperties
 }) {
   const { t } = useI18n()
   const sections = getChildrenSections(entity, t)
@@ -690,7 +703,7 @@ function DrilldownPanel({
   const unreadTotal = countUnread(children)
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 pb-4 shell-scrollbar">
+    <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 pb-4 shell-scrollbar" style={style}>
       <section className="pt-2">
         <div className="flex items-start gap-3">
           <EntityAvatar entity={entity} size={40} />
@@ -806,6 +819,7 @@ export function EntityList({
   hasMore = false,
   onLoadMore,
   onCreateGroup,
+  phone = false,
 }: EntityListProps) {
   const { t } = useI18n()
   const [loadingMore, setLoadingMore] = useState(false)
@@ -907,6 +921,38 @@ export function EntityList({
   const allPinned = editTargets.length > 0 && editTargets.every(entity => entity.isPinned)
   const allMuted = editTargets.length > 0 && editTargets.every(entity => entity.isMuted)
 
+  // A phone: the host's title row holds the title, the unread count, the search, the filters (one at a time, as tabs)
+  // and the menus; Back leaves edit mode or the drill-down.
+  const drilling = enableDrilldownNavigation && drilldownEntity !== null && !isEditing
+  const insetBottom = useInsetBottom()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  useAppScrollContainer(phone ? scrollRef : null)
+  useMobileHeader(!phone ? null : isEditing ? {
+    title: editTargets.length > 0 ? t('messagehub.header.selected', undefined, { count: editTargets.length }) : t('messagehub.header.selectChats'),
+    subtitle: null,
+    search: null,
+    second_row: null,
+  } : drilling ? {
+    title: drilldownEntity.name,
+    subtitle: drilldownEntities.length > 1 ? drilldownEntities.slice(0, -1).map((entity) => entity.name).join(' / ') : null,
+    search: null,
+    second_row: null,
+  } : {
+    title: t('messagehub.mobile.title', 'Messages'),
+    subtitle: syncStatus ?? (unreadTotal > 0 ? t('messagehub.header.unread', undefined, { count: unreadTotal }) : null),
+    search: { placeholder: searchPlaceholderOf(t, filter), value: searchQuery },
+    second_row: { kind: 'tabs', items: filters.map((item) => ({ id: item.key, label: t(item.labelKey, item.key), active: filter === item.key })) },
+  }, (event) => {
+    if (event.kind === 'search') onSearchChange(event.value ?? '')
+    else if (event.kind === 'item' && filters.some((item) => item.key === event.id)) onFilterChange(event.id as EntityFilter)
+  })
+  useMobileBackHandler(!phone ? null : isEditing ? stopEditing : drilling ? () => setDrilldownPath((prev) => prev.slice(0, -1)) : null)
+  useHubWindowMenu(!phone || drilling ? [] : [
+    ...(onEntityPreferences ? [{ key: 'edit', label: t(isEditing ? 'messagehub.header.done' : 'messagehub.header.edit'), icon: null, menuIcon: isEditing ? 'check' : 'select', onSelect: toggleEditing }] : []),
+    ...(isEditing ? [] : [...createItems, ...moreItems]),
+  ])
+  const phoneTop: CSSProperties | undefined = phone ? { paddingTop: `calc(${INSET_TOP} + 4px)` } : undefined
+
   return (
     <div
       className="flex h-full flex-col"
@@ -918,7 +964,7 @@ export function EntityList({
         }
       }}
     >
-      <div className="px-4 pt-4">
+      {phone ? null : <div className="px-4 pt-4">
         <EntityListHeader
           identity={identity}
           unreadTotal={unreadTotal}
@@ -950,19 +996,26 @@ export function EntityList({
             </span>
           </div>
         ) : null}
-      </div>
+      </div>}
 
       {enableDrilldownNavigation && drilldownEntity && !isEditing ? (
         <DrilldownPanel
           entity={drilldownEntity}
           selectedEntityId={selectedEntityId}
           onSelectEntity={onSelectEntity}
+          scrollRef={scrollRef}
+          style={phone ? { ...phoneTop, paddingBottom: `calc(${insetBottom} + 16px)` } : undefined}
         />
       ) : (
         <>
-          <FilterStrip filter={filter} onFilterChange={onFilterChange} searchQuery={searchQuery} onSearchChange={onSearchChange} />
+          {phone ? null : <FilterStrip filter={filter} onFilterChange={onFilterChange} searchQuery={searchQuery} onSearchChange={onSearchChange} />}
 
-          <div className="flex-1 overflow-y-auto pb-2 pt-1 shell-scrollbar">
+          <div
+            ref={scrollRef}
+            className="flex-1 overflow-y-auto pb-2 pt-1 shell-scrollbar"
+            style={phone ? { ...phoneTop, paddingBottom: isEditing ? undefined : `calc(${insetBottom} + 8px)` } : undefined}
+            data-testid="entity-list-scroller"
+          >
             {filter === 'groups' && onCreateGroup && !isEditing ? (
               <button
                 type="button"
@@ -1089,7 +1142,7 @@ export function EntityList({
           {isEditing ? (
             <div
               className="flex flex-shrink-0 flex-col gap-2 border-t px-4 py-3"
-              style={{ borderColor: 'var(--cp-border)' }}
+              style={{ borderColor: 'var(--cp-border)', paddingBottom: phone ? `calc(${insetBottom} + 12px)` : undefined }}
               role="toolbar"
               aria-label={t('messagehub.header.edit')}
               data-testid="entity-edit-actions"

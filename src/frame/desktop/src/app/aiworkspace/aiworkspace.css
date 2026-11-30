@@ -40,6 +40,10 @@
   background: var(--cp-bg);
   font-size: 13px;
   line-height: 1.5;
+  /* What the host's title row (immersive: the page runs under it) and its bottom bars cover on a phone
+     (mobile-app-frame TODO §4.3), the safe area where they are not drawn; 0 on a computer. */
+  --aiws-inset-top: max(var(--buckyos-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --aiws-inset-bottom: max(var(--buckyos-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
 }
 .aiws-root button:where(:not(.aiws-system-host *)),
 .aiws-root input:where(:not(.aiws-system-host *)),
@@ -686,6 +690,9 @@
 .aiws-root button.is-danger { color: var(--cp-danger); border-color: color-mix(in srgb, var(--cp-danger) 45%, var(--cp-border)); }
 .aiws-root button { display: inline-flex; align-items: center; gap: 4px; }
 .aiws-root-error { margin: 0; }
+/* what the root shows by itself (a message, "opening…") starts below a phone's title row */
+.aiws-root > :is(.aiws-error, .aiws-warning, .aiws-opening, .aiws-muted):first-child,
+.aiws-workspace > .aiws-error:first-child { margin-top: var(--aiws-inset-top); }
 .aiws-opening { padding: 32px; text-align: center; color: var(--cp-muted); }
 .aiws-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .aiws-panel { background: var(--cp-surface-opaque, var(--cp-surface)); border: 1px solid var(--cp-border); border-radius: 12px; box-shadow: 0 2px 10px rgb(0 0 0 / 0.08); }
@@ -1067,13 +1074,14 @@
 .aiws-canvas { -webkit-touch-callout: none; }
 .aiws-canvas .aiws-frame-block.is-editing * { touch-action: auto; }
 
-/* phone (§16): one toolbar across the top (canvas switcher, annotation, zoom, identity, share; undo / redo on a flow
-   page, which a phone edits); the page itself never pinch-zooms (iOS ignores user-scalable=no) */
+/* phone (§16): the system's title row names the workspace (mobile-app-frame TODO T4.2); the tools float below it
+   (canvas switcher, undo / redo on a flow page, which a phone edits, the main menu); the page itself never pinch-zooms
+   (iOS ignores user-scalable=no) */
 .aiws-workspace[data-phone='true'] { touch-action: pan-x pan-y; }
-.aiws-workspace[data-phone='true'] .aiws-chrome-top { top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right)); }
+.aiws-workspace[data-phone='true'] .aiws-chrome-top { top: calc(8px + var(--aiws-inset-top)); left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right)); }
 .aiws-workspace[data-phone='true'] .aiws-view-toolbar { flex: 1 1 auto; min-width: 0; margin-left: 0; }
-.aiws-workspace[data-phone='true'] .aiws-flow-host { padding: 64px 8px 56px; }
-.aiws-workspace[data-phone='true'] .aiws-hint { top: calc(64px + env(safe-area-inset-top)); max-width: calc(100% - 24px); white-space: normal; text-align: center; }
+.aiws-workspace[data-phone='true'] .aiws-flow-host { padding: calc(64px + var(--aiws-inset-top)) 8px calc(56px + var(--aiws-inset-bottom)); }
+.aiws-workspace[data-phone='true'] .aiws-hint { top: calc(64px + var(--aiws-inset-top)); max-width: calc(100% - 24px); white-space: normal; text-align: center; }
 .aiws-workspace[data-phone='true'] .aiws-surface-list { width: min(320px, calc(100vw - 32px)); }
 .aiws-surface-anchor { flex: 1 1 auto; min-width: 0; }
 .aiws-root button.aiws-surface-trigger { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 8px; border: none; border-radius: 8px; background: none; font-weight: 600; font-size: 14px; }

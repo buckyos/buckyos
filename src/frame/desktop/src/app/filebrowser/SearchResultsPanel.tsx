@@ -293,7 +293,8 @@ export function SearchResultsPanel({
         <label>{t('filebrowser.column.kind', 'Kind')} <select aria-label={t('filebrowser.column.kind', 'Kind')} value={kind} onChange={(event) => onFilterChange(event.target.value, modified)} className="files-input ml-1 !min-h-8 !w-auto !px-2 !text-[13px]"><option value="">{t('filebrowser.search.allKinds', 'All types')}</option>{['folder','document','image','video','audio','archive','code','other'].map((kind) => <option key={kind} value={kind}>{t(`filebrowser.kind.${kind}`, kind)}</option>)}</select></label>
         <label>{t('filebrowser.search.modifiedSince', 'Modified since')} <input aria-label={t('filebrowser.search.modifiedSince', 'Modified since')} type="date" value={modified} onChange={(event) => onFilterChange(kind, event.target.value)} className="files-input ml-1 !min-h-8 !w-auto !px-2 !text-[13px]" /></label>
         {(kind || modified) && <button type="button" className="files-btn files-btn-ghost" onClick={() => onFilterChange('', '')}>{t('filebrowser.search.clearFilters', 'Clear filters')}</button>}
-        <button type="button" className="files-btn files-btn-ghost ml-auto" onClick={onExit}>{t('filebrowser.search.exit', 'Exit search')}</button>
+        {/* On a phone the title row's Cancel leaves the search. */}
+        {!mobile && <button type="button" className="files-btn files-btn-ghost ml-auto" onClick={onExit}>{t('filebrowser.search.exit', 'Exit search')}</button>}
         {(kind || modified) && <p className="w-full text-[12px]">{t('filebrowser.search.loadedFilters', 'Filters apply to returned results. Load more to check the remaining results.')}</p>}
       </div>
       <div className="border-b border-[color:var(--files-hairline)] px-4 py-3">

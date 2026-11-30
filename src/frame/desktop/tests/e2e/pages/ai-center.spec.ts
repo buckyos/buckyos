@@ -298,3 +298,78 @@ test.skip('custom provider rules: the full JSON file is chosen in the Zone throu
   await panel.getByRole('button', { name: 'Full configuration JSON', exact: true }).click()
   await expect(panel.getByLabel('Full configuration JSON', { exact: true })).toContainText('openai/gpt-5.1-mini')
 })
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test.describe(`AI Center on a phone (${colorScheme})`, () => {
+    test.use({ viewport: { width: 375, height: 812 }, colorScheme })
+
+    test('one title row: the pages are its tabs; a provider, a routing directory and the wizard are titled in it', async ({ page }, testInfo) => {
+      await page.addInitScript((mode) => {
+        localStorage.setItem('buckyos.prototype.theme.v1', mode)
+        localStorage.setItem('buckyos.prototype.locale.v1', 'en')
+      }, colorScheme)
+      await page.goto('/?scenario=normal&aiccScenario=populated')
+      await page.getByTestId('desktop-app-ai-center').click()
+
+      const header = page.getByTestId('mobile-app-header')
+      const title = page.getByTestId('mobile-header-title')
+      const tabs = page.getByTestId('mobile-header-tabs')
+      const back = page.getByTestId('mobile-header-back')
+      const content = page.locator('[data-window-content]')
+      await expect(header).toHaveCount(1)
+      await expect(header).toHaveAttribute('data-kind', 'standard')
+      await expect(page.getByRole('banner')).toHaveCount(1)
+      await expect(title).toHaveText('AI Center')
+      // The pages available to this viewer are the second row's tabs; the App's own strip is gone.
+      await expect(tabs.getByRole('tab')).toHaveText(['Home', 'Providers', 'Models', 'Routing management', 'Routing assignments', 'Playground', 'Usage', 'Quota policies', 'Price list', 'AI Credit', 'API Tokens'])
+      await expect(tabs.getByRole('tab', { name: 'Home', exact: true })).toHaveAttribute('aria-selected', 'true')
+      await expect(content.getByRole('button', { name: 'Providers', exact: true })).toHaveCount(0)
+      const headerBox = (await header.boundingBox())!
+      expect((await content.boundingBox())!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1)
+      await expect(content.getByTestId('credit-home-card')).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath(`ai-center-home-${colorScheme}.png`) })
+
+      // A provider: its name in the row, no tabs, its actions in the "more" menu, Back to the list.
+      await tabs.getByRole('tab', { name: 'Providers', exact: true }).click()
+      await expect(tabs.getByRole('tab', { name: 'Providers', exact: true })).toHaveAttribute('aria-selected', 'true')
+      await content.getByRole('button').filter({ hasText: 'openai-main/openai' }).click()
+      await expect(title).toHaveText('OpenAI Main Key')
+      await expect(tabs).toHaveCount(0)
+      await expect(content.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0)
+      await expect(content.getByRole('button', { name: 'Provider actions', exact: true })).toHaveCount(0)
+      await expect(content.getByRole('heading', { name: 'OpenAI Main Key' })).toHaveCount(0)
+      await page.getByTestId('mobile-header-more').click()
+      await expect(page.locator('[data-menu-source=app]')).toHaveText(['Refresh models', 'Disable Provider', 'Update key', 'Delete'])
+      await page.getByRole('menuitem', { name: 'Update key', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'Update key' })).toBeVisible()
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await page.screenshot({ path: testInfo.outputPath(`ai-center-provider-${colorScheme}.png`) })
+      await back.click()
+      await expect(title).toHaveText('AI Center')
+      await expect(tabs.getByRole('tab', { name: 'Providers', exact: true })).toHaveAttribute('aria-selected', 'true')
+
+      // The add-provider wizard: its title in the row, Back leaves it.
+      await content.getByRole('button', { name: 'Add Provider' }).click()
+      await expect(title).toHaveText('Add Provider')
+      await expect(tabs).toHaveCount(0)
+      await expect(content.getByText('Add Provider', { exact: true })).toHaveCount(0)
+      await back.click()
+      await expect(title).toHaveText('AI Center')
+      await expect(tabs).toBeVisible()
+
+      // A routing directory: its path in the row, Back to the directories.
+      await tabs.getByRole('tab', { name: 'Routing management', exact: true }).click()
+      await content.getByTestId('routing-mode').getByRole('radio', { name: 'Routing details' }).click()
+      await content.locator('[data-testid="routing-directory"][data-path="llm.chat"]').click()
+      await expect(title).toHaveText('llm.chat')
+      await expect(tabs).toHaveCount(0)
+      await expect(content.getByRole('button', { name: 'All directories' })).toHaveCount(0)
+      await expect(content.getByRole('heading', { name: 'Routing details', exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath(`ai-center-routing-${colorScheme}.png`) })
+      await back.click()
+      await expect(title).toHaveText('AI Center')
+      await expect(content.getByRole('heading', { name: 'Routing details', exact: true })).toBeVisible()
+      await expect(back).toHaveCount(0)
+    })
+  })
+}

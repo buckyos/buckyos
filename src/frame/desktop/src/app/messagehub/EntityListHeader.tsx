@@ -16,6 +16,8 @@ export interface HeaderMenuItem {
   /** A destructive entry, shown in the danger colour. */
   danger?: boolean
   testId?: string
+  /** The icon's name in the phone's title row menu (`src/desktop/headerIcons.tsx`). */
+  menuIcon?: string
 }
 
 /** Whose messages the list shows: the viewer, or the observed owner. */
@@ -98,7 +100,7 @@ export function HeaderMenu({ label, icon, items, testId, buttonClassName = heade
 }
 
 /**
- * The list's title bar: edit on the left; the identity with its unread total in the middle,
+ * The list's title bar on the desktop layout (a phone shows the host's title row instead): edit on the left; the identity with its unread total in the middle,
  * replaced by the sync status while that is not online; new entries (+) and everything else (⋮) on the right.
  */
 export function EntityListHeader({

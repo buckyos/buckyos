@@ -4,6 +4,8 @@ import { useI18n } from '../../../i18n/provider'
 import { useState } from 'react'
 import { Archive, Lock } from 'lucide-react'
 import { useWorkflowStore } from '../hooks/use-workflow-store'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { GraphCanvas } from '../components/GraphCanvas'
 import { NodeConfigPanel } from '../components/NodeConfigPanel'
 import { AnalysisBar } from '../components/AnalysisBar'
@@ -39,6 +41,17 @@ export function DetailPage({ definitionId, onSelect }: DetailPageProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const def = store.getDefinition(definitionId)
+  const isMobile = useFormFactor() === 'mobile'
+  const canArchive = def !== undefined && !def.readOnly && def.status !== 'archived'
+  const archive = () => {
+    if (def) void store.archiveDefinition(def.id).then(setActionError)
+  }
+  // A phone shows the definition's name and state in the title row and its action in the window's menu.
+  useMobileHeader(isMobile && def ? {
+    title: def.name,
+    subtitle: [t(`workflow.status.${def.status}`, def.status), `v${def.version}`, t(`workflow.source.${def.source}`, def.source)].join(' · '),
+  } : null)
+  useWindowMenu(isMobile && canArchive ? [{ id: 'archive', icon: 'archive', label: t('workflow.archive') }] : [], archive)
 
   if (!def) {
     return (
@@ -54,60 +67,62 @@ export function DetailPage({ definitionId, onSelect }: DetailPageProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-        <div className="min-w-0 flex-1">
-          <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--cp-muted)' }}>
-            {def.readOnly ? t('workflow.systemDefinition') : t('workflow.definition')}
+      {isMobile ? (def.description && (
+        <div className="px-5 pt-3 text-xs" style={{ color: 'var(--cp-muted)' }}>{def.description}</div>
+      )) : (
+        <div className="flex items-center gap-3 px-5 py-3" style={{ borderBottom: '1px solid var(--cp-border)' }}>
+          <div className="min-w-0 flex-1">
+            <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--cp-muted)' }}>
+              {def.readOnly ? t('workflow.systemDefinition') : t('workflow.definition')}
+            </div>
+            <div className="mt-0.5 flex items-center gap-2 text-base font-semibold" style={{ color: 'var(--cp-text)' }}>
+              <span className="truncate">{def.name}</span>
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] uppercase"
+                style={{
+                  background: 'var(--cp-surface-2)',
+                  border: '1px solid var(--cp-border)',
+                  color:
+                    def.status === 'active'
+                      ? 'var(--cp-success)'
+                      : def.status === 'draft'
+                        ? 'var(--cp-warning)'
+                        : 'var(--cp-muted)',
+                }}
+              >
+                {t(`workflow.status.${def.status}`, def.status)}
+              </span>
+              <span className="text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+                v{def.version} · {t(`workflow.source.${def.source}`, def.source)} · {t('workflow.revision')}{' '}
+                <span className="font-mono" title={def.revision}>{def.revision.slice(0, 12)}</span>
+              </span>
+            </div>
+            {def.description && (
+              <div className="mt-0.5 truncate text-xs" style={{ color: 'var(--cp-muted)' }}>{def.description}</div>
+            )}
           </div>
-          <div className="mt-0.5 flex items-center gap-2 text-base font-semibold" style={{ color: 'var(--cp-text)' }}>
-            <span className="truncate">{def.name}</span>
-            <span
-              className="rounded-full px-2 py-0.5 text-[10px] uppercase"
-              style={{
-                background: 'var(--cp-surface-2)',
-                border: '1px solid var(--cp-border)',
-                color:
-                  def.status === 'active'
-                    ? 'var(--cp-success)'
-                    : def.status === 'draft'
-                      ? 'var(--cp-warning)'
-                      : 'var(--cp-muted)',
-              }}
-            >
-              {t(`workflow.status.${def.status}`, def.status)}
-            </span>
-            <span className="text-[11px]" style={{ color: 'var(--cp-muted)' }}>
-              v{def.version} · {t(`workflow.source.${def.source}`, def.source)} · {t('workflow.revision')}{' '}
-              <span className="font-mono" title={def.revision}>{def.revision.slice(0, 12)}</span>
-            </span>
-          </div>
-          {def.description && (
-            <div className="mt-0.5 truncate text-xs" style={{ color: 'var(--cp-muted)' }}>{def.description}</div>
-          )}
-        </div>
 
-        <div className="flex items-center gap-1.5">
-          <span
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] uppercase tracking-wider"
-            style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-muted)', border: '1px solid var(--cp-border)' }}
-            title={def.readOnly ? t('workflow.systemReadOnly') : t('workflow.readOnlyHint')}
-          >
-            {def.readOnly && <Lock size={11} />} {t('workflow.readOnly')}
-          </span>
-          {!def.readOnly && def.status !== 'archived' && (
-            <button
-              type="button"
-              onClick={() => {
-                void store.archiveDefinition(def.id).then(setActionError)
-              }}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
-              style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+          <div className="flex items-center gap-1.5">
+            <span
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] uppercase tracking-wider"
+              style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-muted)', border: '1px solid var(--cp-border)' }}
+              title={def.readOnly ? t('workflow.systemReadOnly') : t('workflow.readOnlyHint')}
             >
-              <Archive size={12} /> {t('workflow.archive')}
-            </button>
-          )}
+              {def.readOnly && <Lock size={11} />} {t('workflow.readOnly')}
+            </span>
+            {canArchive && (
+              <button
+                type="button"
+                onClick={archive}
+                className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
+                style={{ background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+              >
+                <Archive size={12} /> {t('workflow.archive')}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {actionError && (
         <div className="px-5 pt-3 text-xs" style={{ color: 'var(--cp-danger)' }}>{actionError}</div>

@@ -24,7 +24,7 @@ const DEPLOY_TURN = 'task-turn-work-deploy'
 
 async function openHub(page: Page, entityId: string, sessionId?: string) {
   await page.goto(`/messagehub?entityId=${encodeURIComponent(entityId)}${sessionId ? `&sessionId=${sessionId}` : ''}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
 }
 
 const calls = (page: Page, method: string) => page.evaluate(name => window.__messageHubMockAgent.calls.filter(call => call.method === name).map(call => call.params), method)
@@ -117,14 +117,19 @@ test('a narrow desktop window shows the panel as a drawer that Escape closes', a
 test.describe('touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-  test('the title opens the panel full screen; a swipe right returns, a swipe left over the history opens it', async ({ page }) => {
+  test('the title row\'s menu opens the panel full screen; a swipe right returns, a swipe left over the history opens it', async ({ page }) => {
     await openHub(page, CODER, WORK)
     await expect(page.getByTestId('agent-panel-toggle')).toBeHidden()
-    await page.getByRole('button', { name: 'Entity details: CodeAssistant' }).click()
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Agent panel', exact: true }).click()
     const panel = page.getByTestId('agent-panel')
     await expect(panel).toBeVisible()
     const box = await panel.boundingBox()
     expect(Math.round(box!.width)).toBe(390)
+    // Below the title row, which keeps the Agent's name.
+    const row = (await page.getByTestId('mobile-app-header').boundingBox())!
+    expect(box!.y).toBeGreaterThanOrEqual(row.y + row.height - 1)
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('CodeAssistant')
     expect(await panel.getByTestId('agent-panel-body').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
 
     await swipe(page, '[data-testid="mobile-details"]', 160)

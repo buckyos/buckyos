@@ -1,9 +1,7 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
-import { useMediaQuery } from '@mui/material'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import useSWR from 'swr'
 import {
   AlertTriangle,
-  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Crown,
@@ -16,6 +14,8 @@ import {
 } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
+import { useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import { useAICCStore } from './hooks/use-aicc-store'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from './hooks/use-routing-api'
 import { FALLBACK_LLM, USECASES } from './datamodel/usecases'
@@ -67,7 +67,7 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
   const { t } = useI18n()
   const store = useAICCStore()
   const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
   const isAdmin = useViewerIsAdmin() === true
   const { data, error, isLoading, isValidating, mutate } = useSWR(
     ['aicc-routing-workspace', store, view, version],
@@ -97,6 +97,12 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
   }, [directories, filter, query])
   const selected = directories.find((directory) => directory.path === selectedPath)
     ?? (isMobile ? undefined : visible[0])
+  // A phone shows a directory as its own page: the path and Back are the title row's; Refresh is in its menu.
+  const mobileDetail = isMobile && selected !== undefined
+  const closeDetail = useCallback(() => setSelectedPath(null), [])
+  useMobileHeader(mobileDetail ? { title: selected.path, second_row: null } : null)
+  useMobileBackHandler(mobileDetail ? closeDetail : null)
+  useWindowMenu(isMobile ? [{ id: 'refresh', icon: 'refresh', label: t('aiCenter.routing.refresh', 'Refresh routing') }] : [], () => { void mutate() })
 
   const saveCommands = async (commands: RoutingCommand[]) => {
     if (!data || !canEditWeights) return
@@ -121,16 +127,18 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
           {t('aiCenter.routing.subtitle', 'Inspect the model selected for each directory in this profile and how its candidates were evaluated.')}
         </p>
       </div>
-      <button
-        type="button"
-        onClick={() => void mutate()}
-        disabled={isValidating}
-        aria-label={t('aiCenter.routing.refresh', 'Refresh routing')}
-        title={t('aiCenter.routing.refresh', 'Refresh routing')}
-        className="aic-icon-btn"
-      >
-        <RefreshCw size={16} strokeWidth={1.5} className={isValidating ? 'animate-spin' : ''} />
-      </button>
+      {!isMobile && (
+        <button
+          type="button"
+          onClick={() => void mutate()}
+          disabled={isValidating}
+          aria-label={t('aiCenter.routing.refresh', 'Refresh routing')}
+          title={t('aiCenter.routing.refresh', 'Refresh routing')}
+          className="aic-icon-btn"
+        >
+          <RefreshCw size={16} strokeWidth={1.5} className={isValidating ? 'animate-spin' : ''} />
+        </button>
+      )}
     </header>
   )
 
@@ -173,22 +181,15 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
 
   return (
     <div className="flex min-w-0 flex-col gap-4" style={{ color: 'var(--cp-text)' }}>
-      {header}
+      {mobileDetail ? null : header}
       {saveError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg p-3 text-sm" style={{ ...surface, color: 'var(--aic-ink-error)' }}>
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span className="min-w-0 break-words">{t('aiCenter.routing.saveFailed', 'Saving the adjustment failed: {{error}}', { error: saveError })}</span>
         </div>
       )}
-      {data && canEditWeights && <AdjustmentsPanel workspace={data} saving={saving} canEdit={canEditWeights} onSave={saveCommands} onOpen={setSelectedPath} />}
-      {isMobile && selected ? (
-        <div className="flex flex-col gap-3">
-          <button type="button" onClick={() => setSelectedPath(null)} className="aic-btn aic-btn-ghost min-h-10 self-start !px-2">
-            <ArrowLeft size={16} strokeWidth={1.5} />{t('aiCenter.routing.backToList', 'All directories')}
-          </button>
-          {detail}
-        </div>
-      ) : (
+      {data && canEditWeights && !mobileDetail && <AdjustmentsPanel workspace={data} saving={saving} canEdit={canEditWeights} onSave={saveCommands} onOpen={setSelectedPath} />}
+      {mobileDetail ? detail : (
         <div className={isMobile ? 'flex flex-col gap-4' : 'grid grid-cols-[minmax(260px,340px)_minmax(0,1fr)] items-start gap-4'}>
           <DirectoryList
             directories={visible}

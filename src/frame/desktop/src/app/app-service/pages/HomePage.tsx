@@ -11,6 +11,8 @@ import {
   ServerCog,
 } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
+import { useWindowMenu } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useServiceText } from '../useServiceText'
 import { AppIcon } from '../../../components/DesktopVisuals'
 import type { AppServiceNav } from '../components/layout/navigation'
@@ -408,47 +410,52 @@ export function HomePage({ onNavigate, onOpenInstaller }: HomePageProps) {
   const kernelServices = store.getByLayer('kernel')
 
   const openInstaller = () => onNavigate({ page: 'install' })
+  // A phone's title row already names the App: its heading goes, and Add app leads the window's menu.
+  const isMobile = useFormFactor() === 'mobile'
+  useWindowMenu(isMobile ? [{ id: 'add', icon: 'add', label: t('appService.home.addApp', 'Add app') }] : [], openInstaller)
 
   return (
     <div className="space-y-8">
-      <header className="flex items-start justify-between gap-5">
-        <div className="min-w-0">
-          <div
-            className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em]"
-            style={{ color: 'var(--cp-muted)' }}
-          >
-            <ServerCog size={14} aria-hidden="true" />
-            {t('appService.home.kicker', 'System control plane')}
+      {!isMobile && (
+        <header className="flex items-start justify-between gap-5">
+          <div className="min-w-0">
+            <div
+              className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em]"
+              style={{ color: 'var(--cp-muted)' }}
+            >
+              <ServerCog size={14} aria-hidden="true" />
+              {t('appService.home.kicker', 'System control plane')}
+            </div>
+            <h1
+              className="mt-2 font-display text-2xl font-semibold"
+              style={{ color: 'var(--cp-text)' }}
+            >
+              {t('appService.title', 'App Service')}
+            </h1>
+            <p
+              className="mt-1 max-w-xl text-sm leading-6"
+              style={{ color: 'var(--cp-muted)' }}
+            >
+              {t(
+                'appService.subtitle',
+                'Install applications, observe runtime state, and understand failures.',
+              )}
+            </p>
           </div>
-          <h1
-            className="mt-2 font-display text-2xl font-semibold"
-            style={{ color: 'var(--cp-text)' }}
+          <button
+            type="button"
+            onClick={openInstaller}
+            className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-semibold sm:px-4"
+            aria-label={t('appService.home.addApp', 'Add app')}
+            style={{ background: 'var(--cp-accent)', color: 'var(--cp-surface)' }}
           >
-            {t('appService.title', 'App Service')}
-          </h1>
-          <p
-            className="mt-1 max-w-xl text-sm leading-6"
-            style={{ color: 'var(--cp-muted)' }}
-          >
-            {t(
-              'appService.subtitle',
-              'Install applications, observe runtime state, and understand failures.',
-            )}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={openInstaller}
-          className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-semibold sm:px-4"
-          aria-label={t('appService.home.addApp', 'Add app')}
-          style={{ background: 'var(--cp-accent)', color: 'var(--cp-surface)' }}
-        >
-          <Plus size={18} aria-hidden="true" />
-          <span className="hidden sm:inline">
-            {t('appService.home.addApp', 'Add app')}
-          </span>
-        </button>
-      </header>
+            <Plus size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {t('appService.home.addApp', 'Add app')}
+            </span>
+          </button>
+        </header>
+      )}
 
       {store.viewStatus === 'loading' && <LoadingState />}
       {store.viewStatus === 'error' && (

@@ -3,8 +3,8 @@
  * stay as they were (Q1, Q2). What the zone holds comes from the registered actions and the toolbar configuration
  * (ui/framework), so an action declared for this zone appears here without a change to this file. In a narrow window
  * the avatar stack shows fewer faces and zoom moves into "more". The avatar stack is who is online (K2,
- * ui/framework/members.tsx). A phone has no collaboration zone (§6.1): its title area is ui/shell/MainToolbar's
- * PhoneTitle. */
+ * ui/framework/members.tsx). A phone has no collaboration zone (§6.1): its tools are ui/shell/MainToolbar's
+ * PhoneTools. */
 
 import { useEffect, useId, useState } from 'react'
 import { Ellipsis, Link2, Minus, Play, Plus } from 'lucide-react'

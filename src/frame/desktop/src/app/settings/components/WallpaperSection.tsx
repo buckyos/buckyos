@@ -1,7 +1,7 @@
 /* ── Settings › Appearance › Desktop background: a picture of this device's own, how it covers the screen,
  * and a desktop and a phone preview to check both shapes before leaving Settings. ── */
 
-import { Button, Slider, useMediaQuery } from '@mui/material'
+import { Button, Slider } from '@mui/material'
 import { ImagePlus, LocateFixed, RotateCcw } from 'lucide-react'
 import {
   useEffect,
@@ -28,6 +28,7 @@ import {
 import { useWallpaperSnapshot, wallpaperStore } from '../../../desktop/wallpaper/store'
 import { WallpaperImageLayers } from '../../../desktop/wallpaper/WallpaperImageLayers'
 import type { DesktopWallpaper } from '../../../models/ui'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { Section } from './shared/Section'
 
 const fitText: Record<WallpaperFit, { label: string; hint: string }> = {
@@ -253,8 +254,8 @@ export function WallpaperSection({ pageCount }: { pageCount: number }) {
   const { t } = useI18n()
   const { account: preferences, wallpaper } = useWallpaperSnapshot()
   const image = preferences.image
-  // Same breakpoint as the desktop shell's mobile layout.
-  const thisDevice: Device = useMediaQuery('(max-width:768px)') ? 'phone' : 'desktop'
+  // The shell's form factor: the screen this is shown on.
+  const thisDevice: Device = useFormFactor() === 'mobile' ? 'phone' : 'desktop'
   const thisScreen = useThisScreen()
   const screenOf = (device: Device) => (device === thisDevice ? thisScreen : typicalScreens[device])
   const pages = Math.max(1, pageCount)

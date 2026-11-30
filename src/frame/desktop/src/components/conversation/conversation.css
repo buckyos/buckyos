@@ -819,6 +819,38 @@ button.mh-sender-avatar:focus-visible {
 .mh-conversation-runtime {
   flex: none; overflow: hidden; padding: 2px 14px; color: var(--cp-accent); font-size: 12px; text-overflow: ellipsis; white-space: nowrap;
 }
+/* ── A phone's floating composer (MessageHub's conversation): no bar, glass pieces over the end of the history ──
+ * The attach and send / voice buttons are circles of their own beside the input capsule; what would sit in the bar
+ * around the input (notices, the reply line, attachments, the blocked line) is a glass card above it. Between the
+ * pieces the history stays scrollable and tappable. */
+.mh-floating-composer { pointer-events: none; }
+.mh-floating-composer > :not(.mh-composer-floating),
+.mh-composer-floating > :not(.mh-composer-input),
+.mh-composer-row > * { pointer-events: auto; }
+.mh-composer-circle {
+  display: flex; flex: none; align-items: center; justify-content: center; width: 46px; height: 46px;
+  border-radius: 999px; color: var(--cp-text); transition: background-color 120ms ease, color 120ms ease;
+}
+.mh-composer-circle:disabled { color: var(--cp-muted); }
+.mh-composer-send {
+  border: 1px solid transparent; background: var(--cp-message-self-bg); color: var(--cp-message-self-text);
+  box-shadow: var(--cp-glass-shadow);
+}
+.mh-composer-field { transition: border-color 120ms ease; }
+.mh-composer-field:focus-within { border-color: color-mix(in srgb, var(--cp-accent) 55%, var(--cp-glass-border)); }
+.mh-composer-card {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto; margin: 0 8px 2px; border-radius: 18px; color: var(--cp-text);
+}
+.mh-composer-card > :last-child { border-bottom-width: 0; }
+.mh-floating-pill {
+  align-self: flex-start; max-width: calc(100% - 20px); margin: 0 10px 4px; padding: 3px 12px; border-radius: 999px;
+}
+/* Recording covers the attach button and the capsule, up to the voice circle. */
+.mh-composer-floating .mh-voice-recording {
+  inset: 0 52px 0 0; border: 1px solid var(--cp-glass-border); border-radius: 23px; background: var(--cp-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+}
+.mh-composer-floating .mh-voice-button[data-state="idle"] { color: var(--cp-text); }
 .mh-session-conversation { position: relative; flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; }
 .mh-session-conversation-status {
   flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 0;

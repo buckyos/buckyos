@@ -73,10 +73,10 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   const viewport = page.viewportSize()!
   await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-mode', 'view')
   // what stays: the title zone and the status bar; no collaboration zone, no tool selection zone, no desktop title zone
-  await expect(page.getByTestId('aiws-phone-title')).toBeVisible()
+  await expect(page.getByTestId('aiws-phone-tools')).toBeVisible()
   await expect(page.getByTestId('aiws-status-row')).toBeVisible()
   for (const gone of ['aiws-view-toolbar', 'aiws-main-toolbar', 'aiws-object-toolbar', 'aiws-zoom-menu', 'aiws-share', 'aiws-collab-play']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
-  const title = page.getByTestId('aiws-phone-title')
+  const title = page.getByTestId('aiws-phone-tools')
   await expect(title.getByTestId('aiws-surface-switch')).toContainText('看板')
   // At rest, the status and Agent controls occupy one corner. The rest of the bottom row accepts canvas taps.
   const row = page.getByTestId('aiws-status-row')
@@ -452,7 +452,7 @@ test('UI-PH23 §15 #23 from the phone\'s menu: a .docx from the Zone becomes an 
   // what the import simplified, if anything, is reported (full screen too)
   const report = page.getByTestId('aiws-import-report')
   if (await report.isVisible()) await report.getByTestId('aiws-import-report-close').tap()
-  await expect(page.getByTestId('aiws-phone-title').getByTestId('aiws-surface-switch')).toContainText(created.title)
+  await expect(page.getByTestId('aiws-phone-tools').getByTestId('aiws-surface-switch')).toContainText(created.title)
 
   // export: the dialog fills the screen, "save to the Zone" is its main action
   await phoneMenu(page, 'aiws-menu-workspace', 'aiws-menu-export')

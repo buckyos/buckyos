@@ -3,7 +3,9 @@
 import { Button, Checkbox, ToggleButton, ToggleButtonGroup } from '@mui/material'
 import { ExternalLink, FolderMinus, FolderPlus, Pencil, RefreshCw, Trash2, UserPlus } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import type { HeaderMenuItem } from 'buckyos/app-frame'
 import { useI18n } from '../../../i18n/provider'
+import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { networkCache } from '../../../components/network/cache'
 import { useNetworkResource } from '../../../components/network/hooks'
 import { ListSkeleton, Pill, PersonRow, StateMessage } from '../../../components/network/Person'
@@ -29,12 +31,15 @@ export function CollectionList({
   onSelect,
   onCollectionGone,
   wide = false,
+  scrollRef,
 }: {
   view: Extract<MyNetworkView, { kind: 'contacts' | 'friends' | 'collection' }>
   selectedDid: string | null
   onSelect: (did: string) => void
   onCollectionGone: (renamedTo?: string) => void
+  /** The phone's full-width page: the title, count, search and actions are the title row's, and the whole page scrolls. */
   wide?: boolean
+  scrollRef?: (element: HTMLElement | null) => void
 }) {
   const { t } = useI18n()
   const collectionActions = useCollectionActions()
@@ -88,13 +93,40 @@ export function CollectionList({
     if (tag && await collectionActions.remove(tag, members)) onCollectionGone()
   })
 
+  const searchLabel = t('myNetwork.list.search', undefined, { name: title })
+  const count = t('myNetwork.list.count', undefined, { count: members.length })
+  const manageInHomeStation = kind === 'app' && Boolean(tag?.startsWith('homestation.'))
+  useMobileHeader(wide ? { title, subtitle: count, search: { placeholder: searchLabel, value: query } } : null, (event) => {
+    if (event.kind === 'search') setQuery(event.value ?? '')
+  })
+  const menu: HeaderMenuItem[] = !wide ? [] : editable ? [
+    { id: 'add-members', label: t('myNetwork.collection.addMembers', 'Add members'), icon: 'add' },
+    { id: 'rename', label: t('myNetwork.collection.rename'), icon: 'edit' },
+    { id: 'delete', label: t('myNetwork.collection.delete'), icon: 'delete', danger: true },
+  ] : manageInHomeStation ? [{ id: 'manage-homestation', label: t('myNetwork.collection.manageInHomeStation'), icon: 'open' }] : []
+  useWindowMenu(menu, (id) => {
+    if (id === 'manage-homestation') return openHomeStation()
+    if (busy) return
+    if (id === 'add-members') void addMembers()
+    else if (id === 'rename') void rename()
+    else if (id === 'delete') void remove()
+  })
+
   return (
-    <div className={`flex h-full min-h-0 flex-col overflow-hidden ${wide ? 'w-full' : 'w-80 shrink-0'}`} style={wide ? undefined : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }} data-testid="my-network-list">
-      <div className="space-y-1 px-4 pb-1 pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="truncate font-display text-sm font-semibold text-[color:var(--cp-text)]" data-testid="my-network-list-title">{title}</h2>
-          <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--cp-muted)]">{t('myNetwork.list.count', undefined, { count: members.length })}</span>
-        </div>
+    <div
+      ref={scrollRef}
+      className={`flex h-full min-h-0 flex-col ${wide ? 'desktop-scrollbar w-full overflow-y-auto' : 'w-80 shrink-0 overflow-hidden'}`}
+      style={wide ? undefined : { borderRight: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)' }}
+      data-testid="my-network-list"
+    >
+      {/* On a phone the page starts below the floating title row and scrolls under it. */}
+      <div className={`space-y-1 px-4 pb-1 ${wide ? '' : 'pt-3'}`} style={wide ? { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : undefined}>
+        {wide ? null : (
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="truncate font-display text-sm font-semibold text-[color:var(--cp-text)]" data-testid="my-network-list-title">{title}</h2>
+            <span className="shrink-0 text-[11px] tabular-nums text-[color:var(--cp-muted)]">{count}</span>
+          </div>
+        )}
         {!canEditContacts ? (
           <p className="text-[11px] leading-4 text-[color:var(--cp-muted)]" data-testid="my-network-read-only">{t('myNetwork.readOnly.list')}</p>
         ) : null}
@@ -107,14 +139,14 @@ export function CollectionList({
         ) : canEditContacts ? (
           <p className="text-[11px] leading-4 text-[color:var(--cp-muted)]">{t(`myNetwork.view.${view.kind}.hint`)}</p>
         ) : null}
-        {editable ? (
+        {editable && !wide ? (
           <div className="flex flex-wrap gap-1 pt-1">
             <Button size="small" variant="outlined" startIcon={<UserPlus size={13} />} disabled={busy} onClick={() => void addMembers()} data-testid="collection-add-members">{t('myNetwork.collection.add')}</Button>
             <Button variant="text" size="small" startIcon={<Pencil size={13} />} disabled={busy} onClick={() => void rename()} data-testid="collection-rename">{t('myNetwork.collection.rename')}</Button>
             <Button variant="text" size="small" sx={dangerTextSx} startIcon={<Trash2 size={13} />} disabled={busy} onClick={() => void remove()} data-testid="collection-delete">{t('myNetwork.collection.delete')}</Button>
           </div>
         ) : null}
-        {kind === 'app' && tag?.startsWith('homestation.') ? (
+        {manageInHomeStation && !wide ? (
           <Button size="small" variant="outlined" startIcon={<ExternalLink size={13} />} onClick={openHomeStation} data-testid="collection-manage-homestation">
             {t('myNetwork.collection.manageInHomeStation')}
           </Button>
@@ -122,15 +154,17 @@ export function CollectionList({
       </div>
 
       <div className="px-3 pt-1">
-        <input
-          type="search"
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-          placeholder={t('myNetwork.list.search', undefined, { name: title })}
-          aria-label={t('myNetwork.list.search', undefined, { name: title })}
-          className="min-h-9 w-full rounded-xl border border-[color:var(--cp-border)] bg-[color:var(--cp-bg)] px-3 text-sm text-[color:var(--cp-text)]"
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label={t('myNetwork.list.filter')}>
+        {wide ? null : (
+          <input
+            type="search"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            placeholder={searchLabel}
+            aria-label={searchLabel}
+            className="mb-2 min-h-9 w-full rounded-xl border border-[color:var(--cp-border)] bg-[color:var(--cp-bg)] px-3 text-sm text-[color:var(--cp-text)]"
+          />
+        )}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('myNetwork.list.filter')} data-testid="my-network-filters">
           {FILTERS.map(value => (
             <button
               key={value}
@@ -164,7 +198,7 @@ export function CollectionList({
       ) : null}
       {error ? <div className="mx-3 mt-2"><StateMessage tone="danger">{error}</StateMessage></div> : null}
 
-      <div className="desktop-scrollbar mt-1 min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" data-testid="my-network-people">
+      <div className={`mt-1 px-1.5 pb-2 ${wide ? '' : 'desktop-scrollbar min-h-0 flex-1 overflow-y-auto'}`} data-testid="my-network-people">
         {contacts.status === 'loading' && !contacts.data ? <ListSkeleton rows={6} /> : null}
         {contacts.status === 'error' ? (
           <div className="px-1.5 pt-2">

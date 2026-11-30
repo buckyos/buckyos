@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const storageKey = 'buckyos.app-service.v4:prototype-zone:alice:admin'
+const isPhone = (page: Page) => (page.viewportSize()?.width ?? 1280) <= 767
 async function openAppService(page: Page) {
   const button = page.getByRole('button', { name: 'App Service', exact: true })
-  if ((page.viewportSize()?.width ?? 1280) <= 767) {
+  if (isPhone(page)) {
     const box = await button.boundingBox()
     const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
     const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
@@ -24,14 +25,21 @@ async function openAppService(page: Page) {
         pointerType: 'touch',
       })
   } else await button.click()
+  // A phone names the App in its title row only.
   await expect(
-    page.getByRole('heading', { name: 'App Service', exact: true }),
-  ).toBeVisible()
+    isPhone(page)
+      ? page.getByTestId('mobile-header-title')
+      : page.getByRole('heading', { name: 'App Service', exact: true }),
+  ).toHaveText('App Service')
 }
 async function openSource(page: Page) {
   await page.goto('/?scenario=normal')
   await openAppService(page)
-  await page.getByRole('button', { name: 'Add app' }).click()
+  // On a phone Add app leads the title row's "more" menu.
+  if (isPhone(page)) {
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Add app' }).click()
+  } else await page.getByRole('button', { name: 'Add app' }).click()
 }
 async function importPackage(page: Page, scenario = 'normal', content = true) {
   await page

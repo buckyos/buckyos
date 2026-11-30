@@ -9,7 +9,8 @@ interface ActiveToast extends ToastSpec {
 
 let nextToastId = 1
 
-export function ToastHost({ children, bottom = 16 }: { children: ReactNode; bottom?: number }) {
+/** `bottom`: a CSS length; the toasts keep that far from the bottom edge (clear of the tab bar, the safe area). */
+export function ToastHost({ children, bottom = 'calc(16px + var(--sab))' }: { children: ReactNode; bottom?: string }) {
   const { t } = useI18n()
   const [toasts, setToasts] = useState<ActiveToast[]>([])
 
@@ -24,7 +25,7 @@ export function ToastHost({ children, bottom = 16 }: { children: ReactNode; bott
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="pointer-events-none absolute inset-x-0 z-[95] flex flex-col items-center gap-2 px-4" style={{ bottom: `calc(${bottom}px + var(--sab))` }}>
+      <div className="pointer-events-none absolute inset-x-0 z-[95] flex flex-col items-center gap-2 px-4" style={{ bottom }}>
         {toasts.map(toast => (
           <div
             key={toast.id}

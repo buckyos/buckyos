@@ -11,14 +11,18 @@ import {
 interface SettingsNavigationPanelProps {
   currentPage?: SettingsPage | null
   onNavigate: (page: SettingsPage) => void
+  /** Given: the search is someone else's (the phone's title row) and the panel draws no search box. */
+  query?: string
 }
 
 export function SettingsNavigationPanel({
   currentPage = null,
   onNavigate,
+  query: searched,
 }: SettingsNavigationPanelProps) {
   const { t } = useI18n()
-  const [query, setQuery] = useState('')
+  const [ownQuery, setQuery] = useState('')
+  const query = searched ?? ownQuery
   const normalizedQuery = query.trim().toLowerCase()
   const isAdmin = useViewerIsAdmin()
 
@@ -45,7 +49,7 @@ export function SettingsNavigationPanel({
 
   return (
     <>
-      <label
+      {searched === undefined ? <label
         className="shell-subtle-panel flex items-center gap-2.5 px-3 py-2.5"
         style={{ color: 'var(--cp-muted)' }}
       >
@@ -59,8 +63,8 @@ export function SettingsNavigationPanel({
           className="w-full bg-transparent text-sm outline-none placeholder:text-[color:var(--cp-muted)]"
           style={{ color: 'var(--cp-text)' }}
         />
-      </label>
-      <div className="mt-2 space-y-0.5">
+      </label> : null}
+      <div className={searched === undefined ? 'mt-2 space-y-0.5' : 'space-y-0.5'}>
         {visibleItems.length > 0 ? (
           visibleItems.map((item) => {
             const active = currentPage === item.key

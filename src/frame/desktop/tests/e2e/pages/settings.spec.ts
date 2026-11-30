@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { pickLocal, pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 
 /** A landscape picture drawn in the page, as a file the picker can take. */
@@ -449,5 +449,53 @@ test.describe('settings on a phone', () => {
     await expect(page.getByTestId('desktop-background')).toHaveAttribute('data-wallpaper-mode', 'panorama')
     await expect(wallpaperLayer(page)).toHaveCSS('background-image', /^url\("blob:/)
     await expect(page.locator('.desktop-icon-label').first()).toHaveCSS('color', 'rgb(255, 255, 255)')
+  })
+})
+
+/** The phone's one title row is the shell's: nothing of the App's own above its content, which starts below the row. */
+async function expectOneTitleRow(page: Page, first: Locator) {
+  const header = page.getByTestId('mobile-app-header')
+  await expect(header).toHaveCount(1)
+  await expect(header).toHaveAttribute('data-kind', 'immersive')
+  await expect(page.locator('[data-window-content]').locator('header, [role=banner]')).toHaveCount(0)
+  await expect(first).toBeVisible()
+  await expect.poll(async () => {
+    const row = (await header.boundingBox())!
+    return (await first.boundingBox())!.y - (row.y + row.height)
+  }).toBeGreaterThanOrEqual(0)
+}
+
+test.describe('settings: the phone title row', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('the list’s search and a page’s name are the row’s; the content starts below it', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-settings').click()
+    const content = page.locator('[data-window-content]')
+    const title = page.getByTestId('mobile-header-title')
+    await expect(title).toHaveText('Settings')
+    await expect(page.getByTestId('mobile-header-avatar')).toBeVisible()
+    // The list has no search box of its own.
+    await expect(content.getByRole('searchbox')).toHaveCount(0)
+    await expectOneTitleRow(page, content.getByRole('button', { name: 'General', exact: true }))
+
+    await page.getByTestId('mobile-header-search-button').click()
+    const search = page.getByRole('searchbox', { name: 'Search settings' })
+    await search.fill('theme')
+    const appearance = content.getByRole('button', { name: /^Appearance/ })
+    await expect(appearance).toContainText('Theme & Language')
+    await expect(content.getByRole('button', { name: 'General', exact: true })).toHaveCount(0)
+
+    // A page: its name and Back are the row's.
+    await appearance.click()
+    await expect(title).toHaveText('Appearance')
+    await expectOneTitleRow(page, content.locator('section').first())
+    await page.getByTestId('mobile-header-back').click()
+    // The search is still what was typed.
+    await expect(search).toHaveValue('theme')
+    await expect(appearance).toBeVisible()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(title).toHaveText('Settings')
+    await expect(content.getByRole('button', { name: 'General', exact: true })).toBeVisible()
   })
 })

@@ -2,6 +2,7 @@ import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Heart, Loa
 import { useCallback, useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { ContentPreview } from '../../components/ContentPreview'
+import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { useItemActions } from './actions'
 import { reasonLabel } from './card/labels'
@@ -135,6 +136,8 @@ export function ImmersiveMode({ query, onClose }: { query: ReadingQuery; onClose
   const touchStart = useRef<{ x: number; y: number } | null>(null)
   const safeIndex = Math.min(index, Math.max(objIds.length - 1, 0))
   const currentId = objIds[safeIndex]
+  // Phone: Back (the title row's, the system key) leaves immersive reading.
+  useMobileBackHandler(nav.hostHeader ? onClose : null)
   const view = useCardView(currentId ?? '')
   useSuspendFeedPlayback()
 

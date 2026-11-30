@@ -203,7 +203,7 @@ test.describe('HomeStation AI Threads on a phone', () => {
 
     const wizard = page.getByTestId('hs-thread-wizard')
     await expect(wizard).toHaveAttribute('data-step', 'review')
-    await expect(page.getByTestId('hs-tabbar')).toHaveCount(0)
+    await expect(page.getByTestId('floating-tab-bar')).toHaveCount(0)
     await expect(page.getByTestId('hs-wizard-sentence')).toHaveValue('Japan news')
     await expect(page.getByTestId('hs-wizard-keywords-chip')).toHaveText(['Japan', 'Tokyo', '日本', '东京', '東京', '政府'])
     await expect(page.getByTestId('hs-wizard-sources-chip')).toHaveText(['Yahoo!ニュース', 'NHKニュース'])

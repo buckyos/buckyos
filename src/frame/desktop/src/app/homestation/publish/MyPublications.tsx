@@ -2,6 +2,7 @@ import { Bug, CalendarClock, Globe2, Lock, Send } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
+import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { FeedCard, PublishStatus } from '../card/FeedCard'
@@ -122,6 +123,13 @@ export function MyPublications() {
     { id: 'work', label: t('homestation.published.kindWork', 'Works') },
     { id: 'product', label: t('homestation.published.kindProduct', 'Products') },
   ]
+  const debugLabel = t('homestation.debug.open', 'Head debug panel')
+  const openDebug = () => void dialog.open({ title: t('homestation.debug.title', 'Entry Heads (debug)'), size: 'lg', renderBody: () => <HeadDebugPanel /> })
+  // Phone: the kinds are the title row's second row (one at a time).
+  useMobileHeader(nav.hostHeader ? { second_row: { kind: 'tabs', items: kinds.map(entry => ({ id: entry.id, label: entry.label, active: entry.id === kind })) } } : null, event => {
+    const next = kinds.find(entry => entry.id === event.id)
+    if (event.kind === 'item' && next) setKind(next.id)
+  })
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="hs-published">
       <PageHeader
@@ -129,20 +137,23 @@ export function MyPublications() {
         onBack={nav.isDesktop ? undefined : nav.back}
         backLabel={t('common.back', 'Back')}
         actions={(
-          <button type="button" className="hs-icon-btn" aria-label={t('homestation.debug.open', 'Head debug panel')} title={t('homestation.debug.open', 'Head debug panel')} data-testid="hs-head-debug-open" onClick={() => void dialog.open({ title: t('homestation.debug.title', 'Entry Heads (debug)'), size: 'lg', renderBody: () => <HeadDebugPanel /> })}>
+          <button type="button" className="hs-icon-btn" aria-label={debugLabel} title={debugLabel} data-testid="hs-head-debug-open" onClick={openDebug}>
             <Bug size={18} />
           </button>
         )}
+        menu={[{ id: 'head-debug', label: debugLabel, icon: 'info', run: openDebug }]}
       />
       <ColumnBody>
         <p className={nav.isDesktop ? 'px-6 pb-1 pt-4 text-[13px] leading-5' : 'px-4 pb-1 pt-4 text-[13px] leading-5'} style={{ color: 'var(--cp-muted)' }}>{t('homestation.published.subtitle', 'Your home feed: everything you published, with its audience and delivery state')}</p>
-        <div className={nav.isDesktop ? 'hs-tabs hs-scroll-x sticky top-0 z-10 overflow-x-auto px-3' : 'hs-tabs hs-scroll-x sticky top-0 z-10 overflow-x-auto px-1'} style={{ background: 'var(--hs-column)' }} role="tablist" aria-label={t('homestation.published.kindLabel', 'Kind')}>
-          {kinds.map(entry => (
-            <button key={entry.id} type="button" role="tab" aria-selected={kind === entry.id} className="hs-tab" onClick={() => setKind(entry.id)} data-testid={`hs-published-kind-${entry.id}`}>
-              {entry.label}
-            </button>
-          ))}
-        </div>
+        {!nav.hostHeader ? (
+          <div className={nav.isDesktop ? 'hs-tabs hs-scroll-x sticky top-0 z-10 overflow-x-auto px-3' : 'hs-tabs hs-scroll-x sticky top-0 z-10 overflow-x-auto px-1'} style={{ background: 'var(--hs-column)' }} role="tablist" aria-label={t('homestation.published.kindLabel', 'Kind')}>
+            {kinds.map(entry => (
+              <button key={entry.id} type="button" role="tab" aria-selected={kind === entry.id} className="hs-tab" onClick={() => setKind(entry.id)} data-testid={`hs-published-kind-${entry.id}`}>
+                {entry.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {list.isLoading ? <ListSkeleton rows={3} /> : null}
         {list.error ? <ErrorState onRetry={list.reload} /> : null}
         {!list.isLoading && !list.error && rows.length === 0 ? <EmptyState icon={<Send size={28} />} title={t('homestation.published.empty', 'Nothing published in this category yet')} /> : null}

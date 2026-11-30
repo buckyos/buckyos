@@ -54,6 +54,11 @@
   --cp-app-red: oklch(0.6 0.15 27);
   --cp-app-violet: oklch(0.58 0.13 292);
   --cp-app-slate: oklch(0.56 0.03 260);
+  /* Glass of the floating mobile controls (title row, second row, footer tabs). */
+  --cp-glass: color-mix(in srgb, var(--cp-surface-opaque) 72%, transparent);
+  --cp-glass-border: color-mix(in srgb, var(--cp-text) 9%, transparent);
+  --cp-glass-shadow: 0 2px 10px color-mix(in srgb, var(--cp-shadow) 10%, transparent);
+  --cp-tab-active-bg: color-mix(in srgb, var(--cp-text) 9%, transparent);
 }
 
 :root {
@@ -97,4 +102,18 @@
   --cp-window-shadow:
     0 1px 2px color-mix(in srgb, var(--cp-shadow) 30%, transparent),
     0 16px 40px color-mix(in srgb, var(--cp-shadow) 36%, transparent);
+  --cp-glass: color-mix(in srgb, #2c2c2f 68%, transparent);
+  --cp-glass-border: color-mix(in srgb, #ffffff 12%, transparent);
+  --cp-glass-shadow: 0 2px 12px color-mix(in srgb, var(--cp-shadow) 40%, transparent);
+  --cp-tab-active-bg: color-mix(in srgb, #ffffff 13%, transparent);
+}
+
+/* Without a backdrop blur the glass would not read over content: it is opaque instead. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  .cp-theme-light,
+  :root[data-theme='dark'],
+  .cp-theme-dark {
+    --cp-glass: var(--cp-surface-opaque);
+  }
 }

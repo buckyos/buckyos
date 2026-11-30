@@ -106,7 +106,8 @@ export function PreviewLanding({ onOpen, onOpenSettings }: { onOpen: (request: P
 
   return (
     <div
-      className="files-ui flex h-full w-full flex-col items-center overflow-y-auto bg-[color:var(--cp-surface-opaque)] px-4 py-12 sm:px-6"
+      className="files-ui flex h-full w-full flex-col items-center overflow-y-auto bg-[color:var(--cp-surface-opaque)] px-4 pb-12 sm:px-6"
+      style={{ paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 48px)' }}
       data-testid="preview-landing"
       onDragOver={(event) => {
         if (!acceptsDrag(event)) return

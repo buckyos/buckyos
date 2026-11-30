@@ -602,11 +602,11 @@ pub enum AppWindowMode {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AppMobileHeader {
-    /// One row the page does not draw under.
+    /// Floats over the page, which runs to the top of the screen.
     #[default]
+    Immersive,
+    /// On its own ground; the page starts below it.
     Standard,
-    /// Floats over the page.
-    Compact,
 }
 
 pub const APP_WINDOW_MAX_SIZE: u32 = 16384;
@@ -1730,7 +1730,7 @@ mod tests {
             "instance": "multi", "default_mode": "maximized",
             "width": 960, "height": 640, "min_width": 420, "min_height": 280,
             "resizable": false, "allow_minimize": true, "allow_maximize": false,
-            "mobile_header": "compact",
+            "mobile_header": "standard",
         });
         let mut body = plain_json.clone();
         body["window"] = declared.clone();
@@ -1750,6 +1750,7 @@ mod tests {
             json!({ "instance": "many" }),
             json!({ "default_mode": "fullscreen" }),
             json!({ "mobile_header": "none" }),
+            json!({ "mobile_header": "compact" }),
             json!({ "width": "960" }),
             json!({ "opacity": 1 }),
         ] {

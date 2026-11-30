@@ -1,0 +1,53 @@
+/* ── Sizes of the mobile title row and the floating footer tabs (TODO.md §3), in CSS px ──
+ *
+ * The Desktop's mobile shell, the BuckyOS client and the e2e tests all read them from here.
+ */
+
+import type { HeaderKind } from './header.ts'
+
+export const headerMetrics = {
+  /** The row of the controls: avatar / back, title, the capsule on the right. */
+  controlRow: 52,
+  sidePadding: 12,
+  button: 40,
+  buttonGap: 8,
+  capsuleButton: 36,
+  /** The optional second row (tabs, path, address). */
+  secondRow: 44,
+  /** An immersive second row floats this far below the control row. */
+  secondRowGap: 8,
+  /** The fade under an immersive row reaches this far below the control row. */
+  fadeBelow: 16,
+} as const
+
+export const footerMetrics = {
+  height: 64,
+  side: 16,
+  maxWidth: 480,
+  /** The least space between the capsule and the bottom edge (the safe area, when it is larger). */
+  minBottom: 12,
+  lift: 4,
+  /** Space between the end of the content and the capsule. */
+  contentGap: 8,
+} as const
+
+/** Height of the whole title row from the top of the screen, second row included. */
+export function headerHeight(kind: HeaderKind, hasSecondRow: boolean, safeTop: number): number {
+  const second = hasSecondRow ? headerMetrics.secondRow + (kind === 'immersive' ? headerMetrics.secondRowGap : 0) : 0
+  return safeTop + headerMetrics.controlRow + second
+}
+
+/** How much of the page the title row covers: all of it for an immersive one, none for a standard one (the page starts below it). */
+export function headerInsetTop(kind: HeaderKind, hasSecondRow: boolean, safeTop: number): number {
+  return kind === 'immersive' ? headerHeight(kind, hasSecondRow, safeTop) : 0
+}
+
+/** Distance of the footer capsule from the bottom edge. */
+export function footerBottom(safeBottom: number): number {
+  return Math.max(safeBottom, footerMetrics.minBottom) + footerMetrics.lift
+}
+
+/** Room the content keeps free at its end for the footer; it stays while the footer is hidden, so nothing jumps. */
+export function footerInset(safeBottom: number): number {
+  return footerMetrics.height + footerBottom(safeBottom) + footerMetrics.contentGap
+}

@@ -102,7 +102,8 @@ async function openBillingExamples(page: Page, chinese = false) {
       ],
     })
   })
-  await page.getByRole('button', { name: chinese ? '用量' : 'Usage', exact: true }).click()
+  const phone = (page.viewportSize()?.width ?? 1280) < 768
+  await page.getByRole(phone ? 'tab' : 'button', { name: chinese ? '用量' : 'Usage', exact: true }).click()
 }
 
 test('usage detail separates input and output, shows USD with credit and opens the associated task', async ({ page }) => {
@@ -278,7 +279,7 @@ test.describe('phone usage parts', () => {
     expect(await content.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('home-phone.png'), fullPage: true })
 
-    await page.getByRole('button', { name: 'Usage', exact: true }).click()
+    await page.getByRole('tab', { name: 'Usage', exact: true }).click()
     await page.getByRole('button', { name: 'Filters', exact: true }).tap()
     const total = page.getByTestId('usage-filtered-total')
     await expect(total).toContainText('Total of matching calls')

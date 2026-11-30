@@ -66,9 +66,11 @@ async function serviceFixture(page: Page, mode = 'success') {
 async function openPlayground(page: Page, chinese = false) {
   await page.addInitScript((locale) => localStorage.setItem('buckyos.prototype.locale.v1', locale), chinese ? 'zh-CN' : 'en')
   await page.goto('/?aiccScenario=populated')
-  if ((page.viewportSize()?.width ?? 1280) < 768) await page.getByTestId('desktop-app-ai-center').tap()
+  const phone = (page.viewportSize()?.width ?? 1280) < 768
+  if (phone) await page.getByTestId('desktop-app-ai-center').tap()
   else await page.getByTestId('desktop-app-ai-center').click()
-  await page.getByRole('button', { name: chinese ? '测试台' : 'Playground', exact: true }).click()
+  // A phone's pages are tabs in the title row's second row.
+  await page.getByRole(phone ? 'tab' : 'button', { name: chinese ? '测试台' : 'Playground', exact: true }).click()
 }
 async function llmInput(page: Page) {
   await page.getByRole('combobox', { name: 'Exact model', exact: true }).selectOption('llm@test-provider')

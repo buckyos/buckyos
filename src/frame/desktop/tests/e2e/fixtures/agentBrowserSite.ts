@@ -114,9 +114,31 @@ export async function openApp(page: Page, link = '', again = false) {
   await recordAsks(page)
 }
 
+export const addressInput = (page: Page) => page.getByTestId('mobile-header-address').locator('input')
+const MODE_LABEL = { home: 'Home', page: 'Page', chat: 'Chat' } as const
+
+export async function chooseMode(page: Page, mode: keyof typeof MODE_LABEL) {
+  await page.getByTestId('mobile-header-title-button').tap()
+  await page.getByRole('menuitem', { name: MODE_LABEL[mode], exact: true }).tap()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', mode)
+}
+
+export async function openMenu(page: Page) {
+  await page.getByTestId('mobile-header-more').tap()
+  const menu = page.getByRole('menu', { name: 'App menu' })
+  await expect(menu).toBeVisible()
+  return menu
+}
+
+export async function chooseMenu(page: Page, name: string) {
+  const menu = await openMenu(page)
+  await menu.getByRole('menuitem', { name, exact: true }).tap()
+  await expect(menu).toHaveCount(0)
+}
+
 /** The original page of an address, entered in the bar of whichever mode is on. */
 export async function browse(page: Page, address: string) {
-  const input = page.getByTestId('ab-address-input')
+  const input = addressInput(page)
   await input.tap()
   await input.fill(address)
   await input.press('Enter')

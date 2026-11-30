@@ -272,4 +272,41 @@ test.describe('Preview App', () => {
     await page.keyboard.press('i')
     await expect(previewWindow.getByTestId('content-preview-info-panel')).toContainText('ledger.xls')
   })
+
+  test('on a phone the shell\'s one title row names the item; the content and the toolbar start below it', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true })
+    const page = await context.newPage()
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-files').click()
+    const files = page.getByTestId('filebrowser')
+    await files.locator('[data-item-key]').filter({ hasText: 'Documents' }).first().click()
+    await files.getByText('Kyoto Trip Plan.md', { exact: true }).click()
+    const app = page.getByTestId('preview-app')
+    const preview = app.getByTestId('content-preview')
+    await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+
+    const header = page.getByTestId('mobile-app-header')
+    await expect(header).toHaveAttribute('data-kind', 'immersive')
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Kyoto Trip Plan.md')
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('3 of 4')
+    await expect(app.getByRole('banner')).toHaveCount(0)
+    // The row floats over Preview: its root runs to the top edge, the item and the toolbar start below the row.
+    expect((await app.boundingBox())!.y).toBe(0)
+    const inset = await app.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--buckyos-inset-top')))
+    const row = (await header.boundingBox())!
+    expect(inset).toBeGreaterThanOrEqual(row.height)
+    expect((await preview.boundingBox())!.y).toBeGreaterThanOrEqual(inset)
+    await preview.tap()
+    const toolbar = app.getByTestId('content-preview-toolbar')
+    await expect(toolbar).toHaveAttribute('aria-hidden', 'false')
+    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(inset)
+
+    // The next item retitles the row; Back goes back to Files.
+    await preview.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('mobile-header-title')).not.toHaveText('Kyoto Trip Plan.md')
+    await page.getByTestId('mobile-header-back').click()
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Documents')
+    await context.close()
+  })
 })

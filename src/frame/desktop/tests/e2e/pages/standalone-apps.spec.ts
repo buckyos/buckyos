@@ -29,7 +29,7 @@ test('system-apps.json lists every system app with its names, icon image, page a
     expect(svg, app.id).not.toMatch(/var\(|currentColor|oklch|color-mix/)
   }
   const byId = new Map(apps.map((app) => [app.id, app]))
-  expect(byId.get('messagehub')).toMatchObject({ path: '/messagehub', show_in_launcher: true, audience: 'all', window: { instance: 'single', default_mode: 'windowed', mobile_header: 'compact' } })
+  expect(byId.get('messagehub')).toMatchObject({ path: '/messagehub', show_in_launcher: true, audience: 'all', window: { instance: 'single', default_mode: 'windowed', mobile_header: 'immersive' } })
   expect(byId.get('preview')).toMatchObject({ path: '/app/preview', window: { instance: 'multi', resizable: true } })
   expect(byId.get('task-center')).toMatchObject({ path: '/taskcenter' })
   expect(byId.get('agent-setup')).toMatchObject({ show_in_launcher: false, audience: 'agent_user' })
@@ -90,16 +90,22 @@ test('the sheet for adding files opens from its address on a phone', async ({ pa
   await expect(page).toHaveURL(/\/app\/files$/)
 })
 
-test('a phone page has its title and Back, and goes home from its first page', async ({ page }) => {
+test('a phone page has the one title row: its title, Back inside it, the avatar for the taskbar, minimize home', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app/settings')
-  const bar = page.locator('header').first()
-  await expect(bar).toContainText('Settings')
+  const bar = page.getByTestId('mobile-app-header')
+  await expect(page.getByRole('banner')).toHaveCount(1)
+  await expect(bar.getByTestId('mobile-header-title')).toHaveText('Settings')
+  await expect(bar.getByTestId('mobile-header-avatar')).toBeVisible()
   await page.getByRole('button', { name: 'Privacy' }).click()
   await expect(page).toHaveURL(/\/app\/settings\/privacy$/)
-  await bar.getByRole('button', { name: 'Back' }).click()
+  await bar.getByTestId('mobile-header-back').click()
   await expect(page).toHaveURL(/\/app\/settings$/)
-  await bar.getByRole('button', { name: 'Back' }).click()
+  await bar.getByTestId('mobile-header-avatar').click()
+  await expect(page.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'true')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'false')
+  await bar.getByTestId('mobile-header-minimize').click()
   await expect(page.getByTestId('desktop-workspace')).toBeVisible()
 })
 
@@ -167,6 +173,8 @@ async function inClient(page: Page, { env = {}, init = {} }: Client = {}) {
   }, { env, init })
 }
 const sent = (page: Page, type: string) => page.evaluate((type) => (window as unknown as { __frame: { sent: Array<{ type: string; payload: unknown }> } }).__frame.sent.filter((message) => message.type === type).map((message) => message.payload), type)
+const tell = (page: Page, type: string, payload: unknown) => page.evaluate(([type, payload]) => (window as unknown as { __frame: { tell: (t: unknown, p: unknown) => void } }).__frame.tell(type, payload), [type, payload] as const)
+const HEADER_V2 = ['app.open', 'content.open', 'beforeClose', 'back', 'header.v2']
 const ask = (page: Page, type: string, payload: unknown) => page.evaluate(([type, payload]) => (window as unknown as { __frame: { ask: (type: unknown, payload: unknown) => Promise<unknown> } }).__frame.ask(type, payload), [type, payload] as const)
 
 test('in the client a page follows its theme, reports its title and Back, and opens apps through it', async ({ page, context }) => {
@@ -189,6 +197,28 @@ test('in the client a page follows its theme, reports its title and Back, and op
   expect(context.pages()).toHaveLength(1)
 })
 
+test('a client that draws the header of this version gets all of it, and the page pads for what it covers', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await inClient(page, { init: { shellCapabilities: ['app.open', 'content.open', 'beforeClose', 'back', 'header.v2'], insets: { top: 100, bottom: 34 } } })
+  await page.goto('/app/settings')
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ title: 'Settings', back: false, subtitle: null, second_row: null, menu: [] }))
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--buckyos-inset-top').trim())).toBe('100px')
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--buckyos-inset-bottom').trim())).toBe('34px')
+  // No title row of the page's own.
+  await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
+})
+
+test('a client that draws the header goes back from a page of Settings to its list', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await inClient(page, { init: { shellCapabilities: HEADER_V2 } })
+  await page.goto('/app/settings')
+  await page.getByTestId('settings-mobile-list').getByRole('button', { name: 'Privacy' }).click()
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ title: 'Privacy', back: true }))
+  expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
+  await expect(page.getByTestId('settings-mobile-list')).toBeVisible()
+  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toEqual(expect.objectContaining({ back: false }))
+})
+
 test('the client’s Back goes through an app’s own pages first', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await inClient(page)
@@ -201,10 +231,12 @@ test('the client’s Back goes through an app’s own pages first', async ({ pag
 
 test('in the client a file of the unlocked computer opens in the Files page, which holds the sudo session', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await inClient(page)
+  await inClient(page, { init: { shellCapabilities: HEADER_V2 } })
   await page.goto('/app/files?fbHost=1')
   const files = page.getByTestId('standalone-files')
-  await files.getByRole('button', { name: 'Places' }).click()
+  // The list button is the client's, in its title row.
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ list: expect.anything() }))
+  await tell(page, 'header.event', { kind: 'list' })
   const places = files.getByTestId('files-places')
   await places.getByRole('button', { name: 'Devices' }).click()
   await places.getByTestId('sidebar-unlock-host').click()
@@ -233,29 +265,35 @@ test('Settings keeps the account’s appearance in the client and closing asks t
   await expect.poll(() => sent(page, 'window.requestClose')).toHaveLength(1)
 })
 
-test('in a tab of the client MessageHub and HomeStation leave out their own navigation', async ({ page }) => {
+test('in a tab of the client MessageHub and HomeStation leave out their own navigation and hand the client their header', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await inClient(page, { env: { presentation: 'tab' }, init: { presentation: 'tab' } })
+  await inClient(page, { env: { presentation: 'tab' }, init: { presentation: 'tab', shellCapabilities: HEADER_V2 } })
   await page.goto('/homestation')
   await expect(page.getByTestId('standalone-homestation')).toHaveAttribute('data-presentation', 'tab')
-  await expect(page.getByTestId('hs-tab-header')).toBeVisible()
-  await expect(page.getByTestId('hs-tabbar')).toHaveCount(0)
-  await page.getByTestId('hs-avatar').click()
+  await expect(page.getByTestId('hs-card').first()).toBeVisible()
+  // The client has its own tabs and draws the title row.
+  await expect(page.getByTestId('floating-tab-bar')).toHaveCount(0)
+  await expect(page.getByTestId('homestation').locator('header')).toHaveCount(0)
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({
+    title: 'HomeStation', back: false, second_row: expect.objectContaining({ kind: 'tabs' }),
+    menu: [expect.objectContaining({ id: 'publish' }), expect.objectContaining({ id: 'candidates' }), expect.objectContaining({ id: 'me' })],
+  }))
+  await tell(page, 'header.event', { kind: 'menu', id: 'me' })
   await expect(page.getByTestId('hs-me')).toBeVisible()
-  await expect.poll(() => sent(page, 'header.set')).toContainEqual({ title: 'HomeStation', back: true })
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ title: 'Me', back: true }))
   expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
-  await expect(page.getByTestId('hs-tab-header')).toBeVisible()
-  await page.getByTestId('hs-publish-open').click()
-  await expect(page.getByTestId('homestation')).toContainText('New post')
+  await tell(page, 'header.event', { kind: 'menu', id: 'publish' })
+  await expect(page.getByTestId('hs-publish-text')).toBeVisible()
 
   await page.goto('/messagehub')
   await expect(page.getByTestId('standalone-messagehub')).toHaveAttribute('data-presentation', 'tab')
-  await page.getByTestId('hub-more-menu').click()
-  await expect(page.getByTestId('media-settings')).toBeVisible()
   await expect(page.getByTestId('messagehub-home')).toHaveCount(0)
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ menu: expect.arrayContaining([expect.objectContaining({ id: 'media' })]) }))
+  await tell(page, 'header.event', { kind: 'menu', id: 'media' })
+  await expect(page.getByTestId('messagehub-media-settings')).toBeVisible()
   await page.goto('/messagehub?entityId=did%3Abuckyos%3Aagent%3Acodeassistant')
   await expect(page.locator('textarea')).toBeVisible()
-  await expect.poll(() => sent(page, 'header.set')).toContainEqual({ title: 'MessageHub', back: true })
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ back: true, list: expect.anything() }))
   expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
-  await expect(page.getByTestId('hub-more-menu')).toBeVisible()
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ back: false }))
 })

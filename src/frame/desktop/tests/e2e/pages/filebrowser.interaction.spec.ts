@@ -23,9 +23,9 @@ async function openFiles(page: Page, mobile: boolean, query = ''): Promise<Locat
   return win
 }
 
-/** The places panel: the desktop sidebar, or the phone drawer (opened on demand). */
+/** The places panel: the desktop sidebar, or the phone drawer (opened with the title row's list button). */
 async function places(win: Locator, mobile: boolean): Promise<Locator> {
-  if (mobile) await win.getByRole('button', { name: 'Places' }).click()
+  if (mobile) await win.page().getByTestId('mobile-header-list').click()
   return win.getByTestId('files-places')
 }
 
@@ -38,8 +38,8 @@ async function enter(win: Locator, mobile: boolean, name: string) {
 
 async function viewMenu(page: Page, win: Locator, mobile: boolean, item: string | RegExp) {
   if (mobile) {
-    await win.getByRole('button', { name: 'More actions' }).first().click()
-    await page.getByRole('button', { name: item }).click()
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: item }).click()
   } else {
     await win.getByRole('button', { name: 'View mode' }).click()
     await page.getByRole('menuitem', { name: item }).click()
@@ -127,7 +127,7 @@ for (const layout of LAYOUTS) {
       const pdf = win.getByTestId('icon-grid').locator('[data-item-key]').filter({ hasText: 'Friend Contract Draft.pdf' })
       await expect(pdf.locator('[data-file-visual="pdf"]')).toBeVisible()
       await expect.poll(() => page.evaluate(() => (window as { __mockPreviewWork?: Record<string, number> }).__mockPreviewWork?.['Friend Contract Draft.pdf'] ?? 0)).toBe(1)
-      if (layout.mobile) await win.getByRole('button', { name: 'home', exact: true }).click()
+      if (layout.mobile) await page.getByTestId('mobile-header-path').getByRole('button', { name: 'home', exact: true }).click()
       else await win.getByRole('button', { name: 'up', exact: true }).click()
       await enter(win, layout.mobile, 'Documents')
       await expect(pdf.locator('[data-file-visual="pdf"]')).toBeVisible()

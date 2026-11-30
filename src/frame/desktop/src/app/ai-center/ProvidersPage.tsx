@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMediaQuery } from '@mui/material'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { useI18n } from '../../i18n/provider'
 import { useProviders, useGlobalRoutingView } from './hooks/use-aicc-store'
 import { ProviderList } from './components/providers/ProviderList'
@@ -17,8 +18,9 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
   const { t } = useI18n()
   const providers = useProviders()
   const routingView = useGlobalRoutingView()
-  const isMobile = useMediaQuery('(max-width: 767px)')
-  const isCompactDesktop = useMediaQuery('(min-width: 768px) and (max-width: 1100px)')
+  const isMobile = useFormFactor() === 'mobile'
+  // Only how the desktop split is laid out; phone or desktop is the shell's call.
+  const isCompactDesktop = useMediaQuery('(max-width: 1100px)') && !isMobile
   const [selectedId, setSelectedId] = useState<string | null>(
     providers.length > 0 ? providers[0].config.id : null,
   )
@@ -28,6 +30,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
   const mobileListScrollTop = useRef(0)
 
   const selectedProvider = providers.find((p) => p.config.id === selectedId)
+  const closeMobileDetail = useCallback(() => setShowMobileDetail(false), [])
 
   useEffect(() => {
     if (!isMobile || showMobileDetail) return
@@ -61,7 +64,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           <ProviderDetailPanel
             provider={selectedProvider}
             routingWeight={routingView.provider_weights[selectedProvider.config.provider_instance_name] ?? 1}
-            onBack={() => setShowMobileDetail(false)}
+            onBack={closeMobileDetail}
             onDeleted={() => {
               setShowMobileDetail(false)
               setSelectedId(providers.length > 1 ? providers[0].config.id : null)
@@ -72,7 +75,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
     }
 
     return (
-      <div ref={mobileListRef} className="max-h-full overflow-y-auto pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      <div ref={mobileListRef} className="max-h-full overflow-y-auto pb-[calc(1rem+var(--buckyos-inset-bottom,0px))]">
         <ProviderList
           providers={providers}
           selectedId={selectedId}

@@ -2281,7 +2281,6 @@ const text: Record<string, string> = {
   // home
   'aiworkspace.home.search': 'Buscar',
   'aiworkspace.home.searchPlaceholder': 'Buscar en títulos y material del curso',
-  'aiworkspace.home.searchClose': 'Cerrar la búsqueda',
   'aiworkspace.home.filter': 'Filtros y orden',
   'aiworkspace.home.import': 'Importar…',
   'aiworkspace.home.categories': 'Categorías',

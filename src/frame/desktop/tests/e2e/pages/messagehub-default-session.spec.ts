@@ -19,11 +19,11 @@ const MARKS = 'buckyos.conversation.mock.sources.v1'
 
 async function openHub(page: Page, entityId = CODER) {
   await page.goto(`/messagehub?entityId=${encodeURIComponent(entityId)}`)
-  await expect(page.getByRole('button', { name: 'Sessions', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list'))).toBeVisible()
 }
 
 const sessionList = async (page: Page) => {
-  if (!await page.getByTestId('session-sidebar').isVisible()) await page.getByRole('button', { name: 'Sessions', exact: true }).click()
+  if (!await page.getByTestId('session-sidebar').isVisible()) await page.getByRole('button', { name: 'Sessions', exact: true }).or(page.getByTestId('mobile-header-list')).click()
   return page.getByTestId('session-sidebar')
 }
 const row = (page: Page, id: string) => page.locator(`[data-testid="session-row"][data-session-id="${id}"]`)
@@ -326,7 +326,7 @@ test('phone: a Telegram default opens read-only and the list fits', async ({ pag
   await page.setViewportSize({ width: 390, height: 780 })
   await openHub(page, ALICE)
   await setDefault(page, TELEGRAM)
-  await page.getByRole('button', { name: 'Back to conversation list', exact: true }).click()
+  await page.getByTestId('mobile-header-back').click()
   await page.getByRole('button', { name: /^CodeAssistant/ }).first().click()
   await expect(page.getByTestId('composer-readonly')).toContainText('another platform')
   await sessionList(page)

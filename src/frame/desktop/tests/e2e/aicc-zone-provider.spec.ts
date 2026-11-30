@@ -262,7 +262,7 @@ test.describe('touch viewport', () => {
   test('mobile Chinese API Tokens page fits the viewport', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await openAiCenter(page, { chinese: true })
-    await page.getByRole('button', { name: '配额策略', exact: true }).tap()
+    await page.getByRole('tab', { name: '配额策略', exact: true }).tap()
     await page.getByTestId('policy-create').tap()
     const name = page.getByTestId('policy-definition-name')
     await name.fill('额'.repeat(101))
@@ -293,7 +293,7 @@ test.describe('touch viewport', () => {
     await expect(page.getByTestId('policy-rule-row')).toContainText('5.00')
     await page.getByTestId('policy-definition-save').tap()
     await expect(page.getByTestId('policy-definition-row')).toContainText('外部配额')
-    await page.getByRole('button', { name: 'API Token', exact: true }).tap()
+    await page.getByRole('tab', { name: 'API Token', exact: true }).tap()
     const tokensPage = page.getByTestId('api-tokens-page')
     await expect(tokensPage.getByRole('heading', { name: 'API Token' })).toBeVisible()
     await tokensPage.getByTestId('api-token-issue-group').tap()

@@ -21,6 +21,9 @@
       "exp": null
     }
   ],
+  "window": {
+    "mobile_header": "standard"
+  },
   "selector_type": "single",
   "service_config_tips": {
     "service_endpoints": {

@@ -121,7 +121,7 @@ export function ThreadPage({ id }: { id: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="hs-thread-page" data-thread={id}>
-      <PageHeader title={thread?.name ?? t('homestation.threads.title', 'AI Thread')} onBack={nav.back} backLabel={t('common.back', 'Back')} actions={actions} />
+      <PageHeader title={thread?.name ?? t('homestation.threads.title', 'AI Thread')} onBack={nav.back} backLabel={t('common.back', 'Back')} actions={actions} menu={thread && !deleting ? [{ id: 'delete', label: t('homestation.threads.delete', 'Delete'), icon: 'delete', danger: true, run: () => void confirmDelete() }] : undefined} />
       <ColumnBody>
         {detail.isLoading ? <ListSkeleton rows={1} /> : detail.error ? <ErrorState onRetry={() => void mutate()} /> : !thread ? (
           <EmptyState icon={<ScanSearch size={32} />} title={t('homestation.threads.gone', 'This Thread no longer exists')} />

@@ -166,7 +166,7 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
         "resizable": { "type": "boolean" },
         "allow_minimize": { "type": "boolean" },
         "allow_maximize": { "type": "boolean" },
-        "mobile_header": { "enum": ["standard", "compact"] }
+        "mobile_header": { "enum": ["immersive", "standard"] }
       }
     },
     "presentation": {
@@ -372,7 +372,7 @@ PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`�
 | `width`、`height`、`min_width`、`min_height` | 由 Shell / 客户端定 | 逻辑像素，1–16384 |
 | `resizable` | `true` | `false` 即固定大小 |
 | `allow_minimize`、`allow_maximize` | `true` | 窗口按钮 |
-| `mobile_header` | `standard` | 移动端标题行：`standard` 占一行，`compact` 悬浮在页面上 |
+| `mobile_header` | `immersive` | 手机上的标题行：`immersive`（全面屏）浮在页面上，页面从屏幕顶边开始，用 `--buckyos-inset-top` 留白；`standard` 有整条底色，页面从它下方开始。见 websdk `SDK.md`“移动端的 Header” |
 
 control-panel `apps.list` 和 `apps.details` 的 summary 用 `window` 原样带出声明，没有声明时为 `null`。
 

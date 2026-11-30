@@ -38,6 +38,9 @@ export interface TabHost {
   onShown: (workspace: { workspaceId: string; title: string } | null) => void
   home: () => void
   signOut: () => Promise<void>
+  /** The window the tab is the page of asks this before it closes (the BuckyOS client's window; a browser tab asks
+   * through `beforeunload`). Returns the function that stops asking. */
+  guardClose?: (guard: (reason: 'user' | 'logout' | 'shell') => Promise<boolean>) => () => void
 }
 
 function isGone(failure: unknown): boolean {
@@ -205,12 +208,18 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount; a later launch request is handled above
   }, [client])
 
-  // the Desktop asks before closing this window or logging out
+  // the Desktop asks before closing this window or logging out, and so does the window a tab is the page of
   const windowId = props.windowId
+  const confirmClose = useCallback((reason: 'user' | 'logout' | 'shell' = 'user') =>
+    confirmLeave(reason === 'logout' ? t('aiworkspace.core.app.leave.logout') : t('aiworkspace.core.app.leave.closeWindow')), [confirmLeave, t])
   useEffect(() => {
     if (!windowId) return
-    return desktopUIStore.registerCloseGuard(windowId, async (reason = 'user') => confirmLeave(reason === 'logout' ? t('aiworkspace.core.app.leave.logout') : t('aiworkspace.core.app.leave.closeWindow')))
-  }, [windowId, confirmLeave, t])
+    return desktopUIStore.registerCloseGuard(windowId, confirmClose)
+  }, [windowId, confirmClose])
+  useEffect(() => {
+    if (!isTab) return
+    return tabRef.current?.guardClose?.(confirmClose)
+  }, [isTab, confirmClose])
 
   if (!client || !availability.ok) {
     return (

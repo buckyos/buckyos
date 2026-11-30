@@ -12,11 +12,9 @@
   height: min(72%, 620px); min-height: min(100%, 300px); border-radius: 16px 16px 0 0; background: var(--cp-surface-opaque);
   box-shadow: 0 -10px 32px color-mix(in srgb, var(--cp-shadow) 24%, transparent); animation: ab-sheet 0.2s var(--cp-ease-smooth, ease-out);
 }
-@media (min-width: 769px) {
-  .ab-chat-sheet {
-    top: 0; left: auto; width: min(420px, 86%); height: auto; min-height: 0; border-left: 1px solid var(--cp-border); border-radius: 0;
-    box-shadow: -10px 0 32px color-mix(in srgb, var(--cp-shadow) 18%, transparent);
-  }
+.ab-root[data-form-factor='desktop'] .ab-chat-sheet {
+  top: 0; left: auto; width: min(420px, 86%); height: auto; min-height: 0; border-left: 1px solid var(--cp-border); border-radius: 0;
+  box-shadow: -10px 0 32px color-mix(in srgb, var(--cp-shadow) 18%, transparent);
 }
 .ab-chat-sheet-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 16px; border-bottom: 1px solid var(--cp-border); }
 .ab-chat-sheet-head h2 { flex: 1; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }

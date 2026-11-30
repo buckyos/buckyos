@@ -2,9 +2,12 @@ import { AppIcon, TierBadge } from '../../components/DesktopVisuals'
 import { appIconSurfaceStyle } from '../../components/DesktopVisualTokens'
 import { PanelIntro } from '../../components/AppPanelPrimitives'
 import { useI18n } from '../../i18n/provider'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 
 export function MarketAppPanel() {
   const { t } = useI18n()
+  // A phone's title row already shows the App's name: only the description stays.
+  const phone = useFormFactor() === 'mobile'
   const cards = [
     {
       id: 'settings',
@@ -50,11 +53,15 @@ export function MarketAppPanel() {
 
   return (
     <div className="space-y-4">
-      <PanelIntro
-        kicker={t('market.launcher')}
-        title={t('market.title')}
-        body={t('market.body')}
-      />
+      {phone ? (
+        <p className="text-sm leading-6 text-[color:var(--cp-muted)]" data-testid="market-intro">{t('market.body')}</p>
+      ) : (
+        <PanelIntro
+          kicker={t('market.launcher')}
+          title={t('market.title')}
+          body={t('market.body')}
+        />
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {cards.map((app) => (
           <div key={app.id} className="shell-subtle-panel p-4">
