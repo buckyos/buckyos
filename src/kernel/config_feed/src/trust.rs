@@ -164,15 +164,9 @@ impl TrustStore for TrustTable {
     }
 }
 
-/// Official publishers ship with the binary. Their keys are filled in when
-/// operations hand them over.
+/// The same pinned document is used by the client and by `config-feed verify`.
 pub fn default_publishers() -> Vec<PublisherTrust> {
-    OFFICIAL_PUBLISHERS
-        .iter()
-        .map(|did| PublisherTrust {
-            did: did.to_string(),
-            keys: Vec::new(),
-            trust: BTreeMap::from([(ANY_DOMAIN.to_string(), OFFICIAL_PUBLISHER_TRUST)]),
-        })
-        .collect()
+    crate::settings::parse_trust_document(include_str!("../official-publishers.json"))
+        .expect("valid built-in publisher trust document")
+        .publishers
 }

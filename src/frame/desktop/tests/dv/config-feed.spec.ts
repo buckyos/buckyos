@@ -64,6 +64,6 @@ test('settings, AI Center card and usecase source on the real Zone', async ({ pa
 
   await page.getByRole('button', { name: ROUTING }).first().tap()
   const code = page.locator('[data-testid="usecase-row"][data-usecase="llm.code"]')
-  await expect(code.getByTestId('usecase-default-tree')).toContainText(/built in|预装/)
+  await expect(code.getByTestId('usecase-default-tree')).toContainText(/built in|预装|official release|官方/)
   await shot(page, 'usecase-default-tree')
 })

@@ -1,6 +1,6 @@
 # config_feed：签名配置订阅
 
-> 状态：2026-11-29 组件已实施（`src/kernel/config_feed`，`cargo test -p config_feed`）。第一个使用者是 AICC（命名空间 `aicc`），接入另行进行。
+> AICC 使用命名空间 `aicc`。官方订阅地址是 `https://aimeta.buckyos.org`，稳定通道是 `stable`。
 > 来源：[AICC 配置订阅更新 TODO](../../notepads/aicc-config-subscription-todo.md) §1、§3–§5、§13。两者不一致时以代码为准。
 
 ## 0. 定位
@@ -48,7 +48,7 @@
 - **上限**：发布者信用最高 `MAX_PUBLISHER_TRUST = 899`，保证本地层（900、1000）永远在订阅内容之上。
 - **公钥**：只接受 Ed25519 的 OKP JWK。同一份文档里 `kid` 不能重复；合成后的表里如果两个 DID 声明了同一个 `kid`，这个 `kid` 作废（状态里给出警告）。建议 `kid` 写成 `<did>#<名字>`。
 - **来源与覆盖**：默认值（随二进制）→ Zone 级 system-config `system/publisher_trust` → 节点本地 `etc/config_feed/local.json`，后者按 `did` 整条替换前者。状态里标明每条来自 `default` / `system` / `local_test`。
-- **默认值**：`did:web:buckyos.org`、`did:bns:buckyos`，信用 `{"*": 100}`。公钥由运维提供后写进 `trust.rs` 的 `default_publishers()`；在那之前官方快照无法验证，会被拒收。
+- **默认发布者** `did:web:buckyos.org`、`did:bns:buckyos` 各有一把独立的 Ed25519 公钥，信用都是 `{"*": 100}`。`default_publishers()` 将仓库内的信用表编入客户端。当前 AICC 快照由 `did:web:buckyos.org#feed-1` 签发。[官方信用表](../../src/kernel/config_feed/official-publishers.json)
 - **信用只在合成远端配置时起作用**：改了信用表，当前生效的配置不变；下一次拉取（定时或 `check_now`）结束时的那次合成才用新信用表。本地层改动和二进制升级触发的立即重新合成，用的是上一次拉取时记下的信用（存在 `merged/state.json` 的 `trust`），所以也不会提前带入信用改动。预装版本不受信用影响：把官方发布者设成负数后，它的远端快照不再参与，预装版本照常作为底。
 
 管理员通过 control_panel 读写这两个 key（§12），写入前用 `parse_trust_document`、`parse_sources_document` 做与服务相同的校验。
@@ -56,13 +56,13 @@
 ## 3. 订阅源列表
 
 ```json
-{ "sources": [ { "url": "https://buckyos.org/config_feed", "enabled": true, "interval_secs": 21600, "channel": "stable" } ] }
+{ "sources": [ { "url": "https://aimeta.buckyos.org", "enabled": true, "interval_secs": 21600, "channel": "stable" } ] }
 ```
 
 - 默认 `enabled: true`、`interval_secs: 21600`（6 小时）、`channel: "stable"`。
 - `url` 只能是 http / https，不能带用户名密码、query、fragment，末尾的 `/` 去掉后比较；`interval_secs` 在 60 秒到 30 天之间；`channel` 为 `[a-z0-9_-]`。
 - 来源与覆盖：默认列表 → system-config `system/config_feed/sources` → `etc/config_feed/local.json`，按 `url` 整条替换。要停用默认地址，就写一条同 `url`、`enabled: false` 的。所有使用 `config_feed` 的服务共用这个列表，不按命名空间分。
-- 默认列表现在是空的；buckyos.org 的 `cyfs-dir` 部署好以后，把地址加进 `settings.rs` 的 `DEFAULT_SOURCE_URLS`。
+- 上述官方源随客户端默认启用。AICC 从 `/aicc/stable/snapshot.jwt` 取快照，从 `/aicc/items/<hash>.json` 取配置项。
 
 **读取时机**：每次检查前重新读一次两个 system-config key 和本机测试文件，不做监听。任何一处读不到或校验不过，这次检查整体跳过（`check_now` 返回 `FeedError::Settings`），状态里记 `settings_error`，什么都不变；定时器从 60 秒开始退避重试，最长 15 分钟。本机测试文件不存在不算错误。
 
@@ -154,7 +154,7 @@ let mut rx = feed.subscribe();      // watch::Receiver<u64>，值是 generation
 
 ## 8. 发布端
 
-发布在 BuckyOS 之外进行：buckyos.org 上的 `cyfs-dir` 是独立运维的。仓库只负责生成发布文件夹、签名和校验。
+官方源在 BuckyOS Zone 之外独立运行。运维从仓库生成并签名发布文件夹，源站通过 HTTPS 提供这些文件。
 
 ### 8.1 源目录与布局文件
 
@@ -194,23 +194,7 @@ let mut rx = feed.subscribe();      // watch::Receiver<u64>，值是 generation
 
 ### 8.4 用 `cyfs-dir` 发布
 
-cyfs-gateway 的 `cyfs-dir` server 把 `semantic_root` 当静态目录发布（字段说明见 cyfs-gateway 的 `doc/ndn_server_usage.md`）：
-
-```yaml
-servers:
-  - id: config_feed
-    type: cyfs-dir
-    named_store_config_path: /path/to/named_store.json   # cyfs-dir 必填
-    semantic_root: /srv/config_feed                      # 即 <feed_root>
-    url_prefix: /config_feed                             # 订阅源地址就是 https://buckyos.org/config_feed
-    mode: local-link
-    scan_interval_secs: 60
-```
-
-- 不需要 `signing_key_path`：客户端不看 `cyfs-path-obj`。`cyfs-dir` 在 `local-link` 模式下会在文件旁生成 `.cyobj`，并在响应里带自己的 `cyfs-*` 头，都不影响客户端。
-- 更新顺序：在暂存目录里 `build` + `sign` + `verify`，然后先把新的 `items/` 拷到线上目录，最后用 rename 替换线上的 `<namespace>/<channel>/snapshot.jwt`。`cyfs-dir` 默认 60 秒扫描一次，替换后一个扫描周期内客户端可能校验失败，按退避（从 60 秒起）下个周期恢复。
-- 旧的 items 文件至少保留 7 天再删，客户端可能还在用旧快照。
-- 回滚就是用旧内容重新 `lock`（新 `iat`）、`build`、`sign` 发布；不能直接放回旧的 `snapshot.jwt`（会被当作 rollback 拒收）。
+`aimeta.buckyos.org` 由 systemd 服务 `aimeta-gateway` 运行 cyfs-gateway，直接在 443 提供 HTTPS，80 重定向至 HTTPS。内建 ACME 通过 GoDaddy DNS-01 签发和续期，TLS 栈加载证书。`cyfs-dir` 以 `local-link` 模式在域名根路径发布 `/srv/aimeta/feed`。网关配置在源站的 `/etc/aimeta/gateway.yaml`。GoDaddy 权威 DNS 看见挑战记录后，`acme.dns_providers.dns-api.propagation_delay_secs` 配置为 630 秒，覆盖该区 600 秒的负缓存，再提交 CA 验证。服务需要在 `items/`、`stable/` 中写入 `.cyobj`，发布命令只更新普通文件并保留目录权限。
 
 ### 8.5 命令
 
@@ -226,6 +210,84 @@ servers:
 | `keygen --out <pem> --did <did> --kid <kid> [--trust 50]` | 生成 Ed25519 私钥（Unix 上权限 0600），打印可以直接放进 `local.json` 的发布者条目 |
 
 签名前使用者自己的检查（AICC：catalog 校验、`ModelRegistry` 试建、三组快照测试）不在这个工具里。私钥保管和谁能发布归 buckyos.org 的运维。
+
+两把官方签名私钥在发布机的 `~/.local/share/buckyos/config-feed-signing/`。源站的 `/root/backups/aimeta-config-feed-signing/` 各保留一份备份，目录归 root 所有、权限为 0700，PEM 权限为 0600。恢复时根据官方信用表核对导出的 Ed25519 公钥。
+
+### 8.6 官方源验签与更新
+
+在发布机上进入仓库的 `src/` 目录，用 Bash 运行。以下函数从公网下载一整份发布，按 JWT 中相对 `/aicc/` 的路径取各项，再用随客户端发布的公钥验证签名、对象 ID 和对象头。
+
+```bash
+set -euo pipefail
+feed() { cargo run --locked --quiet -p config_feed --bin config-feed -- "$@"; }
+trust=kernel/config_feed/official-publishers.json
+metadata=frame/aicc/driver_metadata
+verify_public() {
+  python3 - "$1" <<'PY'
+import base64, json, pathlib, re, sys, urllib.request
+root = pathlib.Path(sys.argv[1]) / "aicc"
+def download(path):
+    with urllib.request.urlopen("https://aimeta.buckyos.org/aicc/" + path, timeout=60) as response:
+        data = response.read()
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return data
+jwt = download("stable/snapshot.jwt")
+claims = json.loads(base64.urlsafe_b64decode(jwt.split(b".")[1] + b"==="))
+if claims["publisher"] != "did:web:buckyos.org":
+    raise ValueError("unexpected AICC publisher")
+for entry in claims["items"]:
+    path = entry["path"]
+    if not re.fullmatch(r"items/[0-9a-f]{64}\.json", path):
+        raise ValueError(f"unexpected official item path: {path!r}")
+    download(path)
+PY
+  feed verify "$1" --trust "$trust"
+}
+stage=$(mktemp -d)
+verify_public "$stage"
+```
+
+调价时核对 Provider 官方价格、币种、计量单位和适用的 `base_urls`。更新 `pricing/*.pricing.json` 中的基准价，涉及模型相对比例时同时修改相应的 Model Driver。无法核实的价格撤掉该基准。运行 `feed lock "$metadata"` 和 `cargo test -p aicc --lib`，将源文件与 `feed.lock.json` 一起提交。发布使用该提交和上一步的暂存目录。
+
+```bash
+snapshot=aicc/stable/snapshot.jwt
+previous=$(sha256sum "$stage/$snapshot" | cut -d' ' -f1)
+feed check-lock "$metadata"
+feed build "$metadata" --channel stable --out "$stage"
+feed sign "$stage" --namespace aicc --channel stable --publisher did:web:buckyos.org \
+  --kid 'did:web:buckyos.org#feed-1' --key ~/.local/share/buckyos/config-feed-signing/buckyos-web-feed-1.pem
+feed verify "$stage" --trust "$trust"
+
+host=root@45.32.70.190
+live=/srv/aimeta/feed
+rsync -ptgo --checksum --chown=root:aimeta-cyfs --chmod=F640 \
+  "$stage"/aicc/items/*.json "$host:$live/aicc/items/"
+pending=$(ssh "$host" 'mktemp /srv/aimeta/feed/aicc/stable/.snapshot.XXXXXXXX')
+scp -q "$stage/$snapshot" "$host:$pending"
+ssh "$host" bash -s -- "$pending" "$previous" <<'REMOTE'
+set -euo pipefail
+trap 'rm -f "$1"' EXIT
+exec 9>/srv/aimeta/.publish.lock
+flock -x 9
+target=/srv/aimeta/feed/aicc/stable/snapshot.jwt
+test "$(sha256sum "$target" | cut -d' ' -f1)" = "$2"
+chown root:aimeta-cyfs "$1"
+chmod 0640 "$1"
+mv -fT "$1" "$target"
+REMOTE
+```
+
+已有的公网快照让 `sign` 延续同一发布者的 `iat` 高水位。远端摘要检查失败表示已有另一版发布，重新下载并从新快照开始。每份快照默认有效期 30 天。发布者应在 `exp` 前复核并重新签发；配置没有变化时沿用锁文件中各项的 `iat`。旧对象从最后一次被在线快照引用起至少保留 7 天。回滚时在仓库恢复所需内容并重新 lock、签发，使快照版本继续递增。
+
+```bash
+seen=$(mktemp -d)
+verify_public "$seen"
+cmp "$stage/$snapshot" "$seen/$snapshot"
+```
+
+若源站正在扫描更新，等一个扫描周期后重试公网验签。管理员在 Zone 的「AI 中心 › Provider › 配置订阅」点击「立即检查」，确认该地址的结果为 `accepted` 或 `unchanged`、发布者为 `did:web:buckyos.org` 且接受的 `iat` 与公网验签输出一致。调价后查看相应配置项的来源和已配置官方 URL 的 Provider 价格。[AICC 管理接口](../aicc/aicc-mgr.md#48-metadata_feedstatus--metadata_feedcheck_now--metadata_itemslist)
 
 ## 9. 本机测试
 

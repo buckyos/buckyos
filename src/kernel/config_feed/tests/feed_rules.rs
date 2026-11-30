@@ -22,6 +22,10 @@ fn rejected_reason(o: &SourceOutcome) -> String {
     }
 }
 
+fn source_a(status: &FeedStatus) -> &SourceStatus {
+    status.sources.iter().find(|s| s.url == SRC_A).unwrap()
+}
+
 /// Env with publisher `p` (trust 100) and source A configured.
 async fn env_with(p: &TestKey) -> Env {
     let env = Env::new(base_items());
@@ -90,7 +94,7 @@ async fn accepts_a_valid_snapshot() {
             .iat,
         T0 - 10
     );
-    assert_eq!(status.sources[0].last_result.as_deref(), Some("accepted"));
+    assert_eq!(source_a(&status).last_result.as_deref(), Some("accepted"));
 }
 
 #[tokio::test]
@@ -337,19 +341,21 @@ async fn not_published_and_fetch_failures_back_off() {
     let report = feed.check_now().await.unwrap();
     assert_eq!(outcome(&report, 0), &SourceOutcome::NotPublished);
     let status = feed.status().await;
-    assert_eq!(status.sources[0].consecutive_failures, 0);
-    assert!(status.sources[0].last_success_at.is_some());
+    assert_eq!(source_a(&status).consecutive_failures, 0);
+    assert!(source_a(&status).last_success_at.is_some());
 
     env.fetcher.fail.store(true, Ordering::SeqCst);
     feed.check_now().await.unwrap();
-    let s = feed.status().await.sources[0].clone();
+    let status = feed.status().await;
+    let s = source_a(&status);
     assert_eq!(s.consecutive_failures, 1);
     assert_eq!(s.next_check_at, Some(T0 + 60));
     feed.check_now().await.unwrap();
-    let s = feed.status().await.sources[0].clone();
+    let status = feed.status().await;
+    let s = source_a(&status);
     assert_eq!(s.consecutive_failures, 2);
     assert_eq!(s.next_check_at, Some(T0 + 120));
-    assert!(s.last_error.unwrap().contains("network down"));
+    assert!(s.last_error.as_ref().unwrap().contains("network down"));
 }
 
 #[tokio::test]
@@ -912,8 +918,7 @@ async fn local_test_file_overrides_system_settings() {
         SourceOutcome::Accepted { .. }
     ));
     let status = feed.status().await;
-    assert_eq!(status.sources[0].origin, SettingOrigin::LocalTest);
-    assert_eq!(status.sources[0].url, SRC_A);
+    assert_eq!(source_a(&status).origin, SettingOrigin::LocalTest);
     let ps = status.publishers.iter().find(|s| s.did == p.did).unwrap();
     assert_eq!(ps.origin, Some(SettingOrigin::LocalTest));
     assert!(status
@@ -949,7 +954,7 @@ async fn scheduler_pulls_and_shuts_down() {
     );
     let status = feed.status().await;
     assert!(status.scheduler_running);
-    let next = status.sources[0].next_check_at.unwrap();
+    let next = source_a(&status).next_check_at.unwrap();
     let interval = DEFAULT_INTERVAL_SECS;
     assert!(
         next >= T0 + interval * 9 / 10 && next <= T0 + interval * 11 / 10,

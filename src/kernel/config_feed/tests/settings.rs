@@ -126,10 +126,18 @@ fn defaults() {
             .collect::<Vec<_>>(),
         OFFICIAL_PUBLISHERS.to_vec()
     );
-    assert!(publishers
-        .iter()
-        .all(|p| p.trust_for("aicc") == 100 && p.keys.is_empty()));
-    assert!(default_sources().is_empty());
+    let table = TrustTable::new(publishers.clone());
+    for publisher in publishers {
+        assert_eq!(publisher.trust_for("aicc"), OFFICIAL_PUBLISHER_TRUST);
+        assert!(!publisher.keys.is_empty());
+        for key in publisher.keys {
+            assert_eq!(table.key(&key.kid).unwrap().0, publisher.did);
+        }
+    }
+    assert_eq!(
+        default_sources(),
+        vec![SourceConfig::new("https://aimeta.buckyos.org")]
+    );
     assert_eq!(DEFAULT_INTERVAL_SECS, 6 * 3600);
 }
 

@@ -54,6 +54,8 @@ import {
   type FeedSourceFile,
   type PublishedSnapshot,
   type PublisherEntry,
+  PRIMARY_TEST_TRUST,
+  SECONDARY_TEST_TRUST,
   StaticFeedServer,
   tamperPublishedItem,
   testPublisherDid,
@@ -3151,7 +3153,7 @@ async function runCases(
           workRoot: feedWork,
           name: "primary",
           did: testPublisherDid(runId, "primary"),
-          trust: 50,
+          trust: PRIMARY_TEST_TRUST,
         });
         feedServer = await StaticFeedServer.start({
           bindHost: input.configFeedBindHost,
@@ -3172,7 +3174,7 @@ async function runCases(
         replayIat = v1.iat;
         const status = await metadataFeedStatus(feedAdmin);
         const publisher = publisherStatus(status, primary.did);
-        if (publisher?.origin !== feedSettings.origin || publisher.trust !== 50 || publisher.trust_in_effect !== 50) {
+        if (publisher?.origin !== feedSettings.origin || publisher.trust !== PRIMARY_TEST_TRUST || publisher.trust_in_effect !== PRIMARY_TEST_TRUST) {
           throw new Error(`publisher status does not show the registered entry: ${JSON.stringify(publisher)}`);
         }
         const source = status.feed.sources.find((item) => item.url === primaryUrl);
@@ -3391,7 +3393,7 @@ async function runCases(
           workRoot: feedWork!,
           name: "stranger",
           did: testPublisherDid(runId, "stranger"),
-          trust: 10,
+          trust: SECONDARY_TEST_TRUST,
         });
         await stranger.publish(await buildDynamicCatalogItems(otherPhase(acceptedPhase)));
         const strangerUrl = feedServer!.mount("stranger", stranger.feedRoot);
@@ -3425,12 +3427,12 @@ async function runCases(
           workRoot: feedWork!,
           name: "stranger",
           did: testPublisherDid(runId, "stranger"),
-          trust: 10,
+          trust: SECONDARY_TEST_TRUST,
         });
         const strangerPhase = otherPhase(acceptedPhase);
         const strangerSnapshot = await stranger.publish(await buildDynamicCatalogItems(strangerPhase));
         const strangerUrl = feedServer!.mount("stranger", stranger.feedRoot);
-        const strangerEntry = stranger.withTrust({ aicc: 10 });
+        const strangerEntry = stranger.withTrust({ aicc: SECONDARY_TEST_TRUST });
         try {
           // Lower trust: its newer items stay shadowed by the primary publisher.
           await register([primary!.entry, strangerEntry], [primaryUrl, strangerUrl]);
@@ -3466,7 +3468,7 @@ async function runCases(
             throw new Error(`the remaining publisher did not take over: ${JSON.stringify(taken)}`);
           }
           await assertPhase(strangerPhase);
-          return `trust 10 < 50 kept ${stranger.did} shadowed; with ${primary!.did} at -1 its ${strangerPhase} items took effect`;
+          return `trust ${SECONDARY_TEST_TRUST} < ${PRIMARY_TEST_TRUST} kept ${stranger.did} shadowed; with ${primary!.did} at -1 its ${strangerPhase} items took effect`;
         } finally {
           feedServer!.unmount("stranger");
           await register([primary!.entry], [primaryUrl]);
@@ -3524,8 +3526,7 @@ async function runCases(
         }
       });
     } finally {
-      // Back to the preinstalled set: drop the test publishers from the trust table
-      // and pull once, so their cached snapshots stop taking part.
+      // Restore the Zone's trust settings and pull once to remove the test publishers' items.
       const cleanupErrors: unknown[] = [];
       await deleteFeedProvider().catch((error) => cleanupErrors.push(error));
       if (feedSettings) {

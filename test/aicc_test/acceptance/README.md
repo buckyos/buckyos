@@ -84,7 +84,7 @@ pnpm run acceptance:gateway -- --config aicc_acceptance.local.toml
 
 T1.5 可以用 `--start-local-mock` 启动本机 Mock；只有 AICC 服务也能访问 runner loopback 时才可将其作为 Provider endpoint。`UrlOnly` 输入用例需要通过 `--public-named-object-base-url` 显式传入 Provider 可访问的 Zone HTTPS Named Object 入口；runner 会临时写入该配置并在结束时原样恢复。所有返回 URL artifact 的 success fixture 都使用独立 artifact origin，runner 必须通过 `/kapi/aicc/artifact/open` 下载并验证非空内容，同时 Mock 会拒绝泄漏到跨域下载请求中的 Provider Authorization。独立 artifact origin 默认监听 Provider Mock 端口的下一个端口，单独启动 Mock 时可用 `--artifact-port` 覆盖。配置变更需要环境变量 `AICC_T15_ALLOW_CONFIG_MUTATION=true` 与命令行 `--allow-config-mutation` 同时授权。Runner 创建带 `run_id` 的临时 Provider instance，并在正常结束或异常退出时调用 `provider.delete`，等待运行时 inventory 中该实例消失，再重置 Mock。它顺序执行单元，固定全局和 Provider 并发为 1，并用 `--provider-min-interval-ms` 控制同 Provider 请求间隔。按 Provider 回归使用 `--provider <driver>`；目标重测可以重复传 `--case <case_id>`，未知或超出 Provider 范围的 case 会使执行失败。
 
-T1 的配置订阅用例都经过 `metadata_feed.check_now`，每一步断言 `CheckReport` 里这个地址的结果、`metadata_feed.status`（地址和发布者的来源、已接受快照的 `iat`）、`metadata_items.list`（每项的来源和被遮住的候选）以及收敛（每个可路由 Provider 的 `metadata_applied_seq` 等于 `generation`）。发布者的 DID 带 `run_id`，所以每轮都是新的发布者，不受上一轮高水位影响。用例共用一次准备：第一个被选中的用例启动静态服务、登记测试发布者（信用 50）和地址、发布并接受 v1；准备失败时其余用例记为 skipped。
+T1 的配置订阅用例都经过 `metadata_feed.check_now`，每一步断言 `CheckReport` 里这个地址的结果、`metadata_feed.status`（地址和发布者的来源、已接受快照的 `iat`）、`metadata_items.list`（每项的来源和被遮住的候选）以及收敛（每个可路由 Provider 的 `metadata_applied_seq` 等于 `generation`）。发布者的 DID 带 `run_id`，所以每轮都是新的发布者，不受上一轮高水位影响。用例共用一次准备：第一个被选中的用例启动静态服务、登记测试发布者（信用 200，高于默认官方发布者的 100）和地址、发布并接受 v1；准备失败时其余用例记为 skipped。
 
 | case | 覆盖 |
 | --- | --- |
@@ -92,11 +92,11 @@ T1 的配置订阅用例都经过 `metadata_feed.check_now`，每一步断言 `C
 | `t1.config.config_feed.mirror_unchanged` | 同一份签名文件夹从第二个地址取到：两个地址都是 `unchanged`，`generation` 不变 |
 | `t1.config.config_feed.reject_tampered_and_replayed` | 新快照里一个配置项被改过（ObjId 与内容不符）被拒；把旧的 `snapshot.jwt` 放回去被当作 rollback 拒收；生效配置和发布者高水位都不变 |
 | `t1.config.config_feed.reject_untrusted_publisher` | 不在信用表里的发布者（kid 找不到）和信用为 -1 的发布者签的快照都被拒，生效配置不变 |
-| `t1.config.config_feed.trust_order` | 第二个发布者信用 10：它更新的项被信用 50 的发布者遮住（`lower_trust`）；把信用 50 的设成 -1 后，下一次拉取它的项生效（`not_trusted`）；恢复信用后换回来 |
+| `t1.config.config_feed.trust_order` | 第二个测试发布者信用 150，其更新的项被信用 200 的测试发布者遮住（`lower_trust`）。把后者的信用设成 -1 后，下一次拉取选中前者的项（`not_trusted`）。恢复信用后再换回来 |
 | `t1.config.config_feed.republish_rollback` | 用旧内容重新 `lock` / `build` / `sign` 发布：拿到新的 `iat`，旧内容重新生效 |
 | `t1.config.config_feed.local_override_shadows` | system-config `services/aicc/driver_metadata` 覆盖 `model_driver/openai`：生效项来源是 `local/system_config`，被遮住的候选里有测试发布者（`local_override`）；删掉覆盖后发布的项回来 |
 
-结束时从信用表里去掉测试发布者并再 `check_now` 一次：它们缓存的快照不再参与合成，生效配置回到预装版本，断言没有任何项仍来自测试发布者；清理失败记为 `t1.cleanup.config_feed`。T1.5 的 `t1.5.openai.openai.responses.v1.llm.config-feed` 用同样的方式发布 OpenAI Provider Rules（`gpt-5.6` 下发 `service_tier=default`），确认它来自测试发布者后从真实 Adapter 的捕获请求检查 `service_tier`，用例结束就撤掉发布者并等收敛。
+结束时从信用表里去掉测试发布者并再 `check_now` 一次：它们缓存的快照不再参与合成，按原来的订阅和预装版本重新合成，断言没有任何项仍来自测试发布者；清理失败记为 `t1.cleanup.config_feed`。T1.5 的 `t1.5.openai.openai.responses.v1.llm.config-feed` 用同样的方式发布 OpenAI Provider Rules（`gpt-5.6` 下发 `service_tier=default`），确认它来自测试发布者后从真实 Adapter 的捕获请求检查 `service_tier`，用例结束就撤掉发布者并等收敛。
 
 发布者和地址默认写进 AICC 节点的本机测试文件 `$BUCKYOS_ROOT/etc/config_feed/local.json`（只在这个节点生效，不需要 Control Panel 会话；文件里原有的条目保留，结束时恢复原始字节，原来没有就删掉）。`[fixtures].config_feed_settings = "control_panel"`（T1.5 用 `AICC_CONFIG_FEED_SETTINGS=control_panel`）改为经 Control Panel 的 `config_feed.publishers.set` / `config_feed.sources.set` 写 `system/publisher_trust`、`system/config_feed/sources`，每次带上读到的 `version`，结束时写回原来的文档；这条路径需要管理员的 Control Panel 登录。AICC 取的是 `http://<config_feed_public_host>:<端口>/<名字>`：AICC 与 runner 不在同一主机时，把 `config_feed_bind_host` 设成 `0.0.0.0`、`config_feed_public_host` 设成 AICC 能访问的地址（T1.5 用 `AICC_CONFIG_FEED_BIND_HOST`、`AICC_CONFIG_FEED_PUBLIC_HOST`）。`config-feed` 默认用 `cargo run -p config_feed --bin config-feed` 在 `src/` 下运行，已有构建好的二进制时用 `config_feed_bin` / `AICC_CONFIG_FEED_BIN` 指定。
 

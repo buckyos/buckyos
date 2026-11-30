@@ -17,9 +17,7 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 6 * 3600;
 pub const MIN_INTERVAL_SECS: u64 = 60;
 pub const MAX_INTERVAL_SECS: u64 = 30 * 86400;
 
-/// Built-in subscription addresses. The buckyos.org `cyfs-dir` address goes
-/// here once it is deployed.
-const DEFAULT_SOURCE_URLS: &[&str] = &[];
+const DEFAULT_SOURCE_URLS: &[&str] = &["https://aimeta.buckyos.org"];
 
 fn default_true() -> bool {
     true

@@ -166,7 +166,12 @@ impl MemSettings {
     }
 
     pub fn set_source_configs(&self, list: &[SourceConfig]) {
-        let doc = json!({ "sources": list });
+        let mut sources = default_sources();
+        for source in &mut sources {
+            source.enabled = false;
+        }
+        sources.extend_from_slice(list);
+        let doc = json!({ "sources": sources });
         self.values
             .lock()
             .unwrap()
@@ -269,10 +274,12 @@ pub struct Env {
 
 impl Env {
     pub fn new(preinstalled: Vec<FeedItem>) -> Self {
+        let settings = Arc::new(MemSettings::default());
+        settings.set_sources(&[]);
         Env {
             dir: tempfile::tempdir().unwrap(),
             fetcher: Arc::new(MapFetcher::default()),
-            settings: Arc::new(MemSettings::default()),
+            settings,
             consumer: Arc::new(TestConsumer::default()),
             now: Arc::new(AtomicU64::new(T0)),
             layers: Vec::new(),

@@ -30,6 +30,9 @@ export const REPO_SRC_DIR = resolve(here, "../../../src");
 export const AICC_METADATA_DIR = join(REPO_SRC_DIR, "frame/aicc/driver_metadata");
 export const FEED_NAMESPACE = "aicc";
 export const FEED_CHANNEL = "stable";
+// The fixture must win over the official publisher (100) for the items it exercises.
+export const PRIMARY_TEST_TRUST = 200;
+export const SECONDARY_TEST_TRUST = 150;
 const LAYOUT_FILE = "feed.layout.json";
 const LOCK_FILE = "feed.lock.json";
 

@@ -18,6 +18,7 @@ import {
   ConfigFeedCli,
   createFeedWorkRoot,
   FeedPublisher,
+  PRIMARY_TEST_TRUST,
   StaticFeedServer,
   testPublisherDid,
 } from "./config_feed_fixture_service.ts";
@@ -2519,6 +2520,7 @@ async function main(): Promise<void> {
         workRoot: feedWork,
         name: "t15",
         did: testPublisherDid(runId, "t15"),
+        trust: PRIMARY_TEST_TRUST,
       });
       feedServer = await StaticFeedServer.start({
         bindHost: input.configFeedBindHost,

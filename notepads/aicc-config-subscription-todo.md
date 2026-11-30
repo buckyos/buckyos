@@ -1,10 +1,10 @@
 # AICC 配置订阅更新 TODO：可信订阅源、通用组件与价格基准
 
-2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核，11-28 晚按 `40e63ce11` 再对齐一次（这次的差异见 §2.2）。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。11-29 已实施（阶段 A 全部，阶段 B 除 B2 运维项），未提交、未部署，实施记录与待 owner 过目的取舍在 §16。
+2026-11-27 立项，代码基线 `cbd8bbc4f`，11-28 按 `6cd56b362` 复核，11-28 晚按 `40e63ce11` 再对齐一次（这次的差异见 §2.2）。owner 答复了三轮：11-27 的 Q1–Q17（§12）、11-28 的细则（§12.1）和 N1–N3（§12.2），正文已全部按答复改写。按第三轮答复补齐的细则在 §12.3，有异议再改。11-29 完成阶段 A、B 和官方源首发。实现、验证及发布记录见 §16，B2 运维见 §16.6。
 
 本文是 [Driver Metadata 云更新上线 TODO](aicc-driver-metadata-cloud-update-todo.md)（2026-09-25）的超集。owner 11-28 要求结合现有实现把旧 TODO 整体过一遍，去掉不再需要的流程，结果在 §9、§10。两份不一致时以本文为准。
 
-实施方先读 §1、§2，再按 §11 的步骤做。阶段 A 可以直接开始；阶段 B 依赖运维：buckyos.org 上的 `cyfs-dir` 部署，以及官方发布者的公钥。
+实施方先读 §1、§2，再按 §11 的步骤做。官方发布与调价操作见[配置订阅发布流程](../doc/arch/config_feed.md#86-官方源验签与更新)。
 
 ## 1. 目标与原则
 
@@ -297,7 +297,7 @@ impl ConfigFeed {
 ## 4. 默认配置与本机测试
 
 - **默认信用表**随二进制发布（§3.2）：`did:web:buckyos.org`、`did:bns:buckyos`，信用 `{ "*": 100 }`。
-- **默认订阅源**随二进制发布：owner 在 buckyos.org 用 `cyfs-dir` 部署的地址（部署后填进代码），默认启用，6 小时加 ±10% 抖动（§12.1 第 9 条）。
+- **默认订阅源**随二进制发布：`https://aimeta.buckyos.org`，默认启用，6 小时加 ±10% 抖动（§12.1 第 9 条）。
 - **订阅源列表的系统配置**：Zone 级 system-config key `system/config_feed/sources`，`{ "sources": [ { "url", "enabled", "interval_secs", "channel" } ] }`，按 `url` 覆盖默认值；要停用默认地址就写一条 `enabled: false`。所有使用 `config_feed` 的服务共用，不按命名空间分。
 - **RBAC**：`system/publisher_trust` 和 `system/config_feed/sources` 管理员读写、各服务只读，替换 [rbac_config.rs](../src/kernel/buckyos-api/src/rbac_config.rs) 里 `driver_metadata_update` 那两处（:188 的策略和测试里的断言）。
 - **本机测试**（Q7“可以先用本地配置做测试”）：节点本地文件 `etc/config_feed/local.json`，`{ "publishers": [...], "sources": [...] }`，格式同上，只在这个节点生效，覆盖在系统配置之上，状态里标“本机测试”。测试时自己生成一对密钥，公钥写进这里，私钥给 `config-feed sign` 用。
@@ -608,7 +608,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 **阶段 B：依赖运维部署**
 
 - [x] B1 真实 fetcher（reqwest，不带凭据）、退避、过期告警。
-- [ ] B2 官方源上线：运维在 buckyos.org 部署 `cyfs-dir`，给出地址和两个官方 DID 的公钥（kid + JWK），写进默认信用表和默认订阅源；第一次发布（价格项随这次发布第一次到达各 Zone）；官方调价时更新价格项的维护流程（运维）。
+- [x] B2 官方源上线（实况见 §16.6）：运维在 buckyos.org 部署 `cyfs-dir`，给出地址和两个官方 DID 的公钥（kid + JWK），写进默认信用表和默认订阅源；第一次发布（价格项随这次发布第一次到达各 Zone）；官方调价时更新价格项的维护流程（运维）。
 - [x] B3 管理：AICC 新 RPC（`metadata_feed.*`、`metadata_items.list`）、control_panel 读写两个系统配置、RBAC、`aicc_client.rs`、`aicc_mgr.ts`、skill 手册、Desktop 设置页与 AI Center 状态卡（§6.3）、用途卡片“来源”里的发布者（§8.3 第 7 条）。
 - [x] B4 重写 `test/aicc_test/acceptance/cloud_update_*` 验收用例；`node_updater/readers.toml` 登记新的持久数据。
 - [x] B5 文档（§14）。
@@ -745,7 +745,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 
 ## 16. 实施记录（2026-11-29）
 
-基线 `daf4beaec`（buckyos）、`4229d99`（websdk）。阶段 A 全部和阶段 B 的 B1、B3–B5 已实施；**未提交、未部署，没有在真实 Zone 上跑过**。B2 等运维：默认信用表里两个官方 DID 的 `keys` 为空、默认订阅地址列表为空（`src/kernel/config_feed/src/settings.rs` 的 `DEFAULT_SOURCE_URLS`、`trust.rs` 的 `default_publishers()`），所以现在官方快照一律被拒，系统只靠预装工作。
+基线 `daf4beaec`（buckyos）、`4229d99`（websdk）。阶段 A 全部和阶段 B 的 B1、B3–B5 已实施；本轮初测时还没有部署，后续本机 Zone DV 见 §16.4.2、官方源上线见 §16.6。B2 上线前，默认信用表里两个官方 DID 的 `keys` 为空，系统仅使用预装配置。
 
 ### 16.1 落点
 
@@ -829,7 +829,16 @@ DV 结束时 Zone 是干净的：只有原来的 3 个 Provider，生效配置�
 
 ### 16.5 没做 / 风险
 
-- B2 运维：官方地址、两个官方 DID 的公钥、第一次发布、调价维护流程。
-- §13“测试环境”的 `cyfs-dir` 端到端（真实 cyfs-gateway）没跑；DV 两条没跑。
+- B2 官方地址、发布者公钥、首发和调价维护流程已落地，见 §16.6。
+- 公网 `cyfs-dir` 首发的验证见 §16.6。§16.4.2 的逻辑树变更与 Provider 收敛验证使用了测试发布者。
 - fal 的价格查询仍挂在 `provider_profile_id == "fal"` 上（协议客户端 TODO 的 P1-11）。
 - 提交顺序：websdk（`src/aicc_client.ts` + `dist/`）先于 buckyos。
+
+### 16.6 官方源首发（2026-11-29，美洲阿达克时间）
+
+- `45.32.70.190` 上的 systemd 服务 `aimeta-gateway` 已启用，cyfs-gateway 直接监听公网 80/443，`type: cyfs-dir` 发布 `/srv/aimeta/feed`。原 OpenResty 已停用，配置保留。HTTP 返回 308，HTTPS 返回快照与配置项。[稳定通道快照](https://aimeta.buckyos.org/aicc/stable/snapshot.jwt)
+- 网关内建 ACME 使用 GoDaddy DNS-01 取得 Let’s Encrypt YR1 正式证书。域名验证与公链验证通过。该区的负缓存为 600 秒，网关在权威 TXT 可见后再等待 630 秒提交验证；ACME 接管续期，签发后两个权威 NS 上的挑战记录均已清理。
+- 两个默认发布者各使用一把独立的 Ed25519 密钥，首发由 `did:web:buckyos.org#feed-1` 签名。两把签名私钥的主副本保存在发布机用户的私有目录，另各有一份已与主副本和固定公钥核对的备份，位于源站的 root 私有目录。客户端内嵌两把公钥和订阅根地址。旧客户端可由管理员配置相同的信用表和订阅源，或随包含这些默认值的版本升级。[官方信用表](../src/kernel/config_feed/official-publishers.json)
+- 首发快照 `iat=1796023077`，`exp=1798615077`，SHA-256 为 `5218e9a4bba5baa331d4390c945a1c0a88d0dc82aaf7bbf279be896afa4d8e05`。从公网下载的快照和 58 个文件与发布暂存件逐字节一致，通过 `config-feed verify`。包含 15 项 Model Driver、16 项 Provider Rules、14 项 Known Provider、12 项 Provider 价格和 1 棵逻辑树。[调价、重签和公网验签](../doc/arch/config_feed.md#86-官方源验签与更新)
+- 使用独立数据目录和客户端内置默认值，通过 HTTPS 实际运行 AICC 的拉取、验签与合成。首次结果为 `accepted`，从 46 项预装、0 项价格变成 58 项、12 项价格，`generation` 从 1 到 2。再次拉取为 `unchanged`，修复项为 0，`generation` 保持 2。此次隔离验证使用空库存构建模型注册表。
+- 本机开发 Zone 更新了 AICC 和 Control Panel 并重启。Control Panel 返回官方源 `origin=default`、`stored=null`，通道为 `stable`，间隔为 21600 秒。AICC 生效 58 项，其中 12 项价格，手工复查为 `unchanged`。3 个活跃 Provider 都可路由，`metadata_applied_seq` 与 `generation` 同为 52。
