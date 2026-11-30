@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import type { SupportContext } from "./support_group.ts";
 
+type Invitation = {
+  operator: string;
+  action: string;
+  secret: string;
+  closed: number;
+  title?: string;
+};
+
 const databases = new Map<string, DatabaseSync>();
 function database(instance: string): DatabaseSync {
   let db = databases.get(instance);
@@ -112,7 +120,7 @@ export async function handleResourceShare(
       ) return reply({ ok: false }, 403);
       const invitation = db.prepare(
         "SELECT i.*, d.title FROM invitations i JOIN documents d ON i.instance=d.instance AND d.id=i.document WHERE i.instance=? AND i.id=?",
-      ).get(instance, q.resource_id);
+      ).get(instance, q.resource_id) as Invitation | undefined;
       if (
         !invitation || invitation.operator !== context.ownerUserId ||
         typeof invitation.secret !== "string" ||
@@ -125,7 +133,9 @@ export async function handleResourceShare(
       if (q.operation === "resume") {
         const row = db.prepare(
           "SELECT active FROM grants WHERE instance=? AND invitation=? AND did=?",
-        ).get(instance, q.resource_id, q.did);
+        ).get(instance, q.resource_id, q.did) as
+          | { active: number }
+          | undefined;
         return reply({ ok: row?.active === 1 });
       }
       if (invitation.closed !== 0) return reply({ ok: false }, 403);
@@ -212,7 +222,7 @@ export async function handleResourceShare(
       );
       const row = db.prepare(
         "SELECT * FROM invitations WHERE instance=? AND id=? AND document=? AND action=? AND closed=0",
-      ).get(instance, q.request_id, id, q.action);
+      ).get(instance, q.request_id, id, q.action) as Invitation | undefined;
       if (!row) return reply({ ok: false }, 409);
       const result = await context.serviceClient("control-panel").call(
         "resource.share.issue",
@@ -229,7 +239,7 @@ export async function handleResourceShare(
     }
     const grants = db.prepare(
       "SELECT i.action FROM grants g JOIN invitations i ON i.instance=g.instance AND i.id=g.invitation WHERE g.instance=? AND i.document=? AND g.did=? AND g.active=1",
-    ).all(instance, id, user.did);
+    ).all(instance, id, user.did) as { action: string }[];
     const edit = user.owner || grants.some((r) => r.action === "edit");
     if (!user.owner && !grants.length) return reply({ ok: false }, 404);
     if (req.method === "GET") {
