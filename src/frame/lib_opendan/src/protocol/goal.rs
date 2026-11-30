@@ -60,6 +60,11 @@ pub const BUILTIN_SELF_IMPROVE_KEY: &str = "builtin:self_improve";
 /// Policy version of the seeded definition (a higher one revises an existing
 /// Goal's definition and marks; never the owner's budget, schedule or status).
 pub const SELF_IMPROVE_POLICY_VERSION: u64 = 1;
+/// `extensions.opendan.builtin` of the HomeStation Goal: in the owner's main
+/// Agent only.
+pub const BUILTIN_HOMESTATION: &str = "homestation";
+pub const BUILTIN_HOMESTATION_KEY: &str = "builtin:homestation";
+pub const HOMESTATION_POLICY_VERSION: u64 = 1;
 /// Capability that opens the `memory_consolidation_begin/commit` host tools
 /// and binds the drive to the consolidation lease.
 pub const CAP_MEMORY_CONSOLIDATION: &str = "memory_consolidation";
@@ -97,6 +102,16 @@ impl OpendanGoalExtension {
             policy_version: SELF_IMPROVE_POLICY_VERSION,
             capabilities: vec![CAP_MEMORY_CONSOLIDATION.to_string()],
             // It consolidates perceptions: it must not feed itself.
+            records_perception: false,
+        }
+    }
+
+    pub fn homestation() -> Self {
+        Self {
+            builtin: Some(BUILTIN_HOMESTATION.to_string()),
+            policy_version: HOMESTATION_POLICY_VERSION,
+            capabilities: Vec::new(),
+            // What it reads is the owner's reading, not the agent's experience.
             records_perception: false,
         }
     }

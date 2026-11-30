@@ -1,0 +1,15 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "solidot-org",
+  "title": "奇客 Solidot",
+  "home_url": "https://www.solidot.org/",
+  "match": [{ "host": "www.solidot.org" }],
+  "lang": "zh-CN",
+  "kind": "news",
+  "needs": "http",
+  "every_secs": 3600,
+  "max_new": 15,
+  "keep_days": 30,
+  "comments": 0,
+  "check": { "min_chars": 100 }
+}

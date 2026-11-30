@@ -4,14 +4,14 @@ import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser } from '../store/context'
 import { useSite, useSiteController } from './useSite'
 
-/** An upgrade request of the site's maintenance Goal: what it is about, and the owner's answer. */
+/** An upgrade request of the sources' maintenance Goal: what it is about, and the owner's answer. */
 export function UpgradeSheet({ id, onClose }: { id: string; onClose: () => void }) {
   const controller = useSiteController()
   const { t } = useI18n()
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
-  const upgrade = useSite((snapshot) => snapshot.site?.upgrades.find((item) => item.id === id))
-  const source = useSite((snapshot) => snapshot.site?.sources.find((item) => item.id === upgrade?.source))
-  const maintainer = useSite((snapshot) => snapshot.site?.maintainer?.agent ?? null)
+  const upgrade = useSite((snapshot) => snapshot.spider?.upgrades.find((item) => item.id === id))
+  const source = useSite((snapshot) => snapshot.spider?.sources.find((item) => item.id === upgrade?.source))
+  const maintainer = useSite((snapshot) => snapshot.spider?.maintainer?.agent ?? null)
   const [busy, setBusy] = useState(false)
   if (!upgrade || !agent) return null
   const name = agent.name
@@ -40,7 +40,7 @@ export function UpgradeSheet({ id, onClose }: { id: string; onClose: () => void 
             ? t('agentBrowser.site.upgrade.decided', 'This request has been answered already.')
             : mine
               ? t('agentBrowser.site.upgrade.hint', '“Upgrade” asks {{name}} in the conversation to do it. What is published stays readable, and the new version takes over once it has been checked. With “Not now” nothing changes, and you are not asked again unless the problem changes.', { name })
-              : t('agentBrowser.site.upgrade.otherMaintainer', 'Another Agent maintains this site. Open its browser to have it upgraded.')}
+              : t('agentBrowser.site.upgrade.otherMaintainerSources', 'Another Agent maintains your sources. Open its browser to have it upgraded.')}
         </p>
       </div>
     </Sheet>

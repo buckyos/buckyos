@@ -1,11 +1,11 @@
-// site — the personal reading site of the user this Agent works for.
-// 配方骨架同 reflow.ts：站点在用户的桶 `user/control-panel/<user>/reflow` 里，
-// 规则见 doc/opendan/protocol/Personal Site Protocol.md，读写和流水线在 lib/site/。
+// site — the Spider library of the user this Agent works for.
+// 配方骨架同 reflow.ts：库在 HomeStation 声明的用户桶 `user/homestation/<user>/spider` 里，
+// 规则见 doc/opendan/protocol/Personal Site Protocol.md（Spider Library Protocol），读写和流水线在 lib/site/。
 
 import { agentServiceAccess, callAgentService, serviceError } from "../lib/agent_service.ts";
 import { bailArgError, consumeCommon, flagInt, parseArgvOrExit, requireString } from "../lib/cli.ts";
 import { aiccModel, MeteredModel } from "../lib/model.ts";
-import { contentTypeOf, errorCode, libraryBucketId } from "../lib/reflow.ts";
+import { contentTypeOf, errorCode } from "../lib/reflow.ts";
 import { initRuntime } from "../lib/runtime.ts";
 import type { AiccRuntime } from "../lib/runtime.ts";
 import {
@@ -20,27 +20,22 @@ import {
 } from "../lib/result.ts";
 import type { JsonValue } from "../lib/types.ts";
 import { Net } from "../lib/site/extract.ts";
+import { describeRule, describeRuleTest, feedRule, homestation, hsSourcesReport } from "../lib/site/homestation.ts";
+import type { HomeStation, Rule } from "../lib/site/homestation.ts";
 import { findResize } from "../lib/site/images.ts";
 import { dirStore } from "../lib/site/local.ts";
-import {
-  getSource,
-  getTemplate,
-  listTemplates,
-  putSource,
-  putTemplate,
-  readSourcePackage,
-  removeSource,
-  sourceEntry,
-  useTemplate,
-} from "../lib/site/packages.ts";
-import { putSupplement, syncSource } from "../lib/site/pipeline.ts";
+import { getSource, putSource, readSourcePackage, removeSource, sourceEntry } from "../lib/site/packages.ts";
+import { syncSource } from "../lib/site/pipeline.ts";
+import { PreviewError, servePreview } from "../lib/site/preview.ts";
+import type { Preview } from "../lib/site/preview.ts";
 import type { SyncReport } from "../lib/site/pipeline.ts";
 import { compactReading, recentReading } from "../lib/site/reading.ts";
 import {
   articleAddress,
   displayState,
-  emptyEvents,
+  isAppInstanceId,
   isSourceId,
+  MAX_GARDENS,
   MAX_UPGRADES,
   SiteBucket,
   sourceOfUrl,
@@ -49,42 +44,52 @@ import type { SiteStore } from "../lib/site/store.ts";
 import { createTranslator } from "../lib/site/translate.ts";
 import { describeVisits } from "../lib/site/visits.ts";
 import type { VisitsAnswer } from "../lib/site/visits.ts";
-import { SITE_KEY, SITE_SCHEMA, SiteError } from "../lib/site/types.ts";
-import type { RawArticle, Site, SourceEntry, SourceState, Upgrade } from "../lib/site/types.ts";
+import { SiteError, SPIDER_KEY, SPIDER_SCHEMA, spiderBucketId } from "../lib/site/types.ts";
+import type { Garden, SourceEntry, SourceState, Spider, Upgrade } from "../lib/site/types.ts";
 
 const TOOL = "site";
 const DEFAULT_TIME_LIMIT_S = 480;
 const TRY_LIMIT = 3;
 const FIXTURES_DIR = "fixtures";
 const FIXTURES_INDEX = "index.json";
-/** The default template, beside the commands. */
-const TEMPLATE_DIR = decodeURIComponent(new URL("../site-template", import.meta.url).pathname);
 
 export const HELP = `Usage: site <subcommand> [args]
 
-The personal reading site of the user this Agent works for: the websites the
-user reads, fetched by a program per source, translated into the site's
-language and shown on https://reflow.<zone>/ whether or not anything is
-running. Everything is in the user's bucket; the contract is
-doc/opendan/protocol/Personal Site Protocol.md.
+The Spider library of the user this Agent works for: the websites the user
+reads, fetched by a program per source, translated into the library's
+language and handed to the user's HomeStation, whether or not anything is
+running. Gardens (the user's own garden Apps) read the sources granted to
+them through HomeStation. Everything is in the user's bucket
+user/homestation/<user>/spider; the contract is
+doc/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
 
-  site init [--title ..] [--language ..] [--topics a,b,c] [--owner-did <did>]
-                                    make the site (site.json) and install the default template;
-                                    a site that exists is left as it is
-  site status [--json]              the site, every source with its state and last sync, open
+  site init [--language ..] [--topics a,b,c] [--owner-did <did>]
+                                    make the library (spider.json); one that exists is left as it is
+  site status [--json]              every source with its state and last sync, the gardens, open
                                     upgrade requests
-  site match <url>                  an article of the site (and its route), the source the URL
-                                    belongs to, or neither
-  site config get [<path>]          read site.json or one field of it
-  site config set <path> <json>     change one field: title, language, topics, columns,
-                                    template.params.<name>, sources.<id>.<field>, reading.enabled,
-                                    limits.<name>, maintainer
+  site match <url>                  an article of the library, the source the URL belongs to, or
+                                    neither
+  site config get [<path>]          read spider.json or one field of it
+  site config set <path> <json>     change one field: language, topics, sources.<id>.<field>,
+                                    reading.enabled, limits.<name>, maintainer
   site source put <dir> [--state preparing|active|failed] [--note ..]
                                     check the source package in <dir>, store it as the next
-                                    version and update its entry in site.json
+                                    version and update its entry in spider.json
   site source list                  the sources and their package versions
   site source get <id> <dir>        copy the current package of a source into <dir> (new or empty)
-  site source rm <id>               take a source out of the site and remove its package and feed
+  site source rm <id>               take a source out of the library and of every garden, and remove
+                                    its package and feed
+  site garden grant <AppInstanceId> --sources a,b [--login] [--title ..]
+                                    let a garden App of the user read these sources, instead of
+                                    what it had. The App: its AppInstanceId
+                                    (garden-news.<owner>.bns.did@<user>), its AppId, its AppDID
+                                    (did:bns:garden-news.<owner>) or, for a did:bns: owner, its name
+                                    (garden-news). --login: its visitors other than the user may
+                                    also read the sources that need the user's login. At most
+                                    ${MAX_GARDENS} gardens. Only when the user asked for it
+  site garden revoke <AppInstanceId>
+                                    the garden reads nothing any more
+  site garden ls                    the gardens and what each may read
   site try <dir> [--limit 3] [--no-translate] [--fixtures] [--record] [--out <dir>]
                                     run the package without the bucket: extract, check, images
                                     and translation into a local directory, and say what the
@@ -92,35 +97,37 @@ doc/opendan/protocol/Personal Site Protocol.md.
   site sync <source> [--dir <package>] [--time-limit <seconds>] [--no-translate]
                                     one full sync of a source; without --dir the package comes
                                     from the bucket
-  site template put <dir>           install the template in <dir> as the next version and use it
-                                    (index.html is the entry all versions share; test/ is left out)
-  site template list                the installed template versions
-  site template use <version>       switch to an installed version (this is how to go back)
-  site template get <version> <dir>
-                                    copy an installed version and index.html into <dir> (new or
-                                    empty): what site template put takes again
-  site preview <dir> [--data <dir>] [--port <n>]
-                                    serve the template in <dir> on this machine, with the data of
-                                    --data (what site try wrote) or of the bucket
+  site preview <garden dir> [--data <dir>] [--port <n>]
+                                    serve the garden's web/ on this machine, with the data of
+                                    --data (what site try wrote) or of the bucket, the way
+                                    HomeStation's read API gives it
   site upgrade open <id> --title .. --summary .. --file <path> [--source <id>] [--goal <id>]
   site upgrade close <id>           the upgrade was made
   site upgrade dismiss <id>         the user said no to it
   site upgrade list                 upgrade requests: what a Goal asks the user to have rebuilt
-  site events get [--out <file>]    events.json; with --out written to <file>, as site events put
-                                    takes it (a site without events gives the empty document)
-  site events put <file>            replace events.json (checked first; the title, source and time
-                                    of every entry are filled in from its article, which has to
-                                    be in the bucket)
-  site supplement put <file> --event <id> --adds .. [--no-translate]
-                                    store one article found for an event (<file>: the article as
-                                    extract returns one, JSON) and enter it in the event
   site reading [--days 7] [--json]  what the user read lately
-  site reading --compact            fold the reports of the pages into reading.json; several
+  site reading --compact            fold the reports of the garden pages into reading.json; several
                                     reports of one opening (same article, same opened_at) count
                                     as one
   site visits [--days 7] [--json]   what the user looked at in this Agent's browser: per host and
                                     per page (address without query, title), visits, time spent,
                                     last time; says when the user switched the recording off
+  site hs-sources [--json]          the sources the user's HomeStation fetches by itself (RSS,
+                                    websites), and those failing for more than 6 hours
+  site rules ls [--list feed|th-<id>] [--json]
+                                    the filtering rules of the user's HomeStation: which objects of
+                                    its Inbox go into the default Feed (feed) or an AI Thread
+                                    (th-<id>)
+  site rules put <file|->           store a rule, a JSON object (- reads it from stdin):
+                                    { id?, list, when: { sources?, publishers?, tags_all?, tags_any?,
+                                    keywords_any?, exclude_keywords?, within_days? },
+                                    scan?: { criterion } }; without id it is a new one. Says how
+                                    many objects it took in now
+  site rules test <file|->          what the rule would take in now and how many wait for a scan;
+                                    nothing is written
+  site rules rm <id>                remove a rule; what it took in stays where it is
+  site rules feed <source>          everything of a source goes into the default Feed: one rule,
+                                    unless there is one that does it already
 
 A source package is a directory:
   source.json   { "schema": "buckyos.site.source/1", "id": "news-example-com", "title": "..",
@@ -138,7 +145,7 @@ A source package is a directory:
                      browser(url | null, "script.mjs", args?)   only when needs is browser or login
                 list: every entry the source lists now, { url, title, published_at?, summary?, image? }
                 items: the articles fetched now, at most ctx.limit, none that ctx.known(url) says
-                       the site has: { url, title, lang?, published_at?, byline?, summary?,
+                       the library has: { url, title, lang?, published_at?, byline?, summary?,
                        blocks: [ { type: "p"|"h2"|"h3"|"quote"|"li"|"code", text } | { type: "img", url, alt? }
                                  | { type: "table", rows } ], comments?: [ { author?, at?, text } ],
                        links?: [ { url, text } ] }
@@ -153,43 +160,55 @@ and not garbled, not the same as two others), its images are stored and it is tr
 more than half of a run fails the check, or a list that had entries is empty, nothing is
 published and the source shows as failed. What was fetched and could not be published yet
 (translation budget used up, no model, a translation that went wrong, an image that did not come,
-time) waits in the working directory and is published by a later sync.
+time) waits in the working directory and is published by a later sync. Every article published
+is handed to the user's HomeStation (capture.put), which files it in its Inbox; what HomeStation
+did not take waits in the working directory and goes first next time. The daily clean-up keeps
+the articles HomeStation still holds (capture.held); what the Agent may not delete is set to
+expire instead.
 
-As a Goal job (\$OPENDAN_JOB_RUN_ID is set), site sync and site reading --compact print the job's
-result line { "summary", "kind"?, "metrics" } as the last line of stdout, keep their state in the
-working directory, count the model tokens in \$OPENDAN_USAGE_LOG and stay within
-\$OPENDAN_MODEL_BUDGET and the site's limits.translate_tokens_per_day. Elsewhere site sync keeps
-its state in .site-job/<source>/ of the working directory.
+As a Goal job (\$OPENDAN_JOB_RUN_ID is set), site sync, site reading --compact and site hs-sources
+print the job's result line { "summary", "kind"?, "metrics" } as the last line of stdout, keep
+their state in the working directory, and site sync counts the model tokens in
+\$OPENDAN_USAGE_LOG and stays within \$OPENDAN_MODEL_BUDGET and the library's
+limits.translate_tokens_per_day. Elsewhere they keep their state in .site-job/ of the working
+directory.
 
   site sync               metrics { listed, new, published, rejected, images, tokens, ms,
-                          pending, pending_reason }: pending is how many fetched articles are
-                          not published yet, pending_reason why (null, translate_budget,
-                          translate_config, translate_failed, images or time);
-                          kind is auth, program or transient when the run failed, budget when
-                          it passed and translation was refused
+                          pending, pending_reason, hs_sent, hs_pending }: pending is how many
+                          fetched articles are not published yet, pending_reason why (null,
+                          translate_budget, translate_config, translate_failed, images or time);
+                          hs_sent how many HomeStation took in this run, hs_pending how many wait
+                          for it; kind is auth, program or transient when the run failed, budget
+                          when it passed and translation was refused
   site reading --compact  metrics { records, opens_7d, dwell_ms_7d, articles_7d, profile };
                           profile is "tags:<a>,<b>,<c>;sources:<x>,<y>,<z>", the three most read
                           tags and sources of the last 7 days by time spent: the same line for
                           the same reading
+  site hs-sources         metrics { sources, failing_6h, failing_3d, failing: [ { id, title, kind,
+                          since, error } ] }: failing lists at most 20 sources failing for more than
+                          6 hours, longest first; since is when the source last fetched (for one
+                          that never did, when it was first seen failing)
 
   agent-session goal job put src-<source> --goal <goal_id> --dir <package> \\
       --command "site sync <source> --dir {dir}" --every <every_secs> --timeout 600
   agent-session goal job put site-reading --goal <goal_id> --dir <dir> \\
       --command "site reading --compact" --every 3600
+  agent-session goal job put hs-sources --goal <goal_id> --dir <dir> \\
+      --command "site hs-sources" --every 1800
       (<dir>: a directory with one file in it, say a README telling what the job does; a job
       is not installed from an empty directory)
 
-An Agent in read-only mode cannot write the user's bucket and so cannot keep a site: writes fail
-with permission_denied. Keep what you made in the working directory and report it.
+An Agent in read-only mode cannot write the user's bucket and so cannot keep the library: writes
+fail with permission_denied. Keep what you made in the working directory and report it.
 
-Exit codes: 0 done (site sync: the run passed the check, also when translation was refused),
-1 bad arguments or an invalid package, 2 the service refused or failed, or the sync failed,
-5 local file error.`;
+Exit codes: 0 done (site sync: the run passed the check, also when translation was refused or
+HomeStation did not answer), 1 bad arguments or an invalid package, 2 the service refused or
+failed, or the sync failed, 5 local file error.`;
 
-const BOOLEAN_FLAGS = ["no-translate", "fixtures", "record", "compact"];
+const BOOLEAN_FLAGS = ["no-translate", "fixtures", "record", "compact", "login"];
 const VALUE_FLAGS = [
   "title", "language", "topics", "owner-did", "state", "note", "limit", "out", "dir", "time-limit", "data", "port",
-  "summary", "file", "source", "goal", "days", "event", "adds",
+  "summary", "file", "source", "goal", "days", "sources", "list",
 ];
 const LOCAL_ERRORS = ["NotFound", "PermissionDenied", "AlreadyExists", "IsADirectory", "NotADirectory", "NotCapable"];
 
@@ -216,7 +235,7 @@ function jobDone(result: { summary: string; kind?: string; metrics?: unknown }, 
   Deno.exit(exitCode);
 }
 
-// Every failure ends here. `job`: the command is `site sync` or `site reading --compact` run as a Goal job.
+// Every failure ends here. `job`: the command is run as a Goal job (`site sync`, `site reading --compact`, `site hs-sources`).
 function bail(err: unknown, context: { write?: boolean; job?: boolean } = {}): never {
   const message = err instanceof Error ? err.message : String(err);
   // A Deno file error has a `code` of its own (ENOENT); the name is what tells it from a service's.
@@ -239,7 +258,7 @@ function bail(err: unknown, context: { write?: boolean; job?: boolean } = {}): n
   }
   if (code === "permission_denied" && context.write) {
     const summary =
-      "this Agent may not write the user's bucket (its permission mode is read-only), so it cannot keep the personal site. Keep what you made in the working directory and report it.";
+      "this Agent may not write the user's bucket (its permission mode is read-only), so it cannot keep the Spider library. Keep what you made in the working directory and report it.";
     emitAndExit(
       errorResult(TOOL, `${TOOL} => permission_denied`, summary, { error: message, error_code: code }),
       EXIT_AICC_FAILED,
@@ -247,7 +266,7 @@ function bail(err: unknown, context: { write?: boolean; job?: boolean } = {}): n
   }
   if (code === "bucket_not_found") {
     const summary =
-      "this Zone has no bucket for the personal site: its control-panel service does not declare the reflow bucket";
+      "this Zone has no bucket for the Spider library: its HomeStation service does not declare the spider bucket";
     emitAndExit(errorResult(TOOL, `${TOOL} => no_bucket`, summary, { error: message, error_code: code }), EXIT_AICC_FAILED);
   }
   if (local) emitAndExit(errorResult(TOOL, `${TOOL} => io_failed`, message, { error: message }), EXIT_IO_FAILED);
@@ -274,12 +293,18 @@ async function open(): Promise<Opened> {
   const store = runtime.buckyos.getBucketClient() as unknown as SiteStore;
   return {
     runtime,
-    bucket: new SiteBucket(store, libraryBucketId(runtime.ownerUserId)),
+    bucket: new SiteBucket(store, spiderBucketId(runtime.ownerUserId)),
     by: Deno.env.get("OPENDAN_AGENT_DID") || runtime.userId,
   };
 }
 
-// One operation on the site in the bucket: runtime, operation, one AgentToolResult.
+/** The owner's HomeStation, reached with this runtime's session (`home` is the owner). */
+function homestationOf(runtime: AiccRuntime): HomeStation {
+  // deno-lint-ignore no-explicit-any
+  return homestation((runtime.buckyos as any).getServiceRpcClient("homestation"), runtime.ownerUserId);
+}
+
+// One operation on the library in the bucket: runtime, operation, one AgentToolResult.
 async function inSite(
   title: string,
   context: { write?: boolean },
@@ -296,7 +321,7 @@ async function inSite(
 
 const when = (ms: number | null) => ms ? new Date(ms).toISOString() : "never";
 
-// The DID of the user the site is published as. control-panel tells an Agent's App token (and the
+// The DID of the user the articles are published as. control-panel tells an Agent's App token (and the
 // user's own session) who the owner is with `owner.context`; `user.get` is the older way.
 async function ownerDid(runtime: AiccRuntime): Promise<string> {
   // deno-lint-ignore no-explicit-any
@@ -324,14 +349,14 @@ async function ownerDid(runtime: AiccRuntime): Promise<string> {
   );
 }
 
-export async function siteStatus(bucket: SiteBucket, site: Site) {
+export async function siteStatus(bucket: SiteBucket, spider: Spider) {
   const sources = [];
-  for (const source of site.sources) {
+  for (const source of spider.sources) {
     const feed = await bucket.feed(source.id).catch(() => null);
     sources.push({
       id: source.id,
       title: source.title,
-      state: displayState(site, source, feed),
+      state: displayState(spider, source, feed),
       version: source.version,
       every_secs: source.every_secs,
       note: source.note,
@@ -344,20 +369,20 @@ export async function siteStatus(bucket: SiteBucket, site: Site) {
     });
   }
   const detail = {
-    title: site.title,
-    language: site.language,
-    owner_did: site.owner_did,
-    topics: site.topics,
-    template: site.template.version,
-    maintainer: site.maintainer,
+    language: spider.language,
+    owner_did: spider.owner_did,
+    topics: spider.topics,
+    maintainer: spider.maintainer,
     sources,
-    upgrades: site.upgrades.filter((upgrade) => upgrade.state === "open"),
-    updated_at: site.updated_at,
+    gardens: spider.gardens,
+    upgrades: spider.upgrades.filter((upgrade) => upgrade.state === "open"),
+    updated_at: spider.updated_at,
   };
+  const gardens = Object.entries(spider.gardens);
   const lines = [
-    `${site.title} (${site.language}), template ${site.template.version}, ${
-      site.maintainer ? `kept by ${site.maintainer.agent} (goal ${site.maintainer.goal_id})` : "no maintainer"
-    }`,
+    `the Spider library (${spider.language}), ${
+      spider.maintainer ? `kept by ${spider.maintainer.agent} (goal ${spider.maintainer.goal_id})` : "no maintainer"
+    }, ${gardens.length} garden(s)`,
     ...sources.map((source) =>
       `${source.id}  ${source.state}  package ${source.version ?? "none"}  ${source.items} article(s)  checked ${
         when(source.checked_at)
@@ -367,11 +392,70 @@ export async function siteStatus(bucket: SiteBucket, site: Site) {
       (source.note ? `  note: ${source.note}` : "")
     ),
     ...(sources.length ? [] : ["no sources yet"]),
+    ...gardens.map(([id, garden]) => describeGarden(id, garden)),
     ...detail.upgrades.map((upgrade) =>
       `upgrade ${upgrade.id}${upgrade.source ? ` (${upgrade.source})` : ""}: ${upgrade.title} — ${upgrade.file}`
     ),
   ];
   return { summary: lines.join("\n"), detail };
+}
+
+const describeGarden = (id: string, garden: Garden) =>
+  `garden ${id} "${garden.title}": ${garden.sources.join(", ") || "no sources"}${
+    garden.login ? ", login sources for every visitor" : ""
+  }`;
+
+/**
+ * The AppInstanceId of one of the owner's garden Apps: given whole, or as its
+ * AppId (`garden-news.alice.bns.did`), its AppDID (`did:bns:garden-news.alice`)
+ * or its name (`garden-news`: the template names a garden
+ * `did:bns:<name>.<owner>`, which needs an owner of `did:bns:`).
+ */
+export function gardenInstanceId(input: string, owner: { user: string; did: string }): string {
+  let id = input.trim();
+  if (id.startsWith("did:bns:")) id = `${id.slice("did:bns:".length)}.bns.did`;
+  if (!id.includes("@")) {
+    if (!id.includes(".")) {
+      const name = /^did:bns:([a-z0-9.-]+)$/.exec(owner.did)?.[1];
+      if (!name) {
+        throw new SiteError(
+          "invalid",
+          `${input} is only a name and ${owner.did} is no did:bns: name: give the garden App's AppId (the "did" of its dapp_meta/app.json as a host name) or <app id>@${owner.user}`,
+        );
+      }
+      id = `${id}.${name}.bns.did`;
+    }
+    id = `${id}@${owner.user}`;
+  }
+  if (!isAppInstanceId(id) || !id.endsWith(`@${owner.user}`)) {
+    throw new SiteError(
+      "invalid",
+      `${input} is not a garden App of ${owner.user}: <app id>@${owner.user}, as garden-news.<owner>.bns.did@${owner.user}`,
+    );
+  }
+  return id;
+}
+
+/** Lets a garden App (its AppInstanceId) read `sources` instead of what it had. */
+export function grantGarden(
+  spider: Spider,
+  id: string,
+  grant: { sources: string[]; login: boolean; title?: string; by: string; now: number },
+): { id: string; garden: Garden } {
+  const missing = grant.sources.filter((source) => !spider.sources.some((entry) => entry.id === source));
+  if (missing.length) throw new SiteError("invalid", `the library has no source ${missing.join(", ")}`);
+  if (!spider.gardens[id] && Object.keys(spider.gardens).length >= MAX_GARDENS) {
+    throw new SiteError("invalid", `the library has ${MAX_GARDENS} gardens already: revoke one first`);
+  }
+  const garden: Garden = {
+    title: grant.title ?? spider.gardens[id]?.title ?? id.split(/[.@]/)[0],
+    sources: [...new Set(grant.sources)],
+    login: grant.login,
+    granted_at: grant.now,
+    granted_by: grant.by,
+  };
+  spider.gardens[id] = garden;
+  return { id, garden };
 }
 
 // `site visits` asks this Agent's own Agent Service, which only a session on the Agent's runtime reaches.
@@ -388,8 +472,8 @@ function noBrowser(why: string): never {
 }
 
 /** Settles an upgrade request: `closed` once the upgrade was made, `dismissed` when the user declined it. */
-export function decideUpgrade(site: Site, id: string, state: "closed" | "dismissed", now: number = Date.now()): Upgrade {
-  const found = site.upgrades.find((upgrade) => upgrade.id === id);
+export function decideUpgrade(spider: Spider, id: string, state: "closed" | "dismissed", now: number = Date.now()): Upgrade {
+  const found = spider.upgrades.find((upgrade) => upgrade.id === id);
   if (!found) throw new SiteError("invalid", `there is no upgrade request ${id}`);
   found.state = state;
   found.decided_at = now;
@@ -399,33 +483,32 @@ export function decideUpgrade(site: Site, id: string, state: "closed" | "dismiss
 const SOURCE_FIELDS = ["title", "every_secs", "max_new", "keep_days", "comments", "state", "note"];
 
 // The object a config path's last segment is a field of.
-export function configParent(site: Site, path: string): { parent: Record<string, unknown>; field: string } {
+export function configParent(spider: Spider, path: string): { parent: Record<string, unknown>; field: string } {
   const [head, ...rest] = path.split(".");
-  const root = site as unknown as Record<string, unknown>;
+  const root = spider as unknown as Record<string, unknown>;
   const at = (parent: unknown, field: string) => ({ parent: parent as Record<string, unknown>, field });
-  if (["title", "language", "topics", "columns", "maintainer"].includes(head) && !rest.length) return at(root, head);
-  if (head === "template" && rest[0] === "params" && rest.length === 2) return at(site.template.params, rest[1]);
-  if (head === "reading" && rest.length === 1 && rest[0] === "enabled") return at(site.reading, rest[0]);
-  if (head === "limits" && rest.length === 1) return at(site.limits, rest[0]);
+  if (["language", "topics", "maintainer"].includes(head) && !rest.length) return at(root, head);
+  if (head === "reading" && rest.length === 1 && rest[0] === "enabled") return at(spider.reading, rest[0]);
+  if (head === "limits" && rest.length === 1) return at(spider.limits, rest[0]);
   if (head === "sources" && rest.length === 2 && SOURCE_FIELDS.includes(rest[1])) {
-    const source = site.sources.find((entry) => entry.id === rest[0]);
-    if (!source) throw new SiteError("invalid", `the site has no source ${rest[0]}`);
+    const source = spider.sources.find((entry) => entry.id === rest[0]);
+    if (!source) throw new SiteError("invalid", `the library has no source ${rest[0]}`);
     return at(source, rest[1]);
   }
   throw new SiteError(
     "invalid",
-    `${path} is not a field site config changes: title, language, topics, columns, template.params.<name>, sources.<id>.<${
+    `${path} is not a field site config changes: language, topics, sources.<id>.<${
       SOURCE_FIELDS.join("|")
-    }>, reading.enabled, limits.<name>, maintainer`,
+    }>, reading.enabled, limits.<name>, maintainer (gardens: site garden)`,
   );
 }
 
-export function configValue(site: Site, path: string): unknown {
-  let value: unknown = site;
+export function configValue(spider: Spider, path: string): unknown {
+  let value: unknown = spider;
   for (const segment of path.split(".")) {
     if (Array.isArray(value)) value = value.find((entry) => entry?.id === segment);
     else value = (value as Record<string, unknown> | null | undefined)?.[segment];
-    if (value === undefined) throw new SiteError("invalid", `site.json has no ${path}`);
+    if (value === undefined) throw new SiteError("invalid", `spider.json has no ${path}`);
   }
   return value;
 }
@@ -492,14 +575,14 @@ export function describeSync(report: SyncReport): string {
   ].join("\n");
 }
 
-function translatorFor(runtime: AiccRuntime, site: Site, dataDir: string) {
+function translatorFor(runtime: AiccRuntime, spider: Spider, dataDir: string) {
   const model = new MeteredModel(aiccModel(runtime.buckyos.getAiccClient()));
   return {
     model,
     translator: createTranslator({
       model,
       cacheDir: `${dataDir}/tr`,
-      dailyCap: site.limits.translate_tokens_per_day,
+      dailyCap: spider.limits.translate_tokens_per_day,
     }),
   };
 }
@@ -520,33 +603,29 @@ async function trySource(
 
     const now = Date.now();
     const source: SourceEntry = { ...sourceEntry(def, null, "site try", now), state: "active" };
-    let site: Site = {
-      schema: SITE_SCHEMA,
-      title: def.title,
+    let spider: Spider = {
+      schema: SPIDER_SCHEMA,
       language: def.lang,
       owner_did: "did:web:site-try.invalid",
       topics: [],
-      template: { version: "t1", params: { home_order: "time", per_column: 20, hide_topics: [], collapsed: [] } },
-      columns: [],
       sources: [source],
       upgrades: [],
       reading: { enabled: false },
       limits: { translate_tokens_per_day: 1_000_000 },
       maintainer: null,
+      gardens: {},
       updated_at: now,
       updated_by: "site try",
     };
     let translator = null;
     if (options.translate) {
       const opened = await open();
-      const real = (await opened.bucket.site())?.site;
-      if (real) {
-        site = { ...site, title: real.title, language: real.language, owner_did: real.owner_did, topics: real.topics };
-      }
-      ({ model, translator } = translatorFor(opened.runtime, site, dataDir));
+      const real = (await opened.bucket.spider())?.spider;
+      if (real) spider = { ...spider, language: real.language, owner_did: real.owner_did, topics: real.topics };
+      ({ model, translator } = translatorFor(opened.runtime, spider, dataDir));
     }
     const bucket = new SiteBucket(dirStore(out), "local");
-    await bucket.write(SITE_KEY, JSON.stringify(site, null, 2));
+    await bucket.write(SPIDER_KEY, JSON.stringify(spider, null, 2));
 
     const recorded: FixtureIndex = {};
     const net = options.fixtures
@@ -554,7 +633,7 @@ async function trySource(
       : new Net(options.record ? { fetcher: recordingFetcher(dir, recorded) } : {});
     report = await syncSource({
       bucket,
-      site,
+      spider,
       source,
       def,
       dir,
@@ -576,7 +655,7 @@ async function trySource(
     bail(err);
   }
   const detail = { ...report, out, model: model?.model ?? null } as unknown as JsonValue;
-  const summary = `${describeSync(report)}\n  written to ${out} (site preview <template dir> --data ${out} shows it)`;
+  const summary = `${describeSync(report)}\n  written to ${out} (site preview <garden dir> --data ${out} shows it)`;
   if (!report.ok) {
     emitAndExit(errorResult(TOOL, `${TOOL} try => ${report.kind ?? "failed"}`, summary, detail), EXIT_AICC_FAILED);
   }
@@ -594,13 +673,13 @@ async function syncCommand(
   let fetched: string | undefined;
   try {
     const { runtime, bucket } = await open();
-    const site = await bucket.requireSite();
-    const source = site.sources.find((entry) => entry.id === sourceId);
-    if (!source) throw new SiteError("invalid", `the site has no source ${sourceId}: site source put <dir> adds it`);
+    const spider = await bucket.requireSpider();
+    const source = spider.sources.find((entry) => entry.id === sourceId);
+    if (!source) throw new SiteError("invalid", `the library has no source ${sourceId}: site source put <dir> adds it`);
     let dir = options.dir;
     if (!dir) {
       dir = fetched = await Deno.makeTempDir({ prefix: `site-src-${sourceId}-` });
-      await getSource(bucket, site, sourceId, dir);
+      await getSource(bucket, spider, sourceId, dir);
     }
     const { def } = await readSourcePackage(dir);
     if (def.id !== sourceId) {
@@ -608,10 +687,10 @@ async function syncCommand(
     }
     const dataDir = job ? Deno.cwd() : `${Deno.cwd()}/.site-job/${sourceId}`;
     let translator = null;
-    if (options.translate) ({ model, translator } = translatorFor(runtime, site, dataDir));
+    if (options.translate) ({ model, translator } = translatorFor(runtime, spider, dataDir));
     report = await syncSource({
       bucket,
-      site,
+      spider,
       source,
       def,
       dir,
@@ -621,6 +700,7 @@ async function syncCommand(
       resize: await findResize(),
       tokens: () => model?.tokens ?? 0,
       timeLimitMs: options.timeLimitS * 1000,
+      homestation: homestationOf(runtime),
       log,
     });
   } catch (err) {
@@ -655,52 +735,68 @@ export function syncOutcome(report: SyncReport, job: boolean, model: string | nu
   };
 }
 
-// ── site preview ───────────────────────────────────────────────────────────
+// ── site preview (lib/site/preview.ts) ─────────────────────────────────────
 
-async function preview(dir: string, options: { data?: string; port: number }): Promise<never> {
-  let bucket: SiteBucket | undefined;
+async function preview(gardenDir: string, options: { data?: string; port: number }): Promise<never> {
+  let served: Preview;
   try {
-    await Deno.stat(`${dir}/index.html`);
-    if (options.data) await Deno.stat(`${options.data}/${SITE_KEY}`);
-    else bucket = (await open()).bucket;
+    const bucket = options.data ? undefined : (await open()).bucket;
+    served = await servePreview({ gardenDir, dataDir: options.data, port: options.port, bucket });
   } catch (err) {
-    bail(err);
+    bail(err instanceof PreviewError ? new SiteError("invalid", err.message) : err);
   }
-  const file = async (path: string): Promise<Response> => {
-    try {
-      return new Response(await Deno.readFile(path) as BodyInit, {
-        headers: { "content-type": contentTypeOf(path), "cache-control": "no-store" },
-      });
-    } catch {
-      return new Response("not found", { status: 404 });
-    }
-  };
-  const server = Deno.serve({ hostname: "127.0.0.1", port: options.port, onListen: () => {} }, async (request) => {
-    const path = decodeURIComponent(new URL(request.url).pathname);
-    if (path.split("/").includes("..")) return new Response("not found", { status: 404 });
-    if (request.method === "POST" && path === "/_read") return new Response(null, { status: 204 });
-    if (request.method !== "GET" && request.method !== "HEAD") return new Response("no", { status: 405 });
-    if (path === "/" || path === "/index.html") return await file(`${dir}/index.html`);
-    const app = /^\/_app\/[^/]+\/(.+)$/.exec(path);
-    if (app) return await file(`${dir}/${app[1]}`);
-    if (!path.startsWith("/_data/")) return new Response("not found", { status: 404 });
-    if (options.data) return await file(`${options.data}${path}`);
-    const found = await bucket!.read(path.slice(1)).catch(() => null);
-    return found
-      ? new Response(found.bytes as BodyInit, {
-        headers: { "content-type": contentTypeOf(path), "cache-control": "no-store" },
-      })
-      : new Response("not found", { status: 404 });
-  });
-  const url = `http://127.0.0.1:${server.addr.port}/`;
+  const url = served.url;
   emit(successResult(
     TOOL,
     `${TOOL} preview => serving`,
-    `the template in ${dir} is at ${url} with the data of ${options.data ?? "the bucket"}; it serves until this command is stopped`,
-    { url, dir, data: options.data ?? null },
+    `the garden in ${gardenDir} is at ${url} with the data of ${options.data ?? "the bucket"}; it serves until this command is stopped`,
+    { url, dir: gardenDir, data: options.data ?? null },
   ));
-  await server.finished;
+  await served.finished;
   Deno.exit(EXIT_SUCCESS);
+}
+
+// ── site rules ─────────────────────────────────────────────────────────────
+
+/** A rule as JSON, from a file or (`-`) stdin. */
+async function ruleFrom(path: string): Promise<Rule> {
+  const text = path === "-" ? await new Response(Deno.stdin.readable).text() : await Deno.readTextFile(path);
+  let rule: unknown;
+  try {
+    rule = JSON.parse(text);
+  } catch (err) {
+    throw new SiteError("invalid", `${path === "-" ? "stdin" : path} is not JSON: ${(err as Error).message}`);
+  }
+  if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+    throw new SiteError("invalid", "a rule is a JSON object { id?, list, when, scan? }");
+  }
+  return rule as Rule;
+}
+
+// ── site hs-sources ────────────────────────────────────────────────────────
+
+async function hsSources(): Promise<never> {
+  const job = isJob();
+  const dataDir = job ? Deno.cwd() : `${Deno.cwd()}/.site-job/_hs-sources`;
+  const statePath = `${dataDir}/hs_sources.json`;
+  let shown;
+  try {
+    const { runtime } = await open();
+    const listed = await homestationOf(runtime).sources();
+    let seen: Record<string, number> = {};
+    try {
+      seen = JSON.parse(await Deno.readTextFile(statePath)).seen ?? {};
+    } catch {
+      // first run
+    }
+    shown = hsSourcesReport(listed, Date.now(), seen);
+    await Deno.mkdir(dataDir, { recursive: true });
+    await Deno.writeTextFile(statePath, JSON.stringify({ seen: shown.seen }));
+  } catch (err) {
+    bail(err, { job });
+  }
+  if (job) jobDone({ summary: shown.summary, metrics: shown.metrics }, EXIT_SUCCESS);
+  done("hs-sources", shown.summary, shown.metrics);
 }
 
 // ── the subcommands ────────────────────────────────────────────────────────
@@ -740,74 +836,69 @@ export async function run(argv: string[]): Promise<never> {
   // ── 2–6. 每个子命令一次站点操作 ────────────────────────────────────────
   switch (sub) {
     case "init": {
-      expect(0, "init [--title ..] [--language ..] [--topics a,b,c]");
+      expect(0, "init [--language ..] [--topics a,b,c]");
       const topics = (text("topics") ?? "").split(",").map((topic) => topic.trim()).filter(Boolean);
       return await inSite("init", { write: true }, async ({ runtime, bucket, by }) => {
-        const existing = await bucket.site();
+        const existing = await bucket.spider();
         if (existing) {
-          const status = await siteStatus(bucket, existing.site);
-          return { summary: `the site exists already; nothing was changed\n${status.summary}`, detail: status.detail };
+          const status = await siteStatus(bucket, existing.spider);
+          return { summary: `the library exists already; nothing was changed\n${status.summary}`, detail: status.detail };
         }
         const did = text("owner-did") ?? await ownerDid(runtime);
-        const template = await putTemplate(bucket, TEMPLATE_DIR, by);
         const now = Date.now();
-        const site: Site = {
-          schema: SITE_SCHEMA,
-          title: text("title") ?? "Reading",
+        const spider: Spider = {
+          schema: SPIDER_SCHEMA,
           language: text("language") ?? "en",
           owner_did: did,
           topics,
-          template: {
-            version: template.version,
-            params: { home_order: "time", per_column: 20, hide_topics: [], collapsed: [] },
-          },
-          columns: [],
           sources: [],
           upgrades: [],
           reading: { enabled: true },
           limits: { translate_tokens_per_day: 1_000_000 },
           maintainer: null,
+          gardens: {},
           updated_at: now,
           updated_by: by,
         };
-        if (!await bucket.createSite(site)) {
-          throw new Error("somebody else made the site in the meantime: site status shows it");
+        if (!await bucket.createSpider(spider)) {
+          throw new Error("somebody else made the library in the meantime: site status shows it");
         }
         return {
-          summary:
-            `made the site "${site.title}" (${site.language}) of ${did} with the default template as ${template.version}; add sources with site source put`,
-          detail: { site, template },
+          summary: `made the Spider library (${spider.language}) of ${did}; add sources with site source put`,
+          detail: { spider },
         };
       });
     }
     case "status":
       expect(0, "status");
-      return await inSite("status", {}, async ({ bucket }) => siteStatus(bucket, await bucket.requireSite()));
+      return await inSite("status", {}, async ({ bucket }) => siteStatus(bucket, await bucket.requireSpider()));
     case "match":
       expect(1, "match <url>");
       return await inSite("match", {}, async ({ bucket }) => {
-        const site = await bucket.requireSite();
+        const spider = await bucket.requireSpider();
         const { url, id } = await articleAddress(args[0]);
         const article = await bucket.article(id);
-        const source = sourceOfUrl(site, url);
+        const source = sourceOfUrl(spider, url);
         const detail = {
           url,
-          article: article ? { id, route: `a=${id}`, source: article.source, title: article.title.t, rev: article.rev } : null,
-          source: source ? { id: source.id, route: `s=${source.id}`, state: source.state } : null,
+          article: article
+            ? { id, source: article.source, title: article.title.t, rev: article.rev, object_id: article.object_id }
+            : null,
+          source: source ? { id: source.id, state: source.state } : null,
         };
         const summary = article
-          ? `${url} is the article ${id} of ${article.source}: /?a=${id}`
+          ? `${url} is the article ${id} of ${article.source} (${article.object_id})`
           : source
-          ? `${url} belongs to the source ${source.id} (/?s=${source.id}) and is not among its articles`
-          : `${url} is neither an article nor a page of a source of the site`;
+          ? `${url} belongs to the source ${source.id} and is not among its articles`
+          : `${url} is neither an article nor a page of a source of the library`;
         return { summary, detail };
       });
     case "config": {
       const [action, path, value] = args;
       if (action === "get" && args.length <= 2) {
         return await inSite("config get", {}, async ({ bucket }) => {
-          const site = await bucket.requireSite();
-          const found = path ? configValue(site, path) : site;
+          const spider = await bucket.requireSpider();
+          const found = path ? configValue(spider, path) : spider;
           return { summary: JSON.stringify(found, null, 2), detail: { path: path ?? null, value: found } };
         });
       }
@@ -819,11 +910,11 @@ export async function run(argv: string[]): Promise<never> {
         usage(`the value must be JSON (text in double quotes): ${value}`);
       }
       return await inSite("config set", { write: true }, async ({ bucket, by }) => {
-        const site = await bucket.updateSite((draft) => {
+        const spider = await bucket.updateSpider((draft) => {
           const { parent, field } = configParent(draft, path);
           parent[field] = next;
         }, by);
-        return { summary: `${path} is now ${JSON.stringify(configValue(site, path))}`, detail: { path, value: next } };
+        return { summary: `${path} is now ${JSON.stringify(configValue(spider, path))}`, detail: { path, value: next } };
       });
     }
     case "source": {
@@ -849,18 +940,18 @@ export async function run(argv: string[]): Promise<never> {
       }
       if (action === "list" && rest.length === 0) {
         return await inSite("source list", {}, async ({ bucket }) => {
-          const site = await bucket.requireSite();
-          const lines = site.sources.map((source) =>
+          const spider = await bucket.requireSpider();
+          const lines = spider.sources.map((source) =>
             `${source.id}  ${source.title}  ${source.state}  package ${source.version ?? "none"}  ${source.needs}  every ${source.every_secs}s  ${
               source.match.map((rule) => `${rule.host}${rule.path ?? "/*"}`).join(" ")
             }`
           );
-          return { summary: lines.length ? lines.join("\n") : "the site has no sources", detail: { sources: site.sources } };
+          return { summary: lines.length ? lines.join("\n") : "the library has no sources", detail: { sources: spider.sources } };
         });
       }
       if (action === "get" && rest.length === 2) {
         return await inSite("source get", {}, async ({ bucket }) => {
-          const got = await getSource(bucket, await bucket.requireSite(), rest[0], rest[1]);
+          const got = await getSource(bucket, await bucket.requireSpider(), rest[0], rest[1]);
           const dir = await Deno.realPath(rest[1]);
           return {
             summary: `wrote ${rest[0]} ${got.version} (${got.files.length} file(s)) to ${dir}`,
@@ -874,7 +965,7 @@ export async function run(argv: string[]): Promise<never> {
           const removed = await removeSource(bucket, rest[0], by);
           return {
             summary:
-              `${rest[0]} is no longer a source of the site (${removed} object(s) removed); its articles stay until they expire, and its Goal job is yours to remove`,
+              `${rest[0]} is no longer a source of the library nor of any garden (${removed} object(s) removed or set to expire); its articles stay until they expire, and its Goal job is yours to remove`,
             detail: { id: rest[0], removed },
           };
         });
@@ -899,58 +990,54 @@ export async function run(argv: string[]): Promise<never> {
         timeLimitS: int("time-limit", 1) ?? DEFAULT_TIME_LIMIT_S,
         translate: flags.get("no-translate") !== true,
       });
-    case "template": {
+    case "garden": {
       const [action, ...rest] = args;
-      if (action === "put" && rest.length === 1) {
-        return await inSite("template put", { write: true }, async ({ bucket, by }) => {
-          await bucket.requireSite();
-          const put = await putTemplate(bucket, rest[0], by);
-          await useTemplate(bucket, put.version, by);
-          return {
-            summary: `the template (${put.files.length} file(s)) is ${put.version} and the site uses it`,
-            detail: put,
-          };
+      if (action === "ls" && rest.length === 0) {
+        return await inSite("garden ls", {}, async ({ bucket }) => {
+          const gardens = (await bucket.requireSpider()).gardens;
+          const lines = Object.entries(gardens).map(([id, garden]) =>
+            `${describeGarden(id, garden)}; granted ${when(garden.granted_at)} by ${garden.granted_by}`
+          );
+          return { summary: lines.join("\n") || "no garden may read the library", detail: { gardens } };
         });
       }
-      if (action === "list" && rest.length === 0) {
-        return await inSite("template list", {}, async ({ bucket }) => {
-          const current = (await bucket.requireSite()).template.version;
-          const templates = (await listTemplates(bucket)).map((entry) => ({ ...entry, current: entry.version === current }));
-          return {
-            summary: templates.map((entry) =>
-              `${entry.version}${entry.current ? "  in use" : ""}  installed ${when(entry.updated_at)} by ${entry.updated_by ?? "?"}`
-            ).join("\n") || "no template is installed",
-            detail: { current, templates },
-          };
+      if ((action === "grant" || action === "revoke") && rest.length === 1) {
+        const sources = action === "grant"
+          ? need("sources").split(",").map((source) => source.trim()).filter(Boolean)
+          : [];
+        const title = text("title");
+        return await inSite(`garden ${action}`, { write: true }, async ({ runtime, bucket, by }) => {
+          const spider = await bucket.requireSpider();
+          const id = gardenInstanceId(rest[0], { user: runtime.ownerUserId, did: spider.owner_did });
+          if (action === "revoke") {
+            let had = false;
+            await bucket.updateSpider((spider) => {
+              had = !!spider.gardens[id];
+              delete spider.gardens[id];
+            }, by);
+            return {
+              summary: had ? `the garden ${id} reads nothing of the library any more` : `the garden ${id} had no grant`,
+              detail: { id, revoked: had },
+            };
+          }
+          let granted!: { id: string; garden: Garden };
+          await bucket.updateSpider((spider) => {
+            granted = grantGarden(spider, id, { sources, login: flags.get("login") === true, title, by, now: Date.now() });
+          }, by);
+          return { summary: describeGarden(granted.id, granted.garden), detail: granted };
         });
       }
-      if (action === "use" && rest.length === 1) {
-        return await inSite("template use", { write: true }, async ({ bucket, by }) => {
-          await useTemplate(bucket, rest[0], by);
-          return { summary: `the site uses the template ${rest[0]}`, detail: { version: rest[0] } };
-        });
-      }
-      if (action === "get" && rest.length === 2) {
-        return await inSite("template get", {}, async ({ bucket }) => {
-          const got = await getTemplate(bucket, rest[0], rest[1]);
-          const dir = await Deno.realPath(rest[1]);
-          return {
-            summary: `wrote the template ${got.version} (${got.files.length} file(s), index.html among them) to ${dir}`,
-            detail: { dir, ...got },
-          };
-        });
-      }
-      usage("expected: site template put <dir> | list | use <version> | get <version> <dir>");
+      usage("expected: site garden grant <AppInstanceId> --sources a,b [--login] [--title ..] | revoke <AppInstanceId> | ls");
       break;
     }
     case "preview":
-      expect(1, "preview <dir> [--data <dir>] [--port <n>]");
+      expect(1, "preview <garden dir> [--data <dir>] [--port <n>]");
       return await preview(args[0], { data: text("data"), port: int("port", 0) ?? 0 });
     case "upgrade": {
       const [action, id] = args;
       if (action === "list" && args.length === 1) {
         return await inSite("upgrade list", {}, async ({ bucket }) => {
-          const upgrades = (await bucket.requireSite()).upgrades;
+          const upgrades = (await bucket.requireSpider()).upgrades;
           return {
             summary: upgrades.map((upgrade) =>
               `${upgrade.id}  ${upgrade.state}${upgrade.source ? `  ${upgrade.source}` : ""}  ${upgrade.title}  ${upgrade.file}`
@@ -964,15 +1051,15 @@ export async function run(argv: string[]): Promise<never> {
         const goal = text("goal") ?? Deno.env.get("OPENDAN_GOAL_ID");
         return await inSite("upgrade open", { write: true }, async ({ bucket, by }) => {
           let opened!: Upgrade;
-          await bucket.updateSite((site) => {
-            if (site.upgrades.some((upgrade) => upgrade.id === id)) {
+          await bucket.updateSpider((spider) => {
+            if (spider.upgrades.some((upgrade) => upgrade.id === id)) {
               throw new SiteError("invalid", `there is an upgrade request ${id} already: a new problem takes a new short name`);
             }
-            if (request.source && !site.sources.some((source) => source.id === request.source)) {
-              throw new SiteError("invalid", `the site has no source ${request.source}`);
+            if (request.source && !spider.sources.some((source) => source.id === request.source)) {
+              throw new SiteError("invalid", `the library has no source ${request.source}`);
             }
-            const goalId = goal ?? site.maintainer?.goal_id;
-            if (!goalId) throw new SiteError("invalid", "which Goal asks? pass --goal <goal_id> (the site has no maintainer)");
+            const goalId = goal ?? spider.maintainer?.goal_id;
+            if (!goalId) throw new SiteError("invalid", "which Goal asks? pass --goal <goal_id> (the library has no maintainer)");
             opened = {
               id,
               ...(request.source ? { source: request.source } : {}),
@@ -983,10 +1070,10 @@ export async function run(argv: string[]): Promise<never> {
               opened_at: Date.now(),
               state: "open",
             };
-            site.upgrades.push(opened);
-            const settled = site.upgrades.filter((upgrade) => upgrade.state === "closed" || upgrade.state === "dismissed");
-            for (const old of settled.slice(0, Math.max(0, site.upgrades.length - MAX_UPGRADES))) {
-              site.upgrades.splice(site.upgrades.indexOf(old), 1);
+            spider.upgrades.push(opened);
+            const settled = spider.upgrades.filter((upgrade) => upgrade.state === "closed" || upgrade.state === "dismissed");
+            for (const old of settled.slice(0, Math.max(0, spider.upgrades.length - MAX_UPGRADES))) {
+              spider.upgrades.splice(spider.upgrades.indexOf(old), 1);
             }
           }, by);
           return { summary: `opened the upgrade request ${id}: ${opened.title}`, detail: opened };
@@ -995,8 +1082,8 @@ export async function run(argv: string[]): Promise<never> {
       if ((action === "close" || action === "dismiss") && args.length === 2) {
         return await inSite(`upgrade ${action}`, { write: true }, async ({ bucket, by }) => {
           let decided!: Upgrade;
-          await bucket.updateSite((site) => {
-            decided = decideUpgrade(site, id, action === "close" ? "closed" : "dismissed");
+          await bucket.updateSpider((spider) => {
+            decided = decideUpgrade(spider, id, action === "close" ? "closed" : "dismissed");
           }, by);
           return { summary: `the upgrade request ${id} is ${decided.state}`, detail: decided };
         });
@@ -1005,85 +1092,6 @@ export async function run(argv: string[]): Promise<never> {
         "expected: site upgrade open <id> --title .. --summary .. --file <path> [--source <id>] | close <id> | dismiss <id> | list",
       );
       break;
-    }
-    case "events": {
-      const [action, file] = args;
-      if (action === "get" && args.length === 1) {
-        const out = text("out");
-        return await inSite("events get", {}, async ({ bucket }) => {
-          const events = await bucket.events() ?? emptyEvents();
-          if (!out) return { summary: JSON.stringify(events, null, 2), detail: events };
-          await Deno.writeTextFile(out, `${JSON.stringify(events, null, 2)}\n`);
-          const path = await Deno.realPath(out);
-          return {
-            summary: `wrote events.json (${events.events.length} event(s)) to ${path}; site events put ${out} writes it back`,
-            detail: { file: path, events: events.events.length },
-          };
-        });
-      }
-      if (action === "put" && args.length === 2) {
-        return await inSite("events put", { write: true }, async ({ bucket }) => {
-          let events: unknown;
-          try {
-            events = JSON.parse(await Deno.readTextFile(file));
-          } catch (err) {
-            if (err instanceof SyntaxError) throw new SiteError("invalid", `${file} is not JSON: ${err.message}`);
-            throw err;
-          }
-          const complete = await bucket.completeEvents(events);
-          await bucket.writeEvents(complete);
-          return { summary: `events.json has ${complete.events.length} event(s)`, detail: { events: complete.events.length } };
-        });
-      }
-      usage("expected: site events get [--out <file>] | put <file>");
-      break;
-    }
-    case "supplement": {
-      if (args[0] !== "put" || args.length !== 2) usage("expected: site supplement put <file> --event <id> --adds ..");
-      const event = need("event");
-      const adds = need("adds");
-      return await inSite("supplement put", { write: true }, async ({ runtime, bucket }) => {
-        let raw: RawArticle;
-        try {
-          raw = JSON.parse(await Deno.readTextFile(args[1]));
-        } catch (err) {
-          if (err instanceof SyntaxError) throw new SiteError("invalid", `${args[1]} is not JSON: ${err.message}`);
-          throw err;
-        }
-        const site = await bucket.requireSite();
-        const cache = await Deno.makeTempDir({ prefix: "site-supplement-" });
-        try {
-          const translation = flags.get("no-translate") === true ? null : translatorFor(runtime, site, cache);
-          const put = await putSupplement({
-            bucket,
-            site,
-            raw,
-            event,
-            adds,
-            net: new Net(),
-            translator: translation?.translator ?? null,
-            resize: await findResize(),
-            log,
-          });
-          return {
-            summary:
-              `stored the supplement ${put.article.id} (/?a=${put.article.id}) for ${event}: ${put.article.title.t} — ${put.article.blocks.length} block(s), ${put.images} image(s), ${
-                translation?.model.tokens ?? 0
-              } model token(s)`,
-            detail: {
-              id: put.article.id,
-              route: `a=${put.article.id}`,
-              event,
-              rev: put.article.rev,
-              images: put.images,
-              tokens: translation?.model.tokens ?? 0,
-              model: translation?.model.model ?? null,
-            },
-          };
-        } finally {
-          await Deno.remove(cache, { recursive: true }).catch(() => {});
-        }
-      });
     }
     case "reading": {
       expect(0, "reading [--days 7] | reading --compact");
@@ -1146,6 +1154,61 @@ export async function run(argv: string[]): Promise<never> {
       }
       const shown = describeVisits({ enabled: answer.enabled !== false, visits: answer.visits ?? [] }, days);
       done("visits", shown.summary, shown.detail);
+      break;
+    }
+    case "hs-sources":
+      expect(0, "hs-sources [--json]");
+      return await hsSources();
+    case "rules": {
+      const [action, ...rest] = args;
+      if (action === "ls" && rest.length === 0) {
+        const list = text("list");
+        return await inSite("rules ls", {}, async ({ runtime }) => {
+          const rules = await homestationOf(runtime).rules.list(list);
+          return {
+            summary: rules.map(describeRule).join("\n") || `HomeStation has no rule${list ? ` for ${list}` : ""}`,
+            detail: { rules },
+          };
+        });
+      }
+      if ((action === "put" || action === "test") && rest.length === 1) {
+        let rule: Rule;
+        try {
+          rule = await ruleFrom(rest[0]);
+        } catch (err) {
+          bail(err);
+        }
+        return await inSite(`rules ${action}`, {}, async ({ runtime }) => {
+          const rules = homestationOf(runtime).rules;
+          if (action === "test") {
+            const tested = await rules.test(rule);
+            return { summary: describeRuleTest(tested), detail: tested };
+          }
+          const put = await rules.put({ ...rule, by: "agent" });
+          return { summary: `${describeRule(put.rule)}; it took in ${put.backfilled} object(s) now`, detail: put };
+        });
+      }
+      if (action === "rm" && rest.length === 1) {
+        return await inSite("rules rm", {}, async ({ runtime }) => {
+          const removed = await homestationOf(runtime).rules.delete(rest[0]);
+          return {
+            summary: removed ? `the rule ${rest[0]} is gone; what it took in stays where it is` : `HomeStation has no rule ${rest[0]}`,
+            detail: { id: rest[0], removed },
+          };
+        });
+      }
+      if (action === "feed" && rest.length === 1) {
+        return await inSite("rules feed", {}, async ({ runtime }) => {
+          const fed = await feedRule(homestationOf(runtime), rest[0]);
+          return {
+            summary: fed.existed
+              ? `${describeRule(fed.rule)}: it sends ${rest[0]} to the default Feed already; nothing was changed`
+              : `${describeRule(fed.rule)}: ${rest[0]} goes to the default Feed; it took in ${fed.backfilled} object(s) now`,
+            detail: fed,
+          };
+        });
+      }
+      usage("expected: site rules ls [--list feed|th-<id>] | put <file|-> | test <file|-> | rm <id> | feed <source>");
       break;
     }
     default:

@@ -109,6 +109,7 @@ if (j && j.failures >= 3 && state?.told !== j.last_run.run_id) {
 - A model step (`xllm …`) is paid from the goal's budget: `OPENDAN_MODEL_BUDGET` is what is left of it, `0` refuses the call; do the rest of the work without it and end with `"kind": "budget"`.
 - It tells nobody anything: what the user has to know the check sends (`notify`), or you do.
 - Every `put` is a new version; `goal job rollback <job_id>` goes back, `disable` stops it. Repair the source in the workspace first, then `put` again.
+- Another goal of this agent may run one of your jobs now, and you one of theirs: `goal job run <job_id> --goal <its goal_id>`. Only running: putting, disabling, rolling back or removing another goal's job is refused.
 
 ## Patterns
 

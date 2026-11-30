@@ -197,3 +197,56 @@ test('Agent detail opens an explicit read-only owner view in a desktop window', 
   await hub.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
   await expect(hub.getByRole('dialog')).toHaveCount(0)
 })
+
+test('Agent detail shows the main Agent and makes another one main', async ({ page }) => {
+  await page.addInitScript(() => {
+    const agent = (id: string, name: string, display: string, createdAt: number) => ({
+      agent_id: `${id}.alice`,
+      agent_did: `did:bns:${id}.alice`,
+      owner_user_id: 'alice',
+      owner_did: 'did:bns:alice',
+      permission_mode: 'read_write',
+      name,
+      profile: { display_name: display },
+      settings: {
+        enabled: true, auto_start: true, allow_other_users: false, allow_group: false, role_supplement: '',
+        template_auto_update: true, desktop_entry: null, homestation: true, auto_share_results: true, msg_tunnels: [],
+      },
+      bot_token: null,
+      template: { template_id: 'bundled:jarvis', source: 'bundled', app_did: 'did:bns:jarvis', version: '0.7.0', loaded_version: '0.7.0' },
+      install: {
+        agent_id: `${id}.alice`, agent_did: `did:bns:${id}.alice`, owner_user_id: 'alice',
+        state: 'ready', step: 'done', tunnel_state: 'none', created_at: createdAt, updated_at: createdAt,
+      },
+      idempotency_key: `seed-${id}`,
+      fail_steps: [],
+      step_started_at: 0,
+      installed: true,
+    })
+    localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({
+      agents: [agent('helper', 'helper', 'Helper', 200), agent('assistant', 'assistant', 'BuckyOS Assistant', 100)],
+    }))
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/?scenario=normal')
+  await page.getByTestId('desktop-app-users-agents').click()
+  const win = page.getByTestId('window-users-agents')
+  await win.getByText('BuckyOS Assistant', { exact: true }).click()
+  const detail = win.getByTestId('agent-detail')
+  await expect(detail).toHaveAttribute('data-agent-id', 'assistant.alice')
+  await expect(detail.getByTestId('agent-main-badge')).toHaveText('Main Agent')
+  await expect(detail.getByTestId('agent-main-state')).toHaveText('This is the main Agent: it was created first.')
+  await expect(detail.getByTestId('agent-set-main')).toHaveCount(0)
+
+  await win.getByText('Helper', { exact: true }).click()
+  await expect(detail).toHaveAttribute('data-agent-id', 'helper.alice')
+  await expect(detail.getByTestId('agent-main-badge')).toHaveCount(0)
+  await expect(detail.getByTestId('agent-main-state')).toHaveText('The main Agent is BuckyOS Assistant.')
+  await detail.getByTestId('agent-set-main').click()
+  await expect(detail.getByTestId('agent-main-badge')).toBeVisible()
+  await expect(detail.getByTestId('agent-main-state')).toHaveText('This is the main Agent.')
+
+  await win.getByText('BuckyOS Assistant', { exact: true }).click()
+  await expect(detail.getByTestId('agent-main-state')).toHaveText('The main Agent is Helper.')
+  await expect(detail.getByTestId('agent-set-main')).toBeVisible()
+})

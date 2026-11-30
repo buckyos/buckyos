@@ -1,5 +1,5 @@
 /* The App's frame, designed for a phone: the Agent and the mode on top, the address under them, the stage (the
- * personal site of home mode, the screen, or the conversation), and the strip that says who operates. On a desktop
+ * reading of home mode, the screen, or the conversation), and the strip that says who operates. On a desktop
  * the top is one row — the Agent, the address, the mode, the tabs, the menu — unless the window is too narrow for
  * it. Before that: choosing one of the user's own Agents (D10). */
 

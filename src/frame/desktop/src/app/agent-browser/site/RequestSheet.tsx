@@ -6,7 +6,7 @@ import { useAgentBrowser } from '../store/context'
 import { useSiteController } from './useSite'
 
 /**
- * What the owner confirms before the Agent is asked about a page: adding its website to the personal site (`add`), or
+ * What the owner confirms before the Agent is asked about a page: adding its website as a reading source (`add`), or
  * tidying this one page (`tidy`) — which page, and one line the owner may add for the Agent.
  */
 export function RequestSheet({ kind, url, title, onClose }: { kind: 'add' | 'tidy'; url: string; title: string; onClose: () => void }) {
@@ -33,7 +33,7 @@ export function RequestSheet({ kind, url, title, onClose }: { kind: 'add' | 'tid
     >
       <p className="ab-dialog-message">
         {kind === 'add'
-          ? t('agentBrowser.site.add.body', '{{name}} collects this website into your reading site and keeps it up to date. Getting it ready takes a few minutes; you can go on reading meanwhile.', { name })
+          ? t('agentBrowser.site.add.bodySource', '{{name}} collects this website as one of your sources and keeps it up to date: its articles go to your HomeStation and to the gardens you choose. Getting it ready takes a few minutes; you can go on reading meanwhile.', { name })
           : t('agentBrowser.site.tidy.body', '{{name}} makes a version of this one page that is easy to read on your phone. It shows in Home when it is done; the website is not added to your reading.', { name })}
       </p>
       <p className="ab-page-ref" data-testid={`ab-${kind}-page`}>

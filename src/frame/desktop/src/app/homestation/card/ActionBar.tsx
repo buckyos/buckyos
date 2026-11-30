@@ -12,7 +12,7 @@ function repostBlockedText(t: (key: string, fallback: string) => string, reason:
     case 'restricted':
       return t('homestation.repost.blockedRestricted', 'Posts with a restricted audience can’t be reposted or quoted.')
     case 'private_capture':
-      return t('homestation.repost.blockedCapture', 'This is your private capture. Use “Share to my homepage” instead.')
+      return t('homestation.menu.alreadyShared', 'Already shared to your homepage')
     case 'withdrawn':
       return t('homestation.repost.blockedWithdrawn', 'The author withdrew this post.')
     default:
@@ -30,7 +30,9 @@ export function ActionBar({ view, onComment, showScope = true }: { view: CardVie
   const liked = personal.like.on
   const reposted = personal.repost.on
   const repostCount = (stats?.reposts ?? 0) + (stats?.quotes ?? 0)
-  const blockedText = view.canRepost ? undefined : repostBlockedText(t, view.repostBlockedReason)
+  // A private capture is shared only as a quote repost (K11): the button goes straight to it.
+  const quoteShare = view.repostBlockedReason === 'private_capture' && !view.sharedAs
+  const blockedText = view.canRepost ? undefined : quoteShare ? t('homestation.menu.quoteShare', 'Quote repost to my homepage') : repostBlockedText(t, view.repostBlockedReason)
   const stop = (event: React.MouseEvent) => event.stopPropagation()
 
   return (
@@ -58,8 +60,8 @@ export function ActionBar({ view, onComment, showScope = true }: { view: CardVie
           className="hs-icon-btn"
           aria-pressed={reposted}
           aria-label={reposted ? t('homestation.repost.reposted', 'Reposted') : t('homestation.repost.label', 'Repost')}
-          disabled={!view.canRepost && !reposted}
-          onClick={event => setRepostAnchor(repostAnchor ? null : event.currentTarget)}
+          disabled={!view.canRepost && !reposted && !quoteShare}
+          onClick={event => (quoteShare ? void actions.shareCapture(view) : setRepostAnchor(repostAnchor ? null : event.currentTarget))}
           data-testid="hs-repost"
         >
           <Repeat2 size={18} />

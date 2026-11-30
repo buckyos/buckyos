@@ -8,7 +8,7 @@
 {"www":{"protocol":"http","inner_port":3000,"required":true,"expose":{"route":{"type":"web"},"scope":"","allow_guest":false}}}
 ```
 
-  Anonymous visitors receive 302 to login. Expose a dedicated port with `{"type":"port","preferred_port":3000}`. Container `BUCKYOS_SERVICE_PORT` is inner_port for www or sole service; native preinstalled script Apps on Lite receive instance port instead. All service instance ports are in `app_instance_config.service_ports_config`. See `src/apps/sys_test/main.ts` (`listenAddress()`).
+  Anonymous visitors receive 302 to login. Expose a dedicated port with `{"type":"port","preferred_port":3000}`. Container `BUCKYOS_SERVICE_PORT` is inner_port for www or sole service; native script Apps on Lite (preinstalled or the user's own) receive instance port instead. All service instance ports are in `app_instance_config.service_ports_config`. See `src/apps/sys_test/main.ts` (`listenAddress()`).
 - Remaining service tips include data/local_cache/external_mount_points (`mount_point_name,access,reason`), `instance_volume {mode,quota_mib,ephemeral_contents}`, rdb_instances, buckets, bash_envs, runtime_caps, container_param and start_param. See `validateServiceConfigTips` in mounted `cli/modules/pikg_protocol.ts`. Storage requirements and lifecycle are in this skill's storage reference.
 - `pikg.json` example (paths relative to `dapp_meta/`):
 

@@ -1,6 +1,6 @@
-/* The maintenance Goal of the personal site: what it is for, its jobs (the scripts that sync each website: when each
- * last ran and runs next) and its recent changes, with the Goal itself one press away — the system's Goal
- * conversation, where the owner reads what it did and says something to it. */
+/* The maintenance Goal of the sources: what it is for, its jobs (the scripts that sync each website: when each last
+ * ran and runs next) and its recent changes, with the Goal itself one press away — the system's Goal conversation,
+ * where the owner reads what it did and says something to it. */
 
 import { ChevronRight, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -34,10 +34,10 @@ export function GoalTab() {
   const { t, locale } = useI18n()
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
   const talks = useAgentBrowser((snapshot) => snapshot.conversations === 'ready')
-  const site = useSite((snapshot) => snapshot.site)
+  const spider = useSite((snapshot) => snapshot.spider)
   const jobs = useSite((snapshot) => snapshot.jobs)
-  const goalId = site?.maintainer?.goal_id ?? ''
-  const mine = maintainedBy(site, agent) === 'this'
+  const goalId = spider?.maintainer?.goal_id ?? ''
+  const mine = maintainedBy(spider, agent) === 'this'
   const [goal, setGoal] = useState<Goal | null | undefined>(undefined)
   const [changes, setChanges] = useState<GoalChange[] | null>(null)
   const [conversation, setConversation] = useState(false)
@@ -77,7 +77,7 @@ export function GoalTab() {
             <span className="ab-list-title">{goal?.title ?? t('agentBrowser.manage.goal.loading', 'Reading the Goal…')}</span>
             {goal ? <span className="ab-list-detail ab-goal-status"><GoalStatusLabel goal={goal} switchedOff={false} /></span> : null}
             {goal ? <span className="ab-list-detail ab-goal-objective">{goal.objective}</span> : null}
-            <span className="ab-list-detail">{t('agentBrowser.manage.goal.hint', 'Open it to read what {{name}} did for the site, and to tell it what should change.', { name: agent.name })}</span>
+            <span className="ab-list-detail">{t('agentBrowser.manage.goal.hintSources', 'Open it to read what {{name}} did for your sources, and to tell it what should change.', { name: agent.name })}</span>
           </span>
           <ChevronRight size={18} aria-hidden />
         </button>

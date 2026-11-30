@@ -1,44 +1,40 @@
-// A personal site in its bucket `user/control-panel/<user>/reflow`: reading
-// and writing every key of Personal Site Protocol §2, and what is wrong with a
-// value that does not follow §3 / §4.1.
+// The Spider library in its bucket `user/homestation/<user>/spider`: reading
+// and writing every key of the Spider Library Protocol §2, and what is wrong
+// with a value that does not follow §3 / §4.1.
 
 import { contentTypeOf, errorCode, normalizeUrl, pageOf, rulesMatch } from "../reflow.ts";
 import { feedObjectProblems } from "./feed.ts";
 import {
   ARTICLE_SCHEMA,
   articleKey,
-  EVENTS_KEY,
-  EVENTS_SCHEMA,
   FEED_SCHEMA,
   feedKey,
   imageKey,
   markdownKey,
   READING_KEY,
-  SITE_KEY,
-  SITE_SCHEMA,
   SiteError,
   SOURCE_SCHEMA,
-  SUPPLEMENT_SOURCE,
+  SPIDER_KEY,
+  SPIDER_SCHEMA,
 } from "./types.ts";
 import type {
   Article,
   DisplayState,
-  Events,
   Feed,
   ReadRecord,
   Reading,
-  Site,
   SourceEntry,
   SourceKind,
   SourceNeeds,
+  Spider,
 } from "./types.ts";
 
 export const IMMUTABLE = "public, max-age=31536000, immutable";
 export const MAX_TOPICS = 16;
 export const MAX_FEED_ITEMS = 100;
 export const MAX_UPGRADES = 50;
-export const MAX_EVENTS = 200;
-const SITE_WRITE_TRIES = 3;
+export const MAX_GARDENS = 32;
+const SPIDER_WRITE_TRIES = 3;
 const EXPIRY_MS = 181 * 86_400_000;
 
 /**
@@ -48,7 +44,7 @@ const EXPIRY_MS = 181 * 86_400_000;
  */
 export const expiryOf = (fetchedAt: number) => fetchedAt + EXPIRY_MS;
 
-/** The part of the websdk `BucketClient` a site uses. */
+/** The part of the websdk `BucketClient` the library uses. */
 export interface SiteStore {
   listObjects(
     bucketId: string,
@@ -98,20 +94,33 @@ export async function articleAddress(input: string): Promise<{ url: string; id: 
 }
 
 /** The first source whose match rules take `url`. */
-export function sourceOfUrl(site: Site, url: string): SourceEntry | null {
+export function sourceOfUrl(spider: Spider, url: string): SourceEntry | null {
   let address;
   try {
     address = normalizeUrl(url);
   } catch {
     return null;
   }
-  return site.sources.find((source) => rulesMatch(source.match, address)) ?? null;
+  return spider.sources.find((source) => rulesMatch(source.match, address)) ?? null;
 }
 
-/** What a source shows as (§3.1): composed from site.json, its upgrades and its feed. */
-export function displayState(site: Site, source: SourceEntry, feed: Feed | null): DisplayState {
+/**
+ * An AppInstanceId: `<app id>@<user>`, the AppId being the AppDID as a host name
+ * (`did:bns:garden-news.alice` is `garden-news.alice.bns.did`; buckyos-api `app_identity.rs`).
+ */
+export function isAppInstanceId(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const at = value.lastIndexOf("@");
+  const [app, user] = [value.slice(0, at), value.slice(at + 1)];
+  return at > 0 && app.length <= 253 && app.includes(".") &&
+    app.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+    /^[a-z0-9._-]{1,64}$/.test(user);
+}
+
+/** What a source shows as (§3.1): composed from spider.json, its upgrades and its feed. */
+export function displayState(spider: Spider, source: SourceEntry, feed: Feed | null): DisplayState {
   if (source.state === "paused") return "paused";
-  if (site.upgrades.some((upgrade) => upgrade.state === "open" && upgrade.source === source.id)) {
+  if (spider.upgrades.some((upgrade) => upgrade.state === "open" && upgrade.source === source.id)) {
     return "needs_upgrade";
   }
   if (source.state === "preparing" || source.state === "failed") return source.state;
@@ -172,7 +181,7 @@ function matchProblems(match: unknown, at: string): string[] {
 const KINDS = ["news", "blog", "forum"];
 const NEEDS = ["http", "browser", "login"];
 
-// The fields source.json and a site's source entry share.
+// The fields source.json and a source entry of spider.json share.
 function sourceFieldProblems(value: Record<string, unknown>, at: string, optionalParams: boolean): string[] {
   const problems: string[] = [];
   const param = (name: string, ok: boolean) => {
@@ -247,34 +256,42 @@ function upgradeProblems(value: unknown, at: string): string[] {
   return problems;
 }
 
-/** What is wrong with a `_data/site.json`; empty when it is valid. */
-export function siteProblems(value: unknown): string[] {
-  if (!isRecord(value)) return ["site.json is not a JSON object"];
+function gardenProblems(value: unknown, sources: Set<string>): string[] {
+  if (!isRecord(value)) return ["gardens must map AppInstanceIds to grants"];
   const problems: string[] = [];
-  if (value.schema !== SITE_SCHEMA) problems.push(`schema must be "${SITE_SCHEMA}"`);
-  if (!isName(value.title)) problems.push("title must be text");
+  const ids = Object.keys(value);
+  if (ids.length > MAX_GARDENS) problems.push(`gardens has at most ${MAX_GARDENS} entries`);
+  for (const id of ids) {
+    const at = `gardens["${id}"]`;
+    const garden = value[id];
+    if (!isAppInstanceId(id)) problems.push(`${at}: the key must be an AppInstanceId, <app id>@<user>`);
+    if (!isRecord(garden)) {
+      problems.push(`${at} must be { title, sources, login, granted_at, granted_by }`);
+      continue;
+    }
+    if (!isName(garden.title)) problems.push(`${at}.title must be text`);
+    if (!texts(garden.sources)) {
+      problems.push(`${at}.sources must list source ids`);
+    } else {
+      for (const source of garden.sources as string[]) {
+        if (!sources.has(source)) problems.push(`${at}.sources: ${source} is not a source of the library`);
+      }
+    }
+    if (typeof garden.login !== "boolean") problems.push(`${at}.login must be true or false`);
+    if (!isMs(garden.granted_at)) problems.push(`${at}.granted_at must be a millisecond timestamp`);
+    if (!isName(garden.granted_by)) problems.push(`${at}.granted_by must say who granted it`);
+  }
+  return problems;
+}
+
+/** What is wrong with a `_data/spider.json`; empty when it is valid. */
+export function spiderProblems(value: unknown): string[] {
+  if (!isRecord(value)) return ["spider.json is not a JSON object"];
+  const problems: string[] = [];
+  if (value.schema !== SPIDER_SCHEMA) problems.push(`schema must be "${SPIDER_SCHEMA}"`);
   if (!isName(value.language)) problems.push("language must be a BCP 47 tag");
   if (!isText(value.owner_did) || !value.owner_did.startsWith("did:")) problems.push("owner_did must be a DID");
   if (!texts(value.topics, MAX_TOPICS)) problems.push(`topics must list at most ${MAX_TOPICS} distinct names`);
-
-  const template = value.template;
-  if (!isRecord(template) || !isText(template.version) || !/^t[1-9]\d*$/.test(template.version)) {
-    problems.push('template.version must be "t<n>"');
-  }
-  const params = isRecord(template) ? template.params : undefined;
-  if (!isRecord(params)) {
-    problems.push("template.params must be an object");
-  } else {
-    if (params.home_order !== undefined && !["time", "source", "events"].includes(params.home_order as string)) {
-      problems.push("template.params.home_order must be time | source | events");
-    }
-    if (params.per_column !== undefined && !intIn(params.per_column, 1, 100)) {
-      problems.push("template.params.per_column must be 1 to 100");
-    }
-    for (const list of ["hide_topics", "collapsed"]) {
-      if (params[list] !== undefined && !texts(params[list])) problems.push(`template.params.${list} must list names`);
-    }
-  }
 
   const ids = new Set<string>();
   if (!Array.isArray(value.sources)) {
@@ -286,15 +303,6 @@ export function siteProblems(value: unknown): string[] {
       if (isText(id)) {
         if (ids.has(id)) problems.push(`sources[${index}].id "${id}" is listed twice`);
         ids.add(id);
-      }
-    });
-  }
-  if (!Array.isArray(value.columns)) {
-    problems.push("columns must be a list");
-  } else {
-    value.columns.forEach((column, index) => {
-      if (!isRecord(column) || !isName(column.id) || !isName(column.title) || !texts(column.sources)) {
-        problems.push(`columns[${index}] must be { id, title, sources: [source ids] }`);
       }
     });
   }
@@ -313,6 +321,7 @@ export function siteProblems(value: unknown): string[] {
   if (maintainer !== null && !(isRecord(maintainer) && isName(maintainer.agent) && isName(maintainer.goal_id))) {
     problems.push("maintainer must be { agent, goal_id } or null");
   }
+  problems.push(...gardenProblems(value.gardens, ids));
   if (!isMs(value.updated_at)) problems.push("updated_at must be a millisecond timestamp");
   if (!isName(value.updated_by)) problems.push("updated_by must say who wrote it");
   return problems;
@@ -406,7 +415,7 @@ export function articleProblems(value: unknown): string[] {
   const problems: string[] = [];
   if (value.schema !== ARTICLE_SCHEMA) problems.push(`schema must be "${ARTICLE_SCHEMA}"`);
   if (!isArticleId(value.id)) problems.push("id must be 16 hex characters");
-  if (value.source !== SUPPLEMENT_SOURCE && !isSourceId(value.source)) problems.push("source must be a source id");
+  if (!isSourceId(value.source)) problems.push("source must be a source id");
   if (!isHttpUrl(value.url)) problems.push("url must be an http(s) URL");
   if (!isName(value.lang)) problems.push("lang must be a language tag");
   if (!isMsOrNull(value.published_at)) problems.push("published_at must be a timestamp or null");
@@ -451,79 +460,12 @@ export function articleProblems(value: unknown): string[] {
     problems.push("images must map cyfile ids to { key, w, h }");
   }
   if (value.thumb !== null && !isImageKey(value.thumb)) problems.push("thumb must be a _data/img/ key or null");
-  const supplement = value.supplement;
-  if (supplement !== null && !(isRecord(supplement) && isEventId(supplement.event) && isText(supplement.adds))) {
-    problems.push("supplement must be { event, adds } or null");
-  }
-  if ((value.source === SUPPLEMENT_SOURCE) !== (supplement !== null)) {
-    problems.push(`a supplement article, and only one, has the source "${SUPPLEMENT_SOURCE}"`);
-  }
   return problems;
 }
 
-/** events.json of a site that has none yet. */
-export function emptyEvents(): Events {
-  return { schema: EVENTS_SCHEMA, events: [], updated_at: 0 };
-}
-
-export function isEventId(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 48 && /^e-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
-}
-
-/**
- * What is wrong with a `_data/events.json`; empty when it is valid. `filled`
- * is false for what a writer hands to `site events put`: the `title`,
- * `source` and `at` of the entries are not asked of it.
- */
-export function eventsProblems(value: unknown, filled = true): string[] {
-  if (!isRecord(value)) return ["events.json is not a JSON object"];
-  const problems: string[] = [];
-  if (value.schema !== EVENTS_SCHEMA) problems.push(`schema must be "${EVENTS_SCHEMA}"`);
-  if (!Array.isArray(value.events) || value.events.length > MAX_EVENTS) {
-    problems.push(`events must list at most ${MAX_EVENTS} events`);
-  } else {
-    const ids = new Set<unknown>();
-    value.events.forEach((event, index) => {
-      const at = `events[${index}]`;
-      if (!isRecord(event)) {
-        problems.push(`${at} must be an object`);
-        return;
-      }
-      if (!isEventId(event.id)) problems.push(`${at}.id must be "e-" and a short name of a-z, 0-9 and "-", at most 48 characters`);
-      if (ids.has(event.id)) problems.push(`${at}.id "${event.id}" is listed twice`);
-      ids.add(event.id);
-      if (!isName(event.title) || !isText(event.summary)) problems.push(`${at}.title and summary must be text`);
-      const copied = (entry: Record<string, unknown>, source: boolean) =>
-        !filled ||
-        (isText(entry.title) && isMs(entry.at) &&
-          (!source || entry.source === SUPPLEMENT_SOURCE || isSourceId(entry.source)));
-      const articles = event.articles;
-      if (
-        !Array.isArray(articles) ||
-        !articles.every((a) => isRecord(a) && isArticleId(a.id) && isText(a.adds) && copied(a, true))
-      ) {
-        problems.push(`${at}.articles must list { id, adds${filled ? ", title, source, at" : ""} }`);
-      }
-      const supplements = event.supplements;
-      if (
-        !Array.isArray(supplements) ||
-        !supplements.every((s) =>
-          isRecord(s) && isArticleId(s.article) && isHttpUrl(s.source_url) && isText(s.adds) && copied(s, false)
-        )
-      ) {
-        problems.push(`${at}.supplements must list { article, source_url, adds${filled ? ", title, at" : ""} }`);
-      }
-      if (!isMs(event.updated_at)) problems.push(`${at}.updated_at must be a millisecond timestamp`);
-    });
-  }
-  if (!isMs(value.updated_at)) problems.push("updated_at must be a millisecond timestamp");
-  return problems;
-}
-
-/** One record a page reported to `POST /_read` (§3.6). */
+/** One reading record a garden page reported (§3.6). */
 export function isReadRecord(value: unknown): value is ReadRecord {
-  return isRecord(value) && isArticleId(value.article) &&
-    (value.source === SUPPLEMENT_SOURCE || isSourceId(value.source)) && isMs(value.opened_at) &&
+  return isRecord(value) && isArticleId(value.article) && isSourceId(value.source) && isMs(value.opened_at) &&
     isMs(value.dwell_ms) && intIn(value.max_scroll, 0, 100);
 }
 
@@ -535,7 +477,7 @@ export function invalid(what: string, problems: string[]): SiteError {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-/** One site: a store and the bucket the site is in. */
+/** The library: a store and the bucket it is in. */
 export class SiteBucket {
   constructor(readonly store: SiteStore, readonly bucketId: string) {}
 
@@ -635,37 +577,52 @@ export class SiteBucket {
     return names;
   }
 
-  async remove(key: string): Promise<void> {
+  /**
+   * Deletes a key. One the caller may not delete (an Agent has no delete right
+   * in the owner's buckets) is set to expire now instead, so the bucket drops it.
+   */
+  async remove(key: string, now: number = Date.now()): Promise<void> {
     try {
       await this.store.delete(this.bucketId, key);
+      return;
     } catch (err) {
-      if (errorCode(err) !== "no_such_key") throw err;
+      const code = errorCode(err);
+      if (code === "no_such_key") return;
+      if (code !== "permission_denied") throw err;
     }
-  }
-
-  // ── site.json ────────────────────────────────────────────────────────────
-
-  async site(): Promise<{ site: Site; etag: string | null } | null> {
-    const found = await this.readJson(SITE_KEY);
-    if (!found) return null;
-    const problems = siteProblems(found.value);
-    if (problems.length) throw invalid(`${SITE_KEY} in the bucket`, problems);
-    return { site: found.value as Site, etag: found.etag };
-  }
-
-  /** The site, or the failure that tells to make one. */
-  async requireSite(): Promise<Site> {
-    const found = await this.site();
-    if (!found) throw new SiteError("invalid", "there is no site yet: run `site init` first");
-    return found.site;
-  }
-
-  /** Writes the first site.json; `false` when the bucket has one already. */
-  async createSite(site: Site): Promise<boolean> {
-    const problems = siteProblems(site);
-    if (problems.length) throw invalid("the site", problems);
+    let found;
     try {
-      await this.write(SITE_KEY, json(site), { if_none_match: "*" });
+      found = await this.store.get(this.bucketId, key);
+    } catch (err) {
+      if (errorCode(err) === "no_such_key") return;
+      throw err;
+    }
+    if (found.obj_id) await this.store.put(this.bucketId, { key, obj_id: found.obj_id, expires_at: now });
+  }
+
+  // ── spider.json ──────────────────────────────────────────────────────────
+
+  async spider(): Promise<{ spider: Spider; etag: string | null } | null> {
+    const found = await this.readJson(SPIDER_KEY);
+    if (!found) return null;
+    const problems = spiderProblems(found.value);
+    if (problems.length) throw invalid(`${SPIDER_KEY} in the bucket`, problems);
+    return { spider: found.value as Spider, etag: found.etag };
+  }
+
+  /** The library, or the failure that tells to make one. */
+  async requireSpider(): Promise<Spider> {
+    const found = await this.spider();
+    if (!found) throw new SiteError("invalid", "there is no Spider library yet: run `site init` first");
+    return found.spider;
+  }
+
+  /** Writes the first spider.json; `false` when the bucket has one already. */
+  async createSpider(spider: Spider): Promise<boolean> {
+    const problems = spiderProblems(spider);
+    if (problems.length) throw invalid("spider.json", problems);
+    try {
+      await this.write(SPIDER_KEY, json(spider), { if_none_match: "*" });
       return true;
     } catch (err) {
       if (errorCode(err) === "precondition_failed") return false;
@@ -674,28 +631,28 @@ export class SiteBucket {
   }
 
   /**
-   * Changes site.json: `change` edits the site it is given, the result is
+   * Changes spider.json: `change` edits the library it is given, the result is
    * checked and written with If-Match; when somebody else wrote in between it
    * is read again and changed again, three times at most.
    */
-  async updateSite(change: (site: Site) => void, by: string, now: number = Date.now()): Promise<Site> {
+  async updateSpider(change: (spider: Spider) => void, by: string, now: number = Date.now()): Promise<Spider> {
     for (let attempt = 1;; attempt += 1) {
-      const found = await this.site();
-      if (!found) throw new SiteError("invalid", "there is no site yet: run `site init` first");
-      const site = found.site;
-      change(site);
-      site.updated_at = now;
-      site.updated_by = by;
-      const problems = siteProblems(site);
-      if (problems.length) throw invalid("the changed site.json", problems);
+      const found = await this.spider();
+      if (!found) throw new SiteError("invalid", "there is no Spider library yet: run `site init` first");
+      const spider = found.spider;
+      change(spider);
+      spider.updated_at = now;
+      spider.updated_by = by;
+      const problems = spiderProblems(spider);
+      if (problems.length) throw invalid("the changed spider.json", problems);
       try {
-        await this.write(SITE_KEY, json(site), found.etag ? { if_match: found.etag } : {});
-        return site;
+        await this.write(SPIDER_KEY, json(spider), found.etag ? { if_match: found.etag } : {});
+        return spider;
       } catch (err) {
         if (errorCode(err) !== "precondition_failed") throw err;
-        if (attempt === SITE_WRITE_TRIES) {
+        if (attempt === SPIDER_WRITE_TRIES) {
           throw Object.assign(
-            new Error(`${SITE_KEY} was changed by somebody else ${SITE_WRITE_TRIES} times in a row; try again`),
+            new Error(`${SPIDER_KEY} was changed by somebody else ${SPIDER_WRITE_TRIES} times in a row; try again`),
             { code: "precondition_failed" },
           );
         }
@@ -739,61 +696,6 @@ export class SiteBucket {
     const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
     const key = imageKey(hex, ext);
     return { key, object: await this.writeImmutable(key, bytes, expiryOf(fetchedAt)) };
-  }
-
-  events(): Promise<Events | null> {
-    return this.checked<Events>(EVENTS_KEY, eventsProblems);
-  }
-
-  async writeEvents(events: Events): Promise<void> {
-    const problems = eventsProblems(events);
-    if (problems.length) throw invalid("events.json", problems);
-    await this.write(EVENTS_KEY, json(events));
-  }
-
-  /**
-   * Checks what a writer gives as events.json and copies into every entry the
-   * `title`, `source` and `at` of its article: the event page orders and
-   * shows the entries by them without fetching each article. An entry whose
-   * article is not in the bucket is a problem of the input.
-   */
-  async completeEvents(value: unknown): Promise<Events> {
-    const problems = eventsProblems(value, false);
-    if (problems.length) throw invalid("events.json", problems);
-    const events = value as Events;
-    const articles = new Map<string, Article | null>();
-    const lookUp = async (id: string, at: string) => {
-      if (!articles.has(id)) articles.set(id, await this.article(id));
-      const article = articles.get(id);
-      if (!article) problems.push(`${at}: the article ${id} is not in the bucket`);
-      return article;
-    };
-    for (const [e, event] of events.events.entries()) {
-      for (const [n, entry] of event.articles.entries()) {
-        const article = await lookUp(entry.id, `events[${e}].articles[${n}]`);
-        if (!article) continue;
-        event.articles[n] = {
-          id: entry.id,
-          adds: entry.adds,
-          title: article.title.t,
-          source: article.source,
-          at: article.published_at ?? article.fetched_at,
-        };
-      }
-      for (const [n, entry] of event.supplements.entries()) {
-        const article = await lookUp(entry.article, `events[${e}].supplements[${n}]`);
-        if (!article) continue;
-        event.supplements[n] = {
-          article: entry.article,
-          source_url: entry.source_url,
-          adds: entry.adds,
-          title: article.title.t,
-          at: article.published_at ?? article.fetched_at,
-        };
-      }
-    }
-    if (problems.length) throw invalid("events.json", problems);
-    return events;
   }
 
   async reading(): Promise<Reading | null> {

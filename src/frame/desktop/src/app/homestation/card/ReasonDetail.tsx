@@ -5,7 +5,7 @@ export function ReasonDetail({ view }: { view: CardView }) {
   const { t } = useI18n()
   const reading = view.reading
   if (!reading) return <p className="text-sm">{t('homestation.reason.none', 'This item is not in your reading list.')}</p>
-  const refKind = (kind: string) => ({ source: t('homestation.reason.kindSource', 'Source'), topic: t('homestation.reason.kindTopic', 'Topic'), rule: t('homestation.reason.kindRule', 'Rule'), intent: t('homestation.reason.kindIntent', 'Subscription intent'), collector: t('homestation.reason.kindCollector', 'Collector') })[kind] ?? kind
+  const refKind = (kind: string) => ({ source: t('homestation.reason.kindSource', 'Source'), topic: t('homestation.reason.kindTopic', 'Topic'), rule: t('homestation.reason.kindRule', 'Rule'), collector: t('homestation.reason.kindCollector', 'Collector'), thread: t('homestation.threads.title', 'AI Thread') })[kind] ?? kind
   return (
     <div className="space-y-3 text-[13px] leading-5">
       <ul className="space-y-2">

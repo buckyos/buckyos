@@ -235,6 +235,7 @@ pub fn item_view(conn: &Conn, ctx: &ViewCtx, obj_id: &str, depth: u8) -> HsResul
         "contentType": content_type,
         "publisher": identity_view(ctx, &feed.publisher),
         "originalAuthor": feed.source.as_ref().and_then(|s| s.original_author.clone()),
+        "sourceName": feed.source.as_ref().and_then(|s| s.name.clone()),
         "capturedFrom": host,
         "isCapture": feed.source.is_some(),
         "isPrivateCapture": stored.local_only && feed.entry.is_none(),

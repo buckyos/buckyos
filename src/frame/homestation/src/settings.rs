@@ -77,6 +77,12 @@ pub struct UserSettings {
     /// `latest` or `last_position` (§9.2).
     pub reading_start: String,
     pub terms: Option<TermsAcceptance>,
+    /// AI Threads (`th-…`), each with its own reading list.
+    pub threads: Vec<crate::rules::Thread>,
+    /// Reading rules: mechanical conditions (plus an optional scan) putting Inbox objects in a list.
+    pub rules: Vec<crate::rules::ListRule>,
+    /// A quote-forward of a capture may carry its full text (K11), space in `published` permitting.
+    pub forward_full_text: bool,
 }
 
 impl Default for UserSettings {
@@ -109,6 +115,9 @@ impl Default for UserSettings {
             profile: Profile::default(),
             reading_start: "latest".into(),
             terms: None,
+            threads: Vec::new(),
+            rules: Vec::new(),
+            forward_full_text: true,
         }
     }
 }
@@ -139,6 +148,23 @@ impl Station {
                 f(&mut settings);
                 save(c, &settings)?;
                 Ok(settings)
+            })
+            .await?;
+        self.bump(&["prefs"]);
+        Ok(result)
+    }
+
+    /// Read, change and save the settings at once; nothing is saved when `f` fails.
+    pub async fn edit_settings<T: Send + 'static>(&self, f: impl FnOnce(&mut UserSettings) -> HsResult<T> + Send + 'static) -> HsResult<T> {
+        let result = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let mut settings = load(&tx)?;
+                let out = f(&mut settings)?;
+                save(&tx, &settings)?;
+                tx.commit()?;
+                Ok(out)
             })
             .await?;
         self.bump(&["prefs"]);

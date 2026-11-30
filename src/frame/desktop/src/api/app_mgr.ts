@@ -9,6 +9,7 @@ import {
 } from '../shared/controlPanel/apps.ts'
 import { shellChannel } from './channel.ts'
 import { callRpc, settle } from './rpc.ts'
+import { callControlPanel } from './user_mgr.ts'
 
 export type {
   AppId,
@@ -131,10 +132,11 @@ export const fetchAppDetails = async (
   })
 }
 
+/** The App's availability policy (owner or admin); the mock runtime answers it from its control panel. */
 export const fetchAppAvailability = async (
   appInstanceId: string,
 ): Promise<{ data: AppAvailabilityPolicy | null; error: unknown }> =>
-  callRpc<AppAvailabilityPolicy>('apps.availability.get', {
+  callControlPanel<AppAvailabilityPolicy>('apps.availability.get', {
     app_instance_id: appInstanceId,
   })
 
@@ -147,7 +149,7 @@ export const setAppAvailability = async (
   groupRules: AvailabilityGroupRule[],
   userRules: AvailabilityUserRule[],
 ): Promise<{ data: AppAvailabilityPolicy | null; error: unknown }> =>
-  callRpc<AppAvailabilityPolicy>('apps.availability.set', {
+  callControlPanel<AppAvailabilityPolicy>('apps.availability.set', {
     app_instance_id: appInstanceId,
     expected_revision: expectedRevision,
     group_rules: groupRules,

@@ -5,6 +5,7 @@
 > **v0.2 变更**：一个服务进程服务 Zone 的所有用户（每人独立的发表流、投递入口与数据库），协议路径改为 `/home/<用户名>/...`；新增 DID 查询、Zone 汇总列表、默认发表流、门户 kRPC（`portal.*`）与 Zone 托管签名；删除“每 Zone 只为 owner 发表、同 Zone 用户不派生关注”的旧限制。
 > **2026-10-26**：存储改为 RDB Instance + 应用对象桶（Named Bucket 迁移 P1-3 / P2-2 / P3-2）：所有用户与 Zone 汇总列表共用一个 rdb_mgr 实例 `homestation-main`（`owner` 列隔离）；发表的版本与附件绑定在 `user/homestation/<user>/{entries,published}`，预取在 `following-entries` / `following`（ambient），上传与抓取在 `scratch`（temp 7 天）；删除自管 pin（`retention.rs`、`homestation:<entry>`）与单机 `chunks/` 目录，单机与测试用独立 nfs-server。格式见《HomeStation Durable Data Schema》（§6）。
 > **2026-11-29**（HomeStation UI 改进，`notepads/homestation-ui-improve-todo.md`）：Feed Object 增加 `mentions {dids}` 与 `content.user_status`，标签按 `person:` / `place:` 前缀分维度、按维度限数；长文改为包裹一个 `cydir`（`index.md` + `images/`）；`entry.edit` 接受完整输入并可选择不公开历史（§5.8）；草稿与定时发送（`drafts.*`，§5.9）；@ 提及与“提到我的”（§5.10）；自己的正文、转发、引用转发进入自己的待读列表（推翻 v0.6 的“不进待读”，§5.2）；关注内容撤回后删除本地副本（§5.11）；许可同意记录（`terms.accept`）；链接预览取回 `og:image` 作封面。
+> **2026-11-29**（Spider 与秘密花园分离，`notepads/spider-garden-split-todo.md`）：Agent 可带 `home` 代主人调用一组方法（§4）；Spider 的抓取经 `capture.put` 进 Inbox（§5.6）；待读列表按 `list` 分开，筛选规则与 AI Thread（`rules.*`、`threads.*`，§5.13）；Inbox 扫描、关联与事件（`scan.*`、`relations.put`、`events.put`，§5.14）；Spider 库的桶 `spider`；花园读取接口 `/home/<user>/garden/<AppInstanceId>/…`（§3.6）；私人抓取的分享改为引用转发（`publish.share_capture {capture_id, text, full?, audience?}`、`publish.share_target`，§5.6），Feed Object 的 `source` 增加 `name`；删除来源页的自然语言订阅（Describe）、`channel` 来源与 `intents` 表。schema 4。
 > **2026-10-17**：关系改读 Message Center 的 `friend_state` 与用户 tag（`Contact.groups` 已删除）；主动关注写回 `homestation.following` tag；好友同步由联系人变更事件驱动，不再每小时轮询；`sources.resolve {kind: follow}` 只接受 DID（§5.5）。
 > **文档定位**：《BuckyOS HomeStation 架构设计》v0.7 的首版实现说明，面向实现与联调团队。记录线格式、跨节点接口、Owner kRPC、持久数据、运行方式与验证方法，以及对架构 §21 待定项采取的实现选择。
 > **代码**：`src/frame/homestation`（crate `homestation`）；Desktop 前端在 `src/frame/desktop/src/app/homestation`。
@@ -24,10 +25,13 @@
 | Social Ingress | `ingress.rs` | CYFS dispatch 接收、准入、幂等；Push 与 Pull 共用的入库与 Head 合并 |
 | Delivery | `delivery.rs` | 发件箱、dispatch 发送、结果分层、重试 |
 | Pull | `pull.rs` | 关注对象的变化同步、按 ObjId 取对象与 chunk、远端入口解析、收录者冷启动 |
-| Subscription / Source Manager | `sources.rs` | Follow / URL / 自然语言来源，关注声明，好友派生关注 |
+| Subscription / Source Manager | `sources.rs` | Follow / URL 来源，关注声明，好友派生关注 |
 | Spider Runtime | `spider.rs` | RSS / Atom 与网页链接卡片、快照 |
 | Evaluation Service | `evaluation.rs` | 身份 / 内容按需评价、路径绑定、人工修正、变化通知、共享 |
 | Selection / Reading List | `selection.rs`、`resources.rs` | 有效标签与过滤、不看规则、打分、资源准备、待读列表、关注补看 |
+| 筛选规则与 AI Thread | `rules.rs` | 待读列表的规则（机械条件 + 可选扫描）、匹配与回填、Thread、推荐向导 |
+| Inbox 扫描与关联 | `scan.rs` | 扫描待办、扫描结论、对象间关系、事件 |
+| 花园读取接口 | `garden.rs` | `/home/<user>/garden/<AppInstanceId>/…`：花园 App 读 Spider 库，App 可用性与来源授权、跨域、阅读上报（§3.6） |
 | Comment Sync / Index | `comments.rs`、`interact.rs` | 评论与特殊评论、多维护者视图、统计、讨论追踪 |
 | Local Feedback / Receipt | `feedback.rs` | 临时行为事件、消费约定与证明 |
 | Web UI 支撑 | `projection.rs`、`api.rs`、`http.rs` | UI 投影、Owner kRPC、HTTP 路由 |
@@ -61,7 +65,7 @@ Zone 的 Agent 也是发表者（2026-10-23）：`users/<owner>/agents/<agent_id
 
 ### 2.2 Feed Object（`cyfeed`）
 
-字段沿用架构 E01–E13：`kind`、`comment_type`（`text`/`like`/`dislike`/`bookmark`/`repost`/`quote`）、`publisher`、`iat`（Unix 秒）、`nonce`、`entry`、`content`（`type`、`text`、`title`、`summary`、`cover`、`media[{object, alt}]`、`user_status{preset?, text?}`）、`wraps`、`references[{relation, object_id}]`、`tags`、`source{kind, original_url, original_author, captured_at_ms}`、`link`、`publication_category`（`work`/`product`）、`base_on`、`mentions{dids}`。
+字段沿用架构 E01–E13：`kind`、`comment_type`（`text`/`like`/`dislike`/`bookmark`/`repost`/`quote`）、`publisher`、`iat`（Unix 秒）、`nonce`、`entry`、`content`（`type`、`text`、`title`、`summary`、`cover`、`media[{object, alt}]`、`user_status{preset?, text?}`）、`wraps`、`references[{relation, object_id}]`、`tags`、`source{kind, original_url, original_author, name, captured_at_ms}`（`name`：抓取来源的显示名，引用转发的卡片用，1–120 字）、`link`、`publication_category`（`work`/`product`）、`base_on`、`mentions{dids}`。
 
 - **标签维度**：`person:<名字>`、`place:<地名>` 是人物、地点标签，其余是话题。人物不要求是 HomeStation 用户；要通知某个有 DID 的人用 `mentions`，两者不混用。
 - **`mentions {dids}`**：这条发表 @ 的人（结构同 MsgObject 的 `MsgMentions`，没有 `all`），通知只看这个字段，不从正文里的 `@` 文字推断。
@@ -150,6 +154,7 @@ Zone 级：
 | `GET /home/<user>/comments?target=<ObjId>[&type=]` | 作者视图（目标是该用户的版本）或收录者视图（收录模式） |
 | `GET /home/<user>/profile` | 门户资料：DID、用户名、名称、简介、`avatar`（Message Center 中本人联系人的公开头像，可无）、发表流 / 投递入口、关注者数、作品精选（按读者过滤） |
 | `GET /home/<user>/index/recent?since=&limit=` | 收录者最近收到的公开发表（冷启动） |
+| `GET\|POST\|OPTIONS /home/<user>/garden/<AppInstanceId>/…` | 花园读取接口（§3.6） |
 | `PUT /home/<user>/inbox` | CYFS dispatch 投递（§3.4） |
 | `GET /home/<user>/inbox?dispatch-status=<ObjId>` | dispatch 状态查询：要求认证，只回答投递方和 owner，其他人一律 `unknown-dispatch` |
 
@@ -196,11 +201,44 @@ Push 对象（§13.1）：
 
 每个入口只保留已验证的最高 seq；更低 seq 无论何时到达都忽略（A23）；同 seq 不同内容记录 `conflict_obj_id`，冲突期间该条目不计入互动统计，UI 显示 `conflict`（A30）；签发更高 seq 即消解。Head 可以由任何持有者转交（A50）。对象内容可以淘汰，入口的 Head 保留在 `heads` 表。
 
+### 3.6 花园读取接口（2026-11-29，TODO §3.4、§3.12 K10）
+
+花园 App 读主人 Spider 库（桶 `spider`，Personal Site Protocol §2）的唯一途径，`garden.rs`。基址 `/home/<user>/garden/<AppInstanceId>/`，`@` 原样或 `%40`。
+
+| 方法、路径 | 内容 |
+| --- | --- |
+| `GET sources.json` | `{schema: "buckyos.garden.sources/1", title, language, reading, sources: [{id, title, home_url, lang, kind, state, checked_at}], updated_at}`。只列这位访客能读的已授权来源；`title` 取授权里的，空时是 app id；`state` 按 PSP §3.1 合成（`paused` → 开着的升级请求 `needs_upgrade` → `preparing`/`failed` 照原样 → `feed` 的 `status.state`，没有 `feed` 是 `preparing`）；`checked_at` 取 `feed` 的 `status.checked_at`；`reading` 只对主人是 `spider.json` 的 `reading.enabled`，别人是 `false`；`updated_at` 是 `spider.json` 与这些 `feed` 的最大值 |
+| `GET feed/<source>.json` | PSP §3.2 原样，`items[].image` 改写 |
+| `GET a/<article>.json` | PSP §3.3 原样，`blocks[].src`、`thumb`、`images{}.key` 改写；文章的 `source` 不可读时 404 |
+| `GET img/<sha256>.<ext>` | 图片字节。这个花园有一个这位访客能读的来源就给（文件名是内容哈希，已知风险）；`Cache-Control: private, max-age=31536000, immutable`，ETag 是 ObjId，`nosniff` |
+| `GET events.json` | `{schema: "buckyos.garden.events/1", events: [{id, title, summary, articles: [{id: <article>, adds, title, source, at}], updated_at}], updated_at}`：HomeStation 的事件（§5.14），成员按候选的 Spider 路径换成文章 id，只留可读来源的；`title` 取对象标题，`at` 是抓取时刻（`iat` 毫秒）；没有文章的事件不出现；新的在前 |
+| `POST _read` | 只收主人的会话。正文按 PSP §3.6 整批校验（≤ 16 KiB、1–50 条、每条恰好五个字段），不合格 400；原样写成 `_read/<UTC yyyymmdd>/<ULID>.json`（`expires_at` 90 天），回 204；`reading.enabled` 为假时不写、照样 204。不另限频率：只有主人能写，桶配额兜底 |
+| `OPTIONS …` | 预检：只做第 1 步和 `Origin`，回 204 |
+
+改写：`_data/img/<64 位十六进制>.<1–5 位小写扩展名>` → `img/…`；别的值（不是图片 key 的）给 `null`。
+
+**判定顺序**（`handle`）：
+
+1. `<user>` 有主页；`<AppInstanceId>` 能解析、主人就是 `<user>`；`spider.json` 在、`gardens` 有它；App 已安装（`GardenApps::installed`，服务模式 `AppAvailabilityResolver::resolve_installation`）。否则 404。
+2. 访客：没有 `Authorization` 是匿名；`Bearer <本 Zone 会话>` 按会话判定（同 §3.2 的 `authenticate`，令牌不对 401，受限会话的拒绝 403），会话 DID 是主人就是主人；其他人取本 Zone 账号（Agent、External 会话按匿名）。非主人要 App 可用性允许（`check_user`，不允许时再看 `check_guest`：登录的访客不会比匿名少看）；不允许 403 `homestation.garden.notAllowed`。会话的目标 App 不要求是这个花园。
+3. 来源：文章、`feed` 的来源必须在授权的 `sources` 里、仍在 `spider.json.sources[]`；非主人还要求它的 `needs` 不是 `login`，除非授权里 `login: true`。否则 404。
+4. `Origin`：有就必须是这个 App 的主机，或请求自己的主机（`Host` / `X-Forwarded-Host`，K12 的同源读取）。App 的主机是它 `www` 的 `sub_hostname` 和指向它的网关快捷方式（`services/gateway/settings` 的 `shortcuts`），各成 `<label>.<zone>` 与 `<label>-<zone>`（`_` 是 Zone 主机），同 `boot_gateway.yaml` 的 `get_app_info_from_req`；比对只看主机名。不对就 403 `homestation.garden.origin`（GET 在第 3 步之后、`_read` 在写之前）。
+
+**跨域头**：`Origin` 对上了，所有回应（含错误）带 `Access-Control-Allow-Origin: <Origin>`、`Access-Control-Allow-Credentials: true`；预检另带 `Access-Control-Allow-Methods: GET, POST, OPTIONS`、`Access-Control-Allow-Headers: Authorization, Content-Type`、`Access-Control-Max-Age: 600`。没有 `Origin`（`script` 花园在服务端调用）不加跨域头。所有回应带 `Vary: Origin, Authorization`。
+
+**缓存**：JSON 是 `Cache-Control: no-cache`，ETag 是正文 SHA-256 的前 32 位十六进制，`If-None-Match` 对上回 304。
+
+**错误**：404 花园不存在或没授权、对象不存在或来源不可读；403 访客不能用这个 App、不是主人上报、`Origin` 不对；401 令牌不对；400 上报正文不合格。正文同其他协议路径 `{error, message}`。
+
+单机模式的 App 信息来自配置 `garden_apps: {"<AppInstanceId>": {users, guest, hosts}}`（`StaticGardenApps`）。
+
 ## 4. Owner kRPC（`/kapi/homestation`）
 
 请求 `{method, params, sys:[seq, token]}`，成功 `{result, sys:[seq]}`，失败 `{error: "<code>: <message>", sys:[seq]}`（HTTP 200）。可选字段省略而不是返回 `null`（关注补看条目的 `firstAdmittedAt`/`openedAt` 按类型保留 `null`）。
 
 **路由。** 除 `portal.*` 外都在调用者自己的 HomeStation 上执行：按会话 DID（没有时按会话用户名）找到该用户的 Station；这个 Zone 里没有该用户时返回 `forbidden: homestation.noHome`。会话 DID 的判定：Agent 类主体（`principal_kind = agent`）就是其 DID；App 类主体若其 app id 是本 Zone 某个 Agent 的 AgentId（Agent 的运行 App），DID 是该 Agent 的，否则是账号 `users/<id>/doc` 绑定的 DID。读别人的主页只能通过 `portal.*` 或 `published.list {owner}` 的远程读取（同 Zone 也走协议路径）。
+
+**Agent 代主人调用**（2026-11-29）。参数带 `home: <用户名>` 且那不是调用者自己时：调用者 DID 是本 Zone 的 Agent，它的 `owner_did` 是 `home` 那个用户的 DID，权限模式（`AgentSpec.permission_mode`，读进用户表的 `agent.permission_mode`）是 `read_write`，方法在白名单里（`host.rs` `AGENT_FOR_OWNER_METHODS`）：`capture.put`、`capture.held`、`rules.list`、`rules.put`、`rules.delete`、`rules.test`、`threads.list`、`threads.get`、`reading.list`、`sources.list`、`scan.pending`、`scan.put`、`relations.put`、`events.put`。不满足回 `forbidden: homestation.agentNotAllowed: <原因>`（别人的主页、不是 Agent、只读、方法不开放）。通过后在主人的 Station 上执行；`rules.put` 记 `by: agent`，`relations.put`、`events.put` 的 `by` 是 Agent 的 DID。不带 `home` 或 `home` 是自己时照旧；人带别人的 `home` 也被拒。
 
 **门户（会话可选）。** `portal.*` 不带令牌也能调用；带了无效令牌按匿名处理，以免过期会话挡住公开页面。读者是会话用户（读自己的主页得到所有者视图）或匿名。
 
@@ -217,10 +255,14 @@ Push 对象（§13.1）：
 
 | 分组 | 方法 |
 | --- | --- |
-| UI 状态 | `ui.versions`（各领域变化计数：`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`evaluation`、`drafts`、`mentions`；只在数据真正变化时递增，UI 轮询后按需重新验证）、`ui.bootstrap`（含 `user`、`followers`、`following`、`friends`、`groups`（用户 tag，`{id, name, members}`，`id` 与 `name` 都是 tag 文本）、`identities`，供预览读者与“不看”选择；`recentPeople`：最近评论、转发、点赞过谁的发表，@ 过谁、被谁 @ 的 DID，新的在前，至多 20 个；`settings.terms`：`{version, acceptedAt}` 或 `null`；`home: { zone, user, stream, defaultFeed, zoneFeed: { feed, name, writer } }`）、`prefs.get` |
+| UI 状态 | `ui.versions`（各领域变化计数：`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`evaluation`、`drafts`、`mentions`；只在数据真正变化时递增，UI 轮询后按需重新验证）、`ui.bootstrap`（含 `user`、`followers`、`following`、`friends`、`groups`（用户 tag，`{id, name, members}`，`id` 与 `name` 都是 tag 文本）、`identities`，供预览读者与“不看”选择；`recentPeople`：最近评论、转发、点赞过谁的发表，@ 过谁、被谁 @ 的 DID，新的在前，至多 20 个；`settings.terms`：`{version, acceptedAt}` 或 `null`；`syncStatus.spider`：Inbox 里（候选未丢弃）来自 Spider（`source_paths` 的 `transport: spider`）的对象数，界面据此在第一批 Spider 对象到来时出示首次向导；`home: { zone, user, stream, defaultFeed, zoneFeed: { feed, name, writer } }`）、`prefs.get` |
 | 许可 | `terms.accept {version}` → `{version, acceptedAt}`，存进用户设置 `terms`。只供界面判断是否需要先出示《BuckyOS HomeStation 发布协议》，服务端不据此拒绝发表（Agent 也经 kRPC 发表） |
-| 待读 | `reading.list {query, cursor, limit}`（含 `cards`；自己的发表并入，见 §5.2）、`reading.summary {query}`（`visible` 不含自己的发表） |
+| 待读 | `reading.list {list?, query, cursor, limit}`（`list` 缺省 `feed`，或 Thread 的 `th-…`，不存在回 `homestation.threads.notFound`；含 `cards`；`meta: {<objId>: {why?, rule?, corrected_from?, source?}}`，只列有其中任一项的；`source` 是来源的显示名：Spider 的 `source_title`，否则它经过的 HomeStation 来源的名字（按来源 id、发送者 DID，或抓取时的 `label`），都没有就不给；自己的发表只并入 `feed`，见 §5.2）、`reading.summary {query}`（`feed`；`visible` 不含自己的发表） |
 | 关注补看 | `candidates.list {cursor, includeRead, limit}`、`candidates.open {objId}`、`candidates.admit {objId}` |
+| 抓取 | `capture.put {object, spider: {source, source_title, needs, article, url}}` → `{obj_id, state: 'new' \| 'exists' \| 'replaced', replaced: <前一版 ObjId> \| null}`；`capture.held {obj_ids}`（至多 500）→ `{held}`（§5.6） |
+| 筛选规则 | `rules.list {list?}` → `{rules}`；`rules.put {rule}` → `{rule, backfilled}`；`rules.delete {id}` → `{ok}`；`rules.test {rule}` → `{hits: [{obj_id, title, source, why, pending?}], total, need_scan}`（§5.13） |
+| AI Thread | `threads.list` → `{threads: [{…thread, counts: {items, pending_scan}, keyword_only}]}`；`threads.get {id}` → `{thread, rules, counts, keyword_only}`；`threads.recommended` → `{topics}`；`threads.draft {query?, topic?, lang?}` → `{name, query, keywords, exclude_keywords, sources: [{id, title, from}], criterion, model, preview: {hits, total, need_scan}}`；`threads.create {query, name?, rule: {when, scan?}}` → `{thread, rule, backfilled}`；`threads.update {id, name?, query?}` → `{thread}`；`threads.delete {id}`、`threads.remove_item {id, obj_id}` → `{ok}`（§5.13） |
+| 扫描与关联 | `scan.pending {limit?}`；`scan.put {verdicts, seen}` → `{written, admitted}`；`relations.put {relations}` → `{written}`；`events.put {events}` → `{events: [{id, title}]}`（§5.14） |
 | 条目与资源 | `item.get {objId, reader?}`、`item.cards {objIds}`、`item.wrapped_body {objId}`（`{state:'ready', markdown, file, images?: {'images/<name>': {object, file?}}}`、`{state:'preparing'}` 或 `{state:'unavailable', reason}`）、`item.versions {objId}`（§5.8）、`item.retry_resources`、`item.fetch {objId, from}` |
 | 评论 | `comments.list {objId, view: local\|author\|collector:<did>, type}`、`comments.set_listing {target, commentId, listed}`、`comments.sync` |
 | 发表流 | `published.list {owner, reader, kind, cursor, limit}`（自己的条目带 `zoneFeed: true` 表示已列入汇总列表）、`published.changes {reader, after}`、`published.entries`（Head 调试）。owner 不是自己时远程读取对方发表流：读者为自己时带跨 Zone 会话，否则匿名读取；以第三人的身份读取无法实现，按匿名返回并标 `readerApproximated: true`；非所有者读者的卡片不含 `personal`/`reading` |
@@ -229,11 +271,11 @@ Push 对象（§13.1）：
 | 条目 | `entry.withdraw`、`entry.edit {entry, input, history: 'public' \| 'private'}`（正文：完整输入，见 §5.8）或 `{entry, text}`（评论、引用转发只改文字），返回新版本 ObjId、`entry.set_audience {entry, audience}`、`entry.retry_delivery` |
 | 提及 | `mentions.list {cursor?, limit?}` → `{items: [{objId, at, from}], nextCursor, cards}`，新的在前，游标是上一页最后一项的 `objId`（§5.10） |
 | 草稿 | `drafts.save {id?, draft: {mode: 'post' \| 'article', input, scheduleAt?}}` → 草稿；`drafts.list` → 草稿列表（最近修改的在前）；`drafts.get {id}` → 草稿或 `null`；`drafts.delete {id}` → `{ok}`；`drafts.publish {id}` → 发布任务（同 `publish.create`）。草稿：`{id, mode, input, createdAt, updatedAt, scheduleAt?, state: 'draft' \| 'scheduled' \| 'failed', error?, publishKey}`（§5.9） |
-| 发布 | `publish.create {key, input}`（`input`：`text`、`attachments`、`link {url, title, summary, cover?}`、`article {title, summary, markdown, images: [{name, object}]}`、`cover`（登记过的图片 `cyfile`，写进 `content.cover`，优先于视频取第一张图和链接卡片的封面）、`tags`、`mentions`、`userStatus {preset?, text?}`、`category`、`audience`、`zoneFeed`；`zoneFeed: true` 同时列入汇总列表，只限公开受众，无写权限时在发表前拒绝）、`publish.retry {key}`、`publish.share_capture {objId}`、`publish.task {key}`（任务：`{key, stage, entry?, objId?, delivery?, error?, createdAt, scheduledAt?, delayed?}`，后两项只在定时草稿发出的任务上）、`publish.link_preview {url}` → `{title, summary, cover?}`（`cover`：页面 `og:image` / `twitter:image` 取回后存成的 `cyfile`，只收 `image/*`、≤ 5 MiB、10 秒超时，放在 `scratch`，失败就不带）；附件：`object.upload_target {name}` → `{bucketId, key}`（本人 `scratch` 桶里的新 key），SDK 上传时在 finalize 绑定到那里（`auto_bind`），再 `object.register {objId, key, metadata:{name,mime,width?,height?,duration_ms?}}`；不带 `key` 的登记（Agent 的产物）改由调用者自己的会话经 NDM 证明可读。旧 Blob 上传路由已删除 |
+| 发布 | `publish.create {key, input}`（`input`：`text`、`attachments`、`link {url, title, summary, cover?}`、`article {title, summary, markdown, images: [{name, object}]}`、`cover`（登记过的图片 `cyfile`，写进 `content.cover`，优先于视频取第一张图和链接卡片的封面）、`tags`、`mentions`、`userStatus {preset?, text?}`、`category`、`audience`、`zoneFeed`；`zoneFeed: true` 同时列入汇总列表，只限公开受众，无写权限时在发表前拒绝）、`publish.retry {key}`、`publish.share_capture {capture_id, text, full?, audience?}`（引用转发私人抓取，§5.6；`text` 必填，空的回 `bad_request: homestation.validation.commentEmpty`；`full` 不被允许时回 `bad_request: homestation.share.fullNotAllowed: <reason>`；`audience` 缺省是默认受众；同一条抓取只转发一次，键 `share-<ObjId>`，再调返回已有任务）、`publish.share_target {capture_id}` → `{full_allowed, full_bytes, reason?}`（只给主人：附全文要占的已发表空间与能不能附，`reason` 见 §5.6）、`publish.task {key}`（任务：`{key, stage, entry?, objId?, delivery?, error?, createdAt, scheduledAt?, delayed?}`，后两项只在定时草稿发出的任务上）、`publish.link_preview {url}` → `{title, summary, cover?}`（`cover`：页面 `og:image` / `twitter:image` 取回后存成的 `cyfile`，只收 `image/*`、≤ 5 MiB、10 秒超时，放在 `scratch`，失败就不带）；附件：`object.upload_target {name}` → `{bucketId, key}`（本人 `scratch` 桶里的新 key），SDK 上传时在 finalize 绑定到那里（`auto_bind`），再 `object.register {objId, key, metadata:{name,mime,width?,height?,duration_ms?}}`；不带 `key` 的登记（Agent 的产物）改由调用者自己的会话经 NDM 证明可读。旧 Blob 上传路由已删除 |
 | 收藏 | `saved.list {kind: bookmark\|read_later}` |
 | 门户 | `profile.get {did?, reader?}`（返回含 `avatar`：本人取自 Message Center 中本人联系人的公开头像，他人取自其公开资料）、`profile.set {name, bio}`、`profile.set_featured {order}` |
-| 来源 | `sources.list`、`sources.resolve {kind: follow\|url\|natural, text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.sync {sourceId?}` |
-| 偏好 | `prefs.set_mute_rule {rule, on}`、`prefs.set_filter_rule {rule}`、`prefs.set_tag_override {objId, tag, override: remove\|confirm\|to_assisted\|null}`、`prefs.set_default_audience`、`prefs.set_topics`、`prefs.set_collectors`、`prefs.set_comments_open`、`prefs.mark_less_like` |
+| 来源 | `sources.list` → `{sources}`（每项带 `createdAt`；`lastError: {at, since, reason}`；`failingSince`：最后一次成功之后的第一次失败，健康时为 `null`；成功一次清掉 `lastError`）、`sources.resolve {kind: follow\|url, text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.sync {sourceId?}` |
+| 偏好 | `prefs.set_mute_rule {rule, on}`、`prefs.set_filter_rule {rule}`、`prefs.set_tag_override {objId, tag, override: remove\|confirm\|to_assisted\|null}`、`prefs.set_default_audience`、`prefs.set_topics`、`prefs.set_collectors`、`prefs.set_comments_open`、`prefs.set_forward_full_text {on}`（引用转发可附全文，缺省开）、`prefs.mark_less_like` |
 | 反馈与回执 | `feedback.record {objId, event, value?}`、`consumption.join {target, receiver, action, terms?, joined}`、`consumption.report {agreementId, result?}`、`consumption.list` |
 | 评价服务（§6.4） | `eval.evaluate {request}`、`eval.refresh`、`eval.get {id}`、`eval.find {target, profileId?}`、`eval.set_tag_override {target, dimension, tag, action?, replacement?, scope?}`、`eval.overrides {target}`、`eval.changes {since}`、`eval.share {resultId}` |
 | 运维 | `admin.run {task: delivery\|pull\|selection\|comments\|friends\|drafts}`（`friends`：同步好友派生关注并对账 `homestation.following`；`drafts`：立即发布到时的定时草稿，返回 `{published}`）、`admin.compact_stream {through}` |
@@ -255,6 +297,8 @@ Push 对象（§13.1）：
 3. **打分**（可替换）：好友 3、关注 2.5、订阅 1.5、收录者 1；每个订阅 Topic 命中 +1.5；每小时 −0.05（最多 −2）；本地行为偏好 −2…+1。≥1 才入选，每轮最多 `admission_batch`（12）条。
 4. **准备**：私人抓取的链接卡片先做快照；按 ObjId 从发表者、推送者或收录者获取被包裹对象、媒体与封面，chunk 按 ChunkId 校验后存入本地；目录及 ChunkList 依赖递归准备，累计缺失内容超过预取预算（32 MiB）时记为 `reachable`。封面缺失不阻止入列。
 5. **复查与入列**：带正文重新评价、复查过滤，通过后写入待读列表并记录首次入列时间。待读窗口默认 300 条，超出部分移出窗口，入列历史保留（A39）。
+
+**分列表**（2026-11-29）：`reading` 按 `list` 分开，`feed` 是默认 Feed，上面的打分是它的内置规则；每个 AI Thread 一个 `th-…`。窗口 300 条只管 `feed`，每个 Thread 至多 500 条，超出按收进时间删旧的。其他规则（§5.13）在每轮打分之后过一遍新候选。
 
 “不看”与过滤规则在读取时计算，改规则立即生效；修改过滤规则或标签修正后，被过滤的候选重新参与筛选（A56）。待读查询：`filter`（`all`/`following`/`images`/`videos`/`longform`/`news`）、`topicId`、`search`（在整个视图上搜索标题、正文、作者、原作者与被包裹内容）、`showFiltered`。
 
@@ -285,11 +329,23 @@ Push 对象（§13.1）：
 - Zone 关系：`zone` 依据与 `friend` 同类（系统派生、`sources.unfollow` 返回 `zone_basis`）。Agent 关注它的主人与同 Zone 的其他 Agent，人关注自己名下的 Agent；期望集合之外的 `zone` 依据被移除，没有其他依据时撤回关注声明并删除来源。在服务启动、用户集合变化（§1）与 `admin.run friends` 时重做。主人 → Agent 还会经 Message Center 的 Agent 联系人（`friend_state = friend`）得到 `friend` 依据，两种依据并存。
 - 我关注的人：以主动依据（`active`）关注某人时，给该联系人加应用 tag `homestation.following`（Message Center `contact.update_tags`，联系人不存在时以陌生人创建；需要 RBAC `obj://msg-center/contact_tags/homestation` 的 write），取消主动关注时移除；好友派生的关注不打这个 tag。`sources` 表是关注的真相源，tag 只是投影：写失败只记日志；服务启动、每次联系人变更事件与 `admin.run friends` 时按 `sources` 对账，只写差异。
 - URL：先探测是否是 HomeStation 页面（`/homestation/<user>` 或 `/home/<user>/…` 取该用户的 `/home/<user>/profile`；`www.`/`homestation.` 短域名或 Zone 根的 `/` 取 `GET /home/` 的默认发表流；`profile.did` 给出 DID；汇总列表不按人关注），再识别 RSS/Atom 或网页声明的 feed，否则作为网站链接卡片来源；这些来源的通知状态为 `unsupported`（A45）。
-- 自然语言：保存意图，生成订阅的 Topic（关键词：拉丁词与中文双字片段），并映射到联系人与收录者频道；意图与映射持久保存（A42）。
 
 ### 5.6 Spider（§5.6）
 
-RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅本地可见的链接卡片，每个 URL 只抓一次（网站来源在卡片变化时更新）。入选时抓取页面快照（`text/html` FileObject）并以包裹快照的新本地对象替换原卡片。分享时以 owner 自己的入口发表包裹快照的对象，`source` 保留出处，接收方显示 `wrapper_only`。抓取不携带也不保存 Cookie 等会话凭据。
+RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅本地可见的链接卡片，每个 URL 只抓一次（网站来源在卡片变化时更新）。入选时抓取页面快照（`text/html` FileObject）并以包裹快照的新本地对象替换原卡片。抓取不携带也不保存 Cookie 等会话凭据。
+
+**引用转发**（`publish.share_capture`，2026-11-29，TODO §4.7、K11）：私人抓取（RSS、网页、Spider）只能带自己的话转发，不能原样分享。原抓取 `local_only`，别人读不到，所以卡片放在转发对象里：
+
+- 转发是一条 `post`（不是 `comment_type: quote`：引用要包裹一个读者能读的目标），自己的入口 `feed/@/clip-…`：`content.text` 是用户的话；`content.type` 是 `link`；`title` 取抓取的标题（没有时取原文主机名），`summary` 截到 200 字（超出时前 199 字加 `…`），`cover` 原样；`link` 是抓取的 `link`，没有时是 `source.original_url`；`source` 原样，`name` 是来源名（抓取已有的 `source.name`，否则 Spider 的 `source_title` 或 HomeStation 来源的名字）；`tags` 原样。缺省不带 `wraps`、`media`。
+- `full: true`：另带抓取的 `wraps` 和 `media`，抓取是长文时 `content.type` 是 `article`。它们和封面一起绑进 `published`，按实际大小占已发表空间。
+- 附全文要 `publish.share_target` 允许，`reason`：`no_full_text`（抓取没有包裹）、`unavailable`（包裹或插图不在本 Zone）、`disabled`（设置 `forwardFullText` 关着）、`quota`（`published` 桶自己的上限或用户池在执行时剩余空间不够）。`full_bytes` 是 `wraps` 加封面以外的插图的大小（`cyfile` 的 `size`、`cydir` 的 `total_size`）。配额读不到时不挡，桶写入时自己拒绝。
+- 接收方看到的是转发者的话和卡片（`verification: wrapper_only`，投影带 `sourceName`），点卡片去 `link`；没附全文时读不到原文，抓取本身仍只有主人可读。转发与抓取的关系记在 `capture_shares`（`item.get` 的 `sharedAs`）。
+
+**Spider 的抓取**（`capture.put`，2026-11-29）：主人的 Agent（`site sync`）把 PSP §3.4 的外壳送进 Inbox。校验 `validate_feed_object`，`publisher` 是主人、没有 `entry`、规范 JSON ≤ 64 KiB；`spider.needs` 是 `http | browser | login`，`article` 是 16 位十六进制，`url` 是 http(s)。存法同私人抓取（`local_only`、`verified`、`private_capture=1`，`objects.origin = spider`），`source_paths` 记 `{transport: 'spider', source, source_title, needs, article, url}`；正文在包裹的文本文件里时，前 4000 字补进 `feed_index.text` 供规则匹配。只进 Inbox、不加分：没有规则就进不了 `feed`。
+- 同一个 ObjId 再送：`exists`，什么都不改。
+- 带 `base_on` 且前一版在本地（`replaced`）：前一版的候选标 `dropped/replaced`、写 `replaced_by`；它在哪些列表里，新版本就以同样的 `order_key` 替换它并标 `corrected_from`；前一版入列过的，新版本的候选也是 `admitted`；关系、事件成员和扫描结论转到新版本。前一版不在本地时按 `new` 处理，`replaced` 为 `null`。
+- `capture.held`：还在某个待读列表里，或被收藏、稍后读、点赞的对象。Spider 每天清理时跳过它们。
+- 列表里的对象不随候选保留期删掉候选行（来源路径留着显示出处）。
 
 ### 5.7 Zone 汇总列表与默认发表流（架构 §4.6）
 
@@ -327,12 +383,48 @@ RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅�
 
 服务模式经 msg-center System Notify 的 `notify.send`（`NotifySendReq::notice`，`frame` 组可写 `obj://msg-center/notify`，按服务会话调用，类别由 msg-center 推为 `app`）发给该用户，`source.link = /homestation`：被提及（`mention:<ObjId>`）与定时草稿发布失败（`draft-failed:<id>:<计划时间>`，作幂等键）。单机模式与测试没有 System Notify，通知不发；Agent 的主页也不发。
 
+### 5.13 筛选规则与 AI Thread（2026-11-29）
+
+- **规则**存在用户设置 `user_settings.rules`（至多 200 条）：`{id: 'r-…', list: 'feed' | 'th-…', when: {sources, publishers, tags_all, tags_any, keywords_any, exclude_keywords, within_days}, scan?: {criterion}, by: 'wizard' | 'agent' | 'user', rev, updated_at}`。`id` 没给时生成；`list` 必须是 `feed` 或已有的 Thread（`homestation.rules.noSuchList`）。
+- **`when`**：空的字段不参与，非空的同时满足才命中；全空的拒收（`homestation.rules.emptyWhen`）。
+  - `sources`：Spider 的 source id 或 HomeStation 的来源 id，对照候选 `source_paths` 的 `source` / `subscription_id`；`publishers` 是 DID；`tags_all` / `tags_any` 按有效标签，不分大小写。
+  - `keywords_any`、`exclude_keywords`：在标题、摘要、正文前 4000 字（`feed_index.text`）和有效标签上做不分大小写的子串匹配。
+  - `within_days`：1–365，缺省 30，按对象的 `iat`。
+- **`scan`**（`criterion` 至多 500 字）：还要求这条规则当前 `rev` 的扫描结论是命中，即有效标签 `scan:<rule id>`，落在 `scan_verdicts`。`when` 或 `scan` 变了 `rev` 加一，旧 `rev` 的结论删掉。
+- **何时匹配**：`run_selection` 每轮打分之后，对保留期内还没被规则看过的候选（`candidates.matched_at` 为空）过一遍全部规则；`rules.put`、`threads.create` 对 Inbox（未丢弃的候选，至多最新 2000 条）和所有列表里的对象回填；`scan.put` 写回命中后，对这些对象重新匹配带 `scan` 的规则。
+- **去处**：`feed` 的命中照默认 Feed 入列（准备资源、复查过滤），推荐理由 `{code: 'rule', text: <why>, refs: [{kind: 'rule', id, label}]}`。Thread 的命中直接写进它的列表，不准备资源（打开时准备），理由另带 `{kind: 'thread', id, label}`。两者都记 `reading.rule_id`、`reading.why`（扫描的一句话，或命中的关键词、来源名、标签）。规则不改候选的 `selection`，所以 Thread 的规则不影响默认 Feed 的收录。
+- `rules.test`：现在满足 `when`、且没有被扫描判为不符的对象，等扫描的带 `pending: true`，至多 50 条；`total` 是总数，`need_scan` 是其中等扫描的。只有规则 id 已存在且条件没变时才计已有结论。不写任何东西。
+- `rules.delete`：已收进列表的不动，它的扫描结论删掉。
+- **AI Thread** 存在 `user_settings.threads`（至多 50 个）：`{id: 'th-…', name, query, created_at, updated_at, follow: null}`。
+  - `threads.create`：同时建第一条规则（`by: wizard`）并回填。
+  - `threads.delete`：Thread、指向它的规则与结论、它的列表和负例一起删，`feed` 不动。
+  - `threads.remove_item`：移出列表，记进 `negatives:<thread id>`（`[{obj_id, title, at}]`，至多 200 条）；这个 Thread 的规则不再收它，`scan.pending` 把最近 10 条的标题带给扫描。
+  - `counts.items` 是列表条数；`counts.pending_scan` 是满足它某条带 `scan` 规则的 `when`、还没有结论、也不在列表里的对象数。`keyword_only`：主人在本 Zone 没有 Agent，没有扫描。
+- **推荐向导** `threads.draft {query?, topic?, lang?}`，不写任何东西：
+  - `topic`：推荐清单 `src/tools/buckyos-agent/site-sources/recommended.json`（`include_str!` 编进服务）里的话题。关键词取各语言的合集，来源取话题的 `sources`，名字按 `lang`（缺省 `en`），`model: false`。
+  - `query`：调一次模型（`helper.llm_chat`，`json_schema` 响应 `{name, keywords, exclude_keywords, sources, criterion}`）。提示词要求关键词放宽到同义词、人名队名的常见写法和来源语言里的写法；可选的来源是 Inbox 里见过的 Spider 来源、推荐清单的来源和 HomeStation 自己的来源，未知 id 丢掉。模型是服务设置 `evaluation_model`，没有时用 `llm.chat`；单机模式没有模型。没有模型或回答不可用时只从原句取关键词（拉丁词 3 个字母以上、中日文片段），`criterion` 用原句。
+  - `keyword_only` 时 `criterion` 为 `null`。`sources` 每项 `{id, title, from: 'spider' | 'homestation'}`。`preview` 是对拟出的规则（关键词、排除词、来源，有 `criterion` 时带 `scan`）跑的 `rules.test`。
+- `threads.recommended` → `{topics}`：推荐清单的 `topics` 原样返回。
+
+### 5.14 Inbox 扫描、关联与事件（2026-11-29）
+
+HomeStation Goal 的作业 `hs-scan` 经 §4 的 Agent 调用来做。
+
+- `scan.pending {limit}`（至多 30）返回两类对象，新的在前：
+  - 满足某条带 `scan` 规则的 `when`、没有它当前 `rev` 的结论、也不在它列表里的，`rules` 是缺结论的规则；
+  - 保留期（14 天）内还没做过关联分析的候选（`candidates.related_at` 为空），`relate: true`。
+  - `items[]`：`{obj_id, title, summary, text（正文至多 1500 字）, source, tags, at（毫秒）, rules, relate}`。`rules[]`：`{id, rev, criterion, negatives}`。`context`：最近 14 天的事件（至多 50 个）和候选标题（至多 100 条）。`pending` 是两类合计。
+- `scan.put {verdicts: [{rule_id, rev, obj_id, hit, why}], seen}`：`rev` 不是规则当前版本的忽略；`seen` 记为做过关联分析；写完对命中的对象重新匹配，`admitted` 是因此收进列表的条数。
+- `relations.put {relations: [{a, b, kind, why}]}`：`kind` 是 `same_event | follow_up | rebuts | same_story_revised`；`a`、`b` 是 ObjId，相同的跳过；同一 `(a, b, kind)` 覆盖。
+- `events.put {events: [{id?, title, summary, members: [{obj_id, adds}]}]}`：没给 `id` 时生成 `e-…`；成员记成 `in_event` 关系（`a` 是对象，`b` 是事件 id，`why` 是 `adds`），已有成员保留；每人至多 500 个事件，超出按 `updated_at` 删旧的及其成员。
+- 对象被更正时，关系、事件成员与结论转到新版本（§5.6）。花园的 `events.json` 和以后的“相关报道”读这里（`scan::list_events`、`scan::relations_of`）。
+
 ## 6. 持久数据
 
 格式、桶、key 方案与谁绑定见《HomeStation Durable Data Schema》（同目录）。要点：
 
-- **一个 RDB Instance**：rdb_mgr 实例 `homestation-main`（scheduler `add_homestation()` 登记，schema `buckyos_api::HOMESTATION_RDB_SCHEMA_SQLITE`，`meta.schema_version = 3`），所有用户的表都以 `owner`（用户名）开头，Zone 汇总列表（§5.7）也在同库。单机模式是 `<data-dir>/homestation-main.db`。
-- **对象与字节在 Zone named store，保留经用户桶**：`user/homestation/<user>/entries`（本人条目各版本，documents）、`published`（这些版本的附件，documents，key `<namespace>/<entry key>/<version>/<n>`，撤回 = 解绑；草稿引用的对象在 `drafts/<id>/<n>`）、`following-entries` / `following`（别人动态与附件的预取副本，ambient，带 `origin`，离开待读 / 候选 / 收藏后解绑）、`scratch`（上传、长文正文、网页快照，temp 7 天）、`cache`（派生物，声明未用）。读取授权仍按各用户的 `object_grants`。
+- **一个 RDB Instance**：rdb_mgr 实例 `homestation-main`（scheduler `add_homestation()` 登记，schema `buckyos_api::HOMESTATION_RDB_SCHEMA_SQLITE`，`meta.schema_version = 4`），所有用户的表都以 `owner`（用户名）开头，Zone 汇总列表（§5.7）也在同库。单机模式是 `<data-dir>/homestation-main.db`。
+- **对象与字节在 Zone named store，保留经用户桶**：`user/homestation/<user>/entries`（本人条目各版本，documents）、`published`（这些版本的附件，documents，key `<namespace>/<entry key>/<version>/<n>`，撤回 = 解绑；草稿引用的对象在 `drafts/<id>/<n>`）、`following-entries` / `following`（别人动态与附件的预取副本，ambient，带 `origin`，离开待读 / 候选 / 收藏后解绑）、`scratch`（上传、长文正文、网页快照，temp 7 天）、`spider`（Spider 库，app_data，8192 MiB）、`cache`（派生物，声明未用）。读取授权仍按各用户的 `object_grants`。
 - RDB `objects` 是本地已验对象缓存（含签名 JWT，供投递与同步读取）；本人发表的版本另以规范 JSON 绑定在 `entries`。
 - 处于开发期，格式变化直接升版本、不做迁移；旧的 `users/<user>/homestation.db`、`zone.db`、单机 `chunks/` 不再使用。
 
@@ -342,14 +434,15 @@ RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅�
 | `heads`、`entry_versions` | 每个入口的最高 seq Head、冲突、受限标记与档位；已知版本 | 持久，不随内容淘汰（§16.6） |
 | `published`、`head_history`、`stream_changes`、`object_grants`、`publish_tasks` | 本人的条目、受众、Head 历史、变化序列、读取授权、发布任务 | 持久 |
 | `outbox`、`inbox_receipts` | 投递任务与结果；已接收 ObjId 与准入（幂等） | 持久 |
-| `sources`、`intents`、`followers` | 来源与采集进度、订阅意图、收到的关注 | 持久 |
-| `candidates`、`admission_history`、`reading`、`view_cursors` | 候选、首次入列与补看阅读、待读列表、视图游标 | 应用状态；候选按保留期清理 |
+| `sources`、`followers` | 来源与采集进度、收到的关注 | 持久 |
+| `candidates`、`admission_history`、`reading`、`view_cursors` | 候选（Inbox）、首次入列与补看阅读、各待读列表（`feed`、`th-…`）、视图游标 | 应用状态；候选按保留期清理，列表里的保留 |
+| `scan_verdicts`、`relations`、`events` | 扫描结论、对象间关系与事件成员、事件 | 持久 |
 | `personal`、`capture_shares` | 点赞 / 转发 / 收藏 / 稍后再看 / 点踩及其入口、抓取分享关系 | 持久 |
 | `comment_sources`、`author_list`、`tracked`、`participants`、`view_snapshots` | 评论来源、作者列表、追踪的讨论、参与者、视图快照 | 持久 |
 | `eval_records`、`eval_tasks`、`tag_overrides`、`eval_changes` | 评价记录、任务、修正、变化流 | 持久 |
 | `behavior_events` | 临时行为事件 | 可丢弃，默认 7 天 |
 | `agreements`、`consumption_proofs`、`collector_index` | 消费约定与已发证明、收录索引 | 持久 |
-| `settings` | 用户设置（默认受众、不看与过滤规则、Topic、收录者、门户资料、许可同意等）、各用户的同步游标、草稿 `draft:<id>`、提及记录 `mention:<条目>`、不再提供的版本 `hidden:<ObjId>` | 持久 |
+| `settings` | 用户设置（默认受众、不看与过滤规则、Topic、收录者、门户资料、许可同意、AI Thread、筛选规则等）、Thread 的负例 `negatives:<thread id>`、各用户的同步游标、草稿 `draft:<id>`、提及记录 `mention:<条目>`、不再提供的版本 `hidden:<ObjId>` | 持久 |
 | `zone_feed`、`zone_changes` | Zone 汇总列表与变化序列（Zone 的行，无 `owner`） | 持久 |
 
 ## 7. 运行
@@ -414,7 +507,8 @@ Desktop 前端：`pnpm exec playwright test tests/e2e/pages/homestation.spec.ts`
 | `interactions.rs` | 评论与点赞到达作者与收录者、多视图合并与去重、作者移除可观测、取消点赞（A12–A16、A21–A23、A27）；受限内容的转发与评论（A70、A71）；私有 / 公开收藏、普通转发与引用转发（A11、A28、A40、A49、A74） |
 | `reading.rs` | 媒体按 ObjId 准备与校验、发布幂等、AI 标签过滤与修正、搜索、不看（A02、A06、A35、A41、A44、A51–A53、A56）；关注补看（A37–A39）；收录者冷启动（A18）；变化读取与压缩重同步（A67、A68） |
 | `services.rs` | 评价服务的身份 / 文件 / 路径 / InnerPath 目标、复用与刷新、异步任务、共享（A57–A62）；修正作用域（A64、A65）；消费证明（A19、A20）；权限边界（A25、A43） |
-| `sources.rs` | 离线接收方与重试（A13、A33）；Spider、私人抓取、快照与分享（A03、A45、A72）；好友派生关注（A34、A36）；没有 HomeStation 的好友不关注、不投递；自然语言意图（A42） |
+| `sources.rs` | 离线接收方与重试（A13、A33）；Spider、私人抓取、快照与分享（A03、A45、A72）；好友派生关注（A34、A36）；没有 HomeStation 的好友不关注、不投递 |
+| `threads.rs` | Agent 代主人调用（别人的 Agent、只读 Agent、白名单外的方法、主人不受影响）；`capture.put` 去重与 `base_on` 更正（列表里原位替换、不重复、关系与事件成员转到新版本）；Thread 的规则不改默认 Feed、删 Thread 不影响 `feed`、负例、`feed` 规则与回填；规则改 `rev` 后旧结论作废；没有模型时的向导与推荐话题 |
 | `object_import.rs` | 上传在 `scratch` 的绑定即持有证明（缺失、绑的是别的对象都拒绝）；发表把版本绑进 `entries`、附件绑进 `published`，编辑后两个版本都在，撤回全部解绑；目录 / ChunkList / 空文件按受众可读；别人的动态预取进 `following-entries` / `following` 并带 `origin`，离开待读且取消稍后再看后解绑 |
 | `compose.rs` | 编辑的完整输入与不公开历史、版本列表（读者持有的与作者提供的）；草稿的绑定、定时发布（循环与 `admin.run drafts`）、延后标记、失败通知；@ 提及在受众内投递、不扩大受众、准入陌生人、列表与只通知一次；自己的发表进待读（不计未读、不被过滤、分页）；撤回后删除副本而编辑不删；长文 `cydir` 的正文与插图（本人、读者、门户）；链接预览封面、封面优先级、标签按维度限数、状态、许可同意 |
 | `zone.rs` | 一个 Zone 的多个用户：Zone 索引与 DID 查询、同 Zone 互相关注与 Push / Pull、按读者的受众、状态隔离、其他 Zone 关注本 Zone 用户与 Zone 托管签名、伪造主页路径被拒（A75、A76）；汇总列表的写权限、公开限制、展示与变化读取、门户方法匿名可用、汇总列表媒体（A77、A78） |
@@ -438,7 +532,7 @@ Desktop 前端：`pnpm exec playwright test tests/e2e/pages/homestation.spec.ts`
 | 门户 | Desktop 路由 `/homestation/<user>`、`/homestation/<user>/<key>`、`/homestation/~zone`，短域名 `/` 为默认发表流（§5.7）；门户只读，登录访客可以关注；评论只显示作者视图 |
 | 多级回复、按版本撤回、越过包裹层评论 | 未实现（§21 待定） |
 | 模型评价 | 已接 AICC，但没有自动化测试；默认关闭 |
-| 来源映射 | 自然语言意图由规则映射到联系人、收录者与 Topic；还没有 Agent 持续维护映射 |
+| AI Thread | Thread 列表不预先准备资源（打开时准备）；回填只看 Inbox 最新 2000 条和各列表；推荐向导的模型调用没有自动化测试，只测了没有模型的退路；扫描要主人有 Agent，没有时只按关键词 |
 | 收录者 | 只提供评论视图与最近公开发表；没有检索接口与运营策略 |
 | 内联上限、受众枚举、游标与分页编码、压缩策略 | 按本文的实现选择，宣布稳定前可调整 |
 | DV | 2026-10-09 在 test.buckyos.io 验证通过（v0.2 多用户版）：服务为 Zone 的 3 个用户（devtest、alice、bob）各开一个 HomeStation；alice、bob 的好友派生关注经本机监听投递到 devtest 并被接受，devtest 经同一路径 Pull alice、bob 无错误；Zone 索引与 DID 查询、`/home/<user>/*`、Zone 汇总列表、匿名 `portal.*`、发表 / 编辑 / 点赞 / 评论 / 撤回、NDM 上传与读取、评价服务；Desktop 发布并同步到 Zone 主页，匿名访问 `/homestation/~zone`、`/homestation/devtest`、条目链接，`www.test.buckyos.io/` 与 `homestation.test.buckyos.io/` 打开默认发表流（scheduler 已生成 `homestation` 主机路由）。未验证：跨 Zone（对方验证 Zone 托管签名、向其他 Zone 投递与 Pull），DV 环境里没有可达的第二个 Zone |

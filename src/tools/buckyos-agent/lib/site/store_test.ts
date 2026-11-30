@@ -3,23 +3,22 @@ import {
   articleAddress,
   articleProblems,
   displayState,
-  emptyEvents,
-  eventsProblems,
   expiryOf,
   feedProblems,
   IMMUTABLE,
+  isAppInstanceId,
   isReadRecord,
   isSourceId,
   SiteBucket,
-  siteProblems,
   sourceDefProblems,
   sourceOfUrl,
+  spiderProblems,
 } from "./store.ts";
 import { assert, assertEquals, assertFails, fixture, memoryStore } from "./testing.ts";
-import { articleKey, EVENTS_KEY, SITE_KEY, SiteError } from "./types.ts";
-import type { Article, Events, Feed, Site } from "./types.ts";
+import { SiteError, SPIDER_KEY, spiderBucketId } from "./types.ts";
+import type { Feed, Spider } from "./types.ts";
 
-const SITE = await fixture("site/site.json") as Site;
+const SPIDER = await fixture("site/spider.json") as Spider;
 const FEED = await fixture("site/feed.json") as Feed;
 const ARTICLE = await fixture("site/article.json") as Record<string, unknown>;
 const clone = <T>(value: T): T => structuredClone(value);
@@ -30,12 +29,12 @@ function one(problems: string[], includes: string, what: unknown): void {
   }
 }
 
-Deno.test("the shared samples are valid", async () => {
-  assertEquals(siteProblems(SITE), []);
+Deno.test("the shared samples are valid; the library is HomeStation's per-user bucket", async () => {
+  assertEquals(spiderProblems(SPIDER), []);
   assertEquals(feedProblems(FEED), []);
   assertEquals(articleProblems(ARTICLE), []);
-  assertEquals(eventsProblems(await fixture("site/events.json")), []);
   for (const record of await fixture("site/read_batch.json") as unknown[]) assertEquals(isReadRecord(record), true);
+  assertEquals(spiderBucketId("alice"), "user/homestation/alice/spider");
 });
 
 Deno.test("an article id is the page of phase 1: same algorithm, same vectors", async () => {
@@ -51,19 +50,26 @@ Deno.test("an article id is the page of phase 1: same algorithm, same vectors", 
 Deno.test("a source id is 1-48 of a-z, 0-9 and dashes, not at the ends", () => {
   for (const id of ["a", "news-yahoo-co-jp", "a".repeat(48), "0-9"]) assertEquals(isSourceId(id), true, id);
   for (const id of ["", "-a", "a-", "A", "a_b", "a.b", "a".repeat(49), "_supplement"]) assertEquals(isSourceId(id), false, id);
+  for (const id of ["garden-news.alice.bns.did@alice", "filebrowser.buckyos.bns.did@bob_2", "garden.example.com@a.b"]) {
+    assertEquals(isAppInstanceId(id), true, id);
+  }
+  for (
+    const id of [
+      "garden-news", "garden-news@alice", "garden-news.alice.bns.did", "@alice", "garden.x@", "Garden.x@alice",
+      "a.b@c@d", "garden news.x@alice", "garden_news.alice.bns.did@alice", "-garden.alice.bns.did@alice",
+    ]
+  ) {
+    assertEquals(isAppInstanceId(id), false, id);
+  }
 });
 
-Deno.test("site.json is checked field by field", () => {
-  const bad: [(site: Site) => void, string][] = [
-    [(s) => (s as unknown as { schema: string }).schema = "buckyos.site/2", "schema"],
-    [(s) => s.title = " ", "title"],
+Deno.test("spider.json is checked field by field", () => {
+  const bad: [(spider: Spider) => void, string][] = [
+    [(s) => (s as unknown as { schema: string }).schema = "buckyos.site/1", "schema"],
     [(s) => s.owner_did = "alice", "owner_did"],
     [(s) => s.topics = Array.from({ length: 17 }, (_, i) => `t${i}`), "topics"],
     [(s) => s.topics = ["a", "a"], "topics"],
-    [(s) => s.template.version = "3", "template.version"],
-    [(s) => s.template.params.home_order = "random" as "time", "home_order"],
-    [(s) => s.template.params.per_column = 0, "per_column"],
-    [(s) => s.sources[0].id = "News", "sources[0].id"],
+    [(s) => (s.sources[0].id = "News", s.gardens = {}), "sources[0].id"],
     [(s) => s.sources[0].job = "job-1", "sources[0].job"],
     [(s) => s.sources[0].version = "v1", "sources[0].version"],
     [(s) => s.sources[0].every_secs = 299, "sources[0].every_secs"],
@@ -77,20 +83,31 @@ Deno.test("site.json is checked field by field", () => {
     [(s) => s.limits.translate_tokens_per_day = -1, "limits"],
     [(s) => s.maintainer = { agent: "", goal_id: "g" }, "maintainer"],
     [(s) => s.updated_at = 1.5, "updated_at"],
+    [(s) => (s as unknown as { gardens: unknown }).gardens = [], "gardens must map"],
+    [(s) => s.gardens["garden-news.alice.bns.did@alice"].sources = ["www-example-com"], "www-example-com is not a source of the library"],
+    [(s) => s.gardens["garden-news.alice.bns.did@alice"].login = "no" as unknown as boolean, "login"],
+    [(s) => s.gardens["garden-news.alice.bns.did@alice"].title = "", "title"],
+    [(s) => s.gardens["garden-news.alice.bns.did@alice"].granted_by = "", "granted_by"],
+    [(s) => s.gardens["garden-news"] = { ...s.gardens["garden-news.alice.bns.did@alice"] }, "the key must be an AppInstanceId"],
+    [(s) => {
+      for (let n = 0; n < 31; n += 1) s.gardens[`garden-${n}.alice.bns.did@alice`] = { ...s.gardens["garden-news.alice.bns.did@alice"] };
+    }, "at most 32"],
   ];
   for (const [change, field] of bad) {
-    const site = clone(SITE);
-    change(site);
-    const problems = siteProblems(site);
+    const spider = clone(SPIDER);
+    change(spider);
+    const problems = spiderProblems(spider);
     // The duplicate id also breaks the job name of that entry.
     if (field === "listed twice") assert(problems.some((problem) => problem.includes(field)), JSON.stringify(problems));
     else one(problems, field, field);
   }
-  const noMaintainer = clone(SITE);
-  noMaintainer.maintainer = null;
-  noMaintainer.sources[0].version = null;
-  assertEquals(siteProblems(noMaintainer), []);
-  assertEquals(siteProblems([]), ["site.json is not a JSON object"]);
+  const bare = clone(SPIDER);
+  bare.maintainer = null;
+  bare.sources[0].version = null;
+  bare.gardens = { "garden-empty.alice.bns.did@alice": { ...SPIDER.gardens["garden-news.alice.bns.did@alice"], sources: [] } };
+  assertEquals(spiderProblems(bare), []);
+  one(spiderProblems({ ...clone(SPIDER), gardens: undefined }), "gardens", "gardens");
+  assertEquals(spiderProblems([]), ["spider.json is not a JSON object"]);
 });
 
 Deno.test("a feed is checked field by field", () => {
@@ -142,7 +159,7 @@ Deno.test("an article is checked field by field, its shell with the FeedObject r
     [(a) => a.links = [{ url: "javascript:alert(1)", text: { o: "", t: "" } }], "links"],
     [(a) => a.images = { "x": { key: "k", w: 1, h: 1 } }, "images"],
     [(a) => a.thumb = "thumb.jpg", "thumb"],
-    [(a) => a.supplement = { event: "e-1", adds: "x" }, "supplement"],
+    [(a) => a.source = "_supplement", "source"],
     [(a) => a.object.publisher = "alice", "object: publisher"],
     [(a) => a.object.wraps = "https://example.com/a.md", "object: wraps"],
   ];
@@ -151,39 +168,9 @@ Deno.test("an article is checked field by field, its shell with the FeedObject r
     change(article);
     one(articleProblems(article), field, field);
   }
-  const supplement = clone(ARTICLE);
-  supplement.source = "_supplement";
-  supplement.supplement = { event: "e-20261124-chip-export", adds: "the original filing" };
-  assertEquals(articleProblems(supplement), []);
 });
 
-Deno.test("events.json and source.json are checked", async () => {
-  const events = await fixture("site/events.json") as { events: Record<string, unknown>[] };
-  const bad: [(e: typeof events) => void, string][] = [
-    [(e) => e.events[0].id = "chip-export", "events[0].id"],
-    [(e) => e.events[0].id = `e-${"a".repeat(47)}`, "events[0].id"],
-    [(e) => e.events[0].articles = [{ id: "nope", adds: "" }], "events[0].articles"],
-    [(e) => e.events[0].supplements = [{ article: "01eabe90c23c8fe3", source_url: "x", adds: "" }], "events[0].supplements"],
-    [(e) => e.events.push(e.events[0]), "listed twice"],
-    [(e) => delete (e.events[0].articles as Record<string, unknown>[])[0].title, "events[0].articles must list { id, adds, title, source, at }"],
-    [(e) => (e.events[0].articles as Record<string, unknown>[])[0].source = "Yahoo", "events[0].articles"],
-    [(e) => (e.events[0].supplements as Record<string, unknown>[])[0].at = "today", "events[0].supplements must list { article, source_url, adds, title, at }"],
-  ];
-  for (const [change, field] of bad) {
-    const copy = clone(events);
-    change(copy);
-    one(eventsProblems(copy), field, field);
-  }
-  // What a writer hands in need not carry what is copied from the articles.
-  const written = clone(events);
-  for (const entry of [...written.events[0].articles as Record<string, unknown>[], ...written.events[0].supplements as Record<string, unknown>[]]) {
-    delete entry.title;
-    delete entry.source;
-    delete entry.at;
-  }
-  assertEquals([eventsProblems(written, false), eventsProblems(written).length], [[], 2]);
-  one(eventsProblems({ ...written, events: [{ ...written.events[0], articles: [{ id: "nope", adds: "" }] }] }, false), "events[0].articles must list { id, adds }", "input");
-
+Deno.test("source.json is checked", () => {
   const def = {
     schema: "buckyos.site.source/1",
     id: "news-example-com",
@@ -206,111 +193,84 @@ Deno.test("events.json and source.json are checked", async () => {
   one(sourceDefProblems({ ...def, check: { median_ratio: 2 } }), "check", "check");
 });
 
-Deno.test("events put copies title, source and time from the articles; an article that is not there is named", async () => {
-  const stored = clone(ARTICLE) as unknown as Article;
-  const supplement = { ...clone(ARTICLE) as unknown as Article, id: "01eabe90c23c8fe3", source: "_supplement", published_at: null, supplement: { event: "e-20261124-chip-export", adds: "x" } };
-  supplement.title = { o: "Chip export rules, explained", t: "出口许可新规逐条解读" };
-  const memory = memoryStore({ [articleKey(stored.id)]: JSON.stringify(stored), [articleKey(supplement.id)]: JSON.stringify(supplement) });
-  await memory.seed();
-  const bucket = new SiteBucket(memory.store, "b");
-  const input = {
-    schema: "buckyos.site.events/1",
-    events: [{
-      id: "e-20261124-chip-export",
-      title: "半导体设备出口新规",
-      summary: "",
-      // What the writer gave for title and at is not kept: the article decides.
-      articles: [{ id: stored.id, adds: "公布了细则", title: "made up", at: 1 }],
-      supplements: [{ article: supplement.id, source_url: "https://example.org/blog/chip-export-rules-explained", adds: "逐条解释" }],
-      updated_at: 1764001800000,
-    }],
-    updated_at: 1764001800000,
-  };
-  const events = await bucket.completeEvents(clone(input));
-  assertEquals(events.events[0].articles, [{ id: stored.id, adds: "公布了细则", title: stored.title.t, source: "news-yahoo-co-jp", at: stored.published_at }]);
-  assertEquals(events.events[0].supplements, [{
-    article: supplement.id,
-    source_url: "https://example.org/blog/chip-export-rules-explained",
-    adds: "逐条解释",
-    title: "出口许可新规逐条解读",
-    at: supplement.fetched_at,
-  }]);
-  await bucket.writeEvents(events);
-  assertEquals((memory.json(EVENTS_KEY) as Events).events[0].articles[0].title, stored.title.t);
-  assertEquals(await bucket.events(), events);
-
-  const gone = clone(input);
-  gone.events[0].articles.push({ id: "81c5e462be246971", adds: "", title: "", at: 0 });
-  gone.events[0].supplements[0].article = "8064031d77568dc9";
-  const err = await assertFails(() => bucket.completeEvents(gone), "is not valid");
-  assertEquals((err as unknown as { problems: string[] }).problems, [
-    "events[0].articles[1]: the article 81c5e462be246971 is not in the bucket",
-    "events[0].supplements[0]: the article 8064031d77568dc9 is not in the bucket",
-  ]);
-  await assertFails(() => bucket.completeEvents({ ...input, schema: "x" }), "schema");
-
-  // What `site events get --out` writes goes back in through `site events put`: the stored document, and the
-  // empty one of a site that has no events yet.
-  assertEquals(await bucket.completeEvents(JSON.parse(JSON.stringify(await bucket.events()))), events);
-  assertEquals([eventsProblems(emptyEvents()), await bucket.completeEvents(emptyEvents())], [[], emptyEvents()]);
-});
-
-Deno.test("what a source shows as is composed from site.json, its upgrades and its feed", () => {
-  const site = clone(SITE);
-  const [yahoo, hn, nikkei] = site.sources;
-  assertEquals(displayState(site, yahoo, FEED), "ok");
-  assertEquals(displayState(site, yahoo, null), "preparing");
-  assertEquals(displayState(site, hn, FEED), "needs_upgrade");
-  assertEquals(displayState(site, nikkei, FEED), "failed");
+Deno.test("what a source shows as is composed from spider.json, its upgrades and its feed", () => {
+  const spider = clone(SPIDER);
+  const [yahoo, hn, nikkei] = spider.sources;
+  assertEquals(displayState(spider, yahoo, FEED), "ok");
+  assertEquals(displayState(spider, yahoo, null), "preparing");
+  assertEquals(displayState(spider, hn, FEED), "needs_upgrade");
+  assertEquals(displayState(spider, nikkei, FEED), "failed");
   hn.state = "paused";
-  assertEquals(displayState(site, hn, FEED), "paused");
-  site.upgrades[0].state = "dismissed";
+  assertEquals(displayState(spider, hn, FEED), "paused");
+  spider.upgrades[0].state = "dismissed";
   hn.state = "active";
   const login = clone(FEED);
   login.status.state = "needs_login";
-  assertEquals(displayState(site, hn, login), "needs_login");
+  assertEquals(displayState(spider, hn, login), "needs_login");
   yahoo.state = "preparing";
-  assertEquals(displayState(site, yahoo, FEED), "preparing");
+  assertEquals(displayState(spider, yahoo, FEED), "preparing");
 
-  assertEquals(sourceOfUrl(SITE, "https://news.yahoo.co.jp/articles/abc#x")?.id, "news-yahoo-co-jp");
-  assertEquals(sourceOfUrl(SITE, "https://example.org/"), null);
-  assertEquals(sourceOfUrl(SITE, "not a url"), null);
+  assertEquals(sourceOfUrl(SPIDER, "https://news.yahoo.co.jp/articles/abc#x")?.id, "news-yahoo-co-jp");
+  assertEquals(sourceOfUrl(SPIDER, "https://example.org/"), null);
+  assertEquals(sourceOfUrl(SPIDER, "not a url"), null);
 });
 
-Deno.test("site.json is written with If-Match; a change made in between is read and changed again", async () => {
+Deno.test("spider.json is written with If-Match; a change made in between is read and changed again", async () => {
   const memory = memoryStore();
   const bucket = new SiteBucket(memory.store, "b");
-  assertEquals(await bucket.site(), null);
-  assertEquals(await bucket.createSite(clone(SITE)), true);
-  assertEquals(await bucket.createSite(clone(SITE)), false, "a second create must not overwrite");
+  assertEquals(await bucket.spider(), null);
+  assertEquals(await bucket.createSpider(clone(SPIDER)), true);
+  assertEquals(await bucket.createSpider(clone(SPIDER)), false, "a second create must not overwrite");
 
-  // Somebody else changes the title once while we are writing ours.
+  // Somebody else grants a garden once while we are writing ours.
   let interfered = 0;
   memory.hooks.beforePut = async (key) => {
-    if (key !== SITE_KEY || interfered) return;
+    if (key !== SPIDER_KEY || interfered) return;
     interfered += 1;
-    const theirs = memory.json(SITE_KEY) as Site;
-    theirs.title = "theirs";
-    await memory.write(SITE_KEY, JSON.stringify(theirs));
+    const theirs = memory.json(SPIDER_KEY) as Spider;
+    theirs.gardens["garden-theirs.alice.bns.did@alice"] = { ...theirs.gardens["garden-news.alice.bns.did@alice"], title: "theirs" };
+    await memory.write(SPIDER_KEY, JSON.stringify(theirs));
   };
-  const site = await bucket.updateSite((draft) => draft.topics = ["一", "二"], "did:bns:jarvis.alice", 1764100000000);
-  assertEquals([site.title, site.topics, site.updated_at, site.updated_by], ["theirs", ["一", "二"], 1764100000000, "did:bns:jarvis.alice"]);
-  assertEquals((memory.json(SITE_KEY) as Site).title, "theirs");
+  const spider = await bucket.updateSpider((draft) => draft.topics = ["一", "二"], "did:bns:jarvis.alice", 1764100000000);
+  assertEquals(
+    [spider.gardens["garden-theirs.alice.bns.did@alice"]?.title, spider.topics, spider.updated_at, spider.updated_by],
+    ["theirs", ["一", "二"], 1764100000000, "did:bns:jarvis.alice"],
+  );
+  assertEquals((memory.json(SPIDER_KEY) as Spider).gardens["garden-theirs.alice.bns.did@alice"].title, "theirs");
 
   // A writer that keeps getting in the way: three tries, then the failure.
   memory.hooks.beforePut = async (key) => {
-    if (key === SITE_KEY) await memory.write(SITE_KEY, JSON.stringify({ ...memory.json(SITE_KEY), updated_at: ++interfered }));
+    if (key === SPIDER_KEY) await memory.write(SPIDER_KEY, JSON.stringify({ ...memory.json(SPIDER_KEY), updated_at: ++interfered }));
   };
   const before = interfered;
-  const err = await assertFails(() => bucket.updateSite((draft) => draft.title = "mine", "me"), "3 times");
+  const err = await assertFails(() => bucket.updateSpider((draft) => draft.language = "ja", "me"), "3 times");
   assertEquals([(err as { code?: string }).code, interfered - before], ["precondition_failed", 3]);
   memory.hooks.beforePut = undefined;
 
-  // A change that makes the site invalid is not written.
-  const kept = memory.text(SITE_KEY);
-  const invalid = await assertFails(() => bucket.updateSite((draft) => draft.sources[0].every_secs = 10, "me"), "every_secs");
+  // A change that makes the library invalid is not written.
+  const kept = memory.text(SPIDER_KEY);
+  const invalid = await assertFails(() => bucket.updateSpider((draft) => draft.sources[0].every_secs = 10, "me"), "every_secs");
   assert(invalid instanceof SiteError && invalid.kind === "invalid", "an invalid change is a SiteError");
-  assertEquals(memory.text(SITE_KEY), kept);
+  assertEquals(memory.text(SPIDER_KEY), kept);
+});
+
+Deno.test("a key the caller may not delete is set to expire instead", async () => {
+  const memory = memoryStore({ "_src/a-b/s1/source.json": "{}", "_data/feed/a-b.json": "{}" });
+  await memory.seed();
+  const bucket = new SiteBucket(memory.store, "b");
+  await bucket.remove("_src/a-b/s1/source.json", 1764100000000);
+  assertEquals(memory.objects.has("_src/a-b/s1/source.json"), false);
+  memory.hooks.noDelete = true;
+  await bucket.remove("_data/feed/a-b.json", 1764100000000);
+  assertEquals(memory.objects.get("_data/feed/a-b.json")!.expiresAt, 1764100000000);
+  await bucket.remove("_data/none");
+  assertEquals(memory.log.filter((entry) => entry.startsWith("delete") || entry.startsWith("bind")), [
+    "delete _src/a-b/s1/source.json",
+    "bind _data/feed/a-b.json",
+  ]);
+  // A read-only caller writes nothing either: that is a failure.
+  memory.hooks.readOnly = true;
+  await assertFails(() => bucket.remove("_data/feed/a-b.json"), "write on");
 });
 
 Deno.test("images are named after their bytes, written once and served as immutable", async () => {
@@ -330,13 +290,13 @@ Deno.test("images are named after their bytes, written once and served as immuta
   assertEquals(memory.objects.get(first.key)!.headers, { "cache-control": IMMUTABLE });
   assertEquals(memory.log.filter((entry) => entry.endsWith(first.key)), [`put ${first.key}`, `bind ${first.key}`, `bind ${first.key}`]);
 
-  // A template file never expires and is left alone when it is there.
-  await bucket.writeImmutable("_app/t1/app.js", "1");
-  await bucket.writeImmutable("_app/t1/app.js", "1");
-  assertEquals([memory.objects.get("_app/t1/app.js")!.expiresAt, memory.log.filter((entry) => entry.endsWith("app.js")).length], [undefined, 2]);
+  // Without an expiry the key never expires and is left alone when it is there.
+  await bucket.writeImmutable("_src/a/s1/x.js", "1");
+  await bucket.writeImmutable("_src/a/s1/x.js", "1");
+  assertEquals([memory.objects.get("_src/a/s1/x.js")!.expiresAt, memory.log.filter((entry) => entry.endsWith("x.js")).length], [undefined, 2]);
 
   assertEquals(await bucket.keys("_data/"), [first.key]);
-  memory.objects.delete("_app/t1/app.js");
+  memory.objects.delete("_src/a/s1/x.js");
   for (let n = 0; n < 7; n += 1) await bucket.write(`_src/s/s${n + 1}/source.json`, "{}");
   assertEquals((await bucket.keys("_src/")).length, 7, "listing follows the pages");
   assertEquals(await bucket.folders("_src/s/"), ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
@@ -344,11 +304,11 @@ Deno.test("images are named after their bytes, written once and served as immuta
 });
 
 Deno.test("what is in the bucket is checked when it is read", async () => {
-  const memory = memoryStore({ "_data/feed/news-yahoo-co-jp.json": '{"schema":"x"}', [SITE_KEY]: "not json" });
+  const memory = memoryStore({ "_data/feed/news-yahoo-co-jp.json": '{"schema":"x"}', [SPIDER_KEY]: "not json" });
   await memory.seed();
   const bucket = new SiteBucket(memory.store, "b");
   await assertFails(() => bucket.feed("news-yahoo-co-jp"), "is not valid");
-  await assertFails(() => bucket.site(), "is not JSON");
+  await assertFails(() => bucket.spider(), "is not JSON");
   assertEquals(await bucket.feed("other-source"), null);
   memory.hooks.readOnly = true;
   const err = await assertFails(() => bucket.writeFeed(clone(FEED)), "write on");

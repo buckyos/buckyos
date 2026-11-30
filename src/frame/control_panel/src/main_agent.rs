@@ -1,0 +1,284 @@
+//! `user.main_agent.get|set` (notepads/spider-garden-split-todo.md K14): the user's main Agent, the one that hosts
+//! the user's HomeStation Goal. The choice is `users/<user>/main_agent` (`{agent_id}`); without one, or once the
+//! chosen Agent is gone, it is the user's earliest created Agent (ties by `agent_id`). An Agent counts while its
+//! install record is neither removed nor failed.
+
+use crate::agent_mgr::{get_value, list_records, reason, AgentKv, ZoneKv};
+use crate::{ControlPanelServer, RpcAuthPrincipal};
+use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
+use buckyos_api::{
+    user_main_agent_key, AgentId, AgentInstallRecord, AgentInstallState, AuthTarget, MainAgentView,
+    TokenPrincipalKind,
+};
+use buckyos_kit::KVAction;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(Serialize, Deserialize)]
+struct Chosen {
+    agent_id: String,
+}
+
+fn counts(record: &AgentInstallRecord) -> bool {
+    !matches!(record.state, AgentInstallState::Removed | AgentInstallState::Failed)
+}
+
+fn view(record: &AgentInstallRecord, explicit: bool) -> MainAgentView {
+    MainAgentView {
+        agent_id: Some(record.agent_id.to_string()),
+        did: Some(record.agent_id.agent_did().to_string()),
+        explicit,
+    }
+}
+
+async fn agents_of(kv: &dyn AgentKv, user_id: &str) -> Result<Vec<AgentInstallRecord>, RPCErrors> {
+    Ok(list_records(kv, Some(user_id))
+        .await?
+        .into_iter()
+        .map(|(_, record)| record)
+        .filter(counts)
+        .collect())
+}
+
+pub(crate) async fn main_agent_of(kv: &dyn AgentKv, user_id: &str) -> Result<MainAgentView, RPCErrors> {
+    let agents = agents_of(kv, user_id).await?;
+    if let Some(chosen) = get_value::<Chosen>(kv, &user_main_agent_key(user_id)).await {
+        if let Some(record) = agents.iter().find(|r| r.agent_id.as_str() == chosen.agent_id) {
+            return Ok(view(record, true));
+        }
+    }
+    Ok(agents
+        .iter()
+        .min_by(|a, b| (a.created_at, a.agent_id.as_str()).cmp(&(b.created_at, b.agent_id.as_str())))
+        .map(|record| view(record, false))
+        .unwrap_or_default())
+}
+
+/// `agent_id: null` goes back to the default.
+pub(crate) async fn set_main_agent(
+    kv: &dyn AgentKv,
+    user_id: &str,
+    agent_id: Option<&AgentId>,
+) -> Result<MainAgentView, RPCErrors> {
+    let key = user_main_agent_key(user_id);
+    let action = match agent_id {
+        None => KVAction::Remove,
+        Some(agent_id) => {
+            if !agents_of(kv, user_id).await?.iter().any(|r| &r.agent_id == agent_id) {
+                return Err(reason("agent_not_found", format!("{agent_id} is not an Agent of {user_id}")));
+            }
+            let raw = serde_json::to_string(&Chosen { agent_id: agent_id.to_string() })
+                .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
+            KVAction::Update(raw)
+        }
+    };
+    if agent_id.is_some() || kv.get(&key).await?.is_some() {
+        kv.exec_tx(HashMap::from([(key, action)]), None).await?;
+    }
+    main_agent_of(kv, user_id).await
+}
+
+/// Whose main Agent the caller may read (`write`: change): the user, an admin, and (reading) an Agent of the user.
+pub(crate) async fn target_user(
+    kv: &dyn AgentKv,
+    principal: &RpcAuthPrincipal,
+    requested: Option<&str>,
+    write: bool,
+) -> Result<String, RPCErrors> {
+    let denied = || RPCErrors::NoPermission(format!("{} may not {} this main Agent", principal.username, if write { "change" } else { "read" }));
+    match principal.principal_kind {
+        TokenPrincipalKind::User => {
+            let user = requested.unwrap_or(&principal.username).to_string();
+            if user != principal.username && !principal.user_type.is_privileged() {
+                return Err(denied());
+            }
+            Ok(user)
+        }
+        TokenPrincipalKind::App if !write => {
+            let Ok(AuthTarget::App { app_instance_id }) = AuthTarget::from_canonical_key(&principal.authenticated_app_id) else {
+                return Err(denied());
+            };
+            let owner = app_instance_id.owner_user_id();
+            let Ok(agent_id) = AgentId::parse(app_instance_id.app_id().as_str()) else {
+                return Err(denied());
+            };
+            if owner != principal.owner_user_id || requested.is_some_and(|user| user != owner) {
+                return Err(denied());
+            }
+            if !agents_of(kv, owner).await?.iter().any(|r| r.agent_id == agent_id) {
+                return Err(denied());
+            }
+            Ok(owner.to_string())
+        }
+        _ => Err(denied()),
+    }
+}
+
+fn user_param(req: &RPCRequest) -> Result<Option<String>, RPCErrors> {
+    match req.params.get("user_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(user)) if !user.trim().is_empty() => Ok(Some(user.trim().to_string())),
+        Some(_) => Err(RPCErrors::ParseRequestError("user_id must be a user id".into())),
+    }
+}
+
+impl ControlPanelServer {
+    pub(crate) async fn handle_user_main_agent_get(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let kv = ZoneKv::connect().await?;
+        let user = target_user(&kv, principal, user_param(&req)?.as_deref(), false).await?;
+        let main = main_agent_of(&kv, &user).await?;
+        Ok(RPCResponse::new(RPCResult::Success(json!(main)), req.seq))
+    }
+
+    pub(crate) async fn handle_user_main_agent_set(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let agent_id = match req.params.get("agent_id") {
+            None => return Err(RPCErrors::ParseRequestError("agent_id is required (null: back to the default)".into())),
+            Some(Value::Null) => None,
+            Some(Value::String(raw)) => Some(AgentId::parse(raw.trim()).map_err(|_| reason("agent_not_found", raw))?),
+            Some(_) => return Err(RPCErrors::ParseRequestError("agent_id is an Agent id or null".into())),
+        };
+        let kv = ZoneKv::connect().await?;
+        let user = target_user(&kv, principal, user_param(&req)?.as_deref(), true).await?;
+        let main = set_main_agent(&kv, &user, agent_id.as_ref()).await?;
+        Ok(RPCResponse::new(RPCResult::Success(json!(main)), req.seq))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exclusive_invite::tests::MemKv;
+    use crate::PrincipalSession;
+    use buckyos_api::{
+        agent_install_record_key, AgentCreateStep, AgentTemplateSource, AppId, AppInstanceId, UserType,
+        AGENT_SPEC_SCHEMA_VERSION,
+    };
+    use name_lib::DID;
+    use ndn_lib::ObjId;
+
+    const ZONE: &str = "test.buckyos.io";
+
+    fn agent(name: &str) -> AgentId {
+        AgentId::parse(format!("{name}.{ZONE}")).unwrap()
+    }
+
+    fn put_agent(kv: &MemKv, owner: &str, name: &str, created_at: u64, state: AgentInstallState) -> AgentId {
+        let id = agent(name);
+        let record = AgentInstallRecord {
+            schema_version: AGENT_SPEC_SCHEMA_VERSION,
+            agent_id: id.clone(),
+            agent_doc_object_id: ObjId::new_by_raw("agentdoc".to_string(), vec![1; 32]),
+            target_app_instance_id: AppInstanceId::new(AppId::parse(id.as_str()).unwrap(), owner).unwrap(),
+            service_name: "www".into(),
+            generation: 1,
+            state,
+            step: AgentCreateStep::Done,
+            last_error: None,
+            idempotency_key: name.into(),
+            request_fingerprint: name.into(),
+            pending_spec: None,
+            runtime_task_id: None,
+            tunnel_state: Default::default(),
+            template_id: "jarvis".into(),
+            template_source: AgentTemplateSource::Bundled,
+            template_app_did: DID::from_str("did:web:jarvis.buckyos.io").unwrap(),
+            template_app_doc_object_id: ObjId::new_by_raw("appdoc".to_string(), vec![2; 32]),
+            template_version: "0.1.0".into(),
+            created_at,
+            updated_at: created_at,
+        };
+        kv.put(&agent_install_record_key(owner, &id), &record);
+        id
+    }
+
+    fn principal(user: &str, kind: TokenPrincipalKind, user_type: UserType, app: &str) -> RpcAuthPrincipal {
+        RpcAuthPrincipal {
+            username: user.into(),
+            owner_user_id: user.into(),
+            authenticated_app_id: app.into(),
+            user_type,
+            owner_did: format!("did:bns:{user}"),
+            is_user_session: kind == TokenPrincipalKind::User,
+            is_control_panel_session: false,
+            principal_kind: kind,
+            agent_permission_mode: None,
+            session: PrincipalSession::default(),
+        }
+    }
+
+    fn user(name: &str) -> RpcAuthPrincipal {
+        principal(name, TokenPrincipalKind::User, UserType::User, "system:control-panel")
+    }
+
+    #[tokio::test]
+    async fn the_default_is_the_earliest_agent_and_a_choice_lasts_while_it_exists() {
+        let kv = MemKv::default();
+        assert_eq!(main_agent_of(&kv, "alice").await.unwrap(), MainAgentView::default());
+        let second = put_agent(&kv, "alice", "second", 200, AgentInstallState::Ready);
+        let b = put_agent(&kv, "alice", "bbb", 100, AgentInstallState::Ready);
+        let a = put_agent(&kv, "alice", "aaa", 100, AgentInstallState::Ready);
+        put_agent(&kv, "alice", "early", 50, AgentInstallState::Failed);
+        put_agent(&kv, "alice", "gone", 10, AgentInstallState::Removed);
+        put_agent(&kv, "bob", "bobs", 1, AgentInstallState::Ready);
+        let main = main_agent_of(&kv, "alice").await.unwrap();
+        assert_eq!(main.agent_id.as_deref(), Some(a.as_str()), "the same time: by agent id");
+        assert_eq!(main.did, Some(a.agent_did().to_string()));
+        assert!(!main.explicit);
+
+        let main = set_main_agent(&kv, "alice", Some(&second)).await.unwrap();
+        assert_eq!((main.agent_id.as_deref(), main.explicit), (Some(second.as_str()), true));
+        assert!(kv.has(&user_main_agent_key("alice")));
+        for refused in [agent("bobs"), agent("gone"), agent("early"), agent("nobody")] {
+            assert!(set_main_agent(&kv, "alice", Some(&refused)).await.is_err(), "{refused}");
+        }
+        // Deleted: the default again; null forgets the choice.
+        put_agent(&kv, "alice", "second", 200, AgentInstallState::Removed);
+        assert_eq!(main_agent_of(&kv, "alice").await.unwrap().agent_id.as_deref(), Some(a.as_str()));
+        set_main_agent(&kv, "alice", Some(&b)).await.unwrap();
+        let main = set_main_agent(&kv, "alice", None).await.unwrap();
+        assert_eq!((main.agent_id.as_deref(), main.explicit), (Some(a.as_str()), false));
+        assert!(!kv.has(&user_main_agent_key("alice")));
+        set_main_agent(&kv, "carol", None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_user_an_admin_and_the_users_agents_may_read_it() {
+        let kv = MemKv::default();
+        let jarvis = put_agent(&kv, "alice", "jarvis", 1, AgentInstallState::Ready);
+        put_agent(&kv, "bob", "bobs", 1, AgentInstallState::Ready);
+        let alice = user("alice");
+        let admin = principal("root", TokenPrincipalKind::User, UserType::Admin, "system:control-panel");
+        let own_agent = principal("alice", TokenPrincipalKind::App, UserType::User, &format!("app:{}@alice", jarvis.as_str()));
+        let bobs_agent = principal("bob", TokenPrincipalKind::App, UserType::Admin, &format!("app:{}@bob", agent("bobs").as_str()));
+        let app = principal("alice", TokenPrincipalKind::App, UserType::User, "app:buckyos_filebrowser@alice");
+        let device = principal("alice", TokenPrincipalKind::Device, UserType::User, "system:node");
+
+        assert_eq!(target_user(&kv, &alice, None, false).await.unwrap(), "alice");
+        assert_eq!(target_user(&kv, &alice, Some("alice"), true).await.unwrap(), "alice");
+        assert!(target_user(&kv, &alice, Some("bob"), false).await.is_err());
+        assert!(target_user(&kv, &user("bob"), Some("alice"), true).await.is_err());
+        assert_eq!(target_user(&kv, &admin, Some("alice"), true).await.unwrap(), "alice");
+        assert_eq!(target_user(&kv, &own_agent, None, false).await.unwrap(), "alice");
+        assert_eq!(target_user(&kv, &own_agent, Some("alice"), false).await.unwrap(), "alice");
+        // An Agent reads, never changes; only its own user's, even when that user is an admin.
+        assert!(target_user(&kv, &own_agent, None, true).await.is_err());
+        assert!(target_user(&kv, &bobs_agent, Some("alice"), false).await.is_err());
+        for other in [&app, &device] {
+            assert!(target_user(&kv, other, None, false).await.is_err());
+        }
+        // An Agent that was deleted is nobody's.
+        put_agent(&kv, "alice", "jarvis", 1, AgentInstallState::Removed);
+        assert!(target_user(&kv, &own_agent, None, false).await.is_err());
+    }
+}

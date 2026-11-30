@@ -15,7 +15,7 @@ export interface BrowserAgent {
   agentDid: string
   name: string
   avatar?: string
-  /** A read-only Agent cannot write the owner's buckets, so it cannot maintain the personal site. */
+  /** A read-only Agent cannot write the owner's buckets, so it cannot maintain reading sources. */
   readOnly: boolean
 }
 

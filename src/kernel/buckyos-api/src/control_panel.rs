@@ -295,6 +295,26 @@ impl PasswordState {
     }
 }
 
+/// control-panel kRPC: the user's main Agent (`{user_id?}` → [`MainAgentView`]).
+pub const USER_MAIN_AGENT_GET: &str = "user.main_agent.get";
+/// control-panel kRPC: `{user_id?, agent_id: <AgentId> | null}` (`null`: back to the default) → [`MainAgentView`].
+pub const USER_MAIN_AGENT_SET: &str = "user.main_agent.set";
+
+/// `users/<user_id>/main_agent`: the Agent the user chose as main (control-panel writes it).
+pub fn user_main_agent_key(user_id: &str) -> String {
+    format!("users/{user_id}/main_agent")
+}
+
+/// The user's main Agent: the one the user chose while it exists, else the earliest created
+/// (ties by `agent_id`); `None` when the user has no Agent.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct MainAgentView {
+    pub agent_id: Option<String>,
+    pub did: Option<String>,
+    /// The user chose it (`false`: the default).
+    pub explicit: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UserInfo {
     pub show_name: String,

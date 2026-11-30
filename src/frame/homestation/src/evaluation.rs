@@ -24,6 +24,11 @@ pub const IDENTITY_DIMENSIONS: &[&str] = &["topic_affinity", "delivery_behavior"
 pub trait ModelClient: Send + Sync {
     fn revision(&self) -> String;
     async fn complete(&self, system: &str, user: &str) -> Result<String, String>;
+    /// A reply constrained to `schema` (`json_schema` response format).
+    async fn complete_json(&self, system: &str, user: &str, name: &str, schema: Value) -> Result<String, String> {
+        let _ = (name, schema);
+        self.complete(system, user).await
+    }
 }
 
 /// AICC in system mode.
@@ -37,14 +42,23 @@ impl ModelClient for AiccModel {
         format!("model-1:{}", self.logical_model)
     }
     async fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        self.chat(system, user, None).await
+    }
+    async fn complete_json(&self, system: &str, user: &str, name: &str, schema: Value) -> Result<String, String> {
+        self.chat(system, user, Some(buckyos_api::LlmResponseFormat::json_schema(Some(name.to_string()), schema, Some(true)))).await
+    }
+}
+
+impl AiccModel {
+    async fn chat(&self, system: &str, user: &str, format: Option<buckyos_api::LlmResponseFormat>) -> Result<String, String> {
         use buckyos_api::{AiMessage, AiRole, LlmChatHelperRequest};
         let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?;
         let client = runtime.get_aicc_client().await.map_err(|e| e.to_string())?;
         let messages = vec![AiMessage::text(AiRole::System, system), AiMessage::text(AiRole::User, user)];
-        let response = client
-            .helper_llm_chat(LlmChatHelperRequest::new(self.logical_model.clone(), messages))
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut request = LlmChatHelperRequest::new(self.logical_model.clone(), messages);
+        request.requirements.json_schema = format.is_some();
+        request.response_format = format;
+        let response = client.helper_llm_chat(request).await.map_err(|e| e.to_string())?;
         if let Some(error) = response.error {
             return Err(format!("model call failed: {error:?}"));
         }

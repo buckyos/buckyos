@@ -26,6 +26,10 @@ pub struct ZoneUser {
 pub struct ZoneAgentRef {
     pub agent_id: String,
     pub owner_did: String,
+    /// What the owner allows the Agent (`AgentSpec.permission_mode`): only `read_write` may act
+    /// on the owner's HomeStation (`home`).
+    #[serde(default)]
+    pub permission_mode: buckyos_api::AgentPermissionMode,
 }
 
 impl ZoneUser {
@@ -136,7 +140,7 @@ async fn load_agent(client: &buckyos_api::SystemConfigClient, owner_id: &str, ag
         did: spec.agent_doc.id.to_string(),
         name: profile.resolved_display_name(agent_id),
         zone_feed_writer: false,
-        agent: Some(ZoneAgentRef { agent_id: agent_id.as_str().to_string(), owner_did: spec.agent_doc.owner.to_string() }),
+        agent: Some(ZoneAgentRef { agent_id: agent_id.as_str().to_string(), owner_did: spec.agent_doc.owner.to_string(), permission_mode: spec.permission_mode }),
     })
 }
 

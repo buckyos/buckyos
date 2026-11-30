@@ -187,6 +187,8 @@ async fn service_main() {
     origins.entry(zone.clone()).or_insert_with(|| format!("http://127.0.0.1:{HOMESTATION_SERVICE_PORT}"));
     let directory = Arc::new(NameDirectory::new(&zone, vec![device_did], users.clone(), origins));
     let model: Option<Arc<dyn ModelClient>> = settings.evaluation_model.clone().map(|m| Arc::new(AiccModel { logical_model: m }) as Arc<dyn ModelClient>);
+    // The AI Thread wizard drafts with a model even when the `model` evaluation profile is off.
+    let wizard: Arc<dyn ModelClient> = Arc::new(AiccModel { logical_model: settings.evaluation_model.clone().unwrap_or_else(|| "llm.chat".into()) });
     let store = Arc::new(Storage::zone(ndm));
     let mut template = StationConfig::new(&owner, "", &zone, "");
     template.disclose_admission = settings.disclose_admission;
@@ -210,6 +212,7 @@ async fn service_main() {
             let contacts = CachedContacts::new(Box::new(MsgCenterContacts { owner: user.did.clone() }), Duration::from_secs(30));
             let station = Station::new(cfg, db, signer.clone(), directory.clone(), cross_zone.clone(), contacts, store.clone(), model.clone());
             station.set_notifier(Arc::new(homestation::notify::SystemNotify));
+            station.set_wizard_model(wizard.clone());
             Ok(station)
         })
     };
@@ -221,6 +224,7 @@ async fn service_main() {
     host_cfg.zone_feed_writers = settings.zone_feed_writers.clone();
     let zone_feed = ZoneFeed::new(&db);
     let host = Host::new(host_cfg, directory, Arc::new(RuntimeAuth::new(Box::new(RuntimeAccounts), users.clone())), users, zone_feed, builder);
+    host.set_garden_apps(Arc::new(homestation::garden::RuntimeGardenApps));
     {
         let host = host.clone();
         tokio::spawn(async move {

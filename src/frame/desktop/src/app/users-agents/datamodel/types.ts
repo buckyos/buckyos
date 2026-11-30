@@ -175,9 +175,17 @@ export type SidebarSelection =
 
 // ── Store snapshot ──
 
+/** A user's main Agent (`user.main_agent.get`): the chosen one, else the earliest created. */
+export interface MainAgentChoice {
+  agentId: string | null
+  explicit: boolean
+}
+
 export interface UsersAgentsSnapshot {
   self: SelfEntity
   agents: AgentEntity[]
+  /** By owner user id; an owner whose answer could not be read is missing. */
+  mainAgents: Record<string, MainAgentChoice>
   localUsers: LocalUserEntity[]
   entityGroups: EntityGroupEntity[]
   /** Limited accounts cannot create Agents. */

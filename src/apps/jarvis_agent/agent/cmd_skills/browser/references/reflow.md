@@ -1,6 +1,6 @@
 # A one-off reflow page
 
-For one address the owner wants tidied once ("this page only"): a single HTML file that stands by itself, kept in the owner's reflow library and shown in Agent Browser whether or not the browser is running. A website the owner keeps reading is not done this way: it becomes a source of their reading site.
+For one address the owner wants tidied once ("this page only"): a single HTML file that stands by itself, kept in the owner's reflow library and shown in Agent Browser whether or not the browser is running. A website the owner keeps reading is not done this way: it becomes one of their reading sources.
 
 1. `reflow match <url>` gives the site, the page and what is kept for the address: `fallback: none`, or `fallback: made …` with the `view` that shows it. Each command returns a `summary` and structured `detail`.
 2. Read the original: `agent-browser open <url>` and `agent-browser snapshot`; a run script for a page that needs steps or structured extraction.

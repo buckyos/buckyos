@@ -49,6 +49,11 @@ impl Station {
         if caller.did != self.cfg.owner {
             return Err(HsError::Forbidden("only the HomeStation's user may call this method".into()));
         }
+        Box::pin(self.dispatch(caller, method, params)).await
+    }
+
+    /// The methods themselves: the caller is the owner, or an Agent `Host` admitted for it.
+    pub(crate) async fn dispatch(&self, caller: &Caller, method: &str, params: Value) -> HsResult<Value> {
         let eval_scope = match caller.app_id.as_deref() {
             None => "global".to_string(),
             Some(app) if app.contains("control-panel") || app.contains("homestation") || app.contains("desktop") => "global".to_string(),
@@ -61,8 +66,12 @@ impl Station {
             "prefs.get" => json!(self.settings().await?),
 
             "reading.list" => {
+                let list = opt::<String>(p, "list")?.unwrap_or_else(|| crate::rules::FEED.into());
+                if list != crate::rules::FEED && !self.settings().await?.threads.iter().any(|t| t.id == list) {
+                    return Err(HsError::NotFound(format!("homestation.threads.notFound: {list}")));
+                }
                 let query = opt(p, "query")?.unwrap_or_default();
-                let page = self.list_reading(query, opt(p, "cursor")?, opt::<usize>(p, "limit")?.unwrap_or(8).clamp(1, 50)).await?;
+                let page = self.list_reading(&list, query, opt(p, "cursor")?, opt::<usize>(p, "limit")?.unwrap_or(8).clamp(1, 50)).await?;
                 let cards = self.cards(page.obj_ids.clone(), Reader::Owner).await?;
                 let mut v = json!(page);
                 v["cards"] = json!(cards);
@@ -71,9 +80,48 @@ impl Station {
             "reading.summary" => {
                 let mut query: crate::selection::ReadingQuery = opt(p, "query")?.unwrap_or_default();
                 query.show_filtered = false;
-                let page = self.list_reading(query, None, 10_000).await?;
+                let page = self.list_reading(crate::rules::FEED, query, None, 10_000).await?;
                 json!({ "visible": page.total - page.own, "hiddenByRules": page.hidden_by_rules, "hiddenByMute": page.hidden_by_mute })
             }
+            "capture.put" => self.capture_put(arg(p, "object")?, arg(p, "spider")?).await?,
+            "capture.held" => json!({ "held": self.capture_held(arg(p, "obj_ids")?).await? }),
+
+            "rules.list" => json!({ "rules": self.list_rules(opt(p, "list")?).await? }),
+            "rules.put" => {
+                let by = if caller.did == self.cfg.owner { "user" } else { "agent" };
+                let (rule, backfilled) = self.put_rule(arg(p, "rule")?, by).await?;
+                json!({ "rule": rule, "backfilled": backfilled })
+            }
+            "rules.delete" => {
+                self.delete_rule(&arg::<String>(p, "id")?).await?;
+                json!({ "ok": true })
+            }
+            "rules.test" => self.test_rule(arg(p, "rule")?).await?,
+
+            "threads.list" => self.list_threads().await?,
+            "threads.get" => self.get_thread(&arg::<String>(p, "id")?).await?,
+            "threads.recommended" => self.recommended_topics(),
+            "threads.draft" => self.draft_thread(opt(p, "query")?, opt(p, "topic")?, opt(p, "lang")?).await?,
+            "threads.create" => {
+                let rule: Value = arg(p, "rule")?;
+                let when: crate::rules::RuleWhen = arg(&rule, "when")?;
+                self.create_thread(arg(p, "query")?, opt(p, "name")?, when, opt(&rule, "scan")?).await?
+            }
+            "threads.update" => json!({ "thread": self.update_thread(&arg::<String>(p, "id")?, opt(p, "name")?, opt(p, "query")?).await? }),
+            "threads.delete" => {
+                self.delete_thread(&arg::<String>(p, "id")?).await?;
+                json!({ "ok": true })
+            }
+            "threads.remove_item" => {
+                self.remove_thread_item(&arg::<String>(p, "id")?, &arg::<String>(p, "obj_id")?).await?;
+                json!({ "ok": true })
+            }
+
+            "scan.pending" => self.scan_pending(opt::<usize>(p, "limit")?.unwrap_or(30)).await?,
+            "scan.put" => self.scan_put(opt(p, "verdicts")?.unwrap_or_default(), opt(p, "seen")?.unwrap_or_default()).await?,
+            "relations.put" => self.relations_put(arg(p, "relations")?, &caller.did).await?,
+            "events.put" => self.events_put(arg(p, "events")?, &caller.did).await?,
+
             "candidates.list" => {
                 let page = self
                     .list_followed_candidates(opt(p, "cursor")?, opt(p, "includeRead")?.unwrap_or(false), opt::<usize>(p, "limit")?.unwrap_or(8).clamp(1, 50))
@@ -181,9 +229,10 @@ impl Station {
                 self.task_json(row).await?
             }
             "publish.share_capture" => {
-                let row = self.share_capture(&arg::<String>(p, "objId")?).await?;
+                let row = self.share_capture(&arg::<String>(p, "capture_id")?, &arg::<String>(p, "text")?, opt(p, "full")?.unwrap_or(false), opt(p, "audience")?).await?;
                 self.task_json(row).await?
             }
+            "publish.share_target" => json!(self.share_target(&arg::<String>(p, "capture_id")?).await?),
             "publish.task" => {
                 let key: String = arg(p, "key")?;
                 let row = self.db.call(move |c| crate::publish::get_task(c, &key)).await?.map(|(r, _)| r);
@@ -328,6 +377,11 @@ impl Station {
                 self.update_settings(move |s| s.comments_open = open).await?;
                 json!({ "ok": true })
             }
+            "prefs.set_forward_full_text" => {
+                let on: bool = arg(p, "on")?;
+                self.update_settings(move |s| s.forward_full_text = on).await?;
+                json!({ "ok": true })
+            }
             "prefs.mark_less_like" => {
                 self.record_event(&arg::<String>(p, "objId")?, "less_like", None).await?;
                 json!({ "ok": true })
@@ -411,7 +465,7 @@ impl Station {
         }
         let groups: Vec<Value> = groups.into_iter().map(|(id, members)| json!({ "id": id, "name": id, "members": members })).collect();
         let friends: Vec<String> = contacts.iter().filter(|c| c.friend && c.did != self.cfg.owner).map(|c| c.did.clone()).collect();
-        let summary = self.list_reading(crate::selection::ReadingQuery::default(), None, 10_000).await?;
+        let summary = self.list_reading(crate::rules::FEED, crate::selection::ReadingQuery::default(), None, 10_000).await?;
         let candidates = self.list_followed_candidates(None, false, 10_000).await?;
         let preparing = candidates.entries.iter().filter(|e| e.selection == "preparing" || e.resources == "preparing").count();
         let (sources, failing): (i64, i64) = self
@@ -421,6 +475,17 @@ impl Station {
                     "SELECT COUNT(*), COUNT(CASE WHEN last_error IS NOT NULL AND paused=0 THEN 1 END) FROM sources WHERE owner=?1",
                     [c.owner],
                     |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .await?;
+        let spider: i64 = self
+            .db
+            .call(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(DISTINCT candidates.obj_id) FROM candidates, json_each(candidates.source_paths) p
+                     WHERE candidates.owner=?1 AND candidates.selection!='dropped' AND json_extract(p.value, '$.transport')='spider'",
+                    [c.owner],
+                    |r| r.get(0),
                 )?)
             })
             .await?;
@@ -460,6 +525,7 @@ impl Station {
                 "lastFetchAt": candidates.last_fetch_at,
                 "sources": sources,
                 "failingSources": failing,
+                "spider": spider,
             },
             "hiddenSummary": { "hiddenByRules": summary.hidden_by_rules, "hiddenByMute": summary.hidden_by_mute },
             "versions": self.versions(),

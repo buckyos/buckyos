@@ -1,18 +1,21 @@
-// One sync of one source: Personal Site Protocol §5.1. Extract, check, images,
-// translation, FeedObject shell, article, feed, clean-up. What was fetched and
-// not yet published waits in the job's `data/pending.json`; readers never see
+// One sync of one source: Spider Library Protocol §5.1. Extract, check, images,
+// translation, FeedObject shell, article, HomeStation, feed, clean-up. What was
+// fetched and not yet published waits in the job's `data/pending.json`, what
+// HomeStation did not take yet in `data/hs_pending.json`; readers never see
 // half of an article because the feed is written after everything it lists.
 
 import { normalizeUrl } from "../reflow.ts";
 import { bodyOf, checkBatch, nextLengths } from "./check.ts";
 import type { CheckReport } from "./check.ts";
-import { extractContext, extractedProblems, failureOf, Net, runExtract } from "./extract.ts";
+import { extractContext, failureOf, Net, runExtract } from "./extract.ts";
 import type { BrowserRun, Validators } from "./extract.ts";
 import { articleMarkdown, buildFeedObject } from "./feed.ts";
+import { MAX_HELD_ASK, refusedObject } from "./homestation.ts";
+import type { HomeStation } from "./homestation.ts";
 import { downloadImage, NotAPicture, prepareImage } from "./images.ts";
 import type { Resize } from "./images.ts";
-import { articleAddress, invalid, MAX_FEED_ITEMS, SiteBucket } from "./store.ts";
-import { ARTICLE_SCHEMA, articleKey, FEED_SCHEMA, markdownKey, SiteError, SUPPLEMENT_SOURCE } from "./types.ts";
+import { articleAddress, MAX_FEED_ITEMS, SiteBucket } from "./store.ts";
+import { ARTICLE_SCHEMA, articleKey, FEED_SCHEMA, markdownKey, SiteError } from "./types.ts";
 import type {
   Article,
   Bi,
@@ -22,9 +25,9 @@ import type {
   FeedStatus,
   JobResult,
   RawArticle,
-  Site,
   SourceDef,
   SourceEntry,
+  Spider,
 } from "./types.ts";
 import type { Translator } from "./translate.ts";
 
@@ -35,6 +38,7 @@ const FEED_EVERY = 10;
 const MAX_ARTICLE_IMAGES = 20;
 const MAX_DELETES = 500;
 const TRANSLATE_TRIES = 3;
+const MAX_HS_PENDING = 1000;
 const STATE_SCHEMA = "buckyos.site.job/1";
 
 /** `data/state.json` of a source's job. */
@@ -53,10 +57,17 @@ interface JobState {
 }
 
 /**
- * `data/index.json`: what this job published. An article that was cleaned up
- * stays as `gone` while the source still lists it, so it is not fetched anew.
+ * `data/index.json`: what this job published, with the ObjId of its current
+ * revision. An article that was cleaned up stays as `gone` while the source
+ * still lists it, so it is not fetched anew.
  */
-type Index = Record<string, { url: string; at: number; images: string[]; gone?: true }>;
+type Index = Record<string, { url: string; at: number; images: string[]; obj?: string; gone?: true }>;
+
+/** One entry of `data/hs_pending.json`: a revision HomeStation has not taken yet. */
+interface HsPending {
+  article: string;
+  object_id: string;
+}
 
 interface StoredImage {
   key: string;
@@ -87,7 +98,7 @@ interface PendingItem extends Fetched {
 
 export interface SyncEnv {
   bucket: SiteBucket;
-  site: Site;
+  spider: Spider;
   source: SourceEntry;
   def: SourceDef;
   /** The source package. */
@@ -108,6 +119,8 @@ export interface SyncEnv {
   imageTries?: number;
   cleanup?: boolean;
   browser?: BrowserRun;
+  /** The owner's HomeStation; without it nothing is handed over (site try). */
+  homestation?: HomeStation | null;
   log: (message: string) => void;
 }
 
@@ -256,32 +269,31 @@ export async function storeImages(
 /**
  * Steps 4–5 for one article whose images are done: translation and tags, the
  * Markdown, the FeedObject shell, the article. `previous` is the revision it
- * corrects; `has` tells whether a link's target is an article of the site.
+ * corrects; `has` tells whether a link's target is an article of the library.
  */
 export async function writeArticle(
   bucket: SiteBucket,
   item: Fetched,
   options: {
-    site: Site;
+    spider: Spider;
     source: string;
     lang: string;
     comments: number;
     translator: Translator | null;
     previous: Article | null;
     has: (id: string) => boolean;
-    supplement?: Article["supplement"];
   },
 ): Promise<Article> {
   const { raw } = item;
-  const { site } = options;
+  const { spider } = options;
   const { url, id } = await articleAddress(raw.url);
   const originals = textsOf(raw, options.comments);
   const translation = options.translator
     ? await options.translator.translate({
       id,
       from: options.lang,
-      to: site.language,
-      topics: site.topics,
+      to: spider.language,
+      topics: spider.topics,
       texts: originals,
       summary: raw.summary ?? "",
     })
@@ -338,11 +350,10 @@ export async function writeArticle(
     links,
     images,
     thumb: item.thumb,
-    supplement: options.supplement ?? null,
   };
   const wraps = await bucket.writeMarkdown(id, articleMarkdown(body), item.fetched_at);
   const shell = buildFeedObject(body, {
-    ownerDid: site.owner_did,
+    ownerDid: spider.owner_did,
     wraps,
     ...(options.previous ? { baseOn: options.previous.object_id } : {}),
   });
@@ -351,67 +362,11 @@ export async function writeArticle(
   return article;
 }
 
-/**
- * A supplement of an event (§3.5): one article the maintainer found elsewhere,
- * stored like any other with the source `_supplement`, and entered in the
- * event's `supplements`.
- */
-export async function putSupplement(env: {
-  bucket: SiteBucket;
-  site: Site;
-  raw: RawArticle;
-  event: string;
-  adds: string;
-  net: Net;
-  translator: Translator | null;
-  resize: Resize | null;
-  now?: number;
-  log: (message: string) => void;
-}): Promise<{ article: Article; images: number }> {
-  const { bucket, raw } = env;
-  const now = env.now ?? Date.now();
-  const problems = extractedProblems({ list: [], items: [raw] });
-  if (!problems.length && !raw.title.trim()) problems.push("items[0].title is empty");
-  if (problems.length) throw invalid("the supplement", problems.map((problem) => problem.replace("items[0]", "the article")));
-  const events = await bucket.events();
-  const event = events?.events.find((entry) => entry.id === env.event);
-  if (!events || !event) throw new SiteError("invalid", `events.json has no event ${env.event}: site events put adds it first`);
-  const { url, id } = await articleAddress(raw.url);
-  const previous = await bucket.article(id);
-  if (previous && previous.source !== SUPPLEMENT_SOURCE) {
-    throw new SiteError(
-      "invalid",
-      `${url} is the article ${id} of ${previous.source} already: list it in the event's articles instead`,
-    );
-  }
-
-  const item: Fetched = { raw, fetched_at: now, images: {}, image_tries: {}, thumb: null };
-  const pictures = await storeImages(bucket, env.net, item, { resize: env.resize, tries: 1, log: env.log });
-  const article = await writeArticle(bucket, item, {
-    site: env.site,
-    source: SUPPLEMENT_SOURCE,
-    lang: raw.lang ?? "und",
-    comments: raw.comments?.length ?? 0,
-    translator: env.translator,
-    previous,
-    has: () => false,
-    supplement: { event: env.event, adds: env.adds },
-  });
-
-  event.supplements = [
-    ...event.supplements.filter((entry) => entry.article !== id),
-    { article: id, source_url: url, adds: env.adds, title: article.title.t, at: article.published_at ?? article.fetched_at },
-  ];
-  event.updated_at = now;
-  events.updated_at = now;
-  await bucket.writeEvents(events);
-  return { article, images: pictures.stored };
-}
-
 export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   const now = env.now ?? Date.now;
   const started = now();
-  const { bucket, source, site, net } = env;
+  const { bucket, source, spider, net } = env;
+  const hs = env.homestation ?? null;
   const maxImageTries = env.imageTries ?? 2;
   const path = (name: string) => `${env.dataDir}/${name}`;
   await Deno.mkdir(env.dataDir, { recursive: true });
@@ -428,6 +383,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   };
   const index = await readLocal<Index>(path("index.json")) ?? {};
   let queue = (await readLocal<{ items: PendingItem[] }>(path("pending.json")))?.items ?? [];
+  let hsQueue = (await readLocal<{ items: HsPending[] }>(path("hs_pending.json")))?.items ?? [];
   const feed: Feed = await bucket.feed(source.id) ?? {
     schema: FEED_SCHEMA,
     source: source.id,
@@ -441,7 +397,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     feed.items = feed.items.filter((entry) => entry.id !== item.id || entry.rev > item.rev);
     if (!feed.items.some((entry) => entry.id === item.id)) feed.items.push(item);
   }
-  for (const item of feed.items) index[item.id] ??= { url: item.url, at: item.fetched_at, images: [] };
+  for (const item of feed.items) index[item.id] ??= { url: item.url, at: item.fetched_at, images: [], obj: item.object_id };
   for (const [url, at] of Object.entries(state.rejected)) {
     if (started - at > REJECTED_MEMORY_MS) delete state.rejected[url];
   }
@@ -456,6 +412,8 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     ms: 0,
     pending: 0,
     pending_reason: null,
+    hs_sent: 0,
+    hs_pending: 0,
   };
   const report: SyncReport = {
     ok: false,
@@ -474,6 +432,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     // As the feed says it: a run that failed leaves what the run before it left.
     metrics.pending = feed.status.pending?.count ?? 0;
     metrics.pending_reason = feed.status.pending?.reason ?? null;
+    metrics.hs_pending = hsQueue.length;
     report.requests = net.requests;
     report.not_modified = net.notModified;
     report.summary = `${source.id}: ${summary}`;
@@ -489,6 +448,43 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
       await writeLocal(path("unlisted.json"), unlisted);
     }
   };
+
+  // §5.4: one revision to the owner's HomeStation; false when it is to wait. Once HomeStation
+  // fails in a run, the rest waits for the next run. An object it turns down is not sent again.
+  let hsDown = false;
+  const toHomeStation = async (article: Article): Promise<boolean> => {
+    if (!hs || hsDown) return false;
+    try {
+      await hs.put({
+        object: article.object,
+        spider: { source: source.id, source_title: source.title, needs: source.needs, article: article.id, url: article.url },
+      });
+      metrics.hs_sent += 1;
+      return true;
+    } catch (err) {
+      const message = (err as Error)?.message ?? String(err);
+      if (refusedObject(err)) {
+        env.log(`HomeStation turned down ${article.id} rev ${article.rev}: ${message}`);
+        return true;
+      }
+      hsDown = true;
+      env.log(`HomeStation: ${message} — what it did not take waits for the next sync`);
+      return false;
+    }
+  };
+  const writeHsQueue = () => writeLocal(path("hs_pending.json"), { items: hsQueue = hsQueue.slice(-MAX_HS_PENDING) });
+
+  // What HomeStation did not take last time goes first; a revision that was replaced since is not sent.
+  if (hs && hsQueue.length) {
+    const waiting = hsQueue;
+    hsQueue = [];
+    for (const entry of waiting) {
+      const article = hsDown ? null : await bucket.article(entry.article).catch(() => null);
+      if (hsDown) hsQueue.push(entry);
+      else if (article?.object_id === entry.object_id && !await toHomeStation(article)) hsQueue.push(entry);
+    }
+    await writeHsQueue();
+  }
 
   // ── 1–2: extract and check ───────────────────────────────────────────────
   const knownUrls = new Set([
@@ -591,7 +587,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     if (!pictures.complete) return "images";
 
     const article = await writeArticle(bucket, item, {
-      site,
+      spider,
       source: source.id,
       lang: raw.lang ?? env.def.lang,
       comments: source.comments,
@@ -601,7 +597,16 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     });
 
     const stored = Object.values(item.images).flatMap((image) => image && image !== "left_out" ? [image.key] : []);
-    index[id] = { url, at: item.fetched_at, images: [...new Set([...stored, ...(item.thumb ? [item.thumb] : [])])] };
+    index[id] = {
+      url,
+      at: item.fetched_at,
+      images: [...new Set([...stored, ...(item.thumb ? [item.thumb] : [])])],
+      obj: article.object_id,
+    };
+    if (hs) {
+      hsQueue = hsQueue.filter((entry) => entry.article !== id);
+      if (!await toHomeStation(article)) hsQueue.push({ article: id, object_id: article.object_id });
+    }
     const listed: FeedItem = {
       id,
       object_id: article.object_id,
@@ -699,6 +704,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     await writeLocal(path("index.json"), index);
     await writeLocal(path("unlisted.json"), unlisted);
     await writeLocal(path("pending.json"), { items: [...left, ...queue] });
+    if (hs) await writeHsQueue();
     if (metrics.published - flushed >= FEED_EVERY && queue.length) {
       flushed = metrics.published;
       interimStatus(left.length + queue.length);
@@ -707,20 +713,21 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   }
   await writeLocal(path("pending.json"), { items: left });
 
-  // ── 6: clean-up, at most once a day ──────────────────────────────────────
+  // ── 6: clean-up, at most once a day; what HomeStation still holds stays ──
   const doomed: { id: string; keys: string[] }[] = [];
   if (env.cleanup !== false && started - state.cleaned_at >= DAY_MS) {
     try {
-      const kept = new Set<string>(Object.keys((await bucket.reading())?.articles ?? {}));
-      for (const event of (await bucket.events())?.events ?? []) {
-        for (const entry of event.articles) kept.add(entry.id);
-        for (const entry of event.supplements) kept.add(entry.article);
-      }
-      const expired = Object.entries(index)
+      const read = new Set<string>(Object.keys((await bucket.reading())?.articles ?? {}));
+      let expired = Object.entries(index)
         .filter(([id, entry]) =>
-          !entry.gone && started - entry.at > (kept.has(id) ? KEEP_READ_DAYS : source.keep_days) * DAY_MS
+          !entry.gone && started - entry.at > (read.has(id) ? KEEP_READ_DAYS : source.keep_days) * DAY_MS
         )
         .sort((a, b) => a[1].at - b[1].at);
+      if (hs && expired.length) {
+        expired = expired.slice(0, MAX_HELD_ASK);
+        const held = new Set(await hs.held(expired.flatMap(([, entry]) => entry.obj ? [entry.obj] : [])));
+        expired = expired.filter(([, entry]) => !entry.obj || !held.has(entry.obj));
+      }
       const plan: typeof expired = [];
       let count = 0;
       for (const candidate of expired) {
@@ -760,11 +767,18 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   if (configError) feed.status.error = { kind: "config", message: configError, at: now() };
   await writeFeed();
 
+  // What cannot be removed expires by itself (§2): that is no failure of the sync.
   for (const { id, keys } of doomed) {
-    for (const key of keys) await bucket.remove(key);
+    for (const key of keys) {
+      try {
+        await bucket.remove(key, now());
+        report.removed += 1;
+      } catch (err) {
+        env.log(`${key}: not removed (${(err as Error).message}); it expires by itself`);
+      }
+    }
     index[id] = { url: index[id].url, at: index[id].at, images: [], gone: true };
     await Deno.remove(path(`tr/${id}.json`)).catch(() => {});
-    report.removed += keys.length;
   }
   await writeLocal(path("index.json"), index);
   await writeLocal(path("state.json"), state);

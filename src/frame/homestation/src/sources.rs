@@ -1,11 +1,10 @@
 //! Subscription / Source Manager (§7.6, §7.7): follows with knowing notification, friend-
-//! derived follows, URL and natural-language subscriptions with persistent intents.
+//! derived follows, URL subscriptions (RSS / website).
 
 use crate::audience::AudienceSpec;
 use crate::error::{bad, HsError, HsResult};
 use crate::protocol::*;
 use crate::publish::{entry_versions, get_entry, get_head, EntryKind, NewVersion};
-use crate::settings::Topic;
 use crate::{new_id, now_ms, now_s, Station};
 use crate::db::Conn;
 use rusqlite::{params, OptionalExtension};
@@ -34,8 +33,11 @@ pub struct SourceView {
     pub last_error: Option<Value>,
     #[serde(default)]
     pub paused: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intent_id: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    /// Since when it has failed without a success in between (`last_error.since`); null when healthy.
+    #[serde(default)]
+    pub failing_since: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credibility: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,14 +51,12 @@ pub struct SourceResolution {
     pub input: String,
     pub candidates: Vec<SourceView>,
     pub notify_hint: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intent_text: Option<String>,
 }
 
 fn source_row(c: &Conn, id: &str) -> HsResult<Option<SourceView>> {
     let row = c
         .query_row(
-            "SELECT id, name, kind, did, url, description, basis, notify, last_success_at, last_error, paused, intent_id, follow_entry FROM sources WHERE id=?1 AND owner=?2",
+            "SELECT id, name, kind, did, url, description, basis, notify, last_success_at, last_error, paused, created_at, follow_entry FROM sources WHERE id=?1 AND owner=?2",
             [id, c.owner],
             |r| {
                 Ok((
@@ -72,7 +72,8 @@ fn source_row(c: &Conn, id: &str) -> HsResult<Option<SourceView>> {
                         last_success_at: r.get(8)?,
                         last_error: r.get::<_, Option<String>>(9)?.and_then(|e| serde_json::from_str(&e).ok()),
                         paused: r.get::<_, i64>(10)? != 0,
-                        intent_id: r.get(11)?,
+                        created_at: r.get(11)?,
+                        failing_since: None,
                         credibility: None,
                         update_mode: None,
                     },
@@ -82,6 +83,7 @@ fn source_row(c: &Conn, id: &str) -> HsResult<Option<SourceView>> {
         )
         .optional()?;
     let Some((mut view, follow_entry)) = row else { return Ok(None) };
+    view.failing_since = view.last_error.as_ref().and_then(|e| e.get("since").or_else(|| e.get("at"))).and_then(Value::as_i64);
     if view.kind == "person" {
         view.credibility = Some("verified_did".into());
         view.update_mode = Some("Home feed changes + push".into());
@@ -104,11 +106,7 @@ fn source_row(c: &Conn, id: &str) -> HsResult<Option<SourceView>> {
     } else {
         view.notify = "unsupported".into();
         view.credibility = Some(if view.kind == "rss" { "known_site".into() } else { "unknown".into() });
-        view.update_mode = Some(match view.kind.as_str() {
-            "rss" => "RSS poll".into(),
-            "channel" => "Collector query".into(),
-            _ => "Spider crawl".into(),
-        });
+        view.update_mode = Some(if view.kind == "rss" { "RSS poll".into() } else { "Spider crawl".into() });
     }
     Ok(Some(view))
 }
@@ -125,19 +123,7 @@ impl Station {
                         sources.push(s);
                     }
                 }
-                let mut stmt = c.prepare("SELECT id, text, status, source_ids, updated_at FROM intents WHERE owner=?1 ORDER BY created_at")?;
-                let intents = stmt
-                    .query_map(params![c.owner], |r| {
-                        Ok(json!({
-                            "id": r.get::<_, String>(0)?,
-                            "text": r.get::<_, String>(1)?,
-                            "status": r.get::<_, String>(2)?,
-                            "sourceIds": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(json!([])),
-                            "updatedAt": r.get::<_, i64>(4)?,
-                        }))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(json!({ "sources": sources, "intents": intents }))
+                Ok(json!({ "sources": sources }))
             })
             .await
     }
@@ -177,7 +163,8 @@ impl Station {
             last_success_at: None,
             last_error: None,
             paused: false,
-            intent_id: None,
+            created_at: 0,
+            failing_since: None,
             credibility: Some("verified_did".into()),
             update_mode: Some("Home feed changes + push".into()),
         }
@@ -196,7 +183,7 @@ impl Station {
         response.json::<Value>().await.map_err(|e| HsError::Unavailable(e.to_string()))
     }
 
-    /// `resolveSourceInput`: Follow / URL / natural language → candidate sources (§7.7).
+    /// `resolveSourceInput`: Follow / URL → candidate sources (§7.7).
     pub async fn resolve_source_input(&self, kind: &str, text: &str) -> HsResult<SourceResolution> {
         let input = text.trim().to_string();
         match kind {
@@ -211,7 +198,7 @@ impl Station {
                     let name = self.contacts.get(&did).await.map(|c| c.name);
                     candidates.push(self.person_candidate(&did, name).await);
                 }
-                Ok(SourceResolution { input_kind: kind.into(), input, candidates, notify_hint: "pending".into(), intent_text: None })
+                Ok(SourceResolution { input_kind: kind.into(), input, candidates, notify_hint: "pending".into() })
             }
             "url" => {
                 if !is_http_url(&input) {
@@ -220,7 +207,7 @@ impl Station {
                 let host = url::Url::parse(&input).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
                 if let Ok(Some(did)) = self.homestation_at(&input).await {
                     let candidate = self.person_candidate(&did, None).await;
-                    return Ok(SourceResolution { input_kind: kind.into(), input, candidates: vec![candidate], notify_hint: "pending".into(), intent_text: None });
+                    return Ok(SourceResolution { input_kind: kind.into(), input, candidates: vec![candidate], notify_hint: "pending".into() });
                 }
                 let mut candidate = SourceView {
                     id: format!("src-{}", &new_id("u")[2..]),
@@ -234,7 +221,8 @@ impl Station {
                     last_success_at: None,
                     last_error: None,
                     paused: false,
-                    intent_id: None,
+                    created_at: 0,
+                    failing_since: None,
                     credibility: Some("unknown".into()),
                     update_mode: Some("Spider crawl".into()),
                 };
@@ -275,17 +263,9 @@ impl Station {
                     input,
                     candidates: vec![existing.unwrap_or(candidate)],
                     notify_hint: "unsupported".into(),
-                    intent_text: None,
                 })
             }
-            "natural" => {
-                if input.chars().count() < 4 {
-                    return Err(bad("homestation.validation.intentTooShort"));
-                }
-                let candidates = self.map_intent(&input).await?;
-                Ok(SourceResolution { input_kind: kind.into(), input: input.clone(), candidates, notify_hint: "unsupported".into(), intent_text: Some(input) })
-            }
-            _ => Err(bad("kind is follow, url or natural")),
+            _ => Err(bad("kind is follow or url")),
         }
     }
 
@@ -331,101 +311,30 @@ impl Station {
         Ok(profile.get("did").and_then(Value::as_str).filter(|d| d.starts_with("did:")).map(str::to_string))
     }
 
-    /// Map a natural-language intent to sources: matching known people, preset collectors and
-    /// a Topic carrying the intent's keywords. The intent itself is kept and re-mapped (§7.7).
-    async fn map_intent(&self, text: &str) -> HsResult<Vec<SourceView>> {
-        let words = intent_keywords(text);
-        let mut candidates = Vec::new();
-        for contact in self.contacts.list().await {
-            let name = contact.name.to_lowercase();
-            if !contact.blocked && contact.did != self.cfg.owner && words.iter().any(|w| name.contains(w)) {
-                candidates.push(self.person_candidate(&contact.did, Some(contact.name)).await);
-            }
-        }
-        for collector in self.settings().await?.collectors {
-            candidates.push(SourceView {
-                id: format!("src-{}", &new_id("c")[2..]),
-                name: format!("{} · {}", collector.name, truncate_words(text)),
-                kind: "channel".into(),
-                did: None,
-                url: None,
-                description: Some(format!("Collector {} filtered by: {}", collector.did, words.join(", "))),
-                basis: vec![],
-                notify: "unsupported".into(),
-                last_success_at: None,
-                last_error: None,
-                paused: false,
-                intent_id: None,
-                credibility: Some("known_site".into()),
-                update_mode: Some("Collector query".into()),
-            });
-        }
-        Ok(candidates)
-    }
-
     /// `follow(resolution)`: add the active basis to every candidate; persons get a follow
-    /// declaration, intents are saved with their source mapping and a Topic.
+    /// declaration.
     pub async fn follow_resolution(&self, resolution: SourceResolution) -> HsResult<Vec<SourceView>> {
-        let mut intent_id = None;
-        if resolution.input_kind == "natural" {
-            let id = new_id("intent");
-            let text = resolution.intent_text.clone().unwrap_or(resolution.input.clone());
-            let words = intent_keywords(&text);
-            let topic_id = format!("topic-{}", &id[7..]);
-            let name = truncate_words(&text);
-            self.update_settings(move |s| {
-                s.topics.push(Topic { id: topic_id, name, tags: words, subscribed: true });
-            })
-            .await?;
-            let now = now_ms();
-            let id2 = id.clone();
-            self.db
-                .call(move |c| {
-                    c.execute(
-                        "INSERT INTO intents(owner, id, text, status, source_ids, created_at, updated_at) VALUES (?4, ?1, ?2, 'mapping', '[]', ?3, ?3)",
-                        params![id2, text, now, c.owner],
-                    )?;
-                    Ok(())
-                })
-                .await?;
-            intent_id = Some(id);
-        }
         let mut added = Vec::new();
         for candidate in resolution.candidates {
             let id = match candidate.kind.as_str() {
                 "person" => {
                     let did = candidate.did.clone().ok_or_else(|| bad("person source needs a DID"))?;
-                    self.follow_did(&did, &candidate.name, "active", intent_id.as_deref()).await?
+                    self.follow_did(&did, &candidate.name, "active").await?
                 }
-                _ => self.add_feed_source(&candidate, intent_id.as_deref()).await?,
+                _ => self.add_feed_source(&candidate).await?,
             };
             let id2 = id.clone();
             if let Some(view) = self.db.call(move |c| source_row(c, &id2)).await? {
                 added.push(view);
             }
         }
-        if let Some(intent) = intent_id {
-            let ids: Vec<String> = added.iter().map(|s| s.id.clone()).collect();
-            let status = if ids.is_empty() { "mapping" } else { "collecting" };
-            let now = now_ms();
-            self.db
-                .call(move |c| {
-                    c.execute(
-                        "UPDATE intents SET source_ids=?2, status=?3, updated_at=?4 WHERE id=?1 AND owner=?5",
-                        params![intent, serde_json::to_string(&ids)?, status, now, c.owner],
-                    )?;
-                    Ok(())
-                })
-                .await?;
-        }
         self.bump(&["sources"]);
         self.wake.pull.notify_one();
         Ok(added)
     }
 
-    async fn add_feed_source(&self, candidate: &SourceView, intent_id: Option<&str>) -> HsResult<String> {
+    async fn add_feed_source(&self, candidate: &SourceView) -> HsResult<String> {
         let candidate = candidate.clone();
-        let intent_id = intent_id.map(str::to_string);
         let now = now_ms();
         self.db
             .call(move |c| {
@@ -443,9 +352,9 @@ impl Station {
                 }
                 let id = if candidate.id.starts_with("src-") { candidate.id.clone() } else { format!("src-{}", &new_id("s")[2..]) };
                 c.execute(
-                    "INSERT INTO sources(owner, id, kind, did, url, name, description, basis, paused, intent_id, notify, created_at, updated_at)
-                     VALUES (?8, ?1, ?2, NULL, ?3, ?4, ?5, '[\"active\"]', 0, ?6, 'unsupported', ?7, ?7)",
-                    params![id, candidate.kind, candidate.url, candidate.name, candidate.description, intent_id, now, c.owner],
+                    "INSERT INTO sources(owner, id, kind, did, url, name, description, basis, paused, notify, created_at, updated_at)
+                     VALUES (?7, ?1, ?2, NULL, ?3, ?4, ?5, '[\"active\"]', 0, 'unsupported', ?6, ?6)",
+                    params![id, candidate.kind, candidate.url, candidate.name, candidate.description, now, c.owner],
                 )?;
                 Ok(id)
             })
@@ -454,7 +363,7 @@ impl Station {
 
     /// Ensure a person source with `basis`; publish or re-activate the follow declaration
     /// (E17) and deliver it. Returns the source id.
-    pub async fn follow_did(&self, did: &str, name: &str, basis: &str, intent_id: Option<&str>) -> HsResult<String> {
+    pub async fn follow_did(&self, did: &str, name: &str, basis: &str) -> HsResult<String> {
         if did == self.cfg.owner {
             return Err(bad("cannot follow yourself"));
         }
@@ -465,7 +374,6 @@ impl Station {
         let did_s = did.to_string();
         let name = name.to_string();
         let basis_s = basis.to_string();
-        let intent_id = intent_id.map(str::to_string);
         let now = now_ms();
         let id = self
             .db
@@ -484,9 +392,9 @@ impl Station {
                     None => {
                         let id = format!("src-{}", &new_id("p")[2..]);
                         c.execute(
-                            "INSERT INTO sources(owner, id, kind, did, name, basis, paused, intent_id, notify, created_at, updated_at)
-                             VALUES (?7, ?1, 'person', ?2, ?3, ?4, 0, ?5, 'pending', ?6, ?6)",
-                            params![id, did_s, name, serde_json::to_string(&vec![basis_s])?, intent_id, now, c.owner],
+                            "INSERT INTO sources(owner, id, kind, did, name, basis, paused, notify, created_at, updated_at)
+                             VALUES (?6, ?1, 'person', ?2, ?3, ?4, 0, 'pending', ?5, ?5)",
+                            params![id, did_s, name, serde_json::to_string(&vec![basis_s])?, now, c.owner],
                         )?;
                         Ok(id)
                     }
@@ -580,20 +488,6 @@ impl Station {
             .call(move |c| {
                 let tx = c.transaction()?;
                 tx.execute("DELETE FROM sources WHERE id=?1 AND owner=?2", params![id, tx.owner])?;
-                let mut stmt = tx.prepare("SELECT id, source_ids FROM intents WHERE owner=?1")?;
-                let intents = stmt.query_map(params![tx.owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-                for (intent, ids) in intents {
-                    let mut ids: Vec<String> = serde_json::from_str(&ids).unwrap_or_default();
-                    if ids.contains(&id) {
-                        ids.retain(|i| i != &id);
-                        if ids.is_empty() {
-                            tx.execute("DELETE FROM intents WHERE id=?1 AND owner=?2", params![intent, tx.owner])?;
-                        } else {
-                            tx.execute("UPDATE intents SET source_ids=?2, updated_at=?3 WHERE id=?1 AND owner=?4", params![intent, serde_json::to_string(&ids)?, now, tx.owner])?;
-                        }
-                    }
-                }
                 tx.commit()?;
                 Ok(())
             })
@@ -673,7 +567,7 @@ impl Station {
     /// the others and withdraw follows left without any basis.
     async fn sync_derived(&self, basis: &'static str, want: &[(String, String)]) -> HsResult<()> {
         for (did, name) in want {
-            if let Err(e) = self.follow_did(did, name, basis, None).await {
+            if let Err(e) = self.follow_did(did, name, basis).await {
                 log::warn!("{basis} follow {did}: {e}");
             }
         }
@@ -713,63 +607,3 @@ impl Station {
 
 /// Bases the system derives; a follow that keeps one cannot be cancelled by hand.
 const DERIVED_BASES: &[&str] = &["friend", "zone"];
-
-/// Keywords of an intent: Latin words of 3+ letters and CJK runs of 2+ characters.
-pub fn intent_keywords(text: &str) -> Vec<String> {
-    const STOP: &[&str] = &["the", "and", "for", "with", "about", "from", "that", "this", "news", "want", "into", "near", "what"];
-    let mut words = Vec::new();
-    let mut latin = String::new();
-    let mut cjk = String::new();
-    let flush = |buf: &mut String, words: &mut Vec<String>, min: usize| {
-        let chars: Vec<char> = buf.chars().collect();
-        let cjk = chars.first().is_some_and(|c| !c.is_ascii());
-        if cjk && chars.len() > 4 {
-            for pair in chars.windows(2) {
-                let w: String = pair.iter().collect();
-                if !words.contains(&w) {
-                    words.push(w);
-                }
-            }
-        } else if chars.len() >= min && !STOP.contains(&buf.as_str()) && !words.contains(buf) {
-            words.push(buf.clone());
-        }
-        buf.clear();
-    };
-    for ch in text.to_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            flush(&mut cjk, &mut words, 2);
-            latin.push(ch);
-        } else if ch as u32 >= 0x3400 && (ch as u32) <= 0x9FFF {
-            flush(&mut latin, &mut words, 3);
-            cjk.push(ch);
-        } else {
-            flush(&mut latin, &mut words, 3);
-            flush(&mut cjk, &mut words, 2);
-        }
-    }
-    flush(&mut latin, &mut words, 3);
-    flush(&mut cjk, &mut words, 2);
-    words.truncate(8);
-    words
-}
-
-fn truncate_words(text: &str) -> String {
-    let t: String = text.chars().take(32).collect();
-    if text.chars().count() > 32 {
-        format!("{t}…")
-    } else {
-        t
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keywords() {
-        assert_eq!(intent_keywords("Second-hand bikes near Palo Alto"), vec!["second", "hand", "bikes", "palo", "alto"]);
-        assert!(intent_keywords("我想看阳台种菜的内容").contains(&"种菜".to_string()));
-        assert_eq!(intent_keywords("阳台种菜"), vec!["阳台种菜"]);
-    }
-}

@@ -13,6 +13,8 @@ import {
   Server,
   Settings2,
   Square,
+  Users,
+  X,
 } from 'lucide-react'
 import { useMediaQuery } from '@mui/material'
 import { useI18n } from '../../../i18n/provider'
@@ -20,6 +22,9 @@ import { useServiceText } from '../useServiceText'
 import { callRpc } from '../../../api/rpc'
 import { AppIcon } from '../../../components/DesktopVisuals'
 import { fetchAppLoginState, setAppLoginEnabled, type AppLoginState } from '../../../api/sso'
+import { fetchAppAvailability, setAppAvailability, type AppAvailabilityPolicy } from '../../../api/app_mgr'
+import { fetchUserGroups, fetchUserList, type UserGroupListItem, type UserInfo } from '../../../api/user_mgr'
+import { availabilityEntries, availabilityPreset, withEntry, withoutEntry, withPreset, type AvailabilityEntry, type AvailabilityPreset, type AvailabilityRules } from '../availability'
 import { useCurrentUser } from '../../../presentation/currentUser'
 import type { AppServiceNav } from '../components/layout/navigation'
 import { useAppServiceStore } from '../hooks/use-app-service-store'
@@ -163,6 +168,165 @@ function SharePolicySetting({appInstanceId}:{appInstanceId:string}) {
     </select>
     {error && <span role="alert">{t('sso.share.saveFailed','Could not update invitation permissions.')}</span>}
   </label>
+}
+
+const PRESETS: AvailabilityPreset[] = ['owner', 'selected', 'public']
+
+/**
+ * Who can use the App besides its owner (`apps.availability.get/set`): three presets, and for "specific people or
+ * groups" the users and system user groups let in, added from the Zone's lists and removed one by one. Each change is
+ * written at once, against the revision it was made on. Only the installing account sees it: the Control Panel lets
+ * nobody else change it.
+ */
+function AvailabilitySetting({ appInstanceId }: { appInstanceId: string }) {
+  const { t } = useI18n()
+  const [policy, setPolicy] = useState<AppAvailabilityPolicy | null>(null)
+  const [preset, setPreset] = useState<AvailabilityPreset>('owner')
+  const [users, setUsers] = useState<UserInfo[]>([])
+  const [groups, setGroups] = useState<UserGroupListItem[]>([])
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    void fetchAppAvailability(appInstanceId).then(({ data }) => {
+      if (!active || !data) return
+      setPolicy(data)
+      setPreset(availabilityPreset(data))
+    })
+    void fetchUserList().then(({ data }) => { if (active && data) setUsers(data.users.filter((user) => user.state === 'active')) })
+    // Only administrators may list the system user groups: anyone else adds people.
+    void fetchUserGroups().then(({ data }) => { if (active && data) setGroups(data.groups) })
+    return () => { active = false }
+  }, [appInstanceId])
+  if (!policy) return null
+  const owner = appInstanceId.slice(appInstanceId.lastIndexOf('@') + 1)
+  const entries = availabilityEntries(policy)
+  const save = async (next: AvailabilityRules) => {
+    setBusy(true)
+    setFailed(null)
+    const { data, error } = await setAppAvailability(appInstanceId, policy.revision, next.group_rules, next.user_rules)
+    if (data) setPolicy(data)
+    else {
+      setFailed(error instanceof Error ? error.message : String(error ?? ''))
+      const { data: now } = await fetchAppAvailability(appInstanceId)
+      if (now) {
+        setPolicy(now)
+        setPreset(availabilityPreset(now))
+      }
+    }
+    setBusy(false)
+  }
+  const choose = (next: AvailabilityPreset) => {
+    if (next === preset || busy) return
+    setPreset(next)
+    const rules = withPreset(policy, next)
+    if (JSON.stringify(rules) !== JSON.stringify({ group_rules: policy.group_rules, user_rules: policy.user_rules })) void save(rules)
+  }
+  const nameOf = (entry: AvailabilityEntry): string => {
+    if (entry.kind === 'user') return users.find((user) => user.user_id === entry.id)?.show_name || entry.id
+    if (entry.id.startsWith('group:')) return groups.find((group) => `group:${group.group_id}` === entry.id)?.name || entry.id.slice('group:'.length)
+    return t(`app22.availability.group.${entry.id}`, entry.id)
+  }
+  const addable = {
+    users: users.filter((user) => user.user_id !== owner && !entries.some((entry) => entry.kind === 'user' && entry.id === user.user_id)),
+    groups: groups.filter((group) => !entries.some((entry) => entry.kind === 'group' && entry.id === `group:${group.group_id}`)),
+  }
+  const add = (value: string) => {
+    const [kind, id] = [value.slice(0, value.indexOf(':')), value.slice(value.indexOf(':') + 1)]
+    if (kind === 'user') void save(withEntry(policy, { kind: 'user', id }))
+    else if (kind === 'group') void save(withEntry(policy, { kind: 'group', id: `group:${id}` }))
+  }
+  return (
+    <section data-testid="app-service-availability" data-preset={preset}>
+      <SectionTitle icon={Users}>{t('app22.availability.title')}</SectionTitle>
+      <div className="rounded-[18px] border border-[var(--cp-border)] bg-[var(--cp-surface)] p-2">
+        <div role="radiogroup" aria-label={t('app22.availability.title')} className="flex flex-col gap-1">
+          {PRESETS.map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="radio"
+              aria-checked={preset === item}
+              disabled={busy}
+              onClick={() => choose(item)}
+              className="flex min-h-14 w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left disabled:opacity-60"
+              style={{ background: preset === item ? 'color-mix(in srgb, var(--cp-accent) 10%, transparent)' : 'transparent' }}
+              data-testid={`app-service-availability-preset-${item}`}
+            >
+              <span
+                aria-hidden="true"
+                className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full"
+                style={{ border: `2px solid ${preset === item ? 'var(--cp-accent)' : 'var(--cp-border)'}` }}
+              >
+                {preset === item ? <span className="size-2.5 rounded-full" style={{ background: 'var(--cp-accent)' }} /> : null}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t(`app22.availability.preset.${item}`)}</span>
+                <span className="block text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t(`app22.availability.preset.${item}Hint`)}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+        {preset === 'selected' ? (
+          <div className="mt-2 border-t px-1 pt-2" style={{ borderColor: 'var(--cp-border)' }}>
+            {entries.length === 0 ? (
+              <p className="px-2 py-1.5 text-xs leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="app-service-availability-empty">{t('app22.availability.empty')}</p>
+            ) : (
+              <ul className="flex flex-col">
+                {entries.map((entry) => (
+                  <li key={`${entry.kind}:${entry.id}`} className="flex min-h-12 items-center gap-2 px-2" data-testid="app-service-availability-entry" data-kind={entry.kind} data-id={entry.id}>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm" style={{ color: 'var(--cp-text)' }}>{nameOf(entry)}</span>
+                      <span className="block text-xs" style={{ color: 'var(--cp-muted)' }}>{t(`app22.availability.kind.${entry.kind}`)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void save(withoutEntry(policy, entry))}
+                      aria-label={t('app22.availability.remove', undefined, { name: nameOf(entry) })}
+                      className="flex size-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-40"
+                      style={{ color: 'var(--cp-muted)' }}
+                      data-testid="app-service-availability-remove"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {addable.users.length + addable.groups.length > 0 ? (
+              <select
+                value=""
+                disabled={busy}
+                onChange={(event) => add(event.target.value)}
+                aria-label={t('app22.availability.add')}
+                className="mt-1 min-h-11 w-full rounded-xl border px-3 text-sm"
+                style={{ background: 'var(--cp-surface-2)', borderColor: 'var(--cp-border)', color: 'var(--cp-text)' }}
+                data-testid="app-service-availability-add"
+              >
+                <option value="">{t('app22.availability.add')}</option>
+                {addable.users.length > 0 ? (
+                  <optgroup label={t('app22.availability.people')}>
+                    {addable.users.map((user) => <option key={user.user_id} value={`user:${user.user_id}`}>{user.show_name || user.user_id}</option>)}
+                  </optgroup>
+                ) : null}
+                {addable.groups.length > 0 ? (
+                  <optgroup label={t('app22.availability.groups')}>
+                    {addable.groups.map((group) => <option key={group.group_id} value={`group:${group.group_id}`}>{group.name || group.group_id}</option>)}
+                  </optgroup>
+                ) : null}
+              </select>
+            ) : null}
+          </div>
+        ) : null}
+        {failed !== null ? (
+          <p role="alert" className="px-3 pb-1 pt-2 text-xs" style={{ color: 'var(--cp-danger)' }} data-testid="app-service-availability-failed">
+            {t('app22.availability.failed', undefined, { detail: failed })}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  )
 }
 
 function AppLoginSwitch({ appInstanceId }: { appInstanceId: string }) {
@@ -449,6 +613,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
       )}
 
       {(ownsInstance || currentUser?.userType === 'admin') && service.app_instance_id && <SharePolicySetting appInstanceId={service.app_instance_id} />}
+      {ownsInstance && service.app_instance_id && <AvailabilitySetting appInstanceId={service.app_instance_id} />}
       {ownsInstance && service.app_instance_id && <AppLoginSwitch appInstanceId={service.app_instance_id} />}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">

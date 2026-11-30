@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Chip, CircularProgress, Switch } from '@mui/material'
-import { Bot, Home, MessageSquare, Radio, Settings2, Trash2, UserRound } from 'lucide-react'
+import { Bot, Home, MessageSquare, Radio, Settings2, Star, Trash2, UserRound } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { getMessageHubStore } from '../../../messagehub/store'
@@ -13,7 +13,7 @@ import { fetchAgentRuntimeDirectory, type AgentRuntimeOffer } from '../../../../
 import { AGENT_RUNTIMES_SETTINGS_PAGE } from '../../../settings/components/layout/navigation'
 import { openSettings } from '../../../settings/launch'
 import { HeaderSection } from '../sections/HeaderSection'
-import { useUsersAgentsStore } from '../../hooks/use-users-agents-store'
+import { useUsersAgentsSnapshot, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import { agentStatusLabelKey, agentStatusTone } from '../shared/agentLabels'
 import type { AgentEntity } from '../../datamodel/types'
 
@@ -68,6 +68,12 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [directory, setDirectory] = useState<{ agentId: string; runtimes: AgentRuntimeOffer[] } | null>(null)
+  const { agents, mainAgents } = useUsersAgentsSnapshot()
+  const [mainPending, setMainPending] = useState(false)
+  const [mainError, setMainError] = useState<string | null>(null)
+  const mainChoice = mainAgents[agent.ownerUserId]
+  const isMain = mainChoice?.agentId === agent.id
+  const mainName = agents.find((item) => item.id === mainChoice?.agentId)?.displayName ?? mainChoice?.agentId
   const runtimes = Object.entries(agent.settings?.runtimes ?? {})
   const hasRuntimes = runtimes.length > 0
   useEffect(() => {
@@ -115,6 +121,14 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
     if (error) setSocialError(t('usersAgents.agent.updateFailed', undefined, { detail: errorMessage(error) }))
   }
 
+  const makeMain = async () => {
+    setMainPending(true)
+    setMainError(null)
+    const error = await store.setMainAgent(agent.ownerUserId, agent.id)
+    setMainPending(false)
+    if (error) setMainError(t('usersAgents.agent.mainFailed', undefined, { detail: errorMessage(error) }))
+  }
+
   const remove = async () => {
     setDeleting(true)
     setDeleteError(null)
@@ -149,6 +163,7 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
               variant="outlined"
               sx={{ color: `color-mix(in srgb, ${tone} 75%, var(--cp-text))`, borderColor: `color-mix(in srgb, ${tone} 40%, var(--cp-border))` }}
             />
+            {isMain ? <Chip label={t('usersAgents.agent.main')} size="small" color="primary" variant="outlined" data-testid="agent-main-badge" /> : null}
             {agent.createdFromGuide ? <Chip label={t('usersAgents.agent.desktopEntry')} size="small" variant="outlined" /> : null}
           </>
         }
@@ -182,6 +197,33 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
           </div>
         ) : null}
       </Card>
+
+      {mainChoice ? (
+        <Card icon={<Star size={16} />} title={t('usersAgents.agent.main')} testId="agent-main">
+          <p className="text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.agent.mainHint')}</p>
+          <p className="mt-2 text-sm" style={{ color: 'var(--cp-text)' }} data-testid="agent-main-state">
+            {isMain
+              ? t(mainChoice.explicit ? 'usersAgents.agent.mainChosen' : 'usersAgents.agent.mainByDefault')
+              : mainName
+                ? t('usersAgents.agent.mainOther', undefined, { name: mainName })
+                : t('usersAgents.agent.mainNone')}
+          </p>
+          {mainError ? <Alert severity="error" className="mt-2">{mainError}</Alert> : null}
+          {!isMain && ready ? (
+            <Button
+              className="mt-3"
+              size="small"
+              variant="outlined"
+              disabled={mainPending}
+              startIcon={mainPending ? <CircularProgress size={13} color="inherit" /> : <Star size={14} />}
+              onClick={() => void makeMain()}
+              data-testid="agent-set-main"
+            >
+              {t('usersAgents.agent.setMain')}
+            </Button>
+          ) : null}
+        </Card>
+      ) : null}
 
       <Card icon={<UserRound size={16} />} title={t('usersAgents.section.profile')} testId="agent-profile">
         <Rows

@@ -449,11 +449,14 @@ async fn who_may_change_jobs() {
     for sid in [other.session.sid.as_str(), work.sid()] {
         let c = from(sid);
         assert!(matches!(goals.job_put(&g.goal_id, &script("true"), &c).await, Err(OpenDanError::Forbidden(_))), "{sid}");
-        assert!(matches!(goals.job_run(&g.goal_id, "sync", &c).await, Err(OpenDanError::Forbidden(_))), "{sid}");
         assert!(matches!(goals.job_set_enabled(&g.goal_id, "sync", false, &c).await, Err(OpenDanError::Forbidden(_))), "{sid}");
         assert!(matches!(goals.job_rollback(&g.goal_id, "sync", None, &c).await, Err(OpenDanError::Forbidden(_))), "{sid}");
         assert!(matches!(goals.job_delete(&g.goal_id, "sync", &c).await, Err(OpenDanError::Forbidden(_))), "{sid}");
     }
+    // Another Goal of the agent runs it, a Work does not.
+    let asked = goals.job_run(&g.goal_id, "sync", &from(&other.session.sid)).await.unwrap();
+    assert_eq!(asked.by, format!("goal_session:{}", other.session.sid));
+    assert!(matches!(goals.job_run(&g.goal_id, "sync", &from(work.sid())).await, Err(OpenDanError::Forbidden(_))));
     struct Loop(Arc<FsAgentStateClient>);
     #[async_trait::async_trait]
     impl StateTransport for Loop {
@@ -473,6 +476,65 @@ async fn who_may_change_jobs() {
     assert!(!remote.goals().job_set_enabled(&g.goal_id, "sync", false, &owner()).await.unwrap().enabled);
     assert_eq!(remote.goals().job_rollback(&g.goal_id, "sync", None, &owner()).await.unwrap().version, 1);
     remote.goals().job_delete(&g.goal_id, "sync", &owner()).await.unwrap();
+    h.sup.shutdown().await;
+}
+
+/// OG2: Goals and their sessions are the agent's own: a Goal Session of
+/// another agent is no caller here (its id is looked up in this agent's
+/// registry and is not there).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_agents_goal_runs_no_job_here() {
+    let (env, other) = (Env::new(), Env::new());
+    let (h, o) = (hosted(&env, quiet()), hosted(&other, quiet()));
+    let g = h.goal("mine").await;
+    o.goal("theirs").await;
+    let theirs = o.goal("theirs too").await;
+    h.tick().await;
+    o.tick().await;
+    assert_ne!(theirs.session.sid, g.session.sid);
+    h.agent.goals().job_put(&g.goal_id, &script("true"), &owner()).await.unwrap();
+    let asked = h.agent.goals().job_run(&g.goal_id, "sync", &GoalCaller::from_session(APP, &theirs.session.sid)).await;
+    assert!(matches!(asked, Err(OpenDanError::NotFound(_))), "{asked:?}");
+    h.sup.shutdown().await;
+    o.sup.shutdown().await;
+}
+
+/// K19: a package job (`goal_jobs/<name>/job.json` and its program) becomes
+/// a version of the Goal's job, again when the package's directory changes;
+/// one the Goal changed itself is kept from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn package_jobs_follow_the_package_until_the_goal_changes_them() {
+    use libopendan::host::maintenance::sync_package_job;
+    let env = Env::new();
+    let h = hosted(&env, quiet());
+    let g = h.goal("built in").await;
+    h.tick().await;
+    let goals = h.agent.goals();
+    let dir = env.agent_root.join("goal_jobs/demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("job.json"), r#"{ "id": "demo", "title": "Demo", "command": ["sh", "{dir}/run.sh"], "every_secs": 300 }"#).unwrap();
+    let program = |body: &str| std::fs::write(dir.join("run.sh"), format!("{body}\n")).unwrap();
+    program("echo one");
+    let me = owner();
+    let sync = |rel: &'static str| sync_package_job(goals, &g, Some(&env.agent_root), rel, &me);
+    let job = sync("goal_jobs/demo").await.unwrap().expect("installed");
+    assert_eq!((job.version, job.title.as_str(), job.updated_by.as_str()), (1, "Demo", "owner"));
+    assert!(h.files(&g.goal_id).version_dir("demo", 1).join("job.json").is_file());
+    assert!(sync("goal_jobs/demo").await.unwrap().is_none(), "the same package");
+    program("echo two");
+    assert_eq!(sync("goal_jobs/demo").await.unwrap().expect("upgraded").version, 2);
+    // The Goal changed it: the package no longer does.
+    let mut own = script("echo mine");
+    own.job_id = "demo".into();
+    goals.job_put(&g.goal_id, &own, &GoalCaller::from_session(APP, &g.session.sid)).await.unwrap();
+    program("echo three");
+    assert!(sync("goal_jobs/demo").await.unwrap().is_none());
+    assert_eq!(goals.jobs(&g.goal_id).await.unwrap()[0].job.version, 3);
+    // No package job: nothing; a bad one: an error the seeding logs.
+    assert!(sync("goal_jobs/none").await.unwrap().is_none());
+    std::fs::create_dir_all(env.agent_root.join("goal_jobs/bad")).unwrap();
+    std::fs::write(env.agent_root.join("goal_jobs/bad/job.json"), r#"{ "id": "bad", "command": ["x"], "every": 300 }"#).unwrap();
+    assert!(matches!(sync("goal_jobs/bad").await, Err(OpenDanError::InvalidArgument(_))));
     h.sup.shutdown().await;
 }
 

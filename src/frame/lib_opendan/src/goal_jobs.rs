@@ -948,15 +948,14 @@ impl JobHost {
         if let Some(left) = env.model_budget {
             vars.push((ENV_MODEL_BUDGET.to_string(), left.to_string()));
         }
-        if let Ok(token) = std::env::var(agent_tool::BUCKYOS_APPCLIENT_SESSION_TOKEN_ENV) {
-            vars.push((agent_tool::BUCKYOS_APPCLIENT_SESSION_TOKEN_ENV.to_string(), token));
-        }
-        if let Err(e) = agent_tool::runtime_context::refresh_appclient_session_env(&mut vars).await {
+        if let Err(e) = lend_session_token(&mut vars).await {
             return failed("transient", format!("no session token for the run: {e}"));
         }
         let mut path: Vec<PathBuf> = vec![env.agent_root.join("tools")];
         path.extend(crate::baseline::managed_tool_dirs());
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        // The system's Deno, for a host without ext-core's.
+        path.extend(crate::baseline::buckyos_root().map(|r| r.join("libexec/buckyos-tool/runtime")));
         let word = |w: &str| w.replace("{dir}", &dir.display().to_string()).replace("$OPENDAN_JOB_DIR", &dir.display().to_string());
         let mut words = job.command.iter().map(|w| word(w));
         let program = words.next().unwrap_or_default();
@@ -1060,6 +1059,17 @@ async fn kill_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
     }
     let _ = child.start_kill();
     let _ = child.wait().await;
+}
+
+/// The session token of a program the host starts (a job's run, a check
+/// script): the runtime's current one, renewed when it has less than ten
+/// minutes left, never the one this process was started with (it expires).
+/// Outside a Zone, the process's own if it has one.
+pub async fn lend_session_token(vars: &mut Vec<(String, String)>) -> std::result::Result<(), String> {
+    if let Ok(token) = std::env::var(agent_tool::BUCKYOS_APPCLIENT_SESSION_TOKEN_ENV) {
+        vars.push((agent_tool::BUCKYOS_APPCLIENT_SESSION_TOKEN_ENV.to_string(), token));
+    }
+    agent_tool::runtime_context::refresh_appclient_session_env(vars).await.map_err(|e| e.to_string())
 }
 
 /// A program directory as the files of a [`JobPut`].

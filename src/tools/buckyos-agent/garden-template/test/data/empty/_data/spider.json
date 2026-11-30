@@ -1,0 +1,18 @@
+{
+  "schema": "buckyos.spider/1",
+  "language": "zh-CN",
+  "owner_did": "did:bns:alice",
+  "topics": [],
+  "sources": [],
+  "upgrades": [],
+  "reading": {
+    "enabled": true
+  },
+  "limits": {
+    "translate_tokens_per_day": 1000000
+  },
+  "maintainer": null,
+  "gardens": {},
+  "updated_at": 1764000000000,
+  "updated_by": "did:bns:alice"
+}

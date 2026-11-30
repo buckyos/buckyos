@@ -1,6 +1,6 @@
 # HomeStation — Durable Data Schema
 
-> **日期**：2026-10-26（Named Bucket 迁移 P1-3 / P2-2 / P3-2）；2026-11-29 补充草稿、提及、不再提供的版本与撤回后删除副本（不改 schema 版本）
+> **日期**：2026-10-26（Named Bucket 迁移 P1-3 / P2-2 / P3-2）；2026-11-29 补充草稿、提及、不再提供的版本与撤回后删除副本（不改 schema 版本）；2026-11-29 schema 4：待读分列表、筛选规则与 AI Thread、扫描结论、关联与事件、Spider 库的桶 `spider`，删除 `intents`（`notepads/spider-garden-split-todo.md`）
 > **服务**：`homestation`（`src/frame/homestation`），协议与 kRPC 见《HomeStation 协议与实现》；桶的模型见 `doc/arch/应用对象桶 Bucket 设计.md`，迁移规则见 `notepads/done/bucket-migration-todo.md` §1、§3.2。
 > **兼容**：开发期，**不兼容旧数据**：旧的 `<data>/users/<user>/homestation.db`、`<data>/zone.db`、单机 `<data>/chunks/` 与 `homestation:<entry>` pin 不再读取，DV 用 `uv run src/start.py --all` 全新安装。
 
@@ -19,7 +19,9 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | 用户的条目、Head 历史、变化序列、读取授权、发布任务 | 持久 | RDB `published`、`heads`、`head_history`、`stream_changes`、`object_grants`、`publish_tasks` |
 | 已获取 / 已签发的命名对象（JWT 形式、签名者、是否仅本地） | 持久（本地已验对象缓存） | RDB `objects`、`feed_index`；本人发表的版本另绑定在 `entries` 桶 |
 | 投递与接收 | 持久 | RDB `outbox`、`inbox_receipts` |
-| 来源、意图、关注者、候选、待读、个人状态、评论来源、评价、约定、收录索引、设置 | 持久 | RDB 对应表（§4.1） |
+| 来源、关注者、候选（Inbox）、各待读列表、个人状态、评论来源、评价、约定、收录索引、设置（含 AI Thread 与筛选规则） | 持久 | RDB 对应表（§4.1） |
+| 扫描结论、对象间关系、事件 | 持久 | RDB `scan_verdicts`、`relations`、`events` |
+| Spider 库：来源、文章、图片、阅读记录 | 持久，用户的 Agent 产出 | `spider` 桶（app_data） |
 | Zone 汇总列表 | 持久 | RDB `zone_feed`、`zone_changes`（Zone 自己的行，无 `owner`） |
 | 本人发表版本的附件（图片、音视频、文件、目录、长文目录、分享的网页快照） | 持久，用户创作 | `published` 桶（documents） |
 | 草稿及其引用的附件、插图、封面 | 持久，用户创作 | 草稿在 RDB `settings`（`draft:<id>`），对象绑在 `published` 桶的 `drafts/<id>/<n>` |
@@ -41,7 +43,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 
 ### 3.2 对象与字节：named store + 桶
 
-`spec_config.buckets` 由 `buckyos_api::homestation_bucket_decls()` 给出（scheduler 与单机 nfs-server 的 `--bucket-specs` 共用；`homestation --bucket-specs` 打印后者），`spec_config.storage_quota_mib = 4096`（约束 `scratch`）。全部是 `scope: user`，即 `user/homestation/<user>/<name>`，nfs-server 首次访问时为该用户懒建；服务以 `Session::Service` 调用，只能动 `appid = homestation` 的桶；绑定的持有证明是 frame 对 `obj://ndm/objects` 的读权。
+`spec_config.buckets` 由 `buckyos_api::homestation_bucket_decls()` 给出（scheduler 与单机 nfs-server 的 `--bucket-specs` 共用；`homestation --bucket-specs` 打印后者），`spec_config.storage_quota_mib = 12288`（App 池：`scratch` 4096 + `spider` 8192，`HOMESTATION_STORAGE_QUOTA_MIB`）。全部是 `scope: user`，即 `user/homestation/<user>/<name>`，nfs-server 首次访问时为该用户懒建；服务以 `Session::Service` 调用，只能动 `appid = homestation` 的桶；绑定的持有证明是 frame 对 `obj://ndm/objects` 的读权。
 
 | 桶 | kind | data_policy | key | 谁写（同一函数里先 put 后绑定） | 谁解绑 |
 | --- | --- | --- | --- | --- | --- |
@@ -50,6 +52,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `following-entries` | object | ambient（`origin` 必填） | `<feed ObjId>`；被它包裹的内层动态 `<feed ObjId>/<inner ObjId>` | `prepare_resources`（入列、打开候选、重试资源时）对**别人**的未撤回动态；本人的动态不进 | `release_following`：离开待读窗口、候选到期、取消收藏 / 稍后再看，且不再在待读、待选或收藏中，或条目已撤回；`forget_withdrawn`：收到 `feed` 条目的撤回 Head 时立即解绑其各版本及包裹它的 `<转发>/<版本>` |
 | `following` | data | ambient（`origin` 必填） | `<feed ObjId>/<file ObjId>` | `prepare_file`（预取描述对象与 chunk 后）、`fetch_content_on_demand`（所有者按需取内容后） | 同上（按 `<feed ObjId>` 前缀；撤回时另解绑 `<转发>/<内层的文件>`） |
 | `scratch` | data | temp，`default_ttl_days: 7` | `uploads/<id>/<文件名>`（`object.upload_target` 分配，浏览器 finalize 时 `auto_bind`）、`articles/<id>/index.md` 与 `articles/<id>/article`（长文目录 `cydir`）、`covers/<id>/cover.<ext>`（链接预览的 `og:image`）、`snapshots/<capture ObjId>.html` | 浏览器上传（NDM finalize）、`store_file`（长文正文、链接预览图、网页快照）、`store_article`（长文目录） | 到期自动解绑；发表时内容另绑进 `published`，草稿期间绑在 `drafts/<id>/<n>`，不依赖 scratch |
+| `spider` | data | app_data，`versioning: false`，`quota_mib: 8192` | Personal Site Protocol §2：`_data/spider.json`（`buckyos.spider/1`，含 `gardens`）、`_data/feed/<source>.json`、`_data/a/<article>.json`、`_data/md/`、`_data/img/`、`_data/reading.json`、`_src/<source>/`、`_read/<yyyymmdd>/<ulid>.json` | 用户的 Agent（`site sync`，nfs-server `AgentPolicy`：主人的按用户桶可读、可建、可写，不能删）；主人（Desktop，RBAC `users` 规则）；HomeStation 服务（花园读取接口读 `_data/`，`POST _read` 写 `_read/`，协议与实现 §3.6） | Spider 每天的清理（跳过 `capture.held` 的文章）；`_read/` 按 key 的 `expires_at`（90 天）过期。app_data 允许按 key 过期，配额是桶自己的硬限 |
 | `cache` | data | cache，`quota_mib: 1024`（软） | — | 当前没有写入方（为封面 / 缩略图等派生物预留） | 软配额 LRU |
 
 - `origin`：`author` = 动态的发表者 DID，`source` = 动态的入口 `https://<zone>/home/<user>/<ns>/@/<key>`（没有入口时用发表者 DID），`collected_at` = 预取时刻。
@@ -71,7 +74,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | 表 | 主键 / 唯一 | 内容 |
 | --- | --- | --- |
 | `meta` | `key` | `schema_version` |
-| `settings` | `(owner, key)` | 用户设置 JSON（`user_settings`，含许可同意 `terms: {version, acceptedAt} \| null`）、评论认领标记 `claimed:<obj>`、收录游标 `collector_cursor:<did>`、`stream_compacted_through`；草稿 `draft:<id>`（`{id, mode, input, createdAt, updatedAt, scheduleAt?, state, error?, publishKey}`）、提及记录 `mention:<条目或 ObjId>`（`{objId, at, from}`）、不再提供给别人的本人版本 `hidden:<ObjId>`（值为条目） |
+| `settings` | `(owner, key)` | 用户设置 JSON（`user_settings`，含许可同意 `terms: {version, acceptedAt} \| null`、AI Thread `threads`（`[{id: 'th-…', name, query, created_at, updated_at, follow}]`，至多 50）、筛选规则 `rules`（`[{id: 'r-…', list, when, scan?, by, rev, updated_at}]`，至多 200）、引用转发可附全文 `forwardFullText`（缺省 `true`，`prefs.set_forward_full_text`））、Thread 的负例 `negatives:<thread id>`（`[{obj_id, title, at}]`，至多 200）、评论认领标记 `claimed:<obj>`、收录游标 `collector_cursor:<did>`、`stream_compacted_through`；草稿 `draft:<id>`（`{id, mode, input, createdAt, updatedAt, scheduleAt?, state, error?, publishKey}`）、提及记录 `mention:<条目或 ObjId>`（`{objId, at, from}`）、不再提供给别人的本人版本 `hidden:<ObjId>`（值为条目） |
 | `objects` | `(owner, obj_id)` | 已验对象：`obj_type`、规范 JSON `body`、`jwt`、`signer`、`publisher`、`verified`、`local_only`、`origin`（self / fetch / upload / spider / named_store / push…）。关注内容撤回后，各版本的 `body` 换成占位（发表者、时间、入口、引用），`jwt` 清空，只被它们引用的附件描述删除 |
 | `feed_index` | `(owner, obj_id)` | Feed Object 可检索事实：publisher、kind、comment_type、content_type、entry、entry_valid、target、wraps、iat、category、text、tags |
 | `heads` | `(owner, entry)` | 每个入口最高 seq 的 Head、冲突、受限、档位 |
@@ -80,15 +83,17 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `head_history` | `(owner, entry, seq)` | 本人入口的 Head 历史 |
 | `stream_changes` | `cursor`（全库自增） | 本人发表流的变化序列；按 `(owner, cursor)` 读 |
 | `object_grants` | `(owner, obj_id, entry)` | 读取授权：对象可给能读该入口的人 |
-| `publish_tasks` | `(owner, key)` | 发布任务（按意图 key 幂等）；定时草稿发出的任务，`input` 另带 `schedule {scheduledAt, delayed}` |
+| `publish_tasks` | `(owner, key)` | 发布任务（按意图 key 幂等）；定时草稿发出的任务，`input` 另带 `schedule {scheduledAt, delayed}`；引用转发（key `share-<抓取 ObjId>`）的 `input` 是 `{share: <抓取 ObjId>, text, full, audience}` |
 | `outbox` | `id`（全库自增），唯一 `(owner, obj_id, recipient)` | 投递任务与结果 |
 | `inbox_receipts` | `(owner, obj_id)` | 已接收 ObjId 与准入 |
-| `sources` | `(owner, id)`，唯一 `(owner, did)`、`(owner, url)` | 来源与采集进度 |
-| `intents` | `(owner, id)` | 订阅意图 |
+| `sources` | `(owner, id)`，唯一 `(owner, did)`、`(owner, url)` | 来源与采集进度；`last_error` 是 `{at, since, reason}`（`since`：最后一次成功之后的第一次失败） |
 | `followers` | `(owner, did)` | 收到的关注 |
-| `candidates` | `(owner, obj_id)` | 候选（保留期 14 天，入列的保留） |
+| `candidates` | `(owner, obj_id)` | 候选，即 Inbox（保留期 14 天，入列的和在任一列表里的保留）；`matched_at`：规则看过的时刻（为空的随下一轮 `run_selection` 过规则）；`related_at`：扫描做过关联分析的时刻 |
 | `admission_history` | `(owner, obj_id)` | 首次入列与补看阅读 |
-| `reading` | `(owner, obj_id)` | 待读列表（窗口默认 300） |
+| `reading` | `(owner, list, obj_id)`，索引 `(owner, list, order_key)`、`(owner, obj_id)` | 待读列表：`list` 是 `feed`（默认 Feed，窗口默认 300）或 `th-<id>`（每个 Thread 至多 500）；`rule_id`、`why`：收它的规则与理由；`corrected_from`：被这一版更正的前一版 ObjId |
+| `scan_verdicts` | `(owner, rule_id, obj_id)` | 扫描结论：`rev`（只有规则当前 `rev` 的算数，改 `rev` 时旧的删除）、`hit`、`why`、`at` |
+| `relations` | `(owner, a, b, kind)`，索引 `(owner, b, kind)` | 对象间关系：`kind` 是 `same_event`、`follow_up`、`rebuts`、`same_story_revised`，或 `in_event`（`a` 是对象、`b` 是事件 id、`why` 是这篇增加了什么）；`by_did`：写入的调用方；对象被更正时转到新版本 |
+| `events` | `(owner, id)`，索引 `(owner, updated_at)` | 事件 `e-…`：`title`、`summary`、`updated_at`；每人至多 500 个，成员是 `in_event` 关系 |
 | `view_cursors` | `(owner, view_key)` | 视图游标 |
 | `personal` | `(owner, obj_id)` | 点赞 / 转发 / 收藏 / 稍后再看 / 点踩 |
 | `comment_sources`、`author_list`、`tracked`、`participants` | 均以 `owner` 开头 | 评论来源、作者列表、追踪的讨论、参与者 |
@@ -110,7 +115,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 
 ## 5. Schema Version
 
-`meta.schema_version = 3`（`buckyos_api::HOMESTATION_RDB_SCHEMA_VERSION`，也是 rdb 实例配置的 `version`）。3 = 单实例多用户（`owner` 列）、去掉 `retentions` / `retention_issues`。版本不符时服务拒绝启动；格式变化直接升版本。
+`meta.schema_version = 4`（`buckyos_api::HOMESTATION_RDB_SCHEMA_VERSION`，也是 rdb 实例配置的 `version`；node_updater `readers.toml` 的 `homestation` 钉同一个值）。3 = 单实例多用户（`owner` 列）、去掉 `retentions` / `retention_issues`。4 = `reading` 加 `list`（主键 `(owner, list, obj_id)`）、`rule_id`、`why`、`corrected_from`；新表 `scan_verdicts`、`relations`、`events`；`candidates` 加 `matched_at`、`related_at`；删除 `intents` 与 `sources.intent_id`。已有数据不迁移。版本不符时服务拒绝启动；格式变化直接升版本。
 
 ## 6. Upgrade Compatibility Strategy
 
@@ -125,9 +130,9 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 
 ## 8. Query Patterns
 
-- 每条语句都以 `owner = ?` 起头匹配主键或 `(owner, …)` 索引；变化序列按 `(owner, cursor)`；待读按 `(owner, order_key)`；候选按 `(owner, selection, arrived_at)`；投递按 `(owner, state, next_at)`。
+- 每条语句都以 `owner = ?` 起头匹配主键或 `(owner, …)` 索引；变化序列按 `(owner, cursor)`；待读按 `(owner, list, order_key)`，按对象查它在哪些列表里用 `(owner, obj_id)`；关系按 `(owner, a)` 前缀或 `(owner, b, kind)`；候选按 `(owner, selection, arrived_at)`；投递按 `(owner, state, next_at)`。
 - 一个条目的桶绑定按前缀 `<namespace>/<key>/` 列举（`bucket.list_objects`），预取副本按 `<feed ObjId>` 前缀列举；都是该用户桶内的前缀范围，不扫全桶。
-- 已知较重：`fetch_content_on_demand` 用 `instr(body, ?)` 在本用户的 `objects` 中找引用该文件的动态（LIMIT 8）。
+- 已知较重：`fetch_content_on_demand` 用 `instr(body, ?)` 在本用户的 `objects` 中找引用该文件的动态（LIMIT 8）；规则的回填、`rules.test`、`scan.pending` 与 Thread 的 `pending_scan` 逐个对象（Inbox 最新 2000 条 + 各列表）读对象与有效标签再匹配。
 
 ## 9. Validation Checklist（本服务）
 

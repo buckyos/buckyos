@@ -79,7 +79,7 @@ export interface FeedItemView {
 export type ReasonCode = 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule' | 'own'
 
 export interface ReasonRef {
-  kind: 'source' | 'topic' | 'rule' | 'intent' | 'collector'
+  kind: 'source' | 'topic' | 'rule' | 'collector' | 'thread'
   id: string
   label: string
 }
@@ -219,7 +219,7 @@ export interface PublishTask {
 
 export type FollowBasis = 'active' | 'friend'
 export type NotifyState = 'acknowledged' | 'unsupported' | 'retrying' | 'pending'
-export type SourceKind = 'person' | 'rss' | 'website' | 'channel'
+export type SourceKind = 'person' | 'rss' | 'website'
 
 export interface SourceView {
   id: string
@@ -233,17 +233,8 @@ export interface SourceView {
   lastSuccessAt?: number
   lastError?: { at: number; reason: string }
   paused: boolean
-  intentId?: string
   credibility?: 'verified_did' | 'known_site' | 'unknown'
   updateMode?: string
-}
-
-export interface SubscriptionIntent {
-  id: string
-  text: string
-  sourceIds: string[]
-  status: 'collecting' | 'mapping' | 'paused'
-  updatedAt: number
 }
 
 export type MuteRule =
@@ -288,6 +279,20 @@ export interface ReadingPage {
   hiddenByRules: number
   hiddenByMute: number
   total: number
+}
+
+/** `reading.list` `meta[objId]` (§3.12 K7): why the item is in the list and the version it replaced. */
+export interface ReadingMeta {
+  why?: string
+  rule?: string
+  corrected_from?: ObjId
+  /** The source's display name (Spider `source_title` or the HomeStation source); the card's own byline otherwise. */
+  source?: string
+}
+
+/** One page of a Thread's list (`reading.list {list: 'th-…'}`). */
+export interface ThreadPage extends ReadingPage {
+  meta: Record<ObjId, ReadingMeta>
 }
 
 export interface CandidatePage {
@@ -374,6 +379,8 @@ export interface SyncStatus {
   lastFetchAt: number
   sources: number
   failingSources: number
+  /** Spider objects in the Inbox; the first ones start the AI Thread wizard from recommended topics (SR6). */
+  spider?: number
 }
 
 export interface SavedItem {
@@ -395,11 +402,10 @@ export type WrappedBody =
   | { state: 'unavailable'; reason: string }
 
 export interface SourceResolution {
-  inputKind: 'follow' | 'url' | 'natural'
+  inputKind: 'follow' | 'url'
   input: string
   candidates: SourceView[]
   notifyHint: NotifyState
-  intentText?: string
 }
 
 export const EMPTY_PERSONAL: PersonalState = {
@@ -463,4 +469,124 @@ export interface MentionItem {
 export interface MentionPage {
   items: MentionItem[]
   nextCursor: string | null
+}
+
+/* ── Selection rules and AI Threads (spider-garden-split-todo §3.12 K6–K8, K11; wire shapes as is) ── */
+
+export interface RuleWhen {
+  sources?: string[]
+  publishers?: Did[]
+  tags_all?: string[]
+  tags_any?: string[]
+  keywords_any?: string[]
+  exclude_keywords?: string[]
+  within_days?: number
+}
+
+export interface RuleScan {
+  criterion: string
+}
+
+/** A mechanical condition (plus an optional model check) that puts Inbox objects into a list. */
+export interface ListRule {
+  id: string
+  /** `feed` or a Thread's id (`th-…`), which is its list. */
+  list: string
+  when: RuleWhen
+  scan?: RuleScan | null
+  by: 'wizard' | 'agent' | 'user'
+  rev: number
+  updated_at: number
+}
+
+/** What `rules.test` and the wizard send: a rule without the fields HomeStation assigns. */
+export interface RuleDraft {
+  id?: string
+  list?: string
+  when: RuleWhen
+  scan?: RuleScan | null
+}
+
+export interface RuleHit {
+  obj_id: ObjId
+  title: string
+  source: string
+  why: string
+  /** Meets `when` and waits for the Agent's scan. */
+  pending?: boolean
+}
+
+export interface RuleTestResult {
+  hits: RuleHit[]
+  total: number
+  need_scan: number
+}
+
+export interface Thread {
+  id: string
+  name: string
+  /** The user's own sentence. */
+  query: string
+  created_at: number
+  updated_at: number
+  follow: unknown
+}
+
+export interface ThreadCounts {
+  items: number
+  pending_scan: number
+}
+
+export interface ThreadSummary extends Thread {
+  counts: ThreadCounts
+  /** The owner has no Agent: rules only match keywords, nothing is scanned. */
+  keyword_only: boolean
+}
+
+export interface ThreadDetail {
+  thread: Thread
+  rules: ListRule[]
+  counts: ThreadCounts
+  keyword_only: boolean
+}
+
+export interface ThreadDraftSource {
+  id: string
+  title: string
+  from: 'spider' | 'homestation'
+}
+
+/** `threads.draft`: the wizard's recommendation; nothing is written. */
+export interface ThreadDraft {
+  name: string
+  query: string
+  keywords: string[]
+  exclude_keywords: string[]
+  sources: ThreadDraftSource[]
+  /** Null without an Agent (`keyword_only`): the wizard adds no `scan`. */
+  criterion: string | null
+  model: boolean
+  preview: RuleTestResult
+}
+
+/** `threads.recommended`: topics of the recommended list (K15); titles and keywords may come per language. */
+export interface RecommendedTopic {
+  id: string
+  title: string | Record<string, string>
+  lang: string
+  keywords: string[] | Record<string, string[]>
+  sources: (string | { id: string; title: string })[]
+}
+
+/** What quote-sharing a capture may carry (K11): its full text only when the storage settings allow it. */
+export interface ShareTarget {
+  full_allowed: boolean
+  /** Bytes of published space the full text would take. */
+  full_bytes: number
+}
+
+export interface QuoteShareInput {
+  text: string
+  full: boolean
+  audience: AudienceSpec
 }

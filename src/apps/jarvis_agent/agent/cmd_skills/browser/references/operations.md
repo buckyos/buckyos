@@ -17,7 +17,7 @@ export default async ({ page, args }) => {
 agent-browser run fill.mjs --arg url=https://www.example.com/form --arg name="Li Lei" --arg city=Shanghai
 ```
 
-`page` is the current tab (created if needed), `pages` contains visible tabs, `args` are strings. Open tabs with `context.newPage()` and close your own when finished to stay within the tab limit. Use `pages` instead of `context.pages()`, which can include a background tab the Agent Service works in (a source of the reading site being fetched). Do not attach to the debugging port or start another browser on this profile. Leave the viewport, user agent, device emulation and navigator values as the owner set them.
+`page` is the current tab (created if needed), `pages` contains visible tabs, `args` are strings. Open tabs with `context.newPage()` and close your own when finished to stay within the tab limit. Use `pages` instead of `context.pages()`, which can include a background tab the Agent Service works in (a reading source being fetched). Do not attach to the debugging port or start another browser on this profile. Leave the viewport, user agent, device emulation and navigator values as the owner set them.
 
 For a screenshot in a script, `await page.bringToFront()` before `page.screenshot({ scale: 'css' })`. Handle an alert or confirm with `page.on('dialog', …)` if its answer matters. Unhandled dialogs are dismissed. Native permission and passkey prompts require the user on a headed display. Headless macOS/Windows refuses them.
 

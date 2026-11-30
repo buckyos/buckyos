@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { AlertTriangle, BellOff, Bot, CheckCircle2, Globe, Link, Loader2, MessageSquare, Pause, Play, Rss, Search, UserPlus, Users } from 'lucide-react'
+import { AlertTriangle, BellOff, CheckCircle2, Globe, Link, Loader2, Pause, Play, Rss, Search, UserPlus, Users } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import useSWR from 'swr'
@@ -7,7 +7,7 @@ import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { formatTimeAgo, type Translate } from '../datamodel/format'
 import { sourceInputSchema, type SourceInput } from '../datamodel/inputs'
-import type { NotifyState, SourceResolution, SourceView, SubscriptionIntent } from '../datamodel/types'
+import type { NotifyState, SourceResolution, SourceView } from '../datamodel/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore, useNow, useStoreRevalidate } from '../store/context'
 import { Avatar, ColumnBody, ErrorState, ListSkeleton, PageHeader } from '../ui/primitives'
@@ -37,7 +37,7 @@ function credibilityLabel(t: Translate, source: SourceView) {
 function SourceIcon({ source }: { source: SourceView }) {
   const store = useHomeStationStore()
   if (source.kind === 'person' && source.did) return <Avatar identity={store.peekIdentity(source.did)} size={36} />
-  const icon = source.kind === 'person' ? <Users size={16} /> : source.kind === 'rss' ? <Rss size={16} /> : source.kind === 'channel' ? <MessageSquare size={16} /> : <Globe size={16} />
+  const icon = source.kind === 'person' ? <Users size={16} /> : source.kind === 'rss' ? <Rss size={16} /> : <Globe size={16} />
   return <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full" style={{ background: 'var(--hs-chip-bg)', color: 'var(--cp-muted)' }}>{icon}</span>
 }
 
@@ -100,24 +100,6 @@ function SourceRow({ source }: { source: SourceView }) {
   )
 }
 
-function IntentBlock({ intent, sources }: { intent: SubscriptionIntent; sources: SourceView[] }) {
-  const { t } = useI18n()
-  const mapped = sources.filter(source => intent.sourceIds.includes(source.id))
-  return (
-    <div className="rounded-xl px-4 py-3" style={{ border: '1px solid var(--hs-line-strong)' }} data-testid="hs-intent">
-      <div className="flex items-center gap-3 text-[15px] leading-[22px]">
-        <Bot size={18} style={{ color: 'var(--cp-muted)' }} />
-        <span className="min-w-0 flex-1 font-medium">“{intent.text}”</span>
-        <span className="hs-badge">{intent.status === 'collecting' ? t('homestation.sources.intentCollecting', 'Collecting') : intent.status === 'mapping' ? t('homestation.sources.intentMapping', 'Agent is mapping sources') : t('homestation.sources.paused', 'Collection paused')}</span>
-      </div>
-      <p className="mt-1 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.sources.intentNote', 'Your agent keeps this intent and maintains the sources behind it; it is not a one-off search.')}</p>
-      <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-        {mapped.map(source => <li key={source.id} className={source.lastError ? 'hs-badge is-warning' : 'hs-badge'} title={source.lastError?.reason}>{source.lastError ? <AlertTriangle size={12} /> : null}{source.name}</li>)}
-      </ul>
-    </div>
-  )
-}
-
 function ResolutionPanel({ resolution, onDone }: { resolution: SourceResolution; onDone: () => void }) {
   const { t } = useI18n()
   const store = useHomeStationStore()
@@ -135,7 +117,6 @@ function ResolutionPanel({ resolution, onDone }: { resolution: SourceResolution;
   }
   return (
     <div className="mt-3 space-y-3" data-testid="hs-resolution">
-      {resolution.inputKind === 'natural' ? <p className="text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.sources.mapped', 'Your agent mapped “{{text}}” to {{n}} sources. It keeps maintaining this list.', { text: resolution.input, n: resolution.candidates.length })}</p> : null}
       <ul className="space-y-2">
         {resolution.candidates.map(candidate => (
           <li key={candidate.id} className="flex items-start gap-3 rounded-xl px-4 py-3" style={{ background: 'var(--hs-subtle-bg)' }}>
@@ -146,19 +127,12 @@ function ResolutionPanel({ resolution, onDone }: { resolution: SourceResolution;
               <div className="mt-1">{notifyBadge(t, candidate.notify === 'pending' ? 'pending' : candidate.notify)}</div>
               {candidate.basis.length ? <p className="mt-1" style={{ color: 'var(--cp-muted)' }}>{t('homestation.sources.alreadyFollowing', 'Already in your sources')}</p> : null}
             </div>
-            {resolution.inputKind !== 'natural' ? (
-              <button type="button" className="hs-btn is-primary is-small" disabled={busy || candidate.basis.includes('active')} onClick={() => void subscribe([candidate])} data-testid="hs-resolution-follow">
-                {resolution.inputKind === 'follow' ? t('homestation.sources.follow', 'Follow') : t('homestation.sources.subscribe', 'Subscribe')}
-              </button>
-            ) : null}
+            <button type="button" className="hs-btn is-primary is-small" disabled={busy || candidate.basis.includes('active')} onClick={() => void subscribe([candidate])} data-testid="hs-resolution-follow">
+              {resolution.inputKind === 'follow' ? t('homestation.sources.follow', 'Follow') : t('homestation.sources.subscribe', 'Subscribe')}
+            </button>
           </li>
         ))}
       </ul>
-      {resolution.inputKind === 'natural' ? (
-        <button type="button" className="hs-btn is-primary" disabled={busy} onClick={() => void subscribe(resolution.candidates)} data-testid="hs-resolution-follow">
-          {t('homestation.sources.subscribeIntent', 'Keep this subscription')}
-        </button>
-      ) : null}
       {resolution.inputKind === 'follow' ? <p className="text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.sources.followNote', 'Following tells them you follow (a signed notice) and reads their home feed. It doesn’t make you friends and doesn’t mean everything enters your feed.')}</p> : null}
     </div>
   )
@@ -214,7 +188,6 @@ function AddSource({ followed }: { followed: Set<string> }) {
   const modes: { id: SourceInput['kind']; label: string; icon: React.ReactNode; placeholder: string }[] = [
     { id: 'follow', label: t('homestation.sources.modeFollow', 'Follow'), icon: <UserPlus size={16} />, placeholder: t('homestation.sources.followPlaceholder', 'A name or DID, e.g. did:bns:david') },
     { id: 'url', label: t('homestation.sources.modeUrl', 'Paste URL'), icon: <Link size={16} />, placeholder: t('homestation.sources.urlPlaceholder', 'A website, RSS feed or HomeStation URL') },
-    { id: 'natural', label: t('homestation.sources.modeNatural', 'Describe'), icon: <MessageSquare size={16} />, placeholder: t('homestation.sources.naturalPlaceholder', 'e.g. second-hand furniture in San Francisco') },
   ]
   const error = form.formState.errors.text?.message
   return (
@@ -253,7 +226,7 @@ export function SourceManager() {
   useStoreRevalidate(['sources'], useCallback(() => void mutate(), [mutate]))
   const sources = swr.data?.sources ?? []
   const people = sources.filter(source => source.kind === 'person')
-  const others = sources.filter(source => source.kind !== 'person' && !source.intentId)
+  const others = sources.filter(source => source.kind !== 'person')
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="hs-sources">
       <PageHeader title={t('homestation.nav.sources', 'Sources')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} />
@@ -262,12 +235,6 @@ export function SourceManager() {
         <AddSource followed={new Set(people.filter(source => source.basis.includes('active') && source.did).map(source => source.did!))} />
         {swr.isLoading ? <ListSkeleton rows={3} /> : null}
         {swr.error ? <ErrorState onRetry={() => void mutate()} /> : null}
-        {swr.data?.intents.length ? (
-          <section className="mt-8 space-y-3">
-            <h3 className="hs-section-title">{t('homestation.sources.intents', 'Subscription intents')}</h3>
-            {swr.data.intents.map(intent => <IntentBlock key={intent.id} intent={intent} sources={sources} />)}
-          </section>
-        ) : null}
         {people.length ? (
           <section className="mt-8">
             <h3 className="hs-section-title">{t('homestation.sources.people', 'People ({{n}})', { n: people.length })}</h3>
@@ -278,12 +245,6 @@ export function SourceManager() {
           <section className="mt-8">
             <h3 className="hs-section-title">{t('homestation.sources.sites', 'Sites and feeds ({{n}})', { n: others.length })}</h3>
             <ul>{others.map(source => <SourceRow key={source.id} source={source} />)}</ul>
-          </section>
-        ) : null}
-        {sources.filter(source => source.intentId).length ? (
-          <section className="mt-8">
-            <h3 className="hs-section-title">{t('homestation.sources.mappedSources', 'Mapped by your agent')}</h3>
-            <ul>{sources.filter(source => source.intentId).map(source => <SourceRow key={source.id} source={source} />)}</ul>
           </section>
         ) : null}
         <div className="h-6" />

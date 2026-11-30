@@ -1,0 +1,243 @@
+import { expect, test, type Page } from '@playwright/test'
+
+function trackErrors(page: Page) {
+  const errors: string[] = []
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', error => errors.push(error.message))
+  return errors
+}
+
+async function openHomeStation(page: Page, search = '') {
+  await page.goto(`/homestation${search}`)
+  await expect(page.getByTestId('hs-card').first()).toBeVisible()
+}
+
+const card = (page: Page, text: string) => page.getByTestId('hs-card').filter({ hasText: text })
+
+async function openFromMore(page: Page, testId: string) {
+  await page.getByTestId('hs-nav-more').click()
+  await page.getByTestId(testId).click()
+}
+
+test.describe('HomeStation AI Threads (desktop)', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('SR6 a Thread chip opens its page: the sentence, what it found, why each item is there', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await expect(card(page, 'Rapidus starts its 2nm pilot line')).toHaveCount(0)
+    const chip = page.getByTestId('hs-thread-chip-th-japan-chips')
+    await expect(chip).toContainText('Japan’s chip industry')
+    await expect(chip).toContainText('3')
+    await expect(page.getByTestId('hs-topic-row').locator('button').last()).toHaveAttribute('data-testid', 'hs-thread-new')
+    await chip.click()
+
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-thread-query')).toContainText('Japan’s semiconductor industry: Rapidus')
+    await expect(thread.getByTestId('hs-thread-status')).toContainText('Found 3')
+    await expect(thread.getByTestId('hs-thread-pending')).toHaveText('2 more waiting for your Agent')
+    await expect(thread.getByTestId('hs-card')).toHaveCount(3)
+    await expect(card(page, 'Rapidus starts its 2nm pilot line').getByTestId('hs-thread-reason')).toContainText('From Yahoo!ニュース · Keyword “Rapidus”')
+    await expect(card(page, 'second Kumamoto fab').getByTestId('hs-thread-reason')).toContainText('From NHKニュース · On the subsidy for TSMC’s second fab in Kumamoto.')
+    await expect(card(page, 'Rapidus revises its 2027 yield target').getByTestId('hs-thread-corrected')).toHaveText('Corrected')
+    await expect(card(page, 'Kumamoto ramen')).toHaveCount(0)
+
+    await card(page, 'Rapidus starts its 2nm pilot line').getByTestId('hs-thread-remove').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'won’t take it in again' })).toBeVisible()
+    await expect(thread.getByTestId('hs-card')).toHaveCount(2)
+    await expect(thread.getByTestId('hs-thread-status')).toContainText('Found 2')
+
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByTestId('hs-thread-chip-th-japan-chips')).toContainText('2')
+    await expect(card(page, 'Rapidus revises its 2027 yield target')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 the wizard: one sentence, keywords and sources to turn off, a live preview, then the Thread', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-thread-new').click()
+    const wizard = page.getByTestId('hs-thread-wizard')
+    await expect(page.getByTestId('hs-wizard-next')).toBeDisabled()
+    await page.getByTestId('hs-wizard-sentence').fill('Rapidus')
+    await page.getByTestId('hs-wizard-next').click()
+
+    await expect(wizard).toHaveAttribute('data-step', 'review')
+    await expect(page.getByTestId('hs-wizard-keywords-chip')).toHaveText(['Rapidus'])
+    await expect(page.getByTestId('hs-wizard-scan-toggle')).toBeChecked()
+    await expect(page.getByTestId('hs-wizard-preview-count')).toHaveText('It finds 2 items now; your Agent checks 2 of them and keeps only those that fit.')
+    await expect(page.getByTestId('hs-wizard-hit')).toHaveCount(2)
+    await expect(page.getByTestId('hs-wizard-hit').first()).toContainText('Yahoo!ニュース · Keyword “Rapidus” · waits for your Agent')
+
+    await page.getByTestId('hs-wizard-keyword-input').fill('Kumamoto')
+    await page.getByTestId('hs-wizard-keyword-add').click()
+    await expect(page.getByTestId('hs-wizard-footer-count')).toHaveText('Finds 4 now')
+    await page.getByTestId('hs-wizard-keywords-chip').filter({ hasText: 'Rapidus' }).click()
+    await expect(page.getByTestId('hs-wizard-keywords-chip').filter({ hasText: 'Rapidus' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('hs-wizard-footer-count')).toHaveText('Finds 2 now')
+    await page.getByTestId('hs-wizard-keywords-chip').filter({ hasText: 'Kumamoto' }).click()
+    await expect(page.getByTestId('hs-wizard-confirm')).toBeDisabled()
+    await expect(wizard).toContainText('Keep at least one keyword or source.')
+    await page.getByTestId('hs-wizard-keywords-chip').filter({ hasText: 'Kumamoto' }).click()
+    await page.getByTestId('hs-wizard-scan-toggle').uncheck()
+    await expect(page.getByTestId('hs-wizard-preview-count')).toHaveText('It finds these 2 items now.')
+    await expect(page.getByTestId('hs-wizard-hit').first()).not.toContainText('waits for your Agent')
+    await page.getByTestId('hs-wizard-name').fill('Kumamoto')
+    await page.getByTestId('hs-wizard-confirm').click()
+
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Thread created with 2 items.' })).toBeVisible()
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-thread-query')).toHaveText('“Rapidus”')
+    await expect(thread.getByTestId('hs-thread-status')).toContainText('Found 2')
+    await expect(thread.getByTestId('hs-thread-pending')).toHaveCount(0)
+    await expect(thread.getByTestId('hs-card')).toHaveCount(2)
+    await expect(card(page, 'Kumamoto ramen').getByTestId('hs-thread-reason')).toContainText('Keyword “Kumamoto”')
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByTestId('hs-topic-row').getByRole('button', { name: /Kumamoto/ })).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 a Thread that waits for the Agent starts empty and says so', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-thread-new').click()
+    await page.getByTestId('hs-wizard-sentence').fill('Rapidus')
+    await page.getByTestId('hs-wizard-next').click()
+    await expect(page.getByTestId('hs-wizard-footer-count')).toHaveText('Finds 2 now')
+    await page.getByTestId('hs-wizard-confirm').click()
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-thread-status')).toContainText('Found 0')
+    await expect(thread.getByTestId('hs-thread-pending')).toHaveText('2 more waiting for your Agent')
+    await expect(thread.getByTestId('hs-empty')).toHaveText('Nothing in what you already have. New items will show up here.')
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 changing the sentence runs the wizard again; deleting the Thread leaves the feed alone', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-thread-chip-th-japan-chips').click()
+    await page.getByTestId('hs-thread-edit').click()
+    const sentence = page.getByTestId('hs-wizard-sentence')
+    await expect(sentence).toHaveValue('Japan’s semiconductor industry: Rapidus, TSMC in Kumamoto, chip subsidies and export rules')
+    await sentence.fill('TSMC and Rapidus fabs in Japan')
+    await page.getByTestId('hs-wizard-next').click()
+    await expect(page.getByTestId('hs-wizard-keywords-chip').filter({ hasText: 'TSMC' })).toBeVisible()
+    await expect(page.getByTestId('hs-wizard-name')).toHaveValue('Japan’s chip industry')
+    await page.getByTestId('hs-wizard-confirm').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Thread updated' })).toBeVisible()
+    await expect(page.getByTestId('hs-thread-query')).toHaveText('“TSMC and Rapidus fabs in Japan”')
+    await expect(page.getByTestId('hs-thread-page').getByTestId('hs-card')).toHaveCount(3)
+
+    await page.getByTestId('hs-thread-delete').click()
+    await page.getByTestId('hs-thread-delete-confirm').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Thread deleted.' })).toBeVisible()
+    await expect(page.getByTestId('hs-thread-chip-th-japan-chips')).toHaveCount(0)
+    await expect(card(page, 'OpenAI announces GPT-5')).toHaveCount(1)
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 without an Agent a Thread only matches keywords and nothing waits for a scan', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page, '?scenario=keyword-only')
+    await page.getByTestId('hs-thread-chip-th-japan-chips').click()
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-thread-status')).toContainText('Found 6')
+    await expect(thread.getByTestId('hs-thread-keyword-only')).toHaveText('Keywords only')
+    await expect(thread.getByTestId('hs-thread-pending')).toHaveCount(0)
+    await expect(card(page, 'Kumamoto ramen').getByTestId('hs-thread-reason')).toContainText('Keyword “Kumamoto”')
+
+    await page.getByRole('button', { name: 'Back' }).click()
+    await page.getByTestId('hs-thread-new').click()
+    await page.getByTestId('hs-wizard-sentence').fill('Rapidus')
+    await page.getByTestId('hs-wizard-next').click()
+    await expect(page.getByTestId('hs-wizard-keyword-only')).toContainText('Keywords only')
+    await expect(page.getByTestId('hs-wizard-scan')).toHaveCount(0)
+    await expect(page.getByTestId('hs-wizard-preview-count')).toHaveText('It finds these 2 items now.')
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 the first Spider objects bring a starter from recommended topics that can be dismissed', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page, '?scenario=no-threads')
+    const starter = page.getByTestId('hs-thread-starter')
+    await expect(starter).toHaveAttribute('data-variant', 'banner')
+    await expect(starter).toContainText('Your Spider brought in 9 articles')
+    await expect(starter.getByTestId('hs-thread-topic-japan')).toHaveText('Japan news')
+    await page.getByTestId('hs-thread-starter-dismiss').click()
+    await expect(starter).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByTestId('hs-card').first()).toBeVisible()
+    await expect(page.getByTestId('hs-thread-new')).toBeVisible()
+    await expect(page.getByTestId('hs-thread-starter')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
+  test('SR7 the Sources page has no Describe input and no subscription intents', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await openFromMore(page, 'hs-nav-sources')
+    await expect(page.getByTestId('hs-source-mode-follow')).toBeVisible()
+    await expect(page.getByTestId('hs-source-mode-url')).toBeVisible()
+    await expect(page.getByTestId('hs-source-mode-natural')).toHaveCount(0)
+    await expect(page.getByTestId('hs-add-source').getByRole('radio')).toHaveCount(2)
+    await expect(page.getByTestId('hs-intent')).toHaveCount(0)
+    await expect(page.getByTestId('hs-sources')).not.toContainText('Subscription intents')
+    await expect(page.getByTestId('hs-source-row').filter({ hasText: 'SF Chronicle' })).toBeVisible()
+    expect(errors).toEqual([])
+  })
+})
+
+test.describe('HomeStation AI Threads on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('SR6 a new user starts from a recommended topic: pick one, edit the sentence, done', async ({ page }) => {
+    const errors = trackErrors(page)
+    await page.goto('/homestation?scenario=empty')
+    await expect(page.getByTestId('hs-empty')).toContainText('Your reading list is empty')
+    const starter = page.getByTestId('hs-thread-starter')
+    await expect(starter).toHaveAttribute('data-variant', 'empty')
+    await expect(page.getByTestId('hs-thread-starter-dismiss')).toHaveCount(0)
+    await starter.getByTestId('hs-thread-topic-japan').tap()
+
+    const wizard = page.getByTestId('hs-thread-wizard')
+    await expect(wizard).toHaveAttribute('data-step', 'review')
+    await expect(page.getByTestId('hs-tabbar')).toHaveCount(0)
+    await expect(page.getByTestId('hs-wizard-sentence')).toHaveValue('Japan news')
+    await expect(page.getByTestId('hs-wizard-keywords-chip')).toHaveText(['Japan', 'Tokyo', '日本', '东京', '東京', '政府'])
+    await expect(page.getByTestId('hs-wizard-sources-chip')).toHaveText(['Yahoo!ニュース', 'NHKニュース'])
+    await page.getByTestId('hs-wizard-sentence').fill('Japan news, mostly politics')
+    const confirm = page.getByTestId('hs-wizard-confirm')
+    await confirm.scrollIntoViewIfNeeded()
+    const box = (await confirm.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(390)
+    await confirm.tap()
+
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-thread-query')).toHaveText('“Japan news, mostly politics”')
+    await expect(thread.getByTestId('hs-empty')).toHaveText('Nothing in what you already have. New items will show up here.')
+    await page.getByRole('button', { name: 'Back' }).tap()
+    await expect(page.getByTestId('hs-topic-row').getByRole('button', { name: /Japan news/ })).toBeVisible()
+    await expect(page.getByTestId('hs-thread-starter')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
+  test('SR6 a Thread page fits the phone and “Not relevant” takes an item out', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-thread-chip-th-japan-chips').tap()
+    const thread = page.getByTestId('hs-thread-page')
+    await expect(thread.getByTestId('hs-card')).toHaveCount(3)
+    const width = await page.evaluate(() => document.documentElement.scrollWidth)
+    expect(width).toBeLessThanOrEqual(390)
+    const target = card(page, 'second Kumamoto fab')
+    await target.getByTestId('hs-thread-remove').scrollIntoViewIfNeeded()
+    await expect(target.getByTestId('hs-thread-remove')).toBeInViewport({ ratio: 1 })
+    await target.getByTestId('hs-thread-remove').tap()
+    await expect(thread.getByTestId('hs-card')).toHaveCount(2)
+    await expect(card(page, 'second Kumamoto fab')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+})

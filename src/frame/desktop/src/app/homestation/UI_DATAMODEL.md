@@ -1,6 +1,6 @@
 # HomeStation UI DataModel
 
-- 文档版本：v0.3（2026-11-29，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet；v0.3 按 `notepads/homestation-ui-improve-todo.md` 加入完整编辑与历史、发布协议、长文 / 草稿 / 定时 / @ 提及 / 人物与地点、自己的发表进 Feed、瀑布流）
+- 文档版本：v0.4（2026-11-29，v0.1 按架构 v0.6 重构原型后提炼；v0.2 接入 homestation 服务：§10 映射、§11 devnet；v0.3 按 `notepads/homestation-ui-improve-todo.md` 加入完整编辑与历史、发布协议、长文 / 草稿 / 定时 / @ 提及 / 人物与地点、自己的发表进 Feed、瀑布流；v0.4 按 `notepads/spider-garden-split-todo.md` 加入 AI Thread（SR6）、删掉来源页的 Describe 与订阅意图（SR7）、私人抓取改为引用转发（SH2））
 - 文档类型：UI DataModel 设计文档（WebUI Dev Loop 阶段三产物）
 - 模块位置：`src/frame/desktop/src/app/homestation`
 - 上游文档：
@@ -31,7 +31,10 @@
 
 | 视图 | 组件 | 数据来源 |
 | --- | --- | --- |
-| 待读 Feed（筛选、Topic、搜索、四种阅读模式；读图模式是瀑布流；自己的正文、转发、引用转发也在里面，理由 `own`） | `feed/FeedPage.tsx`、`feed/MasonryFeed.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx`；视频与动图的唯一播放控制器 `feed/playback.ts` | `listReading` |
+| 待读 Feed（筛选、Topic、搜索、四种阅读模式；读图模式是瀑布流；自己的正文、转发、引用转发也在里面，理由 `own`）；Topic 行先列 AI Thread 的 chip，最后一个 chip 是“＋ AI Thread” | `feed/FeedPage.tsx`、`feed/MasonryFeed.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx`；视频与动图的唯一播放控制器 `feed/playback.ts` | `listReading`、`listThreads` |
+| AI Thread 页（原句可改、状态、删除；列表每条的出处行“来自 <来源> · <命中理由>”、“已更正”、“不相关”） | `thread/ThreadPage.tsx`（页面 `thread {id}`） | `getThread`、`listThread`、`removeThreadItem`、`deleteThread` |
+| AI Thread 向导（一句话 → 推荐的关键词 / 排除词 / 来源可勾掉、是否让 Agent 逐条判断、即时命中预览 → 建立；改原句时重走一遍） | `thread/ThreadWizard.tsx`（页面 `thread-wizard {threadId?, topic?}`） | `draftThread`、`testRule`、`createThread`、`updateThread`、`putRule`、`recommendedTopics` |
+| 首次初始化：从推荐话题开始（空 Feed 下方；第一次有 Spider 对象时在 Feed 顶部，可关掉） | `thread/ThreadStarter.tsx` | `recommendedTopics`、`peekSyncStatus().spider` |
 | 内容详情 + 评论区（长文阅读器 `article/ArticleReader.tsx`；旧版本评论标“针对第 n 版”） | `detail/ItemDetail.tsx`、`detail/CommentSection.tsx` | `getWrappedBody`、`listComments`、`peekCard`、`listVersions` |
 | 编辑历史（版本列表、任意两版对比） | `detail/VersionHistory.tsx`（页面 `versions`） | `listVersions`、`getItem` |
 | 发布协议（全文、首次进入的同意页 / 对话框、发表前的检查） | `terms/TermsPage.tsx`、`terms/TermsGate.tsx`、`terms/useTerms.ts`（页面 `terms`） | `peekTerms`、`acceptTerms` |
@@ -42,7 +45,7 @@
 | 门户 `/homestation/<user>`、`/homestation/<user>/<key>`、`/homestation/~zone`；`www.`/`homestation.` 短域名的 `/`（默认发表流） | `HomeStationPortalRoute.tsx`、`links.ts` | 只读的门户 store（`api/portalStore.ts`，`portal.*`），读者是登录用户或匿名；Mock 下由 `mock/portal.ts` 以匿名读种子数据 |
 | 关注补看 | `candidates/FollowedCandidates.tsx` | `listFollowedCandidates`、`openCandidate` |
 | 收藏 / 稍后再看 | `saved/SavedList.tsx` | `listSaved` |
-| 来源 | `source/SourceManager.tsx` | `listSources`、`resolveSourceInput`、`follow`、`unfollow`、`pauseSource` |
+| 来源（关注、粘贴网址；没有 Describe） | `source/SourceManager.tsx` | `listSources`、`resolveSourceInput`、`follow`、`unfollow`、`pauseSource` |
 | 过滤与不看 | `prefs/FeedPreferences.tsx` | `setMuteRule`、`setFilterRule`、`setDefaultAudience` |
 | 发布（桌面图标栏 / 手机底栏的“+”、Feed 顶部的发帖行打开整页编辑器；Context 列保留快速发布；有写权限时可勾选“同时发布到 Zone 主页”）；同一编辑器的编辑模式（页面 `publish {edit}`）、长文模式（`article/ArticleEditor.tsx`，封面模板 `covers/`）、草稿（`publish {draftId}`，自动保存）、定时、粘贴拖放、@ 提及（`ui/MentionTextarea.tsx`）、人物 / 地点 / 状态、附加 AI 工作区（`publish/aiws/`） | `publish/PublishPage.tsx`、`publish/PublishComposer.tsx` | `publish`、`retryPublish`、`editEntry`、`saveDraft`、`getDraft`、`uploadAttachment`、`fetchLinkPreview`、`peekHome`、`peekPeople` |
 | 桌面图标栏（首页 / 搜索 / 发布 / 补看 / 我的主页，其余页面在“更多”菜单，Topic 在 Feed 的筛选行）、Context 第二列（默认关闭，可手动展开）、手机底部五栏（首页 / 搜索 / 发布 / 补看 / 我）与“我”页 | `NavRail.tsx`、`InfoPanel.tsx`、`MePage.tsx` | `peekSyncStatus`、`peekTopics`、`peekReadingSummary` |
@@ -141,7 +144,7 @@ interface EntryState {
 interface ReadingEntry {
   objId: ObjId
   admittedAt: number
-  reason: { code: 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule' | 'own'; text: string; refs: { kind: 'source' | 'topic' | 'rule' | 'intent' | 'collector'; id: string; label: string }[] }
+  reason: { code: 'followed' | 'friend' | 'topic' | 'subscription' | 'collector' | 'rule' | 'own'; text: string; refs: { kind: 'source' | 'topic' | 'rule' | 'collector' | 'thread'; id: string; label: string }[] }
   effectiveTags: EffectiveTag[]
   resources: ResourceState
   filteredBy: string[]            // 命中的过滤规则 id；非空时默认隐藏
@@ -223,13 +226,39 @@ interface StreamChange { cursor: number; entry; seq; state; current?; kind: 'hea
 
 ```ts
 interface CandidateEntry { objId; selection: 'unscreened' | 'not_selected' | 'preparing'; sourcePaths: { transport: 'pull' | 'push'; label }[]; arrivedAt; firstAdmittedAt: number | null; openedAt: number | null; resources }
-interface SourceView { id; name; kind: 'person' | 'rss' | 'website' | 'channel'; did?; url?; basis: ('active' | 'friend')[]; notify: 'acknowledged' | 'unsupported' | 'retrying' | 'pending'; lastSuccessAt?; lastError?: { at; reason }; paused; intentId?; credibility?; updateMode? }
-interface SubscriptionIntent { id; text; sourceIds: string[]; status: 'collecting' | 'mapping' | 'paused'; updatedAt }
+interface SourceView { id; name; kind: 'person' | 'rss' | 'website'; did?; url?; basis: ('active' | 'friend')[]; notify: 'acknowledged' | 'unsupported' | 'retrying' | 'pending'; lastSuccessAt?; lastError?: { at; reason }; paused; credibility?; updateMode? }
 ```
 
 - 关注补看 = 候选中 `firstAdmittedAt === null`、未撤回、可读、未被“不看”和过滤规则命中的条目；默认排除 `openedAt !== null`（读过的），可勾选“包括已读过的”。
 - `openCandidate` 按需准备资源，可能失败（seed 中 Alice 的长文第一次失败）。
 - 只有好友依据（`basis = ['friend']`）的来源不能单独取消订阅，界面引导改用“不看”。暂停采集与取消订阅是两个操作。
+- 来源页的“Describe”（自然语言订阅意图、`channel` 来源）已删掉（SR7）：想按一句话找内容，用 AI Thread。Topic chip 仍是默认 Feed 的订阅加分。
+
+### 3.7 筛选规则与 AI Thread（`notepads/spider-garden-split-todo.md` §3.7、§3.12 K6–K8）
+
+这几个类型照搬 §3.12 的线格式（snake_case），不在 UI 里改名。
+
+```ts
+interface RuleWhen { sources?; publishers?; tags_all?; tags_any?; keywords_any?; exclude_keywords?; within_days? }
+interface ListRule { id; list: 'feed' | 'th-…'; when: RuleWhen; scan?: { criterion } | null; by: 'wizard' | 'agent' | 'user'; rev; updated_at }
+interface RuleDraft { id?; list?; when; scan? }                         // rules.test / threads.create / rules.put 送的
+interface RuleTestResult { hits: { obj_id; title; source; why; pending? }[]; total; need_scan }   // pending：满足 when、等扫描
+interface Thread { id: 'th-…'; name; query; created_at; updated_at; follow }
+interface ThreadSummary extends Thread { counts: { items; pending_scan }; keyword_only }
+interface ThreadDetail { thread; rules: ListRule[]; counts; keyword_only }
+interface ThreadDraft { name; query; keywords; exclude_keywords; sources: { id; title; from: 'spider' | 'homestation' }[]; criterion: string | null; model; preview: RuleTestResult }
+interface RecommendedTopic { id; title: string | Record<lang, string>; lang; keywords: string[] | Record<lang, string[]>; sources: (string | { id; title })[] }   // 推荐清单 K15 原样，界面只用 title
+interface ReadingMeta { why?; rule?; corrected_from?; source? }       // reading.list 的 meta[objId]
+interface ThreadPage extends ReadingPage { meta: Record<ObjId, ReadingMeta> }
+```
+
+- **Thread 的列表名就是它的 id**（`th-…`），`listThread(id)` 发 `reading.list {list: id}`。
+- **向导**：一句话 → `threads.draft {query, lang}`（推荐话题走 `{topic, lang}`，`lang` 是界面语言）→ 关键词、排除词、来源都是可勾掉的 chip，可以加关键词；有 `criterion` 时多一个“让 Agent 逐条判断”（默认勾上），`criterion` 为 `null`（没有 Agent）时只按关键词，注明“只按关键词匹配”。至少要留一个关键词或来源。
+- **即时预览**：改了选择 400 ms 后对改过的规则（`when`，勾了 Agent 判断时带 `scan`；`list` 是这个 Thread，还没建立时送 `feed`，因为服务端的 `list` 必填；改原句时还带原规则的 `id`）调 `rules.test`。`need_scan > 0` 时文案是“现在能找到 n 条，其中 m 条要等 Agent 逐条判断”，等扫描的条目标“等 Agent 判断”（`pending`）。底部操作栏同时显示“现在能找到 n 条”（手机上预览在屏幕外时也看得到）。
+- **建立**：`threads.create {query, name?, rule: {when, scan?}}`，然后换成 Thread 页（导航栈变成 Feed → Thread）。**改原句**从 Thread 页进向导（`threadId`）：原句预填，下一步重新 `threads.draft`；保存时 `threads.update {id, name, query}`，再 `rules.put` 改它由向导建的那条规则（`by: 'wizard'`，没有就取第一条；没有规则时新建一条），名字保留原来的。
+- **Thread 页**：原句（铅笔进向导）、“找到 n 条”（`counts.items`）、“还有 n 条等 Agent 判断”（`counts.pending_scan`，`keyword_only` 时不显示，改为“只按关键词匹配”）、规则里的关键词、删除（确认后 `threads.delete`，回到 Feed）。卡片的出处行“来自 <来源名> · <命中理由>”沿用 `hs-provenance`：来源名取 `meta.source`，没有时私人抓取用抓取站点的主机名、其他用发布者；理由是 `meta.why`。`meta.corrected_from` 有值时多一个“已更正”，点开显示并可复制前一版的 ObjId。“不相关”先在本地移出，再 `threads.remove_item`。空列表显示“已有内容里没找到，新内容到了会出现在这里”。
+- **首次初始化**：还没有 Thread 时，空 Feed 下方是推荐话题（`threads.recommended`）加“自己写一句”；Feed 不空、但 Inbox 里已有 Spider 对象（`syncStatus.spider > 0`）时，Feed 顶部是同样的一块，可以关掉（记在本机 `localStorage`，每个主人一个键）。选一个话题就进向导的第二步。
+- **路由**：Thread 页和向导与其他页面一样只在应用内的导航栈里，没有 URL（应用内页面都没有 URL，只有门户有）。图标栏和底栏把它们算在“首页”下；向导页在手机上不显示底栏（同发布页）。
 
 ---
 
@@ -244,7 +273,7 @@ interface SubscriptionIntent { id; text; sourceIds: string[]; status: 'collectin
 | `userStatusSchema` | 这条动态的状态 | 文字 ≤40 |
 | `linkCardSchema` | 从 URL 导入链接卡片、AI 工作区作品卡片 | http(s) URL；标题 1–120；摘要 ≤280；`cover`（预览图 `cyfile`） |
 | `commentInputSchema` | 评论、改评论文字 | 1–1000 |
-| `sourceInputSchema` | 来源输入 | `follow` ≥2 字符；`url` 为 http(s)；`natural` ≥4 字符 |
+| `sourceInputSchema` | 来源输入 | `follow` ≥2 字符；`url` 为 http(s) |
 | `filterRuleInputSchema` | 过滤规则编辑 | 至少 1 个条件；阈值 0.5–0.99；`unknown` 为 show／hide |
 
 样本：
@@ -276,7 +305,7 @@ interface SubscriptionIntent { id; text; sourceIds: string[]; status: 'collectin
 | 主页 / 访客 | 骨架 | “这位读者在这里看不到内容” | 错误 + 重试 | — |
 | 视频 / 语音资源 | — | — | 不可用 + 重试 | 准备中（不显示播放和时长） |
 
-Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选、自己的正文 / 转发 / 引用转发与草稿为空）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）、`terms`（还没同意发布协议；默认视为已同意）。
+Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选、自己的正文 / 转发 / 引用转发与草稿为空，没有 Thread 和 Spider 对象：首次初始化）、`error`（每个列表接口第一次调用失败）、`publish-fail`（第一次发布失败）、`terms`（还没同意发布协议；默认视为已同意）、`no-threads`（Inbox 里有 Spider 对象、还没有 Thread：Feed 顶部的首次初始化）、`keyword-only`（主人没有 Agent：`keyword_only`，向导不给判定标准）。
 
 ---
 
@@ -286,7 +315,7 @@ Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选�
 - 待读查询 `ReadingQuery = { filter, topicId, search, showFiltered }`；视图键是它的序列化（`feed/useReadingList.ts`）。搜索在整个视图范围内执行（store 在全量上过滤），不是只搜已加载的页。
 - 每个视图记住自己的滚动锚点（首个可见条目 id + 偏移，附 5 个后备 id）。切换视图、从详情返回、列表因规则变化重算时都按锚点恢复（`feed/useScrollMemory.ts`）。
 - 沉浸式模式读取同一个视图键，因此保留筛选、Topic 与搜索。
-- Store 写操作按领域（`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`drafts`、`mentions`）通知，列表据此在原地重新验证；卡片通过 `peekCard` 同步读取，点赞等操作立即反映（投递状态随后从 `delivering` 变为 `delivered`）。
+- Store 写操作按领域（`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`drafts`、`mentions`、`threads`）通知，列表据此在原地重新验证（Thread 的 chip、页面和列表在 `threads` 和 `reading` 变化时都重取）；卡片通过 `peekCard` 同步读取，点赞等操作立即反映（投递状态随后从 `delivering` 变为 `delivered`）。
 
 ---
 
@@ -330,7 +359,9 @@ Mock 场景（URL `?scenario=`，可逗号组合）：`empty`（待读、候选�
 | 关注未入列候选三态 | Alice 咖啡笔记（未筛选）、Sarah 配色（未选中）、David 配乐（准备中）、Alice 解析器长文（首次打开失败）、Sarah 字体（已读） |
 | 我的发表 | 已发表 5/5、投递中 3/5、部分失败 4/6；关注者、好友、分组、指定 DID 受众各一条 |
 | 作者自报 1.2K、本地验证 37 | David 的游戏商品 |
-| 来源 | Alice（好友 + 主动）、Bob（仅好友派生）、Sarah（主动）、David（通知重试中）、RSS（不支持通知）、自然语言意图映射 3 个来源 |
+| 来源 | Alice（好友 + 主动）、Bob（仅好友派生）、Sarah（主动）、David（通知重试中）、RSS（不支持通知）、暂停的 r/programming、出错的 Hacker News 和 511 |
+| Spider 对象（Inbox，`mock/data.ts` 的 `inbox`） | Yahoo!ニュース、NHKニュース、Hacker News 的 9 篇私人抓取（有正文 Markdown）；Rapidus 收益目标的一次更正（v2 `base_on` v1，v1 不再列出） |
+| AI Thread（`mock/threads.ts`） | “Japan’s chip industry”：向导的规则（关键词 + Yahoo/NHK + 判定标准）和 Agent 加的“Rapidus”关键词规则；找到 3 条（关键词命中两条、其中一条“已更正”，扫描命中一条），2 条等 Agent 判断，熊本拉面店被扫描判为不符合；`keyword-only` 下只有关键词规则，找到 6 条。推荐话题是 K15 清单的 tech、japan。规则的机械匹配、回填、负例都在 mock 里按 K6 做 |
 
 | UI 改进补充（TODO §8） | Bob 的东峰日出（`place:Mount Tamalpais`、`person:Sarah Kim`、状态“Hiking”）；Sarah 的工作室延时视频（没有封面，竖屏）；Alice 的阳台花园长文（cydir 带两张图和封面）；一条提到我的好友动态；两份草稿（一份定时在约 20 小时后）；我的徒步计划是晚发的定时发布（`delayed`） |
 
@@ -370,10 +401,16 @@ Store 的选择（`store/createStore.ts`）：设置了开发覆盖（见 §11�
 | `listMentions` | `mentions.list {cursor, limit: 8}` | 返回 `cards` |
 | `peekTerms`、`acceptTerms` | `ui.bootstrap` 的 `settings.terms`、`terms.accept {version}` | 门户里登录读者的同意记录在 `portal.home` 的 `viewer.terms` |
 | `peekPeople` | `ui.bootstrap` 的 `recentPeople`、`friends`、`following`、`identities` | @ 提及的候选，最近互动的人在前 |
-| `publish`、`retryPublish`、`shareCapture` | `publish.create {key, input}`、`publish.retry {key}`、`publish.share_capture {objId}` | |
+| `publish`、`retryPublish` | `publish.create {key, input}`、`publish.retry {key}` | |
+| `shareTarget`、`shareCapture` | `publish.share_target {capture_id}` → `{full_allowed, full_bytes}`、`publish.share_capture {capture_id, text, full, audience}` | 引用转发（K11）：话必填，确认键在有字以前不可用；“附全文”只在 `full_allowed` 时出现并写明占用。`publish.share_target` 不在 §3.12 里（待 A2 定）：调用失败就当不允许，开关不出现 |
 | `uploadAttachment(fileOrFolder, kind, {signal, onProgress})` | `object.upload_target {name}` → SDK `importFiles` → `ensureUploaded({ bind })`（finalize 时绑进本人 `scratch` 桶的该 key）→ `object.register {objId, key}` | 文件/目录均以就绪 ObjId 交付；SDK 的 `probeFileMeta` 读出 mime、尺寸、时长和拍摄信息，写进 `cyfile`，随内容分发 |
 | `fetchLinkPreview` | `publish.link_preview {url}` | 返回 `{title, summary, cover?}`，`cover` 是服务端取回的 `og:image`（`cyfile`） |
-| `resolveSourceInput`、`follow`、`unfollow`、`pauseSource`、`listSources` | `sources.resolve {kind, text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.list` | |
+| `resolveSourceInput`、`follow`、`unfollow`、`pauseSource`、`listSources` | `sources.resolve {kind: 'follow' \| 'url', text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.list`（只读 `sources`） | |
+| `listThreads`、`getThread`、`recommendedTopics`、`draftThread` | `threads.list`、`threads.get {id}`、`threads.recommended`、`threads.draft {query \| topic, lang}` | K8 |
+| `listThread` | `reading.list {list: <thread id>, query: {filter: 'all', topicId: null, search: '', showFiltered: false}, cursor, limit: 8}` | 结果多 `meta`（K7）和 `cards` |
+| `testRule`、`putRule` | `rules.test {rule}`、`rules.put {rule}` | K6；`hits[].pending` 见协议 §5.13 |
+| `createThread`、`updateThread`、`deleteThread`、`removeThreadItem` | `threads.create {query, name?, rule}`、`threads.update {id, name?, query?}`、`threads.delete {id}`、`threads.remove_item {id, obj_id}` | 写完通知 `threads`、`reading` |
+| `peekSyncStatus().spider` | `ui.bootstrap` 的 `syncStatus.spider` | Inbox 里的 Spider 对象数，首次初始化用；没有这个字段时只在空 Feed 下出现首次初始化 |
 | `setMuteRule`、`setFilterRule`、`setTagOverride`、`markLessLike`、`setDefaultAudience` | `prefs.set_mute_rule {rule, on}`、`prefs.set_filter_rule {rule}`、`prefs.set_tag_override {objId, tag, override}`、`prefs.mark_less_like {objId}`、`prefs.set_default_audience {audience}` | 设置先在本地生效，写完后重取 bootstrap |
 | `setFeatured` | `profile.set_featured {order}` | |
 | `peekHome` | `ui.bootstrap` 的 `home` | `{ zone, user, defaultFeed, zoneFeed: { feed, name, writer } }`；发布框据此显示 Zone 主页选项，我的主页据此给出公开链接 |
@@ -381,6 +418,8 @@ Store 的选择（`store/createStore.ts`）：设置了开发覆盖（见 §11�
 | 媒体地址 | `GET /home/<user>/objects/<ObjId>/content?access=<token>` | 应用内用自己的主页（`ui.bootstrap.user`，所有者能读本地的全部对象，别人动态的内容不在本地时由服务按需再取）；门户用所看的 feed（`<user>` 或 `~zone`），匿名时不带令牌（`transport.setContentHome`）。令牌出现在 URL 中，已知风险；不改用 `/bucket/v1` 单 key 令牌的理由见《协议与实现》§9“媒体令牌” |
 
 门户 store（`api/portalStore.ts`）只读：`portal.profile {feed}`（`getProfile`）、`portal.list {feed, kind?, cursor}`（`listPublished`）、`portal.item {feed, objId | key}`（`watchCard`、`getItem`、条目页）、`portal.comments {feed, objId, type}`（作者视图）、`portal.wrapped_body`；写方法一律拒绝（`homestation.portal.readOnly`）。路由先取 `portal.home` 得到默认发表流与读者；登录读者在他人主页上可以关注（调用自己 HomeStation 的 `sources.resolve` + `sources.follow`），匿名读者看到登录链接（登录页在 Zone 主机，回跳到同一门户页的 Zone 主机地址）。卡片的 `openDetail` 换算为 `/homestation/<user>/<key>`；在短域名上所有链接都指向 Zone 主机。
+
+`ui.versions` 若带 `threads` 键，变化时按 `threads` 领域重取。
 
 UI 尚未使用的服务方法：`candidates.admit`、`item.fetch`、`comments.set_listing`、`comments.sync`、`publish.task`、`profile.set`、`sources.sync`、`prefs.set_topics`、`prefs.set_collectors`、`prefs.set_comments_open`、`feedback.record`、`consumption.*`、`eval.*`、`admin.*`。
 

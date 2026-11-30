@@ -1,164 +1,166 @@
-/* Home mode: the owner's personal site (Personal Site Protocol), read from the reflow bucket and shown from
- * `reflow.<zone>` in a frame. Nothing here starts the browser or writes to the Agent by itself: the site is read
- * with the owner's session, and the Agent is asked only when the owner adds or removes a website, accepts an upgrade
- * or wants a page tidied. What the owner switches (a source paused, synced now, the reading records) goes to the
- * maintenance Goal's jobs and `site.json` directly, without the Agent. One controller per App window. It keeps where
- * the owner is in the site (a route, or a page tidied by itself), the websites the Agent was asked to add or remove
- * until `site.json` shows it, and what the shell says about the page being read. */
+/* Home mode: the owner's reading (Spider–garden split TODO §3.11). Two blocks: the sources — the Agent's, kept in the
+ * Spider library (`spider.json` and the feeds, read from HomeStation's bucket), and the ones HomeStation fetches by
+ * itself — and the gardens, the owner's garden Apps with the sources each may read. Nothing here starts the browser
+ * or writes to the Agent by itself: the Agent is asked only when the owner adds or removes a website, builds a garden,
+ * accepts an upgrade or wants a page tidied. What the owner switches (a source paused, synced now, the reading records,
+ * a garden's sources) goes to the maintenance Goal's jobs and `spider.json` directly, without the Agent. One
+ * controller per App window. It keeps where the owner is (the reading, or a page tidied by itself), the websites and
+ * gardens the Agent was asked for until they show, and what is open over home. */
 
 import { getBrowserBackend, type BrowserAgent } from '../api/backend'
 import type { PageHint } from '../api/types'
 import { agentBrowserExtensions } from '../extensions'
 import { readReflowState, reflowControllerOf, type ReflowController } from '../reflow/controller'
 import { normalizeUrl, siteOfHost } from '../reflow/library'
-import { getReflowSource } from '../reflow/source'
 import type { AgentBrowserStore } from '../store/store'
-import { decideUpgrade, displayState, locate, readArticle, readFeed, readSite, setReadingEnabled, setSourcePaused, sourceOf, type ArticleRef, type Feed, type Site, type SiteSource } from './data'
+import { decideUpgrade, displayState, grantGarden, readFeed, readSpider, setReadingEnabled, setSourcePaused, sourceOf, type Feed, type Spider, type SpiderSource } from './data'
 import { callFailure, readJobs, runJob, setJobEnabled, type Job } from './manage'
-import { addSourceMessage, removeSourceMessage, upgradeMessage } from './messages'
+import { addSourceMessage, createGardenMessage, removeSourceMessage, upgradeMessage } from './messages'
+import type { Recommended } from './recommended'
+import { getReadingServices, type GardenApp, type HomeStationSource } from './services'
 
-/** Where the owner is in home mode: a page of the site (its route, the query string without `?`), or a page tidied by itself. */
+/** Where the owner is in home mode: the reading, or a page tidied by itself. */
 export type Place =
-  | { kind: 'site'; route: string }
+  | { kind: 'reading' }
   | { kind: 'page'; url: string; title: string }
 
-/** A website the owner wants added, until `site.json` has it as a source that is past `preparing`. */
+/** A website the owner wants added, until `spider.json` has it as a source that is past `preparing`. */
 export interface PendingAdd {
-  /** The source id a website gets by default (its host with dashes): the same website is not asked for twice. */
+  /** The source id it gets: its host with dashes, or the recommended source's id. The same website is not asked for twice. */
   key: string
   /** The Agent that is asked. */
   agentId: string
+  /** Empty for a recommended source. */
   url: string
+  /** What it is called until it is a source: the host, or the recommended source's title. */
   host: string
   title: string
   note: string
+  /** A recommended source, installed as it is. */
+  preset?: string
+  /** The garden that is to read it. */
+  garden?: string
   /** `queued`: waits for its turn (one website is added at a time); `asked`: the request is in the conversation. */
   state: 'queued' | 'asked'
   /** The request could not be sent; it goes out when the owner tries again. */
   failed?: boolean
 }
 
+/** What became of a website the owner asked to add: asked for (in turn), a source already, being added already, not a website. */
+export type AddOutcome = 'queued' | 'known' | 'pending' | 'invalid'
+
+/** A garden the owner asked for, until its App is installed. */
+export interface PendingGarden {
+  /** `garden-<name>`. */
+  name: string
+  title: string
+  agentId: string
+  sources: string[]
+  urls: string[]
+  note: string
+  asked_at: number
+  failed?: boolean
+}
+
 export type SiteSheet =
-  | { kind: 'add'; url: string; title: string }
   | { kind: 'start' }
   | { kind: 'upgrade'; id: string }
+  | { kind: 'source'; id: string }
+  | { kind: 'garden'; id: string }
+  | { kind: 'new_garden' }
 
 export interface SiteNotice {
   id: number
-  kind: 'add_unsent' | 'add_again' | 'upgrade_unsent' | 'upgrade_unsaved' | 'remove_unsent' | 'action_failed' | 'session_failed'
-  /** The website or upgrade it is about; for `action_failed` the service's own sentence. */
+  kind: 'add_unsent' | 'add_again' | 'upgrade_unsent' | 'upgrade_unsaved' | 'remove_unsent' | 'garden_unsent' | 'action_failed'
+  /** The website, garden or upgrade it is about; for `action_failed` the service's own sentence. */
   detail: string
 }
 
-/** The pages of "manage": the websites, the maintenance Goal, what is recorded. */
-export type ManageTab = 'sources' | 'goal' | 'records'
+/** The pages of "manage": the maintenance Goal, what is recorded. */
+export type ManageTab = 'goal' | 'records'
 
 /** What the owner just asked for a source, while it is under way. */
 export type SourceAction = 'sync' | 'pause' | 'resume' | 'remove'
 
 export interface SiteSnapshot {
-  /** `absent`: the user has no site yet; `failed`: the bucket could not be read and nothing was read before. */
+  /** `absent`: the user has no Spider library yet; `failed`: it could not be read and nothing was read before. */
   status: 'loading' | 'ready' | 'absent' | 'failed'
-  site: Site | null
-  /** The feeds that were looked at (the source being read, the sources being added); null: the source has none yet. */
+  spider: Spider | null
+  /** The feeds of the sources; null: the source has none yet. */
   feeds: Record<string, Feed | null>
+  /** The owner's garden Apps; null: not read (yet), or `apps.list` did not answer. */
+  gardens: GardenApp[] | null
+  /** HomeStation's own website and RSS sources; null: not read (yet), or HomeStation did not answer. */
+  homestation: HomeStationSource[] | null
+  recommended: Recommended | null
   place: Place
   canGoBack: boolean
-  /** What the site's frame loads (a route) and the count that loads it again. */
-  frame: { view: string; key: number }
-  /** The article of the current route. */
-  article: ArticleRef | null
   adds: PendingAdd[]
+  pendingGardens: PendingGarden[]
   sheet: SiteSheet | null
   notice: SiteNotice | null
-  /** "Manage" covers the site, on this page. */
+  /** "Manage" covers home, on this page. */
   manage: ManageTab | null
-  /** The jobs of the maintenance Goal, read while "manage" is open; null: not read (yet), or this Agent does not maintain the site. */
+  /** The jobs of the maintenance Goal, read while home is shown; null: not read (yet), or this Agent does not maintain the sources. */
   jobs: Job[] | null
   /** Sources with a request of the owner under way. */
   acting: Record<string, SourceAction>
   /** Sources a sync was asked for, by when: until a run that started after it shows. */
   synced: Record<string, number>
-  /** Sources the Agent was asked to remove, until `site.json` has them no more. */
+  /** Sources the Agent was asked to remove, until `spider.json` has them no more. */
   removing: string[]
 }
 
-/** Whether the Agent whose browser this is maintains the site: its Goal's jobs are this Agent's service's. */
-export function maintainedBy(site: Site | null, agent: BrowserAgent | null): 'this' | 'other' | 'none' {
-  if (!site?.maintainer?.agent || !site.maintainer.goal_id) return 'none'
-  return agent && site.maintainer.agent === agent.agentDid ? 'this' : 'other'
+/** Whether the Agent whose browser this is maintains the sources: its Goal's jobs are this Agent's service's. */
+export function maintainedBy(spider: Spider | null, agent: BrowserAgent | null): 'this' | 'other' | 'none' {
+  if (!spider?.maintainer?.agent || !spider.maintainer.goal_id) return 'none'
+  return agent && spider.maintainer.agent === agent.agentDid ? 'this' : 'other'
 }
 
-/** The job that syncs a source (`src-<source>` unless `site.json` names another). */
-export const jobOf = (source: SiteSource): string => source.job || `src-${source.id}`
-
-/** What the site's page tells the App (Personal Site Protocol §6.2). */
-type PageMessage = { type?: unknown; route?: unknown; url?: unknown }
+/** The job that syncs a source (`src-<source>` unless `spider.json` names another). */
+export const jobOf = (source: SpiderSource): string => source.job || `src-${source.id}`
 
 const ADDS_KEY = 'buckyos.agent-browser.site.adds'
 const REMOVING_KEY = 'buckyos.agent-browser.site.removing'
+const GARDENS_KEY = 'buckyos.agent-browser.site.gardens'
 const HISTORY_MAX = 50
 const POLL_MS = 30_000
-/** While a website is being added, or a sync the owner asked for is awaited. */
+/** While a website or a garden is being added, or a sync the owner asked for is awaited. */
 const WAITING_POLL_MS = 5000
 /** How long a sync that was asked for is awaited before the row stops saying so. */
 const SYNC_WAIT_MS = 120_000
-/** A page that asks for its session again this soon after it was signed in is not signed in by trying once more. */
-const SESSION_RETRY_MS = 15_000
 
-function rememberedAdds(): PendingAdd[] {
+function remembered<T>(key: string, keep: (item: T) => boolean): T[] {
   try {
-    const list = JSON.parse(window.localStorage.getItem(ADDS_KEY) ?? '[]') as PendingAdd[]
-    return Array.isArray(list) ? list.filter((item) => item && typeof item.key === 'string' && typeof item.url === 'string') : []
+    const list = JSON.parse(window.localStorage.getItem(key) ?? '[]') as unknown
+    return Array.isArray(list) ? (list as T[]).filter((item) => !!item && keep(item)) : []
   } catch {
     return []
   }
 }
 
-function rememberAdds(adds: PendingAdd[]) {
+function remember(key: string, list: unknown[]) {
   try {
-    window.localStorage.setItem(ADDS_KEY, JSON.stringify(adds.map((add) => ({ ...add, failed: undefined }))))
+    window.localStorage.setItem(key, JSON.stringify(list))
   } catch { /* no storage */ }
 }
 
-function rememberedRemoving(): string[] {
-  try {
-    const list = JSON.parse(window.localStorage.getItem(REMOVING_KEY) ?? '[]') as unknown
-    return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
-  } catch {
-    return []
-  }
+/** The source `spider.json` has for a website that was asked for: by what it matches, or by the id it gets. */
+export function sourceOfAdd(spider: Spider | null, add: PendingAdd): SpiderSource | null {
+  return spider ? (add.url ? sourceOf(spider, add.url) : null) ?? spider.sources.find((source) => source.id === add.key) ?? null : null
 }
 
-function rememberRemoving(ids: string[]) {
-  try {
-    window.localStorage.setItem(REMOVING_KEY, JSON.stringify(ids))
-  } catch { /* no storage */ }
-}
-
-const routeOfPlace = (place: Place): string | null => (place.kind === 'site' ? place.route : null)
-const samePlace = (a: Place, b: Place): boolean => (a.kind === 'site' ? b.kind === 'site' && a.route === b.route : b.kind === 'page' && a.url === b.url)
-const routeParam = (route: string, name: string): string | null => new URLSearchParams(route).get(name)
-
-/** The source `site.json` has for a website that was asked for: by what it matches, or by the default id. */
-export function sourceOfAdd(site: Site | null, add: PendingAdd): SiteSource | null {
-  return site ? sourceOf(site, add.url) ?? site.sources.find((source) => source.id === add.key) ?? null : null
-}
-
-/** The source the shell's strip is about: the one of the route, or of the article being read. */
-export function currentSource(snapshot: SiteSnapshot): SiteSource | null {
-  const route = routeOfPlace(snapshot.place)
-  if (route === null || !snapshot.site) return null
-  const id = routeParam(route, 's') ?? (snapshot.article && routeParam(route, 'a') === snapshot.article.id ? snapshot.article.source : null)
-  return snapshot.site.sources.find((source) => source.id === id) ?? null
-}
+const pageOf = (place: Place): string | null => (place.kind === 'page' ? place.url : null)
 
 export class SiteController {
   private readonly store: AgentBrowserStore
   private readonly reflow: ReflowController
   private snapshot: SiteSnapshot = {
-    status: 'loading', site: null, feeds: {}, place: { kind: 'site', route: '' }, canGoBack: false, frame: { view: '', key: 0 }, article: null,
-    adds: rememberedAdds(), sheet: null, notice: null, manage: null, jobs: null, acting: {}, synced: {}, removing: rememberedRemoving(),
+    status: 'loading', spider: null, feeds: {}, gardens: null, homestation: null, recommended: null, place: { kind: 'reading' }, canGoBack: false,
+    adds: remembered<PendingAdd>(ADDS_KEY, (item) => typeof item.key === 'string' && typeof item.url === 'string'),
+    pendingGardens: remembered<PendingGarden>(GARDENS_KEY, (item) => typeof item.name === 'string' && Array.isArray(item.sources) && Array.isArray(item.urls)),
+    sheet: null, notice: null, manage: null, jobs: null, acting: {}, synced: {},
+    removing: remembered<string>(REMOVING_KEY, (item) => typeof item === 'string'),
   }
   private readonly listeners = new Set<() => void>()
   private history: Place[] = []
@@ -168,19 +170,8 @@ export class SiteController {
   private timer = 0
   private reading: Promise<void> | null = null
   private again = false
-  private etag = ''
-  /** The owner asked for the data to be read again: the page is told even when nothing changed. */
-  private tell = false
-  /** What a launch asked for beyond the route, until the site was read. */
+  /** What a launch asked for, until the library was read. */
   private wanted: { url?: string; upgrade?: string } = {}
-  private post: ((message: { type: string; route?: string; theme?: string }) => void) | null = null
-  /** The site's page said it is drawn: it takes `site.navigate` from here on. */
-  private ready = false
-  private theme: 'light' | 'dark' = 'light'
-  /** When the frame was last signed in again because its page asked (`site.session`). */
-  private sessionAt = 0
-  /** The route the site's page shows, as it last said. */
-  private shownRoute = ''
   private sending = false
   private readonly sentUpgrades = new Set<string>()
   private noticeId = 0
@@ -213,7 +204,7 @@ export class SiteController {
 
   // ── The App window ──
 
-  /** The App shows an Agent's browser: the site is read, and websites being added are followed in every mode. */
+  /** The App shows an Agent's browser: the reading is read, and what is being added is followed in every mode. */
   attach() {
     if (this.stopStore) return
     this.stopStore = this.store.subscribe(() => this.follow())
@@ -231,7 +222,7 @@ export class SiteController {
   setShown(shown: boolean) {
     if (shown === this.shown) return
     this.shown = shown
-    if (shown && !this.reading) void this.load()
+    if (shown) void this.load()
     else this.schedule()
   }
 
@@ -240,17 +231,15 @@ export class SiteController {
     if (agentId === this.agentId) return
     this.agentId = agentId
     if (!agentId) return
-    const { route = '', url, upgrade } = this.store.takeLaunch()
-    this.wanted = { url, upgrade }
+    this.wanted = this.store.takeLaunch()
     this.history = []
-    this.ready = false
-    this.set({ place: { kind: 'site', route }, canGoBack: false, frame: { view: route, key: this.snapshot.frame.key + 1 }, article: null, sheet: null, notice: null, manage: null, jobs: null, acting: {}, synced: {} })
+    this.set({ place: { kind: 'reading' }, canGoBack: false, sheet: null, notice: null, manage: null, jobs: null, acting: {}, synced: {} })
     void this.load()
   }
 
-  // ── The site's data ──
+  // ── What is read ──
 
-  /** Reads the site again; a read under way is followed by one more. */
+  /** Reads everything again; a read under way is followed by one more. */
   load(): Promise<void> {
     if (this.reading) {
       this.again = true
@@ -271,74 +260,64 @@ export class SiteController {
 
   private async read() {
     const first = this.snapshot.status === 'loading' || this.snapshot.status === 'failed'
+    const services = await getReadingServices()
+    // The gardens and HomeStation's sources are their services' own: one that does not answer leaves the rest.
+    const others = Promise.all([
+      services.gardens().catch(() => this.snapshot.gardens),
+      services.homeStationSources().catch(() => this.snapshot.homestation),
+      this.snapshot.recommended ?? services.recommended().catch(() => null),
+    ])
     try {
-      const library = await (await getReflowSource()).library()
-      const file = await readSite(library)
-      const site = file?.site ?? null
-      const route = routeOfPlace(this.snapshot.place)
-      const articleId = route === null ? null : routeParam(route, 'a')
-      const article = articleId === null ? null : this.snapshot.article?.id === articleId ? this.snapshot.article : await readArticle(library, articleId).catch(() => null)
-      const wanted = new Set<string>()
-      const reading = (route === null ? null : routeParam(route, 's')) ?? article?.source
-      if (site && reading && site.sources.some((source) => source.id === reading)) wanted.add(reading)
-      for (const add of this.snapshot.adds) {
-        const source = sourceOfAdd(site, add)
-        if (source?.state === 'active') wanted.add(source.id)
-      }
-      // The list of websites shows each one's state, which its feed has.
-      const listed = this.snapshot.manage === 'sources'
-      if (listed) for (const source of site?.sources ?? []) wanted.add(source.id)
+      const library = await services.library()
+      const spider = (await readSpider(library))?.spider ?? null
       const feeds: Record<string, Feed | null> = {}
-      await Promise.all([...wanted].map(async (id) => { feeds[id] = await readFeed(library, id).catch(() => this.snapshot.feeds[id] ?? null) }))
+      await Promise.all((spider?.sources ?? []).map(async ({ id }) => { feeds[id] = await readFeed(library, id).catch(() => this.snapshot.feeds[id] ?? null) }))
       const { agent } = this.store.getSnapshot()
-      const jobs = this.snapshot.manage && this.snapshot.manage !== 'records' && site?.maintainer && agent && maintainedBy(site, agent) === 'this'
-        ? await readJobs(agent, site.maintainer.goal_id).catch(() => null)
+      const jobs = spider?.maintainer && agent && maintainedBy(spider, agent) === 'this' && (this.shown || this.snapshot.manage)
+        ? await readJobs(agent, spider.maintainer.goal_id).catch(() => null)
         : this.snapshot.jobs
-      const before = this.snapshot.feeds
-      const changed = (file?.etag ?? '') !== this.etag || [...wanted].some((id) => id in before && before[id]?.updated_at !== feeds[id]?.updated_at)
-      this.etag = file?.etag ?? ''
-      // The owner may have moved on while this was read: what was read about another page is not shown for this one.
-      const now = routeOfPlace(this.snapshot.place)
-      this.set({ status: site ? 'ready' : 'absent', site, feeds: { ...before, ...feeds }, jobs, ...(now === route ? { article } : {}) })
-      if ((changed || this.tell) && !first) this.post?.({ type: 'site.updated' })
-      this.tell = false
+      const [gardens, homestation, recommended] = await others
+      this.set({ status: spider ? 'ready' : 'absent', spider, feeds, jobs, gardens, homestation, recommended })
       this.settleAdds()
+      this.settleGardens()
       this.settleSources()
       if (first) this.takeWanted()
     } catch {
-      if (first) this.set({ status: 'failed' })
+      const [gardens, homestation, recommended] = await others
+      this.set({ gardens, homestation, recommended, ...(first ? { status: 'failed' as const } : {}) })
     }
   }
 
   private schedule() {
     window.clearTimeout(this.timer)
     if (!this.stopStore) return
-    const waiting = this.snapshot.adds.some((add) => add.state === 'asked') || Object.keys(this.snapshot.synced).length > 0
+    const { adds, pendingGardens, synced } = this.snapshot
+    const waiting = adds.some((add) => add.state === 'asked') || pendingGardens.some((garden) => !garden.failed) || Object.keys(synced).length > 0
     if (waiting || this.shown) this.timer = window.setTimeout(() => void this.load(), waiting ? WAITING_POLL_MS : POLL_MS)
   }
 
-  /** The owner wants what is shown read again: the site's data (the page reads its own again), or the tidied page made again. */
+  /** The owner wants what is shown read again: the reading, or the tidied page made again. */
   reload() {
     if (this.snapshot.place.kind === 'page') { void this.reflow.redo(); return }
-    this.tell = true
     void this.load()
   }
 
   private takeWanted() {
     const { url, upgrade } = this.wanted
     this.wanted = {}
-    const found = upgrade ? this.snapshot.site?.upgrades.find((item) => item.id === upgrade) : undefined
-    if (found) {
-      this.go(found.source ? `s=${found.source}` : '')
-      if (found.state === 'open') this.set({ sheet: { kind: 'upgrade', id: found.id } })
-    } else if (url) void this.openUrl(url)
+    const found = upgrade ? this.snapshot.spider?.upgrades.find((item) => item.id === upgrade) : undefined
+    if (found?.state === 'open') this.set({ sheet: { kind: 'upgrade', id: found.id } })
+    else if (found?.source) this.set({ sheet: { kind: 'source', id: found.source } })
+    else if (url) void this.openUrl(url)
   }
 
   // ── Where the owner is ──
 
-  /** A page of the site. */
-  go(route: string) {
-    this.moveTo({ kind: 'site', route })
+  /** The reading, with what was open over it closed. */
+  showReading() {
+    this.moveTo({ kind: 'reading' })
+    this.set({ manage: null })
+    this.store.setMode('home')
   }
 
   /** A page tidied by itself, with what the library has for it. */
@@ -353,30 +332,19 @@ export class SiteController {
 
   private moveTo(place: Place) {
     const before = this.snapshot.place
-    if (!samePlace(before, place)) this.history = [...this.history, before].slice(-HISTORY_MAX)
+    if (pageOf(before) !== pageOf(place)) this.history = [...this.history, before].slice(-HISTORY_MAX)
     this.enter(place)
   }
 
   private enter(place: Place) {
-    let { frame } = this.snapshot
     if (place.kind === 'page') this.reflow.show(place.url, place.title)
-    // A page that is drawn goes there itself and keeps what it has loaded; before that, the frame loads the route.
-    else if (this.post && this.ready) { if (this.shownRoute !== place.route) this.post({ type: 'site.navigate', route: place.route }) }
-    else if (frame.view !== place.route) frame = { view: place.route, key: frame.key + 1 }
-    const kept = place.kind === 'site' && this.snapshot.article && routeParam(place.route, 'a') === this.snapshot.article.id
-    this.set({ place, frame, canGoBack: this.history.length > 0, ...(kept ? {} : { article: null }) })
-    void this.load()
+    this.set({ place, canGoBack: this.history.length > 0 })
+    if (place.kind === 'reading') void this.load()
   }
 
-  /** Whether the site already shows this address (an article, or the page of its source). */
-  private async routeOf(url: string): Promise<string | null> {
-    const { site } = this.snapshot
-    if (!site) return null
-    try {
-      return await locate(await (await getReflowSource()).library(), site, url)
-    } catch {
-      return null
-    }
+  /** The source of the reading that collects this address. */
+  private sourceFor(url: string): SpiderSource | null {
+    return this.snapshot.spider ? sourceOf(this.snapshot.spider, url) : null
   }
 
   /** Whether a page was tidied for this address before (`browser.reflow_state`, which starts no browser). */
@@ -390,32 +358,42 @@ export class SiteController {
     }
   }
 
-  /** An address from a link or a launch: its page of the site, the page tidied for it, or the original site. The Agent is not asked. */
+  /** An address from a link or a launch: the page tidied for it, the source that collects it, or the original site. The Agent is not asked. */
   async openUrl(url: string) {
     await this.settled()
-    const route = await this.routeOf(url)
-    if (route !== null) { this.go(route); return }
     if (await this.hasPage(url)) { this.showPage(url); return }
+    const source = this.sourceFor(url)
+    if (source) { this.showSource(source.id); return }
     this.store.openInPage(url)
   }
 
-  /** The first read of the site is over. */
+  /** The reading, with one source open. */
+  private showSource(id: string) {
+    this.moveTo({ kind: 'reading' })
+    this.set({ manage: null, sheet: { kind: 'source', id } })
+    this.store.setMode('home')
+  }
+
+  /** The first read is over. */
   private async settled() {
     while (this.snapshot.status === 'loading') await this.load()
   }
 
   /**
-   * The Reflow button of the original page. What the owner already has opens in home mode: the site's page for the
-   * address, the website being added, the page tidied for it (or asked of the Agent). Otherwise the owner chooses, and
-   * `browser.page_hint` says what to offer first.
+   * The Reflow button of the original page. What the owner already has opens in home mode: the page tidied for the
+   * address (or asked of the Agent), the source that collects its website, the website being added. Otherwise the
+   * owner chooses, and `browser.page_hint` says what to offer first.
    */
   async reflowPage(url: string, title: string): Promise<'opened' | PageHint['hint']> {
     await this.settled()
-    const open = (go: () => void) => { go(); this.store.setMode('home'); return 'opened' as const }
-    const route = await this.routeOf(url)
-    if (route !== null) return open(() => this.go(route))
-    if (this.addOf(url)) return open(() => this.go(''))
-    if (this.reflow.waitsFor(url) || await this.hasPage(url)) return open(() => this.showPage(url, title))
+    if (this.reflow.waitsFor(url) || await this.hasPage(url)) {
+      this.showPage(url, title)
+      this.store.setMode('home')
+      return 'opened'
+    }
+    const source = this.sourceFor(url)
+    if (source) { this.showSource(source.id); return 'opened' }
+    if (this.addOf(url)) { this.showReading(); return 'opened' }
     const { agent } = this.store.getSnapshot()
     if (!agent) return 'unknown'
     try {
@@ -432,74 +410,15 @@ export class SiteController {
     void this.reflow.request(note)
   }
 
-  // ── The site's page ──
-
-  /** The frame's way to the site's page, while it shows one. */
-  setPage(post: ((message: { type: string; route?: string; theme?: string }) => void) | null) {
-    this.post = post
-    this.ready = false
-    if (post) this.shownRoute = this.snapshot.frame.view
-  }
-
-  /** The App's light or dark theme: the page is told once it is drawn, and when it changes. */
-  setTheme(theme: 'light' | 'dark') {
-    if (theme === this.theme) return
-    this.theme = theme
-    if (this.ready) this.post?.({ type: 'site.theme', theme })
-  }
-
-  /** Signs the frame in on the pages' origin again and loads the page the owner is on. */
-  reopen() {
-    const route = routeOfPlace(this.snapshot.place) ?? this.snapshot.frame.view
-    this.sessionAt = Date.now()
-    this.set({ frame: { view: route, key: this.snapshot.frame.key + 1 }, notice: null })
-  }
-
-  /** A message of the site's page; the frame has checked where it came from. */
-  onPageMessage(data: unknown) {
-    const message = data as PageMessage | null
-    if (!message || typeof message !== 'object') return
-    switch (message.type) {
-      case 'site.ready':
-        this.ready = true
-        this.post?.({ type: 'site.theme', theme: this.theme })
-        break
-      case 'site.session':
-        // The page's session ran out and it could not renew it: the sign-in is the App's to do again.
-        if (Date.now() - this.sessionAt < SESSION_RETRY_MS) this.notify('session_failed', '')
-        else this.reopen()
-        break
-      case 'site.location':
-        if (typeof message.route === 'string') this.located(message.route)
-        break
-      case 'site.open':
-        if (typeof message.url === 'string' && /^https?:\/\//i.test(message.url)) this.store.openInPage(message.url)
-        break
-      case 'site.add':
-        this.set({ sheet: typeof message.url === 'string' && message.url ? { kind: 'add', url: message.url, title: '' } : { kind: 'start' } })
-        break
-    }
-  }
-
-  /** The page says where it is: a link the owner followed in it, or its own way back. */
-  private located(route: string) {
-    this.shownRoute = route
-    const { place } = this.snapshot
-    if (place.kind !== 'site' || place.route === route) return
-    const last = this.history.at(-1)
-    if (last?.kind === 'site' && last.route === route) this.history = this.history.slice(0, -1)
-    else this.history = [...this.history, place].slice(-HISTORY_MAX)
-    this.set({ place: { kind: 'site', route }, canGoBack: this.history.length > 0, article: null })
-    void this.load()
-  }
-
   openSheet(sheet: SiteSheet | null) {
     this.set({ sheet })
+    // What a source's job did is read with the rest.
+    if (sheet?.kind === 'source') void this.load()
   }
 
-  // ── Managing the site ──
+  // ── Manage ──
 
-  /** "Manage" over the site: the websites with their states, the maintenance Goal, what is recorded. */
+  /** "Manage" over home: the maintenance Goal, what is recorded. */
   openManage(tab: ManageTab) {
     this.set({ manage: tab })
     this.store.setMode('home')
@@ -510,13 +429,15 @@ export class SiteController {
     this.set({ manage: null })
   }
 
-  /** The Goal and job of a source, when this Agent maintains the site. */
-  private jobTarget(id: string): { agent: BrowserAgent; goalId: string; jobId: string; source: SiteSource } | null {
-    const { site } = this.snapshot
+  // ── The Agent's sources ──
+
+  /** The Goal and job of a source, when this Agent maintains the sources. */
+  private jobTarget(id: string): { agent: BrowserAgent; goalId: string; jobId: string; source: SpiderSource } | null {
+    const { spider } = this.snapshot
     const { agent } = this.store.getSnapshot()
-    const source = site?.sources.find((item) => item.id === id)
-    if (!site?.maintainer || !agent || !source || maintainedBy(site, agent) !== 'this') return null
-    return { agent, goalId: site.maintainer.goal_id, jobId: jobOf(source), source }
+    const source = spider?.sources.find((item) => item.id === id)
+    if (!spider?.maintainer || !agent || !source || maintainedBy(spider, agent) !== 'this') return null
+    return { agent, goalId: spider.maintainer.goal_id, jobId: jobOf(source), source }
   }
 
   /** Runs what the owner asked for a source; while it runs the source says so, and a failure shows the service's reason. */
@@ -530,6 +451,19 @@ export class SiteController {
     }
     this.set({ acting: Object.fromEntries(Object.entries(this.snapshot.acting).filter(([key]) => key !== id)) })
     await this.load()
+  }
+
+  /** Sends `text` to the browser conversation, which wakes the Agent; false when the conversation is not there. */
+  private async ask(text: string): Promise<boolean> {
+    try {
+      const send = agentBrowserExtensions.askAgent
+      const context = await this.store.whenConversation()
+      if (!send || !context) throw Error('the conversation is not available')
+      await send({ text }, context)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** A sync of the source now (after a failure, or once the owner signed in): its job runs out of turn, without the Agent. */
@@ -549,26 +483,17 @@ export class SiteController {
     if (!target) return
     await this.act(id, 'sync', async () => {
       const { title, home_url: url } = target.source
-      try {
-        const send = agentBrowserExtensions.askAgent
-        const context = await this.store.whenConversation()
-        if (!send || !context) throw Error('the conversation is not available')
-        await send({ text: addSourceMessage({ url, title, note: '' }) }, context)
-      } catch {
-        this.notify('add_unsent', title)
-        return
-      }
-      this.notify('add_again', title)
+      this.notify(await this.ask(addSourceMessage({ url, title, note: '' })) ? 'add_again' : 'add_unsent', title)
     })
   }
 
-  /** Pauses a source or resumes it: its job is switched, then `site.json` says so. */
+  /** Pauses a source or resumes it: its job is switched, then `spider.json` says so. */
   async pauseSource(id: string, paused: boolean) {
     const target = this.jobTarget(id)
     if (!target) return
     await this.act(id, paused ? 'pause' : 'resume', async () => {
       await setJobEnabled(target.agent, target.goalId, target.jobId, !paused)
-      await setSourcePaused(await (await getReflowSource()).library(), id, paused)
+      await setSourcePaused(await (await getReadingServices()).library(), id, paused)
     })
   }
 
@@ -577,12 +502,7 @@ export class SiteController {
     const target = this.jobTarget(id)
     if (!target || this.snapshot.removing.includes(id)) return
     await this.act(id, 'remove', async () => {
-      try {
-        const send = agentBrowserExtensions.askAgent
-        const context = await this.store.whenConversation()
-        if (!send || !context) throw Error('the conversation is not available')
-        await send({ text: removeSourceMessage({ id, title: target.source.title, url: target.source.home_url }) }, context)
-      } catch {
+      if (!await this.ask(removeSourceMessage({ id, title: target.source.title, url: target.source.home_url }))) {
         this.notify('remove_unsent', target.source.title)
         return
       }
@@ -591,14 +511,14 @@ export class SiteController {
   }
 
   private setRemoving(removing: string[]) {
-    rememberRemoving(removing)
+    remember(REMOVING_KEY, removing)
     this.set({ removing })
   }
 
-  /** The reading records switched on or off in `site.json`; false when it was not written. */
+  /** The reading records switched on or off in `spider.json`; false when it was not written. */
   async setReading(enabled: boolean): Promise<boolean> {
     try {
-      await setReadingEnabled(await (await getReflowSource()).library(), enabled)
+      await setReadingEnabled(await (await getReadingServices()).library(), enabled)
     } catch (error) {
       this.notify('action_failed', callFailure(error))
       return false
@@ -607,15 +527,15 @@ export class SiteController {
     return true
   }
 
-  /** What was asked for is settled once the site shows it: a source that is gone, a run that started after the sync was asked for. */
+  /** What was asked for is settled once it shows: a source that is gone, a run that started after the sync was asked for. */
   private settleSources() {
-    const { site, jobs, removing, synced } = this.snapshot
-    if (!site) return
-    const left = removing.filter((id) => site.sources.some((source) => source.id === id))
+    const { spider, jobs, removing, synced } = this.snapshot
+    if (!spider) return
+    const left = removing.filter((id) => spider.sources.some((source) => source.id === id))
     if (left.length !== removing.length) this.setRemoving(left)
     const now = Date.now()
     const waiting = Object.fromEntries(Object.entries(synced).filter(([id, asked]) => {
-      const source = site.sources.find((item) => item.id === id)
+      const source = spider.sources.find((item) => item.id === id)
       const job = source && jobs?.find((item) => item.job_id === jobOf(source))
       return !!source && now - asked < SYNC_WAIT_MS && !(job?.last_run && !job.running && job.last_run.at_ms >= asked)
     }))
@@ -634,13 +554,12 @@ export class SiteController {
   }
 
   private setAdds(adds: PendingAdd[]) {
-    rememberAdds(adds)
+    remember(ADDS_KEY, adds.map((add) => ({ ...add, failed: undefined })))
     this.set({ adds })
   }
 
-  /** Puts a website in the queue unless the site has it or it is waiting already. */
-  private enqueue({ url, title, note }: { url: string; title: string; note: string }): 'queued' | 'known' | 'pending' | 'invalid' {
-    const agentId = this.agentId
+  /** Puts a website in the queue unless the reading has it or it is waiting already. */
+  private enqueue({ url, title, note, garden }: { url: string; title: string; note: string; garden?: string }): AddOutcome {
     let address: { url: string; host: string }
     let key: string
     try {
@@ -649,19 +568,32 @@ export class SiteController {
     } catch {
       return 'invalid'
     }
-    if (!agentId) return 'invalid'
-    if (this.snapshot.site && sourceOf(this.snapshot.site, address.url)) return 'known'
+    if (!this.agentId) return 'invalid'
+    if (this.sourceFor(address.url)) return 'known'
     if (this.snapshot.adds.some((add) => add.key === key)) return 'pending'
-    this.setAdds([...this.snapshot.adds, { key, agentId, url: address.url, host: address.host, title: title.trim(), note: note.trim(), state: 'queued' }])
+    this.setAdds([...this.snapshot.adds, { key, agentId: this.agentId, url: address.url, host: address.host, title: title.trim(), note: note.trim(), ...(garden ? { garden } : {}), state: 'queued' }])
     return 'queued'
   }
 
-  /** The owner adds a website to the site: the Agent is asked in the conversation (after the ones asked before), and home shows it waiting. */
-  requestAdd(entry: { url: string; title: string; note: string }) {
+  /**
+   * The owner adds a website: the Agent is asked in the conversation (after the ones asked before), and home shows it
+   * waiting — or the source, when the reading has it already. One for a garden leaves the owner where they are.
+   */
+  requestAdd(entry: { url: string; title: string; note: string; garden?: string }): AddOutcome {
     const outcome = this.enqueue(entry)
-    const source = outcome === 'known' && this.snapshot.site ? sourceOf(this.snapshot.site, entry.url) : null
-    this.go(source ? `s=${source.id}` : '')
-    this.store.setMode('home')
+    if (!entry.garden) {
+      const source = outcome === 'known' ? this.sourceFor(entry.url) : null
+      if (source) this.showSource(source.id)
+      else this.showReading()
+    }
+    void this.pump()
+    return outcome
+  }
+
+  /** A recommended source: its sample package is installed as it is. */
+  requestPreset(preset: { id: string; title: string }) {
+    if (!this.agentId || this.snapshot.spider?.sources.some((source) => source.id === preset.id) || this.snapshot.adds.some((add) => add.key === preset.id)) return
+    this.setAdds([...this.snapshot.adds, { key: preset.id, agentId: this.agentId, url: '', host: preset.title, title: preset.title, note: '', preset: preset.id, state: 'queued' }])
     void this.pump()
   }
 
@@ -682,24 +614,18 @@ export class SiteController {
     void this.pump()
   }
 
-  /** A website that was asked for is done once its source is past `preparing`: the next one goes out, and the owner waiting at the site's front page lands on the new source. */
+  /** A website that was asked for is done once its source is past `preparing`: the next one goes out. */
   private settleAdds() {
-    const { site, feeds, adds, place } = this.snapshot
-    if (!site) return
-    let landed: string | null = null
+    const { spider, feeds, adds } = this.snapshot
+    if (!spider) return
     const left = adds.filter((add) => {
-      const source = sourceOfAdd(site, add)
-      if (!source) return true
-      if (add.state === 'asked' && displayState(site, source, feeds[source.id] ?? null) === 'preparing') return true
-      if (add.state === 'asked') landed = source.id
-      return false
+      const source = sourceOfAdd(spider, add)
+      return !source || (add.state === 'asked' && displayState(spider, source, feeds[source.id] ?? null) === 'preparing')
     })
-    if (left.length === adds.length) return
-    this.setAdds(left)
-    if (landed && this.shown && place.kind === 'site' && place.route === '') this.go(`s=${landed}`)
+    if (left.length !== adds.length) this.setAdds(left)
   }
 
-  /** Sends the next request when none is under way; not before the site was read, which may have the website already. */
+  /** Sends the next request when none is under way; not before the library was read, which may have the website already. */
   private async pump() {
     if (this.sending || this.snapshot.status === 'loading') return
     const { adds } = this.snapshot
@@ -708,19 +634,80 @@ export class SiteController {
     const next = adds.find((add) => add.state === 'queued' && !add.failed && add.agentId === agent.agentId)
     if (!next) return
     this.sending = true
-    let sent = false
-    try {
-      const send = agentBrowserExtensions.askAgent
-      const context = await this.store.whenConversation()
-      if (!send || !context) throw Error('the conversation is not available')
-      await send({ text: addSourceMessage(next) }, context)
-      sent = true
-    } catch {
-      this.notify('add_unsent', next.host)
-    }
+    const sent = await this.ask(addSourceMessage(next))
+    if (!sent) this.notify('add_unsent', next.host)
     this.sending = false
     this.setAdds(this.snapshot.adds.map((add) => (add.key === next.key ? (sent ? { ...add, state: 'asked' } : { ...add, failed: true }) : add)))
     if (sent) this.schedule()
+  }
+
+  // ── Gardens ──
+
+  /** Which sources a garden may read, written into `spider.json` by the owner directly; false when it was not written. */
+  async grantGarden(garden: GardenApp, title: string, grant: { sources: string[]; login: boolean }): Promise<boolean> {
+    try {
+      await grantGarden(await (await getReadingServices()).library(), garden.id, { title, ...grant })
+    } catch (error) {
+      this.notify('action_failed', callFailure(error))
+      return false
+    }
+    await this.load()
+    return true
+  }
+
+  async openGarden(garden: GardenApp) {
+    (await getReadingServices()).openGarden(garden)
+  }
+
+  /** Where who can open a garden is changed: its App's settings. */
+  async openGardenSettings(garden: GardenApp) {
+    (await getReadingServices()).openGardenSettings(garden)
+  }
+
+  /** HomeStation, where its own sources are managed. */
+  async openHomeStation() {
+    (await getReadingServices()).openHomeStation()
+  }
+
+  private setPendingGardens(pendingGardens: PendingGarden[]) {
+    remember(GARDENS_KEY, pendingGardens.map((garden) => ({ ...garden, failed: undefined })))
+    this.set({ pendingGardens })
+  }
+
+  /** A new garden: the Agent is asked in the conversation to build it, and home shows it waiting until its App is there. */
+  async requestGarden(request: { name: string; title: string; sources: string[]; urls: string[]; note: string }): Promise<boolean> {
+    if (!this.agentId) return false
+    const name = `garden-${request.name}`
+    const pending: PendingGarden = { ...request, name, title: request.title.trim(), note: request.note.trim(), agentId: this.agentId, asked_at: Date.now() }
+    this.setPendingGardens([...this.snapshot.pendingGardens.filter((garden) => garden.name !== name), pending])
+    this.showReading()
+    return this.sendGarden(pending)
+  }
+
+  private async sendGarden(garden: PendingGarden): Promise<boolean> {
+    const sent = await this.ask(createGardenMessage({ ...garden, name: garden.name.slice('garden-'.length) }))
+    if (!sent) this.notify('garden_unsent', garden.title)
+    this.setPendingGardens(this.snapshot.pendingGardens.map((item) => (item.name === garden.name ? { ...item, failed: !sent } : item)))
+    if (sent) this.schedule()
+    return sent
+  }
+
+  retryGarden(name: string) {
+    const garden = this.snapshot.pendingGardens.find((item) => item.name === name)
+    if (garden) void this.sendGarden(garden)
+  }
+
+  /** The owner stops waiting for a garden (what the Agent already started goes on). */
+  removePendingGarden(name: string) {
+    this.setPendingGardens(this.snapshot.pendingGardens.filter((garden) => garden.name !== name))
+  }
+
+  /** A garden that was asked for is done once its App is installed. */
+  private settleGardens() {
+    const { gardens, pendingGardens } = this.snapshot
+    if (!gardens) return
+    const left = pendingGardens.filter((pending) => !gardens.some((garden) => garden.appId === pending.name))
+    if (left.length !== pendingGardens.length) this.setPendingGardens(left)
   }
 
   // ── Upgrade requests ──
@@ -730,22 +717,17 @@ export class SiteController {
    * `accepted`; "Not now" records `dismissed`. False when it did not work: the request stays open.
    */
   async decide(id: string, decision: 'accepted' | 'dismissed'): Promise<boolean> {
-    const upgrade = this.snapshot.site?.upgrades.find((item) => item.id === id)
+    const upgrade = this.snapshot.spider?.upgrades.find((item) => item.id === id)
     if (!upgrade) return false
     if (decision === 'accepted' && !this.sentUpgrades.has(id)) {
-      try {
-        const send = agentBrowserExtensions.askAgent
-        const context = await this.store.whenConversation()
-        if (!send || !context) throw Error('the conversation is not available')
-        await send({ text: upgradeMessage({ id, file: upgrade.file, goalId: upgrade.goal_id }) }, context)
-        this.sentUpgrades.add(id)
-      } catch {
+      if (!await this.ask(upgradeMessage({ id, file: upgrade.file, goalId: upgrade.goal_id }))) {
         this.notify('upgrade_unsent', upgrade.title)
         return false
       }
+      this.sentUpgrades.add(id)
     }
     try {
-      await decideUpgrade(await (await getReflowSource()).library(), id, decision)
+      await decideUpgrade(await (await getReadingServices()).library(), id, decision)
     } catch {
       this.notify('upgrade_unsaved', upgrade.title)
       return false
@@ -758,7 +740,7 @@ export class SiteController {
 
 const controllers = new WeakMap<AgentBrowserStore, SiteController>()
 
-/** The personal site's controller of an App window. */
+/** The reading's controller of an App window. */
 export function siteControllerOf(store: AgentBrowserStore): SiteController {
   let controller = controllers.get(store)
   if (!controller) {

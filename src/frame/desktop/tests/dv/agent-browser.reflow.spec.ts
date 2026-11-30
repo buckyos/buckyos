@@ -1,7 +1,8 @@
 /**
- * Home mode of the Agent browser on a real Zone (notepads/agent-browser-phase2-todo.md §7; Personal Site Protocol,
- * Agent Browser Protocol §5): the personal site and the pages tidied one by one, both read from the owner's reflow
- * bucket and shown from `reflow.<zone>`.
+ * Home mode of the Agent browser on a real Zone (notepads/agent-browser-phase2-todo.md §7, spider-garden-split-todo.md
+ * §3.11; Agent Browser Protocol §5): the reading sources, read from the owner's Spider library
+ * (`user/homestation/<owner>/spider`), and the pages tidied one by one, read from the owner's reflow bucket and shown
+ * from `reflow.<zone>`.
  *
  *   BUCKYOS_TEST_ZONE_HOST=test.buckyos.io BUCKYOS_TEST_ADMIN_PASSWORD=… BUCKYOS_TEST_REFLOW_AGENT=reflowy.test.buckyos.io \
  *     ./node_modules/.bin/playwright test --config=playwright.dv.config.ts tests/dv/agent-browser.reflow.spec.ts
@@ -16,9 +17,9 @@
  *   spec serves its own "old news site" on 0.0.0.0:`BUCKYOS_TEST_REFLOW_SITE_PORT` (default 18743);
  * - optionally a second user (`BUCKYOS_TEST_SHARE_USER`, default `bob`); without one that part is skipped.
  *
- * The spec owns the tidied pages of that host in the owner's bucket (`host-docker-internal/`), removed at the start
- * and at the end. The personal site (`_data/…`, `index.html`) is the owner's: the spec puts the shared samples there
- * only when the bucket has no site, and takes them away again; with a site in place those tests are skipped.
+ * The spec owns the tidied pages of that host in the owner's reflow bucket (`host-docker-internal/`), removed at the
+ * start and at the end. The Spider library (`_data/…`) is the owner's: the spec puts the shared samples there only
+ * when it has no `spider.json`, and takes them away again; with a library in place those tests are skipped.
  *
  * What the App would write to the Agent (tidy this page, an upgrade) is held back and only looked at, so no model
  * is woken. `BUCKYOS_TEST_REFLOW_ASK_AGENT=1` adds the one test that lets a request through and waits up to ten
@@ -47,6 +48,7 @@ const siteOrigin = `http://${siteHost}:${sitePort}`
 const SITE = siteHost.replaceAll('.', '-')
 const story = (n: number) => `${siteOrigin}/news/${n}`
 const bucketOf = (user: string) => `user/control-panel/${user}/reflow`
+const spiderOf = (user: string) => `user/homestation/${user}/spider`
 const sample = (name: string) => JSON.parse(readFileSync(new URL(`../../../../../doc/opendan/protocol/fixtures/site/${name}.json`, import.meta.url), 'utf8')) as JsonRecord
 
 test.describe.configure({ mode: 'serial' })
@@ -137,16 +139,17 @@ interface ReflowState {
 }
 const reflowState = (url: string) => agent<ReflowState>('browser.reflow_state', { url })
 
-const keyUrl = (user: string, key: string) => `${origin}/bucket/v1/${bucketOf(user)}/${key.split('/').map(encodeURIComponent).join('/')}`
+const keyUrl = (user: string, key: string, bucket = bucketOf(user)) => `${origin}/bucket/v1/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`
 
-async function putKey(key: string, body: string, contentType: string) {
-  const response = await api.put(keyUrl(owner, key), { headers: { Authorization: `Bearer ${await tokenOf()}`, 'Content-Type': contentType }, data: body })
+/** `bucket`: the owner's reflow bucket unless it says otherwise (the Spider library). */
+async function putKey(key: string, body: string, contentType: string, bucket = bucketOf(owner)) {
+  const response = await api.put(keyUrl(owner, key, bucket), { headers: { Authorization: `Bearer ${await tokenOf()}`, 'Content-Type': contentType }, data: body })
   expect(response.status(), `PUT ${key}`).toBeLessThan(300)
 }
 
 /** The text of a key of the owner's bucket, or null when it is not there. */
-async function readKey(key: string): Promise<string | null> {
-  const response = await api.get(keyUrl(owner, key), { headers: { Authorization: `Bearer ${await tokenOf()}` } })
+async function readKey(key: string, bucket = bucketOf(owner)): Promise<string | null> {
+  const response = await api.get(keyUrl(owner, key, bucket), { headers: { Authorization: `Bearer ${await tokenOf()}` } })
   if (response.status() === 404) return null
   expect(response.status(), `GET ${key}`).toBe(200)
   return response.text()
@@ -157,7 +160,7 @@ async function keysOf(prefix: string): Promise<string[]> {
   return page.items.map((item) => item.key)
 }
 
-const removeKey = async (key: string) => { await call('nfs-server', 'bucket.delete', { bucket_id: bucketOf(owner), key }, await tokenOf()) }
+const removeKey = async (key: string, bucket = bucketOf(owner)) => { await call('nfs-server', 'bucket.delete', { bucket_id: bucket, key }, await tokenOf()) }
 
 async function removeTidied() {
   for (const key of await keysOf(`${SITE}/`)) await removeKey(key)
@@ -186,64 +189,24 @@ parent.postMessage({ type: 'reflow.ready' }, '*');
   return reflowState(url)
 }
 
-/** A stand-in for the site's template when the bucket has none: it draws the routes from `_data` and speaks §6.2. */
-const SITE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DV reading site</title></head>
-<body><main id="main"></main>
-<script type="module">
-const tell = (message) => parent.postMessage(message, '*');
-const json = async (key) => { const response = await fetch('/' + key, { cache: 'no-cache' }); return response.ok ? response.json() : null; };
-const el = (tag, props, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
-let route = location.search.slice(1);
-async function draw() {
-  const main = document.getElementById('main');
-  const params = new URLSearchParams(route);
-  const site = await json('_data/site.json');
-  main.replaceChildren();
-  document.body.dataset.route = route;
-  if (params.get('a')) {
-    const article = await json('_data/a/' + params.get('a') + '.json');
-    main.append(el('h1', { id: 'title', textContent: article ? article.title.t : 'Not collected' }));
-    for (const link of article ? article.links : []) main.append(el('a', { href: '#', className: 'link', textContent: link.text.t, onclick: (event) => { event.preventDefault(); if (link.article) go('a=' + link.article); else tell({ type: 'site.open', url: link.url }); } }));
-    tell(article ? { type: 'site.location', route, title: article.title.t, url: article.url, source: article.source } : { type: 'site.location', route, title: '' });
-    return;
-  }
-  const one = params.get('s');
-  main.append(el('h1', { id: 'title', textContent: one ? (site.sources.find((source) => source.id === one) || { title: one }).title : site.title }));
-  if (one) main.append(el('a', { href: '#', id: 'front', textContent: 'All', onclick: (event) => { event.preventDefault(); go(''); } }));
-  for (const source of site.sources.filter((item) => !one || item.id === one)) {
-    if (!one) main.append(el('a', { href: '#', id: 'source-' + source.id, textContent: source.title, onclick: (event) => { event.preventDefault(); go('s=' + source.id); } }));
-    const feed = await json('_data/feed/' + source.id + '.json');
-    for (const item of feed ? feed.items : []) main.append(el('a', { href: '#', id: 'item-' + item.id, textContent: item.title, onclick: (event) => { event.preventDefault(); go('a=' + item.id); } }));
-  }
-  tell(one ? { type: 'site.location', route, title: document.getElementById('title').textContent, source: one } : { type: 'site.location', route, title: site.title });
-}
-function go(next) { route = next; return draw(); }
-addEventListener('message', (event) => {
-  if (event.source !== parent || !event.data) return;
-  if (event.data.type === 'site.navigate') go(String(event.data.route || ''));
-  if (event.data.type === 'site.updated') draw();
-  if (event.data.type === 'site.theme') document.documentElement.dataset.theme = event.data.theme;
-});
-await draw();
-tell({ type: 'site.ready' });
-</script></body></html>`
-
 const ARTICLE = '7eec8758d56a244a'
 const YAHOO = 'news-yahoo-co-jp'
 const HN = 'news-ycombinator-com'
-const SITE_KEYS = ['_data/site.json', `_data/feed/${YAHOO}.json`, `_data/a/${ARTICLE}.json`, 'index.html']
-/** The spec put the personal site there itself (the bucket had none), so it may change it and takes it away again. */
-let ownsSite = false
+const NIKKEI = 'www-nikkei-com'
+const SPIDER_KEY = '_data/spider.json'
+const SPIDER_KEYS = [SPIDER_KEY, `_data/feed/${YAHOO}.json`, `_data/a/${ARTICLE}.json`]
+/** The spec put the Spider library there itself (the owner had none), so it may change it and takes it away again. */
+let ownsSpider = false
 
-/** The shared samples as a site this Agent maintains (its Goal is made up: the jobs are not looked at here). */
-async function putSite() {
-  const site = sample('site')
-  site.owner_did = ownerDid
-  site.maintainer = { agent: agentDid, goal_id: 'g-dv-reading-site' }
-  await putKey('_data/site.json', JSON.stringify(site), 'application/json')
-  await putKey(`_data/feed/${YAHOO}.json`, JSON.stringify(sample('feed')), 'application/json')
-  await putKey(`_data/a/${ARTICLE}.json`, JSON.stringify(sample('article')), 'application/json')
-  await putKey('index.html', SITE_PAGE, 'text/html; charset=utf-8')
+/** The shared samples as sources this Agent maintains, granted to no garden (the Goal is made up: its jobs are not looked at here). */
+async function putSpider() {
+  const spider = sample('spider')
+  spider.owner_did = ownerDid
+  spider.maintainer = { agent: agentDid, goal_id: 'g-dv-spider' }
+  spider.gardens = {}
+  await putKey(SPIDER_KEY, JSON.stringify(spider), 'application/json', spiderOf(owner))
+  await putKey(`_data/feed/${YAHOO}.json`, JSON.stringify(sample('feed')), 'application/json', spiderOf(owner))
+  await putKey(`_data/a/${ARTICLE}.json`, JSON.stringify(sample('article')), 'application/json', spiderOf(owner))
 }
 
 test.beforeAll(async ({ playwright }) => {
@@ -257,13 +220,13 @@ test.beforeAll(async ({ playwright }) => {
   // The App names the maker as the Agent setup does (`agentDisplayName`): its display name, else its name.
   agentName = found!.profile?.display_name?.trim() || found!.display_name?.trim() || found!.name
   await removeTidied()
-  ownsSite = (await readKey('_data/site.json')) === null && (await readKey('index.html')) === null
-  if (ownsSite) await putSite()
+  ownsSpider = (await readKey(SPIDER_KEY, spiderOf(owner))) === null
+  if (ownsSpider) await putSpider()
 })
 
 test.afterAll(async () => {
   await removeTidied().catch(() => undefined)
-  if (ownsSite) for (const key of SITE_KEYS) await removeKey(key).catch(() => undefined)
+  if (ownsSpider) for (const key of SPIDER_KEYS) await removeKey(key, spiderOf(owner)).catch(() => undefined)
   await new Promise((resolve) => server.close(resolve))
   await api.dispose()
 })
@@ -307,7 +270,7 @@ async function openApp(browser: Browser, link = '', options: Parameters<Browser[
 const home = (page: Page) => page.getByTestId('ab-home')
 const panel = (page: Page) => page.getByTestId('ab-reflow-panel')
 const tidied = (page: Page) => page.frameLocator('[data-testid="ab-reflow-frame"]')
-const sitePage = (page: Page) => page.frameLocator('[data-testid="ab-site-frame"]')
+const sourceRow = (page: Page, source: string) => page.locator(`[data-testid="ab-source"][data-source="${source}"]`)
 const running = async () => (await agent<{ running: boolean }>('browser.status')).running
 const shownAddress = (url: string) => url.replace(/^https:\/\//, '').replace(/\/$/, '')
 
@@ -532,41 +495,30 @@ test('the Agent makes the page that was asked for, and the App shows it', async 
   }
 })
 
-// ── The personal site ──
+// ── The sources ──
 
-test('the personal site is read at home: sources, an article, a link that is not collected, the original page', async ({ browser }) => {
-  test.skip(!ownsSite, 'the owner has a personal site already: the spec does not put its samples over it')
+test('the sources are read at home: what each is doing, one opened with its state, the original site', async ({ browser }) => {
+  test.skip(!ownsSpider, 'the owner has a Spider library already: the spec does not put its samples over it')
   await agent('browser.clear_profile')
   await expect.poll(running).toBe(false)
   const app = await openApp(browser)
   const { page } = app
   try {
     await expect(home(page)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 })
-    await expect(page.getByTestId('ab-site-frame')).toHaveAttribute('src', new RegExp(`^${reflowOrigin}/sso_callback\\?nonce=`))
-    await expect(page.getByTestId('ab-site-frame')).toHaveAttribute('data-drawn', 'true', { timeout: 30_000 })
-    await expect(sitePage(page).locator('#title')).toHaveText('我的阅读')
-    // The shell's strip is read from `_data` by the App; the page was told the theme before it showed.
-    await expect(page.getByTestId('ab-site-title')).toHaveText('我的阅读')
-    await expect(page.getByTestId('ab-site-status')).toHaveText('Websites: 3')
-    await expect(sitePage(page).locator('html')).toHaveAttribute('data-theme', /^(light|dark)$/)
-
-    await sitePage(page).locator(`#source-${YAHOO}`).click()
-    await expect(home(page)).toHaveAttribute('data-route', `s=${YAHOO}`)
-    await expect(page.getByTestId('ab-site-strip')).toHaveAttribute('data-state', 'ok')
-    await expect(page.getByTestId('ab-site-status')).toContainText('Synced')
-    await sitePage(page).locator(`#item-${ARTICLE}`).click()
-    await expect(home(page)).toHaveAttribute('data-route', `a=${ARTICLE}`)
-    await expect(page.getByTestId('ab-address-input')).toHaveValue('news.yahoo.co.jp/articles/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567')
-    await page.getByTestId('ab-back').click()
-    await expect(home(page)).toHaveAttribute('data-route', `s=${YAHOO}`)
-    await expect(sitePage(page).locator('body')).toHaveAttribute('data-route', `s=${YAHOO}`)
+    // The App reads `spider.json` and the feeds from the Spider library with the owner's session.
+    await expect(sourceRow(page, YAHOO)).toHaveAttribute('data-state', 'ok', { timeout: 30_000 })
+    await expect(sourceRow(page, YAHOO)).toContainText('Synced')
+    await expect(sourceRow(page, HN)).toHaveAttribute('data-state', 'needs_upgrade')
+    await expect(sourceRow(page, NIKKEI)).toHaveAttribute('data-state', 'failed')
+    await sourceRow(page, YAHOO).click()
+    await expect(page.getByTestId('ab-source-sheet')).toBeVisible()
+    await expect(page.getByTestId('ab-source-pending')).toBeVisible()
     // Reading needed neither the browser nor the Agent.
     expect(await running()).toBe(false)
     expect(app.sent).toEqual([])
 
-    // A link that is not collected is the original site's: only now the browser starts.
-    await sitePage(page).locator(`#item-${ARTICLE}`).click()
-    await sitePage(page).locator('a.link').last().click()
+    // The original site is the browser's: only now it starts.
+    await page.getByTestId('ab-source-original').click()
     await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
     await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open', { timeout: 60_000 })
     expect(app.sent).toEqual([])
@@ -575,14 +527,13 @@ test('the personal site is read at home: sources, an article, a link that is not
   }
 })
 
-test('an upgrade request opens from its link; the answers are written into site.json as it is, and "Upgrade" is the fixed-format message', async ({ browser }) => {
-  test.skip(!ownsSite, 'the owner has a personal site already: the spec does not put its samples over it')
+test('an upgrade request opens from its link; the answers are written into spider.json as it is, and "Upgrade" is the fixed-format message', async ({ browser }) => {
+  test.skip(!ownsSpider, 'the owner has a Spider library already: the spec does not put its samples over it')
   const app = await openApp(browser, '&mode=home&upgrade=hn-comments-layout')
   const { page } = app
   try {
-    await expect(home(page)).toHaveAttribute('data-route', `s=${HN}`, { timeout: 30_000 })
     const sheet = page.getByTestId('ab-upgrade-sheet')
-    await expect(sheet).toContainText('Hacker News 的评论页改版了')
+    await expect(sheet).toContainText('Hacker News 的评论页改版了', { timeout: 30_000 })
     // "Upgrade": the message is held back here, so nothing is recorded and the request stays open.
     await page.getByTestId('ab-upgrade-accept').click()
     await expect.poll(() => app.sent.length, { timeout: 30_000 }).toBe(1)
@@ -593,23 +544,23 @@ test('an upgrade request opens from its link; the answers are written into site.
       'Goal: g-20261123T020304-9c8d7e6f',
     ])
     await expect(page.getByTestId('ab-site-notice')).toHaveAttribute('data-kind', 'upgrade_unsent')
-    const kept = JSON.parse((await readKey('_data/site.json'))!) as { upgrades: Array<{ id: string; state: string }> }
+    const kept = JSON.parse((await readKey(SPIDER_KEY, spiderOf(owner)))!) as { upgrades: Array<{ id: string; state: string }> }
     expect(kept.upgrades.find((upgrade) => upgrade.id === 'hn-comments-layout')?.state).toBe('open')
 
     // "Not now" writes `dismissed` with `If-Match`: what somebody else wrote meanwhile is kept.
-    const meanwhile = JSON.parse((await readKey('_data/site.json'))!) as JsonRecord
-    meanwhile.title = '晨读'
-    await putKey('_data/site.json', JSON.stringify(meanwhile), 'application/json')
+    const meanwhile = JSON.parse((await readKey(SPIDER_KEY, spiderOf(owner)))!) as JsonRecord
+    meanwhile.topics = ['国际']
+    await putKey(SPIDER_KEY, JSON.stringify(meanwhile), 'application/json', spiderOf(owner))
     const before = Date.now()
     await page.getByTestId('ab-upgrade-dismiss').click()
     await expect(sheet).toHaveCount(0, { timeout: 30_000 })
-    const now = JSON.parse((await readKey('_data/site.json'))!) as { title: string; updated_by: string; upgrades: Array<{ id: string; state: string; decided_at?: number }> }
-    expect(now.title).toBe('晨读')
+    const now = JSON.parse((await readKey(SPIDER_KEY, spiderOf(owner)))!) as { topics: string[]; updated_by: string; upgrades: Array<{ id: string; state: string; decided_at?: number }> }
+    expect(now.topics).toEqual(['国际'])
     expect(now.updated_by).toBe(ownerDid)
     const decided = now.upgrades.find((upgrade) => upgrade.id === 'hn-comments-layout')!
     expect(decided.state).toBe('dismissed')
     expect(decided.decided_at).toBeGreaterThanOrEqual(before - 60_000)
-    await expect(page.getByTestId('ab-site-upgrade')).toHaveCount(0)
+    await expect(sourceRow(page, HN)).not.toHaveAttribute('data-state', 'needs_upgrade')
   } finally {
     await app.context.close()
   }
@@ -617,7 +568,7 @@ test('an upgrade request opens from its link; the answers are written into site.
 
 // ── A phone ──
 
-test('on a phone home fits: the strip, the page, and a tidied page with the way back to the original', async ({ browser }) => {
+test('on a phone home fits: the sources and gardens, and a tidied page with the way back to the original', async ({ browser }) => {
   await putTidied(story(1), '图书馆（整理版）')
   const app = await openApp(browser, '', { ...devices['Pixel 7'] })
   const { page } = app
@@ -632,13 +583,13 @@ test('on a phone home fits: the strip, the page, and a tidied page with the way 
     await expect(home(page)).not.toHaveAttribute('data-status', 'loading', { timeout: 30_000 })
     await fits('ab-address')
     await fits('ab-status')
-    if (ownsSite) {
-      await expect(page.getByTestId('ab-site-frame')).toHaveAttribute('data-drawn', 'true', { timeout: 30_000 })
-      for (const testId of ['ab-site-strip', 'ab-site-frame']) await fits(testId)
-      // "Manage" is one tap away and fits as well; its jobs belong to a real Goal, which this spec does not have.
-      await page.getByTestId('ab-site-manage').tap()
-      await expect(page.getByTestId('ab-manage')).toHaveAttribute('data-tab', 'sources')
+    await fits('ab-home-gardens')
+    if (ownsSpider) {
+      await expect(page.getByTestId('ab-source-list')).toBeVisible({ timeout: 30_000 })
       await fits('ab-source-list')
+      // "Maintenance" is one tap away and fits as well; its jobs belong to a real Goal, which this spec does not have.
+      await page.getByTestId('ab-home-maintenance').tap()
+      await expect(page.getByTestId('ab-manage')).toHaveAttribute('data-tab', 'goal')
       await page.getByTestId('ab-manage-back').tap()
     }
     const input = page.getByTestId('ab-address-input')

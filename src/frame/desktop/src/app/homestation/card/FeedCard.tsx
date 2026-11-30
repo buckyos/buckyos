@@ -62,7 +62,8 @@ export function PublishStatus({ task, onRetry }: { task?: PublishTask; onRetry?:
   )
 }
 
-export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer }: { objId: string; variant?: CardVariant; mode?: ReadingMode; footer?: React.ReactNode }) {
+/** `reason`: the provenance line of lists other than the feed (a Thread's “From … · why”). */
+export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer, reason }: { objId: string; variant?: CardVariant; mode?: ReadingMode; footer?: React.ReactNode; reason?: React.ReactNode }) {
   const { t } = useI18n()
   const nav = useHsNav()
   const view = useCardView(objId)
@@ -99,7 +100,7 @@ export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer }:
         menuRef.current?.open()
       }}
     >
-      {variant === 'feed' ? <ReasonLine view={view} /> : null}
+      {variant === 'feed' ? <ReasonLine view={view} /> : reason}
       <div className="hs-card-row">
         <div className="hs-card-aside"><CardAvatar item={item} /></div>
         <div className="hs-card-main">
@@ -113,7 +114,7 @@ export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer }:
               <span>{t('homestation.stats.verifiedLikes', '{{n}} verified locally', { n: formatCount(view.stats.likes) })}</span>
             </p>
           ) : null}
-          {variant === 'feed' || variant === 'saved' ? <ActionBar view={view} onComment={open} showScope={false} /> : null}
+          {variant === 'feed' || variant === 'saved' || variant === 'thread' ? <ActionBar view={view} onComment={open} showScope={false} /> : null}
           {(variant === 'published' || variant === 'profile' || variant === 'visitor') && item.contentType !== 'reaction' && item.object.comment_type !== 'repost' ? <ReadOnlyCounts view={view} /> : null}
           {footer}
         </div>

@@ -1,7 +1,7 @@
 //! HTTP surface: kRPC at `/kapi/homestation` (each user's own HomeStation, plus `portal.*`
 //! for anyone), and the cross-node protocol paths under `/home/`: the zone index and
 //! DID lookup at `/home/`, each user's home at `/home/<user>/...` (stream, entries, objects,
-//! chunks, comment views, profile, inbox) and the zone feed at `/home/~zone/...`.
+//! chunks, comment views, profile, inbox, the garden read API) and the zone feed at `/home/~zone/...`.
 
 use crate::audience::Reader;
 use crate::auth::reader_from_request;
@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/home/{user}/objects/{id}/save", post(object_save))
         .route("/home/{user}/chunks/{id}", get(chunk))
         .route("/home/{user}/inbox", axum::routing::put(inbox_put).get(inbox_status))
+        .route("/home/{user}/garden/{app}/{*rest}", any(crate::garden::serve))
         .route("/home/{user}/{ns}/@/{key}", get(entry_head))
         .route("/healthz", get(|| async { "ok" }))
         // A public read of a home object carries its Card, so the https link is the object too.
@@ -62,7 +63,7 @@ pub fn router(state: AppState) -> Router {
             let cards = cards.clone();
             async move {
                 let path = req.uri().path();
-                let lookup = (req.method() == axum::http::Method::GET && path.starts_with("/home/") && path != "/home/")
+                let lookup = (req.method() == axum::http::Method::GET && path.starts_with("/home/") && path != "/home/" && path.split('/').nth(3) != Some("garden"))
                     .then(|| (path.to_string(), req.headers().clone()));
                 let mut response = next.run(req).await;
                 if let Some((path, headers)) = lookup.filter(|_| response.status().is_success()) {
@@ -140,7 +141,7 @@ async fn krpc(State(state): State<AppState>, body: Bytes) -> Response {
     }
 }
 
-fn error_response(e: HsError) -> Response {
+pub(crate) fn error_response(e: HsError) -> Response {
     let mut body = json!({ "error": e.code(), "message": e.message() });
     if let Some(denial) = e.denial() {
         body["data"] = json!(denial);

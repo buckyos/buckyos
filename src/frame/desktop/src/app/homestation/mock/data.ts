@@ -14,7 +14,6 @@ import type {
   SourcePath,
   SourceView,
   StreamChange,
-  SubscriptionIntent,
   TopicView,
 } from '../datamodel/types'
 import { EMPTY_PERSONAL } from '../datamodel/types'
@@ -73,6 +72,14 @@ export interface StoredRecord {
   withdrawn: boolean
 }
 
+/** A Spider object in the Inbox (`capture.put`, §3.6): the FeedObject shell and where it came from. */
+export interface StoredInboxItem {
+  objId: ObjId
+  source: { id: string; title: string }
+  /** The version a correction replaced (`base_on`). */
+  correctedFrom?: ObjId
+}
+
 export interface StoredBody {
   markdown: string
   state: 'ready' | 'preparing' | 'unavailable'
@@ -99,7 +106,10 @@ export interface MockDb {
   savedAt: Map<ObjId, { bookmark?: number; readLater?: number }>
   claimed: Map<ObjId, { likes: number }>
   sources: SourceView[]
-  intents: SubscriptionIntent[]
+  /** Spider objects in the Inbox, newest first; a replaced version is not listed. */
+  inbox: StoredInboxItem[]
+  /** Versions a correction replaced (dropped/replaced candidates). */
+  replaced: Set<ObjId>
   groups: ContactGroup[]
   friends: Map<Did, Set<Did>>
   followers: Map<Did, Set<Did>>
@@ -183,7 +193,7 @@ interface PostSpec {
   baseOn?: ObjId
 }
 
-export function seedDatabase(now: number, options: { empty?: boolean } = {}): MockDb {
+export function seedDatabase(now: number, options: { empty?: boolean; noSpider?: boolean } = {}): MockDb {
   const db: MockDb = {
     now,
     owner: OWNER_DID,
@@ -203,7 +213,8 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     savedAt: new Map(),
     claimed: new Map(),
     sources: [],
-    intents: [],
+    inbox: [],
+    replaced: new Set(),
     groups: [
       { id: 'group-hiking', name: 'Hiking buddies', members: ['did:bns:bob'] },
       { id: 'group-colleagues', name: 'Colleagues', members: ['did:bns:alice'] },
@@ -505,7 +516,6 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
   const followed = (name: string, sourceId: string, basis: string) => reason('followed', `From ${name}, whom you follow (${basis})`, [{ kind: 'source', id: sourceId, label: name }])
   const friend = (name: string, sourceId: string) => reason('friend', `From your friend ${name}`, [{ kind: 'source', id: sourceId, label: name }])
   const sub = (name: string, sourceId: string) => reason('subscription', `From your subscription to ${name}`, [{ kind: 'source', id: sourceId, label: name }])
-  const intent = (sourceName: string, sourceId: string) => reason('subscription', `Matches your subscription intent “San Francisco local news and Bay Area transit”`, [{ kind: 'intent', id: 'intent-sf', label: 'San Francisco local news and Bay Area transit' }, { kind: 'source', id: sourceId, label: sourceName }])
   const viaCollector = (topic: string, topicId: string) => reason('collector', `Recommended by collector Open Index for the topic ${topic}`, [{ kind: 'collector', id: 'open-index', label: 'Open Index' }, { kind: 'topic', id: topicId, label: topic }])
   const genTag = (tag: 'ai_full' | 'ai_assisted' | 'low_quality', confidence: number, basis: string): EffectiveTag => ({ tag, label: tag, source: 'model', status: 'inferred', scope: 'whole_content', confidence, basis, classifierRevision: 'local-classifier 2026.10 · policy v3' })
   const topicTag = (tag: string): EffectiveTag => ({ tag, label: tag, source: 'model', status: 'inferred', scope: 'whole_content', classifierRevision: 'local-classifier 2026.10 · policy v3' })
@@ -518,7 +528,7 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     [x5, 5.4, sub('AI Daily Digest', 'src-ai-digest'), [topicTag('ai'), genTag('ai_full', 0.86, 'Uniform sentence templates and generator watermark phrases across the full text.')]],
     [b1, 5.9, friend('Bob Zhang', 'src-bob')],
     [a4, 13.8, friend('Alice Chen', 'src-alice')],
-    [x2, 6.9, intent('SF Chronicle', 'src-sfchronicle'), [topicTag('local')]],
+    [x2, 6.9, sub('SF Chronicle', 'src-sfchronicle'), [topicTag('local')]],
     [b5, 9.9, friend('Bob Zhang', 'src-bob')],
     [d1, 10.9, followed('David Liu', 'src-david', 'followed')],
     [s3, 19.9, followed('Sarah Kim', 'src-sarah', 'followed')],
@@ -528,7 +538,7 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     [b3, 25.9, friend('Bob Zhang', 'src-bob')],
     [b7, 14.9, friend('Bob Zhang', 'src-bob')],
     [a3, 33.9, followed('Alice Chen', 'src-alice', 'friend + followed')],
-    [x3, 35.9, intent('SFGate', 'src-sfgate'), [topicTag('local')]],
+    [x3, 35.9, sub('SFGate', 'src-sfgate'), [topicTag('local')]],
     [d2, 39.9, followed('David Liu', 'src-david', 'followed')],
     [f1, 41.9, viaCollector('Food & Cooking', 'topic-food')],
     [d4, 43.9, followed('David Liu', 'src-david', 'followed'), [], false],
@@ -576,7 +586,7 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
   db.resources.set(k3, 'preparing')
   db.resources.set(k5, 'unavailable')
 
-  /* ── Sources and intents ── */
+  /* ── Sources ── */
   db.sources = [
     { id: 'src-alice', name: 'Alice Chen', kind: 'person', did: ALICE, description: 'Full-stack developer & open source contributor', basis: ['friend', 'active'], notify: 'acknowledged', lastSuccessAt: now - 6 * MIN, paused: false, credibility: 'verified_did', updateMode: 'Home feed changes + push' },
     { id: 'src-bob', name: 'Bob Zhang', kind: 'person', did: BOB, description: 'Friend in Message Center', basis: ['friend'], notify: 'acknowledged', lastSuccessAt: now - 9 * MIN, paused: false, credibility: 'verified_did', updateMode: 'Home feed changes + push' },
@@ -584,15 +594,41 @@ export function seedDatabase(now: number, options: { empty?: boolean } = {}): Mo
     { id: 'src-david', name: 'David Liu', kind: 'person', did: DAVID, description: 'Indie game developer', basis: ['active'], notify: 'retrying', lastSuccessAt: now - 3 * HOUR, lastError: { at: now - 20 * MIN, reason: 'Their OOD is offline; the gateway answered “cached”. The follow notice will be retried.' }, paused: false, credibility: 'verified_did', updateMode: 'Home feed changes' },
     { id: 'src-techcrunch', name: 'TechCrunch', kind: 'rss', url: 'https://techcrunch.com/feed/', description: 'Startup and technology news', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 31 * MIN, paused: false, credibility: 'known_site', updateMode: 'RSS poll every 30 min' },
     { id: 'src-hn', name: 'Hacker News', kind: 'website', url: 'https://news.ycombinator.com', description: 'Tech news aggregator', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 2 * HOUR, lastError: { at: now - 12 * MIN, reason: 'Rate limited (HTTP 429). Next attempt in 15 minutes.' }, paused: false, credibility: 'known_site', updateMode: 'Spider crawl every hour' },
-    { id: 'src-reddit', name: 'r/programming', kind: 'channel', url: 'https://reddit.com/r/programming', description: 'Programming subreddit', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 30 * HOUR, paused: true, credibility: 'unknown', updateMode: 'Spider crawl every 2 hours' },
+    { id: 'src-reddit', name: 'r/programming', kind: 'website', url: 'https://reddit.com/r/programming', description: 'Programming subreddit', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 30 * HOUR, paused: true, credibility: 'unknown', updateMode: 'Spider crawl every 2 hours' },
     { id: 'src-ai-digest', name: 'AI Daily Digest', kind: 'rss', url: 'https://aidigest.example/feed.xml', description: 'Daily newsletter about AI', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 5 * HOUR, paused: false, credibility: 'unknown', updateMode: 'RSS poll daily' },
     { id: 'src-bloomberg', name: 'Bloomberg Markets', kind: 'rss', url: 'https://bloomberg.example/markets.rss', description: 'Financial news', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 40 * MIN, paused: false, credibility: 'known_site', updateMode: 'RSS poll every 30 min' },
-    { id: 'src-sfchronicle', name: 'SF Chronicle', kind: 'website', url: 'https://sfchronicle.com', description: 'Mapped by your agent', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 50 * MIN, paused: false, intentId: 'intent-sf', credibility: 'known_site', updateMode: 'Agent-maintained crawl' },
-    { id: 'src-sfgate', name: 'SFGate', kind: 'website', url: 'https://sfgate.com', description: 'Mapped by your agent', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 55 * MIN, paused: false, intentId: 'intent-sf', credibility: 'known_site', updateMode: 'Agent-maintained crawl' },
-    { id: 'src-511', name: '511.org transit alerts', kind: 'rss', url: 'https://511.org/alerts.rss', description: 'Mapped by your agent', basis: ['active'], notify: 'unsupported', paused: false, intentId: 'intent-sf', credibility: 'known_site', updateMode: 'RSS poll every 10 min', lastError: { at: now - 8 * MIN, reason: 'Feed returned an empty document; the agent is looking for an alternative.' } },
+    { id: 'src-sfchronicle', name: 'SF Chronicle', kind: 'website', url: 'https://sfchronicle.com', description: 'San Francisco news', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 50 * MIN, paused: false, credibility: 'known_site', updateMode: 'Spider crawl every hour' },
+    { id: 'src-sfgate', name: 'SFGate', kind: 'website', url: 'https://sfgate.com', description: 'Bay Area news', basis: ['active'], notify: 'unsupported', lastSuccessAt: now - 55 * MIN, paused: false, credibility: 'known_site', updateMode: 'Spider crawl every hour' },
+    { id: 'src-511', name: '511.org transit alerts', kind: 'rss', url: 'https://511.org/alerts.rss', description: 'Bay Area transit', basis: ['active'], notify: 'unsupported', paused: false, credibility: 'known_site', updateMode: 'RSS poll every 10 min', lastError: { at: now - 8 * MIN, reason: 'Feed returned an empty document.' } },
   ]
-  db.intents = [{ id: 'intent-sf', text: 'San Francisco local news and Bay Area transit', sourceIds: ['src-sfchronicle', 'src-sfgate', 'src-511'], status: 'collecting', updatedAt: now - 2 * HOUR }]
 
+  /* ── Spider objects in the Inbox (capture.put): not in the feed until a rule takes them ── */
+  const YAHOO = { id: 'news-yahoo-co-jp', title: 'Yahoo!ニュース', host: 'news.yahoo.co.jp' }
+  const NHK = { id: 'news-web-nhk', title: 'NHKニュース', host: 'www3.nhk.or.jp' }
+  const HN = { id: 'news-ycombinator-com', title: 'Hacker News', host: 'news.ycombinator.com' }
+  const spider = (alias: string, from: { id: string; title: string; host: string }, ageHours: number, title: string, summary: string, tags: string[], baseOn?: ObjId): ObjId => {
+    const url = `https://${from.host}/${alias}`
+    const body = file(`${alias}.md`, 'text/markdown', { size: 6_000 + title.length * 40 }, `${alias}.md`)
+    db.bodies.set(body, { state: 'ready', pendingReads: 0, markdown: `# ${title}\n\nOriginal: ${url}\n\n${summary}` })
+    const objId = put({ alias, publisher: ME, ageHours, privateCapture: true, wraps: body, tags, link: url, baseOn, source: { kind: 'web', original_url: url, original_author: from.title, captured_at_ms: now - ageHours * HOUR }, content: { type: 'article', title, summary } })
+    db.inbox.push({ objId, source: { id: from.id, title: from.title }, ...(baseOn ? { correctedFrom: baseOn } : {}) })
+    return objId
+  }
+  spider('hn-local-first-rss', HN, 2, 'Show HN: A local-first RSS reader in 400 lines', 'It keeps everything in one SQLite file and syncs over plain HTTP.', ['Technology'])
+  spider('rapidus-pilot-line', YAHOO, 3, 'Rapidus starts its 2nm pilot line in Hokkaido', 'The government-backed chipmaker began test production at its Chitose plant.', ['Technology'])
+  spider('hokkaido-snow', NHK, 4, 'Heavy snow disrupts trains across Hokkaido', 'JR Hokkaido cancelled more than 200 services on Sunday.', ['Japan'])
+  spider('tsmc-kumamoto-subsidy', NHK, 6, 'Government approves subsidy for TSMC’s second Kumamoto fab', 'Up to 732 billion yen will go to the plant that is due to open in 2027.', ['Technology', 'Japan'])
+  spider('export-rules-equipment', NHK, 8, 'Japan tightens export rules on chipmaking equipment', 'Twelve more tools need a licence from next month.', ['Japan'])
+  spider('tse-chip-rally', YAHOO, 9, 'Tokyo stocks close higher as chip shares rally', 'The Nikkei gained 1.4%, led by equipment makers.', ['Economy'])
+  spider('hn-sqlite-jsonb', HN, 12, 'SQLite’s new JSONB functions, explained', 'A binary JSON format that is faster to query and smaller on disk.', ['Technology'])
+  spider('kumamoto-ramen', YAHOO, 20, 'Kumamoto ramen shop draws two-hour lines', 'Workers from the new fabs are among the regulars.', ['Japan'])
+  const yieldV1 = spider('rapidus-yield-v1', YAHOO, 30, 'Rapidus sets a 2027 yield target', 'The company aims for mass production in 2027.', ['Technology'])
+  spider('rapidus-yield-v2', YAHOO, 5, 'Rapidus revises its 2027 yield target', 'The company now aims for mass production in late 2027, after customer feedback.', ['Technology'], yieldV1)
+  db.inbox = db.inbox.filter(item => item.objId !== yieldV1)
+  db.replaced.add(yieldV1)
+  db.inbox.sort((left, right) => (db.objects.get(right.objId)!.object.iat - db.objects.get(left.objId)!.object.iat))
+
+  if (options.empty || options.noSpider) db.inbox = []
   if (options.empty) {
     db.reading = []
     db.candidates = []

@@ -3,8 +3,8 @@
 // (`<site>/fallback/<page>.html` and its `.json`). Rules:
 // doc/opendan/protocol/Agent Browser Protocol.md §5.1. The Agent Service
 // follows the same ones; both sides are checked against
-// doc/opendan/protocol/fixtures/reflow_vectors.json. The same bucket holds the
-// user's reading site (`_data/`, `_app/`, …): lib/site/.
+// doc/opendan/protocol/fixtures/reflow_vectors.json. The Spider library is in a
+// bucket of HomeStation's: lib/site/.
 
 export const REFLOW_APP = "control-panel";
 export const REFLOW_BUCKET = "reflow";

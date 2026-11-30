@@ -290,6 +290,11 @@ pub struct GoalHostOptions {
     /// Pauses before a job's run that failed for a passing reason is tried
     /// again.
     pub job_retry: Vec<std::time::Duration>,
+    /// Who the owner's main Agent is (`None`: outside a Zone; no HomeStation
+    /// Goal is seeded or archived).
+    pub main_agent: Option<Arc<dyn maintenance::MainAgentSource>>,
+    /// How often it is asked (a change of the main Agent is followed then).
+    pub main_agent_every: std::time::Duration,
 }
 
 impl GoalHostOptions {
@@ -312,6 +317,8 @@ impl GoalHostOptions {
             checks,
             budget_every: std::time::Duration::from_secs(30),
             job_retry: crate::goal_jobs::JOB_RETRY_SECS.iter().map(|s| std::time::Duration::from_secs(*s)).collect(),
+            main_agent: None,
+            main_agent_every: std::time::Duration::from_secs(600),
         }
     }
 }
@@ -351,6 +358,8 @@ pub struct GoalHost {
     answers_checked: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// The self improvement Goal was seeded by this process.
     seeded: AtomicBool,
+    /// When the owner's main Agent is asked next (the HomeStation Goal).
+    main_agent_next: Mutex<Option<std::time::Instant>>,
     /// When the budget of a Goal was read last (pausing its Work).
     budget_checked: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// The jobs of the Goals.
@@ -376,6 +385,7 @@ impl GoalHost {
             answered: Mutex::new(std::collections::BTreeSet::new()),
             answers_checked: Mutex::new(std::collections::HashMap::new()),
             seeded: AtomicBool::new(false),
+            main_agent_next: Mutex::new(None),
             budget_checked: Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -385,6 +395,7 @@ impl GoalHost {
     /// is retried at the next tick). Seeding also gives it the package's
     /// check script while it still runs the package's.
     async fn seed_builtin(&self, sup: &Supervisor) {
+        self.seed_homestation(sup).await;
         let agent = sup.host.agent.as_ref();
         let d = defaults(agent.agent_root(), &self.options.class);
         if self.seeded.load(Ordering::SeqCst) || !d.self_improve.enabled {
@@ -396,6 +407,49 @@ impl GoalHost {
                 self.seeded.store(true, Ordering::SeqCst);
             }
             Err(e) => self.error(BUILTIN_SELF_IMPROVE, format!("seeding: {e}")),
+        }
+    }
+
+    /// The HomeStation Goal follows who the owner's main Agent is, asked
+    /// every `main_agent_every` (a minute after a failure): the main Agent
+    /// seeds it and keeps its package check and jobs, any other agent
+    /// archives a live one with the reason.
+    async fn seed_homestation(&self, sup: &Supervisor) {
+        let Some(source) = self.options.main_agent.clone() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let retry = now + self.options.main_agent_every.min(std::time::Duration::from_secs(60));
+        {
+            let mut next = self.main_agent_next.lock().expect("main agent next");
+            if next.is_some_and(|t| now < t) {
+                return;
+            }
+            *next = Some(now + self.options.main_agent_every);
+        }
+        let agent = sup.host.agent.as_ref();
+        let main = match source.main_agent().await {
+            Ok(m) => m,
+            Err(e) => {
+                *self.main_agent_next.lock().expect("main agent next") = Some(retry);
+                return self.error(BUILTIN_HOMESTATION, format!("the owner's main agent: {e}"));
+            }
+        };
+        let is_main = main.did.as_deref() == Some(agent.agent_did()) || main.agent_id.as_deref() == Some(agent.agent_id());
+        let done = if is_main {
+            maintenance::seed_homestation(agent.goals(), agent.agent_did(), agent.agent_root()).await.map(|g| Some(g.goal_id))
+        } else {
+            maintenance::retire_homestation(agent.goals(), agent.agent_did(), main.agent_id.as_deref())
+                .await
+                .map(|g| g.map(|g| g.goal_id))
+        };
+        match done {
+            Ok(Some(id)) if !is_main => log::info!("goals: HomeStation goal {id} archived: not the owner's main agent"),
+            Ok(_) => {}
+            Err(e) => {
+                *self.main_agent_next.lock().expect("main agent next") = Some(retry);
+                self.error(BUILTIN_HOMESTATION, format!("seeding: {e}"));
+            }
         }
     }
 

@@ -1,7 +1,7 @@
-/* "Reflow" beside the address of the original page. A page the owner already has (collected in the personal site,
- * being added, tidied before) opens in home mode at once. For any other page the owner says what is wanted: the
- * website as a lasting source of the site, the Agent doing something on this page, or this one page tidied.
- * `browser.page_hint` decides which comes first. */
+/* "Reflow" beside the address of the original page. A page the owner already has (tidied before, its website a source
+ * or being added) opens in home mode at once. For any other page the owner says what is wanted: the website as a
+ * lasting source, the Agent doing something on this page, or this one page tidied. `browser.page_hint` decides which
+ * comes first. */
 
 import { BookOpen, FileText, LayoutList, ListChecks } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -25,7 +25,7 @@ function ChoiceSheet({ asked, onChoose, onClose }: { asked: Asked; onChoose: (ch
   let host = asked.url
   try { host = new URL(asked.url).hostname } catch { /* shown as it is */ }
   const choices: Record<Choice, { icon: ReactNode; title: string; detail: string }> = {
-    add: { icon: <BookOpen size={20} aria-hidden />, title: t('agentBrowser.site.reflow.add', 'Add to my reading'), detail: t('agentBrowser.site.reflow.addHint', '{{name}} keeps collecting {{site}}: new articles are ready to read in Home.', { name, site: host }) },
+    add: { icon: <BookOpen size={20} aria-hidden />, title: t('agentBrowser.site.reflow.add', 'Add to my reading'), detail: t('agentBrowser.site.reflow.addHintSource', '{{name}} keeps collecting {{site}}: new articles go to your HomeStation and your gardens.', { name, site: host }) },
     task: { icon: <ListChecks size={20} aria-hidden />, title: t('agentBrowser.site.reflow.task', 'Ask {{name}} to do something here', { name }), detail: t('agentBrowser.site.reflow.taskHint', 'Hand it this page and say what you want done.') },
     tidy: { icon: <FileText size={20} aria-hidden />, title: t('agentBrowser.site.reflow.tidy', 'Tidy this page only'), detail: t('agentBrowser.site.reflow.tidyHint', 'A version of just this page that is easy to read on your phone.') },
   }

@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
 import type { ReadingQuery, TopicView } from '../datamodel/types'
@@ -10,6 +10,8 @@ import { useHsNav } from '../navContext'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
 import type { ReadingMode } from '../types'
 import { Avatar, ColumnBody, EmptyState, ErrorState, ListSkeleton } from '../ui/primitives'
+import { dismissStarter, starterDismissed, useThreads } from '../thread/model'
+import { ThreadStarter } from '../thread/ThreadStarter'
 import { MasonryFeed } from './MasonryFeed'
 import { useReadingList } from './useReadingList'
 import { useScrollMemory } from './useScrollMemory'
@@ -105,6 +107,15 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
   const topic = topics.find(entry => entry.id === query.topicId)
   const searching = query.search.trim().length > 0
   const edge = isMobile ? 'px-4' : 'px-6'
+  const nav = useHsNav()
+  const sync = useStoreSelector(selectSync)
+  const threads = useThreads()
+  const [dismissed, setDismissed] = useState(() => starterDismissed(store.owner))
+  // First run (SR6): no Thread yet and either nothing to read or the first Spider objects just came in.
+  const noThreads = !!threads.data && threads.data.length === 0
+  const wholeFeed = query.filter === 'all' && !query.topicId && !searching
+  const starterInEmpty = ready && noThreads && wholeFeed && objIds.length === 0
+  const starterBanner = ready && noThreads && wholeFeed && objIds.length > 0 && (sync.spider ?? 0) > 0 && !dismissed
 
   return (
     <div className={clsx('flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
@@ -113,7 +124,17 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
         {!isMobile ? <ComposeRow /> : null}
         <div className="sticky top-0 z-10" style={{ background: 'var(--hs-column)' }}>
           {showSearch ? <SearchField query={query} onQueryChange={onQueryChange} onClose={() => onCloseSearch?.()} isMobile={isMobile} /> : null}
-          <FilterBar query={query} readingMode={readingMode} topics={topics} onQueryChange={onQueryChange} onReadingModeChange={onReadingModeChange} isMobile={isMobile} />
+          <FilterBar
+            query={query}
+            readingMode={readingMode}
+            topics={topics}
+            onQueryChange={onQueryChange}
+            onReadingModeChange={onReadingModeChange}
+            isMobile={isMobile}
+            threads={threads.data}
+            onOpenThread={id => nav.navigate({ name: 'thread', id })}
+            onNewThread={() => nav.navigate({ name: 'thread-wizard' })}
+          />
         </div>
         {topic || searching ? (
           <div className={`hs-meta ${edge} py-3`} style={{ borderBottom: '1px solid var(--hs-line)' }} data-testid="hs-view-scope">
@@ -141,6 +162,7 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
             {meta.hiddenByMute > 0 ? <span>{t('homestation.filters.mutedCount', '{{n}} from people you chose not to see', { n: meta.hiddenByMute })}</span> : null}
           </div>
         ) : null}
+        {starterBanner ? <ThreadStarter variant="banner" spider={sync.spider} isMobile={isMobile} onDismiss={() => { dismissStarter(store.owner); setDismissed(true) }} /> : null}
         {list.isLoading ? <ListSkeleton rows={4} /> : null}
         {list.error ? <ErrorState onRetry={list.reload} /> : null}
         {ready && objIds.length === 0 ? (
@@ -150,6 +172,7 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
             body={searching ? t('homestation.empty.searchBody', 'Search covers every page of this view, not just what is loaded. Try another view or clear the search.') : t('homestation.empty.feedBody', 'Your HomeStation prepares items from your sources in the background. Add sources or check the catch-up list.')}
           />
         ) : null}
+        {starterInEmpty ? <ThreadStarter variant="empty" isMobile={isMobile} /> : null}
         {masonry && ready
           ? <MasonryFeed key={viewKey} objIds={objIds} scrollRef={scrollRef} isMobile={isMobile} hasMore={hasMore} isLoadingMore={isLoadingMore} loadMore={loadMore} />
           : objIds.map(objId => <FeedCard key={objId} objId={objId} mode={readingMode === 'immersive' ? 'standard' : readingMode} />)}

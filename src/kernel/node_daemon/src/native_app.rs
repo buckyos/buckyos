@@ -1,6 +1,7 @@
 //! App processes this node runs natively, without a container: the zone
 //! owner's Agent Service on its host runtime and, on BuckyOS Desktop Lite,
-//! the product's preinstalled script apps (`etc/product.json`).
+//! the product's preinstalled script apps (`etc/product.json`) and users'
+//! own Deno script apps.
 //!
 //! A process is remembered by a record under `$BUCKYOS_ROOT/local/app_native/`
 //! (pid + start time against pid reuse, what deployment it runs, its ports),

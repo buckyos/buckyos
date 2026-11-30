@@ -1,4 +1,4 @@
-/* What the owner manages about the personal site on the maintaining Agent's own service, with the owner's session:
+/* What the owner manages about the sources on the maintaining Agent's own service, with the owner's session:
  * the jobs of its maintenance Goal (`goals.jobs`, `goals.job_run`, `goals.job_set_enabled`: Agent State Protocol
  * §9.9), the Goal's recent changes (`goals.changes`), and the record of what the owner browsed (`browser.visits*`:
  * Agent Browser Protocol §7.3). No Agent is asked and no tokens are used. */

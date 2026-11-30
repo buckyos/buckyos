@@ -160,7 +160,7 @@ library = "buckyos-api"
 rust = "sql::home"
 owner = "homestation"
 areas = ["rdb/homestation/homestation-main"]
-schema = "3"
+schema = "4"
 audit = ["frame/homestation/src/db.rs", "kernel/buckyos-api/src/homestation_client.rs"]
 depends = ["rdb"]
 

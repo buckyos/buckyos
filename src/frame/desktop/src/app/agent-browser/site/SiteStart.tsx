@@ -1,7 +1,8 @@
-/* Where a personal site starts (and what "add a website" offers later): importing the bookmarks of another browser,
- * opening a website to add it from there, or telling the Agent in the conversation what to read. */
+/* Where the reading starts (and what "add a website" offers later): a recommended source with one press, importing
+ * the bookmarks of another browser, opening a website to add it from there, or telling the Agent in the conversation
+ * what to read. */
 
-import { BookmarkPlus, Globe, MessageSquare } from 'lucide-react'
+import { BookmarkPlus, Globe, MessageSquare, Plus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { usePickFiles } from '../../../sysdlg/select/pickFiles'
@@ -9,7 +10,6 @@ import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { bookmarkSites, type BookmarkSite } from './bookmarks'
 import { sourceOf } from './data'
-import { SiteNotes } from './SiteStrip'
 import { useSite, useSiteController } from './useSite'
 
 const PICKER_ID = 'agent-browser-bookmarks'
@@ -19,10 +19,10 @@ function BookmarkSheet({ sites, onClose }: { sites: BookmarkSite[]; onClose: () 
   const controller = useSiteController()
   const { t } = useI18n()
   const name = useAgentBrowser((snapshot) => snapshot.agent?.name ?? '')
-  const site = useSite((snapshot) => snapshot.site)
+  const spider = useSite((snapshot) => snapshot.spider)
   const adds = useSite((snapshot) => snapshot.adds)
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
-  const taken = (item: BookmarkSite) => (site && sourceOf(site, item.url) ? 'added' : adds.some((add) => add.host === item.host) ? 'pending' : null)
+  const taken = (item: BookmarkSite) => (spider && sourceOf(spider, item.url) ? 'added' : adds.some((add) => add.host === item.host) ? 'pending' : null)
   const toggle = (host: string) => setChosen((before) => {
     const next = new Set(before)
     if (!next.delete(host)) next.add(host)
@@ -118,26 +118,66 @@ function useStartPoints(onChosen?: () => void): { list: ReactNode; over: ReactNo
   return { list, over, away: picking }
 }
 
-/** Home before the site has a website: what the site is, and the three ways to start it. */
+/** The recommended sources, by topic: one press asks the Agent to install the sample package as it is. */
+export function RecommendedSources() {
+  const controller = useSiteController()
+  const { t, locale } = useI18n()
+  const recommended = useSite((snapshot) => snapshot.recommended)
+  const spider = useSite((snapshot) => snapshot.spider)
+  const adds = useSite((snapshot) => snapshot.adds)
+  const readOnly = useAgentBrowser((snapshot) => snapshot.agent?.readOnly ?? false)
+  if (!recommended || recommended.sources.length === 0) return null
+  const topic = (id: string) => {
+    const title = recommended.topics.find((item) => item.id === id)?.title ?? {}
+    return title[locale] ?? title[locale.split('-')[0]] ?? title.en ?? id
+  }
+  return (
+    <section className="ab-recommended" data-testid="ab-recommended">
+      <h3 className="ab-list-heading">{t('agentBrowser.site.recommended.title', 'Recommended to start with')}</h3>
+      <ul className="ab-list">
+        {recommended.sources.map((source) => {
+          const state = spider?.sources.some((item) => item.id === source.id) ? 'added' : adds.some((add) => add.key === source.id) ? 'pending' : null
+          return (
+            <li key={source.id} className="ab-recommended-row" data-testid="ab-recommended-source" data-source={source.id} data-taken={state ?? undefined}>
+              <span className="ab-list-text">
+                <span className="ab-list-title">{source.title}</span>
+                <span className="ab-list-detail">
+                  {state === 'added' ? t('agentBrowser.site.bookmarks.added', 'Already in your reading')
+                    : state === 'pending' ? t('agentBrowser.site.bookmarks.pending', 'Being added')
+                    : source.topics.map(topic).join(t('agentBrowser.site.listSeparator', ', '))}
+                </span>
+              </span>
+              <button type="button" className="ab-button" disabled={state !== null || readOnly} aria-label={t('agentBrowser.site.recommended.add', 'Add {{site}}', { site: source.title })} data-testid="ab-recommended-add" onClick={() => controller.requestPreset(source)}>
+                <Plus size={16} aria-hidden />{t('agentBrowser.site.add.confirm', 'Add')}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/** The sources before there is one: what they are for, the recommended ones, and the three other ways to start. */
 export function SiteStart() {
   const { t } = useI18n()
   const name = useAgentBrowser((snapshot) => snapshot.agent?.name ?? '')
   const { list, over } = useStartPoints()
   return (
     <div className="ab-start" data-testid="ab-site-start">
-      <h2 className="ab-start-title">{t('agentBrowser.site.start.title', 'Your reading site')}</h2>
-      <p className="ab-start-hint">{t('agentBrowser.site.start.hint', '{{name}} reads the websites you choose and keeps their articles here, in your language and laid out for your phone. Start with a few websites:', { name })}</p>
+      <p className="ab-start-hint">{t('agentBrowser.site.start.hintSources', '{{name}} reads the websites you choose, in your language. Their articles go to your HomeStation and into the gardens you make. Start with a few websites:', { name })}</p>
+      <RecommendedSources />
+      <h3 className="ab-list-heading">{t('agentBrowser.site.start.other', 'Or')}</h3>
       {list}
-      <div className="ab-start-notes"><SiteNotes /></div>
       {over}
     </div>
   )
 }
 
-/** "Add a website" from the site's own page: the same three ways. The file picker and the bookmarks show instead of this panel, not over it. */
+/** "Add a website": the recommended sources and the three ways. The file picker and the bookmarks show instead of this panel, not over it. */
 export function StartSheet({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
   const { list, over, away } = useStartPoints(onClose)
   if (away) return null
-  return over ?? <Sheet testId="ab-start-sheet" title={t('agentBrowser.site.start.sheetTitle', 'Add a website')} onClose={onClose}>{list}</Sheet>
+  return over ?? <Sheet testId="ab-start-sheet" title={t('agentBrowser.site.start.sheetTitle', 'Add a website')} onClose={onClose}><RecommendedSources />{list}</Sheet>
 }

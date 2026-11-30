@@ -250,3 +250,19 @@
   color: var(--hs-danger-ink);
   text-decoration: line-through;
 }
+
+/* AI Thread wizard: the step's action stays at the bottom of the column. */
+.hs-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 24px -16px 0;
+  border-top: 1px solid var(--hs-line);
+  background: var(--hs-column);
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+.hs-shell-desktop .hs-sticky-actions {
+  margin-inline: -24px;
+  padding-inline: 24px;
+}

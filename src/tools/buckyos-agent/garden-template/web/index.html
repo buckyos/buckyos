@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+<title></title>
+<style>
+#boot { padding: 30vh 24px 0; text-align: center; opacity: .7; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+const FAILED = {
+  en: 'This page could not be loaded. Reload to try again.',
+  'zh-CN': '页面没能加载，请重新加载再试。',
+  'zh-TW': '頁面沒能載入，請重新載入再試。',
+  ja: 'ページを読み込めませんでした。再読み込みしてください。',
+  ko: '페이지를 불러오지 못했습니다. 새로 고쳐 다시 시도하세요.',
+  fr: 'La page n’a pas pu être chargée. Rechargez pour réessayer.',
+  de: 'Die Seite konnte nicht geladen werden. Neu laden, um es erneut zu versuchen.',
+  es: 'No se pudo cargar la página. Recarga para intentarlo de nuevo.',
+  ru: 'Не удалось загрузить страницу. Обновите её, чтобы попробовать снова.',
+  ar: 'تعذّر تحميل الصفحة. أعد التحميل للمحاولة مرة أخرى.',
+}
+const mount = document.getElementById('app')
+
+async function boot() {
+  // the session, the garden's definition and the page's code are asked for at once
+  const session = import('./session.js').then((module) => module.renew())
+  const [response, app] = await Promise.all([fetch('garden.json', { cache: 'no-cache' }), import('./app.js')])
+  if (!response.ok) throw new Error(`garden.json: ${response.status}`)
+  const garden = await response.json()
+  await session
+  await app.default({ garden, mount })
+}
+
+boot().catch((error) => {
+  console.error(error)
+  const tag = navigator.language ?? 'en'
+  const zh = /^zh\b/i.test(tag) ? (/tw|hk|mo|hant/i.test(tag) ? 'zh-TW' : 'zh-CN') : null
+  const line = document.createElement('p')
+  line.id = 'boot'
+  line.textContent = FAILED[zh ?? tag.split('-')[0]] ?? FAILED.en
+  mount.replaceChildren(line)
+})
+</script>
+</body>
+</html>

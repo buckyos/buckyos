@@ -58,7 +58,7 @@ export const ItemMenu = forwardRef<ItemMenuHandle, { view: CardView; allowOwnerA
     if (item.isPrivateCapture) {
       list.push(view.sharedAs
         ? { id: 'shared', label: t('homestation.menu.alreadyShared', 'Already shared to your homepage'), icon: <Share2 size={16} />, disabled: true, onSelect: () => {} }
-        : { id: 'share', label: t('homestation.menu.share', 'Share to my homepage'), hint: t('homestation.menu.shareHint', 'Private captures are not published until you share them'), icon: <Share2 size={16} />, onSelect: () => void actions.shareCapture(view) })
+        : { id: 'share', label: t('homestation.menu.quoteShare', 'Quote repost to my homepage'), hint: t('homestation.menu.quoteShareHint', 'With your own words; the full text stays private unless you add it'), icon: <Share2 size={16} />, onSelect: () => void actions.shareCapture(view) })
     }
     const ownReading = reading?.reason.code === 'own'
     if (reading && !ownReading) {

@@ -1,19 +1,10 @@
-import {
-  getSource,
-  getTemplate,
-  listTemplates,
-  putSource,
-  putTemplate,
-  readSourcePackage,
-  removeSource,
-  useTemplate,
-} from "./packages.ts";
-import { IMMUTABLE, SiteBucket } from "./store.ts";
+import { getSource, putSource, readSourcePackage, removeSource } from "./packages.ts";
+import { SiteBucket } from "./store.ts";
 import { assertEquals, assertFails, fixture, memoryStore, tempDir } from "./testing.ts";
-import { feedKey, SITE_KEY } from "./types.ts";
-import type { Site } from "./types.ts";
+import { feedKey, SPIDER_KEY } from "./types.ts";
+import type { Spider } from "./types.ts";
 
-const SITE = await fixture("site/site.json") as Site;
+const SPIDER = await fixture("site/spider.json") as Spider;
 const T = 1764100000000;
 
 const SOURCE = {
@@ -39,14 +30,14 @@ function pkg(patch: Record<string, unknown> = {}, files: Record<string, string> 
   });
 }
 
-async function site() {
-  const memory = memoryStore({ [SITE_KEY]: JSON.stringify(SITE), [feedKey("news-yahoo-co-jp")]: "{}" });
+async function library() {
+  const memory = memoryStore({ [SPIDER_KEY]: JSON.stringify(SPIDER), [feedKey("news-yahoo-co-jp")]: "{}" });
   await memory.seed();
   return { memory, bucket: new SiteBucket(memory.store, "b") };
 }
 
 Deno.test("a source package is checked before anything is stored", async () => {
-  const { memory, bucket } = await site();
+  const { memory, bucket } = await library();
   const bad = await tempDir({ "source.json": JSON.stringify({ ...SOURCE, id: "ITmedia", needs: "vpn" }), "readme.txt": "x" });
   const notJson = await tempDir({ "source.json": "{", "extract.ts": "" });
   try {
@@ -62,7 +53,7 @@ Deno.test("a source package is checked before anything is stored", async () => {
 });
 
 Deno.test("source put stores the next version and writes the entry; the owner's settings survive a new put", async () => {
-  const { memory, bucket } = await site();
+  const { memory, bucket } = await library();
   const dir = await pkg();
   try {
     const first = await putSource(bucket, dir, { by: "did:bns:jarvis.alice", addedBy: "work:ws-1", now: T });
@@ -73,8 +64,8 @@ Deno.test("source put stores the next version and writes the entry; the owner's 
       "_src/www-itmedia-co-jp/s1/fixtures/index.json",
       "_src/www-itmedia-co-jp/s1/source.json",
     ]);
-    assertEquals(memory.log.at(-1), `put ${SITE_KEY}`, "site.json after the package");
-    const stored = memory.json(SITE_KEY) as Site;
+    assertEquals(memory.log.at(-1), `put ${SPIDER_KEY}`, "spider.json after the package");
+    const stored = memory.json(SPIDER_KEY) as Spider;
     assertEquals(stored.sources.at(-1), {
       id: "www-itmedia-co-jp",
       title: "ITmedia",
@@ -97,10 +88,10 @@ Deno.test("source put stores the next version and writes the entry; the owner's 
     assertEquals([stored.updated_at, stored.updated_by, stored.sources.length], [T, "did:bns:jarvis.alice", 4]);
 
     // The owner renames it and slows it down; the next package changes the address rules.
-    await bucket.updateSite((draft) => Object.assign(draft.sources.at(-1)!, { title: "IT 新闻", every_secs: 43200, keep_days: 7 }), "owner");
+    await bucket.updateSpider((draft) => Object.assign(draft.sources.at(-1)!, { title: "IT 新闻", every_secs: 43200, keep_days: 7 }), "owner");
     await Deno.writeTextFile(`${dir}/source.json`, JSON.stringify({ ...SOURCE, title: "ITmedia NEWS", every_secs: 3600, match: [{ host: "www.itmedia.co.jp", path: "/news/*" }] }));
     const second = await putSource(bucket, dir, { state: "active", by: "did:bns:jarvis.alice", addedBy: "work:ws-2", now: T + 1 });
-    const entry = (memory.json(SITE_KEY) as Site).sources.at(-1)!;
+    const entry = (memory.json(SPIDER_KEY) as Spider).sources.at(-1)!;
     assertEquals(
       [second.version, entry.version, entry.title, entry.every_secs, entry.keep_days, entry.match, entry.state, entry.added_at, entry.added_by],
       ["s2", "s2", "IT 新闻", 43200, 7, [{ host: "www.itmedia.co.jp", path: "/news/*" }], "active", T, "work:ws-1"],
@@ -116,92 +107,41 @@ Deno.test("source put stores the next version and writes the entry; the owner's 
   }
 });
 
-Deno.test("source get writes the current version into an empty directory; source rm takes the source out", async () => {
-  const { memory, bucket } = await site();
+Deno.test("source get writes the current version into an empty directory; source rm takes the source out of the library and its gardens", async () => {
+  const { memory, bucket } = await library();
   const dir = await pkg();
   const out = await tempDir();
   try {
     await putSource(bucket, dir, { by: "a", addedBy: "a" });
     await putSource(bucket, dir, { by: "a", addedBy: "a" });
-    const got = await getSource(bucket, memory.json(SITE_KEY) as Site, "www-itmedia-co-jp", `${out}/pkg`);
+    const got = await getSource(bucket, memory.json(SPIDER_KEY) as Spider, "www-itmedia-co-jp", `${out}/pkg`);
     assertEquals([got.version, got.files], ["s2", ["NOTES.md", "extract.ts", "fixtures/index.json", "source.json"]]);
     assertEquals((await readSourcePackage(`${out}/pkg`)).def.id, "www-itmedia-co-jp");
-    await assertFails(() => getSource(bucket, memory.json(SITE_KEY) as Site, "www-itmedia-co-jp", `${out}/pkg`), "not empty");
-    await assertFails(() => getSource(bucket, memory.json(SITE_KEY) as Site, "nothing-here", `${out}/x`), "no source");
+    await assertFails(() => getSource(bucket, memory.json(SPIDER_KEY) as Spider, "www-itmedia-co-jp", `${out}/pkg`), "not empty");
+    await assertFails(() => getSource(bucket, memory.json(SPIDER_KEY) as Spider, "nothing-here", `${out}/x`), "no source");
 
-    // Yahoo is in a column and has a feed.
+    // Yahoo is granted to a garden and has a feed.
     await memory.write("_src/news-yahoo-co-jp/s2/source.json", "{}");
     const removed = await removeSource(bucket, "news-yahoo-co-jp", "owner");
-    const after = memory.json(SITE_KEY) as Site;
-    assertEquals([removed, after.sources.some((source) => source.id === "news-yahoo-co-jp"), after.columns[0].sources], [2, false, []]);
+    const after = memory.json(SPIDER_KEY) as Spider;
+    assertEquals(
+      [removed, after.sources.some((source) => source.id === "news-yahoo-co-jp"), after.gardens["garden-news.alice.bns.did@alice"].sources],
+      [2, false, ["news-ycombinator-com"]],
+    );
     assertEquals([memory.objects.has(feedKey("news-yahoo-co-jp")), memory.keys("_src/news-yahoo-co-jp/")], [false, []]);
     await assertFails(() => removeSource(bucket, "news-yahoo-co-jp", "owner"), "no source");
+
+    // An Agent may not delete in the owner's bucket: what it cannot remove is set to expire, and the source is gone.
+    memory.hooks.noDelete = true;
+    const at = Date.now();
+    assertEquals(await removeSource(bucket, "www-itmedia-co-jp", "did:bns:jarvis.alice"), 9);
+    assertEquals((memory.json(SPIDER_KEY) as Spider).sources.map((source) => source.id), ["news-ycombinator-com", "www-nikkei-com"]);
+    for (const key of memory.keys("_src/www-itmedia-co-jp/")) {
+      const expires = memory.objects.get(key)!.expiresAt!;
+      assertEquals(expires >= at && expires <= Date.now(), true, key);
+    }
   } finally {
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(out, { recursive: true });
-  }
-});
-
-Deno.test("a template is installed as a new immutable version beside the shared entry page", async () => {
-  const { memory, bucket } = await site();
-  const dir = await tempDir({
-    "index.html": "<!doctype html><title>entry</title>",
-    "app.js": "export default function start() {}",
-    "app.css": "body{}",
-    "i18n/zh-CN.js": "export default {}",
-    "test/site.spec.ts": "// the template's own tests are not installed",
-    "test/screenshots/home.png": "png",
-  });
-  const broken = await tempDir({ "app.css": "body{}" });
-  try {
-    const first = await putTemplate(bucket, dir, "did:bns:jarvis.alice", T);
-    assertEquals([first.version, first.files], ["t1", ["app.css", "app.js", "i18n/zh-CN.js"]]);
-    assertEquals(memory.keys("_app/"), ["_app/t1/app.css", "_app/t1/app.js", "_app/t1/i18n/zh-CN.js", "_app/t1/template.json"]);
-    assertEquals(memory.objects.get("_app/t1/app.js")!.headers, { "cache-control": IMMUTABLE });
-    assertEquals(memory.objects.get("index.html")!.headers, undefined, "the entry page is not cached for good");
-    assertEquals(memory.json("_app/t1/template.json"), { schema: "buckyos.site.template/1", version: "t1", updated_at: T, updated_by: "did:bns:jarvis.alice" });
-    assertEquals(memory.log.at(-1), "put index.html");
-    assertEquals((memory.json(SITE_KEY) as Site).template.version, "t1", "site.json is the caller's to switch");
-
-    await Deno.writeTextFile(`${dir}/app.js`, "export default function start() { /* v2 */ }");
-    await Deno.remove(`${dir}/index.html`);
-    const second = await putTemplate(bucket, dir, "a", T + 1);
-    assertEquals([second.version, memory.text("_app/t1/app.js").includes("v2"), memory.text("_app/t2/app.js").includes("v2")], ["t2", false, true]);
-    await useTemplate(bucket, "t2", "a");
-    assertEquals((memory.json(SITE_KEY) as Site).template.version, "t2");
-    assertEquals(await listTemplates(bucket), [
-      { version: "t1", updated_at: T, updated_by: "did:bns:jarvis.alice" },
-      { version: "t2", updated_at: T + 1, updated_by: "a" },
-    ]);
-    await useTemplate(bucket, "t1", "a");
-    assertEquals((memory.json(SITE_KEY) as Site).template.version, "t1", "use is how to go back");
-
-    // A new maintainer takes a version over: what it gets is what put takes again.
-    const out = await tempDir();
-    try {
-      const got = await getTemplate(bucket, "t2", `${out}/tpl`);
-      assertEquals(got, { version: "t2", files: ["app.css", "app.js", "i18n/zh-CN.js", "index.html"] });
-      assertEquals(
-        [await Deno.readTextFile(`${out}/tpl/app.js`), await Deno.readTextFile(`${out}/tpl/index.html`)],
-        ["export default function start() { /* v2 */ }", "<!doctype html><title>entry</title>"],
-      );
-      assertEquals(await Deno.stat(`${out}/tpl/template.json`).catch(() => null), null, "the record of the install stays in the bucket");
-      assertEquals((await putTemplate(bucket, `${out}/tpl`, "b", T + 2)).version, "t3");
-      assertEquals(memory.text("_app/t3/app.js"), memory.text("_app/t2/app.js"));
-      await assertFails(() => getTemplate(bucket, "t2", `${out}/tpl`), "is not empty");
-      await assertFails(() => getTemplate(bucket, "t9", `${out}/none`), "no template version t9");
-      await assertFails(() => getTemplate(bucket, "../_data", `${out}/none`), "no template version");
-    } finally {
-      await Deno.remove(out, { recursive: true });
-    }
-    await assertFails(() => useTemplate(bucket, "t9", "a"), "no template version t9");
-    await assertFails(() => putTemplate(bucket, broken, "a"), "app.js is missing");
-
-    const empty = new SiteBucket(memoryStore().store, "b");
-    await Deno.remove(`${dir}/index.html`).catch(() => {});
-    await assertFails(() => putTemplate(empty, dir, "a"), "index.html is missing");
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-    await Deno.remove(broken, { recursive: true });
   }
 });

@@ -1,28 +1,26 @@
-// The data of a personal site, as doc/opendan/protocol/Personal Site Protocol.md
-// states it. Samples: doc/opendan/protocol/fixtures/site/.
+// The data of the Spider library, as the Spider Library Protocol
+// (doc/opendan/protocol/Personal Site Protocol.md) states it. Samples: doc/opendan/protocol/fixtures/site/.
 
-export const SITE_SCHEMA = "buckyos.site/1";
+export const SPIDER_SCHEMA = "buckyos.spider/1";
 export const FEED_SCHEMA = "buckyos.site.feed/1";
 export const ARTICLE_SCHEMA = "buckyos.site.article/1";
-export const EVENTS_SCHEMA = "buckyos.site.events/1";
 export const READING_SCHEMA = "buckyos.site.reading/1";
 export const SOURCE_SCHEMA = "buckyos.site.source/1";
-export const TEMPLATE_SCHEMA = "buckyos.site.template/1";
 
-export const SITE_KEY = "_data/site.json";
-export const EVENTS_KEY = "_data/events.json";
+/** The bucket `user/homestation/<user>/spider`, declared by HomeStation (§2). */
+export const SPIDER_APP = "homestation";
+export const SPIDER_BUCKET = "spider";
+export const spiderBucketId = (ownerUserId: string) => `user/${SPIDER_APP}/${ownerUserId}/${SPIDER_BUCKET}`;
+
+export const SPIDER_KEY = "_data/spider.json";
 export const READING_KEY = "_data/reading.json";
-export const INDEX_KEY = "index.html";
 export const feedKey = (source: string) => `_data/feed/${source}.json`;
 export const articleKey = (article: string) => `_data/a/${article}.json`;
 export const markdownKey = (article: string) => `_data/md/${article}.md`;
 export const imageKey = (sha256: string, ext: string) => `_data/img/${sha256}.${ext}`;
-export const templatePrefix = (version: string) => `_app/${version}/`;
 export const sourcePrefix = (source: string, version?: string) =>
   version ? `_src/${source}/${version}/` : `_src/${source}/`;
 export const READ_PREFIX = "_read/";
-/** The source id of supplement articles (§3.5). */
-export const SUPPLEMENT_SOURCE = "_supplement";
 
 export type FailureKind = "auth" | "transient" | "program";
 
@@ -34,7 +32,7 @@ export class SiteError extends Error {
   }
 }
 
-// ── §3.1 site.json ─────────────────────────────────────────────────────────
+// ── §3.1 spider.json ───────────────────────────────────────────────────────
 
 export interface MatchRule {
   host: string;
@@ -77,27 +75,26 @@ export interface Upgrade {
   decided_at?: number;
 }
 
-export interface TemplateParams {
-  home_order?: "time" | "source" | "events";
-  per_column?: number;
-  hide_topics?: string[];
-  collapsed?: string[];
-  [name: string]: unknown;
+/** What a garden App may read, by its AppInstanceId (§3.1). */
+export interface Garden {
+  title: string;
+  sources: string[];
+  login: boolean;
+  granted_at: number;
+  granted_by: string;
 }
 
-export interface Site {
-  schema: typeof SITE_SCHEMA;
-  title: string;
+export interface Spider {
+  schema: typeof SPIDER_SCHEMA;
   language: string;
   owner_did: string;
   topics: string[];
-  template: { version: string; params: TemplateParams };
-  columns: { id: string; title: string; sources: string[] }[];
   sources: SourceEntry[];
   upgrades: Upgrade[];
   reading: { enabled: boolean };
   limits: { translate_tokens_per_day: number };
   maintainer: { agent: string; goal_id: string } | null;
+  gardens: Record<string, Garden>;
   updated_at: number;
   updated_by: string;
 }
@@ -105,7 +102,7 @@ export interface Site {
 // ── §3.2 feed ──────────────────────────────────────────────────────────────
 
 export type FeedState = "preparing" | "ok" | "failed" | "needs_login";
-/** What a source shows as, composed from site.json, its upgrades and its feed (§3.1). */
+/** What a source shows as, composed from spider.json, its upgrades and its feed (§3.1). */
 export type DisplayState = FeedState | "paused" | "needs_upgrade";
 
 export interface FeedStatus {
@@ -185,7 +182,6 @@ export interface Article {
   links: { url: string; text: Bi; article?: string }[];
   images: Record<string, { key: string; w: number; h: number }>;
   thumb: string | null;
-  supplement: { event: string; adds: string } | null;
 }
 
 // ── §3.4 the FeedObject shell ──────────────────────────────────────────────
@@ -213,23 +209,7 @@ export interface FeedObject {
   base_on?: string;
 }
 
-// ── §3.5 events, §3.6 reading ──────────────────────────────────────────────
-
-export interface SiteEvent {
-  id: string;
-  title: string;
-  summary: string;
-  /** `title`, `source` and `at` are copied from the article by `site events put`. */
-  articles: { id: string; adds: string; title: string; source: string; at: number }[];
-  supplements: { article: string; source_url: string; adds: string; title: string; at: number }[];
-  updated_at: number;
-}
-
-export interface Events {
-  schema: typeof EVENTS_SCHEMA;
-  events: SiteEvent[];
-  updated_at: number;
-}
+// ── §3.5 reading ───────────────────────────────────────────────────────────
 
 export interface ReadRecord {
   article: string;
@@ -353,5 +333,8 @@ export interface JobResult {
     /** Articles that were fetched and are not published yet, and why (the feed's `pending.reason`). */
     pending: number;
     pending_reason: NonNullable<FeedStatus["pending"]>["reason"] | null;
+    /** Articles handed to the owner's HomeStation in this run, and those still waiting to be (§5.4). */
+    hs_sent: number;
+    hs_pending: number;
   };
 }

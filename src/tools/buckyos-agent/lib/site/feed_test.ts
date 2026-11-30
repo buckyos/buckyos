@@ -79,7 +79,6 @@ function article(change: Partial<ArticleBody> = {}): ArticleBody {
     links: [],
     images: {},
     thumb: null,
-    supplement: null,
     ...change,
   };
 }

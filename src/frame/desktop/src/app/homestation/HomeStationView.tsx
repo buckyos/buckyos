@@ -35,6 +35,8 @@ import { MentionsPage } from './mentions/MentionsPage'
 import { TermsGateProvider } from './terms/TermsGate'
 import { TermsPage } from './terms/TermsPage'
 import { VersionHistory } from './detail/VersionHistory'
+import { ThreadPage } from './thread/ThreadPage'
+import { ThreadWizard } from './thread/ThreadWizard'
 import { useHomeStationStore, useStoreSelector } from './store/context'
 import { HomeStationStoreProvider } from './store/HomeStationStoreProvider'
 import type { HomeStationStore } from './store/types'
@@ -100,6 +102,10 @@ function PageContent({ page, query, onQueryChange, readingMode, onReadingModeCha
       return <TermsPage />
     case 'versions':
       return <VersionHistory key={page.objId} objId={page.objId} />
+    case 'thread':
+      return <ThreadPage key={page.id} id={page.id} />
+    case 'thread-wizard':
+      return <ThreadWizard key={`${page.threadId ?? ''}:${page.topic ?? ''}`} page={page} />
     default:
       return <p className="p-4 text-sm">{t('homestation.state.unknownPage', 'Unknown page')}</p>
   }
@@ -313,7 +319,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
                 ) : (
                   <>
                     <div className="relative min-h-0 flex-1">{content}</div>
-                    {page.name !== 'publish' && !inTab ? <MobileTabBar searchOpen={searchOpen} onSearch={toggleSearch} /> : null}
+                    {page.name !== 'publish' && page.name !== 'thread-wizard' && !inTab ? <MobileTabBar searchOpen={searchOpen} onSearch={toggleSearch} /> : null}
                   </>
                 )}
                 {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}

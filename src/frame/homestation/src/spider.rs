@@ -17,6 +17,101 @@ const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 /// Largest preview picture taken from a page (`og:image`, F4).
 const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 const MAX_ITEMS_PER_CRAWL: usize = 20;
+const MAX_CAPTURE_BYTES: usize = 64 * 1024;
+
+/// Where a Spider capture came from (`capture.put`'s `spider`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SpiderRef {
+    pub source: String,
+    #[serde(default)]
+    pub source_title: String,
+    pub needs: String,
+    pub article: String,
+    pub url: String,
+}
+
+impl SpiderRef {
+    fn check(&self) -> HsResult<()> {
+        if self.source.trim().is_empty() || self.source.len() > 128 || self.source_title.chars().count() > 200 {
+            return Err(bad("homestation.capture.source"));
+        }
+        if !["http", "browser", "login"].contains(&self.needs.as_str()) {
+            return Err(bad("homestation.capture.needs: http, browser or login"));
+        }
+        if self.article.len() != 16 || !self.article.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad("homestation.capture.article: 16 hex digits"));
+        }
+        if !is_http_url(&self.url) {
+            return Err(bad("homestation.capture.url"));
+        }
+        Ok(())
+    }
+}
+
+/// The Spider path of a capture (`{transport: 'spider', source, source_title, needs, article, url}`), if it came by `capture.put`.
+pub fn spider_path(conn: &crate::db::Conn, obj_id: &str) -> HsResult<Option<Value>> {
+    let paths: Option<String> = conn.query_row("SELECT source_paths FROM candidates WHERE obj_id=?1 AND owner=?2", params![obj_id, conn.owner], |r| r.get(0)).optional()?;
+    Ok(paths
+        .and_then(|p| serde_json::from_str::<Vec<Value>>(&p).ok())
+        .and_then(|paths| paths.into_iter().find(|p| p.get("transport").and_then(Value::as_str) == Some("spider"))))
+}
+
+/// Display name of where an Inbox object came from: the Spider's `source_title`, else the
+/// HomeStation source it came through (by id, by sender DID, or the label it was pulled under).
+pub fn source_name(conn: &crate::db::Conn, obj_id: &str) -> HsResult<Option<String>> {
+    let paths: Option<String> = conn.query_row("SELECT source_paths FROM candidates WHERE obj_id=?1 AND owner=?2", params![obj_id, conn.owner], |r| r.get(0)).optional()?;
+    let paths: Vec<Value> = paths.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default();
+    let text = |path: &Value, key: &str| path.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(title) = paths.iter().filter(|p| p.get("transport").and_then(Value::as_str) == Some("spider")).find_map(|p| text(p, "source_title")) {
+        return Ok(Some(title));
+    }
+    for path in &paths {
+        let by_id = text(path, "subscription_id").map(|id| ("id", id));
+        let by_did = text(path, "sender").map(|did| ("did", did));
+        for (column, value) in by_id.into_iter().chain(by_did) {
+            let name: Option<String> = conn
+                .query_row(&format!("SELECT name FROM sources WHERE {column}=?1 AND owner=?2"), params![value, conn.owner], |r| r.get(0))
+                .optional()?;
+            if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                return Ok(Some(name));
+            }
+        }
+        if let Some(label) = text(path, "label") {
+            return Ok(Some(label));
+        }
+    }
+    Ok(None)
+}
+
+/// `new` corrects `old`: `old` leaves the Inbox as replaced, `new` takes its place in every
+/// list (marked `corrected_from`) and its relations and verdicts. False when `old` is unknown.
+fn correct(tx: &crate::db::Conn, old: &str, new: &str, now: i64) -> HsResult<bool> {
+    let row: Option<(String, Option<i64>)> = tx
+        .query_row("SELECT selection, related_at FROM candidates WHERE obj_id=?1 AND owner=?2", params![old, tx.owner], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let listed = tx.query_row("SELECT 1 FROM reading WHERE obj_id=?1 AND owner=?2 LIMIT 1", params![old, tx.owner], |_| Ok(())).optional()?.is_some();
+    let Some((selection, related_at)) = row.or_else(|| listed.then(|| (String::new(), None))) else { return Ok(false) };
+    tx.execute(
+        "UPDATE candidates SET selection='dropped', reason='replaced', replaced_by=?2, updated_at=?3 WHERE obj_id=?1 AND owner=?4",
+        params![old, new, now, tx.owner],
+    )?;
+    if selection == "admitted" {
+        tx.execute("UPDATE candidates SET selection='admitted', updated_at=?2 WHERE obj_id=?1 AND owner=?3", params![new, now, tx.owner])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO admission_history(owner, obj_id, first_admitted_at) SELECT owner, ?2, first_admitted_at FROM admission_history WHERE owner=?3 AND obj_id=?1",
+            params![old, new, tx.owner],
+        )?;
+    }
+    tx.execute("UPDATE candidates SET related_at=?2 WHERE obj_id=?1 AND owner=?3", params![new, related_at, tx.owner])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO reading(owner, list, obj_id, admitted_at, order_key, reason, resources, topics, rule_id, why, corrected_from)
+         SELECT owner, list, ?2, admitted_at, order_key, reason, resources, topics, rule_id, why, ?1 FROM reading WHERE owner=?3 AND obj_id=?1",
+        params![old, new, tx.owner],
+    )?;
+    tx.execute("DELETE FROM reading WHERE owner=?1 AND obj_id=?2", params![tx.owner, old])?;
+    crate::scan::move_object(tx, old, new)?;
+    Ok(true)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FeedItem {
@@ -335,7 +430,7 @@ impl Station {
             wraps: None,
             references: vec![],
             tags: vec![],
-            source: Some(FeedSource { kind: source_kind.into(), original_url: link, original_author: item.author.clone(), captured_at_ms: now_ms() as u64 }),
+            source: Some(FeedSource { kind: source_kind.into(), original_url: link, original_author: item.author.clone(), name: None, captured_at_ms: now_ms() as u64 }),
             link: Some(item.link.clone()),
             publication_category: None,
             base_on: None,
@@ -380,6 +475,104 @@ impl Station {
             .await?;
         self.wake.select.notify_one();
         Ok(obj_id)
+    }
+
+    /// `capture.put` (K4): a FeedObject shell the owner's Spider made. It goes into the Inbox
+    /// only; the reading rules decide where it ends up. With `base_on` it corrects an earlier
+    /// version: that one is dropped as replaced, takes its place in every list, and hands over
+    /// its relations, event memberships and scan verdicts.
+    pub async fn capture_put(&self, object: Value, spider: SpiderRef) -> HsResult<Value> {
+        let obj: FeedObject = serde_json::from_value(object).map_err(|e| bad(format!("homestation.capture.object: {e}")))?;
+        validate_feed_object(&obj).map_err(bad)?;
+        if obj.publisher != self.cfg.owner {
+            return Err(bad("homestation.capture.publisher: the publisher is the owner"));
+        }
+        if obj.entry.is_some() {
+            return Err(bad("homestation.capture.entry: a capture has no entry"));
+        }
+        spider.check()?;
+        let body = obj.to_value();
+        if serde_json::to_vec(&body)?.len() > MAX_CAPTURE_BYTES {
+            return Err(bad("homestation.capture.tooLarge: at most 64 KiB"));
+        }
+        let (obj_id, _) = obj_id_of(OBJ_TYPE_FEED, &body).map_err(bad)?;
+        let id = obj_id.clone();
+        if self.db.call(move |c| Ok(get_object(c, &id)?.is_some())).await? {
+            return Ok(json!({ "obj_id": obj_id, "state": "exists", "replaced": null }));
+        }
+        let excerpt = match (&obj.wraps, obj.content.as_ref().and_then(|c| c.text.as_ref())) {
+            (Some(wraps), None) => match self.article_parts(wraps).await {
+                Ok(Some((index, _))) => self.text_of(&index).await.ok().flatten().map(|t| t.chars().take(4000).collect::<String>()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let stored = StoredObject {
+            obj_id: obj_id.clone(),
+            obj_type: OBJ_TYPE_FEED.into(),
+            body,
+            jwt: None,
+            signer: None,
+            publisher: Some(self.cfg.owner.clone()),
+            verified: true,
+            local_only: true,
+        };
+        let path = json!({ "transport": "spider", "source": spider.source, "source_title": spider.source_title, "needs": spider.needs, "article": spider.article, "url": spider.url });
+        let previous = obj.base_on.as_deref().map(normalize_obj_id);
+        let owner = self.cfg.owner.clone();
+        let now = now_ms();
+        let id = obj_id.clone();
+        let replaced = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                put_object(&tx, &stored, Some("spider"), now)?;
+                index_feed(&tx, &id, &obj, false)?;
+                if let Some(excerpt) = excerpt.filter(|e| !e.trim().is_empty()) {
+                    tx.execute("UPDATE feed_index SET text = text || char(10) || ?1 WHERE obj_id=?2 AND owner=?3", params![excerpt, id, tx.owner])?;
+                }
+                add_candidate(&tx, &id, &owner, &path, true, now)?;
+                let replaced = match previous {
+                    Some(old) => correct(&tx, &old, &id, now)?.then_some(old),
+                    None => None,
+                };
+                tx.commit()?;
+                Ok(replaced)
+            })
+            .await?;
+        self.wake.select.notify_one();
+        self.bump(&["candidates", "reading"]);
+        let state = if replaced.is_some() { "replaced" } else { "new" };
+        Ok(json!({ "obj_id": obj_id, "state": state, "replaced": replaced }))
+    }
+
+    /// `capture.held` (K5): which of these the owner still holds: in a reading list, saved,
+    /// read later or liked. The Spider's cleanup keeps those.
+    pub async fn capture_held(&self, obj_ids: Vec<String>) -> HsResult<Vec<String>> {
+        if obj_ids.len() > 500 {
+            return Err(bad("homestation.capture.tooMany: at most 500"));
+        }
+        self.db
+            .call(move |c| {
+                let mut held = Vec::new();
+                for id in obj_ids {
+                    let id = normalize_obj_id(&id);
+                    let yes = c
+                        .query_row(
+                            "SELECT 1 FROM reading WHERE owner=?1 AND obj_id=?2
+                             UNION SELECT 1 FROM personal WHERE owner=?1 AND obj_id=?2 AND (bookmark_on=1 OR read_later=1 OR like_entry IS NOT NULL)",
+                            params![c.owner, id],
+                            |_| Ok(()),
+                        )
+                        .optional()?
+                        .is_some();
+                    if yes && !held.contains(&id) {
+                        held.push(id);
+                    }
+                }
+                Ok(held)
+            })
+            .await
     }
 
     /// Selected link-card captures get a snapshot: the page stored as a FileObject, wrapped by

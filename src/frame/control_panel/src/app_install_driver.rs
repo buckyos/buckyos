@@ -588,10 +588,20 @@ impl ProductionInstallDriver {
             &NamedStoreContentLocator,
         )
         .await?;
+        let product = product_for_install(InstallStage::Acquire).await?;
+        let own_script = own_script_facts_for_install(
+            InstallStage::Acquire,
+            &product,
+            &app_doc,
+            &persisted_plan.owner_user_id,
+            pikg_reader.as_ref(),
+        )
+        .await?;
         crate::product::apply_admission(
-            &product_for_install(InstallStage::Acquire).await?,
+            &product,
             &app_doc,
             AdmissionOrigin::Deployed,
+            own_script.facts(),
             &mut inspection,
         );
         Ok(inspection)
@@ -841,10 +851,20 @@ impl InstallStageDriver for ProductionInstallDriver {
         // Whatever submitted it (a retry, a batch update, a recovered task),
         // the product only carries out what it runs (submission checks the
         // exact origin).
+        let product = product_for_install(InstallStage::Inspect).await?;
+        let own_script = own_script_facts_for_install(
+            InstallStage::Inspect,
+            &product,
+            &app_doc,
+            &data.request.owner_user_id,
+            pikg_reader.as_ref(),
+        )
+        .await?;
         crate::product::apply_admission(
-            &product_for_install(InstallStage::Inspect).await?,
+            &product,
             &app_doc,
             AdmissionOrigin::Deployed,
+            own_script.facts(),
             &mut inspection,
         );
         Ok(Some(inspection))
@@ -1678,6 +1698,25 @@ async fn product_for_install(stage: InstallStage) -> Result<ProductProfile, Inst
             format!("read product profile failed: {error}"),
         )
     })
+}
+
+async fn own_script_facts_for_install(
+    stage: InstallStage,
+    product: &ProductProfile,
+    app_doc: &buckyos_api::AppDoc,
+    owner_user_id: &str,
+    pikg: Option<&PikgReader>,
+) -> Result<crate::product::OwnScriptFacts, InstallError> {
+    crate::product::own_script_facts(product, app_doc, owner_user_id, pikg)
+        .await
+        .map_err(|error| {
+            InstallError::new(
+                stage,
+                InstallErrorCode::Internal,
+                true,
+                format!("read the installing user for product admission failed: {error}"),
+            )
+        })
 }
 
 /// 默认安装目标：zone 默认 OOD 的 devices/{node}/info（DeviceInfo.os/arch）。

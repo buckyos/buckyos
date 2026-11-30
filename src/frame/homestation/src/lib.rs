@@ -14,6 +14,7 @@ pub mod drafts;
 pub mod error;
 pub mod evaluation;
 pub mod feedback;
+pub mod garden;
 pub mod host;
 pub mod http;
 pub mod ingress;
@@ -28,6 +29,8 @@ pub mod protocol;
 pub mod publish;
 pub mod pull;
 pub mod resources;
+pub mod rules;
+pub mod scan;
 pub mod selection;
 pub mod settings;
 pub mod sign;
@@ -151,6 +154,8 @@ pub struct Station {
     host: OnceLock<Weak<crate::host::Host>>,
     /// System Notify of the zone; none standalone (notifications are then dropped).
     notifier: OnceLock<Arc<dyn crate::notify::Notifier>>,
+    /// The model the AI Thread wizard drafts with; falls back to `model`.
+    wizard_model: OnceLock<Arc<dyn ModelClient>>,
 }
 
 pub const DOMAINS: &[&str] = &["reading", "candidates", "published", "comments", "saved", "sources", "prefs", "profile", "evaluation", "drafts", "mentions"];
@@ -186,6 +191,7 @@ impl Station {
             versions: Mutex::new(DOMAINS.iter().map(|d| (*d, 0)).collect()),
             host: OnceLock::new(),
             notifier: OnceLock::new(),
+            wizard_model: OnceLock::new(),
         })
     }
 
@@ -208,6 +214,14 @@ impl Station {
 
     pub fn set_notifier(&self, notifier: Arc<dyn crate::notify::Notifier>) {
         let _ = self.notifier.set(notifier);
+    }
+
+    pub fn set_wizard_model(&self, model: Arc<dyn ModelClient>) {
+        let _ = self.wizard_model.set(model);
+    }
+
+    pub fn wizard_model(&self) -> Option<Arc<dyn ModelClient>> {
+        self.wizard_model.get().cloned().or_else(|| self.model.clone())
     }
 
     /// Tells the user something through System Notify; without one (standalone) or for an

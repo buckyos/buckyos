@@ -13,6 +13,7 @@ import { MOCK_PAGE_HEIGHT, mockElementAt, mockPageRects, mockSelectOptions, newM
 import { mockManageCall, mockManageControl } from './manage'
 import { mockReflowControl, mockReflowState } from './reflow'
 import { mockSeed } from './site'
+import { mockSpiderControl } from './spider'
 
 const TOKEN = 'mock-session-token'
 const MAX_TABS = 12
@@ -642,9 +643,9 @@ const control = {
   network,
   rects: mockPageRects,
   reflow: mockReflowControl,
-  /** The personal site's data, as whoever maintains it reads and writes it (mock/site.ts). */
-  site: { read: mockReflowControl.read, put: mockReflowControl.put },
-  /** The jobs of the site's maintenance Goal and the record of browsed pages (mock/manage.ts). */
+  /** The Spider library, the garden Apps and HomeStation's sources, as whoever maintains them writes them (mock/spider.ts). */
+  site: mockSpiderControl,
+  /** The jobs of the sources' maintenance Goal and the record of browsed pages (mock/manage.ts). */
   manage: mockManageControl,
   page(agentId: string) {
     const tab = activeTab(groupOf(agentId, DEFAULT_GROUP))

@@ -24,6 +24,14 @@ export function formatTimeAgo(t: Translate, timestamp: number, now: number): str
   return t('homestation.time.days', '{{n}}d', { n: Math.floor(hours / 24) })
 }
 
+export function formatBytes(bytes: number, locale: string): string {
+  const one = { maximumFractionDigits: 1 }
+  if (bytes < 1024) return `${bytes.toLocaleString(locale)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toLocaleString(locale, one)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toLocaleString(locale, one)} MB`
+  return `${(bytes / 1024 ** 3).toLocaleString(locale, one)} GB`
+}
+
 export function formatDateTime(timestamp: number, locale: string): string {
   return new Date(timestamp).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }

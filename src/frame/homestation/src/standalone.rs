@@ -105,6 +105,9 @@ pub struct StandaloneConfig {
     pub default_feed: Option<String>,
     #[serde(default)]
     pub zone_feed_writers: Option<Vec<String>>,
+    /// Installed garden Apps by AppInstanceId (`<app>@<user>`): who may use them, their hosts.
+    #[serde(default)]
+    pub garden_apps: HashMap<String, crate::garden::StaticGardenApp>,
 }
 
 pub struct Standalone {
@@ -273,6 +276,7 @@ pub fn build(cfg: StandaloneConfig, data_dir: &Path, config_dir: Option<&Path>, 
     let auth = Arc::new(StaticTokens { tokens: cfg.tokens.clone(), hub: Some(hub.clone()) });
     let zone_feed = ZoneFeed::new(&db);
     let host = Host::new(host_cfg, directory, auth, registry, zone_feed, builder);
+    host.set_garden_apps(Arc::new(crate::garden::StaticGardenApps(cfg.garden_apps.clone())));
     let mut station = None;
     for user in &zone_users {
         let opened = host.open(user)?;

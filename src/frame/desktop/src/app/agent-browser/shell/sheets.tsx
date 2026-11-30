@@ -42,7 +42,7 @@ export function TabsSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** Settings: the desktop layout, the way to managing the personal site, and clearing the browser's sign-ins (with a confirmation). */
+/** Settings: the desktop layout, the way to the owner's reading, and clearing the browser's sign-ins (with a confirmation). */
 export function MenuSheet({ onClose }: { onClose: () => void }) {
   const store = useAgentBrowserStore()
   const site = useSiteController()
@@ -82,11 +82,11 @@ export function MenuSheet({ onClose }: { onClose: () => void }) {
         </li>
         <li><QualityItem /></li>
         <li>
-          <button type="button" className="ab-list-item" data-testid="ab-menu-manage" onClick={() => { onClose(); site.openManage('sources') }}>
+          <button type="button" className="ab-list-item" data-testid="ab-menu-manage" onClick={() => { onClose(); site.showReading() }}>
             <BookOpen size={18} aria-hidden />
             <span className="ab-list-text">
               <span className="ab-list-title">{t('agentBrowser.manage.title', 'Manage my reading')}</span>
-              <span className="ab-list-detail">{t('agentBrowser.menu.manageHint', 'The websites of your reading site, its maintenance, and what is recorded about your reading.')}</span>
+              <span className="ab-list-detail">{t('agentBrowser.menu.manageHintGardens', 'Your sources and gardens, their maintenance, and what is recorded about your reading.')}</span>
             </span>
           </button>
         </li>

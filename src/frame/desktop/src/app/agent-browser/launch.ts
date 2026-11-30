@@ -7,19 +7,17 @@ export const browserModes = ['home', 'page', 'chat'] as const
 export type BrowserMode = (typeof browserModes)[number]
 
 /** The parameters of a launch, in the order a link spells them after the Agent. */
-export const agentBrowserLaunchParams = ['mode', 'route', 'url', 'upgrade'] as const
+export const agentBrowserLaunchParams = ['mode', 'url', 'upgrade'] as const
 
 /**
  * Launch parameters of the Agent browser: whose browser (the Agent's AgentId or DID) and where it opens. Without an
- * Agent it opens the last one used, or asks when the user has several. `mode` is `home` when left out. `route` is a
- * page of the personal site (its query string: `s=<source>`, `a=<article>`, `e=<event>`). `url` is an address: in
- * `page` mode the browser opens it, in `home` the site's page for it shows. `upgrade` is the id of an upgrade request
- * of the site, shown with the source it is about.
+ * Agent it opens the last one used, or asks when the user has several. `mode` is `home` when left out. `url` is an
+ * address: in `page` mode the browser opens it, in `home` what the owner has for it shows (the page tidied for it, the
+ * source that collects it). `upgrade` is the id of an upgrade request of the sources' maintenance Goal.
  */
 export const agentBrowserLaunchSchema = z.object({
   agent: z.string().min(1).optional(),
   mode: z.enum(browserModes).optional(),
-  route: z.string().max(256).optional(),
   url: z.string().min(1).max(4096).optional(),
   upgrade: z.string().min(1).max(64).optional(),
 })
@@ -50,7 +48,7 @@ export function openAgentBrowserLink(link: string): boolean {
   return true
 }
 
-/** The launch of the Desktop link `?agent_browser=<agent>[&mode=<mode>][&route=…][&url=…][&upgrade=<id>]`, or null without one. */
+/** The launch of the Desktop link `?agent_browser=<agent>[&mode=<mode>][&url=…][&upgrade=<id>]`, or null without one. */
 export function agentBrowserLaunchFromParams(params: URLSearchParams): AgentBrowserLaunch | null {
   if (!params.has('agent_browser')) return null
   const parsed = agentBrowserLaunchSchema.safeParse({

@@ -108,7 +108,7 @@ export class AgentBrowserStore {
   private restartTimer = 0
   private noticeId = 0
   private pressedAt = -Infinity
-  /** Where the launch asked to open, until the personal site took it. */
+  /** Where the launch asked to open, until home took it. */
   private launch: AgentBrowserLaunch | null = null
   /** The address original page mode was entered for, until the screen is connected and takes it. */
   private pendingUrl: string | null = null
@@ -155,11 +155,11 @@ export class AgentBrowserStore {
     void this.start(this.launch ?? undefined)
   }
 
-  /** The page of the personal site a launch names (`route`, `url`, `upgrade`), once. */
-  takeLaunch(): Pick<AgentBrowserLaunch, 'route' | 'url' | 'upgrade'> {
+  /** What a launch names for home (`url`, `upgrade`), once. */
+  takeLaunch(): Pick<AgentBrowserLaunch, 'url' | 'upgrade'> {
     const launch = this.launch
     this.launch = null
-    return launch ? { route: launch.route, url: launch.url, upgrade: launch.upgrade } : {}
+    return launch ? { url: launch.url, upgrade: launch.upgrade } : {}
   }
 
   selectAgent(agentId: string) {

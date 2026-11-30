@@ -43,16 +43,14 @@ export function statusLabel(status: UserStatus | undefined): string {
 }
 
 export function reasonLabel(t: Translate, reading: ReadingEntry): string {
-  const ref = reading.reason.refs.find(entry => entry.kind !== 'intent') ?? reading.reason.refs[0]
-  const intent = reading.reason.refs.find(entry => entry.kind === 'intent')
-  const name = ref?.label ?? ''
+  const name = reading.reason.refs[0]?.label ?? ''
   switch (reading.reason.code) {
     case 'followed':
       return t('homestation.reason.followed', 'Because you follow {{name}}', { name })
     case 'friend':
       return t('homestation.reason.friend', 'From your friend {{name}}', { name })
     case 'subscription':
-      return intent ? t('homestation.reason.intent', 'Matches your subscription “{{name}}”', { name: intent.label }) : t('homestation.reason.subscription', 'From your subscription {{name}}', { name })
+      return t('homestation.reason.subscription', 'From your subscription {{name}}', { name })
     case 'collector':
       return t('homestation.reason.collector', 'Recommended by collector {{name}}', { name })
     case 'topic':

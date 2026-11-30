@@ -52,6 +52,25 @@ impl HostConfig {
 /// home stay closed.
 pub const RESTRICTED_STATION_METHODS: &[&str] = &["comments.list", "interact.comment"];
 
+/// What a zone Agent may call on its owner's station (params carry `home: <owner>`): the
+/// Spider's captures, the reading rules and the Inbox scan of the HomeStation Goal.
+pub const AGENT_FOR_OWNER_METHODS: &[&str] = &[
+    "capture.put",
+    "capture.held",
+    "rules.list",
+    "rules.put",
+    "rules.delete",
+    "rules.test",
+    "threads.list",
+    "threads.get",
+    "reading.list",
+    "sources.list",
+    "scan.pending",
+    "scan.put",
+    "relations.put",
+    "events.put",
+];
+
 /// Builds the station of one user (database under `users/<user>/`, contacts of that user).
 pub type StationBuilder = Box<dyn Fn(&ZoneUser) -> HsResult<Arc<Station>> + Send + Sync>;
 
@@ -164,6 +183,8 @@ pub struct Host {
     /// The DIDs served at the last refresh (sorted).
     known_dids: std::sync::Mutex<Vec<String>>,
     brand: std::sync::RwLock<ZoneBrand>,
+    /// Installations and availability of garden Apps (`garden.rs`).
+    garden_apps: std::sync::OnceLock<Arc<dyn crate::garden::GardenApps>>,
     me: Weak<Host>,
 }
 
@@ -183,7 +204,27 @@ impl Host {
         zone_feed: ZoneFeed,
         builder: StationBuilder,
     ) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { cfg, directory, auth, users, zone_feed, builder, stations: Default::default(), known_dids: Default::default(), brand: Default::default(), me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            cfg,
+            directory,
+            auth,
+            users,
+            zone_feed,
+            builder,
+            stations: Default::default(),
+            known_dids: Default::default(),
+            brand: Default::default(),
+            garden_apps: Default::default(),
+            me: me.clone(),
+        })
+    }
+
+    pub fn set_garden_apps(&self, apps: Arc<dyn crate::garden::GardenApps>) {
+        let _ = self.garden_apps.set(apps);
+    }
+
+    pub fn garden_apps(&self) -> Option<Arc<dyn crate::garden::GardenApps>> {
+        self.garden_apps.get().cloned()
     }
 
     pub fn set_zone_brand(&self, brand: ZoneBrand) {
@@ -457,6 +498,13 @@ impl Host {
         if caller.restricted && !RESTRICTED_STATION_METHODS.contains(&method) {
             return Err(denied(buckyos_api::DenyReason::SessionKindNotAllowed, method));
         }
+        if let Some(home) = params.get("home").and_then(Value::as_str) {
+            let owner = self.users.by_user(home).await;
+            if owner.as_ref().is_none_or(|o| o.did != caller.did) {
+                let station = self.agent_for_owner(caller, owner.filter(|o| !o.is_agent()), method).await?;
+                return station.dispatch(caller, method, params).await;
+            }
+        }
         let station = self
             .station_for_caller(caller)
             .await?
@@ -480,6 +528,24 @@ impl Host {
                 Ok(result)
             }
         }
+    }
+
+    /// The owner's station when the caller is a zone Agent of that owner with `read_write`
+    /// and the method is one an Agent may call for its owner.
+    async fn agent_for_owner(&self, caller: &Caller, owner: Option<ZoneUser>, method: &str) -> HsResult<Arc<Station>> {
+        let not_allowed = |why: &str| HsError::Forbidden(format!("homestation.agentNotAllowed: {why}"));
+        let owner = owner.ok_or_else(|| not_allowed("no such home"))?;
+        let agent = self.users.by_did_fresh(&caller.did).await.and_then(|u| u.agent).ok_or_else(|| not_allowed("the caller is not an Agent of this zone"))?;
+        if agent.owner_did != owner.did {
+            return Err(not_allowed("the Agent belongs to another user"));
+        }
+        if agent.permission_mode != buckyos_api::AgentPermissionMode::ReadWrite {
+            return Err(not_allowed("the Agent is read-only"));
+        }
+        if !AGENT_FOR_OWNER_METHODS.contains(&method) {
+            return Err(not_allowed(&format!("{method} is not open to Agents")));
+        }
+        self.station(&owner.user).await?.ok_or_else(|| not_allowed("no such home"))
     }
 
     async fn home_info(&self, station: &Station) -> Value {

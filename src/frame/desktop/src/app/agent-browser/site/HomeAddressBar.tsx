@@ -2,26 +2,22 @@ import { ArrowLeft, RotateCw } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { displayUrl, toNavigableUrl } from '../shell/address'
-import { currentSource } from './controller'
 import { useSite, useSiteController } from './useSite'
 
 /**
- * The address bar of home mode. It shows where what is being read comes from (the article's or the source's own
- * address; nothing at the site's front page), goes back through the pages read here, and reads the page again. An
- * address entered here shows what the owner has for it — its page of the site, the page tidied for it — and is the
- * browser's otherwise: original page mode opens it.
+ * The address bar of home mode. It shows where a tidied page comes from (nothing at the reading), goes back through
+ * the pages read here, and reads what is shown again. An address entered here shows what the owner has for it — the
+ * page tidied for it, the source that collects it — and is the browser's otherwise: original page mode opens it.
  */
 export function HomeAddressBar() {
   const site = useSiteController()
   const { t } = useI18n()
   const place = useSite((snapshot) => snapshot.place)
   const canGoBack = useSite((snapshot) => snapshot.canGoBack)
-  const article = useSite((snapshot) => snapshot.article)
-  const source = useSite(currentSource)
   const inputRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<string | null>(null)
   const tidied = place.kind === 'page'
-  const url = tidied ? place.url : article?.url ?? source?.home_url ?? ''
+  const url = tidied ? place.url : ''
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault()

@@ -182,6 +182,7 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 | `agent.profile.get` / `agent.profile.set` | `{display_name, avatar, bio}`，显示名称回退为 Agent 用户名 |
 | `agent.delete` | 先删身份记录，再刷新 RBAC、通知 msg-center、卸载构造 App，最后释放名字 |
 | `agent.set_msg_tunnel` / `agent.remove_msg_tunnel` | 读写 `settings.msg_tunnels`（本期最多一个 Telegram Bot） |
+| `user.main_agent.get` / `user.main_agent.set` | 用户的主 Agent（HomeStation Goal 在它里面，[Agent State Protocol](../opendan/protocol/Agent%20State%20Protocol.md) §9.7）。`get {user_id?}` → `{agent_id, did, explicit}`：本人、Admin、这个用户自己的 Agent（App 会话，只读、只能读它主人的）可以调；`set {user_id?, agent_id}` 只有本人或 Admin，`agent_id` 须是这个用户的 Agent，`null` 回到缺省，返回同 `get`。选择存在 `users/{uid}/main_agent`（`{agent_id}`）；没有选择或选的那个已删除、创建失败时，取 `install_record.created_at` 最早的 Agent（同时创建的按 `agent_id`），都没有时三项为 `null` / `false`。删除或创建失败的 Agent 不算 |
 
 无论是否配置 Telegram，进入 `ready` 前都完成 msg-center 的 Owner 与 Agent 联系人同步，确保创建完成后第一条消息能进入 Agent 的收件箱。已绑定 Telegram 时沿用 `tunnel` 步骤完成的同步，其余情况在 `start` 步骤同步；后者失败时创建状态为 `failed`，`last_error.code = msg_center_reload_failed` 且可重试。恢复服务后调用 `agent.create.retry` 从失败步骤继续，保留已安装实例与 Agent 身份。
 
@@ -395,6 +396,7 @@ verify-hub 通过 `resource.share.verify_grant {invite_id,did}` 核对已接受�
 | 实体 | 路径 | 写入方式 |
 |---|---|---|
 | User | `users/{uid}/settings` · `users/{uid}/doc` · `users/{uid}/key` · `users/{uid}/profile` | `exec_tx` 原子四写 |
+| 主 Agent | `users/{uid}/main_agent`（`{agent_id}`） | `user.main_agent.set` 单次写；`null` 删掉 |
 | User Invite | `services/control_panel/user_invites/{invite_id}` | `exec_tx`（可含目标用户 settings） |
 | Agent（身份） | `agents/{id}/doc` · `agents/{id}/settings` · `agents/{id}/key` | `exec_tx` 原子三写 |
 | App / Agent（服务） | `users/{uid}/apps\|agents/{app_id}/spec` | 单次原子 `set` |

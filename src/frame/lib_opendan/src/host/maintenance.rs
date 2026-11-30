@@ -6,18 +6,31 @@
 //! starts — the Goal may rewrite its own, a package upgrade replaces it only
 //! while the Goal still runs the package's.
 //!
+//! The HomeStation Goal (`homestation`, notepads/spider-garden-split-todo.md
+//! K16) is built in the same way, only in the owner's main Agent: its check
+//! (`goal_checks/homestation.ts`) and its scan job (`goal_jobs/hs_scan/`) come
+//! with the package and are synced like the check above.
+//!
 //! The script asks Memory through [`memory_status`] (the check's
 //! `memory.status` call); purely mechanical work of the consolidation
 //! (unfinished receipts, the sweep, cleanup retries) is driven by the host at
 //! every scheduled slot without a model.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::error::Result;
+use async_trait::async_trait;
+use serde::Deserialize;
+
+use crate::error::{OpenDanError, Result};
+use crate::goal_jobs::{read_program_dir, GoalJob, JobFiles, JobPut};
 use crate::memory::{Memory, MemoryConfig, MemoryError, PendingWork};
 use crate::protocol::*;
-use crate::state::{GoalCaller, GoalCheckChange, GoalCreate, GoalRestart, GoalRevise, GoalStatusChange, GoalStore};
+use crate::skills::SkillFile;
+use crate::state::{
+    GoalCaller, GoalCheckChange, GoalCreate, GoalReopen, GoalRestart, GoalRevise, GoalStatusChange, GoalStore,
+};
 
 /// Check timetable of the self improvement Goal (30 minutes).
 pub const SELF_IMPROVE_SLOT_SECS: u64 = 1800;
@@ -172,6 +185,226 @@ pub async fn seed_self_improve(goals: &dyn GoalStore, agent_did: &str, agent_roo
     Ok(goal)
 }
 
+/// Check timetable of the HomeStation Goal (30 minutes; its scan job runs on its own).
+pub const HOMESTATION_SLOT_SECS: u64 = 1800;
+/// Its package check script (relative to the AgentRoot).
+pub const HOMESTATION_CHECK: &str = "goal_checks/homestation.ts";
+/// Its package jobs (`goal_jobs/<name>/job.json` and the program beside it).
+pub const HOMESTATION_JOBS: [&str; 1] = ["goal_jobs/hs_scan"];
+/// Goal skills it starts with: one per duty, and how it keeps itself cheap.
+pub const HOMESTATION_SKILLS: [&str; 2] = ["inbox_scan", "goal_upkeep"];
+/// How the HomeStation Goal of an agent that is not its owner's main Agent is archived.
+pub const NOT_MAIN_AGENT: &str = "this agent is not its owner's main agent";
+
+/// The seeded definition of the HomeStation Goal: the owner's Inbox scanned into reading lists.
+pub fn homestation_create(owner: &str) -> GoalCreate {
+    GoalCreate {
+        key: Some(BUILTIN_HOMESTATION_KEY.to_string()),
+        title: Some("HomeStation".to_string()),
+        objective: "Keep the owner's HomeStation Inbox sorted into the reading lists the owner's rules ask for. Duties, each with a goal skill of its own that is read before the duty is worked on: `scan` (skill inbox_scan: the job hs-scan has the model judge, in batches, the objects a rule wants judged and relate new objects to each other and to events; you tune that scan). The reason of an activation names the duty that needs you: work on that one only.".to_string(),
+        scope: GoalScope::default(),
+        lifecycle: GoalLifecycle::Maintain,
+        achieved_when: None,
+        healthy_state: Some("Every object a scanning rule's conditions match has that rule's verdict within a day; the scan's backlog stays below what one day of its limit clears; verdicts, relations and events are seldom wrong (the owner rarely removes an item from a list, few objects are related to the wrong event); no rule's conditions match far more than it admits.".to_string()),
+        distance_evaluation: "From the runs of hs-scan: pending, scanned, hits, relations, events, tokens, failures in a row; per rule, how many matched its conditions against how many it admitted; items the owner removed from a Thread since the last look.".to_string(),
+        constraints: vec![
+            "Goal reasoning is used only to tune the scan: the rules' conditions and criteria (HomeStation `rules.*`), the scan job's prompt and limits, this Goal's check. Objects are judged by the job hs-scan, never one by one in an activation.".to_string(),
+            "The scan job batches model calls (at most 30 objects a request) within its daily limit and this Goal's budget; a backlog waits for the next day rather than spending more.".to_string(),
+            "Gardens are never touched: their code, versions, source grants and access belong to the owner, who changes them through a Work. A suggestion about a garden goes to the owner as a notification.".to_string(),
+        ],
+        initial_skills: HOMESTATION_SKILLS
+            .iter()
+            .map(|name| GoalSkill { name: name.to_string(), reference: Some(SkillKind::Goal.manual(name)), version: None, note: None })
+            .collect(),
+        beneficiaries: Vec::new(),
+        budget: GoalBudget {
+            activation: ActivationBudget { max_total_tokens: Some(300_000), max_runs: Some(6), max_wall_secs: None },
+            period: PeriodBudget { window_secs: Some(86_400), max_total_tokens: Some(2_000_000), max_activations: Some(24), max_works: None },
+        },
+        schedule: GoalScheduleSpec { every_secs: Some(HOMESTATION_SLOT_SECS), ..Default::default() },
+        behavior: None,
+        owner: Some(owner.to_string()),
+        extensions: [(OPENDAN_EXTENSION.to_string(), OpendanGoalExtension::homestation().to_value())].into_iter().collect(),
+        check_script: None,
+        check_package: None,
+    }
+}
+
+/// `goal_jobs/<name>/job.json` of the agent package: the job it installs; `command` as in `goal job put` (`{dir}` is
+/// the installed version). The whole directory, `job.json` included, is the program.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageJob {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub every_secs: Option<u64>,
+    #[serde(default)]
+    pub cron: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+/// `sha256` of a program directory (its paths, contents and executable bits).
+pub fn program_digest(files: &BTreeMap<String, SkillFile>, executable: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (path, file) in files {
+        let exec = if executable.contains(path) { "x" } else { "-" };
+        h.update(format!("{path}\0{exec}\0{}\n", file.content).as_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+/// Install the package job at `rel` (a directory of the AgentRoot) into a built-in Goal: when the Goal has no such
+/// job, or the host installed the one it runs and the package's differs from it. One the agent or a conversation
+/// changed (`updated_by` is not the host's `owner`) is kept. `None`: nothing installed (no package job, or kept).
+pub async fn sync_package_job(
+    goals: &dyn GoalStore,
+    goal: &GoalDefinition,
+    agent_root: Option<&Path>,
+    rel: &str,
+    caller: &GoalCaller,
+) -> Result<Option<GoalJob>> {
+    let Some(root) = agent_root else {
+        return Ok(None);
+    };
+    let dir = root.join(rel);
+    let spec_path = dir.join("job.json");
+    let text = match std::fs::read_to_string(&spec_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(OpenDanError::io(&spec_path, e)),
+    };
+    let spec: PackageJob = serde_json::from_str(&text)
+        .map_err(|e| OpenDanError::InvalidArgument(format!("{rel}/job.json: {e}")))?;
+    let (files, executable) = read_program_dir(&dir)?;
+    let digest = program_digest(&files, &executable);
+    if let Some(current) = goals.jobs(&goal.goal_id).await?.into_iter().find(|v| v.job.job_id == spec.id) {
+        if current.job.updated_by != "owner" {
+            return Ok(None);
+        }
+        let installed = JobFiles::of(root, &goal.goal_id).version_dir(&spec.id, current.job.version);
+        if read_program_dir(&installed).is_ok_and(|(f, x)| program_digest(&f, &x) == digest) {
+            return Ok(None);
+        }
+    }
+    let put = JobPut {
+        job_id: spec.id,
+        title: spec.title,
+        command: spec.command,
+        every_secs: spec.every_secs,
+        cron: spec.cron,
+        timezone: spec.timezone,
+        timeout_secs: spec.timeout_secs,
+        files,
+        executable,
+    };
+    goals.job_put(&goal.goal_id, &put, caller).await.map(Some)
+}
+
+/// Seed the HomeStation Goal in the owner's main Agent: the deterministic key makes a repeat return the same Goal; one
+/// this host archived because the agent was not the main Agent is reopened, one the owner archived or paused stays.
+/// It gets the package's check script and jobs; a package without them leaves it without (logged).
+pub async fn seed_homestation(goals: &dyn GoalStore, agent_did: &str, agent_root: Option<&Path>) -> Result<GoalDefinition> {
+    let caller = GoalCaller::owner(agent_did);
+    let policy = homestation_create(agent_did);
+    let existing = goals.list().await?.into_iter().find(|g| g.is_builtin(BUILTIN_HOMESTATION));
+    let mut goal = match existing {
+        Some(g) => g,
+        None => goals.create(&policy, &caller).await?,
+    };
+    if retired_by_host(&goal, agent_did) {
+        let reopen = GoalReopen { reason: "this agent is its owner's main agent again".into(), fresh_state: false };
+        goal = goals.reopen(&goal.goal_id, &reopen, &caller).await?;
+    }
+    if !goal.status.is_live() {
+        return Ok(goal);
+    }
+    goal = sync_package_check(goals, goal, agent_root, HOMESTATION_CHECK, None, &caller).await?;
+    if goal.opendan().unwrap_or_default().policy_version < HOMESTATION_POLICY_VERSION {
+        let mut ext = goal.extensions.clone();
+        ext.extend(policy.extensions.clone());
+        goal = goals
+            .revise(
+                &goal.goal_id,
+                &GoalRevise {
+                    expected_revision: goal.revision,
+                    reason: Some(format!("HomeStation policy {HOMESTATION_POLICY_VERSION}")),
+                    title: policy.title.clone(),
+                    objective: Some(policy.objective.clone()),
+                    healthy_state: policy.healthy_state.clone(),
+                    distance_evaluation: Some(policy.distance_evaluation.clone()),
+                    constraints: Some(policy.constraints.clone()),
+                    initial_skills: Some(policy.initial_skills.clone()),
+                    extensions: Some(ext),
+                    ..Default::default()
+                },
+                &caller,
+            )
+            .await?;
+    }
+    for rel in HOMESTATION_JOBS {
+        match sync_package_job(goals, &goal, agent_root, rel, &caller).await {
+            Ok(Some(job)) => log::info!("goals: {}: package job {} version {}", goal.goal_id, job.job_id, job.version),
+            Ok(None) => {}
+            Err(e) => log::warn!("goals: {}: package job {rel} not installed: {e}", goal.goal_id),
+        }
+    }
+    Ok(goal)
+}
+
+fn retired_by_host(goal: &GoalDefinition, agent_did: &str) -> bool {
+    goal.status == GoalStatus::Archived
+        && goal.status_by.as_deref() == Some(agent_did)
+        && goal.status_reason.as_deref().is_some_and(|r| r.starts_with(NOT_MAIN_AGENT))
+}
+
+/// An agent that is not its owner's main Agent archives its live HomeStation Goal, saying which one is (`main`).
+pub async fn retire_homestation(goals: &dyn GoalStore, agent_did: &str, main: Option<&str>) -> Result<Option<GoalDefinition>> {
+    let Some(goal) = goals.list().await?.into_iter().find(|g| g.is_builtin(BUILTIN_HOMESTATION) && g.status.is_live()) else {
+        return Ok(None);
+    };
+    let reason = match main {
+        Some(m) => format!("{NOT_MAIN_AGENT}: the main agent is {m}"),
+        None => format!("{NOT_MAIN_AGENT}: the owner has none"),
+    };
+    let change = GoalStatusChange { status: GoalStatus::Archived, reason: Some(reason), evidence: None };
+    goals.set_status(&goal.goal_id, &change, &GoalCaller::owner(agent_did)).await.map(Some)
+}
+
+/// Who the owner's main Agent is (control-panel `user.main_agent.get`).
+#[async_trait]
+pub trait MainAgentSource: Send + Sync {
+    async fn main_agent(&self) -> std::result::Result<buckyos_api::MainAgentView, String>;
+}
+
+/// The Zone's answer, asked as the agent's own service (it reads its owner's).
+pub struct ZoneMainAgent;
+
+#[async_trait]
+impl MainAgentSource for ZoneMainAgent {
+    async fn main_agent(&self) -> std::result::Result<buckyos_api::MainAgentView, String> {
+        let ask = async {
+            let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?;
+            let client = runtime
+                .get_zone_service_krpc_client(buckyos_api::CONTROL_PANEL_SERVICE_NAME)
+                .await
+                .map_err(|e| e.to_string())?;
+            client.call(buckyos_api::USER_MAIN_AGENT_GET, serde_json::json!({})).await.map_err(|e| e.to_string())
+        };
+        // The Goal tick waits for it.
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), ask)
+            .await
+            .map_err(|_| "control-panel did not answer in 20 s".to_string())??;
+        serde_json::from_value(answer).map_err(|e| format!("{}: {e}", buckyos_api::USER_MAIN_AGENT_GET))
+    }
+}
+
 async fn probe<T: Send + 'static>(
     f: impl FnOnce() -> std::result::Result<T, MemoryError> + Send + 'static,
 ) -> std::result::Result<T, MemoryError> {
@@ -217,4 +450,47 @@ pub async fn memory_status(agent_root: &Path, full: bool) -> std::result::Result
 /// The Memory component of the agent at `agent_root`.
 pub fn memory_of(agent_root: &std::path::Path) -> Arc<Memory> {
     Arc::new(Memory::open(agent_root, MemoryConfig::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_homestation_goal_is_built_in_and_scans_only() {
+        let g = homestation_create("did:bns:jarvis.alice");
+        assert_eq!(g.key.as_deref(), Some(BUILTIN_HOMESTATION_KEY));
+        let ext: OpendanGoalExtension = serde_json::from_value(g.extensions[OPENDAN_EXTENSION].clone()).unwrap();
+        assert!(ext.is_builtin(BUILTIN_HOMESTATION) && ext.policy_version == HOMESTATION_POLICY_VERSION);
+        assert!(ext.capabilities.is_empty() && !ext.records_perception);
+        let skills: Vec<&str> = g.initial_skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(skills, vec!["inbox_scan", "goal_upkeep"]);
+        assert!(g.objective.contains("`scan`") && g.healthy_state.is_some());
+        let rules = g.constraints.join("\n");
+        for must in ["only to tune the scan", "batches model calls", "Gardens are never touched"] {
+            assert!(rules.contains(must), "{must}");
+        }
+        assert_eq!(g.budget.period.max_total_tokens, Some(2_000_000));
+    }
+
+    #[test]
+    fn a_package_job_names_what_a_job_has() {
+        let job: PackageJob = serde_json::from_str(
+            r#"{ "id": "hs-scan", "title": "Inbox scan", "command": ["deno", "run", "{dir}/main.ts"], "every_secs": 600, "timeout_secs": 300 }"#,
+        )
+        .unwrap();
+        assert_eq!((job.id.as_str(), job.every_secs, job.timeout_secs), ("hs-scan", Some(600), Some(300)));
+        assert!(serde_json::from_str::<PackageJob>(r#"{ "id": "x", "command": ["x"], "every": 600 }"#).is_err());
+    }
+
+    #[test]
+    fn the_program_digest_sees_contents_paths_and_executable_bits() {
+        let files = |body: &str| -> BTreeMap<String, SkillFile> {
+            [("job.json".to_string(), SkillFile::of(b"{}")), ("run.sh".to_string(), SkillFile::of(body.as_bytes()))].into_iter().collect()
+        };
+        let base = program_digest(&files("a"), &[]);
+        assert_eq!(base, program_digest(&files("a"), &[]));
+        assert_ne!(base, program_digest(&files("b"), &[]));
+        assert_ne!(base, program_digest(&files("a"), &["run.sh".to_string()]));
+    }
 }

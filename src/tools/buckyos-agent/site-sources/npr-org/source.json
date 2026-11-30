@@ -1,0 +1,14 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "npr-org",
+  "title": "NPR News",
+  "home_url": "https://www.npr.org/sections/news/",
+  "match": [{ "host": "www.npr.org" }],
+  "lang": "en",
+  "kind": "news",
+  "needs": "http",
+  "every_secs": 1800,
+  "max_new": 10,
+  "keep_days": 30,
+  "comments": 0
+}

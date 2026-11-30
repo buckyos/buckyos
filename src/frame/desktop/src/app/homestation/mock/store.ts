@@ -27,12 +27,15 @@ import type {
   PublishedKindFilter,
   PublishedPage,
   PublishTask,
+  QuoteShareInput,
   ReaderIdentity,
   ReadingEntry,
   ReadingPage,
   ReadingQuery,
   ResourceState,
+  RuleDraft,
   SavedItem,
+  ShareTarget,
   SourceResolution,
   SourceView,
   StatsViewKey,
@@ -47,7 +50,8 @@ import { EMPTY_PERSONAL } from '../datamodel/types'
 import type { AttachmentInput, EditInput, PublishInput } from '../datamodel/inputs'
 import { commentTarget, type CommentType, type Did, type EntryUrl, type FeedContent, type FeedObject, type ObjId } from '../protocol/feed'
 import type { CommentList, CommentTypeFilter, EntryDebugView, HomeStationStore, LinkPreviewResult, StoreDomain, TagOverride } from '../store/types'
-import { feedEntry, fid, oid, OWNER_DID, reactionEntry, seedDatabase, userOf, zoneOf, type MockDb, type StoredEntry } from './data'
+import { feedEntry, fid, oid, OWNER_DID, reactionEntry, seedDatabase, userOf, zoneOf, type StoredEntry } from './data'
+import { createThreadMock } from './threads'
 import { registerNetworkMockHost } from '../../../components/network/mock/hosts'
 
 export interface StoreScenario {
@@ -56,6 +60,10 @@ export interface StoreScenario {
   publishFail: boolean
   /** The user hasn't accepted the publishing agreement yet (L2). */
   termsPending?: boolean
+  /** No AI Thread yet: Spider objects just arrived (the wizard starts from recommended topics). */
+  noThreads?: boolean
+  /** The user has no Agent: Threads match keywords only (K8 `keyword_only`). */
+  keywordOnly?: boolean
 }
 
 const PAGE_SIZE = 8
@@ -76,14 +84,15 @@ function sleep(ms: number) {
 
 export function parseScenario(search: string): StoreScenario {
   const values = new URLSearchParams(search).getAll('scenario').flatMap(value => value.split(','))
-  return { empty: values.includes('empty'), error: values.includes('error'), publishFail: values.includes('publish-fail'), termsPending: values.includes('terms') }
+  return { empty: values.includes('empty'), error: values.includes('error'), publishFail: values.includes('publish-fail'), termsPending: values.includes('terms'), noThreads: values.includes('no-threads'), keywordOnly: values.includes('keyword-only') }
 }
 
 let storeCounter = 0
 
 export function createHomeStationStore(scenario: StoreScenario = { empty: false, error: false, publishFail: false }): HomeStationStore {
   const startedAt = Date.now()
-  const db: MockDb = seedDatabase(startedAt, { empty: scenario.empty })
+  const db = seedDatabase(startedAt, { empty: scenario.empty })
+  const threadMock = createThreadMock(db, { keywordOnly: !!scenario.keywordOnly, seedThread: !scenario.empty && !scenario.noThreads })
   const id = `hs-${++storeCounter}`
   registerNetworkMockHost({
     people: () => [...db.identities.values()]
@@ -96,7 +105,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
   const listeners = new Set<() => void>()
   const domainListeners = new Set<{ domains: StoreDomain[]; listener: () => void }>()
   const failedOnce = new Set<string>()
-  const taskInputs = new Map<string, { input: PublishInput; shareOf?: ObjId; scheduledAt?: number }>()
+  const taskInputs = new Map<string, { input: PublishInput; shareOf?: ObjId; full?: boolean; scheduledAt?: number }>()
   const captureShares = new Map<ObjId, ObjId>()
   // Entries the owner listed in the zone feed (§4.6).
   const zoneListed = new Set<EntryUrl>()
@@ -632,8 +641,12 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     const input = stored.input
     let object: FeedObject
     if (stored.shareOf) {
+      // A quote-share (K11): the user's words and a card of the capture; its full text only when asked for.
       const capture = db.objects.get(stored.shareOf)!.object
-      object = { kind: 'post', publisher: db.owner, iat: Math.floor(now() / 1000), content: capture.content, ...(capture.wraps ? { wraps: capture.wraps } : {}), ...(capture.link ? { link: capture.link } : {}), source: capture.source, tags: capture.tags }
+      const full = !!stored.full && !!capture.wraps
+      const summary = capture.content?.summary && capture.content.summary.length > 200 ? `${capture.content.summary.slice(0, 199)}…` : capture.content?.summary
+      const content: FeedContent = { type: full && capture.content?.type === 'article' ? 'article' : 'link', text: input.text, title: capture.content?.title, ...(summary ? { summary } : {}), ...(capture.content?.cover ? { cover: capture.content.cover } : {}) }
+      object = { kind: 'post', publisher: db.owner, iat: Math.floor(now() / 1000), content, ...(full ? { wraps: capture.wraps } : {}), link: capture.link ?? capture.source?.original_url, source: capture.source, ...(capture.tags ? { tags: capture.tags } : {}) }
     } else {
       object = { kind: 'post', publisher: db.owner, iat: Math.floor(now() / 1000), ...contentFromInput(input) }
     }
@@ -654,10 +667,10 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     return { ...task }
   }
 
-  function startTask(key: string, input: PublishInput, shareOf?: ObjId, scheduledAt?: number): Promise<PublishTask> {
+  function startTask(key: string, input: PublishInput, shareOf?: ObjId, scheduledAt?: number, full?: boolean): Promise<PublishTask> {
     const existing = db.tasks.get(key)
     if (existing && existing.stage !== 'failed') return Promise.resolve({ ...existing })
-    taskInputs.set(key, { input, shareOf, scheduledAt })
+    taskInputs.set(key, { input, shareOf, full, scheduledAt })
     if (!existing) db.tasks.set(key, { key, stage: 'uploading', createdAt: now() })
     return runPublish(key)
   }
@@ -804,6 +817,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
         lastFetchAt: db.lastFetchAt,
         sources: db.sources.length,
         failingSources: db.sources.filter(source => source.lastError && !source.paused).length,
+        spider: db.inbox.length,
       }
     },
     peekHiddenSummary() {
@@ -1181,7 +1195,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     retryPublish(key: string): Promise<PublishTask> {
       const stored = taskInputs.get(key)
       if (!stored) return Promise.reject(new Error('unknown_task'))
-      return startTask(key, stored.input, stored.shareOf)
+      return startTask(key, stored.input, stored.shareOf, undefined, stored.full)
     },
 
     async retryDelivery(entryUrl: EntryUrl): Promise<void> {
@@ -1239,8 +1253,17 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       emit('published', 'profile')
     },
 
-    shareCapture(objId: ObjId): Promise<PublishTask> {
-      return startTask(`share-${objId}`, { text: '', attachments: [], link: null, audience: db.settings.defaultAudience }, objId)
+    async shareTarget(captureId: ObjId): Promise<ShareTarget> {
+      await delay()
+      const capture = db.objects.get(captureId)?.object
+      if (!capture?.wraps) return { full_allowed: false, full_bytes: 0 }
+      const media = [capture.content?.cover, ...(capture.content?.media ?? []).map(part => part.object)].filter((objId): objId is ObjId => !!objId)
+      return { full_allowed: true, full_bytes: [capture.wraps, ...media].reduce((sum, objId) => sum + (db.files.get(objId)?.size ?? 0), 0) }
+    },
+
+    shareCapture(captureId: ObjId, { text, full, audience }: QuoteShareInput): Promise<PublishTask> {
+      if (!text.trim()) return Promise.reject(new Error('homestation.validation.commentEmpty'))
+      return startTask(`share-${captureId}`, { text: text.trim(), attachments: [], link: null, audience }, captureId, undefined, full)
     },
 
     async uploadAttachment(selected: File | readonly File[], kind: AttachmentInput['kind'], options?: UploadOptions): Promise<ObjId> {
@@ -1265,7 +1288,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       return { title: words ? words.charAt(0).toUpperCase() + words.slice(1) : host, summary: host, cover }
     },
 
-    async resolveSourceInput(kind: 'follow' | 'url' | 'natural', text: string): Promise<SourceResolution> {
+    async resolveSourceInput(kind: SourceResolution['inputKind'], text: string): Promise<SourceResolution> {
       await delay()
       const query = text.trim()
       if (kind === 'follow') {
@@ -1286,29 +1309,12 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
           : { id: `src-${host}`, name: host, kind: isFeed ? 'rss' : 'website', url: query, basis: [], notify: 'unsupported', paused: false, credibility: known ? 'known_site' : 'unknown', updateMode: isFeed ? 'RSS poll every 30 min' : 'Spider crawl every hour' }
         return { inputKind: kind, input: query, candidates: [existingSource(candidate.did ?? '') ?? candidate], notifyHint: candidate.notify }
       }
-      const words = query.toLowerCase()
-      const mapped: SourceView[] = words.includes('second') || words.includes('二手') || words.includes('used')
-        ? [
-            { id: `src-nl-${runtimeCounter}-craigslist`, name: 'Craigslist SF · for sale', kind: 'website', url: 'https://sfbay.craigslist.org/search/sss', basis: [], notify: 'unsupported', paused: false, credibility: 'known_site', updateMode: 'Agent-maintained crawl' },
-            { id: `src-nl-${runtimeCounter}-nextdoor`, name: 'Nextdoor · Free & for sale', kind: 'channel', url: 'https://nextdoor.com', basis: [], notify: 'unsupported', paused: false, credibility: 'unknown', updateMode: 'Agent-maintained crawl' },
-          ]
-        : [
-            { id: `src-nl-${runtimeCounter}-news`, name: `News search · ${query.slice(0, 32)}`, kind: 'rss', url: `https://news.example/search?q=${encodeURIComponent(query)}`, basis: [], notify: 'unsupported', paused: false, credibility: 'unknown', updateMode: 'Agent-maintained search' },
-            { id: `src-nl-${runtimeCounter}-social`, name: `Public posts · ${query.slice(0, 32)}`, kind: 'channel', basis: [], notify: 'unsupported', paused: false, credibility: 'unknown', updateMode: 'Agent-maintained crawl' },
-            { id: `src-nl-${runtimeCounter}-hs`, name: 'HomeStation collectors · Open Index', kind: 'website', url: 'https://open-index.example', basis: [], notify: 'unsupported', paused: false, credibility: 'known_site', updateMode: 'Collector query' },
-          ]
-      runtimeCounter += 1
-      return { inputKind: kind, input: query, candidates: mapped, notifyHint: 'unsupported', intentText: query }
+      throw new Error('homestation.validation.sourceEmpty')
     },
 
     async follow(resolution: SourceResolution): Promise<SourceView[]> {
       await delay()
       const added: SourceView[] = []
-      let intentId: string | undefined
-      if (resolution.inputKind === 'natural') {
-        intentId = `intent-${db.intents.length + 1}-${runtimeCounter}`
-        db.intents.push({ id: intentId, text: resolution.intentText ?? resolution.input, sourceIds: resolution.candidates.map(candidate => candidate.id), status: 'mapping', updatedAt: now() })
-      }
       for (const candidate of resolution.candidates) {
         const existing = db.sources.find(source => source.id === candidate.id || (!!candidate.did && source.did === candidate.did))
         if (existing) {
@@ -1316,7 +1322,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
           added.push(existing)
           continue
         }
-        const source: SourceView = { ...candidate, basis: ['active'], notify: candidate.kind === 'person' ? 'pending' : 'unsupported', intentId }
+        const source: SourceView = { ...candidate, basis: ['active'], notify: candidate.kind === 'person' ? 'pending' : 'unsupported' }
         db.sources.push(source)
         added.push(source)
       }
@@ -1324,8 +1330,6 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       window.setTimeout(() => {
         for (const source of added) if (source.notify === 'pending') source.notify = 'acknowledged'
         for (const source of added) if (!source.lastSuccessAt) source.lastSuccessAt = Date.now()
-        const intent = intentId ? db.intents.find(entry => entry.id === intentId) : undefined
-        if (intent) intent.status = 'collecting'
         emit('sources')
       }, 1200)
       return added
@@ -1341,8 +1345,6 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
         return 'friend_basis'
       }
       db.sources = db.sources.filter(entry => entry.id !== sourceId)
-      for (const intent of db.intents) intent.sourceIds = intent.sourceIds.filter(id => id !== sourceId)
-      db.intents = db.intents.filter(intent => intent.sourceIds.length > 0)
       emit('sources', 'candidates')
       return 'removed'
     },
@@ -1354,9 +1356,51 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       emit('sources')
     },
 
-    async listSources(): Promise<{ sources: SourceView[]; intents: MockDb['intents'] }> {
+    async listSources(): Promise<{ sources: SourceView[] }> {
       await delay()
-      return { sources: db.sources.map(source => ({ ...source })), intents: db.intents.map(intent => ({ ...intent })) }
+      return { sources: db.sources.map(source => ({ ...source })) }
+    },
+
+    listThreads: () => guarded('threads', () => threadMock.listThreads()),
+    getThread: (threadId: string) => guarded('thread', () => threadMock.getThread(threadId)),
+    async listThread(threadId: string, cursor?: string | null) {
+      return guarded('thread-items', () => threadMock.listThread(threadId, cursor))
+    },
+    recommendedTopics: () => guarded('recommended', () => threadMock.recommendedTopics()),
+    async draftThread(input: ({ query: string } | { topic: string }) & { lang?: string }) {
+      await delay()
+      return threadMock.draftThread(input)
+    },
+    async testRule(rule: RuleDraft) {
+      await sleep(150)
+      return threadMock.testRule(rule)
+    },
+    async createThread(input: { query: string; name?: string; rule: RuleDraft }) {
+      await delay()
+      const result = await threadMock.createThread(input)
+      emit('threads')
+      return result
+    },
+    async updateThread(threadId: string, patch: { name?: string; query?: string }) {
+      await delay()
+      await threadMock.updateThread(threadId, patch)
+      emit('threads')
+    },
+    async putRule(rule: RuleDraft & { list: string }) {
+      await delay()
+      const result = await threadMock.putRule(rule)
+      emit('threads')
+      return result
+    },
+    async deleteThread(threadId: string) {
+      await delay()
+      await threadMock.deleteThread(threadId)
+      emit('threads')
+    },
+    async removeThreadItem(threadId: string, objId: ObjId) {
+      await threadMock.removeThreadItem(threadId, objId)
+      emit('threads')
+      await delay()
     },
 
     async setMuteRule(rule: MuteRule, on: boolean): Promise<void> {

@@ -9,7 +9,7 @@ commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 
 - `static-web`: gateway serves built files at the App's web host. Use the browser SDK for user identity and storage.
 - `script`: package Python (`main.py`, uv dependencies) or TypeScript (`main.ts`, Deno) with `buckyos_script.json` naming the entry. Listen on `0.0.0.0:$BUCKYOS_SERVICE_PORT`. Declare the service endpoint.
-- `docker`: build the image on a host with Docker, match its architecture to the node and declare the service endpoint. Desktop Lite supports user-installed static web Apps only.
+- `docker`: build the image on a host with Docker, match its architecture to the node and declare the service endpoint. Desktop Lite has no containers: users add static web Apps and their own Deno `script` Apps only — AppDoc `owner` must be the installing user's own DID (`users/<id>/doc`), the entry `.ts`/`.js`; someone else's or a Python `script` App is refused (`product_foreign_script_app`, `product_script_not_deno`). On Lite such an App runs natively with `--allow-net --allow-env`, may read its package and read/write only its data, cache and log directories, and cannot start subprocesses.
 - For Agent templates and skill packages use `opendan_agent_dev`. For shared commands, package `ext-tools` and have the admin enable them. For AI Workspace controls use `aiworkspace_template_dev` and export with `buckyos aiws ext-export --pikg`.
 
 ## Build and test install

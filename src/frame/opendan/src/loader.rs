@@ -387,10 +387,12 @@ impl Loader {
         // Goals: their Goal Sessions follow the Goal list, scheduled run
         // opportunities come from the local schedule (phase 1).
         if config.loader.goals.enabled {
-            supervisor = supervisor.with_goals(GoalHost::new(GoalHostOptions::new(
-                env.agent_root.join("sessions"),
-                config.llm_context.clone(),
-            )));
+            let mut goals = GoalHostOptions::new(env.agent_root.join("sessions"), config.llm_context.clone());
+            // In a Zone the owner's main Agent hosts the HomeStation Goal.
+            if matches!(env.access, Access::Zone { .. }) {
+                goals.main_agent = Some(Arc::new(libopendan::host::maintenance::ZoneMainAgent));
+            }
+            supervisor = supervisor.with_goals(GoalHost::new(goals));
         }
 
         let mut tasks = Vec::new();

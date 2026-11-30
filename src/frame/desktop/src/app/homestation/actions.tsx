@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { useI18n } from '../../i18n/provider'
-import { AudienceBody, ConfirmBody, EditBody, QuoteBody } from './actionDialogs'
+import { AudienceBody, ConfirmBody, EditBody, QuoteBody, QuoteShareBody } from './actionDialogs'
 import { audienceLabel, isNarrowerAudience } from './datamodel/format'
-import type { AudienceSpec, CardView, MuteRule } from './datamodel/types'
+import type { AudienceSpec, CardView, MuteRule, QuoteShareInput } from './datamodel/types'
 import type { HomeStationStore } from './store/types'
 import { useHsNav } from './navContext'
 import type { Did, EntryUrl, ObjId } from './protocol/feed'
@@ -104,19 +104,18 @@ export function useItemActions() {
         await store.markLessLike(view.item.objId)
         toast({ text: t('homestation.lessLike', 'Got it — this only tunes your local recommendations.') })
       },
+      /** A private capture goes out only as a quote repost: your words plus a card of it (K11). */
       async shareCapture(view: CardView) {
         if (!(await requireTerms())) return
-        const audience = store.peekSettings().defaultAudience
-        const ok = await confirm(
-          t('homestation.share.title', 'Share to your homepage?'),
-          t('homestation.share.body', 'Your Spider’s private copy becomes a post signed by you that wraps the snapshot. The original author did not sign it, and the link to the source stays as provenance.'),
-          t('homestation.share.confirm', 'Share'),
-          { notes: [t('homestation.share.audience', 'Audience: {{label}}', { label: labelOf(audience) })], testId: 'hs-share-confirm' },
-        )
-        if (!ok) return
-        const task = await store.shareCapture(view.item.objId)
+        const input = await dialog.open<QuoteShareInput>({
+          title: t('homestation.share.quoteTitle', 'Quote repost to your homepage'),
+          size: 'md',
+          renderBody: controls => <QuoteShareBody controls={controls} captureId={view.item.objId} title={view.item.object.content?.title} defaultAudience={store.peekSettings().defaultAudience} />,
+        })
+        if (!input) return
+        const task = await store.shareCapture(view.item.objId, input)
         if (task.stage === 'failed') toast({ text: t('homestation.publish.failedToast', 'Publishing failed. Nothing was published.'), tone: 'warning' })
-        else toast({ text: t('homestation.share.done', 'Shared to your homepage.'), tone: 'success', action: openPublished })
+        else toast({ text: t('homestation.share.quoteDone', 'Quote repost published. It’s in My publications.'), tone: 'success', action: openPublished })
       },
       async copyObjId(objId: ObjId) {
         try {

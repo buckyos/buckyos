@@ -98,15 +98,12 @@ export type CommentInput = z.infer<typeof commentInputSchema>
 
 export const sourceInputSchema = z
   .object({
-    kind: z.enum(['follow', 'url', 'natural']),
+    kind: z.enum(['follow', 'url']),
     text: z.string().trim().min(1, 'homestation.validation.sourceEmpty').max(300),
   })
   .superRefine((value, ctx) => {
     if (value.kind === 'url' && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(value.text)) {
       ctx.addIssue({ code: 'custom', path: ['text'], message: 'homestation.validation.url' })
-    }
-    if (value.kind === 'natural' && value.text.length < 4) {
-      ctx.addIssue({ code: 'custom', path: ['text'], message: 'homestation.validation.intentTooShort' })
     }
   })
 

@@ -1,28 +1,31 @@
-/* The personal site as the App reads it: `_data/site.json`, a source's feed, an article and the reading summary of
- * the user's reflow bucket (Personal Site Protocol §2–3), read with the owner's session through the bucket client.
- * What the App writes is the owner's own: into `site.json` (with `If-Match`) the answer to an upgrade request, a
- * source paused or resumed, the reading records switched on or off; and the reading records cleared.
- * Samples: doc/opendan/protocol/fixtures/site/. */
+/* The owner's Spider library as the App reads it: `_data/spider.json`, a source's feed and the reading summary
+ * (Personal Site Protocol §2–3; Spider–garden split TODO §3.12 K1, K2), read with the owner's session through the
+ * bucket client. What the App writes is the owner's own: into `spider.json` (with `If-Match`) the answer to an upgrade
+ * request, a source paused or resumed, the reading records switched on or off, which sources a garden may read; and
+ * the reading records cleared. Samples: doc/opendan/protocol/fixtures/site/. */
 
-import { normalizeUrl, pageOf, rulesMatch, type Library, type MatchRule } from '../reflow/library'
+import { normalizeUrl, rulesMatch, type Library, type MatchRule } from '../reflow/library'
 
-export const SITE_KEY = '_data/site.json'
+export const SPIDER_KEY = '_data/spider.json'
 export const READING_KEY = '_data/reading.json'
-/** What the site's pages reported, before the hourly job sums it up. */
+/** What the gardens reported, before the hourly job sums it up. */
 export const READ_PREFIX = '_read/'
 export const feedKey = (source: string) => `_data/feed/${source}.json`
-export const articleKey = (article: string) => `_data/a/${article}.json`
+/** A grant of `spider.json` names at most this many gardens (K2). */
+export const GARDENS_MAX = 32
 
 export type SourceState = 'preparing' | 'active' | 'paused' | 'failed'
 export type FeedState = 'preparing' | 'ok' | 'failed' | 'needs_login'
-/** What a source shows as, composed from `site.json`, its upgrade requests and its feed (§3.1). */
+/** What a source shows as, composed from `spider.json`, its upgrade requests and its feed (§3.1). */
 export type DisplayState = FeedState | 'paused' | 'needs_upgrade'
 
-export interface SiteSource {
+export interface SpiderSource {
   id: string
   title: string
   home_url: string
   match: MatchRule[]
+  /** `http`, `browser` or `login`: a source that needs the owner's sign-in is shown to visitors of a garden only when its grant says so. */
+  needs: string
   /** The Goal job that syncs it (`src-<source>`). */
   job: string
   state: SourceState
@@ -42,15 +45,24 @@ export interface Upgrade {
   decided_at?: number
 }
 
-/** `site.json`, as far as the App looks at it; the rest is kept as it is when the App writes the file. */
-export interface Site {
+/** Which sources a garden may read (`spider.json` `gardens`, by the garden's AppInstanceId). */
+export interface GardenGrant {
   title: string
+  sources: string[]
+  /** Visitors other than the owner may read sources that need the owner's sign-in. */
+  login: boolean
+  granted_at: number
+}
+
+/** `spider.json`, as far as the App looks at it; the rest is kept as it is when the App writes the file. */
+export interface Spider {
   owner_did: string
-  sources: SiteSource[]
+  sources: SpiderSource[]
   upgrades: Upgrade[]
-  /** Whether the site's pages report what is read (§3.6). */
+  /** Whether the gardens report what is read (§3.6). */
   reading: boolean
   maintainer: { agent: string; goal_id: string } | null
+  gardens: Record<string, GardenGrant>
 }
 
 export interface FeedStatus {
@@ -68,15 +80,8 @@ export interface Feed {
   updated_at: number
 }
 
-/** What the shell shows about the article being read. */
-export interface ArticleRef {
-  id: string
-  source: string
-  url: string
-}
-
-export interface SiteFile {
-  site: Site
+export interface SpiderFile {
+  spider: Spider
   etag: string
 }
 
@@ -86,14 +91,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 const moment = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
 
-function parseSite(value: unknown): Site | null {
-  if (!isRecord(value) || value.schema !== 'buckyos.site/1') return null
-  const sources = (Array.isArray(value.sources) ? value.sources : []).filter(isRecord).filter((item) => typeof item.id === 'string' && item.id).map((item): SiteSource => ({
+function parseGardens(value: unknown): Record<string, GardenGrant> {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1])).map(([id, grant]) => [id, {
+    title: text(grant.title),
+    sources: texts(grant.sources),
+    login: grant.login === true,
+    granted_at: moment(grant.granted_at) ?? 0,
+  }]))
+}
+
+function parseSpider(value: unknown): Spider | null {
+  if (!isRecord(value) || value.schema !== 'buckyos.spider/1') return null
+  const sources = (Array.isArray(value.sources) ? value.sources : []).filter(isRecord).filter((item) => typeof item.id === 'string' && item.id).map((item): SpiderSource => ({
     id: item.id as string,
     title: text(item.title) || (item.id as string),
     home_url: text(item.home_url),
     match: (Array.isArray(item.match) ? item.match : []).filter(isRecord).filter((rule) => typeof rule.host === 'string').map((rule) => ({ host: rule.host as string, ...(typeof rule.path === 'string' ? { path: rule.path } : {}) })),
+    needs: text(item.needs) || 'http',
     job: text(item.job),
     state: item.state === 'preparing' || item.state === 'paused' || item.state === 'failed' ? item.state : 'active',
     note: text(item.note) || null,
@@ -111,7 +128,7 @@ function parseSite(value: unknown): Site | null {
   }))
   const maintainer = isRecord(value.maintainer) && typeof value.maintainer.agent === 'string' ? { agent: value.maintainer.agent, goal_id: text(value.maintainer.goal_id) } : null
   const reading = !isRecord(value.reading) || value.reading.enabled !== false
-  return { title: text(value.title), owner_did: text(value.owner_did), sources, upgrades, reading, maintainer }
+  return { owner_did: text(value.owner_did), sources, upgrades, reading, maintainer, gardens: parseGardens(value.gardens) }
 }
 
 function parseFeed(value: unknown): Feed | null {
@@ -150,11 +167,11 @@ async function fetchJson({ store, bucketId }: Library, key: string): Promise<{ v
   }
 }
 
-/** `site.json`; null when the user has no site yet (or what is there is not one). */
-export async function readSite(library: Library): Promise<SiteFile | null> {
-  const file = await fetchJson(library, SITE_KEY)
-  const site = file && parseSite(file.value)
-  return file && site ? { site, etag: file.etag } : null
+/** `spider.json`; null when the user has no source yet (or what is there is not one). */
+export async function readSpider(library: Library): Promise<SpiderFile | null> {
+  const file = await fetchJson(library, SPIDER_KEY)
+  const spider = file && parseSpider(file.value)
+  return file && spider ? { spider, etag: file.etag } : null
 }
 
 /** The feed of a source; null before its first sync wrote one. */
@@ -162,44 +179,27 @@ export async function readFeed(library: Library, source: string): Promise<Feed |
   return parseFeed((await fetchJson(library, feedKey(source)))?.value)
 }
 
-/** The article with this id, if it was collected. */
-export async function readArticle(library: Library, id: string): Promise<ArticleRef | null> {
-  if (!/^[0-9a-f]{16}$/.test(id)) return null
-  const value = (await fetchJson(library, articleKey(id)))?.value
-  return isRecord(value) && typeof value.url === 'string' ? { id, source: text(value.source), url: value.url } : null
-}
-
 /** The source an address belongs to: the first whose `match` covers it (§3.1). */
-export function sourceOf(site: Site, url: string): SiteSource | null {
+export function sourceOf(spider: Spider, url: string): SpiderSource | null {
   try {
     const address = normalizeUrl(url)
-    return site.sources.find((source) => rulesMatch(source.match, address)) ?? null
+    return spider.sources.find((source) => rulesMatch(source.match, address)) ?? null
   } catch {
     return null
   }
 }
 
-/** The page of the site that shows an address: its article when it was collected, else the page of its source. */
-export async function locate(library: Library, site: Site, url: string): Promise<string | null> {
-  let normalized: string
-  try {
-    normalized = normalizeUrl(url).url
-  } catch {
-    return null
-  }
-  const article = await readArticle(library, await pageOf(normalized))
-  if (article) return `a=${article.id}`
-  const source = sourceOf(site, normalized)
-  return source ? `s=${source.id}` : null
-}
+export const openUpgrades = (spider: Spider, source: string | null): Upgrade[] =>
+  spider.upgrades.filter((upgrade) => upgrade.state === 'open' && (upgrade.source ?? null) === source)
 
-export const openUpgrades = (site: Site, source: string | null): Upgrade[] =>
-  site.upgrades.filter((upgrade) => upgrade.state === 'open' && (upgrade.source ?? null) === source)
+/** The gardens that may read a source, by AppInstanceId. */
+export const gardensOf = (spider: Spider, source: string): string[] =>
+  Object.entries(spider.gardens).filter(([, grant]) => grant.sources.includes(source)).map(([id]) => id)
 
-/** §3.1: paused, then an open upgrade request, then `preparing` / `failed` of `site.json`, then the feed's own state. */
-export function displayState(site: Site, source: SiteSource, feed: Feed | null): DisplayState {
+/** §3.1: paused, then an open upgrade request, then `preparing` / `failed` of `spider.json`, then the feed's own state. */
+export function displayState(spider: Spider, source: SpiderSource, feed: Feed | null): DisplayState {
   if (source.state === 'paused') return 'paused'
-  if (openUpgrades(site, source.id).length > 0) return 'needs_upgrade'
+  if (openUpgrades(spider, source.id).length > 0) return 'needs_upgrade'
   if (source.state === 'preparing' || source.state === 'failed') return source.state
   return feed?.status.state ?? 'preparing'
 }
@@ -207,17 +207,17 @@ export function displayState(site: Site, source: SiteSource, feed: Feed | null):
 const WRITE_ATTEMPTS = 3
 
 /**
- * Changes `site.json` as it is now: `change` edits the file's own object and says whether there is anything to write.
- * Written with `If-Match`; read again when somebody else wrote in between. False when nothing was written.
+ * Changes `spider.json` as it is now: `change` edits the file's own object and says whether there is anything to
+ * write. Written with `If-Match`; read again when somebody else wrote in between. False when nothing was written.
  */
-async function updateSite(library: Library, change: (site: Record<string, unknown>) => boolean, now: number = Date.now()): Promise<boolean> {
+async function updateSpider(library: Library, change: (spider: Record<string, unknown>) => boolean, now: number = Date.now()): Promise<boolean> {
   const { store, bucketId } = library
   for (let attempt = 1; ; attempt++) {
-    const file = await fetchJson(library, SITE_KEY)
+    const file = await fetchJson(library, SPIDER_KEY)
     if (!file || !isRecord(file.value) || !change(file.value)) return false
     const next = { ...file.value, updated_at: now, updated_by: text(file.value.owner_did) || file.value.updated_by }
     try {
-      await store.putBytes(bucketId, SITE_KEY, JSON.stringify(next, null, 2), { contentType: 'application/json', if_match: file.etag })
+      await store.putBytes(bucketId, SPIDER_KEY, JSON.stringify(next, null, 2), { contentType: 'application/json', if_match: file.etag })
       return true
     } catch (error) {
       if (errorCode(error) !== 'precondition_failed' || attempt === WRITE_ATTEMPTS) throw error
@@ -230,8 +230,8 @@ const entryOf = (list: unknown, id: string): Record<string, unknown> | undefined
 
 /** The owner's answer to an upgrade request, with the time. False when the request is not open any more. */
 export function decideUpgrade(library: Library, id: string, decision: 'accepted' | 'dismissed', now: number = Date.now()): Promise<boolean> {
-  return updateSite(library, (site) => {
-    const upgrade = entryOf(site.upgrades, id)
+  return updateSpider(library, (spider) => {
+    const upgrade = entryOf(spider.upgrades, id)
     if (upgrade?.state !== 'open') return false
     upgrade.state = decision
     upgrade.decided_at = now
@@ -241,8 +241,8 @@ export function decideUpgrade(library: Library, id: string, decision: 'accepted'
 
 /** A source paused by the owner, or resumed. False when it is not there, or cannot change that way (being prepared, not added). */
 export function setSourcePaused(library: Library, id: string, paused: boolean): Promise<boolean> {
-  return updateSite(library, (site) => {
-    const source = entryOf(site.sources, id)
+  return updateSpider(library, (spider) => {
+    const source = entryOf(spider.sources, id)
     if (source?.state !== (paused ? 'active' : 'paused')) return false
     source.state = paused ? 'paused' : 'active'
     return true
@@ -251,10 +251,40 @@ export function setSourcePaused(library: Library, id: string, paused: boolean): 
 
 /** The reading records switched on or off (§3.1 `reading.enabled`). */
 export function setReadingEnabled(library: Library, enabled: boolean): Promise<boolean> {
-  return updateSite(library, (site) => {
-    site.reading = { ...(isRecord(site.reading) ? site.reading : {}), enabled }
+  return updateSpider(library, (spider) => {
+    spider.reading = { ...(isRecord(spider.reading) ? spider.reading : {}), enabled }
     return true
   })
+}
+
+export class GardenLimitError extends Error {
+  constructor() {
+    super(`at most ${GARDENS_MAX} gardens can be granted sources`)
+    this.name = 'GardenLimitError'
+  }
+}
+
+/**
+ * Which sources the garden `id` may read, and whether visitors may read the ones that need the owner's sign-in (K2):
+ * only ids `sources[]` has are kept. A garden granted nothing before gets its entry, with `title`.
+ */
+export function grantGarden(library: Library, id: string, grant: { title: string; sources: string[]; login: boolean }, now: number = Date.now()): Promise<boolean> {
+  return updateSpider(library, (spider) => {
+    const gardens = isRecord(spider.gardens) ? spider.gardens : {}
+    const before = gardens[id]
+    if (!isRecord(before) && Object.keys(gardens).length >= GARDENS_MAX) throw new GardenLimitError()
+    const known = new Set((Array.isArray(spider.sources) ? spider.sources : []).filter(isRecord).map((source) => source.id))
+    gardens[id] = {
+      ...(isRecord(before) ? before : {}),
+      title: (isRecord(before) && text(before.title)) || grant.title,
+      sources: grant.sources.filter((source) => known.has(source)),
+      login: grant.login,
+      granted_at: now,
+      granted_by: text(spider.owner_did),
+    }
+    spider.gardens = gardens
+    return true
+  }, now)
 }
 
 // ── The reading records (§3.6) ──
@@ -266,7 +296,7 @@ export interface ReadingTotal {
   dwell_ms: number
 }
 
-/** `_data/reading.json`, as far as the App shows it: what was read most, by source and by tag. */
+/** `_data/reading.json`, as far as the App shows it: what was read most in the gardens, by source and by tag. */
 export interface ReadingSummary {
   updated_at: number
   since: number
@@ -289,7 +319,7 @@ export async function readReading(library: Library): Promise<ReadingSummary | nu
   return { updated_at: moment(value.updated_at) ?? 0, since: moment(value.since) ?? 0, articles: isRecord(value.articles) ? Object.keys(value.articles).length : 0, sources: totals(value.sources), tags: totals(value.tags) }
 }
 
-/** Deletes every reading record: what the pages reported (`_read/**`) and the summary. Resolves to how many objects went. */
+/** Deletes every reading record: what the gardens reported (`_read/**`) and the summary. Resolves to how many objects went. */
 export async function clearReading({ store, bucketId }: Library): Promise<number> {
   const keys: string[] = []
   let startAfter: string | undefined

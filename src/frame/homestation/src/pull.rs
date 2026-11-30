@@ -102,8 +102,6 @@ impl Station {
         for (id, kind, _did) in sources {
             let result = if kind == "person" {
                 self.sync_person(&id).await.map(|_| ())
-            } else if kind == "channel" {
-                Ok(())
             } else if self.cfg.spider_enabled {
                 self.crawl_source(&id).await.map(|_| ())
             } else {
@@ -123,13 +121,16 @@ impl Station {
     pub async fn record_source_error(&self, id: &str, error: &str) -> HsResult<()> {
         let id = id.to_string();
         let reason = error.to_string();
-        let error = serde_json::json!({ "at": now_ms(), "reason": error }).to_string();
         let now = now_ms();
         let changed = self
             .db
             .call(move |c| {
                 let previous: Option<String> = c.query_row("SELECT last_error FROM sources WHERE id=?1 AND owner=?2", params![id, c.owner], |r| r.get(0)).unwrap_or(None);
-                let same = previous.and_then(|p| serde_json::from_str::<Value>(&p).ok()).and_then(|p| p.get("reason").and_then(Value::as_str).map(str::to_string)) == Some(reason);
+                let previous = previous.and_then(|p| serde_json::from_str::<Value>(&p).ok());
+                let same = previous.as_ref().and_then(|p| p.get("reason").and_then(Value::as_str)) == Some(reason.as_str());
+                // `since`: the first failure after the last success (a success clears `last_error`).
+                let since = previous.as_ref().and_then(|p| p.get("since").or_else(|| p.get("at")).and_then(Value::as_i64)).unwrap_or(now);
+                let error = serde_json::json!({ "at": now, "since": since, "reason": reason }).to_string();
                 c.execute("UPDATE sources SET last_error=?2, last_fetch_at=?3 WHERE id=?1 AND owner=?4", params![id, error, now, c.owner])?;
                 Ok(!same)
             })

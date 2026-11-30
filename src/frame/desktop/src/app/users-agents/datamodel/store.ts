@@ -3,6 +3,7 @@ import type {
   AnyEntity,
   EntityGroupEntity,
   LocalUserEntity,
+  MainAgentChoice,
   SelfEntity,
   SocialAccount,
   UserGroupsInfo,
@@ -12,8 +13,11 @@ import {
   createEmptyUsersAgentsSnapshot,
   createMockUsersAgentsSnapshot,
   fetchMockUsersAgentsSnapshot,
+  fetchMainAgent,
   fetchUsersAgentsSnapshot,
+  setMainAgent,
 } from './api'
+import { mockMainAgentOf, mockSetMainAgent } from '../mock/mainAgent'
 import { toAgentEntity, toSelfEntity, toSocialAccounts } from './transforms'
 import {
   changeUserType,
@@ -68,6 +72,7 @@ export class UsersAgentsStore {
 
   private self: SelfEntity
   private agents: AgentEntity[]
+  private mainAgents: Record<string, MainAgentChoice>
   private localUsers: LocalUserEntity[]
   private entityGroups: EntityGroupEntity[]
   private canCreateAgents: boolean
@@ -85,6 +90,7 @@ export class UsersAgentsStore {
       : createEmptyUsersAgentsSnapshot()
     this.self = initial.self
     this.agents = initial.agents
+    this.mainAgents = initial.mainAgents
     this.localUsers = initial.localUsers
     this.entityGroups = initial.entityGroups
     this.canCreateAgents = initial.canCreateAgents
@@ -118,6 +124,7 @@ export class UsersAgentsStore {
   private applySnapshot(snapshot: UsersAgentsSnapshot) {
     this.self = snapshot.self
     this.agents = snapshot.agents
+    this.mainAgents = snapshot.mainAgents
     this.localUsers = snapshot.localUsers
     this.entityGroups = snapshot.entityGroups
     this.canCreateAgents = snapshot.canCreateAgents
@@ -134,6 +141,7 @@ export class UsersAgentsStore {
     return {
       self: this.self,
       agents: this.agents,
+      mainAgents: this.mainAgents,
       localUsers: this.localUsers,
       entityGroups: this.entityGroups,
       canCreateAgents: this.canCreateAgents,
@@ -262,12 +270,40 @@ export class UsersAgentsStore {
     return null
   }
 
+  /** `user.main_agent.set` for the Agent's owner; resolves with an error, or null once it shows. */
+  async setMainAgent(ownerUserId: string, agentId: string | null): Promise<unknown> {
+    let choice: MainAgentChoice
+    if (this.useMock) {
+      try {
+        choice = mockSetMainAgent(ownerUserId, agentId, this.agents)
+      } catch (error) {
+        return error
+      }
+    } else {
+      const { data, error } = await setMainAgent(ownerUserId, agentId)
+      if (!data) return error ?? new Error('user.main_agent.set failed')
+      choice = data
+    }
+    this.mainAgents = { ...this.mainAgents, [ownerUserId]: choice }
+    this.notify()
+    return null
+  }
+
   async deleteAgent(agentId: string): Promise<unknown> {
     const { data, error } = await deleteAgent(agentId)
     if (!data) return error ?? new Error('agent.delete failed')
+    const owner = this.agents.find((agent) => agent.id === agentId)?.ownerUserId
     this.agents = this.agents.filter((agent) => agent.id !== agentId)
     this.notify()
     notifyAgentsChanged()
+    if (owner) {
+      // The main Agent may have been this one: the owner's default takes over.
+      const choice = this.useMock ? mockMainAgentOf(owner, this.agents) : await fetchMainAgent(owner)
+      if (choice) {
+        this.mainAgents = { ...this.mainAgents, [owner]: choice }
+        this.notify()
+      }
+    }
     return null
   }
 

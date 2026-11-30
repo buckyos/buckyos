@@ -203,7 +203,7 @@ async fn load_record(
     get_json(kv, &agent_install_record_key(owner, agent_id)).await
 }
 
-async fn list_records(
+pub(crate) async fn list_records(
     kv: &dyn AgentKv,
     owners: Option<&str>,
 ) -> Result<Vec<(String, AgentInstallRecord)>, RPCErrors> {

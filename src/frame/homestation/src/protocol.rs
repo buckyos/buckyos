@@ -27,6 +27,7 @@ pub const MAX_TAG_CHARS: usize = 64;
 pub const MAX_MENTIONS: usize = 20;
 pub const MAX_STATUS_TEXT: usize = 40;
 pub const MAX_STATUS_PRESET: usize = 64;
+pub const MAX_SOURCE_NAME: usize = 120;
 
 pub const NS_FEED: &str = "feed";
 pub const NS_REACTIONS: &str = "reactions";
@@ -164,6 +165,9 @@ pub struct FeedSource {
     pub original_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_author: Option<String>,
+    /// Display name of the site or source it was captured from (a quote-forward's card, K11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub captured_at_ms: u64,
 }
 
@@ -675,6 +679,9 @@ pub fn validate_feed_object(obj: &FeedObject) -> Result<(), String> {
     if let Some(source) = &obj.source {
         if !is_http_url(&source.original_url) {
             return Err("source.original_url must be an http(s) URL".into());
+        }
+        if source.name.as_ref().is_some_and(|n| n.trim().is_empty() || n.chars().count() > MAX_SOURCE_NAME) {
+            return Err(format!("source.name has 1–{MAX_SOURCE_NAME} characters"));
         }
     }
     validate_tags(&obj.tags)?;

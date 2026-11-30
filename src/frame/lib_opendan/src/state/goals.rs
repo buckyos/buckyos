@@ -11,10 +11,11 @@
 //! Permissions are decided by the caller's kind only (先能力后安全): the
 //! owner side may do everything; a UI Session creates goals and steers them
 //! (it rewrites those it created; the owner's own conversations any that is
-//! not built in); a Work a UI Session started itself, outside of any Goal,
-//! may what that UI may (it hands over what it built to the Goal that
-//! operates it); a Goal Session reads, changes its own check, archives
-//! itself or marks itself achieved; other Work reads.
+//! not built in, and the check and jobs of a built-in one); a Work a UI
+//! Session started itself, outside of any Goal, may what that UI may (it
+//! hands over what it built to the Goal that operates it); a Goal Session
+//! reads, changes its own check and jobs, runs any job of the agent's Goals,
+//! archives itself or marks itself achieved; other Work reads.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -366,6 +367,17 @@ impl CallerKind {
         *self == CallerKind::Owner || self.ui().is_some()
     }
 
+    /// The owner's conversation, or a Work it started itself.
+    fn speaks_for_owner(&self) -> bool {
+        self.ui().is_some_and(|ui| ui.owner)
+    }
+
+    /// It changes the check and the jobs of `goal` (the definition of a
+    /// built-in one stays the host's, which seeds it by policy version).
+    fn operates(&self, goal: &GoalDefinition) -> bool {
+        self.rewrites(goal) || self.speaks_for_owner()
+    }
+
     /// It rewrites `goal`: its definition, its check.
     pub fn rewrites(&self, goal: &GoalDefinition) -> bool {
         *self == CallerKind::Owner
@@ -595,7 +607,7 @@ impl FsGoals {
     /// Who may change a Goal's jobs: who may change its check.
     fn may_change_jobs(ck: &CallerKind, goal: &GoalDefinition) -> Result<()> {
         match ck {
-            c if c.rewrites(goal) => Ok(()),
+            c if c.operates(goal) => Ok(()),
             CallerKind::Goal(_, g) if *g == goal.goal_id => Ok(()),
             _ => Err(forbidden(&format!("change the jobs of goal {}", goal.goal_id), ck)),
         }
@@ -1114,7 +1126,7 @@ impl GoalStore for FsGoals {
         let _lock = self.lock(goal_id)?;
         let mut goal = self.must(goal_id)?;
         match &ck {
-            c if c.rewrites(&goal) => {}
+            c if c.operates(&goal) => {}
             CallerKind::Goal(_, g) if g == goal_id => {}
             _ => return Err(forbidden(&format!("change the check of goal {goal_id}"), &ck)),
         }
@@ -1288,7 +1300,10 @@ impl GoalStore for FsGoals {
     async fn job_run(&self, goal_id: &str, job_id: &str, caller: &GoalCaller) -> Result<JobRequest> {
         let ck = self.caller_kind(caller).await?;
         let goal = self.must(goal_id)?;
-        Self::may_change_jobs(&ck, &goal)?;
+        // Any Goal of the agent may run another's job, not change it.
+        if !matches!(ck, CallerKind::Goal(..)) {
+            Self::may_change_jobs(&ck, &goal)?;
+        }
         if goal.status != GoalStatus::Active {
             return Err(OpenDanError::GoalConflict(format!("goal {goal_id} is {}: its jobs do not run", goal.status.as_str())));
         }

@@ -1,6 +1,6 @@
 /* The user's reflow bucket `user/control-panel/<user>/reflow` as the App addresses it: the rules for an address
- * (Agent Browser Protocol §5.1: normalized URL, site, page), the match rules a source of the personal site states
- * (Personal Site Protocol §3.1), and the page tidied for one address — a fallback page, `<site>/fallback/<page>.html`
+ * (Agent Browser Protocol §5.1: normalized URL, site, page), the match rules a reading source states (Personal
+ * Site Protocol §3.1), and the page tidied for one address — a fallback page, `<site>/fallback/<page>.html`
  * with its `.json`. The address and match rules are the ones of the `reflow` and `site` commands and of the Agent
  * Service; all of them are checked against doc/opendan/protocol/fixtures/reflow_vectors.json. */
 

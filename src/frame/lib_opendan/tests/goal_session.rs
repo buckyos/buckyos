@@ -3074,6 +3074,27 @@ async fn work_of_a_conversation_hands_over_to_a_goal() {
     for sid in [later.sid(), work.sid()] {
         assert!(matches!(goals.revise(&b.goal_id, &req, &from(sid)).await, Err(OpenDanError::Forbidden(_))), "{sid}");
     }
+    // Its check and its jobs are the owner's conversations' and their Work's
+    // to change as well; not a group's, a Todo's, a Goal's Work's.
+    let job = libopendan::goal_jobs::JobPut {
+        job_id: "tune".into(),
+        command: vec!["run.sh".into()],
+        every_secs: Some(600),
+        files: [("run.sh".to_string(), libopendan::skills::SkillFile::of(b"#!/bin/sh\ntrue\n"))].into_iter().collect(),
+        ..Default::default()
+    };
+    for (n, sid) in [later.sid(), work.sid()].into_iter().enumerate() {
+        goals.set_check(&b.goal_id, &check(900 + n as u64), &from(sid)).await.unwrap();
+        goals.job_put(&b.goal_id, &job, &from(sid)).await.unwrap();
+    }
+    assert_eq!(h.goal(&b.goal_id).await.schedule.every_secs, Some(901));
+    let tune = goals.jobs(&b.goal_id).await.unwrap().remove(0).job;
+    assert_eq!((tune.version, tune.updated_by), (2, format!("work_session:{}", work.sid())));
+    for sid in [group.sid(), todo.sid(), gw.as_str()] {
+        assert!(matches!(goals.set_check(&b.goal_id, &check(950), &from(sid)).await, Err(OpenDanError::Forbidden(_))), "{sid}");
+        assert!(matches!(goals.job_put(&b.goal_id, &job, &from(sid)).await, Err(OpenDanError::Forbidden(_))), "{sid}");
+        assert!(matches!(goals.job_set_enabled(&b.goal_id, "tune", false, &from(sid)).await, Err(OpenDanError::Forbidden(_))), "{sid}");
+    }
     // Its notifications find the conversation.
     let mut source = libopendan::notify::NotifySource { goal_id: Some(g.goal_id.clone()), session_id: Some(g.session.sid.clone()), ..Default::default() };
     libopendan::notify::complete_notify_source(h.agent.as_ref(), &mut source).await;
@@ -3330,4 +3351,97 @@ async fn the_self_improvement_goal_is_seeded_and_takes_over() {
     assert_eq!(goals.len(), 1);
     assert_eq!((goals[0].behavior.clone(), goals[0].idempotency_key.as_deref()), (None, Some(BUILTIN_SELF_IMPROVE_KEY)));
     h.shutdown().await;
+}
+
+/// OG3: the HomeStation Goal lives in the owner's main Agent: seeded there
+/// with the package's check and scan job; archived, with the reason, once
+/// another Agent is the main one, and reopened when this one is again; one
+/// the owner archived stays. A package without the job (or with a bad one)
+/// seeds the Goal without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_homestation_goal_follows_the_main_agent() {
+    use libopendan::host::maintenance::{MainAgentSource, NOT_MAIN_AGENT};
+    struct Main(std::sync::Mutex<buckyos_api::MainAgentView>);
+    #[async_trait::async_trait]
+    impl MainAgentSource for Main {
+        async fn main_agent(&self) -> Result<buckyos_api::MainAgentView, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let view = |did: &str, id: &str| buckyos_api::MainAgentView { agent_id: Some(id.into()), did: Some(did.into()), explicit: false };
+    let with = |env: &Env, main: Arc<Main>| {
+        hosted_opts(env, ScriptedLlm::new(|_, _| no_action()), json!({ "tools": { "enabled": true } }), move |o| {
+            o.main_agent = Some(main);
+            o.main_agent_every = Duration::ZERO;
+        })
+    };
+    let env = Env::new();
+    std::fs::create_dir_all(env.agent_root.join("goal_checks")).unwrap();
+    std::fs::write(env.agent_root.join("goal_checks/homestation.ts"), "export default () => false;\n").unwrap();
+    let job = env.agent_root.join("goal_jobs/hs_scan");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(job.join("job.json"), r#"{ "id": "hs-scan", "title": "Inbox scan", "command": ["sh", "{dir}/scan.sh"], "every_secs": 600, "timeout_secs": 300 }"#).unwrap();
+    std::fs::write(job.join("scan.sh"), "echo '{\"summary\": \"scanned\"}'\n").unwrap();
+    let main = Arc::new(Main(std::sync::Mutex::new(view(AGENT, "jarvis.alice"))));
+    let h = with(&env, main.clone());
+    h.tick().await;
+    let goals = h.agent.goals().list().await.unwrap();
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    let g = goals[0].clone();
+    assert!(g.is_builtin(BUILTIN_HOMESTATION));
+    assert_eq!(g.idempotency_key.as_deref(), Some(BUILTIN_HOMESTATION_KEY));
+    assert_eq!(g.schedule.check.as_ref().unwrap().source, "package:goal_checks/homestation.ts");
+    let names: Vec<&str> = g.initial_skills.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, vec!["inbox_scan", "goal_upkeep"]);
+    let jobs = h.agent.goals().jobs(&g.goal_id).await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    let scan = &jobs[0].job;
+    assert_eq!((scan.job_id.as_str(), scan.version, scan.updated_by.as_str(), scan.every_secs), ("hs-scan", 1, "owner", Some(600)));
+    h.tick().await;
+    assert_eq!(h.agent.goals().jobs(&g.goal_id).await.unwrap()[0].versions, vec![1], "seeding again installs nothing");
+
+    // Another Agent is the main one now.
+    *main.0.lock().unwrap() = view("did:bns:other.alice", "other.alice");
+    h.tick().await;
+    let gone = h.goal(&g.goal_id).await;
+    assert_eq!(gone.status, GoalStatus::Archived);
+    let why = gone.status_reason.clone().unwrap();
+    assert!(why.starts_with(NOT_MAIN_AGENT) && why.contains("other.alice"), "{why}");
+    // This one again: the same Goal, reopened.
+    *main.0.lock().unwrap() = view(AGENT, "jarvis.alice");
+    h.tick().await;
+    let back = h.goal(&g.goal_id).await;
+    assert_eq!((back.status, back.session.epoch), (GoalStatus::Active, 2));
+    // What the owner archived stays archived.
+    let off = GoalStatusChange { status: GoalStatus::Archived, reason: Some("not now".into()), evidence: None };
+    h.agent.goals().set_status(&g.goal_id, &off, &owner()).await.unwrap();
+    *main.0.lock().unwrap() = view("did:bns:other.alice", "other.alice");
+    h.tick().await;
+    *main.0.lock().unwrap() = view(AGENT, "jarvis.alice");
+    h.tick().await;
+    let kept = h.goal(&g.goal_id).await;
+    assert_eq!((kept.status, kept.status_reason.as_deref()), (GoalStatus::Archived, Some("not now")));
+    h.shutdown().await;
+
+    // Without the package job, or with a bad one: the Goal without it.
+    for bad in [None, Some(r#"{ "id": "hs-scan", "command": ["x"], "every": 600 }"#)] {
+        let env = Env::new();
+        if let Some(text) = bad {
+            std::fs::create_dir_all(env.agent_root.join("goal_jobs/hs_scan")).unwrap();
+            std::fs::write(env.agent_root.join("goal_jobs/hs_scan/job.json"), text).unwrap();
+        }
+        let h = with(&env, Arc::new(Main(std::sync::Mutex::new(view(AGENT, "jarvis.alice")))));
+        h.tick().await;
+        let goals = h.agent.goals().list().await.unwrap();
+        assert_eq!(goals.len(), 1);
+        assert!(goals[0].schedule.check.is_none());
+        assert!(h.agent.goals().jobs(&goals[0].goal_id).await.unwrap().is_empty());
+        // Not the main Agent: never seeded.
+        let other = Env::new();
+        let o = with(&other, Arc::new(Main(std::sync::Mutex::new(view("did:bns:other.alice", "other.alice")))));
+        o.tick().await;
+        assert!(o.agent.goals().list().await.unwrap().is_empty());
+        h.shutdown().await;
+        o.shutdown().await;
+    }
 }

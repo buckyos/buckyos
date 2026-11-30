@@ -1,17 +1,17 @@
-/* What is recorded about the owner's reading, and the owner's say over it: the reading records of the personal site
- * (what its pages report; summed up in `_data/reading.json`) and the pages the owner looked at in the Agent's browser
- * (`browser.visits`). Each can be looked at, switched off and cleared here. Both are for the Agent that maintains the
- * site, to choose what to collect. */
+/* What is recorded about the owner's reading, and the owner's say over it: the reading records of the gardens (what
+ * their pages report into the Spider library; summed up in `_data/reading.json`) and the pages the owner looked at in
+ * the Agent's browser (`browser.visits`). Each can be looked at, switched off and cleared here. Both are for the Agent
+ * that maintains the sources, to choose what to collect. */
 
 import { useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { formatMoment } from '../reflow/useReflow'
-import { getReflowSource } from '../reflow/source'
 import { displayUrl } from '../shell/address'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser } from '../store/context'
 import { clearReading, readReading, type ReadingSummary, type ReadingTotal } from './data'
 import { clearVisits, readVisits, setVisitsEnabled, type Visit } from './manage'
+import { getReadingServices } from './services'
 import { useSite, useSiteController } from './useSite'
 
 const TOP = 5
@@ -46,18 +46,18 @@ export function RecordsTab() {
   const controller = useSiteController()
   const { t, locale } = useI18n()
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
-  const site = useSite((snapshot) => snapshot.site)
+  const spider = useSite((snapshot) => snapshot.spider)
   const [reading, setReading] = useState<ReadingSummary | null | undefined>(undefined)
   const [visits, setVisits] = useState<{ enabled: boolean; visits: Visit[] } | null | undefined>(undefined)
   const [confirming, setConfirming] = useState<'reading' | 'visits' | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const hasSite = !!site
+  const hasSpider = !!spider
   /** How often the records were changed here: each change is followed by reading them again. */
   const [changes, setChanges] = useState(0)
   useEffect(() => {
     let alive = true
-    const summary = hasSite ? getReflowSource().then((source) => source.library()).then(readReading).catch(() => null) : Promise.resolve(null)
+    const summary = hasSpider ? getReadingServices().then((services) => services.library()).then(readReading).catch(() => null) : Promise.resolve(null)
     const pages = agent ? readVisits(agent).catch(() => null) : Promise.resolve(null)
     void Promise.all([summary, pages]).then(([nextReading, nextVisits]) => {
       if (!alive) return
@@ -66,7 +66,7 @@ export function RecordsTab() {
       setBusy(false)
     })
     return () => { alive = false }
-  }, [agent, hasSite, changes])
+  }, [agent, hasSpider, changes])
   const name = agent?.name ?? ''
   /** One change at a time; what it left is read again. */
   const run = async (change: () => Promise<unknown>) => {
@@ -83,30 +83,30 @@ export function RecordsTab() {
     setConfirming(null)
     void run(async () => {
       if (what === 'visits') { if (agent) await clearVisits(agent) }
-      else await clearReading(await (await getReflowSource()).library())
+      else await clearReading(await (await getReadingServices()).library())
     })
   }
   return (
     <div className="ab-manage-body" data-testid="ab-manage-records">
-      <p className="ab-records-intro" data-testid="ab-records-intro">{t('agentBrowser.manage.records.intro', 'Two things are recorded so that the Agent maintaining your reading site knows what you read. Nobody else uses them. Each is kept for 90 days, and you can look at it, switch it off and clear it here.')}</p>
+      <p className="ab-records-intro" data-testid="ab-records-intro">{t('agentBrowser.manage.records.introSources', 'Two things are recorded so that the Agent maintaining your sources knows what you read. Nobody else uses them. Each is kept for 90 days, and you can look at it, switch it off and clear it here.')}</p>
       {failed ? <p className="ab-manage-note" role="alert" data-testid="ab-records-failed">{t('agentBrowser.manage.records.failed', 'That did not work. Try again.')}</p> : null}
 
       <section className="ab-records" data-testid="ab-records-reading">
-        <button type="button" role="switch" aria-checked={site?.reading === true} disabled={!site || busy} className="ab-list-item" data-testid="ab-reading-switch" onClick={() => void run(() => controller.setReading(!site?.reading))}>
+        <button type="button" role="switch" aria-checked={spider?.reading === true} disabled={!spider || busy} className="ab-list-item" data-testid="ab-reading-switch" onClick={() => void run(() => controller.setReading(!spider?.reading))}>
           <span className="ab-list-text">
             <span className="ab-list-title">{t('agentBrowser.manage.reading.title', 'Reading records')}</span>
-            <span className="ab-list-detail">{t('agentBrowser.manage.reading.hint', 'For each article of your reading site: when you opened it, how long it stayed in front of you, and how far you read.')}</span>
+            <span className="ab-list-detail">{t('agentBrowser.manage.reading.hintGardens', 'For each article you read in your gardens: when you opened it, how long it stayed in front of you, and how far you read.')}</span>
           </span>
           <span className="ab-switch" aria-hidden />
         </button>
         {reading ? (
           <div data-testid="ab-reading-summary">
             <p className="ab-records-meta">{t('agentBrowser.manage.reading.since', 'Articles read since {{time}}: {{count}}', { time: formatMoment(reading.since, locale), count: reading.articles })}</p>
-            <Totals title={t('agentBrowser.manage.reading.sources', 'Most read websites')} totals={reading.sources} name={(id) => site?.sources.find((source) => source.id === id)?.title ?? id} testId="ab-reading-sources" />
+            <Totals title={t('agentBrowser.manage.reading.sources', 'Most read websites')} totals={reading.sources} name={(id) => spider?.sources.find((source) => source.id === id)?.title ?? id} testId="ab-reading-sources" />
             <Totals title={t('agentBrowser.manage.reading.tags', 'Most read topics')} totals={reading.tags} name={(tag) => tag} testId="ab-reading-tags" />
           </div>
-        ) : reading === null ? <p className="ab-records-meta" data-testid="ab-reading-empty">{site ? t('agentBrowser.manage.reading.empty', 'Nothing is recorded yet.') : t('agentBrowser.manage.reading.noSite', 'There is no reading site yet.')}</p> : null}
-        <div className="ab-manage-foot"><button type="button" className="ab-button" disabled={!site || busy} data-testid="ab-reading-clear" onClick={() => setConfirming('reading')}>{t('agentBrowser.manage.reading.clear', 'Clear reading records')}</button></div>
+        ) : reading === null ? <p className="ab-records-meta" data-testid="ab-reading-empty">{spider ? t('agentBrowser.manage.reading.empty', 'Nothing is recorded yet.') : t('agentBrowser.manage.reading.noSources', 'You have no reading sources yet.')}</p> : null}
+        <div className="ab-manage-foot"><button type="button" className="ab-button" disabled={!spider || busy} data-testid="ab-reading-clear" onClick={() => setConfirming('reading')}>{t('agentBrowser.manage.reading.clear', 'Clear reading records')}</button></div>
       </section>
 
       <section className="ab-records" data-testid="ab-records-visits">
@@ -147,7 +147,7 @@ export function RecordsTab() {
         >
           <p className="ab-dialog-message">
             {confirming === 'reading'
-              ? t('agentBrowser.manage.reading.clearBody', 'Everything recorded about what you read in your reading site is deleted. {{name}} then no longer knows which websites and topics you read most. New records are kept while the switch is on.', { name })
+              ? t('agentBrowser.manage.reading.clearBodyGardens', 'Everything recorded about what you read in your gardens is deleted. {{name}} then no longer knows which websites and topics you read most. New records are kept while the switch is on.', { name })
               : t('agentBrowser.manage.visits.clearBody', 'The list of pages you looked at in {{name}}’s browser is deleted. New pages are recorded while the switch is on.', { name })}
           </p>
         </Sheet>

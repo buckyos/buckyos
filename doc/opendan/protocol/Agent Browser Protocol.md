@@ -1,6 +1,6 @@
 # Agent Browser Protocol
 
-Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`、屏幕 WebSocket、本机文件上传、`agent-browser` 的入口、重排库里兜底页的规则（个人重排站另见 [Personal Site Protocol](<Personal Site Protocol.md>)）。设计依据见 [Agent 浏览器实施 TODO](<../../../notepads/agent-runtime-browser-todo.md>) §5。
+Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`、屏幕 WebSocket、本机文件上传、`agent-browser` 的入口、重排库里兜底页的规则（原站 Spider 另见 [Spider Library Protocol](<Personal Site Protocol.md>)）。设计依据见 [Agent 浏览器实施 TODO](<../../../notepads/agent-runtime-browser-todo.md>) §5。
 
 消费方：Desktop 的「Agent 浏览器」App（`src/frame/desktop/src/app/agent-browser/`）、`agent-browser` 命令（`publish/exttool/ext-core/browser/`）、`reflow` 命令（`src/tools/buckyos-agent/commands/reflow.ts`）、nfs-server 的 `reflow.<zone>` 主机。
 
@@ -395,12 +395,11 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 
 ## 5. 重排
 
-重排有两样东西，都在用户的重排桶里、都在 `reflow.<zone>` 上显示：
+用户的重排桶和 `reflow.<zone>` 上只有**兜底页**（“只整理这一页”）：Agent 为一个网址做的一张一次性的页面。本节说的是它，以及它的桶、网址规则和主机。
 
-- **个人重排站**：主人长期阅读的网站，由来源程序定时取回、翻译，在首页连读。数据、来源包、`site` 命令、模板页面、页面和 App 的消息、阅读记录的上报见 [Personal Site Protocol](<Personal Site Protocol.md>)。
-- **兜底页**（“只整理这一页”）：Agent 为一个网址做的一张一次性的页面。本节说的是它，以及两者共用的桶、网址规则和主机。
+主人长期阅读的网站是 **Spider 库**：由来源程序定时取回、翻译，送进 HomeStation，花园 App 经 HomeStation 读。它在 HomeStation 的桶里，不在 `reflow.<zone>` 上显示；数据、来源包、`site` 命令见 [Spider Library Protocol](<Personal Site Protocol.md>)。网址的规范化、`<page>` 和匹配规则两边共用（§5.1）。
 
-一期按网址的**包**（`manifest.json`、`refresh.mjs`、`index.html`、`results/<page>.json`、`preference.json`，`reflow put / get / refresh`，`browser.reflow_refresh`、`browser.reflow_action`，页面消息 `reflow.action`、`reflow.refresh`、`reflow.updated`）在二期删掉了，由个人重排站接替。桶里已有的这些对象没有人再读，`reflow rm <site>` 会连它们一起删。
+一期按网址的**包**（`manifest.json`、`refresh.mjs`、`index.html`、`results/<page>.json`、`preference.json`，`reflow put / get / refresh`，`browser.reflow_refresh`、`browser.reflow_action`，页面消息 `reflow.action`、`reflow.refresh`、`reflow.updated`）在二期删掉了。桶里已有的这些对象没有人再读，`reflow rm <site>` 会连它们一起删。
 
 ### 5.1 桶和 key
 
@@ -409,14 +408,15 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 | key | 内容 |
 | --- | --- |
 | `<site>/fallback/<page>.html`、`<site>/fallback/<page>.json` | 兜底页和它的元信息 |
-| `index.html`、`_app/**`、`_data/**`、`_read/**`、`_src/**` | 个人重排站（Personal Site Protocol §2） |
+
+二期个人重排站留在这个桶里的 `index.html`、`_app/**`、`_data/**`、`_read/**`、`_src/**` 不迁移，主机也不再显示（§5.4）。
 
 - 只有 `http`、`https` 的网址有重排。别的 scheme、解析不了的网址、主机名里有 `a-z`、`0-9`、`.`、`_`、`-` 以外字符的网址（IPv6 字面量在内）都没有。
 - 规范化网址：按 WHATWG URL 解析后再序列化，去掉片段、用户名和密码。序列化的结果是：scheme 和主机名小写，默认端口去掉，空路径是 `/`，`.` 和 `..` 段折叠，非 ASCII 字符写成百分号编码。查询串原样保留，参数不排序。JS 的 `URL` 和 Rust 的 `url` crate 都这样实现，下面的向量在 Deno 和 `url` 2.5.8 上核对过。
 - `<site>`：规范化网址的主机名（不带端口，去掉末尾的点），点换成短横线；换完不含短横线的加后缀 `-host`。`www.facebook.com` → `www-facebook-com`，`localhost` → `localhost-host`。`<site>` 总带短横线，所以不会和网关按路径分流的前缀（`kapi`、`bucket`、`home` 等）相同。
 - 不同的主机名可能得到同一个 `<site>`（`a-b.com` 和 `a.b.com`）。兜底页按 `<page>` 存，不会混。
 - `<page>`：规范化网址（UTF-8）的 SHA-256 的前 16 个十六进制字符，小写。
-- 匹配规则（个人站 `site.json` 的 `sources[].match` 用它）：`host` 是小写的主机名，不带端口；`path` 以 `/` 开头，是通配：`*` 匹配任意一段字符（含 `/`，也可以是空的），其余字符按原样比较，区分大小写，要从头到尾对上；省略等于 `/*`。比较的是规范化网址的主机名（去掉末尾的点）和序列化之后的路径（百分号编码的形式），不含查询串。
+- 匹配规则（Spider 库 `spider.json` 的 `sources[].match` 用它）：`host` 是小写的主机名，不带端口；`path` 以 `/` 开头，是通配：`*` 匹配任意一段字符（含 `/`，也可以是空的），其余字符按原样比较，区分大小写，要从头到尾对上；省略等于 `/*`。比较的是规范化网址的主机名（去掉末尾的点）和序列化之后的路径（百分号编码的形式），不含查询串。
 - 这些算法有一份共用的测试向量 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json)：`normalize` 是一组 `{url, normalized, site, page}`，`invalid` 是没有重排的网址，`match` 是一组 `{manifest_match, url, matches}`（字段名是一期留下的，内容就是上面的匹配规则）。`reflow` 和 `site` 命令（`src/tools/buckyos-agent/lib/reflow.ts`）的测试用它，Agent Service 用 `normalize` 和 `invalid` 核对，Desktop 的 App 也按它实现。
 
 ### 5.2 兜底页
@@ -445,18 +445,18 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 
 ### 5.4 `reflow.<zone>` 主机
 
-- 地址 `https://reflow.<zone>/<key>`，由 nfs-server 提供（`reflow-<zone>` 这种写法网关也送到同一处）。路径按段做百分号解码后就是登录用户的重排桶里的 key。以 `/` 结尾的路径补 `index.html`；`/<site>` 这样不带斜杠的路径，在 `<site>/index.html` 存在时回 307 到 `/<site>/`。路径里有 `.`、`..`、空段或 `\` 的回 404。
-- 读用 `GET` 和 `HEAD`；写只有一样，`POST /_read`（个人站的阅读上报，Personal Site Protocol §7）；其他方法回 405。nfs-server 的其他接口在这个主机上都不应答。网关按路径分流的前缀（`/kapi/*`、`/bucket/*`、`/ndn/*`、`/ndm/*`、`/nfs/v1/*`、`/s3/*`、`/home/*`、`/sso_callback`、`/sso_refresh`、`/sso_logout` 等）在这个主机上照旧先被分走。
+- 地址 `https://reflow.<zone>/<site>/<key 的其余部分>`，由 nfs-server 提供（`reflow-<zone>` 这种写法网关也送到同一处）。路径按段做百分号解码后就是登录用户的重排桶里的 key。第一段必须是一个 `<site>`（小写的 `a-z`、`0-9`、`_`、`-`，含 `-`）：`/`、`/index.html`、`/_data/…` 这类回 404。以 `/` 结尾的路径补 `index.html`；`/<site>` 这样不带斜杠的路径，在 `<site>/index.html` 存在时回 307 到 `/<site>/`。路径里有 `.`、`..`、空段或 `\` 的回 404。
+- 只读：`GET` 和 `HEAD`，其他方法（包括二期的 `POST /_read`）回 405。nfs-server 的其他接口在这个主机上都不应答。网关按路径分流的前缀（`/kapi/*`、`/bucket/*`、`/ndn/*`、`/ndm/*`、`/nfs/v1/*`、`/s3/*`、`/home/*`、`/sso_callback`、`/sso_refresh`、`/sso_logout` 等）在这个主机上照旧先被分走。
 - 响应：`Content-Type` 是文件存进桶时声明的类型；没有 `Content-Disposition`，没有 CSP；有 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `ETag`；`Cache-Control` 默认是 `private, no-cache`。支持 `If-None-Match` 和 `Range`。
 - 登录：用户是谁由这个主机上的会话决定。App 调 control-panel 的 `auth.prepare_app_launch { service_id: "nfs-server", redirect_url: "https://reflow.<zone>/<view>" }`，得到 `{ status: "ready", callback_url }`，把 iframe 指到 `callback_url`（`https://reflow.<zone>/sso_callback?nonce=…&redirect_url=…`，一次性，60 秒内有效）。control-panel 在这个主机上种下会话 cookie，再跳到 `redirect_url`。
-- nfs-server 在这个主机上只认这种会话：用户会话，目标是 `System(nfs-server)`，放在 cookie 或 `Authorization: Bearer` 里都行。读到的总是会话所属用户自己的桶。没有、过期，或者是别的会话（Desktop 自己的、App 的、Agent 的）：导航请求（`GET`、`Accept` 含 `text/html`）得到一小段登录用的 HTML，它先试 `POST /sso_refresh`，不成就去 Zone 的登录页再回来（Personal Site Protocol §7）；别的请求回 401 纯文本。
+- nfs-server 在这个主机上只认这种会话：用户会话，目标是 `System(nfs-server)`，放在 cookie 或 `Authorization: Bearer` 里都行。读到的总是会话所属用户自己的桶。没有、过期，或者是别的会话（Desktop 自己的、App 的、Agent 的）：导航请求（`GET`、`Accept` 含 `text/html`）得到一小段登录用的 HTML（`Cache-Control: no-store`，每个地址拿到的都是同一份），它先试 `POST /sso_refresh`，不成就去 Zone 的登录页（`<当前协议>//<zone>/login?redirect_url=<当前地址>`）再回来；同一个标签页里同一个地址 10 秒内第二次拿到它时只显示一个去登录页的链接。别的请求回 401 纯文本。
 - 会话 cookie 15 分钟过期，刷新令牌 7 天。App 每次给 iframe 换地址都重新走一遍 `prepare_app_launch`。页面自己取文件遇到 401 时，先 `POST /sso_refresh`（同源，control-panel 会重新种下 cookie），再重试一次。
 - 这种会话只用来打开重排页：在 nfs-server 的文件、桶和上传接口上，带着它的 Bearer 被拒，cookie 按匿名处理。
-- 个人站：`https://reflow.<zone>/`（路由在查询串里）。兜底页：`https://reflow.<zone>/<site>/fallback/<page>.html`。
+- 兜底页：`https://reflow.<zone>/<site>/fallback/<page>.html`。
 
 ### 5.5 兜底页和 App 的消息
 
-兜底页在 App 的 iframe 里。页面 `window.parent.postMessage(消息, '*')`；App 只收自己那个 iframe 的窗口发来、并且来源是 `https://reflow.<zone>` 的消息，两样都校验。个人站页面的消息（`site.*`）见 Personal Site Protocol §6.2。
+兜底页在 App 的 iframe 里。页面 `window.parent.postMessage(消息, '*')`；App 只收自己那个 iframe 的窗口发来、并且来源是 `https://reflow.<zone>` 的消息，两样都校验。
 
 | 方向 | 消息 | 含义 |
 | --- | --- | --- |
@@ -464,19 +464,19 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 | 页面 → App | `{ "type": "reflow.open", "url": "<网址>" }` | 打开一个链接 |
 | 页面 → App | `{ "type": "reflow.source" }` | 切回原始页面 |
 
-- `reflow.open` 的 `url` 是 `http`、`https` 的网址；相对网址按这一页的原网址解析，别的 scheme 忽略。App 按这个顺序处理：个人站里收录了就打开站内的那一页；有兜底页就显示兜底页；否则在原始页面模式打开原站。不为它请 Agent。
+- `reflow.open` 的 `url` 是 `http`、`https` 的网址；相对网址按这一页的原网址解析，别的 scheme 忽略。App 按这个顺序处理：有兜底页就显示兜底页；否则在原始页面模式打开原站。不为它请 Agent。
 - `reflow.source`：切到原始页面模式，在浏览器里打开这一页的 `source_url`。
 
 ### 5.6 App 里的重排
 
 App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 
-- `home` 不连屏幕，不调 `browser.ensure`：浏览器停着、不可用时照常能看。它在 iframe 里显示个人站（`https://reflow.<zone>/` 加路由）或一张兜底页；外壳上的同步时间、需要登录、升级请求、来源管理读的是桶里的 `_data`（Personal Site Protocol §3），不依赖模板。
-- `page` 模式地址栏旁有“重排”。当前网址已经在个人站里（有 `_data/a/<article>.json`，或属于某个来源的 `match`）时直接切到 `home` 的那一页；有兜底页时切到兜底页；否则弹出三个选择：加入阅读、请 Agent 在这一页办事、只整理这一页。哪一项排在最前由 `browser.page_hint`（§7.2）决定：`task` 时“办事”在前，其他时候“加入阅读”在前。
-- 加入阅读、同意升级、只整理这一页、移除来源，都是 App 往浏览器会话发一条**固定格式的英文消息**（`src/frame/desktop/src/app/agent-browser/site/messages.ts`，不随界面语言；`browser` 手册逐字引用第一行）。只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。
+- `home` 不连屏幕，不调 `browser.ensure`：浏览器停着、不可用时照常能看。它显示 Spider 库的来源和主人的花园，或在 iframe 里显示一张兜底页；来源的同步时间、需要登录、升级请求、来源管理读的是 Spider 桶里的 `_data`（Spider Library Protocol §3）。
+- `page` 模式地址栏旁有“重排”。按顺序判断：有兜底页或正在制作时显示它；网址属于某个来源的 `match` 时切到 `home`、打开那个来源；正在加入时切到 `home`；否则弹出三个选择：加入阅读、请 Agent 在这一页办事、只整理这一页。`home` 模式带 `url` 启动时同样判断。花园是独立的 App，不在这里显示文章页。哪一项排在最前由 `browser.page_hint`（§7.2）决定：`task` 时“办事”在前，其他时候“加入阅读”在前。
+- 加入阅读、新建秘密花园、同意升级、只整理这一页、移除来源，都是 App 往浏览器会话发一条**固定格式的英文消息**（`src/frame/desktop/src/app/agent-browser/site/messages.ts`，不随界面语言；`browser` 手册逐字引用第一行）。只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。
 - 只整理这一页：发出消息后显示“正在制作”，定时查 `browser.reflow_state`，出现 `view` 就显示。同一个网址只请一次，直到主人明确要求重做。
 - 来源的暂停、恢复、立即同步由 App 用主人的会话直接调 `goals.job_set_enabled`、`goals.job_run`（Agent State Protocol §9.9），不经过 Agent。
-- 启动参数：`agent`、`mode`、`route`（个人站的路由）、`url`、`upgrade`（升级请求的 id）。通知里的链接形如 `/?agent_browser=<agent>&mode=home&upgrade=<id>`。
+- 启动参数：`agent`、`mode`、`url`、`upgrade`（升级请求的 id）。通知里的链接形如 `/?agent_browser=<agent>&mode=home&upgrade=<id>`。
 
 ## 6. 配置和目录
 
@@ -525,7 +525,7 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 
 ## 7. 后台任务、页面提示、浏览记录
 
-个人重排站（[Personal Site Protocol](<Personal Site Protocol.md>)）用到的三样。
+Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）用到的三样。
 
 ### 7.1 `browser.background_run`
 
@@ -577,7 +577,7 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 
 ### 7.3 浏览记录
 
-主人操作浏览器期间看过的网址，给维护个人站的 Agent 了解主人还在读什么。
+主人操作浏览器期间看过的网址，给维护 Spider 库的 Agent 了解主人还在读什么。
 
 - 只在这些都成立时累计：有人在看屏幕；操作方是 `user`；不在密码交接期间（`handover.reason` 是 `password`，直到交还）；标签页不属于 `_` 开头的组；网址是 `http(s)`。
 - 网址去掉查询串和片段后合并；记录是 `{ "url", "title", "first_at_ms", "last_at_ms", "dwell_ms", "count" }`：`dwell_ms` 是它作为当前标签页被看着的累计时间，`count` 是到达它的次数。

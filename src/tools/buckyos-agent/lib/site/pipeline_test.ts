@@ -3,14 +3,14 @@ import type { ModelRequest } from "../model.ts";
 import { Net } from "./extract.ts";
 import type { Resize } from "./images.ts";
 import { readSourcePackage, sourceEntry } from "./packages.ts";
-import { putSupplement, syncSource } from "./pipeline.ts";
+import { syncSource } from "./pipeline.ts";
 import type { SyncEnv } from "./pipeline.ts";
 import { articleAddress, articleProblems, expiryOf, feedProblems, IMMUTABLE, SiteBucket } from "./store.ts";
-import { assert, assertEquals, assertFails, cannedFetch, memoryStore, tempDir, tinyPng } from "./testing.ts";
+import { assert, assertEquals, assertFails, cannedFetch, fakeHomeStation, memoryStore, tempDir, tinyPng } from "./testing.ts";
 import type { Page } from "./testing.ts";
 import { createTranslator } from "./translate.ts";
-import { articleKey, EVENTS_KEY, feedKey, markdownKey, READING_KEY } from "./types.ts";
-import type { Article, Events, Feed, RawArticle, Site, SourceDef } from "./types.ts";
+import { articleKey, feedKey, markdownKey, READING_KEY } from "./types.ts";
+import type { Article, Feed, RawArticle, SourceDef, Spider } from "./types.ts";
 
 const DAY = 86_400_000;
 const T0 = 20_500 * DAY + 3_600_000;
@@ -69,7 +69,7 @@ interface Sent {
   topics: string[];
 }
 
-async function world(id = "news-example-com", options: { def?: Partial<SourceDef>; site?: Partial<Site> } = {}) {
+async function world(id = "news-example-com", options: { def?: Partial<SourceDef>; spider?: Partial<Spider> } = {}) {
   const sourceDef = def(id, options.def);
   const home = sourceDef.home_url;
   const dir = await tempDir({ "source.json": JSON.stringify(sourceDef), "extract.ts": EXTRACT });
@@ -81,23 +81,22 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
   const clock = { now: T0 };
   const logs: string[] = [];
   const source = { ...sourceEntry(sourceDef, "s1", "test", T0), state: "active" as const };
-  const site: Site = {
-    schema: "buckyos.site/1",
-    title: "我的阅读",
+  const spider: Spider = {
+    schema: "buckyos.spider/1",
     language: "zh-CN",
     owner_did: "did:bns:alice",
     topics: ["国际", "科技", "体育"],
-    template: { version: "t1", params: {} },
-    columns: [],
     sources: [source],
     upgrades: [],
     reading: { enabled: true },
     limits: { translate_tokens_per_day: 1_000_000 },
     maintainer: null,
+    gardens: {},
     updated_at: T0,
     updated_by: "test",
-    ...options.site,
+    ...options.spider,
   };
+  const hs = fakeHomeStation();
 
   // The model: wraps every text, tags with 科技, and takes `seconds` of the clock per call.
   const model = {
@@ -133,7 +132,7 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
     const metered = new MeteredModel(call, model.env, () => clock.now);
     return syncSource({
       bucket,
-      site,
+      spider,
       source,
       def: sourceDef,
       dir,
@@ -142,13 +141,14 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
       translator: createTranslator({
         model: metered,
         cacheDir: `${data}/tr`,
-        dailyCap: site.limits.translate_tokens_per_day,
+        dailyCap: spider.limits.translate_tokens_per_day,
         now: () => clock.now,
       }),
       resize: null,
       tokens: () => metered.tokens,
       now: () => clock.now,
       timeLimitMs: 480_000,
+      homestation: hs.homestation,
       log: (message) => logs.push(message),
       ...overrides,
     });
@@ -160,7 +160,7 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(data, { recursive: true });
   };
-  return { id, home, dir, data, memory, bucket, pages, web, clock, logs, source, site, model, articles, sync, feed, article, local, close };
+  return { id, home, dir, data, memory, bucket, pages, web, clock, logs, source, spider, hs, model, articles, sync, feed, article, local, close };
 }
 
 Deno.test("a sync publishes what it fetched: images, Markdown and article first, the feed last", async () => {
@@ -179,7 +179,7 @@ Deno.test("a sync publishes what it fetched: images, Markdown and article first,
       [true, undefined, 3, 3, 3, 0, 1, 300],
     );
     assertEquals(report.summary, "news-example-com: 3 listed, 3 new, 3 published");
-    assertEquals([report.metrics.pending, report.metrics.pending_reason], [0, null]);
+    assertEquals([report.metrics.pending, report.metrics.pending_reason, report.metrics.hs_sent, report.metrics.hs_pending], [0, null, 3, 0]);
 
     // The order readers depend on.
     const puts = w.memory.log.filter((entry) => entry.startsWith("put "));
@@ -445,7 +445,7 @@ Deno.test("status: one bad article is left out, remembered for a day, and the ru
 });
 
 Deno.test("translation refused by the budget: nothing untranslated is published, the next day goes on", async () => {
-  const w = await world("news-example-com", { site: { limits: { translate_tokens_per_day: 250 } } });
+  const w = await world("news-example-com", { spider: { limits: { translate_tokens_per_day: 250 } } });
   try {
     w.model.env = { log: `${w.data}/usage.jsonl`, runId: "run-1" };
     w.articles([raw(w.home, 1), raw(w.home, 2), raw(w.home, 3), raw(w.home, 4)]);
@@ -716,7 +716,7 @@ Deno.test("clean-up: articles past their keep time go with their Markdown and th
     w.pages[shared] = { body: tinyPng(2), headers: { "content-type": "image/png" } };
     const picture = (n: number, url: string) =>
       raw(w.home, n, { blocks: [{ type: "img", url }, { type: "p", text: paragraph(n) }] });
-    // Day 0: three articles; 1 has its own picture, 2 shares one with an article of day 20, 3 is read, 4 is in an event.
+    // Day 0: four articles; 1 has its own picture, 2 shares one with an article of day 20, 3 is read, 4 is held by HomeStation.
     w.articles([picture(1, own), picture(2, shared), raw(w.home, 3), raw(w.home, 4)]);
     await w.sync();
     const ids = await Promise.all([1, 2, 3, 4, 5].map(async (n) => (await articleAddress(`${w.home}a/${n}`)).id));
@@ -735,9 +735,9 @@ Deno.test("clean-up: articles past their keep time go with their Markdown and th
     );
 
     await w.memory.write(READING_KEY, JSON.stringify({ schema: "buckyos.site.reading/1", updated_at: 0, since: 0, articles: { [ids[2]]: { source: w.id, opens: 1, dwell_ms: 1, max_scroll: 1, last_opened_at: 1 } }, sources: {}, tags: {} }));
-    await w.memory.write(EVENTS_KEY, JSON.stringify({ schema: "buckyos.site.events/1", events: [{ id: "e-1", title: "事件", summary: "", articles: [{ id: ids[3], adds: "", title: "译(見出し4)", source: w.id, at: T0 }], supplements: [], updated_at: 1 }], updated_at: 1 }));
+    w.hs.state.held.add((await w.article(`${w.home}a/4`)).object_id);
 
-    // Day 31: the first two are past 30 days; the read one and the one in an event stay 180 days.
+    // Day 31: the first two are past 30 days; the read one stays 180 days, the one HomeStation holds while it does.
     w.clock.now = T0 + 31 * DAY;
     const log = w.memory.log.length;
     const report = await w.sync();
@@ -763,6 +763,7 @@ Deno.test("clean-up: articles past their keep time go with their Markdown and th
     w.clock.now = T0 + 51 * DAY;
     assertEquals((await w.sync()).removed, 3);
     assertEquals(w.memory.objects.has(sharedKey), false);
+    w.hs.state.held.clear();
     w.clock.now = T0 + 181 * DAY;
     assertEquals((await w.sync()).removed, 4);
     assertEquals([w.memory.keys("_data/a/"), w.memory.keys("_data/md/"), w.memory.keys("_data/img/"), w.feed().items], [[], [], [], []]);
@@ -840,7 +841,7 @@ Deno.test("the sample source packages publish their fixtures", async () => {
       const source = { ...sourceEntry(sourceDef, "s1", "test", T0), state: "active" as const };
       const report = await syncSource({
         bucket: new SiteBucket(memory.store, "b"),
-        site: { owner_did: "did:bns:alice", language: "zh-CN", topics: [], limits: { translate_tokens_per_day: 0 } } as unknown as Site,
+        spider: { owner_did: "did:bns:alice", language: "zh-CN", topics: [], limits: { translate_tokens_per_day: 0 } } as unknown as Spider,
         source,
         def: sourceDef,
         dir,
@@ -870,60 +871,123 @@ Deno.test("the sample source packages publish their fixtures", async () => {
   }
 });
 
-Deno.test("a supplement is an article of its own, entered in its event", async () => {
+Deno.test("HomeStation: every article published is handed over; what it does not take waits and goes first", async () => {
   const w = await world();
   try {
-    const EVENTS = { schema: "buckyos.site.events/1", events: [{ id: "e-20261124-chip-export", title: "半导体设备出口新规", summary: "", articles: [], supplements: [], updated_at: 1 }], updated_at: 1 };
-    await w.memory.write(EVENTS_KEY, JSON.stringify(EVENTS));
-    const picture = "https://example.org/blog/chart.png";
-    w.pages[picture] = { body: tinyPng(), headers: { "content-type": "image/png" } };
-    const found: RawArticle = {
-      url: "https://example.org/blog/chip-export-rules-explained#top",
-      title: "Chip export rules, explained",
-      lang: "en",
-      byline: "example.org",
-      blocks: [{ type: "img", url: picture, alt: "A chart" }, { type: "p", text: "The licence covers three kinds of equipment." }],
-    };
-    const metered = new MeteredModel((request: ModelRequest) => {
-      const sent = JSON.parse(request.user) as Sent;
-      return Promise.resolve({ text: JSON.stringify({ translations: sent.texts.map((text) => `译(${text})`), tags: ["科技"], summary: "逐条解释" }), model: "mock-mt", usage: null });
-    }, {});
-    const put = () =>
-      putSupplement({
-        bucket: w.bucket,
-        site: w.site,
-        raw: found,
-        event: "e-20261124-chip-export",
-        adds: "逐条解释了许可的适用范围",
-        net: new Net({ fetcher: w.web.fetcher, sleep: () => Promise.resolve() }),
-        translator: createTranslator({ model: metered, cacheDir: `${w.data}/tr`, dailyCap: 1_000_000 }),
-        resize: null,
-        now: T0,
-        log: () => {},
-      });
-    const { article, images } = await put();
-    assertEquals(articleProblems(article), []);
-    assertEquals(
-      [article.source, article.supplement, article.url, article.lang, article.title, article.summary.t, article.rev, images, article.thumb !== null],
-      ["_supplement", { event: "e-20261124-chip-export", adds: "逐条解释了许可的适用范围" }, "https://example.org/blog/chip-export-rules-explained", "en", { o: "Chip export rules, explained", t: "译(Chip export rules, explained)" }, "逐条解释", 1, 1, true],
-    );
-    const events = w.memory.json(EVENTS_KEY) as Events;
-    assertEquals(events.events[0].supplements, [{ article: article.id, source_url: article.url, adds: "逐条解释了许可的适用范围", title: "译(Chip export rules, explained)", at: T0 }]);
-    assertEquals(w.memory.objects.get(articleKey(article.id))!.expiresAt, expiryOf(T0));
-    assertEquals([events.events[0].updated_at, events.updated_at], [T0, T0]);
-    assertEquals(w.memory.objects.has(feedKey("_supplement")), false, "a supplement is in no feed");
+    w.articles([raw(w.home, 1), raw(w.home, 2)]);
+    const first = await w.sync();
+    assertEquals([first.metrics.published, first.metrics.hs_sent, first.metrics.hs_pending], [2, 2, 0]);
+    const one = await w.article(`${w.home}a/1`);
+    assertEquals(w.hs.taken().find((capture) => capture.spider.article === one.id), {
+      object: one.object,
+      spider: { source: w.id, source_title: w.source.title, needs: "http", article: one.id, url: one.url },
+    });
 
-    // Put again after a correction: the same entry, the next revision.
-    found.blocks.push({ type: "p", text: "A second paragraph." });
-    const again = await put();
-    assertEquals([again.article.rev, again.article.object.base_on, (w.memory.json(EVENTS_KEY) as Events).events[0].supplements.length], [2, article.object_id, 1]);
+    // HomeStation cannot be reached: the run still passes; after the first failure nothing more is tried.
+    w.hs.state.down = true;
+    w.clock.now += 1_800_000;
+    w.articles([raw(w.home, 1), raw(w.home, 2), raw(w.home, 3), raw(w.home, 4)]);
+    const calls = w.hs.calls.length;
+    const down = await w.sync();
+    assertEquals([down.ok, down.kind, down.metrics.published, down.metrics.hs_sent, down.metrics.hs_pending], [true, undefined, 2, 0, 2]);
+    assertEquals(w.hs.calls.length - calls, 1);
+    const [three, four] = await Promise.all([3, 4].map((n) => w.article(`${w.home}a/${n}`)));
+    assertEquals((await w.local("hs_pending.json")).items, [
+      { article: three.id, object_id: three.object_id },
+      { article: four.id, object_id: four.object_id },
+    ]);
+    assert(w.logs.some((line) => line.startsWith("HomeStation: RPC call failed")), w.logs.join("\n"));
 
-    await assertFails(() => putSupplement({ bucket: w.bucket, site: w.site, raw: found, event: "e-none", adds: "", net: new Net(), translator: null, resize: null, log: () => {} }), "no event e-none");
-    await assertFails(() => putSupplement({ bucket: w.bucket, site: w.site, raw: { ...found, title: " " }, event: "e-20261124-chip-export", adds: "", net: new Net(), translator: null, resize: null, log: () => {} }), "title is empty");
-    // What a source already has is not a supplement.
-    w.articles([raw(w.home, 1)]);
+    // Article 4 is corrected while it waits: only the new revision waits now.
+    w.clock.now += 1_800_000;
+    const corrected = raw(w.home, 4);
+    corrected.blocks = [{ type: "p", text: `${paragraph(4)}（訂正）` }];
+    w.articles([raw(w.home, 1), raw(w.home, 2), raw(w.home, 3), corrected], [3, 4].map((n) => ({ url: `${w.home}a/${n}`, title: "", again: n === 4 })));
+    const still = await w.sync();
+    const fourth = await w.article(`${w.home}a/4`);
+    assertEquals([still.metrics.published, fourth.rev, still.metrics.hs_sent, still.metrics.hs_pending], [1, 2, 0, 2]);
+    assertEquals((await w.local("hs_pending.json")).items, [
+      { article: three.id, object_id: three.object_id },
+      { article: fourth.id, object_id: fourth.object_id },
+    ]);
+
+    // Back: what waited goes first, before anything new.
+    w.hs.state.down = false;
+    w.clock.now += 1_800_000;
+    w.articles([raw(w.home, 5)], [{ url: `${w.home}a/5`, title: "" }]);
+    const before = w.hs.calls.length;
+    const back = await w.sync();
+    const fifth = await w.article(`${w.home}a/5`);
+    assertEquals([back.metrics.published, back.metrics.hs_sent, back.metrics.hs_pending], [1, 3, 0]);
+    assertEquals(w.hs.calls.slice(before), [`put ${three.id}`, `put ${fourth.id}`, `put ${fifth.id}`]);
+    assertEquals(w.hs.taken().find((capture) => capture.spider.article === fourth.id)!.object.base_on, four.object_id);
+    assertEquals((await w.local("hs_pending.json")).items, []);
+
+    // An object HomeStation turns down is not sent again and holds nothing up.
+    w.clock.now += 1_800_000;
+    const [six, seven] = await Promise.all([6, 7].map(async (n) => (await articleAddress(`${w.home}a/${n}`)).id));
+    w.hs.state.refuse = (capture) => capture.spider.article === six ? "the object is larger than 64 KiB" : null;
+    w.articles([raw(w.home, 6), raw(w.home, 7)]);
+    const refused = await w.sync();
+    assertEquals([refused.metrics.published, refused.metrics.hs_sent, refused.metrics.hs_pending], [2, 1, 0]);
+    assert(w.logs.some((line) => line.startsWith(`HomeStation turned down ${six} rev 1`)), w.logs.join("\n"));
+    assertEquals(w.hs.calls.slice(-2), [`put ${six}`, `put ${seven}`]);
+
+    // Without a HomeStation (site try) nothing is handed over and nothing waits.
+    const t = await world("news-try-example");
+    try {
+      t.articles([raw(t.home, 1)]);
+      const tried = await t.sync({ homestation: null });
+      assertEquals([tried.metrics.published, tried.metrics.hs_sent, tried.metrics.hs_pending, t.hs.calls], [1, 0, 0, []]);
+      assertEquals(await Deno.stat(`${t.data}/hs_pending.json`).catch(() => null), null);
+    } finally {
+      await t.close();
+    }
+  } finally {
+    await w.close();
+  }
+});
+
+Deno.test("clean-up: HomeStation out of reach puts it off; what the Agent may not delete expires, and the sync passes", async () => {
+  const w = await world("news-example-com", { def: { keep_days: 30 } });
+  try {
+    w.articles([raw(w.home, 1), raw(w.home, 2)]);
     await w.sync();
-    await assertFails(() => putSupplement({ bucket: w.bucket, site: w.site, raw: raw(w.home, 1), event: "e-20261124-chip-export", adds: "", net: new Net(), translator: null, resize: null, log: () => {} }), "of news-example-com already");
+    const ids = await Promise.all([1, 2].map(async (n) => (await articleAddress(`${w.home}a/${n}`)).id));
+
+    // Day 31, HomeStation does not answer: nothing is removed, and the next sync asks again.
+    w.clock.now = T0 + 31 * DAY;
+    w.hs.state.down = true;
+    const off = await w.sync();
+    assertEquals([off.ok, off.removed, w.memory.keys("_data/a/").length], [true, 0, 2]);
+    assert(w.logs.some((line) => line.startsWith("clean-up skipped")), w.logs.join("\n"));
+
+    // Back, but deletes are refused (an Agent in the owner's bucket): the keys are set to expire now.
+    w.hs.state.down = false;
+    w.memory.hooks.noDelete = true;
+    w.clock.now += 3_600_000;
+    const report = await w.sync();
+    assertEquals([report.ok, report.kind, report.removed], [true, undefined, 4]);
+    for (const id of ids) {
+      for (const key of [articleKey(id), markdownKey(id)]) assertEquals(w.memory.objects.get(key)!.expiresAt, w.clock.now, key);
+    }
+    assertEquals(w.feed().items, [], "the feed no longer lists them");
+    assertEquals(w.hs.calls.filter((call) => call.startsWith("held ")), ["held 2", "held 2"]);
+
+    // A delete that fails some other way is no failure of the sync either.
+    w.memory.hooks.noDelete = false;
+    w.articles([raw(w.home, 3)]);
+    w.clock.now += DAY;
+    await w.sync();
+    w.clock.now += 31 * DAY;
+    w.memory.hooks.beforePut = undefined;
+    const store = w.memory.store;
+    const realDelete = store.delete;
+    store.delete = () => Promise.reject(Object.assign(new Error("the service is restarting"), { code: "unavailable" }));
+    const failing = await w.sync();
+    store.delete = realDelete;
+    assertEquals([failing.ok, failing.removed], [true, 0]);
+    assert(w.logs.some((line) => line.includes("not removed (the service is restarting); it expires by itself")), w.logs.join("\n"));
   } finally {
     await w.close();
   }

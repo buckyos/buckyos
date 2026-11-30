@@ -10,11 +10,13 @@
 //!
 //! BuckyOS Desktop Lite (`notepads/buckyos-desktop-lite-todo.md`) runs without
 //! any container runtime: system services, the static web apps users add, the
-//! script host apps listed in the product manifest (run natively) and at most
-//! one Agent in the whole system. [`ProductProfile::admit_app`] is the single
-//! admission rule control-panel and node_daemon both apply.
+//! script host apps listed in the product manifest and a user's own Deno
+//! script apps (both run natively) and at most one Agent in the whole system.
+//! [`ProductProfile::admit_app_with`] is the single admission rule
+//! control-panel and node_daemon both apply.
 
 use crate::{AppDoc, AppType, SelectorType};
+use name_lib::DID;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -83,8 +85,9 @@ pub struct ProductCapabilities {
     /// Container runtimes (Docker, wslc) are part of the product: paios
     /// images, worker containers, docker apps, the Agent `container` runtime.
     pub container: bool,
-    /// Users may add apps that run a service process (script, native binary
-    /// or container) beyond the product's preinstalled script apps.
+    /// Users may add any app that runs a service process (script, native
+    /// binary or container). Without it a user adds only their own Deno
+    /// script apps beside the product's preinstalled ones.
     pub user_service_apps: bool,
     /// Users may install, update and remove static web apps.
     pub static_web_apps: bool,
@@ -207,6 +210,16 @@ pub enum AdmissionOrigin {
     Deployed,
 }
 
+/// What an admission knows beside the AppDoc and who asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdmissionFacts<'a> {
+    /// The DID of the user the App is installed for (its instance owner).
+    pub installer: Option<&'a DID>,
+    /// The entry of its `script` package ([`script_package_entry`]), where
+    /// the package is at hand.
+    pub script_entry: Option<&'a str>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAdmission {
     /// The product places no restriction (full edition).
@@ -214,6 +227,9 @@ pub enum AppAdmission {
     StaticWeb,
     Agent,
     PreinstalledScript(PreinstalledScriptApp),
+    /// A Deno script App of the user it is installed for, run natively
+    /// where the product admits no other service apps (Lite).
+    OwnScript,
     /// An `aiws` package a user submits: it goes into their AI Workspace control library (no AppSpec, nothing runs).
     AiwsLibrary,
 }
@@ -230,6 +246,10 @@ pub enum AdmissionDenied {
     ServiceApp,
     /// A preinstalled script app at a version the product manifest does not list.
     PreinstalledVersion { expected: String, actual: String },
+    /// A script app whose AppDoc owner is not the user it is installed for.
+    ForeignScriptApp { owner: String, installer: String },
+    /// A user's script app whose entry does not run on Deno (Python included).
+    ScriptNotDeno { entry: String },
     /// Packages of different execution forms, or ones the product cannot
     /// classify, in one app.
     MixedPackages(Vec<AppExecutionForm>),
@@ -250,6 +270,8 @@ impl AdmissionDenied {
             AdmissionDenied::ContainerApp => "product_container_app",
             AdmissionDenied::ServiceApp => "product_service_app",
             AdmissionDenied::PreinstalledVersion { .. } => "product_preinstalled_version",
+            AdmissionDenied::ForeignScriptApp { .. } => "product_foreign_script_app",
+            AdmissionDenied::ScriptNotDeno { .. } => "product_script_not_deno",
             AdmissionDenied::MixedPackages(_) => "product_mixed_packages",
             AdmissionDenied::AgentOrigin => "product_agent_origin",
             AdmissionDenied::StaticWebDisabled => "product_static_web_disabled",
@@ -267,12 +289,32 @@ impl fmt::Display for AdmissionDenied {
                 "this BuckyOS edition has no container runtime and does not run docker apps",
             ),
             AdmissionDenied::ServiceApp => f.write_str(
-                "this BuckyOS edition only runs its preinstalled script apps; add static web apps instead",
+                "this BuckyOS edition runs no service apps besides its preinstalled script apps and your own Deno script apps; add static web apps instead",
             ),
             AdmissionDenied::PreinstalledVersion { expected, actual } => write!(
                 f,
                 "this BuckyOS edition ships version {expected} of this app, not {actual}; it is updated with the product"
             ),
+            AdmissionDenied::ForeignScriptApp { owner, installer } => write!(
+                f,
+                "this BuckyOS edition only installs your own script apps: this app's owner is {owner}, not you ({installer})"
+            ),
+            AdmissionDenied::ScriptNotDeno { entry } => {
+                if Path::new(entry)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                {
+                    write!(
+                        f,
+                        "this BuckyOS edition runs your script apps with Deno only, not Python (entry {entry}); use a TypeScript or JavaScript entry"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "this BuckyOS edition runs your script apps with Deno only; entry {entry} is not TypeScript or JavaScript"
+                    )
+                }
+            }
             AdmissionDenied::MixedPackages(forms) => write!(
                 f,
                 "this BuckyOS edition does not run apps that mix or carry unknown package forms ({forms:?})"
@@ -412,12 +454,23 @@ impl ProductProfile {
             .find(|app| app.app_did == app_did)
     }
 
-    /// Whether the product runs `app_doc` for `origin`. Agent Apps are also
-    /// bound by the Agent run slot, which callers check separately.
+    /// [`Self::admit_app_with`] knowing nothing beside the AppDoc: a user's
+    /// own script app is refused.
     pub fn admit_app(
         &self,
         app_doc: &AppDoc,
         origin: AdmissionOrigin,
+    ) -> Result<AppAdmission, AdmissionDenied> {
+        self.admit_app_with(app_doc, origin, AdmissionFacts::default())
+    }
+
+    /// Whether the product runs `app_doc` for `origin`. Agent Apps are also
+    /// bound by the Agent run slot, which callers check separately.
+    pub fn admit_app_with(
+        &self,
+        app_doc: &AppDoc,
+        origin: AdmissionOrigin,
+        facts: AdmissionFacts<'_>,
     ) -> Result<AppAdmission, AdmissionDenied> {
         check_app_sdk(app_doc.sdk_version.as_deref(), MINIMUM_APP_SDK)
             .map_err(AdmissionDenied::IncompatibleSdk)?;
@@ -477,7 +530,7 @@ impl ProductProfile {
             return Ok(AppAdmission::Unrestricted);
         }
         let Some(manifest) = self.preinstalled_script_app(&app_doc.app_did().to_string()) else {
-            return Err(AdmissionDenied::ServiceApp);
+            return Self::admit_own_script(app_doc, &forms, origin, facts);
         };
         if forms.len() != 1 || !forms.contains(&AppExecutionForm::Script) {
             return Err(AdmissionDenied::MixedPackages(forms.into_iter().collect()));
@@ -507,6 +560,91 @@ impl ProductProfile {
             AdmissionOrigin::User | AdmissionOrigin::AgentRuntime => Err(AdmissionDenied::ServiceApp),
         }
     }
+
+    /// A user adds their own script app: one `script` package whose AppDoc
+    /// owner is the user it is installed for, with an entry Deno runs (once
+    /// the package is at hand; node_daemon checks it again before it runs).
+    /// The owner is only the AppDoc field, not a signature.
+    fn admit_own_script(
+        app_doc: &AppDoc,
+        forms: &BTreeSet<AppExecutionForm>,
+        origin: AdmissionOrigin,
+        facts: AdmissionFacts<'_>,
+    ) -> Result<AppAdmission, AdmissionDenied> {
+        if forms.len() != 1 || !forms.contains(&AppExecutionForm::Script) {
+            return Err(AdmissionDenied::ServiceApp);
+        }
+        if !matches!(origin, AdmissionOrigin::User | AdmissionOrigin::Deployed) {
+            return Err(AdmissionDenied::ServiceApp);
+        }
+        let Some(installer) = facts.installer else {
+            return Err(AdmissionDenied::ServiceApp);
+        };
+        if &app_doc.owner != installer {
+            return Err(AdmissionDenied::ForeignScriptApp {
+                owner: app_doc.owner.to_string(),
+                installer: installer.to_string(),
+            });
+        }
+        if let Some(entry) = facts.script_entry {
+            if script_entry_interpreter(entry).is_none() {
+                return Err(AdmissionDenied::ScriptNotDeno {
+                    entry: entry.to_string(),
+                });
+            }
+        }
+        Ok(AppAdmission::OwnScript)
+    }
+}
+
+/// File of a `script` package that names its entry (`{"entry": "main.ts"}`).
+pub const SCRIPT_CONFIG_FILE: &str = "buckyos_script.json";
+
+const DENO_ENTRY_CANDIDATES: [&str; 6] =
+    ["main.ts", "start.ts", "index.ts", "main.tsx", "start.tsx", "index.tsx"];
+const PYTHON_ENTRY_CANDIDATES: [&str; 3] = ["main.py", "start.py", "__main__.py"];
+
+fn is_package_relative(path: &str) -> bool {
+    let path = Path::new(path);
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// The entry of a `script` package, found as the worker image finds it
+/// (`publish/aios/entrypoint.sh`): what [`SCRIPT_CONFIG_FILE`] (`config`)
+/// names, else main/start/index by the package's language. `exists` says
+/// whether a package-relative file exists.
+pub fn script_package_entry(config: Option<&str>, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let named = config
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value.get("entry")?.as_str().map(str::to_string))
+        .filter(|entry| is_package_relative(entry) && exists(entry));
+    if named.is_some() {
+        return named;
+    }
+    let deno = exists("deno.json") || exists("deno.jsonc");
+    let python = !deno && (exists("pyproject.toml") || exists("requirements.txt"));
+    let candidates: Vec<&str> = if deno {
+        DENO_ENTRY_CANDIDATES.to_vec()
+    } else if python {
+        PYTHON_ENTRY_CANDIDATES.to_vec()
+    } else {
+        DENO_ENTRY_CANDIDATES.iter().chain(PYTHON_ENTRY_CANDIDATES.iter()).copied().collect()
+    };
+    candidates.into_iter().find(|name| exists(name)).map(str::to_string)
+}
+
+/// What runs a script entry natively: Deno for TypeScript and JavaScript,
+/// nothing for anything else (Python included).
+pub fn script_entry_interpreter(entry: &str) -> Option<ScriptInterpreter> {
+    let ext = Path::new(entry).extension()?.to_str()?.to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+    )
+    .then_some(ScriptInterpreter::Deno)
 }
 
 /// Holder of the one Agent run slot ([`AGENT_SLOT_KEY`]).
@@ -814,6 +952,145 @@ mod tests {
             profile.admit_app(&impostor, AdmissionOrigin::Preinstall),
             Err(AdmissionDenied::ServiceApp)
         );
+    }
+
+    fn own_script(owner: &str) -> AppDoc {
+        let mut doc = app_doc(
+            "garden-notes",
+            "dapp",
+            "0.1.0",
+            json!({ "script": pkg("all.script.garden-notes.buckyos.bns.did", "0.1.0") }),
+        );
+        doc.owner = DID::from_str(owner).unwrap();
+        doc
+    }
+
+    fn facts<'a>(installer: &'a DID, script_entry: Option<&'a str>) -> AdmissionFacts<'a> {
+        AdmissionFacts { installer: Some(installer), script_entry }
+    }
+
+    #[test]
+    fn lite_admits_a_users_own_deno_script_app() {
+        let profile = lite();
+        let alice = DID::from_str("did:bns:alice.test.buckyos.io").unwrap();
+        let app = own_script("did:bns:alice.test.buckyos.io");
+        for origin in [AdmissionOrigin::User, AdmissionOrigin::Deployed] {
+            for entry in [None, Some("main.ts"), Some("server/app.js")] {
+                assert_eq!(
+                    profile.admit_app_with(&app, origin, facts(&alice, entry)),
+                    Ok(AppAdmission::OwnScript),
+                    "{origin:?} {entry:?}"
+                );
+            }
+        }
+        // The product, an Agent, or a caller that does not know the installer: no.
+        for origin in [AdmissionOrigin::Preinstall, AdmissionOrigin::AgentRuntime] {
+            assert_eq!(
+                profile.admit_app_with(&app, origin, facts(&alice, Some("main.ts"))),
+                Err(AdmissionDenied::ServiceApp)
+            );
+        }
+        assert_eq!(profile.admit_app(&app, AdmissionOrigin::User), Err(AdmissionDenied::ServiceApp));
+        // Owning a script does not open a web or native variant beside it.
+        let mut grown = own_script("did:bns:alice.test.buckyos.io");
+        grown.pkg_list.web = Some(serde_json::from_value(pkg("all.web.garden-notes.buckyos.bns.did", "0.1.0")).unwrap());
+        assert!(profile.admit_app_with(&grown, AdmissionOrigin::User, facts(&alice, None)).is_err());
+    }
+
+    #[test]
+    fn lite_refuses_someone_elses_script_app_and_says_why() {
+        let profile = lite();
+        let alice = DID::from_str("did:bns:alice.test.buckyos.io").unwrap();
+        let bobs = own_script("did:bns:bob");
+        let denied = profile
+            .admit_app_with(&bobs, AdmissionOrigin::User, facts(&alice, Some("main.ts")))
+            .unwrap_err();
+        assert_eq!(
+            denied,
+            AdmissionDenied::ForeignScriptApp {
+                owner: "did:bns:bob".to_string(),
+                installer: "did:bns:alice.test.buckyos.io".to_string(),
+            }
+        );
+        assert_eq!(denied.code(), "product_foreign_script_app");
+        assert!(denied.to_string().contains("only installs your own script apps"), "{denied}");
+        assert!(matches!(
+            profile.admit_app_with(&bobs, AdmissionOrigin::Deployed, facts(&alice, None)),
+            Err(AdmissionDenied::ForeignScriptApp { .. })
+        ));
+    }
+
+    #[test]
+    fn lite_refuses_a_users_own_python_script_app() {
+        let profile = lite();
+        let alice = DID::from_str("did:bns:alice.test.buckyos.io").unwrap();
+        let app = own_script("did:bns:alice.test.buckyos.io");
+        for entry in ["main.py", "server/__main__.PY"] {
+            let denied = profile
+                .admit_app_with(&app, AdmissionOrigin::User, facts(&alice, Some(entry)))
+                .unwrap_err();
+            assert_eq!(denied, AdmissionDenied::ScriptNotDeno { entry: entry.to_string() });
+            assert_eq!(denied.code(), "product_script_not_deno");
+            assert!(denied.to_string().contains("not Python"), "{denied}");
+        }
+        let shell = profile
+            .admit_app_with(&app, AdmissionOrigin::Deployed, facts(&alice, Some("run.sh")))
+            .unwrap_err();
+        assert_eq!(shell.code(), "product_script_not_deno");
+        assert!(!shell.to_string().contains("Python"), "{shell}");
+    }
+
+    #[test]
+    fn preinstalled_script_apps_stay_on_their_manifest() {
+        let profile = lite();
+        let version = profile.preinstalled_script_apps[0].version.clone();
+        let current = systest(&version);
+        let zone_owner = DID::from_str("did:bns:alice").unwrap();
+        for origin in [AdmissionOrigin::Preinstall, AdmissionOrigin::Deployed] {
+            assert!(matches!(
+                profile.admit_app_with(&current, origin, facts(&zone_owner, Some("main.ts"))),
+                Ok(AppAdmission::PreinstalledScript(_))
+            ));
+        }
+        // Owning a copy of a product app's AppDID does not make it one's own.
+        let mut taken = systest(&version);
+        taken.owner = zone_owner.clone();
+        assert_eq!(
+            profile.admit_app_with(&taken, AdmissionOrigin::User, facts(&zone_owner, Some("main.ts"))),
+            Err(AdmissionDenied::ServiceApp)
+        );
+    }
+
+    #[test]
+    fn the_full_edition_runs_every_script_app() {
+        let full = ProductProfile::full();
+        let alice = DID::from_str("did:bns:alice.test.buckyos.io").unwrap();
+        for owner in ["did:bns:alice.test.buckyos.io", "did:bns:bob"] {
+            for entry in [Some("main.py"), Some("main.ts"), None] {
+                assert_eq!(
+                    full.admit_app_with(&own_script(owner), AdmissionOrigin::User, facts(&alice, entry)),
+                    Ok(AppAdmission::Unrestricted)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_script_package_entry_is_found_as_the_worker_image_finds_it() {
+        let files = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+        let config = r#"{"entry":"src/server.ts"}"#;
+        assert_eq!(script_package_entry(Some(config), files(&["src/server.ts", "main.py"])).as_deref(), Some("src/server.ts"));
+        // A named entry that is missing or leaves the package falls back.
+        assert_eq!(script_package_entry(Some(config), files(&["main.ts"])).as_deref(), Some("main.ts"));
+        assert_eq!(script_package_entry(Some(r#"{"entry":"../x.ts"}"#), files(&["../x.ts"])), None);
+        assert_eq!(script_package_entry(Some("not json"), files(&["index.tsx"])).as_deref(), Some("index.tsx"));
+        assert_eq!(script_package_entry(None, files(&["requirements.txt", "main.ts", "main.py"])).as_deref(), Some("main.py"));
+        assert_eq!(script_package_entry(None, files(&["deno.json", "start.ts", "main.py"])).as_deref(), Some("start.ts"));
+        assert_eq!(script_package_entry(None, files(&["start.py"])).as_deref(), Some("start.py"));
+        assert_eq!(script_package_entry(None, files(&["README.md"])), None);
+        assert_eq!(script_entry_interpreter("main.mjs"), Some(ScriptInterpreter::Deno));
+        assert_eq!(script_entry_interpreter("main.py"), None);
+        assert_eq!(script_entry_interpreter("main"), None);
     }
 
     #[test]

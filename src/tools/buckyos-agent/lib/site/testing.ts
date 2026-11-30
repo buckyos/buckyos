@@ -1,6 +1,7 @@
-// What the site tests share: a bucket in memory, canned HTTP, source packages
-// in temporary directories. Not used by the commands.
+// What the library tests share: a bucket in memory, canned HTTP, source
+// packages in temporary directories, a HomeStation. Not used by the commands.
 
+import type { Capture, CaptureResult, HomeStation, HsSource, Rule, RuleTest } from "./homestation.ts";
 import type { SiteStore } from "./store.ts";
 
 export function assertEquals(actual: unknown, expected: unknown, what = ""): void {
@@ -53,10 +54,12 @@ export function memoryStore(initial: Record<string, string> = {}) {
   const log: string[] = [];
   const hooks: {
     readOnly: boolean;
+    /** Deletes are refused, the way nfs-server refuses an Agent's in the owner's bucket. */
+    noDelete?: boolean;
     /** Called before a PUT is applied: a test writes "somebody else's" change here. */
     beforePut?: (key: string) => void | Promise<void>;
   } = { readOnly: false };
-  const denied = () => coded("permission_denied", "write on user/control-panel/alice/reflow");
+  const denied = () => coded("permission_denied", "write on user/homestation/alice/spider");
   const set = async (key: string, body: Uint8Array, contentType?: string, expiresAt?: number) => {
     const objId = `cyfile:${await sha256Hex(body)}`;
     objects.set(key, { body, objId, contentType, expiresAt });
@@ -127,6 +130,7 @@ export function memoryStore(initial: Record<string, string> = {}) {
     },
     delete(_bucketId, key) {
       if (hooks.readOnly) throw denied();
+      if (hooks.noDelete) throw coded("permission_denied", "delete on user/homestation/alice/spider");
       log.push(`delete ${key}`);
       objects.delete(key);
       return Promise.resolve({});
@@ -192,4 +196,88 @@ export function tinyPng(seed = 0): Uint8Array {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
   ), (ch) => ch.charCodeAt(0));
   return seed ? Uint8Array.from([...base, seed]) : base;
+}
+
+/**
+ * A HomeStation in memory: what it was handed, what it holds, its sources and
+ * filtering rules. `down` fails every call as unreachable; `refuse` turns an
+ * object down; `tested` is what `rules.test` answers.
+ */
+export function fakeHomeStation(options: { sources?: HsSource[]; rules?: Rule[] } = {}) {
+  const taken = new Map<string, Capture>();
+  const calls: string[] = [];
+  const state = {
+    down: false,
+    refuse: (_capture: Capture): string | null => null,
+    held: new Set<string>(),
+    rules: structuredClone(options.rules ?? []) as Rule[],
+    tested: { hits: [], total: 0, need_scan: 0 } as RuleTest,
+  };
+  const checked = (rule: Rule) => {
+    if (!rule.list) return Promise.reject(new Error("RPC call error: bad_request: rule.list is required"));
+    const when = rule.when ?? {};
+    const empty = ["sources", "publishers", "tags_all", "tags_any", "keywords_any", "exclude_keywords"]
+      .every((field) => !((when as Record<string, unknown[]>)[field] ?? []).length);
+    if (empty) return Promise.reject(new Error("RPC call error: bad_request: homestation.rules.emptyWhen: a rule needs a condition"));
+    return null;
+  };
+  const unreachable = () => coded("transport", "RPC call failed: connection refused");
+  const homestation: HomeStation = {
+    put(capture) {
+      calls.push(`put ${capture.spider.article}`);
+      if (state.down) return Promise.reject(unreachable());
+      const refused = state.refuse(capture);
+      if (refused) return Promise.reject(new Error(`RPC call error: bad_request: ${refused}`));
+      const objId = `${capture.spider.article}:${JSON.stringify(capture.object).length}:${capture.object.iat}`;
+      const known = [...taken.values()].some((c) => JSON.stringify(c.object) === JSON.stringify(capture.object));
+      taken.set(objId, capture);
+      const result: CaptureResult = {
+        obj_id: objId,
+        state: known ? "exists" : capture.object.base_on ? "replaced" : "new",
+        replaced: capture.object.base_on ?? null,
+      };
+      return Promise.resolve(result);
+    },
+    held(objIds) {
+      calls.push(`held ${objIds.length}`);
+      if (state.down) return Promise.reject(unreachable());
+      return Promise.resolve(objIds.filter((id) => state.held.has(id)));
+    },
+    sources() {
+      calls.push("sources");
+      if (state.down) return Promise.reject(unreachable());
+      return Promise.resolve(options.sources ?? []);
+    },
+    rules: {
+      list(list) {
+        calls.push(`rules.list ${list ?? ""}`.trim());
+        if (state.down) return Promise.reject(unreachable());
+        return Promise.resolve(structuredClone(state.rules.filter((rule) => !list || rule.list === list)));
+      },
+      put(rule) {
+        calls.push(`rules.put ${rule.id ?? "new"}`);
+        if (state.down) return Promise.reject(unreachable());
+        const refused = checked(rule);
+        if (refused) return refused;
+        const at = state.rules.findIndex((known) => known.id === rule.id);
+        const stored: Rule = { ...rule, id: rule.id ?? `r-${state.rules.length + 1}`, rev: at >= 0 ? (state.rules[at].rev ?? 1) + 1 : 1, updated_at: 1 };
+        if (at >= 0) state.rules[at] = stored;
+        else state.rules.push(stored);
+        return Promise.resolve({ rule: structuredClone(stored), backfilled: 2 });
+      },
+      test(rule) {
+        calls.push("rules.test");
+        if (state.down) return Promise.reject(unreachable());
+        return checked(rule) ?? Promise.resolve(structuredClone(state.tested));
+      },
+      delete(id) {
+        calls.push(`rules.delete ${id}`);
+        if (state.down) return Promise.reject(unreachable());
+        const before = state.rules.length;
+        state.rules = state.rules.filter((rule) => rule.id !== id);
+        return Promise.resolve(state.rules.length < before);
+      },
+    },
+  };
+  return { homestation, taken: () => [...taken.values()], calls, state };
 }

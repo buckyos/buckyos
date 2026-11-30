@@ -11,6 +11,7 @@ import type {
   HomeInfo,
   IdentityView,
   InteractionStats,
+  ListRule,
   MentionPage,
   MuteRule,
   PersonalState,
@@ -19,25 +20,34 @@ import type {
   PublishedKindFilter,
   PublishedPage,
   PublishTask,
+  QuoteShareInput,
   ReaderIdentity,
   ReadingPage,
   ReadingQuery,
+  RecommendedTopic,
   ResourceState,
+  RuleDraft,
+  RuleTestResult,
   SavedItem,
   SourceResolution,
+  ShareTarget,
   SourceView,
   StatsViewKey,
   StreamChange,
-  SubscriptionIntent,
   SyncStatus,
   TermsAcceptance,
+  Thread,
+  ThreadDetail,
+  ThreadDraft,
+  ThreadPage,
+  ThreadSummary,
   TopicView,
   VersionInfo,
   WrappedBody,
 } from '../datamodel/types'
 import type { Did, EntryUrl, ObjId } from '../protocol/feed'
 
-export type StoreDomain = 'reading' | 'candidates' | 'published' | 'comments' | 'saved' | 'sources' | 'prefs' | 'profile' | 'drafts' | 'mentions'
+export type StoreDomain = 'reading' | 'candidates' | 'published' | 'comments' | 'saved' | 'sources' | 'prefs' | 'profile' | 'drafts' | 'mentions' | 'threads'
 
 export type StoreStatus = 'loading' | 'ready' | 'error'
 
@@ -151,7 +161,10 @@ export interface HomeStationStore {
   publish(input: PublishInput, key: string): Promise<PublishTask>
   retryPublish(key: string): Promise<PublishTask>
   retryDelivery(entry: EntryUrl): Promise<void>
-  shareCapture(objId: ObjId): Promise<PublishTask>
+  /** Whether a quote-share of the capture may carry its full text, and the space it would take (SH2). */
+  shareTarget(captureId: ObjId): Promise<ShareTarget>
+  /** Quote-shares a private capture: the user's words plus a card of it (K11). */
+  shareCapture(captureId: ObjId, input: QuoteShareInput): Promise<PublishTask>
   uploadAttachment(file: File | readonly File[], kind: AttachmentInput['kind'], options?: import('../api/transport').UploadOptions): Promise<ObjId>
   fetchLinkPreview(url: string): Promise<LinkPreviewResult>
   /** Saves a draft (new when `id` is absent); attachments it references stay bound while it exists (P4). */
@@ -165,7 +178,24 @@ export interface HomeStationStore {
   follow(resolution: SourceResolution): Promise<SourceView[]>
   unfollow(sourceId: string): Promise<'removed' | 'friend_basis'>
   pauseSource(sourceId: string, paused: boolean): Promise<void>
-  listSources(): Promise<{ sources: SourceView[]; intents: SubscriptionIntent[] }>
+  listSources(): Promise<{ sources: SourceView[] }>
+
+  listThreads(): Promise<ThreadSummary[]>
+  getThread(id: string): Promise<ThreadDetail | null>
+  /** The Thread's list, newest first, with why each item is there (K7). */
+  listThread(id: string, cursor?: string | null): Promise<ThreadPage>
+  recommendedTopics(): Promise<RecommendedTopic[]>
+  /** `lang`: the language of the name (and of a topic's title). */
+  draftThread(input: ({ query: string } | { topic: string }) & { lang?: string }): Promise<ThreadDraft>
+  /** A dry run: what the rule would take in now; writes nothing. */
+  testRule(rule: RuleDraft): Promise<RuleTestResult>
+  createThread(input: { query: string; name?: string; rule: RuleDraft }): Promise<{ thread: Thread; rule: ListRule; backfilled: number }>
+  updateThread(id: string, patch: { name?: string; query?: string }): Promise<void>
+  putRule(rule: RuleDraft & { list: string }): Promise<{ rule: ListRule; backfilled: number }>
+  /** Removes the Thread with its rules and list; the default feed is unchanged. */
+  deleteThread(id: string): Promise<void>
+  /** “Not relevant”: out of the list, and a negative example for its rules. */
+  removeThreadItem(id: string, objId: ObjId): Promise<void>
 
   setMuteRule(rule: MuteRule, on: boolean): Promise<void>
   setFilterRule(rule: FilterRule): Promise<void>

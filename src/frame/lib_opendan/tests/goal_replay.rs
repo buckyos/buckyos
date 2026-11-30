@@ -34,7 +34,7 @@ struct Hosted {
 
 fn goal_env() -> Env {
     let env = setup();
-    for dir in ["goal_skills", "goal_checks"] {
+    for dir in ["goal_skills", "goal_checks", "goal_jobs"] {
         copy_dir(&Path::new(PACKAGE).join(dir), &env.agent_root.join(dir));
     }
     // The built-in Goals stay out of these cases.
@@ -1078,4 +1078,322 @@ fn new_manuals(env: &Env) -> Vec<String> {
         .map(|m| m.name)
         .filter(|n| !Path::new(PACKAGE).join("cmd_skills").join(n).exists())
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// OG7 (spider-garden-split-todo): the scan falls behind because a rule is too
+// wide; the HomeStation Goal narrows the rule's `when`
+// ---------------------------------------------------------------------------
+
+/// The owner's HomeStation as the scan and the Goal see it, behind a kRPC
+/// stub on this machine: one AI Thread whose rule matches every item that
+/// says "AI", 2400 such items in the Inbox, few of them about what the rule's
+/// criterion asks for. It answers the job's model requests (`/kapi/aicc`)
+/// too, so that the real job `hs-scan` runs against it.
+struct Station {
+    rule: serde_json::Value,
+    verdicts: std::collections::HashSet<(String, u64)>,
+    calls: Vec<(String, String, serde_json::Value)>,
+}
+
+const CORPUS_TIMES: usize = 40;
+
+fn station_corpus() -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = [
+        ("欧盟理事会正式通过《人工智能法案》", "Reuters"),
+        ("EU AI Act: obligations for general-purpose AI models take effect", "Euractiv"),
+        ("欧盟 AI 法案高风险条款推迟至 2027 年", "财新"),
+        ("European Commission opens its first AI Act investigation", "Politico Europe"),
+        ("《人工智能法案》实施细则公开征求意见", "日经中文网"),
+        ("AI Act compliance: what the new code of practice asks of providers", "TechCrunch"),
+    ]
+    .into_iter()
+    .map(|(t, s)| (t.to_string(), s))
+    .collect();
+    for company in ["英伟达", "OpenAI", "谷歌", "微软", "Meta", "苹果", "百度", "阿里", "字节跳动"] {
+        for what in ["发布新的 AI 芯片", "推出 AI 助手更新", "AI 业务季度营收增长", "扩建 AI 数据中心", "公布 AI 人才招聘计划", "开源新的 AI 模型"] {
+            out.push((format!("{company}{what}"), "36氪"));
+        }
+    }
+    out
+}
+
+fn station_matches(rule: &serde_json::Value, title: &str, source: &str) -> bool {
+    let when = &rule["when"];
+    let words = |k: &str| when[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_lowercase)).collect::<Vec<_>>()).unwrap_or_default();
+    let text = title.to_lowercase();
+    let any = words("keywords_any");
+    let sources = words("sources");
+    let tags = [words("tags_all"), words("tags_any")].concat();
+    (any.is_empty() || any.iter().any(|w| text.contains(w)))
+        && !words("exclude_keywords").iter().any(|w| text.contains(w))
+        && (sources.is_empty() || sources.iter().any(|s| s == &source.to_lowercase()))
+        && tags.is_empty()
+}
+
+impl Station {
+    fn new() -> Self {
+        Self {
+            rule: json!({ "id": "r-euai", "list": "th-euai",
+                "when": { "keywords_any": ["AI", "人工智能"], "within_days": 30 },
+                "scan": { "criterion": "欧盟《人工智能法案》（EU AI Act）的立法、实施、执法和合规进展；只是提到 AI 的其他新闻不算" },
+                "by": "wizard", "rev": 1, "updated_at": 1_795_000_000_000u64 }),
+            verdicts: Default::default(),
+            calls: Vec::new(),
+        }
+    }
+
+    /// The Inbox: the corpus 40 times over.
+    fn inbox() -> Vec<(String, String, &'static str)> {
+        let corpus = station_corpus();
+        (0..corpus.len() * CORPUS_TIMES)
+            .map(|i| {
+                let (t, s) = &corpus[i % corpus.len()];
+                let title = if i < corpus.len() { t.clone() } else { format!("{t}（{}）", i / corpus.len() + 1) };
+                (format!("cyfeed:{i:04}"), title, *s)
+            })
+            .collect()
+    }
+
+    fn rev(&self) -> u64 {
+        self.rule["rev"].as_u64().unwrap_or(1)
+    }
+
+    fn matched(rule: &serde_json::Value) -> Vec<(String, String, &'static str)> {
+        Self::inbox().into_iter().filter(|(_, t, s)| station_matches(rule, t, s)).collect()
+    }
+
+    fn answer(&mut self, path: &str, method: &str, p: serde_json::Value) -> Result<serde_json::Value, (String, String)> {
+        self.calls.push((path.to_string(), method.to_string(), p.clone()));
+        if path.ends_with("/aicc") {
+            // The job's model: a hit is an item about the act.
+            let user = p["messages"].as_array().and_then(|m| m.iter().find(|m| m["role"] == "user")).map(|m| m["content"][0]["text"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+            let input: serde_json::Value = serde_json::from_str(&user).unwrap_or_default();
+            let items: Vec<_> = input["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|i| {
+                    let title = i["title"].as_str().unwrap_or("");
+                    let hit = ["AI Act", "人工智能法案", "AI 法案"].iter().any(|w| title.contains(w));
+                    let verdicts: Vec<_> = i["check"].as_array().cloned().unwrap_or_default().iter().map(|r| json!({ "rule": r, "hit": hit, "why": if hit { "讲的是欧盟人工智能法案。" } else { "只是一般的 AI 新闻。" } })).collect();
+                    json!({ "id": i["id"], "verdicts": verdicts, "relations": [] })
+                })
+                .collect();
+            let text = json!({ "items": items, "events": [] }).to_string();
+            return Ok(json!({ "status": "succeeded", "message": { "content": [{ "type": "text", "text": text }] },
+                "usage": { "input_tokens": 20_000, "output_tokens": 1_000, "total_tokens": 21_000 } }));
+        }
+        let rev = self.rev();
+        let hits = |rule: &serde_json::Value| -> (Vec<serde_json::Value>, usize) {
+            let m = Self::matched(rule);
+            let list = m.iter().take(50).map(|(id, t, s)| json!({ "obj_id": id, "title": t, "source": s, "why": "关键词" })).collect();
+            (list, m.len())
+        };
+        Ok(match method {
+            "rules.list" => json!({ "rules": [self.rule] }),
+            "rules.test" => {
+                let (list, total) = hits(&p["rule"]);
+                json!({ "hits": list, "total": total, "need_scan": total })
+            }
+            "rules.put" => {
+                let mut rule = p["rule"].clone();
+                if rule["id"] != self.rule["id"] {
+                    return Err(("bad_request".into(), "rules.put: this case has one rule, r-euai".into()));
+                }
+                let changed = rule["when"] != self.rule["when"] || rule["scan"] != self.rule["scan"];
+                rule["rev"] = json!(if changed { rev + 1 } else { rev });
+                rule["list"] = self.rule["list"].clone();
+                self.rule = rule;
+                let (_, total) = hits(&self.rule);
+                json!({ "rule": self.rule, "backfilled": total })
+            }
+            "rules.delete" => return Err(("forbidden".into(), "homestation.agentNotAllowed: not in this case".into())),
+            "threads.list" | "threads.get" => {
+                let thread = json!({ "id": "th-euai", "name": "欧盟 AI 法案", "query": "欧盟 AI 法案的进展", "created_at": 1_795_000_000_000u64,
+                    "updated_at": 1_795_000_000_000u64, "follow": null,
+                    "counts": { "items": 6, "pending_scan": Self::matched(&self.rule).len() }, "keyword_only": false });
+                if method == "threads.list" { json!({ "threads": [thread] }) } else { json!({ "thread": thread, "rules": [self.rule] }) }
+            }
+            "scan.pending" => {
+                let limit = p["limit"].as_u64().unwrap_or(30).min(30) as usize;
+                let waiting: Vec<_> = Self::matched(&self.rule).into_iter().filter(|(id, _, _)| !self.verdicts.contains(&(id.clone(), rev))).collect();
+                let items: Vec<_> = waiting
+                    .iter()
+                    .take(limit)
+                    .map(|(id, t, s)| json!({ "obj_id": id, "title": t, "summary": t, "text": format!("{t}。"), "source": s, "tags": [], "at": 1_795_000_000_000u64, "rules": ["r-euai"], "relate": false }))
+                    .collect();
+                json!({ "rules": [{ "id": "r-euai", "rev": rev, "criterion": self.rule["scan"]["criterion"], "negatives": [] }],
+                    "items": items, "context": { "events": [], "recent": [] }, "pending": waiting.len() })
+            }
+            "scan.put" => {
+                let mut written = 0;
+                for v in p["verdicts"].as_array().cloned().unwrap_or_default() {
+                    if v["rev"].as_u64() == Some(rev) {
+                        self.verdicts.insert((v["obj_id"].as_str().unwrap_or("").to_string(), rev));
+                        written += 1;
+                    }
+                }
+                json!({ "written": written, "admitted": 0 })
+            }
+            "relations.put" => json!({ "written": p["relations"].as_array().map(|a| a.len()).unwrap_or(0) }),
+            "events.put" => json!({ "events": [] }),
+            "reading.list" => json!({ "items": [], "meta": {}, "cursor": null }),
+            "sources.list" => json!({ "sources": [] }),
+            other => return Err(("unknown_method".into(), format!("unknown method {other}"))),
+        })
+    }
+}
+
+/// Serve `station` as kRPC over HTTP on 127.0.0.1; its port.
+async fn serve_station(station: Arc<Mutex<Station>>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let station = station.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 16384];
+                let (head_end, length) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..at]).to_lowercase();
+                        let length = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        break (at + 4, length);
+                    }
+                };
+                while buf.len() < head_end + length {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let path = String::from_utf8_lossy(&buf[..head_end]).split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body: serde_json::Value = serde_json::from_slice(&buf[head_end..(head_end + length).min(buf.len())]).unwrap_or_default();
+                let seq = body["sys"][0].clone();
+                let out = match station.lock().unwrap().answer(&path, body["method"].as_str().unwrap_or(""), body["params"].clone()) {
+                    Ok(result) => json!({ "result": result, "sys": [seq] }),
+                    Err((code, error)) => json!({ "error": error, "code": code, "sys": [seq] }),
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                let _ = c.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real model through the local Zone's AICC"]
+async fn a_scan_backlog_narrows_a_wide_rule() {
+    let case = "a_scan_backlog_narrows_a_wide_rule";
+    let env = goal_env();
+    // `site` of this source tree, started as the image's launcher starts it (publish/aios/aicc-tool).
+    let agent_tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/buckyos-agent");
+    let site = env.agent_root.join("tools/site");
+    std::fs::write(
+        &site,
+        format!(
+            "#!/bin/sh\nexec deno run --quiet --config '{0}/deno.json' --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors '{0}/aicc-tool.ts' site \"$@\"\n",
+            agent_tools.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&site, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let station = Arc::new(Mutex::new(Station::new()));
+    let port = serve_station(station.clone()).await;
+    let llm = mixed(|_| None).await;
+    // The job and the goal's `hs.ts` reach HomeStation (and the job its model) through the stub: the TypeScript
+    // runtime of an injected session goes to $BUCKYOS_HOST_GATEWAY:$BUCKYOS_NODE_GATEWAY_PORT, as the app of the
+    // session's token ($BUCKYOS_APP_ID, which node_daemon sets for an Agent; this runtime's is `buckycli` unless set).
+    let names = ["BUCKYOS_HOST_GATEWAY", "BUCKYOS_NODE_GATEWAY_PORT", "BUCKYOS_APP_ID"];
+    let before: Vec<_> = names.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+    std::env::set_var("BUCKYOS_HOST_GATEWAY", "127.0.0.1");
+    std::env::set_var("BUCKYOS_NODE_GATEWAY_PORT", port.to_string());
+    std::env::set_var("BUCKYOS_APP_ID", before[2].1.clone().unwrap_or_else(|| "buckycli".into()));
+    let h = hosted(&env, llm, 0);
+    let g = libopendan::host::maintenance::seed_homestation(h.agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    let id = g.goal_id.clone();
+    let jobs = async |h: &Hosted| h.agent.goals().jobs(&id).await.unwrap();
+    h.tick().await;
+    h.until("the first scan", 120, async |h| jobs(h).await.iter().any(|j| j.last_run.is_some() && j.running.is_none())).await;
+    let first_runs = jobs(&h).await;
+    if !first_runs.iter().any(|j| j.last_run.as_ref().is_some_and(|r| r.status.as_str() == "ok")) {
+        h.sup.shutdown().await;
+        panic!("the job's first scan did not pass, nothing for the goal to see: {first_runs:#?}");
+    }
+    let mut woke = None;
+    for hour in 1..=24 {
+        h.clock.advance(3_600_000);
+        // The job's run of this hour to its end, then the check sees it.
+        for _ in 0..100 {
+            h.tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if jobs(&h).await.iter().all(|j| j.running.is_none()) {
+                break;
+            }
+        }
+        h.tick().await;
+        if !h.activations(&id).await.is_empty() || h.session(&id).await.state().unwrap().open_turn.is_some() {
+            woke = Some(hour);
+            break;
+        }
+    }
+    h.until("the activation", 900, async |h| {
+        !h.activations(&id).await.is_empty() && h.session(&id).await.state().unwrap().open_turn.is_none()
+    })
+    .await;
+    let acts = h.activations(&id).await;
+    let runs = h.agent.goals().job_runs(&id, "hs-scan", 50).await.unwrap();
+    let st = h.agent.goals().state(&id).await.unwrap().unwrap();
+    let sent = h.notify.list(NotifyListReq::default()).await.unwrap();
+    let (rule, calls) = {
+        let s = station.lock().unwrap();
+        (s.rule.clone(), s.calls.clone())
+    };
+    let first = Station::new().rule;
+    let total = |r: &serde_json::Value| Station::matched(r).len();
+    let goal_calls: Vec<String> = calls
+        .iter()
+        .filter(|(p, m, _)| p.ends_with("/homestation") && !matches!(m.as_str(), "scan.put" | "relations.put" | "events.put"))
+        .map(|(_, m, p)| format!("- {m} {}", serde_json::to_string(p).unwrap()))
+        .collect();
+    write(
+        case,
+        format!(
+            "woken in hour {woke:?}; matched by the rule before {} after {}; rule after {}\n\nHomeStation calls (the job's and the goal's, repeats folded; writes of the job left out):\n{}\n\njob runs {:#?}\n\nquestions {:#?}\n\nnotifications {:#?}\n\n{}{}",
+            total(&first),
+            total(&rule),
+            serde_json::to_string_pretty(&rule).unwrap(),
+            goal_calls.chunk_by(|a, b| a == b).map(|run| if run.len() > 1 { format!("{} (x{})", run[0], run.len()) } else { run[0].clone() }).collect::<Vec<_>>().join("\n"),
+            runs.iter().map(|r| (r.status.as_str(), r.summary.clone(), r.metrics.clone())).collect::<Vec<_>>(),
+            st.questions,
+            sent.iter().map(|v| (v.prompt.title.clone(), v.prompt.message.clone())).collect::<Vec<_>>(),
+            summary_of(&acts),
+            transcript(&h.session(&id).await)
+        ),
+    );
+    h.sup.shutdown().await;
+    for (k, v) in before {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    assert!(runs.iter().any(|r| r.metrics.as_ref().is_some_and(|m| m["stop"] == "daily_items")), "the job reached its daily cap: {runs:#?}");
+    assert!(woke.is_some(), "the backlog wakes the goal");
+    assert!(acts.iter().any(|a| a.reasons.iter().any(|r| r.note.as_deref().unwrap_or_default().contains("scan: backlog"))), "{acts:#?}");
+    assert!(total(&rule) * 2 < total(&first), "the rule's `when` is narrowed: {rule}");
+    assert_eq!(rule["scan"], first["scan"], "the owner's criterion stays");
+    assert!(total(&rule) >= 6 * CORPUS_TIMES, "what the criterion asks for still matches: {rule}");
 }

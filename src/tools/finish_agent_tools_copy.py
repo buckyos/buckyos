@@ -5,9 +5,10 @@ A distributed copy (`libexec/buckyos-agent` on a host, `bin/opendan/buckyos-agen
 in the agent image) runs without a package cache and without the network. Every
 `npm:` specifier in its `deno.json` becomes one bundled module in `vendor/`,
 with the license texts of what went into it beside it, and the import is
-rewritten to that file. What only development uses (the lock file, the default
-site template's tests) is left out. `buckyos-build.py` and `build_aios` both
-call this on the directory they copied.
+rewritten to that file. What only development leaves behind (the lock file,
+the package and test output of the garden template, whose tests do ship: a
+Work runs them in its copy) is left out. `buckyos-build.py` and `build_aios`
+both call this on the directory they copied.
 """
 
 from __future__ import annotations
@@ -47,7 +48,12 @@ def _licenses(deno: str, entry: Path) -> str:
     return ("\n\n" + "-" * 78 + "\n\n").join(parts) + "\n"
 
 
-DEVELOPMENT_ONLY = ("deno.lock", "site-template/test")
+DEVELOPMENT_ONLY = (
+    "deno.lock",
+    "garden-template/dapp_dist",
+    "garden-template/test/test-results",
+    "garden-template/test/screenshots",
+)
 
 
 def finish(directory: Path, deno: str | None) -> int:

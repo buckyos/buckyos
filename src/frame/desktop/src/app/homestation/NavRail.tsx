@@ -17,7 +17,7 @@ interface NavProps {
 }
 
 function currentName(page: HsPage) {
-  if (page.name === 'detail' || page.name === 'versions') return 'feed'
+  if (page.name === 'detail' || page.name === 'versions' || page.name === 'thread' || page.name === 'thread-wizard') return 'feed'
   if (page.name === 'saved') return `saved:${page.kind}`
   return page.name
 }

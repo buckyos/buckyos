@@ -1,7 +1,7 @@
-import { FileText, Image, LayoutList, MonitorPlay } from 'lucide-react'
+import { FileText, Image, LayoutList, MonitorPlay, Plus, ScanSearch } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
-import type { FeedFilter, ReadingQuery, TopicView } from './datamodel/types'
+import type { FeedFilter, ReadingQuery, ThreadSummary, TopicView } from './datamodel/types'
 import type { ReadingMode } from './types'
 import { Menu } from './ui/Popover'
 
@@ -28,10 +28,14 @@ interface FilterBarProps {
   onQueryChange: (patch: Partial<ReadingQuery>) => void
   onReadingModeChange: (mode: ReadingMode) => void
   isMobile?: boolean
+  /** AI Threads, as chips before the Topics: each opens its own page (SR6). */
+  threads?: ThreadSummary[]
+  onOpenThread?: (id: string) => void
+  onNewThread?: () => void
 }
 
 /** The view switch on top of the reading column: what kind of item, which topic, and how to read it. */
-export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, isMobile = false }: FilterBarProps) {
+export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, isMobile = false, threads = [], onOpenThread, onNewThread }: FilterBarProps) {
   const { t } = useI18n()
   const ordered = [...topics.filter(topic => topic.subscribed), ...topics.filter(topic => !topic.subscribed)]
   return (
@@ -72,14 +76,28 @@ export function FilterBar({ query, readingMode, topics, onQueryChange, onReading
           </div>
         ) : null}
       </div>
-      {ordered.length ? (
+      {ordered.length || threads.length || onNewThread ? (
         <div
           className={isMobile ? 'hs-scroll-x flex gap-2 overflow-x-auto px-4 py-3' : 'hs-scroll-x flex gap-2 overflow-x-auto px-6 py-3'}
           role="group"
           aria-label={t('homestation.topics.title', 'Topics')}
-          title={t('homestation.topics.scope', 'Counts: your feed · last 7 days')}
           style={{ borderBottom: '1px solid var(--hs-line)' }}
+          data-testid="hs-topic-row"
         >
+          {threads.map(thread => (
+            <button
+              key={thread.id}
+              type="button"
+              className="hs-chip"
+              title={thread.query}
+              onClick={() => onOpenThread?.(thread.id)}
+              data-testid={`hs-thread-chip-${thread.id}`}
+            >
+              <ScanSearch size={14} />
+              {thread.name}
+              {thread.counts.items ? <span className="hs-chip-count">{thread.counts.items}</span> : null}
+            </button>
+          ))}
           {ordered.map(topic => (
             <button
               key={topic.id}
@@ -87,12 +105,19 @@ export function FilterBar({ query, readingMode, topics, onQueryChange, onReading
               className="hs-chip"
               aria-pressed={query.topicId === topic.id}
               data-testid={`hs-topic-${topic.id}`}
+              title={t('homestation.topics.scope', 'Counts: your feed · last 7 days')}
               onClick={() => onQueryChange({ topicId: query.topicId === topic.id ? null : topic.id })}
             >
               {topic.name}
               {topic.recentCount ? <span className="hs-chip-count">{topic.recentCount}</span> : null}
             </button>
           ))}
+          {onNewThread ? (
+            <button type="button" className="hs-chip" onClick={onNewThread} data-testid="hs-thread-new">
+              <Plus size={14} />
+              {t('homestation.threads.add', 'AI Thread')}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>

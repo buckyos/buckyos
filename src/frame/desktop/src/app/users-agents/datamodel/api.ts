@@ -2,6 +2,7 @@ import { fetchCurrentAccount } from '../../../api/account.ts'
 import { parseUserType, userTypeCanCreateAgents } from '../../../api/user_type.ts'
 import { fetchAppList } from '../../../api/app_mgr.ts'
 import {
+  callControlPanel,
   fetchAgentList,
   fetchUserDetail,
   fetchUserGroups,
@@ -15,8 +16,11 @@ import {
   mockLocalUsers,
   mockSelf,
 } from '../mock/seed'
+import { mockMainAgents } from '../mock/mainAgent'
 import type {
+  AgentEntity,
   LocalUserEntity,
+  MainAgentChoice,
   UserGroupsInfo,
   UsersAgentsSnapshot,
 } from './types'
@@ -66,6 +70,39 @@ async function forEachWithConcurrency<T>(
     }
   })
   await Promise.all(runners)
+}
+
+interface MainAgentView {
+  agent_id: string | null
+  did: string | null
+  explicit: boolean
+}
+
+function toMainAgentChoice(view: MainAgentView): MainAgentChoice {
+  return { agentId: view.agent_id ?? null, explicit: Boolean(view.explicit) }
+}
+
+/** `user.main_agent.set`; `agentId: null` goes back to the earliest Agent. */
+export async function setMainAgent(userId: string, agentId: string | null): Promise<{ data: MainAgentChoice | null; error: unknown }> {
+  const { data, error } = await callControlPanel<MainAgentView>('user.main_agent.set', { user_id: userId, agent_id: agentId })
+  return { data: data ? toMainAgentChoice(data) : null, error }
+}
+
+/** `user.main_agent.get` of one user; null when it cannot be read. */
+export async function fetchMainAgent(userId: string): Promise<MainAgentChoice | null> {
+  const { data } = await callControlPanel<MainAgentView>('user.main_agent.get', { user_id: userId })
+  return data ? toMainAgentChoice(data) : null
+}
+
+/** The main Agent of every owner in the list; an owner whose answer fails is left out. */
+async function loadMainAgents(agents: AgentEntity[]): Promise<Record<string, MainAgentChoice>> {
+  const owners = [...new Set(agents.map((agent) => agent.ownerUserId))]
+  const out: Record<string, MainAgentChoice> = {}
+  await forEachWithConcurrency(owners, APP_LIST_CONCURRENCY, async (owner) => {
+    const choice = await fetchMainAgent(owner)
+    if (choice) out[owner] = choice
+  })
+  return out
 }
 
 /** Groups and projection rules are for admins only; anyone else (or a failed read) gets null. */
@@ -122,10 +159,12 @@ export async function fetchUsersAgentsSnapshot(): Promise<UsersAgentsSnapshot> {
     ? toVisibleLocalUserEntities(usersResult.data.users, appsByUser, self.id, now)
     : []
   const userType = viewerType || String(selfDetail?.user_type ?? '')
+  const agents = (agentsResult.data?.agents ?? []).map(toAgentEntity)
 
   return {
     self,
-    agents: (agentsResult.data?.agents ?? []).map(toAgentEntity),
+    agents,
+    mainAgents: await loadMainAgents(agents),
     localUsers,
     entityGroups: [],
     canCreateAgents: Boolean(userType) && userTypeCanCreateAgents(userType),
@@ -167,6 +206,7 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
   const contact = (selfResult.data?.local_profile?.private_extra?.system_contact ?? {}) as UserContactSettings
   const profile = (selfResult.data?.profile ?? {}) as Record<string, unknown>
   const avatarUrl = usableImageUrl(profile.avatar)
+  const agents = (agentsResult.data?.agents ?? []).map(toAgentEntity)
   return {
     ...base,
     self: {
@@ -177,7 +217,8 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
       ...(avatarUrl ? { avatarUrl } : {}),
       ...(typeof profile.bio === 'string' ? { bio: profile.bio } : {}),
     },
-    agents: (agentsResult.data?.agents ?? []).map(toAgentEntity),
+    agents,
+    mainAgents: mockMainAgents(agents),
     localUsers: toVisibleLocalUserEntities(usersResult.data.users, new Map(), account?.user_id ?? base.self.id, now)
       .map((user) => {
         const seed = base.localUsers.find((item) => item.id === user.id)
@@ -206,6 +247,7 @@ export function createEmptyUsersAgentsSnapshot(): UsersAgentsSnapshot {
   return {
     self,
     agents: [],
+    mainAgents: {},
     localUsers: [],
     entityGroups: [],
     canCreateAgents: false,
@@ -218,6 +260,7 @@ export function createMockUsersAgentsSnapshot(): UsersAgentsSnapshot {
   return {
     self: structuredClone(mockSelf),
     agents: [],
+    mainAgents: {},
     localUsers: structuredClone(mockLocalUsers),
     entityGroups: [],
     canCreateAgents: true,

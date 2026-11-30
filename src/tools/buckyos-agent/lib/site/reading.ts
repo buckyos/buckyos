@@ -1,6 +1,6 @@
-// The reading summary: Personal Site Protocol §3.6. `_read/<yyyymmdd>/<ulid>.json`
-// are the batches the pages reported; `site reading --compact` folds the new
-// ones into `_data/reading.json`.
+// The reading summary: Spider Library Protocol §3.6. `_read/<yyyymmdd>/<ulid>.json`
+// are the batches garden pages reported through HomeStation; `site reading
+// --compact` folds the new ones into `_data/reading.json`.
 
 import { isReadRecord, SiteBucket } from "./store.ts";
 import { articleKey, READ_PREFIX, READING_SCHEMA } from "./types.ts";
@@ -24,7 +24,7 @@ interface CompactState {
   tags: Record<string, string[]>;
 }
 
-/** The `metrics` of the job's result line (Personal Site Protocol §5). */
+/** The `metrics` of the job's result line (Spider Library Protocol §5). */
 export interface ReadingMetrics {
   records: number;
   opens_7d: number;

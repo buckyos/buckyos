@@ -64,6 +64,7 @@ import type {
   UserTunnelBinding,
   UserInviteRecord,
 } from './user_mgr.ts'
+import type { AppAvailabilityPolicy } from './app_mgr.ts'
 import type { ExclusiveInvite, InviteResource, OAuthSource, SsoSettings } from './sso.ts'
 
 export const MOCK_CONTROL_PANEL_STORAGE_KEY = 'buckyos.mock.control-panel.v1'
@@ -153,6 +154,8 @@ interface MockState {
   user_invites?: Record<string, UserInviteRecord>
   /** `apps.app_login.*`: the owner's switch per App instance (EXT-09 / EXT-11). */
   app_logins?: Record<string, { enabled: boolean; updated_by: string; updated_at: number }>
+  /** `apps.availability.*`: the owner's policy per App instance; unset is `owner_default`. */
+  app_availability?: Record<string, AppAvailabilityPolicy>
   /** `user.did_binding.*`: DIDs of other Zones that sign in as an account. */
   did_bindings?: { did: string; user_id: string; created_by: string; created_at: number }[]
 }
@@ -1248,6 +1251,47 @@ function handleAppLogin(state: MockState, method: string, params: Record<string,
   }
 }
 
+/**
+ * `apps.availability.get/set`: the App's owner (the part of the AppInstanceId after `@`) reads and writes the policy,
+ * an admin reads it; the rules are checked as control-panel checks them (buckyos-api `validate_availability_rules`).
+ */
+function handleAppAvailability(state: MockState, method: string, params: Record<string, unknown>): unknown {
+  requireSignedIn(state, method)
+  const appInstanceId = stringParam(params, 'app_instance_id')
+  const owner = appInstanceId.slice(appInstanceId.lastIndexOf('@') + 1)
+  state.app_availability ??= {}
+  const current: AppAvailabilityPolicy = state.app_availability[appInstanceId]
+    ?? { schema_version: 1, app_instance_id: appInstanceId as AppAvailabilityPolicy['app_instance_id'], default_effect: 'deny', group_rules: [], user_rules: [], revision: 0, updated_by: '', updated_at: 0 }
+  switch (method) {
+    case 'apps.availability.get':
+      if (owner !== state.account.user_id && state.account.user_type !== 'admin') throw new MockRpcError('only the app owner or an admin can inspect the policy')
+      return current
+    case 'apps.availability.set': {
+      if (owner !== state.account.user_id) throw new MockRpcError('only the app owner can modify availability')
+      const groupRules = Array.isArray(params.group_rules) ? params.group_rules as AppAvailabilityPolicy['group_rules'] : []
+      const userRules = Array.isArray(params.user_rules) ? params.user_rules as AppAvailabilityPolicy['user_rules'] : []
+      const groups = new Set<string>()
+      for (const rule of groupRules) {
+        const known = ['admins', 'users', 'limited', 'guest'].includes(rule.group_id)
+          || state.user_groups.some((group) => `group:${group.group_id}` === rule.group_id)
+        if (!known || groups.has(rule.group_id)) throw new MockRpcError(`invalid or duplicate availability group \`${rule.group_id}\``)
+        groups.add(rule.group_id)
+      }
+      const users = new Set<string>()
+      for (const rule of userRules) {
+        if (!state.zone_users[rule.user_id] || users.has(rule.user_id)) throw new MockRpcError(`invalid or duplicate availability user \`${rule.user_id}\``)
+        users.add(rule.user_id)
+      }
+      if (params.expected_revision !== current.revision) throw new MockRpcError(`availability revision conflict: expected ${String(params.expected_revision)}, current ${current.revision}`)
+      const next: AppAvailabilityPolicy = { ...current, group_rules: groupRules, user_rules: userRules, revision: current.revision + 1, updated_by: state.account.user_id, updated_at: nowSecs() }
+      state.app_availability[appInstanceId] = next
+      return next
+    }
+    default:
+      throw new MockRpcError(`Unknown method: ${method}`)
+  }
+}
+
 /** The one resource invitation the mock serves: Alice invites did:bns:bob to edit a Workspace. */
 const MOCK_SHARE_ID = 'inv-MockDirectedShareForBob000000000'
 
@@ -1873,6 +1917,7 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       if (method.startsWith('user_group.')) return handleUserGroup(state, method, params)
       if (method.startsWith('auth.') || method.startsWith('sso.') || method.startsWith('user.exclusive_invite.')) return handleSso(state, method, params)
       if (method.startsWith('apps.app_login.')) return handleAppLogin(state, method, params)
+      if (method.startsWith('apps.availability.')) return handleAppAvailability(state, method, params)
       throw new MockRpcError(`Unknown method: ${method}`)
   }
 }

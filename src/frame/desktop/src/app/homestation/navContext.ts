@@ -21,6 +21,10 @@ export type HsPage =
   | { name: 'terms' }
   /** Edit history of the entry `objId` belongs to (E4). */
   | { name: 'versions'; objId: ObjId }
+  /** An AI Thread: its sentence, status and list (SR6). */
+  | { name: 'thread'; id: string }
+  /** The AI Thread wizard: new, from a recommended topic (`topic`), or re-run for a Thread's new sentence (`threadId`). */
+  | { name: 'thread-wizard'; threadId?: string; topic?: string }
 
 export interface HsNav {
   page: HsPage

@@ -2341,22 +2341,95 @@ fn a_script_app_in_a_container_is_handed_its_inner_port() {
     assert!(run.args.contains(&"BUCKYOS_SERVICE_PORT=3000".to_string()), "{:?}", run.args);
 }
 
-/// Running natively is only for the product's own script apps.
-#[test]
-fn a_script_app_outside_the_product_manifest_does_not_run_natively() {
-    let state = tempdir().unwrap();
-    let owner = DID::from_str("did:bns:test").unwrap();
-    let other = AppDoc::builder(AppType::AppService, "my-tool", "1.0.0", "did:bns:test", &owner)
+fn build_user_script_doc(owner: &str) -> AppDoc {
+    let owner = DID::from_str(owner).unwrap();
+    AppDoc::builder(AppType::AppService, "my-tool", "1.0.0", "did:bns:test", &owner)
         .app_did(DID::from_str("did:web:my-tool.example").unwrap())
         .script_pkg(SubPkgDesc::new("all.script.my-tool.example#1.0.0").package_meta_object_id(test_package_object_id(32)))
         .service_port("www", 3000)
         .build()
-        .unwrap();
-    let loader = build_native_script_loader(other, state.path());
+        .unwrap()
+}
+
+/// The full edition runs no script app natively but the product's; Lite
+/// runs a user's own with Deno, allowed the network, its env and its own
+/// directories only.
+#[test]
+fn a_script_app_outside_the_product_manifest_runs_natively_only_as_a_users_own_on_lite() {
+    let state = tempdir().unwrap();
+    let full = build_native_script_loader(build_user_script_doc("did:bns:test"), state.path())
+        .with_product(buckyos_api::ProductProfile::full());
     assert!(matches!(
-        loader.preview_operation(ControlOperation::Start),
+        full.preview_operation(ControlOperation::Start),
         Err(ControlRuntItemErrors::NotSupport(_))
     ));
+
+    let lite = build_native_script_loader(build_user_script_doc("did:bns:test"), state.path());
+    let start = lite.preview_operation(ControlOperation::Start).unwrap();
+    assert_eq!(start.runtime, RuntimeType::NativeScript);
+    assert_eq!(start.commands[0].program, "/opt/buckyos/libexec/buckyos-tool/runtime/deno");
+    let args = &start.commands[0].args;
+    assert_eq!(&args[..4], ["run", "--no-prompt", "--allow-net", "--allow-env"]);
+    let read = args.iter().find(|a| a.starts_with("--allow-read=")).unwrap();
+    let write = args.iter().find(|a| a.starts_with("--allow-write=")).unwrap();
+    assert!(read.contains("<script package>") && read.contains("my-tool"), "{read}");
+    assert!(!write.contains("<script package>"), "{write}");
+    for broad in ["--allow-all", "--allow-run", "--allow-ffi", "--allow-sys"] {
+        assert!(!args.iter().any(|a| a.starts_with(broad)), "{args:?}");
+    }
+    assert!(!read.split(',').any(|dir| dir.ends_with("storage")), "{read}");
+}
+
+/// The node checks the owner again before it runs a user's script app: the
+/// AppDoc owner must be the user the App is installed for.
+#[test]
+fn a_users_script_app_runs_only_for_its_owner() {
+    let state = tempdir().unwrap();
+    let product = lite_product();
+    let alice = DID::from_str("did:bns:test").unwrap();
+    let own = build_native_script_loader(build_user_script_doc("did:bns:test"), state.path());
+    assert_eq!(
+        own.product_admission(&product, &build_user_script_doc("did:bns:test"), Some(&alice)).unwrap(),
+        buckyos_api::AppAdmission::OwnScript
+    );
+    for installer in [Some(&alice), None] {
+        let refused = own
+            .product_admission(&product, &build_user_script_doc("did:bns:bob"), installer)
+            .unwrap_err();
+        assert!(matches!(refused, ControlRuntItemErrors::NotSupport(_)), "{refused:?}");
+    }
+    let ControlRuntItemErrors::NotSupport(message) = own
+        .product_admission(&product, &build_user_script_doc("did:bns:bob"), Some(&alice))
+        .unwrap_err()
+    else {
+        unreachable!()
+    };
+    assert!(message.contains("product_foreign_script_app"), "{message}");
+}
+
+/// A user's script app runs the entry its package names, found as the
+/// worker image finds it; one Deno does not run is refused with why.
+#[test]
+fn a_users_script_app_runs_only_a_deno_entry() {
+    let state = tempdir().unwrap();
+    let loader = build_native_script_loader(build_user_script_doc("did:bns:test"), state.path());
+    let package = tempdir().unwrap();
+    fs::write(package.path().join("main.py"), "print(1)\n").unwrap();
+    let (code, message) = loader.test_own_script_entry(package.path()).unwrap_err();
+    assert_eq!(code, "not_admitted");
+    assert!(message.contains("product_script_not_deno") && message.contains("not Python"), "{message}");
+
+    fs::write(package.path().join("main.ts"), "Deno.serve(() => new Response());\n").unwrap();
+    assert_eq!(loader.test_own_script_entry(package.path()).unwrap(), "main.ts");
+    fs::create_dir_all(package.path().join("src")).unwrap();
+    fs::write(package.path().join("src/server.js"), "").unwrap();
+    fs::write(package.path().join("buckyos_script.json"), r#"{"entry":"src/server.js"}"#).unwrap();
+    assert_eq!(loader.test_own_script_entry(package.path()).unwrap(), "src/server.js");
+    fs::write(package.path().join("buckyos_script.json"), r#"{"entry":"main.py"}"#).unwrap();
+    assert_eq!(loader.test_own_script_entry(package.path()).unwrap_err().0, "not_admitted");
+
+    let empty = tempdir().unwrap();
+    assert_eq!(loader.test_own_script_entry(empty.path()).unwrap_err().0, "entry_missing");
 }
 
 /// What this edition cannot run does not exist on the node: a stopped

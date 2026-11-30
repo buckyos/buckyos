@@ -17,9 +17,16 @@ def _load():
 class FinishAgentToolsCopyTest(unittest.TestCase):
     def _copy(self, temporary: str, imports: dict[str, str]) -> Path:
         directory = Path(temporary) / "buckyos-agent"
-        (directory / "site-template" / "test").mkdir(parents=True)
-        (directory / "site-template" / "test" / "site.spec.ts").write_text("// test\n", encoding="utf-8")
-        (directory / "site-template" / "app.js").write_text("// page\n", encoding="utf-8")
+        template = directory / "garden-template"
+        (template / "test" / "test-results").mkdir(parents=True)
+        (template / "test" / "test-results" / "trace.zip").write_bytes(b"trace")
+        (template / "test" / "screenshots").mkdir()
+        (template / "test" / "screenshots" / "home-light.png").write_bytes(b"png")
+        (template / "test" / "garden.spec.ts").write_text("// test\n", encoding="utf-8")
+        (template / "dapp_dist").mkdir()
+        (template / "dapp_dist" / "garden-news-0.1.0.pikg").write_bytes(b"pikg")
+        (template / "web").mkdir()
+        (template / "web" / "app.js").write_text("// page\n", encoding="utf-8")
         (directory / "deno.lock").write_text("{}", encoding="utf-8")
         (directory / "deno.json").write_text(json.dumps({"imports": imports}), encoding="utf-8")
         return directory
@@ -30,8 +37,12 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             directory = self._copy(temporary, {"buckyos": "../buckyos-tool/dist/node.mjs"})
             self.assertEqual(module.finish(directory, "/nonexistent/deno"), 0)
             self.assertFalse((directory / "deno.lock").exists())
-            self.assertFalse((directory / "site-template" / "test").exists())
-            self.assertTrue((directory / "site-template" / "app.js").is_file())
+            template = directory / "garden-template"
+            for left_out in ("test/test-results", "test/screenshots", "dapp_dist"):
+                self.assertFalse((template / left_out).exists(), left_out)
+            # the tests ship with the template: a Work runs them in its copy
+            self.assertTrue((template / "test" / "garden.spec.ts").is_file())
+            self.assertTrue((template / "web" / "app.js").is_file())
             self.assertFalse((directory / "vendor").exists())
 
     def test_an_npm_specifier_in_the_source_is_refused(self) -> None:

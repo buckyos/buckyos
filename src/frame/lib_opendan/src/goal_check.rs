@@ -285,7 +285,12 @@ impl CheckRunner for DenoCheckRunner {
             Ok(p) => p,
             Err(e) => return CheckRun::failed(format!("cannot write the check runner: {e}"), started),
         };
+        // Its token is lent like a job's; without one it runs with what this
+        // process has (a check that reads nothing of the Zone still decides).
+        let mut vars = Vec::new();
+        let unlent = crate::goal_jobs::lend_session_token(&mut vars).await.err();
         let mut cmd = tokio::process::Command::new(&self.deno);
+        cmd.envs(vars);
         cmd.arg("run").arg("--quiet").arg("--no-prompt");
         if let Some(c) = &self.config {
             cmd.arg("--config").arg(c);
@@ -315,6 +320,9 @@ impl CheckRunner for DenoCheckRunner {
             log
         });
         let mut log = String::new();
+        if let Some(e) = unlent {
+            push_log(&mut log, &format!("no fresh session token: {e}"));
+        }
         let talk = async {
             let first = json!({ "ctx": ctx, "state": state });
             stdin

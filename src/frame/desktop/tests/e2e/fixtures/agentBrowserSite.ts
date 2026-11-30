@@ -3,53 +3,71 @@ import { expect, type Page, type TestInfo } from '@playwright/test'
 import { openFromAllApps } from './desktop'
 
 /**
- * The personal site of the Agent browser on the mock runtime, for the specs: the shared samples of
- * doc/opendan/protocol/fixtures/site/ put into the mock bucket before the App opens (`window.__agentBrowserMockSeed`),
- * the Agent's side played by writing the bucket (`window.__agentBrowserMock.site`), and `askAgent` replaced by a
+ * The owner's reading in the Agent browser on the mock runtime, for the specs: the shared samples of
+ * doc/opendan/protocol/fixtures/site/ put into the mock Spider library before the App opens
+ * (`window.__agentBrowserMockSeed`), with garden Apps and HomeStation's own sources; the
+ * Agent's side played by writing the library (`window.__agentBrowserMock.site`), and `askAgent` replaced by a
  * recorder to see what the Agent is asked.
  */
 
 export const AGENT = 'codeassistant'
 export const AGENT_DID = 'did:buckyos:agent:codeassistant'
-/** A Goal of the mock Agent (components/conversation/mock/goals.ts), standing for the site's maintenance Goal. */
+/** A Goal of the mock Agent (components/conversation/mock/goals.ts), standing for the sources' maintenance Goal. */
 export const GOAL = 'goal-weekly-report'
-export const ARTICLE = '7eec8758d56a244a'
-export const ARTICLE_URL = 'https://news.yahoo.co.jp/articles/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'
 export const YAHOO = 'news-yahoo-co-jp'
 export const HN = 'news-ycombinator-com'
 export const NIKKEI = 'www-nikkei-com'
-export const SITE_KEY = '_data/site.json'
+export const SPIDER_KEY = '_data/spider.json'
+/** The mock's signed-in user, whose garden Apps are `<app_id>@<user>`. */
+export const USER = 'alice'
 
-export const sample = (name: string) => JSON.parse(readFileSync(new URL(`../../../../../../doc/opendan/protocol/fixtures/site/${name}.json`, import.meta.url), 'utf8')) as Record<string, unknown>
+const FIXTURES = new URL('../../../../../../doc/opendan/protocol/fixtures/site/', import.meta.url)
+export const sample = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf8')) as Record<string, unknown>
+/** `recommended.json` as Desktop builds it in (K15). */
+export const recommended = () => JSON.parse(readFileSync(new URL('../../../../../tools/buckyos-agent/site-sources/recommended.json', import.meta.url), 'utf8')) as {
+  topics: Array<{ id: string; title: Record<string, string> }>
+  sources: Array<{ id: string; title: string; topics: string[] }>
+}
+/** A recommended source's title, and the title of its first topic in `lang`. */
+export function preset(id: string, lang = 'en'): { title: string; topic: string } {
+  const list = recommended()
+  const source = list.sources.find((item) => item.id === id)!
+  return { title: source.title, topic: list.topics.find((topic) => topic.id === source.topics[0])?.title[lang] ?? '' }
+}
 
-export interface Source { id: string; title: string; home_url: string; match: Array<{ host: string }>; state: string; note: string | null; [field: string]: unknown }
+export interface Source { id: string; title: string; home_url: string; match: Array<{ host: string }>; state: string; note: string | null; needs?: string; [field: string]: unknown }
 export interface Upgrade { id: string; state: string; decided_at?: number; [field: string]: unknown }
-export interface SiteJson { title: string; sources: Source[]; upgrades: Upgrade[]; reading?: { enabled: boolean }; maintainer: { agent: string; goal_id: string } | null; [field: string]: unknown }
-export interface Seed { objects?: Record<string, string>; readOnly?: string[]; hints?: Record<string, string> }
+export interface Grant { title: string; sources: string[]; login: boolean; granted_at: number; granted_by: string }
+export interface SpiderJson { schema: string; sources: Source[]; upgrades: Upgrade[]; reading?: { enabled: boolean }; maintainer: { agent: string; goal_id: string } | null; gardens: Record<string, Grant>; [field: string]: unknown }
+export interface Garden { app_id: string; title: string; version?: string; audience?: string; users?: number }
+export interface Seed { spider?: Record<string, string>; readOnly?: string[]; hints?: Record<string, string>; gardens?: Garden[]; homestation?: Array<Record<string, unknown>> }
 interface Ask { text: string }
 interface MockControl {
   rpc: Array<{ method: string; params: Record<string, unknown> }>
   log: Array<{ message: { type: string; url?: string } }>
   reflow: { extensions: { askAgent?: (request: Ask) => Promise<void> }; keys(prefix?: string): string[]; opened(): number }
-  site: { read(key: string): string | null; put(key: string, text: string | null): void }
+  site: { read(key: string): string | null; put(key: string, text: string | null): void; keys(prefix?: string): string[]; setGardens(list: Garden[]): void; opened(): string[] }
   manage: { failJob(jobId: string, kind: string, summary: string): void; job(goalId: string, jobId: string): { enabled: boolean } | null; visits(agentId: string): { enabled: boolean; visits: unknown[] } }
 }
 export type MockWindow = { __agentBrowserMock: MockControl; __agentBrowserMockSeed?: Seed; __asked?: Ask[] }
 
-/** The shared samples as the bucket holds them, maintained by the mock Agent with one of its Goals; `change` adjusts `site.json`. */
-export function siteObjects(change: (site: SiteJson) => void = () => undefined): Record<string, string> {
-  const site = sample('site') as SiteJson
-  site.maintainer = { agent: AGENT_DID, goal_id: GOAL }
-  for (const upgrade of site.upgrades) upgrade.goal_id = GOAL
-  change(site)
+/** The shared samples as the library holds them, maintained by the mock Agent with one of its Goals, no garden granted; `change` adjusts `spider.json`. */
+export function spiderObjects(change: (spider: SpiderJson) => void = () => undefined): Record<string, string> {
+  const spider = sample('spider') as SpiderJson
+  spider.maintainer = { agent: AGENT_DID, goal_id: GOAL }
+  spider.gardens = {}
+  for (const upgrade of spider.upgrades) upgrade.goal_id = GOAL
+  change(spider)
   return {
-    [SITE_KEY]: JSON.stringify(site),
+    [SPIDER_KEY]: JSON.stringify(spider),
     [`_data/feed/${YAHOO}.json`]: JSON.stringify(sample('feed')),
-    [`_data/a/${ARTICLE}.json`]: JSON.stringify(sample('article')),
-    '_data/events.json': JSON.stringify(sample('events')),
     '_data/reading.json': JSON.stringify(sample('reading')),
   }
 }
+
+/** A grant of `spider.json` as the owner (or a Work) wrote it. */
+export const grant = (title: string, sources: string[], login = false): Grant => ({ title, sources, login, granted_at: 1764000000000, granted_by: 'did:bns:alice' })
+export const gardenId = (appId: string) => `${appId}@${USER}`
 
 export const seed = (page: Page, value: Seed) => page.addInitScript((given) => { (window as unknown as MockWindow).__agentBrowserMockSeed = given }, value)
 export const rpc = (page: Page, method: string) =>
@@ -58,10 +76,13 @@ export const asks = (page: Page) => page.evaluate(() => ((window as unknown as M
 export const stored = (page: Page, key: string) => page.evaluate((k) => (window as unknown as MockWindow).__agentBrowserMock.site.read(k), key)
 export const put = (page: Page, key: string, value: unknown) =>
   page.evaluate(([k, text]) => (window as unknown as MockWindow).__agentBrowserMock.site.put(k, text), [key, value === null ? null : JSON.stringify(value)] as const)
-export const siteNow = async (page: Page) => JSON.parse((await stored(page, SITE_KEY)) ?? 'null') as SiteJson
-export const frame = (page: Page) => page.frameLocator('[data-testid="ab-site-frame"]')
+export const spiderNow = async (page: Page) => JSON.parse((await stored(page, SPIDER_KEY)) ?? 'null') as SpiderJson
+/** What the App opened: `garden:<id>`, `settings:<id>`, `homestation`. */
+export const opened = (page: Page) => page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.site.opened())
+export const setGardens = (page: Page, list: Garden[]) => page.evaluate((given) => (window as unknown as MockWindow).__agentBrowserMock.site.setGardens(given), list)
 export const home = (page: Page) => page.getByTestId('ab-home')
 export const moment = (page: Page, ms: number) => page.evaluate((at) => new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at)), ms)
+export const sourceRow = (page: Page, source: string) => page.locator(`[data-testid="ab-source"][data-source="${source}"]`)
 
 /** A picture of the screen once what just came up has stopped moving. */
 export async function shot(page: Page, testInfo: TestInfo, name: string) {

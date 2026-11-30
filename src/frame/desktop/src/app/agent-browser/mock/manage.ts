@@ -1,9 +1,9 @@
-/* What "manage" of the personal site calls on the mock Agent Service: the jobs of the maintenance Goal
- * (`goals.jobs`, `goals.job_run`, `goals.job_set_enabled`) and its changes (`goals.changes`), and the record of the
- * pages the owner looked at (`browser.visits*`). The jobs are the ones the site's sources name in the mock bucket's
- * `site.json`; a run "syncs" its source by writing its feed, the way a job of the real Goal does. */
+/* What home calls on the mock Agent Service: the jobs of the sources' maintenance Goal (`goals.jobs`, `goals.job_run`,
+ * `goals.job_set_enabled`) and its changes (`goals.changes`), and the record of the pages the owner looked at
+ * (`browser.visits*`). The jobs are the ones the sources name in the mock Spider library's `spider.json`; a run
+ * "syncs" its source by writing its feed, the way a job of the real Goal does. */
 
-import { mockReflowControl } from './reflow'
+import { mockSpiderControl } from './spider'
 
 const RUN_MS = 600
 const HOUR = 3_600_000
@@ -29,21 +29,21 @@ const failing = new Map<string, { kind: string; summary: string }>()
 let runs = 0
 
 const json = <T,>(key: string): T | null => {
-  try { return JSON.parse(mockReflowControl.read(key) ?? 'null') as T | null } catch { return null }
+  try { return JSON.parse(mockSpiderControl.read(key) ?? 'null') as T | null } catch { return null }
 }
 const feedKey = (source: string) => `_data/feed/${source}.json`
-const sourceOfJob = (jobId: string): Source | undefined => json<{ sources?: Source[] }>('_data/site.json')?.sources?.find((source) => (source.job || `src-${source.id}`) === jobId)
+const sourceOfJob = (jobId: string): Source | undefined => json<{ sources?: Source[] }>('_data/spider.json')?.sources?.find((source) => (source.job || `src-${source.id}`) === jobId)
 
 function notFound(what: string): Error {
   return Error(`RPC call error: not_found: ${what}`)
 }
 
-/** The Goal's jobs: one for each source of the site this Goal maintains that got as far as being installed, and the hourly summary of the reading records. */
+/** The Goal's jobs: one for each source this Goal maintains that got as far as being installed, and the hourly summary of the reading records. */
 function jobsOf(goalId: string): Map<string, MockJob> {
-  const site = json<{ sources?: Source[]; maintainer?: { goal_id?: string } | null }>('_data/site.json')
+  const spider = json<{ sources?: Source[]; maintainer?: { goal_id?: string } | null }>('_data/spider.json')
   let known = jobs.get(goalId)
   if (!known) jobs.set(goalId, known = new Map())
-  if (site?.maintainer?.goal_id !== goalId) return known
+  if (spider?.maintainer?.goal_id !== goalId) return known
   const now = Date.now()
   const install = (jobId: string, title: string, command: string[], every: number, enabled: boolean, last: MockRun | undefined) => {
     if (known.has(jobId)) return
@@ -53,7 +53,7 @@ function jobsOf(goalId: string): Map<string, MockJob> {
       ...(last ? { last_run: last } : {}), ...(enabled ? { next_at_ms: now + Math.min(every, 1800) * 1000 } : {}),
     })
   }
-  for (const source of site.sources ?? []) {
+  for (const source of spider.sources ?? []) {
     if (source.state === 'failed' || source.state === 'preparing') continue
     const feed = json<Feed>(feedKey(source.id))
     const at = feed?.status.checked_at ?? feed?.updated_at ?? now - HOUR
@@ -77,7 +77,7 @@ function changesOf(goalId: string): MockChange[] {
     list = [
       { seq: 1, at_ms: now - 50 * HOUR, kind: 'created', who: 'did:bns:alice', via: work, revision: 1, epoch: 1 },
       { seq: 2, at_ms: now - 50 * HOUR + 60_000, kind: 'job', who: 'did:bns:alice', via: work, epoch: 1, detail: { job_id: 'src-news-yahoo-co-jp', what: 'put', version: 1 } },
-      { seq: 3, at_ms: now - 26 * HOUR, kind: 'revised', who: 'did:bns:alice', via: 'work_session:ws-20261124T080910-4e5f6a7b', reason: 'Hacker News was added to the reading site', revision: 2, epoch: 1, detail: { fields: ['objective', 'healthy_state'] } },
+      { seq: 3, at_ms: now - 26 * HOUR, kind: 'revised', who: 'did:bns:alice', via: 'work_session:ws-20261124T080910-4e5f6a7b', reason: 'Hacker News was added as a reading source', revision: 2, epoch: 1, detail: { fields: ['objective', 'healthy_state'] } },
       { seq: 4, at_ms: now - 26 * HOUR + 60_000, kind: 'job', who: 'did:bns:alice', via: 'work_session:ws-20261124T080910-4e5f6a7b', epoch: 1, detail: { job_id: 'src-news-ycombinator-com', what: 'put', version: 1 } },
       { seq: 5, at_ms: now - 3 * HOUR, kind: 'revised', who: 'did:bns:alice', via: 'ui_session:ui-browser', reason: 'The owner does not want sports news', revision: 3, epoch: 1, detail: { fields: ['constraints'] } },
     ]
@@ -109,7 +109,7 @@ function finish(job: MockJob) {
   const status = failure
     ? { ...feed?.status, state: failure.kind === 'auth' ? 'needs_login' : 'failed', error: { kind: failure.kind, message: failure.summary, at: now } }
     : { ...feed?.status, state: 'ok', checked_at: now, published_at: feed?.status.published_at ?? now, error: null, pending: null, login_url: null }
-  mockReflowControl.put(feedKey(source.id), JSON.stringify({ schema: 'buckyos.site.feed/1', source: source.id, items: [], ...feed, status, updated_at: now }))
+  mockSpiderControl.put(feedKey(source.id), JSON.stringify({ schema: 'buckyos.site.feed/1', source: source.id, items: [], ...feed, status, updated_at: now }))
 }
 
 const visits = new Map<string, { enabled: boolean; visits: Array<{ url: string; title: string; first_at_ms: number; last_at_ms: number; dwell_ms: number; count: number }> }>()

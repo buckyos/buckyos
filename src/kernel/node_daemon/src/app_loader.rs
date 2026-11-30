@@ -113,6 +113,15 @@ pub(crate) const DOCKER_LABEL_EXTTOOL_VOLUME: &str = "buckyos.exttool_volume";
 pub(crate) const DOCKER_LABEL_APP_DOC_OBJECT_ID: &str = "buckyos.app_doc_object_id";
 pub(crate) const DOCKER_LABEL_SPEC_GENERATION: &str = "buckyos.spec_generation";
 
+/// What a natively run script app runs by.
+#[derive(Clone, Debug)]
+enum NativeScript {
+    /// The product manifest of a preinstalled one.
+    Preinstalled(buckyos_api::PreinstalledScriptApp),
+    /// The package of a user's own one.
+    Own,
+}
+
 #[derive(Clone)]
 enum LoaderConfig {
     Service(AppServiceInstanceConfig),
@@ -173,8 +182,9 @@ pub(crate) enum RuntimeType {
     /// zone owner's Agent on its host-native runtime, `AppRunMode::Native`):
     /// the node's own `bin/opendan/opendan`, no worker image.
     NativeAgent,
-    /// A product's preinstalled script app run by the node's own Deno
-    /// (`AppRunMode::Native`, BuckyOS Desktop Lite).
+    /// A script app run by the node's own Deno (`AppRunMode::Native`,
+    /// BuckyOS Desktop Lite): one of the product's preinstalled ones or a
+    /// user's own.
     NativeScript,
     Vm,
 }
@@ -815,12 +825,19 @@ impl AppLoader {
                 vec![CommandSpec::new("pkg-install", [pkg_id])]
             }
             (RuntimeType::NativeScript, ControlOperation::Start) => {
-                let manifest = self.native_script_manifest().map_err(|(_, message)| {
+                let script = self.native_script().map_err(|(_, message)| {
                     ControlRuntItemErrors::NotSupport(message)
                 })?;
+                let package_root = Path::new("<script package>");
+                let (entry, permissions) = match &script {
+                    NativeScript::Preinstalled(manifest) => {
+                        (manifest.entry.clone(), manifest.permissions.clone())
+                    }
+                    NativeScript::Own => ("<entry>".to_string(), self.own_script_permissions(package_root)),
+                };
                 vec![CommandSpec::new(
                     self.native_deno().to_string_lossy(),
-                    native_script_args(&manifest, &Path::new("<script package>").join(&manifest.entry)),
+                    native_script_args(&permissions, &package_root.join(entry)),
                 )]
             }
             (RuntimeType::NativeScript, ControlOperation::Stop) => {
@@ -1763,24 +1780,78 @@ impl AppLoader {
             .map_err(|error| (ERR_SPAWN, error.to_string()))
     }
 
-    /// The product manifest entry of this script app; only a preinstalled
-    /// script app runs natively.
-    fn native_script_manifest(
-        &self,
-    ) -> std::result::Result<buckyos_api::PreinstalledScriptApp, (&'static str, String)> {
+    /// What this script app runs by natively: its product manifest entry,
+    /// or, where the product admits a user's own script apps, its package
+    /// (whose owner `check_product_admission` checks before it starts).
+    fn native_script(&self) -> std::result::Result<NativeScript, (&'static str, String)> {
         let product = self.product().map_err(|error| (ERR_NOT_ADMITTED, error.to_string()))?;
-        product
-            .preinstalled_script_app(&self.app_did_string())
-            .cloned()
-            .ok_or_else(|| {
-                (
-                    ERR_NOT_ADMITTED,
-                    format!(
-                        "app {} is not a preinstalled script app of this BuckyOS edition",
-                        self.app_id
-                    ),
-                )
-            })
+        if let Some(manifest) = product.preinstalled_script_app(&self.app_did_string()) {
+            return Ok(NativeScript::Preinstalled(manifest.clone()));
+        }
+        if !product.capabilities.user_service_apps {
+            return Ok(NativeScript::Own);
+        }
+        Err((
+            ERR_NOT_ADMITTED,
+            format!(
+                "app {} is not a preinstalled script app of this BuckyOS edition",
+                self.app_id
+            ),
+        ))
+    }
+
+    /// The entry of a user's own script app in its installed package; one
+    /// Deno does not run (Python included) is refused.
+    fn own_script_entry(&self, package_root: &Path) -> std::result::Result<String, (&'static str, String)> {
+        let config = fs::read_to_string(package_root.join(buckyos_api::SCRIPT_CONFIG_FILE)).ok();
+        let entry = buckyos_api::script_package_entry(config.as_deref(), |name| {
+            package_root.join(name).is_file()
+        })
+        .ok_or_else(|| {
+            (
+                ERR_ENTRY,
+                format!(
+                    "app {} has no entry: name it in {} or add main.ts",
+                    self.app_id,
+                    buckyos_api::SCRIPT_CONFIG_FILE
+                ),
+            )
+        })?;
+        if buckyos_api::script_entry_interpreter(&entry).is_none() {
+            let denied = buckyos_api::AdmissionDenied::ScriptNotDeno { entry };
+            return Err((ERR_NOT_ADMITTED, format!("app {}: {denied} ({})", self.app_id, denied.code())));
+        }
+        Ok(entry)
+    }
+
+    /// Deno permissions of a user's own script app: the network, its env,
+    /// its package to read and its data, cache and log directories to read
+    /// and write. Nothing else of the node (other users, the named stores,
+    /// keys) and no subprocesses.
+    fn own_script_permissions(&self, package_root: &Path) -> Vec<String> {
+        // A directory reached through a symlink is granted as both paths.
+        let join = |dirs: &[PathBuf]| {
+            let mut paths: Vec<String> = Vec::new();
+            for dir in dirs {
+                let canonical = if cfg!(windows) { None } else { fs::canonicalize(dir).ok() };
+                for path in std::iter::once(dir.clone()).chain(canonical) {
+                    let path = path.to_string_lossy().to_string();
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+            paths.join(",")
+        };
+        let writable = [self.app_data_dir(), self.app_cache_dir(), self.worker_log_dir()];
+        let mut readable = vec![package_root.to_path_buf()];
+        readable.extend(writable.iter().cloned());
+        vec![
+            "--allow-net".to_string(),
+            "--allow-env".to_string(),
+            format!("--allow-read={}", join(&readable)),
+            format!("--allow-write={}", join(&writable)),
+        ]
     }
 
     fn native_deno(&self) -> PathBuf {
@@ -1792,8 +1863,8 @@ impl AppLoader {
         })
     }
 
-    /// Runs a preinstalled script app with the node's own Deno, from its
-    /// installed package (cwd), on the instance ports of its run config
+    /// Runs a script app with the node's own Deno, from its installed
+    /// package (cwd), on the instance ports of its run config
     /// (`app_instance_config.service_ports_config`, which the app reads and
     /// binds on loopback itself).
     async fn start_native_script(&self) -> Result<()> {
@@ -1801,7 +1872,7 @@ impl AppLoader {
     }
 
     async fn try_start_native_script(&self) -> std::result::Result<(), (&'static str, String)> {
-        let manifest = self.native_script_manifest()?;
+        let script = self.native_script()?;
         let pkg_id = self
             .script_pkg_id()
             .ok_or_else(|| (ERR_ENTRY, self.pkg_not_found("script package").to_string()))?;
@@ -1817,16 +1888,31 @@ impl AppLoader {
                 format!("the node's Deno is missing at {}", deno.display()),
             ));
         }
-        let entry = package_root.join(&manifest.entry);
+        let configured = self.service_ports_config();
+        let (entry, services) = match &script {
+            NativeScript::Preinstalled(manifest) => (manifest.entry.clone(), manifest.services.clone()),
+            NativeScript::Own => {
+                let entry = self.own_script_entry(&package_root)?;
+                let mut services: Vec<String> = configured.keys().cloned().collect();
+                services.sort();
+                if services.is_empty() {
+                    return Err((
+                        ERR_PORT_CONFIG,
+                        format!("app {} has no service port in its run config", self.app_id),
+                    ));
+                }
+                (entry, services)
+            }
+        };
+        let entry = package_root.join(&entry);
         if !entry.is_file() {
             return Err((
                 ERR_ENTRY,
                 format!("entry {} of app {} is missing", entry.display(), self.app_id),
             ));
         }
-        let configured = self.service_ports_config();
         let mut ports = BTreeMap::new();
-        for service in &manifest.services {
+        for service in &services {
             let port = configured.get(service).copied().ok_or_else(|| {
                 (
                     ERR_PORT_CONFIG,
@@ -1862,7 +1948,12 @@ impl AppLoader {
         env.insert("SCRIPT_PACKAGE_ROOT".to_string(), package_root.to_string_lossy().to_string());
         env.insert("SCRIPT_DATA_ROOT".to_string(), self.app_data_dir().to_string_lossy().to_string());
 
-        let args = native_script_args(&manifest, &entry);
+        // After its directories exist, so they are granted as Deno resolves them.
+        let permissions = match &script {
+            NativeScript::Preinstalled(manifest) => manifest.permissions.clone(),
+            NativeScript::Own => self.own_script_permissions(&package_root),
+        };
+        let args = native_script_args(&permissions, &entry);
         let log = self.worker_log_dir().join("native.log");
         process
             .spawn(&deno, &args, &env, &package_root, &log, &self.deployment_key(), ports)
@@ -2175,15 +2266,24 @@ impl AppLoader {
         spec: &AppServiceSpec,
     ) -> Result<()> {
         let product = self.product()?;
-        let admission = product
-            .admit_app(&spec.app_doc, AdmissionOrigin::Deployed)
-            .map_err(|denied| {
-                ControlRuntItemErrors::NotSupport(format!(
-                    "app {}: {denied} ({})",
-                    self.app_id,
-                    denied.code()
-                ))
-            })?;
+        // A user's own script app is the AppDoc owner's: compared with the
+        // DID of the user it is installed for.
+        let installer = if !product.capabilities.user_service_apps && spec.app_doc.pkg_list.script.is_some() {
+            let key = format!("users/{}/doc", spec.owner_user_id);
+            match client.get(&key).await {
+                Ok(value) => buckyos_api::user_did_from_doc_value(&key, &value.value).ok(),
+                Err(SystemConfigError::KeyNotFound(_)) => None,
+                Err(error) => {
+                    return Err(ControlRuntItemErrors::ExecuteError(
+                        "authorize_start".to_string(),
+                        format!("read the DID of {} failed: {error}", spec.owner_user_id),
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        let admission = self.product_admission(&product, &spec.app_doc, installer.as_ref())?;
         if admission == AppAdmission::Agent && product.capabilities.max_running_agents.is_some() {
             client.invalidate_cache(AGENT_SLOT_KEY).await;
             let slot = match client.get(AGENT_SLOT_KEY).await {
@@ -2204,6 +2304,25 @@ impl AppLoader {
             }
         }
         Ok(())
+    }
+
+    /// `admit_app_with` for a deployed spec, refused as `NotSupport`.
+    pub(crate) fn product_admission(
+        &self,
+        product: &ProductProfile,
+        app_doc: &AppDoc,
+        installer: Option<&name_lib::DID>,
+    ) -> Result<AppAdmission> {
+        let facts = buckyos_api::AdmissionFacts { installer, script_entry: None };
+        product
+            .admit_app_with(app_doc, AdmissionOrigin::Deployed, facts)
+            .map_err(|denied| {
+                ControlRuntItemErrors::NotSupport(format!(
+                    "app {}: {denied} ({})",
+                    self.app_id,
+                    denied.code()
+                ))
+            })
     }
 
     fn media_pkg_id(&self, role: PackageRole) -> Option<String> {
@@ -3669,6 +3788,12 @@ impl AppLoader {
             .map(|_| ())
     }
 
+    /// The entry `start` runs for a user's own script app installed at
+    /// `package_root`, or the refusal code and message.
+    pub(crate) fn test_own_script_entry(&self, package_root: &Path) -> std::result::Result<String, (&'static str, String)> {
+        self.own_script_entry(package_root)
+    }
+
     pub(crate) fn test_running_native_agent_pid(&self) -> Option<i32> {
         self.native_process().running().map(|r| r.pid)
     }
@@ -3996,11 +4121,11 @@ pub(crate) fn docker_runtime_matches_deployment(
             == Some(expected_spec_generation.as_str())
 }
 
-/// `deno run` of a preinstalled script app: the manifest's permissions,
-/// never a prompt (there is no terminal), then the entry.
-pub(crate) fn native_script_args(manifest: &buckyos_api::PreinstalledScriptApp, entry: &Path) -> Vec<String> {
+/// `deno run` of a natively run script app: its permissions, never a
+/// prompt (there is no terminal), then the entry.
+pub(crate) fn native_script_args(permissions: &[String], entry: &Path) -> Vec<String> {
     let mut args = vec!["run".to_string(), "--no-prompt".to_string()];
-    args.extend(manifest.permissions.iter().cloned());
+    args.extend(permissions.iter().cloned());
     args.push(entry.to_string_lossy().to_string());
     args
 }

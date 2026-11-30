@@ -2523,10 +2523,19 @@ impl ControlPanelServer {
         // templates, which the product does not restrict).
         if inspection.plan.app_doc.get_app_type() != AppType::Agent {
             let app_doc = inspection.plan.app_doc.clone();
+            let product = crate::product::current_product().await?;
+            let own_script = crate::product::own_script_facts(
+                &product,
+                &app_doc,
+                &inspection.plan.owner_user_id,
+                None,
+            )
+            .await?;
             crate::product::apply_admission(
-                &crate::product::current_product().await?,
+                &product,
                 &app_doc,
                 buckyos_api::AdmissionOrigin::User,
+                own_script.facts(),
                 &mut inspection,
             );
         }
@@ -4017,12 +4026,21 @@ impl ControlPanelServer {
             }
         }
         // The product edition decides what may be added, by who asks: users
-        // add static web apps to Lite, only the product its script apps and
-        // only Agent creation its Agent App.
-        if let Err(denied) = crate::product::current_product()
-            .await?
-            .admit_app(&inspection.plan.app_doc, origin.admission())
-        {
+        // add static web apps and their own Deno script apps to Lite, only
+        // the product its script apps and only Agent creation its Agent App.
+        let product = crate::product::current_product().await?;
+        let own_script = crate::product::own_script_facts(
+            &product,
+            &inspection.plan.app_doc,
+            &inspection.plan.owner_user_id,
+            None,
+        )
+        .await?;
+        if let Err(denied) = product.admit_app_with(
+            &inspection.plan.app_doc,
+            origin.admission(),
+            own_script.facts(),
+        ) {
             return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
                 buckyos_api::InstallStage::Inspect,
                 buckyos_api::InstallErrorCode::UnsupportedTarget,

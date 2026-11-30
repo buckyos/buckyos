@@ -1,11 +1,20 @@
 import { SiteBucket } from "./store.ts";
 import { assert, assertEquals, assertFails, fixture, memoryStore, tempDir } from "./testing.ts";
-import { feedKey, SITE_KEY } from "./types.ts";
-import type { Feed, Site } from "./types.ts";
+import { feedKey, SPIDER_KEY } from "./types.ts";
+import type { Feed, Spider } from "./types.ts";
 import type { SyncReport } from "./pipeline.ts";
-import { configParent, configValue, decideUpgrade, HELP, siteStatus, syncOutcome } from "../../commands/site.ts";
+import {
+  configParent,
+  configValue,
+  decideUpgrade,
+  gardenInstanceId,
+  grantGarden,
+  HELP,
+  siteStatus,
+  syncOutcome,
+} from "../../commands/site.ts";
 
-const SITE = await fixture("site/site.json") as Site;
+const SPIDER = await fixture("site/spider.json") as Spider;
 const FEED = await fixture("site/feed.json") as Feed;
 const TOOL = new URL("../../aicc-tool.ts", import.meta.url).pathname;
 const CONFIG = new URL("../../deno.json", import.meta.url).pathname;
@@ -44,14 +53,19 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
     const form of [
       "site init", "site status", "site match <url>", "site config get", "site config set", "site source put",
       "site source list", "site source get", "site source rm", "site try <dir>", "site sync <source>",
-      "site template put", "site template list", "site template use", "site template get <version> <dir>",
-      "site preview <dir>", "site upgrade open", "site upgrade close <id>", "site upgrade dismiss <id>",
-      "site upgrade list", "site events get [--out <file>]", "site events put", "site supplement put",
-      "site visits [--days 7] [--json]", "pending, pending_reason",
-      "site reading [--days 7]",
-      "site reading --compact", "Exit codes:", "OPENDAN_JOB_RUN_ID",
+      "site garden grant <AppInstanceId> --sources a,b [--login] [--title ..]", "site garden revoke <AppInstanceId>",
+      "site garden ls", "site preview <garden dir> [--data <dir>] [--port <n>]", "site upgrade open",
+      "site upgrade close <id>", "site upgrade dismiss <id>", "site upgrade list",
+      "site visits [--days 7] [--json]", "pending, pending_reason", "hs_sent", "hs_pending",
+      "site reading [--days 7]", "site hs-sources", "failing_6h, failing_3d",
+      "site reading --compact", "Exit codes:", "OPENDAN_JOB_RUN_ID", "user/homestation/<user>/spider",
+      "site rules ls [--list feed|th-<id>] [--json]", "site rules put <file|->", "site rules test <file|->",
+      "site rules rm <id>", "site rules feed <source>",
     ]
   ) assert(HELP.includes(form), `the help does not mention: ${form}`);
+  for (const gone of ["site template", "site events", "site supplement", "reflow.<zone>", "site.json", "--title .. ] [--language"]) {
+    assert(!HELP.includes(gone), `the help still mentions: ${gone}`);
+  }
 
   const bad: [string[], string][] = [
     [[], "a subcommand is required"],
@@ -64,10 +78,19 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
     [["config", "set", "title", "not json"], "must be JSON"],
     [["source", "put", "x", "--state", "paused"], "--state must be"],
     [["upgrade", "open", "u1", "--title", "t"], "--summary is required"],
-    [["template", "rollback"], "expected: site template"],
-    [["template", "get", "t1"], "expected: site template"],
+    [["template", "list"], "unknown subcommand: template"],
+    [["events", "get"], "unknown subcommand: events"],
+    [["supplement", "put", "x"], "unknown subcommand: supplement"],
+    [["init", "--event", "x"], "unsupported option: --event"],
+    [["garden", "grant", "garden-news"], "--sources is required"],
+    [["garden", "revoke"], "expected: site garden"],
+    [["garden", "move", "x"], "expected: site garden"],
+    [["hs-sources", "x"], "expected: site hs-sources"],
+    [["rules"], "expected: site rules"],
+    [["rules", "put"], "expected: site rules"],
+    [["rules", "move", "r-1"], "expected: site rules"],
+    [["rules", "feed"], "expected: site rules"],
     [["upgrade", "dismiss"], "expected: site upgrade"],
-    [["events", "get", "extra"], "expected: site events get [--out <file>]"],
     [["visits", "today"], "expected: site visits"],
     [["visits", "--days", "0"], "--days must be at least 1"],
   ];
@@ -75,6 +98,21 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
     const ran = await site(args);
     assertEquals([ran.code, ran.lines.length, ran.result?.status, ran.result?.title], [1, 1, "error", "site => arg_error"], args.join(" "));
     assert(ran.result.summary.includes(text), `${args.join(" ")}: ${ran.result.summary}`);
+  }
+});
+
+Deno.test("site rules put and test read the rule first: one that is no JSON object is an argument error", async () => {
+  const dir = await tempDir({ "bad.json": "{ list: feed", "list.json": "[]" });
+  try {
+    const bad = await site(["rules", "put", `${dir}/bad.json`]);
+    assertEquals([bad.code, bad.result.title], [1, "site => invalid"]);
+    assert(bad.result.summary.includes("bad.json is not JSON"), bad.result.summary);
+    const list = await site(["rules", "test", `${dir}/list.json`]);
+    assertEquals([list.code, list.result.summary], [1, "a rule is a JSON object { id?, list, when, scan? }"]);
+    const missing = await site(["rules", "put", `${dir}/none.json`]);
+    assertEquals([missing.code, missing.result.title], [5, "site => io_failed"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 });
 
@@ -89,8 +127,9 @@ Deno.test("site try runs a package from its fixtures into a directory laid out l
     assertEquals([feed.status.state, feed.items.length], ["ok", 2]);
     const article = JSON.parse(await Deno.readTextFile(`${out}/_data/a/${feed.items[0].id}.json`));
     assertEquals([article.title.o === article.title.t, article.comments.length, article.blocks.some((b: { missing?: boolean }) => b.missing)], [true, 10, true]);
-    const made = JSON.parse(await Deno.readTextFile(`${out}/${SITE_KEY}`)) as Site;
-    assertEquals([made.sources.map((source) => source.id), made.language], [["news-yahoo-co-jp"], "ja"]);
+    const made = JSON.parse(await Deno.readTextFile(`${out}/${SPIDER_KEY}`)) as Spider;
+    assertEquals([made.schema, made.sources.map((source) => source.id), made.language, made.gardens], ["buckyos.spider/1", ["news-yahoo-co-jp"], "ja", {}]);
+    assertEquals(await Deno.stat(`${out}/_job/hs_pending.json`).catch(() => null), null, "site try hands nothing to HomeStation");
   } finally {
     await Deno.remove(out, { recursive: true });
   }
@@ -126,15 +165,15 @@ Deno.test("site try says what the check found and exits with 2 when the run fail
   }
 });
 
-Deno.test("site preview serves a template over the output of site try", async () => {
+Deno.test("site preview serves a garden through lib/site/preview.ts; a directory that is no garden is an argument error", async () => {
   const dir = await tempDir({
-    "tpl/index.html": "<!doctype html><title>entry</title>",
-    "tpl/app.js": "export default function start() {}",
-    "data/_data/site.json": JSON.stringify(SITE),
+    "garden/web/index.html": "<!doctype html><title>garden</title>",
+    "garden/web/garden.json": JSON.stringify({ schema: "buckyos.garden/1", title: "G", language: "zh-CN", user: "alice", app: "garden-news.alice.bns.did@alice", home: null, columns: [] }),
+    "data/_data/spider.json": JSON.stringify(SPIDER),
     "data/_data/feed/news-yahoo-co-jp.json": JSON.stringify(FEED),
   });
   const child = new Deno.Command(Deno.execPath(), {
-    args: ["run", "--config", CONFIG, "--allow-net", "--allow-read", "--allow-write", "--allow-env", TOOL, "site", "preview", `${dir}/tpl`, "--data", `${dir}/data`],
+    args: ["run", "--config", CONFIG, "--allow-net", "--allow-read", "--allow-write", "--allow-env", TOOL, "site", "preview", `${dir}/garden`, "--data", `${dir}/data`],
     stdout: "piped",
     stderr: "null",
   }).spawn();
@@ -148,25 +187,24 @@ Deno.test("site preview serves a template over the output of site try", async ()
     }
     reader.releaseLock();
     const started = JSON.parse(text.split("\n")[0]);
-    assertEquals([started.status, started.title], ["success", "site preview => serving"]);
+    assertEquals([started.status, started.title, started.detail.dir, started.detail.data], ["success", "site preview => serving", `${dir}/garden`, `${dir}/data`]);
     const url = started.detail.url as string;
     assert(/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url), url);
-    const get = async (path: string, init?: RequestInit) => {
-      const response = await fetch(`${url}${path}`, init);
-      return [response.status, response.headers.get("content-type"), await response.text()];
-    };
-    assertEquals(await get(""), [200, "text/html; charset=utf-8", "<!doctype html><title>entry</title>"]);
-    assertEquals((await get("_app/t7/app.js")).slice(0, 2), [200, "text/javascript; charset=utf-8"]);
-    assertEquals(JSON.parse((await get("_data/site.json"))[2] as string).title, SITE.title);
-    assertEquals((await get("_data/feed/news-yahoo-co-jp.json"))[0], 200);
-    assertEquals((await get("_data/a/0000000000000000.json"))[0], 404);
-    assertEquals((await get("_app/t1/..%2F..%2Fdata%2F_data%2Fsite.json"))[0], 404);
-    assertEquals((await get("_read", { method: "POST", body: "[]" }))[0], 204);
-    assertEquals((await get("_data/site.json", { method: "PUT", body: "{}" }))[0], 405);
+    const page = await fetch(url);
+    assertEquals([page.status, await page.text()], [200, "<!doctype html><title>garden</title>"]);
+    const sources = await fetch(`${url}home/alice/garden/garden-news.alice.bns.did@alice/sources.json`);
+    assertEquals(sources.status, 200);
+    assert(((await sources.json()).sources as { id: string }[]).some((source) => source.id === "news-yahoo-co-jp"), "the data of --data");
   } finally {
     child.kill();
     await child.status;
     await child.stdout.cancel().catch(() => {});
+  }
+  try {
+    const none = await site(["preview", `${dir}/data`, "--data", `${dir}/data`]);
+    assertEquals([none.code, none.result.title], [1, "site => invalid"]);
+    assert(none.result.summary.includes("web/index.html is missing"), none.result.summary);
+  } finally {
     await Deno.remove(dir, { recursive: true });
   }
 });
@@ -181,7 +219,7 @@ Deno.test("as a Goal job a failed start still ends with the job's result line", 
       BUCKYOS_NODE_GATEWAY_PORT: "9",
       HOME: cwd,
     };
-    for (const args of [["sync", "news-example-com"], ["reading", "--compact"]]) {
+    for (const args of [["sync", "news-example-com"], ["reading", "--compact"], ["hs-sources"]]) {
       const ran = await site(args, env, cwd);
       assertEquals([ran.code, Object.keys(ran.result).sort(), ran.result.kind], [2, ["kind", "summary"], "transient"], ran.stderr);
       assert(typeof ran.result.summary === "string" && ran.result.summary.length > 0, "a summary");
@@ -197,7 +235,7 @@ Deno.test("as a Goal job a failed start still ends with the job's result line", 
 const report = (patch: Partial<SyncReport> = {}): SyncReport => ({
   ok: true,
   summary: "news-example-com: 8 listed, 2 new, 2 published",
-  metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null },
+  metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0 },
   status: { state: "ok", checked_at: 1, published_at: 1, error: null, pending: null, login_url: null },
   published: [],
   rejected: [],
@@ -211,7 +249,7 @@ Deno.test("site sync: the job's result line as a Goal job, an AgentToolResult el
   assertEquals(syncOutcome(report(), true, "mock-mt"), {
     result: {
       summary: "news-example-com: 8 listed, 2 new, 2 published",
-      metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null },
+      metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0 },
     },
     exitCode: 0,
   });
@@ -237,51 +275,83 @@ Deno.test("site sync: the job's result line as a Goal job, an AgentToolResult el
 });
 
 Deno.test("site config reads any field and changes only the ones that are the user's or the maintainer's", async () => {
-  const site = structuredClone(SITE);
-  assertEquals(configValue(site, "title"), "我的阅读");
-  assertEquals(configValue(site, "template.params.per_column"), 20);
-  assertEquals(configValue(site, "sources.news-yahoo-co-jp.every_secs"), 1800);
-  assertEquals(configValue(site, "maintainer.goal_id"), "g-20261123T020304-9c8d7e6f");
-  await assertFails(() => configValue(site, "sources.nope.title"), "no sources.nope.title");
+  const spider = structuredClone(SPIDER);
+  assertEquals(configValue(spider, "language"), "zh-CN");
+  assertEquals(configValue(spider, "sources.news-yahoo-co-jp.every_secs"), 1800);
+  assertEquals(configValue(spider, "maintainer.goal_id"), "g-20261123T020304-9c8d7e6f");
+  assertEquals(Object.keys(configValue(spider, "gardens") as object), ["garden-news.alice.bns.did@alice", "garden-paid.alice.bns.did@alice"]);
+  await assertFails(() => configValue(spider, "sources.nope.title"), "no sources.nope.title");
 
   const set = (path: string, value: unknown) => {
-    const { parent, field } = configParent(site, path);
+    const { parent, field } = configParent(spider, path);
     parent[field] = value;
   };
-  set("title", "新标题");
+  set("language", "ja");
   set("topics", ["国际"]);
-  set("template.params.hide_topics", ["体育", "娱乐"]);
-  set("template.params.accent", "teal");
   set("sources.news-ycombinator-com.state", "paused");
   set("sources.news-ycombinator-com.every_secs", 7200);
   set("reading.enabled", false);
   set("limits.translate_tokens_per_day", 500000);
   set("maintainer", null);
   assertEquals(
-    [site.title, site.topics, site.template.params.hide_topics, site.template.params.accent, site.sources[1].state, site.sources[1].every_secs, site.reading.enabled, site.limits.translate_tokens_per_day, site.maintainer],
-    ["新标题", ["国际"], ["体育", "娱乐"], "teal", "paused", 7200, false, 500000, null],
+    [spider.language, spider.topics, spider.sources[1].state, spider.sources[1].every_secs, spider.reading.enabled, spider.limits.translate_tokens_per_day, spider.maintainer],
+    ["ja", ["国际"], "paused", 7200, false, 500000, null],
   );
-  for (const path of ["owner_did", "schema", "template.version", "sources", "sources.news-yahoo-co-jp.id", "sources.news-yahoo-co-jp.version", "sources.news-yahoo-co-jp.match", "upgrades", "updated_at", "reading"]) {
-    await assertFails(() => configParent(site, path), "is not a field site config changes");
+  for (const path of ["title", "columns", "template.params.per_column", "gardens", "gardens.garden-news.alice.bns.did@alice", "owner_did", "schema", "sources", "sources.news-yahoo-co-jp.id", "sources.news-yahoo-co-jp.version", "sources.news-yahoo-co-jp.match", "upgrades", "updated_at", "reading"]) {
+    await assertFails(() => configParent(spider, path), "is not a field site config changes");
   }
-  await assertFails(() => configParent(site, "sources.nope.title"), "no source nope");
+  await assertFails(() => configParent(spider, "sources.nope.title"), "no source nope");
 });
 
-Deno.test("site status shows each source as the page will", async () => {
-  const memory = memoryStore({ [SITE_KEY]: JSON.stringify(SITE), [feedKey("news-yahoo-co-jp")]: JSON.stringify(FEED) });
+Deno.test("site status shows each source with its state, and the gardens with what they may read", async () => {
+  const memory = memoryStore({ [SPIDER_KEY]: JSON.stringify(SPIDER), [feedKey("news-yahoo-co-jp")]: JSON.stringify(FEED) });
   await memory.seed();
-  const status = await siteStatus(new SiteBucket(memory.store, "b"), SITE);
+  const status = await siteStatus(new SiteBucket(memory.store, "b"), SPIDER);
   assertEquals(status.detail.sources.map((source) => [source.id, source.state, source.items]), [
     ["news-yahoo-co-jp", "ok", 3],
     ["news-ycombinator-com", "needs_upgrade", 0],
     ["www-nikkei-com", "failed", 0],
   ]);
   assertEquals(status.detail.upgrades.map((upgrade) => upgrade.id), ["hn-comments-layout"]);
+  assertEquals(Object.keys(status.detail.gardens), ["garden-news.alice.bns.did@alice", "garden-paid.alice.bns.did@alice"]);
   const lines = status.summary.split("\n");
-  assert(lines[0].startsWith("我的阅读 (zh-CN), template t1, kept by did:bns:jarvis.alice"), lines[0]);
+  assert(lines[0].startsWith("the Spider library (zh-CN), kept by did:bns:jarvis.alice") && lines[0].endsWith("2 garden(s)"), lines[0]);
   assert(lines[1].includes("waiting: 2 (translate_budget)"), lines[1]);
   assert(lines[3].includes("note: 正文需要订阅"), lines[3]);
-  assert(lines[4].startsWith("upgrade hn-comments-layout (news-ycombinator-com)"), lines[4]);
+  assertEquals(lines[4], 'garden garden-news.alice.bns.did@alice "日本和科技": news-yahoo-co-jp, news-ycombinator-com');
+  assertEquals(lines[5], 'garden garden-paid.alice.bns.did@alice "订阅的报纸": www-nikkei-com, login sources for every visitor');
+  assert(lines[6].startsWith("upgrade hn-comments-layout (news-ycombinator-com)"), lines[6]);
+});
+
+Deno.test("a garden is named by its AppInstanceId, AppId, AppDID or, for a did:bns: owner, its name", async () => {
+  const alice = { user: "alice", did: "did:bns:alice" };
+  for (const input of ["garden-news", "garden-news.alice.bns.did", "did:bns:garden-news.alice", "garden-news.alice.bns.did@alice"]) {
+    assertEquals(gardenInstanceId(input, alice), "garden-news.alice.bns.did@alice", input);
+  }
+  assertEquals(gardenInstanceId("garden-news", { user: "al", did: "did:bns:alice" }), "garden-news.alice.bns.did@al");
+  await assertFails(() => gardenInstanceId("garden-news", { user: "alice", did: "did:web:alice.example.com" }), "is only a name");
+  await assertFails(() => gardenInstanceId("garden-news.alice.bns.did@bob", alice), "is not a garden App of alice");
+  await assertFails(() => gardenInstanceId("Garden_News", alice), "is not a garden App of alice");
+});
+
+Deno.test("a garden is granted the sources it may read, which must be the library's; at most 32 gardens", async () => {
+  const spider = structuredClone(SPIDER);
+  const T = 1764100000000;
+  const granted = grantGarden(spider, "garden-tech.alice.bns.did@alice", { sources: ["news-ycombinator-com", "news-ycombinator-com"], login: false, by: "did:bns:alice", now: T });
+  assertEquals(granted, {
+    id: "garden-tech.alice.bns.did@alice",
+    garden: { title: "garden-tech", sources: ["news-ycombinator-com"], login: false, granted_at: T, granted_by: "did:bns:alice" },
+  });
+  // Granting again replaces what it may read; the title stays unless a new one is given.
+  spider.gardens["garden-tech.alice.bns.did@alice"].title = "科技";
+  const again = grantGarden(spider, "garden-tech.alice.bns.did@alice", { sources: ["www-nikkei-com"], login: true, by: "did:bns:jarvis.alice", now: T + 1 });
+  assertEquals([again.garden.title, again.garden.sources, again.garden.login, again.garden.granted_by], ["科技", ["www-nikkei-com"], true, "did:bns:jarvis.alice"]);
+  await assertFails(() => grantGarden(spider, "garden-x.alice.bns.did@alice", { sources: ["news-yahoo-co-jp", "nowhere-example"], login: false, by: "a", now: T }), "no source nowhere-example");
+  for (let n = Object.keys(spider.gardens).length; n < 32; n += 1) {
+    grantGarden(spider, `garden-${n}.alice.bns.did@alice`, { sources: [], login: false, by: "a", now: T });
+  }
+  await assertFails(() => grantGarden(spider, "garden-33.alice.bns.did@alice", { sources: [], login: false, by: "a", now: T }), "32 gardens already");
+  assertEquals(grantGarden(spider, "garden-tech.alice.bns.did@alice", { sources: [], login: false, by: "a", now: T }).garden.sources, [], "one that is there is changed");
 });
 
 Deno.test("the help tells to give the reading job a directory with a file in it", () => {
@@ -290,11 +360,11 @@ Deno.test("the help tells to give the reading job a directory with a file in it"
 });
 
 Deno.test("an upgrade request is closed when the upgrade was made and dismissed when the user declined", async () => {
-  const site = structuredClone(SITE);
-  const dismissed = decideUpgrade(site, "hn-comments-layout", "dismissed", 1764100000000);
-  assertEquals([dismissed.state, dismissed.decided_at, site.upgrades[0].state], ["dismissed", 1764100000000, "dismissed"]);
-  assertEquals(decideUpgrade(site, "hn-comments-layout", "closed", 1764100000001).state, "closed");
-  await assertFails(() => decideUpgrade(site, "no-such", "dismissed"), "there is no upgrade request no-such");
+  const spider = structuredClone(SPIDER);
+  const dismissed = decideUpgrade(spider, "hn-comments-layout", "dismissed", 1764100000000);
+  assertEquals([dismissed.state, dismissed.decided_at, spider.upgrades[0].state], ["dismissed", 1764100000000, "dismissed"]);
+  assertEquals(decideUpgrade(spider, "hn-comments-layout", "closed", 1764100000001).state, "closed");
+  await assertFails(() => decideUpgrade(spider, "no-such", "dismissed"), "there is no upgrade request no-such");
 });
 
 Deno.test("site visits asks this Agent's browser service and says when recording is off or the service is out of reach", async () => {

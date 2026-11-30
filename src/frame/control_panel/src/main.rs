@@ -15,6 +15,7 @@ mod app_package_namespace;
 mod app_servcie_mgr;
 mod app_staging;
 mod ext_tools_mgr;
+mod main_agent;
 mod buckets;
 mod cluster_mgr;
 mod config_feed_settings;
@@ -168,6 +169,7 @@ impl RpcAuthPrincipal {
                     | "user.get"
                     | "user.profile.get"
                     | "user.invite.get"
+                    | "user.main_agent.get"
                     | "user_group.list"
                     | "agent.check_name"
                     | "agent.list_templates"
@@ -1326,6 +1328,8 @@ impl ControlPanelServer {
             "user.update_contact" => Box::pin(self.handle_user_update_contact(req, principal)),
             "user.profile.get" => Box::pin(self.handle_user_profile_get(req, principal)),
             "user.preferences.get" => Box::pin(self.handle_user_preferences_get(req, principal)),
+            "user.main_agent.get" => Box::pin(self.handle_user_main_agent_get(req, principal)),
+            "user.main_agent.set" => Box::pin(self.handle_user_main_agent_set(req, principal)),
             "user.profile.set" => Box::pin(self.handle_user_profile_set(req, principal)),
             "user.set_msg_tunnel" => Box::pin(self.handle_user_set_msg_tunnel(req, principal)),
             "user.remove_msg_tunnel" => {

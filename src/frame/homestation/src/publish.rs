@@ -1092,7 +1092,33 @@ fn set_task(conn: &Conn, key: &str, stage: &str, entry: Option<&str>, obj_id: Op
 #[derive(Debug, Clone)]
 pub enum TaskSource {
     Input(PublishInput),
-    Share { capture: String },
+    Share(ShareInput),
+}
+
+/// A quote-forward of a private capture (K11): the user's words, the audience, and whether the
+/// card carries the full text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareInput {
+    #[serde(rename = "share")]
+    pub capture: String,
+    pub text: String,
+    #[serde(default)]
+    pub full: bool,
+    pub audience: AudienceSpec,
+}
+
+/// Longest card summary of a quote-forward.
+pub const SHARE_SUMMARY_CHARS: usize = 200;
+
+/// `publish.share_target`: `reason` when the full text may not go along — `no_full_text`
+/// (the capture wraps nothing), `unavailable` (not held here), `disabled` (setting off),
+/// `quota` (not enough space left in `published`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareTarget {
+    pub full_allowed: bool,
+    pub full_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// When a scheduled draft is published (P5): its planned time and whether it went out late.
@@ -1125,8 +1151,8 @@ impl Station {
             return Ok(row);
         }
         let source: Value = serde_json::from_str(&input)?;
-        let source = match source.get("share").and_then(Value::as_str) {
-            Some(capture) => TaskSource::Share { capture: capture.to_string() },
+        let source = match source.get("share") {
+            Some(_) => TaskSource::Share(serde_json::from_value(source)?),
             None => TaskSource::Input(serde_json::from_value(source)?),
         };
         let schedule = row.scheduled_at.map(|scheduled_at| Schedule { scheduled_at, delayed: row.delayed });
@@ -1139,7 +1165,7 @@ impl Station {
         }
         let mut stored_input = match &source {
             TaskSource::Input(input) => serde_json::to_value(input)?,
-            TaskSource::Share { capture } => json!({ "share": capture }),
+            TaskSource::Share(share) => serde_json::to_value(share)?,
         };
         if let Some(schedule) = schedule {
             stored_input["schedule"] = json!({ "scheduledAt": schedule.scheduled_at, "delayed": schedule.delayed });
@@ -1171,7 +1197,7 @@ impl Station {
         self.bump(&["published"]);
         let outcome = match source {
             TaskSource::Input(input) => self.publish_input(&input).await,
-            TaskSource::Share { capture } => self.publish_share(&capture).await,
+            TaskSource::Share(share) => self.publish_share(&share).await,
         };
         let key_s = key.to_string();
         let now = now_ms();
@@ -1415,20 +1441,112 @@ impl Station {
         Ok(out)
     }
 
-    /// Share a private capture (§5.6): publish the owner's own object wrapping the snapshot
-    /// (or a link card), with its own entry.
-    async fn publish_share(&self, capture_id: &str) -> HsResult<Published> {
+    /// The owner's private capture behind a quote-forward, with the name of where it came from.
+    async fn capture_of(&self, capture_id: &str) -> HsResult<(String, FeedObject, Option<String>)> {
         let id = normalize_obj_id(capture_id);
-        let id2 = id.clone();
-        let capture = self
+        let lookup = id.clone();
+        let (stored, feed, name) = self
             .db
-            .call(move |c| Ok((get_object(c, &id2)?, crate::objects::get_feed(c, &id2)?)))
+            .call(move |c| Ok((get_object(c, &lookup)?, crate::objects::get_feed(c, &lookup)?, crate::spider::source_name(c, &lookup)?)))
             .await?;
-        let (Some(stored), Some(feed)) = capture else { return Err(HsError::NotFound("no such capture".into())) };
+        let (Some(stored), Some(feed)) = (stored, feed) else { return Err(HsError::NotFound("no such capture".into())) };
         if !stored.local_only || feed.source.is_none() {
             return Err(bad("only private captures can be shared"));
         }
-        let audience = self.settings().await?.default_audience;
+        Ok((id, feed, name))
+    }
+
+    /// `publish.share_target` (K11): whether a quote-forward of this capture may carry its full
+    /// text, and the bytes of `published` that takes.
+    pub async fn share_target(&self, capture_id: &str) -> HsResult<ShareTarget> {
+        let (_, feed, _) = self.capture_of(capture_id).await?;
+        self.full_target(&feed).await
+    }
+
+    /// The full text is what the capture wraps plus its pictures besides the cover (the card
+    /// has the cover either way): allowed when it is held here, the setting is on and it fits
+    /// the space left for publications.
+    async fn full_target(&self, feed: &FeedObject) -> HsResult<ShareTarget> {
+        let deny = |reason: &str, full_bytes: u64| ShareTarget { full_allowed: false, full_bytes, reason: Some(reason.into()) };
+        let Some(wraps) = feed.wraps.as_deref() else { return Ok(deny("no_full_text", 0)) };
+        let cover = feed.content.as_ref().and_then(|c| c.cover.as_deref()).map(normalize_obj_id);
+        let mut parts = vec![normalize_obj_id(wraps)];
+        for media in feed.content.iter().flat_map(|c| c.media.iter()) {
+            let id = normalize_obj_id(&media.object);
+            if Some(&id) != cover.as_ref() && !parts.contains(&id) {
+                parts.push(id);
+            }
+        }
+        let mut full_bytes = 0;
+        for part in &parts {
+            match crate::objects::load_local(&self.db, &self.store, part).await? {
+                Some(obj) => full_bytes += obj.body.get("size").or_else(|| obj.body.get("total_size")).and_then(Value::as_u64).unwrap_or(0),
+                None => return Ok(deny("unavailable", full_bytes)),
+            }
+        }
+        if !self.settings().await?.forward_full_text {
+            return Ok(deny("disabled", full_bytes));
+        }
+        if self.published_room().await.is_some_and(|room| room < full_bytes) {
+            return Ok(deny("quota", full_bytes));
+        }
+        Ok(ShareTarget { full_allowed: true, full_bytes, reason: None })
+    }
+
+    /// Bytes still free for publications: the `published` bucket's own limit and the user's
+    /// pool when it is enforced. `None` when neither limits or the quota is not readable (the
+    /// bucket still refuses a put beyond it).
+    async fn published_room(&self) -> Option<u64> {
+        let bucket = self.bucket(HOMESTATION_BUCKET_PUBLISHED).ok()?;
+        let view = match self.store.buckets().await.ok()?.call("bucket.get_quota", json!({ "bucket_id": bucket })).await {
+            Ok(v) => serde_json::from_value::<buckyos_api::bucket_client::QuotaView>(v).ok()?,
+            Err(e) => {
+                log::warn!("quota of {bucket} unavailable: {e}");
+                return None;
+            }
+        };
+        let mut room = view.bucket.max_bytes.map(|max| max.saturating_sub(view.bucket.usage.unique_bytes));
+        if let Some(pool) = view.pool.filter(|p| p.enforced) {
+            if let Some(max) = pool.max_bytes {
+                let left = max.saturating_sub(pool.usage);
+                room = Some(room.map_or(left, |r| r.min(left)));
+            }
+        }
+        room
+    }
+
+    /// Quote-forward of a private capture (§5.6, K11): a post of the owner's words with a card
+    /// of the capture — title, summary cut to 200 characters, cover, source name, original
+    /// link — and, only with `full`, what the capture wraps and its pictures. The capture
+    /// stays local, so the card lives in the new object.
+    async fn publish_share(&self, share: &ShareInput) -> HsResult<Published> {
+        let (id, feed, name) = self.capture_of(&share.capture).await?;
+        if share.full {
+            let target = self.full_target(&feed).await?;
+            if !target.full_allowed {
+                return Err(bad(format!("homestation.share.fullNotAllowed: {}", target.reason.unwrap_or_default())));
+            }
+        }
+        let source = feed.source.clone().expect("a capture has a source");
+        let captured = feed.content.clone().unwrap_or_else(|| FeedContent::new(ContentType::Link, None));
+        let article = share.full && captured.content_type == ContentType::Article;
+        let mut content = FeedContent::new(if article { ContentType::Article } else { ContentType::Link }, Some(share.text.trim().to_string()));
+        content.title = captured
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| url::Url::parse(&source.original_url).ok().and_then(|u| u.host_str().map(str::to_string)));
+        content.summary = captured.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+            if s.chars().count() > SHARE_SUMMARY_CHARS {
+                format!("{}…", s.chars().take(SHARE_SUMMARY_CHARS - 1).collect::<String>())
+            } else {
+                s.to_string()
+            }
+        });
+        content.cover = captured.cover;
+        if share.full {
+            content.media = captured.media;
+        }
+        let name = source.name.clone().or(name).map(|n| n.trim().chars().take(MAX_SOURCE_NAME).collect::<String>()).filter(|n| !n.is_empty());
         let entry = self.own_entry(EntryNamespace::Feed, &new_id("clip"));
         let obj = FeedObject {
             kind: FeedKind::Post,
@@ -1437,17 +1555,18 @@ impl Station {
             iat: now_s(),
             nonce: Some(new_id("n")),
             entry: Some(entry.clone()),
-            content: feed.content.clone(),
-            wraps: feed.wraps.clone(),
+            content: Some(content),
+            wraps: if share.full { feed.wraps.clone() } else { None },
             references: vec![],
             tags: feed.tags.clone(),
-            source: feed.source.clone(),
-            link: feed.link.clone(),
+            link: feed.link.clone().or_else(|| Some(source.original_url.clone())),
+            source: Some(FeedSource { name, ..source }),
             publication_category: None,
             base_on: None,
             mentions: None,
         };
-        let published = self.publish_post_object(obj, audience, None).await?;
+        validate_feed_object(&obj).map_err(bad)?;
+        let published = self.publish_post_object(obj, share.audience.clone(), None).await?;
         let shared = published.obj_id.clone().unwrap();
         let entry2 = entry.clone();
         self.db
@@ -1463,9 +1582,30 @@ impl Station {
         Ok(published)
     }
 
-    pub async fn share_capture(&self, capture_id: &str) -> HsResult<PublishTaskRow> {
-        let key = format!("share-{}", normalize_obj_id(capture_id));
-        self.run_task(&key, TaskSource::Share { capture: capture_id.to_string() }, None).await
+    /// `publish.share_capture {capture_id, text, full?, audience?}`: the words are required;
+    /// `full` only when `share_target` allows it. One forward per capture (key `share-<ObjId>`).
+    pub async fn share_capture(&self, capture_id: &str, text: &str, full: bool, audience: Option<AudienceSpec>) -> HsResult<PublishTaskRow> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(bad("homestation.validation.commentEmpty"));
+        }
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(bad("homestation.validation.textTooLong"));
+        }
+        let audience = match audience {
+            Some(audience) => audience,
+            None => self.settings().await?.default_audience,
+        };
+        audience.validate().map_err(bad)?;
+        let (capture, feed, _) = self.capture_of(capture_id).await?;
+        if full {
+            let target = self.full_target(&feed).await?;
+            if !target.full_allowed {
+                return Err(bad(format!("homestation.share.fullNotAllowed: {}", target.reason.unwrap_or_default())));
+            }
+        }
+        let key = format!("share-{capture}");
+        self.run_task(&key, TaskSource::Share(ShareInput { capture, text: text.to_string(), full, audience }), None).await
     }
 
     /// Store bytes as a single-chunk FileObject (`cyfile`), the content-reference form (§5.5).

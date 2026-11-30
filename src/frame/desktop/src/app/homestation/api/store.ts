@@ -8,6 +8,7 @@ import type {
   FilterRule,
   HomeInfo,
   IdentityView,
+  ListRule,
   MentionPage,
   MuteRule,
   PersonalState,
@@ -16,14 +17,22 @@ import type {
   PublishTask,
   ReaderIdentity,
   ReadingPage,
+  ReadingQuery,
+  RecommendedTopic,
   ResourceState,
+  RuleTestResult,
   SavedItem,
+  ShareTarget,
   SourceResolution,
   SourceView,
   StreamChange,
-  SubscriptionIntent,
   SyncStatus,
   TermsAcceptance,
+  Thread,
+  ThreadDetail,
+  ThreadDraft,
+  ThreadPage,
+  ThreadSummary,
   TopicView,
   VersionInfo,
   WrappedBody,
@@ -38,7 +47,8 @@ const READING_PAGE = 8
 const PUBLISHED_PAGE = 10
 const POLL_MS = 3000
 const OWNER: ReaderIdentity = { kind: 'owner' }
-const STORE_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'published', 'comments', 'saved', 'sources', 'prefs', 'profile', 'drafts', 'mentions']
+const STORE_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'published', 'comments', 'saved', 'sources', 'prefs', 'profile', 'drafts', 'mentions', 'threads']
+const THREAD_QUERY: ReadingQuery = { filter: 'all', topicId: null, search: '', showFiltered: false }
 const BOOTSTRAP_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'sources', 'prefs']
 const CARD_DOMAINS: StoreDomain[] = ['published', 'comments', 'saved']
 const EMPTY_SUMMARY: ReadingSummary = { visible: 0, hiddenByRules: 0, hiddenByMute: 0 }
@@ -497,9 +507,11 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       await call('entry.retry_delivery', { entry })
       await written(['published'])
     },
-    async shareCapture(objId) {
-      const task = await call<PublishTask>('publish.share_capture', { objId })
-      await written(['published', 'profile', 'reading'], [objId])
+    // Not in the K11 contract yet: without it the full-text switch stays hidden.
+    shareTarget: captureId => call<ShareTarget>('publish.share_target', { capture_id: captureId }).catch((): ShareTarget => ({ full_allowed: false, full_bytes: 0 })),
+    async shareCapture(captureId, { text, full, audience }) {
+      const task = await call<PublishTask>('publish.share_capture', { capture_id: captureId, text, full, audience })
+      await written(['published', 'profile', 'reading'], [captureId])
       return task
     },
     async uploadAttachment(file, kind, options) {
@@ -541,7 +553,43 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       await call('sources.pause', { sourceId, paused })
       await written(['sources'])
     },
-    listSources: () => call<{ sources: SourceView[]; intents: SubscriptionIntent[] }>('sources.list'),
+    async listSources() {
+      const { sources } = await call<{ sources: SourceView[] }>('sources.list')
+      return { sources }
+    },
+
+    listThreads: () => call<{ threads: ThreadSummary[] }>('threads.list').then(result => result.threads),
+    getThread: id => call<ThreadDetail | null>('threads.get', { id }),
+    async listThread(id, cursor) {
+      const page = await call<ThreadPage & { cards: CardView[] }>('reading.list', { list: id, query: THREAD_QUERY, cursor: cursor ?? null, limit: READING_PAGE })
+      putCards(page.cards)
+      return { objIds: page.objIds, nextCursor: page.nextCursor, hiddenByRules: page.hiddenByRules ?? 0, hiddenByMute: page.hiddenByMute ?? 0, total: page.total, meta: page.meta ?? {} }
+    },
+    recommendedTopics: () => call<{ topics: RecommendedTopic[] }>('threads.recommended').then(result => result.topics),
+    draftThread: input => call<ThreadDraft>('threads.draft', input),
+    testRule: rule => call<RuleTestResult>('rules.test', { rule }),
+    async createThread(input) {
+      const result = await call<{ thread: Thread; rule: ListRule; backfilled: number }>('threads.create', input)
+      await written(['threads', 'reading'])
+      return result
+    },
+    async updateThread(id, patch) {
+      await call('threads.update', { id, ...patch })
+      await written(['threads'])
+    },
+    async putRule(rule) {
+      const result = await call<{ rule: ListRule; backfilled: number }>('rules.put', { rule })
+      await written(['threads', 'reading'])
+      return result
+    },
+    async deleteThread(id) {
+      await call('threads.delete', { id })
+      await written(['threads', 'reading'])
+    },
+    async removeThreadItem(id, objId) {
+      await call('threads.remove_item', { id, obj_id: objId })
+      await written(['threads', 'reading'])
+    },
 
     setMuteRule(rule, on) {
       const same = (candidate: MuteRule) => (candidate.kind === 'person' && rule.kind === 'person' && candidate.did === rule.did) || (candidate.kind === 'group' && rule.kind === 'group' && candidate.groupId === rule.groupId)

@@ -1,5 +1,5 @@
 //! Sources and delivery robustness: offline recipients and retries, the Spider on a local
-//! fixture site, friend-derived follows, natural-language intents (§5.6, §7.6, §7.7, §17.3).
+//! fixture site, friend-derived follows (§5.6, §7.6, §17.3).
 
 mod common;
 
@@ -116,11 +116,12 @@ async fn spider_private_captures_and_share() {
     let capture_id = card["item"]["objId"].as_str().unwrap().to_string();
     assert_eq!(net.get(&format!("{}/objects/{capture_id}", bob.home), Some(net.proof("carol", "bob").await)).await.0, 404);
 
-    // Sharing publishes Bob's own object wrapping the snapshot, with the source kept as data.
-    let task = net.rpc("bob", "publish.share_capture", json!({ "objId": capture_id })).await;
+    // A quote-forward with the full text publishes Bob's words wrapping the snapshot, with the source kept as data.
+    let task = net.rpc("bob", "publish.share_capture", json!({ "capture_id": capture_id, "text": "Small beds, big harvest", "full": true })).await;
     assert_eq!(task["stage"], "published");
     net.deliver_all().await;
     let shared = net.rpc("carol", "item.get", json!({ "objId": task["objId"] })).await;
+    assert_eq!(shared["item"]["object"]["content"]["text"], "Small beds, big harvest");
     assert_eq!(shared["item"]["verification"], "wrapper_only");
     assert_eq!(shared["item"]["isPrivateCapture"], false);
     assert_eq!(shared["item"]["object"]["source"]["original_url"], format!("{site}/a.html"));
@@ -174,22 +175,6 @@ async fn friend_derived_follows() {
     net.rpc("carol", "sources.unfollow", json!({ "sourceId": active })).await;
     assert!(following(carol).is_empty(), "unfollowing removes the tag");
     assert_eq!(net.rpc("bob", "sources.list", json!({})).await["sources"].as_array().unwrap().len(), 0);
-}
-
-/// §7.7, A42: a natural-language subscription is a kept intent with a Topic and a mapping.
-#[tokio::test(flavor = "multi_thread")]
-async fn natural_language_intent() {
-    let net = Net::new(&["bob", "index"], &["index"]).await;
-    let resolution = net.rpc("bob", "sources.resolve", json!({ "kind": "natural", "text": "second-hand bikes near Palo Alto" })).await;
-    assert_eq!(resolution["intentText"], "second-hand bikes near Palo Alto");
-    assert_eq!(resolution["candidates"][0]["kind"], "channel");
-    net.rpc("bob", "sources.follow", json!({ "resolution": resolution })).await;
-    let list = net.rpc("bob", "sources.list", json!({})).await;
-    assert_eq!(list["intents"][0]["status"], "collecting");
-    assert_eq!(list["intents"][0]["sourceIds"].as_array().unwrap().len(), 1);
-    let settings = net.rpc("bob", "prefs.get", json!({})).await;
-    let topic = settings["topics"].as_array().unwrap().iter().find(|t| t["tags"].as_array().unwrap().contains(&json!("bikes"))).unwrap().clone();
-    assert_eq!(topic["subscribed"], true);
 }
 
 /// Friends without a HomeStation (an agent of the zone, say) have no stream: no follow, no

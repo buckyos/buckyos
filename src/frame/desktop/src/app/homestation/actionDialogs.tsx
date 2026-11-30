@@ -1,12 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMemo, useState } from 'react'
-import { Controller, useForm } from 'react-hook-form'
+import { Loader2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Controller, useForm, useWatch } from 'react-hook-form'
 import type { WindowDialogControls } from '../../desktop/windows/dialogs'
 import { useI18n } from '../../i18n/provider'
-import { isNarrowerAudience, type Translate } from './datamodel/format'
+import { formatBytes, isNarrowerAudience, type Translate } from './datamodel/format'
 import { audienceSchema, commentInputSchema, type AudienceInput } from './datamodel/inputs'
-import type { AudienceSpec } from './datamodel/types'
-import type { Did } from './protocol/feed'
+import type { AudienceSpec, QuoteShareInput, ShareTarget } from './datamodel/types'
+import type { Did, ObjId } from './protocol/feed'
 import { unseenMentions } from './publish/audience'
 import { AudiencePicker } from './publish/AudiencePicker'
 import { UnseenMentionsNote } from './publish/dialogs'
@@ -96,6 +97,61 @@ export function QuoteBody({ controls, defaultAudience }: { controls: WindowDialo
         {t('homestation.quote.note', 'A quote is your own post that wraps this exact version. Edits to the original don’t change what you quoted.')}
       </p>
       <DialogButtons onCancel={() => controls.dismiss()} confirmLabel={t('homestation.quote.submit', 'Publish quote')} testId="hs-quote-submit" />
+    </form>
+  )
+}
+
+/** Quote-repost of a private capture (K11): your words are required; the full text only when storage allows it. */
+export function QuoteShareBody({ controls, captureId, title, defaultAudience }: { controls: WindowDialogControls<QuoteShareInput>; captureId: ObjId; title?: string; defaultAudience: AudienceSpec }) {
+  const { t, locale } = useI18n()
+  const store = useHomeStationStore()
+  const schema = useMemo(() => commentInputSchema.extend({ audience: audienceSchema }), [])
+  const form = useForm<{ text: string; audience: AudienceInput }>({ resolver: zodResolver(schema), defaultValues: { text: '', audience: defaultAudience } })
+  const textField = form.register('text')
+  const text = useWatch({ control: form.control, name: 'text' })
+  const [target, setTarget] = useState<ShareTarget | null>(null)
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    let live = true
+    store.shareTarget(captureId).then(result => { if (live) setTarget(result) }, () => { if (live) setTarget({ full_allowed: false, full_bytes: 0 }) })
+    return () => { live = false }
+  }, [captureId, store])
+  const error = form.formState.errors.text?.message
+  const submit = form.handleSubmit(values => controls.close({ text: values.text.trim(), audience: values.audience, full: full && !!target?.full_allowed }))
+  return (
+    <form className="hs-root" onSubmit={submit} data-testid="hs-quote-share">
+      {title ? <p className="hs-embed mb-3 line-clamp-2 text-[13px] leading-5" style={{ color: 'var(--hs-text-2)' }}>{title}</p> : null}
+      <textarea
+        {...textField}
+        autoFocus
+        rows={4}
+        className="hs-input resize-none"
+        aria-label={t('homestation.share.textLabel', 'Your words (required)')}
+        placeholder={t('homestation.share.textPlaceholder', 'Why are you sharing it? Your words are what others see first.')}
+        data-testid="hs-quote-share-text"
+      />
+      <EmojiPickerButton field={textField} testId="hs-quote-share-emoji" />
+      {error ? <p className="mt-2 text-[13px]" role="alert" style={{ color: 'var(--hs-danger-ink)' }}>{t(error, 'Write something first.')}</p> : null}
+      <div className="mt-3">
+        <Controller control={form.control} name="audience" render={({ field }) => <AudiencePicker idPrefix="hs-quote-share" value={field.value} onChange={field.onChange} />} />
+      </div>
+      {!target ? (
+        <p className="mt-3 flex items-center gap-2 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}><Loader2 size={14} className="animate-spin" />{t('homestation.share.checking', 'Checking your storage settings…')}</p>
+      ) : target.full_allowed ? (
+        <label className="mt-3 flex items-start gap-2 text-[15px] leading-[22px]" data-testid="hs-quote-share-full">
+          <input type="checkbox" className="mt-[5px] h-4 w-4 flex-shrink-0" checked={full} onChange={event => setFull(event.target.checked)} data-testid="hs-quote-share-full-toggle" />
+          <span>
+            {t('homestation.share.full', 'Include the full text')}
+            <span className="block text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.share.fullSpace', 'Uses about {{size}} of your published space.', { size: formatBytes(target.full_bytes, locale) })}</span>
+          </span>
+        </label>
+      ) : null}
+      <p className="mt-3 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
+        {full
+          ? t('homestation.share.noteFull', 'Others see your words and a card with the full text. The link to the source stays as provenance.')
+          : t('homestation.share.note', 'Others see your words and a card: title, a short summary, the cover and the source link. Tapping the card opens the source site; the full text stays with you.')}
+      </p>
+      <DialogButtons onCancel={() => controls.dismiss()} confirmLabel={t('homestation.share.submit', 'Quote repost')} disabled={!text?.trim()} testId="hs-quote-share-submit" />
     </form>
   )
 }
