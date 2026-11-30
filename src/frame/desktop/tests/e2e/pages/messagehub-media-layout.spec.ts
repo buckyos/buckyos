@@ -6,8 +6,8 @@ const mediaOrigin = 'https://upload.wikimedia.org/layout-test/'
 
 test.use({ viewport: { width: 1280, height: 720 } })
 
-/** Open a saved conversation while two image responses are still outstanding. */
-async function openSlowConversation(page: Page, tailCount: number, groupImages = false) {
+/** Open a saved conversation with outstanding image responses, optionally grouping the images into one message. */
+async function openSlowConversation(page: Page, tailCount: number, groupImages?: string[]) {
   const requests = new Map<string, Route>()
   await page.route(`${mediaOrigin}*`, route => {
     requests.set(new URL(route.request().url()).pathname.split('/').pop()!, route)
@@ -18,11 +18,11 @@ async function openSlowConversation(page: Page, tailCount: number, groupImages =
     const store = window.__messageHubMock
     const context = { viewerDid: viewer, ownerDid: viewer, mode: 'self' as const }
     const session = await store.create(context, { entityId: peer, title: 'Delayed pictures', connection: 'native' })
-    const labels = groupImages ? ['Two pictures'] : ['upper.png', 'Reading here', 'lower.png']
+    const labels = groupImages ? ['Pictures'] : ['upper.png', 'Reading here', 'lower.png']
     labels.push(...Array.from({ length: tailCount }, (_, i) => `After ${i}`))
     const now = store.now()
     for (const [i, label] of labels.entries()) {
-      const images = label === 'Two pictures' ? ['upper.png', 'lower.png'] : label.endsWith('.png') ? [label] : []
+      const images = label === 'Pictures' && groupImages ? groupImages : label.endsWith('.png') ? [label] : []
       const refs = images.map(name => ({
         role: 'input' as const, label: name, target: { type: 'data_obj' as const, obj_id: 'cyfile:' + name, uri_hint: mediaOrigin + name },
       }))
@@ -35,7 +35,7 @@ async function openSlowConversation(page: Page, tailCount: number, groupImages =
   }, { viewer, peer, mediaOrigin, tailCount, groupImages })
   await page.goto(`/messagehub?entityId=${encodeURIComponent(peer)}&sessionId=${sessionId}`, { waitUntil: 'domcontentloaded' })
   const scroller = page.getByTestId('conversation-history').locator('.shell-scrollbar')
-  await expect.poll(() => requests.size).toBe(2)
+  await expect.poll(() => requests.size).toBe(groupImages?.length ?? 2)
   await expect(scroller.getByText('After ' + (tailCount - 1), { exact: true })).toBeAttached()
   return {
     scroller,
@@ -44,7 +44,7 @@ async function openSlowConversation(page: Page, tailCount: number, groupImages =
         contentType: 'image/svg+xml',
         body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`,
       })
-      await expect.poll(() => scroller.getByRole('img', { name: label, exact: true }).evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(width)
+      await expect.poll(() => scroller.getByRole('img', { name: label, exact: true }).evaluate(img => (img as HTMLImageElement).naturalWidth), { intervals: [8] }).toBe(width)
     },
   }
 }
@@ -114,11 +114,33 @@ test('pictures in a short conversation grow upward into the free space', async (
 })
 
 test('the visible picture in a multi-image message stays in place as an earlier picture loads', async ({ page }) => {
-  const { scroller, deliver } = await openSlowConversation(page, 18, true)
+  const { scroller, deliver } = await openSlowConversation(page, 18, ['upper.png', 'lower.png'])
   const second = scroller.locator('[data-attachment-box="lower.png"]')
   await putAtTop(second, -12)
   const trace = await trackRow(second)
   await deliver('upper.png', 700, 1000)
+  expect(await trace.evaluate(state => { cancelAnimationFrame(state.frame); return state.drift })).toBeLessThanOrEqual(1)
+})
+
+test('a wheel into a tall photo message keeps the visible picture steady as earlier pictures grow and shrink', async ({ page }) => {
+  const { scroller, deliver } = await openSlowConversation(page, 18, ['upper.png', 'middle.png', 'panorama.png', 'reading.png', 'lower.png'])
+  const photo = (label: string) => scroller.locator(`[data-attachment-box="${label}"]`)
+  const height = (label: string) => photo(label).evaluate(el => el.getBoundingClientRect().height)
+  const reading = photo('reading.png')
+  const previousUpper = await height('upper.png')
+  const previousPanorama = await height('panorama.png')
+  await putAtTop(reading, 8)
+  await scroller.hover()
+  await page.mouse.wheel(0, 20)
+  await expect.poll(() => reading.evaluate(el => el.getBoundingClientRect().top - el.closest('.shell-scrollbar')!.getBoundingClientRect().top), { intervals: [5] }).toBeCloseTo(-12, 0)
+
+  const trace = await trackRow(reading)
+  await deliver('upper.png', 670, 1200)
+  await expect.poll(() => height('upper.png'), { intervals: [8] }).toBeGreaterThan(previousUpper)
+  await deliver('panorama.png', 1200, 200)
+  await expect.poll(() => height('panorama.png'), { intervals: [8] }).toBeLessThan(previousPanorama)
+  // Keep sampling through the virtualizer's scroll-end debounce as well as both decodes.
+  await page.waitForTimeout(225)
   expect(await trace.evaluate(state => { cancelAnimationFrame(state.frame); return state.drift })).toBeLessThanOrEqual(1)
 })
 

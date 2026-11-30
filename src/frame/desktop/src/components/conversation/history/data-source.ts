@@ -1,5 +1,5 @@
 import { isActionMessage } from '../model/activity'
-import { getMessageStableId, getMessageStatusType, isStatusMessageObject, type MessageObject } from '../model/msgobj'
+import { getMessageStableId, getMessageStatusType, isStatusMessageObject, messageAgentAsk, messageAgentTaskId, type MessageObject } from '../model/msgobj'
 import type {
   AppendableConversationMessageReader,
   ConversationListIndexEntry,
@@ -556,10 +556,14 @@ function appendMessageEntries(
     return message
   }
 
+  const body = message.content
   entries.push({
     kind: 'message',
     key: `message:${getMessageStableId(message, messageIndex)}`,
     messageIndex,
+    shortText: message.kind === 'chat' && (!body.format || body.format === 'text/plain')
+      && typeof body.content === 'string' && body.content.length <= 48 && !/[\r\n]/.test(body.content)
+      && !body.refs?.length && !body.machine && !messageAgentAsk(message) && !messageAgentTaskId(message),
   })
   return message
 }

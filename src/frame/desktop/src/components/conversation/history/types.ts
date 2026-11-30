@@ -30,6 +30,7 @@ export type ConversationListIndexEntry =
       kind: 'message'
       key: string
       messageIndex: number
+      shortText?: boolean
     }
   | {
       kind: 'timestamp'

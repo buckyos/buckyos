@@ -11,7 +11,8 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
+import { flushSync } from 'react-dom'
 import type { DID } from 'buckyos'
 import { getMessageStableId } from '../model/msgobj'
 import { preloadWindowImageDimensions } from '../media/source'
@@ -40,6 +41,7 @@ function getReaderRevision(reader: ConversationMessageReader): number {
 }
 
 const DEFAULT_VISIBLE_ITEM_COUNT = 12
+const SCROLL_IDLE_MS = 200
 const READING_BLOCKS = '[data-no-details] > *, p, li, pre, [data-testid="message-media-caption"]'
 
 interface ReadingAnchor {
@@ -48,17 +50,24 @@ interface ReadingAnchor {
   block?: { element: Element; index: number; offset: number }
 }
 
-function visibleMessageAnchors(container: HTMLElement, topInset: number): ReadingAnchor[] {
+function visibleMessageAnchors(container: HTMLElement, topInset: number, includePlaceholders = false): ReadingAnchor[] {
   const viewport = container.getBoundingClientRect()
   const visibleTop = viewport.top + topInset
   const anchors: ReadingAnchor[] = []
-  for (const row of container.querySelectorAll<HTMLElement>('[data-message-key]')) {
+  let placeholder: ReadingAnchor | undefined
+  const selector = includePlaceholders ? '[data-message-key]' : '[data-message-index][data-message-key]'
+  for (const row of container.querySelectorAll<HTMLElement>(selector)) {
     const rect = row.getBoundingClientRect()
     if (rect.bottom <= visibleTop) continue
     if (rect.top >= viewport.bottom) break
     const anchor: ReadingAnchor = { key: row.dataset.messageKey!, offset: rect.top - viewport.top }
-    // In a long message, keep the attachment or paragraph being read in place as earlier attachments expand.
-    if (rect.top < visibleTop) {
+    if (!row.hasAttribute('data-message-index')) {
+      placeholder ??= anchor
+      continue
+    }
+    // Keep ordinary rows anchored by their top even if grouping changes their header or text padding.
+    // A tall message or one with media also needs an anchor inside the row as earlier blocks expand.
+    if (rect.top < visibleTop && (rect.height > viewport.bottom - visibleTop || row.querySelector('img, [data-attachment-box]'))) {
       for (const [index, block] of row.querySelectorAll(READING_BLOCKS).entries()) {
         const bounds = block.getBoundingClientRect()
         if (bounds.top <= visibleTop && bounds.bottom > visibleTop) {
@@ -69,13 +78,14 @@ function visibleMessageAnchors(container: HTMLElement, topInset: number): Readin
     }
     anchors.push(anchor)
   }
-  return anchors
+  return anchors.length === 0 && placeholder ? [placeholder] : anchors
 }
 
 interface HistoryViewport {
   // null follows the latest message. Otherwise the first surviving visible message is the reading position.
   anchors: ReadingAnchor[] | null
   offset: number
+  moved: boolean
 }
 
 function setScrollOffset(container: HTMLElement, viewport: HistoryViewport, target: number) {
@@ -135,8 +145,11 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   const [projection, setProjection] = useState<PaneProjection | null>(null)
   const [windowState, setWindowState] = useState<PaneWindow | null>(null)
   const projectionRef = useRef<PaneProjection | null>(null)
-  const viewportRef = useRef<HistoryViewport>({ anchors: null, offset: 0 })
+  const viewportRef = useRef<HistoryViewport>({ anchors: null, offset: 0, moved: false })
   const restoreViewportRef = useRef<() => void>(() => {})
+  const gestureProjection = useRef<PaneProjection | null>(null)
+  const gestureTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [scrollOrigin, setScrollOrigin] = useState(0)
   const [readingKey, setReadingKey] = useState<string | null | undefined>(null)
   const showScrollToBottom = readingKey !== null
   const [focusRequest, setFocusRequest] = useState<{ messageId: string } | null>(null)
@@ -195,6 +208,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   }, [hasProjection])
 
   const followBottom = useCallback(() => {
+    gestureProjection.current = null
     viewportRef.current.anchors = null
     setReadingKey(null)
     const element = scrollRef.current
@@ -285,16 +299,33 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     }
   }, [reader, statusItems, showActions, followBottom])
 
+  const getItemKey = useCallback((index: number) => projection?.entries[index]?.key ?? index, [projection])
+  const indexByKey = useMemo(() => new Map(projection?.entries.map((entry, index) => [entry.key, index])), [projection])
+  const readingIndex = readingKey ? indexByKey.get(readingKey) : undefined
+  const readingRange = useCallback((range: Range) => {
+    // scrollTop and the newly measured offsets can reach the virtualizer in different frames.
+    // Keep the reader's current screen mounted while they converge, even across a prepend.
+    if (readingIndex === undefined || (readingIndex >= range.startIndex && readingIndex <= range.endIndex)) {
+      return defaultRangeExtractor(range)
+    }
+    const span = range.endIndex - range.startIndex
+    return defaultRangeExtractor({ ...range, startIndex: readingIndex, endIndex: Math.min(range.count - 1, readingIndex + span) })
+  }, [readingIndex])
+
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: projection?.totalCount ?? 0,
     getScrollElement: () => scrollRef.current,
-    getItemKey: (index) => projection?.entries[index]?.key ?? index,
-    paddingStart: topInset,
+    getItemKey,
+    rangeExtractor: readingRange,
+    paddingStart: topInset + scrollOrigin,
     paddingEnd: bottomInset,
-    estimateSize: (index) => (
-      projection?.entries[index]?.kind === 'message' ? 180 : 52
-    ),
+    estimateSize: index => {
+      const entry = projection?.entries[index]
+      if (entry?.kind !== 'message') return 52
+      // A fast seek may skip whole windows before their bubbles can be measured.
+      return entry.shortText ? 68 : 180
+    },
     measureElement: (element, entry) => (
       entry?.borderBoxSize[0]?.blockSize ?? element.getBoundingClientRect().height
     ),
@@ -304,6 +335,16 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   })
 
   const virtualItems = virtualizer.getVirtualItems()
+  // A wheel packet can arrive before its native scroll event. Both input and momentum extend this deadline.
+  const continueGesture = useCallback((activeProjection: PaneProjection) => {
+    gestureProjection.current = activeProjection
+    clearTimeout(gestureTimer.current)
+    gestureTimer.current = setTimeout(() => {
+      gestureProjection.current = null
+      setScrollOrigin(0)
+    }, SCROLL_IDLE_MS)
+  }, [])
+  useEffect(() => () => clearTimeout(gestureTimer.current), [])
 
   // Native scrolling (including touch momentum, keyboard and the scrollbar) takes precedence over a pending layout.
   const recordScroll = useCallback(() => {
@@ -311,21 +352,40 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     if (!container) return
     const viewport = viewportRef.current
     const end = Math.max(0, container.scrollHeight - container.clientHeight)
-    // Shrinking content can clamp scrollTop without any scrolling input.
-    if (Math.abs(container.scrollTop - Math.min(viewport.offset, end)) < 0.5) return
-    const atBottom = end - container.scrollTop <= 1
-    viewport.offset = container.scrollTop
-    viewport.anchors = atBottom ? null : visibleMessageAnchors(container, topInset)
+    // A filter or measurement can clamp the native offset before the next commit grows the range again.
+    const offset = container.scrollTop
+    const delta = offset - Math.min(viewport.offset, end)
+    viewport.offset = offset
+    if (Math.abs(delta) < 0.5) return
+    const atBottom = delta > 0 && end - offset <= 1
+    viewport.moved = !atBottom
+    if (atBottom) viewport.anchors = null
+    else if (viewport.anchors?.length && Math.abs(delta) < (rowsRef.current?.offsetHeight ?? 0)) {
+      // The next range may still contain estimates. Move the last known reading position with the user's input.
+      for (const anchor of viewport.anchors) {
+        anchor.offset -= delta
+        if (anchor.block) anchor.block.offset -= delta
+      }
+    } else {
+      // A seek beyond the whole mounted window must let the virtualizer mount its destination.
+      viewport.anchors = visibleMessageAnchors(container, topInset, true)
+      viewport.moved = !viewport.anchors.length
+    }
     setReadingKey(atBottom ? null : viewport.anchors?.[0]?.key)
   }, [topInset])
 
   useLayoutEffect(() => {
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
-    const restore = () => {
+    const restore = (applyOrigin: (origin: number) => void) => {
       const container = scrollRef.current
       if (!container || !projection) return
       recordScroll()
       const viewport = viewportRef.current
+      const inGesture = gestureProjection.current === projection
+      if (scrollOrigin && (!inGesture || !viewport.anchors || container.scrollTop <= scrollOrigin)) {
+        applyOrigin(0)
+        return
+      }
       if (!viewport.anchors) {
         setScrollOffset(container, viewport, container.scrollHeight - container.clientHeight)
         return
@@ -333,42 +393,75 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       for (const anchor of viewport.anchors) {
         const row = container.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(anchor.key)}"]`)
         if (row) {
-          setReadingKey(anchor.key)
           const block = anchor.block && (row.contains(anchor.block.element)
             ? anchor.block.element
             : row.querySelectorAll(READING_BLOCKS)[anchor.block.index])
           const expected = block && anchor.block ? anchor.block.offset : anchor.offset
           const drift = (block ?? row).getBoundingClientRect().top - container.getBoundingClientRect().top - expected
-          setScrollOffset(container, viewport, container.scrollTop + drift)
+          // At either edge the browser can only preserve the anchor up to the scroll limit.
+          const target = Math.max(0, Math.min(container.scrollTop + drift, container.scrollHeight - container.clientHeight))
+          const correction = target - container.scrollTop
+          // Updating scrollTop while the browser is processing a wheel gesture can cancel its remaining motion.
+          // Shift the virtual rows for this gesture, then settle the native offset once scrolling stops.
+          const nextOrigin = scrollOrigin - correction
+          if (inGesture && Math.abs(correction) >= 0.5 && container.scrollTop > Math.max(0, nextOrigin)) {
+            applyOrigin(nextOrigin)
+            return
+          }
+          setScrollOffset(container, viewport, target)
+          let nextReadingKey = anchor.key
+          if (viewport.moved && Math.abs(container.scrollTop - target) <= 1) {
+            const visible = visibleMessageAnchors(container, topInset)
+            if (visible.length) {
+              viewport.anchors = visible
+              viewport.moved = false
+              nextReadingKey = visible[0].key
+            } else {
+              const rows = rowsRef.current?.getBoundingClientRect()
+              const bounds = container.getBoundingClientRect()
+              if (rows && (rows.bottom <= bounds.top + topInset || rows.top >= bounds.bottom)) {
+                // Coalesced wheel packets can cross the whole rendered window before the next paint.
+                viewport.anchors = []
+                setReadingKey(undefined)
+                return
+              }
+            }
+          }
+          setReadingKey(nextReadingKey)
           return
         }
-        // Prepending a page can move this message out of the mounted window. Bring its key back into range.
-        const index = projection.entries.findIndex(entry => entry.key === anchor.key)
-        if (index >= 0) {
-          const estimate = virtualizer.getOffsetForIndex(index, 'start')
-          if (estimate) setScrollOffset(container, viewport, estimate[0] - anchor.offset)
+        // A prepend or filter can move the message outside the mounted range. Measure it before correcting.
+        if (indexByKey.has(anchor.key)) {
+          setReadingKey(anchor.key)
           return
         }
       }
-      viewport.anchors = visibleMessageAnchors(container, topInset)
+      // A large seek can land entirely in placeholders. Hold that destination by key through its first measurement.
+      viewport.anchors = visibleMessageAnchors(container, topInset, true)
+      viewport.moved = !viewport.anchors.length
       setReadingKey(viewport.anchors[0]?.key)
     }
-    restoreViewportRef.current = restore
-    restore()
-  })
+    // DOM observers run outside React. Apply an in-flight gesture's layout correction before the next paint.
+    restoreViewportRef.current = () => restore(origin => flushSync(() => setScrollOrigin(origin)))
+    restore(setScrollOrigin)
+  }, [virtualizer, virtualItems, projection, itemsByIndex, readingKey, scrollOrigin, topInset, bottomInset, recordScroll, indexByKey])
 
   useLayoutEffect(() => {
     const container = scrollRef.current, rows = rowsRef.current
     if (!container || !rows) return
-    container.addEventListener('scroll', recordScroll, { capture: true, passive: true })
+    const onScroll = () => {
+      if (gestureProjection.current) continueGesture(gestureProjection.current)
+      recordScroll()
+    }
+    container.addEventListener('scroll', onScroll, { capture: true, passive: true })
     const observer = new ResizeObserver(() => restoreViewportRef.current())
     observer.observe(container)
     observer.observe(rows)
     return () => {
       observer.disconnect()
-      container.removeEventListener('scroll', recordScroll, true)
+      container.removeEventListener('scroll', onScroll, true)
     }
-  }, [hasProjection, recordScroll])
+  }, [hasProjection, recordScroll, continueGesture])
 
   // An image can change a sibling's position inside the same tall message in a child-only React commit.
   useLayoutEffect(() => {
@@ -401,7 +494,9 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       if (cancelled || !result) return
       const index = projection.entries.findIndex(entry => entry.kind === 'message' && entry.messageIndex === result.index)
       if (index < 0) return
+      gestureProjection.current = null
       viewportRef.current.anchors = []
+      setReadingKey(undefined)
       virtualizer.scrollToIndex(index, { align: 'center' })
       setHighlightKey(projection.entries[index].key)
       setFocusRequest(null)
@@ -422,16 +517,15 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
 
     const firstVisibleIndex = virtualItems[0].index
     const lastVisibleIndex = virtualItems[virtualItems.length - 1].index
+    if (windowState?.projection === projection && hasWindowCoverage(windowState, firstVisibleIndex, lastVisibleIndex + 1)) {
+      return
+    }
     const buffer = visibleItemCount * 2
     const startIndex = Math.max(0, firstVisibleIndex - buffer)
     const endIndex = Math.min(
       projection.totalCount,
       lastVisibleIndex + buffer + visibleItemCount,
     )
-
-    if (windowState?.projection === projection && hasWindowCoverage(windowState, startIndex, endIndex)) {
-      return
-    }
 
     let cancelled = false
 
@@ -451,14 +545,19 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
     }
   }, [projection, reader, virtualItems, visibleItemCount, windowState])
 
+  const requestOlder = useCallback(() => {
+    if (!hasOlder || !onLoadOlder || loadingOlderRef.current) return
+    loadingOlderRef.current = true
+    void onLoadOlder().finally(() => { loadingOlderRef.current = false })
+  }, [hasOlder, onLoadOlder])
+
   const firstVisibleIndex = virtualizer.range?.startIndex ?? Infinity
   useEffect(() => {
     if (!projection || virtualItems.length === 0) return
     // Older history: request the previous page when the top of the loaded
     // range comes into view. The anchor logic above keeps the viewport still.
-    if (hasOlder && onLoadOlder && !loadingOlderRef.current && firstVisibleIndex <= 4 && viewportRef.current.anchors !== null) {
-      loadingOlderRef.current = true
-      void onLoadOlder().finally(() => { loadingOlderRef.current = false })
+    if (firstVisibleIndex <= 4 && viewportRef.current.anchors !== null) {
+      requestOlder()
     }
     if (onVisibleMessages) {
       const visible = virtualItems
@@ -472,7 +571,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
         onVisibleMessages(visible.map(item => item.id))
       }
     }
-  }, [projection, virtualItems, firstVisibleIndex, itemsByIndex, hasOlder, onLoadOlder, onVisibleMessages])
+  }, [projection, virtualItems, firstVisibleIndex, itemsByIndex, requestOlder, onVisibleMessages])
 
   if (!projection) {
     return (
@@ -490,7 +589,6 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
 
   const lastItem = virtualItems.at(-1)
   const tailAtBottom = !showScrollToBottom && lastItem?.index === projection.totalCount - 1
-  const readingIndex = virtualItems.find(item => item.key === readingKey)?.index ?? -1
 
   return (
     <div className="relative h-full min-h-0 flex-1" data-testid="conversation-history" data-raw-count={reader.totalCount} data-visible-count={projection.totalCount}>
@@ -498,6 +596,19 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
       <div
         ref={scrollRef}
         className="flex h-full flex-col overflow-y-auto px-3 py-2 shell-scrollbar"
+        onTouchMove={() => continueGesture(projection)}
+        onWheel={event => {
+          if (event.ctrlKey || !event.deltaY) return
+          continueGesture(projection)
+          if (event.deltaY > 0 || !hasOlder || !onLoadOlder) return
+          const container = event.currentTarget
+          if (container.scrollHeight > container.clientHeight) return
+          // A page of edits can fold into a single short message. There is no native scroll event until older rows arrive.
+          const viewport = viewportRef.current
+          viewport.anchors ??= visibleMessageAnchors(container, topInset)
+          setReadingKey(viewport.anchors[0]?.key)
+          requestOlder()
+        }}
         style={{
           contain: 'strict',
           overflowAnchor: 'none',
@@ -507,11 +618,12 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
         <div
           className="relative mt-auto w-full shrink-0"
           style={tailAtBottom ? { height: virtualizer.getTotalSize() } : {
-            paddingTop: virtualItems[0]?.start ?? 0,
+            paddingTop: Math.max(0, virtualItems[0]?.start ?? 0),
+            marginTop: (virtualItems[0]?.start ?? 0) < 0 ? virtualItems[0].start : undefined,
             paddingBottom: Math.max(0, virtualizer.getTotalSize() - (lastItem?.end ?? 0)),
           }}
         >
-          <div ref={rowsRef} className={tailAtBottom ? 'absolute inset-x-0 bottom-0' : undefined}>
+          <div ref={rowsRef} className={tailAtBottom ? 'absolute inset-x-0' : undefined} style={tailAtBottom ? { bottom: bottomInset } : undefined}>
             {virtualItems.map((virtualItem) => {
               const item = itemsByIndex.get(virtualItem.index)
 
@@ -519,7 +631,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
                 <div
                   key={virtualItem.key}
                   // Before the reading anchor, commit a changed height together with its scroll correction.
-                  style={virtualItem.index < readingIndex ? { height: virtualItem.size, overflow: 'clip' } : undefined}
+                  style={readingIndex !== undefined && virtualItem.index < readingIndex ? { height: virtualItem.size, overflow: 'clip' } : undefined}
                 >
                   <div
                     ref={item ? virtualizer.measureElement : undefined}
