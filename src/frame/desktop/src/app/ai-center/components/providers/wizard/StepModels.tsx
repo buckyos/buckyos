@@ -44,7 +44,7 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
     <div className="max-w-lg">
       <div
         className="rounded-xl p-4"
-        style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
+        style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -63,7 +63,7 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
               type="button"
               onClick={() => applySelection(new Set(allIds))}
               className="min-h-9 rounded-lg px-3 text-xs"
-              style={{ border: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}
+              style={{ border: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}
             >
               {t('common.selectAll', 'Select all')}
             </button>
@@ -71,7 +71,7 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
               type="button"
               onClick={() => applySelection(new Set())}
               className="min-h-9 rounded-lg px-3 text-xs"
-              style={{ border: '1px solid var(--cp-border)', color: 'var(--cp-muted)' }}
+              style={{ border: '1px solid var(--aic-line)', color: 'var(--cp-muted)' }}
             >
               {t('common.clear', 'Clear')}
             </button>
@@ -87,7 +87,7 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
                   type="button"
                   onClick={() => toggle(model.id)}
                   className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
-                  style={{ border: '1px solid var(--cp-border)' }}
+                  style={{ border: '1px solid var(--aic-line)' }}
                 >
                   {checked
                     ? <CheckCircle2 size={18} className="shrink-0" style={{ color: 'var(--cp-accent)' }} />

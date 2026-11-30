@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Filter, Route, Search } from 'lucide-react'
+import { ChevronDown, ChevronUp, Filter, Search, X } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useRouteTraces } from '../../hooks/use-aicc-store'
 import { useDebouncedValue } from '../../hooks/use-debounced-value'
 import { StatusBadge } from '../shared/StatusBadge'
 import { PagedListFooter } from '../shared/paged-list'
 import { LongField } from '../shared/LongField'
+import { RouteLine } from '../shared/RouteLine'
+import { ExactModelLabel } from '../policy/PolicyWidgets'
 import type { RouteTrace } from '../../../../api/aicc_mgr'
 
 type TraceOutcomeFilter = 'all' | 'fallback' | 'failed' | 'warning'
@@ -253,52 +255,45 @@ export function RouteTraceAuditPanel({
     { key: 'warning', label: t('aiCenter.routing.traceSegmentWarnings', 'Warnings') },
   ]
 
-  return (
-    <section className="rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Route size={16} style={{ color: 'var(--cp-accent)' }} />
-          <h3 className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.routing.routeTraceAudit', 'Route Trace Audit')}</h3>
-        </div>
-        <div className={compact ? 'hidden' : 'text-xs'} style={{ color: 'var(--cp-muted)' }}>
-          {t('aiCenter.routing.tracePageLoaded', 'Page {{page}} / loaded {{count}} traces', { page: tracePageIndex + 1, count: traceTotalCount })}
-        </div>
-      </div>
+  const filtersActive = outcomeFilter !== 'all' || timeRange !== 'all' || traceFiltersActive
 
-      <div className="mb-3 flex flex-col gap-2">
-        <label className="relative block">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--cp-muted)' }} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t('aiCenter.routing.traceSearch', 'Search request, model, provider, scenario...')}
-            className="min-h-10 w-full rounded-lg py-2 pl-9 pr-12 text-sm outline-none"
-            style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
-          />
+  return (
+    <section className="aic-card min-w-0 overflow-hidden">
+      <div className="flex flex-col gap-3 px-4 pb-4 pt-4 md:px-5">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="aic-section-title">{t('aiCenter.routing.routeTraceAudit', 'Route trace audit')}</h3>
           <button
             type="button"
             onClick={() => setFiltersOpen((value) => !value)}
-            className="absolute right-1.5 top-1/2 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center gap-1 rounded-md px-1.5"
-            style={{
-              color: filtersOpen || outcomeFilter !== 'all' || timeRange !== 'all' || traceFiltersActive ? 'var(--cp-accent)' : 'var(--cp-muted)',
-              background: filtersOpen ? 'var(--cp-surface)' : 'transparent',
-            }}
+            className="aic-btn max-md:!min-h-10"
+            data-size="sm"
+            aria-pressed={filtersOpen}
+            style={filtersOpen || filtersActive ? { background: 'var(--aic-selected)', borderColor: 'transparent' } : undefined}
             aria-label={t('aiCenter.routing.filters', 'Filters')}
           >
-            <Filter size={15} />
-            <span className="text-xs">{traceLoading ? '-' : traceTotalCount}</span>
+            <Filter size={14} strokeWidth={1.5} />
+            <span className="aic-num">{traceLoading ? '-' : traceTotalCount}</span>
           </button>
+        </div>
+        <label className="relative block">
+          <Search size={16} strokeWidth={1.5} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--cp-muted)' }} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('aiCenter.routing.traceSearch', 'Search by request, model, Provider or scenario')}
+            className="aic-field w-full !pl-9 max-md:!min-h-10"
+          />
         </label>
         {filtersOpen && (
-          <div className="grid grid-cols-1 gap-2 rounded-lg p-2 sm:grid-cols-2 xl:grid-cols-6" style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}>
+          <div className="aic-inset grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3">
             <TraceTimeRangeFilter
-              label={t('aiCenter.home.filterTimeRange', 'Time Range')}
+              label={t('aiCenter.home.filterTimeRange', 'Time range')}
               value={timeRange}
               options={timeRangeOptions}
               customStartDate={customStartDate}
               customEndDate={customEndDate}
-              customStartLabel={t('aiCenter.home.filterStartDate', 'Start Date')}
-              customEndLabel={t('aiCenter.home.filterEndDate', 'End Date')}
+              customStartLabel={t('aiCenter.home.filterStartDate', 'Start date')}
+              customEndLabel={t('aiCenter.home.filterEndDate', 'End date')}
               onChange={setTimeRange}
               onCustomStartDateChange={setCustomStartDate}
               onCustomEndDateChange={setCustomEndDate}
@@ -310,7 +305,7 @@ export function RouteTraceAuditPanel({
               allValue="all"
               onChange={(value) => setOutcomeFilter(value as TraceOutcomeFilter)}
             />
-            <TraceSelectFilter label={t('aiCenter.routing.apiType', 'API Type')} value={traceFilters.apiType} options={filterOptions.apiType} onChange={(value) => setTraceFilters((current) => ({ ...current, apiType: value }))} />
+            <TraceSelectFilter label={t('aiCenter.routing.apiType', 'API type')} value={traceFilters.apiType} options={filterOptions.apiType} onChange={(value) => setTraceFilters((current) => ({ ...current, apiType: value }))} />
             <TraceSelectFilter label={t('aiCenter.routing.provider', 'Provider')} value={traceFilters.provider} options={filterOptions.provider} onChange={(value) => setTraceFilters((current) => ({ ...current, provider: value }))} />
             <TraceSelectFilter label={t('aiCenter.routing.model', 'Model')} value={traceFilters.model} options={filterOptions.model} onChange={(value) => setTraceFilters((current) => ({ ...current, model: value }))} />
             <TraceSelectFilter label={t('aiCenter.routing.profile', 'Profile')} value={traceFilters.profile} options={filterOptions.profile} onChange={(value) => setTraceFilters((current) => ({ ...current, profile: value }))} />
@@ -320,16 +315,17 @@ export function RouteTraceAuditPanel({
           <button
             type="button"
             onClick={onClearLogicalPathFilter}
-            className="self-start rounded-md px-2 py-1 text-xs font-medium"
-            style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
+            className="aic-btn self-start max-md:!min-h-10"
+            data-size="sm"
             title={logicalPathFilter}
           >
-            {t('aiCenter.routing.traceLinkedScenario', 'Scenario')}: {logicalPathFilter}
+            <span className="min-w-0 truncate">{t('aiCenter.routing.traceLinkedScenario', 'Scenario')}: <span className="aic-id">{logicalPathFilter}</span></span>
+            <X size={14} strokeWidth={1.5} style={{ color: 'var(--cp-muted)' }} />
           </button>
         )}
       </div>
 
-      <div className={compact ? 'flex flex-col gap-3' : 'grid grid-cols-1 gap-3'}>
+      <div className="flex flex-col border-t" style={lineStyle}>
         {traceLoading && visibleTraces.length === 0 && <TraceAuditSkeletonRows />}
         {visibleTraces.map((trace) => (
           <TraceAuditCard
@@ -343,41 +339,50 @@ export function RouteTraceAuditPanel({
           />
         ))}
         {!traceLoading && visibleTraces.length === 0 && (
-          <div className="rounded-lg px-3 py-8 text-center text-xs" style={{ color: 'var(--cp-muted)', background: 'var(--cp-bg)' }}>
+          <div className="px-4 py-10 text-center text-[13px] md:px-5" style={{ color: 'var(--cp-muted)' }}>
             {traceEmptyStateLabel(emptyState, t)}
           </div>
         )}
       </div>
 
-      <PagedListFooter
-        mode={compact ? 'infinite' : 'pagination'}
-        loading={traceLoading}
-        error={traceError ? (traceError === 'more'
-          ? t('aiCenter.routing.traceLoadMoreFailed', 'Failed to load more route traces')
-          : t('aiCenter.routing.traceLoadFailed', 'Failed to load route traces')) : null}
-        hasMore={Boolean(traceNextCursor)}
-        onLoadMore={loadMoreTraces}
-        onRetry={retryTraceLoad}
-        onPreviousPage={() => void loadTracePage(tracePageIndex - 1)}
-        onNextPage={() => void loadTracePage(tracePageIndex + 1)}
-        canGoPrevious={!compact && tracePageIndex > 0}
-        canGoNext={!compact && Boolean(traceNextCursor)}
-        pageIndex={tracePageIndex}
-        loadedCount={visibleTraces.length}
-        totalCount={traceTotalCount}
-        labels={{
-          previous: t('common.previous', 'Previous'),
-          next: t('common.next', 'Next'),
-          page: t('aiCenter.home.pageNumber', 'Page {{page}}'),
-          loading: t('common.loading', 'Loading...'),
-          loadMore: t('common.loadMore', 'Load more'),
-          retry: t('common.retry', 'Retry'),
-          error: t('aiCenter.routing.traceLoadFailed', 'Failed to load route traces'),
-          loaded: t('aiCenter.routing.tracePageLoaded', 'Page {{page}} / loaded {{count}} traces', { page: tracePageIndex + 1, count: traceTotalCount }),
-        }}
-      />
+      <div className={compact ? 'px-4 pb-1' : undefined}>
+        <PagedListFooter
+          mode={compact ? 'infinite' : 'pagination'}
+          loading={traceLoading}
+          error={traceError ? (traceError === 'more'
+            ? t('aiCenter.routing.traceLoadMoreFailed', 'Could not load more route traces')
+            : t('aiCenter.routing.traceLoadFailed', 'Could not load route traces')) : null}
+          hasMore={Boolean(traceNextCursor)}
+          onLoadMore={loadMoreTraces}
+          onRetry={retryTraceLoad}
+          onPreviousPage={() => void loadTracePage(tracePageIndex - 1)}
+          onNextPage={() => void loadTracePage(tracePageIndex + 1)}
+          canGoPrevious={!compact && tracePageIndex > 0}
+          canGoNext={!compact && Boolean(traceNextCursor)}
+          pageIndex={tracePageIndex}
+          loadedCount={visibleTraces.length}
+          totalCount={traceTotalCount}
+          labels={{
+            previous: t('common.previous', 'Previous'),
+            next: t('common.next', 'Next'),
+            page: t('aiCenter.home.pageNumber', 'Page {{page}}'),
+            loading: t('common.loading', 'Loading...'),
+            loadMore: t('common.loadMore', 'Load more'),
+            retry: t('common.retry', 'Retry'),
+            error: t('aiCenter.routing.traceLoadFailed', 'Could not load route traces'),
+            loaded: t('aiCenter.routing.tracePageLoaded', 'Page {{page}} · {{count}} in total', { page: tracePageIndex + 1, count: traceTotalCount }),
+          }}
+        />
+      </div>
     </section>
   )
+}
+
+const lineStyle = { borderColor: 'var(--aic-line)' }
+
+/** A status dot centred on the first line of the 16px-high text beside it. */
+function DotSlot({ tone }: { tone: 'ok' | 'warning' | 'error' | 'accent' | 'muted' }) {
+  return <span className="flex h-4 shrink-0 items-center" aria-hidden><span className="aic-dot" data-tone={tone} /></span>
 }
 
 function TraceAuditCard({
@@ -408,10 +413,28 @@ function TraceAuditCard({
     { key: 'requested_model', label: t('aiCenter.routing.requestedModelShort', 'Model'), value: trace.requested_model },
     { key: 'selected_exact_model', label: t('aiCenter.routing.selectedExactModelShort', 'Exact model'), value: trace.selected_exact_model },
   ]
-  const traceTitle = metaItems.join(' / ')
+  const traceTitle = metaItems.join(' · ')
   const scoreHint = t(
     'aiCenter.routing.scoreHint',
     'Score is the weighted sum of normalized cost, quality penalty, preference, cache, and local factors for the active scheduler profile. Volatile latency and error observations do not affect ranking. Lower scores rank first; ties keep the configured order.',
+  )
+  const toggleSection = (section: Exclude<TraceCandidateSection, 'none'>) => (event: React.MouseEvent) => {
+    event.stopPropagation()
+    setCandidateSection((current) => current === section ? 'none' : section)
+  }
+  const collapseButton = (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        setCandidateSection('none')
+      }}
+      className="aic-btn aic-btn-ghost mt-1 w-full max-md:!min-h-10"
+      data-size="sm"
+    >
+      <ChevronUp size={14} strokeWidth={1.5} />
+      {t('common.collapse', 'Collapse')}
+    </button>
   )
 
   return (
@@ -425,74 +448,78 @@ function TraceAuditCard({
           onSelect()
         }
       }}
-      className="rounded-lg p-3 text-left"
-      style={{
-        background: active ? 'var(--cp-surface-2)' : 'var(--cp-bg)',
-        border: `1px solid ${active ? 'var(--cp-accent)' : 'transparent'}`,
-      }}
+      className="flex min-w-0 flex-col gap-2 border-t px-4 py-4 text-left transition-colors first:border-t-0 hover:bg-[color:var(--aic-hover)] md:px-5"
+      style={{ ...lineStyle, background: active ? 'var(--aic-selected)' : undefined }}
     >
-      <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-w-0 items-start justify-between gap-3">
-          <div className="mt-1 flex min-w-0 flex-1 items-start gap-1 text-xs">
-            <span
-              title={traceTitle}
-              className={`min-w-0 ${titleExpanded ? 'whitespace-normal break-words' : 'truncate'}`}
-              style={{ color: 'var(--cp-muted)' }}
-            >
-              {traceTitle}
-            </span>
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation()
-                setTitleExpanded((value) => !value)
-              }}
-              title={titleExpanded ? t('common.collapse', 'Collapse') : t('common.expand', 'Expand')}
-              aria-expanded={titleExpanded}
-              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100 focus-visible:opacity-100"
-              style={{ color: 'var(--cp-muted)' }}
-            >
-              {titleExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-            </button>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            {trace.warnings.length > 0 && (
-              <StatusBadge status="warning" label={t('aiCenter.routing.traceWarnings', '{{count}} warnings', { count: trace.warnings.length })} />
-            )}
-            <StatusBadge status={status === 'selected' ? 'ok' : status === 'fallback' ? 'warning' : 'error'} label={traceStatusLabel(status, t)} />
-          </div>
+      <div className="flex min-w-0 flex-col gap-1 md:flex-row md:items-start md:justify-between md:gap-3">
+        <div className="min-w-0 text-[13px] leading-5">
+          {trace.selected_exact_model
+            ? <RouteLine from={trace.requested_model} to={trace.selected_exact_model} />
+            : <span className="inline-flex flex-wrap items-center gap-x-2"><span className="aic-id">{trace.requested_model}</span><span className="aic-ink-error text-xs">{t('aiCenter.routing.noExactResolved', 'No exact model resolved')}</span></span>}
         </div>
-        {titleExpanded && (
-          <div className="flex min-w-0 flex-col gap-1 text-xs">
-            {hiddenTraceFields.map((field) => (
-              <div key={field.key} className="flex min-w-0 items-start gap-2">
-                <span className="w-20 shrink-0 sm:w-24" style={{ color: 'var(--cp-muted)' }}>{field.label}</span>
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 md:justify-end md:pt-0.5">
+          {trace.warnings.length > 0 && (
+            <StatusBadge status="warning" label={t('aiCenter.routing.traceWarnings', 'Warnings: {{count}}', { count: trace.warnings.length })} />
+          )}
+          <StatusBadge status={status === 'selected' ? 'ok' : status === 'fallback' ? 'warning' : 'error'} label={traceStatusLabel(status, t)} />
+        </div>
+      </div>
+      <div className="-my-1 flex min-w-0 items-center gap-1 text-xs">
+        <span
+          title={traceTitle}
+          className={`aic-num min-w-0 ${titleExpanded ? 'whitespace-normal [overflow-wrap:anywhere]' : 'truncate'}`}
+          style={{ color: 'var(--cp-muted)' }}
+        >
+          {traceTitle}
+        </span>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            setTitleExpanded((value) => !value)
+          }}
+          title={titleExpanded ? t('common.collapse', 'Collapse') : t('common.expand', 'Expand')}
+          aria-expanded={titleExpanded}
+          className="aic-icon-btn !size-7 max-md:!size-10"
+          data-variant="ghost"
+        >
+          {titleExpanded ? <ChevronUp size={14} strokeWidth={1.5} /> : <ChevronDown size={14} strokeWidth={1.5} />}
+        </button>
+      </div>
+      {titleExpanded && (
+        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1 text-xs">
+          {hiddenTraceFields.map((field) => (
+            <div key={field.key} className="contents">
+              <dt style={{ color: 'var(--cp-muted)' }}>{field.label}</dt>
+              <dd className="min-w-0">
                 <LongField
                   value={field.value}
                   fallback={field.key === 'selected_exact_model' ? t('aiCenter.routing.noExactResolved', 'No exact model resolved') : '-'}
-                  className="flex-1"
                   mono
                   tone={field.key === 'selected_exact_model' && !field.value ? 'danger' : 'default'}
                   expandable
                 />
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <p className="mt-2 text-sm" style={{ color: 'var(--cp-text)' }}>{trace.user_summary?.reason_short}</p>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {trace.user_summary?.reason_short && <p className="text-[13px] leading-5" style={{ color: 'var(--cp-text)' }}>{trace.user_summary.reason_short}</p>}
       {trace.fallback && (
-        <p className="mt-1 break-words text-xs" data-testid="trace-fallback" data-kind={trace.fallback.kind} style={{ color: 'var(--cp-warning)' }}>
-          {trace.fallback.kind === 'coverage'
-            ? t('aiCenter.routing.traceCoverage', '{{usecase}} has no model; the fallback LLM served it.', { usecase: trace.fallback.from })
-            : t('aiCenter.routing.traceSwitched', '{{from}} was unavailable; {{to}} served it.', { from: trace.fallback.from, to: trace.fallback.to })}
-          {trace.fallback.reason ? ` ${trace.fallback.reason}` : ''}
+        <p className="flex min-w-0 items-start gap-2 text-xs" data-testid="trace-fallback" data-kind={trace.fallback.kind} style={{ color: 'var(--cp-text)' }}>
+          <DotSlot tone="warning" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {trace.fallback.kind === 'coverage'
+              ? t('aiCenter.routing.traceCoverage', '{{usecase}} has no model; the fallback LLM served it.', { usecase: trace.fallback.from })
+              : t('aiCenter.routing.traceSwitched', '{{from}} was unavailable; {{to}} served it.', { from: trace.fallback.from, to: trace.fallback.to })}
+            {trace.fallback.reason ? <span style={{ color: 'var(--cp-muted)' }}> {trace.fallback.reason}</span> : ''}
+          </span>
         </p>
       )}
       {selectedCandidate && (
-        <div className="mt-2 rounded-md p-2 text-xs" style={{ color: 'var(--cp-muted)', background: 'var(--cp-surface)' }}>
+        <div className="aic-inset px-3 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>{candidateWeightSummary(selectedCandidate, t)}</span>
+            <span className="aic-num min-w-0">{candidateWeightSummary(selectedCandidate, t)}</span>
             <ScoreButton
               score={selectedCandidate.final_score}
               expanded={scoreExpanded}
@@ -511,76 +538,49 @@ function TraceAuditCard({
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <select
-          value={candidateSection}
-          onClick={(event) => event.stopPropagation()}
-          onChange={(event) => setCandidateSection(event.target.value as TraceCandidateSection)}
-          className="h-9 rounded-md px-2 text-xs outline-none"
-          style={{ background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
-        >
-          <option value="none">{t('common.collapse', 'Collapse')}</option>
-          <option value="ranked">{t('aiCenter.routing.traceShowRankedCandidates', 'Show ranked candidates ({{count}})', { count: trace.ranked_candidates.length })}</option>
-          <option value="filtered">{t('aiCenter.routing.traceShowFilteredCandidates', 'Show filtered out ({{count}})', { count: trace.filtered_candidates.length })}</option>
-        </select>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={toggleSection('ranked')} aria-expanded={candidateSection === 'ranked'} className="aic-btn max-md:!min-h-10" data-size="sm">
+          {candidateSection === 'ranked' ? <ChevronUp size={14} strokeWidth={1.5} /> : <ChevronDown size={14} strokeWidth={1.5} />}
+          {t('aiCenter.routing.traceShowRankedCandidates', 'Ranked candidates ({{count}})', { count: trace.ranked_candidates.length })}
+        </button>
+        <button type="button" onClick={toggleSection('filtered')} aria-expanded={candidateSection === 'filtered'} className="aic-btn max-md:!min-h-10" data-size="sm">
+          {candidateSection === 'filtered' ? <ChevronUp size={14} strokeWidth={1.5} /> : <ChevronDown size={14} strokeWidth={1.5} />}
+          {t('aiCenter.routing.traceShowFilteredCandidates', 'Filtered out ({{count}})', { count: trace.filtered_candidates.length })}
+        </button>
       </div>
 
       {candidateSection === 'ranked' && (
-        <div className="mt-3 rounded-md p-2" style={{ background: 'var(--cp-surface)' }}>
+        <div className="aic-inset flex flex-col p-1">
           {trace.ranked_candidates.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              {trace.ranked_candidates.map((candidate, index) => (
-                <TraceCandidateRow
-                  key={candidate.exact_model}
-                  candidate={candidate}
-                  rank={rankedCandidateRank(trace, candidate, index)}
-                  selected={candidate.selected}
-                  reason={candidate.selected ? 'selected' : trace.fallback && candidate.exact_model === trace.selected_exact_model ? 'fallback' : 'ranked'}
-                />
-              ))}
-            </div>
+            trace.ranked_candidates.map((candidate, index) => (
+              <TraceCandidateRow
+                key={candidate.exact_model}
+                candidate={candidate}
+                rank={rankedCandidateRank(trace, candidate, index)}
+                selected={candidate.selected}
+                reason={candidate.selected ? 'selected' : trace.fallback && candidate.exact_model === trace.selected_exact_model ? 'fallback' : 'ranked'}
+              />
+            ))
           ) : (
-            <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>
-              {t('aiCenter.routing.noRankedCandidates', 'No ranked candidates.')}
+            <div className="px-2 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
+              {t('aiCenter.routing.noRankedCandidates', 'No ranked candidates')}
             </div>
           )}
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation()
-              setCandidateSection('none')
-            }}
-            className="mt-2 inline-flex min-h-8 w-full items-center justify-center gap-1 rounded-md px-2 text-xs font-medium"
-            style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
-          >
-            <ChevronUp size={13} />
-            {t('common.collapse', 'Collapse')}
-          </button>
+          {collapseButton}
         </div>
       )}
 
       {candidateSection === 'filtered' && (
-        <div className="mt-3 rounded-md p-2" style={{ background: 'var(--cp-surface)' }}>
+        <div className="aic-inset flex flex-col p-1">
           {trace.filtered_candidates.length > 0 ? (
-            <div className="flex flex-col gap-1">
+            <>
               {trace.filtered_candidates.map((candidate) => (
                 <TraceFilteredCandidateRow key={candidate.exact_model} candidate={candidate} />
               ))}
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  setCandidateSection('none')
-                }}
-                className="mt-2 inline-flex min-h-8 w-full items-center justify-center gap-1 rounded-md px-2 text-xs font-medium"
-                style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
-              >
-                <ChevronUp size={13} />
-                {t('common.collapse', 'Collapse')}
-              </button>
-            </div>
+              {collapseButton}
+            </>
           ) : (
-            <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+            <div className="px-2 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
               {t('aiCenter.routing.noFilteredCandidates', 'No candidates were filtered out.')}
             </div>
           )}
@@ -588,13 +588,14 @@ function TraceAuditCard({
       )}
 
       {trace.warnings.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <ul className="flex flex-col gap-1">
           {trace.warnings.map((warning) => (
-            <span key={warning} className="rounded-md px-2 py-1 text-xs" style={{ color: 'var(--cp-warning)', background: 'var(--cp-surface)' }}>
-              {warning}
-            </span>
+            <li key={warning} className="flex min-w-0 items-start gap-2 text-xs" style={{ color: 'var(--cp-text)' }}>
+              <DotSlot tone="warning" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{warning}</span>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </article>
   )
@@ -614,31 +615,29 @@ function TraceCandidateRow({
   const { t } = useI18n()
   const [scoreExpanded, setScoreExpanded] = useState(false)
   return (
-    <div
-      className="flex justify-between gap-3 rounded-md px-2 py-1.5 text-xs"
-      style={{
-        background: selected ? 'var(--cp-bg)' : 'transparent',
-        border: `1px solid ${selected ? 'var(--cp-accent)' : 'transparent'}`,
-      }}
-    >
-      <div className="min-w-0" style={{ color: selected ? 'var(--cp-accent)' : 'var(--cp-text)' }}>
-        <span className="block truncate">
-          <LongField value={`#${rank} ${candidate.exact_model}`} copyable={false} />
+    <div className="flex justify-between gap-3 border-t px-2 py-2 text-xs first:border-t-0" style={lineStyle}>
+      <div className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-1.5" style={{ color: 'var(--cp-text)' }}>
+          <span className="aic-num shrink-0" style={{ color: 'var(--cp-muted)' }}>#{rank}</span>
+          <ExactModelLabel exactModel={candidate.exact_model} className="min-w-0 truncate [overflow-wrap:normal]" />
         </span>
-        <span className="block" style={{ color: 'var(--cp-muted)' }}>
+        <span className="aic-num mt-0.5 block" style={{ color: 'var(--cp-muted)' }}>
           {candidateWeightSummary(candidate, t)}
         </span>
         {scoreExpanded && (
           <ScoreDetails candidate={candidate} estimatedCost={formatPreCallEstimate(candidate.pricing_snapshot)} />
         )}
       </div>
-      <span className="shrink-0 text-right" style={{ color: 'var(--cp-muted)' }}>
+      <span className="flex shrink-0 flex-col items-end gap-1">
         <ScoreButton
           score={candidate.final_score}
           expanded={scoreExpanded}
           onClick={() => setScoreExpanded((value) => !value)}
         />
-        <span className="block">{candidateReasonLabel(reason, t)}</span>
+        <span className="inline-flex items-center gap-1.5" style={{ color: selected ? 'var(--cp-text)' : 'var(--cp-muted)' }}>
+          {selected && <span className="aic-dot" data-tone="accent" />}
+          {candidateReasonLabel(reason, t)}
+        </span>
       </span>
     </div>
   )
@@ -663,12 +662,13 @@ function ScoreButton({
         event.stopPropagation()
         onClick()
       }}
-      className="rounded-md px-2 py-1 text-xs font-medium"
-      style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
+      className="aic-btn aic-btn-ghost -mr-2 !min-h-7 !gap-1 !px-2 !text-xs max-md:!min-h-10"
+      data-size="sm"
       title={title}
       aria-expanded={expanded}
     >
-      {t('aiCenter.routing.score', 'Score')}: {score != null ? formatPreciseDecimal(score) : '-'}
+      <span>{t('aiCenter.routing.score', 'Score')}:</span> <span className="aic-num" style={{ color: 'var(--cp-text)' }}>{score != null ? formatPreciseDecimal(score) : '-'}</span>
+      {expanded ? <ChevronUp size={12} strokeWidth={1.5} /> : <ChevronDown size={12} strokeWidth={1.5} />}
     </button>
   )
 }
@@ -688,37 +688,37 @@ function ScoreDetails({
   const scoreInputs = candidate.score_inputs
   const rows = [
     [
-      t('aiCenter.routing.scoreCost', 'cost'),
+      t('aiCenter.routing.scoreCost', 'Cost'),
       estimatedCost,
       t('aiCenter.routing.scoreCostHint', 'Estimated pre-call cost for this candidate, shown with currency.'),
     ],
     [
-      t('aiCenter.routing.scoreQuality', 'quality'),
+      t('aiCenter.routing.scoreQuality', 'Quality'),
       scoreInputs?.quality,
       t('aiCenter.routing.scoreQualityHint', 'Normalized quality penalty. Lower values mean higher expected model quality.'),
     ],
     [
-      t('aiCenter.routing.scorePreference', 'preference'),
+      t('aiCenter.routing.scorePreference', 'Preference'),
       scoreInputs?.preference,
       t('aiCenter.routing.scorePreferenceHint', 'Normalized routing preference penalty from exact model and provider weights.'),
     ],
     [
-      t('aiCenter.routing.scoreCache', 'cache'),
+      t('aiCenter.routing.scoreCache', 'Cache'),
       scoreInputs?.cache,
       t('aiCenter.routing.scoreCacheHint', 'Normalized cache affinity factor reserved for cache-aware routing.'),
     ],
     [
-      t('aiCenter.routing.scoreLocal', 'local'),
+      t('aiCenter.routing.scoreLocal', 'Local'),
       scoreInputs?.local,
       t('aiCenter.routing.scoreLocalHint', 'Locality penalty. Local runtime is lower; cloud runtime is higher unless the profile ignores locality.'),
     ],
   ] as Array<[string, string | number | undefined, string]>
   return (
-    <div className="mt-2 grid grid-cols-2 gap-1 rounded-md p-2 sm:grid-cols-4" style={{ background: 'var(--cp-bg)' }} title={withTooltip ? tooltip : undefined}>
+    <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-2 sm:grid-cols-5" style={lineStyle} title={withTooltip ? tooltip : undefined}>
       {rows.map(([label, value, hint]) => (
         <div key={label} className="min-w-0">
           <span className="block truncate" style={{ color: 'var(--cp-muted)' }} title={withTooltip ? hint : undefined}>{label}</span>
-          <span className="block truncate" style={{ color: 'var(--cp-text)' }}>
+          <span className="aic-num block truncate" style={{ color: 'var(--cp-text)' }}>
             {typeof value === 'number' ? formatPreciseDecimal(value) : value ?? '-'}
           </span>
         </div>
@@ -730,10 +730,10 @@ function ScoreDetails({
 function TraceFilteredCandidateRow({ candidate }: { candidate: RouteTrace['filtered_candidates'][number] }) {
   const { t } = useI18n()
   return (
-    <div className="flex justify-between gap-3 rounded-md px-2 py-1.5 text-xs">
+    <div className="flex justify-between gap-3 border-t px-2 py-2 text-xs first:border-t-0" style={lineStyle}>
       <span className="min-w-0">
-        <LongField value={candidate.exact_model} tone="warning" />
-        <span className="block" style={{ color: 'var(--cp-muted)' }}>{candidate.reason}</span>
+        <ExactModelLabel exactModel={candidate.exact_model} className="block" />
+        <span className="mt-0.5 block" style={{ color: 'var(--cp-muted)' }}>{candidate.reason}</span>
       </span>
       <span className="shrink-0" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.routing.candidateFiltered', 'Filtered')}</span>
     </div>
@@ -744,15 +744,11 @@ function TraceAuditSkeletonRows() {
   return (
     <>
       {[0, 1].map((index) => (
-        <div
-          key={index}
-          className="min-h-[220px] animate-pulse rounded-lg p-3"
-          style={{ background: 'var(--cp-bg)', border: '1px solid transparent' }}
-        >
-          <div className="mb-3 h-4 w-3/4 rounded" style={{ background: 'var(--cp-border)' }} />
-          <div className="mb-4 h-3 w-1/2 rounded" style={{ background: 'var(--cp-border)' }} />
-          <div className="mb-3 h-16 rounded-md" style={{ background: 'var(--cp-surface)' }} />
-          <div className="h-16 rounded-md" style={{ background: 'var(--cp-surface)' }} />
+        <div key={index} className="flex animate-pulse flex-col gap-3 border-t px-4 py-4 first:border-t-0 md:px-5" style={lineStyle}>
+          <div className="h-4 w-1/2 rounded" style={{ background: 'var(--aic-track)' }} />
+          <div className="h-3 w-3/4 rounded" style={{ background: 'var(--aic-track)' }} />
+          <div className="h-3 w-2/3 rounded" style={{ background: 'var(--aic-track)' }} />
+          <div className="h-12 rounded-lg" style={{ background: 'var(--aic-track)' }} />
         </div>
       ))}
     </>
@@ -817,35 +813,32 @@ function TraceTimeRangeFilter({
   onCustomEndDateChange: (value: string) => void
 }) {
   return (
-    <label className="flex min-w-0 flex-col gap-1 text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+    <label className="flex min-w-0 flex-col gap-1 text-xs" style={{ color: 'var(--cp-muted)' }}>
       <span className="truncate" title={label}>{label}</span>
       <select
         value={value}
         onChange={(event) => onChange(event.target.value as TimeRangeFilter)}
-        className="h-9 rounded-md px-2 text-xs outline-none"
-        style={{ background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+        className="aic-field w-full max-md:!min-h-10"
       >
         {options.map(([optionValue, optionLabel]) => (
           <option key={optionValue} value={optionValue}>{optionLabel}</option>
         ))}
       </select>
       {value === 'custom' && (
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid grid-cols-2 gap-2">
           <input
             type="date"
             value={customStartDate}
             onChange={(event) => onCustomStartDateChange(event.target.value)}
             aria-label={customStartLabel}
-            className="h-9 min-w-0 rounded-md px-2 text-xs outline-none"
-            style={{ background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+            className="aic-field aic-num w-full max-md:!min-h-10"
           />
           <input
             type="date"
             value={customEndDate}
             onChange={(event) => onCustomEndDateChange(event.target.value)}
             aria-label={customEndLabel}
-            className="h-9 min-w-0 rounded-md px-2 text-xs outline-none"
-            style={{ background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+            className="aic-field aic-num w-full max-md:!min-h-10"
           />
         </div>
       )}
@@ -868,13 +861,12 @@ function TraceSelectFilter({
 }) {
   const { t } = useI18n()
   return (
-    <label className="flex min-w-0 flex-col gap-1 text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+    <label className="flex min-w-0 flex-col gap-1 text-xs" style={{ color: 'var(--cp-muted)' }}>
       <span className="truncate" title={label}>{label}</span>
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-9 rounded-md px-2 text-xs outline-none"
-        style={{ background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+        className="aic-field w-full max-md:!min-h-10"
       >
         <option value={allValue}>{t('common.all', 'All')}</option>
         {options
@@ -918,9 +910,9 @@ function traceEmptyStateKind(
 }
 
 function traceEmptyStateLabel(kind: TraceEmptyStateKind, t: TFn): string {
-  if (kind === 'load-failed') return t('aiCenter.routing.traceLoadFailed', 'Failed to load route traces')
+  if (kind === 'load-failed') return t('aiCenter.routing.traceLoadFailed', 'Could not load route traces')
   if (kind === 'none-yet') return t('aiCenter.routing.traceNoneYet', 'No route traces yet')
-  return t('aiCenter.routing.traceNoMatches', 'No traces match current filters')
+  return t('aiCenter.routing.traceNoMatches', 'No traces match the current filters')
 }
 
 function mergeRouteTraces(current: RouteTrace[], next: RouteTrace[]): RouteTrace[] {
@@ -972,7 +964,7 @@ function candidateWeightSummary(candidate: RouteTrace['ranked_candidates'][numbe
   const provider = inputs?.provider_weight ?? candidate.provider_weight ?? 1
   const combined = inputs?.combined_weight ?? exact * provider
   const providerEffect = inputs?.provider_weight_effect ?? weightEffect(provider)
-  return t('aiCenter.routing.weightSummary', 'exact {{exact}} / provider {{provider}} {{effect}} / combined {{combined}}', {
+  return t('aiCenter.routing.weightSummary', 'Model weight {{exact}} · Provider weight {{provider}} ({{effect}}) · Combined {{combined}}', {
     exact: formatWeight(exact),
     provider: formatWeight(provider),
     effect: weightEffectLabel(providerEffect, t),

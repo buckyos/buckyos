@@ -15,7 +15,7 @@ import {
 import { ExactModelLabel, StatusDot } from '../policy/PolicyWidgets'
 import { Modal } from '../shared/Modal'
 import { UsecaseModelPicker } from './UsecaseModelPicker'
-import { buttonStyle, errorText, fieldStyle } from '../policy/policy-labels'
+import { errorText } from '../policy/policy-labels'
 import { useCoverageStatus, useFallbackText, usePolicyHint, usePolicyLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
 
 type Choice<T> = 'follow' | T
@@ -130,10 +130,10 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
       testId="usecase-edit"
       busy={busy}
       footer={<>
-        <button type="button" aria-label={t('common.close', 'Close')} disabled={busy} onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm disabled:opacity-50" style={buttonStyle.secondary}>
+        <button type="button" aria-label={t('common.close', 'Close')} disabled={busy} onClick={onClose} className="aic-btn aic-btn-ghost min-h-10">
           {t('common.close', 'Close')}
         </button>
-        {editable && <button type="submit" form={formId} data-testid="usecase-save" disabled={!request || busy || modelPending} className="min-h-11 rounded-lg px-5 text-sm font-medium disabled:opacity-40" style={buttonStyle.primary}>
+        {editable && <button type="submit" form={formId} data-testid="usecase-save" disabled={!request || busy || modelPending} className="aic-btn aic-btn-primary min-h-10 px-5">
           {busy ? t('common.saving', 'Saving...') : removed ? t('aiCenter.usecases.removedClear', 'Remove saved settings') : t('common.save', 'Save')}
         </button>}
       </>}
@@ -161,7 +161,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           </p>}
         </div>
 
-        {removed && <p data-testid="usecase-edit-removed" className="text-sm leading-5" style={{ color: 'var(--cp-warning)' }}>
+        {removed && <p data-testid="usecase-edit-removed" className="text-sm leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
           {t('aiCenter.usecases.removedClearHint', 'Remove the settings this view saved for the usecase. If a later update brings the usecase back, it uses the default settings.')}
         </p>}
 
@@ -178,9 +178,9 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
 
         <div className="min-w-0">
           <fieldset disabled={!editable || policyLocked || busy} className="min-w-0">
-            <label className="flex min-w-0 flex-col gap-1.5 text-sm font-semibold">
+            <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
               {t('aiCenter.usecases.unavailableTitle', 'When the model is unavailable')}
-              <select data-testid="usecase-policy-select" value={policy} onChange={(event) => setPolicy(event.target.value as Choice<OnUnavailable>)} className="min-h-11 w-full min-w-0 rounded-lg px-3 text-sm font-normal disabled:opacity-65" style={fieldStyle}>
+              <select data-testid="usecase-policy-select" value={policy} onChange={(event) => setPolicy(event.target.value as Choice<OnUnavailable>)} className="aic-field min-h-10 w-full min-w-0 disabled:opacity-65">
                 <option value="follow">{t('aiCenter.usecases.follow', 'Use default settings')}</option>
                 {ON_UNAVAILABLE.map((value) => <option key={value} value={value}>{policyLabel(value)}</option>)}
               </select>
@@ -199,7 +199,7 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           <summary className="cursor-pointer py-1 font-medium">{t('aiCenter.usecases.policyDetails', 'Fallback details')}</summary>
           <p className="py-1 leading-5">{t('aiCenter.usecases.trigger', 'It switches at most once per request, and only when the Provider fails after retries (timeout, server error, no connection, model gone, quota used up) or is marked faulty. Errors in the request itself never switch.')}</p>
           {Boolean(row.layers?.length) && <dl className="mt-2 grid gap-x-3 gap-y-1.5 sm:grid-cols-[auto_minmax(0,1fr)]">
-            <dt className="font-semibold sm:col-span-2">{t('aiCenter.usecases.layersTitle', 'Set in')}</dt>
+            <dt className="font-medium sm:col-span-2">{t('aiCenter.usecases.layersTitle', 'Set in')}</dt>
             {row.layers?.map((layer) => <dd key={layer.layer} className="break-words sm:col-span-2" data-testid="usecase-layer" data-layer={layer.layer}>
               <span className="font-medium" style={{ color: 'var(--cp-text)' }}>{sourceLabel(layer.layer)}</span>
               {layer.model && <> · {layer.model}{layer.model_locked ? ` (${t('aiCenter.usecases.lockedShort', 'locked')})` : ''}</>}
@@ -208,9 +208,9 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
           </dl>}
         </details>
 
-        {notice === 'saved' && <p role="status" data-testid="usecase-edit-saved" className="text-sm" style={{ color: 'var(--cp-success)' }}>{t('aiCenter.usecases.saved', 'Changes saved.')}</p>}
-        {notice === 'conflict' && <p role="alert" className="text-sm" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.usecases.conflict', 'This table was changed elsewhere and has been reloaded. Check your choice and save again.')}</p>}
-        {error && <p role="alert" className="break-words text-sm" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+        {notice === 'saved' && <p role="status" data-testid="usecase-edit-saved" className="text-sm" style={{ color: 'var(--aic-ink-ok)' }}>{t('aiCenter.usecases.saved', 'Changes saved.')}</p>}
+        {notice === 'conflict' && <p role="alert" className="text-sm" style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.usecases.conflict', 'This table was changed elsewhere and has been reloaded. Check your choice and save again.')}</p>}
+        {error && <p role="alert" className="break-words text-sm" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
       </form>
     </Modal>
   )

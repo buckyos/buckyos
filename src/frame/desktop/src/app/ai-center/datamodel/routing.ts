@@ -4,10 +4,10 @@ import type { RouteFallback } from '../mock/types'
 export type DirectoryKind = 'task' | 'spec' | 'family' | 'directory'
 
 export const KIND_STYLE: Record<DirectoryKind, { color: string; icon: typeof Compass }> = {
-  task: { color: '#8b5cf6', icon: Compass },
-  spec: { color: '#0ea5e9', icon: Layers },
-  family: { color: '#f59e0b', icon: Boxes },
-  directory: { color: '#64748b', icon: Folder },
+  task: { color: 'var(--cp-app-violet)', icon: Compass },
+  spec: { color: 'var(--cp-app-green)', icon: Layers },
+  family: { color: 'var(--cp-app-amber)', icon: Boxes },
+  directory: { color: 'var(--cp-app-slate)', icon: Folder },
 }
 
 export function kindLabel(kind: DirectoryKind, t: (key: string, fallback?: string) => string): string {

@@ -1,7 +1,7 @@
 import { ProviderRulesPanel } from './ProviderRulesPanel'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMediaQuery } from '@mui/material'
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore } from '../../hooks/use-aicc-store'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
@@ -296,17 +296,11 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
       : routingWeight > 1
         ? t('aiCenter.providers.routingUpweighted', 'Upweighted')
         : t('aiCenter.providers.routingDefault', 'Default')
-  const providerMetrics: ProviderMetric[] = [
-    { label: t('aiCenter.providers.providerStatus', 'Provider Status'), value: config.name, detail: t('aiCenter.providers.statusDetail', '{{models}} models / {{issues}} issues', { models: models.length, issues: degradedCount + quotaWarningCount }), tone: degradedCount + quotaWarningCount > 0 ? 'warning' : 'ok' },
-    { label: t('aiCenter.providers.inventoryModels', 'Inventory Models'), value: models.length.toString(), detail: inventory.inventory_revision, tone: 'accent' },
-    { label: t('aiCenter.providers.quota', 'Quota'), value: quotaWarningCount ? `${quotaWarningCount}` : '0', detail: quotaWarningCount ? t('aiCenter.providers.quotaWarning', 'needs attention') : t('aiCenter.providers.quotaNormal', 'normal'), tone: quotaWarningCount ? 'warning' : 'ok' },
-    { label: t('aiCenter.providers.routingWeight', 'Routing Weight'), value: formatWeight(routingWeight), detail: routingWeightLabel, tone: routingWeight === 0 ? 'warning' : 'accent' },
-  ]
   const desktopMetrics = [
-    { label: t('aiCenter.providers.inventoryModels', 'Inventory Models'), value: models.length.toString(), detail: inventory.inventory_revision, tone: 'accent' as const },
+    { label: t('aiCenter.providers.inventoryModels', 'Inventory models'), value: models.length.toString(), detail: inventory.inventory_revision, tone: 'accent' as const },
     { label: t('aiCenter.providers.health', 'Health'), value: `${models.length - degradedCount}/${models.length}`, detail: t('aiCenter.providers.availableModels', 'available models'), tone: degradedCount > 0 ? 'warning' as const : 'ok' as const },
     { label: t('aiCenter.providers.quota', 'Quota'), value: quotaWarningCount ? `${quotaWarningCount}` : '0', detail: quotaWarningCount ? t('aiCenter.providers.quotaWarning', 'needs attention') : t('aiCenter.providers.quotaNormal', 'normal'), tone: quotaWarningCount ? 'warning' as const : 'ok' as const },
-    { label: t('aiCenter.providers.routingWeight', 'Routing Weight'), value: formatWeight(routingWeight), detail: routingWeightLabel, tone: routingWeight === 0 ? 'warning' as const : 'accent' as const },
+    { label: t('aiCenter.providers.routingWeight', 'Routing weight'), value: formatWeight(routingWeight), detail: routingWeightLabel, tone: routingWeight === 0 ? 'warning' as const : 'accent' as const },
   ]
 
   return (
@@ -317,38 +311,36 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             <button
               type="button"
               onClick={onBack}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-              style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
+              className="aic-icon-btn"
               aria-label={t('common.back', 'Back')}
             >
-              <ArrowLeft size={18} />
+              <ArrowLeft size={18} strokeWidth={1.5} />
             </button>
           )}
-          {!isMobile && <h2 className="min-w-0 flex-1 truncate text-lg font-semibold" style={{ color: 'var(--cp-text)' }}>
+          {!isMobile && <h2 className="aic-page-title min-w-0 flex-1 truncate">
             {config.name}
           </h2>}
         </div>
-        {isMobile && <h2 className="min-w-0 truncate text-center text-lg font-semibold" style={{ color: 'var(--cp-text)' }}>{config.name}</h2>}
+        {isMobile && <h2 className="min-w-0 truncate text-center text-base font-medium" style={{ color: 'var(--cp-text)' }}>{config.name}</h2>}
         <div ref={actionsRef} className="relative shrink-0">
           <button
             type="button"
             onClick={() => setActionsOpen((value) => !value)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg"
-            style={{ color: 'var(--cp-muted)', border: '1px solid var(--cp-border)' }}
+            className="aic-icon-btn"
             aria-label={t('aiCenter.providers.actions', 'Provider actions')}
           >
-            <MoreHorizontal size={18} />
+            <MoreHorizontal size={18} strokeWidth={1.5} />
           </button>
           {actionsOpen && (
             isMobile ? (
               <div className="fixed inset-0 z-40 flex items-end justify-center">
-                <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.35)' }} onClick={() => setActionsOpen(false)} />
-                <div className="relative w-full rounded-t-xl p-3 shadow-lg" style={{ background: 'var(--cp-surface)', borderTop: '1px solid var(--cp-border)' }}>
-                  <div className="mx-auto mb-3 h-1 w-10 rounded-full" style={{ background: 'var(--cp-border)' }} />
+                <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.32)' }} onClick={() => setActionsOpen(false)} />
+                <div className="relative w-full rounded-t-2xl p-3" style={{ background: 'var(--cp-surface-opaque)', borderTop: '1px solid var(--aic-line)' }}>
+                  <div className="mx-auto mb-3 h-1 w-10 rounded-full" style={{ background: 'var(--aic-line)' }} />
                   <div className="flex flex-col gap-1 pb-[env(safe-area-inset-bottom)]">
                     <MenuAction
                       icon={<RefreshCw size={16} className={refreshingModels ? 'animate-spin' : ''} />}
-                      label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models')}
+                      label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing models') : t('aiCenter.providers.refreshModels', 'Refresh models')}
                       onClick={() => {
                         setActionsOpen(false)
                         void handleRefreshModels()
@@ -369,7 +361,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
                     />
                     {!managedSn && <MenuAction
                       icon={<ShieldCheck size={16} />}
-                      label={t('aiCenter.providers.updateKey', 'Update Key')}
+                      label={t('aiCenter.providers.updateKey', 'Update key')}
                       onClick={() => {
                         setActionsOpen(false)
                         setShowKeyDialog(true)
@@ -392,12 +384,12 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
               </div>
             ) : (
             <div
-              className="absolute right-0 top-10 z-10 flex w-48 flex-col rounded-lg p-1 shadow-lg"
-              style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
+              className="absolute right-0 top-11 z-10 flex w-52 flex-col rounded-lg p-1"
+              style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
             >
               <MenuAction
                 icon={<RefreshCw size={14} className={refreshingModels ? 'animate-spin' : ''} />}
-                label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models')}
+                label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing models') : t('aiCenter.providers.refreshModels', 'Refresh models')}
                 onClick={() => {
                   setActionsOpen(false)
                   void handleRefreshModels()
@@ -418,7 +410,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
               />
               {!managedSn && <MenuAction
                 icon={<ShieldCheck size={14} />}
-                label={t('aiCenter.providers.updateKey', 'Update Key')}
+                label={t('aiCenter.providers.updateKey', 'Update key')}
                 onClick={() => {
                   setActionsOpen(false)
                   setShowKeyDialog(true)
@@ -443,12 +435,13 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
       </div>
       <LongField
         value={`${config.provider_instance_name} / ${config.provider_runtime_type} / ${config.provider_origin}`}
-        className={isMobile ? 'text-left text-xs' : '-mt-2 text-xs'}
+        className={isMobile ? 'text-left text-xs' : '-mt-3 text-xs'}
         tone="muted"
+        mono
         copyable
       />
 
-      <div className="flex min-h-10 flex-wrap items-center gap-1 rounded-xl p-1" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
+      <div className="aic-tabs">
         {([
           ['overview', t('aiCenter.providers.overview', 'Overview')],
           ['routing', t('aiCenter.providers.routing', 'Routing')],
@@ -461,12 +454,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             key={section}
             type="button"
             onClick={() => setActiveSection(section)}
-            className="min-h-8 rounded-lg px-3 text-xs font-medium"
-            style={{
-              background: visibleSection === section ? 'var(--cp-surface-2)' : 'transparent',
-              color: visibleSection === section ? 'var(--cp-text)' : 'var(--cp-muted)',
-              border: visibleSection === section ? '1px solid var(--cp-border)' : '1px solid transparent',
-            }}
+            aria-pressed={visibleSection === section}
           >
             {label}
           </button>
@@ -481,7 +469,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
 
       {visibleSection === 'overview' && (
       <>
-      <InlineNotice tone={config.enabled ? 'success' : 'warning'}>
+      <InlineNotice tone={config.enabled ? 'info' : 'warning'}>
         <span>
           {config.enabled
             ? managedSn
@@ -492,23 +480,16 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
       </InlineNotice>
       {config.marked_faulty && (
         <InlineNotice tone="warning">
-          <AlertTriangle size={16} style={{ color: 'var(--cp-warning)' }} />
           <span data-testid="provider-faulty-notice">{t('aiCenter.providers.faultyNotice', 'Marked faulty: no call is sent to it. Usecases with an unavailable policy use their backup; the others fail at once.')}</span>
         </InlineNotice>
       )}
-      <div className="md:hidden">
-        <MetricCarousel metrics={providerMetrics} />
-      </div>
-      <div className="hidden grid-cols-4 gap-3 md:grid">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {desktopMetrics.map((metric) => (
           <Metric key={metric.label} label={metric.label} value={metric.value} detail={metric.detail} tone={metric.tone} />
         ))}
       </div>
 
-      <div
-        className="rounded-xl p-4 flex flex-col gap-3"
-        style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
-      >
+      <dl className="aic-card flex flex-col px-5 py-1">
         <Row label={t('aiCenter.providers.profile', 'Profile')} value={config.provider_profile_id} copyValue={config.provider_profile_id} />
         <Row
           label={t('aiCenter.providers.protocolClients', 'Protocol clients')}
@@ -516,8 +497,8 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
           expandable
         />
         <Row label={t('aiCenter.providers.enabled', 'Enabled')} value={config.enabled ? t('common.on', 'On') : t('common.off', 'Off')} />
-        <Row label={t('aiCenter.providers.routingWeight', 'Routing Weight')} value={`${formatWeight(routingWeight)} / ${routingWeightLabel}`} />
-        <Row label={t('aiCenter.providers.runtimeType', 'Runtime Type')} value={config.provider_runtime_type} copyValue={config.provider_runtime_type} />
+        <Row label={t('aiCenter.providers.routingWeight', 'Routing weight')} value={`${formatWeight(routingWeight)} / ${routingWeightLabel}`} />
+        <Row label={t('aiCenter.providers.runtimeType', 'Runtime type')} value={config.provider_runtime_type} copyValue={config.provider_runtime_type} />
         {!managedSn && <Row label={t('aiCenter.providers.baseUrl', 'Base URL')} value={config.base_url || t('aiCenter.providers.default', 'Default')} copyValue={config.base_url} expandable />}
         <Row
           label={t('aiCenter.providers.auth', 'Authentication')}
@@ -530,24 +511,23 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             </span>
           }
         />
-        <Row label={t('aiCenter.providers.pricingMode', 'Pricing Mode')} value={account.pricing_mode} />
+        <Row label={t('aiCenter.providers.pricingMode', 'Pricing mode')} value={account.pricing_mode} />
         <Row label={t('aiCenter.providers.balance', 'Balance')} value={balanceDisplay} />
-        <Row label={t('aiCenter.providers.lastSync', 'Last Sync')} value={formatTimestamp(status.last_model_sync_at)} />
+        <Row label={t('aiCenter.providers.lastSync', 'Last sync')} value={formatTimestamp(status.last_model_sync_at)} />
         <Row
-          label={t('aiCenter.providers.autoSync', 'Auto Sync')}
+          label={t('aiCenter.providers.autoSync', 'Auto sync')}
           value={config.auto_sync_models ? t('common.on', 'On') : t('common.off', 'Off')}
         />
-      </div>
+      </dl>
       </>
       )}
 
       {visibleSection === 'routing' && (
       <>
       <div
-        className="rounded-xl p-4 flex flex-col gap-2"
+        className="aic-card flex flex-col gap-2 p-5"
         data-testid="provider-faulty"
         data-marked={config.marked_faulty === true}
-        style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -565,16 +545,13 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
           />
         </div>
         {!isAdmin && <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.providers.markFaultyAdmin', 'Only an administrator can change it.')}</div>}
-        {faultyError && <div className="text-xs" style={{ color: 'var(--cp-danger)' }}>{faultyError}</div>}
+        {faultyError && <div className="text-xs" style={{ color: 'var(--aic-ink-error)' }}>{faultyError}</div>}
       </div>
-      <div
-        className="rounded-xl p-4 flex flex-col gap-3"
-        style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
-      >
+      <div className="aic-card flex flex-col gap-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
-              {t('aiCenter.providers.routingWeight', 'Routing Weight')}
+              {t('aiCenter.providers.routingWeight', 'Routing weight')}
             </div>
             <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>
               {routingWeightLabel}
@@ -584,13 +561,10 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             type="button"
             onClick={handleSaveWeight}
             disabled={!weightChanged || savingWeight}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-45"
-            style={{
-              border: '1px solid var(--cp-border)',
-              color: 'var(--cp-text)',
-            }}
+            className="aic-btn"
+            data-size="sm"
           >
-            <Save size={14} />
+            <Save size={14} strokeWidth={1.5} />
             {savingWeight ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
           </button>
         </div>
@@ -602,7 +576,8 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             step="0.1"
             value={clampedSliderWeight}
             onChange={(event) => updateWeightDraft(event.target.value)}
-            aria-label={t('aiCenter.providers.routingWeight', 'Routing Weight')}
+            aria-label={t('aiCenter.providers.routingWeight', 'Routing weight')}
+            style={{ accentColor: 'var(--cp-accent)' }}
           />
           <input
             type="number"
@@ -610,23 +585,17 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             step="0.1"
             value={weightDraft}
             onChange={(event) => updateWeightDraft(event.target.value)}
-            className="w-20 rounded-lg px-2 py-1 text-sm"
-            style={{
-              background: 'var(--cp-bg)',
-              color: 'var(--cp-text)',
-              border: '1px solid var(--cp-border)',
-            }}
+            className="aic-field aic-num w-20 !px-2"
             aria-label={t('aiCenter.providers.routingWeightValue', 'Routing weight value')}
           />
         </div>
-        <div className="text-xs" style={{ color: weightError ? 'var(--cp-danger)' : 'var(--cp-muted)' }}>
+        <div className="text-xs" style={{ color: weightError ? 'var(--aic-ink-error)' : 'var(--cp-muted)' }}>
           {weightError ?? t('aiCenter.providers.routingWeightHint', '0 disables routing, 1 keeps the default, values above 1 prefer this provider.')}
         </div>
       </div>
 
       {config.enabled && status.model_sync_status !== 'ok' && (
         <InlineNotice tone="warning">
-          <AlertTriangle size={16} style={{ color: 'var(--cp-warning)' }} />
           <span>{t('aiCenter.providers.syncFailedNotice', 'Last inventory sync failed. Existing models remain usable, but refresh is recommended.')}</span>
         </InlineNotice>
       )}
@@ -645,15 +614,16 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
       {visibleSection === 'inventory' && (
         <div className="flex flex-col gap-3">
           {(inventory.filtered_capabilities?.length ?? 0) > 0 && (
-            <details className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--cp-border)' }}>
-              <summary className="cursor-pointer" style={{ color: 'var(--cp-warning)' }}>
+            <details className="aic-card px-4 py-3 text-xs">
+              <summary className="flex cursor-pointer items-center gap-2 text-[13px]" style={{ color: 'var(--cp-text)' }}>
+                <span className="aic-dot" data-tone="warning" />
                 {t('aiCenter.providers.filteredCapabilities', 'Unsupported capabilities filtered out')}: {inventory.filtered_capabilities?.length}
               </summary>
               <div className="mt-2 max-h-64 overflow-auto">
                 {inventory.filtered_capabilities?.map((item, index) => (
-                  <div key={index} className="border-t py-2 break-words" style={{ borderColor: 'var(--cp-border)' }}>
-                    <p className="font-mono">{item.provider_model_id} · {item.api_type}</p>
-                    <p className="font-mono">{item.protocol_adapter_id}{item.operation_id ? ` · ${item.operation_id}` : ''}</p>
+                  <div key={index} className="border-t py-2 break-words" style={{ borderColor: 'var(--aic-line)' }}>
+                    <p className="aic-id">{item.provider_model_id} · {item.api_type}</p>
+                    <p className="aic-id" style={{ color: 'var(--cp-muted)' }}>{item.protocol_adapter_id}{item.operation_id ? ` · ${item.operation_id}` : ''}</p>
                     <p>{item.reason === 'unregistered_binding'
                       ? t('aiCenter.providers.unregisteredBinding', 'No protocol binding for this capability and operation')
                       : item.reason === 'unsupported_api_type'
@@ -676,7 +646,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
             onToggleFilters={() => setInventoryFiltersOpen((value) => !value)}
           />
           {groupedModels.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3">
+            <div className="aic-card overflow-hidden">
               {groupedModels.map((group) => (
                 <ModelInventoryGroup
                   key={group.key}
@@ -688,7 +658,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
               ))}
             </div>
           ) : (
-            <div className="rounded-xl p-4 text-sm" style={{ background: 'var(--cp-surface)', color: 'var(--cp-muted)', border: '1px solid var(--cp-border)' }}>
+            <div className="aic-card p-5 text-sm" style={{ color: 'var(--cp-muted)' }}>
               {t('aiCenter.providers.noModelsMatch', 'No models match the current search and filters.')}
             </div>
           )}
@@ -749,136 +719,15 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
 }
 
 function Metric({ label, value, detail, tone = 'default' }: { label: string; value: string; detail?: string; tone?: ProviderMetric['tone'] }) {
-  const valueColor = tone === 'ok'
-    ? 'var(--cp-success)'
-    : tone === 'warning'
-      ? 'var(--cp-warning)'
-      : tone === 'accent'
-        ? 'var(--cp-accent)'
-        : 'var(--cp-text)'
   return (
-    <div
-      className="grid h-full min-h-[84px] min-w-[72%] snap-start grid-rows-[1.5rem_1.75rem_1rem] content-start gap-1 rounded-xl p-3 sm:min-w-[220px] md:min-w-0"
-      style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
-    >
-      <div className="text-xs leading-4" style={{ color: 'var(--cp-muted)' }}>{label}</div>
-      <div className="text-xl font-semibold leading-tight" style={{ color: valueColor }}>{value}</div>
-      <div className="text-[11px] truncate" style={{ color: 'var(--cp-muted)' }}>{detail ?? ''}</div>
+    <div className="aic-card flex min-w-0 flex-col p-4">
+      <div className="flex items-center gap-2 text-xs leading-4" style={{ color: 'var(--cp-muted)' }}>
+        {tone === 'warning' && <span className="aic-dot" data-tone="warning" />}
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="aic-num mt-2 text-xl font-medium leading-7" style={{ color: 'var(--cp-text)' }}>{value}</div>
+      <div className="mt-1 truncate text-xs" title={detail} style={{ color: 'var(--cp-muted)' }}>{detail ?? ''}</div>
     </div>
-  )
-}
-
-function MetricCarousel({ metrics }: { metrics: ProviderMetric[] }) {
-  const [activeIndex, setActiveIndex] = useState(0)
-  if (metrics.length === 0) return null
-  if (metrics.length === 1) {
-    const metric = metrics[0]
-    return <MobileMetricCard metric={metric} index={0} total={1} />
-  }
-  const previousIndex = () => setActiveIndex((current) => (current - 1 + metrics.length) % metrics.length)
-  const nextIndex = () => setActiveIndex((current) => (current + 1) % metrics.length)
-  const previous = (activeIndex - 1 + metrics.length) % metrics.length
-  const next = (activeIndex + 1) % metrics.length
-  const visible = [
-    { index: previous, position: 'left' as const },
-    { index: activeIndex, position: 'center' as const },
-    { index: next, position: 'right' as const },
-  ]
-
-  return (
-    <div className="overflow-hidden">
-      <div className="relative h-[208px]">
-        {visible.map(({ index, position }) => (
-          <div
-            key={`${metrics[index].label}-${position}`}
-            className="absolute top-0 h-full w-[92%] max-w-[420px] transition-all duration-200"
-            style={{
-              left: position === 'left' ? '0%' : position === 'center' ? '50%' : '100%',
-              transform: position === 'center'
-                ? 'translateX(-50%)'
-                : position === 'left'
-                  ? 'translateX(-92%) scale(0.9)'
-                  : 'translateX(-8%) scale(0.9)',
-              opacity: position === 'center' ? 1 : 0.72,
-              zIndex: position === 'center' ? 2 : 1,
-            }}
-          >
-            <MobileMetricCard
-              metric={metrics[index]}
-              index={index}
-              total={metrics.length}
-              preview={position !== 'center'}
-              onPreviewClick={position === 'left' ? previousIndex : position === 'right' ? nextIndex : undefined}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="mt-2 flex min-w-0 items-center justify-center gap-1.5">
-        {metrics.map((metric, index) => (
-          <button
-            key={metric.label}
-            type="button"
-            onClick={() => setActiveIndex(index)}
-            className="h-2.5 rounded-full transition-all"
-            style={{
-              width: index === activeIndex ? 22 : 10,
-              background: index === activeIndex ? 'var(--cp-accent)' : 'var(--cp-border)',
-            }}
-            aria-label={metric.label}
-          />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function MobileMetricCard({
-  metric,
-  index,
-  total,
-  preview = false,
-  onPreviewClick,
-}: {
-  metric: ProviderMetric
-  index: number
-  total: number
-  preview?: boolean
-  onPreviewClick?: () => void
-}) {
-  const toneColor = metric.tone === 'ok'
-    ? 'var(--cp-success)'
-    : metric.tone === 'warning'
-      ? 'var(--cp-warning)'
-      : metric.tone === 'accent'
-        ? 'var(--cp-accent)'
-        : 'var(--cp-text)'
-
-  return (
-    <button
-      type="button"
-      onClick={preview ? onPreviewClick : undefined}
-      className="h-[200px] w-full rounded-xl p-4 text-left"
-      style={{
-        background: preview ? 'var(--cp-surface)' : 'linear-gradient(180deg, color-mix(in oklch, var(--cp-accent), transparent 88%), var(--cp-bg))',
-        border: `1px solid ${metric.tone === 'warning' ? 'var(--cp-warning)' : 'var(--cp-border)'}`,
-        boxShadow: preview ? 'none' : '0 8px 22px color-mix(in oklch, var(--cp-accent), transparent 88%)',
-      }}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs font-medium uppercase" style={{ color: 'var(--cp-muted)' }}>{metric.label}</div>
-          <div className="mt-3 line-clamp-4 break-words text-xl font-semibold leading-tight" style={{ color: toneColor }}>
-            {metric.value}
-          </div>
-        </div>
-        <div className="shrink-0 rounded-full px-2 py-1 text-[11px] tabular-nums" style={{ color: 'var(--cp-muted)', background: 'var(--cp-surface)' }}>
-          {index + 1}/{total}
-        </div>
-      </div>
-      <div className="mt-4 line-clamp-3 min-h-12 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
-        {metric.detail ?? ''}
-      </div>
-    </button>
   )
 }
 
@@ -905,36 +754,36 @@ function InventoryToolbar({
 }) {
   const activeFilterCount = Object.values(filters).reduce((count, filter) => count + filter.selected.length + (filter.query.trim() ? 1 : 0), 0)
   return (
-    <div className="rounded-xl p-3 flex flex-col gap-3" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
+    <div className="flex flex-col gap-3">
       <label className="relative block">
-        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--cp-muted)' }} />
+        <Search size={14} strokeWidth={1.5} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--cp-muted)' }} />
         <input
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder={t('aiCenter.providers.searchModels', 'Search models')}
-          className="w-full rounded-lg py-2 pl-9 pr-12 text-sm"
-          style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+          className="aic-field w-full !pl-9 !pr-16"
         />
         <button
           type="button"
           onClick={onToggleFilters}
-          className="absolute right-1.5 top-1/2 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center gap-1 rounded-md px-1.5 text-xs"
+          className="absolute right-1 top-1/2 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center gap-1 rounded-md px-2 text-xs"
+          aria-pressed={filtersOpen}
           style={{
-            color: filtersOpen || activeFilterCount > 0 ? 'var(--cp-accent)' : 'var(--cp-muted)',
-            background: filtersOpen ? 'var(--cp-surface)' : 'transparent',
+            color: filtersOpen || activeFilterCount > 0 ? 'var(--cp-text)' : 'var(--cp-muted)',
+            background: filtersOpen || activeFilterCount > 0 ? 'var(--aic-selected)' : 'transparent',
           }}
           aria-label={t('aiCenter.providers.filters', 'Filters')}
         >
-          <Filter size={14} />
-          <span>{resultCount}</span>
+          <Filter size={14} strokeWidth={1.5} />
+          <span className="aic-num">{resultCount}</span>
         </button>
       </label>
-      {filtersOpen && <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6 gap-2">
-        <MultiSelectFilter label={t('aiCenter.providers.apiType', 'API Type')} value={filters.apiType} options={filterOptions.apiType} onChange={(value) => onFilterChange('apiType', value)} />
-        <MultiSelectFilter label={t('aiCenter.providers.logicalMount', 'Logical Mount')} value={filters.logicalMount} options={filterOptions.logicalMount} onChange={(value) => onFilterChange('logicalMount', value)} />
+      {filtersOpen && <div className="aic-inset grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+        <MultiSelectFilter label={t('aiCenter.providers.apiType', 'API type')} value={filters.apiType} options={filterOptions.apiType} onChange={(value) => onFilterChange('apiType', value)} />
+        <MultiSelectFilter label={t('aiCenter.providers.logicalMount', 'Logical mount')} value={filters.logicalMount} options={filterOptions.logicalMount} onChange={(value) => onFilterChange('logicalMount', value)} />
         <MultiSelectFilter label={t('aiCenter.providers.health', 'Health')} value={filters.health} options={filterOptions.health} onChange={(value) => onFilterChange('health', value)} />
-        <MultiSelectFilter label={t('aiCenter.providers.costClass', 'Cost Class')} value={filters.costClass} options={filterOptions.costClass} onChange={(value) => onFilterChange('costClass', value)} />
-        <MultiSelectFilter label={t('aiCenter.providers.latencyClass', 'Latency Class')} value={filters.latencyClass} options={filterOptions.latencyClass} onChange={(value) => onFilterChange('latencyClass', value)} />
+        <MultiSelectFilter label={t('aiCenter.providers.costClass', 'Cost class')} value={filters.costClass} options={filterOptions.costClass} onChange={(value) => onFilterChange('costClass', value)} />
+        <MultiSelectFilter label={t('aiCenter.providers.latencyClass', 'Latency class')} value={filters.latencyClass} options={filterOptions.latencyClass} onChange={(value) => onFilterChange('latencyClass', value)} />
         <MultiSelectFilter label={t('aiCenter.providers.tier', 'Tier')} value={filters.tier} options={filterOptions.tier} onChange={(value) => onFilterChange('tier', value)} />
       </div>}
     </div>
@@ -980,23 +829,23 @@ function MultiSelectFilter({ label, value, options, onChange }: { label: string;
 
   return (
     <div ref={rootRef} className="relative flex flex-col gap-1 min-w-0">
-      <span className="truncate text-[11px]" title={label} style={{ color: 'var(--cp-muted)' }}>{label}</span>
+      <span className="truncate text-xs" title={label} style={{ color: 'var(--cp-muted)' }}>{label}</span>
       <div
-        className="flex min-h-8 items-center rounded-lg"
-        style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
+        className="flex min-h-9 items-center rounded-lg"
+        style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}
       >
         <input
           value={value.query}
           onChange={(event) => onChange({ ...value, query: event.target.value })}
           placeholder={selectedCount > 0 ? t('aiCenter.providers.selectedCount', '{{count}} selected', { count: selectedCount }) : t('common.all', 'All')}
-          className="min-w-0 flex-1 rounded-l-lg bg-transparent px-2 py-1.5 text-xs outline-none"
+          className="min-w-0 flex-1 rounded-l-lg bg-transparent px-3 py-1.5 text-[13px] outline-none"
           style={{ color: 'var(--cp-text)' }}
         />
         <button
           type="button"
           onClick={() => setOpen((current) => !current)}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-r-lg"
-          style={{ color: selectedCount > 0 ? 'var(--cp-accent)' : 'var(--cp-muted)', borderLeft: '1px solid var(--cp-border)' }}
+          className="flex h-9 w-8 shrink-0 items-center justify-center rounded-r-lg"
+          style={{ color: selectedCount > 0 ? 'var(--cp-text)' : 'var(--cp-muted)', borderLeft: '1px solid var(--aic-line)' }}
           aria-label={t('aiCenter.providers.filterOptions', '{{label}} options', { label })}
         >
           <ChevronDown size={14} />
@@ -1004,19 +853,19 @@ function MultiSelectFilter({ label, value, options, onChange }: { label: string;
       </div>
       {open && (
         <div
-          className="absolute left-0 top-[3.35rem] z-20 flex max-h-56 w-full min-w-48 flex-col gap-1 overflow-auto rounded-lg p-2 shadow-lg"
-          style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
+          className="absolute left-0 top-[3.6rem] z-20 flex max-h-56 w-full min-w-48 flex-col gap-0.5 overflow-auto rounded-lg p-1"
+          style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
         >
           <button
             type="button"
             onClick={() => onChange({ ...value, selected: [] })}
-            className="rounded px-2 py-1 text-left text-xs"
-            style={{ color: 'var(--cp-accent)' }}
+            className="min-h-8 rounded-md px-2 text-left text-[13px] hover:bg-[color:var(--aic-hover)]"
+            style={{ color: 'var(--cp-muted)' }}
           >
             {t('common.all', 'All')}
           </button>
           {visibleOptions.map((option) => (
-            <label key={option} className="flex min-h-7 items-center gap-2 rounded px-2 py-1 text-xs" style={{ color: 'var(--cp-text)' }}>
+            <label key={option} className="flex min-h-8 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-[color:var(--aic-hover)]" style={{ color: 'var(--cp-text)' }}>
               <input
                 type="checkbox"
                 checked={value.selected.includes(option)}
@@ -1029,8 +878,8 @@ function MultiSelectFilter({ label, value, options, onChange }: { label: string;
             <button
               type="button"
               onClick={() => setShowAllOptions(true)}
-              className="rounded px-2 py-1 text-left text-xs"
-              style={{ color: 'var(--cp-accent)' }}
+              className="min-h-8 rounded-md px-2 text-left text-[13px] hover:bg-[color:var(--aic-hover)]"
+              style={{ color: 'var(--cp-muted)' }}
             >
               {t('aiCenter.providers.showMoreOptions', 'Show more')} ({hiddenOptionCount})
             </button>
@@ -1039,8 +888,8 @@ function MultiSelectFilter({ label, value, options, onChange }: { label: string;
             <button
               type="button"
               onClick={() => setShowAllOptions(false)}
-              className="rounded px-2 py-1 text-left text-xs"
-              style={{ color: 'var(--cp-accent)' }}
+              className="min-h-8 rounded-md px-2 text-left text-[13px] hover:bg-[color:var(--aic-hover)]"
+              style={{ color: 'var(--cp-muted)' }}
             >
               {t('aiCenter.providers.showLessOptions', 'Show less')}
             </button>
@@ -1061,21 +910,22 @@ type ModelGroup = {
 function ModelInventoryGroup({ group, expanded, onToggle, t }: { group: ModelGroup; expanded: boolean; onToggle: () => void; t: TFn }) {
   const hasVariants = group.variants.length > 0
   return (
-    <div className="rounded-xl overflow-hidden" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
+    <div className="border-t first:border-t-0" style={{ borderColor: 'var(--aic-line)' }}>
       <ModelInventoryRow model={group.primary} t={t} groupLabel={group.label} />
       {hasVariants && (
         <button
           type="button"
           onClick={onToggle}
-          className="w-full flex items-center justify-between px-3 py-2 text-xs"
-          style={{ color: 'var(--cp-accent)', borderTop: '1px solid var(--cp-border)' }}
+          className="flex min-h-9 w-full items-center gap-1.5 px-5 text-xs transition-colors hover:bg-[color:var(--aic-hover)]"
+          style={{ color: 'var(--cp-muted)' }}
+          aria-expanded={expanded}
         >
+          {expanded ? <ChevronDown size={14} strokeWidth={1.5} /> : <ChevronRight size={14} strokeWidth={1.5} />}
           <span>{t('aiCenter.providers.variantCount', '{{count}} variants', { count: group.variants.length })}</span>
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
       )}
       {hasVariants && expanded && (
-        <div className="grid grid-cols-1 gap-2 p-2" style={{ borderTop: '1px solid var(--cp-border)' }}>
+        <div className="mx-5 mb-4 flex flex-col overflow-hidden rounded-lg" style={{ border: '1px solid var(--aic-line)' }}>
           {group.variants.map((model) => (
             <ModelInventoryRow key={model.exact_model} model={model} t={t} compact />
           ))}
@@ -1087,10 +937,10 @@ function ModelInventoryGroup({ group, expanded, onToggle, t }: { group: ModelGro
 
 function ModelInventoryRow({ model, t, compact = false, groupLabel }: { model: ModelMetadata; t: TFn; compact?: boolean; groupLabel?: string }) {
   return (
-    <div className={compact ? 'rounded-lg p-3' : 'p-3'} style={compact ? { background: 'var(--cp-bg)' } : undefined}>
+    <div className={compact ? 'border-t px-4 py-3 first:border-t-0' : 'px-5 py-4'} style={compact ? { borderColor: 'var(--aic-line)', background: 'var(--cp-surface-2)' } : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <LongField value={model.provider_model_id} className="text-sm font-medium" />
+          <LongField value={model.provider_model_id} className="text-sm font-medium" mono />
           <LongField
             value={[
               model.model_driver,
@@ -1107,7 +957,7 @@ function ModelInventoryRow({ model, t, compact = false, groupLabel }: { model: M
         </div>
         <StatusBadge status={modelHealthVariant(model.health.status)} label={model.health.status} />
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mt-3 text-xs">
+      <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs md:grid-cols-5">
         <Chip label={t('aiCenter.providers.quality', 'Quality')} value={model.attributes.quality_score?.toString() ?? '-'} />
         <Chip label={t('aiCenter.providers.tier', 'Tier')} value={model.attributes.tier ?? '-'} />
         <Chip label={t('aiCenter.providers.latency', 'Latency')} value={`${model.attributes.latency_class}${model.health.p95_latency_ms ? ` p95 ${model.health.p95_latency_ms}ms` : ''}`} />
@@ -1140,48 +990,46 @@ function UpdateKeyDialog({
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center">
-      <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.4)' }} onClick={onCancel} />
+      <div className="absolute inset-0" style={{ background: 'rgba(0,0,0,0.32)' }} onClick={onCancel} />
       <div
-        className="relative flex max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden rounded-t-xl shadow-lg md:mx-4 md:max-w-md md:rounded-xl"
-        style={{ background: 'var(--cp-surface)' }}
+        className="relative flex max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden rounded-t-2xl md:mx-4 md:max-w-md md:rounded-2xl"
+        style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 16px 48px rgba(0,0,0,0.18)' }}
       >
         <div className="overflow-y-auto p-6 pb-4">
-        <h3 className="text-base font-semibold mb-2" style={{ color: 'var(--cp-text)' }}>
-          {t('aiCenter.providers.updateKey', 'Update Key')}
+        <h3 className="text-base font-medium mb-2" style={{ color: 'var(--cp-text)' }}>
+          {t('aiCenter.providers.updateKey', 'Update key')}
         </h3>
         <p className="text-sm mb-4" style={{ color: 'var(--cp-muted)' }}>
           {t('aiCenter.providers.updateKeyHint', 'The key is written through the current provider configuration path, then AICC is reloaded.')}
         </p>
         <label className="flex flex-col gap-1 text-sm">
-          <span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.providers.apiKey', 'API Key')}</span>
+          <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.providers.apiKey', 'API Key')}</span>
           <input
             type="password"
             value={apiKey}
             onChange={(event) => onChange(event.target.value)}
             autoFocus
-            className="rounded-lg px-3 py-2"
-            style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+            className="aic-field"
           />
         </label>
-        {error && <div className="mt-3 text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</div>}
+        {error && <div className="mt-3 text-xs" style={{ color: 'var(--aic-ink-error)' }}>{error}</div>}
         </div>
         <div
           className="sticky bottom-0 flex flex-col-reverse gap-2 p-4 sm:flex-row sm:justify-end sm:gap-3"
           style={{
-            background: 'var(--cp-surface)',
-            borderTop: '1px solid var(--cp-border)',
+            background: 'var(--cp-surface-opaque)',
+            borderTop: '1px solid var(--aic-line)',
             paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))',
           }}
         >
-          <button type="button" onClick={onCancel} disabled={loading} className="min-h-11 px-4 py-2 rounded-lg text-sm disabled:opacity-60" style={{ color: 'var(--cp-muted)' }}>
+          <button type="button" onClick={onCancel} disabled={loading} className="aic-btn aic-btn-ghost min-h-10">
             {t('common.cancel', 'Cancel')}
           </button>
           <button
             type="button"
             onClick={onConfirm}
             disabled={loading}
-            className="inline-flex min-h-11 items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60"
-            style={{ background: 'var(--cp-accent)', color: '#fff' }}
+            className="aic-btn aic-btn-primary min-h-10"
           >
             {loading && <RefreshCw size={14} className="animate-spin" />}
             {loading ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
@@ -1192,26 +1040,20 @@ function UpdateKeyDialog({
   )
 }
 
-function InlineNotice({ tone, children }: { tone: 'success' | 'warning' | 'error'; children: ReactNode }) {
-  const color = tone === 'success' ? 'var(--cp-success)' : tone === 'warning' ? 'var(--cp-warning)' : 'var(--cp-danger)'
+function InlineNotice({ tone, children }: { tone: 'info' | 'success' | 'warning' | 'error'; children: ReactNode }) {
   return (
-    <div
-      className="flex items-start gap-2 rounded-lg p-3 text-sm"
-      style={{
-        background: `color-mix(in oklch, ${color}, transparent 88%)`,
-        color: 'var(--cp-text)',
-      }}
-    >
-      {children}
+    <div className="aic-notice !items-start !text-[13px]" data-tone={tone === 'warning' || tone === 'error' ? tone : undefined}>
+      {tone !== 'info' && <span className="flex h-5 shrink-0 items-center"><span className="aic-dot" data-tone={tone === 'success' ? 'ok' : tone} /></span>}
+      <div className="flex min-w-0 flex-1 flex-wrap items-start gap-2">{children}</div>
     </div>
   )
 }
 
 function Chip({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md px-2 py-1 min-w-0" style={{ background: 'var(--cp-bg)' }}>
-      <span style={{ color: 'var(--cp-muted)' }}>{label}: </span>
-      <LongField value={value} copyable={false} className="align-bottom" />
+    <div className="flex min-w-0 items-baseline gap-1.5">
+      <span className="shrink-0" style={{ color: 'var(--cp-muted)' }}>{label}</span>
+      <LongField value={value} copyable={false} className="aic-num" />
     </div>
   )
 }
@@ -1228,13 +1070,13 @@ function Row({
   expandable?: boolean
 }) {
   return (
-    <div className="grid grid-cols-[minmax(7rem,0.45fr)_minmax(0,1fr)] items-center gap-4 text-sm">
-      <span className="truncate" title={label} style={{ color: 'var(--cp-muted)' }}>{label}</span>
-      <span className="min-w-0 justify-self-end text-right font-medium" style={{ color: 'var(--cp-text)' }}>
+    <div className="grid min-h-11 grid-cols-[minmax(6rem,0.4fr)_minmax(0,1fr)] items-center gap-4 border-t py-2 text-[13px] leading-5 first:border-t-0" style={{ borderColor: 'var(--aic-line)' }}>
+      <dt className="truncate" title={label} style={{ color: 'var(--cp-muted)' }}>{label}</dt>
+      <dd className="flex min-w-0 justify-end text-right" style={{ color: 'var(--cp-text)' }}>
         {typeof value === 'string' ? (
           <LongField value={copyValue ?? value} title={value} expandable={expandable} />
         ) : value}
-      </span>
+      </dd>
     </div>
   )
 }
@@ -1245,9 +1087,9 @@ function MenuAction({ icon, label, onClick, danger, disabled }: { icon: ReactNod
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium transition-opacity hover:opacity-80 disabled:opacity-50 md:min-h-0 md:text-xs"
+      className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-[color:var(--aic-hover)] disabled:opacity-50 md:min-h-8 md:text-[13px]"
       style={{
-        color: danger ? 'var(--cp-danger)' : 'var(--cp-text)',
+        color: danger ? 'var(--aic-ink-error)' : 'var(--cp-text)',
       }}
     >
       {icon}

@@ -1,39 +1,14 @@
-import type { ReactNode } from 'react'
-
 interface SummaryCardProps {
-  icon: ReactNode
   title: string
   value: string | number
   subtitle?: string
-  variant?: 'default' | 'warning' | 'error'
-  tone?: 'default' | 'ok' | 'warning' | 'accent'
-  action?: { label: string; onClick: () => void }
+  /** A state worth a dot next to the label; the figure itself stays in the text colour. */
+  tone?: 'default' | 'ok' | 'warning' | 'error'
   onClick?: () => void
 }
 
-const variantBorderColor: Record<string, string> = {
-  default: 'transparent',
-  warning: 'var(--cp-warning)',
-  error: 'var(--cp-danger)',
-}
-
-export function SummaryCard({
-  icon,
-  title,
-  value,
-  subtitle,
-  variant = 'default',
-  tone = 'default',
-  action,
-  onClick,
-}: SummaryCardProps) {
-  const valueColor = tone === 'ok'
-    ? 'var(--cp-success)'
-    : tone === 'warning'
-      ? 'var(--cp-warning)'
-      : tone === 'accent'
-        ? 'var(--cp-accent)'
-        : 'var(--cp-text)'
+/** One figure: a label, the figure and a line of context. */
+export function SummaryCard({ title, value, subtitle, tone = 'default', onClick }: SummaryCardProps) {
   return (
     <div
       role={onClick ? 'button' : undefined}
@@ -46,38 +21,19 @@ export function SummaryCard({
           onClick()
         }
       }}
-      className={`rounded-xl p-4 min-h-[124px] flex flex-col gap-1 text-left outline-none transition ${onClick ? 'cursor-pointer hover:shadow-sm focus-visible:ring-2 focus-visible:ring-[color:var(--cp-accent)]' : ''}`}
-      style={{
-        background: 'var(--cp-surface)',
-        border: '1px solid var(--cp-border)',
-        borderLeft: variant !== 'default'
-          ? `4px solid ${variantBorderColor[variant]}`
-          : '1px solid var(--cp-border)',
-      }}
+      className={`aic-card flex flex-col p-4 text-left transition-colors md:p-5 ${onClick ? 'cursor-pointer hover:bg-[color:var(--cp-surface-2)]' : ''}`}
     >
-      <div className="flex items-start gap-2 min-h-10 mb-1">
-        <span className="shrink-0" style={{ color: 'var(--cp-accent)' }}>{icon}</span>
-        <span className="text-xs font-medium leading-5" style={{ color: 'var(--cp-muted)' }}>
-          {title}
-        </span>
+      <div className="aic-label flex items-center gap-2">
+        {tone !== 'default' && <span className="aic-dot" data-tone={tone} />}
+        <span className="min-w-0 truncate">{title}</span>
       </div>
-      <div className="min-h-7 whitespace-pre-line break-words text-lg font-semibold leading-7" style={{ color: valueColor }}>
+      <div className="aic-num mt-2 whitespace-pre-line break-words text-lg font-medium leading-7 md:mt-3 md:text-2xl md:leading-8" style={{ color: 'var(--cp-text)' }}>
         {value}
       </div>
       {subtitle && (
-        <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+        <div className="aic-label mt-2">
           {subtitle}
         </div>
-      )}
-      {action && (
-        <button
-          type="button"
-          onClick={action.onClick}
-          className="self-end text-xs font-medium mt-1 hover:underline"
-          style={{ color: 'var(--cp-accent)' }}
-        >
-          {action.label}
-        </button>
       )}
     </div>
   )

@@ -214,7 +214,7 @@ test('Add Provider: BuckyOS AICC by Zone or by endpoint + token, with its three 
   await expect(hint).toContainText('invalid or was revoked')
   await page.screenshot({ path: testInfo.outputPath('zone-aicc-hint.png'), fullPage: true })
 
-  await page.getByRole('button', { name: 'Go Back to Fix', exact: true }).click()
+  await page.getByRole('button', { name: 'Go back to fix', exact: true }).click()
   await token.fill(`bkai_0123456789abcdef_${'ab'.repeat(32)}`)
   await next.click()
   await expect(hint).toHaveCount(0)

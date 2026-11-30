@@ -1,0 +1,570 @@
+/* AI Center: the Zone's switchboard (routing) and meter room (usage, AI Credit).
+   Graphite chrome from the Desktop, brand blue for the one action or selection; colour lives in the
+   usage chart, the status dots and the route line. Tokens sit on :root because MUI dialogs and drawers
+   render outside the app. */
+
+:root,
+.cp-theme-light {
+  --aic-primary-bg: var(--cp-accent);
+  --aic-primary-bg-hover: color-mix(in oklch, var(--cp-accent) 88%, black);
+  --aic-primary-fg: #ffffff;
+  --aic-hover: color-mix(in srgb, var(--cp-text) 4%, transparent);
+  --aic-press: color-mix(in srgb, var(--cp-text) 7%, transparent);
+  --aic-selected: color-mix(in srgb, var(--cp-accent) 10%, transparent);
+  --aic-line: color-mix(in srgb, var(--cp-text) 9%, transparent);
+  --aic-grid: color-mix(in srgb, var(--cp-text) 7%, transparent);
+  --aic-track: color-mix(in srgb, var(--cp-text) 7%, transparent);
+  --aic-bar: color-mix(in srgb, var(--cp-text) 18%, var(--cp-surface-opaque));
+  --aic-bar-hover: color-mix(in srgb, var(--cp-text) 34%, var(--cp-surface-opaque));
+  --aic-ink-ok: color-mix(in oklch, var(--cp-success) 58%, var(--cp-text));
+  --aic-ink-warn: color-mix(in oklch, var(--cp-warning) 56%, var(--cp-text));
+  --aic-ink-error: color-mix(in oklch, var(--cp-danger) 76%, var(--cp-text));
+  --aic-ink-accent: var(--cp-accent);
+  --aic-tint-warn: color-mix(in oklch, var(--cp-warning) 12%, var(--cp-surface-opaque));
+  --aic-tint-error: color-mix(in oklch, var(--cp-danger) 9%, var(--cp-surface-opaque));
+  --aic-tint-ok: color-mix(in oklch, var(--cp-success) 10%, var(--cp-surface-opaque));
+  --aic-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --aic-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme='dark'],
+.cp-theme-dark {
+  --aic-primary-bg: #ededed;
+  --aic-primary-bg-hover: #ffffff;
+  --aic-primary-fg: #141415;
+  --aic-hover: color-mix(in srgb, var(--cp-text) 5%, transparent);
+  --aic-press: color-mix(in srgb, var(--cp-text) 9%, transparent);
+  --aic-selected: color-mix(in srgb, var(--cp-accent) 14%, transparent);
+  --aic-line: color-mix(in srgb, var(--cp-text) 9%, transparent);
+  --aic-grid: color-mix(in srgb, var(--cp-text) 7%, transparent);
+  --aic-track: color-mix(in srgb, var(--cp-text) 8%, transparent);
+  --aic-bar: color-mix(in srgb, var(--cp-text) 22%, var(--cp-surface-opaque));
+  --aic-bar-hover: color-mix(in srgb, var(--cp-text) 40%, var(--cp-surface-opaque));
+  --aic-ink-ok: var(--cp-success);
+  --aic-ink-warn: var(--cp-warning);
+  --aic-ink-error: var(--cp-danger);
+  --aic-tint-warn: color-mix(in oklch, var(--cp-warning) 10%, var(--cp-surface-opaque));
+  --aic-tint-error: color-mix(in oklch, var(--cp-danger) 10%, var(--cp-surface-opaque));
+  --aic-tint-ok: color-mix(in oklch, var(--cp-success) 8%, var(--cp-surface-opaque));
+}
+
+.aic {
+  font-family: var(--cp-font-sans);
+  color: var(--cp-text);
+  background: var(--cp-bg);
+}
+
+/* ---------- Text roles ---------- */
+
+.aic-num { font-variant-numeric: tabular-nums; }
+
+.aic-muted { color: var(--cp-muted); }
+
+/* The signature: an exact model is always `model@provider`, mono, the provider half muted. */
+/* Size lives in :where so a text-* utility on the same element wins. */
+:where(.aic-id) { font-size: 0.93em; }
+
+.aic-id {
+  font-family: var(--aic-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.aic-id-provider { color: var(--cp-muted); }
+
+.aic-ink-ok { color: var(--aic-ink-ok); }
+.aic-ink-warn { color: var(--aic-ink-warn); }
+.aic-ink-error { color: var(--aic-ink-error); }
+
+/* Page header: title 20/28, one line of description at most 40rem. */
+.aic-page-title {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  color: var(--cp-text);
+}
+
+.aic-page-desc {
+  margin-top: 4px;
+  max-width: 40rem;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+.aic-section-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--cp-text);
+}
+
+.aic-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--cp-muted);
+}
+
+/* ---------- Status dot ---------- */
+
+.aic-dot {
+  --aic-tone: color-mix(in srgb, var(--cp-muted) 70%, transparent);
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--aic-tone);
+}
+
+[data-tone='ok'] { --aic-tone: var(--cp-success); }
+[data-tone='warning'] { --aic-tone: var(--cp-warning); }
+[data-tone='error'] { --aic-tone: var(--cp-danger); }
+[data-tone='accent'] { --aic-tone: var(--cp-accent); }
+[data-tone='muted'] { --aic-tone: color-mix(in srgb, var(--cp-muted) 70%, transparent); }
+
+/* ---------- Specificity ----------
+   This file loads after Tailwind's utilities. Size and layout of the components below sit in
+   `:where()` (or `element:where()`, one step above Tailwind's preflight reset) so a utility on the
+   same element (`min-h-10`, `flex-1`, `px-5`, `text-xs`) still wins. Colours stay on the class. */
+
+/* ---------- Surfaces ---------- */
+
+:where(.aic-card) { border-radius: 12px; }
+
+.aic-card {
+  background: var(--cp-surface);
+  border: 1px solid var(--aic-line);
+}
+
+:where(.aic-inset) { border-radius: 8px; }
+
+.aic-inset { background: var(--cp-surface-2); }
+
+:where(.aic-notice) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 12px;
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.aic-notice {
+  color: var(--cp-text);
+  background: var(--cp-surface);
+  border: 1px solid var(--aic-line);
+}
+
+.aic-notice[data-tone='warning'] { background: var(--aic-tint-warn); border-color: color-mix(in oklch, var(--cp-warning) 28%, transparent); }
+.aic-notice[data-tone='error'] { background: var(--aic-tint-error); border-color: color-mix(in oklch, var(--cp-danger) 24%, transparent); }
+
+/* ---------- Controls ---------- */
+
+:is(button, a, label):where(.aic-btn) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+:is(button, a, label):where(.aic-btn[data-size='sm']) { min-height: 32px; padding: 0 10px; font-size: 13px; }
+
+.aic-btn {
+  border: 1px solid var(--aic-line);
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  transition: background-color 150ms var(--aic-ease), border-color 150ms var(--aic-ease), color 150ms var(--aic-ease), transform 120ms var(--aic-ease);
+}
+
+.aic-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-text) 4%, var(--cp-surface)); }
+.aic-btn:active:not(:disabled) { transform: scale(0.98); }
+.aic-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.aic-btn-primary {
+  border-color: transparent;
+  background: var(--aic-primary-bg);
+  color: var(--aic-primary-fg);
+}
+
+.aic-btn-primary:hover:not(:disabled) { background: var(--aic-primary-bg-hover); }
+
+.aic-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--cp-muted);
+}
+
+.aic-btn-ghost:hover:not(:disabled) { background: var(--aic-hover); color: var(--cp-text); }
+
+.aic-btn-danger { color: var(--aic-ink-error); }
+
+.aic-btn-danger-solid {
+  border-color: transparent;
+  background: var(--aic-ink-error);
+  color: #ffffff;
+}
+
+.aic-btn-danger-solid:hover:not(:disabled) { background: color-mix(in oklch, var(--aic-ink-error) 88%, black); }
+
+.aic-link {
+  color: var(--aic-ink-accent);
+  text-underline-offset: 2px;
+}
+
+.aic-link:hover { text-decoration: underline; }
+
+:is(button, a, span):where(.aic-icon-btn) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.aic-icon-btn {
+  border: 1px solid var(--aic-line);
+  background: var(--cp-surface);
+  color: var(--cp-muted);
+  transition: background-color 150ms var(--aic-ease), color 150ms var(--aic-ease);
+}
+
+.aic-icon-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-text) 4%, var(--cp-surface)); color: var(--cp-text); }
+.aic-icon-btn:disabled { opacity: 0.45; }
+.aic-icon-btn[data-variant='ghost'] { border-color: transparent; background: transparent; }
+.aic-icon-btn[data-variant='ghost']:hover:not(:disabled) { background: var(--aic-hover); }
+
+:is(input, select, textarea, button, label, div):where(.aic-field) {
+  min-height: 36px;
+  min-width: 0;
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+textarea:where(.aic-field) { padding: 8px 12px; }
+
+.aic-field {
+  border: 1px solid var(--aic-line);
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  transition: border-color 150ms var(--aic-ease);
+}
+
+.aic-field::placeholder { color: color-mix(in srgb, var(--cp-muted) 80%, transparent); }
+.aic-field:hover:not(:disabled) { border-color: color-mix(in srgb, var(--cp-text) 18%, transparent); }
+.aic-field:focus { outline: none; border-color: var(--cp-accent); }
+
+/* Segmented control for a filter or a view switch inside a page. */
+:where(.aic-seg) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+}
+
+.aic-seg {
+  background: var(--cp-surface-2);
+  border: 1px solid var(--aic-line);
+}
+
+:where(.aic-seg) > button {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.aic-seg > button {
+  color: var(--cp-muted);
+  transition: background-color 150ms var(--aic-ease), color 150ms var(--aic-ease);
+}
+
+.aic-seg > button:hover:not([aria-selected='true']):not([aria-checked='true']):not([aria-pressed='true']) { color: var(--cp-text); }
+
+.aic-seg > button[aria-selected='true'],
+.aic-seg > button[aria-checked='true'],
+.aic-seg > button[aria-pressed='true'] {
+  background: var(--cp-surface-opaque);
+  color: var(--cp-text);
+  box-shadow: 0 0 0 1px var(--aic-line);
+}
+
+/* Underlined tabs for the views of one object (a Provider, the policy page). */
+:where(.aic-tabs) {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.aic-tabs { border-bottom: 1px solid var(--aic-line); }
+
+:where(.aic-tabs) > button {
+  position: relative;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.aic-tabs > button {
+  color: var(--cp-muted);
+  transition: color 150ms var(--aic-ease);
+}
+
+.aic-tabs > button:hover { color: var(--cp-text); }
+
+.aic-tabs > button[aria-selected='true'],
+.aic-tabs > button[aria-pressed='true'] { color: var(--cp-text); }
+
+.aic-tabs > button[aria-selected='true']::after,
+.aic-tabs > button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--cp-accent);
+}
+
+/* Small quiet tag: a usecase's requirement, a capability. Not a pill. */
+:where(.aic-tag) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.aic-tag {
+  color: var(--cp-muted);
+  background: var(--cp-surface-2);
+  box-shadow: inset 0 0 0 1px var(--aic-line);
+}
+
+/* ---------- Tables ---------- */
+
+.aic-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--cp-text);
+}
+
+:where(.aic-table) th {
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.aic-table th {
+  color: var(--cp-muted);
+  border-bottom: 1px solid var(--aic-line);
+}
+
+:where(.aic-table) td {
+  padding: 10px 12px;
+  vertical-align: top;
+}
+
+.aic-table td { border-top: 1px solid var(--aic-line); }
+
+.aic-table tbody tr:first-child td { border-top: 0; }
+.aic-table th[data-align='end'],
+.aic-table td[data-align='end'] { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- Meters (ranked lists) ---------- */
+
+.aic-meter {
+  display: block;
+  overflow: hidden;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--aic-track);
+}
+
+.aic-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--cp-text) 30%, var(--cp-surface-opaque));
+  transition: background-color 150ms var(--aic-ease);
+}
+
+.aic-meter[data-active='true'] > span { background: var(--cp-accent); }
+
+/* ---------- Usage trend (the chart on Home) ---------- */
+
+.aic-trend-bar {
+  background: var(--aic-bar);
+  transition: background-color 120ms var(--aic-ease);
+}
+
+.aic-trend-bar[data-today='true'] { background: var(--cp-accent); }
+.aic-trend-bar[data-active='true'] { background: var(--aic-bar-hover); }
+.aic-trend-bar[data-today='true'][data-active='true'] { background: color-mix(in oklch, var(--cp-accent) 80%, var(--cp-text)); }
+
+/* ---------- Route line: `from → to` drawn as a short wire ---------- */
+
+.aic-route {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.aic-route-from { opacity: 0.72; }
+
+.aic-route-wire {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 20px;
+  height: 6px;
+}
+
+.aic-route-wire::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 4px;
+  top: 2.5px;
+  height: 1px;
+  background: var(--cp-muted);
+}
+
+.aic-route-wire::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--cp-accent);
+}
+
+/* ---------- Navigation ---------- */
+
+button:where(.aic-nav-item) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+}
+
+.aic-nav-item {
+  color: var(--cp-muted);
+  transition: background-color 150ms var(--aic-ease), color 150ms var(--aic-ease);
+}
+
+.aic-nav-item:hover { background: var(--aic-hover); color: var(--cp-text); }
+
+.aic-nav-item[aria-current='page'] {
+  background: var(--aic-press);
+  color: var(--cp-text);
+  font-weight: 500;
+}
+
+.aic-nav-item[aria-current='page'] svg { color: var(--cp-text); }
+
+button:where(.aic-tabbar-item) {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.aic-tabbar-item { color: var(--cp-muted); }
+
+.aic-tabbar-item[aria-current='page'] { color: var(--cp-text); font-weight: 500; }
+
+.aic-tabbar-item[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--cp-accent);
+}
+
+/* ---------- Focus ---------- */
+
+.aic :is(button, a, [role='button'], [tabindex]):focus-visible,
+.aic-btn:focus-visible,
+.aic-icon-btn:focus-visible {
+  outline: 2px solid var(--cp-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aic *, .aic-btn, .aic-icon-btn { transition: none !important; }
+}
+
+/* ---------- Package Q: quota policies, price list, AI Credit, API Tokens ---------- */
+
+/* Label text above a field in a form or dialog (the field keeps its own weight). */
+.aic-q-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--cp-text);
+}
+
+/* An empty list: a dashed slot where its rows will appear. */
+.aic-q-empty {
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--cp-text) 16%, transparent);
+  padding: 24px 20px;
+  text-align: center;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--cp-muted);
+}
+
+/* Phone touch targets for buttons, fields and tabs that are 32–36px on desktop. */
+@media (max-width: 767px) {
+  .aic-btn.aic-q-touch,
+  .aic-field.aic-q-touch,
+  .aic-tabs > .aic-q-touch { min-height: 40px; }
+  .aic-icon-btn.aic-q-touch { width: 40px; height: 40px; }
+}

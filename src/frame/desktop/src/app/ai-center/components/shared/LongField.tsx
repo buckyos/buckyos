@@ -15,9 +15,9 @@ interface LongFieldProps {
 
 function toneColor(tone: LongFieldProps['tone']): string {
   if (tone === 'muted') return 'var(--cp-muted)'
-  if (tone === 'warning') return 'var(--cp-warning)'
-  if (tone === 'danger') return 'var(--cp-danger)'
-  if (tone === 'accent') return 'var(--cp-accent)'
+  if (tone === 'warning') return 'var(--aic-ink-warn)'
+  if (tone === 'danger') return 'var(--aic-ink-error)'
+  if (tone === 'accent') return 'var(--aic-ink-accent)'
   return 'var(--cp-text)'
 }
 
@@ -74,7 +74,7 @@ export function LongField({
     <span className={`inline-flex max-w-full min-w-0 items-center gap-1 ${className}`}>
       <span
         title={fullTitle}
-        className={`${mono ? 'font-mono' : ''} ${expanded ? 'whitespace-normal break-words' : 'truncate'} min-w-0`}
+        className={`${mono ? 'aic-id' : ''} ${expanded ? 'whitespace-normal break-words' : 'truncate'} min-w-0`}
         style={{ color: toneColor(tone) }}
       >
         {displayValue}
@@ -88,7 +88,7 @@ export function LongField({
           }}
           title={copied ? t('common.copied', 'Copied') : t('common.copy', 'Copy')}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100 focus-visible:opacity-100"
-          style={{ color: copied ? 'var(--cp-success)' : 'var(--cp-muted)' }}
+          style={{ color: copied ? 'var(--aic-ink-ok)' : 'var(--cp-muted)' }}
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
         </button>

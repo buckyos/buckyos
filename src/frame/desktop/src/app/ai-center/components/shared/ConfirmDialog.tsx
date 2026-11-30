@@ -34,7 +34,7 @@ export function ConfirmDialog({
 
   return (
     <Modal title={title} onClose={onCancel} busy={confirming} small>
-      <p className={`text-sm ${children ? 'mb-3' : 'mb-6'}`} style={{ color: 'var(--cp-muted)' }}>
+      <p className={`text-sm leading-5 ${children ? 'mb-3' : 'mb-6'}`} style={{ color: 'var(--cp-muted)' }}>
         {message}
       </p>
       {children && <div className="mb-6">{children}</div>}
@@ -43,8 +43,7 @@ export function ConfirmDialog({
           type="button"
           onClick={onCancel}
           disabled={confirming}
-          className="min-h-11 px-4 py-2 rounded-lg text-sm"
-          style={{ color: 'var(--cp-muted)' }}
+          className="aic-btn aic-btn-ghost min-h-10"
         >
           {t('common.cancel', 'Cancel')}
         </button>
@@ -52,14 +51,13 @@ export function ConfirmDialog({
           type="button"
           onClick={onConfirm}
           disabled={confirming}
-          className="min-h-11 px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60"
-          style={{ background: 'var(--cp-danger)', color: '#fff' }}
+          className="aic-btn aic-btn-danger-solid min-h-10"
         >
           {confirming ? confirmingLabel ?? t('common.deleting', 'Deleting') : confirmLabel ?? t('common.confirm', 'Confirm')}
         </button>
       </div>
       {error && (
-        <div className="mt-3 text-xs" style={{ color: 'var(--cp-danger)' }}>
+        <div className="aic-ink-error mt-3 text-xs">
           {error}
         </div>
       )}

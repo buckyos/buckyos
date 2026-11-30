@@ -18,7 +18,7 @@ export function ProviderImpactList({ provider }: { provider: string }) {
     const [current, without] = await Promise.all([api.usecases({ view: 'zone' }), api.usecases({ view: 'zone', withoutProvider: provider })])
     return usecaseImpact(current.rows, without.rows)
   }, { revalidateOnFocus: false })
-  if (error) return <p className="break-words text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.providers.impactFailed', 'Could not check which usecases change: {{error}}', { error: errorText(error) })}</p>
+  if (error) return <p className="break-words text-xs" style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.providers.impactFailed', 'Could not check which usecases change: {{error}}', { error: errorText(error) })}</p>
   if (!data) return <p role="status" className="flex items-center gap-1.5 text-xs" style={muted}><Loader2 size={12} className="animate-spin" />{t('aiCenter.providers.impactLoading', 'Checking the usecases it serves…')}</p>
   if (data.length === 0) return <p className="text-xs" data-testid="provider-impact" data-count={0} style={muted}>{t('aiCenter.providers.impactNone', 'No usecase of the Zone default changes.')}</p>
   return (
@@ -32,9 +32,9 @@ export function ProviderImpactList({ provider }: { provider: string }) {
               {entry.before ? <ExactModelLabel exactModel={entry.before} /> : <span style={muted}>—</span>}
               <ArrowRight size={12} style={muted} />
               {entry.coverage === 'uncovered'
-                ? <span style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.providers.impactUncovered', 'no model (uncovered)')}</span>
+                ? <span style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.providers.impactUncovered', 'no model (uncovered)')}</span>
                 : entry.after
-                  ? <>{entry.coverage === 'fallback_llm' && <span style={{ color: 'var(--cp-warning)' }}>{t('aiCenter.usecases.status.fallbackLlm', 'Fallback LLM')}:</span>}<ExactModelLabel exactModel={entry.after} /></>
+                  ? <>{entry.coverage === 'fallback_llm' && <span style={{ color: 'var(--aic-ink-warn)' }}>{t('aiCenter.usecases.status.fallbackLlm', 'Fallback LLM')}:</span>}<ExactModelLabel exactModel={entry.after} /></>
                   : <span style={muted}>—</span>}
             </span>
           </li>

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { useI18n } from '../../../../i18n/provider'
 import { useNavItems, type AICenterPage } from './nav'
 
@@ -10,11 +11,17 @@ export function MobileTabBar({ currentPage, onNavigate }: MobileTabBarProps) {
   const { t } = useI18n()
   const tabs = useNavItems()
   const activePage = currentPage === 'providers/add' ? 'providers' : currentPage
+  const bar = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    bar.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activePage])
 
   return (
     <div
-      className="flex overflow-x-auto shrink-0"
-      style={{ borderBottom: '1px solid var(--cp-border)' }}
+      ref={bar}
+      className="flex shrink-0 overflow-x-auto px-1"
+      style={{ borderBottom: '1px solid var(--aic-line)', scrollbarWidth: 'none' }}
     >
       {tabs.map((tab) => {
         const active = activePage === tab.key
@@ -23,13 +30,10 @@ export function MobileTabBar({ currentPage, onNavigate }: MobileTabBarProps) {
             key={tab.key}
             type="button"
             onClick={() => onNavigate(tab.key)}
-            className="flex flex-1 items-center justify-center gap-1.5 px-2 py-2.5 text-sm whitespace-nowrap transition-colors"
-            style={{
-              color: active ? 'var(--cp-accent)' : 'var(--cp-muted)',
-              borderBottom: active ? '2px solid var(--cp-accent)' : '2px solid transparent',
-            }}
+            aria-current={active ? 'page' : undefined}
+            className="aic-tabbar-item"
           >
-            <tab.icon size={16} />
+            <tab.icon size={16} strokeWidth={1.5} />
             <span>{t(tab.labelKey, tab.label)}</span>
           </button>
         )

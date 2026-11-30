@@ -100,14 +100,17 @@ export function errorText(error: unknown): string {
 }
 
 export const buttonStyle = {
-  primary: { background: 'var(--cp-accent)', color: '#fff' },
-  secondary: { background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' },
-  danger: { background: 'var(--cp-surface)', color: 'var(--cp-danger)', border: '1px solid var(--cp-border)' },
+  primary: { background: 'var(--aic-primary-bg)', color: 'var(--aic-primary-fg)', fontWeight: 500 },
+  secondary: { background: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--aic-line)' },
+  danger: { background: 'var(--cp-surface)', color: 'var(--aic-ink-error)', border: '1px solid var(--aic-line)' },
 } as const
 
-export const fieldStyle = { background: 'var(--cp-surface)', border: '1px solid var(--cp-border)', color: 'var(--cp-text)' } as const
-export const panelStyle = { background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' } as const
+export const fieldStyle = { background: 'var(--cp-surface)', border: '1px solid var(--aic-line)', color: 'var(--cp-text)' } as const
+export const panelStyle = { background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' } as const
+/** Dots and fills: the plain semantic colours. */
 export const toneColor = { ok: 'var(--cp-success)', warning: 'var(--cp-warning)', error: 'var(--cp-danger)', muted: 'var(--cp-muted)' } as const
+/** Text in a semantic colour: shades that keep 4.5:1 on the surfaces. */
+export const toneInk = { ok: 'var(--aic-ink-ok)', warning: 'var(--aic-ink-warn)', error: 'var(--aic-ink-error)', muted: 'var(--cp-muted)' } as const
 
 export function usePriceUnitLabel() {
   const { t } = useI18n()

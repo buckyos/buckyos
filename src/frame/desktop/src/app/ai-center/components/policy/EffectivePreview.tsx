@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Users } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import type { PolicyApi } from '../../../../api/aicc_policy'
 import { formatRate, type PolicyEffectiveResponse } from '../../datamodel/policy'
 import { CreditAmount, CreditPriceBadge, EffectiveLimitRow, ExactModelLabel, Field } from './PolicyWidgets'
-import { errorText, fieldStyle, panelStyle } from './policy-labels'
+import { errorText } from './policy-labels'
 
 interface EffectivePreviewProps {
   api: PolicyApi
@@ -52,12 +51,14 @@ export function EffectivePreview({ api, users, apps, initialUser, initialApp, su
   }, [effective, onlyUnusable])
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl p-4" data-testid="policy-effective" style={panelStyle}>
-      <h2 className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}><Users size={16} />{t('aiCenter.policy.effectiveTitle', 'What a user gets')}</h2>
-      <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.effectiveHint', 'The result of every policy that applies, and where each value comes from.')}</p>
-      <div className="flex flex-col gap-2 sm:flex-row">
+    <section className="aic-card flex flex-col gap-4 p-4 md:p-5" data-testid="policy-effective">
+      <div>
+        <h2 className="aic-section-title">{t('aiCenter.policy.effectiveTitle', 'What a user gets')}</h2>
+        <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.effectiveHint', 'The result of every policy that applies, and where each value comes from.')}</p>
+      </div>
+      <div className="flex flex-col gap-2 md:flex-row">
         {pickUser && (
-          <select data-testid="policy-effective-user" aria-label={t('aiCenter.policy.pickUser', 'Pick a user')} value={user} onChange={(event) => setUser(event.target.value)} className="min-h-10 flex-1 rounded-lg px-3 text-sm" style={fieldStyle}>
+          <select data-testid="policy-effective-user" aria-label={t('aiCenter.policy.pickUser', 'Pick a user')} value={user} onChange={(event) => setUser(event.target.value)} className="aic-field aic-q-touch flex-1">
             <option value="">{t('aiCenter.policy.pickUser', 'Pick a user')}</option>
             {users.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
@@ -69,40 +70,39 @@ export function EffectivePreview({ api, users, apps, initialUser, initialApp, su
           list="policy-effective-apps"
           value={app}
           onChange={(event) => setApp(event.target.value)}
-          className="min-h-10 flex-1 rounded-lg px-3 text-sm"
-          style={fieldStyle}
+          className="aic-field aic-q-touch flex-1"
         />
         <datalist id="policy-effective-apps">{apps.map((item) => <option key={item} value={item} />)}</datalist>
       </div>
-      {error && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+      {error && <p className="aic-ink-error text-xs">{error}</p>}
       {effective && (
-        <div className="flex flex-col gap-3" data-testid="policy-effective-result">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="flex flex-col gap-4" data-testid="policy-effective-result">
+          <div className="aic-inset grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3 md:grid-cols-4">
             <Field label={t('aiCenter.credit.balance', 'AI Credit balance')}><CreditAmount value={effective.balance} strong /></Field>
-            <Field label={t('aiCenter.policy.visibleModels', 'Visible models')}>{effective.models.length.toLocaleString(locale)}</Field>
-            <Field label={t('aiCenter.policy.usableModels', 'Usable')}>{effective.models.filter((model) => model.usable).length.toLocaleString(locale)}</Field>
-            <Field label={t('aiCenter.policy.unpricedModels', 'Unpriced')}>{(effective.unpriced_models?.length ?? 0).toLocaleString(locale)}</Field>
+            <Field label={t('aiCenter.policy.visibleModels', 'Visible models')}><span className="aic-num">{effective.models.length.toLocaleString(locale)}</span></Field>
+            <Field label={t('aiCenter.policy.usableModels', 'Usable')}><span className="aic-num">{effective.models.filter((model) => model.usable).length.toLocaleString(locale)}</span></Field>
+            <Field label={t('aiCenter.policy.unpricedModels', 'Unpriced')}><span className="aic-num">{(effective.unpriced_models?.length ?? 0).toLocaleString(locale)}</span></Field>
           </div>
           {effective.models.length === 0 && <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.userNothing', 'This user cannot see any model.')}</p>}
           {effective.models.length > 0 && (
-            <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--cp-text)' }}>
+            <label className="flex min-h-8 items-center gap-2 self-start text-[13px]" style={{ color: 'var(--cp-text)' }}>
               <input type="checkbox" checked={onlyUnusable} onChange={(event) => setOnlyUnusable(event.target.checked)} />
               {t('aiCenter.policy.onlyUnusable', 'Only models this user cannot use')}
             </label>
           )}
           {byProvider.map(([provider, models]) => (
             <div key={provider} className="flex flex-col">
-              <span className="pb-1 text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>{provider}</span>
+              <span className="aic-label pb-2">{provider}</span>
               {models.map((model) => (
-                <div key={model.exact_model} data-testid="policy-effective-model" data-model={model.exact_model} data-usable={model.usable} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-1.5 text-xs" style={{ borderTop: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}>
-                  <span className="min-w-[12rem] flex-[1.4]"><ExactModelLabel exactModel={model.exact_model} /></span>
-                  <span className="min-w-[9rem] flex-1" style={{ color: 'var(--cp-muted)' }} title={model.visible_from.join(', ')}>
+                <div key={model.exact_model} data-testid="policy-effective-model" data-model={model.exact_model} data-usable={model.usable} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-2 text-[13px] leading-5" style={{ borderTop: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}>
+                  <span className="min-w-0 basis-48 flex-[1.4]"><ExactModelLabel exactModel={model.exact_model} /></span>
+                  <span className="min-w-0 basis-36 flex-1 text-xs leading-5" style={{ color: 'var(--cp-muted)' }} title={model.visible_from.join(', ')}>
                     {t('aiCenter.policy.visibleFrom', 'Visible via {{subjects}}', { subjects: model.visible_from.map(subjectLabel).join(', ') || '—' })}
                   </span>
-                  <span className="flex min-w-[12rem] flex-[1.2] flex-col gap-0.5">
+                  <span className="flex min-w-0 basis-48 flex-[1.2] flex-col gap-0.5">
                     <CreditPriceBadge price={model.price} />
                     {(model.coefficient_from?.length ?? 0) > 0 && (
-                      <span style={{ color: 'var(--cp-muted)' }}>
+                      <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
                         {t('aiCenter.policy.coefficientFrom', 'Coefficient ×{{value}} from {{subjects}}', { value: formatRate(model.price.provider_coefficient * model.price.model_coefficient, locale), subjects: model.coefficient_from!.map(subjectLabel).join(', ') })}
                       </span>
                     )}
@@ -113,7 +113,7 @@ export function EffectivePreview({ api, users, apps, initialUser, initialApp, su
           ))}
           {effective.limits.length > 0 && (
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.policy.limitsTitle', 'Limits')}</span>
+              <span className="aic-label">{t('aiCenter.policy.limitsTitle', 'Limits')}</span>
               {effective.limits.map((limit) => (
                 <EffectiveLimitRow key={`${limit.policy_id}/${limit.counter.type}/${JSON.stringify(limit.resource)}/${limit.period}/${limit.unit}`} limit={limit} subjectLabel={subjectLabel} />
               ))}

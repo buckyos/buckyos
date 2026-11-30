@@ -28,9 +28,9 @@ export function ProviderAccessSection({ access, onChange }: { access: ProviderAc
   const charged = following.filter((subject) => (policyOf(policies, subject, 'admin')?.policy.body.price_coefficient ?? 1) !== 0)
   const others = layers.filter((subject) => !following.includes(subject))
   return (
-    <div className="mt-4 flex flex-col gap-3 rounded-xl p-4" data-testid="provider-access" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
+    <div className="mt-4 flex flex-col gap-3 rounded-xl p-4" data-testid="provider-access" style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}>
       <div>
-        <h3 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.policy.wizardTitle', 'Who can use this Provider')}</h3>
+        <h3 className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.policy.wizardTitle', 'Who can use this Provider')}</h3>
         <p className="mt-1 text-xs" style={{ color: 'var(--cp-muted)' }}>
           {following.length > 0
             ? t('aiCenter.policy.wizardFollowing', 'Gets it automatically (All Providers): {{groups}}', { groups: following.map(name).join(', ') })

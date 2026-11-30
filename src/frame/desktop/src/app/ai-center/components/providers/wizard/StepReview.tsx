@@ -21,13 +21,13 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
 
   const rows = [
     { label: t('aiCenter.providers.profile', 'Profile'), value: draft.provider_profile_id ?? '-' },
-    { label: t('aiCenter.wizard.providerName', 'Provider Name'), value: providerName },
+    { label: t('aiCenter.wizard.providerName', 'Provider name'), value: providerName },
     { label: t('aiCenter.providers.baseUrl', 'Base URL'), value: draft.base_url || t('aiCenter.providers.default', 'Default') },
     ...Object.entries(draft.operation_base_urls).map(([operation, url]) => ({
-      label: `${t('aiCenter.wizard.operationBaseUrl', 'Operation Base URL')} · ${operation}`,
+      label: `${t('aiCenter.wizard.operationBaseUrl', 'Operation base URL')} · ${operation}`,
       value: url,
     })),
-    { label: t('aiCenter.providers.adapter', 'Protocol Adapter'), value: validation?.resolved_protocol_adapter_id ?? draft.protocol_adapter_id ?? t('aiCenter.wizard.detectedOnValidation', 'Detected during validation') },
+    { label: t('aiCenter.providers.adapter', 'Protocol adapter'), value: validation?.resolved_protocol_adapter_id ?? draft.protocol_adapter_id ?? t('aiCenter.wizard.detectedOnValidation', 'Detected during validation') },
     ...(['region', 'workspace', 'account', 'policy_region'] as const)
       .filter((name) => Boolean(draft[name]) && draft[name] !== 'unknown')
       .map((name) => ({
@@ -41,7 +41,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
       label: t('aiCenter.providers.connection', 'Connection'),
       value: (
         <span className="inline-flex items-center gap-1">
-          <Check size={14} style={{ color: 'var(--cp-success)' }} />
+          <Check size={14} style={{ color: 'var(--aic-ink-ok)' }} />
           {t('aiCenter.providers.connected', 'Connected')}
         </span>
       ),
@@ -70,7 +70,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
     <div className="max-w-lg">
       <div
         className="rounded-xl p-4"
-        style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}
+        style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}
       >
         <div className="flex flex-col gap-3">
           {rows.map((row) => (
@@ -84,7 +84,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
             </div>
           ))}
 
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 items-center text-sm pt-2" style={{ borderTop: '1px solid var(--cp-border)' }}>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 items-center text-sm pt-2" style={{ borderTop: '1px solid var(--aic-line)' }}>
             <span className="min-w-0 truncate" style={{ color: 'var(--cp-muted)' }}>
               {t('aiCenter.wizard.autoSync', 'Auto-sync model list')}
             </span>
@@ -93,7 +93,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
               onClick={() => onToggleAutoSync(!draft.auto_sync_models)}
               className="relative h-6 w-11 rounded-full transition-colors"
               style={{
-                background: draft.auto_sync_models ? 'var(--cp-accent)' : 'var(--cp-border)',
+                background: draft.auto_sync_models ? 'var(--cp-accent)' : 'var(--aic-line)',
               }}
             >
               <span

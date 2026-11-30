@@ -110,7 +110,7 @@ test('usage detail separates input and output, shows USD with credit and opens t
   const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Task / Session' }) })
   await expect(table.getByRole('columnheader').first()).toHaveAccessibleName('Status')
   await expect(table.getByRole('columnheader', { name: /Tokens.*Input \| Output/ })).toBeVisible()
-  await expect(table.getByRole('columnheader', { name: /^(API Type|Cost)$/i })).toHaveCount(0)
+  await expect(table.getByRole('columnheader', { name: /^(API type|Cost)$/i })).toHaveCount(0)
 
   const usd = table.getByRole('row').filter({ hasText: 'usd-model' })
   const eur = table.getByRole('row').filter({ hasText: 'eur-model' })

@@ -142,35 +142,35 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
 
   const statusIcon = (status: CheckItem['status']) => {
     switch (status) {
-      case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--cp-border)' }} />
+      case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--aic-line)' }} />
       case 'checking': return <Loader2 size={16} className="animate-spin" style={{ color: 'var(--cp-accent)' }} />
-      case 'ok': return <Check size={16} style={{ color: 'var(--cp-success)' }} />
-      case 'warning': return <AlertTriangle size={16} style={{ color: 'var(--cp-warning)' }} />
-      case 'error': return <X size={16} style={{ color: 'var(--cp-danger)' }} />
+      case 'ok': return <Check size={16} style={{ color: 'var(--aic-ink-ok)' }} />
+      case 'warning': return <AlertTriangle size={16} style={{ color: 'var(--aic-ink-warn)' }} />
+      case 'error': return <X size={16} style={{ color: 'var(--aic-ink-error)' }} />
     }
   }
 
   return (
     <div className="flex flex-col gap-4 max-w-lg">
       {zoneHint && (
-        <div role="alert" data-testid="zone-aicc-hint" data-kind={zoneHint} className="rounded-lg px-3 py-2 text-sm" style={{ background: 'color-mix(in oklch, var(--cp-danger), transparent 90%)', color: 'var(--cp-text)', border: '1px solid color-mix(in oklch, var(--cp-danger), transparent 60%)' }}>
+        <div role="alert" data-testid="zone-aicc-hint" data-kind={zoneHint} className="aic-notice" data-tone="error">
           {zoneHintText(zoneHint)}
         </div>
       )}
       {readiness && (
-        <div className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--cp-border)' }}>
+        <div className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--aic-line)' }}>
           <p>{t('aiCenter.wizard.recognizedModels', 'Recognized models')}: {readiness.models_recognized?.length ?? 0}</p>
           <p>{t('aiCenter.wizard.coveredUsecases', 'Usecases with a model after adding it')}: {readiness.usecase_coverage?.filter((change) => change.after_coverage === 'covered').length ?? 0}</p>
           <p>{t('aiCenter.wizard.unmappedPresets', 'Presets without channel mapping')}: {readiness.unavailable_presets?.length ?? 0}</p>
           <p>{t('aiCenter.wizard.unknownModels', 'Models needing an identity mapping')}: {readiness.unmatched_models?.length ?? 0}</p>
           {(readiness.filtered_capabilities?.length ?? 0) > 0 && (
-            <details className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--cp-border)' }}>
-              <summary className="cursor-pointer" style={{ color: 'var(--cp-warning)' }}>
+            <details className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--aic-line)' }}>
+              <summary className="cursor-pointer" style={{ color: 'var(--aic-ink-warn)' }}>
                 {t('aiCenter.providers.filteredCapabilities', 'Unsupported capabilities filtered out')}: {readiness.filtered_capabilities?.length}
               </summary>
               <div className="mt-2 max-h-64 overflow-auto">
                 {readiness.filtered_capabilities?.map((item, index) => (
-                  <div key={index} className="border-t py-2 break-words" style={{ borderColor: 'var(--cp-border)' }}>
+                  <div key={index} className="border-t py-2 break-words" style={{ borderColor: 'var(--aic-line)' }}>
                     <p className="font-mono">{item.provider_model_id} · {item.api_type}</p>
                     <p className="font-mono">{item.protocol_adapter_id}{item.operation_id ? ` · ${item.operation_id}` : ''}</p>
                     <p>{item.reason === 'unregistered_binding'
@@ -183,7 +183,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
               </div>
             </details>
           )}
-          {(readiness.warnings ?? []).map((warning) => <p key={warning} style={{ color: 'var(--cp-warning)' }}>{warning}</p>)}
+          {(readiness.warnings ?? []).map((warning) => <p key={warning} style={{ color: 'var(--aic-ink-warn)' }}>{warning}</p>)}
           <p>{t('aiCenter.wizard.readinessScope', 'These checks validate configuration only. Access policies and a real model call are required to confirm conversation readiness.')}</p>
         </div>
       )}
@@ -198,7 +198,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
               {check.label}
             </span>
             {check.detail && (
-              <span className="text-xs leading-5" style={{ color: 'var(--cp-danger)' }}>
+              <span className="text-xs leading-5" style={{ color: 'var(--aic-ink-error)' }}>
                 {check.detail}
               </span>
             )}
@@ -209,7 +209,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
       {models.length > 0 && (
         <div
           className="rounded-lg p-3 mt-2 max-h-48 overflow-y-auto"
-          style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
+          style={{ background: 'var(--cp-bg)', border: '1px solid var(--aic-line)' }}
         >
           <div className="text-xs font-medium mb-2" style={{ color: 'var(--cp-muted)' }}>
             {t('aiCenter.providers.models', 'Models')}

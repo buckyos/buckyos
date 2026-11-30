@@ -149,7 +149,7 @@ test('all API forms import and submit canonical parameters without losing extens
     const params = { ...sample(api), session_id: 'session-keep' }
     await page.getByRole('textbox', { name: 'Request JSON to import' }).fill(JSON.stringify({ method: PLAYGROUND_APIS[api].method, params }))
     await page.getByRole('button', { name: 'Extract parameters', exact: true }).click()
-    await expect(page.getByRole('combobox', { name: 'API Type', exact: true })).toHaveValue(api)
+    await expect(page.getByRole('combobox', { name: 'API type', exact: true })).toHaveValue(api)
     await page.getByRole('button', { name: 'Run request', exact: true }).click()
     await expect(page.getByRole('region', { name: 'Call result' })).toContainText('Succeeded')
     const submitted = await page.evaluate(() => (globalThis as unknown as { playgroundLastRequest: unknown }).playgroundLastRequest)
@@ -187,7 +187,7 @@ test('internet search checkbox submits explicit opt-in and round-trips imported 
   await page.getByRole('textbox', { name: 'Request JSON to import' }).fill(JSON.stringify({ method: 'chat.completions.create', params: { ...sample('llm'), web_search: true } }))
   await page.getByRole('button', { name: 'Extract parameters', exact: true }).click()
   await expect(search).toBeChecked()
-  await page.getByRole('combobox', { name: 'API Type', exact: true }).selectOption('decision')
+  await page.getByRole('combobox', { name: 'API type', exact: true }).selectOption('decision')
   await expect(search).toHaveCount(0)
 })
 
@@ -221,7 +221,7 @@ test('guided chat, validation, navigation persistence and full result details', 
 test('URL, data URL and file input, plus invalid import leaves the form intact', async ({ page }) => {
   await serviceFixture(page)
   await openPlayground(page)
-  await page.getByRole('combobox', { name: 'API Type', exact: true }).selectOption('image.inpaint')
+  await page.getByRole('combobox', { name: 'API type', exact: true }).selectOption('image.inpaint')
   await page.getByRole('combobox', { name: 'Exact model', exact: true }).selectOption('image.inpaint@test-provider')
   await page.getByRole('textbox', { name: 'image URL', exact: true }).fill('https://example.com/photo.png')
   await page.getByRole('combobox', { name: 'mask Input mode', exact: true }).selectOption('base64')
@@ -320,7 +320,7 @@ test('file completion preserves recent edits and cannot overwrite another API fo
   await serviceFixture(page)
   await openPlayground(page)
   await page.evaluate(() => { (globalThis as unknown as { deferResourceImport: boolean }).deferResourceImport = true })
-  await page.getByRole('combobox', { name: 'API Type', exact: true }).selectOption('image.inpaint')
+  await page.getByRole('combobox', { name: 'API type', exact: true }).selectOption('image.inpaint')
   await page.getByRole('combobox', { name: 'image Input mode', exact: true }).selectOption('file')
   const file = { name: 'image.png', mimeType: 'image/png', buffer: Buffer.from('image') }
   await page.getByLabel('image Choose file', { exact: true }).setInputFiles(file)
@@ -331,7 +331,7 @@ test('file completion preserves recent edits and cannot overwrite another API fo
   await expect(page.getByRole('textbox', { name: 'prompt', exact: true })).toHaveValue('Latest prompt')
   await page.getByLabel('image Choose file', { exact: true }).setInputFiles({ ...file, name: 'next.png' })
   await expect(page.getByText('Importing file…', { exact: false })).toBeVisible()
-  await page.getByRole('combobox', { name: 'API Type', exact: true }).selectOption('audio.tts')
+  await page.getByRole('combobox', { name: 'API type', exact: true }).selectOption('audio.tts')
   await page.getByRole('textbox', { name: 'text', exact: true }).fill('Keep this text')
   await page.evaluate(() => (globalThis as unknown as { resumeFileRead: () => void }).resumeFileRead())
   await page.getByText('Request preview', { exact: true }).click()

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '../../../../i18n/provider'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
 import { usePolicyApi } from '../../hooks/use-policy-api'
-import { buttonStyle } from '../policy/policy-labels'
 
 /** Models of the inventory without any AI Credit price (§3.3): users who pay cannot use them; administrators only. */
 export function UnpricedModelsNotice({ onOpenPrices }: { onOpenPrices?: () => void }) {
@@ -18,9 +17,9 @@ export function UnpricedModelsNotice({ onOpenPrices }: { onOpenPrices?: () => vo
   }, [api, isAdmin])
   if (!isAdmin || count === 0) return null
   return (
-    <div data-testid="models-unpriced" className="flex flex-col gap-2 rounded-xl px-4 py-3 text-sm md:flex-row md:items-center" style={{ background: 'color-mix(in srgb, var(--cp-warning) 10%, var(--cp-surface))', border: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}>
-      <span>{t('aiCenter.prices.unpricedNotice', '{{count}} models in the model list have no price: users who pay (coefficient not 0) cannot use them.', { count })}</span>
-      {onOpenPrices && <button type="button" onClick={onOpenPrices} className="min-h-9 shrink-0 whitespace-nowrap rounded-lg px-3 text-sm md:ml-auto" style={buttonStyle.secondary}>{t('aiCenter.prices.open', 'Open the price list')}</button>}
+    <div data-testid="models-unpriced" className="aic-notice flex-col !items-start md:flex-row md:!items-center" data-tone="warning">
+      <span>{t('aiCenter.prices.unpricedNotice', 'Models without a price: {{count}}. Users who pay (coefficient not 0) cannot use them.', { count })}</span>
+      {onOpenPrices && <button type="button" onClick={onOpenPrices} className="aic-btn shrink-0 md:ml-auto">{t('aiCenter.prices.open', 'Open the price list')}</button>}
     </div>
   )
 }

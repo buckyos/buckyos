@@ -67,8 +67,8 @@ test('mobile launcher shows AI Center and opens panel content', async ({
 
   await aiCenterButton.tap()
 
-  await expect(page.getByText('AI Features Not Enabled')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Get Started' })).toBeVisible()
+  await expect(page.getByText('AI is not set up yet')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add a Provider' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'App menu' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Minimize' })).toBeVisible()
   await expect(page.getByText('Manage AI providers, models, usage, and routing.')).toBeVisible()

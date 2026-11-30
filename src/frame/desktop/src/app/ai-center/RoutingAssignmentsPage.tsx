@@ -7,7 +7,7 @@ import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { useInvalidateUsecases, useRoutingApi, useRoutingApps, useRoutingGroups } from './hooks/use-routing-api'
 import type { RoutingBindingTarget, RoutingGroup } from './datamodel/usecases'
 import { Modal } from './components/policy/PolicyWidgets'
-import { buttonStyle, errorText, fieldStyle, panelStyle } from './components/policy/policy-labels'
+import { buttonStyle, errorText, fieldStyle } from './components/policy/policy-labels'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import { EmptyState } from './components/shared/EmptyState'
 
@@ -85,7 +85,7 @@ function AssignmentDialog({ assignment, assignments, apps, users, groups, admin,
               </select>
             </label>
             {choices.loading && <p role="status" className="text-xs" style={muted}>{t('common.loading', 'Loading...')}</p>}
-            {Boolean(choices.error) && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--cp-danger)' }}>
+            {Boolean(choices.error) && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--aic-ink-error)' }}>
               <span>{errorText(choices.error)}</span><button type="button" onClick={choices.retry} className="min-h-10 px-2 underline">{t('common.retry', 'Retry')}</button>
             </div>}
             {!choices.loading && !choices.error && !selectable.length && <p className="text-xs" style={muted}>{t('aiCenter.assignments.noEntities', 'No unassigned entities are available in this category.')}</p>}
@@ -100,7 +100,7 @@ function AssignmentDialog({ assignment, assignments, apps, users, groups, admin,
             {groups.map((group) => <option key={group.group_id} value={group.group_id}>{group.name}</option>)}
           </select>
         </label>
-        {error && <p role="alert" className="break-words" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+        {error && <p role="alert" className="break-words" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="min-h-11 rounded-lg px-4" style={buttonStyle.secondary}>{t('common.cancel', 'Cancel')}</button>
           <button type="submit" data-testid="routing-assignment-save" disabled={!valid || busy} className="min-h-11 rounded-lg px-4 font-medium disabled:opacity-50" style={buttonStyle.primary}>{t('common.save', 'Save')}</button>
@@ -159,43 +159,43 @@ export function RoutingAssignmentsPage({ onManageRoutes }: { onManageRoutes?: ()
     <section className="flex min-w-0 flex-col gap-4" style={{ color: 'var(--cp-text)' }} data-testid="routing-assignments-page">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-64">
-          <h1 className="text-xl font-semibold">{t('aiCenter.nav.routingAssignments', 'Routing assignments')}</h1>
-          <p className="mt-1 max-w-3xl text-sm leading-6" style={muted}>{t('aiCenter.assignments.intro', 'User assignments provide defaults. Personal choices can override them, followed by routing groups for your Apps and sessions.')}</p>
+          <h1 className="aic-page-title">{t('aiCenter.nav.routingAssignments', 'Routing assignments')}</h1>
+          <p className="aic-page-desc">{t('aiCenter.assignments.intro', 'User assignments provide defaults. Personal choices can override them, followed by routing groups for your Apps and sessions.')}</p>
         </div>
-        {groups.length > 0 && admin !== null && <button type="button" data-testid="routing-assignment-add" onClick={() => setEditing('new')} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-sm font-medium" style={buttonStyle.primary}>
-          <Plus size={16} />{t('aiCenter.assignments.add', 'Assign a routing group')}
+        {groups.length > 0 && admin !== null && <button type="button" data-testid="routing-assignment-add" onClick={() => setEditing('new')} className="aic-btn aic-btn-primary">
+          <Plus size={16} strokeWidth={1.5} />{t('aiCenter.assignments.add', 'Assign a routing group')}
         </button>}
       </header>
-      {routing.error && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg p-3 text-sm" style={{ ...panelStyle, color: 'var(--cp-danger)' }}>
+      {routing.error && <div role="alert" className="aic-notice justify-between" data-tone="error">
         <span className="break-words">{errorText(routing.error)}</span><button type="button" className="underline" onClick={() => void routing.mutate()}>{t('common.retry', 'Retry')}</button>
       </div>}
       {!routing.data && !routing.error && <p role="status" className="text-sm" style={muted}>{t('common.loading', 'Loading...')}</p>}
       {routing.data && !assignments.length && (
-        <div style={panelStyle} className="rounded-xl">
-          <EmptyState icon={<Link2 size={28} />} title={t('aiCenter.assignments.empty', 'No routing assignments yet')}
+        <div className="aic-card">
+          <EmptyState icon={<Link2 size={28} strokeWidth={1.5} />} title={t('aiCenter.assignments.empty', 'No routing assignments yet')}
             description={groups.length ? undefined : t('aiCenter.assignments.createFirst', 'Create a group in Routing management to assign it here.')}
             action={!groups.length && onManageRoutes ? { label: t('aiCenter.nav.routingManagement', 'Routing management'), onClick: onManageRoutes } : undefined} />
         </div>
       )}
       {assignments.length > 0 && (
-        <ul className="divide-y rounded-xl" style={panelStyle}>
+        <ul className="aic-card divide-y" style={{ borderColor: 'var(--aic-line)' }}>
           {assignments.map((entry) => (
-            <li key={`${entry.kind}:${entry.id}`} data-testid="routing-assignment-row" data-subject={`${entry.kind}:${entry.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3" style={{ borderColor: 'var(--cp-border)' }}>
+            <li key={`${entry.kind}:${entry.id}`} data-testid="routing-assignment-row" data-subject={`${entry.kind}:${entry.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3" style={{ borderColor: 'var(--aic-line)' }}>
               <div className="min-w-0 flex-1 basis-32">
                 <p className="break-all text-sm font-medium">{entry.label}</p>
                 <p className="break-all text-xs" style={muted}>{entry.kind === 'app' ? t('aiCenter.assignments.yourApp', 'Your App or Agent') : t('aiCenter.policy.user', 'User')}{entry.label !== entry.id && ` · ${entry.id}`}</p>
               </div>
               <span className="min-w-0 flex-1 basis-28 break-all text-sm">{entry.groupName}</span>
               {(entry.kind === 'app' || admin) && <div className="flex flex-wrap gap-2">
-                {groups.length > 0 && <button type="button" data-testid="routing-assignment-edit" onClick={() => setEditing(entry)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-xs" style={buttonStyle.secondary}><Pencil size={14} />{t('aiCenter.quota.edit', 'Edit')}</button>}
-                <button type="button" data-testid="routing-assignment-remove" onClick={() => { setError(''); setRemoving(entry) }} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-xs" style={buttonStyle.danger}><Trash2 size={14} />{t('common.remove', 'Remove')}</button>
+                {groups.length > 0 && <button type="button" data-testid="routing-assignment-edit" onClick={() => setEditing(entry)} className="aic-btn" data-size="sm"><Pencil size={14} strokeWidth={1.5} />{t('aiCenter.quota.edit', 'Edit')}</button>}
+                <button type="button" data-testid="routing-assignment-remove" onClick={() => { setError(''); setRemoving(entry) }} className="aic-btn aic-btn-danger" data-size="sm"><Trash2 size={14} strokeWidth={1.5} />{t('common.remove', 'Remove')}</button>
               </div>}
             </li>
           ))}
         </ul>
       )}
       {routing.data && groups.length === 0 && assignments.length > 0 && onManageRoutes &&
-        <button type="button" onClick={onManageRoutes} className="self-start text-sm underline" style={{ color: 'var(--cp-accent)' }}>{t('aiCenter.assignments.createFirst', 'Create a group in Routing management to assign it here.')}</button>}
+        <button type="button" onClick={onManageRoutes} className="aic-link self-start text-sm">{t('aiCenter.assignments.createFirst', 'Create a group in Routing management to assign it here.')}</button>}
       {editing && <AssignmentDialog assignment={editing === 'new' ? undefined : editing} assignments={assignments}
         apps={{ entries: apps, loading: appList.isLoading, error: appList.error, retry: () => void appList.mutate() }}
         users={{ entries: users, loading: userList.isLoading, error: userList.error, retry: () => void userList.mutate() }}

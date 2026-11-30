@@ -8,7 +8,7 @@ import { isPrivilegedUserType } from '../../api/user_type'
 import { useInvalidateUsecases, useRoutingApi, useRoutingApps, useRoutingGroups } from './hooks/use-routing-api'
 import { UsecaseTableView } from './components/usecases/UsecaseTableView'
 import { Modal, Segmented } from './components/policy/PolicyWidgets'
-import { buttonStyle, errorText, fieldStyle, panelStyle } from './components/policy/policy-labels'
+import { buttonStyle, errorText, fieldStyle } from './components/policy/policy-labels'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import { RoutingPage } from './RoutingPage'
 
@@ -46,7 +46,7 @@ function NameDialog({ title, initial, onSubmit, onClose }: { title: string; init
           <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.groups.name', 'Name')}</span>
           <input autoFocus data-testid="routing-group-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={t('aiCenter.groups.namePlaceholder', 'For example: Writing')} className="min-h-11 rounded-lg px-3" style={fieldStyle} />
         </label>
-        {error && <p role="alert" className="break-words text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+        {error && <p role="alert" className="break-words text-xs" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={onClose} disabled={busy} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('common.cancel', 'Cancel')}</button>
           <button type="submit" data-testid="routing-group-name-save" disabled={!valid || busy} className="min-h-11 rounded-lg px-4 text-sm font-medium disabled:opacity-50" style={buttonStyle.primary}>{t('common.save', 'Save')}</button>
@@ -114,7 +114,7 @@ export function RoutingManagementPage() {
   return (
     <div className="flex min-w-0 flex-col gap-4" style={{ color: 'var(--cp-text)' }}>
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">{t('aiCenter.nav.routingManagement', 'Routing management')}</h2>
+        <h2 className="aic-page-title">{t('aiCenter.nav.routingManagement', 'Routing management')}</h2>
         <Segmented
           testId="routing-mode"
           label={t('aiCenter.manage.mode', 'Routing view')}
@@ -126,16 +126,15 @@ export function RoutingManagementPage() {
           ]}
         />
       </header>
-      <section className="flex flex-col items-start gap-2 rounded-xl p-4" style={panelStyle}>
+      <section className="aic-card flex flex-col items-start gap-3 p-5">
         <div className="flex w-full flex-wrap items-end gap-2">
-          <label className="flex min-w-0 grow flex-col gap-1.5 text-sm font-medium sm:max-w-80">
+          <label className="flex min-w-0 grow flex-col gap-1.5 text-xs sm:max-w-80" style={muted}>
             {t('aiCenter.manage.profile', 'Routing profile')}
             <select
               data-testid="usecase-view-select"
               value={view}
               onChange={(event) => { setProfile(event.target.value); setDeleteError(null) }}
-              className="min-h-11 min-w-0 rounded-lg px-3 text-sm font-normal"
-              style={fieldStyle}
+              className="aic-field min-h-10 min-w-0"
             >
               <option value="self">{t('aiCenter.usecases.view.self', 'Me')}</option>
               {isAdmin && <option value="zone">{t('aiCenter.usecases.view.zone', 'Zone default')}</option>}
@@ -151,16 +150,16 @@ export function RoutingManagementPage() {
               )}
             </select>
           </label>
-          <button type="button" data-testid="routing-group-new" onClick={() => setDialog('create')} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}>
-            <Plus size={16} />{t('aiCenter.groups.new', 'New group')}
+          <button type="button" data-testid="routing-group-new" onClick={() => setDialog('create')} className="aic-btn min-h-10">
+            <Plus size={16} strokeWidth={1.5} />{t('aiCenter.groups.new', 'New group')}
           </button>
           {group && (
             <div className="flex flex-wrap gap-2 sm:ml-auto">
-              <button type="button" onClick={() => setDialog('rename')} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm" style={buttonStyle.secondary}>
-                <Pencil size={14} />{t('aiCenter.groups.rename', 'Rename')}
+              <button type="button" onClick={() => setDialog('rename')} className="aic-btn min-h-10">
+                <Pencil size={14} strokeWidth={1.5} />{t('aiCenter.groups.rename', 'Rename')}
               </button>
-              <button type="button" data-testid="routing-group-delete" onClick={() => { setDeleteError(null); setDialog('delete') }} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm" style={buttonStyle.danger}>
-                <Trash2 size={14} />{t('aiCenter.groups.delete', 'Delete')}
+              <button type="button" data-testid="routing-group-delete" onClick={() => { setDeleteError(null); setDialog('delete') }} className="aic-btn aic-btn-danger min-h-10">
+                <Trash2 size={14} strokeWidth={1.5} />{t('aiCenter.groups.delete', 'Delete')}
               </button>
             </div>
           )}
@@ -168,11 +167,11 @@ export function RoutingManagementPage() {
         <p data-testid="usecase-view-hint" className="text-xs leading-5" style={muted}>
           {hint()}
         </p>
-        {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm" style={{ color: 'var(--cp-danger)' }}>
+        {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm" style={{ color: 'var(--aic-ink-error)' }}>
           <span className="break-words">{errorText(error)}</span>
           <button type="button" className="min-h-10 underline" onClick={() => void mutate()}>{t('common.retry', 'Retry')}</button>
         </div>}
-        {deleteError && <p role="alert" className="break-words text-sm" style={{ color: 'var(--cp-danger)' }}>{deleteError}</p>}
+        {deleteError && <p role="alert" className="break-words text-sm" style={{ color: 'var(--aic-ink-error)' }}>{deleteError}</p>}
       </section>
       {mode === 'cards'
         ? <UsecaseTableView key={view} view={view} groupNames={groupNames} isAdmin={isAdmin} />

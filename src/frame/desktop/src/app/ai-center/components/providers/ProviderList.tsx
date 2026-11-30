@@ -16,7 +16,7 @@ export function ProviderList({ providers, selectedId, onSelect, onAdd, footer }:
   const { t } = useI18n()
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-0.5">
       {providers.map((p) => (
         <ProviderCard
           key={p.config.id}
@@ -28,14 +28,14 @@ export function ProviderList({ providers, selectedId, onSelect, onAdd, footer }:
       <button
         type="button"
         onClick={onAdd}
-        className="mt-2 flex min-h-11 items-center gap-2 rounded-lg px-3 py-2.5 text-sm transition-opacity hover:opacity-70"
-        style={{ color: 'var(--cp-accent)' }}
+        className="mt-1 flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm transition-colors hover:bg-[color:var(--aic-hover)]"
+        style={{ color: 'var(--cp-muted)' }}
       >
-        <Plus size={16} />
+        <Plus size={16} strokeWidth={1.5} />
         {t('aiCenter.providers.addProvider', 'Add Provider')}
       </button>
       {footer && (
-        <div className="mt-2 border-t pt-2" style={{ borderColor: 'var(--cp-border)' }}>
+        <div className="mt-4">
           {footer}
         </div>
       )}

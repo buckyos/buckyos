@@ -16,13 +16,10 @@ export function Sidebar({ currentPage, onNavigate }: SidebarProps) {
 
   return (
     <nav
-      className="flex flex-col w-60 shrink-0 h-full py-3 overflow-y-auto"
-      style={{ borderRight: '1px solid var(--cp-border)' }}
+      className="flex h-full w-60 shrink-0 flex-col gap-0.5 overflow-y-auto px-3 pb-4 pt-4"
+      style={{ borderRight: '1px solid var(--aic-line)', background: 'var(--cp-bg)' }}
     >
-      <div
-        className="px-5 pb-3 mb-1 text-sm font-semibold"
-        style={{ color: 'var(--cp-text)' }}
-      >
+      <div className="mb-3 px-2.5 text-[15px] font-medium leading-5" style={{ color: 'var(--cp-text)' }}>
         {t('aiCenter.title', 'AI Center')}
       </div>
       {items.map((item) => {
@@ -32,15 +29,11 @@ export function Sidebar({ currentPage, onNavigate }: SidebarProps) {
             key={item.key}
             type="button"
             onClick={() => onNavigate(item.key)}
-            className="flex items-center gap-3 px-5 py-2 mx-2 rounded-lg text-sm transition-colors"
-            style={{
-              background: active ? 'var(--cp-surface-2)' : 'transparent',
-              color: active ? 'var(--cp-text)' : 'var(--cp-muted)',
-              borderLeft: active ? '2px solid var(--cp-accent)' : '2px solid transparent',
-            }}
+            aria-current={active ? 'page' : undefined}
+            className="aic-nav-item"
           >
-            <item.icon size={18} />
-            <span>{t(item.labelKey, item.label)}</span>
+            <item.icon size={16} strokeWidth={1.5} className="shrink-0" />
+            <span className="truncate">{t(item.labelKey, item.label)}</span>
           </button>
         )
       })}

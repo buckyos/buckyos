@@ -42,8 +42,8 @@ export function ProviderCreatedPanel({ provider, models, free, kept = 0, keepErr
     }
   }
   return (
-    <div className="flex max-w-lg flex-col gap-4 rounded-xl p-5" data-testid="provider-created" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)' }}>
-      <h3 className="flex items-center gap-2 text-base font-semibold" style={{ color: 'var(--cp-text)' }}><Check size={18} style={{ color: 'var(--cp-success)' }} />{t('aiCenter.policy.wizardCreated', '{{provider}} is added', { provider })}</h3>
+    <div className="flex max-w-lg flex-col gap-4 rounded-xl p-5" data-testid="provider-created" style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}>
+      <h3 className="flex items-center gap-2 text-base font-medium" style={{ color: 'var(--cp-text)' }}><Check size={18} style={{ color: 'var(--aic-ink-ok)' }} />{t('aiCenter.policy.wizardCreated', '{{provider}} is added', { provider })}</h3>
       {unpriced !== null && (
         <p className="text-sm" data-testid="provider-price-coverage" style={{ color: 'var(--cp-text)' }}>
           {models.length === 0
@@ -57,8 +57,8 @@ export function ProviderCreatedPanel({ provider, models, free, kept = 0, keepErr
           : t('aiCenter.policy.wizardUnpricedHint', 'Users who pay (a coefficient other than 0) cannot use models without a price. Price them, or make the Provider free.')}
       </p>
       {kept > 0 && <p className="text-xs" data-testid="provider-kept-models" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.wizard.coverage.kept', 'Usecases that keep their previous model in the Zone default: {{count}}', { count: kept })}</p>}
-      {keepError && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.wizard.coverage.keepFailed', 'Could not keep every previous model: {{error}}. Set them in Routing management.', { error: keepError })}</p>}
-      {error && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+      {keepError && <p className="text-xs" style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.wizard.coverage.keepFailed', 'Could not keep every previous model: {{error}}. Set them in Routing management.', { error: keepError })}</p>}
+      {error && <p className="text-xs" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
         {!isFree && <button type="button" data-testid="provider-make-free" disabled={busy} onClick={() => void makeFree()} className="min-h-11 rounded-lg px-4 text-sm disabled:opacity-50" style={buttonStyle.secondary}>{t('aiCenter.policy.wizardMakeFree', 'Make it free')}</button>}
         {onOpenPrices && <button type="button" onClick={onOpenPrices} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.prices.open', 'Open the price list')}</button>}

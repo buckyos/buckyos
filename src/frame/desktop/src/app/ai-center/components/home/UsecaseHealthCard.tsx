@@ -5,7 +5,8 @@ import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useProviders } from '../../hooks/use-aicc-store'
 import { useUsecaseTable } from '../../hooks/use-routing-api'
 import { FALLBACK_LLM } from '../../datamodel/usecases'
-import { panelStyle, toneColor } from '../policy/policy-labels'
+import type { toneColor } from '../policy/policy-labels'
+import { RouteLine } from '../shared/RouteLine'
 
 const muted = { color: 'var(--cp-muted)' }
 
@@ -13,21 +14,23 @@ function Row({ icon, tone, title, detail, onClick, testId, count, first = false 
   icon: ReactNode
   tone: keyof typeof toneColor
   title: string
-  detail?: string
+  detail?: ReactNode
   onClick: () => void
   testId: string
   count: number
   first?: boolean
 }) {
   return (
-    <button type="button" onClick={onClick} data-testid={testId} data-count={count} className="flex min-h-12 w-full items-center gap-3 px-4 py-2.5 text-left" style={first ? undefined : { borderTop: '1px solid var(--cp-border)' }}>
-      <span className="shrink-0" style={muted}>{icon}</span>
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: toneColor[tone] }} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-sm" style={{ color: 'var(--cp-text)' }}>{title}</span>
-        {detail && <span className="truncate text-xs" style={muted}>{detail}</span>}
+    <button type="button" onClick={onClick} data-testid={testId} data-count={count} className="flex min-h-14 w-full items-center gap-3 px-5 py-3 text-left transition-colors hover:bg-[color:var(--aic-hover)]" style={first ? undefined : { borderTop: '1px solid var(--aic-line)' }}>
+      <span className="flex w-4 shrink-0 justify-center" style={muted}>{icon}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex items-center gap-2 text-sm" style={{ color: 'var(--cp-text)' }}>
+          <span className="aic-dot" data-tone={tone} />
+          {title}
+        </span>
+        {detail && <span className="min-w-0 truncate pl-3.5 text-xs" style={muted}>{detail}</span>}
       </span>
-      <ChevronRight size={16} className="shrink-0" style={muted} />
+      <ChevronRight size={16} strokeWidth={1.5} className="shrink-0" style={muted} />
     </button>
   )
 }
@@ -51,17 +54,17 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
   const switches = (events?.events ?? []).filter((event) => event.kind === 'unavailable_fallback')
   const latest = switches[0]
   const latestText = latest && typeof latest.details.from === 'string' && typeof latest.details.to === 'string'
-    ? t('aiCenter.home.switchLatest', 'Latest: {{from}} → {{to}}', { from: latest.details.from, to: latest.details.to })
+    ? <RouteLine from={latest.details.from} to={latest.details.to} title={t('aiCenter.home.switchLatest', 'Latest: {{from}} → {{to}}', { from: latest.details.from, to: latest.details.to })} />
     : undefined
 
   return (
-    <section className="overflow-hidden rounded-xl" style={panelStyle} aria-label={t('aiCenter.home.usecaseHealth', 'Usecases and Providers')} data-testid="usecase-health">
+    <section className="aic-card overflow-hidden" aria-label={t('aiCenter.home.usecaseHealth', 'Usecases and Providers')} data-testid="usecase-health">
       <div className="flex flex-col">
         <Row
           first
           testId="home-uncovered"
           count={uncovered.length}
-          icon={<ListChecks size={16} />}
+          icon={<ListChecks size={16} strokeWidth={1.5} />}
           tone={!table ? 'muted' : uncovered.length > servedByFallback ? 'error' : uncovered.length > 0 ? 'warning' : 'ok'}
           title={!table
             ? t('aiCenter.home.uncoveredLoading', 'Checking usecases…')
@@ -78,7 +81,7 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
         <Row
           testId="home-faulty"
           count={faulty.length}
-          icon={<Plug size={16} />}
+          icon={<Plug size={16} strokeWidth={1.5} />}
           tone={faulty.length > 0 ? 'warning' : 'ok'}
           title={faulty.length === 0
             ? t('aiCenter.home.faultyNone', 'No Provider is marked faulty')
@@ -89,7 +92,7 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
         <Row
           testId="home-switches"
           count={switches.length}
-          icon={<Shuffle size={16} />}
+          icon={<Shuffle size={16} strokeWidth={1.5} />}
           tone={switches.length > 0 ? 'warning' : 'ok'}
           title={switches.length === 0
             ? t('aiCenter.home.switchesNone', 'No recent switch by an unavailable policy')

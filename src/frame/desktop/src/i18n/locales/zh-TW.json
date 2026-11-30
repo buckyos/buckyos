@@ -1484,7 +1484,7 @@
   "aiCenter.providers.usageOnly": "僅用量",
   "aiCenter.providers.variantCount": "{{count}} 個變體",
   "aiCenter.quota.warningSummary": "{{near}} 項接近上限，{{exhausted}} 項已用盡",
-  "aiCenter.quota.addRule": "新增一條策略",
+  "aiCenter.quota.addRule": "新增規則",
   "aiCenter.quota.coefficient": "價格係數",
   "aiCenter.quota.confirmDelete": "確定刪除「{{name}}」嗎？",
   "aiCenter.quota.create": "新增配額策略",

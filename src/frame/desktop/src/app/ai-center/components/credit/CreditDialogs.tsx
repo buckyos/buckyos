@@ -11,7 +11,7 @@ import {
   type CreditLedgerListResponse,
 } from '../../datamodel/policy'
 import { CreditAmount, ExactModelLabel, Field, Modal, SidePanel, StatusDot } from '../policy/PolicyWidgets'
-import { buttonStyle, errorText, fieldStyle, formatLocal } from '../policy/policy-labels'
+import { errorText, formatLocal } from '../policy/policy-labels'
 
 interface EntryDialogProps {
   api: PolicyApi
@@ -55,41 +55,42 @@ function EntryDialog({ api, account, onClose, onDone, kind }: EntryDialogProps &
     : t('aiCenter.credit.adjustTitle', 'Adjust AI Credit of {{user}}', { user: account.label ?? account.user_id })
   return (
     <Modal title={title} onClose={onClose} busy={busy} testId={kind === 'recharge' ? 'credit-recharge' : 'credit-adjust'}>
-      <div className="mb-4 grid grid-cols-2 gap-3">
+      <div className="aic-inset mb-5 grid grid-cols-2 gap-4 px-4 py-3">
         <Field label={t('aiCenter.credit.balance', 'AI Credit balance')}><CreditAmount value={result?.account.balance ?? account.balance} strong testId="credit-dialog-balance" /></Field>
-        <Field label={kind === 'recharge' ? t('aiCenter.credit.rechargeId', 'Recharge ID') : t('aiCenter.credit.adjustId', 'Adjustment ID')}><span className="break-all text-xs" data-testid="credit-entry-id" style={{ color: 'var(--cp-muted)' }}>{entryId}</span></Field>
+        <Field label={kind === 'recharge' ? t('aiCenter.credit.rechargeId', 'Recharge ID') : t('aiCenter.credit.adjustId', 'Adjustment ID')}><span className="text-xs" style={{ color: 'var(--cp-muted)' }}><span className="aic-id" data-testid="credit-entry-id">{entryId}</span></span></Field>
       </div>
       {result ? (
-        <p className="mb-2 text-sm" data-testid="credit-entry-done" style={{ color: 'var(--cp-success)' }}>
+        <p className="flex items-center gap-2 text-sm" data-testid="credit-entry-done" style={{ color: 'var(--cp-text)' }}>
+          <span className="aic-dot" data-tone="ok" />
           {result.replayed
             ? t('aiCenter.credit.replayed', 'This had already been applied; nothing was added twice.')
             : kind === 'recharge' ? t('aiCenter.credit.recharged', 'Recharged. The balance is updated.') : t('aiCenter.credit.adjusted', 'Adjusted. The balance is updated.')}
         </p>
       ) : (
-        <div className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1 text-sm">
-            <span style={{ color: 'var(--cp-text)' }}>{kind === 'recharge' ? t('aiCenter.credit.amount', 'AI Credit to add') : t('aiCenter.credit.adjustAmount', 'Change (negative to deduct)')}</span>
-            <input data-testid="credit-amount" value={text} inputMode="decimal" onChange={(event) => setText(event.target.value)} placeholder={kind === 'recharge' ? '100' : '-2.5'} className="min-h-10 rounded-lg px-3" style={{ ...fieldStyle, borderColor: text.trim() && !amount ? 'var(--cp-danger)' : 'var(--cp-border)' }} />
-            {text.trim() && !amount && <span className="text-xs" style={{ color: 'var(--cp-danger)' }}>{kind === 'recharge' ? t('aiCenter.credit.amountInvalid', 'Enter a positive amount with up to six decimals.') : t('aiCenter.credit.adjustInvalid', 'Enter a non-zero amount with up to six decimals.')}</span>}
+        <div className="flex flex-col gap-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="aic-q-label">{kind === 'recharge' ? t('aiCenter.credit.amount', 'AI Credit to add') : t('aiCenter.credit.adjustAmount', 'Change (negative to deduct)')}</span>
+            <input data-testid="credit-amount" value={text} inputMode="decimal" onChange={(event) => setText(event.target.value)} placeholder={kind === 'recharge' ? '100' : '-2.5'} className="aic-field aic-q-touch aic-num w-full" style={text.trim() && !amount ? { borderColor: 'var(--cp-danger)' } : undefined} />
+            {text.trim() && !amount && <span className="aic-ink-error text-xs">{kind === 'recharge' ? t('aiCenter.credit.amountInvalid', 'Enter a positive amount with up to six decimals.') : t('aiCenter.credit.adjustInvalid', 'Enter a non-zero amount with up to six decimals.')}</span>}
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span style={{ color: 'var(--cp-text)' }}>{kind === 'recharge' ? t('aiCenter.credit.note', 'Note (optional)') : t('aiCenter.credit.noteRequired', 'Reason (required)')}</span>
-            <input data-testid="credit-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} className="min-h-10 rounded-lg px-3" style={fieldStyle} />
+          <label className="flex flex-col gap-1.5">
+            <span className="aic-q-label">{kind === 'recharge' ? t('aiCenter.credit.note', 'Note (optional)') : t('aiCenter.credit.noteRequired', 'Reason (required)')}</span>
+            <input data-testid="credit-note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} className="aic-field aic-q-touch w-full" />
           </label>
           {after && (
-            <p className="text-xs" data-testid="credit-after" style={{ color: 'var(--cp-muted)' }}>
+            <p className="text-[13px]" data-testid="credit-after" style={{ color: 'var(--cp-muted)' }}>
               {t('aiCenter.credit.balanceAfter', 'Balance after')} <CreditAmount value={after} />
             </p>
           )}
         </div>
       )}
-      {error && <p className="mt-3 text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
-      <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <button type="button" onClick={onClose} disabled={busy} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>
+      {error && <p className="aic-ink-error mt-3 text-xs">{error}</p>}
+      <div className="mt-6 flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+        <button type="button" onClick={onClose} disabled={busy} className={`aic-btn aic-q-touch ${result ? '' : 'aic-btn-ghost'}`}>
           {result ? t('common.close', 'Close') : t('common.cancel', 'Cancel')}
         </button>
         {!result && (
-          <button type="button" data-testid="credit-submit" disabled={busy || !canSubmit} onClick={() => void submit()} className="min-h-11 rounded-lg px-4 text-sm font-medium disabled:opacity-50" style={buttonStyle.primary}>
+          <button type="button" data-testid="credit-submit" disabled={busy || !canSubmit} onClick={() => void submit()} className="aic-btn aic-btn-primary aic-q-touch">
             {busy
               ? t('aiCenter.credit.applying', 'Applying…')
               : error
@@ -114,16 +115,16 @@ function LedgerRow({ item }: { item: CreditLedgerItem }) {
   const { t, locale } = useI18n()
   if (item.type === 'entry') {
     return (
-      <div data-testid="ledger-item" data-type={item.kind} className="flex flex-col gap-0.5 py-2 text-xs" style={{ borderTop: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">{item.kind === 'recharge' ? t('aiCenter.credit.kind.recharge', 'Recharge') : t('aiCenter.credit.kind.adjust', 'Adjustment')}</span>
+      <div data-testid="ledger-item" data-type={item.kind} className="flex flex-col gap-0.5 py-3" style={{ borderTop: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}>
+        <div className="flex items-center gap-3 text-[13px] leading-5">
+          <span className="min-w-0 font-medium">{item.kind === 'recharge' ? t('aiCenter.credit.kind.recharge', 'Recharge') : t('aiCenter.credit.kind.adjust', 'Adjustment')}</span>
           <span className="ml-auto font-medium"><CreditAmount value={item.amount.startsWith('-') ? item.amount : `+${item.amount}`} /></span>
         </div>
-        <div className="flex flex-wrap gap-x-3" style={{ color: 'var(--cp-muted)' }}>
-          <span>{formatLocal(item.created_at_ms, locale)}</span>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs" style={{ color: 'var(--cp-muted)' }}>
+          <span className="aic-num">{formatLocal(item.created_at_ms, locale)}</span>
           <span>{item.operator}</span>
-          <span>{t('aiCenter.credit.balanceAfter', 'Balance after')} <CreditAmount value={item.balance_after} /></span>
-          {item.note && <span className="break-all">{item.note}</span>}
+          <span>{t('aiCenter.credit.balanceAfter', 'Balance after')} <span style={{ color: 'var(--cp-text)' }}><CreditAmount value={item.balance_after} /></span></span>
+          {item.note && <span className="[overflow-wrap:anywhere]">{item.note}</span>}
         </div>
       </div>
     )
@@ -135,15 +136,15 @@ function LedgerRow({ item }: { item: CreditLedgerItem }) {
     unknown_usage: t('aiCenter.credit.status.unknown', 'Outcome unknown, nothing charged yet'),
   }[item.status]
   return (
-    <div data-testid="ledger-item" data-type="charge" data-status={item.status} className="flex flex-col gap-0.5 py-2 text-xs" style={{ borderTop: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 font-medium"><ExactModelLabel exactModel={item.exact_model} /></span>
+    <div data-testid="ledger-item" data-type="charge" data-status={item.status} className="flex flex-col gap-0.5 py-3" style={{ borderTop: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}>
+      <div className="flex items-center gap-3 text-[13px] leading-5">
+        <span className="min-w-0"><ExactModelLabel exactModel={item.exact_model} /></span>
         <span className="ml-auto font-medium"><CreditAmount value={item.amount === '0' ? '0' : `-${item.amount}`} /></span>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1" style={{ color: 'var(--cp-muted)' }}>
-        <span>{formatLocal(item.settled_at_ms, locale)}</span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs" style={{ color: 'var(--cp-muted)' }}>
+        <span className="aic-num">{formatLocal(item.settled_at_ms, locale)}</span>
         {item.app_id && <span>{item.app_id}</span>}
-        <span>{t('aiCenter.credit.tokens', '{{count}} tokens', { count: item.tokens.toLocaleString(locale) })}</span>
+        <span className="aic-num">{t('aiCenter.credit.tokens', 'Tokens: {{count}}', { count: item.tokens.toLocaleString(locale) })}</span>
         <StatusDot tone={item.status === 'charged' ? 'ok' : item.status === 'free' ? 'muted' : 'warning'} label={statusLabel} />
       </div>
     </div>
@@ -183,12 +184,12 @@ export function LedgerList({ api, userId, generation = 0 }: { api: PolicyApi; us
   const items = [...(current?.items ?? []), ...more]
   return (
     <div className="flex flex-col" data-testid="credit-ledger">
-      {error && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
-      {!current && !error && <p role="status" className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</p>}
-      {current && items.length === 0 && <p className="py-4 text-center text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.credit.ledgerEmpty', 'No recharge or charge yet.')}</p>}
+      {error && <p className="aic-ink-error text-xs">{error}</p>}
+      {!current && !error && <p role="status" className="py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</p>}
+      {current && items.length === 0 && <p className="py-6 text-center text-[13px]" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.credit.ledgerEmpty', 'No recharge or charge yet.')}</p>}
       {items.map((item) => <LedgerRow key={item.type === 'entry' ? item.entry_id : item.attempt_id} item={item} />)}
       {cursor && (
-        <button type="button" disabled={loading} onClick={() => void loadMore()} className="mt-2 min-h-10 rounded-lg text-sm disabled:opacity-50" style={buttonStyle.secondary}>
+        <button type="button" disabled={loading} onClick={() => void loadMore()} className="aic-btn aic-q-touch mt-2 w-full">
           {loading ? t('common.loading', 'Loading...') : t('common.loadMore', 'Load more')}
         </button>
       )}
@@ -202,10 +203,13 @@ export function LedgerPanel({ api, account, onClose, onRecharge, onAdjust, gener
     <SidePanel title={t('aiCenter.credit.ledgerTitle', 'AI Credit of {{user}}', { user: account.label ?? account.user_id })} onClose={onClose} testId="credit-ledger-panel">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-end gap-4">
-          <Field label={t('aiCenter.credit.balance', 'AI Credit balance')}><span className="text-2xl"><CreditAmount value={account.balance} strong /></span></Field>
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="aic-label">{t('aiCenter.credit.balance', 'AI Credit balance')}</span>
+            <span className="text-2xl font-medium leading-8"><CreditAmount value={account.balance} /></span>
+          </div>
           <div className="ml-auto flex gap-2">
-            {onAdjust && <button type="button" onClick={onAdjust} className="min-h-10 rounded-lg px-3 text-sm" style={buttonStyle.secondary}>{t('aiCenter.credit.adjust', 'Adjust')}</button>}
-            {onRecharge && <button type="button" onClick={onRecharge} className="min-h-10 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}>{t('aiCenter.credit.recharge', 'Recharge')}</button>}
+            {onAdjust && <button type="button" onClick={onAdjust} className="aic-btn aic-q-touch">{t('aiCenter.credit.adjust', 'Adjust')}</button>}
+            {onRecharge && <button type="button" onClick={onRecharge} className="aic-btn aic-btn-primary aic-q-touch">{t('aiCenter.credit.recharge', 'Recharge')}</button>}
           </div>
         </div>
         <LedgerList api={api} userId={account.user_id} generation={generation} />

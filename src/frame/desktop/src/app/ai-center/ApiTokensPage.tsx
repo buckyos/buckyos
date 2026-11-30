@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { KeyRound, Plus, RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import { useMediaQuery } from '@mui/material'
 import { buckyos } from 'buckyos'
 import { useI18n } from '../../i18n/provider'
@@ -9,7 +9,7 @@ import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { useMyEffective, usePolicyApi } from './hooks/use-policy-api'
 import { apiTokenBaseUrls, eligibleForAssignment, tokenSubject, type PolicyDefinition, type ApiTokenCreateResponse, type ApiTokenState, type ApiTokenView } from './datamodel/policy'
 import { CreditAmount, Modal, StatusDot } from './components/policy/PolicyWidgets'
-import { buttonStyle, errorText, fieldStyle, formatLocal, panelStyle } from './components/policy/policy-labels'
+import { errorText, formatLocal } from './components/policy/policy-labels'
 import { ConfirmDialog } from './components/shared/ConfirmDialog'
 import { CopyValue } from './components/shared/CopyValue'
 import type { PolicyIntent } from './PoliciesPage'
@@ -50,8 +50,8 @@ function BaseUrls() {
   const { t } = useI18n()
   const urls = apiTokenBaseUrls(zoneOrigin())
   return (
-    <section className="flex flex-col gap-3 rounded-xl p-4" style={panelStyle} data-testid="api-token-base-urls">
-      <CopyValue testId="api-token-url-openai" label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI compatible software')} value={urls.openai} />
+    <section className="aic-card flex flex-col gap-4 p-4 md:p-5" data-testid="api-token-base-urls">
+      <CopyValue testId="api-token-url-openai" label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI-compatible software')} value={urls.openai} />
       <CopyValue testId="api-token-url-aicc" label={t('aiCenter.tokens.urlAicc', 'Endpoint for another BuckyOS AICC')} value={urls.aicc} />
       <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
         {t('aiCenter.tokens.urlHint', 'Send the key as a Bearer token. Requests name an exact model (model@provider) and are answered in one piece: streaming is not supported.')}
@@ -110,30 +110,30 @@ function CreateTokenDialog({ api, group, policies, isAdmin, onOpenPolicies, onCl
 
   return (
     <Modal title={group ? t('aiCenter.quota.issueToken', 'Issue an API Token') : t('aiCenter.tokens.newOwn', 'New API Token')} onClose={onClose} testId="api-token-create" busy={busy}>
-      <div className="flex flex-col gap-3">
-        <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+      <div className="flex flex-col gap-4">
+        <p className="text-[13px]" style={{ color: 'var(--cp-muted)' }}>
           {group
             ? t('aiCenter.quota.independentHint', 'This token uses the selected quota policy and pays from its own AI Credit balance.')
             : t('aiCenter.quota.ownHint', 'This token uses your AI Credit. Its quota policy applies within your own access permissions.')}
         </p>
-        <label className="flex flex-col gap-1 text-sm">
-          <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.name', 'Name')}</span>
-          <input data-testid="api-token-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={group ? t('aiCenter.tokens.namePlaceholderGroup', 'Who it is for, such as zone-a') : t('aiCenter.tokens.namePlaceholder', 'What it is for, such as my scripts')} className="min-h-10 rounded-lg px-3" style={fieldStyle} />
+        <label className="flex flex-col gap-1.5">
+          <span className="aic-q-label">{t('aiCenter.tokens.name', 'Name')}</span>
+          <input data-testid="api-token-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={group ? t('aiCenter.tokens.namePlaceholderGroup', 'Who it is for, such as zone-a') : t('aiCenter.tokens.namePlaceholder', 'What it is for, such as my scripts')} className="aic-field aic-q-touch w-full" />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</span>
-          <select data-testid="api-token-policy-select" value={policyId} onChange={(event) => setPolicyId(event.target.value)} className="min-h-10 rounded-lg px-3" style={fieldStyle}>
+        <label className="flex flex-col gap-1.5">
+          <span className="aic-q-label">{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</span>
+          <select data-testid="api-token-policy-select" value={policyId} onChange={(event) => setPolicyId(event.target.value)} className="aic-field aic-q-touch w-full">
             <option value="">{t('aiCenter.quota.choosePolicy', 'Select a policy')}</option>
             {available.map((policy) => <option key={policy.policy_id} value={policy.policy_id}>{policy.name}</option>)}
           </select>
         </label>
         {!available.length && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
           {t('aiCenter.quota.noTokenPolicies', 'Create an eligible quota policy before issuing this token.')}
-          {' '}<button type="button" style={{ color: 'var(--cp-accent)' }} onClick={onOpenPolicies}>{t('aiCenter.quota.tabPolicies', 'Policy list')}</button>
+          {' '}<button type="button" className="aic-link" onClick={onOpenPolicies}>{t('aiCenter.quota.tabPolicies', 'Policy list')}</button>
         </p>}
-        <label className="flex flex-col gap-1 text-sm">
-          <span style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.expires', 'Expires')}</span>
-          <select data-testid="api-token-expiry" value={expiry} onChange={(event) => setExpiry(event.target.value)} className="min-h-10 rounded-lg px-3" style={fieldStyle}>
+        <label className="flex flex-col gap-1.5">
+          <span className="aic-q-label">{t('aiCenter.tokens.expires', 'Expires')}</span>
+          <select data-testid="api-token-expiry" value={expiry} onChange={(event) => setExpiry(event.target.value)} className="aic-field aic-q-touch w-full">
             <option value="never">{t('aiCenter.tokens.expiry.never', 'Never')}</option>
             <option value="30">{t('aiCenter.tokens.expiry.days', 'In {{count}} days', { count: 30 })}</option>
             <option value="90">{t('aiCenter.tokens.expiry.days', 'In {{count}} days', { count: 90 })}</option>
@@ -142,13 +142,13 @@ function CreateTokenDialog({ api, group, policies, isAdmin, onOpenPolicies, onCl
           </select>
         </label>
         {expiry === 'date' && (
-          <input type="date" data-testid="api-token-expiry-date" aria-label={t('aiCenter.tokens.expiry.date', 'On a date')} value={date} onChange={(event) => setDate(event.target.value)} className="min-h-10 rounded-lg px-3 text-sm" style={fieldStyle} />
+          <input type="date" data-testid="api-token-expiry-date" aria-label={t('aiCenter.tokens.expiry.date', 'On a date')} value={date} onChange={(event) => setDate(event.target.value)} className="aic-field aic-q-touch w-full" />
         )}
-        {error && <p className="text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+        {error && <p className="aic-ink-error text-xs">{error}</p>}
       </div>
-      <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <button type="button" disabled={busy} onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('common.cancel', 'Cancel')}</button>
-        <button type="button" data-testid="api-token-create-submit" disabled={!valid || busy} onClick={() => void submit()} className="min-h-11 rounded-lg px-4 text-sm font-medium disabled:opacity-50" style={buttonStyle.primary}>
+      <div className="mt-6 flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+        <button type="button" disabled={busy} onClick={onClose} className="aic-btn aic-btn-ghost aic-q-touch">{t('common.cancel', 'Cancel')}</button>
+        <button type="button" data-testid="api-token-create-submit" disabled={!valid || busy} onClick={() => void submit()} className="aic-btn aic-btn-primary aic-q-touch">
           {busy ? t('aiCenter.tokens.creating', 'Creating…') : t('aiCenter.tokens.create', 'Create token')}
         </button>
       </div>
@@ -168,19 +168,19 @@ function KeyDialog({ created, onClose, onSetPolicy, onOpenCredit }: {
   const group = created.token.kind === 'group'
   return (
     <Modal title={t('aiCenter.tokens.keyTitle', 'Copy the key of {{name}}', { name: created.token.name })} onClose={onClose} testId="api-token-key-dialog">
-      <div className="flex flex-col gap-3">
-        <p className="rounded-lg px-3 py-2 text-xs" data-testid="api-token-key-warning" style={{ background: 'color-mix(in srgb, var(--cp-warning) 12%, var(--cp-surface))', color: 'var(--cp-text)' }}>
+      <div className="flex flex-col gap-4">
+        <p className="aic-notice" data-tone="warning" data-testid="api-token-key-warning">
           {t('aiCenter.tokens.keyOnce', 'This is the only time the key is shown. Copy it now and keep it somewhere safe; if it is lost, revoke the token and create a new one.')}
         </p>
         <CopyValue testId="api-token-key" label={t('aiCenter.tokens.key', 'API key')} value={created.api_key} />
-        <CopyValue label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI compatible software')} value={urls.openai} />
+        <CopyValue label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI-compatible software')} value={urls.openai} />
         <CopyValue label={t('aiCenter.tokens.urlAicc', 'Endpoint for another BuckyOS AICC')} value={urls.aicc} />
         {group && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.rechargeHint', 'Recharge this token on the AI Credit page to use priced models.')}</p>}
       </div>
-      <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-        {group && <button type="button" onClick={onOpenCredit} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.tokens.openCredit', 'Recharge')}</button>}
-        <button type="button" data-testid="api-token-key-policy" onClick={onSetPolicy} className="min-h-11 rounded-lg px-4 text-sm" style={buttonStyle.secondary}>{t('aiCenter.quota.viewAssignment', 'View policy assignment')}</button>
-        <button type="button" data-testid="api-token-key-done" onClick={onClose} className="min-h-11 rounded-lg px-4 text-sm font-medium" style={buttonStyle.primary}>{t('aiCenter.tokens.keySaved', 'I have saved the key')}</button>
+      <div className="mt-6 flex flex-col-reverse gap-2 md:flex-row md:flex-wrap md:justify-end">
+        {group && <button type="button" onClick={onOpenCredit} className="aic-btn aic-q-touch">{t('aiCenter.tokens.openCredit', 'Recharge')}</button>}
+        <button type="button" data-testid="api-token-key-policy" onClick={onSetPolicy} className="aic-btn aic-q-touch">{t('aiCenter.quota.viewAssignment', 'View policy assignment')}</button>
+        <button type="button" data-testid="api-token-key-done" onClick={onClose} className="aic-btn aic-btn-primary aic-q-touch">{t('aiCenter.tokens.keySaved', 'I have saved the key')}</button>
       </div>
     </Modal>
   )
@@ -206,63 +206,59 @@ function TokenList({ tokens, policies, showOwner, onPolicy, onRevoke }: {
     : <span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.chargedTo', 'Charged to {{user}}', { user: token.owner_user_id ?? '' })}</span>
   const actions = (token: ApiTokenView) => (
     <div className="flex justify-end gap-2">
-      {token.state !== 'revoked' && <button type="button" data-testid="api-token-policy" onClick={() => onPolicy(token)} className="min-h-9 rounded-lg px-3 text-xs" style={buttonStyle.secondary}>{t('aiCenter.tokens.policy', 'Policy')}</button>}
-      {token.state !== 'revoked' && <button type="button" data-testid="api-token-revoke" onClick={() => onRevoke(token)} className="min-h-9 rounded-lg px-3 text-xs" style={buttonStyle.danger}>{t('aiCenter.tokens.revoke', 'Revoke')}</button>}
+      {token.state !== 'revoked' && <button type="button" data-testid="api-token-policy" onClick={() => onPolicy(token)} className="aic-btn aic-q-touch max-md:!flex-1" data-size="sm">{t('aiCenter.tokens.policy', 'Policy')}</button>}
+      {token.state !== 'revoked' && <button type="button" data-testid="api-token-revoke" onClick={() => onRevoke(token)} className="aic-btn aic-btn-danger aic-q-touch max-md:!flex-1" data-size="sm">{t('aiCenter.tokens.revoke', 'Revoke')}</button>}
     </div>
   )
-  if (tokens.length === 0) return <p className="px-1 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.empty', 'No token yet.')}</p>
+  if (tokens.length === 0) return <p className="aic-q-empty">{t('aiCenter.tokens.empty', 'No tokens yet.')}</p>
   if (isMobile) {
     return (
-      <div className="flex flex-col gap-2">
+      <div className="aic-card divide-y divide-[color:var(--aic-line)] overflow-hidden">
         {tokens.map((token) => (
-          <div key={token.token_id} data-testid="api-token" data-token-id={token.token_id} data-kind={token.kind} className="flex flex-col gap-2 rounded-xl p-4" style={panelStyle}>
-            <div className="flex items-start justify-between gap-2">
-              <span className="min-w-0 break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{token.name}</span>
+          <div key={token.token_id} data-testid="api-token" data-token-id={token.token_id} data-kind={token.kind} className="flex flex-col gap-1 px-4 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="min-w-0 truncate text-sm font-medium" title={token.name} style={{ color: 'var(--cp-text)' }}>{token.name}</span>
               <TokenState token={token} />
             </div>
-            <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{showOwner ? owner(token) : token.token_id}</span>
-            <span className="break-words text-xs" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.assignedPolicy', 'Quota policy')} · {policyName(token)}</span>
-            <span className="text-xs">{token.kind === 'group' ? <>{t('aiCenter.tokens.balance', 'AI Credit')}: </> : null}{balance(token)}</span>
-            <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.lastUsed', 'Last used')}: {when(token.last_used_at_ms)} · {t('aiCenter.tokens.created', 'Created')}: {when(token.created_at_ms)}</span>
-            {actions(token)}
+            <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{showOwner ? owner(token) : <span className="aic-id">{token.token_id}</span>}</span>
+            <span className="text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--cp-text)' }}><span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</span> · {policyName(token)}</span>
+            <span className="text-[13px]">{token.kind === 'group' ? <span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.balance', 'AI Credit')}: </span> : null}{balance(token)}</span>
+            <span className="aic-num text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.lastUsed', 'Last used')}: {when(token.last_used_at_ms)} · {t('aiCenter.tokens.created', 'Created')}: {when(token.created_at_ms)}</span>
+            <div className="mt-2">{actions(token)}</div>
           </div>
         ))}
       </div>
     )
   }
   return (
-    <div className="overflow-x-auto rounded-xl" style={panelStyle}>
-      <table className="w-full text-left text-sm" style={{ color: 'var(--cp-text)' }}>
-        <thead className="text-xs" style={{ background: 'var(--cp-bg)', color: 'var(--cp-muted)' }}>
+    <div className="aic-card overflow-x-auto px-2 py-1">
+      <table className="aic-table min-w-[880px]">
+        <thead>
           <tr>
-            <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.name', 'Name')}</th>
-            <th className="px-4 py-2 font-medium">{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</th>
-            {showOwner && <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.belongsTo', 'For')}</th>}
-            <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.state', 'State')}</th>
-            <th className="px-4 py-2 text-right font-medium">{t('aiCenter.tokens.balance', 'AI Credit')}</th>
-            <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.lastUsed', 'Last used')}</th>
-            <th className="px-4 py-2 font-medium">{t('aiCenter.tokens.created', 'Created')}</th>
-            <th className="px-4 py-2 font-medium"><span className="sr-only">{t('aiCenter.credit.actions', 'Actions')}</span></th>
+            <th>{t('aiCenter.tokens.name', 'Name')}</th>
+            <th>{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</th>
+            {showOwner && <th>{t('aiCenter.tokens.belongsTo', 'For')}</th>}
+            <th>{t('aiCenter.tokens.state', 'State')}</th>
+            <th data-align="end">{t('aiCenter.tokens.balance', 'AI Credit')}</th>
+            <th>{t('aiCenter.tokens.lastUsed', 'Last used')}</th>
+            <th>{t('aiCenter.tokens.created', 'Created')}</th>
+            <th><span className="sr-only">{t('aiCenter.credit.actions', 'Actions')}</span></th>
           </tr>
         </thead>
         <tbody>
           {tokens.map((token) => (
-            <tr key={token.token_id} data-testid="api-token" data-token-id={token.token_id} data-kind={token.kind} style={{ borderTop: '1px solid var(--cp-border)' }}>
-              <td className="px-4 py-2">
-                <span className="block break-all font-medium">{token.name}</span>
-                <span className="block text-xs" style={{ color: 'var(--cp-muted)' }}>{token.token_id}{token.expires_at_ms ? ` · ${t('aiCenter.tokens.expiresAt', 'expires {{time}}', { time: when(token.expires_at_ms) })}` : ''}</span>
+            <tr key={token.token_id} data-testid="api-token" data-token-id={token.token_id} data-kind={token.kind} className="[&>td]:!align-middle">
+              <td>
+                <span className="block max-w-[16rem] truncate text-sm font-medium" title={token.name}>{token.name}</span>
+                <span className="block text-xs" style={{ color: 'var(--cp-muted)' }}><span className="aic-id">{token.token_id}</span>{token.expires_at_ms ? ` · ${t('aiCenter.tokens.expiresAt', 'expires {{time}}', { time: when(token.expires_at_ms) })}` : ''}</span>
               </td>
-              <td className="break-words px-4 py-2 text-xs">{policyName(token)}</td>
-              {showOwner && (
-                <td className="px-4 py-2 text-xs">
-                  <span className="block">{owner(token)}</span>
-                </td>
-              )}
-              <td className="px-4 py-2"><TokenState token={token} /></td>
-              <td className="px-4 py-2 text-right text-xs">{balance(token)}</td>
-              <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{when(token.last_used_at_ms)}</td>
-              <td className="px-4 py-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{when(token.created_at_ms)}</td>
-              <td className="px-4 py-2">{actions(token)}</td>
+              <td className="[overflow-wrap:anywhere]">{policyName(token)}</td>
+              {showOwner && <td>{owner(token)}</td>}
+              <td><TokenState token={token} /></td>
+              <td data-align="end">{balance(token)}</td>
+              <td className="aic-num whitespace-nowrap" style={{ color: 'var(--cp-muted)' }}>{when(token.last_used_at_ms)}</td>
+              <td className="aic-num whitespace-nowrap" style={{ color: 'var(--cp-muted)' }}>{when(token.created_at_ms)}</td>
+              <td className="!py-1.5">{actions(token)}</td>
             </tr>
           ))}
         </tbody>
@@ -323,45 +319,45 @@ export function ApiTokensPage({ onSetPolicy, onOpenCredit, onOpenPolicies }: Api
   )
 
   return (
-    <div className="flex flex-col gap-5" data-testid="api-tokens-page">
-      <header className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.title', 'API Tokens')}</h1>
-          <p className="mt-1 max-w-3xl text-sm" style={{ color: 'var(--cp-muted)' }}>
+    <div className="flex flex-col gap-6" data-testid="api-tokens-page">
+      <header className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="aic-page-title">{t('aiCenter.tokens.title', 'API Tokens')}</h1>
+          <p className="aic-page-desc">
             {isAdmin
               ? t('aiCenter.quota.tokensIntro', 'Issue tokens for other Zones or OpenAI-compatible software. Choose a quota policy for each token when you create it.')
               : t('aiCenter.tokens.subtitleUser', 'Let other software use your AI in this Zone. A token can use at most what you may use, and its calls are charged to your AI Credit.')}
           </p>
         </div>
-        <button type="button" onClick={() => setGeneration((value) => value + 1)} aria-label={t('aiCenter.policy.refresh', 'Refresh')} title={t('aiCenter.policy.refresh', 'Refresh')} className="min-h-10 self-start rounded-lg px-3" style={buttonStyle.secondary}><RefreshCw size={16} /></button>
+        <button type="button" onClick={() => setGeneration((value) => value + 1)} aria-label={t('aiCenter.policy.refresh', 'Refresh')} title={t('aiCenter.policy.refresh', 'Refresh')} className="aic-icon-btn aic-q-touch"><RefreshCw size={16} strokeWidth={1.5} /></button>
       </header>
-      {error && <p className="text-sm" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+      {error && <p className="aic-ink-error text-sm">{error}</p>}
       <BaseUrls />
 
       {isAdmin === false && effective && !providerAccess && (
-        <p className="text-sm" data-testid="api-token-not-allowed" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.tokens.notAllowed', 'Your policy does not allow use from outside. Ask an administrator to turn on “Allow use from outside” for you.')}</p>
+        <p className="aic-notice" data-testid="api-token-not-allowed">{t('aiCenter.tokens.notAllowed', 'Your policy does not allow use from outside. Ask an administrator to turn on “Allow use from outside” for you.')}</p>
       )}
 
       {providerAccess && (
-        <section className="flex flex-col gap-2" data-testid="api-tokens-mine">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.mine', 'My API Tokens')}</h2>
-            <button type="button" disabled={tokens === null} data-testid="api-token-new-own" onClick={() => setCreating('own')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><Plus size={16} />{t('aiCenter.tokens.newOwn', 'New API Token')}</button>
+        <section className="flex flex-col gap-3" data-testid="api-tokens-mine">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="aic-section-title">{t('aiCenter.tokens.mine', 'My API Tokens')}</h2>
+            <button type="button" disabled={tokens === null} data-testid="api-token-new-own" onClick={() => setCreating('own')} className={`aic-btn aic-q-touch ${isAdmin ? '' : 'aic-btn-primary'}`}><Plus size={16} strokeWidth={1.5} />{t('aiCenter.tokens.newOwn', 'New API Token')}</button>
           </div>
           {tokens && list(own, false)}
         </section>
       )}
 
       {isAdmin && (
-        <section className="flex flex-col gap-2" data-testid="api-tokens-all">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.tokens.all', 'All tokens')}</h2>
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
+        <section className="flex flex-col gap-3" data-testid="api-tokens-all">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="aic-section-title">{t('aiCenter.tokens.all', 'All tokens')}</h2>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex min-h-10 items-center gap-2 text-[13px]" style={{ color: 'var(--cp-muted)' }}>
                 <input type="checkbox" data-testid="api-token-show-revoked" checked={showRevoked} onChange={(event) => setShowRevoked(event.target.checked)} />
                 {t('aiCenter.tokens.showRevoked', 'Show revoked')}
               </label>
-              <button type="button" disabled={tokens === null} data-testid="api-token-issue-group" onClick={() => setCreating('group')} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}><KeyRound size={16} />{t('aiCenter.quota.issueToken', 'Issue an API Token')}</button>
+              <button type="button" disabled={tokens === null} data-testid="api-token-issue-group" onClick={() => setCreating('group')} className="aic-btn aic-btn-primary aic-q-touch"><Plus size={16} strokeWidth={1.5} />{t('aiCenter.quota.issueToken', 'Issue an API Token')}</button>
             </div>
           </div>
           {!tokens && !error && <div role="status" className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</div>}

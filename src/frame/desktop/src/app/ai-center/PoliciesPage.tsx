@@ -11,7 +11,7 @@ import type { EditorProvider } from './components/policy/PolicyEditor'
 import { PolicyDefinitions } from './components/policy/PolicyDefinitions'
 import { PolicyAssignments } from './components/policy/PolicyAssignments'
 import { EffectivePreview } from './components/policy/EffectivePreview'
-import { buttonStyle, errorText, useSubjectLabel } from './components/policy/policy-labels'
+import { errorText, useSubjectLabel } from './components/policy/policy-labels'
 
 /** Entry points from an API Token or from a usage breakdown. */
 export interface PolicyIntent { userId?: string; appId?: string; provider?: string; model?: string; subject?: string; policyId?: string }
@@ -91,15 +91,16 @@ export function PoliciesPage({ intent, onIntentConsumed }: { intent?: PolicyInte
     preview: t('aiCenter.quota.tabPreview', 'Preview effects'),
   }
   return (
-    <div className="flex min-w-0 flex-col gap-5" data-testid="policies-page">
+    <div className="flex min-w-0 flex-col gap-6" data-testid="policies-page">
       <header className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.policy.title', 'Quota policies')}</h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.intro', 'Define reusable quota policies and apply them to the entities that need them.')}</p>
+        <div className="min-w-0">
+          <h1 className="aic-page-title">{t('aiCenter.policy.title', 'Quota policies')}</h1>
+          <p className="aic-page-desc">{t('aiCenter.quota.intro', 'Define reusable quota policies and apply them to the entities that need them.')}</p>
         </div>
-        <button type="button" onClick={refresh} aria-label={t('aiCenter.policy.refresh', 'Refresh')} title={t('aiCenter.policy.refresh', 'Refresh')} className="min-h-10 rounded-lg px-3" style={buttonStyle.secondary}><RefreshCw size={16} /></button>
+        <button type="button" onClick={refresh} aria-label={t('aiCenter.policy.refresh', 'Refresh')} title={t('aiCenter.policy.refresh', 'Refresh')} className="aic-icon-btn aic-q-touch"><RefreshCw size={16} strokeWidth={1.5} /></button>
       </header>
-      <div role="tablist" aria-label={t('aiCenter.policy.title', 'Quota policies')} className="flex min-w-0 gap-1 border-b" style={{ borderColor: 'var(--cp-border)' }}>
+      <div className="flex min-w-0 flex-col gap-5">
+      <div role="tablist" aria-label={t('aiCenter.policy.title', 'Quota policies')} className="aic-tabs min-w-0">
         {tabs.map((id, index) => (
           <button type="button" key={id} role="tab" id={`quota-tab-${id}`} aria-controls="quota-tab-content" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
             onClick={() => switchTab(id)}
@@ -107,13 +108,12 @@ export function PoliciesPage({ intent, onIntentConsumed }: { intent?: PolicyInte
               const target = event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length] : event.key === 'ArrowLeft' ? tabs[(index + tabs.length - 1) % tabs.length] : event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[tabs.length - 1] : null
               if (target) { event.preventDefault(); switchTab(target); event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#quota-tab-${target}`)?.focus() }
             }}
-            className="min-h-11 px-2.5 text-sm font-medium sm:px-4"
-            style={{ borderBottom: `2px solid ${tab === id ? 'var(--cp-accent)' : 'transparent'}`, color: tab === id ? 'var(--cp-accent)' : 'var(--cp-muted)' }}>
+            className="aic-q-touch">
             {tabLabels[id]}
           </button>
         ))}
       </div>
-      {error && <p role="alert" className="text-sm" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+      {error && <p role="alert" className="aic-ink-error text-sm">{error}</p>}
       <div role="tabpanel" id="quota-tab-content" aria-labelledby={`quota-tab-${tab}`}>
         {isAdmin === null || !catalog || (entry && !entry.subject && !user) ? (
           !error && <p role="status" className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('common.loading', 'Loading...')}</p>
@@ -126,6 +126,7 @@ export function PoliciesPage({ intent, onIntentConsumed }: { intent?: PolicyInte
             {tab === 'preview' && <EffectivePreview api={api} users={isAdmin ? [...new Set([viewer, ...users].filter(Boolean))] : undefined} apps={apps} initialUser={viewer} subjectLabel={effectiveLabel} generation={generation} />}
           </>
         )}
+      </div>
       </div>
     </div>
   )

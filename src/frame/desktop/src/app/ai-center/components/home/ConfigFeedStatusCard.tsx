@@ -13,7 +13,7 @@ import { formatRelative } from '../../../settings/components/shared/format'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
 import { openSettings } from '../../../settings/launch'
 import { useAICCStore } from '../../hooks/use-aicc-store'
-import { toneColor } from '../policy/policy-labels'
+import { toneColor, toneInk } from '../policy/policy-labels'
 import { isOfficialPublisher, metadataItemLabel, releaseDate } from './config-feed-labels'
 
 type CardState = 'loading' | 'failed' | 'none' | 'waiting' | 'ok' | 'attention'
@@ -38,7 +38,7 @@ const stateTone: Record<CardState, keyof typeof toneColor> = {
 
 function Line({ tone = 'muted', children, testId }: { tone?: 'muted' | 'warning' | 'error'; children: ReactNode; testId?: string }) {
   return (
-    <p className="break-words text-xs leading-5" style={{ color: tone === 'muted' ? 'var(--cp-muted)' : toneColor[tone] }} data-testid={testId}>
+    <p className="break-words text-xs leading-5" style={{ color: toneInk[tone] }} data-testid={testId}>
       {children}
     </p>
   )
@@ -131,22 +131,22 @@ export function ConfigFeedStatusCard() {
   })
 
   return (
-    <section className="rounded-lg p-3" style={{ border: '1px solid var(--cp-border)' }} aria-labelledby="config-feed-title" data-testid="aicenter-config-feed">
+    <section className="aic-card p-4" aria-labelledby="config-feed-title" data-testid="aicenter-config-feed">
       <div className="flex items-start gap-2">
         <CloudDownload size={16} className="mt-0.5 shrink-0" style={muted} aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <h3 id="config-feed-title" className="text-sm font-semibold" style={text}>
+            <h3 id="config-feed-title" className="text-sm font-medium" style={text}>
               {t('aiCenter.configFeed.title', 'Configuration subscription')}
             </h3>
             <span className="inline-flex items-center gap-1.5 text-xs" style={text} data-testid="aicenter-config-feed-state" data-state={state}>
-              <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: toneColor[stateTone[state]] }} />
+              <span className="aic-dot" data-tone={stateTone[state]} />
               {state === 'failed' ? null : stateLabel}
             </span>
           </div>
           {summary && <p className="mt-0.5 text-xs leading-5" style={muted}>{summary}</p>}
           {state === 'failed' && (
-            <p className="mt-0.5 text-xs leading-5" style={{ color: 'var(--cp-danger)' }}>
+            <p className="mt-0.5 text-xs leading-5" style={{ color: 'var(--aic-ink-error)' }}>
               {stateLabel}{' '}
               <button type="button" className="font-medium underline" onClick={() => void load()}>
                 {t('aiCenter.configFeed.retry', 'Retry')}
@@ -157,7 +157,7 @@ export function ConfigFeedStatusCard() {
       </div>
 
       {shadows.map((notice) => (
-        <p key={notice} className="mt-2 rounded-md px-2 py-1.5 text-xs leading-5" style={{ color: 'var(--cp-text)', background: 'color-mix(in srgb, var(--cp-warning) 12%, transparent)' }} data-testid="aicenter-config-feed-shadow">
+        <p key={notice} className="mt-3 rounded-lg px-3 py-2 text-xs leading-5" style={{ color: 'var(--cp-text)', background: 'var(--aic-tint-warn)' }} data-testid="aicenter-config-feed-shadow">
           {notice}
         </p>
       ))}
@@ -165,21 +165,21 @@ export function ConfigFeedStatusCard() {
       {expanded && status && <Details status={status} checkResult={checkResult} relative={relative} />}
       {!expanded && checkResult && 'error' in checkResult && <div className="mt-2"><Line tone="error">{t('aiCenter.configFeed.checkFailed', 'Check failed: {{error}}', { error: checkResult.error })}</Line></div>}
 
-      <div className="mt-2 flex flex-wrap items-center gap-1">
+      <div className="-mx-2 mt-2 flex flex-wrap items-center gap-1">
         {status && (
-          <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/5" style={muted} data-testid="aicenter-config-feed-details">
+          <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-[color:var(--aic-hover)]" style={muted} data-testid="aicenter-config-feed-details">
             {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
             {expanded ? t('aiCenter.configFeed.hideDetails', 'Hide details') : t('aiCenter.configFeed.details', 'Details')}
           </button>
         )}
         {isAdmin && status && (
-          <button type="button" disabled={checking} onClick={() => void checkNow()} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-black/5 disabled:opacity-60 dark:hover:bg-white/5" style={{ color: 'var(--cp-accent)' }} data-testid="aicenter-config-feed-check">
+          <button type="button" disabled={checking} onClick={() => void checkNow()} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-[color:var(--aic-hover)] disabled:opacity-60" style={{ color: 'var(--cp-text)' }} data-testid="aicenter-config-feed-check">
             <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} aria-hidden="true" />
             {checking ? t('aiCenter.configFeed.checking', 'Checking…') : t('aiCenter.configFeed.checkNow', 'Check now')}
           </button>
         )}
         {isAdmin && (
-          <button type="button" onClick={() => void openSettings('config-feed')} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/5" style={muted} data-testid="aicenter-config-feed-settings">
+          <button type="button" onClick={() => void openSettings('config-feed')} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-[color:var(--aic-hover)]" style={muted} data-testid="aicenter-config-feed-settings">
             <Settings2 size={14} aria-hidden="true" />
             {t('aiCenter.configFeed.settings', 'Subscription settings')}
           </button>
@@ -246,7 +246,7 @@ function Details({ status, checkResult, relative }: {
           <Line>{t('aiCenter.configFeed.noSources', 'No subscription address is enabled.')}</Line>
         ) : feed.sources.map((source) => (
           <div key={source.url} data-testid="aicenter-config-feed-source">
-            <div className="break-all font-mono text-xs" style={text} dir="ltr">{source.url}</div>
+            <div className="aic-id text-xs" style={text} dir="ltr">{source.url}</div>
             <div className="flex flex-wrap gap-x-2">
               {!source.enabled ? <Line>{t('aiCenter.configFeed.sourceOff', 'Off')}</Line>
                 : sourceFailing(source) ? (
@@ -266,7 +266,7 @@ function Details({ status, checkResult, relative }: {
         <Group title={t('aiCenter.configFeed.publishers', 'Publishers')}>
           {publishers.map((publisher) => (
             <div key={publisher.did}>
-              <div className="break-all font-mono text-xs" style={text} dir="ltr">{publisher.did}</div>
+              <div className="aic-id text-xs" style={text} dir="ltr">{publisher.did}</div>
               {publisher.snapshot && (
                 <Line>{t('aiCenter.configFeed.snapshot', 'Released {{date}} · {{count}} items', { date: releaseDate(publisher.snapshot.iat), count: publisher.snapshot.items })}</Line>
               )}

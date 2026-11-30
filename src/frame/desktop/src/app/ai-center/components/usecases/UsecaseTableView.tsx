@@ -5,7 +5,7 @@ import { isRevisionConflict } from '../../../../api/aicc_routing'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from '../../hooks/use-routing-api'
 import { FALLBACK_LLM, agentRequiredUsecase, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
 import { ExactModelLabel, Segmented, StatusDot } from '../policy/PolicyWidgets'
-import { buttonStyle, errorText, panelStyle } from '../policy/policy-labels'
+import { errorText } from '../policy/policy-labels'
 import { Switch } from '../shared/Switch'
 import { UsecaseCards } from './UsecaseCards'
 import { UsecaseEditPanel } from './UsecaseEditPanel'
@@ -43,11 +43,11 @@ function FallbackLlmCard({ row, table, isAdmin, groupNames, onOpen, onChanged }:
     }
   }
   return (
-    <section data-testid="fallback-llm" data-enabled={enabled} className="flex flex-col gap-3 rounded-xl p-4" style={panelStyle}>
+    <section data-testid="fallback-llm" data-enabled={enabled} className="aic-card flex flex-col gap-3 p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
-            {t('aiCenter.usecases.name.llm.fallback', 'Fallback LLM')} <span className="font-mono text-xs font-normal" style={muted}>{FALLBACK_LLM}</span>
+          <h3 className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
+            {t('aiCenter.usecases.name.llm.fallback', 'Fallback LLM')} <span className="aic-id text-xs font-normal" style={muted}>{FALLBACK_LLM}</span>
           </h3>
           <span className="text-xs" style={muted}>{t('aiCenter.manage.optional', 'Optional')}</span>
           <p className="mt-1 text-xs leading-5" style={muted}>
@@ -64,10 +64,10 @@ function FallbackLlmCard({ row, table, isAdmin, groupNames, onOpen, onChanged }:
             ? <><ExactModelLabel exactModel={row.model} /> <span style={muted}>· {sourceLabel(row.model_source)}</span></>
             : <span style={muted}>{t('aiCenter.usecases.noModel', 'No model')}</span>}
         </span>
-        <button type="button" onClick={onOpen} className="min-h-10 rounded-lg px-3 text-sm" style={buttonStyle.secondary}>{t('aiCenter.usecases.chooseModel', 'Choose model')}</button>
+        <button type="button" onClick={onOpen} className="aic-btn min-h-10">{t('aiCenter.usecases.chooseModel', 'Choose model')}</button>
       </div>
       {!isAdmin && <p className="text-xs" style={muted}>{t('aiCenter.usecases.fallback.adminOnly', 'Only an administrator can turn it on or off.')}</p>}
-      {error && <p role="alert" className="break-words text-xs" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+      {error && <p role="alert" className="break-words text-xs" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
     </section>
   )
 }
@@ -95,7 +95,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
 
   if (!table) {
     return error ? (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-sm" style={{ ...panelStyle, color: 'var(--cp-danger)' }}>
+      <div role="alert" className="aic-notice flex-wrap justify-between" data-tone="error">
         <span className="min-w-0 break-words">{t('aiCenter.usecases.loadFailed', 'Could not load the usecase table: {{error}}', { error: errorText(error) })}</span>
         <button type="button" className="min-h-10 px-3 underline" onClick={() => void mutate()}>{t('common.retry', 'Retry')}</button>
       </div>
@@ -133,7 +133,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
       </div>
       {visible.length > 0
         ? <UsecaseCards rows={visible} groupNames={groupNames} defaultTree={table.default_tree} onOpen={openEditor} />
-        : <p className="rounded-xl p-6 text-center text-sm" style={{ ...panelStyle, ...muted }}>{t('aiCenter.usecases.allGood', 'Every usecase has its own model.')}</p>}
+        : <p className="aic-card p-6 text-center text-sm" style={muted}>{t('aiCenter.usecases.allGood', 'Every usecase has its own model.')}</p>}
       {fallbackRow && <FallbackLlmCard row={fallbackRow} table={table} isAdmin={isAdmin} groupNames={groupNames} onOpen={() => openEditor(fallbackRow)} onChanged={changed} />}
       {openRow && (
         <UsecaseEditPanel

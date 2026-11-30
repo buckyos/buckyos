@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertTriangle, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useRoutingState } from '../../hooks/use-aicc-store'
 import {
@@ -43,11 +43,11 @@ export function WeightFactorControl({ subject, label, compact = false }: { subje
   }
 
   return (
-    <div className={compact ? 'flex flex-wrap items-center gap-1.5 text-xs' : 'flex flex-col gap-2 rounded-lg p-3 text-xs'} style={compact ? undefined : { background: 'var(--cp-bg)' }} data-testid="weight-factor" data-subject={label}>
+    <div className={compact ? 'flex flex-wrap items-center gap-1.5 text-xs' : 'aic-inset flex flex-col gap-2 p-3 text-xs'} data-testid="weight-factor" data-subject={label}>
       <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--cp-muted)' }} title={t('aiCenter.models.factorHint', 'Routing weight factor. 1.0 is the default; raise it to prefer, lower it to avoid. 0 disables.')}>
-        <SlidersHorizontal size={13} />
+        <SlidersHorizontal size={13} strokeWidth={1.5} />
         {compact ? t('aiCenter.models.factorShort', 'Priority') : t('aiCenter.models.factorTitle', 'Routing priority for {{label}}', { label })}
-        <strong className="font-mono tabular-nums" style={{ color: factor === 1 ? 'var(--cp-text)' : 'var(--cp-accent)' }} data-testid="weight-factor-value">× {factor.toFixed(2).replace(/0$/, '')}</strong>
+        <strong className="aic-id font-medium" style={{ color: 'var(--cp-text)' }} data-testid="weight-factor-value">× {factor.toFixed(2).replace(/0$/, '')}</strong>
       </span>
       {!compact && (
         <span style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.models.factorHint', 'Routing weight factor. 1.0 is the default; raise it to prefer, lower it to avoid. 0 disables.')}</span>
@@ -67,10 +67,9 @@ export function WeightFactorControl({ subject, label, compact = false }: { subje
           placeholder={factor.toString()}
           onChange={(event) => setDraft(event.target.value)}
           aria-label={t('aiCenter.models.factorInput', 'Weight factor for {{label}}', { label })}
-          className="h-8 w-16 rounded-md px-2 outline-none"
-          style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)', color: 'var(--cp-text)' }}
+          className="aic-field aic-num !min-h-8 w-16 !px-2 text-xs"
         />
-        <button type="submit" disabled={!valid || saving || !state} className="h-8 rounded-md px-2 disabled:opacity-40" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)', color: 'var(--cp-accent)' }}>
+        <button type="submit" disabled={!valid || saving || !state} className="aic-btn" data-size="sm">
           {t('aiCenter.models.factorApply', 'Apply')}
         </button>
         {current && (
@@ -80,17 +79,16 @@ export function WeightFactorControl({ subject, label, compact = false }: { subje
             onClick={() => void save(1)}
             aria-label={t('aiCenter.models.factorReset', 'Reset to 1.0')}
             title={t('aiCenter.models.factorReset', 'Reset to 1.0')}
-            className="flex h-8 w-8 items-center justify-center rounded-md disabled:opacity-40"
-            style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)', color: 'var(--cp-muted)' }}
+            className="aic-icon-btn !h-8 !w-8"
           >
-            <RotateCcw size={13} />
+            <RotateCcw size={13} strokeWidth={1.5} />
           </button>
         )}
       </form>
       {status?.staleReason && (
-        <span className="inline-flex items-center gap-1" style={{ color: 'var(--cp-warning)' }}><AlertTriangle size={12} />{status.staleReason}</span>
+        <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--cp-muted)' }}><span className="aic-dot" data-tone="warning" />{status.staleReason}</span>
       )}
-      {error && <span role="alert" style={{ color: 'var(--cp-danger)' }}>{error}</span>}
+      {error && <span role="alert" style={{ color: 'var(--aic-ink-error)' }}>{error}</span>}
     </div>
   )
 }

@@ -6,11 +6,11 @@ export function KindIcon({ kind, size = 15 }: { kind: DirectoryKind; size?: numb
   const { color, icon: Icon } = KIND_STYLE[kind]
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-md"
-      style={{ width: size + 11, height: size + 11, color, background: `color-mix(in srgb, ${color} 14%, transparent)` }}
+      className="inline-flex shrink-0 items-center justify-center"
+      style={{ width: size + 5, height: size + 5, color }}
       aria-hidden
     >
-      <Icon size={size} />
+      <Icon size={size} strokeWidth={1.5} />
     </span>
   )
 }
@@ -29,8 +29,8 @@ export function CommandLabel({ command, onOpen }: { command: RoutingCommand; onO
         <span className="block break-all">
           {t('aiCenter.routing.command.item', 'Item {{item}} in', { item: command.item })}{' '}
           {onOpen ? (
-            <button type="button" onClick={() => onOpen(command.path)} className="font-mono hover:underline" style={{ color: 'var(--cp-accent)' }}>{command.path}</button>
-          ) : <span className="font-mono">{command.path}</span>}
+            <button type="button" onClick={() => onOpen(command.path)} className="aic-id aic-link">{command.path}</button>
+          ) : <span className="aic-id">{command.path}</span>}
         </span>
       )
   }

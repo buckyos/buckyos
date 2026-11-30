@@ -11,7 +11,7 @@ const muted = { color: 'var(--cp-muted)' }
 function Section({ title, count, testId, children }: { title: string; count: number; testId: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-2 rounded-xl p-4" style={panelStyle} data-testid={testId} data-count={count}>
-      <h3 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{title} <span className="font-normal tabular-nums" style={muted}>{count}</span></h3>
+      <h3 className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{title} <span className="font-normal tabular-nums" style={muted}>{count}</span></h3>
       {children}
     </section>
   )

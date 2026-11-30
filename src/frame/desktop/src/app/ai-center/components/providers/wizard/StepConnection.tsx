@@ -35,7 +35,7 @@ function InputField({
     <div className="flex flex-col gap-1.5">
       <label className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
         {label}
-        {required && <span style={{ color: 'var(--cp-danger)' }}> *</span>}
+        {required && <span style={{ color: 'var(--aic-ink-error)' }}> *</span>}
       </label>
       <div className="relative">
         <input
@@ -47,7 +47,7 @@ function InputField({
           className={`w-full rounded-lg px-3 py-2.5 text-sm outline-none${isPassword ? ' aicc-password-input' : ''}`}
           style={{
             background: 'var(--cp-bg)',
-            border: '1px solid var(--cp-border)',
+            border: '1px solid var(--aic-line)',
             color: 'var(--cp-text)',
             height: 44,
             paddingRight: isPassword ? 44 : 12,
@@ -104,7 +104,7 @@ function EditableUrlCombobox({
     >
       <label htmlFor={fieldId} className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
         {label}
-        {required && <span style={{ color: 'var(--cp-danger)' }}> *</span>}
+        {required && <span style={{ color: 'var(--aic-ink-error)' }}> *</span>}
       </label>
       <div className="relative">
         <input
@@ -123,7 +123,7 @@ function EditableUrlCombobox({
           className="w-full rounded-lg py-2.5 pl-3 text-sm outline-none"
           style={{
             background: 'var(--cp-bg)',
-            border: '1px solid var(--cp-border)',
+            border: '1px solid var(--aic-line)',
             color: 'var(--cp-text)',
             height: 44,
             paddingRight: options.length > 0 ? 44 : 12,
@@ -146,8 +146,8 @@ function EditableUrlCombobox({
           <div
             id={listId}
             role="listbox"
-            className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-lg py-1 shadow-lg"
-            style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--cp-border)' }}
+            className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-lg p-1"
+            style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
           >
             {options.map((option) => {
               const selected = option.url === value
@@ -227,7 +227,7 @@ function ZoneAiccConnection({ draft, onUpdate }: Omit<StepConnectionProps, 'cata
             placeholder="zone-b.example.com · did:web:zone-b.example.com"
             required
           />
-          {zone.trim() && !host && <p className="-mt-2 text-xs" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.wizard.zoneAicc.zoneInvalid', 'Enter a host name such as zone-b.example.com, or did:web: followed by it.')}</p>}
+          {zone.trim() && !host && <p className="-mt-2 text-xs" style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.wizard.zoneAicc.zoneInvalid', 'Enter a host name such as zone-b.example.com, or did:web: followed by it.')}</p>}
           <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
             {t('aiCenter.wizard.zoneAicc.zoneHint', 'No key is exchanged: this Zone signs in with its owner’s DID. The other Zone’s administrator first binds exactly this DID to an account (Users & Agents) and turns on “Allow use from outside” for it.')}
           </p>
@@ -310,7 +310,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
     return (
       <div className="flex flex-col gap-4 max-w-lg">
         <InputField
-          label={t('aiCenter.wizard.instanceName', 'Instance Name')}
+          label={t('aiCenter.wizard.instanceName', 'Instance name')}
           value={draft.provider_instance_name ?? ''}
           onChange={(v) => onUpdate({ provider_instance_name: v })}
           placeholder="zone-b"
@@ -334,7 +334,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
     <div className="flex flex-col gap-4 max-w-lg">
       {/* Provider Name */}
       <InputField
-        label={t('aiCenter.wizard.instanceName', 'Instance Name')}
+        label={t('aiCenter.wizard.instanceName', 'Instance name')}
         value={draft.provider_instance_name ?? ''}
         onChange={(v) => onUpdate({ provider_instance_name: v })}
         placeholder={`${providerType ?? 'provider'}-main`}
@@ -345,7 +345,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
           className="rounded-lg px-4 py-3 text-sm"
           style={{
             background: 'color-mix(in oklch, var(--cp-success), transparent 90%)',
-            color: 'var(--cp-success)',
+            color: 'var(--aic-ink-ok)',
           }}
         >
           {t('aiCenter.wizard.snRouterHint', 'Account is activated')}
@@ -379,19 +379,19 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
             </p>
           )}
           {selectedEndpointHint?.description && (
-            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-warning)' }}>
+            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
               {selectedEndpointHint.description}
             </p>
           )}
           {usesCustomBase && (
-            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-warning)' }}>
+            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
               {t('aiCenter.wizard.customBaseNoPrice', 'This is not an official address of the provider, so its official prices do not apply here: models get a price only if this endpoint reports one.')}
             </p>
           )}
           {operationBaseUrls.map(([operation, url]) => (
             <EditableUrlCombobox
               key={operation}
-              label={`${t('aiCenter.wizard.operationBaseUrl', 'Operation Base URL')} · ${operation}`}
+              label={`${t('aiCenter.wizard.operationBaseUrl', 'Operation base URL')} · ${operation}`}
               value={url}
               onChange={(next) => {
                 const overrides = { ...draft.operation_base_urls }
@@ -426,13 +426,13 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
           return (
             <div key={name} className="flex flex-col gap-1.5">
               <label className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
-                {label}{field.mode === 'required' && <span style={{ color: 'var(--cp-danger)' }}> *</span>}
+                {label}{field.mode === 'required' && <span style={{ color: 'var(--aic-ink-error)' }}> *</span>}
               </label>
               <select
                 value={value}
                 onChange={(event) => onUpdate({ [name]: event.target.value } as Partial<WizardDraft>)}
                 className="w-full appearance-none rounded-lg px-3 py-2.5 text-sm outline-none"
-                style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)', color: 'var(--cp-text)', height: 44 }}
+                style={{ background: 'var(--cp-bg)', border: '1px solid var(--aic-line)', color: 'var(--cp-text)', height: 44 }}
               >
                 {field.mode === 'optional' && !field.default_value && <option value="">{t('common.default', 'Default')}</option>}
                 {field.allowed_values.map((option) => <option key={option} value={option}>{option}</option>)}
@@ -449,7 +449,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
           onClick={() => setShowPolicyRegion(true)}
           aria-expanded="false"
           className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium"
-          style={{ border: '1px dashed var(--cp-border)', color: 'var(--cp-muted)' }}
+          style={{ border: '1px dashed var(--aic-line)', color: 'var(--cp-muted)' }}
         >
           <MapPin size={15} />
           {t('aiCenter.wizard.setPolicyRegion', 'Set residence / account region')}
@@ -480,7 +480,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
               value={draft.policy_region ?? 'unknown'}
               onChange={(event) => onUpdate({ policy_region: event.target.value })}
               className="w-full appearance-none rounded-lg px-3 py-2.5 text-sm outline-none"
-              style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)', color: 'var(--cp-text)', height: 44 }}
+              style={{ background: 'var(--cp-bg)', border: '1px solid var(--aic-line)', color: 'var(--cp-text)', height: 44 }}
             >
               {policyRegionField.allowed_values.map((option) => (
                 <option key={option} value={option}>
@@ -505,11 +505,11 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
       {providerType === 'custom' && (
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
-            {t('aiCenter.wizard.protocolFamily', 'Protocol Family')}
-            <span style={{ color: 'var(--cp-danger)' }}> *</span>
+            {t('aiCenter.wizard.protocolFamily', 'Protocol family')}
+            <span style={{ color: 'var(--aic-ink-error)' }}> *</span>
           </label>
           <select
-            aria-label={t('aiCenter.wizard.protocolFamily', 'Protocol Family')}
+            aria-label={t('aiCenter.wizard.protocolFamily', 'Protocol family')}
             value={draft.protocol_adapter_id ?? ''}
             onChange={(event) => {
               const option = catalog?.protocol_families.find((family) => family.protocol_adapter_id === event.target.value)
@@ -518,7 +518,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
             className="w-full rounded-lg px-3 py-2.5 text-sm outline-none appearance-none"
             style={{
               background: 'var(--cp-bg)',
-              border: '1px solid var(--cp-border)',
+              border: '1px solid var(--aic-line)',
               color: 'var(--cp-text)',
               height: 44,
             }}
@@ -530,7 +530,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
       )}
 
       {providerType === 'custom' && (
-        <details className="rounded-lg border p-3" style={{ borderColor: 'var(--cp-border)' }}>
+        <details className="rounded-lg border p-3" style={{ borderColor: 'var(--aic-line)' }}>
           <summary className="cursor-pointer text-sm">{t('aiCenter.wizard.advancedRules', 'Advanced model and routing settings')}</summary>
           <div className="mt-3 flex flex-col gap-3">
             <label className="text-xs">

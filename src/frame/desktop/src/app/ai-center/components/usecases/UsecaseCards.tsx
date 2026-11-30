@@ -1,9 +1,8 @@
-import { AlertTriangle, ChevronRight, Lock } from 'lucide-react'
+import { ChevronRight, Lock } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { agentRequiredUsecase, skippedLayers, type DefaultTreeSource, type UsecaseRow } from '../../datamodel/usecases'
 import { defaultTreeLabel } from '../home/config-feed-labels'
 import { ExactModelLabel, StatusDot } from '../policy/PolicyWidgets'
-import { panelStyle } from '../policy/policy-labels'
 import { useCoverageStatus, useFallbackText, useModelStateLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
 
 const muted = { color: 'var(--cp-muted)' }
@@ -31,8 +30,8 @@ function ModelCell({ row, groupNames }: { row: UsecaseRow; groupNames: Record<st
         </span>
       ))}
       {!row.removed && skippedLayers(row).map((layer) => (
-        <span key={layer.layer} data-testid="usecase-skipped" data-state={layer.model_state} className="flex items-start gap-1 text-xs" style={{ color: 'var(--cp-warning)' }}>
-          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+        <span key={layer.layer} data-testid="usecase-skipped" data-state={layer.model_state} className="flex items-start gap-1 text-xs" style={{ color: 'var(--aic-ink-warn)' }}>
+          <span className="flex h-4 shrink-0 items-center"><span className="aic-dot" data-tone="warning" /></span>
           <span className="min-w-0 break-words">
             {t('aiCenter.usecases.skipped', '{{layer}} selected {{model}} ({{state}}). This choice is currently skipped.', {
               layer: sourceLabel(layer.layer),
@@ -52,7 +51,7 @@ function PolicyCell({ row }: { row: UsecaseRow }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5" data-testid="usecase-policy" data-policy={row.on_unavailable}>
       <span className="inline-flex items-center gap-1">{text.policy}{row.on_unavailable_locked && <LockMark />}</span>
-      {text.outcome && <span className="break-words text-xs" style={{ color: text.warning ? 'var(--cp-warning)' : 'var(--cp-muted)' }}>{text.outcome}</span>}
+      {text.outcome && <span className="break-words text-xs" style={{ color: text.warning ? 'var(--aic-ink-warn)' : 'var(--cp-muted)' }}>{text.outcome}</span>}
     </div>
   )
 }
@@ -88,24 +87,21 @@ export function UsecaseCards({ rows, groupNames, defaultTree, onOpen }: {
             data-coverage={row.coverage}
             data-required={required}
             data-removed={row.removed === true}
-            className="group relative flex min-w-0 flex-col gap-3 rounded-xl p-4 text-sm hover:shadow-sm"
-            style={panelStyle}
+            className="aic-card group relative flex min-w-0 flex-col gap-3 p-5 text-sm transition-colors hover:bg-[color:var(--cp-surface-2)]"
           >
             <div className="flex min-w-0 items-start justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="text-base font-semibold" style={{ color: 'var(--cp-text)' }}>
+                <h3 className="text-base font-medium" style={{ color: 'var(--cp-text)' }}>
                   <button type="button" onClick={() => onOpen(row)} className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-[var(--cp-accent)]">
                     {name(row.usecase)}
                   </button>
                 </h3>
-                <span className="break-all font-mono text-xs" style={muted}>{row.usecase}</span>
+                <span className="aic-id text-xs" style={muted}>{row.usecase}</span>
               </div>
-              <ChevronRight size={16} aria-hidden className="mt-1 shrink-0" style={muted} />
+              <ChevronRight size={16} strokeWidth={1.5} aria-hidden className="mt-1 shrink-0" style={muted} />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {!row.removed && <span className="rounded-md px-2 py-1 text-xs font-medium" style={required
-                ? { color: 'var(--cp-accent)', background: 'color-mix(in srgb, var(--cp-accent) 10%, var(--cp-surface))' }
-                : { ...muted, background: 'var(--cp-surface-2)' }}>
+              {!row.removed && <span className="aic-tag" style={required ? { color: 'var(--cp-text)' } : undefined}>
                 {required ? t('aiCenter.manage.required', 'Required by the built-in Agent') : t('aiCenter.manage.optional', 'Optional')}
               </span>}
               <StatusCell row={row} />
@@ -115,7 +111,7 @@ export function UsecaseCards({ rows, groupNames, defaultTree, onOpen }: {
                 ? t('aiCenter.usecases.status.removedHint', 'A logical tree update removed this usecase. The settings saved for it are kept but no longer used.')
                 : t(`aiCenter.usecases.description.${row.usecase}`, t('aiCenter.manage.customUsecase', 'Routes {{type}} requests for this usecase.', { type: row.api_type }))}
             </p>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t pt-3 text-xs" style={{ color: 'var(--cp-text)', borderColor: 'var(--cp-border)' }}>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-t pt-3 text-xs leading-4" style={{ color: 'var(--cp-text)', borderColor: 'var(--aic-line)' }}>
               <dt style={muted}>{t('aiCenter.usecases.col.model', 'Model')}</dt>
               <dd className="min-w-0"><ModelCell row={row} groupNames={groupNames} /></dd>
               <dt style={muted}>{t('aiCenter.usecases.col.source', 'Source')}</dt>

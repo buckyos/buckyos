@@ -94,10 +94,10 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
 
   // Desktop: split view
   return (
-    <div className={`${isCompactDesktop ? 'flex flex-col' : 'flex'} h-full gap-6 -mx-8 -my-6`}>
+    <div className={`${isCompactDesktop ? 'flex flex-col' : 'flex'} -mx-8 -mb-12 -mt-6 flex-1`}>
       <div
-        className={isCompactDesktop ? 'max-h-72 shrink-0 overflow-y-auto px-4 py-4' : 'w-80 shrink-0 overflow-y-auto px-4 py-4'}
-        style={isCompactDesktop ? { borderBottom: '1px solid var(--cp-border)' } : { borderRight: '1px solid var(--cp-border)' }}
+        className={isCompactDesktop ? 'max-h-72 shrink-0 overflow-y-auto px-3 py-4' : 'w-80 shrink-0 overflow-y-auto px-3 py-4'}
+        style={isCompactDesktop ? { borderBottom: '1px solid var(--aic-line)' } : { borderRight: '1px solid var(--aic-line)' }}
       >
         <ProviderList
           providers={providers}
@@ -111,7 +111,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           )}
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-8 pb-12 pt-6">
         {selectedProvider ? (
           <ProviderDetailPanel
             provider={selectedProvider}
@@ -123,7 +123,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           />
         ) : (
           <div className="flex h-full items-center justify-center text-sm" style={{ color: 'var(--cp-muted)' }}>
-            {t('aiCenter.providers.detail', 'Provider Detail')}
+            {t('aiCenter.providers.detail', 'Provider details')}
           </div>
         )}
       </div>

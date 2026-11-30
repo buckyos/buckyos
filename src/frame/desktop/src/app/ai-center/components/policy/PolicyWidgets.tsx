@@ -24,10 +24,9 @@ import { formatLocal, remaining, timeZoneName, toneColor, useCounterLabel, useLi
 
 /** Dot + label status, the AI Center's status idiom. */
 export function StatusDot({ tone, label, testId, status }: { tone: keyof typeof toneColor; label: string; testId?: string; status?: string }) {
-  const color = toneColor[tone]
   return (
     <span data-testid={testId} data-status={status} className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs" style={{ color: tone === 'muted' ? 'var(--cp-muted)' : 'var(--cp-text)' }}>
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} />
+      <span className="aic-dot" data-tone={tone} />
       {label}
     </span>
   )
@@ -42,7 +41,7 @@ export function LimitStatusDot({ status }: { status: LimitStatus }) {
 export function CreditAmount({ value, strong = false, testId }: { value: string | undefined; strong?: boolean; testId?: string }) {
   const { locale } = useI18n()
   return (
-    <span data-testid={testId} title={exactCredit(value)} className={`tabular-nums ${strong ? 'font-semibold' : ''}`} style={{ color: isNegativeCredit(value) ? 'var(--cp-danger)' : 'var(--cp-text)' }}>
+    <span data-testid={testId} title={exactCredit(value)} className={`tabular-nums ${strong ? 'font-medium' : ''}`} style={{ color: isNegativeCredit(value) ? 'var(--aic-ink-error)' : 'var(--cp-text)' }}>
       {formatCredit(value, locale)}
     </span>
   )
@@ -60,8 +59,8 @@ export function LimitBar({ limit }: { limit: EffectiveLimit }) {
   const ratio = Math.min(1, limitRatio(limit))
   const color = toneColor[limitTone(limit.status)]
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--cp-surface-2)' }} aria-hidden>
-      <div className="h-full" style={{ width: `${ratio * 100}%`, background: color }} />
+    <div className="h-1 w-full overflow-hidden rounded-sm" style={{ background: 'var(--aic-track)' }} aria-hidden>
+      <div className="h-full rounded-sm" style={{ width: `${ratio * 100}%`, background: color }} />
     </div>
   )
 }
@@ -85,13 +84,14 @@ export function ResetLabel({ limit }: { limit: Pick<EffectiveLimit, 'status' | '
   )
 }
 
-export function ExactModelLabel({ exactModel }: { exactModel: string }) {
+/** The signature of AI Center: `model:variant@provider` in mono, everything after the model muted. */
+export function ExactModelLabel({ exactModel, className = '' }: { exactModel: string; className?: string }) {
   const parts = splitExactModel(exactModel)
   return (
-    <span title={exactModel} className="break-all">
+    <span title={exactModel} className={`aic-id ${className}`}>
       {parts.model}
-      {parts.variant ? <span style={{ color: 'var(--cp-muted)' }}>:{parts.variant}</span> : null}
-      <span style={{ color: 'var(--cp-muted)' }}>@{parts.provider}</span>
+      {parts.variant ? <span className="aic-id-provider">:{parts.variant}</span> : null}
+      {parts.provider ? <><wbr /><span className="aic-id-provider">@{parts.provider}</span></> : null}
     </span>
   )
 }
@@ -113,9 +113,9 @@ export function EffectiveLimitRow({ limit, subjectLabel }: { limit: EffectiveLim
   const unitLabel = useUnitLabel()
   const counterLabel = useCounterLabel()
   return (
-    <div data-testid="effective-limit" data-status={limit.status} className="flex flex-col gap-1.5 rounded-lg px-3 py-2" style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" style={{ color: 'var(--cp-text)' }}>
-        <span className="font-medium"><LimitResourceLabel resource={limit.resource} /></span>
+    <div data-testid="effective-limit" data-status={limit.status} className="aic-inset flex flex-col gap-2 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5" style={{ color: 'var(--cp-text)' }}>
+        <span className="min-w-0 font-medium [overflow-wrap:anywhere]"><LimitResourceLabel resource={limit.resource} /></span>
         <span style={{ color: 'var(--cp-muted)' }}>· {periodLabel(limit.period)} · {unitLabel(limit.unit)}</span>
         <span className="ml-auto"><LimitStatusDot status={limit.status} /></span>
       </div>
@@ -149,17 +149,17 @@ export function SidePanel({ title, onClose, children, testId, wide = false }: { 
   }, [onClose])
   return (
     <div className="fixed inset-0 z-40 flex justify-end" data-testid={testId}>
-      <div className="absolute inset-0 hidden md:block" style={{ background: 'rgba(0,0,0,0.3)' }} onClick={onClose} />
+      <div className="absolute inset-0 hidden md:block" style={{ background: 'rgba(0,0,0,0.24)' }} onClick={onClose} />
       <section
         role="dialog"
         aria-label={title}
-        className={`relative flex h-full w-full flex-col md:shadow-xl ${wide ? 'md:max-w-[720px]' : 'md:max-w-[560px]'}`}
-        style={{ background: 'var(--cp-bg)', borderLeft: '1px solid var(--cp-border)' }}
+        className={`relative flex h-full w-full flex-col ${wide ? 'md:max-w-[720px]' : 'md:max-w-[560px]'}`}
+        style={{ background: 'var(--cp-bg)', borderLeft: '1px solid var(--aic-line)', boxShadow: '0 0 48px rgba(0,0,0,0.14)' }}
       >
-        <header className="flex items-center justify-between gap-3 px-4 py-3 md:px-6" style={{ borderBottom: '1px solid var(--cp-border)', paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}>
-          <h2 className="truncate text-base font-semibold" style={{ color: 'var(--cp-text)' }}>{title}</h2>
-          <button type="button" onClick={onClose} aria-label={t('common.close', 'Close')} className="min-h-10 min-w-10 rounded-lg p-2" style={{ color: 'var(--cp-muted)' }}>
-            <X size={18} />
+        <header className="flex min-h-14 items-center justify-between gap-3 px-4 py-2 md:px-6" style={{ borderBottom: '1px solid var(--aic-line)', paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}>
+          <h2 className="truncate text-base font-medium" style={{ color: 'var(--cp-text)' }}>{title}</h2>
+          <button type="button" onClick={onClose} aria-label={t('common.close', 'Close')} className="aic-icon-btn" data-variant="ghost">
+            <X size={18} strokeWidth={1.5} />
           </button>
         </header>
         <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>{children}</div>
@@ -181,7 +181,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 
 export function Segmented<T extends string>({ label, value, options, onChange, testId }: { label: string; value: T; options: { value: T; label: string; disabled?: boolean }[]; onChange: (value: T) => void; testId?: string }) {
   return (
-    <div role="radiogroup" aria-label={label} data-testid={testId} className="flex flex-wrap gap-1 rounded-lg p-1" style={{ background: 'var(--cp-surface-2)' }}>
+    <div role="radiogroup" aria-label={label} data-testid={testId} className="aic-seg !flex">
       {options.map((option) => {
         const active = option.value === value
         return (
@@ -192,12 +192,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, t
             aria-checked={active}
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
-            className="min-h-9 flex-1 whitespace-nowrap rounded-md px-3 text-sm disabled:opacity-40"
-            style={{
-              background: active ? 'var(--cp-surface)' : 'transparent',
-              color: active ? 'var(--cp-text)' : 'var(--cp-muted)',
-              boxShadow: active ? '0 1px 2px rgba(0,0,0,0.08)' : undefined,
-            }}
+            className="!min-h-8 flex-1 disabled:opacity-40"
           >
             {option.label}
           </button>

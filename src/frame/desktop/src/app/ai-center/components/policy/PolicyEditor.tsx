@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { formatRate, type PolicyBody } from '../../datamodel/policy'
-import { LimitAmount, Segmented } from './PolicyWidgets'
-import { buttonStyle, panelStyle, usePeriodLabel, useUnitLabel } from './policy-labels'
+import { ExactModelLabel, LimitAmount, Segmented } from './PolicyWidgets'
+import { usePeriodLabel, useUnitLabel } from './policy-labels'
 import { policyRules, ruleKey, writeRule, type EditorProvider, type PolicyRule } from './policy-rules'
 import { PolicyRuleDialog } from './PolicyRuleDialog'
 
@@ -42,8 +42,8 @@ export function PolicyEditor({ active, personal, body, onChange, providers }: {
   const rules = policyRules(body)
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="policy-editor">
-      {!personal && <div className="flex flex-col gap-2 rounded-xl p-4" style={panelStyle}>
-        <span className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.defaultVisibility')}</span>
+      {!personal && <div className="aic-card flex flex-col gap-3 p-4 md:p-5">
+        <span className="aic-section-title">{t('aiCenter.quota.defaultVisibility')}</span>
         <div className="max-w-md"><Segmented label={t('aiCenter.quota.defaultVisibility')} testId="policy-all-providers"
           value={body.all_providers ? 'all' : 'inherit'}
           onChange={(value) => onChange({ ...body, all_providers: value === 'all' ? true : undefined })}
@@ -52,23 +52,23 @@ export function PolicyEditor({ active, personal, body, onChange, providers }: {
             { value: 'all', label: t('aiCenter.quota.openAll') },
           ]} /></div>
       </div>}
-      <section className="min-w-0 rounded-xl p-4" style={panelStyle}>
+      <section className="aic-card min-w-0 px-4 pt-4 pb-2 md:px-5">
         <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.rules')}</h3>
-          <button type="button" data-testid="policy-rule-add" onClick={() => setEditing('new')} className="inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm font-medium" style={buttonStyle.primary}>
-            <Plus size={16} />{t('aiCenter.quota.addRule')}
+          <h3 className="aic-section-title">{t('aiCenter.quota.rules')}</h3>
+          <button type="button" data-testid="policy-rule-add" onClick={() => setEditing('new')} className="aic-btn aic-q-touch" data-size="sm">
+            <Plus size={14} strokeWidth={1.5} />{t('aiCenter.quota.addRule')}
           </button>
         </header>
-        {rules.length === 0 && <p className="py-4 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.noRules')}</p>}
+        {rules.length === 0 && <p className="pb-3 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.noRules')}</p>}
         <ul className="m-0 list-none p-0">
           {rules.map((rule) => (
-            <li key={ruleKey(rule)} data-testid="policy-rule-row" className="flex min-w-0 flex-wrap items-center gap-2 py-2" style={{ borderTop: '1px solid var(--cp-border)' }}>
+            <li key={ruleKey(rule)} data-testid="policy-rule-row" className="flex min-w-0 items-center gap-2 py-3" style={{ borderTop: '1px solid var(--aic-line)' }}>
               <div className="min-w-0 flex-1">
-                <div className="break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{rule.name || t('aiCenter.policy.resource.all')}</div>
-                <div className="mt-1 text-xs" style={{ color: 'var(--cp-muted)' }}><RuleDescription rule={rule} /></div>
+                <div className="text-sm font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--cp-text)' }}>{rule.scope === 'model' ? <ExactModelLabel exactModel={rule.name} /> : rule.name || t('aiCenter.policy.resource.all')}</div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--cp-muted)' }}><RuleDescription rule={rule} /></div>
               </div>
-              <button type="button" aria-label={t('aiCenter.quota.editRule')} title={t('aiCenter.quota.editRule')} onClick={() => setEditing(rule)} className="min-h-10 rounded-lg p-2" style={{ color: 'var(--cp-accent)' }}><Pencil size={16} /></button>
-              <button type="button" data-testid="policy-rule-remove" aria-label={t('aiCenter.quota.removeRule')} title={t('aiCenter.quota.removeRule')} onClick={() => onChange(writeRule(body, rule, true))} className="min-h-10 rounded-lg p-2" style={{ color: 'var(--cp-danger)' }}><Trash2 size={16} /></button>
+              <button type="button" aria-label={t('aiCenter.quota.editRule')} title={t('aiCenter.quota.editRule')} onClick={() => setEditing(rule)} className="aic-icon-btn aic-q-touch" data-variant="ghost"><Pencil size={16} strokeWidth={1.5} /></button>
+              <button type="button" data-testid="policy-rule-remove" aria-label={t('aiCenter.quota.removeRule')} title={t('aiCenter.quota.removeRule')} onClick={() => onChange(writeRule(body, rule, true))} className="aic-icon-btn aic-q-touch" data-variant="ghost"><Trash2 size={16} strokeWidth={1.5} /></button>
             </li>
           ))}
         </ul>

@@ -272,11 +272,11 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   }, [])
 
   return (
-    <div className="flex h-full min-h-0 flex-col -mx-4 md:-mx-8 -my-4 md:-my-6">
+    <div className="-mx-4 -my-4 flex h-full min-h-0 flex-1 flex-col md:-mx-8 md:-mb-12 md:-mt-6">
       {/* Header */}
       <div
         className="flex items-center gap-3 px-4 md:px-6 py-3 shrink-0"
-        style={{ borderBottom: '1px solid var(--cp-border)' }}
+        style={{ borderBottom: '1px solid var(--aic-line)' }}
       >
         <button
           type="button"
@@ -292,7 +292,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
       </div>
 
       {/* Stepper */}
-      <div className="px-4 md:px-6 py-3 shrink-0" style={{ borderBottom: '1px solid var(--cp-border)' }}>
+      <div className="px-4 md:px-6 py-3 shrink-0" style={{ borderBottom: '1px solid var(--aic-line)' }}>
         <Stepper steps={steps} current={step} />
       </div>
 
@@ -363,12 +363,8 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
         )}
         {createError && (
           <div
-            className="mt-4 max-w-lg rounded-lg px-3 py-2 text-sm"
-            style={{
-              background: 'color-mix(in oklch, var(--cp-danger), transparent 90%)',
-              border: '1px solid color-mix(in oklch, var(--cp-danger), transparent 60%)',
-              color: 'var(--cp-danger)',
-            }}
+            className="aic-notice mt-4 max-w-lg"
+            data-tone="error"
           >
             {createError}
           </div>
@@ -379,8 +375,8 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
       {!created && <div
         className="sticky bottom-0 z-10 flex shrink-0 items-center justify-between px-4 py-3 md:px-6"
         style={{
-          borderTop: '1px solid var(--cp-border)',
-          background: 'var(--cp-surface)',
+          borderTop: '1px solid var(--aic-line)',
+          background: 'var(--cp-surface-opaque)',
           bottom: keyboardInset > 0 ? `${keyboardInset}px` : 'env(keyboard-inset-height, 0px)',
           paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))',
         }}
@@ -388,8 +384,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
         <button
           type="button"
           onClick={handlePrev}
-          className="min-h-11 rounded-lg px-4 py-2 text-sm"
-          style={{ color: 'var(--cp-muted)' }}
+          className="aic-btn aic-btn-ghost min-h-10"
         >
           {currentStep === 'chooseType' ? t('aiCenter.wizard.back', 'Back') : t('aiCenter.wizard.prev', 'Previous')}
         </button>
@@ -398,18 +393,16 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
           <button
             type="button"
             onClick={() => { setValidation(null); setStep(stepKeys.indexOf('connection')) }}
-            className="min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
-            style={{ background: 'var(--cp-warning)', color: '#fff' }}
+            className="aic-btn aic-btn-primary min-h-10 px-5"
           >
-            {t('aiCenter.wizard.goBackToFix', 'Go Back to Fix')}
+            {t('aiCenter.wizard.goBackToFix', 'Go back to fix')}
           </button>
         ) : (
           <button
             type="button"
             onClick={handleNext}
             disabled={!canNext() || creating}
-            className="min-h-11 rounded-lg px-5 py-2 text-sm font-medium transition-opacity disabled:opacity-40"
-            style={{ background: 'var(--cp-accent)', color: '#fff' }}
+            className="aic-btn aic-btn-primary min-h-10 px-5"
           >
             {currentStep === 'review'
               ? creating

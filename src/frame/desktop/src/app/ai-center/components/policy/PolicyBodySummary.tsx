@@ -50,8 +50,8 @@ export function PolicyBodySummary({ body }: { body: PolicyBody }) {
   return (
     <dl className="flex flex-col gap-1.5 text-xs" data-testid="policy-body-summary">
       {rows.map((row) => (
-        <div key={row.key} className="grid grid-cols-1 gap-1 sm:grid-cols-[minmax(8rem,14rem)_1fr]">
-          <dt className="min-w-0 break-all font-medium" style={{ color: 'var(--cp-text)' }}>{row.label}</dt>
+        <div key={row.key} className="grid grid-cols-1 gap-x-4 gap-y-0.5 md:grid-cols-[minmax(8rem,14rem)_1fr]">
+          <dt className="min-w-0 font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--cp-text)' }}>{row.label}</dt>
           <dd className="flex flex-wrap gap-x-3 gap-y-1" style={{ color: 'var(--cp-muted)' }}>{row.parts.map((part, index) => <span key={index}>{part}</span>)}</dd>
         </div>
       ))}

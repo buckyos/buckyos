@@ -4,7 +4,6 @@ import { useI18n } from '../../../../i18n/provider'
 import { FALLBACK_LLM, modelChoices, usecaseModelParts, type ReasoningLevel, type UsecaseModelChoice, type UsecaseRow } from '../../datamodel/usecases'
 import { vendorNames } from '../../datamodel/model-catalog'
 import { useLocalModels, useProviders, useUsecaseRequirements } from '../../hooks/use-aicc-store'
-import { fieldStyle } from '../policy/policy-labels'
 import { useModelPriceText } from './usecase-labels'
 
 type Option = UsecaseModelChoice | 'follow' | 'missing'
@@ -142,11 +141,11 @@ export function UsecaseModelPicker({ row, value, onChange, ownModel, disabled, f
         slots={{ popper: InlineOptions }}
         slotProps={{
           listbox: { sx: { maxHeight: 'min(13rem, 26dvh)', overscrollBehavior: 'contain' } },
-          paper: { elevation: 0, sx: { bgcolor: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' } },
+          paper: { elevation: 0, sx: { bgcolor: 'var(--cp-surface)', color: 'var(--cp-text)', border: '1px solid var(--aic-line)' } },
         }}
         sx={{
           '& .MuiInputBase-root': { color: 'var(--cp-text)', bgcolor: 'var(--cp-surface)' },
-          '& .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--cp-border)' },
+          '& .MuiOutlinedInput-notchedOutline': { borderColor: 'var(--aic-line)' },
           '& .MuiAutocomplete-popupIndicator': { color: 'var(--cp-muted)' },
         }}
       />
@@ -154,7 +153,7 @@ export function UsecaseModelPicker({ row, value, onChange, ownModel, disabled, f
         {t('aiCenter.usecases.confirmModelChoice', 'Select a model or press Enter to confirm a single match.')}
       </p>}
       {selected === 'follow' && <p className="text-xs" style={muted}>{followHint}</p>}
-      {selected === 'missing' && <p className="text-xs" style={{ color: 'var(--cp-warning)' }}>
+      {selected === 'missing' && <p className="text-xs" style={{ color: 'var(--aic-ink-warn)' }}>
         <span className="break-all font-mono">{ownModel ?? value}</span>{' · '}
         {t('aiCenter.usecases.ownModelUnavailable', 'Your current choice cannot be used.')}
       </p>}
@@ -163,7 +162,7 @@ export function UsecaseModelPicker({ row, value, onChange, ownModel, disabled, f
         <label className="flex flex-col gap-1.5 text-sm font-medium">
           {t('aiCenter.usecases.reasoningLevel', 'Reasoning level')}
           <select data-testid="usecase-reasoning-level" value={value} disabled={disabled || group.variants.length < 2}
-            onChange={(event) => apply(event.target.value)} className="min-h-10 rounded-lg px-3 text-sm font-normal" style={fieldStyle}>
+            onChange={(event) => apply(event.target.value)} className="aic-field min-h-10">
             {group.variants.map(({ level, model }) => (
               <option key={model.exact_model} value={model.exact_model}>{level && t(`aiCenter.usecases.effort.${level}`, levelNames[level])}</option>
             ))}

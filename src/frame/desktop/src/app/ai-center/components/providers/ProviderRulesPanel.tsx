@@ -19,7 +19,7 @@ function CompactRuleList({ values, empty, onMore }: { values: string[]; empty: s
   const { t } = useI18n()
   return values.length ? <ul className="flex min-w-0 flex-col gap-1 text-xs">
     {values.slice(0, 2).map((value) => <li key={value} title={value} className="truncate">{value}</li>)}
-    {values.length > 2 && <li><button type="button" onClick={onMore} className="font-medium" style={{ color: 'var(--cp-accent)' }}>
+    {values.length > 2 && <li><button type="button" onClick={onMore} className="aic-link">
       {t('aiCenter.rules.moreItems', '+{{count}} more', { count: values.length - 2 })}
     </button></li>}
   </ul> : <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{empty}</span>
@@ -146,7 +146,7 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
 
   return <section className="flex min-w-0 flex-col gap-4" aria-label={t('aiCenter.rules.title', 'Provider rules')}>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div role="group" aria-label={t('aiCenter.rules.previewMode', 'Configuration view')} className="flex rounded-lg border p-1" style={{ borderColor: 'var(--cp-border)' }}>
+      <div role="group" aria-label={t('aiCenter.rules.previewMode', 'Configuration view')} className="flex rounded-lg border p-1" style={{ borderColor: 'var(--aic-line)' }}>
         {(['list', 'json'] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode}
           onClick={() => setView(mode)} className="flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium"
           style={{ background: view === mode ? 'var(--cp-surface-2)' : 'transparent', color: view === mode ? 'var(--cp-accent)' : 'var(--cp-muted)' }}>
@@ -158,9 +158,8 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
         <button type="button" disabled={busy || loading || Boolean(loadError)} onClick={() => {
           if (editing) { void finishEditing(); return }
           setDraft(current); setEditRevision(store.getSnapshot().settingsRevision); setEdits({}); setError(''); setFeedback(''); setEditing(true)
-        }} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
-          style={{ background: 'var(--cp-accent)', color: 'var(--cp-on-accent, white)' }}>
-          {editing ? <Check size={16} /> : <Pencil size={16} />}
+        }} className="aic-btn aic-btn-primary">
+          {editing ? <Check size={16} strokeWidth={1.5} /> : <Pencil size={16} strokeWidth={1.5} />}
           {saving ? t('common.saving', 'Saving...') : editing ? t('aiCenter.rules.finish', 'Finish editing and apply') : t('aiCenter.rules.edit', 'Edit rules')}
         </button>
         {editing && <button type="button" disabled={busy} className="rounded-lg border px-3 py-2 text-sm"
@@ -169,7 +168,7 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
         {editing && <button type="button" disabled={busy} onClick={() => { void importFile() }} className="rounded-lg border px-3 py-2 text-sm">{importing === 'file' ? t('aiCenter.rules.importing', 'Importing...') : t('aiCenter.rules.import', 'Import full JSON')}</button>}
       </div>
     </div>
-    {editing && <div className="flex flex-wrap items-end gap-3 rounded-lg border p-3" style={{ borderColor: 'var(--cp-border)' }}>
+    {editing && <div className="flex flex-wrap items-end gap-3 rounded-lg border p-3" style={{ borderColor: 'var(--aic-line)' }}>
       <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
         {t('aiCenter.wizard.channelRules', 'Channel preset rules')}
         <select value={selectedPreset} disabled={busy} onChange={(event) => setSelectedPreset(event.target.value)} className="rounded-lg border p-2 text-sm">
@@ -184,12 +183,12 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
     </div>}
     <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.rules.structuredHelp', 'Configure one model at a time. Default operations are not saved as overrides. Thinking efforts are supported only when explicitly configured. Finish editing to apply the whole draft.')}</p>
     {loading && <p role="status" className="text-xs">{t('common.loading', 'Loading...')}</p>}
-    {loadError && <p role="alert" style={{ color: 'var(--cp-danger)' }}>{loadError} <button type="button" onClick={retry} className="underline">{t('aiCenter.rules.retry', 'Retry')}</button></p>}
+    {loadError && <p role="alert" style={{ color: 'var(--aic-ink-error)' }}>{loadError} <button type="button" onClick={retry} className="underline">{t('aiCenter.rules.retry', 'Retry')}</button></p>}
     {sourceFile && <p role="status" className="text-xs">{t('aiCenter.rules.imported', 'Imported, pending apply:')} {sourceFile}</p>}
-    {error && <p role="alert" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
+    {error && <p role="alert" style={{ color: 'var(--aic-ink-error)' }}>{error}</p>}
     {feedback && <p role="status" className="text-xs">{feedback}</p>}
-    {previewError && <p role="alert" className="text-xs" style={{ color: 'var(--cp-danger)' }}>{previewError}</p>}
-    {view === 'json' ? <div className="flex min-w-0 flex-col gap-3 rounded-xl border p-4" style={{ borderColor: 'var(--cp-border)' }}>
+    {previewError && <p role="alert" className="text-xs" style={{ color: 'var(--aic-ink-error)' }}>{previewError}</p>}
+    {view === 'json' ? <div className="flex min-w-0 flex-col gap-3 rounded-xl border p-4" style={{ borderColor: 'var(--aic-line)' }}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>{editing ? t('aiCenter.rules.draftJson', 'Complete draft configuration') : t('aiCenter.rules.savedJson', 'Complete instance configuration')}</span>
         <button type="button" disabled={!fullFile} onClick={() => {
@@ -204,7 +203,7 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
         <label className="text-xs">{t('aiCenter.rules.pageSize', 'Models per page')}<select className="ml-2 rounded border p-2" value={pageSize}
           onChange={(event) => { setPageSize(Number(event.target.value)); setPage(0) }}>{[10, 20, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
       </div>
-      <div className="provider-rules-table overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--cp-border)' }}>
+      <div className="provider-rules-table overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--aic-line)' }}>
         <table className="provider-rules-model-table w-full table-fixed text-left">
           <colgroup><col style={{ width: 54 }} /><col style={{ width: '20%' }} /><col style={{ width: '12%' }} /><col style={{ width: '18%' }} /><col style={{ width: '12%' }} /><col style={{ width: '12%' }} /><col style={{ width: 190 }} /></colgroup>
           <thead style={{ background: 'var(--cp-surface)' }}><tr>
@@ -228,7 +227,7 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
               ...(price.output_token !== undefined ? [`${price.currency} · ${t('aiCenter.rules.outputRate', 'output')}: ${price.output_token}`] : []),
               ...(price.amount !== undefined ? [`${price.currency} ${price.amount} / ${price.unit ?? 'request'}`] : []),
             ] : []
-            return <tr key={id} data-testid="provider-rule-model" data-model={id} className="border-t" style={{ borderColor: 'var(--cp-border)' }}>
+            return <tr key={id} data-testid="provider-rule-model" data-model={id} className="border-t" style={{ borderColor: 'var(--aic-line)' }}>
               <td className={`${cell} rule-enabled-cell`}>{editing ? <input type="checkbox" aria-label={`${t('aiCenter.rules.enabled', 'Enabled')} ${id}`} checked={!disabled.has(id)} disabled={busy}
                 onChange={(event) => { const enabled = event.target.checked; setDraft((before) => setRuleModelEnabled(before, id, enabled, resolved)) }} />
                 : <span className="text-xs" style={{ color: disabled.has(id) ? 'var(--cp-muted)' : 'var(--cp-success)' }}>{disabled.has(id) ? '—' : <Check size={15} />}</span>}</td>
@@ -238,9 +237,8 @@ export function ProviderRulesPanel({ provider, active: visible = true }: { provi
               <td className={cell} data-label={t('aiCenter.rules.operations', 'Protocol mappings')}><CompactRuleList values={protocol} empty={empty} onMore={() => setSelected(id)} /></td>
               <td className={cell} data-label={t('aiCenter.rules.variants', 'Thinking level mappings')}><CompactRuleList values={parseArray(row.variants).map((variant) => String(variant.variant).replace(/^reasoning-/, ''))} empty={empty} onMore={() => setSelected(id)} /></td>
               <td className={cell} data-label={t('aiCenter.rules.pricing', 'Pricing')}><CompactRuleList values={prices} empty={empty} onMore={() => setSelected(id)} /></td>
-              <td className={`${cell} rule-action-cell sticky right-0`}><button type="button" onClick={() => setSelected(id)} className="flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-semibold"
-                style={{ color: 'var(--cp-accent)', borderColor: 'var(--cp-accent)', background: 'color-mix(in srgb, var(--cp-accent) 8%, transparent)' }}>
-                <Pencil size={15} />{editing ? t('aiCenter.rules.configure', 'Configure') : t('aiCenter.rules.inspect', 'View parameters')}
+              <td className={`${cell} rule-action-cell sticky right-0`}><button type="button" onClick={() => setSelected(id)} className="aic-btn whitespace-nowrap" data-size="sm">
+                <Pencil size={14} strokeWidth={1.5} />{editing ? t('aiCenter.rules.configure', 'Configure') : t('aiCenter.rules.inspect', 'View parameters')}
               </button></td>
             </tr>
           })}</tbody>

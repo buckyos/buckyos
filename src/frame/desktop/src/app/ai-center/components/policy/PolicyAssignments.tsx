@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowLeft, Link2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, Plus } from 'lucide-react'
 import type { PolicyApi } from '../../../../api/aicc_policy'
 import { useI18n } from '../../../../i18n/provider'
 import {
@@ -8,7 +8,7 @@ import {
 } from '../../datamodel/policy'
 import { PolicyBodySummary } from './PolicyBodySummary'
 import { Modal } from './PolicyWidgets'
-import { buttonStyle, errorText, fieldStyle, panelStyle } from './policy-labels'
+import { errorText } from './policy-labels'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 
 interface Props {
@@ -101,22 +101,22 @@ function AssignmentDialog({ selection, onClose, ...props }: Props & { selection:
       setBusy(false)
     }
   }
-  const selectClass = 'min-h-11 w-full rounded-lg px-3 text-sm'
+  const selectClass = 'aic-field aic-q-touch w-full'
   return (
     <Modal title={title} onClose={onClose} testId="policy-assignment-dialog" busy={busy}>
-      <div className="flex flex-col gap-4 text-sm" style={{ color: 'var(--cp-text)' }}>
+      <div className="flex flex-col gap-4 text-sm">
         {step === 1 ? (
           <>
             <label className="flex flex-col gap-1.5">
-              {t('aiCenter.quota.entityType', 'Entity type')}
-              <select className={selectClass} style={fieldStyle} value={kind} onChange={(event) => updateKind(event.target.value as SubjectKind)}>
+              <span className="aic-q-label">{t('aiCenter.quota.entityType', 'Entity type')}</span>
+              <select className={selectClass} value={kind} onChange={(event) => updateKind(event.target.value as SubjectKind)}>
                 {kinds.map((item) => <option key={item} value={item}>{labels[item]}</option>)}
               </select>
             </label>
             {kind === 'user_app' && isAdmin && (
               <label className="flex flex-col gap-1.5">
-                {t('aiCenter.policy.user', 'User')}
-                <select className={selectClass} style={fieldStyle} value={user} onChange={(event) => setUser(event.target.value)}>
+                <span className="aic-q-label">{t('aiCenter.policy.user', 'User')}</span>
+                <select className={selectClass} value={user} onChange={(event) => setUser(event.target.value)}>
                   <option value="">{t('aiCenter.policy.pickUser', 'Pick a user')}</option>
                   {users.map((id) => <option key={id} value={id}>{id}</option>)}
                 </select>
@@ -124,14 +124,14 @@ function AssignmentDialog({ selection, onClose, ...props }: Props & { selection:
             )}
             {kind === 'user_app' || kind === 'app' ? (
               <label className="flex flex-col gap-1.5">
-                {t('aiCenter.policy.app', 'App or Agent')}
-                <input data-testid="policy-entity-value" className={selectClass} style={fieldStyle} list="quota-entity-apps" value={app} onChange={(event) => setApp(event.target.value)} />
+                <span className="aic-q-label">{t('aiCenter.policy.app', 'App or Agent')}</span>
+                <input data-testid="policy-entity-value" className={selectClass} list="quota-entity-apps" value={app} onChange={(event) => setApp(event.target.value)} />
                 <datalist id="quota-entity-apps">{apps.map((id) => <option value={id} key={id} />)}</datalist>
               </label>
             ) : (
               <label className="flex flex-col gap-1.5">
-                {t('aiCenter.quota.entity', 'Entity')}
-                <select data-testid="policy-entity-value" className={selectClass} style={fieldStyle} value={entity} onChange={(event) => setEntity(event.target.value)}>
+                <span className="aic-q-label">{t('aiCenter.quota.entity', 'Entity')}</span>
+                <select data-testid="policy-entity-value" className={selectClass} value={entity} onChange={(event) => setEntity(event.target.value)}>
                   <option value="">{t('aiCenter.quota.chooseEntity', 'Select an entity')}</option>
                   {choices[kind]?.map((id) => <option value={id} key={id}>{subjectLabel(`${kind}:${id}`)}</option>)}
                 </select>
@@ -141,13 +141,13 @@ function AssignmentDialog({ selection, onClose, ...props }: Props & { selection:
           </>
         ) : (
           <>
-            <div className="rounded-lg px-3 py-2" style={{ background: 'var(--cp-bg)' }}>
-              <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.entity', 'Entity')}</div>
-              <div className="break-words font-medium" data-testid="policy-assignment-target" data-subject={subject}>{subjectLabel(subject)}</div>
+            <div className="aic-inset px-4 py-3">
+              <div className="aic-label">{t('aiCenter.quota.entity', 'Entity')}</div>
+              <div className="mt-0.5 font-medium [overflow-wrap:anywhere]" data-testid="policy-assignment-target" data-subject={subject}>{subjectLabel(subject)}</div>
             </div>
             <label className="flex flex-col gap-1.5">
-              {t('aiCenter.quota.assignedPolicy', 'Quota policy')}
-              <select data-testid="policy-entity-policy" disabled={readOnly} value={policyId} onChange={(event) => setPolicyId(event.target.value)} className={selectClass} style={fieldStyle}>
+              <span className="aic-q-label">{t('aiCenter.quota.assignedPolicy', 'Quota policy')}</span>
+              <select data-testid="policy-entity-policy" disabled={readOnly} value={policyId} onChange={(event) => setPolicyId(event.target.value)} className={selectClass}>
                 <option value="">{t('aiCenter.quota.choosePolicy', 'Select a policy')}</option>
                 {available.map((item) => <option key={item.policy_id} value={item.policy_id}>{item.name}{!item.enabled ? ` · ${t('aiCenter.policy.disabled', 'Disabled')}` : ''}</option>)}
               </select>
@@ -155,19 +155,19 @@ function AssignmentDialog({ selection, onClose, ...props }: Props & { selection:
             {!available.length && (
               <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
                 {t('aiCenter.quota.noCompatible', 'There are no eligible policies for this entity.')}
-                {' '}<button type="button" style={{ color: 'var(--cp-accent)' }} onClick={onOpenDefinitions}>{t('aiCenter.quota.tabPolicies', 'Policy list')}</button>
+                {' '}<button type="button" className="aic-link" onClick={onOpenDefinitions}>{t('aiCenter.quota.tabPolicies', 'Policy list')}</button>
               </p>
             )}
             {chosen && <PolicyBodySummary body={chosen.body} />}
           </>
         )}
-        {error && <p role="alert" style={{ color: 'var(--cp-danger)' }}>{error}</p>}
-        <div className="mt-2 flex flex-wrap justify-end gap-2">
-          {step === 2 && !selection.subject && <button type="button" disabled={busy} className="mr-auto inline-flex min-h-11 items-center gap-1" style={{ color: 'var(--cp-muted)' }} onClick={() => { setStep(1); setError('') }}><ArrowLeft size={16} />{t('common.previous', 'Previous')}</button>}
-          <button type="button" disabled={busy} onClick={onClose} className="min-h-11 rounded-lg px-3" style={buttonStyle.secondary}>{readOnly ? t('common.close', 'Close') : t('common.cancel', 'Cancel')}</button>
+        {error && <p role="alert" className="aic-ink-error">{error}</p>}
+        <div className="mt-2 flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+          {step === 2 && !selection.subject && <button type="button" disabled={busy} className="aic-btn aic-btn-ghost aic-q-touch md:mr-auto" onClick={() => { setStep(1); setError('') }}><ArrowLeft size={16} strokeWidth={1.5} />{t('common.previous', 'Previous')}</button>}
+          <button type="button" disabled={busy} onClick={onClose} className={`aic-btn aic-q-touch ${readOnly ? '' : 'aic-btn-ghost'}`}>{readOnly ? t('common.close', 'Close') : t('common.cancel', 'Cancel')}</button>
           {step === 1
-            ? <button type="button" disabled={!subject || duplicate} onClick={() => { setPolicyId(existing?.policy_id ?? ''); setStep(2) }} className="min-h-11 rounded-lg px-4 font-medium disabled:opacity-50" style={buttonStyle.primary}>{t('aiCenter.quota.choosePolicy', 'Select a policy')}</button>
-            : !readOnly && <button type="button" data-testid="policy-entity-save" disabled={busy || !chosen || chosen.policy_id === existing?.policy_id || existing?.editable === false} onClick={() => void save()} className="min-h-11 rounded-lg px-4 font-medium disabled:opacity-50" style={buttonStyle.primary}>{editing || existing ? t('common.save', 'Save') : t('aiCenter.quota.apply', 'Apply a policy')}</button>}
+            ? <button type="button" disabled={!subject || duplicate} onClick={() => { setPolicyId(existing?.policy_id ?? ''); setStep(2) }} className="aic-btn aic-btn-primary aic-q-touch">{t('aiCenter.quota.choosePolicy', 'Select a policy')}</button>
+            : !readOnly && <button type="button" data-testid="policy-entity-save" disabled={busy || !chosen || chosen.policy_id === existing?.policy_id || existing?.editable === false} onClick={() => void save()} className="aic-btn aic-btn-primary aic-q-touch">{editing || existing ? t('common.save', 'Save') : t('aiCenter.quota.apply', 'Apply a policy')}</button>}
         </div>
       </div>
     </Modal>
@@ -202,34 +202,33 @@ export function PolicyAssignments(props: Props) {
   }
   return (
     <section className="flex flex-col gap-4" data-testid="policy-assignments">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="font-semibold" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.tabEntities', 'Entity list')}</h2>
-          <p className="mt-1 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.entityHint', 'Only entities with an assigned quota policy appear here.')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="aic-section-title">{t('aiCenter.quota.tabEntities', 'Entity list')}</h2>
+          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.entityHint', 'Only entities with an assigned quota policy appear here.')}</p>
         </div>
-        <button type="button" data-testid="policy-entity-add" onClick={() => setSelection({})} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-4 text-sm font-medium" style={buttonStyle.primary}><Plus size={16} />{t('aiCenter.quota.apply', 'Apply a policy')}</button>
+        <button type="button" data-testid="policy-entity-add" onClick={() => setSelection({})} className="aic-btn aic-btn-primary aic-q-touch"><Plus size={16} strokeWidth={1.5} />{t('aiCenter.quota.apply', 'Apply a policy')}</button>
       </div>
       {!catalog.assignments.length ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl px-4 py-12 text-center" style={panelStyle}>
-          <Link2 size={24} style={{ color: 'var(--cp-muted)' }} />
-          <p className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.emptyEntities', 'No entity has a quota policy yet.')}</p>
-          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.emptyEntityHint', 'An entity has no quota until a policy applies to it.')}</p>
+        <div className="aic-q-empty flex flex-col items-center gap-1">
+          <p style={{ color: 'var(--cp-text)' }}>{t('aiCenter.quota.emptyEntities', 'No entity has a quota policy yet.')}</p>
+          <p className="text-xs">{t('aiCenter.quota.emptyEntityHint', 'An entity has no quota until a policy applies to it.')}</p>
         </div>
       ) : (
-        <ul className="divide-y overflow-hidden rounded-xl" style={panelStyle}>
+        <ul className="aic-card divide-y divide-[color:var(--aic-line)] overflow-hidden">
           {catalog.assignments.map((item) => {
             const definition = catalog.definitions.find((policy) => policy.policy_id === item.policy_id)
             const kind = parseSubject(item.subject)?.kind
             return (
-              <li key={`${item.source}/${item.subject}`} data-testid="policy-entity-row" data-subject={item.subject} className="flex flex-wrap items-center gap-3 px-4 py-3" style={{ borderColor: 'var(--cp-border)' }}>
-                <div className="min-w-0 flex-1 basis-36">
-                  <div className="break-all text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{subjectLabel(item.subject)}</div>
+              <li key={`${item.source}/${item.subject}`} data-testid="policy-entity-row" data-subject={item.subject} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 md:px-5">
+                <div className="min-w-0 flex-1 basis-40">
+                  <div className="truncate text-sm font-medium" title={item.subject} style={{ color: 'var(--cp-text)' }}>{subjectLabel(item.subject)}</div>
                   <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>{kind && labels[kind]} · {item.source === 'admin' ? t('aiCenter.policy.source.admin', 'Set by an administrator') : t('aiCenter.policy.source.user', 'Own policy')}</div>
                 </div>
-                <span className="min-w-0 flex-1 basis-32 break-words text-sm" style={{ color: 'var(--cp-text)' }}>{definition?.name ?? item.policy_id}</span>
+                <span className="min-w-0 flex-1 basis-32 text-sm [overflow-wrap:anywhere]" style={{ color: 'var(--cp-text)' }}>{definition?.name ?? item.policy_id}</span>
                 {item.editable && <div className="flex gap-2">
-                  <button type="button" onClick={() => setSelection({ subject: item.subject, assignment: item })} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs" style={buttonStyle.secondary}><Pencil size={14} />{t('aiCenter.quota.edit', 'Edit')}</button>
-                  <button type="button" onClick={() => { setError(''); setRemoving(item) }} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs" style={buttonStyle.danger}><Trash2 size={14} />{t('aiCenter.quota.delete', 'Delete')}</button>
+                  <button type="button" onClick={() => setSelection({ subject: item.subject, assignment: item })} className="aic-btn aic-q-touch" data-size="sm">{t('aiCenter.quota.edit', 'Edit')}</button>
+                  <button type="button" onClick={() => { setError(''); setRemoving(item) }} className="aic-btn aic-btn-danger aic-q-touch" data-size="sm">{t('aiCenter.quota.delete', 'Delete')}</button>
                 </div>}
               </li>
             )

@@ -57,13 +57,12 @@ export function InfiniteScrollSentinel({
           {loadingLabel}
         </div>
       ) : error ? (
-        <div className="flex w-full flex-col gap-2 rounded-lg px-3 py-2 text-sm" style={{ background: 'var(--cp-bg)', color: 'var(--cp-warning)' }}>
+        <div className="flex w-full flex-col gap-2 rounded-lg px-3 py-2 text-sm" style={{ background: 'var(--aic-tint-warn)', color: 'var(--cp-text)' }}>
           <span>{errorLabel}</span>
           <button
             type="button"
             onClick={onRetry ?? onLoadMore}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 font-medium"
-            style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }}
+            className="aic-btn min-h-11"
           >
             <RefreshCw size={15} />
             {retryLabel}
@@ -73,8 +72,7 @@ export function InfiniteScrollSentinel({
         <button
           type="button"
           onClick={onLoadMore}
-          className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium"
-          style={{ color: 'var(--cp-accent)', background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
+          className="aic-btn min-h-11 w-full"
         >
           <ChevronDown size={15} />
           {loadMoreLabel}
@@ -146,8 +144,8 @@ export function PagedListFooter({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3" style={{ background: 'var(--cp-surface)', borderTop: '1px solid var(--cp-border)' }}>
-      <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3" style={{ background: 'var(--cp-surface)', borderTop: '1px solid var(--aic-line)' }}>
+      <span className="aic-num text-xs" style={{ color: 'var(--cp-muted)' }}>
         {labels.loaded ?? (totalCount == null || loadedCount == null ? '' : `${loadedCount} / ${totalCount}`)}
       </span>
       <div className="flex items-center gap-2">
@@ -155,8 +153,7 @@ export function PagedListFooter({
           type="button"
           onClick={onPreviousPage}
           disabled={!canGoPrevious || loading}
-          className="inline-flex min-h-11 items-center gap-1 rounded-md px-3 text-xs font-medium disabled:opacity-45"
-          style={{ color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+          className="aic-btn min-h-9 gap-1 px-3 text-[13px]"
         >
           <ChevronLeft size={14} />
           {labels.previous}
@@ -168,8 +165,7 @@ export function PagedListFooter({
           type="button"
           onClick={onNextPage}
           disabled={!canGoNext || loading}
-          className="inline-flex min-h-11 items-center gap-1 rounded-md px-3 text-xs font-medium disabled:opacity-45"
-          style={{ color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}
+          className="aic-btn min-h-9 gap-1 px-3 text-[13px]"
         >
           {labels.next}
           <ChevronRight size={14} />

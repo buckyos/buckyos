@@ -46,27 +46,29 @@ export function ProviderCard({ provider, selected, onClick }: ProviderCardProps)
     <button
       type="button"
       onClick={onClick}
-      className="flex min-h-16 w-full items-start gap-3 rounded-lg px-3 py-3 text-left transition-colors"
+      aria-current={selected ? 'true' : undefined}
+      className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-[color:var(--aic-hover)]"
       style={{
-        background: selected ? 'var(--cp-surface-2)' : 'transparent',
+        background: selected ? 'var(--aic-press)' : undefined,
       }}
     >
-      <Icon size={18} className="mt-0.5 shrink-0" style={{ color: 'var(--cp-muted)' }} />
+      <Icon size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" style={{ color: selected ? 'var(--cp-text)' : 'var(--cp-muted)' }} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <LongField value={provider.config.name} className="text-sm font-medium" copyable={false} />
+        <LongField value={provider.config.name} className={`text-sm ${selected ? 'font-medium' : ''}`} copyable={false} />
         <LongField
           value={`${provider.config.provider_instance_name}/${provider.config.provider_profile_id}`}
-          className="text-[11px]"
+          className="text-xs"
           tone="muted"
+          mono
           copyable={false}
         />
         {managedSn && (
-          <span className="text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+          <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
             {t('aiCenter.providers.systemManaged', 'System managed')}
           </span>
         )}
       </div>
-      <div className="flex shrink-0 flex-col items-end gap-1">
+      <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
         <StatusBadge
           status={statusVariant}
           label={!provider.config.enabled
@@ -77,7 +79,7 @@ export function ProviderCard({ provider, selected, onClick }: ProviderCardProps)
             ? t('aiCenter.providers.syncFailedShort', 'Sync failed')
             : undefined}
         />
-        <span className="text-[11px]" style={{ color: 'var(--cp-muted)' }}>
+        <span className="aic-num text-xs" style={{ color: 'var(--cp-muted)' }}>
           {modelCount}{degradedCount > 0 ? `/${degradedCount}` : ''}
         </span>
       </div>

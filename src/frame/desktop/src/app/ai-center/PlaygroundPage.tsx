@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
-import { FlaskConical, Play, RefreshCw, Square } from 'lucide-react'
+import { Play, RefreshCw, Square } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { isMockRuntime } from '../../runtime'
 import { cancelPlaygroundTask, getPlaygroundTask, invokePlayground, listPlaygroundModels } from '../../api/aicc_playground'
@@ -11,7 +11,7 @@ import { usePriceText } from './components/policy/policy-labels'
 import type { ApiType } from './mock/types'
 import { defaultRequest, importRequest, PLAYGROUND_APIS, taskResponse, validateRequest, type JsonObject, type ValidationIssue } from './datamodel/playground'
 import { RequestFields } from './components/playground/RequestFields'
-import { controlClass, controlStyle, panelStyle } from './components/playground/styles'
+import { checkboxClass, controlClass, monoStyle, rowClass } from './components/playground/styles'
 import { JsonDetails, PlaygroundResult } from './components/playground/PlaygroundResult'
 
 interface PlaygroundRun {
@@ -122,84 +122,96 @@ export function PlaygroundPage({ active = true }: { active?: boolean }) {
     }
   }
 
-  return <div className="space-y-5 min-w-0" style={{ color: 'var(--cp-text)' }}>
+  return <div className="flex min-w-0 flex-col gap-6" style={{ color: 'var(--cp-text)' }}>
     <div className="flex items-start justify-between gap-3">
-      <div><h1 className="text-xl font-semibold flex items-center gap-2"><FlaskConical size={22} />{t('aiCenter.playground.title')}</h1><p className="text-sm mt-2" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.subtitle')}</p></div>
-      <button type="button" aria-label={t('aiCenter.playground.refreshModels')} disabled={isLoading} onClick={() => void mutate()} className="rounded-lg p-2" style={panelStyle}><RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} /></button>
+      <div className="min-w-0"><h1 className="aic-page-title">{t('aiCenter.playground.title')}</h1><p className="aic-page-desc">{t('aiCenter.playground.subtitle')}</p></div>
+      <button type="button" aria-label={t('aiCenter.playground.refreshModels')} disabled={isLoading} onClick={() => void mutate()} className="aic-icon-btn max-md:!size-10"><RefreshCw size={16} strokeWidth={1.5} className={isLoading ? 'animate-spin' : ''} /></button>
     </div>
-    {isMockRuntime() && <p className="rounded-xl p-3 text-sm" style={{ ...panelStyle, color: 'var(--cp-warning)' }}>{t('aiCenter.playground.mock')}</p>}
-    <div className="grid gap-6 items-start min-w-0" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>
-      <form className="space-y-4 min-w-0" onSubmit={(event) => { event.preventDefault(); void start() }}>
-        <fieldset disabled={running} className="space-y-4 rounded-xl p-4 min-w-0" style={panelStyle}>
-          <legend className="font-semibold px-1">{t('aiCenter.playground.request')}</legend>
-          <label className="block text-sm space-y-2"><span>{t('aiCenter.providers.apiType')}</span><select aria-label={t('aiCenter.providers.apiType')} className={controlClass} style={controlStyle} value={api} onChange={(event) => {
+    {isMockRuntime() && <p className="aic-notice !items-start" data-tone="warning"><DotSlot tone="warning" />{t('aiCenter.playground.mock')}</p>}
+    <div className="grid min-w-0 items-start gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>
+      <form className="flex min-w-0 flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void start() }}>
+        <fieldset disabled={running} className="aic-card flex min-w-0 flex-col gap-4 p-4 md:p-5">
+          <legend className="aic-section-title float-left w-full">{t('aiCenter.playground.request')}</legend>
+          <label className={fieldLabel}><span>{t('aiCenter.providers.apiType')}</span><select aria-label={t('aiCenter.providers.apiType')} className={controlClass} value={api} onChange={(event) => {
             const next = event.target.value as ApiType
             setApi(next); setParams(defaultRequest(next)); setIssues([]); setImportNotice(''); setImportError(''); setFormVersion((value) => value + 1)
           }}>{(Object.keys(PLAYGROUND_APIS) as ApiType[]).map((key) => <option key={key} value={key}>{key} · {t(`aiCenter.playground.api.${key}`)}</option>)}</select></label>
           <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
-            <label className="block text-sm space-y-2"><span>{t('aiCenter.playground.field.provider')}</span><select aria-label={t('aiCenter.playground.field.provider')} className={controlClass} style={controlStyle} value={provider} onChange={(event) => { setProvider(event.target.value); updateParams({ ...params, exact_model: '' }) }}>
+            <label className={fieldLabel}><span>{t('aiCenter.playground.field.provider')}</span><select aria-label={t('aiCenter.playground.field.provider')} className={controlClass} value={provider} onChange={(event) => { setProvider(event.target.value); updateParams({ ...params, exact_model: '' }) }}>
               <option value="">{t('aiCenter.playground.allProviders')}</option>{[...new Set((models ?? []).map((model) => model.provider))].sort().map((name) => <option key={name}>{name}</option>)}
             </select></label>
-            <label className="block text-sm space-y-2"><span>{t('aiCenter.playground.model')}</span><select aria-label={t('aiCenter.playground.model')} className={controlClass} style={controlStyle} value={exactModel} onChange={(event) => updateParams({ ...params, exact_model: event.target.value })}>
+            <label className={fieldLabel}><span>{t('aiCenter.playground.model')}</span><select aria-label={t('aiCenter.playground.model')} className={controlClass} value={exactModel} onChange={(event) => updateParams({ ...params, exact_model: event.target.value })}>
               <option value="">{t('aiCenter.playground.chooseModel')}</option>{exactModel && !selectedModel && <option value={exactModel}>{exactModel} ({t('aiCenter.playground.unavailable')})</option>}
               {matchingModels.map((model) => <option key={model.exact_model} value={model.exact_model}>{model.exact_model}{model.health && model.health !== 'available' && model.health !== 'healthy' ? ` · ${model.health}` : ''}{policyMark(model.exact_model)}</option>)}
             </select></label>
           </div>
           {selectedModel && <PolicyNotice exactModel={selectedModel.exact_model} prices={prices} balanceText={formatCredit(prices.effective?.balance, locale)} />}
-          {isLoading && <p role="status" className="text-sm">{t('aiCenter.playground.loadingModels')}</p>}
-          {modelsError && <div role="alert" className="text-sm" style={{ color: 'var(--cp-danger)' }}>{t('aiCenter.playground.modelsError')} <button type="button" className="underline" onClick={() => void mutate()}>{t('common.retry')}</button></div>}
-          {!isLoading && !modelsError && !matchingModels.length && <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.noModels')}</p>}
-          <label className="block text-sm space-y-2"><span>{t('aiCenter.playground.executionMode')}</span><select aria-label={t('aiCenter.playground.executionMode')} className={controlClass} style={controlStyle} value={String(params.execution_mode ?? 'immediate')} onChange={(event) => updateParams({ ...params, execution_mode: event.target.value })}>
+          {isLoading && <p role="status" className="text-[13px]" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.loadingModels')}</p>}
+          {modelsError && <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]"><span className="aic-ink-error">{t('aiCenter.playground.modelsError')}</span> <button type="button" className="aic-btn max-md:!min-h-10" data-size="sm" onClick={() => void mutate()}>{t('common.retry')}</button></div>}
+          {!isLoading && !modelsError && !matchingModels.length && <p className="text-[13px]" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.noModels')}</p>}
+          <label className={fieldLabel}><span>{t('aiCenter.playground.executionMode')}</span><select aria-label={t('aiCenter.playground.executionMode')} className={controlClass} value={String(params.execution_mode ?? 'immediate')} onChange={(event) => updateParams({ ...params, execution_mode: event.target.value })}>
             <option value="immediate">{t('aiCenter.playground.immediate')}</option>{api !== 'decision' && <option value="stream">{t('aiCenter.playground.stream')}</option>}
           </select></label>
-          {api === 'llm' && <div className="space-y-1">
-            <label className="flex gap-2 items-center text-sm"><input type="checkbox" checked={params.web_search === true} onChange={(event) => updateParams({ ...params, web_search: event.target.checked })} />{t('aiCenter.playground.webSearch')}</label>
-            <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.webSearchHint')}</p>
+          {api === 'llm' && <div className="flex flex-col">
+            <label className={rowClass}><input type="checkbox" className={checkboxClass} checked={params.web_search === true} onChange={(event) => updateParams({ ...params, web_search: event.target.checked })} />{t('aiCenter.playground.webSearch')}</label>
+            <p className="pl-6 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.webSearchHint')}</p>
           </div>}
-          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{PLAYGROUND_APIS[api].method} · {t('aiCenter.playground.optionalHint')}</p>
-          <RequestFields key={`${api}-${formVersion}`} fields={PLAYGROUND_APIS[api].fields.filter((field) => field.key !== 'web_search')} value={params} onChange={updateParams} />
-          <label className="flex gap-2 items-center text-sm"><input type="checkbox" checked={advanced} onChange={(event) => setAdvanced(event.target.checked)} />{t('aiCenter.playground.advanced')}</label>
-          {advanced && <div className="space-y-3">
-            <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.importHint')}</p>
-            <textarea aria-label={t('aiCenter.playground.requestJson')} className={`${controlClass} font-mono`} style={controlStyle} rows={8} value={source} onChange={(event) => setSource(event.target.value)} />
-            <div className="flex gap-3 flex-wrap text-sm">
-              <button type="button" className="rounded-lg border px-3 py-2" style={controlStyle} onClick={() => {
-                try {
-                  const imported = importRequest(source, api)
-                  setApi(imported.api); setParams(imported.params); setProvider(''); setIssues([]); setImportError(''); setFormVersion((value) => value + 1)
-                  setImportNotice(t('aiCenter.playground.imported') + (imported.removed.length ? ` ${t('aiCenter.playground.removed')}: ${imported.removed.join(', ')}` : ''))
-                } catch (error) { setImportError(t(`aiCenter.playground.${error instanceof SyntaxError ? 'invalidJson' : error instanceof Error ? error.message : 'invalidImport'}`)); setImportNotice('') }
-              }}>{t('aiCenter.playground.extract')}</button>
-              <button type="button" onClick={() => setSource(JSON.stringify({ method: PLAYGROUND_APIS[api].method, params }, null, 2))}>{t('aiCenter.playground.editCurrent')}</button>
-            </div>
-            {importError && <p role="alert" className="text-sm" style={{ color: 'var(--cp-danger)' }}>{importError}</p>}
-          </div>}
-          {importNotice && <p role="status" className="text-sm" style={{ color: 'var(--cp-success)' }}>{importNotice}</p>}
+          <div className="flex min-w-0 flex-col gap-3 border-t pt-4" style={lineStyle}>
+            <p className="text-xs" style={{ color: 'var(--cp-muted)' }}><span className="aic-id" style={{ color: 'var(--cp-text)' }}>{PLAYGROUND_APIS[api].method}</span> · {t('aiCenter.playground.optionalHint')}</p>
+            <RequestFields key={`${api}-${formVersion}`} fields={PLAYGROUND_APIS[api].fields.filter((field) => field.key !== 'web_search')} value={params} onChange={updateParams} />
+          </div>
+          <div className="flex min-w-0 flex-col gap-3 border-t pt-3" style={lineStyle}>
+            <label className={rowClass}><input type="checkbox" className={checkboxClass} checked={advanced} onChange={(event) => setAdvanced(event.target.checked)} />{t('aiCenter.playground.advanced')}</label>
+            {advanced && <div className="flex min-w-0 flex-col gap-3 pl-6">
+              <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.importHint')}</p>
+              <textarea aria-label={t('aiCenter.playground.requestJson')} className={controlClass} style={monoStyle} rows={8} value={source} onChange={(event) => setSource(event.target.value)} />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="aic-btn max-md:!min-h-10" data-size="sm" onClick={() => {
+                  try {
+                    const imported = importRequest(source, api)
+                    setApi(imported.api); setParams(imported.params); setProvider(''); setIssues([]); setImportError(''); setFormVersion((value) => value + 1)
+                    setImportNotice(t('aiCenter.playground.imported') + (imported.removed.length ? ` ${t('aiCenter.playground.removed')}: ${imported.removed.join(', ')}` : ''))
+                  } catch (error) { setImportError(t(`aiCenter.playground.${error instanceof SyntaxError ? 'invalidJson' : error instanceof Error ? error.message : 'invalidImport'}`)); setImportNotice('') }
+                }}>{t('aiCenter.playground.extract')}</button>
+                <button type="button" className="aic-btn aic-btn-ghost max-md:!min-h-10" data-size="sm" onClick={() => setSource(JSON.stringify({ method: PLAYGROUND_APIS[api].method, params }, null, 2))}>{t('aiCenter.playground.editCurrent')}</button>
+              </div>
+              {importError && <p role="alert" className="aic-ink-error text-[13px]">{importError}</p>}
+            </div>}
+            {importNotice && <p role="status" className="flex items-start gap-2 text-[13px] leading-5"><DotSlot tone="ok" /><span className="min-w-0 [overflow-wrap:anywhere]">{importNotice}</span></p>}
+          </div>
         </fieldset>
-        {issues.length > 0 && <ul role="alert" className="rounded-xl p-4 text-sm space-y-1" style={{ ...panelStyle, color: 'var(--cp-danger)' }}>{issues.map((issue, index) => <li key={index}>{issue.path}: {t(`aiCenter.playground.validation.${issue.code}`)}</li>)}</ul>}
-        <div className="flex flex-wrap gap-3">
-          <button type="submit" disabled={running || !selectedModel || Boolean(modelsError)} className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50" style={{ background: 'var(--cp-accent)', color: 'var(--cp-on-accent, white)' }}><Play size={16} />{t(running ? 'aiCenter.playground.running' : 'aiCenter.playground.run')}</button>
-          <button type="button" disabled={running} className="text-sm disabled:opacity-50" onClick={() => { setParams(defaultRequest(api)); setIssues([]); setImportError(''); setImportNotice(''); setSource(''); setFormVersion((value) => value + 1) }}>{t('common.reset')}</button>
-          {taskId && <button type="button" disabled={cancelling || run?.cancelRequested} className="inline-flex items-center gap-2 text-sm disabled:opacity-50" onClick={async () => {
+        {issues.length > 0 && <ul role="alert" className="aic-notice flex-col !items-stretch !gap-1" data-tone="error">{issues.map((issue, index) => <li key={index} className="[overflow-wrap:anywhere]"><span className="aic-id">{issue.path}</span>: {t(`aiCenter.playground.validation.${issue.code}`)}</li>)}</ul>}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" disabled={running || !selectedModel || Boolean(modelsError)} className="aic-btn aic-btn-primary max-md:!min-h-10"><Play size={14} strokeWidth={1.5} />{t(running ? 'aiCenter.playground.running' : 'aiCenter.playground.run')}</button>
+          <button type="button" disabled={running} className="aic-btn aic-btn-ghost max-md:!min-h-10" onClick={() => { setParams(defaultRequest(api)); setIssues([]); setImportError(''); setImportNotice(''); setSource(''); setFormVersion((value) => value + 1) }}>{t('common.reset')}</button>
+          {taskId && <button type="button" disabled={cancelling || run?.cancelRequested} className="aic-btn max-md:!min-h-10" onClick={async () => {
             setCancelling(true)
             try {
               const receipt = await cancelPlaygroundTask(taskId)
               setRun((current) => current && current.id === runId ? { ...current, cancelRequested: receipt.accepted === true, monitorError: receipt.accepted === true ? undefined : t('aiCenter.playground.cancelRejected'), monitoring: true } : current)
             } catch (error) { setRun((current) => current && current.id === runId ? { ...current, monitorError: error instanceof Error ? error.message : String(error) } : current) }
             finally { if (mounted.current) setCancelling(false) }
-          }}><Square size={15} />{t(run?.cancelRequested ? 'aiCenter.playground.cancelRequested' : 'aiCenter.playground.cancel')}</button>}
+          }}><Square size={14} strokeWidth={1.5} />{t(run?.cancelRequested ? 'aiCenter.playground.cancelRequested' : 'aiCenter.playground.cancel')}</button>}
         </div>
         <JsonDetails label={t('aiCenter.playground.requestPreview')} value={{ method: PLAYGROUND_APIS[api].method, params }} />
       </form>
-      <div className="min-w-0 space-y-4">
-        {run?.monitorError && <div role="alert" className="rounded-xl p-3 text-sm space-y-2" style={{ ...panelStyle, color: 'var(--cp-warning)' }}>
-          <p>{t('aiCenter.playground.monitorError')}</p><p className="break-all">{run.monitorError === 'monitorTimeout' ? t('aiCenter.playground.monitorTimeout') : run.monitorError}</p>
-          {taskId && <button type="button" className="underline" onClick={() => setRun((current) => current ? { ...current, monitoring: true, monitorError: undefined } : current)}>{t('aiCenter.playground.resumeMonitoring')}</button>}
+      <div className="flex min-w-0 flex-col gap-4">
+        {run?.monitorError && <div role="alert" className="aic-notice flex-col !items-stretch !gap-2" data-tone="warning">
+          <p>{t('aiCenter.playground.monitorError')}</p><p className="[overflow-wrap:anywhere]" style={{ color: 'var(--cp-muted)' }}>{run.monitorError === 'monitorTimeout' ? t('aiCenter.playground.monitorTimeout') : run.monitorError}</p>
+          {taskId && <button type="button" className="aic-btn self-start max-md:!min-h-10" data-size="sm" onClick={() => setRun((current) => current ? { ...current, monitoring: true, monitorError: undefined } : current)}>{t('aiCenter.playground.resumeMonitoring')}</button>}
         </div>}
         <PlaygroundResult key={run?.id ?? 0} request={run?.request} response={run?.response} task={run?.task} elapsed={run?.elapsed ?? 0} error={run?.error} />
       </div>
     </div>
   </div>
+}
+
+const fieldLabel = 'flex min-w-0 flex-col gap-1.5 text-[13px] leading-5'
+const lineStyle = { borderColor: 'var(--aic-line)' }
+
+/** A status dot centred on the first 20px line of the text beside it. */
+function DotSlot({ tone }: { tone: 'ok' | 'warning' | 'error' }) {
+  return <span className="flex h-5 shrink-0 items-center" aria-hidden><span className="aic-dot" data-tone={tone} /></span>
 }
 
 /** Why a call to the chosen model would be refused before it runs: no price for this viewer, an AI Credit
@@ -213,5 +225,5 @@ function PolicyNotice({ exactModel, prices, balanceText }: { exactModel: string;
   else if (model?.price.state === 'priced' && prices.effective && !isPositiveCredit(prices.effective.balance)) text = t('aiCenter.playground.creditNotice', 'Your AI Credit balance is {{balance}}: calls to this priced model are refused until it is recharged.', { balance: balanceText })
   else if (status === 'exhausted' || status === 'forbidden') text = t('aiCenter.playground.limitNotice', 'A limit on this model is used up, so calls are refused until it resets.')
   if (!text) return null
-  return <p data-testid="playground-policy-notice" className="text-xs" style={{ color: 'var(--cp-warning)' }}>{text}</p>
+  return <p data-testid="playground-policy-notice" className="flex items-start gap-2 text-[13px] leading-5"><DotSlot tone="warning" /><span className="min-w-0">{text}</span></p>
 }
