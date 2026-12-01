@@ -529,3 +529,4 @@ export interface HeaderEvent {
 - 系统 taskbar 去掉“设置”“系统信息”两个按钮（浏览器与客户端）。
 - 客户端首页 Tab 里点 Jarvis 引导：经 `agentGuide.open()` → `desktopUIStore.openAppWindow` 打开的窗口（创建 Agent 向导、Agent 主页、Users and Agents、Widget 打开的 App）原先在首页页面内开成 Sheet，压在客户端首页的标题行下面。现在桌面在客户端里运行时给 store 设 `setWindowOpener(openStandaloneWindow)`，这些窗口一律由客户端在自己的视图里打开。创建 Agent 向导（全面屏、`contentPadding: 'none'`）的顶部步骤条和底部按钮按 `--buckyos-inset-top/bottom` 留白。
 - 桌面上的 Jarvis 引导入口改名为 “My Agent”（`apps.agentGuide`，中英文都是 My Agent；新账号的种子快捷方式为 `My Agent.lnk`，已有账号桌面文件夹里的 `Jarvis.lnk` 文件名不变，图标显示的名称随翻译变）；“开始使用”便签里的说明同步改。
+- HomeStation 手机版：头像旁加列表按钮（`list`），点开左侧抽屉 `FeedDrawer`：内容类型（全部、已关注、资讯、图片、视频、长文）、AI Thread（各 Thread 与“+ AI Thread”）、话题。标题行不再有第二行 tabs，Feed 上方的 Thread/话题行也去掉，空间留给 Feed 列表；副标题写当前的类型或话题和阅读模式（如“视频 · 标准”）。抽屉打开时返回先关抽屉。桌面版 `FilterBar` 不变。

@@ -542,7 +542,7 @@ test.describe('HomeStation on a phone', () => {
     expect(errors).toEqual([])
   })
 
-  test('the title row has the reading mode, the search and the kind of item', async ({ page }) => {
+  test('the title row has the reading mode, the search and the list button; the kind of item is in its drawer', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Standard')
@@ -550,14 +550,27 @@ test.describe('HomeStation on a phone', () => {
     await page.getByRole('menuitem', { name: 'Long-form' }).tap()
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Long-form')
 
-    const tabs = page.getByTestId('mobile-header-tabs')
-    await expect(tabs.getByRole('tab')).toHaveText(['All', 'Following', 'News', 'Images', 'Videos', 'Long-form'])
-    await tabs.getByRole('tab', { name: 'Videos' }).tap()
-    await expect(tabs.getByRole('tab', { name: 'Videos' })).toHaveAttribute('aria-selected', 'true')
+    // No second row and no row of AI Threads and topics above the feed: they are in the list button's drawer.
+    await expect(page.getByTestId('mobile-header-tabs')).toHaveCount(0)
+    await expect(page.getByTestId('hs-topic-row')).toHaveCount(0)
+    await page.getByTestId('mobile-header-list').tap()
+    const drawer = page.getByTestId('hs-feed-drawer')
+    await expect(drawer.locator('[data-testid^="hs-filter-"]')).toHaveText(['All', 'Following', 'News', 'Images', 'Videos', 'Long-form'])
+    await expect(drawer.getByTestId('hs-thread-new')).toBeVisible()
+    await drawer.getByTestId('hs-filter-videos').tap()
+    await expect(drawer).toHaveCount(0)
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Videos · Long-form')
     await expect(card(page, 'Building a personal AI assistant')).toBeVisible()
     await expect(othersCard(page, 'New design explorations')).toHaveCount(0)
-    await tabs.getByRole('tab', { name: 'All' }).tap()
+    await page.getByTestId('mobile-header-list').tap()
+    await expect(drawer.getByTestId('hs-filter-videos')).toHaveAttribute('aria-pressed', 'true')
+    // Back closes the drawer first.
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(drawer).toHaveCount(0)
+    await page.getByTestId('mobile-header-list').tap()
+    await drawer.getByTestId('hs-filter-all').tap()
     await expect(othersCard(page, 'New design explorations')).toBeVisible()
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Long-form')
 
     await page.getByTestId('mobile-header-search-button').tap()
     await page.getByTestId('mobile-header-search').getByRole('searchbox').fill('design')

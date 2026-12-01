@@ -292,7 +292,9 @@ test.describe('HomeStation AI Threads on a phone', () => {
     await expect(thread.getByTestId('hs-thread-query')).toHaveText('“Japan news, mostly politics”')
     await expect(thread.getByTestId('hs-empty')).toHaveText('Nothing in what you already have. New items will show up here.')
     await page.getByRole('button', { name: 'Back' }).tap()
-    await expect(page.getByTestId('hs-topic-row').getByRole('button', { name: /Japan news/ })).toBeVisible()
+    await page.getByTestId('mobile-header-list').tap()
+    await expect(page.getByTestId('hs-feed-drawer').getByRole('button', { name: /Japan news/ })).toBeVisible()
+    await page.getByTestId('hs-feed-drawer').tap({ position: { x: 370, y: 400 } })
     await expect(page.getByTestId('hs-thread-starter')).toHaveCount(0)
     expect(errors).toEqual([])
   })
@@ -300,6 +302,7 @@ test.describe('HomeStation AI Threads on a phone', () => {
   test('HS1 following up on a phone: the sheet fits, and the Thread page shows it', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
+    await page.getByTestId('mobile-header-list').tap()
     await page.getByTestId('hs-thread-chip-th-japan-chips').tap()
     await page.getByTestId('hs-follow-open').tap()
     const sheet = page.getByTestId('hs-follow-sheet')
@@ -320,6 +323,7 @@ test.describe('HomeStation AI Threads on a phone', () => {
   test('SR6 a Thread page fits the phone and “Not relevant” takes an item out', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
+    await page.getByTestId('mobile-header-list').tap()
     await page.getByTestId('hs-thread-chip-th-japan-chips').tap()
     const thread = page.getByTestId('hs-thread-page')
     await expect(thread.getByTestId('hs-card')).toHaveCount(3)

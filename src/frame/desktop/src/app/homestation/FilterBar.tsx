@@ -10,7 +10,6 @@ interface FilterBarProps {
   topics: TopicView[]
   onQueryChange: (patch: Partial<ReadingQuery>) => void
   onReadingModeChange: (mode: ReadingMode) => void
-  isMobile?: boolean
   /** AI Threads, as chips before the Topics: each opens its own page (SR6). */
   threads?: ThreadSummary[]
   onOpenThread?: (id: string) => void
@@ -18,53 +17,51 @@ interface FilterBarProps {
 }
 
 /**
- * The view switch on top of the reading column: what kind of item, which topic, and how to read it. On a phone the
- * kind and the reading mode are in the title row (`FeedPage`); the topics stay here.
+ * Desktop: the view switch on top of the reading column: what kind of item, which topic, and how to read it. A phone
+ * has the reading mode in the title row and the rest in the drawer of its list button (`FeedDrawer`).
  */
-export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, isMobile = false, threads = [], onOpenThread, onNewThread }: FilterBarProps) {
+export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, threads = [], onOpenThread, onNewThread }: FilterBarProps) {
   const { t } = useI18n()
   const ordered = [...topics.filter(topic => topic.subscribed), ...topics.filter(topic => !topic.subscribed)]
   return (
     <>
-      {!isMobile ? (
-        <div className="hs-tabs items-stretch" role="toolbar" aria-label={t('homestation.filter.label', 'Feed view')}>
-          <div className="hs-scroll-x flex min-w-0 flex-1 overflow-x-auto px-3">
-            {filterOptions.map(option => (
-              <button
-                key={option.id}
-                type="button"
-                className="hs-tab"
-                aria-pressed={query.filter === option.id}
-                data-testid={`hs-filter-${option.id}`}
-                onClick={() => onQueryChange({ filter: option.id })}
-              >
-                {t(option.labelKey, option.fallback)}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-shrink-0 items-center gap-1 pl-2 pr-4" role="radiogroup" aria-label={t('homestation.mode.label', 'Reading mode')}>
-            {readingModeOptions.map(mode => (
-              <button
-                key={mode.id}
-                type="button"
-                role="radio"
-                aria-checked={readingMode === mode.id}
-                aria-label={t(mode.labelKey, mode.fallback)}
-                title={t(mode.labelKey, mode.fallback)}
-                className="hs-icon-btn"
-                style={{ minWidth: 32, height: 32, padding: 0, ...(readingMode === mode.id ? { color: 'var(--cp-text)', background: 'var(--hs-press-bg)' } : null) }}
-                data-testid={`hs-mode-${mode.id}`}
-                onClick={() => onReadingModeChange(mode.id)}
-              >
-                {mode.icon(18)}
-              </button>
-            ))}
-          </div>
+      <div className="hs-tabs items-stretch" role="toolbar" aria-label={t('homestation.filter.label', 'Feed view')}>
+        <div className="hs-scroll-x flex min-w-0 flex-1 overflow-x-auto px-3">
+          {filterOptions.map(option => (
+            <button
+              key={option.id}
+              type="button"
+              className="hs-tab"
+              aria-pressed={query.filter === option.id}
+              data-testid={`hs-filter-${option.id}`}
+              onClick={() => onQueryChange({ filter: option.id })}
+            >
+              {t(option.labelKey, option.fallback)}
+            </button>
+          ))}
         </div>
-      ) : null}
+        <div className="flex flex-shrink-0 items-center gap-1 pl-2 pr-4" role="radiogroup" aria-label={t('homestation.mode.label', 'Reading mode')}>
+          {readingModeOptions.map(mode => (
+            <button
+              key={mode.id}
+              type="button"
+              role="radio"
+              aria-checked={readingMode === mode.id}
+              aria-label={t(mode.labelKey, mode.fallback)}
+              title={t(mode.labelKey, mode.fallback)}
+              className="hs-icon-btn"
+              style={{ minWidth: 32, height: 32, padding: 0, ...(readingMode === mode.id ? { color: 'var(--cp-text)', background: 'var(--hs-press-bg)' } : null) }}
+              data-testid={`hs-mode-${mode.id}`}
+              onClick={() => onReadingModeChange(mode.id)}
+            >
+              {mode.icon(18)}
+            </button>
+          ))}
+        </div>
+      </div>
       {ordered.length || threads.length || onNewThread ? (
         <div
-          className={isMobile ? 'hs-scroll-x flex gap-2 overflow-x-auto px-4 py-3' : 'hs-scroll-x flex gap-2 overflow-x-auto px-6 py-3'}
+          className="hs-scroll-x flex gap-2 overflow-x-auto px-6 py-3"
           role="group"
           aria-label={t('homestation.topics.title', 'Topics')}
           style={{ borderBottom: '1px solid var(--hs-line)' }}

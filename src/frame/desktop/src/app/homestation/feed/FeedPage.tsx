@@ -1,8 +1,8 @@
 import clsx from 'clsx'
 import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HeaderEvent } from 'buckyos/app-frame'
-import { useAppScrollContainer, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
+import { useAppScrollContainer, useMobileBackHandler, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
 import type { ReadingQuery, TopicView } from '../datamodel/types'
@@ -15,6 +15,7 @@ import type { ReadingMode } from '../types'
 import { Avatar, ColumnBody, EmptyState, ErrorState, ListSkeleton } from '../ui/primitives'
 import { dismissStarter, starterDismissed, useThreads } from '../thread/model'
 import { ThreadStarter } from '../thread/ThreadStarter'
+import { FeedDrawer } from './FeedDrawer'
 import { MasonryFeed } from './MasonryFeed'
 import { useReadingList } from './useReadingList'
 import { useScrollMemory } from './useScrollMemory'
@@ -123,18 +124,24 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
 
   // The feed is the window's main scroller: the host's tab bar and title row follow it.
   useAppScrollContainer(scrollRef)
-  // Phone: the title row has the reading mode (its menu), the search and, as its second row, the kind of item.
+  // Phone: the title row has the reading mode (its menu), the search and the list button, which opens the drawer with
+  // the kind of item, the AI Threads and the topics; the subtitle says which of them is shown. No second row: the feed
+  // gets the room.
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
+  useMobileBackHandler(isMobile && drawerOpen ? closeDrawer : null)
   const activeMode = readingModeOptions.find(mode => mode.id === readingMode) ?? readingModeOptions[0]
+  const activeFilter = filterOptions.find(option => option.id === query.filter)
+  const shown = topic?.name ?? (activeFilter && activeFilter.id !== 'all' ? t(activeFilter.labelKey, activeFilter.fallback) : null)
   useMobileHeader(isMobile ? {
-    subtitle: t(activeMode.labelKey, activeMode.fallback),
+    subtitle: [shown, t(activeMode.labelKey, activeMode.fallback)].filter(Boolean).join(' · '),
     title_menu: readingModeOptions.map(mode => ({ id: mode.id, label: t(mode.labelKey, mode.fallback), active: mode.id === readingMode })),
+    list: { active: drawerOpen },
     search: { placeholder: t('homestation.search.placeholder', 'Search this view'), value: query.search },
-    second_row: { kind: 'tabs', items: filterOptions.map(option => ({ id: option.id, label: t(option.labelKey, option.fallback), active: option.id === query.filter })) },
   } : null, (event: HeaderEvent) => {
-    const filter = filterOptions.find(option => option.id === event.id)
     const mode = readingModeOptions.find(option => option.id === event.id)
     if (event.kind === 'search') onQueryChange({ search: event.value ?? '' })
-    else if (event.kind === 'item' && filter) onQueryChange({ filter: filter.id })
+    else if (event.kind === 'list') setDrawerOpen(open => !open)
     else if (event.kind === 'title' && mode) onReadingModeChange(mode.id)
   })
 
@@ -142,21 +149,24 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
     <div className={clsx('flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
       {header}
       <ColumnBody ref={scrollRef} testId="hs-feed-scroll">
-        {!isMobile ? <ComposeRow /> : null}
-        <div className={isMobile ? undefined : 'sticky top-0 z-10'} style={{ background: 'var(--hs-column)' }}>
-          {!isMobile && showSearch ? <SearchField query={query} onQueryChange={onQueryChange} onClose={() => onCloseSearch?.()} /> : null}
-          <FilterBar
-            query={query}
-            readingMode={readingMode}
-            topics={topics}
-            onQueryChange={onQueryChange}
-            onReadingModeChange={onReadingModeChange}
-            isMobile={isMobile}
-            threads={threads.data}
-            onOpenThread={id => nav.navigate({ name: 'thread', id })}
-            onNewThread={() => nav.navigate({ name: 'thread-wizard' })}
-          />
-        </div>
+        {!isMobile ? (
+          <>
+            <ComposeRow />
+            <div className="sticky top-0 z-10" style={{ background: 'var(--hs-column)' }}>
+              {showSearch ? <SearchField query={query} onQueryChange={onQueryChange} onClose={() => onCloseSearch?.()} /> : null}
+              <FilterBar
+                query={query}
+                readingMode={readingMode}
+                topics={topics}
+                onQueryChange={onQueryChange}
+                onReadingModeChange={onReadingModeChange}
+                threads={threads.data}
+                onOpenThread={id => nav.navigate({ name: 'thread', id })}
+                onNewThread={() => nav.navigate({ name: 'thread-wizard' })}
+              />
+            </div>
+          </>
+        ) : null}
         {topic || searching ? (
           <div className={`hs-meta ${edge} py-3`} style={{ borderBottom: '1px solid var(--hs-line)' }} data-testid="hs-view-scope">
             {topic ? (
@@ -208,6 +218,17 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
         {ready && !hasMore && query.filter === 'following' ? <CatchUpEntry isMobile={isMobile} /> : null}
         <div className="h-6" />
       </ColumnBody>
+      {isMobile && drawerOpen ? (
+        <FeedDrawer
+          query={query}
+          onQueryChange={onQueryChange}
+          topics={topics}
+          threads={threads.data ?? []}
+          onOpenThread={id => nav.navigate({ name: 'thread', id })}
+          onNewThread={() => nav.navigate({ name: 'thread-wizard' })}
+          onClose={closeDrawer}
+        />
+      ) : null}
     </div>
   )
 }

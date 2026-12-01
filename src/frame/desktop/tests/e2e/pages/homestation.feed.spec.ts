@@ -268,6 +268,8 @@ test.describe('HomeStation feed on a phone', () => {
     const errors = trackErrors(page)
     await openHomeStation(page)
     await serveVideos(page)
+    // The kind of item is in the drawer of the title row's list button.
+    await page.getByTestId('mobile-header-list').tap()
     await page.getByTestId('hs-filter-videos').tap()
     const target = card(page, 'Building a personal AI assistant')
     const block = target.getByTestId('hs-video-block')
@@ -280,7 +282,7 @@ test.describe('HomeStation feed on a phone', () => {
     await expect(block).toHaveAttribute('data-playing', 'true')
 
     // Immersive mode takes the one player: the card stops, its own video starts muted.
-    await page.getByTestId('hs-mode-menu').tap()
+    await page.getByTestId('mobile-header-title-button').tap()
     await page.getByRole('menuitem', { name: 'Immersive' }).tap()
     await expect(block).toHaveAttribute('data-playing', 'false')
     const immersive = page.getByTestId('hs-immersive-video').getByTestId('content-preview-video')
@@ -306,7 +308,7 @@ test.describe('HomeStation feed on a phone', () => {
   test('F6 picture mode is two columns', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
-    await page.getByTestId('hs-mode-menu').tap()
+    await page.getByTestId('mobile-header-title-button').tap()
     await page.getByRole('menuitem', { name: 'Images first' }).tap()
     const masonry = page.getByTestId('hs-masonry')
     await expect(masonry).toHaveAttribute('data-lanes', '2')
