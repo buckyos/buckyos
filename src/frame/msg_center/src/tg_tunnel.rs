@@ -2250,21 +2250,15 @@ impl BotApiTgGateway {
             .unwrap_or_default()
     }
 
+    /// The attachment's own name under the file name rules (`portable_name::fix`,
+    /// doc/path_usage.md), so a Chinese or Japanese name survives; empty when there
+    /// is none, and the caller names it from the message.
     fn sanitize_file_name(raw: &str) -> String {
-        let mut output = String::with_capacity(raw.len());
-        for ch in raw.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
-                output.push(ch);
-            } else if ch.is_whitespace() {
-                output.push('_');
-            }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
         }
-
-        if output.is_empty() {
-            "attachment.bin".to_string()
-        } else {
-            output
-        }
+        buckyos_api::portable_name::fix(trimmed)
     }
 
     fn default_file_extension(media_kind: &str, mime_type: Option<&str>) -> &'static str {
@@ -3830,6 +3824,33 @@ mod tests {
     use ndn_lib::{MsgContent, MsgContentFormat, MsgObjKind, MsgObject, NamedObject, ObjId};
     use serde_json::json;
     use tempfile::tempdir;
+
+    #[test]
+    fn telegram_attachment_names_keep_their_language_and_follow_the_file_name_rules() {
+        assert_eq!(
+            BotApiTgGateway::sanitize_file_name("季度报告 2026.pdf"),
+            "季度报告 2026.pdf"
+        );
+        assert_eq!(
+            BotApiTgGateway::sanitize_file_name("議事録_第3回.docx"),
+            "議事録_第3回.docx"
+        );
+        assert_eq!(
+            BotApiTgGateway::sanitize_file_name("plan: v2?.txt"),
+            "plan_ v2_.txt"
+        );
+        assert_eq!(
+            BotApiTgGateway::sanitize_file_name("../secret"),
+            ".._secret"
+        );
+        assert_eq!(BotApiTgGateway::sanitize_file_name("CON.jpg"), "CON_.jpg");
+        assert_eq!(
+            BotApiTgGateway::sanitize_file_name("Cafe\u{301}.png"),
+            "Caf\u{e9}.png"
+        );
+        // No name of its own: the caller falls back to tg-<kind>-<message>.<ext>.
+        assert_eq!(BotApiTgGateway::sanitize_file_name("  "), "");
+    }
 
     #[tokio::test]
     async fn telegram_entity_parse_error_downgrades_markdown_to_plain_text() {

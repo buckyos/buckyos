@@ -23,6 +23,7 @@ areas = ["sled/local/system_config"]
 schema = "1"
 audit = ["kernel/sys_config_service/src/sled_provider.rs"]
 depends = []
+convert = "executor_owner_agents"
 
 [[reader]]
 id = "kernel-config"
@@ -150,8 +151,8 @@ library = "aicc"
 rust = "sql::aicc"
 owner = "aicc"
 areas = ["rdb/aicc/aicc-usage-log"]
-schema = "7"
-audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql"]
+schema = "8"
+audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql", "frame/aicc/src/storage/voice.sql"]
 depends = ["rdb"]
 
 [[reader]]
@@ -243,6 +244,7 @@ areas = ["file/etc/host_account.json"]
 schema = "buckyos.host_account.v1"
 audit = ["kernel/buckyos-api/src/host_account.rs", "kernel/node_daemon/src/host_account.rs", "make_config.ts"]
 depends = []
+convert = "host_account"
 
 [[reader]]
 id = "tool-receipts"
@@ -303,6 +305,7 @@ areas = ["file/storage/named_store.json"]
 schema = "cyfs-ndn native layout (user_version 0)"
 audit = ["kernel/buckyos-api/src/runtime.rs", "cyfs-ndn:src/named_store/src/store_db.rs", "cyfs-ndn:src/named_store/src/ndm.rs", "cyfs-ndn:src/named_store/src/named_store.rs"]
 depends = []
+convert = "named_store"
 
 [[reader]]
 id = "agent-storage"
@@ -313,6 +316,7 @@ areas = ["file/data/home/*/agents/*/state/sessions", "file/data/home/*/agents/*/
 schema = "session 7/6/3, memory 4.0"
 audit = ["frame/lib_opendan/src/protocol/mod.rs", "frame/lib_opendan/src/session/live.rs", "frame/lib_opendan/src/session/mod.rs", "frame/lib_opendan/src/session/worklog.rs", "frame/lib_opendan/src/state/registry.rs", "frame/lib_opendan/src/state/fs_client.rs", "frame/lib_opendan/src/protocol/config.rs", "frame/lib_opendan/src/protocol/state.rs", "frame/lib_opendan/src/protocol/summary.rs", "frame/lib_opendan/src/protocol/goal.rs", "frame/lib_opendan/src/protocol/worklog.rs", "frame/lib_opendan/src/skills.rs", "frame/agent_tool/src/agent_memory/mod.rs"]
 depends = ["application-config"]
+convert = "agents"
 
 
 [[reader]]

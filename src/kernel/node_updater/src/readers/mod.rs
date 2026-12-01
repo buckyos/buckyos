@@ -37,8 +37,8 @@ impl Display for Failure {
 
 impl std::error::Error for Failure {}
 
-type RawConfig = BTreeMap<Vec<u8>, Vec<u8>>;
-struct Context<'a> {
+pub type RawConfig = BTreeMap<Vec<u8>, Vec<u8>>;
+pub struct Context<'a> {
     root: &'a Path,
     security: &'a Path,
     work: &'a Path,
@@ -52,6 +52,7 @@ struct Context<'a> {
     changes: Vec<Change>,
     owners: BTreeMap<PathBuf, &'static str>,
     next_copy: usize,
+    relocations: &'a [(String, PathBuf)],
 }
 
 impl Context<'_> {
@@ -158,6 +159,15 @@ impl Context<'_> {
         Ok(result)
     }
 
+    /// An absolute path persisted in the data, mapped onto where that data is now
+    /// (another root, a backup payload, or the path syntax of another host system).
+    fn persisted(&self, written: &str) -> PathBuf {
+        self.relocations
+            .iter()
+            .find_map(|(from, to)| crate::backup::scope::relocate(written, from, to))
+            .unwrap_or_else(|| PathBuf::from(written))
+    }
+
     fn json(&self, path: &Path) -> Result<serde_json::Value, Failure> {
         if !self.exists(path)? {
             return Err(self.unsupported(path.display(), "required data file missing"));
@@ -213,6 +223,7 @@ pub struct Prepared {
     pub changes: Vec<Change>,
     pub owners: BTreeMap<PathBuf, &'static str>,
     pub source_build: Option<String>,
+    pub snapshot: RawConfig,
 }
 
 pub fn prepare(
@@ -220,6 +231,18 @@ pub fn prepare(
     security_root: &Path,
     work: &Path,
     confirm: &dyn Fn(&str) -> anyhow::Result<bool>,
+) -> Result<Prepared, Failure> {
+    prepare_relocated(root, security_root, work, confirm, &[])
+}
+
+/// `prepare` for data whose persisted absolute paths start with another root:
+/// each `(written prefix, actual directory)` is applied before reading.
+pub fn prepare_relocated(
+    root: &Path,
+    security_root: &Path,
+    work: &Path,
+    confirm: &dyn Fn(&str) -> anyhow::Result<bool>,
+    relocations: &[(String, PathBuf)],
 ) -> Result<Prepared, Failure> {
     let mut ctx = Context {
         root,
@@ -235,6 +258,7 @@ pub fn prepare(
         owners: Default::default(),
         changes: Vec::new(),
         next_copy: 0,
+        relocations,
     };
     run_registered(&mut ctx)?;
     ctx.module = "system-config";
@@ -254,5 +278,6 @@ pub fn prepare(
         changes: ctx.changes,
         owners: ctx.owners,
         source_build,
+        snapshot: ctx.snapshot,
     })
 }

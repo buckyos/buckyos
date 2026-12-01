@@ -5,6 +5,7 @@
 pub mod api;
 pub mod audience;
 pub mod auth;
+pub mod backup_checklist;
 pub mod comments;
 pub mod contacts;
 pub mod db;

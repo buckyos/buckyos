@@ -1,6 +1,7 @@
 //! aiworkspace-store: SQLite persistence, NamedObject/asset storage, packages.
 
 pub mod acl;
+pub mod backup_checklist;
 pub mod docdb;
 pub mod entries;
 pub mod export;

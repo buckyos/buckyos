@@ -20,4 +20,8 @@ Match server checkout to commit12. Without a local tree, clone into session dir 
 
 Packaged Node Updater runs before service deployment. Linux installer `--silent --auto-update --tag latest` stops on SDK conflict before shutdown. On interrupted deploy keep services stopped, rerun installer for the recorded build, inspect updater JSON reader/data area/recovery state.
 
+## Backup, restore and moving a Desktop node
+
+A full backup of the node, a restore into another computer (another host system is supported) and a reset to an unactivated node all stop BuckyOS, so an Agent never runs them: tell the owner. The owner uses BuckyOS APP → Settings → This computer → Backup and restore, or on the host, as the account that runs BuckyOS (`sudo` on a Linux package install), `$BUCKYOS_ROOT/bin/node-updater/node_updater` with `status`, `export --dest <dir> [--dry-run] --stop`, `inspect --backup <dir> [--root <root>]`, `reset --mode interactive`, `import --backup <dir> --owner-proof <jwt> | --skip-owner-check`, `verify --backup <dir> --via local`; every command writes its JSON report to `--result <file>` (`--help` per subcommand). A backup holds the device's private keys unencrypted. Only the Zone owner restores, into an empty node. An export refused with `unportable_names` lists the data files whose names another host system cannot store: rename them in Files (or ask the Agent that wrote them) and export again. Format, scope and results: `product/buckyos_desktop_installer/Node Updater 设计.md` §8.
+
 Historical evidence: host/device and devtest on test.buckyos.io, BuckyOS 0.7.0 build261017.main.1b6e277fadd9.dirty and Tool/SDK 0.7.131 (2026-10-17). Agent-grant findings came from policy/code; user/group/projection RPCs from source/unit tests (2026-10-21).

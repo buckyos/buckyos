@@ -108,7 +108,8 @@ fn check_object(name: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A shortcut's file name from a display name: separators and control characters become spaces.
+/// A shortcut's file name from a display name: separators and control characters become spaces,
+/// then the file name rules apply (`portable_name::fix`).
 fn shortcut_file_name(label: &str) -> Option<String> {
     let cleaned = label
         .chars()
@@ -122,7 +123,7 @@ fn shortcut_file_name(label: &str) -> Option<String> {
         .collect::<String>();
     let stem = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let stem = stem.trim_start_matches('.');
-    let name = format!("{}.lnk", stem);
+    let name = buckyos_api::portable_name::fix(&format!("{}.lnk", stem));
     (!stem.is_empty() && is_desktop_object_name(&name)).then_some(name)
 }
 
@@ -352,6 +353,10 @@ mod tests {
                 "d.example.did": {
                     "schema_version": 1, "pikg_path": "data/cache/d.pikg", "install_plan": {},
                     "desktop_shortcut": {"name": "..."}
+                },
+                "e.example.did": {
+                    "schema_version": 1, "pikg_path": "data/cache/e.pikg", "install_plan": {},
+                    "desktop_shortcut": {"name": "Notes: Pro"}
                 }
             }
         }))
@@ -359,9 +364,13 @@ mod tests {
         let seed = seed(&[("Files Tools.lnk", "{}")]);
         let items = declared_shortcuts(&settings, &seed);
         let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
-        // Sorted by AppId; a taken name is numbered; an unusable name is skipped.
-        assert_eq!(names, ["Files Tools (2).lnk", "Text Editor.lnk"]);
-        let text: Value = serde_json::from_str(&items[1].text).unwrap();
+        // Sorted by AppId; a taken name is numbered; an unusable name is skipped; the
+        // file name rules apply.
+        assert_eq!(
+            names,
+            ["Files Tools (2).lnk", "Notes_ Pro.lnk", "Text Editor.lnk"]
+        );
+        let text: Value = serde_json::from_str(&items[2].text).unwrap();
         assert_eq!(text, json!({"app": "text-editor.buckyos.bns.did"}));
     }
 

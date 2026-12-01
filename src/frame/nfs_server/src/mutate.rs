@@ -183,6 +183,9 @@ impl AppState {
                 ))
             }
             Err(_) => {
+                if root != HOST_ROOT {
+                    check_new_name(name, &r7_siblings(&full)?, None)?;
+                }
                 std::fs::create_dir(&target)?;
                 self.clear_stale_acls(&root, &child_rel)?;
                 false
@@ -252,6 +255,9 @@ impl AppState {
                     Err(_) => {
                         if self.acls.level(actor, &root_id, &cur) < Level::Write {
                             return Err(denied("write", actor));
+                        }
+                        if !host {
+                            check_new_name(seg, &r7_siblings(&join_root(&root.path, &cur))?, None)?;
                         }
                         if !create_dir_racing(&p, &next)? {
                             cur = next;
@@ -325,6 +331,10 @@ impl AppState {
                 ErrorCode::TargetMismatch,
                 format!("destination '{}' already exists", to_name),
             ));
+        }
+        if !host {
+            let renaming_in_place = from_parent.container_key() == to_parent.container_key();
+            check_new_name(to_name, &r7_siblings(&to_full)?, renaming_in_place.then_some(from_name))?;
         }
         self.check_no_binding(&to_parent, to_name)?;
         self.clear_stale_acls(&to_root, &dst_rel)?;
@@ -530,8 +540,9 @@ impl AppState {
             let name =
                 args["name"].as_str().ok_or_else(|| invalid("open_write requires name"))?;
             validate_name(name)?;
-            self.check_no_binding(&parent, name)?;
             let (root, rel, full) = self.dir_parts(&parent)?;
+            let name = &self.upload_name(&root, &full, name)?;
+            self.check_no_binding(&parent, name)?;
             let target_rel = rel_join(&rel, name);
             self.require_file_write(actor, &root, &rel, &target_rel, std::fs::symlink_metadata(full.join(name)).is_ok())?;
             let base = match std::fs::symlink_metadata(full.join(name)) {
@@ -566,7 +577,11 @@ impl AppState {
                 "seq": lease.seq,
                 "ttl_ms": self.config.lease_ttl_secs * 1000,
             },
-            "target": { "path": canonical_path(&root, &rel), "exists": base.is_some() },
+            "target": {
+                "path": canonical_path(&root, &rel),
+                "name": rel.rsplit('/').next().unwrap_or_default(),
+                "exists": base.is_some(),
+            },
         }))
     }
 
@@ -584,10 +599,11 @@ impl AppState {
 
     fn commit_file_content(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str, content: Option<(PathBuf, u64, String)>) -> NfsResult<Value> {
         let parent = self.parent_dir_min(actor, at, args, Level::Traverse)?;
-        let name = args["name"].as_str().ok_or_else(|| invalid("commit_file requires name"))?;
-        validate_name(name)?;
-        self.check_no_binding(&parent, name)?;
+        let asked = args["name"].as_str().ok_or_else(|| invalid("commit_file requires name"))?;
+        validate_name(asked)?;
         let (root, rel, full) = self.dir_parts(&parent)?;
+        let name = &self.upload_name(&root, &full, asked)?;
+        self.check_no_binding(&parent, name)?;
         let target_rel = rel_join(&rel, name);
         self.require_file_write(actor, &root, &rel, &target_rel, std::fs::symlink_metadata(full.join(name)).is_ok())?;
         let target_path = full.join(name);
@@ -731,12 +747,26 @@ impl AppState {
         let revision =
             self.bump_dir(&parent, "entries_changed", Some(json!({"added":[name]})));
         let node = self.resolve_native(&root, &target_rel)?;
-        Ok(json!({
+        let mut result = json!({
             "ref": self.node_ref(&node),
             "entry_ref": native_entry_ref(&root, &rel, name, final_meta.id.ino),
             "revision": revision,
             "obj": {"sha256": hash, "size": size},
-        }))
+            "name": name,
+        });
+        if name != asked {
+            result["renamed"] = json!([renamed_entry(asked, name)]);
+        }
+        Ok(result)
+    }
+
+    /// The name an uploaded file or folder gets: `batch_name` in the Zone, the
+    /// name as given on the computer.
+    fn upload_name(&self, root: &str, dir: &Path, name: &str) -> NfsResult<String> {
+        if root == HOST_ROOT {
+            return Ok(name.to_string());
+        }
+        batch_name(dir, name)
     }
 
     pub async fn op_commit_object(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str, headers: &axum::http::HeaderMap) -> NfsResult<Value> {
@@ -749,11 +779,12 @@ impl AppState {
         if !crate::ndm::may_read(self, &principal, &obj_id.to_string()).await {
             return Err(denied("read object", actor));
         }
-        let name = args["name"].as_str().ok_or_else(|| invalid("commit_object requires name"))?;
-        validate_name(name)?;
+        let asked = args["name"].as_str().ok_or_else(|| invalid("commit_object requires name"))?;
+        validate_name(asked)?;
         let parent = self.parent_dir_min(actor, at, args, Level::Traverse)?;
-        self.check_no_binding(&parent, name)?;
         let (root, rel, full) = self.dir_parts(&parent)?;
+        let name = &self.upload_name(&root, &full, asked)?;
+        self.check_no_binding(&parent, name)?;
         let target_rel = rel_join(&rel, name);
         normalize_rel(&target_rel)?;
         let target = full.join(name);
@@ -781,9 +812,15 @@ impl AppState {
             }
             self.check_dir_cas(&parent.container_key().unwrap(), args["expected_revision"].as_str())?;
             self.check_no_binding(&parent, name)?;
-            let mut pending = vec![(staged.clone(), target_rel.clone())];
+            // Names inside the folder are fixed in staging (rules in fsutil `NameSet`);
+            // `renamed` maps each changed one, as paths from the destination folder.
+            let mut renamed = Vec::new();
+            if name != asked {
+                renamed.push(renamed_entry(asked, name));
+            }
+            let mut pending = vec![(staged.clone(), target_rel.clone(), asked.to_string(), name.to_string())];
             let mut size = 0u64;
-            while let Some((path, child_rel)) = pending.pop() {
+            while let Some((path, child_rel, from, to)) = pending.pop() {
                 normalize_rel(&child_rel)?;
                 if self.acls.level(actor, &root, &child_rel) < Level::Write {
                     return Err(denied("write", actor));
@@ -793,11 +830,21 @@ impl AppState {
                 }
                 let meta = std::fs::symlink_metadata(&path)?;
                 if meta.is_dir() {
-                    for child in std::fs::read_dir(path)? {
-                        let child = child?;
-                        let child_name = child.file_name().into_string().map_err(|_| invalid("invalid entry name"))?;
+                    let mut names = Vec::new();
+                    for child in std::fs::read_dir(&path)? {
+                        let child_name = child?.file_name().into_string().map_err(|_| invalid("invalid entry name"))?;
                         validate_name(&child_name)?;
-                        pending.push((child.path(), rel_join(&child_rel, &child_name)));
+                        names.push(child_name);
+                    }
+                    batch_order(&mut names);
+                    let mut assigned = NameSet::new([]);
+                    for child_name in names {
+                        let fixed = if root == HOST_ROOT { child_name.clone() } else { assigned.assign(&child_name) };
+                        if fixed != child_name {
+                            std::fs::rename(path.join(&child_name), path.join(&fixed))?;
+                            renamed.push(renamed_entry(&rel_join(&from, &child_name), &rel_join(&to, &fixed)));
+                        }
+                        pending.push((path.join(&fixed), rel_join(&child_rel, &fixed), rel_join(&from, &child_name), rel_join(&to, &fixed)));
                     }
                 } else { size = size.saturating_add(meta.len()); }
             }
@@ -817,7 +864,11 @@ impl AppState {
                 host_audit(actor, "write", format_args!("path=/{} dir_object={}", target_rel, obj_id));
             }
             let node = self.resolve_native(&root, &target_rel)?;
-            Ok(json!({"ref":self.node_ref(&node), "entry_ref":native_entry_ref(&root, &rel, name, final_meta.id.ino), "revision":revision, "obj_id":obj_id.to_string(), "kind":"dir", "obj":{"size":size}}))
+            let mut result = json!({"ref":self.node_ref(&node), "entry_ref":native_entry_ref(&root, &rel, name, final_meta.id.ino), "revision":revision, "obj_id":obj_id.to_string(), "kind":"dir", "obj":{"size":size}, "name":name});
+            if !renamed.is_empty() {
+                result["renamed"] = json!(renamed);
+            }
+            Ok(result)
         }.await;
         if obj_id.is_dir_object() { let _ = std::fs::remove_dir_all(&staged); }
         else { let _ = std::fs::remove_file(&staged); }

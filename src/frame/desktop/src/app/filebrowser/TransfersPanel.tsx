@@ -27,12 +27,15 @@ const STAGE_LABEL: Record<TransferStatus, { key: string; fallback: string }> = {
   skipped: { key: 'filebrowser.operation.skipped', fallback: 'Skipped' },
 }
 
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+
 function TaskRow({ task, onOpenTarget }: { task: TransferTask; onOpenTarget?: (path: string) => void }) {
   const { t, locale } = useI18n()
   const stage = STAGE_LABEL[task.status] ?? STAGE_LABEL.queued
   const running = isTransferRunning(task.status)
   const percent =
     task.totalBytes > 0 ? Math.round((task.bytesSent / task.totalBytes) * 100) : 0
+  const renamed = [...(task.candidate.renamed ?? []), ...(task.renamed ?? [])]
 
   return (
     <div className="px-3 py-2" data-testid={`transfer-${task.status}`}>
@@ -95,6 +98,13 @@ function TaskRow({ task, onOpenTarget }: { task: TransferTask; onOpenTarget?: (p
             {formatBytes(task.bytesSent, locale)} / {formatBytes(task.totalBytes, locale)}
           </span>
         </div>
+      ) : null}
+      {renamed.length ? (
+        <p className="mt-0.5 truncate pl-6 text-[12px] text-[color:var(--cp-muted)]" title={renamed.map(entry => `${entry.from} → ${entry.to}`).join('\n')} data-testid="transfer-renamed">
+          {t('filebrowser.transfer.renamed', 'Renamed to work on every system: {{names}}', {
+            names: renamed.slice(0, 3).map(entry => `${baseName(entry.from)} → ${baseName(entry.to)}`).join(', ') + (renamed.length > 3 ? ` +${renamed.length - 3}` : ''),
+          })}
+        </p>
       ) : null}
       {task.status === 'error' && task.error ? (
         <p className="mt-1 pl-6 text-[12px] text-[color:var(--files-warning-ink)]">

@@ -81,6 +81,23 @@ impl FileToolConfig {
         )))
     }
 
+    /// Names the write would create (missing folders and the file) must follow
+    /// the file name rules; existing files and folders keep whatever name they have.
+    async fn ensure_new_names_portable(
+        &self,
+        raw_path: &str,
+        abs_path: &Path,
+    ) -> Result<(), AgentToolError> {
+        for (prefix, name, rules) in crate::path_utils::unportable_names(abs_path) {
+            if !self.backend.exists(&prefix).await? {
+                return Err(crate::path_utils::unportable_name_error(
+                    raw_path, &name, &rules,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_write_size_allowed(
         &self,
         raw_path: &str,
@@ -528,6 +545,9 @@ impl TypedTool for WriteFileTool {
             _ => WholeWriteMode::Replace,
         };
         self.cfg.ensure_write_size_allowed(&file_path, content.len())?;
+        self.cfg
+            .ensure_new_names_portable(&file_path, &abs_path)
+            .await?;
         if self.cfg.allow_create {
             if let Some(result) = self
                 .cfg
@@ -1871,6 +1891,63 @@ mod tests {
             fs::read_to_string(&path).await.unwrap(),
             "alpha\ndelta\ngamma\n"
         );
+    }
+
+    #[tokio::test]
+    async fn write_file_refuses_new_names_other_systems_cannot_store() {
+        let dir = tempdir().unwrap();
+        let tool = WriteFileTool::new(
+            FileToolConfig::new(dir.path()),
+            Arc::new(NoopFileWriteAudit::default()),
+        );
+        let session = test_session();
+        let ctx = ToolCtx::new(&session);
+        let write = |path: &str| WriteFileArgs {
+            path: path.to_string(),
+            content: "x\n".to_string(),
+            mode: None,
+        };
+
+        let Err(err) = tool.execute(&ctx, write("aux.txt")).await else {
+            panic!("aux.txt was created");
+        };
+        assert!(matches!(err, AgentToolError::InvalidArgs(_)), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("`aux.txt`") && text.contains("R4"), "{text}");
+        assert!(
+            text.contains("device name") && text.contains("choose another name"),
+            "{text}"
+        );
+        assert!(!dir.path().join("aux.txt").exists());
+
+        let Err(err) = tool.execute(&ctx, write("plans/q4:draft/notes.md")).await else {
+            panic!("q4:draft was created");
+        };
+        let text = err.to_string();
+        assert!(text.contains("`q4:draft`") && text.contains("R2"), "{text}");
+        assert!(!dir.path().join("plans").exists());
+
+        let out = tool
+            .execute(&ctx, write("报告/会議 メモ.md"))
+            .await
+            .unwrap();
+        assert!(out.created);
+
+        // A file that already has such a name is still written.
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("a:b.txt"), "old\n")
+                .await
+                .unwrap();
+            let out = tool.execute(&ctx, write("a:b.txt")).await.unwrap();
+            assert!(!out.created);
+            assert_eq!(
+                fs::read_to_string(dir.path().join("a:b.txt"))
+                    .await
+                    .unwrap(),
+                "x\n"
+            );
+        }
     }
 
     #[tokio::test]

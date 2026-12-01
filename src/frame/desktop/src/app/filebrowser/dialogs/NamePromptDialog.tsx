@@ -49,6 +49,7 @@ export function NamePromptDialog({
     setError,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
+    mode: 'onChange',
     resolver: zodResolver(formSchema),
     defaultValues: { value: request?.defaultValue ?? '' },
   })

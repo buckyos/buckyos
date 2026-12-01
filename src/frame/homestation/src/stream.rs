@@ -214,6 +214,70 @@ fn attach(conn: &Conn, objects: &mut BTreeMap<String, String>, obj_id: &str, rea
     Ok(())
 }
 
+/// The display read of `c.owner`'s home as `reader` sees it.
+pub(crate) fn display_page(
+    c: &Conn,
+    reader: &Reader,
+    rel: &ReaderRelations,
+    collector: bool,
+    kind: Option<&str>,
+    cursor: Option<&str>,
+    limit: usize,
+    with_objects: bool,
+) -> HsResult<DisplayPage> {
+    let limit = limit.clamp(1, 100);
+    let owner = *reader == Reader::Owner;
+    let mut stmt = c.prepare(
+        "SELECT p.entry, COALESCE(f.iat, p.created_at/1000) AS t FROM published p
+         JOIN heads h ON h.owner=p.owner AND h.entry=p.entry
+         LEFT JOIN feed_index f ON f.owner=h.owner AND f.obj_id=h.current
+         WHERE p.owner=?1
+         ORDER BY t DESC, p.entry DESC",
+    )?;
+    let rows = stmt.query_map(params![c.owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    let after = cursor.and_then(|c| c.split_once('|')).map(|(t, e)| (t.parse::<i64>().unwrap_or(i64::MAX), e.to_string()));
+    let mut items = Vec::new();
+    let mut objects = BTreeMap::new();
+    let mut next = None;
+    for (entry, t) in rows {
+        if let Some((at, ae)) = &after {
+            if (t, entry.as_str()) >= (*at, ae.as_str()) {
+                continue;
+            }
+        }
+        let Some(row) = get_entry(c, &entry)? else { continue };
+        if !display_kind_matches(&row, kind, owner) || !allows(&row.audience, reader, rel) {
+            continue;
+        }
+        let Some(head) = get_head(c, &entry)? else { continue };
+        if !owner && head.state == HeadState::Withdrawn {
+            continue;
+        }
+        if items.len() == limit {
+            next = items.last().map(|i: &StreamItem| format!("{}|{}", i.iat, i.entry));
+            break;
+        }
+        let Some(head_obj) = get_object(c, &head.head_obj_id)? else { continue };
+        if with_objects {
+            if let Some(current) = &head.current {
+                attach(c, &mut objects, current, reader, rel, collector, 0)?;
+            }
+        }
+        items.push(StreamItem {
+            entry: entry.clone(),
+            kind: row.kind.as_str().into(),
+            category: row.category.clone(),
+            restricted: !row.audience.is_public(),
+            tier: row.audience.tier().into(),
+            head: wire(&head_obj),
+            current: head.current.clone(),
+            iat: t.max(0) as u64,
+        });
+    }
+    let change_cursor: i64 = c.query_row("SELECT COALESCE(MAX(cursor), 0) FROM stream_changes WHERE owner=?1", params![c.owner], |r| r.get(0))?;
+    Ok(DisplayPage { items, objects, next, change_cursor })
+}
+
 impl Station {
     /// What the publisher knows about the reader now; an unconfirmable relation refuses the read.
     /// Group membership is asked of Message Center for each group my entries are shared with,
@@ -259,61 +323,7 @@ impl Station {
         let rel = self.reader_relations(reader).await?;
         let reader = reader.clone();
         let collector = self.cfg.collector;
-        let limit = limit.clamp(1, 100);
-        self.db
-            .call(move |c| {
-                let owner = reader == Reader::Owner;
-                let mut stmt = c.prepare(
-                    "SELECT p.entry, COALESCE(f.iat, p.created_at/1000) AS t FROM published p
-                     JOIN heads h ON h.owner=p.owner AND h.entry=p.entry
-                     LEFT JOIN feed_index f ON f.owner=h.owner AND f.obj_id=h.current
-                     WHERE p.owner=?1
-                     ORDER BY t DESC, p.entry DESC",
-                )?;
-                let rows = stmt.query_map(params![c.owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-                let after = cursor.as_deref().and_then(|c| c.split_once('|')).map(|(t, e)| (t.parse::<i64>().unwrap_or(i64::MAX), e.to_string()));
-                let mut items = Vec::new();
-                let mut objects = BTreeMap::new();
-                let mut next = None;
-                for (entry, t) in rows {
-                    if let Some((at, ae)) = &after {
-                        if (t, entry.as_str()) >= (*at, ae.as_str()) {
-                            continue;
-                        }
-                    }
-                    let Some(row) = get_entry(c, &entry)? else { continue };
-                    if !display_kind_matches(&row, kind.as_deref(), owner) || !allows(&row.audience, &reader, &rel) {
-                        continue;
-                    }
-                    let Some(head) = get_head(c, &entry)? else { continue };
-                    if !owner && head.state == HeadState::Withdrawn {
-                        continue;
-                    }
-                    if items.len() == limit {
-                        next = items.last().map(|i: &StreamItem| format!("{}|{}", i.iat, i.entry));
-                        break;
-                    }
-                    let Some(head_obj) = get_object(c, &head.head_obj_id)? else { continue };
-                    if with_objects {
-                        if let Some(current) = &head.current {
-                            attach(c, &mut objects, current, &reader, &rel, collector, 0)?;
-                        }
-                    }
-                    items.push(StreamItem {
-                        entry: entry.clone(),
-                        kind: row.kind.as_str().into(),
-                        category: row.category.clone(),
-                        restricted: !row.audience.is_public(),
-                        tier: row.audience.tier().into(),
-                        head: wire(&head_obj),
-                        current: head.current.clone(),
-                        iat: t.max(0) as u64,
-                    });
-                }
-                let change_cursor: i64 = c.query_row("SELECT COALESCE(MAX(cursor), 0) FROM stream_changes WHERE owner=?1", params![c.owner], |r| r.get(0))?;
-                Ok(DisplayPage { items, objects, next, change_cursor })
-            })
-            .await
+        self.db.call(move |c| display_page(c, &reader, &rel, collector, kind.as_deref(), cursor.as_deref(), limit, with_objects)).await
     }
 
     /// Change read: Heads changed after `since` (new entries, versions, withdrawals, newly

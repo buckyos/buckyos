@@ -80,11 +80,19 @@ fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
     db.execute("UPDATE aicc_schema_meta SET schema_version=6", [])
         .unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    // Version 7 lacks the personal voice table; AICC adds it on open.
     db.execute("UPDATE aicc_schema_meta SET schema_version=7", [])
+        .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    db.execute("UPDATE aicc_schema_meta SET schema_version=8", [])
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(err.unsupported && err.module == "aicc");
     db.execute_batch(include_str!("../../../../frame/aicc/src/storage/policy.sql"))
+        .unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aicc", "the voice table is missing");
+    db.execute_batch(include_str!("../../../../frame/aicc/src/storage/voice.sql"))
         .unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
 }

@@ -1,6 +1,6 @@
 # BuckyOS APP「数据备份 / 导出 + 系统恢复」实施 TODO
 
-日期：2026-11-30。状态：**立项，未实施**。owner 当天答复了 Q1–Q9（原话在 §9.1）和 N1–N4（原话在 §9.2），同日又答复了 P1–P4（§9.3）。正文已按答复改写，**目前没有待 owner 回答的问题**。替 owner 先选的做法在 §8。
+日期：2026-11-30。状态：**11-30 至 12-01 已实施，未提交**（实施记录在 §10）。owner 当天答复了 Q1–Q9（原话在 §9.1）和 N1–N4（原话在 §9.2），同日又答复了 P1–P4（§9.3）。正文已按答复改写。替 owner 先选的做法在 §8；实施中新出现、要 owner 定的事在 §10.3。
 
 涉及仓库：
 
@@ -700,3 +700,86 @@ owner 的原话：“P1-P3按你的经验，P4可以”。P1–P3 没有逐条�
 | P2 | 写入时遇到不合规的名字：用户自己输入的拒绝并说明；成批带进来的（上传、解压、下载、附件）自动修正并报告 | 按我的建议 | §3.14、F2–F5 |
 | P3 | BuckyOS 管不到的写入和存量数据：导出时查出来，默认不导出，用户在系统里改掉再导；`--no-validate` 可以跳过 | 按我的建议 | §3.5 第 4 步、§3.6、U4、U6、V13 |
 | P4 | `buckyos-api` 直接依赖 `unicode-normalization` | 可以 | F1 |
+
+## 10. 实施记录（2026-11-30 至 12-01，未提交）
+
+基线：buckyos `94d47d0b2`、BuckyOSApp `7c778e4`、websdk `c8ca06e`。node_updater 核心由主会话写；F 组（Rust / TS 各一）、K3、客户端（含 K2）、T0 调查由并行子 agent 完成，主会话集成和复核。
+
+### 10.1 完成情况
+
+| 组 | 状态 | 落点 |
+| --- | --- | --- |
+| T0 | T0-2/3/4/5/6/7/9/10/12/13 做完；T0-11 只做了不动 Windows 的部分（格式跨平台、114 的名字扫描、R8 数字）；T0-14 清点了 Rust、TS 入口；**T0-1 没做** | 结论落进 §10.4 和代码 |
+| U1–U12 | 全部实现 | `src/kernel/node_updater/src/backup/`（`mod`、`scope`、`live`、`status`、`export`、`inspect`、`import`、`convert`、`reset`、`verify`、`tests`），`main.rs`，`build.rs`（程序文件清单、安装默认文件、`convert` 登记），`readers.toml`，`readers/{mod,files,sql}.rs` |
+| K2 | 已改，没在 Windows 上验证 | `buckyos-api/src/node_control.rs`：停服改为停用计划任务、保留 Run 启动项；启动先启用再运行 |
+| K3a–c | 完成 | `nfs_server/src/backup_checklist.rs`（分享 token 只留 `ShareMgr::link` 一份）、`homestation/src/backup_checklist.rs`（抽出 `stream::display_page`）、`aiworkspace/store/src/backup_checklist.rs`；共享类型 `buckyos-api/src/backup_checklist.rs` |
+| K4 | 完成 | `Node Updater 设计.md` 第 5 节 review 步骤第 5 条 |
+| A0–A8 | 完成，没在 macOS、Windows 上跑 | BuckyOSApp：`src-tauri/src/node_backup/`、`tray.rs`、`node_control.rs`（重拷）、`src/features/nodeBackup/`、`src/pages/main/NodeBackup.tsx`、9 种语言、三份文档 |
+| D1–D3 | 完成 | `Node Updater 设计.md` 第 8 节、`doc/key data.md`、`buckyos_admin` 的 `diagnosis.md` |
+| D4 | **没做**：`readers.toml` 的 `[review]` 没更新。审计脚本列出自 `fb5eaf9` 以来很多别人改过的格式，那是每周 review 的范围；本次加了 `convert` 字段并修了 aicc reader（见 10.4 第 9 条），下次 review 要一并核对 | — |
+| D5 | 顺序不变：websdk 先推（`portableName`、`ndm_client` 改名对照），buckyos 其次，客户端最后 | — |
+| F1–F5 | 完成，有几处没改的入口（10.3） | Rust：`buckyos-api/src/portable_name.rs` + 向量 `tests/portable_name_vectors.json`；nfs-server `fsutil/mutate/copy`、control_panel `download_mgr`/`desktop_folder`、msg_center `tg_tunnel`、agent_tool `file_tools`/`path_utils`。TS：websdk `src/portable_name.ts`（以 `portableName` 命名空间导出）、`ndm_client.ts`；Desktop Files；`buckyos-agent` 的 `site`、`enhance_audio`。规则写进 `doc/path_usage.md` |
+
+### 10.2 命令行（以代码为准）
+
+- 新子命令的 `--security-root`、`--profile` 可省略：默认 `$BUCKYOS_SECURITY_ROOT` 或 `<root>/security`、`etc/product.json` 的 edition。`--result` 相对路径会先转成绝对路径。
+- `verify` 另有 `--ca <pem>`（测试 CA 下的 Zone）、`--wait-secs`（默认 300）：在期限内反复请求没通过的地址，服务一个个起来也不会误报。带 `public cache` 备注的 `/ndn/` 条目失败只记警告。
+- 结果 `status` 比 §3.4 多一个 `verify_failed`。用法错误（clap 报错，例如旧版 node_updater 不认识子命令）退出码 2、不写结果文件，客户端据此提示先升级。
+
+### 10.3 要 owner 定的事
+
+1. **设备文档的 `support_container`**（T0-10）：激活时写进 owner 签名的设备文档，导入改不了。full → lite：调度器把脚本应用也排成容器，lite 上起不来；lite → full：Docker 应用和其他用户的 Agent 落不了位。现在按选项 a 做：检测时在 `not_runnable` 里告知。另两个选项：b 调度器按“设备文档 ∧ 本机产品能力”判断（解决前者、解决不了后者）；c 恢复时客户端用 owner 密钥重签设备文档（客户端本来就要签恢复证明，是唯一能让 lite → full 恢复容器能力的办法）。
+2. **分享 `/meta` 不返回对象 ID**（nfs-server 设计明确不对访客暴露），验收清单改为核对标题、创建时间、大小、条目数、是否要密码等字段，没有逐字做到 §3.11 的“对象 ID 一致”。要不要在 meta 里加 `obj_id`。
+3. **`executor.owner_agents`**：换了目录或宿主系统就删掉，让 node_daemon 按本机重新生成；管理员加过的 env、ops、额外目录会丢，结果里给警告。也可以改成总是删。
+4. **K2 之后**：托盘停服再重启电脑，Run 启动项会在登录时拉起 node_daemon，但保活计划任务仍是停用的，崩溃后不会被拉起，直到下一次 `node_start`。
+5. **客户端**（子 agent 提的）：Linux 上要 sudo 时，签好的恢复证明文件在临时目录留到过期（10 分钟），因为命令要用户自己去跑；客户端新拷的 `node_control.rs` 带进了上游 10-27 的改动，Windows 默认根目录从 `%APPDATA%\buckyos` 变成 `C:\buckyos`；首页的“从备份恢复”放在“这台电脑”那一行下面（400 宽放不下“激活”旁边）。
+6. **文件名入口**（子 agent 替 owner 定的，请过目）：
+   - 用户输入的 NFD 名字不拒绝，直接转 NFC（用户看不出两者的区别）；结尾的点照样拒绝。
+   - 把已有的不合规名字原样移动到别的目录也会被拒（“移动的目标名用新规则”的字面执行）。
+   - `mkdir -p` 遇到不合规的一段时，前面已建的目录留着。
+   - Agent 文件工具在所有后端都检查，没查 R7。
+   - 没改的入口：Desktop `items.write` 新建桌面项（要先让客户端用 TS 版 `fix`）；`user_mgr::validate_username`（也用在登录上，收紧会锁住已有用户）；按路径被别处引用、只能“拒绝”不能“修正”的几处（skill 的 `references/`、许愿格 `host_program` 输出、`goal_jobs` 的 `put`、`opendan/rootfs` 同步、`app_loader` 挂载点、`rdb_mgr` 文件名、`lib_opendan` 的 `workspaces`/`transfer`）。
+   - 上传文件夹时，名字带 `:` 的子项会被 cyfs-ndn `extract_object` 以 “unsafe directory entry” 拒掉，服务端修名字走不到；现在由 websdk 在建 DirObject 之前修好，旧客户端上传仍会失败。
+7. **依赖**：三个服务库的 `Cargo.toml` 加了 `anyhow = { workspace = true }`（workspace 里已有，Cargo.lock 没有新 crate）；aiworkspace-store 把 `buckyos-api` 从 dev 依赖改成正式依赖；node_updater 直接依赖 `nfs_server`、`homestation`（多约 30 个已在 lock 里的 crate，拆成小库就要复制分享 token、可见性逻辑）、`jsonwebtoken`、`reqwest`（都是 workspace 依赖）。客户端加了 `tauri-plugin-dialog =2.7.0`（2.7.3 要求更新的 `@tauri-apps/api`）。
+
+### 10.4 与正文不同的地方、替 owner 定的做法
+
+1. **导出范围**按 T0-3 调整（`backup/scope.rs`）：`MACHINE` 加 `etc/product-profiles/`、`etc/container-runtime`、`etc/cyfs_gateway/`、`local/node_daemon/com.buckyos.runtime.plist`、`paios_images_state.json`；跳过 `local/app_native/`、执行器记录 `local/node_daemon/executor/`（属主必须是执行器的 euid，换机器就打不开）、`root_pkg_env/`、`node_daemon.lock`、`run.plist`、`desktop_status.json`、网关的 `config_cache` 与 `*_saved.json`、SQLite 的 `-shm`。顶层多一个 `var/`（fs_meta 的默认位置）。
+2. **导入转换**比 §3.8 多三项（T0-2）：`system-config` 的 `executor.owner_agents`（10.3 第 3 条）；会话的 `binding.json`（换了地方就删，下次重新绑定，否则所有会话报 RuntimeMismatch）；Agent 工作区的 `location.directory` 和 Goal 的 `initial_skills[].ref`。一个 reader 只登记一个 `convert`，OpenDAN 的几项合成 `agents`。
+3. **“服务在不在跑”只看本安装**：可执行文件在 `<root>` 下的进程（Linux 读 `/proc` 的 exe 和 argv0，macOS 用 `ps`，Windows 用 CIM）、挂载了 `<root>` 的容器。node_control 按进程名判断，同一台机器上的另一套安装会被误算。
+4. **重置删得比导出范围宽**：数据区里的缓存和运行状态一起删（`scope::resettable`），日志、`tmp/`、`data/cache/` 非程序文件也删；只删本安装的应用容器和没有容器在用的 `buckyos-instance-*` 卷（WSL 容器运行时只给警告，没实现）；没有 `bin/node-daemon` 的目录（测试夹具）不碰容器。补回安装默认文件：有 `.buckyos_installer_defaults/` 用它，没有就用构建时嵌进 node_updater 的 `rootfs` 默认文件（`bucky_project.yaml` 的 `data_paths`）。
+5. **R8 不拦**：导入时 Rust 能写长路径，数据在（N3）；`inspect` 在 Windows 上把超过 260 字符的路径列进警告。上限等 T0-11 实测再定。114 上旧布局的会话目录最长 323 字符；当前布局最长 223。
+6. 备份目录名的时间是 UTC。`inspect` 对 `identity` 级备份返回成功、`restorable: false`。
+7. 备份里 Windows 放不下的字符（`:`、`\`）在 Windows 上只由 `inspect` 报 `unportable_names`；路径拼接前另有 `scope::safe_here` 把关，不会拼出盘符前缀。
+8. 导出失败时 `phase` 报失败的那一步（之后的重新启动不覆盖它）。
+9. **修了 HEAD 里过期的 aicc reader**：`1bae4812a`（个人音色）把 AICC 存储升到 schema 8，reader 还认 7，任何用当前 AICC 跑过的 Zone 都会被 `migrate` 和导出拒绝。改为目标 8、7 视为 AICC 自己升级的版本、参考 DDL 加 `voice.sql`，`readers.toml` 同步。
+
+### 10.5 测试
+
+- node_updater：`cargo test -p node_updater -- --test-threads=1` 全过（单元 42，含新增 13；`installer_contract` 3；新增 `backup_contract` 1）。新增用例覆盖：范围、导出逐字节不变、链接 / 空目录 / 非 ASCII / WAL、改权限和时间后仍可读、取消和源数据被改都不留 `backup.json`、不合规名字（`--dry-run`、导出、`--no-validate`、Windows 规则含 R7）、`inspect` 的各种坏备份（缺清单、多份候选、文件损坏、owner 被改、索引被改、版本太新）、旧布局经 migrate 导入、导入失败回到空节点、中断后重做、非空节点、owner 证明（别的密钥、别的备份）、重置（身份备份逐字节相同、写不出身份备份时什么都不删、中断后重跑）、`status`、跨根目录和 Windows 路径写法的转换、`verify` 的通过 / 404 / JSON 不符 / 不可用条目。
+- buckyos-api：`portable_name` 2、`node_control` 12 全过。
+- 三个服务库：`cargo test -p {nfs_server,homestation,aiworkspace-store} --test backup_checklist` 全过（真起服务、离线出清单、再匿名逐条请求核对）。全量回归：nfs_server 全过；homestation 一个联系人用例偶发失败、单独重跑过；aiworkspace-store 的 `session.rs::a_registry_from_before_gets_the_speaking_columns` 失败，与本次无关。
+- F 组：nfs_server 全过；control_panel 254 全过；msg_center 2 个 `test_group_remote` 失败（跨 Zone 入群，与改动无关）；agent_tool 3 个 grep 用例失败（本机没装 `rg`）。websdk `portable_name` / `ndm_client` 133 全过，Rust 与 TS 用 6 万个随机名字对比结果一致；Desktop `tsc` 干净，Files e2e 9/9；`buckyos-agent` `deno test` 170 过（在镜像目录跑；真实树要先由 `buckyos-build.py` 生成 `libexec/buckyos-tool`）。
+- 客户端：`cargo test --lib` 167 过（在 Linux 构建容器里，本机缺 dbus）、vitest 222 过（含 `translations.test.ts`）、`tsc` 在链接本地 websdk 时干净。
+
+### 10.6 真实 Zone DV（V1，PVE VM 301 alice，12-01）
+
+环境：alice 原本跑 11-23 至 11-28 的混合构建，数据格式与当前 reader 不一致，先把 15 个宿主服务换成本树构建（旧文件留作 `*.bak-backup`）。为此还在 VM 上：给 task-manager 两个库补了两条索引（已有库不会自动加）；把 schema 3 的 HomeStation 库挪到 `data/homestation.bak-backup-schema3`（新 HomeStation 不读 3）；把没有版本标记的 kmsg 库挪到 `local/kmsg.bak-backup`（新 kmsg 起不来）；给 `security/start_config.json` 补了 `schema` 标记（激活早于这个标记）。这些都是“旧开发版数据 + 新版本”的问题，发布版本之间要靠 reader 和迁移代码处理，按 AGENTS.md 不做兼容。
+
+步骤与结果：
+1. 用 `share create` 建了文件、文件夹、带密码三个分享和一个已停止的分享，往 Public 放了一个文件。
+2. `export --dry-run`：388 个文件、476 MB，没有不合规名字。`export --stop`：36 秒（含停服、重启），454 个文件、478 MB；验收清单 13 条（分享 4，其中 1 条已停止；Public 2；HomeStation 7）。
+3. 导出后的原 Zone 上 `verify --via local`：12 条可用的全过，已停止的分享跳过。（第一版只等网关首页就开始请求，服务正在启动，误报 403/503，于是改成在期限内反复请求没通过的地址。）
+4. `reset --stop`：31 秒；身份备份写到 `/root/buckyos_backup/BuckyOS-Identity-…`，节点变为 `empty`，日志清掉，安装默认文件补回、网关参数是未激活的；启动后 3182 激活页正常。
+5. `inspect --root`：可恢复，无转换。`import --skip-owner-check --stop --start-after`：34 秒，`committed`，启动成功，节点 `activated`。
+6. `verify --via local` 全过（12/12）；`--via public`（经 SN 解析）也全过；owner 用原口令登录成功，分享列表（含已停止的）和用户文件都在，15 个服务在跑。
+7. 同一份备份导入到另一个目录 `/root/root2`：转换步骤正常，`committed`。
+
+没跑：owner 证明的真实签名（CLI 用 `--skip-owner-check`；签名与验签由单测和客户端单测覆盖）。
+
+### 10.7 没做、没验证的
+
+- **V2（换宿主）没在真机上跑**：113 上找不到 Rust 工具链（114 没开机检查），本次没有构建 Windows、macOS 版 node_updater。能确定的只有：sled、SQLite、named store 的格式和文件名跨平台（T0-11）；114 的 macOS Zone 用 R1–R7 扫过没有不合规名字；Windows 路径写法的转换有单测。V2 要在有工具链的 Windows / macOS（或发布 CI 出的包）上补跑，同时把 T0-1（安装包装出来的属主与权限）和 T0-11 的 Windows 长路径一起测掉。
+- V7（客户端 macOS / Windows 全流程）、K2 的 Windows 实测、V8（中途重启）、V11（版本类型互换）、V13 的界面部分都没在真实环境跑；V12 只有单测（改掉全部权限和时间、损坏一个文件），没用真实同步工具。
+- D4 的 `[review]` 没更新（10.1）。
+- WSL 容器运行时下重置不清实例卷。

@@ -2,6 +2,7 @@
 // 配方骨架同 reflow.ts：库在 HomeStation 声明的用户桶 `user/homestation/<user>/spider` 里，
 // 规则见 doc/opendan/protocol/Personal Site Protocol.md（Spider Library Protocol），读写和流水线在 lib/site/。
 
+import { portableName } from "buckyos";
 import { agentServiceAccess, callAgentService, serviceError } from "../lib/agent_service.ts";
 import { bailArgError, consumeCommon, flagInt, parseArgvOrExit, requireString } from "../lib/cli.ts";
 import { aiccModel, MeteredModel } from "../lib/model.ts";
@@ -563,6 +564,16 @@ async function fixtureFetcher(dir: string): Promise<typeof fetch> {
   };
 }
 
+// The fixture file of a page: named after its URL, storable on every host, not another URL's.
+export function fixtureName(url: URL, ext: string, index: FixtureIndex): string {
+  const base = `${url.host}${url.pathname}${url.search}`.replace(/[^a-zA-Z0-9.-]+/g, "_").replace(/^_+|_+$/g, "")
+    .replace(new RegExp(`\\.${ext}$`), "").slice(0, 80);
+  const taken = new Set(Object.entries(index).flatMap(([known, file]) => known === url.href ? [] : [portableName.fold(file)]));
+  let name = portableName.fix(`${base}.${ext}`);
+  for (let n = 2; taken.has(portableName.fold(name)); n += 1) name = portableName.fix(`${base}-${n}.${ext}`);
+  return name;
+}
+
 // Keeps every page the extractor reads as a fixture of the package.
 function recordingFetcher(dir: string, index: FixtureIndex): typeof fetch {
   const kinds: [RegExp, string][] = [[/xml|rss|atom/, "xml"], [/html/, "html"], [/json/, "json"], [/^text\//, "txt"]];
@@ -571,13 +582,7 @@ function recordingFetcher(dir: string, index: FixtureIndex): typeof fetch {
     const type = response.headers.get("content-type") ?? "";
     const ext = kinds.find(([pattern]) => pattern.test(type))?.[1];
     if (response.status !== 200 || !ext) return response;
-    const url = new URL(String(input));
-    const base = `${url.host}${url.pathname}${url.search}`.replace(/[^a-zA-Z0-9.-]+/g, "_").replace(/^_+|_+$/g, "")
-      .replace(new RegExp(`\\.${ext}$`), "").slice(0, 80);
-    let name = `${base}.${ext}`;
-    for (let n = 2; Object.entries(index).some(([known, file]) => file === name && known !== url.href); n += 1) {
-      name = `${base}-${n}.${ext}`;
-    }
+    const name = fixtureName(new URL(String(input)), ext, index);
     await Deno.mkdir(`${dir}/${FIXTURES_DIR}`, { recursive: true });
     await Deno.writeFile(`${dir}/${FIXTURES_DIR}/${name}`, new Uint8Array(await response.clone().arrayBuffer()));
     index[String(input)] = name;

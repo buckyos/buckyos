@@ -7,15 +7,48 @@
  * `validationMessage` below for fallbacks).
  */
 
+import { portableName } from 'buckyos'
 import { z } from 'zod'
+import { parseDeviceUrl } from './urls'
 
 const utf8Length = (value: string) => new TextEncoder().encode(value).length
 
+const RULE_MESSAGES: Partial<Record<portableName.Rule, string>> = {
+  R2: 'filebrowser.validation.windowsCharacter',
+  R3: 'filebrowser.validation.trailingDotOrSpace',
+  R4: 'filebrowser.validation.deviceName',
+  R5: 'filebrowser.validation.nameTooLong',
+}
+
 /**
- * Path-segment names: entries, folders, and Collection groups. The 255 limit
- * is bytes (matches the nfs-server name boundary), not JS character count.
+ * Path-segment names: entries, folders, and Collection groups. Every host
+ * must be able to store them (buckyos doc/path_usage.md "文件名规则",
+ * `portableName.check`), so a name the user types that breaks a rule is
+ * refused with that rule. Surrounding spaces are trimmed and the name is put
+ * in NFC (R6): neither is something the user can see to fix.
  */
 export const entryNameSchema = z
+  .string()
+  .trim()
+  .overwrite((value) => value.normalize('NFC'))
+  .min(1, 'filebrowser.validation.nameRequired')
+  .superRefine((value, context) => {
+    if (!value) return
+    for (const rule of portableName.check(value)) {
+      const message = rule === 'R1'
+        ? value === '.' || value === '..' ? 'filebrowser.validation.reservedName' : 'filebrowser.validation.invalidNameCharacter'
+        : RULE_MESSAGES[rule]
+      if (message) context.addIssue({ code: 'custom', message })
+    }
+  })
+
+/**
+ * Any path segment, which is all a computer folder (`device://`, the host's
+ * own files) asks of a name: the portable-name rules apply to Zone folders
+ * only. The 255 limit is bytes (matches the nfs-server name boundary), not JS
+ * character count.
+ */
+export const pathSegmentSchema = z
   .string()
   .trim()
   .min(1, 'filebrowser.validation.nameRequired')
@@ -28,6 +61,15 @@ export const entryNameSchema = z
   .refine((value) => utf8Length(value) <= 255, {
     message: 'filebrowser.validation.nameTooLong',
   })
+
+/** The schema for a new name in this folder (a DFS path or a location URL). */
+export function entryNameSchemaFor(folder: string) {
+  return parseDeviceUrl(folder) ? pathSegmentSchema : entryNameSchema
+}
+
+/** A name changed on the way in so that every host can store it. */
+export const renamedNameSchema = z.object({ from: z.string(), to: z.string() })
+export type RenamedName = z.infer<typeof renamedNameSchema>
 
 /** Collection titles are display text — no path-segment restrictions. */
 export const collectionTitleSchema = z
@@ -96,10 +138,11 @@ export const reorderCollectionInputSchema = z.object({
  */
 export const uploadCandidateSchema = z.object({
   localId: z.string().min(1),
-  name: entryNameSchema,
+  name: pathSegmentSchema,
   sizeBytes: z.number().int().min(0),
   mimeType: z.string().max(255).optional(),
   relativePath: z.string().max(2048).optional(),
+  renamed: z.array(renamedNameSchema).optional(),
 })
 
 export type SearchInput = z.infer<typeof searchInputSchema>
@@ -118,6 +161,9 @@ export const validationFallback: Record<string, string> = {
   'filebrowser.validation.reservedName': 'This name is reserved',
   'filebrowser.validation.invalidNameCharacter': 'Names cannot contain /, \\ or NUL',
   'filebrowser.validation.nameTooLong': 'Names are limited to 255 bytes',
+  'filebrowser.validation.windowsCharacter': 'Names cannot contain < > : " ? * | or control characters',
+  'filebrowser.validation.trailingDotOrSpace': 'Names cannot end with a period or a space',
+  'filebrowser.validation.deviceName': 'CON, PRN, AUX, NUL, COM1–COM9 and LPT1–LPT9 are reserved names on Windows',
   'filebrowser.validation.collectionTitleRequired': 'A collection title is required',
   'filebrowser.validation.collectionTitleTooLong': 'Titles are limited to 128 characters',
   'filebrowser.validation.searchRequired': 'Enter something to search for',

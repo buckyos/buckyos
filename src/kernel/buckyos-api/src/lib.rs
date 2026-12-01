@@ -4,6 +4,7 @@ use log::{info, warn};
 
 mod aiworkspace_client;
 mod control_panel;
+pub mod backup_checklist;
 pub mod completed_install;
 mod cross_zone_auth;
 mod cross_zone_client;
@@ -65,6 +66,7 @@ pub mod owner_resource;
 mod ext_tools;
 pub mod ext_tools_install;
 pub mod pikg;
+pub mod portable_name;
 mod app_identity;
 pub mod app_install;
 mod app_mgr;

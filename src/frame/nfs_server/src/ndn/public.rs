@@ -178,7 +178,7 @@ pub async fn provide(state: &SharedState, session: &Session, entry: &str, root_o
     Ok(json!({"bucket_id": bucket, "key": key, "obj_id": root.to_string(), "version": put.version}))
 }
 
-async fn keys_under(store: &BucketStore, bucket: &bucket_store::BucketId, prefix: &str) -> BucketResult<Vec<bucket_store::Binding>> {
+pub(crate) async fn keys_under(store: &BucketStore, bucket: &bucket_store::BucketId, prefix: &str) -> BucketResult<Vec<bucket_store::Binding>> {
     let mut out = Vec::new();
     let mut start_after = None;
     loop {

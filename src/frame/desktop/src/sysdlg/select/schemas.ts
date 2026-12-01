@@ -1,3 +1,4 @@
+import { portableName } from 'buckyos'
 import { z } from 'zod'
 import { isTransferableRef, readSelectDialogResult, type ContentSelector, type SelectDialogParams, type SelectDialogResult, type TransferableContentRef } from 'buckyos/content'
 import { entryNameSchema } from '../../app/filebrowser/data/schemas'
@@ -48,7 +49,7 @@ export function parseSelectDialogParams(params: unknown): SelectDialogInput {
   const p: SelectDialogParams = selectDialogParamsSchema.parse(params ?? {})
   const mode = p.mode ?? 'open'
   const multiple = mode === 'open' && p.multiple === true
-  const suggested = mode === 'save' ? entryNameSchema.safeParse(p.suggestedName ?? '') : undefined
+  const suggested = mode === 'save' && p.suggestedName?.trim() ? entryNameSchema.safeParse(portableName.fix(p.suggestedName.trim())) : undefined
   const writable = mode === 'save' || (mode === 'folder' && p.writable === true)
   return {
     mode,

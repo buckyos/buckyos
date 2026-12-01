@@ -2,6 +2,9 @@
 //! metadata snapshots and content-type guessing.
 
 use crate::error::{invalid, NfsError, NfsResult};
+use buckyos_api::portable_name::{self, Rule};
+use serde_json::json;
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -9,7 +12,10 @@ use std::time::UNIX_EPOCH;
 pub const MAX_NAME_BYTES: usize = 255;
 pub const MAX_DEPTH: usize = 128;
 
-/// Validates a single path segment (an entry name).
+/// Validates a single path segment (an entry name). This is the loose check for
+/// names that may already exist; a new name in the Zone also has to pass
+/// `check_new_name` or be given by `batch_name` / `NameSet` (doc/path_usage.md
+/// "文件名规则").
 pub fn validate_name(name: &str) -> NfsResult<()> {
     if name.is_empty() || name == "." || name == ".." {
         return Err(invalid(format!("invalid name '{}'", name)));
@@ -24,6 +30,143 @@ pub fn validate_name(name: &str) -> NfsResult<()> {
         return Err(invalid(format!("name '{}' contains forbidden characters", name)));
     }
     Ok(())
+}
+
+/// The names in `dir`, for R7. macOS and Windows keep a name that differs from an
+/// existing one only by case or Unicode form out on their own; elsewhere the
+/// directory is read.
+pub fn r7_siblings(dir: &Path) -> NfsResult<Vec<String>> {
+    if cfg!(any(target_os = "macos", windows)) {
+        return Ok(Vec::new());
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect())
+}
+
+/// INVALID_ARGUMENT for a name the user chose that breaks the file name rules:
+/// `reason: "unportable_name"`, `rules` (codes), and `conflict` for R7.
+pub fn unportable(name: &str, rules: &[Rule], conflict: Option<&str>) -> NfsError {
+    let text: Vec<String> = rules
+        .iter()
+        .map(|r| match (r, conflict) {
+            (Rule::R7, Some(other)) => format!("{}: {} ('{}')", r.code(), r.describe(), other),
+            _ => format!("{}: {}", r.code(), r.describe()),
+        })
+        .collect();
+    let codes: Vec<&str> = rules.iter().map(|r| r.code()).collect();
+    let mut e = invalid(format!(
+        "'{}' cannot be used as a name: {}",
+        name,
+        text.join("; ")
+    ))
+    .with("reason", json!("unportable_name"))
+    .with("name", json!(name))
+    .with("rules", json!(codes));
+    if let Some(other) = conflict {
+        e = e.with("conflict", json!(other));
+    }
+    e
+}
+
+/// A new name the user typed (mkdir, rename, move target): all rules, R7 against
+/// `siblings` other than `except` (the entry being renamed).
+pub fn check_new_name(name: &str, siblings: &[String], except: Option<&str>) -> NfsResult<()> {
+    validate_name(name)?;
+    let broken = portable_name::check(name);
+    if !broken.is_empty() {
+        return Err(unportable(name, &broken, None));
+    }
+    let others = siblings
+        .iter()
+        .map(String::as_str)
+        .filter(|s| Some(*s) != except);
+    if let Some(other) = portable_name::conflict(name, others) {
+        return Err(unportable(name, &[Rule::R7], Some(other)));
+    }
+    Ok(())
+}
+
+/// The name a new entry brought in as part of a batch (an upload) gets in `dir`:
+/// `name` when an entry of that name exists, so the caller's rules for an existing
+/// target apply; otherwise `portable_name::fix(name)` (the same, when an entry of
+/// the fixed name exists), numbered by `portable_name::unique` when it collides
+/// with another name under R7.
+pub fn batch_name(dir: &Path, name: &str) -> NfsResult<String> {
+    if std::fs::symlink_metadata(dir.join(name)).is_ok() {
+        return Ok(name.to_string());
+    }
+    let fixed = portable_name::fix(name);
+    validate_name(&fixed)?;
+    if fixed != name && std::fs::symlink_metadata(dir.join(&fixed)).is_ok() {
+        return Ok(fixed);
+    }
+    let siblings = r7_siblings(dir)?;
+    if portable_name::conflict(&fixed, siblings.iter().map(String::as_str)).is_none() {
+        return Ok(fixed);
+    }
+    Ok(portable_name::unique(
+        &fixed,
+        siblings.iter().map(String::as_str),
+    ))
+}
+
+/// Names of the entries of one new directory brought in as a batch (a folder
+/// upload, a copied folder): `assign` keeps a portable name that is still free and
+/// turns the rest into fixed, numbered ones. Give it the portable names first
+/// (`batch_order`) so those keep their names.
+pub struct NameSet {
+    names: Vec<String>,
+    keys: HashSet<String>,
+}
+
+impl NameSet {
+    /// `existing`: names that stay in the directory whatever is assigned.
+    pub fn new<'a>(existing: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = NameSet {
+            names: Vec::new(),
+            keys: HashSet::new(),
+        };
+        for name in existing {
+            set.take(name.to_string());
+        }
+        set
+    }
+
+    fn take(&mut self, name: String) {
+        self.keys.insert(portable_name::fold(&name));
+        self.names.push(name);
+    }
+
+    pub fn assign(&mut self, name: &str) -> String {
+        let fixed = portable_name::fix(name);
+        let out = if self.keys.contains(&portable_name::fold(&fixed)) {
+            portable_name::unique(&fixed, self.names.iter().map(String::as_str))
+        } else {
+            fixed
+        };
+        self.take(out.clone());
+        out
+    }
+}
+
+/// The order a batch of names is assigned in: portable names first, each group
+/// sorted, so the result does not depend on directory order.
+pub fn batch_order(names: &mut [String]) {
+    names.sort_by(|a, b| {
+        (!portable_name::is_portable(a), a).cmp(&(!portable_name::is_portable(b), b))
+    });
+}
+
+/// One name a batch changed, as `{"from", "to"}` paths relative to the place the
+/// batch was written to.
+pub fn renamed_entry(from: &str, to: &str) -> serde_json::Value {
+    json!({"from": from, "to": to})
 }
 
 /// Normalizes a client-supplied absolute-within-realm path ("/a/b/c" or "a/b/c")
@@ -416,6 +559,55 @@ mod tests {
         assert_eq!(rel_split(""), None);
         assert_eq!(rel_join("", "x"), "x");
         assert_eq!(rel_join("a", "x"), "a/x");
+    }
+
+    #[test]
+    fn new_names_follow_the_rules_and_say_which_they_break() {
+        let e = check_new_name("a:b", &[], None).unwrap_err();
+        assert_eq!(e.code.as_str(), "INVALID_ARGUMENT");
+        assert_eq!(e.details["reason"], "unportable_name");
+        assert_eq!(e.details["rules"], json!(["R2"]));
+        assert!(e.message.contains("R2"), "{}", e.message);
+        assert_eq!(check_new_name("aux.txt", &[], None).unwrap_err().details["rules"], json!(["R4"]));
+        assert_eq!(check_new_name("e\u{301}.txt", &[], None).unwrap_err().details["rules"], json!(["R6"]));
+        let siblings = vec!["Docs".to_string(), "a.txt".to_string()];
+        let e = check_new_name("docs", &siblings, None).unwrap_err();
+        assert_eq!(e.details["rules"], json!(["R7"]));
+        assert_eq!(e.details["conflict"], "Docs");
+        // Renaming an entry to another case of its own name is fine.
+        check_new_name("A.txt", &siblings, Some("a.txt")).unwrap();
+        check_new_name("报告 2026.pdf", &siblings, None).unwrap();
+        // The loose check still runs first.
+        assert!(check_new_name(".nfs_tmp_x", &[], None).is_err());
+    }
+
+    #[test]
+    fn a_batch_keeps_portable_names_and_fixes_the_rest() {
+        let mut names: Vec<String> = ["a?.txt", "b.txt", "a_.txt", "B.TXT", "e\u{301}.txt"].iter().map(|s| s.to_string()).collect();
+        batch_order(&mut names);
+        let mut set = NameSet::new([]);
+        let got: Vec<(String, String)> = names.iter().map(|n| (n.clone(), set.assign(n))).collect();
+        let to = |from: &str| got.iter().find(|(f, _)| f == from).unwrap().1.clone();
+        assert_eq!(to("a_.txt"), "a_.txt");
+        assert_eq!(to("a?.txt"), "a_ (2).txt");
+        assert_eq!(to("B.TXT"), "B.TXT");
+        assert_eq!(to("b.txt"), "b (2).txt");
+        assert_eq!(to("e\u{301}.txt"), "\u{e9}.txt");
+        assert!(got.iter().all(|(_, t)| portable_name::is_portable(t)));
+    }
+
+    #[test]
+    fn an_uploaded_name_is_fixed_unless_it_names_an_existing_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a:b.txt"), b"old").unwrap();
+        std::fs::write(dir.path().join("c_.txt"), b"x").unwrap();
+        assert_eq!(batch_name(dir.path(), "a:b.txt").unwrap(), "a:b.txt");
+        assert_eq!(batch_name(dir.path(), "n?.txt").unwrap(), "n_.txt");
+        assert_eq!(batch_name(dir.path(), "c?.txt").unwrap(), "c_.txt");
+        assert_eq!(batch_name(dir.path(), "ok.txt").unwrap(), "ok.txt");
+        if !cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(batch_name(dir.path(), "C_.TXT").unwrap(), "C_ (2).TXT");
+        }
     }
 
     #[test]

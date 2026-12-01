@@ -12,7 +12,7 @@
 import type { FileEntry, LocationUrl } from '../types'
 import type { TransferStatus, TransferTask, UiError } from './state'
 import { toUiError } from './state'
-import type { UploadCandidateInput } from './schemas'
+import type { RenamedName, UploadCandidateInput } from './schemas'
 import { uploadCandidateSchema } from './schemas'
 import type { ndm } from 'buckyos'
 
@@ -22,6 +22,7 @@ export interface TransferControls {
   isCancelled(): boolean
   setStatus(status: Exclude<TransferStatus, 'success' | 'error' | 'cancelled' | 'skipped'>): void
   setProgress(bytesSent: number): void
+  reportRenamed(renamed: RenamedName[]): void
 }
 
 export interface TransferExecutor {
@@ -197,6 +198,10 @@ function runTask(task: TransferTask) {
         sample()
       }
       task.bytesSent = next
+      emit()
+    },
+    reportRenamed: (renamed) => {
+      task.renamed = renamed.length ? renamed : undefined
       emit()
     },
   }

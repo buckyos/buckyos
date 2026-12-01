@@ -1284,3 +1284,118 @@ async fn paths_through_a_file_are_named_not_internal() {
     let again = s.ok_write("mkdir", json!({"at": {"realm": "dfs", "path": "/home/a/b/c"}, "args": {}})).await;
     assert_eq!(again["existed"], true);
 }
+
+// ---------- file name rules (doc/path_usage.md "文件名规则") ----------
+
+fn rules_of(v: &Value) -> Value {
+    assert_eq!(v["error"]["reason"], "unportable_name", "{}", v);
+    v["error"]["rules"].clone()
+}
+
+#[tokio::test]
+async fn typed_names_that_break_the_rules_are_refused_with_the_rule() {
+    let s = start_server().await;
+    std::fs::create_dir(s.home.join("docs")).unwrap();
+    std::fs::write(s.home.join("a.txt"), b"a").unwrap();
+    let home = s.path_ref("/home").await;
+
+    let (status, v) = s.expect_err("mkdir", json!({"at": {"ref": home}, "args": {"name": "a:b"}}), "INVALID_ARGUMENT").await;
+    assert_eq!(status, 400);
+    assert_eq!(rules_of(&v), json!(["R2"]));
+    assert!(v["error"]["message"].as_str().unwrap().contains("R2"), "{}", v);
+    assert!(!s.home.join("a:b").exists());
+    let (_, v) = s.expect_err("mkdir", json!({"at": {"realm": "dfs", "path": "/home/x/con"}, "args": {}}), "INVALID_ARGUMENT").await;
+    assert_eq!(rules_of(&v), json!(["R4"]));
+    assert!(!s.home.join("x/con").exists());
+
+    let rename = |to: &str| json!({"args": {
+        "from": {"parent_ref": home, "name": "a.txt"},
+        "to": {"parent_ref": home, "name": to}
+    }});
+    let (_, v) = s.expect_err("move", rename("a:b.txt"), "INVALID_ARGUMENT").await;
+    assert_eq!(rules_of(&v), json!(["R2"]));
+    let (_, v) = s.expect_err("move", rename("report. "), "INVALID_ARGUMENT").await;
+    assert_eq!(rules_of(&v), json!(["R3"]));
+    let (_, v) = s.expect_err("move", rename("e\u{301}.txt"), "INVALID_ARGUMENT").await;
+    assert_eq!(rules_of(&v), json!(["R6"]));
+    assert!(s.home.join("a.txt").is_file());
+
+    // R7: another name in the folder differs only by case (read from the folder on Linux).
+    if !cfg!(any(target_os = "macos", windows)) {
+        let (_, v) = s.expect_err("mkdir", json!({"at": {"ref": home}, "args": {"name": "Docs"}}), "INVALID_ARGUMENT").await;
+        assert_eq!(rules_of(&v), json!(["R7"]));
+        assert_eq!(v["error"]["conflict"], "docs");
+        let (_, v) = s.expect_err("move", rename("DOCS"), "INVALID_ARGUMENT").await;
+        assert_eq!(rules_of(&v), json!(["R7"]));
+        // Changing the case of the entry itself is a rename, not a collision.
+        s.ok_write("move", rename("A.txt")).await;
+        assert!(s.home.join("A.txt").is_file());
+    }
+    s.ok_write("mkdir", json!({"at": {"ref": home}, "args": {"name": "报告 2026"}})).await;
+    assert!(s.home.join("报告 2026").is_dir());
+}
+
+#[tokio::test]
+async fn uploaded_names_are_fixed_and_reported() {
+    let s = start_server().await;
+    let committed = s.upload("/home", "a?.txt", b"question").await;
+    assert_eq!(committed["name"], "a_.txt");
+    assert_eq!(committed["renamed"], json!([{"from": "a?.txt", "to": "a_.txt"}]));
+    assert_eq!(std::fs::read(s.home.join("a_.txt")).unwrap(), b"question");
+    assert!(!s.home.join("a?.txt").exists());
+
+    let nfd = "Cafe\u{301} \u{30cf}\u{309a}.txt";
+    let nfc = "Caf\u{e9} \u{30d1}.txt";
+    let committed = s.upload("/home", nfd, b"accents").await;
+    assert_eq!(committed["name"], nfc);
+    assert_eq!(committed["renamed"], json!([{"from": nfd, "to": nfc}]));
+    assert_eq!(std::fs::read(s.home.join(nfc)).unwrap(), b"accents");
+
+    // A portable name is kept and nothing is reported.
+    let committed = s.upload("/home", "中文 日本語.txt", b"cjk").await;
+    assert_eq!(committed["name"], "中文 日本語.txt");
+    assert!(committed.get("renamed").is_none(), "{}", committed);
+
+    // open_write names the file it will write.
+    let opened = s.ok_write("open_write", json!({"args": {"parent_ref": s.path_ref("/home").await, "name": "x|y.txt"}})).await;
+    assert_eq!(opened["target"]["name"], "x_y.txt");
+    assert_eq!(opened["target"]["path"], "cyfs:///home/x_y.txt");
+}
+
+#[tokio::test]
+async fn existing_unportable_names_stay_usable_and_can_be_fixed() {
+    let s = start_server().await;
+    std::fs::create_dir(s.home.join("in:box")).unwrap();
+    std::fs::write(s.home.join("in:box/a?.txt"), b"old file").unwrap();
+    std::fs::write(s.home.join("aux.txt"), b"device").unwrap();
+
+    let listing = s.ok("list", json!({"at": {"realm": "dfs", "path": "/home/in:box"}, "want": ["base"]})).await;
+    let names: Vec<&str> = listing["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["a?.txt"]);
+    let info = s.ok("stat", json!({"at": {"realm": "dfs", "path": "/home/in:box/a?.txt"}, "want": ["base", "ident"]})).await;
+    let node_id = info["ref"]["node_id"].as_str().unwrap().to_string();
+    let resp = s.client.get(format!("{}/nfs/v1/read/{}", s.base, node_id)).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.bytes().await.unwrap().to_vec(), b"old file");
+
+    // Writing into an existing folder and over an existing file keeps their names.
+    let inbox = s.path_ref("/home/in:box").await;
+    s.ok_write("mkdir", json!({"at": {"ref": inbox}, "args": {"name": "sub"}})).await;
+    let saved = s.upload("/home/in:box", "a?.txt", b"edited").await;
+    assert_eq!(saved["name"], "a?.txt");
+    assert!(saved.get("renamed").is_none());
+
+    // Rename to a portable name, from a name that breaks the rules.
+    let home = s.path_ref("/home").await;
+    s.ok_write("move", json!({"args": {
+        "from": {"parent_ref": inbox, "name": "a?.txt"},
+        "to": {"parent_ref": inbox, "name": "a.txt"}
+    }})).await;
+    s.ok_write("move", json!({"args": {
+        "from": {"parent_ref": home, "name": "in:box"},
+        "to": {"parent_ref": home, "name": "inbox"}
+    }})).await;
+    assert_eq!(std::fs::read(s.home.join("inbox/a.txt")).unwrap(), b"edited");
+    s.ok_write("delete", json!({"args": {"parent_ref": home, "name": "aux.txt"}})).await;
+    assert!(!s.home.join("aux.txt").exists());
+}

@@ -1,7 +1,8 @@
 use crate::acl::{Actor, Level, HOST_ROOT};
 use crate::error::*;
 use crate::fsutil::{
-    join_root, native_stat, native_stat_of, normalize_rel, open_for_times, sync_dir, validate_name, FileId,
+    batch_order, join_root, native_stat, native_stat_of, normalize_rel, open_for_times, r7_siblings, sync_dir,
+    validate_name, FileId, NameSet,
 };
 use crate::namespace::Node;
 use crate::state::SharedState;
@@ -419,6 +420,20 @@ fn local(state: &SharedState, path: &str) -> NfsResult<PathBuf> {
     }
     Ok(full)
 }
+/// The name a top-level copy into the Zone gets: `portable_name::fix`, numbered
+/// only when it collides under R7 with a name in the destination or an earlier
+/// source of this copy; an exact name goes through the conflict choice.
+fn copy_name(name: &str, siblings: &[String], assigned: &mut Vec<String>) -> String {
+    let fixed = portable_name::fix(name);
+    let all = || siblings.iter().chain(assigned.iter()).map(String::as_str);
+    let out = if portable_name::conflict(&fixed, all()).is_some() {
+        portable_name::unique(&fixed, all())
+    } else {
+        fixed
+    };
+    assigned.push(out.clone());
+    out
+}
 fn join(parent: &str, name: &str) -> String {
     format!("{}/{name}", parent.trim_end_matches('/'))
 }
@@ -726,17 +741,22 @@ fn initialize(state: &SharedState, task: &Task) -> NfsResult<()> {
         return Ok(());
     }
     let (destination, destination_identity) = native(state, &input.destination_ref)?;
+    // Names written into the Zone follow the file name rules; the computer keeps them.
+    let into_zone = !is_host_path(&destination);
+    let siblings = if into_zone { r7_siblings(&local(state, &destination)?)? } else { Vec::new() };
+    let mut assigned = Vec::new();
     tx.execute(
         "INSERT INTO copy_job(task,input) VALUES(?1,?2)",
         params![task.task_id, task.input.to_string()],
     )?;
     for (index, source) in input.sources.iter().enumerate() {
+        let name = if into_zone { copy_name(&source.name, &siblings, &mut assigned) } else { source.name.clone() };
         let mut row = Row {
             id: index as i64 + 1,
             source_index: index,
             parent: None,
             source: source.source_path.clone(),
-            target: join(&destination, &source.name),
+            target: join(&destination, &name),
             identity: None,
             target_parent: Some(destination_identity.clone()),
             copy_identity: None,
@@ -1451,19 +1471,27 @@ fn expand_directory(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<(
         [id],
         |r| r.get(0),
     )?;
+    let mut names = Vec::new();
     for entry in std::fs::read_dir(&source)? {
-        let entry = entry?;
-        let name = entry
+        let name = entry?
             .file_name()
             .into_string()
             .map_err(|_| invalid("non-UTF-8 directory entry cannot be represented"))?;
         validate_name(&name)?;
+        names.push(name);
+    }
+    // The target folder was made by this copy, so only these names share it.
+    let into_zone = !is_host_path(&row.target);
+    batch_order(&mut names);
+    let mut assigned = NameSet::new([]);
+    for name in names {
+        let target_name = if into_zone { assigned.assign(&name) } else { name.clone() };
         let mut child = Row {
             id: next,
             source_index: row.source_index,
             parent: Some(row.id),
             source: join(&row.source, &name),
-            target: join(&row.target, &name),
+            target: join(&row.target, &target_name),
             identity: None,
             target_parent: None,
             copy_identity: None,
@@ -1480,7 +1508,7 @@ fn expand_directory(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<(
             ctime: None,
             archive: None,
         };
-        match Identity::at(&entry.path(), false) {
+        match Identity::at(&source.join(&name), false) {
             Ok((identity, _)) => child.identity = Some(identity),
             Err(e) => {
                 child.state = "failed".into();
@@ -1597,6 +1625,18 @@ mod tests {
         assert!(result.ends_with(" (12).txt"));
         assert_eq!(keep_name("a.tar.gz", 2, false).unwrap(), "a.tar (2).gz");
         assert_eq!(keep_name(".config", 2, false).unwrap(), ".config (2)");
+    }
+    #[test]
+    fn copies_into_the_zone_get_portable_names() {
+        let siblings = vec!["Report.pdf".to_string(), "notes.txt".to_string()];
+        let mut assigned = Vec::new();
+        assert_eq!(copy_name("a:b.txt", &siblings, &mut assigned), "a_b.txt");
+        // An exact name is left to the conflict choice; a case twin is numbered.
+        assert_eq!(copy_name("notes.txt", &siblings, &mut assigned), "notes.txt");
+        assert_eq!(copy_name("report.pdf", &siblings, &mut assigned), "report (2).pdf");
+        // Two sources of one copy collide with each other too.
+        assert_eq!(copy_name("A_B.txt", &siblings, &mut assigned), "A_B (2).txt");
+        assert_eq!(copy_name("报告?.docx", &siblings, &mut assigned), "报告_.docx");
     }
     #[test]
     fn journal_lock_excludes_concurrent_runners() {

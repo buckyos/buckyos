@@ -85,6 +85,7 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 2. 定期 review `readers.toml`，每周版本前必须 review 一次。在仓库根目录运行 `python3 .github/scripts/audit-node-readers.py`，列出本仓和各依赖仓库自上次 review 以来动过的已登记格式。
 3. 脚本只看已登记的文件，review 还要找出新的持久化数据：新增的 system-config key、数据库和表、节点本地文件。有新数据时补登记，确认它带有版本标记。
 4. 无论有没有改动，review 后都更新 `readers.toml`。有改动时，继续完成 Node Updater 的开发和测试。
+5. 同时核对备份与恢复（第 8 节）：新增的持久化数据是否落在导出范围内（`backup/scope.rs`）；是否新增了持久化的绝对路径或宿主信息（要补导入转换，登记 `convert`）；是否新增了对外发布的地址（要进验收清单）；是否新增了往数据区写文件的入口（新名字要过 [path_usage.md](../../doc/path_usage.md) 的文件名规则）。
 
 | `readers.toml` 字段 | 含义 |
 | --- | --- |
@@ -93,6 +94,7 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 | `[review].changed` | 最近一次改动登记或 reader 代码的 review 日期。本次没有改动时保留原值 |
 | `[review].conclusion` | review 结论，没有改动也要写明 |
 | `[audited_sources]` | 各依赖仓库已核对到的提交（完整 SHA） |
+| `[[reader]].convert` | 可选。恢复到另一个目录或宿主系统时，这份数据的导入转换（`backup/convert.rs` 里的函数名，见第 8 节） |
 
 构建时检查这些字段，并在依赖仓库解析到的提交与登记不同时给出警告。`commit`、`date`、`changed` 随 `node_updater --identity` 输出，写入发布包的 `release.json`。
 
@@ -119,6 +121,46 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 BuckyOS 发布新版 SDK 时，默认向下兼容。例如，基于 SDK 100 开发的应用，在系统升级到 SDK 120 后仍能加载和运行。只有某次发布确实要停用旧 API 时，才由发布工具为该版本明确指定允许加载应用的最低 SDK 版本。
 
 若目标发布版本启用了该限制，安装程序在停服前检查已安装应用。若有应用使用的 SDK 低于下限，交互安装列出升级后将无法加载的应用和原因，由用户确认或取消。静默安装将同一清单写入日志并退出，旧服务继续运行。升级完成后，新系统在加载应用时执行同一条最低版本规则。
+
+### 8. 导出与导入（备份与恢复）
+
+客户端（BuckyOS APP）的“备份与恢复”和命令行都调用 `node_updater` 的六个子命令：`status`、`export`、`inspect`、`import`、`reset`、`verify`。任务书与 owner 的裁决见 [notepads/buckyos-app-backup-restore-todo.md](../../notepads/buckyos-app-backup-restore-todo.md)，代码在 `src/kernel/node_updater/src/backup/`。
+
+**定位。** 导入 = 把备份放进空节点，再跑一次本节的 migrate。旧版本导出的数据由 migrate 转换，“更安全的覆盖安装”由此成立。新写的只是“换了地方”的转换：安装目录、宿主系统不同。
+
+**格式。** 一次导出在用户选的目录下新建 `BuckyOS-Backup-<Zone 主机名>-<UTC 时间>/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `backup.json` | 清单（`buckyos.backup.v1`），最后原子写入；它存在且 `state = complete` 才是一份备份。归属（owner、Zone、设备）是 `payload/etc/node_identity.json` 的摘要，两者不一致即无效。`level`：`full`，或重置前自动做的 `identity` |
+| `index/files.jsonl` | 每个文件、目录、链接一行：相对路径（`/`）、类型、大小、sha256、mode、属主名、mtime（纳秒）、链接目标。恢复只认索引，不靠列目录 |
+| `payload/` | 按 `<root>` 相对路径存放的数据；安全目录（可能在 `<root>` 外）统一放在 `payload/security/`。不改名、不转义，不建真的链接 |
+| `verify/checklist.json` | 恢复后的验收清单：分享链接、Public、`/ndn/`、HomeStation、AIWS 发布的地址和预期（`buckyos_api::backup_checklist`） |
+
+备份不加密，是普通文件夹，可以交给别的工具继续处理：恢复不依赖其中文件的权限、属主和时间，逐个文件按摘要核对。
+
+**范围**（`backup/scope.rs`）。顶层取 `data/`、`storage/`、`var/`、`bin/applist.json`、`local/`、`etc/`、安全目录。不取：程序文件（构建时从 `bucky_project.yaml` 的 `apps.buckyos.modules` 生成）；这台电脑和这次安装的文件（`etc/machine.json`、`product.json`、`product-profiles/`、`desktop_runtime.json`、`container-runtime`、`cyfs_gateway/`、`devenv.json`、安装与恢复记录、`local/node_daemon/com.buckyos.runtime.plist`、`paios_images_state.json`）；缓存和运行状态（`data/cache/`、`local/did_docs/`、`local/app_native/`、执行器记录 `local/node_daemon/executor/`、`root_pkg_env/`、`node_daemon.lock`、`run.plist`、`desktop_status.json`、网关的 `config_cache` 与 `*_saved.json`、各 AgentRoot 的 `.cache/`、`etc/cross_zone_socks*.json`、SQLite 的 `-shm`）。`storage/named_store.json` 指到 `<root>` 外的 store 放进 `payload/storage/<store_id>/`，导入时改成相对路径。应用实例卷不导出，由 node_daemon 重新部署。
+
+**导出。** 取锁 → 停服或确认已停（只看本安装：可执行文件在 `<root>` 下的进程、挂载了 `<root>` 的容器）→ 用本版本的 reader 校验一遍（`readers::prepare`，结果丢弃）→ 遍历范围，每个名字按 [path_usage.md](../../doc/path_usage.md) 的文件名规则 R1–R7 检查（不合规返回 `unportable_names`）→ 查空间和文件系统（FAT32 放不下 4 GiB 的文件）→ 边读边算摘要复制，记下每个源文件的大小和 mtime → 离线生成验收清单 → 回读校验 → 确认服务一直没起来、源数据没变（否则 `source_changed`）→ 写 `backup.json` → 对新备份自检。中途重启、取消、有人启动了服务，都没有 `backup.json`，从头再导；不拦 BuckyOS 启动。`--dry-run` 只做取锁和遍历，不要求停服。`--no-validate` 跳过校验和名字检查，清单记 `validated: false`。Linux 上要以 root 运行（数据区里有 root 的 0700 目录）。
+
+**检测（inspect）。** 校验清单、索引摘要、归属与 payload 一致、Zone 文档由 owner 签名；逐模块比较 reader schema（`same` / `convert` / `unsupported`，源版本比本机新且 schema 不同即“太新”）；以 `payload/` 为根干跑 reader（数据里的绝对路径按“源 root → payload”换算）；带 `--root` 时比较网络（`web3_bridge.bns`、`bns_host` 必须相同）、列出要做的转换和本机版本类型运行不了的应用（只是告知）、本机放不下的名字（Windows：R1–R4、R7；macOS：R1、R5、R7；Linux：R1、R5）。`--deep` 重算每个文件的摘要。
+
+**导入。** 只进空节点（没有身份、system-config、`start_config`、用户目录和 named store 对象），只有 owner 能恢复：`--owner-proof` 是客户端用 owner 密钥签的 `buckyos.backup.restore` JWT（`backup_id`、`zone_did`、`owner_did`，有效期不超过 10 分钟），用备份里的 owner 公钥验。步骤：写导入记录 `.node-updater/restore.json` → 清数据区 → 按索引复制（数据在前，`local/`、`etc/`、安全目录在后，`etc/node_identity.json` 留到最后）并核对摘要 → 补回缺少的安装默认文件 → 导入转换 → migrate → 写 `etc/node_identity.json` 和 `etc/.last-buckyos-restore.json` → 删除导入记录。失败或取消就回到空节点（`recovery = rolled_back`）；进程被杀时节点以未激活状态启动，`status` 报告 `pending = restore`，再次导入先清回空节点。属主与权限：Unix 来源保留 mode，host 账号的文件交给本机同名账号，安全目录一律 0700 / 0600；Windows 继承父目录。
+
+**导入转换。** 在 `readers.toml` 的 `convert` 字段登记，由数据的所有者实现（`backup/convert.rs`），按 reader 顺序在复制之后、migrate 之前运行：
+
+| reader | 转换 |
+| --- | --- |
+| `system-config` | 换了目录或宿主系统时删除 `nodes/<node>/settings` 的 `executor.owner_agents`（node_daemon 只在缺少时按本机生成一次） |
+| `host-account` | 本机不是 Linux 或没有同名账号就不恢复 `etc/host_account.json` |
+| `named-store` | 外置 store 改成 `storage/` 下的相对路径 |
+| `agent-storage` | 会话登记的 `location`、工作区的 `location.directory`、Goal 的 `initial_skills[].ref` 换成本机路径（另一种系统的路径写法也认）；换了地方时删掉会话的 `binding.json`，下次重新绑定；`<root>` 外不存在的会话标成不可达 |
+
+**重置。** 节点已激活时先生成 `identity` 级备份（默认放在发起者主目录的 `buckyos_backup/`），写不成功就不往下做；然后写 `.node-updater/reset.json`，先删身份，再删数据区（含缓存和运行状态）、日志、本安装的应用容器和没有容器使用的实例卷；按 `.buckyos_installer_defaults/` 或本构建内置的安装默认文件补回。中途中断时节点以未激活状态启动，再跑一次 `reset` 做完。
+
+**验收（verify）。** 读 `verify/checklist.json`，`--via local` 把 Zone 的主机名解析到 `127.0.0.1:443`，`--via public` 按系统解析；等服务就绪后并发请求每个可用的地址，核对状态码、大小、JSON 字段。本机一遍全部通过才算恢复成功。
+
+**结果。** 新子命令沿用本节第 6 部分的结果文件，`status` 增加 `busy`、`not_stopped`、`source_changed`、`not_activated`、`unportable_names`、`not_empty`、`unsupported_topology`、`backup_invalid`、`owner_mismatch`、`environment_mismatch`、`no_space`、`io_failed`、`cancelled`、`verify_failed`；各子命令的附加字段和进度行（标准输出每行一个 JSON）、取消（标准输入一行 `cancel`）见任务书 §3.4 与客户端的 `src-tauri/src/node_backup/`。
 
 ## 二、重试验收用例
 

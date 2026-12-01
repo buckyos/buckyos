@@ -149,6 +149,36 @@ $buckyos_root/data/home/$username/Documents => c:/users/alice/Documents
 - 仍然使用目录的只有：`/tmp/buckyos/<svc>` 与 cache 分区里可重建的派生物、处理期间的临时文件、用户文件夹（Desktop、Downloads、Files 里的用户目录）、
   Agent 的电脑（AgentRoot、Session 工作目录、`runs/`）、内核层（system-config、`security/`、kmsg 队列）和传统应用的兼容数据目录。
 
+## 文件名规则
+
+BuckyOS 写进 Zone 数据区（`data/`、`storage/`）的文件和目录，名字要在 Linux、macOS、Windows 上都能原样存下来：备份换一台宿主恢复时不改名、不转义，名字的兼容性在写入时就管住。一个“名字”指路径里的一段。
+
+| 编号 | 规则 | 不满足时哪里出问题 |
+| --- | --- | --- |
+| R1 | 不为空，不是 `.`、`..`，不含 `/`、`\`、空字符 | `/` 和空字符所有系统都放不下，`\` Windows 放不下 |
+| R2 | 不含 `< > : " ? *`、竖线和控制字符 | Windows 放不下 |
+| R3 | 不以空格或 `.` 结尾 | Windows 会悄悄去掉，变成另一个名字 |
+| R4 | 第一个 `.` 之前的部分不是 Windows 的设备名：`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`，不分大小写 | Windows 放不下 |
+| R5 | UTF-8 不超过 255 字节 | Linux、macOS 的上限（Windows 按 UTF-16 算 255 个单位，更宽） |
+| R6 | 是 Unicode 的 NFC 形式 | macOS 的应用常写 NFD，看起来一样的名字到别的系统上是另一个名字，按路径记下的引用对不上 |
+| R7 | 同一个目录下，没有另一个只差大小写或只差规范化形式的名字 | macOS、Windows 默认不分大小写，两个文件只能留下一个 |
+| R8 | 整条路径的长度 | 待 T0-11 实测后定（Windows 默认上限 260 个字符，各运行时对长路径的支持不一样） |
+
+**只管新名字。** 新建、上传、建目录、重命名和复制移动的目标名、解压出来的名字，用这套规则。按名字找已有的东西（列目录、读、删、重命名的源名字）只做宽松检查（nfs-server 的 `validate_name`：R1、R5 和内部保留前缀），规则生效前已经存在的不合规文件照样能看见、打开、删除、改成合规的名字。
+
+**两种处理方式：**
+
+- 用户自己输入的名字（新建、重命名、移动的目标名）：不合规就拒绝，说明违反了哪条。nfs-server 返回 `INVALID_ARGUMENT`，带 `reason: "unportable_name"`、`rules`（如 `["R2"]`）、R7 时另带 `conflict`（撞名的那个已有名字）。Agent 的文件工具同样拒绝，把规则编号和说明返回给模型，让它换名字。
+- 成批带进来的名字（上传文件和文件夹、解压、复制、下载、消息附件）：用 `fix` 修正后写入，同目录撞名时用 `unique` 编号（`a (2).txt`），并在操作结果里给出新旧对照。nfs-server 的 `commit_file` / `commit_object` 结果带 `name`（最终名字）和 `renamed: [{from, to}]`（只在有改动时出现，路径相对于写入的那个目录，文件夹上传里的每一层都列出）；`open_write` 的 `target.name` 是将要写的名字；复制任务的每一项看 `source_path` 和 `target_path` 的最后一段。
+
+**例外。** nfs-server 的“电脑目录”（realm `host`，宿主机自己的文件，不在 Zone 数据区里）不套这套规则。BuckyOS 管不到的写入（Agent 用命令跑的程序、应用自己写的数据、SMB 客户端）和存量数据，在导出备份时用同一套规则查出来，由用户在系统里改名。R7 在 macOS、Windows 上由文件系统自己保证，只有 Linux 上才多读一次目录。
+
+**函数和测试向量。** 规则只有一份实现，各入口都调用它，不要另写检查：
+
+- Rust：`buckyos_api::portable_name`（`src/kernel/buckyos-api/src/portable_name.rs`）：`check(name)` 返回违反的规则（R1–R6），`conflict(name, siblings)` 查 R7，`fix(name)` 给出合规的名字（合规的原样返回），`unique(name, siblings)` 在 `fix` 之后再避开 R7，`fold(name)` 是 R7 的比较键。
+- TypeScript：buckyos-websdk 的 `src/portable_name.ts`，函数同名（`is_portable` 写作 `isPortable`）。
+- 两边跑同一份测试向量：`src/kernel/buckyos-api/tests/portable_name_vectors.json`，websdk 的 `tests/portable_name_vectors.json` 是它的拷贝，两份内容必须一致；改规则时两边一起改。
+
 ## 系统服务视角(kernel/frame service)
 
 服务通常需要通过buckyos-base的API把逻辑path映射到本机path(host-node-path)

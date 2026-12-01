@@ -606,6 +606,21 @@ async fn committed_objects_land_on_the_computer() {
     assert_eq!(committed["kind"], "file");
     assert_eq!(std::fs::read(s.computer.join("Users/alice/up.txt")).unwrap(), data);
     assert!(std::fs::read_dir(s.computer.join("Users/alice")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nfs_")));
+    // The computer's own folders keep any name the host allows (no file name rules).
+    #[cfg(unix)]
+    {
+        let committed = c.ok("commit_object", json!({"at": {"realm": "host", "path": "/Users/alice"}, "args": {"name": "up?.txt", "obj_id": file_id.to_string()}})).await;
+        assert_eq!(committed["name"], "up?.txt");
+        assert!(committed.get("renamed").is_none(), "{committed}");
+        assert_eq!(std::fs::read(s.computer.join("Users/alice/up?.txt")).unwrap(), data);
+        let alice_dir = c.stat("/Users/alice").await;
+        c.ok("mkdir", json!({"at": {"ref": alice_dir["ref"]}, "args": {"name": "a:b"}})).await;
+        c.ok("mkdir", json!({"at": {"realm": "host", "path": "/Users/alice/con/x?"}})).await;
+        c.ok("move", json!({"args": {"from": {"parent_ref": alice_dir["ref"], "name": "up?.txt"}, "to": {"parent_ref": alice_dir["ref"], "name": "aux.txt"}}})).await;
+        assert!(s.computer.join("Users/alice/a:b").is_dir());
+        assert!(s.computer.join("Users/alice/con/x?").is_dir());
+        assert!(s.computer.join("Users/alice/aux.txt").is_file());
+    }
     let owner = s.client(Some(normal("owner"))).await;
     let v = owner.call("commit_object", json!({"at": {"realm": "host", "path": "/Users/alice"}, "args": {"name": "again.txt", "obj_id": file_id.to_string()}})).await;
     assert_eq!(v["error"]["code"], "SUDO_REQUIRED", "{v}");

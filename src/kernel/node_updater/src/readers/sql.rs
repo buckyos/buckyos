@@ -417,9 +417,9 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
     )
 }
 /// AICC migrates these versions on first open. Current databases must already
-/// contain the reusable policy definitions and entity assignments, and the
-/// usage dimension columns.
-const AICC_SELF_UPGRADED_SCHEMAS: [i64; 4] = [3, 4, 5, 6];
+/// contain the reusable policy definitions and entity assignments, the usage
+/// dimension columns and the personal voice table.
+const AICC_SELF_UPGRADED_SCHEMAS: [i64; 5] = [3, 4, 5, 6, 7];
 const AICC_SCHEMA_MARKER: &str = "SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'";
 
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
@@ -448,10 +448,11 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 &[
                     source_sql!("frame/aicc/src/storage/schema.sql"),
                     source_sql!("frame/aicc/src/storage/policy.sql"),
+                    source_sql!("frame/aicc/src/storage/voice.sql"),
                 ],
             )?),
         };
-        verify_schema(ctx, &db, 7, Some(AICC_SCHEMA_MARKER), schema)?;
+        verify_schema(ctx, &db, 8, Some(AICC_SCHEMA_MARKER), schema)?;
     }
     Ok(())
 }
@@ -685,7 +686,8 @@ pub(super) fn named(ctx: &mut Context) -> Result<(), Failure> {
     }
     let mut expected = None;
     ctx.editor.epoch = config.epoch.max(1);
-    for (index, store) in config.stores.into_iter().enumerate() {
+    for (index, mut store) in config.stores.into_iter().enumerate() {
+        store.path = ctx.persisted(&store.path.to_string_lossy());
         let path = named_db_path(ctx.root, &store).map_err(|e| ctx.error(file.display(), e))?;
         let base = path.parent().unwrap().to_owned();
         let id = store.store_id.filter(|s| !s.is_empty()).unwrap_or_else(|| {

@@ -48,6 +48,11 @@ impl Node {
         stmt.query_map([obj_id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
+    /// The zone's folder: `hs/` holds the HomeStation database, `nfs/` its nfs-server.
+    pub fn dir(&self) -> &std::path::Path {
+        self._dir.as_ref().unwrap().path()
+    }
+
     /// Take the node offline (its listener closes) and bring it back on the same port.
     pub fn stop(&self) {
         if let Some(h) = self.handle.lock().unwrap().take() {

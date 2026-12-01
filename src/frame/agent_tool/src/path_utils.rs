@@ -80,6 +80,46 @@ pub fn resolve_path_from_root(root: &Path, raw_path: &str) -> Result<PathBuf, Ag
     Ok(normalize_abs_path(&candidate))
 }
 
+/// The names in `path` that break the file name rules (R1-R6 of
+/// `buckyos_api::portable_name`, doc/path_usage.md "文件名规则"), each with the
+/// path up to and including it. The caller checks which of them a write would
+/// create: names that already exist stay usable.
+pub fn unportable_names(
+    path: &Path,
+) -> Vec<(PathBuf, String, Vec<buckyos_api::portable_name::Rule>)> {
+    let mut prefix = PathBuf::new();
+    let mut found = Vec::new();
+    for component in path.components() {
+        prefix.push(component.as_os_str());
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        let rules = buckyos_api::portable_name::check(&name);
+        if !rules.is_empty() {
+            found.push((prefix.clone(), name.into_owned(), rules));
+        }
+    }
+    found
+}
+
+/// What a tool tells the model when a name it chose for a new file or folder
+/// breaks the file name rules.
+pub fn unportable_name_error(
+    raw_path: &str,
+    name: &str,
+    rules: &[buckyos_api::portable_name::Rule],
+) -> AgentToolError {
+    let reasons: Vec<String> = rules
+        .iter()
+        .map(|rule| format!("{}: {}", rule.code(), rule.describe()))
+        .collect();
+    AgentToolError::InvalidArgs(format!(
+        "cannot create `{raw_path}`: the name `{name}` breaks the file name rules ({}). Files in BuckyOS must keep their names on Windows, macOS and Linux; choose another name",
+        reasons.join("; ")
+    ))
+}
+
 pub fn sanitize_session_id_for_path(session_id: &str) -> Result<String, AgentToolError> {
     let session_id = session_id.trim();
     if session_id.is_empty() {

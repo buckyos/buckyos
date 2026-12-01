@@ -1,3 +1,4 @@
+mod backup;
 mod preflight;
 mod readers;
 mod transaction;
@@ -20,7 +21,7 @@ enum Mode {
 
 #[derive(Parser)]
 #[command(
-    about = "Check and migrate local BuckyOS Desktop stores",
+    about = "Check, migrate, back up and restore local BuckyOS Desktop stores",
     after_help = "--version prints the target build. --identity prints its platform, SDK floor, and reader schemas as JSON."
 )]
 enum Command {
@@ -33,6 +34,125 @@ enum Command {
         #[arg(long)]
         target_build: String,
     },
+    /// The node's state, owner and unfinished operations.
+    Status(Common),
+    /// Copy the node's data into a new backup directory under --dest.
+    Export(ExportArgs),
+    /// Read a backup and tell whether this node can restore it.
+    Inspect(InspectArgs),
+    /// Restore a backup into this empty node.
+    Import(ImportArgs),
+    /// Return this node to a newly installed, unactivated state.
+    Reset(ResetArgs),
+    /// Request every published address a backup lists, after a restore.
+    Verify(VerifyArgs),
+}
+
+#[derive(clap::Args)]
+struct Common {
+    #[arg(long)]
+    root: PathBuf,
+    /// Defaults to $BUCKYOS_SECURITY_ROOT, then <root>/security.
+    #[arg(long)]
+    security_root: Option<PathBuf>,
+    /// Defaults to the edition in <root>/etc/product.json.
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    result: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct ExportArgs {
+    #[command(flatten)]
+    common: Common,
+    #[arg(long)]
+    dest: PathBuf,
+    #[arg(long, default_value = "full", value_parser = ["full"])]
+    level: String,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    stop: bool,
+    #[arg(long)]
+    leave_stopped: bool,
+    #[arg(long)]
+    exported_by: Option<String>,
+    #[arg(long)]
+    no_validate: bool,
+}
+
+#[derive(clap::Args)]
+struct InspectArgs {
+    #[arg(long)]
+    backup: PathBuf,
+    #[arg(long)]
+    root: Option<PathBuf>,
+    #[arg(long)]
+    security_root: Option<PathBuf>,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    deep: bool,
+    #[arg(long)]
+    result: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct ImportArgs {
+    #[command(flatten)]
+    common: Common,
+    #[arg(long)]
+    backup: PathBuf,
+    #[arg(long, required_unless_present = "skip_owner_check")]
+    owner_proof: Option<PathBuf>,
+    #[arg(long, conflicts_with = "owner_proof")]
+    skip_owner_check: bool,
+    #[arg(long)]
+    stop: bool,
+    #[arg(long)]
+    start_after: bool,
+    #[arg(long)]
+    mode: Mode,
+}
+
+#[derive(clap::Args)]
+struct ResetArgs {
+    #[command(flatten)]
+    common: Common,
+    #[arg(long)]
+    identity_backup: Option<PathBuf>,
+    #[arg(long)]
+    stop: bool,
+    #[arg(long)]
+    start_after: bool,
+    #[arg(long)]
+    mode: Mode,
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Via {
+    Local,
+    Public,
+}
+
+#[derive(clap::Args)]
+struct VerifyArgs {
+    #[arg(long)]
+    backup: PathBuf,
+    #[arg(long)]
+    via: Via,
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// An extra root certificate (PEM) to trust, for a Zone under a test CA.
+    #[arg(long)]
+    ca: Option<PathBuf>,
+    #[arg(long, default_value_t = 300)]
+    wait_secs: u64,
+    #[arg(long)]
+    result: PathBuf,
 }
 
 #[derive(clap::Args)]
@@ -64,6 +184,8 @@ struct Report {
     changed_areas: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incompatible_apps: Vec<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Report {
@@ -79,6 +201,7 @@ impl Report {
             source_build: None,
             changed_areas: 0,
             incompatible_apps: Vec::new(),
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -237,6 +360,115 @@ fn record_install(root: &Path, expected: &str) -> Result<()> {
         .with_context(|| format!("record completed installation at {}", path.display()))
 }
 
+fn layout(root: &Path, security: Option<&Path>, profile: Option<&str>) -> Result<backup::scope::Layout> {
+    if let Some(p) = profile {
+        ensure!(matches!(p, "full" | "lite"), "unknown Desktop edition {p}");
+    }
+    let root = absolute_root(root)?;
+    let security = match security {
+        Some(s) => s.to_path_buf(),
+        None => std::env::var_os("BUCKYOS_SECURITY_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("security")),
+    };
+    let security = absolute_root(&security)?;
+    ensure!(
+        !root.starts_with(&security),
+        "security directory cannot contain the installation root"
+    );
+    std::env::set_var("BUCKYOS_ROOT", &root);
+    std::env::set_var("BUCKYOS_SECURITY_ROOT", &security);
+    backup::scope::Layout::new(root, security)
+}
+
+fn common(c: &Common) -> Result<backup::scope::Layout> {
+    layout(&c.root, c.security_root.as_deref(), c.profile.as_deref())
+}
+
+fn run_backup(command: &Command, report: &mut Report, ui: &backup::Ui) -> Result<()> {
+    report.module = "node-updater".into();
+    report.recovery = "unchanged";
+    match command {
+        Command::Status(c) => backup::status::run(&common(c)?, report),
+        Command::Export(a) => backup::export::run(
+            &common(&a.common)?,
+            &backup::export::Args {
+                dest: a.dest.clone(),
+                level: backup::Level::Full,
+                dry_run: a.dry_run,
+                stop: a.stop,
+                leave_stopped: a.leave_stopped,
+                exported_by: a.exported_by.clone(),
+                no_validate: a.no_validate,
+            },
+            report,
+            ui,
+        ),
+        Command::Inspect(a) => {
+            let layout = match &a.root {
+                Some(root) => Some(layout(root, a.security_root.as_deref(), a.profile.as_deref())?),
+                None => None,
+            };
+            backup::inspect::run(
+                &backup::inspect::Args {
+                    backup: absolute_root(&a.backup)?,
+                    layout,
+                    deep: a.deep,
+                },
+                report,
+                ui,
+            )
+        }
+        Command::Import(a) => backup::import::run(
+            &common(&a.common)?,
+            &backup::import::Args {
+                backup: absolute_root(&a.backup)?,
+                owner_proof: a.owner_proof.clone(),
+                skip_owner_check: a.skip_owner_check,
+                stop: a.stop,
+                start_after: a.start_after,
+            },
+            report,
+            ui,
+        ),
+        Command::Reset(a) => backup::reset::run(
+            &common(&a.common)?,
+            &backup::reset::Args {
+                identity_backup: a.identity_backup.clone(),
+                stop: a.stop,
+                start_after: a.start_after,
+                interactive: a.mode == Mode::Interactive,
+                yes: a.yes,
+            },
+            report,
+            ui,
+        ),
+        Command::Verify(a) => backup::verify::run(
+            &backup::verify::Args {
+                backup: absolute_root(&a.backup)?,
+                local: a.via == Via::Local,
+                ca: a.ca.clone(),
+                wait_secs: a.wait_secs,
+            },
+            report,
+            ui,
+        ),
+        _ => unreachable!(),
+    }
+}
+
+fn result_path(command: &Command) -> Option<&Path> {
+    Some(match command {
+        Command::Status(c) => &c.result,
+        Command::Export(a) => &a.common.result,
+        Command::Inspect(a) => &a.result,
+        Command::Import(a) => &a.common.result,
+        Command::Reset(a) => &a.common.result,
+        Command::Verify(a) => &a.result,
+        _ => return None,
+    })
+}
+
 fn main() -> ExitCode {
     let flags: Vec<_> = std::env::args_os().skip(1).collect();
     if flags.len() == 1 && flags[0] == "--version" {
@@ -270,7 +502,38 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let (args, migrate) = match Command::parse() {
+    let command = Command::parse();
+    if let Some(result) = result_path(&command) {
+        let result = &std::path::absolute(result).unwrap_or_else(|_| result.to_path_buf());
+        let cancellable = matches!(command, Command::Export(_) | Command::Import(_));
+        let ui = backup::Ui::new(cancellable);
+        let mut report = Report::new();
+        report.status = "success";
+        if let Err(err) = run_backup(&command, &mut report, &ui) {
+            match err.downcast_ref::<backup::Refusal>() {
+                Some(refusal) => {
+                    report.status = refusal.status;
+                    report.extra.extend(refusal.extra.clone());
+                }
+                None => report.status = "migration_failed",
+            }
+            report.reason = format!("{err:#}");
+            eprintln!("{}: {}", report.status, report.reason);
+        }
+        report.phase = ui.last_phase();
+        if let Err(err) = transaction::write_json(result, &report)
+            .with_context(|| format!("write result {}", result.display()))
+        {
+            eprintln!("{err:#}");
+            return ExitCode::FAILURE;
+        }
+        return if report.status == "success" {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let (args, migrate) = match command {
         Command::Migrate(args) => (args, true),
         Command::Preflight(args) => (args, false),
         Command::RecordInstall { root, target_build } => {
@@ -280,6 +543,7 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
+        _ => unreachable!(),
     };
     let mut report = Report::new();
     if let Err(err) = run(&args, migrate, &mut report) {

@@ -13,14 +13,14 @@ import { ensureSession, nfspBaseUrl, nfspClient } from './client'
 import { nfspToUiError } from './errors'
 import { notifyDfsPath } from './invalidation'
 
-const imports = new Map<string, { sessionId: string; objectId: string }>()
+const imports = new Map<string, { sessionId: string; objectId: string; renamed: ndm.RenamedEntry[] }>()
 
 function checkCancelled(controls: TransferControls) {
   if (controls.isCancelled() || controls.signal.aborted) throw new TransferCancelledError()
 }
 
 function committedEntry(task: TransferTask, parentPath: string, result: CommitObjectResult): FileEntry {
-  const name = task.candidate.name
+  const name = result.name ?? task.candidate.name
   return {
     id: result.ref.type === 'live' ? result.ref.node_id : result.obj_id,
     name,
@@ -86,7 +86,7 @@ export async function uploadInto(task: TransferTask, controls: TransferControls,
           : await ndm.importFiles([input.file], { ...options, mode: 'single_file' })
       const object = snapshot.items[0]
       if (!object) throw new Error('Object import returned no object')
-      imported = { sessionId: snapshot.sessionId, objectId: object.objectId }
+      imported = { sessionId: snapshot.sessionId, objectId: object.objectId, renamed: snapshot.renamed.filter(entry => entry.from.includes('/')) }
       imports.set(task.candidate.localId, imported)
     }
     checkCancelled(controls)
@@ -99,6 +99,7 @@ export async function uploadInto(task: TransferTask, controls: TransferControls,
     checkCancelled(controls)
     controls.setStatus('committing')
     const result = await client.commitObject(target.at, name, imported.objectId)
+    controls.reportRenamed([...imported.renamed, ...(result.renamed ?? [])])
     notifyDfsPath(parentPath)
     imports.delete(task.candidate.localId)
     ndm.releaseImportSession(imported.sessionId)

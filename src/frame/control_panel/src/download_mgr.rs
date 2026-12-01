@@ -13,12 +13,13 @@
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    builtin_task_schemas, get_buckyos_api_runtime, task_mgr_error_code, AckControlReq, ActorRef,
-    CancelCapability, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskOptions,
-    DownloadTaskRequest, DownloadTaskResult, ListTasksReq, ReportProgressReq, RunnerWriteEnvelope,
-    StorageDomain, Task, TaskControlAction, TaskControlProfile, TaskDataProgress,
-    TaskManagerClient, TaskPhase, UpdateControlProfileReq, DOWNLOAD_TASK_SCHEMA_ID,
-    DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, TASK_ERR_REVISION_CONFLICT, TASK_ERR_SCHEMA_NOT_FOUND,
+    builtin_task_schemas, get_buckyos_api_runtime, portable_name, task_mgr_error_code,
+    AckControlReq, ActorRef, CancelCapability, CreateDelegatedTaskReq, DownloadTaskData,
+    DownloadTaskOptions, DownloadTaskRequest, DownloadTaskResult, ListTasksReq, ReportProgressReq,
+    RunnerWriteEnvelope, StorageDomain, Task, TaskControlAction, TaskControlProfile,
+    TaskDataProgress, TaskManagerClient, TaskPhase, UpdateControlProfileReq,
+    DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, TASK_ERR_REVISION_CONFLICT,
+    TASK_ERR_SCHEMA_NOT_FOUND,
 };
 use buckyos_kit::get_buckyos_root_dir;
 use serde_json::{json, Value};
@@ -509,16 +510,26 @@ async fn remove_partial(path: &Path) {
     }
 }
 
-/// `name.ext`, or `name (1).ext`, `name (2).ext`, … when taken.
+/// `name.ext`, or `name (1).ext`, `name (2).ext`, … when taken. A name that
+/// differs from one in the folder only by case or Unicode form counts as taken
+/// (rule R7, which macOS and Windows enforce on their own).
 async fn unique_target(dir: &Path, filename: &str) -> PathBuf {
+    let mut taken = std::collections::HashSet::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            taken.insert(portable_name::fold(&entry.file_name().to_string_lossy()));
+        }
+    }
+    let free = |name: &str| !taken.contains(&portable_name::fold(name));
     let first = dir.join(filename);
-    if !path_exists(&first).await {
+    if free(filename) && !path_exists(&first).await {
         return first;
     }
     let (stem, ext) = split_extension(filename);
     for index in 1..10_000 {
-        let candidate = dir.join(format!("{} ({}){}", stem, index, ext));
-        if !path_exists(&candidate).await {
+        let name = format!("{} ({}){}", stem, index, ext);
+        let candidate = dir.join(&name);
+        if free(&name) && !path_exists(&candidate).await {
             return candidate;
         }
     }
@@ -570,22 +581,14 @@ fn validate_url(value: &str) -> Result<String, RPCErrors> {
     Ok(parsed.to_string())
 }
 
-/// A single path segment: no separators, control characters or dot names,
-/// at most `MAX_FILENAME_BYTES`.
+/// A single path segment that follows the file name rules (`portable_name::fix`,
+/// doc/path_usage.md), not hidden, at most `MAX_FILENAME_BYTES`.
 fn sanitize_filename(value: &str) -> Option<String> {
-    let cleaned: String = value
-        .trim()
-        .chars()
-        .map(|ch| match ch {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    let cleaned = value.trim().trim_start_matches('.').trim();
     if cleaned.is_empty() {
         return None;
     }
+    let cleaned = portable_name::fix(cleaned);
     if cleaned.len() <= MAX_FILENAME_BYTES {
         return Some(cleaned);
     }
@@ -595,7 +598,8 @@ fn sanitize_filename(value: &str) -> Option<String> {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    Some(format!("{}{}", &stem[..end], ext))
+    // Cutting can leave a trailing dot or space; `fix` takes it off again.
+    Some(portable_name::fix(&format!("{}{}", &stem[..end], ext)))
 }
 
 fn filename_from_url(value: &str) -> Option<String> {
@@ -671,6 +675,31 @@ mod tests {
         );
         assert_eq!(sanitize_filename("  .hidden ").as_deref(), Some("hidden"));
         assert_eq!(sanitize_filename("a:b?c").as_deref(), Some("a_b_c"));
+        // The file name rules: device names, trailing dots, NFC; CJK names stay as they are.
+        assert_eq!(
+            sanitize_filename("2026:Q4 report.pdf").as_deref(),
+            Some("2026_Q4 report.pdf")
+        );
+        assert_eq!(sanitize_filename("aux.txt").as_deref(), Some("aux_.txt"));
+        assert_eq!(sanitize_filename("notes...").as_deref(), Some("notes"));
+        assert_eq!(
+            sanitize_filename("Cafe\u{301}.txt").as_deref(),
+            Some("Caf\u{e9}.txt")
+        );
+        assert_eq!(
+            sanitize_filename("季度报告.pdf").as_deref(),
+            Some("季度报告.pdf")
+        );
+        assert_eq!(
+            sanitize_filename("議事録 2026.docx").as_deref(),
+            Some("議事録 2026.docx")
+        );
+        let dotted = format!("{}.{}", "a".repeat(195), "b".repeat(40));
+        let cut = sanitize_filename(&dotted).unwrap();
+        assert!(
+            cut.len() <= MAX_FILENAME_BYTES && portable_name::is_portable(&cut),
+            "{cut}"
+        );
         assert_eq!(sanitize_filename(".."), None);
         assert_eq!(sanitize_filename("   "), None);
         let long = format!("{}.zip", "x".repeat(400));
@@ -733,6 +762,9 @@ mod tests {
         std::fs::write(dir.join("a.txt"), b"1").unwrap();
         std::fs::write(dir.join("a (1).txt"), b"2").unwrap();
         assert_eq!(unique_target(&dir, "a.txt").await, dir.join("a (2).txt"));
+        // Another case of a name in the folder is taken too.
+        assert_eq!(unique_target(&dir, "A.TXT").await, dir.join("A (2).TXT"));
+        assert_eq!(unique_target(&dir, "B.txt").await, dir.join("B.txt"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

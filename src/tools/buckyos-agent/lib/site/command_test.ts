@@ -8,6 +8,7 @@ import {
   configValue,
   decideUpgrade,
   describeCapture,
+  fixtureName,
   gardenInstanceId,
   grantGarden,
   HELP,
@@ -151,6 +152,14 @@ Deno.test("site rules put and test read the rule first: one that is no JSON obje
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("site try --record names a fixture so that every host can store it", () => {
+  assertEquals(fixtureName(new URL("https://example.com/a/b?c=1"), "html", {}), "example.com_a_b_c_1.html");
+  assertEquals(fixtureName(new URL("https://con/"), "html", {}), "con_.html");
+  const index = { "https://example.com/a": "example.com_a.html" };
+  assertEquals(fixtureName(new URL("https://example.com/A"), "html", index), "example.com_A-2.html");
+  assertEquals(fixtureName(new URL("https://example.com/a"), "html", index), "example.com_a.html");
 });
 
 Deno.test("site try runs a package from its fixtures into a directory laid out like the bucket", async () => {

@@ -16,7 +16,7 @@ import type {
   Topic,
 } from '../types'
 import type { FileItem, LocationCapabilities, LocationMeta } from './FolderReader'
-import type { UploadCandidateInput } from './schemas'
+import type { RenamedName, UploadCandidateInput } from './schemas'
 
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error'
 
@@ -155,4 +155,5 @@ export interface TransferTask {
   committedAt?: ISODateTime
   /** The entry produced by a successful commit (mock: inserted into the index). */
   committedEntry?: FileEntry
+  renamed?: RenamedName[]
 }

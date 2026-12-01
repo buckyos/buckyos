@@ -240,8 +240,7 @@ fn clean_title(raw: Option<&str>, fallback: &str) -> String {
 }
 
 pub fn link_url(state: &SharedState, cap_id: Option<&str>) -> Option<String> {
-    let base = state.config.share.base_url.as_deref()?;
-    Some(format!("{}/s/{}", base.trim_end_matches('/'), state.share.token_for(cap_id?)))
+    Some(state.share.link(state.config.share.base_url.as_deref()?, cap_id?))
 }
 
 fn effective_status(share: &ShareRow, cap: Option<&CapRow>) -> String {
@@ -365,7 +364,7 @@ impl crate::state::AppState {
                 if cap.expires_at.is_some_and(|e| e <= unix_now()) {
                     return None;
                 }
-                let url = format!("{}/s/{}", base?.trim_end_matches('/'), self.share.token_for(&cap.cap_id));
+                let url = self.share.link(base?, &cap.cap_id);
                 Some(json!({"kind": "signed", "url": url, "expires_at": cap.expires_at, "cap_id": cap.cap_id, "share_id": s.share_id, "revocable": true}))
             })
             .collect()

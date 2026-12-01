@@ -12,18 +12,22 @@ agent_tool = { path = "../../frame/agent_tool" }
 config_feed = { path = "../config_feed" }
 libopendan = { path = "../../frame/lib_opendan" }
 kmsg = { path = "../kmsg" }
+nfs_server = { path = "../../frame/nfs_server" }
+homestation = { path = "../../frame/homestation" }
 node_executor = { path = "../node_executor" }
 bucket_store.workspace = true
 named_store.workspace = true
 ndn-lib.workspace = true
 name-lib.workspace = true
 rbac.workspace = true
+reqwest.workspace = true
 package-lib.workspace = true
 buckyos-api = { path = "../buckyos-api" }
 buckyos-kit.workspace = true
 cyfs-dns-provider.workspace = true
 clap = { workspace = true, features = ["derive"] }
 fs2.workspace = true
+jsonwebtoken.workspace = true
 fs_meta = { git = "https://github.com/buckyos/cyfs-ndn.git", branch = "main" }
 rusqlite = { workspace = true, features = ["backup"] }
 serde.workspace = true

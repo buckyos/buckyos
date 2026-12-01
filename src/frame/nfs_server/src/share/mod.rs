@@ -115,6 +115,11 @@ impl ShareMgr {
         B64.encode(self.mac(&self.secret, &[b"share-token", cap_id.as_bytes()]))
     }
 
+    /// `<base>/s/<token>`: a link share's address, as its owner is shown it.
+    pub fn link(&self, base: &str, cap_id: &str) -> String {
+        format!("{}/s/{}", base.trim_end_matches('/'), self.token_for(cap_id))
+    }
+
     pub fn token_hash(token: &str) -> String {
         hex::encode(Sha256::digest(token.as_bytes()))
     }

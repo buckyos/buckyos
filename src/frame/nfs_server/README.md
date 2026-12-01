@@ -127,7 +127,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 
 | code | HTTP | 用途 |
 |---|---|---|
-| `INVALID_ARGUMENT` | 400 | 报文/参数不合法(含 delete 用于 reference entry) |
+| `INVALID_ARGUMENT` | 400 | 报文/参数不合法(含 delete 用于 reference entry);新名字违反文件名规则时带 `reason: "unportable_name"`、`rules`、R7 时带 `conflict`(见下文“文件名规则”) |
 | `NOT_EMPTY` | 409 | 非递归 delete 非空目录 |
 | `UNSUPPORTED` | 400 | 未知方法 / v1 未实现能力(如 object ref 解析) |
 | `INTERNAL` | 500 | 服务器内部错误 |
@@ -384,6 +384,17 @@ Office / ODF / RTF / iWork 文档;RAW 等图片;EPUB、ipynb、Markdown)由 nfs_
   Bayer DNG,`clip.*` / `tone.*` 由 ffmpeg 编码,`book.epub` 由 pandoc 生成)。缺哪组工具,对应转换用例跳过;嗅探、
   "缺失即 unsupported"、各组单独广告、缺 Calc 时改用下一个安装、大 OLE2 文件补读目录始终跑。表格用例需要带 Calc 的
   soffice:宿主没有时把 ext-core payload 的 `bin` 加到 `PATH` 末尾再跑。
+
+## 文件名规则
+
+规则、两种处理方式和函数见 [path_usage.md](../../../doc/path_usage.md)“文件名规则”。这里是 nfs-server 的做法（实现在 `fsutil.rs`）：
+
+- 新名字才检查。按名字找已有条目（list、resolve、read、delete、move 的源名字、写已有文件）仍只用宽松的 `validate_name`。
+- 用户输入的新名字拒绝：`mkdir`（两种形式，路径形式只查要新建的那几段）、`move` 的目标名（原目录内只改大小写不算撞名）。
+- 上传的名字修正：`open_write`、`commit_file`、`commit_object` 的新名字用 `batch_name`（同名条目已存在时按原名走已有条目的规则；`fix` 后的名字已存在时同样）；文件夹上传在暂存区里逐层改名（`NameSet`：合规的先占位，其余 `fix` 后撞名就编号）。结果带 `name`，有改动时带 `renamed: [{from, to}]`（相对于写入的目录）；`open_write` 的 `target.name`。
+- 复制（含从压缩包解出）进 Zone 时目标名修正：顶层 `fix`，与目标目录或同批来源只差大小写时编号，完全同名仍走冲突选择；展开的子目录用 `NameSet`。看每项的 `source_path` / `target_path`。
+- `@host`（电脑目录）一律不套规则。R7 只在 Linux 上读目录检查。
+- 已知限制：named store 的 `extract_object` 拒绝文件夹内含 `:` 的名字（`unsafe directory entry`），这类文件夹上传在解出前就失败；Windows 宿主上其它 Windows 不允许的字符也在解出时失败。客户端在建 DirObject 前先用 websdk 的 `fix`。
 
 ## 编辑器取消写入
 

@@ -124,6 +124,9 @@
 //   - root 记录在 `HKCU\Environment\BUCKYOS_ROOT`、`HKCU\Software\BuckyOS\InstallDir`、
 //     `HKCU\Software\BuckyOS\BuckyOSUserDir` 和 `HKCU\Software\BuckyOS\InstDir_buckyos`。
 //   - 安装/卸载会删除计划任务、删除 Run 启动项。
+//   - node_control 停服只停用计划任务（`schtasks /Change /DISABLE`），Run 启动项保留：
+//     它只在登录时启动，与 macOS `bootout` 后登录项仍在一致；start 先 `/ENABLE` 再 `/Run`，
+//     开机自启因此不会因为一次停服而丢失。停用的任务 `/Query` 仍查得到，检测仍是 ScheduledLauncher。
 //   - 如果能解析旧 root，优先执行 `<root>\bin\stop.ps1`；否则 fallback 到
 //     `taskkill /F /IM node_daemon.exe`。
 //
@@ -152,8 +155,8 @@
 //   升级/卸载仍需要显式黑盒进程/容器检查兜底。
 // - Linux systemd 若使用默认 control-group kill 语义，可能与“controller crash 不杀 run item”
 //   目标冲突；node_control 的 host_control check 应报告 unit policy 是否满足该目标。
-// - Windows ScheduledLauncher 会周期性拉起 node_daemon；黑盒停止前必须先删除计划任务和 Run 启动项，
-//   否则进程可能在 1 分钟窗口内被重新拉起。
+// - Windows ScheduledLauncher 会周期性拉起 node_daemon；黑盒停止前必须先停用计划任务，
+//   否则进程可能在 1 分钟窗口内被重新拉起。Run 启动项只在登录时生效，停服时保留。
 //
 // =============================================================================
 // 3. 共享模型
@@ -432,8 +435,8 @@
 // - Windows ScheduledLauncher:
 //   - 校验 root、`scripts/node_daemon_loader.vbs`、`scripts/node_daemon_loader.ps1` 和
 //     `bin/node-daemon/node_daemon.exe`。
-//   - 如果计划任务不存在，创建 `BuckyOSNodeDaemonKeepAlive`，`/SC MINUTE /MO 1`。
-//   - 写入 Run 启动项 `BuckyOSDaemon`。
+//   - 计划任务 `BuckyOSNodeDaemonKeepAlive` 与 Run 启动项 `BuckyOSDaemon` 由安装包注册；
+//     停服只停用任务，所以先 `schtasks /Change /TN BuckyOSNodeDaemonKeepAlive /ENABLE`。
 //   - 立即 `schtasks /Run /TN BuckyOSNodeDaemonKeepAlive`，不用等下一分钟。
 //   - 等待 node_daemon 进程和 3182/3180。
 //
@@ -514,7 +517,8 @@
 //    - macOS: `launchctl bootout gui/<uid>/com.buckyos.runtime`；旧版残留的
 //      `system/buckyos.service` 也一并 bootout。
 //    - Linux: `systemctl stop buckyos.service`。
-//    - Windows: 删除 `BuckyOSNodeDaemonKeepAlive` 计划任务和 `BuckyOSDaemon` Run 启动项。
+//    - Windows: 停用 `BuckyOSNodeDaemonKeepAlive` 计划任务（`schtasks /Change /DISABLE`）；
+//      `BuckyOSDaemon` Run 启动项保留（只在登录时启动，同 macOS 登录项），下次 start 再 `/ENABLE`。
 // 3. 如果 node_daemon 控制面可达，先请求 graceful stop local runtime。
 // 4. 等待默认 30 秒。
 // 5. 如果仍有相关进程、端口或容器残留，执行 BlackboxForce。
@@ -1424,6 +1428,10 @@ fn passwd_entry(_name: Option<&str>, _uid: u32) -> Option<OsUser> {
 
 pub fn lookup_os_user(name: &str) -> Option<OsUser> {
     passwd_entry(Some(name), 0)
+}
+
+pub fn lookup_os_user_by_uid(uid: u32) -> Option<OsUser> {
+    passwd_entry(None, uid)
 }
 
 /// The account of this process's effective uid.
@@ -3111,6 +3119,7 @@ fn start_via_scheduled_task(
         .scheduled_task_name
         .clone()
         .unwrap_or_else(|| "BuckyOSNodeDaemonKeepAlive".to_string());
+    run_must("schtasks", &["/Change", "/TN", &task, "/ENABLE"], actions)?;
     run_must("schtasks", &["/Run", "/TN", &task], actions)?;
     Ok(())
 }
@@ -3266,21 +3275,7 @@ fn stop_host_service(host: &NodeHostControlState, report: &mut NodeStopReport) {
             if let Some(task) = &host.scheduled_task_name {
                 run_quiet(
                     "schtasks",
-                    &["/Delete", "/TN", task, "/F"],
-                    &mut report.host_service_actions,
-                );
-            }
-            // Run key
-            if let Some(run_key) = &host.run_key_name {
-                run_quiet(
-                    "reg",
-                    &[
-                        "delete",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/V",
-                        run_key,
-                        "/F",
-                    ],
+                    &["/Change", "/TN", task, "/DISABLE"],
                     &mut report.host_service_actions,
                 );
             }

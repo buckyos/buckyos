@@ -309,7 +309,7 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
             if id != reg.session_id {
                 return Err(ctx.unsupported(entry.display(), "session identity mismatch"));
             }
-            let dir = Path::new(&reg.location);
+            let dir = &ctx.persisted(&reg.location);
             #[cfg(windows)]
             {
                 use std::path::Prefix;

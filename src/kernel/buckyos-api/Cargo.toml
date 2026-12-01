@@ -44,6 +44,7 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 semver = { workspace = true }
 hex = { workspace = true }
+unicode-normalization = "0.1.22"
 
 buckyos-kit = { workspace = true }
 package-lib = { workspace = true }

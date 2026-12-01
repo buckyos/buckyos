@@ -304,6 +304,62 @@ async fn import_finalize_survives_concurrent_gc() {
     assert_eq!(gc.await.unwrap(), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_uploaded_folder_gets_portable_names_and_reports_them() {
+    // named_store's extraction refuses ':' inside a folder (cyfs-ndn `extract_object`),
+    // so the other characters stand in for it here.
+    let srv = start(3600).await;
+    let alice = user("alice");
+    let data = b"named badly";
+    assert!(srv.write_chunk(&alice, data).await.is_success());
+    let mut objects = Vec::new();
+    let mut file = |name: &str| {
+        let (id, body) = file_of(name, data);
+        objects.push(json!({"obj_id": id.to_string(), "obj_data": body}));
+        ndn_lib::SimpleMapItem::ObjId(id)
+    };
+    let nfd = "Cafe\u{301}.md";
+    let mut inner = ndn_lib::DirObject::new(Some("x|y".into()));
+    inner.object_map.body.insert(nfd.into(), file(nfd));
+    inner.object_map.body.insert("ok.txt".into(), file("ok.txt"));
+    let mut root = ndn_lib::DirObject::new(Some("Photos?".into()));
+    root.object_map.body.insert("a?.txt".into(), file("a?.txt"));
+    root.object_map.body.insert("a_.txt".into(), file("a_.txt"));
+    let (inner_id, inner_body) = inner.gen_obj_id().unwrap();
+    root.object_map.body.insert("x|y".into(), ndn_lib::SimpleMapItem::ObjId(inner_id.clone()));
+    let (root_id, root_body) = root.gen_obj_id().unwrap();
+    objects.push(json!({"obj_id": inner_id.to_string(), "obj_data": inner_body}));
+    objects.push(json!({"obj_id": root_id.to_string(), "obj_data": root_body}));
+    let (status, result) = srv.rpc(&alice, "/ndm/v1/import/finalize", json!({"objects": objects, "roots": [root_id.to_string()]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, hello) = srv.rpc(&alice, "/nfs/v1/hello", json!({"args":{}})).await;
+    let session = hello["result"]["session"].as_str().unwrap();
+    let request = json!({"session":session,"seq":1,"at":{"path":"/home/alice"},"args":{"name":"Photos?","obj_id":root_id.to_string()}});
+    let (status, committed) = srv.rpc(&alice, "/nfs/v1/commit_object", request).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let result = &committed["result"];
+    assert_eq!(result["name"], "Photos_");
+    let mut renamed: Vec<(String, String)> = result["renamed"].as_array().unwrap().iter()
+        .map(|r| (r["from"].as_str().unwrap().to_string(), r["to"].as_str().unwrap().to_string())).collect();
+    renamed.sort();
+    assert_eq!(renamed, vec![
+        ("Photos?".to_string(), "Photos_".to_string()),
+        ("Photos?/a?.txt".to_string(), "Photos_/a_ (2).txt".to_string()),
+        ("Photos?/x|y".to_string(), "Photos_/x_y".to_string()),
+        (format!("Photos?/x|y/{nfd}"), "Photos_/x_y/Caf\u{e9}.md".to_string()),
+    ]);
+    let home = &srv.state.config.root("home").unwrap().path;
+    for path in ["Photos_/a_.txt", "Photos_/a_ (2).txt", "Photos_/x_y/ok.txt", "Photos_/x_y/Caf\u{e9}.md"] {
+        assert_eq!(std::fs::read(home.join("alice").join(path)).unwrap(), data, "{path}");
+    }
+    // A retry of the same folder finds the same tree under the fixed name.
+    let (status, again) = srv.rpc(&alice, "/nfs/v1/commit_object", json!({"session":session,"seq":2,"at":{"path":"/home/alice"},"args":{"name":"Photos?","obj_id":root_id.to_string()}})).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["result"]["name"], "Photos_");
+    assert_eq!(std::fs::read_dir(home.join("alice")).unwrap().count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn import_finalize_and_commit_a_folder_beyond_ten_thousand_files() {
     let srv = start(3600).await;

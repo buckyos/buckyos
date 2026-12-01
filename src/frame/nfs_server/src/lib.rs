@@ -14,6 +14,7 @@ pub mod access;
 pub mod acl;
 pub mod archive;
 pub mod auth;
+pub mod backup_checklist;
 pub mod bucket;
 pub mod config;
 pub mod copy;

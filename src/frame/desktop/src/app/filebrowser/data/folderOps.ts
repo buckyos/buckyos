@@ -1,7 +1,7 @@
 import type { FileEntry } from '../types'
 import { toUiError } from './state'
 import type { UiError } from './state'
-import { entryNameSchema } from './schemas'
+import { entryNameSchemaFor } from './schemas'
 import { hostConnectionOf } from './hostRealm'
 import { DEVICE_SCHEME } from './urls'
 
@@ -58,7 +58,7 @@ export async function availableName(parent: string, name: string, folder = false
     const suffix = ` (${i})${extension}`
     let stem = base
     while (stem && new TextEncoder().encode(stem + suffix).length > 255) stem = [...stem].slice(0, -1).join('')
-    const candidate = entryNameSchema.parse(stem + suffix)
+    const candidate = entryNameSchemaFor(parent).parse(stem + suffix)
     if (!await folderOps().nameExists(parent, candidate)) return candidate
   }
   throw operationError('CONFLICT', 'Could not find an unused name')

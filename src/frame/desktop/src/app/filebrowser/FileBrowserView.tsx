@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import type { HeaderMenuItem } from 'buckyos/app-frame'
+import { portableName } from 'buckyos'
 import { ArchivePasswordDialog } from '../../components/preview/ArchivePasswordDialog'
 import { normalizeCyfsPath } from '../../components/preview/session'
 import type { ContentRef, PreviewSessionContext } from '../../components/preview/types'
@@ -62,7 +63,7 @@ import './filebrowser.css'
 import type { FileItem } from './data/FolderReader'
 import { fileBrowserDataMode, installFileBrowserData } from './data/install'
 import { resolveReader } from './data/readerRegistry'
-import { collectionTitleSchema, entryNameSchema, validationFallback } from './data/schemas'
+import { collectionTitleSchema, entryNameSchema, entryNameSchemaFor, validationFallback } from './data/schemas'
 import { dfsFolderChildren, forgetFolderChildren, useSidebarDfs, useSidebarHost, useSidebarTopics } from './data/sidebarSources'
 import { useMyHome, type MyHome } from './data/myHome'
 import { setIconSize, useIconSize, type IconSize } from './data/iconSize'
@@ -642,7 +643,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       title: t('filebrowser.actions.newFolder', 'New folder'),
       label: t('filebrowser.prompt.folderName', 'Folder name'),
       submitLabel: t('filebrowser.actions.create', 'Create'),
-      schema: entryNameSchema,
+      schema: entryNameSchemaFor(parent),
       onSubmit: async (value) => {
         try {
           await withHostRetry(async () => {
@@ -673,7 +674,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       submitLabel: t('filebrowser.actions.rename', 'Rename'),
       defaultValue: item.entry.name,
       selectStem: item.entry.kind !== 'folder' && !isGroup,
-      schema: entryNameSchema,
+      schema: isGroup ? entryNameSchema : entryNameSchemaFor(item.entry.path),
       onSubmit: async (value) => {
         try {
           if (!pane.isCurrent()) throw new Error(t('filebrowser.operation.contextChanged', 'The selection changed. Open the menu again.'))
@@ -727,8 +728,9 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       const retry = () => void enqueueInputs(target, [input])
       if (cancelled) { transferStore.recordOutcome(target, candidate, 'cancelled', null, retry); continue }
       try {
-        let name = candidate.name
-        entryNameSchema.parse(name)
+        const portable = !parseDeviceUrl(target)
+        let name = portable ? portableName.fix(candidate.name) : entryNameSchemaFor(target).parse(candidate.name)
+        const renamed = portable && name !== candidate.name
         const existing = await withHostRetry(() => folderOps().statEntry(parent, name))
         if (existing) {
           const choice = await resolveConflict({ source: { id: '', path: name, name, kind: input.kind === 'file' ? 'other' : 'folder', sizeBytes: candidate.sizeBytes, modifiedAt: new Date().toISOString() }, target: existing, targetPath: parent })
@@ -737,7 +739,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
           name = await availableName(parent, name)
         }
         stashLocalInput(candidate.localId, input)
-        const { rejected } = transferStore.enqueue(target, [{ ...candidate, name }])
+        const { rejected } = transferStore.enqueue(target, [{ ...candidate, name, renamed: renamed ? [{ from: candidate.name, to: name }] : undefined }])
         for (const reject of rejected) {
           const key = reject.messageKeys[0]
           transferStore.recordOutcome(target, candidate, 'error', { code: 'VALIDATION', messageKey: key, fallback: validationFallback[key] ?? key, retryable: false })

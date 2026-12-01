@@ -3,7 +3,7 @@
 // 这个 method 可以返回多个 artifact（去噪/去混响 + 各分轨 stems），
 // 所以 step 5 用了一个 for 循环。
 
-import { ndm_proxy } from "buckyos";
+import { ndm_proxy, portableName } from "buckyos";
 
 import {
   ArgError,
@@ -140,7 +140,7 @@ export async function run(argv: string[]): Promise<never> {
         files.push(
           await deliverArtifact(runtime, call.summary, a, ndmProxy, {
             tool: TOOL,
-            path: outputPath || stemsDir ? `${dir}/${name}.${ext}` : undefined,
+            path: outputPath || stemsDir ? `${dir}/${portableName.fix(`${name}.${ext}`)}` : undefined,
           }),
         );
       }

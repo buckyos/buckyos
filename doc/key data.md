@@ -98,7 +98,7 @@ DNS 服务商的 token，必填 `schema` = `buckyos.dns_credential.v1`，root �
 `$BUCKYOS_ROOT/local/identity/<域名>/`、`$BUCKYOS_ROOT/local/identity/_.<域名>/`
 `<域名>` 和 `*.<域名>` 的证书 `server.fullchain.pem` 与 `server.meta.json`；私钥 `server.private.pem` 在 `$BUCKYOS_ROOT/security/` 的同名目录（0600）。`server.meta.json` 的 `renewal.manager`：`acme` 由系统续期，丢了可以重新签发；`manual` 是用户上传的，系统不续期、不替换，丢了要向 CA 重新下载或重签，备份要包含它。
 
-备份脚本 `etc/backup.py` 包含上面两类文件。
+备份脚本 `etc/backup.py` 包含上面两类文件。整机的备份与恢复用 `node_updater export / inspect / import / reset`（BuckyOS APP 的“备份与恢复”调用的就是它们），格式和范围见 [Node Updater 设计](../product/buckyos_desktop_installer/Node%20Updater%20设计.md) 第 8 节；`reset` 之前自动生成的 `identity` 级备份覆盖 `etc/backup.py` 管的这些身份文件，格式与整机备份相同。`etc/backup.py` 仍可单独使用，两者互不依赖。
 
 /config/system/rbac/policy 系统RBAC动态策略尾部，由调度器根据系统当前用户、节点、服务生成；完整RBAC配置由API runtime用内置默认配置与该尾部合成
 

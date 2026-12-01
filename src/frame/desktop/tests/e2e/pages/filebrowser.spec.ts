@@ -248,6 +248,15 @@ test.describe('File browser app panel', () => {
     await dialog.getByRole('textbox').fill('..')
     await dialog.getByRole('button', { name: 'Create' }).click()
     await expect(dialog.getByText('This name is reserved')).toBeVisible()
+    // A name another host cannot store is explained while it is typed, and is not created.
+    await dialog.getByRole('textbox').fill('a:b')
+    const windowsCharacter = dialog.getByText('Names cannot contain < > : " ? * | or control characters')
+    await expect(windowsCharacter).toBeVisible()
+    await dialog.getByRole('button', { name: 'Create' }).click()
+    await expect(windowsCharacter).toBeVisible()
+    await expect(win.getByRole('cell', { name: /^a:b/ })).toHaveCount(0)
+    await dialog.getByRole('textbox').fill('aux.txt')
+    await expect(dialog.getByText('CON, PRN, AUX, NUL, COM1–COM9 and LPT1–LPT9 are reserved names on Windows')).toBeVisible()
     await dialog.getByRole('textbox').fill('Fixtures')
     await dialog.getByRole('button', { name: 'Create' }).click()
     await expect(win.getByRole('cell', { name: /^Fixtures/ })).toBeVisible()
@@ -303,6 +312,15 @@ test.describe('File browser app panel', () => {
     await failedRow.getByRole('button', { name: 'Retry' }).click()
     await expect(page.getByTestId('transfer-success')).toHaveCount(2, { timeout: 15000 })
     await expect(win.getByRole('cell', { name: /fail-clip\.txt/ })).toBeVisible()
+
+    // A name another host cannot store is fixed on the way in, and the transfer says so.
+    const chooser3 = page.waitForEvent('filechooser')
+    await win.getByRole('button', { name: 'Upload', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Upload files', exact: true }).click()
+    await (await chooser3).setFiles({ name: 'what?.txt', mimeType: 'text/plain', buffer: Buffer.from('?') })
+    await expect(page.getByTestId('transfer-success')).toHaveCount(3, { timeout: 15000 })
+    await expect(page.getByTestId('transfer-renamed')).toHaveText('Renamed to work on every system: what?.txt → what_.txt')
+    await expect(win.getByRole('cell', { name: /what_\.txt/ })).toBeVisible()
   })
 
   test('desktop: a failing sidebar source stays isolated and retries', async ({ page }) => {

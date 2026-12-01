@@ -1,0 +1,371 @@
+{
+ "check": [
+  {
+   "name": "report.pdf",
+   "rules": []
+  },
+  {
+   "name": "",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": ".",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": "..",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": "a/b",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": "a\\b",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": "a\u0000b",
+   "rules": [
+    "R1"
+   ]
+  },
+  {
+   "name": "a:b",
+   "rules": [
+    "R2"
+   ]
+  },
+  {
+   "name": "what?",
+   "rules": [
+    "R2"
+   ]
+  },
+  {
+   "name": "a*b|c<d>e\"f",
+   "rules": [
+    "R2"
+   ]
+  },
+  {
+   "name": "tab\tname",
+   "rules": [
+    "R2"
+   ]
+  },
+  {
+   "name": "del\u007f",
+   "rules": [
+    "R2"
+   ]
+  },
+  {
+   "name": "trailing.",
+   "rules": [
+    "R3"
+   ]
+  },
+  {
+   "name": "trailing ",
+   "rules": [
+    "R3"
+   ]
+  },
+  {
+   "name": "CON",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "con.txt",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "Nul.tar.gz",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "COM1",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "lpt9.log",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "COM\u00b9",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "COM0",
+   "rules": []
+  },
+  {
+   "name": "COM10",
+   "rules": []
+  },
+  {
+   "name": "console",
+   "rules": []
+  },
+  {
+   "name": "CON .txt",
+   "rules": [
+    "R4"
+   ]
+  },
+  {
+   "name": "aux.",
+   "rules": [
+    "R3",
+    "R4"
+   ]
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "rules": []
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "rules": [
+    "R5"
+   ]
+  },
+  {
+   "name": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042",
+   "rules": []
+  },
+  {
+   "name": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042",
+   "rules": [
+    "R5"
+   ]
+  },
+  {
+   "name": "e\u0301cole",
+   "rules": [
+    "R6"
+   ]
+  },
+  {
+   "name": "\u00e9cole",
+   "rules": []
+  },
+  {
+   "name": "\u304b\u3099",
+   "rules": [
+    "R6"
+   ]
+  },
+  {
+   "name": "\u6587\u4ef6.txt",
+   "rules": []
+  },
+  {
+   "name": ".hidden",
+   "rules": []
+  },
+  {
+   "name": "my file",
+   "rules": []
+  },
+  {
+   "name": "a:b.",
+   "rules": [
+    "R2",
+    "R3"
+   ]
+  },
+  {
+   "name": "emoji \ud83d\ude00.png",
+   "rules": []
+  }
+ ],
+ "fix": [
+  {
+   "name": "report.pdf",
+   "fixed": "report.pdf"
+  },
+  {
+   "name": "",
+   "fixed": "_"
+  },
+  {
+   "name": ".",
+   "fixed": "_"
+  },
+  {
+   "name": "..",
+   "fixed": "_"
+  },
+  {
+   "name": "a/b",
+   "fixed": "a_b"
+  },
+  {
+   "name": "a:b?.txt",
+   "fixed": "a_b_.txt"
+  },
+  {
+   "name": "tab\tname",
+   "fixed": "tab_name"
+  },
+  {
+   "name": "trailing. . ",
+   "fixed": "trailing"
+  },
+  {
+   "name": "CON",
+   "fixed": "CON_"
+  },
+  {
+   "name": "con.txt",
+   "fixed": "con_.txt"
+  },
+  {
+   "name": "Nul.tar.gz",
+   "fixed": "Nul_.tar.gz"
+  },
+  {
+   "name": "CON .txt",
+   "fixed": "CON_.txt"
+  },
+  {
+   "name": "aux.",
+   "fixed": "aux_"
+  },
+  {
+   "name": "e\u0301cole.txt",
+   "fixed": "\u00e9cole.txt"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt",
+   "fixed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt"
+  },
+  {
+   "name": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042.pdf",
+   "fixed": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042.pdf"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fixed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "a.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "fixed": "a.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "...",
+   "fixed": "_"
+  },
+  {
+   "name": " ",
+   "fixed": "_"
+  },
+  {
+   "name": "a\u0000b",
+   "fixed": "a_b"
+  },
+  {
+   "name": "<>:\"|?*",
+   "fixed": "_______"
+  }
+ ],
+ "conflict": [
+  {
+   "name": "Report.pdf",
+   "siblings": [
+    "report.PDF",
+    "other"
+   ],
+   "conflict": "report.PDF"
+  },
+  {
+   "name": "report.pdf",
+   "siblings": [
+    "report.pdf"
+   ],
+   "conflict": null
+  },
+  {
+   "name": "\u00e9cole",
+   "siblings": [
+    "e\u0301cole"
+   ],
+   "conflict": "e\u0301cole"
+  },
+  {
+   "name": "\u00c9cole",
+   "siblings": [
+    "e\u0301cole"
+   ],
+   "conflict": "e\u0301cole"
+  },
+  {
+   "name": "a",
+   "siblings": [
+    "b",
+    "c"
+   ],
+   "conflict": null
+  }
+ ],
+ "unique": [
+  {
+   "name": "a.txt",
+   "siblings": [],
+   "unique": "a.txt"
+  },
+  {
+   "name": "a.txt",
+   "siblings": [
+    "A.TXT"
+   ],
+   "unique": "a (2).txt"
+  },
+  {
+   "name": "a.txt",
+   "siblings": [
+    "a.txt",
+    "a (2).txt"
+   ],
+   "unique": "a (3).txt"
+  },
+  {
+   "name": "a:b",
+   "siblings": [
+    "a_b"
+   ],
+   "unique": "a_b (2)"
+  },
+  {
+   "name": "noext",
+   "siblings": [
+    "NOEXT"
+   ],
+   "unique": "noext (2)"
+  }
+ ]
+}
