@@ -37,6 +37,7 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 | `rerank` | A 标准，官方口径 | Cohere / Jina 口径 | `rerank` | — | 否 | `rerank.create` |
 | `legacy-openai-chat-completions` | A 标准，生态口径 | OpenAI 兼容生态 | `openai` | `openai-chat-completions` | 是 | `chat.completions.create` |
 | `legacy-claude-messages` | A 标准，生态口径 | Anthropic 兼容生态 | `claude` | `claude-messages` | 是 | `messages.create` |
+| `legacy-openai-audio` | A 标准，生态口径 | vLLM-Omni 语音口径 | `openai` | `openai-audio` | 否 | `audio.speech` |
 | `gemini-interactions` | B 官方独有 | Google | `gemini` | — | 否 | `interactions.background`<br>`interactions.create` |
 | `aicc-krpc` | B 官方独有 | BuckyOS | `aicc` | — | 否 | `agent.computer_use`<br>`audio.asr`<br>`audio.enhance`<br>`audio.music`<br>`audio.tts`<br>`chat.completions.create`<br>`decision.evaluate`<br>`embedding.multimodal`<br>`embedding.text`<br>`image.bg_remove`<br>`image.img2img`<br>`image.inpaint`<br>`image.upscale`<br>`images.generate`<br>`rerank`<br>`vision.caption`<br>`vision.detect`<br>`vision.ocr`<br>`vision.segment` |
 | `bailian-responses` | 方言 | 阿里云百炼 | `openai` | `openai-responses` | 否 | `responses.create` |
@@ -60,6 +61,12 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 ### `openrouter-responses`
 
 OpenRouter Responses 的差异（2026-11-27 按官方文档核对，都仍受支持）：OpenRouter 自己的请求参数（`provider`、`plugins`、`models`、`cache_control` 等；`route` 已标为废弃）透传进请求体；`web_search` 工具类型改写成官方推荐的 `openrouter:web_search`；用量里的 `cost` 按 USD 读。直接发文档（`input_file`）官方写明对所有模型可用，不再关掉，是否发出由 Model Driver 的 `document` 能力决定。
+
+## 生态口径客户端说明
+
+### `legacy-openai-audio`
+
+自建语音服务实现的 OpenAI 语音接口，以 vLLM-Omni 的 speech API 为准（`src/tools/qwen3_tts_server` 实现同一子集），用于本地个人音色（`aicc_api设计.md` §10.5）。与 `openai-audio` 的差别：`audio/speech` 带 `language`（`English`、`Japanese` 这样的语言名）并可用 `voice` 指名服务端已上传的音色；`POST {base}/audio/voices` 以 multipart `audio_sample`、`name`、`consent`、`ref_text` 上传音色，`DELETE {base}/audio/voices/{name}` 删除。OpenAI 官方的自定义音色需要录制的授权对象、不收逐字稿，没有并入这个客户端。音色上传和删除不是推理 operation，由 AICC 的个人音色服务直接调用，所以不出现在上表的 operation 列里。它不对自定义 Provider 开放（否则 OpenAI 族的自定义实例会在两个 `audio.speech` 之间并列），通过 Known Provider `vllm-omni` 添加。
 
 ## 协议服务端
 

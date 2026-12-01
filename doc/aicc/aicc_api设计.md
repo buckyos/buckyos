@@ -1491,6 +1491,25 @@ Fallback：
 2. 单独调用 `route.resolve` 时，可在 `requirements.canonical_fields["/voice"]` 传入同一份 canonical value，并通过 requirement 的 `strict`、`allow_fuzzy` 指定匹配策略。
 3. Provider 原生 voice ID 不属于公开接口。
 
+个人音色：`voice.voice_ref` 是 `audio.voice.create`（§10.5）签发的不透明引用，形如 `vref_` 加 32 位小写十六进制。
+
+```json
+{
+  "text": "ろうそくを吹き消すと、みんなが拍手しました。",
+  "voice": {
+    "voice_ref": "vref_0123456789abcdef0123456789abcdef",
+    "language": "ja-JP"
+  },
+  "output": { "media_type": "audio/wav" }
+}
+```
+
+1. 带 `voice_ref` 时说话人是硬条件：只由注册该音色的模型、在注册时的那台设备上合成，不换预置音色，不换别的模型或 Provider，“不可用时”策略和兜底 LLM 都不适用。语言、朗读风格按该模型的能力单独处理：Qwen3-TTS Base 支持中、英、日、韩、德、法、俄、葡、西、意，不接受 `style` 和 `instructions`。`gender` 与 `voice_ref` 同时出现时在解析阶段拒绝。
+2. 逻辑用途选路（`route.resolve`、请求里的 `canonical_fields["/voice"]`）和直接指定 `exact_model` 走同一个检查：引用不存在、已删除或不属于调用者时返回 `resource_not_permitted`（`details.reason = "voice_ref_unavailable"`，三种情况同一个回答）；`exact_model` 与音色绑定的模型不同时返回 `invalid_request`（`voice_ref_model_mismatch`，`details.exact_model` 给出绑定的模型）；绑定的设备不能服务时返回 `no_provider_available`（`voice_device_unavailable`，`details.cause` 说明原因）。这些检查都在读取或发送私有内容之前，调用设备前还会再读一次绑定。
+3. 同一个 `idempotency_key` 重放旧请求时也先检查引用：音色删除后，以前成功过的请求也不再返回结果。
+4. 带 `voice_ref` 的请求在 TaskMgr 任务里只存摘要，旁白正文记为 `<N characters withheld>`。
+5. API Token 和跨 Zone 调用者没有个人音色。
+
 ### 10.2 `audio.asr`
 
 Request：
@@ -1615,6 +1634,40 @@ Response：
 ```
 
 ---
+
+### 10.5 个人音色：`audio.voice.create` / `audio.voice.list` / `audio.voice.delete`
+
+用户在自己选定的设备上朗读一次短文，注册一个可跨会话复用的音色；以后合成只需在 `audio.tts` 的 `voice.voice_ref` 里引用它。这三个方法不是推理方法：不建 TaskMgr 任务，不记用量。实施记录见 `notepads/aicc-audio-tts-personal-voice-todo.md`。
+
+`audio.voice.create` Request：
+
+```json
+{
+  "exact_model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base@home-voice",
+  "reference_audio": { "kind": "named_object", "obj_id": "cyfile:..." },
+  "reference_text": "I recorded this short passage at home on a quiet afternoon. ...",
+  "name": "My voice"
+}
+```
+
+1. `exact_model` 指定设备：它必须是一个 `/voice` 能接受个人音色的 TTS 模型（目前是 Qwen3-TTS Base，canonical converter `qwen_tts_voice_ref_v1`），Provider 实例的类型必须是 `local_inference`，并且有 `legacy-openai-audio` 客户端。否则返回 `unsupported_operation`（`voice_target_unsupported`）。
+2. `reference_audio` 用调用者自己的权限读取：Zone 里的对象（`named_object`）或请求里的内联字节（`base64`），不接受 URL；必须是音频，最大 10 MiB。`reference_text` 是录音的逐字稿，1–2000 个字符。
+3. AICC 把录音和逐字稿上传到该设备，由设备提取并保存音色特征；AICC 不保存录音、逐字稿或特征，只保存绑定：所有者、精确模型、模型版本（Model Driver 与 origin model）和设备地址。设备确认后才发布引用；失败时清除设备上的残留，设备没有应答的由每小时的清理任务处理。
+
+Response（`audio.voice.list` 的每一项相同）：
+
+```json
+{
+  "voice_ref": "vref_0123456789abcdef0123456789abcdef",
+  "exact_model": "Qwen/Qwen3-TTS-12Hz-1.7B-Base@home-voice",
+  "name": "My voice",
+  "created_at_ms": 1796091292379
+}
+```
+
+`audio.voice.list` 不带参数，只列出调用者自己的可用音色。
+
+`audio.voice.delete` Request 为 `{"voice_ref": "vref_..."}`，Response 为 `{"voice_ref", "deleted": true, "device_cleared"}`。引用立即失效且永不再签发；设备上的特征和注册时上传的录音副本随后删除，`device_cleared = false` 表示设备暂时连不上、AICC 会继续重试。用户自己保存的源文件不受影响。其他用户拿到引用也无法使用或删除，回答与“引用不存在”相同。
 
 ## 11. Video API
 

@@ -174,6 +174,19 @@ fn resource(kind: &str) -> Value {
     }
 }
 
+fn personal_voice_request(exact: &str) -> AiccCall {
+    AiccCall::from_method_and_params(
+        "audio.tts",
+        json!({
+            "exact_model": exact,
+            "text": "hello",
+            "voice": {"voice_ref": "vref_0123456789abcdef0123456789abcdef", "language": "en-US"},
+            "output": {"media_type": "audio/wav"}
+        }),
+    )
+    .unwrap()
+}
+
 fn base_request(api_type: ApiType, exact: &str) -> AiccCall {
     let (method, params) = match api_type {
         ApiType::Llm => {
@@ -880,13 +893,22 @@ impl ProfileRun<'_> {
         exact: &str,
         call: &AiccCall,
     ) -> Option<crate::call::ResolvedProviderCall> {
-        let lowered = match self.lower(exact, call).await {
+        let mut lowered = match self.lower(exact, call).await {
             Ok(lowered) => lowered,
             Err(error) => {
                 snapshot.insert(key, json!({"error": error}));
                 return None;
             }
         };
+        // The voice service names the device's copy of a personal voice.
+        if let AiccCall::AudioTextToSpeech(request) = call {
+            if request.voice.voice_ref.is_some() {
+                lowered
+                    .input
+                    .resolved_parameters
+                    .insert("voice".into(), json!("aicc_snapshot_voice"));
+            }
+        }
         snapshot.coverage.insert(format!(
             "{}|{}|{}",
             self.profile.provider_profile_id,
@@ -994,7 +1016,16 @@ impl ProfileRun<'_> {
                     model.provider_model_id,
                     api_type_label(*api_type)
                 );
-                let call = base_request(*api_type, &exact);
+                let personal_voice = *api_type == ApiType::AudioTextToSpeech
+                    && model
+                        .canonical_fields
+                        .get("/voice")
+                        .is_some_and(|mapping| mapping.converter.speaks_personal_voices());
+                let call = if personal_voice {
+                    personal_voice_request(&exact)
+                } else {
+                    base_request(*api_type, &exact)
+                };
                 let Some(lowered) = self
                     .record_request(snapshot, format!("{key}|request"), &exact, &call)
                     .await

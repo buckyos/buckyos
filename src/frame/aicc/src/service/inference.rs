@@ -2,6 +2,7 @@ use super::*;
 use crate::error::RoutingError;
 
 mod usecases;
+mod voice;
 pub(crate) use usecases::{apply_zone_usecase_set, UsecaseTarget};
 use crate::routing::usecase::{LayerId, UsecaseLayers};
 use crate::routing::SelectedRoute;
@@ -197,9 +198,13 @@ impl RuntimeInferencePort {
     async fn route(
         &self,
         caller: &AuthorizedCaller,
-        input: InferenceRouteInput,
+        mut input: InferenceRouteInput,
     ) -> Result<RoutedInference, RPCErrors> {
         let snapshot = self.runtime.capture().await;
+        // A personal voice decides the model before anything else does.
+        let voice = self
+            .pin_voice_route(caller, &mut input, snapshot.as_ref())
+            .await?;
         let caller_identity = CallerIdentity {
             tenant_id: caller.tenant_id.clone(),
             user_id: caller.user_id.clone(),
@@ -364,6 +369,7 @@ impl RuntimeInferencePort {
             context,
             trace_id,
             request_id,
+            voice,
         })
     }
 
@@ -1094,7 +1100,37 @@ impl InferencePort for RuntimeInferencePort {
         self.model_health.clear_provider(provider_instance_name);
     }
 
+    async fn voice_create(
+        &self,
+        caller: &AuthorizedCaller,
+        request: buckyos_api::AudioVoiceCreateRequest,
+    ) -> Result<buckyos_api::AudioVoiceInfo, RPCErrors> {
+        self.create_voice(caller, request).await
+    }
+
+    async fn voice_list(
+        &self,
+        caller: &AuthorizedCaller,
+    ) -> Result<buckyos_api::AudioVoiceListResponse, RPCErrors> {
+        self.list_voices(caller).await
+    }
+
+    async fn voice_delete(
+        &self,
+        caller: &AuthorizedCaller,
+        voice_ref: &str,
+    ) -> Result<buckyos_api::AudioVoiceDeleteResponse, RPCErrors> {
+        self.delete_voice(caller, voice_ref).await
+    }
+
     async fn invoke(&self, caller: &AuthorizedCaller, call: AiccCall) -> Result<Value, RPCErrors> {
+        // Checked before an earlier result could be replayed: a deleted voice
+        // answers nothing, not even a request that once succeeded.
+        if let AiccCall::AudioTextToSpeech(request) = &call {
+            if let Some(voice_ref) = &request.voice.voice_ref {
+                self.caller_voice(caller, voice_ref).await?;
+            }
+        }
         let route_input = route_input_for_call(&call)?;
         let request_model = route_input.model.clone();
         let has_explicit_trace_id = call.trace_id().is_some();
@@ -1240,6 +1276,13 @@ impl InferencePort for RuntimeInferencePort {
                 &mut Vec::new(),
             )
             .await?;
+            if let Some(voice) = &routed.voice {
+                // The name the device keeps the voice under; never the reference.
+                primary
+                    .input
+                    .resolved_parameters
+                    .insert("voice".to_owned(), Value::String(voice.backend_voice.clone()));
+            }
             primary
         };
         if let Err(denial) = self.governance.precheck(caller, &primary).await {
@@ -1265,6 +1308,9 @@ impl InferencePort for RuntimeInferencePort {
                 .to_krpc_error());
             }
             primary = backup;
+        }
+        if let Some(voice) = &routed.voice {
+            self.recheck_voice(caller, voice).await?;
         }
         let switched = fallback.used.lock().expect("fallback lock").is_some();
         let engine_fallback: Option<Arc<dyn crate::execution::UnavailableFallback>> =

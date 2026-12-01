@@ -657,6 +657,16 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
     )
         .with_events(events.clone()),
     );
+    // Finish voice removals a device could not confirm, and drop interrupted
+    // registrations, now and every hour.
+    let voice_sweeper = inference.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            voice_sweeper.sweep_voices().await;
+        }
+    });
     let metadata_changes = metadata_events::MetadataChangeObserver::new(
         runtime.clone(),
         inference.clone(),
@@ -944,6 +954,35 @@ pub(crate) trait InferencePort: Send + Sync {
 
     async fn invoke(&self, caller: &AuthorizedCaller, call: AiccCall) -> Result<Value, RPCErrors>;
 
+    async fn voice_create(
+        &self,
+        _caller: &AuthorizedCaller,
+        _request: buckyos_api::AudioVoiceCreateRequest,
+    ) -> Result<buckyos_api::AudioVoiceInfo, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            buckyos_api::ai_methods::AUDIO_VOICE_CREATE.to_string(),
+        ))
+    }
+
+    async fn voice_list(
+        &self,
+        _caller: &AuthorizedCaller,
+    ) -> Result<buckyos_api::AudioVoiceListResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            buckyos_api::ai_methods::AUDIO_VOICE_LIST.to_string(),
+        ))
+    }
+
+    async fn voice_delete(
+        &self,
+        _caller: &AuthorizedCaller,
+        _voice_ref: &str,
+    ) -> Result<buckyos_api::AudioVoiceDeleteResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            buckyos_api::ai_methods::AUDIO_VOICE_DELETE.to_string(),
+        ))
+    }
+
     /// `routing.usecases`, writes of the caller's own layer and groups,
     /// `routing.groups.*` and `routing.bindings.*`.
     async fn usecase_rpc(
@@ -996,6 +1035,8 @@ struct InferenceRouteInput {
 
 struct RoutedInference {
     snapshot: Arc<crate::runtime::RuntimeSnapshot>,
+    /// The personal voice the route is pinned to.
+    voice: Option<crate::storage::VoiceRecord>,
     decision: RouteDecision,
     /// What the usecase's "when unavailable" policy needs.
     context: Arc<inference::RouteContext>,

@@ -80,6 +80,10 @@ pub mod ai_methods {
     pub const AUDIO_ASR: &str = "audio.asr";
     pub const AUDIO_MUSIC: &str = "audio.music";
     pub const AUDIO_ENHANCE: &str = "audio.enhance";
+    /// Personal voices (not inference methods: no task, no usage event).
+    pub const AUDIO_VOICE_CREATE: &str = "audio.voice.create";
+    pub const AUDIO_VOICE_LIST: &str = "audio.voice.list";
+    pub const AUDIO_VOICE_DELETE: &str = "audio.voice.delete";
     pub const VIDEO_GENERATE: &str = "video.generate";
     pub const VIDEO_EDIT: &str = "video.edit";
     pub const VIDEO_EXTEND: &str = "video.extend";
@@ -366,6 +370,56 @@ mod canonical_contract_tests {
             "voice": {"voice_id": "alloy"}
         }))
         .is_err());
+    }
+
+    #[test]
+    fn voice_ref_is_an_issued_reference_and_fixes_the_speaker() {
+        let voice_ref = "vref_0123456789abcdef0123456789abcdef";
+        let tts = AudioTextToSpeechRequest::from_json(json!({
+            "exact_model": "qwen3-tts@local",
+            "text": "ろうそくを吹き消すと、みんなが拍手しました。",
+            "voice": {"voice_ref": voice_ref, "language": "ja-JP"}
+        }))
+        .unwrap();
+        assert_eq!(tts.voice.voice_ref.as_deref(), Some(voice_ref));
+        // A native voice ID is not a reference, and a gender contradicts it.
+        for voice in [
+            json!({"voice_ref": "alloy"}),
+            json!({"voice_ref": "vref_0123456789ABCDEF0123456789ABCDEF"}),
+            json!({"voice_ref": voice_ref, "gender": "male"}),
+        ] {
+            assert!(AudioTextToSpeechRequest::from_json(json!({
+                "exact_model": "qwen3-tts@local",
+                "text": "hello",
+                "voice": voice
+            }))
+            .is_err());
+        }
+        assert!(AudioVoiceDeleteRequest::from_json(json!({"voice_ref": "voice_123"})).is_err());
+        assert!(AudioVoiceDeleteRequest::from_json(json!({"voice_ref": voice_ref})).is_ok());
+    }
+
+    #[test]
+    fn voice_create_takes_a_zone_object_and_its_transcript() {
+        let audio = json!({"kind": "base64", "mime": "audio/wav", "data_base64": "UklGRg=="});
+        let request = AudioVoiceCreateRequest::from_json(json!({
+            "exact_model": "qwen3-tts@local",
+            "reference_audio": audio,
+            "reference_text": "I recorded this at home.",
+            "name": "My voice"
+        }))
+        .unwrap();
+        assert_eq!(request.name.as_deref(), Some("My voice"));
+        for invalid in [
+            json!({"exact_model": "qwen3-tts", "reference_audio": audio, "reference_text": "x"}),
+            json!({"exact_model": "qwen3-tts@local", "reference_audio": audio, "reference_text": "  "}),
+            json!({"exact_model": "qwen3-tts@local", "reference_text": "x",
+                "reference_audio": {"kind": "url", "url": "https://example.com/a.wav"}}),
+            json!({"exact_model": "qwen3-tts@local", "reference_audio": audio,
+                "reference_text": "x", "voice_id": "alloy"}),
+        ] {
+            assert!(AudioVoiceCreateRequest::from_json(invalid).is_err());
+        }
     }
 
     #[test]
@@ -4165,6 +4219,48 @@ pub struct VoiceSpec {
     pub style: Option<VoiceStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// A personal voice registered with `audio.voice.create`. The speaker is
+    /// then a hard requirement: only the model and device the voice was
+    /// registered on may serve the request, never a preset or another Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_ref: Option<String>,
+}
+
+/// Prefix of the opaque references `audio.voice.create` issues.
+pub const VOICE_REF_PREFIX: &str = "vref_";
+
+/// A voice reference has the shape AICC issues: `vref_` and 32 lowercase hex
+/// digits. Anything else, such as a Provider's native voice ID, is refused.
+pub fn validate_voice_ref(value: &str) -> std::result::Result<(), AiccError> {
+    let valid = value
+        .strip_prefix(VOICE_REF_PREFIX)
+        .is_some_and(|rest| {
+            rest.len() == 32 && rest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(AiccError::new(
+            AiccErrorCode::InvalidRequest,
+            "voice_ref must be a reference issued by audio.voice.create",
+        ))
+    }
+}
+
+impl VoiceSpec {
+    pub fn validate(&self) -> std::result::Result<(), AiccError> {
+        let Some(voice_ref) = &self.voice_ref else {
+            return Ok(());
+        };
+        validate_voice_ref(voice_ref)?;
+        if self.gender.is_some() {
+            return Err(AiccError::new(
+                AiccErrorCode::InvalidRequest,
+                "voice.gender cannot be combined with voice.voice_ref: the registered voice is the speaker",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -4212,8 +4308,153 @@ typed_request!(
         speed: f64,
         output: AiOutputOptions
     }
+    validate validate
 );
 typed_response!(AudioTextToSpeechResponse { audio: Option<ResourceRef> });
+
+impl AudioTextToSpeechRequest {
+    pub fn validate(&self) -> std::result::Result<(), AiccError> {
+        self.voice.validate()
+    }
+}
+
+/// Longest transcript `audio.voice.create` takes, in characters.
+pub const VOICE_REFERENCE_TEXT_MAX_CHARS: usize = 2000;
+/// Longest display name of a personal voice, in characters.
+pub const VOICE_NAME_MAX_CHARS: usize = 128;
+
+/// `audio.voice.create`: registers the caller's own voice on the device that
+/// serves `exact_model`. The recording and its transcript are read only to
+/// extract the voice on that device; the returned `voice_ref` is what later
+/// `audio.tts` requests name in `voice.voice_ref`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceCreateRequest {
+    /// A local voice-cloning TTS model, `<model>@<provider instance>`.
+    pub exact_model: String,
+    /// The recording: an object the caller may read, or inline bytes.
+    pub reference_audio: ResourceRef,
+    /// Word-for-word transcript of `reference_audio`.
+    pub reference_text: String,
+    /// The owner's label for the voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+}
+
+impl AudioVoiceCreateRequest {
+    pub fn new(
+        exact_model: impl Into<String>,
+        reference_audio: ResourceRef,
+        reference_text: impl Into<String>,
+    ) -> Self {
+        Self {
+            exact_model: exact_model.into(),
+            reference_audio,
+            reference_text: reference_text.into(),
+            name: None,
+            trace_id: None,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        let request: Self = serde_json::from_value(value).map_err(|error| {
+            RPCErrors::ParseRequestError(format!("Failed to parse AudioVoiceCreateRequest: {error}"))
+        })?;
+        request.validate().map_err(|error| error.to_krpc_error())?;
+        Ok(request)
+    }
+
+    pub fn validate(&self) -> std::result::Result<(), AiccError> {
+        validate_exact_model_name(&self.exact_model)?;
+        let invalid = |message: &str| AiccError::new(AiccErrorCode::InvalidRequest, message);
+        if self.reference_text.trim().is_empty() {
+            return Err(invalid("reference_text must be the transcript of reference_audio"));
+        }
+        if self.reference_text.chars().count() > VOICE_REFERENCE_TEXT_MAX_CHARS {
+            return Err(invalid("reference_text is longer than 2000 characters"));
+        }
+        if self
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty() || name.chars().count() > VOICE_NAME_MAX_CHARS)
+        {
+            return Err(invalid("name must be 1 to 128 characters"));
+        }
+        if matches!(self.reference_audio, ResourceRef::Url { .. }) {
+            return Err(AiccError::new(
+                AiccErrorCode::ResourceInvalid,
+                "reference_audio must be an object in the Zone or inline bytes, not a URL",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceInfo {
+    pub voice_ref: String,
+    /// The only model, on the only device, that can speak with this voice.
+    pub exact_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub created_at_ms: u64,
+}
+
+pub type AudioVoiceCreateResponse = AudioVoiceInfo;
+
+/// `audio.voice.list`: the caller's own registered voices.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceListRequest {}
+
+impl_request_json!(AudioVoiceListRequest);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceListResponse {
+    #[serde(default)]
+    pub voices: Vec<AudioVoiceInfo>,
+}
+
+/// `audio.voice.delete`: the owner revokes a voice. The reference stops
+/// working at once and is never issued again; the voice features and any
+/// copy of the recording made for the registration are removed from the
+/// device. Files the owner keeps elsewhere are not touched.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceDeleteRequest {
+    pub voice_ref: String,
+}
+
+impl AudioVoiceDeleteRequest {
+    pub fn new(voice_ref: impl Into<String>) -> Self {
+        Self {
+            voice_ref: voice_ref.into(),
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        let request: Self = serde_json::from_value(value).map_err(|error| {
+            RPCErrors::ParseRequestError(format!("Failed to parse AudioVoiceDeleteRequest: {error}"))
+        })?;
+        validate_voice_ref(&request.voice_ref).map_err(|error| error.to_krpc_error())?;
+        Ok(request)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioVoiceDeleteResponse {
+    pub voice_ref: String,
+    pub deleted: bool,
+    /// The device confirmed it removed the voice. `false` while the device
+    /// cannot be reached; AICC keeps retrying, and the reference is already
+    /// unusable.
+    pub device_cleared: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -6323,6 +6564,73 @@ impl AiccClient {
         }
     }
 
+    async fn call_voice<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        request: &Req,
+    ) -> std::result::Result<Resp, RPCErrors> {
+        let Self::KRPC(client) = self else {
+            unreachable!("in-process voice calls are dispatched by the caller");
+        };
+        let request = serde_json::to_value(request).map_err(|error| {
+            RPCErrors::ReasonError(format!("Failed to serialize {method} request: {error}"))
+        })?;
+        let result = client.call(method, request).await?;
+        serde_json::from_value(result).map_err(|error| {
+            RPCErrors::ParserResponseError(format!("Failed to parse {method} response: {error}"))
+        })
+    }
+
+    /// Registers the caller's voice on the device that serves `exact_model`.
+    pub async fn audio_voice_create(
+        &self,
+        request: AudioVoiceCreateRequest,
+    ) -> std::result::Result<AudioVoiceCreateResponse, RPCErrors> {
+        request.validate().map_err(|error| error.to_krpc_error())?;
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_audio_voice_create(request, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(_) => {
+                self.call_voice(ai_methods::AUDIO_VOICE_CREATE, &request)
+                    .await
+            }
+        }
+    }
+
+    pub async fn audio_voice_list(&self) -> std::result::Result<AudioVoiceListResponse, RPCErrors> {
+        let request = AudioVoiceListRequest::default();
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_audio_voice_list(request, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(_) => self.call_voice(ai_methods::AUDIO_VOICE_LIST, &request).await,
+        }
+    }
+
+    pub async fn audio_voice_delete(
+        &self,
+        voice_ref: &str,
+    ) -> std::result::Result<AudioVoiceDeleteResponse, RPCErrors> {
+        validate_voice_ref(voice_ref).map_err(|error| error.to_krpc_error())?;
+        let request = AudioVoiceDeleteRequest::new(voice_ref);
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_audio_voice_delete(request, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(_) => {
+                self.call_voice(ai_methods::AUDIO_VOICE_DELETE, &request)
+                    .await
+            }
+        }
+    }
+
     pub async fn list_models(&self) -> std::result::Result<Value, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
@@ -6616,6 +6924,36 @@ pub trait AiccHandler: Send + Sync {
     ) -> std::result::Result<AudioEnhanceResponse, RPCErrors> {
         Err(RPCErrors::UnknownMethod(
             ai_methods::AUDIO_ENHANCE.to_string(),
+        ))
+    }
+
+    async fn handle_audio_voice_create(
+        &self,
+        _request: AudioVoiceCreateRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AudioVoiceCreateResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::AUDIO_VOICE_CREATE.to_string(),
+        ))
+    }
+
+    async fn handle_audio_voice_list(
+        &self,
+        _request: AudioVoiceListRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AudioVoiceListResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::AUDIO_VOICE_LIST.to_string(),
+        ))
+    }
+
+    async fn handle_audio_voice_delete(
+        &self,
+        _request: AudioVoiceDeleteRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AudioVoiceDeleteResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::AUDIO_VOICE_DELETE.to_string(),
         ))
     }
 
@@ -7144,6 +7482,27 @@ impl<T: AiccHandler> AiccServerHandler<T> {
                 self.0
                     .handle_audio_text_to_speech(
                         AudioTextToSpeechRequest::from_json(req.params)?,
+                        ctx
+                    )
+                    .await?
+            )),
+            ai_methods::AUDIO_VOICE_CREATE => RPCResult::Success(json!(
+                self.0
+                    .handle_audio_voice_create(
+                        AudioVoiceCreateRequest::from_json(req.params)?,
+                        ctx
+                    )
+                    .await?
+            )),
+            ai_methods::AUDIO_VOICE_LIST => RPCResult::Success(json!(
+                self.0
+                    .handle_audio_voice_list(AudioVoiceListRequest::from_json(req.params)?, ctx)
+                    .await?
+            )),
+            ai_methods::AUDIO_VOICE_DELETE => RPCResult::Success(json!(
+                self.0
+                    .handle_audio_voice_delete(
+                        AudioVoiceDeleteRequest::from_json(req.params)?,
                         ctx
                     )
                     .await?

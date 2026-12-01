@@ -371,6 +371,7 @@ text_to_speech "你好，欢迎使用 AICC。" result.mp3
 ```text
 text_to_speech <text> [output_audio]
   --lang <language_tag>
+  --voice-ref <vref_...>
   --gender <male|female|neutral>
   --style <AICC voice style>
   --instructions <text>
@@ -380,6 +381,8 @@ text_to_speech <text> [output_audio]
 ```
 
 CLI 只构造 Provider/Model 无关的 `VoiceSpec`，不接受 Provider 原生 voice ID，也不在 voice 数据中混入路由匹配策略。
+
+`--voice-ref` 用 `audio.voice.create` 注册的个人音色朗读，不能与 `--gender` 同用。此时 CLI 把整个 `voice` 作为 `requirements.canonical_fields["/voice"]` 交给 `route.resolve`，AICC 据此把路由钉到该音色所在的模型和设备；绑定的设备不可用时直接失败，不会改用预置音色或云服务。
 
 ### 5.2 `speech_to_text`
 

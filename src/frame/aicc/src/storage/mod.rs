@@ -25,13 +25,15 @@ use std::time::Duration;
 mod api_token;
 mod policy;
 mod routing;
+mod voice;
 pub(crate) use api_token::ApiTokenRecord;
+pub(crate) use voice::{VoiceRecord, VoiceState};
 pub(crate) use policy::{
     new_policy_id, ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteError,
 };
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 7;
+const STORAGE_SCHEMA_VERSION: i64 = 8;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -359,10 +361,11 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 6, which
+    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 7, which
     /// are upgraded once (version 3 loses its token quota and visibility
     /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings;
-    /// earlier usage events keep their metered fields in `usage_json` only).
+    /// earlier usage events keep their metered fields in `usage_json` only;
+    /// version 7 gains the personal voice table).
     async fn init_schema(&self) -> StorageResult<()> {
         let mut connection = self.pool.acquire().await?;
         self.init_schema_on(&mut connection).await
@@ -384,7 +387,7 @@ impl AiccStorage {
             .fetch_all(&mut *transaction)
             .await?;
         if tables.is_empty() {
-            for statement in [SCHEMA, policy::POLICY_SCHEMA]
+            for statement in [SCHEMA, policy::POLICY_SCHEMA, voice::VOICE_SCHEMA]
                 .into_iter()
                 .flat_map(|script| script.split(';'))
                 .map(str::trim)
@@ -411,7 +414,7 @@ impl AiccStorage {
             };
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
-                Some(version @ 3..=6) => self.upgrade(&mut transaction, version).await?,
+                Some(version @ 3..=7) => self.upgrade(&mut transaction, version).await?,
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -439,16 +442,26 @@ impl AiccStorage {
             _ => {}
         }
         // Version 7 stores the metered usage fields in columns of their own.
-        for (name, dimension) in usage_dimensions(&AiUsage::default()) {
-            transaction
-                .execute(
-                    format!(
-                        "ALTER TABLE aicc_usage_event ADD COLUMN {name} {}",
-                        dimension.sql_type()
+        if version < 7 {
+            for (name, dimension) in usage_dimensions(&AiUsage::default()) {
+                transaction
+                    .execute(
+                        format!(
+                            "ALTER TABLE aicc_usage_event ADD COLUMN {name} {}",
+                            dimension.sql_type()
+                        )
+                        .as_str(),
                     )
-                    .as_str(),
-                )
-                .await?;
+                    .await?;
+            }
+        }
+        // Version 8 adds the personal voices.
+        for statement in voice::VOICE_SCHEMA
+            .split(';')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            transaction.execute(statement).await?;
         }
         let update = self.sql(
             "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
@@ -4329,6 +4342,49 @@ mod tests {
         let total = response.total.unwrap();
         assert_eq!(total.total_requests, 2);
         assert_eq!(total.dimensions, BTreeMap::from([("image_units".to_string(), 3.0)]));
+    }
+
+    #[tokio::test]
+    async fn schema_7_gains_the_voice_table_keeping_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
+        {
+            let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+            storage
+                .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
+                .await
+                .unwrap();
+            sqlx::query("DROP TABLE aicc_voice")
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE aicc_schema_meta SET schema_version=7 WHERE schema_key='aicc'")
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            storage.pool.close().await;
+        }
+        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+        let layout = |pool: &AnyPool| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
+                .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
+        let response = storage
+            .query_usage(&usage_request(UsageQueryOutputMode::Summary), 100)
+            .await
+            .unwrap();
+        assert_eq!(response.total.unwrap().total_requests, 1);
     }
 
     #[tokio::test]

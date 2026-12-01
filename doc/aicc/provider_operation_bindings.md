@@ -136,6 +136,7 @@ sn|openai-videos|video.edit|videos.create
 sn|openai-videos|video.extend|videos.create
 sn|openai-videos|video.generate|videos.create
 typesafe|typesafe-systemone|decision|systemone.evaluate
+vllm-omni|legacy-openai-audio|audio.tts|audio.speech
 zone-aicc|aicc-krpc|agent.computer_use|agent.computer_use
 zone-aicc|aicc-krpc|audio.asr|audio.asr
 zone-aicc|aicc-krpc|audio.enhance|audio.enhance

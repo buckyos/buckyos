@@ -398,6 +398,16 @@ fn encode_params(
         .canonical_request
         .exact_model()
         .ok_or_else(|| ProtocolError::invalid_request("another AICC is called by exact model"))?;
+    // A personal voice exists only on the device of this Zone it was
+    // registered on; its reference means nothing to another AICC.
+    if let AiccCall::AudioTextToSpeech(request) = &input.canonical_request {
+        if request.voice.voice_ref.is_some() {
+            return Err(ProtocolError::new(
+                ProtocolErrorKind::UnsupportedOperation,
+                "a personal voice is never sent to another AICC",
+            ));
+        }
+    }
     let mut params = input
         .canonical_request
         .to_params()

@@ -892,6 +892,44 @@
         "stability": "stable",
         "weight": 20
       }
+    },
+    {
+      "id": "qwen3-tts-12hz-1.7b-base",
+      "parameter_scale": "1.7b",
+      "api_types": [
+        "audio.tts"
+      ],
+      "logical_mounts": [
+        "audio.tts.voice_clone",
+        "audio.tts.{model}"
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "qwen_tts_voice_ref_v1",
+          "fallback": {
+            "action": "reject"
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen3-tts-12hz-0.6b-base",
+      "parameter_scale": "0.6b",
+      "api_types": [
+        "audio.tts"
+      ],
+      "logical_mounts": [
+        "audio.tts.voice_clone",
+        "audio.tts.{model}"
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "qwen_tts_voice_ref_v1",
+          "fallback": {
+            "action": "reject"
+          }
+        }
+      }
     }
   ],
   "patterns": [],

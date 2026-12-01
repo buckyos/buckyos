@@ -846,6 +846,7 @@ mod tests {
                 "bailian",
                 "sn",
                 "typesafe",
+                "vllm-omni",
                 "zone-aicc",
             ])
         );
@@ -876,7 +877,7 @@ mod tests {
             .map(|adapter| adapter.protocol_adapter_id.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(codecs.adapters().len(), adapter_ids.len());
-        assert_eq!(adapter_ids.len(), 23);
+        assert_eq!(adapter_ids.len(), 24);
         for profile in registry.profiles() {
             assert!(adapter_ids.contains(profile.default_protocol_adapter_id.as_str()));
         }
@@ -1114,7 +1115,7 @@ mod tests {
     fn metadata_source_manager_supplies_all_builtin_catalogs_to_registry() {
         let registry = registry();
         let files = load_builtin_metadata().unwrap();
-        assert_eq!(files.len(), 46);
+        assert_eq!(files.len(), 48);
         assert_eq!(
             files
                 .iter()
@@ -1127,14 +1128,14 @@ mod tests {
                 .iter()
                 .filter(|file| file.kind == CatalogKind::KnownProvider)
                 .count(),
-            14
+            15
         );
         assert_eq!(
             files
                 .iter()
                 .filter(|file| file.kind == CatalogKind::ProviderRules)
                 .count(),
-            16
+            17
         );
         assert_eq!(
             files

@@ -42,6 +42,8 @@ export const HELP = `Usage: text_to_speech <text> [output_audio] [options]
 
 Options:
   --lang <language_tag>
+  --voice-ref <vref_...>  speak with a personal voice registered with audio.voice.create;
+                          only the model and device it was registered on are used
   --gender <male|female|neutral>
   --style <bright|upbeat|informative|firm|excitable|youthful|breezy|easy_going|breathy|clear|smooth|gravelly|soft|even|mature|forward|friendly|casual|gentle|lively|knowledgeable|warm>
   --instructions <text>
@@ -51,6 +53,7 @@ Options:
 ${COMMON_OPTIONS_HELP}${DELIVERY_HELP}`;
 
 const GENDER = new Set(["male", "female", "neutral"]);
+const VOICE_REF = /^vref_[0-9a-f]{32}$/;
 const STYLE = new Set([
   "bright",
   "upbeat",
@@ -100,17 +103,27 @@ export async function run(argv: string[]): Promise<never> {
   try {
     const lang = requireString(parsed.flags, "lang");
     if (lang !== undefined) request.voice.language = lang;
+    const voiceRef = requireString(parsed.flags, "voice-ref");
+    if (voiceRef !== undefined) {
+      if (!VOICE_REF.test(voiceRef)) {
+        throw new ArgError(`--voice-ref invalid: ${voiceRef}`);
+      }
+      request.voice.voice_ref = voiceRef;
+    }
     const gender = requireString(parsed.flags, "gender");
     if (gender !== undefined) {
       if (!GENDER.has(gender)) {
         throw new ArgError(`--gender invalid: ${gender}`);
       }
-      request.voice.gender = gender;
+      if (voiceRef !== undefined) {
+        throw new ArgError("--gender cannot be combined with --voice-ref");
+      }
+      request.voice.gender = gender as typeof request.voice.gender;
     }
     const style = requireString(parsed.flags, "style");
     if (style !== undefined) {
       if (!STYLE.has(style)) throw new ArgError(`--style invalid: ${style}`);
-      request.voice.style = style;
+      request.voice.style = style as typeof request.voice.style;
     }
     const instructions = requireString(parsed.flags, "instructions");
     if (instructions !== undefined) request.voice.instructions = instructions;
@@ -135,9 +148,20 @@ export async function run(argv: string[]): Promise<never> {
   }
   let call;
   try {
+    const policy = commonPolicyOptions(parsed.common);
     call = await callAicc(runtime, {
       method: METHOD,
-      ...commonPolicyOptions(parsed.common),
+      ...policy,
+      // A personal voice decides the model: route.resolve sees it, so a
+      // usecase path resolves to the model and device it lives on.
+      ...(request.voice.voice_ref
+        ? {
+          requirements: {
+            ...(policy.requirements ?? {}),
+            canonical_fields: { "/voice": { value: request.voice } },
+          },
+        }
+        : {}),
       model: parsed.common.model ?? METHOD,
       request,
     });

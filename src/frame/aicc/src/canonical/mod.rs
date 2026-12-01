@@ -15,6 +15,15 @@ pub(crate) enum CanonicalFieldConverter {
     GlmTtsVoiceV1,
     MinimaxTtsVoiceV1,
     DoubaoTtsVoiceV1,
+    /// A personal voice on a Qwen3-TTS Base model (vLLM-Omni speech API).
+    QwenTtsVoiceRefV1,
+}
+
+impl CanonicalFieldConverter {
+    /// The `/voice` converter of a model that speaks with registered voices.
+    pub(crate) fn speaks_personal_voices(self) -> bool {
+        matches!(self, Self::QwenTtsVoiceRefV1)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,6 +107,10 @@ pub(crate) fn resolve_canonical_field(
     requirement: &CanonicalFieldRequirement,
 ) -> ResolvedCanonicalField {
     let Some(mapping) = mapping else {
+        // A model that does not map the field cannot speak with a personal voice.
+        if names_personal_voice(requirement) {
+            return unsupported();
+        }
         return ResolvedCanonicalField {
             quality: CanonicalMatchQuality::Default,
             resolution: None,
@@ -108,10 +121,18 @@ pub(crate) fn resolve_canonical_field(
     if converted.quality != CanonicalMatchQuality::Unsupported {
         return converted;
     }
-    if requirement.strict {
+    // A personal voice is the speaker itself: no fallback value stands in.
+    if requirement.strict || names_personal_voice(requirement) {
         return unsupported();
     }
     apply_fallback(&mapping.converter, &mapping.fallback)
+}
+
+fn names_personal_voice(requirement: &CanonicalFieldRequirement) -> bool {
+    requirement
+        .value
+        .get("voice_ref")
+        .is_some_and(|value| !value.is_null())
 }
 
 pub(crate) fn resolve_missing_canonical_field(
@@ -144,6 +165,7 @@ fn convert_canonical_field(
         CanonicalFieldConverter::GlmTtsVoiceV1 => resolve_glm_voice(requirement),
         CanonicalFieldConverter::MinimaxTtsVoiceV1 => resolve_minimax_voice(requirement),
         CanonicalFieldConverter::DoubaoTtsVoiceV1 => resolve_doubao_voice(requirement),
+        CanonicalFieldConverter::QwenTtsVoiceRefV1 => resolve_qwen_voice_ref(requirement),
     }
 }
 
@@ -570,8 +592,64 @@ fn combine_voice_instructions(requested: &VoiceSpec) -> Option<String> {
     }
 }
 
+/// A request for one of the Provider's preset voices. A personal voice
+/// (`voice_ref`) is never approximated by a preset one.
 fn parse_voice_spec(requirement: &CanonicalFieldRequirement) -> Option<VoiceSpec> {
-    serde_json::from_value(requirement.value.clone()).ok()
+    serde_json::from_value::<VoiceSpec>(requirement.value.clone())
+        .ok()
+        .filter(|voice| voice.voice_ref.is_none())
+}
+
+/// The languages a Qwen3-TTS model speaks, by the names its API takes.
+const QWEN_TTS_LANGUAGES: &[(&str, &str)] = &[
+    ("zh", "Chinese"),
+    ("en", "English"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("de", "German"),
+    ("fr", "French"),
+    ("ru", "Russian"),
+    ("pt", "Portuguese"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+];
+
+/// The Qwen3-TTS name of a BCP 47 language tag, such as `Japanese` for `ja-JP`.
+pub(crate) fn qwen_tts_language(tag: &str) -> Option<&'static str> {
+    let primary = tag.split(['-', '_']).next()?.to_ascii_lowercase();
+    let primary = match primary.as_str() {
+        "cmn" | "yue" => "zh",
+        "jpn" => "ja",
+        "eng" => "en",
+        other => other,
+    };
+    QWEN_TTS_LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == primary)
+        .map(|(_, name)| *name)
+}
+
+/// The registered voice is the speaker; only the language is chosen per
+/// request. A Base model takes no style or instructions.
+fn resolve_qwen_voice_ref(requirement: &CanonicalFieldRequirement) -> ResolvedCanonicalField {
+    let Ok(requested) = serde_json::from_value::<VoiceSpec>(requirement.value.clone()) else {
+        return unsupported();
+    };
+    if requested.voice_ref.is_none()
+        || requested.gender.is_some()
+        || requested.style.is_some()
+        || requested.instructions.is_some()
+    {
+        return unsupported();
+    }
+    let mut options = BTreeMap::new();
+    if let Some(language) = &requested.language {
+        let Some(name) = qwen_tts_language(language) else {
+            return unsupported();
+        };
+        options.insert("language".to_owned(), json!(name));
+    }
+    resolved_with_options(CanonicalMatchQuality::Exact, requirement.value.clone(), options)
 }
 
 fn resolved(quality: CanonicalMatchQuality, value: Value) -> ResolvedCanonicalField {
@@ -604,6 +682,65 @@ fn unsupported() -> ResolvedCanonicalField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_personal_voice_is_never_approximated_by_a_preset_voice() {
+        let voice_ref = "vref_0123456789abcdef0123456789abcdef";
+        let personal = CanonicalFieldRequirement::new(json!({"voice_ref": voice_ref, "language": "ja-JP"}));
+        for converter in [
+            CanonicalFieldConverter::OpenaiTtsVoiceV1,
+            CanonicalFieldConverter::OpenaiTtsVoiceV2,
+            CanonicalFieldConverter::GeminiTtsVoiceV1,
+            CanonicalFieldConverter::GlmTtsVoiceV1,
+            CanonicalFieldConverter::MinimaxTtsVoiceV1,
+            CanonicalFieldConverter::DoubaoTtsVoiceV1,
+        ] {
+            // Not even through a fallback default value.
+            let mapping = CanonicalFieldMapping {
+                converter,
+                fallback: CanonicalFallback::Default { value: json!({}) },
+            };
+            assert_eq!(
+                resolve_canonical_field(Some(&mapping), &personal).quality,
+                CanonicalMatchQuality::Unsupported,
+                "{converter:?}"
+            );
+        }
+        assert_eq!(
+            resolve_canonical_field(None, &personal).quality,
+            CanonicalMatchQuality::Unsupported
+        );
+        let qwen = CanonicalFieldMapping::required(CanonicalFieldConverter::QwenTtsVoiceRefV1);
+        let resolved = resolve_canonical_field(Some(&qwen), &personal);
+        assert_eq!(resolved.quality, CanonicalMatchQuality::Exact);
+        assert_eq!(
+            resolved.resolution.unwrap().provider_options,
+            BTreeMap::from([("language".to_owned(), json!("Japanese"))])
+        );
+        // A Qwen Base model has no preset voice, no style control and no Thai.
+        for value in [
+            json!({}),
+            json!({"language": "en-US"}),
+            json!({"voice_ref": voice_ref, "style": "warm"}),
+            json!({"voice_ref": voice_ref, "instructions": "slowly"}),
+            json!({"voice_ref": voice_ref, "language": "th-TH"}),
+        ] {
+            assert_eq!(
+                resolve_canonical_field(Some(&qwen), &CanonicalFieldRequirement::new(value.clone()))
+                    .quality,
+                CanonicalMatchQuality::Unsupported,
+                "{value}"
+            );
+        }
+        assert!(resolve_canonical_field(
+            Some(&qwen),
+            &CanonicalFieldRequirement::new(json!({"voice_ref": voice_ref}))
+        )
+        .resolution
+        .unwrap()
+        .provider_options
+        .is_empty());
+    }
 
     #[test]
     fn named_resolvers_cover_exact_default_and_strict_results() {

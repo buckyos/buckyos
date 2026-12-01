@@ -2988,6 +2988,7 @@ mod tests {
                 "bailian",
                 "sn",
                 "typesafe",
+                "vllm-omni",
                 "zone-aicc",
             ])
         );

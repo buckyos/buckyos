@@ -81,6 +81,12 @@
     },
     {
       "kind": "known_provider",
+      "id": "vllm-omni",
+      "content_obj_id": "cfgcontent:c095498be04ffa05db9ab1f718b3598e6f31fe61f1ef062d14bc531f13c4087e",
+      "iat": 1796092555
+    },
+    {
+      "kind": "known_provider",
       "id": "zone-aicc",
       "content_obj_id": "cfgcontent:95ee8021687090b16d7ad174c960b76796cbbdb2fdc72b753021e0a8f00c427c",
       "iat": 1795974861
@@ -166,8 +172,8 @@
     {
       "kind": "model_driver",
       "id": "qwen",
-      "content_obj_id": "cfgcontent:d186a203bdfeb3407f9e0a2632742f3ad76222493a9bb8c9135c7c9c4c0de524",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:06bae175fe43099a192d2f9f2de2cf4ffbb766651e787841d5ac60fbe96301f0",
+      "iat": 1796092688
     },
     {
       "kind": "model_driver",
@@ -342,6 +348,12 @@
       "id": "typesafe",
       "content_obj_id": "cfgcontent:253016ea2096b360746ef3d4e1ec88a26b78cd6e97142ec95758187f7849d764",
       "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "vllm-omni",
+      "content_obj_id": "cfgcontent:309b29f18f5b84a875bd808e202f638e79aefd214c51d022a4c29aef41a33f92",
+      "iat": 1796092555
     },
     {
       "kind": "provider_rules",

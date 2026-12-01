@@ -1,0 +1,35 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "catalog_id": "vllm-omni",
+  "providers": [
+    {
+      "provider_profile_id": "vllm-omni",
+      "display_name": "vLLM-Omni speech (self-hosted)",
+      "base_url": "http://127.0.0.1:8091/v1",
+      "protocol_adapter_id": "legacy-openai-audio",
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "vllm-omni",
+      "credential": { "kind": "bearer" },
+      "connection": {
+        "region": { "mode": "unsupported" },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "unsupported" }
+      },
+      "ui_hints": {
+        "base_url_template": "http://{host}:8091/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": true,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": { "mode": "unsupported" },
+          "workspace": { "mode": "unsupported" },
+          "account": { "mode": "unsupported" }
+        }
+      }
+    }
+  ]
+}

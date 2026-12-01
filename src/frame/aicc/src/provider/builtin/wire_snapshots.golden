@@ -2734,6 +2734,8 @@ openrouter|qwen/qwen3-embedding-8b|embedding.text|request	2291bde1004e3053bfdc8a
 openrouter|qwen/qwen3-max|llm|history	43b5af2d26b54ea81f8ee3cb3b15a04d42b8bbc2c934d1bc2b2d77e258f790c2
 openrouter|qwen/qwen3-max|llm|request	30f85bdf122a716fc0c244aa3ae09f57fde242799a21d0ed6b99e8187d42dad9
 openrouter|qwen/qwen3-max|llm|stream	f5dfbeae3c4fce587809d3734268bc795e11108557e70eed830a065d5f5b59a3
+openrouter|qwen/qwen3-tts-12hz-0.6b-base|audio.tts|request	31208df9536b339b3874b007456f0f9aed8f05c5828c74770331841ce6c1dab7
+openrouter|qwen/qwen3-tts-12hz-1.7b-base|audio.tts|request	31208df9536b339b3874b007456f0f9aed8f05c5828c74770331841ce6c1dab7
 openrouter|qwen/qwen3.5-122b-a10b|llm|history	1313fdf3bb8a6526d806d52997f6947ae7619c7145b517bd9d81f8cbfa20aa4f
 openrouter|qwen/qwen3.5-122b-a10b|llm|request	47c49e90cd56dca330e06a18287772502bcbbf93d84117a77f09f0a08b2bea79
 openrouter|qwen/qwen3.5-122b-a10b|llm|stream	d3cd192b35bd973a7e77d84629d3809823dc4e70cc533640836d50bad2209ee1
@@ -3425,6 +3427,8 @@ sn|voxtral-small-24b-2507|llm|history	d83f39642f1ff6981457858cd1186f4d6e67044680
 sn|voxtral-small-24b-2507|llm|request	5603ddecd343373ce19a313f072531d0c7fb63abc0e70ba24135d9c2b1c01360
 sn|voxtral-small-24b-2507|llm|stream	9a9acb6b86c1365512e3b70dda423443a26323a92eab873e64df2d2275830950
 typesafe|jev-1.13.0|decision|request	72d65a4e86c0a3a68bbb1ce17cce75e65798c4cccb97fe3415caff94ea29d5cf
+vllm-omni|Qwen/Qwen3-TTS-12Hz-0.6B-Base|audio.tts|request	b48a6bd0b379d2f2eae95ffbe7a4fa3d3754d824676fea2e53f5228e44ad9ebe
+vllm-omni|Qwen/Qwen3-TTS-12Hz-1.7B-Base|audio.tts|request	0136a2db683b59738ea6a1612d27fff266c16e64274d9cc5a1d185ce5ba606f8
 zone-aicc|bytedance-main/ui-tars-1.5-7b|agent.computer_use|request	e380971bd6b6d8ea96ca028b45176bc2fec74c7d23607b6b087863de1746388c
 zone-aicc|bytedance-main/ui-tars-1.5-7b|llm|decode:krpc	d55832afb6e91d453ec7c1a8bfcd524d0dcb6f02d72806d8b1d91f63b63c8929
 zone-aicc|bytedance-main/ui-tars-1.5-7b|llm|history	eea82e77f6dc0d1067f640e9676283791c61f3fa21d70ae69a8322f6826082e7

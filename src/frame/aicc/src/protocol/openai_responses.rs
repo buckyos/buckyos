@@ -1205,7 +1205,7 @@ fn apply_translation_options(
     Ok(())
 }
 
-fn require_parameter_subset(
+pub(super) fn require_parameter_subset(
     parameters: &BTreeMap<String, Value>,
     allowed: &[&str],
     operation: &str,
@@ -1815,7 +1815,7 @@ fn response_failure(value: &Value) -> ProtocolError {
     )
 }
 
-fn provider_model_id(call: &CodecCall<'_>) -> ProtocolResultValue<String> {
+pub(super) fn provider_model_id(call: &CodecCall<'_>) -> ProtocolResultValue<String> {
     required_parameter(&call.input.resolved_parameters, "provider_model_id")
 }
 
@@ -1839,7 +1839,7 @@ fn required_string(value: &Value, name: &str, label: &str) -> ProtocolResultValu
         .ok_or_else(|| ProtocolError::invalid_response(format!("{label} is missing `{name}`")))
 }
 
-fn insert_optional(body: &mut Map<String, Value>, name: &str, value: Option<Value>) {
+pub(super) fn insert_optional(body: &mut Map<String, Value>, name: &str, value: Option<Value>) {
     if let Some(value) = value {
         body.insert(name.to_string(), value);
     }
@@ -1847,7 +1847,7 @@ fn insert_optional(body: &mut Map<String, Value>, name: &str, value: Option<Valu
 
 /// `{base}/{path}`: a Provider's base carries its full path prefix, such as
 /// `https://api.openai.com/v1` or `https://api.deepseek.com`.
-fn endpoint(base_url: &str, path: &str) -> ProtocolResultValue<String> {
+pub(super) fn endpoint(base_url: &str, path: &str) -> ProtocolResultValue<String> {
     let mut url = Url::parse(base_url)
         .map_err(|_| ProtocolError::invalid_configuration("OpenAI base URL is invalid"))?;
     let base_path = url.path().trim_end_matches('/').to_owned();
@@ -1867,7 +1867,7 @@ fn json_request(
     finish_request(&mut request, call.context)
 }
 
-fn finish_request(
+pub(super) fn finish_request(
     request: &mut HttpRequest,
     context: &CodecContext,
 ) -> ProtocolResultValue<HttpRequest> {
@@ -1879,7 +1879,7 @@ fn finish_request(
     )
 }
 
-fn ensure_success(response: &HttpResponse) -> ProtocolResultValue<()> {
+pub(super) fn ensure_success(response: &HttpResponse) -> ProtocolResultValue<()> {
     if response.status.is_success() {
         return Ok(());
     }
@@ -1891,7 +1891,7 @@ fn ensure_success(response: &HttpResponse) -> ProtocolResultValue<()> {
     ))
 }
 
-fn openai_http_error(
+pub(super) fn openai_http_error(
     status: StatusCode,
     body: &[u8],
     request_id: &str,
@@ -2624,7 +2624,7 @@ fn encode_audio_speech(
     json_request(call, Method::POST, "audio/speech", Value::Object(body))
 }
 
-fn decode_audio_speech(response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
+pub(super) fn decode_audio_speech(response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
     if response.body.is_empty() {
         return Err(ProtocolError::invalid_response(
             "OpenAI speech response is empty",
@@ -2726,7 +2726,7 @@ fn encode_audio_transcription(
     multipart_request(call, Method::POST, "audio/transcriptions", body)
 }
 
-fn default_audio_input_file_name(mime: &str) -> &'static str {
+pub(super) fn default_audio_input_file_name(mime: &str) -> &'static str {
     match mime.split(';').next().unwrap_or(mime).trim() {
         "audio/mpeg" | "audio/mp3" => "audio-input.mp3",
         "audio/wav" | "audio/x-wav" | "audio/wave" => "audio-input.wav",
@@ -2845,7 +2845,7 @@ fn value_string(value: &Value) -> String {
     }
 }
 
-fn audio_format(media_type: &str) -> ProtocolResultValue<&'static str> {
+pub(super) fn audio_format(media_type: &str) -> ProtocolResultValue<&'static str> {
     match media_type {
         "audio/mpeg" => Ok("mp3"),
         "audio/opus" => Ok("opus"),

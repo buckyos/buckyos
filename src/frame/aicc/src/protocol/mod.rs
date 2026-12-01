@@ -18,6 +18,7 @@ mod gemini;
 mod gemini_generate_content;
 mod glm_video;
 mod minimax_media;
+mod openai_audio_ecosystem;
 mod openai_chat_completions;
 mod openai_responses;
 pub(crate) mod openrouter_decisions;
@@ -103,6 +104,10 @@ pub(crate) use openai_responses::{
     OPENAI_AUDIO_SPEECH_OPERATION_ID,
     OPENAI_AUDIO_TRANSCRIPTIONS_OPERATION_ID, OPENAI_EMBEDDINGS_OPERATION_ID, OPENAI_RESPONSES_ADAPTER_ID,
     OPENAI_RESPONSES_OPERATION_ID,
+};
+pub(crate) use openai_audio_ecosystem::{
+    decode_voice_create, decode_voice_delete, encode_voice_create, encode_voice_delete,
+    legacy_openai_audio_adapter, VoiceUpload, LEGACY_OPENAI_AUDIO_ADAPTER_ID,
 };
 pub(crate) use openrouter_media::{OPENROUTER_IMAGES_OPERATION_ID, OPENROUTER_MUSIC_OPERATION_ID};
 pub(crate) use provider_state::{

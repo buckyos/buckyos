@@ -195,3 +195,24 @@ claude = ""
 - `0` 无失败
 - `1` 有失败
 - `2` 无失败但有 partial
+
+## 个人音色 DV
+
+`personal_voice_dv.ts` 按阶段在真实 Zone 上验收 `audio.voice.*` 和带 `voice_ref` 的 `audio.tts`（`notepads/aicc-audio-tts-personal-voice-todo.md`）。先在本机起两个 `src/tools/qwen3_tts_server`（设备 A 8091、设备 B 8092，各用自己的 API Key 和 voices 目录），然后：
+
+```bash
+export VOICE_DV_DIR=/path/to/out VOICE_DV_KEY_A=... VOICE_DV_KEY_B=...
+export VOICE_DV_REFERENCE=reference.wav VOICE_DV_REFERENCE_TEXT='逐字稿'
+R="deno run -A --unsafely-ignore-certificate-errors personal_voice_dv.ts"
+$R providers   # 两台设备加为 vllm-omni 的 local_inference 实例
+$R compat      # 预置音色照常；voice_id、未签发的引用被拒
+$R register    # 录音作为 Zone 对象上传，在设备 A 注册
+# 可在这里 uv run src/start.py --skip-update 并重启设备 A（设备 A 要先于 AICC 起来，否则库存为空，需 provider.refresh_models）
+$R speak       # 英、日两句；按用途路径和精确模型；别的 Provider、style、不支持的语言被拒
+# 停掉设备 A
+$R isolate     # 用途路径和精确模型都失败；之后核对设备 B 的日志和 gemini 用量没有增加
+$R peer        # 另一个用户（没有就用 devtest 的 sudo 建 voicedvpeer）不能用、不能删、列不到
+$R delete      # 删除；同一幂等键重放、用途路径都失败；再删一次不会恢复
+```
+
+Rust typed API 的同一检查：`src/kernel/buckyos-api/tests/aicc_voice_dv.rs`（ignored，用法见文件头）。

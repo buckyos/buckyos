@@ -1115,6 +1115,18 @@ pub(crate) enum TaskRequestView {
 /// (`input_digest`) and the engine's own `body_fingerprint` keep agreeing.
 pub(crate) fn task_request_view(input: Value, fingerprint: &str) -> TaskRequestView {
     let bytes = serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(usize::MAX);
+    // Narration for a personal voice stays out of the shared task record.
+    if input
+        .pointer("/voice/voice_ref")
+        .is_some_and(|value| !value.is_null())
+    {
+        let mut withheld = input;
+        if let Some(text) = withheld.get_mut("text") {
+            let chars = text.as_str().map(|text| text.chars().count()).unwrap_or(0);
+            *text = Value::String(format!("<{chars} characters withheld>"));
+        }
+        return TaskRequestView::Summary(task_request_summary(&withheld, bytes, fingerprint));
+    }
     if bytes <= MAX_TASK_REQUEST_INLINE_BYTES {
         return TaskRequestView::Inline(input);
     }
@@ -4048,6 +4060,34 @@ pub(crate) mod tests {
             call: Mutex::new(Some(call)),
             reasons: Mutex::new(Vec::new()),
         }))
+    }
+
+    #[test]
+    fn narration_for_a_personal_voice_is_not_stored_in_the_task() {
+        let body = json!({
+            "exact_model": "qwen3-tts@local",
+            "text": "ろうそくを吹き消すと、みんなが拍手しました。",
+            "voice": {"voice_ref": "vref_0123456789abcdef0123456789abcdef", "language": "ja-JP"}
+        });
+        let fingerprint = canonical_body_fingerprint(&body).unwrap();
+        let TaskRequestView::Summary(summary) = task_request_view(body.clone(), &fingerprint) else {
+            panic!("a personal-voice request is summarized");
+        };
+        let stored = summary.to_string();
+        assert!(!stored.contains("ろうそく"), "{stored}");
+        assert_eq!(summary["params"]["text"], json!("<22 characters withheld>"));
+        assert_eq!(summary["fingerprint"], json!(fingerprint));
+        // Deterministic, so the TaskMgr replay digest still matches.
+        assert_eq!(
+            task_request_view(body.clone(), &fingerprint),
+            TaskRequestView::Summary(summary)
+        );
+        let preset = json!({"exact_model": "tts@cloud", "text": "hello", "voice": {"language": "en"}});
+        let fingerprint = canonical_body_fingerprint(&preset).unwrap();
+        assert_eq!(
+            task_request_view(preset.clone(), &fingerprint),
+            TaskRequestView::Inline(preset)
+        );
     }
 
     fn large_canonical_body(exact_model: &str) -> Value {

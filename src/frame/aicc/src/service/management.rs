@@ -48,6 +48,35 @@ impl AiccHandler for AiccService {
         })
     }
 
+    async fn handle_audio_voice_create(
+        &self,
+        request: buckyos_api::AudioVoiceCreateRequest,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AudioVoiceCreateResponse, RPCErrors> {
+        let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        self.voice_port()?.voice_create(&caller, request).await
+    }
+
+    async fn handle_audio_voice_list(
+        &self,
+        _request: buckyos_api::AudioVoiceListRequest,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AudioVoiceListResponse, RPCErrors> {
+        let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        self.voice_port()?.voice_list(&caller).await
+    }
+
+    async fn handle_audio_voice_delete(
+        &self,
+        request: buckyos_api::AudioVoiceDeleteRequest,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AudioVoiceDeleteResponse, RPCErrors> {
+        let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        self.voice_port()?
+            .voice_delete(&caller, &request.voice_ref)
+            .await
+    }
+
     async fn handle_route_resolve(
         &self,
         request: RouteResolveRequest,
@@ -1095,5 +1124,16 @@ fn filter_models_value(models: &mut Value, access: &crate::policy::Access) {
                 });
             }
         }
+    }
+}
+
+impl AiccService {
+    fn voice_port(&self) -> Result<&Arc<dyn InferencePort>, RPCErrors> {
+        self.inference.as_ref().ok_or_else(|| {
+            inference_error(
+                AiccErrorCode::InternalError,
+                "inference runtime is unavailable",
+            )
+        })
     }
 }
