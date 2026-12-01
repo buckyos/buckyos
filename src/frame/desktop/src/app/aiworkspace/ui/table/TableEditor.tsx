@@ -19,7 +19,7 @@ import { placeRow, rowOrderOp } from './rowOrder'
 import { insertRecordOp, missingRecordFields } from './insert'
 import { randomId } from '../../api/ids'
 import type { ReadOk } from '../../api/session'
-import type { CellPayload, CommitOutcome, EntityEnvelope, RowOrder, FilterNode, Json, KeyedContent, QueryRow, SortSpec, TableSourceContent } from '../../api/types'
+import type { CellPayload, CommitOutcome, EntityEnvelope, RowOrder, FilterNode, Json, KeyedContent, Operation, QueryRow, SortSpec, TableSourceContent } from '../../api/types'
 import type { SubmitOptions } from '../../state/store'
 import type { CapturedAnchor } from '../../anchors/registry'
 import { useEntity, useLoad, useReadOnlyReason, useStore, useUserState, useVersion, type AnnotationMark } from '../../state/hooks'
@@ -50,6 +50,8 @@ export type CellRead = ReadOk<KeyedContent<CellPayload>>
 type SourceRead = ReadOk<TableSourceContent>
 /** "Show the first N rows" of a table view (PRD §4.3, §6 Q9). */
 const DEFAULT_ROW_LIMIT = 100
+/** What a resting canvas table hands to its editor to write once the editor holds the lock. */
+const WRITE_INTENTS: ReadonlySet<TableIntent['action']> = new Set(['insertRow', 'insertColumn', 'deleteRows', 'deleteColumns'])
 
 export interface TableEditorBodyProps {
   /** The table-view Block, or the table's synthetic view (`sourceMode`). */
@@ -233,10 +235,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       .then((result) => { if (result.status === 'conflict') store.versions.bump([`e:${cellId}`]) })
   }
 
-  /** "Copy as table" (表格数据导入 TODO §4.1): the shown columns, every row of the view's filter and order (≤ 20 000),
-   * or the selected rows. The clipboard item is written at once (the click's user activation) with its data still being read. */
-  const copyRows = (only: ReadonlySet<string> | null) => {
-    const shown = columns.map((column) => column.field)
+  /** "Copy as table" (表格数据导入 TODO §4.1): the shown columns (or the given ones), every row of the view's filter and
+   * order (≤ 20 000), or the selected rows. The clipboard item is written at once (the click's user activation) with its data still being read. */
+  const copyRows = (only: ReadonlySet<string> | null, fieldIds?: readonly string[]) => {
+    const shown = columns.map((column) => column.field).filter((field) => !fieldIds || fieldIds.includes(field.field_id))
     const data = only
       ? Promise.resolve(rows.rows.filter((row) => row && only.has(row.record_id))).then((picked) => ({ ...tableClipboard(shown, picked), count: picked.length, total: picked.length }))
       : pager.fetchAll(COPY_LIMIT).then(({ rows: all, total }) => ({ ...tableClipboard(shown, all), count: all.length, total }))
@@ -259,12 +261,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const toggleAll = (on: boolean) => setSelection(on ? new Set(rows.rows.filter(Boolean).map((row) => row.record_id)) : new Set())
   const deleteSelected = async () => {
     if (!selection || selection.size === 0) return
-    const picked = rows.rows.filter((row) => row && selection.has(row.record_id))
-    const outcome = await store.submit({
-      editId: `records:${sourceId}:${randomId().slice(0, 6)}`, label: t('aiworkspace.table.selection.deleteEdit', { count: picked.length }),
-      operations: [{ op: 'table.delete_records', source_id: sourceId, records: picked.map((row) => ({ record_id: row.record_id, expect: { rev: row.rev } })) }],
-    })
-    if (outcome.status === 'accepted' || outcome.status === 'saved_locally') setSelection(null)
+    const outcome = await deleteRecords([...selection])
+    if (outcome && accepted(outcome)) setSelection(null)
   }
 
   const setRowLimit = (limit: number | null) => store.submit({
@@ -365,6 +363,38 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       if (result.status === 'conflict') store.versions.bump([`e:${cellId}`])
     }
   }
+  /** Records deleted in one commit (the grid asked first); on a resting canvas table the editor takes over to do it. */
+  const deleteRecords = async (ids: string[]) => {
+    if (interactiveStatic) { activeBlock({ action: 'deleteRows', ids }); return }
+    if (!canDelete || !ids.length) return
+    const records = await Promise.all(ids.map(async (id) => {
+      const row = rows.rows.find((r) => r?.record_id === id) ?? (await store.session.read<QueryRow>(sourceId, { kind: 'table_record', record_id: id })).content
+      return { record_id: id, expect: { rev: row.rev } }
+    }))
+    const outcome = await store.submit({
+      editId: `records:${sourceId}:${randomId().slice(0, 6)}`, label: t('aiworkspace.table.selection.deleteEdit', { count: records.length }),
+      operations: [{ op: 'table.delete_records', source_id: sourceId, records }],
+    })
+    if (accepted(outcome)) setSelection((current) => current && new Set([...current].filter((id) => !ids.includes(id))))
+    return outcome
+  }
+  /** Fields deleted from the table in one commit; this view's own column list drops them in the same commit. */
+  const deleteFields = async (ids: string[]) => {
+    if (interactiveStatic) { activeBlock({ action: 'deleteColumns', ids }); return }
+    const doomed = fields?.filter((field) => ids.includes(field.field_id)) ?? []
+    if (!canChangeFields || !doomed.length) return
+    // the view's list first: undo runs the inverses backwards, and a view may only list live fields
+    const operations: Operation[] = []
+    const listed = payload.fields
+    if (!sourceMode && canEditView && listed?.some((entry) => ids.includes(entry.field_id))) {
+      operations.push({ op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'fields', value: listed.filter((entry) => !ids.includes(entry.field_id)) as unknown as Json, expect: { rev: cell.content.key_revs.fields ?? 0 } }] })
+    }
+    for (const field of doomed) operations.push({ op: 'table.delete_field', source_id: sourceId, field_id: field.field_id, expect: { rev: field.def_rev } })
+    const label = doomed.length === 1 ? t('aiworkspace.data.field.deleteEdit', { name: doomed[0].name }) : t('aiworkspace.table.grid.deleteColumnsEdit', { count: doomed.length })
+    const outcome = await store.submit({ editId: `schema:${sourceId}:${randomId().slice(0, 6)}`, label, operations })
+    if (outcome.status === 'conflict') store.versions.bump([`e:${cellId}`, `e:${sourceId}`])
+    return outcome
+  }
   const readyIntent = fields && (!readOnly || (!intent?.table && intent?.value !== 'add')) ? intent : undefined
   if (readyIntent?.table && readyIntent.seq !== intentSeen) {
     const task = readyIntent.table
@@ -374,8 +404,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     }
     if (task.action === 'openRecord' && task.recordId) setRecord({ kind: 'edit', recordId: task.recordId })
   }
-  const addByIntent = useEffectEvent(async (task: TableIntent) => {
+  const writeByIntent = useEffectEvent(async (task: TableIntent) => {
     if (task.action === 'insertColumn') await insertColumn(task.fieldId, task.side)
+    else if (task.action === 'deleteRows') await deleteRecords(task.ids ?? [])
+    else if (task.action === 'deleteColumns') await deleteFields(task.ids ?? [])
     else await insertRow(task.recordId, task.side, task.rowIndex)
   })
   const consumed = useRef(0)
@@ -386,7 +418,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     const task = readyIntent.value === 'add' ? { action: 'insertRow' as const } : readyIntent.table
     if (task?.rowIndex !== undefined) pager.ensure(task.rowIndex)
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deliver the pending canvas click once the editor holds its lock
-    if (task?.action === 'insertColumn' || task?.action === 'insertRow') void addByIntent(task).catch((e) => store.notify('error', String(e)))
+    if (task && WRITE_INTENTS.has(task.action)) void writeByIntent(task).catch((e) => store.notify('error', String(e)))
   }, [readyIntent, intentKey, pager, store])
   // ---- the title row's tools: in the near toolbar on a free canvas, drawn here elsewhere
   const togglePanel = (next: Panel) => setPanel(panel === next ? 'none' : next)
@@ -634,7 +666,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onMoveRow={allowMove ? moveRow : undefined} sorted={sorted} limited={limited}
           rowHeights={appearance.rowHeights} showHeader={appearance.showHeader} canRenameField={(!compact || interactiveStatic) && canChangeFields}
           onResizeRow={(canEditView || sourceMode) ? (id, px) => { void saveAppearance({}, { id, px }).catch((e) => store.notify('error', String(e))) } : undefined}
-          onExitGrid={leave} focusRequest={focusRequest} />
+          onExitGrid={leave} focusRequest={focusRequest} titleFieldId={source.data.content.payload.title_field_id}
+          onDeleteRows={canDelete || (staticWrite && caps.includes('delete')) ? deleteRecords : undefined} onDeleteColumns={canChangeFields ? deleteFields : undefined}
+          onHideColumns={(!compact || interactiveStatic) && columnsReason === null ? (ids) => saveColumns(entries.map((entry) => (ids.includes(entry.field.field_id) ? { ...entry, shown: false } : entry))) : undefined}
+          onSortColumn={compact ? undefined : (fieldId, direction) => setSessionView({ filter: sessionView.filter, sorts: [{ field_id: fieldId, direction }] })}
+          onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)} />
       )}
       {!compact && !rows.error && !pending && rows.done && rows.total === 0 && <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>{canAppend ? t('aiworkspace.table.emptyAdd') : t('aiworkspace.table.empty')}</div>}
       {selection ? (

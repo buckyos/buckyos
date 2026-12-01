@@ -107,6 +107,7 @@ Helper 接受逻辑模型，一次完成路由与推理。目前冻结三个 Hel
 | 图像分割 | `vision.segment` | `VisionSegmentRequest` -> `VisionSegmentResponse` |
 | TTS | `audio.tts` | `AudioTextToSpeechRequest` -> `AudioTextToSpeechResponse` |
 | ASR | `audio.asr` | `AudioSpeechRecognitionRequest` -> `AudioSpeechRecognitionResponse` |
+| 音乐描述 | `audio.caption` | `AudioCaptionRequest` -> `AudioCaptionResponse` |
 | 音乐生成 | `audio.music` | `AudioMusicRequest` -> `AudioMusicResponse` |
 | 音频增强 | `audio.enhance` | `AudioEnhanceRequest` -> `AudioEnhanceResponse` |
 | 视频生成 | `video.generate` | `VideoGenerateRequest` -> `VideoGenerateResponse` |

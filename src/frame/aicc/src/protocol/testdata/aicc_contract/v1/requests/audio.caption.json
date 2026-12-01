@@ -1,0 +1,24 @@
+{
+  "method": "audio.caption",
+  "params": {
+    "aicc_contract_version": 1,
+    "audio": {
+      "data_base64": "ZG93bmxvYWRlZA==",
+      "kind": "base64",
+      "mime": "audio/mpeg"
+    },
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "language": "zh-CN",
+    "return_segments": true,
+    "time_range": {
+      "end_seconds": 50.0,
+      "start_seconds": 30.0
+    }
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

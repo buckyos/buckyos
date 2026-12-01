@@ -205,6 +205,12 @@ impl AiccHandler for AiccService {
         AudioSpeechRecognition
     );
     typed_inference_handler!(
+        handle_audio_caption,
+        AudioCaptionRequest,
+        AudioCaptionResponse,
+        AudioCaption
+    );
+    typed_inference_handler!(
         handle_audio_music,
         AudioMusicRequest,
         AudioMusicResponse,

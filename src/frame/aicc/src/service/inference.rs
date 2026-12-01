@@ -836,7 +836,10 @@ impl RuntimeInferencePort {
                     .with_audio_format(parts.audio_sample_rate, parts.audio_channels),
             );
         }
-        Ok(())
+        // `audio.caption` analyzes an explicit range of the source; checking
+        // it needs the audio's length, which is known only from here on.
+        crate::protocol::audio_caption::settle_time_range(&mut call.input, &call.context)
+            .map_err(|reason| inference_error(AiccErrorCode::InvalidRequest, reason))
     }
 }
 

@@ -112,9 +112,10 @@ struct StandardChatCompletionsDialect;
 
 impl OpenAiChatCompletionsDialect for StandardChatCompletionsDialect {}
 
-/// Chat Completions as OpenAI documents it. Besides chat, it can transcribe
-/// through an `input_audio` message part; that binding is only selected
-/// explicitly.
+/// Chat Completions as OpenAI documents it. Besides chat, it takes audio in an
+/// `input_audio` message part: it transcribes (a binding only selected
+/// explicitly, `audio/transcriptions` being the usual one) and describes music
+/// (`audio.caption`, see `audio_caption.rs`).
 pub(crate) fn openai_chat_completions_adapter() -> (AdapterDescriptor, CodecRegistration) {
     let dialect: Arc<dyn OpenAiChatCompletionsDialect> = Arc::new(StandardChatCompletionsDialect);
     let mut descriptor = openai_chat_completions_operation_descriptor();
@@ -122,6 +123,10 @@ pub(crate) fn openai_chat_completions_adapter() -> (AdapterDescriptor, CodecRegi
         OperationBinding::new(ApiType::AudioSpeechRecognition, [ExecutionMode::Immediate])
             .explicit_only(),
     );
+    descriptor.bindings.push(OperationBinding::new(
+        ApiType::AudioCaption,
+        [ExecutionMode::Immediate],
+    ));
     let codec = |api_type| {
         OpenAiChatCompletionsCodec::with_dialect_api_type_and_descriptor(
             Arc::clone(&dialect),
@@ -143,6 +148,10 @@ pub(crate) fn openai_chat_completions_adapter() -> (AdapterDescriptor, CodecRegi
                 Arc::new(ChatAudioTranscriptionCodec {
                     inner: Arc::new(llm_codec.clone()),
                     error_codec,
+                    descriptor: descriptor.clone(),
+                }),
+                Arc::new(super::audio_caption::ChatAudioCaptionCodec {
+                    inner: Arc::new(llm_codec.clone()),
                     descriptor: descriptor.clone(),
                 }),
                 Arc::new(llm_codec),
@@ -1063,7 +1072,7 @@ fn decode_tool_call(value: &Value) -> ProtocolResultValue<AiContent> {
     })
 }
 
-fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
+pub(super) fn decode_usage(value: Option<&Value>) -> ProtocolResultValue<Option<AiUsage>> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -1174,14 +1183,16 @@ fn decode_error_response(response: HttpResponse) -> ProtocolError {
         .as_ref()
         .and_then(|value| value.pointer("/error/type"))
         .and_then(Value::as_str);
+    // OpenAI sends `"code": null` for most request errors; that is no code.
     let provider_code = parsed
         .as_ref()
         .and_then(|value| value.pointer("/error/code"))
-        .and_then(|value| {
+        .filter(|value| !value.is_null())
+        .map(|value| {
             value
                 .as_str()
                 .map(str::to_string)
-                .or_else(|| Some(value.to_string()))
+                .unwrap_or_else(|| value.to_string())
         });
     let provider_message = parsed
         .as_ref()
@@ -2028,12 +2039,15 @@ mod tests {
         assert_eq!(descriptor.base_adapter_id, None);
         assert_eq!(descriptor.operations.len(), 1);
         let operation = &descriptor.operations[OPENAI_CHAT_COMPLETIONS_OPERATION_ID];
-        assert_eq!(operation.bindings.len(), 4);
+        assert_eq!(operation.bindings.len(), 5);
         assert_eq!(
             operation.bindings[3].api_type,
             ApiType::AudioSpeechRecognition
         );
         assert_eq!(operation.bindings[3].default_priority, 0);
+        // The only Chat Completions binding of audio.caption: the default.
+        assert_eq!(operation.bindings[4].api_type, ApiType::AudioCaption);
+        assert_eq!(operation.bindings[4].default_priority, 1);
         assert_eq!(operation.bindings[0].api_type, ApiType::Llm);
         assert_eq!(
             operation.bindings[0].execution_modes,
@@ -2474,6 +2488,22 @@ mod tests {
         assert!(error.message.contains("rate_limit"));
         assert_eq!(error.request_id.as_deref(), Some("request-rate"));
         assert_eq!(error.retry_after, Some(Duration::from_secs(3)));
+
+        // A null code is no code: the error type labels the message.
+        let response = ProtocolContractHarness::default()
+            .response(
+                StatusCode::BAD_REQUEST,
+                &[],
+                Bytes::from_static(
+                    br#"{"error":{"message":"audio is too long","type":"invalid_request_error","param":null,"code":null}}"#,
+                ),
+                "request-null-code",
+                UNIX_EPOCH,
+            )
+            .unwrap();
+        let error = codec().decode(response).await.unwrap_err();
+        assert_eq!(error.provider_code, None);
+        assert_eq!(error.message, "OpenAI invalid_request_error: audio is too long");
     }
 
     #[tokio::test]

@@ -797,6 +797,7 @@ Credit 再按价目表条目（优先）或 `credit_rates` 折算，见 [aicc_us
 | `vision.ocr` / `vision.caption` / `vision.detect` / `vision.segment` | 同名 api_type | 对应 `vision.*` | sync 或 async |
 | `audio.tts` | `audio.tts` | `audio.tts` | sync 或 async |
 | `audio.asr` | `audio.asr` | `audio.asr` | sync 或 async |
+| `audio.caption` | `audio.caption` | `audio.caption` | sync |
 | `audio.music` / `audio.enhance` | `audio.music` / `audio.enhance` | 同 api_type | async 或 sync |
 | `video.generate` / `video.edit` | 同名 api_type | 对应 `video.*` | async |
 | `video.extend` / `video.upscale` | `video.extend` / `video.upscale` | 同 api_type | async |
@@ -1668,6 +1669,65 @@ Response（`audio.voice.list` 的每一项相同）：
 `audio.voice.list` 不带参数，只列出调用者自己的可用音色。
 
 `audio.voice.delete` Request 为 `{"voice_ref": "vref_..."}`，Response 为 `{"voice_ref", "deleted": true, "device_cleared"}`。引用立即失效且永不再签发；设备上的特征和注册时上传的录音副本随后删除，`device_cleared = false` 表示设备暂时连不上、AICC 会继续重试。用户自己保存的源文件不受影响。其他用户拿到引用也无法使用或删除，回答与“引用不存在”相同。
+
+### 10.6 `audio.caption`
+
+描述一首音乐或其中一段的听感，供素材库和剪辑时间轴使用：默认返回简短总述；剪辑器同时请求带起止时间的分段，用来找到“鼓点开始加密”“铜管进入，气势展开”这类变化。候选语义沿用 `vision.caption`，能力归入 `audio`。来源与验收见 `notepads/aicc-audio-caption-todo.md`。
+
+Request：
+
+```json
+{
+  "exact_model": "futga-7b@local",
+  "audio": {"kind": "url", "url": "https://example.com/track.wav"},
+  "time_range": {"start_seconds": 30, "end_seconds": 50},
+  "style": "short",
+  "language": "zh-CN",
+  "return_segments": true
+}
+```
+
+| 字段 | 约定 |
+|---|---|
+| `audio` | 必填，与 `audio.asr` 相同的 `ResourceRef`。 |
+| `time_range` | 省略时分析整份输入。指定时只分析源音频上的半开区间 `[start_seconds, end_seconds)`：两端有限，`0 ≤ start < end ≤ 源时长`。AICC 读得出时长的格式（WAV、MP3）才能指定；结束点超出源时长 0.1 秒以内视为到结尾，再多按请求错误处理。 |
+| `style` | `short`（默认，一两句写最显著的听感）或 `dense`（展开配器、音色、节奏、力度和段内变化）。两种都可请求分段。 |
+| `language` | BCP 47 标签，如 `zh-CN`，适用于总述和所有段落，纯器乐也一样。省略时用后端默认语言。 |
+| `n` | 正整数，默认 1。同一范围的候选数；每个候选各带总述和所请求的段落。 |
+| `return_segments` | 默认 `false`，成功响应省略 `segments`。`true` 时每个候选至少一段。 |
+
+调用方不写 prompt：AICC 给后端固定的描述任务（最显著的听感及造成它的声音，优先写能听出的乐器与音色、节奏与力度、前后变化；分段时按明显的音乐变化划分，每段一句可独立阅读的描述）。逐拍时间、精确 BPM 和剪辑建议不属于返回字段。
+
+Response：
+
+```json
+{
+  "task_id": "task-001",
+  "status": "succeeded",
+  "captions": [
+    {
+      "text": "低音弦乐反复铺底，鼓点逐渐加密，随后铜管和重鼓齐入，气氛从紧张转为恢宏。",
+      "segments": [
+        {"start_seconds": 30, "end_seconds": 42, "text": "低音弦乐反复，鼓点由疏到密。"},
+        {"start_seconds": 42, "end_seconds": 50, "text": "铜管和重鼓齐入，声音更厚，气势展开。"}
+      ]
+    }
+  ]
+}
+```
+
+- `captions[i].text` 总是描述整个请求范围；纯文本消费端读 `captions[0].text`。
+- 段界以输入资源开头为零点（不是 `time_range` 的开头），按时间排序，连续覆盖请求范围，每段长度为正。模型判断全段听感稳定时返回一段。段界是音乐变化的大致位置，剪辑器用它选段，再对齐实际鼓点。
+- 请求分段而模型只给总述、段界倒序、越界或单位不明（例如看起来是百分比）时，返回 `provider_error`，不从总述补造一段：补造的一段会让剪辑器误以为整段听感稳定。
+
+实现（Chat Completions 客户端，`protocol/audio_caption.rs`）：
+
+1. 音频物化后，AICC 读出源时长，把省略的 `time_range` 补成整份音频，并检查范围；之后所有协议客户端看到的都是显式范围。
+2. 范围不是整份音频时，AICC 自己从 WAV（按采样）或 MP3（按帧，起点最多早一帧）切出这一段再发送，模型只听到这一段，时间轴由 AICC 掌握。
+3. 音频放在 `input_audio` 消息块，固定任务放在文本块；`style`、`language` 和分段要求写成提示词里的 `Length:`、`Language:`、`Segments:` 行。分段时带 `response_format`（json_schema，名为 `audio_caption`），要求 `{"text", "segments": [{"start_seconds", "end_seconds", "text"}]}`，时间是相对于所发音频开头的秒数；`n > 1` 时带 `n`，每个 choice 是一个候选。
+4. 解码时校验顺序、范围、覆盖和非空描述：两端和相邻段界在容差（所发音频时长的 2%，0.5–2 秒）内对齐到端点和前一段的结尾，超出容差报错；最后只叠加一次源偏移。
+
+能执行它的模型在 Model Driver 的 `api_types` 里写 `audio.caption`，Provider 规则把它绑定到 `chat.completions.create`（`openai-chat-completions` 客户端）。当前预装目录里没有这样的模型；本地后端通过本机目录覆盖（`etc/aicc/driver_metadata/local/`）添加。
 
 ## 11. Video API
 

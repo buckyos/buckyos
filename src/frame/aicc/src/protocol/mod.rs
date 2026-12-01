@@ -1,5 +1,6 @@
 mod adapter;
 pub(crate) mod aicc_krpc;
+pub(crate) mod audio_caption;
 mod auth;
 mod binding;
 #[cfg(test)]

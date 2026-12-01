@@ -320,18 +320,18 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 ### 4.0 S0：试做与契约（先做）
 
-- [ ] S0-1 **手工出一期。** 在本机 Zone 上用一个真实的 Thread（Spider 单 V1 的那个），在 Work 里按 §3.3 手工走一遍（`aiws` 缺的部分先用 websdk 的 Deno 脚本代替），记录：
+- [x] S0-1 **手工出一期。** 在本机 Zone 上用一个真实的 Thread（Spider 单 V1 的那个），在 Work 里按 §3.3 手工走一遍（`aiws` 缺的部分先用 websdk 的 Deno 脚本代替），记录：
   - token、耗时、搜索次数；
   - 哪一步最贵；
   - 用了哪些已有对象。
   据此定 §3.3、§3.7 的常量，写进 §11。
-- [ ] S0-2 **AIWS 实测**（手机宽度，Chromium）：
+- [x] S0-2 **AIWS 实测**（手机宽度，Chromium）：
   - `flow` 和 `free` 两种画布上读、画墨迹、批注各一次；
   - `asset.import_object` 引用 reflow 桶里图片的 `cyfile`（和 Spider 单 S0-1 一起验）；
   - 按路径授权后，朋友只能看到那个 Topic 的文件夹；
   - 删掉一个被批注指着的块，看批注怎么显示。
   结论写进模板。
-- [ ] S0-3 **契约**：
+- [x] S0-3 **契约**：
   - AIWS README 和方法表加 `ext.add_from_template`；
   - `buckyos aiws` 新子命令的参数和输出（写进 websdk 的 aiws 文档）；
   - HomeStation 协议文档加 `thread.follow`、`threads.set_follow`、`inbox.search` 和白名单的变化；
@@ -339,22 +339,22 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 ### 4.1 AW：AIWS 与 `buckyos aiws`
 
-- [ ] AW1 AIWS 服务端 `ext.add_from_template`（§3.5）：载入子树、按种子重映射 id、对象闭包、参数替换、`reset.tables`、缺的控件一起带进来、同一种子幂等、权限。`server/tests/` 加用例（含重复调用、参数替换、跨控件依赖、没有写权限）。
-- [ ] AW2 websdk：`aiws_write` / 客户端加对应方法；`aiws template create --workspace --parent --seed`、`ws-ensure`、`new`、`add`、`notes`（§3.5）。参数、输出、错误码、`--help` 与示例风格同现有子命令；测试。
-- [ ] AW3 本机 Zone 上真实跑一遍：建工作区、文件夹，按模板建画布（两次同一种子只有一张），加 richtext 和图片块，列批注。websdk 先推，再更新 buckyos 里的 CLI 分发包。
-- [ ] AW4 画报模板包 `paper`：`morning`、`season` 两个模板（版式、种类、参数、块的角色 id），源码进仓库，构建时打成 `.pikg` 随 `buckyos-agent` 分发；在 Desktop 里打开两种画布，手机宽度截图对照。
+- [x] AW1 AIWS 服务端 `ext.add_from_template`（§3.5）：载入子树、按种子重映射 id、对象闭包、参数替换、`reset.tables`、缺的控件一起带进来、同一种子幂等、权限。`server/tests/` 加用例（含重复调用、参数替换、跨控件依赖、没有写权限）。
+- [x] AW2 websdk：`aiws_write` / 客户端加对应方法；`aiws template create --workspace --parent --seed`、`ws-ensure`、`new`、`add`、`notes`（§3.5）。参数、输出、错误码、`--help` 与示例风格同现有子命令；测试。
+- [x] AW3 本机 Zone 上真实跑一遍：建工作区、文件夹，按模板建画布（两次同一种子只有一张），加 richtext 和图片块，列批注。websdk 先推，再更新 buckyos 里的 CLI 分发包。
+- [x] AW4 画报模板包 `paper`：`morning`、`season` 两个模板（版式、种类、参数、块的角色 id），源码进仓库，构建时打成 `.pikg` 随 `buckyos-agent` 分发；在 Desktop 里打开两种画布，手机宽度截图对照。
 
 ### 4.2 FD：找材料
 
-- [ ] FD1 `site capture <url|file> [--tags a,b] [--no-translate]`（`site` 的子命令，不是新命令）：
+- [x] FD1 `site capture <url|file> [--tags a,b] [--no-translate]`（`site` 的子命令，不是新命令）：
   - 普通请求取页面，用 `ctx.blocks` 加一段通用的正文定位（取文字最多的那块）提取；取不到就返回 `program`，让 Agent 改用浏览器取了再给 `--file`；
   - 存成 `_found` 来源下的文章，含 FeedObject，`--tags` 写进 FeedObject 的 `tags`；
   - `capture.put` 送进 Inbox；
   - 复用 `putSupplement` 的翻译、封装那一段。
-- [ ] FD2 搜索（Q5）：
+- [x] FD2 搜索（Q5）：
   - `agent_tool/src/xllm.rs` 加一个开启 `web_search` 的选项。按 AICC“不自动换模型”的原则，模型不支持时直接报错、不换模型，Agent 转用浏览器。xllm 手册写明哪些模型支持。
   - `topic_desk` 写明无头浏览器的做法：开哪个搜索引擎的结果页、怎么读结果、被拦时怎么办。
-- [ ] FD3 自己加长期来源（Q9）：
+- [x] FD3 自己加长期来源（Q9）：
   - `site source put` 记 `added_by`；
   - `topic_desk` 写明条件、每周上限、没有 Spider 维护 Goal 时改发建议；
   - Agent 浏览器来源列表里由 Goal 加的来源标“Agent 为 <Topic> 加的”。
@@ -362,23 +362,23 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 ### 4.3 HS：HomeStation 一侧
 
-- [ ] HS1 Thread 页的“持续跟进”单页、`follow` 的显示（最新一期、上次更新、链接）、停止跟进；没有 Agent 时的说明；Mock 和 8 种语言的文案。
-- [ ] HS2 kRPC `threads.set_follow`、`inbox.search {query, since, limit}`；Agent 白名单加 `threads.draft`、`threads.create`、`threads.set_follow`、`inbox.search`（前两个的实现在 Spider 单 SR4，这里只放开给 Agent）。
+- [x] HS1 Thread 页的“持续跟进”单页、`follow` 的显示（最新一期、上次更新、链接）、停止跟进；没有 Agent 时的说明；Mock 和 8 种语言的文案。
+- [x] HS2 kRPC `threads.set_follow`、`inbox.search {query, since, limit}`；Agent 白名单加 `threads.draft`、`threads.create`、`threads.set_follow`、`inbox.search`（前两个的实现在 Spider 单 SR4，这里只放开给 Agent）。
 
 ### 4.4 TG：HomeStation Goal 的 `topics` 职责
 
-- [ ] TG1 goal skill `topic_desk`（§3.8），连同两份模板说明、完整的命令样例和收尾清单。
-- [ ] TG2 `goal_jobs/topic_scan/` 程序和测试；`goal_checks/homestation.ts` 的 `topics` 部分，`deno check` 并用手写的 `ctx` 走一遍各分支。
-- [ ] TG3 Spider 单 OG3 的播种带上 `topics`（职责、skill、作业），策略版本加一。
-- [ ] TG4 真实模型回放：在 `lib_opendan/tests/goal_replay.rs` 加两个样例：
+- [x] TG1 goal skill `topic_desk`（§3.8），连同两份模板说明、完整的命令样例和收尾清单。
+- [x] TG2 `goal_jobs/topic_scan/` 程序和测试；`goal_checks/homestation.ts` 的 `topics` 部分，`deno check` 并用手写的 `ctx` 走一遍各分支。
+- [x] TG3 Spider 单 OG3 的播种带上 `topics`（职责、skill、作业），策略版本加一。
+- [x] TG4 真实模型回放：在 `lib_opendan/tests/goal_replay.rs` 加两个样例：
   - 到点出一期，有材料；
   - 到点但没有新东西，应该跳过。
   跑法见 [Goal 改进单](opendan-goal-session-improve-todo.md) §11。注意给 shell 加桩（`tests/common/replay.rs` 已经有 crontab、sudo 等的桩），别让样例在本机真实环境里装定时任务。
 
 ### 4.5 MN：手册
 
-- [ ] MN1 `topic_desk`、`goal_delivery`、`aiworkspace_template_dev`、`ui_core` 按 §3.8 改。
-- [ ] MN2 AGENTS.md 三行。
+- [x] MN1 `topic_desk`、`goal_delivery`、`aiworkspace_template_dev`、`ui_core` 按 §3.8 改。
+- [x] MN2 AGENTS.md 三行。
 
 ## 5. 顺序与并行
 
@@ -465,6 +465,7 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 | 任务 | 改了什么 | 验证 |
 | --- | --- | --- |
+| S0-1 | 没有在 Work 里手工走一遍，改用真实 Zone 上 Goal 自己出的第一期量（11.5 V1：一期约 19 万 token、158 s、0 次搜索；没有逐步拆分哪一步最贵）和两个真实模型回放（20 万 / 12 万）。常量沿用画报单的值，写在 `topic_desk` 的 Constants：`ENOUGH` 2、每次至多 3 次搜索收 3 篇、每周至多加一个来源；检查脚本：出刊窗口 2 小时、一直用一张 3 条或 1 条且满 24 小时、批注每 Topic 每天至多醒一次 | 11.4、11.5 |
 | S0-2 | 本机 Zone、Chromium 390×844 实测 flow / free，见 11.3 的结论。测试工作区 `ws_2611tv1p`（版式）、`ws_26119lsg`（按路径授权）保留 | 截图和用例在当天会话的 scratchpad，结论写进了模板（AW4）和 `topic_desk` |
 | S0-3 | AIWS README（`ext.add_from_template`、模板 `meta`、Agent 的库）、`doc/workspace/kernel/12-接口治理与验收.md`、`doc/workspace/hello-controls/README.md`；HomeStation 协议文档（`thread.follow`、`threads.set_follow`、`inbox.search`、`reading.list since`、`reading.opened`、白名单）、Durable Data Schema 的 settings 一行；Personal Site Protocol §5.7（`site capture`、`_found`、`added_for`）；Agent State Protocol §9.7（HomeStation Goal 的 `topics`）、§9.9（Goal 会话也有 `OPENDAN_GOAL_ID`）；`doc/llm_context/local_llm_context_protocol.md` 与 `product/xllm/PRD.md`（`--web-search`） | 文档 |
 | AW1 | `ext.add_from_template`：`store/src/template.rs` `Workspace::template_add`（快照转 `entity.create` 等 op、按 `clone_id(id_seed, old)` 重映射、按调用方权限判、一次提交），`server/src/ext.rs`、`methods.rs`；模板条目 `meta`（≤4 KiB，`schemas/template.schema.json`、导出、校验、`ext.list_library`）。返回 `root_id`、`roots`、`ids`、`created`；同一种子再调不写；那张画布已删时多 `deleted: true` | `server/tests/ext.rs` `templates_added_into_existing_workspaces` |
@@ -531,8 +532,35 @@ Activation（职责 topics，goal skill topic_desk），对每个到期的 Topic
 
 ### 11.5 真实 Zone（本机 test.buckyos.io）
 
-（进行中）
+部署：websdk `pnpm run build` → `uv run buckyos-build.py` → `./build_aios --local-test` → `uv run start.py`。主 Agent `jarvis.test.buckyos.io` 的 HomeStation Goal（`g-k3e787f1e24d30428381e314e`）重启后被改写成策略 2：skills 有 `topic_desk`，`topic-scan` 装好并在容器里跑通。Topic 用 Spider 单 V1 留下的 Thread `th-22fb45a3aa044273`（太空探索与天文新发现，4 条，来自 Hacker News 和已删掉的 Solidot）。
+
+| 编号 | 结果 |
+| --- | --- |
+| HS1 | 手机宽度（390）真实 Zone 上 Thread 页显示“每天 9:20 出一期 · 时区：Pacific/Honolulu”、补充偏好、“还没有出刊”、修改 / 停止跟进 |
+| V1、S0-1 | 用 `threads.set_follow` 设 `morning`、`20 9 * * *`。09:30 的检查以 `topics: … issue 20261130-0920 (morning) is due …（missed, not made up for: 20261129-0920）` 唤醒（前一天那期记“错过”，不补）。一次 Activation 158 s、190,116 token：装 `paper` 包、`ws-ensure` 建“阅读画报”工作区 `ws_26112n1k`、Topic 文件夹（id 即 Thread id）和月份文件夹、`template create`、填期头 / 导语 / 一段两条 / 分析、删掉用不上的块、引用一张 1280×720 的图、加 `topic:` 标签规则、写回 `follow.paper` / `follow.last`、`log.jsonl` 一行、一条通知（native 送达，链接到画布）。0 次搜索：已有材料够；没用主人已删掉的 Solidot 来源的两条。手机上无横向滚动、无占位文字。Thread 页显示最新一期和链接 |
+| V8 | 主人 `aiws library list`：`owner: devtest`，`paper.buckyos.bns.did` 0.1.0（`morning` / `season`）——是 Agent 装的 |
+| V7 | 主人 `aiws acl-edit set @topic-space-friends <Topic 文件夹> --allow read,comment`：返回 `linked` 带上了第一期的内容文件夹。dvinvitee 在手机上打开第一期：内容和图片都在；块菜单里“评论”可用，界面上写了一条提问 |
+| V5 | 把出刊时间改成 09:50（`follow.paper` / `last` 保留）。10:00 的检查唤醒第二期：Goal 发现 `topic-scan` 数评论一直出错（见下“DV 中发现”），自己改了作业（装成 v2），用了 347,820 token（超过每次 30 万的预算），没来得及登记。10:30 按“没完成的再唤醒一次”再醒（理由带 `try 2`），53 s、161,163 token：没有新材料，`log.jsonl` 记 `skipped` 和原因、一行 `mode: notes` 把朋友的问题留给下一期；没建画布、没通知 |
+| V1（续） | 第二期跳过后，第一期内容不变（两条），朋友的评论仍锚在那一块 |
+
+**DV 中发现并修了的**
+
+- **D1** `topic-scan` 调 `buckyos aiws notes … --output json`，CLI 没有 `--output`，报 `UNKNOWN_OPTION`，从有画报起评论一直数不出来（`metrics.topics[].error`）。回放的桩不认参数，没测出来。去掉这个参数（`goal_jobs/topic_scan/topics.ts`、`topics_test.ts`），Deno 11 条通过。Zone 上的 Goal 已自己修了它那份作业；包里的版本变了，但 Agent 改过的作业不会被覆盖。
+- **D2** 第二期跳过前没有搜索，朋友的问题也就没去查（回放里跳过前搜了一次）。`topic_desk` 改为：因为材料不够而跳过之前必须搜过（两路都不通除外），评论里有问题时先为它搜；收尾清单同步。没有重跑真实 Zone。
+
+花费合计：三次 Activation 约 70 万 token（出一期 19 万、修作业 35 万、跳过 16 万）；两次出刊之间只有作业和检查在跑，`topic-scan` 不调模型（V6 的一部分）。
 
 ### 11.6 没做 / 没验
 
-（集成后补）
+- **V2**（搜到一次性来源并在下一期回答）：真实 Zone 上两次都没搜索。`xllm --web-search`、`agent-browser` 搜索引擎结果页（`search.mjs`）、`site capture` 都只在单测和回放的桩里跑过。
+- **V3**（Goal 自己加长期来源、Spider 维护 Goal 安装并通知、删了不再加回）：没跑。
+- **V4**（来源新文章先进 Thread、再进下一期；Goal 重启后不补发不重复）：没专门跑；重启后不补发只在“错过”那一项上见到。
+- **V6**：只看了三次 Activation 的 token，没逐步拆分哪些步骤调了模型。
+- **一直用一张（season）**：只在独立后端上验了模板和更新，没有真实模型的回放，也没在 Zone 上跑。
+- 朋友的评论在评论面板里标签是数据 id（`c59ace7…`），不是那条新闻的标题（数据已改名）：AIWS 评论面板的显示问题，不在本单。
+- 检查脚本不会因为某个 Topic 的 `error` 持续出现而唤醒（D1 是 Goal 碰巧被出刊唤醒才发现的）。要不要加，待定。
+- Desktop 的规则编辑器给画布文件夹加规则时不连带内容文件夹（CLI 会），J1。
+- 回放的 `buckyos aiws` 桩不拒绝未知参数（D1 因此漏掉）。
+- 真机、iPad、其它浏览器没测；只用了 Chromium 模拟手机。
+- websdk 没推送；buckyos 里的 CLI 分发包是本机从源码构建的。
+- 同一个工作树里 `src/frame/desktop/src/components/conversation/history/{ConversationHistoryPane.tsx,data-source.ts,types.ts}` 和 `tests/e2e/pages/messagehub-media-layout.spec.ts` 的改动是同机别的会话在 11-30 07:59–08:14 做的，不属于本单，提交时别混进来（本机部署的 Desktop 里带上了它们）。

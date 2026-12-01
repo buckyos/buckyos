@@ -2730,6 +2730,55 @@ fn deepseek_flash_vision_apis_are_explicitly_routable() {
 }
 
 #[test]
+fn audio_caption_resolves_only_to_models_that_declare_it() {
+    use buckyos_api::ApiType;
+    // Only a speech recognizer: describing music has no candidate.
+    let mut asr = crate::model::llm_tests::inventory(
+        "deepseek",
+        "deepseek-v4.1-flash",
+        "deepseek-flash",
+        "asr-main",
+        &[],
+    );
+    asr.models[0].api_types = vec![ApiType::AudioSpeechRecognition];
+    asr.models[0].logical_mounts = vec!["audio.asr".into()];
+    let registry = builtin_tree(&[asr.clone()]);
+    assert!(registry
+        .resolve_candidates("audio.caption", ApiType::AudioCaption)
+        .unwrap()
+        .candidates
+        .is_empty());
+    assert_eq!(
+        registry
+            .resolve_candidates("audio.asr", ApiType::AudioSpeechRecognition)
+            .unwrap()
+            .candidates
+            .len(),
+        1
+    );
+
+    let mut caption = crate::model::llm_tests::inventory(
+        "deepseek",
+        "deepseek-v4.1-flash",
+        "deepseek-flash",
+        "caption-main",
+        &[],
+    );
+    caption.models[0].api_types = vec![ApiType::AudioCaption];
+    caption.models[0].logical_mounts = vec!["audio.caption".into()];
+    let registry = builtin_tree(&[asr, caption]);
+    let candidates = registry
+        .resolve_candidates("audio.caption", ApiType::AudioCaption)
+        .unwrap()
+        .candidates;
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].model.exact_model.as_str(),
+        "deepseek-flash@caption-main"
+    );
+}
+
+#[test]
 fn media_family_preferences_remain_static_and_cannot_be_bypassed_by_auto_mounts() {
     let empty = builtin_tree(&[]);
     let directory = model_directory_json(&empty);
@@ -3389,8 +3438,8 @@ async fn z4_contract_v1_requests_are_accepted_by_this_aicc() {
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         methods.push(method);
     }
-    assert_eq!(methods.len(), 19);
-    assert_eq!(inference.calls.lock().await.len(), 19);
+    assert_eq!(methods.len(), 20);
+    assert_eq!(inference.calls.lock().await.len(), 20);
 }
 
 /// Answers like an upstream AICC and records who called it.

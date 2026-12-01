@@ -231,7 +231,7 @@ fn the_default_tree_lists_the_usecases_and_the_fallback_llm_edge() {
     let registry =
         assemble_registry(&crate::model::llm_tests::builtin_catalog(), &[], None).unwrap();
     let usecases = registry.usecases();
-    assert_eq!(usecases.len(), 30);
+    assert_eq!(usecases.len(), 31);
     assert_eq!(usecases[0], "decision");
     assert!(registry.is_usecase(AICC_FALLBACK_LLM));
     assert!(!registry.is_usecase("llm") && !registry.is_usecase("image.txt2img.flux"));

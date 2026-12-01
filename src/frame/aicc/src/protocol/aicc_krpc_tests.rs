@@ -109,6 +109,12 @@ fn sample_request(api_type: ApiType) -> AiccCall {
         }
         ApiType::AudioTextToSpeech => json!({"text": "hello", "voice": {"language": "en"}}),
         ApiType::AudioSpeechRecognition => json!({"audio": audio_url()}),
+        ApiType::AudioCaption => json!({
+            "audio": audio_url(),
+            "time_range": {"start_seconds": 30, "end_seconds": 50},
+            "language": "zh-CN",
+            "return_segments": true
+        }),
         ApiType::AudioMusic => json!({"prompt": "calm piano"}),
         ApiType::AudioEnhance => json!({"audio": audio_url(), "task": "denoise"}),
         ApiType::AgentComputerUse => json!({
@@ -250,6 +256,10 @@ fn sample_result(api_type: ApiType) -> Value {
         ApiType::VisionSegment => json!({}),
         ApiType::AudioTextToSpeech | ApiType::AudioMusic => json!({"audio": named_image()}),
         ApiType::AudioSpeechRecognition => json!({"text": "hello"}),
+        ApiType::AudioCaption => json!({"captions": [{"text": "Strings, then brass.", "segments": [
+            {"start_seconds": 30, "end_seconds": 42, "text": "Strings repeat."},
+            {"start_seconds": 42, "end_seconds": 50, "text": "Brass enters."}
+        ]}]}),
         ApiType::AudioEnhance => json!({"audio": named_image()}),
         ApiType::AgentComputerUse => json!({"actions": []}),
         other => panic!("{other:?} is not an immediate method"),

@@ -4,6 +4,8 @@
 
 import type { CapturedAnchor } from '../../anchors/registry'
 import type { FieldDef, FilterNode, Json, Operation, QueryRow, SortSpec } from '../../api/types'
+import type { WorkspaceStore } from '../../state/store'
+import type { TablePager } from '../tablePager'
 import { UNSET, editText, emptyInput, formatValue, operatorsFor, parseInput, type Input, type ValueDef } from '../values'
 
 export type TableLayout = 'grid' | 'cards'
@@ -44,6 +46,16 @@ export function recordTitle(titleField: FieldDef | undefined, row: QueryRow | un
 }
 
 /** What commenting on one cell anchors to. */
+/** One value written (or cleared with `UNSET`) from the grid; the loaded row shows it once the service accepts it. */
+export async function writeCell(store: WorkspaceStore, pager: TablePager, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
+  const outcome = await store.submit({
+    editId: cellEditId(sourceId, recordId, field.field_id), label: `${field.name} · ${recordId}`, mine: input === UNSET ? null : input, hasMine: true,
+    operations: [writeOperation(sourceId, field, recordId, input, baseRev)],
+  })
+  if (outcome.status === 'accepted') pager.patchLocal(recordId, field.field_id, input === UNSET ? undefined : input, outcome.seq)
+  return outcome.status === 'accepted' || outcome.status === 'saved_locally'
+}
+
 export function cellAnchor(sourceId: string, field: FieldDef, row: QueryRow): CapturedAnchor {
   const label = `${field.name} · ${row.record_id}`
   const exact = Array.from(formatValue(field, row.values[field.field_id])).slice(0, 200).join('')

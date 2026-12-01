@@ -54,6 +54,7 @@
     {"path": "vision.segment", "api_type": "vision.segment", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "vision"},
     {"path": "audio.tts", "api_type": "audio.tts", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "audio"},
     {"path": "audio.asr", "api_type": "audio.asr", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "audio"},
+    {"path": "audio.caption", "api_type": "audio.caption", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "audio"},
     {"path": "audio.music", "api_type": "audio.music", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "quality_first", "tier": "audio"},
     {"path": "audio.enhance", "api_type": "audio.enhance", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "quality_first", "tier": "audio"},
     {"path": "video.generate", "api_type": "video.generate", "usecase": true, "mount_mode": "manual", "scheduler_profile": "quality_first", "tier": "video"},

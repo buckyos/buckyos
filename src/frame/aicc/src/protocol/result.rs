@@ -110,6 +110,14 @@ impl ProtocolOutput {
             ApiType::AudioSpeechRecognition => {
                 validate!(buckyos_api::AudioSpeechRecognitionResponse)
             }
+            ApiType::AudioCaption => {
+                validate!(buckyos_api::AudioCaptionResponse)?;
+                super::audio_caption::check_captions(&self.value).map_err(|reason| {
+                    ProtocolError::invalid_response(format!(
+                        "canonical output does not match audio.caption response: {reason}"
+                    ))
+                })
+            }
             ApiType::AudioMusic => validate!(buckyos_api::AudioMusicResponse),
             ApiType::AudioEnhance => validate!(buckyos_api::AudioEnhanceResponse),
             ApiType::VideoGenerate => validate!(buckyos_api::VideoGenerateResponse),

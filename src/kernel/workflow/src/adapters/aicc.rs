@@ -205,6 +205,13 @@ pub fn aicc_method_schemas() -> Vec<AiccMethodSchema> {
             "Transcribe speech.",
         ),
         (
+            AUDIO_CAPTION,
+            Some(Capability::Audio),
+            None,
+            true,
+            "Describe music, optionally per segment.",
+        ),
+        (
             AUDIO_MUSIC,
             Some(Capability::Audio),
             None,
@@ -332,7 +339,7 @@ fn canonical_input_schema(method: &str) -> Value {
         VISION_CAPTION | VISION_DETECT => &["exact_model", "image"],
         VISION_SEGMENT => &["exact_model", "image", "prompt"],
         AUDIO_TTS => &["exact_model", "text", "voice"],
-        AUDIO_ASR => &["exact_model", "audio"],
+        AUDIO_ASR | AUDIO_CAPTION => &["exact_model", "audio"],
         AUDIO_MUSIC => &["exact_model", "prompt"],
         AUDIO_ENHANCE => &["exact_model", "audio", "task"],
         VIDEO_GENERATE => &["exact_model"],
@@ -728,13 +735,14 @@ mod tests {
     #[test]
     fn exposes_only_canonical_core_and_cancel_methods() {
         let schemas = aicc_method_schemas();
-        assert_eq!(schemas.len(), 28);
+        assert_eq!(schemas.len(), 29);
         assert!(schemas
             .iter()
             .all(|schema| ai_methods::is_aicc_core_method(schema.method)
                 || schema.method == ai_methods::CANCEL));
         assert!(aicc_method_schema(ai_methods::CHAT_COMPLETIONS_CREATE).is_some());
         assert!(aicc_method_schema(ai_methods::IMAGES_GENERATE).is_some());
+        assert!(aicc_method_schema(ai_methods::AUDIO_CAPTION).is_some());
         assert!(aicc_method_schema("llm.chat").is_none());
         assert!(aicc_method_schema("image.txt2image").is_none());
         assert!(aicc_method_schema(ai_methods::SERVICE_RELOAD_SETTINGS).is_none());

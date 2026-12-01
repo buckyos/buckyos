@@ -1004,6 +1004,7 @@ fn canonical_option_keys(call: &AiccCall) -> Result<&'static [&'static str], Cal
         AiccCall::AudioSpeechRecognition(_) => {
             &["language", "timestamps", "diarization", "output_formats"]
         }
+        AiccCall::AudioCaption(_) => &["time_range", "style", "language", "n", "return_segments"],
         AiccCall::AudioMusic(_) => &[
             "duration_seconds",
             "instrumental",
@@ -1047,6 +1048,7 @@ fn api_type_name(api_type: ApiType) -> &'static str {
         ApiType::VisionSegment => "vision.segment",
         ApiType::AudioTextToSpeech => "audio.tts",
         ApiType::AudioSpeechRecognition => "audio.asr",
+        ApiType::AudioCaption => "audio.caption",
         ApiType::AudioMusic => "audio.music",
         ApiType::AudioEnhance => "audio.enhance",
         ApiType::VideoGenerate => "video.generate",

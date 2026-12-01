@@ -75,16 +75,17 @@ function useBeside(ref: RefObject<HTMLDivElement | null>, anchor: AnchorRect, si
 
 /** Outside presses and Esc close it (the press that opened it is over before these listen). */
 function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void) {
-  useEffect(() => {
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose() }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
-    // the press that opened it is over before these listen
-    const timer = window.setTimeout(() => {
-      window.addEventListener('pointerdown', onDown, true)
-      window.addEventListener('keydown', onKey, true)
-    }, 0)
+  // armed once per panel, Esc before the first paint: re-arming on every new `onClose` or a late arming loses an Esc
+  const close = useRef(onClose)
+  useLayoutEffect(() => { close.current = onClose })
+  useLayoutEffect(() => {
+    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) close.current() }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    window.addEventListener('keydown', onKey, true)
+    // the press that opened it is over before this listens
+    const timer = window.setTimeout(() => window.addEventListener('pointerdown', onDown, true), 0)
     return () => { window.clearTimeout(timer); window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [ref, onClose])
+  }, [ref])
 }
 
 /** A data control's or an editor's details, forms and menus in the framework's panel: beside the anchor on a computer, the

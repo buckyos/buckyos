@@ -69,6 +69,7 @@ use buckyos_api::{
     VideoEditRequest, VideoEditResponse, VideoExtendRequest, VideoExtendResponse,
     VideoGenerateHelperRequest, VideoGenerateRequest, VideoGenerateResponse, VideoUpscaleRequest,
     VideoUpscaleResponse, VisionCaptionRequest, VisionCaptionResponse, VisionDetectRequest,
+    AudioCaptionRequest, AudioCaptionResponse,
     VisionDetectResponse, VisionOcrRequest, VisionOcrResponse, VisionSegmentRequest,
     VisionSegmentResponse, AICC_COMPUTE_TASK_SCHEMA_ID,
 };

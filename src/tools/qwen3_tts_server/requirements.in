@@ -1,0 +1,18 @@
+# Top-level dependencies. requirements.txt is the full pinned lock generated from
+# this file (see the header there). qwen-tts itself is installed with --no-deps:
+# its demo dependency (gradio) is unused, and onnxruntime/sox are only needed by
+# the 25 Hz tokenizer. server.py blocks those two imports; importing onnxruntime
+# (1.32, Linux) sends telemetry to Microsoft even after disable_telemetry_events().
+torch==2.15.0+cpu
+torchaudio==2.11.1+cpu
+transformers==4.57.3
+accelerate==1.12.0
+huggingface_hub
+safetensors
+librosa
+soundfile
+einops
+numpy
+fastapi
+uvicorn
+python-multipart

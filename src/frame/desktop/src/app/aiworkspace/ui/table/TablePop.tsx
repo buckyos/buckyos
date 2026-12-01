@@ -29,12 +29,12 @@ export function TableMenu({ anchor, onClose, label, items, testId, id }: { ancho
 }
 
 /** Ask before something that removes data; undo still takes it back. */
-export function ConfirmPop({ anchor, title, detail, confirm, onConfirm, onClose }: { anchor: AnchorRect; title: string; detail?: string; confirm: string; onConfirm: () => void; onClose: () => void }) {
+export function ConfirmPop({ anchor, title, detail, confirm, onConfirm, onClose, id }: { anchor: AnchorRect; title: string; detail?: string; confirm: string; onConfirm: () => void; onClose: () => void; id?: string }) {
   const { t } = useAiwsText()
   return (
     <TablePop anchor={anchor} onClose={onClose} label={title} testId="aiws-table-confirm" width={300}>
       {detail && <div className="aiws-muted">{detail}</div>}
-      <div className="aiws-table-pop-actions">
+      <div className="aiws-table-pop-actions" id={id}>
         <button type="button" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>
         <button type="button" className="is-danger" data-testid="aiws-table-confirm-ok" autoFocus onClick={() => { onClose(); onConfirm() }}>{confirm}</button>
       </div>

@@ -11,7 +11,7 @@ import { asFormula, formulaResult } from '../formula'
 import { ConflictBox } from './ConflictBox'
 import { ValueEditor } from '../ValueEditor'
 import { UNSET, emptyInput, formatValue, type Input } from '../values'
-import { cellAnchor, cellEditId, writeOperation } from './model'
+import { cellAnchor, cellEditId, writeCell, writeOperation } from './model'
 import { CellDisplay } from './RecordForm'
 
 const ARROWS: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }
@@ -54,15 +54,7 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
     if (document.activeElement === document.body || document.activeElement === null) valueRef.current?.focus({ preventScroll: true })
   }, [editing])
 
-  const write = async (input: Input, baseRev: number) => {
-    const label = `${field.name} · ${row.record_id}`
-    const outcome = await store.submit({
-      editId, label, mine: input === UNSET ? null : input, hasMine: true,
-      operations: [writeOperation(sourceId, field, row.record_id, input, baseRev)],
-    })
-    if (outcome.status === 'accepted') pager.patchLocal(row.record_id, field.field_id, input === UNSET ? undefined : input, outcome.seq)
-    return outcome.status === 'accepted' || outcome.status === 'saved_locally'
-  }
+  const write = (input: Input, baseRev: number) => writeCell(store, pager, sourceId, field, row.record_id, input, baseRev)
 
   const mine = entry?.mine === null ? emptyInput(field) : entry?.mine
   const current = pending ? (mine === UNSET ? undefined : mine) : value

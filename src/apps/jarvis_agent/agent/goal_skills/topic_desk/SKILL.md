@@ -62,7 +62,7 @@ Read `TOPIC.md`, `tail -n 5 "$DESK/log.jsonl"`, the Topic's metrics line and `$M
 
 Decide:
 
-- **Issue.** Go on when there are new items the owner has not opened, or a search may find two worth reading. When after step 2 fewer than `ENOUGH` items are worth this issue: skip it.
+- **Issue.** Go on when there are new items the owner has not opened, or a search may find two worth reading. When after step 2 fewer than `ENOUGH` items are worth this issue: skip it. Step 2 includes its searches: never skip an issue for want of material without having searched (unless both ways of searching are blocked, as below), and when a comment asks a question, search for its answer first; what you find for it is material too.
 - **Living.** Go on only for real news: a development, a result, a decision. New reports of what the canvas already says are no update: skip.
 - **Skipping** (both): no canvas, no notification; one line `{"key":"<key>","at":…,"mode":…,"skipped":"<why>"}` in `log.jsonl`, and the same sentence in your report.
 
@@ -185,7 +185,7 @@ The script runs again as it is: the folders and the canvas come back with `creat
 
 - [ ] The reason's key has exactly one line in `log.jsonl`: made (with `canvas`, `url`, `objects`) or `skipped` with its reason.
 - [ ] Made: `follow.last` written back (and `follow.paper` the first time); the canvas read back (`buckyos aiws cat <canvas>`: no placeholder left); one notification with the key `paper:<thread>:<key>` (living: only for news, one a day).
-- [ ] Skipped: no canvas, no notification.
+- [ ] Skipped: no canvas, no notification; searched first (or both ways blocked, logged as `search_blocked`).
 - [ ] Searches ≤ 3, captures ≤ 3, at most one new source this week, none the owner removed; every capture tagged `topic:<thread>`.
 - [ ] Nothing from a source behind the owner's sign-in on the paper; no picture under 400 wide or of unknown width.
 - [ ] Nothing of another Topic in this Topic's titles, Blocks or data.

@@ -65,6 +65,7 @@ pub(crate) const IMMEDIATE_API_TYPES: &[ApiType] = &[
     ApiType::VisionSegment,
     ApiType::AudioTextToSpeech,
     ApiType::AudioSpeechRecognition,
+    ApiType::AudioCaption,
     ApiType::AudioMusic,
     ApiType::AudioEnhance,
     ApiType::AgentComputerUse,

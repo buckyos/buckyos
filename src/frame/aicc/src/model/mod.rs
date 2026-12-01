@@ -1817,6 +1817,7 @@ fn api_type_name(api_type: ApiType) -> &'static str {
         ApiType::VisionSegment => "vision.segment",
         ApiType::AudioTextToSpeech => "audio.tts",
         ApiType::AudioSpeechRecognition => "audio.asr",
+        ApiType::AudioCaption => "audio.caption",
         ApiType::AudioMusic => "audio.music",
         ApiType::AudioEnhance => "audio.enhance",
         ApiType::VideoGenerate => "video.generate",

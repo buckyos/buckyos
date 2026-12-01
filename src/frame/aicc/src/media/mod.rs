@@ -562,17 +562,7 @@ fn mp3_frame(bytes: &[u8], offset: usize) -> Option<(usize, u32, u32)> {
 }
 
 fn probe_mp3(bytes: &[u8]) -> Result<MediaFacts, MediaError> {
-    let mut offset = 0;
-    if bytes.starts_with(b"ID3") {
-        let header = bytes
-            .get(6..10)
-            .ok_or_else(|| MediaError::malformed("ID3 tag is truncated"))?;
-        let size = header
-            .iter()
-            .fold(0usize, |size, byte| (size << 7) | (*byte as usize & 0x7f));
-        let footer = if bytes[5] & 0x10 != 0 { 10 } else { 0 };
-        offset = 10 + size + footer;
-    }
+    let mut offset = mp3_first_frame(bytes)?;
     let mut frames = 0u64;
     let mut seconds = 0f64;
     while let Some((len, samples, rate)) = mp3_frame(bytes, offset) {
@@ -598,6 +588,177 @@ fn probe_mp3(bytes: &[u8]) -> Result<MediaFacts, MediaError> {
         has_audio: true,
         fragmented: false,
     })
+}
+
+/// An excerpt cut from an audio file, in the same container.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AudioExcerpt {
+    pub bytes: Vec<u8>,
+    pub container: MediaContainer,
+    /// Where the excerpt starts on the source: the requested start for WAV,
+    /// the start of the first kept frame (at most one frame earlier) for MP3.
+    pub start_seconds: f64,
+    pub duration_seconds: f64,
+}
+
+/// Cuts `[start_seconds, end_seconds)` out of a WAV (PCM, float, A-law or
+/// µ-law samples) or MP3 file without decoding it. Other containers, and WAV
+/// codecs whose blocks span many samples, are `Unsupported`.
+pub(crate) fn clip_audio(
+    bytes: &[u8],
+    start_seconds: f64,
+    end_seconds: f64,
+) -> Result<AudioExcerpt, MediaError> {
+    if !(start_seconds.is_finite() && end_seconds.is_finite())
+        || start_seconds < 0.0
+        || start_seconds >= end_seconds
+    {
+        return Err(MediaError::new(
+            MediaErrorKind::Unsupported,
+            "audio excerpt bounds are not a positive range",
+        ));
+    }
+    match probe(bytes)?.container {
+        MediaContainer::Wav => clip_wav(bytes, start_seconds, end_seconds),
+        MediaContainer::Mp3 => clip_mp3(bytes, start_seconds, end_seconds),
+        other => Err(MediaError::new(
+            MediaErrorKind::Unsupported,
+            format!("cannot cut an excerpt out of {}", other.mime()),
+        )),
+    }
+}
+
+fn clip_wav(bytes: &[u8], start: f64, end: f64) -> Result<AudioExcerpt, MediaError> {
+    let mut offset = 12;
+    let mut fmt = None;
+    let mut data = None;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        let body = offset + 8;
+        if id == b"fmt " {
+            fmt = bytes.get(body..body + size);
+        } else if id == b"data" {
+            data = Some(&bytes[body..body + size.min(bytes.len().saturating_sub(body))]);
+            break;
+        }
+        offset = body + size + (size & 1);
+    }
+    let fmt = fmt
+        .filter(|fmt| fmt.len() >= 16)
+        .ok_or_else(|| MediaError::malformed("WAV has no usable fmt chunk"))?;
+    let data = data.ok_or_else(|| MediaError::malformed("WAV has no data chunk"))?;
+    let le16 = |at: usize| u16::from_le_bytes([fmt[at], fmt[at + 1]]);
+    let mut format_tag = le16(0);
+    if format_tag == 0xfffe && fmt.len() >= 26 {
+        // WAVE_FORMAT_EXTENSIBLE: the sub-format GUID starts with the tag.
+        format_tag = le16(24);
+    }
+    if !matches!(format_tag, 1 | 3 | 6 | 7) {
+        return Err(MediaError::new(
+            MediaErrorKind::Unsupported,
+            format!("cannot cut WAV format {format_tag:#06x} without decoding it"),
+        ));
+    }
+    let sample_rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap()) as f64;
+    let block_align = le16(12) as usize;
+    if sample_rate <= 0.0 || block_align == 0 {
+        return Err(MediaError::malformed("WAV fmt chunk has no sample layout"));
+    }
+    let frames = data.len() / block_align;
+    let first = ((start * sample_rate).floor() as usize).min(frames);
+    let last = ((end * sample_rate).ceil() as usize).min(frames);
+    if first >= last {
+        return Err(MediaError::new(
+            MediaErrorKind::Unsupported,
+            "audio excerpt starts after the end of the audio",
+        ));
+    }
+    let samples = &data[first * block_align..last * block_align];
+    let mut out = Vec::with_capacity(44 + fmt.len() + samples.len());
+    let riff_len = 4 + (8 + fmt.len() + (fmt.len() & 1)) + 8 + samples.len();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    out.extend_from_slice(fmt);
+    if fmt.len() & 1 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    out.extend_from_slice(samples);
+    Ok(AudioExcerpt {
+        bytes: out,
+        container: MediaContainer::Wav,
+        start_seconds: first as f64 / sample_rate,
+        duration_seconds: (last - first) as f64 / sample_rate,
+    })
+}
+
+fn clip_mp3(bytes: &[u8], start: f64, end: f64) -> Result<AudioExcerpt, MediaError> {
+    let mut offset = mp3_first_frame(bytes)?;
+    let mut time = 0f64;
+    let mut kept = Vec::new();
+    let mut kept_start = None;
+    let mut kept_end = 0f64;
+    let mut first_frame = true;
+    while let Some((len, samples, rate)) = mp3_frame(bytes, offset) {
+        if offset + len > bytes.len() {
+            break;
+        }
+        let frame = &bytes[offset..offset + len];
+        offset += len;
+        // A Xing / Info / VBRI header frame carries the whole file's frame
+        // count and plays as silence: it would mislabel the excerpt.
+        if std::mem::take(&mut first_frame) && is_vbr_header_frame(frame) {
+            continue;
+        }
+        let duration = samples as f64 / rate as f64;
+        if time + duration > start && time < end {
+            kept_start.get_or_insert(time);
+            kept.extend_from_slice(frame);
+            kept_end = time + duration;
+        }
+        time += duration;
+        if time >= end {
+            break;
+        }
+    }
+    let start_seconds = kept_start.ok_or_else(|| {
+        MediaError::new(
+            MediaErrorKind::Unsupported,
+            "audio excerpt starts after the end of the audio",
+        )
+    })?;
+    Ok(AudioExcerpt {
+        bytes: kept,
+        container: MediaContainer::Mp3,
+        start_seconds,
+        duration_seconds: kept_end - start_seconds,
+    })
+}
+
+/// Offset of the first MPEG audio frame, after an ID3v2 tag if there is one.
+fn mp3_first_frame(bytes: &[u8]) -> Result<usize, MediaError> {
+    if !bytes.starts_with(b"ID3") {
+        return Ok(0);
+    }
+    let header = bytes
+        .get(6..10)
+        .ok_or_else(|| MediaError::malformed("ID3 tag is truncated"))?;
+    let size = header
+        .iter()
+        .fold(0usize, |size, byte| (size << 7) | (*byte as usize & 0x7f));
+    let footer = if bytes[5] & 0x10 != 0 { 10 } else { 0 };
+    Ok(10 + size + footer)
+}
+
+fn is_vbr_header_frame(frame: &[u8]) -> bool {
+    let head = &frame[..frame.len().min(64)];
+    head.windows(4)
+        .any(|tag| tag == b"Xing" || tag == b"Info" || tag == b"VBRI")
 }
 
 fn probe_png(bytes: &[u8]) -> Result<MediaFacts, MediaError> {
@@ -755,6 +916,79 @@ mod tests {
         let facts = probe(&mp3).unwrap();
         assert_eq!(facts.container, MediaContainer::Mp3);
         assert!((facts.duration_seconds.unwrap() - 100.0 * 1152.0 / 44_100.0).abs() < 1e-6);
+    }
+
+    fn pcm_wav(sample_rate: u32, seconds: u32) -> Vec<u8> {
+        // 16-bit mono; each sample holds its own index so cuts are checkable.
+        let samples = (0..sample_rate * seconds)
+            .flat_map(|index| (index as u16).to_le_bytes())
+            .collect::<Vec<_>>();
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        // A chunk before `data` must be skipped, not copied.
+        wav.extend_from_slice(b"LIST");
+        wav.extend_from_slice(&3u32.to_le_bytes());
+        wav.extend_from_slice(b"abc\0");
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&samples);
+        wav
+    }
+
+    #[test]
+    fn wav_excerpts_are_sample_exact() {
+        let wav = pcm_wav(1000, 60);
+        let excerpt = clip_audio(&wav, 30.0, 50.0).unwrap();
+        assert_eq!(excerpt.container, MediaContainer::Wav);
+        assert_eq!((excerpt.start_seconds, excerpt.duration_seconds), (30.0, 20.0));
+        let facts = probe(&excerpt.bytes).unwrap();
+        assert!((facts.duration_seconds.unwrap() - 20.0).abs() < 1e-9);
+        let data = &excerpt.bytes[excerpt.bytes.len() - 40_000..];
+        assert_eq!(u16::from_le_bytes([data[0], data[1]]), 30_000);
+        assert_eq!(u16::from_le_bytes([data[39_998], data[39_999]]), 49_999);
+        // The end is clamped to the audio; a start past it is refused.
+        assert_eq!(clip_audio(&wav, 55.0, 70.0).unwrap().duration_seconds, 5.0);
+        assert!(clip_audio(&wav, 61.0, 70.0).is_err());
+        assert!(clip_audio(&wav, 5.0, 5.0).is_err());
+        assert_eq!(
+            clip_audio(VIDEO, 0.0, 1.0).unwrap_err().kind,
+            MediaErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn mp3_excerpts_keep_whole_frames_and_drop_the_vbr_header() {
+        // 100 frames of 1152 samples at 44.1 kHz (26.1 ms each), the first a
+        // Xing header frame.
+        let mut mp3 = Vec::new();
+        for index in 0..100 {
+            let mut frame = vec![0u8; 417];
+            frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+            if index == 0 {
+                frame[36..40].copy_from_slice(b"Xing");
+            }
+            frame[4] = index as u8;
+            mp3.extend_from_slice(&frame);
+        }
+        let frame_seconds = 1152.0 / 44_100.0;
+        let excerpt = clip_audio(&mp3, 0.5, 1.0).unwrap();
+        assert_eq!(excerpt.container, MediaContainer::Mp3);
+        assert_eq!(excerpt.bytes.len() % 417, 0);
+        // Frame 19 (counting audio frames from 0) spans 0.4963..0.5224 s.
+        assert!((excerpt.start_seconds - 19.0 * frame_seconds).abs() < 1e-9);
+        assert_eq!(excerpt.bytes[4], 20, "the header frame is not counted");
+        assert!(excerpt.start_seconds <= 0.5);
+        assert!(excerpt.start_seconds + excerpt.duration_seconds >= 1.0);
+        assert!(clip_audio(&mp3, 0.0, 0.1).unwrap().bytes[4] == 1);
     }
 
     #[test]

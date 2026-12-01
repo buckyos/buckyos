@@ -78,6 +78,7 @@ pub mod ai_methods {
     pub const VISION_SEGMENT: &str = "vision.segment";
     pub const AUDIO_TTS: &str = "audio.tts";
     pub const AUDIO_ASR: &str = "audio.asr";
+    pub const AUDIO_CAPTION: &str = "audio.caption";
     pub const AUDIO_MUSIC: &str = "audio.music";
     pub const AUDIO_ENHANCE: &str = "audio.enhance";
     /// Personal voices (not inference methods: no task, no usage event).
@@ -132,6 +133,7 @@ pub mod ai_methods {
                 | VISION_SEGMENT
                 | AUDIO_TTS
                 | AUDIO_ASR
+                | AUDIO_CAPTION
                 | AUDIO_MUSIC
                 | AUDIO_ENHANCE
                 | VIDEO_GENERATE
@@ -397,6 +399,62 @@ mod canonical_contract_tests {
         }
         assert!(AudioVoiceDeleteRequest::from_json(json!({"voice_ref": "voice_123"})).is_err());
         assert!(AudioVoiceDeleteRequest::from_json(json!({"voice_ref": voice_ref})).is_ok());
+    }
+
+    #[test]
+    fn audio_caption_request_checks_range_candidates_and_language() {
+        let audio = json!({"kind": "url", "url": "https://example.com/track.wav"});
+        let request = AudioCaptionRequest::from_json(json!({
+            "exact_model": "futga-7b@local",
+            "audio": audio,
+            "time_range": {"start_seconds": 30, "end_seconds": 50},
+            "style": "dense",
+            "language": "zh-CN",
+            "n": 2,
+            "return_segments": true
+        }))
+        .unwrap();
+        assert_eq!(request.style, Some(AudioCaptionStyle::Dense));
+        assert!(request.wants_segments());
+        assert_eq!(request.candidate_count(), 2);
+        let minimal =
+            AudioCaptionRequest::from_json(json!({"exact_model": "futga-7b@local", "audio": audio}))
+                .unwrap();
+        assert!(!minimal.wants_segments());
+        assert_eq!(minimal.candidate_count(), 1);
+        assert_eq!(ApiType::AudioCaption.typed_method(), ai_methods::AUDIO_CAPTION);
+        assert_eq!(ApiType::AudioCaption.capability(), Capability::Audio);
+        assert!(ai_methods::is_ai_method(ai_methods::AUDIO_CAPTION));
+        for (field, value) in [
+            ("time_range", json!({"start_seconds": -1, "end_seconds": 5})),
+            ("time_range", json!({"start_seconds": 5, "end_seconds": 5})),
+            ("time_range", json!({"start_seconds": 8, "end_seconds": 5})),
+            ("n", json!(0)),
+            ("style", json!("verbose")),
+            ("language", json!("Chinese")),
+            ("language", json!("zh_CN")),
+            ("prompt", json!("describe the drums")),
+        ] {
+            let mut params = json!({"exact_model": "futga-7b@local", "audio": audio});
+            params[field] = value;
+            assert!(
+                AudioCaptionRequest::from_json(params.clone()).is_err(),
+                "{params}"
+            );
+        }
+        let response: AudioCaptionResponse = serde_json::from_value(json!({
+            "task_id": "task-001",
+            "status": "succeeded",
+            "captions": [{"text": "Strings, then brass.", "segments": [
+                {"start_seconds": 30, "end_seconds": 42, "text": "Strings repeat."},
+                {"start_seconds": 42, "end_seconds": 50, "text": "Brass enters."}
+            ]}]
+        }))
+        .unwrap();
+        assert_eq!(response.captions[0].segments.as_ref().unwrap().len(), 2);
+        let plain = json!({"task_id": "t", "status": "succeeded", "captions": [{"text": "Calm piano."}]});
+        let decoded: AudioCaptionResponse = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), plain);
     }
 
     #[test]
@@ -1334,6 +1392,8 @@ pub enum ApiType {
     AudioTextToSpeech,
     #[serde(rename = "audio.asr")]
     AudioSpeechRecognition,
+    #[serde(rename = "audio.caption")]
+    AudioCaption,
     #[serde(rename = "audio.music")]
     AudioMusic,
     #[serde(rename = "audio.enhance")]
@@ -1367,6 +1427,7 @@ impl ApiType {
             }
             Self::AudioTextToSpeech
             | Self::AudioSpeechRecognition
+            | Self::AudioCaption
             | Self::AudioMusic
             | Self::AudioEnhance => Capability::Audio,
             Self::VideoGenerate | Self::VideoEdit | Self::VideoExtend | Self::VideoUpscale => {
@@ -1394,6 +1455,7 @@ impl ApiType {
             Self::VisionSegment => ai_methods::VISION_SEGMENT,
             Self::AudioTextToSpeech => ai_methods::AUDIO_TTS,
             Self::AudioSpeechRecognition => ai_methods::AUDIO_ASR,
+            Self::AudioCaption => ai_methods::AUDIO_CAPTION,
             Self::AudioMusic => ai_methods::AUDIO_MUSIC,
             Self::AudioEnhance => ai_methods::AUDIO_ENHANCE,
             Self::VideoGenerate => ai_methods::VIDEO_GENERATE,
@@ -4485,6 +4547,105 @@ typed_response!(AudioSpeechRecognitionResponse {
     diagnostic: Option<Value>
 });
 
+/// How much an `audio.caption` describes: `short` is one or two sentences on
+/// the most noticeable sound; `dense` also covers instrumentation, timbre,
+/// rhythm, dynamics and changes within the range.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioCaptionStyle {
+    #[default]
+    Short,
+    Dense,
+}
+
+/// One stretch of music with a stable sound. Times are seconds on the source
+/// audio (zero is the start of the input resource, not of `time_range`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioCaptionSegment {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    pub text: String,
+}
+
+/// One candidate description. `text` always describes the whole requested
+/// range; `segments` is present only when `return_segments` was true, and then
+/// holds at least one segment covering the range end to end in time order.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioCaption {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<AudioCaptionSegment>>,
+}
+
+typed_request!(
+    AudioCaptionRequest,
+    required { audio: ResourceRef },
+    optional {
+        time_range: TimeRange,
+        style: AudioCaptionStyle,
+        language: String,
+        n: u32,
+        return_segments: bool
+    }
+    validate validate
+);
+typed_response!(AudioCaptionResponse { captions: Vec<AudioCaption> });
+
+impl AudioCaptionRequest {
+    pub fn validate(&self) -> std::result::Result<(), AiccError> {
+        let invalid = |message: String| AiccError::new(AiccErrorCode::InvalidRequest, message);
+        if let Some(range) = &self.time_range {
+            if !range.start_seconds.is_finite() || !range.end_seconds.is_finite() {
+                return Err(invalid("time_range bounds must be finite seconds".into()));
+            }
+            if range.start_seconds < 0.0 {
+                return Err(invalid("time_range.start_seconds must not be negative".into()));
+            }
+            if range.start_seconds >= range.end_seconds {
+                return Err(invalid(format!(
+                    "time_range is empty: start_seconds {} is not before end_seconds {}",
+                    range.start_seconds, range.end_seconds
+                )));
+            }
+        }
+        if self.n == Some(0) {
+            return Err(invalid("n must be a positive number of candidates".into()));
+        }
+        if let Some(language) = &self.language {
+            if !is_language_tag(language) {
+                return Err(invalid(format!(
+                    "language must be a BCP 47 tag such as zh-CN, got {language:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether each candidate carries `segments`.
+    pub fn wants_segments(&self) -> bool {
+        self.return_segments == Some(true)
+    }
+
+    pub fn candidate_count(&self) -> u32 {
+        self.n.unwrap_or(1)
+    }
+}
+
+/// The shape of a BCP 47 tag (`zh`, `zh-CN`, `zh-Hans-CN`, `en-US`) with an
+/// ISO 639 primary subtag, so a language name like `Chinese` is refused; the
+/// registry itself is not checked.
+fn is_language_tag(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let primary = parts.next().unwrap_or_default();
+    (2..=3).contains(&primary.len())
+        && primary.chars().all(|c| c.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MusicSection {
@@ -5649,6 +5810,7 @@ define_aicc_calls! {
     VisionSegment(VisionSegmentRequest) => ai_methods::VISION_SEGMENT, Some(ApiType::VisionSegment), exact;
     AudioTextToSpeech(AudioTextToSpeechRequest) => ai_methods::AUDIO_TTS, Some(ApiType::AudioTextToSpeech), exact;
     AudioSpeechRecognition(AudioSpeechRecognitionRequest) => ai_methods::AUDIO_ASR, Some(ApiType::AudioSpeechRecognition), exact;
+    AudioCaption(AudioCaptionRequest) => ai_methods::AUDIO_CAPTION, Some(ApiType::AudioCaption), exact;
     AudioMusic(AudioMusicRequest) => ai_methods::AUDIO_MUSIC, Some(ApiType::AudioMusic), exact;
     AudioEnhance(AudioEnhanceRequest) => ai_methods::AUDIO_ENHANCE, Some(ApiType::AudioEnhance), exact;
     VideoGenerate(VideoGenerateRequest) => ai_methods::VIDEO_GENERATE, Some(ApiType::VideoGenerate), exact;
@@ -6025,6 +6187,9 @@ impl AiccClient {
             AiccCall::AudioSpeechRecognition(request) => {
                 serde_json::to_value(self.audio_speech_recognition(request).await?)
             }
+            AiccCall::AudioCaption(request) => {
+                serde_json::to_value(self.audio_caption(request).await?)
+            }
             AiccCall::AudioMusic(request) => serde_json::to_value(self.audio_music(request).await?),
             AiccCall::AudioEnhance(request) => {
                 serde_json::to_value(self.audio_enhance(request).await?)
@@ -6323,6 +6488,13 @@ impl AiccClient {
         ai_methods::AUDIO_ASR,
         AudioSpeechRecognitionRequest,
         AudioSpeechRecognitionResponse
+    );
+    client_inference_method!(
+        audio_caption,
+        handle_audio_caption,
+        ai_methods::AUDIO_CAPTION,
+        AudioCaptionRequest,
+        AudioCaptionResponse
     );
     client_inference_method!(
         audio_music,
@@ -6905,6 +7077,16 @@ pub trait AiccHandler: Send + Sync {
         _ctx: RPCContext,
     ) -> std::result::Result<AudioSpeechRecognitionResponse, RPCErrors> {
         Err(RPCErrors::UnknownMethod(ai_methods::AUDIO_ASR.to_string()))
+    }
+
+    async fn handle_audio_caption(
+        &self,
+        _request: AudioCaptionRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AudioCaptionResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::AUDIO_CAPTION.to_string(),
+        ))
     }
 
     async fn handle_audio_music(
@@ -7513,6 +7695,11 @@ impl<T: AiccHandler> AiccServerHandler<T> {
                         AudioSpeechRecognitionRequest::from_json(req.params)?,
                         ctx
                     )
+                    .await?
+            )),
+            ai_methods::AUDIO_CAPTION => RPCResult::Success(json!(
+                self.0
+                    .handle_audio_caption(AudioCaptionRequest::from_json(req.params)?, ctx)
                     .await?
             )),
             ai_methods::AUDIO_MUSIC => RPCResult::Success(json!(

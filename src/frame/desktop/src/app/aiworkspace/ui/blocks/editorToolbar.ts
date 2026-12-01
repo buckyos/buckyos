@@ -55,11 +55,13 @@ export interface CanvasCaret { left: number; top: number; scrollLeft: number; sc
 
 /** An intent waiting for an Editor; `seq` tells a new request from one already handled. */
 export interface TableIntent {
-  action: 'edit' | 'rename' | 'insertRow' | 'insertColumn' | 'openRecord'
+  action: 'edit' | 'rename' | 'insertRow' | 'insertColumn' | 'openRecord' | 'deleteRows' | 'deleteColumns'
   recordId?: string
   rowIndex?: number
   fieldId?: string
   side?: 'before' | 'after'
+  /** The records or fields a delete confirmed on the resting table removes. */
+  ids?: string[]
 }
 export interface Intent { table?: TableIntent; value: string; seq: number; caretAt?: CanvasCaret }
 

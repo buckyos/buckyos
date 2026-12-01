@@ -240,6 +240,7 @@ fn base_request(api_type: ApiType, exact: &str) -> AiccCall {
             json!({"text": "hello", "voice": {"language": "en"}}),
         ),
         ApiType::AudioSpeechRecognition => ("audio.asr", json!({"audio": resource("audio")})),
+        ApiType::AudioCaption => ("audio.caption", json!({"audio": resource("audio")})),
         ApiType::AudioMusic => ("audio.music", json!({"prompt": "calm piano"})),
         ApiType::AudioEnhance => (
             "audio.enhance",
