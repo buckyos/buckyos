@@ -135,7 +135,8 @@ for (const width of [1280, 390]) {
       expect(avatar!.y + avatar!.height).toBeGreaterThanOrEqual(title!.y + title!.height - 2)
     }
     await expect(page.getByRole('button', { name: 'New Session', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
+    // A phone's search is the title row's (in its capsule, beside the menu).
+    await expect(phone ? page.getByTestId('mobile-header-capsule').getByTestId('mobile-header-search-button') : page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
     const item = (name: string) => page.getByRole('menuitem', { name, exact: true })
 
     const menu = await openSessionMenu(page, phone)
@@ -222,7 +223,7 @@ test('an observer sees the menu but cannot mute or clear; a notification session
   await expect(page.getByRole('menu', { name: 'Session menu' }).getByRole('menuitem')).toHaveText(['Edit info', 'Mute'])
 })
 
-for (const width of [1280, 390]) {
+for (const width of [1280]) {
   test(`search steps through the matches of the session from the newest and locates each at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 860 })
     await openHub(page, TEAM)
@@ -273,6 +274,40 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 }
+
+test('a phone searches the session from the title row and steps through the matches under it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 860 })
+  await openHub(page, TEAM)
+  // The title row's capsule holds the search and the menu; the surface has no search button of its own.
+  const capsule = page.getByTestId('mobile-header-capsule')
+  await expect(capsule.getByTestId('mobile-header-search-button')).toBeVisible()
+  await expect(capsule.getByTestId('mobile-header-more')).toBeVisible()
+  await expect(page.getByTestId('conversation-search-open')).toHaveCount(0)
+  await capsule.getByTestId('mobile-header-search-button').click()
+  const input = page.getByTestId('mobile-header-search').getByRole('searchbox', { name: 'Search in this session' })
+  await expect(input).toBeFocused()
+  const bar = page.getByTestId('conversation-search')
+  await expect(bar).toHaveCount(0)
+
+  await input.fill('ONBOARDING')
+  await expect(bar.getByTestId('conversation-search-status')).toHaveText('1 of 2')
+  await expect(page.locator('.mh-row[data-highlight="true"]')).toContainText('review the onboarding flow after lunch')
+  await expect(bar.getByTestId('conversation-search-newer')).toBeDisabled()
+  await page.screenshot({ path: 'test-results/messagehub-search-390.png' })
+  await bar.getByTestId('conversation-search-older').click()
+  await expect(bar.getByTestId('conversation-search-status')).toHaveText('2 of 2')
+  await expect(row(page, 'pushed the new onboarding flow to staging')).toBeInViewport()
+  await expect(bar.getByTestId('conversation-search-older')).toBeDisabled()
+  await bar.getByTestId('conversation-search-newer').click()
+  await expect(bar.getByTestId('conversation-search-status')).toHaveText('1 of 2')
+  await input.fill('no such words')
+  await expect(bar.getByTestId('conversation-search-status')).toHaveText('No results')
+
+  await page.getByTestId('mobile-header-search').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(bar).toHaveCount(0)
+  await expect(page.getByTestId('mobile-header-more')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
 
 test('New chat filters entities fuzzily as you type, keeps one selected and opens it on its latest session', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 })

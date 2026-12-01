@@ -16,7 +16,7 @@ import { conversationInputState } from './input/inputState'
 import { ConversationMediaScopeContext } from './media/context'
 import { buildMessageActions, type ConversationHostActions } from './messageActions'
 import { toOutgoing } from './model/outgoing'
-import { ConversationSearchBar } from './search/ConversationSearchBar'
+import { ConversationSearchBar, ConversationSearchNav } from './search/ConversationSearchBar'
 import { SessionPanel } from './SessionPanel'
 import type { ConversationSource } from './source'
 import { useSwipe } from './swipe'
@@ -73,11 +73,16 @@ export interface ConversationSurfaceProps extends ConversationHostActions {
   /** false: nothing under the history, not even the read-only note. */
   composer?: boolean
   /**
-   * A phone: what is under the history (the runtime line, the blocked line, the composer or the read-only note)
-   * floats over its end, and the history runs on beneath it to the bottom of the page. `bottomInset` (a CSS length)
-   * is what the host's bars and the screen's edge cover there.
+   * A phone: the history runs from the top of the page to its bottom, under the host's title row and under what
+   * floats over its two ends. At the top: the banners and the search's position; at the end: the runtime line, the
+   * blocked line, the composer or the read-only note, over a fade. `topInset` / `bottomInset` (CSS lengths) are
+   * what the host's title row and its bars and the screen's edge cover.
    */
-  floatingComposer?: { bottomInset: string }
+  floating?: { topInset: string; bottomInset: string }
+  /** The host's title row holds the search's query (a phone): no search button or bar of the surface's own. */
+  searchQuery?: string
+  /** The element that scrolls the history (a phone's title row follows it). */
+  onScroller?: (element: HTMLDivElement | null) => void
   /** Texts the host carries out as commands instead of sending them (`ConversationComposer`). */
   commands?: Record<string, () => void>
   /** A swipe to the left over the history (touch layouts). */
@@ -107,7 +112,9 @@ export function ConversationSurface({
   panelDetails,
   historyReader: filteredReader,
   composer = true,
-  floatingComposer,
+  floating: floatingInsets,
+  searchQuery,
+  onScroller,
   commands,
   onSwipeLeft,
   onTurnMode,
@@ -125,17 +132,26 @@ export function ConversationSurface({
   const historyReader = filteredReader ?? markedReader
   const bodyRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<ConversationComposerHandle>(null)
-  // Floating, the history keeps the height of what floats free under its last row.
-  const floating = Boolean(floatingComposer)
+  // Floating, the history keeps the heights of what floats free over its first and its last row.
+  const floating = Boolean(floatingInsets)
   const floatingRef = useRef<HTMLDivElement>(null)
+  const floatingTopRef = useRef<HTMLDivElement>(null)
   const [floatingHeight, setFloatingHeight] = useState(0)
+  const [floatingTopHeight, setFloatingTopHeight] = useState(0)
   useLayoutEffect(() => {
     const element = floatingRef.current
-    if (!floating || !element) return
-    const measure = () => setFloatingHeight(element.offsetHeight)
+    const top = floatingTopRef.current
+    if (!floating || !element || !top) return
+    const measure = () => {
+      // Out of sight (a page over the conversation), the history keeps the room it had.
+      if (!element.getClientRects().length) return
+      setFloatingHeight(element.offsetHeight)
+      setFloatingTopHeight(top.offsetHeight)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element, { box: 'border-box' })
+    observer.observe(top, { box: 'border-box' })
     return () => observer.disconnect()
   }, [floating])
   const historyPaneRef = useRef<ConversationHistoryPaneHandle>(null)
@@ -186,7 +202,7 @@ export function ConversationSurface({
 
   const [searching, setSearching] = useState(false)
   const searchButtonRef = useRef<HTMLButtonElement>(null)
-  const searchable = features?.search !== false && !!sessionId
+  const searchable = features?.search !== false && !!sessionId && searchQuery === undefined
   const openSearch = useMemo(() => searchable ? () => setSearching(true) : undefined, [searchable])
   const focusSearchHit = useCallback((messageId: string) => historyPaneRef.current?.scrollToMessage(messageId), [])
   const closeSearch = useCallback(() => {
@@ -322,17 +338,26 @@ export function ConversationSurface({
       {searching && searchable ? (
         <ConversationSearchBar reader={historyReader} hasOlder={source.hasOlder} onLoadOlder={source.loadOlder} onFocus={focusSearchHit} onClose={closeSearch} />
       ) : header ? header({ searchButton: searchButton(false) }) : null}
-      {banner}
+      {floating ? null : banner}
       <div className="relative flex min-h-0 flex-1">
         {leadingPane}
 
         <div ref={bodyRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex flex-1 min-h-0 flex-col" style={{ minHeight: MIN_HISTORY_PANE_HEIGHT }} {...swipe}>
+            {floating ? (
+              <div ref={floatingTopRef} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col [&>*]:pointer-events-auto" style={{ paddingTop: floatingInsets?.topInset }} data-testid="floating-top">
+                {banner}
+                {searchQuery && sessionId ? <ConversationSearchNav query={searchQuery} reader={historyReader} hasOlder={source.hasOlder} onLoadOlder={source.loadOlder} onFocus={focusSearchHit} /> : null}
+              </div>
+            ) : null}
+            {/* Floating, the panel comes under what floats at the top. */}
+            <div className={floating ? 'absolute inset-x-0 z-10' : 'contents'} style={floating ? { top: floatingTopHeight } : undefined}>
             {source.panel ? (
               <SessionPanel key={`custom:${sessionId}`} icon={panelIcon} title={source.panel.title} text={source.panel.text} fields={source.panel.fields} onCollapsedHeight={setPanelInset} testId="session-panel">{panelDetails}</SessionPanel>
             ) : pinned && sessionId ? (
               <SessionPanel key={`pin:${pinned.id}`} icon={<Pin size={15} />} title={t('messagehub.panel.pinnedBy', undefined, { name: displayName(pinned.senderDid) })} text={pinned.text} dismissLabel={t('messagehub.message.unpin')} onDismiss={source.canAct && setPinned ? () => { void setPinned(null).catch(() => undefined) } : undefined} onCollapsedHeight={setPanelInset} testId="session-panel">{panelDetails}</SessionPanel>
             ) : null}
+            </div>
             <ConversationHistoryPane
               ref={historyPaneRef}
               reader={historyReader}
@@ -344,13 +369,14 @@ export function ConversationSurface({
               hasOlder={source.hasOlder}
               onLoadOlder={source.loadOlder}
               onVisibleMessages={source.markRead}
-              topInset={panelInset > 0 ? panelInset + 12 : 0}
+              topInset={(floating ? floatingTopHeight : 0) + (panelInset > 0 ? panelInset + 12 : 0)}
               bottomInset={floating ? floatingHeight : 0}
+              onScroller={onScroller}
             />
             {header || searching ? null : searchButton(true)}
           </div>
 
-          {floating ? <div ref={floatingRef} className="mh-floating-composer absolute inset-x-0 bottom-0 z-20 flex max-h-full flex-col" style={{ paddingBottom: floatingComposer?.bottomInset }} data-testid="floating-composer">{underHistory}</div> : underHistory}
+          {floating ? <div ref={floatingRef} className="mh-floating-composer absolute inset-x-0 bottom-0 z-20 flex max-h-full flex-col" style={{ paddingBottom: floatingInsets?.bottomInset }} data-testid="floating-composer">{underHistory}</div> : underHistory}
         </div>
       </div>
 

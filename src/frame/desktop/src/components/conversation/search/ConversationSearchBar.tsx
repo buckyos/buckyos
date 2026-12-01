@@ -26,21 +26,20 @@ interface Seek {
 
 const iconButtonClass = 'flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-[color:var(--cp-muted)] hover:text-[color:var(--cp-text)] disabled:opacity-40 disabled:hover:text-[color:var(--cp-muted)] md:min-w-9'
 
-/**
- * Search of one session, in place of the conversation header (after Telegram):
- * the newest match is located first, the arrows step through the others, and a
- * step past the oldest loaded match reads older history until it finds one.
- */
-export function ConversationSearchBar({ reader, hasOlder, onLoadOlder, onFocus, onClose }: {
+interface SearchOptions {
   reader: ConversationMessageReader
   hasOlder: boolean
   onLoadOlder?: () => Promise<boolean>
   /** Brings the row with this stable id into view. */
   onFocus: (messageId: string) => void
-  onClose: () => void
-}) {
+}
+
+/**
+ * The search of one session for a query (after Telegram): the newest match is located first, `older` / `newer`
+ * step through the others, and a step past the oldest loaded match reads older history until it finds one.
+ */
+function useConversationSearch(query: string, { reader, hasOlder, onLoadOlder, onFocus }: SearchOptions) {
   const { t } = useI18n()
-  const [query, setQuery] = useState('')
   const [term, setTerm] = useState('')
   const [loaded, setLoaded] = useState<{ reader: ConversationMessageReader; rows: readonly MessageObject[] } | null>(null)
   const [selection, setSelection] = useState<{ term: string; id: string | null }>({ term: '', id: null })
@@ -117,6 +116,24 @@ export function ConversationSearchBar({ reader, hasOlder, onLoadOlder, onFocus, 
     : seeking ? t('messagehub.search.seeking')
       : hits.length === 0 ? t(canReadOlder ? 'messagehub.search.noneSoFar' : 'messagehub.search.none')
         : t(canReadOlder ? 'messagehub.search.countPartial' : 'messagehub.search.count', undefined, { position, total: hits.length })
+  return {
+    term,
+    hits,
+    position,
+    seeking,
+    status,
+    older,
+    newer,
+    canOlder: Boolean(term) && !seeking && (index > 0 || canReadOlder),
+    canNewer: index >= 0 && index < hits.length - 1,
+  }
+}
+
+/** Search of one session, in place of the conversation header (the desktop's and a tablet's). */
+export function ConversationSearchBar({ reader, hasOlder, onLoadOlder, onFocus, onClose }: SearchOptions & { onClose: () => void }) {
+  const { t } = useI18n()
+  const [query, setQuery] = useState('')
+  const { hits, position, seeking, status, older, newer, canOlder, canNewer } = useConversationSearch(query, { reader, hasOlder, onLoadOlder, onFocus })
 
   return (
     <div
@@ -152,10 +169,38 @@ export function ConversationSearchBar({ reader, hasOlder, onLoadOlder, onFocus, 
         {seeking ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /> : null}
         <span className="truncate">{status}</span>
       </span>
-      <button type="button" onClick={older} disabled={!term || seeking || (index <= 0 && !canReadOlder)} className={iconButtonClass} aria-label={t('messagehub.search.older')} title={t('messagehub.search.older')} data-testid="conversation-search-older">
+      <button type="button" onClick={older} disabled={!canOlder} className={iconButtonClass} aria-label={t('messagehub.search.older')} title={t('messagehub.search.older')} data-testid="conversation-search-older">
         <ChevronUp size={20} />
       </button>
-      <button type="button" onClick={newer} disabled={index < 0 || index >= hits.length - 1} className={iconButtonClass} aria-label={t('messagehub.search.newer')} title={t('messagehub.search.newer')} data-testid="conversation-search-newer">
+      <button type="button" onClick={newer} disabled={!canNewer} className={iconButtonClass} aria-label={t('messagehub.search.newer')} title={t('messagehub.search.newer')} data-testid="conversation-search-newer">
+        <ChevronDown size={20} />
+      </button>
+    </div>
+  )
+}
+
+/** A phone's search of one session: the query is typed in the host's title row; this pill under it says where
+ * the located match is and steps through the others. Nothing shows without a query. */
+export function ConversationSearchNav({ query, reader, hasOlder, onLoadOlder, onFocus }: SearchOptions & { query: string }) {
+  const { t } = useI18n()
+  const { term, hits, position, seeking, status, older, newer, canOlder, canNewer } = useConversationSearch(query, { reader, hasOlder, onLoadOlder, onFocus })
+  if (!term) return null
+  return (
+    <div
+      role="search"
+      className="mobile-glass pointer-events-auto mx-auto mt-1 flex max-w-[calc(100%-20px)] items-center gap-1 rounded-full py-0.5 pl-3 pr-1"
+      data-testid="conversation-search"
+      data-hits={hits.length}
+      data-position={position}
+    >
+      <span role="status" className="flex min-w-0 items-center gap-1.5 text-xs tabular-nums text-[color:var(--cp-muted)]" data-testid="conversation-search-status">
+        {seeking ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /> : null}
+        <span className="truncate">{status}</span>
+      </span>
+      <button type="button" onClick={older} disabled={!canOlder} className="flex size-9 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-text)] disabled:opacity-40" aria-label={t('messagehub.search.older')} title={t('messagehub.search.older')} data-testid="conversation-search-older">
+        <ChevronUp size={20} />
+      </button>
+      <button type="button" onClick={newer} disabled={!canNewer} className="flex size-9 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-text)] disabled:opacity-40" aria-label={t('messagehub.search.newer')} title={t('messagehub.search.newer')} data-testid="conversation-search-newer">
         <ChevronDown size={20} />
       </button>
     </div>

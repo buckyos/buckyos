@@ -11,7 +11,10 @@ export const headerMetrics = {
   sidePadding: 12,
   button: 40,
   buttonGap: 8,
-  capsuleButton: 36,
+  /** A button of a capsule that holds two or three (a lone button is a circle of `button`). */
+  capsuleButton: 42,
+  /** The capsule's inner padding at each end when it holds several buttons. */
+  capsulePad: 2,
   /** The optional second row (tabs, path, address). */
   secondRow: 44,
   /** An immersive second row floats this far below the control row. */

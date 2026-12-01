@@ -824,6 +824,14 @@ button.mh-sender-avatar:focus-visible {
  * around the input (notices, the reply line, attachments, the blocked line) is a glass card above it. Between the
  * pieces the history stays scrollable and tappable. */
 .mh-floating-composer { pointer-events: none; }
+/* Under the composer the history fades out: from a little above the composer to the bottom edge it is ever more
+   covered and blurred, so what scrolls on beneath the floating pieces does not compete with them. */
+.mh-floating-composer::before {
+  content: ''; position: absolute; inset: -28px 0 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--cp-message-canvas) 70%, transparent) 50%, color-mix(in srgb, var(--cp-message-canvas) 94%, transparent) 100%);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 45%); mask-image: linear-gradient(to bottom, transparent 0%, #000 45%);
+}
 .mh-floating-composer > :not(.mh-composer-floating),
 .mh-composer-floating > :not(.mh-composer-input),
 .mh-composer-row > * { pointer-events: auto; }

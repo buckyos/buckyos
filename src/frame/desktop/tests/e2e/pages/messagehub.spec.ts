@@ -666,20 +666,22 @@ for (const width of [1440, 375]) {
     await history.hover()
     await page.mouse.wheel(0, -1200)
     await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
+    // Rows are kept in place from where the history shows: on a phone it runs under the title row, and what floats at
+    // its top (the row's height) covers its first rows.
     const anchor = await history.evaluate(container => {
-      const top = container.getBoundingClientRect().top
+      const top = Math.max(container.getBoundingClientRect().top, document.querySelector('[data-testid="floating-top"]')?.getBoundingClientRect().bottom ?? 0)
       const row = [...container.querySelectorAll<HTMLElement>('[data-message-index]')].find(row => Number(row.dataset.messageIndex) % 2 === 0 && row.getBoundingClientRect().bottom > top)!
       return { index: row.dataset.messageIndex!, top: row.getBoundingClientRect().top - top }
     })
     const panel = await details(page)
     await panel.getByRole('button', { name: 'Close', exact: true }).click()
-    await expect.poll(() => history.locator(`[data-message-index="${anchor.index}"]`).evaluate((row, top) => Math.abs(row.getBoundingClientRect().top - row.closest('.shell-scrollbar')!.getBoundingClientRect().top - top), anchor.top)).toBeLessThan(2)
+    await expect.poll(() => history.locator(`[data-message-index="${anchor.index}"]`).evaluate((row, top) => Math.abs(row.getBoundingClientRect().top - Math.max(row.closest('.shell-scrollbar')!.getBoundingClientRect().top, document.querySelector('[data-testid="floating-top"]')?.getBoundingClientRect().bottom ?? 0) - top), anchor.top)).toBeLessThan(2)
     const filterPanel = await details(page)
     await filterPanel.getByLabel('Show Action Messages').uncheck()
     await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-visible-count', '51')
     await filterPanel.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(history.locator(`[data-message-index="${anchor.index}"]`)).toBeVisible()
-    await expect.poll(() => history.locator(`[data-message-index="${anchor.index}"]`).evaluate((row, top) => Math.abs(row.getBoundingClientRect().top - row.closest('.shell-scrollbar')!.getBoundingClientRect().top - top), anchor.top)).toBeLessThan(2)
+    await expect.poll(() => history.locator(`[data-message-index="${anchor.index}"]`).evaluate((row, top) => Math.abs(row.getBoundingClientRect().top - Math.max(row.closest('.shell-scrollbar')!.getBoundingClientRect().top, document.querySelector('[data-testid="floating-top"]')?.getBoundingClientRect().bottom ?? 0) - top), anchor.top)).toBeLessThan(2)
     await (await details(page)).getByLabel('Show Action Messages').check()
     await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-visible-count', '101')
   })
@@ -753,13 +755,12 @@ test('touch controls have names and 44px targets; message status is readable tex
   await openHub(page)
   await createSession(page, 'Accessible controls')
   const composer = page.getByTestId('message-composer')
-  // The title row's controls are the host's (TODO.md §3.1: 40px round buttons, 36px buttons in a 40px capsule); they have names.
-  for (const [testId, name] of [['mobile-header-back', 'Back'], ['mobile-header-list', 'List'], ['mobile-header-more', 'App menu'], ['mobile-header-minimize', 'Minimize']]) {
+  // The title row's controls are the host's (TODO.md §3.1: 42px buttons in 40px capsules); they have names.
+  for (const [testId, name] of [['mobile-header-back', 'Back'], ['mobile-header-list', 'List'], ['mobile-header-search-button', 'Search in this session'], ['mobile-header-more', 'App menu'], ['mobile-header-minimize', 'Minimize']]) {
     await expect(page.getByTestId(testId)).toHaveAccessibleName(name)
     const box = (await page.getByTestId(testId).boundingBox())!
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(36)
   }
-  await expect(page.getByRole('button', { name: 'Search messages', exact: true })).toBeVisible()
   const targets = [
     composer.getByRole('button', { name: 'Add attachment', exact: true }),
     composer.getByRole('button', { name: 'Emoji', exact: true }),

@@ -1,7 +1,8 @@
 /* ── The phone's one title row (TODO.md §3.1–§3.3) ──
  *
- * Drawn by the host above the App in front: [avatar | back] [list?]  title ▾ / subtitle  ( search? | more | minimize ),
- * and an optional second row (tabs, a path, an address). `immersive` floats glass controls over the App's content,
+ * Drawn by the host above the App in front: ( avatar | back · list? )   title ▾ / subtitle   ( search? · more · minimize ),
+ * and an optional second row (tabs, a path, an address). Two buttons on the left share one capsule, the right ones
+ * always do; the title is centred, in a capsule of its own on an immersive row. `immersive` floats glass controls over the App's content,
  * which runs to the top of the screen; `standard` is one opaque block the content starts below. The App fills it with
  * `useMobileHeader` / `useWindowMenu` (in-process) or `frame.setHeader` (iframe and client pages).
  */
@@ -86,13 +87,16 @@ export function HeaderFade({ safeTop, show }: { safeTop: number; show: boolean }
   )
 }
 
-function CapsuleButton({ label, onClick, children, testId, haspopup, expanded }: {
+function CapsuleButton({ label, onClick, children, testId, haspopup, expanded, pressed, wide }: {
   label: string
   onClick: (anchor: HTMLElement) => void
   children: ReactNode
   testId?: string
   haspopup?: boolean
   expanded?: boolean
+  pressed?: boolean
+  /** One of two or three in a capsule (a lone button is the whole circle). */
+  wide?: boolean
 }) {
   return (
     <button
@@ -100,24 +104,27 @@ function CapsuleButton({ label, onClick, children, testId, haspopup, expanded }:
       aria-label={label}
       aria-haspopup={haspopup ? 'menu' : undefined}
       aria-expanded={haspopup ? expanded : undefined}
+      aria-pressed={pressed}
       data-testid={testId}
       onClick={(event) => onClick(event.currentTarget)}
-      className="inline-flex h-full items-center justify-center text-[color:var(--cp-text)] active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]"
-      style={{ width: headerMetrics.capsuleButton }}
+      className={clsx(
+        'inline-flex h-full shrink-0 items-center justify-center rounded-full active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]',
+        pressed ? 'text-[color:var(--cp-accent)]' : 'text-[color:var(--cp-text)]',
+      )}
+      style={{ width: wide ? headerMetrics.capsuleButton : headerMetrics.button - 2 }}
     >
       {children}
     </button>
   )
 }
 
-const CapsuleDivider = () => <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[color:var(--cp-border)]" />
-
-export function HeaderCapsule({ kind, children, testId }: { kind: HeaderKind; children: ReactNode; testId?: string }) {
+export function HeaderCapsule({ kind, children, testId, count }: { kind: HeaderKind; children: ReactNode; testId?: string; count?: number }) {
   return (
     <div
       data-testid={testId}
+      data-count={count}
       className={clsx(surface(kind), 'pointer-events-auto ml-auto flex shrink-0 items-center overflow-hidden rounded-full')}
-      style={{ height: headerMetrics.button }}
+      style={{ height: headerMetrics.button, paddingInline: count && count > 1 ? headerMetrics.capsulePad : undefined }}
     >
       {children}
     </div>
@@ -345,27 +352,45 @@ export function MobileAppHeader({
   const { t } = useI18n()
   const { kind } = model
   const [searching, setSearching] = useState(false)
+  // Another page (another title) starts with its own row, not with the search the last one left open.
+  const [searchTitle, setSearchTitle] = useState(model.title)
+  if (searchTitle !== model.title) {
+    setSearchTitle(model.title)
+    setSearching(false)
+  }
   const [titleAnchor, setTitleAnchor] = useState<HTMLElement | null>(null)
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
   const searchOpen = searching && model.search !== null
   const hasTitleMenu = model.titleMenu.length > 0
   const subtitle = [model.zone?.name, model.subtitle].filter(Boolean).join(' · ')
-  const showCapsule = !searchOpen && (model.search !== null || model.menu.length > 0 || (model.minimize && onMinimize))
+  const minimize = Boolean(model.minimize && onMinimize)
+  const capsuleCount = (model.search !== null ? 1 : 0) + (model.menu.length > 0 ? 1 : 0) + (minimize ? 1 : 0)
+  const leadCount = model.list ? 2 : 1
+  const hasTitle = Boolean(model.title.trim() || subtitle)
+  // On an immersive row the title is a glass capsule; on a standard one plain text on the row's ground.
+  const titleClass = clsx(
+    'pointer-events-auto flex min-w-0 max-w-full shrink flex-col items-center justify-center overflow-hidden rounded-full text-center',
+    kind === 'immersive' ? clsx(surface(kind), 'px-4') : 'min-h-[44px] px-1',
+  )
+  const titleStyle = kind === 'immersive' ? { height: headerMetrics.button } : undefined
 
   const titleContent = (
     <>
-      <span className="flex min-w-0 max-w-full items-center gap-1">
-        <span className="truncate text-[15px] font-semibold leading-5 text-[color:var(--cp-text)]" data-testid="mobile-header-title">{model.title}</span>
+      <span className="flex min-w-0 max-w-full items-center justify-center gap-1">
+        <span className="truncate text-[15px] font-semibold leading-[18px] text-[color:var(--cp-text)]" data-testid="mobile-header-title">{model.title}</span>
         {hasTitleMenu ? <ChevronDown size={16} aria-hidden className="shrink-0 text-[color:var(--cp-muted)]" /> : null}
       </span>
       {subtitle ? (
-        <span className="flex min-w-0 max-w-full items-center gap-1 text-xs leading-4 text-[color:var(--cp-muted)]" data-testid="mobile-header-subtitle">
+        <span className="flex min-w-0 max-w-full items-center justify-center gap-1 text-xs leading-[15px] text-[color:var(--cp-muted)]" data-testid="mobile-header-subtitle">
           {model.zone?.color ? <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ background: model.zone.color }} /> : null}
           <span className="truncate">{subtitle}</span>
         </span>
       ) : null}
     </>
   )
+
+  // The two sides share what the title leaves: the title sits in the middle until it is too long for that.
+  const side = 'pointer-events-none flex flex-[1_1_0] items-center gap-2 [&>*]:pointer-events-auto'
 
   return (
     <header
@@ -388,57 +413,64 @@ export function MobileAppHeader({
           />
         ) : (
           <>
-            {model.lead === 'avatar' ? (
-              <HeaderAvatar kind={kind} user={user} connectionState={connectionState} onClick={onAvatar} />
-            ) : (
-              <RoundButton kind={kind} label={model.leadMinimizes ? t('common.minimize') : t('common.back')} onClick={onBack} testId="mobile-header-back">
-                <ChevronLeft size={22} />
-              </RoundButton>
-            )}
-            {model.list ? (
-              <RoundButton kind={kind} label={t('shell.header.list', 'List')} pressed={model.list.active} onClick={() => onEvent({ kind: 'list' })} testId="mobile-header-list">
-                <PanelLeft size={19} />
-              </RoundButton>
-            ) : null}
-            {hasTitleMenu ? (
+            <div className={side} style={{ minWidth: 'max-content' }}>
+              {model.lead === 'avatar' && leadCount === 1 ? (
+                <HeaderAvatar kind={kind} user={user} connectionState={connectionState} onClick={onAvatar} />
+              ) : (
+                <HeaderCapsule kind={kind} count={leadCount} testId="mobile-header-lead">
+                  {model.lead === 'avatar' ? (
+                    <CapsuleButton label="BuckyOS" onClick={onAvatar} wide testId="mobile-header-avatar">
+                      <UserAvatar size={32} user={user} />
+                    </CapsuleButton>
+                  ) : (
+                    <CapsuleButton label={model.leadMinimizes ? t('common.minimize') : t('common.back')} onClick={onBack} wide={leadCount > 1} testId="mobile-header-back">
+                      <ChevronLeft size={22} />
+                    </CapsuleButton>
+                  )}
+                  {model.list ? (
+                    <CapsuleButton label={t('shell.header.list', 'List')} pressed={model.list.active} onClick={() => onEvent({ kind: 'list' })} wide testId="mobile-header-list">
+                      <PanelLeft size={19} />
+                    </CapsuleButton>
+                  ) : null}
+                </HeaderCapsule>
+              )}
+            </div>
+            {hasTitle && hasTitleMenu ? (
               <button
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={Boolean(titleAnchor)}
                 data-testid="mobile-header-title-button"
                 onClick={(event) => setTitleAnchor(event.currentTarget)}
-                className="pointer-events-auto ml-0.5 flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center text-left"
+                className={clsx(titleClass, 'active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]')}
+                style={titleStyle}
               >
                 {titleContent}
               </button>
-            ) : (
-              <div className="ml-0.5 flex min-h-[44px] min-w-0 flex-1 flex-col items-start justify-center text-left">{titleContent}</div>
-            )}
-            {showCapsule ? (
-              <HeaderCapsule kind={kind} testId="mobile-header-capsule">
-                {model.search ? (
-                  <>
-                    <CapsuleButton label={model.search.placeholder || t('shell.header.search', 'Search')} onClick={() => setSearching(true)} testId="mobile-header-search-button">
-                      <Search size={18} />
-                    </CapsuleButton>
-                    {model.menu.length > 0 || (model.minimize && onMinimize) ? <CapsuleDivider /> : null}
-                  </>
-                ) : null}
-                {model.menu.length > 0 ? (
-                  <>
-                    <CapsuleButton label={t('shell.appMenu', 'App menu')} haspopup expanded={Boolean(moreAnchor)} onClick={setMoreAnchor} testId="mobile-header-more">
-                      <Ellipsis size={18} />
-                    </CapsuleButton>
-                    {model.minimize && onMinimize ? <CapsuleDivider /> : null}
-                  </>
-                ) : null}
-                {model.minimize && onMinimize ? (
-                  <CapsuleButton label={t('common.minimize')} onClick={onMinimize} testId="mobile-header-minimize">
-                    <Minus size={18} />
-                  </CapsuleButton>
-                ) : null}
-              </HeaderCapsule>
+            ) : hasTitle ? (
+              <div className={titleClass} style={titleStyle} data-testid="mobile-header-title-block">{titleContent}</div>
             ) : null}
+            <div className={clsx(side, 'justify-end')} style={{ minWidth: 'max-content' }}>
+              {capsuleCount > 0 ? (
+                <HeaderCapsule kind={kind} count={capsuleCount} testId="mobile-header-capsule">
+                  {model.search ? (
+                    <CapsuleButton label={model.search.placeholder || t('shell.header.search', 'Search')} onClick={() => setSearching(true)} wide={capsuleCount > 1} testId="mobile-header-search-button">
+                      <Search size={19} />
+                    </CapsuleButton>
+                  ) : null}
+                  {model.menu.length > 0 ? (
+                    <CapsuleButton label={t('shell.appMenu', 'App menu')} haspopup expanded={Boolean(moreAnchor)} onClick={setMoreAnchor} wide={capsuleCount > 1} testId="mobile-header-more">
+                      <Ellipsis size={20} />
+                    </CapsuleButton>
+                  ) : null}
+                  {minimize && onMinimize ? (
+                    <CapsuleButton label={t('common.minimize')} onClick={onMinimize} wide={capsuleCount > 1} testId="mobile-header-minimize">
+                      <Minus size={20} />
+                    </CapsuleButton>
+                  ) : null}
+                </HeaderCapsule>
+              ) : null}
+            </div>
           </>
         )}
       </div>

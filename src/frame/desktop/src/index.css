@@ -318,6 +318,13 @@ html[data-mobile-home] {
   overscroll-behavior-y: contain;
 }
 
+/* An App's page on a phone (a browser tab, the BuckyOS client's view): the document itself never scrolls, and its
+   rubber band would drag the whole page, the floating composer with it, under the host's title row that stays. */
+html[data-phone-page],
+html[data-phone-page] body {
+  overscroll-behavior: none;
+}
+
 /* Phone launcher labels: the phone home-screen size (11px) whatever the density, which only changes the row
    height there; four columns on a 390px phone give an 89px cell, where 11px keeps "HomeStation" on one line. */
 [data-form-factor='mobile'] {

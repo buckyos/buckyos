@@ -119,6 +119,8 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   topInset?: number
   /** Space kept free below the last row (a composer floating over the end of the history). */
   bottomInset?: number
+  /** The element that scrolls (a phone's title row follows it). */
+  onScroller?: (element: HTMLDivElement | null) => void
 }>(function ConversationHistoryPane({
   reader,
   selfDid,
@@ -132,12 +134,18 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
   onVisibleMessages,
   topInset = 0,
   bottomInset = 0,
+  onScroller,
 }, ref) {
   const { t } = useI18n()
   const loadingOlderRef = useRef(false)
   const visibleReportRef = useRef<string>('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const rowsRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!onScroller) return
+    onScroller(scrollRef.current)
+    return () => onScroller(null)
+  }, [onScroller])
   const [viewportProfile, setViewportProfile] = useState<ViewportProfile>({
     isMobileViewport: false,
     visibleItemCount: DEFAULT_VISIBLE_ITEM_COUNT,
@@ -592,10 +600,10 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
 
   return (
     <div className="relative h-full min-h-0 flex-1" data-testid="conversation-history" data-raw-count={reader.totalCount} data-visible-count={projection.totalCount}>
-      {projection.totalCount === 0 && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-[color:var(--cp-muted)]" style={{ paddingBottom: bottomInset }} role="status">{reader.totalCount ? t('messagehub.filteredMessages') : emptyLabel ?? t('messagehub.noMessages')}</p>}
+      {projection.totalCount === 0 && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-[color:var(--cp-muted)]" style={{ paddingTop: topInset, paddingBottom: bottomInset }} role="status">{reader.totalCount ? t('messagehub.filteredMessages') : emptyLabel ?? t('messagehub.noMessages')}</p>}
       <div
         ref={scrollRef}
-        className="flex h-full flex-col overflow-y-auto px-3 py-2 shell-scrollbar"
+        className="flex h-full flex-col overflow-y-auto overscroll-y-contain px-3 py-2 shell-scrollbar"
         onTouchMove={() => continueGesture(projection)}
         onWheel={event => {
           if (event.ctrlKey || !event.deltaY) return

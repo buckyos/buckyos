@@ -139,9 +139,16 @@ test.describe('on a phone', () => {
     // The conversation's own header is gone.
     for (const name of ['Sessions', 'Back to conversation list', 'Session menu', 'Entity details: CodeAssistant']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
     await expect(page.getByTestId('session-menu')).toHaveCount(0)
-    // The page starts below the row: nothing of the history hides under it.
+    // The history runs under the row (its glass shows it through); its first row starts below it.
     const row = (await header(page).boundingBox())!
-    expect((await page.getByTestId('conversation-history').boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height - 1)
+    expect((await page.getByTestId('conversation-history').boundingBox())!.y).toBeLessThan(row.y + 1)
+    expect((await page.getByTestId('floating-top').boundingBox())!.height).toBeGreaterThanOrEqual(row.y + row.height - 1)
+    // One capsule on each side (Back and the list share one), the title between them.
+    await expect(page.getByTestId('mobile-header-lead').getByRole('button')).toHaveCount(2)
+    await expect(page.getByTestId('mobile-header-capsule').getByTestId('mobile-header-search-button')).toBeVisible()
+    const [lead, title, capsule] = await Promise.all(['mobile-header-lead', 'mobile-header-title-block', 'mobile-header-capsule'].map(async id => (await page.getByTestId(id).boundingBox())!))
+    expect(title.x).toBeGreaterThanOrEqual(lead.x + lead.width + 7)
+    expect(title.x + title.width).toBeLessThanOrEqual(capsule.x - 7)
     await page.screenshot({ path: 'test-results/messagehub-header-phone-conversation.png' })
 
     const list = page.getByTestId('mobile-header-list')

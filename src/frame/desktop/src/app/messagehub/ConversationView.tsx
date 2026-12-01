@@ -8,7 +8,7 @@ import {
   MoreVertical,
   Pencil,
 } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { notifyCategoryFromSessionId } from 'buckyos'
 import { useAppScrollContainer, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
@@ -120,18 +120,24 @@ export function ConversationView({
   // A phone: the title row holds the peer's name and the first line of the status, the session list button and the
   // menu; the title itself is not a button there, so the details (the Agent panel) open from the menu.
   const insetBottom = useInsetBottom()
-  // The history lives in the shared surface and starts below the title row, so nothing runs under the row: the page
-  // itself, which does not scroll, is the main scroller, and the notification filters stay in place.
+  // The history runs under the title row (its glass shows it through) and is the main scroller: the row's fade
+  // follows it. A notification session keeps its filters in place: there the page, which does not scroll, is the
+  // main scroller. The search's query is typed in the row; the surface steps through the matches.
   const pageRef = useRef<HTMLDivElement>(null)
-  useAppScrollContainer(phone ? pageRef : null)
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  useAppScrollContainer(!phone ? null : notifyCategory ? pageRef : scroller)
+  const [searchQuery, setSearchQuery] = useState('')
+  const searchable = phone && !covered && !notifyCategory && Boolean(session)
+  useEffect(() => { setSearchQuery('') }, [session?.id])
   useMobileHeader(!phone ? null : {
     title: entity.name,
     subtitle: covered ? null : [subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
     list: covered ? null : { active: isSessionSidebarOpen },
-    search: null,
+    search: searchable ? { placeholder: t('messagehub.search.placeholder'), value: searchQuery } : null,
     second_row: !covered && notifyCategory ? { kind: 'tabs', items: NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`), active: notifyFilter === value })) } : null,
   }, (event) => {
     if (event.kind === 'list') onOpenSessionSidebar()
+    else if (event.kind === 'search') setSearchQuery(event.value ?? '')
     else if (event.kind === 'item' && NOTIFY_FILTERS.some(value => value === event.id)) setNotifyFilter(event.id as NotifyFilter)
   })
   useHubWindowMenu(!phone || covered ? [] : [
@@ -169,9 +175,8 @@ export function ConversationView({
   )
 
   // On a touch layout a swipe to the left over the history opens the Agent panel (a second way in beside the title).
-  // A phone has no header: the surface keeps its own search button and runtime line, the content stays below the
-  // title row (the history is the shared surface's), and the composer floats over the end of the history, which runs
-  // on beneath it to the bottom of the screen.
+  // A phone has no header: the search is the title row's, the surface keeps its runtime line, and the history runs
+  // from the top of the screen to its bottom, under the title row and under the composer floating over its end.
   const composer = !notifyCategory && !defaultSessionPending
   const surface = (
     <ConversationSurface
@@ -189,7 +194,9 @@ export function ConversationView({
       panelDetails={sessionPanelDetails}
       historyReader={notifyCategory ? notifyReader : undefined}
       composer={composer}
-      floatingComposer={phone ? { bottomInset: insetBottom } : undefined}
+      floating={phone ? { topInset: INSET_TOP, bottomInset: insetBottom } : undefined}
+      searchQuery={phone ? (searchable ? searchQuery : '') : undefined}
+      onScroller={phone ? setScroller : undefined}
       commands={commands}
       emptyLabel={!session ? t(defaultSessionPending ? 'messagehub.loadingHistory' : 'messagehub.noSessions') : notifyCategory ? t(`messagehub.notify.empty.${notifyFilter}`) : undefined}
       sendBlockedReason={sendBlockedReason}
@@ -203,7 +210,7 @@ export function ConversationView({
   )
   if (!phone) return surface
   return (
-    <div ref={pageRef} className="relative flex h-full flex-col" style={{ paddingTop: INSET_TOP, background: 'var(--cp-message-canvas)' }} data-testid="conversation-page">
+    <div ref={pageRef} className="relative flex h-full flex-col" style={{ background: 'var(--cp-message-canvas)' }} data-testid="conversation-page">
       <div className="min-h-0 flex-1">{surface}</div>
       {refreshing ? (
         <span role="status" className="mh-refresh-pill pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1 text-xs" style={{ top: `calc(${INSET_TOP} + 8px)` }} data-testid="conversation-refresh-status">

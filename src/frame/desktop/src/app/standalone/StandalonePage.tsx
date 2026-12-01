@@ -334,6 +334,11 @@ function StandaloneBody({ app, appId, appTitle, children, closeInPage, editsAppe
   const clientInsets = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getInsets)
   const insetTop = showBar ? headerInsetTop(kind, second, safeArea.top) : 0
   useLayoutEffect(() => {
+    if (!narrow) return
+    document.documentElement.toggleAttribute('data-phone-page', true)
+    return () => { document.documentElement.toggleAttribute('data-phone-page', false) }
+  }, [narrow])
+  useLayoutEffect(() => {
     store?.setInsets(windowId, page.container === 'mobile-app' ? clientInsets : { top: insetTop, bottom: 0 })
   }, [clientInsets, insetTop, page.container, store, windowId])
   // In the client the insets are the client's, on the document (`AppFrameClient`).
