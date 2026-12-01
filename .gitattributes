@@ -1,1 +1,2 @@
 /src/rootfs/bin/buckyos.cmd text eol=crlf
+/src/tools/buckyos-agent/aiws-packages/** -text
