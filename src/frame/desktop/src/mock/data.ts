@@ -207,7 +207,6 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      mobileRedirectPath: '/messagehub?entityId=agent-coder',
       desktopWindow: {
         width: 980,
         height: 640,
@@ -233,7 +232,6 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      mobileRedirectPath: '/messagehub',
       desktopWindow: {
         width: 1120,
         height: 700,
@@ -259,7 +257,6 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      mobileRedirectPath: '/homestation',
       desktopWindow: {
         width: 1120,
         height: 720,
@@ -429,7 +426,6 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      mobileRedirectPath: '/taskcenter',
       desktopWindow: {
         width: 1024,
         height: 680,
@@ -480,7 +476,6 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      mobileRedirectPath: '/workspace',
       desktopWindow: {
         width: 1280,
         height: 820,

@@ -412,8 +412,9 @@ export class DesktopUIStore {
   private lastViewportBounds: ReturnType<typeof getDesktopWindowWorkspaceBounds> | null = null
 
   private standalone: StandalonePage | null = null
-  /** Opens a new window somewhere else: the BuckyOS phone client's own view, when the desktop is a page of it. */
-  private windowOpener: StandalonePage['openWindow'] | null = null
+  /** Opens a new window somewhere else: the BuckyOS phone client's own view, when the desktop is a page of it; a
+   * browser tab of its own for an installed App on a phone. */
+  private windowOpener: { open: StandalonePage['openWindow']; only?: (app: DesktopAppItem) => boolean } | null = null
 
   /**
    * Window geometry is updated on every pointermove while dragging/resizing.
@@ -1139,8 +1140,6 @@ export class DesktopUIStore {
   openApp(
     appId: string,
     opts: {
-      isMobile: boolean
-      navigate?: (path: string) => void
       logActivity?: (msg: string) => void
       viewportBounds: ReturnType<typeof getDesktopWindowWorkspaceBounds>
     },
@@ -1148,11 +1147,6 @@ export class DesktopUIStore {
     const app = findDesktopAppById(this.snapshot.apps, appId)
     if (!app) return
     this.lastViewportBounds = opts.viewportBounds
-
-    if (opts.isMobile && app.manifest.mobileRedirectPath) {
-      opts.navigate?.(app.manifest.mobileRedirectPath)
-      return
-    }
 
     if (app.manifest.placement === 'new-container' || app.tier === 'external') {
       opts.logActivity?.(`Requested new-container launch for ${appId}`)
@@ -1195,9 +1189,9 @@ export class DesktopUIStore {
    * content. With `path`, the launch is that page: a window already showing it is only brought to the front.
    * Returns the window id, or null when the app is unknown.
    */
-  /** Hands every new window to `opener` (null: the desktop's own windows again). */
-  setWindowOpener(opener: StandalonePage['openWindow'] | null) {
-    this.windowOpener = opener
+  /** Hands every new window — or only those of the apps `only` picks — to `opener` (null: the desktop's own windows again). */
+  setWindowOpener(opener: StandalonePage['openWindow'] | null, only?: (app: DesktopAppItem) => boolean) {
+    this.windowOpener = opener && { open: opener, only }
   }
 
   openAppWindow(appId: string, opts: OpenWindowRequest = {}): string | null {
@@ -1231,7 +1225,7 @@ export class DesktopUIStore {
     if (decision?.action !== 'create') return null
 
     if (this.standalone) return this.standalone.openWindow(app, opts)
-    if (this.windowOpener) return this.windowOpener(app, opts)
+    if (this.windowOpener && (this.windowOpener.only?.(app) ?? true)) return this.windowOpener.open(app, opts)
 
     const bounds = opts.viewportBounds ?? this.lastViewportBounds ?? this.fallbackViewportBounds()
     const preferredGeometry =

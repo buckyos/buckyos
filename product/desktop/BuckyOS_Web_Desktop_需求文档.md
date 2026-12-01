@@ -1130,7 +1130,7 @@ WinBox.js：窗口系统。⚠️ **未采用。** `winbox` 仍残留在 `packag
 | 顶部 StatusBar | ✅（新增） | 见 §27.3 |
 | 侧滑 SystemSidebar | ✅（新增） | 见 §27.4 |
 | 窗口外观偏好（透明度） | ✅（新增） | 标题栏 / 背景透明度，见 §27.5 |
-| 移动端重定向（mobileRedirectPath） | ✅（新增） | 见 §27.6 |
+| 手机浏览器里打开应用 | ✅（2026-12-01 修订） | 见 §27.6 |
 | 多端 / 设备 Session 配置 | ✅（部分） | 设置页支持“克隆到设备 Session” |
 | Dead Zone（桌面） | ⛔ 已停用 | 见 §11.3 |
 | 底部任务区 / Recent Apps / 独立 launcher | ❌ 未实现 | 见 §23 |
@@ -1171,7 +1171,6 @@ WinBox.js：窗口系统。⚠️ **未采用。** `winbox` 仍残留在 `packag
 
 - `contentPadding: 'default' | 'none'`：窗口内容是否全出血。
 - `mobileStatusBarMode: 'compact' | 'standard'`：移动端状态栏形态。`standard` 对应 §18.2 的“保留系统 UI 模式”，`compact` 更接近沉浸式。
-- `mobileRedirectPath`：移动端点击直接路由（见 §27.6）。
 - `desktopWindow: { width?, height?, minWidth?, minHeight? }`：桌面窗口默认 / 最小尺寸。
 - `instance?: 'single' | 'multi'`（缺省单窗口）、`resizable?`（缺省可调整）：见 §21.4。内置应用里只有 Preview 是多窗口。
 - `supportedFormFactors?` / `showInLauncher?`：按 form factor 过滤应用与 launcher 可见性。
@@ -1181,9 +1180,13 @@ WinBox.js：窗口系统。⚠️ **未采用。** `winbox` 仍残留在 `packag
 
 **Zone 主题色与移动端动态入口**：“设置 → 外观”里的两项，跟着账号走（账号外观状态的 `accent`、`mobileFeed`）。主题色是每个用户给自己的每个 Zone 各设一个，只做小范围强调：BuckyOS APP 里标出这个 Zone，并作为 `frame.init` / `frame.themeChanged` 的 `theme.accent` 交给应用；明暗两套基础色不变。移动端动态入口是 BuckyOS APP 手机端动态 Tab 先显示 HomeStation 还是全部动态。
 
-### 27.6 移动端重定向（mobileRedirectPath）
+### 27.6 手机浏览器里打开应用（2026-12-01 修订）
 
-移动端点击声明了 `mobileRedirectPath` 的应用时，不开窗口而是直接 `navigate()` 到对应路由（如 `messagehub → /messagehub`、`task-center → /taskcenter`）。这是移动端“尽量复用系统级整页应用”原则（§6.3 / §22）的落地方式。
+手机浏览器里的 Desktop（`max-width:768px`，不在 BuckyOS APP 里）：
+
+- **系统应用**（Desktop 内置目录里的应用，包括 MessageHub、HomeStation、Task Center、AI Workspace）一律在首页之上的全屏窗口里打开，不跳到独立页，也不开新标签页；点头像滑出系统 taskbar，在已打开的应用之间切换。托盘（消息、通知、任务）的行、`/?open-app=`、应用之间指向系统应用地址（`/messagehub?…`、`/taskcenter?…`、`/app/<id>…`）的链接同样在窗口里打开（`app/openApp.ts` 的 `openAppAddress`）。原来让 MessageHub、HomeStation、Task Center、AI Workspace 在手机上跳独立页的 `mobileRedirectPath` 已删除。
+- **第三方应用**（有自己 Web host 的已安装 App）默认在新标签页打开它自己的站点（`app/standalone/host.ts` 的 `openSiteTab`）；不是由点按触发的打开（如另一个标签页打开的 `/?open-app=<app>`）浏览器不允许开新标签页，就在当前标签页打开。
+- 独立页路由（`/messagehub`、`/homestation`、`/taskcenter`、`/workspace`、`/app/<id>`）保留，用于直接链接、BuckyOS APP 的应用视图和桌面浏览器。
 
 ### 27.7 与原文若干表述的偏差
 

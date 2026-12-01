@@ -132,10 +132,12 @@ test('a page of the desktop’s root opens what it is asked for', async ({ page 
   await page.goto('/?open-app=settings&path=%2F%2Fevil.example')
   await expect(page.getByTestId('desktop-workspace')).toBeVisible()
   await expect(settings).toHaveCount(0)
-  // On a phone, an app that has a route is shown there.
+  // On a phone too: over the home, switched from the taskbar like any other.
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/?open-app=task-center&path=%2F%3Ftaskid%3Dnope')
-  await expect(page).toHaveURL(/\/taskcenter\?taskid=nope$/)
+  await expect(page.locator('[data-window-id*="|task-center|"]')).toBeVisible()
+  await expect(page.getByTestId('mobile-app-header')).toHaveCount(1)
+  await expect(page).not.toHaveURL(/\/taskcenter/)
 })
 
 // The bridge of the BuckyOS client, with a host that answers the handshake.

@@ -27,6 +27,20 @@ export function systemAppPath(appId: string, location: Pick<Location, 'pathname'
   return `${rest || '/'}${location.search}${location.hash}`
 }
 
+/** The system app and page of one of their addresses on this origin; null for any other address (a HomeStation portal
+ * page such as `/homestation/<user>` is not HomeStation's). */
+export function systemAppOfAddress(address: string): { app: string; path: string } | null {
+  let url: URL
+  try { url = new URL(address, window.location.origin) } catch { return null }
+  if (url.origin !== window.location.origin) return null
+  const pathname = url.pathname.replace(/\/+$/, '') || '/'
+  const routed = Object.keys(ROUTES).find((id) => ROUTES[id] === pathname)
+  const segment = routed ? undefined : /^\/app\/([^/]+)/.exec(pathname)?.[1]
+  let app = routed
+  if (segment) try { app = decodeURIComponent(segment) } catch { return null }
+  return app ? { app, path: systemAppPath(app, url) } : null
+}
+
 /** A page path from a name and parameters; parameters without a value are left out. */
 export function appPath(name: string, params: Record<string, string | null | undefined> = {}): string {
   const query = new URLSearchParams()

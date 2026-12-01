@@ -15,6 +15,9 @@ import type { DesktopAppItem } from '../types'
 import { systemAppAddress } from './address'
 import { standaloneFrame } from './frame'
 
+/** An installed App with a site of its own, not one of the desktop's. */
+export const hasOwnSite = (app: DesktopAppItem) => Boolean(app.webHosts?.length)
+
 /** The address an installed web App has of its own. */
 function webAppAddress(app: DesktopAppItem, path: string | undefined): string | null {
   const host = app.webHosts?.[0]
@@ -55,7 +58,7 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
     })
     return app.id
   }
-  if (app.webHosts?.length) {
+  if (hasOwnSite(app)) {
     const address = webAppAddress(app, path)
     if (address) window.open(address, '_blank', 'noopener')
     return app.id
@@ -64,6 +67,17 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
   const address = systemAppAddress(catalogId, path)
   if (name === '_blank') window.open(address, name)
   else openTab(address, name, path !== undefined)
+  return app.id
+}
+
+/** An installed App on a phone browser: its own site in a tab of its own — a new one when a tap asked for it, else this
+ * one, as a browser opens no tab a page asks for by itself. This one goes once the desktop has settled its own address
+ * (`/?open-app=` drops the request), which would otherwise cancel the navigation. */
+export function openSiteTab(app: DesktopAppItem, request: OpenWindowRequest): string | null {
+  const address = webAppAddress(app, request.path ?? pathOfLaunch(app, request.launch))
+  if (!address) return null
+  if (navigator.userActivation?.isActive === false) window.setTimeout(() => window.location.assign(address))
+  else window.open(address, '_blank', 'noopener')
   return app.id
 }
 

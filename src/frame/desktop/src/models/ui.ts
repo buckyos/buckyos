@@ -144,7 +144,6 @@ export interface WindowManifest {
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'
   contentPadding?: 'default' | 'none'
-  mobileRedirectPath?: string
   desktopWindow?: DesktopWindowSizing
   supportedFormFactors?: FormFactor[]
   showInLauncher?: boolean

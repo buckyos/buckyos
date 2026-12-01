@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
+import { openAppLink } from '../../../openApp'
 import { record, resourceUrl, type JsonObject } from '../../datamodel/playground'
 import { monoStyle } from './styles'
 import { ExactModelLabel, PolicyRefusalNote } from '../policy/PolicyWidgets'
@@ -91,7 +92,7 @@ export function PlaygroundResult({ request, response, task, elapsed, error }: { 
           {Boolean(response?.finish_reason) && <><dt style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.finishReason')}</dt><dd className="aic-id">{String(response?.finish_reason)}</dd></>}
           {Boolean(response?.provider_task_ref) && <><dt style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.providerTask')}</dt><dd className="aic-id">{String(response?.provider_task_ref)}</dd></>}
         </dl>}
-        {Boolean(response?.task_id) && <a className="aic-link self-start [overflow-wrap:anywhere]" href={`/taskcenter?taskid=${encodeURIComponent(String(response?.task_id))}`} target="_blank" rel="noreferrer">{t('aiCenter.playground.viewTask')}: {String(response?.task_id)}</a>}
+        {Boolean(response?.task_id) && <a className="aic-link self-start [overflow-wrap:anywhere]" href={`/taskcenter?taskid=${encodeURIComponent(String(response?.task_id))}`} target="_blank" rel="noreferrer" onClick={openAppLink}>{t('aiCenter.playground.viewTask')}: {String(response?.task_id)}</a>}
         {Boolean(task?.phase) && <p style={{ color: 'var(--cp-muted)' }}>{String(task?.phase)} {task?.message ? `· ${String(task.message)}` : ''}</p>}
       </div>
       {resultError != null && <div className="px-4 pb-4 md:px-5">

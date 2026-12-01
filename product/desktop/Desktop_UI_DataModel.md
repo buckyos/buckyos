@@ -201,7 +201,6 @@ export interface WindowManifest {
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'
   contentPadding?: 'default' | 'none'
-  mobileRedirectPath?: string
   desktopWindow?: DesktopWindowSizing
   supportedFormFactors?: FormFactor[]
   showInLauncher?: boolean
@@ -222,7 +221,6 @@ export interface AppDefinition {
 
 - `mobileStatusBarMode` 是新增且已实际生效的字段，用于控制移动端状态栏高度与内容。
 - `contentPadding` 已用于窗口容器，`none` 表示内容全出血。
-- `mobileRedirectPath` 已实际生效；在移动端点击应用时，如果存在该字段，会直接导航而不是开窗口。
 - `desktopWindow` 定义桌面端窗口默认宽高与最小尺寸。
 - `instance`（缺省单窗口）、`resizable`（缺省可调整）与应用的窗口声明对应，互转在 `app/windowDeclaration.ts`（需求文档 §21.4）。
 - `supportedFormFactors` / `showInLauncher` 已被桌面逻辑消费，但当前 mock `appCatalog` 里还没有显式设置这些字段，默认行为分别是：

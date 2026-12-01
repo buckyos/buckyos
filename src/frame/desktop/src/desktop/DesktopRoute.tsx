@@ -9,7 +9,7 @@ import {
 import { contentDescriptor, parseSystemOpen } from 'buckyos/content'
 import { parseSystemOpenApp } from 'buckyos/open-app'
 import { openContent } from '../app/content/open'
-import { openAppRequest } from '../app/openApp'
+import { openAppAddress, openAppRequest } from '../app/openApp'
 import { OpenWithHost, requestOpenWith } from '../app/content/OpenWithSheet'
 import { openPreview } from '../app/preview/launch'
 import { agentGuide } from '../app/agent-setup/guide'
@@ -34,7 +34,7 @@ import GridLayoutBase, { getCompactor } from 'react-grid-layout'
 import { calcGridColWidth, type PositionParams } from 'react-grid-layout/core'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { standaloneFrame } from '../app/standalone/frame'
-import { openStandaloneWindow } from '../app/standalone/host'
+import { hasOwnSite, openSiteTab, openStandaloneWindow } from '../app/standalone/host'
 import type { Swiper as SwiperInstance } from 'swiper'
 import { Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
@@ -258,9 +258,9 @@ export function DesktopRoute() {
     const params = new URLSearchParams(searchParams)
     for (const name of ['open-app', 'path', 'window', 'mode']) params.delete(name)
     setSearchParams(params, { replace: true })
-    const reply = request && openAppRequest(request, isMobile ? navigate : undefined)
+    const reply = request && openAppRequest(request)
     if (reply && !reply.ok) store.setSnackbar(t('webFrame.unableToOpen', undefined, { app: request.app }))
-  }, [snap.status, searchParams, setSearchParams, isMobile, navigate, store, t])
+  }, [snap.status, searchParams, setSearchParams, store, t])
 
   // The Agent setup wizard comes back here after a sign-in (`?agent_setup=<source>[&agent_id=]`).
   const agentSetupHandled = useRef(false)
@@ -451,6 +451,13 @@ export function DesktopRoute() {
     store.setWindowOpener(openStandaloneWindow)
     return () => { store.setWindowOpener(null); stopScroll(); disconnect() }
   }, [inMobileClient, store])
+  // A phone browser keeps the system apps in its sheets, switched from the taskbar; an installed App opens its own site
+  // in a tab of its own.
+  useEffect(() => {
+    if (!isMobile || inMobileClient) return
+    store.setWindowOpener(openSiteTab, hasOwnSite)
+    return () => store.setWindowOpener(null)
+  }, [isMobile, inMobileClient, store])
   useEffect(() => {
     if (clientTab) {
       standaloneFrame.setHeader({
@@ -516,11 +523,6 @@ export function DesktopRoute() {
         return
       }
 
-      if (isMobile && app.manifest.mobileRedirectPath) {
-        navigate(app.manifest.mobileRedirectPath)
-        return
-      }
-
       if (app.manifest.placement === 'new-container' || app.tier === 'external') {
         logActivity(
           t('activity.external', 'Requested new-container launch for {{name}}', {
@@ -533,17 +535,17 @@ export function DesktopRoute() {
 
       // The store's own `logActivity` hook is intentionally not passed here:
       // the translated "Opened …" entry below is the single activity entry.
-      store.openApp(appId, {
-        isMobile,
-        navigate,
-        viewportBounds: desktopViewportBounds,
-      })
+      store.openApp(appId, { viewportBounds: desktopViewportBounds })
       logActivity(
         t('activity.opened', 'Opened {{name}}', { name: appText(app).title }),
       )
     },
-    [store, isMobile, inMobileClient, navigate, logActivity, t, appText, desktopViewportBounds],
+    [store, inMobileClient, logActivity, t, appText, desktopViewportBounds],
   )
+  // The trays' rows are pages of MessageHub and the Task Center: they open over the home, as the apps do.
+  const openAddress = useCallback((address: string) => {
+    if (!openAppAddress(address)) navigate(address)
+  }, [navigate])
 
   const describeWindow = useCallback(
     (windowId: string) => {
@@ -908,7 +910,7 @@ export function DesktopRoute() {
                   ) : (
                     <MobileHomeHeader
                       connectionState={connectionState}
-                      onNavigate={navigate}
+                      onNavigate={openAddress}
                       onOpenSidebar={toggleSidebar}
                       safeTop={mobileSafeTop}
                       tray={tray}

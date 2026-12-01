@@ -6,6 +6,7 @@ import { ArrowLeft, ExternalLink, OctagonX, RefreshCw } from 'lucide-react'
 import { useWorkflowStore } from '../hooks/use-workflow-store'
 import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
+import { openAppAddress } from '../../openApp'
 import type { NodeRunState, RunStepView, StepError, WorkflowSelection } from '../types'
 import { formatTime, runStatusStyle } from '../components/run-status'
 
@@ -58,7 +59,7 @@ export function RunPage({ runId, onSelect }: Props) {
     ...(run.terminal ? [] : [{ id: 'cancel', label: t('workflow.cancelRun'), danger: true }]),
   ] : [], (id) => {
     if (id === 'refresh') void store.loadRunDetail(runId)
-    else if (id === 'taskmgr') window.open(taskCenterHref(runId), '_blank', 'noreferrer')
+    else if (id === 'taskmgr') { if (!openAppAddress(taskCenterHref(runId))) window.open(taskCenterHref(runId), '_blank', 'noreferrer') }
     else if (id === 'cancel') cancel()
   })
   if (!run) {

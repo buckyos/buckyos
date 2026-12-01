@@ -1,5 +1,5 @@
-import { expect, test, type Frame, type Locator, type Page } from '@playwright/test'
-import { openFromAllApps, pinTaskbarApps, routeAppHost, routeAppSdk } from '../fixtures/desktop'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps, pinTaskbarApps, routeAppHost } from '../fixtures/desktop'
 import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
@@ -1139,64 +1139,74 @@ test('phone: My Agent opens the setup wizard below the title row', async ({ page
   expect((await rect(steps)).top).toBeGreaterThanOrEqual(headerMetrics.controlRow)
 })
 
-// A third-party App in a phone window: what it sets with `frame.setHeader` is the shell's row, and the row talks back.
-const HEADER_FIXTURE = `<!doctype html><title>Header fixture</title><style>body{margin:0;font:14px sans-serif}#pad{height:3000px;padding-top:var(--buckyos-inset-top)}</style>
-<div id="pad"><pre id="status"></pre><pre id="log">[]</pre></div><script type="module">
-  import { AppFrameClient } from '/sdk/app-frame.mjs';
-  const log = [];
-  const record = e => { log.push(e); document.querySelector('#log').textContent = JSON.stringify(log) };
-  const client = new AppFrameClient({ shellOrigin: 'http://127.0.0.1:4173', onHeaderEvent: record,
-    onInit: () => { document.querySelector('#status').textContent = 'ready' } });
-  client.setHeader({ title: 'Notes', subtitle: '3 notes', title_menu: [{ id: 'all', label: 'All', active: true }, { id: 'mine', label: 'Mine' }],
-    search: { placeholder: 'Search notes' }, menu: [{ id: 'export', label: 'Export', icon: 'download' }],
-    second_row: { kind: 'address', value: 'https://a.example/', secure: true } });
-  client.observeScroll();
-  window.insetTop = () => getComputedStyle(document.documentElement).getPropertyValue('--buckyos-inset-top').trim();
-</script>`
+// An installed App on a phone browser has a tab of its own; the desktop's own apps stay over the home, switched from
+// the taskbar.
+const NOTES_SITE = /^http:\/\/notes-fixture\.localhost:4173\//
+const NOTES_PAGE = '<main data-testid="notes-site">Notes</main>'
+const withNotesApp = `/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window: {} }))}`
 
-const headerFrame = (page: Page): Frame => page.frames().find((f) => f.url().startsWith('http://notes-fixture.'))!
-const headerLog = async (page: Page) => JSON.parse(await headerFrame(page).locator('#log').textContent() ?? '[]') as Array<{ kind: string; id?: string; value?: string }>
-
-test('phone: an iframe App fills the title row with setHeader and gets its events, insets and scroll back', async ({ page }) => {
+test('phone: an installed App opens its own site in a new tab when a tap asks for it', async ({ page, context }) => {
   await page.setViewportSize({ width: 375, height: 812 })
-  await routeAppHost(page, /http:\/\/notes-fixture\.localhost:4173\//, HEADER_FIXTURE)
-  await routeAppSdk(page)
-  // A third-party App that declares nothing gets the immersive row.
-  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window: {} }))}&open-app=notes-fixture`)
-  await expect.poll(() => headerFrame(page)?.locator('#status').textContent()).toBe('ready')
-  const header = page.getByTestId('mobile-app-header')
-  await expect(header).toHaveAttribute('data-kind', 'immersive')
-  await expect(page.getByTestId('mobile-header-title')).toHaveText('Notes')
-  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('3 notes')
-  // The App's page is told how much the row covers: the control row and the floating address row.
-  await expect.poll(() => headerFrame(page).evaluate(() => (window as unknown as { insetTop: () => string }).insetTop()))
-    .toBe(`${headerMetrics.controlRow + headerMetrics.secondRowGap + headerMetrics.secondRow}px`)
-
-  await page.getByTestId('mobile-header-title-button').click()
-  await page.getByRole('menuitem', { name: 'Mine' }).click()
-  await page.getByTestId('mobile-header-search-button').click()
-  await page.getByTestId('mobile-header-search').getByRole('searchbox').fill('ab')
-  await page.getByTestId('mobile-header-search').getByRole('button', { name: 'Cancel' }).click()
-  await page.getByTestId('mobile-header-more').click()
-  await page.getByRole('menuitem', { name: 'Export' }).click()
-  const address = page.getByTestId('mobile-header-address').getByRole('textbox')
-  await expect(address).toHaveValue('https://a.example/')
-  await address.fill('example.org')
-  await address.press('Enter')
-  await expect.poll(() => headerLog(page)).toEqual([
-    { kind: 'title', id: 'mine' }, { kind: 'search', value: 'ab' }, { kind: 'search', value: '' },
-    { kind: 'menu', id: 'export' }, { kind: 'address', value: 'example.org' },
-  ])
-
-  // Scrolling the App's page on hides the floating second row; back at the top it returns.
-  const row = page.getByTestId('mobile-header-second-row')
-  await headerFrame(page).evaluate(async () => {
-    for (const y of [100, 200, 300, 400]) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 60)) }
+  await context.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+  await page.goto(withNotesApp)
+  await expect(page.getByTestId('desktop-pages')).toBeVisible()
+  await page.getByTestId('desktop-app-files').click()
+  const front = page.locator('[data-window-id]')
+  await expect(front).toHaveAttribute('data-window-id', /\|files\|/)
+  const opened = context.waitForEvent('page')
+  await page.evaluate(async () => {
+    const desktop = '/src/models/DesktopUIDataModel.ts'
+    const { desktopUIStore } = await import(desktop)
+    desktopUIStore.openAppWindow('notes-fixture')
   })
-  await expect(row).toHaveAttribute('data-hidden', '')
-  await expect(page.getByTestId('mobile-header-fade')).toHaveAttribute('data-show', '')
-  await headerFrame(page).evaluate(() => window.scrollTo(0, 0))
-  await expect(row).not.toHaveAttribute('data-hidden', '')
+  const tab = await opened
+  await expect(tab).toHaveURL(NOTES_SITE)
+  await expect(tab.getByTestId('notes-site')).toBeVisible()
+  // Files is still where it was: no sheet for the App, nothing else moved.
+  await expect(page).toHaveURL(/\/\?scenario=normal/)
+  await expect(front).toHaveAttribute('data-window-id', /\|files\|/)
+  expect(await page.evaluate(async () => {
+    const desktop = '/src/models/DesktopUIDataModel.ts'
+    const { desktopUIStore } = await import(desktop)
+    return desktopUIStore.getSnapshot().runtime.windows.map((w: { appId: string }) => w.appId)
+  })).toEqual(['files'])
+})
+
+test('phone: a link that asks for an installed App takes this tab to its site', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+  // Nothing was tapped here: a browser would block a new tab. (`waitForURL` watches navigations; an assertion that
+  // polls the page would run in it as a user gesture.)
+  await page.goto(`${withNotesApp}&open-app=notes-fixture`)
+  await page.waitForURL(NOTES_SITE)
+  await expect(page.getByTestId('notes-site')).toBeVisible()
+})
+
+test('phone: MessageHub and HomeStation open over the home and the taskbar switches between them', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/?scenario=normal')
+  const front = page.locator('[data-window-id]')
+  await page.getByTestId('desktop-app-messagehub').click()
+  await expect(front).toHaveAttribute('data-window-id', /\|messagehub\|/)
+  await expect(page.getByTestId('mobile-app-header')).toHaveCount(1)
+  await expect(page).toHaveURL(/\/\?scenario=normal$/)
+
+  // The avatar opens the taskbar; HomeStation from it opens over the home as well.
+  await page.getByTestId('mobile-header-avatar').click()
+  await expect(page.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'true')
+  await openFromAllApps(page, 'homestation')
+  await expect(front).toHaveAttribute('data-window-id', /\|homestation\|/)
+  await expect(page).toHaveURL(/\/\?scenario=normal$/)
+
+  // Both are running; the taskbar brings MessageHub to the front again.
+  await page.getByTestId('mobile-header-avatar').click()
+  await page.getByTestId('mobile-taskbar').getByTestId('taskbar-app-messagehub').click()
+  await expect(front).toHaveAttribute('data-window-id', /\|messagehub\|/)
+  expect(await page.evaluate(async () => {
+    const desktop = '/src/models/DesktopUIDataModel.ts'
+    const { desktopUIStore } = await import(desktop)
+    return desktopUIStore.getSnapshot().runtime.windows.map((w: { appId: string }) => w.appId).sort()
+  })).toEqual(['homestation', 'messagehub'])
 })
 
 /** The BuckyOS phone client around the page: its bridge, which answers the handshake and records what the page sends. */

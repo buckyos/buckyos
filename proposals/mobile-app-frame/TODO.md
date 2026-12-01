@@ -1,7 +1,7 @@
 # BuckyOS 移动版 App Frame 与 Footer Tab 升级 TODO
 
 - 日期：2026-11-29
-- 状态：已定稿（2026-11-29，§8 的决定均已确认）；2026-11-29 已实施，未提交。实施记录与未完成项见 §9；2026-12-01 修订（首页恢复横向翻页、系统 taskbar 改为浮动底盘、头像用 Zone 的、Tab 下一级页面不显示底部 Tab），见 §10
+- 状态：已定稿（2026-11-29，§8 的决定均已确认）；2026-11-29 已实施，未提交。实施记录与未完成项见 §9；2026-12-01 修订（首页恢复横向翻页、系统 taskbar 改为浮动底盘、头像用 Zone 的、Tab 下一级页面不显示底部 Tab），见 §10；2026-12-01 再次修订（手机浏览器里系统应用不再跳独立页，第三方应用开新标签页），见 §11
 - 目标：让 BuckyOS 在手机上适配全面屏（iOS 26/27 Liquid Glass 风格）：**一屏只有一条 title bar**，内容可以通到屏幕顶边，底部 Tab 浮动且随滚动隐藏；同一套 UI 在手机浏览器和 BuckyOS 客户端里都能用。
 - 涉及仓库（同级 checkout，均为 `main`）：
   - `buckyos`：Desktop WebUI 的移动壳与各内置 App（`src/frame/desktop/`）、`AppDoc.window`（`src/kernel/buckyos-api/src/app_doc.rs`）、预装 App（`src/apps/text_editor/`、`src/apps/sys_test/`）。
@@ -530,3 +530,16 @@ export interface HeaderEvent {
 - 客户端首页 Tab 里点 Jarvis 引导：经 `agentGuide.open()` → `desktopUIStore.openAppWindow` 打开的窗口（创建 Agent 向导、Agent 主页、Users and Agents、Widget 打开的 App）原先在首页页面内开成 Sheet，压在客户端首页的标题行下面。现在桌面在客户端里运行时给 store 设 `setWindowOpener(openStandaloneWindow)`，这些窗口一律由客户端在自己的视图里打开。创建 Agent 向导（全面屏、`contentPadding: 'none'`）的顶部步骤条和底部按钮按 `--buckyos-inset-top/bottom` 留白。
 - 桌面上的 Jarvis 引导入口改名为 “My Agent”（`apps.agentGuide`，中英文都是 My Agent；新账号的种子快捷方式为 `My Agent.lnk`，已有账号桌面文件夹里的 `Jarvis.lnk` 文件名不变，图标显示的名称随翻译变）；“开始使用”便签里的说明同步改。
 - HomeStation 手机版：头像旁加列表按钮（`list`），点开左侧抽屉 `FeedDrawer`：内容类型（全部、已关注、资讯、图片、视频、长文）、AI Thread（各 Thread 与“+ AI Thread”）、话题。标题行不再有第二行 tabs，Feed 上方的 Thread/话题行也去掉，空间留给 Feed 列表；副标题写当前的类型或话题和阅读模式（如“视频 · 标准”）。抽屉打开时返回先关抽屉。桌面版 `FilterBar` 不变。
+
+## 11. 2026-12-01 修订：手机浏览器里系统应用不开新页面
+
+需求（口述）：在 iOS 上通过浏览器使用 BuckyOS 仍是主要方式。手机浏览器里 MessageHub、HomeStation 原先设计成离开桌面打开（独立页 / 新标签页），用户反馈体验差，更喜欢点头像滑出 taskbar 切换应用。系统应用都默认不用新窗口打开；第三方应用默认还是开新窗口。
+
+实施（取代 §2 第 5 条、T4 中“`mobileRedirectPath` 的 App 保持跳独立页”的做法）：
+
+- 删除 `WindowManifest.mobileRedirectPath` 及其三处跳转（`DesktopRoute` 点图标、`DesktopUIStore.openApp`、`openAppRequest`）。MessageHub、HomeStation、Task Center、AI Workspace 在手机浏览器里与其它系统应用一样在首页之上的窗口里打开，经头像 → 系统 taskbar 切换。
+- 首页标题行的托盘（消息、通知、任务）与应用之间指向系统应用地址的链接（通知卡片的站内链接、Workflow 运行页菜单里的“任务中心”、AI Center 试用结果里的任务链接）改走 `openAppAddress` / `openAppLink`（`app/openApp.ts`；地址反解是 `app/standalone/address.ts` 的 `systemAppOfAddress`），在窗口里打开，不再离开桌面或开新标签页。
+- 有自己 Web host 的已安装 App：手机浏览器里由 store 的窗口打开器交给 `openSiteTab`（`app/standalone/host.ts`），点按触发时开新标签页，否则（如 `/?open-app=` 随页面加载到达）在当前标签页打开。宽屏桌面与 BuckyOS 客户端不变。
+- 独立页路由保留，供直接链接、客户端的应用视图和桌面浏览器使用。
+
+已知限制：手机外壳只挂载最前面的窗口，切到别的应用再切回来时应用会重新挂载（例如 MessageHub 回到默认会话，不在原来打开的会话里）。这对所有系统应用都是原有行为，本次未改。

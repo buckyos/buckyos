@@ -142,16 +142,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
   test.describe(`phone title row (${colorScheme})`, () => {
     test.use({ viewport: { width: 375, height: 812 }, colorScheme, hasTouch: true, isMobile: true })
 
-    test('Task Center opens as its own page with one title row: pages are its tabs, a task its title and Back', async ({ page }, testInfo) => {
+    test('Task Center opens over the home with one title row: pages are its tabs, a task its title and Back', async ({ page }, testInfo) => {
       await page.addInitScript((mode) => {
         localStorage.setItem('buckyos.prototype.theme.v1', mode)
         localStorage.setItem('buckyos.prototype.locale.v1', 'en')
       }, colorScheme)
       await page.goto('/?scenario=normal')
       await page.getByTestId('desktop-app-task-center').click()
-      await expect(page).toHaveURL(/\/taskcenter/)
 
-      const standalone = page.getByTestId('standalone-task-center')
+      const standalone = page.locator('[data-window-id*="|task-center|"]')
+      await expect(standalone).toBeVisible()
+      await expect(page).not.toHaveURL(/\/taskcenter/)
       const header = page.getByTestId('mobile-app-header')
       const title = page.getByTestId('mobile-header-title')
       const tabs = page.getByTestId('mobile-header-tabs')

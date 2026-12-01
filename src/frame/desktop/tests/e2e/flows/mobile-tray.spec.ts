@@ -45,10 +45,11 @@ test('message tray lists unread conversations, hides their content on request an
   const reloadedAlice = page.getByTestId('status-tray-messages-panel').getByTestId('tray-message-row').filter({ hasText: 'Alice Chen' })
   await expect(reloadedAlice.getByTestId('tray-row-text')).toHaveText('1 new message')
 
-  const sessionId = await reloadedAlice.getAttribute('data-session-id')
   await reloadedAlice.click()
-  await expect(page).toHaveURL(new RegExp(`/messagehub\\?entityId=.+&sessionId=${sessionId}`))
-  await expect(page.getByText('And the brief for Friday.').first()).toBeVisible()
+  // Over the home, as the app opens from its icon: the taskbar switches to and from it.
+  const hub = page.locator('[data-window-id*="|messagehub|"]')
+  await expect(hub.getByText('And the brief for Friday.').first()).toBeVisible()
+  await expect(page).not.toHaveURL(/\/messagehub/)
   expect(errors).toEqual([])
 })
 
@@ -87,8 +88,8 @@ test('the bell lists open notifications and opens their MessageHub card', async 
   const backup = rows.filter({ hasText: 'Backup finished' })
   await expect(backup).toHaveAttribute('data-notify-id', 'nt-app-backup')
   await backup.click()
-  await expect(page).toHaveURL(/\/messagehub\?notify=nt-app-backup/)
-  await expect(page.getByText('Backup finished').first()).toBeVisible()
+  await expect(page.locator('[data-window-id*="|messagehub|"]').getByText('Backup finished').first()).toBeVisible()
+  await expect(page).not.toHaveURL(/\/messagehub/)
   expect(errors.filter((text) => !text.includes('flushSync'))).toEqual([])
 })
 
@@ -136,9 +137,9 @@ test('a running download opens its Task Center page, which can cancel it', async
   await page.goto('/?scenario=normal')
   await page.getByTestId('status-tray-notifications-button').click()
   const row = page.getByTestId('tray-task-row').filter({ hasText: 'Download dataset.tar.gz' })
-  const taskId = await row.getAttribute('data-task-id')
   await row.getByRole('button').first().click()
-  await expect(page).toHaveURL(new RegExp(`/taskcenter\\?taskid=${taskId}`))
+  await expect(page.locator('[data-window-id*="|task-center|"]').getByTestId('task-download-info')).toContainText('dataset.tar.gz')
+  await expect(page).not.toHaveURL(/\/taskcenter/)
 
   await page.getByTestId('task-cancel').click()
   await expect(page.getByText('Cancelled', { exact: true }).first()).toBeVisible()
