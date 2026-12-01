@@ -1,4 +1,4 @@
-import { modelChoices, modelFits, needsAttention, summarizeCoverage, targetOfView, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
+import { USECASES, modelChoices, modelFits, needsAttention, summarizeCoverage, targetOfView, usecaseHealth, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
 import type { ModelMetadata } from '../../src/app/ai-center/mock/types.ts'
 import { MockDataStore } from '../../src/app/ai-center/mock/store.ts'
 import { MockUsecaseWorld } from '../../src/app/ai-center/mock/usecases.ts'
@@ -45,28 +45,32 @@ function model(exact: string, driver: string, apiTypes: string[], capabilities: 
   }
 }
 
-Deno.test('coverage splits newly covered, changed and still uncovered usecases', () => {
+Deno.test('coverage splits newly covered, changed, still uncovered essential and other usecases', () => {
   const summary = summarizeCoverage([
-    { usecase: 'llm.chat', before_coverage: 'uncovered', after: 'a@x', after_coverage: 'covered' },
-    { usecase: 'llm.plan', before: 'a@x', before_coverage: 'covered', after: 'b@y', after_coverage: 'covered' },
-    { usecase: 'llm.code', before: 'a@x', before_coverage: 'covered', after: 'a@x', after_coverage: 'covered' },
-    { usecase: 'llm.vision', before: 'f@x', before_coverage: 'fallback_llm', after: 'f@x', after_coverage: 'fallback_llm' },
-    { usecase: 'llm.swift', before: 'f@x', before_coverage: 'fallback_llm', after: 'c@y', after_coverage: 'covered' },
+    { usecase: 'llm.chat', before_coverage: 'uncovered', after: 'a@x', after_coverage: 'covered', essential: true },
+    { usecase: 'llm.plan', before: 'a@x', before_coverage: 'covered', after: 'b@y', after_coverage: 'covered', essential: true },
+    { usecase: 'llm.code', before: 'a@x', before_coverage: 'covered', after: 'a@x', after_coverage: 'covered', essential: true },
+    { usecase: 'llm.vision', before: 'f@x', before_coverage: 'fallback_llm', after: 'f@x', after_coverage: 'fallback_llm', essential: true },
+    { usecase: 'llm.swift', before: 'f@x', before_coverage: 'fallback_llm', after: 'c@y', after_coverage: 'covered', essential: true },
+    { usecase: 'video.generate', before_coverage: 'uncovered', after_coverage: 'uncovered', essential: true },
+    { usecase: 'image.inpaint', before_coverage: 'uncovered', after_coverage: 'uncovered' },
+    { usecase: 'rerank', before_coverage: 'uncovered', after: 'r@x', after_coverage: 'covered' },
   ])
-  assert(summary.newlyCovered.map((change) => change.usecase).join() === 'llm.chat,llm.swift', 'fallback-served usecases that get a model are newly covered')
+  assert(summary.newlyCovered.map((change) => change.usecase).join() === 'llm.chat,llm.swift,rerank', 'fallback-served usecases that get a model are newly covered')
   assert(summary.changed.map((change) => change.usecase).join() === 'llm.plan', 'only a different covered model is a change')
-  assert(summary.stillUncovered.map((change) => change.usecase).join() === 'llm.vision', 'fallback LLM is not coverage')
+  assert(summary.stillUncovered.map((change) => change.usecase).join() === 'llm.vision,video.generate', 'fallback LLM is not coverage; only essential usecases are warned about')
+  assert(summary.optionalUncovered.map((change) => change.usecase).join() === 'image.inpaint', 'an optional usecase without a model is listed apart')
   assert(summary.unchanged === 1, 'unchanged counted')
 })
 
 Deno.test('impact lists usecases whose model or coverage changes without a Provider', () => {
   const impact = usecaseImpact(
     [row('llm.chat', 'a@x', 'covered'), row('llm.code', 'b@y', 'covered'), row('video.generate', 'v@x', 'covered'), row('llm.fallback', 'f@x', 'covered')],
-    [row('llm.chat', 'c@z', 'covered'), row('llm.code', 'b@y', 'covered'), row('video.generate', undefined, 'uncovered'), row('llm.fallback', undefined, 'uncovered')],
+    [row('llm.chat', 'c@z', 'covered'), row('llm.code', 'b@y', 'covered'), row('video.generate', undefined, 'uncovered', { essential: true }), row('llm.fallback', undefined, 'uncovered')],
   )
   assert(impact.length === 2, 'unchanged rows and the fallback LLM are left out')
-  assert(impact[0].usecase === 'llm.chat' && impact[0].after === 'c@z', 'who takes over')
-  assert(impact[1].usecase === 'video.generate' && impact[1].coverage === 'uncovered', 'becomes uncovered')
+  assert(impact[0].usecase === 'llm.chat' && impact[0].after === 'c@z' && !impact[0].essential, 'who takes over')
+  assert(impact[1].usecase === 'video.generate' && impact[1].coverage === 'uncovered' && impact[1].essential === true, 'an essential usecase becomes uncovered')
 })
 
 Deno.test('model choices fit the API type and requirements, sorted by driver', () => {
@@ -83,13 +87,51 @@ Deno.test('model choices fit the API type and requirements, sorted by driver', (
   assert(choices[1].variants[0].model.exact_model === 'gpt@openai', 'only fitting models')
 })
 
-Deno.test('views write their own layer; attention covers rows without their own model and skipped layers', () => {
+Deno.test('views write their own layer; attention covers essential rows without their own model and skipped layers', () => {
   assert(targetOfView('self') === 'user' && targetOfView('zone') === 'zone' && targetOfView('group:g1') === 'group:g1', 'targets')
   assert(targetOfView('app:aiworkspace') === null, 'an App view is read-only')
-  assert(needsAttention(row('llm.vision', 'f@x', 'fallback_llm')), 'served by the fallback LLM')
-  assert(needsAttention(row('llm.chat', 'a@x', 'covered', { layers: [{ layer: 'user', model: 'gone@x', model_state: 'missing' }] })), 'a skipped layer model')
-  assert(!needsAttention(row('llm.chat', 'a@x', 'covered')), 'covered')
+  assert(needsAttention(row('llm.vision', 'f@x', 'fallback_llm', { essential: true })), 'an essential usecase served by the fallback LLM')
+  assert(needsAttention(row('video.generate', undefined, 'uncovered', { essential: true })), 'an essential usecase without a model')
+  assert(!needsAttention(row('video.edit', undefined, 'uncovered')), 'an optional usecase may stay without a model')
+  assert(needsAttention(row('video.edit', 'v@x', 'covered', { layers: [{ layer: 'user', model: 'gone@x', model_state: 'missing' }] })), 'a skipped layer model, essential or not')
+  assert(needsAttention(row('llm.chat', 'a@x', 'covered', { essential: true, layers: [{ layer: 'user', model: 'gone@x', model_state: 'missing' }] })), 'a skipped layer model')
+  assert(needsAttention(row('llm.old', undefined, 'uncovered', { removed: true, coverage_reason: 'usecase_removed' })), 'a removed usecase whose settings can be cleared')
+  assert(!needsAttention(row('llm.chat', 'a@x', 'covered', { essential: true })), 'covered')
   assert(!needsAttention(row('llm.fallback', undefined, 'uncovered')), 'the fallback LLM row itself')
+})
+
+Deno.test('the home page warns only while an essential usecase has no model', () => {
+  const optional = [row('llm.chat', 'a@x', 'covered', { essential: true }), row('image.inpaint', undefined, 'uncovered'), row('rerank', undefined, 'uncovered')]
+  const calm = usecaseHealth([...optional, row('llm.fallback', undefined, 'uncovered'), row('llm.old', undefined, 'uncovered', { removed: true })])
+  assert(calm.alarm === 'none' && calm.essentialUncovered === 0, 'optional usecases without a model raise no alarm')
+  assert(calm.optionalUncovered === 2, 'they are still counted; removed rows and the fallback LLM are not')
+
+  const fallback = usecaseHealth([...optional, row('llm.vision', 'f@x', 'fallback_llm', { essential: true })])
+  assert(fallback.alarm === 'warning' && fallback.essentialUncovered === 1 && fallback.servedByFallback === 1, 'the fallback LLM serves the essential usecase')
+
+  const missing = usecaseHealth([...optional, row('llm.vision', 'f@x', 'fallback_llm', { essential: true }), row('video.generate', undefined, 'uncovered', { essential: true })])
+  assert(missing.alarm === 'error' && missing.essentialUncovered === 2 && missing.optionalUncovered === 2, 'an essential usecase without any model')
+})
+
+Deno.test('the mock table follows the default tree: its usecases in order, 19 of them essential', () => {
+  const world = new MockUsecaseWorld(true)
+  const snapshot = new MockDataStore('populated').getSnapshot()
+  const table = world.table(snapshot, { user_id: 'alice', admin: true }, {})
+  assert(table.rows.map((entry) => entry.usecase).join() === [...USECASES, 'llm.fallback'].join(), 'the usecases of the tree, then the fallback LLM')
+  const essential = table.rows.filter((entry) => entry.essential).map((entry) => entry.usecase)
+  assert(essential.length === 19, `19 essential usecases, got ${essential.length}`)
+  for (const usecase of ['llm.write', 'llm.find', 'llm.research', 'llm.explore', 'llm.media', 'image.img2img', 'video.generate']) {
+    assert(essential.includes(usecase), `${usecase} is essential`)
+  }
+  for (const usecase of ['decision', 'image.inpaint', 'audio.caption', 'audio.music', 'image.upscale', 'video.edit', 'llm.fallback']) {
+    assert(!essential.includes(usecase), `${usecase} is not essential`)
+  }
+  const health = usecaseHealth(table.rows)
+  assert(health.alarm === 'error' && health.essentialUncovered === 7 && health.optionalUncovered === 15, JSON.stringify(health))
+
+  const coverage = world.coverage(snapshot, snapshot)
+  assert(coverage.find((change) => change.usecase === 'video.generate')?.essential === true, 'the coverage preview marks essential usecases')
+  assert(coverage.find((change) => change.usecase === 'video.edit')?.essential === undefined, 'and leaves the others unmarked')
 })
 
 

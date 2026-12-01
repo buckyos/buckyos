@@ -1407,26 +1407,33 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
             .contains(&json!(exact)));
     }
     for (path, expected) in [
-        ("llm.chat", "qwen3.7-plus:reasoning-thinking@sn-token"),
-        ("llm.plan", "kimi-k3:reasoning-max@sn-token"),
-        ("llm.code", "kimi-k3:reasoning-max@sn-token"),
+        ("llm.chat", &["qwen3.7-plus:reasoning-thinking@sn-token"][..]),
+        // Kimi's flagship and Qwen Max share the global default of plan.
+        (
+            "llm.plan",
+            &[
+                "kimi-k3:reasoning-max@sn-token",
+                "qwen3.8-max-0902:reasoning-xhigh@sn-token",
+            ][..],
+        ),
+        ("llm.code", &["kimi-k3:reasoning-max@sn-token"][..]),
     ] {
-        let candidates = registry
+        let mut candidates = registry
             .resolve_candidates(path, buckyos_api::ApiType::Llm)
-            .unwrap();
-        assert_eq!(candidates.candidates.len(), 1, "{path}");
-        assert_eq!(
-            candidates.candidates[0].model.exact_model.as_str(),
-            expected,
-            "{path}"
-        );
+            .unwrap()
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.model.exact_model.to_string())
+            .collect::<Vec<_>>();
+        candidates.sort();
+        assert_eq!(candidates, expected, "{path}");
     }
 }
 
 #[test]
 fn builtin_plan_and_code_prefer_openai_and_keep_other_vendors_available() {
     let registry = builtin_tree(&[
-        crate::model::llm_tests::inventory("openai", "gpt-6-astra", "astra", "astra", &["high"]),
+        crate::model::llm_tests::inventory("openai", "gpt-6-astra", "astra", "astra", &["xhigh"]),
         crate::model::llm_tests::inventory(
             "openai",
             "gpt-6.1-sol",
@@ -1447,19 +1454,20 @@ fn builtin_plan_and_code_prefer_openai_and_keep_other_vendors_available() {
         (
             "llm.plan",
             &[
-                "astra:reasoning-high@astra",
+                "astra:reasoning-xhigh@astra",
                 "sol:reasoning-high@sol",
-                "sol:reasoning-medium@sol",
                 "fable:reasoning-high@fable",
                 "opus:reasoning-high@opus",
+                "sol:reasoning-medium@sol",
             ][..],
         ),
         (
             "llm.code",
             &[
+                "sol:reasoning-high@sol",
                 "sol:reasoning-xhigh@sol",
-                "sol:reasoning-medium@sol",
                 "opus:reasoning-high@opus",
+                "sol:reasoning-medium@sol",
             ][..],
         ),
     ] {
@@ -1594,7 +1602,11 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
         dir_item(&directory, "llm.chat", "qwen_plus")["target"],
         "llm.qwen-plus"
     );
-    assert_eq!(dir_item(&directory, "llm.plan", "gpt_pro")["weight"], 3.1);
+    assert_eq!(dir_item(&directory, "llm.plan", "gpt_pro")["weight"], 4.8);
+    assert_eq!(
+        dir_item(&directory, "llm.plan", "gpt_max")["target"],
+        "llm.gpt-max:xhigh"
+    );
     for path in ["llm", "llm.fallback", "llm.gpt-standard"] {
         let set = registry
             .resolve_candidates(path, buckyos_api::ApiType::Llm)
@@ -1614,7 +1626,7 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
             .model_drivers()
             .map(|driver| driver.specs.len())
             .sum::<usize>(),
-        55
+        57
     );
     // The directory carries every LLM item of the default tree unchanged.
     let tree = crate::model::llm_tests::builtin_logical_tree();
@@ -1649,7 +1661,7 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
             .map(|path| directory[&path].as_array().unwrap().len())
             .sum::<usize>()
     );
-    assert_eq!(count, 141);
+    assert_eq!(count, 225);
     for driver in catalog.model_drivers() {
         for spec in &driver.specs {
             let path = format!("llm.{}", spec.id);
@@ -1739,7 +1751,7 @@ fn single_llm_inventory(driver: &str, origin: &str, efforts: &[&str]) -> ModelPr
 fn builtin_single_llm_serves_every_usecase_it_is_capable_of() {
     let catalog = crate::model::llm_tests::builtin_catalog();
     let usecases = llm_usecases();
-    assert_eq!(usecases.len(), 7);
+    assert_eq!(usecases.len(), 12);
     let mut gaps = Vec::new();
     let mut checked = 0;
     for (driver, origin, _) in catalog.llm_models() {
@@ -1810,15 +1822,37 @@ fn builtin_section_2_1_models_reach_every_usecase_alone() {
             "openai",
             "gpt-5.5",
             "medium",
-            &["llm.chat", "llm.plan", "llm.code", "llm.vision"][..],
-            &["llm.swift", "llm.summarize", "llm.translate"][..],
+            &["llm.chat", "llm.plan", "llm.code", "llm.write", "llm.vision"][..],
+            &[
+                "llm.find",
+                "llm.research",
+                "llm.explore",
+                "llm.translate",
+                "llm.summarize",
+                "llm.swift",
+                "llm.media",
+            ][..],
         ),
         (
             "claude",
             "claude-sonnet-5",
             "high",
-            &["llm.chat", "llm.plan", "llm.code", "llm.vision"][..],
-            &["llm.swift", "llm.summarize", "llm.translate"][..],
+            &[
+                "llm.chat",
+                "llm.plan",
+                "llm.code",
+                "llm.write",
+                "llm.explore",
+                "llm.vision",
+                "llm.media",
+            ][..],
+            &[
+                "llm.find",
+                "llm.research",
+                "llm.translate",
+                "llm.summarize",
+                "llm.swift",
+            ][..],
         ),
         (
             "gemini",
@@ -1826,12 +1860,21 @@ fn builtin_section_2_1_models_reach_every_usecase_alone() {
             "high",
             &[
                 "llm.chat",
-                "llm.swift",
-                "llm.summarize",
+                "llm.write",
+                "llm.explore",
                 "llm.translate",
                 "llm.vision",
             ][..],
-            &["llm.plan", "llm.code"][..],
+            // media takes Gemini Flash at :low, which this inventory lacks.
+            &[
+                "llm.plan",
+                "llm.code",
+                "llm.find",
+                "llm.research",
+                "llm.summarize",
+                "llm.swift",
+                "llm.media",
+            ][..],
         ),
     ] {
         let registry = builtin_tree(&[single_llm_inventory(driver, origin, &[effort])]);
@@ -1889,9 +1932,14 @@ fn builtin_fallback_prefers_the_cheap_tier_and_keeps_existing_tiers() {
         select(&all, "llm.fallback"),
         ["single:reasoning-none@single"]
     );
+    // Summaries may use the nano line (batch work).
+    assert_eq!(
+        select(&all, "llm.summarize"),
+        ["single:reasoning-none@single"]
+    );
     // Usecases without a model of their own get nothing from the registry;
     // with the fallback LLM on they are served by llm.fallback above.
-    assert!(select(&all, "llm.summarize").is_empty());
+    assert!(select(&all, "llm.translate").is_empty());
     assert_eq!(select(&all, "llm.plan"), ["single:reasoning-high@pro"]);
     let without_cheap = [standard.clone(), pro.clone()];
     assert_eq!(
@@ -1995,7 +2043,7 @@ fn builtin_fallback_keeps_usecase_requirements_and_explicit_isolation() {
         assert!(set.candidates.is_empty(), "{path}");
     }
     let direct_only: buckyos_api::AiccRouteOverlay = serde_json::from_value(json!({
-        "logical_tree": {"llm.fallback": {"items": [{"name": "grok", "target": "llm.grok-standard", "weight": 1.0}]}}
+        "logical_tree": {"llm.fallback": {"items": [{"name": "glm_x", "target": "llm.glm-x", "weight": 1.0}]}}
     }))
     .unwrap();
     assert!(registry.with_overlay(&direct_only).is_err());

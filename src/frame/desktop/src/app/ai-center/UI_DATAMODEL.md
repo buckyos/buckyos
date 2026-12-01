@@ -66,6 +66,8 @@ The publisher trust table and the addresses are system settings, edited in Setti
 
 Usecase cards: when a row's source is the default layer, the source line also says where the default usecase tree came from (`routing.usecases.default_tree`: preinstalled, a publisher DID or official, or a local override, with the release date from `iat`).
 
+Essential usecases (`essential`, set by the default tree): AI Center warns only while one of them has no model of its own. The home row counts essential usecases without a model and names optional ones only as a neutral detail; cards are tagged Essential or Optional with essential ones first, an optional card without a model uses the muted tone and stays out of "Needs attention"; the Add Provider coverage step and review count essential usecases still without a model and list optional ones apart; the Provider impact list shows "no model" in the error colour only for an essential usecase.
+
 ## Usage finance
 
 ```ts
@@ -121,6 +123,7 @@ API Token creation sends the selected `policy_id` and billing `kind` to `api_tok
 | Check now (admin) | `metadata_feed.check_now` | `report` (`config_feed::CheckReport`), `status` |
 | Effective metadata items | `metadata_items.list` | `items[]` (`kind`, `id`, `iat`, `origin`, `trust`, `shadowed[]`) |
 | Default usecase tree origin | `routing.usecases` | `default_tree` (`kind`, `publisher`, `layer`, `iat`) |
+| Essential usecases | `routing.usecases` / `provider.validate` | `rows[].essential` / `usecase_coverage[].essential` |
 
 ## Model catalog
 

@@ -1,5 +1,5 @@
 use crate::canonical::CanonicalFieldMapping;
-use crate::catalog::{CatalogSnapshot, LlmModel, ModelStability};
+use crate::catalog::{CatalogSnapshot, Effort, LlmModel, ModelStability};
 use crate::error::ModelRegistryError;
 use buckyos_api::{
     AiccLogicalDirectoryKind, AiccLogicalNodeOverlay, AiccPolicyConfig, AiccRouteOverlay,
@@ -197,6 +197,8 @@ pub(crate) struct LogicalModelDefinition {
     /// With the fallback LLM on, `llm.fallback` serves this usecase while
     /// it has no model (the usecase table does this, not the registry).
     pub fallback_llm: bool,
+    /// AI Center warns while this usecase has no model.
+    pub essential: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -404,6 +406,7 @@ pub(crate) struct ModelRegistry {
     /// The usecase rows in definition order.
     usecases: Vec<String>,
     fallback_llm_usecases: BTreeSet<String>,
+    essential_usecases: BTreeSet<String>,
 }
 
 impl ModelRegistry {
@@ -435,6 +438,7 @@ impl ModelRegistry {
             command_status: Vec::new(),
             usecases: Vec::new(),
             fallback_llm_usecases: BTreeSet::new(),
+            essential_usecases: BTreeSet::new(),
         };
         registry.register_definitions(definitions)?;
         registry.register_specs(catalog)?;
@@ -483,6 +487,7 @@ impl ModelRegistry {
                     "tier": definition.user_visible_tier,
                     "usecase": definition.usecase,
                     "fallback_llm": definition.fallback_llm,
+                    "essential": definition.essential,
                 })
             });
             entries.insert(
@@ -533,6 +538,10 @@ impl ModelRegistry {
             "registry:fallback_llm_usecases".into(),
             json!(self.fallback_llm_usecases),
         );
+        entries.insert(
+            "registry:essential_usecases".into(),
+            json!(self.essential_usecases),
+        );
         entries.insert("registry:command_status".into(), json!(self.command_status));
         entries
     }
@@ -571,6 +580,18 @@ impl ModelRegistry {
     /// has no model.
     pub(crate) fn fallback_llm_serves(&self, usecase: &str) -> bool {
         self.fallback_llm_usecases.contains(usecase)
+    }
+
+    /// AI Center warns while an essential usecase has no model.
+    pub(crate) fn is_essential(&self, usecase: &str) -> bool {
+        self.essential_usecases.contains(usecase)
+    }
+
+    /// A logical task (not a specification, family or namespace).
+    pub(crate) fn is_task(&self, path: &str) -> bool {
+        self.logical_nodes
+            .get(path)
+            .is_some_and(|node| node.definition.is_some())
     }
 
     /// The routing weight of a Provider instance (1 when not configured).
@@ -919,7 +940,10 @@ impl ModelRegistry {
                 self.usecases.push(path.clone());
             }
             if definition.fallback_llm {
-                self.fallback_llm_usecases.insert(path);
+                self.fallback_llm_usecases.insert(path.clone());
+            }
+            if definition.essential {
+                self.essential_usecases.insert(path);
             }
             node.definition = Some(definition);
         }
@@ -1115,7 +1139,10 @@ impl ModelRegistry {
                                         routes.iter().any(|route| route.as_str() == Some(path))
                                     })
                         });
-                    if !self.specs.contains_key(target) && !server_default {
+                    let preset = target.split_once(':').map(|(_, effort)| effort);
+                    let declared = self.specs.contains_key(target_path)
+                        && preset.is_none_or(|effort| Effort::parse(effort).is_some());
+                    if !declared && !server_default {
                         return Err(invalid(format!(
                             "{path} must reference a declared specification, got {target}"
                         )));
@@ -1490,6 +1517,10 @@ impl ModelRegistry {
             stack.remove(logical_path);
             return Ok(Vec::new());
         };
+        // A selector on a specification (`llm.gpt-mini:high`) picks that
+        // preset of each of its families; a family without it is skipped,
+        // never served at another effort.
+        let mut spec_preset = None;
         let effort = if let Some(family) = &node.family {
             let selected = selector.unwrap_or(family.semantics.default_effort.as_str());
             let Some(effort) = family
@@ -1502,8 +1533,12 @@ impl ModelRegistry {
                 return Ok(Vec::new());
             };
             Some(*effort)
-        } else if selector.is_some() {
-            return Err(ModelRegistryError::InvalidLogicalPath(logical_path.into()));
+        } else if let Some(selector) = selector {
+            if !self.specs.contains_key(base_path) || Effort::parse(selector).is_none() {
+                return Err(ModelRegistryError::InvalidLogicalPath(logical_path.into()));
+            }
+            spec_preset = Some(selector);
+            None
         } else {
             None
         };
@@ -1539,19 +1574,25 @@ impl ModelRegistry {
                 next_path.item_names.push(item.name.clone());
                 next_path.weights.push(item.weight);
                 next_path.sources.push(item.source);
-                let reached = if item.target.contains('@') {
+                let target = match (spec_preset, item.target.split_once(':')) {
+                    (Some(preset), Some((family, _))) if !item.target.contains('@') => {
+                        format!("{family}:{preset}")
+                    }
+                    _ => item.target.clone(),
+                };
+                let reached = if target.contains('@') {
                     self.leaf_candidate(
                         logical_path,
-                        &item.target,
+                        &target,
                         api_type,
                         requirements,
                         next_path,
                         context,
                     )
                 } else {
-                    ensure_same_namespace(logical_path, &item.target)?;
+                    ensure_same_namespace(logical_path, &target)?;
                     self.expand_path(
-                        &item.target,
+                        &target,
                         api_type,
                         stack,
                         requirements,
@@ -2259,6 +2300,7 @@ mod tests {
             user_visible_tier: None,
             usecase: false,
             fallback_llm: false,
+            essential: false,
         }
     }
 
@@ -2941,6 +2983,7 @@ mod tests {
                 user_visible_tier: None,
                 usecase: false,
                 fallback_llm: false,
+                essential: false,
             }],
             RegistryLayers::default(),
         )

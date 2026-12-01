@@ -11,7 +11,7 @@ interface StepReviewProps {
   onToggleAutoSync: (value: boolean) => void
   access?: ProviderAccess
   onAccessChange?: (access: ProviderAccess) => void
-  /** The usecase coverage step in numbers. */
+  /** The usecase coverage step in numbers; `uncovered` counts essential usecases only. */
   coverage?: { newly: number; changed: number; kept: number; uncovered: number }
 }
 
@@ -53,7 +53,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
     ...(coverage
       ? [{
         label: t('aiCenter.wizard.coverage.reviewLabel', 'Usecases'),
-        value: t('aiCenter.wizard.coverage.review', 'Newly covered: {{newly}} · Model changes: {{changed}} (kept: {{kept}}) · Still without a model: {{uncovered}}', coverage),
+        value: t('aiCenter.wizard.coverage.reviewEssential', 'Newly covered: {{newly}} · Model changes: {{changed}} (kept: {{kept}}) · Essential usecases still without a model: {{uncovered}}', coverage),
       }]
       : []),
     ...(draft.selected_inventory_models

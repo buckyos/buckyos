@@ -1294,7 +1294,9 @@ fn models_added_on_2026_11_16_close_the_discovery_to_route_loop() {
         ("llm.plan", "claude-fable-5-2:reasoning-high@c"),
         ("llm.gemini-pro", "gemini-4-carbon:reasoning-high@g"),
         ("llm.gemini-flash", "gemini-4-hydrogen:reasoning-high@g"),
-        ("llm.swift", "gemini-4-hydrogen:reasoning-high@g"),
+        // Media understanding takes Gemini Flash at :low (2026-11-30 table).
+        ("llm.media", "gemini-4-hydrogen:reasoning-low@g"),
+        ("llm.explore", "gemini-4-hydrogen:reasoning-high@g"),
         ("llm.fallback", "gemini-4-hydrogen:reasoning-high@g"),
         (
             "llm.gemini-4-hydrogen:xhigh",

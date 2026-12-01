@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { isRevisionConflict } from '../../../../api/aicc_routing'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from '../../hooks/use-routing-api'
-import { FALLBACK_LLM, agentRequiredUsecase, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
+import { FALLBACK_LLM, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
 import { ExactModelLabel, Segmented, StatusDot } from '../policy/PolicyWidgets'
 import { errorText } from '../policy/policy-labels'
 import { Switch } from '../shared/Switch'
@@ -85,7 +85,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
   const { data, error, mutate } = useUsecaseTable(view)
   const invalidate = useInvalidateUsecases()
   const table = data?.view === view ? data : undefined
-  const [filter, setFilter] = useState<'all' | 'attention'>('all')
+  const [filter, setFilter] = useState<'essential' | 'all' | 'attention'>('essential')
   const [open, setOpen] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ usecase: string; kind: 'saved' | 'conflict' } | null>(null)
   const changed = () => {
@@ -107,10 +107,11 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
   }
 
   const rows = table.rows.filter((row) => row.usecase !== FALLBACK_LLM)
-    .sort((a, b) => Number(agentRequiredUsecase(b.usecase)) - Number(agentRequiredUsecase(a.usecase)))
+    .sort((a, b) => Number(b.essential === true) - Number(a.essential === true))
   const fallbackRow = table.rows.find((row) => row.usecase === FALLBACK_LLM)
+  const essential = rows.filter((row) => row.essential === true)
   const attention = rows.filter(needsAttention)
-  const visible = filter === 'attention' ? attention : rows
+  const visible = filter === 'essential' ? essential : filter === 'attention' ? attention : rows
   const openRow = table.rows.find((row) => row.usecase === open)
   const openEditor = (row: UsecaseRow) => {
     setNotice(null)
@@ -119,13 +120,14 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="usecase-view" data-view={view} data-can-edit={table.can_edit}>
-      <div className="sm:w-96">
+      <div className="sm:w-[30rem]">
         <Segmented
           label={t('aiCenter.usecases.filter', 'Show')}
           value={filter}
           onChange={setFilter}
           testId="usecase-filter"
           options={[
+            { value: 'essential', label: t('aiCenter.usecases.filterEssential', 'Essential ({{count}})', { count: essential.length }) },
             { value: 'all', label: t('aiCenter.usecases.filterAll', 'All ({{count}})', { count: rows.length }) },
             { value: 'attention', label: t('aiCenter.usecases.filterAttention', 'Needs attention ({{count}})', { count: attention.length }) },
           ]}
@@ -133,7 +135,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
       </div>
       {visible.length > 0
         ? <UsecaseCards rows={visible} groupNames={groupNames} defaultTree={table.default_tree} onOpen={openEditor} />
-        : <p className="aic-card p-6 text-center text-sm" style={muted}>{t('aiCenter.usecases.allGood', 'Every usecase has its own model.')}</p>}
+        : <p className="aic-card p-6 text-center text-sm" style={muted}>{t('aiCenter.usecases.nothingNeedsAttention', 'Nothing needs attention.')}</p>}
       {fallbackRow && <FallbackLlmCard row={fallbackRow} table={table} isAdmin={isAdmin} groupNames={groupNames} onOpen={() => openEditor(fallbackRow)} onChanged={changed} />}
       {openRow && (
         <UsecaseEditPanel

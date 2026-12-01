@@ -71,7 +71,7 @@ AICC 的核心职责是为不同类型的 AI 能力定义统一的标准输入�
 | 逻辑模型名 | 面向能力、用途或模型家族的模型名，如 `llm.gpt-pro`、`llm.plan`、`llm.code`。需要解析为候选精确模型集合。 |
 | 模型目录树 | 逻辑模型名构成的树状结构。目录越精细，候选范围越窄；目录越宽，候选范围越大。 |
 | 候选列表 | 逻辑模型名解析后得到的一组可执行候选项，每个候选项包含 Provider、精确模型名、能力元数据和动态状态。 |
-| 用途 | 逻辑目录中 kind 为 `task` 的 29 个节点，如 `llm.code`、`image.txt2img`，见 §11.1。用户在 AI Center 看到和调整的就是用途。 |
+| 用途 | 默认逻辑树里标为 `usecase` 的任务节点（预装 35 个），如 `llm.code`、`image.txt2img`，见 §11.1。用户在 AI Center 看到和调整的就是用途。 |
 | 用途表 | 用途 → 一个精确模型 `model@provider`，外加“不可用时”策略。每一格由设了它的最高一层决定，见 §11。 |
 | “不可用时”策略 | 用途的 `on_unavailable`：`none`（不切换，默认）、`same_model`、`not_pricier`、`next_model`。只在选中模型的 Provider 不可用时生效，每次请求最多换一次，见 §9.3。 |
 | 兜底 LLM | `llm.fallback`。默认关闭；管理员打开后，为静态上没有模型的 LLM 用途提供模型，见 §9.5。 |
@@ -511,7 +511,7 @@ flowchart TD
     J --> K[应用请求的硬性过滤]
     K --> L{候选是否为空?}
     L -- 否 --> Q
-    L -- 是 --> H{七个 LLM 用途之一，且兜底 LLM 已打开?}
+    L -- 是 --> H{标了 fallback_llm 的 LLM 用途，且兜底 LLM 已打开?}
     H -- 否 --> ERR2[返回无候选错误，带用途名]
     H -- 是 --> N[按 llm.fallback 路由，只带请求自身的硬约束]
     N --> Q
@@ -685,7 +685,7 @@ Zone 接了直连的 `openai` 和 SN，两边都有 `gpt-codex-5.2`。管理员�
 兜底 LLM 是目录之间唯一内置的边，处理的是“没有模型”，不是“模型故障”。
 
 1. 用途表里保留一行“兜底 LLM”，**默认关闭**，只有管理员层能打开（`usecases."llm.fallback".enabled = true`）。打开的含义是：这个 Zone 至少有一个 LLM 可以用来维护系统。
-2. 打开后，七个 LLM 用途（`llm.chat`、`llm.plan`、`llm.code`、`llm.swift`、`llm.summarize`、`llm.translate`、`llm.vision`）中**静态上没有候选**的，由兜底 LLM 提供。已覆盖的用途不受影响；只是这次请求的上下文放不下时也不转过去（返回上下文超长）；Provider 故障不会转到兜底 LLM（故障走 §9.3）。其它 API 类型的用途没有兜底。
+2. 打开后，默认逻辑树里标了 `fallback_llm` 的 LLM 用途（预装版本是全部 12 个 LLM 用途）中**静态上没有候选**的，由兜底 LLM 提供。已覆盖的用途不受影响；只是这次请求的上下文放不下时也不转过去（返回上下文超长）；Provider 故障不会转到兜底 LLM（故障走 §9.3）。其它 API 类型的用途没有兜底。
 3. 转过去以后按 `llm.fallback` 这一行路由：只带请求自身的硬要求（tool call、视觉、上下文长度、`local_only` 等），不带原用途的门槛。兜底 LLM 自己像普通用途一样展开，内置的小模型规格（按“廉价快速档 > 性价比档 > 标准档 > 高档”分层）是它的默认内容；各层也可以给它选模型、设“不可用时”策略，经兜底提供的请求用的是兜底这一行的配置。
 4. 请求也可以直接使用 `llm.fallback`。
 5. 必须看得见：响应 `route_trace.fallback = {kind: "coverage", from: <原用途>, to: "llm.fallback", reason: "usecase_has_no_model"}`，`user_summary.was_fallback = true`；使用它的会话显示警告（例如“规划没有配置模型，正在使用兜底模型 X”）；用途表里该用途显示“未覆盖，由兜底 LLM 提供”（`coverage = fallback_llm`）。
@@ -776,7 +776,7 @@ expand(node):
 
 1. 最大权重在当前父节点内求值，并列项全部展开，子目录分别递归；结果合并时保持首次到达顺序并按 exact model 去重。
 2. 静态硬过滤（库存、能力、operation、实验版许可、Provider enabled、凭证已配置、隐私、信任、本地、预算、权限）在展开时逐个叶子求值；一个 item 只有在其子树中至少有一个通过静态硬过滤的候选时才算“可用”。健康、unavailable、circuit open、模型冷却、上游配额余量等运行状态**不参与**，不会使一个权重组变成“不可用”。
-3. 最高权重组静态不可用（例如 Zone 没有接入该家族）时才尝试同层下一权重组。因此权重分组决定的是“接入了哪些模型时默认用谁”，不是故障时的切换顺序。所有 item 都不可用则该目录为空，返回无候选；七个 LLM 用途在兜底 LLM 打开时改由 `llm.fallback` 提供（§9.5）。
+3. 最高权重组静态不可用（例如 Zone 没有接入该家族）时才尝试同层下一权重组。因此权重分组决定的是“接入了哪些模型时默认用谁”，不是故障时的切换顺序。所有 item 都不可用则该目录为空，返回无候选；标了 `fallback_llm` 的 LLM 用途在兜底 LLM 打开时改由 `llm.fallback` 提供（§9.5）。
 4. trace 的 `logical_expansion` 记录每个被访问目录的选中权重，以及每个 item 的权重、权重来源和状态（`expanded`、`unavailable`、`not_expanded`）。
 
 **阶段二：候选池内按策略选择**
@@ -913,18 +913,20 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 ### 11.1 用途与配置格
 
-**用途**是默认逻辑树（元数据配置项 `logical_tree/default`，见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）里标为 `usecase` 的任务节点，按树里的顺序列出。预装版本有 29 个：
+**用途**是默认逻辑树（元数据配置项 `logical_tree/default`，见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）里标为 `usecase` 的任务节点，按树里的顺序列出。预装版本有 35 个（加粗的 19 个是**必备用途**）：
 
 - `decision`
-- `llm.chat`、`llm.plan`、`llm.code`、`llm.swift`、`llm.summarize`、`llm.translate`、`llm.vision`
+- **`llm.chat`**、**`llm.plan`**、**`llm.code`**、**`llm.write`**、**`llm.find`**、**`llm.research`**、**`llm.explore`**、**`llm.translate`**、**`llm.summarize`**、**`llm.swift`**、**`llm.vision`**、**`llm.media`**
 - `embedding.text`、`embedding.multimodal`、`rerank`
-- `image.txt2img`、`image.img2img`、`image.inpaint`、`image.upscale`、`image.bg_remove`
-- `vision.ocr`、`vision.caption`、`vision.detect`、`vision.segment`
-- `audio.tts`、`audio.asr`、`audio.music`、`audio.enhance`
-- `video.generate`、`video.edit`、`video.extend`、`video.upscale`
+- **`image.txt2img`**、**`image.img2img`**、`image.inpaint`、`image.upscale`、`image.bg_remove`
+- **`vision.ocr`**、**`vision.caption`**、`vision.detect`、`vision.segment`
+- **`audio.tts`**、**`audio.asr`**、`audio.caption`、`audio.music`、`audio.enhance`
+- **`video.generate`**、`video.edit`、`video.extend`、`video.upscale`
 - `agent_runtime.computer_use`
 
-用途表另有一行兜底 LLM `llm.fallback`（§9.5），总在最后；它服务哪些用途由树里的 `fallback_llm` 决定（预装版本是七个 LLM 用途）。规格和家族目录（如 `llm.gpt-mini`、`image.txt2img.flux`）仍可被请求直接使用，但不出现在用途表里，也不能单独配置。
+**必备用途**（树里的 `essential`，`routing.usecases` 的行和 `provider.validate` 的覆盖预览都带 `essential`）：AI Center 只在必备用途没有模型时报警（首页“没有模型的用途”、用途卡片、添加 Provider 向导的“仍没有模型”）；其他用途没有模型时照常显示，不报警。哪些用途必备随逻辑树一起订阅更新，不写在代码里。
+
+用途表另有一行兜底 LLM `llm.fallback`（§9.5），总在最后；它服务哪些用途由树里的 `fallback_llm` 决定（预装版本是 12 个 LLM 用途）。规格和家族目录（如 `llm.gpt-mini`、`image.txt2img.flux`）仍可被请求直接使用，但不出现在用途表里，也不能单独配置。
 
 每个用途有两格：**模型**和**不可用时**。各层（§11.2）的内容是同一种形状（共享类型 `AiccUsecaseRoute`，见 `buckyos-api/src/aicc_routing.rs`）：
 
@@ -987,7 +989,7 @@ resolve(用途 U, 调用者 C, 请求 R):
   for m in cells.models（从高层到低层）:
       if m 通过静态硬过滤，且满足 U 和 R 的硬要求:  return m，来源 = m 的层
   if 静态展开(U, R) 非空:                          return 展开结果（§10.4），来源 = default
-  if U 是七个 LLM 用途之一，兜底 LLM 已打开，且不是只因上下文放不下:
+  if U 标了 fallback_llm，兜底 LLM 已打开，且不是只因上下文放不下:
       return resolve(llm.fallback, C, R)，只带 R 的硬要求，标记“由兜底 LLM 提供”
   否则 no_candidate_model，详情带用途名
 执行阶段另带 cells.on_unavailable（R.policy.no_fallback 时为 none）

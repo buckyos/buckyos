@@ -431,7 +431,7 @@ impl<'a, Q: QuotaSource> Router<'a, Q> {
     }
 
     pub(crate) fn route(&self, request: &RoutingRequest) -> Result<RouteDecision, RoutingError> {
-        let request = &normalized(request);
+        let request = &normalized(self.registry, request);
         validate_request(request)?;
         if request.model.contains('@') {
             self.route_exact(request)
@@ -447,7 +447,7 @@ impl<'a, Q: QuotaSource> Router<'a, Q> {
         request: &RoutingRequest,
         exact_model: &str,
     ) -> Result<RouteDecision, RoutingError> {
-        let request = &normalized(request);
+        let request = &normalized(self.registry, request);
         validate_request(request)?;
         let usecase = request.model.clone();
         let mut pinned = with_task_requirements(self.registry, request, &usecase);
@@ -768,15 +768,13 @@ struct ScoreComponents {
     final_score: f64,
 }
 
-/// Web search is only offered where the task needs it or the caller asked
-/// an exact model for it.
-fn normalized(request: &RoutingRequest) -> RoutingRequest {
+/// Web search is only offered by an LLM task whose logical tree entry says
+/// so (the task's disable line, merged later), or by an exact model the
+/// caller asked for it. Specifications and families never offer it.
+fn normalized(registry: &ModelRegistry, request: &RoutingRequest) -> RoutingRequest {
     let mut request = request.clone();
     request.disable.web_search |= request.api_type == ApiType::Llm
-        && !matches!(
-            request.model.as_str(),
-            "llm.chat" | "llm.plan" | "llm.vision"
-        )
+        && !registry.is_task(&request.model)
         && !(request.model.contains('@') && request.requirements.web_search);
     request
 }
@@ -1550,6 +1548,7 @@ mod tests {
             user_visible_tier: None,
             usecase: false,
             fallback_llm: false,
+            essential: false,
         }
     }
 
@@ -2379,17 +2378,9 @@ mod tests {
         )];
         let overlay = crate::model::llm_tests::gpt_overlay();
         let policy = engine(&RoutingPolicyPatch::default());
-        for (path, search_allowed) in [
-            ("llm.chat", true),
-            ("llm.plan", true),
-            ("llm.vision", true),
-            ("llm.code", false),
-            ("llm.swift", false),
-            ("llm.summarize", false),
-            ("llm.translate", false),
-            ("llm.fallback", false),
-            ("llm.chat.custom", false),
-        ] {
+        // A task offers search unless its disable line says otherwise
+        // (the logical tree sets it from the task's `web_search` flag).
+        for path in ["llm.chat", "llm.plan", "llm.research", "llm.chat.custom"] {
             for directory_disables in [false, true] {
                 let mut definition = crate::model::llm_tests::definition(path);
                 definition.disable_line.web_search = directory_disables;
@@ -2430,7 +2421,7 @@ mod tests {
                             .enabled_capabilities
                             .iter()
                             .any(|feature| feature == "web_search"),
-                        search_allowed && !directory_disables && !request_disables,
+                        !directory_disables && !request_disables,
                         "{path}"
                     );
                     assert_eq!(
@@ -2439,7 +2430,7 @@ mod tests {
                             .disabled_capabilities
                             .iter()
                             .any(|feature| feature == "web_search"),
-                        !search_allowed || directory_disables || request_disables,
+                        directory_disables || request_disables,
                         "{path}"
                     );
                     assert_eq!(
@@ -2449,7 +2440,7 @@ mod tests {
                     request.requirements.web_search = true;
                     assert_eq!(
                         router.route(&request).is_ok(),
-                        search_allowed && !directory_disables && !request_disables,
+                        !directory_disables && !request_disables,
                         "{path}"
                     );
                 }

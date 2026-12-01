@@ -1,6 +1,6 @@
 import { ChevronRight, Lock } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
-import { agentRequiredUsecase, skippedLayers, type DefaultTreeSource, type UsecaseRow } from '../../datamodel/usecases'
+import { skippedLayers, type DefaultTreeSource, type UsecaseRow } from '../../datamodel/usecases'
 import { defaultTreeLabel } from '../home/config-feed-labels'
 import { ExactModelLabel, StatusDot } from '../policy/PolicyWidgets'
 import { useCoverageStatus, useFallbackText, useModelStateLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
@@ -78,14 +78,14 @@ export function UsecaseCards({ rows, groupNames, defaultTree, onOpen }: {
   return (
     <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 17rem), 1fr))' }} data-testid="usecase-table">
       {rows.map((row) => {
-        const required = agentRequiredUsecase(row.usecase)
+        const essential = row.essential === true
         return (
           <article
             key={row.usecase}
             data-testid="usecase-row"
             data-usecase={row.usecase}
             data-coverage={row.coverage}
-            data-required={required}
+            data-essential={essential}
             data-removed={row.removed === true}
             className="aic-card group relative flex min-w-0 flex-col gap-3 p-5 text-sm transition-colors hover:bg-[color:var(--cp-surface-2)]"
           >
@@ -101,8 +101,8 @@ export function UsecaseCards({ rows, groupNames, defaultTree, onOpen }: {
               <ChevronRight size={16} strokeWidth={1.5} aria-hidden className="mt-1 shrink-0" style={muted} />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {!row.removed && <span className="aic-tag" style={required ? { color: 'var(--cp-text)' } : undefined}>
-                {required ? t('aiCenter.manage.required', 'Required by the built-in Agent') : t('aiCenter.manage.optional', 'Optional')}
+              {!row.removed && <span className="aic-tag" data-testid="usecase-essential" style={essential ? { color: 'var(--cp-text)' } : undefined}>
+                {essential ? t('aiCenter.manage.essential', 'Essential') : t('aiCenter.manage.optional', 'Optional')}
               </span>}
               <StatusCell row={row} />
             </div>

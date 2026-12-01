@@ -2070,6 +2070,7 @@ function toUsecaseCoverage(value: unknown): UsecaseCoverageChange[] {
       before_coverage: coverage(change.before_coverage),
       after: asOptionalString(change.after),
       after_coverage: coverage(change.after_coverage),
+      ...(change.essential === true ? { essential: true } : {}),
     }]
   })
 }
@@ -3209,6 +3210,7 @@ const API_TYPES: ApiType[] = [
   'vision.segment',
   'audio.tts',
   'audio.asr',
+  'audio.caption',
   'audio.music',
   'audio.enhance',
   'video.generate',

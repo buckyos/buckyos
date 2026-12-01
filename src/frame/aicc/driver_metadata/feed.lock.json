@@ -94,8 +94,8 @@
     {
       "kind": "logical_tree",
       "id": "default",
-      "content_obj_id": "cfgcontent:8147ead25b2305b2945d82f4ee49ee26032404e3422d4281f4fc3c9caaadc1f1",
-      "iat": 1796102429
+      "content_obj_id": "cfgcontent:83611b016a5b54921e67142bdf01bfee54ae2fce181fb4f7739613bf46fa1c67",
+      "iat": 1796114570
     },
     {
       "kind": "model_driver",
@@ -166,14 +166,14 @@
     {
       "kind": "model_driver",
       "id": "openai",
-      "content_obj_id": "cfgcontent:46a7a20a2aae93e14821db592fca5c1858eb157d6a656bf650a6233cac769916",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:afa48f3f0439332348406a6eae84ab2bc7f555781f54b5c88b4f7cc37bf5b2a9",
+      "iat": 1796113151
     },
     {
       "kind": "model_driver",
       "id": "qwen",
-      "content_obj_id": "cfgcontent:06bae175fe43099a192d2f9f2de2cf4ffbb766651e787841d5ac60fbe96301f0",
-      "iat": 1796092688
+      "content_obj_id": "cfgcontent:969313b8c466cab0cdb0b2e7b6c77517a3b102964f9a6ce708edb33aadce2839",
+      "iat": 1796113151
     },
     {
       "kind": "model_driver",
@@ -184,8 +184,8 @@
     {
       "kind": "model_driver",
       "id": "xai",
-      "content_obj_id": "cfgcontent:b9d1282a3cd13fe2216f74b6c538173d0fe313629bc517080ab3a9e9074b3d66",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:06d6bdedbadefda5889038571b20fd021e1696546ebf4ba680bcee2bc865ef6e",
+      "iat": 1796113151
     },
     {
       "kind": "provider_pricing",
@@ -328,14 +328,14 @@
     {
       "kind": "provider_rules",
       "id": "openai",
-      "content_obj_id": "cfgcontent:a171f9732464261933f574c20a39818ff5cb07fc6d128d3489b15a88c69a3cae",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:5cc7c8c14f5395864301a01c6422b20fc4a2fde13007351a064d79d49be1ef70",
+      "iat": 1796113151
     },
     {
       "kind": "provider_rules",
       "id": "openrouter",
-      "content_obj_id": "cfgcontent:048c5bdce317151fe0d366e4a4eb8e99d3425c4355aafcc8f44c935fbfd1ed3f",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:60fa92329847a75e16a69bd53ed6fd1a1837953c73f92aa5937b978df4976cbe",
+      "iat": 1796113151
     },
     {
       "kind": "provider_rules",

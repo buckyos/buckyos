@@ -122,6 +122,7 @@ fn registry(inventories: &[ProviderInventory], items: &[(&str, &str, f64)]) -> M
             user_visible_tier: None,
             usecase: true,
             fallback_llm: false,
+            essential: false,
         }],
         RegistryLayers {
             factory: Some(&factory),

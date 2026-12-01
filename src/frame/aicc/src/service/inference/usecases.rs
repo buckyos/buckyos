@@ -655,6 +655,7 @@ impl RuntimeInferencePort {
                 let (before_model, before_coverage) = coverage_of(&before);
                 let (after_model, after_coverage) = coverage_of(&after);
                 UsecaseCoverageChange {
+                    essential: snapshot.models.is_essential(&before.path),
                     usecase: before.path,
                     before: before_model,
                     before_coverage,
@@ -775,6 +776,7 @@ fn usecase_row(
         None => (None, None),
     };
     UsecaseRow {
+        essential: snapshot.models.is_essential(&path.path),
         api_type: path.api_type.unwrap_or_default(),
         enabled: (path.path == AICC_FALLBACK_LLM).then(|| layers.fallback_llm_enabled()),
         usecase: path.path,
@@ -867,6 +869,7 @@ fn removed_usecase_rows(
                 fallback_to: None,
                 fallback_note: None,
                 coverage: UsecaseCoverage::Uncovered,
+                essential: false,
                 coverage_reason: Some("usecase_removed".into()),
                 detail: None,
                 enabled: None,

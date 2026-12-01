@@ -49,8 +49,7 @@
   ],
   "specs": [
     {
-      "id": "grok-standard",
-      "direct_only": true
+      "id": "grok-standard"
     }
   ]
 }

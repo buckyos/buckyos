@@ -86,7 +86,7 @@ export function useCoverageStatus() {
       return { tone: 'warning', label: t('aiCenter.usecases.status.fallbackLlm', 'Fallback LLM'), detail: t('aiCenter.usecases.status.fallbackLlmHint', 'No model of its own; the fallback LLM serves it and sessions show a warning.') }
     }
     return {
-      tone: 'error',
+      tone: row.essential ? 'error' : 'muted',
       label: t('aiCenter.usecases.status.uncovered', 'Uncovered'),
       detail: row.coverage_reason === 'requirements_unmet'
         ? t('aiCenter.usecases.reason.requirementsUnmet', 'Models of this type are connected, but none meets what this usecase needs (for example context length or tool calls).')

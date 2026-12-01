@@ -71,11 +71,11 @@ API Type 决定 request/response schema。**Provider 不能自定义 api_type**,
 
 ## 二、一级逻辑目录与 API Type 对应
 
-每个一级目录是一个 namespace,声明该 namespace 下叶子节点支持的 api_type 集合。目录之间没有 fallback：目录无候选就返回无候选，不扩大到父目录或其他目录；唯一内置的例外是默认关闭的兜底 LLM `llm.fallback`。其中默认逻辑树标为 `usecase` 的 29 个任务节点是用户在用途表里看到和调整的“用途”（预装版本的数目；订阅更新可以增删用途，见文末）；系统不自动换模型，换模型只来自用途上手工打开的“不可用时”策略，且只在同 api_type 内进行（见 [aicc_router.md §9](aicc_router.md#9-fallback-与失败处理)、[§11](aicc_router.md#11-用途表与配置层次)）。
+每个一级目录是一个 namespace,声明该 namespace 下叶子节点支持的 api_type 集合。目录之间没有 fallback：目录无候选就返回无候选，不扩大到父目录或其他目录；唯一内置的例外是默认关闭的兜底 LLM `llm.fallback`。其中默认逻辑树标为 `usecase` 的 35 个任务节点是用户在用途表里看到和调整的“用途”，其中 19 个标为必备（`essential`，只有它们没有模型时报警）（预装版本的数目；订阅更新可以增删用途，见文末）；系统不自动换模型，换模型只来自用途上手工打开的“不可用时”策略，且只在同 api_type 内进行（见 [aicc_router.md §9](aicc_router.md#9-fallback-与失败处理)、[§11](aicc_router.md#11-用途表与配置层次)）。
 
 | 一级目录 | 默认 api_type | 换模型的注意事项 | 默认调度 profile |
 |---|---|---|---|
-| `llm` | `llm` | namespace-only；七个功能目录是用途，静态无模型时可由兜底 LLM 提供 | 功能目录分别配置 |
+| `llm` | `llm` | namespace-only；12 个功能目录是用途，静态无模型时可由兜底 LLM 提供 | 功能目录分别配置 |
 | `embedding` | `embedding.text`、`embedding.multimodal` | 向量空间不通用：不可用时策略宜只用 `same_model` | latency_first |
 | `decision` | `decision` | — | balanced |
 | `rerank` | `rerank` | — | latency_first |
@@ -89,15 +89,22 @@ API Type 决定 request/response schema。**Provider 不能自定义 api_type**,
 
 ```
 llm
-├── chat       # 通用对话(默认入口)
-├── plan       # 高质量规划(Agent 用)
-├── code       # 代码任务
-├── vision     # 需要传图的对话(VLM)
-├── swift      # 极速响应(短回复、低延迟)
-├── summarize  # 总结/抽取，通过规格选择
+├── chat       # 通用对话(默认入口)，各家主力模型，可联网搜索
+├── plan       # 高质量规划(Agent 用)，各家旗舰，不联网
+├── code       # 代码任务，不联网
+├── write      # 文字工作，不联网
+├── find       # 本地查找（配合本地文件索引/检索工具），要求 tool call，不联网
+├── research   # 网络研究，各家旗舰，可联网搜索
+├── explore    # 网络查找，可联网搜索
 ├── translate  # 翻译
+├── summarize  # 总结/抽取，本地优先
+├── swift      # 极速响应(一次性判断，关闭或降低思考)
+├── vision     # 需要传图的对话(VLM)，可联网搜索
+├── media      # 媒体文件理解（音视频输入尚未进入 LLM 接口，目前按图片/文档门槛）
 └── fallback   # 兜底 LLM：默认关闭；管理员打开后为静态无模型的 LLM 用途提供模型
 ```
+
+2026-11-30 起每个用途的默认排序按“必备模型”表：权重分档 5 = 各家都能用时（美国）的默认，4 = 因 KYC 可能用不了的厂商（OpenAI、Anthropic、Google、xAI）的其余候选，3 = 这四家都用不了时（全球）的默认，2 = 其他厂商，1 及以下 = 开放权重部署组。每家 LLM 厂商原则上挂入所有 `llm.*` 用途；用途门槛（`min_line`）不满足的在运行时筛掉。
 
 支持的 api_type：`llm`。纯文本 completion 由调用方转换为单条 message，不定义独立 api_type。
 
@@ -207,7 +214,7 @@ llm
 
 选择分两阶段。阶段一逐层展开：功能目录、规格、家族预设各自只展开本层可用 item 中权重最大的一组，并列全部展开；某组没有任何静态可用的候选（无库存、admission 不满足、未启用、凭据未配置或被策略硬过滤）时才尝试同层下一权重组，全部不可用则该目录为空；健康、熔断、冷却等运行状态不参与，权重不是故障时的切换顺序。同权重规格不按规格 ID 提前淘汰，而是各自展开后共同进入阶段二。阶段二把展开得到的合格 instance 合并成候选池，按调度 profile（默认 `balanced`；`llm.summarize`、`llm.translate`、`llm.fallback` 原来的 `cost_first` 已删除，改为 `balanced`）选择，策略项全部相同时按默认顺序（配置书写顺序；家族按路径、instance 按 exact model 名）。`stability = experimental` 只是准入条件：请求未允许实验版时硬过滤，允许后不再被隐式排在稳定版之后。执行失败后不切换到池内其它候选；只有用途打开了“不可用时”策略，才把原 Provider 当作停用重新路由一次。用户层或策略组为用途选定的精确模型不经过这两个阶段（[aicc_router.md §11.3](aicc_router.md#113-求值)）。
 
-任务、规格、家族之间没有 fallback；`llm` 不收集模型。所有用途的“不可用时”默认 `none`。`llm.fallback`（兜底 LLM）默认关闭，内容是默认逻辑树里的小模型规格（按“廉价快速档 4.0 > 性价比档 3.0 > 标准档 2.0 > 高档/特化 1.0”分层）；管理员打开后，七个 LLM 用途（默认逻辑树里标了 `fallback_llm` 的用途）中静态上没有候选的改由它提供，只带请求自身的硬要求，不带原用途的门槛；Provider 故障不会转到它。家族、规格直选使用声明的预设，不自动升级其他家族。每个规格须被功能引用或标记 `direct_only`，后者不能通过功能或兜底 LLM 暗中接入（`llm.fallback` 只引用非 `direct_only` 规格）。
+任务、规格、家族之间没有 fallback；`llm` 不收集模型。所有用途的“不可用时”默认 `none`。`llm.fallback`（兜底 LLM）默认关闭，内容是默认逻辑树里的小模型规格（按“廉价快速档 4.0 > 性价比档 3.0 > 标准档 2.0 > 高档/特化 1.0”分层）；管理员打开后，默认逻辑树里标了 `fallback_llm` 的 LLM 用途（预装版本 12 个）中静态上没有候选的改由它提供，只带请求自身的硬要求，不带原用途的门槛；Provider 故障不会转到它。家族、规格直选使用声明的预设，不自动升级其他家族。每个规格须被功能引用或标记 `direct_only`，后者不能通过功能或兜底 LLM 暗中接入（`llm.fallback` 只引用非 `direct_only` 规格）。
 
 以下非 LLM 家族目录保留原有设计，不套用本节的规格规则。
 
@@ -509,13 +516,15 @@ LLM 目标中，功能 item 只引用已声明规格；Provider inventory 的物
 | `tasks[].path` | 任务节点路径；每段只用小写字母、数字、`_`、`-` |
 | `tasks[].api_type` | 必须属于路径的命名空间（`agent.computer_use` 属于 `agent_runtime`） |
 | `tasks[].usecase` | 用途表的一行。用途表按 `tasks` 的顺序列出用途，`llm.fallback` 一行总在最后 |
+| `tasks[].essential` | 必备用途：AI Center 只在必备用途没有模型时报警，其他用途没有模型只显示、不报警。只能写在用途上，`llm.fallback` 不能是必备 |
+| `tasks[].web_search` | 只用于 LLM 任务：请求要求联网搜索时，这个用途向支持搜索的模型开放云端搜索；没写的 LLM 任务一律禁用搜索（规格、家族同样禁用）。预装版本是 `llm.chat`、`llm.research`、`llm.explore`、`llm.vision` |
 | `tasks[].fallback_llm` | 唯一的兜底边：兜底 LLM 打开时，这个用途静态上没有候选就由 `llm.fallback` 提供。只能写在 LLM 用途上，需要有用途 `llm.fallback`；没有别的 fallback 字段 |
 | `tasks[].min_line` | 硬要求，`ModelRequirement` 的规范写法：只写为 `true` 的能力位和数值门槛。拼错的字段或写成 `false` 的能力位都被拒绝，避免一个门槛被悄悄丢掉 |
 | `tasks[].mount_mode` | `manual` 或 `hybrid`；LLM 任务必须是 `manual`（只经规格接入模型） |
 | `tasks[].scheduler_profile` | 调度 profile，如 `balanced`、`quality_first`、`latency_first` |
 | `tasks[].tier` | 展示档位，可省略 |
 | `overlay.logical_tree` | 与 `AiccRouteOverlay.logical_tree` 同形，每层一个路径段；节点只有 `items` 和 `children` |
-| `items[]` | `{name, target, weight}`。`target` 是规格 `llm.<spec>`，或同一命名空间里的另一个任务（媒体家族，如 `image.txt2img.flux`）；`weight` 有限且不小于 0 |
+| `items[]` | `{name, target, weight}`。`target` 是规格 `llm.<spec>`，或同一命名空间里的另一个任务（媒体家族，如 `image.txt2img.flux`）；`weight` 有限且不小于 0。规格后可带思考预设 `llm.<spec>:<effort>`（如 `llm.gpt-mini:high`、`llm.deepseek-flash:none`）：这个用途经该规格选到的每个家族都改用这一档，家族不支持这一档就跳过（落到规格里下一个权重组），不会换成别的档；不写就用 metadata 给规格绑定的档 |
 | `overlay.global_exact_model_weights`、`overlay.provider_weights` | 与 `AiccRouteOverlay` 同义；预装版本不写 |
 
 ### 校验
@@ -525,7 +534,8 @@ LLM 目标中，功能 item 只引用已声明规格；Provider inventory 的物
 1. `format`、`schema_version` 正确，`catalog_id` 只能是 `default`，未知字段一律拒绝。
 2. 任务路径合法且不重复，`api_type` 与路径命名空间一致，LLM 任务是 `manual`，`fallback_llm` 只在 LLM 用途上并且有用途 `llm.fallback`。
 3. 有 `items` 的节点必须是任务，`llm` 命名空间本身不能有 `items`，没有 `items` 的节点必须有 `children`。
-4. item 名在节点内唯一，权重有限且非负；`target` 只能是 `llm.<spec>`（不能是任务、家族预设 `:effort` 或精确模型 `model@provider`）或同命名空间的另一个任务；任务之间的引用不能成环。
+4. item 名在节点内唯一，权重有限且非负；`target` 只能是 `llm.<spec>` 或 `llm.<spec>:<effort>`（`effort` 是 `none`、`low`、`high` 等已知档位；不能是任务、家族或精确模型 `model@provider`），或同命名空间的另一个任务；任务之间的引用不能成环。
+6. `essential` 只能写在用途上且不能是 `llm.fallback`；`web_search` 只能写在 LLM 任务上。
 5. 任务路径不能与同一快照里 Model Driver 的规格路径（`llm.<spec>`）或模型家族路径同名，所以运行时不会因为同名在建注册表时失败。
 
 ### 运行时

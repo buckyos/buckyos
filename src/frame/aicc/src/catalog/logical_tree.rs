@@ -115,6 +115,18 @@ pub(crate) fn validate_logical_tree(catalog: &LogicalTreeCatalog) -> Result<(), 
                 format!("{path}: only LLM usecases other than {AICC_FALLBACK_LLM} fall back to it"),
             ));
         }
+        if task.essential && (!task.usecase || path == AICC_FALLBACK_LLM) {
+            return Err(invalid(
+                "tasks.essential",
+                format!("{path}: only usecases other than {AICC_FALLBACK_LLM} are essential"),
+            ));
+        }
+        if task.web_search && task.api_type != ApiType::Llm {
+            return Err(invalid(
+                "tasks.web_search",
+                format!("{path}: only LLM tasks offer web search"),
+            ));
+        }
         if task
             .tier
             .as_deref()
@@ -181,12 +193,31 @@ pub(crate) fn validate_logical_tree(catalog: &LogicalTreeCatalog) -> Result<(), 
                     format!("{at}: weights are finite and not negative"),
                 ));
             }
-            let target = item.target.as_str();
+            // `llm.<spec>:<effort>` uses that thinking preset of every
+            // family of the specification instead of the one metadata binds.
+            let (target, selector) = item
+                .target
+                .split_once(':')
+                .map_or((item.target.as_str(), None), |(target, effort)| {
+                    (target, Some(effort))
+                });
             let specification = valid_path(target)
                 && namespace(target) == "llm"
                 && target.split('.').count() == 2
                 && !tasks.contains_key(target);
-            let task = valid_path(target)
+            if let Some(effort) = selector {
+                if !specification || Effort::parse(effort).is_none() {
+                    return Err(invalid(
+                        "overlay.logical_tree.items.target",
+                        format!(
+                            "{at}: a preset selector is a thinking effort after a specification llm.<spec>, got {}",
+                            item.target
+                        ),
+                    ));
+                }
+            }
+            let task = selector.is_none()
+                && valid_path(target)
                 && namespace(target) == namespace(&path)
                 && namespace(target) != "llm"
                 && target != path
@@ -195,7 +226,7 @@ pub(crate) fn validate_logical_tree(catalog: &LogicalTreeCatalog) -> Result<(), 
                 return Err(invalid(
                     "overlay.logical_tree.items.target",
                     format!(
-                        "{at}: {target} is neither a specification llm.<spec> nor a task of the {} namespace",
+                        "{at}: {target} is neither a specification llm.<spec>[:<effort>] nor a task of the {} namespace",
                         namespace(&path)
                     ),
                 ));
@@ -271,6 +302,7 @@ pub(super) fn validate_logical_tree_names(
     model_drivers: &BTreeMap<String, CompiledModelDriverCatalog>,
 ) -> Result<(), CatalogBuildError> {
     let mut names = BTreeMap::new();
+    let mut families = BTreeSet::new();
     for (driver, compiled) in model_drivers {
         for spec in &compiled.document.specs {
             names.insert(
@@ -283,6 +315,24 @@ pub(super) fn validate_logical_tree_names(
                 model.family.clone(),
                 format!("the family of {driver} model {id}"),
             );
+            families.insert(model.family.clone());
+        }
+    }
+    // Items reach models through specifications only: a family (with or
+    // without a preset) would pin one model version in the default tree.
+    for (path, node) in flatten(&catalog.overlay.logical_tree) {
+        for item in node.items.iter().flatten() {
+            let target = item.target.split(':').next().unwrap_or(&item.target);
+            if families.contains(target) {
+                return Err(CatalogBuildError::InvalidValue {
+                    owner: format!("logical tree {}", catalog.catalog_id),
+                    field: "overlay.logical_tree.items.target",
+                    reason: format!(
+                        "{path} item {}: {} is a model family, not a specification",
+                        item.name, item.target
+                    ),
+                });
+            }
         }
     }
     for task in &catalog.tasks {
@@ -303,7 +353,11 @@ impl LogicalTask {
             path: self.path.clone(),
             api_type: self.api_type,
             min_line: self.min_line.clone(),
-            disable_line: ModelDisable::default(),
+            // Web search is offered only by the LLM tasks that say so.
+            disable_line: ModelDisable {
+                web_search: self.api_type == ApiType::Llm && !self.web_search,
+                ..ModelDisable::default()
+            },
             default_options: BTreeMap::new(),
             mount_mode: self.mount_mode,
             scheduler_profile: self.scheduler_profile.clone(),
@@ -311,6 +365,7 @@ impl LogicalTask {
             user_visible_tier: self.tier.clone(),
             usecase: self.usecase,
             fallback_llm: self.fallback_llm,
+            essential: self.essential,
         }
     }
 }

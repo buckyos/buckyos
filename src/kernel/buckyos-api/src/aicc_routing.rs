@@ -172,6 +172,10 @@ pub struct UsecaseRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_note: Option<String>,
     pub coverage: UsecaseCoverage,
+    /// The logical tree marks this usecase essential: AI Center warns only
+    /// while an essential usecase has no model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub essential: bool,
     /// `no_model_for_api_type` or `requirements_unmet` when uncovered;
     /// `usecase_removed` on a `removed` row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,4 +381,7 @@ pub struct UsecaseCoverageChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     pub after_coverage: UsecaseCoverage,
+    /// An essential usecase (see `UsecaseRow::essential`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub essential: bool,
 }

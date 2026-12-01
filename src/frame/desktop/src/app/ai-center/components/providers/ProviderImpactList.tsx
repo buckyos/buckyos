@@ -9,7 +9,8 @@ import { useUsecaseName } from '../usecases/usecase-labels'
 
 const muted = { color: 'var(--cp-muted)' }
 
-/** The Zone default's usecases that change when a Provider is deleted or disabled: who takes over, or none. */
+/** The Zone default's usecases that change when a Provider is deleted or disabled: who takes over, or none (in the
+ * error colour only for an essential usecase). */
 export function ProviderImpactList({ provider }: { provider: string }) {
   const { t } = useI18n()
   const api = useRoutingApi()
@@ -26,13 +27,13 @@ export function ProviderImpactList({ provider }: { provider: string }) {
       <p className="text-xs font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.providers.impactTitle', 'Usecases that change: {{count}}', { count: data.length })}</p>
       <ul className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
         {data.map((entry) => (
-          <li key={entry.usecase} className="flex flex-col gap-0.5 rounded-lg px-2 py-1.5 text-xs" data-testid="provider-impact-row" data-usecase={entry.usecase} data-coverage={entry.coverage} style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)' }}>
+          <li key={entry.usecase} className="flex flex-col gap-0.5 rounded-lg px-2 py-1.5 text-xs" data-testid="provider-impact-row" data-usecase={entry.usecase} data-coverage={entry.coverage} data-essential={entry.essential === true} style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)' }}>
             <span className="font-medium">{name(entry.usecase)} <span className="font-mono font-normal" style={muted}>{entry.usecase}</span></span>
             <span className="flex min-w-0 flex-wrap items-center gap-1">
               {entry.before ? <ExactModelLabel exactModel={entry.before} /> : <span style={muted}>—</span>}
               <ArrowRight size={12} style={muted} />
               {entry.coverage === 'uncovered'
-                ? <span style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.providers.impactUncovered', 'no model (uncovered)')}</span>
+                ? <span style={{ color: entry.essential ? 'var(--aic-ink-error)' : 'var(--cp-muted)' }}>{t('aiCenter.providers.impactUncovered', 'no model (uncovered)')}</span>
                 : entry.after
                   ? <>{entry.coverage === 'fallback_llm' && <span style={{ color: 'var(--aic-ink-warn)' }}>{t('aiCenter.usecases.status.fallbackLlm', 'Fallback LLM')}:</span>}<ExactModelLabel exactModel={entry.after} /></>
                   : <span style={muted}>—</span>}

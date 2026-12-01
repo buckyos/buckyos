@@ -1080,6 +1080,7 @@ fn openai_inventory_satisfies_canonical_tool_and_schema_requirements() {
             user_visible_tier: None,
             usecase: false,
             fallback_llm: false,
+            essential: false,
         }],
         RegistryLayers { factory: Some(&serde_json::from_value(serde_json::json!({
             "logical_tree":{"llm.contract":{"items":[{"name":"model","target":"llm.openai-spec","weight":1.0}]}}

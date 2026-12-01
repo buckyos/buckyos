@@ -28,7 +28,8 @@ function UsecaseLabel({ usecase }: { usecase: string }) {
 }
 
 /** What adding the Provider does to every usecase of the Zone: newly covered, a changed default model (each can be
- * kept as it is, which writes the old model into the Zone default), still uncovered. */
+ * kept as it is, which writes the old model into the Zone default), essential usecases still uncovered (warned about)
+ * and other usecases without a model (listed, not warned about). */
 export function StepCoverage({ coverage, keep, canKeep, onKeepChange }: {
   coverage: UsecaseCoverageChange[]
   /** Usecase → the old model to keep. */
@@ -46,7 +47,7 @@ export function StepCoverage({ coverage, keep, canKeep, onKeepChange }: {
   return (
     <div className="flex max-w-2xl flex-col gap-4" data-testid="wizard-coverage">
       <p className="text-sm leading-6" style={{ color: 'var(--cp-text)' }}>
-        {t('aiCenter.wizard.coverage.intro', 'Adding this Provider changes which model each usecase uses for everyone in the Zone. The aim is that every usecase has a model.')}
+        {t('aiCenter.wizard.coverage.introEssential', 'Adding this Provider changes which model each usecase uses for everyone in the Zone. The aim is that every essential usecase has a model.')}
       </p>
       {summary.newlyCovered.length > 0 && (
         <Section title={t('aiCenter.wizard.coverage.newly', 'Newly covered')} count={summary.newlyCovered.length} testId="coverage-newly">
@@ -97,7 +98,7 @@ export function StepCoverage({ coverage, keep, canKeep, onKeepChange }: {
         </Section>
       )}
       {summary.stillUncovered.length > 0 && (
-        <Section title={t('aiCenter.wizard.coverage.uncovered', 'Still without a model')} count={summary.stillUncovered.length} testId="coverage-uncovered">
+        <Section title={t('aiCenter.wizard.coverage.essentialUncovered', 'Essential usecases still without a model')} count={summary.stillUncovered.length} testId="coverage-uncovered">
           {summary.stillUncovered.some((change) => change.after_coverage === 'fallback_llm') && (
             <StatusDot tone="warning" label={t('aiCenter.usecases.status.fallbackLlmHint', 'No model of its own; the fallback LLM serves it and sessions show a warning.')} />
           )}
@@ -113,6 +114,25 @@ export function StepCoverage({ coverage, keep, canKeep, onKeepChange }: {
                 style={{ background: 'var(--cp-bg)', color: 'var(--cp-text)' }}
               >
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: change.after_coverage === 'fallback_llm' ? 'var(--cp-warning)' : 'var(--cp-danger)' }} />
+                {name(change.usecase)}
+              </span>
+            ))}
+          </div>
+        </Section>
+      )}
+      {summary.optionalUncovered.length > 0 && (
+        <Section title={t('aiCenter.wizard.coverage.optionalUncovered', 'Optional usecases without a model')} count={summary.optionalUncovered.length} testId="coverage-optional">
+          <div className="flex flex-wrap gap-1.5">
+            {summary.optionalUncovered.map((change) => (
+              <span
+                key={change.usecase}
+                data-testid="coverage-row"
+                data-usecase={change.usecase}
+                data-coverage={change.after_coverage}
+                title={change.usecase}
+                className="inline-flex min-h-8 items-center rounded-md px-2 text-xs"
+                style={{ background: 'var(--cp-bg)', color: 'var(--cp-muted)' }}
+              >
                 {name(change.usecase)}
               </span>
             ))}

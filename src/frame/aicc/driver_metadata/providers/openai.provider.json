@@ -14,6 +14,27 @@
   ],
   "models": [
     {
+      "id": "gpt-6.2-astra",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/logprobs",
+            "/top_logprobs"
+          ]
+        }
+      ]
+    },
+    {
       "id": "gpt-6-astra",
       "operations": {
         "llm": "responses.create",
@@ -77,7 +98,7 @@
     },
     {
       "match": {
-        "origin_model_id": ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]
+        "origin_model_id": ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]
       },
       "operations": {
         "llm": "responses.create",
@@ -166,6 +187,7 @@
         "origin_model_id": [
           "gpt-6.1-terra",
           "gpt-6-luna",
+          "gpt-6.2-sol",
           "gpt-6.1-sol",
           "gpt-6-sol",
           "gpt-5.6-luna",
@@ -193,6 +215,7 @@
         "origin_model_id": [
           "gpt-6.1-terra",
           "gpt-6-luna",
+          "gpt-6.2-sol",
           "gpt-6.1-sol",
           "gpt-6-sol",
           "gpt-5.6-luna",
@@ -222,6 +245,7 @@
         "origin_model_id": [
           "gpt-6.1-terra",
           "gpt-6-luna",
+          "gpt-6.2-sol",
           "gpt-6.1-sol",
           "gpt-6-sol",
           "gpt-5.6-luna",
@@ -251,6 +275,7 @@
         "origin_model_id": [
           "gpt-6.1-terra",
           "gpt-6-luna",
+          "gpt-6.2-sol",
           "gpt-6.1-sol",
           "gpt-6-sol",
           "gpt-5.6-luna",
@@ -280,6 +305,7 @@
         "origin_model_id": [
           "gpt-6.1-terra",
           "gpt-6-luna",
+          "gpt-6.2-sol",
           "gpt-6.1-sol",
           "gpt-6-sol",
           "gpt-5.6-luna",
@@ -299,7 +325,7 @@
       "model_driver": "openai",
       "variant": "reasoning-low",
       "match": {
-        "origin_model_id": "gpt-6-astra",
+        "origin_model_id": ["gpt-6.2-astra", "gpt-6-astra"],
         "variant": "reasoning-low"
       },
       "provider_options": {
@@ -312,7 +338,7 @@
       "model_driver": "openai",
       "variant": "reasoning-medium",
       "match": {
-        "origin_model_id": "gpt-6-astra",
+        "origin_model_id": ["gpt-6.2-astra", "gpt-6-astra"],
         "variant": "reasoning-medium"
       },
       "provider_options": {
@@ -325,7 +351,7 @@
       "model_driver": "openai",
       "variant": "reasoning-high",
       "match": {
-        "origin_model_id": "gpt-6-astra",
+        "origin_model_id": ["gpt-6.2-astra", "gpt-6-astra"],
         "variant": "reasoning-high"
       },
       "provider_options": {
@@ -338,7 +364,7 @@
       "model_driver": "openai",
       "variant": "reasoning-xhigh",
       "match": {
-        "origin_model_id": "gpt-6-astra",
+        "origin_model_id": ["gpt-6.2-astra", "gpt-6-astra"],
         "variant": "reasoning-xhigh"
       },
       "provider_options": {
@@ -351,7 +377,7 @@
       "model_driver": "openai",
       "variant": "reasoning-max",
       "match": {
-        "origin_model_id": "gpt-6-astra",
+        "origin_model_id": ["gpt-6.2-astra", "gpt-6-astra"],
         "variant": "reasoning-max"
       },
       "provider_options": {

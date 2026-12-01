@@ -191,6 +191,7 @@ pub(crate) fn definition(path: &str) -> LogicalModelDefinition {
         user_visible_tier: None,
         usecase: false,
         fallback_llm: false,
+        essential: false,
     }
 }
 

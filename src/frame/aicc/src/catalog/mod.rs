@@ -18,8 +18,9 @@ pub(crate) use schema::{
     ResolvedModelSemantics, ResolvedProviderConfiguration, ResolvedProviderRule, TierDimension,
     TierMode, REPORTED_COST_HOST_PLACEHOLDER,
 };
+pub(crate) use schema::Effort;
 #[cfg(test)]
-pub(crate) use schema::{Effort, ProviderRuleMatchKind};
+pub(crate) use schema::ProviderRuleMatchKind;
 pub(crate) use validation::validate_pricing;
 #[cfg(test)]
 pub(crate) use pricing::{

@@ -20,7 +20,7 @@ export type ApiType =
   | 'decision' | 'rerank'
   | 'image.txt2img' | 'image.img2img' | 'image.inpaint' | 'image.upscale' | 'image.bg_remove'
   | 'vision.ocr' | 'vision.caption' | 'vision.detect' | 'vision.segment'
-  | 'audio.tts' | 'audio.asr' | 'audio.music' | 'audio.enhance'
+  | 'audio.tts' | 'audio.asr' | 'audio.caption' | 'audio.music' | 'audio.enhance'
   | 'video.generate' | 'video.edit' | 'video.extend' | 'video.upscale'
   | 'agent.computer_use'
 

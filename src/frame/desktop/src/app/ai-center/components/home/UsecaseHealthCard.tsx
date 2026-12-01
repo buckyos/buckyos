@@ -4,7 +4,7 @@ import { ChevronRight, ListChecks, Plug, Shuffle } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useAICCStore, useProviders } from '../../hooks/use-aicc-store'
 import { useUsecaseTable } from '../../hooks/use-routing-api'
-import { FALLBACK_LLM } from '../../datamodel/usecases'
+import { usecaseHealth } from '../../datamodel/usecases'
 import type { toneColor } from '../policy/policy-labels'
 import { RouteLine } from '../shared/RouteLine'
 
@@ -35,7 +35,8 @@ function Row({ icon, tone, title, detail, onClick, testId, count, first = false 
   )
 }
 
-/** Uncovered usecases, Providers marked faulty and recent policy switches, each opening its page. */
+/** Essential usecases without a model, Providers marked faulty and recent policy switches, each opening its page.
+ * Other usecases may stay without a model: they are counted, never warned about. */
 export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitches }: {
   onOpenUsecases: () => void
   onOpenProviders: () => void
@@ -47,9 +48,7 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
   const providers = useProviders()
   const { data: table } = useUsecaseTable('self')
   const { data: events } = useSWR(['aicc-events', store, version], () => store.listEvents(50), { refreshInterval: 30000, keepPreviousData: true })
-  const rows = (table?.rows ?? []).filter((row) => row.usecase !== FALLBACK_LLM && !row.removed)
-  const uncovered = rows.filter((row) => row.coverage !== 'covered')
-  const servedByFallback = uncovered.filter((row) => row.coverage === 'fallback_llm').length
+  const { essentialUncovered: uncovered, servedByFallback, optionalUncovered, alarm } = usecaseHealth(table?.rows ?? [])
   const faulty = providers.filter((provider) => provider.config.marked_faulty)
   const switches = (events?.events ?? []).filter((event) => event.kind === 'unavailable_fallback')
   const latest = switches[0]
@@ -63,19 +62,23 @@ export function UsecaseHealthCard({ onOpenUsecases, onOpenProviders, onOpenSwitc
         <Row
           first
           testId="home-uncovered"
-          count={uncovered.length}
+          count={uncovered}
           icon={<ListChecks size={16} strokeWidth={1.5} />}
-          tone={!table ? 'muted' : uncovered.length > servedByFallback ? 'error' : uncovered.length > 0 ? 'warning' : 'ok'}
+          tone={!table ? 'muted' : alarm === 'none' ? 'ok' : alarm}
           title={!table
             ? t('aiCenter.home.uncoveredLoading', 'Checking usecases…')
-            : uncovered.length === 0
-              ? t('aiCenter.home.uncoveredNone', 'Every usecase has a model')
-              : t('aiCenter.home.uncovered', 'Usecases without a model: {{count}}', { count: uncovered.length })}
-          detail={uncovered.length === 0
-            ? undefined
-            : table?.fallback_llm_enabled
+            : uncovered > 0
+              ? t('aiCenter.home.essentialUncovered', 'Essential usecases without a model: {{count}}', { count: uncovered })
+              : optionalUncovered > 0
+                ? t('aiCenter.home.essentialCovered', 'Every essential usecase has a model')
+                : t('aiCenter.home.uncoveredNone', 'Every usecase has a model')}
+          detail={uncovered > 0
+            ? table?.fallback_llm_enabled
               ? t('aiCenter.home.uncoveredFallback', 'Served by the fallback LLM: {{count}}', { count: servedByFallback })
-              : t('aiCenter.home.fallbackOff', 'The fallback LLM is off')}
+              : t('aiCenter.home.fallbackOff', 'The fallback LLM is off')
+            : optionalUncovered > 0
+              ? t('aiCenter.home.optionalUncovered', 'Optional usecases without a model: {{count}}', { count: optionalUncovered })
+              : undefined}
           onClick={onOpenUsecases}
         />
         <Row

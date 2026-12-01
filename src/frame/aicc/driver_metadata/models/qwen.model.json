@@ -393,7 +393,7 @@
       },
       "id": "qwen3.8-omni-flash",
       "llm": {
-        "spec": "qwen-flash",
+        "spec": "qwen-omni-flash",
         "effort": "low",
         "default_effort": "xhigh",
         "supported_efforts": [
@@ -756,6 +756,35 @@
       }
     },
     {
+      "parameter_scale": "4b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536
+      },
+      "id": "qwen3.5-4b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-dense-4b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
       "id": "qwen3.5-ocr",
       "parameter_scale": "ocr",
       "api_types": [
@@ -940,6 +969,12 @@
   "specs": [
     {
       "id": "qwen-dense-27b"
+    },
+    {
+      "id": "qwen-dense-4b"
+    },
+    {
+      "id": "qwen-omni-flash"
     },
     {
       "id": "qwen-flash"

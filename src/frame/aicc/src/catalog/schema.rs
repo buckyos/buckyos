@@ -303,6 +303,10 @@ impl Effort {
     pub(crate) fn variant(self) -> Option<String> {
         (self != Self::Native).then(|| format!("reasoning-{}", self.as_str()))
     }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(value.to_owned())).ok()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -929,6 +933,14 @@ pub(crate) struct LogicalTask {
     /// serves this LLM usecase while the usecase has no model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback_llm: bool,
+    /// An essential usecase: AI Center warns while it has no model. Other
+    /// usecases without a model are shown but not warned about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub essential: bool,
+    /// An LLM task that offers the Provider's web search when the request
+    /// asks for it; every other LLM task disables web search.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
     /// The hard requirements a model must meet to serve the task, written
     /// the way `ModelRequirement` serializes (only `true` flags and limits).
     #[serde(

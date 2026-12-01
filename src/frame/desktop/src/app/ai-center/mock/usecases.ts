@@ -45,6 +45,19 @@ export const MOCK_USECASE_REQUIREMENTS: Record<string, UsecaseRequirement> = {
   'llm.vision': { vision: true, min_context_tokens: 300000 },
 }
 
+/** The essential usecases of the preinstalled default logical tree (`essential` there); the service reports them on
+ * each row, so only the mock lists them. */
+export const MOCK_ESSENTIAL_USECASES: ReadonlySet<string> = new Set([
+  'llm.chat', 'llm.plan', 'llm.code', 'llm.write', 'llm.find', 'llm.research', 'llm.explore',
+  'llm.translate', 'llm.summarize', 'llm.swift', 'llm.vision', 'llm.media',
+  'image.txt2img', 'image.img2img',
+  'vision.ocr', 'vision.caption',
+  'audio.tts', 'audio.asr',
+  'video.generate',
+])
+
+const essential = (usecase: string) => (MOCK_ESSENTIAL_USECASES.has(usecase) ? { essential: true } : {})
+
 /** The default preference of the usecases the mock routing world simulates (its TASKS: levels of provider model ids,
  * the cheaper cost class first within a level). Kept here so the usecase mock never calls the catalog mock, which
  * e2e tests stub with call counting. */
@@ -272,7 +285,7 @@ export class MockUsecaseWorld {
     return USECASES.map((usecase) => {
       const was = this.resolve(wasContext, usecase)
       const will = this.resolve(nextContext, usecase)
-      return { usecase, before: was.model, before_coverage: was.coverage, after: will.model, after_coverage: will.coverage }
+      return { usecase, before: was.model, before_coverage: was.coverage, after: will.model, after_coverage: will.coverage, ...essential(usecase) }
     })
   }
 
@@ -439,6 +452,7 @@ export class MockUsecaseWorld {
       coverage_reason: resolved.reason,
       detail: admin && resolved.coverage === 'uncovered' ? `no candidate for ${usecase}` : undefined,
       enabled: usecase === FALLBACK_LLM ? this.fallbackEnabled(context) : undefined,
+      ...essential(usecase),
     }
   }
 }

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use super::inference::now_ms;
 
-const MAX_EVENTS: usize = 200;
+pub(crate) const MAX_EVENTS: usize = 200;
 
 pub(crate) const EVENT_ROUTING_COMMAND_STALE: &str = "routing_command_stale";
 pub(crate) const EVENT_ROUTING_COMMAND_RECOVERED: &str = "routing_command_recovered";

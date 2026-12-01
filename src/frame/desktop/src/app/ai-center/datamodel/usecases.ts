@@ -13,24 +13,25 @@ export type UsecaseField = 'model' | 'on_unavailable'
 /** The fallback LLM: off by default; an administrator turns it on so LLM usecases without a model still work. */
 export const FALLBACK_LLM = 'llm.fallback'
 
+/** The usecases of the preinstalled default logical tree, in its order. Which of them are essential comes with each
+ * row (`essential`), because the tree is updated by subscription. */
 export const USECASES = [
   'decision',
-  'llm.chat', 'llm.plan', 'llm.code', 'llm.swift', 'llm.summarize', 'llm.translate', 'llm.vision',
+  'llm.chat', 'llm.plan', 'llm.code', 'llm.write', 'llm.find', 'llm.research', 'llm.explore',
+  'llm.translate', 'llm.summarize', 'llm.swift', 'llm.vision', 'llm.media',
   'embedding.text', 'embedding.multimodal', 'rerank',
   'image.txt2img', 'image.img2img', 'image.inpaint', 'image.upscale', 'image.bg_remove',
   'vision.ocr', 'vision.caption', 'vision.detect', 'vision.segment',
-  'audio.tts', 'audio.asr', 'audio.music', 'audio.enhance',
+  'audio.tts', 'audio.asr', 'audio.caption', 'audio.music', 'audio.enhance',
   'video.generate', 'video.edit', 'video.extend', 'video.upscale',
   'agent_runtime.computer_use',
 ] as const
 
-/** The bundled Agent uses chat by default and plan for its standard planning behavior. */
-export function agentRequiredUsecase(usecase: string): boolean {
-  return usecase === 'llm.chat' || usecase === 'llm.plan'
-}
-
 /** The LLM usecases the fallback LLM serves when they have no model. */
-export const LLM_USECASES = ['llm.chat', 'llm.plan', 'llm.code', 'llm.swift', 'llm.summarize', 'llm.translate', 'llm.vision']
+export const LLM_USECASES = [
+  'llm.chat', 'llm.plan', 'llm.code', 'llm.write', 'llm.find', 'llm.research', 'llm.explore',
+  'llm.translate', 'llm.summarize', 'llm.swift', 'llm.vision', 'llm.media',
+]
 
 export interface LockedValue<T> { value: T; locked?: boolean }
 
@@ -78,6 +79,8 @@ export interface UsecaseRow {
   enabled?: boolean
   /** A logical tree update removed this usecase: the settings in `layers` are kept but not used, and can only be cleared. */
   removed?: boolean
+  /** The logical tree marks this usecase essential: AI Center warns only while an essential usecase has no model. */
+  essential?: boolean
 }
 
 /** `self`, `zone` (administrators), `group:<id>`, `app:<app_id>`. */
@@ -138,6 +141,8 @@ export interface UsecaseCoverageChange {
   before_coverage: UsecaseCoverage
   after?: string
   after_coverage: UsecaseCoverage
+  /** An essential usecase (see `UsecaseRow.essential`). */
+  essential?: boolean
 }
 
 /** Hard requirements of a usecase (`min_line` of its logical definition) that the model picker checks. */
@@ -172,24 +177,58 @@ export function skippedLayers(row: UsecaseRow): UsecaseLayerValue[] {
   return (row.layers ?? []).filter((layer) => layer.model && layer.model_state && layer.model_state !== 'available')
 }
 
-/** A row needs the viewer's attention: not covered by its own model, or a layer's choice is skipped. */
+/** An essential usecase without a model of its own (uncovered, or only served by the fallback LLM): the one case
+ * AI Center warns about. A usecase that is not essential may stay without a model. */
+export function essentialUncovered(row: UsecaseRow): boolean {
+  return row.essential === true && !row.removed && row.usecase !== FALLBACK_LLM && row.coverage !== 'covered'
+}
+
+/** A row needs the viewer's attention: an essential usecase without its own model, a layer's choice is skipped, or
+ * the usecase was removed and its settings can be cleared. */
 export function needsAttention(row: UsecaseRow): boolean {
   if (row.usecase === FALLBACK_LLM) return false
-  return row.coverage !== 'covered' || skippedLayers(row).length > 0
+  return row.removed === true || essentialUncovered(row) || skippedLayers(row).length > 0
+}
+
+export interface UsecaseHealth {
+  /** Essential usecases without a model of their own: what AI Center warns about. */
+  essentialUncovered: number
+  /** Of those, the ones the fallback LLM serves. */
+  servedByFallback: number
+  /** Other usecases without a model: counted, never warned about. */
+  optionalUncovered: number
+  /** `error` while an essential usecase has no model at all, `warning` while the fallback LLM serves them all. */
+  alarm: 'error' | 'warning' | 'none'
+}
+
+/** The usecase line of the AI Center home page; removed usecases and the fallback LLM row are left out. */
+export function usecaseHealth(rows: UsecaseRow[]): UsecaseHealth {
+  const live = rows.filter((row) => row.usecase !== FALLBACK_LLM && !row.removed)
+  const missing = live.filter(essentialUncovered)
+  const servedByFallback = missing.filter((row) => row.coverage === 'fallback_llm').length
+  return {
+    essentialUncovered: missing.length,
+    servedByFallback,
+    optionalUncovered: live.filter((row) => !row.essential && row.coverage !== 'covered').length,
+    alarm: missing.length > servedByFallback ? 'error' : missing.length > 0 ? 'warning' : 'none',
+  }
 }
 
 export interface CoverageSummary {
   newlyCovered: UsecaseCoverageChange[]
   changed: UsecaseCoverageChange[]
+  /** Essential usecases still without a model of their own. */
   stillUncovered: UsecaseCoverageChange[]
+  /** Other usecases without a model: shown, not warned about. */
+  optionalUncovered: UsecaseCoverageChange[]
   unchanged: number
 }
 
 /** What adding a Provider does to each usecase: newly covered, a different default model, still without one. */
 export function summarizeCoverage(changes: UsecaseCoverageChange[]): CoverageSummary {
-  const summary: CoverageSummary = { newlyCovered: [], changed: [], stillUncovered: [], unchanged: 0 }
+  const summary: CoverageSummary = { newlyCovered: [], changed: [], stillUncovered: [], optionalUncovered: [], unchanged: 0 }
   for (const change of changes) {
-    if (change.after_coverage !== 'covered') summary.stillUncovered.push(change)
+    if (change.after_coverage !== 'covered') (change.essential ? summary.stillUncovered : summary.optionalUncovered).push(change)
     else if (change.before_coverage !== 'covered') summary.newlyCovered.push(change)
     else if (change.before && change.after && change.before !== change.after) summary.changed.push(change)
     else summary.unchanged += 1
@@ -202,6 +241,7 @@ export interface UsecaseImpact {
   before?: string
   after?: string
   coverage: UsecaseCoverage
+  essential?: boolean
 }
 
 /** Usecases whose model or coverage differs between two tables (a Provider deleted or disabled). */
@@ -211,7 +251,7 @@ export function usecaseImpact(current: UsecaseRow[], without: UsecaseRow[]): Use
     const after = next.get(row.usecase)
     if (!after || row.usecase === FALLBACK_LLM) return []
     if (after.model === row.model && after.coverage === row.coverage) return []
-    return [{ usecase: row.usecase, before: row.model, after: after.model, coverage: after.coverage }]
+    return [{ usecase: row.usecase, before: row.model, after: after.model, coverage: after.coverage, ...(after.essential ? { essential: true } : {}) }]
   })
 }
 

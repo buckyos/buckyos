@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 
 // The usecase table, routing groups and the Add Provider coverage step against the mock usecase world
 // (src/app/ai-center/mock/usecases.ts): in the populated scenario the Zone default locks llm.plan to
-// gpt-5.1@openai-main and gives llm.code the "next model" policy; no mock model meets llm.vision.
+// gpt-5.1@openai-main and gives llm.code the "next model" policy; no mock model meets llm.vision. 19 of the 35
+// usecases are essential (the mock marks them as the preinstalled default tree does); only those are warned about.
 
 async function openAiCenter(page: Page, options: { user?: string; populated?: boolean } = {}) {
   await page.addInitScript(({ user }) => {
@@ -51,15 +52,35 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   await openAiCenter(page)
   await openPage(page, 'Routing management')
 
-  await expect(page.getByTestId('usecase-row')).toHaveCount(29)
-  await expect(page.locator('[data-testid="usecase-row"][data-required="true"]')).toHaveCount(2)
-  await expect(row(page, 'llm.chat')).toHaveAttribute('data-required', 'true')
-  await expect(row(page, 'llm.plan')).toHaveAttribute('data-required', 'true')
-  await expect(row(page, 'video.generate')).toHaveAttribute('data-required', 'false')
+  // The Essential tab is first and selected: only essential usecases.
+  const filter = page.getByTestId('usecase-filter')
+  await expect(filter.getByRole('radio')).toHaveText(['Essential (19)', 'All (35)', 'Needs attention (7)'])
+  await expect(filter.getByRole('radio', { name: /^Essential/ })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('usecase-row')).toHaveCount(19)
+  await expect(page.locator('[data-testid="usecase-row"][data-essential="false"]')).toHaveCount(0)
+  await filter.getByRole('radio', { name: /^All/ }).click()
+
+  await expect(page.getByTestId('usecase-row')).toHaveCount(35)
+  await expect(page.locator('[data-testid="usecase-row"][data-essential="true"]')).toHaveCount(19)
+  await expect(row(page, 'llm.chat')).toHaveAttribute('data-essential', 'true')
+  await expect(row(page, 'llm.plan')).toHaveAttribute('data-essential', 'true')
+  await expect(row(page, 'video.generate')).toHaveAttribute('data-essential', 'true')
+  await expect(row(page, 'image.inpaint')).toHaveAttribute('data-essential', 'false')
+  await expect(row(page, 'audio.caption')).toHaveAttribute('data-essential', 'false')
+  await expect(row(page, 'llm.chat').getByTestId('usecase-essential')).toHaveText('Essential')
+  await expect(row(page, 'image.inpaint').getByTestId('usecase-essential')).toHaveText('Optional')
+  // Essential usecases come first.
+  const order = await page.getByTestId('usecase-row').evaluateAll((cards) => cards.map((card) => card.getAttribute('data-essential')))
+  expect(order.indexOf('false')).toBe(19)
+  expect(order.lastIndexOf('true')).toBe(18)
+  for (const usecase of ['llm.write', 'llm.find', 'llm.research', 'llm.explore', 'llm.media', 'audio.caption']) {
+    await expect(row(page, usecase).locator('h3')).not.toHaveText(usecase)
+  }
   for (const description of await page.getByTestId('usecase-description').allTextContents()) {
     expect(description.trim().length).toBeGreaterThan(0)
+    expect(description).not.toContain('requests for this usecase')
   }
-  await expect(page.getByTestId('usecase-description')).toHaveCount(29)
+  await expect(page.getByTestId('usecase-description')).toHaveCount(35)
   await expect(page.getByTestId('usecase-table').locator('table')).toHaveCount(0)
   await expect(row(page, 'llm.plan').getByTestId('usecase-source')).toHaveText('Zone default')
   await expect(row(page, 'llm.plan').getByTestId('usecase-lock')).toBeVisible()
@@ -68,9 +89,17 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
   await expect(row(page, 'llm.vision')).toHaveAttribute('data-coverage', 'uncovered')
   await expect(row(page, 'llm.vision').getByTestId('usecase-reason')).toContainText('none meets what this usecase needs')
   await expect(row(page, 'video.generate').getByTestId('usecase-reason')).toContainText('No connected Provider offers a model of this type')
+  // Without a model, an essential usecase is an error; an optional one is shown in a neutral tone.
+  await expect(row(page, 'video.generate').getByTestId('usecase-status').locator('.aic-dot')).toHaveAttribute('data-tone', 'error')
+  await expect(row(page, 'video.edit')).toHaveAttribute('data-coverage', 'uncovered')
+  await expect(row(page, 'video.edit').getByTestId('usecase-status').locator('.aic-dot')).toHaveAttribute('data-tone', 'muted')
   await page.getByTestId('usecase-filter').getByRole('radio', { name: /^Needs attention/ }).click()
   await expect(row(page, 'llm.chat')).toHaveCount(0)
+  await expect(row(page, 'video.edit')).toHaveCount(0)
+  await expect(row(page, 'audio.caption')).toHaveCount(0)
   await expect(row(page, 'llm.vision')).toBeVisible()
+  await expect(row(page, 'video.generate')).toBeVisible()
+  await expect(page.getByTestId('usecase-row')).toHaveCount(7)
   await page.getByTestId('usecase-filter').getByRole('radio', { name: /^All/ }).click()
   await page.screenshot({ path: testInfo.outputPath('usecases.png'), fullPage: true })
 
@@ -148,8 +177,10 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
 
   await openPage(page, 'Home')
   const health = page.getByTestId('usecase-health')
-  await expect(health.getByTestId('home-uncovered')).toContainText('Usecases without a model: 21')
+  await expect(health.getByTestId('home-uncovered')).toContainText('Essential usecases without a model: 7')
+  await expect(health.getByTestId('home-uncovered')).toHaveAttribute('data-count', '7')
   await expect(health.getByTestId('home-uncovered')).toContainText('Served by the fallback LLM: 1')
+  await expect(health.getByTestId('home-uncovered').locator('.aic-dot')).toHaveAttribute('data-tone', 'error')
   await expect(health.getByTestId('home-switches')).toContainText('Recent switches by an unavailable policy: 1')
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
   await health.getByTestId('home-switches').click()
@@ -340,7 +371,11 @@ test('Add Provider shows the usecase coverage and keeps an unchecked usecase on 
   await expect(coverage.getByTestId('coverage-newly').locator('[data-usecase="llm.chat"]')).toContainText('gpt-5.1@openai-main')
   await expect(coverage.getByTestId('coverage-changed')).toHaveCount(0)
   await expect(coverage.getByTestId('coverage-uncovered').locator('[data-usecase="video.generate"]')).toBeVisible()
+  await expect(coverage.getByTestId('coverage-uncovered').locator('[data-usecase="video.edit"]')).toHaveCount(0)
+  await expect(coverage.getByTestId('coverage-optional').locator('[data-usecase="video.edit"]')).toBeVisible()
+  const essentialLeft = await coverage.getByTestId('coverage-uncovered').getAttribute('data-count')
   await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByText(`Essential usecases still without a model: ${essentialLeft}`)).toBeVisible()
   await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
   await page.getByTestId('provider-created-done').click()
 

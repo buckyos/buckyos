@@ -25,13 +25,16 @@
 //    多个 Provider 提供同一家族时，共用家族/预设节点并分别挂载 exact model，
 //    不因 Provider 数量增加而重复累加家族权重。
 // 6. 规格只接收 metadata 明确归档的家族/固定预设；功能目录只通过规格获得模型。
+//    功能目录的引用可写成 llm.{spec}:{effort}（如 llm.gpt-mini:high、llm.deepseek-flash:none），
+//    表示这个用途经该规格选到的每个家族都改用这一档思考预设；家族不支持这一档就跳过（落到规格
+//    内下一权重组），不换成别的档。用途之间对同一规格要不同思考强度时用它，不为此新增规格。
 //    不能用通用 Auto/Hybrid 或 version_rules.auto_mounts 把模型直接挂入功能目录，
 //    也不能把所有符合能力门槛的 LLM 塞入规格。
 //    家族候选是否可执行还须检查能力、库存、Provider 状态及调用策略。
 //    llm 根只作命名空间，不使用 Auto 收集模型；通用请求须明确选 llm.chat 等任务。
 //    目录之间没有 fallback：任务无合格候选时返回无候选，不回退到父目录或其他目录。
-//    唯一的例外是兜底 LLM（llm.fallback）：默认关闭；管理员在用途表里打开后，七个内置
-//    LLM 用途（chat/plan/code/swift/summarize/translate/vision）静态上没有候选时改用
+//    唯一的例外是兜底 LLM（llm.fallback）：默认关闭；管理员在用途表里打开后，标了
+//    fallback_llm 的 LLM 用途（预装版本是全部 12 个 llm.* 用途）静态上没有候选时改用
 //    llm.fallback，只带请求自身的硬要求，不带原用途的门槛；Provider 故障不会转到兜底。
 //    这一步在用途表求值（routing/usecase.rs）里做，注册表本身不含回退边。
 //    llm.fallback 只引用非 direct_only 规格，按“廉价快速档 4.0 > 通用性价比档 3.0 >
@@ -124,9 +127,11 @@
 // 当前仓库模型的目标归档（默认逻辑树覆盖本批模型；已写入 metadata 并落实第 7 条校验）：
 // - gpt：nano = gpt-6-luna:none、gpt-5.6-luna、gpt-5.4-nano；
 //   mini = gpt-6.1-terra:low、gpt-6-luna:low、gpt-5.6-terra、gpt-5.4-mini；
-//   standard = gpt-6.1-sol:medium、gpt-6-sol:medium、gpt-5.5、gpt-5.4；
-//   pro = gpt-6.1-sol:high、gpt-6-sol:high、gpt-5.6/gpt-5.6-sol、gpt-5.5-pro、gpt-5.4-pro；
-//   max = gpt-6-astra:high；codex = gpt-6.1-sol:xhigh、gpt-6-sol:xhigh、gpt-5.3-codex。
+//   standard = gpt-6.2-sol:medium、gpt-6.1-sol:medium、gpt-6-sol:medium、gpt-5.5、gpt-5.4；
+//   pro = gpt-6.2-sol:high、gpt-6.1-sol:high、gpt-6-sol:high、gpt-5.6/gpt-5.6-sol、gpt-5.5-pro、gpt-5.4-pro；
+//   max = gpt-6.2-astra:high、gpt-6-astra:high；
+//   codex = gpt-6.2-sol:xhigh、gpt-6.1-sol:xhigh、gpt-6-sol:xhigh、gpt-5.3-codex。
+//   （gpt-6.2 于 2026-11-17 发布；比例价未写，待对照官方价格页。）
 // - claude：haiku = claude-haiku-4-5；sonnet = claude-sonnet-5/4.6/4.5；
 //   opus = claude-opus-5.5/5/4.8/4.7/4.6/4.5；fable = claude-fable-5-1、claude-fable-5。
 // - gemini：flash-lite = 3.5/3.1/2.5-flash-lite；flash = 3.8/3.7/3.6/3.5-flash、
@@ -138,7 +143,11 @@
 //   moe-400b = qwen3.5-397b-a17b（大型通用多模态）；
 //   moe-120b = qwen3.5-122b-a10b（中型通用多模态）；
 //   moe-35b = qwen3.6/3.5-35b-a3b（轻量稀疏，批处理/Agent/多模态）；
-//   dense-27b = qwen3.8/3.5-27b（中型稠密，代码/通用多模态）。
+//   dense-27b = qwen3.8/3.5-27b（中型稠密，代码/通用多模态）；
+//   dense-4b = qwen3.5-4b（本机可部署的小型多模态，find/summarize/vision.caption 的全球默认）；
+//   omni-flash = qwen3.8-omni-flash（全模态产品线，从 flash 拆出，llm.media 的全球默认）。
+// - xai：standard = grok-4.7 等；2026-11-30 起不再 direct_only，和其他 KYC 受限厂商一样
+//   挂入每个 llm.* 用途（4 档）。
 //   这些规模 ID 表达各自部署线，不是 lv1～lv5；精确内存、速度由 Provider 实测决定。
 // - glm：standard = glm-5.3/5.2/5.1/5、glm-4.7/4.6/4.5；
 //   dense-32b = glm-4-32b-0414-128k（独立稠密线，direct_only）；
@@ -334,7 +343,8 @@ fn retain_declared(
         let path = parent.map_or_else(|| segment.clone(), |parent| format!("{parent}.{segment}"));
         if let Some(items) = &mut node.items {
             items.retain(|item| {
-                let declared = !item.target.starts_with("llm.") || specs.contains(&item.target);
+                let spec = item.target.split(':').next().unwrap_or(&item.target);
+                let declared = !item.target.starts_with("llm.") || specs.contains(spec);
                 if !declared {
                     dangling.push(DanglingReference {
                         path: path.clone(),

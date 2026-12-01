@@ -13,6 +13,44 @@
   ],
   "models": [
     {
+      "id": "gpt-6.2-sol",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "additional_specs": [
+          {"spec": "gpt-standard", "effort": "medium", "weight": 62},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 62}
+        ],
+        "stability": "stable",
+        "weight": 62,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000
+      },
+      "llm": {
+        "spec": "gpt-max",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 62,
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
       "id": "gpt-6.1-sol",
       "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
       "capabilities": {
