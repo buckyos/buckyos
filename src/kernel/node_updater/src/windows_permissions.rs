@@ -5,7 +5,8 @@ use windows_sys::Win32::{
     Security::{
         AdjustTokenPrivileges,
         Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetNamedSecurityInfoW,
             SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
         },
         EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, IsWellKnownSid,
@@ -27,10 +28,41 @@ fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+/// The account of this process's token as a string SID. An elevated
+/// administrator's token still names the desktop user.
+fn token_user_sid() -> io::Result<String> {
+    let token = Token::open(TOKEN_QUERY)?;
+    unsafe {
+        let mut size = 0;
+        GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut size);
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        if GetTokenInformation(token.0, TokenUser, data.as_mut_ptr().cast(), size, &mut size) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sid = (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let mut text: *mut u16 = ptr::null_mut();
+        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        Ok(value)
+    }
+}
+
+/// Owned by and open to the user of this process as well as SYSTEM and
+/// Administrators. An elevated process (the installer) would otherwise leave
+/// the directory and the files created in it to the Administrators group, out
+/// of reach of the same user's unelevated client.
 pub fn private_dir(path: &Path) -> io::Result<()> {
-    let acl = wide(OsStr::new(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)",
-    ));
+    let user = token_user_sid()?;
+    let acl = wide(OsStr::new(&format!(
+        "O:{user}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{user})"
+    )));
     let mut descriptor = ptr::null_mut();
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(

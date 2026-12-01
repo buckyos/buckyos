@@ -390,6 +390,7 @@ pub fn new_backup_dir(dest: &Path, prefix: &str, host: &str, time: u64, caller: 
 
 /// Copy `entries` into `backup/payload`, writing the index. Returns the index digest.
 pub fn copy(backup: &Path, entries: &[Planned], ui: &Ui, caller: &Caller, total: (u64, u64)) -> Result<String> {
+    ui.phase("copy");
     let payload = backup.join(PAYLOAD);
     for dir in [payload.clone(), backup.join("index"), backup.join("verify")] {
         fs::create_dir_all(&dir)?;
@@ -821,7 +822,14 @@ fn export_stopped(
             // Without backup.json the directory is not a backup. Remove what we wrote.
             let _ = fs::remove_dir_all(&backup);
             report.extra.remove("backup");
-            return Err(e);
+            if e.downcast_ref::<Refusal>().is_some() {
+                return Err(e);
+            }
+            // A service that started meanwhile holds its files open or changes them.
+            if !live::running(root).is_empty() {
+                return Err(refuse("source_changed", format!("BuckyOS was started while the data was exported: {e:#}")));
+            }
+            return Err(refuse("io_failed", format!("{e:#}")));
         }
     };
     ui.phase("finalize");
