@@ -29,7 +29,7 @@ test.describe('Desktop folder', () => {
     // The note explains the first steps.
     const note = page.getByTestId('notepad-preview-Getting Started.widget')
     await expect(note).toContainText('Open AI Center and check that a model provider is available.')
-    await expect(note).toContainText('Click Jarvis to create your own Agent.')
+    await expect(note).toContainText('Click My Agent to create your own Agent.')
     await expect(note).toContainText('Chat with your Agent in MessageHub.')
     await expect(page.locator('[data-widget-type="clock"]')).toBeVisible()
     await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
@@ -67,7 +67,7 @@ test.describe('Desktop folder', () => {
     const entries = await folderEntries(page)
     expect(Object.keys(entries).sort()).toEqual([
       'AI Center.lnk', 'AI Workspace.lnk', 'App Service.lnk', 'Clock.widget', 'Files.lnk', 'Getting Started.widget',
-      'HomeStation.lnk', 'Jarvis.lnk', 'MessageHub.lnk', 'My Network.lnk', 'Preview.lnk', 'Settings.lnk',
+      'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'Preview.lnk', 'Settings.lnk',
       'System Info.widget', 'Task Center.lnk', 'Users & Agents.lnk', 'Workflow.lnk',
     ])
     expect(JSON.parse(entries['MessageHub.lnk'].text!)).toEqual({ app: 'messagehub' })
@@ -89,7 +89,7 @@ test.describe('Desktop folder', () => {
       }
     })
     await page.goto('/?scenario=normal')
-    await expect(page.getByTestId('notepad-preview-使用说明.widget')).toContainText('点击 Jarvis，创建你自己的 Agent')
+    await expect(page.getByTestId('notepad-preview-使用说明.widget')).toContainText('点击 My Agent，创建你自己的 Agent')
     const names = Object.keys(await folderEntries(page))
     expect(names).toEqual(expect.arrayContaining(['时钟.widget', '使用说明.widget', '设置.lnk', '文件.lnk', 'MessageHub.lnk']))
   })

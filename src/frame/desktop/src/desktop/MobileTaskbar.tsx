@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { Grip, House, Info, Settings } from 'lucide-react'
+import { Grip, House } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -27,15 +27,11 @@ import { useHoverCard, useLongPress, useSystemStatus, type CurrentUser } from '.
 import type { ConnectionState } from './shell'
 import { useAppText } from '../presentation/appText'
 import { openUsersAgents } from '../app/users-agents/launch'
+import { taskbarBottom, taskbarMetrics, taskbarTop } from '../shared/appframe/metrics'
 
 type SafeArea = { top: number; bottom: number; left: number; right: number }
 
-// The rail's avatar sits right over the title row's (x 12–52).
-const railWidth = 64
-const avatarSize = 40
-const avatarInset = 12
-const appTileSize = 40
-const popupGap = 8
+const { avatar: avatarSize, appIcon: appTileSize, button: railButtonSize, popupGap, radius: railRadius, side: railSide, width: railWidth } = taskbarMetrics
 /** Where the account is managed from the profile card. */
 const accountAppId = 'users-agents'
 
@@ -70,8 +66,9 @@ function RailButton({
       {...pressHandlers}
       onClick={onClick}
       onContextMenu={onContextMenu}
+      style={{ width: railButtonSize, height: railButtonSize }}
       className={clsx(
-        'relative flex size-12 shrink-0 select-none items-center justify-center rounded-[12px] border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--cp-ease-smooth)] [-webkit-touch-callout:none] active:scale-[0.97]',
+        'relative flex shrink-0 select-none items-center justify-center rounded-[12px] border transition-[background-color,border-color,color,transform] duration-150 ease-[var(--cp-ease-smooth)] [-webkit-touch-callout:none] active:scale-[0.97]',
         selected
           ? 'border-[color:var(--cp-border)] bg-[color:color-mix(in_srgb,var(--cp-text)_7%,transparent)] text-[color:var(--cp-text)]'
           : 'border-transparent text-[color:var(--cp-muted)] active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]',
@@ -83,19 +80,20 @@ function RailButton({
 }
 
 function RailDivider() {
-  return <div className="my-2 h-px w-8 shrink-0 bg-[color:var(--cp-border)]" />
+  return <div className="my-1.5 h-px w-7 shrink-0 bg-[color:var(--cp-border)]" />
 }
 
 /**
- * The mobile shell's taskbar: the status bar's avatar slides out a narrow
- * rail over a dimmed screen. It mirrors the desktop taskbar — avatar (tap
- * for the profile card with Log out), All apps (full screen), pinned and
- * running apps (long-press to pin or unpin), two lines of system status
- * (tap for details) — and ends with a Show desktop button.
+ * The mobile shell's taskbar: the title row's avatar slides out a narrow
+ * floating panel over a dimmed screen, clear of the screen's top and bottom,
+ * with the avatar on its top edge (the BuckyOS client draws the same one). It
+ * mirrors the desktop taskbar — avatar (tap for the profile card with Log
+ * out), All apps (full screen), pinned and running apps (long-press to pin or
+ * unpin), two lines of system status (tap for details) — and ends with
+ * Show desktop.
  */
 export function MobileTaskbar({
   apps,
-  avatarRowHeight,
   connectionState,
   deadZone,
   isLoggingOut = false,
@@ -103,8 +101,6 @@ export function MobileTaskbar({
   onCloseAppWindows,
   onLogout,
   onOpenApp,
-  onOpenDiagnostics,
-  onOpenSettings,
   onSetAppPinned,
   onShowDesktop,
   open,
@@ -114,8 +110,6 @@ export function MobileTaskbar({
   user,
 }: {
   apps: DesktopAppItem[]
-  /** Height of the status bar row the rail's avatar lines up with. */
-  avatarRowHeight: number
   connectionState: ConnectionState
   deadZone: LayoutState['deadZone']
   isLoggingOut?: boolean
@@ -124,8 +118,6 @@ export function MobileTaskbar({
   onLogout: () => void | Promise<void>
   /** Launch an app (or bring its window up) and close the rail. */
   onOpenApp: (appId: string) => void
-  onOpenDiagnostics: () => void
-  onOpenSettings: () => void
   onSetAppPinned: (appId: string, pinned: boolean) => void
   onShowDesktop: () => void
   open: boolean
@@ -206,7 +198,10 @@ export function MobileTaskbar({
 
   const insetTop = safeArea.top + deadZone.top
   const insetBottom = safeArea.bottom + deadZone.bottom
-  const popupLeft = safeArea.left + railWidth + popupGap
+  const railLeft = safeArea.left + railSide
+  const railTop = taskbarTop(insetTop)
+  const railBottom = taskbarBottom(insetBottom)
+  const popupLeft = railLeft + railWidth + popupGap
   const popupWidth = (width: number) => `min(${width}px, calc(100vw - ${popupLeft + popupGap}px))`
 
   return (
@@ -229,30 +224,31 @@ export function MobileTaskbar({
           aria-label={t('shell.taskbar', 'Taskbar')}
           data-testid="mobile-taskbar"
           data-open={open}
-          className={clsx(
-            'absolute inset-y-0 left-0 flex flex-col items-center border-r border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque)] shadow-[var(--cp-panel-shadow)] transition-transform duration-300 ease-[var(--cp-ease-smooth)]',
-            open ? 'translate-x-0' : '-translate-x-full',
-          )}
-          style={{ width: safeArea.left + railWidth, paddingLeft: safeArea.left }}
+          className="absolute flex flex-col items-center border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque)] shadow-[var(--cp-panel-shadow)] transition-transform duration-300 ease-[var(--cp-ease-smooth)]"
+          style={{
+            left: railLeft,
+            top: railTop,
+            bottom: railBottom,
+            width: railWidth,
+            borderRadius: railRadius,
+            transform: open ? undefined : `translateX(calc(-100% - ${railLeft + popupGap}px))`,
+          }}
         >
-          <div
-            className="flex w-full shrink-0 items-center"
-            style={{ height: insetTop + avatarRowHeight, paddingTop: insetTop, paddingLeft: avatarInset }}
+          {/* On the panel's top edge, half out of it: right over the title row's avatar. */}
+          <button
+            ref={avatarRef}
+            type="button"
+            aria-label={t('shell.profile', 'Account')}
+            aria-expanded={profileCard.open}
+            data-testid="mobile-taskbar-avatar"
+            {...profileCard.hoverProps}
+            onClick={profileCard.toggleHeld}
+            className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque)] text-[color:var(--cp-text)] shadow-[var(--cp-glass-shadow)] transition-transform duration-150 ease-[var(--cp-ease-smooth)] active:scale-[0.96]"
+            // Its middle on the panel's outer edge (1px of border above the content).
+            style={{ width: avatarSize, height: avatarSize, marginTop: -avatarSize / 2 - 1 }}
           >
-            <button
-              ref={avatarRef}
-              type="button"
-              aria-label={t('shell.profile', 'Account')}
-              aria-expanded={profileCard.open}
-              data-testid="mobile-taskbar-avatar"
-              {...profileCard.hoverProps}
-              onClick={profileCard.toggleHeld}
-              className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque)] text-[color:var(--cp-text)] transition-transform duration-150 ease-[var(--cp-ease-smooth)] active:scale-[0.96]"
-              style={{ width: avatarSize, height: avatarSize }}
-            >
-              <UserAvatar size={avatarSize} user={user} />
-            </button>
-          </div>
+            <UserAvatar size={avatarSize} user={user} />
+          </button>
           <div className="flex shrink-0 flex-col items-center pt-2">
             <RailButton
               label={t('shell.allApps', 'All apps')}
@@ -268,7 +264,7 @@ export function MobileTaskbar({
           </div>
           <nav
             aria-label={t('shell.taskbarApps', 'Apps')}
-            className="desktop-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden pb-2"
+            className="desktop-scrollbar no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden pb-1"
           >
             {taskbarApps.map((app) => (
               <RailButton
@@ -286,11 +282,11 @@ export function MobileTaskbar({
                 selected={app.active}
                 testId={`taskbar-app-${app.appId}`}
               >
-                <TaskbarAppTile indicatorOffset={4} item={app} size={appTileSize} />
+                <TaskbarAppTile indicatorOffset={3} item={app} size={appTileSize} />
               </RailButton>
             ))}
           </nav>
-          <div className="flex w-full shrink-0 flex-col items-center gap-1" style={{ paddingBottom: insetBottom + 10 }}>
+          <div className="flex w-full shrink-0 flex-col items-center gap-0.5 pb-1.5">
             <RailDivider />
             <button
               ref={statusButtonRef}
@@ -301,32 +297,12 @@ export function MobileTaskbar({
               {...statusCard.hoverProps}
               onClick={statusCard.toggleHeld}
               className={clsx(
-                'flex w-[52px] items-center justify-center rounded-[8px] py-1.5 transition-colors',
+                'flex w-full items-center justify-center rounded-[12px] py-1.5 transition-colors',
                 statusCard.held ? 'bg-[color:color-mix(in_srgb,var(--cp-text)_7%,transparent)]' : '',
               )}
             >
               <SystemStatusLines connectionState={connectionState} status={systemStatus} />
             </button>
-            <RailButton
-              label={t('apps.settings')}
-              onClick={() => {
-                closeCards()
-                onOpenSettings()
-              }}
-              testId="taskbar-settings"
-            >
-              <Settings className="size-5" />
-            </RailButton>
-            <RailButton
-              label={t('shell.systemInfo', 'System info')}
-              onClick={() => {
-                closeCards()
-                onOpenDiagnostics()
-              }}
-              testId="taskbar-system-info"
-            >
-              <Info className="size-5" />
-            </RailButton>
             <RailButton
               label={t('shell.showDesktop', 'Show desktop')}
               onClick={() => {
@@ -347,7 +323,7 @@ export function MobileTaskbar({
             hoverProps={statusCard.hoverProps}
             runtimeContainer={runtimeContainer}
             status={systemStatus}
-            style={{ left: popupLeft, bottom: insetBottom + 12, width: popupWidth(296) }}
+            style={{ left: popupLeft, bottom: railBottom, width: popupWidth(296) }}
           />
         ) : null}
 
@@ -362,7 +338,7 @@ export function MobileTaskbar({
             }}
             onOpenAccount={hasAccountApp ? () => { setMenu(null); setAllAppsOpen(false); closeCards(); void openUsersAgents({ view: 'self' }) } : undefined}
             runtimeContainer={runtimeContainer}
-            style={{ left: popupLeft, top: insetTop + (avatarRowHeight - avatarSize) / 2, width: popupWidth(288) }}
+            style={{ left: popupLeft, top: railTop - avatarSize / 2, width: popupWidth(288) }}
             user={user}
           />
         ) : null}

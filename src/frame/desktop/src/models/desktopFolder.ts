@@ -118,7 +118,7 @@ interface SeedShortcut {
  * (the Text Editor) are declared by the system's install settings and added by Control Panel.
  */
 const SEED_SHORTCUTS: readonly SeedShortcut[] = [
-  { app: 'agent-guide', labelKey: 'apps.agentGuide', fallback: 'Jarvis' },
+  { app: 'agent-guide', labelKey: 'apps.agentGuide', fallback: 'My Agent' },
   { app: 'messagehub', labelKey: 'apps.messagehub', fallback: 'MessageHub' },
   { app: 'my-network', labelKey: 'apps.myNetwork', fallback: 'My Network' },
   { app: 'aiworkspace', labelKey: 'apps.aiworkspace', fallback: 'AI Workspace' },

@@ -94,7 +94,7 @@ Deno.test('a device without saved positions shows the default arrangement', () =
   const at = positionsOf(layout)
   assertEquals(at['Clock.widget'], [0, 0, 0, 2, 1], 'clock')
   assertEquals(at['Getting Started.widget'], [0, 0, 1, 2, 3], 'note')
-  assertEquals([at['Jarvis.lnk'], at['MessageHub.lnk'], at['My Network.lnk']], [[0, 2, 0, 1, 1], [0, 3, 0, 1, 1], [0, 4, 0, 1, 1]], 'row 1')
+  assertEquals([at['My Agent.lnk'], at['MessageHub.lnk'], at['My Network.lnk']], [[0, 2, 0, 1, 1], [0, 3, 0, 1, 1], [0, 4, 0, 1, 1]], 'row 1')
   assertEquals(at['Task Center.lnk'], [0, 6, 2, 1, 1], 'row 3 end')
   // Installed Apps' shortcuts sit between Preview and Workflow.
   assertEquals([at['Preview.lnk'], at['Editor.lnk'], at['Workflow.lnk']], [[1, 0, 0, 1, 1], [1, 1, 0, 1, 1], [1, 2, 0, 1, 1]], 'second screen')
@@ -110,7 +110,7 @@ Deno.test('missing apps leave no gap; shortcuts to them stay hidden', () => {
   const apps = builtins.filter((entry) => entry.id !== 'agent-guide')
   const layout = buildDesktopLayout({ entries: [...seedEntries(), editorShortcut], folderPath: '/d', apps, formFactor: 'desktop', deadZone, positions: null, ...grid })
   const at = positionsOf(layout)
-  assertEquals(at['Jarvis.lnk'], undefined, 'hidden shortcut')
+  assertEquals(at['My Agent.lnk'], undefined, 'hidden shortcut')
   assertEquals(at['Editor.lnk'], undefined, 'hidden shortcut to an App that is not installed')
   assertEquals([at['MessageHub.lnk'], at['My Network.lnk']], [[0, 2, 0, 1, 1], [0, 3, 0, 1, 1]], 'row closes up')
   assertEquals(at['Workflow.lnk'], [1, 1, 0, 1, 1], 'second screen closes up')

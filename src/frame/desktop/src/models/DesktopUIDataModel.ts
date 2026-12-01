@@ -412,6 +412,8 @@ export class DesktopUIStore {
   private lastViewportBounds: ReturnType<typeof getDesktopWindowWorkspaceBounds> | null = null
 
   private standalone: StandalonePage | null = null
+  /** Opens a new window somewhere else: the BuckyOS phone client's own view, when the desktop is a page of it. */
+  private windowOpener: StandalonePage['openWindow'] | null = null
 
   /**
    * Window geometry is updated on every pointermove while dragging/resizing.
@@ -995,11 +997,8 @@ export class DesktopUIStore {
    * The layout as shown, with `item` on the page it is added on: in the free spot nearest the cell asked for, else
    * after the page's items (on a later page when this one is full).
    */
-  private positionsWithNewItem(
-    item: LayoutItem,
-    placement: DesktopPlacement | undefined,
-    shown: LayoutState | null = this.snapshot.resolvedLayout ?? this.snapshot.layoutState,
-  ): LayoutState | undefined {
+  private positionsWithNewItem(item: LayoutItem, placement: DesktopPlacement | undefined): LayoutState | undefined {
+    const shown = this.snapshot.resolvedLayout ?? this.snapshot.layoutState
     if (!placement || !shown || shown.pages.length === 0) return undefined
     const pageIndex = clamp(placement.pageIndex, 0, shown.pages.length - 1)
     const { gridCols: cols, gridRows: rows } = this.snapshot.runtime
@@ -1196,6 +1195,11 @@ export class DesktopUIStore {
    * content. With `path`, the launch is that page: a window already showing it is only brought to the front.
    * Returns the window id, or null when the app is unknown.
    */
+  /** Hands every new window to `opener` (null: the desktop's own windows again). */
+  setWindowOpener(opener: StandalonePage['openWindow'] | null) {
+    this.windowOpener = opener
+  }
+
   openAppWindow(appId: string, opts: OpenWindowRequest = {}): string | null {
     const app = findDesktopAppById(this.snapshot.apps, appId)
     if (!app) return null
@@ -1227,6 +1231,7 @@ export class DesktopUIStore {
     if (decision?.action !== 'create') return null
 
     if (this.standalone) return this.standalone.openWindow(app, opts)
+    if (this.windowOpener) return this.windowOpener(app, opts)
 
     const bounds = opts.viewportBounds ?? this.lastViewportBounds ?? this.fallbackViewportBounds()
     const preferredGeometry =
@@ -1607,24 +1612,6 @@ export class DesktopUIStore {
     )
 
     this.update({ layoutState: { ...layoutState, pages } })
-    this.persistLayout()
-  }
-
-  /**
-   * A tile dropped on another page (the phone's launcher scrolls through all pages): into the free spot nearest the
-   * cell under the pointer there, else after that page's items.
-   */
-  moveItemToPage(itemId: string, placement: DesktopPlacement) {
-    const { layoutState, resolvedLayout } = this.snapshot
-    if (!layoutState || !resolvedLayout) return
-    const from = resolvedLayout.pages.findIndex((page) => page.items.some((item) => item.id === itemId))
-    if (from < 0 || from === placement.pageIndex) return
-    const item = resolvedLayout.pages[from].items.find((entry) => entry.id === itemId)
-    if (!item) return
-    const without = { ...resolvedLayout, pages: resolvedLayout.pages.map((page) => ({ ...page, items: page.items.filter((entry) => entry.id !== itemId) })) }
-    const next = this.positionsWithNewItem(item, placement, without)
-    if (!next) return
-    this.update({ layoutState: { ...layoutState, pages: next.pages }, runtime: { contextMenu: null, resizingItemId: null } })
     this.persistLayout()
   }
 

@@ -1,7 +1,7 @@
 # BuckyOS 移动版 App Frame 与 Footer Tab 升级 TODO
 
 - 日期：2026-11-29
-- 状态：已定稿（2026-11-29，§8 的决定均已确认）；2026-11-29 已实施，未提交。实施记录与未完成项见 §9
+- 状态：已定稿（2026-11-29，§8 的决定均已确认）；2026-11-29 已实施，未提交。实施记录与未完成项见 §9；2026-12-01 修订（首页恢复横向翻页、系统 taskbar 改为浮动底盘、头像用 Zone 的、Tab 下一级页面不显示底部 Tab），见 §10
 - 目标：让 BuckyOS 在手机上适配全面屏（iOS 26/27 Liquid Glass 风格）：**一屏只有一条 title bar**，内容可以通到屏幕顶边，底部 Tab 浮动且随滚动隐藏；同一套 UI 在手机浏览器和 BuckyOS 客户端里都能用。
 - 涉及仓库（同级 checkout，均为 `main`）：
   - `buckyos`：Desktop WebUI 的移动壳与各内置 App（`src/frame/desktop/`）、`AppDoc.window`（`src/kernel/buckyos-api/src/app_doc.rs`）、预装 App（`src/apps/text_editor/`、`src/apps/sys_test/`）。
@@ -56,7 +56,7 @@
    - **最小化**回到 Home，App 保持在已打开列表中。浏览器中的独立页（`/app/<id>` 及 `mobileRedirectPath` 跳去的 `/messagehub` 等）没有窗口可留：最小化即回到桌面——上一条历史是本站桌面时 `history.back()`，否则打开 `/`。
 6. **第二行（可选）** 三种内容：`tabs`（现有）、`path`（Files 的路径，逐段可点）、`address`（Agent 浏览器的地址栏，可编辑、可提交）。标准类型里它是底色的一部分；全面屏类型里它是标题行下方的一条浮动玻璃胶囊，内容向上滚动时和 Footer Tab 一起收起，向下滚动或回到顶部时出现，地址栏获得焦点时固定显示。
 7. **Footer Tab** 统一成浮动胶囊风格（规格见 §3.4），内容向上滚动（`scrollTop` 增大）时隐藏、向下滚动或到顶/到底时出现。作用范围：客户端手机主导航，以及 WebUI 各 App 在手机上的底部导航（T6 列出）。
-8. **首页**：Desktop WebUI 的移动首页改为只能上下滚动（取消左右翻页和页点）。客户端的 Home Tab 改为加载这个修改后的 WebUI 桌面（T8）；客户端现有 Home 独有的内容（Zone 切换、会话提示、音乐卡片）按 T8 的方式放置。
+8. **首页**：~~Desktop WebUI 的移动首页改为只能上下滚动（取消左右翻页和页点）。~~ 2026-12-01 修订：上下滚动 + Widget 的效果不好，恢复左右翻页和页点（§3.6、§10）。客户端的 Home Tab 加载同一个 WebUI 桌面（T8）；客户端版与浏览器版的区别只在标题行和底部 Tab（浏览器没有）。客户端现有 Home 独有的内容（Zone 切换、会话提示、音乐卡片）按 T8 的方式放置。
 9. **浏览器优先验证。** 所有改动必须在 iOS Safari（26 及以上，地址栏在底部浮动）、Android Chrome（地址栏顶部/底部两种设置）下可用；客户端只是其中一个宿主。
 
 ### 2.1 非目标
@@ -122,11 +122,18 @@
 - 切换 Tab、打开/关闭 App、内容高度不足一屏时立即显示。
 - 状态机写成无 React 依赖的纯函数（T0），两端各自接到滚动事件上，用 `passive` 监听 + `requestAnimationFrame` 合帧。
 
-### 3.6 移动首页
+### 3.6 移动首页（2026-12-01 修订）
 
-- 只在纵向滚动：取消横向翻页、页点行和左右滑动手势；网格列数、图标与 Widget 尺寸不变。
+- 左右滑动翻页（Swiper），图标下方是 24px 的页点行；文档本身不滚动。全景壁纸随翻页平移（与桌面相同）。网格列数、图标与 Widget 尺寸不变。
 - 首页顶部用与 §3.2 相同分区的全面屏标题行：左区头像（点开系统 taskbar），右区胶囊放现有的消息/通知托盘；没有标题文字。
-- 页面底部留出 Footer Tab 的高度（在客户端 Home Tab 中）；浏览器里没有 Footer Tab 时只留 safe-area-bottom。
+- 页点行在页面底部之上：浏览器里在 safe-area-bottom 之上，客户端 Home Tab 里在 Footer Tab（`frame.insets.bottom`）之上。客户端版与浏览器版只差标题行（客户端画）和 Footer Tab。
+
+### 3.7 系统 taskbar（2026-12-01 新增）
+
+- 浏览器（`MobileTaskbar`）与客户端（`SystemDrawer`）外观和内容一致，尺寸取 `metrics.ts` 的 `taskbarMetrics`。
+- 浮动底盘：不通到屏幕顶和底；左距 safe-area-left + 4（底盘上的头像正好压在标题行的头像上），宽 56，圆角 28，不透明底色 + 1px 描边 + 面板阴影。顶边在标题行中线（`taskbarTop`），底边与 Footer 胶囊的底边齐平（`taskbarBottom`）。
+- 用户头像 40 居中压在底盘顶边上，一半在底盘外，与标题行头像同高。头像用 Zone 里保存的用户头像（`user.get` 的 profile；客户端连上 Zone 前用身份自己的头像）。
+- 从上到下：头像（点开个人卡片；客户端是账号与 Zone 切换）、全部应用、分隔、应用（浏览器：固定与运行中；客户端：已打开的应用，Tab 的视图不可关，其余长按可关闭）、分隔、系统状态两行（点开详情）、回到桌面；不放设置和系统信息（2026-12-01 去掉）。按钮 44。客户端的“全部应用”回到首页并打开桌面的全部应用面板（`header.event { kind: 'menu', id: 'all-apps' }`）。
 
 ---
 
@@ -398,6 +405,8 @@ export interface HeaderEvent {
 
 ### T7. 移动首页：只能上下滚动（Desktop WebUI）
 
+> 2026-12-01 已撤回：首页恢复横向翻页与页点（§3.6、§10）。下列各项的纵向滚动部分（纵向排页、跨页拖放、拖动时自动滚动、`touch-action: pan-y`、壁纸固定、打开 App 时锁文档滚动）已删除；客户端模式（最后两项中的 `standaloneFrame`、`openApp`、搜索过滤、底部留白）保留。
+
 - [x] `DesktopPages`：手机上不再用 Swiper，改为把各页按顺序纵向排在一个滚动容器里（不吸附、页间无分隔）；每页仍按现有 `layout.ts` 的网格与行数计算，存储格式不变（只改呈现，避免迁移布局数据）。桌面（宽屏）的翻页不变。
 - [x] 删除手机上的页点行（`.desktop-mobile-pager`、`mobilePagerRowHeight`、`workspaceBottomPadding` 里的页点高度）。
 - [x] `launcherGesture.ts`：手机上“长按前移动超过 12px”不再交给翻页，而是放给浏览器原生纵向滚动（图标与空白处设 `touch-action: pan-y`）；长按拖动、长按菜单不变。拖动图标靠近顶部/底部 48px 时自动滚动容器，松手落在指针所在页的格子。
@@ -413,7 +422,7 @@ export interface HeaderEvent {
 #### T8.1 容器 Header 改为新规格
 
 - [x] `AppContainer.tsx` 改用 T0 的共享模型渲染 §3.1–3.3：左区头像（主窗口根页）/返回 + 列表按钮；标题区两行 + 下拉；右区胶囊[搜索?, ⋯, −]；第二行三种 kind。现有搜索输入（`HeaderSearch`）保留并按 §3.1 调整。
-- [x] 头像点开**客户端系统抽屉**（从左滑出，新组件，结构同 `StatusBar.md`“侧边栏”）：账号区（复用 `AccountArea` 的头像、两行文字与 Zone 切换菜单）、回到首页、已打开应用（`AppSwitcher` 的列表内容并入此处，保留“Tab 视图可切不可关”）、设置、系统信息。Header 上单独的 Layers 应用切换按钮删除，Home 上的“已打开 N 个”胶囊删除。
+- [x] 头像点开**客户端系统抽屉**（从左滑出，新组件，结构同 `StatusBar.md`“侧边栏”）：账号区（复用 `AccountArea` 的头像、两行文字与 Zone 切换菜单）、回到首页、已打开应用（`AppSwitcher` 的列表内容并入此处，保留“Tab 视图可切不可关”）、设置、系统信息。Header 上单独的 Layers 应用切换按钮删除，Home 上的“已打开 N 个”胶囊删除。（2026-12-01 改为与浏览器相同的浮动 taskbar，§3.7。）
 - [x] 全面屏类型：内容视图的矩形从屏幕顶边开始（改 `useStage` / `content_layout` 的计算），左区按钮、右区胶囊、第二行胶囊、标题区都用 `useBlock` 声明为浮层；标题行与第二行的覆盖高度通过 `frame.insets` 发给页面（T1）。顶部渐隐遮罩只是视觉层，不 block 触摸。
 - [x] 标准类型：保持内容视图在标题行（含第二行）下方；`frame.insets.top = 0`。
 - [x] 底部：内容视图延伸到屏幕底边，`frame.insets.bottom` = 底部系统手势区高度（`--mobile-system-bottom`），去掉 `.container-foot` 的不透明条，让页面自己给底部留白（iOS 底部 Home 指示条区域可见内容，符合全面屏）。
@@ -503,3 +512,20 @@ export interface HeaderEvent {
 - 各 App 遗留：Message Hub 会话页的搜索仍是会话自己的浮动按钮（需要 `ConversationSurface` 暴露搜索），详情面板仍有自己的头部，会话历史不滚到标题行下面；AI Workspace 数据模式与展开视图的子页头部仍在；Preview 的图片不通到顶边；Text Editor 启动时可能把同一文件打开两次（原有问题）。
 - 没有 `header.v2` 的旧客户端只收到 `{ title, back }`，各 App 移到标题行的搜索、菜单、第二行在其中没有位置，直到客户端更新。
 - 外部已发布、声明了 `mobile_header: "compact"` 的 AppDoc 会在 Rust 端解析失败（§4.2，开发期接受）。
+
+## 10. 2026-12-01 修订
+
+需求（口述）：
+
+- 移动版桌面还是用之前左右滚动的版本，上下滚动 + 小部件太奇怪了。移动 App 版和移动浏览器版的桌面区别只在 Header 和底部 Tab（浏览器没有）。
+- 用户头像在连上 Zone 后用 Zone 里保存的用户头像。点头像侧滑出来的系统 taskbar，App 版和移动浏览器的体验一致。考虑全面屏效果，taskbar 不通到顶和底，用一个底盘（类似 AI Workspace 的左侧工具栏），用户头像有一半在底盘外。
+- 在 HomeStation 里看 Feed 详情时，下面的 Tab 不应该出来。
+
+实施：
+
+- Desktop WebUI：`DesktopRoute` 的手机首页恢复 Swiper 横向翻页和页点行（`mobilePagerRowHeight`、`.desktop-mobile-pager`），删去纵向排页、跨页拖放（`moveItemToPage`）、拖动自动滚动（`launcherGesture` 的 `onDropElsewhere` / `scrollEdges`）、首页标题行的渐隐与打开 App 时的文档滚动锁；壁纸随翻页平移。客户端 Home Tab 的页点行在 `frame.insets.bottom` 之上。`MobileTaskbar` 按 §3.7 画成浮动底盘，`taskbarMetrics` / `taskbarTop` / `taskbarBottom` 加在 `shared/appframe/metrics.ts`。HomeStation 的底部 Tab 只在根页显示。
+- 客户端：`SystemDrawer` 按 §3.7 重写（与 `MobileTaskbar` 同结构、同尺寸）；标题行、taskbar、账号区的头像改用 `useAccountAvatar`（`features/zone/accountAvatar.ts`：已登录时读 Zone 的 `user.get`，5 分钟内不重读）；`navStepsAside` 改为任何 Tab 的页面有返回时主导航让开（HomeStation 的 Feed 详情、Message Hub 的会话）。
+- 客户端：切换 Tab、重新打开 App 后页面内容跑到标题行下面。原因是标题行重新挂载时先报高度 0，客户端先后发出 `frame.insets` 的 0 和实际高度；两条消息各是一次异步命令（`content_emit`），到达页面的顺序可能颠倒，页面留在 0。修正：标题行量到高度之前不报、宿主不发（`SystemHeader`、`AppContainer`、`PhoneTabPage`）；`FrameHosts` 让同一视图的消息按发出顺序逐条送达（前一条最多等 1 秒）。
+- 系统 taskbar 去掉“设置”“系统信息”两个按钮（浏览器与客户端）。
+- 客户端首页 Tab 里点 Jarvis 引导：经 `agentGuide.open()` → `desktopUIStore.openAppWindow` 打开的窗口（创建 Agent 向导、Agent 主页、Users and Agents、Widget 打开的 App）原先在首页页面内开成 Sheet，压在客户端首页的标题行下面。现在桌面在客户端里运行时给 store 设 `setWindowOpener(openStandaloneWindow)`，这些窗口一律由客户端在自己的视图里打开。创建 Agent 向导（全面屏、`contentPadding: 'none'`）的顶部步骤条和底部按钮按 `--buckyos-inset-top/bottom` 留白。
+- 桌面上的 Jarvis 引导入口改名为 “My Agent”（`apps.agentGuide`，中英文都是 My Agent；新账号的种子快捷方式为 `My Agent.lnk`，已有账号桌面文件夹里的 `Jarvis.lnk` 文件名不变，图标显示的名称随翻译变）；“开始使用”便签里的说明同步改。

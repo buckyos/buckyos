@@ -35,7 +35,7 @@ test.describe('Agent setup wizard', () => {
     await page.goto('/?scenario=normal')
 
     const guide = page.getByTestId('desktop-app-agent-guide')
-    await expect(guide).toHaveAttribute('title', 'Jarvis')
+    await expect(guide).toHaveAttribute('title', 'My Agent')
 
     const wizard = await openGuideWizard(page)
     // Step 1a: Jarvis prefill, checked name and DID preview.

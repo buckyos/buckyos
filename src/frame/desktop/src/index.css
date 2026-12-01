@@ -312,10 +312,20 @@ main[data-wallpaper='image'] .swiper-pagination-bullet-active {
   bottom: 18px !important;
 }
 
-/* The phone home scrolls the document under its floating title row: no rubber band dragging the row along, no
-   pull-to-refresh of the whole page. */
+/* Mobile: the page dots are drawn into the pager row under the launcher, laid out in flow there. */
+.desktop-mobile-pager.swiper-pagination {
+  position: static;
+  bottom: auto !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+/* The phone home swipes its pages sideways under its floating title row: no rubber band dragging the whole page
+   up or down, no pull-to-refresh. */
 html[data-mobile-home] {
-  overscroll-behavior-y: contain;
+  overscroll-behavior: none;
 }
 
 /* An App's page on a phone (a browser tab, the BuckyOS client's view): the document itself never scrolls, and its

@@ -520,7 +520,7 @@ Owner-only 模式下，只有通过可信通道来源信息映射到 Owner 的�
 
 | 元素 | 创建前 | 创建后 |
 | --- | --- | --- |
-| 显示名称 | Jarvis | Agent 的昵称；没有昵称时使用用户名 |
+| 显示名称 | My Agent（2026-12-01 起，原为 Jarvis；新账号桌面文件夹里的快捷方式也叫 `My Agent.lnk`） | Agent 的昵称；没有昵称时使用用户名 |
 | 图标图像 | Jarvis 默认图标 | 用户最终选择的 Agent 头像 |
 | 目标 | 带预填参数的 Add Agent 向导 | 本次创建的 Agent 的主页：优先打开 Loader 提供的主页（OpenDAN 为其 WebUI 首页）；Loader 不提供时，打开 Users and Agents 中该 Agent 的详情页 |
 | 关联对象 | 初始化入口／模板预设 | 稳定的 Agent 实例标识 |

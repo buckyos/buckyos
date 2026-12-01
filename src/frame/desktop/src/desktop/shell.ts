@@ -21,6 +21,12 @@ export function desktopWorkspaceInsets(taskbarPinned: boolean) {
   return { top: 0, left: taskbarPinned ? desktopTaskbarWidth : 0 }
 }
 
+/**
+ * The phone home keeps a row for the page dots above its bottom (the safe area, or the client's tabs); the wallpaper
+ * runs edge to edge under it, as on a phone home screen.
+ */
+export const mobilePagerRowHeight = 24
+
 export type ConnectionState = 'online' | 'offline'
 
 /** The App's phone title row (`immersive` unless it declares `standard`). */

@@ -7,7 +7,7 @@ import type { AppDefinition } from '../models/ui'
 import { headerKind, headerModel } from '../shared/appframe/header'
 import { headerMetrics } from '../shared/appframe/metrics'
 import { useFrontWindowTransferCommands } from '../transfer/names'
-import { HeaderAvatar, HeaderCapsule, HeaderFade, MobileAppHeader, type HeaderSystemItem } from './MobileAppHeader'
+import { HeaderAvatar, HeaderCapsule, MobileAppHeader, type HeaderSystemItem } from './MobileAppHeader'
 import type { CurrentUser } from './taskbarHooks'
 import type { ConnectionState } from './shell'
 import { MessageTray, NotificationTray } from './tray/TrayButtons'
@@ -20,7 +20,6 @@ export function MobileHomeHeader({
   onNavigate,
   onOpenSidebar,
   safeTop,
-  scrolled,
   tray,
   user,
 }: {
@@ -28,7 +27,6 @@ export function MobileHomeHeader({
   onNavigate: (path: string) => void
   onOpenSidebar: () => void
   safeTop: number
-  scrolled: boolean
   tray: TraySnapshot
   user: CurrentUser | null
 }) {
@@ -41,7 +39,6 @@ export function MobileHomeHeader({
       className="pointer-events-none fixed inset-x-0 top-0 z-50"
       style={{ paddingTop: safeTop }}
     >
-      <HeaderFade safeTop={safeTop} show={scrolled} />
       <div className="relative flex items-center gap-2" style={{ height: headerMetrics.controlRow, paddingInline: headerMetrics.sidePadding }}>
         <HeaderAvatar kind="immersive" user={user} connectionState={connectionState} onClick={onOpenSidebar} showConnection />
         <HeaderCapsule kind="immersive" testId="mobile-home-trays">

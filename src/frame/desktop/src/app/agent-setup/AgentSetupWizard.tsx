@@ -104,7 +104,11 @@ function WizardFrame({ children, footer, page }: { children: React.ReactNode; fo
   const { t } = useI18n()
   return (
     <div className="flex h-full min-h-0 flex-col bg-[color:var(--cp-bg)]" data-testid="agent-setup">
-      <header className="shrink-0 border-b px-4 pb-3 pt-4 sm:px-6" style={{ borderColor: 'var(--cp-border)' }}>
+      {/* On a phone the host's title row floats over the top and its bars over the bottom (`--buckyos-inset-*`). */}
+      <header
+        className="shrink-0 border-b px-4 pb-3 sm:px-6"
+        style={{ borderColor: 'var(--cp-border)', paddingTop: 'calc(1rem + var(--buckyos-inset-top, 0px))' }}
+      >
         <div className="mx-auto max-w-2xl">
           {/* On phones the shell's title bar already names the app. */}
           <div className={clsx('items-center gap-2', page ? 'hidden sm:flex' : 'flex')}>
@@ -119,7 +123,10 @@ function WizardFrame({ children, footer, page }: { children: React.ReactNode; fo
         <div className="mx-auto max-w-2xl">{children}</div>
       </div>
       {footer ? (
-        <footer className="shrink-0 border-t px-4 py-3 sm:px-6" style={{ borderColor: 'var(--cp-border)' }}>
+        <footer
+          className="shrink-0 border-t px-4 pt-3 sm:px-6"
+          style={{ borderColor: 'var(--cp-border)', paddingBottom: 'calc(0.75rem + var(--buckyos-inset-bottom, 0px))' }}
+        >
           <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-end gap-2">{footer}</div>
         </footer>
       ) : null}

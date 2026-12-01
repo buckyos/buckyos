@@ -302,7 +302,8 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
                 ) : (
                   <>
                     <div className="relative min-h-0 flex-1">{content}</div>
-                    {tabBar && page.name !== 'publish' && page.name !== 'thread-wizard' ? <MobileTabs active={pages[0].name} /> : null}
+                    {/* Only on a tab's own page: a detail or any page opened over it has Back and the whole screen. */}
+                    {tabBar && pages.length === 1 && page.name !== 'publish' && page.name !== 'thread-wizard' ? <MobileTabs active={pages[0].name} /> : null}
                   </>
                 )}
                 {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}

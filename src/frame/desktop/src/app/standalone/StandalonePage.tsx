@@ -17,7 +17,7 @@ import { mobileHeaderKind } from '../../desktop/shell'
 import { MobileNavProvider, MobileWindowScope, useWindowChrome, useWindowChromeStore } from '../../desktop/windows/MobileNavContext'
 import { resolveWindowDialogPermissions, WindowDialogProvider } from '../../desktop/windows/dialogs'
 import { hasSecondRow, headerModel } from '../../shared/appframe/header'
-import { headerHeight, headerInsetTop, headerMetrics } from '../../shared/appframe/metrics'
+import { headerHeight, headerInsetTop } from '../../shared/appframe/metrics'
 import { watchScroll, watchScrollWithin } from '../../shared/appframe/scrollHide'
 import { useI18n } from '../../i18n/provider'
 import { useDesktopUISnapshot, desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
@@ -128,15 +128,12 @@ function PageTitleBar({ app, appTitle, safeArea, windowId }: { app: DesktopAppIt
     <>
       <MobileTaskbar
         apps={snap.apps}
-        avatarRowHeight={headerMetrics.controlRow}
         connectionState={connectionState}
         deadZone={{ top: 0, bottom: 0, left: 0, right: 0 }}
         onClose={() => setTaskbarOpen(false)}
         onCloseAppWindows={() => {}}
         onLogout={() => signOutToLogin()}
         onOpenApp={openOnDesktop}
-        onOpenDiagnostics={() => openOnDesktop('diagnostics')}
-        onOpenSettings={() => openOnDesktop('settings')}
         onSetAppPinned={(appId, pinned) => desktopUIStore.setTaskbarAppPinned(appId, pinned)}
         onShowDesktop={minimize}
         open={taskbarOpen}

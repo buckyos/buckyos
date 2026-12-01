@@ -28,7 +28,7 @@ test('the desktop Jarvis guide creates the user\'s own Agent', async ({ page }) 
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
 
   const guide = page.getByTestId('desktop-app-agent-guide')
-  await expect(guide).toHaveAttribute('title', 'Jarvis', { timeout: 60_000 })
+  await expect(guide).toHaveAttribute('title', 'My Agent', { timeout: 60_000 })
   await page.screenshot({ path: `${shots}/agent-guide-before.png` })
   await guide.click()
   const wizard = page.getByTestId('window-agent-setup')

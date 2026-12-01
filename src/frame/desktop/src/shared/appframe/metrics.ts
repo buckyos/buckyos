@@ -34,6 +34,35 @@ export const footerMetrics = {
   contentGap: 8,
 } as const
 
+const taskbarWidth = 56
+
+/**
+ * The system taskbar the avatar slides out (TODO.md §3.7): a floating panel down the left side, clear of the top and
+ * bottom of the screen. The avatar sits on its top edge, half out of it, where the title row's avatar is.
+ */
+export const taskbarMetrics = {
+  /** From the left edge, after the safe area: the avatar on the panel lands right over the title row's. */
+  side: headerMetrics.sidePadding + headerMetrics.button / 2 - taskbarWidth / 2,
+  width: taskbarWidth,
+  radius: 28,
+  avatar: headerMetrics.button,
+  /** The rail's buttons: All apps, an App, Settings, … */
+  button: 44,
+  appIcon: 36,
+  /** Between the panel and a card it opens beside it. */
+  popupGap: 8,
+} as const
+
+/** The panel's top from the top of the screen: the middle of the title row, which the avatar is centred on. */
+export function taskbarTop(safeTop: number): number {
+  return safeTop + headerMetrics.controlRow / 2
+}
+
+/** The panel's bottom from the bottom edge: level with the footer capsule's. */
+export function taskbarBottom(safeBottom: number): number {
+  return footerBottom(safeBottom)
+}
+
 /** Height of the whole title row from the top of the screen, second row included. */
 export function headerHeight(kind: HeaderKind, hasSecondRow: boolean, safeTop: number): number {
   const second = hasSecondRow ? headerMetrics.secondRow + (kind === 'immersive' ? headerMetrics.secondRowGap : 0) : 0

@@ -78,6 +78,7 @@ import {
   desktopAvatarRowHeight,
   desktopWorkspaceInsets,
   mobileHeaderKind,
+  mobilePagerRowHeight,
   type ConnectionState,
 } from './shell'
 import { headerMetrics } from '../shared/appframe/metrics'
@@ -127,29 +128,6 @@ import {
 // Hooks that remain in the view layer (DOM / browser APIs)
 // ---------------------------------------------------------------------------
 
-
-/**
- * The small viewport's height (`100svh`: with the browser's bars shown). It stays put while they collapse on scroll,
- * so the phone launcher's pages keep their rows.
- */
-function useStableViewportHeight() {
-  const [height, setHeight] = useState(() => window.innerHeight)
-  useEffect(() => {
-    const probe = document.createElement('div')
-    probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100vh;height:100svh;pointer-events:none;visibility:hidden;z-index:-9999;'
-    document.body.appendChild(probe)
-    const update = () => setHeight(probe.getBoundingClientRect().height || window.innerHeight)
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(probe)
-    return () => {
-      observer.disconnect()
-      probe.remove()
-    }
-  }, [])
-  return height
-}
-
 /**
  * Grid geometry derived from the grid container's measured size.
  *
@@ -162,8 +140,6 @@ function useGridSpec(
   container: HTMLElement | null,
   density: GridDensity,
   isMobile: boolean,
-  /** A phone page's height: the pages are stacked and scrolled, so the container is as tall as all of them. */
-  mobilePageHeight: number,
 ) {
   const [cols, setCols] = useState(() => (isMobile ? 4 : 10))
   const [containerHeight, setContainerHeight] = useState(720)
@@ -176,9 +152,12 @@ function useGridSpec(
       const entry = entries[0]
       if (!entry) return
       const w = entry.contentRect.width
+      // The mobile slide's own padding is not grid space (desktop reserves room for the dots inside the
+      // slide, so its rows are computed from the whole height as before).
+      const h = entry.contentRect.height - (isMobile ? mobileSlidePaddingY : 0)
       const nextCols = isMobile ? 4 : columnsForWidth(w)
       setCols(nextCols)
-      setContainerHeight(entry.contentRect.height)
+      setContainerHeight(h)
       el.style.setProperty('--grid-columns', String(nextCols))
     })
 
@@ -186,10 +165,8 @@ function useGridSpec(
     return () => ro.disconnect()
   }, [container, isMobile])
 
-  // A phone page's own padding is not grid space.
-  const gridHeight = isMobile ? mobilePageHeight - mobileSlidePaddingY : containerHeight
-  const rows = rowsForHeight(gridHeight, density, isMobile)
-  const rowHeight = effectiveRowHeight(gridHeight, rows, density, isMobile)
+  const rows = rowsForHeight(containerHeight, density, isMobile)
+  const rowHeight = effectiveRowHeight(containerHeight, rows, density, isMobile)
 
   return { cols, rows, rowHeight }
 }
@@ -208,6 +185,8 @@ const mobileLauncherGap = 4
 // label like "HomeStation" needs on one line.
 const mobileSlidePaddingX = 8
 const mobileSlidePaddingY = 16
+// Selector of the pager row below the launcher; Swiper draws the mobile page dots into it.
+const mobilePagerSelector = '.desktop-mobile-pager'
 
 // react-grid-layout only places the tiles: no compaction or collision pass of its own (that one shoves items
 // downward, even past maxRows). Dragging is launcherGesture.ts, and the store resolves displacement on drop via
@@ -220,8 +199,6 @@ type WindowGeometryPatch = Partial<Pick<WindowRecord, 'x' | 'y' | 'width' | 'hei
 /** What the desktop asks of the launcher pages: the page shown, the cell under a point on it, and turning pages. */
 interface DesktopPagesController {
   pageIndex: () => number
-  /** The page under a screen point (the phone stacks its pages); undefined when none is. */
-  pageAt?: (point: { x: number; y: number }) => number | undefined
   /** The cell of the shown page under a screen point (the nearest one when it is beside the grid). */
   cellAt: (point: { x: number; y: number }) => { x: number; y: number } | undefined
   slideTo: (pageIndex: number) => void
@@ -444,13 +421,12 @@ export function DesktopRoute() {
 
   const resolvedDeadZone = isMobile ? store.getResolvedDeadZone() : zeroDeadZone
   const safeArea = useSafeAreaInsets()
-  const stableViewportHeight = useStableViewportHeight()
   const mobileSafeTop = safeArea.top + resolvedDeadZone.top
-  // The phone home scrolls the document under its floating title row; the client's Home tab says what its own bars cover.
+  // The phone home's pages sit between its floating title row and the page dots; the client's Home tab says what its
+  // own bars cover.
   const mobileHomeTop = clientTab ? clientInsets.top : mobileSafeTop + headerMetrics.controlRow
   const mobileHomeBottom = clientTab ? clientInsets.bottom : safeArea.bottom + resolvedDeadZone.bottom
-  const mobilePageHeight = Math.max(stableViewportHeight - mobileHomeTop - mobileLauncherGap - mobileHomeBottom, 360)
-  const gridSpec = useGridSpec(gridContainer, density, isMobile, mobilePageHeight)
+  const gridSpec = useGridSpec(gridContainer, density, isMobile)
 
   // Sync grid spec into store
   useEffect(() => {
@@ -470,8 +446,11 @@ export function DesktopRoute() {
       },
     })
     const stopScroll = standaloneFrame.observeScroll()
-    return () => { stopScroll(); disconnect() }
-  }, [inMobileClient])
+    // What opens a window from here (the Jarvis guide's setup, an Agent's home, a widget) opens in a view of the client,
+    // not in a sheet of this page under the client's title row.
+    store.setWindowOpener(openStandaloneWindow)
+    return () => { store.setWindowOpener(null); stopScroll(); disconnect() }
+  }, [inMobileClient, store])
   useEffect(() => {
     if (clientTab) {
       standaloneFrame.setHeader({
@@ -672,14 +651,6 @@ export function DesktopRoute() {
     store.toggleShowDesktop()
     closeSidebar()
   }, [store, closeSidebar])
-  const handleOpenDiagnostics = useCallback(
-    () => handleSelectSidebarApp('diagnostics'),
-    [handleSelectSidebarApp],
-  )
-  const handleOpenSettings = useCallback(
-    () => handleSelectSidebarApp('settings'),
-    [handleSelectSidebarApp],
-  )
   const handleLogout = useCallback(async () => {
     if (isLoggingOut) return
 
@@ -710,11 +681,6 @@ export function DesktopRoute() {
         ?.items.find((entry) => entry.id === from.i)
       return placed?.x !== undefined && placed.y !== undefined ? { ...from, x: placed.x, y: placed.y } : null
     },
-    [store],
-  )
-
-  const handleMoveItemToPage = useCallback(
-    (itemId: string, placement: DesktopPlacement) => store.moveItemToPage(itemId, placement),
     [store],
   )
 
@@ -760,7 +726,7 @@ export function DesktopRoute() {
         open: true,
         x: point.x,
         y: point.y,
-        pageIndex: pages?.pageAt?.(point) ?? pages?.pageIndex() ?? 0,
+        pageIndex: pages?.pageIndex() ?? 0,
         pageCount: store.getSnapshot().resolvedLayout?.pages.length ?? 1,
         cell: pages?.cellAt(point),
       })
@@ -833,14 +799,17 @@ export function DesktopRoute() {
   const topMobileWindow = windowLayerModel.topWindow
   const activeMobileApp =
     formFactor === 'mobile' && topMobileWindow ? topMobileWindow.app : undefined
-  // On desktop the launcher grid starts below the floating avatar; the phone's pages start below its title row and
-  // run on down the document.
+  // On desktop the launcher grid starts below the floating avatar; the phone's pages start below its title row.
   const workspaceTopPadding =
     formFactor === 'mobile' ? mobileHomeTop + mobileLauncherGap : safeArea.top + desktopAvatarRowHeight
-  const workspaceBottomPadding = formFactor === 'mobile' ? mobileHomeBottom : resolvedDeadZone.bottom + safeArea.bottom
-  const workspaceInnerHeight = formFactor === 'mobile'
-    ? mobilePageHeight
-    : Math.max(workspaceSize.height - workspaceTopPadding - workspaceBottomPadding, 360)
+  // On mobile the launcher stops above the pager row (page dots). The row is reserved even while an app's sheet
+  // covers it, so opening an app never re-pages the launcher.
+  const workspaceBottomPadding =
+    formFactor === 'mobile' ? mobileHomeBottom + mobilePagerRowHeight : resolvedDeadZone.bottom + safeArea.bottom
+  const workspaceInnerHeight = Math.max(
+    workspaceSize.height - workspaceTopPadding - workspaceBottomPadding,
+    360,
+  )
   const shouldLockDesktopViewport = formFactor === 'desktop'
   const topMobileWindowId = topMobileWindow?.id
   const handleMinimizeTopMobileWindow = useMemo(
@@ -856,32 +825,12 @@ export function DesktopRoute() {
       ? activeMobileApp && mobileHeaderKind(activeMobileApp) === 'standard' ? '--cp-surface-2-opaque' : '--cp-bg'
       : null,
   )
-  // The phone home scrolls the document: the title row's fade shows once it has moved.
-  const [homeScrolled, setHomeScrolled] = useState(false)
-  useEffect(() => {
-    if (!isMobile) return
-    const update = () => setHomeScrolled(window.scrollY > 0)
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    return () => window.removeEventListener('scroll', update)
-  }, [isMobile])
-  // No rubber band dragging the floating row along, no pull-to-refresh of the whole page.
+  // No rubber band dragging the whole home with its floating row, no pull-to-refresh of the page.
   useEffect(() => {
     if (!isMobile) return
     document.documentElement.toggleAttribute('data-mobile-home', true)
     return () => { document.documentElement.toggleAttribute('data-mobile-home', false) }
   }, [isMobile])
-  // An App over the home keeps the home where it was: the document does not scroll behind it.
-  useLayoutEffect(() => {
-    if (!isMobile || !topMobileWindowId) return
-    const y = window.scrollY
-    const root = document.documentElement
-    root.style.overflow = 'hidden'
-    return () => {
-      root.style.overflow = ''
-      window.scrollTo(0, y)
-    }
-  }, [isMobile, topMobileWindowId])
   const taskbarApps = store.getTaskbarApps()
   const contextMenuItem = contextMenu
     ? resolvedLayout?.pages.flatMap((page) => page.items).find((entry) => entry.id === contextMenu.itemId)
@@ -913,8 +862,7 @@ export function DesktopRoute() {
           : { minHeight: '100dvh' }
       }
     >
-      {/* The phone's wallpaper stays put while its pages scroll. */}
-      <DesktopBackgroundSync fallback={appearance.wallpaper} pageCount={isMobile ? 1 : backgroundPageCount} />
+      <DesktopBackgroundSync fallback={appearance.wallpaper} pageCount={backgroundPageCount} />
       {currentUser ? <AccountAppearanceSync key={currentUser.userId} userId={currentUser.userId} /> : null}
       <section
         className="relative z-10"
@@ -924,14 +872,13 @@ export function DesktopRoute() {
             : { minHeight: '100dvh' }
         }
       >
-        <div ref={workspaceRef} className={isMobile ? 'relative min-h-dvh' : 'relative h-dvh min-h-dvh'}>
+        <div ref={workspaceRef} className="relative h-dvh min-h-dvh">
           {!isLoading && !hasError && resolvedLayout ? (
             <MobileNavProvider>
               {clientTab ? null : isMobile ? (
                 <>
                   <MobileTaskbar
                     apps={apps}
-                    avatarRowHeight={headerMetrics.controlRow}
                     connectionState={connectionState}
                     deadZone={resolvedDeadZone}
                     isLoggingOut={isLoggingOut}
@@ -939,8 +886,6 @@ export function DesktopRoute() {
                     onCloseAppWindows={handleCloseAppWindows}
                     onLogout={handleLogout}
                     onOpenApp={handleSelectSidebarApp}
-                    onOpenDiagnostics={handleOpenDiagnostics}
-                    onOpenSettings={handleOpenSettings}
                     onSetAppPinned={handleSetTaskbarAppPinned}
                     onShowDesktop={handleShowDesktop}
                     open={isSystemSidebarOpen}
@@ -966,7 +911,6 @@ export function DesktopRoute() {
                       onNavigate={navigate}
                       onOpenSidebar={toggleSidebar}
                       safeTop={mobileSafeTop}
-                      scrolled={homeScrolled}
                       tray={tray}
                       user={currentUser}
                     />
@@ -1023,9 +967,7 @@ export function DesktopRoute() {
                   isMobile={isMobile}
                   layout={resolvedLayout}
                   query={homeQuery}
-                  scrollTopInset={workspaceTopPadding}
                   onMoveItem={handleMoveItem}
-                  onMoveItemToPage={handleMoveItemToPage}
                   onOpenItem={handleOpenItem}
                   onOpenItemContextMenu={handleOpenItemContextMenu}
                   onResizeItem={handleResizeItem}
@@ -1037,6 +979,20 @@ export function DesktopRoute() {
                   width={workspaceInnerWidth - (isMobile ? mobileSlidePaddingX * 2 : 48)}
                 />
               </div>
+
+              {isMobile && (
+                <div
+                  data-testid="mobile-pager"
+                  className="pointer-events-none absolute inset-x-0 z-30"
+                  style={{
+                    visibility: topMobileWindow ? 'hidden' : undefined,
+                    bottom: mobileHomeBottom,
+                    height: mobilePagerRowHeight,
+                  }}
+                >
+                  <div className="swiper-pagination desktop-mobile-pager pointer-events-auto" style={{ height: mobilePagerRowHeight }} />
+                </div>
+              )}
 
               {!isMobile && (
                 <DesktopWindowLayer
@@ -1276,10 +1232,7 @@ interface DesktopPagesProps {
   layout: LayoutState
   /** Shows the apps matching it instead of the pages (the client's search in its title row). */
   query: string
-  /** How far below the top of the screen the phone's pages start (under the title row). */
-  scrollTopInset: number
   onMoveItem: (pageId: string, from: LauncherCell, to: LauncherCell) => LauncherCell | null
-  onMoveItemToPage: (itemId: string, placement: DesktopPlacement) => void
   onOpenItem: (item: LayoutItem) => void
   onOpenItemContextMenu: (item: LayoutItem, point: { x: number; y: number }) => void
   onResizeItem: (itemId: string, next: GridRect) => GridRect | null
@@ -1309,9 +1262,7 @@ const DesktopPages = memo(function DesktopPages({
   isMobile,
   layout,
   query,
-  scrollTopInset,
   onMoveItem,
-  onMoveItemToPage,
   onOpenItem,
   onOpenItemContextMenu,
   onResizeItem,
@@ -1372,59 +1323,7 @@ const DesktopPages = memo(function DesktopPages({
   )
   useEffect(() => resetDesktopViewportProgress, [])
 
-  const stackRef = useRef<HTMLDivElement | null>(null)
-  const scrollInset = useRef(scrollTopInset)
-  useLayoutEffect(() => { scrollInset.current = scrollTopInset })
   useLayoutEffect(() => {
-    const cellIn = (page: Element | undefined, point: { x: number; y: number }) => {
-      const grid = page?.querySelector('.react-grid-layout')
-      if (!grid) return undefined
-      const rect = grid.getBoundingClientRect()
-      const colStep = calcGridColWidth(tileGrid) + tileGrid.margin[0]
-      const rowStep = tileGrid.rowHeight + tileGrid.margin[1]
-      return {
-        x: clamp(Math.floor((point.x - rect.left) / colStep), 0, tileGrid.cols - 1),
-        y: clamp(Math.floor((point.y - rect.top) / rowStep), 0, tileGrid.maxRows - 1),
-      }
-    }
-    if (isMobile) {
-      // One page after another down the document: the page shown is the one most in view.
-      const pages = () => [...(stackRef.current?.querySelectorAll<HTMLElement>('[data-page-index]') ?? [])]
-      const pageAt = (point: { x: number; y: number }) => {
-        const index = pages().findIndex((page) => {
-          const rect = page.getBoundingClientRect()
-          return point.y >= rect.top && point.y < rect.bottom
-        })
-        return index >= 0 ? index : undefined
-      }
-      const pageIndex = () => {
-        let best = 0
-        let shown = -1
-        pages().forEach((page, index) => {
-          const rect = page.getBoundingClientRect()
-          const visible = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, scrollInset.current)
-          if (visible > shown) {
-            shown = visible
-            best = index
-          }
-        })
-        return best
-      }
-      controllerRef.current = {
-        pageIndex,
-        pageAt,
-        cellAt: (point) => cellIn(pages()[pageAt(point) ?? pageIndex()], point),
-        slideTo: (index) => {
-          const all = pages()
-          const target = all[index]
-          if (!target || !all[0]) return
-          window.scrollTo({ top: target.getBoundingClientRect().top - all[0].getBoundingClientRect().top, behavior: 'smooth' })
-        },
-      }
-      return () => {
-        controllerRef.current = null
-      }
-    }
     const shown = () => {
       const swiper = swiperRef.current
       return swiper && !swiper.destroyed ? swiper : null
@@ -1448,16 +1347,7 @@ const DesktopPages = memo(function DesktopPages({
     return () => {
       controllerRef.current = null
     }
-  }, [controllerRef, isMobile, tileGrid])
-
-  // A tile let go over another of the phone's pages moves there, into the cell under the finger.
-  const dropOnOtherPage = useCallback((itemId: string, fromPage: number, point: { x: number; y: number }) => {
-    const controller = controllerRef.current
-    const pageIndex = controller?.pageAt?.(point)
-    if (pageIndex === undefined || pageIndex === fromPage) return false
-    onMoveItemToPage(itemId, { pageIndex, cell: controller?.cellAt(point) })
-    return true
-  }, [controllerRef, onMoveItemToPage])
+  }, [controllerRef, tileGrid])
 
   if (isMobile && query.trim()) {
     return <HomeSearchResults apps={apps} query={query} onOpen={(appId) => onOpenItem({ id: appId, type: 'app', appId } as LayoutItem)} />
@@ -1494,31 +1384,16 @@ const DesktopPages = memo(function DesktopPages({
             isResizing={resizingItemId === item.id}
             isSelected={selectedItemId === item.id}
             lockPaging={lockPaging}
-            onDropElsewhere={isMobile ? (point) => dropOnOtherPage(item.id, pageIndex, point) : undefined}
             onMove={(from, to) => onMoveItem(page.id, from, to)}
             onOpen={onOpenItem}
             onOpenContextMenu={onOpenItemContextMenu}
             onResize={onResizeItem}
             onUpdateConfig={onUpdateConfig}
-            scrollTopInset={isMobile ? scrollTopInset : undefined}
           />
         </div>
       ))}
     </GridLayoutBase>
   )
-
-  if (isMobile) {
-    // The phone's pages run down the document, one after another (no snapping, no dots); each keeps its own grid.
-    return (
-      <div ref={stackRef} className="flex flex-col" data-testid="desktop-pages">
-        {layout.pages.map((page, pageIndex) => (
-          <div key={page.id} data-page-index={pageIndex} className="px-2 py-2" style={{ height }}>
-            {pageGrid(page, pageIndex)}
-          </div>
-        ))}
-      </div>
-    )
-  }
 
   return (
     <Swiper
@@ -1528,8 +1403,10 @@ const DesktopPages = memo(function DesktopPages({
       simulateTouch={false}
       // As far as a tile tap may drift (launcherGesture.ts): a tap does not nudge the page or lose its click.
       threshold={touchSlop}
-      pagination={{ clickable: true }}
+      // Mobile dots go into the pager row (DesktopRoute); desktop keeps them inside the pages.
+      pagination={isMobile ? { clickable: true, el: mobilePagerSelector } : { clickable: true }}
       className="h-full"
+      data-testid="desktop-pages"
       style={{ height }}
       onSwiper={handleSwiper}
       onProgress={handleProgress}
@@ -1537,7 +1414,7 @@ const DesktopPages = memo(function DesktopPages({
     >
       {layout.pages.map((page, pageIndex) => (
         <SwiperSlide key={page.id} className="h-full">
-          <div className="h-full px-6 pb-16 pt-6">
+          <div className={isMobile ? 'h-full px-2 py-2' : 'h-full px-6 pb-16 pt-6'}>
             {pageGrid(page, pageIndex)}
           </div>
         </SwiperSlide>
@@ -1633,13 +1510,11 @@ function DesktopTile({
   item,
   isSelected,
   lockPaging,
-  onDropElsewhere,
   onMove,
   onOpen,
   onOpenContextMenu,
   onResize,
   onUpdateConfig,
-  scrollTopInset,
 }: {
   app?: AppDefinition
   grid: PositionParams
@@ -1648,14 +1523,11 @@ function DesktopTile({
   item: LayoutItem
   isSelected: boolean
   lockPaging: (locked: boolean) => void
-  onDropElsewhere?: (point: { x: number; y: number }) => boolean
   onMove: (from: LauncherCell, to: LauncherCell) => LauncherCell | null
   onOpen: (item: LayoutItem) => void
   onOpenContextMenu: (item: LayoutItem, point: { x: number; y: number }) => void
   onResize: (itemId: string, next: GridRect) => GridRect | null
   onUpdateConfig: (itemId: string, patch: Record<string, unknown>) => void
-  /** The phone's pages scroll the document: this far from the top the title row covers them. */
-  scrollTopInset?: number
 }) {
   const appText = useAppText()
   const opens = item.type === 'app' || item.type === 'file'
@@ -1670,8 +1542,6 @@ function DesktopTile({
     onMenu: (point) => onOpenContextMenu(item, point),
     onMove,
     lockPaging,
-    onDropElsewhere,
-    scrollEdges: scrollTopInset === undefined ? undefined : { top: scrollTopInset },
   })
 
   const tile = item.type === 'app' && app
@@ -1709,10 +1579,8 @@ function DesktopTile({
         data-widget-type={item.type === 'widget' ? item.widgetType : undefined}
         className={clsx(
           'desktop-tile-shell group relative h-full border border-transparent transition-[border-color,background-color] duration-150 ease-[var(--cp-ease-smooth)]',
-          // The gesture owns touches on a tile (no text selection or iOS callout); on the phone a move before the hold
-          // scrolls the pages, so the browser keeps vertical panning there.
-          isDesktop ? 'touch-none' : 'touch-pan-y',
-          'select-none [-webkit-touch-callout:none]',
+          // The gesture owns touches on a tile: no browser pan or zoom, text selection or iOS callout.
+          'touch-none select-none [-webkit-touch-callout:none]',
           'rounded-[16px]',
           item.type === 'widget' ? 'overflow-hidden' : 'overflow-visible',
           isDesktop ? 'cursor-grab active:cursor-grabbing' : '',

@@ -1,6 +1,6 @@
 import { expect, test, type Frame, type Locator, type Page } from '@playwright/test'
 import { openFromAllApps, pinTaskbarApps, routeAppHost, routeAppSdk } from '../fixtures/desktop'
-import { headerMetrics } from '../../../src/shared/appframe/metrics'
+import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
 const systemPins = ['settings', 'diagnostics', 'users-agents', 'my-network']
@@ -817,18 +817,25 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await page.getByRole('button', { name: 'BuckyOS' }).first().click()
   const rail = page.getByTestId('mobile-taskbar')
   await expect(rail).toHaveAttribute('data-open', 'true')
-  await expect.poll(async () => (await rail.boundingBox())?.x).toBe(0)
-  expect((await rail.boundingBox())?.width).toBe(64)
+  // A floating panel clear of the screen's top and bottom (level with the footer tabs' bottom).
+  await expect.poll(async () => (await rail.boundingBox())?.x).toBe(taskbarMetrics.side)
+  const railBox = (await rail.boundingBox())!
+  expect(railBox.width).toBe(taskbarMetrics.width)
+  expect(railBox.y).toBe(taskbarTop(0))
+  expect(844 - (railBox.y + railBox.height)).toBe(taskbarBottom(0))
   // A tap on an app opens it and closes the rail.
   await rail.getByTestId('taskbar-app-settings').click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByTestId('mobile-app-header').getByTestId('mobile-header-title')).toHaveText('Settings')
   await page.getByRole('button', { name: 'BuckyOS' }).first().click()
 
-  // The rail's avatar sits right over the title row's and holds the profile card.
+  // The rail's avatar sits on its top edge, half out of it, right over the title row's, and holds the profile card.
   const avatar = page.getByTestId('mobile-taskbar-avatar')
   const statusBarAvatar = await page.getByRole('button', { name: 'BuckyOS' }).first().boundingBox()
   await expect.poll(() => avatar.boundingBox()).toEqual(statusBarAvatar)
+  const avatarBox = (await avatar.boundingBox())!
+  expect(avatarBox.x + avatarBox.width / 2).toBe(railBox.x + railBox.width / 2)
+  expect(avatarBox.y + avatarBox.height / 2).toBe(railBox.y)
   await avatar.click()
   const profile = page.getByTestId('taskbar-profile-card')
   await expect(profile.getByRole('button', { name: 'Log out' })).toBeVisible()
@@ -867,13 +874,13 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await expect(settingsButton).toHaveCount(0)
   await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
 
-  // Show desktop is a full-size button at the bottom of the rail.
+  // Show desktop is a full-size button at the end of the rail.
   await rail.getByTestId('taskbar-app-diagnostics').click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByText('Window system telemetry')).toBeVisible()
   await page.getByRole('button', { name: 'BuckyOS' }).first().click()
   const showDesktop = rail.getByTestId('taskbar-show-desktop')
-  expect((await showDesktop.boundingBox())?.height).toBe(48)
+  expect((await showDesktop.boundingBox())?.height).toBe(taskbarMetrics.button)
   await showDesktop.click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByText('Window system telemetry')).toBeHidden()
@@ -1055,8 +1062,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       // The avatar slides the system taskbar out from the left.
       await page.getByTestId('mobile-header-avatar').click()
       await expect(page.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'true')
-      await expect(page.getByTestId('taskbar-settings')).toBeVisible()
-      await expect(page.getByTestId('taskbar-system-info')).toBeVisible()
+      // Settings and System info are not on it.
+      await expect(page.getByTestId('taskbar-show-desktop')).toBeVisible()
+      await expect(page.getByTestId('taskbar-settings')).toHaveCount(0)
+      await expect(page.getByTestId('taskbar-system-info')).toHaveCount(0)
       await page.keyboard.press('Escape')
       await expect(page.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'false')
 
@@ -1088,54 +1097,46 @@ for (const colorScheme of ['light', 'dark'] as const) {
   })
 }
 
-test('phone home scrolls down through its pages: no swiping, no page dots, the row stays and fades the content under it', async ({ page }) => {
+test('phone home swipes its pages sideways: dots under them, the document stays put', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/?scenario=normal')
-  await expect(page.getByTestId('desktop-pages')).toBeVisible()
-  await expect(page.locator('.swiper')).toHaveCount(0)
-  await expect(page.locator('.swiper-pagination')).toHaveCount(0)
-  await expect(page.locator('[data-page-index]')).toHaveCount(2)
-  await expect(page.getByTestId('mobile-header-fade')).not.toHaveAttribute('data-show', '')
+  const pages = page.getByTestId('desktop-pages')
+  await expect(pages).toBeVisible()
+  await expect(pages.locator('.swiper-slide')).toHaveCount(2)
+  const dots = page.getByTestId('mobile-pager').locator('.swiper-pagination-bullet')
+  await expect(dots).toHaveCount(2)
+  // The pages fit between the title row and the dots: nothing to scroll.
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true)
+  const pager = await rect(page.getByTestId('mobile-pager'))
+  expect(pager.bottom).toBeLessThanOrEqual(812)
+  expect((await rect(page.locator('.swiper-slide-active .react-grid-layout'))).bottom).toBeLessThanOrEqual(pager.top)
 
-  // The second page is reached by scrolling the document.
-  const workflow = page.locator('[data-page-index="1"]').getByTestId('desktop-app-workflow')
-  await workflow.scrollIntoViewIfNeeded()
-  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
-  await expect(page.getByTestId('mobile-header-fade')).toHaveAttribute('data-show', '')
-  expect((await rect(page.getByTestId('mobile-home-header'))).top).toBe(0)
+  // The second page is a swipe (or a dot) away.
+  const workflow = page.getByTestId('desktop-app-workflow')
+  await dots.nth(1).click()
+  await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-workflow')).toBeVisible()
   const box = await rect(workflow)
   expect(box.top).toBeGreaterThanOrEqual(headerMetrics.controlRow)
-  expect(box.bottom).toBeLessThanOrEqual(812)
 
-  // An App over the home keeps the home where it was.
-  const scrolled = await page.evaluate(() => window.scrollY)
+  // An App over the home: the dots go with the pages.
   await workflow.click()
   await expect(page.getByTestId('mobile-app-header')).toBeVisible()
+  await expect(page.getByTestId('mobile-pager')).toBeHidden()
   await page.getByTestId('mobile-header-minimize').click()
-  await expect(page.getByTestId('mobile-home-header')).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scrolled)
+  await expect(page.getByTestId('mobile-pager')).toBeVisible()
+  await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-workflow')).toBeVisible()
 })
 
-test('phone: a tile dragged onto the next page lands in the cell under the pointer there', async ({ page }) => {
+test('phone: My Agent opens the setup wizard below the title row', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/?scenario=normal')
-  const files = page.getByTestId('desktop-item-Files.lnk')
-  await expect(page.locator('[data-page-index="0"]').getByTestId('desktop-item-Files.lnk')).toBeVisible()
-  // Both pages in view: the end of the first, the start of the second.
-  const second = page.locator('[data-page-index="1"] .react-grid-layout')
-  await page.evaluate(() => window.scrollTo(0, 380))
-  const from = await rect(files)
-  const grid = await rect(second)
-  const target = { x: grid.left + grid.width * 0.125, y: grid.top + (grid.height / 6) * 2.5 }
-  expect(target.y).toBeLessThan(812 - 60)
-  await page.mouse.move(from.left + from.width / 2, from.top + from.height / 2)
-  await page.mouse.down()
-  for (let step = 1; step <= 12; step += 1) {
-    await page.mouse.move(from.left + from.width / 2 + ((target.x - from.left - from.width / 2) * step) / 12, from.top + from.height / 2 + ((target.y - from.top - from.height / 2) * step) / 12)
-  }
-  await page.mouse.up()
-  await expect(page.locator('[data-page-index="1"]').getByTestId('desktop-item-Files.lnk')).toHaveCount(1)
-  await expect(page.locator('[data-page-index="0"]').getByTestId('desktop-item-Files.lnk')).toHaveCount(0)
+  const guide = page.getByTestId('desktop-app-agent-guide')
+  await expect(guide).toHaveAttribute('title', 'My Agent')
+  await guide.click()
+  const steps = page.getByTestId('agent-setup-steps')
+  await expect(steps).toBeVisible()
+  await expect(page.getByTestId('mobile-app-header')).toHaveAttribute('data-kind', 'immersive')
+  expect((await rect(steps)).top).toBeGreaterThanOrEqual(headerMetrics.controlRow)
 })
 
 // A third-party App in a phone window: what it sets with `frame.setHeader` is the shell's row, and the row talks back.
@@ -1241,11 +1242,17 @@ test('phone client Home tab: the client draws the row, the page pads for its bar
   // Room for the client's row and tabs.
   const workspace = page.getByTestId('desktop-workspace')
   await expect.poll(() => workspace.evaluate((el) => getComputedStyle(el).paddingTop)).toBe('104px')
-  expect(await workspace.evaluate((el) => getComputedStyle(el).paddingBottom)).toBe('96px')
+  // The page dots sit right above the client's tabs.
+  expect(await workspace.evaluate((el) => getComputedStyle(el).paddingBottom)).toBe('120px')
+  expect(await page.getByTestId('mobile-pager').evaluate((el) => getComputedStyle(el).bottom)).toBe('96px')
 
   await page.getByTestId('desktop-app-files').click()
   await expect.poll(async () => (await posted()).filter((m) => m.type === 'app.open').map((m) => m.payload.app)).toEqual(['files'])
   await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
+  // My Agent's setup opens in a view of the client too, not in a sheet of this page under the client's row.
+  await page.getByTestId('desktop-app-agent-guide').click()
+  await expect.poll(async () => (await posted()).filter((m) => m.type === 'app.open').map((m) => m.payload.app)).toEqual(['files', 'agent-setup'])
+  await expect(page.getByTestId('agent-setup')).toHaveCount(0)
 
   // The client's search filters the apps.
   await page.evaluate(() => (window as unknown as { __send: (type: string, payload: unknown) => void }).__send('header.event', { kind: 'search', value: 'sett' }))

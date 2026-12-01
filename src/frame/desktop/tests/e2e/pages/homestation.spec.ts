@@ -499,9 +499,12 @@ test.describe('HomeStation on a phone', () => {
     await expectOneTitleRow(page)
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Images')
     await expect(page.getByTestId('mobile-header-back')).toBeVisible()
+    // A detail has the whole screen: the tabs are only on a tab's own page.
+    await expect(tabBar(page)).toHaveCount(0)
     await noOverflow()
     await page.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('mobile-header-title')).toHaveText('HomeStation')
+    await expect(tabBar(page)).toBeVisible()
     await page.getByTestId('floating-tab-me').tap()
     await expect(page.getByTestId('floating-tab-me')).toHaveAttribute('aria-current', 'page')
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Me')

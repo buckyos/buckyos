@@ -1,7 +1,7 @@
 export const agentSetupEn: Record<string, string> = {
   'apps.agentSetup': 'Create Agent',
   'appSummary.agentSetup': 'Create your own Agent: identity, permissions, runtime and channels.',
-  'apps.agentGuide': 'Jarvis',
+  'apps.agentGuide': 'My Agent',
   'appSummary.agentGuide': 'Set up your personal Agent.',
 
   'agentSetup.title': 'Create Agent',
@@ -247,7 +247,7 @@ export const agentSetupEn: Record<string, string> = {
 export const agentSetupZh: Record<string, string> = {
   'apps.agentSetup': '创建 Agent',
   'appSummary.agentSetup': '创建你自己的 Agent：身份、权限、运行配置与消息通道。',
-  'apps.agentGuide': 'Jarvis',
+  'apps.agentGuide': 'My Agent',
   'appSummary.agentGuide': '创建你的专属 Agent。',
 
   'agentSetup.title': '创建 Agent',

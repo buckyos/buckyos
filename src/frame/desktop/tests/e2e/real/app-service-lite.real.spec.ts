@@ -163,7 +163,7 @@ for (const viewport of [
         if (viewport.touch) await page.getByRole('button', { name: 'Minimize', exact: true }).click()
         else await app.getByRole('button', { name: 'Close', exact: true }).click()
 
-        await openDesktopIcon(page.getByRole('button', { name: 'Jarvis', exact: true }), viewport.touch)
+        await openDesktopIcon(page.getByRole('button', { name: 'My Agent', exact: true }), viewport.touch)
         const slot = page.getByTestId('agent-setup-slot-occupied')
         await expect(slot).toContainText('BuckyOS Desktop Lite runs a single Agent')
         const manage = slot.getByRole('button', { name: 'Open Users & Agents', exact: true })
