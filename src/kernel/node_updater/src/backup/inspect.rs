@@ -216,20 +216,14 @@ pub fn dry_run(backup: &Path, manifest: &Manifest, report: &mut crate::Report) -
 }
 
 /// Apps of the backup this node's edition will not run, and Agents beyond its limit.
-/// Whether the node runs containers is also in the device document the owner
-/// signed at activation, which a restore keeps (TODO §8, T0-10).
+/// Whether the node runs containers follows the device document, which the owner
+/// signs again at import when the edition changes (`device_doc`).
 pub fn not_runnable(snapshot: &crate::readers::RawConfig, root: &Path, source_edition: &str) -> Vec<Value> {
     let Ok(product) = buckyos_api::ProductProfile::load_installed(root) else {
         return Vec::new();
     };
+    let _ = source_edition;
     let mut out = Vec::new();
-    match (source_edition, product.is_lite()) {
-        ("full", true) => out.push(json!({"app": "*", "reason":
-            "the device was activated with container support: apps the scheduler places in containers, including script apps, do not start on Lite"})),
-        ("lite", false) => out.push(json!({"app": "*", "reason":
-            "the device was activated without container support: Docker apps and other users' Agents are not placed on this node"})),
-        _ => {}
-    }
     let mut agents = 0usize;
     for (k, v) in snapshot {
         let Ok(key) = std::str::from_utf8(k) else { continue };
@@ -382,12 +376,26 @@ pub fn inspect(args: &Args, report: &mut crate::Report, ui: &Ui) -> Result<Inspe
                 warnings.push(format!(
                     "{} paths exceed Windows' 260-character limit under {}, e.g. {}",
                     long.len(),
-                    layout.root.display(),
+                    scope::native(&layout.root),
                     long[0]
                 ));
             }
         }
-        report.extra.insert("conversions".into(), conversions(&manifest, &layout.root).into());
+        let mut changes = conversions(&manifest, &layout.root);
+        let resign = if manifest.level == Level::Full {
+            super::device_doc::to_sign(&backup, &manifest, &layout.root)?
+        } else {
+            None
+        };
+        if let Some(doc) = &resign {
+            changes.push(format!(
+                "the owner signs the device document again: this node {} containers",
+                // `true` is the default and is left out of the document.
+                if doc["support_container"] == false { "runs no" } else { "runs" }
+            ));
+        }
+        report.extra.insert("device_doc".into(), resign.unwrap_or(Value::Null));
+        report.extra.insert("conversions".into(), changes.into());
         check_environment(&manifest, &layout.root)?;
     }
     report.extra.insert("warnings".into(), warnings.into());
@@ -406,13 +414,9 @@ pub fn inspect(args: &Args, report: &mut crate::Report, ui: &Ui) -> Result<Inspe
 
 pub fn run(args: &Args, report: &mut crate::Report, ui: &Ui) -> Result<()> {
     let result = inspect(args, report, ui).map(drop);
-    let restorable = result.is_ok()
-        && report.extra["backup"]["level"] == "full"
-        && args
-            .layout
-            .as_ref()
-            .map(|_| report.extra.get("local").map(|l| l["state"] == "empty").unwrap_or(false))
-            .unwrap_or(true);
+    // Whether this backup can be restored on this node at all; an activated node
+    // (`local.state`) is reset first.
+    let restorable = result.is_ok() && report.extra["backup"]["level"] == "full";
     report.extra.insert("restorable".into(), restorable.into());
     result
 }

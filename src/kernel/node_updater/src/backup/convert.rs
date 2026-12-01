@@ -265,7 +265,12 @@ pub fn executor_owner_agents(ctx: &mut Convert<'_>) -> Result<()> {
             continue;
         };
         if let Some(old) = executor.remove("owner_agents") {
-            let custom = ["env", "ops"].iter().any(|k| old.get(*k).is_some_and(|v| !v.is_null()));
+            let custom = ["env", "ops"].iter().any(|k| match old.get(*k) {
+                Some(Value::Object(o)) => !o.is_empty(),
+                Some(Value::Array(a)) => !a.is_empty(),
+                Some(Value::Null) | None => false,
+                Some(_) => true,
+            });
             runtime.block_on(store.set(key.clone(), serde_json::to_string(&settings)?))?;
             ctx.warnings.push(format!(
                 "{key}: the host execution settings of the old computer were removed and are created again for this one{}",

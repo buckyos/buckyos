@@ -9,6 +9,8 @@ use anyhow::{bail, ensure};
 pub struct Args {
     pub backup: PathBuf,
     pub owner_proof: Option<PathBuf>,
+    /// The device document the owner signed again for this edition (`inspect`'s `device_doc`).
+    pub device_doc: Option<PathBuf>,
     pub skip_owner_check: bool,
     pub stop: bool,
     pub start_after: bool,
@@ -277,12 +279,36 @@ pub fn run(layout: &Layout, args: &Args, report: &mut crate::Report, ui: &Ui) ->
         (None, true) => {}
         (None, false) => bail!("--owner-proof or --skip-owner-check is required"),
     }
+    let mut resigned = None;
+    if let Some(payload) = report.extra.get("device_doc").filter(|v| !v.is_null()).cloned() {
+        match &args.device_doc {
+            Some(path) => {
+                let jwt = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+                let doc = super::device_doc::check_signed(&jwt, &inspected.backup, manifest, root)?;
+                resigned = Some((jwt, doc));
+            }
+            None if args.skip_owner_check => {
+                let mut w: Vec<Value> = report.extra.get("warnings").and_then(|w| w.as_array().cloned()).unwrap_or_default();
+                w.push("the device document says the old edition's container support; without the owner's signature some Apps will not be placed".into());
+                report.extra.insert("warnings".into(), w.into());
+            }
+            None => {
+                return Err(refuse_with(
+                    "device_doc_required",
+                    "this edition needs the device document signed again by the owner",
+                    json!({ "device_doc": payload }),
+                ))
+            }
+        }
+    } else if args.device_doc.is_some() {
+        bail!("this node does not need a new device document");
+    }
     write_atomic(
         &state.join(status::PENDING_RESTORE),
         &serde_json::to_vec(&json!({"backup_id": manifest.backup_id, "started_at": now()}))?,
     )?;
     let mut warnings: Vec<String> = report.extra.get("warnings").and_then(|w| serde_json::from_value(w.clone()).ok()).unwrap_or_default();
-    let outcome = (|| -> Result<()> {
+    let outcome = (|| -> Result<Value> {
         ui.phase("clean");
         reset::wipe(layout, &|_| true)?;
         ui.allow_cancel(true);
@@ -296,50 +322,51 @@ pub fn run(layout: &Layout, args: &Args, report: &mut crate::Report, ui: &Ui) ->
             warnings: &mut warnings,
         };
         crate::readers::run_conversions(&mut convert)?;
+        if let Some((jwt, doc)) = &resigned {
+            super::device_doc::install(root, &layout.security, manifest, jwt, doc)?;
+        }
         ui.phase("migrate");
-        migrate(layout, &store, report)
-    })();
-    if let Err(e) = outcome {
-        report.extra.insert("warnings".into(), warnings.into());
-        return match reset::to_empty(layout).and_then(|_| Ok(fs::remove_file(state.join(status::PENDING_RESTORE))?)) {
-            Ok(()) => {
-                report.recovery = "rolled_back";
-                Err(e)
-            }
-            Err(undo) => {
-                report.recovery = "incomplete";
-                Err(e.context(format!("returning to an empty node also failed: {undo:#}")))
-            }
-        };
-    }
-    ui.phase("finalize");
-    let identity = payload_path(&inspected.backup, NODE_IDENTITY);
-    let target = root.join(NODE_IDENTITY);
-    let entry = inspected.index.iter().find(|e| e.path == NODE_IDENTITY).context("identity")?;
-    fs::copy(&identity, &target)?;
-    File::open(&target)?.sync_all()?;
-    if let Some(mode) = entry.mode {
+        migrate(layout, &store, report)?;
+        // The identity last: until it exists the node starts unactivated (S14).
+        ui.phase("finalize");
+        let target = root.join(NODE_IDENTITY);
+        write_atomic(&target, &fs::read(payload_path(&inspected.backup, NODE_IDENTITY))?)?;
         #[cfg(unix)]
-        {
+        if let Some(mode) = inspected.index.iter().find(|e| e.path == NODE_IDENTITY).and_then(|e| e.mode) {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(mode & 0o777))?;
         }
-        #[cfg(not(unix))]
-        let _ = mode;
-    }
-    sync_dir(target.parent().unwrap());
-    let record = json!({
-        "schema": RESTORE_SCHEMA,
-        "backup_id": manifest.backup_id,
-        "source": {"build": manifest.source.build, "platform": manifest.source.platform,
-                   "edition": manifest.source.edition, "root": manifest.source.root},
-        "target": {"build": buckyos_api::completed_install::target_build(), "platform": platform(),
-                   "edition": installed_edition(root), "root": scope::native(root)},
-        "restored_at": now(),
-        "warnings": warnings,
-    });
-    write_atomic(&root.join(RESTORE_RECORD), &serde_json::to_vec_pretty(&record)?)?;
-    fs::remove_file(state.join(status::PENDING_RESTORE))?;
+        let record = json!({
+            "schema": RESTORE_SCHEMA,
+            "backup_id": manifest.backup_id,
+            "source": {"build": manifest.source.build, "platform": manifest.source.platform,
+                       "edition": manifest.source.edition, "root": manifest.source.root},
+            "target": {"build": buckyos_api::completed_install::target_build(), "platform": platform(),
+                       "edition": installed_edition(root), "root": scope::native(root)},
+            "restored_at": now(),
+            "warnings": warnings,
+        });
+        write_atomic(&root.join(RESTORE_RECORD), &serde_json::to_vec_pretty(&record)?)?;
+        fs::remove_file(state.join(status::PENDING_RESTORE))?;
+        Ok(record)
+    })();
+    let record = match outcome {
+        Ok(record) => record,
+        Err(e) => {
+            report.extra.insert("warnings".into(), warnings.into());
+            let pending = state.join(status::PENDING_RESTORE);
+            return match reset::to_empty(layout).and_then(|_| Ok(reset::remove(&pending)?)) {
+                Ok(()) => {
+                    report.recovery = "rolled_back";
+                    Err(e)
+                }
+                Err(undo) => {
+                    report.recovery = "incomplete";
+                    Err(e.context(format!("returning to an empty node also failed: {undo:#}")))
+                }
+            };
+        }
+    };
     drop(store);
     report.recovery = "committed";
     report.extra.insert("restore".into(), record);

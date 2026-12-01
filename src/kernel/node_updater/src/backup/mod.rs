@@ -3,6 +3,7 @@
 //! `backup.json` (written last), `index/files.jsonl`, `payload/` keyed by the
 //! original `<root>` relative path, and `verify/checklist.json`.
 pub mod convert;
+pub mod device_doc;
 pub mod export;
 pub mod import;
 pub mod inspect;

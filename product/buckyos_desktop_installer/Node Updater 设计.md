@@ -143,9 +143,11 @@ BuckyOS 发布新版 SDK 时，默认向下兼容。例如，基于 SDK 100 开�
 
 **导出。** 取锁 → 停服或确认已停（只看本安装：可执行文件在 `<root>` 下的进程、挂载了 `<root>` 的容器）→ 用本版本的 reader 校验一遍（`readers::prepare`，结果丢弃）→ 遍历范围，每个名字按 [path_usage.md](../../doc/path_usage.md) 的文件名规则 R1–R7 检查（不合规返回 `unportable_names`）→ 查空间和文件系统（FAT32 放不下 4 GiB 的文件）→ 边读边算摘要复制，记下每个源文件的大小和 mtime → 离线生成验收清单 → 回读校验 → 确认服务一直没起来、源数据没变（否则 `source_changed`）→ 写 `backup.json` → 对新备份自检。中途重启、取消、有人启动了服务，都没有 `backup.json`，从头再导；不拦 BuckyOS 启动。`--dry-run` 只做取锁和遍历，不要求停服。`--no-validate` 跳过校验和名字检查，清单记 `validated: false`。Linux 上要以 root 运行（数据区里有 root 的 0700 目录）。
 
-**检测（inspect）。** 校验清单、索引摘要、归属与 payload 一致、Zone 文档由 owner 签名；逐模块比较 reader schema（`same` / `convert` / `unsupported`，源版本比本机新且 schema 不同即“太新”）；以 `payload/` 为根干跑 reader（数据里的绝对路径按“源 root → payload”换算）；带 `--root` 时比较网络（`web3_bridge.bns`、`bns_host` 必须相同）、列出要做的转换和本机版本类型运行不了的应用（只是告知）、本机放不下的名字（Windows：R1–R4、R7；macOS：R1、R5、R7；Linux：R1、R5）。`--deep` 重算每个文件的摘要。
+**检测（inspect）。** 校验清单、索引摘要、归属与 payload 一致、Zone 文档由 owner 签名；逐模块比较 reader schema（`same` / `convert` / `unsupported`，源版本比本机新且 schema 不同即“太新”）；以 `payload/` 为根干跑 reader（数据里的绝对路径按“源 root → payload”换算）；带 `--root` 时比较网络（`web3_bridge.bns`、`bns_host` 必须相同）、列出要做的转换和本机版本类型运行不了的应用（只是告知）、本机放不下的名字（Windows：R1–R4、R7；macOS：R1、R5、R7；Linux：R1、R5）。`--deep` 重算每个文件的摘要。`restorable` 只说这份备份能不能恢复到这个节点上；本机已激活时（`local.state`）要先重置。
 
 **导入。** 只进空节点（没有身份、system-config、`start_config`、用户目录和 named store 对象），只有 owner 能恢复：`--owner-proof` 是客户端用 owner 密钥签的 `buckyos.backup.restore` JWT（`backup_id`、`zone_did`、`owner_did`，有效期不超过 10 分钟），用备份里的 owner 公钥验。步骤：写导入记录 `.node-updater/restore.json` → 清数据区 → 按索引复制（数据在前，`local/`、`etc/`、安全目录在后，`etc/node_identity.json` 留到最后）并核对摘要 → 补回缺少的安装默认文件 → 导入转换 → migrate → 写 `etc/node_identity.json` 和 `etc/.last-buckyos-restore.json` → 删除导入记录。失败或取消就回到空节点（`recovery = rolled_back`）；进程被杀时节点以未激活状态启动，`status` 报告 `pending = restore`，再次导入先清回空节点。属主与权限：Unix 来源保留 mode，host 账号的文件交给本机同名账号，安全目录一律 0700 / 0600；Windows 继承父目录。
+
+**换版本类型时重签设备文档。** 节点能不能跑容器写在 owner 激活时签的设备文档里（`support_container`），调度器按它放置应用。备份恢复到另一种版本类型（full ↔ Lite）时，`inspect` 在结果的 `device_doc` 里给出要重签的设备文档（只改 `support_container` 和 `iat`），客户端用 owner 密钥与恢复证明一起签名，经 `import --device-doc <文件>` 交给 node_updater；它用备份里的 owner 公钥验签、确认只改了这两项，写入 `local/identity/<设备>/device_doc.jwt`、`did.json` 和 `security/start_config.json` 的 `device_doc_jwt`。node_daemon 每次启动把它登记进 system-config。带 `--owner-proof` 却没给需要的设备文档时返回 `device_doc_required`；命令行用 `--skip-owner-check` 时只给警告。Zone 文档里嵌的那份设备文档不改（运行时不从那里读 `support_container`）。
 
 **导入转换。** 在 `readers.toml` 的 `convert` 字段登记，由数据的所有者实现（`backup/convert.rs`），按 reader 顺序在复制之后、migrate 之前运行：
 
@@ -160,7 +162,7 @@ BuckyOS 发布新版 SDK 时，默认向下兼容。例如，基于 SDK 100 开�
 
 **验收（verify）。** 读 `verify/checklist.json`，`--via local` 把 Zone 的主机名解析到 `127.0.0.1:443`，`--via public` 按系统解析；等服务就绪后并发请求每个可用的地址，核对状态码、大小、JSON 字段。本机一遍全部通过才算恢复成功。
 
-**结果。** 新子命令沿用本节第 6 部分的结果文件，`status` 增加 `busy`、`not_stopped`、`source_changed`、`not_activated`、`unportable_names`、`not_empty`、`unsupported_topology`、`backup_invalid`、`owner_mismatch`、`environment_mismatch`、`no_space`、`io_failed`、`cancelled`、`verify_failed`；各子命令的附加字段和进度行（标准输出每行一个 JSON）、取消（标准输入一行 `cancel`）见任务书 §3.4 与客户端的 `src-tauri/src/node_backup/`。
+**结果。** 新子命令沿用本节第 6 部分的结果文件，`status` 增加 `busy`、`not_stopped`、`source_changed`、`not_activated`、`unportable_names`、`not_empty`、`unsupported_topology`、`backup_invalid`、`owner_mismatch`、`environment_mismatch`、`no_space`、`io_failed`、`cancelled`、`verify_failed`、`device_doc_required`；各子命令的附加字段和进度行（标准输出每行一个 JSON）、取消（标准输入一行 `cancel`）见任务书 §3.4 与客户端的 `src-tauri/src/node_backup/`。
 
 ## 二、重试验收用例
 

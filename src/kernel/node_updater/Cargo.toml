@@ -19,6 +19,7 @@ bucket_store.workspace = true
 named_store.workspace = true
 ndn-lib.workspace = true
 name-lib.workspace = true
+name-client.workspace = true
 rbac.workspace = true
 reqwest.workspace = true
 package-lib.workspace = true

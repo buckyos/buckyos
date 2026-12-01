@@ -108,6 +108,9 @@ struct ImportArgs {
     owner_proof: Option<PathBuf>,
     #[arg(long, conflicts_with = "owner_proof")]
     skip_owner_check: bool,
+    /// The device document signed again by the owner, when inspect returns `device_doc`.
+    #[arg(long)]
+    device_doc: Option<PathBuf>,
     #[arg(long)]
     stop: bool,
     #[arg(long)]
@@ -424,6 +427,7 @@ fn run_backup(command: &Command, report: &mut Report, ui: &backup::Ui) -> Result
             &backup::import::Args {
                 backup: absolute_root(&a.backup)?,
                 owner_proof: a.owner_proof.clone(),
+                device_doc: a.device_doc.clone(),
                 skip_owner_check: a.skip_owner_check,
                 stop: a.stop,
                 start_after: a.start_after,

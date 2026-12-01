@@ -41,6 +41,25 @@ fn layout(root: &Path) -> Layout {
     Layout::new(root.to_path_buf(), root.join("security")).unwrap()
 }
 
+fn device_doc(jwk: &Value, containers: bool) -> name_lib::DeviceDocument {
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk.clone()).unwrap();
+    let mut doc = name_lib::DeviceDocument::new_by_jwk("ood1", jwk);
+    doc.id = name_lib::DID::from_str("did:web:ood1.zone.example.org").unwrap();
+    doc.owner = name_lib::DID::from_str("did:bns:alice").unwrap();
+    doc.iat = 100;
+    doc.exp = 4_000_000_000;
+    doc.support_container = containers;
+    doc
+}
+
+fn signed_doc(key: &str, doc: &impl serde::Serialize) -> String {
+    sign(key, &serde_json::to_value(doc).unwrap())
+}
+
+fn device_doc_jwt(key: &str, jwk: &Value, containers: bool) -> String {
+    signed_doc(key, &device_doc(jwk, containers))
+}
+
 fn sign(key: &str, claims: &Value) -> String {
     let key = jsonwebtoken::EncodingKey::from_ed_pem(key.as_bytes()).unwrap();
     jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA), claims, &key).unwrap()
@@ -68,7 +87,10 @@ fn activated() -> Node {
     );
     write(&root.join("security/start_config.json"), r#"{"schema":"buckyos.start_config.v1"}"#);
     write(&root.join("security/ood1.zone.example.org/authentication.private.pem"), "device key");
-    write(&root.join("local/identity/ood1.zone.example.org/device_doc.jwt"), "device doc");
+    write(
+        &root.join("local/identity/ood1.zone.example.org/device_doc.jwt"),
+        device_doc_jwt(&key, &jwk, true),
+    );
     {
         let db = system_config::sled_provider::SledStore::open(&root.join("local/system_config")).unwrap();
         drop(db);
@@ -168,6 +190,7 @@ fn import(root: &Path, backup: &Path) -> (&'static str, Report) {
     let args = import::Args {
         backup: backup.to_path_buf(),
         owner_proof: None,
+        device_doc: None,
         skip_owner_check: true,
         stop: false,
         start_after: false,
@@ -358,7 +381,8 @@ fn inspect_names_what_is_wrong_with_a_backup() {
     assert_eq!(r.extra["restorable"], true);
     assert_eq!(r.extra["local"]["state"], "empty");
     assert!(r.extra["conversions"].to_string().contains("Agent session locations move"));
-    assert_eq!(inspect(&backup, Some(&node.root)).1.extra["restorable"], false);
+    let (_, activated) = inspect(&backup, Some(&node.root));
+    assert_eq!((activated.extra["restorable"].as_bool(), activated.extra["local"]["state"].as_str()), (Some(true), Some("activated")));
 
     let missing = node.base.join("nothing");
     fs::create_dir_all(&missing).unwrap();
@@ -469,6 +493,7 @@ fn import_refuses_a_node_with_data_and_an_unproven_owner() {
     let args = import::Args {
         backup: backup.clone(),
         owner_proof: Some(proof),
+        device_doc: None,
         skip_owner_check: false,
         stop: false,
         start_after: false,
@@ -682,4 +707,61 @@ fn verify_requests_every_available_address() {
     assert_eq!((c["share"]["passed"].as_u64(), c["share"]["skipped"].as_u64()), (Some(1), Some(1)));
     assert!(c["share"]["failed"][0]["reason"].as_str().unwrap().contains("/object_id"));
     assert_eq!(c["ndn"]["failed"][0]["reason"], "HTTP 404");
+}
+
+#[test]
+fn another_edition_gets_the_device_document_signed_again_by_the_owner() {
+    use name_lib::{DIDDocumentTrait, EncodedDocument};
+    let node = activated();
+    let backup = exported(&node);
+    let target = empty_node(&node.base, "lite");
+    write(&target.join("etc/product.json"), include_str!("../../../../product/lite.json"));
+    let (status, r) = inspect(&backup, Some(&target));
+    assert_eq!(status, "success", "{}", r.reason);
+    let payload = r.extra["device_doc"].clone();
+    assert_eq!(payload["support_container"], false);
+    assert!(r.extra["conversions"].to_string().contains("signs the device document"));
+    // Same edition: nothing to sign.
+    assert!(inspect(&backup, Some(&empty_node(&node.base, "full"))).1.extra["device_doc"].is_null());
+
+    let manifest: Manifest = serde_json::from_slice(&fs::read(backup.join(MANIFEST)).unwrap()).unwrap();
+    let proof = node.base.join("proof.jwt");
+    fs::write(&proof, sign(&node.key, &json!({"purpose": import::PROOF_PURPOSE, "backup_id": manifest.backup_id,
+        "zone_did": manifest.zone.did, "owner_did": manifest.owner.did, "iat": now(), "exp": now() + 300}))).unwrap();
+    let run = |doc: Option<&Path>| {
+        let mut r = report();
+        let args = import::Args {
+            backup: backup.clone(),
+            owner_proof: Some(proof.clone()),
+            device_doc: doc.map(Path::to_path_buf),
+            skip_owner_check: false,
+            stop: false,
+            start_after: false,
+        };
+        let s = status_of(import::run(&layout(&target), &args, &mut r, &Ui::new(false)), &mut r);
+        (s, r)
+    };
+    let (status, r) = run(None);
+    assert_eq!((status, r.recovery), ("device_doc_required", "unchanged"));
+    assert_eq!(r.extra["device_doc"]["support_container"], false);
+
+    let signed = node.base.join("device_doc.jwt");
+    let mut renamed = payload.clone();
+    renamed["name"] = "ood2".into();
+    fs::write(&signed, sign(&node.key, &renamed)).unwrap();
+    assert_eq!(run(Some(&signed)).0, "owner_mismatch");
+    let (other, _) = name_lib::generate_ed25519_key_pair();
+    fs::write(&signed, sign(&other, &payload)).unwrap();
+    assert_eq!(run(Some(&signed)).0, "owner_mismatch");
+
+    fs::write(&signed, sign(&node.key, &payload)).unwrap();
+    let (status, r) = run(Some(&signed));
+    assert_eq!(status, "success", "{}", r.reason);
+    let installed = fs::read_to_string(target.join("local/identity/ood1.zone.example.org/device_doc.jwt")).unwrap();
+    let key = jsonwebtoken::DecodingKey::from_jwk(&serde_json::from_value(node.jwk.clone()).unwrap()).unwrap();
+    let doc = name_lib::DeviceDocument::decode(&EncodedDocument::from_str(installed).unwrap(), Some(&key)).unwrap();
+    assert!(!doc.support_container);
+    assert_eq!(doc.name, "ood1");
+    let did_json = read_json(&target.join("local/identity/ood1.zone.example.org/did.json")).unwrap();
+    assert_eq!(did_json["support_container"], false);
 }

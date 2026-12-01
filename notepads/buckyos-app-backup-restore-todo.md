@@ -728,8 +728,8 @@ owner 的原话：“P1-P3按你的经验，P4可以”。P1–P3 没有逐条�
 
 ### 10.3 要 owner 定的事
 
-1. **设备文档的 `support_container`**（T0-10）：激活时写进 owner 签名的设备文档，导入改不了。full → lite：调度器把脚本应用也排成容器，lite 上起不来；lite → full：Docker 应用和其他用户的 Agent 落不了位。现在按选项 a 做：检测时在 `not_runnable` 里告知。另两个选项：b 调度器按“设备文档 ∧ 本机产品能力”判断（解决前者、解决不了后者）；c 恢复时客户端用 owner 密钥重签设备文档（客户端本来就要签恢复证明，是唯一能让 lite → full 恢复容器能力的办法）。
-2. **分享 `/meta` 不返回对象 ID**（nfs-server 设计明确不对访客暴露），验收清单改为核对标题、创建时间、大小、条目数、是否要密码等字段，没有逐字做到 §3.11 的“对象 ID 一致”。要不要在 meta 里加 `obj_id`。
+1. **（12-01 owner 定：导入时需要就让 owner 签名，已实施，见 10.8）** **设备文档的 `support_container`**（T0-10）：激活时写进 owner 签名的设备文档，导入改不了。full → lite：调度器把脚本应用也排成容器，lite 上起不来；lite → full：Docker 应用和其他用户的 Agent 落不了位。现在按选项 a 做：检测时在 `not_runnable` 里告知。另两个选项：b 调度器按“设备文档 ∧ 本机产品能力”判断（解决前者、解决不了后者）；c 恢复时客户端用 owner 密钥重签设备文档（客户端本来就要签恢复证明，是唯一能让 lite → full 恢复容器能力的办法）。
+2. **（12-01 owner：2–4 按我的意见）** **分享 `/meta` 不返回对象 ID**（nfs-server 设计明确不对访客暴露），验收清单改为核对标题、创建时间、大小、条目数、是否要密码等字段，没有逐字做到 §3.11 的“对象 ID 一致”。要不要在 meta 里加 `obj_id`。
 3. **`executor.owner_agents`**：换了目录或宿主系统就删掉，让 node_daemon 按本机重新生成；管理员加过的 env、ops、额外目录会丢，结果里给警告。也可以改成总是删。
 4. **K2 之后**：托盘停服再重启电脑，Run 启动项会在登录时拉起 node_daemon，但保活计划任务仍是停用的，崩溃后不会被拉起，直到下一次 `node_start`。
 5. **客户端**（子 agent 提的）：Linux 上要 sudo 时，签好的恢复证明文件在临时目录留到过期（10 分钟），因为命令要用户自己去跑；客户端新拷的 `node_control.rs` 带进了上游 10-27 的改动，Windows 默认根目录从 `%APPDATA%\buckyos` 变成 `C:\buckyos`；首页的“从备份恢复”放在“这台电脑”那一行下面（400 宽放不下“激活”旁边）。
@@ -783,3 +783,26 @@ owner 的原话：“P1-P3按你的经验，P4可以”。P1–P3 没有逐条�
 - V7（客户端 macOS / Windows 全流程）、K2 的 Windows 实测、V8（中途重启）、V11（版本类型互换）、V13 的界面部分都没在真实环境跑；V12 只有单测（改掉全部权限和时间、损坏一个文件），没用真实同步工具。
 - D4 的 `[review]` 没更新（10.1）。
 - WSL 容器运行时下重置不清实例卷。
+
+### 10.8 12-01 第二轮（owner 答复后）
+
+owner：“导入的时候如有需要，可以要求 owner 签名”（10.3 第 1 条选 c）；2–4 按我的意见。
+
+- **换版本类型时重签设备文档**（`backup/device_doc.rs`）：`inspect --root` 发现备份的设备文档 `support_container` 与本机版本类型不符时，结果里给出 `device_doc`（要签的文档，只改 `support_container` 和 `iat`），转换列表里加一句说明；`import --device-doc <文件>` 用备份里的 owner 公钥验签、核对只改了这两项（否则 `owner_mismatch`），在转换步骤之后写入 `local/identity/<设备>/device_doc.jwt`、`did.json` 和 `security/start_config.json` 的 `device_doc_jwt`；node_daemon 每次启动把它登记进 system-config。带 `--owner-proof` 却没给需要的文档时返回新状态 `device_doc_required`（附 `device_doc`），`--skip-owner-check` 时只给警告。原来 `not_runnable` 里关于容器支持的两条提示去掉了。Zone 文档里嵌的设备文档不改：运行时没有地方从那里读 `support_container`。
+- **客户端**：`ImportRequest` 带上 `device_doc`，同一次解锁签恢复证明和设备文档（`proof::write_with_device_doc`），以 `--device-doc` 传给 node_updater，用完删除。
+- **修正**：`inspect` 的 `restorable` 原来在本机不是空节点时也为 false，客户端会因此拦下“已激活 → 三步向导”的路线；改为只表示“这份备份能不能恢复到这个节点上”，空不空看 `local.state`。
+- 测试：node_updater 单测加一条（full 的备份 → Lite 节点：给出要签的文档、不给返回 `device_doc_required`、改了名字或用别的密钥签都被拒、正确签名后装好的文档是 owner 签的且 `support_container = false`）；客户端 Rust 测试加“与证明一起签、内容原样”，vitest 加 `deviceDoc` 透传。
+- **修正（Windows 实测发现）**：导入最后一步在 Windows 上报 “拒绝访问 (os error 5)”：用只读句柄 `File::open().sync_all()` 刷盘，Windows 不允许；同时结果里 `recovery` 还写着 `unchanged`，其实数据已经写入。改为身份文件用 `write_atomic` 写，并把落定（身份、恢复记录、删导入记录）放进出错就回到空节点的那一段。`owner_agents` 被删时的警告只在 env、ops 非空时才说“自定义要重设”；R8 警告里的根目录不再带 `\\?\`。
+
+**换宿主真实验收（V2，12-01）**：三台都装成 CI 这次提交（`e496060e0`，build261201）的程序文件：Windows VM 113（Win10，full，WSLC）、macOS VM 114（macOS 26.7.1 x86_64，Lite），以及 Linux VM 301（alice，DV 时已换成本树构建）。做法是从 CI 产物取各平台 payload，按 `.install-buckyos.json` 的模块清单覆盖程序文件，数据不动；node_updater 用本树在各自 VM 上原生编译（113：`C:\bk\env.ps1` + cargo；114：rustup），因为 CI 那份还没有本轮的改动。owner 证明和重签的设备文档都用 alice 真实的 owner 密钥签（开发测试密钥，助记词 `test … junk` 第 1 号，与 alice 的 owner 公钥核对一致），没有用 `--skip-owner-check`。
+
+| 链路 | 结果 |
+| --- | --- |
+| Linux（alice，`/opt/buckyos`）→ Windows（`C:\BuckyOS`），full → full | `inspect` 列出根目录和宿主系统的转换、无本机放不下的名字；`reset --stop` 写出身份备份，计划任务被停用而不是删除（K2）；`import --owner-proof` 第一次在落定时失败（上面的 os error 5），重跑时先清回空节点再导入，成功（8 秒）；换上 CI 的 Windows 服务后启动，`verify --via local` 12/12 全过（停止的分享跳过）；alice 用原口令登录、分享列表（含已停止的）和文件都在 |
+| Windows → macOS（`/Users/buckyos/BuckyOS Lite`，路径带空格），full → Lite | Windows 上 `export --stop --leave-stopped` 46 秒；macOS 上 `inspect` 给出要重签的设备文档（不跑容器）；只带证明时返回 `device_doc_required` 且没动本机；带上 `--device-doc` 后 4 秒导入成功，`did.json` 里 `support_container: false`；SSH 下直接启动 node_daemon（VM 没有图形登录，LaunchAgent 起不来），`verify --via local` 12/12；node_daemon 和 scheduler 的日志里是 `support_container: false`；登录、分享都在 |
+| macOS → Windows（owner 的核心场景），Lite → full | macOS 上 `export --stop --leave-stopped` 36 秒；Windows 上重置、`inspect` 给出重签文档（跑容器），导入 6 秒成功，`owner_agents` 换宿主被删并给出警告；启动后 `verify --via local` 12/12，node_daemon 日志 `support_container: true`；登录、分享、文件都在 |
+| Windows 长路径（R8） | 在 Windows 的 Zone 里放一个相对路径 300 多字符的文件：`export --stop` 照常复制（payload 里有它）、结束后自动重启且计划任务恢复为就绪；`inspect` 在 Windows 上列出 2 条超过 260 字符的路径；nfs-server 扫描这个目录没有报错。其它服务（Deno 工具、SQLite、容器挂载）读长路径没有测 |
+
+仍没做的：客户端界面在 macOS / Windows 上的全流程（V7）；中途重启（V8）；Windows 上以客户端用户（而不是 SYSTEM）运行 node_updater；macOS 上经 LaunchAgent（图形登录）启动；T0-1 的安装包属主核对只看了这两台：113 的 `C:\BuckyOS` 继承 “Authenticated Users: Modify”，114 的根目录属于登录用户。
+
+测试 VM 的状态变化：113 原来的 test.buckyos.io Zone（devtest，build261122）和 114 原来的 Lite Zone（test.buckyos.io，build261026）都被重置了，只留了身份备份（113：`C:\bk\dv\idbk\`，114：`~/dv/idbk/`）；两台都有 11-05 的 `clean-import` 快照可以回滚。现在 113 跑的是从 macOS 恢复来的 alice Zone（build261201），114 的 alice 数据在但已停止。
