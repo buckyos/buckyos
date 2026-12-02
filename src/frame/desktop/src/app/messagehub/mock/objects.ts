@@ -204,9 +204,10 @@ function blobOf(objId: string): Promise<Blob> {
  * What a test wants the route to do, by file name: refuse reads
  * (`window.__mockObjectAnswers = { 'a.pdf': { status, reason, retryAfter } }`)
  * or describe a file as still in another Zone (`window.__mockRemoteObjects = ['a.webm']`).
+ * `window.__mockContentReads = []` collects the names whose whole content was read.
  */
 interface MockObjectAnswer { status: number; reason: string; retryAfter?: number; contentOnly?: boolean }
-const testHooks = () => window as Window & { __mockObjectAnswers?: Record<string, MockObjectAnswer>; __mockRemoteObjects?: string[] }
+const testHooks = () => window as Window & { __mockObjectAnswers?: Record<string, MockObjectAnswer>; __mockRemoteObjects?: string[]; __mockContentReads?: string[] }
 
 function answerOf(objId: string, read: 'describe' | 'content') {
   const name = specOf(objId)?.name
@@ -220,6 +221,7 @@ export const mockObjectAccess: ObjectAccess = {
   },
   contentUrl(objId, _context, innerPath) {
     objId = resolveMockId(objId, innerPath)
+    testHooks().__mockContentReads?.push(specOf(objId)?.name ?? objId)
     let pending = urls.get(objId)
     if (!pending) {
       const id = objId

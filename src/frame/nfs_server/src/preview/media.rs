@@ -355,6 +355,12 @@ pub struct Stream {
     pub attached_pic: bool,
     /// Display-matrix rotation in degrees (ffprobe sign convention).
     pub rotation: i64,
+    /// `avg_frame_rate`, else `r_frame_rate`; `None` when ffprobe gives neither.
+    pub frame_rate: Option<f64>,
+    /// bits/s, when the container states it per stream.
+    pub bit_rate: Option<u64>,
+    /// Packets read (`-count_packets`), else the container's `nb_frames`.
+    pub frames: Option<u64>,
 }
 
 impl Stream {
@@ -366,6 +372,15 @@ impl Stream {
         let p = self.pix_fmt.as_str();
         p.starts_with("yuva") || p.starts_with("rgba") || p.starts_with("bgra") || p.starts_with("argb") || p.starts_with("abgr")
             || p.starts_with("gbrap") || p.starts_with("ya") || p == "pal8"
+    }
+
+    /// Width and height as shown, after the display matrix's rotation.
+    pub fn display_size(&self) -> (u32, u32) {
+        if (self.rotation / 90) % 2 != 0 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
     }
 }
 
@@ -383,6 +398,8 @@ pub struct TileGrid {
 pub struct MediaInfo {
     pub format_name: String,
     pub duration: Option<f64>,
+    /// The container's overall bits/s.
+    pub bit_rate: Option<u64>,
     pub streams: Vec<Stream>,
     pub grids: Vec<TileGrid>,
 }
@@ -393,6 +410,18 @@ fn u32_of(v: &Value) -> u32 {
 
 fn str_of(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
+}
+
+/// ffprobe writes counts and rates as strings (`"20"`, `"N/A"`).
+fn count_of(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|n| *n > 0)
+}
+
+/// `"30000/1001"` → 29.97; `"0/0"` is none.
+fn rate_of(v: &Value) -> Option<f64> {
+    let (num, den) = v.as_str()?.split_once('/')?;
+    let (num, den) = (num.parse::<f64>().ok()?, den.parse::<f64>().ok()?);
+    (num > 0.0 && den > 0.0).then(|| num / den)
 }
 
 fn stream_of(s: &Value) -> Stream {
@@ -417,6 +446,9 @@ fn stream_of(s: &Value) -> Stream {
         default: s["disposition"]["default"].as_i64() == Some(1),
         attached_pic: s["disposition"]["attached_pic"].as_i64() == Some(1),
         rotation,
+        frame_rate: rate_of(&s["avg_frame_rate"]).or_else(|| rate_of(&s["r_frame_rate"])),
+        bit_rate: count_of(&s["bit_rate"]),
+        frames: count_of(&s["nb_read_packets"]).or_else(|| count_of(&s["nb_frames"])),
     }
 }
 
@@ -446,7 +478,7 @@ impl MediaInfo {
             })
             .filter(|g| g.width > 0 && g.height > 0 && !g.tiles.is_empty())
             .collect();
-        MediaInfo { format_name: str_of(&json["format"]["format_name"]), duration, streams, grids }
+        MediaInfo { format_name: str_of(&json["format"]["format_name"]), duration, bit_rate: count_of(&json["format"]["bit_rate"]), streams, grids }
     }
 
     pub fn video(&self) -> Option<&Stream> {
@@ -684,6 +716,7 @@ mod tests {
             "streams": [
                 {"index": 0, "codec_type": "video", "codec_name": "hevc", "codec_tag_string": "hvc1", "width": 1280, "height": 720,
                  "pix_fmt": "yuv420p10le", "color_transfer": "arib-std-b67", "disposition": {"default": 1, "attached_pic": 0},
+                 "avg_frame_rate": "0/0", "r_frame_rate": "30000/1001", "bit_rate": "1800000", "nb_frames": "150",
                  "side_data_list": [{"side_data_type": "Display Matrix", "rotation": -90}]},
                 {"index": 1, "codec_type": "audio", "codec_name": "aac", "disposition": {"default": 1}}
             ],
@@ -693,6 +726,9 @@ mod tests {
         assert_eq!(info.duration, Some(5.0));
         let v = info.video().unwrap();
         assert!(v.hdr() && v.rotation == -90 && v.codec_tag == "hvc1");
+        assert_eq!(v.display_size(), (720, 1280));
+        assert!((v.frame_rate.unwrap() - 29.97).abs() < 0.01, "r_frame_rate when avg_frame_rate is 0/0");
+        assert_eq!((v.bit_rate, v.frames, info.bit_rate), (Some(1_800_000), Some(150), None));
         assert_eq!(info.audio().unwrap().codec_name, "aac");
         assert_eq!(info.primary_grid().unwrap().tiles, vec![(0, 0, 0)]);
     }

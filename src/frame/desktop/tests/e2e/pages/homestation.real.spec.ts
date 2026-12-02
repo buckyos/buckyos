@@ -22,7 +22,7 @@ function trackErrors(page: Page) {
 /** The publishing agreement is asked once per user and remembered by the service (L2, L3). */
 async function acceptTermsIfAsked(page: Page) {
   const gate = page.getByTestId('hs-terms-gate')
-  await expect(gate.or(page.getByTestId('hs-card').first())).toBeVisible()
+  await expect(gate.or(page.getByTestId('hs-card').first()).first()).toBeVisible()
   if (await gate.isVisible()) {
     await gate.getByTestId('hs-terms-agree').click()
     await expect(gate).toHaveCount(0)
@@ -303,14 +303,21 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     expect(errors).toEqual([])
   })
 
-  test('change polling pauses while the page is hidden', async ({ page }) => {
+  test('changes are checked once a minute, not while the page is hidden, and at once on refresh', async ({ page }) => {
     const errors = trackErrors(page)
     const polls: number[] = []
     page.on('request', request => {
       if (request.url().endsWith('/kapi/homestation') && request.postData()?.includes('"ui.versions"')) polls.push(Date.now())
     })
+    await page.clock.install()
     await openHomeStation(page)
-    await expect.poll(() => polls.length, { timeout: 10_000 }).toBeGreaterThan(0)
+    // Opening reads the versions with the bootstrap; the first check comes a minute later.
+    const opened = polls.length
+    await page.clock.fastForward(30_000)
+    await page.waitForTimeout(500)
+    expect(polls.length).toBe(opened)
+    await page.clock.fastForward(31_000)
+    await expect.poll(() => polls.length, { timeout: 5_000 }).toBeGreaterThan(opened)
     const setHidden = (hidden: boolean) => page.evaluate(value => {
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => value })
       document.dispatchEvent(new Event('visibilitychange'))
@@ -318,10 +325,16 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await setHidden(true)
     await page.waitForTimeout(500)
     const paused = polls.length
-    await page.waitForTimeout(7_000)
+    await page.clock.fastForward(180_000)
+    await page.waitForTimeout(500)
     expect(polls.length).toBe(paused)
     await setHidden(false)
-    await expect.poll(() => polls.length, { timeout: 2_000 }).toBeGreaterThan(paused)
+    await expect.poll(() => polls.length, { timeout: 5_000 }).toBeGreaterThan(paused)
+    // The button checks at once.
+    const shown = polls.length
+    await page.getByTestId('hs-refresh').click()
+    await expect.poll(() => polls.length, { timeout: 5_000 }).toBeGreaterThan(shown)
+    await expect(page.getByTestId('hs-refresh')).toBeEnabled()
     expect(errors).toEqual([])
   })
 

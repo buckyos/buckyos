@@ -177,6 +177,9 @@ export interface ResolvedPreviewSource {
   pipelineObjectId?: () => Promise<string>
 }
 
+/** What Pipeline work needs of a source: everything but the read reference (a host may describe it without reading). */
+export type PreviewPipelineSource = Omit<ResolvedPreviewSource, 'readRef'>
+
 // ─── Standard result types (§9.2) ───
 
 export type PreviewRendererType =
@@ -263,8 +266,12 @@ export interface PreviewRuntimeProfile {
   pdfInline: boolean
 }
 
+/**
+ * `preview`: for a viewer. `thumbnail`: a still at the ladder edge for `viewport` (`thumbnailEdge`). `inline`: a small
+ * MP4 that plays muted in a feed or a bubble (a video or an animated GIF).
+ */
 export interface PreviewTargetProfile {
-  purpose: 'preview' | 'thumbnail'
+  purpose: 'preview' | 'thumbnail' | 'inline'
   viewport: { width: number; height: number; dpr: number }
   quality: 'fast' | 'balanced' | 'best'
   page?: number
@@ -272,7 +279,7 @@ export interface PreviewTargetProfile {
 }
 
 export interface EnsurePreviewWorkRequest {
-  source: ResolvedPreviewSource
+  source: PreviewPipelineSource
   runtimeProfile: PreviewRuntimeProfile
   targetProfile: PreviewTargetProfile
   /** The classified media type (bytes / header / extension): picks the provider's conversion profile. */

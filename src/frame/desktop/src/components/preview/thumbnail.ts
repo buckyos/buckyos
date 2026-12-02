@@ -1,27 +1,54 @@
 import { useEffect, useRef, useState } from 'react'
+import { previewSourceResolverFor } from './hostSources'
 import { readAll, readProbe } from './io'
-import { classifyMedia, decideDirect, ensureRuntimeProfile, type MediaClassification } from './mediaTypes'
+import { classifyMedia, decideDirect, ensureRuntimeProfile, thumbnailEdge, type MediaClassification } from './mediaTypes'
 import { ensurePreviewProvider } from './provider'
 import { refIdentity } from './session'
 import {
   PreviewError,
   type ContentRef,
+  type PreviewPipelineSource,
+  type PreviewProvider,
   type PreviewReadRef,
   type PreviewRendererType,
   type PreviewResult,
+  type PreviewUnsupportedReason,
   type PreviewWorkState,
   type ResolvedPreviewSource,
 } from './types'
 
+/**
+ * A still for a picture shown in a `width` × `height` CSS-px box: the Pipeline's `thumbnail` at the ladder edge for
+ * that box on this screen (`thumbnailEdge`). The original stands in for SVG, for bytes already in memory and for a
+ * raster original of at most 256 KiB that is not a GIF — and whenever the node has no Pipeline for the content
+ * (`no-pipeline` / `not-content`) and this browser decodes it. A conversion that failed is an error, not the original.
+ */
 export interface PreviewThumbnailRequest {
   width: number
   height: number
   /**
-   * `pipeline`: a derived JPEG even when the Runtime decodes the original
-   * (feeds: less traffic, HEIC/HEVC alike); the original only when no Pipeline answers.
+   * `pipeline`: the derived still also for a small original (Files lists). `original`: the original whenever this
+   * browser decodes it (no conversion).
    */
-  prefer?: 'pipeline'
+  prefer?: 'pipeline' | 'original'
+  /**
+   * `false`: never read the original. Where it would stand in, the request fails with `UNSUPPORTED` and detail
+   * `ORIGINAL_STANDS_IN` (`originalStandsIn`), so a host that reads it its own way does so.
+   */
+  allowOriginal?: false
 }
+
+/** Raster originals up to this size are their own thumbnail: no conversion, and transparency kept. */
+export const SMALL_ORIGINAL_BYTES = 256 * 1024
+export const ORIGINAL_STANDS_IN = 'original'
+
+/** The request was told not to read the original, and the original is what would stand in. */
+export function originalStandsIn(error: unknown): boolean {
+  return error instanceof PreviewError && error.code === 'UNSUPPORTED' && error.detail === ORIGINAL_STANDS_IN
+}
+
+/** Unsupported answers that mean the node cannot convert this content at all: the original may stand in. */
+const NO_PIPELINE_REASONS = new Set<PreviewUnsupportedReason>(['no-pipeline', 'not-content'])
 
 export interface PreviewThumbnail {
   url: string
@@ -40,7 +67,6 @@ const PIPELINE_ENSURE_TIMEOUT_MS = 8_000
 const CAPTURE_TIMEOUT_MS = 20_000
 const CAPTURE_CONCURRENCY = 2
 const CACHE_MAX = 96
-const CAPTURE_MAX_EDGE = 640
 const DIAGRAM_THUMBNAIL_MAX_BYTES = 8 * 1024 * 1024
 
 interface CacheEntry {
@@ -68,14 +94,32 @@ function trimCache() {
   }
 }
 
-function sizeBucket(request: PreviewThumbnailRequest): string {
+function viewportOf(request: PreviewThumbnailRequest) {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
-  const edge = Math.max(request.width, request.height) * dpr
-  return String(edge <= 256 ? 256 : edge <= 512 ? 512 : 1024)
+  return { width: Math.max(1, Math.round(request.width)), height: Math.max(1, Math.round(request.height)), dpr }
 }
 
+/** Shared per source, ladder edge and policy. */
 export function previewThumbnailKey(source: ContentRef, request: PreviewThumbnailRequest): string {
-  return `${refIdentity(source)}|${sizeBucket(request)}${request.prefer ? `|${request.prefer}` : ''}`
+  const policy = `${request.prefer ? `|${request.prefer}` : ''}${request.allowOriginal === false ? '|no-original' : ''}`
+  return `${refIdentity(source)}|${thumbnailEdge(viewportOf(request))}${policy}`
+}
+
+/**
+ * A source for Pipeline work without reading its bytes when its host can describe it (a resolve may download the
+ * whole original); `resolve` reads it, once, for the cases where the original itself is needed.
+ */
+export async function pipelineSourceOf(
+  provider: PreviewProvider,
+  source: ContentRef,
+  signal: AbortSignal,
+): Promise<{ known: PreviewPipelineSource; resolved: ResolvedPreviewSource | null; resolve: () => Promise<ResolvedPreviewSource> }> {
+  let pending: Promise<ResolvedPreviewSource> | null = null
+  const resolve = () => (pending ??= provider.resolvePreviewSource(source, { signal }))
+  const describe = previewSourceResolverFor(source.kind)?.describePreviewSource
+  if (describe) return { known: await describe(source, { signal }), resolved: null, resolve }
+  const resolved = await resolve()
+  return { known: resolved, resolved, resolve }
 }
 
 export function ensurePreviewThumbnail(
@@ -154,6 +198,19 @@ function urlOf(readRef: PreviewReadRef, own: (url: string) => void): string {
   return url
 }
 
+function originalPreferred(
+  request: PreviewThumbnailRequest,
+  renderer: PreviewRendererType | null,
+  mediaType: string,
+  size: number | undefined,
+  resolved: ResolvedPreviewSource | null,
+): boolean {
+  if (renderer === 'svg' || request.prefer === 'original') return true
+  if (request.prefer === 'pipeline') return false
+  if (resolved?.readRef.kind === 'blob') return true
+  return size !== undefined && size <= SMALL_ORIGINAL_BYTES && mediaType !== 'image/gif'
+}
+
 async function buildThumbnail(
   source: ContentRef,
   request: PreviewThumbnailRequest,
@@ -161,87 +218,92 @@ async function buildThumbnail(
   own: (url: string) => void,
 ): Promise<PreviewThumbnail> {
   const provider = await ensurePreviewProvider()
-  let resolved = await provider.resolvePreviewSource(source, { signal })
+  const { known, resolved: atHand, resolve } = await pipelineSourceOf(provider, source, signal)
   throwIfAborted(signal)
+  let size = known.size
 
   let probeBytes: Uint8Array | null = null
   let contentType: string | null = null
-  try {
-    const probe = await readProbe(resolved.readRef, PROBE_BYTES, signal)
-    probeBytes = probe.bytes
-    contentType = probe.contentType
-    if (resolved.size === undefined && probe.totalLength !== null) resolved = { ...resolved, size: probe.totalLength }
-  } catch (err) {
-    if (err instanceof PreviewError && (err.code === 'PERMISSION_DENIED' || err.code === 'NOT_FOUND' || err.code === 'CANCELLED')) throw err
+  if (atHand) {
+    try {
+      const probe = await readProbe(atHand.readRef, PROBE_BYTES, signal)
+      probeBytes = probe.bytes
+      contentType = probe.contentType
+      if (size === undefined && probe.totalLength !== null) size = probe.totalLength
+    } catch (err) {
+      if (err instanceof PreviewError && (err.code === 'PERMISSION_DENIED' || err.code === 'NOT_FOUND' || err.code === 'CANCELLED')) throw err
+    }
+    throwIfAborted(signal)
   }
-  throwIfAborted(signal)
   const classification = classifyMedia({
-    name: resolved.displayName,
-    hints: resolved.mediaTypeHints,
+    name: known.displayName,
+    hints: known.mediaTypeHints,
     contentType,
     magic: probeBytes,
-    objectType: resolved.objectType,
+    objectType: known.objectType,
   })
   const runtime = await ensureRuntimeProfile()
-  const direct = decideDirect(classification, resolved.size, runtime)
+  const direct = decideDirect(classification, size, runtime)
   const renderer = classification.rendererType
-
-  const directImage = direct.ok && (renderer === 'image' || renderer === 'svg')
-  if (directImage && !(request.prefer === 'pipeline' && renderer === 'image')) {
-    return {
-      url: urlOf(resolved.readRef, own),
-      mediaType: classification.mediaType,
-      contentRenderer: renderer,
-      contentMediaType: classification.mediaType,
-      via: 'direct',
+  const decodable = direct.ok && (renderer === 'image' || renderer === 'svg')
+  const reading = async () => {
+    if (request.allowOriginal === false) {
+      throw new PreviewError('UNSUPPORTED', 'The original stands in for this thumbnail', { detail: ORIGINAL_STANDS_IN })
     }
+    const resolved = await resolve()
+    throwIfAborted(signal)
+    return resolved
   }
+  const original = async (): Promise<PreviewThumbnail> => ({
+    url: urlOf((await reading()).readRef, own),
+    mediaType: classification.mediaType,
+    contentRenderer: renderer,
+    contentMediaType: classification.mediaType,
+    via: 'direct',
+  })
+
+  if (decodable && originalPreferred(request, renderer, classification.mediaType, size, atHand)) return original()
 
   if (renderer === 'diagram' && direct.ok) {
-    if (resolved.size !== undefined && resolved.size > DIAGRAM_THUMBNAIL_MAX_BYTES) {
+    if (size !== undefined && size > DIAGRAM_THUMBNAIL_MAX_BYTES) {
       throw new PreviewError('UNSUPPORTED', 'The diagram is too large for a thumbnail', { detail: contentLabel(classification) })
     }
+    const resolved = await reading()
     const drawn = await runCapture(() => drawDiagramPage(resolved.readRef, request, signal, own), signal)
     return { ...drawn, contentRenderer: renderer, contentMediaType: classification.mediaType, via: 'runtime-capture' }
   }
 
-  let pipelineError: unknown = null
+  let answer: Awaited<ReturnType<typeof pipelineThumbnail>>
   try {
-    const result = await pipelineThumbnail(resolved, classification.mediaType, request, signal)
-    if (result) {
-      return {
-        url: urlOf(result.readRef, own),
-        mediaType: result.mediaType,
-        contentRenderer: renderer,
-        contentMediaType: classification.mediaType,
-        via: 'pipeline',
-        width: result.width,
-        height: result.height,
-        durationSeconds: result.durationSeconds,
-      }
-    }
+    answer = await pipelineThumbnail(known, classification.mediaType, request, signal)
   } catch (err) {
     if (signal.aborted) throw new PreviewError('CANCELLED', 'Cancelled')
-    pipelineError = err
+    throw err instanceof PreviewError ? err : new PreviewError('PIPELINE_FAILED', err instanceof Error ? err.message : String(err))
   }
-
-  if (directImage) {
+  if ('result' in answer) {
+    const result = answer.result
     return {
-      url: urlOf(resolved.readRef, own),
-      mediaType: classification.mediaType,
+      url: urlOf(result.readRef, own),
+      mediaType: result.mediaType,
       contentRenderer: renderer,
       contentMediaType: classification.mediaType,
-      via: 'direct',
+      via: 'pipeline',
+      width: result.width,
+      height: result.height,
+      durationSeconds: result.durationSeconds,
     }
   }
 
-  if (renderer === 'video' && direct.ok) {
-    const frame = await runCapture(() => captureVideoFrame(resolved.readRef, request, signal, own), signal)
-    return { ...frame, contentRenderer: renderer, contentMediaType: classification.mediaType, via: 'runtime-capture' }
+  // Only a node without a Pipeline for this content falls back on the original.
+  if (NO_PIPELINE_REASONS.has(answer.reason)) {
+    if (decodable) return original()
+    if (renderer === 'video' && direct.ok) {
+      const resolved = await reading()
+      const frame = await runCapture(() => captureVideoFrame(resolved.readRef, request, signal, own), signal)
+      return { ...frame, contentRenderer: renderer, contentMediaType: classification.mediaType, via: 'runtime-capture' }
+    }
   }
-
-  if (pipelineError instanceof PreviewError) throw pipelineError
-  throw new PreviewError('UNSUPPORTED', 'No thumbnail is available for this content', { detail: contentLabel(classification) })
+  throw new PreviewError('UNSUPPORTED', answer.detail ?? 'No thumbnail is available for this content', { detail: contentLabel(classification) })
 }
 
 function contentLabel(classification: MediaClassification): string {
@@ -249,25 +311,22 @@ function contentLabel(classification: MediaClassification): string {
 }
 
 async function pipelineThumbnail(
-  resolved: ResolvedPreviewSource,
+  source: PreviewPipelineSource,
   mediaType: string,
   request: PreviewThumbnailRequest,
   signal: AbortSignal,
-): Promise<PreviewResult | null> {
+): Promise<{ result: PreviewResult } | { reason: PreviewUnsupportedReason; detail?: string }> {
   const provider = await ensurePreviewProvider()
   const runtime = await ensureRuntimeProfile()
   const ensured = await withTimeout(provider.ensurePreviewWork({
-    source: resolved,
+    source,
     mediaType,
     runtimeProfile: { ...runtime, acceptTypes: ['image'] },
-    targetProfile: {
-      purpose: 'thumbnail',
-      viewport: { width: Math.max(1, Math.round(request.width)), height: Math.max(1, Math.round(request.height)), dpr: window.devicePixelRatio || 1 },
-      quality: 'fast',
-    },
+    targetProfile: { purpose: 'thumbnail', viewport: viewportOf(request), quality: 'fast' },
     options: { signal },
   }), PIPELINE_ENSURE_TIMEOUT_MS)
-  if (!ensured || 'kind' in ensured) return null
+  if (!ensured) throw new PreviewError('TIMEOUT', 'The content server did not answer in time')
+  if ('kind' in ensured) return { reason: ensured.reason, detail: ensured.detail }
   let state: PreviewWorkState = ensured
   const startedAt = Date.now()
   while (state.state === 'processing') {
@@ -279,7 +338,8 @@ async function pipelineThumbnail(
     throw new PreviewError('PIPELINE_FAILED', state.error.message, { retryable: state.error.retryable, detail: state.error.code })
   }
   const result = state.result
-  return result.resultType === 'image' || result.resultType === 'svg' ? result : null
+  if (result.resultType !== 'image' && result.resultType !== 'svg') throw new PreviewError('PIPELINE_FAILED', 'The thumbnail is not a picture')
+  return { result }
 }
 
 function withTimeout<T>(pending: Promise<T>, ms: number): Promise<T | null> {
@@ -290,7 +350,7 @@ function withTimeout<T>(pending: Promise<T>, ms: number): Promise<T | null> {
   return Promise.race([pending, timeout]).finally(() => window.clearTimeout(timer))
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       signal.removeEventListener('abort', onAbort)
@@ -378,8 +438,7 @@ async function captureVideoFrame(
     const sourceWidth = video.videoWidth
     const sourceHeight = video.videoHeight
     if (!sourceWidth || !sourceHeight) throw new PreviewError('UNSUPPORTED', 'The media has no video track')
-    const dpr = window.devicePixelRatio || 1
-    const box = Math.min(Math.max(request.width, request.height) * dpr, CAPTURE_MAX_EDGE)
+    const box = thumbnailEdge(viewportOf(request))
     const scale = Math.min(1, box / Math.max(sourceWidth, sourceHeight))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(sourceWidth * scale))

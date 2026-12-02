@@ -3431,6 +3431,8 @@
   "homestation.state.errorBody": "你的 HomeStation 沒有及時響應，沒有任何內容被修改。",
   "homestation.state.errorTitle": "這個檢視載入失敗",
   "homestation.state.loadMore": "載入更多",
+  "homestation.refresh.action": "檢查新內容",
+  "homestation.refresh.checking": "正在檢查新內容",
   "homestation.state.loading": "載入中…",
   "homestation.state.loadingMore": "正在載入更多…",
   "homestation.state.unknownPage": "未知頁面",

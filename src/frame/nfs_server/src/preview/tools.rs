@@ -20,7 +20,7 @@
 //! each LibreOffice install's libraries, registry and service files, and shown
 //! in `hello` so a DV run can tell which path ran.
 
-use super::convert::Profile;
+use super::convert::{Profile, THUMBNAIL_EDGES};
 use super::media::{filter_of, office_of, Filter, Kind, Office};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -180,7 +180,7 @@ impl Probe {
             (Profile::PreviewImage | Profile::Thumbnail, Kind::Raster(_)) => self.magick.clone().map(Converter::Magick).ok_or_else(|| missing(IMAGE)),
             (Profile::Thumbnail, Kind::Pdf) => self.pdf.clone().map(Converter::Pdftoppm).ok_or_else(|| missing(PDF)),
             (Profile::Thumbnail, Kind::Document(_) | Kind::Markup(_)) => Ok(Converter::Embedded(self.scaler())),
-            (Profile::PreviewImage | Profile::PreviewVideo | Profile::PreviewAudio | Profile::Thumbnail, Kind::Heif | Kind::Image | Kind::Video | Kind::Audio) => {
+            (Profile::PreviewImage | Profile::PreviewVideo | Profile::PreviewAudio | Profile::Thumbnail | Profile::InlineVideo, Kind::Heif | Kind::Image | Kind::Video | Kind::Audio) => {
                 self.media.clone().map(Converter::Ffmpeg).ok_or_else(|| missing(MEDIA))
             }
             _ => Err(format!("no {} conversion for this content", profile.as_str())),
@@ -192,6 +192,8 @@ impl Probe {
             Profile::PreviewImage => self.media.is_some() || self.magick.is_some(),
             Profile::PreviewVideo | Profile::PreviewAudio => self.media.is_some(),
             Profile::Thumbnail => self.media.is_some() || self.magick.is_some() || self.pdf.is_some(),
+            // A clip already small enough is only remuxed, but most need encoding.
+            Profile::InlineVideo => self.media.as_ref().is_some_and(|t| t.libx264),
             Profile::PreviewDocument => !self.office.is_empty(),
             Profile::PreviewSheet => self.soffice_for(Office::Calc).is_some(),
             Profile::PreviewHtml => self.pandoc.is_some(),
@@ -238,6 +240,10 @@ impl Probe {
     /// The `repr` capability block of `hello`.
     pub fn describe(&self) -> serde_json::Value {
         let mut out = serde_json::json!({"available": self.available(), "profiles": self.profiles()});
+        // Tells a client it may send `max_edge` (an older node rejects the unknown field).
+        if self.advertised(Profile::Thumbnail) {
+            out["thumbnail_edges"] = serde_json::json!(THUMBNAIL_EDGES);
+        }
         if let Some(t) = &self.media {
             out["ffmpeg"] = serde_json::json!(t.ffmpeg);
             out["ffprobe"] = serde_json::json!(t.ffprobe);
@@ -788,17 +794,30 @@ mod tests {
         assert_eq!(described["soffice"][0]["filters"], serde_json::json!(["visio"]));
         assert!(described.get("soffice_missing_components").is_none() && described.get("soffice_missing_filters").is_none());
         assert!(described.get("ffmpeg").is_none());
+        assert!(described.get("thumbnail_edges").is_none(), "no thumbnail without ffmpeg, magick or poppler");
         assert_eq!(described["missing"], serde_json::json!(["ffmpeg", "ffprobe"]));
 
         let tool = |name: &str| Tool::new(name.into(), "1".into());
         let probe = Probe { magick: Some(tool("magick")), pandoc: Some(tool("pandoc")), pdf: Some(PdfTools { pdftoppm: tool("pdftoppm"), pdfinfo: tool("pdfinfo") }), missing: vec!["ffmpeg", "ffprobe", "soffice"], ..Default::default() };
         assert_eq!(probe.profiles(), vec!["preview-image", "thumbnail", "preview-html"]);
+        assert_eq!(probe.describe()["thumbnail_edges"], serde_json::json!([320, 640, 1280, 2048]));
         assert!(matches!(probe.converter(Profile::PreviewImage, Kind::Raster("dng")), Ok(Converter::Magick(_))));
         assert!(matches!(probe.converter(Profile::PreviewHtml, Kind::Markup("epub")), Ok(Converter::Pandoc(_))));
         assert!(matches!(probe.converter(Profile::Thumbnail, Kind::Pdf), Ok(Converter::Pdftoppm(_))));
         assert!(matches!(probe.converter(Profile::Thumbnail, Kind::Markup("epub")), Ok(Converter::Embedded(Some(Scaler::Magick(_))))));
         let why = probe.converter(Profile::PreviewImage, Kind::Image).unwrap_err();
         assert!(why.contains("ffmpeg and ffprobe not found") && !why.contains("searched"), "{why}");
+        assert!(probe.converter(Profile::InlineVideo, Kind::Video).is_err());
+
+        // Inline video is advertised with an H.264 encoder only.
+        let media = |libx264| Toolchain { ffmpeg: tool("ffmpeg"), ffprobe: tool("ffprobe"), tonemap: false, libx264, heif: true };
+        let probe = Probe { media: Some(media(true)), ..Default::default() };
+        assert_eq!(probe.profiles(), vec!["preview-image", "preview-video", "preview-audio", "thumbnail", "inline-video"]);
+        assert!(matches!(probe.converter(Profile::InlineVideo, Kind::Image), Ok(Converter::Ffmpeg(_))));
+        let probe = Probe { media: Some(media(false)), ..Default::default() };
+        assert_eq!(probe.profiles(), vec!["preview-image", "preview-video", "preview-audio", "thumbnail"]);
+        assert!(matches!(probe.converter(Profile::InlineVideo, Kind::Video), Ok(Converter::Ffmpeg(_))), "a small H.264 clip is still remuxed");
+        assert_eq!(probe.describe()["thumbnail_edges"], serde_json::json!([320, 640, 1280, 2048]));
     }
 
     #[test]

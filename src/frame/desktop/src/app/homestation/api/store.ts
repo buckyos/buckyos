@@ -45,7 +45,8 @@ import { didDisplayName } from '../../../presentation/model'
 
 const READING_PAGE = 8
 const PUBLISHED_PAGE = 10
-const POLL_MS = 3000
+// Changes made elsewhere (an agent, another device) show within a minute; the user can check at once with `refresh`.
+const POLL_MS = 60_000
 const OWNER: ReaderIdentity = { kind: 'owner' }
 const STORE_DOMAINS: StoreDomain[] = ['reading', 'candidates', 'published', 'comments', 'saved', 'sources', 'prefs', 'profile', 'drafts', 'mentions', 'threads']
 const THREAD_QUERY: ReadingQuery = { filter: 'all', topicId: null, search: '', showFiltered: false }
@@ -116,7 +117,7 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
   let bootAgain = false
   let connections = 0
   let pollTimer = 0
-  let polling = false
+  let polling: Promise<void> | null = null
   let flushTimer = 0
 
   const call = <T>(method: string, params: Record<string, unknown> = {}) => transport.call<T>(method, params)
@@ -238,11 +239,17 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
     invalidate(domains, bootstrapped)
   }
 
-  async function poll() {
-    if (polling || !versions) return
-    polling = true
+  /** One check at a time; a caller during a check waits for that one. */
+  function poll(): Promise<void> {
+    if (!versions) return Promise.resolve()
+    polling ??= checkVersions().finally(() => {
+      polling = null
+    })
+    return polling
+  }
+
+  async function checkVersions() {
     const next = await call<Record<string, number>>('ui.versions').catch(() => null)
-    polling = false
     if (!next || !versions) return
     const previous = versions
     versions = next
@@ -310,6 +317,20 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       domainListeners.add(entry)
       return () => {
         domainListeners.delete(entry)
+      }
+    },
+    async refresh() {
+      if (status === 'error' || !versions) {
+        await loadBootstrap()
+        return
+      }
+      // The next automatic check is a whole interval after this one.
+      const running = pollTimer !== 0
+      stopPolling()
+      try {
+        await poll()
+      } finally {
+        if (running && connections > 0) startPolling()
       }
     },
     connect() {

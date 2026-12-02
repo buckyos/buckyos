@@ -1,7 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { ndn } from 'buckyos'
-import { previewSourceResolverFor } from '../../../components/preview/hostSources'
-import { fileSourceRef, HOMESTATION_FILE_SOURCE } from '../media'
 import type { ObjId } from '../protocol/feed'
 
 /**
@@ -178,33 +176,4 @@ const ANIMATED_MIME = new Set(['image/gif', 'image/webp', 'image/apng'])
 export function isAnimatedImage(file: ndn.FileObjectJson | undefined, alt?: string) {
   if (file?.mime && ANIMATED_MIME.has(file.mime)) return true
   return /\.(gif|webp|apng)$/i.test(file?.name ?? alt ?? '')
-}
-
-/** The original bytes of a file, read the way Preview reads them (bucket binding or content route). */
-export function useOriginalUrl(objId: ObjId | undefined, file: ndn.FileObjectJson | undefined, name: string | undefined, wanted: boolean) {
-  const [resolved, setResolved] = useState<{ objId: ObjId; url: string | null }>()
-  const have = !!resolved && resolved.objId === objId
-  useEffect(() => {
-    if (!wanted || !objId || have) return
-    const resolver = previewSourceResolverFor(HOMESTATION_FILE_SOURCE)
-    if (!resolver) return
-    const controller = new AbortController()
-    let owned: string | undefined
-    resolver.resolvePreviewSource(fileSourceRef(objId, file, name), { signal: controller.signal }).then(source => {
-      if (controller.signal.aborted) return
-      const ref = source.readRef
-      if (ref.kind === 'blob') owned = URL.createObjectURL(ref.blob)
-      setResolved({ objId, url: ref.kind === 'url' ? ref.url : owned ?? null })
-    }, () => {
-      if (!controller.signal.aborted) setResolved({ objId, url: null })
-    })
-    return () => controller.abort()
-  }, [file, have, name, objId, wanted])
-  useEffect(() => {
-    const url = resolved?.url
-    return () => {
-      if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
-    }
-  }, [resolved?.url])
-  return resolved && have ? resolved.url : undefined
 }

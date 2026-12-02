@@ -1,4 +1,4 @@
-import { Plus, ScanSearch } from 'lucide-react'
+import { Plus, RotateCw, ScanSearch } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import type { ReadingQuery, ThreadSummary, TopicView } from './datamodel/types'
 import { filterOptions, readingModeOptions } from './feedViews'
@@ -14,13 +14,16 @@ interface FilterBarProps {
   threads?: ThreadSummary[]
   onOpenThread?: (id: string) => void
   onNewThread?: () => void
+  /** Checks for new items now; automatic checks come once a minute. */
+  onRefresh?: () => void
+  refreshing?: boolean
 }
 
 /**
  * Desktop: the view switch on top of the reading column: what kind of item, which topic, and how to read it. A phone
  * has the reading mode in the title row and the rest in the drawer of its list button (`FeedDrawer`).
  */
-export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, threads = [], onOpenThread, onNewThread }: FilterBarProps) {
+export function FilterBar({ query, readingMode, topics, onQueryChange, onReadingModeChange, threads = [], onOpenThread, onNewThread, onRefresh, refreshing = false }: FilterBarProps) {
   const { t } = useI18n()
   const ordered = [...topics.filter(topic => topic.subscribed), ...topics.filter(topic => !topic.subscribed)]
   return (
@@ -40,6 +43,23 @@ export function FilterBar({ query, readingMode, topics, onQueryChange, onReading
             </button>
           ))}
         </div>
+        {onRefresh ? (
+          <div className="flex flex-shrink-0 items-center pl-2">
+            <button
+              type="button"
+              className="hs-icon-btn"
+              style={{ minWidth: 32, height: 32, padding: 0 }}
+              aria-label={t('homestation.refresh.action', 'Check for new items')}
+              title={t('homestation.refresh.action', 'Check for new items')}
+              aria-busy={refreshing || undefined}
+              disabled={refreshing}
+              data-testid="hs-refresh"
+              onClick={onRefresh}
+            >
+              <RotateCw size={18} className={refreshing ? 'animate-spin' : undefined} />
+            </button>
+          </div>
+        ) : null}
         <div className="flex flex-shrink-0 items-center gap-1 pl-2 pr-4" role="radiogroup" aria-label={t('homestation.mode.label', 'Reading mode')}>
           {readingModeOptions.map(mode => (
             <button

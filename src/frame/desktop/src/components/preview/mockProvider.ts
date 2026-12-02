@@ -16,7 +16,7 @@ import {
   mockEntryByPath,
 } from '../../app/filebrowser/mock/data'
 import type { FileEntry } from '../../app/filebrowser/types'
-import { extensionOf, mediaTypeFromExtension } from './mediaTypes'
+import { extensionOf, mediaTypeFromExtension, thumbnailEdge } from './mediaTypes'
 import { cyfsPathToLocal, normalizeCyfsPath, parentCyfsPath, refIdentity } from './session'
 import {
   isBlobRef,
@@ -28,6 +28,7 @@ import {
   type PreviewProvider,
   type PreviewRendererType,
   type PreviewResult,
+  type PreviewPipelineSource,
   type PreviewSessionItemInput,
   type PreviewUnsupportedReason,
   type PreviewWorkState,
@@ -667,6 +668,30 @@ const THUMBNAIL_CATALOG: Record<string, MockPlan> = {
   psd: RASTER_THUMB,
 }
 
+/** `inline`: videos and GIFs become a short muted clip (nfs_server `inline-video`); anything else has none. */
+const INLINE_VIDEO: MockPlan = { pipelineId: 'inline-video', pipelineVersion: '1.0.0', output: 'video', ticks: 2, fidelityNote: 'Inline clip: at most 720p, 30 fps.' }
+const INLINE_CATALOG: Record<string, MockPlan> = {
+  mp4: INLINE_VIDEO,
+  mov: INLINE_VIDEO,
+  mkv: INLINE_VIDEO,
+  avi: INLINE_VIDEO,
+  webm: INLINE_VIDEO,
+  gif: INLINE_VIDEO,
+}
+
+/** e2e hook: purposes the mock Pipeline also serves for these file names (`window.__mockPreviewPlans = { 'a.png': ['thumbnail'] }`). */
+const extraPlans = () => (window as { __mockPreviewPlans?: Record<string, string[]> }).__mockPreviewPlans
+
+function planFor(request: EnsurePreviewWorkRequest, ext: string): MockPlan | undefined {
+  const purpose = request.targetProfile.purpose
+  const extra = extraPlans()?.[request.source.displayName ?? '']?.includes(purpose)
+  switch (purpose) {
+    case 'thumbnail': return THUMBNAIL_CATALOG[ext] ?? (extra ? RASTER_THUMB : undefined)
+    case 'inline': return INLINE_CATALOG[ext] ?? (extra ? INLINE_VIDEO : undefined)
+    default: return CATALOG[ext]
+  }
+}
+
 interface MockWork {
   state: PreviewWorkState
   attempts: number
@@ -684,12 +709,12 @@ function snapshot(work: MockWork): PreviewWorkState {
 
 function workKeyFor(inputObjectId: string, plan: MockPlan, request: EnsurePreviewWorkRequest): string {
   // canonicalTransformParams: purpose, output, quality and a size bucket — never the viewport itself (§9.7).
-  const bucket = plan.output === 'image' ? Math.ceil((request.targetProfile.viewport.width * request.targetProfile.viewport.dpr) / 1024) * 1024 : 0
+  const bucket = plan.output === 'image' ? thumbnailEdge(request.targetProfile.viewport) : 0
   const params = JSON.stringify({ purpose: request.targetProfile.purpose, output: plan.output, quality: request.targetProfile.quality, bucket })
   return `mock-work/v1:${hash32(`${inputObjectId}|${plan.pipelineId}@${plan.pipelineVersion}|${params}`).toString(16)}`
 }
 
-async function produceResult(plan: MockPlan, source: ResolvedPreviewSource): Promise<PreviewResult> {
+async function produceResult(plan: MockPlan, source: PreviewPipelineSource): Promise<PreviewResult> {
   const name = source.displayName ?? 'document'
   const title = name.replace(/\.[^.]+$/, '')
   if (plan.pipelineId === 'office-html') {
@@ -702,10 +727,11 @@ async function produceResult(plan: MockPlan, source: ResolvedPreviewSource): Pro
     const blob = await cachedBlob(`work:${plan.pipelineId}:${source.inputObjectId}`, () => makeBudgetXlsx(title))
     return { resultType: 'sheet', readRef: { kind: 'blob', blob }, mediaType: XLSX_TYPE, sourceVersion: source.versionToken, fidelityNote: plan.fidelityNote, cacheable: true }
   }
-  if (plan.pipelineId === 'media-transmux') {
+  if (plan.pipelineId === 'media-transmux' || plan.pipelineId === 'inline-video') {
     const blob = await makeWebm()
     if (!blob) throw { code: 'CONVERTER_UNAVAILABLE', message: 'This Runtime cannot produce a playable stream for this video', retryable: false }
-    return { resultType: 'video', readRef: { kind: 'blob', blob }, mediaType: 'video/webm', sourceVersion: source.versionToken, fidelityNote: plan.fidelityNote, progressive: true, cacheable: true }
+    const size = plan.pipelineId === 'inline-video' ? { width: 640, height: 360 } : {}
+    return { resultType: 'video', readRef: { kind: 'blob', blob }, mediaType: 'video/webm', sourceVersion: source.versionToken, ...size, fidelityNote: plan.fidelityNote, progressive: true, cacheable: true }
   }
   if (plan.pipelineId === 'video-poster' || plan.pipelineId === 'raster-thumb') {
     const blob = await cachedBlob(`work:${plan.pipelineId}:${source.inputObjectId}`, () => makePng(title, source.inputObjectId ?? name, 640, 360))
@@ -715,7 +741,7 @@ async function produceResult(plan: MockPlan, source: ResolvedPreviewSource): Pro
   return { resultType: 'image', readRef: { kind: 'blob', blob }, mediaType: 'image/png', sourceVersion: source.versionToken, fidelityNote: plan.fidelityNote, cacheable: true }
 }
 
-function startAttempt(key: string, work: MockWork, plan: MockPlan, source: ResolvedPreviewSource) {
+function startAttempt(key: string, work: MockWork, plan: MockPlan, source: PreviewPipelineSource) {
   work.attempts += 1
   const attemptId = `att-${work.attempts}`
   let completed = 0
@@ -820,7 +846,10 @@ export function createMockPreviewProvider(): PreviewProvider {
       const calls = ((window as { __mockPreviewWork?: Record<string, number> }).__mockPreviewWork ??= {})
       calls[source.displayName ?? ''] = (calls[source.displayName ?? ''] ?? 0) + 1
       const ext = extensionOf(source.displayName)
-      const plan = request.targetProfile.purpose === 'thumbnail' ? THUMBNAIL_CATALOG[ext] : CATALOG[ext]
+      const plan = planFor(request, ext)
+      if (!plan && request.targetProfile.purpose === 'inline') {
+        return { kind: 'unsupported', reason: 'no-renderer' as PreviewUnsupportedReason, detail: 'Only videos and GIFs have an inline clip' }
+      }
       if (!plan) {
         return { kind: 'unsupported', reason: 'no-pipeline' as PreviewUnsupportedReason, detail: 'No built-in Pipeline accepts this format' }
       }

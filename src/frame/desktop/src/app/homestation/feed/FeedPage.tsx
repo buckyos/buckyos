@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HeaderEvent } from 'buckyos/app-frame'
 import { useAppScrollContainer, useMobileBackHandler, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
@@ -17,6 +17,7 @@ import { dismissStarter, starterDismissed, useThreads } from '../thread/model'
 import { ThreadStarter } from '../thread/ThreadStarter'
 import { FeedDrawer } from './FeedDrawer'
 import { MasonryFeed } from './MasonryFeed'
+import { PullIndicator } from './PullIndicator'
 import { useReadingList } from './useReadingList'
 import { useScrollMemory } from './useScrollMemory'
 
@@ -98,6 +99,14 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
   useScrollMemory(scrollRef, `${store.id}:reading${masonry ? ':masonry' : ''}`, viewKey, objIds.join(','), ready)
 
   const { hasMore, isLoadingMore, loadMore } = list
+  // A minute between automatic checks; pulling down (phone) or the button (desktop) checks at once.
+  const refresh = useMemo(() => (store.refresh ? () => store.refresh!() : null), [store])
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshNow = useCallback(() => {
+    if (!refresh || refreshing) return
+    setRefreshing(true)
+    void refresh().catch(() => undefined).finally(() => setRefreshing(false))
+  }, [refresh, refreshing])
   useEffect(() => {
     const sentinel = sentinelRef.current
     const root = scrollRef.current
@@ -146,8 +155,9 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
   })
 
   return (
-    <div className={clsx('flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
+    <div className={clsx('relative flex h-full min-h-0 flex-col', masonry && 'hs-masonry-page')}>
       {header}
+      {isMobile ? <PullIndicator scrollRef={scrollRef} refresh={refresh} /> : null}
       <ColumnBody ref={scrollRef} testId="hs-feed-scroll">
         {!isMobile ? (
           <>
@@ -163,6 +173,8 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
                 threads={threads.data}
                 onOpenThread={id => nav.navigate({ name: 'thread', id })}
                 onNewThread={() => nav.navigate({ name: 'thread-wizard' })}
+                onRefresh={refresh ? refreshNow : undefined}
+                refreshing={refreshing}
               />
             </div>
           </>

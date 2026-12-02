@@ -105,6 +105,8 @@ export interface HomeStationStore {
   getVersion(): number
   onDomains(domains: StoreDomain[], listener: () => void): () => void
   connect(): () => void
+  /** Checks for changes now instead of at the next automatic check (once a minute while shown). */
+  refresh?(): Promise<void>
   watchCard(objId: ObjId, reader: ReaderIdentity): () => void
 
   peekStatus(): StoreStatus

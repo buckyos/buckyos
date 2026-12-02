@@ -4,6 +4,7 @@ import { detectRuntimeProfile, extensionOf, mediaTypeFromExtension, stripMediaTy
 import {
   PreviewError,
   type ContentRef,
+  type PreviewPipelineSource,
   type PreviewSessionContext,
   type PreviewSessionItemInput,
   type ResolvedPreviewSource,
@@ -159,6 +160,39 @@ function accessError(error: unknown): PreviewError {
   }
 }
 
+/** Everything but the bytes: `contentUrl` reads the whole object, which waits until someone opens it. */
+async function describeMessageObject(source: ContentRef): Promise<PreviewPipelineSource> {
+  const value = valueOf(source)
+  if (value.uri) return resolveMessageObject(source)
+  const rootId = value.folderId ?? value.objId
+  if (!rootId) throw new PreviewError('INVALID_SOURCE', 'Invalid attachment reference')
+  const access = getObjectAccess()
+  if (!access) throw new PreviewError('NOT_FOUND', 'Attachments are not available here')
+  const info = await access.describe(rootId, value.context, value.innerPath).catch((error: unknown) => {
+    throw accessError(error)
+  })
+  if (!info.isFile) throw new PreviewError('UNSUPPORTED', 'This attachment is not a file')
+  const name = value.innerPath ? value.name : info.name ?? value.name
+  const hint = attachmentMediaType(info, name ?? '')
+  const { prepareSave } = access
+  const context = value.context
+  // Without one the Pipeline cannot reach it (`not-content`): the original stands in for a thumbnail.
+  const pipelineObjectId = isLocalObjectId(rootId) || !prepareSave || !context ? undefined : async () =>
+    (await prepareSave(rootId, context, value.innerPath).catch((error: unknown) => {
+      throw accessError(error)
+    })).objId
+  return {
+    originalSource: source,
+    sourceObjectId: value.objId,
+    inputObjectId: value.objId,
+    displayName: name,
+    size: info.size,
+    objectType: 'file',
+    mediaTypeHints: hint ? [hint] : [],
+    pipelineObjectId,
+  }
+}
+
 async function resolveMessageObject(source: ContentRef): Promise<ResolvedPreviewSource> {
   const value = valueOf(source)
   if (value.uri) {
@@ -172,35 +206,18 @@ async function resolveMessageObject(source: ContentRef): Promise<ResolvedPreview
       readRef: { kind: 'url', url: value.uri },
     }
   }
-  const rootId = value.folderId ?? value.objId
-  if (!rootId) throw new PreviewError('INVALID_SOURCE', 'Invalid attachment reference')
-  const access = getObjectAccess()
-  if (!access) throw new PreviewError('NOT_FOUND', 'Attachments are not available here')
-  const info = await access.describe(rootId, value.context, value.innerPath).catch((error: unknown) => {
+  const described = await describeMessageObject(source)
+  const rootId = (value.folderId ?? value.objId)!
+  const url = await getObjectAccess()!.contentUrl(rootId, value.context, value.innerPath).catch((error: unknown) => {
     throw accessError(error)
   })
-  if (!info.isFile) throw new PreviewError('UNSUPPORTED', 'This attachment is not a file')
-  const url = await access.contentUrl(rootId, value.context, value.innerPath).catch((error: unknown) => {
-    throw accessError(error)
-  })
-  const name = value.innerPath ? value.name : info.name ?? value.name
-  const hint = attachmentMediaType(info, name ?? '')
   return {
-    originalSource: source,
-    sourceObjectId: value.objId,
-    inputObjectId: value.objId,
-    displayName: name,
-    size: info.size,
-    objectType: 'file',
-    mediaTypeHints: hint ? [hint] : [],
+    ...described,
     readRef: { kind: 'url', url },
-    pipelineObjectId: async () => {
-      if (isLocalObjectId(rootId)) throw new PreviewError('UNSUPPORTED', 'The attachment has not been sent yet')
-      if (!access.prepareSave || !value.context) throw new PreviewError('UNSUPPORTED', 'Converted previews need a Zone account')
-      return (await access.prepareSave(rootId, value.context, value.innerPath).catch((error: unknown) => {
-        throw accessError(error)
-      })).objId
-    },
+    // The viewer says why it cannot convert this one.
+    pipelineObjectId: described.pipelineObjectId ?? (async () => {
+      throw new PreviewError('UNSUPPORTED', isLocalObjectId(rootId) ? 'The attachment has not been sent yet' : 'Converted previews need a Zone account')
+    }),
   }
 }
 
@@ -211,9 +228,10 @@ export function installMessageHubPreviewSources() {
   installed = true
   registerPreviewSourceResolver(MESSAGEHUB_FOLDER_SOURCE, {
     resolvePreviewSource: resolveMessageObject,
+    describePreviewSource: describeMessageObject,
     FolderView: lazy(() => import('./MessageFolderPreview').then(module => ({ default: module.MessageFolderPreview }))),
   })
-  registerPreviewSourceResolver(MESSAGEHUB_OBJECT_SOURCE, { resolvePreviewSource: resolveMessageObject })
+  registerPreviewSourceResolver(MESSAGEHUB_OBJECT_SOURCE, { resolvePreviewSource: resolveMessageObject, describePreviewSource: describeMessageObject })
 }
 
 const LIST_WINDOW = 100

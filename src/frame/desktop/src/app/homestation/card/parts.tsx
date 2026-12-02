@@ -24,13 +24,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { usePreviewInlineVideo } from '../../../components/preview/inlineVideo'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { audienceLabel, formatDuration, formatTimeAgo, restrictedLabel } from '../datamodel/format'
 import { actionText, GENERATION_TAGS, reasonLabel, statusLabel, tagLabel } from './labels'
 import type { CardView, EffectiveTag, EmbeddedView, FeedItemView, ReadingEntry, ResourceState, Verification } from '../datamodel/types'
-import { feedMuted, rememberPosition, setFeedMuted, useFeedMuted, useOriginalUrl, usePlaybackTurn, useReducedMotion } from '../feed/playback'
+import { feedMuted, rememberPosition, setFeedMuted, useFeedMuted, usePlaybackTurn, useReducedMotion } from '../feed/playback'
+import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
 import { tagDimension, tagsOf } from '../protocol/feed'
 import type { HomeStationStore } from '../store/types'
@@ -292,7 +294,9 @@ function videoRatio(item: FeedItemView) {
 /**
  * A video in the feed (F2): muted and inline, it plays when the feed player gives it the turn (the
  * middle of a phone screen, the pointer on desktop) and only with ready resources and motion allowed.
- * Opening it hands the position on to the detail page.
+ * What plays is the Pipeline's inline clip (≤720p), never the original: while the clip is prepared, or
+ * where there is none, the card shows its cover and plays nothing. Opening it hands the position on to
+ * the detail page, which plays the original.
  */
 export function VideoBlock({ item, resources, onOpen, fill = false }: { item: FeedItemView; resources: ResourceState; onOpen: () => void; fill?: boolean }) {
   const { t } = useI18n()
@@ -305,7 +309,10 @@ export function VideoBlock({ item, resources, onOpen, fill = false }: { item: Fe
   const [playing, setPlaying] = useState(false)
   const wraps = item.object.wraps
   const turn = usePlaybackTurn(boxRef, ready && !!wraps && !reduced)
-  const src = useOriginalUrl(wraps, item.wrappedFile, item.object.content?.title, turn)
+  const title = item.object.content?.title
+  const source = useMemo(() => (wraps ? fileSourceRef(wraps, item.wrappedFile, title) : null), [wraps, item.wrappedFile, title])
+  const clip = usePreviewInlineVideo(source, turn)
+  const src = clip.status === 'ready' ? clip.url : undefined
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
@@ -334,6 +341,7 @@ export function VideoBlock({ item, resources, onOpen, fill = false }: { item: Fe
       data-testid="hs-video-block"
       data-resources={resources}
       data-playing={playing ? 'true' : 'false'}
+      data-clip={clip.status}
     >
       {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: ready ? 1 : 0.5 }} /> : <span className="hs-cover-fallback is-video absolute inset-0" data-testid="hs-cover-placeholder" data-kind="video" />}
       {src ? (

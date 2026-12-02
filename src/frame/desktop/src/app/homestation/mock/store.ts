@@ -775,6 +775,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       }
     },
     connect: () => () => {},
+    refresh: () => Promise.resolve(),
     watchCard: () => () => {},
     peekStatus: () => 'ready' as const,
     peekCollector: () => db.collector,

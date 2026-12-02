@@ -1,15 +1,17 @@
 import { useCallback, useMemo, useRef, type CSSProperties } from 'react'
+import { usePreviewInlineVideo } from '../../../components/preview/inlineVideo'
 import type { PreviewSessionContext } from '../../../components/preview/types'
 import { useI18n } from '../../../i18n/provider'
 import type { ResolvedMedia } from '../datamodel/types'
-import { isAnimatedImage, useOriginalUrl, usePlaybackTurn, useReducedMotion } from '../feed/playback'
+import { isAnimatedImage, usePlaybackTurn, useReducedMotion } from '../feed/playback'
 import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
 import { useMediaViewer } from './mediaViewer'
 
 /**
  * A feed picture. GIF / animated WebP / APNG show the Pipeline's still until the feed player gives
- * them a turn, then the original (which animates), and the still again after (F2).
+ * them a turn, then their inline clip (an MP4, made from a GIF), and the still again after (F2). One
+ * without a clip stays still; the viewer shows the original.
  */
 export function FeedImage({ part, className, style, loading }: { part: ResolvedMedia; className?: string; style?: CSSProperties; loading?: 'lazy' | 'eager' }) {
   if (!isAnimatedImage(part.file, part.alt)) return <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} />
@@ -20,11 +22,13 @@ function AnimatedImage({ part, className, style, loading }: { part: ResolvedMedi
   const ref = useRef<HTMLSpanElement>(null)
   const reduced = useReducedMotion()
   const turn = usePlaybackTurn(ref, !reduced)
-  const original = useOriginalUrl(part.object, part.file, part.alt, turn)
+  const source = useMemo(() => fileSourceRef(part.object, part.file, part.alt), [part.object, part.file, part.alt])
+  const clip = usePreviewInlineVideo(source, turn)
+  const playing = turn && clip.status === 'ready'
   return (
-    <span ref={ref} className="relative block h-full w-full" data-testid="hs-animated" data-playing={turn && original ? 'true' : 'false'}>
+    <span ref={ref} className="relative block h-full w-full" data-testid="hs-animated" data-playing={playing ? 'true' : 'false'} data-clip={clip.status}>
       <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} still />
-      {turn && original ? <img src={original} alt="" aria-hidden="true" className={className} style={{ ...style, position: 'absolute', inset: 0 }} data-thumb="original" /> : null}
+      {playing ? <video src={clip.url} muted loop playsInline autoPlay aria-hidden="true" className={className} style={{ ...style, position: 'absolute', inset: 0 }} data-thumb="inline" /> : null}
     </span>
   )
 }

@@ -138,6 +138,14 @@ fn only_tools(names: &[&str]) -> tempfile::TempDir {
     dir
 }
 
+/// Writes `name` into alice's photo folder with ffmpeg (`args` before the output).
+fn generate(srv: &Server, name: &str, args: &[&str]) -> String {
+    let out = srv._tmp.path().join("exports/home/alice/照片 2026").join(name);
+    let made = std::process::Command::new(tool("ffmpeg").unwrap()).args(["-nostdin", "-v", "error", "-y"]).args(args).arg(&out).status().unwrap();
+    assert!(made.success(), "ffmpeg could not make {name}");
+    format!("{DIR}/{name}")
+}
+
 /// Page objects of a PDF (`/Type/Page`, not `/Type/Pages`).
 fn pdf_pages(pdf: &[u8]) -> usize {
     pdf.windows(11).filter(|w| w.starts_with(b"/Type/Page") && w[10] != b's').count()
@@ -315,6 +323,9 @@ async fn heic_portrait_grid_becomes_an_upright_jpeg_and_is_reused() {
     assert_ne!(thumb["work_key"], done["work_key"]);
     let probed = probe_bytes(&alice.fetch(thumb["result"]["read_url"].as_str().unwrap()).await);
     assert_eq!((probed["streams"][0]["width"].as_u64(), probed["streams"][0]["height"].as_u64()), (Some(480), Some(640)));
+    let small = alice.converted(alice.repr_at(&path, json!({"purpose": "thumbnail", "max_edge": 200})).await).await;
+    assert_ne!(small["work_key"], thumb["work_key"]);
+    assert_eq!(dimensions(&alice.fetch(small["result"]["read_url"].as_str().unwrap()).await), (240, 320));
 }
 
 #[tokio::test]
@@ -601,7 +612,12 @@ async fn missing_soffice_keeps_the_ffmpeg_profiles() {
         return;
     }
     assert!(alice.hello["features"].as_array().unwrap().iter().any(|f| f == "repr"));
-    assert_eq!(repr["profiles"], json!(["preview-image", "preview-video", "preview-audio", "thumbnail"]));
+    let mut profiles = vec!["preview-image", "preview-video", "preview-audio", "thumbnail"];
+    if repr["h264_encoder"] == true {
+        profiles.push("inline-video");
+    }
+    assert_eq!(repr["profiles"], json!(profiles));
+    assert_eq!(repr["thumbnail_edges"], json!([320, 640, 1280, 2048]));
     assert_eq!(repr["available"], true);
     let heic = alice.converted(alice.repr_at(&format!("{DIR}/landscape_grid.heic"), json!({"purpose": "thumbnail"})).await).await;
     assert_eq!(heic["state"], "completed", "{heic}");
@@ -761,6 +777,10 @@ async fn pdfs_and_documents_have_thumbnails() {
     assert_eq!((&thumb["result"]["media_type"], &thumb["result"]["plan"]), (&json!("image/jpeg"), &json!("pdf-page")));
     let (w, h) = dimensions(&alice.fetch(thumb["result"]["read_url"].as_str().unwrap()).await);
     assert_eq!(w.max(h), 640, "{w}x{h}");
+    let large = alice.converted(alice.repr_at(&pdf, json!({"purpose": "thumbnail", "max_edge": 1100})).await).await;
+    assert_ne!(large["work_key"], thumb["work_key"]);
+    let (w, h) = dimensions(&alice.fetch(large["result"]["read_url"].as_str().unwrap()).await);
+    assert_eq!(w.max(h), 1280, "pdftoppm scales the page to the edge: {w}x{h}");
 
     let locked = alice.converted(alice.repr_at(&format!("{DIR}/locked.pdf"), json!({"purpose": "thumbnail"})).await).await;
     assert_eq!((&locked["state"], &locked["reason"]), (&json!("unsupported"), &json!("no-renderer")), "{locked}");
@@ -795,6 +815,123 @@ async fn pdfs_and_documents_have_thumbnails() {
     assert_eq!(thumb["result"]["plan"], "pdf-page");
     let (w, h) = dimensions(&alice.fetch(thumb["result"]["read_url"].as_str().unwrap()).await);
     assert_eq!(w.max(h), 640, "{w}x{h}");
+    let small = alice.converted(alice.repr_at(&docx, json!({"purpose": "thumbnail", "max_edge": 320})).await).await;
+    assert_eq!((&small["state"], &small["result"]["plan"]), (&json!("completed"), &json!("pdf-page")), "{small}");
+    let (w, h) = dimensions(&alice.fetch(small["result"]["read_url"].as_str().unwrap()).await);
+    assert_eq!(w.max(h), 320, "{w}x{h}");
+}
+
+#[tokio::test]
+async fn thumbnails_come_in_four_edges() {
+    if !tools_present() {
+        return;
+    }
+    let srv = start(None).await;
+    let path = generate(&srv, "large.jpg", &["-f", "lavfi", "-i", "testsrc=size=3000x2000", "-frames:v", "1"]);
+    let alice = srv.client("alice").await;
+    assert_eq!(alice.hello["repr"]["thumbnail_edges"], json!([320, 640, 1280, 2048]), "{}", alice.hello["repr"]);
+    let mut keys = Vec::new();
+    for (args, edge) in [
+        (json!({"purpose": "thumbnail", "max_edge": 1000}), 1280),
+        (json!({"purpose": "thumbnail", "max_edge": 96}), 320),
+        (json!({"purpose": "thumbnail"}), 640),
+        (json!({"purpose": "thumbnail", "max_edge": 5000}), 2048),
+    ] {
+        let done = alice.converted(alice.repr_at(&path, args.clone()).await).await;
+        assert_eq!(done["state"], "completed", "{args}: {done}");
+        let (w, h) = dimensions(&alice.fetch(done["result"]["read_url"].as_str().unwrap()).await);
+        assert_eq!(w.max(h), edge, "{args}: {w}x{h}");
+        assert_eq!((done["result"]["width"].as_u64(), done["result"]["height"].as_u64()), (Some(w), Some(h)), "{args}");
+        keys.push(done["work_key"].as_str().unwrap().to_string());
+    }
+    assert_eq!(keys.iter().collect::<std::collections::HashSet<_>>().len(), 4, "one work per edge: {keys:?}");
+    let same_step = alice.repr_at(&path, json!({"purpose": "thumbnail", "max_edge": 1280})).await;
+    assert_eq!((&same_step["result"]["state"], same_step["result"]["work_key"].as_str()), (&json!("completed"), Some(keys[0].as_str())), "1000 and 1280 are one step: {same_step}");
+    let default_step = alice.repr_at(&path, json!({"purpose": "thumbnail", "max_edge": 640})).await;
+    assert_eq!(default_step["result"]["work_key"].as_str(), Some(keys[2].as_str()), "an explicit 640 is the default work");
+
+    for args in [json!({"purpose": "preview", "max_edge": 640}), json!({"max_edge": 640}), json!({"purpose": "inline", "max_edge": 640}), json!({"purpose": "thumbnail", "max_edge": 0}), json!({"purpose": "thumbnail", "max_edge": -1})] {
+        let r = alice.repr_at(&path, args.clone()).await;
+        assert_eq!(r["error"]["code"], "INVALID_ARGUMENT", "{args}: {r}");
+    }
+}
+
+#[tokio::test]
+async fn inline_videos_are_small_mp4s() {
+    if !tools_present() {
+        return;
+    }
+    let srv = start(None).await;
+    let big = generate(&srv, "big.mp4", &[
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+        "-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+    ]);
+    let gif = generate(&srv, "moving.gif", &["-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "2"]);
+    let one = generate(&srv, "still.gif", &["-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1"]);
+    let jpeg = generate(&srv, "still.jpg", &["-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1"]);
+    let alice = srv.client("alice").await;
+    let repr = &alice.hello["repr"];
+    if repr["h264_encoder"] != true {
+        eprintln!("skipped: ffmpeg has no libx264");
+        return;
+    }
+    assert!(repr["profiles"].as_array().unwrap().iter().any(|p| p == "inline-video"), "{repr}");
+    let stream = |v: &Value, kind: &str| v["streams"].as_array().unwrap().iter().find(|s| s["codec_type"] == kind).cloned();
+    let fps = |s: &Value| {
+        let (n, d) = s["avg_frame_rate"].as_str().unwrap().split_once('/').unwrap();
+        n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()
+    };
+    let inline = json!({"purpose": "inline", "runtime": {"accept": ["image", "video"], "video_codecs": {"h264": true, "hevc": true}}});
+
+    // 1080p60 with sound: encoded down to 720p30, H.264 Main + AAC stereo, moov first.
+    let done = alice.converted(alice.repr_at(&big, inline.clone()).await).await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let result = &done["result"];
+    assert_eq!((&result["media_type"], &result["result_type"], &result["plan"]), (&json!("video/mp4"), &json!("video"), &json!("transcode")), "{result}");
+    assert_eq!((result["width"].as_u64(), result["height"].as_u64()), (Some(1280), Some(720)), "{result}");
+    let mp4 = alice.fetch(result["read_url"].as_str().unwrap()).await;
+    let probed = probe_bytes(&mp4);
+    let v = stream(&probed, "video").unwrap();
+    assert_eq!((&v["codec_name"], &v["profile"], &v["pix_fmt"]), (&json!("h264"), &json!("Main"), &json!("yuv420p")), "{v}");
+    assert!(v["width"].as_u64().unwrap() <= 1280 && v["height"].as_u64().unwrap() <= 720, "{v}");
+    assert!(fps(&v) <= 30.0, "{v}");
+    let a = stream(&probed, "audio").expect("the sound is kept");
+    assert_eq!((&a["codec_name"], &a["channels"]), (&json!("aac"), &json!(2)), "{a}");
+    assert!(probed["format"]["format_name"].as_str().unwrap().contains("mp4"));
+    let at = |tag: &[u8]| mp4.windows(4).position(|w| w == tag).unwrap();
+    assert!(at(b"moov") < at(b"mdat"), "+faststart");
+    let viewer = alice.converted(alice.repr_at(&big, json!({"runtime": {"video_codecs": {"h264": true, "hevc": true}}})).await).await;
+    assert_eq!(viewer["result"]["plan"], "remux", "{viewer}");
+    assert_ne!(viewer["work_key"], done["work_key"], "the viewer's rendition is another work");
+
+    // The video's frame honours the edge too.
+    let frame = alice.converted(alice.repr_at(&big, json!({"purpose": "thumbnail", "max_edge": 1280})).await).await;
+    assert_eq!(dimensions(&alice.fetch(frame["result"]["read_url"].as_str().unwrap()).await), (1280, 720), "{frame}");
+
+    // A small H.264 clip within the limits is copied as it is.
+    let small = alice.converted(alice.repr_at(&format!("{DIR}/h264_aac.mov"), inline.clone()).await).await;
+    assert_eq!((&small["state"], &small["result"]["plan"]), (&json!("completed"), &json!("remux")), "{small}");
+    let probed = probe_bytes(&alice.fetch(small["result"]["read_url"].as_str().unwrap()).await);
+    assert_eq!((stream(&probed, "video").unwrap()["codec_name"].as_str(), stream(&probed, "audio").unwrap()["codec_name"].as_str()), (Some("h264"), Some("aac")));
+    assert_eq!((stream(&probed, "video").unwrap()["width"].as_u64(), stream(&probed, "video").unwrap()["height"].as_u64()), (Some(320), Some(180)));
+
+    // An animated GIF: a silent MP4 of its frames.
+    let moving = alice.converted(alice.repr_at(&gif, inline.clone()).await).await;
+    assert_eq!((&moving["state"], &moving["result"]["plan"], &moving["result"]["media_type"]), (&json!("completed"), &json!("transcode"), &json!("video/mp4")), "{moving}");
+    let probed = probe_bytes(&alice.fetch(moving["result"]["read_url"].as_str().unwrap()).await);
+    let v = stream(&probed, "video").unwrap();
+    assert_eq!((&v["codec_name"], v["width"].as_u64(), v["height"].as_u64()), (&json!("h264"), Some(320), Some(240)), "{v}");
+    assert!(stream(&probed, "audio").is_none(), "{probed}");
+    let duration: f64 = probed["format"]["duration"].as_str().unwrap().parse().unwrap();
+    assert!((duration - 2.0).abs() < 0.3, "{duration}");
+
+    // Nothing that moves: a one-frame GIF (told by ffprobe), a JPEG, sound alone (in an audio file or a video container).
+    for path in [one, jpeg, format!("{DIR}/tone.aiff"), format!("{DIR}/tone.wma")] {
+        let r = alice.converted(alice.repr_at(&path, inline.clone()).await).await;
+        assert_eq!((&r["state"], &r["reason"]), (&json!("unsupported"), &json!("no-renderer")), "{path}: {r}");
+    }
+    let no_video = alice.repr_at(&gif, json!({"purpose": "inline", "runtime": {"accept": ["image"]}})).await;
+    assert_eq!(no_video["result"]["reason"], "no-renderer", "{no_video}");
 }
 
 #[tokio::test]

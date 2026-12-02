@@ -2,6 +2,11 @@
 //! viewer's Runtime cannot show directly (Preview PRD §23.6–23.7; preview
 //! iPhone media TODO D1–D10).
 //!
+//! - Purposes, shared by every App and by the cache (preview renditions TODO
+//!   §2): `preview` for a viewer; `thumbnail` a JPEG whose long edge is one of
+//!   320 / 640 / 1280 / 2048 (`max_edge` picks, 640 without); `inline` the
+//!   `inline-video` MP4 (≤ 720p, ≤ 30 fps, ~1.5 Mbps) of a video or an animated
+//!   GIF, for what autoplays in a feed, a canvas or a bubble.
 //! - Converters: ffmpeg / ffprobe (media), LibreOffice `soffice` (documents →
 //!   PDF, legacy spreadsheets → xlsx), ImageMagick (RAW and other stills),
 //!   poppler (PDF thumbnails) and pandoc (markup → HTML), spawned in-process,
@@ -48,9 +53,17 @@ use tokio::io::AsyncReadExt;
 pub const FEATURE: &str = "repr";
 pub const PIPELINE_ID: &str = "nfs.preview";
 pub const PIPELINE_VERSION: u32 = 1;
-pub const PROFILES: &[Profile] =
-    &[Profile::PreviewImage, Profile::PreviewVideo, Profile::PreviewAudio, Profile::Thumbnail, Profile::PreviewDocument, Profile::PreviewSheet, Profile::PreviewHtml];
-/// A deterministic "no thumbnail" is not asked again until the record expires.
+pub const PROFILES: &[Profile] = &[
+    Profile::PreviewImage,
+    Profile::PreviewVideo,
+    Profile::PreviewAudio,
+    Profile::Thumbnail,
+    Profile::InlineVideo,
+    Profile::PreviewDocument,
+    Profile::PreviewSheet,
+    Profile::PreviewHtml,
+];
+/// A deterministic "no thumbnail" / "nothing to play" is not asked again until the record expires.
 const NO_THUMBNAIL_TTL_MS: i64 = IDLE_EXPIRY_MS;
 pub const NEGATIVE_TTL_MS: i64 = 10 * 60 * 1000;
 pub const IDLE_EXPIRY_MS: i64 = 30 * 24 * 3600 * 1000;
@@ -310,6 +323,8 @@ pub struct Plan {
     pub kind: Kind,
     pub profile: Profile,
     pub hevc_playable: bool,
+    /// A thumbnail's long edge (`convert::THUMBNAIL_EDGES`); other profiles ignore it.
+    pub edge: u32,
     /// The source's file name (a page title, never a path).
     pub name: Option<String>,
     /// A document's thumbnail taken from its cached `preview-document` PDF (that result's ObjId).
@@ -318,13 +333,18 @@ pub struct Plan {
 
 impl Plan {
     pub fn params(&self) -> Value {
+        let mut params = json!({"profile": self.profile.as_str()});
         if self.profile == Profile::PreviewVideo {
-            json!({"profile": self.profile.as_str(), "hevc": self.hevc_playable})
-        } else if self.preview_pdf.is_some() {
-            json!({"profile": self.profile.as_str(), "via": "preview-document"})
-        } else {
-            json!({"profile": self.profile.as_str()})
+            params["hevc"] = json!(self.hevc_playable);
         }
+        // 640 was the only edge before the ladder: its params name none, so those results stay cached.
+        if self.profile == Profile::Thumbnail && self.edge != convert::THUMBNAIL_EDGE {
+            params["edge"] = json!(self.edge);
+        }
+        if self.preview_pdf.is_some() {
+            params["via"] = json!("preview-document");
+        }
+        params
     }
 }
 
@@ -448,7 +468,7 @@ async fn run_attempt(state: SharedState, converter: tools::Converter, rec: Recor
         }
         Err(e) => {
             log::warn!("preview {key} ({}) failed after {:?}: {} {}", plan.profile.as_str(), started.elapsed(), e.code, e.message);
-            let until = now_ms() + if e.code == convert::NO_THUMBNAIL { NO_THUMBNAIL_TTL_MS } else { NEGATIVE_TTL_MS };
+            let until = now_ms() + if convert::no_rendition(e.code) { NO_THUMBNAIL_TTL_MS } else { NEGATIVE_TTL_MS };
             let error = json!({"code": e.code, "message": e.message, "retryable": e.retryable, "retry_after": until});
             finish_record(&state.db, key, &rec.attempt_id, "failed", None, Some(&error), Some(until))
         }
@@ -564,13 +584,14 @@ async fn media_output(state: &SharedState, tools: &tools::Toolchain, rec: &Recor
     } else {
         None
     };
-    let info = convert::ffprobe(tools, &input).await?;
+    // A GIF asked to play: whether it has more than one frame.
+    let info = convert::ffprobe(tools, &input, plan.profile == Profile::InlineVideo && plan.kind == Kind::Image).await?;
     let key = rec.work_key.clone();
     let mgr_state = state.clone();
     let progress: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |p| {
         mgr_state.preview.progress.lock().unwrap().insert(key.clone(), p);
     });
-    let job = Job { tools, input: &input, dir, kind: plan.kind, profile: plan.profile, hevc_playable: plan.hevc_playable, heif, progress };
+    let job = Job { tools, input: &input, dir, kind: plan.kind, profile: plan.profile, hevc_playable: plan.hevc_playable, edge: plan.edge, heif, progress };
     let (mut args, output) = convert::plan(&job, &info)?;
     let seeks = plan.kind == Kind::Video && plan.profile == Profile::Thumbnail;
     match convert::run(&job, &info, args.clone(), &output).await {
@@ -616,7 +637,9 @@ async fn document_output(state: &SharedState, soffice: &tools::Tool, rec: &Recor
     output
 }
 
-/// A document's own thumbnail, shrunk to the thumbnail size when a scaler is there.
+/// A document's own thumbnail, shrunk to the asked edge when a scaler is there.
+/// It is taken as it is otherwise: one smaller than the edge is neither enlarged
+/// nor replaced by a rendered page (that needs the cached preview PDF).
 async fn embedded_output(state: &SharedState, scaler: &Option<tools::Scaler>, rec: &Record, plan: &Plan, dir: &Path) -> Result<Output, ConvertError> {
     let input = local_input(state, &plan.input, dir, "input").await?;
     let out_dir = dir.to_path_buf();
@@ -630,7 +653,7 @@ async fn embedded_output(state: &SharedState, scaler: &Option<tools::Scaler>, re
         }
         Some(tools::Scaler::Magick(magick)) => {
             let coder = if picture.extension().is_some_and(|e| e == "png") { "png" } else { "jpeg" };
-            convert::raster(magick, coder, &picture, dir, convert::THUMBNAIL_MAX_EDGE).await?
+            convert::raster(magick, coder, &picture, dir, plan.edge).await?
         }
         None => {
             let png = picture.extension().is_some_and(|e| e == "png");
@@ -649,7 +672,7 @@ async fn attempt(state: &SharedState, converter: &tools::Converter, rec: &Record
         (tools::Converter::Soffice(soffice), _) => document_output(state, soffice, rec, plan, dir).await?,
         (tools::Converter::Magick(magick), Kind::Raster(coder)) => {
             let input = local_input(state, &plan.input, dir, "input").await?;
-            let max = if plan.profile == Profile::Thumbnail { convert::THUMBNAIL_MAX_EDGE } else { convert::IMAGE_MAX_EDGE };
+            let max = if plan.profile == Profile::Thumbnail { plan.edge } else { convert::IMAGE_MAX_EDGE };
             convert::raster(magick, coder, &input, dir, max).await?
         }
         (tools::Converter::Pandoc(pandoc), Kind::Markup(reader)) => {
@@ -659,7 +682,7 @@ async fn attempt(state: &SharedState, converter: &tools::Converter, rec: &Record
         (tools::Converter::Pdftoppm(pdf), _) => {
             let source = plan.preview_pdf.clone().map(Input::Object).unwrap_or_else(|| plan.input.clone());
             let input = local_input(state, &source, dir, "input.pdf").await?;
-            convert::pdf_thumbnail(pdf, &input, dir).await?
+            convert::pdf_thumbnail(pdf, &input, dir, plan.edge).await?
         }
         (tools::Converter::Embedded(scaler), _) => embedded_output(state, scaler, rec, plan, dir).await?,
         _ => return Err(ConvertError::new("CONTENT_UNSUPPORTED", format!("no {} conversion for this content", plan.profile.as_str()))),
@@ -834,8 +857,27 @@ mod tests {
         assert_ne!(a, work_key("sha256:ab", "nfs.preview/1@ffmpeg-7.1", &json!({"profile": "preview-image"})));
         assert_ne!(a, work_key("sha256:aa", "nfs.preview/1@ffmpeg-7.2", &json!({"profile": "preview-image"})));
         assert_ne!(a, work_key("sha256:aa", "nfs.preview/1@ffmpeg-7.1", &json!({"profile": "thumbnail"})));
-        let video = |hevc| Plan { input: Input::Path("/x".into()), input_obj_id: "x".into(), kind: Kind::Video, profile: Profile::PreviewVideo, hevc_playable: hevc, name: None, preview_pdf: None };
+        let plan = |kind, profile, hevc, edge, preview_pdf| Plan { input: Input::Path("/x".into()), input_obj_id: "x".into(), kind, profile, hevc_playable: hevc, edge, name: None, preview_pdf };
+        let video = |hevc| plan(Kind::Video, Profile::PreviewVideo, hevc, convert::THUMBNAIL_EDGE, None);
         assert_ne!(video(true).params(), video(false).params());
+        assert_eq!(video(true).params().to_string(), r#"{"hevc":true,"profile":"preview-video"}"#);
+
+        // Thumbnails: 640 keeps the params it had before the ladder; the other edges are works of their own.
+        let pdf = ObjId::new(&format!("sha256:{}", "ab".repeat(32))).unwrap();
+        let thumb = |edge, pdf: Option<ObjId>| plan(Kind::Document("docx"), Profile::Thumbnail, false, edge, pdf).params();
+        assert_eq!(thumb(640, None).to_string(), r#"{"profile":"thumbnail"}"#);
+        assert_eq!(thumb(640, Some(pdf.clone())).to_string(), r#"{"profile":"thumbnail","via":"preview-document"}"#);
+        assert_eq!(thumb(1280, None), json!({"profile": "thumbnail", "edge": 1280}));
+        assert_eq!(thumb(320, Some(pdf)), json!({"profile": "thumbnail", "edge": 320, "via": "preview-document"}));
+        let keys: HashSet<String> = convert::THUMBNAIL_EDGES.iter().map(|e| work_key("sha256:aa", "nfs.preview/1@ffmpeg-7.1", &thumb(*e, None))).collect();
+        assert_eq!(keys.len(), convert::THUMBNAIL_EDGES.len());
+        assert_eq!(work_key("sha256:aa", "c", &thumb(640, None)), work_key("sha256:aa", "c", &json!({"profile": "thumbnail"})));
+        assert_eq!(plan(Kind::Image, Profile::PreviewImage, false, 1280, None).params(), json!({"profile": "preview-image"}), "only a thumbnail names its edge");
+
+        // Inline video: one rendition, whatever the Runtime decodes.
+        let inline = |kind, hevc| plan(kind, Profile::InlineVideo, hevc, convert::THUMBNAIL_EDGE, None).params();
+        assert_eq!(inline(Kind::Video, true).to_string(), r#"{"profile":"inline-video"}"#);
+        assert_eq!(inline(Kind::Video, true), inline(Kind::Image, false));
         let soffice = tools::Converter::Soffice(tools::Tool::new("soffice".into(), "25.2.3.2".into()));
         assert_eq!(converter_id(&soffice), "nfs.preview/1@soffice-25.2.3.2");
     }

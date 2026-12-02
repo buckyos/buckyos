@@ -1,7 +1,11 @@
 import { localObject, onObjectCachesReset, type ObjectInfo } from '../history/objectAccess'
 import { attachmentKindOf, attachmentMediaType, isInlineImageType, type AttachmentKind, type MessageAttachment } from './source'
 
-export interface ReadyObjectState { phase: 'ready'; info: ObjectInfo; contentUrl?: string }
+/**
+ * `contentUrl`: the whole original, read (no Pipeline for it, a small one, another Zone's). `still`: the CSS-px box a
+ * Pipeline still was made for, which the bubble shows instead; the original is read only when it is opened.
+ */
+export interface ReadyObjectState { phase: 'ready'; info: ObjectInfo; contentUrl?: string; still?: { width: number; height: number } }
 
 // Resolved attachments by object id and label: a bubble that is re-mounted
 // (virtualized history) renders at its final size at once instead of going

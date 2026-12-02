@@ -3456,6 +3456,8 @@
   "homestation.state.errorBody": "HomeStation الخاص بك لم يرد في الوقت المناسب. لم يتغير شيء.",
   "homestation.state.errorTitle": "لم يتمكن من تحميل هذه الصفحة.",
   "homestation.state.loadMore": "تحميل المزيد",
+  "homestation.refresh.action": "البحث عن عناصر جديدة",
+  "homestation.refresh.checking": "جارٍ البحث عن عناصر جديدة",
   "homestation.state.loading": "جارٍ التحميل…",
   "homestation.state.loadingMore": "جاري تحميل المزيد...",
   "homestation.state.unknownPage": "صفحة غير معروفة",

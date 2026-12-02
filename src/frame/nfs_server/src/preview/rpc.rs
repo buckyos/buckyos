@@ -2,8 +2,11 @@
 //!
 //! `repr`: `at` (an NFSP path / ref) or `args.source` (`{bucket: {bucket_id,
 //! key, version?, access_token?}}` or `{obj_id}`) names the content; the
-//! caller must be able to read it. `args.purpose` is `preview | thumbnail`,
-//! `args.runtime` the Runtime's capability hints (`video_codecs.hevc` decides
+//! caller must be able to read it. `args.purpose` is `preview | thumbnail |
+//! inline`; `args.max_edge` (thumbnail only, else `invalid`) picks the long
+//! edge, the smallest of 320 / 640 / 1280 / 2048 not below it (2048 above, 640
+//! without); `inline` (`inline-video`) takes a video or a GIF, one that moves.
+//! `args.runtime` is the Runtime's capability hints (`video_codecs.hevc` decides
 //! remux over transcode), `retry` + `expected_attempt_id` the CAS of an
 //! explicit Retry. Planning failures answer `state: "unsupported"` with a
 //! `reason` (`no-pipeline` | `no-renderer` | `not-content`) and a `detail`;
@@ -11,12 +14,13 @@
 //! result is a PDF (`result_type: "document"`, accepted by a Runtime that
 //! accepts `pdf`), a legacy spreadsheet's an xlsx (`sheet`), markup's one
 //! self-contained HTML file (`html`). A thumbnail the content cannot give
-//! (no embedded picture, an encrypted PDF) is `unsupported`, too.
+//! (no embedded picture, an encrypted PDF) or an inline video it has nothing
+//! for (no picture, a GIF of one frame) is `unsupported`, too.
 //!
 //! `get_repr`: `args.work_key` of a work this principal ensured (within an
 //! hour); it never creates an attempt.
 
-use super::convert::Profile;
+use super::convert::{self, Profile};
 use super::media::Kind;
 use super::{tools, Input, Plan, Record};
 use crate::acl::{Actor, Level};
@@ -37,6 +41,9 @@ use serde_json::{json, Value};
 pub struct ReprArgs {
     #[serde(default)]
     pub purpose: Option<String>,
+    /// `thumbnail` only: the long edge wanted (a step of `convert::THUMBNAIL_EDGES` is made).
+    #[serde(default)]
+    pub max_edge: Option<u64>,
     #[serde(default)]
     pub source: Option<SourceArg>,
     #[serde(default)]
@@ -184,8 +191,12 @@ async fn resolve_source(state: &SharedState, actor: &Actor, env: &Envelope, args
     Ok(Ok((Input::Object(id), content.to_string(), None)))
 }
 
-fn profile_for(kind: Kind, purpose: &str) -> Result<Profile, Value> {
+/// `head` tells a GIF from other stills; ffprobe then counts its frames.
+fn profile_for(kind: Kind, purpose: &str, head: &[u8]) -> Result<Profile, Value> {
     match (purpose, kind) {
+        ("inline", Kind::Video) => Ok(Profile::InlineVideo),
+        ("inline", Kind::Image) if head.starts_with(b"GIF8") => Ok(Profile::InlineVideo),
+        ("inline", _) => Err(unsupported("no-renderer", "only a video or an animated GIF plays inline")),
         ("thumbnail", Kind::Audio) => Err(unsupported("no-renderer", "audio has no thumbnail")),
         ("thumbnail", Kind::Markup(reader)) if reader != "epub" => Err(unsupported("no-renderer", "markup has no thumbnail")),
         ("thumbnail", _) => Ok(Profile::Thumbnail),
@@ -203,7 +214,7 @@ fn profile_for(kind: Kind, purpose: &str) -> Result<Profile, Value> {
 fn renderer_of(profile: Profile) -> &'static str {
     match profile {
         Profile::PreviewImage | Profile::Thumbnail => "image",
-        Profile::PreviewVideo => "video",
+        Profile::PreviewVideo | Profile::InlineVideo => "video",
         Profile::PreviewAudio => "audio",
         Profile::PreviewDocument => "pdf",
         Profile::PreviewSheet => "sheet",
@@ -239,7 +250,7 @@ pub async fn wire(state: &SharedState, rec: &Record) -> NfsResult<Value> {
                 "plan": r["plan"],
             });
         }
-        _ if rec.error.as_ref().is_some_and(|e| e["code"] == super::convert::NO_THUMBNAIL) => {
+        _ if rec.error.as_ref().is_some_and(|e| e["code"].as_str().is_some_and(convert::no_rendition)) => {
             return Ok(unsupported("no-renderer", rec.error.as_ref().and_then(|e| e["message"].as_str()).unwrap_or_default()));
         }
         _ => out["error"] = rec.error.clone().unwrap_or_else(|| json!({"code": "PIPELINE_FAILED", "message": "the conversion failed", "retryable": true})),
@@ -250,9 +261,14 @@ pub async fn wire(state: &SharedState, rec: &Record) -> NfsResult<Value> {
 pub async fn op_repr(state: &SharedState, actor: &Actor, env: &Envelope, headers: &HeaderMap) -> NfsResult<Value> {
     let args: ReprArgs = serde_json::from_value(env.args.clone()).map_err(|e| invalid(format!("bad repr args: {e}")))?;
     let purpose = args.purpose.as_deref().unwrap_or("preview");
-    if !matches!(purpose, "preview" | "thumbnail") {
+    if !matches!(purpose, "preview" | "thumbnail" | "inline") {
         return Err(invalid(format!("unknown purpose '{purpose}'")));
     }
+    let edge = match args.max_edge {
+        Some(_) if purpose != "thumbnail" => return Err(invalid(format!("max_edge only goes with purpose 'thumbnail', not '{purpose}'"))),
+        Some(0) => return Err(invalid("max_edge must be a positive integer")),
+        max_edge => convert::thumbnail_edge(max_edge),
+    };
     if !crate::share::ShareMgr::store_configured(&state.config) {
         return Ok(unsupported("no-pipeline", "the named store is not configured"));
     }
@@ -272,7 +288,7 @@ pub async fn op_repr(state: &SharedState, actor: &Actor, env: &Envelope, headers
     let Some(kind) = super::media::sniff(&head, name.as_deref()) else {
         return Ok(unsupported("no-pipeline", "no converter for this content type"));
     };
-    let profile = match profile_for(kind, purpose) {
+    let profile = match profile_for(kind, purpose, &head) {
         Ok(profile) => profile,
         Err(planned) => return Ok(planned),
     };
@@ -304,7 +320,7 @@ pub async fn op_repr(state: &SharedState, actor: &Actor, env: &Envelope, headers
             return Ok(unsupported("no-renderer", format!("the Runtime does not accept {} results", renderer_of(profile))));
         }
     }
-    let plan = Plan { input, input_obj_id, kind, profile, hevc_playable: args.runtime.video_codecs.hevc, name, preview_pdf };
+    let plan = Plan { input, input_obj_id, kind, profile, hevc_playable: args.runtime.video_codecs.hevc, edge, name, preview_pdf };
     let rec = super::ensure(state, &converter, plan, args.retry, args.expected_attempt_id.as_deref()).await?;
     state.preview.authorize(&actor_key(actor), &rec.work_key);
     wire(state, &rec).await

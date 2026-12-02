@@ -1,7 +1,7 @@
 import { bucket, buckyos } from 'buckyos'
 import { httpStatusToError } from './io'
 import { extensionOf, mediaTypeFromExtension, stripMediaTypeParams } from './mediaTypes'
-import { PreviewError, type BucketObjectRef, type ContentRef, type ResolvedPreviewSource } from './types'
+import { PreviewError, type BucketObjectRef, type ContentRef, type PreviewPipelineSource, type ResolvedPreviewSource } from './types'
 
 export type BucketTarget = string | { bucketId: string; key: string }
 
@@ -46,7 +46,7 @@ function errorOf(error: unknown): PreviewError {
 }
 
 /** The bucket binding behind a resolved source: its own ref, or one a host resolver found for it. */
-export function bucketRefOf(resolved: ResolvedPreviewSource): BucketObjectRef | null {
+export function bucketRefOf(resolved: PreviewPipelineSource): BucketObjectRef | null {
   const own = asBucketObjectRef(resolved.originalSource)
   if (own) return own
   const handle = resolved.providerHandle as { kind?: unknown; url?: unknown } | undefined

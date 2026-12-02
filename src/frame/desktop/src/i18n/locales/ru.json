@@ -3456,6 +3456,8 @@
   "homestation.state.errorBody": "Твой HomeStation Не ответил вовремя, ничего не изменилось.",
   "homestation.state.errorTitle": "Невозможно загрузить этот вид отображения.",
   "homestation.state.loadMore": "Загрузить ещё",
+  "homestation.refresh.action": "Проверить новые записи",
+  "homestation.refresh.checking": "Проверка новых записей",
   "homestation.state.loading": "Загрузка…",
   "homestation.state.loadingMore": "Загрузка дополнительных данных…",
   "homestation.state.unknownPage": "Неизвестная страница",

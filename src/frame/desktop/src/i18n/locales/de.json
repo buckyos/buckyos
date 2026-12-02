@@ -3456,6 +3456,8 @@
   "homestation.state.errorBody": "Ihre HomeStation hat nicht rechtzeitig geantwortet. Es hat sich nichts geändert.",
   "homestation.state.errorTitle": "Diese Ansicht konnte nicht geladen werden.",
   "homestation.state.loadMore": "Mehr laden",
+  "homestation.refresh.action": "Nach neuen Einträgen suchen",
+  "homestation.refresh.checking": "Suche nach neuen Einträgen",
   "homestation.state.loading": "Wird geladen…",
   "homestation.state.loadingMore": "Mehr erfahren …",
   "homestation.state.unknownPage": "Unbekannte Seite",

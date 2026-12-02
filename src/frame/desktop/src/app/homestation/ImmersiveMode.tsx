@@ -92,7 +92,7 @@ function ImmersiveItem({ objId, subIndex, onSubCount, onClose }: { objId: string
           <ImmersiveVideo view={view} onClose={onClose} />
         ) : (
           <>
-            {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="max-h-full max-w-full object-contain opacity-[0.45]" /> : null}
+            {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} edge={640} className="max-h-full max-w-full object-contain opacity-[0.45]" /> : null}
             <div className="absolute inset-0 flex items-center justify-center">
               <ResourceOverlay state={ready ? 'unavailable' : resources} objId={item.objId} kind="video" />
             </div>

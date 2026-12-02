@@ -98,7 +98,7 @@ function VideoPlayer({ view }: { view: CardView }) {
         <ContentPreview source={fileSourceRef(item.object.wraps, item.wrappedFile, item.object.content?.title)} uiMode="auto" fitMode="contain" onReady={onReady} />
       ) : (
         <>
-          {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="absolute inset-0 h-full w-full object-cover opacity-50" /> : null}
+          {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} edge={640} className="absolute inset-0 h-full w-full object-cover opacity-50" /> : null}
           <div className="absolute inset-0 flex items-center justify-center">
             <ResourceOverlay state={ready ? 'unavailable' : resources} objId={item.objId} kind="video" />
           </div>

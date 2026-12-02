@@ -392,6 +392,19 @@ export const DIRECT_SIZE_BUDGET: Record<PreviewRendererType, number> = {
   diagram: 32 * 1024 * 1024,
 }
 
+/** The long edges `thumbnail` comes in (nfs_server's ladder, `hello.repr.thumbnail_edges`). */
+export const THUMBNAIL_EDGES = [320, 640, 1280, 2048]
+
+/**
+ * The ladder edge for a picture shown in `viewport` (CSS px × `dpr`): the smallest one at least 80% of it (at most
+ * 1.25× upscaling), the largest when none is.
+ */
+export function thumbnailEdge(viewport: { width: number; height: number; dpr: number }, edges: readonly number[] = THUMBNAIL_EDGES): number {
+  const ladder = [...edges].sort((a, b) => a - b)
+  const wanted = Math.max(viewport.width, viewport.height) * viewport.dpr * 0.8
+  return ladder.find((edge) => edge >= wanted) ?? ladder[ladder.length - 1] ?? THUMBNAIL_EDGES[THUMBNAIL_EDGES.length - 1]
+}
+
 /** Rows of one sheet the sheet renderer shows before a truncation notice. */
 export const SHEET_ROW_LIMIT = 5000
 

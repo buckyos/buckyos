@@ -6,7 +6,12 @@
 //! - `preview-video`: H.264 High ≤ 1080p yuv420p + AAC 128k MP4 `+faststart`,
 //!   rotation baked by ffmpeg's autorotate; a playable codec is only remuxed.
 //! - `preview-audio`: AAC in MP4 for a container with no picture.
-//! - `thumbnail`: JPEG, long edge ≤ 640 (a video's frame at min(1 s, 10 %)).
+//! - `thumbnail`: JPEG, long edge ≤ one of 320 / 640 / 1280 / 2048 (`max_edge`
+//!   picks, 640 without; a video's frame at min(1 s, 10 %)).
+//! - `inline-video`: H.264 Main ≤ 1280×720 (720×1280 portrait) ≤ 30 fps
+//!   yuv420p CRF 28 capped at 1.5 Mbps + AAC 96k stereo MP4 `+faststart`, for a
+//!   feed / canvas / bubble that autoplays; a video's or an animated GIF's (on
+//!   white, silent); H.264 already inside those limits is only remuxed.
 //! - `preview-document`: PDF by LibreOffice (Office import TODO §5.1, Q11).
 //! - `preview-sheet`: xlsx by LibreOffice, for the viewer's sheet renderer.
 //! - `preview-html`: one self-contained HTML file by `pandoc --sandbox`.
@@ -32,6 +37,7 @@ pub enum Profile {
     PreviewVideo,
     PreviewAudio,
     Thumbnail,
+    InlineVideo,
     PreviewDocument,
     PreviewSheet,
     PreviewHtml,
@@ -44,6 +50,7 @@ impl Profile {
             Profile::PreviewVideo => "preview-video",
             Profile::PreviewAudio => "preview-audio",
             Profile::Thumbnail => "thumbnail",
+            Profile::InlineVideo => "inline-video",
             Profile::PreviewDocument => "preview-document",
             Profile::PreviewSheet => "preview-sheet",
             Profile::PreviewHtml => "preview-html",
@@ -52,11 +59,23 @@ impl Profile {
 }
 
 pub const IMAGE_MAX_EDGE: u32 = 4096;
-pub const THUMBNAIL_MAX_EDGE: u32 = 640;
+/// The long edges a thumbnail comes in (`hello.repr.thumbnail_edges`).
+pub const THUMBNAIL_EDGES: [u32; 4] = [320, 640, 1280, 2048];
+/// Without `max_edge`; the only edge before the ladder, so its work keys name no edge.
+pub const THUMBNAIL_EDGE: u32 = 640;
 const VIDEO_LONG: u32 = 1920;
 const VIDEO_SHORT: u32 = 1080;
+const INLINE_LONG: u32 = 1280;
+const INLINE_SHORT: u32 = 720;
+const INLINE_FPS: &str = "30";
+/// A variable-rate phone clip averages a little above its nominal 30 fps.
+const INLINE_COPY_MAX_FPS: f64 = 30.5;
+/// H.264 inside the box is copied up to this rate (the encode caps at 1.5 Mbps).
+const INLINE_COPY_MAX_BPS: u64 = 2_000_000;
 const JPEG_QSCALE: &str = "3";
 const THUMBNAIL_QSCALE: &str = "5";
+/// The large thumbnails fill a bubble, a stage or a screen: a little finer.
+const LARGE_THUMBNAIL_QSCALE: &str = "4";
 pub const FIDELITY_HDR: &str = "HDR 已映射为 SDR";
 pub const FIDELITY_HDR_RAW: &str = "HDR 未能映射为 SDR（缺少 zscale/tonemap 滤镜），颜色可能失真";
 pub const FIDELITY_ALPHA: &str = "透明区域以白底显示";
@@ -70,7 +89,28 @@ pub const HTML_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const EMBEDDED_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// A deterministic "this content has no thumbnail": answered as `unsupported`, not as a failure.
 pub const NO_THUMBNAIL: &str = "NO_THUMBNAIL";
+/// Likewise for `inline-video`: no picture, or a GIF of one frame.
+pub const NO_INLINE: &str = "NO_INLINE";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/// The failures that mean "this content has no such result" (cached like a result, answered as `unsupported`).
+pub fn no_rendition(code: &str) -> bool {
+    code == NO_THUMBNAIL || code == NO_INLINE
+}
+
+/// The smallest edge not below `max_edge`, the largest above all; 640 without.
+pub fn thumbnail_edge(max_edge: Option<u64>) -> u32 {
+    let largest = THUMBNAIL_EDGES[THUMBNAIL_EDGES.len() - 1];
+    max_edge.map_or(THUMBNAIL_EDGE, |want| THUMBNAIL_EDGES.into_iter().find(|e| u64::from(*e) >= want).unwrap_or(largest))
+}
+
+fn thumbnail_qscale(edge: u32) -> &'static str {
+    if edge > THUMBNAIL_EDGE {
+        LARGE_THUMBNAIL_QSCALE
+    } else {
+        THUMBNAIL_QSCALE
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ConvertError {
@@ -105,6 +145,8 @@ pub struct Job<'a> {
     pub profile: Profile,
     /// The Runtime hinted it decodes HEVC (only remux, never transcode, then).
     pub hevc_playable: bool,
+    /// A thumbnail's long edge (`THUMBNAIL_EDGES`).
+    pub edge: u32,
     pub heif: Option<HeifInfo>,
     pub progress: Arc<dyn Fn(f64) + Send + Sync>,
 }
@@ -114,11 +156,24 @@ fn fit(max: u32, extra: &str) -> String {
     format!("scale=w='min({max},iw)':h='min({max},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2{extra}")
 }
 
-/// 1920×1080 for landscape, 1080×1920 for portrait (after autorotate).
-fn fit_video() -> String {
-    format!(
-        "scale=w='if(gte(iw,ih),min({VIDEO_LONG},iw),min({VIDEO_SHORT},iw))':h='if(gte(iw,ih),min({VIDEO_SHORT},ih),min({VIDEO_LONG},ih))':force_original_aspect_ratio=decrease:force_divisible_by=2"
-    )
+/// `long × short` for landscape, `short × long` for portrait (after autorotate), never upscaled, even dimensions.
+fn fit_video(long: u32, short: u32) -> String {
+    format!("scale=w='if(gte(iw,ih),min({long},iw),min({short},iw))':h='if(gte(iw,ih),min({short},ih),min({long},ih))':force_original_aspect_ratio=decrease:force_divisible_by=2")
+}
+
+/// The size `scale=w='min(bw,iw)':h='min(bh,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`
+/// gives `(iw, ih)`, rounded as ffmpeg does (`ff_scale_adjust_dimensions`: the other side to the nearest even, then both down to even).
+fn fit_size((iw, ih): (u32, u32), (bw, bh): (u32, u32)) -> (u32, u32) {
+    let (iw, ih) = (u64::from(iw.max(1)), u64::from(ih.max(1)));
+    let (w, h) = (iw.min(u64::from(bw)), ih.min(u64::from(bh)));
+    let nearest_even = |a: u64, b: u64, c: u64| (a * b + c) / (2 * c) * 2;
+    let (tmp_w, tmp_h) = (nearest_even(h, iw, ih), nearest_even(w, ih, iw));
+    ((tmp_w.min(w) / 2 * 2).max(2) as u32, (tmp_h.min(h) / 2 * 2).max(2) as u32)
+}
+
+/// The size `fit_video` gives a picture shown `(w, h)`.
+fn fitted_video((w, h): (u32, u32), long: u32, short: u32) -> (u32, u32) {
+    fit_size((w, h), if w >= h { (long, short) } else { (short, long) })
 }
 
 /// HDR → SDR BT.709; `input` names the source colour when frames carry none (HEIF tiles).
@@ -275,6 +330,73 @@ fn remuxable(v: &Stream, hevc_playable: bool) -> bool {
     }
 }
 
+/// H.264 a feed plays as it is: 8-bit 4:2:0 SDR inside the box, ≤ 30 fps, at a
+/// known bit rate (the stream's, else the container's) of ≤ ~2 Mbps.
+fn inline_copyable(v: &Stream, info: &MediaInfo) -> bool {
+    let (w, h) = v.display_size();
+    let box_ = if w >= h { (INLINE_LONG, INLINE_SHORT) } else { (INLINE_SHORT, INLINE_LONG) };
+    remuxable(v, false)
+        && !v.hdr()
+        && w > 0
+        && w <= box_.0
+        && h <= box_.1
+        && v.frame_rate.is_some_and(|f| f <= INLINE_COPY_MAX_FPS)
+        && v.bit_rate.or(info.bit_rate).is_some_and(|b| b <= INLINE_COPY_MAX_BPS)
+}
+
+/// `inline-video` of a video's stream `v`, or of an animated GIF (`job.kind == Image`): flattened on white, no sound.
+fn inline_plan(job: &Job, info: &MediaInfo, v: &Stream) -> Result<(Vec<OsString>, Output), ConvertError> {
+    let gif = job.kind == Kind::Image;
+    let audio = if gif { None } else { info.audio() };
+    let copy = !gif && inline_copyable(v, info);
+    let mut fidelity = Vec::new();
+    let mut args = Vec::new();
+    let mut chain = None;
+    if copy {
+        args.extend(os(&["-map", &format!("0:{}", v.index)]));
+    } else {
+        if !job.tools.libx264 {
+            return Err(ConvertError::new("CONVERTER_UNAVAILABLE", format!("{} needs the libx264 encoder to play inline, which this ffmpeg lacks", v.codec_name)));
+        }
+        let color = video_color(v, job.tools, &mut fidelity, "yuv420p", false);
+        let fitted = format!("{},{color}", fit_video(INLINE_LONG, INLINE_SHORT));
+        if gif && v.has_alpha() && v.width > 0 && v.height > 0 {
+            // The white plane leads (its rate is the output's), the GIF's frames go over it.
+            fidelity.push(FIDELITY_ALPHA);
+            let graph = format!("color=c=white:s={}x{}:r={INLINE_FPS}[bg];[bg][0:{}]overlay=shortest=1:format=auto,{fitted}[out]", v.width, v.height, v.index);
+            args.extend(os(&["-filter_complex", &graph, "-map", "[out]"]));
+        } else {
+            args.extend(os(&["-map", &format!("0:{}", v.index)]));
+            chain = Some(fitted);
+        }
+    }
+    if let Some(a) = audio {
+        args.extend(os(&["-map", &format!("0:{}", a.index)]));
+    }
+    args.extend(os(&["-sn", "-dn", "-map_metadata", "-1"]));
+    if let Some(chain) = chain {
+        args.extend(os(&["-vf", &chain]));
+    }
+    if copy {
+        args.extend(os(&["-c:v", "copy"]));
+    } else {
+        args.extend(os(&["-fpsmax", INLINE_FPS, "-c:v", "libx264", "-profile:v", "main", "-preset", "veryfast", "-crf", "28", "-maxrate", "1500k", "-bufsize", "3000k", "-pix_fmt", "yuv420p"]));
+        args.extend(os(&["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]));
+    }
+    match audio {
+        Some(a) if copy && a.codec_name == "aac" => args.extend(os(&["-c:a", "copy"])),
+        Some(_) => args.extend(os(&["-c:a", "aac", "-b:a", "96k", "-ac", "2"])),
+        None => args.extend(os(&["-an"])),
+    }
+    let out = job.dir.join("out.mp4");
+    args.extend(os(&["-movflags", "+faststart", "-max_muxing_queue_size", "1024", "-f", "mp4"]));
+    args.push(out.clone().into());
+    let shown = v.display_size();
+    let (width, height) = if copy { shown } else { fitted_video(shown, INLINE_LONG, INLINE_SHORT) };
+    let plan = if copy { "remux" } else { "transcode" };
+    Ok((args, Output { path: out, media_type: "video/mp4", result_type: "video", plan, width: Some(width), height: Some(height), duration: info.duration, fidelity }))
+}
+
 /// `(args after the input, output, plan)` for a profile.
 #[allow(clippy::type_complexity)]
 pub fn plan(job: &Job, info: &MediaInfo) -> Result<(Vec<OsString>, Output), ConvertError> {
@@ -287,23 +409,19 @@ pub fn plan(job: &Job, info: &MediaInfo) -> Result<(Vec<OsString>, Output), Conv
         args.push(out.clone().into());
         (args, Output { path: out, media_type: "image/jpeg", result_type: "image", plan, width: size.map(|s| s.0), height: size.map(|s| s.1), duration: None, fidelity })
     };
-    let fitted = |(w, h): (u32, u32), max: u32| -> (u32, u32) {
-        let scale = (max as f64 / w.max(h) as f64).min(1.0);
-        let even = |v: f64| ((v / 2.0).floor() as u32 * 2).max(2);
-        (even(w as f64 * scale), even(h as f64 * scale))
-    };
+    let fitted = |size: (u32, u32), max: u32| fit_size(size, (max, max));
     match (job.kind, job.profile) {
         (Kind::Heif, Profile::PreviewImage | Profile::Thumbnail) => {
             let heif = job.heif.as_ref().ok_or_else(|| ConvertError::new("CONTENT_UNSUPPORTED", "no HEIF primary image"))?;
-            let max = if job.profile == Profile::Thumbnail { THUMBNAIL_MAX_EDGE } else { IMAGE_MAX_EDGE };
+            let max = if job.profile == Profile::Thumbnail { job.edge } else { IMAGE_MAX_EDGE };
             let graph = heif_graph(info, heif, job.tools, max, &mut fidelity)?;
-            let q = if job.profile == Profile::Thumbnail { THUMBNAIL_QSCALE } else { JPEG_QSCALE };
+            let q = if job.profile == Profile::Thumbnail { thumbnail_qscale(job.edge) } else { JPEG_QSCALE };
             Ok(jpeg("out.jpg", q, graph, "heif-jpeg", fidelity, Some(fitted(heif.display_size(), max))))
         }
         (Kind::Image, Profile::PreviewImage | Profile::Thumbnail) => {
             let v = info.video().ok_or_else(|| ConvertError::new("CONTENT_UNSUPPORTED", "the image has no picture ffmpeg can decode"))?;
-            let max = if job.profile == Profile::Thumbnail { THUMBNAIL_MAX_EDGE } else { IMAGE_MAX_EDGE };
-            let q = if job.profile == Profile::Thumbnail { THUMBNAIL_QSCALE } else { JPEG_QSCALE };
+            let max = if job.profile == Profile::Thumbnail { job.edge } else { IMAGE_MAX_EDGE };
+            let q = if job.profile == Profile::Thumbnail { thumbnail_qscale(job.edge) } else { JPEG_QSCALE };
             let graph = image_graph(v, max, &mut fidelity);
             let size = (v.width > 0 && v.height > 0).then(|| fitted((v.width, v.height), max));
             Ok(jpeg("out.jpg", q, graph, "image-jpeg", fidelity, size))
@@ -312,8 +430,8 @@ pub fn plan(job: &Job, info: &MediaInfo) -> Result<(Vec<OsString>, Output), Conv
             let v = info.video().ok_or_else(|| ConvertError::new("CONTENT_UNSUPPORTED", "the video has no picture"))?;
             let at = info.duration.map(|d| (d * 0.1).min(1.0)).unwrap_or(0.0);
             let color = video_color(v, job.tools, &mut fidelity, "yuvj420p", true);
-            let graph = format!("[0:{}]{},{color}[out]", v.index, fit(THUMBNAIL_MAX_EDGE, ":out_range=pc"));
-            let (mut args, mut out) = jpeg("out.jpg", THUMBNAIL_QSCALE, graph, "video-frame", fidelity, None);
+            let graph = format!("[0:{}]{},{color}[out]", v.index, fit(job.edge, ":out_range=pc"));
+            let (mut args, mut out) = jpeg("out.jpg", thumbnail_qscale(job.edge), graph, "video-frame", fidelity, None);
             let mut seek = os(&["-ss", &format!("{at:.3}")]);
             seek.append(&mut args);
             out.duration = info.duration;
@@ -340,7 +458,7 @@ pub fn plan(job: &Job, info: &MediaInfo) -> Result<(Vec<OsString>, Output), Conv
                     return Err(ConvertError::new("CONVERTER_UNAVAILABLE", format!("{} video needs the libx264 encoder, which this ffmpeg lacks", v.codec_name)));
                 }
                 let color = video_color(v, job.tools, &mut fidelity, "yuv420p", false);
-                args.extend(os(&["-vf", &format!("{},{color}", fit_video())]));
+                args.extend(os(&["-vf", &format!("{},{color}", fit_video(VIDEO_LONG, VIDEO_SHORT))]));
                 args.extend(os(&["-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]));
                 args.extend(os(&["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]));
                 "transcode"
@@ -354,14 +472,17 @@ pub fn plan(job: &Job, info: &MediaInfo) -> Result<(Vec<OsString>, Output), Conv
             }
             args.extend(os(&["-movflags", "+faststart", "-max_muxing_queue_size", "1024", "-f", "mp4"]));
             args.push(out.clone().into());
-            let rotated = (v.rotation / 90) % 2 != 0;
-            let (w, h) = if rotated { (v.height, v.width) } else { (v.width, v.height) };
-            let size = if plan == "remux" { (w, h) } else {
-                let box_ = if w >= h { (VIDEO_LONG, VIDEO_SHORT) } else { (VIDEO_SHORT, VIDEO_LONG) };
-                let scale = (box_.0 as f64 / w.max(1) as f64).min(box_.1 as f64 / h.max(1) as f64).min(1.0);
-                (((w as f64 * scale) / 2.0).floor() as u32 * 2, ((h as f64 * scale) / 2.0).floor() as u32 * 2)
-            };
+            let size = if plan == "remux" { v.display_size() } else { fitted_video(v.display_size(), VIDEO_LONG, VIDEO_SHORT) };
             Ok((args, Output { path: out, media_type: "video/mp4", result_type: "video", plan, width: Some(size.0), height: Some(size.1), duration: info.duration, fidelity }))
+        }
+        (Kind::Video, Profile::InlineVideo) => {
+            let v = info.video().ok_or_else(|| ConvertError::new(NO_INLINE, "the media has no picture"))?;
+            inline_plan(job, info, v)
+        }
+        (Kind::Image, Profile::InlineVideo) => {
+            // ffprobe counted the packets: one per GIF frame.
+            let v = info.video().filter(|v| v.codec_name == "gif" && v.frames.is_some_and(|n| n > 1)).ok_or_else(|| ConvertError::new(NO_INLINE, "the image does not move"))?;
+            inline_plan(job, info, v)
         }
         (Kind::Audio, Profile::PreviewAudio) | (Kind::Video, Profile::PreviewAudio) => audio_plan(job, info),
         _ => Err(ConvertError::new("CONTENT_UNSUPPORTED", format!("no {} conversion for this content", job.profile.as_str()))),
@@ -415,12 +536,16 @@ fn command(path: &Path) -> tokio::process::Command {
     cmd
 }
 
-/// `ffprobe` JSON of the input (stream groups when ffprobe ≥ 7.1 knows them).
-pub async fn ffprobe(tools: &Toolchain, input: &Path) -> Result<MediaInfo, ConvertError> {
+/// `ffprobe` JSON of the input (stream groups when ffprobe ≥ 7.1 knows them);
+/// `count` reads every packet to count them (a GIF's frames: cheap for a GIF only).
+pub async fn ffprobe(tools: &Toolchain, input: &Path, count: bool) -> Result<MediaInfo, ConvertError> {
     let mut cmd = command(&tools.ffprobe.path);
     cmd.args(["-hide_banner", "-v", "error", "-print_format", "json", "-show_format", "-show_streams"]);
     if tools.heif {
         cmd.arg("-show_stream_groups");
+    }
+    if count {
+        cmd.arg("-count_packets");
     }
     cmd.arg("-i").arg(input);
     let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
@@ -687,8 +812,8 @@ pub async fn markup(pandoc: &Tool, reader: &str, input: &Path, dir: &Path, title
     Ok(Output { path, media_type: "text/html; charset=utf-8", result_type: "html", plan: "pandoc-html", width: None, height: None, duration: None, fidelity: vec![FIDELITY_HTML] })
 }
 
-/// A PDF's first page as a JPEG, long edge `THUMBNAIL_MAX_EDGE`.
-pub async fn pdf_thumbnail(tools: &PdfTools, input: &Path, dir: &Path) -> Result<Output, ConvertError> {
+/// A PDF's first page as a JPEG, long edge `edge`.
+pub async fn pdf_thumbnail(tools: &PdfTools, input: &Path, dir: &Path, edge: u32) -> Result<Output, ConvertError> {
     let mut info = command(&tools.pdfinfo.path);
     info.arg(input);
     let info = output_within(info, "pdfinfo", Duration::from_secs(60)).await?;
@@ -698,7 +823,7 @@ pub async fn pdf_thumbnail(tools: &PdfTools, input: &Path, dir: &Path) -> Result
         return Err(ConvertError::new(code, if code == NO_THUMBNAIL { "the PDF is password protected".to_string() } else { format!("pdfinfo cannot read the PDF: {err}") }));
     }
     let mut cmd = command(&tools.pdftoppm.path);
-    cmd.args(["-f", "1", "-l", "1", "-scale-to", &THUMBNAIL_MAX_EDGE.to_string(), "-jpeg", "-singlefile"]).arg(input).arg(dir.join("out"));
+    cmd.args(["-f", "1", "-l", "1", "-scale-to", &edge.to_string(), "-jpeg", "-singlefile"]).arg(input).arg(dir.join("out"));
     let out = output_within(cmd, "pdftoppm", Duration::from_secs(60)).await?;
     let path = dir.join("out.jpg");
     if !out.status.success() || !non_empty(&path).await {
@@ -820,6 +945,154 @@ mod tests {
         let graph = heif_graph(&info, &heif, &tools(), 640, &mut fidelity).unwrap();
         assert!(graph.contains("zscale=tin=smpte2084:pin=2020:min=2020_ncl:rin=limited:t=linear"), "{graph}");
         assert_eq!(fidelity, vec![FIDELITY_HDR]);
+    }
+
+    #[test]
+    fn fitted_sizes_are_what_ffmpeg_makes() {
+        // Measured with ffmpeg 7.1 (`fit`, `force_divisible_by=2`).
+        for (size, max, made) in [
+            ((3000, 2000), 320, (320, 214)),
+            ((3000, 2000), 640, (640, 426)),
+            ((3000, 2000), 1280, (1280, 854)),
+            ((3000, 2000), 2048, (2048, 1366)),
+            ((4000, 3000), 1280, (1280, 960)),
+            ((1000, 667), 1280, (1000, 666)),
+            ((1001, 999), 640, (640, 638)),
+            ((1001, 999), 2048, (1000, 998)),
+            ((333, 500), 320, (214, 320)),
+            ((333, 500), 640, (332, 500)),
+            ((768, 1024), 640, (480, 640)),
+        ] {
+            assert_eq!(fit_size(size, (max, max)), made, "{size:?} in {max}");
+        }
+        assert_eq!(fitted_video((1920, 1080), INLINE_LONG, INLINE_SHORT), (1280, 720));
+        assert_eq!(fitted_video((1080, 1920), INLINE_LONG, INLINE_SHORT), (720, 1280));
+        assert_eq!(fitted_video((3840, 1600), VIDEO_LONG, VIDEO_SHORT), (1920, 800));
+    }
+
+    #[test]
+    fn thumbnail_edges_are_a_ladder() {
+        assert_eq!(thumbnail_edge(None), 640);
+        for (asked, edge) in [(1, 320), (320, 320), (321, 640), (640, 640), (641, 1280), (1280, 1280), (1281, 2048), (2048, 2048), (100_000, 2048)] {
+            assert_eq!(thumbnail_edge(Some(asked)), edge, "{asked}");
+        }
+        assert_eq!((thumbnail_qscale(320), thumbnail_qscale(640), thumbnail_qscale(1280), thumbnail_qscale(2048)), ("5", "5", "4", "4"));
+    }
+
+    fn job(tools: &Toolchain, kind: Kind, profile: Profile) -> Job<'_> {
+        Job { tools, input: Path::new("/t/input"), dir: Path::new("/t"), kind, profile, hevc_playable: false, edge: THUMBNAIL_EDGE, heif: None, progress: Arc::new(|_| {}) }
+    }
+
+    fn strings(args: &[OsString]) -> Vec<String> {
+        args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    fn video(codec: &str, (width, height): (u32, u32), fps: f64, bit_rate: Option<u64>) -> Stream {
+        Stream { index: 0, codec_type: "video".into(), codec_name: codec.into(), pix_fmt: "yuv420p".into(), width, height, frame_rate: Some(fps), bit_rate, ..Default::default() }
+    }
+
+    fn clip(v: Stream, audio: Option<&str>) -> MediaInfo {
+        let a = audio.map(|codec| Stream { index: 1, codec_type: "audio".into(), codec_name: codec.into(), ..Default::default() });
+        MediaInfo { format_name: "mov,mp4,m4a,3gp,3g2,mj2".into(), duration: Some(3.0), streams: [Some(v), a].into_iter().flatten().collect(), ..Default::default() }
+    }
+
+    const FIT_720: &str = "scale=w='if(gte(iw,ih),min(1280,iw),min(720,iw))':h='if(gte(iw,ih),min(720,ih),min(1280,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2";
+
+    #[test]
+    fn inline_video_is_encoded_small_or_copied() {
+        let tools = tools();
+        let inline = job(&tools, Kind::Video, Profile::InlineVideo);
+        let (args, out) = plan(&inline, &clip(video("h264", (1920, 1080), 60.0, Some(8_000_000)), Some("aac"))).unwrap();
+        let vf = format!("{FIT_720},format=yuv420p");
+        let encode = [
+            "-fpsmax", "30", "-c:v", "libx264", "-profile:v", "main", "-preset", "veryfast", "-crf", "28", "-maxrate", "1500k", "-bufsize", "3000k", "-pix_fmt", "yuv420p",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        ];
+        let tail = ["-movflags", "+faststart", "-max_muxing_queue_size", "1024", "-f", "mp4", "/t/out.mp4"];
+        let expected: Vec<&str> = [&["-map", "0:0", "-map", "0:1", "-sn", "-dn", "-map_metadata", "-1", "-vf", &vf][..], &encode, &["-c:a", "aac", "-b:a", "96k", "-ac", "2"], &tail].concat();
+        assert_eq!(strings(&args), expected);
+        assert_eq!((out.plan, out.width, out.height, out.media_type, out.result_type), ("transcode", Some(1280), Some(720), "video/mp4", "video"));
+
+        let (args, out) = plan(&inline, &clip(video("h264", (320, 180), 15.0, Some(180_000)), Some("aac"))).unwrap();
+        let expected: Vec<&str> = [&["-map", "0:0", "-map", "0:1", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "copy", "-c:a", "copy"][..], &tail].concat();
+        assert_eq!(strings(&args), expected);
+        assert_eq!((out.plan, out.width, out.height), ("remux", Some(320), Some(180)));
+        let (args, _) = plan(&inline, &clip(video("h264", (320, 180), 15.0, Some(180_000)), Some("mp3"))).unwrap();
+        assert!(strings(&args).ends_with(&["-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-ac", "2"].into_iter().chain(tail).map(String::from).collect::<Vec<_>>()), "{args:?}");
+        let (args, _) = plan(&inline, &clip(video("h264", (320, 180), 15.0, Some(180_000)), None)).unwrap();
+        assert!(strings(&args).contains(&"-an".to_string()));
+
+        // A phone clip: rotated to portrait, the portrait box, the rotation baked in.
+        let mut phone = video("hevc", (1920, 1080), 30.0, Some(10_000_000));
+        phone.rotation = -90;
+        let (_, out) = plan(&inline, &clip(phone, Some("aac"))).unwrap();
+        assert_eq!((out.plan, out.width, out.height), ("transcode", Some(720), Some(1280)));
+
+        let no_x264 = Toolchain { libx264: false, ..tools.clone() };
+        let bare = job(&no_x264, Kind::Video, Profile::InlineVideo);
+        assert_eq!(plan(&bare, &clip(video("hevc", (640, 360), 30.0, Some(1_000_000)), None)).unwrap_err().code, "CONVERTER_UNAVAILABLE");
+        assert_eq!(plan(&bare, &clip(video("h264", (640, 360), 30.0, Some(1_000_000)), None)).unwrap().1.plan, "remux", "a copy needs no encoder");
+        let sound_only = MediaInfo { streams: vec![Stream { index: 0, codec_type: "audio".into(), codec_name: "wmav2".into(), ..Default::default() }], ..Default::default() };
+        assert_eq!(plan(&inline, &sound_only).unwrap_err().code, NO_INLINE);
+    }
+
+    #[test]
+    fn inline_copy_rules() {
+        let copyable = |v: Stream, container: Option<u64>| inline_copyable(&v, &MediaInfo { bit_rate: container, ..Default::default() });
+        assert!(copyable(video("h264", (1280, 720), 30.0, Some(1_900_000)), None));
+        assert!(copyable(video("h264", (720, 1280), 29.97, None), Some(1_500_000)), "portrait; the container's rate when the stream states none");
+        assert!(!copyable(video("h264", (1280, 720), 30.0, None), None), "an unknown rate is encoded");
+        assert!(!copyable(video("h264", (1280, 720), 30.0, Some(2_500_000)), None));
+        assert!(!copyable(video("h264", (1282, 720), 30.0, Some(1_000_000)), None));
+        assert!(!copyable(video("h264", (960, 960), 30.0, Some(1_000_000)), None), "a square is held to 720");
+        assert!(!copyable(video("h264", (1280, 720), 60.0, Some(1_000_000)), None));
+        assert!(!copyable(video("hevc", (1280, 720), 30.0, Some(1_000_000)), None));
+        let mut ten_bit = video("h264", (1280, 720), 30.0, Some(1_000_000));
+        ten_bit.pix_fmt = "yuv420p10le".into();
+        assert!(!copyable(ten_bit, None));
+        let mut hlg = video("h264", (1280, 720), 30.0, Some(1_000_000));
+        hlg.color_transfer = "arib-std-b67".into();
+        assert!(!copyable(hlg, None), "HDR is tone-mapped");
+        let mut rotated = video("h264", (1280, 720), 30.0, Some(1_000_000));
+        rotated.rotation = 90;
+        assert!(copyable(rotated, None), "720×1280 as shown");
+    }
+
+    #[test]
+    fn an_animated_gif_plays_on_white_without_sound() {
+        let tools = tools();
+        let inline = job(&tools, Kind::Image, Profile::InlineVideo);
+        let gif = |frames| Stream { index: 0, codec_type: "video".into(), codec_name: "gif".into(), pix_fmt: "bgra".into(), width: 320, height: 240, frame_rate: Some(10.0), frames, ..Default::default() };
+        let info = |s: Stream| MediaInfo { format_name: "gif".into(), duration: Some(2.0), bit_rate: Some(100_000), streams: vec![s], ..Default::default() };
+        let (args, out) = plan(&inline, &info(gif(Some(20)))).unwrap();
+        let graph = format!("color=c=white:s=320x240:r=30[bg];[bg][0:0]overlay=shortest=1:format=auto,{FIT_720},format=yuv420p[out]");
+        let args = strings(&args);
+        assert_eq!(&args[..8], ["-filter_complex", &graph, "-map", "[out]", "-sn", "-dn", "-map_metadata", "-1"]);
+        assert!(args.contains(&"libx264".to_string()) && args.contains(&"-an".to_string()) && !args.contains(&"-c:a".to_string()), "{args:?}");
+        assert_eq!((out.plan, out.width, out.height, out.fidelity), ("transcode", Some(320), Some(240), vec![FIDELITY_ALPHA]));
+        assert_eq!(plan(&inline, &info(gif(Some(1)))).unwrap_err().code, NO_INLINE);
+        assert_eq!(plan(&inline, &info(gif(None))).unwrap_err().code, NO_INLINE, "frames not counted: not taken as moving");
+        let png = Stream { codec_name: "png".into(), ..gif(Some(1)) };
+        assert_eq!(plan(&inline, &info(png)).unwrap_err().code, NO_INLINE);
+        assert!(no_rendition(NO_INLINE) && no_rendition(NO_THUMBNAIL) && !no_rendition("CONVERT_FAILED"));
+    }
+
+    #[test]
+    fn thumbnails_follow_the_edge() {
+        let tools = tools();
+        let mut thumb = job(&tools, Kind::Image, Profile::Thumbnail);
+        thumb.edge = 1280;
+        let info = MediaInfo { streams: vec![video("mjpeg", (4000, 3000), 25.0, None)], ..Default::default() };
+        let (args, out) = plan(&thumb, &info).unwrap();
+        let args = strings(&args);
+        assert!(args[1].contains("min(1280,iw)") && args.contains(&"4".to_string()), "{args:?}");
+        assert_eq!((out.width, out.height), (Some(1280), Some(960)));
+        thumb.edge = 320;
+        assert_eq!(plan(&thumb, &info).unwrap().1.width, Some(320));
+        let mut frame = job(&tools, Kind::Video, Profile::Thumbnail);
+        frame.edge = 2048;
+        let args = strings(&plan(&frame, &clip(video("h264", (3840, 2160), 30.0, None), None)).unwrap().0);
+        assert!(args.iter().any(|a| a.contains("min(2048,iw)")), "{args:?}");
     }
 
     #[test]

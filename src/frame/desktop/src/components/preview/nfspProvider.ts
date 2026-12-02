@@ -6,8 +6,10 @@
  * Pipeline calls map onto `repr` (ensure) / `get_repr` (query). nfs_server
  * advertises `repr` while any converter is present and lists in
  * `hello.repr.profiles` what it can produce (ffmpeg: image / video / audio /
- * thumbnail; LibreOffice: `preview-document`, a PDF, and `preview-sheet`, an
- * xlsx workbook; pandoc: `preview-html`). A format whose profile
+ * thumbnail, `inline-video` with libx264; LibreOffice: `preview-document`, a
+ * PDF, and `preview-sheet`, an xlsx workbook; pandoc: `preview-html`). A
+ * thumbnail names its ladder edge (`max_edge`) only to a node that lists
+ * `hello.repr.thumbnail_edges`. A format whose profile
  * is absent plans as Unsupported with the node's reason — never a fake
  * result. Results are read from the `preview-cache` bucket through the URL
  * (with a short-lived token) the node signs.
@@ -18,7 +20,7 @@ import { parseObjRefString } from 'buckyos/content'
 import type { NfsBrowserClient } from '../../api/nfs_browser_client'
 import { NfspError, type LocatorLike, type NodeInfo, type ReprRecord, type ReprResult, type ReprSource, type WireRef } from '../../api/nfsp_client'
 import { effectiveListLimit, ensureSession, nfspBaseUrl, nfspClient } from '../../app/filebrowser/data/nfsp/client'
-import { extensionOf, mediaTypeFromExtension, pipelineDocumentProfile, rendererForMediaType } from './mediaTypes'
+import { extensionOf, mediaTypeFromExtension, pipelineDocumentProfile, rendererForMediaType, thumbnailEdge } from './mediaTypes'
 import { asBucketObjectRef, bucketRefOf, resolveBucketSource } from './bucketSource'
 import { resolveNdmSource } from './ndmSource'
 import { cyfsPathToLocal, normalizeCyfsPath, parentCyfsPath } from './session'
@@ -32,10 +34,10 @@ import {
   type EnsurePreviewWorkRequest,
   type PreviewProvider,
   type PreviewReadRef,
+  type PreviewPipelineSource,
   type PreviewResult,
   type PreviewSessionItemInput,
   type PreviewWorkState,
-  type ResolvedPreviewSource,
 } from './types'
 
 const REPR_FEATURE = 'repr'
@@ -161,6 +163,7 @@ function mapWireRecord(record: Exclude<ReprRecord, { state: 'unsupported' }>): P
 /** The nfs_server profile (preview/convert.rs) a request needs; null = only the node can tell. */
 function reprProfileOf(request: EnsurePreviewWorkRequest): string | null {
   if (request.targetProfile.purpose === 'thumbnail') return 'thumbnail'
+  if (request.targetProfile.purpose === 'inline') return 'inline-video'
   const document = pipelineDocumentProfile(request.mediaType)
   if (document) return document
   switch (rendererForMediaType(request.mediaType ?? '')) {
@@ -176,7 +179,7 @@ function reprProfileOf(request: EnsurePreviewWorkRequest): string | null {
 }
 
 /** Where the node finds the bytes: an NFSP ref, a bucket binding or a named object. */
-async function reprTarget(resolved: ResolvedPreviewSource): Promise<{ at: WireRef | null; source?: ReprSource } | null> {
+async function reprTarget(resolved: PreviewPipelineSource): Promise<{ at: WireRef | null; source?: ReprSource } | null> {
   const bucketRef = bucketRefOf(resolved)
   if (bucketRef) {
     const parsed = bucket.parseBucketObjUrl(bucketRef.url)
@@ -317,9 +320,13 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
       const target = await reprTarget(source)
       options?.signal?.throwIfAborted()
       if (!target) return { kind: 'unsupported', reason: 'not-content', detail: 'The source has no stable content identity' }
+      // An older node rejects the field it does not know.
+      const edges = capability?.available ? capability.thumbnail_edges : undefined
+      const maxEdge = targetProfile.purpose === 'thumbnail' && edges?.length ? thumbnailEdge(targetProfile.viewport, edges) : undefined
       try {
         const record = await raw.repr(target.at, {
           purpose: targetProfile.purpose,
+          ...(maxEdge ? { max_edge: maxEdge } : {}),
           source: target.source,
           runtime: {
             accept: runtimeProfile.acceptTypes,

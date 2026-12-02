@@ -47,6 +47,73 @@ test('stream shows GIFs animated, videos as Preview thumbnails and files as card
   expect(errors).toEqual([])
 })
 
+/** The mock Pipeline also makes stills (640 × 360 PNGs) and inline clips for these; content reads are counted. */
+async function withPipeline(page: Page, settings?: { autoplayGif: boolean }) {
+  await page.addInitScript((autoplayGif) => {
+    Object.assign(window, {
+      __mockPreviewPlans: { 'orbit-loader.gif': ['thumbnail', 'inline'], 'harbor-sunset.png': ['thumbnail'] },
+      __mockContentReads: [],
+    })
+    if (autoplayGif !== undefined) window.localStorage.setItem('buckyos.messagehub.media.v1', JSON.stringify({ autoplayGif }))
+  }, settings?.autoplayGif)
+}
+
+const contentReads = (page: Page) => page.evaluate(() => [...(window as never as { __mockContentReads: string[] }).__mockContentReads])
+
+test('a picture in this Zone shows a Pipeline still at the bubble size; its original is read only when it is opened', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await withPipeline(page)
+  const history = await openAlice(page)
+  const photo = history.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png', exact: true }) })
+  await expect(photo).toHaveAttribute('data-picture', 'still')
+  const still = photo.getByTestId('attachment-still')
+  await expect.poll(() => still.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(640)
+  // The described 1200 × 800 keeps the bubble's size.
+  await expect.poll(() => photo.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(420)
+  const work = await page.evaluate(() => (window as never as { __mockPreviewWork: Record<string, number> }).__mockPreviewWork)
+  expect(work['harbor-sunset.png']).toBeGreaterThan(0)
+  expect(await contentReads(page)).not.toContain('harbor-sunset.png')
+
+  await photo.click()
+  const preview = page.getByTestId('messagehub-media-preview')
+  await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+  await expect(preview).toHaveAttribute('data-renderer', 'image')
+  expect(await contentReads(page)).toContain('harbor-sunset.png')
+  expect(errors).toEqual([])
+})
+
+test('a GIF in this Zone plays its inline clip over its still, muted and looping; with autoplay off it is the still', async ({ page }) => {
+  await withPipeline(page)
+  const history = await openAlice(page)
+  const gif = history.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'orbit-loader.gif' }) })
+  await expect(gif).toHaveAttribute('data-picture', 'still')
+  await expect(gif).toHaveAttribute('data-gif', 'animated')
+  await expect(gif).toHaveAttribute('data-clip', 'ready', { timeout: 15_000 })
+  const clip = gif.getByTestId('attachment-gif-clip')
+  // Chromium holds muted autoplay back while the video is out of view.
+  await gif.scrollIntoViewIfNeeded()
+  await expect.poll(() => clip.evaluate(element => {
+    const video = element as HTMLVideoElement
+    return video.muted && video.loop && !video.paused
+  })).toBe(true)
+  await expect(gif.getByTestId('attachment-gif-still')).toHaveCount(0)
+  expect(await contentReads(page)).not.toContain('orbit-loader.gif')
+
+  const still = await (async () => {
+    const other = await page.context().newPage()
+    await withPipeline(other, { autoplayGif: false })
+    const otherHistory = await openAlice(other)
+    return { page: other, gif: otherHistory.getByTestId('attachment-image').filter({ has: other.getByRole('img', { name: 'orbit-loader.gif' }) }) }
+  })()
+  await expect(still.gif).toHaveAttribute('data-gif', 'still')
+  await expect(still.gif).toHaveAttribute('data-picture', 'still')
+  await expect(still.gif.getByTestId('attachment-still')).toBeVisible()
+  await still.page.waitForTimeout(600)
+  await expect(still.gif.getByTestId('attachment-gif-clip')).toHaveCount(0)
+  expect(await contentReads(still.page)).not.toContain('orbit-loader.gif')
+})
+
 test('an attachment on its way from another Zone says so and arrives by itself', async ({ page }) => {
   await page.addInitScript(() => {
     (window as never as { __mockObjectAnswers: unknown }).__mockObjectAnswers = {

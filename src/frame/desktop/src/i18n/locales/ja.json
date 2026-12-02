@@ -3431,6 +3431,8 @@
   "homestation.state.errorBody": "あなたのお役に立たせ HomeStation 答えなかった。何も変更されていない。",
   "homestation.state.errorTitle": "このビューを読み込めませんでした",
   "homestation.state.loadMore": "さらに読み込む",
+  "homestation.refresh.action": "新しい項目を確認",
+  "homestation.refresh.checking": "新しい項目を確認しています",
   "homestation.state.loading": "読み込み中…",
   "homestation.state.loadingMore": "その他の読み込み…",
   "homestation.state.unknownPage": "不明なページ",

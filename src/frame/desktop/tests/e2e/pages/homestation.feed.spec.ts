@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import type { HomeStationFileSourceValue } from '../../../src/app/homestation/media'
 import { fid } from '../../../src/app/homestation/mock/data'
 
@@ -35,22 +35,34 @@ async function scrollToCard(page: Page, target: Locator) {
   return target.first()
 }
 
+type Clip = 'ready' | 'slow' | 'none'
+
+const clipPath = (id: string) => `/home/fixture/clips/${encodeURIComponent(id)}.mp4`
+
 /**
  * The seeded videos get real MP4 bytes with single-range answers like the content route, read the way
- * Preview reads them (as homestation.video.spec.ts does).
+ * Preview reads them (as homestation.video.spec.ts does). Their inline clips (`purpose: 'inline'`) are
+ * the same bytes at another address: `ready` at once, `slow` while `window.__clipsReady` is not set,
+ * `none` where the node has no Pipeline. Returns the original reads.
  */
-async function serveVideos(page: Page) {
+async function serveVideos(page: Page, clip: Clip = 'ready') {
   const bytes = await readFile(videoFixture)
-  await page.route(url => videoIds.some(id => decodeURIComponent(url.pathname).endsWith(`/objects/${id}/content`)), route => {
+  const originals: string[] = []
+  const serve = (route: Route) => {
     const range = route.request().headers().range?.match(/bytes=(\d+)-(\d*)/)
     if (!range) return route.fulfill({ body: bytes, contentType: 'video/mp4', headers: { 'Accept-Ranges': 'bytes' } })
     const start = Number(range[1])
     const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
     return route.fulfill({ status: 206, body: bytes.subarray(start, end + 1), contentType: 'video/mp4', headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } })
+  }
+  await page.route(url => videoIds.some(id => decodeURIComponent(url.pathname).endsWith(`/objects/${id}/content`)), route => {
+    originals.push(decodeURIComponent(new URL(route.request().url()).pathname))
+    return serve(route)
   })
-  await page.evaluate(async ids => {
-    const modulePath = '/src/components/preview/hostSources.ts'
-    const { previewSourceResolverFor, registerPreviewSourceResolver } = await import(modulePath) as typeof import('../../../src/components/preview/hostSources')
+  await page.route(url => url.pathname.startsWith('/home/fixture/clips/'), serve)
+  await page.evaluate(async ({ ids, clip, clips }) => {
+    const sources = '/src/components/preview/hostSources.ts'
+    const { previewSourceResolverFor, registerPreviewSourceResolver } = await import(sources) as typeof import('../../../src/components/preview/hostSources')
     const resolver = previewSourceResolverFor('homestation-file')!
     registerPreviewSourceResolver('homestation-file', {
       resolvePreviewSource(source, options) {
@@ -61,7 +73,27 @@ async function serveVideos(page: Page) {
         } : source, options)
       },
     })
-  }, videoIds)
+    const providers = '/src/components/preview/provider.ts'
+    const { ensurePreviewProvider, registerPreviewProvider } = await import(providers) as typeof import('../../../src/components/preview/provider')
+    const base = await ensurePreviewProvider()
+    const done = (objId: string) => ({ workKey: `clip:${objId}`, state: 'completed' as const, result: { resultType: 'video' as const, mediaType: 'video/mp4', readRef: { kind: 'url' as const, url: clips[ids.indexOf(objId)] } } })
+    const ready = () => clip === 'ready' || (window as { __clipsReady?: boolean }).__clipsReady === true
+    registerPreviewProvider({
+      ...base,
+      async ensurePreviewWork(request) {
+        const objId = (request.source.originalSource as { value?: { objId?: string } }).value?.objId
+        if (request.targetProfile.purpose !== 'inline' || !objId || !ids.includes(objId)) return base.ensurePreviewWork(request)
+        if (clip === 'none') return { kind: 'unsupported', reason: 'no-pipeline' }
+        return ready() ? done(objId) : { workKey: `clip:${objId}`, state: 'processing', retryAfterMs: 300 }
+      },
+      async getPreviewWork(workKey, options) {
+        if (!workKey.startsWith('clip:')) return base.getPreviewWork(workKey, options)
+        const objId = workKey.slice('clip:'.length)
+        return ready() ? done(objId) : { workKey, state: 'processing', retryAfterMs: 300 }
+      },
+    })
+  }, { ids: videoIds, clip, clips: videoIds.map(clipPath) })
+  return originals
 }
 
 const videoState = (block: Locator) => block.getByTestId('hs-feed-video').evaluate(element => {
@@ -95,7 +127,7 @@ test.describe('HomeStation feed on desktop', () => {
   test('F2 one video plays at a time: hover plays muted, leaving pauses and keeps the place, the detail goes on', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
-    await serveVideos(page)
+    const originals = await serveVideos(page)
     await page.getByTestId('hs-filter-videos').click()
     await page.getByTestId('hs-topic-topic-tech').click()
     await expect(page.getByTestId('hs-card')).toHaveCount(2)
@@ -104,6 +136,8 @@ test.describe('HomeStation feed on desktop', () => {
 
     await first.hover()
     await expect(first).toHaveAttribute('data-playing', 'true')
+    // The card plays the inline clip; the original is the detail's.
+    await expect(first.getByTestId('hs-feed-video')).toHaveAttribute('src', clipPath(videoIds[0]))
     expect((await videoState(first)).muted).toBe(true)
     await expect.poll(async () => (await videoState(first)).time).toBeGreaterThan(0.3)
 
@@ -124,13 +158,56 @@ test.describe('HomeStation feed on desktop', () => {
     const resumed = await videoState(first)
     expect(resumed.muted).toBe(false)
     expect(resumed.time).toBeGreaterThanOrEqual(kept)
+    expect(originals).toEqual([])
 
     await first.getByTestId('hs-play').click()
     const player = page.getByTestId('hs-video-player').getByTestId('content-preview-video')
     await expect(player).toBeVisible()
     await expect.poll(() => player.evaluate(element => !(element as HTMLVideoElement).paused)).toBe(true)
     expect(await player.evaluate(element => (element as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(kept)
+    expect(originals.some(path => path.endsWith(`/objects/${videoIds[0]}/content`))).toBe(true)
     expect(errors).toEqual([])
+  })
+
+  test('F2 while its clip is prepared a video shows its cover and plays nothing, then plays the clip', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    const originals = await serveVideos(page, 'slow')
+    await page.getByTestId('hs-filter-videos').click()
+    await page.getByTestId('hs-topic-topic-tech').click()
+    const block = card(page, 'Building a personal AI assistant').getByTestId('hs-video-block')
+    await block.hover()
+    await expect(block).toHaveAttribute('data-clip', 'processing')
+    await page.waitForTimeout(800)
+    await expect(block).toHaveAttribute('data-playing', 'false')
+    await expect(block.getByTestId('hs-feed-video')).toHaveCount(0)
+    await expect(block.getByTestId('hs-play')).toBeVisible()
+
+    await page.evaluate(() => Object.assign(window, { __clipsReady: true }))
+    await expect(block).toHaveAttribute('data-clip', 'ready', { timeout: 15_000 })
+    await expect(block).toHaveAttribute('data-playing', 'true')
+    await expect(block.getByTestId('hs-feed-video')).toHaveAttribute('src', clipPath(videoIds[0]))
+    expect(originals).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  test('F2 without an inline clip a video never plays its original in the feed; opening it does', async ({ page }) => {
+    await openHomeStation(page)
+    const originals = await serveVideos(page, 'none')
+    await page.getByTestId('hs-filter-videos').click()
+    await page.getByTestId('hs-topic-topic-tech').click()
+    const block = card(page, 'Building a personal AI assistant').getByTestId('hs-video-block')
+    await block.hover()
+    await expect(block).toHaveAttribute('data-clip', 'unavailable')
+    await page.waitForTimeout(600)
+    await expect(block).toHaveAttribute('data-playing', 'false')
+    await expect(block.getByTestId('hs-feed-video')).toHaveCount(0)
+    expect(originals).toEqual([])
+
+    await block.getByTestId('hs-play').click()
+    const player = page.getByTestId('hs-video-player').getByTestId('content-preview-video')
+    await expect(player).toBeVisible()
+    await expect.poll(() => originals.length).toBeGreaterThan(0)
   })
 
   test('F2 nothing plays by itself when motion is reduced', async ({ page }) => {
@@ -145,7 +222,7 @@ test.describe('HomeStation feed on desktop', () => {
     await expect(block.getByTestId('hs-feed-video')).toHaveCount(0)
   })
 
-  test('F2 a GIF shows a still until its turn, then its original, and the still again after', async ({ page }) => {
+  test('F2 a GIF shows a still until its turn, then its inline clip, and the still again after', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
     await page.getByTestId('hs-compose-open').click()
@@ -158,13 +235,17 @@ test.describe('HomeStation feed on desktop', () => {
     await page.getByTestId('hs-nav-feed').click()
     const animated = card(page, 'A blinking GIF').getByTestId('hs-animated')
     await expect(animated).toHaveAttribute('data-playing', 'false')
-    await expect(animated.locator('img[data-thumb="original"]')).toHaveCount(0)
+    await expect(animated.locator('video[data-thumb="inline"]')).toHaveCount(0)
     await animated.hover()
-    await expect(animated).toHaveAttribute('data-playing', 'true')
-    await expect(animated.locator('img[data-thumb="original"]')).toHaveAttribute('src', /^blob:/)
+    // The mock Pipeline makes the clip (a WebM) in a few seconds.
+    await expect(animated).toHaveAttribute('data-playing', 'true', { timeout: 15_000 })
+    const clip = animated.locator('video[data-thumb="inline"]')
+    await expect(clip).toHaveAttribute('src', /^blob:/)
+    await expect.poll(() => clip.evaluate(element => (element as HTMLVideoElement).muted && (element as HTMLVideoElement).loop)).toBe(true)
+    await expect(animated.locator('img[data-thumb="original"]')).toHaveCount(0)
     await page.mouse.move(4, 4)
     await expect(animated).toHaveAttribute('data-playing', 'false')
-    await expect(animated.locator('img[data-thumb="original"]')).toHaveCount(0)
+    await expect(animated.locator('video[data-thumb="inline"]')).toHaveCount(0)
     expect(errors).toEqual([])
   })
 
@@ -275,6 +356,7 @@ test.describe('HomeStation feed on a phone', () => {
     const block = target.getByTestId('hs-video-block')
     await block.evaluate(element => element.scrollIntoView({ block: 'center' }))
     await expect(block).toHaveAttribute('data-playing', 'true')
+    await expect(block.getByTestId('hs-feed-video')).toHaveAttribute('src', clipPath(videoIds[0]))
     expect((await videoState(block)).muted).toBe(true)
     await page.getByTestId('hs-feed-scroll').evaluate(element => element.scrollBy(0, 700))
     await expect(block).toHaveAttribute('data-playing', 'false')

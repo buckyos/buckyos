@@ -3456,6 +3456,8 @@
   "homestation.state.errorBody": "votre HomeStation n’a pas répondu à temps. Rien n’a été modifié.",
   "homestation.state.errorTitle": "Impossible de charger cette vue",
   "homestation.state.loadMore": "Charger la suite",
+  "homestation.refresh.action": "Rechercher de nouveaux éléments",
+  "homestation.refresh.checking": "Recherche de nouveaux éléments",
   "homestation.state.loading": "Chargement en cours…",
   "homestation.state.loadingMore": "Chargement en cours...",
   "homestation.state.unknownPage": "Page inconnue",
