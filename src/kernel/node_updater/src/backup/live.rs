@@ -177,6 +177,14 @@ pub fn stop(root: &Path) -> Result<()> {
         ..Default::default()
     })
     .map_err(|e| refuse("not_stopped", format!("stop BuckyOS: {e}")))?;
+    if let Some(why) = report.autostart_left_on {
+        // It would be started again in the middle of the operation.
+        return Err(super::refuse_with(
+            "not_stopped",
+            format!("BuckyOS's automatic start cannot be turned off, so it would start again: {why}"),
+            serde_json::json!({ "autostart_left_on": why }),
+        ));
+    }
     for _ in 0..20 {
         if running(root).is_empty() {
             return Ok(());
