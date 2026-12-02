@@ -61,6 +61,12 @@ body,
   min-height: -webkit-fill-available;
 }
 
+@media (display-mode: standalone) {
+  html {
+    min-height: min(100lvh, calc(100% + env(safe-area-inset-top)));
+  }
+}
+
 body {
   margin: 0;
   -webkit-touch-callout: none;
