@@ -359,7 +359,9 @@ function StandaloneBody({ app, appId, appTitle, children, closeInPage, editsAppe
         {/* The footer tabs and an immersive second row follow the page's scroller on any phone. */}
         {narrow ? <PageScroll windowId={windowId} root={root} /> : null}
         {showBar ? <PageTitleBar app={app} appTitle={appTitle} windowId={windowId} safeArea={safeArea} /> : null}
-        {children}
+        {/* The App in a layer of its own under the title row, as in a phone window: a page it lays over itself (a
+            viewer, a full-screen dialog) leaves the row and its Back on top, whatever its z-index. */}
+        <div className="isolate flex min-h-0 flex-1 flex-col">{children}</div>
         {inPage ? (
           <div className="absolute inset-0 z-40 flex flex-col bg-[color:var(--cp-bg)]" data-testid="standalone-in-page-preview">
             <AppPathContext.Provider value={keepPagePath}>

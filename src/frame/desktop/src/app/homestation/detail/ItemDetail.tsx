@@ -6,6 +6,8 @@ import { useI18n } from '../../../i18n/provider'
 import { ActionBar, ReadOnlyCounts } from '../card/ActionBar'
 import { AttachmentGallery } from '../card/AttachmentGallery'
 import { ItemMenu } from '../card/ItemMenu'
+import { MediaGrid } from '../card/MediaStrip'
+import { useMediaViewer } from '../card/mediaViewer'
 import { itemMenuActions, useItemMenuItems } from '../card/itemMenuItems'
 import { AudioBlock, CardHeader, EmbeddedCard, LinkPreview, ReasonLine, ResourceOverlay, TagRow, TakenAtLine } from '../card/parts'
 import { PostText } from '../card/PostText'
@@ -58,6 +60,7 @@ function ArticleBody({ view }: { view: CardView }) {
 }
 
 function ImageGallery({ view }: { view: CardView }) {
+  const viewer = useMediaViewer()
   const session = useMemo<PreviewSessionContext>(() => ({
     kind: 'list',
     sessionId: `hs-${view.item.objId}`,
@@ -67,6 +70,8 @@ function ImageGallery({ view }: { view: CardView }) {
   }), [view.item.media, view.item.objId])
   const first = view.item.media[0]
   if (!first) return null
+  // On a phone the viewer is a page of its own: the pictures sit as in the feed, and a tap opens them there.
+  if (viewer.page) return <MediaGrid media={view.item.media} large />
   return (
     <div className="hs-media mt-3 rounded-xl" style={{ height: 'min(60vh, 520px)' }}>
       <ContentPreview source={fileSourceRef(first.object, first.file, first.alt)} session={session} uiMode="auto" fitMode="contain" data-testid="hs-image-preview" />

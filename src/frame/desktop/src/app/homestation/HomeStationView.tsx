@@ -267,7 +267,8 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
       <HsNavContext.Provider value={nav}>
         <div className={isDesktop ? 'hs-root hs-shell-desktop relative flex h-full w-full overflow-hidden' : 'hs-root hs-shell-mobile relative flex h-full w-full flex-col overflow-hidden'} style={{ background: isDesktop ? 'var(--hs-page)' : 'var(--hs-column)', cursor: resizing ? 'col-resize' : undefined }} data-testid="homestation" ref={layoutRef}>
           <ToastHost bottom={isDesktop ? 'calc(24px + var(--sab))' : 'max(var(--buckyos-inset-bottom, 0px), calc(24px + var(--sab)))'}>
-            <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: false }}>
+            {/* A system App: full-screen dialogs are allowed (`resolveWindowDialogPermissions`); a phone's media viewer is one. */}
+            <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: true }}>
               <AppTermsGate isDesktop={isDesktop}>
                 {isDesktop ? (
                   <>

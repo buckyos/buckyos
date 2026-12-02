@@ -194,10 +194,13 @@ export function ImmersiveMode({ query, onClose }: { query: ReadingQuery; onClose
         else if (Math.abs(dx) > 40) goSub(dx > 0 ? 1 : -1)
       }}
     >
-      <div className="absolute left-4 right-4 top-4 z-10 flex items-center gap-2" style={{ paddingTop: 'var(--sat)' }}>
-        <button type="button" onClick={onClose} className="flex h-10 w-10 items-center justify-center rounded-full" style={{ background: 'rgba(255,255,255,0.15)', color: 'white' }} aria-label={t('common.close', 'Close')} data-testid="hs-immersive-close">
-          <X size={20} />
-        </button>
+      {/* Phone: below the host's title row, whose Back leaves; elsewhere a close button of its own. */}
+      <div className="absolute left-4 right-4 z-10 flex items-center gap-2" style={nav.hostHeader ? { top: 'calc(var(--buckyos-inset-top, 0px) + 8px)' } : { top: 16, paddingTop: 'var(--sat)' }}>
+        {nav.hostHeader ? null : (
+          <button type="button" onClick={onClose} className="flex h-10 w-10 items-center justify-center rounded-full" style={{ background: 'rgba(255,255,255,0.15)', color: 'white' }} aria-label={t('common.close', 'Close')} data-testid="hs-immersive-close">
+            <X size={20} />
+          </button>
+        )}
         <span className="min-w-0 flex-1 truncate rounded-full px-3 py-1 text-[13px]" style={{ background: 'rgba(255,255,255,0.12)', color: 'rgba(255,255,255,0.85)' }} data-testid="hs-immersive-scope">
           {t('homestation.immersive.scope', 'Same view: {{scope}}', { scope: scopeLabel })}
         </span>

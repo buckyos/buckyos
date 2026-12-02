@@ -1,12 +1,11 @@
 import { useCallback, useMemo, useRef, type CSSProperties } from 'react'
-import { ContentPreview } from '../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../components/preview/types'
-import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import type { ResolvedMedia } from '../datamodel/types'
 import { isAnimatedImage, useOriginalUrl, usePlaybackTurn, useReducedMotion } from '../feed/playback'
 import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
+import { useMediaViewer } from './mediaViewer'
 
 /**
  * A feed picture. GIF / animated WebP / APNG show the Pipeline's still until the feed player gives
@@ -33,7 +32,7 @@ function AnimatedImage({ part, className, style, loading }: { part: ResolvedMedi
 /** The big view of a post's pictures, opened at the one that was tapped. */
 function useImageViewer() {
   const { t } = useI18n()
-  const dialog = useWindowDialog()
+  const { open, page } = useMediaViewer()
   return useCallback((media: ResolvedMedia[], index: number) => {
     const part = media[index]
     if (!part) return
@@ -44,15 +43,17 @@ function useImageViewer() {
       currentIndex: index,
       navigation: 'bounded',
     }
-    void dialog.open({
-      title: media.length > 1 ? t('homestation.immersive.imageOf', 'Image {{n}} of {{total}}', { n: index + 1, total: media.length }) : part.alt ?? t('homestation.media.viewer', 'Image'),
-      size: 'lg',
-      renderBody: ({ dismiss }) => (
-        <ContentPreview source={fileSourceRef(part.object, part.file, part.alt)} session={session} autoFocus titleInHost uiMode="auto" fitMode="contain" onRequestExit={dismiss}
-          style={{ height: 'min(78dvh, 860px)' }} data-testid="hs-image-preview" />
-      ),
+    const image = part.alt ?? t('homestation.media.viewer', 'Image')
+    void open({
+      // A phone's title row names the picture shown, "2 of 3" under it.
+      title: page || media.length === 1 ? image : t('homestation.immersive.imageOf', 'Image {{n}} of {{total}}', { n: index + 1, total: media.length }),
+      source: fileSourceRef(part.object, part.file, part.alt),
+      session,
+      fitMode: 'contain',
+      height: 'min(78dvh, 860px)',
+      testId: 'hs-image-preview',
     })
-  }, [dialog, t])
+  }, [open, page, t])
 }
 
 function ratioOf(part: ResolvedMedia, fallback: number) {

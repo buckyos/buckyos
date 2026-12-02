@@ -3,8 +3,6 @@ import type { ndn } from 'buckyos'
 import { readZoneContent } from 'buckyos/content'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { writeTransferEvent } from '../../../transfer'
-import { ContentPreview } from '../../../components/ContentPreview'
-import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { homeStationTransport } from '../api/transport'
 import type { ResolvedMedia } from '../datamodel/types'
@@ -12,6 +10,7 @@ import { fileSourceRef } from '../media'
 import { readMockAttachment } from '../mock/attachments'
 import { AttachmentGallery } from './AttachmentGallery'
 import { AttachmentThumbnail } from './AttachmentThumbnail'
+import { useMediaViewer } from './mediaViewer'
 
 export function ObjectAttachment({ objId, name, file, expanded, onToggleFolder }: {
   objId: string
@@ -20,7 +19,7 @@ export function ObjectAttachment({ objId, name, file, expanded, onToggleFolder }
   expanded: boolean
   onToggleFolder: () => void
 }) {
-  const dialog = useWindowDialog()
+  const viewer = useMediaViewer()
   const canDrag = !window.matchMedia('(pointer: coarse)').matches
   const directory = objId.startsWith('cydir:')
   // The posted file or folder as a Zone reference (`obj://<objId>`, 剪贴板规范 §2.2): the target reads it with its own session.
@@ -36,15 +35,7 @@ export function ObjectAttachment({ objId, name, file, expanded, onToggleFolder }
       onToggleFolder()
       return
     }
-    const source = fileSourceRef(objId, file, name)
-    await dialog.open({
-      title: name,
-      size: 'lg',
-      renderBody: ({ dismiss }) => (
-        <ContentPreview source={source} autoFocus titleInHost onRequestExit={dismiss}
-          style={{ height: 'min(70dvh, 800px)' }} data-testid="hs-attachment-preview" />
-      ),
-    })
+    await viewer.open({ title: name, source: fileSourceRef(objId, file, name), height: 'min(70dvh, 800px)', testId: 'hs-attachment-preview' })
     if (trigger.isConnected) trigger.focus({ preventScroll: true })
   }
   return <div className="min-w-0" data-testid="hs-object-attachment" data-name={name} draggable={ref ? true : undefined} onDragStart={ref ? dragOut : undefined}>

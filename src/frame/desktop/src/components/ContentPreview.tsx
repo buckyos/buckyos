@@ -220,6 +220,14 @@ const PROBE_BYTES = 512
 const ZOOM_STEP = 1.25
 const MIN_SCALE = 0.05
 const MAX_SCALE = 32
+/** A touch moves this far before it is a pan or a swipe (the mouse: 3 px). */
+const TOUCH_SLOP_PX = 8
+/** A swipe let go past this share of the stage's width goes to the neighbour; so does a flick (fast at the end, or
+ * a short swipe over in a moment) from less. */
+const SWIPE_COMMIT = 0.2
+const SWIPE_FLICK_PX_PER_MS = 0.4
+const SWIPE_QUICK_MS = 250
+const SWIPE_MS = 220
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
@@ -786,11 +794,15 @@ function ContentViewer(props: ContentPreviewProps) {
   )
 
   // ── navigation ──
+  // The item a swipe went to starts where it would be beside the one the finger let go of and eases in; any other
+  // way there it just appears.
+  const [swipeEntry, setSwipeEntry] = useState<{ index: number; at: number } | null>(null)
   const goTo = useCallback(
     (nextIndex: number) => {
       if (!currentSession) return false
       if (nextIndex < 0 || nextIndex >= currentSession.items.length) return false
       setNav({ sessionKey, sourceIdentity, index: nextIndex })
+      setSwipeEntry(null)
       return true
     },
     [currentSession, sessionKey, sourceIdentity],
@@ -800,6 +812,14 @@ function ContentViewer(props: ContentPreviewProps) {
       if (!currentSession) return false
       const target = neighborIndex(currentSession, delta, index)
       return target === null ? false : goTo(target)
+    },
+    [currentSession, goTo, index],
+  )
+  const swipeTo = useCallback(
+    (direction: 1 | -1, enterAt: number) => {
+      if (!currentSession) return
+      const target = neighborIndex(currentSession, direction, index)
+      if (target !== null && goTo(target) && enterAt) setSwipeEntry({ index: target, at: enterAt })
     },
     [currentSession, goTo, index],
   )
@@ -1310,6 +1330,9 @@ function ContentViewer(props: ContentPreviewProps) {
               onDownload={downloadCurrent}
               onOpenWith={capabilities.openWith ? requestOpenWith : undefined}
               onActivity={showUi}
+              swipe={sessionCount > 1 && effectiveUiMode !== 'silent' && !inline
+                ? { prev: canPrev, next: canNext, go: swipeTo, enterAt: swipeEntry?.index === index ? swipeEntry.at : 0 }
+                : undefined}
               t={t}
             />
           ) : null
@@ -1970,6 +1993,16 @@ interface ImageRendererHandle {
   rotate(): void
 }
 
+/** The session's neighbours, for a swipe on the image stage (the edge arrows' gesture). */
+interface SwipeNav {
+  prev: boolean
+  next: boolean
+  /** To the next (1) or the previous (-1) item, which starts `enterAt` px off the middle (0: in place). */
+  go: (direction: 1 | -1, enterAt: number) => void
+  /** This item came by a swipe: where it starts before easing to the middle. */
+  enterAt: number
+}
+
 interface MediaRendererHandle {
   togglePlay(): void
   seekBy(seconds: number): void
@@ -1994,6 +2027,7 @@ function RendererSwitch({
   onDownload,
   onOpenWith,
   onActivity,
+  swipe,
   t,
 }: {
   result: PreviewResult
@@ -2014,6 +2048,7 @@ function RendererSwitch({
   onDownload: () => void
   onOpenWith?: () => void
   onActivity: () => void
+  swipe?: SwipeNav
   t: TranslateFn
 }) {
   switch (result.resultType) {
@@ -2026,6 +2061,7 @@ function RendererSwitch({
           alt={displayName}
           fitMode={fitMode}
           reducedMotion={reducedMotion}
+          swipe={swipe}
           onViewChange={onViewChange}
           onRendered={onRendered}
           onFailure={onFailure}
@@ -2138,6 +2174,7 @@ function ImageRenderer({
   alt,
   fitMode,
   reducedMotion,
+  swipe,
   onViewChange,
   onRendered,
   onFailure,
@@ -2147,6 +2184,7 @@ function ImageRenderer({
   alt: string
   fitMode: PreviewFitMode
   reducedMotion: boolean
+  swipe?: SwipeNav
   onViewChange: (view: ImageViewInfo | null) => void
   onRendered: (media?: LoadState['media']) => void
   onFailure: (failure: RenderFailure) => void
@@ -2160,7 +2198,21 @@ function ImageRenderer({
   const [dragging, setDragging] = useState(false)
   const [pinching, setPinching] = useState(false)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
-  const drag = useRef<{ x: number; y: number; moved: boolean; button: number } | null>(null)
+  // One pointer: where it was last and where it came down; `swipe` once it turned out to go sideways over a picture no
+  // wider than the stage (touch), with its speed for a flick.
+  const drag = useRef<{ x: number; y: number; startX: number; startY: number; moved: boolean; button: number; swipe: boolean; t0: number; t: number; v: number } | null>(null)
+  // A swipe to a neighbour: the picture follows the finger sideways (`follow`) and eases back (`settle`), or the
+  // neighbour takes its place at once, starting where it would be beside it, and eases in. Taking over at once keeps
+  // quick swipes one after another: each lands on the picture already there.
+  const [swipeOffset, setSwipeOffset] = useState(0)
+  const [swipeMotion, setSwipeMotion] = useState<'follow' | 'settle' | null>(null)
+  const swipeAt = useRef(0)
+  const moveSwipe = (offset: number, motion: 'follow' | 'settle' | null) => {
+    swipeAt.current = offset
+    setSwipeOffset(offset)
+    setSwipeMotion(motion)
+  }
+  const entering = useRef(swipe?.enterAt ?? 0)
   // Two fingers: the view when they came down and the point between them (from the stage's centre). The view follows
   // the fingers from there — the scale by how far apart they are, the point under them staying under them — so a
   // gesture never builds on a scale the last frame had not drawn yet.
@@ -2273,17 +2325,18 @@ function ImageRenderer({
       }
       drag.current = null
       setPinching(true)
+      if (swipeAt.current) moveSwipe(0, reducedMotion ? null : 'settle')
       return
     }
-    drag.current = { x: event.clientX, y: event.clientY, moved: false, button: event.button }
+    drag.current = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: false, button: event.button, swipe: false, t0: event.timeStamp, t: event.timeStamp, v: 0 }
     if (event.button === 2) event.preventDefault()
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(event.pointerId)) return
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-    if (!natural) return
     if (pinch.current && pointers.current.size >= 2) {
+      if (!natural) return
       const [a, b] = [...pointers.current.values()]
       const start = pinch.current
       const rect = event.currentTarget.getBoundingClientRect()
@@ -2298,11 +2351,26 @@ function ImageRenderer({
     if (!d) return
     const dx = event.clientX - d.x
     const dy = event.clientY - d.y
-    if (!d.moved && Math.hypot(dx, dy) < 3) return
+    const touch = event.pointerType !== 'mouse'
+    if (!d.moved && Math.hypot(dx, dy) < (touch ? TOUCH_SLOP_PX : 3)) return
     if (!d.moved) {
       d.moved = true
+      // A picture still loading swipes too.
+      const shownWidth = natural ? (effective.rotation % 180 ? natural.height : natural.width) * effective.scale : 0
+      d.swipe = !!swipe && touch && Math.abs(dx) > Math.abs(dy) && shownWidth <= container.width + 1
       setDragging(true)
     }
+    if (d.swipe) {
+      d.v = (event.clientX - d.x) / Math.max(1, event.timeStamp - d.t)
+      d.t = event.timeStamp
+      d.x = event.clientX
+      d.y = event.clientY
+      const offset = event.clientX - d.startX
+      // Toward an item that is not there the picture holds back.
+      moveSwipe((offset < 0 ? swipe?.next : swipe?.prev) ? offset : offset * 0.3, 'follow')
+      return
+    }
+    if (!natural) return
     d.x = event.clientX
     d.y = event.clientY
     if (d.button === 2) suppressContextMenu.current = true
@@ -2321,14 +2389,31 @@ function ImageRenderer({
       if (natural) setView((prev) => (prev.mode === 'custom' && prev.scale < fitScaleFor(container, natural, prev.rotation, 'fit') ? { ...prev, mode: 'fit', tx: 0, ty: 0 } : prev))
       const rest = [...pointers.current.values()][0]
       if (rest) {
-        drag.current = { x: rest.x, y: rest.y, moved: true, button: 0 }
+        drag.current = { x: rest.x, y: rest.y, startX: rest.x, startY: rest.y, moved: true, button: 0, swipe: false, t0: event.timeStamp, t: event.timeStamp, v: 0 }
         setDragging(true)
       }
     }
     if (pointers.current.size === 0) {
+      if (drag.current?.swipe) finishSwipe(drag.current.v, event.timeStamp - drag.current.t0)
       drag.current = null
       setDragging(false)
     }
+  }
+
+  // Let go far enough, or flicked, toward a neighbour: the neighbour comes in from where it would be beside this one.
+  // Otherwise the picture goes back.
+  const finishSwipe = (velocity: number, duration: number) => {
+    const offset = swipeAt.current
+    const direction: 1 | -1 = offset < 0 ? 1 : -1
+    const open = direction === 1 ? swipe?.next : swipe?.prev
+    const far = Math.abs(offset) > container.width * SWIPE_COMMIT
+    const flick = Math.abs(offset) > 2 * TOUCH_SLOP_PX
+      && ((Math.abs(velocity) > SWIPE_FLICK_PX_PER_MS && Math.sign(velocity) === Math.sign(offset)) || duration < SWIPE_QUICK_MS)
+    if (swipe && open && (far || flick)) {
+      swipe.go(direction, reducedMotion ? 0 : direction * container.width + offset)
+      return
+    }
+    moveSwipe(0, reducedMotion ? null : 'settle')
   }
 
   const transform = `translate(${effective.tx}px, ${effective.ty}px) rotate(${effective.rotation}deg) scale(${effective.scale})`
@@ -2364,10 +2449,13 @@ function ImageRenderer({
           style={{
             width: natural?.width || undefined,
             height: natural?.height || undefined,
-            transform: `translate(-50%, -50%) ${transform}`,
+            transform: `translate(${swipeOffset}px, 0px) translate(-50%, -50%) ${transform}`,
             transformOrigin: 'center',
-            // Fingers and the mouse move the picture as they go; only the buttons and keys animate to a new view.
-            transition: reducedMotion || dragging || pinching ? 'none' : 'transform 120ms var(--cp-ease-smooth, ease)',
+            // Fingers and the mouse move the picture as they go; only the buttons and keys animate to a new view, and a
+            // swipe eases to where it ends.
+            transition: reducedMotion || dragging || pinching || swipeMotion === 'follow'
+              ? 'none'
+              : swipeMotion === 'settle' ? `transform ${SWIPE_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)` : 'transform 120ms var(--cp-ease-smooth, ease)',
             opacity: natural ? 1 : 0,
             imageRendering: effective.scale > 4 ? 'pixelated' : 'auto',
           }}
@@ -2377,6 +2465,16 @@ function ImageRenderer({
             const height = img.naturalHeight || Math.min(container.height || 600, 600)
             setNatural({ width, height })
             onRendered({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined })
+            // Came by a swipe: shown first where it was beside the last picture, then eased in.
+            const at = entering.current
+            entering.current = 0
+            if (at && !reducedMotion) {
+              moveSwipe(at, 'follow')
+              requestAnimationFrame(() => requestAnimationFrame(() => moveSwipe(0, 'settle')))
+            }
+          }}
+          onTransitionEnd={() => {
+            if (swipeMotion === 'settle' && swipeAt.current === 0) setSwipeMotion(null)
           }}
           onError={() => onFailure('unsupported-encoding')}
         />

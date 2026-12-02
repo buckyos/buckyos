@@ -22,9 +22,11 @@ export interface FloatingTabItem {
   action?: boolean
 }
 
-const bottom = `calc(max(env(safe-area-inset-bottom, 0px), ${footerMetrics.minBottom}px) + ${footerMetrics.lift}px)`
+// `--sab`: the bottom safe area inside the viewport (`viewportGap` in desktop/safeArea.ts), else the whole of it.
+const safeBottom = 'var(--sab, env(safe-area-inset-bottom, 0px))'
+const bottom = `calc(max(${safeBottom}, ${footerMetrics.minBottom}px) + ${footerMetrics.lift}px)`
 /** Room at the end of the content: the capsule, its distance from the edge, and a gap. */
-export const floatingTabInset = `calc(${footerMetrics.height + footerMetrics.lift + footerMetrics.contentGap}px + max(env(safe-area-inset-bottom, 0px), ${footerMetrics.minBottom}px))`
+export const floatingTabInset = `calc(${footerMetrics.height + footerMetrics.lift + footerMetrics.contentGap}px + max(${safeBottom}, ${footerMetrics.minBottom}px))`
 
 /** The soft keyboard is up: the visual viewport is much shorter than the layout viewport. */
 function useKeyboardOpen() {

@@ -1,10 +1,11 @@
 import { SquareArrowOutUpRight } from 'lucide-react'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ContentPreview, type PreviewHostAction } from '../../ContentPreview'
-import type { ContentRef, PreviewItemInfo, PreviewSessionContext } from '../../preview/types'
+import { PhonePreview } from '../../PhonePreview'
+import type { ContentRef, PreviewSessionContext } from '../../preview/types'
 import { useI18n } from '../../../i18n/provider'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
-import { useMobileBackHandler, useMobileHeader, useWindowScope } from '../../../desktop/windows/MobileNavContext'
+import { useWindowScope } from '../../../desktop/windows/MobileNavContext'
 import { openPreview } from '../backend'
 import { MessageMediaHostContext, type MediaOpenRequest, type MessageMediaHostValue } from './context'
 import { MediaSettingsDialog } from './MediaSettingsDialog'
@@ -81,13 +82,11 @@ function MediaViewerOverlay({
   onOpenInWindow?: (source: ContentRef, session: PreviewSessionContext | undefined) => void
 }) {
   const { t } = useI18n()
-  // A phone window has the host's title row over its top: the viewer takes the row over (`ViewerTitle`) instead of
+  // A phone window has the host's title row over its top: the viewer takes the row over (`PhonePreview`) instead of
   // floating its own toolbar under it.
   const formFactor = useFormFactor()
   const windowScope = useWindowScope()
   const phone = formFactor === 'mobile' && windowScope !== ''
-  const [shownItem, setShownItem] = useState<{ key: number; item: PreviewItemInfo } | null>(null)
-  const shown = shownItem?.key === viewer.key ? shownItem.item : null
   const hostActions = useMemo<PreviewHostAction[]>(() => onOpenInWindow ? [{
     id: 'messagehub-open-preview-window',
     label: t('messagehub.media.openInWindow', 'Open in Preview window'),
@@ -106,23 +105,20 @@ function MediaViewerOverlay({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={shown?.title ?? viewer.title}
+        aria-label={viewer.title}
         data-testid="messagehub-media-viewer"
         className="absolute inset-0 z-50"
         style={{ background: 'var(--cp-bg)', paddingTop: 'var(--buckyos-inset-top, 0px)' }}
       >
-        <ViewerTitle title={shown?.title ?? viewer.title} subtitle={shown && shown.count > 1 ? t('preview.counter', '{{index}} of {{count}}', { index: shown.index + 1, count: shown.count }) : null} onBack={onClose} />
-        <ContentPreview
+        <PhonePreview
           key={viewer.key}
+          title={viewer.title}
           source={viewer.source}
           session={viewer.session}
           uiMode="auto"
           hostActions={hostActions}
           autoFocus
-          titleInHost
-          style={{ background: 'var(--cp-bg)' }}
-          onItemChanged={(item) => setShownItem({ key: viewer.key, item })}
-          onRequestExit={onClose}
+          onClose={onClose}
           data-testid="messagehub-media-preview"
         />
       </div>
@@ -157,11 +153,4 @@ function MediaViewerOverlay({
       </div>
     </div>
   )
-}
-
-/** The viewer's part of the phone's title row: its item instead of the conversation, and Back closes it. */
-function ViewerTitle({ title, subtitle, onBack }: { title: string; subtitle: string | null; onBack: () => void }) {
-  useMobileHeader({ title, subtitle }, undefined, { cover: true })
-  useMobileBackHandler(onBack)
-  return null
 }

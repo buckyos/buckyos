@@ -80,6 +80,7 @@ interface FeedHead { kind: 'feed_head'; entry: EntryUrl; seq: number; state: 'ac
 ```
 
 - 媒体只以 ObjId 引用；mime、尺寸、时长是 `cyfile` 的常用 meta，在 `ndn.FileObjectJson` 的顶层。UI 通过 `media.ts` 把 ObjId 解析成地址：服务 store 下是同源 `/home/<user>/objects/<ObjId>/content?access=<session token>`，Mock 下是 `mock/media.ts` 生成的 SVG 占位图；图片详情把 `homestation-file` 源注册给 `ContentPreview`（服务 store 下取回该地址的 blob）。
+- 帖子的图片和附件用 `card/mediaViewer.tsx` 的 `useMediaViewer` 打开：电脑上是窗口的大对话框；手机窗口里是全屏对话框，作为窗口的一页铺满窗口、接管标题行（当前文件名、“第几个 / 共几个”，返回关闭；`components/PhonePreview.tsx`）。手机上帖子详情的图片按 Feed 的样子排（`MediaGrid`），点开进同一个查看页。沉浸式模式在手机上从标题行下方开始，没有自己的关闭按钮，用标题行的返回离开。
 - URL 只出现在 `link` 与 `source.original_url`。
 - `tagDimension / tagValue / dimensionTag / tagsOf` 处理带前缀的标签；卡片头部第二行“时间 · 地点 · 人物”取第一个 `place:` 与全部 `person:`。
 - `content.user_status` 是这条动态带的状态，卡片显示它而不是发表者现在的状态。

@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { AppDefinition } from '../../models/ui'
+import { useMobileBackHandler, useMobileHeader, useWindowScope } from './MobileNavContext'
 
 export type WindowDialogSurface = 'desktop' | 'mobile'
 export type WindowDialogPresentation = 'auto' | 'modal' | 'sheet' | 'fullscreen'
@@ -43,6 +44,8 @@ export interface WindowDialogOptions<TResult = unknown> {
 
 export interface WindowDialogApi {
   canPresent: (presentation: WindowDialogPresentation) => boolean
+  /** A full-screen dialog here is a page of a phone window: it takes the window's title row (`WindowDialogPage`). */
+  fullscreenAsPage: boolean
   close: (dialogId: string, result?: unknown) => void
   dismiss: (dialogId: string) => void
   dismissTop: () => void
@@ -135,11 +138,13 @@ function settleDialog(
 }
 
 function WindowDialogOverlay({
+  asPage,
   dialog,
   insets,
   surface,
   onClose,
 }: {
+  asPage: boolean
   dialog: ActiveWindowDialog
   insets: WindowDialogInsets
   onClose: (result?: unknown) => void
@@ -163,6 +168,10 @@ function WindowDialogOverlay({
   }
   const isSheet = presentation === 'sheet'
   const isFullscreen = presentation === 'fullscreen' || size === 'fullscreen'
+
+  if (asPage && isFullscreen) {
+    return <WindowDialogPage dialog={dialog} insets={insets} controls={controls} dismissible={dismissible} />
+  }
 
   return (
     <div
@@ -245,6 +254,62 @@ function WindowDialogOverlay({
   )
 }
 
+/**
+ * A full-screen dialog in a phone window is a page of the window. It covers the window on the window's ground, under
+ * the status bar and the title row, and starts its body below the row: the layer's top inset where the shell's sheet
+ * hosts it, `--buckyos-inset-top` where an App's own layer sits under an immersive row. The row names the page and
+ * its Back dismisses it, so it draws no header or close button of its own; a body may put its own title into the
+ * row (`useMobileHeader` with `cover`).
+ */
+function WindowDialogPage({
+  controls,
+  dialog,
+  dismissible,
+  insets,
+}: {
+  controls: WindowDialogControls
+  dialog: ActiveWindowDialog
+  dismissible: boolean
+  insets: WindowDialogInsets
+}) {
+  return (
+    <section
+      aria-modal="true"
+      aria-label={dialog.options.ariaLabel ?? dialog.options.title}
+      role="dialog"
+      data-testid="window-dialog"
+      data-presentation="page"
+      className="absolute inset-0 z-[90] flex flex-col"
+      style={{
+        background: 'var(--cp-bg)',
+        paddingTop: `calc(${insets.top}px + var(--buckyos-inset-top, 0px))`,
+        paddingRight: insets.right,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <WindowDialogPageTitle title={dialog.options.title ?? dialog.options.ariaLabel ?? ''} onBack={dismissible ? controls.dismiss : null} />
+      {dialog.options.description ? (
+        <p className="px-5 pt-2 text-sm leading-6 text-[color:var(--cp-muted)]">{dialog.options.description}</p>
+      ) : null}
+      <div className="relative flex min-h-0 flex-1 flex-col">{dialog.options.renderBody(controls)}</div>
+      {dialog.options.renderActions ? (
+        <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-[color:color-mix(in_srgb,var(--cp-border)_74%,transparent)] px-5 py-4">
+          {dialog.options.renderActions(controls)}
+        </footer>
+      ) : null}
+    </section>
+  )
+}
+
+/** Before the body in the tree, so a title row registration of the body mounts later and wins. */
+function WindowDialogPageTitle({ title, onBack }: { title: string; onBack: (() => void) | null }) {
+  useMobileHeader({ title }, undefined, { cover: true })
+  useMobileBackHandler(onBack)
+  return null
+}
+
 export function WindowDialogProvider({
   children,
   insets = { top: 0, right: 0, bottom: 0, left: 0 },
@@ -257,6 +322,9 @@ export function WindowDialogProvider({
   surface: WindowDialogSurface
 }) {
   const [dialogs, setDialogs] = useState<ActiveWindowDialog[]>([])
+  // Only a window has a title row to take; a page of its own (a portal) keeps the full-screen card.
+  const windowScope = useWindowScope()
+  const fullscreenAsPage = surface === 'mobile' && windowScope !== ''
   const dialogsRef = useRef<ActiveWindowDialog[]>([])
   const nextIdRef = useRef(1)
 
@@ -296,6 +364,7 @@ export function WindowDialogProvider({
       dismiss: (dialogId) => {
         setDialogs((prev) => settleDialog(prev, dialogId))
       },
+      fullscreenAsPage,
       dismissTop: () => {
         const topDialog = dialogsRef.current[dialogsRef.current.length - 1]
         if (topDialog) {
@@ -327,7 +396,7 @@ export function WindowDialogProvider({
       stackDepth,
       surface,
     }),
-    [stablePermissions, stackDepth, surface],
+    [fullscreenAsPage, stablePermissions, stackDepth, surface],
   )
 
   const activeDialog = dialogs[dialogs.length - 1]
@@ -338,6 +407,7 @@ export function WindowDialogProvider({
         {children}
         {activeDialog ? (
           <WindowDialogOverlay
+            asPage={fullscreenAsPage}
             dialog={activeDialog}
             insets={insets}
             onClose={(result) => api.close(activeDialog.id, result)}

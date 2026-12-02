@@ -579,3 +579,35 @@ export interface HeaderEvent {
 
 已知取舍：撤销/重做从一次点按变为两次（“更多” → 撤销）；第一层菜单是系统的下拉菜单，第二层是工作区的底部面板，两种样式。在工作区自己的域名下，工作区的底部面板会盖住标题行（面板层 z 95），这时点遮罩关闭面板。系统的下拉菜单关闭时有淡出，期间透明遮罩仍盖着屏幕，紧接着的一次触摸会落在遮罩上（测试辅助 `openPhoneMenu` 等它消失）。未在 iOS 模拟器 / 真机和 BuckyOS 客户端（`header.v2` 转发的标题行）里验证。
 
+
+## 14. 2026-12-01 修订：手机上 HomeStation 的媒体查看
+
+反馈（口述）：移动端 HomeStation 点击媒体似乎没有用 Preview（或打开方式不对），Preview 不是全屏查看，标题栏有明显的黑区。
+
+原因：HomeStation 的图片和附件用窗口对话框打开（`size: 'lg'`）——手机上是一张带 ✕ 和“Image 1 of 3”标题的卡片，压在 HomeStation 自己的标题行下面，四周是遮罩，图片框在灰色边里。HomeStation 挂了自己的对话框层（`HomeStationView.tsx`，`fullscreen: false`），这一层在 App 的内容里：在独立页（`/homestation`）里它和标题行同在一个层叠上下文，z 90 的遮罩连标题行一起盖住；在外壳的窗口里遮罩从屏幕顶边开始，标题行浮在它上面。帖子详情页的图片是一个内嵌的小预览框，没有办法全屏看。
+
+实施：
+
+- 共用的手机查看页 `components/PhonePreview.tsx`：`ContentPreview` 作为窗口的一页，标题行的标题是当前条目名、副标题“第几个 / 共几个”，返回关闭（`useMobileHeader(..., { cover: true })` + `useMobileBackHandler`），底色 `--cp-bg`。MessageHub 的手机查看器改用它（原来的 `ViewerTitle` 删去）。
+- 窗口对话框（`desktop/windows/dialogs.tsx`）：在手机窗口里（`surface === 'mobile'` 且在窗口作用域内），全屏对话框是窗口的一页（`WindowDialogPage`）——铺满窗口、从状态栏和标题行下面开始是同一底色，正文从标题行下方开始（对话框层的上边距，或 App 自己的对话框层里的 `--buckyos-inset-top`）；标题行显示对话框标题、返回关闭它，不画自己的标题和 ✕。正文可以再用 `cover` 换掉标题行的内容。API 新增 `fullscreenAsPage`。不在窗口里的手机页面（HomeStation 门户）全屏对话框仍是原来的卡片。
+- HomeStation：`card/mediaViewer.tsx` 的 `useMediaViewer`，手机窗口里图片（`MediaStrip.tsx`）和附件（`ObjectAttachment.tsx`）以全屏对话框打开 `PhonePreview`，电脑上仍是大对话框；HomeStation 的对话框层允许全屏（它是系统 App）。手机上帖子详情的图片按 Feed 的样子排（`MediaGrid`），点开进同一个查看页，返回回到详情页。
+- 独立页（`app/standalone/StandalonePage.tsx`）：App 的内容放进自己的层叠上下文（`isolate`），在标题行之下，与外壳的窗口一致——App 自己铺满的页（查看器、全屏对话框）不再盖住标题行和它的返回。原来 `/messagehub` 独立页里点图片，查看器同样盖住了标题行的返回。
+- 沉浸式阅读（`ImmersiveMode.tsx`）：在外壳的窗口里它自己的顶行（✕、“同一视图”、计数）原来压在标题行下面；手机上改为从标题行下方开始、不画 ✕（标题行的返回本来就退出沉浸式）。
+
+验证：`tsc -b`；改动文件 `eslint` 无问题。浏览器 390×844（外壳）：点 Feed 里的图片是全屏页，标题行“Feed card design v1 / 1 of 3”、返回和最小化，没有搜索和“更多”，页和预览底色相同；→ 键换图后标题行变“v2 / 2 of 3”；返回回到 Feed；详情页的图片点开、返回回到详情页。iOS 26.0 模拟器（iPhone 17，主屏幕 Web App）：同样全屏、顶边到底边同一底色，点箭头换图标题跟着变，返回回到 Feed 原位置。e2e：`homestation.spec.ts` 手机组新增“图片铺满窗口”一条，文件附件、沉浸式两条改为用标题行的返回关闭。
+
+左右滑动换图（同日追加，`components/ContentPreview.tsx` 的图片舞台）：原来 `ContentPreview` 只能点两侧箭头或用键盘换条目，箭头随工具栏自动隐藏，手机上要先点一下。现在一根手指横向划过不比舞台宽的图片（适合屏幕，或放大后仍不超出宽度）就换到会话里的上一张 / 下一张，条件与两侧箭头相同（多于一项、不是 `silent`、不是 `inline`）：图片跟着手指走（朝没有下一张的方向只走三成），松手时超过舞台宽度的 20 % 或是快速一划（末段速度 > 0.4 px/ms，或 250 ms 内划过 16 px 以上）就换，否则回弹。换的时候下一张立即接替，从它本来在旁边的位置滑入（220 ms；减少动态效果时不动画），所以连续快划每次都换一张。触摸移动 8 px 后才判定是平移还是滑动；比舞台宽的图片仍是平移；鼠标和滚轮不触发滑动。只有图片能滑：视频、PDF、文本、错误页仍用箭头或键盘。验证：e2e `homestation.spec.ts` 手机组新增一条（CDP 触摸：第一张往右划回弹、慢拖回弹、快划和长划都换、间隔 150 ms 连划两次换两张、最后一张往左划回弹、每次停在中间）；iOS 26.0 模拟器 Web App 里左右划、连划两次、双指放大后横拖是平移不换图。
+
+HomeStation Feed 下面的灰条（同日追加）：底栏收起时 Feed 下面露出约 104pt 的一条灰色。两个来源：一是手机窗口（`MobileWindowSheet`）在底部让出安全区和死区（34 + 8），露出窗口自己的底色；二是 iOS 26 添加到主屏幕的 Web App（`black-translucent` + `viewport-fit=cover`）的视口问题——页面从屏幕顶边开始排，但视口只有屏幕高度减状态栏（iPhone 17：812 / 874pt），`position: fixed; inset: 0` 在离底边 62pt 处结束，下面那条页面画不到（`100lvh` 的固定元素也在 812 处被裁掉），只显示 body 的背景色；Home 指示条就在这一条里。iOS 26.0 与 26.3 模拟器上一样（Safari 26.1 的说明里有修过类似问题的条目，这里没有消失）。实施：
+- `desktop/safeArea.ts` 的 `viewportGap()`：主屏幕 Web App 里（`navigator.standalone` 或 `display-mode: standalone`）量出 `100lvh − innerHeight`，其他情况为 0。`useSafeAreaInsets` 的底部安全区只算视口内的部分（`max(0, 安全区 − gap)`），有 gap 时把同样的值写进文档的 `--sab`；`FloatingTabBar` 改读 `var(--sab, env(safe-area-inset-bottom))`。于是窗口不再为视口外的 Home 指示条让 34pt，底栏离视口底边 16pt（原来 38pt）。App 里直接写 `env(safe-area-inset-bottom)` 的 30 来处没有改，有 gap 时它们只是多留一点底边。
+- `desktop/windows/bottomGround.ts` 的 `useBottomGround`：取窗口内容底边（让出的那条上方 1px、左边缘，避开居中的底栏和提示）往上第一个不透明的背景色；内容变化（换页、查看器打开关闭）和视口变化时重取。手机窗口底部让出的那条用这个颜色画（`mobile-window-bottom-ground`），有 gap 时 `html` 和 `body` 的背景也设成它（iOS 取的是 body 的，稍有延迟），窗口关闭时还原。App 不必改动；底部是什么颜色那条就是什么颜色，HomeStation 的 Feed 是白色，查看页是 `--cp-bg`。
+- 没有把窗口改成内容延伸到底边（设计文档里客户端的做法）：Settings、Users & Agents、Task Center、Preview、App Service 等 10 个全屏 App 还没有按 `--buckyos-inset-bottom` 给底部留白，这样改会让它们的底部操作压到 Home 指示条上。
+验证：浏览器 390×844 外壳里窗口底部 8pt 那条与 HomeStation 同色，打开图片查看页变成查看页的底色、返回后变回；e2e `homestation.spec.ts` 手机组新增一条。iOS 26.3 模拟器主屏幕 Web App：`--sab` 为 0，窗口底部只让死区 8pt，Feed 下面到屏幕底边都是 Feed 的白色，查看页里是查看页的底色，回到首页后 body 背景还原。真机未验证。独立页（`StandalonePage`，手机浏览器里第三方 App 的新标签页）没有做同样的处理。
+
+## 14. 2026-12-01 修订：客户端里 App 右下角点不中
+
+反馈（口述）：BuckyOS 客户端里，AI Workspace 右下角的 Agent、状态、在线人数点不中，能点中的位置好像比看到的偏下。
+
+原因（BuckyOSApp）：App 在前台时，客户端自己的页面只是 `visibility: hidden`（`AppRoutes.tsx` 的 `OwnPages`，`data-covered`），仍然挂着；首页 Tab 的浮动主导航（`PhoneNav`）的 `useBlock` 不知道被盖住，它 64px 胶囊的矩形一直登记在 `content_overlay` 的 `blocks` 里，iOS 的 `MainHost.hitTest` 把这块的触摸留给客户端页面，正好压在 App 内容视图底部的右下角控件上，只有更靠下、靠右的一点能点到 App。同样被盖住的 Tab 标题行的玻璃也会继续画。
+
+实施：`Overlays.update()`（`src/features/content/mobileViews.ts`）只登记看得见的部件（`checkVisibility({ visibilityProperty: true })`），blocks 与 glass 都是；`OwnPages` 在前台 App 变化时调 `overlays.update()`（打开 standard 类型的 App 时没有别的登记会触发它）。`mobileViews.test.ts` 新增“被盖住的部件不挡触摸、不画玻璃”。验证：`vitest` 226 个通过，`tsc` 无错误；模拟器里的客户端登录已失效（`JWT decode header error`），没有在客户端里实测。

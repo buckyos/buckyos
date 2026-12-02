@@ -287,7 +287,7 @@ test.describe('HomeStation feed on a phone', () => {
     await expect(block).toHaveAttribute('data-playing', 'false')
     const immersive = page.getByTestId('hs-immersive-video').getByTestId('content-preview-video')
     await expect.poll(() => immersive.evaluate(element => !(element as HTMLVideoElement).paused && (element as HTMLVideoElement).muted)).toBe(true)
-    await page.getByTestId('hs-immersive-close').tap()
+    await page.getByTestId('mobile-header-back').tap()
     await expect(block).toHaveAttribute('data-playing', 'true')
     expect(errors).toEqual([])
   })

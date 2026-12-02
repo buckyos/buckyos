@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 /** Desktop: these pages live under the rail's "More" menu. */
 async function openFromMore(page: Page, testId: string) {
@@ -439,6 +439,25 @@ const hiddenTabBar = (page: Page) => page.locator('[data-testid="floating-tab-ba
  * one: while an input or a text area has focus, `visualViewport.height` is 320px less than `innerHeight` and the
  * viewport fires `resize`, as a phone's browser does when its keyboard opens.
  */
+/** One finger across the middle of `target` by `dx`, in 10 moves `msPerMove` apart (0: a flick). */
+async function swipeAcross(page: Page, target: Locator, dx: number, msPerMove = 0) {
+  const box = (await target.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+    for (let step = 1; step <= 10; step++) {
+      if (msPerMove) await page.waitForTimeout(msPerMove)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + (dx * step) / 10, y, id: 1 }] })
+    }
+    if (msPerMove) await page.waitForTimeout(msPerMove)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally {
+    await cdp.detach()
+  }
+}
+
 async function emulateSoftKeyboard(page: Page) {
   await page.evaluate(() => {
     const viewport = window.visualViewport!
@@ -474,9 +493,112 @@ test.describe('HomeStation on a phone', () => {
     const file = post.locator('[data-testid="hs-object-attachment"][data-name="notes.txt"]')
     await file.getByRole('button', { name: 'notes.txt', exact: true }).tap()
     await expect(page.getByTestId('content-preview-text')).toHaveText('nested notes')
-    await page.getByRole('button', { name: 'Close dialog' }).tap()
+    // A page over the whole window: the title row names the file and its Back closes it.
+    await expect(page.locator('[data-testid="window-dialog"][data-presentation="page"]')).toBeVisible()
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('notes.txt')
+    await expect(page.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(page.getByTestId('content-preview-text')).toHaveCount(0)
     await expect(file.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible()
     await expect(file.getByRole('button')).toHaveCount(1)
+  })
+
+  test('a picture opens over the whole window: the title row names it and its Back closes it', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    const post = card(page, 'New design explorations')
+    await post.getByTestId('hs-strip-item').nth(1).tap()
+
+    const viewer = page.locator('[data-testid="window-dialog"][data-presentation="page"]')
+    const preview = page.getByTestId('hs-image-preview')
+    await expect(preview).toHaveAttribute('data-status', 'ready')
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Feed card design v2')
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('2 of 3')
+    // The feed's search, menu and tab bar are not the viewer's; no dialog card or close button of its own.
+    await expect(page.getByTestId('mobile-header-search-button')).toHaveCount(0)
+    await expect(page.getByTestId('mobile-header-more')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
+
+    // From the top edge, under the title row, on one ground; the picture starts below the row.
+    expect(await viewer.boundingBox()).toMatchObject({ x: 0, y: 0, width: 375 })
+    const row = (await page.getByTestId('mobile-header-title-block').boundingBox())!
+    expect((await preview.boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height)
+    const ground = await viewer.evaluate(element => getComputedStyle(element).backgroundColor)
+    await expect(preview).toHaveCSS('background-color', ground)
+
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('3 of 3')
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(viewer).toHaveCount(0)
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Standard')
+
+    // A post's page shows its pictures as the feed does and opens them the same way.
+    await post.locator('.hs-post-text').tap()
+    await expect(page.getByTestId('hs-detail').getByTestId('hs-image-preview')).toHaveCount(0)
+    await page.getByTestId('hs-detail').getByTestId('hs-strip-item').first().tap()
+    await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('1 of 3')
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(viewer).toHaveCount(0)
+    await expect(page.getByTestId('hs-detail')).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('a swipe on a picture goes to the next or the previous one; a short slow one and one past the ends go back', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await card(page, 'New design explorations').getByTestId('hs-strip-item').first().tap()
+    const stage = page.getByTestId('content-preview-image-stage')
+    const image = page.getByTestId('content-preview-image')
+    const counter = page.getByTestId('mobile-header-subtitle')
+    const centre = () => image.evaluate(element => { const rect = element.getBoundingClientRect(); return Math.round(rect.left + rect.width / 2) })
+    await expect(page.getByTestId('hs-image-preview')).toHaveAttribute('data-status', 'ready')
+    await expect(counter).toHaveText('1 of 3')
+
+    // Nothing before the first; a short slow drag toward the next. Both ease back to the middle.
+    await swipeAcross(page, stage, 150)
+    await expect(counter).toHaveText('1 of 3')
+    await swipeAcross(page, stage, -40, 40)
+    await expect(counter).toHaveText('1 of 3')
+    await expect.poll(centre).toBe(188)
+
+    // A flick, or far enough: the neighbour comes in from the side the finger came from and settles in the middle.
+    await swipeAcross(page, stage, -50)
+    await expect(counter).toHaveText('2 of 3')
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Feed card design v2')
+    await expect.poll(centre).toBe(188)
+    await swipeAcross(page, stage, 160)
+    await expect(counter).toHaveText('1 of 3')
+
+    // Two swipes in quick succession land on two pictures; nothing after the last.
+    await swipeAcross(page, stage, -160)
+    await page.waitForTimeout(150)
+    await swipeAcross(page, stage, -160)
+    await expect(counter).toHaveText('3 of 3')
+    await swipeAcross(page, stage, -160)
+    await expect(counter).toHaveText('3 of 3')
+    await expect.poll(centre).toBe(188)
+    expect(errors).toEqual([])
+  })
+
+  test('the strip under a phone window takes the colour of the App at its bottom edge', async ({ page }) => {
+    await page.goto('/?open-app=homestation')
+    const app = page.getByTestId('homestation')
+    await expect(app.getByTestId('hs-card').first()).toBeVisible()
+    // The window keeps its bottom clear of the home indicator and the dead zone; that strip is the App's colour, not the
+    // window's own grey.
+    const ground = page.getByTestId('mobile-window-bottom-ground')
+    const column = await app.evaluate(element => getComputedStyle(element).backgroundColor)
+    await expect(ground).toHaveCSS('background-color', column)
+    expect((await ground.boundingBox())!.y + (await ground.boundingBox())!.height).toBe(812)
+
+    // It follows what is at the bottom: the picture viewer's ground, then the feed again.
+    await app.getByTestId('hs-strip-item').first().tap()
+    const viewer = page.locator('[data-testid="window-dialog"][data-presentation="page"]')
+    const viewerGround = await viewer.evaluate(element => getComputedStyle(element).backgroundColor)
+    expect(viewerGround).not.toBe(column)
+    await expect(ground).toHaveCSS('background-color', viewerGround)
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(ground).toHaveCSS('background-color', column)
   })
 
   test('main flow at 375px without horizontal scrolling', async ({ page }) => {
@@ -584,7 +706,11 @@ test.describe('HomeStation on a phone', () => {
     await page.getByTestId('mobile-header-title-button').tap()
     await page.getByRole('menuitem', { name: 'Immersive' }).tap()
     await expect(page.getByTestId('hs-immersive')).toBeVisible()
-    await page.getByTestId('hs-immersive-close').tap()
+    // Its scope row starts below the title row, whose Back leaves; no close button of its own.
+    const row = (await page.getByTestId('mobile-header-title-button').boundingBox())!
+    expect((await page.getByTestId('hs-immersive-scope').boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height)
+    await expect(page.getByTestId('hs-immersive-close')).toHaveCount(0)
+    await page.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('hs-immersive')).toHaveCount(0)
     expect(errors).toEqual([])
   })
