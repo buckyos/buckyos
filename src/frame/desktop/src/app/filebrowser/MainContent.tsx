@@ -38,6 +38,12 @@ function isBrokenItem(item: FileItem): boolean {
   return !!item.ref?.broken || !!item.entry.link?.broken
 }
 
+/** What the Kind column says for a mount: it is a link to another address, and whether that address answers. */
+function mountKindLabel(mount: NonNullable<FileItem['entry']['mount']>, t: ReturnType<typeof useI18n>['t']): string {
+  const label = t('filebrowser.mount.label', 'Mount')
+  return mount.state === 'offline' ? `${label} · ${t('filebrowser.mount.offline', 'Not connected')}` : label
+}
+
 /** A folder or file on the computer that its OS account cannot open. */
 function isLockedEntry(entry: FileItem['entry']): boolean {
   return entry.accessLevel === 'none' && entry.path.startsWith('device://')
@@ -668,7 +674,7 @@ function DesktopListView({
                   </div>
                 </div>
                 <div role="cell" className="fb-column-kind truncate px-2 capitalize text-[color:var(--cp-muted)]">
-                  {t(`filebrowser.kind.${entry.kind}`, entry.kind)}
+                  {entry.mount ? mountKindLabel(entry.mount, t) : t(`filebrowser.kind.${entry.kind}`, entry.kind)}
                 </div>
                 <div role="cell" className="fb-column-size px-2 text-[color:var(--cp-muted)]">
                   {entry.kind === 'folder' ? <span title={t('filebrowser.meta.notCalculated', 'Not calculated')}>—</span> : formatBytes(entry.sizeBytes, locale)}
@@ -1052,7 +1058,7 @@ function MobileListRow({
   const broken = isBrokenItem(item)
   const meta =
     entry.kind === 'folder'
-      ? `${t('filebrowser.kind.folder', 'Folder')} · ${formatDate(entry.modifiedAt, locale)}`
+      ? `${entry.mount ? mountKindLabel(entry.mount, t) : t('filebrowser.kind.folder', 'Folder')} · ${formatDate(entry.modifiedAt, locale)}`
       : `${formatBytes(entry.sizeBytes, locale)} · ${formatDate(entry.modifiedAt, locale)}`
   return (
     <div

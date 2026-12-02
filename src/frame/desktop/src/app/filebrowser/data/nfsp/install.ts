@@ -15,6 +15,7 @@ import { registerNfspFolderOps } from './folderOps'
 import { registerNfspHostBackend } from './host'
 import { applyMetaRecords } from './mapping'
 import { registerNfspPermissionSource } from './permissions'
+import { registerNfspMountSource } from './mounts'
 import { registerNfspReaders } from './readers'
 import { registerNfspSearchProvider } from './search'
 import { registerNfspSidebarSources } from './sidebar'
@@ -42,6 +43,8 @@ export function installNfspFileBrowserData() {
   registerNfspFolderOps()
   registerNfspPermissionSource()
   registerNfspHostBackend()
+  // Offered when the server advertises the feature; an older nfs-server keeps the entry points hidden.
+  void ensureSession().then((hello) => { if (hello.features.includes('mount')) registerNfspMountSource() }).catch(() => undefined)
   registerPreviewEnricher(enrichPreviewItem)
   registerMyHomeProvider(async () => {
     const userId = (await ensureSession()).identity?.user_id ?? null

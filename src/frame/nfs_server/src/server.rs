@@ -325,6 +325,9 @@ async fn dispatch(
     if method.starts_with("share.") {
         return crate::share::rpc::dispatch(state, actor, method, args, bearer).await;
     }
+    if method.starts_with("mount.") {
+        return crate::mount::dispatch(state, actor, method, args).await;
+    }
     if let (Some(user), "resolve" | "stat" | "list" | "batch" | "delete") = (actor.user_id(), method) {
         crate::bucket::spec::sync_projection_names(state, user).await;
     }

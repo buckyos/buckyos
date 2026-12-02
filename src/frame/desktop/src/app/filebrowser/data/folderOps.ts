@@ -164,9 +164,8 @@ const router: FolderWriteOps = {
     const across = entries.some((entry) => isDevice(entry.path) !== isDevice(target))
     if (across) return moveAcross(entries, target, options)
     const results = await routed(target, (ops) => ops.moveEntries(entries, target, options))
-    if (!isDevice(target)) return results
-    // On the computer a rename across disks is refused; those items move as copy + delete.
-    const acrossDisks = results.filter((result) => result.status === 'failed' && result.error?.code === 'UNSUPPORTED')
+    // A rename across disks (on the computer, or into and out of a mounted folder) is refused; those items move as copy + delete.
+    const acrossDisks = results.filter((result) => result.status === 'failed' && result.error?.code === 'UNSUPPORTED' && (isDevice(target) || result.error.details?.reason === 'cross_device'))
     if (!acrossDisks.length) return results
     const retried = await moveAcross(acrossDisks.map((result) => result.entry), target, options)
     return results.map((result) => retried.find((moved) => moved.entry.path === result.entry.path && acrossDisks.includes(result)) ?? result)

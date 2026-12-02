@@ -145,6 +145,18 @@ export function PreviewPanel({
               </button>
             </Tooltip>
           </div>
+          {entry.mount ? (
+            <div className="mt-2 text-[12px] leading-[18px]" data-testid="preview-mount">
+              <span className="text-[color:var(--cp-muted)]">{t('filebrowser.mount.target', 'Leads to')}</span>
+              <div className="break-all font-[family-name:var(--files-mono)] text-[color:var(--cp-text)]">{entry.mount.target}</div>
+              {entry.mount.state === 'offline' ? (
+                <span className="mt-1 inline-flex items-start gap-1.5 text-[color:var(--files-warning-ink)]">
+                  <Unlink size={14} className="mt-0.5 shrink-0" />
+                  <span>{t('filebrowser.mount.offline', 'Not connected')}{entry.mount.error ? ` · ${entry.mount.error}` : ''}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {entry.link?.broken || item.ref?.broken ? (
             <span className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-[color:var(--files-warning-ink)]">
               <Unlink size={14} /> {t('filebrowser.preview.brokenRef', 'Dangling reference')}
@@ -182,7 +194,7 @@ export function PreviewPanel({
                 {entry.kind === 'folder' ? t('filebrowser.meta.notCalculated', 'Not calculated') : formatBytes(entry.sizeBytes, locale)}
               </Row>
               <Row label={t('filebrowser.preview.kind', 'Kind')}>
-                <span className="capitalize">{t(`filebrowser.kind.${entry.kind}`, entry.kind)}</span>
+                <span className="capitalize">{entry.mount ? t('filebrowser.mount.label', 'Mount') : t(`filebrowser.kind.${entry.kind}`, entry.kind)}</span>
               </Row>
               <Row label={t('filebrowser.preview.modified', 'Modified')}>
                 {formatDate(entry.modifiedAt, locale)}

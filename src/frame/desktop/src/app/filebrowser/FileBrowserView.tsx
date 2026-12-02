@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   FolderPlus,
+  FolderSymlink,
   Image as ImageIcon,
   PanelRightClose,
   Plus,
@@ -33,6 +34,11 @@ import { FileContextMenu } from './menu/FileContextMenu'
 import { MobileMenuSheet } from './menu/MobileMenuSheet'
 import { fileBrowserMenuRegistry } from './menu/registry'
 import type { FileMenuAction, FileMenuContext, FileMenuSection } from './menu/types'
+import { buildSidebarMenu, type SidebarMenuTarget } from './menu/sidebarMenu'
+import type { MenuPoint } from './menu/useRowMenu'
+import { MountReconnectDialog, MountWizard, type MountReconnectRequest, type MountWizardRequest } from './dialogs/MountWizard'
+import { mountSource, useMountsAvailable } from './data/mounts'
+import { isPinned, pinFolder, repinFolder, unpinFolder } from './data/pins'
 import { PreviewPanel } from './PreviewPanel'
 import { SearchResultsPanel } from './SearchResultsPanel'
 import { Sidebar } from './Sidebar'
@@ -257,6 +263,11 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const { batchTask, conflictRequest } = useOperationFeedback()
   const { setBatchTask } = operationFeedback
   const [permissionsRequest, setPermissionsRequest] = useState<PermissionsRequest | null>(null)
+  const mountsAvailable = useMountsAvailable()
+  const [mountWizard, setMountWizard] = useState<MountWizardRequest | null>(null)
+  const [mountReconnect, setMountReconnect] = useState<MountReconnectRequest | null>(null)
+  /** The navigation area's context menu: the row it was opened on and where. */
+  const [sidebarMenu, setSidebarMenu] = useState<{ target: SidebarMenuTarget; position: MenuPosition | null; sections: FileMenuSection[] } | null>(null)
   const systemDialog = useSystemDialog()
   const busyRef = useRef(false)
   const [dragTarget, setDragTarget] = useState<string | null>(null)
@@ -664,6 +675,187 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     })
   }
 
+  // ─── Mounts: folders that are links to a network share or a device folder ───
+
+  /** The window's BuckyOS sudo token for the device's folders (asked once per wizard). */
+  const requestMountSudo = async (): Promise<string | null> => {
+    const grant = await requestSudo({
+      aud: 'nfs-server',
+      expiresInSecs: 600,
+      title: t('filebrowser.mount.sudoTitle', 'Folders of this device'),
+      reason: t('filebrowser.mount.sudoReason', 'Mounting a folder of the device shows its files in your Zone.'),
+      confirmLabel: t('filebrowser.mount.sudoConfirm', 'Continue'),
+      ...(home.userId ? { username: home.userId } : {}),
+      ...(fileBrowserDataMode() === 'mock'
+        ? { username: 'devtest', appid: 'control-panel', requestPassword: mockHostRequestPassword }
+        : isMockRuntime() ? { appid: 'control-panel' } : {}),
+    }).catch(() => null)
+    return grant?.sessionToken ?? null
+  }
+  const requestAddMount = (folderUrl: string) => {
+    const parentPath = dfsPathOf(folderUrl)
+    if (parentPath === null || !mountSource()) return
+    setMobileUploadOpen(false)
+    setMountWizard({ parentPath })
+  }
+  /** Removing a mount takes the link away; what it showed stays at its address. */
+  const requestUnmount = (id: string, name: string, target: string, url: string) => {
+    askTransfer(
+      t('filebrowser.mount.removeConfirm', 'Remove the mount "{{name}}"? The files stay at {{target}}; only this folder goes away.', { name, target }),
+      t('filebrowser.mount.remove', 'Remove mount'),
+      () => {
+        void mountSource()?.remove(id)
+          .then(() => {
+            unpinFolder(url)
+            relocatePanes(url, null)
+            showToast(t('filebrowser.mount.removed', 'Mount removed'))
+          })
+          .catch((err: unknown) => showToast(uiErrorText(err)))
+      },
+    )
+  }
+  const mountByPath = async (path: string) => (await mountSource()?.list())?.mounts.find((mount) => mount.path === path) ?? null
+
+  // ─── Navigation area: the context menu of its rows ───
+
+  const openSidebarMenu = (target: SidebarMenuTarget, point: MenuPoint) => {
+    const sections = buildSidebarMenu({
+      target,
+      pinned: isPinned(target.url),
+      canOpenInNewTab: !isMobile,
+      canOpenInRightPane: !isMobile && width >= 700,
+      mounts: mountsAvailable,
+    })
+    if (sections.length) setSidebarMenu({ target, position: isMobile ? null : point, sections })
+  }
+  /** The live entry of a Zone folder shown in the tree, for the operations that work on entries. */
+  const folderEntryOf = async (target: SidebarMenuTarget): Promise<FileEntry | null> => {
+    const path = dfsPathOf(target.url)
+    if (path === null) return null
+    const parent = path.slice(0, path.lastIndexOf('/')) || '/'
+    return folderOps().statEntry(parent, path.slice(path.lastIndexOf('/') + 1))
+  }
+  /** Panes inside a folder that was renamed or removed follow it or step out. */
+  const relocatePanes = (from: string, to: string | null) => {
+    for (const pane of livePanes.current) {
+      if (pane.currentUrl !== from && !pane.currentUrl.startsWith(`${from}/`)) continue
+      pane.navigate(to === null ? parentUrl(from) ?? homeUrl : to + pane.currentUrl.slice(from.length))
+    }
+  }
+  const runSidebarAction = (target: SidebarMenuTarget, action: FileMenuAction) => {
+    const path = dfsPathOf(target.url)
+    const parent = parentUrl(target.url)
+    const stale = () => showToast(t('filebrowser.error.notFound', 'This item no longer exists'))
+    switch (action.command) {
+      case 'nav-open':
+        focusedPane.navigate(target.url)
+        setMobileSidebarOpen(false)
+        setNavOverlayOpen(false)
+        break
+      case 'nav-open-new-tab':
+        focusedPane.adoptTab({ id: newTabId(), title: target.name, path: target.url })
+        break
+      case 'nav-open-right':
+        right.adoptTab({ id: newTabId(), title: target.name, path: target.url })
+        setFocusedSide('right')
+        break
+      case 'nav-copy-path':
+        void copyText(copyPathText(target.url))
+        break
+      case 'nav-pin':
+        pinFolder(target.url)
+        break
+      case 'nav-unpin':
+        unpinFolder(target.url)
+        break
+      case 'nav-refresh':
+        forgetFolderChildren(target.url)
+        for (const pane of livePanes.current) if (pane.currentUrl === target.url) pane.list.reload()
+        break
+      case 'nav-add-mount':
+        setMobileSidebarOpen(false)
+        requestAddMount(target.url)
+        break
+      case 'nav-new-folder': {
+        if (path === null) break
+        setNamePrompt({
+          title: t('filebrowser.actions.newFolder', 'New folder'),
+          label: t('filebrowser.prompt.folderName', 'Folder name'),
+          submitLabel: t('filebrowser.actions.create', 'Create'),
+          schema: entryNameSchemaFor(path),
+          onSubmit: async (value) => {
+            try {
+              if (await folderOps().nameExists(path, value)) throw new Error(t('filebrowser.error.nameConflict', '"{{name}}" already exists here', { name: value }))
+              await folderOps().createFolder(path, value)
+              forgetFolderChildren(target.url)
+            } catch (err) {
+              throw asFormError(err)
+            }
+          },
+        })
+        break
+      }
+      case 'nav-rename': {
+        if (path === null || !parent) break
+        const parentPath = dfsPathOf(parent) ?? '/'
+        setNamePrompt({
+          title: t('filebrowser.actions.rename', 'Rename'),
+          label: t('filebrowser.prompt.entryName', 'Name'),
+          submitLabel: t('filebrowser.actions.rename', 'Rename'),
+          defaultValue: target.name,
+          schema: entryNameSchemaFor(path),
+          onSubmit: async (value) => {
+            if (value === target.name) return
+            try {
+              const entry = await folderEntryOf(target)
+              if (!entry) throw new Error(t('filebrowser.error.notFound', 'This item no longer exists'))
+              if (await folderOps().nameExists(parentPath, value)) throw new Error(t('filebrowser.error.nameConflict', '"{{name}}" already exists here', { name: value }))
+              await folderOps().renameEntry(entry, value)
+            } catch (err) {
+              throw asFormError(err)
+            }
+            const renamed = normalizeUrl(`${parentPath === '/' ? '' : parentPath}/${value}`)
+            forgetFolderChildren(parent)
+            repinFolder(target.url, renamed)
+            relocatePanes(target.url, renamed)
+          },
+        })
+        break
+      }
+      case 'nav-permissions':
+        if (path !== null) setPermissionsRequest({ path, name: target.name, onSaved: () => { for (const pane of livePanes.current) pane.list.reload() } })
+        break
+      case 'nav-share':
+        if (path !== null) void systemDialog.open(SHARE_DIALOG_PATH, { source: path, title: target.name })
+        break
+      case 'nav-unmount':
+        if (path !== null) void mountByPath(path).then((mount) => {
+          if (!mount) return stale()
+          requestUnmount(mount.id, target.name, mount.target, target.url)
+        }).catch((err: unknown) => showToast(uiErrorText(err)))
+        break
+      case 'nav-delete':
+        void folderEntryOf(target).then((entry) => {
+          if (!entry) return stale()
+          const item = itemOf(entry)
+          setDeleteRequest({
+            items: [item],
+            location: displayPath(parent ?? target.url),
+            references: false,
+            submit: () => void runBatch(focusedPane, [item], 'delete').then((results) => {
+              if (!results?.some((result) => result.status === 'success')) return
+              if (parent) forgetFolderChildren(parent)
+              unpinFolder(target.url)
+              relocatePanes(target.url, null)
+            }),
+          })
+        }).catch((err: unknown) => showToast(uiErrorText(err)))
+        break
+      default:
+        break
+    }
+  }
+
   const requestRename = (pane: BrowserPane, item: FileItem) => {
     const isGroup = !!item.ref && item.entry.path.startsWith(COLLECTION_SCHEME)
     const url = pane.currentUrl
@@ -1054,7 +1246,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     target: items.length > 1 ? 'selection' : items.length ? 'item' : 'view',
     items, entries: items.map((item) => item.entry), currentUrl: pane.currentUrl,
     viewMode: pane.viewMode, iconSize, capabilities: pane.list.capabilities, sortKey: pane.sortKey,
-    collections: collections.map((item) => ({ id: item.id, title: item.title })), moveTargets,
+    collections: collections.map((item) => ({ id: item.id, title: item.title })), moveTargets, mounts: mountsAvailable,
     pane: { canOpenInNewTab: !isMobile, canOpenInRightPane: !isMobile && width >= 700 },
     searching: !!pane.searchQuery, contextToken: pane.contextToken,
     loadedCount: pane.searchQuery ? pane.searchItems.length : pane.list.loadedKeys().length,
@@ -1080,6 +1272,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       onUpload: commandState('upload', ctx).state === 'available' ? () => triggerUpload(pane) : undefined,
       onFolderUpload: commandState('upload', ctx).state === 'available' && 'webkitdirectory' in document.createElement('input') ? () => triggerUpload(pane, undefined, true) : undefined,
       onNewFolder: commandState('new-folder', ctx).state === 'available' ? () => requestNewFolder(pane) : undefined,
+      onAddMount: mountsAvailable && dfsPathOf(pane.currentUrl) !== null && commandState('add-mount', ctx).state === 'available' ? () => requestAddMount(pane.currentUrl) : undefined,
       onAddExisting: pane.list.capabilities.acceptsReferences ? () => requestExisting(pane) : undefined,
       pathEditSignal: focusedPane === pane ? pathEditSignal : 0,
     }
@@ -1276,6 +1469,15 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       case 'new-folder':
         requestNewFolder(pane)
         break
+      case 'add-mount':
+        requestAddMount(pane.currentUrl)
+        break
+      case 'unmount':
+        if (first?.entry.mount) requestUnmount(first.entry.mount.id, first.entry.name, first.entry.mount.target, normalizeUrl(first.entry.path))
+        break
+      case 'reconnect':
+        if (first?.entry.mount) setMountReconnect({ id: first.entry.mount.id, name: first.entry.name, target: first.entry.mount.target, error: first.entry.mount.error })
+        break
       case 'upload':
         triggerUpload(pane)
         break
@@ -1406,9 +1608,12 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const [listScroller, setListScroller] = useState<HTMLElement | null>(null)
   useAppScrollContainer(isMobile ? listScroller : null)
 
-  const canMobileBack = isMobile && (mobileMenu || mobilePreviewOpen || mobileSidebarOpen || mobileUploadOpen || mobileSelectMode || left.activeHistory.back.length > 0)
+  const canMobileBack = isMobile && (sidebarMenu || mountWizard || mountReconnect || mobileMenu || mobilePreviewOpen || mobileSidebarOpen || mobileUploadOpen || mobileSelectMode || left.activeHistory.back.length > 0)
   useMobileBackHandler(canMobileBack ? () => {
-    if (mobileMenu) setMobileMenu(null)
+    if (sidebarMenu) setSidebarMenu(null)
+    else if (mountReconnect) setMountReconnect(null)
+    else if (mountWizard) setMountWizard(null)
+    else if (mobileMenu) setMobileMenu(null)
     else if (mobilePreviewOpen) setMobilePreviewOpen(false)
     else if (mobileUploadOpen) setMobileUploadOpen(false)
     else if (mobileSidebarOpen) setMobileSidebarOpen(false)
@@ -1636,11 +1841,23 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     {dragTarget && <div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-[12px] border-2 border-dashed border-[color:var(--cp-accent)] bg-[color:color-mix(in_srgb,var(--cp-surface-opaque)_90%,transparent)] p-6 text-[14px] font-medium">{t('filebrowser.operation.dropDestination', 'Drop into {{path}}', { path: displayPath(dragTarget) })}</div>}
   </>
 
+  const mountDialogs = <>
+    <MountWizard
+      request={mountWizard}
+      mobile={isMobile}
+      requestSudo={requestMountSudo}
+      onClose={() => setMountWizard(null)}
+      onAdded={(mount) => showToast(t('filebrowser.mount.added', '"{{name}}" is mounted', { name: mount.path.slice(mount.path.lastIndexOf('/') + 1) }))}
+    />
+    <MountReconnectDialog request={mountReconnect} onClose={() => setMountReconnect(null)} onDone={() => showToast(t('filebrowser.mount.reconnected', 'Connected again'))} />
+  </>
+
   const sidebarProps = (pane: BrowserPane) => ({
     dfs: dfsSource, host: hostSource, topics: topicsSource, collections, homeUrl, openedAt,
     hostUnlocked, hostRootUrl: hostRoot, loadChildren: dfsFolderChildren, loadHostChildren: hostChildren,
     onUnlockHost: () => void unlockComputer().then((ok) => { if (ok) { pane.navigate(hostRoot); setMobileSidebarOpen(false) } }),
     onCreateCollection: handleCreateCollection,
+    onMenu: openSidebarMenu,
   })
   const searchProps = (pane: BrowserPane) => ({
     scope: pane.searchScope, onScopeChange: pane.setSearchScope, currentUrl: pane.currentUrl,
@@ -1740,7 +1957,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
               <div className="px-5 pb-1 text-[16px] font-medium text-[color:var(--cp-text)]">
                 {t('filebrowser.upload.title', 'Add to this folder')}
               </div>
-              <div className="grid grid-cols-3 gap-2 px-3 py-3">
+              <div className={clsx('grid gap-2 px-3 py-3', mountsAvailable && dfsPathOf(left.currentUrl) !== null ? 'grid-cols-4' : 'grid-cols-3')}>
                 {[
                   {
                     key: 'files',
@@ -1757,6 +1974,11 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
                     icon: <FolderPlus size={22} />,
                     label: t('filebrowser.upload.newFolder', 'New folder'),
                   },
+                  ...(mountsAvailable && dfsPathOf(left.currentUrl) !== null ? [{
+                    key: 'mount',
+                    icon: <FolderSymlink size={22} />,
+                    label: t('filebrowser.upload.mount', 'Mount'),
+                  }] : []),
                 ].map((action) => (
                   <button
                     key={action.key}
@@ -1767,8 +1989,11 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
                         triggerUpload(left, action.key === 'photos' ? 'image/*' : undefined)
                       } else if (action.key === 'folder') {
                         requestNewFolder(left)
+                      } else if (action.key === 'mount') {
+                        requestAddMount(left.currentUrl)
                       }
                     }}
+                    data-testid={`files-add-${action.key}`}
                     className="flex flex-col items-center gap-2 rounded-[12px] p-2 text-[13px] text-[color:var(--cp-text)] active:bg-[color:var(--files-pressed)]"
                   >
                     <div className="flex h-12 w-12 items-center justify-center rounded-[12px] bg-[color:var(--cp-surface-2-opaque)] text-[color:var(--cp-text)]">
@@ -1851,10 +2076,19 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
           onInvoke={handleMobileMenuAction}
           onClose={() => setMobileMenu(null)}
         />
+        {/* Navigation area: long press on a place or folder */}
+        <MobileMenuSheet
+          open={Boolean(sidebarMenu)}
+          title={sidebarMenu?.target.name}
+          sections={sidebarMenu?.sections ?? []}
+          onInvoke={(action) => { if (sidebarMenu) runSidebarAction(sidebarMenu.target, action) }}
+          onClose={() => setSidebarMenu(null)}
+        />
 
         {dialogs}
         <TransfersPanel onOpenTarget={(path) => left.revealOriginal(path)} panel={transfersPanel} />
         <NamePromptDialog request={namePrompt} onClose={() => setNamePrompt(null)} />
+        {mountDialogs}
 
         {toast ? (
           <div className="files-toast pointer-events-none absolute left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2" style={{ bottom: 'calc(var(--buckyos-inset-bottom, 0px) + 96px)' }}>
@@ -2081,9 +2315,17 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
         onClose={() => setContextMenu(null)}
       />
 
+      <FileContextMenu
+        position={sidebarMenu?.position ?? null}
+        sections={sidebarMenu?.sections ?? []}
+        onInvoke={(action) => { if (sidebarMenu) runSidebarAction(sidebarMenu.target, action) }}
+        onClose={() => setSidebarMenu(null)}
+      />
+
       {dialogs}
       <TransfersPanel onOpenTarget={(path) => focusedPane.revealOriginal(path)} panel={transfersPanel} />
       <NamePromptDialog request={namePrompt} onClose={() => setNamePrompt(null)} />
+      {mountDialogs}
 
       {archivePassword ? (
         <div className="fixed inset-0 z-[70]">

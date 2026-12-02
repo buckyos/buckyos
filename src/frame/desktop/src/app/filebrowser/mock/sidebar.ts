@@ -56,7 +56,8 @@ export function registerMockSidebarSources() {
         folders: entries
           .filter((entry) => entry.kind === 'folder')
           .sort((a, b) => a.name.localeCompare(b.name))
-          .map((entry) => ({ name: entry.name, url: normalizeUrl(entry.path) })),
+          .filter((entry) => entry.mount?.state !== 'offline')
+          .map((entry) => ({ name: entry.name, url: normalizeUrl(entry.path), mount: !!entry.mount || undefined })),
       }
     },
   })

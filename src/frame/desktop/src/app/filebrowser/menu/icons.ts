@@ -14,6 +14,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  FolderSymlink,
   LayoutGrid,
   Library,
   Link2,
@@ -21,11 +22,15 @@ import {
   Lock,
   PanelRight,
   PencilLine,
+  Pin,
+  PinOff,
+  PlugZap,
   RefreshCw,
   Share2,
   SquareDashedMousePointer,
   Trash2,
   Unlink,
+  Unplug,
   Upload,
 } from 'lucide-react'
 import type { FileMenuIcon } from './types'
@@ -55,4 +60,9 @@ export const MENU_ICONS: Record<FileMenuIcon, React.ComponentType<{ size?: numbe
   'move-up': ArrowUp,
   'move-down': ArrowDown,
   permissions: Lock,
+  mount: FolderSymlink,
+  unmount: Unplug,
+  reconnect: PlugZap,
+  pin: Pin,
+  unpin: PinOff,
 }

@@ -17,6 +17,7 @@ import type {
 import type {
   FileEntry,
   FileExif,
+  FileMount,
   FileSource,
   SortDir,
   SortKey,
@@ -122,6 +123,13 @@ function publicUrlOf(attrs: Entry['target']['attrs']): string | undefined {
   return pub ? absoluteUrl(pub.url) : undefined
 }
 
+/** `attrs.mount` of a mount's folder (nfs-server `mount` extension). */
+export function mountOf(attrs: Entry['target']['attrs']): FileMount | undefined {
+  const raw = attrs?.mount as { id?: unknown; target?: unknown; state?: unknown; error?: unknown } | undefined
+  if (!raw || typeof raw.id !== 'string' || typeof raw.target !== 'string') return undefined
+  return { id: raw.id, target: raw.target, state: raw.state === 'online' ? 'online' : 'offline', ...(typeof raw.error === 'string' ? { error: raw.error } : {}) }
+}
+
 export interface EntryMapContext {
   /** DFS display path of the listed container, when it is a dfs folder. */
   containerDfsPath?: string
@@ -144,8 +152,10 @@ export function mapEntryToItem(entry: Entry, context: EntryMapContext): FileItem
         : `${context.containerDfsPath}/${entry.name}`
       : entry.name)
 
+  const mount = mountOf(target.attrs)
+  // A mount that is not connected is still the folder the user made, shown as unavailable.
   const isContainer =
-    target.kind === 'dir' || target.kind === 'collection' || target.kind === 'group'
+    target.kind === 'dir' || target.kind === 'collection' || target.kind === 'group' || !!mount
   const level = target.access_level
   const writable = !level || level === 'write' || level === 'manage'
   const fileEntry: FileEntry = {
@@ -179,6 +189,7 @@ export function mapEntryToItem(entry: Entry, context: EntryMapContext): FileItem
   if (broken) {
     fileEntry.link = { targetUrl: `${DFS_SCHEME}${path}`, broken: true }
   }
+  if (mount) fileEntry.mount = mount
   return {
     key: entry.entry_ref ?? refIdOf(target.ref),
     entry: fileEntry,

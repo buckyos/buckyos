@@ -6,6 +6,7 @@
 
 import { NfspError } from '../../../../api/nfsp_client'
 import type { UiError } from '../state'
+import { mountUiError } from '../mounts'
 
 interface ErrorShape {
   messageKey: string
@@ -112,12 +113,15 @@ export function nfspToUiError(err: unknown): UiError {
   }
   const code = backendCodeOf(err)
   if (code !== null) {
+    const reason = err instanceof NfspError ? err.details.reason : undefined
+    const mount = mountUiError(reason, code)
+    if (mount) return mount
     const shape = BY_CODE[code] ?? {
       messageKey: 'filebrowser.error.backend',
       fallback: 'The file service reported an error',
       retryable: true,
     }
-    return { code, ...shape, details: { code } }
+    return { code, ...shape, details: typeof reason === 'string' ? { code, reason } : { code } }
   }
   // fetch/network-level failure: retryable connection state.
   return {

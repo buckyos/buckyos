@@ -1191,6 +1191,40 @@ work per checkpoint. No latency guarantee is claimed for million-file copies. Se
 [copy acceptance record](../../../../../../product/bucky_file/filebrowser_copy_TODO.md) for commands,
 real service results and screenshots.
 
+### 4.10 Mounts and the navigation area's menu
+
+A mount is a folder of the Zone that is a link to another address: a network share (`smb://`) or a
+folder of the device the file service runs on (`file://`). `data/mounts.ts` holds the shapes and the
+backend registry (`MountSource`: `list / add / remove / reconnect / discover / browse`);
+`data/nfsp/mounts.ts` maps the nfs-server `mount.*` methods
+([nfs_server.md §15](../../../../../../product/bucky_file/nfs_server.md)), `mock/mounts.ts` is the mock
+(a made-up network: `?fbMount=offline | noshares | nolan`). The NFSP source registers only when
+`hello.features` contains `mount`; `useMountsAvailable()` hides every entry point otherwise.
+
+| Wire field / source | UI projection | Rule |
+|---|---|---|
+| `list.target.attrs.mount` (`{id, target, state, error?}`) | `FileEntry.mount: FileMount` | Present on the mount's own folder only; never carries a password |
+| `list.target.kind = "symlink"` with `attrs.mount` | `FileEntry.kind = 'folder'`, `mount.state = 'offline'` | An unconnected mount stays the folder the user made; opening it reports the listing error |
+| `list.target.attrs.flags` contains `mount` (tree listing) | `TreeFolder.mount` | Unconnected mounts are not folders of the tree |
+| `mount.list.schemes` | `MountSchemes` | `file.sudo` = the owner still has to confirm the BuckyOS sudo password; `smb.listShares = false` = the share name is typed |
+| Error `reason` (`smb_auth`, `smb_host`, `smb_share`, `smb_unavailable`, `mount_*`, `link_privilege`) | `UiError` with `messageKey = filebrowser.mount.error.<reason>` and `details.reason` | The wizard branches on `details.reason`: `smb_auth` opens the account fields, `mount_name` marks the name field |
+| `move` error `reason = "cross_device"` | copy, then delete the source | Same fallback the computer's folders use (`data/folderOps.ts`) |
+
+Calls that touch a folder of the device carry `MountCallOptions.sudoToken`; the NFSP source keeps one
+sudo session per token in memory (one hello for the wizard's calls) and drops it on the first failure. Account passwords live in the
+wizard's state only until the call returns.
+
+Commands: `add-mount` (blank-area menu, the toolbar's New menu, the phone's add sheet), `unmount`
+(replaces `delete` on a mount: the confirmation names the address that keeps the files) and
+`reconnect` (only on an unconnected mount). A mount offers no Share entry.
+
+The navigation area (favorites, folder tree, AI topics, collections, the computer) opens a context
+menu on right click and on long press (`menu/useRowMenu.ts`). `menu/sidebarMenu.ts` builds it as
+`FileMenuSection[]`, so the desktop popup and the phone sheet render it unchanged; its commands carry
+the `nav-` prefix and act on the row that was pressed, never on the pane's selection. Pinned folders
+are an external store (`data/pins.ts`, `localStorage['files.pins']`) shared by both sidebars and the
+menu; renaming a pinned folder from the tree keeps the pin.
+
 ## 5. Pagination, sorting, filtering, and aggregation
 
 ### 5.1 Location paging

@@ -126,8 +126,8 @@ async fn verify(state: &AppState, token: &str) -> NfsResult<Actor> {
     }
 }
 
+/// The BuckyOS sudo grant of a request: what the host realm and `file://` mounts ask for.
 pub async fn host_grant_for(state: &AppState, creds: &Credentials, actor: &Actor) -> Option<crate::acl::HostGrant> {
-    state.config.host.as_ref()?;
     let Actor::Admin(Some(user)) = actor else { return None };
     let test_key = match &state.config.auth {
         AuthMode::TestKey { public_key, .. } => Some(public_key.as_str()),

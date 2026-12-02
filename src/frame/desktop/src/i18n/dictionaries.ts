@@ -28,6 +28,7 @@ import { sharesEn, sharesZh } from './shares'
 import { sysdlgSelectEn, sysdlgSelectZh } from './sysdlg-select'
 import { transferEn, transferZh } from './transfer'
 import { fileBrowserFilesEn, fileBrowserFilesZh } from './filebrowser-files'
+import { fileBrowserMountsEn, fileBrowserMountsZh } from './filebrowser-mounts'
 import { appLaunchEn, appLaunchZh } from './app-launch'
 import { archiveEn, archiveZh } from './archive'
 import { ssoEn, ssoZh } from './sso'
@@ -1656,8 +1657,8 @@ const zhCN: Dictionary = {
 }
 
 export const dictionaries: Record<SupportedLocale, Dictionary> = {
-  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...fileBrowserReviewEn, ...agentSetupEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...fileBrowserFilesEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserReflowEn, ...agentBrowserSiteEn, ...archiveEn, ...desktopEditEn },
-  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...fileBrowserReviewZh, ...agentSetupZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...fileBrowserFilesZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserReflowZh, ...agentBrowserSiteZh, ...archiveZh, ...desktopEditZh },
+  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...fileBrowserReviewEn, ...agentSetupEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserReflowEn, ...agentBrowserSiteEn, ...archiveEn, ...desktopEditEn },
+  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...fileBrowserReviewZh, ...agentSetupZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserReflowZh, ...agentBrowserSiteZh, ...archiveZh, ...desktopEditZh },
   'zh-TW': {},
   ja: {},
   ko: {},

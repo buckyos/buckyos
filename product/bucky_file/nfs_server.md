@@ -677,3 +677,116 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 - host 节点从不建锚点、实体、meta、ACL 记录、content index、最近使用或 watch 事件。以下能力对 host 节点返回
   `UNSUPPORTED`：`get_acl` / `set_acl`、`set_meta`、`bind_ref`（父目录或目标在 host）、Collection 添加、`grant`、
   `share.*`（`reason: "source_unsupported"`）、以 host 目录为范围的 `search`。`get_meta` 返回空记录。
+
+## 15. 挂载（mount，实现扩展）
+
+2026-12-01 实现。Zone 里的一个文件夹可以是指向另一个地址的链接，例如
+`cyfs:///home/lzc/photo -> smb://192.168.100.1/photo`。本版支持 `file://`（运行 nfs-server 的这台设备上的目录）和
+`smb://`（网络共享）；`cyfs://<其他 Zone>/...` 留给以后，现在返回 `UNSUPPORTED`（`reason: "mount_scheme"`）。
+`hello` 的 `features` 含 `mount`。代码在 `src/frame/nfs_server/src/mount/`（`target.rs` 地址、`os.rs` 系统调用与工具、
+`discover.rs` 局域网扫描、`mod.rs` 挂载表与方法），回归见 `tests/mount.rs`；客户端是 Desktop Files 的“添加挂载”向导。
+
+### 15.1 在命名空间里是什么
+
+- 挂载在文件系统里就是一个符号链接，由操作系统解析：`file://` 链到那个目录；`smb://` 先用系统自带的 SMB 客户端
+  挂到 `<mount_dir>/<挂载 id>`，再链过去。服务模式的 `<mount_dir>` 在安装目录之外：Linux 是
+  `/run/buckyos/mnt-<安装路径的哈希>`，macOS 是 `~/.buckyos/mnt-<哈希>`；独立模式是 `<data-dir>/mnt`。
+  放在外面是因为重置、卸载、全新安装的清理（`clean_paths` 含 `local/`）和备份都会遍历 `$BUCKYOS_ROOT`，
+  而服务停了内核挂载还在：挂载点如果在里面，这些操作会把共享里的文件一起删掉或打包。符号链接本身不会被跟随，
+  留在 `data/` 里是安全的。这个目录只在共享挂着的时候存在：没连上时链接是断的，不会有人把文件写进一个空的本地目录。
+- nfs-server 另记一张挂载表（filedb `kv` 的 `mounts`，JSON 数组：`id, root, path, target, username, password,
+  created_by, created_at`）。只有表里登记的链接才当作目录跟随；别的符号链接行为不变（列表里是 `kind: "symlink"`，
+  非 owner 不能穿过，见 §11.2）。
+- 列表项与 `stat`：连上的挂载是 `kind: "dir"`，`flags` 含 `"mount"`，`attrs.mount` 为
+  `{id, path, target, scheme, state: "online", username?, created_by, created_at}`；没连上（共享不可达、目标目录不在）
+  是 `kind: "symlink"`，`flags` 为 `["mount", "offline"]`，`attrs.mount.state` 为 `"offline"`，可带最近一次失败的
+  `error`。密码从不返回。挂载里面的文件和文件夹是普通节点。
+
+### 15.2 谁能做什么
+
+- 添加、移除、重连都要求对挂载所在的父目录有 `write`（移除和重连还要对挂载路径本身有 `write`）。列表只返回调用者
+  可读路径上的挂载。App / Agent 会话与匿名调用被拒绝。
+- `file://`（添加和浏览）只对 Zone owner 开放，并且要求 BuckyOS sudo 会话（与 §14.2 同一种 token：`sudo = true`、
+  `aud = "nfs-server"`）；owner 没有 sudo 会话时返回 `SUDO_REQUIRED`，其他用户返回 `PERMISSION_DENIED`
+  （`reason: "mount_owner_only"`）。System / Device 主体与未鉴权的独立模式不需要 sudo。为此 sudo 授权不再依赖
+  host realm 是否存在：非 Lite 上用 sudo token `hello` 也会得到 `sudo_exp`，但没有 `host` realm 可访问。
+- `smb://` 任何有写权限的用户都能加。挂载以后，访问按挂载路径上的 ACL 判定（§11.2），共享一侧的权限由挂载时
+  给的那个账号决定，所有经这个挂载访问的 Zone 用户共用它。
+- `file://` 的目标不能在 Zone 的导出目录里，也不能包含它们（`reason: "mount_inside_zone"`）；挂载不能加在另一个
+  挂载里面，也不能移进去（`reason: "mount_nested"`）；父目录必须是 DFS 里的本地目录（`reason: "mount_parent"`）。
+
+### 15.3 方法
+
+都不是带 `seq` 的写方法；参数在 `args` 里。
+
+| 方法 | args | 结果 |
+|---|---|---|
+| `mount.list` | `{}` | `{mounts[], schemes: {file: {available, sudo?, reason?}, smb: {available, discover?, list_shares?, reason?, detail?}}}`；`file.sudo` 表示还差一个 sudo 会话 |
+| `mount.add` | `{parent: <locator>, name, target, username?, password?}` | `{mount, ref, revision}`；名字按新名字规则检查（R7 等），同名返回 `NAMESPACE_CONFLICT`（`reason: "mount_name"`） |
+| `mount.remove` | `{id}` | `{removed, revision}`：删链接、卸载、删记录，目标内容不动 |
+| `mount.reconnect` | `{id, username?, password?}` | `{mount}`：立即重连；带 `username` 时换账号（空串为访客） |
+| `mount.discover` | `{}` | `{hosts[{address, name?, url}], networks[], scanned}`：见 §15.5 |
+| `mount.browse` | `{target, username?, password?}` | `{target, parent, mountable, truncated, entries[{name, kind: "share"\|"dir", url, comment?}]}` |
+
+- `target` 接受 `smb://[user[:password]@]host[:port]/share[/dir...]`、`\\host\share\dir`、`file:///<path>`
+  和裸的绝对路径；记录里存规范形式，不含账号。地址里的账号等同于 `username` / `password` 参数。
+- `mount.browse`：`smb://host` 列出共享（用系统工具，见 §15.4；没有工具时 `UNSUPPORTED`、
+  `reason: "smb_unavailable"`，由用户手填共享名）；`smb://host/share[/dir]` 列出里面的文件夹（临时挂载这个共享，
+  向导闲置两分钟后卸载，同一时间只保留一个）；`file:///...` 列出这台设备的文件夹（Windows 的 `file:///` 是盘符）。
+  以 `.` 开头的文件夹不列，最多 2000 个。
+- SMB 失败的 `reason`：`smb_auth`（`PERMISSION_DENIED`，账号或密码被拒）、`smb_share`（`NOT_FOUND`，没有这个共享
+  或文件夹）、`smb_host`（`NOT_FOUND`，地址上没有文件服务器应答）、`smb_unavailable`（`UNSUPPORTED`，这个节点做不了）。
+  其余：`mount_target`（目标不是已有的文件夹 / 没写共享名）、`link_privilege`（Windows 没有建符号链接的权限）。
+- 添加、移除和经 `delete` 移除写审计日志（前缀 `mount-audit`）。
+
+### 15.4 用的是系统的哪些机制
+
+| 平台 | 挂载 | 列共享 | 说明 |
+|---|---|---|---|
+| Linux | 内核 CIFS，直接调用 `mount(2)`（`cifs`，`MS_NOSUID\|MS_NODEV`，`soft`，`uid` / `gid` 取父目录的属主） | `smbclient -g -L`（密码经环境变量 `PASSWD`） | 需要 root（服务模式本来就是）；不依赖 `cifs-utils`，主机名在用户态解析后以 `ip=` 传入；没有账号时先试 `guest`，被拒再试匿名（`sec=none`）；卸载是 `umount2(MNT_DETACH)` |
+| macOS | `/sbin/mount_smbfs -N -o nobrowse` | `/usr/bin/smbutil view -N` | 以运行节点的用户挂载；账号在命令行地址里（进程列表可见）；访客访问一个需要账号的共享时系统报“不存在”（`smb_share`），向导此时也给出账号输入；系统的隐私保护不让未获许可的程序读网络卷，挂上但读不了时返回 `smb_unavailable` 并提示去“隐私与安全性 > 文件与文件夹 > 网络卷”放行 |
+| Windows | 链接直接指向 `\\host\share\dir`，连接用 `net use ... /persistent:no` | `net view \\host /all` | 没有挂载目录；建指向网络路径的符号链接需要管理员权限或开发者模式，本机目录退回 junction |
+
+非 root 的 Linux 进程（开发时的独立模式）不能挂载：`schemes.smb.available = false`。
+
+### 15.5 局域网扫描
+
+`mount.discover` 对本机各网卡所在的私有 IPv4 网络逐个地址尝试连接 445 端口（宽于 /24 的网络只扫本机地址所在的
+/24，总数上限 1024，跳过 docker / veth / 隧道类网卡和本机自己），500 毫秒内连上的算文件服务器，再向它发 NetBIOS
+节点状态查询（UDP 137）取名字，取不到就只给地址。整个过程约 1–2 秒。不用 mDNS、WS-Discovery，也不引入新依赖。
+
+### 15.6 生命周期与其他操作的联动
+
+- 维护循环每 15 秒一轮：链接被旁路删掉（父目录还在）的挂载连同记录一起清掉；每个 `smb://` 挂载在工作线程里
+  探测一次（是不是挂载点、能不能列目录），3 秒内没有结果算没连上；没连上的先卸载再重新挂载，失败后按
+  60 秒、2 分钟、5 分钟、10 分钟的间隔重试，失败原因记在内存里随 `mount.list` 返回。服务启动后的第一轮就是
+  重启后的重新挂载；启动时还会清理 `<mount_dir>` 里没有记录的目录（含向导留下的临时挂载，以及重置后留下的
+  旧挂载）。恢复到另一处安装时，链接会被改指向当前的 `<mount_dir>`。
+- `smb://` 挂载连没连上只读探测记下的结果，请求路径不去碰一个已经标成没连上的共享（对失效 CIFS 挂载的一次
+  `stat` 会被内核阻塞约 10 秒）。共享刚掉线、还标着连上的那一小段时间里，第一个请求会等这一次超时，随即把它标成
+  没连上，后面的请求立即返回。状态变化时，挂载所在的文件夹发一次 `container_changed`，打开着的列表自己刷新。
+  `file://` 挂载每次直接看目标目录在不在。
+- `delete` 作用在挂载上等同于 `mount.remove`（即使带 `recursive`），结果里多一个 `unmounted`；删除包含挂载的
+  文件夹不会进入挂载的目标，挂载随文件夹一起移除。挂载里面的删除是真删除。
+- 改名和移动：挂载本身、包含它的文件夹被移动时记录跟着走。跨文件系统的 `move`（挂载内外之间）返回
+  `UNSUPPORTED`、`reason: "cross_device"`（以前 DFS 上是 `INTERNAL`），客户端改为复制后删除源。
+- 复制（§10）：路径可以穿过挂载；用户直接选中的源或目标是挂载时按目标处理；被复制的文件夹里面嵌着的挂载
+  不复制，该项报 `UNSUPPORTED`（`reason: "mount_nested"`）。
+- Reconciler 不进入挂载，也不处理挂载路径上和其下的锚点；因此挂载里的内容不在按名字搜索和“最近”里。
+- 上传进挂载：暂存文件跨文件系统，按既有逻辑先复制到目标旁再改名。
+
+### 15.7 已知边界
+
+- SMB 密码明文存在 filedb 里（`data/.fsdb/filedb.sqlite`，随 Zone 备份走）；macOS 上挂载时密码出现在命令行里。
+- 共享掉线后、被标成没连上之前，正在访问这个挂载里面的请求会等内核 CIFS 自己的超时（实测约 10 秒）；
+  已经进到挂载里面的路径不经过上面的状态判断，要等维护循环（最长约 18 秒）把它标成没连上。
+- 扫描只覆盖本机直连的网段和 445 端口；改了端口的服务器、别的网段的服务器要手填地址。
+- Linux 的实现在 Ubuntu 24.04（内核 6.8，未装 `cifs-utils`）对 Samba 验证过：访客与账号挂载、密码含逗号和空格、
+  子目录、错误分类、重启后重连、服务器掉线与恢复、换密码后重连、删除与移除、`smbclient` 列共享、局域网扫描。
+  macOS（26.7，对同一台 Samba）：`cargo check` 与挂载的单元测试通过；`mount_smbfs`（访客、账号、子目录）、
+  `smbutil view`、卸载和各类错误文本按实现所用的命令行手工跑过，输出与解析和分类一致；经 nfs-server 的整条链路
+  没有跑（SSH 会话读不了网络卷）。Windows 的实现没有在真机上验证过，也没有在 Windows 上编译过（解析器和命令行
+  拼装有单元测试）；Windows 上非管理员进程建不了指向共享的链接。
+- 复制任务进出挂载用真实的复制执行器跑过（`tests/e2e/pages/filebrowser.mounts.nfsp.spec.ts`，`file://` 挂载）；
+  `smb://` 挂载上的复制没有单独跑。
+- 挂载表登记的是路径：旁路把链接改名后，旧记录在下一轮维护时被清掉，新名字下只是一个普通符号链接。

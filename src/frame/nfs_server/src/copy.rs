@@ -99,10 +99,11 @@ struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive: Option<Value>,
 }
+/// A source the user picked is copied as what it leads to when it is on the computer or is a mount's link.
+fn follows_source(state: &SharedState, row: &Row) -> bool {
+    row.parent.is_none() && (is_host_path(&row.source) || state.mounts.is_mount_path(&row.source))
+}
 impl Row {
-    fn follows_source(&self) -> bool {
-        self.parent.is_none() && is_host_path(&self.source)
-    }
     fn result(&self) -> NfsCopyItemResult {
         NfsCopyItemResult {
             id: self.id,
@@ -278,7 +279,7 @@ fn native(state: &SharedState, value: &Value) -> NfsResult<(String, Identity)> {
         Node::Native { root, rel, .. } => {
             let path = format!("/{root}{}{}", if rel.is_empty() { "" } else { "/" }, rel);
             let full = local(state, &path)?;
-            Ok((path, Identity::at(&full, root == HOST_ROOT)?.0))
+            Ok((path, Identity::at(&full, root == HOST_ROOT || state.mounts.contains(&root, &rel))?.0))
         }
         _ => Err(NfsError::new(
             ErrorCode::Unsupported,
@@ -404,13 +405,18 @@ fn local(state: &SharedState, path: &str) -> NfsResult<PathBuf> {
     if !rel.is_empty() && root_id != HOST_ROOT {
         let parent = full.parent().ok_or_else(|| invalid("missing parent"))?;
         let mut current = root_path.clone();
+        let mut walked = String::new();
         for component in parent
             .strip_prefix(&root_path)
             .map_err(|_| invalid("outside export"))?
             .components()
         {
             current.push(component);
+            walked = crate::fsutil::rel_join(&walked, &component.as_os_str().to_string_lossy());
             let m = std::fs::symlink_metadata(&current)?;
+            if m.is_symlink() && state.mounts.contains(root_id, &walked) {
+                continue;
+            }
             if !m.is_dir() || m.is_symlink() {
                 return Err(stale(
                     "copy path contains a symlink or a non-directory ancestor",
@@ -836,7 +842,7 @@ fn check_parent(state: &SharedState, id: &str, row: &Row) -> NfsResult<PathBuf> 
         row.target_parent.clone()
     }
     .ok_or_else(|| stale("destination parent identity unavailable"))?;
-    identity.check_at(&path, row.parent.is_none() && is_host_path(&row.target))?;
+    identity.check_at(&path, row.parent.is_none() && (is_host_path(&row.target) || state.mounts.is_mount_path(parent(&row.target))))?;
     Ok(path)
 }
 fn check_baseline(
@@ -1215,7 +1221,7 @@ async fn process(
         return process_archive(state, api, id, row).await;
     }
     let source = local(state, &row.source)?;
-    let follow = row.follows_source();
+    let follow = follows_source(state, row);
     let identity = row
         .identity
         .clone()
@@ -1234,6 +1240,10 @@ async fn process(
             ErrorCode::Unsupported,
             "symlink copying is unsupported on this platform",
         ));
+    }
+    if kind == "symlink" && state.mounts.is_mount_path(&row.source) {
+        return Err(NfsError::new(ErrorCode::Unsupported, "a mounted folder is not copied with the folder around it; copy it on its own")
+            .with("reason", json!("mount_nested")));
     }
     metadata_fields(row, &baseline);
     if !choose_target(state, id, row)? {
@@ -1403,7 +1413,7 @@ fn check_recorded_source(state: &SharedState, row: &Row) -> NfsResult<()> {
         return archive_node(state, &r).map(|_| ());
     }
     let source = local(state, &row.source)?;
-    let current = row.identity.as_ref().unwrap().check_at(&source, row.follows_source())?;
+    let current = row.identity.as_ref().unwrap().check_at(&source, follows_source(state, row))?;
     if current.modified().ok() != row.modified || (current.is_file() && current.len() != row.size) {
         return Err(stale("source changed before copy commit"));
     }
@@ -1463,7 +1473,7 @@ fn commit_file(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<()> {
 }
 fn expand_directory(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<()> {
     let source = local(state, &row.source)?;
-    row.identity.as_ref().unwrap().check_at(&source, row.follows_source())?;
+    row.identity.as_ref().unwrap().check_at(&source, follows_source(state, row))?;
     let mut db = state.copies.db.lock().unwrap();
     let tx = db.transaction()?;
     let mut next: i64 = tx.query_row(
@@ -1638,6 +1648,32 @@ mod tests {
         assert_eq!(copy_name("A_B.txt", &siblings, &mut assigned), "A_B (2).txt");
         assert_eq!(copy_name("报告?.docx", &siblings, &mut assigned), "报告_.docx");
     }
+    #[cfg(unix)]
+    #[test]
+    fn copy_paths_pass_through_mounts_but_no_other_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, disk) = (tmp.path().join("home"), tmp.path().join("disk"));
+        std::fs::create_dir_all(home.join("alice")).unwrap();
+        std::fs::create_dir_all(disk.join("photos/2024")).unwrap();
+        std::fs::write(disk.join("photos/2024/a.jpg"), b"x").unwrap();
+        std::os::unix::fs::symlink(disk.join("photos"), home.join("alice/photo")).unwrap();
+        std::os::unix::fs::symlink(disk.join("photos"), home.join("alice/raw")).unwrap();
+        let config = crate::config::ServerConfig::new(tmp.path().join("fsdb"), vec![crate::config::ExportRoot { id: "home".into(), path: home }]);
+        let state = crate::state::AppState::new(config).unwrap();
+        state.mounts.insert(&state.db, crate::mount::MountRecord {
+            id: "m1".into(), root: "home".into(), path: "alice/photo".into(), target: "file:///disk/photos".into(),
+            username: None, password: None, created_by: "system".into(), created_at: 0,
+        }).unwrap();
+
+        assert!(local(&state, "/home/alice/photo/2024/a.jpg").unwrap().is_file());
+        assert_eq!(local(&state, "/home/alice/raw/2024/a.jpg").unwrap_err().code, ErrorCode::Stale);
+        // The mount itself, picked as a source or a destination, is the folder it leads to.
+        let link = local(&state, "/home/alice/photo").unwrap();
+        assert!(state.mounts.is_mount_path("/home/alice/photo") && !state.mounts.is_mount_path("/home/alice/raw"));
+        assert_eq!(Identity::at(&link, true).unwrap().0.kind, "dir");
+        assert_eq!(Identity::at(&local(&state, "/home/alice/raw").unwrap(), false).unwrap().0.kind, "symlink");
+    }
+
     #[test]
     fn journal_lock_excludes_concurrent_runners() {
         let dir = tempfile::tempdir().unwrap();

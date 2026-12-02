@@ -42,7 +42,12 @@ export function commandState(command: string, ctx: FileMenuContext): CommandStat
     if (ctx.entries.length === 0) return unsupported('Select a file first')
     if (command === 'rename' && ctx.entries.length !== 1) return unsupported('Select one file to rename')
   }
-  if (['upload', 'new-folder'].includes(command) && (!ctx.capabilities.acceptsContent || ctx.searching)) return unsupported('Choose a writable folder')
+  if (['upload', 'new-folder', 'add-mount'].includes(command) && (!ctx.capabilities.acceptsContent || ctx.searching)) return unsupported('Choose a writable folder')
+  if (['unmount', 'reconnect'].includes(command)) {
+    if (ctx.entries.length !== 1 || !ctx.entries[0].mount) return unsupported('Select one mounted folder')
+    if (!ctx.capabilities.acceptsContent) return { state: 'denied', reason: 'This location is read-only' }
+    return available
+  }
   if (command === 'add-existing' && !ctx.capabilities.acceptsReferences) return unsupported('This location does not accept references')
   if (['remove-from-collection', 'remove-broken'].includes(command) && (ctx.capabilities.removal !== 'remove-ref' || ctx.searching)) return unsupported('Select references in a writable collection')
   const op = command === 'copy-to' || command === 'copy-other' ? 'copy' : command === 'cut' || command === 'move-to' || command === 'move-other' ? 'move' : command

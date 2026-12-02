@@ -249,6 +249,7 @@ async fn buckyos_service_main(matches: &clap::ArgMatches) {
     };
     config.listen = format!("127.0.0.1:{}", NFS_SERVER_SERVICE_PORT);
     config.auth = AuthMode::Runtime;
+    config.mount_dir = nfs_server::mount::service_mount_dir(&get_buckyos_root_dir());
     match buckyos_api::ProductProfile::load_installed(&get_buckyos_root_dir()) {
         Ok(product) if product.is_lite() => config.host = Some(HostRealm::computer()),
         Ok(_) => {}
@@ -307,6 +308,7 @@ async fn serve(config: ServerConfig) {
         log::info!("reconciler scan loop disabled (scan interval 0)");
     }
     tokio::spawn(nfs_server::copy::recovery_loop(state.clone()));
+    tokio::spawn(nfs_server::mount::maintenance_loop(state.clone()));
     nfs_server::share::rpc::recover_operations(&state);
     tokio::spawn(nfs_server::share::sweeper_loop(state.clone()));
     tokio::spawn(nfs_server::ndm::sweeper_loop(state.clone()));

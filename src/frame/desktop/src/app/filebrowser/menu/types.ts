@@ -51,6 +51,11 @@ export type FileMenuIcon =
   | 'move-up'
   | 'move-down'
   | 'permissions'
+  | 'mount'
+  | 'unmount'
+  | 'reconnect'
+  | 'pin'
+  | 'unpin'
 
 export interface FileMenuAction {
   type: 'action'
@@ -106,6 +111,8 @@ export interface FileMenuContext {
   sortKey: SortKey
   /** Existing collections for the "Add to Collection" submenu. */
   collections: { id: string; title: string }[]
+  /** This backend can add mounts (links to `smb://` / `file://` addresses). */
+  mounts?: boolean
   /** Folders offered as quick "Move to" targets. */
   moveTargets: { label: string; path: string }[]
   pane: {

@@ -56,6 +56,7 @@ async function loadChildren(url: string, cursor?: string) {
         name: entry.name,
         url: normalizeUrl(path === '/' ? `/${entry.name}` : `${path}/${entry.name}`),
         locked: entry.target.access_level === 'none',
+        mount: entry.target.attrs?.flags?.includes('mount') || undefined,
       })),
     nextCursor: listing.truncated && listing.next_cursor ? listing.next_cursor : undefined,
   }

@@ -23,6 +23,7 @@ pub mod error;
 pub mod filedb;
 pub mod fsutil;
 pub mod handle;
+pub mod mount;
 pub mod mutate;
 pub mod namespace;
 pub mod obj_provider;

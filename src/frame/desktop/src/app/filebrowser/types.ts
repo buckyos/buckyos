@@ -78,6 +78,15 @@ export interface FileLink {
   broken?: boolean
 }
 
+export interface FileMount {
+  id: string
+  /** Where the folder leads, without credentials. */
+  target: string
+  /** `offline`: the share is not connected or the folder is gone; the mount cannot be entered. */
+  state: 'online' | 'offline'
+  error?: string
+}
+
 export interface StoryEntry {
   id: string
   kind: 'chat' | 'share' | 'session' | 'note'
@@ -125,6 +134,8 @@ export interface FileEntry {
   story?: StoryEntry[]
   /** Item-level soft link; independent of Collection membership. */
   link?: FileLink
+  /** Set on a folder that is a mount: a link to another address (`smb://`, `file://`). */
+  mount?: FileMount
 }
 
 // ─── Sidebar projections (§2.4) ───
@@ -146,6 +157,8 @@ export interface TreeFolder {
   url: LocationUrl
   /** The backend says this account cannot open it. */
   locked?: boolean
+  /** A mount: the folder is a link to another address. */
+  mount?: boolean
 }
 
 /** The computer a Desktop Lite node runs on (NFSP `host` realm). */

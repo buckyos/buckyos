@@ -136,9 +136,12 @@ impl AppState {
         let cfg = self.config.root(root).ok_or_else(|| stale("root gone"))?;
         let mut cur = cfg.path.clone();
         let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let mut walked = String::new();
         for seg in parts.iter().take(parts.len().saturating_sub(1)) {
             cur.push(seg);
-            if std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            walked = crate::fsutil::rel_join(&walked, seg);
+            // A mount is a link someone with the right to add it put there on purpose.
+            if std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) && !self.mounts.contains(root, &walked) {
                 return Err(denied(op, actor).with("reason", json!("symlink")));
             }
         }

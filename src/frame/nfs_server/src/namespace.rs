@@ -225,7 +225,7 @@ impl AppState {
             return Ok(Node::Native { root: root_id.to_string(), rel: rel.to_string(), meta, anchored: None });
         }
         let full = join_root(&root.path, rel);
-        let meta = match lstat(&full) {
+        let meta = match self.dfs_meta(root_id, rel, &full) {
             Ok(meta) => meta,
             Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::NotAContainer => {
                 if let Some(node) = self.archive_split(root_id, rel)? {
@@ -252,7 +252,7 @@ impl AppState {
         let (path, follow) = if root_id == HOST_ROOT {
             (host_join(&root.path, rel)?, true)
         } else {
-            (join_root(&root.path, rel), false)
+            (join_root(&root.path, rel), self.mounts.contains(root_id, rel))
         };
         native_stat(&path, follow).ok().map(|(_, id)| id)
     }
@@ -262,7 +262,25 @@ impl AppState {
         if root_id == HOST_ROOT {
             return host_meta(&host_join(&root.path, rel).ok_or_else(|| not_found(format!("'/{}' not found", rel)))?);
         }
-        lstat(&join_root(&root.path, rel))
+        self.dfs_meta(root_id, rel, &join_root(&root.path, rel))
+    }
+
+    /// lstat of a DFS path. A mount's link reads as the folder it leads to while
+    /// that folder can be entered; an unconnected mount stays a link.
+    pub fn dfs_meta(&self, root_id: &str, rel: &str, full: &std::path::Path) -> NfsResult<NodeMeta> {
+        let own = lstat(full)?;
+        if own.kind == "symlink" {
+            if let Some(record) = self.mounts.get(root_id, rel) {
+                if self.mount_online(&record) {
+                    match std::fs::metadata(full) {
+                        Ok(target) => return Ok(NodeMeta { link: true, ..node_meta(&target) }),
+                        // The share went away since it was last looked at: later requests need not wait for it.
+                        Err(_) => self.mounts.set_online(&record.id, false),
+                    }
+                }
+            }
+        }
+        Ok(own)
     }
 
     /// Pure-read anchor lookup: attaches the entity only when the anchor row
@@ -419,7 +437,7 @@ impl AppState {
             .root(&a.root_id)
             .ok_or_else(|| stale(format!("export root '{}' no longer exists", a.root_id)))?;
         let full = join_root(&root.path, &a.path);
-        let meta = match lstat(&full) {
+        let meta = match self.dfs_meta(&a.root_id, &a.path, &full) {
             Ok(m) => m,
             Err(e) if e.code == ErrorCode::NotFound => {
                 // Renames are detected by the scan loop; here we can only be honest.
@@ -571,6 +589,9 @@ impl AppState {
                 }
             }
             out["flags"] = json!(self.node_flags(node));
+            if let Some(mount) = self.node_mount(node) {
+                out["attrs"] = json!({"mount": mount});
+            }
         }
         if want.has("ident") {
             if let WireRef::Live { node_id, gen } = self.node_ref(node) {
@@ -642,6 +663,16 @@ impl AppState {
         }
     }
 
+    /// `{id, target, state, ...}` of the mount this node is the link of.
+    pub fn node_mount(&self, node: &Node) -> Option<Value> {
+        match node {
+            Node::Native { root, rel, meta, .. } if root != HOST_ROOT && (meta.link || meta.kind == "symlink") => {
+                self.mounts.get(root, rel).map(|record| self.mount_json(&record))
+            }
+            _ => None,
+        }
+    }
+
     pub fn node_flags(&self, node: &Node) -> Vec<&'static str> {
         let mut flags = Vec::new();
         match node {
@@ -653,9 +684,15 @@ impl AppState {
             }
             _ => {}
         }
-        if let Node::Native { root, meta, .. } = node {
+        if let Node::Native { root, rel, meta, .. } = node {
             if root == HOST_ROOT && (meta.link || meta.kind == "symlink") {
                 flags.push("symlink");
+            }
+            if root != HOST_ROOT && (meta.link || meta.kind == "symlink") && self.mounts.contains(root, rel) {
+                flags.push("mount");
+                if meta.kind == "symlink" {
+                    flags.push("offline");
+                }
             }
             if meta.special {
                 flags.push("special");
@@ -973,12 +1010,12 @@ impl AppState {
         };
         for (name, path) in children {
             if validate_name(&name).is_err() { continue; }
-            let meta = match if host { host_meta(&path) } else { lstat(&path) } {
+            let child_rel = rel_join(&rel, &name);
+            let meta = match if host { host_meta(&path) } else { self.dfs_meta(&root, &child_rel, &path) } {
                 Ok(m) => m,
                 Err(_) => continue,
             };
             native_names.insert(name.clone());
-            let child_rel = rel_join(&rel, &name);
             let child = Node::Native {
                 root: root.clone(),
                 rel: child_rel,
@@ -1099,6 +1136,9 @@ impl AppState {
                 attrs.insert("size".into(), json!(meta.size));
                 attrs.insert("mtime".into(), json!(meta.mtime));
                 attrs.insert("flags".into(), json!(self.node_flags(node)));
+                if let Some(mount) = self.node_mount(node) {
+                    attrs.insert("mount".into(), mount);
+                }
             }
             if want.has("ident") {
                 if meta.kind == "file" {
@@ -1187,7 +1227,7 @@ impl AppState {
                 validate_name(name)?;
                 let child_rel = rel_join(rel, name);
                 let root_cfg = self.config.root(root).ok_or_else(|| stale("root gone"))?;
-                match lstat(&join_root(&root_cfg.path, &child_rel)) {
+                match self.dfs_meta(root, &child_rel, &join_root(&root_cfg.path, &child_rel)) {
                     Ok(m) => {
                         let anchored_child = self.lookup_anchor_entity(root, &child_rel, &m)?;
                         Ok(Node::Native {

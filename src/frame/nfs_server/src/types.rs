@@ -179,6 +179,7 @@ pub const SERVER_FEATURES: &[&str] = &[
     "search.name",
     "acl",
     "share",
+    crate::mount::FEATURE,
 ];
 
 pub const PROTOCOL_VERSION: &str = "nfsp/0";

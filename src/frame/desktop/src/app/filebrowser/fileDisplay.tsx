@@ -14,6 +14,7 @@ import {
   FileVideo,
   File as FileIconGeneric,
   FolderClosed,
+  FolderSymlink,
   Image as ImageIcon,
   Package,
   Presentation,
@@ -139,7 +140,8 @@ const VISUAL_ICON: Record<FileVisual, [LucideIcon, string]> = {
 }
 
 /** The icon for an entry the caller knows the name of (use `kindIcon` when only the kind is known). */
-export function fileIcon(entry: { kind: FileEntry['kind']; name: string; mime?: string }, size = 18) {
+export function fileIcon(entry: { kind: FileEntry['kind']; name: string; mime?: string; mount?: FileEntry['mount'] }, size = 18) {
+  if (entry.mount) return <FolderSymlink size={size} style={{ color: TYPE_TONE.blue, opacity: entry.mount.state === 'offline' ? 0.45 : 1 }} data-file-visual="mount" data-mount-state={entry.mount.state} aria-hidden />
   const visual = fileVisual(entry)
   const [Icon, color] = VISUAL_ICON[visual]
   return <Icon size={size} style={{ color }} data-file-visual={visual} aria-hidden />

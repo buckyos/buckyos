@@ -111,6 +111,8 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     pub exports: Vec<ExportRoot>,
     pub host: Option<HostRealm>,
+    /// Where SMB mounts are attached (`<mount_dir>/<mount id>`); in service mode outside `$BUCKYOS_ROOT`.
+    pub mount_dir: PathBuf,
     /// Reconciler scan interval; 0 disables the background loop.
     pub scan_interval_secs: u64,
     /// Enables `POST /nfs/v1/debug/{action}` (test/dev only).
@@ -144,6 +146,7 @@ impl ServerConfig {
     pub fn new(data_dir: PathBuf, exports: Vec<ExportRoot>) -> Self {
         ServerConfig {
             listen: "127.0.0.1:3260".to_string(),
+            mount_dir: data_dir.join("mnt"),
             data_dir,
             exports,
             host: None,

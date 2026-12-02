@@ -83,6 +83,14 @@ impl AppState {
         }
     }
 
+    /// What sits where a directory is wanted: a folder (a connected mount counts), something else, or nothing.
+    fn dir_at(&self, root: &str, rel: &str, full: &Path) -> Option<bool> {
+        if root == HOST_ROOT {
+            return std::fs::metadata(full).ok().map(|m| m.is_dir());
+        }
+        self.dfs_meta(root, rel, full).ok().map(|m| m.kind == "dir")
+    }
+
     fn check_dir_cas(&self, key: &ContainerKey, expected: Option<&str>) -> NfsResult<()> {
         if let Some(exp) = expected {
             let cur = self.revisions.current(key);
@@ -139,7 +147,7 @@ impl AppState {
     }
 
     /// Checks that `name` does not collide with a virtual binding in this dir.
-    fn check_no_binding(&self, parent: &Node, name: &str) -> NfsResult<()> {
+    pub(crate) fn check_no_binding(&self, parent: &Node, name: &str) -> NfsResult<()> {
         if let Node::Native { anchored: Some(e), .. } = parent {
             for b in self.db.bindings_by_parent(e.node_id)? {
                 if b.name == name {
@@ -174,15 +182,15 @@ impl AppState {
         let (root, rel, full) = self.dir_parts(&parent)?;
         let target = full.join(name);
         let child_rel = rel_join(&rel, name);
-        let existed = match if root == HOST_ROOT { std::fs::metadata(&target) } else { std::fs::symlink_metadata(&target) } {
-            Ok(m) if m.is_dir() => true,
-            Ok(_) => {
+        let existed = match self.dir_at(&root, &child_rel, &target) {
+            Some(true) => true,
+            Some(false) => {
                 return Err(NfsError::new(
                     ErrorCode::NamespaceConflict,
                     format!("a non-directory named '{}' exists", name),
                 ))
             }
-            Err(_) => {
+            None => {
                 if root != HOST_ROOT {
                     check_new_name(name, &r7_siblings(&full)?, None)?;
                 }
@@ -244,15 +252,15 @@ impl AppState {
             for seg in rel.split('/') {
                 let next = rel_join(&cur, seg);
                 let p = join_root(&root.path, &next);
-                match if host { std::fs::metadata(&p) } else { std::fs::symlink_metadata(&p) } {
-                    Ok(m) if m.is_dir() => {}
-                    Ok(_) => {
+                match self.dir_at(&root_id, &next, &p) {
+                    Some(true) => {}
+                    Some(false) => {
                         return Err(NfsError::new(
                             ErrorCode::NamespaceConflict,
                             format!("a non-directory exists at '{}'", next),
                         ))
                     }
-                    Err(_) => {
+                    None => {
                         if self.acls.level(actor, &root_id, &cur) < Level::Write {
                             return Err(denied("write", actor));
                         }
@@ -332,6 +340,9 @@ impl AppState {
                 format!("destination '{}' already exists", to_name),
             ));
         }
+        if !host && self.mounts.covering(&to_root, &to_rel).is_some() && self.mounts.holds_under(&from_root, &src_rel) {
+            return Err(NfsError::new(ErrorCode::Unsupported, "a mount cannot be moved into a mounted folder").with("reason", json!("mount_nested")));
+        }
         if !host {
             let renaming_in_place = from_parent.container_key() == to_parent.container_key();
             check_new_name(to_name, &r7_siblings(&to_full)?, renaming_in_place.then_some(from_name))?;
@@ -339,11 +350,9 @@ impl AppState {
         self.check_no_binding(&to_parent, to_name)?;
         self.clear_stale_acls(&to_root, &dst_rel)?;
         std::fs::rename(&src, &dst).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::CrossesDevices && host {
+            if e.kind() == std::io::ErrorKind::CrossesDevices {
                 NfsError::new(ErrorCode::Unsupported, "the destination is on another disk; copy it instead")
                     .with("reason", json!("cross_device"))
-            } else if e.kind() == std::io::ErrorKind::CrossesDevices {
-                internal("cross-device move is not supported in v1")
             } else {
                 NfsError::from(e).ctx("move")
             }
@@ -355,6 +364,7 @@ impl AppState {
             self.db.anchors_move_prefix(&from_root, &src_rel, &to_root, &dst_rel)?;
             self.db.content_index_move_prefix(&from_root, &src_rel, &to_root, &dst_rel)?;
             self.acls.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
+            self.mounts.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
         }
         let from_revision =
             self.bump_dir(&from_parent, "entries_changed", Some(json!({"removed":[from_name]})));
@@ -381,6 +391,14 @@ impl AppState {
         let target = full.join(name);
         let target_rel = rel_join(&rel, name);
         self.require_subtree(actor, &root, &target_rel, Level::Write, "write")?;
+        if let Some(record) = self.mounts.get(&root, &target_rel).filter(|_| root != HOST_ROOT) {
+            self.mount_detach(&record, true)?;
+            self.db.anchors_delete_subtree(&root, &target_rel)?;
+            self.acls.delete_subtree(&self.db, &root, &target_rel)?;
+            log::info!("mount-audit user={} op=remove path=/{}/{} target={}", actor.label(), root, target_rel, record.target);
+            let revision = self.bump_dir(&parent, "entries_changed", Some(json!({"removed":[name]})));
+            return Ok(json!({ "revision": revision, "unmounted": record.id }));
+        }
         let meta = match std::fs::symlink_metadata(&target) {
             Ok(m) => m,
             Err(_) => {
@@ -423,6 +441,7 @@ impl AppState {
             // Destroyed natives: anchors marked deleted, inbound references go stale.
             self.db.anchors_delete_subtree(&root, &target_rel)?;
             self.acls.delete_subtree(&self.db, &root, &target_rel)?;
+            self.mounts_deleted_under(&root, &target_rel)?;
         }
         let revision =
             self.bump_dir(&parent, "entries_changed", Some(json!({"removed":[name]})));
@@ -450,7 +469,7 @@ impl AppState {
             ));
         }
         // Anchor the parent dir (lazy anchoring trigger: binding parent).
-        let parent_meta = lstat(&full)?;
+        let parent_meta = self.dfs_meta(&root, &rel, &full)?;
         let parent_ent =
             self.db
                 .ensure_anchor("dir", &root, &rel, parent_meta.id.ino, parent_meta.id.dev, 0, parent_meta.mtime)?;

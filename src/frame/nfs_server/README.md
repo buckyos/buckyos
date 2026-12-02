@@ -85,7 +85,9 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 | 数据面 | `GET /nfs/v1/read/{node_id}` | ✅ Range/ETag(弱)/If-None-Match/Content-Disposition;**不发 immutable**(link 语义,§4.2) |
 | 压缩包 | `resolve`/`stat`/`list`/`read`/`repr`/`copy_submit` 进入 ZIP / 7z / tar(含 .tar.gz 等)/ 单个压缩文件 + `archive.unlock` / `archive.forget`(实现扩展) | ✅ 只读;见下文「压缩包浏览」 |
 
-`hello` 广告的 features:`view` `collection` `reference-binding` `watch.sse` `search.name` `acl` `share`,
+| 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
+
+`hello` 广告的 features:`view` `collection` `reference-binding` `watch.sse` `search.name` `acl` `share` `mount`,
 找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)与
 `archive`(能打开的压缩包格式,见「压缩包浏览」)。
 不广告(未实现):`frozen-subtree` `search.semantic` `get_tree` `publish_dir`。
@@ -93,7 +95,8 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 ## filedb(§3.2 最小持久集)
 
 持久表:`entities` `anchors` `namespace_bindings` `views` `view_groups` `view_base`
-`view_patch` `collections` `collection_nodes` `meta_records` `grants` `acls` + `kv`(handle 签名密钥、分享 token 密钥),
+`view_patch` `collections` `collection_nodes` `meta_records` `grants` `acls` + `kv`(handle 签名密钥、分享 token 密钥、
+挂载表 `mounts`:JSON 数组,含 SMB 账号和明文密码),
 分享模块的 `share_*` 与 `public_observations`(`src/share/db.rs`)。
 缓存表(可全量重建):`content_index`(hash → 本地路径,支撑 probe/秒传)。
 
@@ -131,7 +134,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 | `NOT_EMPTY` | 409 | 非递归 delete 非空目录 |
 | `UNSUPPORTED` | 400 | 未知方法 / v1 未实现能力(如 object ref 解析) |
 | `INTERNAL` | 500 | 服务器内部错误 |
-| `SUDO_REQUIRED` | 403 | Zone owner 访问 host realm（本机目录）但请求不在有效的 BuckyOS sudo 会话里 |
+| `SUDO_REQUIRED` | 403 | Zone owner 访问 host realm（本机目录）或挂载 / 浏览本设备的 `file://` 目录，但请求不在有效的 BuckyOS sudo 会话里 |
 | `PASSWORD_REQUIRED` | 403 | 压缩包成员已加密，当前用户还没有对这个包验证过的密码 |
 | `PASSWORD_INVALID` | 403 | `archive.unlock` 提交的密码没通过校验 |
 | `ARCHIVE_CORRUPT` | 422 | 中央目录解析失败、成员数据损坏，或解压结果与声明不符；分不清密码错还是数据坏时带 `reason: "decrypt_or_integrity"` |

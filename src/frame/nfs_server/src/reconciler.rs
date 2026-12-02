@@ -178,6 +178,10 @@ impl AppState {
             } else {
                 anchor
             };
+            // What a mount shows lives on another file system the scan does not enter.
+            if self.mounts.covering(root_id, &anchor.path).is_some() {
+                continue;
+            }
             match entries.get(&anchor.path) {
                 Some(e) if e.ino == anchor.ino => {
                     if anchor.size != Some(e.size as i64) || anchor.mtime != Some(e.mtime) {

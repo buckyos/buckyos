@@ -1,11 +1,13 @@
 import clsx from 'clsx'
-import { AlertTriangle, ChevronDown, ChevronRight, FolderClosed, Lock, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, FolderClosed, FolderSymlink, Lock, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useI18n } from '../../i18n/provider'
 import type { FolderChildrenPage } from './data/sidebarSources'
 import { onFolderChildrenChanged } from './data/sidebarSources'
 import { toUiError } from './data/state'
 import type { TreeFolder } from './types'
+import type { SidebarMenuTarget } from './menu/sidebarMenu'
+import { useRowMenu, type MenuPoint } from './menu/useRowMenu'
 
 export function SectionError({ message, onRetry, indent = 0 }: { message: string; onRetry: () => void; indent?: number }) {
   const { t } = useI18n()
@@ -45,6 +47,8 @@ export interface FolderTreeProps {
   loadChildren: (url: string, cursor?: string) => Promise<FolderChildrenPage>
   /** Where the window opened: the tree reveals no ancestors until the location moves on. */
   openedAt?: string
+  /** Right click / long press on a folder. */
+  onMenu?: (target: SidebarMenuTarget, point: MenuPoint) => void
 }
 
 const storageKey = (url: string) => `files.tree:${url}`
@@ -55,7 +59,7 @@ const isUnder = (url: string | null, ancestor: string) => !!url && url.startsWit
  * user expanded by hand stay open across sessions (`files.tree:<url>` =
  * 'true'). Moving into a folder from the main area later reveals its ancestors.
  */
-export function FolderTree({ roots, activeUrl, onNavigate, loadChildren, openedAt }: FolderTreeProps) {
+export function FolderTree({ roots, activeUrl, onNavigate, loadChildren, openedAt, onMenu }: FolderTreeProps) {
   // The location the tree must reveal — none on first open, set on each later navigation.
   const [mountedUrl] = useState(openedAt ?? activeUrl)
   const reveal = activeUrl === mountedUrl ? null : activeUrl
@@ -73,6 +77,7 @@ export function FolderTree({ roots, activeUrl, onNavigate, loadChildren, openedA
           reveal={reveal}
           onNavigate={onNavigate}
           loadChildren={loadChildren}
+          onMenu={onMenu}
         />
       ))}
     </div>
@@ -97,6 +102,7 @@ function FolderTreeNode({
   reveal,
   onNavigate,
   loadChildren,
+  onMenu,
 }: {
   folder: TreeFolder
   icon?: ReactNode
@@ -107,9 +113,12 @@ function FolderTreeNode({
   reveal: string | null
   onNavigate: (url: string) => void
   loadChildren: (url: string, cursor?: string) => Promise<FolderChildrenPage>
+  onMenu?: (target: SidebarMenuTarget, point: MenuPoint) => void
 }) {
   const { t } = useI18n()
   const url = folder.url
+  const openMenu = useCallback((point: MenuPoint) => onMenu?.({ kind: 'folder', url, name: folder.name, root: depth === 0, mount: folder.mount, locked: folder.locked }, point), [onMenu, url, folder.name, folder.mount, folder.locked, depth])
+  const rowMenu = useRowMenu(onMenu ? openMenu : undefined)
   const [expanded, setExpanded] = useState(() => {
     try {
       const stored = localStorage.getItem(storageKey(url))
@@ -174,6 +183,8 @@ function FolderTreeNode({
       <div
         className={clsx('fb-nav-row group flex w-full items-center rounded-[8px] text-[14px] text-[color:var(--cp-text)]', active && 'is-active font-medium')}
         style={{ paddingLeft: indent }}
+        data-tree-url={url}
+        {...rowMenu.handlers}
       >
         {expandable ? (
           <button
@@ -193,9 +204,9 @@ function FolderTreeNode({
           disabled={folder.locked}
           title={folder.locked ? t('filebrowser.tree.locked', 'You cannot open this folder') : undefined}
           className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
-          onClick={() => onNavigate(url)}
+          onClick={() => { if (!rowMenu.consume()) onNavigate(url) }}
         >
-          {folder.locked ? <Lock size={16} className="shrink-0 text-[color:var(--cp-muted)]" /> : icon ?? <FolderClosed size={16} className="shrink-0 text-[color:var(--cp-muted)]" />}
+          {folder.locked ? <Lock size={16} className="shrink-0 text-[color:var(--cp-muted)]" /> : icon ?? (folder.mount ? <FolderSymlink size={16} className="shrink-0 text-[color:var(--cp-muted)]" data-mount="true" /> : <FolderClosed size={16} className="shrink-0 text-[color:var(--cp-muted)]" />)}
           <span className="min-w-0 truncate">{folder.name}</span>
         </button>
       </div>
@@ -216,6 +227,7 @@ function FolderTreeNode({
               reveal={reveal}
               onNavigate={onNavigate}
               loadChildren={loadChildren}
+              onMenu={onMenu}
             />
           ))}
           {children.status === 'ready' && children.error ? <SectionError message={children.error} onRetry={loadMore} indent={indent + 20} /> : null}

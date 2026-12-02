@@ -154,7 +154,8 @@ const transferProvider: FileMenuProvider = {
       section.push(action('download', label('download', 'Download'), { icon: 'download' }))
     }
     if (isItem(ctx) && !onComputer(ctx)) {
-      section.push(action('share', label('share', 'Share…'), { icon: 'share' }))
+      // A mount shows files that live elsewhere; a share link is made of what is inside it.
+      if (!ctx.entries[0]?.mount) section.push(action('share', label('share', 'Share…'), { icon: 'share' }))
       if (ctx.entries[0]?.path.startsWith('/')) section.push(action('permissions', label('permissions', 'Permissions…'), { icon: 'permissions' }))
     }
     return section.length ? [section] : []
@@ -329,6 +330,10 @@ const dangerProvider: FileMenuProvider = {
         ],
       ]
     }
+    // A mount is removed, never deleted: what it shows stays where it is.
+    if (isItem(ctx) && ctx.entries[0]?.mount) {
+      return [[action('unmount', label('unmount', 'Remove mount…'), { icon: 'unmount', danger: true })]]
+    }
     return [
       [
         isSelection(ctx)
@@ -342,14 +347,23 @@ const dangerProvider: FileMenuProvider = {
   },
 }
 
+/** A mount whose share is not connected: try again (with another account when the old one is refused). */
+const mountProvider: FileMenuProvider = {
+  id: 'default.mount',
+  order: 150,
+  when: (ctx) => isItem(ctx) && ctx.entries[0]?.mount?.state === 'offline',
+  build: () => [[action('reconnect', label('reconnect', 'Reconnect…'), { icon: 'reconnect' })]],
+}
+
 /** Blank-area: create — only where content can actually be stored. */
 const viewCreateProvider: FileMenuProvider = {
   id: 'default.view-create',
   order: 100,
   when: (ctx) => isView(ctx) && ctx.capabilities.acceptsContent,
-  build: () => [
+  build: (ctx) => [
     [
       action('new-folder', label('newFolder', 'New folder'), { icon: 'new-folder' }),
+      ...(ctx.mounts && ctx.currentUrl.startsWith('dfs://') ? [action('add-mount', label('addMount', 'Add mount…'), { icon: 'mount' })] : []),
       action('upload', label('upload', 'Upload…'), { icon: 'upload' }),
       action('paste', label('paste', 'Paste'), { icon: 'copy', shortcut: 'Ctrl/⌘V' }),
     ],
@@ -425,6 +439,7 @@ export function createDefaultFileMenuRegistry(): FileMenuRegistry {
   registry.register(collectionMemberProvider)
   registry.register(jumpToOriginalProvider)
   registry.register(dangerProvider)
+  registry.register(mountProvider)
   registry.register(viewCreateProvider)
   registry.register(collectionViewProvider)
   registry.register(viewDisplayProvider)

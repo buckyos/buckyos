@@ -28,6 +28,9 @@ import type { CollectionSummary, DfsNode, HostInfo, Topic } from './types'
 import type { FolderChildrenPage, SidebarSource } from './data/sidebarSources'
 import { collectionUrl, displayPath, LIBRARY_URL, normalizeUrl, PUBLISH_URL } from './data/urls'
 import { FolderTree, SectionError, type FolderTreeRoot } from './FolderTree'
+import { togglePin, usePins } from './data/pins'
+import type { SidebarMenuTarget } from './menu/sidebarMenu'
+import { useRowMenu, type MenuPoint } from './menu/useRowMenu'
 
 type Section = 'dfs' | 'devices' | 'views' | 'collections'
 
@@ -55,6 +58,8 @@ interface SidebarProps {
   /** Accepts bare paths and canonical urls alike (normalized by the pane). */
   onNavigate: (url: string) => void
   onCreateCollection: () => void
+  /** Right click / long press on a row of the navigation area. */
+  onMenu?: (target: SidebarMenuTarget, point: MenuPoint) => void
   compact?: boolean
   onAfterNavigate?: () => void
 }
@@ -154,31 +159,36 @@ function SourceSection<T>({
   return <SectionSkeleton />
 }
 
-function navButton({
-  key,
+function NavRow({
   icon,
   label,
   hint,
   title,
   active,
   onClick,
+  menu,
+  onMenu,
 }: {
-  key: string
   icon: React.ReactNode
   label: string
   hint?: string
   title?: string
   active: boolean
   onClick: () => void
+  /** What the row is, for its context menu. */
+  menu?: SidebarMenuTarget
+  onMenu?: (target: SidebarMenuTarget, point: MenuPoint) => void
 }) {
+  const rowMenu = useRowMenu(menu && onMenu ? (point) => onMenu(menu, point) : undefined)
   return (
     <button
-      key={key}
       type="button"
-      onClick={onClick}
+      onClick={() => { if (!rowMenu.consume()) onClick() }}
       title={title}
       aria-current={active ? 'page' : undefined}
+      data-nav-url={menu?.url}
       className={clsx('fb-nav-row flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[14px]', active ? 'font-medium' : 'text-[color:var(--cp-text)]')}
+      {...rowMenu.handlers}
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -204,14 +214,15 @@ export function Sidebar({
   loadChildren,
   onNavigate,
   onCreateCollection,
+  onMenu,
   compact = false,
   onAfterNavigate,
 }: SidebarProps) {
   const { t } = useI18n()
-  const [pins, setPins] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('files.pins') ?? '[]') } catch { return [] } })
+  const pins = usePins()
   const [groups, setGroups] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('files.sidebarGroups') ?? '{}') } catch { return {} } })
   const toggleGroup = (key: string) => setGroups((prev) => { const next = { ...prev, [key]: !(prev[key] ?? true) }; localStorage.setItem('files.sidebarGroups', JSON.stringify(next)); return next })
-  const pinCurrent = () => setPins((prev) => { const next = prev.includes(activeUrl) ? prev.filter((url) => url !== activeUrl) : [...prev, activeUrl]; localStorage.setItem('files.pins', JSON.stringify(next)); return next })
+  const pinCurrent = () => togglePin(activeUrl)
   const hostInfo = host.state.data ?? null
   const [activeSection, setActiveSection] = useState<Section | null>(compact ? 'dfs' : null)
 
@@ -231,48 +242,31 @@ export function Sidebar({
     onAfterNavigate?.()
   }
 
+  const place = (key: string, url: string, label: string, icon: React.ReactNode, title?: string) => (
+    <NavRow key={key} icon={icon} label={label} title={title} active={activeUrl === url} onClick={() => goto(url)} menu={{ kind: 'place', url, name: label }} onMenu={onMenu} />
+  )
+
   const favorites = (
     <div className="space-y-0.5">
-      {navButton({
-        key: 'my-files',
-        icon: <House size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-        label: t('filebrowser.sidebar.myFiles', 'My files'),
-        active: activeUrl === homeUrl,
-        onClick: () => goto(homeUrl),
+      {place('my-files', homeUrl, t('filebrowser.sidebar.myFiles', 'My files'), <House size={16} className="shrink-0 text-[color:var(--cp-muted)]" />)}
+      {place('recent', 'view://recent', t('filebrowser.sidebar.recent', 'Recent'), <Clock size={16} className="shrink-0 text-[color:var(--cp-muted)]" />)}
+      {place('published', PUBLISH_URL, t('filebrowser.sidebar.published', 'Published'), <Globe size={16} className="shrink-0 text-[color:var(--cp-muted)]" />, displayPath(PUBLISH_URL))}
+      {place('library', LIBRARY_URL, t('filebrowser.sidebar.library', 'Library'), <BookMarked size={16} className="shrink-0 text-[color:var(--cp-muted)]" />, displayPath(LIBRARY_URL))}
+      {pins.map((url) => {
+        const name = url.split('/').filter(Boolean).at(-1) ?? url
+        return (
+          <NavRow
+            key={`pin:${url}`}
+            icon={<Star size={16} className="shrink-0 text-[color:var(--cp-muted)]" />}
+            label={name}
+            title={displayPath(url)}
+            active={normalizeUrl(url) === activeUrl}
+            onClick={() => goto(url)}
+            menu={{ kind: 'place', url: normalizeUrl(url), name, pinned: true }}
+            onMenu={onMenu}
+          />
+        )
       })}
-      {navButton({
-        key: 'recent',
-        icon: <Clock size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-        label: t('filebrowser.sidebar.recent', 'Recent'),
-        active: activeUrl === 'view://recent',
-        onClick: () => goto('view://recent'),
-      })}
-      {navButton({
-        key: 'published',
-        icon: <Globe size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-        label: t('filebrowser.sidebar.published', 'Published'),
-        title: displayPath(PUBLISH_URL),
-        active: activeUrl === PUBLISH_URL,
-        onClick: () => goto(PUBLISH_URL),
-      })}
-      {navButton({
-        key: 'library',
-        icon: <BookMarked size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-        label: t('filebrowser.sidebar.library', 'Library'),
-        title: displayPath(LIBRARY_URL),
-        active: activeUrl === LIBRARY_URL,
-        onClick: () => goto(LIBRARY_URL),
-      })}
-      {pins.map((url) =>
-        navButton({
-          key: `pin:${url}`,
-          icon: <Star size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-          label: url.split('/').filter(Boolean).at(-1) ?? url,
-          title: displayPath(url),
-          active: normalizeUrl(url) === activeUrl,
-          onClick: () => goto(url),
-        }),
-      )}
       <button type="button" className="fb-nav-row flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[13px] text-[color:var(--cp-muted)] hover:text-[color:var(--cp-text)]" onClick={pinCurrent}>
         {pins.includes(activeUrl) ? <PinOff size={16} className="shrink-0" /> : <Pin size={16} className="shrink-0" />}
         <span className="min-w-0 flex-1 truncate">{pins.includes(activeUrl) ? t('filebrowser.sidebar.unpin', 'Unpin current folder') : t('filebrowser.sidebar.pin', 'Pin current folder')}</span>
@@ -288,16 +282,18 @@ export function Sidebar({
       >
         {(list) => (
           <>
-            {list.map((topic) =>
-              navButton({
-                key: topic.id,
-                icon: <Hash size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-                label: topic.title,
-                hint: `${topic.coverageCount}`,
-                active: activeUrl === `view://topic/${topic.id}`,
-                onClick: () => goto(`view://topic/${topic.id}`),
-              }),
-            )}
+            {list.map((topic) => (
+              <NavRow
+                key={topic.id}
+                icon={<Hash size={16} className="shrink-0 text-[color:var(--cp-muted)]" />}
+                label={topic.title}
+                hint={`${topic.coverageCount}`}
+                active={activeUrl === `view://topic/${topic.id}`}
+                onClick={() => goto(`view://topic/${topic.id}`)}
+                menu={{ kind: 'topic', url: `view://topic/${topic.id}`, name: topic.title }}
+                onMenu={onMenu}
+              />
+            ))}
           </>
         )}
       </SourceSection>
@@ -310,15 +306,9 @@ export function Sidebar({
               ['view://demo/flaky', t('filebrowser.sidebar.flaky')],
               ['view://demo/error', t('filebrowser.sidebar.error')],
             ] as const
-          ).map(([url, label]) =>
-            navButton({
-              key: url,
-              icon: <FlaskConical size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-              label,
-              active: activeUrl === url,
-              onClick: () => goto(url),
-            }),
-          )}
+          ).map(([url, label]) => (
+            <NavRow key={url} icon={<FlaskConical size={16} className="shrink-0 text-[color:var(--cp-muted)]" />} label={label} active={activeUrl === url} onClick={() => goto(url)} />
+          ))}
         </div>
       ) : null}
     </div>
@@ -326,16 +316,18 @@ export function Sidebar({
 
   const renderCollections = (
     <div className="space-y-0.5">
-      {collections.map((collection) =>
-        navButton({
-          key: collection.id,
-          icon: <Library size={16} className="shrink-0 text-[color:var(--cp-muted)]" />,
-          label: collection.title,
-          hint: `${collection.refCount}`,
-          active: activeUrl.startsWith(collectionUrl(collection.id)),
-          onClick: () => goto(collectionUrl(collection.id)),
-        }),
-      )}
+      {collections.map((collection) => (
+        <NavRow
+          key={collection.id}
+          icon={<Library size={16} className="shrink-0 text-[color:var(--cp-muted)]" />}
+          label={collection.title}
+          hint={`${collection.refCount}`}
+          active={activeUrl.startsWith(collectionUrl(collection.id))}
+          onClick={() => goto(collectionUrl(collection.id))}
+          menu={{ kind: 'collection', url: collectionUrl(collection.id), name: collection.title }}
+          onMenu={onMenu}
+        />
+      ))}
       <button
         type="button"
         onClick={onCreateCollection}
@@ -358,6 +350,7 @@ export function Sidebar({
         openedAt={openedAt}
         onNavigate={goto}
         loadChildren={loadHostChildren}
+        onMenu={onMenu}
       />
     ) : (
       <button
@@ -395,6 +388,7 @@ export function Sidebar({
             openedAt={openedAt}
             onNavigate={goto}
             loadChildren={loadChildren}
+            onMenu={onMenu}
           />
         )}
       </SourceSection>

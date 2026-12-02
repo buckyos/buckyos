@@ -20,6 +20,7 @@ import {
   FolderInput,
   FilePlus,
   FolderPlus,
+  FolderSymlink,
   FolderUp,
   LayoutGrid,
   List,
@@ -79,6 +80,8 @@ interface TopBarProps {
   onUpload?: () => void
   onNewFolder?: () => void
   onNewFile?: () => void
+  /** Add a mount (a link to a network share or a device folder) to this folder. */
+  onAddMount?: () => void
   selectedCount?: number
   capabilities?: LocationCapabilities
   onMore: (position: { top: number; left: number }) => void
@@ -199,6 +202,7 @@ export function TopBar({
   onUpload,
   onNewFolder,
   onNewFile,
+  onAddMount,
   selectedCount = 0,
   capabilities,
   onCopy, onPaste, onCopyTo, onMore, onDetails, onPlaces, onAddExisting, onFolderUpload, pathEditSignal, listPreferences, onListPreferences,
@@ -563,7 +567,7 @@ export function TopBar({
             </Menu>
           </>
         ) : null}
-        {onNewFolder || onNewFile ? (
+        {onNewFolder || onNewFile || onAddMount ? (
           <>
             <ToolbarIconButton
               title={t('filebrowser.actions.new', 'New')}
@@ -606,6 +610,20 @@ export function TopBar({
                     <FilePlus size={16} />
                   </ListItemIcon>
                   <ListItemText primary={t('filebrowser.actions.newTextFile', 'New text file')} />
+                </MenuItem>
+              ) : null}
+              {onAddMount ? (
+                <MenuItem
+                  data-testid="files-add-mount"
+                  onClick={() => {
+                    setNewMenuAnchor(null)
+                    onAddMount()
+                  }}
+                >
+                  <ListItemIcon>
+                    <FolderSymlink size={16} />
+                  </ListItemIcon>
+                  <ListItemText primary={t('filebrowser.menu.addMount', 'Add mount…')} />
                 </MenuItem>
               ) : null}
             </Menu>

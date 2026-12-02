@@ -15,6 +15,7 @@ pub struct AppState {
     pub config: ServerConfig,
     pub db: FileDb,
     pub acls: AclTable,
+    pub mounts: crate::mount::MountMgr,
     /// Cached `system/zone_owner_user_id` (buckyos mode).
     pub zone_owner: std::sync::RwLock<Option<String>>,
     pub handles: HandleCodec,
@@ -64,6 +65,7 @@ impl AppState {
         let uploads = UploadMgr::new(config.staging_dir())?;
         let copies = crate::copy::CopyJournal::open(&config.data_dir)?;
         let acls = AclTable::load(&db)?;
+        let mounts = crate::mount::MountMgr::load(&db, config.mount_dir.clone())?;
         crate::recent::ensure_builtin_views(&db)?;
         let share = crate::share::ShareMgr::new(&db)?;
         let ndm = crate::ndm::NdmMgr::new(config.ndm_staging_dir())?;
@@ -86,6 +88,7 @@ impl AppState {
             copies,
             scan_state: std::sync::Mutex::new(Default::default()),
             acls,
+            mounts,
             zone_owner: std::sync::RwLock::new(None),
             share,
             ndm,
