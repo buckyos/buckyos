@@ -1275,7 +1275,10 @@ function ContentViewer(props: ContentPreviewProps) {
         'files-ui relative isolate flex h-full w-full min-h-0 select-none overflow-hidden bg-[color:var(--cp-bg-strong)] text-[color:var(--cp-text)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color:var(--cp-focus-ring)]',
         className,
       )}
-      style={style}
+      // Two fingers anywhere on the viewer zoom its content (the stage, a PDF, a sheet), never the page around it: a
+      // pinch that starts on the toolbar, a margin or a loading item would otherwise zoom the whole page (phones ignore
+      // `user-scalable=no`). One finger still scrolls what scrolls.
+      style={inline ? style : { touchAction: 'pan-x pan-y', ...style }}
       onKeyDown={handleKeyDown}
       onPointerMove={handlePointerActivity}
       onPointerOver={handlePointerActivity}
@@ -1939,7 +1942,7 @@ function InfoPanel({
           <X size={16} />
         </ToolButton>
       </div>
-      <div className="flex-1 space-y-2 overflow-y-auto px-4 py-4">
+      <div className="flex-1 space-y-2 overflow-y-auto overscroll-contain px-4 py-4">
         {rows.map(([label, value]) => (
           <div key={label} className="grid grid-cols-[96px_1fr] items-start gap-2 text-[13px] leading-5 tabular-nums">
             <span className="text-[color:var(--cp-muted)]">{label}</span>
@@ -2155,9 +2158,13 @@ function ImageRenderer({
   const initialMode: ImageViewState['mode'] = fitMode === 'cover' ? 'cover' : fitMode === 'actual-size' ? 'custom' : 'fit'
   const [view, setView] = useState<ImageViewState>({ mode: initialMode, scale: 1, tx: 0, ty: 0, rotation: 0 })
   const [dragging, setDragging] = useState(false)
+  const [pinching, setPinching] = useState(false)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const drag = useRef<{ x: number; y: number; moved: boolean; button: number } | null>(null)
-  const pinch = useRef<{ distance: number; scale: number } | null>(null)
+  // Two fingers: the view when they came down and the point between them (from the stage's centre). The view follows
+  // the fingers from there — the scale by how far apart they are, the point under them staying under them — so a
+  // gesture never builds on a scale the last frame had not drawn yet.
+  const pinch = useRef<{ distance: number; scale: number; tx: number; ty: number; x: number; y: number } | null>(null)
   const suppressContextMenu = useRef(false)
 
   // Fit / cover follow the container; custom keeps its focal point but stays clamped (§10.5).
@@ -2177,11 +2184,12 @@ function ImageRenderer({
       rotation: effective.rotation,
     }
     // Panning changes tx/ty only; skip the parent update when the reported
-    // info (scale/mode/rotation) is unchanged.
-    if (sameImageView(reportedView.current, view)) return
+    // info (scale/mode/rotation) is unchanged. A pinch reports where it ends: the whole viewer would otherwise draw
+    // again for every frame of it.
+    if (pinching || sameImageView(reportedView.current, view)) return
     reportedView.current = view
     onViewChange(view)
-  }, [container, effective, natural, onViewChange])
+  }, [container, effective, natural, onViewChange, pinching])
 
   const applyZoom = useCallback(
     (factor: number, focal?: { x: number; y: number }) => {
@@ -2254,8 +2262,17 @@ function ImageRenderer({
     event.currentTarget.setPointerCapture(event.pointerId)
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()]
-      pinch.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), scale: effective.scale }
+      const rect = event.currentTarget.getBoundingClientRect()
+      pinch.current = {
+        distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        scale: effective.scale,
+        tx: effective.tx,
+        ty: effective.ty,
+        x: (a.x + b.x) / 2 - rect.left - rect.width / 2,
+        y: (a.y + b.y) / 2 - rect.top - rect.height / 2,
+      }
       drag.current = null
+      setPinching(true)
       return
     }
     drag.current = { x: event.clientX, y: event.clientY, moved: false, button: event.button }
@@ -2268,11 +2285,13 @@ function ImageRenderer({
     if (!natural) return
     if (pinch.current && pointers.current.size >= 2) {
       const [a, b] = [...pointers.current.values()]
-      const distance = Math.hypot(a.x - b.x, a.y - b.y)
+      const start = pinch.current
       const rect = event.currentTarget.getBoundingClientRect()
-      const focal = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top }
-      const target = clamp((pinch.current.scale * distance) / pinch.current.distance, MIN_SCALE, MAX_SCALE)
-      applyZoom(target / effective.scale, focal)
+      const x = (a.x + b.x) / 2 - rect.left - rect.width / 2
+      const y = (a.y + b.y) / 2 - rect.top - rect.height / 2
+      const scale = clamp((start.scale * Math.hypot(a.x - b.x, a.y - b.y)) / start.distance, MIN_SCALE, MAX_SCALE)
+      const ratio = scale / start.scale
+      setView((prev) => clampPan({ ...prev, mode: 'custom', scale, tx: x - (start.x - start.tx) * ratio, ty: y - (start.y - start.ty) * ratio }, container, natural))
       return
     }
     const d = drag.current
@@ -2295,7 +2314,17 @@ function ImageRenderer({
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     pointers.current.delete(event.pointerId)
-    if (pointers.current.size < 2) pinch.current = null
+    if (pinch.current && pointers.current.size < 2) {
+      pinch.current = null
+      setPinching(false)
+      // Pinched to less than the screen: back to fitting it. The finger still down goes on panning.
+      if (natural) setView((prev) => (prev.mode === 'custom' && prev.scale < fitScaleFor(container, natural, prev.rotation, 'fit') ? { ...prev, mode: 'fit', tx: 0, ty: 0 } : prev))
+      const rest = [...pointers.current.values()][0]
+      if (rest) {
+        drag.current = { x: rest.x, y: rest.y, moved: true, button: 0 }
+        setDragging(true)
+      }
+    }
     if (pointers.current.size === 0) {
       drag.current = null
       setDragging(false)
@@ -2337,7 +2366,8 @@ function ImageRenderer({
             height: natural?.height || undefined,
             transform: `translate(-50%, -50%) ${transform}`,
             transformOrigin: 'center',
-            transition: reducedMotion || dragging ? 'none' : 'transform 120ms var(--cp-ease-smooth, ease)',
+            // Fingers and the mouse move the picture as they go; only the buttons and keys animate to a new view.
+            transition: reducedMotion || dragging || pinching ? 'none' : 'transform 120ms var(--cp-ease-smooth, ease)',
             opacity: natural ? 1 : 0,
             imageRendering: effective.scale > 4 ? 'pixelated' : 'auto',
           }}
@@ -2441,7 +2471,7 @@ function TextRenderer({
 
   return (
     <>
-      <div ref={scrollRef} className="desktop-scrollbar absolute inset-0 overflow-auto bg-[color:var(--cp-surface-opaque)]" data-testid="content-preview-text">
+      <div ref={scrollRef} className="desktop-scrollbar absolute inset-0 overflow-auto overscroll-contain bg-[color:var(--cp-surface-opaque)]" data-testid="content-preview-text">
         <pre
           className="select-text whitespace-pre-wrap break-words px-6 pb-10 pt-12 font-mono text-[color:var(--cp-text)]"
           style={{ fontSize: `${13 * fontScale}px`, lineHeight: 1.6, tabSize: 4 }}

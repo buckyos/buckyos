@@ -188,7 +188,7 @@ export interface HeaderEvent {
 
 | 接口（新） | 取代 | 作用 |
 | --- | --- | --- |
-| `useMobileHeader(state: HeaderState, onEvent: (e: HeaderEvent) => void)` | `useMobileTitleOverride` | 当前窗口的标题、副标题、下拉、列表按钮、搜索、第二行；卸载时清除 |
+| `useMobileHeader(state: HeaderState, onEvent: (e: HeaderEvent) => void, options?: { cover?: boolean })` | `useMobileTitleOverride` | 当前窗口的标题、副标题、下拉、列表按钮、搜索、第二行；卸载时清除。`cover`：盖住整个窗口的页面（如查看器），挂载期间标题行只显示它和之后登记的内容，之前登记的标题行字段与“更多”菜单项都不显示 |
 | `useWindowMenu(items: HeaderMenuItem[], onSelect: (id: string) => void)` | — | 按 windowId 登记“更多”菜单的 App 部分；移动端标题行与（以后的）桌面窗口标题栏共用 |
 | `useMobileBackHandler(handler)` | 保留 | 不变 |
 | `useAppScrollContainer(ref)` | — | 登记主滚动容器，供 §3.5 显隐与 §3.2 顶部遮罩使用 |
@@ -543,3 +543,17 @@ export interface HeaderEvent {
 - 独立页路由保留，供直接链接、客户端的应用视图和桌面浏览器使用。
 
 已知限制：手机外壳只挂载最前面的窗口，切到别的应用再切回来时应用会重新挂载（例如 MessageHub 回到默认会话，不在原来打开的会话里）。这对所有系统应用都是原有行为，本次未改。
+
+## 12. 2026-12-01 修订：手机上的 Preview
+
+反馈（口述）：手机上用 Preview 时 1）放大缩小卡顿，还容易触发浏览器刷新；2）没有适配全面屏，上面是黑的；3）改版后在 MessageHub 里点附件，标题行没有替换，Preview 顶部的工具栏被 MessageHub 的会话标题盖住。
+
+实施：
+
+- MessageHub 的附件查看器（`components/conversation/media/MessageMediaHost.tsx`）在手机窗口里（`useFormFactor() === 'mobile'` 且在窗口作用域内）接管标题行：标题是当前文件名，副标题是“第几个 / 共几个”，返回关闭查看器；用 §4.3 新增的 `useMobileHeader(..., { cover: true })`，会话的列表按钮、搜索、“更多”菜单项在查看器打开期间不显示。查看器内容从 `--buckyos-inset-top` 以下开始，工具栏不再压在标题行下面；工具栏不再重复文件名和关闭按钮（`titleInHost`）。原来手机上这里没有可用的关闭方式：工具栏的 ✕ 在标题行下面，标题行的返回只把下面的 MessageHub 退回列表。电脑上的弹层不变。
+- 全面屏：手机上 Preview App 窗口和 MessageHub 查看器的底色改用窗口的 `--cp-bg`（原来是更深的 `--cp-bg-strong`），从屏幕顶边（状态栏、标题行下面）到底边是同一个颜色。iOS 26 Safari 自己画状态栏那一条（页面从状态栏下面开始，`env(safe-area-inset-top)` 为 0，`theme-color` 不起作用），颜色取自窗口，原来与 Preview 的底色不同；添加到主屏幕的 Web App 里页面画到状态栏下面。
+- 双指缩放（`ContentPreview` 的图片舞台）：原来手指移动时仍带 120ms 的 `transform` 过渡，图片落后于手指；每一帧按上一帧尚未画出的缩放比例连乘，快速捏合会跳；每一帧都让整个查看器重渲染（缩放百分比）。改为以双指落下时的视图为基准计算缩放和平移（两指中点下的内容跟着中点走），手势中关闭过渡、结束时才上报缩放；缩到小于适合屏幕时松手回到适合屏幕；抬起一指后另一指继续平移。查看器根元素设 `touch-action: pan-x pan-y`，双指在工具栏、边距、加载中的条目上也不缩放整个页面（内嵌 `inline` 变体不设）。
+- 标题行左侧的返回（或返回 + 列表）胶囊原来不贴左边：共用的 `HeaderCapsule` 带 `ml-auto`（本为右侧胶囊而设），左侧胶囊也被推到左半边的最右、紧挨标题，只有一个返回按钮时最明显。现在 `HeaderCapsule` 不带外边距，由所在的一侧决定位置；首页标题行的托盘胶囊自己传 `ml-auto`。
+- 防止下拉刷新：手机首页的 `overscroll-behavior: none` 从只设在 `html` 改为 `html` 和 `body` 都设（与 App 独立页一致）；PDF（pdf.js）、表格、文本渲染器和信息面板的滚动容器加 `overscroll-behavior: contain`，滚到头不再把手势传给页面。
+
+验证：`tsc -b`；改动文件 `eslint` 无新问题（`PdfJsRenderer.tsx:138` 的 `set-state-in-effect` 是原有的）。iOS 26.0 模拟器 Safari（iPhone 17）上：MessageHub 里点图片后标题行是文件名和“3 of 5”，工具栏在标题行下面，返回关闭查看器、标题行回到会话；双指放大 6 倍后图片缩放正好 6 倍、页面缩放仍为 1，捏小后回到适合屏幕。在模拟器里没能复现下拉刷新（文档不可滚动时从标题行或 PDF 上下拉都不刷新，去掉所有 `overscroll-behavior` 也不刷新），上面两条防护没有在模拟器里得到对比验证；真机 iOS Safari 与 Android Chrome 未验证。

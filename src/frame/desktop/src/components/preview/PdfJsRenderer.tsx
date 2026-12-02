@@ -189,7 +189,7 @@ export function PdfJsRenderer({
     <>
       <div
         ref={scrollRef}
-        className="desktop-scrollbar absolute inset-0 overflow-auto bg-[color:var(--cp-surface-2-opaque)]"
+        className="desktop-scrollbar absolute inset-0 overflow-auto overscroll-contain bg-[color:var(--cp-surface-2-opaque)]"
         style={{ touchAction: 'pan-x pan-y' }}
         data-testid="content-preview-pdfjs"
         data-page-count={doc.numPages}

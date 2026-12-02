@@ -41,7 +41,7 @@ export function MobileHomeHeader({
     >
       <div className="relative flex items-center gap-2" style={{ height: headerMetrics.controlRow, paddingInline: headerMetrics.sidePadding }}>
         <HeaderAvatar kind="immersive" user={user} connectionState={connectionState} onClick={onOpenSidebar} showConnection />
-        <HeaderCapsule kind="immersive" testId="mobile-home-trays">
+        <HeaderCapsule kind="immersive" testId="mobile-home-trays" className="ml-auto">
           <div className="flex items-center gap-1.5 px-2 text-xs text-[color:var(--cp-muted)]">
             <MessageTray onNavigate={onNavigate} snapshot={tray.messages} />
             <NotificationTray onNavigate={onNavigate} snapshot={tray} />

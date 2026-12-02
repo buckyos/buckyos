@@ -240,3 +240,46 @@ test('desktop: the Preview window preference hands attachments to the Preview Ap
   await expect(preview).toHaveAttribute('data-item-index', '2')
   await page.screenshot({ path: 'test-results/messagehub-media-preview-window.png' })
 })
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('the in-window viewer takes the title row over: its item, Back closes it, the toolbar below the row', async ({ page }) => {
+    await page.route('https://upload.wikimedia.org/**', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="lightblue"/></svg>',
+    }))
+    await page.goto(`/?open-app=messagehub&path=${encodeURIComponent(`/?entityId=${encodeURIComponent(ALICE)}`)}`)
+    const sheet = page.locator('[data-window-id*="|messagehub|"]')
+    const harbor = sheet.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png' }) })
+    await expect(harbor).toBeVisible({ timeout: 15_000 })
+    const header = page.getByTestId('mobile-app-header')
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('Alice Chen')
+    await expect(header.getByTestId('mobile-header-search-button')).toBeVisible()
+
+    await harbor.click()
+    const viewer = page.getByTestId('messagehub-media-viewer')
+    const preview = viewer.getByTestId('messagehub-media-preview')
+    await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+    // The row names the item and where it is in the conversation's media; the conversation's own parts are gone.
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('harbor-sunset.png')
+    await expect(header.getByTestId('mobile-header-subtitle')).toHaveText('3 of 5')
+    await expect(header.getByTestId('mobile-header-list')).toHaveCount(0)
+    await expect(header.getByTestId('mobile-header-search-button')).toHaveCount(0)
+    await expect(header.getByTestId('mobile-header-more')).toHaveCount(0)
+    // The toolbar starts below the row and leaves the name and the exit to it.
+    const toolbar = preview.getByTestId('content-preview-toolbar')
+    const rowBottom = (await header.getByTestId('mobile-header-title-block').boundingBox())!
+    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(rowBottom.y + rowBottom.height)
+    await expect(preview.getByTestId('content-preview-exit')).toHaveCount(0)
+    // The window's colour behind the row, not a band of the viewer's darker one.
+    const windowColour = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    await expect(viewer).toHaveCSS('background-color', windowColour)
+    await expect(preview).toHaveCSS('background-color', windowColour)
+
+    await header.getByTestId('mobile-header-back').click()
+    await expect(viewer).toHaveCount(0)
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('Alice Chen')
+    await expect(header.getByTestId('mobile-header-search-button')).toBeVisible()
+  })
+})

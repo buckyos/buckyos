@@ -322,9 +322,12 @@ main[data-wallpaper='image'] .swiper-pagination-bullet-active {
   width: 100%;
 }
 
-/* The phone home swipes its pages sideways under its floating title row: no rubber band dragging the whole page
-   up or down, no pull-to-refresh. */
-html[data-mobile-home] {
+/* The phone home swipes its pages sideways under its floating title row, and its Apps (a viewer pinched or panned, a
+   list pulled past its top) sit over it: no rubber band dragging the whole page up or down, no pull-to-refresh. As on
+   an App's own page below, on both the root and the body: a browser that takes the body's value for the viewport
+   would otherwise still refresh. */
+html[data-mobile-home],
+html[data-mobile-home] body {
   overscroll-behavior: none;
 }
 

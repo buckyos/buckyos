@@ -175,7 +175,7 @@ export function SheetRenderer({
         ) : (
           <div
             ref={scrollRef}
-            className="desktop-scrollbar absolute inset-x-0 bottom-0 overflow-auto"
+            className="desktop-scrollbar absolute inset-x-0 bottom-0 overflow-auto overscroll-contain"
             style={{ top: compact ? 0 : TOOLBAR_CLEARANCE, touchAction: 'pan-x pan-y' }}
             data-testid="content-preview-sheet-scroll"
           >

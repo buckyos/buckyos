@@ -9,7 +9,9 @@ import { useMobileBackHandler, useMobileHeader } from '../../desktop/windows/Mob
  * settings and the landing page shown when the app is launched without content.
  *
  * On a phone the host's title row names the item (and its place in the session) and floats over the App: everything
- * starts below `--buckyos-inset-top`, the auto-hiding toolbar included.
+ * starts below `--buckyos-inset-top`, the auto-hiding toolbar included. What is under the row (and, in a browser, the
+ * strip it paints under the status bar from the window) has the window's colour, so the screen reads as one ground
+ * from its top edge down instead of a band of the viewer's darker one above the content.
  */
 
 import { AppWindow, Columns2, Settings2 } from 'lucide-react'
@@ -163,11 +165,12 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
   }
 
   const openWith = openWithState?.requestId === payload.requestId ? openWithState.request : null
+  const ground = isMobile ? { background: 'var(--cp-bg)' } : undefined
 
   return (
     <div
       className="relative h-full w-full bg-[color:var(--cp-bg-strong)]"
-      style={{ paddingTop: 'var(--buckyos-inset-top, 0px)' }}
+      style={{ paddingTop: 'var(--buckyos-inset-top, 0px)', ...ground }}
       data-testid="preview-app"
       data-pinned={pinned ? 'true' : 'false'}
       onPointerDownCapture={() => {
@@ -185,6 +188,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         prefetchAdjacent={settings.prefetchAdjacent}
         autoFocus
         titleInHost={!onClose}
+        style={ground}
         onUiModeChange={(mode) => previewSettingsStore.update({ defaultUiMode: mode })}
         onRequestExit={exit}
         onRequestOpenWith={(request) => setOpenWithState({ requestId: payload.requestId, request })}

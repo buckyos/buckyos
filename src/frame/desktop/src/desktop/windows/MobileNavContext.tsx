@@ -16,9 +16,13 @@ type HeaderEventHandler = (event: HeaderEvent) => void
 
 interface Slot<T> { id: symbol; seq: number; value: T }
 
+/** A header registration; a `cover` one is a page over the whole window (a viewer): while it is mounted the row shows
+ * only it and what was registered after it, not the header and menu entries of the page under it. */
+interface HeaderSlot { state: HeaderState; onEvent?: HeaderEventHandler; cover?: boolean }
+
 interface WindowSlots {
   back: Array<Slot<(() => void) | null>>
-  header: Array<Slot<{ state: HeaderState; onEvent?: HeaderEventHandler }>>
+  header: Array<Slot<HeaderSlot>>
   menu: Array<Slot<{ items: HeaderMenuItem[]; onSelect: (id: string) => void }>>
   scroller: Element | null
 }
@@ -92,7 +96,7 @@ export class WindowChromeStore {
     if (list.some((slot) => slot.value !== null) !== had) this.changed(windowId)
   }
 
-  setHeader(windowId: string, id: symbol, header: { state: HeaderState; onEvent?: HeaderEventHandler } | undefined) {
+  setHeader(windowId: string, id: symbol, header: HeaderSlot | undefined) {
     this.put(this.slots(windowId).header, id, header)
     this.changed(windowId)
   }
@@ -142,16 +146,22 @@ export class WindowChromeStore {
     const global = windowId === GLOBAL ? undefined : this.windows.get(GLOBAL)
     if (!own && !global && !this.scrolls.has(windowId) && !this.insets.has(windowId)) return emptySnapshot
     const back = [...(own?.back ?? []), ...(global?.back ?? [])]
+    const from = this.coverSeq(windowId)
     const snapshot: WindowChromeSnapshot = {
       canGoBack: back.some((slot) => slot.value !== null),
-      header: (own?.header ?? []).reduce<HeaderState>((merged, slot) => mergeHeader(merged, definedFields(slot.value.state)), {}),
-      menu: (own?.menu ?? []).flatMap((slot) => slot.value.items),
+      header: (own?.header ?? []).filter((slot) => slot.seq >= from).reduce<HeaderState>((merged, slot) => mergeHeader(merged, definedFields(slot.value.state)), {}),
+      menu: (own?.menu ?? []).filter((slot) => slot.seq > from).flatMap((slot) => slot.value.items),
       scroller: own?.scroller ?? null,
       scroll: this.scrolls.get(windowId) ?? scrollHideStart(),
       insets: this.insets.get(windowId) ?? noInsets,
     }
     this.snapshots.set(windowId, snapshot)
     return snapshot
+  }
+
+  /** Where the registrations shown start: the latest cover, or the first one. */
+  private coverSeq(windowId: string): number {
+    return (this.windows.get(windowId)?.header ?? []).findLast((slot) => slot.value.cover)?.seq ?? 0
   }
 
   /** The latest Back registered for the window (or outside any window); false when there is none. */
@@ -166,12 +176,14 @@ export class WindowChromeStore {
   /** Hands an event of the title row to the registration that put the part used into the header. */
   dispatch(windowId: string, event: HeaderEvent) {
     const field = headerFieldOf[event.kind]
-    const owner = (this.windows.get(windowId)?.header ?? []).findLast((slot) => slot.value.state[field] !== undefined)
+    const from = this.coverSeq(windowId)
+    const owner = (this.windows.get(windowId)?.header ?? []).findLast((slot) => slot.seq >= from && slot.value.state[field] !== undefined)
     owner?.value.onEvent?.(event)
   }
 
   selectMenu(windowId: string, itemId: string) {
-    const owner = (this.windows.get(windowId)?.menu ?? []).findLast((slot) => slot.value.items.some((item) => item.id === itemId))
+    const from = this.coverSeq(windowId)
+    const owner = (this.windows.get(windowId)?.menu ?? []).findLast((slot) => slot.seq > from && slot.value.items.some((item) => item.id === itemId))
     owner?.value.onSelect(itemId)
   }
 }
@@ -230,9 +242,10 @@ export function useMobileBackHandler(handler: (() => void) | null) {
 /**
  * What this window puts into the phone's title row (TODO.md §4.1): title, subtitle, title menu, list button, search,
  * second row. `null` takes the registration back. Events of the parts this call set come to `onEvent`; registrations
- * mounted later override the fields they set.
+ * mounted later override the fields they set. `cover`: a page over the whole window (a viewer) — the row shows only
+ * this and what mounts after it, not the header and menu entries of the page under it.
  */
-export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEventHandler) {
+export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEventHandler, options?: { cover?: boolean }) {
   const store = useContext(ChromeStoreContext)
   const windowId = useContext(WindowScopeContext)
   const [id] = useState(() => Symbol('header'))
@@ -241,9 +254,10 @@ export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEvent
   const dispatch = useCallback((event: HeaderEvent) => latest.current?.(event), [])
   // By value: callers pass a literal, which is a new object on every render.
   const key = state ? JSON.stringify(state) : null
+  const cover = options?.cover === true
   useLayoutEffect(() => {
-    store?.setHeader(windowId, id, key === null ? undefined : { state: JSON.parse(key) as HeaderState, onEvent: dispatch })
-  }, [dispatch, id, key, store, windowId])
+    store?.setHeader(windowId, id, key === null ? undefined : { state: JSON.parse(key) as HeaderState, onEvent: dispatch, ...(cover ? { cover } : {}) })
+  }, [cover, dispatch, id, key, store, windowId])
   useEffect(() => () => store?.setHeader(windowId, id, undefined), [id, store, windowId])
 }
 

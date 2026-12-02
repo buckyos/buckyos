@@ -118,12 +118,13 @@ function CapsuleButton({ label, onClick, children, testId, haspopup, expanded, p
   )
 }
 
-export function HeaderCapsule({ kind, children, testId, count }: { kind: HeaderKind; children: ReactNode; testId?: string; count?: number }) {
+/** A glass capsule of buttons. It sits where its row puts it: the lead one at the start, the right one at the end. */
+export function HeaderCapsule({ kind, children, testId, count, className }: { kind: HeaderKind; children: ReactNode; testId?: string; count?: number; className?: string }) {
   return (
     <div
       data-testid={testId}
       data-count={count}
-      className={clsx(surface(kind), 'pointer-events-auto ml-auto flex shrink-0 items-center overflow-hidden rounded-full')}
+      className={clsx(surface(kind), 'pointer-events-auto flex shrink-0 items-center overflow-hidden rounded-full', className)}
       style={{ height: headerMetrics.button, paddingInline: count && count > 1 ? headerMetrics.capsulePad : undefined }}
     >
       {children}
