@@ -162,7 +162,6 @@ export const en: Record<string, string> = {
   'aiworkspace.datamode.phone.open': '{{count}} objects open',
   'aiworkspace.datamode.phone.open_one': '{{count}} object open',
   'aiworkspace.datamode.phone.opened': 'Open objects ({{count}})',
-  'aiworkspace.datamode.phone.more': 'More',
 }
 
 export const zh: Record<string, string> = {
@@ -321,5 +320,4 @@ export const zh: Record<string, string> = {
   'aiworkspace.datamode.back': '返回',
   'aiworkspace.datamode.phone.open': '已打开 {{count}} 个对象',
   'aiworkspace.datamode.phone.opened': '已打开的对象（{{count}}）',
-  'aiworkspace.datamode.phone.more': '更多',
 }

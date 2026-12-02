@@ -6,7 +6,7 @@
  * it is in the phone's main menu. */
 
 import { devices, type Page } from '@playwright/test'
-import { cardMenu, chooseFromZone, expect, mainMenu, openApp, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
+import { cardMenu, chooseFromZone, expect, mainMenu, openApp, openCanvas, openPhoneMenu, openWorkspacePage, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -143,10 +143,7 @@ test.describe('phone', () => {
     const ws = await api.freeCanvas(ALICE, `${tag} 手机`)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
-    await page.getByTestId('aiws-main-menu').tap()
-    const menu = page.getByTestId('aiws-main-menu-list')
-    await menu.getByTestId('aiws-menu-workspace').tap()
-    await menu.getByTestId('aiws-menu-cover').tap()
+    await openPhoneMenu(page, ['aiws-menu-workspace', 'aiws-menu-cover'])
     const dialog = page.getByTestId('aiws-cover-dialog')
     await expect(dialog).toBeVisible()
     // within the screen: nothing scrolls sideways

@@ -4,7 +4,7 @@
  * sync task (§8.2): the owner manages the task on the Agent (stubbed here: the standalone backend has no Agent), others see
  * which task it is and AIWS's last attempt; "sync now" is the refresh, which needs the Agent. */
 import { devices, type Page } from '@playwright/test'
-import { expect, openWorkspace, openWorkspacePage, test, type Api } from './fixtures'
+import { expect, openPhoneMenu, openWorkspace, openWorkspacePage, phoneMoreEntry, phoneRow, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 
@@ -141,11 +141,10 @@ test.describe('on a phone', () => {
     await stubAgent(page)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true')
-    await page.getByTestId('aiws-main-menu').tap()
-    await page.getByTestId('aiws-menu-data-mode').tap()
+    await openPhoneMenu(page, ['aiws-menu-data-mode'])
     await page.getByTestId('aiws-tree-quotes').tap()
-    await page.getByTestId('aiws-dm-phone-more').tap()
-    await page.getByTestId('aiws-dm-phone-side-properties').tap()
+    await phoneRow(page).getByTestId('mobile-header-more').tap()
+    await phoneMoreEntry(page, 'side-properties').tap()
     const task = page.getByTestId('aiws-sync-task')
     await expect(task).toHaveAttribute('data-enabled', 'true', { timeout: 30_000 })
     await task.scrollIntoViewIfNeeded()

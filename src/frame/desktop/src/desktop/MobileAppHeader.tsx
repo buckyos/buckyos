@@ -503,6 +503,7 @@ export function MobileAppHeader({
             <MenuItem
               key={`${entry.source}-${item.id}`}
               data-menu-source={entry.source}
+              data-menu-id={item.id}
               onClick={() => {
                 const from = moreAnchor
                 setMoreAnchor(null)

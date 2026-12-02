@@ -1,5 +1,6 @@
-/* The phone (UI 框架 PRD §6, §15 scenarios 16–23, phone half) on an emulated Pixel 7: the title zone and the status bar
- * are all that stays; the phone's main menu is a sheet entered one level at a time; a tap on a free canvas's Block opens
+/* The phone (UI 框架 PRD §6, §15 scenarios 16–23, phone half) on an emulated Pixel 7: the title zone — the system's one
+ * title row (mobile-app-frame TODO T4.2) — and the status bar are all that stays; the phone's main menu has its groups in
+ * that row's "more", each opening as a sheet; a tap on a free canvas's Block opens
  * its context window — expand into the data's full-screen editor, properties as a sheet; handwriting from the menu with
  * one finger, two fingers navigating; documents imported and the workspace exported from the menu, the Zone first.
  * Touch input goes through CDP (real multi-touch), not synthetic DOM events. */
@@ -7,7 +8,7 @@
 import { devices, type Locator, type Page } from '@playwright/test'
 import { Fingers } from './touchFingers'
 import { readFileSync } from 'node:fs'
-import { chooseFromZone, expect, expectAllCommitted, openedPicker, openWorkspacePage, test, zoneGoto, type Api } from './fixtures'
+import { chooseFromZone, expect, expectAllCommitted, openedPicker, openPhoneMenu, openWorkspacePage, phoneMoreEntries, phoneMoreEntry, phoneRow, test, zoneGoto, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
@@ -21,13 +22,8 @@ const SHOTS = 'test-results/aiworkspace-phone'
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const OFFICE = new URL('../../../aiworkspace/fixtures/office/', import.meta.url).pathname
 
-/** ⋯ of the title zone, then the entries by test id, each a tap (a group goes one level in). */
-async function phoneMenu(page: Page, ...testIds: string[]) {
-  await page.getByTestId('aiws-main-menu').tap()
-  const menu = page.getByTestId('aiws-main-menu-list')
-  await expect(menu).toBeVisible()
-  for (const id of testIds) await menu.getByTestId(id).tap()
-}
+/** "more" of the title row, then the entries by test id, each a tap (a group opens as a sheet, one level in). */
+const phoneMenu = (page: Page, ...testIds: string[]) => openPhoneMenu(page, testIds)
 
 /** The ids of the entries the phone's menu shows at its current level. */
 async function entries(menu: Locator): Promise<string[]> {
@@ -72,12 +68,14 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   await openOnPhone(page, ws.workspace_id)
   const viewport = page.viewportSize()!
   await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-mode', 'view')
-  // what stays: the title zone and the status bar; no collaboration zone, no tool selection zone, no desktop title zone
-  await expect(page.getByTestId('aiws-phone-tools')).toBeVisible()
+  // what stays: the title zone — the system's one title row, the canvas over the workspace — and the status bar; no bar
+  // of the workspace's own, no collaboration zone, no tool selection zone, no desktop title zone
+  const title = phoneRow(page)
+  await expect(title).toHaveCount(1)
   await expect(page.getByTestId('aiws-status-row')).toBeVisible()
-  for (const gone of ['aiws-view-toolbar', 'aiws-main-toolbar', 'aiws-object-toolbar', 'aiws-zoom-menu', 'aiws-share', 'aiws-collab-play']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
-  const title = page.getByTestId('aiws-phone-tools')
-  await expect(title.getByTestId('aiws-surface-switch')).toContainText('看板')
+  for (const gone of ['aiws-phone-tools', 'aiws-main-menu', 'aiws-view-toolbar', 'aiws-main-toolbar', 'aiws-object-toolbar', 'aiws-zoom-menu', 'aiws-share', 'aiws-collab-play']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
+  await expect(title.getByTestId('mobile-header-title')).toHaveText('看板')
+  await expect(title.getByTestId('mobile-header-subtitle')).toContainText('ph16')
   // At rest, the status and Agent controls occupy one corner. The rest of the bottom row accepts canvas taps.
   const row = page.getByTestId('aiws-status-row')
   const bubble = row.locator('.aiws-status-bubble')
@@ -92,36 +90,34 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   const tapX = status.x > canvasBox.x + 12 ? 12 : canvasBox.width - 12
   await canvas.tap({ position: { x: tapX, y: status.y + status.height / 2 - canvasBox.y } })
 
-  // the main menu: a sheet from the bottom, its groups one level at a time
-  await page.getByTestId('aiws-main-menu').tap()
+  // the main menu: its groups in the title row's "more", each a sheet from the bottom
+  await title.getByTestId('mobile-header-more').tap()
+  expect(await phoneMoreEntries(page)).toEqual(['aiws-menu-workspace', 'aiws-menu-surface', 'aiws-menu-import-doc', 'aiws-menu-ink', 'aiws-menu-collab', 'aiws-menu-edit', 'aiws-menu-view', 'aiws-menu-data-mode'])
+  await page.screenshot({ path: `${SHOTS}/ph16-menu.png` })
+  await phoneMoreEntry(page, 'aiws-menu-workspace').tap()
   const menu = page.getByTestId('aiws-main-menu-list')
   await expect(menu).toBeVisible()
   const sheet = (await menu.boundingBox())!
   expect(sheet.y + sheet.height).toBeGreaterThanOrEqual(viewport.height - 40)
   expect(sheet.width).toBeGreaterThanOrEqual(viewport.width - 2)
-  expect(await entries(menu)).toEqual(['aiws-menu-workspace', 'aiws-menu-surface', 'aiws-menu-import-doc', 'aiws-menu-ink', 'aiws-menu-collab', 'aiws-menu-edit', 'aiws-menu-view', 'aiws-menu-data-mode'])
-  await page.screenshot({ path: `${SHOTS}/ph16-menu.png` })
-  await menu.getByTestId('aiws-menu-workspace').tap()
   expect(await entries(menu)).toEqual(['aiws-menu-new', 'aiws-menu-open-workspace', 'aiws-menu-clone', 'aiws-menu-import', 'aiws-menu-export', 'aiws-menu-cover', 'aiws-menu-print-fonts', 'aiws-back'])
-  await menu.getByTestId('aiws-menu-back').tap()
-  await menu.getByTestId('aiws-menu-surface').tap()
-  expect(await entries(menu)).toEqual(['aiws-menu-new-canvas', 'aiws-menu-page-settings', 'aiws-menu-export-pdf'])
+  await menu.getByTestId('aiws-menu-close').tap()
+  await expect(menu).toHaveCount(0)
+  /** A group of "more" as its sheet: the entries it lists. */
+  const group = async (id: string) => { await phoneMenu(page, id); await expect(menu).toBeVisible(); return entries(menu) }
+  expect(await group('aiws-menu-surface')).toEqual(['aiws-menu-new-canvas', 'aiws-menu-page-settings', 'aiws-menu-export-pdf'])
   await expect(menu.getByTestId('aiws-menu-new-canvas')).toContainText('新建流式页')
-  await menu.getByTestId('aiws-menu-back').tap()
-  await menu.getByTestId('aiws-menu-import-doc').tap()
-  expect(await entries(menu)).toEqual(['aiws-menu-import-drawio', 'aiws-menu-import-pdf', 'aiws-menu-import-office', 'aiws-menu-import-table'])
-  await menu.getByTestId('aiws-menu-back').tap()
-  await menu.getByTestId('aiws-menu-collab').tap()
-  expect(await entries(menu)).toEqual(['aiws-menu-share', 'aiws-menu-homestation', 'aiws-menu-members', 'aiws-menu-annotate', 'aiws-top-play', 'aiws-menu-guides', 'aiws-menu-macros', 'aiws-menu-jarvis', 'aiws-menu-request-data'])
+  await menu.getByTestId('aiws-menu-close').tap()
+  expect(await group('aiws-menu-import-doc')).toEqual(['aiws-menu-import-drawio', 'aiws-menu-import-pdf', 'aiws-menu-import-office', 'aiws-menu-import-table'])
+  await menu.getByTestId('aiws-menu-close').tap()
+  expect(await group('aiws-menu-collab')).toEqual(['aiws-menu-share', 'aiws-menu-homestation', 'aiws-menu-members', 'aiws-menu-annotate', 'aiws-top-play', 'aiws-menu-guides', 'aiws-menu-macros', 'aiws-menu-jarvis', 'aiws-menu-request-data'])
   // a disabled entry says why, in the menu (no hover on a phone)
   await expect(menu.getByTestId('aiws-top-play')).toBeDisabled()
   await expect(menu.getByTestId('aiws-top-play').locator('.aiws-menu-reason')).toBeVisible()
-  await menu.getByTestId('aiws-menu-back').tap()
-  await menu.getByTestId('aiws-menu-edit').tap()
-  expect(await entries(menu)).toEqual(['aiws-menu-undo', 'aiws-menu-redo'])
-  await menu.getByTestId('aiws-menu-back').tap()
-  await menu.getByTestId('aiws-menu-view').tap()
-  expect(await entries(menu)).toEqual(['aiws-menu-fit-all', 'aiws-menu-zoom'])
+  await menu.getByTestId('aiws-menu-close').tap()
+  expect(await group('aiws-menu-edit')).toEqual(['aiws-menu-undo', 'aiws-menu-redo'])
+  await menu.getByTestId('aiws-menu-close').tap()
+  expect(await group('aiws-menu-view')).toEqual(['aiws-menu-fit-all', 'aiws-menu-zoom'])
   await menu.getByTestId('aiws-menu-close').tap()
   await expect(menu).toHaveCount(0)
 
@@ -135,15 +131,15 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   await page.keyboard.press('Escape')
   await expect(share).toHaveCount(0)
 
-  // on a flow page: no handwriting, undo and redo in the title zone
-  await title.getByTestId('aiws-surface-switch').tap()
+  // on a flow page (the picker on the title row's list button): no handwriting
+  await title.getByTestId('mobile-header-list').tap()
   await page.getByTestId('aiws-surface-item-surface-main').getByRole('menuitem').tap()
   await expect(page.getByTestId('aiws-flow')).toHaveAttribute('data-mode', 'edit')
-  await expect(title.getByTestId('aiws-undo')).toBeVisible()
-  await page.getByTestId('aiws-main-menu').tap()
-  expect(await entries(menu)).not.toContain('aiws-menu-ink')
+  await expect(title.getByTestId('mobile-header-title')).not.toHaveText('看板')
+  await title.getByTestId('mobile-header-more').tap()
+  expect(await phoneMoreEntries(page)).not.toContain('aiws-menu-ink')
   // the data mode is a row of its own: it switches there
-  await menu.getByTestId('aiws-menu-data-mode').tap()
+  await phoneMoreEntry(page, 'aiws-menu-data-mode').tap()
   await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-top-mode', 'sources')
 })
 
@@ -206,7 +202,9 @@ test('UI-PH18 §15 #18 a tap on a table of a phone\'s free canvas opens its cont
   await win.getByTestId('aiws-ctxwin-expand').tap()
   const full = page.getByTestId('aiws-phone-expand')
   await expect(full).toBeVisible()
-  await expect(full.getByTestId('aiws-phone-expand-name')).toHaveText('任务')
+  // it covers the title row: the data's name over the canvas's, Back to the canvas
+  await expect(phoneRow(page).getByTestId('mobile-header-title')).toHaveText('任务')
+  await expect(phoneRow(page).getByTestId('mobile-header-list')).toHaveCount(0)
   const fullBox = (await full.boundingBox())!
   expect(fullBox.width).toBeGreaterThanOrEqual(viewport.width - 1)
   expect(fullBox.height).toBeGreaterThanOrEqual(viewport.height - 1)
@@ -241,7 +239,7 @@ test('UI-PH18 §15 #18 a tap on a table of a phone\'s free canvas opens its cont
   await expectAllCommitted(page)
 
   // back to the canvas: the table there shows both
-  await full.getByTestId('aiws-phone-expand-back').tap()
+  await phoneRow(page).getByTestId('mobile-header-back').tap()
   await expect(full).toHaveCount(0)
   const onCanvas = page.getByTestId('aiws-canvas-block-blk-table')
   await expect(onCanvas).toContainText('手机上展开新建')
@@ -334,14 +332,14 @@ test('UI-PH20 §15 #20 through "expand": the table — a new record, a field\'s 
   await expectAllCommitted(page)
   await page.screenshot({ path: `${SHOTS}/ph20-table.png` })
   await page.getByTestId('aiws-table-record-close').tap()
-  await full.getByTestId('aiws-phone-expand-back').tap()
+  await phoneRow(page).getByTestId('mobile-header-back').tap()
   await expect(full).toHaveCount(0)
 
   // the directory
   await expandBlock('blk-dir')
   const editor = full.getByTestId('aiws-directory')
   await expect(editor).toHaveAttribute('data-size', 'full')
-  await expect(full.getByTestId('aiws-phone-expand-name')).toHaveText('资料')
+  await expect(phoneRow(page).getByTestId('mobile-header-title')).toHaveText('资料')
   await editor.getByTestId('aiws-directory-upload').tap()
   const add = page.getByTestId('aiws-directory-add-menu')
   await chooseFromZone(page, () => add.getByTestId('aiws-directory-add-zone').tap(), [
@@ -373,7 +371,7 @@ test('UI-PH20 §15 #20 through "expand": the table — a new record, a field\'s 
   await page.getByTestId('aiws-directory-confirm-ok').tap()
   await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, 'phone-dir')).sort()).toEqual(['票据', '票据/发票.png'])
   await page.screenshot({ path: `${SHOTS}/ph20-directory.png` })
-  await full.getByTestId('aiws-phone-expand-back').tap()
+  await phoneRow(page).getByTestId('mobile-header-back').tap()
   await expect(page.getByTestId('aiws-canvas-block-blk-dir')).toContainText('票据')
 })
 
@@ -452,7 +450,7 @@ test('UI-PH23 §15 #23 from the phone\'s menu: a .docx from the Zone becomes an 
   // what the import simplified, if anything, is reported (full screen too)
   const report = page.getByTestId('aiws-import-report')
   if (await report.isVisible()) await report.getByTestId('aiws-import-report-close').tap()
-  await expect(page.getByTestId('aiws-phone-tools').getByTestId('aiws-surface-switch')).toContainText(created.title)
+  await expect(phoneRow(page).getByTestId('mobile-header-title')).toHaveText(created.title)
 
   // export: the dialog fills the screen, "save to the Zone" is its main action
   await phoneMenu(page, 'aiws-menu-workspace', 'aiws-menu-export')

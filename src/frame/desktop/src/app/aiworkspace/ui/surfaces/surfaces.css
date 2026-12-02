@@ -53,10 +53,11 @@
   .aiws-root .aiws-sp-move-target, .aiws-root .aiws-sp-foot > .aiws-popover-item { min-height: 44px; }
 }
 
-/* a phone: the picker fills the screen (PRD §4.1.1, §6.1) */
+/* a phone: the picker fills the screen below the system's title row (PRD §4.1.1, §6.1), never over it: the row's list
+   button and Back close it, whichever of the two the page stacks higher */
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-surface-list.aiws-sp-phone, .aiws-root .aiws-surface-list.aiws-sp-phone {
-  position: fixed; inset: 0; top: 0; left: 0; right: 0; bottom: 0; width: auto; max-width: none; height: auto; max-height: none; margin: 0; border-radius: 0; border: none; z-index: 80;
-  padding: calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+  position: fixed; inset: 0; top: var(--aiws-inset-top); left: 0; right: 0; bottom: 0; width: auto; max-width: none; height: auto; max-height: none; margin: 0; border-radius: 0; border: none; z-index: 80;
+  padding: 8px calc(8px + env(safe-area-inset-right)) calc(8px + var(--aiws-inset-bottom)) calc(8px + env(safe-area-inset-left));
   display: flex; flex-direction: column; gap: 4px; overflow: hidden;
 }
 .aiws-surface-list.aiws-sp-phone .aiws-surface-items.aiws-sp-list, .aiws-surface-list.aiws-sp-phone .aiws-sp-move-list { flex: 1 1 auto; max-height: none; min-height: 0; }

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { devices } from '@playwright/test'
 import type { Operation } from '../../src/app/aiworkspace/api/types'
-import { mainMenu, openedPicker, zoneGoto } from '../aiworkspace/fixtures'
+import { mainMenu, openedPicker, openPhoneMenu, zoneGoto } from '../aiworkspace/fixtures'
 import { expect, openWorkspace, screenshot, test, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -69,10 +69,8 @@ async function homeFolder(actor: Actor, name: string) {
 
 async function openPrint(actor: Actor, phone = false) {
   if (phone) {
-    // the phone's main menu is a sheet: groups open on a tap
-    await actor.page.getByTestId('aiws-main-menu').tap()
-    await actor.page.getByTestId('aiws-menu-surface').tap()
-    await actor.page.getByTestId('aiws-menu-export-pdf').tap()
+    // the phone's main menu: its groups in the title row's "more", each opening as a sheet
+    await openPhoneMenu(actor.page, ['aiws-menu-surface', 'aiws-menu-export-pdf'])
   } else await mainMenu(actor.page, 'aiws-menu-surface', 'aiws-menu-export-pdf')
   const dialog = actor.page.getByTestId('aiws-print-dialog')
   await expect(dialog).toBeVisible()

@@ -1,5 +1,6 @@
-/* The canvas picker (UI 框架 PRD §4.1.1, §6.5, Q5, Q9): the drop-down beside the canvas name — on a phone the whole
- * title opens it, filling the screen. Head: the workspace and “back to home”; a search that always shows, over the
+/* The canvas picker (UI 框架 PRD §4.1.1, §6.5, Q5, Q9): the drop-down beside the canvas name — on a phone the system
+ * title row's list button opens it, filling the screen below that row. Head (not on a phone, whose title row names the
+ * canvas and the workspace, and whose Back goes home): the workspace and “back to home”; a search that always shows, over the
  * whole tree (canvas and folder names, no case), flat with each hit's folders, Enter opens the first; the recent
  * canvases (more than 20 canvases: the last 5 this person opened); the folder tree, collapsible, the current canvas
  * marked; at the foot “new canvas” and “new folder” (`structure`). Every row has the same menu on ⋯, a right click
@@ -11,7 +12,7 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderLock, FolderOpen, FolderPlus, House, LayoutDashboard, Plus, Search, X } from 'lucide-react'
+import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderLock, FolderOpen, FolderPlus, House, Plus, Search } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useReadOnlyReason, useStore, useUserState } from '../../state/hooks'
@@ -19,7 +20,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { SurfaceIcon } from '../canvas/icons'
 import { accepted, deleteSurfaceFolder, renameBase, renameSurface, type RenameBase } from '../canvas/surfaceManage'
 import { duplicateSurfaceOps } from '../canvas/surfaceOps'
-import { MenuButton, PopoverPanel, usePopover, type MenuItem } from '../shell/popover'
+import { MenuButton, PopoverPanel, useOverlayMounted, usePopover, type MenuItem } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
 import {
   allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isPathFolder, moveEntryOps, RECENT_KEY, requestEntityPermissions,
@@ -44,16 +45,10 @@ function coarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** The picker's trigger and its panel. The phone's trigger is the canvas icon and name. */
-export function SurfacePicker({ phone = false }: { phone?: boolean }) {
+/** The canvases this person opened, newest first (user work state; the list shows the first few that still exist). */
+function useRecentSurfaces() {
   const store = useStore()
-  const shell = useShell()
-  const { t } = useAiwsText()
-  const { open, toggle, close, bindAnchor, bindTrigger } = usePopover()
-  const active = shell.activeSurface
-  const activeId = active?.entity_id ?? null
-  const workspaceTitle = store.session.info().title
-  // the canvases this person opened, newest first (user work state; the list shows the first few that still exist)
+  const activeId = useShell().activeSurface?.entity_id ?? null
   useEffect(() => {
     if (!activeId) return
     let live = true
@@ -65,25 +60,39 @@ export function SurfacePicker({ phone = false }: { phone?: boolean }) {
     })
     return () => { live = false }
   }, [store, activeId])
+}
+
+/** The picker's trigger (the drop-down beside the canvas name) and its panel. */
+export function SurfacePicker() {
+  const { t } = useAiwsText()
+  const { open, toggle, close, bindAnchor, bindTrigger } = usePopover()
+  useRecentSurfaces()
   return (
-    <span ref={bindAnchor} className={`aiws-anchor${phone ? ' aiws-surface-anchor' : ''}`}>
-      {phone ? (
-        <button ref={bindTrigger} type="button" className="aiws-surface-trigger" aria-label={t('aiworkspace.shell.switcher.label', { name: active ? entryLabel(active) : workspaceTitle })} title={t('aiworkspace.shell.switchCanvas')} aria-haspopup="dialog" aria-expanded={open}
-          data-testid="aiws-surface-switch" data-icon={active?.icon ?? ''} onClick={toggle}>
-          {active ? <SurfaceIcon surface={active} size={20} /> : <LayoutDashboard size={20} aria-hidden="true" />}
-          <span className="aiws-surface-trigger-name" data-testid="aiws-surface-name">{active ? entryLabel(active) : workspaceTitle}</span>
-          <ChevronDown size={16} aria-hidden="true" />
-        </button>
-      ) : (
-        <button ref={bindTrigger} type="button" className="aiws-tool aiws-tool-narrow" aria-label={t('aiworkspace.shell.switchCanvas')} title={t('aiworkspace.shell.switchCanvas')} aria-haspopup="dialog" aria-expanded={open} data-testid="aiws-surface-switch" onClick={toggle}>
-          <ChevronDown size={16} />
-        </button>
-      )}
-      {open && (phone
-        ? <div className="aiws-popover aiws-surface-list aiws-sp aiws-sp-phone" role="dialog" aria-label={t('aiworkspace.surfaces.picker')} data-testid="aiws-surface-list"><PickerBody phone onClose={close} /></div>
-        : <PopoverPanel label={t('aiworkspace.surfaces.picker')} testId="aiws-surface-list" className="aiws-surface-list aiws-sp"><PickerBody phone={false} onClose={close} /></PopoverPanel>)}
+    <span ref={bindAnchor} className="aiws-anchor">
+      <button ref={bindTrigger} type="button" className="aiws-tool aiws-tool-narrow" aria-label={t('aiworkspace.shell.switchCanvas')} title={t('aiworkspace.shell.switchCanvas')} aria-haspopup="dialog" aria-expanded={open} data-testid="aiws-surface-switch" onClick={toggle}>
+        <ChevronDown size={16} />
+      </button>
+      {open && <PopoverPanel label={t('aiworkspace.surfaces.picker')} testId="aiws-surface-list" className="aiws-surface-list aiws-sp"><PickerBody phone={false} onClose={close} /></PopoverPanel>}
     </span>
   )
+}
+
+/** A phone's picker: the whole screen below the system's title row, whose list button opens and closes it (as Back and
+ * Esc close it); the canvas and workspace names are that row's. */
+export function PhoneSurfacePicker({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useAiwsText()
+  useRecentSurfaces()
+  useOverlayMounted(open)
+  const closeRef = useRef(onClose)
+  useEffect(() => { closeRef.current = onClose })
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); closeRef.current() } }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [open])
+  if (!open) return null
+  return <div className="aiws-popover aiws-surface-list aiws-sp aiws-sp-phone" role="dialog" aria-label={t('aiworkspace.surfaces.picker')} data-testid="aiws-surface-list"><PickerBody phone onClose={onClose} /></div>
 }
 
 function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void }) {
@@ -285,18 +294,19 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   const rootChildren = entriesOf(store, SURFACES_ROOT).length
   return (
     <>
-      <div className="aiws-surface-list-head aiws-sp-head">
-        <div className="aiws-sp-title">
-          <span className="aiws-muted">{t('aiworkspace.surfaces.workspace')}</span>
-          <b data-testid="aiws-workspace-title">{store.session.info().title}</b>
+      {!phone && (
+        <div className="aiws-surface-list-head aiws-sp-head">
+          <div className="aiws-sp-title">
+            <span className="aiws-muted">{t('aiworkspace.surfaces.workspace')}</span>
+            <b data-testid="aiws-workspace-title">{store.session.info().title}</b>
+          </div>
+          {!guest && (
+            <button type="button" className="aiws-tool aiws-tool-text aiws-sp-home" data-testid="aiws-switch-workspace" onClick={() => { onClose(); shell.close() }}>
+              <House size={16} aria-hidden="true" /><span>{t('aiworkspace.surfaces.home')}</span>
+            </button>
+          )}
         </div>
-        {!guest && (
-          <button type="button" className="aiws-tool aiws-tool-text aiws-sp-home" data-testid="aiws-switch-workspace" onClick={() => { onClose(); shell.close() }}>
-            <House size={16} aria-hidden="true" /><span>{t('aiworkspace.surfaces.home')}</span>
-          </button>
-        )}
-        {phone && <button type="button" className="aiws-tool" aria-label={t('aiworkspace.surfaces.close')} title={t('aiworkspace.surfaces.close')} data-testid="aiws-surface-close" onClick={onClose}><X size={18} /></button>}
-      </div>
+      )}
       {phone && <div className="aiws-muted aiws-sp-note" data-testid="aiws-phone-note">{t('aiworkspace.shell.switcher.phoneNote')}</div>}
       <div className="aiws-sp-searchbar">
         <label className="aiws-search">

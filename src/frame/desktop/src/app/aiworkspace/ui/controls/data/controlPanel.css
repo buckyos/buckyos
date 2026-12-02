@@ -11,6 +11,8 @@
 .aiws-ctl-panel-body > .aiws-ctl-menu, .aiws-ctl-sheet .aiws-sheet-body > .aiws-ctl-menu { margin: -6px -8px; }
 .aiws-root .aiws-ctl-sheet .aiws-ctl-menu-item { min-height: 48px; font-size: 15px; }
 .aiws-control-page { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+/* a phone: the system's title row is the bar; the body starts below it */
+.aiws-control-page[data-phone='true'] { padding-top: var(--aiws-inset-top); box-sizing: border-box; }
 .aiws-control-page-bar { display: flex; flex: none; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--cp-border); }
 .aiws-control-page-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-control-page-menu { margin-left: auto; }

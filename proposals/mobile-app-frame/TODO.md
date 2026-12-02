@@ -365,7 +365,7 @@ export interface HeaderEvent {
 | messagehub | `ownHeader`；`EntityListHeader` 与会话页顶栏；`MessageHubAppPanel` 里按 compact 计算的 `topInset` | 列表页：标题“消息”、副标题未读数，编辑/新建进更多菜单，搜索 → `search`。会话页：返回、☰ 会话 → 列表按钮、标题 = 对方名称、副标题 = 现两行副标题的第一行状态、搜索、⋮ → `useWindowMenu` | 列表页筛选 → `tabs`（若筛选是互斥分类）否则保留为内容内粘顶 chips；通知筛选 chips 同理 | 输入框底部用 `--buckyos-inset-bottom`；客户端 Tab 里由 T8.2 显示同一份 Header |
 | homestation | `ownHeader`；`MobileFeedHeader`、子页 `PageHeader` | 标题 = App 名，阅读模式菜单 → `title_menu`；搜索 → `search`（从底部 Tab 移出）；子页标题 + 返回 | FilterBar → `tabs`（若为互斥分类）；粘顶搜索删除（已进标题行） | 底部 Tab 按 T6 改造 |
 | settings | 无自绘头；删除无人引用的 `MobileTabBar.tsx`、`MobileDetailHeader.tsx` | 根列表搜索框 → `search`；详情页标题 → `useMobileHeader` | — | — |
-| aiworkspace | `ownHeader`；首页手机头部；工作区 `.aiws-chrome-top` 的标题部分 | 首页：标题、搜索、筛选与刷新进更多菜单；工作区：标题 = 工作区名，工具按钮保留为内容浮层，位置下移到 `--buckyos-inset-top` 之下 | 首页分类分段控件 → `tabs` | FAB、状态坞底边距用底部 inset |
+| aiworkspace | `ownHeader`；首页手机头部；工作区 `.aiws-chrome-top` 的标题部分 | 首页：标题、搜索、筛选与刷新进更多菜单；工作区：~~标题 = 工作区名，工具按钮保留为内容浮层，位置下移到 `--buckyos-inset-top` 之下~~ 2026-12-01 改为不留浮层（§13）：标题 = 画布名，副标题 = 工作区名，画布选择器 → 列表按钮，主菜单第一层 → 更多菜单 | 首页分类分段控件 → `tabs` | FAB、状态坞底边距用底部 inset |
 | users-agents | 内容内分区头 | 搜索 → `search`；添加 Agent / 添加用户 → 更多菜单 | — | — |
 | my-network | 列表栏 h2 + 计数 + 操作按钮 | 标题、副标题 = 计数、操作进更多菜单、搜索 → `search` | 筛选 chips 保留为内容 | — |
 | my-content | 手机上的 h1 + 刷新 | 标题、刷新进更多菜单 | Tab 列表 → `tabs` | — |
@@ -509,7 +509,7 @@ export interface HeaderEvent {
 - Android Chrome（地址栏上/下）、低端 Android 的 `backdrop-filter` 性能未实测；客户端 Android 未构建。
 - 客户端只在 iOS 模拟器对 DV Zone 实测过（见 9.1）；`container.py` 的其余各组（`session`、`crash`、`windows`、`downloads`、`security`、`leaks`、`activation`）本次未跑。打开 App 时状态栏短暂变为深色字（过渡中），未查。
 - 状态栏图标明暗（T8.1 最后一项）未改，仍跟随主题。
-- 各 App 遗留：Message Hub 会话页的搜索仍是会话自己的浮动按钮（需要 `ConversationSurface` 暴露搜索），详情面板仍有自己的头部，会话历史不滚到标题行下面；AI Workspace 数据模式与展开视图的子页头部仍在；Preview 的图片不通到顶边；Text Editor 启动时可能把同一文件打开两次（原有问题）。
+- 各 App 遗留：Message Hub 会话页的搜索仍是会话自己的浮动按钮（需要 `ConversationSurface` 暴露搜索），详情面板仍有自己的头部，会话历史不滚到标题行下面；AI Workspace 数据模式与展开视图的子页头部仍在（2026-12-01 已并入标题行，见 §13）；Preview 的图片不通到顶边；Text Editor 启动时可能把同一文件打开两次（原有问题）。
 - 没有 `header.v2` 的旧客户端只收到 `{ title, back }`，各 App 移到标题行的搜索、菜单、第二行在其中没有位置，直到客户端更新。
 - 外部已发布、声明了 `mobile_header: "compact"` 的 AppDoc 会在 Rust 端解析失败（§4.2，开发期接受）。
 
@@ -557,3 +557,25 @@ export interface HeaderEvent {
 - 防止下拉刷新：手机首页的 `overscroll-behavior: none` 从只设在 `html` 改为 `html` 和 `body` 都设（与 App 独立页一致）；PDF（pdf.js）、表格、文本渲染器和信息面板的滚动容器加 `overscroll-behavior: contain`，滚到头不再把手势传给页面。
 
 验证：`tsc -b`；改动文件 `eslint` 无新问题（`PdfJsRenderer.tsx:138` 的 `set-state-in-effect` 是原有的）。iOS 26.0 模拟器 Safari（iPhone 17）上：MessageHub 里点图片后标题行是文件名和“3 of 5”，工具栏在标题行下面，返回关闭查看器、标题行回到会话；双指放大 6 倍后图片缩放正好 6 倍、页面缩放仍为 1，捏小后回到适合屏幕。在模拟器里没能复现下拉刷新（文档不可滚动时从标题行或 PDF 上下拉都不刷新，去掉所有 `overscroll-behavior` 也不刷新），上面两条防护没有在模拟器里得到对比验证；真机 iOS Safari 与 Android Chrome 未验证。
+
+## 13. 2026-12-01 修订：AI Workspace 手机上只有一条标题行
+
+反馈（口述）：AI Workspace 移动版有双 title bar，应该合并成一个（两条的结构基本一致）。
+
+原因：T4.2 只把工作区名放进了系统标题行（返回 · 工作区名 · 最小化），工作区自己的手机工具条 `PhoneTools`（画布图标和画布名 ▾ · 编辑流式页时的撤销/重做 · 主菜单 ⋯）仍浮在它下面；数据模式（树的头部：返回画布 · 主菜单；编辑器的顶栏：返回 · 对象名 · 已打开数 · ⋯）、展开视图（返回画布 · 名称 · ⋯）和数据控件的独立页（返回 · 名称 · ⋯）也各有一条顶栏。
+
+实施（`src/frame/desktop/src/app/aiworkspace/`）：
+
+- `ui/phone/titleRow.tsx` 的 `usePhoneRow`：工作区的每一屏把标题、副标题、列表按钮、返回和菜单交给系统标题行，不再画自己的顶栏。菜单的第一层进标题行的“更多”（`useWindowMenu`）；有下一级的项选中后以工作区自己的底部面板打开那一级（与 Files 的做法相同），没有下一级的直接执行，禁用的项选中时用通知说明原因。返回按需挂载，保证晚于外壳的“离开工作区”登记、先被执行。
+- 画布（`ui/shell/MainToolbar.tsx` 的 `PhoneTitle`，取代 `PhoneTools`）：标题 = 画布名，副标题 = 工作区名；列表按钮打开画布选择器（`PhoneSurfacePicker`，铺在标题行下方，标题行的列表按钮、返回、Esc 都能关上；手机上不再有选择器自己的头部——工作区名在副标题里，回到首页用标题行的返回）；“更多”是手机主菜单的第一层，编辑流式页且有可撤销/重做的修改时，“撤销”“重做”排在最前。没有画布的空工作区标题 = 工作区名。
+- 数据模式（`ui/datamode/PhoneDataMode.tsx`）：树这一层标题“数据模式”、副标题工作区名，返回回到画布，“更多”是主菜单；树的搜索行末尾放已打开数和 ＋（`ObjectTree` 手机上不画头部）。编辑器这一层标题 = 对象名，返回回到树（从画布“展开”进来的回到画布），“更多”的第一项是“已打开的对象（N）”，其后是原来 ⋯ 的内容。删除了 `PhoneMenu.tsx`。
+- 展开视图（`ui/phone/ExpandView.tsx`）：以 `cover` 方式接管标题行（画布的列表按钮和主菜单此时不出现），标题 = 数据名，副标题 = 画布名，返回回到画布，“更多”是该 Block 的菜单（排列、关系等组折叠为下一级）。
+- 数据控件的独立页（`ui/controls/data/ControlPage.tsx`）：手机上标题 = 控件名，副标题 = 工作区名，返回回到画布，“更多”是控件发布的动作；电脑上的顶栏不变。
+- 外壳（`ui/shell/WorkspaceShell.tsx` 的 `PhoneShellRow`）：工作区名和“返回 = 离开工作区”由外壳的第一个子组件登记，各屏的登记在它之后，覆盖它的标题、先于它处理返回。
+- 版式：流式页、提示条、状态坞不再为浮动工具条留 64/72px，从标题行下方 12px 开始（`aiworkspace.css`、`ui/phone/phone.css`）；数据模式、展开视图、控件独立页从 `--aiws-inset-top` 以下开始。
+- Desktop：`MobileAppHeader` 的“更多”菜单项带 `data-menu-id`（测试按 id 找项）。
+
+验证：`tsc -p tsconfig.app.json`、`tsconfig.node.json` 无错误；改动文件 `eslint` 无新问题（`SurfacePicker.tsx` 的 `react-hooks/use-memo` 与一条多余的 disable 是原有的）。浏览器 375×812（Desktop mock 外壳 + 本地 aiworkspace 后端）逐屏检查画布、选择器、主菜单与其下一级、数据模式两层、展开视图的标题行与返回；宽屏的标题区不变。`tests/e2e/pages/aiworkspace-phone.spec.ts` 4 个通过。真实后端的手机用例（`tests/aiworkspace/` 的 phone、mobile 全部，datamode、surfaces、datasource、cover、jarvis、acl-editor 的手机部分）按新结构改写后 25 个全部通过；`print.spec.ts` 在本机无法加载（`@print/fonts` 被当作 CommonJS，HEAD 上同样），未跑。两点运行条件（都是原有问题，未改）：`playwright.aiworkspace.config.ts` 的生产构建服务在本机 5 分钟内起不来（只有离线用例需要它），这次用去掉它的临时配置跑；用 `api.demo` 建工作区的用例在 Node 里加载 `src/apps/shared/locale.ts` 时按 CommonJS 失败，这次跑时临时在 `src/apps/shared/` 放了 `{"type":"module"}` 的 package.json，跑完已删。`aiworkspace-i18n.test.ts` 与 HEAD 相同（3 项原有失败），本次删去 4 个不再使用的文案键（各语言表同步）。
+
+已知取舍：撤销/重做从一次点按变为两次（“更多” → 撤销）；第一层菜单是系统的下拉菜单，第二层是工作区的底部面板，两种样式。在工作区自己的域名下，工作区的底部面板会盖住标题行（面板层 z 95），这时点遮罩关闭面板。系统的下拉菜单关闭时有淡出，期间透明遮罩仍盖着屏幕，紧接着的一次触摸会落在遮罩上（测试辅助 `openPhoneMenu` 等它消失）。未在 iOS 模拟器 / 真机和 BuckyOS 客户端（`header.v2` 转发的标题行）里验证。
+

@@ -1,7 +1,7 @@
 /* AI Workspace on a phone (proposals/mobile-app-frame TODO T4.2): one title row per screen, the system's. The home at
  * `/workspace` puts its title, search and categories into the shared standalone page's row and its filters and refresh
- * into the row's menu; a workspace's own origin draws the row itself, naming the workspace, with the phone's tools below
- * it. The Desktop runs on its mock runtime; the aiworkspace service is faked here at its kRPC path (the dev override of
+ * into the row's menu; a workspace's own origin draws the row itself and the workspace draws no bar of its own: the row
+ * names it, its list button opens the canvas picker, its "more" is the main menu. The Desktop runs on its mock runtime; the aiworkspace service is faked here at its kRPC path (the dev override of
  * src/app/aiworkspace/api/transport.ts), with just what the home and an empty workspace read. */
 
 import { expect, test, type Page } from '@playwright/test'
@@ -88,7 +88,7 @@ test.describe('AI Workspace on a phone', () => {
     })
   }
 
-  test('a workspace’s own page has one title row: the workspace’s name and Back to the list, the tools below it', async ({ page }) => {
+  test('a workspace’s own page has one title row: the workspace’s name, Back to the list, the canvas picker and the main menu', async ({ page }) => {
     await fakeService(page)
     await page.goto('http://aiws-phone0.localhost:4173/quarterly-review')
     await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true', { timeout: 30_000 })
@@ -98,11 +98,17 @@ test.describe('AI Workspace on a phone', () => {
     await expect(header.getByTestId('mobile-header-title')).toHaveText('Quarterly review')
     await expect(page.locator('header')).toHaveCount(1)
     await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
-    // the phone's tools float below the row
-    const tools = (await page.getByTestId('aiws-phone-tools').boundingBox())!
-    const row = (await header.boundingBox())!
-    expect(tools.y).toBeGreaterThanOrEqual(row.y + row.height)
-    await expect(page.getByTestId('aiws-phone-tools').getByTestId('aiws-main-menu')).toBeVisible()
+    // no bar of the workspace's own: the picker is the row's list button, the main menu its "more"
+    for (const gone of ['aiws-phone-tools', 'aiws-main-menu', 'aiws-surface-switch']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
+    await header.getByTestId('mobile-header-list').click()
+    await expect(page.getByTestId('aiws-surface-list')).toBeVisible()
+    await expect(header.getByTestId('mobile-header-list')).toHaveAttribute('aria-pressed', 'true')
+    await header.getByTestId('mobile-header-list').click()
+    await expect(page.getByTestId('aiws-surface-list')).toHaveCount(0)
+    await header.getByTestId('mobile-header-more').click()
+    await expect(page.locator('[data-menu-source="app"][data-menu-id="workspace"]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('[data-menu-source]')).toHaveCount(0)
     // the status dock stays above the bottom edge
     const dock = (await page.getByTestId('aiws-status-row').boundingBox())!
     expect(dock.y + dock.height).toBeLessThanOrEqual(812)

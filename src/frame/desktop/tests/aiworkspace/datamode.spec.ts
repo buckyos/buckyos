@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto'
 import { devices, type Page } from '@playwright/test'
-import { expect, openWorkspace, openWorkspacePage, test, type Api } from './fixtures'
+import { expect, openPhoneMenu, openWorkspace, openWorkspacePage, phoneMoreEntries, phoneMoreEntry, phoneRow, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 // The backend's JSON results are inspected ad hoc.
@@ -566,24 +566,31 @@ test.describe('on a phone', () => {
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
 
-  test('§5.6 the data mode on a phone: from the main menu, the tree full screen, the editor full screen, the sidebar as a bottom panel', async ({ page, api }) => {
+  test('§5.6 the data mode on a phone: from the main menu, under the system\'s title row only, the tree full screen, the editor full screen, the sidebar as a bottom panel', async ({ page, api }) => {
     const ws = await workspaceWithExtras(api)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
     await expect(page.getByTestId('aiws-canvas')).toBeVisible()
     // the main menu's "数据模式"
-    await page.getByTestId('aiws-main-menu').tap()
-    await page.getByTestId('aiws-main-menu-list').getByTestId('aiws-menu-data-mode').tap()
+    await openPhoneMenu(page, ['aiws-menu-data-mode'])
     const mode = page.getByTestId('aiws-dm')
     await expect(mode).toHaveAttribute('data-layout', 'phone')
     await expect(mode).toHaveAttribute('data-layer', 'tree')
-    // the tree's head is the top bar: "返回画布", the main menu, ＋ — one row; the Workspace's name in the status bar
-    await expect(page.getByTestId('aiws-dm-phone-bar')).toHaveCount(0)
+    // the system's title row is the only bar (mobile-app-frame TODO T4.2): "数据模式" over the workspace, Back to the canvas,
+    // the main menu in its "more"; the search, the filter and ＋ are one row above the tree; the Workspace's name in the
+    // status bar
+    const header = phoneRow(page)
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('数据模式')
+    for (const gone of ['aiws-dm-phone-bar', 'aiws-top-canvas', 'aiws-main-menu']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
     const left = page.getByTestId('aiws-dm-left')
-    for (const id of ['aiws-top-canvas', 'aiws-main-menu', 'aiws-dm-tree-add', 'aiws-dm-filter']) await expect(left.getByTestId(id), id).toBeVisible()
+    await expect(left.locator('.aiws-dm-tree-head')).toHaveCount(0)
+    for (const id of ['aiws-dm-search', 'aiws-dm-tree-add', 'aiws-dm-filter']) await expect(left.getByTestId(id), id).toBeVisible()
+    expect((await left.getByTestId('aiws-dm-search').boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
     await expect(page.getByTestId('aiws-status-row').getByTestId('aiws-dm-workspace-title')).toBeVisible()
-    const headBox = (await left.locator('.aiws-dm-tree-head').boundingBox())!
-    expect(headBox.height).toBeLessThan(60)
+    await header.getByTestId('mobile-header-more').tap()
+    expect(await phoneMoreEntries(page)).toContain('aiws-menu-data-mode')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('[data-menu-source]')).toHaveCount(0)
     // the tree: the whole screen, rows of at least 48 px with their ⋯ always shown
     const viewport = page.viewportSize()!
     const tree = (await page.getByTestId('aiws-dm-left').boundingBox())!
@@ -595,17 +602,19 @@ test.describe('on a phone', () => {
     await page.getByTestId('aiws-tree-more-sales').tap()
     await expect(page.getByTestId('aiws-dm-menu').getByTestId('aiws-dm-menu-rename')).toBeVisible()
     await page.getByTestId('aiws-dm-sheet-close').tap()
-    // a table: its editor full screen, a top bar with back, the name, the open count and ⋯
+    // a table: its editor full screen, the title row names it; its "more" starts with the open objects
     await page.getByTestId('aiws-tree-sales').tap()
     await expect(mode).toHaveAttribute('data-layer', 'editor')
-    await expect(page.getByTestId('aiws-dm-phone-title')).toContainText('原始销售数据')
-    await expect(page.getByTestId('aiws-dm-phone-tabs')).toContainText('1')
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('原始销售数据')
     await expect(page.getByTestId('aiws-detail-sales')).toBeVisible()
     const editor = (await page.getByTestId('aiws-dm-editor').boundingBox())!
     expect(editor.width).toBeGreaterThan(viewport.width - 2)
-    // the sidebar's tabs as a bottom panel, from ⋯
-    await page.getByTestId('aiws-dm-phone-more').tap()
-    await page.getByTestId('aiws-dm-phone-side-properties').tap()
+    expect(editor.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
+    await header.getByTestId('mobile-header-more').tap()
+    expect((await phoneMoreEntries(page))[0]).toBe('aiws-menu-opened')
+    await expect(phoneMoreEntry(page, 'opened')).toContainText('1')
+    // the sidebar's tabs as a bottom panel, from "more"
+    await phoneMoreEntry(page, 'side-properties').tap()
     const panel = page.getByTestId('aiws-dm-phone-panel')
     await expect(panel.getByTestId('aiws-properties')).toHaveAttribute('data-entity-id', 'sales')
     await panel.getByTestId('aiws-dm-side-tab-history').tap()
@@ -615,17 +624,21 @@ test.describe('on a phone', () => {
     await page.getByTestId('aiws-dm-info').tap()
     await expect(page.getByTestId('aiws-dm-phone-panel')).toBeVisible()
     await page.getByTestId('aiws-dm-phone-panel-close').tap()
-    // a second object; the count switches between them
-    await page.getByTestId('aiws-dm-phone-back').tap()
+    // a second object; the open objects switch between them (in "more", and the count above the tree)
+    await header.getByTestId('mobile-header-back').tap()
     await expect(mode).toHaveAttribute('data-layer', 'tree')
+    await expect(page.getByTestId('aiws-dm-phone-tabs')).toContainText('1')
     await page.getByTestId('aiws-tree-intro').tap()
-    await expect(page.getByTestId('aiws-dm-phone-tabs')).toContainText('2')
-    await page.getByTestId('aiws-dm-phone-tabs').tap()
+    await header.getByTestId('mobile-header-more').tap()
+    await expect(phoneMoreEntry(page, 'opened')).toContainText('2')
+    await phoneMoreEntry(page, 'opened').tap()
     await page.locator('[data-testid="aiws-dm-phone-switch"][data-tab-id="sales"] button').first().tap()
     await expect(page.getByTestId('aiws-detail-sales')).toBeVisible()
-    // back to the canvas
-    await page.getByTestId('aiws-dm-phone-back').tap()
-    await page.getByTestId('aiws-top-canvas').tap()
+    // back to the tree, then to the canvas
+    await header.getByTestId('mobile-header-back').tap()
+    await expect(mode).toHaveAttribute('data-layer', 'tree')
+    await expect(page.getByTestId('aiws-dm-phone-tabs')).toContainText('2')
+    await header.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('aiws-canvas')).toBeVisible()
   })
 
@@ -633,8 +646,7 @@ test.describe('on a phone', () => {
     const ws = await rowsWorkspace(api, `move ${Date.now()}`)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
-    await page.getByTestId('aiws-main-menu').tap()
-    await page.getByTestId('aiws-main-menu-list').getByTestId('aiws-menu-data-mode').tap()
+    await openPhoneMenu(page, ['aiws-menu-data-mode'])
     await expect(page.getByTestId('aiws-dm')).toHaveAttribute('data-layer', 'tree')
     const dialog = page.getByTestId('aiws-dm-move-dialog')
     const step = dialog.getByTestId('aiws-dm-move-step')

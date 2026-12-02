@@ -395,14 +395,18 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   through `PageFormFactor`), never the pointer or the container's width. A phone screen has one title row, the
   system's: the home puts its title, search and categories (the second row, `tabs`) into it with `useMobileHeader`,
   and "filters" / "refresh" into its "more" menu with `useWindowMenu`; its card list is the registered scroller.
-  Inside a workspace the row names the workspace and its Back leaves the workspace for the list (the leave check
-  applies); the phone's tools (`PhoneTools`: canvas picker, undo / redo on a flow page, ⋯) float below the row. The
-  row of `/workspace` is the shared standalone page's (drawn in a phone-sized browser tab, by the client in the BuckyOS
+  Inside a workspace no screen draws a bar of its own (`ui/phone/titleRow.tsx`, `usePhoneRow`): the canvas
+  (`PhoneTitle`) puts the canvas's name over the workspace's, the picker on the row's list button and the main menu's
+  first level into "more" (a group opens its level as a sheet; undo / redo lead it while a flow page is edited); the
+  data mode's tree and editor, an expanded Block (covering the row) and a control's page do the same with their own
+  title, Back and menu. The workspace's own registration (`PhoneShellRow`, the shell's first child, so the screens'
+  come after it) names it until a screen does, and its Back leaves the workspace for the list (the leave check
+  applies). The row of `/workspace` is the shared standalone page's (drawn in a phone-sized browser tab, by the client in the BuckyOS
   client); a Workspace's own origin hosts it itself (`standalone/StandalonePage.tsx`: `MobileAppHeader` in a
   phone-sized tab, the whole header handed to a client that draws `header.v2`). AI Workspace is immersive: the page
   runs under the row, and `--aiws-inset-top` / `--aiws-inset-bottom` (`aiworkspace.css`) are the host's insets, or the
-  safe area where no host draws, for what must stay clear of it (the tools, the home's cards, New / Import, the status
-  dock, the data mode's bars).
+  safe area where no host draws, for what must stay clear of it (the canvas picker, the home's cards, New / Import, the
+  status dock, the data mode, an expanded Block, a control's page).
 - **Layout preferences.** The tool zones' switches and whether the status bar is expanded are the person's across
   Workspaces (`user.get_prefs` keys `zones`, `status.expanded`; `ui/framework/personal.ts`); the grid, the side drawer
   and the pinned extensions stay in this Workspace's user state (`ui:grid`, `ui:side`, `ui:pinned-defs`). "恢复默认布局"

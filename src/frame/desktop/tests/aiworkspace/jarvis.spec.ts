@@ -5,7 +5,7 @@
  * request reaches the owner as a message, the owner's own goes to their Agent. */
 
 import { devices, type Page } from '@playwright/test'
-import { expect, mainMenu, openWorkspacePage, test, wishCard, type Api } from './fixtures'
+import { expect, mainMenu, openPhoneMenu, openWorkspacePage, test, wishCard, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -191,10 +191,7 @@ test.describe('on a phone', () => {
     await panel.getByTestId('aiws-jarvis-close').tap()
     await expect(panel).toHaveCount(0)
 
-    await page.getByTestId('aiws-main-menu').tap()
-    const menu = page.getByTestId('aiws-main-menu-list')
-    await menu.getByTestId('aiws-menu-collab').tap()
-    await menu.getByTestId('aiws-menu-request-data').tap()
+    await openPhoneMenu(page, ['aiws-menu-collab', 'aiws-menu-request-data'])
     const dialog = page.locator('.aiws-modal-backdrop > .aiws-dialog').first()
     await expect(dialog).toBeVisible()
     const dialogBox = (await dialog.boundingBox())!

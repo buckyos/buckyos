@@ -3,7 +3,7 @@
  * phone (an emulated Pixel 7, as mobile.spec.ts does). */
 
 import { devices, type Page } from '@playwright/test'
-import { core, expect, openWorkspacePage, test, type Api } from './fixtures'
+import { core, expect, openWorkspacePage, phoneRow, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -313,15 +313,18 @@ test.describe('on a phone', () => {
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
 
-  test('PRD §4.1.1, §6.5 (Q9) the whole title opens the picker over the screen; a phone makes flow pages and folders, never a free canvas; rows have their menu', async ({ page, api }) => {
+  test('PRD §4.1.1, §6.5 (Q9) the title row\'s list button opens the picker over the screen; a phone makes flow pages and folders, never a free canvas; rows have their menu', async ({ page, api }) => {
     const ws = await api.freeCanvas(ALICE, `phone tree ${Date.now()}`)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
     const viewport = page.viewportSize()!
-    await page.getByTestId('aiws-surface-switch').tap()
+    // the system's title row's list button opens it (mobile-app-frame TODO T4.2)
+    await phoneRow(page).getByTestId('mobile-header-list').tap()
     const list = page.getByTestId('aiws-surface-list')
     const box = (await list.boundingBox())!
-    expect(box.height).toBeGreaterThan(viewport.height - 4)
+    const row = (await phoneRow(page).boundingBox())!
+    expect(box.y).toBeGreaterThanOrEqual(row.y + row.height - 1)
+    expect(box.y + box.height).toBeGreaterThan(viewport.height - 4)
     expect(box.width).toBeGreaterThan(viewport.width - 4)
     await expect(list.getByTestId('aiws-surface-search')).toBeVisible()
     await expect(list.getByTestId('aiws-surface-more-free')).toBeVisible()
@@ -340,14 +343,14 @@ test.describe('on a phone', () => {
     await page.getByLabel('新画布标题').fill('11-13')
     await page.getByTestId('aiws-surface-create').tap()
     await expect.poll(async () => (await api.outline(ALICE, ws.workspace_id)).find((e: Json) => e.kind === 'surface' && e.title === '11-13')).toMatchObject({ parent_id: folderId, layout: { mode: 'flow' } })
-    // move by menu (no dragging on touch), then close with ×
-    await page.getByTestId('aiws-surface-switch').tap()
+    // move by menu (no dragging on touch), then close with the list button
+    await phoneRow(page).getByTestId('mobile-header-list').tap()
     await expect(list.getByTestId('aiws-surface-item-free')).not.toHaveAttribute('draggable', 'true')
     await list.getByTestId('aiws-surface-more-free').tap()
     await page.getByTestId('aiws-surface-move-free').tap()
     await list.getByTestId(`aiws-surface-move-to-${folderId}`).tap()
     await expect.poll(async () => (await outlineEntry(api, ws.workspace_id, 'free'))?.parent_id).toBe(folderId)
-    await list.getByTestId('aiws-surface-close').tap()
+    await phoneRow(page).getByTestId('mobile-header-list').tap()
     await expect(list).toHaveCount(0)
   })
 })

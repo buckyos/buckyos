@@ -86,6 +86,16 @@ export interface ShellProps {
   target?: LaunchTarget | null
 }
 
+/** The workspace's part of a phone's title row, the system's (mobile-app-frame TODO T4.2): its name until a screen names
+ * what it shows, and Back, which leaves the workspace for the list (after the leave check, as "close" does). It is the
+ * shell's first child: what the screens below register (the canvas, the data mode, a control's page) comes after it and
+ * takes precedence. */
+function PhoneShellRow({ title, onBack }: { title: string; onBack: () => void }) {
+  useMobileHeader({ title })
+  useMobileBackHandler(onBack)
+  return null
+}
+
 export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, identity, onLogout, onLogin, onHome, devTools, target }: ShellProps) {
   const store = useStore()
   const { t } = useAiwsText()
@@ -110,13 +120,10 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const [phoneMode, setPhoneMode] = useState<TopMode>('canvas')
   const mode: TopMode = phone ? phoneMode : modeState === 'sources' ? 'sources' : 'canvas'
   const setTopMode = useCallback((next: TopMode) => { if (phone) setPhoneMode(next === 'sources' ? 'sources' : 'canvas'); else store.userState.set('mode', next) }, [store, phone])
-  // a phone's title row is the system's (mobile-app-frame TODO T4.2): it names the workspace, and its Back leaves the
-  // workspace for the list (after the leave check, as "close" does); the tools float below it (PhoneTools)
-  useMobileHeader(phone ? { title: store.session.info().title } : null)
+  // a phone's title row is the system's (mobile-app-frame TODO T4.2; PhoneShellRow)
   const closeRef = useRef(onClose)
   useEffect(() => { closeRef.current = onClose })
   const back = useCallback(() => closeRef.current(), [])
-  useMobileBackHandler(phone ? back : null)
   const remembered = useUserState<string>('surface:active')
   const activeSurface = surfaces.find((s) => s.entity_id === remembered) ?? surfaces[0] ?? null
   const selectSurface = useCallback((surfaceId: string) => store.userState.set('surface:active', surfaceId), [store])
@@ -327,6 +334,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const workspaceInfo = store.session.info()
   return (
     <div ref={rootRef} className="aiws-workspace" data-testid="aiws-workspace" data-workspace-id={store.session.workspaceId} data-session-id={store.session.sessionId} data-top-mode={mode} data-size={size} data-phone={phone ? 'true' : undefined}>
+      {phone && <PhoneShellRow title={store.session.info().title} onBack={back} />}
       <ShellContext.Provider value={shell}>
         {loadError && !loaded && <div className="aiws-error" role="alert">{t('aiworkspace.shell.workspace.loadError', { error: loadError })}</div>}
         {loaded && (

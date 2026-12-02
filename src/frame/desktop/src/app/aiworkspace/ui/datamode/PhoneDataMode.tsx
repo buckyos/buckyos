@@ -1,30 +1,30 @@
-/* The data mode on a phone (UI 框架 PRD §5.6): one column in three layers. (1) The object tree, the whole screen: its
- * head is the top bar — "返回画布" (a back arrow), the main menu, how many objects are open and ＋ (one row, owner 11-14:
- * the height is the content's) — then the search with the filter, rows at least 48 px with their ⋯ always shown; the
- * Workspace's name is on the left of the status bar while the tree shows (owner 11-14, as on a desktop). (2)
- * The editor of the current object, the whole
- * screen: a top bar with "back", the object's name, how many objects are open (tap to switch, like the tabs) and ⋯.
- * (3) The right sidebar's three tabs as a bottom panel, from ⋯ or from the object's line in the status bar. "Back" from
- * an editor that a canvas's "展开" opened goes straight back to the canvas. */
+/* The data mode on a phone (UI 框架 PRD §5.6): one column in three layers, under the system's title row (mobile-app-frame
+ * TODO T4.2), which is its only bar. (1) The object tree, the whole screen: the row says "数据模式" over the workspace's
+ * name, its Back returns to the canvas, its "more" is the main menu; the search with the filter, how many objects are
+ * open and ＋ are one row above the tree, rows at least 48 px with their ⋯ always shown; the Workspace's name is on the
+ * left of the status bar while the tree shows (owner 11-14, as on a desktop). (2) The editor of the current object, the
+ * whole screen: the row names the object, its Back returns to the tree, its "more" starts with the open objects (tap one
+ * to switch, like the tabs). (3) The right sidebar's three tabs as a bottom panel, from "more" or from the object's line
+ * in the status bar. Back from an editor that a canvas's "展开" opened goes straight back to the canvas. */
 
 import { createElement, useState } from 'react'
-import { ArrowLeft, ChevronLeft, Ellipsis, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { DATA_ID, type EntityEnvelope } from '../../api/types'
 import { useOverlayMounted, type MenuItem } from '../shell/popover'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
 import { SidePanel } from '../shell/SidePanel'
 import { useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { buildMenu } from '../framework/actions'
 import { useActionContext } from '../framework/hooks'
+import { usePhoneRow } from '../phone/titleRow'
 import { useShell } from '../shell/shellContext'
 import { StatusDock } from '../shell/StatusSummary'
 import { dataMenu, type SideTab } from './actions'
 import type { DataController } from './DataModeView'
 import { TabEditor } from './editors'
-import { SheetMenu } from './menus'
 import { acceptsData, iconOf, nameOf, sideTabsOf } from './model'
 import { ObjectTree } from './ObjectTree'
-import { PhoneMainMenu } from './PhoneMenu'
 import { SideContent } from './SideBar'
 import { ObjectInfo, WorkspaceInfo } from './StatusInfo'
 import { useDirty } from './hooks'
@@ -44,7 +44,6 @@ export function PhoneDataMode({ data }: { data: DataController }) {
   const panel = chosen ?? (data.sideAsked > seenAsk ? data.sideTab : null)
   const closePanel = () => { setPanel(null); setSeenAsk(data.sideAsked) }
   const [switcher, setSwitcher] = useState(false)
-  const [more, setMore] = useState(false)
   const activeTab = state.tabs.find((tab) => tab.id === state.active)
   const editing = state.phone.layer === 'editor' && activeTab
   const back = () => {
@@ -65,20 +64,14 @@ export function PhoneDataMode({ data }: { data: DataController }) {
     { id: 'sep-close', separator: true },
     { id: 'close', testId: 'aiws-dm-phone-close', label: t('aiworkspace.datamode.tab.close'), run: () => tabs.close(activeTab.id) },
   ] : []
+  const workspace = store.session.info().title
+  const row = usePhoneRow(editing
+    ? { title: name, subtitle: workspace, back, menu: () => [{ id: 'opened', label: t('aiworkspace.datamode.phone.opened', { count: state.tabs.length }), run: () => setSwitcher(true) }, ...moreItems] }
+    : { title: t('aiworkspace.framework.dataMode'), subtitle: workspace, back: () => shell.setTopMode('canvas'), menu: () => buildMenu(actions, { phone: true }) },
+  { label: editing ? name : t('aiworkspace.shell.toolbar.mainMenu'), testId: editing ? 'aiws-dm-phone-menu' : 'aiws-main-menu-list' })
   return (
     <div className="aiws-sources-stage aiws-dm is-phone" data-testid="aiws-dm" data-layout="phone" data-layer={editing ? 'editor' : 'tree'}>
-      {editing ? (
-        <div className="aiws-dm-phone-bar" data-testid="aiws-dm-phone-bar">
-          <button type="button" className="aiws-tool" aria-label={state.phone.returnTo === 'canvas' ? t('aiworkspace.shell.toolbar.backToCanvas') : t('aiworkspace.datamode.back')} data-testid="aiws-dm-phone-back" onClick={back}>
-            {state.phone.returnTo === 'canvas' ? <ArrowLeft size={20} /> : <ChevronLeft size={22} />}
-          </button>
-          <span className="aiws-dm-phone-title" data-testid="aiws-dm-phone-title">{createElement(iconOf(activeEntity, activeTab.id), { size: 16, 'aria-hidden': true })}<b>{name}</b></span>
-          <button type="button" className="aiws-tool aiws-dm-phone-count" aria-label={t('aiworkspace.datamode.phone.open', { count: state.tabs.length })} data-testid="aiws-dm-phone-tabs" onClick={() => setSwitcher(true)}>
-            <span>{state.tabs.length}</span>
-          </button>
-          <button type="button" className="aiws-tool" aria-label={t('aiworkspace.datamode.phone.more')} data-testid="aiws-dm-phone-more" onClick={() => setMore(true)}><Ellipsis size={20} /></button>
-        </div>
-      ) : null}
+      {row}
       <div className="aiws-sources-work aiws-dm-work">
         <div className="aiws-sources aiws-dm-body" data-testid="aiws-sources" data-active={state.active ?? ''}>
           {editing ? (
@@ -91,12 +84,6 @@ export function PhoneDataMode({ data }: { data: DataController }) {
           ) : (
             <aside className="aiws-dm-left is-phone" data-testid="aiws-dm-left">
               <ObjectTree activeId={state.active} host={{ ...host, open: (id, options) => host.open(id, { ...options, preview: false }) }} phone coarse
-                lead={(
-                  <>
-                    <button type="button" className="aiws-tool" aria-label={t('aiworkspace.shell.toolbar.backToCanvas')} data-testid="aiws-top-canvas" data-action="view.data-mode" onClick={() => shell.setTopMode('canvas')}><ArrowLeft size={20} /></button>
-                    <PhoneMainMenu canvas={null} />
-                  </>
-                )}
                 tail={state.tabs.length > 0 && (
                   <button type="button" className="aiws-tool aiws-dm-phone-count" aria-label={t('aiworkspace.datamode.phone.open', { count: state.tabs.length })} data-testid="aiws-dm-phone-tabs" onClick={() => setSwitcher(true)}><span>{state.tabs.length}</span></button>
                 )} />
@@ -108,7 +95,6 @@ export function PhoneDataMode({ data }: { data: DataController }) {
       {panel && activeTab && <SidePanelSheet id={activeTab.id} entity={activeEntity} tab={sideTabsOf(activeTab.id).includes(panel) ? panel : 'history'} onTab={(tab) => { data.setSideTab(tab); setPanel(tab) }} focus={data.focus} onClose={closePanel} />}
       <SidePanel tabs={['annotations']} render={() => <AnnotationsPanel parentId={commentFolder} />} />
       {switcher && <Switcher onClose={() => setSwitcher(false)} />}
-      {more && <SheetMenu items={moreItems} label={name} testId="aiws-dm-phone-menu" onClose={() => setMore(false)} />}
       {data.dialogs}
     </div>
   )

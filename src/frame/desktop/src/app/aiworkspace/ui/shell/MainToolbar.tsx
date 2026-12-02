@@ -2,11 +2,10 @@
  * mode | main menu (⋯). Online members are reached from the collaboration zone's avatars, permissions from
  * "成员与权限…". The save state is in the status bar, bottom right. Name editing and switching are separate controls; the
  * icon and the name are shared Surface properties written through the store (permission, version and undo rules
- * apply). A phone has no title zone of its own: the system's title row names the workspace (mobile-app-frame TODO
- * T4.2), and its tools (§6.1) float below that row — the canvas icon and name ▾ (the picker), undo and redo while a flow
- * page is edited, and its own main menu ⋯ — the way to everything else a phone does. */
+ * apply). A phone has no title zone of its own: its title zone (§6.1) is the system's title row (mobile-app-frame TODO
+ * T4.2) — the canvas and workspace names, the picker on its list button, the phone's main menu in its "more". */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Database, Ellipsis, LayoutDashboard } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
 import { describeError } from '../../api/session'
@@ -19,11 +18,12 @@ import { useActionContext } from '../framework/hooks'
 import { useMacroWatch } from '../framework/macros'
 import { onPageSettings } from '../framework/pageSettings'
 import { buildMenu } from '../framework/actions'
-import { HistoryButtons } from '../canvas/ObjectToolbar'
 import { buildMainMenu, type CanvasCommands } from './MainMenu'
 import { MenuButton, PopoverPanel, usePopover } from './popover'
 import { useCanvasMode, useShell } from './shellContext'
-import { SurfacePicker } from '../surfaces/SurfacePicker'
+import { PhoneSurfacePicker, SurfacePicker } from '../surfaces/SurfacePicker'
+import { entryLabel } from '../surfaces/tree'
+import { usePhoneRow } from '../phone/titleRow'
 import '../phone/phone.css'
 
 /** The versions a rename will expect, read when editing starts; a failure surfaces when the rename awaits it. */
@@ -73,11 +73,11 @@ export function MainToolbar({ canvas }: { canvas: CanvasCommands | null }) {
   )
 }
 
-/** The phone's tools (UI 框架 PRD §6.1), floating under the system's title row (which shows the workspace's name): the
- * canvas icon and name ▾ — it opens the picker, full screen —, undo and redo while a flow page is edited, the phone's main
- * menu ⋯ (only what a phone can do, from the bottom). The page settings ("画布 ▸ 页面设置…") open from the menu: an
- * explicit way in, so they follow the rights, not the view mode. */
-export function PhoneTools({ canvas }: { canvas: CanvasCommands | null }) {
+/** The phone's title zone (UI 框架 PRD §6.1) is the system's title row (mobile-app-frame TODO T4.2), not a bar of its
+ * own: the canvas's name over the workspace's; its list button opens the canvas picker over the screen; "more" is the
+ * phone's main menu, led by undo and redo while a flow page is edited and there is something to undo or redo. The page
+ * settings ("画布 ▸ 页面设置…") open from the menu: an explicit way in, so they follow the rights, not the view mode. */
+export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
   const store = useStore()
   const shell = useShell()
   const { t } = useAiwsText()
@@ -86,22 +86,32 @@ export function PhoneTools({ canvas }: { canvas: CanvasCommands | null }) {
   const readOnlyNow = useReadOnlyReason()
   const actions = useActionContext(canvas)
   useMacroWatch()
+  const history = useSyncExternalStore(store.undo.subscribe, store.undo.snapshot)
+  const [picking, setPicking] = useState(false)
   const surface = shell.activeSurface
+  const workspace = store.session.info().title
+  const editing = Boolean(surface) && mode === 'edit' && shell.topMode === 'canvas' && !history.busy
+  const row = usePhoneRow({
+    title: surface ? entryLabel(surface) : workspace,
+    subtitle: surface ? workspace : null,
+    list: { open: picking, toggle: () => setPicking((open) => !open) },
+    back: picking ? () => setPicking(false) : null,
+    menu: () => [
+      ...(editing && history.undo.length > 0 ? [{ id: 'undo', label: t('aiworkspace.shell.menu.undo'), run: () => { void store.undo.undo() } }] : []),
+      ...(editing && history.redo.length > 0 ? [{ id: 'redo', label: t('aiworkspace.shell.menu.redo'), run: () => { void store.undo.redo() } }] : []),
+      ...buildMenu(actions, { phone: true }),
+    ],
+  }, { label: t('aiworkspace.shell.toolbar.mainMenu'), testId: 'aiws-main-menu-list' })
   return (
-    <div className="aiws-main-area aiws-phone-tools-area">
-      <div className="aiws-panel aiws-phone-tools" role="toolbar" aria-label={t('aiworkspace.shell.toolbar.main')} data-testid="aiws-phone-tools">
-        <SurfacePicker phone />
-        {surface && <SurfaceIconButton surface={surface} reason={surfaceWriteReason(store, surface, false, readOnlyNow)} menuOnly />}
-        {surface && mode === 'edit' && shell.topMode === 'canvas' && <HistoryButtons size={18} />}
-        <MenuButton label={t('aiworkspace.shell.toolbar.mainMenu')} title={t('aiworkspace.shell.toolbar.mainMenu')} testId="aiws-main-menu" menuTestId="aiws-main-menu-list" align="end" items={() => buildMenu(actions, { phone: true })}>
-          <Ellipsis size={20} />
-        </MenuButton>
-      </div>
-    </div>
+    <>
+      {row}
+      <PhoneSurfacePicker open={picking} onClose={() => setPicking(false)} />
+      {surface && <SurfaceIconButton surface={surface} reason={surfaceWriteReason(store, surface, false, readOnlyNow)} menuOnly />}
+    </>
   )
 }
 
-/** `menuOnly`: no button of its own (a phone's title is the picker): "页面设置…" opens it. */
+/** `menuOnly`: no button of its own (a phone, whose title is the system's row): "页面设置…" opens it. */
 function SurfaceIconButton({ surface, reason, menuOnly = false }: { surface: EntityEnvelope; reason: string | null; menuOnly?: boolean }) {
   const store = useStore()
   const { t } = useAiwsText()
@@ -115,10 +125,12 @@ function SurfaceIconButton({ surface, reason, menuOnly = false }: { surface: Ent
   }
   return (
     <span ref={bindAnchor} className="aiws-anchor">
-      <button ref={bindTrigger} type="button" className="aiws-tool" aria-label={t('aiworkspace.shell.toolbar.icon')} title={reason ?? t('aiworkspace.shell.toolbar.changeIcon')} aria-haspopup="dialog" aria-expanded={open}
-        data-testid="aiws-surface-icon" data-icon={surface.icon ?? ''} disabled={reason !== null && !open} hidden={menuOnly} onClick={toggle}>
-        <SurfaceIcon surface={surface} size={20} />
-      </button>
+      {!menuOnly && (
+        <button ref={bindTrigger} type="button" className="aiws-tool" aria-label={t('aiworkspace.shell.toolbar.icon')} title={reason ?? t('aiworkspace.shell.toolbar.changeIcon')} aria-haspopup="dialog" aria-expanded={open}
+          data-testid="aiws-surface-icon" data-icon={surface.icon ?? ''} disabled={reason !== null && !open} onClick={toggle}>
+          <SurfaceIcon surface={surface} size={20} />
+        </button>
+      )}
       {open && (
         <PopoverPanel label={t('aiworkspace.shell.toolbar.chooseIcon')} testId="aiws-icon-picker" className="aiws-icon-picker">
           <div className="aiws-icon-grid" role="listbox" aria-label={t('aiworkspace.shell.presetIcons')}>

@@ -36,7 +36,7 @@ import { RelationsPanel } from '../sources/RelationsPanel'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
 import { commentsIn } from '../annotationInfo'
 import type { CanvasCommands, Command } from '../shell/MainMenu'
-import { MainToolbar, PhoneTools } from '../shell/MainToolbar'
+import { MainToolbar, PhoneTitle } from '../shell/MainToolbar'
 import { useFilePicker } from '../shell/filePicker'
 import { useOverlayOpen } from '../shell/popover'
 import { ViewToolbar } from '../shell/ViewToolbar'
@@ -175,7 +175,7 @@ function EmptyCanvas({ mode }: { mode: CanvasMode }) {
             ) : <p className="aiws-muted">{t(shell.phone ? 'aiworkspace.canvas.empty.phoneNoCreate' : 'aiworkspace.canvas.empty.noPermission')}</p>}
           </div>
           <div className="aiws-chrome-top">
-            {shell.phone ? <PhoneTools canvas={null} /> : <MainToolbar canvas={null} />}
+            {shell.phone ? <PhoneTitle canvas={null} /> : <MainToolbar canvas={null} />}
           </div>
           <StatusDock />
         </div>
@@ -1901,7 +1901,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {shell.guide && <GuideOverlay key={shell.guide.pathId} camera={camera} surfaceId={surfaceId} />}
             <div className="aiws-chrome-top">
               {/* App mode (UI 框架 PRD §4.6): no title zone; whoever may change the layout gets the collapsed ⋯ */}
-              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? <PhoneTools canvas={commands} /> : <MainToolbar canvas={commands} />}
+              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? <PhoneTitle canvas={commands} /> : <MainToolbar canvas={commands} />}
               {!phone && !toolbar.collab.hidden && <ViewToolbar canvas={commands} zone={toolbar.collab} />}
             </div>
             {showObjectToolbar && (
@@ -1926,7 +1926,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               items={NEXT_OBJECTS.flatMap((type) => { const entry = registryEntries().find((e) => e.definition.type === type && !e.variant); return entry ? [{ id: `next-${type}`, label: entry.title, run: () => insertAtLineEnd(entry) }] : [] })} />}
             {phone && !isFree && <FormatBar />}
             <StatusDock />
-            {expanded && <ExpandView key={expanded.sourceId} target={expanded} onClose={() => setExpanded(null)} onMore={(anchor) => menuFrom(anchor, expanded.cellId)} />}
+            {expanded && <ExpandView key={expanded.sourceId} target={expanded} onClose={() => setExpanded(null)} menu={() => (single?.entity_id === expanded.cellId ? menuItemsOf(entries.filter((entry) => entry.id !== 'expand'), 'menu') : [])} />}
             {propertyPanel}
             {menu && <ContextMenu at={menu.at} items={menuItems} onClose={() => setMenu(null)} sheet={phone} testId={menu.blockId && !isFree ? 'aiws-flow-block-menu' : 'aiws-context-menu'} />}
             {asking && (

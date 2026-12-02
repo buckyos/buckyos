@@ -310,6 +310,35 @@ export async function mainMenu(page: Page, ...testIds: string[]) {
   }
 }
 
+/** A phone's one title row, the system's (mobile-app-frame TODO T4.2): a workspace screen puts its title, Back, list (the
+ * canvas picker) and menu there and draws no bar of its own. */
+export function phoneRow(page: Page): Locator {
+  return page.getByTestId('mobile-app-header')
+}
+
+/** An entry of the row's "more" that the screen put there (its menu's first level), by id (test id `aiws-menu-<id>`). */
+export function phoneMoreEntry(page: Page, testId: string): Locator {
+  return page.locator(`[data-menu-source="app"][data-menu-id="${testId.replace(/^aiws-menu-/, '')}"]`)
+}
+
+/** The ids of the row's "more" entries the screen put there, as `aiws-menu-<id>`. */
+export async function phoneMoreEntries(page: Page): Promise<string[]> {
+  await expect(page.locator('[data-menu-source="app"]').first()).toBeVisible()
+  return page.locator('[data-menu-source="app"]').evaluateAll((items) => items.map((item) => `aiws-menu-${item.getAttribute('data-menu-id') ?? ''}`))
+}
+
+/** A phone's menu by test ids, each a tap: the first in the title row's "more", the rest in the sheet of its second
+ * level (`sheetTestId`; a group goes one level in). */
+export async function openPhoneMenu(page: Page, testIds: string[], sheetTestId = 'aiws-main-menu-list') {
+  const [first, ...rest] = testIds
+  await phoneRow(page).getByTestId('mobile-header-more').tap()
+  await phoneMoreEntry(page, first).tap()
+  // the row's menu covers the screen until it has faded out: raw touches (Fingers) would land on it
+  await expect(page.locator('[data-menu-source]')).toHaveCount(0)
+  const sheet = page.getByTestId(sheetTestId)
+  for (const id of rest) await sheet.getByTestId(id).tap()
+}
+
 /** Main menu → 工作区 → 关闭工作区 (the leave check passes when nothing is unsaved). */
 export async function closeWorkspace(page: Page) {
   await mainMenu(page, 'aiws-menu-workspace', 'aiws-back')

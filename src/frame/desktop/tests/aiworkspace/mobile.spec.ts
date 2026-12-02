@@ -1,13 +1,13 @@
 /* UI improvement §16 (UI-M01…M07), UI 框架 PRD §6: the canvas on a phone. An emulated Pixel 7 (touch, small screen)
- * opens a workspace in its tab: a free canvas in view mode under the phone's title zone (canvas icon and picker, the
- * phone's main menu), and Miro-style touch gestures driven through real multi-touch input (CDP), not synthetic DOM
+ * opens a workspace in its tab: a free canvas in view mode under the phone's title zone (the system's one title row:
+ * the canvas and workspace names, the picker on its list button, the phone's main menu in its "more"), and Miro-style touch gestures driven through real multi-touch input (CDP), not synthetic DOM
  * events; a flow page in edit mode (§16.5). What the phone does to the view is asserted on the camera transform; that it
  * leaves the shared work state alone, through a desktop. */
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { devices, type CDPSession, type Page } from '@playwright/test'
-import { expect, expectAllCommitted, openWorkspacePage, test, type Api } from './fixtures'
+import { expect, expectAllCommitted, openPhoneMenu, openWorkspacePage, phoneMoreEntries, phoneRow, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
@@ -37,11 +37,16 @@ class Fingers {
   }
 }
 
-/** ⋯ of the phone's title zone, then the entries by test id, each a tap (a group goes one level in). */
-async function phoneMenu(page: Page, ...testIds: string[]) {
-  await page.getByTestId('aiws-main-menu').tap()
-  const menu = page.getByTestId('aiws-main-menu-list')
-  for (const id of testIds) await menu.getByTestId(id).tap()
+/** "more" of the phone's title row, then the entries by test id, each a tap (a group opens as a sheet, one level in). */
+const phoneMenu = (page: Page, ...testIds: string[]) => openPhoneMenu(page, testIds)
+
+/** What the title row's "more" lists of the screen's menu (its first level), closed again. */
+async function moreEntries(page: Page): Promise<string[]> {
+  await phoneRow(page).getByTestId('mobile-header-more').tap()
+  const entries = await phoneMoreEntries(page)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-menu-source]')).toHaveCount(0)
+  return entries
 }
 
 const zoomOf = async (page: Page) => Number(await page.getByTestId('aiws-canvas').getAttribute('data-zoom'))
@@ -91,7 +96,7 @@ function quarterly(api: Api, title: string) {
   return api.demo(ALICE, 'quarterly', title)
 }
 
-test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas icon and picker, its main menu; it writes nothing a desktop would inherit except the canvas it chose', async ({ page, api, browser }) => {
+test('UI-M01 a phone opens the canvas in view mode under its title zone, the system\'s one title row: the canvas over the workspace, the picker, its main menu; it writes nothing a desktop would inherit except the canvas it chose', async ({ page, api, browser }) => {
   const ws = await quarterly(api, `phone ${Date.now()}`)
   await openOnPhone(page, ws.workspace_id)
   const viewport = page.viewportSize()!
@@ -102,22 +107,18 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas 
   await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-view-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-object-toolbar')).toHaveCount(0)
-  const toolbar = page.getByTestId('aiws-phone-tools')
-  await expect(toolbar.getByTestId('aiws-surface-switch')).toContainText('经营分析')
-  await expect(toolbar.getByTestId('aiws-surface-switch').locator('svg').first()).toBeVisible()
-  await expect(toolbar.getByTestId('aiws-main-menu')).toBeVisible()
-  const bar = (await toolbar.boundingBox())!
-  expect(bar.x).toBeGreaterThanOrEqual(0)
-  expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width + 0.5)
-  // one title row, the page's own on this origin (mobile-app-frame TODO T4.2): it names the workspace, the tools float below it
-  const header = page.getByTestId('mobile-app-header')
+  // one title row, the page's own on this origin (mobile-app-frame TODO T4.2): the canvas over the workspace, the picker
+  // on its list button, the main menu in its "more"; the workspace draws no bar of its own
+  const header = phoneRow(page)
   await expect(header).toHaveCount(1)
-  await expect(header.getByTestId('mobile-header-title')).toContainText('phone')
-  expect(bar.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
-  for (const id of ['aiws-surface-switch', 'aiws-main-menu']) {
-    const b = (await toolbar.getByTestId(id).boundingBox())!
+  await expect(header.getByTestId('mobile-header-title')).toHaveText('经营分析')
+  await expect(header.getByTestId('mobile-header-subtitle')).toContainText('phone')
+  for (const id of ['mobile-header-back', 'mobile-header-list', 'mobile-header-more']) {
+    const b = (await header.getByTestId(id).boundingBox())!
+    expect(b.x, id).toBeGreaterThanOrEqual(0)
     expect(b.x + b.width, id).toBeLessThanOrEqual(viewport.width)
   }
+  for (const gone of ['aiws-phone-tools', 'aiws-main-menu', 'aiws-surface-switch']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
 
   // a first visit on the phone shows the whole canvas (zoomed out to fit, never above 100%)
   const first = await settled(page)
@@ -128,11 +129,13 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas 
     expect(b.x + b.width, id).toBeLessThanOrEqual(viewport.width)
   }
 
-  // the picker over the whole screen (UI 框架 PRD §4.1.1): a phone makes flow pages and folders (§6.5, Q9), every row has its menu
-  await toolbar.getByTestId('aiws-surface-switch').tap()
+  // the picker over the screen below the row (UI 框架 PRD §4.1.1): a phone makes flow pages and folders (§6.5, Q9), every
+  // row has its menu
+  await header.getByTestId('mobile-header-list').tap()
+  await expect(header.getByTestId('mobile-header-list')).toHaveAttribute('aria-pressed', 'true')
   const list = page.getByTestId('aiws-surface-list')
   await expect(list).toBeVisible()
-  await expect(list.getByTestId('aiws-workspace-title')).toContainText('phone')
+  expect((await list.getByTestId('aiws-phone-note').boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
   await expect(list.getByTestId('aiws-phone-note')).toBeVisible()
   await expect(list.getByTestId('aiws-surface-new')).toContainText('新建流式页')
   await expect(list.getByTestId('aiws-surface-new-folder')).toBeVisible()
@@ -141,7 +144,7 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas 
   expect(listBox.x + listBox.width).toBeLessThanOrEqual(viewport.width)
   await list.getByTestId('aiws-surface-item-sf-detail').getByRole('menuitem').tap()
   await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-surface-id', 'sf-detail')
-  await expect(toolbar.getByTestId('aiws-surface-switch')).toContainText('数据明细')
+  await expect(header.getByTestId('mobile-header-title')).toHaveText('数据明细')
   await expect(list).toHaveCount(0)
 
   // the phone's own viewport: zoom with the menu's 视图; a desktop afterwards still edits, at its own viewport
@@ -160,9 +163,13 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone: canvas 
   await expect(other.getByTestId('aiws-zoom')).toHaveText('100%')
   await desktop.close()
 
-  // back to the workspace list from the switcher
-  await toolbar.getByTestId('aiws-surface-switch').tap()
-  await page.getByTestId('aiws-switch-workspace').tap()
+  // Back closes the picker; at the canvas it goes back to the workspace list
+  await header.getByTestId('mobile-header-list').tap()
+  await expect(list).toBeVisible()
+  await header.getByTestId('mobile-header-back').tap()
+  await expect(list).toHaveCount(0)
+  await expect(page.getByTestId('aiws-canvas')).toBeVisible()
+  await header.getByTestId('mobile-header-back').tap()
   await expect(page.getByTestId('aiws-list')).toBeVisible({ timeout: 30_000 })
   await expect.poll(() => new URL(page.url()).pathname).toBe('/workspace')
 })
@@ -413,7 +420,7 @@ test('UI-M06 extension controls on a phone (扩展控件 M6; 控件机制 G22, H
   expect((await api.rpc(ALICE, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq).toBe(seq)
 })
 
-test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts above, ⋮⋮ moves (menu or finger) and deletes, undo in the title zone; a free canvas stays view only', async ({ page, api }) => {
+test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts above, ⋮⋮ moves (menu or finger) and deletes, undo leading the title row\'s menu; a free canvas stays view only', async ({ page, api }) => {
   const ws = await api.sample(ALICE, `phone flow ${Date.now()}`)
   // a free canvas after the page
   expect((await api.commit(ALICE, ws, [
@@ -427,19 +434,16 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   await openWorkspacePage(page, ALICE, ws.workspace_id)
   await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
 
-  // the page opens in edit mode under the phone's title zone, now with undo / redo
+  // the page opens in edit mode under the phone's title row; undo and redo lead its menu once there is something to undo
   await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true')
   await expect(page.getByTestId('aiws-flow')).toHaveAttribute('data-mode', 'edit')
   await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-object-toolbar')).toHaveCount(0)
-  const toolbar = page.getByTestId('aiws-phone-tools')
-  await expect(toolbar.getByTestId('aiws-undo')).toBeDisabled()
-  await expect(toolbar.getByTestId('aiws-redo')).toBeDisabled()
-  for (const id of ['aiws-surface-switch', 'aiws-undo', 'aiws-redo', 'aiws-main-menu']) {
-    const b = (await toolbar.getByTestId(id).boundingBox())!
-    expect(b.x, id).toBeGreaterThanOrEqual(0)
-    expect(b.x + b.width, id).toBeLessThanOrEqual(viewport.width)
-  }
+  await expect(page.getByTestId('aiws-phone-tools')).toHaveCount(0)
+  const header = phoneRow(page)
+  expect(await moreEntries(page)).not.toContain('aiws-menu-undo')
+  // the first Block starts below the row
+  expect((await frame('cell-notes').boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
   await expect(page.getByTestId('aiws-flow-continue')).toBeVisible()
   // both handles sit in the left margin, on the screen
   for (const id of ['aiws-flow-plus-cell-notes', 'aiws-flow-handle-cell-notes']) {
@@ -455,7 +459,6 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   await page.keyboard.press('Enter')
   await page.keyboard.type('typed on a phone')
   await expect.poll(async () => JSON.stringify(await api.ast(ALICE, ws.workspace_id, 'notes'))).toContain('typed on a phone')
-  await expect(toolbar.getByTestId('aiws-undo')).toBeEnabled()
 
   // the Block being edited shows ＋ on the line above it: it inserts before the Block; its menu stays on the screen
   await expect(page.getByTestId('aiws-flow-plus-cell-notes')).toBeVisible()
@@ -507,22 +510,23 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   await fingers.up()
   await expect.poll(order).toEqual(['cell-notes', 'cell-all-tasks', 'cell-open-tasks', added, 'cell-info', 'cell-diagram'])
 
-  // delete from the menu; undo in the toolbar brings it back
+  // delete from the menu; undo in the title row's menu brings it back
   await page.getByTestId(`aiws-flow-handle-${added}`).tap()
   await page.getByTestId('aiws-flow-block-menu').getByTestId(`aiws-delete-block-${added}`).tap()
   await expect.poll(async () => (await order()).length).toBe(5)
   await expectAllCommitted(page)
-  await toolbar.getByTestId('aiws-undo').tap()
+  await phoneMenu(page, 'aiws-menu-undo')
   await expect.poll(order).toEqual(['cell-notes', 'cell-all-tasks', 'cell-open-tasks', added, 'cell-info', 'cell-diagram'])
   await expect(frame(added)).toBeVisible()
-  await expect(toolbar.getByTestId('aiws-redo')).toBeEnabled()
+  await expect.poll(() => moreEntries(page)).toContain('aiws-menu-redo')
 
-  // the switcher says what a phone may edit; a free canvas is still view only, without undo / redo
-  await toolbar.getByTestId('aiws-surface-switch').tap()
+  // the picker says what a phone may edit; a free canvas is still view only, without undo / redo
+  await header.getByTestId('mobile-header-list').tap()
   const list = page.getByTestId('aiws-surface-list')
   await expect(list.getByTestId('aiws-phone-note')).toContainText('流式页')
   await list.getByTestId('aiws-surface-item-free').getByRole('menuitem').tap()
   await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-mode', 'view')
-  await expect(toolbar.getByTestId('aiws-undo')).toHaveCount(0)
-  await expect(toolbar.getByTestId('aiws-main-menu')).toBeVisible()
+  const entries = await moreEntries(page)
+  expect(entries).not.toContain('aiws-menu-undo')
+  expect(entries).toContain('aiws-menu-view')
 })

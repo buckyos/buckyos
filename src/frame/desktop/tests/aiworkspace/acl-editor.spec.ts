@@ -5,7 +5,7 @@
  * editor as a bottom sheet. */
 
 import { devices, type Page } from '@playwright/test'
-import { expect, openWorkspace, openWorkspacePage, test } from './fixtures'
+import { expect, openPhoneMenu, openWorkspace, openWorkspacePage, test } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -326,9 +326,7 @@ test.describe('phone', () => {
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
     // the phone's main menu → 协作 → 成员与权限…: the data mode with the permission editor full screen (UI 框架 PRD §5.6, §8.1)
-    await page.getByTestId('aiws-main-menu').click()
-    await page.getByTestId('aiws-menu-collab').click()
-    await page.getByTestId('aiws-menu-members').click()
+    await openPhoneMenu(page, ['aiws-menu-collab', 'aiws-menu-members'])
     const editor = page.getByTestId('aiws-permissions')
     await expect(editor).toHaveAttribute('data-narrow', 'true')
     await expect(editor).toHaveAttribute('data-part', 'home')

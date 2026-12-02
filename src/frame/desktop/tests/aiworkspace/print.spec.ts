@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PACK_FONTS } from '@print/fonts'
-import { expect, hooks, mainMenu, openCanvas, openWorkspacePage, openedPicker, test, zoneGoto, type Api } from './fixtures'
+import { expect, hooks, mainMenu, openCanvas, openPhoneMenu, openWorkspacePage, openedPicker, test, zoneGoto, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -329,10 +329,7 @@ test.describe('phone', () => {
     const ws = await api.sample(ALICE, `打印 手机 ${Date.now()}`)
     await openWorkspacePage(page, ALICE, ws.workspace_id)
     await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
-    await page.getByTestId('aiws-main-menu').tap()
-    const menu = page.getByTestId('aiws-main-menu-list')
-    await menu.getByTestId('aiws-menu-surface').tap()
-    await menu.getByTestId('aiws-menu-export-pdf').tap()
+    await openPhoneMenu(page, ['aiws-menu-surface', 'aiws-menu-export-pdf'])
     const dialog = page.getByTestId('aiws-print-dialog')
     await expect(dialog).toBeVisible()
     const { width, height } = page.viewportSize()!
