@@ -866,6 +866,7 @@ fn templates_added_into_existing_workspaces() {
 
 /// An Agent's library is its owner's (权限需求 R16; 画报单 V8): what the Agent packs and installs, the owner lists and
 /// creates from; what the owner installed, the Agent lists and adds from; a read-only Agent reads it and changes nothing.
+/// (Who may install a package file: `agents_install_package_files_under_rule_a`.)
 #[test]
 fn an_agents_library_is_its_owners() {
     run_test(|| async move {
@@ -879,15 +880,14 @@ fn an_agents_library_is_its_owners() {
         let ok = |r: Value| { assert!(r.get("error").is_none() && r["result"]["error"].is_null(), "{r}"); r["result"].clone() };
         let listed = |r: &Value| -> Vec<String> { r["packages"].as_array().unwrap_or_else(|| panic!("{r}")).iter().map(|p| p["pkg_id"].as_str().unwrap().to_string()).collect() };
 
-        // a package bound in alice's exports bucket: an Agent never installs a package file (XW6); alice's
-        // administrator command line puts it into her library, which the Agent uses
+        // a package bound in alice's exports bucket: a read-only Agent installs nothing; the Agent of alice, an
+        // administrator, installs it into her library for her (rule A: it is not high risk)
         let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "paper", "version": "1.0.0" } })).await;
         assert_eq!(packed["bucket_id"], "user/aiworkspace/alice/exports", "{packed}");
         let refused = srv.call_as("tok-reader", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "a read-only Agent installs nothing: {refused}");
-        let refused = srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
-        assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "an Agent installs no package file: {refused}");
-        let inst = srv.cli("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        let inst = ok(srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await);
+        assert_eq!((inst["record"]["approved_by"].as_str(), inst["record"]["acting_agent"].as_str()), (Some("alice"), Some("did:agent:paper")), "{inst}");
         let paper = inst["pkg_id"].as_str().unwrap_or_else(|| panic!("{inst}")).to_string();
         let mine = srv.rpc("ext.list_library", json!({})).await;
         assert_eq!((listed(&mine), mine["owner"].as_str()), (vec![paper.clone()], Some("alice")), "{mine}");
@@ -909,6 +909,123 @@ fn an_agents_library_is_its_owners() {
         // the Agent removes a package of the library: gone for alice too
         ok(srv.call_as("tok-paper", "ext.uninstall", json!({ "pkg_id": paper })).await);
         assert_eq!(listed(&srv.rpc("ext.list_library", json!({})).await), vec!["alice-kit".to_string()]);
+    })
+}
+
+/// An `aiws` PIKG with one HTML control (`clock-pack.alice.bns.did` at `version`): sandboxed code, so an unsigned one is
+/// of medium risk, and high when it came from a message or a link (§3.13).
+fn html_pikg(version: &str) -> Vec<u8> {
+    let c = json!({ "manifest_version": 1, "ident": { "author_did": ALICE, "name": "clock" }, "kind": "html", "title": "Clock", "allow_no_source": true,
+                    "entry": { "html": "view.html", "css": "style.css" } });
+    let sources = [("component.json", c.to_string().into_bytes()), ("style.css", b"#t{color:red}".to_vec()), ("view.html", b"<div id=t></div>".to_vec())];
+    let digest = aiworkspace_store::ext::content_digest(sources.iter().map(|(n, b)| (*n, b.as_slice())));
+    let manifest = json!({ "manifest_version": 1, "purpose": "aiws", "host_api": { "html": 2 }, "workspace_templates": [],
+                           "controls": [{ "ident": "did:bns:alice#clock", "name": "clock", "kind": "html", "version": 1, "digest": digest, "dir": "controls/clock/", "title": "Clock" }] });
+    let mut bundle: std::collections::BTreeMap<String, Vec<u8>> = sources.iter().map(|(n, b)| (format!("controls/clock/{n}"), b.clone())).collect();
+    bundle.insert("aiws-manifest.json".into(), manifest.to_string().into_bytes());
+    let spec = aiworkspace_store::pack::PackSpec { name: "clock-pack".into(), version: version.into(), show_name: "Clock".into(), owner: ALICE.into(), timestamp: 1_700_000_000 };
+    aiworkspace_store::pack::pack(&spec, &bundle).unwrap().bytes
+}
+
+/// `html_pikg` with an `APPDOC.jwt` by `did` (its key `pem`): what `buckyos pikg sign --as-agent` makes of it.
+fn signed_html_pikg(version: &str, did: &str, pem: &str) -> Vec<u8> {
+    use std::io::Read;
+    let bytes = html_pikg(version);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).unwrap();
+        entries.push((file.name().to_string(), body));
+    }
+    let app_doc: Value = serde_json::from_slice(&entries.iter().find(|(n, _)| n == "APPDOC.json").unwrap().1).unwrap();
+    let jwt = buckyos_api::pikg::sign_app_doc_jwt(&app_doc, did, pem).unwrap();
+    entries.insert(1, ("APPDOC.jwt".to_string(), jwt.into_bytes()));
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    aiworkspace_store::pack::stored_zip(&refs)
+}
+
+/// Rule A (PIKG round 2): a read-write Agent of an administrator installs a package file into its owner's library
+/// without a password when it is not high risk, and removes one only when the risk recorded at install is not high; a
+/// high one is its owner's to confirm (`[install:password_required]`). A package nobody here signed counts as coming
+/// from outside when an Agent installs it (whatever source it names); one an Agent of the Zone signed is self-signed.
+/// A read-only Agent and the Agent of a user who is not an administrator do neither. The App Installer records the
+/// Agent it acted for.
+#[test]
+fn agents_install_package_files_under_rule_a() {
+    run_test(|| async move {
+        let (paper_pem, paper_jwk) = name_lib::generate_ed25519_key_pair();
+        let paper_key = paper_jwk["x"].as_str().unwrap().to_string();
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-cli": cli_identity(), "tok-bob": { "principal": "bob" },
+                             "tok-paper": { "principal": "did:agent:paper", "class": "agent", "owner": "alice", "signing_key": paper_key },
+                             "tok-reader": { "principal": "did:agent:reader", "class": "agent", "owner": "alice", "agent_read_only": true },
+                             "tok-bobs": { "principal": "did:agent:bobs", "class": "agent", "owner": "bob" },
+                             "tok-cp": { "principal": "control-panel", "class": "service" } });
+        let srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
+        let ok = |r: Value| { assert!(r.get("error").is_none() && r["result"]["error"].is_null(), "{r}"); r["result"].clone() };
+        let refused = |r: &Value, reason: &str| {
+            let e = &r["result"]["error"];
+            assert_eq!((e["code"].as_str(), e["data"]["install"].as_str()), (Some("PERMISSION_DENIED"), Some(reason)), "{r}");
+            assert!(e["detail"].as_str().unwrap().starts_with(&format!("[install:{reason}] ")), "{r}");
+        };
+        let clock = "clock-pack.alice.bns.did";
+        let bound = srv.nfs.put("alice", "exports", "aiws/clock.pikg", html_pikg("1.0.0")).await;
+        let pikg = json!({ "bucket_id": bound["bucket_id"], "key": bound["key"] });
+
+        refused(&srv.call_as("tok-reader", "ext.install", json!({ "pikg": pikg })).await, "session_not_allowed");
+        refused(&srv.call_as("tok-bobs", "ext.install", json!({ "pikg": pikg })).await, "admin_required");
+        refused(&srv.call_as("tok-bob", "ext.install", json!({ "pikg": pikg })).await, "session_not_allowed");
+        // from a message, an unsigned package with HTML controls is high risk: alice confirms it herself
+        let high = srv.call_as("tok-paper", "ext.install", json!({ "pikg": pikg, "source": { "kind": "message", "referrer": "did:bns:carol" } })).await;
+        refused(&high, "password_required");
+        let data = &high["result"]["error"]["data"];
+        assert_eq!((data["owner"].as_str(), data["pkg_id"].as_str(), data["risk_level"].as_str(), data["security_level"].as_str()), (Some("alice"), Some(clock), Some("high"), Some("unsigned")), "{high}");
+        assert!(srv.nfs.bound("alice", "exports", "aiws/clock.pikg").await.is_some(), "a refused upload stays for a retry");
+        assert_eq!(srv.rpc("ext.list_library", json!({})).await["packages"], json!([]));
+        let r = srv.call_as("tok-paper", "ext.install", json!({ "pikg": pikg, "source": { "kind": "system" } })).await;
+        assert_eq!(r["result"]["error"]["code"], "INVALID_OPERATION", "{r}");
+        // nobody signed it: an Agent saying it comes from its own command line does not lower the risk (counted as
+        // from outside); the Agent signs what it built
+        let unsigned = srv.call_as("tok-paper", "ext.install", json!({ "pikg": pikg })).await;
+        refused(&unsigned, "password_required");
+        assert!(unsigned["result"]["error"]["detail"].as_str().unwrap().contains("buckyos pikg sign"), "{unsigned}");
+        assert_eq!(unsigned["result"]["error"]["data"]["risk_level"], "high", "{unsigned}");
+        // alice's own command line rates the same file medium, as before
+        let by_alice = ok(srv.call_as("tok-cli", "ext.install", json!({ "pikg": { "obj_id": bound["obj_id"] } })).await);
+        assert_eq!(by_alice["record"]["risk_level"], "medium", "{by_alice}");
+        ok(srv.call_as("tok-cli", "ext.uninstall", json!({ "pkg_id": clock })).await);
+        // signed by the Agent (an Agent of this Zone): self-signed, low; it installs it for alice
+        let signed = srv.nfs.put("alice", "exports", "aiws/clock-signed.pikg", signed_html_pikg("1.0.0", "did:agent:paper", &paper_pem)).await;
+        let inst = ok(srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": signed["bucket_id"], "key": signed["key"] } })).await);
+        assert_eq!((inst["action"].as_str(), inst["record"]["risk_level"].as_str(), inst["record"]["security_level"].as_str(), inst["record"]["signer_did"].as_str()),
+                   (Some("installed"), Some("low"), Some("self_signed"), Some("did:agent:paper")), "{inst}");
+        assert_eq!((inst["record"]["approved_by"].as_str(), inst["record"]["acting_agent"].as_str(), inst["record"]["source"]["kind"].as_str()),
+                   (Some("alice"), Some("did:agent:paper"), Some("cli")), "{inst}");
+        let listed = srv.rpc("ext.list_library", json!({})).await;
+        assert_eq!((listed["packages"][0]["approved_by"].as_str(), listed["packages"][0]["acting_agent"].as_str()), (Some("alice"), Some("did:agent:paper")), "{listed}");
+        ok(srv.call_as("tok-paper", "ext.uninstall", json!({ "pkg_id": clock })).await);
+        // signed by an Agent that is not this Zone's: a stranger, counted as from outside too
+        let (stranger_pem, _) = name_lib::generate_ed25519_key_pair();
+        let foreign = srv.nfs.put("alice", "exports", "aiws/clock-foreign.pikg", signed_html_pikg("1.0.0", "did:agent:elsewhere", &stranger_pem)).await;
+        let r = srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": foreign["bucket_id"], "key": foreign["key"] } })).await;
+        refused(&r, "password_required");
+        assert_eq!(r["result"]["error"]["data"]["security_level"], "stranger", "{r}");
+
+        // the App Installer (alice confirmed with her password) records the Agent it acted for; an entry recorded high
+        // is alice's to remove
+        let cp = ok(srv.call_as("tok-cp", "ext.install", json!({ "pikg": { "obj_id": bound["obj_id"] }, "mode": "installer", "owner": "alice", "approved_by": "alice",
+                                                                 "acting_agent": "did:agent:paper", "source": { "kind": "link" } })).await);
+        assert_eq!((cp["record"]["risk_level"].as_str(), cp["record"]["acting_agent"].as_str(), cp["record"]["approved_by"].as_str()), (Some("high"), Some("did:agent:paper"), Some("alice")), "{cp}");
+        let r = srv.call_as("tok-paper", "ext.uninstall", json!({ "pkg_id": clock })).await;
+        refused(&r, "password_required");
+        assert_eq!(r["result"]["error"]["data"]["risk_level"], "high", "{r}");
+        ok(srv.call_as("tok-alice", "ext.uninstall", json!({ "pkg_id": clock })).await);
+
+        // bob is no administrator: the App Installer put a package into his library; his Agent does not remove it, he does
+        ok(srv.call_as("tok-cp", "ext.install", json!({ "pikg": { "obj_id": bound["obj_id"] }, "mode": "installer", "owner": "bob", "approved_by": "alice" })).await);
+        refused(&srv.call_as("tok-bobs", "ext.uninstall", json!({ "pkg_id": clock })).await, "admin_required");
+        ok(srv.call_as("tok-bob", "ext.uninstall", json!({ "pkg_id": clock })).await);
     })
 }
 
@@ -1139,10 +1256,9 @@ fn the_shared_aiws_vectors_install() {
     run_test(|| async move {
         let srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../test/app_installer_test/pikg_samples/vectors");
-        // (`aiws-templates.pikg` is a valid container whose template snapshot names no real content root: the library
-        // refuses its bundle, as it should. A chunk the store holds already is skipped, not read from the package: the
-        // bad-chunk vector goes first)
-        for (file, accept) in [("reject-dir-chunk-hash.pikg", false), ("reject-dir-missing-chunk.pikg", false), ("aiws-controls.pikg", true), ("aiws-dir.pikg", true), ("aiws-templates.pikg", false)] {
+        // (`aiws-templates.pikg` is the paper package's season template alone, a canvas template. A chunk the store holds
+        // already is skipped, not read from the package: the bad-chunk vector goes first)
+        for (file, accept) in [("reject-dir-chunk-hash.pikg", false), ("reject-dir-missing-chunk.pikg", false), ("aiws-controls.pikg", true), ("aiws-dir.pikg", true), ("aiws-templates.pikg", true)] {
             let bytes = std::fs::read(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             let put = srv.nfs.put("alice", "exports", file, bytes).await;
             let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": put["obj_id"] } })).await;

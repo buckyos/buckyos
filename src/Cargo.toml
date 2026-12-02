@@ -118,6 +118,7 @@ time = { version = "0.3.45", features = ["formatting"] }
 
 # Configuration and parsing
 toml = "1.1.2"
+toml_edit = "0.25.21"
 clap = "4.5.54"
 
 # Crypto and security

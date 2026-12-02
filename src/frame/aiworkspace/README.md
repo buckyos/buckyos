@@ -700,10 +700,10 @@ data. `ws.import` keeps ids and does not use it.
 | --- | --- | --- |
 | `ext.build` | `structure` on the folder (a new definition), `update` on the definition and its directory | `workspace_id`, `files: [{ name, obj_id } \| { name, base64 }]`, `folder_id?`, `expect?: { def_rev, dir_rev }`, `force?`, `provenance?`, `dry_run?`, `idempotency_key?` → `ok`, `status: accepted`, `commit_id`, `seq`, `def_entity_id`, `dir_entity_id`, `ident`, `version`, `def_rev`, `dir_rev`, `build`, `diagnostics` (warnings) — or `unchanged: true` (same input digest as the current build, nothing committed) |
 | `ext.export` | `export` on each definition (`purpose: "pull"`: `read`) | `workspace_id`, `entity_ids[]` (definitions, or Cells / composite containers whose `def_ref` names one; deduplicated), `purpose?: package \| pull` → `manifest` (the AIWS manifest), `controls: [{ entity_id, ident, kind, version, def_rev, dir_rev, digest, dir, deps, built_at, files: [{ name, obj_id?, size, text? }] }]`, `files: [{ path, obj_id?, size, text? }]`. A package follows `def_dep`: what the chosen controls build on is added once (it needs `export` too); a pull names the chosen ones only |
-| `ext.install` | a package file: the control panel installing for `owner` (`mode: installer`; a service caller is known by its session's `appid`), or an administrator's own `buckyos` session into its own library (`mode: dev`); a Workspace's own controls (`from`): the caller's own library — an Agent's owner's, not a read-only Agent | `pikg: { bucket_id, key }` (a `.pikg` the CLI bound into its own `user/aiworkspace/<user>/exports`, consumed once installed) or `pikg: { obj_id }` (a `.pikg` FileObject the caller may read, judged at the NDM gateway; the Installer passes its staged object), `mode`, `owner?`, `approved_by?`, `source?: { kind, referrer?, curator?, note? }` (installer); or `from: { workspace_id, entity_ids[] }` + `package: { name, version, title? }` (export straight into the library) → `pkg_id`, `version`, `action: installed \| satisfied \| upgraded`, `previous_version?`, `origin`, `record?` (rule 3), `controls`, `templates` |
+| `ext.install` | a package file (rule A): the control panel installing for `owner` (`mode: installer`; a service caller is known by its session's `appid`), or into the caller's own library (`mode: dev`) by an administrator's own `buckyos` session or a read-write Agent of an administrator (its owner's library; not `high` risk); a Workspace's own controls (`from`): the caller's own library — an Agent's owner's, not a read-only Agent | `pikg: { bucket_id, key }` (a `.pikg` the CLI bound into its own `user/aiworkspace/<user>/exports`, consumed once installed) or `pikg: { obj_id }` (a `.pikg` FileObject the caller may read, judged at the NDM gateway; the Installer passes its staged object), `mode`, `owner?`, `approved_by?`, `acting_agent?` (installer), `source?: { kind, referrer?, curator?, note? }` (installer; `dev`: what the caller says of the file, default `cli`, not `system`); or `from: { workspace_id, entity_ids[] }` + `package: { name, version, title? }` (export straight into the library) → `pkg_id`, `version`, `action: installed \| satisfied \| upgraded`, `previous_version?`, `origin`, `record?` (rule 3), `controls`, `templates` |
 | `ext.list_library` | any account: its own library (an Agent: its owner's) | → `owner` (whose library it is), `packages: [{ pkg_id, version, title, author, origin, installed_at, app_doc_object_id, pikg_digest, security_level, risk_level, signer_did, approved_by, source, controls: [{ ident, name, kind, version, digest, title, description, catalog, dir, deps, migrations }] }]` |
 | `ext.library_entry` | its own library; the control panel: anyone's (`owner`) | `pkg_id`, `owner?` → `owner`, `installed: { version, origin, app_doc_object_id, digest, record } \| null` |
-| `ext.uninstall` | its own library (an Agent: its owner's, not a read-only Agent) | `pkg_id` → `removed` (Workspaces keep what they imported, D4) |
+| `ext.uninstall` | its own library (an Agent: its owner's, not a read-only Agent; a package file's entry only when the owner is an administrator and the risk recorded at install is not `high`, an entry without a record counting as `high`) | `pkg_id` → `removed` (Workspaces keep what they imported, D4) |
 | `ext.library_bundle` | its own library (an Agent: its owner's) | `pkg_id`, `idents?` → `manifest`, `controls: [{ ident, …, files: [{ name, size, obj_id, base64 }] }]` (the bytes, so a client can build them into a Workspace of another Zone) |
 | `ext.import` | as `ext.build` | `workspace_id`, `folder_id?`, `items: [{ pkg_id, ident }]` → one Commit for all items and what they build on (`status`, `commit_id`, `controls: [{ ident, def_entity_id, action: created \| satisfied }]`, dependencies first) |
 | `ext.pack` | an account (`export` on each definition, through `ext.export`); the package goes into its own `exports` bucket | `workspace_id`, `entity_ids[]` (definitions or instances; what they build on comes along), `package: { name, version?, title? }` (`name` `[a-z0-9-]`, ≤ 63; `version` default `0.1.0`) → `bucket_id`, `key` (`<name>-<version>.pikg`), `obj_id`, `size`, `digest` (`sha256:` of the file), `app_doc_object_id`, `app_did`, `pkg_id`, `version`, `payload_digest`, `tar_digest`, `download` (`{ bucket_id, key, version, obj_id, token }`, as `doc.export`) |
@@ -796,13 +796,21 @@ already skipped. `library.rs` `read_pikg` reads a package through the system rea
 structure, limits, `APPDOC.jwt` signature, payload digests) and keeps only the bundle checks; a package is at most
 256 MiB, its payload unpacked at most 256 MiB in 4096 files.
 
-Only a Zone administrator installs a package file (PIKG §3.7): through the system installer dialog or `buckyos app
-install x.pikg` (control panel → `ext.install` with `mode: installer`, `owner`, `approved_by`, `source`), or from the
-administrator's own command line (`ext.install` with `mode: dev`, accepted only from a `buckyos` session —
-`app:buckycli@<user>` — of an administrator, into the caller's own library). An Agent never installs one. It creates no
+Who installs a package file follows rule A (PIKG round 2, every landing side): through the system installer dialog or
+`buckyos app install x.pikg` (control panel → `ext.install` with `mode: installer`, `owner`, `approved_by`,
+`acting_agent?`, `source`; the control panel applied the rule), or straight into the caller's own library with
+`mode: dev` — from the own command line of a Zone administrator (a `buckyos` session, `app:buckycli@<user>`, counts as
+confirmed with the password), or by a read-write Agent of an administrator for its owner when the package is not `high`
+risk (`approved_by` the owner, `acting_agent` the Agent's DID; `source` is what the Agent says of the file, default
+`cli`, so a package it got from a message or a link is assessed as one). A `high` one is refused with
+`[install:password_required] …` (data: `owner`, `pkg_id`, `risk_level`, `security_level`) and the owner installs it. A
+read-only Agent (`[install:session_not_allowed]`), the Agent of a user who is not an administrator
+(`[install:admin_required]`) and any other session install none. `ext.uninstall` of a package file's entry by an Agent
+follows the same rule with the risk level recorded at install (no record counts as `high`); people remove entries of
+their own library, and anyone who may change a library removes entries saved from a Workspace. Installing creates no
 AppSpec and starts nothing; the library records it with what every landing side records (rule 3: AppId, version,
 `app_doc_object_id`, `pikg_digest`, security and risk level from `buckyos_api::pikg_trust::assess`, signer, who
-approved it and when, the source) and answers `ext.list_library` with it (`origin`: `pikg`). Versions are semantic
+approved it and when, the acting Agent, the source) and answers `ext.list_library` with it (`origin`: `pikg`). Versions are semantic
 (rule 4, `decide_version`): the same version with the same content (the AppDoc object id) is `satisfied`, with other
 content refused, a lower version refused (`LIBRARY_PACKAGE_INVALID`, `data.version_rejection`), a higher one
 `upgraded` (it replaces the old one; Workspaces keep their copies). `ext.library_entry { pkg_id, owner? }` answers what
@@ -827,10 +835,12 @@ folder when one exists there — its files go inline — or a Zone path, e.g. `/
 `.aiws-build.json` there keeps the base; `--watch` follows a Zone folder; sub-folders are part of the source; past 4 MiB
 inline the largest files go to your `exports` bucket and are sent by reference), `pull <def> --workspace <ws> --out <dir>
 [--local]`, `ext-export <def,…> --workspace <ws> --out <local dir> [--name <pkg>] [--version <v>] [--owner <did>]
-[--pikg] [--install] [--migrations <file>]` (writes `<out>/aiws/`, then `pikg init/build/pack` in `<out>`; `--install`,
-an administrator's, binds the `.pikg` into the `user/aiworkspace/<owner>/exports` bucket of the library's `owner` and calls
-`ext.install`), `library list | install <file.pikg> | remove <pkg_id>` (`list` shows each package's record and each
-control's `deps`; an Agent's library is its owner's; `install` is an administrator's), `ext-import <pkg_id>#<ident>,… --workspace <ws> [--folder <id>]` (what
+[--pikg] [--install] [--migrations <file>]` (writes `<out>/aiws/`, then `pikg init/build/pack` in `<out>`; `--install`
+saves the exported controls straight into the library, `ext.install { from }`), `library list | install <file.pikg>
+[--source <kind>] [--referrer <did>] | remove <pkg_id>` (`list` shows each package's record and each control's `deps`;
+an Agent's library is its owner's; `install` binds the `.pikg` into the `user/aiworkspace/<owner>/exports` bucket of
+the library's `owner` and calls `ext.install`, rule A above, and answers `PASSWORD_REQUIRED` with what to hand to the
+owner), `ext-import <pkg_id>#<ident>,… --workspace <ws> [--folder <id>]` (what
 the items build on comes along); `pikg init --kind aiws-controls [--composite]` writes a package skeleton with one
 declarative (or composite) control, and `pikg build` / `pack` / `info` check an `aiws` bundle as the library does. The
 drivers are buckyos-websdk `src/aiws_ext.ts` (shared with the Desktop: `checkComponent`, `checkComposition`,
@@ -2114,9 +2124,9 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `control.export` | experimental | may enter; `read` on each entity |
 | `ext.build` | experimental | each operation's capability on its target (`schemas/operations.json`) |
 | `ext.export` | experimental | may enter; `read` on each entity |
-| `ext.install` | experimental | a package file: the App Installer (control panel, into anyone's library) or an administrator's command line (its own); a Workspace's own controls: into the caller's own library, an Agent's owner's (R16) |
+| `ext.install` | experimental | a package file: the App Installer (control panel, into anyone's library), an administrator's command line (its own), or a read-write Agent of an administrator (its owner's; not `high` risk); a Workspace's own controls: into the caller's own library, an Agent's owner's (R16) |
 | `ext.list_library` | experimental | may own (unrestricted account or service) |
-| `ext.uninstall` | experimental | may own (unrestricted account or service) |
+| `ext.uninstall` | experimental | may own (unrestricted account or service); not a read-only Agent; a package file's entry by an Agent: its owner is an administrator and the recorded risk is not `high` |
 | `ext.library_entry` | experimental | the caller's own library; the control panel reads anyone's |
 | `ext.library_bundle` | experimental | may own (unrestricted account or service) |
 | `ext.import` | experimental | may own (unrestricted account or service); each operation's capability on its target (`schemas/operations.json`) |

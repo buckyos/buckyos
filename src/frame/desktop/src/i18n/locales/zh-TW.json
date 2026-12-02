@@ -5976,8 +5976,6 @@
   "share.dialog.noExpiry": "不自動到期",
   "share.dialog.openPublic": "公開地址",
   "share.dialog.password": "密碼",
-  "share.dialog.pikg.body": "這是一個應用包。用 App Service 安裝後即可在你的 BuckyOS 上執行。",
-  "share.dialog.pikg.open": "開啟 App Service",
   "share.dialog.preparing": "正在準備快照…",
   "share.dialog.progress": "{{done}} / {{total}}",
   "share.dialog.redo": "改為分享當前版本",

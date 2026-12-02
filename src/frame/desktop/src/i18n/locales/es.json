@@ -6001,8 +6001,6 @@
   "share.dialog.noExpiry": "Sin caducidad",
   "share.dialog.openPublic": "Dirección pública",
   "share.dialog.password": "Contraseña",
-  "share.dialog.pikg.body": "Este es un paquete de aplicación. Instale con App Service para ejecutarlo en su BuckyOS.",
-  "share.dialog.pikg.open": "Abrir servicio de aplicaciones",
   "share.dialog.preparing": "Preparación de una instantánea...",
   "share.dialog.progress": "{{done}} de {{total}}",
   "share.dialog.redo": "Compartir la versión actual en lugar de otra",

@@ -1,7 +1,7 @@
 ---
 name: buckyos_dev_release
 description: Shared BuckyOS develop-and-release loop — where to work, system build vs App build, PIKG build/pack/info, test install (first install, local new version, catalog upgrade) with versions/digests/task evidence, what App publish really does, and how system/SDK/image releases are made.
-requires: buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos with the host Tool mounted; host: $BUCKYOS_ROOT/bin/buckyos); installs need an identity the control-panel accepts; system builds, Docker images and releases need the host repo and the owner
+requires: buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos with the host Tool mounted; host: $BUCKYOS_ROOT/bin/buckyos); installs need a Zone administrator (their command line or the installer dialog) or a read-write Agent of one, which installs for its owner what is not high risk; system builds, Docker images and releases need the host repo and the owner
 baseline: extended
 commands: git, uv, node, npm, npx, deno, python3
 ---
@@ -15,11 +15,11 @@ buckyos pikg build ./dapp_meta && buckyos pikg pack ./dapp_dist
 buckyos pikg info ./dapp_dist/<app>-<ver>.pikg
 ```
 
-Use a one-label owner DID. Set the init kind/source for your package; templates have a separate layout (`opendan_agent_dev`). Record the version, `pikg_digest`, `app_doc_object_id` and subpackage IDs from package metadata. A valid object graph alone proves neither signature nor publication.
+Use a one-label owner DID. Set the init kind/source for your package; templates have a separate layout (`opendan_agent_dev`). Record the version, `pikg_digest`, `app_doc_object_id` and subpackage IDs from package metadata. A valid object graph alone proves neither signature nor publication. A package others will install can be signed with `buckyos pikg sign <file.pikg>` (the selected identity's key writes `APPDOC.jwt`; the AppDoc object ID stays, `pikg_digest` changes); the installer then shows the verified signer and its security level. A signature is `trusted` in a Zone only when that Zone's publisher trust table lists your DID with the signing key and trust above 0 for the domain `pikg` (or `*`): its administrator adds you in Settings → Network & Security → Configuration subscription (`config_feed.publishers.set`); otherwise it is self-, friend- or stranger-signed there.
 
 ## Pick the install path
 
-Only a Zone administrator installs, upgrades, removes or publishes packages. The install policy follows the package's security level (unsigned and self-signed packages install as local development); the preflight prints `security_level`, `risk_level`, `risk_items`, `high_risk_params` (`start_param`/`container_param`, used verbatim) and `blockers`.
+Installing, upgrading, rolling back, reconfiguring, removing and publishing a package is a Zone administrator's, from their own command line or the system installer dialog (opening the `.pikg` in Files or from a message) — or a read-write Agent's of an administrator, acting for its owner without a password, when the package's `risk_level` is not `high` (the preflight's `actor` says `{kind: "agent", needs_password}`; the record names the owner in `approved_by` and you in `acting_agent`). A high-risk package, and `app uninstall --data delete`, fail with `PASSWORD_REQUIRED` (`[install:password_required]`, exit 4) and change nothing: do not retry; attach the PIKG to your report (`report.artifacts`) and give the owner the commands below to run with their password. A read-only Agent cannot install (`[install:session_not_allowed]`); its owner or another of the owner's Agents does it. The install policy follows the package's security level (only a trusted signature installs as `NORMAL`; self-signed, friend-signed, stranger-signed and unsigned packages install as local development); the preflight prints `security_level`, `risk_level`, `risk_items`, `high_risk_params` (`start_param`/`container_param`, used verbatim) and `blockers`.
 
 1. **First install, unsigned local package.** Save then use the same plan:
 

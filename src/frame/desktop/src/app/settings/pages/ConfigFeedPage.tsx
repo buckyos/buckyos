@@ -19,7 +19,7 @@ import {
 import { useI18n } from '../../../i18n/provider'
 import { PublisherDialog } from '../components/config-feed/PublisherDialog'
 import { SourceDialog } from '../components/config-feed/SourceDialog'
-import { ANY_DOMAIN, intervalText, notTrusted, saveErrorText, trustSummary, type Translate } from '../components/config-feed/model'
+import { ANY_DOMAIN, PIKG_DOMAIN, intervalText, notTrusted, saveErrorText, trustFor, trustSummary, type Translate } from '../components/config-feed/model'
 import { ListCard, Section, SectionNote, StatusBadge } from '../components/shared/Section'
 import { useViewerIsAdmin } from '../hooks/use-viewer-is-admin'
 
@@ -100,7 +100,7 @@ function PublishersSection({ view, onStore }: {
   return (
     <Section
       title={t('settings.configFeed.publishers', 'Publishers')}
-      description={t('settings.configFeed.publishersHint', 'Like trusted certificate authorities: a publisher’s releases are used only while its trust is 0 or higher. Higher trust overrides lower; with equal trust the newer release wins.')}
+      description={`${t('settings.configFeed.publishersHint', 'Like trusted certificate authorities: a publisher’s releases are used only while its trust is 0 or higher. Higher trust overrides lower; with equal trust the newer release wins.')} ${t('settings.configFeed.packagesHint', 'The same table decides whose package signatures are trusted: the domain pikg.')}`}
       testId="config-feed-publishers"
       actions={(
         <Button size="small" variant="outlined" startIcon={<Plus size={14} />} onClick={() => open(null)} data-testid="config-feed-publisher-add">
@@ -120,6 +120,9 @@ function PublishersSection({ view, onStore }: {
               <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <OriginBadge origin={publisher.origin} isDefault={publisher.is_default} t={t} />
                 {notTrusted(publisher.trust) && <StatusBadge status="fail" label={t('settings.configFeed.notTrusted', 'Not trusted')} />}
+                {trustFor(publisher.trust, PIKG_DOMAIN) > 0 && publisher.keys.length > 0 && (
+                  <StatusBadge status="pass" label={t('settings.configFeed.packagesTrusted', 'Trusted package signer')} />
+                )}
               </div>
               <p className="mt-1 text-sm" style={{ color: 'var(--cp-muted)' }}>{trustSummary(t, publisher.trust)}</p>
               <p className="text-sm" style={{ color: publisher.keys.length ? 'var(--cp-muted)' : 'var(--cp-warning)' }}>

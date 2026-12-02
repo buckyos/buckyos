@@ -33,8 +33,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use buckyos_api::{
-    load_agent_permission_mode, validate_verify_hub_token_claims, AgentPermissionMode,
+    load_agent_permission_mode, validate_verify_hub_token_claims, AgentId, AgentPermissionMode,
     AppInstanceId, AuthTarget, TokenPrincipalKind, TokenUse, AIWORKSPACE_SERVICE_NAME,
+    CONTROL_PANEL_SERVICE_NAME,
 };
 use buckyos_http_server::{serve_http_by_rpc_handler, HttpServer, ServerError, ServerResult, StreamInfo};
 use bytes::Bytes;
@@ -51,7 +52,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::browser::BrowserModule;
-use crate::home::Home;
+use crate::home::{Home, SkillCaller};
+use crate::skill_packages::{ActingAgent, PikgRef};
 use crate::ui::UiModule;
 
 pub const SERVICE_PATH: &str = "/kapi/opendan";
@@ -148,6 +150,31 @@ pub struct WorkStarter {
     pub driver: String,
 }
 
+/// A caller [`Access::verify`] admitted: `who` as the service names it (`did:bns:<user>`, `app:<app>@<user>`, a
+/// zone service), and the owner's Agent behind an App identity when an Agent calls.
+pub(crate) struct Caller {
+    pub who: String,
+    pub agent: Option<CallingAgent>,
+}
+
+/// An Agent of the owner calling with its runtime's own App identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CallingAgent {
+    /// The Agent's DID (the runtime's AppId is its AgentId), else the runtime's AppInstanceId.
+    pub did: String,
+    /// `None`: its permission record cannot be found (only this Agent's own App identity counts as an Agent then).
+    pub mode: Option<AgentPermissionMode>,
+}
+
+impl CallingAgent {
+    fn of(instance: &AppInstanceId, mode: Option<AgentPermissionMode>) -> Self {
+        let did = AgentId::parse(instance.app_id().as_str())
+            .map(|id| id.agent_did().to_string())
+            .unwrap_or_else(|_| instance.to_string());
+        Self { did, mode }
+    }
+}
+
 fn param<T: serde::de::DeserializeOwned>(params: &Value, name: &str) -> Result<T, OpenDanError> {
     serde_json::from_value(params.get(name).cloned().unwrap_or(Value::Null))
         .map_err(|e| OpenDanError::InvalidArgument(format!("param `{name}`: {e}")))
@@ -161,8 +188,14 @@ impl Access {
     /// screen's handshake and uploads all pass here (the latter two as the
     /// owner-only methods `browser.screen` / `browser.upload`).
     pub(crate) async fn caller(&self, token: Option<&str>, method: &str, ip_from: IpAddr) -> Result<String, RPCErrors> {
+        self.verify(token, method, ip_from).await.map(|c| c.who)
+    }
+
+    /// [`Self::caller`], with the owner's Agent behind an App identity.
+    pub(crate) async fn verify(&self, token: Option<&str>, method: &str, ip_from: IpAddr) -> Result<Caller, RPCErrors> {
+        let person = |who: String| Caller { who, agent: None };
         match self {
-            Access::Open { who } => Ok(who.clone()),
+            Access::Open { who } => Ok(person(who.clone())),
             Access::Zone {
                 owner,
                 app_id,
@@ -170,7 +203,7 @@ impl Access {
                 ..
             } => {
                 if *trust_loopback && token.is_none() && ip_from.is_loopback() {
-                    return Ok(format!("did:bns:{owner}"));
+                    return Ok(person(format!("did:bns:{owner}")));
                 }
                 let token = token.ok_or_else(|| {
                     RPCErrors::NoPermission("a session token is required".to_string())
@@ -179,7 +212,7 @@ impl Access {
                 let token = runtime.verify_trusted_session_token(token).await?;
                 let claims = validate_verify_hub_token_claims(&token, TokenUse::Session)?;
                 if let Some(admitted) = zone_service(claims.principal_kind, &claims.target, method) {
-                    return admitted;
+                    return admitted.map(person);
                 }
                 let user = token
                     .sub
@@ -191,6 +224,7 @@ impl Access {
                     )));
                 }
                 person_only(claims.principal_kind, &user, owner, method)?;
+                let mut agent = None;
                 if claims.principal_kind == TokenPrincipalKind::App {
                     let AuthTarget::App { app_instance_id } = &claims.target else {
                         return Err(RPCErrors::InvalidToken(
@@ -200,39 +234,53 @@ impl Access {
                     let client = runtime.get_system_config_client().await?;
                     let mode = load_agent_permission_mode(client.as_ref(), app_instance_id).await?;
                     authorize_agent_method(mode, app_instance_id, app_id, owner, method)?;
+                    if mode.is_some() || app_instance_id.app_id().as_str() == app_id {
+                        agent = Some(CallingAgent::of(app_instance_id, mode));
+                    }
                 }
-                Ok(match token.appid.as_deref().filter(|a| !a.is_empty()) {
+                let who = match token.appid.as_deref().filter(|a| !a.is_empty()) {
                     Some(app) => format!("app:{app}@{user}"),
                     None => format!("did:bns:{user}"),
-                })
+                };
+                Ok(Caller { who, agent })
             }
         }
     }
 }
 
 impl Access {
-    /// Whether the caller `who` is a Zone administrator: installing a skill package is an administrator's (who is
-    /// also the Agent's owner). The account's settings in the Zone say so, as the Control Panel reads them; the Zone's
-    /// root is one. Outside a Zone there is nobody else.
-    pub(crate) async fn is_admin(&self, who: &str) -> Result<bool, OpenDanError> {
+    /// Whether the Zone user `user` is an administrator: installing a skill package is an administrator's, or their
+    /// Agent's. Asked of the Control Panel (`user.list`, which it answers with its own identity): the runtime of a
+    /// read-only Agent may call it, and may not read `users/<user>/settings` itself. The Zone's root is one. Outside a
+    /// Zone there is nobody else.
+    pub(crate) async fn is_admin(&self, user: &str) -> Result<bool, OpenDanError> {
         let Access::Zone { .. } = self else {
             return Ok(true);
-        };
-        let Some(user) = user_of(who) else {
-            return Ok(false);
         };
         if user == "root" {
             return Ok(true);
         }
         let unknown = |e: String| OpenDanError::Other(format!("cannot tell whether {user} is a Zone administrator: {e}"));
         let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| unknown(e.to_string()))?;
-        let client = runtime.get_system_config_client().await.map_err(|e| unknown(e.to_string()))?;
-        let key = format!("users/{user}/settings");
-        client.invalidate_cache(&key).await;
-        let value = client.get(&key).await.map_err(|e| unknown(e.to_string()))?;
-        let settings: buckyos_api::UserSettings = serde_json::from_str(&value.value).map_err(|e| unknown(e.to_string()))?;
-        Ok(settings.is_active() && settings.user_type.is_privileged())
+        let client = runtime.get_zone_service_krpc_client(CONTROL_PANEL_SERVICE_NAME).await.map_err(|e| unknown(e.to_string()))?;
+        let listed = client.call("user.list", json!({})).await.map_err(|e| unknown(e.to_string()))?;
+        Ok(listed_admin(&listed, user))
     }
+}
+
+/// Whether `user` is an active Zone administrator in an answer of the Control Panel's `user.list`.
+fn listed_admin(listed: &Value, user: &str) -> bool {
+    listed["users"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| serde_json::from_value::<buckyos_api::UserInfo>(u.clone()).ok())
+        .any(|u| {
+            u.user_id == user
+                && matches!(u.state, buckyos_api::UserState::Active)
+                && u.user_type.can_login()
+                && u.user_type.is_privileged()
+        })
 }
 
 /// The Zone user of a caller as [`Access::caller`] names it (`did:bns:<user>`, `app:<app>@<user>`).
@@ -243,6 +291,19 @@ pub(crate) fn user_of(who: &str) -> Option<&str> {
 impl StateService {
     pub(crate) async fn caller(&self, token: Option<&str>, method: &str, ip_from: IpAddr) -> Result<String, RPCErrors> {
         self.access.caller(token, method, ip_from).await
+    }
+
+    /// Who installs or removes skills, with whether the user behind the call is a Zone administrator when that
+    /// matters: a skill PIKG is read for an administrator only, and an Agent acts only for an administrator (rule A).
+    async fn skill_caller<'a>(&self, caller: &'a Caller, method: &str, params: &Value) -> Result<SkillCaller<'a>, OpenDanError> {
+        let user = user_of(&caller.who);
+        let agent = caller.agent.as_ref().map(|a| ActingAgent { did: a.did.clone(), read_only: a.mode != Some(AgentPermissionMode::ReadWrite) });
+        let package = method != "skills.remove" && PikgRef::of(params)?.is_some();
+        let admin = match user {
+            Some(user) if package || agent.as_ref().is_some_and(|a| !a.read_only) => self.access.is_admin(user).await?,
+            _ => false,
+        };
+        Ok(SkillCaller { who: &caller.who, user, admin, agent })
     }
 
     async fn read_session(&self, params: &Value) -> Result<Value, OpenDanError> {
@@ -401,7 +462,8 @@ impl StateService {
         }
     }
 
-    async fn call(&self, who: &str, method: &str, params: &Value) -> Result<Value, OpenDanError> {
+    async fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value, OpenDanError> {
+        let who = caller.who.as_str();
         if let Some(result) = serve_call(self.agent.as_ref(), who, method, params).await {
             if method == "sessions.post_input" && result.is_ok() {
                 if let Ok(sid) = param::<String>(params, "sid") {
@@ -525,19 +587,14 @@ impl StateService {
             "memory.forget" => self.home.memory_forget(self.agent.as_ref(), params, who).await,
             "deliveries.recent" => self.home.deliveries_recent(self.agent.as_ref(), params).await,
             "skills.status" => self.home.skills_status(self.agent.as_ref(), params).await,
-            "skills.install_plan" | "skills.install" => {
-                let admin = match crate::skill_packages::PikgRef::of(params)? {
-                    Some(_) => self.access.is_admin(who).await?,
-                    None => false,
-                };
-                let caller = crate::home::SkillCaller { who, user: user_of(who), admin };
-                if method == "skills.install" {
-                    self.home.skills_install(self.agent.as_ref(), params, &caller).await
-                } else {
-                    self.home.skills_install_plan(self.agent.as_ref(), params, &caller).await
+            "skills.install_plan" | "skills.install" | "skills.remove" => {
+                let caller = self.skill_caller(caller, method, params).await?;
+                match method {
+                    "skills.install" => self.home.skills_install(self.agent.as_ref(), params, &caller).await,
+                    "skills.install_plan" => self.home.skills_install_plan(self.agent.as_ref(), params, &caller).await,
+                    _ => self.home.skills_remove(self.agent.as_ref(), params, &caller).await,
                 }
             }
-            "skills.remove" => self.home.skills_remove(self.agent.as_ref(), params, who).await,
             "skills.import" => self.import_skills(who, params).await,
             "skills.state" | "skills.ui_get" | "skills.ui_set" | "skills.set_enabled" | "skills.drafts" | "skills.draft_file"
             | "skills.draft_discard" | "skills.self_improve_set" => {
@@ -648,9 +705,20 @@ fn authorize_agent_method(
     target_owner: &str,
     method: &str,
 ) -> Result<(), RPCErrors> {
-    // What an Agent may do is the owner's to widen: no Agent — this one included, whatever its permission mode —
-    // installs, removes or switches skills.
-    if is_owner_only(method) && (mode.is_some() || caller.app_id().as_str() == target_app_id) {
+    let agent = mode.is_some() || caller.app_id().as_str() == target_app_id;
+    // Rule A: a read-write Agent of the owner installs and removes skill packages for the owner, on itself or on
+    // another of the owner's Agents (the service then checks the package and its risk level); a read-only Agent never.
+    if is_package_method(method) && agent {
+        if mode == Some(AgentPermissionMode::ReadWrite) && caller.owner_user_id() == target_owner {
+            return Ok(());
+        }
+        return Err(RPCErrors::NoPermission(format!(
+            "[install:session_not_allowed] {method}: only a read-write Agent of the owner installs or removes skill packages; a read-only Agent asks its owner or one of the owner's read-write Agents"
+        )));
+    }
+    // What else changes which skills an Agent has is the owner's: no Agent — this one included, whatever its
+    // permission mode — switches skills, sets the UI manuals, imports a text or discards a draft.
+    if is_owner_only(method) && agent {
         return Err(RPCErrors::NoPermission(if method.starts_with("memory.") {
             format!("{method} is the owner's: an Agent does not delete what an Agent remembers (the Memory page, as the owner)")
         } else if method.starts_with("browser.") {
@@ -682,15 +750,20 @@ fn authorize_agent_method(
     )))
 }
 
-/// Methods only the owner calls (never an Agent's own App identity): which skills the Agent has, deleting what the
-/// Agent remembers (cognitions change only through consolidation; an Agent does not delete them on the owner's behalf),
-/// and the user's side of the Agent's browser (`browser.screen` is the screen's handshake, not a kRPC method).
+/// Installing and removing skills: the owner's, and for a skill package also a read-write Agent's of the owner (rule
+/// A; the Agent service decides by the package).
+fn is_package_method(method: &str) -> bool {
+    matches!(method, "skills.install" | "skills.remove")
+}
+
+/// Methods only the owner calls (never an Agent's own App identity): which skills the Agent has (but a skill package,
+/// [`is_package_method`]), deleting what the Agent remembers (cognitions change only through consolidation; an Agent
+/// does not delete them on the owner's behalf), and the user's side of the Agent's browser (`browser.screen` is the
+/// screen's handshake, not a kRPC method).
 fn is_owner_only(method: &str) -> bool {
     matches!(
         method,
-        "skills.install"
-            | "skills.remove"
-            | "skills.set_enabled"
+        "skills.set_enabled"
             | "skills.ui_set"
             | "skills.import"
             | "skills.draft_discard"
@@ -875,14 +948,15 @@ impl RPCHandler for StateService {
         if let Some(token) = req.token.as_deref().filter(|t| is_session_token(t)) {
             return self.session_call(&req, token).await;
         }
-        let who = self.caller(req.token.as_deref(), &req.method, ip_from).await?;
+        let caller = self.access.verify(req.token.as_deref(), &req.method, ip_from).await?;
+        let who = caller.who.as_str();
         if (is_write(&req.method) || is_operation(&req.method)) && req.method != "browser.renew" {
             log::info!("service: {} by {who}", req.method);
         }
         if req.method.starts_with("browser.") {
             let bound = self.browser.default_session();
             // The browser's errors carry a `code` beside the facade's `kind`.
-            return match crate::browser::rpc::call(&self.browser, &who, req.token.as_deref(), &req.method, &req.params).await {
+            return match crate::browser::rpc::call(&self.browser, who, req.token.as_deref(), &req.method, &req.params).await {
                 Ok(v) => {
                     // A conversation that became the browser conversation takes the browser's manual.
                     let now = self.browser.default_session().filter(|now| req.method == "browser.bind_default" && Some(now) != bound.as_ref());
@@ -894,7 +968,7 @@ impl RPCHandler for StateService {
                 Err(e) => Err(RPCErrors::ReasonError(e.to_wire())),
             };
         }
-        match self.call(&who, &req.method, &req.params).await {
+        match self.call(&caller, &req.method, &req.params).await {
             Ok(v) => Ok(RPCResponse::new(RPCResult::Success(v), req.seq)),
             Err(e) => {
                 if let OpenDanError::QueueMissing { session_id } = &e {
@@ -1048,10 +1122,52 @@ mod permission_tests {
         assert_eq!(user_of("service:aiworkspace"), None);
     }
 
+    /// The owner on a read-only Agent: its runtime may not read `users/<owner>/settings`, so whether the owner is an
+    /// administrator is the Control Panel's answer to `user.list` (a method a read-only Agent may call).
+    #[test]
+    fn whether_the_owner_is_an_administrator_is_the_control_panels_answer() {
+        let listed = json!({ "total": 4, "users": [
+            { "show_name": "Alice", "user_id": "alice", "state": "active", "user_type": "admin", "is_local": true },
+            { "show_name": "bob", "user_id": "bob", "state": "active", "user_type": "user" },
+            { "show_name": "carol", "user_id": "carol", "state": "suspended:left", "user_type": "admin" },
+            { "show_name": "root", "user_id": "root", "state": "active", "user_type": "root" },
+        ] });
+        assert!(listed_admin(&listed, "alice"));
+        assert!(!listed_admin(&listed, "bob"));
+        assert!(!listed_admin(&listed, "carol"), "a suspended administrator installs nothing");
+        assert!(!listed_admin(&listed, "root"), "root never signs in; the service counts it as one by name");
+        assert!(!listed_admin(&listed, "dave"));
+        assert!(!listed_admin(&json!({}), "alice"));
+    }
+
+    /// Rule A at the door: a read-write Agent of the owner installs and removes skill packages on itself and on the
+    /// owner's other Agents, read-only ones included (the service then decides by the package's risk level); a
+    /// read-only Agent never, on itself or on another.
+    #[test]
+    fn a_read_write_agent_installs_skill_packages_for_its_owner() {
+        for method in ["skills.install", "skills.remove"] {
+            for target in [OWN_APP, OTHER_APP] {
+                assert!(authorize(Some(AgentPermissionMode::ReadWrite), method, target), "{method} on {target}");
+                let refused = {
+                    let caller = format!("{OWN_APP}@alice").parse::<AppInstanceId>().unwrap();
+                    authorize_agent_method(Some(AgentPermissionMode::ReadOnly), &caller, target, "alice", method).unwrap_err()
+                };
+                assert!(refused.to_string().contains("[install:session_not_allowed]"), "{method} on {target}: {refused}");
+            }
+            assert!(!authorize(None, method, OWN_APP), "{method} by the Agent's own App without a permission record");
+            assert!(authorize(None, method, OTHER_APP), "{method} by an App of the owner that is no Agent");
+            let elsewhere = format!("{OWN_APP}@bob").parse::<AppInstanceId>().unwrap();
+            assert!(authorize_agent_method(Some(AgentPermissionMode::ReadWrite), &elsewhere, OTHER_APP, "alice", method).is_err(), "another owner's Agent");
+        }
+        for mode in [Some(AgentPermissionMode::ReadOnly), Some(AgentPermissionMode::ReadWrite), None] {
+            assert!(authorize(mode, "skills.install_plan", OTHER_APP), "anyone admitted reads a plan ({mode:?})");
+        }
+    }
+
     #[test]
     fn no_agent_changes_which_skills_an_agent_has() {
         for method in [
-            "skills.install", "skills.remove", "skills.set_enabled", "skills.ui_set", "skills.import",
+            "skills.set_enabled", "skills.ui_set", "skills.import",
             "skills.draft_discard", "skills.self_improve_set", "memory.forget",
             // The user's side of the browser: an Agent neither takes its browser over nor hands it to itself.
             "browser.take_over", "browser.hand_back", "browser.hand_to_agent", "browser.bind_default", "browser.upload",

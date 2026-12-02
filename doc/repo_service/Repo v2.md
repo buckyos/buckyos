@@ -250,6 +250,7 @@ RepoService 管理的不仅是"我有哪些内容"，而是**每个内容在我�
   4. 若 `paid`：验证 receipt —— 签名有效 + receipt.content_name 与 meta.content_name 匹配
   5. 校验通过后，生成 `download_action: ActionObject`，返回结构化的 `RepoServeResult`
   6. 将 `download_action` 写入本节点 proofs 表
+  - 带会话的调用（Zone 内的节点、服务）：先要求调用者对这个包在 packages 桶里的 key 有 `read`（`obj://bucket/zone/repo-service/_/packages/<key>`；`node` 组由默认 RBAC 规则得到，`ood`、系统服务、管理员本来就有），再在 nfs-server 里把这份内容的对象授权给调用者（`bucket.grant_holdings`，持有者按 nfs-server 认会话的方式命名）：文件本身、它的 chunk list 和全部 chunk，别的都不给。调用者随后经本节点网关的 `/ndm/proxy/v1` 从 nfs-server 逐块读取。这是不持有 Repo 的节点取扩展工具包的路径（node_daemon `ext_tools.rs`）；不带会话的调用只返回结果和证明，同以前一样
 - **输出**：`RepoServeResult { status, content_ref?, download_action?, reject_code?, reject_reason? }`
 - **产生的证明**：download action
 

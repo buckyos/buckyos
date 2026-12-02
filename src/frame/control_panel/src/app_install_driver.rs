@@ -1584,6 +1584,12 @@ impl ProductionInstallDriver {
             InstallSourceIdentity::Catalog { .. } => String::new(),
         };
         let approval = data.state.approval.as_ref();
+        // The risk recorded is the one of the actor who approved it (rule A): an Agent rates a package nobody here signed
+        // as coming from outside.
+        let trust = match approval.and_then(|approval| approval.acting_agent.as_ref()) {
+            Some(_) => trust.map(|trust| trust.for_actor(buckyos_api::PikgActorKind::Agent)),
+            None => trust,
+        };
         let record = PikgInstallRecord {
             app_id: plan.app_instance_id.app_id().to_string(),
             version: plan.app.version.clone(),
@@ -1607,6 +1613,7 @@ impl ProductionInstallDriver {
             approved_at: approval
                 .map(|approval| approval.approved_at)
                 .unwrap_or_else(buckyos_kit::buckyos_get_unix_timestamp),
+            acting_agent: approval.and_then(|approval| approval.acting_agent.clone()),
             source: source.clone(),
             dev_overwrite: decision == Some(PikgVersionDecision::DevOverwrite),
         };

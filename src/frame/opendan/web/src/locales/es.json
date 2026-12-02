@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "descartados",
   "observeStatusBad": "mal",
   "observeStatusProduced": "producidos",
-  "observeStatusRetryPending": "retry_pending"
+  "observeStatusRetryPending": "retry_pending",
+  "skPackageInstall": "Instalar un paquete de habilidades",
+  "skPackageInstallHint": "Un paquete de habilidades (.pikg) se instala con el instalador del sistema: elígelo allí entre tus archivos o desde este dispositivo, revisa su nivel de seguridad, su nivel de riesgo y lo que cambia en este agente, y confirma. Solo un administrador de la Zone instala paquetes, y solo en sus propios agentes.",
+  "skPackageChoose": "Elegir un paquete…",
+  "skPackageInstalled": "{name} {version} instalado",
+  "skPackageNoInstaller": "Desde aquí no se puede abrir el instalador del sistema. Abre el .pikg en la app Archivos o ejecuta: buckyos skill install <file> --agent {agent}"
 }

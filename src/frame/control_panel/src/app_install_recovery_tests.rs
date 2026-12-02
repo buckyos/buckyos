@@ -614,7 +614,7 @@ async fn confirm_and_retry_do_not_resume_a_task_with_pending_cancel() {
         .unwrap();
     let engine = InstallEngine::new(store.clone(), driver.clone());
     assert!(engine
-        .confirm("install-1", "alice", false, "fingerprint")
+        .confirm("install-1", "alice", false, "fingerprint", None)
         .await
         .is_err());
     store.0.lock().unwrap().status = InstallTaskStatus::Paused;

@@ -14,6 +14,7 @@ use libopendan::state::ROLE_SUPPLEMENT_FILE;
 use ndn_lib::ObjId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use toml_edit::{Decor, DocumentMut, Item, Key, TableLike};
 
 pub const SYNC_MANIFEST: &str = ".meta/rootfs_sync.json";
 pub const IDENTITY_FILE: &str = ".meta/identity.json";
@@ -587,8 +588,144 @@ struct TomlMerge {
     kept: Vec<String>,
 }
 
+const MERGE_HEADER: &str = "# The template's agent.toml with this Agent's own values for: ";
+const MERGE_HEADER_BASE: &str = "# The template's text: ";
+
+/// The Agent's text without the header an earlier merge put on top of it.
+fn without_header(text: &str) -> &str {
+    let mut rest = text;
+    for line in [MERGE_HEADER, MERGE_HEADER_BASE] {
+        if rest.starts_with(line) {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r);
+        }
+    }
+    rest
+}
+
+fn edit_leaf<'a>(root: &'a dyn TableLike, path: &[String]) -> Option<(&'a Key, &'a Item)> {
+    let (last, parents) = path.split_last()?;
+    let mut at = root;
+    for key in parents {
+        at = at.get(key)?.as_table_like()?;
+    }
+    at.get_key_value(last)
+}
+
+fn decor_text(d: &Decor) -> (Option<&str>, Option<&str>) {
+    (d.prefix().and_then(|r| r.as_str()), d.suffix().and_then(|r| r.as_str()))
+}
+
+fn same_decor(a: &Decor, b: &Decor) -> bool {
+    decor_text(a) == decor_text(b)
+}
+
+/// The comments around a value, or above the first table of an array of tables.
+fn item_decor(item: &Item) -> Option<&Decor> {
+    match item {
+        Item::Value(v) => Some(v.decor()),
+        Item::ArrayOfTables(a) => a.get(0).map(toml_edit::Table::decor),
+        _ => None,
+    }
+}
+
+fn item_decor_mut(item: &mut Item) -> Option<&mut Decor> {
+    match item {
+        Item::Value(v) => Some(v.decor_mut()),
+        Item::ArrayOfTables(a) => a.get_mut(0).map(toml_edit::Table::decor_mut),
+        _ => None,
+    }
+}
+
+/// Tables moved from the Agent's document take their place from where they are put.
+fn unplace(item: &mut Item) {
+    let tables: Vec<&mut toml_edit::Table> = match item {
+        Item::Table(t) => vec![t],
+        Item::ArrayOfTables(a) => a.iter_mut().collect(),
+        _ => return,
+    };
+    for table in tables {
+        table.set_position(None);
+        for (_, child) in table.iter_mut() {
+            unplace(child);
+        }
+    }
+}
+
+fn insert_formatted(at: &mut dyn TableLike, key: &Key, item: Item) {
+    at.insert(key.get(), item);
+    if let Some(mut k) = at.key_mut(key.get()) {
+        *k.leaf_decor_mut() = key.leaf_decor().clone();
+        *k.dotted_decor_mut() = key.dotted_decor().clone();
+    }
+}
+
+/// Puts the Agent's value of `path` into the template's document. Missing tables on the way are the Agent's (without
+/// their other keys); the comments around the key and value stay the template's unless the Agent changed them.
+fn put_edit_leaf(merged: &mut DocumentMut, local: &DocumentMut, base: &DocumentMut, path: &[String]) -> Option<()> {
+    let (last, parents) = path.split_last()?;
+    let mut at: &mut dyn TableLike = merged.as_table_mut();
+    let mut from: &dyn TableLike = local.as_table();
+    for name in parents {
+        let (key, parent) = from.get_key_value(name)?;
+        from = parent.as_table_like()?;
+        if !at.get(name).is_some_and(Item::is_table_like) {
+            let mut fresh = parent.clone();
+            fresh.as_table_like_mut()?.clear();
+            unplace(&mut fresh);
+            insert_formatted(at, key, fresh);
+        }
+        at = at.get_mut(name)?.as_table_like_mut()?;
+    }
+    let (key, item) = from.get_key_value(last)?;
+    let mut value = item.clone();
+    unplace(&mut value);
+    let Some((mut template_key, template_item)) = at.get_key_value_mut(last) else {
+        insert_formatted(at, key, value);
+        return Some(());
+    };
+    let base_leaf = edit_leaf(base.as_table(), path);
+    if !base_leaf.is_some_and(|(base_key, _)| same_decor(base_key.leaf_decor(), key.leaf_decor())) {
+        *template_key.leaf_decor_mut() = key.leaf_decor().clone();
+    }
+    let base_decor = base_leaf.and_then(|(_, i)| item_decor(i));
+    if let (Some(own), Some(template), Some(base)) = (item_decor(item), item_decor(template_item), base_decor) {
+        if same_decor(own, base) && item.is_value() == template_item.is_value() {
+            *item_decor_mut(&mut value).expect("the same kind") = template.clone();
+        }
+    }
+    *template_item = value;
+    Some(())
+}
+
+fn remove_edit_leaf(merged: &mut DocumentMut, path: &[String]) {
+    let (last, parents) = path.split_last().expect("a leaf has a key");
+    let mut at: &mut dyn TableLike = merged.as_table_mut();
+    for key in parents {
+        match at.get_mut(key).and_then(Item::as_table_like_mut) {
+            Some(next) => at = next,
+            None => return,
+        }
+    }
+    at.remove(last);
+}
+
+/// The merge as text: the template's document, its layout and comments included, with the Agent's own keys put in.
+fn render_merge(base: &str, local: &str, template: &str, own: &BTreeSet<Vec<String>>) -> Option<String> {
+    let base: DocumentMut = base.parse().ok()?;
+    let local: DocumentMut = without_header(local).parse().ok()?;
+    let mut merged: DocumentMut = template.parse().ok()?;
+    for path in own {
+        if edit_leaf(local.as_table(), path).is_some() {
+            put_edit_leaf(&mut merged, &local, &base, path)?;
+        } else {
+            remove_edit_leaf(&mut merged, path);
+        }
+    }
+    Some(merged.to_string())
+}
+
 /// Three-way merge by key: keys the Agent changed since `base` keep its values, every other key is the template's.
-/// `None` when one of the texts is not TOML.
+/// The text is the template's with the Agent's keys put in. `None` when one of the texts is not TOML.
 fn merge_toml(base: &str, local: &str, template: &str) -> Option<TomlMerge> {
     let base_t: toml::Table = toml::from_str(base).ok()?;
     let local_t: toml::Table = toml::from_str(local).ok()?;
@@ -609,11 +746,15 @@ fn merge_toml(base: &str, local: &str, template: &str) -> Option<TomlMerge> {
     } else if merged == template_t {
         Some(template.to_string())
     } else {
-        let names = show(own.iter().collect()).join(", ");
-        Some(format!(
-            "# The template's agent.toml with this Agent's own values for: {names}.\n# The template's text: {TOML_BASE}\n{}",
-            toml::to_string(&merged).ok()?
-        ))
+        let names = show(own.iter().collect()).join(", ").replace(char::is_control, " ");
+        let body = match render_merge(base, local, template, &own) {
+            Some(text) if toml::from_str::<toml::Table>(&text).is_ok_and(|t| t == merged) => text,
+            _ => {
+                log::warn!("rootfs: agent.toml merge could not keep the template's layout; written plain");
+                toml::to_string(&merged).ok()?
+            }
+        };
+        Some(format!("{MERGE_HEADER}{names}.\n{MERGE_HEADER_BASE}{TOML_BASE}\n{body}"))
     };
     Some(TomlMerge {
         text,
@@ -887,7 +1028,7 @@ mod tests {
 
         // The agent's own value of one key stays; the template's other changes arrive.
         fs::write(root.join("agent.toml"), v2.replace("language = \"en\"", "language = \"zh\"")).unwrap();
-        let v3 = "[loader]\nidle_unload_secs = 300\nwebui = false\n\n[runtime]\nlanguage = \"fr\"\n\n[loader.goals]\nenabled = false\n";
+        let v3 = "# the template v3\n[loader]\n# seconds before an idle Agent unloads\nidle_unload_secs = 300\nwebui = false\n\n[runtime]\nlanguage = \"fr\"\n\n[loader.goals]\nenabled = false\n";
         fs::write(pkg.join("agent.toml"), v3).unwrap();
         let planned = plan(&root, Packages { agent: &pkg, skills: None }).unwrap();
         assert_eq!(paths(&planned.updated), vec!["agent.toml"]);
@@ -899,6 +1040,8 @@ mod tests {
         assert_eq!(merged["loader"]["idle_unload_secs"].as_integer(), Some(300));
         assert_eq!(merged["loader"]["webui"].as_bool(), Some(false));
         assert_eq!(merged["loader"]["goals"]["enabled"].as_bool(), Some(false));
+        let text = fs::read_to_string(root.join("agent.toml")).unwrap();
+        assert!(text.contains("# the template v3\n[loader]\n# seconds before an idle Agent unloads\nidle_unload_secs = 300\n"), "{text}");
         assert_eq!(fs::read_to_string(root.join(TOML_BASE)).unwrap(), v3);
         // Nothing new: the merged file stays as it is.
         let r = sync_agent(&pkg, &root);
@@ -915,6 +1058,38 @@ mod tests {
         let r = sync_agent(&pkg, &root);
         assert_eq!(paths(&r.kept), vec!["agent.toml"]);
         assert_eq!(fs::read_to_string(root.join("agent.toml")).unwrap(), "not = [toml");
+    }
+
+    #[test]
+    fn the_merged_agent_toml_is_the_templates_text_with_the_agents_keys() {
+        let base = "# Agent settings\n[loader]\n# seconds\nidle_unload_secs = 900\nwebui = true\nold = 1\ndropped = 1\n\n[runtime]\nlanguage = \"en\" # reply language\n\n[[channel]]\nkind = \"msg\"\n";
+        let local = base
+            .replace("# seconds\nidle_unload_secs = 900", "# I unload late\nidle_unload_secs = 3600")
+            .replace("dropped = 1", "dropped = 2 # still mine")
+            .replace("[runtime]\n", "[runtime]\n# my own\nmine = { a = 1, b = 2 }\n")
+            .replace("kind = \"msg\"", "kind = \"msg\"\n\n[[channel]]\nkind = \"web\"");
+        let template = "# Agent settings v2\n[loader]\n# seconds before an idle Agent unloads\nidle_unload_secs = 600\nwebui = false # the web UI\n\n[runtime]\n# the reply language\nlanguage = \"fr\" # reply language\n\n[goals]\nenabled = true\n\n[[channel]]\nkind = \"msg\"\n";
+        let merge = merge_toml(base, &local, template).unwrap();
+        assert_eq!((merge.applied, merge.kept), (
+            vec!["goals.enabled".to_string(), "loader.old".to_string(), "loader.webui".to_string(), "runtime.language".to_string()],
+            vec!["loader.dropped".to_string(), "loader.idle_unload_secs".to_string()],
+        ));
+        let text = merge.text.unwrap();
+        let body = "# Agent settings v2\n[loader]\n# I unload late\nidle_unload_secs = 3600\nwebui = false # the web UI\ndropped = 2 # still mine\n\n[runtime]\n# the reply language\nlanguage = \"fr\" # reply language\n# my own\nmine = { a = 1, b = 2 }\n\n[goals]\nenabled = true\n\n[[channel]]\nkind = \"msg\"\n\n[[channel]]\nkind = \"web\"\n";
+        let header = format!("{MERGE_HEADER}channel, loader.dropped, loader.idle_unload_secs, runtime.mine.a, runtime.mine.b.\n{MERGE_HEADER_BASE}{TOML_BASE}\n");
+        assert_eq!(text, format!("{header}{body}"));
+        assert!(merge_toml(template, &text, template).unwrap().text.is_none(), "already the merge");
+        // The next template: one header, the Agent's comments stay.
+        let next = template.replace("webui = false # the web UI", "# the web UI\nwebui = true");
+        let again = merge_toml(template, &text, &next).unwrap().text.unwrap();
+        let body = body.replace("webui = false # the web UI", "# the web UI\nwebui = true");
+        assert_eq!(again, format!("{header}{body}"));
+        // The Agent put the template's value back: the key follows the template again, comments and all.
+        let reverted = again.replace("# I unload late\nidle_unload_secs = 3600", "idle_unload_secs = 600");
+        let newer = next.replace("# seconds before an idle Agent unloads\nidle_unload_secs = 600", "# seconds (default 300)\nidle_unload_secs = 300");
+        let back = merge_toml(&next, &reverted, &newer).unwrap().text.unwrap();
+        assert!(back.starts_with(&format!("{MERGE_HEADER}channel, loader.dropped, runtime.mine.a, runtime.mine.b.\n{MERGE_HEADER_BASE}")), "{back}");
+        assert!(back.contains("[loader]\n# seconds (default 300)\nidle_unload_secs = 300\n# the web UI\nwebui = true\ndropped = 2 # still mine\n"), "{back}");
     }
 
     #[test]

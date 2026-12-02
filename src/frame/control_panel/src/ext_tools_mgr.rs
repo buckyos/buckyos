@@ -9,19 +9,20 @@
 //! and another publisher's package of the same id takes its place only when the administrator confirms it (rule 4).
 
 use crate::agent_mgr::{list_records, ZoneKv};
-use crate::app_install_frontdoor::require_install_admin;
+use crate::app_install_frontdoor::{higher_risk, recorded_risk, require_package_actor, PackageChange};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{kRPC, RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::ext_tools_install::{ExtToolsPinFile, EXT_TOOLS_PIN_DIR};
 use buckyos_api::pikg::PikgReader;
 use buckyos_api::pikg_trust::{
-    assess_reader, PikgInstallRecord, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord, PikgTrust, PikgVersionDecision, PikgVersionRejection,
+    assess_reader, PikgInstallRecord, PikgRiskLevel, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord, PikgTrust, PikgVersionDecision,
+    PikgVersionRejection,
 };
 use buckyos_api::{
     ext_tools_desired_key, ext_tools_node_status_key, ext_tools_online_request_key, ext_tools_plan_disable, ext_tools_plan_enable,
     ext_tools_platform_of_device, ext_tools_sort_versions, ext_tools_sub_pkg_errors, ext_tools_version_newer, get_buckyos_api_runtime,
     AgentInstallState, AppDoc, AppId, AppType, ExtToolsCatalogEntry, ExtToolsDesired, ExtToolsEnableRequest, ExtToolsManifest,
-    ExtToolsNodeStatus, ExtToolsOnlineRequest, ExtToolsPlan, PikgStagingPurpose, RepoListFilter, EXT_TOOLS_DESIRED_PREFIX,
+    ExtToolsNodeStatus, ExtToolsOnlineRequest, ExtToolsPlan, PikgActorKind, PikgApprover, PikgStagingPurpose, RepoListFilter, EXT_TOOLS_DESIRED_PREFIX,
     EXT_TOOLS_MANIFEST_FILE,
 };
 use name_lib::{DeviceInfo, DID};
@@ -187,14 +188,15 @@ fn seed_entries() -> Vec<ExtToolsCatalogEntry> {
     }
 }
 
-/// The security and risk level of a staged package (§3.13), the signer classified for the administrator importing it.
-async fn trust_of(reader: &PikgReader, source: PikgSourceKind, installer: &str) -> Result<PikgTrust, RPCErrors> {
-    assess_reader(reader, source, installer).await.map_err(reason)
+/// The security and risk level of a staged package (§3.13), the signer classified for the administrator importing it,
+/// the risk for the actor who imports it (an Agent rates a package nobody here signed as coming from outside).
+async fn trust_of(reader: &PikgReader, source: PikgSourceKind, installer: &str, actor: PikgActorKind) -> Result<PikgTrust, RPCErrors> {
+    assess_reader(reader, source, installer, actor).await.map_err(reason)
 }
 
 /// Rule 3 for enabling `entry`: as it was imported (levels, signer, source), approved now by `by`. A package from the seed
 /// came with the system.
-fn approval_record(entry: &ExtToolsCatalogEntry, by: &str, at_secs: u64) -> Option<PikgInstallRecord> {
+fn approval_record(entry: &ExtToolsCatalogEntry, by: &PikgApprover, at_secs: u64) -> Option<PikgInstallRecord> {
     let imported = match (&entry.record, entry.seed) {
         (Some(record), _) => record.clone(),
         (None, true) => PikgInstallRecord {
@@ -211,12 +213,22 @@ fn approval_record(entry: &ExtToolsCatalogEntry, by: &str, at_secs: u64) -> Opti
             signer_did: None,
             approved_by: String::new(),
             approved_at: 0,
+            acting_agent: None,
             source: PikgSourceRecord { kind: PikgSourceKind::System, ..Default::default() },
             dev_overwrite: false,
         },
         (None, false) => return None,
     };
-    Some(PikgInstallRecord { approved_by: by.to_string(), approved_at: at_secs, ..imported })
+    Some(PikgInstallRecord { approved_by: by.approved_by.clone(), approved_at: at_secs, acting_agent: by.acting_agent.clone(), ..imported })
+}
+
+/// Rule A for `set_desired`: the highest risk level among the packages it enables (as imported) and the ones it
+/// disables (as recorded when they were enabled); a package without a record counts as high.
+fn set_desired_risk(plan: &ExtToolsPlan, desired: &BTreeMap<String, ExtToolsDesired>) -> PikgRiskLevel {
+    let by = PikgApprover::default();
+    let enabling = plan.enable.iter().map(|entry| recorded_risk(approval_record(entry, &by, 0).as_ref()));
+    let disabling = plan.disable.iter().map(|id| recorded_risk(desired.get(id).and_then(|d| d.record.as_ref())));
+    enabling.chain(disabling).fold(PikgRiskLevel::Low, higher_risk)
 }
 
 /// The nodes to ask for online item `item` of package `id`: every node that reports having it, or the one named.
@@ -231,7 +243,7 @@ fn online_request_nodes(reports: &BTreeMap<String, ExtToolsNodeStatus>, id: &str
 }
 
 /// The desired record `set_desired` writes for one package of a plan; `None`: what is there already says it.
-fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, decision: Option<PikgVersionDecision>, by: &str, now: u64) -> Option<ExtToolsDesired> {
+fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, decision: Option<PikgVersionDecision>, by: &PikgApprover, now: u64) -> Option<ExtToolsDesired> {
     let unchanged = old.is_some_and(|d| d.enabled && d.app_id == entry.app_id && d.pikg_digest == entry.pikg_digest && d.content_id == entry.content_id);
     if unchanged && decision == Some(PikgVersionDecision::Satisfied) {
         return None;
@@ -251,7 +263,7 @@ fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, deci
         enabled: true,
         platforms: entry.manifest.platforms.clone(),
         requires: entry.manifest.requires.iter().map(|r| r.id.clone()).collect(),
-        by: by.to_string(),
+        by: by.approved_by.clone(),
         at_ms: now,
         previous,
         record: approval_record(entry, by, now / 1000),
@@ -332,10 +344,12 @@ impl ControlPanelServer {
     /// in the middle of that download answers it with the one under way.
     pub(crate) async fn handle_ext_tools_download(&self, req: RPCRequest, principal: Option<&RpcAuthPrincipal>) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        require_install_admin(principal, false)?;
+        require_package_actor(principal, PackageChange::PLAN)?;
         let id = Self::require_param_str(&req, "id")?;
         let item = Self::require_param_str(&req, "item")?;
         let node = Self::param_str(&req, "node");
+        let recorded = self.ext_tools_desired().await?.records.get(&id).and_then(|d| d.record.clone());
+        let actor = require_package_actor(principal, PackageChange::recorded(recorded.as_ref()).without_sudo())?;
         let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
         let mut reports: BTreeMap<String, ExtToolsNodeStatus> = BTreeMap::new();
         for node in client.list("devices").await.map_err(reason)? {
@@ -347,7 +361,7 @@ impl ControlPanelServer {
         }
         let nodes = online_request_nodes(&reports, &id, &item, node.as_deref()).map_err(reason)?;
         let request_ms = now_ms();
-        let request = ExtToolsOnlineRequest { package: id.clone(), request_ms, by: principal.username.clone() };
+        let request = ExtToolsOnlineRequest { package: id.clone(), request_ms, by: actor.owner_user_id.clone() };
         let raw = serde_json::to_string(&request).map_err(reason)?;
         for node in &nodes {
             client.set(&ext_tools_online_request_key(node, &item), &raw).await.map_err(reason)?;
@@ -468,7 +482,7 @@ impl ControlPanelServer {
     /// one transaction, or nothing does; each record keeps rule 3 and the version it replaced.
     pub(crate) async fn handle_ext_tools_set_desired(&self, req: RPCRequest, principal: Option<&RpcAuthPrincipal>) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        require_install_admin(principal, false)?;
+        require_package_actor(principal, PackageChange::PLAN)?;
         let (request, enabled) = Self::ext_tools_request(&req)?;
         let id = request.id.clone();
         let entries = self.ext_tools_enableable().await?;
@@ -485,12 +499,14 @@ impl ControlPanelServer {
         if !plan.errors.is_empty() {
             return Err(reason(plan.errors.join("; ")));
         }
+        let actor = require_package_actor(principal, PackageChange::commit(set_desired_risk(&plan, &desired)).without_sudo())?;
+        let approver = actor.approver();
         let mut writes: Vec<(String, ExtToolsDesired)> = plan
             .enable
             .iter()
             .filter_map(|entry| {
                 let id = &entry.manifest.id;
-                desired_for(entry, desired.get(id), plan.decisions.get(id).copied(), &principal.username, now).map(|state| (id.clone(), state))
+                desired_for(entry, desired.get(id), plan.decisions.get(id).copied(), &approver, now).map(|state| (id.clone(), state))
             })
             .collect();
         for gone in &plan.disable {
@@ -507,7 +523,7 @@ impl ControlPanelServer {
                         enabled: false,
                         platforms: Vec::new(),
                         requires: Vec::new(),
-                        by: principal.username.clone(),
+                        by: actor.owner_user_id.clone(),
                         at_ms: now,
                         previous: None,
                         record: None,
@@ -516,7 +532,7 @@ impl ControlPanelServer {
                 continue;
             };
             state.enabled = false;
-            state.by = principal.username.clone();
+            state.by = actor.owner_user_id.clone();
             state.at_ms = now;
             writes.push((gone.clone(), state));
         }
@@ -541,7 +557,7 @@ impl ControlPanelServer {
     pub(crate) async fn handle_ext_tools_import(&self, req: RPCRequest, principal: Option<&RpcAuthPrincipal>) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
         let dry_run = req.params.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
-        require_install_admin(principal, !dry_run)?;
+        let actor = require_package_actor(principal, if dry_run { PackageChange::PLAN } else { PackageChange::COMMIT })?;
         let handle = Self::require_param_str(&req, "staging_handle")?;
         let confirm_conflict = req.params.get("confirm_conflict").and_then(Value::as_bool).unwrap_or(false);
         let asked_source: Option<PikgSourceRecord> = match req.params.get("source").filter(|v| !v.is_null()) {
@@ -563,7 +579,11 @@ impl ControlPanelServer {
         let app_id = AppId::from_app_did(app_doc.app_did()).map_err(RPCErrors::ReasonError)?;
         let app_doc_object_id = reader.inspection().app_doc_object_id.to_string();
         let pikg_digest = normalize_digest(reader.pikg_digest());
-        let trust = trust_of(&reader, source.kind, &principal.username).await?;
+        let trust = trust_of(&reader, source.kind, &actor.owner_user_id, actor.kind).await?;
+        if !dry_run {
+            require_package_actor(principal, PackageChange::commit(trust.risk_level))
+                .map_err(|error| crate::app_install_frontdoor::with_signing_hint(error, &trust))?;
+        }
         let record = PikgInstallRecord {
             app_id: app_id.to_string(),
             version: manifest.version.clone(),
@@ -572,8 +592,9 @@ impl ControlPanelServer {
             security_level: trust.security_level,
             risk_level: trust.risk_level,
             signer_did: trust.signer.as_ref().map(|s| s.signer_did.clone()),
-            approved_by: principal.username.clone(),
+            approved_by: actor.owner_user_id.clone(),
             approved_at: now_ms() / 1000,
+            acting_agent: actor.acting_agent.clone(),
             source,
             dev_overwrite: false,
         };
@@ -836,7 +857,7 @@ mod tests {
     #[test]
     fn a_record_that_does_not_read_is_shown_and_the_rest_still_is() {
         let desired = DesiredState {
-            records: BTreeMap::from([("ext-core".to_string(), desired_for(&entry("1.0.0", OFFICIAL, false), None, None, "root", 1000).unwrap())]),
+            records: BTreeMap::from([("ext-core".to_string(), desired_for(&entry("1.0.0", OFFICIAL, false), None, None, &root(), 1000).unwrap())]),
             errors: BTreeMap::from([("ext-broken".to_string(), "missing field `version`".to_string())]),
         };
         let packages = status_packages(&[entry("1.0.0", OFFICIAL, false), entry("1.1.0", OFFICIAL, true)], &desired, &BTreeMap::new());
@@ -858,6 +879,29 @@ mod tests {
         assert_eq!(packages[0]["others"][0]["app_id"], OTHER);
     }
 
+    fn root() -> PikgApprover {
+        PikgApprover { approved_by: "root".to_string(), acting_agent: None }
+    }
+
+    #[test]
+    fn an_agent_enables_what_is_not_high_risk_and_is_recorded() {
+        let mut imported = entry("1.0.0", OFFICIAL, false);
+        let seeded = entry("1.1.0", OFFICIAL, true);
+        let plan = |enable: Vec<ExtToolsCatalogEntry>, disable: Vec<String>| ExtToolsPlan { enable, disable, ..Default::default() };
+        let none = BTreeMap::new();
+        assert_eq!(set_desired_risk(&plan(vec![seeded.clone()], vec![]), &none), PikgRiskLevel::Low, "the seed came with the system");
+        assert_eq!(set_desired_risk(&plan(vec![imported.clone()], vec![]), &none), PikgRiskLevel::High, "no record: high");
+        imported.record = approval_record(&seeded, &root(), 1).map(|record| PikgInstallRecord { risk_level: PikgRiskLevel::Medium, ..record });
+        assert_eq!(set_desired_risk(&plan(vec![imported.clone(), seeded.clone()], vec![]), &none), PikgRiskLevel::Medium);
+        assert_eq!(set_desired_risk(&plan(vec![], vec!["gone".to_string()]), &none), PikgRiskLevel::High, "disabling an unknown record");
+        let agent = PikgApprover { approved_by: "alice".to_string(), acting_agent: Some("jarvis".to_string()) };
+        let state = desired_for(&imported, None, Some(PikgVersionDecision::Install), &agent, 9000).unwrap();
+        let record = state.record.unwrap();
+        assert_eq!((state.by.as_str(), record.approved_by.as_str(), record.acting_agent.as_deref()), ("alice", "alice", Some("jarvis")));
+        let desired = BTreeMap::from([("ext-core".to_string(), desired_for(&seeded, None, None, &root(), 1).unwrap())]);
+        assert_eq!(set_desired_risk(&plan(vec![], vec!["ext-core".to_string()]), &desired), PikgRiskLevel::Low);
+    }
+
     #[test]
     fn enabling_keeps_rule_3_and_the_version_to_go_back_to() {
         let mut imported = entry("1.0.0", OFFICIAL, false);
@@ -871,26 +915,27 @@ mod tests {
             signer_did: None,
             approved_by: "importer".to_string(),
             approved_at: 1,
+            acting_agent: None,
             source: PikgSourceRecord { kind: PikgSourceKind::ZoneFile, ..Default::default() },
             dev_overwrite: false,
         });
-        let first = desired_for(&imported, None, Some(PikgVersionDecision::Install), "root", 5000).unwrap();
+        let first = desired_for(&imported, None, Some(PikgVersionDecision::Install), &root(), 5000).unwrap();
         let record = first.record.clone().unwrap();
         assert_eq!((record.approved_by.as_str(), record.approved_at, record.source.kind), ("root", 5, PikgSourceKind::ZoneFile));
         assert_eq!(record.risk_level, buckyos_api::pikg_trust::PikgRiskLevel::High);
-        assert!(desired_for(&imported, Some(&first), Some(PikgVersionDecision::Satisfied), "root", 6000).is_none(), "nothing to write");
-        let seeded = desired_for(&entry("1.1.0", OFFICIAL, true), Some(&first), Some(PikgVersionDecision::Upgrade), "root", 7000).unwrap();
+        assert!(desired_for(&imported, Some(&first), Some(PikgVersionDecision::Satisfied), &root(), 6000).is_none(), "nothing to write");
+        let seeded = desired_for(&entry("1.1.0", OFFICIAL, true), Some(&first), Some(PikgVersionDecision::Upgrade), &root(), 7000).unwrap();
         assert!(seeded.seed && seeded.content_id.is_empty());
         assert_eq!(seeded.previous.as_ref().unwrap().version, "1.0.0");
         assert_eq!(seeded.record.unwrap().security_level, PikgSecurityLevel::System);
-        let other = desired_for(&entry("2.0.0", OTHER, false), Some(&first), Some(PikgVersionDecision::Install), "root", 8000).unwrap();
+        let other = desired_for(&entry("2.0.0", OTHER, false), Some(&first), Some(PikgVersionDecision::Install), &root(), 8000).unwrap();
         assert!(other.previous.is_none(), "another publisher's package is no way back");
     }
 
     #[test]
     fn an_import_says_what_it_would_do() {
         let official = entry("1.0.0", OFFICIAL, false);
-        let desired = BTreeMap::from([("ext-core".to_string(), desired_for(&official, None, None, "root", 1).unwrap())]);
+        let desired = BTreeMap::from([("ext-core".to_string(), desired_for(&official, None, None, &root(), 1).unwrap())]);
         let trust = PikgTrust {
             security_level: PikgSecurityLevel::Unsigned,
             signer: None,
@@ -898,6 +943,8 @@ mod tests {
             risk_level: buckyos_api::pikg_trust::PikgRiskLevel::High,
             source: PikgSourceKind::Upload,
             risk_items: vec!["executes_on_node".to_string()],
+            trusted_by: None,
+            counted_as_outside: false,
         };
 
         let same = import_preview(official.clone(), trust.clone(), std::slice::from_ref(&official), &desired);

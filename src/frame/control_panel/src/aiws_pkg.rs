@@ -24,6 +24,7 @@ impl ControlPanelServer {
         principal: &RpcAuthPrincipal,
         inspection: &InstallInspection,
         source: &buckyos_api::pikg_trust::PikgSourceRecord,
+        approver: &buckyos_api::PikgApprover,
     ) -> Result<Value, RPCErrors> {
         let InstallSource::LocalPikg { staging_handle } = Self::parse_install_source(req)? else {
             return Err(reason("aiws_source_unsupported", "AI Workspace control packages are installed from a PIKG"));
@@ -64,12 +65,17 @@ impl ControlPanelServer {
         let owner = inspection.plan.owner_user_id.clone();
         // the aiworkspace service reads the staged object from the named store and checks the bundle itself
         let client = AiWorkspaceClient::new(runtime.get_zone_service_krpc_client(AIWORKSPACE_SERVICE_NAME).await?);
-        let result = client
-            .call(
-                "ext.install",
-                json!({ "pikg": { "obj_id": staged.to_string() }, "mode": "installer", "owner": owner, "approved_by": principal.username, "source": source }),
-            )
-            .await?;
+        let mut params = json!({
+            "pikg": { "obj_id": staged.to_string() },
+            "mode": "installer",
+            "owner": owner,
+            "approved_by": approver.approved_by,
+            "source": source,
+        });
+        if let Some(agent) = &approver.acting_agent {
+            params["acting_agent"] = json!(agent);
+        }
+        let result = client.call("ext.install", params).await?;
         if result.get("ok") == Some(&json!(false)) {
             let error = &result["error"];
             if let Some(rejection) = error["data"]

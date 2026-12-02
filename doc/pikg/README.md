@@ -6,11 +6,11 @@
 
 | 领域 | 唯一维护文档 | 不在其他文档重复维护 |
 | --- | --- | --- |
-| CLI、开发态输入与快照 | [WebSDK PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) | 六个命令、app.json/pikg.json、dapp_dist、构建/清理 |
+| CLI、开发态输入与快照 | [WebSDK PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) | 七个命令（含签包 `pikg sign`）、app.json/pikg.json、dapp_dist、构建/清理 |
 | 包内容格式与 reader 层次 | [PIKG 格式](format.md) | 冻结声明与兼容规则、ZIP/ZIP64、entry、PACKAGE_META/content index、子包的 `tar.gz` 与 `dir` 两种形式、`APPDOC.jwt` 签名、`objects/` 附加对象、MIME |
 | 类型登记表 | [PIKG 类型登记表](types.md) | 两层登记表（领域与种类、落地形式）、包身份与版本、六条共同规则、各类型的大小上限、新增类型的门槛、安全等级 / 内容类别 / 风险等级、收录与付费的挂接位置、花园与画报这类标准及检测器、记录 / 卸载 / 上架下架 |
 | 普通 App 安装协议 | [App 安装协议](../App%20安装协议.md) | AppDID/AppDoc、Object ID、InstallPlan、提交/恢复与投影 |
-| App CLI 行为 | [WebSDK App 模块](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/app.md) | 来源、首装、本地/Catalog 升级、Repo candidate |
+| App CLI 行为 | [WebSDK App 模块](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/app.md) | 来源、首装、本地/Catalog 升级、回到上一个版本、重新配置、自己的上架与下架 |
 | 跨组件职责与预装 | [App 生命周期](../app_service/BuckyOS%20App基础设施职责边界.md) | CLI/Repo/Installer/Scheduler/node-daemon/Agent 管理边界 |
 | 应用配置声明 | [App 包配置](../sdk/app-package-config.md) | permissions、service_config_tips 的当前形状与消费边界 |
 | 系统构建集成 | [Module type/format](../CI/module_build_type_and_format.md) | builder/formatter、PIKG rootfs 落位 |
@@ -26,7 +26,7 @@
 - 开发普通 App：[快速入门](../sdk/app-dev-quickstart.md)，结合 [Installer 样例](../../test/app_installer_test/pikg_samples/README.md)。
 - 开发 Agent：[Agent 手册](../../src/apps/jarvis_agent/agent/cmd_skills/opendan_agent_dev/SKILL.md) 与 [Jarvis](../../src/apps/jarvis_agent/README.md)。
 - 独立 skill 包：[skill 开发快速上手](../sdk/skill-dev-quickstart.md) 与 [最小样例](../../test/skills_pikg_sample/README.md)。
-- AI Workspace 控件与模板包：`buckyos pikg init --kind aiws-controls [--composite]` 生成带一个 declarative（或 composite）控件的骨架；从 Workspace 导出用 `buckyos aiws ext-export --pikg`，Agent 手册见 `aiworkspace_template_dev.md` “控件开发”。
+- AI Workspace 控件与模板包：`buckyos pikg init --kind aiws-controls [--composite]` 生成带一个 declarative（或 composite）控件的骨架；从 Workspace 导出用 `buckyos aiws ext-export --pikg`，Agent 手册见 [`aiworkspace_template_dev/references/controls.md`](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/controls.md)。
 - 扩展工具包：`buckyos pikg init --kind ext-tools` 生成本机平台的骨架，`pikg doctor --catalog <目录>` 校验；官方包样例 [ext-core](../../publish/exttool/ext-core)。
 - 运行安装测试：[Installer DV](../../test/app_installer_test/README.md)。带日期旧结果已移出当前步骤。
 - 系统与企业部署：[企业部署指南](../sdk/buckyos-deploy.md)。行业项目专用配置与操作说明留在所属业务仓库。

@@ -28,14 +28,14 @@ skills/
 ```markdown
 ---
 name: hello
-description: Print a greeting with the `hello` command. Use it to check that an installed skill's commands reach a work session.
-requires: nothing beyond this skill's own command (tools/hello/bin/hello)
+description: Print a greeting with the shell's echo. Use it to check that the manual of an installed skill reaches a work session.
+requires: nothing beyond the shell of the runtime
 scope: work
 baseline: standard
 ---
 # hello
 
-Run `hello [name]`. Success: it prints `hello, <name>` and exits 0.
+Run `echo "hello, <name>"`. Success: it prints `hello, <name>` and exits 0.
 ```
 
 | 字段 | 取值 | 说明 |
@@ -73,7 +73,7 @@ skill 是纯文本：包里只有 `SKILL.md` 和 `references/`，不带可执行
 
 ## 4. 从目录试用
 
-安装只有 owner 能做，Agent 自己没有安装命令。用 owner 身份把源目录直接装到一个 Agent 上：
+目录和草稿只有 owner 能装（打好的包见 §7，Agent 也能装）。用 owner 身份把源目录直接装到一个 Agent 上：
 
 ```bash
 buckyos skill install ./skills --agent <agent_id>
@@ -132,7 +132,7 @@ buckyos skill install ./dapp_dist/<pkg>-<version>.pikg --agent <agent_id>
 
 这一版没有跨 Zone 的发布：skill 包靠文件交给对方（Zone 里的文件、消息附件、网址）。可以先签名（`buckyos pikg sign ./dapp_dist/<pkg>-<version>.pikg`），对方的安装对话框显示验过签的签名人，见 [PIKG 类型登记表 §7](../pikg/types.md#7-安全等级内容类别风险等级)。要在自己的 Zone 里留一份，可以上架：`buckyos app publish <x.pikg>`，它只存进本 Zone 的 Repo，别的 Zone 取不到。
 
-安装要由 Zone 管理员做，并且他是这个 Agent 的 owner。两个入口：
+skill 包装到 owner 是 Zone 管理员的 Agent 上。谁能装：owner 自己；或者 owner 的读写 Agent 替 owner 装，装到自己或 owner 的另一个 Agent 上（只读的也行），条件是包的风险等级不是“高”。只读 Agent 不装包，也不卸包。两个入口：
 
 - Desktop 上打开这个 `.pikg`（文件管理器、消息附件，或者 Skills 页的装包入口），进系统的安装对话框，选 Agent，看计划，确认。
 - 命令行：
@@ -141,13 +141,15 @@ buckyos skill install ./dapp_dist/<pkg>-<version>.pikg --agent <agent_id>
 buckyos skill install <x.pikg | https://…> --agent <agent_id>
 ```
 
-网址来源由 CLI 下载后做离线校验，再走同一份安装计划与确认。CLI 不再把包拆开发给 Agent：它先经 Control Panel 把包放进 Zone（`apps.staging.finalize`），Agent 自己从 named store 读包、用 PIKG reader 校验、算安全等级和风险等级（`skills.install_plan` / `skills.install` 的 `pikg: {content_obj_id, pikg_digest}`）。包最大 64 MiB。
+Agent 用的也是这条命令（它自己的身份，非交互要加 `--yes`）。被拒时 CLI 的错误码：风险等级高 → `PASSWORD_REQUIRED`，同时给出 owner 要执行的命令，Agent 把它交给 owner 确认；只读 Agent、owner 不是管理员 → `PERMISSION_DENIED`。Agent 卸包按安装时记下的风险等级判断，目录和草稿装的 skill 没有包的等级，算“高”。记录里 `approved_by` 是 owner，Agent 装的另记 `acting_agent`（Agent 的 DID）。
 
-包按 AppId 认，包名只是显示用的。同一 AppId：版本相同、内容相同就是再装一遍；版本相同、内容不同拒绝，要换版本号；版本更高是升级，新版本里去掉的 skill 会被删掉（计划里的 `removes`）；版本更低拒绝。别的 AppId 带了同名的 skill，要加 `--replace` 才覆盖。卸载一个包的全部 skill：`buckyos skill uninstall <AppId> --agent <agent_id>`。`did:` 和 Catalog 名字不是 skill 包的来源，CLI 会拒绝。skill 包不进普通 App 安装器，不会出现在 App 列表里。
+网址来源由 CLI 下载后做离线校验，再走同一份安装计划与确认，来源记为 `link`（没签名的包从网址来，风险等级是高）。CLI 不再把包拆开发给 Agent：它先经 Control Panel 把包放进 Zone（`apps.staging.finalize`），Agent 自己从 named store 读包、用 PIKG reader 校验、算安全等级和风险等级（`skills.install_plan` / `skills.install` 的 `pikg: {content_obj_id, pikg_digest}`）。包最大 64 MiB。
+
+包按 AppId 认，包名只是显示用的。同一 AppId：版本相同、内容相同就是再装一遍；版本相同、内容不同拒绝，要换版本号；版本更高是升级，新版本里去掉的 skill 会被删掉（计划里的 `removes`）；版本更低拒绝。别的 AppId 带了同名的 skill，要加 `--replace` 才覆盖。卸载一个包的全部 skill：`buckyos skill uninstall <AppId> --agent <agent_id>`。`did:` 和 Catalog 名字不是 skill 包的来源，CLI 会拒绝。skill 包不按 App 安装：`buckyos app install` 拒绝它（`SKILLS_NOT_AN_APP`），它不会出现在 App 列表里。
 
 ## 8. Agent 产出的草稿
 
-Agent 不能安装，但能把一段文本或反复做的一类工作写成草稿，放在 `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`（布局同 skill 包，外加 `draft.json`：来源、拆分说明、命令核验结果、风险说明）：
+草稿只有 owner 能装（Agent 装草稿会得到 `PASSWORD_REQUIRED`）。Agent 能把一段文本或反复做的一类工作写成草稿，放在 `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`（布局同 skill 包，外加 `draft.json`：来源、拆分说明、命令核验结果、风险说明）：
 
 ```bash
 buckyos skill import <文件 | URL | -> --agent <agent_id> [--name <slug>] [--scope work|ui|plan]

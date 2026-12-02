@@ -58,5 +58,6 @@ ndn-lib = { workspace = true }
 named_store = { workspace = true }
 bucket_store = { workspace = true }
 ndn-toolkit = { workspace = true }
+config_feed = { path = "../config_feed" }
 
 [dev-dependencies]

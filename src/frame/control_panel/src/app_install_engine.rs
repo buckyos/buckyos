@@ -764,13 +764,24 @@ impl InstallEngine {
                                 "approved fingerprint does not match authoritative inspection",
                             ));
                         }
+                        let approver = data
+                            .request
+                            .options
+                            .as_ref()
+                            .and_then(|options| options.get(buckyos_api::INSTALL_OPTION_APPROVER))
+                            .and_then(|value| serde_json::from_value::<buckyos_api::PikgApprover>(value.clone()).ok())
+                            .unwrap_or_else(|| buckyos_api::PikgApprover {
+                                approved_by: data.request.creator_user_id.clone(),
+                                acting_agent: None,
+                            });
                         data.state.approval = Some(InstallApproval {
                             plan_fingerprint: inspection.plan.plan_fingerprint.clone(),
                             target: inspection.plan.target.clone(),
                             install_params: inspection.plan.install_params.clone(),
-                            approved_by: data.request.creator_user_id.clone(),
+                            approved_by: approver.approved_by,
                             approved_at: buckyos_get_unix_timestamp(),
                             auto_confirmed: false,
+                            acting_agent: approver.acting_agent,
                         });
                     }
                     data.state.plan = Some(inspection.plan);
@@ -951,6 +962,7 @@ impl InstallEngine {
         approved_by: &str,
         approver_is_admin: bool,
         plan_fingerprint: &str,
+        acting_agent: Option<&str>,
     ) -> Result<(), InstallError> {
         let control = self.task_control(task_id);
         let _control = control.lock().await;
@@ -1021,6 +1033,7 @@ impl InstallEngine {
             approved_by: approved_by.to_string(),
             approved_at: buckyos_get_unix_timestamp(),
             auto_confirmed: false,
+            acting_agent: acting_agent.map(str::to_string),
         });
         data.state.last_error = None;
         self.persist(&task_id, &mut data).await?;
@@ -1558,6 +1571,7 @@ impl InstallEngine {
                 approved_by: "system".to_string(),
                 approved_at: buckyos_get_unix_timestamp(),
                 auto_confirmed: true,
+                acting_agent: None,
             });
             self.persist(&task_id, data).await?;
             return Ok(ApprovalGate::Approved);

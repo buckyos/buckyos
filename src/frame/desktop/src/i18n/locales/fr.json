@@ -6001,8 +6001,6 @@
   "share.dialog.noExpiry": "Sans expiration",
   "share.dialog.openPublic": "Adresse publique",
   "share.dialog.password": "Mot de passe",
-  "share.dialog.pikg.body": "Il s'agit d'un package d'application. Installez-le avec App Service pour l'exécuter sur votre BuckyOS.",
-  "share.dialog.pikg.open": "Ouvrir App Service",
   "share.dialog.preparing": "Préparer un snapshot...",
   "share.dialog.progress": "{{done}} sur {{total}}",
   "share.dialog.redo": "Partager la version actuelle à la place",

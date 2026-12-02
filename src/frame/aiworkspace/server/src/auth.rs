@@ -137,6 +137,9 @@ pub struct StaticIdentity {
     /// A Zone administrator (an account).
     #[serde(default)]
     pub admin: bool,
+    /// An Agent's Ed25519 public key (`x`, base64url): a package it signed is self-signed in this Zone (class `agent`).
+    #[serde(default)]
+    pub signing_key: Option<String>,
 }
 
 #[async_trait]
@@ -261,6 +264,23 @@ impl Authenticator for StaticTokens {
     }
     async fn is_admin(&self, principal: &str) -> bool {
         self.tokens.values().any(|t| t.principal == principal && t.class == StaticClass::Account && t.admin)
+    }
+    async fn signer_directory(&self, _installer: &str) -> buckyos_api::pikg_trust::SignerDirectory {
+        let mut agents: Vec<buckyos_api::pikg_trust::ZoneAgentSigner> = self
+            .tokens
+            .values()
+            .filter(|t| t.class == StaticClass::Agent)
+            .filter_map(|t| {
+                Some(buckyos_api::pikg_trust::ZoneAgentSigner {
+                    did: t.principal.clone(),
+                    owner_user_id: t.owner.clone()?,
+                    public_key: t.signing_key.clone()?,
+                })
+            })
+            .collect();
+        agents.sort_by(|a, b| a.did.cmp(&b.did));
+        agents.dedup();
+        buckyos_api::pikg_trust::SignerDirectory { agents, ..Default::default() }
     }
 }
 

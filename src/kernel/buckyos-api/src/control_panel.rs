@@ -70,7 +70,7 @@ pub fn control_panel_bucket_decls() -> HashMap<String, crate::bucket_client::Buc
         ),
         (
             CONTROL_PANEL_PIKG_STAGING_BUCKET.to_string(),
-            decl(BucketKind::Data, DataPolicy::Temp, BucketScope::Zone, Some(2048), Some(1)),
+            decl(BucketKind::Data, DataPolicy::Temp, BucketScope::Zone, Some(16 * 1024), Some(1)),
         ),
     ])
 }

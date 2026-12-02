@@ -62,8 +62,6 @@ export const sharesEn: Record<string, string> = {
   'share.dialog.target.back': 'Back',
   'share.dialog.site.title': 'Publishing a website',
   'share.dialog.site.body': 'Running this folder as a managed website is not available yet. You can copy it into the Public folder (anyone can open it without signing in) or share it as a link.',
-  'share.dialog.pikg.body': 'This is an app package. Install it with App Service to run it on your BuckyOS.',
-  'share.dialog.pikg.open': 'Open App Service',
   'share.dialog.blocked.named_store_unavailable': 'Sharing is not available on this server.',
   'share.dialog.blocked.share_host_unavailable': 'Share links are not set up on this server.',
 
@@ -241,8 +239,6 @@ export const sharesZh: Record<string, string> = {
   'share.dialog.target.back': '返回',
   'share.dialog.site.title': '发布网站',
   'share.dialog.site.body': '把这个文件夹作为受管理的网站运行尚未提供。你可以把它复制到 Public 文件夹（任何人无需登录即可打开），或以链接分享。',
-  'share.dialog.pikg.body': '这是一个应用包。用 App Service 安装后即可在你的 BuckyOS 上运行。',
-  'share.dialog.pikg.open': '打开 App Service',
   'share.dialog.blocked.named_store_unavailable': '此服务器暂不支持分享。',
   'share.dialog.blocked.share_host_unavailable': '此服务器尚未配置分享链接。',
 

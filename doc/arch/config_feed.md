@@ -11,6 +11,7 @@
 - 每份配置是 Named Object，发布者用 Ed25519 签名。验证的是发布者，不是传输通道。
 - 多个来源按“信用高的覆盖低的，信用相同时新的覆盖旧的”合并，合并结果保存在本地，订阅失败不影响使用，所有配置都有预装版本。
 - 组件不解析配置内容，也不知道 AICC 的概念。
+- 信用表（§2）同时决定哪些软件包签名可信（领域 `pikg`）。这一用途不拉取任何东西，由 `buckyos_api::pikg_trust` 直接读表（§2 末条）。
 
 它刻意**不依赖** BuckyOS 自己的设施，避免循环依赖：公钥钉在信用表里，不在运行时解析 DID，不用 path-obj，不用 Zone 的密钥作用域，取文件用普通 HTTP(S) GET，请求不带任何本 Zone 凭据。crate 只依赖 `ndn-lib`（ObjId、JWT 签名）、`name-lib`（密钥工具）、`jsonwebtoken`、`reqwest` 等，不依赖 `buckyos-api`、`name-client`、`ndn-toolkit`（`ndn-lib` 自身会传递引入 `name-client`，本组件不调用它）。
 
@@ -49,6 +50,7 @@
 - **公钥**：只接受 Ed25519 的 OKP JWK。同一份文档里 `kid` 不能重复；合成后的表里如果两个 DID 声明了同一个 `kid`，这个 `kid` 作废（状态里给出警告）。建议 `kid` 写成 `<did>#<名字>`。
 - **来源与覆盖**：默认值（随二进制）→ Zone 级 system-config `system/publisher_trust` → 节点本地 `etc/config_feed/local.json`，后者按 `did` 整条替换前者。状态里标明每条来自 `default` / `system` / `local_test`。
 - **默认发布者** `did:web:buckyos.org`、`did:bns:buckyos` 各有一把独立的 Ed25519 公钥，信用都是 `{"*": 100}`。`default_publishers()` 将仓库内的信用表编入客户端。当前 AICC 快照由 `did:web:buckyos.org#feed-1` 签发。[官方信用表](../../src/kernel/config_feed/official-publishers.json)
+- **软件包签名也用这张表**（[PIKG 类型登记表 §7](../pikg/types.md#7-安全等级内容类别风险等级)）：领域 `pikg`，取 `trust["pikg"]`，没有就取 `trust["*"]`。签名人的 DID 在表里、`APPDOC.jwt` 的 `jwk.x` 是这条的公钥之一、信用大于 0，签名就是“可信签名”；等于 0 不可信；小于 0 是明确不信任（连 controller 的解析证据也不再算）。只用默认值和 `system/publisher_trust` 两层，不用节点本地的测试文件；`system/publisher_trust` 读不到或不合法时按空表算，不退回默认值。`buckyos_api::pikg_trust::load_publisher_table` 每次检查或安装时重新读，所以改动对下一次安装立即生效，不等拉取。为了让 Agent runtime（App 身份）在安装 skill 包时也能读到，RBAC 给 `app` 和 `users` 开了这个 key 的只读权限。
 - **信用只在合成远端配置时起作用**：改了信用表，当前生效的配置不变；下一次拉取（定时或 `check_now`）结束时的那次合成才用新信用表。本地层改动和二进制升级触发的立即重新合成，用的是上一次拉取时记下的信用（存在 `merged/state.json` 的 `trust`），所以也不会提前带入信用改动。预装版本不受信用影响：把官方发布者设成负数后，它的远端快照不再参与，预装版本照常作为底。
 
 管理员通过 control_panel 读写这两个 key（§12），写入前用 `parse_trust_document`、`parse_sources_document` 做与服务相同的校验。
@@ -340,6 +342,6 @@ cmp "$stage/$snapshot" "$seen/$snapshot"
 
 - `get` 返回按 §2、§3 合成后的列表，每条带 `origin`（`default` 随二进制、`system` 管理员写的、`local_test` 本节点的 `etc/config_feed/local.json`）和 `is_default`（这个 DID / 地址在默认列表里）；另有 `stored`（system-config 里的原文，key 不存在时为 `null`）、`version`（它的版本，不存在时为 `null`）、`local_test {path, present, error}`（读的是 control_panel 所在节点的文件；多节点 Zone 里 AICC 所在节点的本机测试文件以使用者的 `status` 为准）。发布者另带 `warnings`（例如两个 DID 声明了同一个 `kid`）和 `max_trust`（899），订阅地址另带 `limits {min_interval_secs, max_interval_secs, default_interval_secs, default_channel}`。
 - `set` 写整份文档：条目按 `did` / `url` 整条替换默认值；要停止信任官方发布者，写一条同 DID、信用为负的；要停用默认地址，写一条同 `url`、`enabled: false` 的；从文档里删掉某条就回到默认值。写入前用 `parse_trust_document` / `parse_sources_document` 校验（订阅地址按规范化后的 `url` 存），不通过返回参数错误且什么都不写。带上 `get` 读到的 `version`（`null` 表示“key 还不存在”）时按版本比较，不一致返回 `config_feed_settings_conflict`；不带就直接覆盖。返回值同 `get`。
-- 写入只改配置，不触发拉取。信用表的改动在下一次拉取时生效，使用者的“立即检查”（AICC 的 `metadata_feed.check_now`）可以让它立刻生效；订阅地址在下一次检查前重新读取。
-- Desktop：设置 › 网络与安全 › 配置订阅（管理员可见）像系统证书管理那样列出发布者（DID、信用、来自默认 / 管理员 / 本机测试、公钥数），可以添加发布者（DID、`kid` + JWK、各领域信用）、改信用、停止信任、恢复默认；以及订阅地址（URL、通道、间隔、启用、来源），可以添加、修改、停用、恢复默认。本机测试的条目只读。AICC 的状态与生效配置项来源在 AI 中心 › Provider 页的“配置订阅”卡片（`metadata_feed.status`、`metadata_items.list`，见 [aicc-mgr.md §4.8](../aicc/aicc-mgr.md)）。
+- 写入只改配置，不触发拉取。信用表的改动在下一次拉取时生效，使用者的“立即检查”（AICC 的 `metadata_feed.check_now`）可以让它立刻生效；订阅地址在下一次检查前重新读取。领域 `pikg`（软件包签名）不经过拉取，下一次打开或安装软件包就按新表判断。
+- Desktop：设置 › 网络与安全 › 配置订阅（管理员可见）像系统证书管理那样列出发布者（DID、信用、来自默认 / 管理员 / 本机测试、公钥数），可以添加发布者（DID、`kid` + JWK、各领域信用；对话框列出已知领域 `*`、`aicc`、`pikg` 和各自管什么）、改信用、停止信任（写 `{"*": -1}`，软件包签名一起停）、恢复默认，`pikg`（或 `*`）信用大于 0 且有公钥的发布者标“可信的软件包签名人”；以及订阅地址（URL、通道、间隔、启用、来源），可以添加、修改、停用、恢复默认。本机测试的条目只读。AICC 的状态与生效配置项来源在 AI 中心 › Provider 页的“配置订阅”卡片（`metadata_feed.status`、`metadata_items.list`，见 [aicc-mgr.md §4.8](../aicc/aicc-mgr.md)）。
 

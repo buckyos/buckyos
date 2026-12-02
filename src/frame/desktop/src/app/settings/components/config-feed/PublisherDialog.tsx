@@ -3,9 +3,11 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { PublisherKey, PublisherTrust } from '../../../../api/config_feed'
 import { useI18n } from '../../../../i18n/provider'
-import { ANY_DOMAIN, DID_PATTERN, parseJwk, parsePublisherEntry, parseTrust, trustEntries, validDomain } from './model'
+import { ANY_DOMAIN, DID_PATTERN, KNOWN_DOMAINS, parseJwk, parsePublisherEntry, parseTrust, trustEntries, validDomain } from './model'
 
 interface TrustRow { domain: string; value: string }
+
+const KNOWN_DOMAINS_LIST = 'config-feed-known-domains'
 
 /**
  * Adds a publisher or edits one: its trust per domain and its signing keys. The DID of an
@@ -67,6 +69,13 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
     }
   }
 
+  const addDomain = (domain: string) => setRows((current) => {
+    const empty = current.findIndex((row) => !row.domain.trim())
+    return empty >= 0
+      ? current.map((row, index) => (index === empty ? { ...row, domain } : row))
+      : [...current, { domain, value: '50' }]
+  })
+
   const addKey = () => {
     if (!jwk || kidError || !kidText) return
     setKeys((current) => [...current, { kid: kidText, jwk }])
@@ -123,7 +132,7 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
                   error={!!rowErrors[index].domain}
                   helperText={rowErrors[index].domain ?? undefined}
                   onChange={(event) => setRows((current) => current.map((item, i) => (i === index ? { ...item, domain: event.target.value } : item)))}
-                  slotProps={{ htmlInput: { dir: 'ltr', spellCheck: false, 'data-testid': `config-feed-trust-domain-${index}` } }}
+                  slotProps={{ htmlInput: { dir: 'ltr', spellCheck: false, list: KNOWN_DOMAINS_LIST, 'data-testid': `config-feed-trust-domain-${index}` } }}
                 />
                 <TextField
                   size="small"
@@ -155,6 +164,36 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
           <Button size="small" variant="text" className="mt-1" startIcon={<Plus size={14} />} disabled={busy} onClick={() => setRows((current) => [...current, { domain: '', value: '50' }])}>
             {t('settings.configFeed.addDomain', 'Add domain')}
           </Button>
+          <datalist id={KNOWN_DOMAINS_LIST}>
+            {KNOWN_DOMAINS.map((domain) => <option key={domain} value={domain} />)}
+          </datalist>
+          <div className="mt-2" data-testid="config-feed-known-domains">
+            <p className="text-xs font-medium" style={{ color: 'var(--cp-text)' }}>{t('settings.configFeed.knownDomains', 'Known domains')}</p>
+            <ul className="mt-1 space-y-1">
+              {KNOWN_DOMAINS.map((domain) => (
+                <li key={domain} data-domain={domain} className="flex items-start gap-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
+                  <span className="min-w-0 flex-1">
+                    <code dir="ltr" style={{ color: 'var(--cp-text)' }}>{domain}</code>
+                    {' · '}
+                    {t(`settings.configFeed.knownDomain.${domain === ANY_DOMAIN ? 'any' : domain}`, domain)}
+                  </span>
+                  {!domains.includes(domain) && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      className="shrink-0"
+                      sx={{ minWidth: 0, py: 0 }}
+                      disabled={busy}
+                      onClick={() => addDomain(domain)}
+                      data-testid={`config-feed-add-domain-${domain === ANY_DOMAIN ? 'any' : domain}`}
+                    >
+                      {t('settings.configFeed.addKnownDomain', 'Add {{domain}}', { domain })}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         </fieldset>
 
         <fieldset>

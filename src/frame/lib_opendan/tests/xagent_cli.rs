@@ -1201,11 +1201,11 @@ fn skills_are_installed_by_the_owner_listed_chosen_and_counted() {
             ("plan_skills/steps/SKILL.md", "---\ndescription: cut work into steps\n---\nCut by risk.", 0o644),
         ],
     );
-    // The Agent's own command line installs and removes nothing.
+    // The Agent's own command line installs and removes nothing: a package goes through `buckyos skill` (rule A).
     for sub in ["install", "remove"] {
         let (code, _, err) = cli.run(&["skill", sub, pikg.to_str().unwrap()]);
         assert_eq!(code, 2, "{err}");
-        assert!(err.contains("the owner's") && err.contains("buckyos skill"), "{err}");
+        assert!(err.contains("the owner's") && err.contains("buckyos --yes skill"), "{err}");
     }
     assert!(!root.join("cmd_skills/hello").exists());
 
@@ -1213,7 +1213,7 @@ fn skills_are_installed_by_the_owner_listed_chosen_and_counted() {
     let package = read_skill_pikg(&pikg).unwrap();
     let plan = skills::plan(&root, &package).unwrap();
     assert_eq!(plan.risk.level, "low", "{:?}", plan.risk.findings);
-    let accepted = skills::Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone() };
+    let accepted = skills::Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone(), ..Default::default() };
     let report = skills::install(&root, &package, false, "did:bns:owner", Some(&accepted)).unwrap();
     assert_eq!(report.package, "hello-skills");
     assert!(report.skills.iter().all(|s| {

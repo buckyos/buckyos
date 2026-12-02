@@ -7,7 +7,7 @@ scope: work
 ---
 #### Write a draft
 
-Create one draft per source under `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`. Keep installed skill directories owner-managed. The owner reviews and installs a draft, removes, enables, disables and chooses conversation manuals on the Skills page or via `buckyos skill … --agent <agent id>`. A skill package (`.pikg`, `buckyos pikg init --kind agent-skills`) is installed by a Zone administrator who owns the Agent, through the system installer or `buckyos skill install <pikg>`; it is known by its AppId, a newer version replaces its skills and removes the ones it dropped, and the same version with other content is refused.
+Create one draft per source under `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`. Keep installed skill directories owner-managed. The owner reviews and installs a draft, removes, enables, disables and chooses conversation manuals on the Skills page or via `buckyos skill … --agent <agent id>`. A skill package (`.pikg`, `buckyos pikg init --kind agent-skills`) goes onto an Agent whose owner is a Zone administrator: the owner installs it through the system installer or `buckyos skill install <pikg> --agent <agent id>`, and so does a read-write Agent of the owner, on itself or another of the owner's Agents, when the package's risk level is not high. It is known by its AppId, a newer version replaces its skills and removes the ones it dropped, and the same version with other content is refused.
 
 Choose a kind and create `<kind directory>/<name>/SKILL.md` inside the draft. Names and slugs use lowercase letters, digits, underscores and hyphens. Use the requested slug or the main skill name.
 

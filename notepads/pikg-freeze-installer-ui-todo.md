@@ -1,6 +1,6 @@
 # PIKG 设计冻结 + 安装器与界面实施 TODO
 
-日期：2026-12-01。状态：**立项，未实施；Q1–Q16 owner 已全部答复（12-01，原话在 §9.1），正文已按答复改写**。答复带出来的 7 件要过目的事在 §9.2。
+日期：2026-12-01。状态：**12-02 已实施并提交（buckyos `b304afb1b`、websdk `d8b1426`），收尾的改动见 §11.1；真实 Zone 验收见 §11.7**。Q1–Q16 owner 已全部答复（原话在 §9.1）。答复带出来的 7 件要过目的事在 §9.2，实施中新定的取舍在 §11.5，没做的在 §11.6。
 
 涉及仓库：
 
@@ -926,6 +926,18 @@ M 组（§10.6）按类型并进上面的包：dapp 的进 A 和 B，agent 的�
 6. **Q8 的落实。** 你答的是用风险等级，没有直接说模板带进来的 HTML 控件要不要收紧。我定成：风险等级低的直接可信，不是低的按 11-13 Q32 的规则（调用者能管理才可信）。
 7. **Q15 你说“之前有文档讨论过”，我没找到是哪一份。** 登记表里我引的是《版本规划》里集成商的角色。如果另有一份专门讲系统扩展的文档，告诉我名字，我把它链上。
 
+### 9.3 实施后 owner 的裁决（2026-12-02，对 §11.5、§11.6 的答复）
+
+| 编号 | 问题 | owner 的答复（原话） | 落实 |
+| --- | --- | --- | --- |
+| D1 | Agent 不能再自己装包 | 这个很重要，我们的原则是用户的默认agent(默认现在还没机制，但大部分用户只有1个）可以代表自己做几乎一切操作。这个场景上就是看安全等级，pikg里最危险的等级一定需要用户输密码，否则Agent就可以装。 | 管理员的任意读写 Agent 可以不输密码装风险不是“高”的包；“高”的要主人输密码（规则 A，§11.9） |
+| D2 | 内置发布者的公钥 | 系统要有一个trust publisher设置，我记得repo server之前的文档里好像讨论过这个 | 用 config_feed 已有的发布者信任表 `system/publisher_trust`（领域 `pikg`），去掉抄的内置名单（§11.9） |
+| D3 | 第五个安全等级 `stranger` | OK | 维持 |
+| D4 | CLI 会话算 sudo | OK | 维持 |
+| D5 | `agent.toml` 合并丢注释 | 好 | 引入 `toml_edit` |
+| D6 | 多节点的扩展工具分发（XE6） | 好 | 实施，含节点读对象的权限 |
+| D7 | 只读 Agent 装 skill 包 | 只读agent不能装包，需要用户（或则别的agent）给他装 | 只读 Agent 自己不能装；主人或主人的其他 Agent 给它装 |
+
 ## 10. 各类型的流程梳理
 
 owner 12-01：冻结设计要基于已知的每种类型，把流程写清楚，覆盖开发、打包、上架、安装、升级、管理、卸载、下架，用它检查有没有遗漏。
@@ -1154,3 +1166,269 @@ owner 定（Q16）：我初稿建议的“Zone 内货架”是站在收录者角
 | M23 | 所有类型都没有上架和下架（§10.5） | owner 定先做自己的上架和下架（Q16）：L2、U12。收录者一侧和跨 Zone 的部分以后做 |
 | M24 | 文档与代码不符，梳理时碰到的：websdk `app.md` 写升级“健康才算成功、失败回滚”；skill 的 quickstart 和开发指南写可以经 `app publish` 和 DID 安装；aiworkspace README 的清单版本、宿主 API 版本落后；`format.md` 写两份扩展工具校验一致、写 `ext-tools check --full` 没说是哪个程序；多处注释还留着 skill 带 `tools/` 的旧说法 | 随对应的任务一起改，D 组收尾时逐条核对 |
 
+## 11. 实施记录（2026-12-02）
+
+### 11.1 做法与提交
+
+- 动手前先写了所有落地方共用的 Rust 骨架：`AppType::AgentSkills`，`buckyos-api/src/pikg_trust.rs`（安全等级、内容类别、风险表、`decide_version` 规则 4、`PikgInstallRecord` 规则 3、`classify_signer`），`PikgInspection.signature`。再定了几份共同约定：`APPDOC.jwt` 的格式、`dir` 子包的放法、共用样例的位置、前门新增的 RPC、`useOpenPikgInstaller`。
+- 然后 11 个包在同一工作树里并行：K1 Rust reader，K2 TypeScript reader，H 文档与标准，A1 前门，A2 部署与上架，B App Service 页面，C 安装对话框与打开方式，D skill，E 扩展工具，F Agent 模板，G aiws。包之间的接口变化由我转达，各包按转达再对齐一轮。最后 4 个翻译补了 Desktop 的 8 种语言。
+- 提交：buckyos `b304afb1b`、websdk `d8b1426`（owner 已推送）。提交以后的收尾（本节写完时未提交）：
+  - 安装对话框的 skill 确认页显示包的安全等级、签名人、版本变化和版本规则的拦截原因。
+  - OpenDAN WebUI 新增的 5 条文案补齐 8 种语言。
+  - D1、D2、V7 的文档核对：手册、App Service PRD、Sys Dlg、UI DataModel、AGENTS.md 的花园和画报两行、`doc/pikg/` 与代码逐项对照；`doc/sdk/app-dev-quickstart.md` 改成管理员的 sudo 会话、去掉 `--policy local-developer`。
+  - 真实 Zone 验收时修的三处（§11.7.1）。
+  - 去掉没人用的 `share.dialog.pikg.*` 文案键，修正 `InstallRecord` 注释里的 key。
+
+### 11.2 T0 核对结果
+
+| 编号 | 结果 |
+| --- | --- |
+| T0-1 | 两份 reader 都忽略不认识的 ZIP entry。`objects/`、`chunks/` 是保留目录，里面名字不合法的 entry 拒绝 |
+| T0-2 | 现有的包（rootfs 预装、Jarvis、`paper`、测试样例）都没有 `APPDOC.jwt`，payload 都齐。缺 payload 的只有 `agent_mgr` 给每个 Agent 重打的内部包。`ext-core`、`ext-fonts` 的种子是 `.tar.gz`，不是 pikg |
+| T0-3 | 第一轮时节点之间没有搬运 named store 内容的路径：非 OOD 节点读 `/ndm/proxy/v1` 得到 403，内核运行时的远端 store 构造是 `pub(crate)`。上架的包其实已经在 nfs-server 的 store 里（绑定 `packages` 桶时就要求）。第二轮补上了，见 §11.9 |
+| T0-4 | `apps.inspect` 的真实返回与对话框 mock 逐字段对照，对照表在 A1 的报告里；对话框按真实形状重写了 `sysdlg/app_installer/wire.ts` |
+| T0-5 | 改之前：Agent 模板的检查正常；aiws、ext_tools 被产品准入判成 UnsupportedTarget；`agent_skills` 在 Rust 侧解析失败。现在所有类型都能检查，产品准入只用于 `web` 和 `dapp` |
+| T0-6 | `LOCAL_DEVELOPER` 下没有把调用者和包的 owner 绑定，只比对 `document.did == app_did` 和自称的 owner。现在只有管理员能装，风险收住 |
+| T0-7 | 网关只按路径路由，`skills.*` 的鉴权在 opendan：owner 和 root 都能调，owner 名下的其他 App 也算（Q9）。现在装包还要求是管理员 |
+| T0-8 | staging 的 FileObject 按内容寻址，写入时 chunk 已校验，不必每次整包重算；加了按 FileObject id 的 reader 缓存 |
+| T0-9 | `ext-core` 单个平台约 690 MiB，五个平台约 6.8 GB；docker 应用几百 MB 到几 GB。staging 配额默认改成每个主体 8 GiB、每个 Zone 16 GiB |
+| T0-10 | 两份 reader 的差异清单见 K1、K2 的报告。TypeScript 向 Rust 对齐了 `object_extensions`、保留命令 `xcall`/`site` 等；Rust 采用了 TypeScript 更严的 ZIP 结构检查、`objects/` 打开时校验、PACKAGE_META 字段白名单、tar 里的 `.` 和重名。没有采用的见 §11.6 |
+| T0-11 | 改之前 aiws 包和 Agent 模板包要 `fetch --plan` 加 `--policy local-developer` 才能装；现在 `buckyos app install x.pikg` 直接走通 |
+| T0-12 | app service 升级时节点上的顺序：旧容器继续跑，同时备好新镜像或新包；然后删旧容器、起新的。部署失败时旧容器还在跑，状态里显示新版本失败；启动失败时旧容器已经删了，服务中断。不自动回滚。写进了 `doc/app_service/rust_app_loader.md` §7.6 |
+| T0-13 | 改之前 `objects/` 只在按需读取时校验，什么类型都收，没有生产者。现在打开时逐个校验 id；不在任何闭包里的作为附加对象保留，安装时收录证明（`cyinc`）和分享动作（`cyact`）写进 Repo |
+| T0-14 | cyfs-ndn 不用改（PackageMeta 的 `content` 是不加校验的字符串）。named store 已有所需接口。staging 仍整包存成一个文件，`dir` 闭包在落地时拆进 named store。aiworkspace 自己的 chunk 代码不收超过 32 MiB 的文件 |
+| T0-15 | Rust 和 TypeScript 都有现成的 Ed25519 签名和验签。CLI 能用 `~/.buckyos` 下的运维身份签，在节点上也能用该节点的设备身份签；keyref 身份、密码或 token 会话不行。owner 的密钥只在手机钱包里时 `pikg sign` 报 `IDENTITY_NOT_FOUND` |
+| T0-16 | control_panel 按会话和用户记录判断；aiworkspace 加了 `Authenticator::is_admin`（读用户记录）；opendan 读 `users/<user>/settings` |
+| T0-17 | 联系人在 msg_center 的 SQLite 里，只有 DID，没有公钥。“朋友”的公钥要靠解析 DID 得到（3 秒超时） |
+
+### 11.3 按任务组
+
+除下面注明的，各组任务都已实施。落点按包列在 §11.1 的分工里，细节在代码和 `doc/pikg/`。
+
+- **F**：`format.md` 改成 v1 规范，新增 `types.md`、`drafts/data-source-package.md`、`drafts/asset-package.md`，画报标准在 `src/frame/aiworkspace/schemas/paper-template.md`。安装协议 §2.1–§2.4 和生命周期文档改了；golden fixture 换成 `doc/fixtures/appdoc-v1.jwt`。F6 的共用样例在 `test/app_installer_test/pikg_samples/vectors/`，31 个包（13 个应当接受、18 个应当拒绝），两份 reader 的测试读同一份 `vectors.json`。
+- **S**：S1–S5 已做。S6 按 Q9 撤销。安装要求管理员加 sudo，统一走 control_panel 的 `require_install_admin(principal, sudo)`。
+- **R**：R1 的浏览器 reader 在 websdk `src/pikg/`；R2 删掉了 OpenDAN WebUI 的手写解析；R3 aiworkspace 和 opendan 改用 `PikgReader`，删掉了 lib_opendan 的 reader；R4 保留 Python 打包，它打出的画报包纳入共用样例；R5 见 T0-10。
+- **I**：I1–I12 已做。I7 由 control_panel 用调用者自己的 token 经 NFSP 读 Zone 文件，再存进 named store；没用 nfs_server 的路径对象 ID（那份 TODO 还没做）。
+- **X**：
+  - XE1–XE5 已做，XE6 没做（§11.6）。
+  - XS1–XS5 已做。
+  - XA1–XA6 已做。
+  - XW1–XW6 已做。
+- **U**：
+  - U0–U10、U12 已做。U0 只做了一半：对话框的真实流程是一棵新的组件树，mock store 和原型对话框留给 mock e2e。
+  - U10 只在 375px 宽度下检查过，没有在 iOS Safari、Android Chrome 真机上试。
+  - U11 按 Q10 后做。
+- **N**：
+  - N1–N3、N7 已做。
+  - N4、N5 只出了定义稿。
+  - N6 下个版本。
+- **P**：P1–P6 已做；`dir` 形式这一版只给 aiws。
+- **L**：L1–L3 已做，L4 只立项。
+- **G**：G1–G6 已做。
+- **M**：
+  - M1–M22、M24 已做。
+  - M3 是“重新配置”，M18 是记下工作区来自哪个模板。
+  - M19 选的是在登记表里写明 Desktop 的四个模板是内置的。
+  - M23 由 L2、U12 承接。
+
+### 11.4 接口：新增和变化的
+
+- **签名**：`APPDOC.jwt` 的 header 是 `{"alg":"EdDSA","kid":"<签名人 DID>","jwk":{"kty":"OKP","crv":"Ed25519","x":…}}`，payload 就是 AppDoc。reader 用 header 里带的公钥离线验签；签名人是谁（自签、朋友、可信）由服务端判断。
+- **`apps.staging.finalize`**
+  - 输入可以给 `zone_path`；可以带 `source { kind, referrer?, curator?, note? }`。
+  - 返回多了 `content_obj_id` 和 `source`。
+- **`apps.inspect` / `apps.plan.recompute`** 多了：
+  - `trust`、`landing { kind, installed, version_decision, version_rejection }`
+  - `high_risk_params`、`standards[]`、`caller_is_admin`
+  - `size { bytes, limit_bytes, exceeded }`、`blockers[]`、`contents`
+  - 只有 Agent 模板有 `package_check`
+  - 计划状态里多了 `upgrade_from`、`new_permissions`、`interrupts_service`
+- **`apps.install.status`** 多了：`task_type`、`retry_of`、`commit_point`、`plan`、`plan_status`、`approval`、`trust`、`version_decision`、`result`。
+- **升级、回退、重新配置**
+  - `apps.upgrade { selector }` 只建一个 `app.update` 任务，等确认，只要管理员不要 sudo。
+  - `apps.rollback`、`apps.reconfigure` 是两步：先出计划，再确认。
+- **上架**：`apps.shelf.publish|list|unpublish`；`app.publish` 转给 `apps.shelf.publish`。
+- **App 状态**：`apps.status` 等多了 `deployment`、`doc_state`、`previous_version`、`upgrade_interrupts_service`。
+- **Agent 模板**
+  - `agent.list_templates` 多了 `used_by`、`deletable`。
+  - 新增 `agent.template.delete`、`agent.template.update_plan`、`agent.template.update`。
+  - `agent.update` 能改权限模式、是否跟随更新、角色补充。
+- **skill**
+  - `skills.install_plan` / `skills.install` 接受 `{ pikg: { content_obj_id, pikg_digest } }`。
+  - 返回多了 `identity`、`removes`、`pikg`、`landing`、`blockers`。
+  - `skills.remove { app_id }` 按包卸载。
+- **扩展工具**
+  - `ext_tools.import { staging_handle, dry_run?, confirm_conflict? }`。
+  - `ext_tools.plan` / `set_desired` 带 `app_id`、`replace`。
+  - 新增 `ext_tools.skills`。
+- **aiworkspace**
+  - `ext.install`（installer 模式）收 `approved_by`、`source`。
+  - 新增 `ext.library_entry`。
+  - `ws.get_info` 多了 `from_template`。
+  - 清单第 6 版的模板条目必须带 `category`。
+- **嵌入的 Web App**：用 `AppFrameClient.openAppInstaller({ zone_path?, expect_kind?, agent_id? })` 拉起安装对话框。
+- **CLI**
+  - App：`pikg sign`、`pikg init --kind agent`；`app publish|published|unpublish|rollback|reconfigure`；`app install/upgrade --grant-new-permissions`。
+  - skill：`skill uninstall <app_id>`、`skill ui-reset`、`skill self-improve`。
+  - Agent：`agent set|templates|template-delete|template-update`。
+  - 扩展工具：`ext-tools import --dry-run --confirm-conflict`、`ext-tools enable --app-id --rollback --replace`、`ext-tools skills`。
+  - aiws：`aiws template export --category --meta`、`aiws ext-export --migrations`。
+
+### 11.5 实施中替 owner 定的取舍（请过目）
+
+1. **多了第五个安全等级 `stranger`**：签名验得过，但签名人既不是本 Zone 用户、也不是联系人、也不是可信发布者。§3.13 的表里没有这一档；风险按“无签名”那一列算。
+2. **DID 必须连同公钥一起算数**：`kid` 是签名人自己写的，所以只认 DID 和公钥都对得上的。不知道公钥的联系人不算“朋友”；`SignerDirectory.trusted` 记的是（DID，公钥）对。
+3. ~~内置发布者是抄来的一份名单~~：owner 12-02 定（§9.3 D2），改用 config_feed 的发布者信任表，见 §11.9。
+4. **“可信签名”按证据判断**：签名人是 AppDoc 的 controller，并且这个 DID 在 3 秒内带权威证据解析到签名用的公钥。BNS 发布还没有，所以眼下实际只有内置发布者够得着。
+5. **命令行的会话算 sudo**：它每次运行都要用密码或密钥重新登录，不会续期。
+6. **同版本不同内容的覆盖要显式 `--policy local-developer`**，记录里标成 `dev_overwrite`；skill 包和 aiws 包不支持这种覆盖。
+7. **按 DID 或目录安装的包**：解析证据是 Anchored 才算可信，否则算“无签名”，来源记为 `link`。
+8. **标准检测器只报告、不拦截**：画报模板各 mode 的必需角色写在 `types.md` §9。
+9. **`pikg sign` 的签名身份**：不加 `--out` 时直接改写原文件；允许用节点的设备身份签。
+10. **上架列表**：任何管理员都能下架任何人上架的包；列表默认只列自己的。
+11. **DID 文档状态**：从没发布过或已过期的 DID 文档显示为 `unknown`，不是 `revoked`。
+12. **卸载 App**：`retain` 保留实例卷，`delete` 还删日志和 Agent 存储；卸载任务最多等 90 秒节点回报，没回报的节点记在 `removal_pending_nodes`。
+13. **扩展工具**
+    - 期望状态仍按清单 `id` 记，AppId 是字段，因为一个节点的 tools 目录每个 `id` 只能有一个包。
+    - 没写 `app_id` 的种子默认是官方发布者；种子的安全等级记为 `system`、风险低。
+    - 解析失败的期望记录保持不动、不卸载。
+14. **Agent 模板**
+    - “钉住版本”改由 control_panel 负责，Loader 总是同步它部署时的那个包。
+    - `agent.toml` 按键合并：Agent 改过的键保留，其余跟随模板。owner 12-02 同意引入 `toml_edit`（§9.3 D5），合并后保留模板的注释，见 §11.9。
+    - 删除模板要管理员加 sudo；内置模板不能删。
+    - 四类变更摘要只在 Agent 的文件就在 control_panel 所在节点上时可用。
+15. **skill**
+    - 计划里有两种风险：`risk` 是手册文本里查出来的问题，`pikg.trust` 是 §3.13 的等级；记录存的是后者。
+    - 同一个目录再装一次，也会移除它不再包含的 skill。
+16. **aiws**
+    - 库的数据库原地迁移，没有重建。
+    - 从工作区存进库的条目不算低风险（S3）。
+    - 用户删掉的预装包不会再回来，直到出了更新的版本。
+    - 模板分类严格执行：整个工作区的模板只用于新建，画布和画报模板只用于加进已有工作区。
+    - `dir` 子包里超过 32 MiB 的文件拒绝安装。
+    - M18 的来源记录不随工作区导出。
+    - `--install` 不经过包、直接存进库，所以 Agent 仍能把自己工作区的东西存进库。
+17. **对话框**
+    - 提交前关掉对话框，会释放这次 staging。
+    - “打开应用”打开 App 自己的窗口，打不开时退回它在 App Service 的详情页。
+    - 名字像密钥的环境变量会遮住。
+    - App Service 页面上申请的一次 sudo，10 分钟内在本页复用。
+18. **花园**：没带 `garden` 分类的旧花园，要装一个带分类的新版本才能授权。
+    ~~Agent 不能再自己装包~~（owner 12-02 改了，§9.3 D1、§11.9）：原文是，这是“只有管理员能装”（Q3）带出来的：Agent 的会话既不是管理员的 Control Panel 会话，也不是 CLI 会话，装包一律被拒（`[install:session_not_allowed]`）。以前 Agent 自己装它做的花园和 App；现在要主人装，Agent 在装好以后授权。手册（`garden_build`、`buckyos_app_dev`、`buckyos_dev_release`、`opendan_agent_dev`）已经按这个写。要不要给 Agent 开一条路，请 owner 定。
+19. **翻译**：几处措辞请看。
+    - 俄语“画报”用了 журнал，它也是“日志”的意思。
+    - 德语的“角色补充”和 Add Agent 向导里的词不一致。
+    - 繁体中文里新文案用 套件、應用程式，旧文案是 應用包、應用；同一个安装页上既有 模板 也有 範本。
+    - 阿拉伯语的 نشر 同时表示“部署”和“上架”。
+
+### 11.6 没做的与已知缺口
+
+- ~~XE6~~（12-02 已做，§11.9）。原文：节点之间不搬运 Repo 里的内容，多节点 Zone 上不持有 Repo 的节点装不了 Repo 里的扩展工具，现在只能靠随系统发布的种子（手册已写明）。要补三样：给节点读对象的权限（`p, node, obj://ndm/objects, read` 或按节点授权 `bucket.grant_holdings`）；repo_service 和 nfs-server 放在同一节点，或者写入走 NDM；内核运行时可用的远端 named store 构造，再让 node_daemon 把包拷进本机。第一样是权限改动，要 owner 定。
+- ~~只读 Agent 装不了 skill 包~~（12-02 已解决，§11.9）。原文：它的运行身份读不到 `users/<user>/settings`，判断不了调用者是不是管理员。要么 control_panel 加一个查管理员的 RPC，要么改 RBAC 规则。管理员替别人的 Agent 装 skill 包，这一版也做不到（§9.2 第 1 条）。
+- **没有采用的严格检查**：PackageMeta 的 owner/author 必须等于 AppDoc 的。采用的话，`agent_mgr` 给每个 Agent 重打的包会被拒：那些包把 AppDoc 的 owner 设成 Zone DID，PackageMeta 的 owner 却沿用模板的。环境前缀、selector 冲突、docker digest 格式这几条规则在 `app_doc.rs` 里，没有动。
+- **没有界面的**：staging 配额（只有 system-config 键 `services/control_panel/settings/pikg_staging`）、按包卸载 skill（只有 CLI 和 RPC）。
+- **M4 剩的**：网关节点上静态 web 的目录卸载时不删；包目录删了以后索引条目还在，重装不受影响。
+- **多节点下没验证的**：skill 包的 staging 对象在别的节点上能不能读到。
+- **U11（BuckyOSApp 打开 `.pikg`）**：按 Q10 后做。
+- **公开链接的 `options`**（目标、安装参数、离线）在对话框的真实流程里被校验后丢掉了，没有带进检查。
+- **CLI 的用户登录**：`buckyos` 的密码和密钥登录都以 `app:buckycli@<user>` 为目标，用户名下没有这个 App 时 verify-hub 拒绝（`AppAccessDenied`）。本机 Zone 就是这样，是这次之前就有的问题，没有修。
+- **L4、N4、N5、N6**：按 §4 只立项或只出定义稿。
+
+### 11.7 验证
+
+- **Rust**
+  - buckyos-api、control_panel、scheduler、repo_service、node_daemon：1154 过，0 失败，10 忽略。
+  - opendan 全量（lib 119、loader 35 等）全过。
+  - libopendan 的 skill 回归 4 组全过。
+  - aiworkspace 各 crate：ext 13/13；`apply_log` 的 digest 和 `session.rs` 的旧库用例失败，和这次改动无关，没核对基线。
+  - `cargo check --workspace --all-targets` 无错误。
+- **共用样例**：31 个包两份 reader 结果一致，浏览器的构建产物也一致。
+- **websdk**：CLI 214/214；`src/` 的 tsc 干净。
+- **Desktop**
+  - tsc 干净，eslint 0 错误。
+  - AI 工作区扩展和选择器 e2e 17/17。
+  - 各包各自跑过：安装对话框（真实流程 10/10，原型 34/34）、App Service 管理、扩展工具设置、Agent 模板、花园。
+  - 合并跑一遍：安装对话框（原型、真实流程、打开方式、取消）、App Service 全部页面、扩展工具设置、Add Agent 向导、Users & Agents、文件管理器、Preview、分享、系统选择器、花园，21 个 spec 共 211 条，210 过。失败的 1 条是 `users-agents.spec.ts:95`（手机上的实体搜索层），F 包核对过：去掉这次的改动也失败。
+- **OpenDAN WebUI**：Skills 页 e2e 9 过、1 跳过（拉起对话框那条要链上新的 websdk）。
+- **没跑的**
+  - 真实模型回放 `goal_replay`（画报那条已改成“预装、Agent 不装”）。
+  - 真实 Zone 的验收见下面 §11.7.1。
+
+#### 11.7.1 真实 Zone 验收（2026-12-02，本机 Zone `test.buckyos.io`）
+
+部署方式：`uv run buckyos-build.py`、`./build_aios --local-test`、`uv run start.py`。登录方式和 Desktop 一样：verify-hub `login_by_password` 拿 Control Panel 会话，`sudo_by_password` 拿 sudo 会话，包经 NDM 上传后 `apps.staging.finalize { source_obj_id }`。CLI 自己的用户登录在这个 Zone 上被拒（`AppAccessDenied`：用户名下没有 `buckycli` 这个 App），是既有问题，所以 CLI 这条入口没有在真实 Zone 上走。用的包是共用样例（§11.3）和现场打的 `vweb` 0.1.0（内容不同）、0.2.0。
+
+| 验收 | 结果 |
+| --- | --- |
+| V1 web | 带签名的样例：检查显示签名人 `did:bns:pikg-test-signer`、安全等级 `stranger`、风险中；没有 sudo 的提交被拒（`[install:sudo_required]`）；带 sudo 提交，任务成功，`approved_by` 是 devtest，Repo 里有安装动作；状态里配置已发布、已部署、健康三项都对。升级到 0.2.0：检查得到 `UPGRADE` 计划和 `upgrade_from`，任务成功，上一个版本 0.1.0 保留，`available_actions` 有 `rollback`。`apps.rollback` 两步回到 0.1.0，运行的是 0.1.0 的 AppDoc。卸载（`delete`）成功 |
+| V1 aiws | 控件包装进 devtest 的库，结果里有规则 3 的记录和 Repo 安装动作；同一个包再检查是 `satisfied` |
+| V1 Agent 模板 | 检查里跑了 Loader 的检查（`package_check.ok`）；无签名的模板风险为高；登记后 `agent.list_templates` 列出、可删；删除成功；内置的 Jarvis 删除被拒（`template_bundled`） |
+| V1 skill 包 | jarvis 的服务自己从 named store 读 staging 的包，计划带 §3.13 的等级和 `landing`；安装、列出、按 AppId 卸载（`skills.remove { app_id }`）都成功 |
+| V1 扩展工具 | `ext_tools.import` 先预览、再导入；启用后节点 ood1 装成 active，安装回执里有 `app_doc_object_id`；停用后节点上的文件移除 |
+| 上架 | `apps.shelf.publish`、`list { mine }`、`unpublish` 都成功，列表里有类型、版本、大小、上架人 |
+| V3 | 临时建了一个普通用户：能检查包，看到等级，`caller_is_admin: false`、阻塞原因 `admin_required`；提交被拒（`[install:admin_required]`），带 sudo 也一样。验完删了这个用户 |
+| V4 | 同版本不同内容：检查得到 `same_version_different_content`，提交被拒（`CONFLICT`）。降级：检查得到 `downgrade`，提交被拒（`DOWNGRADE_NOT_ALLOWED`）。指纹不一致在单测里覆盖，真实 Zone 上没有单独测 |
+
+验收中查出并修掉的：
+
+- **已装 App 的新版本包被当成新装**：`apps.inspect` 不带 `action` 时，对已经装上的 App 出的是 `FRESH_INSTALL` 计划，提交报 `PLAN_NOT_APPLICABLE`。CLI 会自己再检查一次所以没事，Desktop 对话框会失败。改成服务端发现 App 已安装就按升级出计划（`app_installer.rs` `handle_apps_inspect`）。
+- **skill 记录的确认人**：写的是会话所属的 App（`app:control-panel@devtest`），改成人（`devtest`）。
+- **staging 桶的配额**：`pikg_staging` 桶声明的是 2 GiB，和 staging 设置默认的每个 Zone 16 GiB 不一致，大的包（官方扩展工具整包约 6.8 GB）会被桶卡住。改成 16 GiB。
+
+没做的：
+
+- 浏览器里的 Desktop 对话框没在真实 Zone 上走一遍（要给网关配测试用的 TLS 和解析规则），对话框的真实流程只有对着模拟后端的 e2e。
+- V2（手机浏览器、从 Zone 选包时字节不经过手机）没做。
+- V5 已在两份 reader 上验过；V6 在 Desktop 代码里搜过，没有“请用 CLI”的提示了；V7 由文档核对做过（§11.1）。
+
+### 11.8 node_updater 每周 review 要看的格式变化
+
+- **安装记录**：`InstallRecord` 多了 `pikg_obj_id`、`pikg`、`previous`。
+- **其他记录的新字段**：`AgentTemplateRecord` 多了 `pikg`，staging 元数据多了 `content_obj_id`、`source`。
+- **aiworkspace 库**：`library_packages` 升到 v2（`origin`、`app_doc_object_id`、`record_json`，去掉 `mode`），新增 `library_seeded` 表。
+- **扩展工具**：节点上 `tools/installs/*.json` 多了 `app_doc_object_id`；期望记录、目录条目多了字段；种子清单可以写 `app_id`。
+- **其他**：节点配置里 App 实例多了 `removal`；skill 记录里多了 `install.pikg`。
+
+### 11.9 第二轮（2026-12-02，按 §9.3 的裁决）
+
+做法同第一轮：共同约定（规则 A、规则 B）写在会话的 ROUND2-BRIEF 里，6 个包并行，加 1 个包做 owner 选的“Agent 装无签名包按外部来源算”。
+
+**规则 A：谁能改变已安装的包**（装、升级、回退、重新配置、卸载、上架下架、扩展工具的导入启用、Agent 模板、aiws 库、skill 包）
+
+| 谁 | 条件 |
+| --- | --- |
+| 管理员的 Control Panel 会话 | 要 sudo（密码） |
+| 管理员的 CLI 会话 | 算 sudo |
+| 管理员的读写 Agent（代表主人） | 包的风险不是“高”就不要密码；“高”的拒绝（`[install:password_required]`），由主人在安装对话框或命令行输密码确认。手头没有包的动作（卸载、回退、下架、删模板、停用扩展工具）按安装时记下的风险算，没有记录按“高”。删除 App 数据的卸载一律要密码 |
+| 只读 Agent | 不能装也不能卸；主人或主人的其他读写 Agent 给它装 |
+| 其他 | 拒绝 |
+
+- **Agent 装无签名包按外部来源算**（owner 12-02 选的）：Agent 自己声明的来源不可信，所以 Agent 装无签名或陌生签名的包时，按“消息或链接来的”算风险，里面有代码就要主人的密码。本 Zone 的 Agent 签的包算“自签”：Agent 先 `buckyos pikg sign` 再装自己做的包（花园、App、skill 包）。签名由控制面板用这个 Agent 的密钥代签，私钥不进容器。
+- **记录**：`approved_by` 是主人；Agent 做的另记 `acting_agent`（Agent 的 DID）。
+- **`apps.inspect` 多了 `actor`**：`{ kind: admin | cli | agent | none, needs_password, owner_user_id, acting_agent? }`；Agent 检查高风险包时 `blockers` 里有 `password_required`。
+- **CLI**：Agent 遇到 `[install:password_required]` 得到 `PASSWORD_REQUIRED`（退出码 4）和交给主人的提示。
+- **skill 包装到只读 Agent 上**：管理员判断改走 control_panel 的 `user.list`（只读运行身份也能调，控制面板用自己的身份回答），不再读 `users/<user>/settings`。
+
+**规则 B：可信发布者**
+
+- 用 config_feed 的发布者信任表（`system/publisher_trust`，默认值随二进制，管理员在 设置 › 配置订阅 里改）。签名人的 DID 在表里、公钥是它的公钥之一、对领域 `pikg`（没有就看 `*`）的信用大于 0，才是“可信签名”；小于 0 表示明确不可信。去掉了抄的内置名单。
+- “AppDoc 的 controller 有权威解析证据”这条路保留。
+- `PikgTrust.trusted_by` 说明为什么可信（哪条表项或解析证据），安装对话框显示。
+
+**其他**
+
+- **`agent.toml` 合并**用 `toml_edit`，保留模板的布局和注释；合并结果解析后必须和按键合并的结果一致，否则退回旧写法。
+- **XE6 多节点分发**：节点缺包时调 `repo.serve`，repo_service 核对权限后用 `bucket.grant_holdings` 只把这一个包的对象和 chunk 授给这个节点，node_daemon 经本机网关的 `/ndm/proxy/v1` 拷进本机 named store（可断点续拷、逐块校验），用完解除 pin。新增的权限只有一条：`p, node, obj://bucket/zone/repo-service/_/packages/*, ^read$, allow`，只有 `serve` 会检查它。
+
+**这一轮替 owner 定的（请过目）**
+
+1. 一个包的 Agent 风险判断以服务端为准：检查时就算出 `actor.needs_password`，提交时再算一次。
+2. 规划类的步骤（回退和重新配置的计划、单个 App 的 `apps.upgrade`、`ext_tools.import --dry-run`、上架列表）对 Agent 不论风险都开放，只有提交受规则 A 限制。
+3. 人从自己的 aiws 库里删条目不要 sudo（Desktop 的“移除”按钮照旧）。
+4. 发布者信任表里 `pikg` 的信用小于 0 时，controller 解析证据那条路也不算可信；等于 0 时不算可信也不拒绝。读不到 Zone 的信任表时按空表算（不回退到默认值），没有这个 key 才用默认值。
+5. XE6：
+   - 授权不限于扩展工具，任何上架的包都能这样分发（以后多节点装 App 用得上）；只放扩展工具是 `serve` 里一行判断。
+   - 节点拷的是整个包（所有平台，ext-core 有几 GB），非 nfs-server 节点上的副本解除 pin 后实际上不会被回收。
+6. skill 计划里的两种风险并存：`risk` 是手册文本里查出的问题，`pikg.trust` 是 §3.13 的等级，规则 A 用后者。
+
+**没验证的**：多节点分发没在真实多节点 Zone 上跑；Agent 在真实 Zone 上装包见 §11.9.1（如果做了）。

@@ -6001,8 +6001,6 @@
   "share.dialog.noExpiry": "기한 없음",
   "share.dialog.openPublic": "공용 주소",
   "share.dialog.password": "비밀번호",
-  "share.dialog.pikg.body": "이 앱 패키지입니다. App Service를 사용하여 설치하여 BuckyOS에서 실행하세요.",
-  "share.dialog.pikg.open": "애플리케이션 서비스를 열어봅니다.",
   "share.dialog.preparing": "스냅샷 준비 중…",
   "share.dialog.progress": "{{total}} 중 {{done}}",
   "share.dialog.redo": "현재 버전을 공유하세요.",

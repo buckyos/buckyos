@@ -304,12 +304,14 @@ AppDoc body 从 `BaseContentObject` 继承的 `owner` 表示发布对象所有�
 ```text
 header  = {"alg":"EdDSA","jwk":{"crv":"Ed25519","kty":"OKP","x":"<base64url 公钥>"},"kid":"<签名人 DID>"}
 payload = AppDoc body（与 APPDOC.json canonical 相同）
-APPDOC.jwt = b64url(JCS(header)) "." b64url(JCS(AppDoc body)) "." b64url(Ed25519.sign(<前两段的 ASCII 字节>))
+APPDOC.jwt = b64url(header) "." b64url(AppDoc body) "." b64url(Ed25519.sign(<前两段的 ASCII 字节>))
 ```
+
+Rust 的 `sign_app_doc_jwt` 把 header 和 body 都写成 JCS（下面的 fixture 由它生成）；`buckyos pikg sign` 的 header 按 `alg`、`kid`、`jwk` 的顺序写，body 是包里的 AppDoc 按原来的键顺序序列化。reader 不要求某一种字节形式，两种签名互相都能验。
 
 验证必须同时满足：`alg` 是 `EdDSA`，header 没有 `crit`；`kid` 是 DID；`jwk` 是 Ed25519 OKP key；签名用这把 key 严格验证通过；payload 是 JSON 对象并通过 AppDoc 的严格验证；包里同时有 `APPDOC.json` 时两者 canonical 相同。任一失败都 fail closed：整个包被拒绝，不返回弱验证结果。没有 `APPDOC.jwt` 的包是无签名的。
 
-验签只说明签名人持有那把 key。签名人是谁由安装方判定（[PIKG 类型登记表 §7](pikg/types.md#7-安全等级内容类别风险等级)）：签名人是 `controller`、并且有权威的解析证据（或者是系统内置的发布者）时才是“可信签名”，走 `NORMAL` 策略；本 Zone 的用户、安装者的联系人、谁都不认识的签名人和无签名，走 `LOCAL_DEVELOPER`。
+验签只说明签名人持有那把 key。签名人是谁由安装方判定（[PIKG 类型登记表 §7](pikg/types.md#7-安全等级内容类别风险等级)）：签名人在本 Zone 的发布者信任表里（领域 `pikg` 的信用大于 0，公钥对得上），或者是 `controller` 并且有权威的解析证据时，才是“可信签名”，走 `NORMAL` 策略；本 Zone 的用户、安装者的联系人、谁都不认识的签名人和无签名，走 `LOCAL_DEVELOPER`。
 
 ObjectId material 是 AppDoc body 经 serde default/omit 规则正规化后的 JSON，再执行 RFC 8785 JCS。`ObjType` 固定 `appdoc`：
 
@@ -345,7 +347,7 @@ Golden fixture：
 
 任何一步失败都不得进入 InstallPlan。拒绝测试至少覆盖：缺 required、unknown field、错误 signer/controller、AppDID 不一致、AppDoc ObjectId 不一致、PackageMeta ObjectId/name/version 不一致和旧 `size/content/deps/meta` PackageMeta flatten 格式。`BaseContentObject.name` 是合法的非身份元数据。
 
-`LocalPikg + LocalDeveloper` 是唯一公开的未发布例外。该组合显式选择受当前 Zone 安装权限和 staging lease 约束的 local developer authority，以 PIKG 内嵌 AppDoc 作为待安装 body，不要求 AppDoc 已签名或已发布到 BNS。它可在权威状态为 `Active/Missing/Expired/Unknown` 时进入 InstallPlan；`Migrated/Revoked/Tombstoned` 仍必须拒绝。解析快照必须保留 BNS 的原始 `document_status/app_doc_object_id`，并另行记录 `evidence=LocalDeveloperAuthority` 与 `local_authority_app_doc_object_id`；Scheduler 只在该 ObjectId 与 PIKG source identity 及计划 AppDoc 三者完全相等时接受。PIKG 结构、AppDID structural owner、canonical AppDoc ObjectId、PackageMeta、namespace、payload digest、目标、权限和路径安全校验不得省略。该例外不适用于 Catalog/Identifier 来源，也不会把 candidate 写入 BNS 或公开 resolver cache。策略不由调用者选：可信签名走 `NORMAL`，系统包走 `SYSTEM_INTERNAL`，其余走 `LOCAL_DEVELOPER`（§2.3）；调用者传的 `policy` 只在命令行调试时保留。从包文件安装的每个动作（提交、确认、重试、升级、回退、卸载、上架、下架）都要求 Zone 管理员，提交时校验 sudo 会话（[PIKG 类型登记表 §2](pikg/types.md#2-下层落地形式)）。
+`LocalPikg + LocalDeveloper` 是唯一公开的未发布例外。该组合显式选择受当前 Zone 安装权限和 staging lease 约束的 local developer authority，以 PIKG 内嵌 AppDoc 作为待安装 body，不要求 AppDoc 已签名或已发布到 BNS。它可在权威状态为 `Active/Missing/Expired/Unknown` 时进入 InstallPlan；`Migrated/Revoked/Tombstoned` 仍必须拒绝。解析快照必须保留 BNS 的原始 `document_status/app_doc_object_id`，并另行记录 `evidence=LocalDeveloperAuthority` 与 `local_authority_app_doc_object_id`；Scheduler 只在该 ObjectId 与 PIKG source identity 及计划 AppDoc 三者完全相等时接受。PIKG 结构、AppDID structural owner、canonical AppDoc ObjectId、PackageMeta、namespace、payload digest、目标、权限和路径安全校验不得省略。该例外不适用于 Catalog/Identifier 来源，也不会把 candidate 写入 BNS 或公开 resolver cache。策略不由调用者选：可信签名走 `NORMAL`，系统包走 `SYSTEM_INTERNAL`，其余走 `LOCAL_DEVELOPER`（§2.3）；调用者传的 `policy` 只在命令行调试时保留。从包文件安装的每个动作（提交、确认、重试、升级、回退、重新配置、卸载、上架、下架）按规则 A 判断谁能做（[PIKG 类型登记表 §2](pikg/types.md#2-下层落地形式)）：Zone 管理员的 Control Panel 会话，提交时校验 sudo；管理员自己的命令行（算 sudo）；管理员的读写 Agent 替主人做，包的风险等级不是 `high` 时不要密码，`high` 的、以及卸载时删除数据，返回 `[install:password_required]`，由主人用密码确认；只读 Agent 和其他会话拒绝（`[install:admin_required]`、`[install:session_not_allowed]`，未 sudo 的 Control Panel 会话是 `[install:sudo_required]`）。确认等待中的任务（`apps.install.confirm` / `retry`）时 Agent 按任务提交时评估的风险等级判断（从标识安装的升级按计划的解析证据算），卸载、回退、重新配置按安装记录的 `pikg.risk_level`，没有记录按 `high`。安装记录的 `approved_by` 是用户（Agent 做的是它的主人），`InstallApproval.acting_agent` 和记录的 `acting_agent` 是那个 Agent。
 
 PIKG 安装源在 Resolve 前必须成为 Installer staging 里完整、已校验的命名对象：staging 是 named store 里的 PIKG FileObject
 绑定在 `zone/control-panel/_/pikg_staging`（`temp` 桶，key 为 staging handle，元数据随绑定保存、按 TTL 过期），安装各阶段经
@@ -355,10 +357,10 @@ named store reader 直接读取，不再落成本地文件。系统版 Tool
 32 位 hex 随机文件标识，不解释客户端路径。远端通过 FileObject 表示和传输 PIKG，内容可由
 多个不超过 32MiB 的 chunk 组成，以 `source_obj_id` 替代 `local_file_id` 调用 finalize。 浏览器通过 WebSDK `importFiles` / `ensureUploaded` 获得 ready FileObject；对象分支可以省略 `pikg_digest`，由服务端验证 canonical ID 并在本地提取中计算整包 digest。服务端使用原调用者 token 经 NDM 重新校验读取权限，提取期间以任务自有 Recursive pin + 24 小时 TTL 保留 FileObject 及依赖，完成或失败后释放此 pin。
 
-Desktop 上装包只经过系统安装对话框 `sysdlg/app_installer`：Zone 里的包走 `zone_path`，本机文件经 NDM 上传后 `local_file_id` / `source_obj_id`，然后 `apps.inspect`、改配置（`apps.plan.recompute`）、sudo 确认、`apps.submit`、任务页（`apps.install.status` / `cancel` / `retry` / `confirm`），按类型分到各自的确认页（见 [pikg 类型登记表](pikg/types.md) §2）。提交前关闭或切换来源会释放本次 staging handle，响应不确定时由 staging TTL 清理。
+Desktop 上装包只经过系统安装对话框 `sysdlg/app_installer`：Zone 里的包走 `zone_path`，本机文件经 NDM 上传后用 `source_obj_id`，然后 `apps.inspect`、改配置（`apps.plan.recompute`）、sudo 确认、`apps.submit`、任务页（`apps.install.status` / `cancel` / `retry` / `confirm`），按类型分到各自的确认页（见 [pikg 类型登记表](pikg/types.md) §2）。提交前关闭或切换来源会释放本次 staging handle，响应不确定时由 staging TTL 清理。
 服务端核对 FileObject/流的长度、整文件摘要、PIKG 结构与内容后才签发原有 staging handle。安装完成后包正文、AppDoc 与
-PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`（key `<owner>/<app_id>/<version>/...`），升级解绑旧版本、
-卸载解绑全部版本；卸载同时经 nfs-server `bucket.release_app` 按 data_policy 处置该实例声明的桶（`app_data`/`temp`/`cache`
+PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`（key `<owner>/<app_id>/<version>/...`），安装用的 PIKG 绑在 `packages` 的 `installed_pikg/<owner>/<app_id>/<digest>.pikg`。
+升级后保留当前和上一个版本（`apps.rollback` 用它回去），更早的解绑；卸载解绑全部版本；卸载同时经 nfs-server `bucket.release_app` 按 data_policy 处置该实例声明的桶（`app_data`/`temp`/`cache`
 删除，`documents`/`collected` 转孤儿；`--data retain` 时 `app_data` 也转孤儿）。
 32MiB 不限制整包或子包；Prepare 导入大子包时使用文件导入接口分块保存，以 SameAs
 保留 PackageMeta 中已有的内容 ChunkId。staging 配额、principal/Zone/purpose 绑定和租约继续生效。
@@ -408,9 +410,9 @@ exact PackageId 的 ObjectId 必须与 `pkg_objid/package_meta_id` 相等。Pack
 ```text
 system/app_registry
 users/{owner}/apps/{app_id}/spec
-users/{owner}/apps/{app_id}/install
+users/{owner}/apps/{app_id}/install_record
 users/{owner}/agents/{agent_id}/spec
-users/{owner}/agents/{agent_id}/install
+users/{owner}/agents/{agent_id}/install_record
 nodes/{node_id}/config
 services/{app_instance_id}/info
 services/{app_instance_id}/instances/{node_id}

@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "捨てた",
   "observeStatusBad": "悪い",
   "observeStatusProduced": "生産される",
-  "observeStatusRetryPending": "待機中"
+  "observeStatusRetryPending": "待機中",
+  "skPackageInstall": "スキルパッケージをインストール",
+  "skPackageInstallHint": "スキルパッケージ（.pikg）はシステムのインストーラーでインストールします。そこでファイルまたはこのデバイスから選び、セキュリティレベル、リスクレベル、このエージェントで変わる内容を確認してから確定します。パッケージをインストールできるのは Zone の管理者だけで、対象は自分のエージェントに限られます。",
+  "skPackageChoose": "パッケージを選択…",
+  "skPackageInstalled": "{name} {version} をインストールしました",
+  "skPackageNoInstaller": "ここからはシステムのインストーラーを開けません。ファイルアプリで .pikg を開くか、次を実行してください：buckyos skill install <file> --agent {agent}"
 }

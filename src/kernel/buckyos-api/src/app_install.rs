@@ -1073,6 +1073,9 @@ pub struct InstallApproval {
     pub approved_at: u64,
     #[serde(default)]
     pub auto_confirmed: bool,
+    /// The Agent that approved it for `approved_by` (rule A, doc/pikg/types.md §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_agent: Option<String>,
 }
 
 /// Control Panel 提交给 scheduler 后保存的不可变执行句柄。
@@ -1241,7 +1244,7 @@ pub enum InstallRecordState {
     Failed,
 }
 
-/// App 长期安装记录，存 `users/{uid}/apps/{app_id}/install`。
+/// App 长期安装记录，存 `users/{uid}/apps/{app_id}/install_record`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallRecord {
@@ -1731,11 +1734,22 @@ pub struct InstallStatusTaskFacts<'a> {
 pub const INSTALL_OPTION_TRUST: &str = "pikg_trust";
 pub const INSTALL_OPTION_VERSION_DECISION: &str = "version_decision";
 pub const INSTALL_OPTION_SOURCE: &str = "pikg_source";
-pub const INSTALL_SERVER_OPTIONS: [&str; 3] = [
+/// Who approved the submitted plan ([`PikgApprover`]): the approval the task records when it reaches it.
+pub const INSTALL_OPTION_APPROVER: &str = "pikg_approver";
+pub const INSTALL_SERVER_OPTIONS: [&str; 4] = [
     INSTALL_OPTION_TRUST,
     INSTALL_OPTION_VERSION_DECISION,
     INSTALL_OPTION_SOURCE,
+    INSTALL_OPTION_APPROVER,
 ];
+
+/// Who approved a change of installed packages (rule A): a user, and the Agent that acted for them when one did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgApprover {
+    pub approved_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_agent: Option<String>,
+}
 
 // ---------------------------------------------------------------------------
 // apps.inspect additions (doc/pikg/types.md, rules 1 and 6)
@@ -1829,6 +1843,35 @@ pub const PIKG_BLOCKER_ADMIN_REQUIRED: &str = "admin_required";
 pub const PIKG_BLOCKER_SIZE_EXCEEDED: &str = "size_exceeded";
 pub const PIKG_BLOCKER_VERSION_REJECTED: &str = "version_rejected";
 pub const PIKG_BLOCKER_PACKAGE_CHECK_FAILED: &str = "package_check_failed";
+/// The caller is an Agent and the package is high risk: its owner installs it with their password (rule A).
+pub const PIKG_BLOCKER_PASSWORD_REQUIRED: &str = "password_required";
+
+/// The kind of session that asks (rule A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PikgActorKind {
+    /// An administrator's Control Panel session: changes need a sudo session.
+    Admin,
+    /// An administrator's command line: counts as sudo.
+    Cli,
+    /// A read-write Agent of an administrator, acting for its owner: without a password unless the package is high
+    /// risk.
+    Agent,
+    /// Anyone else: cannot change installed packages (the blockers say why).
+    None,
+}
+
+/// `apps.inspect` `actor`: who would install the package and whether they may go ahead without a password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgInspectActor {
+    pub kind: PikgActorKind,
+    /// `admin`: the session is not a sudo session yet; `agent`: the package is high risk, so the owner confirms it.
+    pub needs_password: bool,
+    /// The user the record names as `approved_by`: the caller, or the Agent's owner.
+    pub owner_user_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_agent: Option<String>,
+}
 
 /// M8: the landing side's own checks of a package's payload (an Agent template: the Loader's start-up checks of
 /// `agent.toml`, session classes and behaviors). `skipped` (e.g. `opendan_unavailable`) is not a failure.
@@ -1850,9 +1893,10 @@ pub struct PikgInspectSummary {
     pub high_risk_params: PikgHighRiskParams,
     pub standards: Vec<PikgStandardCheck>,
     pub caller_is_admin: bool,
+    pub actor: PikgInspectActor,
     pub size: PikgSizeCheck,
-    /// `admin_required`, `size_exceeded`, `version_rejected`, `package_check_failed`: why it cannot be installed
-    /// as it is.
+    /// `admin_required`, `password_required`, `size_exceeded`, `version_rejected`, `package_check_failed`: why it
+    /// cannot be installed as it is (by this caller).
     #[serde(default)]
     pub blockers: Vec<String>,
     /// Agent templates only (M8).
@@ -1938,6 +1982,7 @@ pub async fn record_install_action(
             "risk_level": record.risk_level,
             "signer_did": record.signer_did,
             "approved_by": record.approved_by,
+            "acting_agent": record.acting_agent,
             "source": record.source,
             "dev_overwrite": record.dev_overwrite,
         }),

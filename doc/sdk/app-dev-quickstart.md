@@ -94,28 +94,28 @@ npx buckyos config set zone --value test.buckyos.io --profile-name dv
 npx buckyos config set default_protocol --value http:// --profile-name dv
 ```
 
-Coding Agent 使用下面的 Node 片段获取 DV 会话，保存到本机文件；将 `.dv-session-token` 加入 `.gitignore`。这是源码 `dev` 配置的预设账号 `devtest` / `bucky2025`，只用于本地 DV；会话约 15 分钟过期，过期或环境重建后重新执行。片段经 control-panel 登录：CLI 自带的交互式密码登录和 verify-hub 的 `buckycli` 应用目标在 DV 上会被拒绝（`AppAccessDenied`）。
+装包只有 Zone 管理员能做，改变安装状态的调用（提交、确认、卸载、上架）还要 sudo 会话。下面的 Node 片段用源码 `dev` 配置的预设管理员 `devtest` / `bucky2025` 向 verify-hub 申请一个 Control Panel 的 sudo 会话，保存到本机文件；将 `.dv-session-token` 加入 `.gitignore`。只用于本地 DV；sudo 会话约 10 分钟过期，过期或环境重建后重新执行。CLI 自带的交互式密码登录和 verify-hub 的 `buckycli` 应用目标在 DV 上会被拒绝（`AppAccessDenied`），所以这里不用它。
 
 ```bash
 node --input-type=module <<'JS'
 import { writeFileSync } from 'node:fs';
 import { buckyos } from 'buckyos/node';
 const nonce = Date.now();
-const rpc = new buckyos.kRPCClient('http://test.buckyos.io/kapi/control-panel', null, nonce);
-const { session_token } = await rpc.call('auth.login', {
+const rpc = new buckyos.kRPCClient('http://test.buckyos.io/kapi/verify-hub', null, nonce);
+const { session_token } = await rpc.call('sudo_by_password', {
   username: 'devtest', password: buckyos.hashPassword('devtest', 'bucky2025', nonce),
-  appid: 'control-panel', target: { kind: 'system', service_id: 'control-panel' }, login_nonce: nonce,
+  target: { kind: 'system', service_id: 'control-panel' }, login_nonce: nonce,
 });
 if (!session_token) throw new Error('DV login failed');
 writeFileSync('.dv-session-token', session_token, { mode: 0o600 });
 JS
 npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
-npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive app fetch ./dapp_dist/app1-0.1.0.pikg --plan ./app1.install-plan.json --policy local-developer
-npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive --yes --timeout 10m app install ./dapp_dist/app1-0.1.0.pikg --plan ./app1.install-plan.json --policy local-developer
+npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive app fetch ./dapp_dist/app1-0.1.0.pikg --plan ./app1.install-plan.json
+npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive --yes --timeout 10m app install ./dapp_dist/app1-0.1.0.pikg --plan ./app1.install-plan.json
 npx buckyos --profile dv --session-token-file ./.dv-session-token app status did:bns:app1.devtest
 ```
 
-首次安装需要 `fetch` 生成的计划；若返回 `PLAN_INPUT_REQUIRED`，按命令 schema 用 `--input` 补齐目标和配置后重新生成。未签名开发包必须显式使用 `local-developer`，且目标 Installer 允许此权限；它不代表正式发布。
+首次安装需要 `fetch` 生成的计划；若返回 `PLAN_INPUT_REQUIRED`，按命令 schema 用 `--input` 补齐目标和配置后重新生成。安装策略由包的安全等级决定（`doc/pikg/types.md` §7）：未签名的开发包按“无签名（开发）”装，确认摘要里能看到安全等级和风险等级，不需要再传 `--policy`。
 
 安装命令默认等待任务完成，但 CLI 默认超时只有 30 秒：Docker 应用安装通常更久，超时会以退出码 8 `TIMEOUT` 返回而任务继续执行，所以上面加了 `--timeout 10m`。`app status` 等命令按 App DID（`did:bns:<name>.<owner>`）或实例 ID（`app1.devtest.bns.did@devtest`）选择应用；只写 `app1` 会被解释成 `did:bns:app1` 而找不到。
 
@@ -131,11 +131,11 @@ docker build -t local/app1:0.1.1 .
 npx buckyos pikg build ./dapp_meta
 npx buckyos pikg pack ./dapp_dist
 npx buckyos pikg info ./dapp_dist/app1-0.1.1.pikg
-npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive --yes --timeout 10m app install ./dapp_dist/app1-0.1.1.pikg --policy local-developer
+npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interactive --yes --timeout 10m app install ./dapp_dist/app1-0.1.1.pikg
 npx buckyos --profile dv --session-token-file ./.dv-session-token app status did:bns:app1.devtest
 ```
 
-**本地新包升级使用 `app install <新 PIKG>`，不带首次安装的 `--plan`。** 可先加 `--dry-run` 确认 `plan_use` 为 `UPGRADE`。`app upgrade` 经 BNS 解析 App DID 检查已发布版本，不接收本地 PIKG；本地开发包没有 BNS 记录，会返回 `TRUST_RESOLUTION_REQUIRED`。相同版本不会重装，每次测试新包都要递增版本号。升级保留当前安装设置和 `$BUCKYOS_DATA_DIR`（宿主机 `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>/`）中的数据，可能短暂停机；完成后仍在同一子域名测试新版本和数据保留情况。
+**本地新包升级使用 `app install <新 PIKG>`，不带首次安装的 `--plan`。** 可先加 `--dry-run` 确认 `plan_use` 为 `UPGRADE`。`app upgrade` 经 BNS 解析 App DID 检查已发布版本，不接收本地 PIKG；本地开发包没有 BNS 记录，会返回 `TRUST_RESOLUTION_REQUIRED`。同一版本、同样内容的包返回已满足；同一版本、内容不同的包被拒（`CONFLICT`），每次测试新包都要递增版本号。（`--policy local-developer` 覆盖同一版本只对 CLI 自己的登录会话有效，这里的 Control Panel sudo 会话传了也不生效。）升级保留当前安装设置和 `$BUCKYOS_DATA_DIR`（宿主机 `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>/`）中的数据，可能短暂停机；完成后仍在同一子域名测试新版本和数据保留情况。
 
 只改应用无需重新构建或重置 BuckyOS。任务等待超时可用 `npx buckyos --profile dv --session-token-file ./.dv-session-token --timeout 10m task wait <task-id>` 续等；系统异常先跑 `uv run check.py`，日志在 `$BUCKYOS_ROOT/logs`。
 

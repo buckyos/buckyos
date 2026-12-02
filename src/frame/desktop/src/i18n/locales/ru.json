@@ -6001,8 +6001,6 @@
   "share.dialog.noExpiry": "Без срока действия",
   "share.dialog.openPublic": "Ораторское искусство",
   "share.dialog.password": "Пароль",
-  "share.dialog.pikg.body": "Это пакет приложений. Установите его с помощью App Service, чтобы запустить его на вашем BuckyOS.",
-  "share.dialog.pikg.open": "Открыть сервис приложений",
   "share.dialog.preparing": "Подготовка снимка…",
   "share.dialog.progress": "{{done}} из {{total}}",
   "share.dialog.redo": "Поделиться текущей версией",

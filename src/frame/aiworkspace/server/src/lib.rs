@@ -501,6 +501,8 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         ext::build(&state, &params, caller.as_ref().expect("authenticated above"), req["sys"][1].as_str().unwrap_or_default()).await
     } else if method == "ext.install" {
         ext::install(&state, &params, caller.as_ref().expect("authenticated above"), req["sys"][1].as_str().unwrap_or_default()).await
+    } else if method == "ext.uninstall" {
+        ext::uninstall(&state, &params, caller.as_ref().expect("authenticated above")).await
     } else if matches!(method.as_str(), "availability.describe"|"availability.free_busy") {
         availability::handle(&state,&method,&params,token.unwrap_or_default()).await
     } else if method == "source.bind_contacts" {

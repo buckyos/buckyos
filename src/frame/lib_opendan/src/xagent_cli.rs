@@ -104,7 +104,7 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
         (--title: a short name of the work, at most 60 chars, shown where the work is listed;
          --cmd-skill: up to 8 manuals from `skill list`, fixed for the session's life; none given: a work
          session inherits its parent work's, a conversation's or a goal's are not inherited; its end comes back as input)
-  skill list [--kind work|plan|goal] [--scope ui|work] [--all] [--stats] [--json]   (installing, removing, disabling: the owner's — Skills page or `buckyos skill`)
+  skill list [--kind work|plan|goal] [--scope ui|work] [--all] [--stats] [--json]   (a skill package the owner asks for: `buckyos skill install|uninstall`; disabling, drafts, a high-risk package: the owner's — Skills page or `buckyos skill`)
   skill revise <name> --file <new SKILL.md> --reason <why> [--kind work|plan|goal]   rewrite the text of a manual that is not a package's; the old text is kept
   skill add <name> --file <SKILL.md> --reason <why>   a new work manual of the agent's own (the self improvement goal and the work it sends)
   skill status [--runtime <id>] [--json]   the commands each manual relies on, on that runtime, and the extension package that would bring what is missing
@@ -1719,7 +1719,11 @@ async fn cmd_skill(mut a: Args) -> R<i32> {
             print(&json!({ "added": m }));
             Ok(0)
         }
-        "install" | "remove" | "disable" | "enable" | "ui" | "ui-add" | "ui-remove" => Err(bad(format!(
+        "install" | "remove" => Err(bad(format!(
+            "skill {sub} is not an agent-session command: a skill package (.pikg) the owner asks for, run `buckyos --yes skill {} … --agent <agent id>` (it refuses what is the owner's: a high-risk package, a directory, a draft — tell the user to open the agent's Skills page, or to run that command themselves)",
+            if sub == "remove" { "uninstall" } else { "install" }
+        ))),
+        "disable" | "enable" | "ui" | "ui-add" | "ui-remove" => Err(bad(format!(
             "skill {sub} is the owner's: tell the user to open the agent's Skills page, or to run `buckyos skill {} … --agent <agent id>`",
             if sub == "ui" { "ui-add" } else { sub.as_str() }
         ))),

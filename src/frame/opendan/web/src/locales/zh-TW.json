@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "已丟棄",
   "observeStatusBad": "異常",
   "observeStatusProduced": "已生成",
-  "observeStatusRetryPending": "等待重試"
+  "observeStatusRetryPending": "等待重試",
+  "skPackageInstall": "安裝技能套件",
+  "skPackageInstallHint": "技能套件（.pikg）由系統安裝對話框安裝：在那裡從你的檔案或本機選擇套件，查看它的安全等級、風險等級以及會在這個 Agent 上變更什麼，再確認。只有 Zone 管理員能安裝套件，而且只能安裝到自己的 Agent 上。",
+  "skPackageChoose": "選擇套件…",
+  "skPackageInstalled": "已安裝 {name} {version}",
+  "skPackageNoInstaller": "這裡無法開啟系統安裝對話框。請在檔案管理員中開啟這個 .pikg，或執行：buckyos skill install <檔案> --agent {agent}"
 }

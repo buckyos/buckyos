@@ -5976,8 +5976,6 @@
   "share.dialog.noExpiry": "無期限",
   "share.dialog.openPublic": "パブリックアドレス",
   "share.dialog.password": "パスワード",
-  "share.dialog.pikg.body": "これはアプリパッケージです。App Serviceを使用してインストールし、BuckyOS上で実行してください。",
-  "share.dialog.pikg.open": "アプリサービスを開く",
   "share.dialog.preparing": "スナップショットの準備…",
   "share.dialog.progress": "{{done}} / {{total}}",
   "share.dialog.redo": "現在のバージョンを共有",

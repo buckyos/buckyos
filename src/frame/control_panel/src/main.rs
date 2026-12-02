@@ -1,5 +1,6 @@
 mod agent_daemon;
 mod agent_mgr;
+mod agent_signing;
 mod agent_runtimes;
 mod aiws_pkg;
 mod app_install_deployer;
@@ -1394,6 +1395,7 @@ impl ControlPanelServer {
             "agent.template.delete" => Box::pin(self.handle_agent_template_delete(req, principal)),
             "agent.template.update_plan" => Box::pin(self.handle_agent_template_update_plan(req, principal)),
             "agent.template.update" => Box::pin(self.handle_agent_template_update(req, principal)),
+            agent_signing::SIGN_APP_DOC_METHOD => Box::pin(self.handle_agent_sign_app_doc(req, principal)),
             "agent.create" => Box::pin(self.handle_agent_create(req, principal)),
             "agent.create.status" => Box::pin(self.handle_agent_create_status(req, principal)),
             "agent.create.retry" => Box::pin(self.handle_agent_create_retry(req, principal)),

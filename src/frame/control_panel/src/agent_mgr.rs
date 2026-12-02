@@ -3241,7 +3241,8 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        crate::app_install_frontdoor::require_install_admin(principal, true)?;
+        use crate::app_install_frontdoor::{require_package_actor, PackageChange};
+        let actor = require_package_actor(principal, PackageChange::COMMIT)?;
         let template_id = Self::require_param_str(&req, "template_id")?;
         let owner = optional_text(req.params.get("owner_user_id"))
             .unwrap_or_else(|| principal.owner_user_id.clone());
@@ -3250,10 +3251,17 @@ impl ControlPanelServer {
             return Err(reason("template_bundled", "a built-in template cannot be deleted"));
         }
         let kv = ZoneKv::connect().await?;
+        if actor.acting_agent.is_some() {
+            let installed = get_json::<AgentTemplateRecord>(&kv, &agent_template_record_key(&owner, &app_id)).await?;
+            let recorded = installed.as_ref().and_then(|(record, _)| record.pikg.as_ref());
+            require_package_actor(principal, PackageChange::recorded(recorded))?;
+        }
         let record = delete_agent_template(&kv, &InstalledTemplates::open().await?, &owner, &app_id).await?;
         info!(
-            "Agent template {template_id} {} of {owner} deleted by {}",
-            record.version, principal.username
+            "Agent template {template_id} {} of {owner} deleted by {}{}",
+            record.version,
+            actor.owner_user_id,
+            actor.acting_agent.as_deref().map(|agent| format!(" (its Agent {agent})")).unwrap_or_default()
         );
         Ok(RPCResponse::new(
             RPCResult::Success(json!({
@@ -3345,6 +3353,19 @@ impl ControlPanelServer {
             ));
         }
         let template = self.template_for_update(&kv, &req, &owner, &record).await?;
+        // Rule A: an Agent moves an Agent to a template version its owner's password is not needed for.
+        if crate::app_install_frontdoor::session_agent(principal).is_some() {
+            let risk = match template.source {
+                AgentTemplateSource::Bundled => buckyos_api::pikg_trust::PikgRiskLevel::Low,
+                AgentTemplateSource::Installed => crate::app_install_frontdoor::recorded_risk(
+                    get_json::<AgentTemplateRecord>(&kv, &agent_template_record_key(&owner, &template.app_id))
+                        .await?
+                        .as_ref()
+                        .and_then(|(record, _)| record.pikg.as_ref()),
+                ),
+            };
+            crate::app_install_frontdoor::require_agent_risk(principal, risk)?;
+        }
         if template_update_digest(&record, &template) != plan_digest {
             return Err(reason(
                 "plan_changed",

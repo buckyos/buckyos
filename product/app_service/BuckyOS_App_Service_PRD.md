@@ -1,135 +1,148 @@
 # BuckyOS App Service PRD
 
-- 版本：beta 2.2 原型基线，2026-09-05
-- 状态：Mock 原型；真实接口集成单独验收
-- 实现复核基线：`4f22b93a`
-- 权威依据：[App 安装协议 beta 2.2](../../doc/App%20安装协议.md)
-- 配套：[Sys Dlg](../BuckyOS%20Sys%20Dlg.md)、[UI DataModel](../../src/frame/desktop/src/app/app-service/UI_DATAMODEL.md)
+- 版本：PIKG 冻结后的真实集成，2026-12-02（接替 2026-09-05 的 beta 2.2 原型基线）
+- 状态：App Service 和系统安装对话框接真实后端；Mock 原型只在 `VITE_CP_USE_MOCK` 下运行，供 e2e 使用
+- 实现复核基线：`fe7a75898`（PIKG 冻结与安装器在 `b304afb1b`）
+- 权威依据：[App 安装协议](../../doc/App%20安装协议.md)、[PIKG 类型登记](../../doc/pikg/types.md)、[PIKG 冻结与安装器 TODO](../../notepads/pikg-freeze-installer-ui-todo.md)
+- 配套：[Sys Dlg](../BuckyOS%20Sys%20Dlg.md)（安装对话框）、[UI DataModel](../../src/frame/desktop/src/app/app-service/UI_DATAMODEL.md)
 
 ## 1. 定位与边界
 
-App Service 提供应用安装、部署与运行观测、基础控制及故障解释。它是生态冷启动阶段的系统管理入口，不承担商店发现、推荐、购买或运营。
+App Service 管理装在 Zone 里的应用：从哪里装、装到哪里、运行得怎样、启停、升级、改安装选项、回到上一个版本、卸载，以及把自己做的包上架到本 Zone 的 Repo。它是生态冷启动阶段的系统管理入口，不承担商店发现、推荐、购买或运营。
 
 | 维度 | Library | App Service |
 |---|---|---|
-| 主要任务 | 内容分发、购买、消费 | 安装、运行观测、启动与停止 |
+| 主要任务 | 内容分发、购买、消费 | 安装、运行观测、启停、升级、卸载、自己的上架 |
 | 使用者 | 内容生态参与者 | 普通用户、开发者、维护者 |
 | 公开交付物 | 内容资产 | 应用包 PIKG；标识符用于发现应用 |
 | 产品形态 | 生态入口 | 系统应用管理 |
 
-本轮保留首页、详情、来源页、公共 App Installer、桌面窗口与移动端行为，更新状态、输入约束与产品文档。不修改权威安装协议、Rust 共享类型、安装引擎或 Scheduler。
+装包只有两个入口（owner 定，TODO Q5）：命令行，和系统统一的安装对话框 `sysdlg/app_installer`。App Service 的来源页、升级、重新配置、回退都拉起这个对话框，不自己做确认页。对话框按包的类型分到五个确认页（App、Agent 模板、skill、aiws、扩展工具），见 [Sys Dlg](../BuckyOS%20Sys%20Dlg.md)。
 
-不扩展完整版本管理、批量操作、卸载、商店、日志分析平台。升级仅从安装入口进入版本与影响确认。不实现新安装后端、URL 抓取服务、Docker 采集、Settings 保存或真实 DV 安装。
+本版不做：商店、推荐、购买、收录者角度的货架（Q16 只做自己的上架和下架）、服务端按 URL 抓包、Settings 保存、日志分析平台、批量操作的界面（`buckyos app upgrade` 不带应用名才是批量）。
 
 ## 2. 身份与可见性
 
 - `AppDID` 是产品身份，采用小写 hostname-form DID，如 `did:bns:nextcloud.buckyos`。
-- `AppId` 是严格可逆的 raw hostname，如 `nextcloud.buckyos.bns.did`。
+- `AppId` 是严格可逆的 raw hostname，如 `nextcloud.buckyos.bns.did`。包的身份是 AppId，展示名和短名只用于显示。
 - `AppInstanceId = AppId@owner_user_id` 是应用卡片、详情、任务、安装记录的关联标识。同一 AppDID 的 alice 与 bob 安装分别显示。
-- 发布对象的 `owner`、`controller`、`author` 与安装归属账号 `owner_user_id` 分开。发布者 DID 不能替代安装账号。
+- 发布对象的 `owner`、`controller`、`author` 与安装归属账号 `owner_user_id` 分开。发布者 DID 不能替代安装账号；包里写的作者名不当作可信信息，可信的是验过签的签名人。
 - `task_id` 是不透明字符串。TaskManager 当前生成 `t-<uuid>`；UI 不数值化、不以正 i64 范围校验。
-- 系统服务使用真实 `SystemServiceId`（如 `scheduler`、`verify-hub`），不创建虚假的 AppInstanceId。
 - AppName、AppHostName、AppIndex 是系统只读投影。分配前地址显示“由系统分配”，已有实例显示已分配地址；升级保留稳定的实例身份和投影。
 
-管理员原型展示当前管理范围中的应用，包含多 owner 示例。普通用户只看自己的安装及获授权的系统信息，管理员操作不可用。当前 `apps.list` 是授权可用集合，不能声称为 Zone 全量安装清单。
+这个阶段只有 Zone 管理员能装包（owner 定，Q3）。安装、升级、改安装选项、回到上一个版本、卸载、上架、下架都要求管理员，确认时输 sudo 密码。后端在前门统一检查（control_panel `require_install_admin`）：调用者是管理员；会话是管理员的 Control Panel 会话或命令行会话，App 的 token 不行；改变安装状态的调用还要 sudo 会话，命令行会话算 sudo。启动、停止、重启由 `apps.status` 的 `available_actions` 决定（应用的 owner 或管理员），不要 sudo。
 
-本原型使用独立的 Mock 身份上下文，默认 `prototype-zone / alice / admin`，不读取真实凭据。切换模拟 Zone、用户或角色会切换缓存命名空间。真实集成必须从已认证 principal 获取归属与权限，不能信任浏览器缓存作为授权依据。
+普通用户也能打开详情页和安装对话框：对话框照常显示检查结果和两个等级，停在“需要管理员安装”；详情页的管理区按钮不可用，并写明只有管理员能做。`apps.list` 是调用者能看到的应用集合，不是 Zone 的全量安装清单。
+
+原型（`VITE_CP_USE_MOCK`）使用独立的 Mock 身份上下文，默认 `prototype-zone / alice / admin`，不读取真实凭据。
 
 ## 3. 信息架构与页面
 
-首页保留三层结构：应用卡片优先、系统服务列表其次、内核只读信息最后。卡片显示名称、版本、安装归属、设备与运行状态；任务入口显示同一个真实 Mock task_id，不另造展示用任务。支持多个任务、关闭重开、草稿重新检查，以及 loading、empty、error、ready 状态。
+**首页**：应用卡片在前。真实模式只列 `apps.list` 返回的应用，系统服务列表和内核信息只在原型里有。DID 文档被撤销的应用，卡片上带提示。任务条列出 TaskMgr 里的 App 任务（`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1`）：进行中的，加上 30 分钟内结束的；有任务进行时 4 秒读一次，否则 15 秒。安装和升级任务在安装对话框里看，其余在 Task Center 打开。“我上架的包”的入口在桌面的页头，手机在“更多”菜单。
 
-应用详情保留状态、部署配置、Settings、运行信息及诊断区域。Spec 只读；Settings 当前只读展示，不提供假保存成功。无诊断数据显示未知/不可用，无日志时显示暂无日志。Start/Stop 仅在权限、操作能力及当前状态允许时启用；提交后等待状态收敛，失败或超时显示明确原因。
+**详情页**：
 
-移动端使用单列布局、可滚动窗口、至少 44px 的操作区域；长 DID、task_id、权限路径与诊断字符串可换行。普通信息先展示，身份与底层阶段放入展开详情。中文与英文均覆盖新增流程。
+- 头部：启动、停止、重启（`apps.start`、`apps.stop`、`apps.restart`，重启是 `recreate`）。提交后跟踪任务到结束，离开页面也继续，结束后刷新列表。
+- 文档被撤销（`apps.status.doc_state = revoked`，M5）：页面顶部提示。只提示，不停应用，停不停由主人决定。从没发布过或已过期的 DID 文档是 `unknown`，不算撤销。
+- 部署（`apps.status.deployment`，I6）：配置已发布、已部署、健康三件事分开显示，再列每个节点的状态和错误。停止的应用不要求健康。
+- Settings 只读，不提供假保存。“谁能用”（`apps.availability.get/set`）、资源邀请（`apps.share.get/set`）、App 登录开关在这一页改。
+- 管理区，只给管理员：
+  - 升级：先“检查更新”（`apps.upgrade.check`），显示新版本、新版本多要的权限，以及升级会让服务中断（I11）。点“升级”调 `apps.upgrade { selector, idempotency_key }`，只建一个 `app.update` 任务，停在等待确认，这一步不要 sudo；随后打开安装对话框跟踪这个任务，在那里确认计划和新增权限（M2），sudo 在确认时要。没有可升级的版本时，页面显示原因。
+  - 改安装选项（M3）：打开对话框 `{ reconfigure }`，同一个 AppDoc，新的参数，作为新的一代 spec 走同样的计划和确认。
+  - 回到上一个版本（I9）：只在 `apps.status.previous_version.rollback_available` 为真时可用。打开对话框 `{ rollback }`，先看计划（旧版本到新版本），再确认。数据不回退。
+  - 卸载：选“保留数据”或“删除数据”（`apps.uninstall { data_disposition: retain | delete }`），再输 sudo。秘密花园（AppDoc `categories` 含 `garden`）卸载前先提示它被授权读哪些来源，卸载成功后撤销授权（M7）。
+- 页面里的一次 sudo 授权 10 分钟内在本页复用。
+
+**我上架的包**（U12，L2）：列出自己上架到本 Zone Repo 的包（`apps.shelf.list { mine: true }`）：名称、版本、类型、大小、上架时间。上架：用系统选择器选 Zone 里的 `.pikg`，服务端在原处读并检查（`apps.staging.finalize { zone_path }`、`apps.inspect`），确认页显示名称、版本、类型、签名等级、大小、文件名，确认后输 sudo，`apps.shelf.publish`。全部类型都收。下架：确认、sudo、`apps.shelf.unpublish`，已经装上的不受影响。非管理员按钮不可用。对应的命令是 `buckyos app publish|published|unpublish`。
+
+移动端使用单列布局、可滚动窗口、至少 44px 的操作区域；长 DID、task_id、权限路径与诊断字符串可换行。安装对话框在手机上是窗口里的一页，标题行的返回键先退一步、再关闭。普通信息先展示，身份与底层阶段放入展开详情。新增文案按 Desktop 的语言集补齐。
 
 ## 4. 来源页
 
-主入口是“选择应用包”：本地文件与 Personal Server。次入口为“输入链接或应用标识”。AppDoc 文本与 canonical Object ID 放在折叠高级导入中，普通用户不选择内部对象类型。
+主入口是“选择应用包”：拉起系统选择器，Zone 为主，本机作为选择器的本机来源。桌面上也可以把文件拖进来源区。选定以后由安装对话框 staging、检查和安装：
 
-来源过程区分文件准备、上传/导入进度、成功、失败、引用过期与用户取消。只向用户显示文件名、真实已知大小、来源及可理解错误；公开 URL、Dialog 返回值及诊断不包含 staging handle、主机路径或文件内容。
+- Zone 里的文件由服务端在原处读（`apps.staging.finalize { zone_path }`，用调用者的会话读），包的字节不经过手机。
+- 本机文件先在浏览器里用 websdk 的 PIKG reader 检查结构、AppDoc 和签名（不读 payload），不是包的在上传前就拒绝；然后经 NDM 上传一次，按它的 FileObject staging，浏览器不再算第二遍摘要。
+- 不再有 Personal Server 示例列表，也不再有浏览器里的 Mock 包检查。
 
-本地文件不能仅根据 `.pikg` 后缀视为有效；HTTP URL 也不能默认归类为 App Meta。原型的本地文件检查使用有明确格式标记和内容字段的 Mock PIKG 样本，Personal Server 列表使用同一批固定样本。真实 PIKG 文件与任意 URL、Object ID、AppDoc 文本不会被虚构为导入成功：页面说明所缺桥接能力，允许改选来源。
+真实模式没有“输入链接或应用标识”的输入框。`/sysdlg/app_installer?identifier=…` 的链接仍然可用：服务端按 DID 解析，不抓客户端给的 URL。原型的 fixture 来源（Mock 包文件、标识符）只在 Mock 下显示。
 
-离线模式禁止网络获取，但仍验证信任、内容、平台和配置。本地包只证明有文件引用；内容是否完整是独立条件，不能自动标记离线就绪。
+App Service 不是唯一的入口。文件管理器双击 `.pikg`、Preview、MessageHub 收到的附件、分享对话框、AI 工作区的“导入 .pikg”、设置里的扩展工具、Add Agent 向导和 Users & Agents 的模板页、OpenDAN 的 Skills 页，都拉起同一个对话框（见 Sys Dlg）。
+
+对话框只向用户显示文件名、已知大小、来源及可理解的错误；返回值、URL 和诊断里不出现 staging handle、主机路径或文件内容。
 
 ## 5. 主流程
 
 ```text
-选择应用包 / 输入标识
-  → 准备并导入来源
-  → Resolve / Inspect：检查草稿，无持久执行任务
-  → 可安装：查看并配置计划
-    已有相同内容：已安装 / 查看应用，不创建任务
-    可升级：旧版本 → 新版本、替换影响与中断提示
-    不支持降级 / 信任 / 内容 / 目标 / 配置阻塞：解释与修复动作
-  → 配置变化：计划失效 → 重新检查
-  → 最新计划与影响摘要 → 管理员授权 → 确认提交
-  → submit 返回 task_id：进入任务执行
-  → 安装提交结果 + 独立部署与运行视图
+打开一个 .pikg（来源页、文件管理器、Preview、消息附件、分享对话框、各应用的入口）
+  → staging：Zone 文件服务端原处读；本机文件预检后上传一次；附件按对象
+  → apps.inspect：包身份、类型、版本变化、安全等级与风险等级、阻塞原因；没有任务
+  → 按类型进确认页
+    非管理员：停在“需要管理员安装”
+    已满足（同版本同内容）：查看应用，不建任务
+    超限、版本规则、Agent 模板检查不过：说明原因，不能提交
+  → App：检查页 → 配置（改了就 apps.plan.recompute）→ 最终摘要 → sudo → apps.submit
+  → 任务页：apps.install.status；取消（提交点之前）、重试、确认
 ```
 
-提交前不显示任务编号，也不显示“任务已在后台运行”。检查计划中的预留 task_id 不表示 TaskManager 已有任务，UI 草稿无需该字段。
+提交前不显示任务编号。检查计划里预留的 task_id 不表示 TaskManager 已有任务。
 
-提交前关闭表示退出准备并释放不再使用的导入引用；刷新后重新 Inspect，不恢复管理员授权。提交后关闭只转为后台查看，不等于取消。已有任务入口只恢复，缺失或无权限不创建替代任务。
+提交前关闭对话框是退出准备，并释放这次 staging（`apps.staging.release`）；提交后关闭只转为后台，不等于取消。已有任务的链接只恢复，缺失或无权限不创建替代任务。
 
-同一次提交使用固定 fingerprint 与幂等键，并合并并发重复请求。来源或配置改变后必须形成新计划和新请求；旧批准不可复用。条件或计划过期显示“应用信息或安装条件已变化，请重新检查”，重新展示版本、权限、下载与影响，再次授权确认。
+同一次提交使用计划指纹与幂等键，重复提交得到同一个任务。改了目标或参数，必须先重算出新计划才能提交；旧批准不能复用。条件变了、计划过期时，后端拒绝旧指纹，页面重新检查，再次确认和授权。
 
 ## 6. 应用检查
 
-默认展示名称、版本、简介、运行类型、发布来源、安装账号、结论和待处理项。AppDID、`appdoc:<64 lowercase hex>`、发布 owner/controller/author、签名及权威证据放在高级详情。
+默认展示名称、类型、版本变化、安全等级、风险等级、来源和阻塞原因。AppDID、`appdoc:` 对象 ID、包的 `pikg_digest`、文件名、包里写的作者放在“身份”展开区。
 
-文档有效性、签名、controller/owner 约束、权威发布、内容、目标、配置分别表达 READY / NOT_READY / UNKNOWN。未知不是通过。无价格信息不显示免费，无权威版本比较不显示 Latest，无大小依据不推测安装占用。不使用“Highly trusted”。
+**签名与等级**（TODO §3.13，`doc/pikg/types.md`）：包的签名是 `APPDOC.jwt`，后端验签，验不过的包直接拒绝。安全等级按签名人算：系统、可信签名、朋友的签名、自签、陌生签名（`stranger`：验签通过，签名人不是本 Zone 用户、联系人或可信发布者）、无签名（开发）。内容类别按类型算，风险等级 = 内容类别 × 安全等级，再看来源（消息附件或链接来的无签名包提一档）。风险是高的，确认页把风险项单列出来：权限、容器参数、要执行的东西。两个等级只显示和记录，不拦截安装；能不能装只看是不是管理员。
 
-“本地开发安装”只向 LocalPikg 来源提供，默认仍为普通安装；缺少签名不会自动进入开发模式。用户明确选择并重新检查后，限定本地开发授权可接受符合策略的未发布包；页面保留 Missing/Unknown 等实际权威状态及未知签名状态。Revoked、Tombstoned、Migrated 不允许被开发模式绕过。开发安装不等于公开发布。
+**策略**：不再让人选。可信签名走 `NORMAL`，其余走 `LOCAL_DEVELOPER`。同版本不同内容的覆盖（M1）只有命令行显式 `--policy local-developer` 才行，记录里标成 `dev_overwrite`；Desktop 不提供。Revoked、Tombstoned、Migrated 的身份照样阻塞。
 
-权威协议定义 detached signature envelope；当前 PIKG reader 仍支持 `APPDOC.jwt`。UI 依赖验证语义，不依赖三段 JWT 文本可解析这一旧假设，本轮不修改包格式。
+**版本**（规则 4）：同 AppId 同版本同内容是“已安装”；同版本不同内容拒绝；更高是升级，显示旧版本到新版本，升级运行中的 app service 或 Agent runtime 时提示服务会中断；更低拒绝，唯一的例外是“回到上一个版本”。
+
+**标准**：花园、画报这类建立在类型之上的标准，检查结果作为标签显示：是否声明、缺什么。只报告，不拦截。
+
+文档、信任、完整性、内容、目标、配置分别是 READY / NOT_READY / UNKNOWN。未知不是通过。无价格信息不显示免费，无权威版本比较不显示 Latest，无大小依据不推测安装占用。
 
 ## 7. 安装计划与最终确认
 
-保持单列配置。顶部只读摘要显示安装账号、系统选定目标设备、OS/arch；高级选择来自当前节点清单，ID 与 DID 必须一致，不能固定成两台 OOD。
+保持单列配置。目标节点来自 `zone.devices.list`：只列报告了 OS/arch 的设备，离线的不可选；OS/arch 取自节点自己的报告。还可以选“离线安装”（不从网络取内容）。
 
-| 配置 | 原型行为与约束 |
+| 配置 | 行为与约束 |
 |---|---|
 | 组件 | 必需组件自动选择且不可取消；只有存在可选组件时显示选择，不展示 package matrix |
-| 服务 | 根据 AppDoc endpoint 提供开关、暴露范围、声明的端口与访客访问；必需 endpoint 不能关闭，不任意改写协议或路由类型 |
-| 权限 | 展示原始 `scope_path/actions/required`；必需项完整保留，可选项选择；不提供任意 grant 改写 |
-| 持久数据 | 按 owner 与 App 隔离，逻辑目录跨升级稳定；说明数据归属 |
-| 节点缓存 | 可清理，属于选定节点，不冒充持久数据 |
-| 外部目录 | 按声明选择已有用户目录，保留原归属与访问模式，不任意输入主机路径 |
-| 环境变量 | 仅编辑 AppDoc 声明；必需值不能为空；BUCKYOS 注入身份和路径不可覆盖 |
-| 高风险参数 | `start_param/container_param` 只读说明，无编辑契约不增加输入框 |
+| 服务 | 根据 AppDoc endpoint 提供开关、暴露范围（仅 Zone / 公开）与端口；仅 Zone 时不允许访客；必需 endpoint 不能关闭 |
+| 权限 | 展示原始 `scope_path/actions/required`；必需项保留，可选项选择；资源邀请按 App 声明的上限选级别 |
+| 存储 | 按声明的数据、缓存、外部目录选择开关；不任意输入主机路径 |
+| 环境变量 | 仅编辑 AppDoc 声明；必需值不能为空；名字像密钥的在摘要里遮住 |
+| 高风险参数 | `start_param/container_param` 只读展示 |
 | 自动启动 | 独立选择；关闭时安装成功也不能声称运行正常 |
-| 系统投影 | AppName/AppHostName/AppIndex 和地址只读；未分配显示待系统分配 |
-| 快捷域名 | 安装后的独立设置需求，不进入 InstallParams，也不模拟原子成功 |
+| 快捷域名 | 不进入 InstallParams |
 
-表单使用 react-hook-form 与 Zod。未知节点、缺少必需组件/权限/挂载、越界端口、重复端口、路径穿越、系统环境覆盖等输入被拒绝；字段级错误可定位，修改后重新检查。处理中、失效或阻塞时不能提交。
+浏览器不校验也不重算计划：改了目标或参数，页面先调 `apps.plan.recompute`，由服务端重算并校验，有改动没重算时不能提交。
 
-最终摘要反映此次批准的目标、版本、组件、权限、三类挂载、服务暴露、环境变量、自动启动、离线策略、下载与影响。敏感环境变量仅显示掩码；fingerprint 放在诊断详情，用户不用输入或理解它。
-
-最终按钮明确为“确认并安装”或“确认并升级”。统一 sudo 对话框通过 Mock 适配模拟密码错误、取消、授权过期与重试，测试不连接 Verify Hub。密码仅留在授权表单内存，授权 grant 仅留在此次操作内存，不进入任务、URL、缓存、日志或错误复制。敏感环境变量不持久化；草稿刷新后需重填。
+最终摘要反映此次批准的目标、版本（升级时旧到新）、下载量、组件、权限、环境变量、自动启动与影响；fingerprint 放在诊断详情。按钮是“确认并安装”或“确认并升级”。确认时弹系统的 sudo 密码框（`sudo_by_password`，`aud` 是这次调用的方法名），授权只用于这一次调用，不进入任务、URL、缓存或日志。
 
 ## 8. 执行、失败和恢复
 
-任务保留 schema_id、phase/outcome、stage、readiness、错误、可用动作、retry_of。未知枚举有未知视图，不推断成功，不提供危险操作。进度未知时展示阶段，不编造百分比。
+任务页读 `apps.install.status`，3 秒一次，到结束为止。快照带阶段、进度、错误、可用动作、`retry_of`、提交点 `commit_point`、计划与计划状态、批准、两个等级、版本决定和结果（I5）。未知状态有未知视图，不推断成功。
 
 | 时机 | 取消与恢复 |
 |---|---|
-| 检查/授权前 | 退出准备，释放来源引用；不创建取消任务 |
-| 已提交任务，desired state 未提交 | 用户可显式取消；关闭继续后台执行 |
-| desired_state_committed 后 | 不再允许取消；提示配置已提交、可后台查看 |
-| 下载等可重试失败 | 跟随 retry 返回的新 task_id，保留 retry_of 和上一尝试 |
-| 暂停 | resume 可以返回原 task_id |
-| 已提交配置后调度失败 | 保留安装记录，重试继续后续调度，不能返回任意修改或更换来源 |
+| 检查/授权前 | 退出准备，释放 staging；不创建取消任务 |
+| 已提交，未到提交点 | 可以取消（普通或强制，`apps.install.cancel`）；`cleanup_pending` 表示临时文件待清理；关闭继续后台执行 |
+| 有了 `commit_point` 以后 | 不再允许取消；提示配置已提交，可后台查看 |
+| 可重试的失败 | `apps.install.retry`（sudo），跟随返回的新 task_id，页面上保留 `retry_of` 的链接 |
+| 等待确认（升级多要了权限） | 显示计划和新增权限，`apps.install.confirm`（带计划指纹和 sudo） |
+| 已提交配置后调度失败 | 重试继续后续调度，不能改参数或换来源 |
 | 任务不存在/无权限 | 单独错误，无替代任务 |
 
-失败动作依赖 retryable、修复动作与提交边界，不能无条件提供三个固定按钮。取消不承诺任意阶段回滚。错误复制使用固定安全字段白名单。
-
-任务支持多个实例、刷新、关闭重开及直接链接。与 Task Center 共享相同的 task_id、phase/outcome 和实例身份；Mock Task Center 读取同一 Store 的投影，不创建另一份安装任务。
+取消不承诺任意阶段回滚。升级失败不自动回到旧版本，可以在详情页显式回到上一个版本（Q6）。任务页带 Task Center 的链接（`/taskcenter?taskid=`），二者是同一个 task_id。
 
 ## 9. 安装结果与运行证据
 
-Scheduler 发布 NodeConfig 后可以 Completed，这证明安装配置已发布，不能证明目标节点部署完成或健康启动。
+任务成功只证明配置已发布（Scheduler 发布 NodeConfig），不能证明目标节点部署完成或健康启动。
 
 | 用户状态 | 所需依据 |
 |---|---|
@@ -140,31 +153,36 @@ Scheduler 发布 NodeConfig 后可以 Completed，这证明安装配置已发布
 | 启动失败 | 部署结果保留，独立启动报告失败 |
 | 运行状态未知 | 无报告、节点离线、超时、报告过期或不匹配 deployment |
 
-`DeploymentIdentity` 包含 app_instance_id、task_id、AppDoc Object ID、spec_generation。旧部署证据不能证明新部署就绪；查看历史任务时不能借用后续部署的运行成功。
+`DeploymentIdentity` 包含 app_instance_id、task_id、AppDoc Object ID、spec_generation。旧部署证据不能证明新部署就绪。详情页的部署区读 `apps.status.deployment`，卡片的运行状态读 `apps.status` 的运行报告（映射见 UI DataModel）。
 
-Docker 展示 Engine/Image/Container；Script 展示进程健康；静态 Web 展示部署可访问状态；Agent runtime 展示环境与 binding。`docker:null` 表示没有取得 Docker 数据，不能一律解释为原生服务。安装 Agent runtime 不创建 Agent，必须覆盖“运行时已安装但尚无 Agent binding”。
+升级时节点先备好新镜像或新包，再停旧实例、起新实例；新版本起不来就是停机，不自动回滚（`doc/app_service/rust_app_loader.md` §7.6）。卸载在应用所在的节点上删数据：保留数据时只留实例卷，删除数据时日志和 Agent 存储一起删；卸载任务最多等 90 秒节点回报，没回报的节点记在 `removal_pending_nodes`。
 
-## 10. 当前能力与后续集成
+安装“打开应用”打开 App 自己的窗口，打不开时退回它在 App Service 的详情页。安装 Agent runtime 不创建 Agent，必须覆盖“运行时已安装但尚无 Agent binding”。
 
-本节以当前 Rust 源码为实现依据，以权威协议为目标约束；以下待办不因 Mock 测试通过而完成。
+## 10. 现状与没做的
 
-| 后续项 | 当前能力 | 必须补齐的接口/字段/行为 |
-|---|---|---|
-| 来源桥接 | staging finalize/status/release 已有；Control Panel 拒绝抓取客户端 URL；Object ID 要求本地内容 | 浏览器/文件浏览/NDM 上传导入桥接、受控引用的续期/释放、URL 导入方；不可把 URL 直接传给安装引擎抓取 |
-| 签名封装 | AppDoc 定义 detached envelope；PIKG reader 仍处理 APPDOC.jwt | Builder/Reader/发布者共享验证和格式对齐；不能宣称 JWT 已全面移除 |
-| sudo 强制校验 | 统一 sudo_by_password 组件存在 | apps.submit/confirm/retry 的强制提升权限校验、过期处理与 owner/scope 绑定 |
-| 恢复读取快照 | apps.install.status 有阶段、readiness、错误摘要 | 返回完整确认所需 Plan/AppDoc 展示快照、commit point、retry_of、结果与可见性；不能声称已有接口包含所有这些字段 |
-| 取消动作 | Scheduler 拒绝 desired_state_committed 后取消 | status 的 available_actions 按提交边界计算，而非为全部非终态添加 Cancel |
-| 运行就绪聚合 | Completed 可以表示 NodeConfig 已发布 | 按 DeploymentIdentity 聚合节点部署/健康报告、时效、offline/timeout/unknown 及自动启动结果 |
-| 全量管理清单 | apps.list 是授权可用集合 | 管理员 Zone 安装清单的权限、owner 选择、分页与总量语义 |
-| Settings 保存 | 无通用保存契约 | 字段可编辑性、校验、保存接口、权限、重启/重部署/即时生效与失败语义 |
-| Docker/跨节点诊断 | 页面已有只读信息模型 | 数据采集、节点与 deployment 绑定、日志读取权限和可用性，不能用空值证明健康 |
-| 真实端到端验证 | 本轮仅 Mock | 真浏览器上传、授权、安装、取消/恢复与节点运行报告验证；单独安排，不启动或重装 DV |
+| 项 | 现状 |
+|---|---|
+| 来源 | Zone 文件原处读、本机文件 NDM 上传、消息附件按对象，均已接；服务端不抓 URL，Desktop 没有输入链接的来源（TODO §7） |
+| 签名与等级 | `APPDOC.jwt` 验签、签名人判断、两个等级，检查页和记录里都有 |
+| sudo | 前门强制：管理员、会话类型、sudo；对话框和详情页都走系统 sudo 密码框 |
+| 恢复快照 | `apps.install.status` 带计划、批准、提交点、结果 |
+| 运行就绪 | `apps.status.deployment` 按部署聚合；卡片按运行报告 |
+| 升级、改选项、回退、卸载 | 已接，见 §3 |
+| 自己的上架和下架 | 已接，见 §3 |
+| 全量管理清单 | 没做：`apps.list` 仍是调用者可见的集合，没有管理员的 Zone 全量清单、分页与总量 |
+| Settings 保存 | 没做：没有通用的保存契约 |
+| Docker/日志诊断 | 没做：真实模式的运行日志为空，没有跨节点日志读取 |
+| 替别的用户安装 | 对话框没有选 owner 的地方；只有命令行 `buckyos app fetch --owner` |
+| 链接的 `options` | 公开链接的 `options`（目标、参数建议、离线）照常校验，但真实安装器不使用 |
+| staging 配额 | 只有 system-config 键 `services/control_panel/settings/pikg_staging`（`principal_quota_bytes`、`zone_quota_bytes`，默认 8 GiB / 16 GiB），没有 RPC 和界面 |
+| 扩展工具多节点分发（XE6） | 节点之间不搬运 Repo 里的内容，多节点 Zone 靠随系统发布的种子 |
+| BuckyOSApp 打开 `.pikg`（U11） | 没做，按 Q10 后做 |
 
 ## 11. 验收与变更记录
 
-以两组 Playwright 用例覆盖普通 PIKG、显式 LocalDeveloper、禁止终止身份、重复/升级/降级、参数修改、PlanStale、错误密码/取消/过期、内容与信任阻塞、幂等并发、取消边界、失败重试、暂停恢复、刷新、任务权限、多 owner/用户/Zone、四种 runtime、运行未就绪、中英文和 375px 移动端。测试必须检查控制台错误与意外后端请求。
+Desktop 的 e2e：`tests/e2e/pages/app-installer-real.spec.ts`（真实流程，替换对话框的 `rpc.ts`，按后端的返回形状作答）、`app-installer-open.spec.ts`（打开方式）、`app-service-manage.spec.ts`（启停、部署、升级、回退、卸载、撤销提示、非管理员、我上架的包）、`app-service-runtime.spec.ts`（运行证据映射）、`app-service.availability.spec.ts`，以及原型的 `app-installer.spec.ts`、`app-installer-cancel.spec.ts`、`app-service.spec.ts`、`app-service-mobile.spec.ts`。原型用例保留，跑在 Mock 下。真实 Zone 的验收项见 TODO §6（V1–V3），结果记在 TODO §11.7。
 
-执行 `pnpm run check`、`pnpm run build` 和本轮 Mock 的 Chromium 回归；复用 4173 服务前核实其环境。关键截图和实际验证结果记录在[执行清单](../../notepads/done/app-service-beta2.2-prototype-todo.md)。
+2026-12-02：接真实后端。安装对话框按类型分流；来源改用系统选择器，去掉 Personal Server 与浏览器 Mock 检查；签名与两个等级；详情页加启停、部署、撤销提示、升级、改选项、回退、卸载；加“我上架的包”；首页任务条读 TaskMgr。原型保留给 e2e，不再作为产品行为的描述。
 
-2026-09-05：替换旧 v0.3 / Draft v0.5 的原型语义；取消数字任务 ID、检查即创建任务、原编号重试、任意权限 grant、安装时快捷域名、假 Settings 保存及 Completed 即 running 的假设。不提供旧 Mock 缓存或 DataModel 迁移。
+2026-09-05：替换旧 v0.3 / Draft v0.5 的原型语义；取消数字任务 ID、检查即创建任务、原编号重试、任意权限 grant、安装时快捷域名、假 Settings 保存及 Completed 即 running 的假设。

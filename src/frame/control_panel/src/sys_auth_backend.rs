@@ -1594,7 +1594,10 @@ impl ControlPanelServer {
             }));
         }
         let mut owner_user = username.clone();
-        let owner_agent = claims.principal_kind == TokenPrincipalKind::Agent && method.starts_with("owner.");
+        // An Agent's own session acts as its owner, with its permission mode, on the owner's resources and on
+        // packages (rule A).
+        let owner_agent = claims.principal_kind == TokenPrincipalKind::Agent
+            && (method.starts_with("owner.") || crate::app_install_frontdoor::is_package_method(method));
         let agent_permission_mode = if owner_agent {
             let did = name_lib::DID::from_str(&username)
                 .map_err(|_| RPCErrors::InvalidToken("invalid Agent DID".into()))?;

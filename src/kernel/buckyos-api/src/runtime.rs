@@ -364,6 +364,12 @@ impl BuckyOSRuntime {
         }
     }
 
+    /// The Zone's named store as nfs-server serves it (`/ndm/proxy/v1` through this node's gateway) with this
+    /// runtime's session, for any runtime type: what another node keeps, as far as nfs-server lets this caller read it.
+    pub fn get_remote_named_store(&self) -> crate::RuntimeNamedStore<'_> {
+        crate::RuntimeNamedStore::remote(self)
+    }
+
     pub fn named_store_base_url(&self) -> String {
         match self.runtime_type {
             BuckyOSRuntimeType::AppClient => {

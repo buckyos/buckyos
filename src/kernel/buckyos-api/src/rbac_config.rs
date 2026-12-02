@@ -25,7 +25,7 @@ m = (g(r.sub, p.sub) || r.sub == p.sub) && ((r.sub == keyGet3(r.obj, p.obj, p.su
 ## user groups:
 ### device group
 - ood(含gateway) 全部权限
-- node 标准的运行服务的节点，只有访问自己设备配置的权限
+- node 标准的运行服务的节点，只有访问自己设备配置的权限；另可读 Repo 上架的包（repo-service 的 packages 桶，节点经 `serve` 取扩展工具包）
 - client 一般权限等于其device owner
 - sensor
 
@@ -148,11 +148,13 @@ p, frame, obj://config/services/{service}/info,read,allow
 p, frame, obj://config/users*,read,allow
 
 p, app, obj://config/system/content_registry,read,allow
+p, app, obj://config/system/publisher_trust,read,allow
 p, app, obj://config/users/{user}/object_aliases(?:/.*)?,^read$,allow
 p, users, obj://config/users/{users}/object_aliases(?:/.*)?,^read$,allow
 p, admin, obj://config/users/{admin}/object_aliases(?:/.*)?,^read$,allow
 p, app, obj://config/users/{user}/content_defaults,read,allow
 p, users, obj://config/system/content_registry,read,allow
+p, users, obj://config/system/publisher_trust,read,allow
 p, users, obj://config/users/{users}/content_defaults,read|write,allow
 p, admin, obj://config/users/{admin}/content_defaults,read|write,allow
 p, app, obj://config/users/{user}/content_defaults,write,deny
@@ -291,6 +293,9 @@ p, app, obj://bucket/user/{app}/*, list|read|create|write|delete|manage, allow
 p, agent_read_only, obj://bucket/user/{agent_read_only}/*, list|read|create|write, allow
 p, frame, obj://bucket/user/{frame}/*, all, allow
 p, frame, obj://bucket/zone/{frame}/*, all, allow
+# A Zone node fetches what the Repo publishes (extension packages): repo-service's
+# `serve` checks this before granting the node exactly that package's objects.
+p, node, obj://bucket/zone/repo-service/_/packages/*, ^read$, allow
 
 p, frame, obj://ndm/uploads, write, allow
 p, frame, obj://ndm/objects, read, allow
@@ -689,6 +694,31 @@ p, app:session-ui,obj://msg-center/inbox/did:bns:alice/session-a,read|write,allo
             )
             .await
         );
+    }
+
+    #[tokio::test]
+    async fn a_node_reads_the_repo_packages_and_nothing_else() {
+        let _guard = TEST_LOCK.lock().await;
+        let config = build_current_rbac_config(Some("g, ood1, ood\ng, node1, node\ng, alice, users\ng, app:notes, app"));
+        rbac::create_enforcer(&config.model, &config.policy).await.unwrap();
+        let package = "obj://bucket/zone/repo-service/_/packages/ext-core.pikg/1.3.3";
+        assert!(rbac::enforce("node1", "system:node-daemon", package, "read", None).await);
+        assert!(rbac::enforce("ood1", "system:node-daemon", package, "read", None).await);
+        for action in ["write", "create", "delete", "list", "manage", "read-write"] {
+            assert!(!rbac::enforce("node1", "system:node-daemon", package, action, None).await, "{action}");
+        }
+        for resource in [
+            "obj://ndm/objects",
+            "obj://bucket/zone/repo-service/_/other/x",
+            "obj://bucket/zone/aicc/_/packages/x",
+            "obj://bucket/user/notes/alice/files/a",
+            "obj://config/users/alice/settings",
+            "obj://msg-center/objects",
+        ] {
+            assert!(!rbac::enforce("node1", "system:node-daemon", resource, "read", None).await, "{resource}");
+        }
+        assert!(!rbac::enforce("alice", "app:notes", package, "read", None).await);
+        assert!(!rbac::enforce("node1", "app:notes", package, "read", None).await);
     }
 
     #[tokio::test]
@@ -1700,6 +1730,9 @@ g, app:gallery, app
         let registry = "obj://config/system/content_registry";
         let defaults = "obj://config/users/alice/content_defaults";
         assert!(rbac::enforce("alice", "app:editor", registry, "read", None).await);
+        let trust = "obj://config/system/publisher_trust";
+        assert!(rbac::enforce("alice", "app:editor", trust, "read", None).await);
+        assert!(!rbac::enforce("alice", "app:editor", trust, "write", None).await);
         assert!(rbac::enforce("alice", "system:control-panel", defaults, "write", None).await);
         assert!(!rbac::enforce("alice", "app:editor", defaults, "write", None).await);
         assert!(

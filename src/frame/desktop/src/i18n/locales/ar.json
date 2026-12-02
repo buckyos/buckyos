@@ -6001,8 +6001,6 @@
   "share.dialog.noExpiry": "بلا انتهاء",
   "share.dialog.openPublic": "العنوان العام",
   "share.dialog.password": "كلمة المرور",
-  "share.dialog.pikg.body": "هذا هو حزمة التطبيق. تثبيته مع خدمة التطبيق لتشغيله على BuckyOS الخاص بك.",
-  "share.dialog.pikg.open": "خدمة التطبيقات المفتوحة",
   "share.dialog.preparing": "إعداد لقطة...",
   "share.dialog.progress": "{{done}} من {{total}}",
   "share.dialog.redo": "شارك الإصدار الحالي بدلاً من ذلك",

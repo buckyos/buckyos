@@ -1,7 +1,7 @@
 ---
 name: garden_build
 description: Build, change or upgrade one of the owner's secret gardens — a reading website of their own, made of reading sources they choose, published as a static-web App of their Zone that reads the sources granted to it through HomeStation — from the default template: new websites connected as sources first, the copy edited and previewed at phone width, packaged, installed, granted its sources; then its address, version and who may open it reported. For work the owner started to build a garden ("Please build a secret garden.") or to change one.
-requires: a work session on the Agent's private runtime in the reading workspace, started by the owner's conversation; read_write Agent permission (a read-only Agent cannot write the owner's Spider library); buckyos with pikg, and an identity the control-panel accepts for installs; the ext-core extension package (agent-browser, chromium) to look at the pages
+requires: a work session on the Agent's private runtime in the reading workspace, started by the owner's conversation; read_write Agent permission (a read-only Agent cannot write the owner's Spider library); buckyos with pikg; an owner who is a Zone administrator (the Agent then installs the package for them), otherwise an administrator to install it; the ext-core extension package (agent-browser, chromium) to look at the pages
 commands: site, agent-browser, npm, npx
 scope: work
 baseline: extended
@@ -34,7 +34,7 @@ cd gardens/<name> && buckyos pikg build ./dapp_meta && buckyos pikg pack ./dapp_
 buckyos app status did:bns:garden-<name>.<owner>
 ```
 
-   `app status` gives the installed version, the instance (`garden-<name>.<owner>.bns.did@<owner>`, the `app` of `garden.json`) and its address. An install the control-panel refuses to this Agent: hand the owner the package and the commands, as that manual says.
+   `app status` gives the installed version, the instance (`garden-<name>.<owner>.bns.did@<owner>`, the `app` of `garden.json`) and its address. A garden is static web, so even unsigned it is not high risk: as a read-write Agent of an administrator you install it for the owner (the record names them and you). When the control-panel refuses (`[install:admin_required]`: the owner is not an administrator; `[install:password_required]`; or this Agent is read-only), hand the owner the package and the commands, as that manual says, and grant (step 6) once `app status` shows it installed.
 6. Grant it its sources: `site garden grant garden-<name> --sources <id,id> --title "<title>"`. `--login` only when the owner said that people they let in may also read the sources that need the owner's sign-in. `site garden ls` shows it.
 7. Open its address in the Agent's browser (`agent-browser open <url>`, `agent-browser snapshot`): the garden's title and its columns, or the Zone's sign-in page when this browser is not signed in as the owner. When this runtime cannot reach the address at all (a development Zone's name resolves to `127.0.0.1` inside the container), `buckyos app status` saying it runs is the result: report the address as not opened from here, do not count it as a failure, and do not try other addresses.
 
@@ -45,7 +45,7 @@ buckyos app status did:bns:garden-<name>.<owner>
 - No copy in this workspace (another Agent built it): say so, and rebuild it from the template with its name, its title and columns of the sources it reads (`site garden ls`), at a version above the installed one (`buckyos app status`).
 - `site garden grant` says the App "does not declare itself a garden": it was built before gardens declared their category. Add `"garden"` to `categories` in its `dapp_meta/app.json` and install it as a new version, then grant again.
 - A goal's suggestion about a garden is the owner's to take up: change it only when this work's task asks for it.
-- Removing a garden: uninstall the App (`buckyos_dev_release`), then `site garden revoke <app>`: the grant outlives the App, and a later App with the same name would read without being granted. `site garden ls` marks a grant whose App is not an installed garden.
+- Removing a garden: the owner uninstalls the App (App Service, which also revokes its grant, or `buckyos app uninstall`; `buckyos_dev_release`); after a command-line uninstall run `site garden revoke <app>`: the grant outlives the App, and a later App with the same name would read without being granted. `site garden ls` marks a grant whose App is not an installed garden.
 
 #### Who may open it
 

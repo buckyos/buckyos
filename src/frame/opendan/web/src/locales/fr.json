@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "rejeté",
   "observeStatusBad": "mauvais",
   "observeStatusProduced": "Produit",
-  "observeStatusRetryPending": "retry_pending"
+  "observeStatusRetryPending": "retry_pending",
+  "skPackageInstall": "Installer un paquet de compétences",
+  "skPackageInstallHint": "Un paquet de compétences (.pikg) s’installe avec l’installateur du système : choisissez-le dans vos fichiers ou sur cet appareil, consultez son niveau de sécurité, son niveau de risque et ce qu’il modifie sur cet Agent, puis confirmez. Seul un administrateur de la Zone installe des paquets, et uniquement sur ses propres Agents.",
+  "skPackageChoose": "Choisir un paquet…",
+  "skPackageInstalled": "{name} {version} installé",
+  "skPackageNoInstaller": "L’installateur du système ne peut pas être ouvert ici. Ouvrez le fichier .pikg dans l’app Fichiers, ou exécutez : buckyos skill install <file> --agent {agent}"
 }

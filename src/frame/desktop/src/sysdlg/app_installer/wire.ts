@@ -26,6 +26,16 @@ export interface PikgSignature {
   public_key: string
 }
 
+/** Why a signature is `trusted` (Rule B): an entry of the Zone's publisher trust table, or resolution evidence. */
+export interface PikgTrustedBy {
+  via: 'publisher_table' | 'resolution'
+  publisher: string
+  kid?: string
+  origin?: 'default' | 'system' | 'local_test'
+  trust?: number
+  domain?: string
+}
+
 export interface PikgTrust {
   security_level: PikgSecurityLevel
   signer?: PikgSignature | null
@@ -33,6 +43,7 @@ export interface PikgTrust {
   risk_level: PikgRiskLevel
   source: PikgSourceKind
   risk_items: string[]
+  trusted_by?: PikgTrustedBy | null
 }
 
 export type PikgVersionDecision = 'install' | 'satisfied' | 'upgrade' | 'dev_overwrite' | 'rollback_to_previous'
@@ -327,6 +338,11 @@ export interface SkillInstallPlan {
   risk?: { level: PikgRiskLevel; findings: Array<{ code: string; level: string; where: string; note: string }> }
   command_status?: Array<{ name: string; commands: string[]; status?: { missing?: string[]; providers?: Record<string, string[]> } | unknown }>
   checked_runtime_id?: string
+  /** A package: its identity and the §3.13 levels (the `risk` above is what the manual text was found to contain). */
+  pikg?: { app_id: string; app_doc_object_id: string; pikg_digest: string; trust: PikgTrust; source?: unknown }
+  landing?: PikgLanding
+  /** Version rule codes that stop the install (`same_version_different_content`, `downgrade`, `invalid_version`). */
+  blockers?: string[]
 }
 
 export interface ExtToolsManifest {

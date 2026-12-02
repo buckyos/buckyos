@@ -1,14 +1,18 @@
-//! Skill packages (`.pikg` of type `agent_skills`) the owner installs from the Zone: the package is staged through
-//! the Control Panel's front door (`apps.staging.finalize` returns its `content_obj_id`) and this service reads it
-//! from the Zone's named store itself, checks it with the PIKG reader and assesses it (pikg types, §3.13). Only a
-//! Zone administrator who is the Agent's owner installs one (pikg types, §3.7); a draft the Agent wrote is the owner's.
+//! Skill packages (`.pikg` of type `agent_skills`) installed from the Zone: the package is staged through the Control
+//! Panel's front door (`apps.staging.finalize` returns its `content_obj_id`) and this service reads it from the
+//! Zone's named store itself, checks it with the PIKG reader and assesses it (pikg types, §3.13). Who installs or
+//! removes one (rule A): the Agent's owner, a Zone administrator, or a read-write Agent of that owner acting for them
+//! — on itself or on another of the owner's Agents — when the package's risk level is not high. A read-only Agent
+//! never does. A draft the Agent wrote, and a directory, are the owner's.
 
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use buckyos_api::pikg::PikgReader;
-use buckyos_api::pikg_trust::{PikgSourceKind, PikgSourceRecord, PikgTrust};
-use libopendan::skills::{SkillPackage, MAX_SKILL_PIKG_BYTES};
+use buckyos_api::pikg_trust::{PikgRiskLevel, PikgSourceKind, PikgSourceRecord, PikgTrust};
+use buckyos_api::PikgActorKind;
+use libopendan::protocol::SkillInstallRecord;
+use libopendan::skills::{SkillFinding, SkillPackage, MAX_SKILL_PIKG_BYTES};
 use libopendan::OpenDanError;
 use ndn_lib::ObjId;
 use serde::Deserialize;
@@ -78,8 +82,15 @@ impl Drop for Scratch {
     }
 }
 
-/// Read, check and assess a staged skill PIKG. `installer` is the user the levels are assessed for (who a "friend" is).
-pub async fn read(fetcher: &dyn PikgFetcher, pikg: &PikgRef, source: PikgSourceRecord, installer: Option<&str>) -> Result<SkillPackage, OpenDanError> {
+/// Read, check and assess a staged skill PIKG. `installer` is the user the levels are assessed for (who a "friend" is);
+/// `actor` who installs it (an Agent rates a package nobody here signed as coming from outside).
+pub async fn read(
+    fetcher: &dyn PikgFetcher,
+    pikg: &PikgRef,
+    source: PikgSourceRecord,
+    installer: Option<&str>,
+    actor: PikgActorKind,
+) -> Result<SkillPackage, OpenDanError> {
     let invalid = |e: String| OpenDanError::InvalidArgument(format!("skill package: {e}"));
     let obj = ObjId::new(&pikg.content_obj_id).map_err(|e| invalid(format!("content_obj_id: {e}")))?;
     if !obj.is_file_object() {
@@ -90,30 +101,125 @@ pub async fn read(fetcher: &dyn PikgFetcher, pikg: &PikgRef, source: PikgSourceR
     let file = scratch.0.join("package.pikg");
     fetcher.fetch(&obj, &file).await?;
     let reader = PikgReader::open(&file, Some(&pikg.pikg_digest)).await.map_err(|e| invalid(e.to_string()))?;
-    let trust = trust_of(&reader, source.kind, installer).await?;
+    let trust = trust_of(&reader, source.kind, installer, actor).await?;
     libopendan::skills::read_pikg(&reader, &scratch.0.join("payload"), trust, source).await
 }
 
-/// The levels of pikg types §3.13 for a skill package (a text that guides an Agent): who signed it is looked up among
-/// the Zone's users, the installer's contacts and the built-in publishers.
-async fn trust_of(reader: &PikgReader, source: PikgSourceKind, installer: Option<&str>) -> Result<PikgTrust, OpenDanError> {
-    buckyos_api::pikg_trust::assess_reader(reader, source, installer.unwrap_or_default())
+/// The levels of pikg types §3.13 for a skill package (a text that guides an Agent): who signed it is looked up in the
+/// Zone's publisher trust table, among the Zone's users and their Agents, and the installer's contacts; the risk is the
+/// one of the actor who installs it.
+async fn trust_of(reader: &PikgReader, source: PikgSourceKind, installer: Option<&str>, actor: PikgActorKind) -> Result<PikgTrust, OpenDanError> {
+    buckyos_api::pikg_trust::assess_reader(reader, source, installer.unwrap_or_default(), actor)
         .await
         .map_err(|e| OpenDanError::InvalidArgument(format!("skill package: {e}")))
 }
 
+/// A refusal of an Agent's install of a skill package nobody here signed gets the way out: the Agent signs what it
+/// wrote (`buckyos pikg sign <pikg> --as-agent`) and installs the signed file.
+pub fn with_signing_hint(refusal: Refusal, trust: Option<&PikgTrust>) -> Refusal {
+    if refusal.code != "password_required" || !trust.is_some_and(|t| t.counted_as_outside) {
+        return refusal;
+    }
+    Refusal {
+        message: format!(
+            "{} Nobody this Zone knows signed it, so a skill package an Agent installs counts as coming from outside. If you wrote it, sign it first (`buckyos pikg sign <pikg> --as-agent`) and install the signed file",
+            refusal.message
+        ),
+        ..refusal
+    }
+}
+
+/// An Agent of the owner calling with its runtime's own identity, acting for the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActingAgent {
+    /// The Agent's DID, recorded as `acting_agent` of what it installs.
+    pub did: String,
+    /// Read-only, or its permission record cannot be found.
+    pub read_only: bool,
+}
+
+/// Why an Agent may not install or remove a skill package; `code` is the installer's (`[install:<code>]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn error(&self) -> OpenDanError {
+        OpenDanError::Forbidden(format!("[install:{}] {}", self.code, self.message))
+    }
+
+    /// The same refusal in an install plan, before anything is asked.
+    pub fn blocker(&self, place: &str) -> SkillFinding {
+        SkillFinding { code: self.code.to_string(), level: "error".into(), place: place.to_string(), note: self.message.clone() }
+    }
+}
+
+/// Rule A for an Agent installing or removing a skill package (`what`: "installing <AppId> <version>", "removing
+/// <AppId>"): a read-write Agent of a Zone administrator does it for its owner, on itself or on another of the
+/// owner's Agents, when the package's risk level is not high. `risk` `None` — no package level: a directory, a draft,
+/// a skill installed without a PIKG — counts as high. What an Agent may not do is the owner's, who confirms it
+/// themselves.
+pub fn agent_may(agent: &ActingAgent, owner: &str, owner_admin: bool, risk: Option<PikgRiskLevel>, what: &str) -> Result<(), Refusal> {
+    if agent.read_only {
+        return Err(Refusal {
+            code: "session_not_allowed",
+            message: format!(
+                "{what}: {} is a read-only Agent; it installs and removes no skill package, on itself or on another Agent. {owner} or one of their read-write Agents does",
+                agent.did
+            ),
+        });
+    }
+    if !owner_admin {
+        return Err(Refusal {
+            code: "admin_required",
+            message: format!("{what}: {owner} is not a Zone administrator; only an administrator, or their Agent, installs or removes a skill package"),
+        });
+    }
+    let level = match risk {
+        Some(PikgRiskLevel::Low | PikgRiskLevel::Medium) => return Ok(()),
+        Some(PikgRiskLevel::High) => "its risk level is high",
+        None => "it has no package risk level (a directory, a draft, or skills installed without a PIKG), which counts as high",
+    };
+    Err(Refusal {
+        code: "password_required",
+        message: format!(
+            "{what}: {level}, so an Agent does not do it on its own. Ask {owner} to confirm with their password: they open the .pikg in Files (the installer dialog), use the Agent's Skills page, or run `buckyos skill` signed in as themselves"
+        ),
+    })
+}
+
+/// The risk level recorded when installed skills came from a skill PIKG (rule 3), for a removal of those `matching`
+/// (key `<kind>:<name>`, record): the highest of them, `None` when one came from no PIKG. `NotFound` when nothing
+/// installed matches (`what` names the removal).
+pub fn recorded_risk(root: &Path, matching: impl Fn(&str, &SkillInstallRecord) -> bool, what: &str) -> Result<Option<PikgRiskLevel>, OpenDanError> {
+    let record = libopendan::skills::load_record(root)?;
+    let mut risks = record.installed.iter().filter(|(k, r)| matching(k, r)).map(|(_, r)| r.pikg.as_ref().map(|p| p.risk_level)).peekable();
+    if risks.peek().is_none() {
+        return Err(OpenDanError::NotFound(format!("{what}: no installed skill matches")));
+    }
+    Ok(risks.try_fold(PikgRiskLevel::Low, |highest, r| r.map(|r| highest.max(r))))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_pikgs {
     use super::*;
 
-    const STAGED: &str = "cyfile:4b2c8a1f00000000000000000000000000000000000000000000000000000000";
+    pub const STAGED: &str = "cyfile:4b2c8a1f00000000000000000000000000000000000000000000000000000000";
 
-    fn sample() -> PathBuf {
+    /// `test/skills_pikg_sample`: `hello-skills` 0.1.0, unsigned.
+    pub fn sample() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/dapp_dist/hello-skills-0.1.0.pikg")
     }
 
+    pub fn digest() -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(std::fs::read(sample()).unwrap()))
+    }
+
     /// The staged object is a copy of a local file.
-    struct LocalPikgs(PathBuf);
+    pub struct LocalPikgs(pub PathBuf);
 
     #[async_trait]
     impl PikgFetcher for LocalPikgs {
@@ -122,10 +228,28 @@ mod tests {
             std::fs::copy(&self.0, dest).map(|_| ()).map_err(|e| OpenDanError::io(dest, e))
         }
     }
+}
 
-    fn digest() -> String {
-        use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(std::fs::read(sample()).unwrap()))
+#[cfg(test)]
+mod tests {
+    use super::test_pikgs::*;
+    use super::*;
+
+    #[test]
+    fn rule_a_for_an_agent_goes_by_its_mode_its_owner_and_the_risk_level() {
+        use PikgRiskLevel::*;
+        let writer = ActingAgent { did: "did:web:jarvis.test.buckyos.io".into(), read_only: false };
+        let reader = ActingAgent { read_only: true, ..writer.clone() };
+        let code = |r: Result<(), Refusal>| r.unwrap_err().code;
+        assert!(agent_may(&writer, "alice", true, Some(Low), "installing x 1.0").is_ok());
+        assert!(agent_may(&writer, "alice", true, Some(Medium), "installing x 1.0").is_ok());
+        assert_eq!(code(agent_may(&writer, "alice", true, Some(High), "installing x 1.0")), "password_required");
+        assert_eq!(code(agent_may(&writer, "alice", true, None, "removing x")), "password_required", "no package level counts as high");
+        assert_eq!(code(agent_may(&writer, "alice", false, Some(Low), "installing x 1.0")), "admin_required");
+        assert_eq!(code(agent_may(&reader, "alice", false, Some(Low), "installing x 1.0")), "session_not_allowed", "read-only, whoever the owner is");
+        let refusal = agent_may(&writer, "alice", true, Some(High), "installing x 1.0").unwrap_err();
+        assert!(refusal.error().to_string().starts_with("forbidden: [install:password_required] installing x 1.0: "), "{}", refusal.error());
+        assert_eq!(refusal.blocker("x").code, "password_required");
     }
 
     #[tokio::test]
@@ -133,7 +257,7 @@ mod tests {
         let fetcher = LocalPikgs(sample());
         let source = PikgSourceRecord { kind: PikgSourceKind::ZoneFile, note: Some("from Downloads".into()), ..Default::default() };
         let reference = PikgRef { content_obj_id: STAGED.into(), pikg_digest: digest() };
-        let package = read(&fetcher, &reference, source.clone(), None).await.unwrap();
+        let package = read(&fetcher, &reference, source.clone(), None, PikgActorKind::Admin).await.unwrap();
         assert_eq!((package.package.as_str(), package.version.as_str()), ("hello-skills", "0.1.0"));
         let facts = package.pikg.unwrap();
         assert_eq!(facts.app_id, "hello-skills.devtest.bns.did");
@@ -142,10 +266,22 @@ mod tests {
         assert_eq!(facts.trust.security_level, buckyos_api::pikg_trust::PikgSecurityLevel::Unsigned);
         assert_eq!(facts.trust.risk_level, buckyos_api::pikg_trust::PikgRiskLevel::Medium);
 
+        // an Agent installing it: nobody here signed it, so it counts as from outside (high), and the refusal says how
+        // to sign what it wrote
+        let by_agent = read(&fetcher, &reference, source.clone(), None, PikgActorKind::Agent).await.unwrap().pikg.unwrap();
+        assert_eq!(by_agent.trust.risk_level, buckyos_api::pikg_trust::PikgRiskLevel::High);
+        assert!(by_agent.trust.counted_as_outside);
+        let writer = ActingAgent { did: "did:web:jarvis.test.buckyos.io".into(), read_only: false };
+        let refusal = agent_may(&writer, "alice", true, Some(by_agent.trust.risk_level), "installing hello-skills 0.1.0").unwrap_err();
+        let refusal = with_signing_hint(refusal, Some(&by_agent.trust));
+        assert!(refusal.message.contains("buckyos pikg sign <pikg> --as-agent"), "{}", refusal.message);
+        let plain = agent_may(&writer, "alice", true, None, "removing x").unwrap_err();
+        assert!(!with_signing_hint(plain, Some(&facts.trust)).message.contains("pikg sign"), "a person's assessment needs no signature");
+
         let other = PikgRef { content_obj_id: STAGED.into(), pikg_digest: "00".repeat(32) };
-        assert!(read(&fetcher, &other, PikgSourceRecord::default(), None).await.unwrap_err().to_string().contains("digest mismatch"));
+        assert!(read(&fetcher, &other, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.unwrap_err().to_string().contains("digest mismatch"));
         let chunk = PikgRef { content_obj_id: "mix256:00".into(), pikg_digest: digest() };
-        assert!(read(&fetcher, &chunk, PikgSourceRecord::default(), None).await.is_err(), "only a FileObject is a staged package");
+        assert!(read(&fetcher, &chunk, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.is_err(), "only a FileObject is a staged package");
         assert!(PikgRef::of(&serde_json::json!({ "pikg": { "content_obj_id": STAGED } })).is_err(), "the digest is part of the reference");
         assert!(PikgRef::of(&serde_json::json!({ "draft": "x" })).unwrap().is_none());
     }

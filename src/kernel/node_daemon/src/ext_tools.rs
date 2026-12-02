@@ -15,11 +15,13 @@ use buckyos_api::pikg::PikgReader;
 use buckyos_api::{
     ext_tools_container_platform, ext_tools_current_platform, ext_tools_install_order, ext_tools_node_status_key, ext_tools_online_request_key,
     ext_tools_online_request_prefix, ext_tools_platform, get_buckyos_api_runtime, ExtToolsNodeStatus, ExtToolsOnlineRequest,
-    ExtToolsOnlineState, ExtToolsOnlineStatus, ExtToolsPlatform, ExtToolsStage, ExtToolsTargetStatus, NodeExtTools,
+    ExtToolsOnlineState, ExtToolsOnlineStatus, ExtToolsPlatform, ExtToolsStage, ExtToolsTargetStatus, NodeExtTools, RepoServeRequestContext,
+    RuntimeNamedStore, REPO_SERVE_STATUS_OK,
 };
 use buckyos_kit::get_buckyos_root_dir;
 use log::{info, warn};
-use ndn_lib::ObjId;
+use named_store::{NamedDataMgr, PinScope};
+use ndn_lib::{load_named_obj_and_verify, ChunkId, ChunkList, ChunkReader, FileObject, NdnResult, ObjId};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -579,20 +581,124 @@ impl ToolsTarget {
     }
 }
 
-/// The payload of `platform` out of the `.pikg` the Repo keeps, to a file. The named store checks the bytes against the
-/// object id and the reader against `pikg_digest`, so this is the same package the administrator chose, wherever it came
-/// from.
-async fn fetch_payload(entry: &NodeExtTools, platform: &ExtToolsPlatform, dest: &Path) -> Result<(), String> {
+/// The payload of `platform` out of the `.pikg` the Repo keeps, to a file. A node whose named store lacks the package (any
+/// node but the Repo's) copies it in first.
+async fn fetch_payload(node_id: &str, entry: &NodeExtTools, platform: &ExtToolsPlatform, dest: &Path) -> Result<(), String> {
     let runtime = get_buckyos_api_runtime().map_err(|e| e.to_string())?;
     let store = runtime.get_local_named_store().await.map_err(|e| format!("named store: {e}"))?;
     let file_id = ObjId::new(&entry.content_id).map_err(|e| format!("{}: {e}", entry.content_id))?;
     if !store.is_object_stored(&file_id, None).await.unwrap_or(false) {
-        return Err(format!(
-            "{} is not in this node's named store: a package in the Repo reaches only the node that holds the Repo (doc/pikg/types.md, ext_tools)",
-            entry.content_id
-        ));
+        fetch_package(node_id, &entry.content_id, &store, &file_id).await?;
     }
-    let reader = PikgReader::open_named(store, &file_id, Some(&entry.pikg_digest)).await.map_err(|e| format!("open {}: {e}", entry.content_id))?;
+    extract_payload(store, &file_id, entry, platform, dest).await
+}
+
+/// Copies of Repo packages in this node's named store are pinned by this owner while a desired entry names them.
+const COPY_PIN_OWNER: &str = "node-daemon/ext_tools";
+
+/// Asks the Repo to serve the package to this node, which grants the node exactly its objects in the Zone's NDM (RBAC
+/// `obj://bucket/zone/repo-service/_/packages/*` for the `node` group), then copies them from nfs-server, which keeps what
+/// the Repo publishes.
+async fn fetch_package(node_id: &str, content_id: &str, store: &NamedDataMgr, file_id: &ObjId) -> Result<(), String> {
+    let runtime = get_buckyos_api_runtime().map_err(|e| e.to_string())?;
+    let repo = runtime.get_repo_client().await.map_err(|e| format!("repo: {e}"))?;
+    let served = repo
+        .serve(content_id, RepoServeRequestContext::new(None, Some(node_id.to_string()), None, serde_json::Value::Null))
+        .await
+        .map_err(|e| format!("the Repo does not serve {content_id} to this node: {e}"))?;
+    if served.status != REPO_SERVE_STATUS_OK {
+        let why = served.reject_reason.or(served.reject_code).unwrap_or_default();
+        return Err(format!("the Repo does not serve {content_id}: {why}"));
+    }
+    copy_package(&runtime.get_remote_named_store(), store, file_id).await?;
+    if let Err(error) = store.pin(file_id, COPY_PIN_OWNER, PinScope::Recursive, None).await {
+        warn!("ext_tools: pin the copy of {content_id}: {error}");
+    }
+    Ok(())
+}
+
+/// The objects of a package where another store keeps them.
+#[async_trait::async_trait]
+trait PackageSource: Sync {
+    async fn object(&self, id: &ObjId) -> NdnResult<String>;
+    async fn chunk(&self, id: &ChunkId) -> NdnResult<(ChunkReader, u64)>;
+}
+
+#[async_trait::async_trait]
+impl PackageSource for RuntimeNamedStore<'_> {
+    async fn object(&self, id: &ObjId) -> NdnResult<String> {
+        self.get_object(id).await
+    }
+
+    async fn chunk(&self, id: &ChunkId) -> NdnResult<(ChunkReader, u64)> {
+        self.open_chunk_reader(id, 0).await
+    }
+}
+
+/// The pikg FileObject `file_id`, its chunk list and its chunks from `source` into `local`, one chunk per request and only
+/// the chunks `local` lacks, so an interrupted copy goes on where it stopped. The FileObject and the chunk list are checked
+/// against their ids and every chunk by the store that takes it: `local` gets exactly `file_id` or nothing it can use.
+async fn copy_package(source: &dyn PackageSource, local: &NamedDataMgr, file_id: &ObjId) -> Result<(), String> {
+    let file_body = source.object(file_id).await.map_err(|e| format!("{file_id}: {e}"))?;
+    let file: FileObject = load_named_obj_and_verify(file_id, &file_body).map_err(|e| format!("{file_id}: {e}"))?;
+    let content = ObjId::new(&file.content).map_err(|e| format!("{file_id}: content {e}"))?;
+    let (chunks, list) = if content.is_chunk() {
+        (vec![ChunkId::from_obj_id(&content)], None)
+    } else if content.is_chunk_list() {
+        let body = source.object(&content).await.map_err(|e| format!("{content}: {e}"))?;
+        let ids: Vec<ChunkId> = serde_json::from_str(&body).map_err(|e| format!("{content}: {e}"))?;
+        let (actual, canonical) = ChunkList::from_chunk_list(ids.clone()).map_err(|e| format!("{content}: {e}"))?.gen_obj_id();
+        if actual != content {
+            return Err(format!("the chunk list of {file_id} hashes to {actual}, not {content}"));
+        }
+        (ids, Some(canonical))
+    } else {
+        return Err(format!("{file_id}: content {content} is neither a chunk nor a chunk list"));
+    };
+    for chunk in &chunks {
+        if local.have_chunk(chunk).await {
+            continue;
+        }
+        let name = chunk.to_string();
+        let expected = chunk.get_length().ok_or_else(|| format!("chunk {name} has no length"))?;
+        let (reader, size) = source.chunk(chunk).await.map_err(|e| format!("chunk {name}: {e}"))?;
+        if size != expected {
+            return Err(format!("chunk {name} is {size} bytes, its id says {expected}"));
+        }
+        local.put_chunk_by_reader(chunk, size, reader).await.map_err(|e| format!("chunk {name}: {e}"))?;
+    }
+    if let Some(body) = list {
+        local.put_object(&content, &body).await.map_err(|e| format!("{content}: {e}"))?;
+    }
+    local.put_object(file_id, &file_body).await.map_err(|e| format!("{file_id}: {e}"))
+}
+
+/// Unpins the copies no enabled entry names any more. What the Repo keeps on its own node is never pinned by this owner.
+async fn release_copies(store: &NamedDataMgr, wanted: &BTreeMap<String, NodeExtTools>) {
+    let keep: Vec<&str> = wanted.values().filter(|e| e.enabled && !e.seed).map(|e| e.content_id.as_str()).collect();
+    let pins = match store.list_pins_by_owner(COPY_PIN_OWNER, None, 1000).await {
+        Ok(pins) => pins,
+        Err(error) => {
+            warn!("ext_tools: list the package copies: {error}");
+            return;
+        }
+    };
+    for pin in pins.into_iter().filter(|p| p.owner == COPY_PIN_OWNER) {
+        let id = pin.obj_id.to_string();
+        if keep.contains(&id.as_str()) {
+            continue;
+        }
+        match store.unpin(&pin.obj_id, COPY_PIN_OWNER).await {
+            Ok(()) => info!("ext_tools: released the copy of {id}"),
+            Err(error) => warn!("ext_tools: release the copy of {id}: {error}"),
+        }
+    }
+}
+
+/// The payload of `platform` out of the `.pikg` in `store`, to a file. The named store checks the bytes against the object
+/// id and the reader against `pikg_digest`, so this is the same package the administrator chose, wherever it came from.
+async fn extract_payload(store: NamedDataMgr, file_id: &ObjId, entry: &NodeExtTools, platform: &ExtToolsPlatform, dest: &Path) -> Result<(), String> {
+    let reader = PikgReader::open_named(store, file_id, Some(&entry.pikg_digest)).await.map_err(|e| format!("open {}: {e}", entry.content_id))?;
     let inspection = reader.inspection();
     let desc = inspection.app_doc.pkg_list.get(platform.key).ok_or_else(|| format!("the package has no payload for {}", platform.name))?;
     let meta_id = desc.pkg_objid.as_ref().ok_or_else(|| format!("{}: no package meta", platform.key))?.to_string();
@@ -762,6 +868,13 @@ impl Reconciler {
         }
         self.targets = targets;
         first_seed_done();
+        if unreadable.is_empty() {
+            if let Ok(runtime) = get_buckyos_api_runtime() {
+                if let Ok(store) = runtime.get_local_named_store().await {
+                    release_copies(&store, &wanted).await;
+                }
+            }
+        }
         let mut seen: Vec<String> = Vec::new();
         for (id, states) in per_package {
             let version = wanted
@@ -1006,7 +1119,7 @@ impl Reconciler {
             self.report_progress(id, &entry.version, name, ExtToolsStage::Downloading, state).await;
             let dest = get_buckyos_root_dir().join(DOWNLOAD_DIR).join(format!("{id}-{platform_name}-{}.tar.gz", entry.pikg_digest.trim_start_matches("sha256:")));
             if !dest.is_file() {
-                fetch_payload(entry, platform, &dest).await?;
+                fetch_payload(&self.node_id, entry, platform, &dest).await?;
             }
             self.report_progress(id, &entry.version, name, ExtToolsStage::Staging, state).await;
             target.install(&dest, None, id, entry, platform).await
@@ -1290,5 +1403,175 @@ mod tests {
         assert!(engine_result::<serde_json::Value>(&output("not json at all")).unwrap_err().contains("not json at all"));
         let state: BTreeMap<String, ExtToolsInstall> = engine_result(&output("{\"ok\":true,\"result\":{}}")).unwrap();
         assert!(state.is_empty());
+    }
+
+    async fn store_at(path: &Path) -> NamedDataMgr {
+        use named_store::{NamedLocalStore, StoreLayout, StoreTarget};
+        let local = NamedLocalStore::get_named_store_by_path(path.to_path_buf()).await.unwrap();
+        let store_id = local.store_id().to_string();
+        let store = NamedDataMgr::new();
+        store.register_store(Arc::new(tokio::sync::Mutex::new(local))).await;
+        let target = StoreTarget { store_id, device_did: String::new(), capacity: None, used: None, readonly: false, enabled: true, weight: 1 };
+        store.add_layout(StoreLayout::new(1, vec![target], 0, 0)).await;
+        store
+    }
+
+    fn chunk_of(bytes: &[u8]) -> ChunkId {
+        use sha2::{Digest, Sha256};
+        ChunkId::from_mix_hash_result(bytes.len() as u64, &Sha256::digest(bytes), ndn_lib::ChunkType::Mix256)
+    }
+
+    /// `bytes` as a FileObject over a chunk list of `size`-byte chunks.
+    async fn put_split(store: &NamedDataMgr, bytes: &[u8], size: usize) -> (ObjId, Vec<ChunkId>) {
+        let mut chunks = Vec::new();
+        for part in bytes.chunks(size) {
+            let chunk = chunk_of(part);
+            store.put_chunk(&chunk, part).await.unwrap();
+            chunks.push(chunk);
+        }
+        let (list_id, list_body) = ChunkList::from_chunk_list(chunks.clone()).unwrap().gen_obj_id();
+        store.put_object(&list_id, &list_body).await.unwrap();
+        let (file_id, file_body) = ndn_lib::NamedObject::gen_obj_id(&FileObject::new("vtools.pikg".to_string(), bytes.len() as u64, list_id.to_string()));
+        store.put_object(&file_id, &file_body).await.unwrap();
+        (file_id, chunks)
+    }
+
+    /// Another node's store as nfs-server serves it: counts the chunks it hands out, and can lie.
+    struct Remote {
+        store: NamedDataMgr,
+        fetched: std::sync::atomic::AtomicUsize,
+        bad_chunk: Option<ChunkId>,
+        bad_object: Option<ObjId>,
+    }
+
+    impl Remote {
+        fn new(store: NamedDataMgr) -> Self {
+            Self { store, fetched: Default::default(), bad_chunk: None, bad_object: None }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PackageSource for Remote {
+        async fn object(&self, id: &ObjId) -> NdnResult<String> {
+            let body = self.store.get_object(id).await?;
+            Ok(if self.bad_object.as_ref() == Some(id) { body.replace("vtools.pikg", "other.pikg") } else { body })
+        }
+
+        async fn chunk(&self, id: &ChunkId) -> NdnResult<(ChunkReader, u64)> {
+            self.fetched.fetch_add(1, Ordering::Relaxed);
+            if self.bad_chunk.as_ref() == Some(id) {
+                let size = id.get_length().unwrap();
+                let bytes = vec![b'x'; size as usize];
+                return Ok((Box::pin(std::io::Cursor::new(bytes)) as ChunkReader, size));
+            }
+            self.store.open_chunk_reader(id, 0).await
+        }
+    }
+
+    fn vector() -> Vec<u8> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/app_installer_test/pikg_samples/vectors/ext-tools.pikg")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_package_another_node_keeps_is_copied_here_then_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vector();
+        let remote = Remote::new(store_at(&dir.path().join("remote")).await);
+        let (file_id, chunks) = put_split(&remote.store, &bytes, 512).await;
+        assert!(chunks.len() > 2);
+        let local = store_at(&dir.path().join("local")).await;
+        assert!(!local.is_object_stored(&file_id, None).await.unwrap_or(false));
+
+        copy_package(&remote, &local, &file_id).await.unwrap();
+        assert!(local.is_object_stored(&file_id, None).await.unwrap());
+        assert_eq!(remote.fetched.load(Ordering::Relaxed), chunks.len());
+        copy_package(&remote, &local, &file_id).await.unwrap();
+        assert_eq!(remote.fetched.load(Ordering::Relaxed), chunks.len(), "what is here is not fetched again");
+
+        use sha2::{Digest, Sha256};
+        let entry = NodeExtTools {
+            version: "0.1.0".to_string(),
+            pikg_digest: format!("sha256:{}", hex::encode(Sha256::digest(&bytes))),
+            content_id: file_id.to_string(),
+            app_doc_object_id: String::new(),
+            seed: false,
+            enabled: true,
+            payload: Some("linux-x86_64".to_string()),
+            container_payload: None,
+            requires: vec![],
+        };
+        let platform = ext_tools_platform("linux-x86_64").unwrap();
+        let tar = dir.path().join("download/vtools.tar.gz");
+        extract_payload(local.clone(), &file_id, &entry, platform, &tar).await.unwrap();
+        let wrong = NodeExtTools { pikg_digest: format!("sha256:{}", "0".repeat(64)), ..entry.clone() };
+        assert!(extract_payload(local.clone(), &file_id, &wrong, platform, &dir.path().join("x.tar.gz")).await.is_err());
+
+        #[cfg(unix)]
+        {
+            let root = ToolsRoot::new(dir.path().join("tools"));
+            let apply = ExtToolsApply {
+                tar: &tar,
+                id: "vtools",
+                expected_digest: None,
+                pikg_digest: Some(&entry.pikg_digest),
+                app_doc_object_id: None,
+                platform,
+                origin: ExtToolsOrigin::Desired,
+                skip_smoke: true,
+            };
+            let installed = root.install(&apply, &mut |_| {}).unwrap();
+            assert_eq!((installed.id.as_str(), installed.version.as_str()), ("vtools", "0.1.0"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_resumes_and_takes_nothing_that_does_not_match_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vector();
+        let mut remote = Remote::new(store_at(&dir.path().join("remote")).await);
+        let (file_id, chunks) = put_split(&remote.store, &bytes, 512).await;
+        let local = store_at(&dir.path().join("local")).await;
+
+        remote.bad_chunk = Some(chunks[1].clone());
+        assert!(copy_package(&remote, &local, &file_id).await.is_err());
+        assert!(local.have_chunk(&chunks[0]).await);
+        assert!(!local.have_chunk(&chunks[1]).await, "a chunk with other bytes is refused");
+        assert!(!local.is_object_stored(&file_id, None).await.unwrap_or(false));
+
+        remote.bad_chunk = None;
+        remote.bad_object = Some(file_id.clone());
+        let error = copy_package(&remote, &local, &file_id).await.unwrap_err();
+        assert!(!local.is_object_stored(&file_id, None).await.unwrap_or(false), "{error}");
+
+        remote.bad_object = None;
+        remote.fetched.store(0, Ordering::Relaxed);
+        copy_package(&remote, &local, &file_id).await.unwrap();
+        assert_eq!(remote.fetched.load(Ordering::Relaxed), chunks.len() - 1, "the chunk copied before is not fetched again");
+        assert!(local.is_object_stored(&file_id, None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn copies_stay_pinned_while_an_enabled_entry_names_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_at(&dir.path().join("local")).await;
+        let (old, _) = put_split(&store, b"old package bytes", 8).await;
+        let (new, _) = put_split(&store, b"new package bytes", 8).await;
+        for id in [&old, &new] {
+            store.pin(id, COPY_PIN_OWNER, PinScope::Recursive, None).await.unwrap();
+        }
+        store.pin(&old, "repo-service", PinScope::Recursive, None).await.unwrap();
+        let entry = |content: &ObjId, enabled: bool| NodeExtTools { content_id: content.to_string(), enabled, ..wanted(enabled, Some("linux-x86_64")) };
+        let pinned = |store: NamedDataMgr| async move {
+            store.list_pins_by_owner("", None, 100).await.unwrap().into_iter().map(|p| (p.owner, p.obj_id.to_string())).collect::<Vec<_>>()
+        };
+
+        release_copies(&store, &BTreeMap::from([("vtools".to_string(), entry(&new, true))])).await;
+        let pins = pinned(store.clone()).await;
+        assert!(pins.contains(&(COPY_PIN_OWNER.to_string(), new.to_string())));
+        assert!(!pins.contains(&(COPY_PIN_OWNER.to_string(), old.to_string())));
+        assert!(pins.contains(&("repo-service".to_string(), old.to_string())), "other owners' pins are not touched");
+
+        release_copies(&store, &BTreeMap::from([("vtools".to_string(), entry(&new, false))])).await;
+        assert!(!pinned(store.clone()).await.contains(&(COPY_PIN_OWNER.to_string(), new.to_string())));
     }
 }

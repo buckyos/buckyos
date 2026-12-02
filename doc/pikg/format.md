@@ -61,7 +61,12 @@ compact JWS：`<header>.<payload>.<signature>`，三段都是无填充的 base64
 - **payload**：AppDoc 正文，就是 `APPDOC.json` 里那个对象（两者 canonical 相同）。
 - **signature**：Ed25519 对 ASCII 字节 `<header>.<payload>` 的签名。
 
-`buckyos pikg sign <pikg>` 用当前登录身份的 key 签，header 和 payload 都写成 JCS，所以同一把 key 签同一份 AppDoc 总是得到同样的字节（Rust 的 `sign_app_doc_jwt`）。
+签名的生产者有两个，写出的字节不同，互相都能验：
+
+- `buckyos pikg sign <pikg>`（websdk `signAppDoc`）用选中身份的 key 签，header 按 `alg`、`kid`、`jwk` 的顺序写，payload 是包里的 AppDoc 按原来的键顺序序列化。
+- Rust 的 `sign_app_doc_jwt` 把 header 和 payload 都写成 JCS，同一把 key 签同一份 AppDoc 总是得到同样的字节；安装协议的 golden fixture 由它生成。
+
+reader 不要求 header 和 payload 是某一种字节形式，只按下面的规则验。
 
 reader 的验证，任何一条不过都拒绝整个包（阶段 `signature`）：
 
@@ -79,8 +84,8 @@ reader 的验证，任何一条不过都拒绝整个包（阶段 `signature`）�
 
 不在任何 `dir` 闭包里的 `objects/<objid>.json` 是附加对象。它们随包走，但不属于包的正文：收录证明（`InclusionProof`）、分享动作（`ActionObject`）、发售条款、购买凭证（收据），以及以后别的东西（[类型登记表 §8](types.md#8-收录与付费的挂接位置)）。
 
-- 对象类型不限。reader 按 entry 名里的类型和 JSON 正文重算对象 ID，对不上就拒绝。
-- 除此之外不验证、不使用、不拒绝。这一版的安装器读到它们也不处理，只保留在 staging 里的包文件中。
+- 对象类型不限。reader 按 entry 名里的类型和 JSON 正文重算对象 ID，对不上就拒绝（Rust 的 `PikgReader::attached_object_ids` 列出它们）。
+- reader 除此之外不验证、不使用、不拒绝。前门（App、Agent 模板、aiws 包）认两种：收录证明（`cyinc`）和 `shared` 分享动作（`cyact`），装上以后存进本 Zone 的 Repo，接在这次安装的传播链上（[类型登记表 §8](types.md#8-收录与付费的挂接位置)）；别的附加对象只留在包文件里，不处理。
 - 它们不进 AppDoc 的对象 ID。加减附加对象只改 `pikg_digest`。
 
 ## 2. `PACKAGE_META.json`
@@ -160,7 +165,7 @@ AppDoc.pkg_list[key].pkg_objid
 | 签名人是谁 | 落地方按安装者的名录判断，得出安全等级（`buckyos_api::pikg_trust::classify_signer`，[类型登记表 §7](types.md#7-安全等级内容类别风险等级)） |
 | 当前发布状态 | BNS / resolver 的权威链与版本状态。Repo 里存在内容、本地 info 通过、有签名，都不能代替 |
 
-安装协议 §2.3 的签名就是本节的 `APPDOC.jwt`。“可信签名”还要求签名人是 AppDoc 的 `controller` 并且有权威的解析证据；发布到 BNS 的命令还没有，所以这一档现在只有系统内置的发布者够得着。历史上的签名、托管和发布顺序建议见 [历史设计](history/app-config-and-publication.md)，不是现行规范。
+安装协议 §2.3 的签名就是本节的 `APPDOC.jwt`。“可信签名”要求签名人在本 Zone 的发布者信任表里（领域 `pikg` 的信用大于 0，公钥对得上），或者是 AppDoc 的 `controller` 并且有权威的解析证据，见 [类型登记表 §7](types.md#7-安全等级内容类别风险等级)。历史上的签名、托管和发布顺序建议见 [历史设计](history/app-config-and-publication.md)，不是现行规范。
 
 ## 5. 消费方
 

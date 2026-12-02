@@ -1,7 +1,7 @@
 ---
 name: buckyos_app_dev
 description: Develop a traditional BuckyOS App — static web page, Python/TypeScript script service or Docker service — with SDK identity, AppDoc permissions/endpoints/data dirs, PIKG metadata, local debugging, page tests with Playwright on the system's Chromium, test install and an upgrade that keeps the App's data.
-requires: buckyos command with pikg (agent container or host); node/deno/python for the App's own build; Docker Apps need a host with Docker; installs need an identity the control-panel accepts
+requires: buckyos command with pikg (agent container or host); node/deno/python for the App's own build; Docker Apps need a host with Docker; installs need a Zone administrator (their command line or the installer dialog) or a read-write Agent of one, for what is not high risk
 baseline: extended
 commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 ---
@@ -18,7 +18,7 @@ commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 2. Initialize once with `buckyos --non-interactive pikg init . --name myapp --owner did:bns:<owner> --kind static-web --source ./web/dist`. For script or Docker change kind and source. Keep `dapp_meta/` under version control.
 3. Read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_app_dev/references/package.md` for AppDoc permissions, endpoints/ports, package selectors, SDK compatibility, local debugging and schema errors.
 4. Read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_app_dev/references/sdk.md` for service login, browser SSO, desktop file dialogs, preview and embedded conversations. Use the user's own identity for user actions. For user files, uploads, durable storage and uninstall retention, read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_app_dev/references/storage.md`.
-5. Build/pack/inspect, then test-install using `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_dev_release/SKILL.md`. For a local upgrade, write a sample record first. Keep DID/name, increase `app.json.version`, update `pikg.json.pikg_file` and Docker image/tag if applicable. Install the new PIKG and compare old/new content.
+5. Build/pack/inspect, then test-install using `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_dev_release/SKILL.md` (as an Agent of an administrator you install it yourself unless it is high risk — a node-code App unsigned or signed by a stranger or friend is; then, and with a read-only permission, hand the package and commands to the owner). For a local upgrade, write a sample record first. Keep DID/name, increase `app.json.version`, update `pikg.json.pikg_file` and Docker image/tag if applicable. Install the new PIKG and compare old/new content.
 6. Report App DID, version, PIKG digest, successful task, instance ID and actual served URL/API response. Verify pre-upgrade data survived. If the user asked for the package, attach the saved PIKG through `report.artifacts`.
 
 ## Page tests

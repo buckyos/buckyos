@@ -594,18 +594,24 @@ impl Library {
                              "installed_at": aiworkspace_core::value::format_utc_ms(installed_at), "app_doc_object_id": app_doc_object_id,
                              "pikg_digest": record.as_ref().map(|r| &r.pikg_digest), "security_level": record.as_ref().map(|r| r.security_level),
                              "risk_level": record.as_ref().map(|r| r.risk_level), "signer_did": record.as_ref().and_then(|r| r.signer_did.as_ref()),
-                             "approved_by": record.as_ref().map(|r| &r.approved_by), "source": record.as_ref().map(|r| &r.source),
+                             "approved_by": record.as_ref().map(|r| &r.approved_by), "acting_agent": record.as_ref().and_then(|r| r.acting_agent.as_ref()),
+                             "source": record.as_ref().map(|r| &r.source),
                              "controls": controls, "templates": templates }));
         }
         Ok(json!({ "ok": true, "packages": out }))
     }
 
-    /// `ext.uninstall`: the package leaves the library (Workspaces keep what they imported, D4).
-    pub fn uninstall(&self, owner: &str, pkg_id: &str) -> WsResult<Value> {
+    /// `ext.uninstall`: the package leaves the library (Workspaces keep what they imported, D4). `allow` sees the entry's
+    /// origin and record (rule 3) first and may refuse.
+    pub fn uninstall(&self, owner: &str, pkg_id: &str, allow: impl FnOnce(&str, Option<&PikgInstallRecord>) -> WsResult<()>) -> WsResult<Value> {
         self.seed(owner);
         let conn = self.conn.lock().map_err(|_| WsError::io("library lock poisoned"))?;
-        let version: Option<String> = conn.query_row("SELECT version FROM library_packages WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg_id], |r| r.get(0)).optional().map_err(db_err)?;
-        let Some(version) = version else { return Err(WsError::not_found(format!("{pkg_id} is not in your library"))) };
+        let entry: Option<(String, String, Option<String>)> = conn
+            .query_row("SELECT version, origin, record_json FROM library_packages WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .map_err(db_err)?;
+        let Some((version, origin, record)) = entry else { return Err(WsError::not_found(format!("{pkg_id} is not in your library"))) };
+        allow(&origin, record.and_then(|r| serde_json::from_str::<PikgInstallRecord>(&r).ok()).as_ref())?;
         self.unbind_package(&conn, owner, pkg_id, &version)?;
         conn.execute("DELETE FROM library_controls WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg_id]).map_err(db_err)?;
         conn.execute("DELETE FROM library_templates WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg_id]).map_err(db_err)?;

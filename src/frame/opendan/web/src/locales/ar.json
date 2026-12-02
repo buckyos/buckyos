@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "المرفوضة",
   "observeStatusBad": "سيئة",
   "observeStatusProduced": "المُنتجة",
-  "observeStatusRetryPending": "قيد المحاولة"
+  "observeStatusRetryPending": "قيد المحاولة",
+  "skPackageInstall": "تثبيت حزمة مهارات",
+  "skPackageInstallHint": "تُثبَّت حزمة المهارات (.pikg) عبر مثبِّت النظام: اخترها هناك من ملفاتك أو من هذا الجهاز، واطّلع على مستوى الأمان ومستوى المخاطر وما ستغيّره في هذا الوكيل، ثم أكّد. لا يثبّت الحزم إلا مسؤول Zone، وعلى وكلائه فقط.",
+  "skPackageChoose": "اختيار حزمة…",
+  "skPackageInstalled": "تم تثبيت {name} {version}",
+  "skPackageNoInstaller": "لا يمكن فتح مثبِّت النظام من هنا. افتح ملف .pikg في تطبيق الملفات، أو شغّل: buckyos skill install <file> --agent {agent}"
 }

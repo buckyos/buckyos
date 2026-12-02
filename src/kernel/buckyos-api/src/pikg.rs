@@ -3142,11 +3142,16 @@ mod tests {
         assert!(read("missing.txt").await.unwrap().is_none());
 
         assert!(crate::pikg_trust::aiws_has_html_controls(&reader).await);
-        let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::ZoneFile, "devtest")
+        let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::ZoneFile, "devtest", crate::PikgActorKind::Admin)
             .await
             .unwrap();
         assert_eq!(trust.security_level, crate::pikg_trust::PikgSecurityLevel::Unsigned);
         assert_eq!(trust.content_class, crate::pikg_trust::PikgContentClass::SandboxedCode);
+        assert_eq!(trust.risk_level, crate::pikg_trust::PikgRiskLevel::Medium);
+        let by_agent = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::ZoneFile, "devtest", crate::PikgActorKind::Agent)
+            .await
+            .unwrap();
+        assert_eq!((by_agent.risk_level, by_agent.counted_as_outside), (crate::pikg_trust::PikgRiskLevel::High, true));
         let no_html = build_dir_pikg(&dir, "no-html.pikg", AppType::Aiws, &aiws_dir_content(&dir.join("plain"), false)).await;
         let no_html = PikgReader::open(&no_html, None).await.unwrap();
         assert!(!crate::pikg_trust::aiws_has_html_controls(&no_html).await);
@@ -3358,7 +3363,7 @@ mod tests {
             let (builder, _) = PikgBuilder::new().app_doc(&app_doc).unwrap().add_package_meta_value(meta_value).unwrap();
             builder.add_payload_file("aiws", payload).unwrap().write_to(&path).await.unwrap();
             let reader = PikgReader::open(&path, None).await.unwrap();
-            let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::Message, "devtest").await.unwrap();
+            let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::Message, "devtest", crate::PikgActorKind::Admin).await.unwrap();
             assert_eq!(trust.content_class, expect);
             let risk = if html { crate::pikg_trust::PikgRiskLevel::High } else { crate::pikg_trust::PikgRiskLevel::Low };
             assert_eq!(trust.risk_level, risk);

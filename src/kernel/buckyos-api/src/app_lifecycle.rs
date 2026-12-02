@@ -468,6 +468,8 @@ pub const SHELF_META_APP_ID: &str = "app_id";
 pub const SHELF_META_SHOW_NAME: &str = "show_name";
 pub const SHELF_META_PIKG_DIGEST: &str = "pikg_digest";
 pub const SHELF_META_SIGNER: &str = "signer_did";
+/// The risk level assessed when it was published: what an Agent taking it off the shelf is measured by (rule A).
+pub const SHELF_META_RISK_LEVEL: &str = "risk_level";
 
 /// One package on the shelf (`apps.shelf.list`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -486,6 +488,8 @@ pub struct AppShelfEntry {
     pub pikg_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_did: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_level: Option<crate::pikg_trust::PikgRiskLevel>,
 }
 
 #[cfg(test)]

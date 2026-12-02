@@ -1397,6 +1397,9 @@ pub struct AppUpdateBatchTaskRequest {
     pub owner_user_id: String,
     pub idempotency_key: String,
     pub items: Vec<AppUpdateBatchRequestItem>,
+    /// Who approved the batch (rule A): the approval every upgrade it starts records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<crate::PikgApprover>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

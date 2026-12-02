@@ -325,9 +325,20 @@ export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, done
       <div className="space-y-5" data-testid="app-installer-skills-plan">
         <dl className="rounded-xl bg-[var(--cp-surface-2)] px-4">
           <Row label={t('appInstaller.skills.agent', 'Agent')}>{agentName}</Row>
-          <Row label={t('app22.version')}>{plan.version}</Row>
-          {plan.risk ? <Row label={t('appInstaller.trust.risk', 'Risk level')}><span className="inline-flex items-center gap-2"><Dot tone={plan.risk.level === 'low' ? 'ok' : plan.risk.level === 'medium' ? 'warn' : 'danger'} />{t(`appInstaller.riskLevel.${plan.risk.level}`, plan.risk.level)}</span></Row> : null}
+          <Row label={t('app22.version')}>{plan.landing?.installed && plan.landing.version_decision === 'upgrade' ? `${plan.landing.installed.version} → ` : ''}{plan.version}</Row>
+          {plan.pikg?.trust ? <Row label={t('appInstaller.trust.security', 'Security level')}>{t(`appInstaller.security.${plan.pikg.trust.security_level}`, plan.pikg.trust.security_level)}{plan.pikg.trust.signer ? ` · ${plan.pikg.trust.signer.signer_did}` : ''}</Row> : null}
+          {(() => {
+            const level = plan.pikg?.trust.risk_level ?? plan.risk?.level
+            return level ? <Row label={t('appInstaller.trust.risk', 'Risk level')}><span className="inline-flex items-center gap-2"><Dot tone={level === 'low' ? 'ok' : level === 'medium' ? 'warn' : 'danger'} />{t(`appInstaller.riskLevel.${level}`, level)}</span></Row> : null
+          })()}
         </dl>
+        {plan.blockers?.length ? (
+          <Notice tone="danger" testId="app-installer-skills-blocked" title={t('appInstaller.blocker.version_rejected', 'This version cannot replace the installed one')}>
+            {plan.landing?.version_rejection ? (plan.landing.version_rejection.code === 'downgrade'
+              ? `${plan.landing.version_rejection.installed} → ${plan.landing.version_rejection.offered}`
+              : plan.landing.version_rejection.version) : plan.blockers.join(', ')}
+          </Notice>
+        ) : null}
         <Section title={t('appInstaller.skills.skills', 'Skills')}>
           <ul className="space-y-1 text-sm">
             {plan.skills.map(skill => (
@@ -348,7 +359,7 @@ export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, done
         <CallError error={error} />
         <Footer>
           <Button disabled={busy !== null} onClick={() => setPlan(null)}>{t('common.back')}</Button>
-          <Button primary testId="app-installer-submit" disabled={busy !== null || !mayInstall} onClick={() => void install()}>
+          <Button primary testId="app-installer-submit" disabled={busy !== null || !mayInstall || !!plan.blockers?.length} onClick={() => void install()}>
             {t(busy === 'install' ? 'app22.submitting' : plan.skills.some(skill => skill.replaces) ? 'appInstaller.skills.replace' : 'appInstaller.skills.install', plan.skills.some(skill => skill.replaces) ? 'Replace and install' : 'Install skills')}
           </Button>
         </Footer>

@@ -8,7 +8,8 @@ use aiworkspace_core::{Code, WsError, WsResult};
 use aiworkspace_store::ext::{BuildInput, BuildOpts, IncomingFile, SourceFile};
 use aiworkspace_store::library::{has_html_controls, read_pikg, Package, CANVAS_CATEGORIES, MAX_PACKAGE_BYTES, MIGRATION_PARTS};
 use buckyos_api::pikg::PikgReader;
-use buckyos_api::pikg_trust::{assess, classify_signer, parse_pikg_version, PikgInstallRecord, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord};
+use buckyos_api::pikg_trust::{assess, classify_signer_resolving, parse_pikg_version, PikgInstallRecord, PikgRiskLevel, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord};
+use buckyos_api::PikgActorKind;
 use aiworkspace_store::service::require_may_own;
 use aiworkspace_store::{Caller, CallerClass};
 use serde_json::{json, Value};
@@ -109,6 +110,51 @@ fn is_cli(caller: &Caller) -> bool {
     matches!(caller.class, CallerClass::Account { restricted: false, .. }) && caller.app_id.as_deref() == Some(format!("app:buckycli@{}", caller.principal).as_str())
 }
 
+/// A refusal of rule A (PIKG round 2), with the reason every landing side uses: `[install:<reason>] …`.
+fn install_refused(reason: &str, detail: impl std::fmt::Display, data: Value) -> WsError {
+    let mut data = data;
+    data["install"] = json!(reason);
+    WsError::denied(format!("[install:{reason}] {detail}")).with_data(data)
+}
+
+/// Rule A for an Agent: a high-risk package (or an entry recorded without a risk level) is its owner's to confirm with
+/// their password.
+fn password_required(owner: &str, pkg_id: &str, what: &str, record: Option<&PikgInstallRecord>) -> WsError {
+    install_refused(
+        "password_required",
+        format!("{pkg_id} {what}: an Agent does not install or remove it for {owner}; ask {owner} to confirm with their password (the system installer dialog, or their own command line)"),
+        json!({ "owner": owner, "pkg_id": pkg_id, "risk_level": record.map(|r| r.risk_level), "security_level": record.map(|r| r.security_level) }),
+    )
+}
+
+/// Rule A for a package file installed by the caller into its own library (`mode: dev`): an administrator's command
+/// line (counts as confirmed with the password), or a read-write Agent of an administrator acting for its owner —
+/// `Some(agent DID)`, below `high` risk only (checked once the package is read). Anyone else goes through the system
+/// installer.
+async fn direct_installer(state: &Arc<AppState>, caller: &Caller) -> WsResult<Option<String>> {
+    if caller.is_agent() {
+        if caller.agent_read_only {
+            return Err(install_refused("session_not_allowed", "a read-only Agent installs no package: its owner, or another of the owner's Agents, installs it", json!({})));
+        }
+        let owner = library_of(caller)?;
+        if !state.auth.is_admin(owner).await {
+            return Err(install_refused("admin_required", format!("{owner} is not a Zone administrator: only an administrator, or an administrator's Agent, installs a package file"), json!({ "owner": owner })));
+        }
+        return Ok(Some(caller.principal.clone()));
+    }
+    if !is_cli(caller) {
+        return Err(install_refused(
+            "session_not_allowed",
+            "a package file is installed through the system installer, `buckyos aiws library install` by an administrator, or an administrator's Agent",
+            json!({}),
+        ));
+    }
+    if !state.auth.is_admin(&caller.principal).await {
+        return Err(install_refused("admin_required", "only a Zone administrator installs a package file", json!({})));
+    }
+    Ok(None)
+}
+
 /// `source` of an installer call (rule 3, I12): `{ kind, referrer?, curator?, note? }`.
 fn source_record(p: &Value, default: PikgSourceKind) -> WsResult<PikgSourceRecord> {
     match p.get("source") {
@@ -118,19 +164,23 @@ fn source_record(p: &Value, default: PikgSourceKind) -> WsResult<PikgSourceRecor
 }
 
 /// Read a package file through the system reader and assess it (rule 3, rule 6: one function for every landing side):
-/// the security level from the verified signer as `installer` knows it, the risk level from it, the content and the
-/// source.
-pub async fn read_and_assess(state: &Arc<AppState>, reader: &PikgReader, installer: &str, approved_by: &str, source: PikgSourceRecord, system: bool) -> WsResult<Package> {
+/// the security level from the verified signer as `installer` knows it (`classify_signer_resolving`, as the front
+/// door), the risk level from it, the content, the source and the actor who installs it (an Agent rates a package
+/// nobody here signed as coming from outside). Also says whether the risk counted it so.
+pub async fn read_and_assess(state: &Arc<AppState>, reader: &PikgReader, installer: &str, approved_by: &str, source: PikgSourceRecord, system: bool, actor: PikgActorKind) -> WsResult<(Package, bool)> {
     let mut pkg = read_pikg(reader, &state.svc.objects).await?;
     let inspection = reader.inspection();
-    let level = match (&inspection.signature, system) {
-        (_, true) => PikgSecurityLevel::System,
-        (None, false) => PikgSecurityLevel::Unsigned,
+    let (level, trusted_by) = match (&inspection.signature, system) {
+        (_, true) => (PikgSecurityLevel::System, None),
+        (None, false) => (PikgSecurityLevel::Unsigned, None),
         (Some(sig), false) => {
-            classify_signer(Some(sig), &state.auth.signer_directory(installer).await)
+            classify_signer_resolving(Some(sig), &inspection.app_doc.controller.to_string(), state.auth.signer_directory(installer).await).await
         }
     };
-    let trust = assess(&inspection.app_doc, has_html_controls(&pkg.manifest), level, inspection.signature.clone(), source.kind);
+    let trust = assess(&inspection.app_doc, has_html_controls(&pkg.manifest), level, inspection.signature.clone(), source.kind)
+        .with_trusted_by(trusted_by)
+        .for_actor(actor);
+    let counted_as_outside = trust.counted_as_outside;
     pkg.record = Some(PikgInstallRecord {
         app_id: pkg.pkg_id.clone(),
         version: pkg.version.clone(),
@@ -141,10 +191,11 @@ pub async fn read_and_assess(state: &Arc<AppState>, reader: &PikgReader, install
         signer_did: trust.signer.map(|s| s.signer_did),
         approved_by: approved_by.to_string(),
         approved_at: ((state.svc.clock)() / 1000).max(0) as u64,
+        acting_agent: None,
         source,
         dev_overwrite: false,
     });
-    Ok(pkg)
+    Ok((pkg, counted_as_outside))
 }
 
 /// Read the product's preinstalled packages (M14, `Limits::preinstalled_dir`, every `*.pikg` in it) for the library to
@@ -163,7 +214,9 @@ pub async fn load_preinstalled(state: &Arc<AppState>) {
     for path in paths {
         let read = async {
             let reader = PikgReader::open(&path, None).await.map_err(|e| WsError::new(Code::LibraryPackageInvalid, e.to_string()))?;
-            read_and_assess(state, &reader, "system", "system", PikgSourceRecord { kind: PikgSourceKind::System, ..Default::default() }, true).await
+            read_and_assess(state, &reader, "system", "system", PikgSourceRecord { kind: PikgSourceKind::System, ..Default::default() }, true, PikgActorKind::None)
+                .await
+                .map(|(pkg, _)| pkg)
         };
         match read.await {
             // one version of a package: the newest file wins
@@ -179,12 +232,14 @@ pub async fn load_preinstalled(state: &Arc<AppState>) {
     state.library.set_preinstalled(packages);
 }
 
-/// `ext.install { pikg: { obj_id } | { bucket_id, key }, mode?, owner?, approved_by?, source? }` — a package file into a
-/// library, which only a Zone administrator does (§3.7): `installer` is the App Installer's (control-panel, after the
-/// administrator confirmed in the installer dialog; any user's library, `approved_by` and `source` as it recorded
-/// them); `dev` (the default) is the command line's, an administrator's own library (XW6). Or `{ from: { workspace_id,
-/// entity_ids, templates? }, package }`: a Workspace's own controls and templates saved into its owner's library —
-/// no package install, anyone who may own one.
+/// `ext.install { pikg: { obj_id } | { bucket_id, key }, mode?, owner?, approved_by?, acting_agent?, source? }` — a
+/// package file into a library, under rule A (PIKG round 2): `installer` is the App Installer's (control-panel, which
+/// applied rule A; any user's library, `approved_by`, `acting_agent` and `source` as it recorded them); `dev` (the
+/// default) is the caller's own library: an administrator's command line (XW6), or a read-write Agent of an
+/// administrator for its owner — `approved_by` the owner, `acting_agent` the Agent — when the package is not `high`
+/// risk (`[install:password_required]` otherwise). `source` there is what the caller says of the file (default `cli`).
+/// Or `{ from: { workspace_id, entity_ids, templates? }, package }`: a Workspace's own controls and templates saved
+/// into its owner's library — no package install, anyone who may own one.
 pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &str) -> WsResult<Value> {
     if let Some(pikg) = p.get("pikg") {
         let installer = match p.get("mode").and_then(Value::as_str).unwrap_or("dev") {
@@ -193,19 +248,22 @@ pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &
             "dev" => false,
             m => return Err(WsError::invalid_op(format!("mode {m:?}: dev or installer"))),
         };
-        let (owner, approved_by, source) = if installer {
+        // an Agent's own install (`agent`) is held to rule A's risk bound below; the App Installer's `acting_agent` is
+        // only recorded (the control panel applied rule A)
+        let (owner, approved_by, source, acting_agent, agent) = if installer {
             let owner = s(p, "owner")?.to_string();
             let approved_by = p.get("approved_by").and_then(Value::as_str).filter(|a| !a.is_empty()).unwrap_or(&owner).to_string();
-            (owner, approved_by, source_record(p, PikgSourceKind::Upload)?)
+            let acting_agent = p.get("acting_agent").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_string);
+            (owner, approved_by, source_record(p, PikgSourceKind::Upload)?, acting_agent, false)
         } else {
-            if !is_cli(caller) {
-                return Err(WsError::denied("a package file is installed through the system installer (or `buckyos aiws library install` by an administrator)"));
-            }
-            if !state.auth.is_admin(&caller.principal).await {
-                return Err(WsError::denied("only a Zone administrator installs a package file"));
-            }
+            let agent = direct_installer(state, caller).await?;
             let owner = library_to_change(caller)?.to_string();
-            (owner.clone(), owner, PikgSourceRecord { kind: PikgSourceKind::Cli, ..Default::default() })
+            // where the file came from, as the caller says (a message or a link raises the risk of an unsigned one)
+            let source = source_record(p, PikgSourceKind::Cli)?;
+            if source.kind == PikgSourceKind::System {
+                return Err(WsError::invalid_op("source kind system is the product's preinstalled packages"));
+            }
+            (owner.clone(), owner, source, agent.clone(), agent.is_some())
         };
         // a package the caller bound into its own `exports` bucket (consumed once installed), or an object: the
         // Installer hands over the staged package it already verified, anyone else proves it may read it
@@ -232,7 +290,25 @@ pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &
         .await?;
         let id = ndn_lib::ObjId::new(&obj_id).map_err(|e| WsError::invalid_op(e.to_string()))?;
         let reader = PikgReader::open_named(state.svc.objects.named_store(), &id, None).await.map_err(|e| WsError::new(Code::LibraryPackageInvalid, e.to_string()))?;
-        let pkg = read_and_assess(state, &reader, &approved_by, &approved_by, source, false).await?;
+        // the risk is the one of the actor who acted: an Agent here, or the one the App Installer names
+        let actor = if agent || acting_agent.is_some() {
+            PikgActorKind::Agent
+        } else if installer {
+            PikgActorKind::Admin
+        } else {
+            PikgActorKind::Cli
+        };
+        let (mut pkg, outside) = read_and_assess(state, &reader, &approved_by, &approved_by, source, false, actor).await?;
+        if let Some(record) = pkg.record.as_mut() {
+            if agent && record.risk_level == PikgRiskLevel::High {
+                let mut what = format!("{} is high risk (security level {}, from {})", pkg.version, json!(record.security_level).as_str().unwrap_or(""), json!(record.source.kind).as_str().unwrap_or(""));
+                if outside {
+                    what.push_str("; nobody this Zone knows signed it, so a package an Agent installs counts as coming from outside (if you built it, sign it first: `buckyos pikg sign <pikg> --as-agent`, and install the signed file)");
+                }
+                return Err(password_required(&owner, &pkg.pkg_id, &what, Some(record)));
+            }
+            record.acting_agent = acting_agent;
+        }
         let st = state.clone();
         return blocking(move || {
             let result = st.library.install(&owner, pkg, (st.svc.clock)())?;
@@ -260,6 +336,27 @@ pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &
         let author = c.did().map(str::to_string).unwrap_or_else(|| c.principal.clone());
         let pkg = Package { pkg_id, version, title, author, manifest, files, record: None, app_doc_object_id: None };
         st.library.install(&owner, pkg, (st.svc.clock)())
+    })
+    .await
+}
+
+/// `ext.uninstall { pkg_id }`: the package leaves the caller's library (an Agent's: its owner's; not a read-only Agent).
+/// An Agent removes an entry of a package file only as rule A lets it install one: its owner is an administrator and
+/// the risk level recorded at install is not `high` (an entry without a record counts as `high`). A Workspace's own
+/// entries are no package install.
+pub async fn uninstall(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let owner = library_to_change(caller)?.to_string();
+    let pkg_id = s(p, "pkg_id")?.to_string();
+    let agent_of_admin = if caller.is_agent() { Some(state.auth.is_admin(&owner).await) } else { None };
+    let st = state.clone();
+    blocking(move || {
+        st.library.uninstall(&owner, &pkg_id, |origin, record| match agent_of_admin {
+            Some(_) if origin == "workspace" => Ok(()),
+            Some(false) => Err(install_refused("admin_required", format!("{owner} is not a Zone administrator: only an administrator, or an administrator's Agent, removes a package file"), json!({ "owner": owner }))),
+            Some(true) if record.is_some_and(|r| r.risk_level != PikgRiskLevel::High) => Ok(()),
+            Some(true) => Err(password_required(&owner, &pkg_id, if record.is_some() { "was installed as high risk" } else { "has no install record (counts as high risk)" }, record)),
+            None => Ok(()),
+        })
     })
     .await
 }
@@ -475,7 +572,6 @@ pub fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller)
             out["owner"] = json!(owner);
             Ok(out)
         }
-        "ext.uninstall" => state.library.uninstall(library_to_change(caller)?, s(p, "pkg_id")?),
         "ext.library_entry" => {
             let owner = match p.get("owner").and_then(Value::as_str) {
                 Some(o) if o != caller.owner_principal() && is_installer(caller) => o,

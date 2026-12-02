@@ -36,16 +36,25 @@
 
 ## 2. 下层：落地形式
 
-这个阶段“谁能装”全部是 Zone 管理员（owner 12-01 定，以后按需要放开）。普通用户需要一个包时由管理员替他装：App 的提交允许管理员指定 `owner_user_id`，aiws 的 `installer` 模式允许 control_panel 装进别人的库。非管理员打开一个 `.pikg`，对话框照常显示检查结果、安全等级和风险等级，停在“需要管理员安装”（`apps.inspect` 返回 `caller_is_admin: false` 和阻塞原因 `admin_required`）。确认时用 Desktop 的 sudo 密码框，后端在提交时校验 sudo。
+**谁能改装了什么（规则 A，owner 12-01 定只有管理员能装，12-02 补上“用户的 Agent 替用户做事”）。** 装、升级、回退、重新配置、卸载、上架和下架、扩展工具的导入和启用、Agent 模板的登记、删除和更新、aiws 包文件和 skill 包的安装与删除，都按同一条规则：
+
+- Zone 管理员在 Control Panel 会话里做，改动要 sudo（Desktop 的密码框，后端在提交时校验）；或者管理员自己的命令行（算 sudo）。
+- 管理员的**读写** Agent 替主人做，不要密码，前提是包的风险等级（§7，落地方用 `pikg_trust` 算）不是 `high`。`high` 的被拒（`[install:password_required] … ask <owner> to confirm …`），主人在安装对话框或命令行用密码装。手里没有包的动作（卸载、回退、重新配置、下架、删模板、停用扩展工具）按安装时记录的风险等级（`PikgInstallRecord.risk_level`）算，没有记录按 `high`；卸载时删除数据（`data_disposition: delete`）总要密码。Agent 的主人必须是管理员。
+- 只读 Agent 不能装（`[install:session_not_allowed]`），由主人或主人的另一个 Agent 替它装。
+- 其余一律拒绝：`[install:admin_required]`（不是管理员，或者是非管理员的 Agent）、`[install:session_not_allowed]`（App 会话、设备身份、受限会话、只读 Agent）。
+
+记录（规则 3）的 `approved_by` 是用户（Agent 做的就是它的主人），Agent 做的另记 `acting_agent`（它的 AgentId）。Agent 的会话分两种，都按主人和它的权限模式判断：Agent runtime 的 App 会话（`app:<agent_id>@<owner>`），和 Agent 自己的 DID 会话（control_panel 为这些包方法解析出主人，与 `owner.*` 一样）。实现在 control_panel `app_install_frontdoor.rs` 的 `require_package_actor`。
+
+普通用户需要一个包时由管理员替他装：App 的提交允许管理员指定 `owner_user_id`，aiws 的 `installer` 模式允许 control_panel 装进别人的库。非管理员打开一个 `.pikg`，对话框照常显示检查结果、安全等级和风险等级，停在“需要管理员安装”（`apps.inspect` 返回 `caller_is_admin: false` 和阻塞原因 `admin_required`）。`apps.inspect` 的 `actor { kind: admin | cli | agent | none, needs_password, owner_user_id, acting_agent? }` 告诉调用者谁会去装、能不能不输密码就继续：`admin` 在还不是 sudo 会话时 `needs_password: true`，`agent` 在包是 `high` 时 `needs_password: true` 并多一个阻塞原因 `password_required`。
 
 | 类型 | 子包键 | 子包形式 | payload 清单 | 作用域 | 落地方 | 谁能装 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `web` | `web` | `tar.gz` | 无 | 用户，每人一个 AppInstance | control_panel + Scheduler + node_daemon | 管理员 |
-| `dapp` | `script`、`amd64_docker_image`、`aarch64_docker_image` | `tar.gz` | 无 | 同上 | 同上 | 管理员 |
-| `agent` | `agent`，可带 `agent_skills` | `tar.gz` | Agent 包（`agent.toml`、提示词、`behaviors/`、三类 skill 等） | 用户的模板库 | control_panel 的 Agent 管理 | 管理员 |
+| `web` | `web` | `tar.gz` | 无 | 用户，每人一个 AppInstance | control_panel + Scheduler + node_daemon | 管理员或其读写 Agent（§2 规则 A） |
+| `dapp` | `script`、`amd64_docker_image`、`aarch64_docker_image` | `tar.gz` | 无 | 同上 | 同上 | 管理员或其读写 Agent（§2 规则 A） |
+| `agent` | `agent`，可带 `agent_skills` | `tar.gz` | Agent 包（`agent.toml`、提示词、`behaviors/`、三类 skill 等） | 用户的模板库 | control_panel 的 Agent 管理 | 管理员或其读写 Agent（§2 规则 A） |
 | `agent_skills` | `agent_skills` | `tar.gz` | `SKILL.md` 的 front matter | 单个 Agent | 这个 Agent 的服务（opendan） | 管理员，并且是这个 Agent 的 owner |
-| `aiws` | `aiws` | `tar.gz` 或 `dir` | `aiws-manifest.json`、`component.json`、模板快照 | 用户的库（Agent 用主人的库） | aiworkspace | 管理员 |
-| `ext_tools` | `ext_tools_<os>_<arch>`，每个平台一个 | `tar.gz` | `ext-manifest.json`（`buckyos.ext_tools/1`） | Zone，每个节点 | Repo + Scheduler + node_daemon | 管理员 |
+| `aiws` | `aiws` | `tar.gz` 或 `dir` | `aiws-manifest.json`、`component.json`、模板快照 | 用户的库（Agent 用主人的库） | aiworkspace | 管理员或其读写 Agent（§2 规则 A） |
+| `ext_tools` | `ext_tools_<os>_<arch>`，每个平台一个 | `tar.gz` | `ext-manifest.json`（`buckyos.ext_tools/1`） | Zone，每个节点 | Repo + Scheduler + node_daemon | 管理员或其读写 Agent（§2 规则 A） |
 
 `service` 不是包类型：它没有 `.pikg`，只保留在 AppDoc 的 `app_type` 取值里，表示系统内置服务的发布元数据。
 
@@ -61,18 +70,18 @@
 | `aiws` | `apps.inspect`（`landing.kind: aiws`） | `apps.submit`：先核对指纹，再转 aiworkspace 的 `ext.install`（`installer` 模式），装进所选用户的库（缺省是调用者） | 版本更高；库里每个用户每个包只留一个版本。工作区里已经引入的定义另由 `ext.upgrade` 逐个升 |
 | `ext_tools` | `apps.inspect`（`landing.kind: ext_tools`）；启用前 `ext_tools.plan` | `ext_tools.import { staging_handle }` 原样存进 Repo（staging handle 绑定那一份字节）；启用是第二步，`ext_tools.set_desired` | 管理员把期望版本改高，只在同一个 AppId 内选版本 |
 
-命令行入口：`buckyos app install <pikg>`（`web`、`dapp`、`agent`、`aiws`）、`buckyos skill install <pikg> --agent <agent_id>`、`buckyos ext-tools import <pikg>` 然后 `enable`。`buckyos aiws library install <pikg>` 直接调 aiworkspace 的 `ext.install`（`dev` 模式），只留给命令行（aiworkspace 只认 CLI 的会话），同样要求管理员；Agent 不能再装包文件，它把自己工作区的控件和模板存进库用 `aiws ext-export --install` / `template export --install`，不经过包。
+命令行入口：`web`、`dapp` 第一次安装是 `buckyos app fetch <pikg> --plan <file>` 再 `app install <pikg> --plan <file>`，已经装了的再 `app install <pikg>`（不带 `--plan`）就是升级；`agent`、`aiws` 是 `buckyos app install <pikg>`，装进库，不要计划文件；`buckyos skill install <pikg> --agent <agent_id>`；`buckyos ext-tools import <pikg>` 然后 `enable`。`app install` 遇到 `ext_tools`、`agent_skills` 包时拒绝（`EXT_TOOLS_NOT_AN_APP`、`SKILLS_NOT_AN_APP`），并指出该用的命令。`buckyos aiws library install <pikg>` 直接调 aiworkspace 的 `ext.install`（`dev` 模式），装进调用者自己的库：管理员的命令行，或者管理员的读写 Agent 替主人装进主人的库（§2 规则 A：不是 `high` 的不要密码，`high` 的返回 `[install:password_required]`）；aiworkspace 自己判断调用者是不是管理员和 Agent 的权限模式。Agent 把自己工作区的控件和模板存进库用 `aiws ext-export --install` / `template export --install`，不经过包，不受这条规则限制。
 
 App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`app rollback <app>`（`apps.rollback`，先出计划再确认）、`app reconfigure <app> --input '{"install_params":…}'`（`apps.reconfigure`，同一个 AppDoc、新的安装参数）。
 
 **aiws 的补充。**
 
-- 预装：`$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/*.pikg` 在 aiworkspace 第一次打开某个用户的库时装进去，安全等级记为 `system`，版本按规则 4 比较；用户删掉的预装包不会再回来，直到出了更新的版本（`library_seeded` 表）。画报包 `paper` 就是这样到每个用户手里的，Agent 不再自己装。
+- 预装：`$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/*.pikg` 在 aiworkspace 第一次打开某个用户的库时装进去，安全等级记为 `system`，版本按规则 4 比较；用户删掉的预装包不会再回来，直到出了更新的版本（`library_seeded` 表）。画报包 `paper` 就是这样到每个用户手里的，不需要谁去装。
 - Desktop 自带的四个工作区模板是客户端代码，不是库里的模板，在“按模板新建”里单独一组。
 - 控件升级用的迁移规则可以随包走：清单里控件条目的 `migrations: [{from, to, …}]`；`ext.upgrade` 缺省用包里 `from` 等于工作区所持版本的那一条。
 - `dir` 形式的子包里单个文件超过 32 MiB 时拒绝安装：aiworkspace 的存储只收单 chunk 的文件。
 
-**ext_tools 的补充。** 目录按（清单 `id`，AppId）分组；同一个 `id` 有两个发布者时标成冲突，导入要显式确认，启用另一个发布者的包要显式替换。期望状态仍按 `id` 记（一个节点的 tools 目录每个 `id` 只能有一个包），AppId 是记录里的字段。随系统发布带来的种子在目录和状态里标成 `seed`；种子比已装的版本新时设置页提示升级，管理员确认后各节点从自己的种子安装，从不自动换。
+**ext_tools 的补充。** 目录按（清单 `id`，AppId）分组；同一个 `id` 有两个发布者时标成冲突，导入要显式确认，启用另一个发布者的包要显式替换。期望状态仍按 `id` 记（一个节点的 tools 目录每个 `id` 只能有一个包），AppId 是记录里的字段。随系统发布带来的种子在目录和状态里标成 `seed`；种子比已装的版本新时设置页提示升级，管理员确认后各节点从自己的种子安装，从不自动换。Repo 里的包：本机 named store 没有这份内容的节点先请 repo-service `serve` 给自己（它在 nfs-server 里把这个包的对象授权给该节点，[Repo v2](<../repo_service/Repo v2.md>) §3.4），再从 nfs-server 逐块把整个 `.pikg` 拷进本机 named store，然后照常安装。
 
 ## 3. 包身份与版本
 
@@ -84,7 +93,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 
 每个落地方都满足，RPC 可以不同名。共用的代码在 `buckyos-api` 的 [`pikg_trust.rs`](../../src/kernel/buckyos-api/src/pikg_trust.rs)。
 
-1. **检查不改状态。** 返回同一种摘要：包身份、版本、类型、落到哪里、会替换什么、风险项、阻塞原因，以及一个覆盖内容身份、目标和参数的指纹。前门的 `apps.inspect` 对每种类型都返回 `trust`（§7）、`landing`（`kind`、已装的 `version` 和 `app_doc_object_id`、版本规则的结论）、`high_risk_params`、`standards`（§9）、`caller_is_admin`、`size`（§5）。
+1. **检查不改状态。** 返回同一种摘要：包身份、版本、类型、落到哪里、会替换什么、风险项、阻塞原因，以及一个覆盖内容身份、目标和参数的指纹。前门的 `apps.inspect` 对每种类型都返回 `trust`（§7）、`landing`（`kind`、已装的 `installed { version, app_doc_object_id }`、版本规则的结论 `version_decision` 或 `version_rejection`）、`high_risk_params`、`standards`（§9）、`caller_is_admin`、`actor`（§2）、`size`（§5）、`blockers`（`admin_required`、`password_required`、`size_exceeded`、`version_rejected`、`package_check_failed`）；`aiws` 和 `ext_tools` 另有 `contents`（控件和模板的清单，或 `ext-manifest.json`），Agent 模板另有 `package_check`（Agent Loader 对 `agent.toml` 和 behaviors 的检查：`ok`、`skipped`、`problems`）。结构在 `buckyos-api` 的 `PikgInspectSummary`。
 2. **提交绑定检查。** 提交时带上检查返回的指纹，服务端重算，不一致就拒绝。类型分流在核对指纹之后。
 3. **记录同样的最小字段**（`PikgInstallRecord`）：`app_id`、`version`、`app_doc_object_id`、`pikg_digest`、`security_level`、`risk_level`、`signer_did`、确认人 `approved_by`、时间 `approved_at`、来源 `source`（`kind`，以及有就填的 `referrer` 谁转给我的、`curator` 从哪个收录源来的、`note` 来源说明），本地开发覆盖时 `dev_overwrite`。落地方可以内嵌这个结构，也可以存同样的字段。
 4. **版本规则一致**（`decide_version`）：
@@ -95,7 +104,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
    - 版本更低：拒绝（`downgrade`）。唯一的例外是显式“回到上一个版本”（`rollback_to_previous`）。
    - 不同 AppId 撞了同一个短名（skill 名、ext_tools 的 `id`、命令名）：必须显式确认替换，不能静默覆盖。
 5. **每种类型都能卸载**，删什么、留什么见 §10。
-6. **安全等级和风险等级如实标注**（§7）：每个落地方用同一个函数（`assess`）算出这两个等级，在确认页显示，写进记录。显示的是验过签的签名人，不是包里自称的发布者。等级不用来拦截安装：能不能装只看是不是管理员。
+6. **安全等级和风险等级如实标注**（§7）：每个落地方用同一个函数（`assess`）算出这两个等级，在确认页显示，写进记录。显示的是验过签的签名人，不是包里自称的发布者。等级只在一处决定能不能装：Agent 替主人装时，`high` 要主人的密码（§2 规则 A）；管理员自己装不看等级。
 
 ## 5. 大小上限
 
@@ -137,13 +146,23 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 | 等级 | 值 | 条件 |
 | --- | --- | --- |
 | 系统 | `system` | 随系统带来的包、预装的包。不走这张表 |
-| 可信签名 | `trusted` | `APPDOC.jwt` 验签通过，签名人（DID 或公钥）在可信名录里：系统内置的发布者，或者签名人是 AppDoc 的 `controller` 并且这个 DID 有权威的解析证据 |
+| 可信签名 | `trusted` | `APPDOC.jwt` 验签通过，并且：签名人的 DID 在本 Zone 的发布者信任表里、签名用的公钥是这一条的公钥之一、`pikg` 领域的信用大于 0；或者签名人是 AppDoc 的 `controller`，这个 DID 有权威的解析证据，解析出的公钥就是签名用的公钥 |
 | 自签 | `self_signed` | 验签通过，签名人是本 Zone 的用户，DID 和公钥都对得上 |
 | 朋友的签名 | `friend` | 验签通过，签名人在安装者的联系人里；联系人记了公钥时公钥也要相同 |
 | 不认识的签名 | `stranger` | 验签通过，以上都不是 |
 | 无签名（开发） | `unsigned` | 包里没有 `APPDOC.jwt` |
 
-按上表从上到下判断，取第一个成立的（`classify_signer`，名录是 `SignerDirectory`，每次安装由落地方按安装者加载）。签名验不过的包直接拒绝，不算一档。发布到 BNS 的命令还没有，所以“可信签名”现在只有系统内置的发布者够得着；第三方的包最高是“自签”或“朋友的签名”。
+按上表从上到下判断，取第一个成立的（`classify_signer`，名录是 `SignerDirectory`，每次安装由落地方按安装者加载；连同解析证据的完整判断是 `classify_signer_resolving`）。签名验不过的包直接拒绝，不算一档。
+
+**可信的发布者从哪里来。** 是系统设置，用 config_feed 的发布者信任表（[config_feed §2](../arch/config_feed.md#2-信用表)），不另设名录：
+
+- 生效的表 = 随二进制的默认发布者（[`official-publishers.json`](../../src/kernel/config_feed/official-publishers.json)：`did:web:buckyos.org`、`did:bns:buckyos`，都是 `{"*": 100}`），再用 system-config 的 `system/publisher_trust` 按 `did` 整条替换。节点本地的测试文件 `etc/config_feed/local.json` 不用于软件包。
+- 领域是 `pikg`：取 `trust["pikg"]`，没有就取 `trust["*"]`。大于 0 才可信；等于 0 不可信；小于 0 是明确不信任：签名照样验，等级按“不在表里”算（仍可能是自签、朋友的签名或不认识的签名），也不再走解析证据这一条。
+- 公钥按 DID 加公钥比：`APPDOC.jwt` 头里的 `kid` 是签名人的 DID，`jwk.x` 必须是表里这个 DID 某把公钥的 `x`。表里的 `kid` 只用来显示。
+- `system/publisher_trust` 读不到（权限、超时、内容不合法）时表按空算，不退回默认值，管理员的“不信任”不会因此失效。key 不存在时就是默认值。每次判断都重新读，改动对下一次检查和安装生效；已经写进记录的等级不回头改。
+- 为什么可信写在 `PikgTrust.trusted_by` 里：`{"via": "publisher_table", "publisher", "kid", "origin": "default" | "system", "trust", "domain": "pikg" | "*"}`，或者 `{"via": "resolution", "publisher"}`（从标识安装、App DID 有锚定证据时也是这一种，`publisher` 是 App DID）。安装对话框在“可信的依据”一行显示。
+
+**管理员怎样添加可信的发布者。** Desktop：设置 › 网络与安全 › 配置订阅 › 发布者 › 添加，填 DID、`kid` 和 Ed25519 公钥（JWK；`config-feed keygen` 打印的整条可以直接粘贴），领域写 `pikg`、信用大于 0（最高 899）。也可以调 control_panel 的 `config_feed.publishers.set`（管理员，Control Panel 会话）写整份 `system/publisher_trust`（[config_feed §12](../arch/config_feed.md#12-管理)）。只想信任它签的软件包、不采用它发布的配置，就只写 `pikg`，不写 `*`。不再信任某个发布者的软件包：给它 `pikg: -1`；页面上的“停止信任”写的是 `*: -1`，配置订阅和软件包一起停。表里有 DID 却没有签名用的那把公钥时不可信。
 
 安全等级决定安装策略（`install_policy_for`）：`trusted` 走 `NORMAL`，`system` 走 `SYSTEM_INTERNAL`，其余走 `LOCAL_DEVELOPER`。调用者传的策略只在命令行调试时保留。
 
@@ -180,9 +199,9 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 收录和付费的模型在 Repo 服务里（[Repo v2](<../repo_service/Repo v2.md>)）。容器和 AppDoc 都不为它们改，因为两样东西都放在包的外面：
 
 - **收录**：收录人另外签发收录证明（`InclusionProof`），指向内容的对象 ID；分享、下载、安装三种动作用 `ActionObject` 表达，`base_on` 串成传播链，以后沿链分配利益。
-  - 包可以随带证明：`objects/` 附加对象（[format.md §1.2](format.md#12-objects-附加对象)）。朋友转发一个从某个收录源拿到的包时，证明跟着包走。这一版安装器保留它们，不处理。
-  - 安装记录的来源（规则 3 的 `source`：`referrer`、`curator`、`note`）这一版就记。
-  - 以后（L1）：安装时把包里带的或来源参数里给的证明落进 Repo；内容进 named store 以后写下载动作；Activate 成功以后写安装动作，安装记录的 `proof_id` 填这条安装动作的 ID。非 App 类的落地方同样在落地成功后写一条安装动作。
+  - 包可以随带证明：`objects/` 附加对象（[format.md §1.2](format.md#12-objects-附加对象)）。朋友转发一个从某个收录源拿到的包时，证明跟着包走。
+  - 安装记录的来源（规则 3 的 `source`：`referrer`、`curator`、`note`）都记下来。
+  - 经前门安装的 App、Agent 模板、aiws 包，落地成功以后在本 Zone 的 Repo 里留下传播链（`buckyos_api::record_repo_action`、`record_install_action`，Repo 的 `add_proof`）：包里带的收录证明和 `shared` 分享动作存进去；来源里有 `referrer` 时写一条他的 `shared` 动作；App 的包进了 named store 写 `download` 动作；最后写 `installed` 动作，`base_on` 把它们串起来。App 的安装记录的 `proof_id`、模板和 aiws 包提交结果里的 `proof_id` 是这条 `installed` 动作的 ID。Repo 不可用时只记日志，安装照常完成。skill 包和扩展工具包这一版不写这条链。
   - AppDoc 从 `BaseContentObject` 继承的 `directory`（值类型 `Curator`）和 `references`（值类型 `Reference`）是保留字段：值类型现在是空结构，没有代码读写，不要填。收录关系不写进 AppDoc。
 - **付费**：价格和访问策略（`access_policy`：`free` 或 `paid`，`price`）在发布内容的 Repo meta 里，和 owner、author、内容名并列，不在 AppDoc 里：价格会变，而同一个版本的内容身份不应该变。收据是独立的对象，按内容名，同名内容升级不用重新买；离线转交一个付费的包时，收据可以作为 `objects/` 附加对象随包走。
   - 这一版只留位置：没有购买环节，不验收据，不结算。
@@ -197,7 +216,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 | `garden` 秘密花园 | `web` | [garden-template/README.md](../../src/tools/buckyos-agent/garden-template/README.md) 的“约定”、[Personal Site Protocol](<../opendan/protocol/Personal Site Protocol.md>) §6 | AppDoc 的 `categories` 含 `garden`，写成 `["web", "garden"]` | `web/garden.json`：子包 `web` 的根上有 `garden.json`，它的 `schema` 是 `buckyos.garden/1` |
 | `paper` 画报模板 | `aiws` 的模板 | [画报模板标准](../../src/frame/aiworkspace/schemas/paper-template.md) | 清单里模板条目的 `category` 是 `paper` | 模板条目的 `meta.kind` 是 `reading`；`meta.mode` 是 `issue` 或 `living`；`meta.roles` 有这个 mode 的必需角色：`issue` 要 `hd`、`lead`、`s1-title`、`s1-i1`、`analysis`，`living` 要 `hd`、`latest`、`u1-title`、`u1-i1` |
 
-检测器的结果在 `apps.inspect` 的 `standards: [{ standard, declared, missing }]` 里：
+检测器的结果在 `apps.inspect` 的 `standards: [{ standard, declared, missing, subject? }]` 里（`subject` 是画报模板的 id；一个包里有几个模板时各一项）：
 
 - 包声明了一个标准，就有一项 `declared: true`，`missing` 列出缺的东西（如 `web/garden.json`、`meta.roles.lead`）。
 - 包没有声明、却带着标准的必需东西（一个 `web` 包有 `garden.json`，一个模板的 `meta.kind` 是 `reading`），也有一项，`declared: false`：对话框提示它没有声明，按标准认它的地方认不出它。
@@ -228,21 +247,21 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 
 | 类型 | 记录在哪里 | 卸载 | 删 | 留 |
 | --- | --- | --- | --- | --- |
-| `web`、`dapp` | `users/{owner}/apps/{app_id}/spec`、`install`；`system/app_registry`；包绑在 `zone/control-panel/_/packages` | `apps.uninstall`，数据 `retain` 或 `delete`（`buckyos app uninstall --data`）；还被 Agent 绑定的 runtime 拒绝卸载 | 停掉实例，解绑包。`delete` 时按 data_policy 删 `app_data`、`temp`、`cache` 桶，以及默认数据目录和实例卷；删除在应用所在的节点上执行，路径按 `BUCKYOS_ROOT` 算。节点清理不再使用的镜像和包 | spec（标成 Deleted）、安装记录、主机名分配，重装时复用；`documents`、`collected` 桶转成孤儿，`retain` 时 `app_data` 也转成孤儿。重装时可用性按应用的声明重新初始化。花园 App 另见 §9.1 |
-| `agent` 模板 | `users/{owner}/agent_templates/{app_id}`，包绑在 `zone/control-panel/_/agent_templates`；内置模板在 `system/install_settings.agent_templates` | 删除模板（CLI 和 Add Agent 向导的模板列表） | 模板登记 | 仍被 Agent 使用时拒绝。已经创建的 Agent 和它们的 runtime 不受影响 |
-| `agent_skills` | 这个 Agent 的 AgentRoot：`cmd_skills/`、`plan_skills/`、`goal_skills/` 下的文件，`.meta/skills.json` 里每个包一条 | `skills.remove` | 这个包带来的 skill 目录、记录、禁用状态，移出 UI 集合；被它替换的内置 skill 当场从 Agent 包恢复，钉住模板版本时也恢复 | 模板带来的和 Agent 自己写的 skill 不能这样删，只能禁用 |
+| `web`、`dapp` | `users/{owner}/apps/{app_id}/spec`、`install_record`（`InstallRecord`，规则 3 的字段在它的 `pikg` 里，上一个版本在 `previous`）；`system/app_registry`；包绑在 `zone/control-panel/_/packages` 和 `package_objects`，保留当前和上一个版本，安装用的 `.pikg` 绑在 `packages` 的 `installed_pikg/<owner>/<app_id>/<digest>.pikg` | `apps.uninstall`，数据 `retain` 或 `delete`（`buckyos app uninstall --data`）；还被 Agent 绑定的 runtime 拒绝卸载 | 停掉实例，解绑包。`delete` 时按 data_policy 删 `app_data`、`temp`、`cache` 桶，以及默认数据目录和实例卷；删除在应用所在的节点上执行，路径按 `BUCKYOS_ROOT` 算。节点清理不再使用的镜像和包 | spec（标成 Deleted）、安装记录、主机名分配，重装时复用；`documents`、`collected` 桶转成孤儿，`retain` 时 `app_data` 也转成孤儿。重装时可用性按应用的声明重新初始化。花园 App 另见 §9.1 |
+| `agent` 模板 | `users/{owner}/agent_templates/{app_id}`，包绑在 `zone/control-panel/_/agent_templates`；内置模板在 `system/install_settings.agent_templates` | 删除模板：`agent.template.delete`（规则 A：管理员，Desktop 上要 sudo；管理员的读写 Agent 按模板记录的风险等级）；`buckyos agent template-delete <template_id>`，Desktop 的 Add Agent 向导和 Users & Agents 的 Agent 模板页 | 模板登记 | 仍被 Agent 使用时拒绝。已经创建的 Agent 和它们的 runtime 不受影响 |
+| `agent_skills` | 这个 Agent 的 AgentRoot：`cmd_skills/`、`plan_skills/`、`goal_skills/` 下的文件，`.meta/skills.json` 里每个包一条 | `skills.remove { app_id }` 删一个包带来的全部 skill（`buckyos skill uninstall <app_id>`），`skills.remove { kind, name }` 删一个（`skill remove`） | 这个包带来的 skill 目录、记录、禁用状态，移出 UI 集合；被它替换的内置 skill 当场从 Agent 包恢复，钉住模板版本时也恢复 | 模板带来的和 Agent 自己写的 skill 不能这样删，只能禁用 |
 | `aiws` | 用户的库：`library.sqlite` 里的包记录，桶 `user/aiworkspace/<owner>/library`（key `<pkg_id>/<version>/<path>`） | `ext.uninstall` | 库里这个包的控件和模板 | 已经引入工作区的定义和实例、按模板建出来的工作区和画布：它们有自己的副本 |
 | `ext_tools` | Repo 里的包；期望状态 `system/ext_tools/desired/<id>`；节点状态 `nodes/<node>/ext_tools/<id>`；节点上 `$BUCKYOS_ROOT/tools/installs/<id>.json` | 停用：`ext_tools.set_desired`（`buckyos ext-tools disable`）；还有启用的包依赖它时拒绝 | 节点上的启动器、指针、全部版本目录，以及不再被任何包声明的在线项 | Repo 里的包；期望记录标成停用 |
 
 skill 的 `references/`、plan skill、goal skill 不冻结进会话，只有点名的 work skill 的 `SKILL.md` 正文会冻结：升级或卸载 skill 包会影响进行中的会话。是否冻结另议。
 
-**上架和下架（自己的）。** 所有类型都可以把自己做的包存进本 Zone 的 Repo，来源记为 `local`，记下上架的人；已经装上的不受上架和下架影响。只有管理员能做。
+**上架和下架（自己的）。** 所有类型都可以把自己做的包存进本 Zone 的 Repo，来源记为 `local`，记下上架的人（Agent 上架的记它的主人）；已经装上的不受上架和下架影响。按 §2 规则 A：管理员，或者管理员的读写 Agent（上架按包的风险等级；上架时的风险等级记在条目的 `risk_level`，下架按它，没有按 `high`）。
 
 | 动作 | RPC | 命令行 |
 | --- | --- | --- |
 | 上架 | `apps.shelf.publish { staging_handle }`（包先进 staging，再 `repo.store`） | `buckyos app publish <pikg>` |
-| 列出 | `apps.shelf.list { mine? }` | `buckyos app published` |
-| 下架 | `apps.shelf.unpublish`（Repo 的 `unpin`） | `buckyos app unpublish` |
+| 列出 | `apps.shelf.list { mine? }`（缺省只列自己的） | `buckyos app published [--all]` |
+| 下架 | `apps.shelf.unpublish { content_id } \| { app_id, version }`（Repo 的 `unpin`） | `buckyos app unpublish <content_id \| app_id@version>` |
 
 Desktop 的入口是 App Service 里“我上架的包”一页。站在收录者角度的上架（把别人的包放上来给 Zone 里的人装）、让别的 Zone 取到包、发布到 BNS，这一版都没有。
 

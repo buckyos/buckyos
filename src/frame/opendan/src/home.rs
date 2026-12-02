@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use buckyos_api::{AgentId, AgentProfile};
+use buckyos_api::{AgentId, AgentProfile, PikgActorKind};
 use libopendan::protocol::*;
 use libopendan::state::AgentStateClient;
 use libopendan::{fsutil, OpenDanError, SessionDir};
@@ -21,16 +21,37 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::records::{self, AgentRecords};
-use crate::skill_packages::{PikgRef, ZonePikgs};
+use crate::skill_packages::{agent_may, recorded_risk, ActingAgent, PikgFetcher, PikgRef, ZonePikgs};
 use buckyos_api::pikg_trust::PikgSourceRecord;
 use libopendan::skills::SkillPackage;
 
-/// Who calls a skill install: `who` as the service names callers, the Zone user behind it, and whether that user is a
-/// Zone administrator (asked only when the call names a skill PIKG).
+/// Who installs or removes skills: `who` as the service names callers, the Zone user behind it (the owner, or root),
+/// whether that user is a Zone administrator (asked only when the call names a skill PIKG or an Agent calls), and the
+/// owner's Agent when one calls for the owner (rule A).
 pub struct SkillCaller<'a> {
     pub who: &'a str,
     pub user: Option<&'a str>,
     pub admin: bool,
+    pub agent: Option<ActingAgent>,
+}
+
+impl SkillCaller<'_> {
+    fn owner(&self) -> &str {
+        self.user.unwrap_or(self.who)
+    }
+
+    /// Rule A when an Agent calls; the owner (or an App of theirs) is not asked here.
+    fn agent_may(&self, risk: Option<buckyos_api::pikg_trust::PikgRiskLevel>, what: &str) -> Result<(), crate::skill_packages::Refusal> {
+        match &self.agent {
+            Some(agent) => agent_may(agent, self.owner(), self.admin, risk, what),
+            None => Ok(()),
+        }
+    }
+
+    /// Who the skills' audit names: the Agent that did it, else the caller.
+    fn by(&self) -> &str {
+        self.agent.as_ref().map(|a| a.did.as_str()).unwrap_or(self.who)
+    }
 }
 
 const MAX_NAME_CHARS: usize = 64;
@@ -67,6 +88,8 @@ struct UsageCache {
 
 pub struct Home {
     records: Arc<dyn AgentRecords>,
+    /// Where a staged skill PIKG is read from (the Zone's named store).
+    pikgs: Arc<dyn PikgFetcher>,
     /// `None` outside a zone, like `desktop_url` (the zone desktop, where
     /// MessageHub is): there is no message system to link to.
     owner_did: Option<String>,
@@ -91,10 +114,17 @@ impl Home {
     pub fn new(records: Arc<dyn AgentRecords>, owner_did: Option<String>, desktop_url: Option<String>) -> Self {
         Self {
             records,
+            pikgs: Arc::new(ZonePikgs),
             owner_did,
             desktop_url,
             usage: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    fn with_pikgs(mut self, pikgs: Arc<dyn PikgFetcher>) -> Self {
+        self.pikgs = pikgs;
+        self
     }
 
     /// The profile card.
@@ -429,15 +459,16 @@ impl Home {
         if let Some(pikg) = PikgRef::of(params)? {
             if !caller.admin {
                 return Err(OpenDanError::Forbidden(format!(
-                    "admin_required: {} is not a Zone administrator; only an administrator installs a skill package, on an Agent of their own (a draft of the Agent's own is the owner's)",
-                    caller.user.unwrap_or(caller.who)
+                    "[install:admin_required] {} is not a Zone administrator; only an administrator, or their Agent, installs a skill package on an Agent of theirs (a draft of the Agent's own is the owner's)",
+                    caller.owner()
                 )));
             }
             let source: PikgSourceRecord = match params.get("source") {
                 None | Some(Value::Null) => PikgSourceRecord::default(),
                 Some(v) => serde_json::from_value(v.clone()).map_err(|e| OpenDanError::InvalidArgument(format!("param `source`: {e}")))?,
             };
-            let package = crate::skill_packages::read(&ZonePikgs, &pikg, source, caller.user).await?;
+            let actor = if caller.agent.is_some() { PikgActorKind::Agent } else { PikgActorKind::Admin };
+            let package = crate::skill_packages::read(self.pikgs.as_ref(), &pikg, source, caller.user, actor).await?;
             return Ok((package, None));
         }
         let package = serde_json::from_value(params.get("package").cloned().unwrap_or(Value::Null))
@@ -470,11 +501,17 @@ impl Home {
     /// `skills.install_plan`: what installing a package (a staged skill PIKG, a draft, or one sent whole) would do,
     /// what a reader should know before saying yes, the version rule's answer and the package's levels, and what its
     /// manuals rely on against a runtime (`runtime_id`, else the Agent's default runtime in effect). Nothing is
-    /// written. A skill PIKG is read for a Zone administrator only.
+    /// written. A skill PIKG is read for a Zone administrator (or their Agent) only. Asked by an Agent, what keeps it
+    /// from installing the package itself is a blocker (rule A: `password_required`, `session_not_allowed`,
+    /// `admin_required`): the owner installs it.
     pub async fn skills_install_plan(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
         let (package, draft) = self.skill_package(agent, params, caller).await?;
         let runtime_id = text_param(params, "runtime_id")?.filter(|id| !id.is_empty());
-        let plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
+        let mut plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
+        if let Err(refusal) = caller.agent_may(package.pikg.as_ref().map(|f| f.trust.risk_level), &format!("installing {} {}", plan.identity, plan.version)) {
+            let refusal = crate::skill_packages::with_signing_hint(refusal, package.pikg.as_ref().map(|f| &f.trust));
+            plan.blockers.push(refusal.blocker(&plan.identity));
+        }
         let against = match runtime_id {
             Some(id) => id,
             None => records::settings(self.records.as_ref())
@@ -497,11 +534,14 @@ impl Home {
         Ok(out)
     }
 
-    /// `skills.install` (owner; a skill PIKG also a Zone administrator): install what the owner saw the plan of.
-    /// Installing is copying the package's text files onto the AgentRoot; new sessions take the skills from then on. A
-    /// draft is gone once it is installed.
+    /// `skills.install` (the owner; a skill PIKG also a Zone administrator, or a read-write Agent of theirs when its
+    /// risk level is not high — rule A): install what the plan said. Installing is copying the package's text files
+    /// onto the AgentRoot; new sessions take the skills from then on. A draft is gone once it is installed.
     pub async fn skills_install(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
         let (package, draft) = self.skill_package(agent, params, caller).await?;
+        caller
+            .agent_may(package.pikg.as_ref().map(|f| f.trust.risk_level), &format!("installing {} {}", package.identity(), package.version))
+            .map_err(|r| crate::skill_packages::with_signing_hint(r, package.pikg.as_ref().map(|f| &f.trust)).error())?;
         let root = skills_root(agent)?;
         let plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
         let given = text_param(params, "plan_digest")?.unwrap_or_default();
@@ -512,14 +552,20 @@ impl Home {
             )));
         }
         let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
-        let accepted = libopendan::skills::Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone() };
-        let report = libopendan::skills::install(&root, &package, replace, caller.who, Some(&accepted))?;
+        let accepted = libopendan::skills::Accepted {
+            level: plan.risk.level.clone(),
+            plan_digest: plan.plan_digest.clone(),
+            acting_agent: caller.agent.as_ref().map(|a| a.did.clone()),
+        };
+        // The record names the person who confirmed (rule 3), not the App session they used, and the Agent that acted
+        // for them.
+        let report = libopendan::skills::install(&root, &package, replace, caller.owner(), Some(&accepted))?;
         log::info!(
             "skills: {} {} ({}) installed by {}, risk {}: {}{}",
             report.identity,
             report.version,
             report.digest,
-            caller.who,
+            caller.by(),
             plan.risk.level,
             report.skills.iter().map(|s| format!("{}:{}", s.kind.as_str(), s.name)).collect::<Vec<_>>().join(", "),
             if report.removed.is_empty() { String::new() } else { format!("; removed {}", report.removed.join(", ")) }
@@ -536,18 +582,31 @@ impl Home {
         Ok(out)
     }
 
-    /// `skills.remove` (owner): one installed skill (`kind`, `name`), or every skill a package installed (`app_id`: the
-    /// AppId of a skill PIKG; for a directory or a draft, its package name). An agent package's skill a removed one had
-    /// taken the place of comes back.
-    pub async fn skills_remove(&self, agent: &dyn AgentStateClient, params: &Value, who: &str) -> Result<Value, OpenDanError> {
+    /// `skills.remove` (the owner; a read-write Agent of a Zone administrator when what it removes came from a skill
+    /// PIKG whose recorded risk level is not high — rule A): one installed skill (`kind`, `name`), or every skill a
+    /// package installed (`app_id`: the AppId of a skill PIKG; for a directory or a draft, its package name). An agent
+    /// package's skill a removed one had taken the place of comes back.
+    pub async fn skills_remove(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
         let root = skills_root(agent)?;
+        let who = caller.by();
         if let Some(app_id) = text_param(params, "app_id")?.filter(|s| !s.is_empty()) {
+            if caller.agent.is_some() {
+                let what = format!("removing {app_id}");
+                let risk = recorded_risk(&root, |_, r| r.identity() == app_id, &what)?;
+                caller.agent_may(risk, &what).map_err(|r| r.error())?;
+            }
             let removed = libopendan::skills::remove_package(&root, &app_id, who)?;
             log::info!("skills: package {app_id} removed by {who}: {}", removed.iter().map(|s| format!("{}:{}", s.kind.as_str(), s.name)).collect::<Vec<_>>().join(", "));
             let restored = self.restore(&root, removed.iter().map(|s| (s.kind, s.name.as_str())));
             return Ok(json!({ "app_id": app_id, "removed": removed, "restored": restored }));
         }
         let (kind, name) = skill_ref(params)?;
+        if caller.agent.is_some() {
+            let id = libopendan::skills::key(kind, &name);
+            let what = format!("removing {id}");
+            let risk = recorded_risk(&root, |k, _| k == id, &what)?;
+            caller.agent_may(risk, &what).map_err(|r| r.error())?;
+        }
         let removed = libopendan::skills::remove(&root, kind, &name, who)?;
         log::info!("skills: {}:{name} removed by {who}", kind.as_str());
         let restored = self.restore(&root, [(kind, name.as_str())]);
@@ -837,5 +896,194 @@ mod tests {
             assert!(matches!(home.set_profile(&bad).await, Err(OpenDanError::InvalidArgument(_))), "{bad}");
         }
         assert_eq!(records::profile(records.as_ref()).await.unwrap(), stored, "a refused edit changes nothing");
+    }
+}
+
+/// Rule A for skill packages, as the Agent service applies it once a caller is admitted (`service::permission_tests`
+/// has the gate): the owner, or a read-write Agent of theirs acting for them, on itself or on another of their Agents.
+#[cfg(test)]
+mod skill_packages_by_agents {
+    use super::*;
+    use crate::records::LocalRecords;
+    use crate::skill_packages::test_pikgs::{digest, sample, LocalPikgs, STAGED};
+    use buckyos_api::pikg_trust::PikgRiskLevel;
+    use libopendan::FsAgentStateClient;
+
+    const OWNER: &str = "alice";
+    const ITSELF: &str = "did:web:jarvis.test.buckyos.io";
+    const HELPER: &str = "did:web:helper.test.buckyos.io";
+    const APP_ID: &str = "hello-skills.devtest.bns.did";
+
+    /// The Agent whose skills change: its AgentRoot and its service's home.
+    struct Target {
+        _dir: tempfile::TempDir,
+        agent: FsAgentStateClient,
+        home: Home,
+    }
+
+    fn target(did: &str) -> Target {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = FsAgentStateClient::open(dir.path().join("agent"), did, None, None).unwrap();
+        let home = Home::new(Arc::new(LocalRecords::memory()), None, None).with_pikgs(Arc::new(LocalPikgs(sample())));
+        Target { _dir: dir, agent, home }
+    }
+
+    fn root(t: &Target) -> std::path::PathBuf {
+        skills_root(&t.agent).unwrap()
+    }
+
+    /// The staged sample, unsigned: medium from a Zone file, high from a message.
+    fn staged(source: &str) -> Value {
+        json!({ "pikg": { "content_obj_id": STAGED, "pikg_digest": digest() }, "source": { "kind": source } })
+    }
+
+    fn directory() -> Value {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/skills");
+        json!({ "package": libopendan::skills::read_package_dir(&dir, "hello-dir", "").unwrap() })
+    }
+
+    fn owner(admin: bool) -> SkillCaller<'static> {
+        SkillCaller { who: "app:control-panel@alice", user: Some(OWNER), admin, agent: None }
+    }
+
+    fn agent(did: &str, read_only: bool, owner_admin: bool) -> SkillCaller<'static> {
+        SkillCaller { who: "app:agent@alice", user: Some(OWNER), admin: owner_admin, agent: Some(ActingAgent { did: did.into(), read_only }) }
+    }
+
+    async fn plan(t: &Target, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
+        t.home.skills_install_plan(&t.agent, params, caller).await
+    }
+
+    /// Plan, then install what the plan said.
+    async fn install(t: &Target, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
+        let planned = plan(t, params, caller).await?;
+        let mut params = params.clone();
+        params["plan_digest"] = planned["plan_digest"].clone();
+        t.home.skills_install(&t.agent, &params, caller).await
+    }
+
+    async fn remove(t: &Target, params: Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
+        t.home.skills_remove(&t.agent, &params, caller).await
+    }
+
+    fn refused(result: Result<Value, OpenDanError>) -> String {
+        match result {
+            Err(OpenDanError::Forbidden(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn code(message: &str) -> &str {
+        message.split_once("[install:").and_then(|(_, rest)| rest.split_once(']')).map(|(code, _)| code).unwrap_or_default()
+    }
+
+    fn blockers(plan: &Value) -> Vec<String> {
+        plan["blockers"].as_array().into_iter().flatten().map(|b| b["code"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn installed(t: &Target) -> Option<buckyos_api::pikg_trust::PikgInstallRecord> {
+        let record = libopendan::skills::load_record(&root(t)).unwrap();
+        record.installed.values().find_map(|r| r.pikg.clone())
+    }
+
+    fn last_audit_by(t: &Target) -> String {
+        libopendan::skills::load_state(&root(t)).unwrap().audit.last().unwrap().by.clone()
+    }
+
+    #[tokio::test]
+    async fn an_agent_installs_a_package_on_itself_unless_its_risk_is_high() {
+        let t = target(ITSELF);
+        let itself = agent(ITSELF, false, true);
+
+        // High (unsigned, from a message): the plan says why, the install is refused and nothing is written.
+        let high = plan(&t, &staged("message"), &itself).await.unwrap();
+        assert_eq!(high["pikg"]["trust"]["risk_level"], "high");
+        assert_eq!(blockers(&high), ["password_required"]);
+        let message = refused(install(&t, &staged("message"), &itself).await);
+        assert_eq!(code(&message), "password_required", "{message}");
+        assert!(message.contains(OWNER) && message.contains("password"), "the Agent is told whom to hand it to: {message}");
+        assert!(installed(&t).is_none());
+
+        // Not high (unsigned, from a Zone file): the Agent installs it for its owner, and the record says both.
+        let medium = plan(&t, &staged("zone_file"), &itself).await.unwrap();
+        assert_eq!(medium["pikg"]["trust"]["risk_level"], "medium");
+        assert!(blockers(&medium).is_empty());
+        install(&t, &staged("zone_file"), &itself).await.unwrap();
+        let record = installed(&t).unwrap();
+        assert_eq!((record.app_id.as_str(), record.risk_level), (APP_ID, PikgRiskLevel::Medium));
+        assert_eq!(record.approved_by, OWNER, "the owner approves through their Agent");
+        assert_eq!(record.acting_agent.as_deref(), Some(ITSELF));
+        assert_eq!(last_audit_by(&t), ITSELF);
+
+        // And removes it again: its recorded level is not high.
+        let removed = remove(&t, json!({ "app_id": APP_ID }), &itself).await.unwrap();
+        assert_eq!(removed["removed"].as_array().unwrap().len(), 2);
+        assert!(installed(&t).is_none());
+        assert_eq!(last_audit_by(&t), ITSELF);
+    }
+
+    #[tokio::test]
+    async fn another_agent_of_the_owner_installs_onto_a_read_only_agent() {
+        // What the target may do to the owner's files does not matter: its skills are its AgentRoot's.
+        let t = target(ITSELF);
+        let helper = agent(HELPER, false, true);
+        install(&t, &staged("cli"), &helper).await.unwrap();
+        let record = installed(&t).unwrap();
+        assert_eq!(record.acting_agent.as_deref(), Some(HELPER));
+        assert_eq!(record.approved_by, OWNER);
+        remove(&t, json!({ "kind": "work", "name": "hello" }), &helper).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_only_agent_installs_and_removes_no_package() {
+        let t = target(ITSELF);
+        for read_only in [agent(ITSELF, true, true), agent(HELPER, true, true)] {
+            let planned = plan(&t, &staged("zone_file"), &read_only).await.unwrap();
+            assert_eq!(blockers(&planned), ["session_not_allowed"], "it may read the plan, which says why it cannot go on");
+            let message = refused(install(&t, &staged("zone_file"), &read_only).await);
+            assert_eq!(code(&message), "session_not_allowed", "{message}");
+        }
+        assert!(installed(&t).is_none());
+
+        install(&t, &staged("zone_file"), &owner(true)).await.unwrap();
+        for read_only in [agent(ITSELF, true, true), agent(HELPER, true, true)] {
+            assert_eq!(code(&refused(remove(&t, json!({ "app_id": APP_ID }), &read_only).await)), "session_not_allowed");
+            assert_eq!(code(&refused(remove(&t, json!({ "kind": "work", "name": "hello" }), &read_only).await)), "session_not_allowed");
+        }
+        assert!(installed(&t).is_some());
+    }
+
+    #[tokio::test]
+    async fn an_agent_of_an_owner_who_is_no_administrator_is_refused() {
+        let t = target(ITSELF);
+        let message = refused(plan(&t, &staged("zone_file"), &agent(ITSELF, false, false)).await);
+        assert_eq!(code(&message), "admin_required", "a package is not even read: {message}");
+        assert_eq!(code(&refused(install(&t, &staged("zone_file"), &agent(ITSELF, false, false)).await)), "admin_required");
+
+        install(&t, &staged("zone_file"), &owner(true)).await.unwrap();
+        assert_eq!(code(&refused(remove(&t, json!({ "app_id": APP_ID }), &agent(HELPER, false, false)).await)), "admin_required");
+        assert_eq!(code(&refused(plan(&t, &staged("zone_file"), &owner(false)).await)), "admin_required", "nor is the owner's own");
+    }
+
+    #[tokio::test]
+    async fn the_owner_installs_what_an_agent_may_not() {
+        // A high package, on an Agent whatever its permission mode: the owner confirmed it (installer dialog, CLI).
+        let t = target(ITSELF);
+        install(&t, &staged("message"), &owner(true)).await.unwrap();
+        let record = installed(&t).unwrap();
+        assert_eq!((record.risk_level, record.acting_agent.as_deref(), record.approved_by.as_str()), (PikgRiskLevel::High, None, OWNER));
+        assert_eq!(last_audit_by(&t), OWNER);
+
+        // Removing it is the owner's too: an Agent goes by the level recorded at install.
+        let message = refused(remove(&t, json!({ "app_id": APP_ID }), &agent(ITSELF, false, true)).await);
+        assert_eq!(code(&message), "password_required", "{message}");
+        remove(&t, json!({ "app_id": APP_ID }), &owner(true)).await.unwrap();
+
+        // A directory or a draft carries no package level: an Agent installs or removes none of it.
+        assert_eq!(blockers(&plan(&t, &directory(), &agent(ITSELF, false, true)).await.unwrap()), ["password_required"]);
+        assert_eq!(code(&refused(install(&t, &directory(), &agent(ITSELF, false, true)).await)), "password_required");
+        install(&t, &directory(), &owner(false)).await.unwrap();
+        assert_eq!(code(&refused(remove(&t, json!({ "app_id": "hello-dir" }), &agent(ITSELF, false, true)).await)), "password_required");
+        assert!(matches!(remove(&t, json!({ "app_id": "nothing" }), &agent(ITSELF, false, true)).await, Err(OpenDanError::NotFound(_))));
     }
 }

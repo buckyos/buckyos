@@ -20,7 +20,7 @@ npx buckyos pikg info ./dapp_dist/hello-skills-0.1.0.pikg
 
 `dapp_dist/` 是生成物，改了 `skills/` 之后用上面的命令重新生成。
 
-源目录由 Agent 的 owner 装；打好的包（AppId `hello-skills.devtest.bns.did`）要由 Zone 管理员装，并且他是这个 Agent 的 owner。需要已配置目标 Zone 和已运行的 Agent；将 `<agent_id>` 换成实际 AgentId。源目录可以直接装来试用，也可以装打好的包（CLI 经 Control Panel 把包放进 Zone，Agent 自己读包校验），或者在 Desktop 上打开这个 `.pikg` 走系统安装对话框：
+源目录由 Agent 的 owner 装；打好的包（AppId `hello-skills.devtest.bns.did`）装到 owner 是 Zone 管理员的 Agent 上，由 owner 装，或者由 owner 的读写 Agent 替 owner 装（包的风险等级不是高时）。需要已配置目标 Zone 和已运行的 Agent；将 `<agent_id>` 换成实际 AgentId。源目录可以直接装来试用，也可以装打好的包（CLI 经 Control Panel 把包放进 Zone，Agent 自己读包校验），或者在 Desktop 上打开这个 `.pikg` 走系统安装对话框：
 
 ```bash
 npx buckyos skill install ./skills --agent <agent_id>

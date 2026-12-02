@@ -7,16 +7,17 @@ use crate::pikg::PikgReader;
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest};
 use buckyos_api::pikg_trust::{
-    assess, classify_signer, decide_version, install_policy_for, PikgInstallRecord,
+    assess, classify_signer_resolving, decide_version, install_policy_for, PikgInstallRecord, PikgRiskLevel,
     PikgSecurityLevel, PikgSourceKind, PikgSourceRecord, PikgTrust, PikgVersionDecision,
     PikgVersionRejection, PikgVersionRuleOptions, SignerDirectory,
 };
 use buckyos_api::{
-    get_buckyos_api_runtime, AppDoc, AppId, AppType, InstallInspection, InstallPolicy,
+    get_buckyos_api_runtime, AgentId, AgentPermissionMode, AppDoc, AppId, AppInstanceId, AppType,
+    InstallInspection, InstallPolicy, PikgActorKind, PikgApprover, PikgInspectActor, TokenPrincipalKind,
     InstallSource, PikgHighRiskParams, PikgInspectSummary, PikgInstalledVersion, PikgLanding,
     PikgLandingKind, PikgPackageCheck, PikgSizeCheck, PikgStagingPurpose, PikgStandardCheck,
     SystemConfigError, AIWS_SUB_PKG, PIKG_BLOCKER_ADMIN_REQUIRED, PIKG_BLOCKER_PACKAGE_CHECK_FAILED,
-    PIKG_BLOCKER_SIZE_EXCEEDED, PIKG_BLOCKER_VERSION_REJECTED,
+    PIKG_BLOCKER_PASSWORD_REQUIRED, PIKG_BLOCKER_SIZE_EXCEEDED, PIKG_BLOCKER_VERSION_REJECTED,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use ndn_lib::ObjId;
@@ -37,30 +38,300 @@ pub(crate) fn is_cli_user_session(principal: &RpcAuthPrincipal) -> bool {
         && principal.authenticated_app_id == format!("app:buckycli@{}", principal.owner_user_id)
 }
 
-/// Installing from a package file is a Zone administrator's act (§3.7, I4): from the administrator's Control
-/// Panel session, confirmed with a sudo session when it changes the Zone (`sudo`), or from the command line.
-/// Errors carry `[install:admin_required]`, `[install:session_not_allowed]` or `[install:sudo_required]`.
-pub(crate) fn require_install_admin(principal: &RpcAuthPrincipal, sudo: bool) -> Result<(), RPCErrors> {
+/// The Agent a session acts as (rule A), as its DID: an Agent's own session, or the App session of its runtime
+/// (`app:<agent_id>@<owner>`).
+pub(crate) fn session_agent(principal: &RpcAuthPrincipal) -> Option<String> {
+    match principal.principal_kind {
+        TokenPrincipalKind::Agent => Some(principal.username.clone()),
+        TokenPrincipalKind::App if principal.agent_permission_mode.is_some() => Some(
+            principal
+                .authenticated_app_id
+                .strip_prefix("app:")
+                .and_then(|instance| instance.parse::<AppInstanceId>().ok())
+                .and_then(|instance| AgentId::parse(instance.app_id().as_str()).ok())
+                .map(|id| id.agent_did().to_string())
+                .unwrap_or_else(|| principal.authenticated_app_id.clone()),
+        ),
+        _ => None,
+    }
+}
+
+/// The kind of actor a session is to the risk table (rule A, `pikg_trust::risk_level_for`): what matters is whether an
+/// Agent acts, so this never fails; whether the actor may act is `require_package_actor`'s.
+pub(crate) fn actor_kind(principal: &RpcAuthPrincipal) -> PikgActorKind {
+    if session_agent(principal).is_some() {
+        PikgActorKind::Agent
+    } else if is_cli_user_session(principal) {
+        PikgActorKind::Cli
+    } else if principal.is_control_panel_session && principal.user_type.is_privileged() {
+        PikgActorKind::Admin
+    } else {
+        PikgActorKind::None
+    }
+}
+
+/// A refusal of an Agent's install of a package nobody here signed gets the way out: the Agent signs what it built.
+pub(crate) fn with_signing_hint(error: RPCErrors, trust: &PikgTrust) -> RPCErrors {
+    match error {
+        RPCErrors::NoPermission(message)
+            if trust.counted_as_outside && message.starts_with("[install:password_required]") =>
+        {
+            RPCErrors::NoPermission(format!("{message}. {SIGNING_HINT}"))
+        }
+        other => other,
+    }
+}
+
+/// What an Agent reads when a package it installs counts as coming from outside.
+pub(crate) const SIGNING_HINT: &str = "Nobody this Zone knows signed it, so a package an Agent installs counts as coming from outside (a message or a link). If you built it, sign it first (`buckyos pikg sign <pikg>`: an Agent signs with its own key) and install the signed file";
+
+/// Who changes installed packages (rule A) and in whose name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackageActor {
+    pub kind: PikgActorKind,
+    /// The record's `approved_by`: the caller, or the Agent's owner.
+    pub owner_user_id: String,
+    /// The Agent (its DID) when an Agent acted for its owner.
+    pub acting_agent: Option<String>,
+}
+
+impl PackageActor {
+    pub(crate) fn approver(&self) -> PikgApprover {
+        PikgApprover {
+            approved_by: self.owner_user_id.clone(),
+            acting_agent: self.acting_agent.clone(),
+        }
+    }
+}
+
+/// What an Agent cannot do without its owner's password (rule A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentGate {
+    /// Nothing is committed yet (staging, inspecting, planning, a task that waits for approval), or the level is
+    /// checked once it is known.
+    Open,
+    /// A change to a package of this risk level: `high` needs the owner's password.
+    Risk(PikgRiskLevel),
+    /// A change that always needs the owner's password; the text says what it is.
+    Password(&'static str),
+}
+
+/// A package action as rule A sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PackageChange {
+    /// A Control Panel session must be a sudo session.
+    pub sudo: bool,
+    pub agent: AgentGate,
+}
+
+impl PackageChange {
+    /// Staging, inspecting, planning, listing, a task that waits for approval.
+    pub(crate) const PLAN: Self = Self { sudo: false, agent: AgentGate::Open };
+    /// The first check of a committing call, before the package's risk level is known.
+    pub(crate) const COMMIT: Self = Self { sudo: true, agent: AgentGate::Open };
+
+    /// Committing a change to a package of `risk`.
+    pub(crate) fn commit(risk: PikgRiskLevel) -> Self {
+        Self { sudo: true, agent: AgentGate::Risk(risk) }
+    }
+
+    /// Committing a change to an installed package by the risk level recorded when it was installed; without a
+    /// record, as high.
+    pub(crate) fn recorded(record: Option<&PikgInstallRecord>) -> Self {
+        Self::commit(recorded_risk(record))
+    }
+
+    /// The same change where a Control Panel session needs no sudo.
+    pub(crate) fn without_sudo(self) -> Self {
+        Self { sudo: false, ..self }
+    }
+}
+
+/// The risk level an installation recorded (rule 3); without a record, high.
+pub(crate) fn recorded_risk(record: Option<&PikgInstallRecord>) -> PikgRiskLevel {
+    record.map(|record| record.risk_level).unwrap_or(PikgRiskLevel::High)
+}
+
+/// The higher of two risk levels.
+pub(crate) fn higher_risk(a: PikgRiskLevel, b: PikgRiskLevel) -> PikgRiskLevel {
+    let rank = |level| match level {
+        PikgRiskLevel::Low => 0,
+        PikgRiskLevel::Medium => 1,
+        PikgRiskLevel::High => 2,
+    };
+    if rank(b) > rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// Rule A — who may change installed packages (install, upgrade, roll back, reconfigure, uninstall, publish,
+/// unpublish, import, enable, Agent templates):
+/// - a Zone administrator's Control Panel session, a sudo session when the change needs it (`change.sudo`);
+/// - a Zone administrator's command line (it counts as sudo);
+/// - a read-write Agent of a Zone administrator, acting for its owner without a password, unless the package is
+///   high risk or the change always needs the password; then its owner confirms it (installer dialog, command line).
+///
+/// Read-only Agents never. Errors carry `[install:admin_required]`, `[install:session_not_allowed]`,
+/// `[install:sudo_required]` or `[install:password_required]`.
+pub(crate) fn require_package_actor(
+    principal: &RpcAuthPrincipal,
+    change: PackageChange,
+) -> Result<PackageActor, RPCErrors> {
     if !principal.user_type.is_privileged() {
         return Err(denied(
             "admin_required",
-            "only a Zone administrator installs, upgrades, removes or publishes packages",
+            "only a Zone administrator, or an administrator's Agent, installs, upgrades, removes or publishes packages",
         ));
     }
-    let cli = is_cli_user_session(principal);
-    if principal.is_restricted() || !(principal.is_control_panel_session || cli) {
+    if principal.is_restricted() {
         return Err(denied(
             "session_not_allowed",
-            "installing needs the administrator's Control Panel session or the command line",
+            "installing needs the administrator's Control Panel session, the command line or one of the administrator's Agents",
         ));
     }
-    if sudo && !cli && !principal.session.is_sudo {
+    let owner = principal.owner_user_id.as_str();
+    if let Some(agent) = session_agent(principal) {
+        agent_gate(principal, &agent, change.agent)?;
+        return Ok(PackageActor {
+            kind: PikgActorKind::Agent,
+            owner_user_id: owner.to_string(),
+            acting_agent: Some(agent),
+        });
+    }
+    let cli = is_cli_user_session(principal);
+    if !(principal.is_control_panel_session || cli) {
+        return Err(denied(
+            "session_not_allowed",
+            "installing needs the administrator's Control Panel session, the command line or one of the administrator's Agents",
+        ));
+    }
+    if change.sudo && !cli && !principal.session.is_sudo {
         return Err(denied(
             "sudo_required",
             "confirm with your password (sudo) to change what is installed",
         ));
     }
-    Ok(())
+    Ok(PackageActor {
+        kind: if cli { PikgActorKind::Cli } else { PikgActorKind::Admin },
+        owner_user_id: owner.to_string(),
+        acting_agent: None,
+    })
+}
+
+/// Rule A's limits of an Agent's session: read-write only, and its owner's password for what `gate` says.
+fn agent_gate(principal: &RpcAuthPrincipal, agent: &str, gate: AgentGate) -> Result<(), RPCErrors> {
+    let owner = principal.owner_user_id.as_str();
+    if principal.agent_permission_mode != Some(AgentPermissionMode::ReadWrite) {
+        return Err(denied(
+            "session_not_allowed",
+            &format!(
+                "the read-only Agent {agent} cannot change installed packages: {owner}, or one of {owner}'s read-write Agents, does it for it"
+            ),
+        ));
+    }
+    let needs_password = match gate {
+        AgentGate::Open => None,
+        AgentGate::Risk(PikgRiskLevel::High) => Some("a high-risk package"),
+        AgentGate::Risk(_) => None,
+        AgentGate::Password(what) => Some(what),
+    };
+    match needs_password {
+        Some(what) => Err(denied(
+            "password_required",
+            &format!(
+                "{what} needs {owner}'s password: ask {owner} to confirm it in the installer dialog or with the command line"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Rule A's Agent limits alone, for a package change every owner makes to their own Agents (moving an Agent to an
+/// installed template version): nothing for a user's session; for an Agent's, read-write and not `high`.
+pub(crate) fn require_agent_risk(principal: &RpcAuthPrincipal, risk: PikgRiskLevel) -> Result<(), RPCErrors> {
+    match session_agent(principal) {
+        Some(agent) => agent_gate(principal, &agent, AgentGate::Risk(risk)),
+        None => Ok(()),
+    }
+}
+
+/// `apps.inspect` `actor`: who would install a package of `risk`, and whether they may go ahead without a password.
+pub(crate) fn inspect_actor(principal: &RpcAuthPrincipal, risk: PikgRiskLevel) -> PikgInspectActor {
+    let (kind, needs_password, acting_agent) = match require_package_actor(principal, PackageChange::PLAN) {
+        Ok(actor) => {
+            let needs_password = match actor.kind {
+                PikgActorKind::Admin => !principal.session.is_sudo,
+                PikgActorKind::Agent => risk == PikgRiskLevel::High,
+                PikgActorKind::Cli | PikgActorKind::None => false,
+            };
+            (actor.kind, needs_password, actor.acting_agent)
+        }
+        Err(_) => (PikgActorKind::None, false, None),
+    };
+    PikgInspectActor {
+        kind,
+        needs_password,
+        owner_user_id: principal.owner_user_id.clone(),
+        acting_agent,
+    }
+}
+
+/// The package methods an Agent's own session (`TokenPrincipalKind::Agent`) calls as its owner with its permission
+/// mode (rule A), besides `owner.*`.
+pub(crate) fn is_package_method(method: &str) -> bool {
+    matches!(
+        method,
+        "app.publish"
+            | "apps.list"
+            | "apps.details"
+            | "apps.status"
+            | "apps.inspect"
+            | "apps.plan.recompute"
+            | "apps.submit"
+            | "apps.upgrade"
+            | "apps.upgrade.check"
+            | "apps.rollback"
+            | "apps.reconfigure"
+            | "apps.uninstall"
+            | "agent.list_templates"
+            | crate::agent_signing::SIGN_APP_DOC_METHOD
+    ) || ["apps.staging.", "apps.install.", "apps.shelf.", "ext_tools.", "agent.template."]
+        .iter()
+        .any(|prefix| method.starts_with(prefix))
+}
+
+/// The levels of a plan resolved from an identifier (no package in hand): trusted when the resolver's evidence is
+/// anchored, otherwise as unsigned.
+pub(crate) fn identifier_trust(plan: &buckyos_api::InstallPlan, source: PikgSourceKind) -> PikgTrust {
+    let anchored = matches!(plan.resolution.evidence, Some(buckyos_api::DidEvidenceLevel::Anchored));
+    let level = if anchored {
+        PikgSecurityLevel::Trusted
+    } else {
+        PikgSecurityLevel::Unsigned
+    };
+    assess(&plan.app_doc, false, level, None, source).with_trusted_by(anchored.then(|| {
+        buckyos_api::pikg_trust::PikgTrustedBy {
+            via: buckyos_api::pikg_trust::PikgTrustBasis::Resolution,
+            publisher: plan.resolution.app_did.to_string(),
+            kid: None,
+            origin: None,
+            trust: None,
+            domain: None,
+        }
+    }))
+}
+
+/// The risk level of an install or upgrade task as it waits for approval or a retry, for the actor who approves or
+/// retries it: the levels the front door assessed when it was submitted, or, for a task planned from an identifier
+/// (`apps.upgrade`), its plan's.
+pub(crate) fn task_risk(status: &buckyos_api::AppInstallStatusSnapshot, actor: PikgActorKind) -> PikgRiskLevel {
+    match (&status.trust, &status.plan) {
+        (Some(trust), _) => trust.clone().for_actor(actor).risk_level,
+        (None, Some(plan)) => identifier_trust(plan, PikgSourceKind::Link).for_actor(actor).risk_level,
+        (None, None) => PikgRiskLevel::High,
+    }
 }
 
 /// What the front door knows about one package before it inspects it.
@@ -88,23 +359,14 @@ impl PackageFacts {
         if self.reader.is_some() || self.trust.security_level == PikgSecurityLevel::System {
             return;
         }
-        let anchored = matches!(
-            inspection.plan.resolution.evidence,
-            Some(buckyos_api::DidEvidenceLevel::Anchored)
-        );
-        let level = if anchored {
-            PikgSecurityLevel::Trusted
-        } else {
-            PikgSecurityLevel::Unsigned
-        };
-        self.trust = assess(&inspection.plan.app_doc, false, level, None, self.source.kind);
+        self.trust = identifier_trust(&inspection.plan, self.source.kind);
     }
 
     /// The record of rule 3 for an approved installation.
     pub(crate) fn record(
         &self,
         inspection: &InstallInspection,
-        approved_by: &str,
+        approver: &PikgApprover,
         decision: Option<PikgVersionDecision>,
     ) -> PikgInstallRecord {
         let plan = &inspection.plan;
@@ -120,8 +382,9 @@ impl PackageFacts {
             security_level: self.trust.security_level,
             risk_level: self.trust.risk_level,
             signer_did: self.trust.signer.as_ref().map(|s| s.signer_did.clone()),
-            approved_by: approved_by.to_string(),
+            approved_by: approver.approved_by.clone(),
             approved_at: buckyos_get_unix_timestamp(),
+            acting_agent: approver.acting_agent.clone(),
             source: self.source.clone(),
             dev_overwrite: decision == Some(PikgVersionDecision::DevOverwrite),
         }
@@ -322,25 +585,33 @@ impl ControlPanelServer {
                     .shared_reader(&obj_id, &metadata.pikg_digest)
                     .await?;
                 let signature = reader.inspection().signature.clone();
-                let (level, source) = if internal {
+                let (level, trusted_by, source) = if internal {
                     (
                         PikgSecurityLevel::System,
+                        None,
                         PikgSourceRecord {
                             kind: PikgSourceKind::System,
                             ..Default::default()
                         },
                     )
                 } else {
-                    let level = match signature.as_ref() {
+                    let (level, trusted_by) = match signature.as_ref() {
                         Some(signature) => {
-                            classify_signer(Some(signature), &signer_directory(&principal.username).await)
+                            classify_signer_resolving(
+                                Some(signature),
+                                &reader.inspection().app_doc.controller.to_string(),
+                                signer_directory(&principal.owner_user_id).await,
+                            )
+                            .await
                         }
-                        None => PikgSecurityLevel::Unsigned,
+                        None => (PikgSecurityLevel::Unsigned, None),
                     };
-                    (level, metadata.source.clone())
+                    (level, trusted_by, metadata.source.clone())
                 };
                 let html = has_html_controls(&reader).await;
-                let trust = assess(&reader.inspection().app_doc, html, level, signature, source.kind);
+                let trust = assess(&reader.inspection().app_doc, html, level, signature, source.kind)
+                    .with_trusted_by(trusted_by)
+                    .for_actor(actor_kind(principal));
                 let policy = if internal {
                     InstallPolicy::SystemInternal
                 } else {
@@ -378,6 +649,8 @@ impl ControlPanelServer {
                         risk_level: buckyos_api::pikg_trust::PikgRiskLevel::High,
                         source: source.kind,
                         risk_items: Vec::new(),
+                        trusted_by: None,
+                        counted_as_outside: false,
                     },
                     policy: if internal {
                         InstallPolicy::SystemInternal
@@ -486,9 +759,13 @@ impl ControlPanelServer {
             exceeded: bytes > limit,
         };
         let caller_is_admin = principal.user_type.is_privileged();
+        let actor = inspect_actor(principal, facts.trust.risk_level);
         let mut blockers = Vec::new();
         if !caller_is_admin {
             blockers.push(PIKG_BLOCKER_ADMIN_REQUIRED.to_string());
+        }
+        if actor.kind == PikgActorKind::Agent && actor.needs_password {
+            blockers.push(PIKG_BLOCKER_PASSWORD_REQUIRED.to_string());
         }
         if size.exceeded {
             blockers.push(PIKG_BLOCKER_SIZE_EXCEEDED.to_string());
@@ -514,6 +791,7 @@ impl ControlPanelServer {
             high_risk_params: PikgHighRiskParams::of(app_doc),
             standards: detect_standards(facts.reader.as_deref(), app_doc).await,
             caller_is_admin,
+            actor,
             size,
             blockers,
             package_check,
@@ -666,6 +944,31 @@ impl ControlPanelServer {
         Ok((spec, record))
     }
 
+    /// Rule A for `apps.rollback` / `apps.reconfigure`: planning is open to every actor, submitting is a change.
+    fn change_of_plan_or_submit(req: &RPCRequest) -> PackageChange {
+        if Self::param_str(req, "approved_plan_fingerprint").is_some() {
+            PackageChange::COMMIT
+        } else {
+            PackageChange::PLAN
+        }
+    }
+
+    /// The installation a rollback or reconfiguration changes, after rule A: an Agent submitting it is measured by
+    /// the risk level recorded at install (the package it goes to is measured again when it is submitted).
+    async fn installation_and_record_for_change(
+        &self,
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+    ) -> Result<(buckyos_api::AppServiceSpec, buckyos_api::InstallRecord), RPCErrors> {
+        let change = Self::change_of_plan_or_submit(req);
+        require_package_actor(principal, change)?;
+        let (spec, record) = self.installation_and_record(req, principal).await?;
+        if change.sudo {
+            require_package_actor(principal, PackageChange::recorded(record.pikg.as_ref()))?;
+        }
+        Ok((spec, record))
+    }
+
     /// Stages a PIKG this Zone kept for an installation, owned by the caller.
     async fn stage_kept_pikg(
         &self,
@@ -752,8 +1055,7 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<::kRPC::RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        require_install_admin(principal, Self::param_str(&req, "approved_plan_fingerprint").is_some())?;
-        let (spec, record) = self.installation_and_record(&req, principal).await?;
+        let (spec, record) = self.installation_and_record_for_change(&req, principal).await?;
         let previous = record.previous.ok_or_else(|| {
             RPCErrors::ReasonError(format!(
                 "{} has no previous version to go back to",
@@ -795,7 +1097,7 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<::kRPC::RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        require_install_admin(principal, Self::param_str(&req, "approved_plan_fingerprint").is_some())?;
+        require_package_actor(principal, Self::change_of_plan_or_submit(&req))?;
         let install_params = req
             .params
             .get("install_params")
@@ -804,7 +1106,7 @@ impl ControlPanelServer {
             .ok_or_else(|| RPCErrors::ParseRequestError("install_params is required".to_string()))?;
         serde_json::from_value::<buckyos_api::InstallParams>(install_params.clone())
             .map_err(|error| RPCErrors::ParseRequestError(format!("invalid install_params: {error}")))?;
-        let (spec, record) = self.installation_and_record(&req, principal).await?;
+        let (spec, record) = self.installation_and_record_for_change(&req, principal).await?;
         let source = match record.pikg_obj_id.as_ref() {
             Some(kept) => InstallSource::local_pikg(self.stage_kept_pikg(principal, kept).await?),
             None => InstallSource::identifier(spec.app_did.to_string(), None),
@@ -858,21 +1160,188 @@ mod tests {
         })
     }
 
+    const JARVIS: &str = "jarvis.test.buckyos.io";
+
+    fn jarvis_did() -> String {
+        AgentId::parse(JARVIS).unwrap().agent_did().to_string()
+    }
+
+    fn agent(kind: TokenPrincipalKind, user_type: UserType, mode: AgentPermissionMode) -> RpcAuthPrincipal {
+        let mut agent = principal(user_type, "app:jarvis.test.buckyos.io@alice", false, false);
+        agent.is_user_session = false;
+        agent.principal_kind = kind;
+        agent.agent_permission_mode = Some(mode);
+        if kind == TokenPrincipalKind::Agent {
+            agent.username = jarvis_did();
+        }
+        agent
+    }
+
+    fn check(principal: &RpcAuthPrincipal, change: PackageChange) -> Option<String> {
+        code(require_package_actor(principal, change).map(|_| ()))
+    }
+
     #[test]
-    fn only_an_administrator_installs_and_changes_need_sudo_or_the_command_line() {
+    fn administrators_change_packages_from_the_control_panel_with_sudo_or_the_command_line() {
         let desktop = |user_type, sudo| principal(user_type, "system:control-panel", true, sudo);
-        assert_eq!(code(require_install_admin(&desktop(UserType::User, true), true)).as_deref(), Some("admin_required"));
-        assert_eq!(code(require_install_admin(&desktop(UserType::Admin, false), false)), None);
-        assert_eq!(code(require_install_admin(&desktop(UserType::Admin, false), true)).as_deref(), Some("sudo_required"));
-        assert_eq!(code(require_install_admin(&desktop(UserType::Admin, true), true)), None);
+        let high = PackageChange::commit(PikgRiskLevel::High);
+        assert_eq!(check(&desktop(UserType::User, true), high).as_deref(), Some("admin_required"));
+        assert_eq!(check(&desktop(UserType::Admin, false), PackageChange::PLAN), None);
+        assert_eq!(check(&desktop(UserType::Admin, false), high).as_deref(), Some("sudo_required"));
+        assert_eq!(check(&desktop(UserType::Admin, false), high.without_sudo()), None);
+        let admin = require_package_actor(&desktop(UserType::Admin, true), high).unwrap();
+        assert_eq!(
+            admin,
+            PackageActor { kind: PikgActorKind::Admin, owner_user_id: "alice".to_string(), acting_agent: None }
+        );
+        let delete = PackageChange { sudo: true, agent: AgentGate::Password("deleting an App's data") };
+        assert_eq!(check(&desktop(UserType::Admin, true), delete), None);
         let cli = principal(UserType::Admin, "app:buckycli@alice", false, false);
         assert!(is_cli_user_session(&cli));
-        assert_eq!(code(require_install_admin(&cli, true)), None);
+        assert_eq!(require_package_actor(&cli, high).unwrap().kind, PikgActorKind::Cli);
+        assert_eq!(check(&cli, delete), None);
         let app = principal(UserType::Admin, "app:notes@alice", false, true);
-        assert_eq!(code(require_install_admin(&app, true)).as_deref(), Some("session_not_allowed"));
+        assert_eq!(check(&app, high).as_deref(), Some("session_not_allowed"));
         let mut other_user_cli = principal(UserType::Admin, "app:buckycli@bob", false, false);
         other_user_cli.owner_user_id = "alice".to_string();
         assert!(!is_cli_user_session(&other_user_cli));
+    }
+
+    #[test]
+    fn an_administrators_agent_changes_packages_unless_they_are_high_risk() {
+        for kind in [TokenPrincipalKind::App, TokenPrincipalKind::Agent] {
+            let rw = agent(kind, UserType::Admin, AgentPermissionMode::ReadWrite);
+            for risk in [PikgRiskLevel::Low, PikgRiskLevel::Medium] {
+                let actor = require_package_actor(&rw, PackageChange::commit(risk)).unwrap();
+                assert_eq!(
+                    actor,
+                    PackageActor {
+                        kind: PikgActorKind::Agent,
+                        owner_user_id: "alice".to_string(),
+                        acting_agent: Some(jarvis_did()),
+                    },
+                    "{kind:?} {risk:?}"
+                );
+            }
+            assert_eq!(check(&rw, PackageChange::PLAN), None, "it inspects and plans anything");
+            assert_eq!(check(&rw, PackageChange::COMMIT), None, "the level is checked once known");
+            let high = check(&rw, PackageChange::commit(PikgRiskLevel::High));
+            assert_eq!(high.as_deref(), Some("password_required"));
+            assert_eq!(check(&rw, PackageChange::recorded(None)).as_deref(), Some("password_required"), "no record: high");
+            let delete = PackageChange { sudo: true, agent: AgentGate::Password("deleting an App's data") };
+            assert_eq!(check(&rw, delete).as_deref(), Some("password_required"));
+            let error = require_package_actor(&rw, PackageChange::commit(PikgRiskLevel::High)).unwrap_err().to_string();
+            assert!(error.contains("ask alice to confirm it"), "{error}");
+
+            let ro = agent(kind, UserType::Admin, AgentPermissionMode::ReadOnly);
+            assert_eq!(check(&ro, PackageChange::PLAN).as_deref(), Some("session_not_allowed"));
+            assert_eq!(check(&ro, PackageChange::commit(PikgRiskLevel::Low)).as_deref(), Some("session_not_allowed"));
+
+            let of_user = agent(kind, UserType::User, AgentPermissionMode::ReadWrite);
+            assert_eq!(check(&of_user, PackageChange::commit(PikgRiskLevel::Low)).as_deref(), Some("admin_required"));
+        }
+        let mut restricted = agent(TokenPrincipalKind::App, UserType::Admin, AgentPermissionMode::ReadWrite);
+        restricted.session.is_external = true;
+        assert_eq!(check(&restricted, PackageChange::PLAN).as_deref(), Some("session_not_allowed"));
+    }
+
+    #[test]
+    fn inspect_tells_the_caller_whether_it_needs_a_password() {
+        let rw = agent(TokenPrincipalKind::App, UserType::Admin, AgentPermissionMode::ReadWrite);
+        let high = inspect_actor(&rw, PikgRiskLevel::High);
+        assert_eq!((high.kind, high.needs_password), (PikgActorKind::Agent, true));
+        assert_eq!(high.acting_agent, Some(jarvis_did()));
+        assert!(!inspect_actor(&rw, PikgRiskLevel::Medium).needs_password);
+        let desktop = inspect_actor(&principal(UserType::Admin, "system:control-panel", true, false), PikgRiskLevel::Low);
+        assert_eq!((desktop.kind, desktop.needs_password), (PikgActorKind::Admin, true));
+        let sudo = inspect_actor(&principal(UserType::Admin, "system:control-panel", true, true), PikgRiskLevel::High);
+        assert!(!sudo.needs_password);
+        let cli = inspect_actor(&principal(UserType::Admin, "app:buckycli@alice", false, false), PikgRiskLevel::High);
+        assert_eq!((cli.kind, cli.needs_password), (PikgActorKind::Cli, false));
+        let user = inspect_actor(&principal(UserType::User, "system:control-panel", true, true), PikgRiskLevel::Low);
+        assert_eq!(user.kind, PikgActorKind::None);
+        assert_eq!(
+            serde_json::to_value(&high).unwrap(),
+            serde_json::json!({"kind": "agent", "needs_password": true, "owner_user_id": "alice", "acting_agent": jarvis_did()})
+        );
+    }
+
+    /// The owner's answer on declared sources (2026-12-02): an Agent's install of a package nobody here signed counts as
+    /// from outside; signed by one of the Zone's Agents, it is self-signed; a person's session is rated as before.
+    #[test]
+    fn an_agent_installs_what_nobody_signed_as_if_it_came_from_outside() {
+        use buckyos_api::pikg_trust::{risk_level_of, PikgContentClass};
+        let trust = |level: PikgSecurityLevel, class: PikgContentClass| PikgTrust {
+            security_level: level,
+            signer: None,
+            content_class: class,
+            risk_level: risk_level_of(class, level, PikgSourceKind::ZoneFile),
+            source: PikgSourceKind::ZoneFile,
+            risk_items: Vec::new(),
+            trusted_by: None,
+            counted_as_outside: false,
+        };
+        let commit = |principal: &RpcAuthPrincipal, trust: &PikgTrust| {
+            let trust = trust.clone().for_actor(actor_kind(principal));
+            require_package_actor(principal, PackageChange::commit(trust.risk_level))
+                .map_err(|error| with_signing_hint(error, &trust))
+                .map(|_| ())
+        };
+        let web = trust(PikgSecurityLevel::Unsigned, PikgContentClass::SandboxedCode);
+        let signed_web = trust(PikgSecurityLevel::SelfSigned, PikgContentClass::SandboxedCode);
+        let plain_aiws = trust(PikgSecurityLevel::Unsigned, PikgContentClass::NoCode);
+        for kind in [TokenPrincipalKind::App, TokenPrincipalKind::Agent] {
+            let rw = agent(kind, UserType::Admin, AgentPermissionMode::ReadWrite);
+            assert_eq!(actor_kind(&rw), PikgActorKind::Agent);
+            let refused = commit(&rw, &web).unwrap_err().to_string();
+            assert!(refused.contains("[install:password_required]") && refused.contains("buckyos pikg sign"), "{refused}");
+            assert!(commit(&rw, &signed_web).is_ok(), "an Agent of the Zone signed it");
+            assert!(commit(&rw, &plain_aiws).is_ok(), "no code stays low");
+            let high_anyway = trust(PikgSecurityLevel::Friend, PikgContentClass::NodeCode);
+            let refused = commit(&rw, &high_anyway).unwrap_err().to_string();
+            assert!(!refused.contains("buckyos pikg sign"), "a friend signed it: signing again is no way out: {refused}");
+        }
+        let desktop = principal(UserType::Admin, "system:control-panel", true, true);
+        assert_eq!(actor_kind(&desktop), PikgActorKind::Admin);
+        assert_eq!(web.clone().for_actor(actor_kind(&desktop)).risk_level, PikgRiskLevel::Medium);
+        assert!(commit(&desktop, &web).is_ok());
+        let cli = principal(UserType::Admin, "app:buckycli@alice", false, false);
+        assert_eq!(actor_kind(&cli), PikgActorKind::Cli);
+        assert!(!web.clone().for_actor(actor_kind(&cli)).counted_as_outside);
+        assert_eq!(actor_kind(&principal(UserType::User, "system:control-panel", true, true)), PikgActorKind::None);
+    }
+
+    #[test]
+    fn an_agents_own_session_reaches_the_package_methods() {
+        for method in [
+            "apps.staging.finalize",
+            "apps.inspect",
+            "apps.plan.recompute",
+            "apps.submit",
+            "apps.install.confirm",
+            "apps.install.status",
+            "apps.upgrade",
+            "apps.rollback",
+            "apps.reconfigure",
+            "apps.uninstall",
+            "apps.shelf.publish",
+            "ext_tools.import",
+            "ext_tools.set_desired",
+            "agent.template.delete",
+            "agent.sign_app_doc",
+        ] {
+            assert!(is_package_method(method), "{method}");
+        }
+        for method in ["apps.start", "agent.update", "user.create", "apps.share.set"] {
+            assert!(!is_package_method(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn risk_levels_order() {
+        assert_eq!(higher_risk(PikgRiskLevel::Low, PikgRiskLevel::Medium), PikgRiskLevel::Medium);
+        assert_eq!(higher_risk(PikgRiskLevel::High, PikgRiskLevel::Low), PikgRiskLevel::High);
+        assert_eq!(recorded_risk(None), PikgRiskLevel::High);
     }
 
     #[tokio::test]

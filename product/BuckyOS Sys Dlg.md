@@ -11,9 +11,60 @@ System Dialog 是系统提供的一组通用功能dlg,参数稳定，任何应�
 
 ## sysdlg/app_installer
 
-安装 App。以模态方式拉起；独立 URL 只加载背景和 Installer，不要求先打开 App Service。协议依据是 [App 安装协议 beta 2.2](../doc/App%20安装协议.md)，原型模型见 [UI DataModel](../src/frame/desktop/src/app/app-service/UI_DATAMODEL.md)。
+安装一个 `.pikg`。装包只有两个入口（PIKG TODO Q5）：命令行，和这个对话框。打开任何 `.pikg` 都进它，先检查，再按包的类型分到五个确认页。各应用自己的“导入”“安装”按钮都拉起它，不再各做一套上传和确认。依据是 [App 安装协议](../doc/App%20安装协议.md) 和 [PIKG 类型登记](../doc/pikg/types.md)，App Service 一侧见 [App Service PRD](app_service/BuckyOS_App_Service_PRD.md)，数据模型见 [UI DataModel](../src/frame/desktop/src/app/app-service/UI_DATAMODEL.md)。实现在 `src/frame/desktop/src/sysdlg/app_installer/`。
 
-### 公开拉起参数
+### 拉起方式
+
+| 调用方 | 调用 |
+|---|---|
+| Desktop 内置应用 | `useOpenPikgInstaller()(launch)`（`sysdlg/app_installer/open.tsx`），或 `useSystemDialog().open('sysdlg/app_installer', launch)`。在调用方窗口的对话框层里显示：桌面是模态框，手机是窗口里的一页 |
+| 桌面窗口里的 Web App | SDK 的 `AppFrameClient.openAppInstaller(params)`：Shell 在该 App 的窗口上画对话框 |
+| 独立标签页里的 Web App | 同一个 `openAppInstaller`：SDK 在 App 页面上盖一层系统页 `/embed/sysdlg/app_installer`（协议同文件选择器的 `buckyos.sysdlg-embed`；系统页只接受本 Zone 的来源，用自己的会话） |
+| 链接 | `/sysdlg/app_installer?task_id=…` 或 `?identifier=…`：只加载背景和对话框 |
+
+`useOpenPikgInstaller` 在没有桌面窗口的地方只能打开链接能带的两种（`taskId`、`identifier`），在新标签页打开独立页。
+
+现在拉起它的地方：文件管理器里双击 `.pikg`、菜单“安装…”或打开方式里的“安装器”（文件类型显示为“应用包”）；Preview 打开 `.pikg` 时自己拉起一次，窗口里也有“安装”按钮；MessageHub 里点收到的 `.pikg` 附件；分享对话框对 `.pikg` 的“安装这个包”；App Service 的来源页、升级、改安装选项、回到上一个版本、任务条；设置里的扩展工具“导入”；Add Agent 向导的“安装其它模板”和 Users & Agents 的 Agent 模板页；AI 工作区的“导入 .pikg”；OpenDAN 的 Skills 页（嵌入的 Web App）。
+
+### Desktop 内的拉起参数
+
+```ts
+type PikgInstallerLaunch =
+  | { zonePath: string; source?: PikgSourceRef; expectKind?: PikgLandingKind; agentId?: string }
+  | { file: File; source?: PikgSourceRef; expectKind?: PikgLandingKind; agentId?: string }
+  | { object: { objId: string; name: string; size?: number; context?: string }; source?: PikgSourceRef; expectKind?: PikgLandingKind; agentId?: string }
+  | { pick: true; expectKind?: PikgLandingKind; agentId?: string }
+  | { taskId: string }
+  | { identifier: string; ref?: string }
+  | { reconfigure: string }   // AppInstanceId
+  | { rollback: string }      // AppInstanceId
+
+type PikgLandingKind = 'app' | 'agent_template' | 'aiws' | 'ext_tools' | 'agent_skills'
+interface PikgSourceRef { kind: 'zone_file' | 'upload' | 'message' | 'link' | 'cli' | 'shelf' | 'system'; referrer?: string; curator?: string; note?: string }
+```
+
+| 形态 | 语义 |
+|---|---|
+| `zonePath` | Zone 里的文件，DFS 路径（`/home/alice/x.pikg`）。服务端在原处读，字节不经过这台设备。来源缺省 `zone_file` |
+| `file` | 这台设备的文件。先在浏览器里检查结构、AppDoc 和签名（websdk 的 PIKG reader，不读 payload），不是包的在上传前拒绝；再经 NDM 上传一次。来源缺省 `upload` |
+| `object` | named store 里的对象，比如消息附件；`context` 是读它用的路径。先让当前用户能读到它，再按对象 staging；不行时下载后上传。来源缺省 `message` |
+| `pick` | 先拉起系统选择器（Zone 为主，本机作为选择器的本机来源），选完再打开对话框。检查出错时“换一个包”关掉对话框重新选 |
+| `taskId` | 跟踪一个已有的安装或升级任务，包括停在等待确认的升级 |
+| `identifier` | 应用标识。服务端按 DID 解析，不抓客户端给的 URL；`ref` 作为来源说明，来源记为 `link` |
+| `reconfigure` | 改一个已安装 App 的安装参数（M3）：同一个 AppDoc，新参数，先出计划再确认 |
+| `rollback` | 回到上一次升级前的版本（I9）：先出计划（旧版本到新版本），再确认；数据不回退 |
+
+`expectKind`：调用方期望的类型，包是别的类型时提示。`agentId`：skill 包默认装到这个 Agent。
+
+### Web App 的拉起参数
+
+```ts
+interface AppInstallerParams { zone_path?: string; expect_kind?: PikgLandingKind; agent_id?: string }
+```
+
+App 是不受信的，这三项就是全部契约：`zone_path` 是以 `/` 开头的 DFS 路径，2–4096 字符，不含 `..`、反斜杠和 NUL；`expect_kind` 取上面五种之一；`agent_id` 1–256 字符，只含字母数字和 `_.@:-`。未知字段被拒绝。没有 `zone_path` 时先拉起选择器。谁来装、批准了什么，App 管不着。
+
+### 公开链接参数
 
 ```ts
 type AppInstallerLaunchParams =
@@ -27,61 +78,78 @@ interface AppInstallerLaunchOptions {
 }
 ```
 
-必须且只能提供 `identifier` 或 `task_id`。所有重复 query key、未知 query key、未知 options 顶层字段、两种形态混用都被拒绝。URL 参数只 decode 一次。
+必须且只能提供 `identifier` 或 `task_id`。重复的 query key、未知 query key、未知 options 字段、两种形态混用都被拒绝。URL 参数只 decode 一次。
 
 | 参数 | 限制与语义 |
 |---|---|
-| task_id | 1–256 字符，不含空白或控制字符的不透明字符串；当前 TaskManager 生成 `t-<uuid>`。不转数字、不施加 i64 上限。只恢复已有 app.install/v1 或 app.update/v1 任务，不创建替代任务 |
-| identifier | 1–32768 字符的应用标识；AppDID、名称、Object ID 或链接先进入来源检查/导入。链接不是 App Meta，当前未接入的导入能力必须明确报错。公开入口不接受文件内容、AppDoc JSON、staging handle 或主机路径 |
-| ref | 1–2048 字符的来源说明，仅和 identifier 一起使用；不提高信任等级、不表示 owner 或管理员授权 |
-| options | URL 中为一次 percent-encode 的 JSON 对象，序列化后最多 16384 字符；仅是初始建议，不是批准 |
-| options.target | node_id/DID 来自真实节点清单，至少一个；同时提供必须匹配。OS/arch 来自节点信息，调用方不能自填 |
-| options.install_params | JSON 对象；当前 Mock 仅投影受支持的 auto_start 建议，未支持建议不伪装成已生效，不直接透传至 Task。完整字段映射留待集成 |
-| options.offline | 禁止网络获取，仍要求信任、内容、平台与配置通过 |
+| task_id | 1–256 字符，不含空白或控制字符的不透明字符串。只恢复已有任务，不创建替代任务 |
+| identifier | 1–32768 字符的应用标识。拒绝以 `{` 或 `/` 开头的、像 staging handle（`pikg-stage-`）的、像 JWT 的值：公开入口不接受文件内容、AppDoc JSON、staging handle 或主机路径 |
+| ref | 1–2048 字符的来源说明，仅和 identifier 一起使用；不提高信任等级、不表示授权 |
+| options | 一次 percent-encode 的 JSON 对象，最多 16384 字符；照常校验，但真实安装器现在不使用它，目标和参数在对话框里选 |
 
-`policy`、`auto_confirm`、`user_id` 不属于公开参数。不能从链接请求 LOCAL_DEVELOPER / SYSTEM_INTERNAL 或绕过确认。安装归属来自已认证账号；原型使用明确的 Mock 身份上下文。敏感配置不能放入 URL，应在 Installer 内输入。
+`policy`、`auto_confirm`、`user_id` 不属于公开参数。安装策略由安全等级决定，链接要不来 `LOCAL_DEVELOPER` 或 `SYSTEM_INTERNAL`。敏感配置不能放进 URL。
 
 ```text
 /sysdlg/app_installer?identifier=did%3Abns%3Anextcloud.buckyos
 /sysdlg/app_installer?task_id=t-0123456789abcdef0123456789abcdef
 ```
 
-### 公开流程和恢复
+独立页上建出任务以后，地址用 `history.replaceState` 改成 `?task_id=…`，刷新回到同一个任务。
 
-1. 验证结构、长度、互斥关系与用户权限。
-2. `task_id` 只加载授权范围内的已有任务。缺失、无权限、类型不支持必须显示错误，不创建新任务。
-3. `identifier` 先完成来源导入与 `apps.inspect`。此时是检查草稿，没有持久执行任务；InstallPlan 中即便预留了 task_id，也不代表任务已经存在。
-4. 展示校验、计划及当前 readiness。相同内容已满足时可直接查看应用，不新增任务；升级显示版本与影响；降级拒绝。
-5. 配置修改后重新 Inspect；用户明确确认最新计划并完成 sudo 授权，才向 `apps.submit` 提交批准的 plan fingerprint 和幂等键。
-6. submit 可返回 `satisfied` 与 `task_id:null`，也可返回新任务身份。只有实际创建任务后，独立入口才使用 history.replaceState 归一化为 `?task_id=...`。
-7. 检查草稿刷新时重新 Inspect，敏感输入重填，不恢复授权。任务刷新时恢复执行、Plan/AppDoc 展示快照与安装结果；其中完整恢复快照目前是 Mock 定义，真实 status 接口需扩充。
-8. 失败 retry 可能产生新 task_id 与 retry_of；暂停 resume 可沿用原编号。始终跟随返回值，重试后 URL 也跟随。
+### 流程
 
-关闭检查页是退出准备并释放引用；关闭已提交任务是后台执行。取消必须显式执行，并受 `desired_state_committed` 边界限制；提交配置后不再承诺撤销。Completed 与节点部署、健康启动分开显示。
+1. **Staging**：`apps.staging.finalize`，`zone_path`、`source_obj_id`（加 `size`）二选一，带 `purpose: 'inspect'` 和 `source`。返回 staging handle、`pikg_digest`、大小、`content_obj_id`。`identifier` 不经过这一步。
+2. **检查**：`apps.inspect { source: { kind: 'local_pikg', staging_handle } }`（或 `{ kind: 'identifier', identifier, referrer? }`）。不改任何状态，没有任务。摘要一节显示：名称、类型（与 `expectKind` 不符时提示）、版本变化（升级的旧到新、升级会中断服务、已安装、同版本覆盖、回退）、阻塞原因（超限、版本规则）、标准检测结果（花园、画报：是否声明、缺什么，只报告）、身份（AppDID、AppDoc 对象 ID、`pikg_digest`、文件名、包里写的作者，注明“包里写的名字不核对，核对的是签名人”），以及等级：安全等级、签名人、内容类别、风险等级、来源；风险是高的，单列权限、容器参数、要执行的东西。
+3. **按类型进确认页**：类型取 `inspect.landing.kind`，没有时按 AppDoc 的 `app_type`。
 
-### 内部导入上下文
+| 类型 | 确认页 | 提交 | 完成后 |
+|---|---|---|---|
+| `web`、`dapp`（`app`） | 检查页：组件、服务、权限、存储、环境变量、高风险参数、目标、自动启动、就绪状态。配置页：目标节点（`zone.devices.list`，离线的不可选）、离线安装、可选组件、服务暴露、可选权限与资源邀请级别、存储、环境变量、自动启动；改了先 `apps.plan.recompute`。最终摘要：目标、版本、下载量、组件、权限、环境变量（名字像密钥的遮住）、自动启动、影响 | `apps.submit`（带计划、`approved_plan_fingerprint`、幂等键） | 任务页，“打开应用”。同版本同内容是“已安装”，只给“查看应用” |
+| Agent 模板（`agent_template`） | 权限、runtime 要求（`sdk_version`、`req_capbilities`）、高风险参数；Agent Loader 的检查结果（`package_check`：不过时列出问题并禁止提交，跑不了时只提示）；更新已有模板时提示“跟随模板更新的 Agent 会用这个版本重建” | `apps.submit`（登记进模板库） | “用它创建 Agent”（打开 Add Agent 向导并选中这个模板） |
+| skill（`agent_skills`） | 先选 Agent（只列调用者自己的 Agent，`agentId` 预选）；然后是该 Agent 的计划：版本变化、安全等级与签名人、风险等级、版本规则的阻塞、每个 skill 及它替换了谁、新版本去掉的 skill、Agent 缺的命令、手册文本里查出的问题 | 该 Agent 的 `skills.install_plan`、`skills.install { pikg: { content_obj_id, pikg_digest }, plan_digest, replace? }`（Agent 自己读 staging 的包） | “打开 Skills 页” |
+| aiws | 包里的控件（kind、版本，`html` 控件标出“会在工作区页面里跑自己的代码”）和模板（分类），来自 `inspect.contents`；含 `html` 控件时提示 | `apps.submit`（转 aiworkspace 的 `ext.install`，进调用者的库） | “打开 AI 工作区”“用模板新建” |
+| 扩展工具（`ext_tools`） | 只有管理员能继续。先试运行 `ext_tools.import { staging_handle, dry_run: true }`（不要 sudo）：提供的命令、平台、各平台大小、依赖、在线项，当前启用的版本，Repo 里是否已有，版本规则的拒绝，别的发布者的同 id 包（要勾选“仍然导入”）。导入后第二步问是否现在启用，列出启用计划；要取代别的发布者已启用的包时须勾选“取代” | `ext_tools.import { staging_handle, confirm_conflict? }`；启用是 `ext_tools.plan` / `ext_tools.set_desired { id, enabled: true, version, app_id, replace? }` | “打开扩展工具”；“以后再说”也可以，之后在设置里启用 |
 
-App Service、文件关联处理器、文件浏览器与 NDM 导入方负责受控字节导入。现有后端提供 `apps.staging.finalize/status/release`，之后以 `LocalPikg { staging_handle }` 参与 inspect/submit。不能在准备阶段调用旧安装入口来提前创建执行任务。
+4. **确认与 sudo**：除了 skill 和扩展工具的启用，每次提交前弹系统的 sudo 密码框（`appid: control-panel`，`aud` 是这次调用的方法名：`apps.submit`、`apps.install.confirm`、`apps.install.retry`、`apps.reconfigure`、`apps.rollback`、`ext_tools.import`）。授权只用于这一次调用。后端在前门检查：管理员，Control Panel 会话或命令行会话，改变状态时要 sudo 会话（命令行会话算 sudo）；拒绝时错误带 `[install:admin_required]`、`[install:session_not_allowed]` 或 `[install:sudo_required]`。skill 包不弹 sudo，由 Agent 的服务自己核对调用者是管理员并且是这个 Agent 的 owner。
+5. **任务**（App 类）：`apps.install.status` 每 3 秒读一次，到结束为止。可用动作以服务端的 `available_actions` 为准：有 `commit_point` 之前可以取消（`apps.install.cancel`，普通或强制）；可重试的失败 `apps.install.retry`，跟随返回的新 task_id，保留 `retry_of` 的链接；等待确认的升级显示计划和新增权限，`apps.install.confirm`。页面带 Task Center 的链接。
+6. **改安装选项与回退**：`apps.reconfigure`、`apps.rollback` 都是两步：不带指纹时服务端回一个计划（并把 Zone 保留的包重新 staging），带上计划和它的指纹时开始任务。改选项从 `apps.status` 的安装记录取当前参数起步；回退在 `previous_version.rollback_available` 为假时不可用。
 
-原型内部调用可以使用 `AppInstallerInternalParams = AppInstallerLaunchParams | { draft_id: string }`，它引用同一、按 Zone/用户隔离的 Store 中的来源草稿。此字段仅在可信进程内传递，**不是公开 URL/iframe 参数**；公开查询传 draft_id 会被拒绝。内部引用不包含路径或字节，不向外部调用方回传 staging handle。
+非管理员：检查照常，确认页显示“需要管理员安装：现在只有 Zone 管理员能装包”，提交按钮不可用。依据是 `inspect.caller_is_admin` 和阻塞原因 `admin_required`。
 
-本地来源不必先创建任务再拉起 Installer。检查、授权和任务提交都发生在公共 Installer 的统一流程中，来源页只交付来源上下文。
+关闭：提交前关闭释放这次 staging（`apps.staging.release`）；提交后关闭是转为后台，不等于取消。
 
 ### Dialog 返回值
 
 ```ts
+// Desktop 内
 type AppInstallerDialogResult =
   | { action: 'background' }
   | { action: 'change-source' }
   | { action: 'close' }
   | { action: 'view-app'; serviceId: string }
+  | { action: 'installed'; kind: PikgLandingKind; app_id: string; version: string; detail?: string }
+
+// Web App 收到的
+type AppInstallerResult =
+  | { action: 'installed'; kind: PikgLandingKind; app_id: string; version: string; detail?: string }
+  | { action: 'closed' }
 ```
 
-`serviceId` 对普通应用是完整 AppInstanceId。返回值不包含密码、sudo token、敏感环境变量、文件内容或内部引用。跨来源通信的 origin/权限验证属于真实 Dialog SDK 集成，不把这个 React Mock 回调宣称为已完成的跨域协议。
+`detail`：App 是它的 AppInstanceId，Agent 模板是模板 id，skill 是装到的 Agent，aiws 是库里的包 id，扩展工具是包 id。`serviceId` 是完整 AppInstanceId；“打开应用”先打开 App 自己的窗口，打不开时退回 App Service 的详情页。返回值不包含密码、sudo token、staging handle、敏感环境变量或文件内容。Web App 拿到的结果经 SDK 的 `readAppInstallerResult` 校验。
 
-### 已知集成缺口
+### 原型
 
-截至 `4f22b93a`：Control Panel 不抓取客户端 URL；Object ID 需要本地内容；签名封装仍需 detached envelope 与 PIKG reader 对齐；安装入口尚需强制 sudo 授权闭环；status 尚缺完整 Plan/AppDoc/运行结果快照；Cancel capability 需按提交边界修正；运行就绪须聚合匹配 deployment 的节点证据。其余全量管理、Settings 保存和诊断缺口见 [App Service PRD](app_service/BuckyOS_App_Service_PRD.md)。本轮不实现这些后端功能。
+`VITE_CP_USE_MOCK` 下对话框用 App Service 的 Mock Store（`sysdlg/AppInstaller.tsx` 的 `InstallerContent`），供 e2e 使用。原型内部多一个 `{ draft_id }` 参数，引用同一 Store 里的来源草稿，不是公开参数；包类的拉起在原型里读出文件后建草稿。原型的行为不代表产品行为。
+
+### 没做的
+
+- 链接的 `options` 不生效（见上）。
+- 对话框里不能替别的用户装：没有选 owner 的地方（命令行 `buckyos app fetch --owner` 可以）；也不能给别人的 Agent 装 skill 包，只读 Agent 装不了 skill 包。
+- 更新 Agent 模板时只给一句提示，不列出具体哪些 Agent 会跟着更新。
+- staging 的配额只有 system-config 键 `services/control_panel/settings/pikg_staging`，没有 RPC 和界面。
+- 扩展工具在多节点 Zone 上的分发（XE6）：节点之间不搬运 Repo 里的内容，靠随系统发布的种子。
+- BuckyOSApp 里打开 `.pikg`（U11）：按 Q10 后做。
+- Desktop 没有“输入链接”这个来源；服务端不抓 URL。
 
 ## sysdlg/share
 
@@ -113,7 +181,7 @@ Desktop 内调用：`useSystemDialog().open('sysdlg/share', params)`（`src/fram
   不超过 32 MiB 时作为动态附件，否则带不过期链接卡片）。提交前说明会用哪种方式；确认后打开目标应用，由目标应用
   选择收件人或可见范围，完成或取消后回传 `share.app.report`。
 - 上线：文件夹含 `index.html` 时提示受管理站点上线尚未提供，给出复制到 Public 或分享链接两条替代；`.pikg` 文件
-  引导到 App Service 安装。
+  提示“安装这个包”，带着文件打开安装对话框（`sysdlg/app_installer`）。
 - 管理入口：“在‘我的内容’中管理”打开独立 App `my-content`。
 
 ### Dialog 返回值
@@ -208,8 +276,8 @@ type SelectedContent =
 
 ### 已知缺口
 
-- Zone 文件的 `ensureObjId` 依赖 nfs_server 的 `snapshot`，尚未提供；因此 App Service 安装向导和 MessageHub 的
-  “从 Zone 选择”还没有接入。
+- Zone 文件的 `ensureObjId` 依赖 nfs_server 的 `snapshot`，尚未提供；因此 MessageHub 的“从 Zone 选择”还没有接入。
+  安装对话框不需要对象 ID：选中的 Zone 文件按路径交给服务端读（`apps.staging.finalize { zone_path }`）。
 - 搜索和预览不在这一版。
 
 ## sysdlg/request_do

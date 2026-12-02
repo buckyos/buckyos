@@ -1278,6 +1278,8 @@ pub struct InstallReport {
 pub struct Accepted {
     pub level: String,
     pub plan_digest: String,
+    /// The owner's Agent that accepted it for them (rule A): recorded as `acting_agent`, and the audit names it.
+    pub acting_agent: Option<String>,
 }
 
 /// Install the files of `pkg` into the AgentRoot `root`. A skill whose name is taken by a skill of the agent package,
@@ -1336,6 +1338,7 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
         signer_did: f.trust.signer.as_ref().map(|s| s.signer_did.clone()),
         approved_by: who.to_string(),
         approved_at: now / 1000,
+        acting_agent: accepted.and_then(|a| a.acting_agent.clone()),
         source: f.source.clone(),
         dev_overwrite: false,
     });
@@ -1382,10 +1385,11 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
         states.push((key(kind, name), state));
     }
     save_record(root, &record)?;
+    let by = accepted.and_then(|a| a.acting_agent.as_deref()).unwrap_or(who);
     update_state(root, |state| {
         for (kind, name) in &removes {
             forget(state, *kind, name);
-            audit(state, who, "remove", &key(*kind, name), &format!("not in {} {}", pkg.package, pkg.version));
+            audit(state, by, "remove", &key(*kind, name), &format!("not in {} {}", pkg.package, pkg.version));
         }
         for (id, install) in states {
             match install {
@@ -1396,7 +1400,7 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
                     state.install.remove(&id);
                 }
             }
-            audit(state, who, "install", &id, &format!("{} {} ({digest})", pkg.identity(), pkg.version));
+            audit(state, by, "install", &id, &format!("{} {} ({digest})", pkg.identity(), pkg.version));
         }
         Ok(())
     })?;
@@ -1991,7 +1995,7 @@ mod tests {
         assert_ne!(plan.plan_digest, super::plan(root, &changed).unwrap().plan_digest, "another package is another plan");
 
         // Installing is copying: the skill is on at once, with what the owner accepted on record.
-        let report = install(root, &p, true, "owner", Some(&Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone() })).unwrap();
+        let report = install(root, &p, true, "owner", Some(&Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone(), ..Default::default() })).unwrap();
         assert_eq!(report.skills.len(), 3);
         let tool = list(root, Some(SkillKind::Work)).unwrap().into_iter().find(|m| m.name == "tool").unwrap();
         assert!(tool.enabled && tool.why_off().is_none());

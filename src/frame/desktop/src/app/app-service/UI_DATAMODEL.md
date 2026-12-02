@@ -1,27 +1,114 @@
-# App Service / App Installer UI DataModel — beta 2.2
+# App Service / App Installer UI DataModel
 
-更新：2026-09-05；源码复核基线：`4f22b93a`。本模型描述已实现的 Mock 原型，并为真实集成明确边界。旧数字任务 ID、旧 Mock 缓存及 Draft v0.5 模型不迁移。
+更新：2026-12-02；源码复核基线：`fe7a75898`。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
 
-依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../doc/App%20安装协议.md)。从本目录到仓库根是六层；代码单一事实来源为 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)，Mock 只作为数据提供方。
+依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../doc/App%20安装协议.md)、[PIKG 类型登记](../../../../../../doc/pikg/types.md)。从本目录到仓库根是六层。真实模式的单一事实来源是 `src/sysdlg/app_installer/wire.ts`（后端的返回形状，计划原样回送）和 [data/types.ts](./data/types.ts)（管理操作的视图类型）；原型的是 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)。
 
 ## 1. 结构与入口
 
 | 入口 | 职责 |
 |---|---|
-| `AppServiceAppPanel.tsx` / `components/layout/AppServiceShell.tsx` | 首页、来源、详情导航，原有窗口及移动端容器 |
-| `pages/InstallWizard.tsx` / `components/installer/FilePickerDialog.tsx` | 来源表单、本地字节检查、Personal Server 示例选择、可取消导入 |
-| `src/sysdlg/AppInstaller.tsx` | 严格公开参数解析、检查草稿、计划编辑、sudo、提交与恢复 |
-| `components/RuntimeSummary.tsx` | 安装结果以外的独立、按类型显示的运行证据 |
-| `mock/fixtures.ts` | 应用声明、节点清单、初始多 owner 安装与三层列表 |
-| `mock/store.ts` | inspect/submit/retry/resume/cancel、引用寿命、任务及运行模拟、缓存隔离 |
-| `hooks/use-app-service-store.ts` | App Service、公共 Installer、Task Center 共用 Store |
-| `src/components/sudo.tsx` | 统一 sudo 交互；可选 requestPassword 适配，默认真实请求路径保留 |
-| `src/api/task_mgr.ts` | 在 Mock Task Center 映射已有安装任务，保留原 task_id，不产生第二份任务 |
-| `src/i18n/app-service.ts` | beta 2.2 词条及统一 sudo 中英文 |
+| `AppServiceAppPanel.tsx` / `components/layout/AppServiceShell.tsx` | 首页、来源、详情、我上架的包的导航，窗口及移动端容器 |
+| `pages/HomePage.tsx` | 应用卡片、任务条、“我上架的包”入口（桌面在页头，手机在“更多”菜单） |
+| `pages/DetailPage.tsx` | 启停、部署、撤销提示、Settings（只读）、谁能用、资源邀请、App 登录、管理区（升级、改安装选项、回到上一个版本、卸载） |
+| `pages/InstallWizard.tsx` | 来源页：“选择应用包”拉起系统选择器，或拖入文件；原型的 fixture 来源只在 Mock 下显示 |
+| `pages/ShelfPage.tsx` | 我上架的包：列出、上架、下架 |
+| `data/index.ts` | 选实现（`real.ts` / `mock.ts`）；`useManagementAccess`、`useAppManagementState`；跟踪启停、卸载的任务直到结束（离开页面也继续）；首页任务条 `useAppTasks` |
+| `data/real.ts` | App Service 在 Zone 上的全部 Control Panel 与 TaskMgr 调用，以及到视图类型的映射 |
+| `data/mock.ts` | 同一接口的原型实现 |
+| `data/installer.ts` | App Service 拉起安装对话框的地方：跟踪任务、升级、改安装选项、回退 |
+| `data/sudo.ts` | 本页的 sudo 授权：一次授权 10 分钟内复用 |
+| `realApps.ts` | `apps.list` + `apps.status` 到卡片与运行视图的映射（§3.3） |
+| `src/sysdlg/AppInstaller.tsx` | 对话框入口与公开链接解析（`parseAppInstallerLaunchQuery`）；真实模式交给 `RealInstaller`，Mock 下是原型的 `InstallerContent` |
+| `src/sysdlg/app_installer/` | 真实安装对话框：`launch.ts`（拉起参数与返回值）、`open.tsx`（`useOpenPikgInstaller`）、`rpc.ts`（对话框的全部调用）、`wire.ts`（返回形状）、`session.ts`（类型分流、能否安装、阻塞原因）、`RealInstaller.tsx`（步骤）、`AppFlow.tsx`、`KindFlows.tsx`（四个非 App 确认页）、`MaintenanceFlow.tsx`（改选项、回退）、`TaskView.tsx`、`Summary.tsx`、`TrustPanel.tsx`、`pick.tsx`、`precheck.ts`、`useApproval.ts`、`embed.ts` 与 `AppInstallerEmbedApp.tsx`（独立标签页框进来的 `/embed/sysdlg/app_installer`） |
+| `components/RuntimeSummary.tsx` | 安装结果以外、按类型显示的运行证据 |
+| `mock/fixtures.ts`、`mock/store.ts`、`hooks/use-app-service-store.ts` | 原型的 Store；真实模式下 Store 只装 `apps.list` 映射出的应用（§3.3） |
+| `src/components/sudo.tsx` | 统一 sudo 密码框（`sudo_by_password`）；原型经 `requestPassword` 适配 |
+| `src/i18n/app-service.ts`、`app-service-manage.ts`、`app-installer.ts` | 文案 |
 
-这些 `src/...` 路径以 `src/frame/desktop` 为根。界面仍是 Mock，不隐式切换到真实安装；无新依赖或通用框架。
+这些 `src/...` 路径以 `src/frame/desktop` 为根。
 
-## 2. 身份与模型分层
+## 2. 安装对话框（真实模式）
+
+拉起参数 `PikgInstallerLaunch`、返回值 `AppInstallerDialogResult` 和各形态的语义见 [Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md) 的 `sysdlg/app_installer` 一节；定义在 `launch.ts`。
+
+### 2.1 步骤
+
+`RealInstaller` 的步骤：`pick` → `staging { name, percent }` → `inspecting { name }` → `package { pkg }` → 各确认页；`task { taskId }`；`maintenance { kind: reconfigure | rollback, appInstanceId }`；`error`。初始步骤由拉起参数决定：`taskId` 直接到 `task`，`reconfigure` / `rollback` 到 `maintenance`，`pick` 先选包，其余先 staging（`identifier` 跳过 staging 直接检查）。
+
+`InspectedPackage`（`session.ts`）：`source`（`{ staging_handle }` 或 `{ identifier, referrer? }`）、`staged`（`StagedPikg`，identifier 没有）、`inspection`（`WireInspection`）、`name`（显示用的文件名）、`origin`（`PikgSourceRef`）。
+
+### 2.2 后端形状（`wire.ts`）
+
+| 类型 | 字段 |
+|---|---|
+| `StagedPikg`（`apps.staging.finalize`） | handle、pikg_digest、size、expires_at、content_obj_id、source |
+| `WireInspection`（`apps.inspect`、`apps.plan.recompute`，以及 `apps.rollback` / `apps.reconfigure` 不带指纹时回的计划） | plan（原样回送）、status（`WirePlanStatus`：plan_fingerprint、readiness、target_issues、config_issues、permission_options、estimated_download_bytes、warnings、upgrade_from、new_permissions、interrupts_service）、trust、landing、high_risk_params、standards、caller_is_admin、package_check（只有 Agent 模板）、blockers、size、contents（aiws 的控件与模板，或扩展工具的清单）、staging_handle 与 rollback（回退和改选项的计划） |
+| `PikgTrust` | security_level（system / trusted / friend / self_signed / stranger / unsigned）、signer、content_class（no_code / agent_text / sandboxed_code / node_code）、risk_level（low / medium / high）、source、risk_items |
+| `PikgLanding` | kind（app / agent_template / aiws / ext_tools / agent_skills）、installed、version_decision（install / satisfied / upgrade / dev_overwrite / rollback_to_previous）、version_rejection（same_version_different_content / downgrade / invalid_version） |
+| `PikgBlocker` | admin_required（只挡调用者）、size_exceeded、version_rejected、package_check_failed |
+| `WireSubmitResult`（`apps.submit`、`apps.rollback`、`apps.reconfigure`） | action、task_id、app_instance_id；Agent 模板的 template_id；aiws 的 pkg_id、controls、workspace_templates；version、version_decision、proof_id |
+| `WireTaskStatus`（`apps.install.status`） | task_type、task_phase、task_outcome、app_name、app_version、stage、progress、approval_request、error、available_actions、retry_of、commit_point、plan、plan_status、approval、trust、version_decision、result |
+| `SkillInstallPlan`（Agent 的 `skills.install_plan`） | package、version、plan_digest、skills（各自的 replaces）、removes、risk（手册文本里查出的问题）、command_status、pikg（app_id、app_doc_object_id、pikg_digest、trust）、landing、blockers |
+| `ExtToolsImportResult`（`ext_tools.import`） | id、app_id、version、manifest、trust、in_repo、rejection、conflicts（app_id、versions、enabled）、enabled、enable_plan；真正导入后多 stored、content_id、entry |
+| `ExtToolsPlanResult`（`ext_tools.plan`） | enable、disable、errors、decisions、replaces、notes |
+
+### 2.3 规则
+
+- 类型分流：`landing.kind`，没有时按 AppDoc 的 `app_type`（`landingKind`）。
+- 能否安装（`callerMayInstall`）：`blockers` 含 `admin_required` 就不能；否则看 `caller_is_admin`；服务端没说时按账号类型给提示。各落地方提交时再查。
+- 挡所有人的原因（`packageBlockers`）：`size_exceeded`、版本拒绝（显示成 `version_<code>`），以及其余非调用者的阻塞；Agent 模板页自己列 `package_check` 的问题。
+- 已满足（`isSatisfied`）：`landing.version_decision = satisfied` 或 `plan.plan_use = SATISFIED`。
+- 计划原样回送，浏览器不重算指纹。提交的幂等键是“本页一个随机键 + 计划指纹”，同一计划重复提交得到同一个任务。
+- sudo（`useApproval`）：每次提交单独要，`appid: control-panel`，`aud` 是方法名（`apps.submit`、`apps.install.confirm`、`apps.install.retry`、`apps.reconfigure`、`apps.rollback`、`ext_tools.import`）。skill 包和 `ext_tools.set_desired` 不要。
+- staging 的寿命：提交前关闭或换包时释放；回退和改选项每出一次计划，服务端把 Zone 保留的包重新 staging 一份，没提交的那份在被替换或关闭时释放。
+
+## 3. App Service 管理（真实模式）
+
+### 3.1 视图类型（`data/types.ts`）
+
+| 类型 | 字段与来源 |
+|---|---|
+| `AppManagementState` | actions（`apps.status.available_actions`；能卸载的也能升级和改选项）、rollbackVersion（`previous_version.rollback_available` 为真时的版本）、deployment、docState（active / revoked / unknown）、appType、upgradeInterruptsService、categories（含 `garden` 的是秘密花园） |
+| `DeploymentState` | configPublished、deployed、healthy（停止的为 null）、stopped（`should_run = false`）、nodes（nodeId、state、healthy、error） |
+| `UpgradeCheck` | state（`AppUpdateState`）、installedVersion、availableVersion（`resolved_version`）、permissionsAdded、checkedAt |
+| `UpgradeStart` | `{ launch: { taskId } }`（等待确认的任务）或 `{ check }`（没有可升级的，带原因） |
+| `AppTaskView` | taskId、kind（install / update / uninstall / lifecycle / batch / other）、title（安装和升级任务取 `apps.install.status` 的应用名和版本）、ownerUserId、state、updatedAt、followInInstaller |
+| `ShelfItem` | appId、name、version、appType、size、publishedAt、publishedBy、appDocObjectId、contentId |
+| `StagedPackage` | handle、fileName、size、name、version、appType、securityLevel（上架确认页用） |
+
+### 3.2 规则
+
+- 管理员：`useManagementAccess` 按账号类型。管理区的按钮在“是管理员、Zone 提供了这个动作、没有操作在进行”时可用；非管理员看到“只有管理员能做”。
+- 启停按钮按 `apps.status.available_actions`（owner 或管理员），不要 sudo。
+- 跟踪：启停、卸载的任务每 1.5 秒查一次 TaskMgr，最多 10 分钟；结束后刷新应用列表，再做后续（花园卸载成功后撤销它的授权）。
+- 首页任务条：`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1` 各取最近 10 条；留进行中的和 30 分钟内结束的；有进行中的 4 秒一刷，否则 15 秒。
+- 升级：`apps.upgrade` 回 `batch_upgrade` 时按错误处理（那是不带 selector 的批量形式）；同一次检查用同一个幂等键，失败后再点会重放同一个任务。
+- 上架：Zone 文件 → `apps.staging.finalize { zone_path, purpose: 'install', source: { kind: 'zone_file' } }` → `apps.inspect`（只读出名称、版本、类型、签名等级；安装的阻塞不挡上架）→ 确认 → sudo → `apps.shelf.publish { staging_handle }`；取消或失败时释放 staging。只收 Zone 文件。
+
+### 3.3 应用列表与运行证据
+
+真实模式仅展示 `apps.list` 的授权应用，不加载 Mock 应用、系统/内核服务、安装任务和草稿。列表不是全 Zone 管理清单。
+
+`apps.list.runtime_type` 来自 AppDoc 的应用分类，`dapp`/`service` 不代表 Docker；`state` 是期望配置状态，不能作为运行成功证据。真实模式读取 `apps.status`：
+
+| RPC 字段 | UI 投影 |
+| --- | --- |
+| `desired_spec.packages[].sub_pkg_name`（无选择包时用 `app_doc.pkg_list`） | script/docker 运行类型；两者都有或均无时保留 unknown；web/agent 沿用明确的应用分类 |
+| `desired_deployment` | `RuntimeView.expected_deployment`，比较实例、task、AppDoc、generation 及可选 pikg digest |
+| `runtime_instances` | 匹配部署、未过期且非未来报告；达到期望数量的 started/healthy 且无错误才为 running |
+| `static_web_evidence` | 匹配部署、新鲜、内容已物化且对应网关 generation 已加载；数量满足要求才为 running，不依赖 spec.state 从 new 改成 running |
+| `deployment_error`、不健康报告 | error 与原始错误码；不能因进程存在显示健康 |
+| 无证据、过期/错误部署、查询失败 | unknown，不能沿用配置状态或模拟成功 |
+| `doc_state = revoked`（卡片或 `apps.status`） | 卡片的撤销提示 |
+
+后端时间戳为秒，映射为 RuntimeView 的毫秒。静态证据要求 `materialized_at > 0`、`materialized_at <= gateway_ready_at <= observed_at <= now < expires_at`；聚合使用满足副本数所需报告的最早过期时间。停止配置收到真实 stopped/notexist/exited 才显示 stopped；进程尚在 started 时显示 stopping。
+
+每次读取为一次 `apps.list` 加每应用一次 `apps.status`，最多四个状态请求并发，同一 Store 的并行刷新合并。App Service 挂载期间每 15 秒刷新，关闭后清理定时器；单个状态查询失败会置该项 unknown。上下文切换用 generation 丢弃旧响应。没有后端批量接口，RPC 数量随应用数线性增长。
+
+真实模式的运行日志为空，Settings 为空且只读；Docker 与跨节点诊断没有接。
+
+## 4. 原型：身份与模型分层
 
 ```text
 SourceReference → InspectionDraft → InstallPlan + PlanReadiness
@@ -39,7 +126,7 @@ AppServiceItem = 应用实例或 SystemServiceId 的页面投影
 | `ScopeContext` | zone_id / user_id / role；原型默认 prototype-zone / alice / admin，独立于真实登录 |
 | `InstallTarget` | node_id、node_did、label、os、arch、online；来自节点清单，页面不可自造 OS/arch |
 | `SourceReference` | reference_id、kind、display_name、size_bytes、expires_at、state；referrer 仅来源说明；fixture/scenario/content_available 是 Mock 提供方字段 |
-| `PickedPikgFile` | location/name/sizeBytes，device 使用暂存 File 对象，Personal Server 使用受控 fixture 名；File 不持久化、不向外部返回 |
+| `PickedPikgFile` | location/name/sizeBytes，device 使用暂存 File 对象；`personal-server` 取值还在类型里，界面已没有这个来源；File 不持久化、不向外部返回 |
 | `SourceParseResult` | `{ok:true,source}` 或 `{ok:false,code}`，错误码经 i18n 映射；URL/对象/JSON 不伪造可导入结果 |
 | `AppDocumentView` | AppDoc v1 的检查/配置所需投影，不是完整 AppDoc wire DTO；保留 schema_version/doc_type/did/object_id/app_id/show_name/version/app_type、运行类型及发布 owner/controller/author |
 | `PermissionItem` | scope_path/actions/required/exp；批准值必须是原声明的精确子集，包含全部必需项 |
@@ -61,7 +148,7 @@ AppDID 样本为 `did:bns:nextcloud.buckyos`；AppId 为 `nextcloud.buckyos.bns.
 
 `AppDocumentView.runtime_type` 是部署方式（docker/script/web/agent/unknown），与 AppDoc.app_type 的 dapp/web/agent 不混为同一枚举。`docker:null` 不表示“原生服务”。
 
-## 3. 输入 schema
+## 5. 原型：输入 schema
 
 所有配置输入从 `InstallInput = z.infer<typeof installerApprovalSchema>` 推导。`createInstallInputSchema(app, targets, localPikg)` 增加声明驱动的跨字段校验；React 表单通过 zodResolver 接入。
 
@@ -119,7 +206,7 @@ AppDoc candidate schema 是输入预检，不做签名、Object ID、包图或�
 
 合法样本：选择 worker 并保留 main；授权可选 wan 原条目；启用已声明 external 只读目录；关闭自动启动。非法样本：只选 worker、把必需权限 write 改成 read、删除 data 映射、设置 BUCKYOS_APP_INSTANCE_ID、重复暴露端口、向未知节点提交。Playwright 使用独立样本验证这些跨字段拒绝。
 
-## 4. 状态与转换
+## 6. 原型：状态与转换
 
 ### 来源
 
@@ -184,7 +271,7 @@ RuntimeView.status = installing / deploying / starting / running / stopping / st
 | 任务 | Running/Waiting、已提交边界 | 历史任务和结果 | Missing/Forbidden、分类失败、未知阶段 |
 | 详情 | 控制操作待收敛 | 分类型运行视图；日志为空 | 无权限/应用缺失、操作失败/超时、诊断不可用 |
 
-## 5. 缓存、恢复与敏感数据
+## 7. 原型：缓存、恢复与敏感数据
 
 缓存键：`buckyos.app-service.v4:<zone_id>:<user_id>:<role>`；内容含 model_version=4 与完整 scope 校验。无旧缓存读取或迁移。模拟身份切换清空在途 timers/grants 并加载新命名空间；reload/公共 task URL 仅访问当前命名空间。
 
@@ -194,17 +281,17 @@ RuntimeView.status = installing / deploying / starting / running / stopping / st
 
 任务快照中的 Plan 是脱敏展示快照，真实后端执行数据不得取自浏览器 localStorage。后续恢复接口需要安全的 secret reference/脱敏字段协议；原型不把脱敏后缺失的环境值伪装成可直接重放的真实安装输入。
 
-## 6. 列表与聚合
+## 8. 原型：列表与聚合
 
 当前原型没有后端分页：应用清单为有限 Mock 集合，按 fixture 顺序，新增实例置顶；任务按 updated_at 降序。不提供版本列表、批量操作或用户可配置分页。普通用户过滤 owner，管理员显示 Mock 管理范围。同 AppDID 不同 owner 独立；同实例重试/升级不新增重复卡片。
 
 Task Center 的 Mock adapter 从同一 Store 取任务，并映射 TaskCenter 的 rootTaskId/taskId 为安装 task_id。retry_of 是尝试关联，不假造 TaskManager parent/root 关系。其查询与事件策略沿用 Task Center，真实列表分页、全量安装总数和权限由后续 API 定义。
 
-## 7. Mock 数据契约与场景
+## 9. 原型：Mock 数据契约与场景
 
 ### 可操作样本
 
-Personal Server 文件列表提供 nextcloud、paperless、home-dashboard。已安装列表覆盖 Docker、Script、静态 Web、Agent runtime 与同 AppDID 的 alice/bob 实例，以及 SystemServiceId 行。
+原型来源页提供本机的 Mock 包文件和标识符输入；fixture 应用有 nextcloud、paperless、home-dashboard（Personal Server 列表已随 `FilePickerDialog` 删除，store 里的 `personal-server-pikg` 来源只剩类型）。已安装列表覆盖 Docker、Script、静态 Web、Agent runtime 与同 AppDID 的 alice/bob 实例，以及 SystemServiceId 行。
 
 本地测试文件内容（文件名可为 `nextcloud.pikg`）：
 
@@ -273,69 +360,51 @@ AppDoc v1 输入预检样本：
 
 此样本 ID 为占位内容标识，不提供签名或 payload，也不意味着可以安装。`id` 替代 `did`、doc_type=APPDOC、缺 schema_version 等旧输入均不被迁移。
 
-## 8. KRPC 映射及未接入字段
+## 10. KRPC 映射（真实模式）
 
-| UI 模型/操作 | 当前读取或写入能力 | 集成要求 |
+| UI 操作 | 调用 | 说明 |
 |---|---|---|
-| SourceReference | apps.staging.finalize/status/release | 文件浏览/NDM/浏览器受控上传桥接；URL 的独立导入方；引用寿命与所有权 |
-| AppDocumentView | apps.inspect 的 plan.app_doc 与应用引用 | 从经过后端验证的 AppDoc 派生，不使用浏览器文本解析证明信任 |
-| InstallPlan | apps.inspect -> InstallInspection.plan | 读取不可变 plan/fingerprint；reserved task_id 不作为已存在任务展示 |
-| PlanReadiness | InstallInspection.status、resolution_status | 把分维度 ready 与未知映射到 UI；补文档/签名/owner 展示证据 |
-| InstallInput | InstallParams + InstallTarget + policy/offline | 服务、权限、三类 mount、bash_envs/auto_start 精确映射；未支持字段不假装保存 |
-| submit | apps.submit 要求批准 fingerprint 与幂等键，可 satisfied/null | 前端确认与后端 sudo 强制校验闭环；返回身份是唯一任务依据 |
-| retry/cancel/status | apps.install.retry/cancel/status | retry_of/返回 ID、commit boundary 动作；不要照搬所有非终态 Cancel。真实 task_id 安装页读取公开 status snapshot，并调用 cancel `{task_id, force}`；取消后重新读取服务端状态，cleanup_pending 表示临时文件待自动清理 |
-| InstallTask 恢复 | status 已有阶段/readiness/错误摘要；TaskManager 有 input/progress/result | 补完整 Plan/AppDoc 展示投影、结果、commit point、尝试关联及访问权限 |
-| InstallRecord/Registry | Scheduler 安装记录与应用投影 | 暴露只读分配结果、当前 deployment；Completed 不证明 node 就绪 |
-| RuntimeView | 当前安装 status 不提供完整独立运行结果 | 聚合 node report、deployment 一致性、时效、离线、超时及类型诊断 |
-| 全量管理列表 | apps.list 是授权可用集合 | 管理员 Zone 清单、owner、总数、分页和操作能力定义 |
-| Start/Stop | 既有 app_mgr 模型与生命周期 API 可复用 | 权限及 operation 返回、状态收敛、失败/超时；本轮仅模拟 |
-| Settings | 只读读取模型 | 需要保存端点、字段权限、校验、生效与重启语义 |
-| Docker/日志 | 原型有类型投影 | 后端采集与跨节点读取、权限和未知状态 |
+| 选包：Zone 文件 | `apps.staging.finalize { zone_path, purpose, source }` | 服务端用调用者的会话读，字节不经过浏览器 |
+| 选包：本机文件 | NDM `importFiles` / `ensureUploaded`，再 `apps.staging.finalize { source_obj_id, size, purpose, source }` | 上传前用 websdk 的 PIKG reader 预检 |
+| 选包：消息附件 | `apps.staging.finalize { source_obj_id, size, purpose, source }` | 先让当前用户能读到这个对象；不行时下载后按本机文件上传 |
+| 释放 staging | `apps.staging.release { staging_handle }` | 提交前关闭、换包、上架取消 |
+| 检查 | `apps.inspect { source, target?, install_params?, options?, owner_user_id? }` | 对话框初次检查只传 `source` |
+| 改配置 | `apps.plan.recompute { plan, source, target?, install_params?, options? }` | 服务端重算并校验 |
+| 提交（App、Agent 模板、aiws） | `apps.submit { source, plan, approved_plan_fingerprint, idempotency_key, … }` | sudo |
+| 任务 | `apps.install.status { task_id }`；`apps.install.cancel { task_id, force }`；`apps.install.retry { task_id, idempotency_key }`；`apps.install.confirm { task_id, plan_fingerprint }` | 重试、确认要 sudo；取消只在 `commit_point` 之前 |
+| 改安装选项 | `apps.reconfigure { app_instance_id, install_params }` 出计划；加上 `plan`、`approved_plan_fingerprint`、`idempotency_key` 开始任务 | 起点是 `apps.status.install_record.install_params`；开始任务要 sudo |
+| 回到上一个版本 | `apps.rollback { app_instance_id }` 出计划；加上 `plan`、`approved_plan_fingerprint`、`idempotency_key` 开始任务 | 开始任务要 sudo |
+| 目标节点 | `zone.devices.list` | 只留报告了 os/arch 的设备，离线的不可选 |
+| skill 包 | `agent.list`（只留自己的 Agent）；该 Agent 的 `skills.install_plan { pikg }`、`skills.install { pikg, plan_digest, replace? }`，`pikg = { content_obj_id, pikg_digest }` | 经 `/kapi/<agent_id>`；Agent 的服务自己核对管理员和 owner |
+| 扩展工具 | `ext_tools.import { staging_handle, dry_run: true }`；`ext_tools.import { staging_handle, confirm_conflict? }`；`ext_tools.plan`、`ext_tools.set_desired { id, enabled, version, app_id, replace? }` | 只有导入要 sudo |
+| 详情状态 | `apps.status { selector }` | deployment、doc_state、previous_version、upgrade_interrupts_service、available_actions、install_record |
+| 启停 | `apps.start` / `apps.stop` / `apps.restart { selector, idempotency_key, restart_strategy? }` | 不要 sudo；任务用 TaskMgr `getTask` 跟踪 |
+| 升级 | `apps.upgrade.check { selector }`；`apps.upgrade { selector, idempotency_key }` | 只建一个等待确认的 `app.update` 任务，不要 sudo；确认在对话框里 |
+| 卸载 | `apps.uninstall { selector, data_disposition, idempotency_key }` | sudo |
+| 我上架的包 | `apps.shelf.list { mine: true }`；`apps.shelf.publish { staging_handle }`；`apps.shelf.unpublish { content_id }` | 上架、下架要 sudo |
+| 首页任务条 | TaskMgr `listTasks { schema_id, newest_first, limit: 10 }` | 五个 App 任务 schema |
+| 应用列表 | `apps.list`，每个应用一次 `apps.status` | 最多四个并发 |
+| 谁能用、资源邀请 | `apps.availability.get/set`、`apps.share.get/set` | |
 
-权威签名 envelope 与当前 APPDOC.jwt reader 的格式差异独立保留。详细后续清单在 PRD 第 10 节，不能由本轮 Mock 验收代替真实浏览器或 DV 验证。
+拒绝的错误里带 `[install:admin_required]`、`[install:session_not_allowed]` 或 `[install:sudo_required]`（control_panel `require_install_admin`）；对话框把它们变成错误码显示。
 
-## 9. 字段稳定性
+没接的：Zone 全量管理清单与分页、Settings 保存、Docker 与日志诊断、staging 配额（只有 system-config 键 `services/control_panel/settings/pikg_staging`，没有 RPC）、对话框里替别的用户装（`apps.inspect` 收 `owner_user_id`，界面没有入口）。
+
+## 11. 字段稳定性
 
 | 分类 | 字段 |
 |---|---|
-| 语义稳定 | AppDID/AppInstanceId/SystemServiceId、owner_user_id、task_id:string、retry_of、phase/outcome、声明权限与三类 mount、deployment 证据独立性 |
-| 可扩展 | RuntimeType 与未知 fallback、readiness/issues、runtime diagnostics、应用设置读取投影、节点能力 |
-| Mock 实现细节 | fixture/scenario/tick、默认账号/节点、模拟字节数、TTL、缓存键版本、fingerprint 计算、时间间隔 |
-| 待真实契约 | 全量管理分页、sudo 安装入口强制校验、恢复聚合快照、敏感 env secret reference、运行报告聚合、Settings 保存 |
+| 语义稳定 | AppDID/AppInstanceId/SystemServiceId、owner_user_id、task_id:string、retry_of、phase/outcome、commit_point、声明权限与三类 mount、deployment 证据独立性、PikgLandingKind、安全等级与风险等级的取值 |
+| 可扩展 | RuntimeType 与未知 fallback、readiness/issues、blockers、standards、runtime diagnostics、应用设置读取投影、节点能力 |
+| 原型实现细节 | fixture/scenario/tick、默认账号/节点、模拟字节数、TTL、缓存键版本、Mock fingerprint 计算、时间间隔 |
+| 待真实契约 | 全量管理分页、敏感 env 的 secret reference、Settings 保存、staging 配额 |
 
-“稳定”指本轮 UI 语义，不重新冻结后端尚缺的协议字段。
+“稳定”指 UI 语义；后端字段以 `buckyos-api` 的 `app_install.rs`、`pikg_trust`、`app_lifecycle.rs` 为准。
 
-## 10. 变更与验证
+## 12. 变更与验证
+
+2026-12-02：接真实后端。新增 `src/sysdlg/app_installer/`（真实对话框，按类型分流）与 `data/`（管理操作，真实与原型两份实现）；来源页改用系统选择器，删除 `components/installer/FilePickerDialog.tsx` 与 Personal Server 来源；详情页加启停、部署、撤销提示、升级、改安装选项、回退、卸载；加 `pages/ShelfPage.tsx`；首页任务条读 TaskMgr。原型模型（§4–§9）不变，保留给 e2e。
 
 2026-09-05：从 `mock/types.ts` 提取稳定类型至 `types.ts`；拆开 source/draft/plan/readiness/task/record/runtime；任务 ID 改为字符串；多任务缓存按 Zone/用户/模型隔离；新任务 retry_of；取消边界；独立运行证据；声明驱动输入 schema；统一 sudo Mock 适配；Task Center 共用身份；移除旧缓存迁移、假信任、假运行成功、任意 grant 和 Settings 假保存。
 
-测试文件：`tests/e2e/pages/app-service.spec.ts` 与 `app-installer.spec.ts`。覆盖 UI 主路径及独立的 schema、并发幂等和异步检查失效验证；所有 UI 用例收集 pageerror、console.error 和意外 `/kapi/` 请求。截图与最终执行结果见[执行清单](../../../../../../notepads/done/app-service-beta2.2-prototype-todo.md)。
-
-## Real local PIKG inspection
-
-Outside the mock runtime, the device picker calls WebSDK `importFiles` / `ensureUploaded`, then `apps.staging.finalize({source_obj_id,size,purpose:"inspect"})` and `apps.inspect({source:{kind:"local_pikg",staging_handle}})`. The server validates the package manifest and all payloads, computes the whole-package digest, and enforces original-caller NDM read permission. The browser does not reread the package for a second digest or upload its bytes twice.
-
-The result is an inspection only: it displays the authoritative package identity, digest, and readiness. Real install plan editing/approval/submission is not wired to this page yet; Continue stays disabled and a clear message says no application was installed. The fixture store is inaccessible to real source analysis. Personal Server fixture selection and identifier import remain mock-only until their real consumers are connected. Cancellation and source replacement stop SDK work; late staging responses release their own handle. Closing/replacing a successful inspection also releases that handle, with server TTL as the crash fallback.
-
-## Real application runtime observations
-
-2026-11-11，修复 #734：真实模式仅展示 `apps.list` 的授权应用，不加载或恢复 Mock 应用、系统/内核服务、安装任务和草稿。列表不是全 Zone 管理清单；运行控制尚未接入，不能把 Mock 动作赋给真实应用。
-
-`apps.list.runtime_type` 来自 AppDoc 的应用分类，`dapp`/`service` 不代表 Docker；`state` 是期望配置状态，不能作为运行成功证据。真实模式读取已有 `apps.status`：
-
-| RPC 字段 | UI 投影 |
-| --- | --- |
-| `desired_spec.packages[].sub_pkg_name`（无选择包时用 `app_doc.pkg_list`） | script/docker 运行类型；两者都有或均无时保留 unknown；web/agent 沿用明确的应用分类 |
-| `desired_deployment` | `RuntimeView.expected_deployment`，比较实例、task、AppDoc、generation 及可选 pikg digest |
-| `runtime_instances` | 匹配部署、未过期且非未来报告；达到期望数量的 started/healthy 且无错误才为 running |
-| `static_web_evidence` | 匹配部署、新鲜、内容已物化且对应网关 generation 已加载；数量满足要求才为 running，不依赖 spec.state 从 new 改成 running |
-| `deployment_error`、不健康报告 | error 与原始错误码；不能因进程存在显示健康 |
-| 无证据、过期/错误部署、查询失败 | unknown，不能沿用配置状态或模拟成功 |
-
-后端时间戳为秒，映射为 RuntimeView 的毫秒。静态证据要求 `materialized_at > 0`、`materialized_at <= gateway_ready_at <= observed_at <= now < expires_at`；聚合使用满足副本数所需报告的最早过期时间。停止配置收到真实 stopped/notexist/exited 才显示 stopped；进程尚在 started 时显示 stopping。
-
-每次读取为一次 `apps.list` 加每应用一次 `apps.status`，最多四个状态请求并发，同一 Store 的并行刷新合并。App Service 挂载期间每 15 秒刷新，关闭后清理定时器；刷新中的旧证据仍受原 TTL 限制，单个状态查询失败会置该项 unknown。上下文切换用 generation 丢弃旧响应。当前未引入后端批量接口，较大列表的 RPC 数量随应用数线性增长；本轮没有将其宣称为大规模列表性能验收。
-
-真实包检查页面仅开放已接入的本机 `.pikg` 检查，Personal Server 样本入口禁用、标识符原型输入不展示，文案指向 CLI 完成安装。中英文真实界面不展示 Mock/Prototype 说明。
-
-映射回归：`tests/e2e/pages/app-service-runtime.spec.ts`；真实链路回归与截图另见本次 CI 验收证据。现有 `ui_core`/`buckyos_admin` 的命令契约不变，本次没有新增 CLI、后端 RPC 或安装能力。
+测试文件在 `tests/e2e/pages/`：真实流程 `app-installer-real.spec.ts`、打开方式 `app-installer-open.spec.ts`、管理 `app-service-manage.spec.ts`、运行证据映射 `app-service-runtime.spec.ts`、`app-service.availability.spec.ts`；原型 `app-service.spec.ts`、`app-service-mobile.spec.ts`、`app-installer.spec.ts`、`app-installer-cancel.spec.ts`。原型用例收集 pageerror、console.error 和意外 `/kapi/` 请求。原型的截图与执行结果见[执行清单](../../../../../../notepads/done/app-service-beta2.2-prototype-todo.md)。

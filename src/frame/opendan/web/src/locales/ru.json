@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "отброшено",
   "observeStatusBad": "плохо",
   "observeStatusProduced": "произведено",
-  "observeStatusRetryPending": "retry_pending (в ожидании повторения)"
+  "observeStatusRetryPending": "retry_pending (в ожидании повторения)",
+  "skPackageInstall": "Установить пакет навыков",
+  "skPackageInstallHint": "Пакет навыков (.pikg) устанавливается системным установщиком: выберите его там из ваших файлов или с этого устройства, посмотрите уровень безопасности, уровень риска и что он изменит у этого агента, затем подтвердите. Устанавливать пакеты может только администратор Zone и только на своих агентах.",
+  "skPackageChoose": "Выбрать пакет…",
+  "skPackageInstalled": "Установлено: {name} {version}",
+  "skPackageNoInstaller": "Отсюда нельзя открыть системный установщик. Откройте .pikg в приложении «Файлы» или выполните: buckyos skill install <file> --agent {agent}"
 }

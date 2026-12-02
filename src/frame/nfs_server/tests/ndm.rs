@@ -25,7 +25,7 @@ static RBAC: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 async fn init_rbac() {
     RBAC.get_or_init(|| async {
         let groups = format!(
-            "g, owner, admin\ng, alice, users\ng, bob, users\ng, app:testapp, app\ng, app:otherapp, app\ng, aicc, frame\ng, {AGENT}, agent\ng, app:helper, agent_read_write\ng, app:helper, agent_runtime\ng, app:helper, agent\ng, system:control-panel, system\ng, ood1, ood\ng, system:workflow, kernel\n"
+            "g, owner, admin\ng, alice, users\ng, bob, users\ng, app:testapp, app\ng, app:otherapp, app\ng, aicc, frame\ng, {AGENT}, agent\ng, app:helper, agent_read_write\ng, app:helper, agent_runtime\ng, app:helper, agent\ng, system:control-panel, system\ng, ood1, ood\ng, node1, node\ng, node2, node\ng, system:workflow, kernel\n"
         );
         let policy = overlap_rbac_policy(DEFAULT_RBAC_POLICY, &groups);
         rbac::create_enforcer(DEFAULT_RBAC_MODEL.trim(), policy.trim()).await.unwrap();
@@ -672,6 +672,58 @@ async fn a_service_grants_a_principal_exactly_the_objects_it_names() {
     assert_eq!(granted["result"]["granted"], 1, "{granted}");
     assert_eq!(srv.proxy_call(&bob_app, "get_object", json!({"obj_id": file_id.to_string()})).await.0, StatusCode::OK);
     assert_eq!(srv.proxy_call(&Some(frame), "remove_object", json!({"obj_id": file_id.to_string()})).await.0, StatusCode::FORBIDDEN);
+}
+
+/// XE6: a node that does not keep the Repo's content reads a package it was served through `/ndm/proxy/v1` with
+/// `NdmClient`, as node_daemon does (`RuntimeNamedStore::remote`): nothing before repo-service grants it, then exactly
+/// the FileObject, its chunk list and its chunks, one chunk per request.
+#[tokio::test]
+async fn a_node_reads_the_package_the_repo_granted_it_and_nothing_else() {
+    let srv = start(3600).await;
+    let store = srv.state.share.store(&srv.state.config).await.unwrap().clone();
+    let parts: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i + 1; 3000]).collect();
+    let chunks: Vec<ndn_lib::ChunkId> = parts.iter().map(|p| chunk_of(p)).collect();
+    for (chunk, part) in chunks.iter().zip(&parts) {
+        store.put_chunk(chunk, part).await.unwrap();
+    }
+    let (list_id, list_body) = ndn_lib::ChunkList::from_chunk_list(chunks.clone()).unwrap().gen_obj_id();
+    store.put_object(&list_id, &list_body).await.unwrap();
+    let (file_id, file_body) = ndn_lib::FileObject::new("vtools.pikg".into(), 9000, list_id.to_string()).gen_obj_id();
+    store.put_object(&file_id, &file_body).await.unwrap();
+    let (other_id, other_body) = file_of("other.bin", &[9u8; 100]);
+    store.put_chunk(&chunk_of(&[9u8; 100]), &[9u8; 100]).await.unwrap();
+    store.put_object(&other_id, &other_body).await.unwrap();
+
+    let client = |sub: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let bearer = format!("Bearer {}", token(sub, TokenPrincipalKind::System, "system:node-daemon"));
+        headers.insert(reqwest::header::AUTHORIZATION, bearer.parse().unwrap());
+        let http = reqwest::Client::builder().default_headers(headers).build().unwrap();
+        ndn_toolkit::NdmClient::with_client(ndn_toolkit::NdmClientConfig { base_url: srv.base.clone() }, http)
+    };
+    let (node, other_node) = (client("node1"), client("node2"));
+    assert!(node.get_object(&file_id).await.is_err(), "a node reads no object by itself");
+
+    let mut ids = vec![file_id.to_string(), list_id.to_string()];
+    ids.extend(chunks.iter().map(|c| c.to_obj_id().to_string()));
+    let repo = token("ood1", TokenPrincipalKind::System, "system:repo-service");
+    let body = json!({"method": "bucket.grant_holdings", "params": {"user_id": "node1", "app_id": "system:node-daemon", "obj_ids": ids}, "sys": [1, repo]});
+    let granted: Value = srv.http.post(format!("{}/kapi/nfs-server", srv.base)).json(&body).send().await.unwrap().json().await.unwrap();
+    assert_eq!(granted["result"]["granted"], 5, "{granted}");
+
+    assert_eq!(node.get_object(&file_id).await.unwrap(), file_body);
+    assert_eq!(node.get_object(&list_id).await.unwrap(), list_body);
+    for (chunk, part) in chunks.iter().zip(&parts) {
+        let (mut reader, size) = node.open_chunk_reader(chunk, 0).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes).await.unwrap();
+        assert_eq!((size, &bytes), (3000, part));
+    }
+    assert!(node.get_object(&other_id).await.is_err());
+    assert!(node.open_chunk_reader(&chunk_of(&[9u8; 100]), 0).await.is_err());
+    assert!(node.is_object_stored(&other_id, None).await.is_err(), "no general read right");
+    assert!(other_node.get_object(&file_id).await.is_err());
+    assert!(other_node.open_chunk_reader(&chunks[0], 0).await.is_err());
 }
 
 #[tokio::test]

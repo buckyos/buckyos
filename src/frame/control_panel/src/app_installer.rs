@@ -1657,6 +1657,13 @@ impl ControlPanelServer {
         Ok(value)
     }
 
+    fn inspected_installed_app(value: &Value) -> bool {
+        let landing = &value["landing"];
+        landing["kind"].as_str() == Some("app")
+            && landing["installed"].is_object()
+            && value["plan"]["plan_use"].as_str() == Some("FRESH_INSTALL")
+    }
+
     /// apps.inspect: side-effect-free default plan + dynamic inspection, for every package type.
     pub(crate) async fn handle_apps_inspect(
         &self,
@@ -1664,14 +1671,28 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        let task_type = if Self::param_str(&req, "action").as_deref() == Some("upgrade") {
+        let action = Self::param_str(&req, "action");
+        let task_type = if action.as_deref() == Some("upgrade") {
             buckyos_api::TASK_DATA_TYPE_APP_UPDATE
         } else {
             buckyos_api::TASK_DATA_TYPE_APP_INSTALL
         };
-        let value = self
+        let mut value = self
             .inspect_response(&req, principal, task_type, None, AppSubmitOrigin::Rpc)
             .await?;
+        // A package of an App that is already installed is its upgrade (rule 4): plan it as one unless the caller
+        // said which it wants.
+        if action.is_none() && Self::inspected_installed_app(&value) {
+            value = self
+                .inspect_response(
+                    &req,
+                    principal,
+                    buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+                    None,
+                    AppSubmitOrigin::Rpc,
+                )
+                .await?;
+        }
         Ok(RPCResponse::new(RPCResult::Success(value), req.seq))
     }
 
@@ -1951,7 +1972,10 @@ impl ControlPanelServer {
         req: RPCRequest,
         principal: &RpcAuthPrincipal,
     ) -> Result<RPCResponse, RPCErrors> {
-        crate::app_install_frontdoor::require_install_admin(principal, false)?;
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::PLAN,
+        )?;
         let selector = match req.params.get("selector") {
             Some(Value::String(selector)) => selector.clone(),
             Some(Value::Object(map)) => map
@@ -2089,7 +2113,10 @@ impl ControlPanelServer {
         if req.params.get("selector").is_some_and(|value| !value.is_null()) {
             return self.upgrade_one(req, principal).await;
         }
-        crate::app_install_frontdoor::require_install_admin(principal, true)?;
+        let actor = crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::COMMIT,
+        )?;
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let owner_user_id = Self::param_str(&req, "owner_user_id")
             .unwrap_or_else(|| principal.owner_user_id.clone());
@@ -2177,6 +2204,25 @@ impl ControlPanelServer {
             });
         }
         items.sort_by(|left, right| left.app_instance_id.cmp(&right.app_instance_id));
+        // Rule A: an Agent approves the batch when none of the upgrades it plans is high risk.
+        let risk = items
+            .iter()
+            .filter_map(|item| item.submitted_plan.as_ref())
+            .map(|plan| {
+                crate::app_install_frontdoor::identifier_trust(
+                    plan,
+                    buckyos_api::pikg_trust::PikgSourceKind::Link,
+                )
+                .risk_level
+            })
+            .fold(
+                buckyos_api::pikg_trust::PikgRiskLevel::Low,
+                crate::app_install_frontdoor::higher_risk,
+            );
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::commit(risk),
+        )?;
 
         let data = AppUpdateBatchTaskData {
             schema_version: APP_INSTALL_SCHEMA_VERSION,
@@ -2186,6 +2232,7 @@ impl ControlPanelServer {
                 owner_user_id,
                 idempotency_key: idempotency_key.clone(),
                 items,
+                approver: Some(actor.approver()),
             },
             progress: None,
             result: None,
@@ -2360,7 +2407,9 @@ impl ControlPanelServer {
                                 submitted_plan: Some(submitted_plan),
                                 approved_plan_fingerprint: Some(fingerprint),
                                 policy: InstallPolicy::Normal,
-                                options: None,
+                                options: data.request.approver.as_ref().map(|approver| {
+                                    json!({ buckyos_api::INSTALL_OPTION_APPROVER: approver })
+                                }),
                             },
                             item.app_id.as_str(),
                             Some(task_id),
@@ -3214,9 +3263,21 @@ impl ControlPanelServer {
         origin: AppSubmitOrigin,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        if !origin.is_internal() {
-            crate::app_install_frontdoor::require_install_admin(principal, true)?;
-        }
+        let actor = if origin.is_internal() {
+            None
+        } else {
+            Some(crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::COMMIT,
+            )?)
+        };
+        let approver = actor
+            .as_ref()
+            .map(crate::app_install_frontdoor::PackageActor::approver)
+            .unwrap_or_else(|| buckyos_api::PikgApprover {
+                approved_by: principal.owner_user_id.clone(),
+                acting_agent: None,
+            });
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let submitted_plan: Option<buckyos_api::InstallPlan> = req
             .params
@@ -3284,6 +3345,13 @@ impl ControlPanelServer {
             )
             .await?;
         facts.settle_identifier_trust(&inspection);
+        if actor.is_some() {
+            crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::commit(facts.trust.risk_level),
+            )
+            .map_err(|error| crate::app_install_frontdoor::with_signing_hint(error, &facts.trust))?;
+        }
         if let Some(plan) = submitted_plan.as_ref() {
             if plan.plan_fingerprint != inspection.plan.plan_fingerprint {
                 return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
@@ -3336,7 +3404,7 @@ impl ControlPanelServer {
                                 crate::app_install_frontdoor::version_rejection_error(&rejection),
                             )
                         })?;
-                let record = facts.record(&inspection, &principal.username, Some(decision));
+                let record = facts.record(&inspection, &approver, Some(decision));
                 let mut result = self
                     .register_agent_template(&req, principal, &inspection, &record)
                     .await?;
@@ -3345,7 +3413,6 @@ impl ControlPanelServer {
                     result["proof_id"] = json!(
                         Self::record_landing(
                             &self.app_installer,
-                            principal,
                             &record,
                             buckyos_api::PikgLandingKind::AgentTemplate,
                             facts.reader.as_deref(),
@@ -3358,14 +3425,13 @@ impl ControlPanelServer {
             AppSubmitRoute::RegisterAiwsPackage => {
                 require_approval(&inspection)?;
                 let mut result = self
-                    .register_aiws_package(&req, principal, &inspection, &facts.source)
+                    .register_aiws_package(&req, principal, &inspection, &facts.source, &approver)
                     .await?;
                 if result.get("action").and_then(Value::as_str) != Some("satisfied") {
-                    let record = facts.record(&inspection, &principal.username, None);
+                    let record = facts.record(&inspection, &approver, None);
                     result["proof_id"] = json!(
                         Self::record_landing(
                             &self.app_installer,
-                            principal,
                             &record,
                             buckyos_api::PikgLandingKind::Aiws,
                             facts.reader.as_deref(),
@@ -3522,6 +3588,9 @@ impl ControlPanelServer {
         if let Some(options) = task_options.as_object_mut() {
             options.insert(buckyos_api::INSTALL_OPTION_TRUST.to_string(), json!(facts.trust));
             options.insert(buckyos_api::INSTALL_OPTION_SOURCE.to_string(), json!(facts.source));
+            if actor.is_some() {
+                options.insert(buckyos_api::INSTALL_OPTION_APPROVER.to_string(), json!(approver));
+            }
             if let Some(decision) = decision {
                 options.insert(buckyos_api::INSTALL_OPTION_VERSION_DECISION.to_string(), json!(decision));
             }
@@ -3587,7 +3656,6 @@ impl ControlPanelServer {
     /// Best effort: the package is installed whether or not the Repo answers.
     async fn record_landing(
         installer: &AppInstaller,
-        principal: &RpcAuthPrincipal,
         record: &buckyos_api::pikg_trust::PikgInstallRecord,
         landing: buckyos_api::PikgLandingKind,
         reader: Option<&crate::pikg::PikgReader>,
@@ -3597,7 +3665,7 @@ impl ControlPanelServer {
             Some(reader) => crate::app_install_frontdoor::store_attached_proofs(&repo, reader).await,
             None => None,
         };
-        match buckyos_api::record_install_action(&repo, &principal.username, record, landing, base_on).await {
+        match buckyos_api::record_install_action(&repo, &record.approved_by, record, landing, base_on).await {
             Ok(proof_id) => Some(proof_id),
             Err(error) => {
                 warn!("record the installed action of {} {}: {error}", record.app_id, record.version);
@@ -3615,6 +3683,41 @@ impl ControlPanelServer {
         Ok(trimmed.to_string())
     }
 
+    /// Rule A for approving or retrying an install task: an Agent is measured by the task's risk level.
+    async fn task_actor(
+        &self,
+        principal: &RpcAuthPrincipal,
+        task_id: &str,
+    ) -> Result<crate::app_install_frontdoor::PackageActor, RPCErrors> {
+        use crate::app_install_frontdoor::{require_package_actor, task_risk, PackageChange};
+        let actor = require_package_actor(principal, PackageChange::COMMIT)?;
+        if actor.acting_agent.is_some() {
+            let status = self
+                .install_engine
+                .status(task_id, principal.username.as_str(), Self::principal_is_admin(principal))
+                .await
+                .map_err(Self::install_error_to_rpc)?;
+            require_package_actor(principal, PackageChange::commit(task_risk(&status, actor.kind)))?;
+        }
+        Ok(actor)
+    }
+
+    /// The rule-3 record of an installed App (`None` when it was not installed by the App Installer or before
+    /// records were kept).
+    pub(crate) async fn installed_pikg_record(
+        spec: &AppServiceSpec,
+    ) -> Result<Option<buckyos_api::pikg_trust::PikgInstallRecord>, RPCErrors> {
+        let key = buckyos_api::install_record_key(spec.owner_user_id.as_str(), spec.app_id());
+        let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+        match client.get(&key).await {
+            Ok(value) => Ok(serde_json::from_str::<buckyos_api::InstallRecord>(&value.value)
+                .ok()
+                .and_then(|record| record.pikg)),
+            Err(SystemConfigError::KeyNotFound(_)) => Ok(None),
+            Err(error) => Err(RPCErrors::ReasonError(error.to_string())),
+        }
+    }
+
     /// apps.install.confirm { task_id, plan_fingerprint }
     pub(crate) async fn handle_apps_install_confirm(
         &self,
@@ -3622,16 +3725,17 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let task_id = Self::parse_task_id(&req)?;
+        let actor = self.task_actor(principal, &task_id).await?;
         let plan_fingerprint = Self::require_param_str(&req, "plan_fingerprint")?;
 
         self.install_engine
             .confirm(
                 &task_id,
-                principal.username.as_str(),
+                actor.owner_user_id.as_str(),
                 Self::principal_is_admin(principal),
                 plan_fingerprint.as_str(),
+                actor.acting_agent.as_deref(),
             )
             .await
             .map_err(Self::install_error_to_rpc)?;
@@ -3649,8 +3753,8 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let task_id = Self::parse_task_id(&req)?;
+        self.task_actor(principal, &task_id).await?;
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let retry_task_id = self
             .install_engine
@@ -3715,7 +3819,6 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let selector = Self::app_selector_from_req(&req)?;
         let data_disposition = match Self::param_str(&req, "data_disposition").as_deref() {
             Some("retain") => AppDataDisposition::Retain,
@@ -3726,6 +3829,19 @@ impl ControlPanelServer {
                 ))
             }
         };
+        // Rule A: deleting the App's data always needs the owner's password; otherwise an Agent is measured by
+        // the risk level recorded at install (below, once the installation is known).
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            if data_disposition == AppDataDisposition::Delete {
+                crate::app_install_frontdoor::PackageChange {
+                    sudo: true,
+                    agent: crate::app_install_frontdoor::AgentGate::Password("deleting an App's data"),
+                }
+            } else {
+                crate::app_install_frontdoor::PackageChange::COMMIT
+            },
+        )?;
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let requested_owner = Self::requested_app_owner(&req, principal, selector.as_str());
         if let Some(task) = self
@@ -3769,6 +3885,14 @@ impl ControlPanelServer {
         let installation = self.resolve_app_selector(&req, principal).await?;
         let spec = installation.spec;
         Self::require_app_lifecycle_scope(principal, &spec)?;
+        if crate::app_install_frontdoor::session_agent(principal).is_some() {
+            crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::recorded(
+                    Self::installed_pikg_record(&spec).await?.as_ref(),
+                ),
+            )?;
+        }
         let mutation_key = Self::acquire_app_mutation(
             &spec.app_instance_id,
             principal.username.as_str(),

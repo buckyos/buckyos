@@ -4,7 +4,7 @@ The templates a Topic's paper is made from: an AI Workspace package (`paper.buck
 
 ## Check it is there
 
-The product preinstalls the package into every user's library (`origin: system`), so it is in your owner's library already; you never install it (installing a package file is an administrator's, and an Agent installs none). Before the first issue of a session, check it:
+The product preinstalls the package into every user's library (`origin: system`), so it is in your owner's library already and you do not install it. Before the first issue of a session, check it:
 
 ```sh
 PKG=paper.buckyos.bns.did
@@ -12,7 +12,7 @@ buckyos aiws library list | get '.packages.find((p) => p.pkg_id === "paper.bucky
 ```
 
 - `library list` answers `packages[]`; the one with `pkg_id` `paper.buckyos.bns.did` has `version` and `templates[]` (`id`, `title`, `params`, `meta`, `category: "paper"`). `buckyos aiws template list` lists the same templates as `paper.buckyos.bns.did#morning` and `#season`.
-- Not there (the owner removed it, or a development node without a build): stop the issue and report it to the owner; never install it yourself.
+- Not there (the owner removed it, or a development node without a build): stop the issue and report it to the owner; do not look for a copy of the package to install.
 - A paper template is added into a Workspace as a canvas (`template create … --workspace --parent --seed`); `create` without `--workspace` refuses it. A newer version of the package changes only the canvases made afterwards; the same `--seed` again answers the canvas it made before, by the version it was made from.
 - Somebody else's paper template follows the same standard (`src/frame/aiworkspace/schemas/paper-template.md`) and declares `category: "paper"`.
 

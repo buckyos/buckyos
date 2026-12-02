@@ -817,5 +817,10 @@
   "observeStatusDiscarded": "버려짐",
   "observeStatusBad": "나쁜",
   "observeStatusProduced": "생성됨",
-  "observeStatusRetryPending": "재시도 중"
+  "observeStatusRetryPending": "재시도 중",
+  "skPackageInstall": "스킬 패키지 설치",
+  "skPackageInstallHint": "스킬 패키지(.pikg)는 시스템 설치 도구로 설치합니다. 거기서 내 파일이나 이 기기에서 패키지를 고르고, 보안 수준과 위험 수준, 이 에이전트에서 바뀌는 내용을 확인한 뒤 확인하세요. 패키지는 Zone 관리자만 설치할 수 있으며 자신의 에이전트에만 설치할 수 있습니다.",
+  "skPackageChoose": "패키지 선택…",
+  "skPackageInstalled": "{name} {version} 설치됨",
+  "skPackageNoInstaller": "여기서는 시스템 설치 도구를 열 수 없습니다. 파일 앱에서 .pikg를 열거나 다음을 실행하세요: buckyos skill install <file> --agent {agent}"
 }
