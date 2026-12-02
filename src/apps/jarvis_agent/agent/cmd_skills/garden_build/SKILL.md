@@ -8,7 +8,7 @@ baseline: extended
 ---
 #### What you build
 
-A garden is an App of the owner's: `garden-<name>` (`<name>`: `[a-z0-9-]`, 1–32 characters), `static-web`, its AppDoc owner the owner themselves, at an address of its own. Its pages read nothing but HomeStation's read API on their own host (`/home/<user>/garden/<AppInstanceId>/…`): the sources the library grants it (`site garden ls`), so new articles show without a new version. Its source is `gardens/<name>/` in the reading workspace, a copy of the default template; what runs is the package installed from it; who may open it is the App's to say, and the owner's to set. Only a work the owner started builds, publishes or changes a garden; a goal never does.
+A garden is an App of the owner's: `garden-<name>` (`<name>`: `[a-z0-9-]`, 1–32 characters), `static-web`, its AppDoc owner the owner themselves, its AppDoc `categories` `["web", "garden"]`, at an address of its own. The category is what makes it a garden: `site garden grant` and the gardens in Agent Browser go by it, not by the name; the template's `dapp_meta/app.json` has it, keep it. Its pages read nothing but HomeStation's read API on their own host (`/home/<user>/garden/<AppInstanceId>/…`): the sources the library grants it (`site garden ls`), so new articles show without a new version. Its source is `gardens/<name>/` in the reading workspace, a copy of the default template; what runs is the package installed from it; who may open it is the App's to say, and the owner's to set. Only a work the owner started builds, publishes or changes a garden; a goal never does.
 
 The template is `/opt/buckyos/bin/opendan/buckyos-agent/garden-template/` (on a node: `$BUCKYOS_ROOT/libexec/buckyos-agent/garden-template/`); its `README.md` is the reference for its files and conventions. Developing, packaging and installing an App are the manuals `buckyos_app_dev` and `buckyos_dev_release`: this one adds only what a garden fixes. Paths here are relative to the workspace root (`cd "$OPENDAN_WORKSPACE_DIR" && …`).
 
@@ -43,8 +43,9 @@ buckyos app status did:bns:garden-<name>.<owner>
 - What it reads is not a version: `site garden ls`, then `site garden grant <app> --sources <the whole new list>` (`--login` again when it had it); `site garden revoke <app>` reads nothing.
 - Its title, columns, parameters or code: a new version. Change `gardens/<name>/`, look again, run the tests, raise `version` in `dapp_meta/app.json` and `pikg_file` in `dapp_meta/pikg.json` with it, build, pack, and install it as a local new version (`buckyos_dev_release`); `buckyos app status` shows the new version. Nothing is lost: the App holds no data.
 - No copy in this workspace (another Agent built it): say so, and rebuild it from the template with its name, its title and columns of the sources it reads (`site garden ls`), at a version above the installed one (`buckyos app status`).
+- `site garden grant` says the App "does not declare itself a garden": it was built before gardens declared their category. Add `"garden"` to `categories` in its `dapp_meta/app.json` and install it as a new version, then grant again.
 - A goal's suggestion about a garden is the owner's to take up: change it only when this work's task asks for it.
-- Removing a garden: uninstall the App (`buckyos_dev_release`), then `site garden revoke <app>`.
+- Removing a garden: uninstall the App (`buckyos_dev_release`), then `site garden revoke <app>`: the grant outlives the App, and a later App with the same name would read without being granted. `site garden ls` marks a grant whose App is not an installed garden.
 
 #### Who may open it
 

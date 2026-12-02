@@ -1,4 +1,4 @@
-// The source of the `paper` package: its two templates are defined here, built as flow canvases in a standalone
+// The source of the `paper` package (category `paper`: src/frame/aiworkspace/schemas/paper-template.md): its two templates are defined here, built as flow canvases in a standalone
 // aiworkspace (one Workspace each, so both use the same short Block ids) and exported with `ext.export_template`
 // into aiws-manifest.json and templates/<id>/ beside this file. Change a layout here, run it again and commit what it
 // writes; when a template changed it raises the patch version in app.json (a library refuses other content at a
@@ -116,7 +116,7 @@ async function exportAll(base: string): Promise<{ items: Record<string, unknown>
     const info = await rpc(base, "ws.get_info", { workspace_id: ws });
     await rpc(base, "doc.commit", { protocol_version: "1.2", workspace_id: ws, epoch: info.epoch, idempotency_key: crypto.randomUUID(), message: `template ${tpl.id}`, operations: operations(tpl) });
     const meta = { ...tpl.meta, roles: Object.fromEntries(tpl.blocks.map((b) => [b.id, b.about])) };
-    const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: [tpl.id], template: { id: tpl.id, title: tpl.title, description: tpl.description, params: tpl.params, meta } });
+    const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: [tpl.id], template: { id: tpl.id, title: tpl.title, description: tpl.description, params: tpl.params, meta, category: "paper" } });
     if ((r.controls as unknown[]).length > 0) throw new Error(`${tpl.id} needs controls: ${JSON.stringify(r.controls)}`);
     items.push(r.template as Record<string, unknown>);
     for (const f of r.files as { path: string; base64: string }[]) files.set(f.path, Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0)));
@@ -151,7 +151,7 @@ async function main() {
       await Deno.mkdir(at(path.slice(0, path.lastIndexOf("/") + 1)), { recursive: true });
       await Deno.writeFile(at(path), bytes);
     }
-    const manifest = { manifest_version: 5, purpose: "aiws", host_api: {}, controls: [], workspace_templates: items };
+    const manifest = { manifest_version: 6, purpose: "aiws", host_api: {}, controls: [], workspace_templates: items };
     await Deno.writeTextFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const appPath = at("app.json");
     const app = JSON.parse(await Deno.readTextFile(appPath));

@@ -120,14 +120,14 @@ RepoService 管理的不仅是"我有哪些内容"，而是**每个内容在我�
 
 ### 3.1 本地内容管理
 
-#### `store(content_id) → ObjId`
+#### `store(content_id, publisher?) → ObjId`
 
 创作者将自己创建的内容保存到 RepoService。
 
-- **输入**：已写入本节点 named store 的内容 ObjId（`cyfile`、`cydir`，或包的 chunk / chunk list）
+- **输入**：已写入本节点 named store 的内容 ObjId（`cyfile`、`cydir`，或包的 chunk / chunk list）；可选的 `publisher`：把内容放进来的本 Zone 用户（客户端 `RepoClient::store_by`）
 - **行为**：
   1. 校验内容在 named store 中完整
-  2. 从内容中提取/构造 meta（含 owner DID、签名等）
+  2. 从内容中提取/构造 meta（含 owner DID、签名等）；给了 `publisher` 时在记录的 meta 里写 `published_by`（只在本节点的记录上，不进内容对象）
   3. 绑定进桶 `zone/repo-service/_/packages`（key `<content_name>/<version>`，无版本的内容为 `<content_name>`；chunk 内容包成以包名命名的 FileObject 后绑定）
   4. 在 repo-db 中写入 objects 记录，origin = `local`，status = `pinned`，`bucket_key` = 上述 key
 - **输出**：`ObjId`
@@ -228,6 +228,7 @@ RepoService 管理的不仅是"我有哪些内容"，而是**每个内容在我�
 | `origin` | `local` / `remote` |
 | `content_name` | 按名称前缀匹配 |
 | `owner_did` | 按 owner 过滤 |
+| `publisher` | 按上架人过滤（记录 meta 的 `published_by`，由 `store` 的 `publisher` 写入） |
 
 #### `stat() → repo_stat`
 
@@ -497,6 +498,9 @@ A 分享给 B → A 创建 `ActionObject(action=shared)` → B 调用 `collect(m
 **消费者下载并安装应用：**
 downloader.download(content_id) → 传输完成生成 `ActionObject(action=download)` → `pin(content_id, download_action)` → download action 落盘
 → app.create_instance(spec) → 生成 `ActionObject(action=installed, base_on=...)` → `add_proof(install_action)` → install action 落盘
+
+**作者上架、下架自己的包（L2，“我的货架”）：**
+Control Panel 的 `apps.shelf.publish { staging_handle }`（管理员，Control Panel 会话需 sudo，CLI 会话同样可以）读 staging 里的 `.pikg`，把它的 FileObject 命名为 `<AppId>.pikg`、meta 带上 `version`、`app_type`、`app_doc_id`、`app_id`、`show_name`、`pikg_digest`（扩展工具包另带 `ext_manifest`），再 `store(content_id, publisher=<上架人>)`：origin = `local`、status = `pinned`，桶 key 为 `<AppId>.pikg/<version>`。全部包类型都收。同一 AppId 同一版本已在货架上时，同一个 `.pikg`（`pikg_digest` 相同）返回已上架，内容不同则拒绝，要求换版本号或先下架。`apps.shelf.list { mine? }` 是 `list(status=pinned, origin=local, publisher=<自己>)` 里带 AppDoc 的记录；`mine: false` 列出货架上所有人的。`apps.shelf.unpublish { content_id | app_id+version }` 是 `unpin(content_id, force=true)`：记录留下（collected，无实体），证明不删，已经装上的不受影响。扩展工具目录（`ext_tools.catalog`）读的也是这些 pinned 记录，所以下架一个扩展工具包也会把它从目录里拿掉。这一轮不做 `announce` 和对别的 Zone `serve`。
 
 **收录者背书内容：**
 外部生成 `InclusionProof` → `add_proof(RepoProof::Collection(...))` → collection proof 落盘

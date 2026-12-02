@@ -224,6 +224,26 @@ fn initial_guest_availability_policy(
         })
 }
 
+/// The availability policy an install writes from the App's declaration (`allow_guest` on an
+/// exposed service), with the revision it replaces (0: none). A first install creates it; a
+/// reinstall after an uninstall (which reset the policy to deny-all, M4) initializes it again
+/// from the declaration. An upgrade keeps whatever the owner set.
+fn initial_policy_write(
+    initial: Option<AppAvailabilityPolicy>,
+    existing: Option<&AppAvailabilityPolicy>,
+    reinstall: bool,
+) -> Option<(AppAvailabilityPolicy, u64)> {
+    let mut policy = initial?;
+    match existing {
+        None => Some((policy, 0)),
+        Some(existing) if reinstall => {
+            policy.revision = existing.revision + 1;
+            Some((policy, existing.revision))
+        }
+        Some(_) => None,
+    }
+}
+
 impl SchedulerServer {
     async fn load_gateway_settings(&self) -> Result<(ZoneGatewaySettings, Option<u64>)> {
         match self.system_config_client.get(GATEWAY_SETTINGS_KEY).await {
@@ -603,15 +623,32 @@ impl SchedulerServer {
                 now,
             );
             let policy_key = app_availability_policy_key(&record.plan.app_instance_id);
-            let create_initial_guest_policy = if initial_guest_policy.is_some() {
-                match self.system_config_client.get(&policy_key).await {
-                    Ok(_) => false,
-                    Err(SystemConfigError::KeyNotFound(_)) => true,
+            let reinstall = current_spec
+                .as_ref()
+                .is_some_and(|(spec, _)| spec.state == ServiceState::Deleted);
+            let policy_write = if initial_guest_policy.is_some() {
+                let existing = match self.system_config_client.get(&policy_key).await {
+                    Ok(value) => Some(
+                        serde_json::from_str::<AppAvailabilityPolicy>(&value.value)
+                            .map_err(rpc_error)?,
+                    ),
+                    Err(SystemConfigError::KeyNotFound(_)) => None,
                     Err(error) => return Err(rpc_error(error)),
-                }
+                };
+                initial_policy_write(initial_guest_policy.clone(), existing.as_ref(), reinstall)
             } else {
-                false
+                None
             };
+            let removal_key = app_removal_request_key(
+                &record.plan.owner_user_id,
+                record.plan.app_instance_id.app_id(),
+            );
+            let stale_removal = reinstall
+                && match self.system_config_client.get(&removal_key).await {
+                    Ok(_) => true,
+                    Err(SystemConfigError::KeyNotFound(_)) => false,
+                    Err(error) => return Err(rpc_error(error)),
+                };
             let install_record = InstallRecord {
                 schema_version: APP_INSTALL_SCHEMA_VERSION,
                 app: record.plan.app.clone(),
@@ -641,6 +678,19 @@ impl SchedulerServer {
                     .unwrap_or(now),
                 updated_at: now,
                 last_error: None,
+                pikg_obj_id: None,
+                pikg: None,
+                previous: current_install_record
+                    .as_ref()
+                    .filter(|_| !reinstall)
+                    .and_then(|value| serde_json::from_str::<InstallRecord>(&value.value).ok())
+                    .and_then(|current| {
+                        if current.app.object_id != record.plan.app.object_id {
+                            Some(buckyos_api::InstallRecordPrevious::of(&current))
+                        } else {
+                            current.previous
+                        }
+                    }),
             };
 
             record.state = InstallPlanExecutionState::Committed;
@@ -676,11 +726,18 @@ impl SchedulerServer {
                     KVAction::Create(serialize(&install_record)?)
                 },
             );
-            if create_initial_guest_policy {
-                let policy = initial_guest_policy
-                    .as_ref()
-                    .expect("guest policy creation requires a policy");
-                actions.insert(policy_key, KVAction::Create(serialize(policy)?));
+            if stale_removal {
+                actions.insert(removal_key, KVAction::Remove);
+            }
+            if let Some((policy, old_revision)) = &policy_write {
+                actions.insert(
+                    policy_key,
+                    if *old_revision == 0 {
+                        KVAction::Create(serialize(policy)?)
+                    } else {
+                        KVAction::Update(serialize(policy)?)
+                    },
+                );
                 actions.insert(
                     app_availability_audit_key(&record.plan.app_instance_id, policy.revision),
                     KVAction::Create(
@@ -689,7 +746,7 @@ impl SchedulerServer {
                             "app_instance_id": record.plan.app_instance_id,
                             "updated_by": policy.updated_by,
                             "updated_at": policy.updated_at,
-                            "old_revision": 0,
+                            "old_revision": old_revision,
                             "new_revision": policy.revision,
                             "change": "install_default",
                             "group_rule_count": policy.group_rules.len(),
@@ -838,6 +895,31 @@ mod tests {
         assert_eq!(policy.group_rules.len(), 1);
         assert_eq!(policy.group_rules[0].group_id, "guest");
         assert_eq!(policy.group_rules[0].effect, AvailabilityEffect::Allow);
+    }
+
+    #[test]
+    fn a_reinstall_initializes_availability_from_the_declaration_again() {
+        let app_instance_id = app_instance_id();
+        let mut config = ServiceSpecConfig::default();
+        config.expose_config.insert(
+            "www".to_string(),
+            ServiceExposeConfig::web(Vec::new(), String::new(), true),
+        );
+        let initial = initial_guest_availability_policy(&app_instance_id, &config, "alice", 42);
+        let (created, old) = initial_policy_write(initial.clone(), None, false).unwrap();
+        assert_eq!((created.revision, old), (1, 0));
+
+        let mut reset = created.clone();
+        reset.revision = 3;
+        reset.group_rules.clear();
+        assert!(
+            initial_policy_write(initial.clone(), Some(&reset), false).is_none(),
+            "an upgrade keeps the owner's policy"
+        );
+        let (restored, old) = initial_policy_write(initial, Some(&reset), true).unwrap();
+        assert_eq!((restored.revision, old), (4, 3));
+        assert_eq!(restored.group_rules, created.group_rules);
+        assert!(initial_policy_write(None, Some(&reset), true).is_none());
     }
 
     #[test]

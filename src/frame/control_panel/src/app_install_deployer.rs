@@ -1,11 +1,16 @@
 use crate::app_install_driver::ProductionInstallDriver;
 use crate::app_install_engine::InstallTaskView;
 use buckyos_api::{
+    app_removal_report_key, app_removal_request_key, AppDataDisposition, AppDeletionManifest,
+    AppInstanceId, AppNodeRemovalReport, AppRemovalRequest, AppServiceSpec, SystemConfigClient,
+};
+use kRPC::RPCErrors;
+use buckyos_api::{
     get_buckyos_api_runtime, install_record_key, AppDoc, AppInstallTaskData, AppType, InstallError,
     InstallErrorCode, InstallParams, InstallPlan, InstallPlanExecutionKey,
-    InstallPlanExecutionRecord, InstallPlanExecutionState, InstallStage, InstallTaskResult,
-    MountPointConfig, PreparedDeployment, SchedulerClient, ServiceEndpointConfig,
-    ServiceExposeConfig, ServiceExposeRouteTips, ServiceSpecConfig,
+    InstallPlanExecutionRecord, InstallPlanExecutionState, InstallRecord, InstallSourceIdentity,
+    InstallStage, InstallTaskResult, MountPointConfig, PreparedDeployment, SchedulerClient,
+    ServiceEndpointConfig, ServiceExposeConfig, ServiceExposeRouteTips, ServiceSpecConfig,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use std::collections::HashMap;
@@ -126,6 +131,61 @@ async fn reconcile_execution(
     Ok(record)
 }
 
+async fn load_install_record(plan: &InstallPlan) -> Option<InstallRecord> {
+    let client = get_buckyos_api_runtime()
+        .ok()?
+        .get_system_config_client()
+        .await
+        .ok()?;
+    let value = client
+        .get(&install_record_key(
+            &plan.owner_user_id,
+            plan.app_instance_id.app_id(),
+        ))
+        .await
+        .ok()?;
+    serde_json::from_str(&value.value).ok()
+}
+
+/// I9: what an activated installation keeps bound in the `packages` buckets — the installed
+/// version and the version the last upgrade replaced (`InstallRecord.previous`), with the PIKGs
+/// they were installed from. Everything older is released. Nothing is released when the record
+/// already belongs to another installation (a later upgrade, an uninstall).
+#[derive(Debug, PartialEq)]
+pub(crate) struct RetainedVersions {
+    versions: Vec<String>,
+    digests: Vec<String>,
+}
+
+impl RetainedVersions {
+    pub(crate) fn of(plan: &InstallPlan, installed: Option<&InstallRecord>) -> Option<Self> {
+        let record = installed.filter(|record| {
+            record.app.object_id == plan.app.object_id && record.task_id == plan.task_id
+        })?;
+        let mut versions = vec![plan.app_doc.version.clone()];
+        let mut digests: Vec<String> = record.pikg_digest.iter().cloned().collect();
+        if let InstallSourceIdentity::Pikg { pikg_digest, .. } = &plan.source_identity {
+            digests.push(pikg_digest.clone());
+        }
+        if let Some(previous) = &record.previous {
+            versions.push(previous.app.version.clone());
+            digests.extend(previous.pikg_digest.clone());
+        }
+        versions.dedup();
+        digests.sort();
+        digests.dedup();
+        Some(Self { versions, digests })
+    }
+
+    fn versions(&self) -> Vec<&str> {
+        self.versions.iter().map(String::as_str).collect()
+    }
+
+    fn digests(&self) -> Vec<&str> {
+        self.digests.iter().map(String::as_str).collect()
+    }
+}
+
 impl ProductionInstallDriver {
     pub(crate) async fn prepare_impl(
         &self,
@@ -172,18 +232,22 @@ impl ProductionInstallDriver {
             let record =
                 reconcile_execution(&scheduler, plan, InstallStage::Activate, false).await?;
             if record.state == InstallPlanExecutionState::Completed {
-                if let Err(error) = crate::buckets::PackageBuckets::zone()
-                    .release(
-                        &plan.owner_user_id,
-                        plan.app_instance_id.app_id().as_str(),
-                        Some(&plan.app_doc.version),
-                    )
-                    .await
-                {
-                    log::warn!(
-                        "release earlier package versions of {} failed: {error}",
-                        plan.app_instance_id
-                    );
+                let installed = load_install_record(plan).await;
+                if let Some(retained) = RetainedVersions::of(plan, installed.as_ref()) {
+                    if let Err(error) = crate::buckets::PackageBuckets::zone()
+                        .release_except(
+                            &plan.owner_user_id,
+                            plan.app_instance_id.app_id().as_str(),
+                            &retained.versions(),
+                            Some(&retained.digests()),
+                        )
+                        .await
+                    {
+                        log::warn!(
+                            "release package versions of {} older than the previous one failed: {error}",
+                            plan.app_instance_id
+                        );
+                    }
                 }
                 return Ok(InstallTaskResult {
                     install_record_key: Some(install_record_key(
@@ -193,6 +257,8 @@ impl ProductionInstallDriver {
                     proof_id: None,
                     instance_node_id: None,
                     completed_at: Some(buckyos_get_unix_timestamp()),
+                    config_published: true,
+                    deployment: installed.and_then(|record| record.target_deployment),
                 });
             }
             if Instant::now() >= deadline {
@@ -241,6 +307,126 @@ impl ProductionInstallDriver {
         }
         Ok(())
     }
+}
+
+/// How long an uninstall waits for the nodes that ran the App to report its removal (M4).
+const NODE_REMOVAL_WAIT_SECS: u64 = 90;
+
+/// M4: what `data_disposition: delete` removes, shown before the uninstall runs: the App's own
+/// data and cache directories relative to the node's `BUCKYOS_ROOT` (the node also removes its
+/// logs and, for container runtimes, the instance volume). Mounts chosen at install time are kept.
+pub(crate) fn app_deletion_manifest(spec: &AppServiceSpec) -> AppDeletionManifest {
+    let mut paths = buckyos_api::app_owned_data_paths(
+        &spec.owner_user_id,
+        spec.app_id().as_str(),
+        spec.app_doc.get_app_type(),
+    );
+    let cache_paths = paths.split_off(1);
+    AppDeletionManifest {
+        data_paths: paths,
+        cache_paths,
+    }
+}
+
+/// M4: the uninstall's removal request, written before the spec is marked deleted so the
+/// scheduler hands it to every node that ran the App.
+pub(crate) async fn request_node_removal(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+    task_id: &str,
+    data_disposition: AppDataDisposition,
+) -> Result<(), RPCErrors> {
+    let request = AppRemovalRequest {
+        task_id: task_id.to_string(),
+        data_disposition,
+        requested_at: buckyos_get_unix_timestamp(),
+    };
+    let raw = serde_json::to_string(&request).map_err(|error| RPCErrors::ReasonError(error.to_string()))?;
+    client
+        .set(
+            &app_removal_request_key(&spec.owner_user_id, spec.app_id()),
+            &raw,
+        )
+        .await
+        .map_err(|error| RPCErrors::ReasonError(error.to_string()))?;
+    Ok(())
+}
+
+/// The nodes whose NodeConfig carries the App instance.
+async fn nodes_running(
+    client: &SystemConfigClient,
+    app_instance_id: &AppInstanceId,
+) -> Result<Vec<String>, RPCErrors> {
+    let mut nodes = Vec::new();
+    for (node_id, config) in crate::app_servcie_mgr::load_node_configs(client).await? {
+        if config.apps.contains_key(app_instance_id) {
+            nodes.push(node_id);
+        }
+    }
+    Ok(nodes)
+}
+
+/// M4: waits until every node that ran the App reported the removal of `task_id`, up to
+/// [`NODE_REMOVAL_WAIT_SECS`]. Returns what they deleted (`<node>:<path>` when several nodes
+/// ran it) and the nodes that had not reported; those carry the removal out when they next
+/// converge, so the uninstall does not wait for an offline node.
+pub(crate) async fn await_node_removal(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+    task_id: &str,
+) -> Result<(Vec<String>, Vec<String>), RPCErrors> {
+    let deadline = Instant::now() + Duration::from_secs(NODE_REMOVAL_WAIT_SECS);
+    let nodes = nodes_running(client, &spec.app_instance_id).await?;
+    let mut reports: HashMap<String, AppNodeRemovalReport> = HashMap::new();
+    loop {
+        for node_id in &nodes {
+            if reports.contains_key(node_id) {
+                continue;
+            }
+            let key = app_removal_report_key(&spec.app_instance_id, node_id);
+            if let Ok(value) = client.get(&key).await {
+                if let Ok(report) = serde_json::from_str::<AppNodeRemovalReport>(&value.value) {
+                    if report.task_id == task_id {
+                        reports.insert(node_id.clone(), report);
+                    }
+                }
+            }
+        }
+        if reports.len() == nodes.len() || Instant::now() >= deadline {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+    Ok(removal_outcome(&nodes, &reports))
+}
+
+pub(crate) fn removal_outcome(
+    nodes: &[String],
+    reports: &HashMap<String, AppNodeRemovalReport>,
+) -> (Vec<String>, Vec<String>) {
+    let mut deleted = Vec::new();
+    let mut pending = Vec::new();
+    for node_id in nodes {
+        match reports.get(node_id) {
+            Some(report) => {
+                for path in &report.deleted_paths {
+                    deleted.push(if nodes.len() > 1 {
+                        format!("{node_id}:{path}")
+                    } else {
+                        path.clone()
+                    });
+                }
+                for error in &report.errors {
+                    log::warn!(
+                        "removing {} from node {node_id}: {error}",
+                        report.app_instance_id
+                    );
+                }
+            }
+            None => pending.push(node_id.clone()),
+        }
+    }
+    (deleted, pending)
 }
 
 pub(crate) fn build_install_config(
@@ -431,7 +617,91 @@ mod tests {
         assert!(issues[0].contains("appid=demo.buckyos.did"));
         assert!(issues[0].contains("instance_id=main"));
     }
+
+    #[test]
+    fn activation_keeps_the_installed_and_the_previous_version() {
+        let mut plan = plan_fixture::plan();
+        plan.source_identity = InstallSourceIdentity::Pikg {
+            app_doc_object_id: plan.app.object_id.clone(),
+            pikg_digest: "sha256:new".to_string(),
+        };
+        let (_, mut record) = plan_fixture::installation(&plan, 2);
+        record.pikg_digest = Some("sha256:new".to_string());
+        assert_eq!(
+            RetainedVersions::of(&plan, Some(&record)),
+            Some(RetainedVersions {
+                versions: vec!["0.1.2".to_string()],
+                digests: vec!["sha256:new".to_string()],
+            })
+        );
+        let mut previous_app = plan.app.clone();
+        previous_app.version = "0.1.1".to_string();
+        record.previous = Some(buckyos_api::InstallRecordPrevious {
+            app: previous_app,
+            pikg_obj_id: None,
+            pikg_digest: Some("sha256:old".to_string()),
+            package_meta_ids: Vec::new(),
+            install_params: InstallParams::default(),
+            deployment: None,
+        });
+        assert_eq!(
+            RetainedVersions::of(&plan, Some(&record)),
+            Some(RetainedVersions {
+                versions: vec!["0.1.2".to_string(), "0.1.1".to_string()],
+                digests: vec!["sha256:new".to_string(), "sha256:old".to_string()],
+            })
+        );
+        record.task_id = "install-2".to_string();
+        assert_eq!(
+            RetainedVersions::of(&plan, Some(&record)),
+            None,
+            "a later installation owns the record: release nothing"
+        );
+        assert_eq!(RetainedVersions::of(&plan, None), None);
+    }
+
+    #[test]
+    fn uninstall_waits_for_every_node_and_names_the_missing_ones() {
+        let (spec, _) = plan_fixture::installation(&plan_fixture::plan(), 1);
+        let report = |node: &str, paths: &[&str]| AppNodeRemovalReport {
+            app_instance_id: spec.app_instance_id.clone(),
+            node_id: node.to_string(),
+            task_id: "uninstall-1".to_string(),
+            data_disposition: AppDataDisposition::Delete,
+            deleted_paths: paths.iter().map(|path| path.to_string()).collect(),
+            kept_paths: Vec::new(),
+            removed_volumes: Vec::new(),
+            removed_packages: Vec::new(),
+            removed_images: Vec::new(),
+            errors: Vec::new(),
+            completed_at: 1,
+        };
+        let one = vec!["ood1".to_string()];
+        let reports = HashMap::from([("ood1".to_string(), report("ood1", &["data/home/alice/.local/share/notes"]))]);
+        assert_eq!(
+            removal_outcome(&one, &reports),
+            (vec!["data/home/alice/.local/share/notes".to_string()], Vec::new())
+        );
+        let two = vec!["ood1".to_string(), "node2".to_string()];
+        assert_eq!(
+            removal_outcome(&two, &reports),
+            (
+                vec!["ood1:data/home/alice/.local/share/notes".to_string()],
+                vec!["node2".to_string()]
+            )
+        );
+        let manifest = app_deletion_manifest(&spec);
+        assert_eq!(
+            manifest.data_paths,
+            vec![format!("data/home/alice/.local/share/{}", spec.app_id())]
+        );
+        assert_eq!(manifest.cache_paths, vec![format!("data/cache/alice/{}", spec.app_id())]);
+    }
 }
+
+#[cfg(test)]
+#[path = "../../../test/install_plan_fixture.rs"]
+mod plan_fixture;
 
 #[cfg(test)]
 #[path = "app_install_recovery_tests.rs"]

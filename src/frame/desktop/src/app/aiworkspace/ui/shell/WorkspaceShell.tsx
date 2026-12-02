@@ -5,6 +5,8 @@
  * same main toolbar as a bar above it. */
 
 import { ExtensionsDialog } from '../extensions/ExtensionsDialog'
+import { controlDefinitions } from '../extensions/controls'
+import { outdatedDefinitions } from '../extensions/outdated'
 import { SaveTemplateDialog } from '../extensions/SaveTemplateDialog'
 import { isCanvasContainer } from '../controls/registry'
 import { commentsIn } from '../annotationInfo'
@@ -167,6 +169,19 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   useEffect(() => { store.setLockPolling(lockRequired); return () => store.setLockPolling(false) }, [store, lockRequired])
   // stale user state of Surfaces that are gone (§4.4; UI improvement §12.1)
   useEffect(() => { if (loaded) store.userState.pruneSurfaces(new Set(surfaces.map((e) => e.entity_id))) }, [store, surfaces, loaded])
+  // M15: once per open, controls whose package has a newer version in the library are offered as one upgrade
+  const outdatedChecked = useRef(false)
+  useEffect(() => {
+    if (!loaded || outdatedChecked.current || phone || store.session.status().kind !== 'live') return
+    if (!store.session.info().capabilities.some((c) => c === 'structure' || c === 'update')) return
+    if (!controlDefinitions(store.outline.all()).some((d) => d.provenance_pkg)) return
+    outdatedChecked.current = true
+    let live = true
+    void store.session.extListLibrary().then((library) => outdatedDefinitions(store, library)).then((found) => {
+      if (live && found.length > 0) store.notify('info', t('aiworkspace.ext.upgradeAll.available', { count: found.length }), { label: t('aiworkspace.ext.upgradeAll.action'), run: () => setDialog({ kind: 'extensions', upgradeAll: true }) })
+    }, () => undefined)
+    return () => { live = false }
+  }, [store, loaded, phone, t])
   // ---- shows and guides (第三期规划 §7.2, §7.3): a show takes the window over until it ends; a guide runs on the canvas
   const [showSession, setShowSession] = useState<ShowSession | null>(null)
   const [startRequest, setStartRequest] = useState<{ pathId: string | null; stepId: string | null } | null>(null)
@@ -358,7 +373,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
             {dialog?.kind === 'export' && <ExportDialog client={client} workspace={{ workspace_id: workspaceInfo.workspace_id, title: workspaceInfo.title }} onClose={() => setDialog(null)} />}
             {dialog?.kind === 'import' && <ImportDialog client={client} onClose={() => setDialog(null)} onOpenWorkspace={onOpenWorkspace} />}
             {dialog?.kind === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
-            {dialog?.kind === 'extensions' && <ExtensionsDialog initialDefId={dialog.defId} phone={phone} onClose={() => setDialog(null)} />}
+            {dialog?.kind === 'extensions' && <ExtensionsDialog initialDefId={dialog.defId} initialView={dialog.upgradeAll ? 'upgrade-all' : undefined} phone={phone} onClose={() => setDialog(null)} />}
             {dialog?.kind === 'save-template' && <SaveTemplateDialog initialSurfaceId={activeSurface?.entity_id ?? null} onClose={() => setDialog(null)} />}
             {dialog?.kind === 'delete-surface' && <SurfaceDeleteDialog key={dialog.surface.entity_id} surface={dialog.surface} onClose={() => setDialog(null)} onDeleted={(next) => { if (next) selectSurface(next) }} />}
             <TableImportHost />

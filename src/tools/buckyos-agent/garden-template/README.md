@@ -16,7 +16,7 @@
 
 ## 约定（K12）
 
-- **App**：名字 `garden-<name>`，`<name>` 取 `[a-z0-9-]`，1–32 个字符；形态 `static-web`；AppDoc 的 owner 是主人自己。
+- **App**：名字 `garden-<name>`，`<name>` 取 `[a-z0-9-]`，1–32 个字符；形态 `static-web`；AppDoc 的 owner 是主人自己；AppDoc 的 `categories` 是 `["web", "garden"]`。认一个 App 是不是花园看 `garden` 这个分类，不看名字（Agent 浏览器的花园列表、`site garden grant`）；这是建立在 `web` 类型上的标准，登记在 [PIKG 类型登记表](../../../../doc/pikg/types.md)，安装时检查 `web/garden.json` 在不在。
 - **`web/garden.json`**：
 
   | 字段 | 含义 |
@@ -54,5 +54,5 @@ buckyos pikg build ./dapp_meta && buckyos pikg pack ./dapp_dist
 
 - 预览：在手机宽度下看首页、来源页、文章页、事件页。
 - 测试：`npx playwright test -c test/playwright.config.ts`（Playwright 和浏览器见 `buckyos_app_dev` 的 Page tests，扩展运行环境设 `PLAYWRIGHT_CHANNEL=chromium`；`BUCKYOS_AGENT_DIR` 指向 buckyos-agent，缺省是镜像里的 `/opt/buckyos/bin/opendan/buckyos-agent`）。改了渲染就改用例。
-- 安装、升级：照 `buckyos_dev_release`；升级时 `app.json` 的 `version` 加一，`pikg.json` 的 `pikg_file` 跟着改。装好后 `site garden grant <app> --sources <id,…>` 给它授权来源。
+- 安装、升级：照 `buckyos_dev_release`；升级时 `app.json` 的 `version` 加一，`pikg.json` 的 `pikg_file` 跟着改。装好后 `site garden grant <app> --sources <id,…>` 给它授权来源（只授给装好的、声明了 `garden` 的 App）。卸载以后 `site garden revoke <app>` 撤销授权，不然以后同名的 App 不用授权就能读。
 - 访问范围是 App 可用性策略：新装的只有主人能看，邀请和公开在 App 设置里改。`dapp_meta/app.json` 的 `service_config_tips` 声明 `www` 不放行访客（`allow_guest: false`），不要删：静态 App 没有这条声明时，安装器给 `www` 放行访客，装好就是公开的。

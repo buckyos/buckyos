@@ -76,6 +76,7 @@ export type FileVisual =
   | 'ebook'
   | 'drawing'
   | 'installer'
+  | 'pikg'
   | 'file'
 
 const VISUAL_BY_EXT: Record<string, FileVisual> = {}
@@ -90,6 +91,7 @@ const table: [FileVisual, string[]][] = [
   ['ebook', ['epub', 'mobi', 'azw', 'azw3', 'fb2', 'djvu']],
   ['drawing', ['vsd', 'vsdx', 'vsdm', 'drawio', 'dio', 'dwg', 'dxf', 'sketch', 'fig', 'xmind']],
   ['installer', ['exe', 'msi', 'msix', 'appx', 'dmg', 'pkg', 'mpkg', 'app', 'apk', 'aab', 'xapk', 'ipa', 'deb', 'rpm', 'appimage', 'snap', 'flatpak']],
+  ['pikg', ['pikg']],
 ]
 for (const ext of TEXT_CODE_EXTENSIONS) VISUAL_BY_EXT[ext] = 'code'
 for (const [visual, exts] of table) for (const ext of exts) VISUAL_BY_EXT[ext] = visual
@@ -136,6 +138,7 @@ const VISUAL_ICON: Record<FileVisual, [LucideIcon, string]> = {
   ebook: [BookOpen, TYPE_TONE.violet],
   drawing: [Shapes, TYPE_TONE.violet],
   installer: [Package, TYPE_TONE.slate],
+  pikg: [Package, TYPE_TONE.blue],
   file: [FileIconGeneric, TYPE_TONE.slate],
 }
 
@@ -145,6 +148,12 @@ export function fileIcon(entry: { kind: FileEntry['kind']; name: string; mime?: 
   const visual = fileVisual(entry)
   const [Icon, color] = VISUAL_ICON[visual]
   return <Icon size={size} style={{ color }} data-file-visual={visual} aria-hidden />
+}
+
+/** The type name of an entry: its kind, or "App package" for a `.pikg`, which the system installs (TODO §3.6). */
+export function entryKindLabel(entry: { kind: FileEntry['kind']; name: string; mime?: string }, t: (key: string, fallback?: string) => string): string {
+  if (entry.kind !== 'folder' && fileVisual(entry) === 'pikg') return t('appInstaller.fileType', 'App package')
+  return t(`filebrowser.kind.${entry.kind}`, entry.kind)
 }
 
 /** Types whose thumbnail the Preview Pipeline may give (documents only from an embedded picture or a cached PDF). */

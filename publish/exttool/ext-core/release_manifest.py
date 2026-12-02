@@ -151,6 +151,13 @@ def corresponding_source(payload: Path, dist: Path, version: str, platform: str)
     return reference
 
 
+def app_id_of(app_json: Path) -> str:
+    """The AppId of the package's AppDoc DID (`did:bns:<name>` → `<name>.bns.did`): who publishes it (types.md)."""
+    did = json.loads(app_json.read_text())["did"]
+    method, _, name = did.removeprefix("did:").partition(":")
+    return f"{name}.{method}.did"
+
+
 def build(version: str, dist: Path, manifest: dict, pikg: Path | None) -> dict:
     platforms = {}
     for platform in PLATFORMS:
@@ -167,7 +174,7 @@ def build(version: str, dist: Path, manifest: dict, pikg: Path | None) -> dict:
         }
     if not platforms:
         raise ComplianceError(f"{dist}: no payload archives for ext-core {version}")
-    package = {"version": version, "manifest": manifest, "platforms": platforms}
+    package = {"version": version, "app_id": app_id_of(Path(__file__).resolve().parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": platforms}
     if pikg is not None and pikg.is_file():
         sha = sha256_of(pikg)
         package["pikg_digest"] = f"sha256:{sha}"

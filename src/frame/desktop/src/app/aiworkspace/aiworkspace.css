@@ -947,6 +947,8 @@
 .aiws-field { display: flex; flex-direction: column; gap: 4px; border: none; padding: 0; margin: 0; }
 .aiws-field legend { padding: 0; margin-bottom: 4px; }
 .aiws-template-list { display: flex; flex-direction: column; gap: 6px; }
+.aiws-template-group { margin: 6px 0 0; color: var(--cp-muted); font-size: 12px; font-weight: 600; }
+.aiws-template-group:first-child { margin-top: 0; }
 .aiws-template { display: flex; gap: 8px; padding: 12px; border: 1px solid var(--cp-border); border-radius: 12px; cursor: pointer; }
 .aiws-template.is-active { border-color: var(--aiws-selected-border); background: var(--aiws-selected-bg); }
 .aiws-template > input { align-self: center; flex: none; margin: 0 2px; }

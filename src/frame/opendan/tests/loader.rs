@@ -1921,9 +1921,10 @@ async fn the_jarvis_package_loads_and_answers() {
     assert_eq!(status_of("share")["commands"]["state"], "ready", "a manual without `commands` is listed too");
     assert!(status_of("aigc_video")["commands"]["commands"].get("ffmpeg").is_some());
 
-    // Install the repository's sample package as the owner: plan first, then what the plan said.
+    // Install the repository's sample skills as the owner, sent whole like a directory: plan first, then what the
+    // plan said. A packed skill PIKG goes through the named store (`skill_packages`).
     use base64::Engine;
-    let sample = libopendan::skills::read_pikg(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/dapp_dist/hello-skills-0.1.0.pikg")).unwrap();
+    let sample = libopendan::skills::read_package_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/skills"), "hello-skills", "0.1.0").unwrap();
     let planned = rpc(port, "skills.install_plan", json!({ "package": sample })).await.unwrap();
     assert_eq!((planned["risk"]["level"].clone(), planned["checked_runtime_id"].clone()), (json!("low"), json!("private")), "{planned}");
     assert!(planned.get("runtime_id").is_none() && planned.get("targets").is_none(), "a skill installs nothing on a runtime: {planned}");
@@ -2498,16 +2499,17 @@ async fn loaded_info(w: &World) -> buckyos_api::AgentRuntimeInfo {
     }
 }
 
-/// B.7 / D9: a pinned template stops the sync once the AgentRoot exists;
-/// the runtime info keeps the version the AgentRoot was synced from.
+/// B.7 / D9 / XA4: the AgentRoot follows the package the Agent is deployed
+/// with, pinned or not (control-panel pins by not rebuilding the package);
+/// the runtime info carries that package's version, files the template
+/// dropped go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pinned_template_keeps_the_agentroot() {
+async fn the_agentroot_follows_the_deployed_package() {
     let mut w = World::new();
     let package = w._tmp.path().join("package");
     std::fs::create_dir_all(package.join("cmd_skills/tip")).unwrap();
     std::fs::write(package.join("role.md"), "role v1").unwrap();
     std::fs::write(package.join("cmd_skills/tip/SKILL.md"), "tip v1").unwrap();
-    // Pinned from the start: the first load still installs the template.
     w.settings.template_auto_update = false;
     async fn start(w: &World, package: &std::path::Path, version: &str) -> Loader {
         let mut env = w.env(Llm::new(|_, _| "ok".into()), free_port()).await;
@@ -2523,34 +2525,13 @@ async fn a_pinned_template_keeps_the_agentroot() {
     assert!(info.loaded_at > 0);
     loader.shutdown().await;
 
-    // A new package version does not reach a pinned agent.
+    // The owner updated the pinned Agent: control-panel deployed version 2.
     std::fs::write(package.join("role.md"), "role v2").unwrap();
-    std::fs::write(package.join("cmd_skills/tip/SKILL.md"), "tip v2").unwrap();
-    let mut stale = info.clone();
-    stale.loaded_at = 0;
-    w.records
-        .put(records::INFO, serde_json::to_value(&stale).unwrap())
-        .await
-        .unwrap();
-    let loader = start(&w, &package, "2.0.0").await;
-    assert_eq!(std::fs::read_to_string(w.root.join("role.md")).unwrap(), "role v1");
-    assert_eq!(std::fs::read_to_string(w.root.join("cmd_skills/tip/SKILL.md")).unwrap(), "tip v1");
-    let started = Instant::now();
-    let reloaded = loop {
-        let now = records::info(w.records.as_ref()).await.unwrap().unwrap();
-        if now.loaded_at > 0 {
-            break now;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "timed out: runtime info");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
-    assert_eq!(reloaded.template_version.as_deref(), Some("1.0.0"), "the pinned version is kept");
-    loader.shutdown().await;
-
-    // Following the template again brings the update.
-    w.settings.template_auto_update = true;
+    std::fs::remove_dir_all(package.join("cmd_skills/tip")).unwrap();
+    w.records.put(records::INFO, serde_json::to_value(&info).unwrap()).await.unwrap();
     let loader = start(&w, &package, "2.0.0").await;
     assert_eq!(std::fs::read_to_string(w.root.join("role.md")).unwrap(), "role v2");
+    assert!(!w.root.join("cmd_skills/tip").exists(), "a file the template dropped goes");
     let started = Instant::now();
     while records::info(w.records.as_ref()).await.unwrap().and_then(|i| i.template_version).as_deref() != Some("2.0.0") {
         assert!(started.elapsed() < Duration::from_secs(20), "timed out: template version 2.0.0");

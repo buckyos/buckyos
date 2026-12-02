@@ -7,9 +7,9 @@
 | 文件 | 内容 |
 |---|---|
 | `main.rs` | 参数、zone 形态与 `--dev` 形态的环境装配（等待绑定的 AgentSpec，读 settings）、退出信号 |
-| `loader.rs` | 启动顺序：AgentRoot 身份 → AgentRoot 同步（模板固定时跳过）→ 角色补充 → `agent.toml` → Agent State（文件实现，进程内登记）→ HTTP → Supervisor → 模块 → 写 `info`；退出时结束托管并等待 |
+| `loader.rs` | 启动顺序：AgentRoot 身份 → AgentRoot 从部署的包同步→ 角色补充 → `agent.toml` → Agent State（文件实现，进程内登记）→ HTTP → Supervisor → 模块 → 写 `info`；退出时结束托管并等待 |
 | `config.rs` | `agent.toml` 里 Loader 的部分：`[loader]`、`[[loader.ui]]`、`[loader.self_check]`、`[loader.goals]`、`[loader.browser]`、`[llm_context]`；配置错误在启动时报出并退出（含 `[session.goal]` 的预算格式与 `[session.goal.self_improve]`） |
-| `rootfs.rs` | AgentRoot 目录布局、身份（`.meta/identity.json`，不一致时归档）、从 Agent 包同步素材（保留本地修改）、角色补充文件 |
+| `rootfs.rs` | AgentRoot 目录布局、身份（`.meta/identity.json`，不一致时归档）、从 Agent 包同步（保留本地修改，删除模板去掉的文件，`agent.toml` 按键合并）、恢复内置 skill、同步预览、角色补充文件 |
 | `records.rs` | AgentRoot 之外的 Agent 记录：system-config 的 `settings` / `profile` / `info`；`--dev` 用内存或本地目录 |
 | `ui.rs` | UI Session + Message Tunnel：inbox 发现、绑定、入站桥（只放行 Owner，群聊规则与群上下文）、出站 sink |
 | `tasks.rs` | TaskMgr 接入：`TurnTasks`（每个 Turn 一个 `opendan.agent_turn/v1` task，Agent 自建自跑，root task grant 给 owner）、`CancelBridge`（TaskMgr 的 cancel → Session `stop`） |
@@ -30,13 +30,14 @@ OpenDAN kRPC 对只读 Agent 的 App token 同样检查该授权：保留已有 
 | 记录（`users/<owner>/agents/<agent_id>/…`） | Loader 的用法 |
 |---|---|
 | `spec` | `agent_doc.owner` 是 Owner DID；`agent_doc_object_id` / `generation` 用于 AgentRoot 身份与 `info` |
-| `settings` | 启动时读一次：`role_supplement`、`template_auto_update`；`allow_group`、`group_chat` 在收到群消息时重新读 |
+| `settings` | 启动时读；`role_supplement`、`runtimes` 运行中约 15 秒跟随一次；`allow_group`、`group_chat` 在收到群消息时重新读 |
 | `profile` | 首页资料卡读写它（`agent.profile` / `agent.profile_set`） |
 | `info` | 加载成功后写入 `{agent_doc_object_id, generation, loaded_at, template_version}`（`loaded_at` 为秒），写不进去时退避重试；control_panel 据此判断就绪 |
 
 - **AgentRoot 身份**：`.meta/identity.json` = `{agent_did, agent_doc_object_id}`。记录的是另一个 Agent，或同名删除后重建的 Agent（AgentDocument 不同），旧目录整体移到 `agents/.archived/<agent_id>-<毫秒时间戳>`，再从空目录初始化，不继承任何数据。没有身份文件的目录（手工准备的）直接认领。
-- **模板固定**：`template_auto_update = false` 且 AgentRoot 已从包同步过（有 `.meta/rootfs_sync.json`）时不再同步，日志里记一条；`info.template_version` 保持原值。否则照常同步，`template_version` 取本次部署的包版本（环境变量 `app_instance_config` 里 `agent` 包的 `#<version>`）。
-- **角色补充**：`settings.role_supplement` 写到 `.meta/role_supplement.md`（为空则删除），libopendan 的 behavior catalog 把它接在 `role.md` 之后，并计入 catalog revision。Session 创建时冻结身份文本，修改只对新 Session 生效。
+- **模板同步**：每次启动从部署的包（`agent` 子包，有 `agent_skills` 子包时连同它）同步 AgentRoot（`rootfs::sync`）：新文件复制；Agent 没改过的文件跟随模板；模板去掉的文件在没改过时删除，只删 `.meta/rootfs_sync.json` 里记为来自模板包（`origin`: `agent` / `agent_skills`）的文件，删空的目录一起删；`agent.toml` 按键三方合并（Agent 改过的键保留，其余跟随模板，上次的模板原文在 `.meta/rootfs_base/agent.toml`；任何一方不是 TOML 时按整文件处理）；装上的 skill 包拥有的目录不动。“钉住模板”（`template_auto_update = false`）由 control_panel 负责：不再用新模板重建这个 Agent 的 App，除非主人手动 `agent.template.update`；所以 Loader 不看这个开关，`info.template_version` 总是本次部署的包版本（环境变量 `app_instance_config` 里 `agent` 包的 `#<version>`）。删除替换过模板 skill 的 skill 包后，`rootfs::restore_builtin_skill` 当场从部署的包恢复模板的那份。
+- **给 control_panel 和 `pikg doctor` 的两个命令**：`opendan check-package <agent 包目录>`（Loader 启动时对 `agent.toml` 的检查、每个 `[session.<class>]`、每个 `behaviors/*.toml`，输出 `{ok, problems[{file, message}]}`，不通过退出码 1）；`opendan rootfs-plan --agent-root <dir> --package <dir> [--skills-package <dir>]`（同步会做什么，`{added, updated, kept, removed, unchanged}`，不改任何文件）。
+- **角色补充**：`settings.role_supplement` 写到 `.meta/role_supplement.md`（为空则删除），运行中改了也跟着重写，libopendan 的 behavior catalog 把它接在 `role.md` 之后，并计入 catalog revision。Session 创建时冻结身份文本，修改只对新 Session 生效。
 - **只放行 Owner**：消息的发送者是 `record.ingress.extra.principal_did`（msg-center 解析出的本人，例如 Telegram 账号背后的 Owner），没有时是 `record.from`。不是 Owner 的记录只标记已读：不建 Session、不调用 LLM、不回复。聊天命令和撤回也只有 Owner 的生效。
 - **聊天命令**（给没有界面的渠道用，Session 看不到它们）：`/stop`、`/cancel` 停止正在处理的这条消息（对当前 UI Session 投 `stop(scope=turn)`；对话和上下文留着，这条消息已经发起的 Work 不受影响；没有在处理的消息时回一句提示）。`/clean`、`/new` 归档当前 UI Session，下一条消息新建一代（Desktop 在用户自己建的聊天里自己处理 `/new`：新建聊天并设为默认，不发给 Agent）（同 `ui.rotate`；这个对话发起的 Work 还没结束时拒绝并列出它们）。`/resume` 恢复这个对话里被宿主重启中断的 Session：UI Session 自己被中断时恢复它（它名下一起中断的 Work 随之恢复），否则恢复它名下最靠上的那些。命令的回复文案在 Agent 包 `i18n/<lang>.toml` 的 `[commands]`，没有时用内置英文。
 - **撤回**：Owner 对一条消息发 redact（MessageHub 的“撤回 / 删除”）时，桥把它转成对当前 UI Session 的 `control(retract)`：还没被处理的输入直接丢弃；正在处理的，停止这个 Turn 并在历史里记下撤回；已经回复的不变。已经执行的步骤不会撤销。
@@ -264,16 +265,16 @@ Goal 不存在 → `not_found`；Goal 已结束（achieved / archived）→ `goa
 
 ### Skills
 
-Agent 的 skills：work / ui skill（`cmd_skills/<name>/SKILL.md` + 可选 `references/`）、plan skill（`plan_skills/<name>/SKILL.md`）、goal skill（`goal_skills/<name>/SKILL.md`）。服务挂在 `/kapi/opendan` 与 `/kapi/<agent_id>`（经 NodeGateway 可达）。**只有 owner 能装、删、禁用和改 UI 集合**：入口是本服务的 WebUI Skills 页与 `buckyos skill … --agent <agent_id>`；任何 Agent 的 App 身份（含本 Agent 自己，不论权限模式）调下表的 owner 方法都被拒。Agent 在 Session 里只有 `agent-session skill list | status | revise`。Session 冻结手册时：被禁用或命令尚未装好的不取、点名时拒绝；`scope: ui` 的只进对话；不满足 session-runtime 基线 / 平台的不注入并在 `## Commands` 末尾列出原因；plan（行为声明 `[capabilities] cmd_skills = "candidates"`）不冻结手册，只在首个输入里看到 `<skill_candidates>`。状态记在 `.meta/skills_state.json`（`disabled` / `ui_cmd_skills` / `usage` / `install` / `audit`），安装记录在 `.meta/skills.json`。实现在 `libopendan::skills` 与 `src/home.rs`。
+Agent 的 skills：work / ui skill（`cmd_skills/<name>/SKILL.md` + 可选 `references/`）、plan skill（`plan_skills/<name>/SKILL.md`）、goal skill（`goal_skills/<name>/SKILL.md`）。服务挂在 `/kapi/opendan` 与 `/kapi/<agent_id>`（经 NodeGateway 可达）。**只有 owner 能装、删、禁用和改 UI 集合**，skill 包（`.pikg`）还要求 owner 是 Zone 管理员（本服务读 `users/<user>/settings` 判断，root 算管理员）：入口是系统安装对话框（WebUI Skills 页拉起它）、本服务的 WebUI Skills 页（草稿）与 `buckyos skill … --agent <agent_id>`；任何 Agent 的 App 身份（含本 Agent 自己，不论权限模式）调下表的 owner 方法都被拒。Agent 在 Session 里只有 `agent-session skill list | status | revise`。Session 冻结手册时：被禁用或命令尚未装好的不取、点名时拒绝；`scope: ui` 的只进对话；不满足 session-runtime 基线 / 平台的不注入并在 `## Commands` 末尾列出原因；plan（行为声明 `[capabilities] cmd_skills = "candidates"`）不冻结手册，只在首个输入里看到 `<skill_candidates>`。状态记在 `.meta/skills_state.json`（`disabled` / `ui_cmd_skills` / `usage` / `install` / `audit`），安装记录在 `.meta/skills.json`。实现在 `libopendan::skills`、`src/home.rs` 与 `src/skill_packages.rs`。
 
 | method | params | 说明 |
 |---|---|---|
 | `skills.list` | `{kind?: work \| plan \| goal}` | `SkillMeta[]`：`kind`、`name`、`scope`、front matter 的 `description` / `requires` / `commands` / `baseline` / `platforms`、`origin`（`package` / `installed` / `imported` / `local`）、`install`、`size`、`references`、`enabled`、`disabled`、`usage`、`install_state` |
 | `skills.state` / `skills.ui_get` | `{}` | 状态文件全文；UI 集合 `{names, source: state \| template, total_bytes, available}` |
 | `skills.status` | `{runtime_id?}` | 每个 work / ui skill 一条：`unmet`（基线 / 平台不满足的原因）、`commands`（`ready \| ready_system \| partial`、逐命令 `present / provided_by`、`recommended_packages`、`no_package`）。当场探测，不落盘 |
-| `skills.install_plan` | `{package \| draft, runtime_id?}` | 不落盘：`skills`（含 `replaces`）、`risk {level, findings[{code, level, where, note}]}`、`plan_digest`、`command_status`（手册的 `commands` 对 `runtime_id` 那台 runtime 的核对，缺省私有） |
-| `skills.install`（owner） | `{package \| draft, plan_digest, replace?}` | `plan_digest` 不符拒绝。skill 是纯文本：文件只能是 `<cmd_skills\|plan_skills\|goal_skills>/<n>/SKILL.md` 与其 `references/…`，都是 UTF-8 文本；带 `tools/` 的包被拒绝（命令做成扩展包）。安装就是校验加复制，装完即启用。草稿装完即删，来源记为 `imported` |
-| `skills.remove`（owner） | `{kind, name}` | 只删已安装的（模板自带的用禁用） |
+| `skills.install_plan` | `{pikg: {content_obj_id, pikg_digest} \| draft \| package, runtime_id?, source?}` | 不落盘：`identity`（skill 包是 AppId，其余是包名）、`skills`（含 `replaces`）、`removes`（同一个包旧版本有、新版本没有的 skill）、`risk {level, findings[{code, level, where, note}]}`（手册正文的发现）、`plan_digest`、`command_status`（手册的 `commands` 对 `runtime_id` 那台 runtime 的核对，缺省私有）；skill 包另有 `pikg {app_id, app_doc_object_id, pikg_digest, trust, source}`（`trust` 即 `pikg_trust::assess_reader` 的安全等级、内容类别、风险等级）、`landing {kind: agent_skills, installed, version_decision, version_rejection}`；`blockers`（`same_version_different_content`、`downgrade`、`invalid_version`）非空就装不了。调用者不是 Zone 管理员时，带 `pikg` 的计划和安装都以 `forbidden`（消息以 `admin_required:` 开头）拒绝，不读包 |
+| `skills.install`（owner；skill 包还要是 Zone 管理员） | `{pikg \| draft \| package, plan_digest, replace?, source?}` | `plan_digest` 不符拒绝（它覆盖包的身份、版本、内容、对象 ID、文件摘要，以及要覆盖和删除的 skill）。`pikg` 是经 Control Panel 放进 Zone 的 `.pikg`（`apps.staging.finalize` 的 `content_obj_id`），本服务用自己的身份经 `/ndm/proxy/v1` 读出（≤ 64 MiB），用 `PikgReader` 校验，按 AppId 走版本规则（同版本不同内容、降级拒绝；升级删掉新版本没有的 skill），记录 `install.pikg`（`PikgInstallRecord`）。`package` 只给目录和目录来源，客户端整包发来（受 1 MiB 请求体限制），不带 PIKG 的身份。skill 是纯文本：文件只能是 `<cmd_skills\|plan_skills\|goal_skills>/<n>/SKILL.md` 与其 `references/…`，都是 UTF-8 文本；带 `tools/` 的包被拒绝（命令做成扩展包）。另一个包（另一个 AppId）的同名 skill 要 `replace`。安装就是校验加复制，装完即启用。草稿装完即删，来源记为 `imported` |
+| `skills.remove`（owner） | `{kind, name}` 或 `{app_id}` | 只删已安装的（模板自带的用禁用）；`app_id` 删一个包带来的全部 skill（目录、草稿来源按包名）。被删的 skill 当初替换过模板自带的，由 Loader 的 rootfs 当场放回（`restored`） |
 | `skills.set_enabled` / `skills.ui_set`（owner） | `{kind, name, enabled, reason?}` / `{names \| null}` | 禁用任何来源的 skill；设置新对话的手册集合（`scope` 含 `ui`、已启用，`null` 回到模板缺省） |
 | `skills.self_improve_set`（owner） | `{duty: memory \| manuals \| tools, enabled}` | 开关内置 Goal `self_improve` 的一项职责（`.meta/skills_state.json` 的 `self_improve`，没有记录为开） |
 | `skills.import`（owner） | `{text, name?, scope?, source?, runtime_id?}` | 文本写入 `skills_drafts/.inbox/<id>/source.md`，起一个 `skill_import` Work 产出草稿；不安装。返回 `{session_id, inbox}` |

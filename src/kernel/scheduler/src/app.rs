@@ -278,7 +278,12 @@ pub fn instance_app_service(
     Ok(result)
 }
 
-pub fn uninstance_app_service(instance: &ReplicaInstance) -> Result<HashMap<String, KVAction>> {
+/// The App instance is removed from its node: the NodeConfig entry stays, stopped, and carries
+/// the uninstall's [`AppRemovalRequest`] (M4) so node_daemon removes what the App left there.
+pub fn uninstance_app_service(
+    instance: &ReplicaInstance,
+    removal: Option<&AppRemovalRequest>,
+) -> Result<HashMap<String, KVAction>> {
     let mut result = HashMap::new();
 
     let key_path = format!("nodes/{}/config", instance.node_id.as_str());
@@ -291,6 +296,12 @@ pub fn uninstance_app_service(instance: &ReplicaInstance) -> Result<HashMap<Stri
         format!("/apps/{}/target_state", node_instance_id),
         Some(json!(ServiceInstanceState::Stopped)),
     );
+    if let Some(removal) = removal {
+        set_action.insert(
+            format!("/apps/{}/removal", node_instance_id),
+            Some(serde_json::to_value(removal)?),
+        );
+    }
     result.insert(key_path, KVAction::SetByJsonPath(set_action));
 
     // let key_path = format!("nodes/{}/gateway_config",instance.node_id.as_str());
@@ -304,6 +315,17 @@ pub fn uninstance_app_service(instance: &ReplicaInstance) -> Result<HashMap<Stri
     // set_action.insert(format!("/servers/zone_gateway/hosts/{}",app_prefix.as_str()), None);
     //result.insert(key_path,KVAction::SetByJsonPath(set_action));
     Ok(result)
+}
+
+/// The uninstall's removal request of an App instance (`users/<owner>/apps/<app_id>/removal`).
+pub fn app_removal_request(
+    app_instance_id: &AppInstanceId,
+    input_config: &HashMap<String, String>,
+) -> Option<AppRemovalRequest> {
+    let key = app_removal_request_key(app_instance_id.owner_user_id(), app_instance_id.app_id());
+    input_config
+        .get(&key)
+        .and_then(|raw| serde_json::from_str(raw).ok())
 }
 
 pub fn update_app_service_instance(

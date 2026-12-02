@@ -18,6 +18,14 @@ use aiworkspace_core::{Code, WsError, WsResult};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Where a template being added comes from (M18, S3): its package and version in the library, and whether its package's
+/// risk level lets the HTML controls it brings be trusted without the caller managing them.
+pub struct TemplateSource<'a> {
+    pub pkg_id: &'a str,
+    pub version: &'a str,
+    pub vouch_html: bool,
+}
+
 /// `snapshot.json` `format`.
 pub const SNAPSHOT_FORMAT: &str = "aiws-template/1";
 /// `templates/<id>/permissions.json { format, design }`: the template's permission design (权限需求 R11).
@@ -148,13 +156,19 @@ impl TemplateFiles {
 /// Check the `workspace_templates` of a bundle (README “Workspace templates”): each item's shape, its digest over the
 /// files under `templates/<id>/`, the snapshot naming a content root whose object is present, and `requires.controls`
 /// among `controls` (the manifest's identities). Answers each template with its files.
-pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, controls: &[&str]) -> WsResult<Vec<TemplateFiles>> {
+pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, controls: &[&str], manifest_version: u64) -> WsResult<Vec<TemplateFiles>> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for t in items {
         let o = t.as_object().ok_or_else(|| invalid("a workspace_templates entry is an object"))?;
-        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset" | "meta")) {
+        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset" | "meta" | "category")) {
             return Err(invalid(format!("workspace_templates: unknown key {k}")));
+        }
+        match (o.get("category"), manifest_version >= 6) {
+            (None, false) => {}
+            (Some(c), true) if c.as_str().is_some_and(|c| crate::library::TEMPLATE_CATEGORIES.contains(&c)) => {}
+            (None, true) | (Some(_), true) => return Err(invalid(format!("template {}: category is one of {} (manifest_version 6)", o.get("id").and_then(Value::as_str).unwrap_or("?"), crate::library::TEMPLATE_CATEGORIES.join(", ")))),
+            (Some(_), false) => return Err(invalid("workspace_templates: category needs manifest_version 6")),
         }
         let id = o.get("id").and_then(Value::as_str).filter(|i| is_template_id(i)).ok_or_else(|| invalid("a template id is [a-z0-9][a-z0-9-]{0,63}"))?;
         if !seen.insert(id.to_string()) {
@@ -210,7 +224,7 @@ fn follows(r: &RefEdge) -> bool {
 }
 
 impl Workspace {
-    /// `ext.export_template { surfaces, data?, template: { id, title, description?, params?, reset?, meta? } }` (README “Workspace
+    /// `ext.export_template { surfaces, data?, template: { id, title, description?, params?, reset?, meta?, category? } }` (README “Workspace
     /// templates”): the template's manifest item, the control definitions it needs (`controls`: entity ids, for the
     /// package) and its files (`templates/<id>/…`) by bundle path.
     /// The fourth part: permission entries left behind because their resource is not in the template (reported, §4.3).
@@ -218,9 +232,13 @@ impl Workspace {
         let access = self.require_ws_any(caller)?;
         let id = spec.get("id").and_then(Value::as_str).filter(|i| is_template_id(i)).ok_or_else(|| WsError::invalid_op("template.id: [a-z0-9][a-z0-9-]{0,63}"))?;
         let title = spec.get("title").and_then(Value::as_str).filter(|t| !t.is_empty() && t.chars().count() <= 256).ok_or_else(|| WsError::invalid_op("template.title: 1…256 characters"))?;
-        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset" | "meta")) {
+        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset" | "meta" | "category")) {
             return Err(WsError::invalid_op(format!("template: unknown key {k}")));
         }
+        let category = match spec.get("category") {
+            None | Some(Value::Null) => "workspace",
+            Some(c) => c.as_str().filter(|c| crate::library::TEMPLATE_CATEGORIES.contains(c)).ok_or_else(|| WsError::invalid_op(format!("template.category: one of {}", crate::library::TEMPLATE_CATEGORIES.join(", "))))?,
+        };
         if let Some(p) = spec.get("params") {
             check_params(p)?;
         }
@@ -350,7 +368,8 @@ impl Workspace {
             host_api.insert("declarative".into(), json!(decl));
         }
         let mut item = json!({ "id": id, "title": title, "snapshot": format!("templates/{id}/snapshot.json"),
-                               "digest": content_digest(rel.iter().map(|(n, b)| (n.as_str(), b.as_slice()))), "requires": { "host_api": host_api, "controls": idents } });
+                               "digest": content_digest(rel.iter().map(|(n, b)| (n.as_str(), b.as_slice()))), "requires": { "host_api": host_api, "controls": idents },
+                               "category": category });
         for k in ["description", "params", "meta"] {
             if let Some(v) = spec.get(k) {
                 item[k] = v.clone();
@@ -454,13 +473,26 @@ impl Workspace {
     /// appended, a taken name moved aside. A control definition held here (by identity, in `data/extensions`) is used as
     /// it is; a missing one comes along with its source snapshot. `{{params.<k>}}` and `reset.tables` as at creation;
     /// `title` is the first Surface's. When the first Surface's id exists already nothing is written (`created: false`).
-    pub fn template_add(&mut self, caller: &Caller, tf: &TemplateFiles, parent: &str, seed: Option<&str>, title: Option<&str>, given: &Map<String, Value>) -> WsResult<Value> {
+    pub fn template_add(&mut self, caller: &Caller, tf: &TemplateFiles, source: &TemplateSource, parent: &str, seed: Option<&str>, title: Option<&str>, given: &Map<String, Value>) -> WsResult<Value> {
         let seed = match seed {
             None => random_id("seed-"),
             Some(s) if !s.is_empty() && s.len() <= 64 => s.to_string(),
             Some(_) => return Err(WsError::invalid_op("id_seed must be a string of 1…64 bytes")),
         };
         let access = self.require_ws_any(caller)?;
+        // the same seed again answers what it made, by the version it was made from (M18), as long as its first canvas is here
+        let seed_key = format!("template_seed:{}#{}#{seed}", source.pkg_id, tf.item["id"].as_str().unwrap_or(""));
+        if let Some(made) = crate::docdb::meta_get(&self.doc, &seed_key)?.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            let now = self.now();
+            if let Some(e) = made["root_id"].as_str().map(|r| self.ctx(&now).entity(r)).transpose()?.flatten() {
+                let mut out = json!({ "ok": true, "workspace_id": self.workspace_id, "root_id": made["root_id"], "roots": made["roots"], "ids": made["ids"], "template": tf.item["id"],
+                                      "version": made["version"], "created": false, "head_seq": self.head_seq });
+                if !e.alive() {
+                    out["deleted"] = json!(true);
+                }
+                return Ok(out);
+            }
+        }
         let now = self.now();
         let parent = {
             let ctx = self.ctx(&now);
@@ -641,13 +673,24 @@ impl Workspace {
         self.stage_loaded(caller, &assets)?;
         let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": random_id("template/"),
                           "origin": "import", "message": format!("add from template {}", tf.item["id"].as_str().unwrap_or("")), "operations": ops });
-        let r = self.commit(&req, caller, &CommitOpts { internal: true, import: true, ..Default::default() });
+        let r = self.commit(&req, caller, &CommitOpts { internal: true, import: true, import_trust_needs_manage: !source.vouch_html, ..Default::default() });
         if r["status"] != json!("accepted") {
             let code = r["code"].as_str().and_then(Code::parse).unwrap_or(Code::InvalidOperation);
             let detail = r["errors"][0]["detail"].as_str().unwrap_or("the template could not be added here").to_string();
             return Err(WsError::new(code, detail).with_data(json!({ "commit": r })));
         }
+        let now = self.now();
+        let mut trusted_html = true;
+        for id in &created {
+            if let Some(e) = self.ctx(&now).entity(id)?.filter(|e| e.type_id == TYPE_BLOCK_DEF && e.payload.get("kind").and_then(Value::as_str) == Some("html")) {
+                trusted_html &= e.payload.get("trusted").is_some();
+            }
+        }
+        let made = json!({ "pkg_id": source.pkg_id, "template_id": tf.item["id"], "version": source.version, "seed": seed, "root_id": out["root_id"], "roots": out["roots"], "ids": out["ids"] });
+        crate::docdb::meta_set(&self.doc, &seed_key, &made.to_string())?;
         out["created"] = json!(true);
+        out["version"] = json!(source.version);
+        out["trusted_html"] = json!(trusted_html);
         out["commit_id"] = r["commit_id"].clone();
         out["head_seq"] = json!(self.head_seq);
         Ok(out)

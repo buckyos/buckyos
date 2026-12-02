@@ -10,6 +10,8 @@ import { NfspClient } from 'buckyos/nfsp'
 import { expect, fitAll, mainMenu, openCanvas, openSide, openWorkspacePage, test } from './fixtures'
 
 const ALICE = 'tok-alice'
+/** alice's command line, a Zone administrator: installs a .pikg directly (XW6) */
+const ALICE_CLI = 'tok-alice-cli'
 const BOB = 'tok-bob'
 const NAME = 'kpi-e2e'
 
@@ -224,15 +226,21 @@ test('composite controls: inserted from the catalogue, laid out from the composi
   expect(copy.def_id).toBe(boardId)
   expect(all.filter((e: J) => e.parent_id === copy.entity_id).map((e: J) => e.slot)).toEqual(['cards', 'cards'])
 
-  // a .pikg made by the service, then put into the library
+  // a .pikg made by the service: downloaded, or installed through the system installer dialog (U8) — never by this page;
+  // the command line installs it directly
   await mainMenu(page, 'aiws-menu-insert', 'aiws-menu-extensions')
   await dialog.getByTestId(`aiws-ext-check-${boardId}`).check()
   await dialog.getByTestId('aiws-ext-export').click()
   await dialog.getByTestId('aiws-ext-export-name').fill('boards-e2e')
   await dialog.getByTestId('aiws-ext-export-pikg').click()
   await expect(dialog.getByTestId('aiws-ext-export-done')).toContainText('boards-e2e-0.1.0.pikg')
-  await dialog.getByTestId('aiws-ext-pikg-install').click()
-  await expect(dialog.getByTestId('aiws-ext-export-done')).toContainText('boards-e2e.alice.bns.did')
+  await expect(dialog.getByTestId('aiws-ext-pikg-install')).toBeVisible()
+  await expect(dialog.getByTestId('aiws-ext-pikg-download')).toBeVisible()
+  const packed = { bucket_id: 'user/aiworkspace/alice/exports', key: 'boards-e2e-0.1.0.pikg' }
+  // the page's own session (not the command line) cannot install a package file
+  expect((await api.rpc(ALICE, 'ext.install', { pikg: packed, mode: 'dev' }) as J).ok).toBe(false)
+  const installed = await api.rpc(ALICE_CLI, 'ext.install', { pikg: packed, mode: 'dev' }) as J
+  expect(installed.pkg_id, JSON.stringify(installed)).toBe('boards-e2e.alice.bns.did')
   const library = await api.rpc(ALICE, 'ext.list_library', {}) as { packages: { pkg_id: string; controls: { ident: string; deps?: string[] }[] }[] }
   const pkg = library.packages.find((p) => p.pkg_id === 'boards-e2e.alice.bns.did')!
   expect(pkg.controls.map((c) => c.ident).sort()).toEqual(['did:bns:alice#board-e2e', 'did:bns:alice#card-e2e'])
@@ -521,7 +529,7 @@ test('P2 upgrade: a control imported at 0.1.0 is upgraded to 0.2.0 from the libr
     config_schema: { type: 'object', properties: { label: { type: 'string', default: 'A' } } }, entry: 'declarative.json' }
   const pkg = `up-e2e-${Date.now()}`
   const v1 = await api.build(ALICE, src.workspace_id, { 'component.json': UP, 'declarative.json': { items: [{ kind: 'text', text: 'version one' }] } })
-  await api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: [v1.def_entity_id] }, package: { name: pkg, version: '0.1.0' }, mode: 'dev' })
+  await api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: [v1.def_entity_id] }, package: { name: pkg, version: '0.1.0' } })
   const ws = await api.freeCanvas(ALICE, `upgrade-e2e ${Date.now()}`)
   const imported = await api.rpc(ALICE, 'ext.import', { workspace_id: ws.workspace_id, items: [{ pkg_id: pkg, ident: 'did:bns:alice#up-e2e' }] })
   const defId = imported.controls[0].def_entity_id as string
@@ -529,7 +537,7 @@ test('P2 upgrade: a control imported at 0.1.0 is upgraded to 0.2.0 from the libr
     payload: { view: { type: 'declarative' }, def_ref: { entity_id: defId }, config: { label: 'Mine' }, title: 'my card' } }])).status).toBe('accepted')
   // a new version in the library
   await api.build(ALICE, src.workspace_id, { 'component.json': UP, 'declarative.json': { items: [{ kind: 'text', text: 'version two' }] } }, { expect: { def_rev: v1.def_rev, dir_rev: v1.dir_rev } })
-  await api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: [v1.def_entity_id] }, package: { name: pkg, version: '0.2.0' }, mode: 'dev' })
+  await api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: [v1.def_entity_id] }, package: { name: pkg, version: '0.2.0' } })
   const before = await api.read(ALICE, ws.workspace_id, 'inst') as J & { content: { payload: J } }
   await openCanvas(page, ALICE, ws.workspace_id)
   await expect(page.getByTestId('aiws-decl-inst')).toContainText('version one')
@@ -623,4 +631,94 @@ test('Q33 a host older than the definition: a layout it does not ship is a marke
   await expect(page.getByTestId('aiws-block-fallback-future')).toContainText('需要宿主 API 7')
   await runMode(page, true)
   await expect(page.locator('.aiws-html-frame')).toHaveCount(0)
+})
+
+test('PIKG G: the library records how a package came, a newer version is offered as one upgrade, a canvas template is added, an HTML control is trusted by a manager, a package is removed', async ({ page, api }) => {
+  const UP = { manifest_version: 3, ident: { author_did: 'did:bns:alice', name: 'up-all-e2e' }, kind: 'declarative', title: 'Up All', allow_no_source: true, entry: 'declarative.json' }
+  const src = await api.freeCanvas(ALICE, `pikg-g-src ${Date.now()}`)
+  const v1 = await api.build(ALICE, src.workspace_id, { 'component.json': UP, 'declarative.json': { items: [{ kind: 'text', text: 'up one' }] } })
+  expect((await api.commit(ALICE, src, [{ op: 'entity.create', entity_id: 'tile', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 40, y: 40, w: 240, h: 120 },
+    payload: { view: { type: 'declarative' }, def_ref: { entity_id: v1.def_entity_id }, title: 'tile' } }])).status).toBe('accepted')
+  const pkg = `pikg-g-${Date.now()}`
+  // a control and a canvas template (N2) saved from a workspace of alice's into her library
+  const save = async (version: string) => api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: [v1.def_entity_id],
+    templates: [{ surfaces: ['free'], template: { id: 'board-g', title: 'Board G', category: 'canvas' } }] }, package: { name: pkg, version } }) as Promise<J>
+  expect((await save('0.1.0')).version).toBe('0.1.0')
+  const ws = await api.freeCanvas(ALICE, `pikg-g ${Date.now()}`)
+  const imported = await api.rpc(ALICE, 'ext.import', { workspace_id: ws.workspace_id, items: [{ pkg_id: pkg, ident: 'did:bns:alice#up-all-e2e' }] })
+  const defId = imported.controls[0].def_entity_id as string
+  // a newer version in the library; an older one is refused (rule 4)
+  await api.build(ALICE, src.workspace_id, { 'component.json': UP, 'declarative.json': { items: [{ kind: 'text', text: 'up two' }] } }, { expect: { def_rev: v1.def_rev, dir_rev: v1.dir_rev } })
+  expect((await save('0.2.0')).version).toBe('0.2.0')
+  const older = await save('0.1.5')
+  expect(older.ok, JSON.stringify(older)).toBe(false)
+  expect(((older.error as J).data as J).version_rejection).toMatchObject({ code: 'downgrade' })
+
+  // bob, an editor of the workspace without manage, adds a canvas of his own template carrying an HTML control: not trusted (S3)
+  expect((await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read', 'update', 'append', 'structure'] }] })).ok).not.toBe(false)
+  const bobSrc = await api.freeCanvas(BOB, `pikg-g-bob ${Date.now()}`)
+  const html = await api.build(BOB, bobSrc.workspace_id, { ...DONE_FILES('done'), 'component.json': { ...DONE_COMPONENT, ident: { author_did: 'did:bns:bob', name: 'done-g-e2e' } } })
+  expect((await api.commit(BOB, bobSrc, [{ op: 'entity.create', entity_id: 'card', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 40, y: 40, w: 260, h: 200 },
+    payload: { view: { type: 'html' }, def_ref: { entity_id: html.def_entity_id } } }])).status).toBe('accepted')
+  const bobPkg = `pikg-g-bob-${Date.now()}`
+  await api.rpc(BOB, 'ext.install', { from: { workspace_id: bobSrc.workspace_id, templates: [{ surfaces: ['free'], template: { id: 'done-board', title: 'Done board', category: 'canvas' } }] }, package: { name: bobPkg, version: '1.0.0' } })
+  const added = await api.rpc(BOB, 'ext.add_from_template', { workspace_id: ws.workspace_id, pkg_id: bobPkg, template_id: 'done-board', parent_id: 'surfaces', title: 'Bob board' }) as J
+  expect(added.created, JSON.stringify(added)).toBe(true)
+  expect(added.trusted_html).toBe(false)
+  const untrusted = (await api.outline(ALICE, ws.workspace_id)).find((e: J) => e.ident === 'did:bns:bob#done-g-e2e') as J
+  expect(untrusted).toBeTruthy()
+
+  // M15: opening the workspace offers the newer version; "upgrade all" checks first, then upgrades in one commit
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const notice = page.getByTestId('aiws-notice').filter({ hasText: '本机库里有更新的版本' })
+  await expect(notice).toBeVisible({ timeout: 30_000 })
+  await notice.getByTestId('aiws-notice-action').click()
+  const dialog = page.getByTestId('aiws-ext-dialog')
+  const all = dialog.getByTestId('aiws-ext-upgrade-all-form')
+  await expect(all.getByTestId('aiws-ext-upgrade-all-list')).toContainText('0.1.0 → 0.2.0')
+  await expect(all.getByTestId('aiws-ext-upgrade-all-checked')).toBeVisible({ timeout: 30_000 })
+  await all.getByTestId('aiws-ext-upgrade-all-run').click()
+  await expect(all).toBeHidden({ timeout: 30_000 })
+  const def = await api.read(ALICE, ws.workspace_id, defId) as J & { content: { payload: J } }
+  expect((def.content.payload.provenance as J).version).toBe('0.2.0')
+  await expect(dialog.getByTestId('aiws-ext-outdated')).toHaveCount(0)
+
+  // M16: the HTML control bob brought is not trusted; alice manages the workspace and vouches for it
+  await dialog.getByTestId(`aiws-ext-row-${untrusted.entity_id}`).click()
+  await expect(dialog.getByTestId('aiws-ext-trust')).toHaveAttribute('data-trusted', 'false')
+  await dialog.getByTestId('aiws-ext-trust-action').click()
+  await expect(dialog.getByTestId('aiws-ext-trust')).toHaveAttribute('data-trusted', 'true')
+  const trusted = await api.read(ALICE, ws.workspace_id, String(untrusted.entity_id)) as J & { content: { payload: J } }
+  expect((trusted.content.payload.trusted as J).by).toBe('alice')
+
+  // the library: version, where it came from, its templates by category; a package removed (workspaces keep what they took)
+  await dialog.getByTestId('aiws-ext-library').click()
+  const entry = dialog.getByTestId(`aiws-ext-package-${pkg}`)
+  await expect(entry).toHaveAttribute('data-version', '0.2.0')
+  await expect(dialog.getByTestId(`aiws-ext-record-${pkg}`)).toHaveAttribute('data-origin', 'workspace')
+  await expect(entry.locator('[data-category="canvas"]')).toContainText('Board G')
+  await dialog.getByTestId('aiws-ext-back').click()
+  await dialog.getByTestId('aiws-ext-close').click()
+
+  // a canvas from a template of the library (N2, U8): only canvas templates are offered here
+  await page.getByTestId('aiws-surface-switch').click()
+  await page.getByTestId('aiws-surface-new').click()
+  await page.getByTestId('aiws-new-canvas-template').selectOption(`lib:${pkg}#board-g`)
+  await page.getByLabel('新画布标题').fill('From G')
+  await page.getByTestId('aiws-surface-create').click()
+  await expect(page.getByTestId('aiws-surface-name')).toContainText('From G', { timeout: 30_000 })
+  // a workspace template is not offered for a canvas; a canvas template is not offered for a new workspace
+  await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-new')
+  await page.getByTestId('aiws-new-tab-template').click()
+  await expect(page.getByTestId('aiws-template-group-builtin')).toBeVisible()
+  await expect(page.getByTestId(`aiws-template-lib-${pkg}-board-g`)).toHaveCount(0)
+  await page.getByTestId('aiws-new-dialog').getByRole('button', { name: '关闭', exact: true }).click()
+
+  await mainMenu(page, 'aiws-menu-insert', 'aiws-menu-extensions')
+  await dialog.getByTestId('aiws-ext-library').click()
+  await dialog.getByTestId(`aiws-ext-uninstall-${pkg}`).click()
+  await dialog.getByTestId(`aiws-ext-uninstall-yes-${pkg}`).click()
+  await expect(dialog.getByTestId(`aiws-ext-package-${pkg}`)).toHaveCount(0)
+  expect(((await api.rpc(ALICE, 'ext.list_library', {})) as { packages: { pkg_id: string }[] }).packages.some((p) => p.pkg_id === pkg)).toBe(false)
+  expect((await api.outline(ALICE, ws.workspace_id)).some((e: J) => e.entity_id === defId && !e.deleted)).toBe(true)
 })

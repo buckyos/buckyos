@@ -5,7 +5,7 @@
 
 import { fetchCurrentAccount } from '../../../api/account'
 import type { Library } from '../reflow/library'
-import { GARDEN_APP, loadRecommended, parseHomeStationSources, type GardenApp, type ReadingServices } from '../site/services'
+import { appName, isGardenApp, loadRecommended, parseHomeStationSources, type GardenApp, type ReadingServices } from '../site/services'
 import { mockBucket } from './bucket'
 import { mockSeed, type MockGarden } from './site'
 
@@ -36,6 +36,7 @@ async function user(): Promise<string> {
 const gardenApp = (garden: MockGarden, owner: string): GardenApp => ({
   id: `${garden.app_id}@${owner}`,
   appId: garden.app_id,
+  name: appName(garden),
   title: garden.title,
   iconUrl: null,
   url: `https://${garden.app_id}.mock.buckyos.io/`,
@@ -50,7 +51,7 @@ export const mockReadingServices: ReadingServices = {
   async gardens() {
     await wait()
     const owner = await user()
-    return gardens.filter((garden) => GARDEN_APP.test(garden.app_id)).map((garden) => gardenApp(garden, owner))
+    return gardens.filter(isGardenApp).map((garden) => gardenApp(garden, owner))
   },
   async audience(app) {
     await wait()

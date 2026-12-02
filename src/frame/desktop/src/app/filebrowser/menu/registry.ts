@@ -118,10 +118,14 @@ const openProvider: FileMenuProvider = {
       }
       return [section]
     }
+    // A `.pikg` opens the system installer (TODO §3.6): installing is its built-in handler, as Preview is for others.
+    const pikg = /\.pikg$/i.test(entry.name) && entry.path.startsWith('/') && !archiveSplit(entry.path)
     return [
       [
+        ...(pikg ? [action('install-pikg', { key: 'appInstaller.menu.install', fallback: 'Install…' }, { icon: 'install' })] : []),
         action('open', label('open', 'Open'), { icon: 'preview' }),
         { type: 'submenu', id: 'open-with', label: label('openWith', 'Open with'), icon: 'open', items: [
+          ...(pikg ? [action('open-handler-install', { key: 'appInstaller.menu.installer', fallback: 'Installer' }, { command: 'install-pikg' })] : []),
           ...(ctx.contentHandlers ?? []).map(handler => action('open-handler-' + handler.key, { key: handler.label, fallback: handler.label }, { command: 'open-handler', args: { handlerKey: handler.key } })),
           action('choose-default', label('chooseDefault', 'Choose default app…')),
         ] },

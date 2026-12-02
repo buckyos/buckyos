@@ -1,10 +1,11 @@
 {
-  "manifest_version": 5,
+  "manifest_version": 6,
   "purpose": "aiws",
   "host_api": {},
   "controls": [],
   "workspace_templates": [
     {
+      "category": "paper",
       "description": "A reading paper for a Topic, a new canvas for every issue (morning or evening): a dateline, a lead, 3–4 sections of 2–5 stories with their pictures, and an analysis.",
       "digest": "sha256:0a48704807ae3df1a09299af64d23451ae226be9bf7dceda660647a74642e231",
       "id": "morning",
@@ -58,6 +59,7 @@
       "title": "Morning paper"
     },
     {
+      "category": "paper",
       "description": "A reading paper that follows a season or an event on one canvas: a dateline, the latest rewritten in place at the top, and dated updates below it, the newest first.",
       "digest": "sha256:000f51c3b27314ad10271722afd380bf8ba55d3e2cbef1d283061a781d32cfcd",
       "id": "season",

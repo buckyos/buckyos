@@ -84,7 +84,8 @@ buckyos skill status --agent <agent_id>
 - `install` 先打印安装计划与风险清单（会装哪些 skill、覆盖谁、手册依赖哪些命令、lint 结果），确认后才写入；非交互环境加 `--yes`。
 - `<agent_id>` 是完整的 AgentId（如 `jarvis.test.buckyos.io`），不是短名。
 - 安装只影响之后创建的 Session。试用时开一个新的 Work，让创建者点名这份手册；ui skill 还要 `buckyos skill ui-add <name> --agent <agent_id>`，然后等对话的 Session 重建。
-- 改了再装一遍即可；不用了 `buckyos skill remove <name> --agent <agent_id>`，临时关掉用 `buckyos skill disable <name> --agent <agent_id>`。
+- 改了再装一遍即可：同一个目录（按目录名认）再装会更新它的 skill，并删掉目录里已经没有的。不用了 `buckyos skill remove <name> --agent <agent_id>`，一次删掉一个包带来的全部 skill 用 `buckyos skill uninstall <AppId 或目录名> --agent <agent_id>`，临时关掉用 `buckyos skill disable <name> --agent <agent_id>`。
+- 对话用的手册恢复成模板默认：`buckyos skill ui-reset --agent <agent_id>`；自我改进的三项职责：`buckyos skill self-improve [memory|manuals|tools on|off] --agent <agent_id>`。
 - 也可以在 Agent 的 Skills 页（OpenDAN WebUI）做同样的事，并按 runtime 看每份手册的命令是否齐全。
 
 ## 5. lint 规则
@@ -127,21 +128,22 @@ buckyos pikg info ./dapp_dist/<pkg>-<version>.pikg
 buckyos skill install ./dapp_dist/<pkg>-<version>.pikg --agent <agent_id>
 ```
 
-## 7. 发布与安装
+## 7. 分发与安装
 
-发布走普通 App 的流程，步骤与当前限制（Owner 签名、BNS 发布）见手册 `buckyos_dev_release`：
+这一版没有跨 Zone 的发布：skill 包靠文件交给对方（Zone 里的文件、消息附件、网址）。可以先签名（`buckyos pikg sign ./dapp_dist/<pkg>-<version>.pikg`），对方的安装对话框显示验过签的签名人，见 [PIKG 类型登记表 §7](../pikg/types.md#7-安全等级内容类别风险等级)。要在自己的 Zone 里留一份，可以上架：`buckyos app publish <x.pikg>`，它只存进本 Zone 的 Repo，别的 Zone 取不到。
+
+安装要由 Zone 管理员做，并且他是这个 Agent 的 owner。两个入口：
+
+- Desktop 上打开这个 `.pikg`（文件管理器、消息附件，或者 Skills 页的装包入口），进系统的安装对话框，选 Agent，看计划，确认。
+- 命令行：
 
 ```bash
-buckyos app publish <control-panel 主机上的绝对目录> --app-doc <AppDoc 模板>
+buckyos skill install <x.pikg | https://…> --agent <agent_id>
 ```
 
-使用者（owner）安装：
+网址来源由 CLI 下载后做离线校验，再走同一份安装计划与确认。CLI 不再把包拆开发给 Agent：它先经 Control Panel 把包放进 Zone（`apps.staging.finalize`），Agent 自己从 named store 读包、用 PIKG reader 校验、算安全等级和风险等级（`skills.install_plan` / `skills.install` 的 `pikg: {content_obj_id, pikg_digest}`）。包最大 64 MiB。
 
-```bash
-buckyos skill install <x.pikg | https://… | did:bns:…> --agent <agent_id>
-```
-
-来源解析与 `buckyos app install` 相同，非本地来源由 CLI 下载后做离线校验，再走同一份安装计划与确认。skill 包不进普通 App 安装器，不会出现在 App 列表里。
+包按 AppId 认，包名只是显示用的。同一 AppId：版本相同、内容相同就是再装一遍；版本相同、内容不同拒绝，要换版本号；版本更高是升级，新版本里去掉的 skill 会被删掉（计划里的 `removes`）；版本更低拒绝。别的 AppId 带了同名的 skill，要加 `--replace` 才覆盖。卸载一个包的全部 skill：`buckyos skill uninstall <AppId> --agent <agent_id>`。`did:` 和 Catalog 名字不是 skill 包的来源，CLI 会拒绝。skill 包不进普通 App 安装器，不会出现在 App 列表里。
 
 ## 8. Agent 产出的草稿
 

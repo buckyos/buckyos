@@ -1,7 +1,7 @@
 use crate::app_mutation::{self, AppMutationLease};
 use buckyos_api::{
     app_availability_audit_key, app_availability_policy_key, get_buckyos_api_runtime, AgentSpec,
-    AppAvailabilityPolicy, AppDataDisposition, AppDeletionManifest, AppDoc, AppId, AppInstanceId,
+    AppAvailabilityPolicy, AppDataDisposition, AppDeletionManifest, AppDoc, AppInstanceId,
     AppLifecycleAction, AppLifecycleTaskResult, AppServiceSpec, AppStartTaskData,
     AppStartTaskRequest, AppType, AppUninstallTaskData, AppUninstallTaskRequest,
     AppUninstallTaskResult, AppUpdateAvailability, AppUpdateBatchItemOutcome,
@@ -14,26 +14,15 @@ use buckyos_api::{
     APP_UNINSTALL_TASK_SCHEMA_ID, APP_UPDATE_BATCH_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use kRPC::RPCErrors;
 use log::{info, warn};
-use named_store::NamedDataMgr;
-use ndn_lib::{build_named_object_by_json, FileObject, NamedObject, ObjId, StoreMode};
-use ndn_toolkit::{cacl_file_object, CheckMode};
-use package_lib::{PackageId, PackageMeta};
+use ndn_lib::{build_named_object_by_json, FileObject, ObjId};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs::File as StdFile;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tar::Builder;
-use tokio::fs;
 use tokio::time::sleep;
-use uuid::Uuid;
 
 // 主要流程（AppInstaller 视角）：
 // - install_app: 写 users/{uid}/apps|agents/{app}/spec (state=New) -> 等待 scheduler 调度
@@ -51,36 +40,6 @@ const UNINSTALL_TASK_TYPE: &str = "app.uninstall";
 const START_TASK_TYPE: &str = "app.start";
 const WAIT_INTERVAL_MS: u64 = 1_000;
 const WAIT_TIMEOUT_SECS: u64 = 45;
-const AGENT_SKILLS_PUBLISH_DIR: &str = "agent_skills";
-
-#[derive(Clone)]
-enum PackageSource {
-    Directory(PathBuf),
-    DirectoryExcept {
-        path: PathBuf,
-        exclude: PathBuf,
-    },
-    File {
-        path: PathBuf,
-        packaged_name: Option<String>,
-    },
-}
-
-struct ScannedSubPkg {
-    key: String,
-    desc: SubPkgDesc,
-    source: PackageSource,
-}
-
-struct PublishScanPlan {
-    app_bundle: Option<PackageSource>,
-    sub_pkgs: Vec<ScannedSubPkg>,
-}
-
-struct PreparedPayload {
-    file_object: Option<FileObject>,
-    tarball_path: Option<PathBuf>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppSubmitAction {
@@ -173,36 +132,6 @@ fn decide_app_submit_action(
     Ok(AppSubmitAction::Upgrade)
 }
 
-struct PreparedSubPkg {
-    key: String,
-    desc: SubPkgDesc,
-    meta: PackageMeta,
-    tarball_path: PathBuf,
-}
-
-struct PreparedPublishPlan {
-    app_bundle: Option<PreparedPayload>,
-    sub_pkgs: Vec<PreparedSubPkg>,
-    /// 发布临时目录：payload tar.gz 在 pikg 打包完成前保留。
-    temp_root: PathBuf,
-}
-
-/// app.publish 的完整产物（§11）。
-pub struct PublishOutput {
-    pub app_did: name_lib::DID,
-    pub app_doc_object_id: ObjId,
-    /// 最终 App Document body（canonical 前的 JSON 值，供工具链/测试消费）。
-    pub app_doc_value: Value,
-    pub pikg_digest: String,
-    /// Staging handle of the self-checked PIKG, owned by the caller (installable with `apps.submit`).
-    pub pikg_handle: String,
-    /// The PIKG file in the Repo (`repo.resolve("<AppId>.pikg")`, bucket key `<AppId>.pikg/<version>`).
-    pub repo_content_id: ObjId,
-    /// 发布状态：发布到 Repo/NamedStore 与发布 App DID 是两个动作；
-    /// 这里只完成前者，App Document 仍是未经权威发布的 candidate。
-    pub publish_status: &'static str,
-}
-
 pub(crate) fn register_app_doc_authority(
     app_did: &name_lib::DID,
     app_doc_value: Value,
@@ -292,7 +221,7 @@ impl AppInstaller {
         Ok(())
     }
 
-    async fn repo_client(&self) -> Result<RepoClient, RPCErrors> {
+    pub(crate) async fn repo_client(&self) -> Result<RepoClient, RPCErrors> {
         let runtime = get_buckyos_api_runtime()?;
         runtime.get_repo_client().await.map_err(|error| {
             warn!("init repo client failed: {}", error);
@@ -897,6 +826,13 @@ impl AppInstaller {
             )
             .await?;
 
+        crate::app_install_deployer::request_node_removal(
+            &client,
+            &spec,
+            &task_id,
+            request.data_disposition,
+        )
+        .await?;
         Self::mark_spec_deleted(
             &client,
             &spec_key,
@@ -931,18 +867,15 @@ impl AppInstaller {
         )
         .await?;
 
-        let deleted_paths = if request.data_disposition == AppDataDisposition::Delete {
-            task_mgr
-                .runner_progress(
-                    &task_id,
-                    Some(json!({"percent": 80.0})),
-                    Some("Removing owned app data".to_string()),
-                )
-                .await?;
-            self.remove_app_data(&request.deletion_manifest).await?
-        } else {
-            Vec::new()
-        };
+        task_mgr
+            .runner_progress(
+                &task_id,
+                Some(json!({"percent": 80.0})),
+                Some("Removing the app from its nodes".to_string()),
+            )
+            .await?;
+        let (deleted_paths, removal_pending_nodes) =
+            crate::app_install_deployer::await_node_removal(&client, &spec, &task_id).await?;
 
         task_mgr
             .runner_complete(
@@ -952,6 +885,7 @@ impl AppInstaller {
                     data_disposition: request.data_disposition,
                     deleted_paths,
                     completed_at: buckyos_get_unix_timestamp(),
+                    removal_pending_nodes,
                 })
                 .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
             )
@@ -965,76 +899,8 @@ impl AppInstaller {
         Ok(())
     }
 
-    fn removable_data_path(path: &Path) -> bool {
-        let raw = path.to_string_lossy();
-        path.is_absolute()
-            && path.components().all(|component| {
-                !matches!(
-                    component,
-                    std::path::Component::ParentDir | std::path::Component::CurDir
-                )
-            })
-            && (raw.starts_with("/opt/buckyos/data/") || raw.starts_with("/opt/buckyos/cache/"))
-    }
-
-    async fn remove_app_data(
-        &self,
-        manifest: &AppDeletionManifest,
-    ) -> Result<Vec<String>, RPCErrors> {
-        let mut deleted = Vec::new();
-        for raw_path in manifest
-            .data_paths
-            .iter()
-            .chain(manifest.cache_paths.iter())
-        {
-            let path = PathBuf::from(raw_path);
-            if !Self::removable_data_path(&path) {
-                warn!("Skip unsafe app data cleanup: {}", path.display());
-                continue;
-            }
-
-            match fs::metadata(&path).await {
-                Ok(metadata) if metadata.is_dir() => {
-                    fs::remove_dir_all(&path).await.map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Remove app data dir `{}` failed: {error}",
-                            path.display()
-                        ))
-                    })?;
-                    deleted.push(raw_path.clone());
-                }
-                Ok(_) => {
-                    fs::remove_file(&path).await.map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Remove app data file `{}` failed: {error}",
-                            path.display()
-                        ))
-                    })?;
-                    deleted.push(raw_path.clone());
-                }
-                Err(_) => {}
-            }
-        }
-        Ok(deleted)
-    }
-
     fn build_deletion_manifest(spec: &AppServiceSpec) -> AppDeletionManifest {
-        AppDeletionManifest {
-            data_paths: spec
-                .spec_config
-                .data_mount_point
-                .values()
-                .map(|mount| mount.target_path.to_string_lossy().to_string())
-                .filter(|path| Self::removable_data_path(Path::new(path)))
-                .collect(),
-            cache_paths: spec
-                .spec_config
-                .local_cache_mount_point
-                .values()
-                .map(|mount| mount.target_path.to_string_lossy().to_string())
-                .filter(|path| Self::removable_data_path(Path::new(path)))
-                .collect(),
-        }
+        crate::app_install_deployer::app_deletion_manifest(spec)
     }
 
     pub async fn uninstall_app(
@@ -1250,770 +1116,12 @@ impl AppInstaller {
         });
     }
 
-    fn scan_publish_sources(
-        &self,
-        app_type: AppType,
-        local_dir: &Path,
-        app_doc_template: &AppDoc,
-    ) -> Result<PublishScanPlan, RPCErrors> {
-        if !local_dir.exists() || !local_dir.is_dir() {
-            return Err(RPCErrors::ReasonError(format!(
-                "Publish source directory not found: {}",
-                local_dir.display()
-            )));
-        }
-
-        if app_type == AppType::Service {
-            return Err(RPCErrors::ReasonError(
-                "publish_app_to_repo does not support Service app".to_string(),
-            ));
-        }
-
-        let template_type = app_doc_template.get_app_type();
-        if template_type != app_type {
-            return Err(RPCErrors::ReasonError(format!(
-                "App type mismatch: template is `{}`, request is `{}`",
-                template_type, app_type
-            )));
-        }
-
-        match app_type {
-            AppType::Web => {
-                let web_desc = app_doc_template.pkg_list.web.clone().ok_or_else(|| {
-                    RPCErrors::ReasonError("Web app template missing `pkg_list.web`".to_string())
-                })?;
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs: vec![ScannedSubPkg {
-                        key: "web".to_string(),
-                        desc: web_desc,
-                        source: PackageSource::Directory(local_dir.to_path_buf()),
-                    }],
-                })
-            }
-            AppType::Agent => {
-                let agent_desc = app_doc_template.pkg_list.agent.clone().ok_or_else(|| {
-                    RPCErrors::ReasonError(
-                        "Agent app template missing `pkg_list.agent`".to_string(),
-                    )
-                })?;
-                let sub_pkgs = match app_doc_template.pkg_list.agent_skills.clone() {
-                    Some(skills_desc) => {
-                        let skills_dir = local_dir.join(AGENT_SKILLS_PUBLISH_DIR);
-                        if !skills_dir.is_dir() {
-                            return Err(RPCErrors::ReasonError(format!(
-                                "Agent template declares `pkg_list.agent_skills` but `{}` is not a directory",
-                                skills_dir.display()
-                            )));
-                        }
-                        vec![
-                            ScannedSubPkg {
-                                key: "agent".to_string(),
-                                desc: agent_desc,
-                                source: PackageSource::DirectoryExcept {
-                                    path: local_dir.to_path_buf(),
-                                    exclude: skills_dir.clone(),
-                                },
-                            },
-                            ScannedSubPkg {
-                                key: "agent_skills".to_string(),
-                                desc: skills_desc,
-                                source: PackageSource::Directory(skills_dir),
-                            },
-                        ]
-                    }
-                    None => vec![ScannedSubPkg {
-                        key: "agent".to_string(),
-                        desc: agent_desc,
-                        source: PackageSource::Directory(local_dir.to_path_buf()),
-                    }],
-                };
-
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs,
-                })
-            }
-            AppType::AppService => {
-                let has_unsupported_subpkg =
-                    app_doc_template
-                        .pkg_list
-                        .iter()
-                        .into_iter()
-                        .any(|(key, _)| {
-                            key != "amd64_docker_image"
-                                && key != "aarch64_docker_image"
-                                && key != "script"
-                        });
-                if has_unsupported_subpkg {
-                    return Err(RPCErrors::ReasonError(
-                        "AppService publish currently only supports `script`, `amd64_docker_image`, and `aarch64_docker_image`"
-                            .to_string(),
-                    ));
-                }
-
-                if let Some(script_desc) = app_doc_template.pkg_list.script.clone() {
-                    if app_doc_template.pkg_list.amd64_docker_image.is_some()
-                        || app_doc_template.pkg_list.aarch64_docker_image.is_some()
-                    {
-                        return Err(RPCErrors::ReasonError(
-                            "AppService publish does not support mixing `script` and docker image packages yet"
-                                .to_string(),
-                        ));
-                    }
-                    return Ok(PublishScanPlan {
-                        app_bundle: None,
-                        sub_pkgs: vec![ScannedSubPkg {
-                            key: "script".to_string(),
-                            desc: script_desc,
-                            source: PackageSource::Directory(local_dir.to_path_buf()),
-                        }],
-                    });
-                }
-
-                let mut sub_pkgs = Vec::new();
-                for key in ["amd64_docker_image", "aarch64_docker_image"] {
-                    let Some(desc) = app_doc_template.pkg_list.get(key).cloned() else {
-                        continue;
-                    };
-                    let tar_path = local_dir.join(format!("{key}.tar"));
-                    if tar_path.exists() {
-                        sub_pkgs.push(ScannedSubPkg {
-                            key: key.to_string(),
-                            desc: desc.clone(),
-                            source: PackageSource::File {
-                                path: tar_path,
-                                packaged_name: Self::canonical_packaged_name(
-                                    key,
-                                    &desc,
-                                    app_doc_template.show_name.as_str(),
-                                ),
-                            },
-                        });
-                    }
-                }
-
-                if sub_pkgs.is_empty()
-                    && app_doc_template.pkg_list.amd64_docker_image.is_none()
-                    && app_doc_template.pkg_list.aarch64_docker_image.is_none()
-                {
-                    return Err(RPCErrors::ReasonError(
-                        "AppService template must define at least one docker image entry"
-                            .to_string(),
-                    ));
-                }
-
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs,
-                })
-            }
-            // control packages are packed by the CLI (`pikg init --kind aiws-controls`) or exported from a Workspace
-            AppType::Aiws => Err(RPCErrors::ReasonError(
-                "AI Workspace control packages are built with `buckyos pikg` (kind aiws-controls) or exported from a Workspace, not published from a folder".to_string(),
-            )),
-            AppType::ExtTools => Self::scan_ext_tools_sources(local_dir, app_doc_template),
-            AppType::Service => unreachable!(),
-        }
-    }
-
-    /// An extension package's project: `ext-manifest.json` and `payload/<platform>/`, one sub package per platform.
-    /// Published like any App candidate; nothing installs it from here (doc/pikg/format.md §5).
-    fn scan_ext_tools_sources(local_dir: &Path, app_doc_template: &AppDoc) -> Result<PublishScanPlan, RPCErrors> {
-        let manifest_path = local_dir.join(buckyos_api::EXT_TOOLS_MANIFEST_FILE);
-        let raw = std::fs::read_to_string(&manifest_path).map_err(|error| {
-            RPCErrors::ReasonError(format!("Read `{}` failed: {error}", manifest_path.display()))
-        })?;
-        let manifest = buckyos_api::ExtToolsManifest::parse(&raw).map_err(RPCErrors::ReasonError)?;
-        let reserved = buckyos_api::ext_tools_reserved_provides(&manifest);
-        if !reserved.is_empty() {
-            return Err(RPCErrors::ReasonError(format!(
-                "{} provides standard commands: {}",
-                manifest.id,
-                reserved.join(", ")
-            )));
-        }
-        if manifest.id != app_doc_template._base.name || manifest.version != app_doc_template.version {
-            return Err(RPCErrors::ReasonError(format!(
-                "`{}` is {} {}, the AppDoc is {} {}",
-                manifest_path.display(),
-                manifest.id,
-                manifest.version,
-                app_doc_template._base.name,
-                app_doc_template.version
-            )));
-        }
-        let mut sub_pkgs = Vec::new();
-        let mut errors = Vec::new();
-        let mut platforms = Vec::new();
-        for (key, desc) in app_doc_template.pkg_list.iter() {
-            let Some(platform) = buckyos_api::ext_tools_platform_of_key(&key) else {
-                errors.push(format!("`{key}` is not an extension package's sub package"));
-                continue;
-            };
-            let dir = local_dir.join("payload").join(platform.name);
-            errors.extend(
-                buckyos_api::ext_tools_payload_errors(&manifest, platform, &dir)
-                    .into_iter()
-                    .map(|error| format!("{}: {error}", platform.name)),
-            );
-            platforms.push(platform.name.to_string());
-            sub_pkgs.push(ScannedSubPkg { key, desc: desc.clone(), source: PackageSource::Directory(dir) });
-        }
-        for listed in &manifest.platforms {
-            if !platforms.contains(listed) {
-                errors.push(format!("the manifest lists platform `{listed}` with no sub package"));
-            }
-        }
-        for platform in &platforms {
-            if !manifest.platforms.contains(platform) {
-                errors.push(format!("the manifest does not list platform `{platform}`"));
-            }
-        }
-        if !errors.is_empty() {
-            return Err(RPCErrors::ReasonError(errors.join("; ")));
-        }
-        Ok(PublishScanPlan { app_bundle: None, sub_pkgs })
-    }
-
-    async fn package_publish_sources(
-        &self,
-        app_doc_template: &AppDoc,
-        plan: PublishScanPlan,
-    ) -> Result<PreparedPublishPlan, RPCErrors> {
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_local_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!("Open named store for publish failed: {error}"))
-        })?;
-        let temp_root = std::env::temp_dir().join(format!("buckyos-publish-{}", Uuid::new_v4()));
-        fs::create_dir_all(&temp_root).await.map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Create publish temp directory `{}` failed: {error}",
-                temp_root.display()
-            ))
-        })?;
-
-        let app_bundle = match plan.app_bundle.as_ref() {
-            Some(app_bundle_source) => Some(
-                self.package_source_to_payload(
-                    &named_store,
-                    &temp_root,
-                    app_bundle_source,
-                    format!(
-                        "{}-app",
-                        AppId::from_app_did(app_doc_template.app_did())
-                            .map_err(RPCErrors::ReasonError)?
-                    )
-                    .as_str(),
-                )
-                .await?,
-            ),
-            None => None,
-        };
-
-        let mut prepared_sub_pkgs = Vec::new();
-        for scanned in plan.sub_pkgs {
-            let payload = self
-                .package_source_to_payload(
-                    &named_store,
-                    &temp_root,
-                    &scanned.source,
-                    format!(
-                        "{}-{}",
-                        AppId::from_app_did(app_doc_template.app_did())
-                            .map_err(RPCErrors::ReasonError)?,
-                        scanned.key
-                    )
-                    .as_str(),
-                )
-                .await?;
-            let file_object = payload.file_object.ok_or_else(|| {
-                RPCErrors::ReasonError(format!(
-                    "Packaged sub package `{}` unexpectedly has no file object",
-                    scanned.key
-                ))
-            })?;
-            let tarball_path = payload.tarball_path.clone().ok_or_else(|| {
-                RPCErrors::ReasonError(format!(
-                    "Packaged sub package `{}` unexpectedly has no tarball",
-                    scanned.key
-                ))
-            })?;
-            let mut meta = self.build_sub_pkg_meta(app_doc_template, &scanned.desc, file_object)?;
-            meta.content = crate::pikg::payload_chunk_id(&tarball_path, meta.size)
-                .map_err(|error| RPCErrors::ReasonError(format!("Hash payload `{}` failed: {error}", scanned.key)))?;
-            prepared_sub_pkgs.push(PreparedSubPkg {
-                key: scanned.key,
-                desc: scanned.desc,
-                meta,
-                tarball_path,
-            });
-        }
-
-        Ok(PreparedPublishPlan {
-            app_bundle,
-            sub_pkgs: prepared_sub_pkgs,
-            temp_root,
-        })
-    }
-
-    async fn store_publish_pkg_metas(
-        &self,
-        app_doc_template: &AppDoc,
-        prepared: &PreparedPublishPlan,
-    ) -> Result<(ObjId, AppDoc, Vec<Value>), RPCErrors> {
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_local_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!("Open named store for publish failed: {error}"))
-        })?;
-        let mut resolved_sub_pkgs = Vec::new();
-        let mut meta_values = Vec::new();
-
-        for prepared_sub_pkg in prepared.sub_pkgs.iter() {
-            let (meta_obj_id, meta_obj_str) = prepared_sub_pkg.meta.gen_obj_id();
-            named_store
-                .put_object(&meta_obj_id, meta_obj_str.as_str())
-                .await
-                .map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Write sub package `{}` metadata object into named store failed: {error}",
-                        prepared_sub_pkg.key
-                    ))
-                })?;
-
-            meta_values.push(
-                serde_json::to_value(&prepared_sub_pkg.meta).map_err(|error| {
-                    RPCErrors::ReasonError(format!("Serialize sub package meta failed: {error}"))
-                })?,
-            );
-            resolved_sub_pkgs.push((
-                prepared_sub_pkg.key.clone(),
-                prepared_sub_pkg.desc.clone(),
-                meta_obj_id,
-            ));
-        }
-
-        let final_doc = Self::build_final_app_doc_for_publish(
-            app_doc_template,
-            prepared
-                .app_bundle
-                .as_ref()
-                .and_then(|payload| payload.file_object.as_ref()),
-            resolved_sub_pkgs.as_slice(),
-        )?;
-
-        let final_value = serde_json::to_value(&final_doc).map_err(|error| {
-            RPCErrors::ReasonError(format!("Serialize final AppDoc failed: {error}"))
-        })?;
-        // v0.5 D2：App Document 的 obj type 固定为 `appdoc`（不再复用 pkg）。
-        let (final_obj_id, final_obj_str) =
-            build_named_object_by_json(buckyos_api::OBJ_TYPE_APP_DOC, &final_value);
-        named_store
-            .put_object(&final_obj_id, final_obj_str.as_str())
-            .await
-            .map_err(|error| {
-                RPCErrors::ReasonError(format!(
-                    "Write final AppDoc object into named store failed: {error}"
-                ))
-            })?;
-
-        Ok((final_obj_id, final_doc, meta_values))
-    }
-
-    pub async fn publish_app_to_repo(
-        &self,
-        app_type: AppType,
-        local_dir: &Path,
-        app_doc_template: &AppDoc,
-        staging: &crate::app_staging::PikgStagingStore,
-        owner_user_id: &str,
-        owner_app_id: &str,
-    ) -> Result<PublishOutput, RPCErrors> {
-        info!(
-            "begin publish app `{}` type `{}` from `{}`",
-            app_doc_template.show_name,
-            app_type,
-            local_dir.display()
-        );
-        let plan = self.scan_publish_sources(app_type, local_dir, app_doc_template)?;
-        let prepared = self.package_publish_sources(app_doc_template, plan).await?;
-        let store_result = self
-            .store_publish_pkg_metas(app_doc_template, &prepared)
-            .await;
-        let (final_obj_id, final_doc, meta_values) = match store_result {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&prepared.temp_root).await;
-                return Err(error);
-            }
-        };
-
-        // 生成 .pikg 后 staging：入 named store 并用同一个 PikgReader 自校验（packer/verifier 单实现），
-        // 通过后才进 Repo：Repo 只保存文件内容，PackageMeta 与 AppDoc 在 named store 和 PIKG 里。
-        let pikg_result = async {
-            let pikg = self
-                .build_publish_pikg(&prepared, &final_doc, &meta_values)
-                .await?;
-            let zone_did = get_buckyos_api_runtime()?.zone_id.clone();
-            let staged = staging
-                .stage_preinstall_file(&pikg, owner_user_id, owner_app_id, &zone_did)
-                .await
-                .map_err(|error| {
-                    RPCErrors::ReasonError(format!("published pikg failed self-check: {error}"))
-                })?;
-            let repo_content_id = self.store_pikg_in_repo(&pikg, &final_doc, &final_obj_id).await?;
-            Ok::<_, RPCErrors>((staged, repo_content_id))
-        }
-        .await;
-        let _ = fs::remove_dir_all(&prepared.temp_root).await;
-        let (staged, repo_content_id) = pikg_result?;
-        let pikg_digest = staged.pikg_digest.clone();
-
-        info!(
-            "publish completed for app `{}` version `{}` obj `{}` pikg sha256:{}",
-            app_doc_template.show_name, app_doc_template.version, final_obj_id, pikg_digest
-        );
-        let app_doc_value = serde_json::to_value(&final_doc).map_err(|error| {
-            RPCErrors::ReasonError(format!("Serialize final AppDoc failed: {error}"))
-        })?;
-        Ok(PublishOutput {
-            app_did: final_doc.app_did().clone(),
-            app_doc_object_id: final_obj_id,
-            app_doc_value,
-            pikg_handle: staged.handle.to_string(),
-            pikg_digest,
-            repo_content_id,
-            publish_status: "repo_stored_candidate",
-        })
-    }
-
-    /// 在发布临时目录打包 pikg。
-    async fn build_publish_pikg(
-        &self,
-        prepared: &PreparedPublishPlan,
-        final_doc: &AppDoc,
-        meta_values: &[Value],
-    ) -> Result<PathBuf, RPCErrors> {
-        let mut builder = crate::pikg::PikgBuilder::new()
-            .app_doc(final_doc)
-            .map_err(|error| RPCErrors::ReasonError(format!("pikg builder: {error}")))?;
-        for meta_value in meta_values {
-            let (next, _meta_id) = builder
-                .add_package_meta_value(meta_value.clone())
-                .map_err(|error| RPCErrors::ReasonError(format!("pikg builder: {error}")))?;
-            builder = next;
-        }
-        for sub_pkg in prepared.sub_pkgs.iter() {
-            builder = builder
-                .add_payload_file(sub_pkg.key.as_str(), sub_pkg.tarball_path.clone())
-                .map_err(|error| RPCErrors::ReasonError(format!("pikg builder: {error}")))?;
-        }
-        let tmp_pikg = prepared.temp_root.join(format!(
-            "{}.pikg",
-            AppId::from_app_did(final_doc.app_did()).map_err(RPCErrors::ReasonError)?
-        ));
-        builder
-            .write_to(&tmp_pikg)
-            .await
-            .map_err(|error| RPCErrors::ReasonError(format!("write pikg failed: {error}")))?;
-        Ok(tmp_pikg)
-    }
-
-    fn canonical_packaged_name(key: &str, desc: &SubPkgDesc, app_id: &str) -> Option<String> {
-        if key.ends_with("docker_image") || desc.docker_image_name.is_some() {
-            return Some(format!("{app_id}.tar"));
-        }
-        None
-    }
-
-    fn sanitize_publish_name(name: &str) -> String {
-        let mut result = String::with_capacity(name.len());
-        for ch in name.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
-                result.push(ch);
-            } else {
-                result.push('_');
-            }
-        }
-        if result.is_empty() {
-            "pkg".to_string()
-        } else {
-            result
-        }
-    }
-
-    async fn create_tar_gz(
-        &self,
-        src_dir: &Path,
-        exclude: Option<&Path>,
-        tarball_path: &Path,
-    ) -> Result<(), RPCErrors> {
-        let src_dir = src_dir.to_path_buf();
-        let exclude = exclude.map(Path::to_path_buf);
-        let tarball_path = tarball_path.to_path_buf();
-
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let tar_gz = StdFile::create(&tarball_path).map_err(|error| {
-                format!(
-                    "Create archive `{}` failed: {error}",
-                    tarball_path.display()
-                )
-            })?;
-            let encoder = GzEncoder::new(tar_gz, Compression::default());
-            let mut tar = Builder::new(encoder);
-
-            fn append_dir_all(
-                tar: &mut Builder<GzEncoder<StdFile>>,
-                path: &Path,
-                base: &Path,
-                exclude: Option<&Path>,
-            ) -> io::Result<()> {
-                for entry in std::fs::read_dir(path)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    let skip = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(|name| name.starts_with('.'))
-                        .unwrap_or(false);
-                    if skip || exclude == Some(path.as_path()) {
-                        continue;
-                    }
-
-                    let relative = path.strip_prefix(base).unwrap();
-                    if path.is_dir() {
-                        tar.append_dir(relative, &path)?;
-                        append_dir_all(tar, &path, base, exclude)?;
-                    } else {
-                        tar.append_file(relative, &mut StdFile::open(&path)?)?;
-                    }
-                }
-                Ok(())
-            }
-
-            append_dir_all(&mut tar, &src_dir, &src_dir, exclude.as_deref()).map_err(|error| {
-                format!(
-                    "Append files from `{}` into archive failed: {error}",
-                    src_dir.display()
-                )
-            })?;
-            tar.finish().map_err(|error| {
-                format!(
-                    "Finalize archive `{}` failed: {error}",
-                    tarball_path.display()
-                )
-            })?;
-            Ok(())
-        })
-        .await
-        .map_err(|error| RPCErrors::ReasonError(format!("Create tar.gz join failed: {error}")))?
-        .map_err(RPCErrors::ReasonError)
-    }
-
-    async fn stage_package_source(
-        &self,
-        temp_root: &Path,
-        source: &PackageSource,
-    ) -> Result<PathBuf, RPCErrors> {
-        match source {
-            PackageSource::Directory(path) | PackageSource::DirectoryExcept { path, .. } => {
-                Ok(path.clone())
-            }
-            PackageSource::File {
-                path,
-                packaged_name,
-            } => {
-                let staging_dir = temp_root.join(format!("stage-{}", Uuid::new_v4()));
-                fs::create_dir_all(&staging_dir).await.map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Create staging directory `{}` failed: {error}",
-                        staging_dir.display()
-                    ))
-                })?;
-                let file_name = packaged_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("payload.bin")
-                        .to_string()
-                });
-                fs::copy(path, staging_dir.join(file_name))
-                    .await
-                    .map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Copy `{}` into staging directory failed: {error}",
-                            path.display()
-                        ))
-                    })?;
-                Ok(staging_dir)
-            }
-        }
-    }
-
-    async fn package_source_to_payload(
-        &self,
-        named_store: &NamedDataMgr,
-        temp_root: &Path,
-        source: &PackageSource,
-        archive_base_name: &str,
-    ) -> Result<PreparedPayload, RPCErrors> {
-        let staged_dir = self.stage_package_source(temp_root, source).await?;
-        let tarball_path = temp_root.join(format!(
-            "{}.tar.gz",
-            Self::sanitize_publish_name(archive_base_name)
-        ));
-        let exclude = match source {
-            PackageSource::DirectoryExcept { exclude, .. } => Some(exclude.as_path()),
-            _ => None,
-        };
-        self.create_tar_gz(&staged_dir, exclude, &tarball_path)
-            .await?;
-
-        let file_template = FileObject::default();
-        let (file_object, _file_obj_id, _file_obj_str) = cacl_file_object(
-            Some(named_store),
-            &tarball_path,
-            &file_template,
-            true,
-            &CheckMode::ByFullHash,
-            StoreMode::StoreInNamedMgr,
-            None,
-        )
-        .await
-        .map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Write packaged archive `{}` into named store failed: {error}",
-                tarball_path.display()
-            ))
-        })?;
-
-        if let PackageSource::File { .. } = source {
-            let _ = fs::remove_dir_all(&staged_dir).await;
-        }
-
-        Ok(PreparedPayload {
-            file_object: Some(file_object),
-            tarball_path: Some(tarball_path),
-        })
-    }
-
-    fn build_sub_pkg_meta(
-        &self,
-        app_doc_template: &AppDoc,
-        desc: &SubPkgDesc,
-        file_object: FileObject,
-    ) -> Result<PackageMeta, RPCErrors> {
-        let package_id = PackageId::parse(desc.pkg_id.as_str()).map_err(|error| {
-            RPCErrors::ReasonError(format!("Invalid sub package id `{}`: {error}", desc.pkg_id))
-        })?;
-
-        let version = match package_id.version_exp.as_ref() {
-            Some(version_exp) if version_exp.is_version() => version_exp.version_exp.to_string(),
-            Some(_) => {
-                return Err(RPCErrors::ReasonError(format!(
-                    "Sub package `{}` must use an exact version for publish",
-                    desc.pkg_id
-                )))
-            }
-            None => app_doc_template.version.clone(),
-        };
-
-        let mut meta = PackageMeta::new(
-            package_id.name.as_str(),
-            version.as_str(),
-            app_doc_template.author.to_string().as_str(),
-            &app_doc_template.owner,
-            None,
-        );
-        meta.size = file_object.size;
-        meta.content = file_object.content.clone();
-        meta.exp = app_doc_template.exp;
-        meta.last_update_time = buckyos_get_unix_timestamp();
-        if let Some(tag) = package_id
-            .version_exp
-            .as_ref()
-            .and_then(|version_exp| version_exp.tag.clone())
-        {
-            meta.version_tag = Some(tag);
-        }
-
-        Ok(meta)
-    }
-
-    fn build_final_app_doc_for_publish(
-        app_doc_template: &AppDoc,
-        _app_bundle: Option<&FileObject>,
-        resolved_sub_pkgs: &[(String, SubPkgDesc, ObjId)],
-    ) -> Result<AppDoc, RPCErrors> {
-        let mut final_doc = app_doc_template.clone();
-
-        for (key, desc, meta_obj_id) in resolved_sub_pkgs {
-            let mut updated_desc = desc.clone();
-            updated_desc.pkg_objid = Some(meta_obj_id.clone());
-            updated_desc.source_url = None;
-            Self::set_sub_pkg_desc(&mut final_doc, key.as_str(), updated_desc)?;
-        }
-
-        final_doc.last_update_time = buckyos_get_unix_timestamp();
-        final_doc.validate()?;
-        Ok(final_doc)
-    }
-
-    /// What the Repo keeps of a published App: its PIKG as a file named after the App, with enough on it to find
-    /// it again by name and tell what it is without opening it.
-    fn published_pikg_template(final_doc: &AppDoc, app_doc_object_id: &ObjId) -> FileObject {
-        let mut template = FileObject::default();
-        Self::published_pikg_meta(&mut template, final_doc, app_doc_object_id);
-        template
-    }
-
     pub(crate) fn published_pikg_meta(file: &mut FileObject, final_doc: &AppDoc, app_doc_object_id: &ObjId) {
         file.content_obj.author = final_doc.author.to_string();
         file.content_obj.owner = final_doc.owner.clone();
         file.meta.insert("version".to_string(), json!(final_doc.version));
         file.meta.insert("app_type".to_string(), json!(final_doc.get_app_type().to_string()));
         file.meta.insert("app_doc_id".to_string(), json!(app_doc_object_id.to_string()));
-    }
-
-    async fn store_pikg_in_repo(
-        &self,
-        pikg: &Path,
-        final_doc: &AppDoc,
-        app_doc_object_id: &ObjId,
-    ) -> Result<ObjId, RPCErrors> {
-        let store = get_buckyos_api_runtime()?.get_local_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!("Open named store for publish failed: {error}"))
-        })?;
-        let mut template = Self::published_pikg_template(final_doc, app_doc_object_id);
-        if final_doc.get_app_type() == AppType::ExtTools {
-            let reader = crate::pikg::PikgReader::open(pikg, None)
-                .await
-                .map_err(|error| RPCErrors::ReasonError(format!("read published pikg failed: {error}")))?;
-            let manifest = crate::ext_tools_mgr::ext_manifest_of_pikg(&reader).await?;
-            crate::ext_tools_mgr::ext_tools_file_meta(&mut template, &manifest, reader.pikg_digest());
-        }
-        let (_, file_id, _) = cacl_file_object(
-            Some(&store),
-            pikg,
-            &template,
-            true,
-            &CheckMode::ByFullHash,
-            StoreMode::StoreInNamedMgr,
-            None,
-        )
-        .await
-        .map_err(|error| RPCErrors::ReasonError(format!("Import published pikg into named store failed: {error}")))?;
-        let repo = self.repo_client().await?;
-        let stored_id = repo.store(&file_id.to_string()).await.map_err(|error| {
-            warn!("repo.store failed for published pikg `{file_id}`: {error}");
-            error
-        })?;
-        if stored_id != file_id {
-            return Err(RPCErrors::ReasonError(format!(
-                "repo.store returned unexpected obj id: expected {file_id}, got {stored_id}"
-            )));
-        }
-        info!("repo.store succeeded for published pikg `{file_id}` ({})", pikg.display());
-        Ok(file_id)
     }
 
     pub(crate) fn set_sub_pkg_desc(
@@ -2093,15 +1201,23 @@ pub(crate) enum AppSubmitOrigin {
     Rpc,
     Preinstall,
     AgentRuntime,
+    /// `apps.rollback`: the kept previous version, the only allowed downgrade (I9).
+    Rollback,
+    /// `apps.reconfigure`: the installed AppDoc with new parameters (M3).
+    Reconfigure,
 }
 
 impl AppSubmitOrigin {
     fn admission(self) -> buckyos_api::AdmissionOrigin {
         match self {
-            Self::Rpc => buckyos_api::AdmissionOrigin::User,
+            Self::Rpc | Self::Rollback | Self::Reconfigure => buckyos_api::AdmissionOrigin::User,
             Self::Preinstall => buckyos_api::AdmissionOrigin::Preinstall,
             Self::AgentRuntime => buckyos_api::AdmissionOrigin::AgentRuntime,
         }
+    }
+
+    fn is_internal(self) -> bool {
+        matches!(self, Self::Preinstall | Self::AgentRuntime)
     }
 }
 
@@ -2112,8 +1228,10 @@ pub(crate) enum AppSubmitRoute {
     /// An `aiws` package goes into the submitter's AI Workspace control library (`aiws_pkg.rs`).
     RegisterAiwsPackage,
     Reject,
-    /// An `ext_tools` package is no App in any case: it reaches the Repo through `app.publish`.
+    /// An `ext_tools` package is no App in any case: it reaches the Repo through `ext_tools.import`.
     RejectExtTools,
+    /// A skill package lands on one Agent through that Agent's `skills.install_plan` / `skills.install`.
+    RejectAgentSkills,
 }
 
 /// Agent PIKGs submitted by users register templates; only the internally
@@ -2121,11 +1239,12 @@ pub(crate) enum AppSubmitRoute {
 pub(crate) fn app_submit_route(app_type: AppType, origin: AppSubmitOrigin) -> AppSubmitRoute {
     match (app_type, origin) {
         (AppType::Agent, AppSubmitOrigin::Rpc) => AppSubmitRoute::RegisterAgentTemplate,
-        (AppType::Agent, AppSubmitOrigin::Preinstall) => AppSubmitRoute::Reject,
         (AppType::Agent, AppSubmitOrigin::AgentRuntime) => AppSubmitRoute::Install,
+        (AppType::Agent, _) => AppSubmitRoute::Reject,
         (AppType::Aiws, AppSubmitOrigin::Rpc) => AppSubmitRoute::RegisterAiwsPackage,
         (AppType::Aiws, _) => AppSubmitRoute::Reject,
         (AppType::ExtTools, _) => AppSubmitRoute::RejectExtTools,
+        (AppType::AgentSkills, _) => AppSubmitRoute::RejectAgentSkills,
         (_, AppSubmitOrigin::AgentRuntime) => AppSubmitRoute::Reject,
         _ => AppSubmitRoute::Install,
     }
@@ -2151,98 +1270,14 @@ impl ControlPanelServer {
             .unwrap_or_else(|| principal.owner_user_id.clone())
     }
 
-    fn parse_app_type(raw: &str) -> Result<AppType, RPCErrors> {
-        AppType::try_from(raw.trim()).map_err(|error| {
-            RPCErrors::ParseRequestError(format!("Invalid app_type `{}`: {}", raw, error))
-        })
-    }
-
+    /// `app.publish { staging_handle }` (S1): the same as `apps.shelf.publish` — an administrator puts a staged
+    /// package of any type into this Zone's Repo as their own (`local`) content. There is no server-directory input.
     pub(crate) async fn handle_app_publish(
         &self,
         req: RPCRequest,
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
-        let principal = Self::require_rpc_principal(principal)?;
-        let local_dir = Self::require_param_str(&req, "local_dir")?;
-        let app_doc_value = req
-            .params
-            .get("app_doc")
-            .cloned()
-            .ok_or_else(|| RPCErrors::ReasonError("missing app_doc payload".to_string()))?;
-        let app_doc: AppDoc = serde_json::from_value(app_doc_value).map_err(|error| {
-            RPCErrors::ParseRequestError(format!("Invalid app_doc payload: {}", error))
-        })?;
-        let app_type = Self::param_str(&req, "app_type")
-            .map(|raw| Self::parse_app_type(raw.as_str()))
-            .transpose()?
-            .unwrap_or_else(|| app_doc.get_app_type());
-
-        info!(
-            "rpc app.publish app=`{}` version=`{}` type=`{}` local_dir=`{}`",
-            app_doc.show_name, app_doc.version, app_type, local_dir
-        );
-        let output = self
-            .app_installer
-            .publish_app_to_repo(
-                app_type,
-                std::path::Path::new(local_dir.as_str()),
-                &app_doc,
-                &self.staging_store,
-                principal.username.as_str(),
-                principal.authenticated_app_id.as_str(),
-            )
-            .await
-            .map_err(|error| {
-                warn!(
-                    "rpc app.publish failed for app `{}` version `{}` local_dir `{}`: {}",
-                    app_doc.show_name, app_doc.version, local_dir, error
-                );
-                error
-            })?;
-
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::json!({
-                "ok": true,
-                "app_did": output.app_did.to_string(),
-                "app_doc_id": output.app_doc_object_id.to_string(),
-                "pikg_handle": output.pikg_handle,
-                "pikg_digest": output.pikg_digest,
-                "repo_content_id": output.repo_content_id.to_string(),
-                "app_doc": output.app_doc_value,
-                // 发布到 Repo/NamedStore ≠ 发布 App DID：仍是未权威发布的 candidate。
-                "publish_status": output.publish_status,
-            })),
-            req.seq,
-        ))
-    }
-
-    fn parse_install_policy(
-        principal: &RpcAuthPrincipal,
-        options: Option<&Value>,
-    ) -> Result<InstallPolicy, RPCErrors> {
-        let raw = options
-            .and_then(|value| value.get("policy"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("NORMAL");
-        let policy = match raw {
-            "STRICT_PUBLIC" => InstallPolicy::StrictPublic,
-            "NORMAL" => InstallPolicy::Normal,
-            "TRUSTED_SHARE" => InstallPolicy::TrustedShare,
-            "LOCAL_DEVELOPER" => InstallPolicy::LocalDeveloper,
-            "SYSTEM_INTERNAL" => InstallPolicy::SystemInternal,
-            other => {
-                return Err(RPCErrors::ParseRequestError(format!(
-                    "unknown install policy `{other}`"
-                )))
-            }
-        };
-        // SYSTEM_INTERNAL（可 auto-confirm）只允许 admin/root 使用。
-        if matches!(policy, InstallPolicy::SystemInternal) && !Self::principal_is_admin(principal) {
-            return Err(RPCErrors::ReasonError(
-                "SYSTEM_INTERNAL install policy requires admin privileges".to_string(),
-            ));
-        }
-        Ok(policy)
+        self.handle_apps_shelf_publish(req, principal).await
     }
 
     fn principal_is_admin(principal: &RpcAuthPrincipal) -> bool {
@@ -2305,6 +1340,9 @@ impl ControlPanelServer {
         let options_map = options
             .as_object_mut()
             .ok_or_else(|| RPCErrors::ParseRequestError("options must be an object".to_string()))?;
+        for key in buckyos_api::INSTALL_SERVER_OPTIONS {
+            options_map.remove(key);
+        }
         if let Some(target) = req.params.get("target") {
             options_map.insert("target".to_string(), target.clone());
         }
@@ -2350,6 +1388,9 @@ impl ControlPanelServer {
         Ok(())
     }
 
+    /// `apps.staging.finalize`: exactly one of `source_obj_id` (a FileObject the caller may read), `local_file_id`
+    /// (a file dropped in `incoming/`) or `zone_path` (a file of the Zone, read with the caller's token: I7);
+    /// `source: { kind, referrer?, curator?, note? }` says where the package came from (I12).
     pub(crate) async fn handle_apps_staging_finalize(
         &self,
         req: RPCRequest,
@@ -2358,19 +1399,19 @@ impl ControlPanelServer {
         let principal = Self::require_rpc_principal(principal)?;
         let source_raw = Self::param_str(&req, "source_obj_id");
         let local_file_id = Self::param_str(&req, "local_file_id");
-        if source_raw.is_some() == local_file_id.is_some() {
+        let zone_path = Self::param_str(&req, "zone_path");
+        if [source_raw.is_some(), local_file_id.is_some(), zone_path.is_some()]
+            .iter()
+            .filter(|given| **given)
+            .count()
+            != 1
+        {
             return Err(RPCErrors::ParseRequestError(
-                "provide exactly one of source_obj_id (FileObject) or local_file_id".to_string(),
+                "provide exactly one of source_obj_id (FileObject), local_file_id or zone_path".to_string(),
             ));
         }
         let digest = Self::param_str(&req, "pikg_digest");
-        let size = req
-            .params
-            .get("size")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| {
-                RPCErrors::ParseRequestError("size must be an unsigned integer".to_string())
-            })?;
+        let size = req.params.get("size").and_then(Value::as_u64);
         let purpose = match Self::param_str(&req, "purpose").as_deref() {
             None | Some("inspect") => buckyos_api::PikgStagingPurpose::Inspect,
             Some("install") => buckyos_api::PikgStagingPurpose::Install,
@@ -2380,6 +1421,36 @@ impl ControlPanelServer {
                 )))
             }
         };
+        let default_kind = if zone_path.is_some() {
+            buckyos_api::pikg_trust::PikgSourceKind::ZoneFile
+        } else {
+            buckyos_api::pikg_trust::PikgSourceKind::Upload
+        };
+        let origin = match req.params.get("source").filter(|value| !value.is_null()) {
+            Some(value) => serde_json::from_value::<buckyos_api::pikg_trust::PikgSourceRecord>(value.clone())
+                .map_err(|error| {
+                    RPCErrors::ParseRequestError(format!(
+                        "source must be {{ kind, referrer?, curator?, note? }}: {error}"
+                    ))
+                })?,
+            None => buckyos_api::pikg_trust::PikgSourceRecord {
+                kind: default_kind,
+                ..Default::default()
+            },
+        };
+        if matches!(
+            origin.kind,
+            buckyos_api::pikg_trust::PikgSourceKind::System
+        ) {
+            return Err(RPCErrors::ParseRequestError(
+                "source kind `system` is the system's own".to_string(),
+            ));
+        }
+        let require_size = || {
+            size.ok_or_else(|| {
+                RPCErrors::ParseRequestError("size must be an unsigned integer".to_string())
+            })
+        };
         let runtime = get_buckyos_api_runtime()?;
         let metadata = if let Some(file_id) = local_file_id {
             self.staging_store
@@ -2388,11 +1459,32 @@ impl ControlPanelServer {
                     digest.as_deref().ok_or_else(|| {
                         RPCErrors::ParseRequestError("local_file_id requires pikg_digest".into())
                     })?,
-                    size,
+                    require_size()?,
                     principal.username.as_str(),
                     principal.authenticated_app_id.as_str(),
                     &runtime.zone_id,
                     purpose,
+                    origin,
+                )
+                .await?
+        } else if let Some(zone_path) = zone_path {
+            let token = req
+                .token
+                .as_deref()
+                .filter(|token| !token.trim().is_empty())
+                .ok_or_else(|| {
+                    RPCErrors::ReasonError("zone_path requires the original caller token".into())
+                })?;
+            self.staging_store
+                .finalize_zone_path(
+                    &zone_path,
+                    token,
+                    digest.as_deref(),
+                    principal.username.as_str(),
+                    principal.authenticated_app_id.as_str(),
+                    &runtime.zone_id,
+                    purpose,
+                    origin,
                 )
                 .await?
         } else {
@@ -2404,11 +1496,12 @@ impl ControlPanelServer {
                 .finalize_named_object(
                     &source,
                     digest.as_deref(),
-                    size,
+                    require_size()?,
                     principal.username.as_str(),
                     principal.authenticated_app_id.as_str(),
                     &runtime.zone_id,
                     purpose,
+                    origin,
                 )
                 .await?
         };
@@ -2478,12 +1571,12 @@ impl ControlPanelServer {
         principal: &RpcAuthPrincipal,
         task_type: &str,
         planning_task_id: Option<String>,
+        policy: InstallPolicy,
     ) -> Result<buckyos_api::InstallInspection, RPCErrors> {
         let source = Self::parse_install_source(req)?;
         let owner_user_id = Self::resolve_target_user_id(req, principal);
         Self::require_install_scope(principal, owner_user_id.as_str())?;
         let options = Self::merged_install_options(req)?;
-        let policy = Self::parse_install_policy(principal, Some(&options))?;
         self.install_engine
             .inspect_request(
                 buckyos_api::AppInstallTaskRequest {
@@ -2504,7 +1597,67 @@ impl ControlPanelServer {
             .map_err(Self::install_error_to_rpc)
     }
 
-    /// apps.inspect: side-effect-free default plan + dynamic inspection.
+    /// The product decides what may be added, by who asks (App kinds only: the other types are no App).
+    async fn apply_user_admission(
+        inspection: &mut buckyos_api::InstallInspection,
+    ) -> Result<(), RPCErrors> {
+        if !matches!(
+            inspection.plan.app_doc.get_app_type(),
+            AppType::Web | AppType::AppService
+        ) {
+            return Ok(());
+        }
+        let app_doc = inspection.plan.app_doc.clone();
+        let product = crate::product::current_product().await?;
+        let own_script = crate::product::own_script_facts(
+            &product,
+            &app_doc,
+            &inspection.plan.owner_user_id,
+            None,
+        )
+        .await?;
+        crate::product::apply_admission(
+            &product,
+            &app_doc,
+            buckyos_api::AdmissionOrigin::User,
+            own_script.facts(),
+            inspection,
+        );
+        Ok(())
+    }
+
+    /// The inspection with what the front door adds (G4): levels, landing, high-risk parameters, standards,
+    /// whether the caller may install it and its size against the limit of its type.
+    pub(crate) async fn inspect_response(
+        &self,
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+        task_type: &str,
+        planning_task_id: Option<String>,
+        origin: AppSubmitOrigin,
+    ) -> Result<Value, RPCErrors> {
+        let mut facts = self.package_facts(req, principal, origin).await?;
+        let mut inspection = self
+            .inspect_from_rpc(req, principal, task_type, planning_task_id, facts.policy)
+            .await?;
+        facts.settle_identifier_trust(&inspection);
+        Self::apply_user_admission(&mut inspection).await?;
+        let summary = self
+            .inspect_summary(&facts, &inspection, principal, origin)
+            .await?;
+        let mut value = serde_json::to_value(&inspection).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize inspection failed: {error}"))
+        })?;
+        let extra = serde_json::to_value(summary).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize inspection summary failed: {error}"))
+        })?;
+        if let (Some(target), Value::Object(extra)) = (value.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        Ok(value)
+    }
+
+    /// apps.inspect: side-effect-free default plan + dynamic inspection, for every package type.
     pub(crate) async fn handle_apps_inspect(
         &self,
         req: RPCRequest,
@@ -2516,35 +1669,10 @@ impl ControlPanelServer {
         } else {
             buckyos_api::TASK_DATA_TYPE_APP_INSTALL
         };
-        let mut inspection = self
-            .inspect_from_rpc(&req, principal, task_type, None)
+        let value = self
+            .inspect_response(&req, principal, task_type, None, AppSubmitOrigin::Rpc)
             .await?;
-        // What a user may add, before they submit (Agent PIKGs register
-        // templates, which the product does not restrict).
-        if inspection.plan.app_doc.get_app_type() != AppType::Agent {
-            let app_doc = inspection.plan.app_doc.clone();
-            let product = crate::product::current_product().await?;
-            let own_script = crate::product::own_script_facts(
-                &product,
-                &app_doc,
-                &inspection.plan.owner_user_id,
-                None,
-            )
-            .await?;
-            crate::product::apply_admission(
-                &product,
-                &app_doc,
-                buckyos_api::AdmissionOrigin::User,
-                own_script.facts(),
-                &mut inspection,
-            );
-        }
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::to_value(inspection).map_err(|error| {
-                RPCErrors::ReasonError(format!("serialize inspection failed: {error}"))
-            })?),
-            req.seq,
-        ))
+        Ok(RPCResponse::new(RPCResult::Success(value), req.seq))
     }
 
     /// apps.plan.recompute: recompute target/params on the authoritative source.
@@ -2576,9 +1704,22 @@ impl ControlPanelServer {
         } else {
             buckyos_api::TASK_DATA_TYPE_APP_INSTALL
         };
-        let inspection = self
-            .inspect_from_rpc(&req, principal, task_type, Some(previous.task_id.clone()))
+        let value = self
+            .inspect_response(
+                &req,
+                principal,
+                task_type,
+                Some(previous.task_id.clone()),
+                AppSubmitOrigin::Rpc,
+            )
             .await?;
+        let inspection: buckyos_api::InstallInspection = serde_json::from_value(json!({
+            "schema_version": value["schema_version"],
+            "plan": value["plan"],
+            "resolution_status": value["resolution_status"],
+            "status": value["status"],
+        }))
+        .map_err(|error| RPCErrors::ReasonError(format!("reread inspection failed: {error}")))?;
         if inspection.plan.app.did != previous.app.did
             || inspection.plan.app_instance_id != previous.app_instance_id
             || inspection.plan.source_identity != previous.source_identity
@@ -2590,12 +1731,7 @@ impl ControlPanelServer {
                 "source identity or installation scope changed while recomputing plan",
             )));
         }
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::to_value(inspection).map_err(|error| {
-                RPCErrors::ReasonError(format!("serialize inspection failed: {error}"))
-            })?),
-            req.seq,
-        ))
+        Ok(RPCResponse::new(RPCResult::Success(value), req.seq))
     }
 
     pub(crate) async fn handle_apps_install_status(
@@ -2708,6 +1844,9 @@ impl ControlPanelServer {
             permissions_added,
             target_compatible: Some(target_compatible),
             checked_at: buckyos_get_unix_timestamp(),
+            doc_state: buckyos_api::AppDocState::of(
+                inspection.resolution_status.document_status,
+            ),
         };
         Ok((availability, inspection))
     }
@@ -2801,6 +1940,145 @@ impl ControlPanelServer {
         }
     }
 
+    /// `apps.upgrade { selector: "<app>" | { app_instance_id } | { app_id }, owner_user_id?, idempotency_key? }`:
+    /// one `app.update` task from the App's catalog DID. It resolves and plans the new version, then waits for the
+    /// administrator's approval (`apps.install.confirm`, which needs sudo); nothing is committed before that, so
+    /// creating it needs an administrator but no sudo. Answers `{ action: "upgrade", task_id, app_instance_id,
+    /// app_did, waiting_for: "approval" }`, `{ action: "replay", task_id, … }`, or `{ action: "<state>", task_id:
+    /// null, availability }` when there is nothing to upgrade to.
+    async fn upgrade_one(
+        &self,
+        req: RPCRequest,
+        principal: &RpcAuthPrincipal,
+    ) -> Result<RPCResponse, RPCErrors> {
+        crate::app_install_frontdoor::require_install_admin(principal, false)?;
+        let selector = match req.params.get("selector") {
+            Some(Value::String(selector)) => selector.clone(),
+            Some(Value::Object(map)) => map
+                .get("app_instance_id")
+                .or_else(|| map.get("app_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    RPCErrors::ParseRequestError(
+                        "selector must be { app_instance_id } or { app_id }".to_string(),
+                    )
+                })?,
+            _ => {
+                return Err(RPCErrors::ParseRequestError(
+                    "selector must be a string or { app_instance_id } | { app_id }".to_string(),
+                ))
+            }
+        };
+        let idempotency_key = Self::param_str(&req, "idempotency_key")
+            .unwrap_or_else(|| format!("upgrade-{}", uuid::Uuid::new_v4().simple()));
+        if let Some(task) = self
+            .find_app_submit_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            if task.schema_id != APP_UPDATE_TASK_SCHEMA_ID {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another request",
+                )));
+            }
+            self.install_runner.spawn_run(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "phase": task.phase,
+                    "outcome": task.outcome,
+                })),
+                req.seq,
+            ));
+        }
+        let mut lookup = json!({ "selector": selector });
+        if let Some(owner) = Self::param_str(&req, "owner_user_id") {
+            lookup["owner_user_id"] = json!(owner);
+        }
+        let lookup = RPCRequest {
+            method: req.method.clone(),
+            params: lookup,
+            seq: req.seq,
+            token: req.token.clone(),
+            trace_id: req.trace_id.clone(),
+        };
+        let spec = self.resolve_app_selector(&lookup, principal).await?.spec;
+        Self::require_app_lifecycle_scope(principal, &spec)?;
+        let (availability, _) = self
+            .update_availability_and_inspection_for_spec(&spec, principal)
+            .await?;
+        if !matches!(
+            availability.state,
+            AppUpdateState::UpdateAvailable | AppUpdateState::PermissionReconfirmRequired
+        ) {
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": serde_json::to_value(&availability.state).unwrap_or(Value::Null),
+                    "task_id": null,
+                    "app_instance_id": spec.app_instance_id,
+                    "availability": availability,
+                })),
+                req.seq,
+            ));
+        }
+        let source = buckyos_api::InstallSource::identifier(spec.app_did.to_string(), None);
+        let mutation_key = Self::acquire_app_mutation(
+            &spec.app_instance_id,
+            principal.username.as_str(),
+            principal.authenticated_app_id.as_str(),
+            idempotency_key.as_str(),
+        )
+        .await?;
+        let options = json!({
+            buckyos_api::INSTALL_OPTION_SOURCE: buckyos_api::pikg_trust::PikgSourceRecord {
+                kind: buckyos_api::pikg_trust::PikgSourceKind::Link,
+                ..Default::default()
+            },
+        });
+        let created = self
+            .install_engine
+            .create_update_task(
+                buckyos_api::AppUpdateTaskRequest {
+                    source,
+                    creator_user_id: principal.username.clone(),
+                    creator_app_id: principal.authenticated_app_id.clone(),
+                    owner_user_id: spec.owner_user_id.clone(),
+                    idempotency_key: idempotency_key.clone(),
+                    submitted_plan: None,
+                    approved_plan_fingerprint: None,
+                    policy: InstallPolicy::Normal,
+                    options: Some(options),
+                },
+                spec.app_doc.show_name.as_str(),
+            )
+            .await;
+        let task_id = match created {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                Self::release_app_mutation_key(&mutation_key).await;
+                return Err(Self::install_error_to_rpc(error));
+            }
+        };
+        Self::bind_app_mutation_task(&mutation_key, task_id.as_str()).await?;
+        self.install_runner.spawn_run(task_id.clone());
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "action": "upgrade",
+                "task_id": task_id,
+                "app_instance_id": spec.app_instance_id,
+                "app_did": spec.app_did,
+                "from_version": spec.app_doc.version,
+                "to_version": availability.resolved_version,
+                "waiting_for": "approval",
+            })),
+            req.seq,
+        ))
+    }
+
     /// apps.upgrade with no selector creates a recoverable Catalog batch root.
     pub(crate) async fn handle_apps_upgrade_batch(
         &self,
@@ -2808,6 +2086,10 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
+        if req.params.get("selector").is_some_and(|value| !value.is_null()) {
+            return self.upgrade_one(req, principal).await;
+        }
+        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let owner_user_id = Self::param_str(&req, "owner_user_id")
             .unwrap_or_else(|| principal.owner_user_id.clone());
@@ -2879,6 +2161,7 @@ impl ControlPanelServer {
                         permissions_added: Vec::new(),
                         target_compatible: None,
                         checked_at: buckyos_get_unix_timestamp(),
+                        doc_state: buckyos_api::AppDocState::Unknown,
                     },
                     None,
                     None,
@@ -3246,7 +2529,7 @@ impl ControlPanelServer {
         });
     }
 
-    async fn find_spec_for_inspection(
+    pub(crate) async fn find_spec_for_inspection(
         inspection: &buckyos_api::InstallInspection,
     ) -> Result<Option<AppServiceSpec>, RPCErrors> {
         let runtime = get_buckyos_api_runtime()?;
@@ -3451,7 +2734,16 @@ impl ControlPanelServer {
         let owner_user_id = Self::resolve_target_user_id(req, principal);
         Self::require_install_scope(principal, owner_user_id.as_str())?;
         let options = Some(Self::merged_install_options(req)?);
-        let policy = Self::parse_install_policy(principal, req.params.get("options"))?;
+        let client_options = |stored: &Option<Value>| {
+            stored.clone().map(|mut value| {
+                if let Some(map) = value.as_object_mut() {
+                    for key in buckyos_api::INSTALL_SERVER_OPTIONS {
+                        map.remove(key);
+                    }
+                }
+                value
+            })
+        };
         let approved_plan_fingerprint = Self::param_str(req, "approved_plan_fingerprint");
 
         match task.schema_id.as_str() {
@@ -3470,8 +2762,7 @@ impl ControlPanelServer {
                         submitted_plan.as_ref(),
                     )
                     && data.request.approved_plan_fingerprint == approved_plan_fingerprint
-                    && data.request.policy == policy
-                    && data.request.options == options)
+                    && client_options(&data.request.options) == options)
             }
             APP_UPDATE_TASK_SCHEMA_ID => {
                 let data: buckyos_api::AppUpdateTaskData =
@@ -3488,8 +2779,7 @@ impl ControlPanelServer {
                         submitted_plan.as_ref(),
                     )
                     && data.request.approved_plan_fingerprint == approved_plan_fingerprint
-                    && data.request.policy == policy
-                    && data.request.options == options)
+                    && client_options(&data.request.options) == options)
             }
             _ => Ok(false),
         }
@@ -3792,6 +3082,7 @@ impl ControlPanelServer {
                 &principal,
                 buckyos_api::TASK_DATA_TYPE_APP_INSTALL,
                 Some(planning_task_id.clone()),
+                InstallPolicy::SystemInternal,
             )
             .await?;
         let installed = Self::find_spec_for_inspection(&inspection).await?;
@@ -3802,6 +3093,7 @@ impl ControlPanelServer {
                     &principal,
                     buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
                     Some(planning_task_id),
+                    InstallPolicy::SystemInternal,
                 )
                 .await?;
         }
@@ -3913,14 +3205,18 @@ impl ControlPanelServer {
         self.submit_app(req, principal, AppSubmitOrigin::Rpc).await
     }
 
-    /// Authoritative six-cell action matrix for first install/upgrade/satisfied.
-    async fn submit_app(
+    /// Authoritative six-cell action matrix for first install/upgrade/satisfied. Every package is bound to the
+    /// plan the administrator approved before it is routed to its landing side (I1, S4).
+    pub(crate) async fn submit_app(
         &self,
         req: RPCRequest,
         principal: Option<&RpcAuthPrincipal>,
         origin: AppSubmitOrigin,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
+        if !origin.is_internal() {
+            crate::app_install_frontdoor::require_install_admin(principal, true)?;
+        }
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let submitted_plan: Option<buckyos_api::InstallPlan> = req
             .params
@@ -3973,6 +3269,7 @@ impl ControlPanelServer {
             }
         }
 
+        let mut facts = self.package_facts(&req, principal, origin).await?;
         let submitted_task_type = match submitted_plan.as_ref().map(|plan| plan.plan_use) {
             Some(buckyos_api::InstallPlanUse::Upgrade) => buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
             _ => buckyos_api::TASK_DATA_TYPE_APP_INSTALL,
@@ -3983,8 +3280,10 @@ impl ControlPanelServer {
                 principal,
                 submitted_task_type,
                 submitted_plan.as_ref().map(|plan| plan.task_id.clone()),
+                facts.policy,
             )
             .await?;
+        facts.settle_identifier_trust(&inspection);
         if let Some(plan) = submitted_plan.as_ref() {
             if plan.plan_fingerprint != inspection.plan.plan_fingerprint {
                 return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
@@ -3995,16 +3294,85 @@ impl ControlPanelServer {
                 )));
             }
         }
+        let approved_plan_fingerprint = Self::param_str(&req, "approved_plan_fingerprint");
+        let require_approval = |inspection: &buckyos_api::InstallInspection| {
+            if approved_plan_fingerprint.as_deref() != Some(inspection.plan.plan_fingerprint.as_str()) {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::PlanStale,
+                    false,
+                    "submit must bind the authoritative displayed plan fingerprint",
+                )));
+            }
+            Ok(())
+        };
         match app_submit_route(inspection.plan.app_doc.get_app_type(), origin) {
             AppSubmitRoute::Install => {}
             AppSubmitRoute::RegisterAgentTemplate => {
-                let result = self
-                    .register_agent_template(&req, principal, &inspection)
+                require_approval(&inspection)?;
+                if let Some(reader) = facts.reader.as_deref() {
+                    let check = crate::app_install_frontdoor::agent_package_check(reader).await;
+                    if !check.ok {
+                        return Err(Self::install_error_to_rpc(
+                            buckyos_api::InstallError::new(
+                                buckyos_api::InstallStage::Inspect,
+                                buckyos_api::InstallErrorCode::InvalidPackage,
+                                false,
+                                "an Agent built from this template would not start (package_check_failed)",
+                            )
+                            .with_details(json!({ "package_check": check })),
+                        ));
+                    }
+                }
+                let installed = Self::installed_version(
+                    buckyos_api::PikgLandingKind::AgentTemplate,
+                    &inspection,
+                )
+                .await?;
+                let decision =
+                    Self::version_rule(installed.as_ref(), &inspection, facts.version_options(origin))
+                        .map_err(|rejection| {
+                            Self::install_error_to_rpc(
+                                crate::app_install_frontdoor::version_rejection_error(&rejection),
+                            )
+                        })?;
+                let record = facts.record(&inspection, &principal.username, Some(decision));
+                let mut result = self
+                    .register_agent_template(&req, principal, &inspection, &record)
                     .await?;
+                result["version_decision"] = json!(decision);
+                if decision != buckyos_api::pikg_trust::PikgVersionDecision::Satisfied {
+                    result["proof_id"] = json!(
+                        Self::record_landing(
+                            &self.app_installer,
+                            principal,
+                            &record,
+                            buckyos_api::PikgLandingKind::AgentTemplate,
+                            facts.reader.as_deref(),
+                        )
+                        .await
+                    );
+                }
                 return Ok(RPCResponse::new(RPCResult::Success(result), req.seq));
             }
             AppSubmitRoute::RegisterAiwsPackage => {
-                let result = self.register_aiws_package(&req, principal, &inspection).await?;
+                require_approval(&inspection)?;
+                let mut result = self
+                    .register_aiws_package(&req, principal, &inspection, &facts.source)
+                    .await?;
+                if result.get("action").and_then(Value::as_str) != Some("satisfied") {
+                    let record = facts.record(&inspection, &principal.username, None);
+                    result["proof_id"] = json!(
+                        Self::record_landing(
+                            &self.app_installer,
+                            principal,
+                            &record,
+                            buckyos_api::PikgLandingKind::Aiws,
+                            facts.reader.as_deref(),
+                        )
+                        .await
+                    );
+                }
                 return Ok(RPCResponse::new(RPCResult::Success(result), req.seq));
             }
             AppSubmitRoute::Reject => {
@@ -4012,7 +3380,7 @@ impl ControlPanelServer {
                     buckyos_api::InstallStage::Inspect,
                     buckyos_api::InstallErrorCode::ConfigBlocked,
                     false,
-                    "Agent templates and AI Workspace control packages are not pre-installed as Apps, and Agent runtime installs must be Agent Apps",
+                    "Agent templates and AI Workspace control packages are not pre-installed as Apps, cannot be rolled back or reconfigured as Apps, and Agent runtime installs must be Agent Apps",
                 )));
             }
             AppSubmitRoute::RejectExtTools => {
@@ -4021,7 +3389,15 @@ impl ControlPanelServer {
                     buckyos_api::InstallStage::Inspect,
                     buckyos_api::InstallErrorCode::UnsupportedTarget,
                     false,
-                    format!("{denied} ({})", denied.code()),
+                    format!("{denied} ({}); import it with ext_tools.import", denied.code()),
+                )));
+            }
+            AppSubmitRoute::RejectAgentSkills => {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::UnsupportedTarget,
+                    false,
+                    "a skill package is installed on one Agent with that Agent's skills.install_plan and skills.install",
                 )));
             }
         }
@@ -4056,8 +3432,41 @@ impl ControlPanelServer {
                     principal,
                     buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
                     None,
+                    facts.policy,
                 )
                 .await?;
+        }
+        let installed_version = installed.as_ref().map(|spec| buckyos_api::PikgInstalledVersion {
+            version: spec.app_doc.version.clone(),
+            app_doc_object_id: spec.deployment.app_doc_object_id.to_string(),
+        });
+        let decision = if origin.is_internal() {
+            None
+        } else {
+            Some(
+                Self::version_rule(installed_version.as_ref(), &inspection, facts.version_options(origin))
+                    .map_err(|rejection| {
+                        Self::install_error_to_rpc(
+                            crate::app_install_frontdoor::version_rejection_error(&rejection),
+                        )
+                    })?,
+            )
+        };
+        let expected = match origin {
+            AppSubmitOrigin::Rollback => Some(buckyos_api::pikg_trust::PikgVersionDecision::RollbackToPrevious),
+            AppSubmitOrigin::Reconfigure => Some(buckyos_api::pikg_trust::PikgVersionDecision::Satisfied),
+            _ => None,
+        };
+        if expected.is_some() && decision != expected {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanNotApplicable,
+                false,
+                format!(
+                    "this package is not what {} expects (rule 4 says {decision:?})",
+                    if origin == AppSubmitOrigin::Rollback { "going back to the previous version" } else { "reconfiguring the installed version" }
+                ),
+            )));
         }
         let mut installed_document_version = None;
         if let Some(spec) = installed.as_ref() {
@@ -4074,16 +3483,20 @@ impl ControlPanelServer {
                 installed_document_version = record.resolution.document_version;
             }
         }
-        let action = decide_app_submit_action(
+        let rollback = origin == AppSubmitOrigin::Rollback;
+        let mut action = decide_app_submit_action(
             submitted_plan.as_ref().map(|plan| plan.plan_use),
             installed
                 .as_ref()
                 .map(|spec| &spec.deployment.app_doc_object_id),
             &inspection.plan.app.object_id,
-            installed_document_version,
-            inspection.plan.resolution.document_version,
+            installed_document_version.filter(|_| !rollback),
+            inspection.plan.resolution.document_version.filter(|_| !rollback),
         )
         .map_err(Self::install_error_to_rpc)?;
+        if origin == AppSubmitOrigin::Reconfigure && action == AppSubmitAction::Satisfied {
+            action = AppSubmitAction::Upgrade;
+        }
         if action == AppSubmitAction::Satisfied {
             return Ok(RPCResponse::new(
                 RPCResult::Success(serde_json::json!({
@@ -4091,21 +3504,13 @@ impl ControlPanelServer {
                     "task_id": null,
                     "app_instance_id": inspection.plan.app_instance_id,
                     "app_doc_object_id": inspection.plan.app.object_id,
+                    "version_decision": decision,
                 })),
                 req.seq,
             ));
         }
 
-        let approved_plan_fingerprint = Self::param_str(&req, "approved_plan_fingerprint");
-        if approved_plan_fingerprint.as_deref() != Some(inspection.plan.plan_fingerprint.as_str()) {
-            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
-                buckyos_api::InstallStage::Inspect,
-                buckyos_api::InstallErrorCode::PlanStale,
-                false,
-                "submit must bind the authoritative displayed plan fingerprint",
-            )));
-        }
-        let submit_policy = Self::parse_install_policy(principal, req.params.get("options"))?;
+        require_approval(&inspection)?;
         let mutation_key = Self::acquire_app_mutation(
             &inspection.plan.app_instance_id,
             principal.username.as_str(),
@@ -4113,7 +3518,14 @@ impl ControlPanelServer {
             idempotency_key.as_str(),
         )
         .await?;
-        let task_options = Self::merged_install_options(&req)?;
+        let mut task_options = Self::merged_install_options(&req)?;
+        if let Some(options) = task_options.as_object_mut() {
+            options.insert(buckyos_api::INSTALL_OPTION_TRUST.to_string(), json!(facts.trust));
+            options.insert(buckyos_api::INSTALL_OPTION_SOURCE.to_string(), json!(facts.source));
+            if let Some(decision) = decision {
+                options.insert(buckyos_api::INSTALL_OPTION_VERSION_DECISION.to_string(), json!(decision));
+            }
+        }
         let task_result = if action == AppSubmitAction::FreshInstall {
             let request = buckyos_api::AppInstallTaskRequest {
                 source: Self::parse_install_source(&req)?,
@@ -4123,7 +3535,7 @@ impl ControlPanelServer {
                 idempotency_key: idempotency_key.clone(),
                 submitted_plan: Some(inspection.plan.clone()),
                 approved_plan_fingerprint,
-                policy: submit_policy,
+                policy: facts.policy,
                 options: Some(task_options.clone()),
             };
             self.install_engine
@@ -4138,7 +3550,7 @@ impl ControlPanelServer {
                 idempotency_key: idempotency_key.clone(),
                 submitted_plan: Some(inspection.plan.clone()),
                 approved_plan_fingerprint,
-                policy: submit_policy,
+                policy: facts.policy,
                 options: Some(task_options),
             };
             self.install_engine
@@ -4165,9 +3577,33 @@ impl ControlPanelServer {
                 "task_id": task_id,
                 "app_instance_id": inspection.plan.app_instance_id,
                 "plan_fingerprint": inspection.plan.plan_fingerprint,
+                "version_decision": decision,
             })),
             req.seq,
         ))
+    }
+
+    /// L1 for a landing side the front door completes itself: the `installed` action in this Zone's Repo.
+    /// Best effort: the package is installed whether or not the Repo answers.
+    async fn record_landing(
+        installer: &AppInstaller,
+        principal: &RpcAuthPrincipal,
+        record: &buckyos_api::pikg_trust::PikgInstallRecord,
+        landing: buckyos_api::PikgLandingKind,
+        reader: Option<&crate::pikg::PikgReader>,
+    ) -> Option<String> {
+        let repo = installer.repo_client().await.ok()?;
+        let base_on = match reader {
+            Some(reader) => crate::app_install_frontdoor::store_attached_proofs(&repo, reader).await,
+            None => None,
+        };
+        match buckyos_api::record_install_action(&repo, &principal.username, record, landing, base_on).await {
+            Ok(proof_id) => Some(proof_id),
+            Err(error) => {
+                warn!("record the installed action of {} {}: {error}", record.app_id, record.version);
+                None
+            }
+        }
     }
 
     fn parse_task_id(req: &RPCRequest) -> Result<String, RPCErrors> {
@@ -4186,6 +3622,7 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
+        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let task_id = Self::parse_task_id(&req)?;
         let plan_fingerprint = Self::require_param_str(&req, "plan_fingerprint")?;
 
@@ -4212,6 +3649,7 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
+        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let task_id = Self::parse_task_id(&req)?;
         let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
         let retry_task_id = self
@@ -4277,6 +3715,7 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
+        crate::app_install_frontdoor::require_install_admin(principal, true)?;
         let selector = Self::app_selector_from_req(&req)?;
         let data_disposition = match Self::param_str(&req, "data_disposition").as_deref() {
             Some("retain") => AppDataDisposition::Retain,
@@ -4502,6 +3941,8 @@ impl ControlPanelServer {
 #[cfg(test)]
 mod submit_action_tests {
     use super::*;
+    use buckyos_api::AppId;
+    use ndn_lib::NamedObject;
 
     #[tokio::test]
     async fn staging_object_requires_original_caller_token() {
@@ -4868,551 +4309,13 @@ mod submit_action_tests {
         );
         for origin in [AppSubmitOrigin::Rpc, AppSubmitOrigin::Preinstall, AppSubmitOrigin::AgentRuntime] {
             assert_eq!(app_submit_route(AppType::ExtTools, origin), AppSubmitRoute::RejectExtTools);
+            assert_eq!(app_submit_route(AppType::AgentSkills, origin), AppSubmitRoute::RejectAgentSkills);
         }
-    }
-}
-
-#[cfg(all(test, any()))]
-mod tests {
-    use super::*;
-    use name_lib::DID;
-
-    #[test]
-    fn submit_action_matrix_covers_install_upgrade_satisfied_and_downgrade() {
-        let installed = ObjId::new_by_raw("appdoc".to_string(), vec![1; 32]);
-        let target = ObjId::new_by_raw("appdoc".to_string(), vec![2; 32]);
-        assert_eq!(
-            decide_app_submit_action(true, None, &target, None, Some(2)).unwrap(),
-            AppSubmitAction::FreshInstall
-        );
-        assert_eq!(
-            decide_app_submit_action(true, Some(&installed), &target, Some(1), Some(2))
-                .unwrap_err()
-                .code,
-            buckyos_api::InstallErrorCode::PlanNotApplicable
-        );
-        assert_eq!(
-            decide_app_submit_action(false, None, &target, None, Some(2))
-                .unwrap_err()
-                .code,
-            buckyos_api::InstallErrorCode::PlanRequired
-        );
-        assert_eq!(
-            decide_app_submit_action(false, Some(&installed), &installed, Some(1), Some(1))
-                .unwrap(),
-            AppSubmitAction::Satisfied
-        );
-        assert_eq!(
-            decide_app_submit_action(false, Some(&installed), &target, Some(1), Some(2)).unwrap(),
-            AppSubmitAction::Upgrade
-        );
-        assert_eq!(
-            decide_app_submit_action(false, Some(&installed), &target, Some(2), Some(1))
-                .unwrap_err()
-                .code,
-            buckyos_api::InstallErrorCode::DowngradeNotAllowed
-        );
-    }
-
-    fn test_installer() -> AppInstaller {
-        AppInstaller::new()
-    }
-
-    fn test_owner() -> DID {
-        DID::from_str("did:bns:tester").expect("parse test did")
-    }
-
-    fn build_web_template() -> AppDoc {
-        AppDoc::builder(AppType::Web, "demo-web", "0.1.0", "tester", &test_owner())
-            .web_pkg(SubPkgDesc::new("tester_demo-web-web#0.1.0"))
-            .build()
-            .expect("build web template")
-    }
-
-    fn build_agent_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::Agent,
-            "demo-agent",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .agent_pkg(SubPkgDesc::new("tester_demo-agent-agent#0.1.0"))
-        .build()
-        .expect("build agent template")
-    }
-
-    fn build_appservice_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::AppService,
-            "demo-service",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .amd64_docker_image(
-            SubPkgDesc::new("tester_demo-service-img-amd64#0.1.0")
-                .docker_image_name("buckyos/demo_service:0.1.0-amd64"),
-        )
-        .aarch64_docker_image(
-            SubPkgDesc::new("tester_demo-service-img-aarch64#0.1.0")
-                .docker_image_name("buckyos/demo_service:0.1.0-aarch64"),
-        )
-        .build()
-        .expect("build appservice template")
-    }
-
-    fn build_script_appservice_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::AppService,
-            "demo-script-service",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .script_pkg(SubPkgDesc::new("tester_demo-script-service-script#0.1.0"))
-        .build()
-        .expect("build script appservice template")
-    }
-
-    fn temp_test_dir(prefix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    #[test]
-    fn publish_example_builds_web_sub_pkg_meta_and_final_app_doc() {
-        let installer = test_installer();
-        let template = build_web_template();
-        let web_desc = template.pkg_list.web.clone().expect("web pkg");
-        let web_file = FileObject::new(
-            "tester_demo-web-web.tar.gz".to_string(),
-            321,
-            "chunk:demo-web-content".to_string(),
-        );
-
-        let sub_pkg_meta = installer
-            .build_sub_pkg_meta(&template, &web_desc, web_file.clone())
-            .expect("build sub pkg meta");
-        let sub_pkg_objid = sub_pkg_meta.gen_obj_id().0;
-        let final_doc = AppInstaller::build_final_app_doc_for_publish(
-            &template,
-            None,
-            &[("web".to_string(), web_desc.clone(), sub_pkg_objid.clone())],
-        )
-        .expect("build final app doc");
-
-        println!(
-            "web_sub_pkg_meta = {}",
-            serde_json::to_string_pretty(&sub_pkg_meta).expect("serialize sub pkg meta")
-        );
-        println!(
-            "web_final_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize final app doc")
-        );
-
-        assert_eq!(sub_pkg_meta.name, "tester_demo-web-web");
-        assert_eq!(sub_pkg_meta.version, "0.1.0");
-        assert_eq!(sub_pkg_meta.size, 321);
-        assert_eq!(sub_pkg_meta.content, "chunk:demo-web-content");
-
-        assert_eq!(final_doc._base.size, 0);
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .web
-                .as_ref()
-                .and_then(|desc| desc.pkg_objid.clone()),
-            Some(sub_pkg_objid)
-        );
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .web
-                .as_ref()
-                .and_then(|desc| desc.source_url.clone()),
-            None
-        );
-    }
-
-    #[test]
-    fn publish_example_appservice_can_degenerate_to_pure_meta() {
-        let installer = test_installer();
-        let template = build_appservice_template();
-        let empty_dir = temp_test_dir("appservice-pure-meta");
-
-        let scan_plan = installer
-            .scan_publish_sources(AppType::AppService, &empty_dir, &template)
-            .expect("scan pure meta appservice");
-        assert!(scan_plan.app_bundle.is_none());
-        assert!(scan_plan.sub_pkgs.is_empty());
-
-        let final_doc =
-            AppInstaller::build_final_app_doc_for_publish(&template, None, &[]).expect("final doc");
-
-        println!(
-            "appservice_pure_meta_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize pure meta appdoc")
-        );
-
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(final_doc._base.size, 0);
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .amd64_docker_image
-                .as_ref()
-                .and_then(|desc| desc.docker_image_name.clone()),
-            Some("buckyos/demo_service:0.1.0-amd64".to_string())
-        );
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .amd64_docker_image
-                .as_ref()
-                .and_then(|desc| desc.pkg_objid.clone()),
-            None
-        );
-
-        let _ = std::fs::remove_dir_all(empty_dir);
-    }
-
-    #[test]
-    fn publish_example_appservice_fixed_tar_layout_is_detected() {
-        let installer = test_installer();
-        let template = build_appservice_template();
-        let dir = temp_test_dir("appservice-fixed-layout");
-        std::fs::write(dir.join("amd64_docker_image.tar"), b"fake docker tar")
-            .expect("write amd64 tar");
-
-        let scan_plan = installer
-            .scan_publish_sources(AppType::AppService, &dir, &template)
-            .expect("scan appservice");
-
-        println!(
-            "appservice_scanned_sub_pkg_count = {}",
-            scan_plan.sub_pkgs.len()
-        );
-
-        assert!(scan_plan.app_bundle.is_none());
-        assert_eq!(scan_plan.sub_pkgs.len(), 1);
-        assert_eq!(scan_plan.sub_pkgs[0].key, "amd64_docker_image");
-        match &scan_plan.sub_pkgs[0].source {
-            PackageSource::File {
-                path,
-                packaged_name,
-            } => {
-                assert_eq!(path, &dir.join("amd64_docker_image.tar"));
-                assert_eq!(packaged_name.as_deref(), Some("demo-service.tar"));
-            }
-            other => panic!("unexpected source: {:?}", std::mem::discriminant(other)),
+        for origin in [AppSubmitOrigin::Rollback, AppSubmitOrigin::Reconfigure] {
+            assert_eq!(app_submit_route(AppType::Web, origin), AppSubmitRoute::Install);
+            assert_eq!(app_submit_route(AppType::AppService, origin), AppSubmitRoute::Install);
+            assert_eq!(app_submit_route(AppType::Agent, origin), AppSubmitRoute::Reject);
+            assert_eq!(app_submit_route(AppType::Aiws, origin), AppSubmitRoute::Reject);
         }
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn publish_example_script_appservice_uses_local_dir() {
-        let installer = test_installer();
-        let template = build_script_appservice_template();
-        let dir = temp_test_dir("appservice-script-layout");
-        std::fs::write(dir.join("main.py"), "print('hello')").expect("write script entry");
-
-        let scan_plan = installer
-            .scan_publish_sources(AppType::AppService, &dir, &template)
-            .expect("scan script appservice");
-
-        assert!(scan_plan.app_bundle.is_none());
-        assert_eq!(scan_plan.sub_pkgs.len(), 1);
-        assert_eq!(scan_plan.sub_pkgs[0].key, "script");
-        match &scan_plan.sub_pkgs[0].source {
-            PackageSource::Directory(path) => assert_eq!(path, &dir),
-            other => panic!("unexpected source: {:?}", std::mem::discriminant(other)),
-        }
-
-        let desc = template.pkg_list.script.clone().expect("script pkg");
-        let meta_id = ObjId::new_by_raw("pkg".to_string(), vec![7; 32]);
-        let final_doc = AppInstaller::build_final_app_doc_for_publish(
-            &template,
-            None,
-            &[("script".to_string(), desc, meta_id.clone())],
-        )
-        .expect("build script final doc");
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .script
-                .as_ref()
-                .and_then(|value| value.pkg_objid.clone()),
-            Some(meta_id)
-        );
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn publish_example_script_and_docker_mix_is_rejected() {
-        let installer = test_installer();
-        let mut template = build_script_appservice_template();
-        template.pkg_list.amd64_docker_image = Some(
-            SubPkgDesc::new("tester_demo-script-service-img#0.1.0")
-                .docker_image_name("buckyos/demo_script_service:0.1.0-amd64"),
-        );
-        let dir = temp_test_dir("appservice-script-docker-rejected");
-
-        let error = match installer.scan_publish_sources(AppType::AppService, &dir, &template) {
-            Ok(_) => panic!("mixed script and docker packages should be rejected"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("mixing `script` and docker"));
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn publish_example_agent_sub_pkg_meta_can_be_viewed_locally() {
-        let installer = test_installer();
-        let template = build_agent_template();
-        let agent_desc = template.pkg_list.agent.clone().expect("agent pkg");
-        let agent_file = FileObject::new(
-            "tester_demo-agent-agent.tar.gz".to_string(),
-            512,
-            "chunk:demo-agent-content".to_string(),
-        );
-
-        let sub_pkg_meta = installer
-            .build_sub_pkg_meta(&template, &agent_desc, agent_file.clone())
-            .expect("build agent sub pkg meta");
-        let final_doc = AppInstaller::build_final_app_doc_for_publish(
-            &template,
-            None,
-            &[("agent".to_string(), agent_desc, sub_pkg_meta.gen_obj_id().0)],
-        )
-        .expect("build agent final doc");
-
-        println!(
-            "agent_sub_pkg_meta = {}",
-            serde_json::to_string_pretty(&sub_pkg_meta).expect("serialize agent sub meta")
-        );
-        println!(
-            "agent_final_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize agent final doc")
-        );
-
-        assert_eq!(sub_pkg_meta.name, "tester_demo-agent-agent");
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(final_doc._base.size, 0);
-    }
-}
-
-#[cfg(test)]
-mod publish_tests {
-    use super::*;
-    use name_lib::DID;
-
-    fn test_installer() -> AppInstaller {
-        AppInstaller::new()
-    }
-
-    fn temp_test_dir(prefix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    fn pinned(pkg_id: &str) -> SubPkgDesc {
-        SubPkgDesc::new(pkg_id)
-            .package_meta_object_id(ObjId::new_by_raw("pkg".to_string(), vec![1; 32]))
-    }
-
-    fn build_agent_skills_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::Agent,
-            "demo-agent-skills",
-            "0.1.0",
-            "tester",
-            &DID::from_str("did:bns:tester").expect("parse test did"),
-        )
-        .agent_pkg(pinned("all.agent.demo-agent-skills.tester.bns.did#0.1.0"))
-        .agent_skills_pkg(pinned(
-            "all.agent_skills.demo-agent-skills.tester.bns.did#0.1.0",
-        ))
-        .build()
-        .expect("build agent template with skills")
-    }
-
-    #[test]
-    fn publish_example_agent_skills_come_from_their_sub_dir() {
-        let installer = test_installer();
-        let template = build_agent_skills_template();
-        let dir = temp_test_dir("agent-skills-publish");
-        std::fs::write(dir.join("prompt.md"), "hello").expect("write prompt");
-
-        let error = match installer.scan_publish_sources(AppType::Agent, &dir, &template) {
-            Ok(_) => panic!("agent skills without their directory should be rejected"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("agent_skills"));
-
-        let skills_dir = dir.join(AGENT_SKILLS_PUBLISH_DIR);
-        std::fs::create_dir_all(skills_dir.join("cmd_skills")).expect("create skills dir");
-        let scan_plan = installer
-            .scan_publish_sources(AppType::Agent, &dir, &template)
-            .expect("scan agent with skills");
-        assert_eq!(scan_plan.sub_pkgs.len(), 2);
-        assert_eq!(scan_plan.sub_pkgs[0].key, "agent");
-        match &scan_plan.sub_pkgs[0].source {
-            PackageSource::DirectoryExcept { path, exclude } => {
-                assert_eq!(path, &dir);
-                assert_eq!(exclude, &skills_dir);
-            }
-            other => panic!("unexpected source: {:?}", std::mem::discriminant(other)),
-        }
-        assert_eq!(scan_plan.sub_pkgs[1].key, "agent_skills");
-        match &scan_plan.sub_pkgs[1].source {
-            PackageSource::Directory(path) => assert_eq!(path, &skills_dir),
-            other => panic!("unexpected source: {:?}", std::mem::discriminant(other)),
-        }
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn publish_agent_payload_leaves_out_the_skills_dir() {
-        let installer = test_installer();
-        let dir = temp_test_dir("agent-skills-tar");
-        let src = dir.join("src");
-        std::fs::create_dir_all(src.join(AGENT_SKILLS_PUBLISH_DIR).join("cmd_skills"))
-            .expect("create skills dir");
-        std::fs::write(src.join("prompt.md"), "hello").expect("write prompt");
-        std::fs::write(
-            src.join(AGENT_SKILLS_PUBLISH_DIR)
-                .join("cmd_skills")
-                .join("hello.md"),
-            "hello",
-        )
-        .expect("write skill");
-        let tarball = dir.join("agent.tar.gz");
-        installer
-            .create_tar_gz(&src, Some(&src.join(AGENT_SKILLS_PUBLISH_DIR)), &tarball)
-            .await
-            .expect("create agent tar");
-
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(
-            StdFile::open(&tarball).expect("open tar"),
-        ));
-        let paths: Vec<String> = archive
-            .entries()
-            .expect("tar entries")
-            .map(|entry| {
-                entry
-                    .expect("tar entry")
-                    .path()
-                    .expect("entry path")
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(paths, vec!["prompt.md".to_string()]);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    fn ext_tools_template(platforms: &[&buckyos_api::ExtToolsPlatform]) -> AppDoc {
-        let owner = DID::from_str("did:bns:tester").expect("owner did");
-        let mut builder = AppDoc::builder(AppType::ExtTools, "ext-demo", "1.0.0", "tester", &owner);
-        for platform in platforms {
-            builder = builder.ext_tools_pkg(platform, pinned(&format!("{}.ext-demo.tester.bns.did#1.0.0", platform.key)));
-        }
-        builder.build().expect("extension package")
-    }
-
-    fn ext_tools_project(name: &str, platforms: &[&str]) -> PathBuf {
-        let dir = temp_test_dir(name);
-        let manifest = json!({
-            "schema": buckyos_api::EXT_TOOLS_MANIFEST_SCHEMA,
-            "id": "ext-demo",
-            "version": "1.0.0",
-            "provides": [{ "command": "demo", "version_probe": "demo --version" }],
-            "platforms": platforms,
-        })
-        .to_string();
-        std::fs::create_dir_all(&dir).expect("project dir");
-        std::fs::write(dir.join(buckyos_api::EXT_TOOLS_MANIFEST_FILE), &manifest).expect("manifest");
-        for platform in platforms {
-            let payload = dir.join("payload").join(platform);
-            std::fs::create_dir_all(payload.join("bin")).expect("payload dir");
-            std::fs::write(payload.join(buckyos_api::EXT_TOOLS_MANIFEST_FILE), &manifest).expect("payload manifest");
-            std::fs::write(payload.join("bin/demo"), "#!/bin/sh\n").expect("launcher");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(
-                    payload.join("bin/demo"),
-                    std::fs::Permissions::from_mode(0o755),
-                )
-                .expect("chmod");
-            }
-        }
-        dir
-    }
-
-    #[test]
-    fn a_published_pikg_says_what_it_is_in_the_repo() {
-        let linux = buckyos_api::ext_tools_platform("linux-x86_64").unwrap();
-        let doc = ext_tools_template(&[linux]);
-        let id = ObjId::new_by_raw("appdoc".to_string(), vec![7; 32]);
-        let template = AppInstaller::published_pikg_template(&doc, &id);
-        let value = serde_json::to_value(&template).unwrap();
-        // repo-service binds `<name>/<version>`; the name is the file's, set when the PIKG is imported
-        assert_eq!(value["version"], "1.0.0");
-        assert_eq!(value["app_type"], "ext_tools");
-        assert_eq!(value["app_doc_id"], id.to_string());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn publish_ext_tools_takes_one_payload_per_platform() {
-        let installer = test_installer();
-        let linux = buckyos_api::ext_tools_platform("linux-x86_64").unwrap();
-        let mac = buckyos_api::ext_tools_platform("darwin-arm64").unwrap();
-        let template = ext_tools_template(&[linux, mac]);
-        let dir = ext_tools_project("ext-tools-publish", &["linux-x86_64", "darwin-arm64"]);
-
-        let plan = match installer.scan_publish_sources(AppType::ExtTools, &dir, &template) {
-            Ok(plan) => plan,
-            Err(error) => panic!("{error}"),
-        };
-        let mut scanned: Vec<(String, PathBuf)> = plan
-            .sub_pkgs
-            .into_iter()
-            .map(|sub| match sub.source {
-                PackageSource::Directory(path) => (sub.key, path),
-                _ => panic!("a payload is a directory"),
-            })
-            .collect();
-        scanned.sort();
-        assert_eq!(
-            scanned,
-            vec![
-                ("ext_tools_darwin_arm64".to_string(), dir.join("payload/darwin-arm64")),
-                ("ext_tools_linux_x86_64".to_string(), dir.join("payload/linux-x86_64")),
-            ]
-        );
-
-        // what `pikg doctor` says of a project, the service says before publishing it
-        let refused = |template: &AppDoc| match installer.scan_publish_sources(AppType::ExtTools, &dir, template) {
-            Ok(_) => panic!("should be refused"),
-            Err(error) => error.to_string(),
-        };
-        assert!(refused(&ext_tools_template(&[linux])).contains("darwin-arm64"), "a listed platform without a sub package");
-        std::fs::remove_file(dir.join("payload/linux-x86_64/bin/demo")).unwrap();
-        assert!(refused(&template).contains("bin/demo"), "a missing launcher");
-        std::fs::write(dir.join(buckyos_api::EXT_TOOLS_MANIFEST_FILE), "{}").unwrap();
-        assert!(refused(&template).contains("ext-manifest.json"));
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

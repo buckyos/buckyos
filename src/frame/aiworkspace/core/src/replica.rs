@@ -110,6 +110,7 @@ fn env(seq: u64, principal: &str, origin: &str, run_id: Option<String>, now: &st
         peer_id,
         limits: limits.clone(),
         creator: None,
+        import_trust_needs_manage: false,
     }
 }
 

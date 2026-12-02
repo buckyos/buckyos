@@ -19,7 +19,7 @@ import { useI18n } from '../../i18n/provider'
 import type { FileItemList } from './data/FileItemList'
 import type { FileItem } from './data/FolderReader'
 import { COLLECTION_SCHEME, displayPath } from './data/urls'
-import { fileIcon, formatBytes, formatDate } from './fileDisplay'
+import { entryKindLabel, fileIcon, formatBytes, formatDate } from './fileDisplay'
 import { FileThumb } from '../../components/preview/FileThumb'
 import type { ContentRef } from '../../components/preview/types'
 import { ICON_GRID, useIconSize } from './data/iconSize'
@@ -674,7 +674,7 @@ function DesktopListView({
                   </div>
                 </div>
                 <div role="cell" className="fb-column-kind truncate px-2 capitalize text-[color:var(--cp-muted)]">
-                  {entry.mount ? mountKindLabel(entry.mount, t) : t(`filebrowser.kind.${entry.kind}`, entry.kind)}
+                  {entry.mount ? mountKindLabel(entry.mount, t) : entryKindLabel(entry, t)}
                 </div>
                 <div role="cell" className="fb-column-size px-2 text-[color:var(--cp-muted)]">
                   {entry.kind === 'folder' ? <span title={t('filebrowser.meta.notCalculated', 'Not calculated')}>—</span> : formatBytes(entry.sizeBytes, locale)}

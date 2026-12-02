@@ -21,6 +21,17 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::records::{self, AgentRecords};
+use crate::skill_packages::{PikgRef, ZonePikgs};
+use buckyos_api::pikg_trust::PikgSourceRecord;
+use libopendan::skills::SkillPackage;
+
+/// Who calls a skill install: `who` as the service names callers, the Zone user behind it, and whether that user is a
+/// Zone administrator (asked only when the call names a skill PIKG).
+pub struct SkillCaller<'a> {
+    pub who: &'a str,
+    pub user: Option<&'a str>,
+    pub admin: bool,
+}
 
 const MAX_NAME_CHARS: usize = 64;
 const MAX_BIO_CHARS: usize = 500;
@@ -409,10 +420,25 @@ impl Home {
         Ok(json!({"runtime_id": record.runtime_id, "baseline": record.caps.baseline, "platform": record.caps.platform.os, "skills": reports}))
     }
 
-    /// The package of a call: sent whole (`package`), or a draft on the AgentRoot (`draft`).
-    fn skill_package(agent: &dyn AgentStateClient, params: &Value) -> Result<(libopendan::skills::SkillPackage, Option<String>), OpenDanError> {
+    /// The package of a call: a staged skill PIKG this service reads itself (`pikg`), a draft on the AgentRoot
+    /// (`draft`), or one sent whole (`package`: a directory or a catalog entry, never a PIKG's facts).
+    async fn skill_package(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<(SkillPackage, Option<String>), OpenDanError> {
         if let Some(slug) = text_param(params, "draft")?.filter(|s| !s.is_empty()) {
             return Ok((libopendan::skills::read_draft(&skills_root(agent)?, &slug)?, Some(slug)));
+        }
+        if let Some(pikg) = PikgRef::of(params)? {
+            if !caller.admin {
+                return Err(OpenDanError::Forbidden(format!(
+                    "admin_required: {} is not a Zone administrator; only an administrator installs a skill package, on an Agent of their own (a draft of the Agent's own is the owner's)",
+                    caller.user.unwrap_or(caller.who)
+                )));
+            }
+            let source: PikgSourceRecord = match params.get("source") {
+                None | Some(Value::Null) => PikgSourceRecord::default(),
+                Some(v) => serde_json::from_value(v.clone()).map_err(|e| OpenDanError::InvalidArgument(format!("param `source`: {e}")))?,
+            };
+            let package = crate::skill_packages::read(&ZonePikgs, &pikg, source, caller.user).await?;
+            return Ok((package, None));
         }
         let package = serde_json::from_value(params.get("package").cloned().unwrap_or(Value::Null))
             .map_err(|e| OpenDanError::InvalidArgument(format!("param `package`: {e}")))?;
@@ -421,7 +447,7 @@ impl Home {
 
     async fn plan_of(
         agent: &dyn AgentStateClient,
-        package: &libopendan::skills::SkillPackage,
+        package: &SkillPackage,
         draft: Option<&str>,
     ) -> Result<libopendan::skills::InstallPlan, OpenDanError> {
         let root = skills_root(agent)?;
@@ -441,13 +467,21 @@ impl Home {
         Ok(plan)
     }
 
-    /// `skills.install_plan`: what installing a package (or a draft) would do, what a reader should know before saying
-    /// yes, and what its manuals rely on against a runtime (`runtime_id`, else the private one). Nothing is written.
-    pub async fn skills_install_plan(&self, agent: &dyn AgentStateClient, params: &Value) -> Result<Value, OpenDanError> {
-        let (package, draft) = Self::skill_package(agent, params)?;
+    /// `skills.install_plan`: what installing a package (a staged skill PIKG, a draft, or one sent whole) would do,
+    /// what a reader should know before saying yes, the version rule's answer and the package's levels, and what its
+    /// manuals rely on against a runtime (`runtime_id`, else the Agent's default runtime in effect). Nothing is
+    /// written. A skill PIKG is read for a Zone administrator only.
+    pub async fn skills_install_plan(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
+        let (package, draft) = self.skill_package(agent, params, caller).await?;
         let runtime_id = text_param(params, "runtime_id")?.filter(|id| !id.is_empty());
         let plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
-        let against = runtime_id.unwrap_or_else(|| "private".to_string());
+        let against = match runtime_id {
+            Some(id) => id,
+            None => records::settings(self.records.as_ref())
+                .await
+                .map(|s| s.effective_default_runtime().to_string())
+                .unwrap_or_else(|_| "private".to_string()),
+        };
         let record = agent.runtimes().lookup(&against).await?;
         let resolved = record.as_ref().map(resolved_of).unwrap_or_default();
         let (catalog, desired) = zone_ext_tools().await;
@@ -463,10 +497,11 @@ impl Home {
         Ok(out)
     }
 
-    /// `skills.install` (owner): install what the owner saw the plan of. Installing is copying the package's text
-    /// files onto the AgentRoot; new sessions take the skills from then on. A draft is gone once it is installed.
-    pub async fn skills_install(&self, agent: &dyn AgentStateClient, params: &Value, who: &str) -> Result<Value, OpenDanError> {
-        let (package, draft) = Self::skill_package(agent, params)?;
+    /// `skills.install` (owner; a skill PIKG also a Zone administrator): install what the owner saw the plan of.
+    /// Installing is copying the package's text files onto the AgentRoot; new sessions take the skills from then on. A
+    /// draft is gone once it is installed.
+    pub async fn skills_install(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
+        let (package, draft) = self.skill_package(agent, params, caller).await?;
         let root = skills_root(agent)?;
         let plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
         let given = text_param(params, "plan_digest")?.unwrap_or_default();
@@ -478,29 +513,64 @@ impl Home {
         }
         let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
         let accepted = libopendan::skills::Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone() };
-        let report = libopendan::skills::install(&root, &package, replace, who, Some(&accepted))?;
+        let report = libopendan::skills::install(&root, &package, replace, caller.who, Some(&accepted))?;
         log::info!(
-            "skills: {} {} ({}) installed by {who}, risk {}: {}",
-            report.package,
+            "skills: {} {} ({}) installed by {}, risk {}: {}{}",
+            report.identity,
             report.version,
             report.digest,
+            caller.who,
             plan.risk.level,
-            report.skills.iter().map(|s| format!("{}:{}", s.kind.as_str(), s.name)).collect::<Vec<_>>().join(", ")
+            report.skills.iter().map(|s| format!("{}:{}", s.kind.as_str(), s.name)).collect::<Vec<_>>().join(", "),
+            if report.removed.is_empty() { String::new() } else { format!("; removed {}", report.removed.join(", ")) }
         );
         if let Some(slug) = &draft {
-            libopendan::skills::discard_draft(&root, slug, who, true)?;
+            libopendan::skills::discard_draft(&root, slug, caller.who, true)?;
         }
+        let restored = self.restore(&root, report.removed.iter().filter_map(|k| k.split_once(':')).filter_map(|(kind, name)| Some((SkillKind::parse(kind)?, name))));
         let mut out = serde_json::to_value(&report).map_err(|e| OpenDanError::Other(e.to_string()))?;
         out["plan"] = json!(plan);
+        if !restored.is_empty() {
+            out["restored"] = json!(restored);
+        }
         Ok(out)
     }
 
-    /// `skills.remove` (owner).
+    /// `skills.remove` (owner): one installed skill (`kind`, `name`), or every skill a package installed (`app_id`: the
+    /// AppId of a skill PIKG; for a directory or a draft, its package name). An agent package's skill a removed one had
+    /// taken the place of comes back.
     pub async fn skills_remove(&self, agent: &dyn AgentStateClient, params: &Value, who: &str) -> Result<Value, OpenDanError> {
+        let root = skills_root(agent)?;
+        if let Some(app_id) = text_param(params, "app_id")?.filter(|s| !s.is_empty()) {
+            let removed = libopendan::skills::remove_package(&root, &app_id, who)?;
+            log::info!("skills: package {app_id} removed by {who}: {}", removed.iter().map(|s| format!("{}:{}", s.kind.as_str(), s.name)).collect::<Vec<_>>().join(", "));
+            let restored = self.restore(&root, removed.iter().map(|s| (s.kind, s.name.as_str())));
+            return Ok(json!({ "app_id": app_id, "removed": removed, "restored": restored }));
+        }
         let (kind, name) = skill_ref(params)?;
-        let removed = libopendan::skills::remove(&skills_root(agent)?, kind, &name, who)?;
+        let removed = libopendan::skills::remove(&root, kind, &name, who)?;
         log::info!("skills: {}:{name} removed by {who}", kind.as_str());
-        Ok(json!(removed))
+        let restored = self.restore(&root, [(kind, name.as_str())]);
+        let mut out = json!(removed);
+        if !restored.is_empty() {
+            out["restored"] = json!(restored);
+        }
+        Ok(out)
+    }
+
+    /// The agent package's own skills put back in place of removed ones (`<kind>:<name>`), by the Loader's rootfs.
+    fn restore<'a>(&self, root: &std::path::Path, removed: impl IntoIterator<Item = (SkillKind, &'a str)>) -> Vec<String> {
+        removed
+            .into_iter()
+            .filter_map(|(kind, name)| match crate::rootfs::restore_builtin_skill(root, kind, name) {
+                Ok(true) => Some(libopendan::skills::key(kind, name)),
+                Ok(false) => None,
+                Err(e) => {
+                    log::warn!("skills: the agent package's {}:{name} was not restored: {e}", kind.as_str());
+                    None
+                }
+            })
+            .collect()
     }
 
     /// The owner's other skill methods, all on the AgentRoot files.

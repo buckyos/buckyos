@@ -1,19 +1,257 @@
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    app_availability_audit_key, app_availability_policy_key, get_buckyos_api_runtime,
+    aggregate_deployment, app_availability_audit_key, app_availability_policy_key,
+    app_doc_state_for, app_doc_state_key, get_buckyos_api_runtime, upgrade_interrupts_service,
     validate_availability_rules, AppAvailabilityGroupRule, AppAvailabilityPolicy,
-    AppAvailabilityResolver, AppAvailabilityUserRule, AppInstallationStatusSnapshot, AppInstanceId,
-    AppManagementOrigin, AppScheduledInstanceStatus, AvailabilityEffect, AvailabilityMatch,
-    DeploymentHealth, InstallRecord, InstallRecordState, ReadinessState, ResolvedAppInstallation,
-    ServiceInstanceReportInfo, ServiceInstanceState, StaticWebDeploymentEvidence,
-    SystemConfigClient, SystemConfigError, APP_AVAILABILITY_SCHEMA_VERSION,
-    APP_INSTALL_SCHEMA_VERSION, APP_INSTALL_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
+    AppAvailabilityResolver, AppAvailabilityUserRule, AppDeploymentInputs, AppDeploymentStatus,
+    AppDocState, AppDocStateRecord, AppInstallationStatusSnapshot, AppInstanceId,
+    AppManagementOrigin, AppPreviousVersion, AppScheduledInstanceStatus, AppServiceSpec,
+    AvailabilityEffect, AvailabilityMatch, InstallPolicy, InstallRecord, InstallRecordState,
+    ReadinessState,
+    ResolvedAppInstallation, ServiceInstanceReportInfo, ServiceState,
+    StaticWebDeploymentEvidence, SystemConfigClient, SystemConfigError,
+    APP_AVAILABILITY_SCHEMA_VERSION, APP_INSTALL_SCHEMA_VERSION, APP_INSTALL_TASK_SCHEMA_ID,
+    APP_UPDATE_TASK_SCHEMA_ID,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
+use log::{info, warn};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// M5: how often the installed Apps' DID documents are re-checked, and the delay after start.
+const DOC_STATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const DOC_STATE_FIRST_CHECK_DELAY: Duration = Duration::from_secs(120);
+
+fn rpc_reason(error: impl std::fmt::Display) -> RPCErrors {
+    RPCErrors::ReasonError(error.to_string())
+}
+
+async fn list_keys(client: &SystemConfigClient, key: &str) -> Result<Vec<String>, RPCErrors> {
+    match client.list(key).await {
+        Ok(values) => Ok(values),
+        Err(SystemConfigError::KeyNotFound(_)) => Ok(Vec::new()),
+        Err(error) => Err(rpc_reason(error)),
+    }
+}
+
+async fn get_json<T: DeserializeOwned>(
+    client: &SystemConfigClient,
+    key: &str,
+) -> Result<Option<T>, RPCErrors> {
+    match client.get(key).await {
+        Ok(value) => serde_json::from_str(&value.value)
+            .map(Some)
+            .map_err(|error| rpc_reason(format!("invalid `{key}`: {error}"))),
+        Err(SystemConfigError::KeyNotFound(_)) => Ok(None),
+        Err(error) => Err(rpc_reason(error)),
+    }
+}
+
+/// Every node's NodeConfig, read once for all the Apps a request looks at.
+pub(crate) async fn load_node_configs(
+    client: &SystemConfigClient,
+) -> Result<Vec<(String, buckyos_api::NodeConfig)>, RPCErrors> {
+    let mut configs = Vec::new();
+    for node_id in list_keys(client, "nodes").await? {
+        if let Ok(value) = client.get(&format!("nodes/{node_id}/config")).await {
+            if let Ok(config) = serde_json::from_str::<buckyos_api::NodeConfig>(&value.value) {
+                configs.push((node_id, config));
+            }
+        }
+    }
+    Ok(configs)
+}
+
+fn scheduled_instances_of(
+    node_configs: &[(String, buckyos_api::NodeConfig)],
+    spec: &AppServiceSpec,
+) -> Vec<AppScheduledInstanceStatus> {
+    let mut scheduled = Vec::new();
+    for (node_id, config) in node_configs {
+        for instance in config.apps.values() {
+            if instance.node_execution_spec.app_instance_id == spec.app_instance_id {
+                scheduled.push(AppScheduledInstanceStatus {
+                    node_id: node_id.clone(),
+                    target_state: instance.target_state.clone(),
+                    deployment: instance.deployment.clone(),
+                });
+            }
+        }
+    }
+    scheduled
+}
+
+/// What the nodes reported of one App instance: runtime reports and static web evidence.
+async fn load_node_reports(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+) -> Result<(Vec<ServiceInstanceReportInfo>, Vec<StaticWebDeploymentEvidence>), RPCErrors> {
+    let mut reports = Vec::new();
+    let instances_root = format!("services/{}/instances", spec.app_instance_id());
+    for node_id in list_keys(client, &instances_root).await? {
+        if let Ok(value) = client.get(&format!("{instances_root}/{node_id}")).await {
+            if let Ok(report) = serde_json::from_str::<ServiceInstanceReportInfo>(&value.value) {
+                reports.push(report);
+            }
+        }
+    }
+    let mut evidence = Vec::new();
+    let static_root = format!("services/{}/static_evidence", spec.app_instance_id());
+    for node_id in list_keys(client, &static_root).await? {
+        if let Ok(value) = client.get(&format!("{static_root}/{node_id}")).await {
+            if let Ok(item) = serde_json::from_str::<StaticWebDeploymentEvidence>(&value.value) {
+                evidence.push(item);
+            }
+        }
+    }
+    Ok((reports, evidence))
+}
+
+pub(crate) fn app_should_run(spec: &AppServiceSpec) -> bool {
+    spec.enable
+        && !matches!(
+            spec.state,
+            ServiceState::Stopped | ServiceState::Stopping | ServiceState::Deleted
+        )
+}
+
+fn deployment_of(
+    spec: &AppServiceSpec,
+    scheduled: &[AppScheduledInstanceStatus],
+    reports: &[ServiceInstanceReportInfo],
+    evidence: &[StaticWebDeploymentEvidence],
+    now: u64,
+) -> AppDeploymentStatus {
+    aggregate_deployment(&AppDeploymentInputs {
+        desired: &spec.deployment,
+        app_type: spec.app_doc.get_app_type(),
+        should_run: app_should_run(spec),
+        expected_instance_count: spec.expected_instance_count,
+        scheduled,
+        reports,
+        static_evidence: evidence,
+        now,
+    })
+}
+
+async fn load_doc_state(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+) -> Result<AppDocState, RPCErrors> {
+    let record = get_json::<AppDocStateRecord>(
+        client,
+        &app_doc_state_key(&spec.owner_user_id, spec.app_id()),
+    )
+    .await
+    .unwrap_or(None);
+    Ok(app_doc_state_for(
+        record.as_ref(),
+        &spec.deployment.app_doc_object_id,
+    ))
+}
+
+/// The lifecycle facts an App card carries: `deployment` (I6) and `doc_state` (M5).
+async fn card_lifecycle(
+    client: &SystemConfigClient,
+    node_configs: &[(String, buckyos_api::NodeConfig)],
+    spec: &AppServiceSpec,
+) -> Result<(AppDeploymentStatus, AppDocState), RPCErrors> {
+    let (reports, evidence) = load_node_reports(client, spec).await?;
+    let deployment = deployment_of(
+        spec,
+        &scheduled_instances_of(node_configs, spec),
+        &reports,
+        &evidence,
+        buckyos_get_unix_timestamp(),
+    );
+    Ok((deployment, load_doc_state(client, spec).await?))
+}
+
+fn insert_card_lifecycle(summary: &mut Value, deployment: &AppDeploymentStatus, doc_state: AppDocState) {
+    if let Some(object) = summary.as_object_mut() {
+        object.insert("deployment".to_string(), json!(deployment));
+        object.insert("doc_state".to_string(), json!(doc_state));
+    }
+}
+
+/// M5: re-check the DID document of every installed App every few hours and keep the answer at
+/// `users/<owner>/apps/<app_id>/doc_state`. A revoked document is shown on the App card and in the upgrade check;
+/// nothing stops the App (§8 #18).
+pub(crate) fn spawn_app_doc_state_checker() {
+    tokio::spawn(async move {
+        tokio::time::sleep(DOC_STATE_FIRST_CHECK_DELAY).await;
+        loop {
+            if let Err(error) = check_installed_app_docs().await {
+                warn!("app document re-check failed: {error}");
+            }
+            tokio::time::sleep(DOC_STATE_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+async fn check_installed_app_docs() -> Result<(), RPCErrors> {
+    use crate::app_install_resolver::AppDidResolver;
+    let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+    let resolver = crate::app_install_resolver::NameClientAppResolver::new();
+    for owner in list_keys(&client, "users").await? {
+        for app_id in list_keys(&client, &format!("users/{owner}/apps")).await? {
+            let spec_key = format!("users/{owner}/apps/{app_id}/spec");
+            let Ok(Some(spec)) = get_json::<AppServiceSpec>(&client, &spec_key).await else {
+                continue;
+            };
+            if spec.state == ServiceState::Deleted {
+                continue;
+            }
+            let status = match resolver.resolve_app(&spec.app_did, InstallPolicy::Normal).await {
+                Ok(resolved) => resolved.snapshot.document_status,
+                Err(_) => buckyos_api::DocumentStatus::Unknown,
+            };
+            let key = app_doc_state_key(&owner, spec.app_id());
+            let previous = get_json::<AppDocStateRecord>(&client, &key).await.unwrap_or(None);
+            let record = next_doc_state_record(
+                previous.as_ref(),
+                status,
+                &spec.deployment.app_doc_object_id,
+                buckyos_get_unix_timestamp(),
+            );
+            if record.state == AppDocState::Revoked
+                && previous.as_ref().map(|value| value.state) != Some(AppDocState::Revoked)
+            {
+                info!(
+                    "the DID document of installed app {} is {:?}; the app keeps running",
+                    spec.app_instance_id, status
+                );
+            }
+            let raw = serde_json::to_string(&record).map_err(rpc_reason)?;
+            client.set(&key, &raw).await.map_err(rpc_reason)?;
+        }
+    }
+    Ok(())
+}
+
+fn next_doc_state_record(
+    previous: Option<&AppDocStateRecord>,
+    status: buckyos_api::DocumentStatus,
+    installed: &ndn_lib::ObjId,
+    now: u64,
+) -> AppDocStateRecord {
+    let state = AppDocState::of(status);
+    let since = previous
+        .filter(|value| value.state == state && value.app_doc_object_id == *installed)
+        .map(|value| value.since)
+        .unwrap_or(now);
+    AppDocStateRecord {
+        state,
+        document_status: status,
+        app_doc_object_id: installed.clone(),
+        checked_at: now,
+        since,
+    }
+}
 
 fn principal_is_admin(principal: &RpcAuthPrincipal) -> bool {
     principal.user_type.is_privileged()
@@ -87,6 +325,7 @@ impl ControlPanelServer {
             "owner_user_id": spec.owner_user_id,
             "availability_match": availability_match,
             "name": spec.app_doc.name,
+            "categories": spec.app_doc.categories,
             "show_name": spec.app_doc.show_name,
             "version": spec.app_doc.version,
             "app_icon_url": spec.app_doc.app_icon_url(),
@@ -248,83 +487,18 @@ impl ControlPanelServer {
         };
 
         let now = buckyos_get_unix_timestamp();
-        let instances_root = format!("services/{}/instances", spec.app_instance_id());
-        let mut runtime_instances = Vec::new();
-        for node_id in match client.list(&instances_root).await {
-            Ok(values) => values,
-            Err(SystemConfigError::KeyNotFound(_)) => Vec::new(),
-            Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
-        } {
-            if let Ok(value) = client.get(&format!("{instances_root}/{node_id}")).await {
-                if let Ok(report) = serde_json::from_str::<ServiceInstanceReportInfo>(&value.value)
-                {
-                    runtime_instances.push(report);
-                }
-            }
-        }
-        let mut static_web_evidence = Vec::new();
-        let static_root = format!("services/{}/static_evidence", spec.app_instance_id());
-        for node_id in match client.list(&static_root).await {
-            Ok(values) => values,
-            Err(SystemConfigError::KeyNotFound(_)) => Vec::new(),
-            Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
-        } {
-            if let Ok(value) = client.get(&format!("{static_root}/{node_id}")).await {
-                if let Ok(evidence) =
-                    serde_json::from_str::<StaticWebDeploymentEvidence>(&value.value)
-                {
-                    static_web_evidence.push(evidence);
-                }
-            }
-        }
-        let runtime_ready_count = runtime_instances
-            .iter()
-            .filter(|report| {
-                report.deployment.as_ref() == Some(&spec.deployment)
-                    && report.state == ServiceInstanceState::Started
-                    && report.health == DeploymentHealth::Healthy
-                    && report.observed_at <= now
-                    && report.expires_at > now
-            })
-            .count() as u32;
-        let static_ready_count = static_web_evidence
-            .iter()
-            .filter(|evidence| {
-                evidence.deployment == spec.deployment
-                    && evidence.deployment_error.is_none()
-                    && evidence.materialized_at > 0
-                    && !evidence.gateway_config_generation.is_empty()
-                    && evidence.gateway_ready_at >= evidence.materialized_at
-                    && evidence.observed_at <= now
-                    && evidence.expires_at > now
-            })
-            .count() as u32;
-        let ready_instance_count = if spec.app_doc.get_app_type() == buckyos_api::AppType::Web {
-            static_ready_count
-        } else {
-            runtime_ready_count
-        };
-
-        let mut scheduled_instances = Vec::new();
-        for node_id in match client.list("nodes").await {
-            Ok(values) => values,
-            Err(SystemConfigError::KeyNotFound(_)) => Vec::new(),
-            Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
-        } {
-            if let Ok(value) = client.get(&format!("nodes/{node_id}/config")).await {
-                if let Ok(config) = serde_json::from_str::<buckyos_api::NodeConfig>(&value.value) {
-                    for instance in config.apps.values() {
-                        if instance.node_execution_spec.app_instance_id == spec.app_instance_id {
-                            scheduled_instances.push(AppScheduledInstanceStatus {
-                                node_id: node_id.clone(),
-                                target_state: instance.target_state.clone(),
-                                deployment: instance.deployment.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
+        let (runtime_instances, static_web_evidence) = load_node_reports(&client, spec).await?;
+        let scheduled_instances =
+            scheduled_instances_of(&load_node_configs(&client).await?, spec);
+        let deployment = deployment_of(
+            spec,
+            &scheduled_instances,
+            &runtime_instances,
+            &static_web_evidence,
+            now,
+        );
+        let ready_instance_count = deployment.ready_instance_count;
+        let doc_state = load_doc_state(&client, spec).await?;
 
         let mut active_tasks = Vec::new();
         let task_client = get_buckyos_api_runtime()?.get_task_mgr_client().await?;
@@ -364,6 +538,7 @@ impl ControlPanelServer {
         } else {
             ReadinessState::from_bool(ready_instance_count >= spec.expected_instance_count.max(1))
         };
+        let previous_version = install_record.as_ref().and_then(AppPreviousVersion::of);
         let available_actions = match management_origin {
             AppManagementOrigin::SystemBuiltin => Vec::new(),
             _ if can_manage => {
@@ -374,10 +549,19 @@ impl ControlPanelServer {
                     actions.push("stop".to_string());
                     actions.push("restart".to_string());
                 }
+                if principal_is_admin(principal)
+                    && previous_version
+                        .as_ref()
+                        .is_some_and(|previous| previous.rollback_available)
+                {
+                    actions.push("rollback".to_string());
+                }
                 actions
             }
             _ => vec!["status".to_string()],
         };
+        let upgrade_interrupts_service =
+            upgrade_interrupts_service(spec.app_doc.get_app_type(), deployment.should_run);
         let last_successful_deployment = match install_record.as_ref() {
             Some(record) if record.state == InstallRecordState::Installed => {
                 record.target_deployment.clone()
@@ -411,6 +595,10 @@ impl ControlPanelServer {
             readiness,
             available_actions,
             observed_at: now,
+            deployment,
+            doc_state,
+            previous_version,
+            upgrade_interrupts_service,
         };
         Ok(RPCResponse::new(
             RPCResult::Success(serde_json::to_value(snapshot).map_err(|error| {
@@ -431,16 +619,19 @@ impl ControlPanelServer {
         require_self_or_admin(principal, &user_id)?;
 
         let resolver = Self::app_availability_resolver().await?;
-        let mut apps = resolver
-            .list_user_installations(&user_id)
-            .await?
-            .into_iter()
-            .filter_map(|(installation, decision)| {
-                decision
-                    .availability_match
-                    .map(|matched| Self::build_app_summary(&installation, Some(matched)))
-            })
-            .collect::<Vec<_>>();
+        let client = Self::app_service_system_config_client().await?;
+        let node_configs = load_node_configs(&client).await?;
+        let mut apps = Vec::new();
+        for (installation, decision) in resolver.list_user_installations(&user_id).await? {
+            let Some(matched) = decision.availability_match else {
+                continue;
+            };
+            let mut summary = Self::build_app_summary(&installation, Some(matched));
+            let (deployment, doc_state) =
+                card_lifecycle(&client, &node_configs, &installation.spec).await?;
+            insert_card_lifecycle(&mut summary, &deployment, doc_state);
+            apps.push(summary);
+        }
         apps.sort_by(|left, right| {
             left.get("app_index")
                 .and_then(Value::as_u64)
@@ -494,7 +685,15 @@ impl ControlPanelServer {
             }
             decision.availability_match
         };
-        let summary = Self::build_app_summary(&installation, availability_match);
+        let mut summary = Self::build_app_summary(&installation, availability_match);
+        let client = Self::app_service_system_config_client().await?;
+        let (deployment, doc_state) = card_lifecycle(
+            &client,
+            &load_node_configs(&client).await?,
+            &installation.spec,
+        )
+        .await?;
+        insert_card_lifecycle(&mut summary, &deployment, doc_state);
         let spec = serde_json::to_value(&installation.spec).map_err(|error| {
             RPCErrors::ReasonError(format!("failed to serialize app spec: {error}"))
         })?;

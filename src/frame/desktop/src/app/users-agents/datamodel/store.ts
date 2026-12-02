@@ -36,6 +36,7 @@ import {
   updateAgent,
   updateUserGroup,
 } from '../../../api/user_mgr'
+import type { AgentPermissionMode } from '../../../api/user_mgr'
 import type { RpcCallOptions } from '../../../api/rpc'
 import type { AssignableUserType, ContactProjectionRule } from '../../../api/user_type'
 import { isMockRuntime } from '../../../runtime'
@@ -262,6 +263,19 @@ export class UsersAgentsStore {
 
   /** `agent.update` of the social switches; resolves with an error message, or null on success. */
   async setAgentSocial(agentId: string, input: { homestation?: boolean; autoShareResults?: boolean }): Promise<unknown> {
+    const { data, error } = await updateAgent({ agentId, ...input })
+    if (!data) return error ?? new Error('agent.update failed')
+    this.agents = this.agents.map((agent) => (agent.id === agentId ? toAgentEntity(data) : agent))
+    this.notify()
+    notifyAgentsChanged()
+    return null
+  }
+
+  /** `agent.update` of how the Agent is set up (M10); resolves with an error, or null on success. */
+  async setAgentSetup(
+    agentId: string,
+    input: { permissionMode?: AgentPermissionMode; templateAutoUpdate?: boolean; roleSupplement?: string },
+  ): Promise<unknown> {
     const { data, error } = await updateAgent({ agentId, ...input })
     if (!data) return error ?? new Error('agent.update failed')
     this.agents = this.agents.map((agent) => (agent.id === agentId ? toAgentEntity(data) : agent))

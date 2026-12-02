@@ -9,6 +9,7 @@ import { SelfDetailPage } from '../detail/SelfDetailPage'
 import { AgentDetailPage } from '../detail/AgentDetailPage'
 import { LocalUserDetailPage } from '../detail/LocalUserDetailPage'
 import { DeletedUsersPage } from '../detail/DeletedUsersPage'
+import { AgentTemplatesPage } from '../detail/AgentTemplatesPage'
 import { EntityGroupDetailPage } from '../detail/EntityGroupDetailPage'
 import { NewUserWizard } from '../shared/NewUserWizard'
 import { UserGroupsPage } from '../groups/UserGroupsPage'
@@ -61,6 +62,7 @@ function SelectionRouter({ selection, onRemoved, onNotice }: { selection: Sideba
   if (selection.kind === 'invited-identities') return <InvitedIdentities />
   if (selection.kind === 'exclusive-invites') return <ExclusiveInvitesPage />
   if (selection.kind === 'deleted-users') return <DeletedUsersPage onNotice={onNotice} />
+  if (selection.kind === 'agent-templates') return <AgentTemplatesPage />
   return <DetailRouter entityId={selection.entityId} onRemoved={onRemoved} onNotice={onNotice} />
 }
 

@@ -28,6 +28,7 @@ for (const force of [false, true]) {
       await route.fulfill({
         contentType: 'text/javascript',
         body: `
+        export const settle = async (call) => { try { return { data: await call, error: null } } catch (error) { return { data: null, error } } }
         export async function callRpc(method, params) {
           const response = await fetch('/__installer_rpc', {method: 'POST', body: JSON.stringify({method, params})})
           return {data: await response.json(), error: null}

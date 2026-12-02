@@ -706,7 +706,7 @@ export class SiteController {
   private settleGardens() {
     const { gardens, pendingGardens } = this.snapshot
     if (!gardens) return
-    const left = pendingGardens.filter((pending) => !gardens.some((garden) => garden.appId === pending.name))
+    const left = pendingGardens.filter((pending) => !gardens.some((garden) => garden.name === pending.name))
     if (left.length !== pendingGardens.length) this.setPendingGardens(left)
   }
 

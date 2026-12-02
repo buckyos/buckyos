@@ -85,3 +85,35 @@ fn a_runs_page_is_trusted_only_as_its_identity_may_vouch_and_a_replay_agrees() {
         assert_eq!(replica.store.entities[id].payload, ws.store.entities[id].payload, "{id}");
     }
 }
+
+/// An import that brings HTML code (a template of a package whose risk level is not low, PIKG §3.13 S3): trusted only
+/// when its writer manages the definition; a replay of the normalized history reaches the same trust.
+#[test]
+fn an_untrusted_import_trusts_code_only_for_a_manager_and_a_replay_agrees() {
+    let mut ws = MemWorkspace::new();
+    let mut log: Vec<(String, Value)> = Vec::new();
+    let import = |ws: &mut MemWorkspace, log: &mut Vec<(String, Value)>, who: &str, access: &Access, op: Value, needs_manage: bool| {
+        let env = PlanEnv { import: true, internal: true, import_trust_needs_manage: needs_manage, ..ws.env(who, "import", None, true) };
+        ws.commit_with(access, &env, &MemWorkspace::request(json!([op.clone()]))).map_err(|f| f.to_json()).unwrap();
+        log.push((who.to_string(), op));
+    };
+    import(&mut ws, &mut log, "carol", &editor(), page("pa", "<div id=a></div>"), true);
+    assert_eq!(trusted_by(&ws, "pa"), None, "an editor's untrusted import");
+    import(&mut ws, &mut log, "alice", &Access::full("alice"), page("pb", "<div id=b></div>"), true);
+    assert_eq!(trusted_by(&ws, "pb").as_deref(), Some("alice"), "the manager's");
+    import(&mut ws, &mut log, "carol", &editor(), page("pc", "<div id=c></div>"), false);
+    assert_eq!(trusted_by(&ws, "pc").as_deref(), Some("carol"), "a vouching import, as before");
+
+    let mut replica = MemWorkspace::new();
+    for (ops, (who, _)) in ws.history.clone().iter().zip(&log) {
+        let req = MemWorkspace::request(Value::Array(ops.iter().map(|o| o.op.clone()).collect()));
+        let env = PlanEnv { replay: true, internal: true, import: true, schema_checks: false, ..replica.env(who, "import", None, false) };
+        let access = Access::full(who);
+        let plan = plan_commit(&replica.store, &req, &env, &access).map_err(|f| f.to_json()).unwrap();
+        replica.store.apply(plan.overlay.into_changes());
+        replica.head_seq = env.seq;
+    }
+    for id in ["pa", "pb", "pc"] {
+        assert_eq!(replica.store.entities[id].payload, ws.store.entities[id].payload, "{id}");
+    }
+}

@@ -1131,8 +1131,8 @@ fn a_check_script_runs_before_its_goal_exists() {
 
 /// `ask-user` prints the pending result the `shell` tool forwards; it only
 /// runs as a call of a session's run and checks its options.
-/// A skill PIKG as `buckyos pikg pack` writes it: APPDOC.json (app_type
-/// `agent_skills`), PACKAGE_META.json and the `agent_skills.tar.gz` payload.
+/// A skill PIKG as `buckyos pikg pack` writes it: APPDOC.json (app_type `agent_skills`, AppId
+/// `hello-skills.devtest.bns.did`), PACKAGE_META.json and the `agent_skills.tar.gz` payload.
 fn skill_pikg(path: &Path, files: &[(&str, &str, u32)]) {
     use sha2::{Digest, Sha256};
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
@@ -1144,31 +1144,36 @@ fn skill_pikg(path: &Path, files: &[(&str, &str, u32)]) {
         tar.append_data(&mut h, name, text.as_bytes()).unwrap();
     }
     let payload = tar.into_inner().unwrap().finish().unwrap();
-    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&payload)));
-    let objid = "pkg:00";
-    let app = json!({
-        "doc_type": "app", "name": "hello-skills", "version": "0.1.0", "app_type": "agent_skills",
-        "pkg_list": { "agent_skills": { "pkg_id": "all.agent_skills.hello#0.1.0", "pkg_objid": objid } }
-    });
+    let payload_path = path.with_extension("tar.gz");
+    std::fs::write(&payload_path, &payload).unwrap();
+    let chunk = ndn_lib::ChunkId::from_mix_hash_result(payload.len() as u64, &Sha256::digest(&payload), ndn_lib::ChunkType::Mix256);
     let meta = json!({
-        "@schema": "buckyos.pikg.package-meta.v1",
-        "package_objects": { objid: { "name": "all.agent_skills.hello", "size": payload.len(), "version": "0.1.0" } },
-        "content_index": { digest.clone(): {
-            "sub_pkg_name": "agent_skills", "path": "agent_skills.tar.gz", "format": "tar.gz",
-            "size": payload.len(), "digest": digest
-        }}
+        "name": "all.agent_skills.hello-skills.devtest.bns.did", "author": "did:bns:devtest", "owner": "did:bns:devtest",
+        "create_time": 1794290480u64, "last_update_time": 1794290480u64, "size": payload.len(), "content": chunk.to_string(), "version": "0.1.0"
     });
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in [
-        ("APPDOC.json", app.to_string().into_bytes()),
-        ("PACKAGE_META.json", meta.to_string().into_bytes()),
-        ("agent_skills.tar.gz", payload),
-    ] {
-        zip.start_file(name, opts).unwrap();
-        zip.write_all(&bytes).unwrap();
-    }
-    zip.finish().unwrap();
+    let block_on = |f| tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f);
+    let (builder, meta_id) = buckyos_api::pikg::PikgBuilder::new().add_package_meta_value(meta).unwrap();
+    let app: buckyos_api::AppDoc = serde_json::from_value(json!({
+        "schema_version": 1, "doc_type": "app", "did": "did:bns:hello-skills.devtest", "name": "hello-skills", "version": "0.1.0",
+        "app_type": "agent_skills", "author": "did:bns:devtest", "owner": "did:bns:devtest", "controller": "did:bns:devtest",
+        "create_time": 1794290480u64, "last_update_time": 1794290480u64, "exp": 1951970480u64, "categories": ["agent_skills"],
+        "pkg_list": { "agent_skills": { "pkg_id": "all.agent_skills.hello-skills.devtest.bns.did#0.1.0", "pkg_objid": meta_id.to_string(), "required": true } },
+        "show_name": "hello-skills", "selector_type": "single", "service_config_tips": {}
+    }))
+    .unwrap();
+    let write = builder.app_doc(&app).unwrap().add_payload_file("agent_skills", &payload_path).unwrap().write_to(path);
+    block_on(Box::pin(write)).unwrap();
+}
+
+/// The owner's way in: the host opens the PIKG with the PIKG reader and reads its skills.
+fn read_skill_pikg(path: &Path) -> libopendan::Result<libopendan::skills::SkillPackage> {
+    use buckyos_api::pikg_trust::{assess, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord};
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let reader = buckyos_api::pikg::PikgReader::open(path, None).await.map_err(|e| libopendan::OpenDanError::InvalidArgument(e.to_string()))?;
+        let trust = assess(&reader.inspection().app_doc, false, PikgSecurityLevel::Unsigned, None, PikgSourceKind::Cli);
+        let scratch = tempfile::tempdir().unwrap();
+        libopendan::skills::read_pikg(&reader, scratch.path(), trust, PikgSourceRecord { kind: PikgSourceKind::Cli, ..Default::default() }).await
+    })
 }
 
 /// `skill list` and `create-worksession --cmd-skill` (skills system TODO S01 / S03 / S10 / S23): the owner installs a
@@ -1205,13 +1210,16 @@ fn skills_are_installed_by_the_owner_listed_chosen_and_counted() {
     assert!(!root.join("cmd_skills/hello").exists());
 
     // The owner's path: read the package, look at the plan, install what the plan said.
-    let package = skills::read_pikg(&pikg).unwrap();
+    let package = read_skill_pikg(&pikg).unwrap();
     let plan = skills::plan(&root, &package).unwrap();
     assert_eq!(plan.risk.level, "low", "{:?}", plan.risk.findings);
     let accepted = skills::Accepted { level: plan.risk.level.clone(), plan_digest: plan.plan_digest.clone() };
     let report = skills::install(&root, &package, false, "did:bns:owner", Some(&accepted)).unwrap();
     assert_eq!(report.package, "hello-skills");
-    assert!(report.skills.iter().all(|s| s.install.as_ref().unwrap().pikg_digest.as_ref().unwrap().starts_with("sha256:")));
+    assert!(report.skills.iter().all(|s| {
+        let pikg = s.install.as_ref().unwrap().pikg.as_ref().unwrap();
+        pikg.app_id == "hello-skills.devtest.bns.did" && pikg.pikg_digest.starts_with("sha256:") && pikg.app_doc_object_id.starts_with("appdoc:")
+    }));
     assert!(!root.join("tools").exists(), "a skill brings text only");
     let listed = |args: &[&str]| -> Vec<(String, String, String)> {
         let mut all = vec!["skill", "list", "--json"];
@@ -1297,7 +1305,7 @@ fn skills_are_installed_by_the_owner_listed_chosen_and_counted() {
 
     // Not a skill package.
     std::fs::write(cli.root.join("bad.pikg"), "not a zip").unwrap();
-    assert!(skills::read_pikg(&cli.root.join("bad.pikg")).is_err());
+    assert!(read_skill_pikg(&cli.root.join("bad.pikg")).is_err());
 
     // The agent rewrites the text of a manual that is its own; the old text stays.
     manual("mine", "---\ndescription: old\n---\nold body");
@@ -1415,7 +1423,7 @@ fn the_built_in_skills_pass_the_package_check() {
         assert!(skill.meta.size <= skills::PLAN_MANUAL_WARN_BYTES, "{name}: {} bytes", skill.meta.size);
     }
     // The sample skill package of the repository is in the same layout and reads as the CLI packed it.
-    let sample = skills::read_pikg(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/dapp_dist/hello-skills-0.1.0.pikg")).unwrap();
+    let sample = read_skill_pikg(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/dapp_dist/hello-skills-0.1.0.pikg")).unwrap();
     let sample_plan = skills::plan(root.path(), &sample).unwrap();
     assert_eq!(
         sample_plan.skills.iter().map(|s| (s.meta.kind, s.meta.name.as_str())).collect::<Vec<_>>(),

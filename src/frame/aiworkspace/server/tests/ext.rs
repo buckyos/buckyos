@@ -205,40 +205,42 @@ fn export_bundle_library_and_imports() {
     })
 }
 
-/// An `aiws` PIKG as the CLI packs it: APPDOC.json, PACKAGE_META.json, `aiws.tar.gz` (the bundle).
-fn pikg(files: &[(&str, Vec<u8>)], tamper: bool) -> Vec<u8> {
-    let mut tar = tar::Builder::new(Vec::new());
-    for (path, bytes) in files {
-        let mut h = tar::Header::new_gnu();
-        h.set_size(bytes.len() as u64);
-        h.set_mode(0o644);
-        h.set_cksum();
-        tar.append_data(&mut h, path, bytes.as_slice()).unwrap();
+/// An `aiws` PIKG of a bundle as the service packs one (`ext.pack`: the CLI's form), `kpi-pack.alice.bns.did` at
+/// `version`; `tamper` changes the payload behind PACKAGE_META.json.
+fn pikg_v(files: &[(&str, Vec<u8>)], version: &str, tamper: bool) -> Vec<u8> {
+    let bundle: std::collections::BTreeMap<String, Vec<u8>> = files.iter().map(|(p, b)| (p.to_string(), b.clone())).collect();
+    let spec = aiworkspace_store::pack::PackSpec { name: "kpi-pack".into(), version: version.into(), show_name: "KPI pack".into(), owner: ALICE.into(), timestamp: 1_700_000_000 };
+    let bytes = aiworkspace_store::pack::pack(&spec, &bundle).unwrap().bytes;
+    if !tamper {
+        return bytes;
     }
-    let tar = tar.into_inner().unwrap();
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&tar).unwrap();
-    let payload = gz.finish().unwrap();
-    let digest = format!("sha256:{}", sha256_hex(&payload));
-    let app_doc = json!({ "schema_version": 1, "doc_type": "app", "did": "did:bns:kpi-pack", "version": "2.0.0", "app_type": "aiws", "show_name": "KPI pack",
-                          "owner": ALICE, "controller": ALICE, "author": ALICE, "selector_type": "single", "categories": ["aiws"],
-                          "pkg_list": { "aiws": { "pkg_objid": "pkg:00" } } });
-    let meta = json!({ "@schema": "buckyos.pikg.package-meta.v1", "app_doc_id": "appdoc:00", "package_objects": {},
-                       "content_index": { digest.clone(): { "sub_pkg_name": "aiws", "path": "aiws.tar.gz", "format": "tar.gz", "size": payload.len(), "digest": digest } } });
+    let mut zin = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in [("APPDOC.json", app_doc.to_string().into_bytes()), ("PACKAGE_META.json", meta.to_string().into_bytes()),
-                          ("aiws.tar.gz", if tamper { let mut p = payload.clone(); p.push(0); p } else { payload })] {
-        zip.start_file(name, opts).unwrap();
-        zip.write_all(&bytes).unwrap();
+    for i in 0..zin.len() {
+        let mut f = zin.by_index(i).unwrap();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut data).unwrap();
+        if f.name() == "aiws.tar.gz" {
+            data.push(0);
+        }
+        zip.start_file(f.name().to_string(), opts).unwrap();
+        zip.write_all(&data).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+fn pikg(files: &[(&str, Vec<u8>)], tamper: bool) -> Vec<u8> {
+    pikg_v(files, "2.0.0", tamper)
 }
 
 #[test]
 fn install_a_pikg_and_refuse_a_tampered_one() {
     run_test(|| async move {
-        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-cli": cli_identity(),
+                             "tok-bob-cli": { "principal": "bob", "app_id": "app:buckycli@bob" },
+                             "tok-cp": { "principal": "control-panel", "class": "service" } });
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
         workspace(&mut srv, "Pkg").await;
         let c = component("gauge", json!({}));
         let mut files: Vec<(String, Vec<u8>)> = kpi_files(&c, "Gauge").into_iter().map(|(n, t)| (format!("controls/gauge/{n}"), t.into_bytes())).collect();
@@ -249,29 +251,65 @@ fn install_a_pikg_and_refuse_a_tampered_one() {
         files.push(("aiws-manifest.json".into(), manifest.to_string().into_bytes()));
         let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
         let good = srv.nfs.put("alice", "exports", "kpi.pikg", pikg(&refs, false)).await;
+        // a package file is an administrator's to install, on the command line or through the App Installer (XW6)
         let r = srv.rpc("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
-        assert_eq!((r["action"].as_str(), r["pkg_id"].as_str(), r["version"].as_str()), (Some("installed"), Some("kpi-pack.bns.did"), Some("2.0.0")), "{r}");
-        let im = srv.rpc("ext.import", json!({ "items": [{ "pkg_id": "kpi-pack.bns.did", "ident": "did:bns:alice#gauge" }] })).await;
+        assert_eq!(r["error"]["code"], "PERMISSION_DENIED", "not from the command line: {r}");
+        let r = srv.call_as("tok-bob-cli", "ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "not an administrator: {r}");
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
+        assert_eq!((r["action"].as_str(), r["pkg_id"].as_str(), r["version"].as_str(), r["origin"].as_str()), (Some("installed"), Some("kpi-pack.alice.bns.did"), Some("2.0.0"), Some("pikg")), "{r}");
+        // what rule 3 records: the AppDoc's object id, the file's digest, the levels, who approved it and from where
+        let lib = srv.rpc("ext.list_library", json!({})).await;
+        let pkg = &lib["packages"][0];
+        assert!(pkg["app_doc_object_id"].as_str().is_some_and(|i| i.starts_with("appdoc:")), "{pkg}");
+        assert_eq!((pkg["security_level"].as_str(), pkg["risk_level"].as_str(), pkg["approved_by"].as_str(), pkg["source"]["kind"].as_str(), pkg["signer_did"].as_str()),
+                   (Some("unsigned"), Some("low"), Some("alice"), Some("cli"), None), "{pkg}");
+        assert!(pkg["pikg_digest"].as_str().is_some_and(|d| d.len() == 64), "{pkg}");
+        assert!(pkg.get("mode").is_none(), "{pkg}");
+        let im = srv.rpc("ext.import", json!({ "items": [{ "pkg_id": "kpi-pack.alice.bns.did", "ident": "did:bns:alice#gauge" }] })).await;
         assert_eq!(im["controls"][0]["action"], "created", "{im}");
         // a package bound into alice's own exports bucket installs as well, and is consumed
         let bound = srv.nfs.put("alice", "exports", "aiws/kpi.pikg", pikg(&refs, false)).await;
-        let again = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": bound["bucket_id"], "key": bound["key"] } })).await;
+        let again = srv.cli("ext.install", json!({ "pikg": { "bucket_id": bound["bucket_id"], "key": bound["key"] } })).await;
         assert_eq!(again["action"], "satisfied", "{again}");
         assert!(srv.nfs.bound("alice", "exports", "aiws/kpi.pikg").await.is_none());
-        let foreign = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": "user/aiworkspace/bob/exports", "key": "x" } })).await;
+        let foreign = srv.cli("ext.install", json!({ "pikg": { "bucket_id": "user/aiworkspace/bob/exports", "key": "x" } })).await;
         assert_eq!(foreign["error"]["code"], "PERMISSION_DENIED", "{foreign}");
+        // versions are semantic (rule 4): lower refused, the same version with other content refused, higher upgrades
+        let older = srv.nfs.put("alice", "exports", "old.pikg", pikg_v(&refs, "1.9.0", false)).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": older["obj_id"] } })).await;
+        assert_eq!((r["error"]["code"].as_str(), r["error"]["data"]["version_rejection"]["code"].as_str()), (Some("LIBRARY_PACKAGE_INVALID"), Some("downgrade")), "{r}");
+        let mut retitled = refs.clone();
+        retitled.retain(|(p, _)| *p != "aiws-manifest.json");
+        let mut m2 = manifest.clone();
+        m2["controls"][0]["title"] = json!("Gauge 2");
+        retitled.push(("aiws-manifest.json", m2.to_string().into_bytes()));
+        let other = srv.nfs.put("alice", "exports", "other.pikg", pikg(&retitled, false)).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": other["obj_id"] } })).await;
+        assert_eq!(r["error"]["data"]["version_rejection"]["code"], "same_version_different_content", "{r}");
+        let newer = srv.nfs.put("alice", "exports", "new.pikg", pikg_v(&retitled, "2.0.10", false)).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": newer["obj_id"] } })).await;
+        assert_eq!((r["action"].as_str(), r["previous_version"].as_str()), (Some("upgraded"), Some("2.0.0")), "{r}");
         // tampered payload, or a file changed behind the manifest's digest
-        let bad = srv.nfs.put("alice", "exports", "bad.pikg", pikg(&refs, true)).await;
-        assert_eq!(srv.rpc("ext.install", json!({ "pikg": { "obj_id": bad["obj_id"] } })).await["error"]["code"], "LIBRARY_PACKAGE_INVALID");
+        let bad = srv.nfs.put("alice", "exports", "bad.pikg", pikg_v(&refs, "3.0.0", true)).await;
+        assert_eq!(srv.cli("ext.install", json!({ "pikg": { "obj_id": bad["obj_id"] } })).await["error"]["code"], "LIBRARY_PACKAGE_INVALID");
         let mut changed = refs.clone();
         changed[1].1 = decl("Hacked").to_string().into_bytes();
-        let bad2 = srv.nfs.put("alice", "exports", "bad2.pikg", pikg(&changed, false)).await;
-        let r = srv.rpc("ext.install", json!({ "pikg": { "obj_id": bad2["obj_id"] } })).await;
+        let bad2 = srv.nfs.put("alice", "exports", "bad2.pikg", pikg_v(&changed, "3.0.0", false)).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": bad2["obj_id"] } })).await;
         assert_eq!(r["error"]["code"], "LIBRARY_PACKAGE_INVALID", "{r}");
         assert!(r["error"]["detail"].as_str().unwrap().contains("digest"), "{r}");
-        // installer mode is the App Installer's
-        let r = srv.rpc("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] }, "mode": "installer", "owner": "bob" })).await;
+        // installer mode is the App Installer's: it installs into bob's library with what it recorded
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] }, "mode": "installer", "owner": "bob" })).await;
         assert_eq!(r["error"]["code"], "PERMISSION_DENIED", "{r}");
+        let r = srv.call_as("tok-cp", "ext.install", json!({ "pikg": { "obj_id": good["obj_id"] }, "mode": "installer", "owner": "bob", "approved_by": "alice", "source": { "kind": "message", "referrer": "did:bns:carol" } })).await;
+        let r = &r["result"];
+        assert_eq!((r["action"].as_str(), r["record"]["approved_by"].as_str(), r["record"]["source"]["kind"].as_str(), r["record"]["source"]["referrer"].as_str()),
+                   (Some("installed"), Some("alice"), Some("message"), Some("did:bns:carol")), "{r}");
+        let entry = srv.call_as("tok-cp", "ext.library_entry", json!({ "pkg_id": "kpi-pack.alice.bns.did", "owner": "bob" })).await;
+        assert_eq!(entry["result"]["installed"]["version"], "2.0.0", "{entry}");
+        let entry = srv.rpc("ext.library_entry", json!({ "pkg_id": "kpi-pack.alice.bns.did", "owner": "bob" })).await;
+        assert_eq!(entry["error"]["code"], "PERMISSION_DENIED", "{entry}");
     })
 }
 
@@ -371,7 +409,7 @@ fn composite_controls_with_dependencies() {
         assert_eq!(idents.len(), 2, "{ex}");
         let board_entry = ex["manifest"]["controls"].as_array().unwrap().iter().find(|c| c["kind"] == "composite").unwrap();
         assert_eq!(board_entry["deps"], json!(["did:bns:alice#card"]));
-        assert_eq!(ex["manifest"]["manifest_version"], 5);
+        assert_eq!(ex["manifest"]["manifest_version"], 6);
         let only = srv.rpc("ext.export", json!({ "entity_ids": [board_id] })).await;
         assert_eq!(only["manifest"]["controls"].as_array().unwrap().len(), 2, "the closure follows def_dep");
         let pull = srv.rpc("ext.export", json!({ "entity_ids": [board_id], "purpose": "pull" })).await;
@@ -406,7 +444,7 @@ fn composite_controls_with_dependencies() {
         assert!(p1["app_doc_object_id"].as_str().unwrap().starts_with("appdoc:"), "{p1}");
         let p2 = srv.rpc("ext.pack", json!({ "entity_ids": [board_id, card_id], "package": { "name": "boards", "version": "2.0.0", "title": "Boards" } })).await;
         assert_eq!(p1["digest"], p2["digest"], "deterministic");
-        let r = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": p2["bucket_id"], "key": p2["key"] }, "mode": "dev" })).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "bucket_id": p2["bucket_id"], "key": p2["key"] }, "mode": "dev" })).await;
         assert_eq!((r["action"].as_str(), r["pkg_id"].as_str(), r["version"].as_str()), (Some("installed"), Some("boards.alice.bns.did"), Some("2.0.0")), "{r}");
         assert_eq!(r["controls"].as_array().unwrap().len(), 2);
         let bad = srv.rpc("ext.pack", json!({ "entity_ids": [card_id], "package": { "name": "Bad Name" } })).await;
@@ -420,7 +458,7 @@ fn composite_controls_with_dependencies() {
         let m = manifest.to_string().into_bytes();
         refs.push(("aiws-manifest.json", m));
         let open = srv.nfs.put("alice", "exports", "open.pikg", pikg(&refs, false)).await;
-        let r = srv.rpc("ext.install", json!({ "pikg": { "obj_id": open["obj_id"] } })).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": open["obj_id"] } })).await;
         assert_eq!(r["error"]["code"], "LIBRARY_PACKAGE_INVALID", "{r}");
         assert!(r["error"]["detail"].as_str().unwrap().contains("does not carry"), "{r}");
     })
@@ -563,7 +601,7 @@ fn upgrades_from_the_library() {
         c2["bindings"] = json!({ "orders": { "accepts": ["buckyos.table-source"] } });
         let base = json!({ "def_rev": b["def_rev"], "dir_rev": b["dir_rev"] });
         assert_eq!(srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi2", &kpi_files(&c2, "Orders")).await, "expect": base })).await["action"], "rebuilt");
-        assert_eq!(srv.rpc("ext.install", install("2.0.0")).await["action"], "replaced");
+        assert_eq!(srv.rpc("ext.install", install("2.0.0")).await["action"], "upgraded");
         srv.ws = _ws2.clone();
         let r = srv.rpc("ext.upgrade", json!({ "items": item })).await;
         assert_eq!(r["error"]["code"], "BUILD_FAILED", "{r}");
@@ -588,7 +626,7 @@ fn upgrades_from_the_library() {
         assert_eq!(srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi-local", &local).await, "expect": lbase })).await["action"], "rebuilt");
         srv.ws = ws1.clone();
         srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi3", &kpi_files(&c2, "Orders 3")).await, "force": true })).await;
-        assert_eq!(srv.rpc("ext.install", install("3.0.0")).await["action"], "replaced");
+        assert_eq!(srv.rpc("ext.install", install("3.0.0")).await["action"], "upgraded");
         srv.ws = _ws2.clone();
         let r = srv.rpc("ext.upgrade", json!({ "items": item })).await;
         assert_eq!((r["error"]["code"].as_str(), r["error"]["sub_code"].as_str()), (Some("INVALID_OPERATION"), Some("EXT_LOCAL_CHANGES")), "{r}");
@@ -650,10 +688,12 @@ fn workspace_templates_from_snapshot_to_new_workspaces() {
         assert_eq!(count(&srv.rpc("ws.list", json!({})).await), before, "installing creates no Workspace");
         let lib = srv.rpc("ext.list_library", json!({})).await;
         let pkg = lib["packages"].as_array().unwrap().iter().find(|p| p["pkg_id"] == "team-kit").unwrap().clone();
-        assert_eq!((pkg["templates"][0]["id"].as_str(), pkg["controls"][0]["ident"].as_str(), pkg["manifest_version"].as_i64()), (Some("team-board"), Some("did:bns:alice#kpi"), Some(5)), "{pkg}");
+        assert_eq!((pkg["templates"][0]["id"].as_str(), pkg["controls"][0]["ident"].as_str(), pkg["manifest_version"].as_i64()), (Some("team-board"), Some("did:bns:alice#kpi"), Some(6)), "{pkg}");
 
         // two creations, two independent Workspaces; parameters replaced, the reset table empty, the instance bound
         let a = srv.rpc("ext.create_from_template", json!({ "pkg_id": "team-kit", "template_id": "team-board", "params": { "team_name": "Red" } })).await;
+        let info = srv.rpc("ws.get_info", json!({ "workspace_id": a["workspace_id"] })).await;
+        assert_eq!(info["from_template"], json!({ "pkg_id": "team-kit", "template_id": "team-board", "version": "1.0.0" }), "M18: {info}");
         let b = srv.rpc("ext.create_from_template", json!({ "pkg_id": "team-kit", "template_id": "team-board", "title": "Blue team" })).await;
         let (wa, wb) = (a["workspace_id"].as_str().unwrap_or_else(|| panic!("{a}")).to_string(), b["workspace_id"].as_str().unwrap_or_else(|| panic!("{b}")).to_string());
         assert_ne!(wa, wb, "{a} {b}");
@@ -675,7 +715,7 @@ fn workspace_templates_from_snapshot_to_new_workspaces() {
         srv.ws = ws1.clone();
         let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "team-kit-pikg", "version": "1.0.0" } })).await;
         assert!(packed["key"].as_str().is_some(), "{packed}");
-        let r = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         assert_eq!(r["templates"], json!(["team-board"]), "{r}");
     })
 }
@@ -688,13 +728,15 @@ fn workspace_templates_from_snapshot_to_new_workspaces() {
 #[test]
 fn templates_added_into_existing_workspaces() {
     run_test(|| async move {
-        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" } });
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-cli": cli_identity() });
         let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
         let ws1 = workspace(&mut srv, "Team Tasks").await;
         let def = team_board_source(&srv).await;
         let meta = json!({ "kind": "reading", "mode": "issue", "roles": { "kpi-1": "lead", "notes-1": "item" } });
         let spec = json!({ "id": "team-board", "title": "Team board", "params": { "team_name": { "type": "string", "title": "Team", "default": "Team" } },
-                           "reset": { "tables": ["tasks"] }, "meta": meta });
+                           "reset": { "tables": ["tasks"] }, "meta": meta, "category": "canvas" });
+        let bad = srv.rpc_raw("ext.export_template", json!({ "surfaces": ["sf"], "template": { "id": "x", "title": "X", "category": "board" } })).await;
+        assert_eq!(bad["result"]["error"]["code"], "INVALID_OPERATION", "{bad}");
         for bad in [json!("issue"), json!({ "pad": "x".repeat(4096) })] {
             let mut t = spec.clone();
             t["meta"] = bad;
@@ -703,11 +745,14 @@ fn templates_added_into_existing_workspaces() {
         }
         // through a package: the library checks the item and lists `meta` as it is
         let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "team-kit", "version": "1.0.0" } })).await;
-        let inst = srv.rpc("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        let inst = srv.cli("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         let pkg_id = inst["pkg_id"].as_str().unwrap_or_else(|| panic!("{inst}")).to_string();
         let lib = srv.rpc("ext.list_library", json!({})).await;
         let pkg = lib["packages"].as_array().unwrap().iter().find(|p| p["pkg_id"] == json!(pkg_id)).unwrap().clone();
-        assert_eq!(pkg["templates"][0]["meta"], meta, "{pkg}");
+        assert_eq!((pkg["templates"][0]["meta"].clone(), pkg["templates"][0]["category"].as_str()), (meta.clone(), Some("canvas")), "{pkg}");
+        // a canvas template makes no Workspace (N2)
+        let r = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg_id, "template_id": "team-board" })).await;
+        assert_eq!(r["error"]["code"], "INVALID_OPERATION", "{r}");
 
         // a Workspace without the control; the canvas goes into /surfaces/topic/2026-11
         let ws2 = workspace(&mut srv, "Paper").await;
@@ -749,6 +794,8 @@ fn templates_added_into_existing_workspaces() {
         let head = srv.rpc("ws.get_info", json!({})).await["head_seq"].clone();
         let again = add(&ws2, "month", seed, json!({ "params": { "team_name": "Blue" } })).await["result"].clone();
         assert_eq!((again["created"].as_bool(), again["ids"].clone(), again["head_seq"].clone()), (Some(false), a["ids"].clone(), head.clone()), "{again}");
+        // what the canvas was made from is recorded (M18), and its declarative control needed no vouching
+        assert_eq!((a["version"].as_str(), again["version"].as_str(), a["trusted_html"].as_bool()), (Some("1.0.0"), Some("1.0.0"), Some(true)), "{a}");
         assert_eq!(srv.rpc("ws.get_info", json!({})).await["head_seq"], head);
 
         // another seed (the folder by its path): another canvas, the definition now held here used, names moved aside
@@ -798,7 +845,7 @@ fn templates_added_into_existing_workspaces() {
             { "op": "entity.create", "entity_id": "pic", "type_id": "buckyos.asset-ref", "parent_id": "s2-content", "order_key": "b", "payload": { "object_id": pic, "media_type": "image/png", "size": 1 } },
             { "op": "entity.create", "entity_id": "s1-i1", "type_id": "buckyos.cell", "parent_id": "s2", "order_key": "b", "payload": { "view": { "type": "asset" }, "source_ref": { "entity_id": "pic" } } },
         ])).await;
-        let paper = json!({ "id": "daily", "title": "Daily", "params": { "topic": { "type": "string" } } });
+        let paper = json!({ "id": "daily", "title": "Daily", "params": { "topic": { "type": "string" } }, "category": "paper" });
         let r = srv.rpc("ext.install", json!({ "from": { "workspace_id": ws1, "templates": [{ "surfaces": ["s3", "s2"], "template": paper }] }, "package": { "name": "paper-kit" } })).await;
         let p = srv.rpc("ext.add_from_template", json!({ "workspace_id": ws2, "pkg_id": r["pkg_id"], "template_id": "daily", "parent_id": "topic", "id_seed": "p1", "params": { "topic": "Mars" } })).await;
         let id = |old: &str| aiworkspace_core::plan::clone_id("p1", old);
@@ -822,7 +869,7 @@ fn templates_added_into_existing_workspaces() {
 #[test]
 fn an_agents_library_is_its_owners() {
     run_test(|| async move {
-        let tokens = json!({ "tok-alice": { "principal": "alice" },
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-cli": cli_identity(),
                              "tok-paper": { "principal": "did:agent:paper", "class": "agent", "owner": "alice" },
                              "tok-reader": { "principal": "did:agent:reader", "class": "agent", "owner": "alice", "agent_read_only": true } });
         let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
@@ -832,13 +879,15 @@ fn an_agents_library_is_its_owners() {
         let ok = |r: Value| { assert!(r.get("error").is_none() && r["result"]["error"].is_null(), "{r}"); r["result"].clone() };
         let listed = |r: &Value| -> Vec<String> { r["packages"].as_array().unwrap_or_else(|| panic!("{r}")).iter().map(|p| p["pkg_id"].as_str().unwrap().to_string()).collect() };
 
-        // a package bound in alice's exports bucket — where an Agent's session uploads (`aiws library install`): the
-        // Agent installs it into alice's library
+        // a package bound in alice's exports bucket: an Agent never installs a package file (XW6); alice's
+        // administrator command line puts it into her library, which the Agent uses
         let packed = srv.rpc("ext.pack", json!({ "entity_ids": [def], "templates": [{ "surfaces": ["sf"], "template": spec }], "package": { "name": "paper", "version": "1.0.0" } })).await;
         assert_eq!(packed["bucket_id"], "user/aiworkspace/alice/exports", "{packed}");
         let refused = srv.call_as("tok-reader", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "a read-only Agent installs nothing: {refused}");
-        let inst = ok(srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await);
+        let refused = srv.call_as("tok-paper", "ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
+        assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "an Agent installs no package file: {refused}");
+        let inst = srv.cli("ext.install", json!({ "pikg": { "bucket_id": packed["bucket_id"], "key": packed["key"] } })).await;
         let paper = inst["pkg_id"].as_str().unwrap_or_else(|| panic!("{inst}")).to_string();
         let mine = srv.rpc("ext.list_library", json!({})).await;
         assert_eq!((listed(&mine), mine["owner"].as_str()), (vec![paper.clone()], Some("alice")), "{mine}");
@@ -846,7 +895,8 @@ fn an_agents_library_is_its_owners() {
         assert!(created["workspace_id"].as_str().is_some(), "{created}");
 
         // what alice installs, the Agent lists and adds from
-        srv.rpc("ext.install", json!({ "from": { "workspace_id": ws, "templates": [{ "surfaces": ["sf"], "template": spec }] }, "package": { "name": "alice-kit" } })).await;
+        let canvas = json!({ "id": "team-board", "title": "Team board", "category": "canvas" });
+        srv.rpc("ext.install", json!({ "from": { "workspace_id": ws, "templates": [{ "surfaces": ["sf"], "template": canvas }] }, "package": { "name": "alice-kit" } })).await;
         let theirs = ok(srv.call_as("tok-paper", "ext.list_library", json!({})).await);
         assert_eq!((listed(&theirs), theirs["owner"].as_str()), (vec!["alice-kit".to_string(), paper.clone()], Some("alice")), "{theirs}");
         let added = ok(srv.call_as("tok-paper", "ext.add_from_template", json!({ "pkg_id": "alice-kit", "template_id": "team-board", "parent_id": "surfaces", "id_seed": "agent" })).await);
@@ -856,7 +906,7 @@ fn an_agents_library_is_its_owners() {
         assert_eq!(listed(&ok(srv.call_as("tok-reader", "ext.list_library", json!({})).await)), vec!["alice-kit".to_string(), paper.clone()]);
         let refused = srv.call_as("tok-reader", "ext.uninstall", json!({ "pkg_id": "alice-kit" })).await;
         assert_eq!(refused["result"]["error"]["code"], "PERMISSION_DENIED", "{refused}");
-        // the Agent removes what it installed: gone for alice too
+        // the Agent removes a package of the library: gone for alice too
         ok(srv.call_as("tok-paper", "ext.uninstall", json!({ "pkg_id": paper })).await);
         assert_eq!(listed(&srv.rpc("ext.list_library", json!({})).await), vec!["alice-kit".to_string()]);
     })
@@ -977,4 +1027,130 @@ fn control_examples_and_manifests() {
         let r = try_build(&c, &comp).await;
         assert!(diag_text(&r).contains("go is not a declared action"), "{r}");
     });
+}
+
+/// The manifest `ext.export` (package) answers for one control built from `files`, with those files under its `dir`.
+async fn exported(srv: &Srv, id: &str, files: &[(&'static str, String)]) -> (Value, Vec<(String, Vec<u8>)>) {
+    let r = srv.rpc("ext.export", json!({ "entity_ids": [id], "purpose": "package" })).await;
+    let dir = r["manifest"]["controls"][0]["dir"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    (r["manifest"].clone(), files.iter().map(|(n, t)| (format!("{dir}{n}"), t.as_bytes().to_vec())).collect())
+}
+
+fn bundle(manifest: &Value, files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = files.iter().filter(|(p, _)| p != "aiws-manifest.json").cloned().collect();
+    out.push(("aiws-manifest.json".into(), manifest.to_string().into_bytes()));
+    out
+}
+
+/// A package carries its own migrations (M13): an upgrade without one applies the step from the version the
+/// Workspace holds.
+#[test]
+fn an_upgrade_takes_the_packages_migration() {
+    run_test(|| async move {
+        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let ws1 = workspace(&mut srv, "Dev").await;
+        let c = component("kpi", json!({}));
+        let b = srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi", &kpi_files(&c, "Total")).await })).await;
+        let dev_def = b["def_entity_id"].as_str().unwrap().to_string();
+        let (m1, f1) = exported(&srv, &dev_def, &kpi_files(&c, "Total")).await;
+        let v1 = srv.nfs.put("alice", "exports", "v1.pikg", pikg_v(&bundle(&m1, &f1).iter().map(|(p, b)| (p.as_str(), b.clone())).collect::<Vec<_>>(), "1.0.0", false)).await;
+        assert_eq!(srv.cli("ext.install", json!({ "pikg": { "obj_id": v1["obj_id"] } })).await["action"], "installed");
+
+        let _ws2 = workspace(&mut srv, "Use").await;
+        let im = srv.rpc("ext.import", json!({ "items": [{ "pkg_id": "kpi-pack.alice.bns.did", "ident": "did:bns:alice#kpi" }] })).await;
+        let def = im["controls"][0]["def_entity_id"].as_str().unwrap_or_else(|| panic!("{im}")).to_string();
+        srv.commit(surface_ops()).await;
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "sales", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "s", "payload": { "fields": [{ "field_id": "amount", "name": "amount", "type": "number" }] } },
+            { "op": "entity.create", "entity_id": "cell-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "a", "placement": { "x": 0, "y": 0, "w": 240, "h": 120 },
+              "payload": { "view": { "type": "declarative" }, "def_ref": { "entity_id": def }, "config": { "label": "Mine" }, "bindings": { "sales": { "entity_id": "sales" } } } },
+        ])).await;
+
+        // 2.0.0 renames the binding and says so in its manifest
+        srv.ws = ws1.clone();
+        let mut c2 = component("kpi", json!({}));
+        c2["bindings"] = json!({ "orders": { "accepts": ["buckyos.table-source"] } });
+        let base = json!({ "def_rev": b["def_rev"], "dir_rev": b["dir_rev"] });
+        assert_eq!(srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi2", &kpi_files(&c2, "Orders")).await, "expect": base })).await["action"], "rebuilt");
+        let (mut m2, f2) = exported(&srv, &dev_def, &kpi_files(&c2, "Orders")).await;
+        let (from, to) = (m1["controls"][0]["version"].clone(), m2["controls"][0]["version"].clone());
+        assert_ne!(from, to);
+        m2["manifest_version"] = json!(6);
+        m2["controls"][0]["migrations"] = json!([{ "from": from, "to": to, "bindings": { "rename": { "sales": "orders" } } }]);
+        let refs = bundle(&m2, &f2);
+        let v2 = srv.nfs.put("alice", "exports", "v2.pikg", pikg_v(&refs.iter().map(|(p, b)| (p.as_str(), b.clone())).collect::<Vec<_>>(), "2.0.0", false)).await;
+        assert_eq!(srv.cli("ext.install", json!({ "pikg": { "obj_id": v2["obj_id"] } })).await["action"], "upgraded");
+        let lib = srv.rpc("ext.list_library", json!({})).await;
+        assert_eq!(lib["packages"][0]["controls"][0]["migrations"][0]["from"], from, "{lib}");
+
+        srv.ws = _ws2.clone();
+        let up = srv.rpc("ext.upgrade", json!({ "items": [{ "def_entity_id": def }] })).await;
+        assert_eq!(up["controls"][0]["action"], "upgraded", "{up}");
+        let cell = srv.rpc("doc.read", json!({ "entity_id": "cell-1" })).await["content"]["payload"].clone();
+        assert_eq!((cell["config"]["label"].as_str(), cell["bindings"]["orders"]["entity_id"].as_str()), (Some("Mine"), Some("sales")), "{cell}");
+
+        // a migration that does not end at the control's version is refused with the package
+        let mut m3 = m2.clone();
+        m3["controls"][0]["migrations"][0]["to"] = json!(99);
+        let refs = bundle(&m3, &f2);
+        let bad = srv.nfs.put("alice", "exports", "v3.pikg", pikg_v(&refs.iter().map(|(p, b)| (p.as_str(), b.clone())).collect::<Vec<_>>(), "3.0.0", false)).await;
+        assert_eq!(srv.cli("ext.install", json!({ "pikg": { "obj_id": bad["obj_id"] } })).await["error"]["code"], "LIBRARY_PACKAGE_INVALID");
+    })
+}
+
+/// The product's packages (M14): every user's library has them, at security level `system`; one a user removed stays
+/// removed; a lower version of it is refused while it is there (rule 4).
+#[test]
+fn preinstalled_packages_seed_every_library() {
+    run_test(|| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let c = component("gauge", json!({}));
+        let mut files: Vec<(String, Vec<u8>)> = kpi_files(&c, "Gauge").into_iter().map(|(n, t)| (format!("controls/gauge/{n}"), t.into_bytes())).collect();
+        let digest = aiworkspace_store::ext::content_digest(files.iter().map(|(p, b)| (p.strip_prefix("controls/gauge/").unwrap(), b.as_slice())));
+        let manifest = json!({ "manifest_version": 6, "purpose": "aiws", "host_api": { "declarative": 1 }, "workspace_templates": [],
+                               "controls": [{ "ident": "did:bns:alice#gauge", "name": "gauge", "kind": "declarative", "version": 1, "digest": digest, "dir": "controls/gauge/" }] });
+        files.push(("aiws-manifest.json".into(), manifest.to_string().into_bytes()));
+        let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+        std::fs::write(dir.path().join("kpi-pack-2.0.0.pikg"), pikg_v(&refs, "2.0.0", false)).unwrap();
+        std::fs::write(dir.path().join("kpi-pack-1.5.0.pikg"), pikg_v(&refs, "1.5.0", false)).unwrap();
+        std::fs::write(dir.path().join("broken.pikg"), b"not a package").unwrap();
+        let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-cli": cli_identity() });
+        let limits = aiworkspace_server::Limits { preinstalled_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        let srv = Srv::start_with_limits(tempfile::tempdir().unwrap(), model(), tokens, limits).await;
+        for token in ["tok-alice", "tok-bob"] {
+            let lib = srv.call_as(token, "ext.list_library", json!({})).await["result"].clone();
+            let pkg = &lib["packages"][0];
+            assert_eq!((pkg["pkg_id"].as_str(), pkg["version"].as_str(), pkg["origin"].as_str(), pkg["security_level"].as_str(), pkg["source"]["kind"].as_str()),
+                       (Some("kpi-pack.alice.bns.did"), Some("2.0.0"), Some("system"), Some("system"), Some("system")), "{token}: {lib}");
+        }
+        let older = srv.nfs.put("alice", "exports", "old.pikg", pikg_v(&refs, "1.0.0", false)).await;
+        let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": older["obj_id"] } })).await;
+        assert_eq!(r["error"]["data"]["version_rejection"]["code"], "downgrade", "{r}");
+        srv.rpc("ext.uninstall", json!({ "pkg_id": "kpi-pack.alice.bns.did" })).await;
+        assert_eq!(srv.rpc("ext.list_library", json!({})).await["packages"], json!([]));
+    })
+}
+
+/// The shared PIKG vectors (test/app_installer_test/pikg_samples/vectors) of type `aiws` install through the system
+/// reader: a `tar.gz` payload and a `dir` one (P6: its objects and chunks go into the named store, then the bundle is
+/// checked as any other); a rejected one is refused.
+#[test]
+fn the_shared_aiws_vectors_install() {
+    run_test(|| async move {
+        let srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../test/app_installer_test/pikg_samples/vectors");
+        // (`aiws-templates.pikg` is a valid container whose template snapshot names no real content root: the library
+        // refuses its bundle, as it should. A chunk the store holds already is skipped, not read from the package: the
+        // bad-chunk vector goes first)
+        for (file, accept) in [("reject-dir-chunk-hash.pikg", false), ("reject-dir-missing-chunk.pikg", false), ("aiws-controls.pikg", true), ("aiws-dir.pikg", true), ("aiws-templates.pikg", false)] {
+            let bytes = std::fs::read(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let put = srv.nfs.put("alice", "exports", file, bytes).await;
+            let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": put["obj_id"] } })).await;
+            if accept {
+                assert!(matches!(r["action"].as_str(), Some("installed" | "upgraded" | "satisfied")), "{file}: {r}");
+            } else {
+                assert_eq!(r["error"]["code"], "LIBRARY_PACKAGE_INVALID", "{file}: {r}");
+            }
+        }
+    })
 }

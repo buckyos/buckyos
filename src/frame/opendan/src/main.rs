@@ -39,6 +39,9 @@ opendan — Agent Loader
           [--owner-did <did>] [--records <dir>] [--who <principal>] [--agent-bin <package dir>] [--port <n>]
           [--web <dir>] [--poll-ms <n>]
           --records: settings.json / profile.json / info.json of the agent (default: defaults, in memory)
+  opendan check-package <agent package dir>      the Loader's checks of agent.toml and behaviors, as JSON
+  opendan rootfs-plan --agent-root <dir> --package <dir> [--skills-package <dir>]
+          what a sync from these packages would do to the AgentRoot, as JSON
 
 environment: BUCKYOS_APP_ID, BUCKYOS_SERVICE_PORT | OPENDAN_SERVICE_PORT, BUCKYOS_PKG_DIR | BUCKYOS_PKG_SOURCE_DIR,
              app_instance_config (the version of the agent package)
@@ -550,6 +553,13 @@ fn main() {
     }
     if args.first().and_then(|a| a.to_str()) == Some("install-agent-tools") {
         install_agent_tools(args.get(1).cloned());
+    }
+    if let Some(command @ ("check-package" | "rootfs-plan")) = args.first().and_then(|a| a.to_str()) {
+        let rest: Vec<String> = args[1..].iter().map(|a| a.to_string_lossy().to_string()).collect();
+        std::process::exit(match command {
+            "check-package" => opendan::loader::check_package_main(&rest),
+            _ => opendan::rootfs::plan_main(&rest),
+        });
     }
     if args.first().and_then(|a| a.to_str()) == Some("ext-tools") {
         let rest: Vec<String> = args[1..].iter().map(|a| a.to_string_lossy().to_string()).collect();

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { pickZone, selectDialog } from '../fixtures/selectDialog'
 
 const storageKey = 'buckyos.app-service.v4:prototype-zone:alice:admin'
 const isPhone = (page: Page) => (page.viewportSize()?.width ?? 1280) <= 767
@@ -305,38 +306,26 @@ test('file validation, import failure, cancel and reference expiration are disti
   await expect(page.getByTestId('app-service-source-error')).toContainText(
     'could not be imported',
   )
-  await page
-    .getByRole('button', { name: 'Choose from Personal Server' })
-    .click()
-  await page
-    .getByRole('dialog', { name: 'Choose from Personal Server' })
-    .getByRole('button', { name: 'Cancel', exact: true })
-    .click()
-  await expect(page.getByTestId('app-service-source-error')).toContainText(
-    'preparation was canceled',
-  )
   await importPackage(page, 'expired-reference')
   await expect(page.getByTestId('app-installer-blocking-reason')).toContainText(
     'REFERENCE_EXPIRED',
   )
 })
 
-test('Personal Server uses internal references and closing preparation releases them', async ({
+test('a package in the Zone is chosen with the system picker; closing preparation releases it', async ({
   page,
 }) => {
   await openSource(page)
-  await page
-    .getByRole('button', { name: 'Choose from Personal Server' })
-    .click()
-  const picker = page.getByRole('dialog', {
-    name: 'Choose from Personal Server',
-  })
-  await picker.getByRole('button', { name: /paperless-2.9.0/ }).click()
-  await picker.getByRole('button', { name: 'Choose package' }).click()
-  await expect(page.getByTestId('app-service-source-result')).toContainText(
-    'Personal Server package',
-  )
-  await page.getByTestId('app-service-source-next').click()
+  await page.evaluate((envelope) => window.__mockZoneFiles!.put('/home/Downloads/paperless-2.9.0.pikg', btoa(envelope)), JSON.stringify({
+    format: 'buckyos-pikg-mock-v1',
+    app: 'paperless',
+    content_available: true,
+  }))
+  await page.getByTestId('app-service-pick-package').click()
+  // The picker is a dialog of the window, not one squeezed into the installer before it has a package.
+  await expect(selectDialog(page)).toBeVisible()
+  expect((await selectDialog(page).boundingBox())!.height).toBeGreaterThan(300)
+  await pickZone(selectDialog(page), '/home/Downloads/paperless-2.9.0.pikg')
   await expect(
     page.getByTestId('app-installer-install-readiness'),
   ).toBeVisible()
@@ -344,6 +333,7 @@ test('Personal Server uses internal references and closing preparation releases 
     'staging_handle',
   )
   expect(page.url()).not.toMatch(/draft-|source-|pikg-stage-/)
+  expect(Object.keys((await state(page)).drafts)).toHaveLength(1)
   await page
     .getByTestId('app-installer-dialog')
     .getByRole('button', { name: 'Close', exact: true })
@@ -542,51 +532,4 @@ test.describe('mobile App Service', () => {
       fullPage: true,
     })
   })
-})
-
-test('real PIKG inspection waits for ready, uses object references and never opens mock install', async ({ page }) => {
-  await page.route('**/src/app/app-service/pages/InstallWizard.tsx*', async route => {
-    const response = await route.fetch()
-    const body = (await response.text()).replace(/import\s*\{\s*isMockRuntime\s*\}\s*from\s*[^;]+;/, 'const isMockRuntime = () => false;')
-    await route.fulfill({ response, body })
-  })
-  await page.route('**/src/app/app-service/realPikg.ts*', async route => {
-    const response = await route.fetch()
-    const body = (await response.text())
-      .replace(/import\s*\{\s*buckyos,\s*ndm\s*\}\s*from\s*[^;]+;/, 'const { buckyos, ndm } = globalThis.pikgBridgeTest;')
-      .replace(/import\s*\{\s*callRpc\s*\}\s*from\s*[^;]+;/, 'const { callRpc } = globalThis.pikgBridgeTest;')
-    await route.fulfill({ response, body })
-  })
-  await page.addInitScript(() => {
-    const state = window as unknown as { pikgBridgeTest: unknown; pikgCalls: Array<{ method: string; params?: unknown }>; finishPikgUpload: () => void }
-    state.pikgCalls = []
-    state.pikgBridgeTest = {
-      buckyos: { getZoneServiceURL: () => '/kapi/control-panel', getAccountInfo: async () => ({ session_token: 'user-session' }) },
-      ndm: {
-        importFiles: async (files: File[]) => { state.pikgCalls.push({ method: 'import', params: files.map(file => file.name) }); return { sessionId: 's1', selection: { objectId: 'cyfile:uploaded' } } },
-        ensureUploaded: async () => { state.pikgCalls.push({ method: 'ready' }); await new Promise<void>(resolve => { state.finishPikgUpload = resolve }) },
-        releaseImportSession: () => state.pikgCalls.push({ method: 'release-session' }),
-      },
-      callRpc: async (method: string, params: unknown) => {
-        state.pikgCalls.push({ method, params })
-        if (method === 'apps.staging.finalize') return { data: { handle: 'staging:mine', pikg_digest: 'a'.repeat(64), size: 4, expires_at: Date.now() + 1000 }, error: null }
-        if (method === 'apps.inspect') return { data: { plan: { app: { show_name: 'Validated package', version: '1.0', did: 'did:web:package', object_id: 'appdoc:actual' }, plan_fingerprint: 'plan:actual' }, status: { readiness: { content: 'READY' }, warnings: [] } }, error: null }
-        return { data: { ok: true }, error: null }
-      },
-    }
-  })
-  await openSource(page)
-  await page.getByTestId('app-service-pikg-upload').setInputFiles({ name: 'real.pikg', mimeType: 'application/octet-stream', buffer: Buffer.from('PIKG') })
-  await expect.poll(() => page.evaluate(() => (window as any).pikgCalls.map((entry: any) => entry.method))).toEqual(['import', 'ready'])
-  await expect(page.getByTestId('app-service-source-next')).toBeDisabled()
-  await page.evaluate(() => (window as any).finishPikgUpload())
-  await expect(page.getByTestId('app-service-real-inspection')).toContainText('Validated package')
-  await expect(page.getByTestId('app-service-real-inspection')).toContainText('Use the BuckyOS CLI to install this package.')
-  await expect(page.getByTestId('app-service-source-next')).toBeDisabled()
-  const calls = await page.evaluate(() => (window as any).pikgCalls)
-  expect(calls.find((entry: any) => entry.method === 'apps.staging.finalize').params).toEqual({ source_obj_id: 'cyfile:uploaded', size: 4, purpose: 'inspect' })
-  expect(calls.some((entry: any) => entry.method.includes('submit'))).toBe(false)
-  await expect(page.getByLabel('Enter a link or application identifier')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Back to applications', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => (window as any).pikgCalls.some((entry: any) => entry.method === 'apps.staging.release' && entry.params.staging_handle === 'staging:mine'))).toBe(true)
 })

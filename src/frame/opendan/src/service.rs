@@ -210,6 +210,36 @@ impl Access {
     }
 }
 
+impl Access {
+    /// Whether the caller `who` is a Zone administrator: installing a skill package is an administrator's (who is
+    /// also the Agent's owner). The account's settings in the Zone say so, as the Control Panel reads them; the Zone's
+    /// root is one. Outside a Zone there is nobody else.
+    pub(crate) async fn is_admin(&self, who: &str) -> Result<bool, OpenDanError> {
+        let Access::Zone { .. } = self else {
+            return Ok(true);
+        };
+        let Some(user) = user_of(who) else {
+            return Ok(false);
+        };
+        if user == "root" {
+            return Ok(true);
+        }
+        let unknown = |e: String| OpenDanError::Other(format!("cannot tell whether {user} is a Zone administrator: {e}"));
+        let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| unknown(e.to_string()))?;
+        let client = runtime.get_system_config_client().await.map_err(|e| unknown(e.to_string()))?;
+        let key = format!("users/{user}/settings");
+        client.invalidate_cache(&key).await;
+        let value = client.get(&key).await.map_err(|e| unknown(e.to_string()))?;
+        let settings: buckyos_api::UserSettings = serde_json::from_str(&value.value).map_err(|e| unknown(e.to_string()))?;
+        Ok(settings.is_active() && settings.user_type.is_privileged())
+    }
+}
+
+/// The Zone user of a caller as [`Access::caller`] names it (`did:bns:<user>`, `app:<app>@<user>`).
+pub(crate) fn user_of(who: &str) -> Option<&str> {
+    who.strip_prefix("did:bns:").or_else(|| who.strip_prefix("app:").and_then(|rest| rest.rsplit_once('@')).map(|(_, user)| user))
+}
+
 impl StateService {
     pub(crate) async fn caller(&self, token: Option<&str>, method: &str, ip_from: IpAddr) -> Result<String, RPCErrors> {
         self.access.caller(token, method, ip_from).await
@@ -495,8 +525,18 @@ impl StateService {
             "memory.forget" => self.home.memory_forget(self.agent.as_ref(), params, who).await,
             "deliveries.recent" => self.home.deliveries_recent(self.agent.as_ref(), params).await,
             "skills.status" => self.home.skills_status(self.agent.as_ref(), params).await,
-            "skills.install_plan" => self.home.skills_install_plan(self.agent.as_ref(), params).await,
-            "skills.install" => self.home.skills_install(self.agent.as_ref(), params, who).await,
+            "skills.install_plan" | "skills.install" => {
+                let admin = match crate::skill_packages::PikgRef::of(params)? {
+                    Some(_) => self.access.is_admin(who).await?,
+                    None => false,
+                };
+                let caller = crate::home::SkillCaller { who, user: user_of(who), admin };
+                if method == "skills.install" {
+                    self.home.skills_install(self.agent.as_ref(), params, &caller).await
+                } else {
+                    self.home.skills_install_plan(self.agent.as_ref(), params, &caller).await
+                }
+            }
             "skills.remove" => self.home.skills_remove(self.agent.as_ref(), params, who).await,
             "skills.import" => self.import_skills(who, params).await,
             "skills.state" | "skills.ui_get" | "skills.ui_set" | "skills.set_enabled" | "skills.drafts" | "skills.draft_file"
@@ -998,6 +1038,14 @@ mod permission_tests {
         assert!(authorize_agent_method(
             Some(AgentPermissionMode::ReadOnly), &caller, OWN_APP, "alice", "session.post"
         ).is_err());
+    }
+
+    #[test]
+    fn the_user_behind_a_caller_is_asked_whether_they_are_an_administrator() {
+        assert_eq!(user_of("did:bns:alice"), Some("alice"));
+        assert_eq!(user_of("app:desktop@alice"), Some("alice"));
+        assert_eq!(user_of("app:jarvis.example.zone@bob"), Some("bob"));
+        assert_eq!(user_of("service:aiworkspace"), None);
     }
 
     #[test]

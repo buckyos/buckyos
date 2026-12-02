@@ -82,6 +82,20 @@
 .aiws-ext-package > .aiws-inline-form { padding: 4px 0; }
 .aiws-ext-package code { font-family: var(--aiws-mono); font-size: 12px; color: var(--cp-muted); }
 
+/* where a library entry came from and how far it is trusted (PIKG rule 3, §3.13): a dot light and plain text */
+.aiws-ext-record { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--cp-muted); font-size: 12px; }
+.aiws-ext-record > span { overflow-wrap: anywhere; }
+.aiws-ext-level { display: inline-flex; align-items: center; gap: 6px; }
+.aiws-ext-level[data-tone='low'] .aiws-dot { background: var(--cp-success); }
+.aiws-ext-level[data-tone='medium'] .aiws-dot { background: var(--cp-warning); }
+.aiws-ext-level[data-tone='high'] .aiws-dot { background: var(--cp-danger); }
+.aiws-ext-templates { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.aiws-ext-templates > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.aiws-ext-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 0; }
+.aiws-ext-outdated { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 20px; }
+.aiws-ext-trust-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.aiws-ext-trust-row > .aiws-error { flex-basis: 100%; }
+
 @container aiws-ext (max-width: 620px) {
   .aiws-ext-head { padding: 12px 10px 10px 16px; }
   .aiws-ext-toolbar { padding: 0 16px 12px; }

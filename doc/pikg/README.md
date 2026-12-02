@@ -7,7 +7,8 @@
 | 领域 | 唯一维护文档 | 不在其他文档重复维护 |
 | --- | --- | --- |
 | CLI、开发态输入与快照 | [WebSDK PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) | 六个命令、app.json/pikg.json、dapp_dist、构建/清理 |
-| 包内容格式与 reader 层次 | [PIKG 格式](format.md) | ZIP/ZIP64、PACKAGE_META/content index、payload identity、验签限制 |
+| 包内容格式与 reader 层次 | [PIKG 格式](format.md) | 冻结声明与兼容规则、ZIP/ZIP64、entry、PACKAGE_META/content index、子包的 `tar.gz` 与 `dir` 两种形式、`APPDOC.jwt` 签名、`objects/` 附加对象、MIME |
+| 类型登记表 | [PIKG 类型登记表](types.md) | 两层登记表（领域与种类、落地形式）、包身份与版本、六条共同规则、各类型的大小上限、新增类型的门槛、安全等级 / 内容类别 / 风险等级、收录与付费的挂接位置、花园与画报这类标准及检测器、记录 / 卸载 / 上架下架 |
 | 普通 App 安装协议 | [App 安装协议](../App%20安装协议.md) | AppDID/AppDoc、Object ID、InstallPlan、提交/恢复与投影 |
 | App CLI 行为 | [WebSDK App 模块](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/app.md) | 来源、首装、本地/Catalog 升级、Repo candidate |
 | 跨组件职责与预装 | [App 生命周期](../app_service/BuckyOS%20App基础设施职责边界.md) | CLI/Repo/Installer/Scheduler/node-daemon/Agent 管理边界 |
@@ -15,8 +16,8 @@
 | 系统构建集成 | [Module type/format](../CI/module_build_type_and_format.md) | builder/formatter、PIKG rootfs 落位 |
 | SDK/Tool 分发 | [WebSDK distribution](https://github.com/buckyos/buckyos-websdk/blob/main/doc/distribution.md) | npm 与系统入口、runtime、产物完整性和更新归属 |
 | Agent skill 生命周期 | [OpenDAN 开发指南](../sdk/OpenDAN_Agent_Dev_Guide.md) | work / ui / plan / goal skill、owner 安装与草稿、Session 冻结 |
-| 扩展工具包（`app_type=ext_tools`） | [PIKG 格式 §5.1](format.md) | `ext-manifest.json`、按平台的子包键、payload 布局；期望状态与安装见 [扩展包 TODO](../../notepads/opendan-exttools-cross-platform-todo.md) |
-| AI Workspace 控件包（`app_type=aiws`） | [aiworkspace README “Extension controls”](../../src/frame/aiworkspace/README.md) | AIWS 清单、`component.json`、`ext.install` 本机库与引入；设计见 [扩展实现思路](../workspace/BuckyOS%20AI%20Workspace%20扩展实现思路.md) §6.9 |
+| 扩展工具包（`app_type=ext_tools`，系统扩展） | [PIKG 格式 §5.1](format.md) | `ext-manifest.json`、按平台的子包键、payload 布局；期望状态与安装见 [扩展包 TODO](../../notepads/opendan-exttools-cross-platform-todo.md) |
+| AI Workspace 控件与模板包（`app_type=aiws`） | [aiworkspace README “Extension controls”](../../src/frame/aiworkspace/README.md) | AIWS 清单、`component.json`、模板（含分类）、`ext.install` 本机库与引入；画报模板的标准见 [画报模板标准](../../src/frame/aiworkspace/schemas/paper-template.md)；设计见 [扩展实现思路](../workspace/BuckyOS%20AI%20Workspace%20扩展实现思路.md) §6.9 |
 
 “当前权威”表示该领域的文档维护位置，不能覆盖实现证据。若规范与代码冲突，应在该文档明确差异并修正，不能从历史方案补出一项尚未交付的能力。尤其 `info` 内容通过、Owner 签名、BNS 当前发布和实际运行成功是不同证据。
 
@@ -25,7 +26,7 @@
 - 开发普通 App：[快速入门](../sdk/app-dev-quickstart.md)，结合 [Installer 样例](../../test/app_installer_test/pikg_samples/README.md)。
 - 开发 Agent：[Agent 手册](../../src/apps/jarvis_agent/agent/cmd_skills/opendan_agent_dev/SKILL.md) 与 [Jarvis](../../src/apps/jarvis_agent/README.md)。
 - 独立 skill 包：[skill 开发快速上手](../sdk/skill-dev-quickstart.md) 与 [最小样例](../../test/skills_pikg_sample/README.md)。
-- AI Workspace 控件包：`buckyos pikg init --kind aiws-controls` 生成带一个 declarative 控件的骨架；从 Workspace 导出用 `buckyos aiws ext-export --pikg`，Agent 手册见 `aiworkspace_template_dev.md` “控件开发”。
+- AI Workspace 控件与模板包：`buckyos pikg init --kind aiws-controls [--composite]` 生成带一个 declarative（或 composite）控件的骨架；从 Workspace 导出用 `buckyos aiws ext-export --pikg`，Agent 手册见 `aiworkspace_template_dev.md` “控件开发”。
 - 扩展工具包：`buckyos pikg init --kind ext-tools` 生成本机平台的骨架，`pikg doctor --catalog <目录>` 校验；官方包样例 [ext-core](../../publish/exttool/ext-core)。
 - 运行安装测试：[Installer DV](../../test/app_installer_test/README.md)。带日期旧结果已移出当前步骤。
 - 系统与企业部署：[企业部署指南](../sdk/buckyos-deploy.md)。行业项目专用配置与操作说明留在所属业务仓库。
@@ -37,6 +38,7 @@
 - [历史摘要与原稿映射](history/README.md)：旧 Installer/预装/Tool 清单、权限配置目标稿、Skills Mgr 研究和旧 DV 结果。
 - `notepads/`：任务记录，可含已完成与未完成项，不是当前协议；不能因旧 checkbox 未勾选就判断实现状态。
 - `product/`、讨论稿及未交付设计：说明产品意图，不作为已存在命令/字段的依据。
+- 下一轮的定义稿：[数据源包](drafts/data-source-package.md)、[素材包](drafts/asset-package.md)。写的东西现在都不存在。
 - [Workspace 控件与模板包设计](<../workspace/BuckyOS AI Workspace 扩展实现思路.md>) §6.9：待实现的 Workspace 资源用途、控件包支持与模板超集结构预留；当前格式和安装能力仍以本页权威文档及源码为准。
 - 架构与 UI 的周边文档：各自负责相邻领域；PIKG 字段发生冲突时回到上表指定文档。
 
@@ -57,6 +59,7 @@
 - [doc/control_panel/Control_Panel_Service.md](../../doc/control_panel/Control_Panel_Service.md)
 - [doc/opendan/Agent元能力/基于Agent元能力的Agent Runtime设计.md](../../doc/opendan/Agent%E5%85%83%E8%83%BD%E5%8A%9B/%E5%9F%BA%E4%BA%8EAgent%E5%85%83%E8%83%BD%E5%8A%9B%E7%9A%84Agent%20Runtime%E8%AE%BE%E8%AE%A1.md)
 - [doc/pikg/format.md](../../doc/pikg/format.md)
+- [doc/pikg/types.md](../../doc/pikg/types.md)
 - [doc/sdk/OpenDAN_Agent_Dev_Guide.md](../../doc/sdk/OpenDAN_Agent_Dev_Guide.md)
 - [doc/sdk/app-dev-quickstart.md](../../doc/sdk/app-dev-quickstart.md)
 - [doc/sdk/app-package-config.md](../../doc/sdk/app-package-config.md)

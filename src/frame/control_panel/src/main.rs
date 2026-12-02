@@ -6,6 +6,7 @@ mod app_install_deployer;
 mod app_login;
 mod app_install_driver;
 mod app_install_engine;
+mod app_install_frontdoor;
 mod app_install_planner;
 mod app_install_resolver;
 mod app_install_runner;
@@ -13,6 +14,7 @@ mod app_installer;
 mod app_mutation;
 mod app_package_namespace;
 mod app_servcie_mgr;
+mod app_shelf;
 mod app_staging;
 mod ext_tools_mgr;
 mod main_agent;
@@ -47,6 +49,7 @@ mod user_group_mgr;
 mod user_mgr;
 mod user_preferences;
 mod zone_domain;
+mod zone_file;
 mod zone_mgr;
 
 use diagnostic_mgr::DiagnosticBundleEntry;
@@ -173,6 +176,7 @@ impl RpcAuthPrincipal {
                     | "user_group.list"
                     | "agent.check_name"
                     | "agent.list_templates"
+                    | "agent.template.update_plan"
                     | "agent.create.status"
                     | "agent.list"
                     | "agent.get"
@@ -196,6 +200,7 @@ impl RpcAuthPrincipal {
                     | "apps.list"
                     | "apps.details"
                     | "apps.status"
+                    | "apps.shelf.list"
                     | "apps.availability.get"
                     | "apps.availability.check"
                     | "apps.staging.status"
@@ -203,6 +208,7 @@ impl RpcAuthPrincipal {
                     | "apps.upgrade.check"
                     | "ext_tools.catalog"
                     | "ext_tools.status"
+                    | "ext_tools.skills"
                     | "ext_tools.plan"
                     | "zone.overview"
                     | "zone.devices.list"
@@ -522,6 +528,7 @@ impl ControlPanelServer {
         Self::start_metrics_sampler(metrics_snapshot.clone());
         let staging_store = Arc::new(app_staging::PikgStagingStore::new());
         let staging_gc = staging_store.clone();
+        app_servcie_mgr::spawn_app_doc_state_checker();
         tokio::spawn(async move {
             if let Err(error) = staging_gc.gc().await {
                 log::warn!("pikg staging startup GC failed: {error}");
@@ -1384,6 +1391,9 @@ impl ControlPanelServer {
 
             "agent.check_name" => Box::pin(self.handle_agent_check_name(req, principal)),
             "agent.list_templates" => Box::pin(self.handle_agent_list_templates(req, principal)),
+            "agent.template.delete" => Box::pin(self.handle_agent_template_delete(req, principal)),
+            "agent.template.update_plan" => Box::pin(self.handle_agent_template_update_plan(req, principal)),
+            "agent.template.update" => Box::pin(self.handle_agent_template_update(req, principal)),
             "agent.create" => Box::pin(self.handle_agent_create(req, principal)),
             "agent.create.status" => Box::pin(self.handle_agent_create_status(req, principal)),
             "agent.create.retry" => Box::pin(self.handle_agent_create_retry(req, principal)),
@@ -1444,6 +1454,7 @@ impl ControlPanelServer {
             "ext_tools.set_desired" => Box::pin(self.handle_ext_tools_set_desired(req, principal)),
             "ext_tools.download" => Box::pin(self.handle_ext_tools_download(req, principal)),
             "ext_tools.import" => Box::pin(self.handle_ext_tools_import(req, principal)),
+            "ext_tools.skills" => Box::pin(self.handle_ext_tools_skills(req, principal)),
             "apps.list" => Box::pin(self.handle_apps_list(req, principal)),
             "apps.details" => Box::pin(self.handle_app_detials(req, principal)),
             "apps.status" => Box::pin(self.handle_apps_status(req, principal)),
@@ -1471,6 +1482,11 @@ impl ControlPanelServer {
             "apps.stop" => Box::pin(self.handle_apps_stop(req, principal)),
             "apps.restart" => Box::pin(self.handle_apps_restart(req, principal)),
             "app.publish" => Box::pin(self.handle_app_publish(req, principal)),
+            "apps.shelf.publish" => Box::pin(self.handle_apps_shelf_publish(req, principal)),
+            "apps.shelf.list" => Box::pin(self.handle_apps_shelf_list(req, principal)),
+            "apps.shelf.unpublish" => Box::pin(self.handle_apps_shelf_unpublish(req, principal)),
+            "apps.rollback" => Box::pin(self.handle_apps_rollback(req, principal)),
+            "apps.reconfigure" => Box::pin(self.handle_apps_reconfigure(req, principal)),
 
             //ZoneMgr
             "zone.overview" => Box::pin(self.handle_zone_overview(req)),

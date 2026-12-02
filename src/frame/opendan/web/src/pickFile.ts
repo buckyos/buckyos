@@ -1,4 +1,4 @@
-import { AppFrameClient, embedderOrigin, originInZone } from 'buckyos/app-frame'
+import { AppFrameClient, embedderOrigin, originInZone, type AppInstallerParams, type AppInstallerResult } from 'buckyos/app-frame'
 import { SystemDialogError, type ContentSelector, type ZoneContent } from 'buckyos/content'
 import { NfspClient } from 'buckyos/nfsp'
 import { lang, setLanguage } from './i18n'
@@ -96,4 +96,15 @@ export async function pickFile(accept: ContentSelector[] = []): Promise<File | n
   const item = result.items[0]
   if (item.origin === 'local') return item.kind === 'file' ? item.file : null
   return readZoneFile(item)
+}
+
+/**
+ * The system installer dialog, which installs every package (`.pikg`): drawn by the shell over this window when it
+ * embeds the page, framed over the page otherwise. Null outside a Zone; rejects with a `SystemDialogError`
+ * (`unsupported`) when this Zone's system pages cannot be asked for it.
+ */
+export async function openInstaller(params: AppInstallerParams): Promise<AppInstallerResult | null> {
+  const client = await startAppFrame()
+  if (!client) return null
+  return client.openAppInstaller(params, { locale: lang, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' })
 }

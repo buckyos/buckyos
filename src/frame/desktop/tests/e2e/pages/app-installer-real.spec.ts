@@ -1,0 +1,391 @@
+import { expect, test, type Page } from '@playwright/test'
+
+/**
+ * The installer dialog over the real backend (PIKG freeze U1–U4, U10): the runtime is switched to real, the
+ * control_panel calls go to a fake front door kept by the test, the sudo password to a fake Verify Hub, and an
+ * Agent's `skills.*` to the same fake. A Desktop caller's launch (`useOpenPikgInstaller`) is put on the installer's
+ * own page through `window.__installerLaunch`.
+ */
+
+type Call = { method: string; params: Record<string, unknown>; sessionToken?: string | null }
+type Handler = (call: Call, calls: Call[]) => unknown
+
+const DID = 'did:bns:notes.example'
+const INSTANCE = 'notes.example.bns.did@alice'
+const ready = { document_syntax: 'READY', trust: 'READY', package_integrity: 'READY', content: 'READY', target: 'READY', config: 'READY', install: 'OFFLINE_READY' }
+
+function appDoc(appType = 'dapp') {
+  return {
+    did: DID, version: '1.2.0', app_type: appType, show_name: 'Notes', author: 'did:bns:claims-to-be-famous',
+    pkg_list: { amd64_docker_image: { pkg_id: 'notes#1.2.0', required: true } },
+    permissions: [
+      { scope_path: 'zone/public', required: true, actions: ['read'], exp: null },
+      { scope_path: 'msg-center/notify', required: false, actions: [], exp: null },
+    ],
+    service_config_tips: {
+      service_endpoints: { www: { protocol: 'http', inner_port: 80, required: true, expose: { route: { type: 'web' }, scope: '', allow_guest: false } } },
+      bash_envs: { LANG: { required: true } },
+      container_param: '--privileged',
+    },
+  }
+}
+
+function inspection(fingerprint: string, extra: Record<string, unknown> = {}, appType = 'dapp', params: Record<string, unknown> = { permissions: [{ scope_path: 'zone/public', required: true, actions: ['read'], exp: null }], bash_envs: { LANG: 'en_US.UTF-8' } }) {
+  return {
+    schema_version: 4,
+    plan: {
+      schema_version: 4, plan_use: 'FRESH_INSTALL', task_id: 't-plan', app_instance_id: INSTANCE, owner_user_id: 'alice',
+      app: { did: DID, object_id: 'appdoc:notes', show_name: 'Notes', version: '1.2.0' },
+      app_doc: appDoc(appType), target: { node_id: 'ood1', os: 'linux', arch: 'amd64' },
+      selected_packages: [{ sub_pkg_name: 'amd64_docker_image', pkg_id: 'notes#1.2.0', required: true }],
+      install_params: params, plan_fingerprint: fingerprint,
+    },
+    status: { plan_fingerprint: fingerprint, readiness: ready },
+    trust: { security_level: 'unsigned', signer: null, content_class: 'node_code', risk_level: 'high', source: 'zone_file', risk_items: ['executes_on_node', 'permissions', 'container_param'] },
+    landing: { kind: 'app', installed: null, version_decision: 'install', version_rejection: null },
+    high_risk_params: { container_param: '--privileged' },
+    caller_is_admin: true,
+    ...extra,
+  }
+}
+
+const staged = { handle: 'pikg-stage-0123456789abcdef0123456789abcdef', pikg_digest: 'sha256:abc', size: 4096, expires_at: 9999999999, content_obj_id: 'cyfile:staged' }
+
+async function realInstaller(page: Page, handle: Handler, launch?: unknown) {
+  const calls: Call[] = []
+  await page.route('**/src/main.tsx*', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: (await response.text()).replace(/if\s*\(!isMockRuntime\(\)\)/, 'if (false)') })
+  })
+  await page.route('**/src/runtime.ts*', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: 'export const DESKTOP_USE_MOCK = true; export const isMockRuntime = () => false; export const waitForMockLatency = async () => {};',
+  }))
+  await page.route('**/src/api/rpc.ts*', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      export const settle = async (call) => { try { return { data: await call, error: null } } catch (error) { return { data: null, error } } }
+      export async function callRpc(method, params, options = {}) {
+        const response = await fetch('/__installer_rpc', { method: 'POST', body: JSON.stringify({ method, params, sessionToken: options.sessionToken ?? null }) })
+        const body = await response.json()
+        return body.error ? { data: null, error: new Error(body.error) } : { data: body.result, error: null }
+      }`,
+  }))
+  await page.route('**/src/api/account.ts*', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `export async function fetchCurrentAccount() { return { user_id: 'alice', user_name: 'alice', user_type: 'admin' } }`,
+  }))
+  await page.route('**/src/sysdlg/app_installer/rpc.ts*', async route => {
+    const response = await route.fetch()
+    const body = (await response.text()).replace(/buckyos\.getServiceRpcClient\(agentId\)\.call\(method, params\)/, `fetch('/__installer_rpc', { method: 'POST', body: JSON.stringify({ method: 'agent:' + agentId + ':' + method, params }) }).then(r => r.json()).then(b => { if (b.error) throw new Error(b.error); return b.result })`)
+    await route.fulfill({ response, body })
+  })
+  await page.route('**/src/sysdlg/AppInstaller.tsx*', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: (await response.text()).replace(/launchParams:\s*parsed\.params/, 'launchParams: window.__installerLaunch ?? parsed.params') })
+  })
+  await page.route('**/kapi/verify-hub**', route => route.fulfill({ json: { result: { session_token: 'sudo-token' } } }))
+  await page.route('**/__installer_rpc', async route => {
+    const call = route.request().postDataJSON() as Call
+    calls.push(call)
+    try {
+      await route.fulfill({ json: { result: handle(call, calls) } })
+    } catch (error) {
+      await route.fulfill({ json: { error: error instanceof Error ? error.message : String(error) } })
+    }
+  })
+  await page.addInitScript(launch => {
+    localStorage.setItem('buckyos.prototype.locale.v1', 'en')
+    if (launch) (window as unknown as { __installerLaunch: unknown }).__installerLaunch = launch
+  }, launch)
+  return calls
+}
+
+const methods = (calls: Call[]) => calls.map(call => call.method)
+async function approve(page: Page) {
+  await page.getByLabel('Password', { exact: true }).fill('admin-password')
+  await page.getByRole('button', { name: 'Authorize this plan', exact: true }).click()
+}
+
+test('an App from a Zone file: staged where it is, levels and risk items shown, plan rechecked, approved with sudo', async ({ page }) => {
+  let fingerprint = 'planfp:first'
+  let status = 0
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection(fingerprint)
+      case 'zone.devices.list': return { devices: [{ name: 'ood1', is_ood: true, online: true, os: 'linux', arch: 'amd64' }, { name: 'pi', online: false, os: 'linux', arch: 'aarch64' }] }
+      case 'apps.plan.recompute':
+        fingerprint = 'planfp:second'
+        return inspection(fingerprint, {}, 'dapp', (call.params.install_params as Record<string, unknown>))
+      case 'apps.submit': return { action: 'fresh_install', task_id: 't-0123456789abcdef0123456789abcdef', app_instance_id: INSTANCE, plan_fingerprint: fingerprint, version_decision: 'install' }
+      case 'apps.install.status':
+        status += 1
+        return { task_id: 't-0123456789abcdef0123456789abcdef', task_phase: 'Terminal', task_outcome: 'Succeeded', app_name: 'Notes', app_version: '1.2.0', app_instance_id: INSTANCE, commit_point: 'NodeConfigPublished' }
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-package-name')).toHaveText('Notes')
+  const finalize = calls.find(call => call.method === 'apps.staging.finalize')!
+  expect(finalize.params).toEqual({ zone_path: '/home/alice/Downloads/notes.pikg', purpose: 'inspect', source: { kind: 'zone_file' } })
+  expect(calls.find(call => call.method === 'apps.inspect')!.params).toEqual({ source: { kind: 'local_pikg', staging_handle: staged.handle } })
+  await expect(page.getByTestId('app-installer-security-level')).toContainText('Not signed (development)')
+  await expect(page.getByTestId('app-installer-risk-level')).toContainText('High')
+  const risks = page.getByTestId('app-installer-risk-items')
+  await expect(risks).toContainText('Runs its own programs on your devices')
+  await expect(risks).toContainText('--privileged')
+  await expect(page.getByTestId('app-installer-signer')).toContainText('Not signed')
+  await expect(page.getByTestId('app-installer-dialog')).not.toContainText(staged.handle)
+
+  await page.getByTestId('app-installer-configure').click()
+  await expect(page.getByTestId('app-installer-target')).toContainText('pi')
+  await page.getByLabel(/^LANG/).fill('zh_CN.UTF-8')
+  await expect(page.getByTestId('app-installer-submit')).toHaveCount(0)
+  await page.getByTestId('app-installer-recheck').click()
+  await expect(page.getByTestId('app-installer-approved-summary')).toContainText('LANG=zh_CN.UTF-8')
+  const recompute = calls.find(call => call.method === 'apps.plan.recompute')!
+  expect((recompute.params.plan as { plan_fingerprint: string }).plan_fingerprint).toBe('planfp:first')
+  expect(recompute.params.install_params).toMatchObject({ bash_envs: { LANG: 'zh_CN.UTF-8' } })
+
+  await page.getByTestId('app-installer-submit').click()
+  await approve(page)
+  await expect(page.getByRole('heading', { name: 'Installation configuration published' })).toBeVisible()
+  const submit = calls.find(call => call.method === 'apps.submit')!
+  expect(submit.sessionToken).toBe('sudo-token')
+  expect(submit.params.approved_plan_fingerprint).toBe('planfp:second')
+  expect((submit.params.plan as { plan_fingerprint: string }).plan_fingerprint).toBe('planfp:second')
+  expect(submit.params.install_params).toMatchObject({ bash_envs: { LANG: 'zh_CN.UTF-8' } })
+  expect(String(submit.params.idempotency_key)).toMatch(/:planfp:second$/)
+  await expect(page).toHaveURL(/task_id=t-0123456789abcdef0123456789abcdef$/)
+  await expect(page.getByRole('button', { name: 'Open app' })).toBeVisible()
+  expect(status).toBeGreaterThan(0)
+  // the staging handle went to the task: it is not released
+  expect(methods(calls)).not.toContain('apps.staging.release')
+})
+
+test('a non-administrator sees the inspection and stops at "needs an administrator"; closing releases the staging', async ({ page }) => {
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:x', { caller_is_admin: false, blockers: ['admin_required'], trust: { security_level: 'friend', signer: { signer_did: 'did:bns:bob', public_key: 'k' }, content_class: 'node_code', risk_level: 'high', source: 'message', risk_items: [] } })
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/x.pikg', expectKind: 'aiws' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-admin-required')).toBeVisible()
+  await expect(page.getByTestId('app-installer-kind-mismatch')).toContainText('not a AI Workspace package')
+  await expect(page.getByTestId('app-installer-signer')).toContainText('did:bns:bob')
+  await expect(page.getByTestId('app-installer-security-level')).toContainText('Signed by a contact')
+  await expect(page.getByTestId('app-installer-configure')).toBeDisabled()
+  await page.getByTestId('app-installer-dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+  await expect.poll(() => calls.find(call => call.method === 'apps.staging.release')?.params).toEqual({ staging_handle: staged.handle })
+})
+
+test('a skill package goes onto one of the caller\'s own Agents through that Agent\'s plan', async ({ page }) => {
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:s', { landing: { kind: 'agent_skills', installed: null, version_decision: 'install', version_rejection: null }, trust: { security_level: 'self_signed', signer: { signer_did: 'did:bns:alice', public_key: 'k' }, content_class: 'agent_text', risk_level: 'low', source: 'zone_file', risk_items: [] } }, 'agent_skills')
+      case 'agent.list': return { agents: [
+        { agent_id: 'jarvis', agent_did: 'did:bns:jarvis', owner_user_id: 'alice', display_name: 'Jarvis', runtime: { app_instance_id: 'jarvis@alice' } },
+        { agent_id: 'bobs', agent_did: 'did:bns:bobs', owner_user_id: 'bob', display_name: 'Bob’s Agent' },
+      ] }
+      case 'agent:jarvis:skills.install_plan': return { package: 'notes', version: '1.2.0', plan_digest: 'plan-1', skills: [{ name: 'notes', kind: 'work', replaces: 'builtin' }], risk: { level: 'low', findings: [] }, command_status: [{ name: 'notes', commands: ['notes-cli'], status: { missing: ['notes-cli'] } }] }
+      case 'agent:jarvis:skills.install': return { ok: true }
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/notes-skills.pikg', expectKind: 'agent_skills' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-package-kind')).toHaveAttribute('data-kind', 'agent_skills')
+  await expect(page.getByTestId('app-installer-kind-mismatch')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-skills')).not.toContainText('Bob’s Agent')
+  await page.getByRole('radio', { name: 'Jarvis' }).check()
+  await page.getByTestId('app-installer-skills-next').click()
+  const plan = page.getByTestId('app-installer-skills-plan')
+  await expect(plan).toContainText('Replaces the one from builtin')
+  await expect(plan).toContainText('notes: notes-cli')
+  expect(calls.find(call => call.method === 'agent:jarvis:skills.install_plan')!.params).toEqual({ pikg: { content_obj_id: 'cyfile:staged', pikg_digest: 'sha256:abc' } })
+  await page.getByRole('button', { name: 'Replace and install' }).click()
+  await expect(page.getByTestId('app-installer-done')).toContainText('Skills installed on Jarvis')
+  expect(calls.find(call => call.method === 'agent:jarvis:skills.install')!.params).toEqual({ pikg: { content_obj_id: 'cyfile:staged', pikg_digest: 'sha256:abc' }, plan_digest: 'plan-1', replace: true })
+})
+
+const templateLanding = { landing: { kind: 'agent_template', installed: null, version_decision: 'install', version_rejection: null } }
+
+test('an Agent template that fails the loader\'s package check lists its problems and cannot be registered (M8)', async ({ page }) => {
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:t', {
+        ...templateLanding,
+        blockers: ['package_check_failed'],
+        package_check: { ok: false, problems: [{ file: 'agent.toml', message: 'unknown key `loder`' }, { file: 'behaviors/plan.toml', message: 'missing `steps`' }] },
+      }, 'agent')
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/helper-template.pikg', expectKind: 'agent_template' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const check = page.getByTestId('app-installer-package-check')
+  await expect(check).toContainText('does not pass the Agent loader’s checks')
+  await expect(check).toContainText('agent.toml: unknown key `loder`')
+  await expect(check).toContainText('behaviors/plan.toml: missing `steps`')
+  await expect(page.getByTestId('app-installer-blockers')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-submit')).toBeDisabled()
+})
+
+test('an Agent template whose check was skipped says so; a refusal at submit shows the problems', async ({ page }) => {
+  const check = { ok: false, problems: [{ file: 'agent.toml', message: 'runtime `deno` is not provided' }] }
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:t', { ...templateLanding, package_check: { ok: true, skipped: 'opendan_unavailable', problems: [] } }, 'agent')
+      case 'apps.submit': throw new Error(`RPC call error: ${JSON.stringify({ stage: 'inspect', code: 'INVALID_PACKAGE', retryable: false, message: 'the Agent package does not load', details: { package_check: check } })}`)
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/helper-template.pikg' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-package-check-skipped')).toContainText('The Agent service is not running')
+  await expect(page.getByTestId('app-installer-package-check')).toHaveCount(0)
+  await page.getByTestId('app-installer-submit').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-package-check')).toContainText('agent.toml: runtime `deno` is not provided')
+  await expect(page.getByTestId('app-installer-submit')).toBeDisabled()
+  expect(calls.find(call => call.method === 'apps.submit')).toMatchObject({ params: { approved_plan_fingerprint: 'planfp:t' }, sessionToken: 'sudo-token' })
+})
+
+test('an AI Workspace package lists its controls and templates before it is added to the library', async ({ page }) => {
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:w', {
+        landing: { kind: 'aiws', installed: { version: '1.1.0', app_doc_object_id: 'appdoc:old' }, version_decision: null, version_rejection: null },
+        trust: { security_level: 'self_signed', signer: { signer_did: 'did:bns:alice', public_key: 'k' }, content_class: 'sandboxed_code', risk_level: 'low', source: 'zone_file', risk_items: ['html_controls'] },
+        contents: {
+          controls: [{ ident: 'chart', name: 'chart', kind: 'declarative', title: 'Chart', version: '1.0.0' }, { ident: 'board', name: 'board', kind: 'html', title: 'Board' }],
+          workspace_templates: [{ id: 'morning', title: 'Morning paper', category: 'paper' }],
+        },
+      }, 'aiws')
+      case 'apps.submit': return { action: 'installed', task_id: null, pkg_id: 'notes.example.bns.did', version: '1.2.0', controls: [{ name: 'chart', kind: 'declarative' }, { name: 'board', kind: 'html' }], app_doc_object_id: 'appdoc:notes', proof_id: null }
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/notes-controls.pikg', expectKind: 'aiws' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const contents = page.getByTestId('app-installer-aiws-contents')
+  await expect(contents).toContainText('Chart · declarative · v1.0.0')
+  await expect(contents.locator('[data-control-kind="html"]')).toContainText('Runs its own code in your Workspace pages')
+  await expect(contents).toContainText('Morning paper · pictorial')
+  await expect(page.getByTestId('app-installer-html-controls')).toBeVisible()
+  expect(methods(calls)).not.toContain('apps.submit')
+  await page.getByTestId('app-installer-submit').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-done')).toContainText('Added to your AI Workspace library')
+  await expect(page.getByTestId('app-installer-done-open-aiws')).toBeVisible()
+  expect(calls.find(call => call.method === 'apps.submit')).toMatchObject({ params: { approved_plan_fingerprint: 'planfp:w', source: { kind: 'local_pikg', staging_handle: staged.handle } }, sessionToken: 'sudo-token' })
+})
+
+test('extension tools: a dry run first, another publisher\'s id confirmed at import, enabled with its AppId and replace', async ({ page }) => {
+  const manifest = { id: 'ext-notes', version: '1.2.0', provides: [{ command: 'notes-cli' }], platforms: ['linux-amd64'], requires: [{ id: 'ext-core', version: '1.3.3' }] }
+  const entry = { manifest, pikg_digest: 'sha256:abc', content_id: 'cyfile:repo', app_id: 'ext-notes.alice.bns.did' }
+  const conflict = { app_id: 'ext-notes.vendor.bns.did', versions: ['1.0.0'], enabled: true }
+  const plan = (replace: boolean) => ({
+    enable: [{ manifest: { id: 'ext-core', version: '1.3.3' }, pikg_digest: 'sha256:core', app_id: 'ext-core.buckyos.bns.did' }, entry],
+    disable: [], errors: replace ? [] : ['ext-notes: enabled from ext-notes.vendor.bns.did; replacing it needs replace'],
+    decisions: { 'ext-core': 'satisfied', 'ext-notes': 'install' },
+    replaces: [{ id: 'ext-notes', app_id: 'ext-notes.vendor.bns.did', by_app_id: 'ext-notes.alice.bns.did' }],
+  })
+  const preview = { id: 'ext-notes', app_id: entry.app_id, version: '1.2.0', manifest, in_repo: false, rejection: null, conflicts: [conflict], enabled: { app_id: conflict.app_id, version: '1.0.0' }, enable_plan: plan(true) }
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:e', { landing: { kind: 'ext_tools', installed: null, version_decision: 'install', version_rejection: null } }, 'ext_tools')
+      case 'ext_tools.import':
+        if (call.params.dry_run) return { ...preview, ok: true, dry_run: true }
+        if (!call.params.confirm_conflict) throw new Error('ext-notes is also the id of another publisher\'s package: importing it needs confirm_conflict')
+        return { ...preview, ok: true, stored: true, content_id: entry.content_id, entry }
+      case 'ext_tools.plan': return plan(call.params.replace === true)
+      case 'ext_tools.set_desired': return { ok: true }
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/ext-notes.pikg' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-ext-manifest')).toContainText('notes-cli')
+  await expect(page.getByTestId('app-installer-ext-plan')).toContainText('ext-core 1.3.3 · already enabled')
+  await expect(page.getByTestId('app-installer-ext-conflicts')).toContainText('ext-notes.vendor.bns.did · 1.0.0 · enabled now')
+  expect(calls.find(call => call.method === 'ext_tools.import')).toMatchObject({ params: { staging_handle: staged.handle, dry_run: true }, sessionToken: null })
+  await expect(page.getByTestId('app-installer-submit')).toBeDisabled()
+  await page.getByTestId('app-installer-ext-conflicts').getByRole('checkbox').check()
+  await page.getByTestId('app-installer-submit').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-ext-enable')).toContainText('Imported into the Zone')
+  expect(calls.filter(call => call.method === 'ext_tools.import').at(-1)).toMatchObject({ params: { staging_handle: staged.handle, confirm_conflict: true }, sessionToken: 'sudo-token' })
+  await expect(page.getByTestId('app-installer-ext-enable-now')).toBeDisabled()
+  await page.getByTestId('app-installer-ext-replace').getByRole('checkbox').check()
+  await expect.poll(() => calls.find(call => call.method === 'ext_tools.plan')?.params).toEqual({ id: 'ext-notes', enabled: true, version: '1.2.0', app_id: 'ext-notes.alice.bns.did', replace: true })
+  await page.getByTestId('app-installer-ext-enable-now').click()
+  await expect(page.getByTestId('app-installer-done')).toContainText('ext-notes 1.2.0')
+  expect(calls.find(call => call.method === 'ext_tools.set_desired')!.params).toEqual({ id: 'ext-notes', enabled: true, version: '1.2.0', app_id: 'ext-notes.alice.bns.did', replace: true })
+})
+
+test('extension tools: the same version with other content is refused before import', async ({ page }) => {
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:r', { landing: { kind: 'ext_tools', installed: null, version_decision: null, version_rejection: null } }, 'ext_tools')
+      case 'ext_tools.import': return { id: 'ext-notes', app_id: 'ext-notes.alice.bns.did', version: '1.2.0', manifest: { id: 'ext-notes', version: '1.2.0' }, in_repo: true, rejection: { code: 'same_version_different_content', version: '1.2.0' }, conflicts: [], enabled: null, enable_plan: { enable: [], disable: [], errors: [] }, ok: true, dry_run: true }
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/ext-notes.pikg' })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-ext-rejection')).toContainText('same version but different content')
+  await expect(page.getByTestId('app-installer-submit')).toBeDisabled()
+})
+
+test('an upgrade task asking for new permissions waits for approval and is confirmed with sudo (M2)', async ({ page }) => {
+  const id = 't-fedcba9876543210fedcba9876543210'
+  let confirmed = false
+  const calls = await realInstaller(page, call => {
+    if (call.method === 'apps.install.confirm') { confirmed = true; return { task_id: id } }
+    if (call.method !== 'apps.install.status') throw new Error(`unexpected ${call.method}`)
+    return confirmed
+      ? { task_id: id, task_type: 'app.update', task_phase: 'Running', app_name: 'Notes', app_version: '1.3.0', stage: 'acquire', available_actions: ['cancel'] }
+      : {
+        task_id: id, task_type: 'app.update', task_phase: 'Waiting', app_name: 'Notes', app_version: '1.3.0', available_actions: ['confirm', 'cancel'],
+        approval_request: { plan_fingerprint: 'planfp:upgrade', inspection: { plan_fingerprint: 'planfp:upgrade', readiness: ready, upgrade_from: { did: DID, object_id: 'appdoc:old', show_name: 'Notes', version: '1.2.0' }, new_permissions: [{ scope_path: 'user/home', required: true, actions: ['read'] }] } },
+      }
+  })
+  await page.goto(`/sysdlg/app_installer?task_id=${id}`)
+  const approval = page.getByTestId('app-installer-approval')
+  await expect(approval).toContainText('user/home (read)')
+  await page.getByTestId('app-installer-approve').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-approval')).toHaveCount(0)
+  expect(calls.find(call => call.method === 'apps.install.confirm')).toMatchObject({ params: { task_id: id, plan_fingerprint: 'planfp:upgrade' }, sessionToken: 'sudo-token' })
+})
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+  test('the check and plan pages fit at 375px', async ({ page }) => {
+    await realInstaller(page, call => {
+      switch (call.method) {
+        case 'apps.staging.finalize': return staged
+        case 'apps.inspect': return inspection('planfp:m')
+        case 'zone.devices.list': return { devices: [{ name: 'ood1', is_ood: true, online: true, os: 'linux', arch: 'amd64' }] }
+        case 'apps.staging.release': return {}
+        default: throw new Error(`unexpected ${call.method}`)
+      }
+    }, { zonePath: '/home/alice/Downloads/a-package-with-a-rather-long-file-name-for-a-phone.pikg' })
+    await page.goto('/sysdlg/app_installer?identifier=placeholder')
+    await expect(page.getByTestId('app-installer-risk-items')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await page.getByTestId('app-installer-configure').click()
+    await expect(page.getByTestId('app-installer-approved-summary')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await page.screenshot({ path: 'test-results/pkg-c/installer-phone-plan.png', fullPage: true })
+  })
+})

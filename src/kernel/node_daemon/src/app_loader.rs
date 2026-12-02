@@ -3832,6 +3832,238 @@ impl AppLoader {
     }
 }
 
+/// What the other App instances on this node still use, so removing one App leaves it alone.
+#[derive(Debug, Default)]
+pub(crate) struct NodePackageUse {
+    package_meta_ids: HashSet<String>,
+    package_names: HashSet<String>,
+    docker_images: HashSet<String>,
+}
+
+impl NodePackageUse {
+    /// The packages and images of every instance on this node but `removed` and the ones being removed too.
+    pub(crate) fn of_others<'a>(
+        configs: impl IntoIterator<Item = &'a AppServiceInstanceConfig>,
+        removed: &buckyos_api::AppInstanceId,
+    ) -> Self {
+        let mut used = Self::default();
+        for config in configs {
+            if config.node_execution_spec.app_instance_id == *removed || config.removal.is_some() {
+                continue;
+            }
+            for desc in config.node_execution_spec.packages.values() {
+                if let Some(meta_id) = &desc.pkg_objid {
+                    used.package_meta_ids.insert(meta_id.to_string());
+                }
+                if let Ok(pkg_id) = PackageId::parse(&desc.pkg_id) {
+                    used.package_names.insert(pkg_id.name);
+                }
+                if let Some(image) = &desc.docker_image_name {
+                    used.docker_images.insert(image.clone());
+                }
+            }
+        }
+        used
+    }
+}
+
+/// Removes a file, a directory tree or a link; `Ok(false)` when nothing was there.
+fn remove_path(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path).map(|_| true),
+        Ok(_) => fs::remove_file(path).map(|_| true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+impl AppLoader {
+    fn removal_marker_path(&self) -> PathBuf {
+        get_buckyos_root_dir()
+            .join("local")
+            .join("node_daemon")
+            .join("app_removals")
+            .join(format!("{}.json", self.runtime_key()))
+    }
+
+    /// This node already carried out the removal of `task_id`.
+    pub(crate) fn removal_done(&self, task_id: &str) -> bool {
+        fs::read_to_string(self.removal_marker_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| value.get("task_id").and_then(Value::as_str).map(str::to_string))
+            .as_deref()
+            == Some(task_id)
+    }
+
+    pub(crate) fn mark_removal_done(&self, task_id: &str) {
+        let path = self.removal_marker_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(error) = fs::write(&path, json!({"task_id": task_id}).to_string()) {
+            warn!("record removal of {} failed: {error}", self.app_id);
+        }
+    }
+
+    /// M4: what an uninstalled App leaves on this node, removed after its instance stopped. Paths are
+    /// computed from `BUCKYOS_ROOT` the way the loader laid them out. `delete` removes the App's own
+    /// data (data and cache directories, logs, the instance volume); `retain` keeps them for a
+    /// reinstall. Mounts the administrator chose at install time are user files and always kept.
+    /// Packages and images no other instance on this node uses are removed either way.
+    pub(crate) async fn remove_instance(
+        &self,
+        request: &buckyos_api::AppRemovalRequest,
+        node_id: &str,
+        in_use: &NodePackageUse,
+    ) -> buckyos_api::AppNodeRemovalReport {
+        let LoaderConfig::Service(config) = &self.config else {
+            unreachable!("only scheduled App instances are removed");
+        };
+        let app_instance_id = config.node_execution_spec.app_instance_id.clone();
+        let mut report = buckyos_api::AppNodeRemovalReport {
+            app_instance_id: app_instance_id.clone(),
+            node_id: node_id.to_string(),
+            task_id: request.task_id.clone(),
+            data_disposition: request.data_disposition,
+            deleted_paths: Vec::new(),
+            kept_paths: Vec::new(),
+            removed_volumes: Vec::new(),
+            removed_packages: Vec::new(),
+            removed_images: Vec::new(),
+            errors: Vec::new(),
+            completed_at: 0,
+        };
+        let runtime = self.resolve_runtime().ok();
+        let uses_docker = runtime
+            .as_ref()
+            .is_some_and(|runtime| !matches!(runtime, RuntimeType::NativeAgent | RuntimeType::NativeScript));
+        if uses_docker {
+            let container = self.container_name();
+            match self
+                .run_docker(&["rm".to_string(), "-f".to_string(), container.clone()])
+                .await
+            {
+                Ok(output)
+                    if output.status.success()
+                        || output.stderr.contains("No such container")
+                        || output.stderr.contains("no such container") => {}
+                Ok(output) => report
+                    .errors
+                    .push(format!("docker rm {container}: {}", output.stderr.trim())),
+                Err(error) => report.errors.push(format!("docker rm {container}: {error}")),
+            }
+        } else if runtime.is_some() {
+            let process = self.native_process();
+            if let Err(error) = process.stop().await {
+                report.errors.push(format!("stop: {error}"));
+            }
+            process.clear_failure();
+        }
+        let root = get_buckyos_root_dir();
+        let mut owned = buckyos_api::app_owned_data_paths(
+            &self.owner_user_id,
+            &self.app_id,
+            self.effective_app_type(),
+        );
+        owned.push(format!("logs/apps/{}", self.runtime_key()));
+        if self.effective_app_type() == AppType::Agent {
+            owned.push(format!("storage/apps/{}", self.runtime_key()));
+        }
+        if request.data_disposition == buckyos_api::AppDataDisposition::Delete {
+            for relative in owned {
+                match remove_path(&root.join(&relative)) {
+                    Ok(true) => report.deleted_paths.push(relative),
+                    Ok(false) => {}
+                    Err(error) => report.errors.push(format!("remove {relative}: {error}")),
+                }
+            }
+            let local_cache = self.app_local_cache_dir();
+            match remove_path(&local_cache) {
+                Ok(true) => report
+                    .deleted_paths
+                    .push(local_cache.to_string_lossy().to_string()),
+                Ok(false) => {}
+                Err(error) => report
+                    .errors
+                    .push(format!("remove {}: {error}", local_cache.display())),
+            }
+            if uses_docker {
+                let volume = buckyos_api::app_instance_volume_name(&app_instance_id);
+                match self
+                    .run_docker(&["volume".to_string(), "rm".to_string(), volume.clone()])
+                    .await
+                {
+                    Ok(output) if output.status.success() => report.removed_volumes.push(volume),
+                    Ok(output) if output.stderr.contains("no such volume")
+                        || output.stderr.contains("No such volume") => {}
+                    Ok(output) => report
+                        .errors
+                        .push(format!("docker volume rm {volume}: {}", output.stderr.trim())),
+                    Err(error) => report.errors.push(format!("docker volume rm {volume}: {error}")),
+                }
+            }
+        } else {
+            report.kept_paths.extend(owned);
+        }
+        for (container_path, mount) in &self.install_config().data_mount_point {
+            let relative = mount.target_path.to_string_lossy().trim_start_matches('/').to_string();
+            if !relative.is_empty() {
+                report.kept_paths.push(relative);
+            } else {
+                report.kept_paths.push(container_path.to_string_lossy().to_string());
+            }
+        }
+
+        let bin = buckyos_kit::get_buckyos_system_bin_dir();
+        for desc in config.node_execution_spec.packages.values() {
+            if let (Some(image), true) = (&desc.docker_image_name, uses_docker) {
+                if !in_use.docker_images.contains(image) {
+                    match self
+                        .run_docker(&["image".to_string(), "rm".to_string(), image.clone()])
+                        .await
+                    {
+                        Ok(output) if output.status.success() => {
+                            report.removed_images.push(image.clone())
+                        }
+                        Ok(_) | Err(_) => {}
+                    }
+                }
+            }
+            let (Some(meta_id), Ok(pkg_id)) = (&desc.pkg_objid, PackageId::parse(&desc.pkg_id))
+            else {
+                continue;
+            };
+            if in_use.package_meta_ids.contains(&meta_id.to_string()) {
+                continue;
+            }
+            let Ok(name) = package_lib::PackageName::parse(&pkg_id.name) else {
+                continue;
+            };
+            let object_dir = bin
+                .join("pkgs")
+                .join(name.to_string())
+                .join(meta_id.to_filename());
+            match remove_path(&object_dir) {
+                Ok(true) => report.removed_packages.push(desc.pkg_id.clone()),
+                Ok(false) => {}
+                Err(error) => report
+                    .errors
+                    .push(format!("remove package {}: {error}", desc.pkg_id)),
+            }
+            let friendly = bin.join(&name.unique_name);
+            let points_here = fs::read_link(&friendly)
+                .map(|target| target == object_dir || bin.join(&target) == object_dir)
+                .unwrap_or(false);
+            if points_here || !in_use.package_names.contains(&pkg_id.name) {
+                let _ = remove_path(&friendly);
+            }
+        }
+        report.completed_at = buckyos_get_unix_timestamp();
+        report
+    }
+}
+
 pub(crate) fn docker_image_tar_candidates_for_arch(
     app_id: &str,
     arch: PlatformArch,

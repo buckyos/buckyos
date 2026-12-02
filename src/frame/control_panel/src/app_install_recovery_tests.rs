@@ -235,6 +235,7 @@ impl MemoryStore {
                 pending_control: None,
                 display: None,
                 updated_at: 1,
+                retry_of: None,
             }),
             AtomicBool::new(false),
         ))
@@ -392,6 +393,7 @@ impl InstallStageDriver for RecoveryDriver {
             proof_id: None,
             instance_node_id: None,
             completed_at: Some(2),
+            ..Default::default()
         })
     }
     async fn rollback_deploy(
@@ -822,6 +824,7 @@ fn confirmed_commit_stops_offering_cancellation() {
             &data.state,
             None,
             1,
+            Default::default(),
         );
         assert_eq!(
             snapshot
@@ -829,5 +832,10 @@ fn confirmed_commit_stops_offering_cancellation() {
                 .contains(&InstallUserAction::Cancel),
             !committed
         );
+        assert_eq!(
+            snapshot.commit_point,
+            committed.then_some(buckyos_api::InstallPlanCommitPoint::DesiredStateCommitted)
+        );
+        assert!(!snapshot.available_actions.contains(&InstallUserAction::Retry));
     }
 }

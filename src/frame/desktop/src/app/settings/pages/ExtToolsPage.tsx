@@ -1,19 +1,24 @@
-import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Tooltip } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Tooltip } from '@mui/material'
 import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import {
   downloadExtToolsOnline,
   fetchExtToolsPlan,
+  fetchExtToolsSkills,
   fetchExtToolsStatus,
   setExtToolsDesired,
+  type ExtToolsDesiredRequest,
   type ExtToolsNodeStatus,
   type ExtToolsOnlineStatus,
   type ExtToolsPackage,
   type ExtToolsPlan,
+  type ExtToolsSkillsResponse,
   type ExtToolsStage,
   type ExtToolsStatusResponse,
 } from '../../../api/settings'
+import { useOpenPikgInstaller } from '../../../sysdlg/app_installer/open'
+import { useViewerIsAdmin } from '../hooks/use-viewer-is-admin'
 import { ListCard, Section, SectionNote, StatusBadge } from '../components/shared/Section'
 import { formatBytes } from '../components/shared/format'
 import {
@@ -75,10 +80,10 @@ function stageLabel(stage: ExtToolsStage, t: Translate): string {
 }
 
 interface PendingChange {
-  id: string
-  enabled: boolean
-  version?: string
+  request: ExtToolsDesiredRequest
   plan: ExtToolsPlan
+  /** By id, the version enabled now: what an upgrade or a way back starts from. */
+  current: Record<string, string>
 }
 
 function isEnabled(pkg: ExtToolsPackage): boolean {
@@ -162,13 +167,26 @@ function OnlineItems({ pkg, actions, t }: { pkg: ExtToolsPackage; actions: Onlin
   )
 }
 
-function PackageCard({ pkg, onChange, busy, online, t }: { pkg: ExtToolsPackage; onChange: (id: string, enabled: boolean, version?: string) => void; busy: boolean; online: OnlineActions; t: Translate }) {
+/** The skills of the caller's Agents that rely on what `pkg` provides, as `skill (agent)`. */
+function skillsOf(pkg: ExtToolsPackage, skills: ExtToolsSkillsResponse | null, t: Translate): string[] {
+  const commands = (pkg.latest?.manifest.provides ?? []).map((p) => p.command)
+  const found = commands.flatMap((command) => skills?.commands[command] ?? [])
+  return [...new Set(found.map((used) => t('settings.extTools.skillOf', '{{skill}} ({{agent}})', { skill: used.skill, agent: used.agent_id })))].sort()
+}
+
+function PackageCard({ pkg, onChange, busy, online, skillsIndex, t }: { pkg: ExtToolsPackage; onChange: (request: ExtToolsDesiredRequest) => void; busy: boolean; online: OnlineActions; skillsIndex: ExtToolsSkillsResponse | null; t: Translate }) {
   const manifest = pkg.latest?.manifest
   const enabled = isEnabled(pkg)
   const current = pkg.desired?.enabled ? pkg.desired.version : Object.values(pkg.nodes ?? {})[0]?.version
-  const upgrade = enabled && manifest && current && current !== manifest.version ? manifest.version : null
+  const appId = pkg.app_id || undefined
+  const upgrade = pkg.upgrade ?? null
+  const previous = pkg.desired?.enabled ? pkg.desired.previous ?? null : null
   const seeded = !pkg.desired && Object.keys(pkg.nodes ?? {}).length > 0
-  const skills = [...new Set(Object.values(pkg.skills ?? {}).flat())].sort()
+  const seedOnly = Boolean(pkg.latest?.seed) && !seeded
+  const skills = skillsOf(pkg, skillsIndex, t)
+  const record = pkg.desired?.enabled ? pkg.desired.record ?? null : null
+  const otherVersions = (pkg.versions ?? []).filter((version) => version !== current)
+  const [versionMenu, setVersionMenu] = useState<HTMLElement | null>(null)
   const sizes = Object.values(manifest?.size_bytes ?? {})
   const waiting = waitingOf(pkg)
   const waitingFor = (items: string[]) => t('settings.extTools.waiting', 'waiting for {{item}} to download', { item: items.map((item) => onlineItemName(item, t)).join(', ') })
@@ -181,18 +199,63 @@ function PackageCard({ pkg, onChange, busy, online, t }: { pkg: ExtToolsPackage;
           <span className="font-medium">{pkg.id}</span>
           {current ?? manifest?.version ? <span className="ml-2 text-sm text-[color:var(--cp-muted)]">{current ?? manifest?.version}</span> : null}
           {seeded ? <span className="ml-2 text-sm text-[color:var(--cp-muted)]">{t('settings.extTools.seeded', 'Came with BuckyOS')}</span> : null}
+          {seedOnly ? <span className="ml-2 text-sm text-[color:var(--cp-muted)]" data-testid="ext-tools-seed-only">{t('settings.extTools.seedOnly', 'Came with BuckyOS, not in the Repo')}</span> : null}
         </div>
-        <div className="flex gap-2">
-          {upgrade ? (
-            <Button size="small" variant="outlined" disabled={busy} onClick={() => onChange(pkg.id, true, upgrade)}>
-              {t('settings.extTools.upgrade', 'Upgrade to {{version}}', { version: upgrade })}
+        <div className="flex flex-wrap gap-2">
+          {upgrade && enabled ? (
+            <Button size="small" variant="outlined" disabled={busy} onClick={() => onChange({ id: pkg.id, enabled: true, version: upgrade.version, app_id: appId })} data-testid="ext-tools-upgrade">
+              {upgrade.seed ? t('settings.extTools.upgradeSeed', 'Upgrade to {{version}} (came with this BuckyOS)', { version: upgrade.version }) : t('settings.extTools.upgrade', 'Upgrade to {{version}}', { version: upgrade.version })}
             </Button>
           ) : null}
-          <Button size="small" variant={enabled ? 'text' : 'contained'} disabled={busy} onClick={() => onChange(pkg.id, !enabled)}>
+          {previous ? (
+            <Button size="small" variant="text" disabled={busy} onClick={() => onChange({ id: pkg.id, enabled: true, rollback: true, app_id: appId })} data-testid="ext-tools-rollback">
+              {t('settings.extTools.rollback', 'Back to {{version}}', { version: previous.version })}
+            </Button>
+          ) : null}
+          {enabled && otherVersions.length > 0 ? (
+            <>
+              <Button size="small" variant="text" disabled={busy} onClick={(event) => setVersionMenu(event.currentTarget)} aria-label={t('settings.extTools.otherVersionLabel', 'Version of {{id}}', { id: pkg.id })}>
+                {t('settings.extTools.otherVersion', 'Other version')}
+              </Button>
+              <Menu anchorEl={versionMenu} open={versionMenu != null} onClose={() => setVersionMenu(null)}>
+                {otherVersions.map((version) => (
+                  <MenuItem
+                    key={version}
+                    onClick={() => {
+                      setVersionMenu(null)
+                      onChange({ id: pkg.id, enabled: true, version, app_id: appId })
+                    }}
+                  >
+                    {version}
+                  </MenuItem>
+                ))}
+              </Menu>
+            </>
+          ) : null}
+          <Button size="small" variant={enabled ? 'text' : 'contained'} disabled={busy} onClick={() => onChange({ id: pkg.id, enabled: !enabled, app_id: enabled ? undefined : appId })}>
             {enabled ? t('settings.extTools.disable', 'Disable') : t('settings.extTools.enable', 'Enable')}
           </Button>
         </div>
       </div>
+      {appId ? (
+        <p className="break-all text-xs text-[color:var(--cp-muted)]">
+          {t('settings.extTools.publisher', 'Publisher')}: {appId}
+        </p>
+      ) : null}
+      {pkg.desired_error ? (
+        <p className="break-words text-sm text-[color:var(--cp-danger)]" data-testid="ext-tools-desired-error">
+          {t('settings.extTools.desiredError', 'The Zone’s record for this package cannot be read ({{error}}). Nodes keep what they have; enabling or disabling it again replaces the record.', { error: pkg.desired_error })}
+        </p>
+      ) : null}
+      {record ? (
+        <p className="text-xs text-[color:var(--cp-muted)]" data-testid="ext-tools-record">
+          {t('settings.extTools.approved', 'Enabled by {{by}} · security: {{security}} · risk: {{risk}}', {
+            by: record.approved_by,
+            security: t(`settings.extTools.security.${record.security_level}`, record.security_level),
+            risk: t(`settings.extTools.risk.${record.risk_level}`, record.risk_level),
+          })}
+        </p>
+      ) : null}
       {manifest?.desc ? <p className="text-sm text-[color:var(--cp-muted)]">{manifest.desc}</p> : null}
       {manifest ? (
         manifest.provides.length === 0 ? null : <p className="break-words text-sm">
@@ -230,17 +293,50 @@ function PackageCard({ pkg, onChange, busy, online, t }: { pkg: ExtToolsPackage;
           {skills.join(', ')}
         </p>
       ) : null}
+      {(pkg.others ?? []).map((other) => (
+        <div key={other.app_id} className="flex flex-wrap items-center gap-2 text-sm" data-testid="ext-tools-other-publisher">
+          <span className="break-all text-[color:var(--cp-muted)]">{t('settings.extTools.others', 'Also published by {{app_id}}: {{version}}', { app_id: other.app_id, version: other.latest.manifest.version })}</span>
+          <Button size="small" variant="text" disabled={busy} onClick={() => onChange({ id: pkg.id, enabled: true, app_id: other.app_id, replace: true })}>
+            {t('settings.extTools.useOther', 'Use this one instead')}
+          </Button>
+        </div>
+      ))}
       {Object.entries(pkg.nodes ?? {}).map(([node, status]) => <NodeRow key={node} node={node} status={status} t={t} />)}
       <OnlineItems pkg={pkg} actions={online} t={t} />
     </div>
   )
 }
 
+/** One line of the confirmation: a package, its version, and what that is against what the Zone has. */
+function PlanEntry({ entry, plan, current, t }: { entry: ExtToolsPlan['enable'][number]; plan: ExtToolsPlan; current: Record<string, string>; t: Translate }) {
+  const id = entry.manifest.id
+  const decision = plan.decisions?.[id]
+  const from = current[id] ?? ''
+  const labels: Record<string, string> = {
+    install: t('settings.extTools.decision.install', 'new'),
+    upgrade: t('settings.extTools.decision.upgrade', 'upgrade from {{from}}', { from }),
+    satisfied: t('settings.extTools.decision.satisfied', 'already enabled'),
+    rollback_to_previous: t('settings.extTools.decision.rollback_to_previous', 'back from {{from}}', { from }),
+    dev_overwrite: t('settings.extTools.decision.dev_overwrite', 'same version, new content'),
+  }
+  const details = [decision ? labels[decision] : null, entry.seed ? t('settings.extTools.fromSeed', 'from this BuckyOS release') : null].filter(Boolean)
+  return (
+    <li>
+      {id} {entry.manifest.version}
+      {details.length ? <span className="text-[color:var(--cp-muted)]"> ({details.join(', ')})</span> : null}
+    </li>
+  )
+}
+
 /** The Zone's extension packages. What is ticked here is what every node installs for all its Agents, on its own time. */
 export function ExtToolsPage() {
   const { t } = useI18n()
+  const isAdmin = useViewerIsAdmin()
+  const openInstaller = useOpenPikgInstaller()
   const [status, setStatus] = useState<ExtToolsStatusResponse | null>(null)
+  const [skills, setSkills] = useState<ExtToolsSkillsResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingChange | null>(null)
   const [busy, setBusy] = useState(false)
   const [requests, setRequests] = useState<Record<string, OnlineRequest>>({})
@@ -252,6 +348,11 @@ export function ExtToolsPage() {
     setError(failed ? String(failed) : null)
   }, [])
 
+  const loadSkills = useCallback(async () => {
+    const { data } = await fetchExtToolsSkills()
+    if (data) setSkills(data)
+  }, [])
+
   // A download under way, or asked for, is followed closely; the rest of the page at the usual pace.
   const following = (status?.packages ?? []).some((pkg) =>
     Object.entries(pkg.nodes ?? {}).some(([node, report]) =>
@@ -260,14 +361,19 @@ export function ExtToolsPage() {
   )
 
   useEffect(() => {
-    const first = window.setTimeout(() => void load(), 0)
+    if (isAdmin !== true) return
+    const first = window.setTimeout(() => {
+      void load()
+      void loadSkills()
+    }, 0)
     return () => window.clearTimeout(first)
-  }, [load])
+  }, [load, loadSkills, isAdmin])
 
   useEffect(() => {
+    if (isAdmin !== true) return
     const timer = window.setInterval(() => void load(), following ? ONLINE_POLL_MS : POLL_MS)
     return () => window.clearInterval(timer)
-  }, [load, following])
+  }, [load, following, isAdmin])
 
   const download = async (target: OnlineTarget, before: ExtToolsOnlineStatus) => {
     setBusy(true)
@@ -290,58 +396,105 @@ export function ExtToolsPage() {
     },
   }
 
-  const ask = async (id: string, enabled: boolean, version?: string) => {
+  const ask = async (request: ExtToolsDesiredRequest) => {
     setBusy(true)
-    const { data, error: failed } = await fetchExtToolsPlan(id, enabled, version)
+    const { data, error: failed } = await fetchExtToolsPlan(request)
     setBusy(false)
-    if (data) setPending({ id, enabled, version, plan: data })
+    const current = Object.fromEntries((status?.packages ?? []).flatMap((pkg) => (pkg.desired?.enabled ? [[pkg.id, pkg.desired.version]] : [])))
+    if (data) setPending({ request, plan: data, current })
     else setError(String(failed))
   }
 
   const confirm = async () => {
     if (!pending) return
     setBusy(true)
-    const { error: failed } = await setExtToolsDesired(pending.id, pending.enabled, pending.version)
+    const { error: failed } = await setExtToolsDesired(pending.request)
     setBusy(false)
     setPending(null)
     if (failed) setError(String(failed))
     void load()
   }
 
+  const importPackage = async () => {
+    setNotice(null)
+    try {
+      const result = await openInstaller({ pick: true, expectKind: 'ext_tools' })
+      if (result.action === 'installed' && result.kind === 'ext_tools') {
+        setNotice(t('settings.extTools.importDone', '{{id}} {{version}} is in the Zone. Enable it below when you want the nodes to install it.', { id: result.detail ?? result.app_id, version: result.version }))
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+    void load()
+  }
+
+  if (isAdmin === false) {
+    return (
+      <Section testId="ext-tools-page" title={t('settings.extTools.title', 'Extension tools')}>
+        <SectionNote>{t('settings.extTools.adminOnly', 'Only an administrator of the Zone manages extension tools.')}</SectionNote>
+      </Section>
+    )
+  }
+
   const packages = status?.packages ?? []
+  const title = pending?.request.rollback
+    ? t('settings.extTools.confirmRollback', 'Go back to {{version}} of {{id}}?', { id: pending.request.id, version: pending.plan.enable[0]?.manifest.version ?? '' })
+    : pending?.request.enabled
+      ? t('settings.extTools.confirmEnable', 'Enable {{id}}?', { id: pending.request.id })
+      : t('settings.extTools.confirmDisable', 'Disable {{id}}?', { id: pending?.request.id ?? '' })
   return (
     <Section
       testId="ext-tools-page"
       title={t('settings.extTools.title', 'Extension tools')}
       description={t('settings.extTools.description', 'Packages of local tools every Agent in the Zone shares. Each node installs what is enabled here on its own and reports back below.')}
       actions={
-        <Tooltip title={t('settings.common.refresh', 'Refresh')}>
-          <IconButton size="small" onClick={() => void load()}>
-            <RefreshCw size={16} />
-          </IconButton>
-        </Tooltip>
+        <>
+          <Button size="small" variant="outlined" disabled={isAdmin !== true} onClick={() => void importPackage()} data-testid="ext-tools-import">
+            {t('settings.extTools.import', 'Import package')}
+          </Button>
+          <Tooltip title={t('settings.common.refresh', 'Refresh')}>
+            <IconButton
+              size="small"
+              onClick={() => {
+                void load()
+                void loadSkills()
+              }}
+            >
+              <RefreshCw size={16} />
+            </IconButton>
+          </Tooltip>
+        </>
       }
     >
       {error ? <SectionNote tone="danger">{error}</SectionNote> : null}
+      {notice ? <SectionNote>{notice}</SectionNote> : null}
       {status && packages.length === 0 ? (
-        <SectionNote>{t('settings.extTools.empty', 'No package is published in this Zone yet. Publish one with `buckyos app publish`, or import a release with `buckyos ext-tools import`.')}</SectionNote>
+        <SectionNote>{t('settings.extTools.emptyImport', 'No extension package in this Zone yet. Import a .pikg to add one.')}</SectionNote>
       ) : null}
       {packages.map((pkg) => (
         <ListCard key={pkg.id}>
-          <PackageCard pkg={pkg} onChange={(id, enabled, version) => void ask(id, enabled, version)} busy={busy} online={online} t={t} />
+          <PackageCard pkg={pkg} onChange={(request) => void ask(request)} busy={busy} online={online} skillsIndex={skills} t={t} />
         </ListCard>
       ))}
       <Dialog open={pending != null} onClose={() => setPending(null)} data-testid="ext-tools-confirm">
-        <DialogTitle>{pending?.enabled ? t('settings.extTools.confirmEnable', 'Enable {{id}}?', { id: pending.id }) : t('settings.extTools.confirmDisable', 'Disable {{id}}?', { id: pending?.id ?? '' })}</DialogTitle>
+        <DialogTitle>{title}</DialogTitle>
         <DialogContent>
           {pending?.plan.errors.length ? (
             <SectionNote tone="danger">{pending.plan.errors.join('; ')}</SectionNote>
-          ) : pending?.enabled ? (
+          ) : pending?.request.enabled ? (
             <>
+              {(pending.plan.replaces ?? []).map((replaced) => (
+                <SectionNote key={replaced.id} tone="warning">
+                  {t('settings.extTools.confirmReplace', '{{id}} of {{app_id}} is enabled now. It will be replaced by the one of {{by_app_id}}.', replaced)}
+                </SectionNote>
+              ))}
               <p className="mb-2 text-sm">{t('settings.extTools.confirmNodes', 'Every node of the Zone will install these for all its Agents:')}</p>
               <ul className="list-disc pl-5 text-sm">
-                {pending.plan.enable.map((entry) => <li key={entry.manifest.id}>{entry.manifest.id} {entry.manifest.version}</li>)}
+                {pending.plan.enable.map((entry) => <PlanEntry key={entry.manifest.id} entry={entry} plan={pending.plan} current={pending.current} t={t} />)}
               </ul>
+              {(pending.plan.notes ?? []).map((note) => (
+                <p key={note} className="mt-2 text-xs text-[color:var(--cp-muted)]">{note}</p>
+              ))}
             </>
           ) : (
             <p className="text-sm">{t('settings.extTools.confirmRemove', 'Every node will remove it. Skills that rely on its commands stay installed and report what is missing.')}</p>

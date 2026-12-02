@@ -1,14 +1,15 @@
 //! AgentRoot layout, the identity it belongs to, and its sync from the
 //! agent package. Files the agent (or its owner) changed locally are never
 //! overwritten by a newer package: the manifest remembers what was
-//! installed, a file is replaced only while it still equals what was
-//! installed.
+//! installed and from which package, a file is replaced or removed only
+//! while it still equals what was installed; `agent.toml` is merged by key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use libopendan::protocol::SkillKind;
 use libopendan::state::ROLE_SUPPLEMENT_FILE;
 use ndn_lib::ObjId;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ pub const SYNC_MANIFEST: &str = ".meta/rootfs_sync.json";
 pub const IDENTITY_FILE: &str = ".meta/identity.json";
 /// Next to the AgentRoots: AgentRoots of earlier agents of the same name.
 pub const ARCHIVE_DIR: &str = ".archived";
-const SYNC_VERSION: u32 = 1;
+const SYNC_VERSION: u32 = 2;
 
 /// The agent an AgentRoot belongs to. `agent_doc_object_id` is the
 /// AgentDocument of its AgentSpec (`None` outside a zone): an agent deleted
@@ -147,11 +148,6 @@ pub fn claim(agent_root: &Path, identity: &RootIdentity) -> Result<Option<PathBu
     Ok(archived)
 }
 
-/// The AgentRoot has been synced from a package at least once.
-pub fn initialized(agent_root: &Path) -> bool {
-    agent_root.join(SYNC_MANIFEST).is_file()
-}
-
 /// The owner's supplement to the role, read by the behavior catalog after
 /// `role.md`. Empty: no file.
 pub fn write_role_supplement(agent_root: &Path, text: &str) -> Result<()> {
@@ -172,6 +168,14 @@ pub fn write_role_supplement(agent_root: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("write {}", path.display()))
 }
 
+/// Which package of the template a file of the AgentRoot came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Agent,
+    AgentSkills,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Manifest {
     version: u32,
@@ -182,27 +186,114 @@ struct Manifest {
 struct Entry {
     source_sha256: String,
     installed_sha256: String,
+    /// `None`: recorded before origins were; such a file is never removed by a sync, it takes the origin of the
+    /// package that next carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct SyncReport {
-    pub copied: usize,
-    pub updated: usize,
+/// The template's packages as deployed for the Agent: its `agent` sub package and, when the template has one, its
+/// `agent_skills` sub package. Without `agent_skills` the files an earlier one brought are removed like any other
+/// file the template dropped.
+#[derive(Debug, Clone, Copy)]
+pub struct Packages<'a> {
+    pub agent: &'a Path,
+    pub skills: Option<&'a Path>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptReason {
+    /// The template changed the file and the Agent changed it too.
+    Modified,
+    /// The template dropped the file; the Agent changed it, so it stays as the Agent's own.
+    ModifiedRemoved,
+    /// An installed skill package owns it.
+    SkillPackage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub path: String,
+    /// `agent.toml`: keys the template changed that keep the Agent's own value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<KeptReason>,
+}
+
+/// What a sync from the template's packages does to the AgentRoot. `kept` lists only files whose template change
+/// does not reach the Agent; a file only the Agent changed is `unchanged`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPlan {
+    pub added: Vec<PlanItem>,
+    pub updated: Vec<PlanItem>,
+    pub kept: Vec<PlanItem>,
+    pub removed: Vec<PlanItem>,
     pub unchanged: usize,
-    pub preserved: usize,
+}
+
+impl SyncPlan {
+    pub fn summary(&self) -> String {
+        format!(
+            "added={} updated={} kept={} removed={} unchanged={}",
+            self.added.len(),
+            self.updated.len(),
+            self.kept.len(),
+            self.removed.len(),
+            self.unchanged
+        )
+    }
+
+    fn push(&mut self, path: &str, action: Action) {
+        let item = |kept_keys: Vec<String>, reason: Option<KeptReason>| PlanItem {
+            path: path.to_string(),
+            kept_keys,
+            reason,
+        };
+        match action {
+            Action::Added => self.added.push(item(Vec::new(), None)),
+            Action::Updated(keys) => self.updated.push(item(keys, None)),
+            Action::Kept(reason, keys) => self.kept.push(item(keys, Some(reason))),
+            Action::Removed => self.removed.push(item(Vec::new(), None)),
+            Action::Unchanged => self.unchanged += 1,
+        }
+    }
+}
+
+enum Action {
+    Added,
+    Updated(Vec<String>),
+    Kept(KeptReason, Vec<String>),
+    Removed,
+    Unchanged,
 }
 
 pub fn ensure_layout(agent_root: &Path) -> Result<()> {
-    for rel in ["", ".meta", "behaviors", "cmd_skills", "plan_skills", "goal_skills", "goal_checks", "skills_drafts", "tools", "memory", "workspace", "sessions"] {
+    for rel in LAYOUT {
         let dir = agent_root.join(rel);
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     }
     Ok(())
 }
 
+const LAYOUT: [&str; 12] = ["", ".meta", "behaviors", "cmd_skills", "plan_skills", "goal_skills", "goal_checks", "skills_drafts", "tools", "memory", "workspace", "sessions"];
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
 fn sha256_file(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    Ok(hex::encode(Sha256::digest(&bytes)))
+    Ok(sha256_bytes(&bytes))
+}
+
+fn read_opt(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -221,6 +312,15 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn rel_key(root: &Path, path: &Path) -> Result<String> {
+    Ok(path
+        .strip_prefix(root)?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
 fn copy(source: &Path, target: &Path) -> Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -233,6 +333,22 @@ fn copy(source: &Path, target: &Path) -> Result<()> {
         let mut perm = fs::metadata(source)?.permissions();
         perm.set_mode(perm.mode() | 0o200);
         fs::set_permissions(target, perm)?;
+    }
+    Ok(())
+}
+
+/// Removes a file the template dropped and the directories it leaves empty, never a directory of the layout.
+fn remove(agent_root: &Path, key: &str) -> Result<()> {
+    let target = agent_root.join(key);
+    fs::remove_file(&target).with_context(|| format!("remove {}", target.display()))?;
+    let mut dir = target.parent();
+    while let Some(d) = dir {
+        let rel = rel_key(agent_root, d).unwrap_or_default();
+        if rel.is_empty() || LAYOUT.contains(&rel.as_str()) || !is_empty_dir(d)? {
+            break;
+        }
+        fs::remove_dir(d).with_context(|| format!("remove {}", d.display()))?;
+        dir = d.parent();
     }
     Ok(())
 }
@@ -258,80 +374,398 @@ fn save_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
         .with_context(|| format!("write {}", path.display()))
 }
 
-pub fn sync_from_package(package_root: &Path, agent_root: &Path) -> Result<SyncReport> {
-    if !package_root.is_dir() {
-        bail!("agent package directory {} does not exist", package_root.display());
+/// Paths an installed skill package owns (`cmd_skills/<name>/`): a sync neither replaces nor removes them.
+fn skill_owned(agent_root: &Path) -> Result<Vec<String>> {
+    if !agent_root.join(".meta").is_dir() {
+        return Ok(Vec::new());
+    }
+    Ok(libopendan::skills::installed_paths(agent_root)?)
+}
+
+fn owned_by(owned: &[String], key: &str) -> bool {
+    owned.iter().any(|p| key == p || (p.ends_with('/') && key.starts_with(p.as_str())))
+}
+
+/// One file of a package against the AgentRoot: replaced only while it still equals what was installed.
+fn sync_file(
+    agent_root: &Path,
+    key: &str,
+    source: &Path,
+    origin: Origin,
+    previous: Option<&Entry>,
+    apply: bool,
+) -> Result<(Action, Entry)> {
+    let source_hash = sha256_file(source)?;
+    if key == AGENT_TOML && origin == Origin::Agent {
+        if let Some(merged) = merge_agent_toml(agent_root, source, &source_hash, previous, apply)? {
+            return Ok(merged);
+        }
+    }
+    let target = agent_root.join(key);
+    let existing = target.is_file().then(|| sha256_file(&target)).transpose()?;
+    // A merged `agent.toml` holds the Agent's own values: never replaced as a whole.
+    let untouched = match (existing.as_deref(), previous) {
+        (None, _) => true,
+        (Some(cur), Some(p)) => cur == p.installed_sha256 && (key != AGENT_TOML || p.installed_sha256 == p.source_sha256),
+        (Some(cur), None) => cur == source_hash,
+    };
+    let template_changed = previous.is_none_or(|p| p.source_sha256 != source_hash);
+    let action = match (&existing, untouched) {
+        (None, _) => Action::Added,
+        (Some(cur), true) if *cur != source_hash => Action::Updated(Vec::new()),
+        (Some(_), true) => Action::Unchanged,
+        (Some(_), false) if template_changed => Action::Kept(KeptReason::Modified, Vec::new()),
+        (Some(_), false) => Action::Unchanged,
+    };
+    if apply && matches!(action, Action::Added | Action::Updated(_)) {
+        copy(source, &target)?;
+    }
+    if apply && key == AGENT_TOML && origin == Origin::Agent && untouched {
+        write_base(agent_root, &fs::read_to_string(source).with_context(|| format!("read {}", source.display()))?)?;
+    }
+    let installed_sha256 = match (untouched, previous) {
+        (true, _) => source_hash.clone(),
+        (false, Some(p)) => p.installed_sha256.clone(),
+        (false, None) => source_hash.clone(),
+    };
+    Ok((action, Entry { source_sha256: source_hash, installed_sha256, origin: Some(origin) }))
+}
+
+fn run(agent_root: &Path, packages: Packages, apply: bool) -> Result<SyncPlan> {
+    let mut sources: BTreeMap<String, (PathBuf, Origin)> = BTreeMap::new();
+    for (origin, root) in [(Origin::Agent, Some(packages.agent)), (Origin::AgentSkills, packages.skills)] {
+        let Some(root) = root else { continue };
+        if !root.is_dir() {
+            bail!("agent package directory {} does not exist", root.display());
+        }
+        let mut files = Vec::new();
+        collect(root, &mut files)?;
+        for source in files {
+            let key = rel_key(root, &source)?;
+            if key.starts_with(".meta/") {
+                continue;
+            }
+            sources.insert(key, (source, origin));
+        }
     }
     let manifest_path = agent_root.join(SYNC_MANIFEST);
     let mut manifest = load_manifest(&manifest_path)?;
     manifest.version = SYNC_VERSION;
-    let mut report = SyncReport::default();
-    // Installed skills belong to their skill package: a newer agent package
-    // neither replaces nor removes them.
-    let installed = libopendan::skills::installed_paths(agent_root)?;
-    let mut files = Vec::new();
-    collect(package_root, &mut files)?;
-    files.sort();
-    for source in files {
-        let rel = source.strip_prefix(package_root)?;
-        let key = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().to_string())
-            .collect::<Vec<_>>()
-            .join("/");
-        if key == SYNC_MANIFEST {
+    let owned = skill_owned(agent_root)?;
+    let mut plan = SyncPlan::default();
+    for (key, (source, origin)) in &sources {
+        if owned_by(&owned, key) {
+            let changed = match manifest.files.get(key) {
+                Some(p) => p.source_sha256 != sha256_file(source)?,
+                None => true,
+            };
+            plan.push(key, if changed { Action::Kept(KeptReason::SkillPackage, Vec::new()) } else { Action::Unchanged });
             continue;
         }
-        if installed.iter().any(|p| key == *p || (p.ends_with('/') && key.starts_with(p.as_str()))) {
-            report.preserved += 1;
-            log::warn!("rootfs: keep installed skill file {key}");
+        let (action, entry) = sync_file(agent_root, key, source, *origin, manifest.files.get(key), apply)?;
+        plan.push(key, action);
+        manifest.files.insert(key.clone(), entry);
+    }
+    let dropped: Vec<String> = manifest
+        .files
+        .iter()
+        .filter(|(key, entry)| entry.origin.is_some() && !sources.contains_key(*key))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in dropped {
+        let entry = manifest.files.remove(&key).expect("listed");
+        if owned_by(&owned, &key) {
             continue;
         }
-        let target = agent_root.join(rel);
-        let source_hash = sha256_file(&source)?;
-        let existing = target.is_file().then(|| sha256_file(&target)).transpose()?;
-        let previous = manifest.files.get(&key).cloned();
-        let untouched = match (existing.as_deref(), &previous) {
-            (None, _) => true,
-            (Some(cur), Some(p)) => cur == p.installed_sha256,
-            (Some(cur), None) => cur == source_hash,
-        };
-        match (&existing, untouched) {
-            (None, _) => {
-                copy(&source, &target)?;
-                report.copied += 1;
+        let target = agent_root.join(&key);
+        match target.is_file().then(|| sha256_file(&target)).transpose()? {
+            None => {}
+            Some(cur) if cur == entry.installed_sha256 => {
+                if apply {
+                    remove(agent_root, &key)?;
+                }
+                plan.push(&key, Action::Removed);
             }
-            (Some(cur), true) if cur != &source_hash => {
-                copy(&source, &target)?;
-                report.updated += 1;
-            }
-            (Some(_), true) => report.unchanged += 1,
-            (Some(_), false) => {
-                report.preserved += 1;
-                log::warn!("rootfs: keep locally modified {}", target.display());
+            Some(_) => plan.push(&key, Action::Kept(KeptReason::ModifiedRemoved, Vec::new())),
+        }
+    }
+    if apply {
+        save_manifest(&manifest_path, &manifest)?;
+    }
+    Ok(plan)
+}
+
+/// Syncs the AgentRoot from the template's packages: new files are copied, files the Agent left untouched follow
+/// the template, files the template dropped are removed while untouched, `agent.toml` is merged by key, and files
+/// the Agent changed or an installed skill package owns stay.
+pub fn sync(agent_root: &Path, packages: Packages) -> Result<SyncPlan> {
+    run(agent_root, packages, true)
+}
+
+/// What [`sync`] would do, without changing anything.
+pub fn plan(agent_root: &Path, packages: Packages) -> Result<SyncPlan> {
+    run(agent_root, packages, false)
+}
+
+// ---------------------------------------------------------------------------
+// agent.toml
+// ---------------------------------------------------------------------------
+
+const AGENT_TOML: &str = "agent.toml";
+/// The template's text of `agent.toml` the AgentRoot was last synced from: the base of the next key merge.
+pub const TOML_BASE: &str = ".meta/rootfs_base/agent.toml";
+
+fn write_base(agent_root: &Path, text: &str) -> Result<()> {
+    let path = agent_root.join(TOML_BASE);
+    if read_opt(&path)?.as_deref() == Some(text) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    libopendan::fsutil::atomic_replace(&path, text.as_bytes()).with_context(|| format!("write {}", path.display()))
+}
+
+type Leaves = BTreeMap<Vec<String>, toml::Value>;
+
+fn leaves(table: &toml::Table, prefix: &mut Vec<String>, out: &mut Leaves) {
+    for (key, value) in table {
+        prefix.push(key.clone());
+        match value {
+            toml::Value::Table(t) => leaves(t, prefix, out),
+            other => {
+                out.insert(prefix.clone(), other.clone());
             }
         }
-        manifest.files.insert(
-            key,
-            Entry {
-                installed_sha256: if untouched {
-                    source_hash.clone()
-                } else {
-                    previous
-                        .map(|p| p.installed_sha256)
-                        .unwrap_or_else(|| existing.unwrap_or_default())
-                },
-                source_sha256: source_hash,
-            },
-        );
+        prefix.pop();
+    }
+}
+
+fn leaves_of(table: &toml::Table) -> Leaves {
+    let mut out = Leaves::new();
+    leaves(table, &mut Vec::new(), &mut out);
+    out
+}
+
+fn differing(a: &Leaves, b: &Leaves) -> BTreeSet<Vec<String>> {
+    a.keys()
+        .chain(b.keys())
+        .filter(|k| a.get(*k) != b.get(*k))
+        .cloned()
+        .collect()
+}
+
+fn set_path(table: &mut toml::Table, path: &[String], value: toml::Value) {
+    let (last, parents) = path.split_last().expect("a leaf has a key");
+    let mut at = table;
+    for key in parents {
+        let slot = at.entry(key.clone()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if !slot.is_table() {
+            *slot = toml::Value::Table(toml::Table::new());
+        }
+        at = slot.as_table_mut().expect("a table");
+    }
+    at.insert(last.clone(), value);
+}
+
+fn remove_path(table: &mut toml::Table, path: &[String]) {
+    let (last, parents) = path.split_last().expect("a leaf has a key");
+    let mut at = table;
+    for key in parents {
+        match at.get_mut(key).and_then(toml::Value::as_table_mut) {
+            Some(next) => at = next,
+            None => return,
+        }
+    }
+    at.remove(last);
+}
+
+struct TomlMerge {
+    /// `None`: the Agent's file already is the merge.
+    text: Option<String>,
+    applied: Vec<String>,
+    kept: Vec<String>,
+}
+
+/// Three-way merge by key: keys the Agent changed since `base` keep its values, every other key is the template's.
+/// `None` when one of the texts is not TOML.
+fn merge_toml(base: &str, local: &str, template: &str) -> Option<TomlMerge> {
+    let base_t: toml::Table = toml::from_str(base).ok()?;
+    let local_t: toml::Table = toml::from_str(local).ok()?;
+    let template_t: toml::Table = toml::from_str(template).ok()?;
+    let (base_l, local_l, template_l) = (leaves_of(&base_t), leaves_of(&local_t), leaves_of(&template_t));
+    let own = differing(&base_l, &local_l);
+    let changed = differing(&base_l, &template_l);
+    let mut merged = template_t.clone();
+    for path in &own {
+        match local_l.get(path) {
+            Some(value) => set_path(&mut merged, path, value.clone()),
+            None => remove_path(&mut merged, path),
+        }
+    }
+    let show = |paths: Vec<&Vec<String>>| paths.into_iter().map(|p| p.join(".")).collect::<Vec<_>>();
+    let text = if merged == local_t {
+        None
+    } else if merged == template_t {
+        Some(template.to_string())
+    } else {
+        let names = show(own.iter().collect()).join(", ");
+        Some(format!(
+            "# The template's agent.toml with this Agent's own values for: {names}.\n# The template's text: {TOML_BASE}\n{}",
+            toml::to_string(&merged).ok()?
+        ))
+    };
+    Some(TomlMerge {
+        text,
+        applied: show(changed.difference(&own).collect()),
+        kept: show(changed.intersection(&own).collect()),
+    })
+}
+
+/// `agent.toml` is merged by key once the template's previous text is known (kept at [`TOML_BASE`]; the current
+/// one when the template did not change it). `None`: synced like any other file.
+fn merge_agent_toml(
+    agent_root: &Path,
+    source: &Path,
+    source_hash: &str,
+    previous: Option<&Entry>,
+    apply: bool,
+) -> Result<Option<(Action, Entry)>> {
+    let target = agent_root.join(AGENT_TOML);
+    let Some(local) = read_opt(&target)? else { return Ok(None) };
+    let template = fs::read_to_string(source).with_context(|| format!("read {}", source.display()))?;
+    let base = match read_opt(&agent_root.join(TOML_BASE))? {
+        Some(base) => base,
+        None if previous.is_some_and(|p| p.source_sha256 == source_hash) => template.clone(),
+        None => return Ok(None),
+    };
+    let Some(merge) = merge_toml(&base, &local, &template) else {
+        log::warn!("rootfs: {} is not TOML on one side; synced as a whole file", target.display());
+        return Ok(None);
+    };
+    let action = match (merge.applied.is_empty(), merge.kept.is_empty()) {
+        (true, true) => Action::Unchanged,
+        (true, false) => Action::Kept(KeptReason::Modified, merge.kept),
+        (false, _) => Action::Updated(merge.kept),
+    };
+    let installed = merge.text.as_deref().unwrap_or(&local);
+    if apply {
+        if let Some(text) = &merge.text {
+            libopendan::fsutil::atomic_replace(&target, text.as_bytes())
+                .with_context(|| format!("write {}", target.display()))?;
+        }
+        write_base(agent_root, &template)?;
+    }
+    Ok(Some((
+        action,
+        Entry {
+            source_sha256: source_hash.to_string(),
+            installed_sha256: sha256_bytes(installed.as_bytes()),
+            origin: Some(Origin::Agent),
+        },
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// built-in skills
+// ---------------------------------------------------------------------------
+
+static PACKAGES: std::sync::Mutex<BTreeMap<PathBuf, (PathBuf, Option<PathBuf>)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The packages the Loader synced `agent_root` from, for [`restore_builtin_skill`].
+pub fn register_packages(agent_root: &Path, packages: Packages) {
+    PACKAGES.lock().expect("packages").insert(
+        agent_root.to_path_buf(),
+        (packages.agent.to_path_buf(), packages.skills.map(Path::to_path_buf)),
+    );
+}
+
+/// After an installed skill package that replaced a skill of the template is removed: the template's copy of
+/// `<kind dir>/<name>/` comes back from the Agent's packages at once. `false`: the template has no such skill, the
+/// Loader runs without a package, or a skill package still owns it.
+pub fn restore_builtin_skill(agent_root: &Path, kind: SkillKind, name: &str) -> Result<bool> {
+    let Some((agent, skills)) = PACKAGES.lock().expect("packages").get(agent_root).cloned() else {
+        return Ok(false);
+    };
+    let dir = format!("{}/{name}", kind.dir());
+    if owned_by(&skill_owned(agent_root)?, &format!("{dir}/")) {
+        return Ok(false);
+    }
+    let mut sources: BTreeMap<String, (PathBuf, Origin)> = BTreeMap::new();
+    for (origin, root) in [(Origin::Agent, Some(agent)), (Origin::AgentSkills, skills)] {
+        let Some(root) = root else { continue };
+        let at = root.join(&dir);
+        if !at.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect(&at, &mut files)?;
+        for source in files {
+            sources.insert(rel_key(&root, &source)?, (source, origin));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(false);
+    }
+    let manifest_path = agent_root.join(SYNC_MANIFEST);
+    let mut manifest = load_manifest(&manifest_path)?;
+    manifest.version = SYNC_VERSION;
+    for (key, (source, origin)) in &sources {
+        let (_, entry) = sync_file(agent_root, key, source, *origin, manifest.files.get(key), true)?;
+        manifest.files.insert(key.clone(), entry);
     }
     save_manifest(&manifest_path, &manifest)?;
-    Ok(report)
+    log::info!("rootfs: {dir} restored from the template ({} files)", sources.len());
+    Ok(true)
+}
+
+/// `opendan rootfs-plan --agent-root <dir> --package <dir> [--skills-package <dir>]`: what a sync from these
+/// packages would do to the AgentRoot, as JSON (`SyncPlan`).
+pub fn plan_main(args: &[String]) -> i32 {
+    let mut agent_root = None;
+    let mut package = None;
+    let mut skills = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let slot = match arg.as_str() {
+            "--agent-root" => &mut agent_root,
+            "--package" => &mut package,
+            "--skills-package" => &mut skills,
+            other => {
+                eprintln!("opendan rootfs-plan: unknown argument {other}");
+                return 2;
+            }
+        };
+        *slot = it.next().map(PathBuf::from);
+    }
+    let (Some(agent_root), Some(package)) = (agent_root, package) else {
+        eprintln!("usage: opendan rootfs-plan --agent-root <dir> --package <dir> [--skills-package <dir>]");
+        return 2;
+    };
+    match plan(&agent_root, Packages { agent: &package, skills: skills.as_deref() }) {
+        Ok(plan) => {
+            println!("{}", serde_json::to_string(&plan).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("opendan rootfs-plan: {e:#}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sync_agent(pkg: &Path, root: &Path) -> SyncPlan {
+        sync(root, Packages { agent: pkg, skills: None }).unwrap()
+    }
+
+    fn paths(items: &[PlanItem]) -> Vec<&str> {
+        items.iter().map(|i| i.path.as_str()).collect()
+    }
 
     #[test]
     fn package_updates_reach_untouched_files_only() {
@@ -341,23 +775,179 @@ mod tests {
         fs::write(pkg.join("role.md"), "role v1").unwrap();
         fs::write(pkg.join("behaviors/do.toml"), "v1").unwrap();
         ensure_layout(&root).unwrap();
-        let r = sync_from_package(&pkg, &root).unwrap();
-        assert_eq!((r.copied, r.updated, r.preserved), (2, 0, 0));
+        let r = sync_agent(&pkg, &root);
+        assert_eq!((r.added.len(), r.updated.len(), r.kept.len()), (2, 0, 0));
 
         fs::write(root.join("role.md"), "my own role").unwrap();
         fs::write(pkg.join("role.md"), "role v2").unwrap();
         fs::write(pkg.join("behaviors/do.toml"), "v2").unwrap();
-        let r = sync_from_package(&pkg, &root).unwrap();
-        assert_eq!((r.copied, r.updated, r.preserved), (0, 1, 1));
+        let r = sync_agent(&pkg, &root);
+        assert_eq!((paths(&r.updated), paths(&r.kept)), (vec!["behaviors/do.toml"], vec!["role.md"]));
+        assert_eq!(r.kept[0].reason, Some(KeptReason::Modified));
         assert_eq!(fs::read_to_string(root.join("role.md")).unwrap(), "my own role");
         assert_eq!(fs::read_to_string(root.join("behaviors/do.toml")).unwrap(), "v2");
         // Still preserved on the next start, and files the agent created
         // itself are never touched.
         fs::create_dir_all(root.join("cmd_skills/mine")).unwrap();
         fs::write(root.join("cmd_skills/mine/SKILL.md"), "x").unwrap();
-        let r = sync_from_package(&pkg, &root).unwrap();
-        assert_eq!((r.unchanged, r.preserved), (1, 1));
+        let r = sync_agent(&pkg, &root);
+        assert_eq!((r.unchanged, r.kept.len()), (2, 0));
+        assert_eq!(fs::read_to_string(root.join("role.md")).unwrap(), "my own role");
         assert!(root.join("cmd_skills/mine/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn a_file_prepared_by_hand_is_never_taken_for_the_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, root) = (dir.path().join("pkg"), dir.path().join("root"));
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("role.md"), "role v1").unwrap();
+        ensure_layout(&root).unwrap();
+        fs::write(root.join("role.md"), "by hand").unwrap();
+        for _ in 0..2 {
+            sync_agent(&pkg, &root);
+            assert_eq!(fs::read_to_string(root.join("role.md")).unwrap(), "by hand");
+        }
+    }
+
+    #[test]
+    fn files_the_template_dropped_go_unless_the_agent_changed_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, skills, root) = (dir.path().join("pkg"), dir.path().join("skills"), dir.path().join("root"));
+        fs::create_dir_all(pkg.join("cmd_skills/old/references")).unwrap();
+        fs::create_dir_all(skills.join("cmd_skills/extra")).unwrap();
+        fs::write(pkg.join("role.md"), "role").unwrap();
+        fs::write(pkg.join("cmd_skills/old/SKILL.md"), "old").unwrap();
+        fs::write(pkg.join("cmd_skills/old/references/more.md"), "more").unwrap();
+        fs::write(pkg.join("self.md"), "self").unwrap();
+        fs::write(skills.join("cmd_skills/extra/SKILL.md"), "extra").unwrap();
+        ensure_layout(&root).unwrap();
+        sync(&root, Packages { agent: &pkg, skills: Some(&skills) }).unwrap();
+        fs::write(root.join("self.md"), "my self").unwrap();
+        fs::write(root.join("notes.md"), "the agent's own").unwrap();
+
+        fs::remove_dir_all(pkg.join("cmd_skills/old")).unwrap();
+        fs::remove_file(pkg.join("self.md")).unwrap();
+        // The agent package alone does not remove what the skills package brought.
+        let before = plan(&root, Packages { agent: &pkg, skills: Some(&skills) }).unwrap();
+        assert_eq!(paths(&before.removed), vec!["cmd_skills/old/SKILL.md", "cmd_skills/old/references/more.md"]);
+        assert_eq!(paths(&before.kept), vec!["self.md"]);
+        assert_eq!(before.kept[0].reason, Some(KeptReason::ModifiedRemoved));
+        assert!(root.join("cmd_skills/old/SKILL.md").is_file(), "a plan changes nothing");
+        let r = sync(&root, Packages { agent: &pkg, skills: Some(&skills) }).unwrap();
+        assert_eq!(r, before);
+        assert!(!root.join("cmd_skills/old").exists(), "the emptied directory goes too");
+        assert!(root.join("cmd_skills").is_dir() && root.join("cmd_skills/extra/SKILL.md").is_file());
+        assert_eq!(fs::read_to_string(root.join("self.md")).unwrap(), "my self");
+        assert!(root.join("notes.md").is_file());
+        // No longer the template's: a later template bringing it back keeps the agent's.
+        fs::write(pkg.join("self.md"), "self v2").unwrap();
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(fs::read_to_string(root.join("self.md")).unwrap(), "my self");
+        // A template without the skills package drops what it brought.
+        assert_eq!(paths(&r.removed), vec!["cmd_skills/extra/SKILL.md"]);
+        assert!(!root.join("cmd_skills/extra").exists());
+    }
+
+    #[test]
+    fn files_of_an_older_manifest_are_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, root) = (dir.path().join("pkg"), dir.path().join("root"));
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("role.md"), "role").unwrap();
+        ensure_layout(&root).unwrap();
+        fs::write(root.join("gone.md"), "x").unwrap();
+        let hash = sha256_bytes(b"x");
+        fs::write(
+            root.join(SYNC_MANIFEST),
+            serde_json::json!({ "version": 1, "files": { "gone.md": { "source_sha256": hash, "installed_sha256": hash } } }).to_string(),
+        )
+        .unwrap();
+        let r = sync_agent(&pkg, &root);
+        assert!(r.removed.is_empty() && root.join("gone.md").is_file());
+    }
+
+    #[test]
+    fn agent_toml_is_merged_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, root) = (dir.path().join("pkg"), dir.path().join("root"));
+        fs::create_dir_all(&pkg).unwrap();
+        let v1 = "# the template\n[loader]\nidle_unload_secs = 900\nwebui = true\n\n[runtime]\nlanguage = \"en\"\n";
+        fs::write(pkg.join("agent.toml"), v1).unwrap();
+        ensure_layout(&root).unwrap();
+        sync_agent(&pkg, &root);
+        assert_eq!(fs::read_to_string(root.join(TOML_BASE)).unwrap(), v1);
+
+        // Untouched: the template's text, comments and all.
+        let v2 = "# the template v2\n[loader]\nidle_unload_secs = 600\nwebui = true\n\n[runtime]\nlanguage = \"en\"\n";
+        fs::write(pkg.join("agent.toml"), v2).unwrap();
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(paths(&r.updated), vec!["agent.toml"]);
+        assert_eq!(fs::read_to_string(root.join("agent.toml")).unwrap(), v2);
+
+        // The agent's own value of one key stays; the template's other changes arrive.
+        fs::write(root.join("agent.toml"), v2.replace("language = \"en\"", "language = \"zh\"")).unwrap();
+        let v3 = "[loader]\nidle_unload_secs = 300\nwebui = false\n\n[runtime]\nlanguage = \"fr\"\n\n[loader.goals]\nenabled = false\n";
+        fs::write(pkg.join("agent.toml"), v3).unwrap();
+        let planned = plan(&root, Packages { agent: &pkg, skills: None }).unwrap();
+        assert_eq!(paths(&planned.updated), vec!["agent.toml"]);
+        assert_eq!(planned.updated[0].kept_keys, vec!["runtime.language".to_string()]);
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(r, planned);
+        let merged: toml::Table = toml::from_str(&fs::read_to_string(root.join("agent.toml")).unwrap()).unwrap();
+        assert_eq!(merged["runtime"]["language"].as_str(), Some("zh"));
+        assert_eq!(merged["loader"]["idle_unload_secs"].as_integer(), Some(300));
+        assert_eq!(merged["loader"]["webui"].as_bool(), Some(false));
+        assert_eq!(merged["loader"]["goals"]["enabled"].as_bool(), Some(false));
+        assert_eq!(fs::read_to_string(root.join(TOML_BASE)).unwrap(), v3);
+        // Nothing new: the merged file stays as it is.
+        let r = sync_agent(&pkg, &root);
+        assert_eq!((r.updated.len(), r.kept.len(), r.unchanged), (0, 0, 1));
+        // Only the agent's key changed in the template: kept, nothing to apply.
+        let v4 = v3.replace("language = \"fr\"", "language = \"de\"");
+        fs::write(pkg.join("agent.toml"), &v4).unwrap();
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(paths(&r.kept), vec!["agent.toml"]);
+        assert_eq!(r.kept[0].kept_keys, vec!["runtime.language".to_string()]);
+        // Not TOML: synced as a whole file, the agent's text stays.
+        fs::write(root.join("agent.toml"), "not = [toml").unwrap();
+        fs::write(pkg.join("agent.toml"), v4.replace("300", "200")).unwrap();
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(paths(&r.kept), vec!["agent.toml"]);
+        assert_eq!(fs::read_to_string(root.join("agent.toml")).unwrap(), "not = [toml");
+    }
+
+    #[test]
+    fn a_removed_skill_package_gives_back_the_templates_skill() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, root) = (dir.path().join("pkg"), dir.path().join("root"));
+        fs::create_dir_all(pkg.join("cmd_skills/demo/references")).unwrap();
+        fs::write(pkg.join("cmd_skills/demo/SKILL.md"), "package demo").unwrap();
+        fs::write(pkg.join("cmd_skills/demo/references/more.md"), "package more").unwrap();
+        ensure_layout(&root).unwrap();
+        sync_agent(&pkg, &root);
+        assert!(!restore_builtin_skill(&root, SkillKind::Work, "demo").unwrap(), "no packages registered yet");
+        register_packages(&root, Packages { agent: &pkg, skills: None });
+        let file = |t: &str| libopendan::skills::SkillFile {
+            content: base64::engine::general_purpose::STANDARD.encode(t),
+        };
+        let skill = libopendan::skills::SkillPackage {
+            package: "demo-skills".into(),
+            version: "1.0.0".into(),
+            files: [("cmd_skills/demo/SKILL.md".to_string(), file("installed demo"))].into_iter().collect(),
+            ..Default::default()
+        };
+        libopendan::skills::install(&root, &skill, true, "owner", None).unwrap();
+        assert!(!restore_builtin_skill(&root, SkillKind::Work, "demo").unwrap(), "the skill package still owns it");
+        libopendan::skills::remove(&root, SkillKind::Work, "demo", "owner").unwrap();
+        assert!(!root.join("cmd_skills/demo").exists());
+        assert!(restore_builtin_skill(&root, SkillKind::Work, "demo").unwrap());
+        assert_eq!(fs::read_to_string(root.join("cmd_skills/demo/SKILL.md")).unwrap(), "package demo");
+        assert_eq!(fs::read_to_string(root.join("cmd_skills/demo/references/more.md")).unwrap(), "package more");
+        assert!(!restore_builtin_skill(&root, SkillKind::Work, "absent").unwrap());
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(r.unchanged, 2, "restored as the template's own");
     }
 
     fn identity(did: &str, doc: Option<&str>) -> RootIdentity {
@@ -383,18 +973,18 @@ mod tests {
         let skill = libopendan::skills::SkillPackage {
             package: "demo-skills".into(),
             version: "1.0.0".into(),
-            pikg_digest: None,
-            imported_from: None,
             files: [
                 ("cmd_skills/demo/SKILL.md".to_string(), file("installed demo")),
                 ("cmd_skills/demo/references/more.md".to_string(), file("installed reference")),
             ]
             .into_iter()
             .collect(),
+            ..Default::default()
         };
         libopendan::skills::install(&root, &skill, false, "owner", None).unwrap();
-        let r = sync_from_package(&pkg, &root).unwrap();
-        assert_eq!(r.preserved, 1);
+        let r = sync_agent(&pkg, &root);
+        assert_eq!(paths(&r.kept), vec!["cmd_skills/demo/SKILL.md"]);
+        assert_eq!(r.kept[0].reason, Some(KeptReason::SkillPackage));
         assert_eq!(fs::read_to_string(root.join("cmd_skills/demo/SKILL.md")).unwrap(), "installed demo");
         assert_eq!(fs::read_to_string(root.join("tools/demo/bin/demo")).unwrap(), "package tool", "the Agent package's own tools are the package's");
         assert!(root.join("goal_skills").is_dir());
@@ -481,7 +1071,7 @@ mod tests {
         fs::write(pkg.join("role.md"), "role").unwrap();
         ensure_layout(&root).unwrap();
         fs::write(root.join(SYNC_MANIFEST), "{ not json").unwrap();
-        let err = format!("{:#}", sync_from_package(&pkg, &root).unwrap_err());
+        let err = format!("{:#}", sync(&root, Packages { agent: &pkg, skills: None }).unwrap_err());
         assert!(err.contains("damaged"), "{err}");
         assert!(!root.join("role.md").exists());
     }

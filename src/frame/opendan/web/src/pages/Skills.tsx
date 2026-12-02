@@ -17,8 +17,8 @@ import {
   type SkillRuntimeStatus,
   type SkillSource,
 } from '../model'
-import { pickFile } from '../pickFile'
-import { readSkillPikg } from '../pikg'
+import { SystemDialogError } from 'buckyos/content'
+import { openInstaller, pickFile } from '../pickFile'
 import { outerTarget } from '../runtimes'
 import { Badge, ConfirmDialog, Empty, ErrorBox, Mono, Note, Panel, Pre, Sid, Time, type ConfirmRequest } from '../ui'
 
@@ -304,18 +304,18 @@ interface PlanRequest {
   /** Tells one source from another in the query cache. */
   key: string
   title: string
-  ignored?: string[]
 }
 
-/** §3.6.1 B: what the package holds, what it replaces and the risks; then the owner says yes. */
-function PlanDialog({ request, onClose, onDone }: { request: PlanRequest; onClose: () => void; onDone: (plan: InstallPlan) => void }) {
-  const plan = useQuery(['skills.install_plan', request.key], () => dataModel.skillInstallPlan(request.source), false)
+/** §3.6.1 B: what a draft holds, what it replaces and the risks, its commands on the runtime the page shows; then the
+ * owner says yes. */
+function PlanDialog({ request, runtimeId, onClose, onDone }: { request: PlanRequest; runtimeId: string; onClose: () => void; onDone: (plan: InstallPlan) => void }) {
+  const plan = useQuery(['skills.install_plan', request.key, runtimeId], () => dataModel.skillInstallPlan(request.source, runtimeId), false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const data = plan.data
   const stale = plan.isValidating || plan.isLoading
   const replaced = data?.skills.filter((s) => s.replaces) ?? []
-  const notInstallable = data?.risk.findings.some((f) => f.level === 'error') ?? false
+  const notInstallable = (data?.risk.findings.some((f) => f.level === 'error') || Boolean(data?.blockers?.length)) ?? false
   const partial = data?.command_status?.filter((c) => c.status.state === 'partial') ?? []
 
   const install = async () => {
@@ -384,7 +384,6 @@ function PlanDialog({ request, onClose, onDone }: { request: PlanRequest; onClos
               <Empty>{t('skNoFindings')}</Empty>
             )}
             <p className="mb-4 text-mute" data-testid="plan-text-only">{t('skInstallTextOnly')}</p>
-            {request.ignored?.length ? <p className="mb-2 text-mute">{t('skIgnoredFiles', { n: request.ignored.length })}</p> : null}
           </div>
         )}
         <ErrorBox error={error} />
@@ -402,35 +401,31 @@ function PlanDialog({ request, onClose, onDone }: { request: PlanRequest; onClos
   )
 }
 
-const PIKG_ACCEPT = [{ ext: ['.pikg', '.zip'] }, { mime: 'application/zip' }]
-
-function InstallPanel({ plan }: { plan: (request: PlanRequest) => void }) {
+/** Skill packages go through the system installer, like every `.pikg`: it shows the levels and this Agent's plan. */
+function InstallPanel({ onInstalled }: { onInstalled: (notice: string) => void }) {
+  const profile = useQuery(['agent.profile'], () => dataModel.profile())
+  const agentId = profile.data?.agent_id
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const pick = async () => {
+  const noInstaller = () => new Error(t('skPackageNoInstaller', { agent: agentId ?? '<agent_id>' }))
+  const install = async () => {
     setBusy(true)
     setError(null)
     try {
-      const file = await pickFile(PIKG_ACCEPT)
-      if (!file) return
-      const read = await readSkillPikg(file)
-      plan({
-        source: { package: read.package },
-        key: read.package.pikg_digest ?? file.name,
-        title: t('skInstallTitle', { name: `${read.package.package} ${read.package.version}`.trim() }),
-        ignored: read.ignored,
-      })
+      const result = await openInstaller({ expect_kind: 'agent_skills', agent_id: agentId })
+      if (!result) throw noInstaller()
+      if (result.action === 'installed') onInstalled(t('skPackageInstalled', { name: result.app_id, version: result.version }))
     } catch (e) {
-      setError(e)
+      setError(e instanceof SystemDialogError && e.code === 'unsupported' ? noInstaller() : e)
     } finally {
       setBusy(false)
     }
   }
   return (
-    <Panel title={t('skInstallFromFile')} testId="skills-install">
-      <p className="mb-3 max-w-3xl text-xs leading-5 text-mute">{t('skInstallHint')}</p>
+    <Panel title={t('skPackageInstall')} testId="skills-install">
+      <p className="mb-3 max-w-3xl text-xs leading-5 text-mute">{t('skPackageInstallHint')}</p>
       <ErrorBox error={error} />
-      <button className="btn" disabled={busy} data-testid="skills-pikg-choose" onClick={() => void pick()}>{t(busy ? 'loading' : 'skChoosePikg')}</button>
+      <button className="btn" disabled={busy || !agentId} data-testid="skills-package-install" onClick={() => void install()}>{t(busy ? 'loading' : 'skPackageChoose')}</button>
     </Panel>
   )
 }
@@ -739,7 +734,7 @@ export default function SkillsPage() {
 
       <UiSetPanel busy={busy} run={run} />
       <SelfImprovePanel busy={busy} run={run} />
-      <InstallPanel plan={setPlan} />
+      <InstallPanel onInstalled={(text) => { setNotice(text); refresh() }} />
       <DraftsPanel plan={setPlan} ask={ask} />
       <ImportPanel />
       <AuditPanel />
@@ -749,6 +744,7 @@ export default function SkillsPage() {
         <PlanDialog
           key={plan.key}
           request={plan}
+          runtimeId={runtimeId}
           onClose={() => setPlan(null)}
           onDone={(done) => {
             setNotice(t('skInstalled', { skills: done.skills.map((s) => s.name).join(', ') }))

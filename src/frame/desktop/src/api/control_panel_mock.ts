@@ -605,7 +605,7 @@ function toEntry(state: MockState, agent: MockAgent): AgentEntry {
       configured_default_runtime_id: agent.settings.configured_default_runtime_id ?? null,
     },
     install: { ...agent.install },
-    template: { ...agent.template },
+    template: templateBinding(state, agent),
     runtime: agent.installed
       ? {
         app_instance_id: `${agent.agent_id}@${agent.owner_user_id}`,
@@ -614,6 +614,57 @@ function toEntry(state: MockState, agent: MockAgent): AgentEntry {
         state: agent.install.state === 'ready' ? 'running' : 'new',
       }
       : null,
+  }
+}
+
+function templateBinding(state: MockState, agent: MockAgent) {
+  const latest = state.templates.find((template) => template.template_id === agent.template.template_id)
+  return {
+    ...agent.template,
+    latest_version: latest?.version ?? null,
+    update_available: !!latest && latest.version !== agent.template.version,
+  }
+}
+
+/** `agent.list_templates`: each template with the caller's Agents built from it (U7). */
+function templatesWithUsers(state: MockState) {
+  return state.templates.map((template) => {
+    const used_by = liveAgents(state)
+      .filter((agent) => agent.owner_user_id === state.account.user_id && agent.template.template_id === template.template_id)
+      .map((agent) => ({
+        agent_id: agent.agent_id,
+        display_name: displayName(agent),
+        version: agent.template.version,
+        follows_template: agent.settings.template_auto_update,
+        update_available: agent.template.version !== template.version,
+      }))
+    return { ...template, used_by, deletable: template.source === 'installed' && used_by.length === 0 }
+  })
+}
+
+/** `agent.template.update_plan`: a fixed summary of what the move changes (XA6). */
+function templateUpdatePlan(state: MockState, params: Record<string, unknown>) {
+  const agent = findAgent(state, stringParam(params, 'agent_id'))
+  const templateId = typeof params.template_id === 'string' && params.template_id ? params.template_id : agent.template.template_id
+  const template = state.templates.find((item) => item.template_id === templateId)
+  if (!template) throw new MockRpcError(`template_not_found: ${templateId}`)
+  const satisfied = template.template_id === agent.template.template_id && template.version === agent.template.version
+  return {
+    agent_id: agent.agent_id,
+    from: { template_id: agent.template.template_id, version: agent.template.version, app_doc_object_id: `appdoc:${agent.template.version}` },
+    to: { template_id: template.template_id, source: template.source, version: template.version, app_doc_object_id: `appdoc:${template.version}` },
+    satisfied,
+    changes: satisfied
+      ? { available: false, reason: 'satisfied' }
+      : {
+        available: true,
+        added: [{ path: 'cmd_skills/release_notes/SKILL.md' }],
+        updated: [{ path: 'behaviors/chat_route.toml' }, { path: 'agent.toml', kept_keys: ['runtime.language'] }],
+        kept: [{ path: 'role.md', reason: 'modified' }],
+        removed: [{ path: 'cmd_skills/legacy/SKILL.md' }],
+        unchanged: 120,
+      },
+    plan_digest: `agenttplupdate:${agent.agent_id}:${agent.template.version}:${template.template_id}:${template.version}`,
   }
 }
 
@@ -1645,7 +1696,30 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       requireCreator(state)
       return checkName(state, stringParam(params, 'name'))
     case 'agent.list_templates':
-      return { templates: state.templates.map((template) => ({ ...template })) }
+      return { templates: templatesWithUsers(state) }
+    case 'agent.template.delete': {
+      requireAdmin(state)
+      const templateId = stringParam(params, 'template_id')
+      const template = templatesWithUsers(state).find((item) => item.template_id === templateId)
+      if (!template) throw new MockRpcError(`template_not_found: ${templateId}`)
+      if (template.source === 'bundled') throw new MockRpcError('template_bundled: a built-in template cannot be deleted')
+      if (template.used_by.length > 0) {
+        throw new MockRpcError(`template_in_use: ${templateId} is used by ${template.used_by.map((user) => user.agent_id).join(', ')}`)
+      }
+      state.templates = state.templates.filter((item) => item.template_id !== templateId)
+      return { ok: true, template_id: templateId, owner_user_id: state.account.user_id, version: template.version }
+    }
+    case 'agent.template.update_plan':
+      return templateUpdatePlan(state, params)
+    case 'agent.template.update': {
+      const plan = templateUpdatePlan(state, params)
+      if (plan.plan_digest !== params.plan_digest) throw new MockRpcError('plan_changed: the template or the Agent changed since the summary was made; look at it again')
+      const agent = findAgent(state, plan.agent_id)
+      if (!plan.satisfied) {
+        agent.template = { ...agent.template, template_id: plan.to.template_id, source: plan.to.source, version: plan.to.version, loaded_version: plan.to.version }
+      }
+      return { action: plan.satisfied ? 'satisfied' : 'template_updated', agent_id: agent.agent_id, template_id: plan.to.template_id, version: plan.to.version, runtime_task_id: null }
+    }
     case 'system.product.get': {
       const lite = state.edition === 'lite'
       const holder = lite ? agentSlotHolder(state) : undefined
@@ -1765,6 +1839,14 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       if (typeof params.allow_group === 'boolean') agent.settings.allow_group = params.allow_group
       if (typeof params.homestation === 'boolean') agent.settings.homestation = params.homestation
       if (typeof params.auto_share_results === 'boolean') agent.settings.auto_share_results = params.auto_share_results
+      if (typeof params.template_auto_update === 'boolean') agent.settings.template_auto_update = params.template_auto_update
+      if (typeof params.role_supplement === 'string') agent.settings.role_supplement = params.role_supplement.trim()
+      if (params.permission_mode === 'read_write' || params.permission_mode === 'read_only') {
+        if (params.permission_mode !== agent.permission_mode && !agent.settings.template_auto_update && templateBinding(state, agent).update_available) {
+          throw new MockRpcError('template_update_required: changing the permission mode rebuilds the Agent from its template; update the template first')
+        }
+        agent.permission_mode = params.permission_mode
+      }
       if ('runtimes' in params || 'default_runtime_id' in params) applyRuntimeChanges(state, agent, params.runtimes, params.default_runtime_id)
       return toEntry(state, agent)
     }

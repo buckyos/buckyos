@@ -94,7 +94,7 @@ site source put <dir> --state active                                 # 校验来
 site sync <source> --dir <dir>                                       # 完整同步一次并送进 HomeStation；作业就是它
 site capture <url> --tags topic:th-1                                 # 来源以外的一个公开网页：收成 _found 的文章，送进 HomeStation
 site source put <dir> --state active --goal <goal_id> --for "<Topic>" # Goal 为一个 Topic 加的来源（added_by、added_for）
-site garden grant garden-news --sources news-yahoo-co-jp             # 花园 garden-news 能读哪些来源（整个替换）
+site garden grant garden-news --sources news-yahoo-co-jp             # 花园 garden-news 能读哪些来源（整个替换）；App 要已安装、categories 有 garden
 site rules feed news-yahoo-co-jp                                     # 这个来源的文章进 HomeStation 的默认 Feed
 site preview garden-template --data <site try 的输出目录>             # 本机看花园，数据按读取接口的形状给
 site status | match <url> | config get|set | source list|get|rm | garden revoke|ls
@@ -119,7 +119,7 @@ site reading [--compact] | visits [--days 7]
   关键词。Agent 浏览器的推荐来源列表读它（选了的发 `Preset: <id>`，Work 直接复制样板、`site try --limit 1`、安装，不探索）；HomeStation 用
   `include_str!` 编进去，给 AI Thread 的推荐向导用（`lib/site/recommended_test.ts` 核对清单和目录一致）。
 - **花园模板**：`garden-template/` 是 `static-web` dapp 工程（`dapp_meta/`、`web/`、`test/`，占位符 `{{name}} {{owner}} {{version}} {{title}}`），
-  约定见它的 [`README.md`](garden-template/README.md)。Work 复制成工作区的 `gardens/<name>/`，`buckyos pikg build ./dapp_meta` 再
+  约定见它的 [`README.md`](garden-template/README.md)。花园 App 在 AppDoc 的 `categories` 里声明 `garden`，`site garden grant` 和 Agent 浏览器按它认花园。Work 复制成工作区的 `gardens/<name>/`，`buckyos pikg build ./dapp_meta` 再
   `buckyos pikg pack ./dapp_dist` 打包、安装，`site garden grant` 授权（手册 `garden_build`）。它的 Playwright 用例对着 `site preview` 跑，在仓库
   根目录：`pnpm --dir src/frame/desktop exec playwright test -c ../../tools/buckyos-agent/garden-template/test/playwright.config.ts`。分发副本
   （`finish_agent_tools_copy.py`）去掉它的 `dapp_dist/` 和测试输出，用例照带。
@@ -189,7 +189,8 @@ site reading [--compact] | visits [--days 7]
 
 随这些命令分发的 AIWS 包（AIWS README “AIWS manifest and the `aiws` package”“Workspace templates”）。现在只有 `paper`：
 HomeStation Goal 的 Topic 画报（goal skill `topic_desk`，用法在它的 `references/paper.md`），包 id `paper.buckyos.bns.did`，两个 `flow`
-模板 `morning`（每期一张）、`season`（一直用一张），每个块的 id 就是它的角色，模板条目的 `meta` 写 `{ kind, mode, workspace, roles … }`。
+模板 `morning`（每期一张）、`season`（一直用一张），清单第 6 版，模板条目 `category: "paper"`（标准见 `src/frame/aiworkspace/schemas/paper-template.md`），
+每个块的 id 就是它的角色，模板条目的 `meta` 写 `{ kind, mode, workspace, roles … }`。
 
 - **源**：`paper/app.json`（名字、版本、owner `did:bns:buckyos`）、`paper/make.ts`（版式的定义）和它导出的 bundle（`aiws-manifest.json`、
   `templates/<id>/`）。改版式：改 `make.ts`，在 `paper/` 下 `deno run -A make.ts`（起一个独立的 aiworkspace，默认
@@ -197,8 +198,8 @@ HomeStation Goal 的 Topic 画报（goal skill `topic_desk`，用法在它的 `r
   模板变了它把 `app.json` 的补丁版本加一（库里同一版本不收别的内容）。
 - **打包**：`finish_agent_tools_copy.py`（`buckyos-build.py` 和 `build_aios` 都调用）把分发副本里的 `aiws-packages/<名字>/` 打成
   `aiws-packages/<名字>-<版本>.pikg`（不签名，格式同服务端 `ext.pack`），去掉源目录；bundle 里的文件和 manifest 的 digest 对不上时构建失败。
-  Goal 在 `/opt/buckyos/bin/opendan/buckyos-agent/aiws-packages/`（节点上 `$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/`）找到它，
-  版本和库里不同就 `buckyos aiws library install`。
+  节点上的 `$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/*.pikg` 由 aiworkspace 服务预装进每个用户的库（安全等级 `system`，
+  按版本规则：新的升级，旧的或同版本不同内容不动；用户删掉的同一版本不再装回来）。Agent 不安装它，只用主人库里的那份。
 - 测试：`uv run python -m unittest discover -s tools/tests -p 'test_*.py'`（在 `src/` 下，含打包这份源）。
 
 ## AICC Agent CLI Tools

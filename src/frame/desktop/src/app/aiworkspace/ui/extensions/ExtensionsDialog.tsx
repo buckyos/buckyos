@@ -5,62 +5,79 @@
  * reached from the Desktop and from a Workspace's own host alike (Q24). Phones list only (no building, no adding). */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Download, FileUp, Hammer, Library, Package, PackagePlus, Plus, Puzzle, RefreshCw, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Download, FileUp, Hammer, Library, Package, PackagePlus, Plus, Puzzle, RefreshCw, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
 import { ServiceFailure } from '../../api/client'
-import type { BlockDefPayload, BlockDefRead, BuildDiagnostic, ControlBinding, EntityEnvelope, ExtBuildResult, ExtMigration, ExtPackResult, Json, LibraryPackage } from '../../api/types'
+import type { BlockDefPayload, BlockDefRead, BuildDiagnostic, ControlBinding, EntityEnvelope, ExtBuildResult, ExtMigration, ExtPackResult, Json, LibraryPackage, PikgRiskLevel, PikgSecurityLevel } from '../../api/types'
 import { describeError, type ReadOk } from '../../api/session'
 import { useLoad, useOutlineVersion, useStore, useUserState, useVersion } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { Modal } from '../shell/dialogs'
 import { saveBlob } from '../shell/download'
-import { useFilePicker } from '../shell/filePicker'
-import { controlDefinitions, HOST_MANIFEST_VERSION, interfaceChanges, type InterfaceChanges } from './controls'
+import { controlDefinitions, interfaceChanges, type InterfaceChanges } from './controls'
 import {
   buildFailure, buildFromHome, createSource, exportToHome, hasSource, homeControlDir, homeExportDir, pullToHome, sourceStateKey, startWatch, stopWatch, subscribeWatch, unbuiltDefinitions, watchOf, type BuildOutcome,
 } from './controlSources'
 import { requestInsertDefinition } from './extEvents'
+import { accepted } from '../canvas/surfaceManage'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { filesOpenLaunch } from '../../../filebrowser/launch'
+import { categoryLabel, useInstallPikg } from './packages'
+import { outdatedDefinitions, tooNew, type OutdatedDefinition } from './outdated'
+import { isNewerVersion, versionRefusal } from './semver'
 import './extensions.css'
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
-type View = { kind: 'list' } | { kind: 'new' } | { kind: 'library' } | { kind: 'export' } | { kind: 'upgrade'; defId: string; pkgId?: string }
+type View = { kind: 'list' } | { kind: 'new' } | { kind: 'library' } | { kind: 'export' } | { kind: 'upgrade'; defId: string; pkgId?: string } | { kind: 'upgrade-all' }
 
-export function ExtensionsDialog({ initialDefId, phone, onClose }: { initialDefId?: string; phone: boolean; onClose: () => void }) {
+export function ExtensionsDialog({ initialDefId, initialView, phone, onClose }: { initialDefId?: string; initialView?: 'upgrade-all'; phone: boolean; onClose: () => void }) {
   const store = useStore()
   const { t } = useAiwsText()
   useOutlineVersion()
   const defs = controlDefinitions(store.outline.all())
+  const defsKey = defs.map((d) => `${d.entity_id}:${d.provenance_pkg ?? ''}:${d.content_rev}`).join(',')
   const [chosen, setChosen] = useState<string | null>(initialDefId ?? defs[0]?.entity_id ?? null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
-  const [view, setView] = useState<View>({ kind: 'list' })
+  const [view, setView] = useState<View>(initialView === 'upgrade-all' ? { kind: 'upgrade-all' } : { kind: 'list' })
   const instances = (id: string) => store.outline.all().filter((e) => (e.type_id === 'buckyos.cell' || e.type_id === 'buckyos.container') && e.def_id === id && !e.deleted).length
   const toggle = (id: string) => setChecked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
   const live = store.session.status().kind === 'live'
   const canBuild = !phone && live && store.session.info().capabilities.some((c) => c === 'structure' || c === 'update')
   const current = defs.find((d) => d.entity_id === chosen) ?? null
-  // a .pikg file of the user's into the library (Q21): uploaded into its own exports bucket, then `ext.install`
-  const pickFile = useFilePicker((message) => store.notify('error', message))
+  // a .pikg file into the library: the system installer dialog picks it (the Zone first), checks and installs it (U8)
+  const installPikg = useInstallPikg()
   const [importing, setImporting] = useState(false)
-  const importPikg = async (file: File) => {
+  const [libraryRev, setLibraryRev] = useState(0)
+  const importPikg = async () => {
     setImporting(true)
     try {
-      const r = await store.session.installPikgFile(file)
-      store.notify('info', t('aiworkspace.ext.pikgInstalled', { pkg: r.pkg_id, version: r.version, action: r.action }))
-      setView({ kind: 'library' })
+      const installed = await installPikg({ pick: true })
+      if (installed) {
+        store.notify('info', t('aiworkspace.ext.pikgInstalled', { pkg: installed.app_id, version: installed.version }))
+        setLibraryRev((n) => n + 1)
+        setView({ kind: 'library' })
+      }
     } catch (error) {
       store.notify('error', t('aiworkspace.ext.pikgInstallFailed', { error: describeError(error) }))
     } finally {
       setImporting(false)
     }
   }
+  // M15: definitions whose package has a newer version in the library
+  const [outdatedFound, setOutdated] = useState<OutdatedDefinition[] | null>(null)
+  const outdated = outdatedFound ?? []
+  useEffect(() => {
+    let live = true
+    if (canBuild) void store.session.extListLibrary().then((library) => outdatedDefinitions(store, library)).then((found) => { if (live) setOutdated(found) }, () => undefined)
+    return () => { live = false }
+  }, [store, canBuild, defsKey, libraryRev])
   const upgrading = view.kind === 'upgrade' ? store.outline.get(view.defId) : null
   const heading = view.kind === 'new' ? t('aiworkspace.ext.newTitle')
     : view.kind === 'library' ? t('aiworkspace.ext.libraryTitle')
       : view.kind === 'export' ? t('aiworkspace.ext.exportTitle')
         : view.kind === 'upgrade' ? t('aiworkspace.ext.upgrade.title', { name: upgrading?.title ?? upgrading?.ident ?? '' })
-          : t('aiworkspace.ext.title')
+          : view.kind === 'upgrade-all' ? t('aiworkspace.ext.upgradeAll.title')
+            : t('aiworkspace.ext.title')
   return (
     <Modal label={t('aiworkspace.ext.title')} testId="aiws-ext-dialog" className="aiws-ext-dialog aiws-ext-manager" onClose={onClose}>
       <div className="aiws-ext-head">
@@ -74,9 +91,15 @@ export function ExtensionsDialog({ initialDefId, phone, onClose }: { initialDefI
         <div className="aiws-ext-toolbar">
           <button type="button" data-testid="aiws-ext-new" onClick={() => setView({ kind: 'new' })}><Plus size={15} aria-hidden="true" />{t('aiworkspace.ext.new')}</button>
           <button type="button" data-testid="aiws-ext-library" onClick={() => setView({ kind: 'library' })}><Library size={15} aria-hidden="true" />{t('aiworkspace.ext.fromLibrary')}</button>
-          <button type="button" data-testid="aiws-ext-import-pikg" disabled={importing} onClick={() => { void pickFile.file('.pikg').then((file) => { if (file) void importPikg(file) }) }}><FileUp size={15} aria-hidden="true" />{t('aiworkspace.ext.importPikg')}</button>
+          <button type="button" data-testid="aiws-ext-import-pikg" disabled={importing} onClick={() => { void importPikg() }}><FileUp size={15} aria-hidden="true" />{t('aiworkspace.ext.importPikg')}</button>
           <span className="aiws-grow" />
           <button type="button" data-testid="aiws-ext-export" disabled={checked.size === 0} title={checked.size === 0 ? t('aiworkspace.ext.exportPick') : undefined} onClick={() => setView({ kind: 'export' })}><Upload size={15} aria-hidden="true" />{t('aiworkspace.ext.export', { count: checked.size })}</button>
+        </div>
+      )}
+      {canBuild && view.kind === 'list' && outdated.length > 0 && (
+        <div className="aiws-warning aiws-ext-outdated" data-testid="aiws-ext-outdated" data-count={outdated.length}>
+          <span>{t('aiworkspace.ext.upgradeAll.available', { count: outdated.length })}</span>
+          <button type="button" data-testid="aiws-ext-upgrade-all" onClick={() => setView({ kind: 'upgrade-all' })}>{t('aiworkspace.ext.upgradeAll.action')}</button>
         </div>
       )}
       {view.kind === 'list' ? (
@@ -98,7 +121,8 @@ export function ExtensionsDialog({ initialDefId, phone, onClose }: { initialDefI
       ) : (
         <div className="aiws-ext-page">
           {view.kind === 'new' && <NewControl onDone={(id) => { setChosen(id); setView({ kind: 'list' }) }} />}
-          {view.kind === 'library' && <FromLibrary onDone={() => setView({ kind: 'list' })} onUpgrade={(defId, pkgId) => setView({ kind: 'upgrade', defId, pkgId })} />}
+          {view.kind === 'library' && <FromLibrary key={libraryRev} onDone={() => setView({ kind: 'list' })} onUpgrade={(defId, pkgId) => setView({ kind: 'upgrade', defId, pkgId })} onChanged={() => setLibraryRev((n) => n + 1)} />}
+          {view.kind === 'upgrade-all' && <UpgradeAll items={outdatedFound} onDone={() => { setLibraryRev((n) => n + 1); setView({ kind: 'list' }) }} />}
           {view.kind === 'upgrade' && <UpgradeControl defId={view.defId} pkgId={view.pkgId} onDone={() => { setChosen(view.defId); setView({ kind: 'list' }) }} />}
           {view.kind === 'export' && <ExportControls ids={[...checked]} onDone={() => setView({ kind: 'list' })} />}
         </div>
@@ -176,7 +200,7 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
   const provenance = payload?.provenance
   const loadLibrary = useCallback(() => (provenance?.pkg_id && canBuild ? store.session.extListLibrary() : Promise.resolve([] as LibraryPackage[])), [store, provenance?.pkg_id, canBuild])
   const library = useLoad<LibraryPackage[]>(loadLibrary, version)
-  const newer = library.data?.find((p) => p.pkg_id === provenance?.pkg_id && p.version !== provenance?.version && !tooNew(p))
+  const newer = library.data?.find((p) => p.pkg_id === provenance?.pkg_id && isNewerVersion(p.version, provenance?.version) && !tooNew(p))
   const remember = (path: string) => { if (path !== saved) store.userState.set(sourceStateKey(def.entity_id), path) }
   const run = async (label: string, work: () => Promise<void>) => {
     setBusy(label)
@@ -192,6 +216,26 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
     setOutcome(await buildFromHome(store, dir))
   })
   const pull = () => run('pull', async () => { await pullToHome(store, def.entity_id, dir); remember(dir); store.notify('info', t('aiworkspace.ext.pulled', { path: dir })) })
+  // M16: an HTML control's code runs by itself only when it is trusted; a manager of the definition vouches for it
+  const html = (payload?.kind ?? def.def_kind) === 'html'
+  const trusted = payload?.trusted
+  const trustedBy = trusted && typeof trusted === 'object' ? trusted.by : null
+  const canManage = def.capabilities.includes('manage')
+  const [trustError, setTrustError] = useState<string | null>(null)
+  const trust = async () => {
+    setBusy('trust')
+    setTrustError(null)
+    try {
+      const rev = read.data?.content.key_revs?.trusted ?? 0
+      const outcome = await store.submit({ editId: `ext-trust:${def.entity_id}`, label: t('aiworkspace.ext.trust.label', { name: def.title ?? def.entity_id }),
+        operations: [{ op: 'entity.set_keys', entity_id: def.entity_id, keys: [{ key: 'trusted', value: true, expect: { rev } }] }] as never })
+      if (!accepted(outcome)) setTrustError(t('aiworkspace.ext.trust.failed', { code: 'code' in outcome ? outcome.code : outcome.status }))
+    } catch (error) {
+      setTrustError(t('aiworkspace.ext.trust.failed', { code: describeError(error) }))
+    } finally {
+      setBusy(null)
+    }
+  }
   const remove = () => run('remove', async () => {
     const ops = [{ op: 'entity.delete', entity_id: def.entity_id, expect: { rev: def.life_rev } }, ...(def.source_dir_id ? [{ op: 'entity.delete', entity_id: def.source_dir_id, expect: { rev: store.outline.get(def.source_dir_id)?.life_rev ?? 0 } }] : [])]
     await store.submit({ editId: `ext-remove:${def.entity_id}`, label: t('aiworkspace.ext.removeLabel', { name: def.title ?? def.entity_id }), operations: ops as never })
@@ -208,7 +252,21 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
         {payload?.deps && payload.deps.length > 0 && <><dt>{t('aiworkspace.ext.deps')}</dt><dd data-testid="aiws-ext-deps">{payload.deps.map((d) => d.ident).join(', ')}</dd></>}
         <dt>{t('aiworkspace.ext.source')}</dt><dd>{payload?.provenance ? t('aiworkspace.ext.fromPackage', { pkg: `${payload.provenance.pkg_id ?? ''} ${payload.provenance.version ?? ''}` }) : sourceLabel(def, t)}</dd>
         {(build || def.source_dir_id || payload?.provenance) && <><dt>{t('aiworkspace.ext.lastBuild')}</dt><dd data-testid="aiws-ext-built-at">{build ? dateTime(build.built_at) : t('aiworkspace.ext.neverBuilt')}</dd></>}
+        {html && payload && (
+          <><dt>{t('aiworkspace.ext.trust.title')}</dt>
+            <dd data-testid="aiws-ext-trust" data-trusted={trusted ? 'true' : 'false'}>
+              <span className="aiws-ext-level" data-tone={trusted ? 'low' : 'medium'}><span className="aiws-dot" aria-hidden="true" />{trusted ? (trustedBy ? t('aiworkspace.ext.trust.trustedBy', { who: trustedBy }) : t('aiworkspace.ext.trust.trusted')) : t('aiworkspace.ext.trust.untrusted')}</span>
+            </dd>
+          </>
+        )}
       </dl>
+      {html && payload && !trusted && (
+        <div className="aiws-ext-trust-row">
+          <span className="aiws-ext-hint">{canManage ? t('aiworkspace.ext.trust.explain') : t('aiworkspace.ext.trust.needManage')}</span>
+          {canManage && <button type="button" data-testid="aiws-ext-trust-action" disabled={busy !== null} onClick={() => void trust()}><ShieldCheck size={15} aria-hidden="true" />{t('aiworkspace.ext.trust.action')}</button>}
+          {trustError && <div className="aiws-error" role="alert" data-testid="aiws-ext-trust-error">{trustError}</div>}
+        </div>
+      )}
       {payload?.bindings && Object.keys(payload.bindings).length > 0 && <div className="aiws-ext-hint">{t('aiworkspace.ext.bindingsList', { names: Object.entries(payload.bindings).map(([n, b]) => `${n}${b.required ? '*' : ''}`).join(', ') })}</div>}
       {unbuilt && <div className="aiws-warning" data-testid="aiws-ext-unbuilt">{t('aiworkspace.ext.unbuilt')}</div>}
       {newer && (
@@ -296,12 +354,42 @@ function NewControl({ onDone }: { onDone: (defEntityId: string) => void }) {
   )
 }
 
-/** A package newer than this host reads (Q33): listed with a mark, never imported. */
-function tooNew(pkg: LibraryPackage): boolean {
-  return pkg.needs_newer === true || (pkg.manifest_version ?? 0) > HOST_MANIFEST_VERSION
+/** How a library entry came (M14, rule 3): its origin, and for a package file the security and risk level it was
+ * installed with — a dot light (low green, medium amber, high red) and a line of text. */
+function PackageRecord({ pkg }: { pkg: LibraryPackage }) {
+  const { t } = useAiwsText()
+  const origin = pkg.origin === 'system' ? t('aiworkspace.ext.lib.originSystem') : pkg.origin === 'workspace' ? t('aiworkspace.ext.lib.originWorkspace') : t('aiworkspace.ext.lib.originPikg')
+  const level = pkg.security_level ? securityLabel(pkg.security_level, t) : null
+  const risk = pkg.risk_level ? riskLabel(pkg.risk_level, t) : null
+  return (
+    <div className="aiws-ext-record" data-testid={`aiws-ext-record-${pkg.pkg_id}`} data-origin={pkg.origin ?? ''} data-risk={pkg.risk_level ?? ''}>
+      <span>{t('aiworkspace.ext.lib.version', { version: pkg.version })}</span>
+      <span>{origin}</span>
+      {level && <span>{level}{pkg.signer_did ? ` · ${pkg.signer_did}` : ''}</span>}
+      {risk && <span className="aiws-ext-level" data-tone={pkg.risk_level ?? ''}><span className="aiws-dot" aria-hidden="true" />{risk}</span>}
+      {pkg.approved_by && pkg.origin === 'pikg' && <span>{t('aiworkspace.ext.lib.approvedBy', { who: pkg.approved_by })}</span>}
+    </div>
+  )
 }
 
-function FromLibrary({ onDone, onUpgrade }: { onDone: () => void; onUpgrade: (defId: string, pkgId: string) => void }) {
+function securityLabel(level: PikgSecurityLevel, t: (key: string) => string): string {
+  switch (level) {
+    case 'system': return t('aiworkspace.ext.lib.security.system')
+    case 'trusted': return t('aiworkspace.ext.lib.security.trusted')
+    case 'friend': return t('aiworkspace.ext.lib.security.friend')
+    case 'self_signed': return t('aiworkspace.ext.lib.security.selfSigned')
+    case 'stranger': return t('aiworkspace.ext.lib.security.stranger')
+    default: return t('aiworkspace.ext.lib.security.unsigned')
+  }
+}
+
+function riskLabel(level: PikgRiskLevel, t: (key: string) => string): string {
+  return level === 'high' ? t('aiworkspace.ext.lib.risk.high') : level === 'medium' ? t('aiworkspace.ext.lib.risk.medium') : t('aiworkspace.ext.lib.risk.low')
+}
+
+/** The caller's library: what each package holds (controls to add here, templates by category), how it came and at
+ * which version, and its removal — Workspaces keep what they imported. */
+function FromLibrary({ onDone, onUpgrade, onChanged }: { onDone: () => void; onUpgrade: (defId: string, pkgId: string) => void; onChanged: () => void }) {
   const store = useStore()
   const { t } = useAiwsText()
   const load = useCallback(() => store.session.extListLibrary(), [store])
@@ -309,6 +397,7 @@ function FromLibrary({ onDone, onUpgrade }: { onDone: () => void; onUpgrade: (de
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
   // the identity is here from another source (EXT_IDENT_EXISTS): an upgrade, not a second definition (Q1, Q30)
   const [exists, setExists] = useState<{ defId: string; pkgId: string; version: string | null } | null>(null)
   const here = useMemo(() => new Map(controlDefinitions(store.outline.all()).filter((d) => d.ident).map((d) => [d.ident as string, d.entity_id])), [store])
@@ -332,14 +421,30 @@ function FromLibrary({ onDone, onUpgrade }: { onDone: () => void; onUpgrade: (de
       setBusy(false)
     }
   }
+  const uninstall = async (pkg: LibraryPackage) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await store.session.extUninstall(pkg.pkg_id)
+      setRemoving(null)
+      setPicked((prev) => new Set([...prev].filter((k) => !k.startsWith(`${pkg.pkg_id}\u0000`))))
+      store.notify('info', t('aiworkspace.ext.lib.removed', { pkg: pkg.title || pkg.pkg_id, version: pkg.version }))
+      onChanged()
+    } catch (e) {
+      setError(t('aiworkspace.ext.lib.removeFailed', { error: describeError(e) }))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className="aiws-ext-form" data-testid="aiws-ext-library-form">
       <p className="aiws-muted">{t('aiworkspace.ext.libraryExplain')}</p>
       {library.error && <div className="aiws-error">{library.error}</div>}
       {library.data?.length === 0 && <div className="aiws-muted" data-testid="aiws-ext-library-empty">{t('aiworkspace.ext.libraryEmpty')}</div>}
       {library.data?.map((pkg) => (
-        <fieldset key={pkg.pkg_id} className="aiws-ext-package" data-testid={`aiws-ext-package-${pkg.pkg_id}`} data-needs-newer={tooNew(pkg) ? 'true' : undefined}>
-          <legend>{pkg.title} <span className="aiws-muted">{pkg.pkg_id} {pkg.version}</span></legend>
+        <fieldset key={pkg.pkg_id} className="aiws-ext-package" data-testid={`aiws-ext-package-${pkg.pkg_id}`} data-version={pkg.version} data-needs-newer={tooNew(pkg) ? 'true' : undefined}>
+          <legend>{pkg.title} <span className="aiws-muted">{pkg.pkg_id}</span></legend>
+          <PackageRecord pkg={pkg} />
           {tooNew(pkg) && <div className="aiws-warning" data-testid={`aiws-ext-needs-newer-${pkg.pkg_id}`}>{t('aiworkspace.ext.needsNewer', { version: pkg.manifest_version ?? '?' })}</div>}
           {pkg.controls.map((c) => {
             const blocked = tooNew(pkg) || c.needs_newer === true
@@ -354,7 +459,24 @@ function FromLibrary({ onDone, onUpgrade }: { onDone: () => void; onUpgrade: (de
             )
           })}
           {(pkg.templates ?? []).length > 0 && (
-            <div className="aiws-muted" data-testid={`aiws-ext-library-templates-${pkg.pkg_id}`}>{t('aiworkspace.ext.libraryTemplates', { names: (pkg.templates ?? []).map((tpl) => tpl.title || tpl.id).join(', ') })}</div>
+            <ul className="aiws-ext-templates" data-testid={`aiws-ext-library-templates-${pkg.pkg_id}`}>
+              {(pkg.templates ?? []).map((tpl) => (
+                <li key={tpl.id} data-category={tpl.category ?? ''}>{tpl.title || tpl.id} <span className="aiws-chip">{categoryLabel(tpl.category, t)}</span></li>
+              ))}
+            </ul>
+          )}
+          {removing === pkg.pkg_id ? (
+            <div className="aiws-warning aiws-ext-confirm" role="alert" data-testid={`aiws-ext-uninstall-confirm-${pkg.pkg_id}`}>
+              <span>{t('aiworkspace.ext.lib.removeConfirm', { pkg: pkg.title || pkg.pkg_id, version: pkg.version })}</span>
+              <span className="aiws-ext-actions">
+                <button type="button" className="aiws-danger" data-testid={`aiws-ext-uninstall-yes-${pkg.pkg_id}`} disabled={busy} onClick={() => void uninstall(pkg)}><Trash2 size={15} aria-hidden="true" />{t('aiworkspace.ext.lib.remove')}</button>
+                <button type="button" disabled={busy} onClick={() => setRemoving(null)}>{t('aiworkspace.common.cancel')}</button>
+              </span>
+            </div>
+          ) : (
+            <div className="aiws-ext-actions">
+              <button type="button" className="aiws-link aiws-danger" data-testid={`aiws-ext-uninstall-${pkg.pkg_id}`} disabled={busy} onClick={() => setRemoving(pkg.pkg_id)}>{t('aiworkspace.ext.lib.remove')}</button>
+            </div>
           )}
         </fieldset>
       ))}
@@ -366,6 +488,82 @@ function FromLibrary({ onDone, onUpgrade }: { onDone: () => void; onUpgrade: (de
       )}
       {error && <div className="aiws-error" role="alert">{error}</div>}
       <div className="aiws-dialog-actions"><button type="button" className="is-primary" data-testid="aiws-ext-library-add" disabled={busy || picked.size === 0} onClick={() => void add()}>{t('aiworkspace.ext.addPicked', { count: picked.size })}</button></div>
+    </div>
+  )
+}
+
+type UpgradeAllCheck =
+  | { kind: 'ok'; result: ExtBuildResult }
+  | { kind: 'local'; files: { added: string[]; removed: string[]; changed: string[] } }
+  | { kind: 'failed'; error: string; diagnostics: BuildDiagnostic[] }
+
+/** M15: every definition whose package has a newer version in the library, upgraded together. A dry run checks them
+ * first (with the package's own migrations, applied by the service); the upgrade is then one Commit. */
+function UpgradeAll({ items: found, onDone }: { items: OutdatedDefinition[] | null; onDone: () => void }) {
+  const items = useMemo(() => found ?? [], [found])
+  const store = useStore()
+  const { t } = useAiwsText()
+  const [busy, setBusy] = useState(false)
+  const [force, setForce] = useState(false)
+  const [check, setCheck] = useState<UpgradeAllCheck | null>(null)
+  const request = useMemo(() => items.map((i) => ({ def_entity_id: i.defId, pkg_id: i.pkgId })), [items])
+  const run = useCallback(async (dryRun: boolean) => {
+    setBusy(true)
+    try {
+      const result = await store.session.extUpgrade(request, { force: force || undefined, dry_run: dryRun || undefined })
+      setCheck({ kind: 'ok', result })
+      if (!dryRun) {
+        store.notify('info', t('aiworkspace.ext.upgradeAll.done', { count: items.length }))
+        onDone()
+      }
+    } catch (error) {
+      if (error instanceof ServiceFailure && error.subCode === 'EXT_LOCAL_CHANGES') {
+        const files = (error.data?.files ?? {}) as { added?: string[]; removed?: string[]; changed?: string[] }
+        setCheck({ kind: 'local', files: { added: files.added ?? [], removed: files.removed ?? [], changed: files.changed ?? [] } })
+      } else {
+        const failed = buildFailure(error)
+        setCheck({ kind: 'failed', error: failed.ok ? '' : failed.error, diagnostics: failed.ok ? [] : failed.diagnostics })
+      }
+    } finally {
+      setBusy(false)
+    }
+  }, [store, request, force, items.length, onDone, t])
+  const first = useRef(false)
+  useEffect(() => {
+    if (first.current || items.length === 0) return
+    first.current = true
+    void run(true)
+  }, [items.length, run])
+  return (
+    <div className="aiws-ext-form" data-testid="aiws-ext-upgrade-all-form">
+      <p className="aiws-muted">{t('aiworkspace.ext.upgradeAll.explain')}</p>
+      {found !== null && items.length === 0 && <div className="aiws-muted" data-testid="aiws-ext-upgrade-all-none">{t('aiworkspace.ext.upgradeAll.none')}</div>}
+      {items.length > 0 && (
+        <ul className="aiws-ext-templates" data-testid="aiws-ext-upgrade-all-list">
+          {items.map((i) => <li key={i.defId} data-def={i.defId}>{i.title} <span className="aiws-muted">{t('aiworkspace.ext.upgrade.versions', { pkg: i.pkgId, from: i.from, to: i.to })}</span></li>)}
+        </ul>
+      )}
+      {check?.kind === 'local' && (
+        <div className="aiws-warning" data-testid="aiws-ext-upgrade-all-local">
+          <div>{t('aiworkspace.ext.upgrade.localChanges')}</div>
+          <ul>
+            {check.files.changed.map((f) => <li key={`c-${f}`}><code>{f}</code> {t('aiworkspace.ext.upgrade.fileChanged')}</li>)}
+            {check.files.added.map((f) => <li key={`a-${f}`}><code>{f}</code> {t('aiworkspace.ext.upgrade.fileAdded')}</li>)}
+            {check.files.removed.map((f) => <li key={`r-${f}`}><code>{f}</code> {t('aiworkspace.ext.upgrade.fileRemoved')}</li>)}
+          </ul>
+          <label className="aiws-inline-form"><input type="checkbox" data-testid="aiws-ext-upgrade-all-force" checked={force} onChange={(e) => setForce(e.target.checked)} />{t('aiworkspace.ext.upgrade.force')}</label>
+        </div>
+      )}
+      {check?.kind === 'failed' && (
+        <div className="aiws-error" role="alert" data-testid="aiws-ext-upgrade-all-failed">{check.error}{check.diagnostics.length > 0 && <DiagList items={check.diagnostics} />}</div>
+      )}
+      {check?.kind === 'ok' && check.result.status === 'checked' && (
+        <div role="status" data-testid="aiws-ext-upgrade-all-checked">{t('aiworkspace.ext.upgrade.checked', { count: (check.result.plan ?? []).length })}</div>
+      )}
+      <div className="aiws-dialog-actions">
+        <button type="button" data-testid="aiws-ext-upgrade-all-check" disabled={busy || items.length === 0} onClick={() => void run(true)}>{t('aiworkspace.ext.upgrade.check')}</button>
+        <button type="button" className="is-primary" data-testid="aiws-ext-upgrade-all-run" disabled={busy || items.length === 0 || check === null || check.kind === 'failed' || (check.kind === 'local' && !force)} onClick={() => void run(false)}>{t('aiworkspace.ext.upgradeAll.run', { count: items.length })}</button>
+      </div>
     </div>
   )
 }
@@ -392,7 +590,7 @@ function ExportControls({ ids, onDone }: { ids: string[]; onDone: () => void }) 
   const run = async (work: () => Promise<void>) => {
     setBusy(true)
     setError(null)
-    try { await work() } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
+    try { await work() } catch (e) { setError(versionRefusal(e, t) ?? describeError(e)) } finally { setBusy(false) }
   }
   const act = (how: 'library' | 'bundle' | 'pikg') => run(async () => {
     if (how === 'library') {
@@ -410,11 +608,12 @@ function ExportControls({ ids, onDone }: { ids: string[]; onDone: () => void }) 
     }
   })
   const download = () => run(async () => { if (pack) saveBlob(await store.session.downloadPack(pack), pack.key) })
+  // the packed file goes through the system installer dialog like any other package (U8)
+  const installPikg = useInstallPikg()
   const install = () => run(async () => {
     if (!pack) return
-    const r = await store.session.installPack({ bucket_id: pack.bucket_id, key: pack.key })
-    setPack(null)
-    setDone(t('aiworkspace.ext.exportedLibrary', { pkg: r.pkg_id, version: r.version, action: r.action }))
+    const installed = await installPikg({ file: new File([await store.session.downloadPack(pack)], pack.key) })
+    if (installed) setDone(t('aiworkspace.ext.pikgInstalled', { pkg: installed.app_id, version: installed.version }))
   })
   const validName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)
   return (

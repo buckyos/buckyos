@@ -62,6 +62,7 @@ import { PermissionsDialog } from './dialogs/PermissionsDialog'
 import type { PermissionsRequest } from './dialogs/PermissionsDialog'
 import { commandState } from './menu/commands'
 import { SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, useSystemDialog } from '../../sysdlg'
+import { isPikgFile, useOpenPikgInstaller } from '../../sysdlg/app_installer/open'
 import type { SelectedContent } from 'buckyos/content'
 import { classifyFileKind } from './data/fileKinds'
 import '../../components/preview/files.css'
@@ -269,6 +270,8 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   /** The navigation area's context menu: the row it was opened on and where. */
   const [sidebarMenu, setSidebarMenu] = useState<{ target: SidebarMenuTarget; position: MenuPosition | null; sections: FileMenuSection[] } | null>(null)
   const systemDialog = useSystemDialog()
+  const openPikgInstaller = useOpenPikgInstaller()
+  const installPikg = (item: FileItem) => { void openPikgInstaller({ zonePath: item.entry.path, source: { kind: 'zone_file' } }).catch(error => showToast(String(error))) }
   const busyRef = useRef(false)
   const [dragTarget, setDragTarget] = useState<string | null>(null)
   const [pathEditSignal, setPathEditSignal] = useState(0)
@@ -529,6 +532,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const handleOpenFile = (pane: BrowserPane, item: FileItem, opts?: { newWindow?: boolean }) => {
     if (!opts?.newWindow && enterArchives(item)) {
       pane.navigate(archiveRootUrl(item.entry.path))
+      return
+    }
+    if (!opts?.newWindow && isPikgFile(item.entry.name) && item.entry.path.startsWith('/') && !archiveSplit(item.entry.path)) {
+      installPikg(item)
       return
     }
     void openContent({
@@ -1347,6 +1354,9 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
           pane.applySelection([first.key], new Map([[first.key, first]]))
           handleOpenFile(pane, first)
         }
+        break
+      case 'install-pikg':
+        if (first && first.entry.kind !== 'folder') installPikg(first)
         break
       case 'preview-new-window':
         if (first && first.entry.kind !== 'folder') handleOpenFile(pane, first, { newWindow: true })

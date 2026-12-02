@@ -130,8 +130,13 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             app_doc, _, files = self._read_pikg(path)
         self.assertEqual(app_doc["version"], app["version"])
         manifest = json.loads(files["aiws-manifest.json"])
+        self.assertEqual(manifest["manifest_version"], 6)
         templates = {t["id"]: t for t in manifest["workspace_templates"]}
         self.assertEqual(sorted(templates), ["morning", "season"])
+        # the paper standard (src/frame/aiworkspace/schemas/paper-template.md): category and the required roles
+        self.assertEqual({t["category"] for t in templates.values()}, {"paper"})
+        self.assertLessEqual({"hd", "lead", "s1-title", "s1-i1", "analysis"}, set(templates["morning"]["meta"]["roles"]))
+        self.assertLessEqual({"hd", "latest", "u1-title", "u1-i1"}, set(templates["season"]["meta"]["roles"]))
         self.assertEqual({t["meta"]["mode"] for t in templates.values()}, {"issue", "living"})
         for t in templates.values():
             self.assertEqual(t["meta"]["kind"], "reading")

@@ -52,6 +52,7 @@ fn main() {
         .arg(Arg::new("public-base").long("public-base").help("Standalone: the origin publications are linked at, with {workspace_id} substituted, e.g. http://aiws-{workspace_id}.localhost:4120"))
         .arg(Arg::new("web").long("web").help("Standalone: the Desktop build directory (holds aiws.html) the AI Workspace page is served from on a Workspace's own host"))
         .arg(Arg::new("zone-root").long("zone-root").help("Standalone: the folder holding home/<user>/… that Zone sources (source.kind zone) read, as $BUCKYOS_ROOT/data on a node"))
+        .arg(Arg::new("preinstalled").long("preinstalled").help("Standalone: a folder of .pikg files preinstalled into every user's library, as libexec/buckyos-agent/aiws-packages on a node"))
         .arg(Arg::new("agent-gateway").long("agent-gateway").help("Standalone: where Agents serve kRPC (<url>/<agent_id>), as the node gateway's /kapi on a node: a synced source's refresh runs its sync task there"))
         .arg(Arg::new("log-level").long("log-level").default_value("info"))
         .get_matches();
@@ -87,6 +88,7 @@ fn main() {
         let nfs = matches.get_one::<String>("nfs-server").map(|origin| (origin.trim_end_matches('/').to_string(), PathBuf::from(matches.get_one::<String>("named-store-config").unwrap())));
         let limits = Limits { public_base: matches.get_one::<String>("public-base").cloned(), web_dir: aiworkspace_server::pages::locate_web_dir(matches.get_one::<String>("web").map(String::as_str)),
                               zone_root: matches.get_one::<String>("zone-root").map(PathBuf::from), agent_gateway: matches.get_one::<String>("agent-gateway").map(|u| u.trim_end_matches('/').to_string()),
+                              preinstalled_dir: matches.get_one::<String>("preinstalled").map(PathBuf::from),
                               ..Limits::default() };
         rt.block_on(run(PathBuf::from(data_dir), listen, Arc::new(tokens), limits, fixtures, None, wish, Objects::Standalone(nfs)));
     } else {
@@ -161,6 +163,7 @@ async fn buckyos_service_main(fixtures: bool) {
         web_dir,
         zone_root: Some(buckyos_kit::get_buckyos_root_dir().join("data")),
         agent_gateway: Some(agent_gateway),
+        preinstalled_dir: Some(buckyos_kit::get_buckyos_root_dir().join("libexec/buckyos-agent/aiws-packages")),
         ..Limits::default()
     };
     // wake-up hints over kevent: only "there is a new head", never content or entity ids
@@ -253,6 +256,7 @@ async fn run(data_dir: PathBuf, listen: String, auth: Arc<dyn Authenticator>, li
     if let Some(gateway) = gateway {
         let _ = state.ndm_gateway.set(gateway);
     }
+    aiworkspace_server::ext::load_preinstalled(&state).await;
     if let Err(e) = aiworkspace_server::serve(state, &listen).await {
         log::error!("server error on {listen}: {e}");
         eprintln!("server error on {listen}: {e}");

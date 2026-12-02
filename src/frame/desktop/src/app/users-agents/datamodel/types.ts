@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type {
+  AgentPermissionMode,
   AgentRuntimeBinding,
   AgentSettings,
   AgentStatus,
@@ -79,6 +80,7 @@ export interface AgentEntity extends EntityBase {
   nickname?: string
   status: AgentLifecycle
   install: AgentStatus
+  permissionMode: AgentPermissionMode
   settings: AgentSettings
   template?: AgentTemplateBinding | null
   runtime?: AgentRuntimeBinding | null
@@ -172,6 +174,7 @@ export type SidebarSelection =
   | { kind: 'exclusive-invites' }
   | { kind: 'invited-identities' }
   | { kind: 'deleted-users' }
+  | { kind: 'agent-templates' }
 
 // ── Store snapshot ──
 

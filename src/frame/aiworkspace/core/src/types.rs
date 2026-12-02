@@ -1850,8 +1850,10 @@ fn validate_wish(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
 /// The newest `component.json` / definition `manifest_version` this core reads (扩展控件 P0, Q19: older ones stay
 /// readable). 2 (P1) adds `kind: composite`, `composition` and non-empty `deps`; 3 (P2 / P3) `events`, the declarative
 /// `button`, composite `events`, HTML host API 3 and Workspace templates; 4 (控件机制 TODO G13, G17, G19, H2) composite
-/// `projections`, `media`, slot `visible`, events raised by a projection's role, `actions`, HTML host API 4.
-pub const MANIFEST_VERSION: u64 = 5;
+/// `projections`, `media`, slot `visible`, events raised by a projection's role, `actions`, HTML host API 4; 5 a
+/// composite's `on_bind` / `on_init_control`; 6 (PIKG freeze N2, M13) a template's `category` and a control's
+/// `migrations` in the AIWS manifest.
+pub const MANIFEST_VERSION: u64 = 6;
 /// Definitions one definition may depend on (`deps`).
 pub const MAX_DEF_DEPS: usize = 32;
 /// Slots of a composite (`composition.slots`).
@@ -2089,7 +2091,16 @@ fn block_def_primitive(p: &Planner, e: &mut EntityRow, changed: Option<&[String]
         if !(p.env.import || p.env.internal || p.env.replay) {
             p.require(&e.entity_id, crate::access::Cap::Manage)?;
         }
-        if html {
+        // an import vouches for what it brings, unless it brings code its writer must manage to trust (S3); a replay
+        // takes what history recorded, as above
+        let trusted = if p.env.replay {
+            changed.map_or_else(|| e.payload.get("trusted").is_some_and(|t| t.get("by").is_some()), |_| vouched || code)
+        } else if p.env.import && p.env.import_trust_needs_manage && code {
+            p.can(&e.entity_id, crate::access::Cap::Manage)?
+        } else {
+            true
+        };
+        if html && trusted {
             e.payload.insert("trusted".into(), json!({ "by": p.env.principal, "rev": p.seq() }));
             e.key_revs.insert("trusted".into(), p.seq());
         } else {

@@ -1530,7 +1530,7 @@ const body = () => opt("text") ?? ((opt("file") ?? opt("richtext")) ? Deno.readT
 // The paper package as the source tree has it: its templates, their parameters, meta and role Blocks.
 const PKG = "paper.buckyos.bns.did";
 const manifest = JSON.parse(Deno.readTextFileSync(cfg.manifest));
-const templates = (manifest.workspace_templates ?? []).map((t) => ({ id: t.id, title: t.title, params: t.params, meta: t.meta }));
+const templates = (manifest.workspace_templates ?? []).map((t) => ({ id: t.id, title: t.title, params: t.params, meta: t.meta, category: t.category }));
 const rank = (r) => {
   if (r === "hd") return [0];
   if (r === "lead" || r === "latest") return [1];
@@ -1567,18 +1567,10 @@ if (tool === "buckyos") {
   }
   if (verb === "library") {
     if (args[2] === "list") {
-      const pkg = state.installed ? [{ pkg_id: PKG, version: state.installed, title: "Papers", author: "did:bns:buckyos", mode: "dev", installed_at: "2026-11-30T00:00:00Z", manifest_version: 1, controls: [], templates }] : [];
+      const pkg = state.installed ? [{ pkg_id: PKG, version: state.installed, title: "Papers", author: "did:bns:buckyos", origin: "system", security_level: "system", installed_at: "2026-11-30T00:00:00Z", manifest_version: 6, controls: [], templates }] : [];
       ok({ owner: "did:bns:alice", packages: pkg });
     }
-    if (args[2] === "install") {
-      const file = String(args[3] ?? "");
-      try { Deno.statSync(file); } catch { fail("NOT_FOUND", `${file}: no such file`); }
-      const version = /paper-(.+)\.pikg$/.exec(file)?.[1];
-      if (!version) fail("INVALID_PACKAGE", `${file}: not an aiws package`);
-      const action = state.installed === version ? "satisfied" : state.installed ? "replaced" : "installed";
-      state.installed = version;
-      ok({ pkg_id: PKG, version, action, controls: [] });
-    }
+    if (args[2] === "install") fail("PERMISSION_DENIED", "installing a package file needs a Zone administrator on the command line; an Agent installs none");
     fail("NOT_IN_THIS_CASE", `aiws library ${args[2]}`);
   }
   if (verb === "template" && args[2] !== "create") ok({ templates: state.installed ? templates.map((t) => ({ ...t, pkg_id: PKG, name: `${PKG}#${t.id}` })) : [] });
@@ -1927,11 +1919,11 @@ async fn a_topic_issue_comes_out_when_there_is_material() {
         ],
         calls: Vec::new(),
     };
-    let cfg = json!({ "installed": null, "web_search": null, "browser": "captcha", "notes": [] });
+    let cfg = json!({ "installed": app_version(), "web_search": null, "browser": "captcha", "notes": [] });
     let (run, _) = topic_issue(case, station, cfg, &[]).await;
     let reason = run.acts.iter().flat_map(|a| a.reasons.iter()).filter_map(|r| r.note.clone()).collect::<Vec<_>>().join("\n");
     assert!(reason.contains(&format!("topics: {TOPIC_THREAD} issue {key}")), "woken for the issue: {reason}");
-    assert!(!stub_called(&run, "buckyos", &["aiws library install", "aiws-packages/paper-"]).is_empty(), "the package installed before the first issue");
+    assert!(stub_called(&run, "buckyos", &["aiws library install"]).is_empty(), "the preinstalled package is used, never installed by the Agent");
     let made = stub_called(&run, "buckyos", &["aiws template create", "paper.buckyos.bns.did#morning", "--workspace", &format!("--seed {TOPIC_THREAD}-{key}")]);
     assert!(!made.is_empty(), "the issue's canvas from the template, seeded by Topic and key\n{}", run.record);
     let written = stub_called(&run, "buckyos", &["aiws text replace"]).len();

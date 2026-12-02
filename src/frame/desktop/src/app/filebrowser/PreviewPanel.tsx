@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../i18n/provider'
-import { fileIcon, formatBytes, formatDate } from './fileDisplay'
+import { entryKindLabel, fileIcon, formatBytes, formatDate } from './fileDisplay'
 import type { FileItem } from './data/FolderReader'
 import { usePreview } from './data/usePreview'
 import { copyPathText, displayPath } from './data/urls'
@@ -194,7 +194,7 @@ export function PreviewPanel({
                 {entry.kind === 'folder' ? t('filebrowser.meta.notCalculated', 'Not calculated') : formatBytes(entry.sizeBytes, locale)}
               </Row>
               <Row label={t('filebrowser.preview.kind', 'Kind')}>
-                <span className="capitalize">{entry.mount ? t('filebrowser.mount.label', 'Mount') : t(`filebrowser.kind.${entry.kind}`, entry.kind)}</span>
+                <span className="capitalize">{entry.mount ? t('filebrowser.mount.label', 'Mount') : entryKindLabel(entry, t)}</span>
               </Row>
               <Row label={t('filebrowser.preview.modified', 'Modified')}>
                 {formatDate(entry.modifiedAt, locale)}

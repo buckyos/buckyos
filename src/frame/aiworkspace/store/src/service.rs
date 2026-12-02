@@ -699,7 +699,8 @@ impl Service {
     /// `ext.create_from_template` (扩展控件 P3, Q32): the template's snapshot loaded as a new Workspace the caller owns
     /// (the path of `ws.import new`: fresh id, rich texts as new lineages), then one internal Commit for its parameters
     /// and the tables it starts empty. Two creations are two independent Workspaces.
-    pub fn create_from_template(&self, caller: &Caller, title: Option<&str>, tf: &crate::template::TemplateFiles, params: &serde_json::Map<String, Value>) -> WsResult<Value> {
+    /// `origin` (`{ pkg_id, template_id, version }`, M18) is recorded with the Workspace: it does not follow later versions.
+    pub fn create_from_template(&self, caller: &Caller, title: Option<&str>, tf: &crate::template::TemplateFiles, params: &serde_json::Map<String, Value>, origin: &Value) -> WsResult<Value> {
         require_may_create(caller)?;
         let root = tf.content_root()?;
         tf.load_into(&self.objects)?;
@@ -721,7 +722,7 @@ impl Service {
             Ok(None) => Ok(None),
             Err(e) => Err(e),
         };
-        let design = match design.and_then(|d| ws.template_finish(caller, &tf.item, params).map(|_| d)) {
+        let design = match design.and_then(|d| ws.template_finish(caller, &tf.item, params).map(|_| d)).and_then(|d| crate::docdb::meta_set(&ws.doc, "from_template", &origin.to_string()).map(|_| d)) {
             Ok(d) => d,
             Err(e) => {
                 drop(ws);
@@ -729,7 +730,7 @@ impl Service {
                 return Err(e);
             }
         };
-        let info = json!({ "ok": true, "workspace_id": id, "title": title, "epoch": ws.epoch, "head_seq": ws.head_seq, "template": tf.item["id"], "permission_design": design });
+        let info = json!({ "ok": true, "workspace_id": id, "title": title, "epoch": ws.epoch, "head_seq": ws.head_seq, "template": tf.item["id"], "version": origin["version"], "permission_design": design });
         drop(ws);
         std::fs::rename(&tmp, self.ws_dir(&id)).map_err(io)?;
         Ok(info)

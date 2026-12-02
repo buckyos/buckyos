@@ -20,7 +20,7 @@ import {
   type LockInfo, type Operation, type PrepareResult, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
-  type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type LibraryPackage, type TemplateSpec,
+  type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type LibraryPackage, type TemplateSpec,
   type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
 } from './types'
 
@@ -215,12 +215,14 @@ export interface WorkspaceSession {
   /** P3 (Q32): a template of chosen Surfaces of this Workspace. */
   extExportTemplate(spec: TemplateSpec): Promise<{ template: Json; controls: Json[]; files: { path: string; size: number; base64: string }[] }>
   extListLibrary(): Promise<LibraryPackage[]>
-  /** P1: the service packs controls as a .pikg (Q20); `downloadPack` fetches it, `installPack` puts it into the
-   * caller's library (consuming the binding); a local .pikg file is uploaded into `exports` and installed (Q21). */
+  /** A package leaves the caller's library; Workspaces keep what they imported. */
+  extUninstall(pkgId: string): Promise<void>
+  /** A canvas template of the caller's library added under `parentId` of this Workspace (one Commit). */
+  extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }): Promise<ExtAddFromTemplateResult>
+  /** P1: the service packs controls as a .pikg (Q20); `downloadPack` fetches it. A .pikg is installed only through the
+   * system installer dialog (or the CLI): never by this page. */
   extPack(entityIds: string[], pkg: { name: string; version: string; title?: string }, templates?: TemplateSpec[]): Promise<ExtPackResult>
   downloadPack(pack: ExtPackResult): Promise<Blob>
-  installPack(binding: BucketBinding): Promise<{ pkg_id: string; version: string; action: string }>
-  installPikgFile(file: File): Promise<{ pkg_id: string; version: string; action: string }>
 
   commit(operations: Operation[], options?: CommitOptions): Promise<CommitOutcome>
   /** Resend a submission whose result is still unknown: same key, same content. */
@@ -621,10 +623,9 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async extLibraryBundle(pkgId: string, idents?: string[]) { try { return unwrap(await this.client.extLibraryBundle(pkgId, idents)).controls } catch (error) { return this.fail(error) } }
   async extExportTemplate(spec: TemplateSpec) { try { return unwrap(await this.client.extExportTemplate(this.ws, spec)) } catch (error) { return this.fail(error) } }
   async downloadPack(pack: ExtPackResult) { return this.client.transport.fetchDownload(pack.download) }
-  async installPack(binding: BucketBinding) { try { return unwrap(await this.client.extInstallBound(binding)) } catch (error) { return this.fail(error) } }
-  async installPikgFile(file: File) {
-    const binding = await uploadWorkspacePackage(this.client, file, `aiws/${randomId()}.pikg`)
-    return this.installPack(binding)
+  async extUninstall(pkgId: string) { try { unwrap(await this.client.extUninstall(pkgId)) } catch (error) { return this.fail(error) } }
+  async extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }) {
+    try { return unwrap(await this.client.extAddFromTemplate(this.ws, params)) } catch (error) { return this.fail(error) }
   }
 
   // ---- writes (design §2.6)

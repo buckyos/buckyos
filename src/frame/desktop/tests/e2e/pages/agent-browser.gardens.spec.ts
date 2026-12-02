@@ -3,7 +3,7 @@ import { HN, NIKKEI, SPIDER_KEY, YAHOO, asks, gardenId, grant, noHorizontalScrol
 
 /**
  * The gardens at home on a phone (Spider–garden split TODO §3.11), on the mock runtime: the owner's garden Apps
- * (`garden-<name>`, K12) joined with the grants of `spider.json`, each opened as its App, the sources it reads changed
+ * (AppDoc `categories` with `garden`, doc/pikg/types.md) joined with the grants of `spider.json`, each opened as its App, the sources it reads changed
  * by the owner directly (K2, with `If-Match`), who can open it shown and changed in its App settings, and a new one
  * asked of the Agent in the fixed format (K17).
  */
@@ -12,11 +12,13 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true
 
 const NEWS = gardenId('garden-news')
 const TECH = gardenId('garden-tech')
+const GARDEN = ['web', 'garden']
 const GARDENS: Garden[] = [
-  { app_id: 'garden-news', title: '日本新闻', version: '0.1.2' },
-  { app_id: 'garden-tech', title: 'Tech weekly', audience: 'selected', users: 2 },
-  // Not a garden: another App of the owner.
-  { app_id: 'notes', title: 'Notes' },
+  { app_id: 'garden-news', categories: GARDEN, title: '日本新闻', version: '0.1.2' },
+  { app_id: 'garden-tech', categories: GARDEN, title: 'Tech weekly', audience: 'selected', users: 2 },
+  // Not gardens: another App of the owner, and one named like a garden that does not declare it.
+  { app_id: 'notes', categories: ['web'], title: 'Notes' },
+  { app_id: 'garden-like', categories: ['web'], title: 'Garden-like' },
 ]
 
 const objects = () => spiderObjects((spider) => { spider.gardens = { [NEWS]: grant('日本新闻', [YAHOO]) } })
@@ -178,8 +180,9 @@ test('a new secret garden is asked of the Agent in the fixed format, one New lin
   await expect(pending).toHaveAttribute('data-name', 'garden-tokyo')
 
   // The Work installed the App: it is a garden like the others, and the request is done.
-  await setGardens(page, [...GARDENS, { app_id: 'garden-tokyo', title: 'Tokyo Life' }])
-  await expect(garden(page, gardenId('garden-tokyo'))).toBeVisible({ timeout: 10_000 })
+  // Its AppId is the one a Zone gives (`did:bns:garden-tokyo.alice`), its name the template's.
+  await setGardens(page, [...GARDENS, { app_id: 'garden-tokyo.alice.bns.did', name: 'garden-tokyo', categories: GARDEN, title: 'Tokyo Life' }])
+  await expect(garden(page, gardenId('garden-tokyo.alice.bns.did'))).toBeVisible({ timeout: 10_000 })
   await expect(pending).toHaveCount(0)
 })
 

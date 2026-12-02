@@ -94,6 +94,9 @@ pub fn installation(plan: &InstallPlan, generation: u64) -> (AppServiceSpec, Ins
         created_at: 1,
         updated_at: 1,
         last_error: None,
+        pikg_obj_id: None,
+        pikg: None,
+        previous: None,
     };
     (spec, installed)
 }

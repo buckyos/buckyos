@@ -69,6 +69,9 @@ pub struct PlanEnv {
     /// Who new entities are recorded as created by (R6, R16): the principal the writer was judged as; `None` = the
     /// writer.
     pub creator: Option<String>,
+    /// An import whose HTML code is trusted only when the writer manages the definition (a template of a package whose
+    /// risk level is not low, PIKG §3.13 S3); other imports vouch for what they bring.
+    pub import_trust_needs_manage: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

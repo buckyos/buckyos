@@ -19,18 +19,20 @@ Use a one-label owner DID. Set the init kind/source for your package; templates 
 
 ## Pick the install path
 
+Only a Zone administrator installs, upgrades, removes or publishes packages. The install policy follows the package's security level (unsigned and self-signed packages install as local development); the preflight prints `security_level`, `risk_level`, `risk_items`, `high_risk_params` (`start_param`/`container_param`, used verbatim) and `blockers`.
+
 1. **First install, unsigned local package.** Save then use the same plan:
 
 ```sh
-buckyos --non-interactive app fetch <file.pikg> --plan plan.json --policy local-developer
-buckyos --non-interactive --yes --timeout 10m app install <file.pikg> --plan plan.json --policy local-developer
+buckyos --non-interactive app fetch <file.pikg> --plan plan.json
+buckyos --non-interactive --yes --timeout 10m app install <file.pikg> --plan plan.json
 ```
 
-2. **Existing App, local new version.** Increase `app.json.version`, update `pikg_file`, build/pack. Preview with `buckyos app install <new.pikg> --policy local-developer --dry-run` (expect `plan_use UPGRADE`), then install without the old plan, using `--yes --timeout 10m`. Same version may already be satisfied.
+2. **Existing App, local new version.** Increase `app.json.version`, update `pikg_file`, build/pack. Preview with `buckyos app install <new.pikg> --dry-run` (expect `plan_use UPGRADE`), then install without the old plan, using `--yes --timeout 10m`; add `--grant-new-permissions` when the preflight lists `new_permissions`. The same version with the same content is satisfied; the same version with new content is refused (`VERSION_REJECTED`) unless you add `--policy local-developer` while developing (recorded as `dev_overwrite`). A lower version is refused; `buckyos app rollback <app>` goes back to the version the last upgrade replaced (data stays), `buckyos app reconfigure <app> --input '{"install_params":…}'` changes the installed version's parameters.
 3. **Catalog upgrade.** `buckyos app upgrade [<app_did>] [--dry-run]` resolves the DID through BNS. Local-only packages lack a catalog record.
-4. Record task ID, wait for Succeeded, then `buckyos app status <full_app_did_or_instance>`. Compare installed `app_version`, `desired_deployment.pikg_digest`, actual served version and data created before upgrade. A timeout may leave a running task; query it before retry. An `aiws` install returns the library result immediately without a task.
+4. Record task ID, wait for Succeeded (it only means the scheduler published the node config), then `buckyos app status <full_app_did_or_instance>` and read `status.deployment.state` (`running`, `deployed`, `config_published`, `deploy_failed`, `start_failed`, `stopped`, `unknown`). Compare installed `app_version`, `desired_deployment.pikg_digest`, actual served version and data created before upgrade. A timeout may leave a running task; query it before retry. An `aiws` install returns the library result immediately without a task.
 
-For PIKG reproducibility, identity, install errors, library packages, removal and Zone Repo publish, read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_dev_release/references/packages.md`. `app publish` stages an unsigned Zone candidate; report digest and handle, and hand over the locally built PIKG when requested.
+For PIKG reproducibility, identity, install errors, library packages, removal and Zone Repo publish, read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_dev_release/references/packages.md`. `buckyos app publish <file.pikg>` puts your package on this Zone's shelf (its Repo); `app published` lists, `app unpublish` takes it down. Hand over the locally built PIKG when requested.
 
 ## System, SDK and images
 

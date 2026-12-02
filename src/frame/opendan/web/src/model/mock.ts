@@ -1140,23 +1140,21 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
   ]
   // What the real service works out from the files: one skill per manual.
   const planOf = (source: SkillSource, runtimeId?: string): InstallPlan => {
-    const draft = 'draft' in source ? drafts.find((d) => d.slug === source.draft) : undefined
-    if ('draft' in source && !draft) throw new OpenDanError('not_found', `no draft ${source.draft}`)
-    const paths = draft ? Object.keys(draft.texts) : Object.keys('package' in source ? source.package.files : {})
-    const tool = paths.find((path) => path.split('/')[0] === 'tools')
-    if (tool) throw new OpenDanError('invalid_argument', `\`${tool}\`: a skill is text only and brings no command or install script; publish the commands as an extension package and name them in the manual's \`commands\``)
-    const packageName = draft ? `imported-${draft.slug}` : 'package' in source ? source.package.package : ''
-    const version = 'package' in source ? source.package.version : ''
+    const draft = drafts.find((d) => d.slug === source.draft)
+    if (!draft) throw new OpenDanError('not_found', `no draft ${source.draft}`)
+    const paths = Object.keys(draft.texts)
+    const packageName = `imported-${draft.slug}`
+    const version = ''
     const dirs: Record<string, SkillMeta['kind']> = { cmd_skills: 'work', plan_skills: 'plan', goal_skills: 'goal' }
     const planned = paths.flatMap((path): PlannedSkill[] => {
       const [dir, name, file, ...rest] = path.split('/')
       if (!dirs[dir] || !name || rest.length || file !== 'SKILL.md') return []
       const kind = dirs[dir]
       const existing = skills.find((s) => s.kind === kind && s.name === name)
-      const known = draft?.skills.find((s) => s.kind === kind && s.name === name)
+      const known = draft.skills.find((s) => s.kind === kind && s.name === name)
       return [{
         ...(known ?? skill(kind, name, `Skill ${name} of ${packageName}`, { size: 1200 })),
-        origin: draft ? 'imported' : 'installed',
+        origin: 'imported',
         ...(existing ? { replaces: existing.origin } : {}),
       }]
     })
@@ -1164,7 +1162,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     const findings: SkillFinding[] = [
       ...planned.filter((s) => s.replaces).map((s): SkillFinding => ({ code: 'replaces_skill', level: 'medium', where: `${s.kind}:${s.name}`, note: `takes the place of the ${s.replaces} skill of the same name` })),
       ...planned.filter((s) => s.scope?.split(',').includes('ui')).map((s): SkillFinding => ({ code: 'ui_scope', level: 'medium', where: `${s.kind}:${s.name}`, note: 'its scope includes `ui`: once the owner adds it to the UI set it goes into the prompt of every conversation' })),
-      ...(draft ? [{ code: 'imported_text', level: 'medium', where: packageName, note: 'written by the agent from a text the owner gave it: nobody signed it' } satisfies SkillFinding] : []),
+      { code: 'imported_text', level: 'medium', where: packageName, note: 'written by the agent from a text the owner gave it: nobody signed it' } satisfies SkillFinding,
     ]
     const digest = `sha256:mock-${paths.length}-${paths.join('|').length}`
     return {
@@ -1994,7 +1992,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       const plan = planOf(source)
       if (plan.plan_digest !== planDigest) throw new OpenDanError('invalid_argument', 'the package is not the one that was planned (plan_digest differs)')
       if (plan.skills.some((s) => s.replaces) && !replace) throw new OpenDanError('invalid_argument', 'a skill of the same name is installed (replace)')
-      const origin = 'draft' in source ? 'imported' as const : 'installed' as const
+      const origin = 'imported' as const
       for (const planned of plan.skills) {
         const meta: SkillMeta & Partial<PlannedSkill> = { ...planned }
         delete meta.replaces
@@ -2009,7 +2007,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
         else skills.push(installed)
         audit('install', `${meta.kind}:${meta.name}`, `${plan.package} ${plan.version}`.trim())
       }
-      if ('draft' in source) drafts.splice(drafts.findIndex((d) => d.slug === source.draft), 1)
+      drafts.splice(drafts.findIndex((d) => d.slug === source.draft), 1)
       return { package: plan.package, version: plan.version, digest: plan.digest, skills: plan.skills, plan }
     },
 

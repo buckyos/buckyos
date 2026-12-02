@@ -538,16 +538,13 @@ pub fn skill_requirements(
 /// Where an installed skill came from (`.meta/skills.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillInstallRecord {
-    /// The PIKG package (`pkg_name`).
+    /// Name of the package as shown: the App name of a skill PIKG, the directory's, `imported-<slug>` of a draft.
     pub package: String,
     #[serde(default)]
     pub version: String,
     /// Digest of the installed content (`sha256:` over its files).
     #[serde(default)]
     pub digest: String,
-    /// Digest of the `.pikg` file it came from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pikg_digest: Option<String>,
     #[serde(default)]
     pub installed_at_ms: u64,
     #[serde(default)]
@@ -555,6 +552,18 @@ pub struct SkillInstallRecord {
     /// A draft the owner installed (`skill import`, crystallization): what it was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<serde_json::Value>,
+    /// A skill PIKG: the record every landing side keeps (AppId, version, AppDoc object id, `pikg_digest`, security and
+    /// risk level, who approved it, where it came from). The package's identity is its AppId.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Value>")]
+    pub pikg: Option<buckyos_api::pikg_trust::PikgInstallRecord>,
+}
+
+impl SkillInstallRecord {
+    /// What tells one package from another: the AppId of a skill PIKG, the package name of the others.
+    pub fn identity(&self) -> &str {
+        self.pikg.as_ref().map(|p| p.app_id.as_str()).unwrap_or(&self.package)
+    }
 }
 
 /// Split a skill manual into its front matter (`---` lines around

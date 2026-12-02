@@ -1,4 +1,4 @@
-use crate::app_loader::{process_node_session_id, AppLoader};
+use crate::app_loader::{process_node_session_id, AppLoader, NodePackageUse};
 use crate::run_item::*;
 use async_trait::async_trait;
 use buckyos_api::AppServiceInstanceConfig;
@@ -71,6 +71,49 @@ impl AppRunItem {
         );
         if let Ok(raw) = serde_json::to_string(&report) {
             let _ = client.set(&key, &raw).await;
+        }
+    }
+
+    /// M4: once the uninstalled instance is stopped, remove what it left on this node and report it
+    /// at `services/<app_instance_id>/removal/<node>`. Done once per uninstall task.
+    pub async fn carry_out_removal(&self, node_apps: &[AppServiceInstanceConfig]) {
+        let Some(request) = self.app_instance_config.removal.as_ref() else {
+            return;
+        };
+        if self.app_instance_config.target_state == ServiceInstanceState::Started
+            || self.app_loader.removal_done(&request.task_id)
+        {
+            return;
+        }
+        let app_instance_id = &self.app_instance_config.node_execution_spec.app_instance_id;
+        let in_use = NodePackageUse::of_others(node_apps.iter(), app_instance_id);
+        let report = self
+            .app_loader
+            .remove_instance(request, &self.app_instance_config.node_id, &in_use)
+            .await;
+        let Ok(runtime) = get_buckyos_api_runtime() else {
+            return;
+        };
+        let Ok(client) = runtime.get_system_config_client().await else {
+            return;
+        };
+        let key = app_removal_report_key(app_instance_id, &self.app_instance_config.node_id);
+        let Ok(raw) = serde_json::to_string(&report) else {
+            return;
+        };
+        match client.set(&key, &raw).await {
+            Ok(_) => {
+                log::info!(
+                    "removed app {app_instance_id} from this node: {} paths, {} volumes, {} packages, {} images, {} errors",
+                    report.deleted_paths.len(),
+                    report.removed_volumes.len(),
+                    report.removed_packages.len(),
+                    report.removed_images.len(),
+                    report.errors.len()
+                );
+                self.app_loader.mark_removal_done(&request.task_id);
+            }
+            Err(error) => log::warn!("report removal of {app_instance_id} failed: {error}"),
         }
     }
 

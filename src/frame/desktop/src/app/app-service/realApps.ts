@@ -4,6 +4,9 @@ import { pickLocalized } from '../../presentation/model'
 import { emptyRuntime } from './mock/fixtures'
 import type { AppServiceItem, AppServiceStatus, RuntimeType, RuntimeView } from './types'
 
+/** The diagnostic a real App carries while its document is revoked (M5): shown on its card and its page, nothing stops it. */
+export const REVOKED_DIAGNOSTIC = 'appServiceManage.revoked.title'
+
 export function sameDeployment(left: AppDeploymentIdentity | null | undefined, right: AppDeploymentIdentity) {
   return Boolean(left && left.app_instance_id === right.app_instance_id
     && left.task_id === right.task_id && left.app_doc_object_id === right.app_doc_object_id
@@ -86,7 +89,8 @@ export function appServiceItemFromSummary(summary: AppSummary, options: BackendA
     runtime,
     record: null,
     docker: null,
-    diagnostics: [],
+    // `doc_state` of the card (`apps.list`) and of `apps.status` (M5); the API types here do not name it yet.
+    diagnostics: [summary, snapshot].some((value) => (value as { doc_state?: unknown } | null | undefined)?.doc_state === 'revoked') ? [REVOKED_DIAGNOSTIC] : [],
     spec: {
       enable: String(summary.enable),
       expected_instance_count: String(summary.expected_instance_count),

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Alert, Button, Checkbox, CircularProgress, FormControlLabel, IconButton, MenuItem, TextField, Tooltip } from '@mui/material'
 import { ChevronDown, ChevronRight, CircleHelp, RefreshCw } from 'lucide-react'
+import { AgentTemplateList, InstallTemplateButton } from './AgentTemplateList'
 import { useI18n } from '../../i18n/provider'
 import type { AgentTemplate } from '../../api/user_mgr'
 import type { TemplatesState } from './hooks'
@@ -11,37 +12,6 @@ import { Section, StatusPill, SummaryRows } from './ui'
 
 function templateSourceKey(template: AgentTemplate) {
   return template.source === 'installed' ? 'agentSetup.template.sourceInstalled' : 'agentSetup.template.sourceBundled'
-}
-
-export function InstallTemplateHelp({ onRefresh, refreshing }: { onRefresh: () => void; refreshing: boolean }) {
-  const { t } = useI18n()
-  const [open, setOpen] = useState(false)
-  return (
-    <div data-testid="agent-setup-install-template">
-      <button
-        type="button"
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[color:var(--cp-accent)]"
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-        {t('agentSetup.template.install')}
-      </button>
-      {open ? (
-        <div className="mt-2 space-y-2 rounded-[14px] border px-3 py-3 text-[13px] leading-5 text-[color:var(--cp-muted)]" style={{ borderColor: 'var(--cp-border)' }}>
-          <p>{t('agentSetup.template.installCli')}</p>
-          <pre className="desktop-scrollbar overflow-x-auto rounded-[10px] px-3 py-2 text-[12px] text-[color:var(--cp-text)]" style={{ background: 'color-mix(in srgb, var(--cp-surface-2) 70%, var(--cp-surface))' }}>
-            {'buckyos app fetch <pikg> --plan <plan.json>\nbuckyos app install <pikg> --plan <plan.json>'}
-          </pre>
-          <p>{t('agentSetup.template.installPolicy')}</p>
-          <p>{t('agentSetup.template.installReturn')}</p>
-          <Button size="small" variant="outlined" disabled={refreshing} startIcon={refreshing ? <CircularProgress size={13} color="inherit" /> : <RefreshCw size={14} />} onClick={onRefresh}>
-            {t('agentSetup.template.refresh')}
-          </Button>
-        </div>
-      ) : null}
-    </div>
-  )
 }
 
 export function RuntimePage({
@@ -65,6 +35,8 @@ export function RuntimePage({
 }) {
   const { t } = useI18n()
   const [loaderHelp, setLoaderHelp] = useState(false)
+  const [manage, setManage] = useState(false)
+  const [installed, setInstalled] = useState<string | null>(null)
 
   return (
     <div className="space-y-4">
@@ -160,8 +132,30 @@ export function RuntimePage({
             </div>
           </div>
         )}
-        <div className="mt-3">
-          <InstallTemplateHelp onRefresh={onReloadTemplates} refreshing={templates.status === 'loading'} />
+        <div className="mt-3 space-y-2">
+          <InstallTemplateButton
+            onInstalled={(notice, templateId) => {
+              setInstalled(notice)
+              if (templateId) update({ templateId })
+              onReloadTemplates()
+            }}
+          />
+          {installed ? <Alert severity="success" onClose={() => setInstalled(null)}>{installed}</Alert> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={manage}
+              className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[color:var(--cp-accent)]"
+              onClick={() => setManage((value) => !value)}
+            >
+              {manage ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              {t('agentTemplates.manage')}
+            </button>
+            <Button size="small" variant="text" disabled={templates.status === 'loading'} startIcon={templates.status === 'loading' ? <CircularProgress size={13} color="inherit" /> : <RefreshCw size={14} />} onClick={onReloadTemplates}>
+              {t('agentSetup.template.refresh')}
+            </Button>
+          </div>
+          {manage ? <AgentTemplateList templates={templates} onReload={onReloadTemplates} showInstall={false} /> : null}
         </div>
       </Section>
 

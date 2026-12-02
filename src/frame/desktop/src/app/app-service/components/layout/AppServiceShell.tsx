@@ -16,7 +16,7 @@ export function AppServiceShell({ initialNav = { page: 'home' }, children }: App
   const [currentNav, setCurrentNav] = useState<AppServiceNav>(initialNav)
   const isMobile = useFormFactor() === 'mobile'
 
-  useAppPath(currentNav.page === 'install' ? appPath('install') : appPath('', { service: currentNav.page === 'detail' ? currentNav.serviceId : undefined }))
+  useAppPath(currentNav.page === 'install' || currentNav.page === 'shelf' ? appPath(currentNav.page) : appPath('', { service: currentNav.page === 'detail' ? currentNav.serviceId : undefined }))
 
   const handleBack = useCallback(() => setCurrentNav({ page: 'home' }), [])
 

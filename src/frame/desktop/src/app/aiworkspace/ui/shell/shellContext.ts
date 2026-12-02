@@ -33,7 +33,7 @@ export type DialogRequest =
   | { kind: 'import' }
   | { kind: 'help' }
   /** Workspace controls (扩展控件 P0): definitions, builds, library, export. */
-  | { kind: 'extensions'; defId?: string }
+  | { kind: 'extensions'; defId?: string; /** M15: open on “upgrade all” of the controls with a newer version in the library. */ upgradeAll?: boolean }
   /** Export → Save as template… (扩展控件 P3, Q32). */
   | { kind: 'save-template' }
   | { kind: 'delete-surface'; surface: EntityEnvelope }

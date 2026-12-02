@@ -14,7 +14,8 @@ use buckyos_api::{
     repo_service_packages_bucket, set_buckyos_api_runtime, BucketClient, BuckyOSRuntimeType,
     RepoActionProof, RepoContentRef, RepoHandler, RepoListFilter, RepoProof, RepoProofFilter,
     RepoRecord, RepoServeRequestContext, RepoServeResult, RepoServerHandler, RepoStat,
-    REPO_ACCESS_POLICY_FREE, REPO_ACCESS_POLICY_PAID, REPO_ORIGIN_LOCAL, REPO_ORIGIN_REMOTE,
+    REPO_ACCESS_POLICY_FREE, REPO_ACCESS_POLICY_PAID, REPO_META_PUBLISHED_BY, REPO_ORIGIN_LOCAL,
+    REPO_ORIGIN_REMOTE,
     REPO_PROOF_TYPE_COLLECTION, REPO_PROOF_TYPE_DOWNLOAD, REPO_PROOF_TYPE_INSTALL,
     REPO_PROOF_TYPE_REFERRAL, REPO_SERVE_REJECT_NOT_FOUND, REPO_SERVE_REJECT_NO_RECEIPT,
     REPO_SERVICE_SERVICE_NAME, REPO_SERVICE_SERVICE_PORT, REPO_STATUS_COLLECTED,
@@ -384,17 +385,24 @@ impl RepoHandler for RepoService {
     async fn handle_store(
         &self,
         content_id: &str,
+        publisher: Option<&str>,
         _ctx: RPCContext,
     ) -> std::result::Result<ObjId, RPCErrors> {
         let content_id = parse_obj_id(content_id)?;
         let existing = self.load_record(content_id.to_string()).await?;
         let (content_size, inspected_meta) = self.inspect_local_content(&content_id).await?;
-        let meta = existing
+        let mut meta = existing
             .as_ref()
             .map(|row| row.meta.clone())
             .or(inspected_meta)
             .map(|meta| normalize_store_meta(meta, &content_id.to_string(), content_size))
             .unwrap_or_else(|| fallback_meta_for_store(&content_id.to_string(), content_size));
+        if let (Some(publisher), Some(object)) = (publisher, meta.as_object_mut()) {
+            object.insert(
+                REPO_META_PUBLISHED_BY.to_string(),
+                Value::String(publisher.to_string()),
+            );
+        }
         let record = DbRecord {
             content_id: content_id.to_string(),
             content_name: extract_content_name(&meta),
@@ -1178,6 +1186,11 @@ fn record_matches_filter(record: &DbRecord, filter: &RepoListFilter) -> bool {
             return false;
         }
     }
+    if let Some(publisher) = filter.publisher.as_deref() {
+        if record.meta.get(REPO_META_PUBLISHED_BY).and_then(Value::as_str) != Some(publisher) {
+            return false;
+        }
+    }
     true
 }
 
@@ -1448,6 +1461,38 @@ mod tests {
             .expect("force unpin");
         let gone = binding(&repo, &content_id.to_string()).await.unwrap_err();
         assert!(is_no_such_key(&gone));
+    }
+
+    #[tokio::test]
+    async fn a_publisher_lists_what_they_stored_and_unpinning_takes_it_off() {
+        let repo = test_service().await;
+        let (_, alice_id) = put_content(&repo.store, "a.pikg", b"alice's package").await;
+        let (_, bob_id) = put_content(&repo.store, "b.pikg", b"bob's package").await;
+        repo.client
+            .store_by(&alice_id.to_string(), Some("alice"))
+            .await
+            .expect("alice publishes");
+        repo.client
+            .store_by(&bob_id.to_string(), Some("bob"))
+            .await
+            .expect("bob publishes");
+        let mine = |who: &str| RepoListFilter {
+            status: Some(REPO_STATUS_PINNED.to_string()),
+            publisher: Some(who.to_string()),
+            ..Default::default()
+        };
+        let listed = repo.client.list(Some(mine("alice"))).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].content_id, alice_id.to_string());
+        assert_eq!(listed[0].meta[REPO_META_PUBLISHED_BY], "alice");
+        assert_eq!(repo.client.list(None).await.unwrap().len(), 2);
+
+        repo.client
+            .unpin(&alice_id.to_string(), true)
+            .await
+            .expect("unpublish");
+        assert!(repo.client.list(Some(mine("alice"))).await.unwrap().is_empty());
+        assert_eq!(repo.client.list(Some(mine("bob"))).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

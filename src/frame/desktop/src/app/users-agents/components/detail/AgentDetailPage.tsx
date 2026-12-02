@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Chip, CircularProgress, Switch } from '@mui/material'
-import { Bot, Home, MessageSquare, Radio, Settings2, Star, Trash2, UserRound } from 'lucide-react'
+import { Bot, Home, Layers, MessageSquare, Radio, Settings2, Star, Trash2, UserRound } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { getMessageHubStore } from '../../../messagehub/store'
@@ -13,6 +13,7 @@ import { fetchAgentRuntimeDirectory, type AgentRuntimeOffer } from '../../../../
 import { AGENT_RUNTIMES_SETTINGS_PAGE } from '../../../settings/components/layout/navigation'
 import { openSettings } from '../../../settings/launch'
 import { HeaderSection } from '../sections/HeaderSection'
+import { AgentTemplateSettings } from './AgentTemplateSettings'
 import { useUsersAgentsSnapshot, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import { agentStatusLabelKey, agentStatusTone } from '../shared/agentLabels'
 import type { AgentEntity } from '../../datamodel/types'
@@ -307,10 +308,6 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
         <Rows
           rows={[
             [t('agentSetup.loader.label'), 'OpenDAN'],
-            [t('agentSetup.template.label'), agent.template ? `${agent.template.template_id} · ${t(agent.template.source === 'installed' ? 'agentSetup.template.sourceInstalled' : 'agentSetup.template.sourceBundled')}` : '-'],
-            [t('agentSetup.confirm.version'), agent.template ? agent.template.loaded_version ?? agent.template.version : '-'],
-            [t('agentSetup.template.autoUpdate'), agent.settings?.template_auto_update === false ? t('agentSetup.no') : t('agentSetup.yes')],
-            [t('usersAgents.agent.role'), agent.settings?.role_supplement?.trim() || t('agentSetup.confirm.roleEmpty')],
             [t('usersAgents.agent.app'), agent.runtime?.app_instance_id ?? t('usersAgents.agent.appPending')],
             ...(agent.runtime ? [[t('usersAgents.agent.appState'), agent.runtime.state ?? t('usersAgents.agentStatus.unknown')] as [string, string]] : []),
             [t('usersAgents.agent.defaultRuntime'), `${defaultRuntime && defaultRuntime !== 'container' ? runtimeName(defaultRuntime) : t('usersAgents.agent.runtimeContainer')}${
@@ -325,6 +322,10 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
         <Button className="mt-1" size="small" variant="outlined" onClick={() => openSettings(AGENT_RUNTIMES_SETTINGS_PAGE)} data-testid="agent-runtimes-manage">
           {t('usersAgents.agent.runtimesManage')}
         </Button>
+      </Card>
+
+      <Card icon={<Layers size={16} />} title={t('agentTemplates.agent.title')} testId="agent-template">
+        <AgentTemplateSettings agent={agent} />
       </Card>
 
       <Card icon={<Radio size={16} />} title={t('usersAgents.agent.channels')} testId="agent-channels">

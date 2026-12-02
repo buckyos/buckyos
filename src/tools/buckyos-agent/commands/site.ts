@@ -88,15 +88,17 @@ doc/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
                                     its package and feed
   site garden grant <AppInstanceId> --sources a,b [--login] [--title ..]
                                     let a garden App of the user read these sources, instead of
-                                    what it had. The App: its AppInstanceId
-                                    (garden-news.<owner>.bns.did@<user>), its AppId, its AppDID
-                                    (did:bns:garden-news.<owner>) or, for a did:bns: owner, its name
-                                    (garden-news). --login: its visitors other than the user may
-                                    also read the sources that need the user's login. At most
-                                    ${MAX_GARDENS} gardens. Only when the user asked for it
+                                    what it had. The App is installed for the user and its AppDoc
+                                    categories declare garden (["web", "garden"]). The App: its
+                                    AppInstanceId (garden-news.<owner>.bns.did@<user>), its AppId,
+                                    its AppDID (did:bns:garden-news.<owner>) or, for a did:bns:
+                                    owner, its name (garden-news). --login: its visitors other than
+                                    the user may also read the sources that need the user's login.
+                                    At most ${MAX_GARDENS} gardens. Only when the user asked for it
   site garden revoke <AppInstanceId>
-                                    the garden reads nothing any more
-  site garden ls                    the gardens and what each may read
+                                    the garden reads nothing any more (also when its App is gone)
+  site garden ls                    the gardens and what each may read; the user's garden Apps
+                                    with no grant, and grants whose App is not a garden any more
   site try <dir> [--limit 3] [--no-translate] [--fixtures] [--record] [--out <dir>]
                                     run the package without the bucket: extract, check, images
                                     and translation into a local directory, and say what the
@@ -460,6 +462,46 @@ export function gardenInstanceId(input: string, owner: { user: string; did: stri
     );
   }
   return id;
+}
+
+/** What a garden App declares in its AppDoc `categories`, after `web` (doc/pikg/types.md). */
+export const GARDEN_CATEGORY = "garden";
+
+/** A row of control-panel `apps.list`, as far as `site garden` looks at it. */
+export interface ListedApp {
+  app_instance_id: string;
+  categories?: string[] | null;
+}
+
+function listedApps(listed: unknown): ListedApp[] {
+  const apps = (listed as { apps?: unknown } | null)?.apps;
+  return (Array.isArray(apps) ? apps : []).filter((app): app is ListedApp =>
+    !!app && typeof app === "object" && typeof (app as ListedApp).app_instance_id === "string"
+  );
+}
+
+const declaresGarden = (app: ListedApp) => (app.categories ?? []).includes(GARDEN_CATEGORY);
+
+/** The AppInstanceIds of the user's garden Apps among the rows of `apps.list`: by their categories, not their names. */
+export function gardenApps(listed: unknown, user: string): string[] {
+  return listedApps(listed).filter((app) => app.app_instance_id.endsWith(`@${user}`) && declaresGarden(app))
+    .map((app) => app.app_instance_id);
+}
+
+/** Why the App `id` may not be granted sources, or null: it is installed and declares the category `garden`. */
+export function notAGarden(listed: unknown, id: string): string | null {
+  const app = listedApps(listed).find((app) => app.app_instance_id === id);
+  if (!app) return `${id} is not installed: install the garden App first (buckyos_dev_release), then grant it`;
+  if (!declaresGarden(app)) {
+    return `${id} does not declare itself a garden: its dapp_meta/app.json needs "categories": ["web", "${GARDEN_CATEGORY}"], in a new version installed over it`;
+  }
+  return null;
+}
+
+/** The user's Apps as control-panel lists them (`apps.list`, with this runtime's session). */
+async function listApps(runtime: AiccRuntime): Promise<unknown> {
+  // deno-lint-ignore no-explicit-any
+  return await (runtime.buckyos as any).getServiceRpcClient("control-panel").call("apps.list", {});
 }
 
 /** Lets a garden App (its AppInstanceId) read `sources` instead of what it had. */
@@ -1102,12 +1144,27 @@ export async function run(argv: string[]): Promise<never> {
     case "garden": {
       const [action, ...rest] = args;
       if (action === "ls" && rest.length === 0) {
-        return await inSite("garden ls", {}, async ({ bucket }) => {
+        return await inSite("garden ls", {}, async ({ runtime, bucket }) => {
           const gardens = (await bucket.requireSpider()).gardens;
+          let installed: string[] | null = null;
+          let unlisted = "";
+          try {
+            installed = gardenApps(await listApps(runtime), runtime.ownerUserId);
+          } catch (err) {
+            unlisted = `the garden Apps could not be listed (apps.list: ${(err as Error).message})`;
+          }
           const lines = Object.entries(gardens).map(([id, garden]) =>
-            `${describeGarden(id, garden)}; granted ${when(garden.granted_at)} by ${garden.granted_by}`
+            `${describeGarden(id, garden)}; granted ${when(garden.granted_at)} by ${garden.granted_by}${
+              installed && !installed.includes(id) ? "; its App is not an installed garden: site garden revoke it" : ""
+            }`
           );
-          return { summary: lines.join("\n") || "no garden may read the library", detail: { gardens } };
+          const ungranted = (installed ?? []).filter((id) => !gardens[id]);
+          lines.push(...ungranted.map((id) => `garden ${id}: installed, reads nothing yet`));
+          if (unlisted) lines.push(unlisted);
+          return {
+            summary: lines.join("\n") || "no garden may read the library, and the user has no garden App",
+            detail: { gardens, installed, ungranted },
+          };
         });
       }
       if ((action === "grant" || action === "revoke") && rest.length === 1) {
@@ -1118,6 +1175,10 @@ export async function run(argv: string[]): Promise<never> {
         return await inSite(`garden ${action}`, { write: true }, async ({ runtime, bucket, by }) => {
           const spider = await bucket.requireSpider();
           const id = gardenInstanceId(rest[0], { user: runtime.ownerUserId, did: spider.owner_did });
+          if (action === "grant") {
+            const problem = notAGarden(await listApps(runtime), id);
+            if (problem) throw new SiteError("invalid", problem);
+          }
           if (action === "revoke") {
             let had = false;
             await bucket.updateSpider((spider) => {

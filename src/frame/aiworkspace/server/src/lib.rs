@@ -74,13 +74,16 @@ pub struct Limits {
     /// Where the Zone's Agents serve kRPC, `<agent_gateway>/<agent_id>` (余下任务 §8.2: a source's sync task runs on its
     /// Agent): the node gateway's `/kapi` on a node; `None` = no Agent is reachable here.
     pub agent_gateway: Option<String>,
+    /// The `.pikg` files the product preinstalls into every user's library (M14): on a node the AI Workspace packages
+    /// shipped with the buckyos-agent commands (`$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/`).
+    pub preinstalled_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Limits { max_commit_bytes: 8 * 1024 * 1024, max_wait_ms: 30_000, max_asset_bytes: 32 * 1024 * 1024, max_media_bytes: 2 << 30, max_package_bytes: 2 << 30,
                  workspace_quota_bytes: None, history_retention_ms: aiworkspace_store::workspace::HISTORY_RETENTION_MS, traffic_quota_bytes: None, public_base: None, web_dir: None,
-                 fetch_private: false, zone_root: None, agent_gateway: None }
+                 fetch_private: false, zone_root: None, agent_gateway: None, preinstalled_dir: None }
     }
 }
 
@@ -164,7 +167,7 @@ impl AppState {
                 }
             }));
         }));
-        let library = aiworkspace_store::library::Library::open(&svc.data_dir.join("library.sqlite"), svc.objects.clone()).expect("the control library database opens");
+        let library = aiworkspace_store::library::Library::open(&svc.data_dir.join("library.sqlite"), svc.objects.clone(), svc.clock.clone()).expect("the control library database opens");
         Arc::new(AppState { svc, auth, contacts: Arc::new(contacts::RuntimeContacts), limits, wish: wish::WishRuntime::new(wish), shows: show::Shows::default(), heads, acls, ndm_gateway: std::sync::OnceLock::new(), library,
                             rooms: session::Rooms::default(), media: media::Media::default(), streams: stream::Streams::default(),
                             presence: presence::Presence::default(),

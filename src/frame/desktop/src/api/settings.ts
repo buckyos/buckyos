@@ -388,10 +388,48 @@ export interface ExtToolsManifest {
   online?: ExtToolsOnlineItem[]
 }
 
+/** Rule 3 as a package was imported or enabled (`pikg_trust`). */
+export interface ExtToolsRecord {
+  app_id: string
+  version: string
+  security_level: 'system' | 'trusted' | 'friend' | 'self_signed' | 'stranger' | 'unsigned'
+  risk_level: 'low' | 'medium' | 'high'
+  signer_did?: string | null
+  approved_by: string
+  approved_at: number
+  source?: { kind: string; referrer?: string; curator?: string; note?: string }
+}
+
 export interface ExtToolsCatalogEntry {
   manifest: ExtToolsManifest
   pikg_digest: string
+  /** Empty for a package from the seed. */
   content_id: string
+  /** Whose package it is. */
+  app_id?: string
+  app_doc_object_id?: string
+  /** Not in the Repo: the seed this BuckyOS release came with; each node installs it from its own copy. */
+  seed?: boolean
+  record?: ExtToolsRecord | null
+}
+
+export interface ExtToolsVersionRef {
+  version: string
+  pikg_digest: string
+  content_id?: string
+  seed?: boolean
+}
+
+export interface ExtToolsDesired {
+  app_id?: string
+  version: string
+  enabled: boolean
+  seed?: boolean
+  /** The version this one replaced: the one “back to the previous version” goes to. */
+  previous?: ExtToolsVersionRef | null
+  record?: ExtToolsRecord | null
+  by?: string
+  at_ms?: number
 }
 
 export interface ExtToolsNodeStatus {
@@ -405,12 +443,20 @@ export interface ExtToolsNodeStatus {
 
 export interface ExtToolsPackage {
   id: string
+  /** The publisher the Zone has for this id (enabled, seeded or the only one). */
+  app_id?: string
   latest: ExtToolsCatalogEntry | null
   versions: string[] | null
-  desired: { version: string; enabled: boolean } | null
+  desired: ExtToolsDesired | null
+  /** The Zone's record for it does not read: nodes keep what they have. */
+  desired_error?: string | null
   nodes: Record<string, ExtToolsNodeStatus> | null
-  /** command -> the installed skills that rely on it. */
-  skills?: Record<string, string[]> | null
+  /** The version this BuckyOS release ships; `newer`: than what the Zone has. */
+  seed?: { version: string; pikg_digest: string; newer: boolean } | null
+  /** A newer version of the same publisher, in the Repo or the seed: offered, never done by itself. */
+  upgrade?: { version: string; seed: boolean } | null
+  /** Other publishers' packages of the same id. */
+  others?: Array<{ app_id: string; latest: ExtToolsCatalogEntry; versions: string[] }>
 }
 
 export interface ExtToolsStatusResponse {
@@ -418,20 +464,57 @@ export interface ExtToolsStatusResponse {
   nodes: Array<{ id: string; platform?: string | null; containers?: boolean }>
 }
 
+export type ExtToolsDecision = 'install' | 'satisfied' | 'upgrade' | 'dev_overwrite' | 'rollback_to_previous'
+
 export interface ExtToolsPlan {
   enable: ExtToolsCatalogEntry[]
   disable: string[]
   errors: string[]
+  /** By id, against what the Zone has enabled. */
+  decisions?: Record<string, ExtToolsDecision>
+  /** Another publisher's package of the same id this takes the place of. */
+  replaces?: Array<{ id: string; app_id: string; by_app_id: string }>
+  /** E.g. a package that is not in the Repo comes from each node's own seed. */
+  notes?: string[]
 }
+
+export interface ExtToolsDesiredRequest {
+  id: string
+  enabled: boolean
+  version?: string
+  app_id?: string
+  /** Back to the previous version: the only way down. */
+  rollback?: boolean
+  /** Take the place of another publisher's package of the same id. */
+  replace?: boolean
+}
+
+/** command -> the skills of the caller's Agents that rely on it. */
+export interface ExtToolsSkillsResponse {
+  commands: Record<string, Array<{ agent_id: string; skill: string }>>
+  agents: Array<{ agent_id: string; owner: string; ok: boolean; error?: string }>
+}
+
+const desiredParams = (request: ExtToolsDesiredRequest): Record<string, unknown> => ({
+  id: request.id,
+  enabled: request.enabled,
+  ...(request.version ? { version: request.version } : {}),
+  ...(request.app_id ? { app_id: request.app_id } : {}),
+  ...(request.rollback ? { rollback: true } : {}),
+  ...(request.replace ? { replace: true } : {}),
+})
 
 export const fetchExtToolsStatus = async (): RpcResult<ExtToolsStatusResponse> =>
   callSettingsRpc<ExtToolsStatusResponse>('ext_tools.status')
 
-export const fetchExtToolsPlan = async (id: string, enabled: boolean, version?: string): RpcResult<ExtToolsPlan> =>
-  callSettingsRpc<ExtToolsPlan>('ext_tools.plan', { id, enabled, ...(version ? { version } : {}) })
+export const fetchExtToolsPlan = async (request: ExtToolsDesiredRequest): RpcResult<ExtToolsPlan> =>
+  callSettingsRpc<ExtToolsPlan>('ext_tools.plan', desiredParams(request))
 
-export const setExtToolsDesired = async (id: string, enabled: boolean, version?: string): RpcResult<{ ok: boolean; plan: ExtToolsPlan }> =>
-  callSettingsRpc<{ ok: boolean; plan: ExtToolsPlan }>('ext_tools.set_desired', { id, enabled, ...(version ? { version } : {}) })
+export const setExtToolsDesired = async (request: ExtToolsDesiredRequest): RpcResult<{ ok: boolean; plan: ExtToolsPlan }> =>
+  callSettingsRpc<{ ok: boolean; plan: ExtToolsPlan }>('ext_tools.set_desired', desiredParams(request))
+
+export const fetchExtToolsSkills = async (): RpcResult<ExtToolsSkillsResponse> =>
+  callSettingsRpc<ExtToolsSkillsResponse>('ext_tools.skills')
 
 export interface ExtToolsDownloadResult {
   ok: boolean

@@ -1,46 +1,134 @@
-# PIKG 容器与内容图格式
+# PIKG 容器格式 v1
 
-> 当前权威：PIKG 的容器、PackageMeta/content index、内容 identity 和 reader 校验层次。开发态输入只在 WebSDK PIKG 模块维护；AppDoc schema、签名协议与安装事务只在 App 安装协议维护。
+> 当前权威：PIKG 的容器、entry、PACKAGE_META 与内容索引、子包内容的两种形式、签名 entry、附加对象和 reader 的校验层次。每种类型落到哪里、谁能装、版本规则、大小上限、安全等级和风险等级在 [类型登记表](types.md)。开发态输入只在 WebSDK PIKG 模块维护；AppDoc schema 与安装事务只在 App 安装协议维护。
 
-本文依据 [TypeScript protocol](https://github.com/buckyos/buckyos-websdk/blob/main/cli/modules/pikg_protocol.ts)、[archive](https://github.com/buckyos/buckyos-websdk/blob/main/cli/modules/pikg_archive.ts) 和 [Rust reader](../../src/frame/control_panel/src/pikg.rs) 整理。两端独立实现，不能把同一协议误称为同一份 verifier。本文只记录当前格式，不为未实现的发布流程添加 wire 字段。
+reader 只有两份：TypeScript 一份在 websdk 的 [`src/pikg/`](https://github.com/buckyos/buckyos-websdk/tree/main/src/pikg)（浏览器和 CLI 共用），Rust 一份是 [`buckyos-api` 的 `PikgReader`](../../src/kernel/buckyos-api/src/pikg.rs)。两份独立实现，结论由共用的样例和拒绝向量核对（§6），不能把它们当成同一份 verifier。
+
+## 0. 冻结声明
+
+| 项 | 内容 |
+| --- | --- |
+| 版本 | 容器 v1：`PACKAGE_META.json` 的 `@schema` 是 `buckyos.pikg.package-meta.v1` |
+| 冻结日期 | 2026-12-01 |
+| 冻结的范围 | 本文全部，以及 [类型登记表](types.md) 的类型清单、两层登记表、六条共同规则 |
+| 不冻结 | 各类型 payload 里的清单：`aiws-manifest.json`、`component.json`、`ext-manifest.json`、skill 的 front matter。它们由落地方自带版本号演进，只增不改 |
+| 兼容规则 | 冻结后只做兼容变更。破坏性变更升 `buckyos.pikg.package-meta.v2`，v1 和 v2 两版 reader 并存至少一个发布周期 |
+
+兼容变更是 v1 reader 读新包时结论不变、或者安全地忽略新东西的变更：
+
+- 加新的 entry 名（reader 忽略不认识的 entry，§1）。
+- `objects/` 里出现新的对象类型（附加对象，§1.2）。
+- 放宽一个上限。
+- 登记表给一种类型开放已有的子包形式（比如以后让 App 的子包也收 `dir`）。
+- 按 [新增类型的门槛](types.md#6-新增类型的门槛) 加一种 `app_type`。旧系统拒绝它不认识的类型，不影响已有的包。
+
+破坏性变更是旧 reader 会读错新包、或者新 reader 不再接受旧包的变更：改已有字段的含义或格式、删字段、加必需字段、改对象 ID 或 digest 的算法、改 entry 的命名、内容索引的 `format` 加新值。
 
 ## 1. 容器与 entry
 
-PIKG 扩展名为 `.pikg`，实际为 ZIP/ZIP64；reader 检查 ZIP magic、中央目录、entry 唯一性和边界，不按扩展名判定有效性。
+PIKG 的扩展名是 `.pikg`，MIME 类型是 `application/vnd.buckyos.pikg+zip`，实际是 ZIP / ZIP64。reader 检查 ZIP magic、中央目录、entry 唯一性和边界；判断一个文件是不是包看内容，不看扩展名。
 
-| entry | 当前规则 |
+| entry | 规则 |
 | --- | --- |
-| `APPDOC.json` | 未签名 AppDoc candidate body |
-| `APPDOC.jwt` | reader 支持的 JWT 形式，解码 claims 为 AppDoc；不是 detached signature envelope |
-| `PACKAGE_META.json` | 必须存在，固定 `@schema=buckyos.pikg.package-meta.v1` |
-| `<sub_pkg_name>.tar.gz` | CLI 完整包的子包 payload；content index 指向这些 entry |
-| `objects/<objid>.json` | reader 支持的附加对象，Object ID 必须与 JSON 内容相符 |
+| `APPDOC.json` | AppDoc 正文 |
+| `APPDOC.jwt` | 签名：compact JWS，claims 就是 AppDoc（§1.1） |
+| `PACKAGE_META.json` | 必须有，`@schema` 固定为 `buckyos.pikg.package-meta.v1`（§2） |
+| `<sub_pkg_name>.tar.gz` | `tar.gz` 形式的子包内容（§2.1） |
+| `objects/<objid>.json` | 一个命名对象，`<objid>` 是对象 ID 原样（`<type>:<hex>`），正文是 canonical JSON。它是 `dir` 形式子包闭包里的对象（§2.1），或者附加对象（§1.2） |
+| `chunks/<chunk id>` | `dir` 形式子包的一个 chunk 的字节，`<chunk id>` 原样（如 `mix256:<hex>`）（§2.1） |
+| 其他名字 | 忽略：reader 不读、不拒绝。以后加 entry 不升容器版本 |
 
-AppDoc 两种 entry 至少存在一种，同时存在时 canonical body 必须一致。旧 `APPDOC.wt` 不支持。CLI pack 当前生成 JSON candidate、PackageMeta 和完整 payload，不生成 JWT 签名。
+`objects/` 下的名字必须是 `objects/<objid>.json`，`chunks/` 下的名字必须是 `chunks/<chunk id>`，不是这个形式的拒绝。
 
-entry 名使用 UTF-8 与 `/`，拒绝空名、绝对路径、`..`、反斜杠、NUL、重复 entry、链接/特殊文件以及损坏或重叠的 ZIP 结构。payload 内 tar 的安全解包由消费方继续校验，外层 ZIP 通过不表示任意 tar 路径都可落盘。
+AppDoc 的两种 entry 至少有一种；两种都在时 canonical 正文必须相同。`buckyos pikg pack` 写 `APPDOC.json`，`buckyos pikg sign` 再加上 `APPDOC.jwt` 并保留 `APPDOC.json`。旧的 `APPDOC.wt` 拒绝。
 
-| 限制 | 当前值 |
+entry 名用 UTF-8 和 `/`。拒绝空名、绝对路径、`..`、反斜杠、NUL、重复 entry、链接和特殊文件，以及损坏或重叠的 ZIP 结构。这些规则对不认识的 entry 同样适用。`tar.gz` payload 里的路径由消费方解包时再校验：外层 ZIP 通过不表示任意 tar 路径都可以落盘。
+
+| 限制 | 值 |
 | --- | --- |
-| entry 数量 | 4096 |
-| 单个 AppDoc entry | 1 MiB |
-| 单个其他 metadata entry | 8 MiB |
+| entry 数量 | 4096；至少一个子包用 `dir` 形式时 100000 |
+| 单个 AppDoc entry（`APPDOC.json`、`APPDOC.jwt`） | 1 MiB |
+| 单个其他 metadata entry（`PACKAGE_META.json`、`objects/*.json`） | 8 MiB |
 | metadata 总量 | 64 MiB |
 
-这些是 metadata/结构限制，不能写成整包或 payload 的 32 MiB 上限；staging 的单块传输限制和配额属于安装协议。
+`*.tar.gz` 和 `chunks/*` 是内容，不算 metadata。格式不设整包和 payload 的上限：每种类型的上限由落地方执行，在 [类型登记表 §5](types.md#5-大小上限)。staging 的分块传输和配额属于安装协议。
+
+### 1.1 签名 entry `APPDOC.jwt`
+
+compact JWS：`<header>.<payload>.<signature>`，三段都是无填充的 base64url。
+
+- **header**：`{"alg":"EdDSA","jwk":{"crv":"Ed25519","kty":"OKP","x":"<公钥>"},"kid":"<签名人 DID>"}`。`x` 是 32 字节 Ed25519 公钥的 base64url。不能带 `crit`。
+- **payload**：AppDoc 正文，就是 `APPDOC.json` 里那个对象（两者 canonical 相同）。
+- **signature**：Ed25519 对 ASCII 字节 `<header>.<payload>` 的签名。
+
+`buckyos pikg sign <pikg>` 用当前登录身份的 key 签，header 和 payload 都写成 JCS，所以同一把 key 签同一份 AppDoc 总是得到同样的字节（Rust 的 `sign_app_doc_jwt`）。
+
+reader 的验证，任何一条不过都拒绝整个包（阶段 `signature`）：
+
+1. `alg` 是 `EdDSA`，没有 `crit`。
+2. `kid` 是一个 DID。
+3. `jwk` 存在，是 `kty: OKP`、`crv: Ed25519` 的 key，`x` 解出 32 字节。
+4. 用这把 key 严格验证签名。
+5. payload 是 JSON 对象；`APPDOC.json` 也在时，两者 canonical 相同。
+
+没有 `APPDOC.jwt` 的包是无签名的，照常可以打开。
+
+签名不改 AppDoc 的对象 ID，只改整包的 `pikg_digest`。签名只说明“持有这把 key 的人签了这份 AppDoc”：reader 不要求 `kid` 等于 AppDoc 的 `author`、`owner` 或 `controller`。签名人是谁（本 Zone 的用户、安装者的联系人、可信的发布者，或者谁都不认识）由落地方按自己的名录判断，见 [类型登记表 §7](types.md#7-安全等级内容类别风险等级)；包里自称的发布者名字不作数。验过的签名人（DID 和公钥）在 Rust 里是 `PikgInspection.signature`。
+
+### 1.2 `objects/` 附加对象
+
+不在任何 `dir` 闭包里的 `objects/<objid>.json` 是附加对象。它们随包走，但不属于包的正文：收录证明（`InclusionProof`）、分享动作（`ActionObject`）、发售条款、购买凭证（收据），以及以后别的东西（[类型登记表 §8](types.md#8-收录与付费的挂接位置)）。
+
+- 对象类型不限。reader 按 entry 名里的类型和 JSON 正文重算对象 ID，对不上就拒绝。
+- 除此之外不验证、不使用、不拒绝。这一版的安装器读到它们也不处理，只保留在 staging 里的包文件中。
+- 它们不进 AppDoc 的对象 ID。加减附加对象只改 `pikg_digest`。
 
 ## 2. `PACKAGE_META.json`
 
-根对象只包含下列字段：
+根对象只有下面的字段：
 
 | 字段 | 内容 |
 | --- | --- |
 | `@schema` | `buckyos.pikg.package-meta.v1` |
-| `app_doc_id` | 包内 AppDoc 的 canonical `appdoc:<64hex>` Object ID |
-| `package_objects` | `pkg:<64hex>` → PackageMeta JSON body |
-| `content_index` | `sha256:<hex>` → content index entry |
+| `app_doc_id` | 包内 AppDoc 的 canonical `appdoc:<64hex>` 对象 ID |
+| `package_objects` | `pkg:<64hex>` → PackageMeta JSON 正文 |
+| `content_index` | 内容的 key → 内容索引条目 |
 
-content index entry 的字段为 `sub_pkg_name/path/format/size/digest`。CLI 完整包要求 `path=<sub_pkg_name>.tar.gz`、`format=tar.gz`；`size` 与 SHA-256 针对 ZIP entry 解压后得到的整个 `.tar.gz` 文件，不能改为其解开后的目录摘要。
+内容索引条目的字段是 `sub_pkg_name`、`path`、`format`、`size`、`digest`，按 `format` 不同：
+
+| | `tar.gz` | `dir` |
+| --- | --- | --- |
+| key | 等于 `digest` | 等于 `digest` |
+| `path` | `<sub_pkg_name>.tar.gz` | `objects/<DirObject 的对象 ID>.json` |
+| `size` | 整个 `.tar.gz` 文件的字节数 | DirObject 的 `total_size` |
+| `digest` | `sha256:<hex>`，整个 `.tar.gz` 文件 | DirObject 的对象 ID（`cydir:<hex>`），不是 `sha256:` |
+| 这个子包的 PackageMeta 的 `content` | 整个文件的 chunk id（`mix256:<hex>`，`payload_chunk_id`） | DirObject 的对象 ID |
+| 这个子包的 PackageMeta 的 `size` | 同 `size` | DirObject 的 `total_size` |
+
+`tar.gz` 的 `size` 和 SHA-256 针对 ZIP entry 解压后得到的整个 `.tar.gz` 文件，不能换成解开以后的目录摘要。
+
+### 2.1 子包内容的两种形式
+
+一个包里的子包各选各的形式。
+
+**`tar.gz`**：子包是一整个压缩文件 `<sub_pkg_name>.tar.gz`。小的包继续用它。
+
+**`dir`**：子包是一个 DirObject 加它的闭包，可选。
+
+- **闭包**是 DirObject 本身，以及从它出发能走到的每个对象：子 DirObject（`cydir:`）、FileObject（`cyfile:`）、FileObject 的 `content` 指向的 chunk list（`clist:`）。每个对象是一个 `objects/<objid>.json` entry，正文是 canonical JSON，reader 重算对象 ID。对象的 JSON 形式是 cyfs-ndn 的（`ndn-lib/src/dirobj.rs`、`fileobj.rs`），websdk 的对应实现在 `src/ndn_types.ts`、`src/pikg/dir.ts`。
+- DirObject 的 `body` 是 `{ <名字>: <子项的对象 ID> }`：子项一律按对象 ID 引用，不内联 FileObject；不用 `meta`；`total_size`、`file_count`、`file_size` 必须和子项加起来相等。名字不能是空、`.`、`..`，不能含 `/`、`\`、NUL。目录最多 64 层，一个 `dir` 子包展开后最多 100000 项（文件和目录，共用的子树每走到一次算一次）。
+- 文件的内容按 32 MiB 切成 `mix256` chunk：不超过 32 MiB 的文件，FileObject 的 `content` 是那一个 chunk id；更大的是 chunk list 的对象 ID；空文件 `content` 为空，没有 chunk。chunk 的长度加起来必须等于 FileObject 的 `size`。
+- 每个 chunk 是一个 `chunks/<chunk id>` entry，用 ZIP 的 stored 方式存放（不压缩），reader 按 chunk id 校验长度和哈希。
+- **闭包必须完整**：缺一个对象或 chunk 就拒绝。
+- **没有多余的 chunk**：每个 `chunks/*` entry 都必须属于某个 `dir` 闭包，否则拒绝。不在任何闭包里的 `objects/*.json` 是附加对象（§1.2），不算多余。
+- 两个 `dir` 子包可以共用对象和 chunk，同一个 entry 只放一次。
+- 用了 `dir` 的包，entry 上限是 100000（§1）。
+
+哪种类型的子包接受 `dir` 由 [类型登记表](types.md#2-下层落地形式) 定。这一版只有 `aiws` 接受；别的类型的子包用 `dir`，reader 拒绝。App 的子包在节点上要解成目录运行，仍只收 `tar.gz`。
+
+这种形式直接带来的好处是安装更快：落地方按对象和 chunk 写进 named store，已经有的跳过。包文件本身仍是完整自包含的；下载时只取缺的部分需要安装器能按对象从网络取内容，那不属于容器。
+
+注意容器这一层的 entry 名用对象 ID 原样（带冒号）。aiws 模板 payload 内部的 `templates/<id>/objects/`、`chunks/` 用的是文件名形式（`<hex>.<type>`），那是 aiws 清单的约定，和这里无关。
 
 ## 3. 内容引用与 identity
 
@@ -48,43 +136,46 @@ content index entry 的字段为 `sub_pkg_name/path/format/size/digest`。CLI �
 AppDoc.pkg_list[key].pkg_objid
   → package_objects[pkg_objid]
   → PackageMeta.content
-  → content_index 中绑定的 payload
-  → 真实 .tar.gz 字节
+  → content_index 中绑定的条目
+  → tar.gz：真实的 .tar.gz 字节
+     dir：objects/<DirObject>.json 及其闭包、chunks/*
 ```
 
-- `appdoc:` 和 `pkg:` Object ID 使用 Named Object 的规范 JSON/JCS 算法；详细 AppDoc default/omit 规则和黄金值见 [App 安装协议](../App%20安装协议.md)。
-- App namespace 为 AppDID 派生的 canonical AppId。PackageId 的 qualifier、namespace、版本和 exact identity 规则只在安装协议 §3 维护，展示名不参与 namespace。
-- `package_objects` 的 key 必须等于 body 重算的 Object ID；PackageMeta 的 name/version 必须与 AppDoc 的 PackageId 一致。
-- CLI 完整包还检查 owner/author 一致、自包含性、无非空第三方 deps、无 `source_url`、一子包一 payload，以及没有未引用 PackageMeta 或多余 content index 项。
-- PackageMeta.size/content 与 index 以及真实 payload 必须一致；Docker runtime image digest 独立于 payload digest。
+- `appdoc:` 和 `pkg:` 对象 ID 使用命名对象的规范 JSON / JCS 算法；AppDoc 的 default / omit 规则和黄金值见 [App 安装协议](../App%20安装协议.md) §2.3。
+- App 的 namespace 是 AppDID 派生的 canonical AppId。PackageId 的 qualifier、namespace、版本和 exact identity 规则只在安装协议 §3 维护，展示名不参与 namespace。
+- `package_objects` 的 key 必须等于正文重算的对象 ID；PackageMeta 的 name / version 必须与 AppDoc 的 PackageId 一致。
+- CLI 产出的完整包还检查 owner / author 一致、自包含、没有非空的第三方 deps、没有 `source_url`、一个子包一份内容，以及没有未被引用的 PackageMeta 或多余的内容索引条目。
+- PackageMeta 的 `size` / `content`、内容索引和真实内容必须一致；Docker 运行镜像的 digest 独立于 payload digest。
 
-整文件 `pikg_digest=SHA256(.pikg 文件字节)` 用于 staging 固定、缓存和审计；它不能代替 AppDoc/PackageMeta Object ID、payload digest 或发布权威。仅重封装 ZIP 也可能改变整包 digest。
+整文件的 `pikg_digest = SHA256(.pikg 文件字节)` 用于 staging 固定、缓存和审计。它不能代替 AppDoc / PackageMeta 的对象 ID、payload digest 或发布权威。只重新封装 ZIP、签名、加减附加对象都会改变它。落地方判断“内容变没变”用 AppDoc 的对象 ID（[类型登记表 §3](types.md#3-包身份与版本)）。
 
-`.buckyos-pikg-dist.json` 是本地快照所有权清单，不是包 entry、App 身份或发布证明，其 schema 由 [PIKG CLI 文档](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) 维护。
+`.buckyos-pikg-dist.json` 是本地快照的所有权清单，不是包 entry、App 身份或发布证明，schema 由 [PIKG CLI 文档](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) 维护。
 
-## 4. 三种不同的校验
+## 4. 校验的层次
 
-| 层 | 当前责任与结果 |
+| 层 | 谁做，结论是什么 |
 | --- | --- |
-| 结构与内容 | CLI `info` / Rust `PikgReader` 核对容器、对象与字节；包内 AppDoc 仍为 candidate |
-| 签名与身份权威 | Resolve/Verify 负责；有 `APPDOC.jwt` 不等于密码学验签或 Owner 信任已成立 |
-| 当前发布状态 | BNS/resolver 权威链与版本状态；Repo 存在内容或本地 info 成功均不能代替 |
+| 结构与内容 | `buckyos pikg info`、websdk 的 reader、Rust `PikgReader`：容器、entry、对象 ID、字节、`dir` 闭包 |
+| 签名 | 同一个 reader 验 `APPDOC.jwt`（§1.1），验不过拒绝。通过只说明签名人持有那把 key |
+| 签名人是谁 | 落地方按安装者的名录判断，得出安全等级（`buckyos_api::pikg_trust::classify_signer`，[类型登记表 §7](types.md#7-安全等级内容类别风险等级)） |
+| 当前发布状态 | BNS / resolver 的权威链与版本状态。Repo 里存在内容、本地 info 通过、有签名，都不能代替 |
 
-当前 TypeScript `inspectPikg` 有 JWT 时只解码 claims 并验证 canonical body，固定返回 `signature_validation=not-resolvable-offline`；无 JWT 为 `not-present`，`publication_validation` 均为 `not-checked`。`app_doc_form=signed` 只标识 entry 形式。
+安装协议 §2.3 的签名就是本节的 `APPDOC.jwt`。“可信签名”还要求签名人是 AppDoc 的 `controller` 并且有权威的解析证据；发布到 BNS 的命令还没有，所以这一档现在只有系统内置的发布者够得着。历史上的签名、托管和发布顺序建议见 [历史设计](history/app-config-and-publication.md)，不是现行规范。
 
-安装协议 §2.3 定义 detached Ed25519 signature envelope；它并不是 reader 已接收的 `APPDOC.jwt` entry 格式。签名发布闭环尚未完成，不能按旧设计稿自行构造另一套正式签名包。历史的签名、托管和发布顺序建议见 [历史设计](history/app-config-and-publication.md)。
+## 5. 消费方
 
-## 5. 消费方差异
+每种类型落到哪里、怎么检查和提交、记录什么、怎么卸载，统一在 [类型登记表](types.md)。装包只有两个入口：命令行，和系统的安装对话框（`sysdlg/app_installer`）。这里只记各类型对容器的约束：
 
-| 消费方 | 当前公开输入与边界 |
-| --- | --- |
-| CLI build/pack/info | 完整、自包含 PIKG；普通 App、Agent 模板和独立 `agent_skills` 包 |
-| Rust 普通 App Installer | 受控 immutable staging 文件，重新验证普通 App/Agent 模板；上层执行信任、目标和权限校验 |
-| Agent skill CLI | TypeScript 验证后，仅将 `agent_skills` 中认可目录的文件提交到 Agent `skills.install` |
-| 扩展工具包（`app_type=ext_tools`） | Rust `AppType::ExtTools` 与 TypeScript 两端都只接受按平台的子包（下文 §5.1），不得有其它子包。`buckyos pikg build` / `pack` / `info` 校验每个 payload；`app publish` 经 control-panel 写入 Repo，`ext-tools import` 把现成的 `.pikg` 原样写入（摘要不变）；`apps.submit`（`app install`）一律拒绝，不建 AppSpec、不起服务。系统管理员用 `ext-tools enable|disable` 或 Desktop 改 Zone 期望状态（`system/ext_tools/desired/<id>`），scheduler 投影到每个节点的 `NodeConfig.ext_tools`，node_daemon 的 reconciler 安装并把状态写回 `nodes/<node>/ext_tools/<id>`（见 [扩展包 TODO](../../notepads/opendan-exttools-cross-platform-todo.md)） |
-| AI Workspace 控件库（`app_type=aiws`） | Rust `AppType::Aiws` 与 TypeScript 两端都只接受唯一子包 `pkg_list.aiws`（不得有 docker / script / web / native / Agent 子包）；payload `aiws.tar.gz` 是 AIWS bundle：`aiws-manifest.json` + `controls/<dir>/<file>`。`buckyos app install`（Installer `apps.submit`，仅 Rpc 来源）验证后由 control-panel 调 aiworkspace `ext.install`（mode `installer`），开发态由客户端直接调 `ext.install`（mode `dev`）；两条路都不建 AppSpec、不起服务，记录只在 aiworkspace 本机控件库。CLI `pikg build` / `pack` / `info` 与 aiworkspace 服务各自按 manifest 重算每个控件的 digest、校验 `component.json`。清单与库的协议见 [aiworkspace README “Extension controls”](../../src/frame/aiworkspace/README.md) |
+| 类型 | 子包 | 对容器的约束 |
+| --- | --- | --- |
+| `web` | `web` | 只有 `web` 子包，`tar.gz` |
+| `dapp` | `script`、`amd64_docker_image`、`aarch64_docker_image` | 至少一个运行子包，`tar.gz`；docker 子包是 `docker image save` 的结果 |
+| `agent`（Agent 模板） | `agent`，可带 `agent_skills` | `tar.gz` |
+| `agent_skills` | `agent_skills` | 唯一子包，`tar.gz`；内容只有 `cmd_skills/`、`plan_skills/`、`goal_skills/` 下的 `<名字>/SKILL.md` 和 `references/`，都是 UTF-8 文本 |
+| `aiws` | `aiws` | 唯一子包，`tar.gz` 或 `dir`；内容是 AIWS bundle：`aiws-manifest.json` 加 `controls/<dir>/…` 和 `templates/<id>/…`。清单与库的协议见 [aiworkspace README “Extension controls”](../../src/frame/aiworkspace/README.md) |
+| `ext_tools` | `ext_tools_<os>_<arch>`，每个平台一个 | 只有按平台的子包，`tar.gz`（§5.1） |
 
-独立 `app_type=agent_skills` 是 TypeScript/Agent 路径支持的包类型，不是 Rust `AppType` 的新增枚举值；`app_type=aiws`、`app_type=ext_tools` 则两端都是正式类型（Rust `AppType::Aiws`、`AppType::ExtTools`）。Agent 模板的 `app_type=agent` 与之不同，公共 App submit 为模板注册。内部 Rust builder 的部分包用例不代表 CLI 提供部分打包或普通 App 第三方依赖安装能力。
+`service` 只是系统内置服务的发布元数据，没有 `.pikg`。Rust builder 的部分包用例不代表公开格式支持部分包：公开格式只有完整的自包含包。
 
 ### 5.1 扩展工具包
 
@@ -132,7 +223,7 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 }
 ```
 
-`id`、`version` 必须等于 AppDoc 的 `name`、`version`。标准层的命令（`baseline::STANDARD_TOOLS`）不能被任何包提供：`tools/bin` 在 PATH 上排在 `bin/agent-tools` 之前，会遮蔽 Agent 的身份与控制命令。`provides` 是系统对“哪个包提供哪个命令”的全部知识；同一命令被两个包提供时，至少一方要在 `conflicts` 里列出另一方，两者不能同时启用。`provides` 只有在包声明了在线项时才可以为空：字体包 `ext-fonts`（[publish/exttool/ext-fonts](../../publish/exttool/ext-fonts)）只有字体在线项、没有命令，也就没有 `bin/`。`ext-core`（[publish/exttool/ext-core](../../publish/exttool/ext-core)）是第一个包，它的 `provides` 由单测与 `baseline::EXTENDED_TOOLS` 绑定。
+`id`、`version` 必须等于 AppDoc 的 `name`、`version`；`id` 只是显示和命令行里的简写，包的身份是 AppId（[类型登记表 §3](types.md#3-包身份与版本)）。标准层的命令（`baseline::STANDARD_TOOLS`）不能被任何包提供：`tools/bin` 在 PATH 上排在 `bin/agent-tools` 之前，会遮蔽 Agent 的身份与控制命令。`provides` 是系统对“哪个包提供哪个命令”的全部知识；同一命令被两个包提供时，至少一方要在 `conflicts` 里列出另一方，两者不能同时启用。`provides` 只有在包声明了在线项时才可以为空：字体包 `ext-fonts`（[publish/exttool/ext-fonts](../../publish/exttool/ext-fonts)）只有字体在线项、没有命令，也就没有 `bin/`。`ext-core`（[publish/exttool/ext-core](../../publish/exttool/ext-core)）是第一个包，它的 `provides` 由单测与 `baseline::EXTENDED_TOOLS` 绑定。
 
 **在线项**（可选的 `online`，以及 `provides[].needs`）：包只声明、不携带的东西，节点在包装好以后从上游下载到 `$BUCKYOS_ROOT/tools/online/<id>/`（机制、状态和触发见 [paios 容器需求 §6.4 “在线项”](../app_service/paios容器需求.md)）。
 
@@ -178,14 +269,17 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 | `overlay` | 可选。payload 里的一个目录，必须是 `online/<id>` 或它下面的目录，并且在该平台的 payload 里存在；解完、改完名之后把它的内容盖到在线项目录上 |
 | `provides[].needs` | 可选。这条命令离不开的在线项 id，必须在 `online` 里声明过，不重复 |
 
-`into`、`rename`、`overlay` 都是不含 `..`、不以 `/` 开头的相对路径。`needs` 了在线项的命令在它到 `ready` 之前记为“等在线项”：不算包损坏，版本探测和 smoke 都跳过；在线项到了以后补探测，smoke 由 `ext-tools check --full` 跑。在线项已经在的节点上（包升级而在线项的版本没变），安装检查照常跑这类命令的 smoke，这时 payload 还在 `tools/staging/<名字>/` 里。所以这类命令的 launcher 要能从三个位置找到 `tools/online/<item>`：装好以后的 `tools/bin/`（上一层）、检查时的 `tools/staging/<名字>/bin/`（上三层）、版本目录 `tools/versions/<id>/<目录>/bin/`（上四层），找不到时给出明确的话。同一个 `version` 下 `into`、`rename` 不能改（节点只在版本或归档变了时重新下载）；`overlay` 的内容可以随包改，包每次激活都会把它重新盖到已有的在线项上，overlay 里只能有普通文件和目录。Rust（`ExtToolsManifest::validate`、`ext_tools_payload_errors`）和 TypeScript（`extToolsManifestErrors`、`extToolsPayloadErrors`）两份校验一致。
+`into`、`rename`、`overlay` 都是不含 `..`、不以 `/` 开头的相对路径。`needs` 了在线项的命令在它到 `ready` 之前记为“等在线项”：不算包损坏，版本探测和 smoke 都跳过；在线项到了以后补探测，smoke 由 Agent 一侧的 `xagent runtime ext-tools check <runtime id> --full` 跑（`lib_opendan` `runtime/mod.rs` 的 `ext_tools_report`；`buckyos ext-tools` 没有这个子命令）。在线项已经在的节点上（包升级而在线项的版本没变），安装检查照常跑这类命令的 smoke，这时 payload 还在 `tools/staging/<名字>/` 里。所以这类命令的 launcher 要能从三个位置找到 `tools/online/<item>`：装好以后的 `tools/bin/`（上一层）、检查时的 `tools/staging/<名字>/bin/`（上三层）、版本目录 `tools/versions/<id>/<目录>/bin/`（上四层），找不到时给出明确的话。同一个 `version` 下 `into`、`rename` 不能改（节点只在版本或归档变了时重新下载）；`overlay` 的内容可以随包改，包每次激活都会把它重新盖到已有的在线项上，overlay 里只能有普通文件和目录。
+
+清单和 payload 的校验有两份实现：Rust（`ExtToolsManifest::validate`、`ext_tools_payload_errors`）和 TypeScript（`extToolsManifestErrors`、`extToolsPayloadErrors`）。它们曾有不一致（`object_extensions` 字段、保留命令表、构建机路径的检查），对齐由共用向量守住（§6），不能假定两份一致。
 
 工程布局、`pikg init --kind ext-tools` 与 `pikg doctor [--catalog]` 见 [WebSDK PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md)。
 
 ## 6. 回归入口
 
+- [共用样例与拒绝向量](../../test/app_installer_test/pikg_samples/vectors/)：`vectors.json` 列出每个文件和期望的结论（接受，或在哪个阶段拒绝）。每种类型一个最小样例、一个 `dir` 子包的样例、一个签名的样例，以及签名错、claims 与 JSON 不一致、`dir` 闭包缺 chunk、多余的 chunk、不认识的子包形式、非 `aiws` 类型用 `dir`、重复 entry 等拒绝向量。Rust 和 TypeScript 的测试读同一份，结论必须相同。
 - [PIKG CLI tests](https://github.com/buckyos/buckyos-websdk/blob/main/cli/tests/pikg_test.ts)：离线闭环、篡改、Docker image 固定与命令 schema。
-- [Rust `pikg.rs`](../../src/frame/control_panel/src/pikg.rs) 的 `pikg::tests`：容器拒绝、对象/hash/digest、staging 和解包安全。
-- [Rust `ext_tools.rs`](../../src/kernel/buckyos-api/src/ext_tools.rs) 与 `app_installer` 的 `publish_ext_tools_*`：扩展包清单、payload 布局与发布扫描。
-- [AppDoc golden fixtures](../fixtures/) 及 `buckyos-api` / TypeScript 的 golden identity tests：canonical identity。
+- [Rust `pikg.rs`](../../src/kernel/buckyos-api/src/pikg.rs) 的 `pikg::tests`：容器拒绝、对象 / hash / digest、签名、staging 和解包安全；[`pikg_trust.rs`](../../src/kernel/buckyos-api/src/pikg_trust.rs)：风险表、版本规则、签名人分类。
+- [Rust `ext_tools.rs`](../../src/kernel/buckyos-api/src/ext_tools.rs)：扩展包清单、payload 布局。
+- [AppDoc golden fixtures](../fixtures/) 及 `buckyos-api` / TypeScript 的 golden identity tests：canonical identity 和 `APPDOC.jwt`。
 - [Installer DV](../../test/app_installer_test/README.md)：真实安装与运行证据，不能用离线 info 代替。

@@ -1,13 +1,13 @@
 ---
 name: skill_authoring
-description: Format reference for writing OpenDAN skills and skill drafts — directory layout, front matter fields and their fixed words, mapping from agentskills.io SKILL.md files, size advice, the lint a draft must pass, install.toml and draft.json. Use it when a text, a tool's own manual or a repeated piece of work is turned into a work, ui or plan skill for the owner to install.
+description: Format reference for writing OpenDAN skills and skill drafts — directory layout, front matter fields and their fixed words, mapping from agentskills.io SKILL.md files, size advice, the lint a draft must pass and draft.json. Use it when a text, a tool's own manual or a repeated piece of work is turned into a work, ui or plan skill for the owner to install.
 requires: an OpenDAN work session on the private runtime (agent-session on PATH, $OPENDAN_AGENT_ROOT writable)
 baseline: standard
 scope: work
 ---
 #### Write a draft
 
-Create one draft per source under `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`. Keep installed skill directories owner-managed. The owner reviews, installs, removes, enables, disables and chooses conversation manuals on the Skills page or via `buckyos skill … --agent <agent id>`.
+Create one draft per source under `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`. Keep installed skill directories owner-managed. The owner reviews and installs a draft, removes, enables, disables and chooses conversation manuals on the Skills page or via `buckyos skill … --agent <agent id>`. A skill package (`.pikg`, `buckyos pikg init --kind agent-skills`) is installed by a Zone administrator who owns the Agent, through the system installer or `buckyos skill install <pikg>`; it is known by its AppId, a newer version replaces its skills and removes the ones it dropped, and the same version with other content is refused.
 
 Choose a kind and create `<kind directory>/<name>/SKILL.md` inside the draft. Names and slugs use lowercase letters, digits, underscores and hyphens. Use the requested slug or the main skill name.
 

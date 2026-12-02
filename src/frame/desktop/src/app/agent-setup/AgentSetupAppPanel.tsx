@@ -11,13 +11,15 @@ export function AgentSetupAppPanel({ launch, windowId }: AppContentLoaderProps) 
   const parsed = agentSetupLaunchSchema.safeParse(launch?.payload)
   const source = parsed.success ? parsed.data.source : 'users_agents'
   const agentId = parsed.success ? parsed.data.agent_id : undefined
+  const templateId = parsed.success ? parsed.data.template_id : undefined
   // Its own dialog layer keeps the wizard mounted (and its draft in memory) while a dialog is open.
   return (
     <WindowDialogProvider permissions={{ fullscreen: false }} surface={mobile ? 'mobile' : 'desktop'}>
       <AgentSetupWizard
-        key={`${launch?.requestId ?? 'default'}:${source}:${agentId ?? ''}`}
+        key={`${launch?.requestId ?? 'default'}:${source}:${agentId ?? ''}:${templateId ?? ''}`}
         source={source}
         agentId={agentId}
+        templateId={templateId}
         windowId={windowId}
       />
     </WindowDialogProvider>

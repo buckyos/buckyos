@@ -70,11 +70,11 @@ const pages: Readonly<Record<string, AppPages>> = {
     },
   },
   'app-service': {
-    payload: (name, params) => (name === 'install' ? { page: 'install' } : { page: 'detail', serviceId: params.get('service') }),
+    payload: (name, params) => (name === 'install' || name === 'shelf' ? { page: name } : { page: 'detail', serviceId: params.get('service') }),
     path: (payload) => {
       const launch = appServiceLaunchSchema.safeParse(payload)
       if (!launch.success) return undefined
-      return launch.data.page === 'install' ? appPath('install') : appPath('', { service: launch.data.serviceId })
+      return launch.data.page === 'detail' ? appPath('', { service: launch.data.serviceId }) : appPath(launch.data.page)
     },
   },
   'users-agents': {
@@ -109,10 +109,10 @@ const pages: Readonly<Record<string, AppPages>> = {
     },
   },
   'agent-setup': {
-    payload: (_name, params) => given(params, ['source', 'agent_id']),
+    payload: (_name, params) => given(params, ['source', 'agent_id', 'template_id']),
     path: (payload) => {
       const launch = agentSetupLaunchSchema.safeParse(payload)
-      return launch.success ? appPath('', { source: launch.data.source, agent_id: launch.data.agent_id }) : undefined
+      return launch.success ? appPath('', { source: launch.data.source, agent_id: launch.data.agent_id, template_id: launch.data.template_id }) : undefined
     },
   },
   workflow: {

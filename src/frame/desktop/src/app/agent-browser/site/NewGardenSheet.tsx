@@ -47,7 +47,7 @@ export function NewGardenSheet({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const slug = name ?? nameOf(title)
   const { urls, wrong } = addresses(websites)
-  const taken = [...(gardens ?? []).map((garden) => garden.appId), ...pending.map((garden) => garden.name)].includes(`garden-${slug}`)
+  const taken = [...(gardens ?? []).map((garden) => garden.name), ...pending.map((garden) => garden.name)].includes(`garden-${slug}`)
   const nameError = !slug ? '' : !GARDEN_APP.test(`garden-${slug}`) ? t('agentBrowser.site.newGarden.nameInvalid', 'Use lower case letters, digits and dashes, at most 32.') : taken ? t('agentBrowser.site.newGarden.nameTaken', 'You have a garden with this name already.') : ''
   const ready = !!title.trim() && !!slug && !nameError && wrong.length === 0 && (chosen.size > 0 || urls.length > 0) && !!agent?.agentId && !agent.readOnly
   const toggle = (source: string) => setChosen((before) => {

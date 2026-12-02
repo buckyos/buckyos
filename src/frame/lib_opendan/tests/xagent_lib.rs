@@ -1648,7 +1648,7 @@ async fn work_sessions_take_the_cmd_skills_chosen_at_creation() {
     let pkg = libopendan::skills::SkillPackage {
         package: "extra-skills".into(),
         version: "1.0.0".into(),
-        pikg_digest: None,
+        pikg: None,
         imported_from: None,
         files: [(
             "cmd_skills/extra/SKILL.md".to_string(),

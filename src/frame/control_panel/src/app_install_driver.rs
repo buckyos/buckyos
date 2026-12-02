@@ -20,6 +20,7 @@ use crate::app_package_namespace::{
     validate_app_package_namespace, validate_package_meta_namespace,
 };
 use crate::app_staging::PikgStagingStore;
+use crate::buckets::BucketKeys;
 use crate::pikg::{PikgInspection, PikgReader};
 use async_trait::async_trait;
 use buckyos_api::{
@@ -297,7 +298,7 @@ impl ProductionInstallDriver {
     pub(crate) async fn open_candidate_pikg(
         &self,
         data: &AppInstallTaskData,
-    ) -> Result<Option<PikgReader>, InstallError> {
+    ) -> Result<Option<Arc<PikgReader>>, InstallError> {
         let Some(candidate) = data.state.candidate.as_ref() else {
             return Ok(None);
         };
@@ -335,7 +336,7 @@ impl ProductionInstallDriver {
             .map_err(reopen_error)?;
         let reader = self
             .staging_store
-            .reader(&obj_id, digest)
+            .shared_reader(&obj_id, digest)
             .await
             .map_err(reopen_error)?;
         Ok(Some(reader))
@@ -372,7 +373,7 @@ impl ProductionInstallDriver {
             .map_err(|error| Self::invalid_request(error.to_string()))?;
         let reader = self
             .staging_store
-            .reader(&obj_id, &metadata.pikg_digest)
+            .shared_reader(&obj_id, &metadata.pikg_digest)
             .await
             .map_err(|err| {
                 InstallError::new(
@@ -490,14 +491,55 @@ impl ProductionInstallDriver {
         }
     }
 
-    /// 目标解析：requested_target 优先；否则读默认 OOD 的 devices/{node}/info。
-    /// 禁止编译期 cfg!() 代替目标 Node 信息（P2.3）。
+    /// 目标解析（I2）：客户端给的目标只用来指名节点（`node_id` 或 `node_did`），
+    /// 必须在节点清单里，OS、架构和能力一律取该节点上报的 DeviceInfo；没有指名时取
+    /// 缺省目标（见 `default_node_target`）。禁止编译期 cfg!() 代替目标 Node 信息（P2.3）。
     async fn resolve_target(
         &self,
         data: &AppInstallTaskData,
     ) -> Result<InstallTarget, InstallError> {
-        if let Some(target) = data.state.requested_target.clone() {
-            return Ok(target);
+        if let Some(requested) = data.state.requested_target.as_ref() {
+            let unknown = |detail: String| {
+                InstallError::new(
+                    InstallStage::Inspect,
+                    InstallErrorCode::UnsupportedTarget,
+                    false,
+                    detail,
+                )
+                .with_action(buckyos_api::InstallUserAction::ChangeTarget)
+            };
+            if requested.node_id.is_none() && requested.node_did.is_none() {
+                return Err(unknown(
+                    "the install target must name a node of this Zone (node_id or node_did)".to_string(),
+                ));
+            }
+            return match node_targets().await {
+                Ok(nodes) => nodes
+                    .into_iter()
+                    .find(|node| {
+                        requested.node_id.as_ref().map_or(true, |id| node.node_id.as_ref() == Some(id))
+                            && requested
+                                .node_did
+                                .as_ref()
+                                .map_or(true, |did| node.node_did.as_ref() == Some(did))
+                    })
+                    .ok_or_else(|| {
+                        unknown(format!(
+                            "node {} is not a node of this Zone that reported its information",
+                            requested
+                                .node_id
+                                .clone()
+                                .or_else(|| requested.node_did.as_ref().map(|did| did.to_string()))
+                                .unwrap_or_default()
+                        ))
+                    }),
+                Err(err) => Err(InstallError::new(
+                    InstallStage::Inspect,
+                    InstallErrorCode::ConfigBlocked,
+                    true,
+                    format!("can not read the node list: {err}"),
+                )),
+            };
         }
         match default_node_target().await {
             Ok(target) => Ok(target),
@@ -594,7 +636,7 @@ impl ProductionInstallDriver {
             &product,
             &app_doc,
             &persisted_plan.owner_user_id,
-            pikg_reader.as_ref(),
+            pikg_reader.as_deref(),
         )
         .await?;
         crate::product::apply_admission(
@@ -755,7 +797,7 @@ impl InstallStageDriver for ProductionInstallDriver {
             )
         })?;
         let is_update = view.task_type == TASK_DATA_TYPE_APP_UPDATE;
-        let inherited_params = if is_update {
+        let (inherited_params, installed_spec) = if is_update {
             let record_key = install_record_key(&owner_user_id, &app_id);
             let client = runtime.get_system_config_client().await.map_err(|error| {
                 InstallError::new(
@@ -818,9 +860,12 @@ impl InstallStageDriver for ProductionInstallDriver {
                     "upgrade target has been deleted",
                 ));
             }
-            Some(inherit_upgrade_params(record.install_params, &spec, &app_doc))
+            (
+                Some(inherit_upgrade_params(record.install_params, &spec, &app_doc)),
+                Some(spec),
+            )
         } else {
-            None
+            (None, None)
         };
         let requested_params = data.state.requested_params.clone();
         let install_params = requested_params.clone().unwrap_or_else(|| {
@@ -848,25 +893,52 @@ impl InstallStageDriver for ProductionInstallDriver {
             &locator,
         )
         .await?;
+        if let Some(spec) = installed_spec.as_ref() {
+            inspection.status.upgrade_from = Some(buckyos_api::AppDocumentRef {
+                did: spec.app_did.clone(),
+                object_id: spec.deployment.app_doc_object_id.clone(),
+                show_name: spec.app_doc.show_name.clone(),
+                version: spec.app_doc.version.clone(),
+            });
+            inspection.status.interrupts_service = buckyos_api::upgrade_interrupts_service(
+                app_doc.get_app_type(),
+                crate::app_servcie_mgr::app_should_run(spec),
+            );
+            inspection.status.new_permissions = app_doc
+                .permissions
+                .iter()
+                .filter(|item| {
+                    !spec
+                        .app_doc
+                        .permissions
+                        .iter()
+                        .any(|old| old.scope_path == item.scope_path)
+                })
+                .cloned()
+                .collect();
+        }
         // Whatever submitted it (a retry, a batch update, a recovered task),
         // the product only carries out what it runs (submission checks the
-        // exact origin).
-        let product = product_for_install(InstallStage::Inspect).await?;
-        let own_script = own_script_facts_for_install(
-            InstallStage::Inspect,
-            &product,
-            &app_doc,
-            &data.request.owner_user_id,
-            pikg_reader.as_ref(),
-        )
-        .await?;
-        crate::product::apply_admission(
-            &product,
-            &app_doc,
-            AdmissionOrigin::Deployed,
-            own_script.facts(),
-            &mut inspection,
-        );
+        // exact origin). Packages that are no App (aiws, ext_tools, skills)
+        // are admitted by their own landing side.
+        if deployable_type(app_doc.get_app_type()) {
+            let product = product_for_install(InstallStage::Inspect).await?;
+            let own_script = own_script_facts_for_install(
+                InstallStage::Inspect,
+                &product,
+                &app_doc,
+                &data.request.owner_user_id,
+                pikg_reader.as_deref(),
+            )
+            .await?;
+            crate::product::apply_admission(
+                &product,
+                &app_doc,
+                AdmissionOrigin::Deployed,
+                own_script.facts(),
+                &mut inspection,
+            );
+        }
         Ok(Some(inspection))
     }
 
@@ -1435,6 +1507,16 @@ impl InstallStageDriver for ProductionInstallDriver {
         .map_err(|error| cleanup_error(error.to_string()))
     }
 
+    async fn record_installation(
+        &self,
+        view: &InstallTaskView,
+        data: &AppInstallTaskData,
+    ) -> Result<Option<String>, InstallError> {
+        self.record_installation_impl(view, data)
+            .await
+            .map_err(|error| cleanup_error(format!("record installation: {error}")))
+    }
+
     async fn reconcile_cleanup(&self) -> Result<(), InstallError> {
         let runtime =
             get_buckyos_api_runtime().map_err(|error| cleanup_error(error.to_string()))?;
@@ -1452,6 +1534,211 @@ impl InstallStageDriver for ProductionInstallDriver {
             .await
             .map_err(|error| cleanup_error(error.to_string()))?;
         mutations.map_err(|error| cleanup_error(error.to_string()))
+    }
+}
+
+impl ProductionInstallDriver {
+    /// Rule 3 and L1 once an App installation is active: the record (who approved what, the levels, the source)
+    /// goes into the install record with the PIKG it came from, which stays bound so it can be gone back to (I9);
+    /// the Repo gets the actions the installation made (a share it came with, the download, the install).
+    async fn record_installation_impl(
+        &self,
+        view: &InstallTaskView,
+        data: &AppInstallTaskData,
+    ) -> Result<Option<String>, kRPC::RPCErrors> {
+        use buckyos_api::pikg_trust::{
+            PikgInstallRecord, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord, PikgTrust,
+            PikgVersionDecision,
+        };
+        let Some(plan) = data.state.plan.as_ref() else {
+            return Ok(None);
+        };
+        let options = data.request.options.as_ref();
+        let option = |key: &str| options.and_then(|options| options.get(key)).cloned();
+        let internal = data.request.policy == buckyos_api::InstallPolicy::SystemInternal;
+        let source: PikgSourceRecord = option(buckyos_api::INSTALL_OPTION_SOURCE)
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_else(|| PikgSourceRecord {
+                kind: if internal { PikgSourceKind::System } else { PikgSourceKind::Link },
+                ..Default::default()
+            });
+        let trust: Option<PikgTrust> = option(buckyos_api::INSTALL_OPTION_TRUST)
+            .and_then(|value| serde_json::from_value(value).ok())
+            .or_else(|| {
+                let level = if internal {
+                    PikgSecurityLevel::System
+                } else if matches!(
+                    plan.resolution.evidence,
+                    Some(buckyos_api::DidEvidenceLevel::Anchored)
+                ) {
+                    PikgSecurityLevel::Trusted
+                } else {
+                    PikgSecurityLevel::Unsigned
+                };
+                Some(buckyos_api::pikg_trust::assess(&plan.app_doc, false, level, None, source.kind))
+            });
+        let decision: Option<PikgVersionDecision> = option(buckyos_api::INSTALL_OPTION_VERSION_DECISION)
+            .and_then(|value| serde_json::from_value(value).ok());
+        let pikg_digest = match &plan.source_identity {
+            InstallSourceIdentity::Pikg { pikg_digest, .. } => pikg_digest.clone(),
+            InstallSourceIdentity::Catalog { .. } => String::new(),
+        };
+        let approval = data.state.approval.as_ref();
+        let record = PikgInstallRecord {
+            app_id: plan.app_instance_id.app_id().to_string(),
+            version: plan.app.version.clone(),
+            app_doc_object_id: plan.app.object_id.to_string(),
+            pikg_digest: pikg_digest.clone(),
+            security_level: trust
+                .as_ref()
+                .map(|trust| trust.security_level)
+                .unwrap_or(PikgSecurityLevel::System),
+            risk_level: trust
+                .as_ref()
+                .map(|trust| trust.risk_level)
+                .unwrap_or(buckyos_api::pikg_trust::PikgRiskLevel::Low),
+            signer_did: trust
+                .as_ref()
+                .and_then(|trust| trust.signer.as_ref())
+                .map(|signer| signer.signer_did.clone()),
+            approved_by: approval
+                .map(|approval| approval.approved_by.clone())
+                .unwrap_or_else(|| data.request.creator_user_id.clone()),
+            approved_at: approval
+                .map(|approval| approval.approved_at)
+                .unwrap_or_else(buckyos_kit::buckyos_get_unix_timestamp),
+            source: source.clone(),
+            dev_overwrite: decision == Some(PikgVersionDecision::DevOverwrite),
+        };
+
+        let runtime = get_buckyos_api_runtime()?;
+        let mut pikg_obj_id = None;
+        if let Some(handle) = data
+            .state
+            .candidate
+            .as_ref()
+            .and_then(|candidate| candidate.staging_handle.as_deref())
+        {
+            let (_, staged) = self
+                .staging_store
+                .resolve(
+                    handle,
+                    data.request.creator_user_id.as_str(),
+                    data.request.creator_app_id.as_str(),
+                    &runtime.zone_id,
+                    PikgStagingPurpose::Inspect,
+                    None,
+                )
+                .await?;
+            crate::buckets::ZoneBucket(buckyos_api::CONTROL_PANEL_PACKAGES_BUCKET)
+                .put(buckyos_api::bucket_client::PutRequest {
+                    key: buckyos_api::installed_pikg_bucket_key(
+                        &plan.owner_user_id,
+                        plan.app_instance_id.app_id(),
+                        &pikg_digest,
+                    ),
+                    obj_id: staged.to_string(),
+                    ..Default::default()
+                })
+                .await?;
+            pikg_obj_id = Some(staged);
+        }
+
+        let actor = data.request.creator_user_id.as_str();
+        let proof_id = match runtime.get_repo_client().await {
+            Ok(repo) => {
+                let mut base_on = match self.open_candidate_pikg(data).await {
+                    Ok(Some(reader)) => {
+                        crate::app_install_frontdoor::store_attached_proofs(&repo, &reader).await
+                    }
+                    _ => None,
+                };
+                if let Some(referrer) = source.referrer.as_deref() {
+                    base_on = buckyos_api::record_repo_action(
+                        &repo,
+                        referrer,
+                        ndn_lib::ACTION_TYPE_SHARED,
+                        &plan.app.object_id,
+                        base_on.clone(),
+                        serde_json::json!({ "to": actor, "source": source }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|id| ObjId::new(&id).ok())
+                    .or(base_on);
+                }
+                if let Some(obj) = pikg_obj_id.as_ref() {
+                    base_on = buckyos_api::record_repo_action(
+                        &repo,
+                        actor,
+                        ndn_lib::ACTION_TYPE_DOWNLOAD,
+                        &plan.app.object_id,
+                        base_on.clone(),
+                        serde_json::json!({ "pikg_obj_id": obj.to_string(), "pikg_digest": pikg_digest, "task_id": view.id }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|id| ObjId::new(&id).ok())
+                    .or(base_on);
+                }
+                match buckyos_api::record_install_action(
+                    &repo,
+                    actor,
+                    &record,
+                    buckyos_api::PikgLandingKind::App,
+                    base_on,
+                )
+                .await
+                {
+                    Ok(id) => Some(id),
+                    Err(error) => {
+                        warn!("record the installed action of {}: {error}", plan.app_instance_id);
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                warn!("no Repo to record the installation of {}: {error}", plan.app_instance_id);
+                None
+            }
+        };
+
+        let client = runtime.get_system_config_client().await?;
+        let key = install_record_key(&plan.owner_user_id, plan.app_instance_id.app_id());
+        for _ in 0..3 {
+            client.invalidate_cache(&key).await;
+            let current = client
+                .get(&key)
+                .await
+                .map_err(|error| kRPC::RPCErrors::ReasonError(error.to_string()))?;
+            let mut install_record: InstallRecord = serde_json::from_str(&current.value)
+                .map_err(|error| kRPC::RPCErrors::ReasonError(format!("invalid install record: {error}")))?;
+            if install_record.app.object_id != plan.app.object_id {
+                return Ok(proof_id);
+            }
+            install_record.pikg_obj_id = pikg_obj_id.clone().or(install_record.pikg_obj_id);
+            install_record.pikg = Some(record.clone());
+            if proof_id.is_some() {
+                install_record.proof_id = proof_id.clone();
+            }
+            let raw = serde_json::to_string(&install_record)
+                .map_err(|error| kRPC::RPCErrors::ReasonError(error.to_string()))?;
+            let actions = std::collections::HashMap::from([(
+                key.clone(),
+                buckyos_kit::KVAction::Update(raw),
+            )]);
+            if client
+                .exec_tx(actions, Some((key.clone(), current.version)))
+                .await
+                .is_ok()
+            {
+                return Ok(proof_id);
+            }
+        }
+        Err(kRPC::RPCErrors::ReasonError(format!(
+            "the install record of {} kept changing",
+            plan.app_instance_id
+        )))
     }
 }
 
@@ -1719,19 +2006,37 @@ async fn own_script_facts_for_install(
         })
 }
 
-/// 默认安装目标：zone 默认 OOD 的 devices/{node}/info（DeviceInfo.os/arch）。
+/// The package types the App Installer deploys (App kinds, and the Agent runtime App).
+fn deployable_type(app_type: buckyos_api::AppType) -> bool {
+    matches!(
+        app_type,
+        buckyos_api::AppType::Web | buckyos_api::AppType::AppService | buckyos_api::AppType::Agent
+    )
+}
+
+/// 缺省安装目标：按设备名排序后 `devices/` 下第一个上报了 DeviceInfo 的节点（单节点 Zone
+/// 就是它的 OOD）。多节点时实例实际落在哪个节点由 Scheduler 决定，这里只决定选哪个平台的包。
 async fn default_node_target() -> Result<InstallTarget, String> {
+    node_targets()
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no device info found under devices/".to_string())
+}
+
+/// Every node of the Zone that reported its DeviceInfo, as an install target, in device name order.
+async fn node_targets() -> Result<Vec<InstallTarget>, String> {
     let runtime = get_buckyos_api_runtime().map_err(|err| err.to_string())?;
     let client = runtime
         .get_system_config_client()
         .await
         .map_err(|err| err.to_string())?;
-
-    // 默认节点：devices 下第一个有 info 的 OOD。
-    let device_names = client
+    let mut device_names = client
         .list("devices")
         .await
         .map_err(|err| format!("list devices failed: {err}"))?;
+    device_names.sort();
+    let mut targets = Vec::new();
     for name in device_names {
         let key = format!("devices/{name}/info");
         let Ok(value) = client.get(&key).await else {
@@ -1777,7 +2082,7 @@ async fn default_node_target() -> Result<InstallTarget, String> {
             .get("kernel_version")
             .and_then(Value::as_str)
             .map(str::to_string);
-        return Ok(InstallTarget {
+        targets.push(InstallTarget {
             node_did: Some(info.device_doc.id.clone()),
             node_id: Some(name),
             os: buckyos_api::normalize_os(info.os.as_str()),
@@ -1787,5 +2092,5 @@ async fn default_node_target() -> Result<InstallTarget, String> {
             capabilities,
         });
     }
-    Err("no device info found under devices/".to_string())
+    Ok(targets)
 }

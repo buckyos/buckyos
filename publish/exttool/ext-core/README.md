@@ -104,7 +104,7 @@ without it are specified in `doc/pikg/format.md` §5.1; what a node does with
 them (layout, record, the one automatic download, asking again) is in
 `doc/app_service/paios容器需求.md` §6.4. A command with `needs` has its probe
 and smoke skipped while its item is not on the node. Once it is, the smoke runs
-with `ext-tools check --full`, and also when a later version of the package is
+with `xagent runtime ext-tools check <runtime id> --full` (Agent side), and also when a later version of the package is
 checked in `<tools>/staging/<name>/`: a launcher has to find
 `<tools>/online/<item>` from there and from `<tools>/versions/ext-core/<dir>/`
 as well as from `<tools>/bin`. The payload's overlay (`online/<item>/`) is laid

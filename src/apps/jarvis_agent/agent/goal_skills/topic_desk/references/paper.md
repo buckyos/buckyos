@@ -2,23 +2,19 @@
 
 The templates a Topic's paper is made from: an AI Workspace package (`paper.buckyos.bns.did`) with two templates, `morning` (a new canvas per issue) and `season` (one canvas kept up to date). Both are flow canvases: Blocks one below the other, read by scrolling on a phone. Every Block of a template has a short id, its role; `template create` answers what each role became on the new canvas, and you fill the Blocks by those ids.
 
-## Check and install
+## Check it is there
 
-The package ships with the buckyos-agent commands as `aiws-packages/paper-<version>.pikg`: in the agent image under `/opt/buckyos/bin/opendan/buckyos-agent/`, on a node under `$BUCKYOS_ROOT/libexec/buckyos-agent/`. Before the first issue of a session, compare it with the library (yours is the owner's: what you install, the owner sees in AI Workspace too):
+The product preinstalls the package into every user's library (`origin: system`), so it is in your owner's library already; you never install it (installing a package file is an administrator's, and an Agent installs none). Before the first issue of a session, check it:
 
 ```sh
-R="${BUCKYOS_ROOT:-/opt/buckyos}"
-PIKG=$(ls "$R"/bin/opendan/buckyos-agent/aiws-packages/paper-*.pikg "$R"/libexec/buckyos-agent/aiws-packages/paper-*.pikg 2>/dev/null | head -n 1)
-WANT=${PIKG##*/paper-}; WANT=${WANT%.pikg}       # the version of the file
-HAVE=$(buckyos aiws library list | get '.packages.find((p) => p.pkg_id === "paper.buckyos.bns.did")?.version')
-[ -n "$PIKG" ] && [ "$HAVE" != "$WANT" ] && buckyos aiws library install "$PIKG"
 PKG=paper.buckyos.bns.did
+buckyos aiws library list | get '.packages.find((p) => p.pkg_id === "paper.buckyos.bns.did")?.version'
 ```
 
-- `library list` answers `packages[]`; the one with `pkg_id` `paper.buckyos.bns.did` has `version` and `templates[]` (`id`, `title`, `params`, `meta`). `buckyos aiws template list` lists the same templates as `paper.buckyos.bns.did#morning` and `#season`.
-- Install when the library lacks it or has another version than the file: it answers `installed`, or `replaced` (canvases made from the older version keep what they have). `satisfied`: it was there already.
-- "already in the library with other content": somebody changed the package without a new version. Report it; never remove the owner's package.
-- No file found (a development node without a build): stop the issue and report it.
+- `library list` answers `packages[]`; the one with `pkg_id` `paper.buckyos.bns.did` has `version` and `templates[]` (`id`, `title`, `params`, `meta`, `category: "paper"`). `buckyos aiws template list` lists the same templates as `paper.buckyos.bns.did#morning` and `#season`.
+- Not there (the owner removed it, or a development node without a build): stop the issue and report it to the owner; never install it yourself.
+- A paper template is added into a Workspace as a canvas (`template create … --workspace --parent --seed`); `create` without `--workspace` refuses it. A newer version of the package changes only the canvases made afterwards; the same `--seed` again answers the canvas it made before, by the version it was made from.
+- Somebody else's paper template follows the same standard (`src/frame/aiworkspace/schemas/paper-template.md`) and declares `category: "paper"`.
 
 ## The templates
 

@@ -3,7 +3,7 @@ use crate::app_loader::{
     docker_image_tar_candidates_for_arch, docker_runtime_matches_deployment,
     docker_runtime_matches_target, inspect_docker_image_layout, normalize_digest,
     parse_docker_container_inspect, primary_service_port, validate_app_launch_config,
-    windows_bind_mount_source, AppLoader,
+    windows_bind_mount_source, AppLoader, NodePackageUse,
     CommandSpec,
     ControlOperation, DockerCommandRunner,
     DockerExecOutcome, DockerRuntimeIdentity, PlatformArch, PlatformOs, PlatformTarget,
@@ -2505,4 +2505,64 @@ fn windows_bind_sources_drop_the_verbatim_prefix() {
     ] {
         assert!(windows_bind_mount_source(raw).is_err(), "{raw}");
     }
+}
+
+#[tokio::test]
+async fn a_removal_drops_the_container_and_images_no_other_instance_uses() {
+    let (config, _) = docker_observation_fixture("sha256:removal");
+    let commands = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let recorded = commands.clone();
+    let runner: DockerCommandRunner = Arc::new(move |args| {
+        let recorded = recorded.clone();
+        Box::pin(async move {
+            recorded.lock().unwrap().push(args);
+            DockerExecOutcome {
+                ok: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        })
+    });
+    let loader = AppLoader::new_for_service(
+        &config.node_execution_spec.app_instance_id.to_string(),
+        config.clone(),
+    )
+    .with_platform(PlatformTarget::new(PlatformOs::Linux, PlatformArch::Amd64))
+    .with_container_support_override(true)
+    .with_docker_command_runner(runner);
+    let request = buckyos_api::AppRemovalRequest {
+        task_id: "uninstall-1".to_string(),
+        data_disposition: buckyos_api::AppDataDisposition::Retain,
+        requested_at: 1,
+    };
+    let image = config.node_execution_spec.packages["amd64_docker_image"]
+        .docker_image_name
+        .clone()
+        .unwrap();
+
+    let mut other = config.clone();
+    other.node_execution_spec.app_instance_id =
+        AppInstanceId::new(AppId::parse("other.alice.bns.did").unwrap(), "alice").unwrap();
+    let in_use = NodePackageUse::of_others(
+        [&config, &other],
+        &config.node_execution_spec.app_instance_id,
+    );
+    let report = loader.remove_instance(&request, "ood1", &in_use).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.removed_images.is_empty(), "another instance still uses the image");
+    assert!(report.deleted_paths.is_empty() && report.removed_volumes.is_empty());
+    assert!(report.kept_paths.iter().any(|path| path.starts_with("data/home/")));
+
+    commands.lock().unwrap().clear();
+    let report = loader
+        .remove_instance(&request, "ood1", &NodePackageUse::default())
+        .await;
+    assert_eq!(report.removed_images, vec![image.clone()]);
+    let commands = commands.lock().unwrap().clone();
+    assert!(commands[0].starts_with(&["rm".to_string(), "-f".to_string()]));
+    assert!(commands.contains(&vec!["image".to_string(), "rm".to_string(), image]));
+    assert!(
+        !commands.iter().any(|args| args.first().map(String::as_str) == Some("volume")),
+        "retain keeps the instance volume"
+    );
 }

@@ -6,7 +6,9 @@
 use crate::{authorize_object, blocking, s, strings, AppState};
 use aiworkspace_core::{Code, WsError, WsResult};
 use aiworkspace_store::ext::{BuildInput, BuildOpts, IncomingFile, SourceFile};
-use aiworkspace_store::library::{read_pikg, Package};
+use aiworkspace_store::library::{has_html_controls, read_pikg, Package, CANVAS_CATEGORIES, MAX_PACKAGE_BYTES, MIGRATION_PARTS};
+use buckyos_api::pikg::PikgReader;
+use buckyos_api::pikg_trust::{assess, classify_signer, parse_pikg_version, PikgInstallRecord, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord};
 use aiworkspace_store::service::require_may_own;
 use aiworkspace_store::{Caller, CallerClass};
 use serde_json::{json, Value};
@@ -42,8 +44,6 @@ fn opts(p: &Value) -> WsResult<BuildOpts> {
         idempotency_key: p.get("idempotency_key").and_then(Value::as_str).map(str::to_string),
     })
 }
-
-const MIGRATION_PARTS: &[&str] = &["config", "bindings", "slots", "events"];
 
 /// `migration`: `{ <ident>: Migration }`, or one bare Migration for every control of the call (kept under `*`).
 fn migration(v: Option<&Value>) -> WsResult<serde_json::Map<String, Value>> {
@@ -104,51 +104,138 @@ fn library_to_change(caller: &Caller) -> WsResult<&str> {
     library_of(caller)
 }
 
-fn library_owner(caller: &Caller, p: &Value) -> WsResult<String> {
-    match p.get("owner").and_then(Value::as_str) {
-        Some(owner) if owner != caller.owner_principal() => {
-            if is_installer(caller) {
-                Ok(owner.to_string())
-            } else {
-                Err(WsError::denied(format!("only the App Installer installs into another user's library (caller {} via {})", caller.principal, caller.app_id.as_deref().unwrap_or("-"))))
-            }
-        }
-        _ => library_to_change(caller).map(str::to_string),
+/// The command line (`buckyos`, websdk cli: its sessions target `app:buckycli@<user>`) of an account.
+fn is_cli(caller: &Caller) -> bool {
+    matches!(caller.class, CallerClass::Account { restricted: false, .. }) && caller.app_id.as_deref() == Some(format!("app:buckycli@{}", caller.principal).as_str())
+}
+
+/// `source` of an installer call (rule 3, I12): `{ kind, referrer?, curator?, note? }`.
+fn source_record(p: &Value, default: PikgSourceKind) -> WsResult<PikgSourceRecord> {
+    match p.get("source") {
+        None | Some(Value::Null) => Ok(PikgSourceRecord { kind: default, ..Default::default() }),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| WsError::invalid_op(format!("source: {{ kind, referrer?, curator?, note? }}: {e}"))),
     }
 }
 
-/// `ext.install { pikg: { obj_id } | from: { workspace_id, entity_ids }, package?, mode, owner? }`.
-pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &str) -> WsResult<Value> {
-    let owner = library_owner(caller, p)?;
-    let mode = match p.get("mode").and_then(Value::as_str).unwrap_or("dev") {
-        m @ ("dev" | "installer") => m.to_string(),
-        m => return Err(WsError::invalid_op(format!("mode {m:?}: dev or installer"))),
+/// Read a package file through the system reader and assess it (rule 3, rule 6: one function for every landing side):
+/// the security level from the verified signer as `installer` knows it, the risk level from it, the content and the
+/// source.
+pub async fn read_and_assess(state: &Arc<AppState>, reader: &PikgReader, installer: &str, approved_by: &str, source: PikgSourceRecord, system: bool) -> WsResult<Package> {
+    let mut pkg = read_pikg(reader, &state.svc.objects).await?;
+    let inspection = reader.inspection();
+    let level = match (&inspection.signature, system) {
+        (_, true) => PikgSecurityLevel::System,
+        (None, false) => PikgSecurityLevel::Unsigned,
+        (Some(sig), false) => {
+            classify_signer(Some(sig), &state.auth.signer_directory(installer).await)
+        }
     };
-    if mode == "installer" && !is_installer(caller) {
-        return Err(WsError::denied("mode installer is the App Installer's"));
+    let trust = assess(&inspection.app_doc, has_html_controls(&pkg.manifest), level, inspection.signature.clone(), source.kind);
+    pkg.record = Some(PikgInstallRecord {
+        app_id: pkg.pkg_id.clone(),
+        version: pkg.version.clone(),
+        app_doc_object_id: inspection.app_doc_object_id.to_string(),
+        pikg_digest: reader.pikg_digest().to_string(),
+        security_level: trust.security_level,
+        risk_level: trust.risk_level,
+        signer_did: trust.signer.map(|s| s.signer_did),
+        approved_by: approved_by.to_string(),
+        approved_at: ((state.svc.clock)() / 1000).max(0) as u64,
+        source,
+        dev_overwrite: false,
+    });
+    Ok(pkg)
+}
+
+/// Read the product's preinstalled packages (M14, `Limits::preinstalled_dir`, every `*.pikg` in it) for the library to
+/// seed each user's with, at security level `system`. A package that does not read is left out and logged.
+pub async fn load_preinstalled(state: &Arc<AppState>) {
+    let Some(dir) = state.limits.preinstalled_dir.clone() else { return };
+    let mut paths: Vec<std::path::PathBuf> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pikg")).collect(),
+        Err(e) => {
+            log::info!("no preinstalled AI Workspace packages ({}: {e})", dir.display());
+            return;
+        }
+    };
+    paths.sort();
+    let mut packages: Vec<Package> = Vec::new();
+    for path in paths {
+        let read = async {
+            let reader = PikgReader::open(&path, None).await.map_err(|e| WsError::new(Code::LibraryPackageInvalid, e.to_string()))?;
+            read_and_assess(state, &reader, "system", "system", PikgSourceRecord { kind: PikgSourceKind::System, ..Default::default() }, true).await
+        };
+        match read.await {
+            // one version of a package: the newest file wins
+            Ok(pkg) => match packages.iter_mut().find(|p| p.pkg_id == pkg.pkg_id) {
+                Some(held) if parse_pikg_version(&pkg.version) > parse_pikg_version(&held.version) => *held = pkg,
+                Some(_) => {}
+                None => packages.push(pkg),
+            },
+            Err(e) => log::warn!("preinstalled package {} left out: {}", path.display(), e.detail),
+        }
     }
+    log::info!("preinstalled AI Workspace packages: {}", packages.iter().map(|p| format!("{} {}", p.pkg_id, p.version)).collect::<Vec<_>>().join(", "));
+    state.library.set_preinstalled(packages);
+}
+
+/// `ext.install { pikg: { obj_id } | { bucket_id, key }, mode?, owner?, approved_by?, source? }` — a package file into a
+/// library, which only a Zone administrator does (§3.7): `installer` is the App Installer's (control-panel, after the
+/// administrator confirmed in the installer dialog; any user's library, `approved_by` and `source` as it recorded
+/// them); `dev` (the default) is the command line's, an administrator's own library (XW6). Or `{ from: { workspace_id,
+/// entity_ids, templates? }, package }`: a Workspace's own controls and templates saved into its owner's library —
+/// no package install, anyone who may own one.
+pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &str) -> WsResult<Value> {
     if let Some(pikg) = p.get("pikg") {
+        let installer = match p.get("mode").and_then(Value::as_str).unwrap_or("dev") {
+            "installer" if is_installer(caller) => true,
+            "installer" => return Err(WsError::denied("mode installer is the App Installer's")),
+            "dev" => false,
+            m => return Err(WsError::invalid_op(format!("mode {m:?}: dev or installer"))),
+        };
+        let (owner, approved_by, source) = if installer {
+            let owner = s(p, "owner")?.to_string();
+            let approved_by = p.get("approved_by").and_then(Value::as_str).filter(|a| !a.is_empty()).unwrap_or(&owner).to_string();
+            (owner, approved_by, source_record(p, PikgSourceKind::Upload)?)
+        } else {
+            if !is_cli(caller) {
+                return Err(WsError::denied("a package file is installed through the system installer (or `buckyos aiws library install` by an administrator)"));
+            }
+            if !state.auth.is_admin(&caller.principal).await {
+                return Err(WsError::denied("only a Zone administrator installs a package file"));
+            }
+            let owner = library_to_change(caller)?.to_string();
+            (owner.clone(), owner, PikgSourceRecord { kind: PikgSourceKind::Cli, ..Default::default() })
+        };
         // a package the caller bound into its own `exports` bucket (consumed once installed), or an object: the
         // Installer hands over the staged package it already verified, anyone else proves it may read it
         let bound = pikg.get("bucket_id").is_some();
-        if !bound && mode == "dev" {
+        if bound && installer {
+            return Err(WsError::invalid_op("the App Installer hands over the staged object"));
+        }
+        if !bound && !installer {
             let id = ndn_lib::ObjId::new(s(pikg, "obj_id")?).map_err(|e| WsError::invalid_op(e.to_string()))?;
             authorize_object(state, token, &id).await?;
         }
-        let (st, c, pikg) = (state.clone(), caller.clone(), pikg.clone());
-        return blocking(move || {
-            let binding = if bound { Some(crate::own_binding(&st, &c, &pikg, aiworkspace_store::objects::EXPORTS)?) } else { None };
+        let (st, c, pk) = (state.clone(), caller.clone(), pikg.clone());
+        let (binding, obj_id) = blocking(move || {
+            let binding = if bound { Some(crate::own_binding(&st, &c, &pk, aiworkspace_store::objects::EXPORTS)?) } else { None };
             let obj_id = match &binding {
                 Some((_, _, obj)) => obj.clone(),
-                None => s(&pikg, "obj_id")?.to_string(),
+                None => s(&pk, "obj_id")?.to_string(),
             };
-            if st.svc.objects.file_size(&obj_id)? > aiworkspace_store::library::MAX_PACKAGE_BYTES {
+            if st.svc.objects.file_size(&obj_id)? > MAX_PACKAGE_BYTES {
                 return Err(WsError::limit("a control package is limited to 256 MiB"));
             }
-            let tmp = aiworkspace_store::export::TempFile::new("control.pikg")?;
-            st.svc.objects.read_to_file(&obj_id, &tmp.0)?;
-            let pkg = read_pikg(&tmp.0)?;
-            let result = st.library.install(&owner, pkg, &mode, (st.svc.clock)())?;
+            Ok((binding, obj_id))
+        })
+        .await?;
+        let id = ndn_lib::ObjId::new(&obj_id).map_err(|e| WsError::invalid_op(e.to_string()))?;
+        let reader = PikgReader::open_named(state.svc.objects.named_store(), &id, None).await.map_err(|e| WsError::new(Code::LibraryPackageInvalid, e.to_string()))?;
+        let pkg = read_and_assess(state, &reader, &approved_by, &approved_by, source, false).await?;
+        let st = state.clone();
+        return blocking(move || {
+            let result = st.library.install(&owner, pkg, (st.svc.clock)())?;
             if let Some((bucket, key, _)) = binding {
                 st.svc.objects.unbind(&bucket, &key)?;
             }
@@ -156,6 +243,7 @@ pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &
         })
         .await;
     }
+    let owner = library_to_change(caller)?.to_string();
     let from = p.get("from").ok_or_else(|| WsError::invalid_op("pikg { obj_id } or from { workspace_id, entity_ids } required"))?;
     let workspace = s(from, "workspace_id")?.to_string();
     let ids = entity_ids(from)?;
@@ -170,8 +258,8 @@ pub async fn install(state: &Arc<AppState>, p: &Value, caller: &Caller, token: &
         let (manifest, mut files, _) = st.with_ws(&workspace, |ws| ws.ext_bundle_files(&c, &ids, &templates))?;
         files.remove(aiworkspace_store::library::MANIFEST_FILE);
         let author = c.did().map(str::to_string).unwrap_or_else(|| c.principal.clone());
-        let pkg = Package { pkg_id, version, title, author, manifest, files };
-        st.library.install(&owner, pkg, "dev", (st.svc.clock)())
+        let pkg = Package { pkg_id, version, title, author, manifest, files, record: None, app_doc_object_id: None };
+        st.library.install(&owner, pkg, (st.svc.clock)())
     })
     .await
 }
@@ -250,25 +338,44 @@ fn template_params(p: &Value) -> WsResult<serde_json::Map<String, Value>> {
     }
 }
 
+/// A template's `category` (N2; `null` before manifest 6, usable both ways).
+fn category(item: &Value) -> Option<&str> {
+    item.get("category").and_then(Value::as_str)
+}
+
 /// `ext.create_from_template { pkg_id, template_id, title?, params? }` (P3): a new Workspace from a template of the
-/// caller's library; installing a template never creates one.
+/// caller's library (a `workspace` one, N2), with its permission design; installing a template never creates one. The
+/// Workspace records the package, template and version it came from (M18; it does not follow later versions).
 pub fn create_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
-    let tf = state.library.template(library_of(caller)?, s(p, "pkg_id")?, s(p, "template_id")?)?;
-    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &tf, &template_params(p)?)?;
+    let pkg_id = s(p, "pkg_id")?;
+    let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
+    if let Some(c) = category(&lt.files.item).filter(|c| CANVAS_CATEGORIES.contains(c)) {
+        return Err(WsError::invalid_op(format!("{} is a {c} template: add it into a Workspace (ext.add_from_template)", s(p, "template_id")?)));
+    }
+    let origin = json!({ "pkg_id": pkg_id, "template_id": lt.files.item["id"], "version": lt.version });
+    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &lt.files, &template_params(p)?, &origin)?;
     out["pkg_id"] = p["pkg_id"].clone();
     Ok(out)
 }
 
 /// `ext.add_from_template { workspace_id, pkg_id, template_id, parent_id, id_seed?, title?, params? }`: the Surfaces of a
-/// template of the caller's library added under `parent_id` of an existing Workspace (README “Workspace templates”).
+/// template of the caller's library (a `canvas` or a standard built on canvases, N2) added under `parent_id` of an
+/// existing Workspace (README “Workspace templates”). The HTML controls it brings are trusted when its package's risk
+/// level is low, else only when the caller manages them (§3.13, S3). The canvas records the package, template, version
+/// and seed (M18): adding the same seed again answers what that addition made.
 pub fn add_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
-    let tf = state.library.template(library_of(caller)?, s(p, "pkg_id")?, s(p, "template_id")?)?;
+    let pkg_id = s(p, "pkg_id")?;
+    let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
+    if category(&lt.files.item) == Some("workspace") {
+        return Err(WsError::invalid_op(format!("{} is a workspace template: make a new Workspace from it (ext.create_from_template)", s(p, "template_id")?)));
+    }
     let seed = match p.get("id_seed") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| WsError::invalid_op("id_seed must be a string of 1…64 bytes"))?),
     };
     let params = template_params(p)?;
-    let mut out = state.with_ws(s(p, "workspace_id")?, |ws| ws.template_add(caller, &tf, s(p, "parent_id")?, seed, p.get("title").and_then(Value::as_str), &params))?;
+    let source = aiworkspace_store::template::TemplateSource { pkg_id, version: &lt.version, vouch_html: lt.risk_low };
+    let mut out = state.with_ws(s(p, "workspace_id")?, |ws| ws.template_add(caller, &lt.files, &source, s(p, "parent_id")?, seed, p.get("title").and_then(Value::as_str), &params))?;
     out["pkg_id"] = p["pkg_id"].clone();
     Ok(out)
 }
@@ -322,6 +429,7 @@ pub fn upgrade(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Va
     opts.upgrade = true;
     let max = state.limits.max_asset_bytes;
     state.with_ws(&workspace, |ws| {
+        let mut held: BTreeMap<String, u64> = BTreeMap::new();
         let mut by_pkg: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for it in items {
             let def = ws.ext_definition(s(it, "def_entity_id")?)?;
@@ -332,11 +440,21 @@ pub fn upgrade(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Va
                 None => def.payload.get("provenance").and_then(|p| p.get("pkg_id")).and_then(Value::as_str).map(str::to_string)
                     .ok_or_else(|| WsError::invalid_op(format!("{ident} was not imported from a package: name pkg_id")))?,
             };
+            held.insert(ident.clone(), def.payload.get("version").and_then(Value::as_u64).unwrap_or(1));
             by_pkg.entry(pkg).or_default().push(ident);
         }
         let mut inputs = Vec::new();
         for (pkg, idents) in by_pkg {
             for c in state.library.controls(library, &pkg, Some(&idents), true)? {
+                // the package's own migration from the version held here, unless the caller gave one (M13)
+                let ident = c.summary["ident"].as_str().unwrap_or("").to_string();
+                if let Some(from) = held.get(&ident).filter(|_| !opts.migration.contains_key(&ident) && !opts.migration.contains_key("*")) {
+                    let step = c.summary["migrations"].as_array().into_iter().flatten().find(|m| m["from"].as_u64() == Some(*from) && m["to"] == c.summary["version"]);
+                    if let Some(step) = step {
+                        let m: serde_json::Map<String, Value> = MIGRATION_PARTS.iter().filter_map(|k| step.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+                        opts.migration.insert(ident, Value::Object(m));
+                    }
+                }
                 let files = state.library.sources(&c)?;
                 let incoming = files.iter().map(|f| IncomingFile::Object { name: f.name.clone(), obj_id: f.obj_id.clone() }).collect();
                 let staged: Vec<SourceFile> = ws.ext_stage_files(caller, incoming, max, opts.dry_run)?;
@@ -358,6 +476,14 @@ pub fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller)
             Ok(out)
         }
         "ext.uninstall" => state.library.uninstall(library_to_change(caller)?, s(p, "pkg_id")?),
+        "ext.library_entry" => {
+            let owner = match p.get("owner").and_then(Value::as_str) {
+                Some(o) if o != caller.owner_principal() && is_installer(caller) => o,
+                Some(o) if o != caller.owner_principal() => return Err(WsError::denied("only the App Installer reads another user's library")),
+                _ => library_of(caller)?,
+            };
+            Ok(json!({ "ok": true, "owner": owner, "installed": state.library.entry(owner, s(p, "pkg_id")?)? }))
+        }
         "ext.library_bundle" => {
             let idents = p.get("idents").map(|_| strings(p, "idents")).transpose()?;
             state.library.bundle(library_of(caller)?, s(p, "pkg_id")?, idents.as_deref())

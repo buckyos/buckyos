@@ -137,10 +137,13 @@ function WizardFrame({ children, footer, page }: { children: React.ReactNode; fo
 export function AgentSetupWizard({
   source,
   agentId,
+  templateId,
   windowId,
 }: {
   source: AgentSetupSource
   agentId?: string
+  /** Preselected: a template just installed. */
+  templateId?: string
   windowId?: string
 }) {
   const { t } = useI18n()
@@ -190,24 +193,27 @@ export function AgentSetupWizard({
       </WizardFrame>
     )
   }
-  return <WizardBody account={account.account} source={source} initialAgentId={agentId ?? null} windowId={windowId} />
+  return <WizardBody account={account.account} source={source} initialAgentId={agentId ?? null} initialTemplateId={templateId ?? null} windowId={windowId} />
 }
 
 function WizardBody({
   account,
   source,
   initialAgentId,
+  initialTemplateId,
   windowId,
 }: {
   account: CurrentAccount
   source: AgentSetupSource
   initialAgentId: string | null
+  initialTemplateId: string | null
   windowId?: string
 }) {
   const { t } = useI18n()
-  const [draft, setDraft] = useState<AgentSetupDraft>(
-    () => readStoredDraft(account.user_id, source) ?? newAgentSetupDraft(source, crypto.randomUUID()),
-  )
+  const [draft, setDraft] = useState<AgentSetupDraft>(() => {
+    const draft = readStoredDraft(account.user_id, source) ?? newAgentSetupDraft(source, crypto.randomUUID())
+    return initialTemplateId ? { ...draft, templateId: initialTemplateId } : draft
+  })
   const [statusAgentId, setStatusAgentId] = useState<string | null>(() => initialAgentId ?? draft.submittedAgentId)
   const [botToken, setBotToken] = useState('')
   const [submitting, setSubmitting] = useState(false)

@@ -1,0 +1,249 @@
+[
+  {
+    "file": "web.pikg",
+    "expect": "accept",
+    "app_type": "web",
+    "signed": false,
+    "app_doc_object_id": "appdoc:48ba896b14297d6ae84f2063c4a2fdfe2dbc03b3febaa21f4d08d1385bafef9b",
+    "pikg_digest": "sha256:13e3d81ba405e99e55728ddc43c8a7a6cadd3c1b9f9ea3634578b7dbb83c107a",
+    "note": "web: static site, sub package web"
+  },
+  {
+    "file": "dapp-script.pikg",
+    "expect": "accept",
+    "app_type": "dapp",
+    "signed": false,
+    "app_doc_object_id": "appdoc:165b6f6771b30eabe91bed6ed9eb7c53007000bac3f32f9642514ba8b3d14493",
+    "pikg_digest": "sha256:ee67d76a8c2c8d2e1adf56e873ebd33300054a546982aee2311eb6b85f7b4bfd",
+    "note": "dapp: script sub package (no docker)"
+  },
+  {
+    "file": "agent-template.pikg",
+    "expect": "accept",
+    "app_type": "agent",
+    "signed": false,
+    "app_doc_object_id": "appdoc:d80edca4575da9e5612c7aa844a577f224f000cc85577cc768efd48d6b8a6ea9",
+    "pikg_digest": "sha256:bd9b67570076ccf123ac20564d2814288d4559ffcfd9383feb1472d88a4d1a5b",
+    "note": "agent template: the `pikg init --kind agent` skeleton"
+  },
+  {
+    "file": "agent-skills.pikg",
+    "expect": "accept",
+    "app_type": "agent_skills",
+    "signed": false,
+    "app_doc_object_id": "appdoc:81f6f80f180e12466703fde7b55323b817d7e03623fe19d206c9d88d1ad77b3c",
+    "pikg_digest": "sha256:aaa1a0aac51d4668a043cdb0eba36fe81cd9d8da48db401afc282029a7785e8e",
+    "note": "agent_skills: one work skill"
+  },
+  {
+    "file": "aiws-controls.pikg",
+    "expect": "accept",
+    "app_type": "aiws",
+    "signed": false,
+    "app_doc_object_id": "appdoc:5c6de342dac6f0a2166dd7ef5479a161bb1fcb9c02349e8002f17eda1ac4cf6d",
+    "pikg_digest": "sha256:77fd6301d4fff1dfdb9784da3d4f83dd56cc07a47cec8f7350ee71b8f8439518",
+    "note": "aiws: one declarative control"
+  },
+  {
+    "file": "aiws-templates.pikg",
+    "expect": "accept",
+    "app_type": "aiws",
+    "signed": false,
+    "app_doc_object_id": "appdoc:344d77e43f9453429510378bc17930cd735d1a3836b692f381c4fb705cfd5899",
+    "pikg_digest": "sha256:eaa2898ca88b20f399879b0fcfc3811ff0b016ac63711d006ee3593c826bbcf6",
+    "note": "aiws: templates only, no control: the season template of the paper package as a canvas template"
+  },
+  {
+    "file": "ext-tools.pikg",
+    "expect": "accept",
+    "app_type": "ext_tools",
+    "signed": false,
+    "app_doc_object_id": "appdoc:47c8d17b7ef6b10e3e1310838e4aae90eb499494ae114018fd0bb3942479ffd9",
+    "pikg_digest": "sha256:3522fd19b3d114f8e1ec39e4c10010630f40cd4019e1390d746d6dc25db95a17",
+    "note": "ext_tools: one linux-x86_64 payload with one command"
+  },
+  {
+    "file": "aiws-dir.pikg",
+    "expect": "accept",
+    "app_type": "aiws",
+    "signed": false,
+    "app_doc_object_id": "appdoc:72b03a923bb46337e15b2528cede640939cf1abc9bb906d8efe90067ecbded35",
+    "pikg_digest": "sha256:c7bd8957125be9c6bbf35c1a1a0f2a9104f3fe9574c41e908c38610d5e6f0cf2",
+    "note": "aiws with a dir sub package (objects/ and chunks/): a declarative control and the season template"
+  },
+  {
+    "file": "paper-python.pikg",
+    "expect": "accept",
+    "app_type": "aiws",
+    "signed": false,
+    "app_doc_object_id": "appdoc:e9fde5c4ff6a1d95e192e668bd9d513d514844181c37456a9552621fc992adf2",
+    "pikg_digest": "sha256:1a01bb06ccea10e05c0d79047fde27f8d3591b38caba2f1317677210cd451644",
+    "note": "aiws paper package (templates only, category paper) as the Python writer pack_aiws (src/tools/finish_agent_tools_copy.py) packs it"
+  },
+  {
+    "file": "signed.pikg",
+    "expect": "accept",
+    "app_type": "web",
+    "signed": true,
+    "signer_did": "did:bns:pikg-test-signer",
+    "public_key": "OvnMswFiB8imikOl-0XhpP29D29gDcMhu3AgK_ydoHA",
+    "app_doc_object_id": "appdoc:48ba896b14297d6ae84f2063c4a2fdfe2dbc03b3febaa21f4d08d1385bafef9b",
+    "pikg_digest": "sha256:45c03528826b247bc820ea44fdeeb6b65191fa394c2086923b33ea9b59bc5abc",
+    "note": "web signed by did:bns:pikg-test-signer with test-signer.pem: APPDOC.json + APPDOC.jwt, same app_doc_object_id as web.pikg"
+  },
+  {
+    "file": "signed-jwt-only.pikg",
+    "expect": "accept",
+    "app_type": "web",
+    "signed": true,
+    "signer_did": "did:bns:pikg-test-signer",
+    "public_key": "OvnMswFiB8imikOl-0XhpP29D29gDcMhu3AgK_ydoHA",
+    "app_doc_object_id": "appdoc:48ba896b14297d6ae84f2063c4a2fdfe2dbc03b3febaa21f4d08d1385bafef9b",
+    "pikg_digest": "sha256:0fbb2d4b83e436b7eee2d42a39725bf1b67fc84361995c8690416dd631ed8b7e",
+    "note": "web with APPDOC.jwt and no APPDOC.json"
+  },
+  {
+    "file": "attached-object.pikg",
+    "expect": "accept",
+    "app_type": "web",
+    "signed": false,
+    "app_doc_object_id": "appdoc:48ba896b14297d6ae84f2063c4a2fdfe2dbc03b3febaa21f4d08d1385bafef9b",
+    "pikg_digest": "sha256:6116b753a98fdf3447eb7cc4593df3a7e1baba6735bb1b5655ecc1bba3ecf355",
+    "note": "web with an attached object (objects/ outside every closure): kept, not used"
+  },
+  {
+    "file": "unknown-entry.pikg",
+    "expect": "accept",
+    "app_type": "web",
+    "signed": false,
+    "app_doc_object_id": "appdoc:48ba896b14297d6ae84f2063c4a2fdfe2dbc03b3febaa21f4d08d1385bafef9b",
+    "pikg_digest": "sha256:08bbf1312912cd78cea0ea491f5b7cb91063484f847b9196f7caa35debb04070",
+    "note": "web with an entry no reader knows: ignored (T0-1)"
+  },
+  {
+    "file": "reject-bad-signature.pikg",
+    "expect": "reject",
+    "stage": "signature",
+    "app_type": "web",
+    "note": "APPDOC.jwt signature does not verify"
+  },
+  {
+    "file": "reject-claims-differ.pikg",
+    "expect": "reject",
+    "stage": "signature",
+    "app_type": "web",
+    "note": "APPDOC.jwt is validly signed but its claims are not APPDOC.json"
+  },
+  {
+    "file": "reject-jwt-no-jwk.pikg",
+    "expect": "reject",
+    "stage": "signature",
+    "app_type": "web",
+    "note": "APPDOC.jwt header carries no jwk"
+  },
+  {
+    "file": "reject-jwt-kid-not-did.pikg",
+    "expect": "reject",
+    "stage": "signature",
+    "app_type": "web",
+    "note": "APPDOC.jwt kid is not a DID"
+  },
+  {
+    "file": "reject-jwt-alg.pikg",
+    "expect": "reject",
+    "stage": "signature",
+    "app_type": "web",
+    "note": "APPDOC.jwt is not EdDSA"
+  },
+  {
+    "file": "reject-dir-missing-chunk.pikg",
+    "expect": "reject",
+    "stage": "dir",
+    "app_type": "aiws",
+    "note": "dir closure names a chunk the package does not carry"
+  },
+  {
+    "file": "reject-dir-stray-chunk.pikg",
+    "expect": "reject",
+    "stage": "dir",
+    "app_type": "aiws",
+    "note": "a chunks/ entry belongs to no dir closure"
+  },
+  {
+    "file": "reject-dir-missing-object.pikg",
+    "expect": "reject",
+    "stage": "dir",
+    "app_type": "aiws",
+    "note": "dir closure names a FileObject the package does not carry"
+  },
+  {
+    "file": "reject-dir-chunk-hash.pikg",
+    "expect": "reject",
+    "stage": "content",
+    "app_type": "aiws",
+    "note": "a chunk whose bytes do not hash to its id"
+  },
+  {
+    "file": "reject-dir-compressed-chunk.pikg",
+    "expect": "reject",
+    "stage": "dir",
+    "app_type": "aiws",
+    "note": "a chunk entry must be stored, not deflated"
+  },
+  {
+    "file": "reject-unknown-format.pikg",
+    "expect": "reject",
+    "stage": "content-index",
+    "app_type": "aiws",
+    "note": "content_index format is neither tar.gz nor dir"
+  },
+  {
+    "file": "reject-dir-on-web.pikg",
+    "expect": "reject",
+    "stage": "content-index",
+    "app_type": "web",
+    "note": "a dir sub package in a web App (only aiws accepts dir in this version)"
+  },
+  {
+    "file": "reject-duplicate-entry.pikg",
+    "expect": "reject",
+    "stage": "structure",
+    "app_type": "web",
+    "note": "the same entry name twice"
+  },
+  {
+    "file": "reject-path-traversal.pikg",
+    "expect": "reject",
+    "stage": "structure",
+    "app_type": "web",
+    "note": "an entry name leaving the package"
+  },
+  {
+    "file": "reject-legacy-appdoc-wt.pikg",
+    "expect": "reject",
+    "stage": "appdoc",
+    "app_type": "web",
+    "note": "the legacy APPDOC.wt entry"
+  },
+  {
+    "file": "reject-no-appdoc.pikg",
+    "expect": "reject",
+    "stage": "appdoc",
+    "app_type": "web",
+    "note": "neither APPDOC.json nor APPDOC.jwt"
+  },
+  {
+    "file": "reject-payload-digest.pikg",
+    "expect": "reject",
+    "stage": "content",
+    "app_type": "web",
+    "note": "a tar.gz payload whose bytes do not match content_index"
+  },
+  {
+    "file": "reject-object-id.pikg",
+    "expect": "reject",
+    "stage": "object-graph",
+    "app_type": "web",
+    "note": "an objects/ entry whose JSON does not hash to its name"
+  }
+]

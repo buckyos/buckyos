@@ -21,7 +21,7 @@ import { forgetRecent, readRecent, rememberRecent } from './state/recent'
 import { WorkspaceStore } from './state/store'
 import { TransferWindowContext } from './ui/canvas/transfer'
 import { externalImports } from './ui/import/externalImport'
-import { LeaveDialog, type LeaveSummary } from './ui/shell/dialogs'
+import { LeaveDialog, NewDialog, type LeaveSummary } from './ui/shell/dialogs'
 import type { LaunchTarget } from './ui/shell/WorkspaceShell'
 import { WorkspaceList } from './ui/WorkspaceList'
 import { WorkspaceView, type OfflineActions } from './ui/WorkspaceView'
@@ -41,6 +41,12 @@ export interface TabHost {
   /** The window the tab is the page of asks this before it closes (the BuckyOS client's window; a browser tab asks
    * through `beforeunload`). Returns the function that stops asking. */
   guardClose?: (guard: (reason: 'user' | 'logout' | 'shell') => Promise<boolean>) => () => void
+}
+
+/** A launch opening the new-from-template dialog (the installer's “New from template”); no workspace is restored behind it. */
+function templateLaunch(payload: unknown): { pkgId: string | null } | null {
+  const p = payload as { action?: unknown; pkg_id?: unknown } | null | undefined
+  return p?.action === 'new_from_template' ? { pkgId: typeof p.pkg_id === 'string' ? p.pkg_id : null } : null
 }
 
 function isGone(failure: unknown): boolean {
@@ -67,12 +73,21 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
   /** The previous session letting go of its replica (database closed, holder lock released). */
   const closing = useRef<Promise<void>>(Promise.resolve())
   /** Closing a workspace pauses the automatic restore for the rest of this app session. */
-  const autoRestore = useRef(!tab)
+  const autoRestore = useRef(!tab && !templateLaunch(props.launch?.payload))
   const storeRef = useRef<WorkspaceStore | null>(null)
   useEffect(() => { storeRef.current = store }, [store])
   const openSeq = useRef(0)
   const tabRef = useRef(tab)
   useEffect(() => { tabRef.current = tab })
+  /** “New from template” of a package the system installer just installed (launch `{ action: 'new_from_template', pkg_id? }`). */
+  const [fromPackage, setFromPackage] = useState<{ pkgId: string | null } | null>(null)
+  const launch = props.launch
+  const [launchSeen, setLaunchSeen] = useState<string | null>(null)
+  if (launch && launch.requestId !== launchSeen) {
+    setLaunchSeen(launch.requestId)
+    const request = templateLaunch(launch.payload)
+    if (request) setFromPackage(request)
+  }
   /** A file handed over to import ("Import to AI Workspace"), waiting for a page that can take it. */
   const handedOver = useSyncExternalStore(externalImports.subscribe, externalImports.snapshot)
 
@@ -301,6 +316,10 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
         : (opening || checkingRecent) && !error
           ? <div className="aiws-opening" role="status" data-testid="aiws-opening">{t('aiworkspace.core.app.opening')}</div>
           : <WorkspaceList client={client} onOpen={pick} opening={opening} restricted={restricted} />}
+      {fromPackage && (
+        <NewDialog client={client} store={null} initialTab="template" templatePackage={fromPackage.pkgId ?? undefined} onClose={() => setFromPackage(null)}
+          onOpenWorkspace={(workspaceId) => (store ? switchTo(workspaceId) : pick(workspaceId))} />
+      )}
       {leave && (
         <LeaveDialog summary={leave.summary} reason={leave.reason}
           onStay={() => { leave.resolve(false); setLeave(null) }}

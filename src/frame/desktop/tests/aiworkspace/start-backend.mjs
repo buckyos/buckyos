@@ -56,6 +56,8 @@ const auth = join(root, 'tokens.json')
 writeFileSync(auth, JSON.stringify({
   tokens: {
     'tok-alice': { principal: 'alice', auth_method: 'password' },
+    // alice's command line (`buckyos` CLI, app `buckycli`), a Zone administrator: the only caller that installs a .pikg directly (XW6)
+    'tok-alice-cli': { principal: 'alice', app_id: 'app:buckycli@alice', admin: true, auth_method: 'password' },
     'tok-coder': { principal: 'did:buckyos:agent:codeassistant', class: 'agent', owner: 'alice', app_id: 'codeassistant.test.buckyos.io' },
     'tok-bob': { principal: 'bob', auth_method: 'password' },
     'tok-lim': { principal: 'acme-c1', restricted: true, auth_method: 'password' },

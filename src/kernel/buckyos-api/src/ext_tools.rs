@@ -2,6 +2,7 @@
 //! A package is a PIKG with one payload per platform, each a tree for `$BUCKYOS_ROOT/tools` and an `ext-manifest.json`
 //! at its root. It is never an App: no AppSpec, no service; a node's reconciler installs it from the Zone's desired state.
 
+use crate::pikg_trust::{decide_version, PikgInstallRecord, PikgVersionDecision, PikgVersionRuleOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -457,18 +458,64 @@ pub struct ExtToolsOnlineStatus {
     pub updated_at_ms: u64,
 }
 
+/// A version of a package the desired state names, or named before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtToolsVersionRef {
+    pub version: String,
+    pub pikg_digest: String,
+    #[serde(default)]
+    pub content_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_doc_object_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed: bool,
+}
+
+/// The administrator's choice for one package, under its manifest `id`: the one name a tools root has room for.
+/// `app_id` says whose package of that name it is (doc/pikg/types.md §3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtToolsDesired {
+    /// Empty: written before AppIds were recorded; it then matches any publisher's package of the id.
+    #[serde(default)]
+    pub app_id: String,
     pub version: String,
     /// `sha256:<hex>` of the `.pikg` file.
     pub pikg_digest: String,
-    /// The FileObject of the `.pikg`: the named object the Repo pins.
+    /// The FileObject of the `.pikg`: the named object the Repo pins. Empty for a package from the seed.
+    #[serde(default)]
     pub content_id: String,
+    /// What the package is, whatever the file around it (a signed and an unsigned file share it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_doc_object_id: String,
+    /// Each node takes it from the seed of its own release (`bin/ext-tools`), not from the Repo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed: bool,
     pub enabled: bool,
     /// The platforms the package has a payload for.
     pub platforms: Vec<String>,
+    /// The ids it requires: a node installs those first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     pub by: String,
     pub at_ms: u64,
+    /// The version this one replaced: the one version “back to the previous version” goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ExtToolsVersionRef>,
+    /// Rule 3 (doc/pikg/types.md): who approved it, at which security and risk level, from where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<PikgInstallRecord>,
+}
+
+impl ExtToolsDesired {
+    pub fn version_ref(&self) -> ExtToolsVersionRef {
+        ExtToolsVersionRef {
+            version: self.version.clone(),
+            pikg_digest: self.pikg_digest.clone(),
+            content_id: self.content_id.clone(),
+            app_doc_object_id: self.app_doc_object_id.clone(),
+            seed: self.seed,
+        }
+    }
 }
 
 /// One package in a node's target state: the scheduler multiplied the desired state with the node's platform.
@@ -476,7 +523,13 @@ pub struct ExtToolsDesired {
 pub struct NodeExtTools {
     pub version: String,
     pub pikg_digest: String,
+    #[serde(default)]
     pub content_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_doc_object_id: String,
+    /// Install it from this node's release seed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed: bool,
     pub enabled: bool,
     /// The payload for the node's own OS; `None`: the package does not support the platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -484,6 +537,17 @@ pub struct NodeExtTools {
     /// The payload for the node's containers; `None`: the node has none, or the package has no such payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_payload: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+}
+
+impl NodeExtTools {
+    /// Whether what a root holds (its `.pikg` digest and AppDoc object id) is this package: the same file, or the same
+    /// AppDoc in another file (signed, or zipped again), which changes nothing on disk.
+    pub fn is_same_package(&self, pikg_digest: Option<&str>, app_doc_object_id: Option<&str>) -> bool {
+        pikg_digest == Some(self.pikg_digest.as_str())
+            || (!self.app_doc_object_id.is_empty() && app_doc_object_id == Some(self.app_doc_object_id.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -561,12 +625,47 @@ pub fn ext_tools_current_platform() -> Option<&'static ExtToolsPlatform> {
     ext_tools_platform_of_device(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// A published version of a package, as much as resolving needs.
+/// A version of a package that can be enabled: published in the Repo, or carried by the release's seed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtToolsCatalogEntry {
     pub manifest: ExtToolsManifest,
     pub pikg_digest: String,
+    /// The FileObject the Repo pins; empty for the seed.
+    #[serde(default)]
     pub content_id: String,
+    /// Whose package it is (doc/pikg/types.md §3.4). Empty: published before AppIds were kept with it.
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_doc_object_id: String,
+    /// Not in the Repo: the seed this release ships, which every node has its own copy of.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed: bool,
+    /// Rule 3 as it was imported: security and risk level, signer, who imported it and from where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<PikgInstallRecord>,
+}
+
+impl ExtToolsCatalogEntry {
+    pub fn version_ref(&self) -> ExtToolsVersionRef {
+        ExtToolsVersionRef {
+            version: self.manifest.version.clone(),
+            pikg_digest: self.pikg_digest.clone(),
+            content_id: self.content_id.clone(),
+            app_doc_object_id: self.app_doc_object_id.clone(),
+            seed: self.seed,
+        }
+    }
+}
+
+/// An enabled package of one publisher that enabling another publisher's package of the same id takes the place of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtToolsReplacement {
+    pub id: String,
+    /// The AppId enabled now.
+    pub app_id: String,
+    /// The AppId that would take its place.
+    pub by_app_id: String,
 }
 
 /// What enabling, upgrading or disabling a package comes to.
@@ -578,6 +677,29 @@ pub struct ExtToolsPlan {
     pub disable: Vec<String>,
     /// Why it cannot be done; an empty list means it can.
     pub errors: Vec<String>,
+    /// By id, what each package of `enable` is against what the Zone has enabled (rule 4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub decisions: BTreeMap<String, PikgVersionDecision>,
+    /// Another publisher's package of the same id that this replaces: done only when asked to (`replace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<ExtToolsReplacement>,
+    /// Worth knowing, not in the way: a package that is not in the Repo comes from each node's own seed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Enabling one package: `ext_tools.plan` and `ext_tools.set_desired`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtToolsEnableRequest {
+    pub id: String,
+    /// A version that can be enabled; the newest without it.
+    pub version: Option<String>,
+    /// Whose package of that id; without it the one the Zone has, or the only publisher there is.
+    pub app_id: Option<String>,
+    /// Back to the version the enabled one replaced: the only way down (rule 4).
+    pub rollback: bool,
+    /// Take the place of another publisher's package of the same id.
+    pub replace: bool,
 }
 
 fn version_of(value: &str) -> Option<semver::Version> {
@@ -600,9 +722,17 @@ pub fn ext_tools_version_matches(version: &str, requirement: &str) -> bool {
     }
 }
 
-/// Newest first.
+/// Newest first; of one version, the Repo's before the seed's.
 pub fn ext_tools_sort_versions(entries: &mut [ExtToolsCatalogEntry]) {
-    entries.sort_by(|a, b| version_of(&b.manifest.version).cmp(&version_of(&a.manifest.version)));
+    entries.sort_by(|a, b| version_of(&b.manifest.version).cmp(&version_of(&a.manifest.version)).then(a.seed.cmp(&b.seed)));
+}
+
+/// `true`: `a` is newer than `b`.
+pub fn ext_tools_version_newer(a: &str, b: &str) -> bool {
+    match (version_of(a), version_of(b)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
 }
 
 /// A package's commands that are not its to provide.
@@ -610,10 +740,77 @@ pub fn ext_tools_reserved_provides(manifest: &ExtToolsManifest) -> Vec<String> {
     manifest.provides.iter().filter(|p| EXT_TOOLS_RESERVED_COMMANDS.contains(&p.command.as_str())).map(|p| p.command.clone()).collect()
 }
 
-fn pick_version<'a>(catalog: &'a [ExtToolsCatalogEntry], id: &str, accepts: impl Fn(&str) -> bool) -> Option<&'a ExtToolsCatalogEntry> {
-    let mut found: Vec<&ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.id == id && accepts(&e.manifest.version)).collect();
-    found.sort_by(|a, b| version_of(&b.manifest.version).cmp(&version_of(&a.manifest.version)));
+/// What is wrong between a manifest's `platforms` and the sub package keys of its PIKG: one `ext_tools_<os>_<arch>`
+/// per listed platform, and no other. `app.publish` and `ext_tools.import` both check with this.
+pub fn ext_tools_sub_pkg_errors<'a>(manifest: &ExtToolsManifest, keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut platforms = Vec::new();
+    for key in keys {
+        match ext_tools_platform_of_key(key) {
+            Some(platform) => platforms.push(platform.name),
+            None => errors.push(format!("`{key}` is not an extension package's sub package")),
+        }
+    }
+    for listed in &manifest.platforms {
+        if !platforms.contains(&listed.as_str()) {
+            errors.push(format!("the manifest lists platform `{listed}` with no sub package"));
+        }
+    }
+    for platform in &platforms {
+        if !manifest.platforms.iter().any(|listed| listed == platform) {
+            errors.push(format!("the manifest does not list platform `{platform}`"));
+        }
+    }
+    errors
+}
+
+fn same_app(a: &str, b: &str) -> bool {
+    a.is_empty() || b.is_empty() || a == b
+}
+
+/// Whose package of `id` is meant: the one asked for, the one the Zone has (enabled or not), or the only publisher.
+fn app_of(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>, id: &str, asked: Option<&str>) -> Result<String, String> {
+    if let Some(app_id) = asked {
+        return Ok(app_id.to_string());
+    }
+    if let Some(app_id) = desired.get(id).map(|d| d.app_id.as_str()).filter(|a| !a.is_empty()) {
+        return Ok(app_id.to_string());
+    }
+    let publishers: BTreeSet<&str> = catalog.iter().filter(|e| e.manifest.id == id && !e.app_id.is_empty()).map(|e| e.app_id.as_str()).collect();
+    if publishers.len() > 1 {
+        return Err(format!("{id} is published by more than one publisher ({}): say which one (app_id)", publishers.into_iter().collect::<Vec<_>>().join(", ")));
+    }
+    Ok(publishers.into_iter().next().unwrap_or_default().to_string())
+}
+
+fn pick_version<'a>(catalog: &'a [ExtToolsCatalogEntry], id: &str, app_id: &str, accepts: impl Fn(&ExtToolsCatalogEntry) -> bool) -> Option<&'a ExtToolsCatalogEntry> {
+    let mut found: Vec<&ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.id == id && same_app(&e.app_id, app_id) && accepts(e)).collect();
+    found.sort_by(|a, b| version_of(&b.manifest.version).cmp(&version_of(&a.manifest.version)).then(a.seed.cmp(&b.seed)));
     found.first().copied()
+}
+
+/// The version of `id` the release's seed carries, for telling why something is not in the Repo.
+fn seed_hint(catalog: &[ExtToolsCatalogEntry], id: &str) -> String {
+    match catalog.iter().find(|e| e.seed && e.manifest.id == id) {
+        Some(seed) => format!("; this BuckyOS came with {id} {}", seed.manifest.version),
+        None => String::new(),
+    }
+}
+
+/// Rule 4 for `entry` against what the Zone has enabled under the same id. Another publisher's package is no version of
+/// this one: that is a replacement, which the caller handles.
+fn decide(entry: &ExtToolsCatalogEntry, desired: Option<&ExtToolsDesired>, rollback: bool) -> Result<PikgVersionDecision, String> {
+    let Some(current) = desired.filter(|d| d.enabled && same_app(&d.app_id, &entry.app_id)) else {
+        return Ok(PikgVersionDecision::Install);
+    };
+    let (installed, offered) = if !current.app_doc_object_id.is_empty() && !entry.app_doc_object_id.is_empty() {
+        (current.app_doc_object_id.as_str(), entry.app_doc_object_id.as_str())
+    } else {
+        (current.pikg_digest.as_str(), entry.pikg_digest.as_str())
+    };
+    let back = rollback && current.previous.as_ref().is_some_and(|p| p.version == entry.manifest.version);
+    decide_version(Some((current.version.as_str(), installed)), &entry.manifest.version, offered, PikgVersionRuleOptions { allow_dev_overwrite: false, rollback_to_previous: back })
+        .map_err(|rejection| format!("{}: {rejection}", entry.manifest.id))
 }
 
 fn entry_conflicts(a: &ExtToolsManifest, b: &ExtToolsManifest) -> Option<String> {
@@ -624,9 +821,11 @@ fn entry_conflicts(a: &ExtToolsManifest, b: &ExtToolsManifest) -> Option<String>
     (!shared.is_empty()).then(|| format!("{} and {} both provide {}", a.id, b.id, shared.join(", ")))
 }
 
-/// Enabling `id` (at `version`, or the newest): its `requires` chain comes along, dependencies first. Whatever stays enabled
-/// must still be satisfied afterward. Pure, so the same answer goes to the confirmation page and the commit.
-pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>, id: &str, version: Option<&str>) -> ExtToolsPlan {
+/// Enabling a package (at a version, or the newest of its publisher): its `requires` chain comes along, dependencies
+/// first. Whatever stays enabled must still be satisfied afterward, nothing goes to a lower version but the explicit way
+/// back, and another publisher's package of the same id is only replaced when asked to. Pure, so the same answer goes to
+/// the confirmation page and the commit.
+pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>, request: &ExtToolsEnableRequest) -> ExtToolsPlan {
     fn visit<'a>(
         catalog: &'a [ExtToolsCatalogEntry],
         desired: &BTreeMap<String, ExtToolsDesired>,
@@ -647,9 +846,30 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
             if enabled.is_some_and(|d| ext_tools_version_matches(&d.version, &required.version)) {
                 continue;
             }
-            match pick_version(catalog, &required.id, |v| ext_tools_version_matches(v, &required.version)) {
-                Some(found) => visit(catalog, desired, found, visiting, plan),
-                None => plan.errors.push(format!("{} requires {} {}, which is not in the Repo", entry.manifest.id, required.id, required.version)),
+            let app_id = match app_of(catalog, desired, &required.id, None) {
+                Ok(app_id) => app_id,
+                Err(error) => {
+                    plan.errors.push(format!("{} requires {}: {error}", entry.manifest.id, required.id));
+                    continue;
+                }
+            };
+            match pick_version(catalog, &required.id, &app_id, |e| ext_tools_version_matches(&e.manifest.version, &required.version)) {
+                Some(found) => {
+                    match decide(found, desired.get(&required.id), false) {
+                        Ok(decision) => {
+                            plan.decisions.insert(required.id.clone(), decision);
+                        }
+                        Err(error) => plan.errors.push(format!("{} requires {} {}: {error}", entry.manifest.id, required.id, required.version)),
+                    }
+                    visit(catalog, desired, found, visiting, plan);
+                }
+                None => plan.errors.push(format!(
+                    "{} requires {} {}, which is not in the Repo{}",
+                    entry.manifest.id,
+                    required.id,
+                    required.version,
+                    seed_hint(catalog, &required.id)
+                )),
             }
         }
         visiting.pop();
@@ -657,22 +877,67 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
     }
 
     let mut plan = ExtToolsPlan::default();
-    let target = match version {
-        Some(version) => pick_version(catalog, id, |v| v == version),
-        None => pick_version(catalog, id, |_| true),
+    let id = request.id.as_str();
+    let app_id = match app_of(catalog, desired, id, request.app_id.as_deref()) {
+        Ok(app_id) => app_id,
+        Err(error) => {
+            plan.errors.push(error);
+            return plan;
+        }
+    };
+    let current = desired.get(id).filter(|d| d.enabled);
+    let target = if request.rollback {
+        let Some(previous) = current.and_then(|d| d.previous.as_ref()) else {
+            plan.errors.push(format!("{id} has no previous version to go back to"));
+            return plan;
+        };
+        if request.version.as_deref().is_some_and(|v| v != previous.version) {
+            plan.errors.push(format!("only the previous version of {id} ({}) can be gone back to", previous.version));
+            return plan;
+        }
+        pick_version(catalog, id, &app_id, |e| e.pikg_digest == previous.pikg_digest)
+            .or_else(|| pick_version(catalog, id, &app_id, |e| e.manifest.version == previous.version))
+    } else {
+        match request.version.as_deref() {
+            Some(version) => pick_version(catalog, id, &app_id, |e| e.manifest.version == version),
+            None => pick_version(catalog, id, &app_id, |_| true),
+        }
     };
     let Some(target) = target else {
+        let version = if request.rollback { current.and_then(|d| d.previous.as_ref()).map(|p| p.version.clone()) } else { request.version.clone() };
         plan.errors.push(match version {
-            Some(version) => format!("{id} {version} is not in the Repo"),
-            None => format!("{id} is not in the Repo"),
+            Some(version) => format!("{id} {version} is not in the Repo{}", seed_hint(catalog, id)),
+            None => format!("{id} is not in the Repo{}", seed_hint(catalog, id)),
         });
         return plan;
     };
+    if let Some(current) = current.filter(|d| !same_app(&d.app_id, &target.app_id)) {
+        let replacement = ExtToolsReplacement { id: id.to_string(), app_id: current.app_id.clone(), by_app_id: target.app_id.clone() };
+        if !request.replace {
+            plan.errors.push(format!(
+                "{id} of {} is enabled: enabling the one of {} replaces it, which has to be confirmed",
+                replacement.app_id, replacement.by_app_id
+            ));
+        }
+        plan.replaces.push(replacement);
+    }
+    match decide(target, current, request.rollback) {
+        Ok(decision) => {
+            plan.decisions.insert(id.to_string(), decision);
+        }
+        Err(error) => plan.errors.push(error),
+    }
     visit(catalog, desired, target, &mut Vec::new(), &mut plan);
     for entry in &plan.enable {
         let reserved = ext_tools_reserved_provides(&entry.manifest);
         if !reserved.is_empty() {
             plan.errors.push(format!("{} provides standard commands: {}", entry.manifest.id, reserved.join(", ")));
+        }
+        if entry.seed {
+            plan.notes.push(format!(
+                "{} {} is not in the Repo: it came with BuckyOS, and each node installs it from the seed of its own release",
+                entry.manifest.id, entry.manifest.version
+            ));
         }
     }
     for (i, a) in plan.enable.iter().enumerate() {
@@ -680,12 +945,14 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
             plan.errors.extend(entry_conflicts(&a.manifest, &b.manifest));
         }
     }
-    let manifest_of = |id: &str, version: &str| catalog.iter().find(|e| e.manifest.id == id && e.manifest.version == version).map(|e| &e.manifest);
+    let manifest_of = |id: &str, state: &ExtToolsDesired| {
+        catalog.iter().find(|e| e.manifest.id == id && e.manifest.version == state.version && same_app(&e.app_id, &state.app_id)).map(|e| &e.manifest)
+    };
     for (other, state) in desired.iter().filter(|(_, d)| d.enabled) {
         if plan.enable.iter().any(|e| &e.manifest.id == other) {
             continue;
         }
-        let Some(other_manifest) = manifest_of(other, &state.version) else { continue };
+        let Some(other_manifest) = manifest_of(other, state) else { continue };
         for entry in &plan.enable {
             plan.errors.extend(entry_conflicts(&entry.manifest, other_manifest));
             if let Some(required) = other_manifest.requires.iter().find(|r| r.id == entry.manifest.id) {
@@ -704,12 +971,41 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
 pub fn ext_tools_plan_disable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>, id: &str) -> ExtToolsPlan {
     let mut plan = ExtToolsPlan { disable: vec![id.to_string()], ..Default::default() };
     for (other, state) in desired.iter().filter(|(other, d)| d.enabled && other.as_str() != id) {
-        let manifest = catalog.iter().find(|e| &e.manifest.id == other && e.manifest.version == state.version);
-        if manifest.is_some_and(|e| e.manifest.requires.iter().any(|r| r.id == id)) {
+        let requires = if state.requires.is_empty() {
+            catalog
+                .iter()
+                .find(|e| &e.manifest.id == other && e.manifest.version == state.version && same_app(&e.app_id, &state.app_id))
+                .is_some_and(|e| e.manifest.requires.iter().any(|r| r.id == id))
+        } else {
+            state.requires.iter().any(|r| r == id)
+        };
+        if requires {
             plan.errors.push(format!("{other} requires {id}: disable it first"));
         }
     }
     plan
+}
+
+/// The ids of `requires` in the order a node installs them: what a package requires before it, by name otherwise. A
+/// cycle (which a plan refuses) ends up by name.
+pub fn ext_tools_install_order(requires: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    fn visit(id: &str, requires: &BTreeMap<String, Vec<String>>, seen: &mut BTreeSet<String>, order: &mut Vec<String>) {
+        if !seen.insert(id.to_string()) {
+            return;
+        }
+        for required in requires.get(id).into_iter().flatten() {
+            if requires.contains_key(required) {
+                visit(required, requires, seen, order);
+            }
+        }
+        order.push(id.to_string());
+    }
+    let mut seen = BTreeSet::new();
+    let mut order = Vec::new();
+    for id in requires.keys() {
+        visit(id, requires, &mut seen, &mut order);
+    }
+    order
 }
 
 /// A node's target state from the Zone's desired state: `native`, `arch` and whether it runs containers come from the device.
@@ -726,9 +1022,12 @@ pub fn ext_tools_for_node(desired: &BTreeMap<String, ExtToolsDesired>, os: &str,
                     version: d.version.clone(),
                     pikg_digest: d.pikg_digest.clone(),
                     content_id: d.content_id.clone(),
+                    app_doc_object_id: d.app_doc_object_id.clone(),
+                    seed: d.seed,
                     enabled: d.enabled,
                     payload: offered(native),
                     container_payload: offered(container),
+                    requires: d.requires.clone(),
                 },
             )
         })
@@ -774,27 +1073,37 @@ mod tests {
             },
             pikg_digest: format!("sha256:{id}-{version}"),
             content_id: format!("file:{id}-{version}"),
+            app_id: format!("{id}.buckyos.bns.did"),
+            app_doc_object_id: format!("appdoc:{id}-{version}"),
+            seed: false,
+            record: None,
+        }
+    }
+
+    fn desired_of(e: &ExtToolsCatalogEntry) -> ExtToolsDesired {
+        ExtToolsDesired {
+            app_id: e.app_id.clone(),
+            version: e.manifest.version.clone(),
+            pikg_digest: e.pikg_digest.clone(),
+            content_id: e.content_id.clone(),
+            app_doc_object_id: e.app_doc_object_id.clone(),
+            seed: e.seed,
+            enabled: true,
+            platforms: e.manifest.platforms.clone(),
+            requires: e.manifest.requires.iter().map(|r| r.id.clone()).collect(),
+            by: "root".to_string(),
+            at_ms: 1,
+            previous: None,
+            record: None,
         }
     }
 
     fn enabled(entries: &[&ExtToolsCatalogEntry]) -> BTreeMap<String, ExtToolsDesired> {
-        entries
-            .iter()
-            .map(|e| {
-                (
-                    e.manifest.id.clone(),
-                    ExtToolsDesired {
-                        version: e.manifest.version.clone(),
-                        pikg_digest: e.pikg_digest.clone(),
-                        content_id: e.content_id.clone(),
-                        enabled: true,
-                        platforms: e.manifest.platforms.clone(),
-                        by: "root".to_string(),
-                        at_ms: 1,
-                    },
-                )
-            })
-            .collect()
+        entries.iter().map(|e| (e.manifest.id.clone(), desired_of(e))).collect()
+    }
+
+    fn enable(id: &str, version: Option<&str>) -> ExtToolsEnableRequest {
+        ExtToolsEnableRequest { id: id.to_string(), version: version.map(str::to_string), ..Default::default() }
     }
 
     #[test]
@@ -804,51 +1113,155 @@ mod tests {
         let media = entry("ext-media", "1.0.0", &["ffmpeg"], &[("ext-core", ">=1.0")]);
         let studio = entry("ext-studio", "2.0.0", &["blender"], &[("ext-media", "*")]);
         let catalog = vec![old_core.clone(), core.clone(), media.clone(), studio.clone()];
-        let plan = ext_tools_plan_enable(&catalog, &BTreeMap::new(), "ext-studio", None);
+        let plan = ext_tools_plan_enable(&catalog, &BTreeMap::new(), &enable("ext-studio", None));
         assert!(plan.errors.is_empty(), "{:?}", plan.errors);
         let order: Vec<(&str, &str)> = plan.enable.iter().map(|e| (e.manifest.id.as_str(), e.manifest.version.as_str())).collect();
         assert_eq!(order, vec![("ext-core", "1.2.0"), ("ext-media", "1.0.0"), ("ext-studio", "2.0.0")]);
 
-        let already = ext_tools_plan_enable(&catalog, &enabled(&[&core]), "ext-media", None);
+        let already = ext_tools_plan_enable(&catalog, &enabled(&[&core]), &enable("ext-media", None));
         assert_eq!(already.enable.len(), 1, "what is enabled and satisfies stays out of the plan");
 
-        let too_old = ext_tools_plan_enable(&catalog, &enabled(&[&old_core]), "ext-media", None);
+        let too_old = ext_tools_plan_enable(&catalog, &enabled(&[&old_core]), &enable("ext-media", None));
         assert_eq!(too_old.enable[0].manifest.version, "1.2.0", "an enabled version that does not satisfy moves up");
 
-        let missing = ext_tools_plan_enable(&[media.clone()], &BTreeMap::new(), "ext-media", None);
+        let missing = ext_tools_plan_enable(&[media.clone()], &BTreeMap::new(), &enable("ext-media", None));
         assert_eq!(missing.errors, vec!["ext-media requires ext-core >=1.0, which is not in the Repo".to_string()]);
-        assert_eq!(ext_tools_plan_enable(&catalog, &BTreeMap::new(), "ext-none", None).errors, vec!["ext-none is not in the Repo".to_string()]);
-        assert_eq!(ext_tools_plan_enable(&catalog, &BTreeMap::new(), "ext-core", Some("3.0.0")).errors, vec!["ext-core 3.0.0 is not in the Repo".to_string()]);
+        assert_eq!(ext_tools_plan_enable(&catalog, &BTreeMap::new(), &enable("ext-none", None)).errors, vec!["ext-none is not in the Repo".to_string()]);
+        assert_eq!(ext_tools_plan_enable(&catalog, &BTreeMap::new(), &enable("ext-core", Some("3.0.0"))).errors, vec!["ext-core 3.0.0 is not in the Repo".to_string()]);
     }
 
     #[test]
     fn plans_refuse_cycles_conflicts_shadowing_and_broken_dependents() {
         let a = entry("ext-a", "1.0.0", &["a"], &[("ext-b", "*")]);
         let b = entry("ext-b", "1.0.0", &["b"], &[("ext-a", "*")]);
-        assert!(ext_tools_plan_enable(&[a, b], &BTreeMap::new(), "ext-a", None).errors.iter().any(|e| e.contains("cycle")));
+        assert!(ext_tools_plan_enable(&[a, b], &BTreeMap::new(), &enable("ext-a", None)).errors.iter().any(|e| e.contains("cycle")));
 
         let core = entry("ext-core", "1.0.0", &["python3", "ffmpeg"], &[]);
         let media = entry("ext-media", "1.0.0", &["ffmpeg"], &[]);
-        let errors = ext_tools_plan_enable(&[core.clone(), media.clone()], &enabled(&[&core]), "ext-media", None).errors;
+        let errors = ext_tools_plan_enable(&[core.clone(), media.clone()], &enabled(&[&core]), &enable("ext-media", None)).errors;
         assert_eq!(errors, vec!["ext-media and ext-core both provide ffmpeg".to_string()]);
 
         let mut declared = entry("ext-other", "1.0.0", &["other"], &[]);
         declared.manifest.conflicts = vec!["ext-core".to_string()];
-        let errors = ext_tools_plan_enable(&[core.clone(), declared], &enabled(&[&core]), "ext-other", None).errors;
+        let errors = ext_tools_plan_enable(&[core.clone(), declared], &enabled(&[&core]), &enable("ext-other", None)).errors;
         assert_eq!(errors, vec!["ext-other and ext-core declare a conflict".to_string()]);
 
         let shadow = entry("ext-shadow", "1.0.0", &["xagent", "buckyos"], &[]);
-        assert_eq!(ext_tools_plan_enable(&[shadow], &BTreeMap::new(), "ext-shadow", None).errors, vec!["ext-shadow provides standard commands: xagent, buckyos".to_string()]);
+        assert_eq!(ext_tools_plan_enable(&[shadow], &BTreeMap::new(), &enable("ext-shadow", None)).errors, vec!["ext-shadow provides standard commands: xagent, buckyos".to_string()]);
 
         let dependent = entry("ext-dep", "1.0.0", &["dep"], &[("ext-core", "^1.0")]);
         let next_core = entry("ext-core", "2.0.0", &["python3", "ffmpeg"], &[]);
         let catalog = vec![core.clone(), next_core, dependent.clone()];
-        let errors = ext_tools_plan_enable(&catalog, &enabled(&[&core, &dependent]), "ext-core", Some("2.0.0")).errors;
+        let errors = ext_tools_plan_enable(&catalog, &enabled(&[&core, &dependent]), &enable("ext-core", Some("2.0.0"))).errors;
         assert_eq!(errors, vec!["ext-dep needs ext-core ^1.0, not 2.0.0".to_string()]);
 
         let refused = ext_tools_plan_disable(&catalog, &enabled(&[&core, &dependent]), "ext-core");
         assert_eq!(refused.errors, vec!["ext-dep requires ext-core: disable it first".to_string()]);
         assert!(ext_tools_plan_disable(&catalog, &enabled(&[&core, &dependent]), "ext-dep").errors.is_empty());
+    }
+
+    #[test]
+    fn the_sub_packages_of_a_pikg_are_its_manifest_platforms() {
+        let mut manifest = manifest();
+        manifest.platforms = vec!["linux-x86_64".to_string(), "darwin-arm64".to_string()];
+        assert!(ext_tools_sub_pkg_errors(&manifest, ["ext_tools_linux_x86_64", "ext_tools_darwin_arm64"]).is_empty());
+        assert_eq!(ext_tools_sub_pkg_errors(&manifest, ["ext_tools_linux_x86_64"]), vec!["the manifest lists platform `darwin-arm64` with no sub package".to_string()]);
+        assert_eq!(
+            ext_tools_sub_pkg_errors(&manifest, ["ext_tools_linux_x86_64", "ext_tools_darwin_arm64", "ext_tools_windows_x86_64", "agent"]),
+            vec!["`agent` is not an extension package's sub package".to_string(), "the manifest does not list platform `windows-x86_64`".to_string()]
+        );
+    }
+
+    #[test]
+    fn versions_are_chosen_within_one_publisher_and_go_down_only_back() {
+        let ours = |version: &str| entry("ext-x", version, &["x"], &[]);
+        let theirs = |version: &str| {
+            let mut other = entry("ext-x", version, &["x"], &[]);
+            other.app_id = "ext-x.someone.bns.did".to_string();
+            other.pikg_digest = format!("sha256:other-{version}");
+            other.app_doc_object_id = format!("appdoc:other-{version}");
+            other
+        };
+        let catalog = vec![ours("1.0.0"), ours("2.0.0"), theirs("3.0.0")];
+        let ambiguous = ext_tools_plan_enable(&catalog, &BTreeMap::new(), &enable("ext-x", None));
+        assert!(ambiguous.errors[0].contains("more than one publisher"), "{:?}", ambiguous.errors);
+
+        let one = enabled(&[&ours("1.0.0")]);
+        let upgrade = ext_tools_plan_enable(&catalog, &one, &enable("ext-x", None));
+        assert!(upgrade.errors.is_empty(), "{:?}", upgrade.errors);
+        assert_eq!(upgrade.enable[0].manifest.version, "2.0.0", "the newest of the enabled publisher, not of anyone");
+        assert_eq!(upgrade.decisions["ext-x"], PikgVersionDecision::Upgrade);
+        assert_eq!(ext_tools_plan_enable(&catalog, &one, &enable("ext-x", Some("1.0.0"))).decisions["ext-x"], PikgVersionDecision::Satisfied);
+
+        let mut other_publisher = ExtToolsEnableRequest { app_id: Some("ext-x.someone.bns.did".to_string()), ..enable("ext-x", None) };
+        let refused = ext_tools_plan_enable(&catalog, &one, &other_publisher);
+        assert_eq!(refused.errors.len(), 1, "{:?}", refused.errors);
+        assert!(refused.errors[0].contains("replaces it"));
+        other_publisher.replace = true;
+        let replaced = ext_tools_plan_enable(&catalog, &one, &other_publisher);
+        assert!(replaced.errors.is_empty(), "{:?}", replaced.errors);
+        assert_eq!(replaced.replaces, vec![ExtToolsReplacement { id: "ext-x".to_string(), app_id: "ext-x.buckyos.bns.did".to_string(), by_app_id: "ext-x.someone.bns.did".to_string() }]);
+        assert_eq!(replaced.decisions["ext-x"], PikgVersionDecision::Install);
+
+        let mut two = enabled(&[&ours("2.0.0")]);
+        two.get_mut("ext-x").unwrap().previous = Some(ours("1.0.0").version_ref());
+        let down = ext_tools_plan_enable(&catalog, &two, &enable("ext-x", Some("1.0.0")));
+        assert!(down.errors[0].contains("lower than the installed"), "{:?}", down.errors);
+        let back = ext_tools_plan_enable(&catalog, &two, &ExtToolsEnableRequest { rollback: true, ..enable("ext-x", None) });
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert_eq!(back.enable[0].manifest.version, "1.0.0");
+        assert_eq!(back.decisions["ext-x"], PikgVersionDecision::RollbackToPrevious);
+        assert!(ext_tools_plan_enable(&catalog, &one, &ExtToolsEnableRequest { rollback: true, ..enable("ext-x", None) }).errors[0].contains("no previous version"));
+
+        let mut rebuilt = ours("2.0.0");
+        rebuilt.app_doc_object_id = "appdoc:rebuilt".to_string();
+        rebuilt.pikg_digest = "sha256:rebuilt".to_string();
+        let same_version = ext_tools_plan_enable(&[rebuilt.clone()], &enabled(&[&ours("2.0.0")]), &enable("ext-x", None));
+        assert!(same_version.errors[0].contains("different content"), "{:?}", same_version.errors);
+        let mut resigned = ours("2.0.0");
+        resigned.pikg_digest = "sha256:signed".to_string();
+        assert_eq!(
+            ext_tools_plan_enable(&[resigned], &enabled(&[&ours("2.0.0")]), &enable("ext-x", None)).decisions["ext-x"],
+            PikgVersionDecision::Satisfied,
+            "another file around the same AppDoc is the same package"
+        );
+    }
+
+    #[test]
+    fn a_package_only_the_seed_has_says_so() {
+        let mut fonts = entry("ext-fonts", "1.0.0", &[], &[]);
+        fonts.seed = true;
+        fonts.content_id = String::new();
+        let plan = ext_tools_plan_enable(std::slice::from_ref(&fonts), &BTreeMap::new(), &enable("ext-fonts", None));
+        assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+        assert!(plan.enable[0].seed);
+        assert_eq!(plan.notes, vec!["ext-fonts 1.0.0 is not in the Repo: it came with BuckyOS, and each node installs it from the seed of its own release".to_string()]);
+        let missing = ext_tools_plan_enable(std::slice::from_ref(&fonts), &BTreeMap::new(), &enable("ext-fonts", Some("2.0.0")));
+        assert_eq!(missing.errors, vec!["ext-fonts 2.0.0 is not in the Repo; this BuckyOS came with ext-fonts 1.0.0".to_string()]);
+        let repo = entry("ext-fonts", "1.0.0", &[], &[]);
+        assert!(!ext_tools_plan_enable(&[fonts, repo], &BTreeMap::new(), &enable("ext-fonts", None)).enable[0].seed, "the Repo's copy of a version first");
+    }
+
+    #[test]
+    fn a_node_installs_what_a_package_requires_first() {
+        let requires = BTreeMap::from([
+            ("a-tool".to_string(), vec!["z-core".to_string()]),
+            ("m-media".to_string(), vec!["z-core".to_string(), "gone".to_string()]),
+            ("z-core".to_string(), vec![]),
+            ("b-loop".to_string(), vec!["c-loop".to_string()]),
+            ("c-loop".to_string(), vec!["b-loop".to_string()]),
+        ]);
+        assert_eq!(ext_tools_install_order(&requires), vec!["z-core", "a-tool", "c-loop", "b-loop", "m-media"]);
+    }
+
+    #[test]
+    fn a_desired_record_from_before_app_ids_still_reads() {
+        let old = serde_json::json!({"version": "1.0.0", "pikg_digest": "sha256:a", "content_id": "file:a", "enabled": true, "platforms": ["linux-x86_64"], "by": "root", "at_ms": 1});
+        let desired: ExtToolsDesired = serde_json::from_value(old).unwrap();
+        assert!(desired.app_id.is_empty() && desired.previous.is_none() && desired.record.is_none());
+        let node = &ext_tools_for_node(&BTreeMap::from([("ext-core".to_string(), desired)]), "linux", "amd64", false)["ext-core"];
+        assert!(node.is_same_package(Some("sha256:a"), None));
+        assert!(!node.is_same_package(Some("sha256:b"), Some("")), "no AppDoc id to go by");
     }
 
     #[test]

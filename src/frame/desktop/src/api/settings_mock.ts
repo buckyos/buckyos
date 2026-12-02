@@ -327,6 +327,8 @@ function handle(method: string, params: Record<string, unknown>): unknown {
     case 'ext_tools.set_desired':
       extToolsDesired[String(params.id)] = { version: extToolsCatalog[String(params.id)]?.manifest.version ?? '', enabled: params.enabled === true }
       return { ok: true, plan: extToolsPlan(String(params.id), params.enabled === true) }
+    case 'ext_tools.skills':
+      return { commands: { ffmpeg: [{ agent_id: 'jarvis', skill: 'aigc_video' }], chromium: [{ agent_id: 'jarvis', skill: 'browser' }] }, agents: [{ agent_id: 'jarvis', owner: 'devtest', ok: true }] }
     case 'ext_tools.download':
       return extToolsDownload(String(params.id), String(params.item), typeof params.node === 'string' ? params.node : undefined)
     case 'zone.devices.list':
@@ -491,7 +493,15 @@ function extToolsStatus(): ExtToolsStatusResponse {
   return {
     nodes: [{ id: 'ood1', platform: 'linux-x86_64', containers: true }],
     packages: [
-      { id: 'ext-core', latest: extToolsCatalog['ext-core'], versions: ['1.3.0'], desired: null, nodes: { ood1: coreOnNode('ood1') }, skills: { ffmpeg: ['aigc_video'], chromium: ['browser'] } },
+      {
+        id: 'ext-core',
+        app_id: 'ext-core.buckyos.bns.did',
+        latest: extToolsCatalog['ext-core'],
+        versions: ['1.3.0'],
+        desired: null,
+        nodes: { ood1: coreOnNode('ood1') },
+        seed: { version: '1.3.0', pikg_digest: 'sha256:seed', newer: false },
+      },
       {
         id: 'ext-media',
         latest: extToolsCatalog['ext-media'],

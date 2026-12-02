@@ -706,6 +706,15 @@ pub struct InstallPlanStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     pub inspected_at: u64,
+    /// An upgrade: the version being replaced, and the permissions the new version declares that the installed
+    /// one did not (M2) — listed for confirmation; required ones must be in `install_params.permissions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_from: Option<AppDocumentRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_permissions: Vec<PermissionItem>,
+    /// An upgrade of a running app service or Agent runtime: the service stops while the new version starts (I11).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupts_service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1087,6 +1096,12 @@ pub struct InstallTaskResult {
     pub instance_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<u64>,
+    /// A completed install task means only this: the scheduler published the NodeConfig of `deployment`. Whether the
+    /// nodes deployed it and it runs healthy is `apps.status` → `deployment` (I6).
+    #[serde(default)]
+    pub config_published: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<crate::DeploymentIdentity>,
 }
 
 /// 可恢复安装事务的持久状态（进 Task.progress envelope；P0.3）。
@@ -1255,6 +1270,56 @@ pub struct InstallRecord {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<InstallError>,
+    /// The staged PIKG FileObject this version was installed from; kept bound under
+    /// [`installed_pikg_bucket_key`] in control-panel's `packages` bucket so “back to the previous version” can
+    /// stage it again (I9). Written by the front door when the installation is activated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pikg_obj_id: Option<ObjId>,
+    /// Rule 3 (doc/pikg/types.md): who approved what, at which levels, from where. Written by the front door
+    /// when the installation is activated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pikg: Option<crate::pikg_trust::PikgInstallRecord>,
+    /// The version the last upgrade replaced (I9): the scheduler moves it here from the record it overwrites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<InstallRecordPrevious>,
+}
+
+/// What `apps.rollback` goes back to: the replaced version's AppDoc, the PIKG it was installed from and the
+/// parameters it ran with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallRecordPrevious {
+    pub app: AppDocumentRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pikg_obj_id: Option<ObjId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pikg_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_meta_ids: Vec<ObjId>,
+    pub install_params: InstallParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<crate::DeploymentIdentity>,
+}
+
+impl InstallRecordPrevious {
+    /// The entry an upgrade keeps of the record it is about to overwrite.
+    pub fn of(record: &InstallRecord) -> Self {
+        Self {
+            app: record.app.clone(),
+            pikg_obj_id: record.pikg_obj_id.clone(),
+            pikg_digest: record.pikg_digest.clone(),
+            package_meta_ids: record.package_meta_ids.clone(),
+            install_params: record.install_params.clone(),
+            deployment: record.target_deployment.clone(),
+        }
+    }
+}
+
+/// Key of an installed version's PIKG in control-panel's `packages` bucket (kept while it is the current or the
+/// previous version of the App).
+pub fn installed_pikg_bucket_key(owner_user_id: &str, app_id: &AppId, pikg_digest: &str) -> String {
+    let digest = pikg_digest.trim_start_matches("sha256:");
+    format!("installed_pikg/{owner_user_id}/{app_id}/{digest}.pikg")
 }
 
 /// install_record 的 system-config key（app 与 agent 分树）。
@@ -1325,6 +1390,31 @@ pub struct AppInstallStatusSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available_actions: Vec<InstallUserAction>,
     pub updated_at: u64,
+    /// `app.install` or `app.update`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task_type: String,
+    /// The task this one retries (I5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<TaskId>,
+    /// How far the change reached: none before Prepare, `DesiredStateCommitted` once the scheduler committed it
+    /// (no cancel from here on), `NodeConfigPublished` once deployed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_point: Option<crate::InstallPlanCommitPoint>,
+    /// The persisted plan (with its AppDoc snapshot) and inspection, so a reopened dialog can show what is being
+    /// approved or what was approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<InstallPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_status: Option<InstallPlanStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<InstallApproval>,
+    /// The levels the front door assessed at submit (rule 6) and the version decision (rule 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::pikg_trust::PikgTrust>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_decision: Option<crate::pikg_trust::PikgVersionDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<InstallTaskResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1375,6 +1465,14 @@ pub struct AppInstallationStatusSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available_actions: Vec<String>,
     pub observed_at: u64,
+    /// Configuration published / deployed / healthy of `desired_deployment` (I6, `app_lifecycle.rs`).
+    pub deployment: crate::AppDeploymentStatus,
+    /// The installed AppDoc's DID document as last re-checked (M5).
+    pub doc_state: crate::AppDocState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<crate::AppPreviousVersion>,
+    /// An upgrade now stops the running instance before the new version starts (I11).
+    pub upgrade_interrupts_service: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,6 +1520,9 @@ pub struct AppUpdateAvailability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_compatible: Option<bool>,
     pub checked_at: u64,
+    /// The installed App's DID document as this check resolved it (M5); `revoked` only informs, nothing stops.
+    #[serde(default)]
+    pub doc_state: crate::AppDocState,
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,6 +1585,12 @@ pub struct PikgStagingMetadata {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leases: Vec<String>,
+    /// The named-store FileObject of the staged PIKG; other landing sides read the bytes through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_obj_id: Option<ObjId>,
+    /// Where the package came from (I12), carried to inspect and into the install record.
+    #[serde(default)]
+    pub source: crate::pikg_trust::PikgSourceRecord,
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,6 +1609,7 @@ pub fn build_install_status_snapshot(
     state: &InstallTransactionState,
     progress: Option<TaskDataProgress>,
     updated_at: u64,
+    task: InstallStatusTaskFacts<'_>,
 ) -> AppInstallStatusSnapshot {
     let plan = state.plan.as_ref();
     let waiting_for_approval = task_phase == TaskPhase::Waiting
@@ -1523,24 +1631,38 @@ pub fn build_install_status_snapshot(
         warnings.extend(resolution.warnings.iter().cloned());
     }
 
+    let commit_point = if state.is_stage_completed(InstallStage::Deploy) {
+        Some(crate::InstallPlanCommitPoint::NodeConfigPublished)
+    } else if state.prepared.is_some() || state.is_stage_completed(InstallStage::Prepare) {
+        Some(crate::InstallPlanCommitPoint::DesiredStateCommitted)
+    } else {
+        None
+    };
+    let stopped = matches!(task_outcome, Some(TaskOutcome::Failed))
+        || (task_phase == TaskPhase::Waiting && !waiting_for_approval);
     let mut available_actions = Vec::new();
     if approval_request.is_some() {
         available_actions.push(InstallUserAction::Confirm);
     }
     if let Some(error) = state.last_error.as_ref() {
-        if error.retryable {
+        if error.retryable && stopped {
             available_actions.push(InstallUserAction::Retry);
         }
         if let Some(action) = error.action {
-            if action != InstallUserAction::None && !available_actions.contains(&action) {
+            let reaches_back = matches!(
+                action,
+                InstallUserAction::ChangeTarget | InstallUserAction::Confirm
+            );
+            if action != InstallUserAction::None
+                && action != InstallUserAction::Retry
+                && !(reaches_back && commit_point.is_some())
+                && !available_actions.contains(&action)
+            {
                 available_actions.push(action);
             }
         }
     }
-    if !task_phase.is_terminal()
-        && state.prepared.is_none()
-        && !state.is_stage_completed(InstallStage::Prepare)
-    {
+    if !task_phase.is_terminal() && commit_point.is_none() {
         available_actions.push(InstallUserAction::Cancel);
     }
 
@@ -1578,7 +1700,249 @@ pub fn build_install_status_snapshot(
         error: state.last_error.clone(),
         available_actions,
         updated_at,
+        task_type: task.task_type.to_string(),
+        retry_of: task.retry_of.map(str::to_string),
+        commit_point,
+        plan: state.plan.clone(),
+        plan_status: state.plan_status.clone(),
+        approval: state.approval.clone(),
+        trust: task
+            .options
+            .and_then(|options| options.get(INSTALL_OPTION_TRUST))
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        version_decision: task
+            .options
+            .and_then(|options| options.get(INSTALL_OPTION_VERSION_DECISION))
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        result: state.result.clone(),
     }
+}
+
+/// Facts of the task (not of the transaction) a status snapshot shows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstallStatusTaskFacts<'a> {
+    pub task_type: &'a str,
+    pub retry_of: Option<&'a str>,
+    pub options: Option<&'a Value>,
+}
+
+/// Request options only the front door writes (clients cannot set them): the assessed levels, the version
+/// decision of rule 4 and where the package came from. They become the install record of rule 3.
+pub const INSTALL_OPTION_TRUST: &str = "pikg_trust";
+pub const INSTALL_OPTION_VERSION_DECISION: &str = "version_decision";
+pub const INSTALL_OPTION_SOURCE: &str = "pikg_source";
+pub const INSTALL_SERVER_OPTIONS: [&str; 3] = [
+    INSTALL_OPTION_TRUST,
+    INSTALL_OPTION_VERSION_DECISION,
+    INSTALL_OPTION_SOURCE,
+];
+
+// ---------------------------------------------------------------------------
+// apps.inspect additions (doc/pikg/types.md, rules 1 and 6)
+// ---------------------------------------------------------------------------
+
+/// Where a package lands (the lower table of the type registry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PikgLandingKind {
+    App,
+    AgentTemplate,
+    Aiws,
+    ExtTools,
+    AgentSkills,
+}
+
+impl PikgLandingKind {
+    pub fn of(app_type: crate::AppType) -> Option<Self> {
+        match app_type {
+            crate::AppType::Web | crate::AppType::AppService => Some(Self::App),
+            crate::AppType::Agent => Some(Self::AgentTemplate),
+            crate::AppType::Aiws => Some(Self::Aiws),
+            crate::AppType::ExtTools => Some(Self::ExtTools),
+            crate::AppType::AgentSkills => Some(Self::AgentSkills),
+            crate::AppType::Service => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgInstalledVersion {
+    pub version: String,
+    pub app_doc_object_id: String,
+}
+
+/// What the landing side holds for this AppId and what rule 4 says about the offered version. For kinds whose
+/// installed state lives elsewhere (skills per Agent, the aiws library, ext_tools in the Repo) `installed` is null
+/// and the landing side decides at its own plan step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgLanding {
+    pub kind: PikgLandingKind,
+    pub installed: Option<PikgInstalledVersion>,
+    pub version_decision: Option<crate::pikg_trust::PikgVersionDecision>,
+    pub version_rejection: Option<crate::pikg_trust::PikgVersionRejection>,
+}
+
+/// `start_param` / `container_param` of the AppDoc, which become the container's launch arguments verbatim (I10).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgHighRiskParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_param: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_param: Option<String>,
+}
+
+impl PikgHighRiskParams {
+    pub fn of(app_doc: &AppDoc) -> Self {
+        Self {
+            container_param: app_doc.service_config_tips.container_param.clone(),
+            start_param: app_doc.service_config_tips.start_param.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.container_param.is_none() && self.start_param.is_none()
+    }
+}
+
+/// A standard built on a type (garden on `web`, paper on `aiws` templates) and what its minimal detector found
+/// missing (N7). Detectors report; they do not block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgStandardCheck {
+    pub standard: String,
+    pub declared: bool,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    /// What inside the package the check is about when it has several (the template id for `paper`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// The package size against the limit of its landing kind (§3.10), checked at inspect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgSizeCheck {
+    pub bytes: u64,
+    pub limit_bytes: u64,
+    pub exceeded: bool,
+}
+
+pub const PIKG_BLOCKER_ADMIN_REQUIRED: &str = "admin_required";
+pub const PIKG_BLOCKER_SIZE_EXCEEDED: &str = "size_exceeded";
+pub const PIKG_BLOCKER_VERSION_REJECTED: &str = "version_rejected";
+pub const PIKG_BLOCKER_PACKAGE_CHECK_FAILED: &str = "package_check_failed";
+
+/// M8: the landing side's own checks of a package's payload (an Agent template: the Loader's start-up checks of
+/// `agent.toml`, session classes and behaviors). `skipped` (e.g. `opendan_unavailable`) is not a failure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgPackageCheck {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    /// `[{file, message}]`, package-relative files.
+    #[serde(default)]
+    pub problems: Vec<Value>,
+}
+
+/// Added to `apps.inspect` next to the `InstallInspection` fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgInspectSummary {
+    pub trust: crate::pikg_trust::PikgTrust,
+    pub landing: PikgLanding,
+    pub high_risk_params: PikgHighRiskParams,
+    pub standards: Vec<PikgStandardCheck>,
+    pub caller_is_admin: bool,
+    pub size: PikgSizeCheck,
+    /// `admin_required`, `size_exceeded`, `version_rejected`, `package_check_failed`: why it cannot be installed
+    /// as it is.
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    /// Agent templates only (M8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_check: Option<PikgPackageCheck>,
+    /// What the confirmation page of the kind lists: `aiws` → `{ controls: [{ident, name, kind, title, version}],
+    /// workspace_templates: [{id, title, category}] }`, `ext_tools` → its `ext-manifest.json`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<Value>,
+}
+
+/// Size limits of each landing kind (doc/pikg/types.md §size). App and ext_tools packages are bounded by the
+/// staging quota of one principal.
+pub fn pikg_size_limit(kind: PikgLandingKind, staging_principal_quota: u64) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    match kind {
+        PikgLandingKind::App | PikgLandingKind::AgentTemplate | PikgLandingKind::ExtTools => {
+            staging_principal_quota
+        }
+        PikgLandingKind::Aiws => 256 * MIB,
+        PikgLandingKind::AgentSkills => 64 * MIB,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L1: what an installation leaves in this Zone's Repo
+// ---------------------------------------------------------------------------
+
+/// The subject of an action this Zone records: its actor (a user id or DID), the same form the Repo uses.
+pub fn repo_actor_obj_id(actor: &str) -> ObjId {
+    ndn_lib::build_obj_id("actor", actor)
+}
+
+/// Writes one action (`download`, `installed`, `shared`) about a package's content into the Repo and returns its
+/// id. `target` is the content identity: the AppDoc object id. `base_on` chains it to the action it followed.
+pub async fn record_repo_action(
+    repo: &crate::RepoClient,
+    actor: &str,
+    action: &str,
+    target: &ObjId,
+    base_on: Option<ObjId>,
+    details: Value,
+) -> std::result::Result<String, kRPC::RPCErrors> {
+    let now = buckyos_kit::buckyos_get_unix_timestamp();
+    repo.add_proof(crate::RepoProof::action(ndn_lib::ActionObject {
+        subject: repo_actor_obj_id(actor),
+        action: action.to_string(),
+        target: target.clone(),
+        base_on,
+        details: Some(details),
+        iat: now,
+        exp: now + 100 * 365 * 24 * 3600,
+    }))
+    .await
+}
+
+/// L1 for every landing side: after a package landed, record the `installed` action. Call it once the content is
+/// in effect (App: after Activate; agent template: after registration; aiws: after `ext.install`; skills: after
+/// `skills.install`; ext_tools: after import). `base_on` is the download action when the landing side recorded
+/// one (`record_repo_action(.., "download", ..)` once the content entered the named store). The returned id is the
+/// record's `proof_id`.
+pub async fn record_install_action(
+    repo: &crate::RepoClient,
+    installer: &str,
+    record: &crate::pikg_trust::PikgInstallRecord,
+    landing: PikgLandingKind,
+    base_on: Option<ObjId>,
+) -> std::result::Result<String, kRPC::RPCErrors> {
+    let target = ObjId::new(&record.app_doc_object_id)
+        .map_err(|error| kRPC::RPCErrors::ReasonError(format!("invalid AppDoc object id: {error}")))?;
+    record_repo_action(
+        repo,
+        installer,
+        ndn_lib::ACTION_TYPE_INSTALLED,
+        &target,
+        base_on,
+        json!({
+            "app_id": record.app_id,
+            "version": record.version,
+            "pikg_digest": record.pikg_digest,
+            "landing": landing,
+            "security_level": record.security_level,
+            "risk_level": record.risk_level,
+            "signer_did": record.signer_did,
+            "approved_by": record.approved_by,
+            "source": record.source,
+            "dev_overwrite": record.dev_overwrite,
+        }),
+    )
+    .await
 }
 
 /// 便捷类型：install options 的宽松容器（RPC 层收 JSON）。

@@ -24,6 +24,7 @@ pub mod overview;
 pub mod records;
 pub mod rootfs;
 pub mod service;
+pub mod skill_packages;
 pub mod tasks;
 pub mod ui;
 pub mod urls;

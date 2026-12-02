@@ -1422,6 +1422,8 @@ async fn node_main(
         .map(ToString::to_string)
         .collect::<Vec<String>>();
 
+    let node_apps: Vec<AppServiceInstanceConfig> = node_config.apps.values().cloned().collect();
+    let node_apps = &node_apps;
     let app_stream = stream::iter(node_config.apps);
     let app_task = app_stream.for_each_concurrent(4, |(app_id_with_name, app_cfg)| async move {
         let app_run_item = AppRunItem::new(&app_id_with_name, app_cfg.clone());
@@ -1450,6 +1452,7 @@ async fn node_main(
                 );
                 return NodeDaemonErrors::SystemConfigError(app_id_with_name.to_string());
             });
+        app_run_item.carry_out_removal(node_apps).await;
     });
 
     if is_desktop {

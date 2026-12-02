@@ -358,6 +358,10 @@ export interface AgentTemplateBinding {
   app_did: string
   version: string
   loaded_version?: string | null
+  /** The version the template is at now; null when the template is gone. */
+  latest_version?: string | null
+  /** The template has another version than the one the Agent is built from. */
+  update_available?: boolean
 }
 
 /** The Agent's constructed App; null until that App is installed. */
@@ -398,8 +402,69 @@ export interface AgentTemplate {
   description: string
   version: string
   icon?: string | null
-  loader: string
+  /** Absent when the template cannot be opened (`error`): listed so that it can be deleted, never offered. */
+  loader?: string
   is_default: boolean
+  used_by?: AgentTemplateUser[]
+  /** Installed and used by no Agent. */
+  deletable?: boolean
+  installed_at?: number
+  owner_user_id?: string
+  /** What the installation recorded: levels, signer, source (rule 3). */
+  pikg?: {
+    security_level?: string
+    risk_level?: string
+    signer_did?: string | null
+    approved_by?: string
+    approved_at?: number
+  } | null
+  error?: string
+}
+
+/** One of the caller's Agents built from a template. */
+export interface AgentTemplateUser {
+  agent_id: string
+  display_name: string
+  version: string
+  follows_template: boolean
+  update_available: boolean
+}
+
+export type AgentTemplateKeptReason = 'modified' | 'modified_removed' | 'skill_package'
+
+export interface AgentTemplatePlanItem {
+  path: string
+  /** `agent.toml`: keys the template changed that keep the Agent's own value. */
+  kept_keys?: string[]
+  reason?: AgentTemplateKeptReason
+}
+
+/** What a template update does to the Agent's files (XA6): `available: false` with a reason when it cannot be told. */
+export interface AgentTemplateChanges {
+  available: boolean
+  reason?: 'agent_root_elsewhere' | 'opendan_unavailable' | 'satisfied' | string
+  added?: AgentTemplatePlanItem[]
+  updated?: AgentTemplatePlanItem[]
+  kept?: AgentTemplatePlanItem[]
+  removed?: AgentTemplatePlanItem[]
+  unchanged?: number
+}
+
+export interface AgentTemplateUpdatePlan {
+  agent_id: string
+  from: { template_id: string; version: string; app_doc_object_id: string }
+  to: { template_id: string; source: AgentTemplateSource; version: string; app_doc_object_id: string }
+  satisfied: boolean
+  changes: AgentTemplateChanges
+  plan_digest: string
+}
+
+export interface AgentTemplateUpdateResult {
+  action: 'satisfied' | 'template_update_started' | 'template_updated'
+  agent_id: string
+  template_id: string
+  version: string
+  runtime_task_id?: string | null
 }
 
 export interface AgentTemplatesResponse {
@@ -862,6 +927,35 @@ export const fetchAgentTemplates = async (): Promise<{
   error: unknown
 }> => callControlPanel<AgentTemplatesResponse>('agent.list_templates', {})
 
+/** XA3: an installed template leaves the library; refused (`template_in_use`) while an Agent is built from it. Admin + sudo. */
+export const deleteAgentTemplate = async (
+  templateId: string,
+  options: RpcCallOptions = {},
+): Promise<{ data: { ok: boolean; template_id: string; version: string } | null; error: unknown }> =>
+  callControlPanel<{ ok: boolean; template_id: string; version: string }>('agent.template.delete', { template_id: templateId }, options)
+
+/** XA6: what moving an Agent to its template's current version (or to `templateId`) changes in its files. */
+export const fetchAgentTemplateUpdatePlan = async (
+  agentId: string,
+  templateId?: string,
+): Promise<{ data: AgentTemplateUpdatePlan | null; error: unknown }> =>
+  callControlPanel<AgentTemplateUpdatePlan>('agent.template.update_plan', {
+    agent_id: agentId,
+    ...(templateId ? { template_id: templateId } : {}),
+  })
+
+/** XA6 / M10: the update the plan showed (`planDigest`); the Agent restarts with the new template. */
+export const updateAgentTemplate = async (input: {
+  agentId: string
+  planDigest: string
+  templateId?: string
+}): Promise<{ data: AgentTemplateUpdateResult | null; error: unknown }> =>
+  callControlPanel<AgentTemplateUpdateResult>('agent.template.update', {
+    agent_id: input.agentId,
+    plan_digest: input.planDigest,
+    ...(input.templateId ? { template_id: input.templateId } : {}),
+  })
+
 export const createAgent = async (
   request: AgentCreateRequest,
 ): Promise<{ data: AgentCreateResponse | null; error: unknown }> =>
@@ -903,6 +997,10 @@ export const updateAgent = async (input: {
   allowGroup?: boolean
   homestation?: boolean
   autoShareResults?: boolean
+  /** Rebuilds the Agent's App; refused (`template_update_required`) for a pinned Agent whose template moved on. */
+  permissionMode?: AgentPermissionMode
+  templateAutoUpdate?: boolean
+  roleSupplement?: string
   runtimes?: AgentRuntimeChanges
   /** `null` or `'container'`: the Agent's own environment. */
   defaultRuntimeId?: string | null
@@ -911,6 +1009,9 @@ export const updateAgent = async (input: {
   if (input.allowGroup !== undefined) params.allow_group = input.allowGroup
   if (input.homestation !== undefined) params.homestation = input.homestation
   if (input.autoShareResults !== undefined) params.auto_share_results = input.autoShareResults
+  if (input.permissionMode !== undefined) params.permission_mode = input.permissionMode
+  if (input.templateAutoUpdate !== undefined) params.template_auto_update = input.templateAutoUpdate
+  if (input.roleSupplement !== undefined) params.role_supplement = input.roleSupplement
   if (input.runtimes !== undefined) params.runtimes = input.runtimes
   if (input.defaultRuntimeId !== undefined) params.default_runtime_id = input.defaultRuntimeId
   return callControlPanel<AgentEntry>('agent.update', params)

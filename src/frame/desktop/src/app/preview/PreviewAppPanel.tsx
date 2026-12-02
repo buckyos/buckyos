@@ -14,7 +14,7 @@ import { useMobileBackHandler, useMobileHeader } from '../../desktop/windows/Mob
  * from its top edge down instead of a band of the viewer's darker one above the content.
  */
 
-import { AppWindow, Columns2, Settings2 } from 'lucide-react'
+import { AppWindow, Columns2, PackagePlus, Settings2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ContentPreview,
@@ -23,10 +23,11 @@ import {
   type PreviewOpenWithRequest,
 } from '../../components/ContentPreview'
 import { refIdentity } from '../../components/preview/session'
-import type { ContentRef, PreviewShareRequest } from '../../components/preview/types'
+import { isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewShareRequest } from '../../components/preview/types'
 import { useI18n } from '../../i18n/provider'
 import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { SHARE_DIALOG_PATH, useSystemDialog } from '../../sysdlg'
+import { isPikgFile, useOpenPikgInstaller, type PikgInstallerLaunch } from '../../sysdlg/app_installer/open'
 import type { AppContentLoaderProps } from '../types'
 import { OpenWithSheet } from '../content/OpenWithSheet'
 import { shareParamsOf } from '../content/share'
@@ -64,6 +65,21 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
   const [shownItem, setShownItem] = useState<{ requestId: string; title: string; subtitle: string; source: ContentRef } | null>(null)
   const shown = shownItem && shownItem.requestId === payload?.requestId ? shownItem : null
   useAppPath((payload && previewPath(shown ? { ...payload, source: shown.source } : payload)) ?? '/')
+  const openPikgInstaller = useOpenPikgInstaller()
+  // A package is installed, not previewed: its window offers the installer and opens it once by itself (TODO §3.6).
+  const installLaunch = useMemo<PikgInstallerLaunch | null>(() => {
+    if (!shown || !isPikgFile(shown.title)) return null
+    const { source } = shown
+    if (isCyfsPathRef(source)) return { zonePath: source.path.replace(/^cyfs:\/\//, ''), source: { kind: 'zone_file' } }
+    if (isObjectIdRef(source) && !source.innerPath) return { object: { objId: source.objectId, name: shown.title }, source: { kind: 'zone_file' } }
+    return null
+  }, [shown])
+  const autoInstalled = useRef<string | null>(null)
+  useEffect(() => {
+    if (!installLaunch || !payload || autoInstalled.current === payload.requestId) return
+    autoInstalled.current = payload.requestId
+    void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setSnackbar(String(error)))
+  }, [installLaunch, openPikgInstaller, payload])
   // In a page's own preview (onClose) the page keeps its title row and the toolbar names the item.
   useMobileHeader(isMobile && !onClose && shown ? { title: shown.title, subtitle: shown.subtitle || null } : null)
 
@@ -122,6 +138,15 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
 
   const hostActions = useMemo<PreviewHostAction[]>(
     () => [
+      ...(installLaunch
+        ? [{
+            id: 'install-package',
+            label: t('previewApp.action.install', 'Install…'),
+            icon: <PackagePlus size={16} />,
+            placement: 'toolbar' as const,
+            onInvoke: () => { void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setSnackbar(String(error))) },
+          }]
+        : []),
       {
         id: 'open-new-window',
         label: t('previewApp.action.newWindow', 'Open in new window'),
@@ -152,7 +177,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         onInvoke: () => setSettingsOpen(true),
       },
     ],
-    [payload?.fitMode, payload?.session, payload?.uiMode, pinned, t, togglePin],
+    [installLaunch, openPikgInstaller, payload?.fitMode, payload?.session, payload?.uiMode, pinned, t, togglePin],
   )
 
   if (!payload) {

@@ -484,6 +484,9 @@ pub struct AppServiceInstanceConfig {
     pub deployment: DeploymentIdentity,
     #[serde(default, skip_serializing_if = "AppRunMode::is_container")]
     pub run_mode: AppRunMode,
+    /// Set by the scheduler when the App is uninstalled: what node_daemon removes once the instance is stopped (M4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<crate::AppRemovalRequest>,
 }
 impl AppServiceInstanceConfig {
     pub fn new(node_id: &str, app_config: &AppServiceSpec) -> Result<AppServiceInstanceConfig> {
@@ -498,6 +501,7 @@ impl AppServiceInstanceConfig {
             service_ports_config: HashMap::new(),
             deployment: app_config.deployment.clone(),
             run_mode: AppRunMode::Container,
+            removal: None,
         })
     }
 

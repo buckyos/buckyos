@@ -61,3 +61,26 @@ export async function pickerParams(page: Page): Promise<Record<string, unknown>>
   await text.filter({ hasText: /\{/ }).waitFor()
   return JSON.parse(await text.textContent() ?? '{}')
 }
+
+// A stand-in for the system installer page (`/embed/sysdlg/app_installer`): same embed protocol as the picker; shows
+// the params it was given and answers what the test says was installed.
+const INSTALLER = `<!doctype html><title>Installer embed harness</title><pre data-testid="fake-installer"></pre>
+<button id="installed">Answer installed</button><button id="closed">Answer closed</button><script>
+const params = new URLSearchParams(location.hash.slice(1)); const nonce = params.get('bse'); const parentOrigin = params.get('po')
+const post = (type, payload) => parent.postMessage({ protocol: 'buckyos.sysdlg-embed', version: 1, type, payload }, parentOrigin)
+const hello = setInterval(() => post('embed.hello', { nonce }), 250); post('embed.hello', { nonce })
+addEventListener('message', e => {
+  const m = e.data; if (e.source !== parent || e.origin !== parentOrigin || m?.protocol !== 'buckyos.sysdlg-embed' || m.type !== 'embed.init' || m.payload.nonce !== nonce) return
+  clearInterval(hello); document.querySelector('pre').textContent = JSON.stringify(m.payload.params)
+})
+document.querySelector('#installed').onclick = () => post('embed.result', { result: { action: 'installed', kind: 'agent_skills', app_id: 'hello-skills.devtest.bns.did', version: '0.1.0', detail: 'jarvis' } })
+document.querySelector('#closed').onclick = () => post('embed.result', { result: { action: 'closed' } })
+</script>`
+
+/** Serves the fake system installer page. */
+export async function fakeInstaller(page: Page) {
+  await page.route('**/embed/sysdlg/app_installer', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: INSTALLER }))
+}
+
+/** The installer framed over a standalone page. */
+export const installer = (page: Page) => page.frameLocator('[data-buckyos-sysdlg="app_installer"] iframe')

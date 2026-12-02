@@ -27,7 +27,7 @@ import {
   PROTOCOL_VERSION,
   type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json, type LockInfo,
   type Operation, type PrepareResult, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type Touched, type WorkspaceInfo,
-  type AnnotationContent, type ListAnnotationsParams, type ShowLockInfo, type BucketBinding, type ExtMigration, type ExtPackResult, type TemplateSpec,
+  type AnnotationContent, type ListAnnotationsParams, type ShowLockInfo, type ExtMigration, type ExtPackResult, type TemplateSpec,
 } from '../api/types'
 import { StorageFailure, describeStorageFailure, type ReplicaClient } from './client'
 import { forgetPrepared, noteTitle, type OpenedReplica, type ReplicaLock } from './holder'
@@ -592,13 +592,13 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     return this.direct.extPack(entityIds, pkg, templates)
   }
   async downloadPack(pack: ExtPackResult) { return this.direct.downloadPack(pack) }
-  async installPack(binding: BucketBinding) {
+  async extUninstall(pkgId: string) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.ext.offline'))
-    return this.direct.installPack(binding)
+    return this.direct.extUninstall(pkgId)
   }
-  async installPikgFile(file: File) {
+  async extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.ext.offline'))
-    return this.direct.installPikgFile(file)
+    return this.direct.extAddFromTemplate(params)
   }
 
   async getCollabState(entityId: string): Promise<CollabState> {

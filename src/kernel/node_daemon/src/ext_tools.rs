@@ -13,9 +13,9 @@ use crate::paios_images::{self, PaiosDocker, PaiosImageKind, EXTTOOL_MOUNT_ROOT}
 use buckyos_api::ext_tools_install::*;
 use buckyos_api::pikg::PikgReader;
 use buckyos_api::{
-    ext_tools_container_platform, ext_tools_current_platform, ext_tools_node_status_key, ext_tools_online_request_key,
+    ext_tools_container_platform, ext_tools_current_platform, ext_tools_install_order, ext_tools_node_status_key, ext_tools_online_request_key,
     ext_tools_online_request_prefix, ext_tools_platform, get_buckyos_api_runtime, ExtToolsNodeStatus, ExtToolsOnlineRequest,
-    ExtToolsOnlineState, ExtToolsOnlineStatus, ExtToolsPlatform, ExtToolsStage, ExtToolsTargetStatus, NodeConfig, NodeExtTools,
+    ExtToolsOnlineState, ExtToolsOnlineStatus, ExtToolsPlatform, ExtToolsStage, ExtToolsTargetStatus, NodeExtTools,
 };
 use buckyos_kit::get_buckyos_root_dir;
 use log::{info, warn};
@@ -100,15 +100,21 @@ pub(crate) enum Step {
     Absent,
     /// This root's platform has no payload.
     Unsupported,
+    /// The Zone's entry for it does not read: whatever is there stays, and the reason is reported.
+    Hold { error: String },
 }
 
-/// `wanted`: this node's target state. Whatever is enabled and has a payload gets installed; what was installed for the
-/// desired state leaves with it; what a release seeded stays until the desired state says otherwise.
+/// `wanted`: this node's target state; `unreadable`: its entries that do not read, by id. Whatever is enabled and has a
+/// payload gets installed; what was installed for the desired state leaves with it; what a release seeded stays until the
+/// desired state says otherwise. The same AppDoc in another `.pikg` is the package already there: only its record learns
+/// the new file. In the order the steps are taken: removals with what depends on a package before it, then the rest with
+/// what a package requires before it.
 pub(crate) fn plan_root(
     wanted: &BTreeMap<String, NodeExtTools>,
+    unreadable: &BTreeMap<String, String>,
     installed: &BTreeMap<String, ExtToolsInstall>,
     payload_of: impl Fn(&NodeExtTools) -> Option<&String>,
-) -> BTreeMap<String, Step> {
+) -> Vec<(String, Step)> {
     let mut steps = BTreeMap::new();
     for (id, entry) in wanted {
         let current = installed.get(id);
@@ -118,8 +124,12 @@ pub(crate) fn plan_root(
             match payload_of(entry) {
                 None => Step::Unsupported,
                 Some(platform) => match current {
-                    Some(install) if install.pikg_digest.as_deref() == Some(entry.pikg_digest.as_str()) => {
-                        if install.origin == ExtToolsOrigin::Seed { Step::Adopt } else { Step::Keep }
+                    Some(install) if entry.is_same_package(install.pikg_digest.as_deref(), install.app_doc_object_id.as_deref()) => {
+                        if install.origin == ExtToolsOrigin::Seed || install.pikg_digest.as_deref() != Some(entry.pikg_digest.as_str()) {
+                            Step::Adopt
+                        } else {
+                            Step::Keep
+                        }
                     }
                     _ => Step::Install { platform: platform.clone() },
                 },
@@ -127,12 +137,40 @@ pub(crate) fn plan_root(
         };
         steps.insert(id.clone(), step);
     }
+    for (id, error) in unreadable {
+        steps.insert(id.clone(), Step::Hold { error: error.clone() });
+    }
     for (id, install) in installed {
-        if !wanted.contains_key(id) {
+        if !steps.contains_key(id) {
             steps.insert(id.clone(), if install.origin == ExtToolsOrigin::Desired { Step::Remove } else { Step::Keep });
         }
     }
-    steps
+    let requires: BTreeMap<String, Vec<String>> = steps.keys().map(|id| (id.clone(), wanted.get(id).map(|w| w.requires.clone()).unwrap_or_default())).collect();
+    let order = ext_tools_install_order(&requires);
+    let mut ordered: Vec<(String, Step)> = order.iter().rev().filter_map(|id| matches!(steps.get(id), Some(Step::Remove)).then(|| (id.clone(), Step::Remove))).collect();
+    for id in &order {
+        if let Some(step) = steps.remove(id).filter(|step| *step != Step::Remove) {
+            ordered.push((id.clone(), step));
+        }
+    }
+    ordered
+}
+
+/// This node's target state as the scheduler wrote it, entry by entry: one entry that does not read is held, not dropped.
+pub(crate) fn wanted_of(config: &serde_json::Value) -> (BTreeMap<String, NodeExtTools>, BTreeMap<String, String>) {
+    let mut wanted = BTreeMap::new();
+    let mut unreadable = BTreeMap::new();
+    for (id, raw) in config.get("ext_tools").and_then(serde_json::Value::as_object).into_iter().flatten() {
+        match serde_json::from_value::<NodeExtTools>(raw.clone()) {
+            Ok(entry) => {
+                wanted.insert(id.clone(), entry);
+            }
+            Err(error) => {
+                unreadable.insert(id.clone(), format!("the Zone's entry for {id} does not read: {error}"));
+            }
+        }
+    }
+    (wanted, unreadable)
 }
 
 /// Failed installs wait, longer each time; a change of what is asked for starts over.
@@ -394,18 +432,24 @@ impl ToolsTarget {
         match self {
             Self::Native(root) => {
                 let root = ToolsRoot::new(root.path());
-                let (id, digest) = (id.to_string(), entry.pikg_digest.clone());
-                tokio::task::spawn_blocking(move || match root.find_version(&id, &digest) {
-                    Some(dir) => root.activate_existing(&id, &dir, ExtToolsOrigin::Desired).map(Some),
+                let (id, digest, app_doc) = (id.to_string(), entry.pikg_digest.clone(), entry.app_doc_object_id.clone());
+                tokio::task::spawn_blocking(move || match root.find_version(&id, &digest, Some(app_doc.as_str())) {
+                    Some(dir) => {
+                        root.activate_existing(&id, &dir, ExtToolsOrigin::Desired)?;
+                        root.adopt(&id, Some(&digest), Some(&app_doc))?;
+                        Ok(root.install_record(&id))
+                    }
                     None => Ok(None),
                 })
                 .await
                 .map_err(|e| e.to_string())?
             }
             Self::Volume(volume) => {
-                let result: Result<ExtToolsInstall, String> = volume
-                    .engine(None, vec!["activate".to_string(), "--id".to_string(), id.to_string(), "--pikg-digest".to_string(), entry.pikg_digest.clone()])
-                    .await;
+                let mut args = vec!["activate".to_string(), "--id".to_string(), id.to_string(), "--pikg-digest".to_string(), entry.pikg_digest.clone()];
+                if !entry.app_doc_object_id.is_empty() {
+                    args.extend(["--app-doc-object-id".to_string(), entry.app_doc_object_id.clone()]);
+                }
+                let result: Result<ExtToolsInstall, String> = volume.engine(None, args).await;
                 match result {
                     Ok(install) => Ok(Some(install)),
                     Err(error) if error.contains("not here") => Ok(None),
@@ -415,14 +459,25 @@ impl ToolsTarget {
         }
     }
 
-    async fn install(&mut self, tar: &Path, id: &str, entry: &NodeExtTools, platform: &'static ExtToolsPlatform) -> Result<ExtToolsInstall, String> {
+    /// `expected`: the digest the tar must have, when it comes from the seed (the Repo's is checked against its object id).
+    async fn install(&mut self, tar: &Path, expected: Option<&str>, id: &str, entry: &NodeExtTools, platform: &'static ExtToolsPlatform) -> Result<ExtToolsInstall, String> {
+        let app_doc = Some(entry.app_doc_object_id.clone()).filter(|a| !a.is_empty());
         match self {
             Self::Native(root) => {
                 let root = ToolsRoot::new(root.path());
-                let (tar, id, digest) = (tar.to_path_buf(), id.to_string(), entry.pikg_digest.clone());
+                let (tar, id, digest, expected) = (tar.to_path_buf(), id.to_string(), entry.pikg_digest.clone(), expected.map(str::to_string));
                 tokio::task::spawn_blocking(move || {
                     root.install(
-                        &ExtToolsApply { tar: &tar, id: &id, expected_digest: None, pikg_digest: Some(&digest), platform, origin: ExtToolsOrigin::Desired, skip_smoke: false },
+                        &ExtToolsApply {
+                            tar: &tar,
+                            id: &id,
+                            expected_digest: expected.as_deref(),
+                            pikg_digest: Some(&digest),
+                            app_doc_object_id: app_doc.as_deref(),
+                            platform,
+                            origin: ExtToolsOrigin::Desired,
+                            skip_smoke: false,
+                        },
                         &mut |_| {},
                     )
                 })
@@ -431,7 +486,7 @@ impl ToolsTarget {
             }
             Self::Volume(volume) => {
                 let host = tar.to_string_lossy().to_string();
-                let args = vec![
+                let mut args = vec![
                     "apply".to_string(),
                     "--tar".to_string(),
                     "/in/payload.tar.gz".to_string(),
@@ -440,18 +495,28 @@ impl ToolsTarget {
                     "--pikg-digest".to_string(),
                     entry.pikg_digest.clone(),
                 ];
+                if let Some(app_doc) = app_doc {
+                    args.extend(["--app-doc-object-id".to_string(), app_doc]);
+                }
+                if let Some(expected) = expected {
+                    args.extend(["--digest".to_string(), expected.to_string()]);
+                }
                 volume.engine(Some((host.as_str(), "/in/payload.tar.gz")), args).await
             }
         }
     }
 
-    async fn adopt(&mut self, id: &str, digest: &str) -> Result<(), String> {
+    async fn adopt(&mut self, id: &str, entry: &NodeExtTools) -> Result<(), String> {
+        let app_doc = Some(entry.app_doc_object_id.as_str()).filter(|a| !a.is_empty());
         match self {
-            Self::Native(root) => root.adopt(id, Some(digest)),
-            Self::Volume(volume) => volume
-                .engine::<serde_json::Value>(None, vec!["adopt".to_string(), "--id".to_string(), id.to_string(), "--pikg-digest".to_string(), digest.to_string()])
-                .await
-                .map(|_| ()),
+            Self::Native(root) => root.adopt(id, Some(&entry.pikg_digest), app_doc),
+            Self::Volume(volume) => {
+                let mut args = vec!["adopt".to_string(), "--id".to_string(), id.to_string(), "--pikg-digest".to_string(), entry.pikg_digest.clone()];
+                if let Some(app_doc) = app_doc {
+                    args.extend(["--app-doc-object-id".to_string(), app_doc.to_string()]);
+                }
+                volume.engine::<serde_json::Value>(None, args).await.map(|_| ())
+            }
         }
     }
 
@@ -521,6 +586,12 @@ async fn fetch_payload(entry: &NodeExtTools, platform: &ExtToolsPlatform, dest: 
     let runtime = get_buckyos_api_runtime().map_err(|e| e.to_string())?;
     let store = runtime.get_local_named_store().await.map_err(|e| format!("named store: {e}"))?;
     let file_id = ObjId::new(&entry.content_id).map_err(|e| format!("{}: {e}", entry.content_id))?;
+    if !store.is_object_stored(&file_id, None).await.unwrap_or(false) {
+        return Err(format!(
+            "{} is not in this node's named store: a package in the Repo reaches only the node that holds the Repo (doc/pikg/types.md, ext_tools)",
+            entry.content_id
+        ));
+    }
     let reader = PikgReader::open_named(store, &file_id, Some(&entry.pikg_digest)).await.map_err(|e| format!("open {}: {e}", entry.content_id))?;
     let inspection = reader.inspection();
     let desc = inspection.app_doc.pkg_list.get(platform.key).ok_or_else(|| format!("the package has no payload for {}", platform.name))?;
@@ -537,6 +608,15 @@ async fn fetch_payload(entry: &NodeExtTools, platform: &ExtToolsPlatform, dest: 
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     reader.copy_content_to_file(&content, dest).await.map_err(|e| format!("read {}: {e}", platform.key))
+}
+
+/// The payload of `platform` from the seed this node's release ships: the tar and the digest it must have. A desired
+/// package marked `seed` is installed from here, never from the Repo.
+fn seed_payload(id: &str, entry: &NodeExtTools, platform: &ExtToolsPlatform) -> Result<(PathBuf, String), String> {
+    let dir = seed_dir();
+    let pin = ExtToolsPinFile::load(&dir)?.ok_or_else(|| format!("this node's release carries no seed ({} is missing)", dir.join(EXT_TOOLS_PIN_FILE).display()))?;
+    pin.payload(&dir, id, &entry.version, &entry.pikg_digest, platform.name)
+        .ok_or_else(|| format!("this node's release does not carry {id} {} for {}", entry.version, platform.name))
 }
 
 /// A bare Linux host has no container program and only ever the native root.
@@ -623,7 +703,7 @@ impl Reconciler {
         requests
     }
 
-    async fn load_config(&self) -> Option<NodeConfig> {
+    async fn load_config(&self) -> Option<serde_json::Value> {
         let runtime = get_buckyos_api_runtime().ok()?;
         let client = runtime.get_system_config_client().await.ok()?;
         let value = client.get(buckyos_api::node_config_key(&self.node_id).as_str()).await.ok()?.value;
@@ -665,7 +745,7 @@ impl Reconciler {
         let config = self.load_config().await;
         self.ensure_targets();
         let mut targets = std::mem::take(&mut self.targets);
-        let Some(wanted) = config.map(|c| c.ext_tools) else {
+        let Some((wanted, unreadable)) = config.as_ref().map(wanted_of) else {
             for target in targets.iter_mut() {
                 self.seed_target(target, &BTreeMap::new()).await;
                 self.reconcile_online(target, &BTreeMap::new(), &mut BTreeMap::new()).await;
@@ -677,7 +757,7 @@ impl Reconciler {
         let requests = self.load_requests().await;
         let mut per_package: BTreeMap<String, BTreeMap<String, ExtToolsTargetStatus>> = BTreeMap::new();
         for target in targets.iter_mut() {
-            self.reconcile_target(target, &wanted, &mut per_package).await;
+            self.reconcile_target(target, &wanted, &unreadable, &mut per_package).await;
             self.reconcile_online(target, &requests, &mut per_package).await;
         }
         self.targets = targets;
@@ -728,6 +808,7 @@ impl Reconciler {
         &mut self,
         target: &mut ToolsTarget,
         wanted: &BTreeMap<String, NodeExtTools>,
+        unreadable: &BTreeMap<String, String>,
         per_package: &mut BTreeMap<String, BTreeMap<String, ExtToolsTargetStatus>>,
     ) {
         let name = target.name();
@@ -754,7 +835,7 @@ impl Reconciler {
                 return;
             }
         };
-        let steps = plan_root(wanted, &installed, |entry| target.payload_of(entry));
+        let steps = plan_root(wanted, unreadable, &installed, |entry| target.payload_of(entry));
         for (id, step) in steps {
             let entry = wanted.get(&id);
             let current = installed.get(&id);
@@ -774,9 +855,11 @@ impl Reconciler {
                     }
                 }
                 Step::Adopt => {
-                    let digest = entry.map(|e| e.pikg_digest.clone()).unwrap_or_default();
-                    if let Err(error) = target.adopt(&id, &digest).await {
-                        warn!("ext_tools {name}: adopt {id}: {error}");
+                    if let Some(entry) = entry {
+                        match target.adopt(&id, entry).await {
+                            Ok(()) => state.digest = Some(entry.pikg_digest.clone()),
+                            Err(error) => warn!("ext_tools {name}: adopt {id}: {error}"),
+                        }
                     }
                 }
                 Step::Install { platform } => {
@@ -811,6 +894,10 @@ impl Reconciler {
                 }
                 Step::Unsupported => {
                     state.stage = ExtToolsStage::Unsupported;
+                }
+                Step::Hold { error } => {
+                    state.stage = ExtToolsStage::Failed;
+                    state.error = Some(error);
                 }
             }
             per_package.entry(id).or_default().insert(name.to_string(), state);
@@ -911,13 +998,18 @@ impl Reconciler {
             if let Some(install) = target.activate_kept(id, entry).await? {
                 return Ok::<ExtToolsInstall, String>(install);
             }
+            if entry.seed {
+                let (tar, digest) = seed_payload(id, entry, platform)?;
+                self.report_progress(id, &entry.version, name, ExtToolsStage::Staging, state).await;
+                return target.install(&tar, Some(&digest), id, entry, platform).await;
+            }
             self.report_progress(id, &entry.version, name, ExtToolsStage::Downloading, state).await;
             let dest = get_buckyos_root_dir().join(DOWNLOAD_DIR).join(format!("{id}-{platform_name}-{}.tar.gz", entry.pikg_digest.trim_start_matches("sha256:")));
             if !dest.is_file() {
                 fetch_payload(entry, platform, &dest).await?;
             }
             self.report_progress(id, &entry.version, name, ExtToolsStage::Staging, state).await;
-            target.install(&dest, id, entry, platform).await
+            target.install(&dest, None, id, entry, platform).await
         };
         match attempt.await {
             Ok(install) => {
@@ -997,9 +1089,12 @@ mod tests {
             version: "1.1.0".to_string(),
             pikg_digest: "sha256:new".to_string(),
             content_id: "file:new".to_string(),
+            app_doc_object_id: "appdoc:new".to_string(),
+            seed: false,
             enabled,
             payload: payload.map(str::to_string),
             container_payload: None,
+            requires: vec![],
         }
     }
 
@@ -1010,6 +1105,7 @@ mod tests {
             version: "1.0.0".to_string(),
             payload_digest: "sha256:payload".to_string(),
             pikg_digest: digest.map(str::to_string),
+            app_doc_object_id: None,
             platform: "linux-x86_64".to_string(),
             origin,
             dir: "1.0.0-abc".to_string(),
@@ -1025,7 +1121,7 @@ mod tests {
     fn plan(wanted: Option<NodeExtTools>, installed: Option<ExtToolsInstall>) -> Step {
         let wanted: BTreeMap<_, _> = wanted.map(|w| ("ext-core".to_string(), w)).into_iter().collect();
         let installed: BTreeMap<_, _> = installed.map(|i| ("ext-core".to_string(), i)).into_iter().collect();
-        plan_root(&wanted, &installed, |e| e.payload.as_ref()).remove("ext-core").unwrap_or(Step::Absent)
+        plan_root(&wanted, &BTreeMap::new(), &installed, |e| e.payload.as_ref()).into_iter().find(|(id, _)| id == "ext-core").map(|(_, step)| step).unwrap_or(Step::Absent)
     }
 
     #[test]
@@ -1041,6 +1137,48 @@ mod tests {
         assert_eq!(plan(Some(wanted(true, None)), None), Step::Unsupported);
         assert_eq!(plan(None, Some(install(None, ExtToolsOrigin::Seed))), Step::Keep, "no opinion in the Zone: the seed stays");
         assert_eq!(plan(None, Some(install(None, ExtToolsOrigin::Desired))), Step::Remove, "dropped from the Zone");
+    }
+
+    #[test]
+    fn the_same_appdoc_in_another_pikg_is_relabelled_not_installed() {
+        let mut same = install(Some("sha256:unsigned"), ExtToolsOrigin::Desired);
+        same.app_doc_object_id = Some("appdoc:new".to_string());
+        assert_eq!(plan(Some(wanted(true, Some("linux-x86_64"))), Some(same.clone())), Step::Adopt, "the record learns the new file, nothing is fetched");
+        same.app_doc_object_id = Some("appdoc:old".to_string());
+        assert_eq!(plan(Some(wanted(true, Some("linux-x86_64"))), Some(same)), Step::Install { platform: "linux-x86_64".to_string() });
+    }
+
+    #[test]
+    fn an_entry_that_does_not_read_holds_what_is_there() {
+        let installed = BTreeMap::from([("ext-core".to_string(), install(Some("sha256:old"), ExtToolsOrigin::Desired))]);
+        let unreadable = BTreeMap::from([("ext-core".to_string(), "bad".to_string())]);
+        let steps = plan_root(&BTreeMap::new(), &unreadable, &installed, |e| e.payload.as_ref());
+        assert_eq!(steps, vec![("ext-core".to_string(), Step::Hold { error: "bad".to_string() })], "not removed");
+        let config = serde_json::json!({"ext_tools": {"ext-core": {"version": 1}, "ext-fonts": serde_json::to_value(wanted(true, None)).unwrap()}});
+        let (read, held) = wanted_of(&config);
+        assert!(read.contains_key("ext-fonts"));
+        assert!(held["ext-core"].starts_with("the Zone's entry for ext-core does not read"));
+        assert!(wanted_of(&serde_json::json!({"node_id": "n"})).0.is_empty(), "nothing asked for");
+    }
+
+    #[test]
+    fn packages_are_installed_after_what_they_require_and_removed_before_it() {
+        let mut core = wanted(true, Some("linux-x86_64"));
+        core.version = "1.0.0".to_string();
+        let mut media = wanted(true, Some("linux-x86_64"));
+        media.requires = vec!["z-core".to_string()];
+        let wanted = BTreeMap::from([("a-media".to_string(), media), ("z-core".to_string(), core)]);
+        let order: Vec<String> = plan_root(&wanted, &BTreeMap::new(), &BTreeMap::new(), |e| e.payload.as_ref()).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(order, vec!["z-core", "a-media"]);
+
+        let mut leaving = wanted.clone();
+        leaving.values_mut().for_each(|w| w.enabled = false);
+        let installed = BTreeMap::from([
+            ("a-media".to_string(), install(Some("sha256:new"), ExtToolsOrigin::Desired)),
+            ("z-core".to_string(), install(Some("sha256:new"), ExtToolsOrigin::Desired)),
+        ]);
+        let order: Vec<(String, Step)> = plan_root(&leaving, &BTreeMap::new(), &installed, |e| e.payload.as_ref());
+        assert_eq!(order, vec![("a-media".to_string(), Step::Remove), ("z-core".to_string(), Step::Remove)]);
     }
 
     #[test]

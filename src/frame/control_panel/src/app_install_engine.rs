@@ -95,6 +95,7 @@ pub struct InstallTaskView {
     pub pending_control: Option<TaskControlRequest>,
     pub display: Option<AppInstallDisplayProgress>,
     pub updated_at: u64,
+    pub retry_of: Option<String>,
 }
 
 pub(crate) fn has_pending_cancel(view: &InstallTaskView) -> bool {
@@ -234,6 +235,15 @@ pub trait InstallStageDriver: Send + Sync {
     async fn reconcile_cleanup(&self) -> Result<(), InstallError> {
         Ok(())
     }
+    /// Once the installation is active: the record of rule 3 and the Repo actions of L1. Returns the id of the
+    /// `installed` action (the record's `proof_id`). Failing it does not undo the installation.
+    async fn record_installation(
+        &self,
+        _view: &InstallTaskView,
+        _data: &AppInstallTaskData,
+    ) -> Result<Option<String>, InstallError> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -355,6 +365,7 @@ impl InstallEngine {
             pending_control: None,
             display: None,
             updated_at: buckyos_get_unix_timestamp(),
+            retry_of: None,
         };
         let resolved = self.driver.resolve(&view, &data).await?;
         data.state.candidate = resolved.candidate;
@@ -396,6 +407,11 @@ impl InstallEngine {
             &data.state,
             progress,
             view.updated_at,
+            buckyos_api::InstallStatusTaskFacts {
+                task_type: view.task_type.as_str(),
+                retry_of: view.retry_of.as_deref(),
+                options: data.request.options.as_ref(),
+            },
         ))
     }
 
@@ -752,7 +768,7 @@ impl InstallEngine {
                             plan_fingerprint: inspection.plan.plan_fingerprint.clone(),
                             target: inspection.plan.target.clone(),
                             install_params: inspection.plan.install_params.clone(),
-                            approved_by: data.request.owner_user_id.clone(),
+                            approved_by: data.request.creator_user_id.clone(),
                             approved_at: buckyos_get_unix_timestamp(),
                             auto_confirmed: false,
                         });
@@ -893,7 +909,12 @@ impl InstallEngine {
                     self.persist(&task_id, &mut data).await?;
                 }
                 InstallStage::Activate => {
-                    let result = self.driver.activate(&view, &data).await?;
+                    let mut result = self.driver.activate(&view, &data).await?;
+                    match self.driver.record_installation(&view, &data).await {
+                        Ok(Some(proof_id)) => result.proof_id = Some(proof_id),
+                        Ok(None) => {}
+                        Err(error) => warn!("record installation of {task_id}: {error}"),
+                    }
                     data.state.last_error = None;
                     data.state.result = Some(result);
                     data.state.mark_stage_completed(InstallStage::Activate);
@@ -1664,6 +1685,7 @@ impl TaskMgrInstallStore {
             pending_control: task.pending_control,
             display,
             updated_at: task.updated_at,
+            retry_of: task.retry_of,
         })
     }
 }
@@ -1855,6 +1877,11 @@ impl InstallTaskStore for TaskMgrInstallStore {
                     &transaction.state,
                     Some(progress),
                     display.updated_at,
+                    buckyos_api::InstallStatusTaskFacts {
+                        task_type: install_task_type(&task.schema_id),
+                        retry_of: task.retry_of.as_deref(),
+                        options: transaction.request.options.as_ref(),
+                    },
                 );
                 let terminal = serde_json::to_value(AppInstallTerminalOutput {
                     schema_version: APP_INSTALL_SCHEMA_VERSION,

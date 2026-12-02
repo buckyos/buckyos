@@ -77,6 +77,9 @@ pub struct ExtToolsInstall {
     /// `sha256:<hex>` of the `.pikg` the payload belongs to, where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pikg_digest: Option<String>,
+    /// The AppDoc of that `.pikg`, where known: another file around the same AppDoc is the same package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_doc_object_id: Option<String>,
     pub platform: String,
     pub origin: ExtToolsOrigin,
     /// The version directory.
@@ -108,6 +111,8 @@ struct VersionSidecar {
     payload_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pikg_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_doc_object_id: Option<String>,
     platform: String,
 }
 
@@ -131,6 +136,13 @@ pub struct ExtToolsPinPackage {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pikg_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_doc_object_id: Option<String>,
+    /// The package's `ext-manifest.json`. Kept as it is: a manifest this build cannot read does not stop the seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<serde_json::Value>,
     pub platforms: BTreeMap<String, ExtToolsPinPlatform>,
 }
 
@@ -154,6 +166,53 @@ impl ExtToolsPinFile {
         }
         Ok(Some(pin))
     }
+
+    /// What the release carries, as packages that can be enabled from the seed: those with a manifest this build reads.
+    pub fn catalog_entries(&self) -> Vec<ExtToolsCatalogEntry> {
+        self.packages
+            .iter()
+            .filter_map(|(id, package)| {
+                let manifest: ExtToolsManifest = serde_json::from_value(package.manifest.clone()?).ok()?;
+                if &manifest.id != id || manifest.version != package.version || manifest.validate().is_err() {
+                    return None;
+                }
+                Some(ExtToolsCatalogEntry {
+                    pikg_digest: package.pikg_digest.clone().unwrap_or_default(),
+                    content_id: String::new(),
+                    app_id: package.app_id.clone().unwrap_or_else(|| ext_tools_seed_app_id(id)),
+                    app_doc_object_id: package.app_doc_object_id.clone().unwrap_or_default(),
+                    seed: true,
+                    record: None,
+                    manifest,
+                })
+            })
+            .collect()
+    }
+
+    /// The seed's payload of package `id` at `version` (and that `.pikg`, when both sides know it) for `platform`, if this
+    /// release has it on disk: the tar and the digest it must have.
+    pub fn payload(&self, dir: &Path, id: &str, version: &str, pikg_digest: &str, platform: &str) -> Option<(PathBuf, String)> {
+        let package = self.packages.get(id).filter(|p| p.version == version)?;
+        if !pikg_digest.is_empty() && package.pikg_digest.as_deref().is_some_and(|d| d != pikg_digest) {
+            return None;
+        }
+        let entry = package.platforms.get(platform)?;
+        let tar = dir.join(&entry.file);
+        tar.is_file().then(|| (tar, entry.sha256.clone()))
+    }
+}
+
+/// Who publishes what a release seeds, when the pin file does not say: the official packages (`publish/exttool`).
+pub const EXT_TOOLS_SEED_PUBLISHER: &str = "did:bns:buckyos";
+
+/// The AppId of an official package: `did:bns:<id>.buckyos` as a hostname.
+pub fn ext_tools_seed_app_id(id: &str) -> String {
+    let owner = name_lib::DID::new("bns", EXT_TOOLS_SEED_PUBLISHER.trim_start_matches("did:bns:"));
+    crate::AppDoc::derive_bns_app_did(id, &owner)
+        .ok()
+        .and_then(|did| crate::AppId::from_app_did(&did).ok())
+        .map(|app_id| app_id.to_string())
+        .unwrap_or_default()
 }
 
 pub struct ExtToolsApply<'a> {
@@ -163,6 +222,7 @@ pub struct ExtToolsApply<'a> {
     /// `sha256:<hex>` the tar must have.
     pub expected_digest: Option<&'a str>,
     pub pikg_digest: Option<&'a str>,
+    pub app_doc_object_id: Option<&'a str>,
     pub platform: &'a ExtToolsPlatform,
     pub origin: ExtToolsOrigin,
     pub skip_smoke: bool,
@@ -654,6 +714,7 @@ impl ToolsRoot {
             version: sidecar.version.clone(),
             payload_digest: sidecar.payload_digest.clone(),
             pikg_digest: sidecar.pikg_digest.clone(),
+            app_doc_object_id: sidecar.app_doc_object_id.clone(),
             platform: sidecar.platform.clone(),
             origin,
             dir: dir.to_string(),
@@ -720,13 +781,16 @@ impl ToolsRoot {
         }
     }
 
-    /// The version directory holding this `.pikg`'s payload, kept from before: the way back needs no download.
-    pub fn find_version(&self, id: &str, pikg_digest: &str) -> Option<String> {
+    /// The version directory holding this `.pikg`'s payload (or one around the same AppDoc), kept from before: the way
+    /// back needs no download.
+    pub fn find_version(&self, id: &str, pikg_digest: &str, app_doc_object_id: Option<&str>) -> Option<String> {
         let entries = fs::read_dir(self.root.join("versions").join(id)).ok()?;
+        let app_doc = app_doc_object_id.filter(|a| !a.is_empty());
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let Some(dir) = name.strip_suffix(".json") else { continue };
-            if self.version_dir(id, dir).is_dir() && self.read_sidecar(id, dir).is_ok_and(|s| s.pikg_digest.as_deref() == Some(pikg_digest)) {
+            let same = |s: &VersionSidecar| s.pikg_digest.as_deref() == Some(pikg_digest) || (app_doc.is_some() && s.app_doc_object_id.as_deref() == app_doc);
+            if self.version_dir(id, dir).is_dir() && self.read_sidecar(id, dir).is_ok_and(|s| same(&s)) {
                 return Some(dir.to_string());
             }
         }
@@ -829,8 +893,9 @@ impl ToolsRoot {
         }
         let dir = format!("{}-{short}", manifest.version);
         let active = self.install_record(apply.id);
-        if active.as_ref().is_some_and(|i| i.dir == dir) && self.health(apply.id).is_ok() {
-            return active.ok_or_else(|| format!("{} vanished", apply.id));
+        if let Some(active) = active.filter(|i| i.dir == dir && self.health(apply.id).is_ok()) {
+            // The same payload in another `.pikg` (signed, or zipped again): the files stay, the record learns the file.
+            return self.relabel(apply.id, active, apply.pikg_digest, apply.app_doc_object_id, apply.origin);
         }
         on_stage(ExtToolsStage::Checking);
         let mut smoke = ExtToolsSmokeResult::Skipped;
@@ -847,7 +912,13 @@ impl ToolsRoot {
         fs::rename(staging, &version_dir).map_err(|e| format!("{}: {e}", version_dir.display()))?;
         Self::write_json(
             &self.sidecar_path(apply.id, &dir),
-            &VersionSidecar { version: manifest.version.clone(), payload_digest: digest.to_string(), pikg_digest: apply.pikg_digest.map(str::to_string), platform: apply.platform.name.to_string() },
+            &VersionSidecar {
+                version: manifest.version.clone(),
+                payload_digest: digest.to_string(),
+                pikg_digest: apply.pikg_digest.map(str::to_string),
+                app_doc_object_id: apply.app_doc_object_id.map(str::to_string),
+                platform: apply.platform.name.to_string(),
+            },
         )?;
         self.check_ownership(apply.id, &dir)?;
         let mut install = self.activate(apply.id, &dir, apply.origin)?;
@@ -866,19 +937,29 @@ impl ToolsRoot {
         ext_tools_run_smoke(&manifest, &self.version_dir(id, &install.dir), install.platform.starts_with("windows"), &[&self.bin_dir()], &|provided| waiting.contains_key(&provided.command))
     }
 
-    /// Refresh the record's origin without touching the files: a seeded package the desired state names is the desired
-    /// state's from then on.
-    pub fn adopt(&self, id: &str, pikg_digest: Option<&str>) -> ExtToolsResult<()> {
+    /// Refresh the record's origin and file without touching the files: a seeded package the desired state names is the
+    /// desired state's from then on, and the same AppDoc in another `.pikg` is still what is installed.
+    pub fn adopt(&self, id: &str, pikg_digest: Option<&str>, app_doc_object_id: Option<&str>) -> ExtToolsResult<()> {
         let _lock = self.lock()?;
-        let mut install = self.install_record(id).ok_or_else(|| format!("{id} is not installed"))?;
-        install.origin = ExtToolsOrigin::Desired;
+        let install = self.install_record(id).ok_or_else(|| format!("{id} is not installed"))?;
+        self.relabel(id, install, pikg_digest, app_doc_object_id, ExtToolsOrigin::Desired).map(|_| ())
+    }
+
+    fn relabel(&self, id: &str, mut install: ExtToolsInstall, pikg_digest: Option<&str>, app_doc_object_id: Option<&str>, origin: ExtToolsOrigin) -> ExtToolsResult<ExtToolsInstall> {
+        install.origin = origin;
+        let mut sidecar = self.read_sidecar(id, &install.dir)?;
         if let Some(digest) = pikg_digest {
             install.pikg_digest = Some(digest.to_string());
-            let mut sidecar = self.read_sidecar(id, &install.dir)?;
             sidecar.pikg_digest = Some(digest.to_string());
-            Self::write_json(&self.sidecar_path(id, &install.dir), &sidecar)?;
         }
-        Self::write_json(&self.install_path(id), &install)
+        if let Some(app_doc) = app_doc_object_id.filter(|a| !a.is_empty()) {
+            install.app_doc_object_id = Some(app_doc.to_string());
+            sidecar.app_doc_object_id = Some(app_doc.to_string());
+        }
+        Self::write_json(&self.sidecar_path(id, &install.dir), &sidecar)?;
+        Self::write_json(&self.install_path(id), &install)?;
+        self.write_current()?;
+        Ok(install)
     }
 
     /// Take a package out. A version directory a running tool still holds stays until a later call removes it.
@@ -930,6 +1011,7 @@ impl ToolsRoot {
                     id,
                     expected_digest: Some(&payload.sha256),
                     pikg_digest: package.pikg_digest.as_deref(),
+                    app_doc_object_id: package.app_doc_object_id.as_deref(),
                     platform,
                     origin: ExtToolsOrigin::Seed,
                     skip_smoke,
@@ -979,15 +1061,27 @@ pub fn ext_tools_cli_main(args: &[String]) -> i32 {
                 let id = required(args, "--id")?;
                 let digest = value(args, "--digest");
                 let pikg_digest = value(args, "--pikg-digest");
+                let app_doc = value(args, "--app-doc-object-id");
                 let install = root.install(
-                    &ExtToolsApply { tar: &tar, id: &id, expected_digest: digest.as_deref(), pikg_digest: pikg_digest.as_deref(), platform, origin, skip_smoke },
+                    &ExtToolsApply {
+                        tar: &tar,
+                        id: &id,
+                        expected_digest: digest.as_deref(),
+                        pikg_digest: pikg_digest.as_deref(),
+                        app_doc_object_id: app_doc.as_deref(),
+                        platform,
+                        origin,
+                        skip_smoke,
+                    },
                     &mut |_| {},
                 )?;
                 Ok(to_json(&install))
             }
             "activate" => {
                 let id = required(args, "--id")?;
-                let dir = root.find_version(&id, &required(args, "--pikg-digest")?).ok_or("that version is not here")?;
+                let dir = root
+                    .find_version(&id, &required(args, "--pikg-digest")?, value(args, "--app-doc-object-id").as_deref())
+                    .ok_or("that version is not here")?;
                 Ok(to_json(&root.activate_existing(&id, &dir, origin)?))
             }
             "seed" => {
@@ -995,7 +1089,7 @@ pub fn ext_tools_cli_main(args: &[String]) -> i32 {
                 Ok(to_json(&root.seed(&dir, platform, skip_smoke)?))
             }
             "adopt" => {
-                root.adopt(&required(args, "--id")?, value(args, "--pikg-digest").as_deref())?;
+                root.adopt(&required(args, "--id")?, value(args, "--pikg-digest").as_deref(), value(args, "--app-doc-object-id").as_deref())?;
                 Ok(serde_json::json!({}))
             }
             "remove" => {
@@ -1105,7 +1199,7 @@ mod tests {
     }
 
     fn apply<'a>(tar: &'a Path, id: &'a str) -> ExtToolsApply<'a> {
-        ExtToolsApply { tar, id, expected_digest: None, pikg_digest: None, platform: linux(), origin: ExtToolsOrigin::Desired, skip_smoke: false }
+        ExtToolsApply { tar, id, expected_digest: None, pikg_digest: None, app_doc_object_id: None, platform: linux(), origin: ExtToolsOrigin::Desired, skip_smoke: false }
     }
 
     fn run_command(root: &Path, command: &str) -> String {
@@ -1407,6 +1501,9 @@ mod tests {
                     ExtToolsPinPackage {
                         version: version.to_string(),
                         pikg_digest: Some("sha256:pikg".to_string()),
+                        app_id: None,
+                        app_doc_object_id: None,
+                        manifest: None,
                         platforms: BTreeMap::from([("linux-x86_64".to_string(), ExtToolsPinPlatform { file: tar.file_name().unwrap().to_string_lossy().to_string(), sha256: digest, size: 1 })]),
                     },
                 )]),
@@ -1418,7 +1515,7 @@ mod tests {
         let seeded = root.seed(&pin_dir, linux(), false).unwrap();
         assert_eq!(seeded[0].origin, ExtToolsOrigin::Seed);
         assert_eq!(seeded[0].pikg_digest.as_deref(), Some("sha256:pikg"));
-        assert_eq!(root.find_version("ext-core", "sha256:pikg").unwrap(), seeded[0].dir);
+        assert_eq!(root.find_version("ext-core", "sha256:pikg", None).unwrap(), seeded[0].dir);
 
         let newer = payload(&pin_dir, &manifest("ext-core", "2.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
         write_pin("2.0.0", &newer);
@@ -1430,6 +1527,54 @@ mod tests {
         let seeded = root.seed(&pin_dir, linux(), false).unwrap();
         assert_eq!(seeded[0].version, "2.0.0");
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 2.0.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_same_payload_in_another_pikg_is_not_installed_again() {
+        let scratch = Scratch::new("relabel");
+        let root = ToolsRoot::new(scratch.0.join("tools"));
+        let one = payload(&scratch.0, &manifest("ext-a", "1.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
+        let first = root.install(&ExtToolsApply { pikg_digest: Some("sha256:unsigned"), app_doc_object_id: Some("appdoc:a"), ..apply(&one, "ext-a") }, &mut |_| {}).unwrap();
+        let mut stages = Vec::new();
+        let signed = root
+            .install(&ExtToolsApply { pikg_digest: Some("sha256:signed"), app_doc_object_id: Some("appdoc:a"), ..apply(&one, "ext-a") }, &mut |stage| stages.push(stage))
+            .unwrap();
+        assert_eq!(signed.activated_at_ms, first.activated_at_ms, "not activated again");
+        assert!(!stages.contains(&ExtToolsStage::Checking), "no smoke for files already in place");
+        assert_eq!(root.install_record("ext-a").unwrap().pikg_digest.as_deref(), Some("sha256:signed"), "the next round sees the file it asked for");
+        assert_eq!(root.find_version("ext-a", "sha256:signed", None), Some(first.dir.clone()));
+        assert_eq!(root.find_version("ext-a", "sha256:other", Some("appdoc:a")), Some(first.dir.clone()), "the same AppDoc in a third file");
+        root.adopt("ext-a", Some("sha256:third"), Some("appdoc:a")).unwrap();
+        assert_eq!(root.install_record("ext-a").unwrap().pikg_digest.as_deref(), Some("sha256:third"));
+    }
+
+    #[test]
+    fn a_seed_with_a_manifest_can_be_enabled_and_names_its_payload() {
+        let scratch = Scratch::new("pin-catalog");
+        let manifest = manifest("ext-core", "1.3.5", &["cmd-a"], &[]);
+        fs::write(scratch.0.join("ext-core-1.3.5-linux-x86_64.tar.gz"), "tar").unwrap();
+        let pin: ExtToolsPinFile = serde_json::from_value(serde_json::json!({
+            "schema": EXT_TOOLS_PIN_SCHEMA,
+            "packages": {
+                "ext-core": {"version": "1.3.5", "pikg_digest": "sha256:p", "manifest": manifest, "future": 1,
+                    "platforms": {"linux-x86_64": {"file": "ext-core-1.3.5-linux-x86_64.tar.gz", "sha256": "sha256:t", "size": 3}}},
+                "ext-odd": {"version": "1.0.0", "manifest": {"schema": "unknown"}, "platforms": {}},
+                "ext-bare": {"version": "1.0.0", "platforms": {}}
+            }
+        }))
+        .unwrap();
+        let entries = pin.catalog_entries();
+        assert_eq!(entries.len(), 1, "a manifest this build cannot read leaves the package to the seed alone");
+        assert!(entries[0].seed && entries[0].content_id.is_empty());
+        assert_eq!(entries[0].app_id, "ext-core.buckyos.bns.did");
+        assert_eq!(entries[0].pikg_digest, "sha256:p");
+        let tar = scratch.0.join("ext-core-1.3.5-linux-x86_64.tar.gz");
+        assert_eq!(pin.payload(&scratch.0, "ext-core", "1.3.5", "sha256:p", "linux-x86_64"), Some((tar, "sha256:t".to_string())));
+        assert_eq!(pin.payload(&scratch.0, "ext-core", "1.3.5", "", "linux-x86_64").map(|p| p.1), Some("sha256:t".to_string()));
+        assert!(pin.payload(&scratch.0, "ext-core", "1.3.5", "sha256:other", "linux-x86_64").is_none(), "another release's file");
+        assert!(pin.payload(&scratch.0, "ext-core", "1.4.0", "", "linux-x86_64").is_none());
+        assert!(pin.payload(&scratch.0, "ext-core", "1.3.5", "", "darwin-arm64").is_none());
     }
 
     #[cfg(unix)]

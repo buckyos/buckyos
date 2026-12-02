@@ -1,14 +1,19 @@
 //! Skills of an agent on its AgentRoot. A skill is a directory `<kind dir>/<name>/` holding `SKILL.md` (front matter
-//! and manual) and optional `references/` read on demand: work and UI manuals in `cmd_skills/` (with the commands they
-//! bring in `tools/<name>/`), the methods a plan reads in `plan_skills/`, the methods a Goal uses in `goal_skills/`.
-//! They come with the agent package or are installed by the owner (`skills.install`); `.meta/skills.json` records the
-//! installed ones, so a newer agent package never replaces or removes them. `.meta/skills_state.json` holds what the
-//! owner and the host decide about them: disabled skills, the UI set, usage counted at freeze, where the commands a
-//! skill installs are.
+//! and manual) and optional `references/` read on demand: work and UI manuals in `cmd_skills/`, the methods a plan
+//! reads in `plan_skills/`, the methods a Goal uses in `goal_skills/`. A skill is text: the commands it names come from
+//! the standard layer or extension packages. Skills come with the agent package or are installed by the owner
+//! (`skills.install`); `.meta/skills.json` records the installed ones (a skill PIKG by its AppId), so a newer agent
+//! package never replaces or removes them. `.meta/skills_state.json` holds what the owner and the host decide about
+//! them: disabled skills, the UI set, usage counted at freeze, what the owner accepted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use buckyos_api::pikg::PikgReader;
+use buckyos_api::pikg_trust::{
+    decide_version, PikgInstallRecord, PikgSourceRecord, PikgTrust, PikgVersionDecision, PikgVersionRejection,
+    PikgVersionRuleOptions,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{OpenDanError, Result};
@@ -23,9 +28,11 @@ const SKILLS_STATE_LOCK: &str = ".meta/skills_state.lock";
 /// Sync manifest of the agent package (written by the Loader): its keys are
 /// the files the package brought.
 const PACKAGE_MANIFEST: &str = ".meta/rootfs_sync.json";
-/// Commands of a work skill: `tools/<name>/bin`, and what installs more (`tools/<name>/install.toml`).
-/// A package directory skills never have: commands come from extension packages, not from skills.
+/// A directory skill packages never have: commands come from extension packages, not from skills. It is read so that
+/// a package holding it is refused for it.
 const TOOLS_DIR: &str = "tools";
+/// A skill PIKG, and the text it unpacks to, are at most this large (pikg types: `agent_skills`).
+pub const MAX_SKILL_PIKG_BYTES: u64 = 64 * 1024 * 1024;
 /// Skills waiting for the owner: `skills_drafts/<slug>/` laid out like a skill package, with `draft.json`.
 pub const DRAFTS_DIR: &str = "skills_drafts";
 pub const DRAFT_META: &str = "draft.json";
@@ -560,7 +567,13 @@ pub fn commands_status(
                 versions.into_iter().next()
             };
             let Some(newest) = newest else { continue };
-            let plan = buckyos_api::ext_tools_plan_enable(catalog, desired, &newest.manifest.id, Some(&newest.manifest.version));
+            let request = buckyos_api::ExtToolsEnableRequest {
+                id: newest.manifest.id.clone(),
+                version: Some(newest.manifest.version.clone()),
+                app_id: Some(newest.app_id.clone()).filter(|a| !a.is_empty()),
+                ..Default::default()
+            };
+            let plan = buckyos_api::ext_tools_plan_enable(catalog, desired, &request);
             if !plan.errors.is_empty() || !newest.manifest.provides.iter().any(|p| &p.command == command) {
                 continue;
             }
@@ -601,18 +614,38 @@ pub fn commands_status(
 /// and optional `references/`. Text only: a skill brings no command and no script.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SkillPackage {
-    /// Name of the skill package (the PIKG's App name).
+    /// Name of the package as shown: the PIKG's App name, a directory's name, `imported-<slug>` of a draft.
     pub package: String,
     #[serde(default)]
     pub version: String,
-    /// `sha256:<hex>` of the `.pikg` file it came from (none: a directory or a draft).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pikg_digest: Option<String>,
+    /// A skill PIKG the host read itself ([`read_pikg`]). A package a client sends whole (a directory, a catalog
+    /// entry) never has it.
+    #[serde(skip)]
+    pub pikg: Option<PikgFacts>,
     /// A draft: what it was made from (`draft.json` `imported_from`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<serde_json::Value>,
     /// Files by package-relative path (`/`-separated).
     pub files: BTreeMap<String, SkillFile>,
+}
+
+impl SkillPackage {
+    /// What tells one package from another: the AppId of a skill PIKG, the package name of the others.
+    pub fn identity(&self) -> &str {
+        self.pikg.as_ref().map(|p| p.app_id.as_str()).unwrap_or(&self.package)
+    }
+}
+
+/// What the host read off a skill PIKG and assessed (pikg types, rules 3 and 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PikgFacts {
+    pub app_id: String,
+    pub app_doc_object_id: String,
+    /// `sha256:<hex>` of the `.pikg` file.
+    pub pikg_digest: String,
+    /// Security level, content class and risk level (`buckyos_api::pikg_trust::assess`).
+    pub trust: PikgTrust,
+    pub source: PikgSourceRecord,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,103 +704,93 @@ pub fn read_package_dir(dir: &Path, package: &str, version: &str) -> Result<Skil
             files.insert(rel, SkillFile::of(&bytes));
         }
     }
-    Ok(SkillPackage { package: package.to_string(), version: version.to_string(), pikg_digest: None, imported_from: None, files })
-}
-
-/// What `skill install <path>` installs: a skill PIKG (`*.pikg`), or a
-/// directory laid out like its `agent_skills` sub package (package name = directory name).
-pub fn read_source(path: &Path) -> Result<SkillPackage> {
-    if path.is_dir() {
-        let name = path
-            .canonicalize()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "local".into());
-        return read_package_dir(path, &name, "");
-    }
-    read_pikg(path)
+    Ok(SkillPackage { package: package.to_string(), version: version.to_string(), pikg: None, imported_from: None, files })
 }
 
 /// The sub package of a skill PIKG.
 pub const SKILLS_SUB_PKG: &str = "agent_skills";
 
-/// Read a skill PIKG: an App of type `agent_skills` whose `agent_skills`
-/// sub package (a `tar.gz` checked against `PACKAGE_META.json`) holds the
-/// skills. Package name and version are the App's.
-pub fn read_pikg(path: &Path) -> Result<SkillPackage> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let bad = |m: String| OpenDanError::InvalidArgument(format!("{}: {m}", path.display()));
-    let raw = std::fs::read(path).map_err(|e| OpenDanError::io(path, e))?;
-    let pikg_digest = format!("sha256:{}", hex::encode(Sha256::digest(&raw)));
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&raw))
-        .map_err(|e| bad(format!("not a PIKG (zip): {e}")))?;
-    let mut json_entry = |name: &str| -> Result<serde_json::Value> {
-        let mut f = zip.by_name(name).map_err(|e| bad(format!("{name}: {e}")))?;
-        let mut text = String::new();
-        f.read_to_string(&mut text).map_err(|e| bad(format!("{name}: {e}")))?;
-        serde_json::from_str(&text).map_err(|e| bad(format!("{name}: {e}")))
-    };
-    let app = json_entry("APPDOC.json")?;
-    let meta = json_entry("PACKAGE_META.json")?;
-    if app["app_type"].as_str() != Some(SKILLS_SUB_PKG) {
+/// Read a skill PIKG that the PIKG reader opened and checked (container, AppDoc, `PACKAGE_META.json`, signature): an
+/// App of type `agent_skills` whose `agent_skills` sub package, a `tar.gz` verified against the package index while it
+/// is copied into `scratch`, holds the skills. Name and version are the App's; `trust` and `source` are what the host
+/// assessed of it.
+pub async fn read_pikg(reader: &PikgReader, scratch: &Path, trust: PikgTrust, source: PikgSourceRecord) -> Result<SkillPackage> {
+    let inspection = reader.inspection();
+    let app = &inspection.app_doc;
+    let bad = |m: String| OpenDanError::InvalidArgument(format!("skill package {}: {m}", app.name));
+    if app.get_app_type() != buckyos_api::AppType::AgentSkills {
         return Err(bad(format!(
             "app_type is `{}`, a skill package has `{SKILLS_SUB_PKG}` (`buckyos pikg init --kind agent-skills`)",
-            app["app_type"].as_str().unwrap_or_default()
+            app.get_app_type()
         )));
     }
-    let pkg_objid = app["pkg_list"][SKILLS_SUB_PKG]["pkg_objid"]
-        .as_str()
-        .ok_or_else(|| bad(format!("APPDOC.json has no pkg_list.{SKILLS_SUB_PKG}.pkg_objid")))?;
-    let size = meta["package_objects"][pkg_objid]["size"]
-        .as_u64()
-        .ok_or_else(|| bad(format!("PACKAGE_META.json has no package object {pkg_objid}")))?;
-    let (_, entry) = meta["content_index"]
-        .as_object()
-        .and_then(|m| m.iter().find(|(_, e)| e["sub_pkg_name"].as_str() == Some(SKILLS_SUB_PKG)))
+    let (digest, entry) = inspection
+        .package_meta
+        .content_index
+        .iter()
+        .find(|(_, e)| e.sub_pkg_name == SKILLS_SUB_PKG)
         .ok_or_else(|| bad(format!("PACKAGE_META.json has no content of `{SKILLS_SUB_PKG}`")))?;
-    let entry_path = entry["path"].as_str().unwrap_or_default().to_string();
-    let digest = entry["digest"].as_str().unwrap_or_default().to_string();
-    let mut payload = Vec::new();
-    zip.by_name(&entry_path)
-        .map_err(|e| bad(format!("{entry_path}: {e}")))?
-        .read_to_end(&mut payload)
-        .map_err(|e| bad(format!("{entry_path}: {e}")))?;
-    let actual = format!("sha256:{}", hex::encode(Sha256::digest(&payload)));
-    if actual != digest || payload.len() as u64 != size {
-        return Err(bad(format!(
-            "{entry_path} does not match PACKAGE_META.json ({actual}, {} bytes; expected {digest}, {size} bytes)",
-            payload.len()
-        )));
+    if entry.format != "tar.gz" {
+        return Err(bad(format!("its `{SKILLS_SUB_PKG}` content is `{}`; a skill package carries a tar.gz", entry.format)));
     }
+    if entry.size > MAX_SKILL_PIKG_BYTES {
+        return Err(bad(format!("its `{SKILLS_SUB_PKG}` content is {} bytes, more than {MAX_SKILL_PIKG_BYTES}", entry.size)));
+    }
+    let app_id = buckyos_api::AppId::from_app_did(app.app_did()).map_err(|e| bad(format!("AppId: {e}")))?;
+    std::fs::create_dir_all(scratch).map_err(|e| OpenDanError::io(scratch, e))?;
+    let payload = scratch.join(format!("{SKILLS_SUB_PKG}.tar.gz"));
+    reader.copy_content_to_file(digest, &payload).await.map_err(|e| bad(e.to_string()))?;
+    let unpacked = payload.clone();
+    let files = tokio::task::spawn_blocking(move || unpack_skills(&unpacked))
+        .await
+        .map_err(|e| OpenDanError::Other(format!("unpack {SKILLS_SUB_PKG}: {e}")))?;
+    let _ = std::fs::remove_file(&payload);
+    Ok(SkillPackage {
+        package: app.name.clone(),
+        version: app.version.clone(),
+        pikg: Some(PikgFacts {
+            app_id: app_id.as_str().to_string(),
+            app_doc_object_id: inspection.app_doc_object_id.to_string(),
+            pikg_digest: format!("sha256:{}", reader.pikg_digest()),
+            trust,
+            source,
+        }),
+        imported_from: None,
+        files: files.map_err(bad)?,
+    })
+}
+
+/// The skill files of an `agent_skills` payload: plain relative files under the skill directories, at most
+/// [`MAX_SKILL_PIKG_BYTES`] together; what lies elsewhere is left out.
+fn unpack_skills(payload: &Path) -> std::result::Result<BTreeMap<String, SkillFile>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(payload).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut files = BTreeMap::new();
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(payload.as_slice()));
-    for e in tar.entries().map_err(|e| bad(format!("{entry_path}: {e}")))? {
-        let mut e = e.map_err(|e| bad(format!("{entry_path}: {e}")))?;
+    let mut total: u64 = 0;
+    for e in tar.entries().map_err(|e| e.to_string())? {
+        let e = e.map_err(|e| e.to_string())?;
         let kind = e.header().entry_type();
-        let rel = e.path().map_err(|e| bad(e.to_string()))?.to_string_lossy().to_string();
+        let rel = e.path().map_err(|e| e.to_string())?.to_string_lossy().to_string();
         let rel = rel.trim_start_matches("./").trim_end_matches('/').to_string();
         if kind.is_dir() || rel.is_empty() {
             continue;
         }
         if !kind.is_file() || rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
-            return Err(bad(format!("{entry_path}: `{rel}` is not a plain relative file")));
+            return Err(format!("`{rel}` is not a plain relative file"));
         }
-        let top = rel.split('/').next().unwrap_or_default();
-        if !skill_dirs().contains(&top) {
+        if !skill_dirs().contains(&rel.split('/').next().unwrap_or_default()) {
             continue;
         }
         let mut bytes = Vec::new();
-        e.read_to_end(&mut bytes).map_err(|e| bad(e.to_string()))?;
+        e.take(MAX_SKILL_PIKG_BYTES - total + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        total += bytes.len() as u64;
+        if total > MAX_SKILL_PIKG_BYTES {
+            return Err(format!("its skills are more than {MAX_SKILL_PIKG_BYTES} bytes"));
+        }
         files.insert(rel, SkillFile::of(&bytes));
     }
-    Ok(SkillPackage {
-        package: app["name"].as_str().unwrap_or_default().to_string(),
-        version: app["version"].as_str().unwrap_or_default().to_string(),
-        pikg_digest: Some(pikg_digest),
-        imported_from: None,
-        files,
-    })
+    Ok(files)
 }
 
 /// Where a package file lands, and the skill it belongs to.
@@ -1024,9 +1047,26 @@ pub struct PlannedSkill {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRisk {
-    /// `low | medium | high`.
+    /// `low | medium | high`: the highest level of the findings.
     pub level: String,
     pub findings: Vec<SkillFinding>,
+}
+
+/// The version of a skill package this Agent has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledPackage {
+    pub version: String,
+    pub app_doc_object_id: String,
+}
+
+/// Where a skill PIKG lands and what the version rule says of it (pikg types, rule 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillLanding {
+    /// `agent_skills`.
+    pub kind: String,
+    pub installed: Option<InstalledPackage>,
+    pub version_decision: Option<PikgVersionDecision>,
+    pub version_rejection: Option<PikgVersionRejection>,
 }
 
 /// What installing a package would do, before anything is written.
@@ -1034,21 +1074,97 @@ pub struct InstallRisk {
 pub struct InstallPlan {
     pub package: String,
     pub version: String,
+    /// What tells this package from another: the AppId of a skill PIKG, the package name of the others.
+    pub identity: String,
     /// Content digest of the package's files.
     pub digest: String,
-    /// Covers package, version and content: `skills.install` is given it back and refuses another package.
+    /// Covers the package (identity, version, content, AppDoc object id, file digest) and what it replaces and removes
+    /// here: `skills.install` is given it back and refuses another package, or the same one when the Agent changed.
     pub plan_digest: String,
     pub skills: Vec<PlannedSkill>,
+    /// Skills of this package's earlier version the new one does not have (`<kind>:<name>`): removed when it is
+    /// installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removes: Vec<String>,
+    /// What the manuals' text says a reader should know (`risk.level` is the highest finding).
     pub risk: InstallRisk,
+    /// A skill PIKG: AppId, AppDoc object id, file digest, and its security, content class and risk level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pikg: Option<PikgFacts>,
+    /// A skill PIKG: the version this Agent has and the version rule's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<SkillLanding>,
+    /// Why it cannot be installed as it is (`same_version_different_content`, `downgrade`, `invalid_version`).
+    /// Empty: it can.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<SkillFinding>,
 }
 
-fn plan_digest(pkg: &SkillPackage, digest: &str) -> String {
+/// Whether `record` was installed from the same package as `pkg`: the same AppId for a skill PIKG, the same name for
+/// a directory or a draft.
+fn same_package(record: &SkillInstallRecord, pkg: &SkillPackage) -> bool {
+    record.pikg.is_some() == pkg.pikg.is_some() && record.identity() == pkg.identity()
+}
+
+/// The version of `pkg`'s package this Agent has (a skill PIKG only).
+fn installed_package(record: &SkillsRecord, pkg: &SkillPackage) -> Option<InstalledPackage> {
+    pkg.pikg.as_ref()?;
+    record.installed.values().filter(|r| same_package(r, pkg)).find_map(|r| {
+        r.pikg.as_ref().map(|p| InstalledPackage { version: p.version.clone(), app_doc_object_id: p.app_doc_object_id.clone() })
+    })
+}
+
+/// The version rule for a skill PIKG (`None`: not a PIKG).
+fn landing_of(record: &SkillsRecord, pkg: &SkillPackage) -> Option<SkillLanding> {
+    let facts = pkg.pikg.as_ref()?;
+    let installed = installed_package(record, pkg);
+    let decided = decide_version(
+        installed.as_ref().map(|i| (i.version.as_str(), i.app_doc_object_id.as_str())),
+        &pkg.version,
+        &facts.app_doc_object_id,
+        PikgVersionRuleOptions::default(),
+    );
+    Some(SkillLanding {
+        kind: SKILLS_SUB_PKG.to_string(),
+        installed,
+        version_decision: decided.as_ref().ok().copied(),
+        version_rejection: decided.err(),
+    })
+}
+
+fn rejection_code(rejection: &PikgVersionRejection) -> &'static str {
+    match rejection {
+        PikgVersionRejection::SameVersionDifferentContent { .. } => "same_version_different_content",
+        PikgVersionRejection::Downgrade { .. } => "downgrade",
+        PikgVersionRejection::InvalidVersion { .. } => "invalid_version",
+    }
+}
+
+/// The skills the package installed earlier that it no longer has.
+fn removed_by(record: &SkillsRecord, pkg: &SkillPackage, skills: &[PackageSkill]) -> Vec<(SkillKind, String)> {
+    record
+        .installed
+        .iter()
+        .filter(|(_, r)| same_package(r, pkg))
+        .filter_map(|(k, _)| parse_key(k))
+        .filter(|(kind, name)| !skills.iter().any(|s| s.kind == *kind && s.name == *name))
+        .map(|(kind, name)| (kind, name.to_string()))
+        .collect()
+}
+
+fn plan_digest(pkg: &SkillPackage, digest: &str, replaces: &[String], removes: &[String]) -> String {
     use sha2::{Digest, Sha256};
-    format!("sha256:{}", hex::encode(Sha256::digest(format!("{}\n{}\n{digest}\n", pkg.package, pkg.version).as_bytes())))
+    let facts = pkg.pikg.as_ref().map(|f| format!("{}\n{}\n", f.app_doc_object_id, f.pikg_digest)).unwrap_or_default();
+    format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(
+            format!("{}\n{}\n{}\n{digest}\n{facts}replaces {}\nremoves {}\n", pkg.identity(), pkg.package, pkg.version, replaces.join(","), removes.join(",")).as_bytes()
+        ))
+    )
 }
 
-/// Plan the installation of `pkg` into `root`: what it holds, what it replaces and what a reader should know before
-/// saying yes. Nothing is written.
+/// Plan the installation of `pkg` into `root`: what it holds, what it replaces and removes, what the version rule says
+/// and what a reader should know before saying yes. Nothing is written.
 pub fn plan(root: &Path, pkg: &SkillPackage) -> Result<InstallPlan> {
     if pkg.package.trim().is_empty() {
         return Err(OpenDanError::InvalidArgument("a skill package needs its name (pkg_name)".into()));
@@ -1057,15 +1173,18 @@ pub fn plan(root: &Path, pkg: &SkillPackage) -> Result<InstallPlan> {
     let mut findings = Vec::new();
     let skills = package_skills(pkg, &mut findings)?;
     let existing = list(root, None)?;
+    let record = load_record(root)?;
     let mut planned = Vec::new();
+    let mut replaced_keys = Vec::new();
     for skill in &skills {
         let before = existing.iter().find(|m| m.kind == skill.kind && m.name == skill.name);
-        let own = before.is_some_and(|m| m.install.as_ref().is_some_and(|i| i.package == pkg.package));
+        let own = before.is_some_and(|m| m.install.as_ref().is_some_and(|i| same_package(i, pkg)));
         let replaces = before.filter(|_| !own).map(|m| match &m.install {
-            Some(i) => format!("{} ({})", m.origin, i.package),
+            Some(i) => format!("{} ({})", m.origin, i.identity()),
             None => m.origin.clone(),
         });
         if let Some(origin) = &replaces {
+            replaced_keys.push(format!("{}={origin}", key(skill.kind, &skill.name)));
             findings.push(finding("replaces_skill", "medium", &key(skill.kind, &skill.name), format!("takes the place of the {origin} skill of the same name")));
         }
         if skill.meta.scope.ui() {
@@ -1102,19 +1221,34 @@ pub fn plan(root: &Path, pkg: &SkillPackage) -> Result<InstallPlan> {
         meta.origin = if pkg.imported_from.is_some() { "imported" } else { "installed" }.to_string();
         planned.push(PlannedSkill { meta, replaces });
     }
+    let removes: Vec<String> = removed_by(&record, pkg, &skills).into_iter().map(|(kind, name)| key(kind, &name)).collect();
+    for r in &removes {
+        findings.push(finding("removes_skill", "low", r, format!("{} {} no longer has it: it is removed", pkg.package, pkg.version)));
+    }
     if pkg.imported_from.is_some() {
         findings.push(finding("imported_text", "medium", &pkg.package, "written by the agent from a text the owner gave it: nobody signed it"));
-    } else if pkg.pikg_digest.is_none() {
+    } else if pkg.pikg.is_none() {
         findings.push(finding("unpacked_source", "low", &pkg.package, "a directory, not a packed PIKG: there is no package digest to compare"));
     }
+    let landing = landing_of(&record, pkg);
+    let blockers = landing
+        .as_ref()
+        .and_then(|l| l.version_rejection.as_ref())
+        .map(|r| vec![finding(rejection_code(r), "error", pkg.identity(), r.to_string())])
+        .unwrap_or_default();
     let level = ["high", "medium"].into_iter().find(|l| findings.iter().any(|f| f.level == *l)).unwrap_or("low").to_string();
     Ok(InstallPlan {
         package: pkg.package.clone(),
         version: pkg.version.clone(),
-        plan_digest: plan_digest(pkg, &digest),
+        identity: pkg.identity().to_string(),
+        plan_digest: plan_digest(pkg, &digest, &replaced_keys, &removes),
         digest,
         skills: planned,
+        removes,
         risk: InstallRisk { level, findings },
+        pikg: pkg.pikg.clone(),
+        landing,
+        blockers,
     })
 }
 
@@ -1123,12 +1257,20 @@ pub fn plan(root: &Path, pkg: &SkillPackage) -> Result<InstallPlan> {
 pub struct InstallReport {
     pub package: String,
     pub version: String,
+    /// The package's identity (the AppId of a skill PIKG).
+    pub identity: String,
     /// Content digest of the installed files ([`content_digest`]).
     pub digest: String,
     pub skills: Vec<SkillMeta>,
     /// Skills of the same names it replaced (`replace`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<String>,
+    /// Skills of the package's earlier version it no longer has, removed (`<kind>:<name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    /// A skill PIKG: what the version rule said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_decision: Option<PikgVersionDecision>,
 }
 
 /// What the owner accepted (`None`: an install without a plan, as tests and the Loader's own seeding do).
@@ -1138,11 +1280,12 @@ pub struct Accepted {
     pub plan_digest: String,
 }
 
-/// Install the files of `pkg` into the AgentRoot `root`. A skill whose
-/// name is taken by a skill of the agent package, a local one, or one
-/// installed from another package is refused unless `replace`; installing
-/// a package again updates its own skills. Sessions created before keep
-/// their frozen manuals. Installing is checking and copying: nothing runs.
+/// Install the files of `pkg` into the AgentRoot `root`. A skill whose name is taken by a skill of the agent package,
+/// a local one, or one installed from another package (another AppId) is refused unless `replace`; installing a
+/// package again updates its own skills and removes those its new version no longer has. A skill PIKG follows the
+/// version rule: a higher version is an upgrade, the same content is installed again as it is, the same version with
+/// other content and a lower version are refused. Sessions created before keep their frozen manuals. Installing is
+/// checking and copying: nothing runs.
 pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accepted: Option<&Accepted>) -> Result<InstallReport> {
     if pkg.package.trim().is_empty() {
         return Err(OpenDanError::InvalidArgument("a skill package needs its name (pkg_name)".into()));
@@ -1150,17 +1293,21 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
     let digest = content_digest(&pkg.files)?;
     let skills = package_skills(pkg, &mut Vec::new())?;
     let mut record = load_record(root)?;
+    let landing = landing_of(&record, pkg);
+    if let Some(rejection) = landing.as_ref().and_then(|l| l.version_rejection.as_ref()) {
+        return Err(OpenDanError::InvalidArgument(format!("{} ({}): {rejection}", pkg.package, pkg.identity())));
+    }
     let mut replaced = Vec::new();
     for skill in &skills {
         let (kind, name) = (skill.kind, &skill.name);
         let taken = root.join(kind.dir()).join(name).exists();
-        let own = record.installed.get(&key(kind, name)).is_some_and(|r| r.package == pkg.package);
+        let own = record.installed.get(&key(kind, name)).is_some_and(|r| same_package(r, pkg));
         if taken && !own {
             if !replace {
                 let by = record
                     .installed
                     .get(&key(kind, name))
-                    .map(|r| format!("installed from {}", r.package))
+                    .map(|r| format!("installed from {}", r.identity()))
                     .unwrap_or_else(|| "a skill of the agent package or a local one".into());
                 return Err(OpenDanError::InvalidArgument(format!(
                     "{} skill `{name}` exists already ({by}); install with replace to take its place",
@@ -1170,8 +1317,38 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
             replaced.push(key(kind, name));
         }
     }
+    let removes = removed_by(&record, pkg, &skills);
+    for (kind, name) in &removes {
+        let dir = root.join(kind.dir()).join(name);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| OpenDanError::io(&dir, e))?;
+        }
+        record.installed.remove(&key(*kind, name));
+    }
     let now = crate::now_ms();
-    let mut report = InstallReport { package: pkg.package.clone(), version: pkg.version.clone(), digest: digest.clone(), replaced, ..Default::default() };
+    let pikg_record = pkg.pikg.as_ref().map(|f| PikgInstallRecord {
+        app_id: f.app_id.clone(),
+        version: pkg.version.clone(),
+        app_doc_object_id: f.app_doc_object_id.clone(),
+        pikg_digest: f.pikg_digest.clone(),
+        security_level: f.trust.security_level,
+        risk_level: f.trust.risk_level,
+        signer_did: f.trust.signer.as_ref().map(|s| s.signer_did.clone()),
+        approved_by: who.to_string(),
+        approved_at: now / 1000,
+        source: f.source.clone(),
+        dev_overwrite: false,
+    });
+    let mut report = InstallReport {
+        package: pkg.package.clone(),
+        version: pkg.version.clone(),
+        identity: pkg.identity().to_string(),
+        digest: digest.clone(),
+        replaced,
+        removed: removes.iter().map(|(kind, name)| key(*kind, name)).collect(),
+        version_decision: landing.and_then(|l| l.version_decision),
+        ..Default::default()
+    };
     let mut states: Vec<(String, Option<SkillInstallState>)> = Vec::new();
     for skill in &skills {
         let (kind, name) = (skill.kind, &skill.name);
@@ -1194,10 +1371,10 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
                 package: pkg.package.clone(),
                 version: pkg.version.clone(),
                 digest: digest.clone(),
-                pikg_digest: pkg.pikg_digest.clone(),
                 installed_at_ms: now,
                 installed_by: who.to_string(),
                 imported_from: pkg.imported_from.clone(),
+                pikg: pikg_record.clone(),
             },
         );
         let risk = accepted.map(|a| SkillRiskAccepted { level: a.level.clone(), accepted_by: who.to_string(), accepted_at_ms: now, plan_digest: a.plan_digest.clone() });
@@ -1206,6 +1383,10 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
     }
     save_record(root, &record)?;
     update_state(root, |state| {
+        for (kind, name) in &removes {
+            forget(state, *kind, name);
+            audit(state, who, "remove", &key(*kind, name), &format!("not in {} {}", pkg.package, pkg.version));
+        }
         for (id, install) in states {
             match install {
                 Some(install) => {
@@ -1215,13 +1396,25 @@ pub fn install(root: &Path, pkg: &SkillPackage, replace: bool, who: &str, accept
                     state.install.remove(&id);
                 }
             }
-            audit(state, who, "install", &id, &format!("{} {} ({digest})", pkg.package, pkg.version));
+            audit(state, who, "install", &id, &format!("{} {} ({digest})", pkg.identity(), pkg.version));
         }
         Ok(())
     })?;
     let all = list(root, None)?;
     report.skills = all.into_iter().filter(|m| skills.iter().any(|s| s.kind == m.kind && s.name == m.name)).collect();
     Ok(report)
+}
+
+/// What the state keeps of a skill that is gone.
+fn forget(state: &mut SkillsState, kind: SkillKind, name: &str) {
+    let id = key(kind, name);
+    state.install.remove(&id);
+    state.disabled.remove(&id);
+    if kind == SkillKind::Work {
+        if let Some(ui) = state.ui_cmd_skills.as_mut() {
+            ui.retain(|n| n != name);
+        }
+    }
 }
 
 /// Remove an installed skill (its directory).
@@ -1242,19 +1435,28 @@ pub fn remove(root: &Path, kind: SkillKind, name: &str, who: &str) -> Result<Ski
         std::fs::remove_dir_all(&dir).map_err(|e| OpenDanError::io(&dir, e))?;
     }
     save_record(root, &record)?;
-    let id = key(kind, name);
     update_state(root, |state| {
-        state.install.remove(&id);
-        state.disabled.remove(&id);
-        if kind == SkillKind::Work {
-            if let Some(ui) = state.ui_cmd_skills.as_mut() {
-                ui.retain(|n| n != name);
-            }
-        }
-        audit(state, who, "remove", &id, "");
+        forget(state, kind, name);
+        audit(state, who, "remove", &key(kind, name), "");
         Ok(())
     })?;
     Ok(meta)
+}
+
+/// Remove every skill a package installed: `identity` is its AppId (a skill PIKG) or, for a directory or a draft, its
+/// package name.
+pub fn remove_package(root: &Path, identity: &str, who: &str) -> Result<Vec<SkillMeta>> {
+    let record = load_record(root)?;
+    let keys: Vec<(SkillKind, String)> = record
+        .installed
+        .iter()
+        .filter(|(_, r)| r.identity() == identity)
+        .filter_map(|(k, _)| parse_key(k).map(|(kind, name)| (kind, name.to_string())))
+        .collect();
+    if keys.is_empty() {
+        return Err(OpenDanError::NotFound(format!("skill package `{identity}`: no installed skill came from it")));
+    }
+    keys.into_iter().map(|(kind, name)| remove(root, kind, &name, who)).collect()
 }
 
 /// A draft waiting for the owner.
@@ -1361,6 +1563,10 @@ mod command_tests {
             },
             pikg_digest: format!("sha256:{id}{version}"),
             content_id: format!("file:{id}{version}"),
+            app_id: String::new(),
+            app_doc_object_id: String::new(),
+            seed: false,
+            record: None,
         }
     }
 
@@ -1472,10 +1678,141 @@ mod tests {
         SkillPackage {
             package: name.into(),
             version: "0.1.0".into(),
-            pikg_digest: None,
+            pikg: None,
             imported_from: None,
             files: files.iter().map(|(p, t)| (p.to_string(), file(t))).collect(),
         }
+    }
+
+    /// A skill PIKG as the host reads it: AppId `<name>.devtest.bns.did`, the AppDoc object id standing for its content.
+    fn pikg(name: &str, version: &str, files: &[(&str, &str)]) -> SkillPackage {
+        let mut p = pkg(name, files);
+        p.version = version.into();
+        let content = content_digest(&p.files).unwrap();
+        p.pikg = Some(PikgFacts {
+            app_id: format!("{name}.devtest.bns.did"),
+            app_doc_object_id: format!("appdoc:{version}:{}", &content[7..15]),
+            pikg_digest: format!("sha256:{version}"),
+            trust: buckyos_api::pikg_trust::assess(
+                &sample_app_doc(),
+                false,
+                buckyos_api::pikg_trust::PikgSecurityLevel::Unsigned,
+                None,
+                buckyos_api::pikg_trust::PikgSourceKind::ZoneFile,
+            ),
+            source: PikgSourceRecord { kind: buckyos_api::pikg_trust::PikgSourceKind::ZoneFile, ..Default::default() },
+        });
+        p
+    }
+
+    fn sample_pikg() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/dapp_dist/hello-skills-0.1.0.pikg")
+    }
+
+    fn sample_app_doc() -> buckyos_api::AppDoc {
+        serde_json::from_str(&std::fs::read_to_string(sample_pikg().with_file_name("APPDOC.json")).unwrap()).unwrap()
+    }
+
+    /// The package the CLI packs, read with the PIKG reader: its skills, its AppId and digests, the levels it was given.
+    #[tokio::test]
+    async fn a_skill_pikg_is_read_with_the_pikg_reader() {
+        let reader = PikgReader::open(&sample_pikg(), None).await.unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let trust = buckyos_api::pikg_trust::assess(&reader.inspection().app_doc, false, buckyos_api::pikg_trust::PikgSecurityLevel::Unsigned, None, buckyos_api::pikg_trust::PikgSourceKind::Cli);
+        let source = PikgSourceRecord { kind: buckyos_api::pikg_trust::PikgSourceKind::Cli, ..Default::default() };
+        let p = read_pikg(&reader, scratch.path(), trust.clone(), source).await.unwrap();
+        assert_eq!((p.package.as_str(), p.version.as_str()), ("hello-skills", "0.1.0"));
+        assert_eq!(p.files.keys().map(String::as_str).collect::<Vec<_>>(), ["cmd_skills/hello/SKILL.md", "plan_skills/hello_plan/SKILL.md"]);
+        let facts = p.pikg.as_ref().unwrap();
+        assert_eq!(facts.app_id, "hello-skills.devtest.bns.did");
+        assert_eq!(p.identity(), "hello-skills.devtest.bns.did");
+        assert!(facts.app_doc_object_id.starts_with("appdoc:") && facts.pikg_digest == format!("sha256:{}", reader.pikg_digest()));
+        assert_eq!(facts.trust.content_class, buckyos_api::pikg_trust::PikgContentClass::AgentText);
+        assert_eq!(facts.trust.risk_level, buckyos_api::pikg_trust::PikgRiskLevel::Medium, "unsigned text that guides an Agent");
+        assert!(std::fs::read_dir(scratch.path()).unwrap().next().is_none(), "the payload copy is gone");
+
+        let root = tempfile::tempdir().unwrap();
+        let plan = plan(root.path(), &p).unwrap();
+        assert_eq!(plan.identity, "hello-skills.devtest.bns.did");
+        assert_eq!(plan.landing.as_ref().unwrap().version_decision, Some(PikgVersionDecision::Install));
+        let report = install(root.path(), &p, false, "did:bns:devtest", None).unwrap();
+        let record = report.skills[0].install.as_ref().unwrap().pikg.as_ref().unwrap();
+        assert_eq!((record.app_id.as_str(), record.version.as_str(), record.approved_by.as_str()), ("hello-skills.devtest.bns.did", "0.1.0", "did:bns:devtest"));
+        assert_eq!(record.pikg_digest, facts.pikg_digest);
+        assert_eq!(record.security_level, buckyos_api::pikg_trust::PikgSecurityLevel::Unsigned);
+        assert_eq!(record.source.kind, buckyos_api::pikg_trust::PikgSourceKind::Cli);
+    }
+
+    /// Rule 4 for a skill PIKG, by AppId: the same version again is installed as it is, other content under it is
+    /// refused, a higher one is an upgrade that takes away what it no longer has, a lower one is refused.
+    #[test]
+    fn a_skill_pikg_follows_the_version_rule_and_its_upgrade_removes_what_it_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let v1 = pikg("tips", "1.0.0", &[("cmd_skills/tip_a/SKILL.md", "---\ndescription: a\n---\nA."), ("cmd_skills/tip_b/SKILL.md", "---\ndescription: b\n---\nB.")]);
+        install(root, &v1, false, "owner", None).unwrap();
+        set_ui_skills(root, Some(vec![]), "owner").unwrap();
+        set_enabled(root, SkillKind::Work, "tip_b", false, None, "owner").unwrap();
+
+        let again = plan(root, &v1).unwrap();
+        assert_eq!(again.landing.as_ref().unwrap().version_decision, Some(PikgVersionDecision::Satisfied));
+        assert!(again.blockers.is_empty() && again.removes.is_empty());
+        assert!(again.skills.iter().all(|s| s.replaces.is_none()), "its own skills");
+        install(root, &v1, false, "owner", None).unwrap();
+
+        let mut changed = pikg("tips", "1.0.0", &[("cmd_skills/tip_a/SKILL.md", "---\ndescription: a\n---\nA, changed.")]);
+        changed.pikg.as_mut().unwrap().app_doc_object_id = "appdoc:other".into();
+        let refused = plan(root, &changed).unwrap();
+        assert_eq!(refused.blockers[0].code, "same_version_different_content");
+        assert!(install(root, &changed, false, "owner", None).unwrap_err().to_string().contains("different content"));
+
+        let v2 = pikg("tips", "1.1.0", &[("cmd_skills/tip_a/SKILL.md", "---\ndescription: a\n---\nA, better."), ("plan_skills/tip_c/SKILL.md", "---\ndescription: c\n---\nC.")]);
+        let upgrade = plan(root, &v2).unwrap();
+        let landing = upgrade.landing.as_ref().unwrap();
+        assert_eq!(landing.version_decision, Some(PikgVersionDecision::Upgrade));
+        assert_eq!(landing.installed.as_ref().unwrap().version, "1.0.0");
+        assert_eq!(upgrade.removes, vec!["work:tip_b".to_string()]);
+        assert!(upgrade.risk.findings.iter().any(|f| f.code == "removes_skill" && f.place == "work:tip_b"));
+        assert_ne!(upgrade.plan_digest, plan(root, &v1).unwrap().plan_digest);
+        let report = install(root, &v2, false, "owner", None).unwrap();
+        assert_eq!(report.removed, vec!["work:tip_b".to_string()]);
+        assert_eq!(report.version_decision, Some(PikgVersionDecision::Upgrade));
+        assert!(!root.join("cmd_skills/tip_b").exists() && root.join("plan_skills/tip_c/SKILL.md").is_file());
+        let state = load_state(root).unwrap();
+        assert!(!state.disabled.contains_key("work:tip_b"), "what the state said of a removed skill goes");
+        assert_eq!(state.audit.iter().filter(|a| a.action == "remove").count(), 1);
+        assert_eq!(list(root, None).unwrap().iter().filter(|m| m.origin == "installed").count(), 2);
+
+        let lower = plan(root, &v1).unwrap();
+        assert_eq!(lower.blockers[0].code, "downgrade");
+        assert!(install(root, &v1, false, "owner", None).is_err());
+
+        // Uninstalling the package takes all of its skills.
+        let removed = remove_package(root, "tips.devtest.bns.did", "owner").unwrap();
+        assert_eq!(removed.iter().map(|m| key(m.kind, &m.name)).collect::<BTreeSet<_>>(), ["plan:tip_c".to_string(), "work:tip_a".to_string()].into());
+        assert!(list(root, None).unwrap().is_empty());
+        assert!(remove_package(root, "tips.devtest.bns.did", "owner").is_err());
+    }
+
+    /// The name is the package's alias, the AppId is what it is: another AppId with a skill of the same name replaces
+    /// only when told to, and a directory of the same name is another package.
+    #[test]
+    fn another_package_with_the_same_skill_name_replaces_only_when_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root, &pikg("tips", "1.0.0", &[("cmd_skills/tip/SKILL.md", "---\ndescription: a\n---\nA.")]), false, "owner", None).unwrap();
+        let rival = pikg("tricks", "1.0.0", &[("cmd_skills/tip/SKILL.md", "---\ndescription: b\n---\nB.")]);
+        let p = plan(root, &rival).unwrap();
+        assert_eq!(p.skills[0].replaces.as_deref(), Some("installed (tips.devtest.bns.did)"));
+        assert!(install(root, &rival, false, "owner", None).unwrap_err().to_string().contains("installed from tips.devtest.bns.did"));
+        let mut same_name = pikg("tips", "1.0.0", &[("cmd_skills/tip/SKILL.md", "---\ndescription: b\n---\nB.")]);
+        same_name.pikg.as_mut().unwrap().app_id = "tips.someone-else".into();
+        assert!(install(root, &same_name, false, "owner", None).is_err(), "the same package name under another AppId is another package");
+        let directory = pkg("tips.devtest.bns.did", &[("cmd_skills/tip/SKILL.md", "---\ndescription: c\n---\nC.")]);
+        assert!(install(root, &directory, false, "owner", None).is_err(), "a directory is never the PIKG of the same name");
+        assert_eq!(install(root, &rival, true, "owner", None).unwrap().replaced, vec!["work:tip".to_string()]);
+        assert_eq!(list(root, None).unwrap()[0].install.as_ref().unwrap().identity(), "tricks.devtest.bns.did");
+        assert!(remove_package(root, "tips.devtest.bns.did", "owner").is_err(), "nothing of it is left");
     }
 
     fn write(root: &Path, rel: &str, text: &str) {

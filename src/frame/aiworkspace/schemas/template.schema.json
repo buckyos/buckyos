@@ -121,6 +121,14 @@
   "meta": {
    "type": "object",
    "description": "anything the template's author keeps with it (e.g. a picture template's { kind, mode, roles }): at most 4096 bytes of JSON text, never read by the service"
+  },
+  "category": {
+   "enum": [
+    "workspace",
+    "canvas",
+    "paper"
+   ],
+   "description": "manifest_version 6 (N2), required there: `workspace` makes a new Workspace (with its permission design) and is never added into one; `canvas` and registered standards built on canvases (`paper`: a Topic's reading paper, goal_skills/topic_desk/references/paper.md) are added into an existing Workspace and never make one"
   }
  }
 }

@@ -95,6 +95,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
   - `login`：不是主人的访客能不能读 `needs` 是 `login` 的来源。主人自己总能读。
   - `title` 是 `sources.json` 里给花园的标题；`granted_at`、`granted_by` 是最近一次授权的时间和人。
   - 只有主人的会话和 Work（用主人给的话）写它，Goal 不写。HomeStation 的读取接口按它判定（HomeStation 协议与实现）；访客能不能用这个 App 是 App 可用性策略的事。
+  - `site garden grant` 只授给已经装好、AppDoc 的 `categories` 声明了 `garden` 的 App（§6）。App 卸载不会动这里：卸载的一方撤销它的授权（`site garden revoke`；Desktop 卸载花园 App 时用 `revokeGardenGrants`，`src/frame/desktop/src/app/agent-browser/site/gardens.ts`），否则以后同一个 AppInstanceId 的 App 不用授权就能读。
 - 来源的**显示状态**由三处合成，按顺序取第一个成立的：`spider.json` 里是 `paused` → `paused`；有 `state` 为 `open` 的升级请求指着它 → `needs_upgrade`；`spider.json` 里是 `preparing` 或 `failed` → 照原样；否则取 `feed/<source>.json` 的 `status.state`（没有这个文件是 `preparing`）。
 
 ### 3.2 `_data/feed/<source>.json`
@@ -442,6 +443,7 @@ Spider 维护 Goal 的作业：
 
 花园是主人的 App，不是这个桶里的页面。
 
+- 花园 App 在 AppDoc 的 `categories` 里声明 `garden`（`["web", "garden"]`）。认一个 App 是不是花园只看这个声明，不看 App 名：「Agent 浏览器」的花园列表（`apps.list` 的 `categories`）和 `site garden grant` 都按它。这是建立在 `web` 类型上的标准，登记在 [PIKG 类型登记表](../../pikg/types.md)，必需的东西是 `web/garden.json`。
 - App 的约定（App 名、`web/garden.json`、读取接口的基址、会话令牌、路由、阅读上报）见 TODO §3.12 K12；默认模板和它的说明在 [`src/tools/buckyos-agent/garden-template/`](<../../../src/tools/buckyos-agent/garden-template/README.md>)。
 - 花园只经 HomeStation 的读取接口 `/home/<user>/garden/<AppInstanceId>/…` 读数据：`sources.json`、`feed/<source>.json`（§3.2）、`a/<article>.json`（§3.3）、`img/<sha256>.<ext>`、`events.json`（§3.5）、`POST _read`（§3.6）。路径、判定、跨域见 HomeStation 协议与实现。新文章进库后花园直接读到，不用发新版本。
 - 文本一律按文本渲染（`textContent`）；链接只放 `http(s)`，“看原文”和没收录的链接在新标签页打开；界面文字跟 `garden.json` 的 `language`。

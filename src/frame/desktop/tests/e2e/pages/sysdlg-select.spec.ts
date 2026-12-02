@@ -90,10 +90,12 @@ test('open: the shell draws the picker over the App window; accept, limit and se
 
 test('refusals: unknown dialog, invalid parameters, and cancelling is a result', async ({ page }) => {
   const { app, dialog } = await openInWindow(page)
-  await app.evaluate(() => (window as any).raw('sysdlg/app_installer', {}))
+  await app.evaluate(() => (window as any).raw('sysdlg/share', {}))
+  // the installer is on the list (PIKG §3.6), but only for a Zone file by its DFS path and the kinds it knows
+  await app.evaluate(() => (window as any).raw('sysdlg/app_installer', { zone_path: '/home/../etc/x.pikg' }))
   await app.evaluate(() => (window as any).raw('sysdlg/select', { mode: 'open', limit: 9999 }))
   await app.evaluate(() => (window as any).raw('sysdlg/select', { mode: 'open', surprise: true }))
-  await expect.poll(() => app.evaluate(() => (window as any).replies)).toEqual([{ ok: false, code: 'unsupported' }, { ok: false, code: 'invalid_params' }, { ok: false, code: 'invalid_params' }])
+  await expect.poll(() => app.evaluate(() => (window as any).replies)).toEqual([{ ok: false, code: 'unsupported' }, { ok: false, code: 'invalid_params' }, { ok: false, code: 'invalid_params' }, { ok: false, code: 'invalid_params' }])
   await pick(app, {})
   await expect(dialog).toBeVisible()
   await dialog.press('Escape')

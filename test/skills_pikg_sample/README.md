@@ -20,13 +20,14 @@ npx buckyos pikg info ./dapp_dist/hello-skills-0.1.0.pikg
 
 `dapp_dist/` 是生成物，改了 `skills/` 之后用上面的命令重新生成。
 
-安装只有 owner 能做，需要已配置目标 Zone、已运行的 Agent 和该 Agent 接受的 owner 身份；将 `<agent_id>` 换成实际 AgentId。源目录可以直接装来试用，也可以装打好的包：
+源目录由 Agent 的 owner 装；打好的包（AppId `hello-skills.devtest.bns.did`）要由 Zone 管理员装，并且他是这个 Agent 的 owner。需要已配置目标 Zone 和已运行的 Agent；将 `<agent_id>` 换成实际 AgentId。源目录可以直接装来试用，也可以装打好的包（CLI 经 Control Panel 把包放进 Zone，Agent 自己读包校验），或者在 Desktop 上打开这个 `.pikg` 走系统安装对话框：
 
 ```bash
 npx buckyos skill install ./skills --agent <agent_id>
 npx buckyos skill install ./dapp_dist/hello-skills-0.1.0.pikg --agent <agent_id>
 npx buckyos skill list --agent <agent_id>
 npx buckyos skill list --agent <agent_id> --kind plan
+npx buckyos skill uninstall hello-skills.devtest.bns.did --agent <agent_id>
 ```
 
 该路径调用 Agent 的 `skills.*` kRPC（先给出安装计划与风险清单，确认后写入；安装就是检查加复制，不运行任何东西），不调用普通 `app install`。Agent 自己没有安装命令，`agent-session skill` 只有 `list` / `status` / `revise`。已有 Session 的冻结手册不会因安装而替换，新 Session 才读取新版本。

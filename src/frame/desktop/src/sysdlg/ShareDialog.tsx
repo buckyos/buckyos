@@ -34,6 +34,7 @@ import {
 } from './shareFormat'
 import { openShareTarget } from './shareTargets'
 import { desktopUIStore } from '../models/DesktopUIDataModel'
+import { useOpenPikgInstaller } from './app_installer/open'
 
 export const SHARE_DIALOG_PATH = 'sysdlg/share' as const
 
@@ -124,6 +125,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
   const [allowDownload, setAllowDownload] = useState(true)
   const [reload, setReload] = useState(0)
   const following = useRef<AbortController | null>(null)
+  const openPikgInstaller = useOpenPikgInstaller()
 
   useEffect(() => () => following.current?.abort(), [])
 
@@ -344,11 +346,15 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
       return (
         <section className="space-y-3" data-testid={`share-dialog-${step.kind}`}>
           {step.kind === 'site' && <h3 className="text-sm font-semibold">{t('share.dialog.site.title')}</h3>}
-          <p className="text-sm">{step.kind === 'site' ? t('share.dialog.site.body') : t('share.dialog.pikg.body')}</p>
+          <p className="text-sm">{step.kind === 'site' ? t('share.dialog.site.body') : t('appInstaller.share.body', 'This is a package. Install it to run it on your BuckyOS; the installer shows what it is and what it may do first.')}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Btn onClick={() => setStep({ kind: 'home' })}>{t('share.dialog.target.back')}</Btn>
             {step.kind === 'pikg' && (
-              <Btn primary onClick={() => { desktopUIStore.openAppWindow('app-service'); onDone({ action: 'close' }) }}>{t('share.dialog.pikg.open')}</Btn>
+              <Btn primary testId="share-dialog-pikg-install" onClick={() => {
+                onDone({ action: 'close' })
+                if (shell) void openPikgInstaller({ zonePath: params.source, source: { kind: 'zone_file' } }).catch(() => desktopUIStore.openAppWindow('app-service'))
+                else desktopUIStore.openAppWindow('app-service')
+              }}>{t('appInstaller.share.install', 'Install this package')}</Btn>
             )}
           </div>
         </section>

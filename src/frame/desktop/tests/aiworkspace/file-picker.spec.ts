@@ -2,7 +2,7 @@
  * opens the system file picker, whose main source is the Zone; what was chosen becomes the Workspace's content. */
 
 import { chooseFromDevice, chooseFromZone, mainMenu, openCanvas, test, expect, type Api } from './fixtures'
-import { closeSelect, selectDialog, selectRow } from '../e2e/fixtures/selectDialog'
+import { selectDialog, selectRow } from '../e2e/fixtures/selectDialog'
 
 const ALICE = 'tok-alice'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -77,7 +77,7 @@ test('FP-02 an SVG shape read from a Zone file; a .pikg import only offers packa
   await page.getByTestId('aiws-catalog').getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page.getByTestId('aiws-catalog')).toHaveCount(0)
 
-  // the extension library's import: a .pikg can be chosen, another file cannot
+  // the extension library's import opens the system installer dialog on its picker (U8): a .pikg can be chosen, another file cannot
   await page.evaluate(([dir]) => {
     const hook = (window as unknown as { __mockZoneFiles: { put(path: string, base64: string): void } }).__mockZoneFiles
     hook.put(`${dir}/controls.pikg`, btoa('pikg'))
@@ -91,7 +91,8 @@ test('FP-02 an SVG shape read from a Zone file; a .pikg import only offers packa
   await selectRow(dialog, 'aiws-pikg').click()
   await expect(selectRow(dialog, 'controls.pikg')).not.toHaveAttribute('aria-disabled', 'true')
   await expect(selectRow(dialog, 'readme.txt')).toHaveAttribute('aria-disabled', 'true')
-  await closeSelect(page)
+  // the picker sits inside the installer dialog: cancelling it installs nothing
+  await page.getByRole('dialog', { name: '选择应用包' }).getByRole('button', { name: '关闭对话框' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByTestId('aiws-ext-dialog')).toBeVisible()
 })

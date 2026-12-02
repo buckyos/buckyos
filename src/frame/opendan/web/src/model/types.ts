@@ -1148,14 +1148,33 @@ export interface SkillInstallState {
   risk?: { level: string; accepted_by: string; accepted_at_ms: number; plan_digest: string } | null
 }
 
+export type PikgSecurityLevel = 'system' | 'trusted' | 'friend' | 'self_signed' | 'stranger' | 'unsigned'
+export type PikgRiskLevel = 'low' | 'medium' | 'high'
+
+/** What every landing side of a `.pikg` records (AppId, version, levels, who approved it, where it came from). */
+export interface PikgInstallRecord {
+  app_id: string
+  version: string
+  app_doc_object_id: string
+  pikg_digest: string
+  security_level: PikgSecurityLevel
+  risk_level: PikgRiskLevel
+  signer_did?: string | null
+  approved_by: string
+  approved_at: number
+  source?: { kind: string; referrer?: string; curator?: string; note?: string }
+}
+
 export interface SkillInstallRecord {
+  /** Name as shown; a skill package is told from another by `pikg.app_id`. */
   package: string
   version: string
   digest: string
-  pikg_digest?: string | null
   installed_at_ms: number
   installed_by: string
   imported_from?: unknown
+  /** Installed from a skill package (`.pikg`). */
+  pikg?: PikgInstallRecord | null
 }
 
 export interface SkillMeta {
@@ -1235,15 +1254,8 @@ export interface SkillsStatus {
   skills: SkillRuntimeStatus[]
 }
 
-export interface SkillPackage {
-  package: string
-  version: string
-  pikg_digest?: string
-  files: Record<string, { content: string }>
-}
-
-/** What `skills.install_plan` / `skills.install` take: a package, or a draft on the AgentRoot. */
-export type SkillSource = { package: SkillPackage } | { draft: string }
+/** What this page installs itself: a draft on the AgentRoot. Skill packages (`.pikg`) go through the system installer. */
+export type SkillSource = { draft: string }
 
 export interface SkillFinding {
   code: string
@@ -1267,6 +1279,10 @@ export interface InstallPlan {
   command_status?: { name: string; commands: string[]; status: SkillCommandsStatus }[]
   /** The runtime the manuals' commands were checked on. */
   checked_runtime_id?: string
+  /** Skills of the package's earlier version the new one no longer has (`<kind>:<name>`). */
+  removes?: string[]
+  /** Why it cannot be installed as it is. */
+  blockers?: SkillFinding[]
 }
 
 export interface SkillDraft {

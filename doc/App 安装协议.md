@@ -73,7 +73,7 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
     },
     "version": { "type": "string", "minLength": 1 },
     "version_tag": { "type": "string" },
-    "app_type": { "enum": ["service", "dapp", "web", "agent"] },
+    "app_type": { "enum": ["service", "dapp", "web", "agent", "agent_skills", "aiws", "ext_tools"] },
     "owner": { "$ref": "#/$defs/did" },
     "controller": { "$ref": "#/$defs/did" },
     "author": { "$ref": "#/$defs/did" },
@@ -272,7 +272,7 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
 Serde/default 规则：
 
 - `did/author/owner/create_time/last_update_time/exp` 来自 flattened `BaseContentObject`，其中 AppDoc specialization 继续要求它们有效且必填。
-- `name/copyright/tags/categories/base_on/directory/references` 是 `BaseContentObject` 的可选内容元数据；空 `name/tags/categories/directory/references` 序列化时省略。`name` 不是 App 身份，也不得用于推导 AppId。
+- `name/copyright/tags/categories/base_on/directory/references` 是 `BaseContentObject` 的可选内容元数据；空 `name/tags/categories/directory/references` 序列化时省略。`name` 不是 App 身份，也不得用于推导 AppId。`categories` 的第一项是 `app_type`，后面是包声明符合的标准（如花园 `["web", "garden"]`，见 [PIKG 类型登记表 §9](pikg/types.md#9-建立在类型之上的标准)）。`directory`、`references` 是保留字段：值类型现在是空结构，没有代码读写，不要填；收录关系不写进 AppDoc。
 - `version_tag/presentation/sdk_version` 缺省为 `null` 且序列化时省略。
 - `req_capbilities/permissions` 缺省为空并省略。
 - `window` 缺省为没有声明并省略；其中的字段也全部可选，没写的字段不补进 AppDoc（它参与 ObjectId），由读取方按缺省处理，见 §2.5。`min_width/min_height` 不得大于同时声明的 `width/height`。
@@ -289,44 +289,46 @@ Serde/default 规则：
 - `dapp`：必须有 script 或 docker runtime，不得有 web/Agent package。
 - `web`：必须有 web package，不得有 runtime/Agent package，`selector_type` 固定 `static`。
 - `agent`：必须有 agent package，可含 agent_skills，不得有 web/native app。它仍是 runtime AppDoc，不是 AgentDocument。
-- `ext_tools`：只有 `ext_tools_<os>_<arch>` 子包（[PIKG 格式 §5.1](pikg/format.md)）。它不是 App：`apps.submit` 拒绝，不进入 AppRegistry。
+- `agent_skills`：只有 `agent_skills` 子包。它不是 App：装到某个 Agent 上，由该 Agent 的服务落地（`skills.install_plan`、`skills.install`），不进入 AppRegistry。
+- `aiws`：只有 `aiws` 子包，内容是 AIWS bundle（控件和模板），子包可以是 `tar.gz` 或 `dir` 形式。它不是 App：`apps.submit` 核对计划指纹后转给 aiworkspace 的 `ext.install`，装进用户的库，不建 AppSpec、不进入 AppRegistry。
+- `ext_tools`：只有 `ext_tools_<os>_<arch>` 子包（[PIKG 格式 §5.1](pikg/format.md)）。它不是 App：`apps.submit` 拒绝，不进入 AppRegistry；导入用 `ext_tools.import`，由管理员为 Zone 启用。
+
+每种类型落到哪里、怎么检查和提交、谁能装、版本规则、卸载删什么留什么，以及花园、画报这类建立在类型之上的标准，统一在 [PIKG 类型登记表](pikg/types.md)。
 
 ### 2.3 权威、签名与 ObjectId
 
-AppDoc body 从 `BaseContentObject` 继承的 `owner` 表示发布对象所有者，AppDoc 自有的 `controller` 决定可接受的 verification method，BaseContentObject 的 `author` 是本次签名者。冻结的 detached envelope 为：
+AppDoc body 从 `BaseContentObject` 继承的 `owner` 表示发布对象所有者，AppDoc 自有的 `controller` 决定可接受的签名 key，BaseContentObject 的 `author` 是作者。
 
-```json
-{
-  "schema_version": 1,
-  "app_doc_object_id": "appdoc:<64 lowercase hex>",
-  "signer": "did:...",
-  "controller": "did:...",
-  "verification_method": "did:...#key-id",
-  "algorithm": "EdDSA",
-  "signature": "<base64url-no-pad Ed25519 signature>"
-}
+签名是 PIKG 里的 `APPDOC.jwt` entry（[PIKG 格式 §1.1](pikg/format.md#11-签名-entry-appdocjwt)）：一个 compact JWS，三段都是无填充的 base64url。
+
+```text
+header  = {"alg":"EdDSA","jwk":{"crv":"Ed25519","kty":"OKP","x":"<base64url 公钥>"},"kid":"<签名人 DID>"}
+payload = AppDoc body（与 APPDOC.json canonical 相同）
+APPDOC.jwt = b64url(JCS(header)) "." b64url(JCS(AppDoc body)) "." b64url(Ed25519.sign(<前两段的 ASCII 字节>))
 ```
 
-验证必须同时满足：schema 版本为 1；body 自身通过严格验证；`signer == AppDoc.author`；`controller == AppDoc.controller`；verification method 以 `<controller>#` 开头；算法为 `EdDSA`；签名验证 key 由 controller 的已验证 DID Document 提供。任一失败都 fail closed，不返回弱验证 snapshot。
+验证必须同时满足：`alg` 是 `EdDSA`，header 没有 `crit`；`kid` 是 DID；`jwk` 是 Ed25519 OKP key；签名用这把 key 严格验证通过；payload 是 JSON 对象并通过 AppDoc 的严格验证；包里同时有 `APPDOC.json` 时两者 canonical 相同。任一失败都 fail closed：整个包被拒绝，不返回弱验证结果。没有 `APPDOC.jwt` 的包是无签名的。
+
+验签只说明签名人持有那把 key。签名人是谁由安装方判定（[PIKG 类型登记表 §7](pikg/types.md#7-安全等级内容类别风险等级)）：签名人是 `controller`、并且有权威的解析证据（或者是系统内置的发布者）时才是“可信签名”，走 `NORMAL` 策略；本 Zone 的用户、安装者的联系人、谁都不认识的签名人和无签名，走 `LOCAL_DEVELOPER`。
 
 ObjectId material 是 AppDoc body 经 serde default/omit 规则正规化后的 JSON，再执行 RFC 8785 JCS。`ObjType` 固定 `appdoc`：
 
 ```text
 AppDocObjectId = appdoc:lowercase_hex(SHA256(JCS(AppDoc body)))
-signature bytes = Ed25519.sign(JCS(AppDoc body))
 ```
 
-Detached signature envelope、resolver metadata、缓存时间和网络来源不进入 ObjectId。JSON 空白、对象 key 顺序和等价数字表示经 JCS 统一；发布者必须使用 PIKG canonical 输出，尤其不能混用缺省和显式 default 表达。
+`APPDOC.jwt`、resolver metadata、缓存时间和网络来源不进入 ObjectId：签名不改 AppDoc 的 ObjectId，只改整包的 `pikg_digest`。JSON 空白、对象 key 顺序和等价数字表示经 JCS 统一；发布者必须使用 PIKG canonical 输出，尤其不能混用缺省和显式 default 表达。
 
 Golden fixture：
 
 - [`fixtures/appdoc-v1.json`](fixtures/appdoc-v1.json)
 - [`fixtures/appdoc-v1.jcs`](fixtures/appdoc-v1.jcs)
 - [`fixtures/appdoc-v1.object-id`](fixtures/appdoc-v1.object-id)
-- [`fixtures/appdoc-v1.signature-envelope.json`](fixtures/appdoc-v1.signature-envelope.json)
-- [`fixtures/appdoc-v1.verifying-key`](fixtures/appdoc-v1.verifying-key)
+- [`fixtures/appdoc-v1.jwt`](fixtures/appdoc-v1.jwt)：controller `did:web:publisher.example` 签的 `APPDOC.jwt`
+- [`fixtures/appdoc-v1.verifying-key`](fixtures/appdoc-v1.verifying-key)：它的公钥（JWK 的 `x`）
+- [`fixtures/appdoc-v1.signing-key.pem`](fixtures/appdoc-v1.signing-key.pem)：只供测试重签用的私钥，用它重签必须得到同样的 `appdoc-v1.jwt`
 
-冻结 ObjectId 是 `appdoc:39e65ed735f588cd1193d349a072f21fecde6df519402bbeb7967a61fe5d9685`。Rust serde/signature test 与 TypeScript PIKG test 必须共同消费这些文件。
+冻结 ObjectId 是 `appdoc:39e65ed735f588cd1193d349a072f21fecde6df519402bbeb7967a61fe5d9685`。Rust serde/signature test（`app_doc.rs` 的 `appdoc_v1_golden_fixture_and_signature_are_stable`）与 TypeScript PIKG test 必须共同消费这些文件。
 
 ### 2.4 Resolver 校验顺序
 
@@ -337,23 +339,23 @@ Golden fixture：
 3. 严格反序列化 AppDoc，接收已冻结的 BaseContentObject 字段，拒绝缺字段、未知字段、unknown schema 和旧 PackageMeta flatten。
 4. 验证 `AppDoc.did == requested AppDID`。
 5. 对 body 做 JCS，重算 AppDoc ObjectId，并与 resolver snapshot 的 ObjectId 相等。
-6. 验证 detached envelope 的 signer/controller/verification method 和 Ed25519 签名。
+6. 签名：PIKG 来源的 AppDoc 带 `APPDOC.jwt` 时，reader 已经按 §2.3 验过；签名人是谁由安装方判定。resolver 返回的 AppDoc 没有单独的签名，它的权威来自第 2 步的 DID Document 权威链。
 7. 对每个自有 SubPkgDesc 验证 package namespace、版本和 PackageMeta ObjectId。
 8. 读取 PackageMeta body，重算 `pkg:<sha256>`，验证 name/version 与 AppDoc PackageId，最后验证 selector/target 与 payload content identity。
 
 任何一步失败都不得进入 InstallPlan。拒绝测试至少覆盖：缺 required、unknown field、错误 signer/controller、AppDID 不一致、AppDoc ObjectId 不一致、PackageMeta ObjectId/name/version 不一致和旧 `size/content/deps/meta` PackageMeta flatten 格式。`BaseContentObject.name` 是合法的非身份元数据。
 
-`LocalPikg + LocalDeveloper` 是唯一公开的未发布例外。该组合显式选择受当前 Zone 安装权限和 staging lease 约束的 local developer authority，以 PIKG 内嵌 AppDoc 作为待安装 body，不要求 AppDoc 已签名或已发布到 BNS。它可在权威状态为 `Active/Missing/Expired/Unknown` 时进入 InstallPlan；`Migrated/Revoked/Tombstoned` 仍必须拒绝。解析快照必须保留 BNS 的原始 `document_status/app_doc_object_id`，并另行记录 `evidence=LocalDeveloperAuthority` 与 `local_authority_app_doc_object_id`；Scheduler 只在该 ObjectId 与 PIKG source identity 及计划 AppDoc 三者完全相等时接受。PIKG 结构、AppDID structural owner、canonical AppDoc ObjectId、PackageMeta、namespace、payload digest、目标、权限和路径安全校验不得省略。该例外不适用于 Catalog/Identifier 来源，也不会把 candidate 写入 BNS 或公开 resolver cache。
+`LocalPikg + LocalDeveloper` 是唯一公开的未发布例外。该组合显式选择受当前 Zone 安装权限和 staging lease 约束的 local developer authority，以 PIKG 内嵌 AppDoc 作为待安装 body，不要求 AppDoc 已签名或已发布到 BNS。它可在权威状态为 `Active/Missing/Expired/Unknown` 时进入 InstallPlan；`Migrated/Revoked/Tombstoned` 仍必须拒绝。解析快照必须保留 BNS 的原始 `document_status/app_doc_object_id`，并另行记录 `evidence=LocalDeveloperAuthority` 与 `local_authority_app_doc_object_id`；Scheduler 只在该 ObjectId 与 PIKG source identity 及计划 AppDoc 三者完全相等时接受。PIKG 结构、AppDID structural owner、canonical AppDoc ObjectId、PackageMeta、namespace、payload digest、目标、权限和路径安全校验不得省略。该例外不适用于 Catalog/Identifier 来源，也不会把 candidate 写入 BNS 或公开 resolver cache。策略不由调用者选：可信签名走 `NORMAL`，系统包走 `SYSTEM_INTERNAL`，其余走 `LOCAL_DEVELOPER`（§2.3）；调用者传的 `policy` 只在命令行调试时保留。从包文件安装的每个动作（提交、确认、重试、升级、回退、卸载、上架、下架）都要求 Zone 管理员，提交时校验 sudo 会话（[PIKG 类型登记表 §2](pikg/types.md#2-下层落地形式)）。
 
 PIKG 安装源在 Resolve 前必须成为 Installer staging 里完整、已校验的命名对象：staging 是 named store 里的 PIKG FileObject
 绑定在 `zone/control-panel/_/pikg_staging`（`temp` 桶，key 为 staging handle，元数据随绑定保存、按 TTL 过期），安装各阶段经
 named store reader 直接读取，不再落成本地文件。系统版 Tool
 连接 OOD 本机回环地址时，可向 `cache/control_panel/pikg_staging/incoming` 写入私有文件，
-通过 `apps.staging.finalize(local_file_id, pikg_digest, size, purpose)` 纳入 staging；接口只解释
+通过 `apps.staging.finalize(local_file_id, pikg_digest, size, purpose)` 纳入 staging（Zone 里的包用 `zone_path`，由服务端直接读，字节不经过浏览器或手机；可选的 `source { kind, referrer?, curator?, note? }` 随 staging 记录带到检查和提交，写进安装记录；结果另带 staging 包的 `content_obj_id`，供 App 以外的落地方读包）；接口只解释
 32 位 hex 随机文件标识，不解释客户端路径。远端通过 FileObject 表示和传输 PIKG，内容可由
 多个不超过 32MiB 的 chunk 组成，以 `source_obj_id` 替代 `local_file_id` 调用 finalize。 浏览器通过 WebSDK `importFiles` / `ensureUploaded` 获得 ready FileObject；对象分支可以省略 `pikg_digest`，由服务端验证 canonical ID 并在本地提取中计算整包 digest。服务端使用原调用者 token 经 NDM 重新校验读取权限，提取期间以任务自有 Recursive pin + 24 小时 TTL 保留 FileObject 及依赖，完成或失败后释放此 pin。
 
-Desktop 本机选择目前已经接入真实 NDM → staging → `apps.inspect`，展示服务端校验结果；后续安装计划编辑、批准、提交仍未接入真实安装 UI，因此该入口阻止继续到 mock submit，不能把检查完成显示为安装完成。取消/切换来源/关闭页面会释放本次 staging handle，响应不确定时由 staging TTL 清理。
+Desktop 上装包只经过系统安装对话框 `sysdlg/app_installer`：Zone 里的包走 `zone_path`，本机文件经 NDM 上传后 `local_file_id` / `source_obj_id`，然后 `apps.inspect`、改配置（`apps.plan.recompute`）、sudo 确认、`apps.submit`、任务页（`apps.install.status` / `cancel` / `retry` / `confirm`），按类型分到各自的确认页（见 [pikg 类型登记表](pikg/types.md) §2）。提交前关闭或切换来源会释放本次 staging handle，响应不确定时由 staging TTL 清理。
 服务端核对 FileObject/流的长度、整文件摘要、PIKG 结构与内容后才签发原有 staging handle。安装完成后包正文、AppDoc 与
 PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`（key `<owner>/<app_id>/<version>/...`），升级解绑旧版本、
 卸载解绑全部版本；卸载同时经 nfs-server `bucket.release_app` 按 data_policy 处置该实例声明的桶（`app_data`/`temp`/`cache`

@@ -292,6 +292,15 @@ export function grantGarden(library: Library, id: string, grant: { title: string
   }, now)
 }
 
+/** The garden `id` may read nothing of the library any more (M7: its App was uninstalled). False when it had no grant. */
+export function revokeGarden(library: Library, id: string, now: number = Date.now()): Promise<boolean> {
+  return updateSpider(library, (spider) => {
+    if (!isRecord(spider.gardens) || !(id in spider.gardens)) return false
+    delete spider.gardens[id]
+    return true
+  }, now)
+}
+
 // ── The reading records (§3.6) ──
 
 export interface ReadingTotal {

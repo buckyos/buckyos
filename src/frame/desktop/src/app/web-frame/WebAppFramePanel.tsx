@@ -18,10 +18,11 @@ import { currentZoneHost, useZonePresentation } from '../../presentation/zone'
 import { useAppLaunch } from './launch'
 import { AppLaunchStatus } from './AppLaunchStatus'
 import { frameTransfer } from './transfer'
-import { SELECT_DIALOG_PATH, useSystemDialog, type SelectDialogParams } from '../../sysdlg'
+import { APP_INSTALLER_DIALOG_PATH, SELECT_DIALOG_PATH, useSystemDialog, type SelectDialogParams } from '../../sysdlg'
+import { readAppInstallerEmbedParams, appInstallerEmbedResult } from '../../sysdlg/app_installer/embed'
 
 /** System dialogs an App may ask the shell to show over its window (`sysdlg.open`). */
-const APP_DIALOGS: ReadonlySet<string> = new Set([SELECT_DIALOG_PATH])
+const APP_DIALOGS: ReadonlySet<string> = new Set([SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH])
 export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, locale }: AppContentLoaderProps) {
   const [launch, setLaunch] = useState(requested)
   const iframe = useRef<HTMLIFrameElement>(null)
@@ -91,7 +92,7 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     const frame = new AppFrameHost({ target: () => iframe.current?.contentWindow ?? null, origin,
       init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor, launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
         ...(mobile ? { insets: windowInsets } : {}),
-        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY] : [])] },
+        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY] : [])] },
       ...transfer.callbacks,
       onHeader: (next) => setHeader(next),
       onScroll: (scroll) => chromeStore?.scrolled(windowId, scroll),
@@ -112,6 +113,13 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       // name shown as the requester is the system's own. One dialog at a time per window is enforced by the host.
       onSystemDialog: async (path, params) => {
         if (!APP_DIALOGS.has(path)) return { ok: false, code: 'unsupported' }
+        if (path === APP_INSTALLER_DIALOG_PATH) {
+          // Installing is the system's: the App only names the package (a Zone file) and the kind it expects.
+          const launch = readAppInstallerEmbedParams(params)
+          if (!launch) return { ok: false, code: 'invalid_params' }
+          try { return { ok: true, result: appInstallerEmbedResult(await latest.current.systemDialog.open(APP_INSTALLER_DIALOG_PATH, launch)) } }
+          finally { iframe.current?.focus() }
+        }
         let pending
         try { pending = latest.current.systemDialog.open(SELECT_DIALOG_PATH, params as SelectDialogParams, { id: app.appInstanceId ?? app.id, name: latest.current.title }) }
         catch { return { ok: false, code: 'invalid_params' } }

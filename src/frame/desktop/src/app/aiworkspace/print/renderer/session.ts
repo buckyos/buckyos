@@ -133,8 +133,8 @@ export class PrintSession implements WorkspaceSession {
   async extListLibrary() { return [] }
   extPack() { return this.refuse() }
   downloadPack() { return this.refuse() }
-  installPack() { return this.refuse() }
-  installPikgFile() { return this.refuse() }
+  extUninstall() { return this.refuse() }
+  extAddFromTemplate() { return this.refuse() }
 
   commit() { return this.refused() }
   retryUnknown() { return this.refused() }

@@ -323,6 +323,8 @@ pub struct CommitOpts {
     pub attribution: Option<Value>,
     /// The id the Commit takes when accepted (a wish run's record names its Commit in the same Commit).
     pub commit_id: Option<String>,
+    /// An import whose HTML code is trusted only when the caller manages the definition (PIKG §3.13, S3).
+    pub import_trust_needs_manage: bool,
 }
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -876,7 +878,7 @@ impl Workspace {
         let ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "entity.purge", "entity_id": id })).collect();
         let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch,
                           "idempotency_key": format!("purge/{}", random_id("")), "session_id": session_id, "message": "purge deleted entities", "operations": ops });
-        let opts = CommitOpts { internal: true, import: false, undoes: None, as_principal: None, maintenance: true, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None };
+        let opts = CommitOpts { internal: true, import: false, undoes: None, as_principal: None, maintenance: true, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None, import_trust_needs_manage: false };
         let r = self.commit(&req, caller, &opts);
         if r["status"] != json!("accepted") {
             return Err(WsError::new(Code::InvalidOperation, "purge was not accepted").with_data(r));
@@ -1150,6 +1152,7 @@ impl Workspace {
                    "richtext_schema": aiworkspace_core::richtext::schema()["id"], "usage": self.usage()?,
                    "capabilities": access.ws_caps.names(), "principal": caller.principal,
                    "cloned_from": meta_get(&self.doc, "cloned_from")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
+                   "from_template": meta_get(&self.doc, "from_template")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "show_lock": self.show_lock().map(|l| l.to_json()), "purpose": self.purpose(),
                    "acl_rev": self.acl_rev(), "anonymous": self.anonymous()?, "judged_as": access.principal });
         let account = if caller.is_agent() { caller.acting_for.as_deref() } else { Some(caller) };
@@ -1350,6 +1353,7 @@ impl Workspace {
             limits: Limits { max_ops: self.limits.max_ops * room, ..self.limits.clone() },
             // who the writer was judged as records itself as the creator of what it makes (R6, R16)
             creator: Some(if opts.as_principal.is_some() { writer.clone() } else { access.principal.clone() }),
+            import_trust_needs_manage: opts.import_trust_needs_manage,
         };
         // 2–3. plan on an overlay; the authoritative state is not touched
         let (ops, changes, lock_targets, reports, warnings, read_denied) = {
@@ -1757,7 +1761,7 @@ impl Workspace {
                     "idempotency_key": idem, "session_id": req.get("session_id").cloned().unwrap_or(Value::Null),
                     "origin": "human", "message": format!("undo {target}"), "operations": ops })
         };
-        let opts = CommitOpts { internal: true, import: false, undoes: Some(target.to_string()), as_principal: None, maintenance: false, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None };
+        let opts = CommitOpts { internal: true, import: false, undoes: Some(target.to_string()), as_principal: None, maintenance: false, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None, import_trust_needs_manage: false };
         // applicability is the ordinary pipeline: every inverse carries `expect: { rev: S }`
         let dry = self.commit_inner(&build(&inverse), caller, &opts, true);
         let dry = match dry {

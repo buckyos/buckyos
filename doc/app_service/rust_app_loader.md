@@ -253,6 +253,34 @@ Rust App Loader 必须显式区分 App Type 和 Runtime Type。
 3. 状态判断逻辑必须基于 Rust 内统一语义，不再依赖外部脚本退出码协议。
 4. `status` 路径必须足够轻量，适合被 `node_daemon` 周期性调用。
 
+## 7.6 升级时节点上的实际顺序（T0-12）
+
+以下按代码核对（scheduler `install_plan_executor.rs`、`system_config_agent.rs` 的 `reconcile_app_instance_specs`，node_daemon `node_daemon.rs` 的应用循环、`run_item.rs` 的 `ensure_run_item_state`、`app_loader.rs`）：
+
+1. Scheduler 在一个事务里覆盖 AppSpec（`spec_generation + 1`、新的 `DeploymentIdentity`）、安装记录（`state = deploying`，`previous` 记下被替换的版本）和 Registry；主机名、序号、数据目录不变。
+2. 同一轮 `schedule_loop` 把节点 NodeConfig 里这个实例的 `node_execution_spec` 和 `deployment` 原地刷新，`target_state` 仍是 `Started`。这时安装任务就算完成（`commit_point = node_config_published`，`InstallTaskResult.config_published = true`）。“完成”不表示节点已经部署或者实例健康，那要看 `apps.status` 的 `deployment`。
+3. node_daemon 下一轮 `observe_deployment`：旧容器的运行身份（标签里的 deployment、包）与新的不符，返回 `Stopped`（新镜像或包已在本机）或 `NotExist`（还没有）。**这时旧容器还在跑。**
+4. `NotExist` 时先 `deploy`：载入或拉取新镜像、安装新包、准备 Worker 镜像和 ExtTool 卷。旧容器仍在跑。
+5. `start`：Docker 应用先再确认一次镜像，然后 `docker rm -f` 旧容器、立即 `docker run` 新容器；脚本应用（Worker 容器）和 Agent 同样先 `deploy` 再删旧容器再起新容器；原生运行的先停旧进程再起新进程。**服务中断从删旧容器开始，到新实例健康为止**（`apps.status` 的 `upgrade_interrupts_service` 对运行中的 app service 和 Agent runtime 为 `true`；静态 web 由网关切目录，不算中断）。
+6. 新版本起不来时停在哪里：
+   - `deploy` 失败（镜像或包取不到）：上报 `Exited` + `deploy_failed`，旧容器**没有被删**，仍在跑，但它的上报已被新部署的失败上报覆盖，网关按服务信息可能不再路由到它；`apps.status` 的 `deployment.state = deploy_failed`。
+   - `start` 失败：容器参数错、`docker run` 失败、进程退出时旧容器已删，上报 `Exited` + `start_failed`，之后每轮重试启动，`deployment.state = start_failed`，服务处于中断状态；只有 `start` 开头再确认镜像就失败时旧容器还在。
+   - 两种情况安装记录都已是 `installed`，系统不自动回滚（Q6）。管理员可以用 `apps.rollback` 回到上一个版本（I9）：安装记录的 `previous` 记着它，它的包和 PIKG 在 control-panel 的 `packages` 桶里保留到再下一次升级。
+7. 数据目录（`data/home/<owner>/.local/share/<app_id>`）和实例卷（`buckyos-instance-<runtime_key>`）跨版本不变；回到上一个版本时数据不回退。应用自己处理数据格式迁移（M6）。
+
+## 7.7 卸载时节点上做什么（M4）
+
+1. 卸载任务把 AppSpec 停下，写 `users/<owner>/apps/<app_id>/removal`（`AppRemovalRequest`：任务 ID、数据处置），再把 AppSpec 标成 `Deleted`。
+2. Scheduler 的 `RemoveInstance` 把节点 NodeConfig 里这个实例的 `target_state` 设为 `Stopped`，并把那份请求写进条目的 `removal`。
+3. 跑这个实例的节点（不是 control-panel 所在的节点）在实例停下后执行一次（按任务 ID 记在 `local/node_daemon/app_removals/<runtime_key>.json`）：
+   - 停止并删除容器或原生进程。
+   - `delete`：删除 `BUCKYOS_ROOT` 下的 `data/home/<owner>/.local/share/<app_id>`（Agent 为 `data/home/<owner>/agents/<agent_id>`）、`data/cache/<owner>/<app_id>`、`logs/apps/<runtime_key>`、Agent 的 `storage/apps/<runtime_key>`、临时目录 `/tmp/buckyos/<owner>/<app_id>` 和实例卷。`retain`：这些都保留，重装后接着用。
+   - 安装时选的数据挂载（`data_mount_point`）是用户自己的文件，两种处置都保留。
+   - 删除本节点上其它实例都不再用的包（`bin/pkgs/<name>/<meta objid>` 及指向它的友好路径）和应用镜像（`docker image rm`，不加 `-f`，被别的容器用着就不删）；Worker 镜像不动。
+   - 结果写到 `services/<app_instance_id>/removal/<node>`（`AppNodeRemovalReport`）。
+4. 卸载任务最多等 90 秒，收齐各节点的报告后完成，`deleted_paths` 来自报告；没报告的节点列在 `removal_pending_nodes`，它们下次收敛时照样执行。
+5. 重装（对 `Deleted` 的 AppSpec 做 FreshInstall）时 Scheduler 删除旧的 `removal` 请求，节点条目被整个重写；卸载时重置成“拒绝”的可用性按应用的声明（暴露的服务 `allow_guest`）重新初始化。
+
 ## 8. app_doc 语义要求
 
 Rust App Loader 必须成为 `app_doc` 生命周期语义的唯一运行时解释者。

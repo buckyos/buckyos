@@ -7,7 +7,8 @@
   "author": "did:bns:{{owner}}",
   "show_name": "{{title}}",
   "categories": [
-    "web"
+    "web",
+    "garden"
   ],
   "permissions": [],
   "selector_type": "static",

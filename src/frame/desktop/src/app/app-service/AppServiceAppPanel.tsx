@@ -5,6 +5,7 @@ import type { AppServiceNav } from './components/layout/navigation'
 import { HomePage } from './pages/HomePage'
 import { DetailPage } from './pages/DetailPage'
 import { InstallWizard } from './pages/InstallWizard'
+import { ShelfPage } from './pages/ShelfPage'
 import {
   AppServiceStoreProvider,
 } from './hooks/use-app-service-store'
@@ -53,6 +54,8 @@ function PageRouter({
       )
     case 'install':
       return <InstallWizard onNavigate={onNavigate} onOpenInstaller={openAppInstaller} />
+    case 'shelf':
+      return <ShelfPage onNavigate={onNavigate} />
     case 'home':
     default:
       return <HomePage onNavigate={onNavigate} onOpenInstaller={openAppInstaller} />

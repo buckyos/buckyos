@@ -12,6 +12,8 @@ import { messageHubEn, messageHubZh } from './messagehub'
 import { homeStationEn, homeStationZh } from './homestation'
 import { homeStationFollowEn, homeStationFollowZh } from './homestation-follow'
 import { appServiceEn, appServiceZh } from './app-service'
+import { appInstallerEn, appInstallerZh } from './app-installer'
+import { appServiceManageEn, appServiceManageZh } from './app-service-manage'
 import { agentSetupEn, agentSetupZh } from './agent-setup'
 import { usersAgentsEn, usersAgentsZh } from './users-agents'
 import { presentationEn, presentationZh } from './presentation'
@@ -36,6 +38,8 @@ import { agentBrowserEn, agentBrowserZh } from './agent-browser'
 import { agentBrowserConversationEn, agentBrowserConversationZh } from './agent-browser-conversation'
 import { agentBrowserReflowEn, agentBrowserReflowZh } from './agent-browser-reflow'
 import { agentBrowserSiteEn, agentBrowserSiteZh } from './agent-browser-site'
+import { extToolsInstallEn, extToolsInstallZh } from './ext-tools-install'
+import { agentTemplatesEn, agentTemplatesZh } from './agent-templates'
 import type { SupportedLocale } from '../models/ui'
 
 type Dictionary = Record<string, string>
@@ -284,8 +288,6 @@ const en: Dictionary = {
   'appService.stateLabel.not_running': 'Not running',
   'appService.stateLabel.not_created': 'Not created',
   'appService.source.title': 'Add an application',
-  'appService.source.personalServerTitle': 'Choose from Personal Server',
-  'appService.source.personalServerBody': 'Only .pikg files can be returned to App Service. Server paths remain hidden.',
   'appService.source.choosePackage': 'Choose package',
   'appService.install.systemInstaller': 'System App Installer',
   'taskCenter.nav.home': 'Home',
@@ -1095,8 +1097,6 @@ const zhCN: Dictionary = {
   'appService.stateLabel.not_running': '未运行',
   'appService.stateLabel.not_created': '未创建',
   'appService.source.title': '添加应用',
-  'appService.source.personalServerTitle': '从 Personal Server 选择',
-  'appService.source.personalServerBody': '只能向 App Service 返回 .pikg 文件引用，服务端路径不会暴露。',
   'appService.source.choosePackage': '选择包',
   'appService.install.systemInstaller': '系统 App Installer',
   'taskCenter.nav.home': '首页',
@@ -1657,8 +1657,8 @@ const zhCN: Dictionary = {
 }
 
 export const dictionaries: Record<SupportedLocale, Dictionary> = {
-  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...fileBrowserReviewEn, ...agentSetupEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserReflowEn, ...agentBrowserSiteEn, ...archiveEn, ...desktopEditEn },
-  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...fileBrowserReviewZh, ...agentSetupZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserReflowZh, ...agentBrowserSiteZh, ...archiveZh, ...desktopEditZh },
+  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...appInstallerEn, ...appServiceManageEn, ...fileBrowserReviewEn, ...agentSetupEn, ...agentTemplatesEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserReflowEn, ...agentBrowserSiteEn, ...extToolsInstallEn, ...archiveEn, ...desktopEditEn },
+  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...appInstallerZh, ...appServiceManageZh, ...fileBrowserReviewZh, ...agentSetupZh, ...agentTemplatesZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserReflowZh, ...agentBrowserSiteZh, ...extToolsInstallZh, ...archiveZh, ...desktopEditZh },
   'zh-TW': {},
   ja: {},
   ko: {},

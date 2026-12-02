@@ -8,14 +8,17 @@
 
 ## Extension tools
 
-The administrator chooses Zone-wide packages; each node reconciles them. Prefix these verbs with `buckyos`:
+The administrator chooses Zone-wide packages; each node reconciles them. A package is its AppId: the desired state is kept under the manifest `id` and names whose package of that id it is. Prefix these verbs with `buckyos`:
 
 | Command | Use |
 | --- | --- |
-| `ext-tools list`, `ext-tools status` | Inspect available packages/commands, requested versions, per-node stages, errors and online items. |
-| `ext-tools enable <id> [--version v] [--dry-run]`, `ext-tools disable <id>` | Enable with dependencies, upgrade/rollback or disable when no enabled dependent remains. |
-| `ext-tools import <file.pikg>` | Import unmodified official release (R2 manifest `pikg.path`); an installer seed with no `latest` needs import before upgrade. |
+| `ext-tools list`, `ext-tools status` | `list`: what can be enabled, by publisher (`app_id`): Repo versions and the version this release's seed carries (`seed`). `status`: requested versions, per-node stages, errors, online items, `upgrade` (a newer version of the same publisher, Repo or seed: offered, never automatic), `others` (other publishers of the id), `desired_error` (the record does not read; nodes keep what they have). |
+| `ext-tools enable <id> [--version v] [--app-id a] [--rollback] [--replace] [--dry-run]`, `ext-tools disable <id>` | Enable with dependencies (nodes install those first), upgrade within the same publisher, or disable when no enabled dependent remains. A lower version only with `--rollback` (the version the enabled one replaced); another publisher's package of the same id only with `--replace`. A package only the seed has is installed by each node from its own release seed. |
+| `ext-tools import <file.pikg> [--dry-run] [--confirm-conflict]` | Administrator. Import an unmodified release (R2 manifest `pikg.path`) or an integrator's package. Same version with other content is refused; same content is already there. `--dry-run` shows security/risk level, conflicts and what enabling it would do; another publisher's package of the same id needs `--confirm-conflict`. Desktop: Settings → Extension tools → Import package. |
 | `ext-tools download <id> <item> [--node n]` | Retry an online item, e.g. `ext-core chromium`. |
+| `ext-tools skills` | Command → skills of your Agents that use it (each Agent's `skills.list`). |
 | `skill status --agent <agent_id> [--runtime id]` | Identify missing commands and their providing package. |
+
+A package in the Repo reaches only the node that holds the Repo: another node reports `<content id> is not in this node's named store`. Until that is solved, enable packages that come with the release (each node has the seed) on multi-node Zones.
 
 On package failure, inspect per-node `error` and `node_daemon` logs (`ext_tools`). Package retries back off; failed upgrades preserve old version. Online items instead report `nodes.<node>.online.<item>` state missing/downloading/ready/failed, byte counts and error; `targets.<root>.waiting` lists dependent commands. A failed download needs upstream reachability and an explicit download retry even after restart. Workflow probes tools at startup and every 30 s. Resubmit failed `tools_missing` work after readiness.

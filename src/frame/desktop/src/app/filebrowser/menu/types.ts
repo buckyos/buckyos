@@ -56,6 +56,7 @@ export type FileMenuIcon =
   | 'reconnect'
   | 'pin'
   | 'unpin'
+  | 'install'
 
 export interface FileMenuAction {
   type: 'action'

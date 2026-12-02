@@ -27,6 +27,7 @@ function viewerKey(identity: CurrentIdentity): string | null {
 const isPreviewEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === PREVIEW_EMBED_PATH
 const isSelectEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === SELECT_EMBED_PATH
 const isConversationEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === CONVERSATION_EMBED_PATH
+const isAppInstallerEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === '/embed/sysdlg/app_installer'
 
 async function bootstrap() {
   const didRedirect = await consumePendingSiteDataReset()
@@ -96,6 +97,17 @@ async function bootstrap() {
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
         <SelectEmbedApp />
+      </StrictMode>,
+    )
+    return
+  }
+
+  // A standalone App tab frames the system installer dialog over itself: only the dialog, without the Desktop shell.
+  if (isAppInstallerEmbedRoute(window.location.pathname)) {
+    const { AppInstallerEmbedApp } = await import('./sysdlg/app_installer/AppInstallerEmbedApp')
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <AppInstallerEmbedApp />
       </StrictMode>,
     )
     return

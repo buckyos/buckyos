@@ -251,25 +251,61 @@ impl PackageBuckets {
     }
 
     /// Unbinds the packages of one app instance, all versions but `keep_version`
-    /// (`None`: all of them, the app is uninstalled).
+    /// (`None`: all of them and the PIKGs it was installed from, the app is uninstalled).
     pub(crate) async fn release(
         &self,
         owner: &str,
         app_id: &str,
         keep_version: Option<&str>,
     ) -> Result<(), RPCErrors> {
+        match keep_version {
+            Some(version) => self.release_except(owner, app_id, &[version], None).await,
+            None => self.release_except(owner, app_id, &[], Some(&[])).await,
+        }
+    }
+
+    /// Unbinds the packages of every version of one app instance but `keep_versions` (I9: the
+    /// installed one and the one the last upgrade replaced) and, when `keep_pikg_digests` is
+    /// given, the PIKGs those versions were installed from (`installed_pikg/<owner>/<app_id>/`).
+    pub(crate) async fn release_except(
+        &self,
+        owner: &str,
+        app_id: &str,
+        keep_versions: &[&str],
+        keep_pikg_digests: Option<&[&str]>,
+    ) -> Result<(), RPCErrors> {
         let prefix = package_prefix(owner, app_id);
         for bucket in [&self.packages, &self.objects] {
             for binding in bucket.list(&prefix).await? {
-                let version = binding.key[prefix.len()..].split('/').next();
-                if keep_version.is_some() && version == keep_version {
+                let version = binding.key[prefix.len()..].split('/').next().unwrap_or_default();
+                if keep_versions.contains(&version) {
                     continue;
                 }
                 bucket.delete(&binding.key).await?;
             }
         }
+        if let Some(keep) = keep_pikg_digests {
+            let pikg_prefix = installed_pikg_prefix(owner, app_id);
+            let kept: Vec<String> = match buckyos_api::AppId::parse(app_id) {
+                Ok(app_id) => keep
+                    .iter()
+                    .map(|digest| buckyos_api::installed_pikg_bucket_key(owner, &app_id, digest))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            for binding in self.packages.list(&pikg_prefix).await? {
+                if !kept.contains(&binding.key) {
+                    self.packages.delete(&binding.key).await?;
+                }
+            }
+        }
         Ok(())
     }
+}
+
+/// `installed_pikg/<owner>/<app_id>/`: the PIKGs the current and previous version came from.
+pub(crate) fn installed_pikg_prefix(owner: &str, app_id: &str) -> String {
+    format!("installed_pikg/{owner}/{app_id}/")
 }
 
 /// The app instance is gone: its own buckets are disposed of by data policy.
@@ -519,5 +555,61 @@ pub(crate) mod tests {
         assert!(buckets.objects.list("").await.unwrap().is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_keeps_the_previous_version_and_its_pikg() {
+        let buckets = PackageBuckets {
+            objects: Box::new(MemoryBucket::new(CONTROL_PANEL_PACKAGE_OBJECTS_BUCKET)),
+            packages: Box::new(MemoryBucket::new(CONTROL_PANEL_PACKAGES_BUCKET)),
+        };
+        let app = buckyos_api::AppId::parse("notes.alice.bns.did").unwrap();
+        let bind = |key: String| PutRequest {
+            key,
+            obj_id: "file:1".to_string(),
+            ..Default::default()
+        };
+        for version in ["0.1.0", "0.2.0", "0.3.0"] {
+            buckets
+                .packages
+                .put(bind(format!("alice/{app}/{version}/chunk")))
+                .await
+                .unwrap();
+            buckets
+                .objects
+                .put(bind(format!("alice/{app}/{version}/appdoc")))
+                .await
+                .unwrap();
+        }
+        for digest in ["sha256:aa", "sha256:bb", "sha256:cc"] {
+            buckets
+                .packages
+                .put(bind(buckyos_api::installed_pikg_bucket_key("alice", &app, digest)))
+                .await
+                .unwrap();
+        }
+        buckets
+            .release_except(
+                "alice",
+                app.as_str(),
+                &["0.3.0", "0.2.0"],
+                Some(&["sha256:cc", "sha256:bb"]),
+            )
+            .await
+            .unwrap();
+        let keys = |list: Vec<Binding>| list.into_iter().map(|b| b.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(buckets.objects.list("").await.unwrap()),
+            vec![
+                format!("alice/{app}/0.2.0/appdoc"),
+                format!("alice/{app}/0.3.0/appdoc")
+            ]
+        );
+        let packages = keys(buckets.packages.list("").await.unwrap());
+        assert_eq!(packages.len(), 4);
+        assert!(!packages.iter().any(|key| key.contains("0.1.0") || key.ends_with("aa.pikg")));
+
+        buckets.release("alice", app.as_str(), None).await.unwrap();
+        assert!(buckets.packages.list("").await.unwrap().is_empty());
     }
 }

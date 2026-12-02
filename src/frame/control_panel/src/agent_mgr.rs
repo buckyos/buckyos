@@ -563,9 +563,15 @@ impl InstalledTemplates {
             .transpose()
             .map_err(template_error)?
             .ok_or_else(|| reason("template_unavailable", &record.bucket_key))?;
-        PikgReader::open_named(self.store.clone(), &obj_id, Some(&record.digest))
+        let reader = PikgReader::open_named(self.store.clone(), &obj_id, Some(&record.digest))
             .await
-            .map_err(template_error)
+            .map_err(template_error)?;
+        if reader.inspection().app_doc_object_id != record.app_doc_object_id {
+            return Err(template_error(
+                "the bound template PIKG is not the registered AppDoc",
+            ));
+        }
+        Ok(reader)
     }
 }
 
@@ -602,12 +608,56 @@ pub(crate) async fn load_agent_template(
     })
 }
 
+/// One of the owner's Agents as a template's user.
+struct TemplateUser {
+    record: AgentInstallRecord,
+    follows: bool,
+    display_name: String,
+}
+
+async fn template_users(kv: &dyn AgentKv, owner: &str) -> Result<Vec<TemplateUser>, RPCErrors> {
+    let mut users = Vec::new();
+    for (_, record) in list_records(kv, Some(owner)).await? {
+        if record.state == AgentInstallState::Removed {
+            continue;
+        }
+        let follows = get_value::<AgentSettings>(kv, &agent_settings_key(owner, &record.agent_id))
+            .await
+            .unwrap_or_default()
+            .template_auto_update;
+        let display_name = get_value::<AgentProfile>(kv, &agent_profile_key(owner, &record.agent_id))
+            .await
+            .unwrap_or_default()
+            .resolved_display_name(&record.agent_id);
+        users.push(TemplateUser { record, follows, display_name });
+    }
+    Ok(users)
+}
+
+/// Which of the owner's Agents a template builds, at which version, and whether they follow it.
+fn used_by(users: &[TemplateUser], template_id: &str, current: Option<&ObjId>) -> Vec<Value> {
+    users
+        .iter()
+        .filter(|user| user.record.template_id == template_id)
+        .map(|user| {
+            json!({
+                "agent_id": user.record.agent_id,
+                "display_name": user.display_name,
+                "version": user.record.template_version,
+                "follows_template": user.follows,
+                "update_available": current.is_some_and(|id| *id != user.record.template_app_doc_object_id),
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn list_agent_templates(
     kv: &dyn AgentKv,
     templates: &InstalledTemplates,
     root: &Path,
     owner: &str,
 ) -> Result<Vec<Value>, RPCErrors> {
+    let users = template_users(kv, owner).await?;
     let mut bundled = load_install_settings(kv)
         .await?
         .agent_templates
@@ -619,27 +669,115 @@ pub(crate) async fn list_agent_templates(
         let app_id = AppId::parse(&raw_app_id).map_err(template_error)?;
         let reader = open_bundled_template(root, &config).await?;
         validate_template(&reader, &app_id)?;
-        summaries.push(
-            AgentTemplate {
-                source: AgentTemplateSource::Bundled,
-                app_id,
-                reader,
-            }
-            .summary(),
-        );
+        let template = AgentTemplate {
+            source: AgentTemplateSource::Bundled,
+            app_id,
+            reader,
+        };
+        let mut summary = template.summary();
+        summary["used_by"] = json!(used_by(&users, &template.template_id(), Some(template.object_id())));
+        summary["deletable"] = json!(false);
+        summaries.push(summary);
     }
     let mut installed = kv.list(&format!("users/{owner}/agent_templates")).await?;
     installed.sort();
     for raw_app_id in installed {
         let app_id = AppId::parse(&raw_app_id).map_err(template_error)?;
         let template_id = template_id_of(AgentTemplateSource::Installed, &app_id);
-        summaries.push(
-            load_agent_template(kv, templates, root, owner, &template_id)
-                .await?
-                .summary(),
-        );
+        let Some((record, _)) =
+            get_json::<AgentTemplateRecord>(kv, &agent_template_record_key(owner, &app_id)).await?
+        else {
+            continue;
+        };
+        let opened = match templates.reader(&record).await {
+            Ok(reader) => validate_template(&reader, &app_id).map(|_| reader),
+            Err(error) => Err(error),
+        };
+        let mut summary = match opened {
+            Ok(reader) => AgentTemplate {
+                source: AgentTemplateSource::Installed,
+                app_id: app_id.clone(),
+                reader,
+            }
+            .summary(),
+            // Listed so that it can be deleted; never offered for a new Agent.
+            Err(error) => json!({
+                "template_id": template_id,
+                "source": AgentTemplateSource::Installed,
+                "app_id": app_id,
+                "app_did": record.app_did.to_string(),
+                "name": app_id.as_str().split('.').next().unwrap_or_default(),
+                "show_name": "",
+                "description": "",
+                "version": record.version,
+                "is_default": false,
+                "error": error.to_string(),
+            }),
+        };
+        let users_of = used_by(&users, &template_id, Some(&record.app_doc_object_id));
+        summary["deletable"] = json!(users_of.is_empty());
+        summary["used_by"] = json!(users_of);
+        summary["owner_user_id"] = json!(owner);
+        summary["installed_at"] = json!(record.installed_at);
+        summary["pikg"] = json!(record.pikg);
+        summaries.push(summary);
     }
     Ok(summaries)
+}
+
+/// The template an Agent's `template_id` names now: its AppDoc object id and version. `None` when it is gone.
+async fn current_template(kv: &dyn AgentKv, owner: &str, template_id: &str) -> Option<(ObjId, String)> {
+    match parse_template_id(template_id).ok()? {
+        (AgentTemplateSource::Bundled, app_id) => {
+            let settings = load_install_settings(kv).await.ok()?;
+            let config = settings.agent_templates.get(app_id.as_str())?;
+            let reader = open_bundled_template(&get_buckyos_root_dir(), config).await.ok()?;
+            let inspection = reader.inspection();
+            Some((inspection.app_doc_object_id.clone(), inspection.app_doc.version.clone()))
+        }
+        (AgentTemplateSource::Installed, app_id) => {
+            get_value::<AgentTemplateRecord>(kv, &agent_template_record_key(owner, &app_id))
+                .await
+                .map(|record| (record.app_doc_object_id, record.version))
+        }
+    }
+}
+
+/// XA3: an installed template leaves the owner's library; refused while any of the owner's Agents (being created
+/// included) is built from it.
+pub(crate) async fn delete_agent_template(
+    kv: &dyn AgentKv,
+    templates: &InstalledTemplates,
+    owner: &str,
+    app_id: &AppId,
+) -> Result<AgentTemplateRecord, RPCErrors> {
+    let template_id = template_id_of(AgentTemplateSource::Installed, app_id);
+    let users: Vec<String> = template_users(kv, owner)
+        .await?
+        .into_iter()
+        .filter(|user| user.record.template_id == template_id)
+        .map(|user| user.record.agent_id.to_string())
+        .collect();
+    if !users.is_empty() {
+        return Err(reason(
+            "template_in_use",
+            format!("{template_id} is used by {}", users.join(", ")),
+        ));
+    }
+    let key = agent_template_record_key(owner, app_id);
+    let (record, version) = get_json::<AgentTemplateRecord>(kv, &key)
+        .await?
+        .ok_or_else(|| reason("template_not_found", &template_id))?;
+    kv.exec_tx(
+        HashMap::from([(key.clone(), KVAction::Remove)]),
+        Some((key, version)),
+    )
+    .await
+    .map_err(|error| reason("template_busy", format!("the template changed concurrently ({error}); try again")))?;
+    if let Err(error) = templates.bucket.delete(&record.bucket_key).await {
+        warn!("unbind deleted Agent template {}: {error}", record.bucket_key);
+    }
+    Ok(record)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -670,6 +808,7 @@ pub(crate) async fn store_agent_template(
     digest: &str,
     source: &ObjId,
     now: u64,
+    pikg: Option<&buckyos_api::pikg_trust::PikgInstallRecord>,
 ) -> Result<TemplateStoreAction, RPCErrors> {
     let app_id = AppId::from_app_did(app_doc.app_did()).map_err(template_error)?;
     let key = agent_template_record_key(owner, &app_id);
@@ -710,6 +849,7 @@ pub(crate) async fn store_agent_template(
         bucket_key: bucket_key.clone(),
         bucket_version: bound.version,
         installed_at: now,
+        pikg: pikg.cloned(),
     };
     let raw = to_json(&record)?;
     let (action_kv, main_key) = match existing.as_ref() {
@@ -726,6 +866,207 @@ pub(crate) async fn store_agent_template(
         }
     }
     Ok(action)
+}
+
+// ---------------------------------------------------------------------------
+// template packages: unpacked, checked by the Loader, compared with an AgentRoot
+// ---------------------------------------------------------------------------
+
+const AGENT_SUB_PKG: &str = "agent";
+const SKILLS_SUB_PKG: &str = "agent_skills";
+const OPENDAN_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A template's `agent` sub package and, when it has one, its `agent_skills` sub package, unpacked the way
+/// node-daemon deploys them.
+pub(crate) struct UnpackedTemplate {
+    pub agent: PathBuf,
+    pub skills: Option<PathBuf>,
+}
+
+async fn unpack_sub_pkg(reader: &PikgReader, name: &str, dir: &Path) -> Result<Option<PathBuf>, RPCErrors> {
+    let Some((digest, entry)) = reader
+        .inspection()
+        .package_meta
+        .content_index
+        .iter()
+        .find(|(_, entry)| entry.sub_pkg_name == name)
+    else {
+        return Ok(None);
+    };
+    if entry.format != crate::pikg::PIKG_CONTENT_FORMAT_TAR_GZ {
+        return Err(template_error(format!("sub package `{name}` is `{}`, not tar.gz", entry.format)));
+    }
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|error| reason("template_unpack_failed", error))?;
+    let archive = dir.join(preferred_archive_name(name));
+    reader
+        .copy_content_to_file(digest, &archive)
+        .await
+        .map_err(template_error)?;
+    let target = dir.join(name);
+    let into = target.clone();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        std::fs::create_dir_all(&into)?;
+        tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(&archive)?)).unpack(&into)?;
+        std::fs::remove_file(&archive)
+    })
+    .await
+    .map_err(|error| reason("template_unpack_failed", error))?
+    .map_err(|error| reason("template_unpack_failed", format!("sub package `{name}`: {error}")))?;
+    Ok(Some(target))
+}
+
+pub(crate) async fn unpack_template(reader: &PikgReader, dir: &Path) -> Result<UnpackedTemplate, RPCErrors> {
+    let agent = unpack_sub_pkg(reader, AGENT_SUB_PKG, dir)
+        .await?
+        .ok_or_else(|| template_error(format!("the template has no `{AGENT_SUB_PKG}` sub package")))?;
+    Ok(UnpackedTemplate {
+        agent,
+        skills: unpack_sub_pkg(reader, SKILLS_SUB_PKG, dir).await?,
+    })
+}
+
+fn template_work_dir(label: &str) -> PathBuf {
+    crate::app_install_driver::work_root().join(format!(".agent-{label}-{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// The Agent Loader of this node; its own checks and sync planning are what a template is held to.
+fn opendan_program() -> PathBuf {
+    get_buckyos_root_dir()
+        .join("bin")
+        .join("opendan")
+        .join(format!("opendan{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// `opendan <args>`: its exit status and JSON output. `None` when this node has no opendan.
+async fn run_opendan(args: &[&std::ffi::OsStr]) -> Result<Option<(i32, Value)>, RPCErrors> {
+    let program = opendan_program();
+    if !program.is_file() {
+        return Ok(None);
+    }
+    let output = tokio::time::timeout(
+        OPENDAN_TIMEOUT,
+        tokio::process::Command::new(&program).args(args).kill_on_drop(true).output(),
+    )
+    .await
+    .map_err(|_| reason("opendan_failed", format!("{} did not answer in time", program.display())))?
+    .map_err(|error| reason("opendan_failed", format!("run {}: {error}", program.display())))?;
+    let code = output.status.code().unwrap_or(-1);
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(value) if code == 0 || code == 1 => Ok(Some((code, value))),
+        _ => Err(reason(
+            "opendan_failed",
+            format!(
+                "{} exited with {code}: {}",
+                program.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        )),
+    }
+}
+
+/// M8: the result of the Loader's start-up checks on a template's `agent` package.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct AgentPackageCheck {
+    /// `false`: an Agent built from it would not start.
+    pub ok: bool,
+    /// Why the checks did not run (`opendan_unavailable`: this node has no opendan); `ok` is then true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    /// `[{file, message}]`, package-relative files.
+    pub problems: Vec<Value>,
+}
+
+/// M8: `opendan check-package` on the template's unpacked `agent` sub package — the checks the Loader runs on
+/// `agent.toml` at start-up, plus every behavior. Run before a template is registered.
+pub(crate) async fn check_agent_template_package(reader: &PikgReader) -> Result<AgentPackageCheck, RPCErrors> {
+    let dir = template_work_dir("check");
+    let result = async {
+        let unpacked = unpack_template(reader, &dir).await?;
+        Ok::<_, RPCErrors>(
+            match run_opendan(&["check-package".as_ref(), unpacked.agent.as_os_str()]).await? {
+                None => AgentPackageCheck {
+                    ok: true,
+                    skipped: Some("opendan_unavailable".to_string()),
+                    problems: Vec::new(),
+                },
+                Some((code, output)) => AgentPackageCheck {
+                    ok: code == 0,
+                    skipped: None,
+                    problems: output
+                        .get("problems")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+            },
+        )
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+/// The AgentRoot of an Agent when it is on this node.
+fn agent_root_of(owner: &str, agent_id: &AgentId) -> PathBuf {
+    get_buckyos_root_dir()
+        .join("data")
+        .join("home")
+        .join(owner)
+        .join("agents")
+        .join(agent_id.as_str())
+}
+
+/// XA6: what the Loader's sync would do to the Agent's AgentRoot with this template — files added, updated, kept
+/// because the Agent changed them, removed (`opendan rootfs-plan`). `available: false` with a reason when the
+/// AgentRoot is not on this node or there is no opendan to ask.
+pub(crate) async fn template_change_plan(reader: &PikgReader, agent_root: &Path) -> Result<Value, RPCErrors> {
+    if !agent_root.join(".meta").is_dir() {
+        return Ok(json!({ "available": false, "reason": "agent_root_elsewhere" }));
+    }
+    let dir = template_work_dir("plan");
+    let result = async {
+        let unpacked = unpack_template(reader, &dir).await?;
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "rootfs-plan".as_ref(),
+            "--agent-root".as_ref(),
+            agent_root.as_os_str(),
+            "--package".as_ref(),
+            unpacked.agent.as_os_str(),
+        ];
+        if let Some(skills) = unpacked.skills.as_deref() {
+            args.extend(["--skills-package".as_ref(), skills.as_os_str()]);
+        }
+        Ok::<_, RPCErrors>(match run_opendan(&args).await? {
+            None => json!({ "available": false, "reason": "opendan_unavailable" }),
+            Some((0, mut plan)) => {
+                plan["available"] = json!(true);
+                plan
+            }
+            Some((code, output)) => {
+                return Err(reason("opendan_failed", format!("rootfs-plan exited with {code}: {output}")))
+            }
+        })
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+/// Binds `agent.template.update` to the summary it confirms: the Agent, the template it is on and the one it moves to.
+fn template_update_digest(record: &AgentInstallRecord, template: &AgentTemplate) -> String {
+    build_named_object_by_json(
+        "agenttplupdate",
+        &json!({
+            "agent_id": record.agent_id,
+            "from": record.template_app_doc_object_id,
+            "template_id": template.template_id(),
+            "to": template.object_id(),
+        }),
+    )
+    .0
+    .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -2539,6 +2880,7 @@ impl ControlPanelServer {
         req: &RPCRequest,
         principal: &RpcAuthPrincipal,
         inspection: &InstallInspection,
+        pikg: &buckyos_api::pikg_trust::PikgInstallRecord,
     ) -> Result<Value, RPCErrors> {
         let InstallSource::LocalPikg { staging_handle } = Self::parse_install_source(req)? else {
             return Err(reason(
@@ -2599,6 +2941,7 @@ impl ControlPanelServer {
             pikg_digest,
             &staged,
             buckyos_get_unix_timestamp(),
+            Some(pikg),
         )
         .await?;
         info!(
@@ -2793,6 +3136,7 @@ impl ControlPanelServer {
             .filter(AppServiceSpec::is_installed)
             .map(|spec| runtime_view(&spec))
             .unwrap_or(Value::Null);
+        let latest = current_template(kv, owner, &record.template_id).await;
         Ok(json!({
             "agent_id": agent_id,
             "agent_did": agent_id.agent_did().to_string(),
@@ -2811,6 +3155,10 @@ impl ControlPanelServer {
                 "app_did": record.template_app_did.to_string(),
                 "version": record.template_version,
                 "loaded_version": info.and_then(|info| info.template_version),
+                "latest_version": latest.as_ref().map(|(_, version)| version),
+                "update_available": latest
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id != record.template_app_doc_object_id),
             },
             "runtime": runtime,
         }))
@@ -2879,6 +3227,169 @@ impl ControlPanelServer {
         .await?;
         Ok(RPCResponse::new(
             RPCResult::Success(json!({ "templates": templates })),
+            req.seq,
+        ))
+    }
+
+    // ── agent.template.delete / update_plan / update ────────────────────
+
+    /// XA3: removes an installed template from a library (the caller's; an admin names another with
+    /// `owner_user_id`). Package removal is an administrator's, in a sudo session.
+    pub(crate) async fn handle_agent_template_delete(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        crate::app_install_frontdoor::require_install_admin(principal, true)?;
+        let template_id = Self::require_param_str(&req, "template_id")?;
+        let owner = optional_text(req.params.get("owner_user_id"))
+            .unwrap_or_else(|| principal.owner_user_id.clone());
+        let (source, app_id) = parse_template_id(&template_id)?;
+        if source == AgentTemplateSource::Bundled {
+            return Err(reason("template_bundled", "a built-in template cannot be deleted"));
+        }
+        let kv = ZoneKv::connect().await?;
+        let record = delete_agent_template(&kv, &InstalledTemplates::open().await?, &owner, &app_id).await?;
+        info!(
+            "Agent template {template_id} {} of {owner} deleted by {}",
+            record.version, principal.username
+        );
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "ok": true,
+                "template_id": template_id,
+                "owner_user_id": owner,
+                "version": record.version,
+            })),
+            req.seq,
+        ))
+    }
+
+    async fn template_for_update(
+        &self,
+        kv: &dyn AgentKv,
+        req: &RPCRequest,
+        owner: &str,
+        record: &AgentInstallRecord,
+    ) -> Result<AgentTemplate, RPCErrors> {
+        let template_id = optional_text(req.params.get("template_id")).unwrap_or_else(|| record.template_id.clone());
+        load_agent_template(
+            kv,
+            &InstalledTemplates::open().await?,
+            &get_buckyos_root_dir(),
+            owner,
+            &template_id,
+        )
+        .await
+    }
+
+    /// XA6 / M10: what moving an Agent to its template's current version (or to another template, `template_id`)
+    /// does: the versions, the change summary of its AgentRoot, and the `plan_digest` `agent.template.update` binds.
+    pub(crate) async fn handle_agent_template_update_plan(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let agent_id = Self::param_agent_id(&req)?;
+        let kv = ZoneKv::connect().await?;
+        let (owner, record, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
+        let template = self.template_for_update(&kv, &req, &owner, &record).await?;
+        let satisfied = template.object_id() == &record.template_app_doc_object_id
+            && template.template_id() == record.template_id;
+        let changes = if satisfied {
+            json!({ "available": false, "reason": "satisfied" })
+        } else {
+            template_change_plan(&template.reader, &agent_root_of(&owner, &agent_id)).await?
+        };
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "agent_id": agent_id,
+                "from": {
+                    "template_id": record.template_id,
+                    "version": record.template_version,
+                    "app_doc_object_id": record.template_app_doc_object_id,
+                },
+                "to": {
+                    "template_id": template.template_id(),
+                    "source": template.source,
+                    "version": template.app_doc().version,
+                    "app_doc_object_id": template.object_id(),
+                },
+                "satisfied": satisfied,
+                "changes": changes,
+                "plan_digest": template_update_digest(&record, &template),
+            })),
+            req.seq,
+        ))
+    }
+
+    /// XA6 / M10: rebuilds the Agent from its template's current version, or from another template
+    /// (`template_id`), as `agent.template.update_plan` summarized it (`plan_digest`). Works for pinned Agents too:
+    /// it is the owner's explicit update. The Loader syncs the AgentRoot when the rebuilt App starts.
+    pub(crate) async fn handle_agent_template_update(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let agent_id = Self::param_agent_id(&req)?;
+        let plan_digest = Self::require_param_str(&req, "plan_digest")?;
+        let kv = ZoneKv::connect().await?;
+        let (owner, mut record, version) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
+        if record.state != AgentInstallState::Ready || record.runtime_task_id.is_some() {
+            return Err(reason(
+                "agent_busy",
+                "the Agent is being created, updated or removed; try again once it is ready",
+            ));
+        }
+        let template = self.template_for_update(&kv, &req, &owner, &record).await?;
+        if template_update_digest(&record, &template) != plan_digest {
+            return Err(reason(
+                "plan_changed",
+                "the template or the Agent changed since the summary was made; look at it again",
+            ));
+        }
+        let done = |action: &str, record: &AgentInstallRecord| {
+            json!({
+                "action": action,
+                "agent_id": agent_id,
+                "template_id": record.template_id,
+                "version": template.app_doc().version,
+                "runtime_task_id": record.runtime_task_id,
+            })
+        };
+        if template.object_id() == &record.template_app_doc_object_id && template.template_id() == record.template_id {
+            return Ok(RPCResponse::new(RPCResult::Success(done("satisfied", &record)), req.seq));
+        }
+        if template.template_id() != record.template_id {
+            record.template_id = template.template_id();
+            record.template_source = template.source;
+            record.template_app_did = template.app_doc().app_did().clone();
+            record.updated_at = buckyos_get_unix_timestamp();
+            commit_record(&kv, &owner, &record, version, HashMap::new())
+                .await?
+                .ok_or_else(|| reason("agent_busy", "the Agent changed concurrently; try again"))?;
+        }
+        self.start_agent_template_update(&kv, &owner, &agent_id).await?;
+        let (record, _) = load_record(&kv, &owner, &agent_id)
+            .await?
+            .ok_or_else(|| reason("agent_not_found", &agent_id))?;
+        if record.runtime_task_id.is_none() && &record.template_app_doc_object_id != template.object_id() {
+            return Err(reason("agent_busy", "the Agent is busy; try again"));
+        }
+        info!(
+            "Agent {agent_id} moves to template {} {} (asked by {})",
+            record.template_id,
+            template.app_doc().version,
+            principal.username
+        );
+        Ok(RPCResponse::new(
+            RPCResult::Success(done(
+                if record.runtime_task_id.is_some() { "template_update_started" } else { "template_updated" },
+                &record,
+            )),
             req.seq,
         ))
     }
@@ -3173,8 +3684,28 @@ impl ControlPanelServer {
         let allow_group = flag("allow_group")?;
         let homestation = flag("homestation")?;
         let auto_share_results = flag("auto_share_results")?;
+        let template_auto_update = flag("template_auto_update")?;
         let runtimes = req.params.get("runtimes");
         let default_runtime_id = req.params.get("default_runtime_id");
+        let role_supplement = match req.params.get("role_supplement") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.trim().to_string()),
+            Some(_) => {
+                return Err(RPCErrors::ParseRequestError(
+                    "role_supplement must be a string".to_string(),
+                ))
+            }
+        };
+        let permission_mode = match req.params.get("permission_mode") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value::<AgentPermissionMode>(value.clone()).map_err(|_| {
+                    RPCErrors::ParseRequestError(
+                        "permission_mode must be read_write or read_only".to_string(),
+                    )
+                })?,
+            ),
+        };
         // `null` goes back to the default conditions.
         let group_chat = match req.params.get("group_chat") {
             None => None,
@@ -3189,11 +3720,14 @@ impl ControlPanelServer {
             && group_chat.is_none()
             && homestation.is_none()
             && auto_share_results.is_none()
+            && template_auto_update.is_none()
+            && role_supplement.is_none()
+            && permission_mode.is_none()
             && runtimes.is_none()
             && default_runtime_id.is_none()
         {
             return Err(RPCErrors::ParseRequestError(
-                "agent.update changes allow_group, group_chat, homestation, auto_share_results, runtimes or default_runtime_id".to_string(),
+                "agent.update changes allow_group, group_chat, homestation, auto_share_results, template_auto_update, role_supplement, permission_mode, runtimes or default_runtime_id".to_string(),
             ));
         }
         let kv = ZoneKv::connect().await?;
@@ -3202,6 +3736,7 @@ impl ControlPanelServer {
         let mut settings = get_value::<AgentSettings>(&kv, &key)
             .await
             .unwrap_or_default();
+        let followed = settings.template_auto_update;
         if let Some(allow_group) = allow_group {
             settings.allow_group = allow_group;
         }
@@ -3214,6 +3749,12 @@ impl ControlPanelServer {
         if let Some(auto_share_results) = auto_share_results {
             settings.auto_share_results = auto_share_results;
         }
+        if let Some(template_auto_update) = template_auto_update {
+            settings.template_auto_update = template_auto_update;
+        }
+        if let Some(role_supplement) = role_supplement {
+            settings.role_supplement = role_supplement;
+        }
         crate::agent_runtimes::apply_update(&kv, &owner, Some(&agent_id), &mut settings, runtimes, default_runtime_id).await?;
         // Without a container runtime the Agent Service has nowhere else to
         // run: the default stays on a node runtime.
@@ -3225,16 +3766,65 @@ impl ControlPanelServer {
                 "no node of this zone runs containers: the Agent has to run on the host",
             ));
         }
-        kv.exec_tx(
-            HashMap::from([(key, KVAction::Update(to_json(&settings)?))]),
-            None,
-        )
-        .await?;
-        if runtimes.is_some() {
-            if let Err(error) = refresh_rbac_by_scheduler("agent runtime settings changed").await {
-                warn!("scheduler refresh after runtime change of {agent_id} failed: {error}");
+        let mut actions = HashMap::from([(key, KVAction::Update(to_json(&settings)?))]);
+        let mut main_key = None;
+        // The permission mode is part of the Agent's App: changing it rebuilds
+        // the App from the template, which must not move a pinned Agent to a
+        // newer template behind its owner's back.
+        let template_moved = current_template(&kv, &owner, &record.template_id)
+            .await
+            .filter(|(id, _)| *id != record.template_app_doc_object_id);
+        let mut rebuild = settings.template_auto_update && !followed && template_moved.is_some();
+        let mut mode_changed = false;
+        if let Some(mode) = permission_mode {
+            let spec_key = agent_spec_key(&owner, &agent_id);
+            let (mut spec, spec_version) = get_json::<AgentSpec>(&kv, &spec_key)
+                .await?
+                .ok_or_else(|| reason("agent_busy", "the Agent is still being created"))?;
+            if spec.permission_mode != mode {
+                if record.state != AgentInstallState::Ready || record.runtime_task_id.is_some() {
+                    return Err(reason(
+                        "agent_busy",
+                        "the Agent is being created, updated or removed; try again once it is ready",
+                    ));
+                }
+                if let (false, Some((_, latest))) = (settings.template_auto_update, &template_moved) {
+                    return Err(reason(
+                        "template_update_required",
+                        format!(
+                            "changing the permission mode rebuilds the Agent from its template, which is at {latest} while the Agent is pinned to {}: update the template first",
+                            record.template_version
+                        ),
+                    ));
+                }
+                spec.permission_mode = mode;
+                actions.insert(spec_key.clone(), KVAction::Update(to_json(&spec)?));
+                main_key = Some((spec_key, spec_version));
+                mode_changed = true;
+                rebuild = true;
             }
         }
+        kv.exec_tx(actions, main_key).await.map_err(|error| {
+            if mode_changed {
+                reason("agent_busy", "the Agent changed concurrently; try again")
+            } else {
+                error
+            }
+        })?;
+        if runtimes.is_some() || mode_changed {
+            if let Err(error) = refresh_rbac_by_scheduler("agent settings changed").await {
+                warn!("scheduler refresh after the change of {agent_id} failed: {error}");
+            }
+        }
+        if rebuild {
+            if let Err(error) = self.start_agent_template_update(&kv, &owner, &agent_id).await {
+                warn!("rebuild of Agent {agent_id} after its update failed: {error}");
+            }
+        }
+        let record = load_record(&kv, &owner, &agent_id)
+            .await?
+            .map(|(record, _)| record)
+            .unwrap_or(record);
         Ok(RPCResponse::new(
             RPCResult::Success(self.agent_entry(&kv, &owner, &record).await?),
             req.seq,
@@ -4585,6 +5175,7 @@ pub(crate) mod tests {
                     &digest,
                     &obj_id,
                     1,
+                    None,
                 )
                 .await
                 .unwrap()
@@ -4635,6 +5226,96 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(loaded.object_id(), &second.inspection().app_doc_object_id);
         assert!(loaded.summary()["is_default"] == json!(false));
+
+        // The packages an Agent is synced from, as node-daemon deploys them.
+        let unpacked = unpack_template(&second, &root.join("unpacked")).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(unpacked.agent.join("agent.toml")).unwrap(),
+            "role = \"jarvis 0.7.1\"\n"
+        );
+        assert!(unpacked.skills.is_none());
+        assert_eq!(
+            template_change_plan(&second, &root.join("no-such-agent")).await.unwrap(),
+            json!({ "available": false, "reason": "agent_root_elsewhere" })
+        );
+
+        // Listed with the Agents built from it; deleted only once none is.
+        kv.put(
+            INSTALL_SETTINGS_KEY,
+            &SystemInstallSettings { pre_install_apps: HashMap::new(), agent_templates: HashMap::new() },
+        );
+        let listed = list_agent_templates(&kv, &templates, &root, OWNER).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (&listed[0]["version"], &listed[0]["deletable"], &listed[0]["used_by"]),
+            (&json!("0.7.1"), &json!(true), &json!([]))
+        );
+        let agent_id = AgentId::from_agent_did(&agent_did_for(&zone(), "xiaobai")).unwrap();
+        let (private_key, public_key) = generate_ed25519_key_pair();
+        let spec = new_agent_spec(
+            &agent_id,
+            OWNER,
+            DID::from_str("did:web:devtest.test.buckyos.io").unwrap(),
+            serde_json::from_value(public_key).unwrap(),
+            AgentPermissionMode::ReadWrite,
+        )
+        .unwrap();
+        let request = AgentCreateRequest::parse(&json!({
+            "idempotency_key": "key-xiaobai",
+            "name": "xiaobai",
+            "template_id": "installed:jarvis.buckyos.bns.did",
+            "template_auto_update": false,
+        }))
+        .unwrap();
+        let agent = initial_record(
+            spec,
+            &request,
+            &request.fingerprint(),
+            request.template_id.clone(),
+            AgentTemplateSource::Installed,
+            BuiltFromTemplate {
+                app_did: DID::from_str("did:bns:jarvis.buckyos").unwrap(),
+                app_doc_object_id: first.inspection().app_doc_object_id.clone(),
+                version: "0.7.0".to_string(),
+            },
+            1,
+        );
+        kv.exec_tx(
+            reservation_actions(OWNER, &agent, &private_key, &request.settings(), &request.profile).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        let listed = list_agent_templates(&kv, &templates, &root, OWNER).await.unwrap();
+        assert_eq!(listed[0]["deletable"], json!(false));
+        assert_eq!(
+            listed[0]["used_by"],
+            json!([{
+                "agent_id": agent_id,
+                "display_name": "xiaobai",
+                "version": "0.7.0",
+                "follows_template": false,
+                "update_available": true,
+            }])
+        );
+        let template = load_agent_template(&kv, &templates, &root, OWNER, "installed:jarvis.buckyos.bns.did")
+            .await
+            .unwrap();
+        let digest = template_update_digest(&agent, &template);
+        let mut moved = agent.clone();
+        moved.template_app_doc_object_id = second.inspection().app_doc_object_id.clone();
+        assert_ne!(digest, template_update_digest(&moved, &template), "bound to the version the Agent is on");
+        let refused = delete_agent_template(&kv, &templates, OWNER, &app_id).await.unwrap_err().to_string();
+        assert!(refused.contains("template_in_use") && refused.contains(agent_id.as_str()), "{refused}");
+        begin_agent_removal(&kv, OWNER, &agent_id, 2).await.unwrap();
+        let record: AgentTemplateRecord = kv.read(&agent_template_record_key(OWNER, &app_id));
+        let deleted = delete_agent_template(&kv, &templates, OWNER, &app_id).await.unwrap();
+        assert_eq!(deleted.version, "0.7.1");
+        assert!(!kv.has(&agent_template_record_key(OWNER, &app_id)));
+        assert!(bucket.get(&record.bucket_key, None).await.unwrap().is_none());
+        assert!(list_agent_templates(&kv, &templates, &root, OWNER).await.unwrap().is_empty());
+        let missing = delete_agent_template(&kv, &templates, OWNER, &app_id).await.unwrap_err().to_string();
+        assert!(missing.contains("template_not_found"), "{missing}");
         drop(templates);
         drop(named);
         let _ = std::fs::remove_dir_all(root);

@@ -598,15 +598,15 @@ the core's “sibling names are unique” rule deduplicates concurrent builds an
 (one Workspace, one identity, one definition: Q1). The author is part of the identity, not the caller: whoever pulls
 and builds Alice's control keeps `author_did` Alice's. `def_id` stays the short host-local id.
 
-### `component.json` (`manifest_version: 4`, [schemas/component.schema.json](schemas/component.schema.json))
+### `component.json` (`manifest_version` up to 6, [schemas/component.schema.json](schemas/component.schema.json))
 
 | Key | Shape |
 | --- | --- |
-| `manifest_version` | `1` … `4` (required). A build accepts every version up to its own and reads older ones as their newest form; newer versions only add optional keys (Q19). Version 2 adds `kind: composite` and non-empty `deps`, version 3 `events`, HTML `host_api: 3`, the declarative `button` and composite `events` / `grid`, version 4 (控件机制 TODO) `actions`, HTML `host_api: 4` and the composite `projections`, `media`, slot `visible`, events `from { projection }` and `on` (see “Manifest 4” below): an older file using one fails the build with a hint to raise it |
+| `manifest_version` | `1` … `6` (required; `types.rs` `MANIFEST_VERSION`). A build accepts every version up to its own and reads older ones as their newest form; newer versions only add optional keys (Q19). Version 2 adds `kind: composite` and non-empty `deps`, version 3 `events`, HTML `host_api: 3`, the declarative `button` and composite `events` / `grid`, version 4 (控件机制 TODO) `actions`, HTML `host_api: 4` and the composite `projections`, `media`, slot `visible`, events `from { projection }` and `on` (see “Manifest 4” below), version 5 `on_bind` / `on_init_control` and HTML `host_api: 5` and `6` (see “Manifest 5 and 6” below), version 6 the template `category` of the package manifest (nothing new in `component.json`): an older file using one fails the build with a hint to raise it |
 | `ident` | `{ author_did, name }` (required) |
 | `kind` | `declarative` \| `html` \| `composite` (required). A composite has no `accepts` / `allow_no_source` (it is a container, not a Cell) and no `host_api` (it runs no code) |
 | `title` / `description` | ≤ 256 / ≤ 4000 characters (`title` required) |
-| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, 3 or 4; the declarative interpreter is version 1) |
+| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, up to 6, `HTML_API_LATEST`; the declarative interpreter is version 1) |
 | `events` | (version 3) `{ <name>: { title?, description?, params? } }`: the control's public events (next section, “Events and actions”); a composite declares its events in `composition.json` |
 | `actions` | (version 4) `[{ id, title, icon?, modes?, needs?, run }]`, ≤ 16: what the host offers on an instance's near toolbar (see “Manifest 4” below) |
 | `accepts`, `allow_no_source`, `default_size` | as on the definition: data types the main source may have, whether a Cell may have no source, `{ w, h }` |
@@ -700,8 +700,9 @@ data. `ws.import` keeps ids and does not use it.
 | --- | --- | --- |
 | `ext.build` | `structure` on the folder (a new definition), `update` on the definition and its directory | `workspace_id`, `files: [{ name, obj_id } \| { name, base64 }]`, `folder_id?`, `expect?: { def_rev, dir_rev }`, `force?`, `provenance?`, `dry_run?`, `idempotency_key?` → `ok`, `status: accepted`, `commit_id`, `seq`, `def_entity_id`, `dir_entity_id`, `ident`, `version`, `def_rev`, `dir_rev`, `build`, `diagnostics` (warnings) — or `unchanged: true` (same input digest as the current build, nothing committed) |
 | `ext.export` | `export` on each definition (`purpose: "pull"`: `read`) | `workspace_id`, `entity_ids[]` (definitions, or Cells / composite containers whose `def_ref` names one; deduplicated), `purpose?: package \| pull` → `manifest` (the AIWS manifest), `controls: [{ entity_id, ident, kind, version, def_rev, dir_rev, digest, dir, deps, built_at, files: [{ name, obj_id?, size, text? }] }]`, `files: [{ path, obj_id?, size, text? }]`. A package follows `def_dep`: what the chosen controls build on is added once (it needs `export` too); a pull names the chosen ones only |
-| `ext.install` | the caller's own library — an Agent's owner's, not a read-only Agent (`mode: dev`); the control panel installing for `owner` (`mode: installer`; a service caller is known by its session's `appid`) | `pikg: { bucket_id, key }` (a `.pikg` the caller bound into its own `user/aiworkspace/<user>/exports` — an Agent's session uploads into its owner's — consumed once installed) or `pikg: { obj_id }` (a `.pikg` FileObject the caller may read, judged at the NDM gateway; the Installer passes its staged object) or `from: { workspace_id, entity_ids[] }` + `package: { name, version, title? }` (export straight into the library), `mode`, `owner?` → `pkg_id`, `version`, `action: installed \| satisfied \| replaced`, `controls` |
-| `ext.list_library` | any account: its own library (an Agent: its owner's) | → `owner` (whose library it is), `packages: [{ pkg_id, version, title, author, mode, installed_at, controls: [{ ident, name, kind, version, digest, title, description, catalog, dir, deps }] }]` |
+| `ext.install` | a package file: the control panel installing for `owner` (`mode: installer`; a service caller is known by its session's `appid`), or an administrator's own `buckyos` session into its own library (`mode: dev`); a Workspace's own controls (`from`): the caller's own library — an Agent's owner's, not a read-only Agent | `pikg: { bucket_id, key }` (a `.pikg` the CLI bound into its own `user/aiworkspace/<user>/exports`, consumed once installed) or `pikg: { obj_id }` (a `.pikg` FileObject the caller may read, judged at the NDM gateway; the Installer passes its staged object), `mode`, `owner?`, `approved_by?`, `source?: { kind, referrer?, curator?, note? }` (installer); or `from: { workspace_id, entity_ids[] }` + `package: { name, version, title? }` (export straight into the library) → `pkg_id`, `version`, `action: installed \| satisfied \| upgraded`, `previous_version?`, `origin`, `record?` (rule 3), `controls`, `templates` |
+| `ext.list_library` | any account: its own library (an Agent: its owner's) | → `owner` (whose library it is), `packages: [{ pkg_id, version, title, author, origin, installed_at, app_doc_object_id, pikg_digest, security_level, risk_level, signer_did, approved_by, source, controls: [{ ident, name, kind, version, digest, title, description, catalog, dir, deps, migrations }] }]` |
+| `ext.library_entry` | its own library; the control panel: anyone's (`owner`) | `pkg_id`, `owner?` → `owner`, `installed: { version, origin, app_doc_object_id, digest, record } \| null` |
 | `ext.uninstall` | its own library (an Agent: its owner's, not a read-only Agent) | `pkg_id` → `removed` (Workspaces keep what they imported, D4) |
 | `ext.library_bundle` | its own library (an Agent: its owner's) | `pkg_id`, `idents?` → `manifest`, `controls: [{ ident, …, files: [{ name, size, obj_id, base64 }] }]` (the bytes, so a client can build them into a Workspace of another Zone) |
 | `ext.import` | as `ext.build` | `workspace_id`, `folder_id?`, `items: [{ pkg_id, ident }]` → one Commit for all items and what they build on (`status`, `commit_id`, `controls: [{ ident, def_entity_id, action: created \| satisfied }]`, dependencies first) |
@@ -772,7 +773,7 @@ A bundle (and the `aiws` sub-package of a `.pikg`) is `aiws-manifest.json` plus 
 ([schemas/aiws-manifest.schema.json](schemas/aiws-manifest.schema.json)):
 
 ```json
-{ "manifest_version": 2, "purpose": "aiws", "host_api": { "html": 2, "declarative": 1 },
+{ "manifest_version": 6, "purpose": "aiws", "host_api": { "html": 2, "declarative": 1 },
   "controls": [{ "ident": "did:bns:alice#kpi-card", "name": "kpi-card", "kind": "declarative", "version": 3,
                  "digest": "sha256:…", "dir": "controls/kpi-card/", "title": "KPI card" },
                { "ident": "did:bns:alice#kpi-board", "name": "kpi-board", "kind": "composite", "version": 1,
@@ -785,12 +786,40 @@ sub-folder is its relative path): an installer recomputes it from the files. `de
 `component.json` `deps`, and every one must be another control of the same manifest: an open closure is
 `LIBRARY_PACKAGE_INVALID` (`library.rs` `verify_bundle`; the CLI's `pikg build` / `pack` / `info` check the same).
 `workspace_templates` (manifest_version 3) lists Workspace templates carried under `templates/<id>/` (next section,
-“Workspace templates”). The PIKG side: AppDoc `app_type: "aiws"`, exactly one sub-package `pkg_list.aiws` (payload
+“Workspace templates”); from manifest_version 6 every entry carries a `category`: `workspace`, `canvas` or `paper`
+([PIKG 类型登记表 §9.3](../../../doc/pikg/types.md#93-aiws-模板分类), a `paper` template follows
+[schemas/paper-template.md](schemas/paper-template.md)). The PIKG side: AppDoc `app_type: "aiws"`, exactly one sub-package `pkg_list.aiws` (payload
 `aiws.tar.gz` = the bundle), no docker / web / native packages; the package id is the AppId of the AppDoc `did`, its
-version the AppDoc `version`. Installing one (`buckyos app install x.pikg` → control panel → `ext.install` with
-`mode: installer`; or `ext.install` with `mode: dev` from a client) creates no AppSpec and starts nothing; the
-library records it. The same package id at the same version with other content is refused
-(`LIBRARY_PACKAGE_INVALID`); a new version replaces the old one in the library (Workspaces keep their copies).
+version the AppDoc `version`. The payload is a `tar.gz` of the bundle, or (P6) a `dir` sub-package — a DirObject with
+its objects and chunks in the package — whose content goes into the named store object by object, what is there
+already skipped. `library.rs` `read_pikg` reads a package through the system reader (`buckyos_api::pikg::PikgReader`:
+structure, limits, `APPDOC.jwt` signature, payload digests) and keeps only the bundle checks; a package is at most
+256 MiB, its payload unpacked at most 256 MiB in 4096 files.
+
+Only a Zone administrator installs a package file (PIKG §3.7): through the system installer dialog or `buckyos app
+install x.pikg` (control panel → `ext.install` with `mode: installer`, `owner`, `approved_by`, `source`), or from the
+administrator's own command line (`ext.install` with `mode: dev`, accepted only from a `buckyos` session —
+`app:buckycli@<user>` — of an administrator, into the caller's own library). An Agent never installs one. It creates no
+AppSpec and starts nothing; the library records it with what every landing side records (rule 3: AppId, version,
+`app_doc_object_id`, `pikg_digest`, security and risk level from `buckyos_api::pikg_trust::assess`, signer, who
+approved it and when, the source) and answers `ext.list_library` with it (`origin`: `pikg`). Versions are semantic
+(rule 4, `decide_version`): the same version with the same content (the AppDoc object id) is `satisfied`, with other
+content refused, a lower version refused (`LIBRARY_PACKAGE_INVALID`, `data.version_rejection`), a higher one
+`upgraded` (it replaces the old one; Workspaces keep their copies). `ext.library_entry { pkg_id, owner? }` answers what
+a library holds for a package (the installer's plan; `owner` is the control panel's). A Workspace's own controls and
+templates saved into its owner's library (`ext.install { from }`) are no package install: anyone who may own a
+Workspace, `origin: workspace`, the same version rule on the bundle's content digest.
+
+**Preinstalled packages (M14).** The product preinstalls the `.pikg` files of `$BUCKYOS_ROOT/libexec/buckyos-agent/aiws-packages/`
+(standalone: `--preinstalled <dir>`; today the `paper` package) into every user's library, the first time the service
+opens that library after it starts: security level `system`, `origin: system`, by rule 4 (a newer version upgrades, an
+older or other content at the same version leaves the library alone). A version once seeded for a user is not seeded
+again (`library_seeded`): a user who removed it keeps it removed until the product brings a newer one.
+
+**Migrations (manifest 6, M13).** A control's manifest entry may carry `migrations: [{ from, to, config?, bindings?,
+slots?, events? }]`, one per older control version (`to` is the control's `version`): `ext.upgrade` applies the one
+whose `from` is the version the Workspace holds when its caller gives no migration for that control
+(`buckyos aiws ext-export --migrations <file>` writes them).
 
 CLI (`buckyos aiws`, buckyos-websdk `cli/modules/aiws.ts`; `aiws import` / `aiws export` stay the Block-control outline
 verbs): `build <dir> --workspace <ws> [--folder <id>] [--watch] [--dry-run] [--force] [--zone-path]` (`<dir>` is a local
@@ -798,10 +827,10 @@ folder when one exists there — its files go inline — or a Zone path, e.g. `/
 `.aiws-build.json` there keeps the base; `--watch` follows a Zone folder; sub-folders are part of the source; past 4 MiB
 inline the largest files go to your `exports` bucket and are sent by reference), `pull <def> --workspace <ws> --out <dir>
 [--local]`, `ext-export <def,…> --workspace <ws> --out <local dir> [--name <pkg>] [--version <v>] [--owner <did>]
-[--pikg] [--install]` (writes `<out>/aiws/`, then `pikg init/build/pack` in `<out>`; `--install` binds the `.pikg`
-into the `user/aiworkspace/<owner>/exports` bucket of the library's `owner` — yours; an Agent's owner's — and calls
-`ext.install`), `library list | install <file.pikg> | remove <pkg_id>` (`list` shows each control's `deps`; an Agent's
-library is its owner's), `ext-import <pkg_id>#<ident>,… --workspace <ws> [--folder <id>]` (what
+[--pikg] [--install] [--migrations <file>]` (writes `<out>/aiws/`, then `pikg init/build/pack` in `<out>`; `--install`,
+an administrator's, binds the `.pikg` into the `user/aiworkspace/<owner>/exports` bucket of the library's `owner` and calls
+`ext.install`), `library list | install <file.pikg> | remove <pkg_id>` (`list` shows each package's record and each
+control's `deps`; an Agent's library is its owner's; `install` is an administrator's), `ext-import <pkg_id>#<ident>,… --workspace <ws> [--folder <id>]` (what
 the items build on comes along); `pikg init --kind aiws-controls [--composite]` writes a package skeleton with one
 declarative (or composite) control, and `pikg build` / `pack` / `info` check an `aiws` bundle as the library does. The
 drivers are buckyos-websdk `src/aiws_ext.ts` (shared with the Desktop: `checkComponent`, `checkComposition`,
@@ -959,6 +988,18 @@ declared one; `ui/extensions/htmlRuntime.ts`, `bridge.ts`):
 | `aiws.mediaUrl(binding, member?)` | a Range-playable address of a bound audio / video asset or of a member of a bound directory (`asset.stream_url`; a blob URL when no stream address is available) |
 | `aiws.on('action:<id>', handler)` | a declared action forwarded by the host (`forward`) |
 
+### Manifest 5 and 6, HTML host API 5 and 6
+
+- **Manifest 5** (控件 on_bind TODO, `notepads/aiworkspace-control-on-bind-todo.md` §2.6, §2.9): `component.json` may declare
+  `on_bind` (what a control binds when it is placed) and `on_init_control` (what runs after its children are placed). A
+  composite declares steps (`types.rs` `check_bind_steps`: `on_bind` `{ binding, pick | from_parent | create }`,
+  `on_init_control` `{ require: "children" }` / `{ then: { action } }`, at most 16 each); an HTML control writes `"script"`
+  and handles them in its script (`check_script_events`), which needs `host_api` 5 or above.
+- **HTML host API 5** (`HTML_BIND_API`): `aiws.on('bind')` and `aiws.on('init_control')` run before the Block is placed.
+- **HTML host API 6** (`HTML_API_LATEST`): `aiws.query(sql, params?)`, one SQL SELECT over the logical tables (核心 API
+  调整 R17); 5 and older have no `aiws.query`. Hosts run every version from 2 on.
+- **Manifest 6**: the package manifest's template entries carry `category` (previous section); `component.json` gains nothing.
+
 ### Source upgrades and migrations (`ext.upgrade`, Q30)
 
 | Method | Caller, rights | Params → result |
@@ -1026,13 +1067,22 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   `templates/<id>/chunks/<chunk id>` (the bytes of files and assets; ids in their file-name form, as in a `.bcanvas`
   package). The manifest's `workspace_templates` lists
   `{ id, title, description?, snapshot: "templates/<id>/snapshot.json", digest, requires: { host_api, controls:
-  [idents] }, params?: { <k>: { type: "string" | "number" | "boolean", title?, default? } }, reset?: { tables: [entity ids] }, meta? }`
+  [idents] }, params?: { <k>: { type: "string" | "number" | "boolean", title?, default? } }, reset?: { tables: [entity ids] }, meta?, category }`
   ([schemas/template.schema.json](schemas/template.schema.json)); `digest` is the content digest of every file under
   `templates/<id>/` (names relative to that folder: `snapshot.json`, `objects/<id>`, `chunks/<id>`; as a control's), `requires.controls` are controls of the same manifest.
   `meta` is any JSON object of at most 4 KiB (its JSON text) that the template's author keeps with it — a picture
   template's `{ kind, mode, roles }`, say; the service checks its size and never reads it.
+- **Category (manifest 6, N2).** `workspace` (a whole Workspace with its permission design: only
+  `ext.create_from_template`), `canvas` (canvases added into an existing Workspace: only `ext.add_from_template`), or a
+  registered standard built on canvases — `paper` ([schemas/paper-template.md](schemas/paper-template.md)). Required
+  from manifest 6; a template of an older manifest has none and is used both ways. `ext.export_template` writes
+  `workspace` unless the spec names another.
+- **Permission design.** A template exported by someone who manages the Workspace carries `templates/<id>/permissions.json`
+  (`{ format: "aiws-permissions/1", design }`: the groups without members, their entries, the macro bindings; entries whose
+  resource is not in the template are left out and reported as `dropped_permission_entries`). It is loaded only when a
+  Workspace is created from the template (groups without members, anonymous access off); adding canvases never loads it.
 - **`ext.export_template`** (`export` on the chosen Surfaces): `workspace_id`, `surfaces: [ids]`, `data?: [ids]`,
-  `template: { id, title, description?, params?, reset?, meta? }` → `template` (the manifest item), `controls` (the
+  `template: { id, title, description?, params?, reset?, meta?, category? }` → `template` (the manifest item), `controls` (the
   definitions it needs: `def_ref`s of the content, with their `deps`), `files: [{ path, base64 }]`. The snapshot holds
   the system nodes, the chosen Surfaces with their subtrees and content folders, what their Blocks reference
   (`source_ref`, `bindings`, `def_ref`, data shown by `on` handlers), the `data/extensions` closure of those
@@ -1042,18 +1092,23 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   { …, templates } }` export the templates with the controls; installing records them in `library_templates` (no
   Workspace is created). `verify_bundle` checks each item, its digest, that every object of the closure is present and
   hashes to its name, and that `requires.controls` are in the package. `ext.list_library` lists `templates: [{ id,
-  title, description, params, requires, meta }]` per package (`meta` as the item carries it, else `null`).
+  title, description, params, requires, meta, category }]` per package (`meta` and `category` as the item carries
+  them, else `null`).
 - **`ext.create_from_template`** (an account that may own Workspaces, the template from its own library — an Agent's
   owner's): `pkg_id`, `template_id`, `title?`, `params?` → `workspace_id`. The snapshot loads through `load_workspace`
   (new id, the caller as owner, rich texts as new lineages: the path of `ws.import new`), then one `internal` Commit
   replaces `{{params.<k>}}` in titles, Cell / container `config` and record / table values and clears the rows of
-  `reset.tables`. No id is remapped (the snapshot is a whole new Workspace); two creations are independent.
+  `reset.tables`. No id is remapped (the snapshot is a whole new Workspace); two creations are independent. A `canvas`
+  or `paper` template is refused (`INVALID_OPERATION`). The Workspace records where it came from (M18): `ws.get_info`
+  `from_template: { pkg_id, template_id, version }`.
 - **`ext.add_from_template`** (an account that may own Workspaces, the template from its own library — an Agent's
   owner's; `structure` on `parent_id`): `workspace_id`, `pkg_id`, `template_id`, `parent_id` (an id or a path:
   `surfaces` or a canvas folder), `id_seed?` (1–64 bytes; default: a random one), `title?`, `params?` → `ok`,
   `workspace_id`, `root_id` (the first Surface), `roots` (every Surface added, in the snapshot's tree order), `ids` (`{
-  <entity id in the template>: <entity id here> }`), `created`, `head_seq`, `commit_id` (when created), `template`,
-  `pkg_id`. Callers find the Blocks they fill by the ids the template's author gave them (`ids.hd`, `ids["s1-title"]`).
+  <entity id in the template>: <entity id here> }`), `created`, `version` (of the package it was made from),
+  `trusted_html` (when created), `head_seq`, `commit_id` (when created), `template`, `pkg_id`. A `workspace` template is
+  refused (`INVALID_OPERATION`). Callers find the Blocks they fill by the ids the template's author gave them (`ids.hd`,
+  `ids["s1-title"]`).
   - *What goes where.* The template's Surfaces with their subtrees go under `parent_id`; the canvas folders above them
     in the snapshot stay behind. Their content folders go under `canvas-content`, and every other entity of the
     snapshot — the data their Blocks bind or show, the chosen `data` — under `data` as it sat there: each added canvas
@@ -1073,9 +1128,23 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   - *One Commit*, origin `import`, written as the caller and judged on its rights where each entity goes (`structure`
     on `parent_id`, and on `canvas-content`, `data` and the extensions folder for what goes there). Content with a
     Source comes along only for the owner (`PERMISSION_DENIED` otherwise), as setting a Source is the owner's.
-  - *Idempotent by seed.* When `root_id` exists already, nothing is written: the same `ids` come back with
-    `created: false` (and `deleted: true` when that Surface has been deleted since). Without `id_seed` every call adds
-    another copy.
+  - *Trust (PIKG §3.13, S3).* The HTML controls it brings are `trusted` when the package's risk level is low;
+    otherwise only when the caller manages the definition (权限需求 Q32): `trusted_html: false` says a manager still has
+    to vouch for them (`entity.set_keys { trusted: true }`, the Desktop's “Trust this control”).
+  - *Idempotent by seed, by the version it was made from (M18).* Each addition is recorded in the Workspace
+    (`template_seed:<pkg_id>#<template_id>#<seed>` in its meta: package, template, version, seed, `root_id`, `roots`,
+    `ids`). The same seed again writes nothing while that first canvas is here and answers what was recorded —
+    the ids of the version it was made from, even after the library moved to a newer one — with `created: false` (and
+    `deleted: true` when that Surface has been deleted since). Without a record, when the `root_id` the seed gives exists
+    already, the same. Without `id_seed` every call adds another copy.
+- **Upgrades do not follow (M18).** A Workspace or canvas made from a template keeps what it was made from: a newer
+  version of the package changes only what is made afterwards, never re-applies or merges into what exists
+  ([PIKG 类型登记表 §9.3](../../../doc/pikg/types.md#93-aiws-模板分类)). Controls that came with a template carry no package provenance
+  and are not offered upgrades.
+- **The Desktop's own templates (M19).** The four templates of the Desktop's “New from template” (sample, demos) are
+  built-in client code (`desktop/src/app/aiworkspace/ui/shell` `TEMPLATES`, `createSampleWorkspace` / `createDemoWorkspace`),
+  not packages: they are not in any library, have no version and are not offered to Agents. Library templates are listed
+  beside them, grouped by category.
 
 ## Ink (手写笔, `notepads/aiworkspace-handwriting-todo.md` D0)
 
@@ -1779,7 +1848,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | wish | `check_input` (selector shape) | schema | a wish input is `entity`, `table_view { cell_id }` or `table_query { filter?, sorts?, fields? }`; `version { mode: follow \| fixed }` |
 | wish | `check_input` (targets), `validate_wish` (`program`) | reference | the input entity exists and a `table_view` cell is a table view of it; the program source object was uploaded |
 | block-def | `block_def_primitive` (`source_dir`, `deps`, `events`) | primitive, reference | `events` an object of ≤ 16 event names (each an object, ≤ 16 KiB), written by build / import / internal / replay Commits only; `deps` is `[{ ident, entity_id }]` (≤ 32, no repeats) and only build / import / internal / replay Commits change it; `source_dir` a live directory, each `deps` target a live definition, no cycle through `deps` (`REFERENCE_CYCLE`); judged when written |
-| block-def | `block_def_schema` | schema | known keys, `def_id` renderer id, `ident`, `version`, `manifest_version` ≤ 3, `kind` declarative / html / composite with the matching body (`composition`: an object ≤ 64 KiB, ≤ 16 slots named `[a-z][a-z0-9_]{0,31}`, `events` shaped like a definition's), `accepts` known data types, `default_size`, bindings, catalog, agent, provenance, ≤ 512 KiB |
+| block-def | `block_def_schema` | schema | known keys, `def_id` renderer id, `ident`, `version`, `manifest_version` 1 … `MANIFEST_VERSION`, `kind` declarative / html / composite with the matching body (`composition`: an object ≤ 64 KiB, ≤ 16 slots named `[a-z][a-z0-9_]{0,31}`, `events` shaped like a definition's), `accepts` known data types, `default_size`, bindings, catalog, agent, provenance, ≤ 512 KiB |
 | any (derived record) | `check_derived` | schema | the dependency record `{ wish_id, run_id, executor, inputs[], … }` of a generated result |
 | any (keyed object) | `check_keys` / `opt_text` / `check_locked` | schema | helper checks used by the validators above: known keys, bounded strings, `locked` boolean |
 | any (references) | `entity_refs`, `plan.rs` `check_ref_target` | reference | every indexed reference target is a live, readable entity of the admitted types (`REFERENCE_BROKEN`); a composite's `def_ref` is a `def` edge and its `bindings` `bind` edges, a definition's `deps` are `def_dep` edges (strong) |
@@ -1923,7 +1992,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `control.list`, `control.describe` | experimental | `kind` (describe) — the Block-control catalogue (`aiws/controls.json`: kind, summary, when, formats; describe adds the `agent` self-description) |
 | `control.import` | experimental | `parent_id`, `kind?` (`mindmap`), `format?` (`markdown` \| `opml`), `text`, `at? { x, y }`, `title?`, `config?`, `idempotency_key?` — a new control holding the outline, one Commit as the caller (its answer plus `container_id`, `nodes`) |
 | `control.export` | experimental | `entity_id`, `format?` — the control's Blocks as a Markdown outline or OPML (`text`), all expanded |
-| `ext.build`, `ext.export`, `ext.install`, `ext.list_library`, `ext.uninstall`, `ext.library_bundle`, `ext.import`, `ext.pack`, `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.add_from_template` | experimental | see “Extension controls” and “Extension controls P2 / P3” |
+| `ext.build`, `ext.export`, `ext.install`, `ext.list_library`, `ext.uninstall`, `ext.library_entry`, `ext.library_bundle`, `ext.import`, `ext.pack`, `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.add_from_template` | experimental | see “Extension controls” and “Extension controls P2 / P3” |
 | `lock.acquire` / `lock.renew` / `lock.release` / `lock.break` / `lock.list` | stable | `entity_ids[]`, `session_id`; `lock_ids[]`; `entity_id` |
 | `show.start` / `show.heartbeat` / `show.publish` / `show.command` / `show.watch` / `show.notes` / `show.end` | internal | see “Non-public shows” |
 | `presence.heartbeat` / `presence.leave` / `presence.list` | internal | `conn_id` (heartbeat, leave), `surface_id?`, `name?` (a guest's) — see “Presence and the work log” |
@@ -2045,9 +2114,10 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `control.export` | experimental | may enter; `read` on each entity |
 | `ext.build` | experimental | each operation's capability on its target (`schemas/operations.json`) |
 | `ext.export` | experimental | may enter; `read` on each entity |
-| `ext.install` | experimental | into the caller's own library, an Agent's owner's (R16); the control panel installs into anyone's |
+| `ext.install` | experimental | a package file: the App Installer (control panel, into anyone's library) or an administrator's command line (its own); a Workspace's own controls: into the caller's own library, an Agent's owner's (R16) |
 | `ext.list_library` | experimental | may own (unrestricted account or service) |
 | `ext.uninstall` | experimental | may own (unrestricted account or service) |
+| `ext.library_entry` | experimental | the caller's own library; the control panel reads anyone's |
 | `ext.library_bundle` | experimental | may own (unrestricted account or service) |
 | `ext.import` | experimental | may own (unrestricted account or service); each operation's capability on its target (`schemas/operations.json`) |
 | `ext.pack` | experimental | may own (unrestricted account or service); may enter; `read` on each entity |

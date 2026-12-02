@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "buckyos.ai-workspace/aiws-manifest/3",
+ "$id": "buckyos.ai-workspace/aiws-manifest/6",
  "title": "aiws-manifest.json: the controls of a bundle or of an `aiws` PIKG payload (Q13)",
  "description": "Root of an exported bundle and of the `aiws` sub-package of a .pikg: the manifest plus controls/<dir>/<file>. `digest` is `sha256:` over the canonical JSON [[file name, sha256 hex of its bytes], …] sorted by name, recomputed by every installer. `workspace_templates` (manifest_version 3, P3) lists Workspace templates carried as snapshots under templates/<id>/ (template.schema.json). A package export carries the def_dep closure of the chosen controls (deduplicated, P1); every `deps` entry names a control of the same manifest.",
  "type": "object",
@@ -15,7 +15,7 @@
   "manifest_version": {
    "type": "integer",
    "minimum": 1,
-   "maximum": 5
+   "maximum": 6
   },
   "purpose": {
    "const": "aiws"
@@ -97,6 +97,41 @@
        "pattern": "^did:[a-z0-9]+:[^/#\\s]+#[a-z0-9][a-z0-9._-]{0,63}$"
       },
       "description": "identities this control builds on; each must be another control of the same bundle (an installer refuses an open closure: LIBRARY_PACKAGE_INVALID)"
+     },
+     "migrations": {
+      "type": "array",
+      "maxItems": 32,
+      "description": "manifest_version 6 (M13): how instances of an older version of this control move to this one, by the version a Workspace holds (`from`, one entry each; `to` is `version`). `ext.upgrade` applies the entry whose `from` is the definition's version when its caller gives no migration.",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "from",
+        "to"
+       ],
+       "properties": {
+        "from": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "to": {
+         "type": "integer",
+         "minimum": 2
+        },
+        "config": {
+         "type": "object"
+        },
+        "bindings": {
+         "type": "object"
+        },
+        "slots": {
+         "type": "object"
+        },
+        "events": {
+         "type": "object"
+        }
+       }
+      }
      }
     }
    }

@@ -7,28 +7,53 @@ import {
   CircleStop,
   FileCode2,
   KeyRound,
+  Layers,
   Loader2,
   Play,
+  RotateCw,
   ScrollText,
   Server,
   Settings2,
   Square,
   Users,
+  Wrench,
   X,
 } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
+import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useServiceText } from '../useServiceText'
-import { callRpc } from '../../../api/rpc'
+import { callControlPanel } from '../../../api/user_mgr'
 import { AppIcon } from '../../../components/DesktopVisuals'
+import { isMockRuntime } from '../../../runtime'
+import {
+  clearOperation,
+  errorText,
+  failOperation,
+  followTask,
+  getAppManagement,
+  useAppManagementState,
+  useFollowedOperation,
+  useManagementAccess,
+  type AppManagementState,
+  type DataDisposition,
+  type DeploymentState,
+  type FollowedOperation,
+  type LifecycleVerb,
+  type ManagementAction,
+  type UpgradeCheck,
+} from '../data'
+import { useAppInstallerLauncher } from '../data/installer'
+import { useManagementSudo } from '../data/sudo'
+import { REVOKED_DIAGNOSTIC } from '../realApps'
 import { fetchAppLoginState, setAppLoginEnabled, type AppLoginState } from '../../../api/sso'
 import { fetchAppAvailability, setAppAvailability, type AppAvailabilityPolicy } from '../../../api/app_mgr'
 import { fetchUserGroups, fetchUserList, type UserGroupListItem, type UserInfo } from '../../../api/user_mgr'
 import { availabilityEntries, availabilityPreset, withEntry, withoutEntry, withPreset, type AvailabilityEntry, type AvailabilityPreset, type AvailabilityRules } from '../availability'
 import { useCurrentUser } from '../../../presentation/currentUser'
 import type { AppServiceNav } from '../components/layout/navigation'
-import { useAppServiceStore } from '../hooks/use-app-service-store'
+import { getSharedAppServiceStore, useAppServiceStore } from '../hooks/use-app-service-store'
 import type { AppServiceItem } from '../types'
 import { runtimeEvidenceValid, runtimeStatus } from '../mock/store'
 import { RuntimeSummary } from '../components/RuntimeSummary'
@@ -151,14 +176,14 @@ function SharePolicySetting({appInstanceId}:{appInstanceId:string}) {
   const [error,setError]=useState(false)
   useEffect(()=>{
     let active=true
-    void callRpc<SharePolicy>('apps.share.get',{app_instance_id:appInstanceId}).then(({data})=>{if (active) setPolicy(data)})
+    void callControlPanel<SharePolicy>('apps.share.get',{app_instance_id:appInstanceId}).then(({data})=>{if (active) setPolicy(data)})
     return ()=>{active=false}
   },[appInstanceId])
   if (!policy || policy.maximum === 'disabled') return null
   return <label className="block text-sm">{t('sso.share.level','Resource invitations')}
     <select className="ml-2" disabled={busy} value={policy.level} onChange={async e=>{
       setBusy(true)
-      const result=await callRpc<SharePolicy>('apps.share.set',{app_instance_id:appInstanceId,level:e.target.value})
+      const result=await callControlPanel<SharePolicy>('apps.share.set',{app_instance_id:appInstanceId,level:e.target.value})
       if (result.data) setPolicy(result.data)
       setError(!result.data)
       setBusy(false)
@@ -423,6 +448,411 @@ function SettingsEditor({ service }: { service: AppServiceItem }) {
   )
 }
 
+type Translate = ReturnType<typeof useI18n>['t']
+
+const buttonBase = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-40'
+const quietButton = { background: 'var(--cp-surface-2)', color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }
+
+function Dot({ color }: { color: string }) {
+  return <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-full" style={{ background: color }} />
+}
+
+const factColor = (value: boolean | null) => (value === true ? 'var(--cp-success)' : value === false ? 'var(--cp-danger)' : 'var(--cp-muted)')
+
+/** How the last operation on this App went, while it runs and once it ended. */
+function OperationNotice({ operation, onDismiss }: { operation: FollowedOperation; onDismiss: () => void }) {
+  const { t } = useI18n()
+  const running = operation.state === 'running' || operation.state === 'waiting'
+  const failed = operation.state === 'failed'
+  const text = running
+    ? t(`appServiceManage.op.running.${operation.kind}`)
+    : operation.state === 'succeeded'
+      ? t(`appServiceManage.op.succeeded.${operation.kind}`)
+      : failed
+        ? t(`appServiceManage.op.failed.${operation.kind}`)
+        : t(operation.state === 'canceled' ? 'appServiceManage.op.canceled' : 'appServiceManage.op.unknown')
+  return (
+    <section
+      data-testid="app-service-operation"
+      data-kind={operation.kind}
+      data-state={operation.state}
+      className="flex flex-wrap items-center gap-3 rounded-[18px] border px-4 py-3"
+      style={{
+        borderColor: failed ? 'color-mix(in srgb, var(--cp-danger) 30%, var(--cp-border))' : 'var(--cp-border)',
+        background: failed ? 'color-mix(in srgb, var(--cp-danger) 6%, var(--cp-surface))' : 'var(--cp-surface)',
+      }}
+    >
+      {running ? <Loader2 size={15} className="animate-spin" aria-hidden="true" style={{ color: 'var(--cp-accent)' }} /> : <Dot color={failed ? 'var(--cp-danger)' : operation.state === 'succeeded' ? 'var(--cp-success)' : 'var(--cp-muted)'} />}
+      <div className="min-w-0 flex-1 text-sm" style={{ color: 'var(--cp-text)' }}>
+        <p>{text}</p>
+        {operation.error && <p className="mt-1 break-words text-xs" style={{ color: 'var(--cp-muted)' }}>{operation.error}</p>}
+        {operation.taskId && <p className="mt-1 break-all text-xs" style={{ color: 'var(--cp-muted)' }}>{operation.taskId}</p>}
+      </div>
+      {!running && (
+        <button type="button" onClick={onDismiss} className={buttonBase} style={quietButton}>
+          {t('appServiceManage.op.dismiss')}
+        </button>
+      )}
+    </section>
+  )
+}
+
+/** M5: a revoked document is shown, not acted on. */
+function RevokedNotice() {
+  const { t } = useI18n()
+  return (
+    <section
+      data-testid="app-service-revoked"
+      className="flex items-start gap-3 rounded-[18px] border px-4 py-3"
+      style={{ borderColor: 'color-mix(in srgb, var(--cp-danger) 30%, var(--cp-border))', background: 'color-mix(in srgb, var(--cp-danger) 6%, var(--cp-surface))' }}
+    >
+      <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" style={{ color: 'var(--cp-danger)' }} />
+      <div className="min-w-0 text-sm">
+        <p className="font-semibold" style={{ color: 'var(--cp-text)' }}>{t('appServiceManage.revoked.title')}</p>
+        <p className="mt-1 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.revoked.body')}</p>
+      </div>
+    </section>
+  )
+}
+
+/** I6: configuration published, deployed on its nodes and running healthy are three facts, shown apart. */
+function DeploymentSection({ deployment, failed }: { deployment: DeploymentState | null; failed: boolean }) {
+  const { t } = useI18n()
+  const fact = (key: string, value: boolean | null) => t(
+    key === 'healthy' && deployment?.stopped ? 'appServiceManage.deployment.stopped'
+      : value === true ? 'appServiceManage.deployment.yes' : value === false ? 'appServiceManage.deployment.no' : 'appServiceManage.deployment.unknown',
+  )
+  return (
+    <section data-testid="app-service-deployment">
+      <SectionTitle icon={Layers}>{t('appServiceManage.deployment.title')}</SectionTitle>
+      <div className="rounded-[18px] border border-[var(--cp-border)] bg-[var(--cp-surface)] p-4">
+        {!deployment ? (
+          <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t(failed ? 'appServiceManage.deployment.unavailable' : 'app22.unknown')}</p>
+        ) : (
+          <>
+            <dl className="space-y-2.5">
+              {([
+                ['configPublished', deployment.configPublished],
+                ['deployed', deployment.deployed],
+                ['healthy', deployment.healthy],
+              ] as const).map(([key, value]) => (
+                <div key={key} className="flex items-center justify-between gap-4 text-xs" data-testid={`app-service-deployment-${key}`} data-value={String(value)}>
+                  <dt className="inline-flex items-center gap-2" style={{ color: 'var(--cp-text)' }}>
+                    <Dot color={factColor(value)} />
+                    {t(`appServiceManage.deployment.${key}`)}
+                  </dt>
+                  <dd style={{ color: 'var(--cp-muted)' }}>{fact(key, value)}</dd>
+                </div>
+              ))}
+            </dl>
+            <h3 className="mt-4 text-xs font-semibold" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.deployment.nodes')}</h3>
+            {deployment.nodes.length === 0 ? (
+              <p className="mt-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.deployment.noNodes')}</p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {deployment.nodes.map((node) => (
+                  <li key={node.nodeId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs" data-testid="app-service-deployment-node">
+                    <span className="min-w-0 break-all font-medium" style={{ color: 'var(--cp-text)' }}>{node.nodeId}</span>
+                    <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--cp-muted)' }}>
+                      <Dot color={factColor(node.healthy)} />
+                      {t(`appServiceManage.deployment.state.${node.state}`, node.state)}
+                      {node.healthy !== null && ` · ${t(node.healthy ? 'appServiceManage.deployment.nodeHealthy' : 'appServiceManage.deployment.nodeUnhealthy')}`}
+                    </span>
+                    {node.error && <span className="w-full break-words" style={{ color: 'var(--cp-danger)' }}>{t(`app22.error.${node.error}`, node.error)}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/** One administrator action of the Manage section: what it does, and its button. */
+function ManageRow({ title, hint, children, testId }: { title: string; hint?: React.ReactNode; children: React.ReactNode; testId: string }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-3 first:pt-0 last:pb-0" data-testid={testId}>
+      <div className="min-w-0 flex-1 basis-56">
+        <p className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{title}</p>
+        {hint && <div className="mt-0.5 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{hint}</div>}
+      </div>
+      <div className="flex shrink-0 flex-wrap gap-2">{children}</div>
+    </div>
+  )
+}
+
+function UpgradeResult({ check, interrupts, t }: { check: UpgradeCheck; interrupts: boolean; t: Translate }) {
+  const available = check.state === 'UPDATE_AVAILABLE' || check.state === 'PERMISSION_RECONFIRM_REQUIRED'
+  if (!available) return <p data-testid="app-service-upgrade-state" data-state={check.state}>{t(`appServiceManage.upgrade.state.${check.state}`)}</p>
+  return (
+    <div className="space-y-1.5" data-testid="app-service-upgrade-state" data-state={check.state}>
+      <p style={{ color: 'var(--cp-text)' }}>{t('appServiceManage.upgrade.available', undefined, { version: check.availableVersion ?? '' })}</p>
+      {check.permissionsAdded.length > 0 && (
+        <div>
+          <p>{t('appServiceManage.upgrade.permissions')}</p>
+          <ul className="mt-1 space-y-0.5" data-testid="app-service-upgrade-permissions">
+            {check.permissionsAdded.map((permission) => (
+              <li key={permission.scopePath} className="break-all font-mono text-[11px]" style={{ color: 'var(--cp-text)' }}>
+                {permission.scopePath}{permission.actions.length ? ` (${permission.actions.join(', ')})` : ''}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">{t('appServiceManage.upgrade.permissionsConfirm')}</p>
+        </div>
+      )}
+      {interrupts && <p data-testid="app-service-upgrade-interrupted">{t('appServiceManage.upgrade.interrupted')}</p>}
+    </div>
+  )
+}
+
+/** A secret garden being uninstalled (M7): what it may read now, and taking that back once it is gone. */
+interface Gardens {
+  grant: () => Promise<{ sources: string[] } | null>
+  revoke: () => Promise<boolean>
+}
+
+/** The garden helpers of Agent Browser (H), loaded only when an App is uninstalled; null when it is not a garden. */
+async function gardenOf(appInstanceId: string, categories: string[]): Promise<Gardens | null> {
+  const gardens = await import('../../agent-browser/site/gardens')
+  if (!gardens.isGardenApp({ categories })) return null
+  return { grant: () => gardens.gardenGrant(appInstanceId), revoke: () => gardens.revokeGardenGrants(appInstanceId) }
+}
+
+/** Which data choice an uninstall makes; the garden warning when the App is one (M7). */
+function UninstallBody({ name, garden, onDone }: { name: string; garden: Gardens | null; onDone: (choice?: DataDisposition) => void }) {
+  const { t } = useI18n()
+  const [choice, setChoice] = useState<DataDisposition>('retain')
+  const [sources, setSources] = useState<number | null>(null)
+  useEffect(() => {
+    if (!garden) return
+    let active = true
+    garden.grant().then((grant) => { if (active && grant) setSources(grant.sources.length) }, () => undefined)
+    return () => { active = false }
+  }, [garden])
+  return (
+    <div className="space-y-4" data-testid="app-service-uninstall-dialog">
+      <div role="radiogroup" aria-label={t('appServiceManage.uninstall.confirmTitle', undefined, { name })} className="flex flex-col gap-1">
+        {(['retain', 'delete'] as const).map((item) => (
+          <button
+            key={item}
+            type="button"
+            role="radio"
+            aria-checked={choice === item}
+            onClick={() => setChoice(item)}
+            data-testid={`app-service-uninstall-${item}`}
+            className="flex min-h-14 w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left"
+            style={{ background: choice === item ? 'color-mix(in srgb, var(--cp-accent) 10%, transparent)' : 'transparent' }}
+          >
+            <span aria-hidden="true" className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full" style={{ border: `2px solid ${choice === item ? 'var(--cp-accent)' : 'var(--cp-border)'}` }}>
+              {choice === item ? <span className="size-2.5 rounded-full" style={{ background: 'var(--cp-accent)' }} /> : null}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium" style={{ color: item === 'delete' ? 'var(--cp-danger)' : 'var(--cp-text)' }}>{t(`appServiceManage.uninstall.${item}`)}</span>
+              <span className="block text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t(`appServiceManage.uninstall.${item}Hint`)}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {garden && (
+        <p className="rounded-xl border px-3 py-2.5 text-xs leading-5" style={{ borderColor: 'var(--cp-border)', color: 'var(--cp-text)' }} data-testid="app-service-uninstall-garden">
+          {t('appServiceManage.uninstall.garden')}
+          {sources !== null ? ` ${t('appServiceManage.uninstall.gardenSources', undefined, { count: sources })}` : ''}
+        </p>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" onClick={() => onDone()} className="min-h-11 rounded-xl px-4 text-sm font-semibold" style={{ color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}>
+          {t('common.cancel')}
+        </button>
+        <button type="button" onClick={() => onDone(choice)} data-testid="app-service-uninstall-confirm" className="min-h-11 rounded-xl px-4 text-sm font-semibold" style={{ background: 'var(--cp-danger)', color: 'var(--cp-surface)' }}>
+          {t('appServiceManage.uninstall.confirm')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Upgrade, reconfigure, back to the previous version and uninstall (U5, M3, I9, I11, M7). For administrators only
+ * (§3.7): anyone else sees the actions disabled, with the reason.
+ */
+function ManageSection({
+  service,
+  name,
+  state,
+  isAdmin,
+  accessKnown,
+  busy,
+  onChanged,
+}: {
+  service: AppServiceItem
+  name: string
+  state: AppManagementState | null
+  isAdmin: boolean
+  /** Whether the account type is read yet: until then nothing is offered and no reason is given. */
+  accessKnown: boolean
+  busy: boolean
+  onChanged: () => void
+}) {
+  const { t } = useI18n()
+  const appInstanceId = service.app_instance_id!
+  const windowDialog = useWindowDialog()
+  const launcher = useAppInstallerLauncher()
+  const sudo = useManagementSudo()
+  const [check, setCheck] = useState<UpgradeCheck | 'checking' | null>(null)
+  const [upgradeError, setUpgradeError] = useState<string | null>(null)
+  // One key per offered upgrade: pressing Upgrade again after a failure replays the same task.
+  const [upgradeKey, setUpgradeKey] = useState<string | null>(null)
+  const offered = (action: ManagementAction) => isAdmin && !busy && !!state?.actions.includes(action)
+  const sheet = windowDialog.surface === 'mobile' ? 'sheet' : 'modal'
+  const adminReason = accessKnown && !isAdmin ? t('appServiceManage.adminOnly') : null
+
+  // The dialog itself opens the App on "view app"; this page only reads its state again.
+  const afterInstaller = () => onChanged()
+
+  const runCheck = async () => {
+    setCheck('checking')
+    setUpgradeError(null)
+    setUpgradeKey(`app-service:${crypto.randomUUID()}`)
+    try {
+      setCheck(await getAppManagement().checkUpgrade(appInstanceId))
+    } catch {
+      setCheck({ state: 'UNKNOWN', installedVersion: service.version, availableVersion: null, permissionsAdded: [], checkedAt: Date.now() })
+    }
+  }
+  // No password here: the dialog asks for it when the user confirms the upgrade (M2: new permissions included).
+  const upgrade = async () => {
+    setUpgradeError(null)
+    try {
+      const started = await getAppManagement().upgrade(appInstanceId, upgradeKey ?? `app-service:${crypto.randomUUID()}`)
+      if ('check' in started) {
+        setCheck(started.check)
+        return
+      }
+      await launcher.openUpgrade(started.launch)
+      afterInstaller()
+      setCheck(null)
+    } catch (error) {
+      setUpgradeError(t('appServiceManage.upgrade.failed', undefined, { detail: errorText(error) }))
+    }
+  }
+  const reconfigure = async () => {
+    await launcher.openReconfigure(appInstanceId)
+    afterInstaller()
+  }
+  const rollback = async () => {
+    const version = state?.rollbackVersion
+    if (!version) return
+    if (launcher.handlesRollback) {
+      await launcher.openRollback(appInstanceId)
+      afterInstaller()
+      return
+    }
+    const confirmed = await windowDialog.open<boolean>({
+      title: t('appServiceManage.rollback.confirmTitle', undefined, { version }),
+      description: t('appServiceManage.rollback.confirmBody', undefined, { name, version }),
+      size: 'sm',
+      presentation: sheet,
+      dismissible: true,
+      renderBody: () => null,
+      renderActions: ({ close, dismiss }) => (
+        <>
+          <button type="button" onClick={() => dismiss()} className="min-h-11 rounded-xl px-4 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('common.cancel')}</button>
+          <button type="button" onClick={() => close(true)} data-testid="app-service-rollback-confirm" className="min-h-11 rounded-xl px-4 text-sm font-semibold" style={{ background: 'var(--cp-accent)', color: 'var(--cp-surface)' }}>{t('appServiceManage.rollback.confirm')}</button>
+        </>
+      ),
+    })
+    if (!confirmed) return
+    const auth = await sudo(t('appServiceManage.rollback.sudoReason', undefined, { name, version }), t('appServiceManage.rollback.confirm'))
+    if (!auth) return
+    try {
+      const { taskId } = await getAppManagement().rollback(appInstanceId, auth)
+      followTask(appInstanceId, 'rollback', taskId, onChanged)
+    } catch (error) {
+      failOperation(appInstanceId, 'rollback', error)
+    }
+  }
+  const uninstall = async () => {
+    const garden = await gardenOf(appInstanceId, state?.categories ?? []).catch(() => null)
+    const choice = await windowDialog.open<DataDisposition>({
+      title: t('appServiceManage.uninstall.confirmTitle', undefined, { name }),
+      size: 'sm',
+      presentation: sheet,
+      dismissible: true,
+      renderBody: ({ close }) => <UninstallBody name={name} garden={garden} onDone={close} />,
+    })
+    if (!choice) return
+    const auth = await sudo(t('appServiceManage.uninstall.sudoReason', undefined, { name }), t('appServiceManage.uninstall.confirm'))
+    if (!auth) return
+    try {
+      const { taskId } = await getAppManagement().uninstall(appInstanceId, choice, auth)
+      followTask(appInstanceId, 'uninstall', taskId, async (ended) => {
+        if (ended === 'succeeded' && garden) await garden.revoke()
+      })
+    } catch (error) {
+      failOperation(appInstanceId, 'uninstall', error)
+    }
+  }
+
+  const checking = check === 'checking'
+  const result = check && check !== 'checking' ? check : null
+  const upgradable = result?.state === 'UPDATE_AVAILABLE' || result?.state === 'PERMISSION_RECONFIRM_REQUIRED'
+  return (
+    <section data-testid="app-service-manage">
+      <SectionTitle icon={Wrench}>{t('appServiceManage.manage.title')}</SectionTitle>
+      <div className="rounded-[18px] border border-[var(--cp-border)] bg-[var(--cp-surface)] p-4">
+        {adminReason && <p className="mb-3 text-xs leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="app-service-manage-admin-only">{adminReason}</p>}
+        <div className="divide-y" style={{ borderColor: 'var(--cp-border)' }}>
+          <ManageRow
+            testId="app-service-manage-upgrade"
+            title={t('appServiceManage.upgrade.title')}
+            hint={
+              <>
+                <p>{t('appServiceManage.upgrade.hint', undefined, { version: service.version })}</p>
+                {result && <div className="mt-1.5"><UpgradeResult check={result} interrupts={!!state?.upgradeInterruptsService} t={t} /></div>}
+                {upgradeError && <p className="mt-1.5" style={{ color: 'var(--cp-danger)' }}>{upgradeError}</p>}
+              </>
+            }
+          >
+            {upgradable ? (
+              <button type="button" disabled={!offered('upgrade')} onClick={() => void upgrade()} className={buttonBase} style={{ background: 'var(--cp-accent)', color: 'var(--cp-surface)' }} data-testid="app-service-upgrade-start">
+                {t('appServiceManage.upgrade.start')}
+              </button>
+            ) : (
+              <button type="button" disabled={!offered('upgrade') || checking} onClick={() => void runCheck()} className={buttonBase} style={quietButton} data-testid="app-service-upgrade-check">
+                {checking && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                {t(checking ? 'appServiceManage.upgrade.checking' : 'appServiceManage.upgrade.check')}
+              </button>
+            )}
+          </ManageRow>
+          <ManageRow
+            testId="app-service-manage-reconfigure"
+            title={t('appServiceManage.reconfigure.title')}
+            hint={launcher.canReconfigure ? t('appServiceManage.reconfigure.hint') : t('appServiceManage.reconfigure.unavailable')}
+          >
+            <button type="button" disabled={!offered('reconfigure') || !launcher.canReconfigure} onClick={() => void reconfigure()} className={buttonBase} style={quietButton} data-testid="app-service-reconfigure">
+              {t('appServiceManage.reconfigure.start')}
+            </button>
+          </ManageRow>
+          {state?.rollbackVersion && (
+            <ManageRow testId="app-service-manage-rollback" title={t('appServiceManage.rollback.title', undefined, { version: state.rollbackVersion })} hint={t('appServiceManage.rollback.hint')}>
+              <button type="button" disabled={!offered('rollback')} onClick={() => void rollback()} className={buttonBase} style={quietButton} data-testid="app-service-rollback">
+                {t('appServiceManage.rollback.start')}
+              </button>
+            </ManageRow>
+          )}
+          <ManageRow testId="app-service-manage-uninstall" title={t('appServiceManage.uninstall.title')} hint={t('appServiceManage.uninstall.hint')}>
+            <button type="button" disabled={!offered('uninstall')} onClick={() => void uninstall()} className={buttonBase} style={{ ...quietButton, color: 'var(--cp-danger)' }} data-testid="app-service-uninstall">
+              {t('appServiceManage.uninstall.start')}
+            </button>
+          </ManageRow>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 interface DetailPageProps {
   serviceId: string
   onNavigate: (nav: AppServiceNav) => void
@@ -439,17 +869,35 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
   useMobileHeader(isMobile && service ? { title: serviceText(service).title } : null)
   const currentUser = useCurrentUser()
   const ownsInstance = !!service?.app_instance_id && !!service.owner_user_id && service.owner_user_id === currentUser?.userId
+  const access = useManagementAccess()
+  const appInstanceId = service?.layer === 'app' ? service.app_instance_id : null
+  const manage = useAppManagementState(
+    appInstanceId,
+    isMockRuntime() ? store.getRevision() : `${service?.version}:${service?.status}:${service?.spec.enable}`,
+  )
+  const operation = useFollowedOperation(appInstanceId ?? serviceId)
+  const operationRunning = operation?.state === 'running' || operation?.state === 'waiting'
+  const refresh = () => {
+    manage.reload()
+    if (!isMockRuntime()) void getSharedAppServiceStore().refreshRealApps()
+  }
 
   if (!service) {
+    const uninstalled = operation?.kind === 'uninstall' && operation.state === 'succeeded'
     return (
-      <div className="mx-auto max-w-lg py-16">
-        <AlertTriangle size={24} style={{ color: 'var(--cp-danger)' }} />
+      <div className="mx-auto max-w-lg py-16" data-testid={uninstalled ? 'app-service-uninstalled' : undefined}>
+        {uninstalled
+          ? <CheckCircle2 size={24} style={{ color: 'var(--cp-success)' }} />
+          : <AlertTriangle size={24} style={{ color: 'var(--cp-danger)' }} />}
         <h1
           className="mt-4 font-display text-lg font-semibold"
           style={{ color: 'var(--cp-text)' }}
         >
-          {t('appService.detail.notFound', 'Application not found')}
+          {uninstalled
+            ? t('appServiceManage.uninstalled.title')
+            : t('appService.detail.notFound', 'Application not found')}
         </h1>
+        {uninstalled && <p className="mt-2 text-sm" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.uninstalled.body')}</p>}
         <button
           type="button"
           onClick={() => onNavigate({ page: 'home' })}
@@ -463,16 +911,30 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
     )
   }
 
-  const canStart =
-    store.scope.role === 'admin' &&
-    runtimeEvidenceValid(service.runtime) &&
-    !service.operation &&
-    service.available_actions.includes('start')
-  const canStop =
-    store.scope.role === 'admin' &&
-    runtimeEvidenceValid(service.runtime) &&
-    !service.operation &&
-    service.available_actions.includes('stop')
+  // The prototype keeps its store's rules: an administrator, fresh evidence, no operation under way. On a Zone,
+  // `apps.status` says which actions the caller has (owner or administrator).
+  const canRun = (verb: LifecycleVerb) => isMockRuntime()
+    ? store.scope.role === 'admin' &&
+      runtimeEvidenceValid(service.runtime) &&
+      !service.operation &&
+      service.available_actions.includes(verb === 'restart' ? 'stop' : verb)
+    : !operationRunning && !!manage.state?.actions.includes(verb)
+  const canStart = canRun('start')
+  const canStop = canRun('stop')
+  const canRestart = canRun('restart')
+  const runLifecycle = async (verb: LifecycleVerb) => {
+    if (!service.app_instance_id) return
+    const id = service.app_instance_id
+    clearOperation(id)
+    try {
+      const started = await getAppManagement().lifecycle(id, verb, { sessionToken: null })
+      if (started) followTask(id, verb, started.taskId, () => manage.reload())
+    } catch (error) {
+      failOperation(id, verb, error)
+    }
+  }
+  const revoked = manage.state?.docState === 'revoked' || service.diagnostics.includes(REVOKED_DIAGNOSTIC)
+  const diagnostics = service.diagnostics.filter((message) => message !== REVOKED_DIAGNOSTIC)
 
   return (
     <div className="space-y-7">
@@ -555,7 +1017,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
           <button
             type="button"
             disabled={!canStart}
-            onClick={() => store.startService(service.id)}
+            onClick={() => void runLifecycle('start')}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-40"
             style={{
               background: canStart
@@ -570,7 +1032,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
           <button
             type="button"
             disabled={!canStop}
-            onClick={() => store.stopService(service.id)}
+            onClick={() => void runLifecycle('stop')}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-40"
             style={{
               background: canStop ? 'var(--cp-danger)' : 'var(--cp-surface-2)',
@@ -580,8 +1042,29 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
             <Square size={13} aria-hidden="true" />
             {t('appService.action.stop', 'Stop')}
           </button>
+          {service.layer === 'app' && (
+            <button
+              type="button"
+              disabled={!canRestart}
+              onClick={() => void runLifecycle('restart')}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-40"
+              style={{
+                background: 'var(--cp-surface-2)',
+                color: canRestart ? 'var(--cp-text)' : 'var(--cp-muted)',
+                border: '1px solid var(--cp-border)',
+              }}
+            >
+              <RotateCw size={13} aria-hidden="true" />
+              {t('appServiceManage.action.restart')}
+            </button>
+          )}
         </div>
       </header>
+
+      {operation && (
+        <OperationNotice operation={operation} onDismiss={() => clearOperation(operation.appInstanceId)} />
+      )}
+      {revoked && <RevokedNotice />}
 
       {logsOpen && (
         <section>
@@ -671,6 +1154,21 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
         </section>
       </div>
 
+      {appInstanceId && (
+        <DeploymentSection deployment={manage.state?.deployment ?? null} failed={!!manage.error && !manage.state} />
+      )}
+      {appInstanceId && (
+        <ManageSection
+          service={service}
+          name={serviceText(service).title}
+          state={manage.state}
+          isAdmin={access.isAdmin}
+          accessKnown={access.known}
+          busy={operationRunning}
+          onChanged={refresh}
+        />
+      )}
+
       <section>
         <SectionTitle icon={AlertTriangle}>
           {t('appService.detail.diagnostics', 'Diagnostics')}
@@ -679,15 +1177,15 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
           className="rounded-[18px] p-4"
           style={{
             background:
-              service.diagnostics.length > 0
+              diagnostics.length > 0
                 ? 'color-mix(in srgb, var(--cp-danger) 6%, var(--cp-surface))'
                 : 'var(--cp-surface)',
-            border: `1px solid ${service.diagnostics.length > 0 ? 'color-mix(in srgb, var(--cp-danger) 24%, var(--cp-border))' : 'var(--cp-border)'}`,
+            border: `1px solid ${diagnostics.length > 0 ? 'color-mix(in srgb, var(--cp-danger) 24%, var(--cp-border))' : 'var(--cp-border)'}`,
           }}
         >
-          {service.diagnostics.length > 0 ? (
+          {diagnostics.length > 0 ? (
             <div className="space-y-3">
-              {service.diagnostics.map((message) => (
+              {diagnostics.map((message) => (
                 <div key={message} className="flex items-start gap-2.5">
                   <AlertTriangle
                     size={15}

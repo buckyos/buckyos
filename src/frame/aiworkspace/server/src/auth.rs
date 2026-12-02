@@ -55,6 +55,14 @@ pub trait Authenticator: Send + Sync {
     }
     /// The Agents of the account `owner` as `(AgentId, DID)`: whom a hosted run it starts can be handed to.
     async fn agents_of(&self, owner: &str) -> Result<Vec<(String, String)>, String>;
+    /// Is the account `principal` an active Zone administrator (T0-16: installing from a package file is theirs, §3.7)?
+    async fn is_admin(&self, _principal: &str) -> bool {
+        false
+    }
+    /// Who a package's signer is to `installer` (G3): the Zone's users, the installer's contacts, trusted publishers.
+    async fn signer_directory(&self, _installer: &str) -> buckyos_api::pikg_trust::SignerDirectory {
+        Default::default()
+    }
 }
 
 /// The kind of a principal from its form alone.
@@ -126,6 +134,9 @@ pub struct StaticIdentity {
     pub owner: Option<String>,
     #[serde(default)]
     pub agent_read_only: bool,
+    /// A Zone administrator (an account).
+    #[serde(default)]
+    pub admin: bool,
 }
 
 #[async_trait]
@@ -247,6 +258,9 @@ impl Authenticator for StaticTokens {
         out.sort();
         out.dedup();
         Ok(out)
+    }
+    async fn is_admin(&self, principal: &str) -> bool {
+        self.tokens.values().any(|t| t.principal == principal && t.class == StaticClass::Account && t.admin)
     }
 }
 
@@ -463,6 +477,15 @@ impl Authenticator for RuntimeAuth {
             }
         }
         guessed_caller(principal)
+    }
+    async fn is_admin(&self, principal: &str) -> bool {
+        use buckyos_api::{get_buckyos_api_runtime, UserState};
+        let Ok(runtime) = get_buckyos_api_runtime() else { return false };
+        let Ok(cp) = runtime.get_control_panel_client().await else { return false };
+        cp.get_user_settings_by_username(principal).await.is_ok_and(|u| u.user_id == principal && matches!(u.state, UserState::Active) && u.user_type.is_privileged())
+    }
+    async fn signer_directory(&self, installer: &str) -> buckyos_api::pikg_trust::SignerDirectory {
+        buckyos_api::pikg_trust::load_signer_directory(installer).await
     }
     async fn share_author(&self, principal: &str) -> Result<Caller, AccessDenial> {
         use buckyos_api::{get_buckyos_api_runtime, UserState, UserType};

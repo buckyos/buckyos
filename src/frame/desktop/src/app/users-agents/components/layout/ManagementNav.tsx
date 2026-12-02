@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { ArchiveRestore, ChevronRight, ContactRound, KeyRound, UsersRound, type LucideIcon } from 'lucide-react'
+import { ArchiveRestore, ChevronRight, ContactRound, KeyRound, Layers, UsersRound, type LucideIcon } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import type { SidebarSelection } from '../../datamodel/types'
 import { useUsersAgentsSnapshot } from '../../hooks/use-users-agents-store'
@@ -40,6 +40,7 @@ export function ManagementNav({ selection, onSelect }: ManagementNavProps) {
       hint: t('sso.invites.navHint'),
     },
     { kind: 'deleted-users', icon: ArchiveRestore, label: t('usersAgents.deleted.title') },
+    { kind: 'agent-templates', icon: Layers, label: t('agentTemplates.list.title') },
   ]
 
   return (

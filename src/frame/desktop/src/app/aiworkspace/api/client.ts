@@ -7,7 +7,7 @@ import type {
   UserPrefsRead, WorkspaceListItem,
   DerivedRecord, FreshnessInfo, Operation, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
-  ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSpec,
+  ExtAddFromTemplateResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSpec,
   AclAuditItem, AclEntityView, AclExplain, AclSubjectView,
   PresenceList, WorkLogFilter, WorkLogPage,
 } from './types'
@@ -75,7 +75,7 @@ export class AiwsClient {
   extExport(ws: Ws, entity_ids: string[], purpose: 'package' | 'pull' = 'package') { return this.call<Result<ExtExportResult>>('ext.export', { ...ws, entity_ids, purpose }) }
   extImport(ws: Ws, items: { pkg_id: string; ident: string }[]) { return this.call<Result<ExtBuildResult>>('ext.import', { ...ws, items }) }
   extInstallFrom(ws: Ws, entity_ids: string[], pkg: { name: string; version: string; title?: string }, templates?: TemplateSpec[]) {
-    return this.call<Result<{ pkg_id: string; version: string; action: string }>>('ext.install', { from: { ...ws, entity_ids, ...(templates?.length ? { templates } : {}) }, package: pkg, mode: 'dev' })
+    return this.call<Result<{ pkg_id: string; version: string; action: string }>>('ext.install', { from: { ...ws, entity_ids, ...(templates?.length ? { templates } : {}) }, package: pkg })
   }
   /** P2 (Q30): rebuild definitions from the version of their package in the caller's library, with a migration. */
   extUpgrade(ws: Ws, items: { def_entity_id: string; pkg_id?: string }[], opts: { migration?: Record<string, ExtMigration>; force?: boolean; dry_run?: boolean }) {
@@ -96,9 +96,11 @@ export class AiwsClient {
   extListLibrary() { return this.call<Result<{ packages: LibraryPackage[] }>>('ext.list_library', {}) }
   /** P1 (Q20): the service packs the definitions (and what they build on) as an `aiws` .pikg in the caller's `exports` bucket. */
   extPack(ws: Ws, entity_ids: string[], pkg: { name: string; version: string; title?: string }, templates?: TemplateSpec[]) { return this.call<Result<ExtPackResult>>('ext.pack', { ...ws, entity_ids, package: pkg, ...(templates?.length ? { templates } : {}) }) }
-  /** A .pikg bound in the caller's own `exports` bucket into its library (the binding is consumed, Q21). */
-  extInstallBound(binding: { bucket_id: string; key: string }) {
-    return this.call<Result<{ pkg_id: string; version: string; action: string; controls: Json[] }>>('ext.install', { pikg: binding, mode: 'dev' })
+  /** A package leaves the caller's library; what Workspaces imported from it stays (D4). */
+  extUninstall(pkg_id: string) { return this.call<Result<{ removed: string; version: string }>>('ext.uninstall', { pkg_id }) }
+  /** The Surfaces of a canvas template (category `canvas`, `paper`) added under `parent_id` of this Workspace. */
+  extAddFromTemplate(ws: Ws, params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json>; id_seed?: string }) {
+    return this.call<Result<ExtAddFromTemplateResult>>('ext.add_from_template', { ...ws, ...params })
   }
   // share entries (hybrid SSO contract §8.3, 权限需求 R8): links that offer sign-in methods into a logical group
   wsCreateEntry(ws: Ws, params: { group_id: string; methods: ShareEntry['methods']; expires_at?: number; max_joins?: number }) {

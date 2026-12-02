@@ -27,8 +27,12 @@ List manuals with `skill list [--kind work|plan|goal] [--scope ui|work]`. Work s
 
 ```text
 buckyos skill install <.pikg|directory|url> --agent <agent_id>
+buckyos skill install --draft <slug> --agent <agent_id>
 buckyos skill remove <name> --agent <agent_id>
+buckyos skill uninstall <package AppId> --agent <agent_id>
 buckyos skill ui-add <name> --agent <agent_id>
+buckyos skill ui-reset --agent <agent_id>
+buckyos skill self-improve [memory|manuals|tools on|off] --agent <agent_id>
 ```
 
-Only the owner installs, removes, enables, disables or selects UI manuals. Changes apply when new sessions are created. For source text, intent analysis produces a draft for the owner to review and install.
+Only the owner installs drafts, removes, enables, disables or selects UI manuals. A skill package (`.pikg`) is installed by a Zone administrator who owns the Agent: opening the `.pikg` in Files (the system installer) or the command above. `uninstall` removes every skill one package brought. Changes apply when new sessions are created. For source text, intent analysis produces a draft for the owner to review and install.

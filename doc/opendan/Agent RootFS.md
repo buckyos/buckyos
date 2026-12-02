@@ -64,7 +64,8 @@
   role.md                             # 自我介绍片段，按约定文件名由 behavior 提示词模板 include 引入
   self.md                             # 内部能力 / 边界声明，同上
   .meta/
-    rootfs_sync.json                  # 启动期 package → root 同步 manifest（sha256，保护本地修改）
+    rootfs_sync.json                  # 启动期 package → root 同步 manifest（sha256 与来源包，保护本地修改，删除模板去掉的文件）
+    rootfs_base/agent.toml            # 上次同步时模板的 agent.toml 原文：按键合并的基线
   users/
     <user_id>.md                      # 按 from_did 选择的系统提示词片段
     group_<gid>.md

@@ -1,19 +1,25 @@
 /* Export → Save as template… (扩展控件 P3, Q32): the chosen Surfaces of this Workspace (with what their Blocks reference
- * and the controls they use) become a Workspace template of a control package — into the user's library, or as a .pikg
- * the service packs. Strings of the content may hold `{{params.<k>}}`; the tables chosen under "start empty" lose their
- * rows in every Workspace made from it. Nothing of this Workspace changes. */
+ * and the controls they use) become a template of a control package — into the user's library, or as a .pikg the
+ * service packs. Strings of the content may hold `{{params.<k>}}`; the tables chosen under "start empty" lose their
+ * rows in every Workspace made from it. Its category (N2) says what it is for — a whole Workspace (with the permission
+ * design, used only to create one), a canvas added to an existing one, or a registered standard (`paper`); `meta` is
+ * what that standard reads, and data beside the canvases' own can be carried along (M17). Nothing of this Workspace
+ * changes. */
 
 import { useState } from 'react'
 import { X } from 'lucide-react'
 import { describeError } from '../../api/session'
-import type { ExtPackResult, Json, TemplateParam, TemplateSpec } from '../../api/types'
+import { DATA_ID, TEMPLATE_CATEGORIES, type ExtPackResult, type Json, type TemplateCategory, type TemplateParam, type TemplateSpec } from '../../api/types'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { surfacesOf } from '../canvas/surfaceOps'
 import { Modal } from '../shell/dialogs'
 import { saveBlob } from '../shell/download'
+import { categoryLabel, useInstallPikg } from './packages'
+import { versionRefusal } from './semver'
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+const MAX_META_BYTES = 4096
 const PKG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 interface ParamRow { key: string; type: TemplateParam['type']; title: string; value: string }
@@ -28,6 +34,8 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
   useOutlineVersion()
   const surfaces = surfacesOf(store)
   const tables = store.outline.all().filter((e) => !e.deleted && e.type_id === 'buckyos.table-source')
+  // what else of the data folder may travel with the canvases (their own content and references always do)
+  const dataChoices = store.outline.childrenOf(DATA_ID).filter((e) => !e.deleted && !e.system && e.type_id !== 'buckyos.block-def' && !(e.type_id === 'buckyos.container' && e.name === 'extensions'))
   const [chosen, setChosen] = useState<Set<string>>(new Set(initialSurfaceId ? [initialSurfaceId] : surfaces.slice(0, 1).map((s) => s.entity_id)))
   const workspaceTitle = store.session.info().title
   const [title, setTitle] = useState(workspaceTitle)
@@ -35,6 +43,9 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
   const [description, setDescription] = useState('')
   const [params, setParams] = useState<ParamRow[]>([])
   const [reset, setReset] = useState<Set<string>>(new Set())
+  const [category, setCategory] = useState<TemplateCategory>('workspace')
+  const [metaText, setMetaText] = useState('')
+  const [data, setData] = useState<Set<string>>(new Set())
   const [pkgName, setPkgName] = useState(`${slug(workspaceTitle)}-template`)
   const [version, setVersion] = useState('0.1.0')
   const [busy, setBusy] = useState(false)
@@ -42,10 +53,13 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
   const [error, setError] = useState<string | null>(null)
   const [pack, setPack] = useState<ExtPackResult | null>(null)
   const toggle = (set: Set<string>, value: string) => { const next = new Set(set); if (next.has(value)) next.delete(value); else next.add(value); return next }
+  const meta = parseMeta(metaText)
   const spec = (): TemplateSpec => ({
     surfaces: [...chosen],
+    ...(data.size ? { data: [...data] } : {}),
     template: {
-      id, title: title.trim() || id, ...(description.trim() ? { description: description.trim() } : {}),
+      id, title: title.trim() || id, category, ...(description.trim() ? { description: description.trim() } : {}),
+      ...(meta.value ? { meta: meta.value } : {}),
       ...(params.length ? { params: Object.fromEntries(params.filter((p) => p.key).map((p) => [p.key, { type: p.type, ...(p.title ? { title: p.title } : {}), ...(p.value !== '' ? { default: valueOf(p) } : {}) }])) } : {}),
       ...(reset.size ? { reset: { tables: [...reset] } } : {}),
     },
@@ -53,7 +67,7 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
   const run = async (work: () => Promise<void>) => {
     setBusy(true)
     setError(null)
-    try { await work() } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
+    try { await work() } catch (e) { setError(versionRefusal(e, t) ?? describeError(e)) } finally { setBusy(false) }
   }
   const toLibrary = () => run(async () => {
     const r = await store.session.extInstallFrom([], { name: pkgName, version, title: title.trim() || id }, [spec()])
@@ -65,13 +79,14 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
     setDone(t('aiworkspace.ext.packed', { file: r.key, pkg: r.pkg_id, size: r.size }))
   })
   const download = () => run(async () => { if (pack) saveBlob(await store.session.downloadPack(pack), pack.key) })
+  // the packed file goes through the system installer dialog like any other package (U8)
+  const installPikg = useInstallPikg()
   const install = () => run(async () => {
     if (!pack) return
-    const r = await store.session.installPack({ bucket_id: pack.bucket_id, key: pack.key })
-    setPack(null)
-    setDone(t('aiworkspace.ext.exportedLibrary', { pkg: r.pkg_id, version: r.version, action: r.action }))
+    const installed = await installPikg({ file: new File([await store.session.downloadPack(pack)], pack.key) })
+    if (installed) setDone(t('aiworkspace.ext.pikgInstalled', { pkg: installed.app_id, version: installed.version }))
   })
-  const valid = chosen.size > 0 && ID.test(id) && params.every((p) => !p.key || /^[a-z][a-z0-9_]{0,31}$/.test(p.key))
+  const valid = chosen.size > 0 && ID.test(id) && params.every((p) => !p.key || /^[a-z][a-z0-9_]{0,31}$/.test(p.key)) && meta.error === null
   return (
     <Modal label={t('aiworkspace.ext.template.title')} testId="aiws-save-template" className="aiws-ext-dialog" onClose={onClose}>
       <div className="aiws-dialog-head"><b>{t('aiworkspace.ext.template.title')}</b><span className="aiws-grow" /><button type="button" className="aiws-tool aiws-tool-small aiws-dialog-close" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-save-template-close" onClick={onClose}><X size={16} aria-hidden="true" /></button></div>
@@ -87,6 +102,12 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
         <label className="aiws-field">{t('aiworkspace.ext.template.id')}<input value={id} data-testid="aiws-template-id" onChange={(e) => setId(e.target.value.trim())} /></label>
         {id && !ID.test(id) && <div className="aiws-warning">{t('aiworkspace.ext.template.idRule')}</div>}
         <label className="aiws-field">{t('aiworkspace.ext.template.description')}<input value={description} data-testid="aiws-template-description" onChange={(e) => setDescription(e.target.value)} /></label>
+        <label className="aiws-field">{t('aiworkspace.ext.template.category')}
+          <select value={category} data-testid="aiws-template-category" onChange={(e) => setCategory(e.target.value as TemplateCategory)}>
+            {TEMPLATE_CATEGORIES.map((c) => <option key={c} value={c}>{categoryLabel(c, t)}</option>)}
+          </select>
+          <span className="aiws-ext-hint">{category === 'workspace' ? t('aiworkspace.ext.template.categoryWorkspace') : category === 'paper' ? t('aiworkspace.ext.template.categoryPaper') : t('aiworkspace.ext.template.categoryCanvas')}</span>
+        </label>
         <fieldset className="aiws-ext-package">
           <legend>{t('aiworkspace.ext.template.params')}</legend>
           <div className="aiws-muted">{t('aiworkspace.ext.template.paramsHint', { example: '{{params.team_name}}' })}</div>
@@ -103,6 +124,20 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
           ))}
           <button type="button" data-testid="aiws-template-param-add" disabled={params.length >= 16} onClick={() => setParams((prev) => [...prev, { key: '', type: 'string', title: '', value: '' }])}>{t('aiworkspace.ext.template.addParam')}</button>
         </fieldset>
+        {dataChoices.length > 0 && (
+          <fieldset className="aiws-ext-package" data-testid="aiws-template-data">
+            <legend>{t('aiworkspace.ext.template.data')}</legend>
+            <div className="aiws-muted">{t('aiworkspace.ext.template.dataHint')}</div>
+            {dataChoices.map((d) => (
+              <label key={d.entity_id} className="aiws-inline-form"><input type="checkbox" data-testid={`aiws-template-data-${d.entity_id}`} checked={data.has(d.entity_id)} onChange={() => setData((prev) => toggle(prev, d.entity_id))} />{d.title ?? d.name ?? d.entity_id}</label>
+            ))}
+          </fieldset>
+        )}
+        <label className="aiws-field">{t('aiworkspace.ext.template.meta')}
+          <textarea value={metaText} rows={4} data-testid="aiws-template-meta" spellCheck={false} placeholder='{ "kind": "reading" }' onChange={(e) => setMetaText(e.target.value)} />
+          <span className="aiws-ext-hint">{t('aiworkspace.ext.template.metaHint', { bytes: MAX_META_BYTES })}</span>
+        </label>
+        {meta.error && <div className="aiws-warning" data-testid="aiws-template-meta-error">{meta.error === 'size' ? t('aiworkspace.ext.template.metaTooBig', { bytes: MAX_META_BYTES }) : t('aiworkspace.ext.template.metaInvalid')}</div>}
         {tables.length > 0 && (
           <fieldset className="aiws-ext-package">
             <legend>{t('aiworkspace.ext.template.reset')}</legend>
@@ -124,6 +159,19 @@ export function SaveTemplateDialog({ initialSurfaceId, onClose }: { initialSurfa
       </div>
     </Modal>
   )
+}
+
+/** `meta` as typed: empty, a JSON object of at most 4 KiB, or why not. */
+function parseMeta(text: string): { value: Record<string, Json> | null; error: 'json' | 'size' | null } {
+  if (!text.trim()) return { value: null, error: null }
+  try {
+    const value = JSON.parse(text) as Json
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { value: null, error: 'json' }
+    if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_META_BYTES) return { value: null, error: 'size' }
+    return { value: value as Record<string, Json>, error: null }
+  } catch {
+    return { value: null, error: 'json' }
+  }
 }
 
 function valueOf(p: ParamRow): Json {

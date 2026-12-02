@@ -6,8 +6,12 @@ import type { AvailabilityPreset } from '../../app-service/availability'
 
 /** A garden App the owner installed, as `apps.list` and its availability show it. */
 export interface MockGarden {
-  /** `garden-<name>`. */
+  /** Its AppId, as `garden-news.alice.bns.did`. */
   app_id: string
+  /** Its AppDoc `name`; else the first label of `app_id`. */
+  name?: string
+  /** Its AppDoc `categories`: a garden declares `garden`. */
+  categories?: string[]
   title: string
   version?: string
   /** Its App availability. */

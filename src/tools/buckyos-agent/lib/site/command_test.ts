@@ -9,9 +9,11 @@ import {
   decideUpgrade,
   describeCapture,
   fixtureName,
+  gardenApps,
   gardenInstanceId,
   grantGarden,
   HELP,
+  notAGarden,
   siteStatus,
   syncOutcome,
 } from "../../commands/site.ts";
@@ -378,6 +380,26 @@ Deno.test("a garden is named by its AppInstanceId, AppId, AppDID or, for a did:b
   await assertFails(() => gardenInstanceId("garden-news", { user: "alice", did: "did:web:alice.example.com" }), "is only a name");
   await assertFails(() => gardenInstanceId("garden-news.alice.bns.did@bob", alice), "is not a garden App of alice");
   await assertFails(() => gardenInstanceId("Garden_News", alice), "is not a garden App of alice");
+});
+
+Deno.test("a garden App is known by the garden category of its AppDoc, not by its name", () => {
+  const listed = {
+    apps: [
+      { app_instance_id: "garden-news.alice.bns.did@alice", categories: ["web", "garden"] },
+      { app_instance_id: "reading.alice.bns.did@alice", categories: ["web", "garden"] },
+      { app_instance_id: "garden-like.alice.bns.did@alice", categories: ["web"] },
+      { app_instance_id: "garden-old.alice.bns.did@alice" },
+      { app_instance_id: "garden-bob.bob.bns.did@bob", categories: ["web", "garden"] },
+      "not an app",
+    ],
+  };
+  assertEquals(gardenApps(listed, "alice"), ["garden-news.alice.bns.did@alice", "reading.alice.bns.did@alice"]);
+  assertEquals(gardenApps(null, "alice"), []);
+  assertEquals(notAGarden(listed, "reading.alice.bns.did@alice"), null);
+  for (const [id, said] of [["garden-like", '"categories": ["web", "garden"]'], ["garden-old", "does not declare itself a garden"], ["garden-gone", "is not installed"]]) {
+    const problem = notAGarden(listed, `${id}.alice.bns.did@alice`);
+    assert(problem?.includes(said), `${id}: ${problem}`);
+  }
 });
 
 Deno.test("a garden is granted the sources it may read, which must be the library's; at most 32 gardens", async () => {

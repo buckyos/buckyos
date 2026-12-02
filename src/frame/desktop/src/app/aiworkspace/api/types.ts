@@ -81,6 +81,8 @@ export interface WorkspaceInfo extends WorkspaceSummary {
   protocol_version: string
   head_commit_id: string | null
   cloned_from: ClonedFrom | null
+  /** The template of a library package this Workspace was created from (M18; it does not follow later versions). */
+  from_template?: { pkg_id: string; template_id: string; version: string } | null
   /** The show presenting this Workspace (第三期规划 §8.1): document writes are closed until it ends. */
   show_lock?: ShowLockInfo | null
   /** `show` for the temporary clone of a show (§8.3). */
@@ -740,15 +742,35 @@ export interface ExtMigration {
 }
 /** A Workspace template of a library package (P3, Q32). */
 export interface TemplateParam { type: 'string' | 'number' | 'boolean'; title?: string; default?: Json }
-export interface LibraryTemplate { id: string; title: string; description?: string | null; params?: Record<string, TemplateParam>; requires?: { host_api?: Record<string, number>; controls?: string[] } }
+/** N2: what a template is for — a whole Workspace (with its permission design; only to create one), a canvas added to an
+ * existing Workspace, or a registered standard of canvas templates (`paper`). `null`: a package older than the field. */
+export type TemplateCategory = 'workspace' | 'canvas' | 'paper'
+export const TEMPLATE_CATEGORIES: readonly TemplateCategory[] = ['workspace', 'canvas', 'paper']
+export interface LibraryTemplate {
+  id: string; title: string; description?: string | null; params?: Record<string, TemplateParam>; requires?: { host_api?: Record<string, number>; controls?: string[] }
+  meta?: Record<string, Json> | null; category?: TemplateCategory | null
+}
 /** What `ext.export_template` / `ext.pack { templates }` take for one template. */
-export interface TemplateSpec { surfaces: string[]; data?: string[]; template: { id: string; title: string; description?: string; params?: Record<string, TemplateParam>; reset?: { tables: string[] } } }
+export interface TemplateSpec {
+  surfaces: string[]; data?: string[]
+  template: { id: string; title: string; description?: string; params?: Record<string, TemplateParam>; reset?: { tables: string[] }; meta?: Record<string, Json>; category?: TemplateCategory }
+}
+/** `ext.add_from_template`: the template's Surfaces under a parent of this Workspace; `created: false` when they are here already. */
+export interface ExtAddFromTemplateResult {
+  workspace_id: string; root_id: string; roots: string[]; ids: Record<string, string>; created: boolean; deleted?: boolean
+  /** Whether the HTML controls it brought are trusted (risk low, or the caller manages the Workspace, S3). */
+  trusted_html?: boolean
+}
 export interface ExtExportResult {
   manifest: { manifest_version: number; purpose: 'aiws'; host_api?: Record<string, number>; controls: { ident: string; name: string; kind: string; version: number; digest: string; dir: string; title?: string; deps?: string[] }[]; workspace_templates: Json[] }
   controls: { entity_id: string; ident: string; kind: string; version: number; def_rev: number; dir_rev: number; built: boolean; digest: string; dir: string; files: { name: string; obj_id?: string; size: number; text?: string }[] }[]
   files: { path: string; obj_id?: string; size: number; text?: string }[]
 }
-export interface LibraryControl { ident: string; name: string; kind: string; version: number; digest: string; dir: string; title?: string | null; description?: string | null; catalog?: Record<string, Json> | null; deps?: string[]; needs_newer?: boolean }
+export interface LibraryControl {
+  ident: string; name: string; kind: string; version: number; digest: string; dir: string; title?: string | null; description?: string | null; catalog?: Record<string, Json> | null; deps?: string[]; needs_newer?: boolean
+  /** M13: the package's migrations, from one control version to another; `ext.upgrade` applies them by default. */
+  migrations?: ({ from: number; to: number } & ExtMigration)[]
+}
 /** `ext.pack` (扩展控件 P1): the unsigned .pikg the service wrote into the caller's `exports` bucket. */
 export interface ExtPackResult {
   bucket_id: string
@@ -764,8 +786,16 @@ export interface ExtPackResult {
   tar_digest: string
   download: { bucket_id: string; key: string; version: number; obj_id: string; token: string }
 }
+export type PikgSecurityLevel = 'system' | 'trusted' | 'friend' | 'self_signed' | 'stranger' | 'unsigned'
+export type PikgRiskLevel = 'low' | 'medium' | 'high'
 export interface LibraryPackage {
-  pkg_id: string; version: string; title: string; author: string; mode: string; installed_at: string; controls: LibraryControl[]
+  pkg_id: string; version: string; title: string; author: string; installed_at: string; controls: LibraryControl[]
+  /** Where it came from: a .pikg (the installer, or the CLI), this user's own Workspace, or the product (preinstalled). */
+  origin?: 'pikg' | 'workspace' | 'system'
+  /** The install record (PIKG rule 3); `null` for an entry saved from a Workspace. */
+  app_doc_object_id?: string | null; pikg_digest?: string | null
+  security_level?: PikgSecurityLevel | null; risk_level?: PikgRiskLevel | null; signer_did?: string | null
+  approved_by?: string | null; source?: { kind: string; referrer?: string; curator?: string; note?: string } | null
   /** Q33: a package newer than this service reads is listed, marked, and cannot be imported. */
   manifest_version?: number | null; needs_newer?: boolean
   templates?: LibraryTemplate[]

@@ -1,6 +1,6 @@
 /* What the owner's reading is made of besides the browser, as the App reads it: the Spider library in HomeStation's
  * bucket `user/homestation/<user>/spider` (Spider–garden split TODO §3.12 K1), the garden Apps the owner installed
- * (K12, `apps.list`) and who can use each (App availability), the sources HomeStation fetches by itself (`sources.list`
+ * (K12, `apps.list`, by the `garden` category) and who can use each (App availability), the sources HomeStation fetches by itself (`sources.list`
  * of the owner's HomeStation, §3.10) and the recommended sources (K15). On a Zone these are the services themselves;
  * in the mock runtime, mock/spider.ts. Everything above this file is the same code in both. */
 
@@ -21,12 +21,14 @@ import { parseRecommended, type Recommended } from './recommended'
 export const SPIDER_APP = 'homestation'
 export const SPIDER_BUCKET = 'spider'
 
-/** A garden App the owner installed (`garden-<name>`, K12). */
+/** A garden App the owner installed: its AppDoc `categories` declare `garden` (doc/pikg/types.md). */
 export interface GardenApp {
   /** Its AppInstanceId (`<app_id>@<user>`): the key of its grant in `spider.json`. */
   id: string
-  /** `garden-<name>`. */
+  /** Its AppId, as `garden-news.alice.bns.did`. */
   appId: string
+  /** Its AppDoc `name`, `garden-<name>` when made from the template (K12): what a garden asked for is matched by. */
+  name: string
   title: LocalizedText
   iconUrl: string | null
   /** Where it is served, when the App has a web host. */
@@ -71,8 +73,17 @@ export interface ReadingServices {
   openHomeStation(): void
 }
 
-/** `garden-<name>`, `<name>` of `[a-z0-9-]`, 1–32 characters (K12). */
+/** The name a new garden gets from the template: `garden-<name>`, `<name>` of `[a-z0-9-]`, 1–32 characters (K12). */
 export const GARDEN_APP = /^garden-[a-z0-9-]{1,32}$/
+
+/** The category a garden App declares in its AppDoc, after `web` (doc/pikg/types.md). */
+export const GARDEN_CATEGORY = 'garden'
+
+/** Whether an App is a garden: by what its AppDoc declares, not by its name. */
+export const isGardenApp = (app: { categories?: readonly string[] | null }): boolean => (app.categories ?? []).includes(GARDEN_CATEGORY)
+
+/** The AppDoc name of an App, else the first label of its AppId (`garden-news` of `garden-news.alice.bns.did`). */
+export const appName = (app: { app_id: string; name?: string | null }): string => app.name?.trim() || app.app_id.split('.')[0]
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -99,11 +110,12 @@ export function parseHomeStationSources(value: unknown): HomeStationSource[] {
 }
 
 function gardenOf(app: AppSummary, userId: string, zoneHost: string): GardenApp | null {
-  if (app.owner_user_id !== userId || !GARDEN_APP.test(app.app_id)) return null
+  if (app.owner_user_id !== userId || !isGardenApp(app)) return null
   const host = app.web_hosts.map((item) => item.trim()).find(Boolean)
   return {
     id: app.app_instance_id,
     appId: app.app_id,
+    name: appName(app),
     title: backendAppText(app, false).title ?? app.app_id,
     iconUrl: app.app_icon_url,
     url: host ? `https://${host.endsWith(zoneHost) ? host : `${host}.${zoneHost}`}/` : null,

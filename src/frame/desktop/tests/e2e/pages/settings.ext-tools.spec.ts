@@ -36,6 +36,15 @@ test.describe('settings: extension tools', () => {
     await expect(media).toContainText('ext-core')
   })
 
+  test('a package is imported through the installer and named by its publisher', async ({ page }) => {
+    const section = await openPage(page)
+    await expect(section.getByTestId('ext-tools-import')).toBeEnabled()
+    const core = section.getByTestId('ext-tools-package-ext-core')
+    await expect(core).toContainText('Publisher: ext-core.buckyos.bns.did')
+    await expect(core).toContainText('aigc_video (jarvis)')
+    await expect(section).not.toContainText('buckyos ext-tools import')
+  })
+
   test('enabling asks first, lists the plan, and the package then shows on the node', async ({ page }) => {
     const section = await openPage(page)
     const media = section.getByTestId('ext-tools-package-ext-media')

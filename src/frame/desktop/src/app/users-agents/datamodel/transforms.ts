@@ -370,6 +370,7 @@ export function toAgentEntity(entry: AgentEntry): AgentEntity {
     nickname: entry.profile?.display_name?.trim() || undefined,
     status: agentStateToStatus(install?.state, entry.runtime?.state),
     install,
+    permissionMode: entry.permission_mode,
     settings: entry.settings,
     template: entry.template ?? null,
     runtime: entry.runtime ?? null,

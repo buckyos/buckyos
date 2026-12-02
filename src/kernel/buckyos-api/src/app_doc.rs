@@ -1,7 +1,5 @@
 use crate::{PermissionItem, RdbInstanceConfig};
 use ::kRPC::*;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use name_lib::DID;
 use ndn_lib::{BaseContentObject, Curator, NamedObject, ObjId, Reference};
 use package_lib::PackageId;
@@ -47,6 +45,8 @@ pub enum AppType {
     Aiws,
     /// 扩展工具包（`pkg_list.ext_tools_<os>_<arch>`，见 `ext_tools.rs`）：发布到 Repo，由节点 reconciler 安装，不建 AppSpec、不起服务。
     ExtTools,
+    /// skill 包（`pkg_list.agent_skills`）：装到某个 Agent 上，由该 Agent 的服务落地（`skills.install_plan` / `skills.install`）。
+    AgentSkills,
 }
 
 impl TryFrom<&str> for AppType {
@@ -60,6 +60,7 @@ impl TryFrom<&str> for AppType {
             "agent" => AppType::Agent,
             "aiws" => AppType::Aiws,
             "ext_tools" => AppType::ExtTools,
+            "agent_skills" => AppType::AgentSkills,
             _ => return Err("Invalid app doc type"),
         })
     }
@@ -74,6 +75,7 @@ impl fmt::Display for AppType {
             AppType::Agent => "agent",
             AppType::Aiws => "aiws",
             AppType::ExtTools => "ext_tools",
+            AppType::AgentSkills => "agent_skills",
         };
         write!(f, "{}", value)
     }
@@ -822,58 +824,6 @@ impl NamedObject for AppDoc {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct AppDocSignatureEnvelope {
-    pub schema_version: u32,
-    pub app_doc_object_id: ObjId,
-    pub signer: DID,
-    pub controller: DID,
-    pub verification_method: String,
-    pub algorithm: String,
-    pub signature: String,
-}
-
-impl AppDocSignatureEnvelope {
-    pub fn validate_for(&self, app_doc: &AppDoc) -> Result<()> {
-        app_doc.validate()?;
-        let (object_id, _) = app_doc.gen_obj_id();
-        let author = app_doc.author_did()?;
-        if self.schema_version != APP_DOC_SCHEMA_VERSION
-            || self.app_doc_object_id != object_id
-            || self.signer != author
-            || self.controller != app_doc.controller
-            || !self
-                .verification_method
-                .starts_with(&format!("{}#", self.controller.to_string()))
-            || self.algorithm != "EdDSA"
-            || self.signature.is_empty()
-        {
-            return Err(RPCErrors::ReasonError(
-                "AppDoc signature envelope does not match the AppDoc authority".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn verify_for(&self, app_doc: &AppDoc, verifying_key: &[u8; 32]) -> Result<()> {
-        self.validate_for(app_doc)?;
-        let verifying_key = VerifyingKey::from_bytes(verifying_key).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid AppDoc Ed25519 verifying key: {error}"))
-        })?;
-        let signature_bytes = URL_SAFE_NO_PAD.decode(&self.signature).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid AppDoc base64url signature: {error}"))
-        })?;
-        let signature = Signature::from_slice(&signature_bytes).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid AppDoc Ed25519 signature: {error}"))
-        })?;
-        let (_, canonical_body) = app_doc.gen_obj_id();
-        verifying_key
-            .verify(canonical_body.as_bytes(), &signature)
-            .map_err(|_| RPCErrors::ReasonError("AppDoc signature verification failed".to_string()))
-    }
-}
-
 impl AppDoc {
     pub fn app_did(&self) -> &DID {
         self.did.as_ref().expect("AppDoc.did must be present")
@@ -1494,6 +1444,14 @@ impl AppDocBuilder {
                     errors.push(format!("ext_tools package has an unknown sub package `{key}` (one of `ext_tools_<os>_<arch>`)"));
                 }
             }
+            AppType::AgentSkills => {
+                if !has_agent_skills {
+                    errors.push("agent_skills package must include `pkg_list.agent_skills`".to_string());
+                }
+                if has_docker || has_script || has_web || has_native_app || has_agent || has_aiws || !self.pkg_list.others.is_empty() {
+                    errors.push("agent_skills package must contain only `pkg_list.agent_skills`".to_string());
+                }
+            }
             AppType::Agent => {
                 if !has_agent {
                     errors.push("Agent app must include `pkg_list.agent`".to_string());
@@ -1617,33 +1575,30 @@ mod tests {
         let source = include_str!("../../../../doc/fixtures/appdoc-v1.json");
         let expected_jcs = include_str!("../../../../doc/fixtures/appdoc-v1.jcs").trim_end();
         let expected_id = include_str!("../../../../doc/fixtures/appdoc-v1.object-id").trim();
-        let envelope_source =
-            include_str!("../../../../doc/fixtures/appdoc-v1.signature-envelope.json");
-        let verifying_key = URL_SAFE_NO_PAD
-            .decode(include_str!("../../../../doc/fixtures/appdoc-v1.verifying-key").trim())
-            .unwrap();
-        let verifying_key: [u8; 32] = verifying_key.try_into().unwrap();
+        let jwt = include_str!("../../../../doc/fixtures/appdoc-v1.jwt").trim();
+        let signing_key = include_str!("../../../../doc/fixtures/appdoc-v1.signing-key.pem");
+        let verifying_key = include_str!("../../../../doc/fixtures/appdoc-v1.verifying-key").trim();
 
         let app_doc: AppDoc = serde_json::from_str(source).unwrap();
-        let envelope: AppDocSignatureEnvelope = serde_json::from_str(envelope_source).unwrap();
         let (object_id, canonical) = app_doc.gen_obj_id();
         assert_eq!(canonical, expected_jcs);
         assert_eq!(object_id.to_string(), expected_id);
-        envelope.verify_for(&app_doc, &verifying_key).unwrap();
 
-        let mut wrong_controller = envelope.clone();
-        wrong_controller.controller = DID::from_str("did:web:other.example").unwrap();
-        assert!(wrong_controller
-            .verify_for(&app_doc, &verifying_key)
-            .is_err());
-        let mut wrong_signer = envelope.clone();
-        wrong_signer.signer = DID::from_str("did:web:other.example").unwrap();
-        assert!(wrong_signer.verify_for(&app_doc, &verifying_key).is_err());
-        let mut wrong_signature = envelope;
-        wrong_signature.signature.replace_range(..1, "A");
-        assert!(wrong_signature
-            .verify_for(&app_doc, &verifying_key)
-            .is_err());
+        let (claims, signature) = crate::pikg::verify_app_doc_jwt(jwt).unwrap();
+        assert_eq!(signature.signer_did, app_doc.controller.to_string());
+        assert_eq!(signature.public_key, verifying_key);
+        let signed: AppDoc = serde_json::from_value(claims).unwrap();
+        assert_eq!(signed.gen_obj_id().0, object_id);
+
+        let value: serde_json::Value = serde_json::from_str(source).unwrap();
+        let resigned =
+            crate::pikg::sign_app_doc_jwt(&value, &signature.signer_did, signing_key).unwrap();
+        assert_eq!(resigned, jwt);
+
+        let mut parts: Vec<String> = jwt.split('.').map(str::to_string).collect();
+        let first = if parts[2].starts_with('A') { "B" } else { "A" };
+        parts[2].replace_range(..1, first);
+        assert!(crate::pikg::verify_app_doc_jwt(&parts.join(".")).is_err());
     }
 
     #[test]

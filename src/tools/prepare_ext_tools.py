@@ -78,6 +78,13 @@ def ready(out: Path, version: str | None, platform: str) -> bool:
     return tar.is_file() and tar.stat().st_size == entry["size"]
 
 
+def app_id_of(app_json: Path) -> str:
+    """The AppId of a package's AppDoc DID (`did:bns:<name>` → `<name>.bns.did`), recorded so a seed names its publisher."""
+    did = json.loads(app_json.read_text())["did"]
+    method, _, name = did.removeprefix("did:").partition(":")
+    return f"{name}.{method}.did"
+
+
 def write_pin(out: Path, release: dict, platform: str, tar_name: str) -> None:
     """Only this machine's platform: the pin says what is in the directory, not what the release has."""
     package = dict(release["packages"]["ext-core"])
@@ -134,7 +141,7 @@ def from_local(out: Path, payload: Path, platform: str) -> None:
         for child in sorted(payload.iterdir()):
             archive.add(child, arcname=child.name)
     entry = {"file": name, "sha256": sha256_of(out / name), "size": (out / name).stat().st_size}
-    release = {"packages": {"ext-core": {"version": manifest["version"], "manifest": manifest, "platforms": {platform: entry}}}}
+    release = {"packages": {"ext-core": {"version": manifest["version"], "app_id": app_id_of(MANIFEST.parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": {platform: entry}}}}
     write_pin(out, release, platform, name)
     print(f"{out / name}: {entry['size'] // (1024 * 1024)} MiB, {entry['sha256']}")
 
@@ -157,7 +164,7 @@ def add_fonts(out: Path, platform: str, build_script: Path = FONTS_BUILD) -> Non
             fonts.write_payload(payload, platform)
             fonts.write_tar(payload, out / name)
         entry = {"file": name, "sha256": sha256_of(out / name), "size": (out / name).stat().st_size}
-        pin["packages"]["ext-fonts"] = {"version": manifest["version"], "manifest": manifest, "platforms": {platform: entry}}
+        pin["packages"]["ext-fonts"] = {"version": manifest["version"], "app_id": app_id_of(build_script.parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": {platform: entry}}
     (out / PIN_FILE).write_text(json.dumps(pin, indent=2) + "\n")
 
 

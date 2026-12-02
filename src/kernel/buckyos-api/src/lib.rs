@@ -66,9 +66,11 @@ pub mod owner_resource;
 mod ext_tools;
 pub mod ext_tools_install;
 pub mod pikg;
+pub mod pikg_trust;
 pub mod portable_name;
 mod app_identity;
 pub mod app_install;
+pub mod app_lifecycle;
 mod app_mgr;
 mod app_schema;
 mod gateway_control;
@@ -108,6 +110,7 @@ pub use app_doc::*;
 pub use ext_tools::*;
 pub use app_identity::*;
 pub use app_install::*;
+pub use app_lifecycle::*;
 pub use app_schema::*;
 pub use control_panel::*;
 pub use cross_zone_auth::*;
@@ -525,6 +528,7 @@ mod tests {
                 pikg_digest: None,
             },
             run_mode: crate::AppRunMode::Container,
+            removal: None,
         };
         let raw = serde_json::to_string(&config).expect("serialize app_instance_config");
 

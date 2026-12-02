@@ -140,7 +140,7 @@ test.describe('Agent setup wizard', () => {
     const users = page.getByTestId('window-users-agents')
     await expect(users.getByTestId('agent-detail')).toHaveAttribute('data-agent-id', 'xiaobai.alice')
     await expect(users.getByTestId('agent-profile')).toContainText('小白')
-    await expect(users.getByTestId('agent-runtime')).toContainText('Answer in Chinese')
+    await expect(users.getByTestId('agent-role-supplement')).toHaveValue(/Answer in Chinese/)
     expect(consoleErrors).toEqual([])
   })
 
@@ -442,10 +442,11 @@ test.describe('Agent setup wizard', () => {
       }]
       window.localStorage.setItem(key, JSON.stringify(state))
     }, MOCK_KEY)
-    await wizard.getByRole('button', { name: 'Install other Agent templates' }).click()
-    await expect(wizard.getByTestId('agent-setup-install-template')).toContainText('buckyos app fetch <pikg> --plan <plan.json>')
-    await expect(wizard.getByTestId('agent-setup-install-template')).toContainText('--policy local-developer')
+    await expect(wizard.getByTestId('agent-setup-install-template')).toContainText('Install another template')
     await wizard.getByRole('button', { name: 'Refresh template list' }).click()
+    await wizard.getByRole('button', { name: 'Manage templates' }).click()
+    await expect(wizard.getByTestId('agent-template-list')).toContainText('Coder')
+    await expect(wizard.locator('[data-template-id="installed:coder.example"]')).toContainText('Not used by any Agent')
     await wizard.getByRole('combobox', { name: 'Agent template' }).click()
     await page.getByRole('option', { name: 'Coder · Installed by me' }).click()
     await expect(wizard.getByTestId('agent-setup-template-info')).toContainText('Writes and reviews code.')
@@ -518,6 +519,51 @@ test.describe('Agent setup wizard', () => {
 
 test.describe('Agent details and group chats', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('a pinned Agent moves to the new template after the change summary; its setup is edited in place', async ({ page }) => {
+    await seedMock(page, {
+      templates: [
+        {
+          template_id: 'bundled:jarvis.buckyos.bns.did', source: 'bundled', app_id: 'jarvis.buckyos.bns.did', app_did: 'did:bns:jarvis.buckyos',
+          name: 'jarvis', show_name: 'Jarvis', description: '', version: '0.7.1', icon: null, loader: 'opendan', is_default: true,
+        },
+        {
+          template_id: 'installed:coder.example', source: 'installed', app_id: 'coder.example', app_did: 'did:bns:coder.example',
+          name: 'coder', show_name: 'Coder', description: '', version: '1.2.0', icon: null, loader: 'opendan', is_default: false,
+        },
+      ],
+    })
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-users-agents').click()
+    const users = page.getByTestId('window-users-agents')
+    await users.getByText('BuckyOS Assistant', { exact: true }).click()
+    const card = users.getByTestId('agent-template')
+    await expect(card.getByTestId('agent-template-update-state')).toContainText('Version 0.7.1 of the template is available.')
+    await card.getByRole('switch', { name: 'Follow template updates' }).click()
+    await expect(card.getByRole('switch', { name: 'Follow template updates' })).not.toBeChecked()
+
+    await card.getByTestId('agent-template-update').click()
+    const plan = card.getByTestId('agent-template-plan')
+    await expect(plan.getByTestId('agent-template-plan-added')).toContainText('cmd_skills/release_notes/SKILL.md')
+    await expect(plan.getByTestId('agent-template-plan-updated')).toContainText('the Agent’s own values kept: runtime.language')
+    await expect(plan.getByTestId('agent-template-plan-kept')).toContainText('role.md')
+    await expect(plan.getByTestId('agent-template-plan-removed')).toContainText('cmd_skills/legacy/SKILL.md')
+    await plan.getByTestId('agent-template-plan-confirm').click()
+    await expect(card).toContainText('Updating: the Agent restarts once its App is rebuilt.')
+    await expect(card.getByTestId('agent-template-update-state')).toContainText('The Agent is on the current version of its template.')
+
+    await card.getByTestId('agent-role-supplement').fill('Answer in Japanese.')
+    await card.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(card).toContainText('Saved')
+
+    // The library: who uses what; a template in use is not offered for deletion.
+    await users.getByTestId('users-agents-agent-templates').click()
+    const library = users.getByTestId('agent-templates-page')
+    await expect(library.locator('[data-template-id="bundled:jarvis.buckyos.bns.did"]')).toContainText('BuckyOS Assistant (pinned at 0.7.1)')
+    await expect(library.locator('[data-template-id="installed:coder.example"]')).toContainText('Not used by any Agent')
+    await expect(library.locator('[data-template-id="bundled:jarvis.buckyos.bns.did"]').getByRole('button', { name: 'Delete' })).toHaveCount(0)
+    await expect(library.locator('[data-template-id="installed:coder.example"]').getByRole('button', { name: 'Delete' })).toBeVisible()
+  })
 
   test('details toggle group chats, MessageHub explains a disabled Agent, and delete asks in the page', async ({ page }) => {
     await page.goto('/?scenario=normal')

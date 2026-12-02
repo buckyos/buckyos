@@ -443,7 +443,11 @@ pub(crate) fn schedule_action_to_tx_actions(
             match service_spec.spec_type {
                 ServiceSpecType::App => {
                     info!("will uninstance app service: {}", instance.spec_id);
-                    let uninstance_action = uninstance_app_service(&instance)?;
+                    let removal = instance
+                        .replica_key
+                        .app_instance_id()
+                        .and_then(|id| crate::app::app_removal_request(id, input_config));
+                    let uninstance_action = uninstance_app_service(&instance, removal.as_ref())?;
                     result.extend(uninstance_action);
                 }
                 ServiceSpecType::Service | ServiceSpecType::Kernel => {
@@ -2575,8 +2579,8 @@ fn validate_beta22_app_state(input: &HashMap<String, String>) -> Result<()> {
 pub(crate) mod app_lifecycle_tests {
     use super::*;
     use buckyos_api::{
-        AppDoc, AppServiceInstanceConfig, DeploymentIdentity, MountPointConfig,
-        ServiceInstanceState, ServiceSpecConfig, SubPkgDesc,
+        AppDataDisposition, AppDoc, AppRemovalRequest, AppServiceInstanceConfig,
+        DeploymentIdentity, MountPointConfig, ServiceInstanceState, ServiceSpecConfig, SubPkgDesc,
     };
     use name_lib::{DeviceDocument, DID};
     use ndn_lib::NamedObject;
@@ -2682,7 +2686,11 @@ pub(crate) mod app_lifecycle_tests {
             };
             let mut config: Value = serde_json::from_str(&input[&key]).unwrap();
             for (path, value) in paths {
-                *config.pointer_mut(&path).expect("existing node allocation") = value.unwrap();
+                assert!(
+                    config.pointer(&path).is_some() || path.ends_with("/removal"),
+                    "existing node allocation"
+                );
+                buckyos_kit::set_json_by_path(&mut config, &path, value.as_ref());
             }
             input.insert(key, config.to_string());
         }
@@ -2896,7 +2904,20 @@ pub(crate) mod app_lifecycle_tests {
                 assert!(actions
                     .iter()
                     .any(|action| matches!(action, SchedulerAction::RemoveInstance(..))));
-                apply_node_actions(&mut input, uninstance_app_service(&replica).unwrap());
+                let removal = AppRemovalRequest {
+                    task_id: "uninstall-1".into(),
+                    data_disposition: AppDataDisposition::Delete,
+                    requested_at: 7,
+                };
+                apply_node_actions(
+                    &mut input,
+                    uninstance_app_service(&replica, Some(&removal)).unwrap(),
+                );
+                let removed: NodeConfig =
+                    serde_json::from_str(&input["nodes/node1/config"]).unwrap();
+                let removed = &removed.apps[&spec.app_instance_id];
+                assert_eq!(removed.target_state, ServiceInstanceState::Stopped);
+                assert_eq!(removed.removal.as_ref(), Some(&removal));
                 spec.deployment.spec_generation += 1;
                 spec.deployment.task_id = "install-2".into();
             }
@@ -2926,6 +2947,7 @@ pub(crate) mod app_lifecycle_tests {
             let restored = &restored.apps[&spec.app_instance_id];
             let original = &original.apps[&spec.app_instance_id];
             assert_eq!(restored.target_state, ServiceInstanceState::Started);
+            assert!(restored.removal.is_none(), "a reinstall drops the removal request");
             assert_eq!(restored.service_ports_config, original.service_ports_config);
             assert_eq!(
                 restored.node_execution_spec.service_spec_config,

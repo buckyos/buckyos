@@ -94,9 +94,9 @@ for (const entry of ['homestation', 'messagehub', 'playground', 'pikg'] as const
           const { importPlaygroundResource } = await import(path)
           await importPlaygroundResource(file, signal)
         } else {
-          const path = '/src/app/app-service/realPikg.ts'
-          const { inspectPikgFile } = await import(path)
-          await inspectPikgFile(file, signal, () => {})
+          const path = '/src/sysdlg/app_installer/rpc.ts'
+          const { stageLocalFile } = await import(path)
+          await stageLocalFile(file, { kind: 'upload' }, signal, () => {})
         }
         return window.__uploadEndpointTest.calls
       }, entry)

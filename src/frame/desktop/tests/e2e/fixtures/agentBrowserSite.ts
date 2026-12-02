@@ -39,7 +39,7 @@ export interface Source { id: string; title: string; home_url: string; match: Ar
 export interface Upgrade { id: string; state: string; decided_at?: number; [field: string]: unknown }
 export interface Grant { title: string; sources: string[]; login: boolean; granted_at: number; granted_by: string }
 export interface SpiderJson { schema: string; sources: Source[]; upgrades: Upgrade[]; reading?: { enabled: boolean }; maintainer: { agent: string; goal_id: string } | null; gardens: Record<string, Grant>; [field: string]: unknown }
-export interface Garden { app_id: string; title: string; version?: string; audience?: string; users?: number }
+export interface Garden { app_id: string; name?: string; categories?: string[]; title: string; version?: string; audience?: string; users?: number }
 export interface Seed { spider?: Record<string, string>; readOnly?: string[]; hints?: Record<string, string>; gardens?: Garden[]; homestation?: Array<Record<string, unknown>> }
 interface Ask { text: string }
 interface MockControl {

@@ -1,6 +1,6 @@
 //! Start-up and shutdown of the Loader: AgentRoot identity → AgentRoot sync
-//! (unless the template is pinned) → the instance role (its name and the
-//! owner's supplement) →
+//! from the deployed template package → the instance role (its name and the
+//! owner's supplement, followed while running) →
 //! `agent.toml` → Agent State (file implementation, registered for the
 //! process) → HTTP (kRPC + WebUI) → Supervisor → modules → runtime info.
 
@@ -156,6 +156,45 @@ fn private_runtime(agent_root: &std::path::Path) -> PrivateRuntimeInfo {
     }
 }
 
+/// The agent's display name and account, from its profile.
+async fn instance_name(records: &dyn AgentRecords, agent_did: &str) -> Option<(String, String)> {
+    match records::profile(records).await {
+        Ok(profile) => DID::from_str(agent_did)
+            .ok()
+            .and_then(|did| AgentId::from_agent_did(&did).ok())
+            .map(|id| (profile.resolved_display_name(&id), agent_short_name(&id))),
+        Err(e) => {
+            log::warn!("loader: profile of {agent_did} not readable: {e}");
+            None
+        }
+    }
+}
+
+/// Who the agent is and whose: its name, account and DID, its owner's
+/// account and DID, then the owner's supplement to the role.
+fn instance_role(agent_did: &str, owner_did: Option<&DID>, name: Option<(String, String)>, supplement: &str) -> String {
+    let owner_line = owner_did.map(|owner| {
+        let owner = owner.to_string();
+        format!(
+            "Your owner is `{}` (DID `{owner}`).",
+            libopendan::runner::assembler::did_account(&owner)
+        )
+    });
+    name.map(|(name, account)| {
+        let mut line = format!("Your name is {name} (account `{account}`, DID `{agent_did}`).");
+        if let Some(o) = &owner_line {
+            line.push(' ');
+            line.push_str(o);
+        }
+        line
+    })
+    .into_iter()
+    .chain(Some(supplement.trim().to_string()))
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
 impl Loader {
     pub async fn start(env: LoaderEnv) -> Result<Self> {
         rootfs::claim(
@@ -165,30 +204,29 @@ impl Loader {
                 agent_doc_object_id: env.spec.as_ref().map(|s| s.agent_doc_object_id.clone()),
             },
         )?;
-        let pinned = !env.settings.template_auto_update && rootfs::initialized(&env.agent_root);
+        // The package is the template version the Agent is on: control-panel
+        // rebuilds it with a newer template only when the Agent follows the
+        // template or its owner asks for the update.
         let synced = match &env.package_root {
-            Some(pkg) if pinned => {
-                log::info!(
-                    "loader: the template of {} is pinned; AgentRoot {} is not synced from {}",
-                    env.agent_did,
-                    env.agent_root.display(),
-                    pkg.display()
-                );
-                false
-            }
             Some(pkg) => {
-                let r = rootfs::sync_from_package(pkg, &env.agent_root)
+                let packages = rootfs::Packages { agent: pkg, skills: env.skills_package_root.as_deref() };
+                let plan = rootfs::sync(&env.agent_root, packages)
                     .with_context(|| format!("sync AgentRoot from {}", pkg.display()))?;
+                rootfs::register_packages(&env.agent_root, packages);
                 log::info!(
-                    "loader: AgentRoot {} synced from {} ({}): copied={} updated={} unchanged={} kept_local={}",
+                    "loader: AgentRoot {} synced from {}{} ({}): {}",
                     env.agent_root.display(),
                     pkg.display(),
+                    env.skills_package_root
+                        .as_ref()
+                        .map(|s| format!(" and {}", s.display()))
+                        .unwrap_or_default(),
                     env.package_version.as_deref().unwrap_or("unknown version"),
-                    r.copied,
-                    r.updated,
-                    r.unchanged,
-                    r.preserved
+                    plan.summary()
                 );
+                for item in &plan.kept {
+                    log::warn!("loader: kept {} ({:?}{})", item.path, item.reason, if item.kept_keys.is_empty() { String::new() } else { format!(": {}", item.kept_keys.join(", ")) });
+                }
                 true
             }
             None => {
@@ -196,55 +234,11 @@ impl Loader {
                 false
             }
         };
-        if let Some(skills) = env.skills_package_root.as_ref().filter(|_| !pinned) {
-            let r = rootfs::sync_from_package(skills, &env.agent_root)
-                .with_context(|| format!("sync AgentRoot from the skills package {}", skills.display()))?;
-            log::info!(
-                "loader: skills of the template synced from {}: copied={} updated={} unchanged={} kept={}",
-                skills.display(),
-                r.copied,
-                r.updated,
-                r.unchanged,
-                r.preserved
-            );
-        }
-        let display_name = match records::profile(env.records.as_ref()).await {
-            Ok(profile) => DID::from_str(&env.agent_did)
-                .ok()
-                .and_then(|did| AgentId::from_agent_did(&did).ok())
-                .map(|id| (profile.resolved_display_name(&id), agent_short_name(&id))),
-            Err(e) => {
-                log::warn!("loader: profile of {} not readable: {e}", env.agent_did);
-                None
-            }
-        };
-        // Who the agent is and whose: its name, account and DID, and its
-        // owner's account and DID (the review of the UI prompt).
-        let owner_line = env.owner_did.as_ref().map(|owner| {
-            let owner = owner.to_string();
-            format!(
-                "Your owner is `{}` (DID `{owner}`).",
-                libopendan::runner::assembler::did_account(&owner)
-            )
-        });
-        let instance_role = display_name
-            .map(|(name, account)| {
-                let mut line = format!(
-                    "Your name is {name} (account `{account}`, DID `{}`).",
-                    env.agent_did
-                );
-                if let Some(o) = &owner_line {
-                    line.push(' ');
-                    line.push_str(o);
-                }
-                line
-            })
-            .into_iter()
-            .chain(Some(env.settings.role_supplement.trim().to_string()))
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        rootfs::write_role_supplement(&env.agent_root, &instance_role)?;
+        let name = instance_name(env.records.as_ref(), &env.agent_did).await;
+        rootfs::write_role_supplement(
+            &env.agent_root,
+            &instance_role(&env.agent_did, env.owner_did.as_ref(), name, &env.settings.role_supplement),
+        )?;
         let config = AgentConfig::load(&env.agent_root)?;
 
         let mut fs = FsAgentStateClient::open(
@@ -601,6 +595,7 @@ impl Loader {
             env.who.clone(),
             env.options.poll_interval.saturating_mul(6).max(Duration::from_secs(15)),
             env.notify.clone(),
+            (env.agent_did.clone(), env.owner_did.clone()),
         )));
         match &env.tasks {
             Some(service) => {
@@ -847,9 +842,10 @@ async fn tell_interrupted(
 }
 
 /// The owner changes an agent's runtimes (assign one, switch one on or off,
-/// pick a default) while the agent runs: the projection follows the
-/// settings. Existing sessions keep what they froze; the ones whose runtime
-/// went away are marked.
+/// pick a default) or its role supplement while the agent runs: the
+/// projection and the instance role follow the settings. Existing sessions
+/// keep what they froze; the ones whose runtime went away are marked.
+#[allow(clippy::too_many_arguments)]
 async fn watch_runtime_settings(
     records: Arc<dyn AgentRecords>,
     agent: Arc<dyn AgentStateClient>,
@@ -858,6 +854,7 @@ async fn watch_runtime_settings(
     who: String,
     every: Duration,
     notify: Option<Arc<dyn libopendan::notify::NotifyHost>>,
+    (agent_did, owner_did): (String, Option<DID>),
 ) {
     loop {
         tokio::time::sleep(every).await;
@@ -869,12 +866,20 @@ async fn watch_runtime_settings(
                 continue;
             }
         };
+        if current.role_supplement != last.role_supplement {
+            let name = instance_name(records.as_ref(), &agent_did).await;
+            let role = instance_role(&agent_did, owner_did.as_ref(), name, &current.role_supplement);
+            match rootfs::write_role_supplement(&agent_root, &role) {
+                Ok(()) => log::info!("loader: role supplement changed; new sessions take it"),
+                Err(e) => log::warn!("loader: role supplement not written: {e:#}"),
+            }
+        }
         if current.runtimes != last.runtimes || current.default_runtime_id != last.default_runtime_id {
             log::info!("loader: runtime settings changed; re-projecting runtimes");
             project_runtimes(agent.as_ref(), &agent_root, &current, &who).await;
             tokio::spawn(check_runtimes(agent.clone()));
-            last = current;
         }
+        last = current;
     }
 }
 
@@ -902,6 +907,67 @@ async fn report_loaded(records: Arc<dyn AgentRecords>, info: AgentRuntimeInfo, s
     }
 }
 
+/// What stops an Agent package's Loader, found before it is deployed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PackageProblem {
+    /// Package-relative path.
+    pub file: String,
+    pub message: String,
+}
+
+/// The Loader's start-up checks of `agent.toml` (its `[loader]` part and every `[session.<class>]`), and every
+/// `behaviors/*.toml`, on an unpacked `agent` package: control-panel runs them when a template is registered,
+/// `buckyos pikg doctor` through `opendan check-package`.
+pub fn check_package(dir: &std::path::Path) -> Vec<PackageProblem> {
+    let mut problems = Vec::new();
+    let mut problem = |file: String, message: String| problems.push(PackageProblem { file, message });
+    if let Err(e) = AgentConfig::load(dir) {
+        problem("agent.toml".into(), format!("{e:#}"));
+    } else if let Some(classes) = std::fs::read_to_string(dir.join("agent.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|t| t.get("session").and_then(|s| s.as_table()).map(|s| s.keys().cloned().collect::<Vec<_>>()))
+    {
+        for class in classes {
+            if let Err(e) = libopendan::SessionTemplate::load(&class, Some(dir)) {
+                problem("agent.toml".into(), format!("[session.{class}]: {e}"));
+            }
+        }
+    }
+    let mut behaviors: Vec<_> = std::fs::read_dir(dir.join("behaviors"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    behaviors.sort();
+    for path in behaviors {
+        let Some(name) = path.file_stem().and_then(|n| n.to_str()) else { continue };
+        if let Err(e) = libopendan::state::parse_behavior(name, &path) {
+            problem(format!("behaviors/{name}.toml"), e.to_string());
+        }
+    }
+    problems
+}
+
+/// `opendan check-package <agent package dir>`: [`check_package`] as JSON `{"ok", "problems": [{"file", "message"}]}`;
+/// exit status 0 when it passes, 1 when it does not, 2 on a usage error.
+pub fn check_package_main(args: &[String]) -> i32 {
+    let [dir] = args else {
+        eprintln!("usage: opendan check-package <agent package dir>");
+        return 2;
+    };
+    let dir = std::path::Path::new(dir);
+    if !dir.is_dir() {
+        eprintln!("opendan check-package: {} is not a directory", dir.display());
+        return 2;
+    }
+    let problems = check_package(dir);
+    println!("{}", serde_json::json!({ "ok": problems.is_empty(), "problems": problems }));
+    if problems.is_empty() { 0 } else { 1 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,5 +984,21 @@ mod tests {
         }
         assert!(private_layout_missing(root.path(), "alice", "xiaobai.test.buckyos.io").is_empty());
         assert!(!private_runtime(&agent_root).native_service);
+    }
+
+    #[test]
+    fn a_package_is_checked_as_the_loader_would() {
+        let jarvis = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/jarvis_agent/agent");
+        assert_eq!(check_package(&jarvis), Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("behaviors")).unwrap();
+        std::fs::write(dir.path().join("agent.toml"), "[[loader.ui]]\non = \"msg.mail\"\nsession_class = \"ui\"\n").unwrap();
+        std::fs::write(dir.path().join("behaviors/chat.toml"), "[meta]\nname = \"other\"\n").unwrap();
+        std::fs::write(dir.path().join("behaviors/broken.toml"), "[prompt\n").unwrap();
+        let files: Vec<_> = check_package(dir.path()).into_iter().map(|p| p.file).collect();
+        assert_eq!(files, vec!["agent.toml", "behaviors/broken.toml", "behaviors/chat.toml"]);
+        std::fs::write(dir.path().join("agent.toml"), "[session.helper]\nbase = \"nothing\"\n").unwrap();
+        let problems = check_package(dir.path());
+        assert!(problems[0].message.contains("[session.helper]"), "{problems:?}");
     }
 }

@@ -202,6 +202,8 @@ pub const REPO_STATUS_COLLECTED: &str = "collected";
 pub const REPO_STATUS_PINNED: &str = "pinned";
 
 pub const REPO_ORIGIN_LOCAL: &str = "local";
+/// Meta key of the Zone user who stored a content (`store` with a publisher).
+pub const REPO_META_PUBLISHED_BY: &str = "published_by";
 pub const REPO_ORIGIN_REMOTE: &str = "remote";
 
 pub const REPO_ACCESS_POLICY_FREE: &str = "free";
@@ -341,6 +343,9 @@ pub struct RepoListFilter {
     pub content_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_did: Option<String>,
+    /// Only what this Zone user stored (`published_by` on the record's meta).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
 }
 
 impl RepoListFilter {
@@ -355,6 +360,7 @@ impl RepoListFilter {
             origin,
             content_name,
             owner_did,
+            publisher: None,
         }
     }
 }
@@ -477,11 +483,17 @@ impl RepoServeResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStoreReq {
     pub content_id: String,
+    /// The Zone user who put the content here; kept as `published_by` on the record's meta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
 }
 
 impl RepoStoreReq {
-    pub fn new(content_id: String) -> Self {
-        Self { content_id }
+    pub fn new(content_id: String, publisher: Option<String>) -> Self {
+        Self {
+            content_id,
+            publisher,
+        }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
@@ -742,13 +754,22 @@ impl RepoClient {
     }
 
     pub async fn store(&self, content_id: &str) -> std::result::Result<ObjId, RPCErrors> {
+        self.store_by(content_id, None).await
+    }
+
+    /// `store`, recording which Zone user published the content (L2: “my own shelf”).
+    pub async fn store_by(
+        &self,
+        content_id: &str,
+        publisher: Option<&str>,
+    ) -> std::result::Result<ObjId, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
-                handler.handle_store(content_id, ctx).await
+                handler.handle_store(content_id, publisher, ctx).await
             }
             Self::KRPC(client) => {
-                let req = RepoStoreReq::new(content_id.to_string());
+                let req = RepoStoreReq::new(content_id.to_string(), publisher.map(str::to_string));
                 let req_json = serialize_request(&req, "RepoStoreReq")?;
                 let result = client.call("store", req_json).await?;
                 parse_response(result, "ObjId")
@@ -979,6 +1000,7 @@ pub trait RepoHandler: Send + Sync {
     async fn handle_store(
         &self,
         content_id: &str,
+        publisher: Option<&str>,
         ctx: RPCContext,
     ) -> std::result::Result<ObjId, RPCErrors>;
 
@@ -1074,7 +1096,10 @@ impl<T: RepoHandler> RPCHandler for RepoServerHandler<T> {
         let result = match req.method.as_str() {
             "store" => {
                 let store_req = RepoStoreReq::from_json(req.params)?;
-                let result = self.0.handle_store(&store_req.content_id, ctx).await?;
+                let result = self
+                    .0
+                    .handle_store(&store_req.content_id, store_req.publisher.as_deref(), ctx)
+                    .await?;
                 RPCResult::Success(json!(result))
             }
             "collect" => {

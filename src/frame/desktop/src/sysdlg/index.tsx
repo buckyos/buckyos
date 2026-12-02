@@ -7,8 +7,10 @@ import { useI18n } from '../i18n/provider'
 import { isMockRuntime } from '../runtime'
 import {
   AppInstaller,
-  type AppInstallerInternalParams,
+  type AppInstallerDialogParams,
 } from './AppInstaller'
+import { openAppInstallerDialog } from './app_installer/open'
+import type { AppInstallerDialogResult } from './app_installer/launch'
 import { ShareDialog, SHARE_DIALOG_PATH, type ShareDialogParams, type ShareDialogResult } from './ShareDialog'
 import { EntityInfo } from '../components/network/EntityInfo'
 import { entityInfoInputSchema, type EntityInfoInput, type EntityInfoResult } from '../components/network/schemas'
@@ -22,7 +24,9 @@ export {
   type AppInstallerLaunchErrorCode,
   type AppInstallerLaunchOptions,
   type AppInstallerInternalParams,
+  type AppInstallerDialogParams,
 } from './AppInstaller'
+export type { AppInstallerDialogResult, PikgInstalledResult, PikgInstallerLaunch } from './app_installer/launch'
 
 export const APP_INSTALLER_DIALOG_PATH = 'sysdlg/app_installer' as const
 export { SHARE_DIALOG_PATH, type ShareDialogParams, type ShareDialogResult } from './ShareDialog'
@@ -41,13 +45,6 @@ export interface SelectDialogCaller {
   name?: string
 }
 
-export type AppInstallerDialogParams = AppInstallerInternalParams
-
-export type AppInstallerDialogResult =
-  | { action: 'background' }
-  | { action: 'change-source' }
-  | { action: 'close' }
-  | { action: 'view-app'; serviceId: string }
 
 export type SystemDialogPath = typeof APP_INSTALLER_DIALOG_PATH | typeof SHARE_DIALOG_PATH | typeof ENTITY_INFO_DIALOG_PATH | typeof SELECT_DIALOG_PATH
 
@@ -133,22 +130,7 @@ export function useSystemDialog() {
           renderBody: ({ close }) => <ShareDialog params={params as ShareDialogParams} onDone={(result) => close(result)} />,
         })
       case APP_INSTALLER_DIALOG_PATH:
-        return windowDialog.open<AppInstallerDialogResult>({
-          ariaLabel: t('appService.install.systemInstaller', 'System App Installer'),
-          presentation: 'modal',
-          size: 'lg',
-          dismissible: false,
-          closeOnBackdrop: false,
-          renderBody: ({ close }) => (
-            <AppInstaller
-              launchParams={params as AppInstallerDialogParams}
-              onBackground={() => close({ action: 'background' })}
-              onChangeSource={() => close({ action: 'change-source' })}
-              onClose={() => close({ action: 'close' })}
-              onViewApp={(serviceId) => close({ action: 'view-app', serviceId })}
-            />
-          ),
-        })
+        return openAppInstallerDialog(windowDialog, t, params as AppInstallerDialogParams, AppInstaller)
     }
   }
 

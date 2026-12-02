@@ -601,6 +601,9 @@ pub async fn build_install_plan(
             estimated_download_bytes,
             warnings,
             inspected_at: now,
+            upgrade_from: None,
+            new_permissions: Vec::new(),
+            interrupts_service: false,
         },
     })
 }

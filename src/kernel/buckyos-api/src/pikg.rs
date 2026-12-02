@@ -13,7 +13,11 @@
 //! Packer（`PikgBuilder`）与 Verifier（`PikgReader`）共用同一套常量与
 //! 命名规则，发布侧写完必须用同一个 Reader 自校验，禁止两套规则漂移。
 
-use crate::{AppDoc, OBJ_TYPE_APP_DOC};
+mod dir_form;
+
+pub use dir_form::{PikgDirContent, PikgDirFile};
+
+use crate::{AppDoc, AppType, OBJ_TYPE_APP_DOC};
 use named_store::NamedDataMgr;
 use ndn_lib::{
     build_named_object_by_json, load_named_obj_and_verify, ChunkId, ChunkReader, ChunkType,
@@ -25,6 +29,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // 常量（v0.5 D1 冻结）
@@ -36,8 +41,16 @@ pub const APPDOC_JWT_ENTRY: &str = "APPDOC.jwt";
 pub const APPDOC_JSON_ENTRY: &str = "APPDOC.json";
 pub const PACKAGE_META_ENTRY: &str = "PACKAGE_META.json";
 pub const OBJECTS_PREFIX: &str = "objects/";
+pub const CHUNKS_PREFIX: &str = "chunks/";
+
+/// `content_index.format` of a sub package carried as one `.tar.gz` entry.
+pub const PIKG_CONTENT_FORMAT_TAR_GZ: &str = "tar.gz";
+/// `content_index.format` of a sub package carried as a DirObject closure (`objects/`, `chunks/`); only `aiws`.
+pub const PIKG_CONTENT_FORMAT_DIR: &str = "dir";
 
 pub const PIKG_MAX_ENTRIES: usize = 4096;
+/// The entry limit of a package with at least one `dir` sub package.
+pub const PIKG_MAX_ENTRIES_DIR: usize = 100_000;
 pub const PIKG_MAX_APPDOC_BYTES: u64 = 1024 * 1024; // 1 MiB
 pub const PIKG_MAX_METADATA_ENTRY_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB
 pub const PIKG_MAX_METADATA_TOTAL_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
@@ -73,10 +86,144 @@ fn io_err(context: &str, err: impl std::fmt::Display) -> PikgError {
 }
 
 // ---------------------------------------------------------------------------
+// APPDOC.jwt
+// ---------------------------------------------------------------------------
+
+const JWS_ALG_EDDSA: &str = "EdDSA";
+
+/// Object id and canonical text of a named object; a chunk list's id carries its total size.
+fn canonical_object(obj_type: &str, value: &Value) -> PikgResult<(ObjId, String)> {
+    if obj_type == ndn_lib::OBJ_TYPE_CHUNK_LIST {
+        let list = ndn_lib::ChunkList::from_json_value(value.clone())
+            .map_err(|err| invalid(format!("chunk list object is invalid: {err}")))?;
+        return Ok(list.gen_obj_id());
+    }
+    ndn_lib::try_build_named_object_by_json(obj_type, value)
+        .map_err(|err| invalid(format!("`{obj_type}` object is not canonicalizable: {err}")))
+}
+
+fn signature_err(msg: impl std::fmt::Display) -> PikgError {
+    invalid(format!("APPDOC.jwt signature: {msg}"))
+}
+
+fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+}
+
+fn base64url_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Signs an AppDoc as the `APPDOC.jwt` entry: header `{"alg":"EdDSA","jwk":{…},"kid":"<signer DID>"}` and payload,
+/// both canonical JSON (JCS), so one key and one AppDoc always give the same bytes.
+pub fn sign_app_doc_jwt(
+    app_doc_value: &Value,
+    signer_did: &str,
+    private_key_pem: &str,
+) -> PikgResult<String> {
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+    use ed25519_dalek::Signer;
+    if !name_lib::is_did(signer_did) {
+        return Err(invalid(format!("signer `{signer_did}` is not a DID")));
+    }
+    if !app_doc_value.is_object() {
+        return Err(invalid("app document must be a JSON object"));
+    }
+    let key = ed25519_dalek::SigningKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|err| invalid(format!("signing key is not an Ed25519 PKCS#8 PEM: {err}")))?;
+    let x = base64url_encode(key.verifying_key().as_bytes());
+    let kid = serde_json::to_string(signer_did)
+        .map_err(|err| invalid(format!("encode signer DID: {err}")))?;
+    let header = format!(
+        r#"{{"alg":"{JWS_ALG_EDDSA}","jwk":{{"crv":"Ed25519","kty":"OKP","x":"{x}"}},"kid":{kid}}}"#
+    );
+    let (_, payload) = ndn_lib::try_build_named_object_by_json(OBJ_TYPE_APP_DOC, app_doc_value)
+        .map_err(|err| invalid(format!("app document is not canonicalizable: {err}")))?;
+    let signing_input = format!(
+        "{}.{}",
+        base64url_encode(header.as_bytes()),
+        base64url_encode(payload.as_bytes())
+    );
+    let signature = key.sign(signing_input.as_bytes());
+    Ok(format!(
+        "{signing_input}.{}",
+        base64url_encode(&signature.to_bytes())
+    ))
+}
+
+/// Verifies an `APPDOC.jwt` against the key it carries: `alg` EdDSA, `kid` a DID, `jwk` an Ed25519 OKP key, signature
+/// valid. Returns the claims (the AppDoc) and the verified signer. Who the signer is to this Zone is not decided here.
+pub fn verify_app_doc_jwt(jwt: &str) -> PikgResult<(Value, crate::pikg_trust::PikgSignature)> {
+    let parts: Vec<&str> = jwt.split('.').collect();
+    if parts.len() != 3 {
+        return Err(signature_err("not a compact JWS"));
+    }
+    let header: Value = base64url_decode(parts[0])
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| signature_err("header is not base64url JSON"))?;
+    if header.get("alg").and_then(Value::as_str) != Some(JWS_ALG_EDDSA) {
+        return Err(signature_err("alg must be EdDSA"));
+    }
+    if header.get("crit").is_some() {
+        return Err(signature_err("crit header parameters are not supported"));
+    }
+    let signer_did = header
+        .get("kid")
+        .and_then(Value::as_str)
+        .filter(|kid| name_lib::is_did(kid))
+        .ok_or_else(|| signature_err("kid must be the signer DID"))?
+        .to_string();
+    let jwk = header
+        .get("jwk")
+        .ok_or_else(|| signature_err("jwk is missing"))?;
+    if jwk.get("kty").and_then(Value::as_str) != Some("OKP")
+        || jwk.get("crv").and_then(Value::as_str) != Some("Ed25519")
+    {
+        return Err(signature_err("jwk must be an Ed25519 OKP key"));
+    }
+    let public_key = jwk
+        .get("x")
+        .and_then(Value::as_str)
+        .ok_or_else(|| signature_err("jwk has no x"))?
+        .to_string();
+    let key_bytes: [u8; 32] = base64url_decode(&public_key)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| signature_err("jwk x is not a 32-byte base64url key"))?;
+    let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
+        .map_err(|err| signature_err(format!("jwk x is not an Ed25519 key: {err}")))?;
+    let signature_bytes: [u8; 64] = base64url_decode(parts[2])
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| signature_err("signature is not a 64-byte base64url value"))?;
+    let signature = ed25519_dalek::Signature::from_bytes(&signature_bytes);
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    verifying_key
+        .verify_strict(signing_input.as_bytes(), &signature)
+        .map_err(|_| signature_err("signature does not verify"))?;
+    let claims: Value = base64url_decode(parts[1])
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| signature_err("payload is not base64url JSON"))?;
+    if !claims.is_object() {
+        return Err(signature_err("payload is not a JSON object"));
+    }
+    Ok((
+        claims,
+        crate::pikg_trust::PikgSignature {
+            signer_did,
+            public_key,
+        },
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // PACKAGE_META.json 结构
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PikgContentIndexEntry {
     pub sub_pkg_name: String,
     pub path: String,
@@ -87,6 +234,7 @@ pub struct PikgContentIndexEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PikgPackageMetaFile {
     #[serde(rename = "@schema")]
     pub schema: String,
@@ -112,10 +260,9 @@ pub struct PikgInspection {
     pub pikg_digest: String,
     pub app_doc: AppDoc,
     pub app_doc_object_id: ObjId,
-    /// 包内是否带 `APPDOC.jwt`（签名封装）。签名验证属于 Resolve/Verify。
-    #[cfg(test)]
-    pub has_signed_app_doc: bool,
-    #[cfg(test)]
+    /// 验签通过的 `APPDOC.jwt` 的签名人；没有 `APPDOC.jwt` 时为 None（验不过的包打不开）。
+    pub signature: Option<crate::pikg_trust::PikgSignature>,
+    /// The verified `APPDOC.jwt` itself, for landing sides that keep the signed document.
     pub signed_app_doc_jwt: Option<String>,
     pub package_meta: PikgPackageMetaFile,
 }
@@ -287,6 +434,7 @@ pub struct PikgReader {
     source: PikgSource,
     inspection: PikgInspection,
     entry_index: HashMap<String, usize>,
+    dir: Arc<dir_form::DirIndex>,
 }
 
 /// pikg 字节所在：本地文件，或 named store 中的 FileObject。
@@ -338,32 +486,39 @@ impl PikgSource {
             Self::File(path) => Ok(Box::new(
                 std::fs::File::open(path).map_err(|err| io_err("open pikg file", err))?,
             )),
-            Self::Named(named) => Ok(Box::new(std::io::BufReader::with_capacity(
-                HASH_BUF_SIZE,
-                NamedPikgReader {
-                    named: named.clone(),
-                    pos: 0,
-                    reader: None,
-                },
-            ))),
+            Self::Named(named) => Ok(Box::new(NamedPikgReader {
+                named: named.clone(),
+                pos: 0,
+                reader: None,
+                reader_pos: 0,
+                block: Vec::new(),
+                block_start: 0,
+            })),
         }
     }
 }
 
-/// 同步 `Read + Seek` 视图：seek 只记位置，下一次读从该偏移重开 chunk reader。
+const NAMED_BLOCK_SIZE: usize = 256 * 1024;
+const NAMED_SKIP_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// 同步 `Read + Seek` 视图。读按块缓存；向前不远的 seek 复用已打开的 chunk reader（读掉中间的字节），
+/// 否则从新偏移重开，所以逐个 entry 读本地头不会每次都重开。
 struct NamedPikgReader {
     named: NamedPikg,
     pos: u64,
     reader: Option<ChunkReader>,
+    reader_pos: u64,
+    block: Vec<u8>,
+    block_start: u64,
 }
 
-impl Read for NamedPikgReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() || self.pos >= self.named.size {
-            return Ok(0);
-        }
+impl NamedPikgReader {
+    fn fill(&mut self) -> std::io::Result<()> {
         let named = &self.named;
-        if self.reader.is_none() {
+        let reusable = self.reader.is_some()
+            && self.reader_pos <= self.pos
+            && self.pos - self.reader_pos <= NAMED_SKIP_LIMIT;
+        if !reusable {
             let offset = self.pos;
             let (reader, _) = named
                 .runtime
@@ -382,11 +537,51 @@ impl Read for NamedPikgReader {
                 })
                 .map_err(std::io::Error::other)?;
             self.reader = Some(reader);
+            self.reader_pos = offset;
         }
         let reader = self.reader.as_mut().expect("reader opened above");
+        let want = (named.size - self.pos).min(NAMED_BLOCK_SIZE as u64) as usize;
+        let mut block = std::mem::take(&mut self.block);
+        block.resize(NAMED_BLOCK_SIZE, 0);
+        while self.reader_pos < self.pos {
+            let skip = (self.pos - self.reader_pos).min(NAMED_BLOCK_SIZE as u64) as usize;
+            let read = named
+                .runtime
+                .block_on(tokio::io::AsyncReadExt::read(reader, &mut block[..skip]))?;
+            if read == 0 {
+                block.clear();
+                self.block = block;
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+            }
+            self.reader_pos += read as u64;
+        }
         let read = named
             .runtime
-            .block_on(tokio::io::AsyncReadExt::read(reader, buf))?;
+            .block_on(tokio::io::AsyncReadExt::read(reader, &mut block[..want]))?;
+        block.truncate(read);
+        self.reader_pos += read as u64;
+        self.block = block;
+        self.block_start = self.pos;
+        Ok(())
+    }
+}
+
+impl Read for NamedPikgReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.named.size {
+            return Ok(0);
+        }
+        let in_block = self.pos >= self.block_start
+            && self.pos < self.block_start + self.block.len() as u64;
+        if !in_block {
+            self.fill()?;
+            if self.block.is_empty() {
+                return Ok(0);
+            }
+        }
+        let offset = (self.pos - self.block_start) as usize;
+        let read = buf.len().min(self.block.len() - offset);
+        buf[..read].copy_from_slice(&self.block[offset..offset + read]);
         self.pos += read as u64;
         Ok(read)
     }
@@ -405,10 +600,7 @@ impl Seek for NamedPikgReader {
                 "seek before the pikg start",
             )
         })?;
-        if next != self.pos {
-            self.reader = None;
-            self.pos = next;
-        }
+        self.pos = next;
         Ok(next)
     }
 }
@@ -458,6 +650,14 @@ impl PikgReader {
             .cloned()
             .ok_or_else(|| PikgError::ContentMissing(digest.to_string()))?;
         let source = self.source.clone();
+        if entry.format == PIKG_CONTENT_FORMAT_DIR {
+            let dir = self.dir.clone();
+            return tokio::task::spawn_blocking(move || {
+                dir_form::verify_closure_blocking(&source, &dir, &entry.sub_pkg_name)
+            })
+            .await
+            .map_err(|err| io_err("join verify_content", err))?;
+        }
         let index = self.entry_index_of(&entry.path)?;
         let package_meta_content = self.package_meta_content_for(&entry);
         tokio::task::spawn_blocking(move || {
@@ -532,6 +732,12 @@ impl PikgReader {
             .content_entry(digest)
             .cloned()
             .ok_or_else(|| PikgError::ContentMissing(digest.to_string()))?;
+        if entry.format == PIKG_CONTENT_FORMAT_DIR {
+            return Err(invalid(format!(
+                "sub package `{}` is a dir, not one file",
+                entry.sub_pkg_name
+            )));
+        }
         let index = self.entry_index_of(&entry.path)?;
         let source = self.source.clone();
         let dest = dest.to_path_buf();
@@ -540,7 +746,7 @@ impl PikgReader {
             .map_err(|err| io_err("join copy_content_to_file", err))?
     }
 
-    /// One file from inside a sub package's tar.gz payload, without unpacking the payload anywhere.
+    /// One file from inside a sub package (either form), without unpacking the payload anywhere.
     pub async fn read_payload_file(&self, sub_pkg: &str, name: &str) -> PikgResult<Option<Vec<u8>>> {
         let entry = self
             .inspection
@@ -550,9 +756,18 @@ impl PikgReader {
             .find(|entry| entry.sub_pkg_name == sub_pkg)
             .cloned()
             .ok_or_else(|| PikgError::ContentMissing(sub_pkg.to_string()))?;
-        let index = self.entry_index_of(&entry.path)?;
         let source = self.source.clone();
         let name = name.to_string();
+        if entry.format == PIKG_CONTENT_FORMAT_DIR {
+            let dir = self.dir.clone();
+            let sub_pkg = sub_pkg.to_string();
+            return tokio::task::spawn_blocking(move || {
+                dir_form::read_file_blocking(&source, &dir, &sub_pkg, &name)
+            })
+            .await
+            .map_err(|err| io_err("join read_payload_file", err))?;
+        }
+        let index = self.entry_index_of(&entry.path)?;
         tokio::task::spawn_blocking(move || {
             let mut archive = open_archive(&source)?;
             let zentry = archive.by_index(index).map_err(|err| io_err("open payload", err))?;
@@ -573,12 +788,97 @@ impl PikgReader {
         .map_err(|err| io_err("join read_payload_file", err))?
     }
 
+    /// The attached objects (proofs, receipts, share actions; L3): `objects/<objid>.json` entries that are neither in
+    /// a `dir` closure nor a PackageMeta the AppDoc references. Their ids were checked at open; read them with
+    /// `read_object`.
+    pub fn attached_object_ids(&self) -> Vec<ObjId> {
+        let package_metas: HashSet<String> = self
+            .inspection
+            .app_doc
+            .pkg_list
+            .iter()
+            .into_iter()
+            .filter_map(|(_, desc)| desc.pkg_objid.as_ref().map(ObjId::to_string))
+            .chain(self.inspection.package_meta.package_objects.keys().cloned())
+            .collect();
+        self.dir
+            .objects_outside_closures()
+            .into_iter()
+            .filter(|id| !package_metas.contains(&id.to_string()))
+            .collect()
+    }
+
+    /// Whether the sub package is carried in the `dir` form.
+    pub fn is_dir_content(&self, sub_pkg: &str) -> bool {
+        self.dir.closures.contains_key(sub_pkg)
+    }
+
+    /// The files of a `dir` sub package, sorted by path.
+    pub fn dir_files(&self, sub_pkg: &str) -> PikgResult<Vec<PikgDirFile>> {
+        self.dir.files(sub_pkg)
+    }
+
+    /// Writes the closure of a `dir` sub package into a named store, skipping what is already there (P5), and
+    /// returns its DirObject id. Every chunk of the package is read and checked against its id, also those the store
+    /// already holds, so a package is refused the same way whatever the store has; objects go in children first.
+    pub async fn import_dir_content(&self, sub_pkg: &str, store: &NamedDataMgr) -> PikgResult<ObjId> {
+        let closure = self.dir.closure(sub_pkg)?;
+        let root = closure.root.clone();
+        let mut chunks = HashSet::new();
+        for chunk in &closure.chunks {
+            if !store.have_chunk(chunk).await {
+                chunks.insert(chunk.to_string());
+            }
+        }
+        let mut objects = Vec::new();
+        for id in &closure.objects {
+            if !store.is_object_exist(id).await.unwrap_or(false) {
+                objects.push(id.clone());
+            }
+        }
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        let source = self.source.clone();
+        let dir = self.dir.clone();
+        let sub_pkg = sub_pkg.to_string();
+        let reading = tokio::task::spawn_blocking(move || {
+            dir_form::read_import_items_blocking(&source, &dir, &sub_pkg, &chunks, &objects, |item| {
+                sender.blocking_send(item).is_ok()
+            })
+        });
+        let mut written: PikgResult<()> = Ok(());
+        while let Some(item) = receiver.recv().await {
+            let result = match item {
+                dir_form::ImportItem::Chunk(chunk, bytes) => store
+                    .put_chunk(&chunk, &bytes)
+                    .await
+                    .map_err(|err| io_err("put chunk", err)),
+                dir_form::ImportItem::Object(id, text) => store
+                    .put_object(&id, &text)
+                    .await
+                    .map_err(|err| io_err("put object", err)),
+            };
+            if let Err(err) = result {
+                written = Err(err);
+                break;
+            }
+        }
+        drop(receiver);
+        reading
+            .await
+            .map_err(|err| io_err("join import_dir_content", err))??;
+        written?;
+        Ok(root)
+    }
+
     pub async fn verify_package_archive(&self, digest: &str) -> PikgResult<()> {
         let entry = self
             .inspection
             .content_entry(digest)
             .cloned()
             .ok_or_else(|| PikgError::ContentMissing(digest.to_string()))?;
+        if entry.format == PIKG_CONTENT_FORMAT_DIR {
+            return Ok(());
+        }
         let index = self.entry_index_of(&entry.path)?;
         let source = self.source.clone();
         tokio::task::spawn_blocking(move || {
@@ -651,11 +951,11 @@ impl PikgReader {
         }
 
         let mut archive = open_archive(&source)?;
-        if archive.len() > PIKG_MAX_ENTRIES {
+        if archive.len() > PIKG_MAX_ENTRIES_DIR {
             return Err(invalid(format!(
                 "too many entries: {} > {}",
                 archive.len(),
-                PIKG_MAX_ENTRIES
+                PIKG_MAX_ENTRIES_DIR
             )));
         }
 
@@ -749,12 +1049,11 @@ impl PikgReader {
                 let bytes =
                     read_entry_limited(&mut entry, PIKG_MAX_APPDOC_BYTES, APPDOC_JWT_ENTRY)?;
                 let jwt = String::from_utf8(bytes)
-                    .map_err(|_| invalid("APPDOC.jwt is not utf-8"))?
+                    .map_err(|_| signature_err("not utf-8"))?
                     .trim()
                     .to_string();
-                let claims = name_lib::decode_jwt_claim_without_verify(jwt.as_str())
-                    .map_err(|err| invalid(format!("APPDOC.jwt is not a decodable jwt: {err}")))?;
-                Some((jwt, claims))
+                let (claims, signature) = verify_app_doc_jwt(&jwt)?;
+                Some((jwt, claims, signature))
             }
             None => None,
         };
@@ -765,24 +1064,23 @@ impl PikgReader {
                     "pikg must contain APPDOC.jwt or APPDOC.json (none found)",
                 ))
             }
-            (Some(json_value), Some((_jwt, claims))) => {
-                let (json_id, _) = build_named_object_by_json(OBJ_TYPE_APP_DOC, json_value);
-                let (jwt_id, _) = build_named_object_by_json(OBJ_TYPE_APP_DOC, claims);
+            (Some(json_value), Some((_jwt, claims, _))) => {
+                let (json_id, _) = canonical_object(OBJ_TYPE_APP_DOC, json_value)?;
+                let (jwt_id, _) = canonical_object(OBJ_TYPE_APP_DOC, claims)?;
                 if json_id != jwt_id {
-                    return Err(invalid(
+                    return Err(signature_err(
                         "APPDOC.jwt and APPDOC.json express different canonical documents",
                     ));
                 }
-                // 默认优先采用签名版本的 claims（内容与 json 等价）。
                 claims.clone()
             }
             (Some(json_value), None) => json_value.clone(),
-            (None, Some((_jwt, claims))) => claims.clone(),
+            (None, Some((_jwt, claims, _))) => claims.clone(),
         };
 
         let app_doc: AppDoc = serde_json::from_value(app_doc_value.clone())
             .map_err(|err| invalid(format!("app document schema invalid: {err}")))?;
-        let (app_doc_object_id, _) = build_named_object_by_json(OBJ_TYPE_APP_DOC, &app_doc_value);
+        let (app_doc_object_id, _) = canonical_object(OBJ_TYPE_APP_DOC, &app_doc_value)?;
 
         // 6. PACKAGE_META.json（必需，@schema 承载格式版本）。
         let package_meta_index = entry_index
@@ -839,8 +1137,9 @@ impl PikgReader {
         }
 
         // 8. content_index：只指向真实 entry；命名、大小、digest、subpkg 关联一致。
+        let mut dir_roots: Vec<(String, ObjId, u64)> = Vec::new();
+        let mut content_sub_pkgs: HashSet<&str> = HashSet::new();
         for (key, entry) in package_meta.content_index.iter() {
-            parse_sha256_digest(key)?;
             if entry.digest != *key {
                 return Err(invalid(format!(
                     "content_index key `{key}` != entry digest `{}`",
@@ -848,31 +1147,10 @@ impl PikgReader {
                 )));
             }
             validate_sub_pkg_name(&entry.sub_pkg_name)?;
-            if entry.format == "tar.gz" {
-                let expected = preferred_archive_name(&entry.sub_pkg_name);
-                if entry.path != expected {
-                    return Err(invalid(format!(
-                        "content path `{}` must be `{expected}` for tar.gz sub package `{}`",
-                        entry.path, entry.sub_pkg_name
-                    )));
-                }
-            }
-            let zip_index = entry_index.get(&entry.path).copied().ok_or_else(|| {
-                invalid(format!(
-                    "content_index path `{}` does not exist in pikg",
-                    entry.path
-                ))
-            })?;
-            let declared = {
-                let zentry = archive
-                    .by_index(zip_index)
-                    .map_err(|err| io_err("open content entry", err))?;
-                zentry.size()
-            };
-            if declared != entry.size {
+            if !content_sub_pkgs.insert(entry.sub_pkg_name.as_str()) {
                 return Err(invalid(format!(
-                    "content `{}` size mismatch: zip declares {declared}, index says {}",
-                    entry.path, entry.size
+                    "sub package `{}` has more than one content entry",
+                    entry.sub_pkg_name
                 )));
             }
             // 关联 subpackage 必须在 AppDoc 中存在。
@@ -882,29 +1160,144 @@ impl PikgReader {
                     entry.sub_pkg_name
                 )));
             };
-            // 有 Package Meta 时核对 size（hash 交叉在 Verify 做）。
-            if let Some(pkg_objid) = desc.pkg_objid.as_ref() {
-                if let Some(meta_value) = package_meta.package_objects.get(&pkg_objid.to_string()) {
-                    if let Some(meta_size) = meta_value.get("size").and_then(|v| v.as_u64()) {
-                        if meta_size != 0 && meta_size != entry.size {
+            if desc.source_url.is_some() {
+                return Err(invalid(format!(
+                    "bundled sub package `{}` must not name a source_url",
+                    entry.sub_pkg_name
+                )));
+            }
+            let meta_value = desc
+                .pkg_objid
+                .as_ref()
+                .and_then(|pkg_objid| package_meta.package_objects.get(&pkg_objid.to_string()));
+            if let Some(meta) = meta_value {
+                if meta
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map_or(true, str::is_empty)
+                {
+                    return Err(invalid(format!(
+                        "package meta of bundled sub package `{}` names no content",
+                        entry.sub_pkg_name
+                    )));
+                }
+                if meta
+                    .get("deps")
+                    .and_then(Value::as_object)
+                    .is_some_and(|deps| !deps.is_empty())
+                {
+                    return Err(invalid(format!(
+                        "package meta of bundled sub package `{}` has dependencies",
+                        entry.sub_pkg_name
+                    )));
+                }
+            }
+            let meta_size = meta_value.map(|meta| meta.get("size").and_then(Value::as_u64).unwrap_or(0));
+            match entry.format.as_str() {
+                PIKG_CONTENT_FORMAT_TAR_GZ => {
+                    parse_sha256_digest(key)?;
+                    let expected = preferred_archive_name(&entry.sub_pkg_name);
+                    if entry.path != expected {
+                        return Err(invalid(format!(
+                            "content path `{}` must be `{expected}` for tar.gz sub package `{}`",
+                            entry.path, entry.sub_pkg_name
+                        )));
+                    }
+                    let zip_index = entry_index.get(&entry.path).copied().ok_or_else(|| {
+                        invalid(format!(
+                            "content_index path `{}` does not exist in pikg",
+                            entry.path
+                        ))
+                    })?;
+                    let declared = {
+                        let zentry = archive
+                            .by_index_raw(zip_index)
+                            .map_err(|err| io_err("open content entry", err))?;
+                        zentry.size()
+                    };
+                    if declared != entry.size {
+                        return Err(invalid(format!(
+                            "content `{}` size mismatch: zip declares {declared}, index says {}",
+                            entry.path, entry.size
+                        )));
+                    }
+                }
+                PIKG_CONTENT_FORMAT_DIR => {
+                    if app_doc.get_app_type() != AppType::Aiws {
+                        return Err(invalid(format!(
+                            "sub package `{}` uses the dir form, which only aiws packages may use",
+                            entry.sub_pkg_name
+                        )));
+                    }
+                    let root = ObjId::new(key)
+                        .ok()
+                        .filter(|root| root.is_dir_object() && root.to_string() == *key)
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "dir content key `{key}` must be a DirObject id"
+                            ))
+                        })?;
+                    let expected = format!("{OBJECTS_PREFIX}{key}.json");
+                    if entry.path != expected {
+                        return Err(invalid(format!(
+                            "content path `{}` must be `{expected}` for dir sub package `{}`",
+                            entry.path, entry.sub_pkg_name
+                        )));
+                    }
+                    if let Some(meta) = meta_value {
+                        if meta.get("content").and_then(Value::as_str) != Some(key.as_str()) {
                             return Err(invalid(format!(
-                                "content `{}` size {} != package meta size {meta_size}",
-                                entry.path, entry.size
+                                "package meta content of dir sub package `{}` must be `{key}`",
+                                entry.sub_pkg_name
                             )));
                         }
                     }
+                    dir_roots.push((entry.sub_pkg_name.clone(), root, entry.size));
+                }
+                other => {
+                    return Err(invalid(format!(
+                        "sub package `{}` has unknown content format `{other}`",
+                        entry.sub_pkg_name
+                    )));
+                }
+            }
+            // 有 Package Meta 时核对 size（tar.gz 的 hash 交叉在 Verify 做）。
+            if let Some(meta_size) = meta_size {
+                if meta_size != entry.size {
+                    return Err(invalid(format!(
+                        "content `{}` size {} != package meta size {meta_size}",
+                        entry.path, entry.size
+                    )));
                 }
             }
         }
+        if dir_roots.is_empty() && archive.len() > PIKG_MAX_ENTRIES {
+            return Err(invalid(format!(
+                "too many entries: {} > {PIKG_MAX_ENTRIES}",
+                archive.len()
+            )));
+        }
+
+        // 9. objects/ 与 chunks/：每个对象重算 ID，每个 chunk 名、大小、存储方式；dir 子包闭包完整。
+        let mut dir = dir_form::scan_named_entries(&mut archive, &entry_index)?;
+        for (sub_pkg, root, size) in dir_roots {
+            let closure = dir.walk_closure(&sub_pkg, &root)?;
+            if closure.total_size != size {
+                return Err(invalid(format!(
+                    "dir sub package `{sub_pkg}` holds {} bytes, content_index says {size}",
+                    closure.total_size
+                )));
+            }
+            dir.closures.insert(sub_pkg, closure);
+        }
+        dir.check_no_stray_chunks()?;
 
         let inspection = PikgInspection {
             pikg_digest,
             app_doc,
             app_doc_object_id,
-            #[cfg(test)]
-            has_signed_app_doc: jwt_doc.is_some(),
-            #[cfg(test)]
-            signed_app_doc_jwt: jwt_doc.as_ref().map(|(jwt, _)| jwt.clone()),
+            signature: jwt_doc.as_ref().map(|(_, _, signature)| signature.clone()),
+            signed_app_doc_jwt: jwt_doc.map(|(jwt, _, _)| jwt),
             package_meta,
         };
 
@@ -912,6 +1305,7 @@ impl PikgReader {
             source,
             inspection,
             entry_index,
+            dir: Arc::new(dir),
         })
     }
 }
@@ -948,23 +1342,54 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
-/// 自行扫描 ZIP 中央目录，返回按记录顺序的原始 entry 名。
+fn read_exact_at(file: &mut dyn ReadSeek, offset: u64, len: usize, what: &str) -> PikgResult<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|err| io_err(what, err))?;
+    let mut bytes = vec![0u8; len];
+    file.read_exact(&mut bytes)
+        .map_err(|err| invalid(format!("{what}: {err}")))?;
+    Ok(bytes)
+}
+
+/// The ZIP64 extended-information values (extra field 0x0001) of a central record.
+fn zip64_extra_values(extra: &[u8]) -> PikgResult<Vec<u64>> {
+    let mut pos = 0usize;
+    while pos + 4 <= extra.len() {
+        let id = read_u16(extra, pos);
+        let len = read_u16(extra, pos + 2) as usize;
+        let end = pos + 4 + len;
+        if end > extra.len() {
+            return Err(invalid("zip extra field is truncated"));
+        }
+        if id == 0x0001 {
+            if len % 8 != 0 {
+                return Err(invalid("zip64 extra field is malformed"));
+            }
+            return Ok((pos + 4..end).step_by(8).map(|at| read_u64(extra, at)).collect());
+        }
+        pos = end;
+    }
+    Err(invalid("zip64 extra field is missing"))
+}
+
+/// 自行扫描 ZIP 结构，返回按记录顺序的原始 entry 名。
 /// zip crate 解析时会按名字去重（last-wins），从它的视角看不到重复 entry；
 /// 而"重复 entry 必须拒绝"是 D1 的安全规则（防同名后写覆盖先校验内容），
-/// 所以重复检测必须在这里做。支持 ZIP64。
+/// 所以重复检测必须在这里做。同样在这里拒绝：多卷、结尾多余字节、计数不一致、
+/// 中央目录有剩余字节、加密或 stored / deflate 以外的压缩、本地头与中央目录不一致、
+/// entry 数据越界或互相重叠。支持 ZIP64。
 fn scan_central_directory_names(source: &PikgSource) -> PikgResult<Vec<Vec<u8>>> {
     let mut file = source.open()?;
     let file_len = file
         .seek(SeekFrom::End(0))
         .map_err(|err| io_err("stat for scan", err))?;
+    if file_len < 22 {
+        return Err(invalid("pikg is not a zip file"));
+    }
 
     // 定位 EOCD（末尾最多 22 + 65535 字节内）。
     let tail_len = file_len.min(22 + 65535);
-    file.seek(SeekFrom::End(-(tail_len as i64)))
-        .map_err(|err| io_err("seek eocd", err))?;
-    let mut tail = vec![0u8; tail_len as usize];
-    file.read_exact(&mut tail)
-        .map_err(|err| io_err("read eocd", err))?;
+    let tail = read_exact_at(file.as_mut(), file_len - tail_len, tail_len as usize, "read eocd")?;
     let eocd_pos_in_tail = tail
         .windows(4)
         .rposition(|window| window == EOCD_SIG)
@@ -973,7 +1398,16 @@ fn scan_central_directory_names(source: &PikgSource) -> PikgResult<Vec<Vec<u8>>>
     if eocd.len() < 22 {
         return Err(invalid("truncated end-of-central-directory record"));
     }
+    if eocd_pos_in_tail + 22 + read_u16(eocd, 20) as usize != tail.len() {
+        return Err(invalid("zip has trailing data or a truncated comment"));
+    }
+    if read_u16(eocd, 4) != 0 || read_u16(eocd, 6) != 0 {
+        return Err(invalid("multi-disk zip files are not supported"));
+    }
     let mut total_entries = read_u16(eocd, 10);
+    if read_u16(eocd, 8) != total_entries {
+        return Err(invalid("zip entry counts disagree"));
+    }
     let mut central_size = read_u32(eocd, 12);
     let mut central_offset = read_u32(eocd, 16);
 
@@ -983,66 +1417,165 @@ fn scan_central_directory_names(source: &PikgSource) -> PikgResult<Vec<Vec<u8>>>
         if eocd_abs < 20 {
             return Err(invalid("zip64 locator missing"));
         }
-        file.seek(SeekFrom::Start(eocd_abs - 20))
-            .map_err(|err| io_err("seek zip64 locator", err))?;
-        let mut locator = [0u8; 20];
-        file.read_exact(&mut locator)
-            .map_err(|err| io_err("read zip64 locator", err))?;
+        let locator = read_exact_at(file.as_mut(), eocd_abs - 20, 20, "read zip64 locator")?;
         if locator[0..4] != EOCD64_LOCATOR_SIG {
             return Err(invalid("zip64 locator signature mismatch"));
         }
+        if read_u32(&locator, 4) != 0 || read_u32(&locator, 16) != 1 {
+            return Err(invalid("multi-disk zip64 files are not supported"));
+        }
         let eocd64_offset = read_u64(&locator, 8);
-        file.seek(SeekFrom::Start(eocd64_offset))
-            .map_err(|err| io_err("seek zip64 eocd", err))?;
-        let mut eocd64 = [0u8; 56];
-        file.read_exact(&mut eocd64)
-            .map_err(|err| io_err("read zip64 eocd", err))?;
+        if eocd64_offset.saturating_add(56) > file_len {
+            return Err(invalid("zip64 end record is out of bounds"));
+        }
+        let eocd64 = read_exact_at(file.as_mut(), eocd64_offset, 56, "read zip64 eocd")?;
         if eocd64[0..4] != EOCD64_SIG {
             return Err(invalid("zip64 eocd signature mismatch"));
+        }
+        if read_u32(&eocd64, 16) != 0 || read_u32(&eocd64, 20) != 0 {
+            return Err(invalid("multi-disk zip64 files are not supported"));
+        }
+        if read_u64(&eocd64, 24) != read_u64(&eocd64, 32) {
+            return Err(invalid("zip64 entry counts disagree"));
         }
         total_entries = read_u64(&eocd64, 32);
         central_size = read_u64(&eocd64, 40);
         central_offset = read_u64(&eocd64, 48);
     }
 
+    if total_entries > PIKG_MAX_ENTRIES_DIR as u64 {
+        return Err(invalid(format!(
+            "too many entries: {total_entries} > {PIKG_MAX_ENTRIES_DIR}"
+        )));
+    }
     if central_size > MAX_CENTRAL_DIR_BYTES {
         return Err(invalid(format!(
             "central directory too large: {central_size} bytes"
         )));
     }
-    if total_entries as usize > PIKG_MAX_ENTRIES {
-        return Err(invalid(format!(
-            "too many entries: {total_entries} > {PIKG_MAX_ENTRIES}"
-        )));
+    if central_offset.saturating_add(central_size) > file_len {
+        return Err(invalid("zip central directory is out of bounds"));
     }
+    let central = read_exact_at(
+        file.as_mut(),
+        central_offset,
+        central_size as usize,
+        "read central directory",
+    )?;
 
-    file.seek(SeekFrom::Start(central_offset))
-        .map_err(|err| io_err("seek central directory", err))?;
-    let mut central = vec![0u8; central_size as usize];
-    file.read_exact(&mut central)
-        .map_err(|err| io_err("read central directory", err))?;
-
-    let mut names = Vec::with_capacity(total_entries as usize);
+    struct Record {
+        name_start: usize,
+        name_end: usize,
+        flags: u64,
+        compression: u64,
+        compressed_size: u64,
+        local_offset: u64,
+    }
+    let mut records = Vec::with_capacity(total_entries as usize);
     let mut pos = 0usize;
-    while (names.len() as u64) < total_entries {
-        if pos + 46 > central.len() {
-            return Err(invalid("truncated central directory record"));
+    while (records.len() as u64) < total_entries {
+        if pos + 46 > central.len() || central[pos..pos + 4] != CENTRAL_DIR_SIG {
+            return Err(invalid(format!(
+                "central directory entry #{} is truncated",
+                records.len()
+            )));
         }
-        if central[pos..pos + 4] != CENTRAL_DIR_SIG {
-            return Err(invalid("central directory record signature mismatch"));
-        }
+        let flags = read_u16(&central, pos + 8);
+        let compression = read_u16(&central, pos + 10);
+        let mut compressed_size = read_u32(&central, pos + 20);
+        let size = read_u32(&central, pos + 24);
         let name_len = read_u16(&central, pos + 28) as usize;
         let extra_len = read_u16(&central, pos + 30) as usize;
         let comment_len = read_u16(&central, pos + 32) as usize;
+        let mut local_offset = read_u32(&central, pos + 42);
         let name_start = pos + 46;
         let name_end = name_start + name_len;
-        if name_end > central.len() {
+        let end = name_end + extra_len + comment_len;
+        if end > central.len() {
             return Err(invalid("central directory name out of bounds"));
         }
-        names.push(central[name_start..name_end].to_vec());
-        pos = name_end + extra_len + comment_len;
+        let name = String::from_utf8_lossy(&central[name_start..name_end]).to_string();
+        if flags & 0x0001 != 0 {
+            return Err(invalid(format!("encrypted entry is not allowed: {name:?}")));
+        }
+        if compression != 0 && compression != 8 {
+            return Err(invalid(format!(
+                "unsupported compression method {compression} for {name:?}"
+            )));
+        }
+        if size == 0xFFFF_FFFF || compressed_size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
+            let values = zip64_extra_values(&central[name_end..name_end + extra_len])?;
+            let mut values = values.into_iter();
+            let mut next = || {
+                values
+                    .next()
+                    .ok_or_else(|| invalid(format!("zip64 values are missing for {name:?}")))
+            };
+            if size == 0xFFFF_FFFF {
+                next()?;
+            }
+            if compressed_size == 0xFFFF_FFFF {
+                compressed_size = next()?;
+            }
+            if local_offset == 0xFFFF_FFFF {
+                local_offset = next()?;
+            }
+        }
+        records.push(Record {
+            name_start,
+            name_end,
+            flags,
+            compression,
+            compressed_size,
+            local_offset,
+        });
+        pos = end;
     }
-    Ok(names)
+    if pos != central.len() {
+        return Err(invalid("central directory size mismatch"));
+    }
+
+    // 本地头：签名、flags、压缩方式、名字与中央目录一致；数据不越过中央目录，entry 之间不重叠。
+    let mut ordered: Vec<&Record> = records.iter().collect();
+    ordered.sort_unstable_by_key(|record| record.local_offset);
+    let mut previous_end: Option<u64> = None;
+    for record in ordered {
+        let name = &central[record.name_start..record.name_end];
+        let label = String::from_utf8_lossy(name).to_string();
+        let header_len = 30 + name.len() as u64;
+        if record.local_offset.saturating_add(header_len) > central_offset {
+            return Err(invalid(format!("local header is missing for {label:?}")));
+        }
+        let local = read_exact_at(
+            file.as_mut(),
+            record.local_offset,
+            header_len as usize,
+            "read local header",
+        )?;
+        if local[0..4] != ZIP_LOCAL_MAGIC {
+            return Err(invalid(format!("local header is missing for {label:?}")));
+        }
+        if read_u16(&local, 6) != record.flags || read_u16(&local, 8) != record.compression {
+            return Err(invalid(format!("local header disagrees for {label:?}")));
+        }
+        if read_u16(&local, 26) as usize != name.len() || &local[30..] != name {
+            return Err(invalid(format!("local entry name disagrees for {label:?}")));
+        }
+        let data_offset = record.local_offset + header_len + read_u16(&local, 28);
+        let end = data_offset.saturating_add(record.compressed_size);
+        if end > central_offset {
+            return Err(invalid(format!("entry data is out of bounds: {label:?}")));
+        }
+        if previous_end.is_some_and(|previous_end| record.local_offset < previous_end) {
+            return Err(invalid(format!("overlapping zip entries: {label:?}")));
+        }
+        previous_end = Some(end);
+    }
+
+    Ok(records
+        .iter()
+        .map(|record| central[record.name_start..record.name_end].to_vec())
+        .collect())
 }
 
 fn sha256_file_hex(path: &Path) -> PikgResult<String> {
@@ -1200,6 +1733,7 @@ fn copy_content_blocking(
 fn validate_package_archive(reader: impl Read) -> PikgResult<()> {
     let decoder = flate2::read::GzDecoder::new(reader);
     let mut archive = tar::Archive::new(decoder);
+    let mut files: HashSet<String> = HashSet::new();
     for entry in archive
         .entries()
         .map_err(|error| invalid(format!("invalid package archive: {error}")))?
@@ -1236,6 +1770,17 @@ fn validate_package_archive(reader: impl Read) -> PikgResult<()> {
                 "package archive entry `{path_text}` has an unsupported type"
             )));
         }
+        let raw = path_text.strip_suffix('/').unwrap_or(&path_text);
+        if raw.split('/').any(|segment| segment.is_empty() || segment == ".") {
+            return Err(invalid(format!(
+                "package archive entry `{path_text}` has an empty or `.` segment"
+            )));
+        }
+        if entry_type.is_file() && !files.insert(raw.to_string()) {
+            return Err(invalid(format!(
+                "package archive lists `{path_text}` twice"
+            )));
+        }
     }
     Ok(())
 }
@@ -1256,6 +1801,8 @@ pub struct PikgBuilder {
     app_doc_jwt: Option<String>,
     package_metas: BTreeMap<String, Value>,
     payloads: Vec<BuilderPayload>,
+    dirs: Vec<(String, PikgDirContent)>,
+    attached_objects: BTreeMap<String, String>,
 }
 
 impl PikgBuilder {
@@ -1265,7 +1812,29 @@ impl PikgBuilder {
             app_doc_jwt: None,
             package_metas: BTreeMap::new(),
             payloads: Vec::new(),
+            dirs: Vec::new(),
+            attached_objects: BTreeMap::new(),
         }
+    }
+
+    /// Adds a sub package in the `dir` form (only `aiws` packages may use it). Its PackageMeta's `content` must be
+    /// `content.root` and its `size` `content.total_size`.
+    pub fn add_dir_content(
+        mut self,
+        sub_pkg_name: impl Into<String>,
+        content: PikgDirContent,
+    ) -> PikgResult<Self> {
+        let sub_pkg_name = sub_pkg_name.into();
+        validate_sub_pkg_name(&sub_pkg_name)?;
+        self.dirs.push((sub_pkg_name, content));
+        Ok(self)
+    }
+
+    /// Carries an object outside the package body (a proof, a receipt) as `objects/<objid>.json`.
+    pub fn add_attached_object(mut self, obj_type: &str, value: &Value) -> PikgResult<(Self, ObjId)> {
+        let (id, canonical) = canonical_object(obj_type, value)?;
+        self.attached_objects.insert(id.to_string(), canonical);
+        Ok((self, id))
     }
 
     pub fn app_doc(mut self, app_doc: &AppDoc) -> PikgResult<Self> {
@@ -1275,12 +1844,21 @@ impl PikgBuilder {
         Ok(self)
     }
 
-    /// 直接提供签名封装的 App Document（JWT）。claims 必须与 app_doc 一致
-    /// （由 write 后的 Reader 自校验兜底）。
-    #[cfg(test)]
+    /// A signed App Document (`APPDOC.jwt`). Its claims must equal the app document when both are given; the reader
+    /// verifies it on open.
     pub fn app_doc_jwt(mut self, jwt: impl Into<String>) -> Self {
         self.app_doc_jwt = Some(jwt.into());
         self
+    }
+
+    /// Signs the app document given with `app_doc` (call that first) and keeps `APPDOC.json` next to the JWT.
+    pub fn sign(mut self, signer_did: &str, private_key_pem: &str) -> PikgResult<Self> {
+        let value = self
+            .app_doc_value
+            .as_ref()
+            .ok_or_else(|| invalid("PikgBuilder::sign needs the app document first"))?;
+        self.app_doc_jwt = Some(sign_app_doc_jwt(value, signer_did, private_key_pem)?);
+        Ok(self)
     }
 
     /// 注册一个 Package Meta 对象（obj id 由 canonical 重算得出）。
@@ -1347,6 +1925,24 @@ impl PikgBuilder {
             );
         }
 
+        let mut objects = self.attached_objects.clone();
+        let mut chunks: BTreeMap<String, (PathBuf, u64, u64)> = BTreeMap::new();
+        for (sub_pkg_name, content) in &self.dirs {
+            let key = content.root.to_string();
+            content_index.insert(
+                key.clone(),
+                PikgContentIndexEntry {
+                    sub_pkg_name: sub_pkg_name.clone(),
+                    path: format!("{OBJECTS_PREFIX}{key}.json"),
+                    format: PIKG_CONTENT_FORMAT_DIR.to_string(),
+                    size: content.total_size,
+                    digest: key,
+                },
+            );
+            objects.extend(content.objects.clone());
+            chunks.extend(content.chunks.clone());
+        }
+
         let package_meta = PikgPackageMetaFile {
             schema: PIKG_PACKAGE_META_SCHEMA.to_string(),
             app_doc_id: app_doc_object_id.to_string(),
@@ -1405,6 +2001,28 @@ impl PikgBuilder {
             let mut src = std::fs::File::open(&payload.file_path)
                 .map_err(|err| io_err("open payload", err))?;
             std::io::copy(&mut src, &mut writer).map_err(|err| io_err("write payload", err))?;
+        }
+
+        for (id, canonical) in &objects {
+            writer
+                .start_file(format!("{OBJECTS_PREFIX}{id}.json"), meta_options)
+                .map_err(|err| io_err("start object entry", err))?;
+            writer
+                .write_all(canonical.as_bytes())
+                .map_err(|err| io_err("write object entry", err))?;
+        }
+        for (id, (path, offset, length)) in &chunks {
+            writer
+                .start_file(format!("{CHUNKS_PREFIX}{id}"), payload_options)
+                .map_err(|err| io_err("start chunk entry", err))?;
+            let mut src = std::fs::File::open(path).map_err(|err| io_err("open chunk source", err))?;
+            src.seek(SeekFrom::Start(*offset))
+                .map_err(|err| io_err("seek chunk source", err))?;
+            let copied = std::io::copy(&mut src.take(*length), &mut writer)
+                .map_err(|err| io_err("write chunk entry", err))?;
+            if copied != *length {
+                return Err(io_err("write chunk entry", format!("{} changed while packing", path.display())));
+            }
         }
 
         writer
@@ -1514,15 +2132,31 @@ mod tests {
     fn rewrite_zip(
         src: &Path,
         dest: &Path,
+        mutate: impl FnMut(&str, Vec<u8>) -> Option<Vec<u8>>,
+        extra: Vec<(String, Vec<u8>)>,
+    ) {
+        rewrite_zip_with(src, dest, mutate, extra, false)
+    }
+
+    fn rewrite_zip_with(
+        src: &Path,
+        dest: &Path,
         mut mutate: impl FnMut(&str, Vec<u8>) -> Option<Vec<u8>>,
         extra: Vec<(String, Vec<u8>)>,
+        deflate_chunks: bool,
     ) {
         use zip::write::SimpleFileOptions;
         let mut archive = open_archive(&PikgSource::File(src.to_path_buf())).unwrap();
         let out = std::fs::File::create(dest).unwrap();
         let mut writer = zip::ZipWriter::new(out);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options_for = |name: &str| {
+            let method = if name.starts_with(CHUNKS_PREFIX) && !deflate_chunks {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            };
+            SimpleFileOptions::default().compression_method(method)
+        };
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).unwrap();
             let name = String::from_utf8(entry.name_raw().to_vec()).unwrap();
@@ -1530,14 +2164,14 @@ mod tests {
             entry.read_to_end(&mut bytes).unwrap();
             match mutate(&name, bytes) {
                 Some(new_bytes) => {
-                    writer.start_file(name.as_str(), options).unwrap();
+                    writer.start_file(name.as_str(), options_for(&name)).unwrap();
                     writer.write_all(&new_bytes).unwrap();
                 }
                 None => continue,
             }
         }
         for (name, bytes) in extra {
-            writer.start_file(name.as_str(), options).unwrap();
+            writer.start_file(name.as_str(), options_for(&name)).unwrap();
             writer.write_all(&bytes).unwrap();
         }
         writer.finish().unwrap();
@@ -1659,7 +2293,8 @@ mod tests {
             "did:bns:demo-web.tester"
         );
         assert_eq!(inspection.app_doc_object_id.obj_type, OBJ_TYPE_APP_DOC);
-        assert!(!inspection.has_signed_app_doc);
+        assert!(inspection.signature.is_none());
+        assert!(inspection.signed_app_doc_jwt.is_none());
         assert_eq!(inspection.package_meta.content_index.len(), 1);
 
         // Verify 级全量校验通过（含 PackageMeta chunk 交叉核对）。
@@ -1691,49 +2326,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fixture.dir);
     }
 
-    #[tokio::test]
-    async fn signed_appdoc_uses_jwt_entry_name() {
-        let fixture = build_fixture();
-        let app_doc_value = serde_json::to_value(&fixture.app_doc).unwrap();
-        let header = base64_url_encode(br#"{"alg":"EdDSA"}"#);
-        let payload = base64_url_encode(serde_json::to_string(&app_doc_value).unwrap().as_bytes());
-        let fake_jwt = format!("{header}.{payload}.c2ln");
-        let pikg_path = fixture.dir.join("signed.pikg");
+    fn test_signer() -> (String, String, String) {
+        let (pem, jwk) = name_lib::generate_ed25519_key_pair();
+        let x = jwk["x"].as_str().unwrap().to_string();
+        ("did:web:publisher.example".to_string(), pem, x)
+    }
 
-        let builder = PikgBuilder::new()
-            .app_doc(&fixture.app_doc)
-            .unwrap()
-            .app_doc_jwt(fake_jwt.clone());
-        let (builder, _meta_id) = builder
+    async fn write_with(fixture: &Fixture, name: &str, jwt: Option<String>, json: bool) -> PathBuf {
+        let path = fixture.dir.join(name);
+        let mut builder = PikgBuilder::new();
+        if json {
+            builder = builder.app_doc(&fixture.app_doc).unwrap();
+        }
+        if let Some(jwt) = jwt {
+            builder = builder.app_doc_jwt(jwt);
+        }
+        let (builder, _) = builder
             .add_package_meta_value(fixture.meta_value.clone())
             .unwrap();
         builder
             .add_payload_file("web", fixture.payload_path.clone())
             .unwrap()
-            .write_to(&pikg_path)
+            .write_to(&path)
+            .await
+            .unwrap();
+        path
+    }
+
+    /// A JWS over `claims` with a hand-made header, signed by `pem`.
+    fn raw_jws(header: &str, claims: &Value, pem: &str) -> String {
+        use ed25519_dalek::pkcs8::DecodePrivateKey;
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_pkcs8_pem(pem).unwrap();
+        let input = format!(
+            "{}.{}",
+            base64_url_encode(header.as_bytes()),
+            base64_url_encode(serde_json::to_string(claims).unwrap().as_bytes())
+        );
+        let signature = key.sign(input.as_bytes());
+        format!("{input}.{}", base64_url_encode(&signature.to_bytes()))
+    }
+
+    #[tokio::test]
+    async fn signed_appdoc_verifies_and_keeps_the_object_id() {
+        let fixture = build_fixture();
+        let (did, pem, x) = test_signer();
+        let unsigned = PikgReader::open(&build_valid_pikg(&fixture).await, None)
             .await
             .unwrap();
 
-        let mut archive = open_archive(&PikgSource::File(pikg_path.clone())).unwrap();
+        let signed_path = fixture.dir.join("signed.pikg");
+        let (builder, _) = PikgBuilder::new()
+            .app_doc(&fixture.app_doc)
+            .unwrap()
+            .sign(&did, &pem)
+            .unwrap()
+            .add_package_meta_value(fixture.meta_value.clone())
+            .unwrap();
+        builder
+            .add_payload_file("web", fixture.payload_path.clone())
+            .unwrap()
+            .write_to(&signed_path)
+            .await
+            .unwrap();
+
+        let mut archive = open_archive(&PikgSource::File(signed_path.clone())).unwrap();
         let entry_names = (0..archive.len())
             .map(|index| archive.by_index(index).unwrap().name().to_string())
             .collect::<Vec<_>>();
         assert!(entry_names.iter().any(|name| name == APPDOC_JWT_ENTRY));
-        assert!(!entry_names
-            .iter()
-            .any(|name| name == LEGACY_APPDOC_WT_ENTRY));
+        assert!(entry_names.iter().any(|name| name == APPDOC_JSON_ENTRY));
 
-        let reader = PikgReader::open(&pikg_path, None).await.unwrap();
-        assert!(reader.inspection().has_signed_app_doc);
+        let reader = PikgReader::open(&signed_path, None).await.unwrap();
+        let inspection = reader.inspection();
+        let signature = inspection.signature.clone().unwrap();
+        assert_eq!(signature.signer_did, did);
+        assert_eq!(signature.public_key, x);
         assert_eq!(
-            reader.inspection().signed_app_doc_jwt.as_deref(),
-            Some(fake_jwt.as_str())
+            inspection.app_doc_object_id,
+            unsigned.inspection().app_doc_object_id
+        );
+        assert_ne!(inspection.pikg_digest, unsigned.inspection().pikg_digest);
+        let jwt = inspection.signed_app_doc_jwt.clone().unwrap();
+        let value = serde_json::to_value(&fixture.app_doc).unwrap();
+        assert_eq!(jwt, sign_app_doc_jwt(&value, &did, &pem).unwrap());
+
+        // the JWT alone is enough
+        let jwt_only = write_with(&fixture, "jwt-only.pikg", Some(jwt.clone()), false).await;
+        let reader = PikgReader::open(&jwt_only, None).await.unwrap();
+        assert_eq!(reader.inspection().signature.as_ref().unwrap().signer_did, did);
+        assert_eq!(
+            reader.inspection().app_doc_object_id,
+            unsigned.inspection().app_doc_object_id
         );
 
         // 旧 entry 名不再兼容，也不能在 APPDOC.json 存在时静默降级。
         let legacy_path = fixture.dir.join("legacy-wt.pikg");
         rewrite_zip(
-            &pikg_path,
+            &signed_path,
             &legacy_path,
             |name, bytes| {
                 if name == APPDOC_JWT_ENTRY {
@@ -1742,7 +2432,7 @@ mod tests {
                     Some(bytes)
                 }
             },
-            vec![(LEGACY_APPDOC_WT_ENTRY.to_string(), fake_jwt.into_bytes())],
+            vec![(LEGACY_APPDOC_WT_ENTRY.to_string(), jwt.into_bytes())],
         );
         expect_invalid(
             PikgReader::open(&legacy_path, None).await,
@@ -1753,48 +2443,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bad_signatures_are_rejected() {
+        let fixture = build_fixture();
+        let (did, pem, x) = test_signer();
+        let value = serde_json::to_value(&fixture.app_doc).unwrap();
+        let jwt = sign_app_doc_jwt(&value, &did, &pem).unwrap();
+
+        // a flipped signature byte
+        let mut parts: Vec<String> = jwt.split('.').map(str::to_string).collect();
+        let mut signature = base64url_decode(&parts[2]).unwrap();
+        signature[0] ^= 0x01;
+        parts[2] = base64_url_encode(&signature);
+        let path = write_with(&fixture, "bad-sig.pikg", Some(parts.join(".")), true).await;
+        expect_invalid(PikgReader::open(&path, None).await, "signature does not verify");
+
+        // the claims changed after signing
+        let mut parts: Vec<String> = jwt.split('.').map(str::to_string).collect();
+        let mut claims = value.clone();
+        claims["show_name"] = Value::String("Changed".to_string());
+        parts[1] = base64_url_encode(serde_json::to_string(&claims).unwrap().as_bytes());
+        let path = write_with(&fixture, "changed-claims.pikg", Some(parts.join(".")), false).await;
+        expect_invalid(PikgReader::open(&path, None).await, "signature does not verify");
+
+        // signed with another key than the one in the header
+        let (_, other_pem, _) = test_signer();
+        let header = format!(
+            r#"{{"alg":"EdDSA","jwk":{{"crv":"Ed25519","kty":"OKP","x":"{x}"}},"kid":"{did}"}}"#
+        );
+        let path = write_with(&fixture, "other-key.pikg", Some(raw_jws(&header, &value, &other_pem)), true).await;
+        expect_invalid(PikgReader::open(&path, None).await, "signature does not verify");
+
+        // no jwk, a kid that is no DID, another alg, a key of another curve
+        for (header, needle) in [
+            (format!(r#"{{"alg":"EdDSA","kid":"{did}"}}"#), "jwk is missing"),
+            (
+                format!(r#"{{"alg":"EdDSA","jwk":{{"crv":"Ed25519","kty":"OKP","x":"{x}"}},"kid":"publisher"}}"#),
+                "kid must be the signer DID",
+            ),
+            (
+                format!(r#"{{"alg":"ES256","jwk":{{"crv":"Ed25519","kty":"OKP","x":"{x}"}},"kid":"{did}"}}"#),
+                "alg must be EdDSA",
+            ),
+            (
+                format!(r#"{{"alg":"EdDSA","jwk":{{"crv":"X25519","kty":"OKP","x":"{x}"}},"kid":"{did}"}}"#),
+                "Ed25519 OKP",
+            ),
+        ] {
+            let path = write_with(&fixture, "bad-header.pikg", Some(raw_jws(&header, &value, &pem)), true).await;
+            expect_invalid(PikgReader::open(&path, None).await, needle);
+        }
+
+        // not a JWS at all
+        let path = write_with(&fixture, "garbage.pikg", Some("not-a-jwt".to_string()), true).await;
+        expect_invalid(PikgReader::open(&path, None).await, "APPDOC.jwt signature");
+
+        let _ = std::fs::remove_dir_all(&fixture.dir);
+    }
+
+    #[tokio::test]
     async fn named_store_source_reads_and_checks_the_digest() {
-        use named_store::{NamedLocalStore, StoreLayout, StoreTarget};
-        use ndn_lib::StoreMode;
-        use ndn_toolkit::{cacl_file_object, CheckMode};
 
         let fixture = build_fixture();
         let pikg_path = build_valid_pikg(&fixture).await;
-        let local = NamedLocalStore::get_named_store_by_path(fixture.dir.join("store"))
-            .await
-            .unwrap();
-        let store_id = local.store_id().to_string();
-        let store = NamedDataMgr::new();
-        store
-            .register_store(std::sync::Arc::new(tokio::sync::Mutex::new(local)))
-            .await;
-        store
-            .add_layout(StoreLayout::new(
-                1,
-                vec![StoreTarget {
-                    store_id,
-                    device_did: String::new(),
-                    capacity: None,
-                    used: None,
-                    readonly: false,
-                    enabled: true,
-                    weight: 1,
-                }],
-                0,
-                0,
-            ))
-            .await;
-        let (_, obj_id, _) = cacl_file_object(
-            Some(&store),
-            &pikg_path,
-            &FileObject::default(),
-            true,
-            &CheckMode::ByFullHash,
-            StoreMode::StoreInNamedMgr,
-            None,
-        )
-        .await
-        .unwrap();
+        let store = test_store(&fixture.dir.join("store")).await;
+        let obj_id = store_pikg(&store, &pikg_path).await;
         let local = PikgReader::open(&pikg_path, None).await.unwrap();
         let digest = local.pikg_digest().to_string();
 
@@ -1966,9 +2678,8 @@ mod tests {
             .build()
             .unwrap();
         let other_value = serde_json::to_value(&other_doc).unwrap();
-        let header = base64_url_encode(br#"{"alg":"EdDSA"}"#);
-        let payload = base64_url_encode(serde_json::to_string(&other_value).unwrap().as_bytes());
-        let fake_jwt = format!("{header}.{payload}.c2ln");
+        let (did, pem, _) = test_signer();
+        let fake_jwt = sign_app_doc_jwt(&other_value, &did, &pem).unwrap();
 
         let bad = fixture.dir.join("pair-mismatch.pikg");
         rewrite_zip(
@@ -2116,6 +2827,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fixture.dir);
     }
 
+    /// The ZIP itself (T0-10): trailing bytes, other disks, other compression methods, a local header that says
+    /// something else than the central directory.
+    #[tokio::test]
+    async fn rejects_zip_structure_tricks() {
+        let fixture = build_fixture();
+        let pikg_path = build_valid_pikg(&fixture).await;
+        let bytes = std::fs::read(&pikg_path).unwrap();
+        let eocd = bytes.windows(4).rposition(|window| window == EOCD_SIG).unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = fixture.dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+
+        let mut trailing = bytes.clone();
+        trailing.extend_from_slice(b"junk");
+        expect_invalid(PikgReader::open(&write("trailing.pikg", &trailing), None).await, "trailing data");
+
+        let mut disks = bytes.clone();
+        disks[eocd + 4] = 1;
+        expect_invalid(PikgReader::open(&write("disks.pikg", &disks), None).await, "multi-disk");
+
+        let mut counts = bytes.clone();
+        counts[eocd + 8] = counts[eocd + 8].wrapping_add(1);
+        expect_invalid(PikgReader::open(&write("counts.pikg", &counts), None).await, "counts disagree");
+
+        // PACKAGE_META.json is deflated: say method 12 in both headers
+        let mut method = bytes.clone();
+        let name = PACKAGE_META_ENTRY.as_bytes();
+        let mut patched = 0;
+        for at in 0..method.len() - 4 {
+            if method[at..at + 4] == ZIP_LOCAL_MAGIC && method.get(at + 30..at + 30 + name.len()) == Some(name) {
+                method[at + 8] = 12;
+                patched += 1;
+            }
+            if method[at..at + 4] == CENTRAL_DIR_SIG && method.get(at + 46..at + 46 + name.len()) == Some(name) {
+                method[at + 10] = 12;
+                patched += 1;
+            }
+        }
+        assert_eq!(patched, 2);
+        expect_invalid(PikgReader::open(&write("method.pikg", &method), None).await, "compression method");
+
+        let mut local_name = bytes.clone();
+        let at = local_name.windows(name.len()).position(|window| window == name).unwrap();
+        local_name[at] = b'Q';
+        expect_invalid(PikgReader::open(&write("local-name.pikg", &local_name), None).await, "disagrees");
+
+        let _ = std::fs::remove_dir_all(&fixture.dir);
+    }
+
     #[tokio::test]
     async fn rejects_metadata_bomb() {
         let fixture = build_fixture();
@@ -2178,10 +2940,24 @@ mod tests {
             encoder.finish().unwrap()
         }
 
-        for name in ["/escape", "../escape", "C:/escape", "dir\\escape"] {
+        for name in ["/escape", "../escape", "C:/escape", "dir\\escape", "./index.html", "a//b", "a/./b"] {
             let archive = archive_with_raw_entry(name);
-            assert!(validate_package_archive(Cursor::new(archive)).is_err());
+            assert!(validate_package_archive(Cursor::new(archive)).is_err(), "{name}");
         }
+        assert!(validate_package_archive(Cursor::new(archive_with_raw_entry("a/b"))).is_ok());
+
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for _ in 0..2 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "twice.txt", Cursor::new([1u8])).unwrap();
+        }
+        let archive = builder.into_inner().unwrap().finish().unwrap();
+        let err = validate_package_archive(Cursor::new(archive)).unwrap_err();
+        assert!(err.to_string().contains("twice"), "{err}");
 
         let encoder = GzEncoder::new(Vec::new(), Compression::default());
         let mut builder = tar::Builder::new(encoder);
@@ -2208,6 +2984,543 @@ mod tests {
         assert!(validate_sub_pkg_name("a\\b").is_err());
         assert!(validate_sub_pkg_name("").is_err());
         assert!(validate_sub_pkg_name("中文名").is_err());
+    }
+
+    async fn test_store(path: &Path) -> NamedDataMgr {
+        use named_store::{NamedLocalStore, StoreLayout, StoreTarget};
+        let local = NamedLocalStore::get_named_store_by_path(path.to_path_buf())
+            .await
+            .unwrap();
+        let store_id = local.store_id().to_string();
+        let store = NamedDataMgr::new();
+        store
+            .register_store(std::sync::Arc::new(tokio::sync::Mutex::new(local)))
+            .await;
+        store
+            .add_layout(StoreLayout::new(
+                1,
+                vec![StoreTarget {
+                    store_id,
+                    device_did: String::new(),
+                    capacity: None,
+                    used: None,
+                    readonly: false,
+                    enabled: true,
+                    weight: 1,
+                }],
+                0,
+                0,
+            ))
+            .await;
+        store
+    }
+
+    async fn store_pikg(store: &NamedDataMgr, path: &Path) -> ObjId {
+        use ndn_lib::StoreMode;
+        use ndn_toolkit::{cacl_file_object, CheckMode};
+        let (_, obj_id, _) = cacl_file_object(
+            Some(store),
+            path,
+            &FileObject::default(),
+            true,
+            &CheckMode::ByFullHash,
+            StoreMode::StoreInNamedMgr,
+            None,
+        )
+        .await
+        .unwrap();
+        obj_id
+    }
+
+    fn mix_chunk(bytes: &[u8]) -> ChunkId {
+        ChunkId::from_mix_hash_result(bytes.len() as u64, &Sha256::digest(bytes), ChunkType::Mix256)
+    }
+
+    /// An aiws bundle tree, plus `big.bin` ("hello world") stored as a chunk list of two chunks.
+    fn aiws_dir_content(dir: &Path, html: bool) -> PikgDirContent {
+        let root = dir.join("tree");
+        std::fs::create_dir_all(root.join("controls/kpi")).unwrap();
+        let kind = if html { "html" } else { "declarative" };
+        std::fs::write(
+            root.join("aiws-manifest.json"),
+            format!(r#"{{"manifest_version":5,"purpose":"aiws","controls":[{{"dir":"controls/kpi/","kind":"{kind}"}}],"workspace_templates":[]}}"#),
+        )
+        .unwrap();
+        std::fs::write(root.join("controls/kpi/component.json"), b"{}").unwrap();
+        std::fs::write(root.join("controls/kpi/index.html"), b"<p>kpi</p>").unwrap();
+        std::fs::write(root.join("empty.txt"), b"").unwrap();
+        let mut content = PikgDirContent::from_local_dir(&root, "aiws").unwrap();
+
+        let mut list = Vec::new();
+        for (index, part) in [&b"hello "[..], &b"world"[..]].iter().enumerate() {
+            let path = dir.join(format!("part{index}"));
+            std::fs::write(&path, part).unwrap();
+            let chunk = mix_chunk(part);
+            content
+                .chunks
+                .insert(chunk.to_string(), (path, 0, part.len() as u64));
+            list.push(Value::String(chunk.to_string()));
+        }
+        let (list_id, list_text) = canonical_object(ndn_lib::OBJ_TYPE_CHUNK_LIST, &Value::Array(list)).unwrap();
+        content.objects.insert(list_id.to_string(), list_text);
+        let file = FileObject::new("big.bin".to_string(), 11, list_id.to_string());
+        let (file_id, file_text) =
+            canonical_object(ndn_lib::OBJ_TYPE_FILE, &serde_json::to_value(&file).unwrap()).unwrap();
+        content.objects.insert(file_id.to_string(), file_text);
+
+        let old_root = content.root.to_string();
+        let mut root_value: Value = serde_json::from_str(&content.objects.remove(&old_root).unwrap()).unwrap();
+        root_value["body"]["big.bin"] = Value::String(file_id.to_string());
+        for field in ["total_size", "file_size"] {
+            root_value[field] = Value::from(root_value[field].as_u64().unwrap() + 11);
+        }
+        root_value["file_count"] = Value::from(root_value["file_count"].as_u64().unwrap() + 1);
+        let (root_id, root_text) = canonical_object(ndn_lib::OBJ_TYPE_DIR, &root_value).unwrap();
+        content.objects.insert(root_id.to_string(), root_text);
+        content.root = root_id;
+        content.total_size += 11;
+        content
+    }
+
+    async fn build_dir_pikg(dir: &Path, name: &str, app_type: AppType, content: &PikgDirContent) -> PathBuf {
+        let owner = DID::from_str("did:bns:tester").unwrap();
+        let sub = if app_type == AppType::Aiws { "aiws" } else { "web" };
+        let mut meta = PackageMeta::new(&format!("all.{sub}.dir-pack.tester.bns.did"), "0.1.0", "tester", &owner, None);
+        meta.size = content.total_size;
+        meta.content = content.root.to_string();
+        let meta_value = serde_json::to_value(&meta).unwrap();
+        let (meta_obj_id, _) = build_named_object_by_json(ndn_lib::OBJ_TYPE_PKG, &meta_value);
+        let mut desc = SubPkgDesc::new(&format!("all.{sub}.dir-pack.tester.bns.did#0.1.0"));
+        desc.pkg_objid = Some(meta_obj_id);
+        let builder = AppDoc::builder(app_type, "dir-pack", "0.1.0", "tester", &owner);
+        let app_doc = if app_type == AppType::Aiws { builder.aiws_pkg(desc) } else { builder.web_pkg(desc) }
+            .build()
+            .unwrap();
+        let path = dir.join(name);
+        let (builder, _) = PikgBuilder::new()
+            .app_doc(&app_doc)
+            .unwrap()
+            .add_package_meta_value(meta_value)
+            .unwrap();
+        builder
+            .add_dir_content(sub, content.clone())
+            .unwrap()
+            .write_to(&path)
+            .await
+            .unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn dir_sub_package_roundtrip() {
+        let dir = temp_dir("dir-form");
+        let content = aiws_dir_content(&dir, true);
+        let path = build_dir_pikg(&dir, "dir.pikg", AppType::Aiws, &content).await;
+
+        let reader = PikgReader::open(&path, None).await.unwrap();
+        let root = content.root.to_string();
+        let entry = reader.inspection().content_entry(&root).unwrap().clone();
+        assert_eq!(entry.format, PIKG_CONTENT_FORMAT_DIR);
+        assert_eq!(entry.path, format!("objects/{root}.json"));
+        assert_eq!(entry.size, content.total_size);
+        assert!(reader.is_dir_content("aiws"));
+        assert!(reader.attached_object_ids().is_empty());
+        reader.verify_all_contents().await.unwrap();
+        reader.verify_package_archive(&root).await.unwrap();
+        assert!(reader.copy_content_to_file(&root, &dir.join("out")).await.is_err());
+
+        let files: Vec<String> = reader.dir_files("aiws").unwrap().into_iter().map(|file| file.path).collect();
+        assert_eq!(
+            files,
+            ["aiws-manifest.json", "big.bin", "controls/kpi/component.json", "controls/kpi/index.html", "empty.txt"]
+        );
+        let read = |name: &'static str| reader.read_payload_file("aiws", name);
+        assert_eq!(read("big.bin").await.unwrap().unwrap(), b"hello world");
+        assert_eq!(read("./controls/kpi/index.html").await.unwrap().unwrap(), b"<p>kpi</p>");
+        assert_eq!(read("empty.txt").await.unwrap().unwrap(), b"");
+        assert!(read("controls").await.unwrap().is_none());
+        assert!(read("missing.txt").await.unwrap().is_none());
+
+        assert!(crate::pikg_trust::aiws_has_html_controls(&reader).await);
+        let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::ZoneFile, "devtest")
+            .await
+            .unwrap();
+        assert_eq!(trust.security_level, crate::pikg_trust::PikgSecurityLevel::Unsigned);
+        assert_eq!(trust.content_class, crate::pikg_trust::PikgContentClass::SandboxedCode);
+        let no_html = build_dir_pikg(&dir, "no-html.pikg", AppType::Aiws, &aiws_dir_content(&dir.join("plain"), false)).await;
+        let no_html = PikgReader::open(&no_html, None).await.unwrap();
+        assert!(!crate::pikg_trust::aiws_has_html_controls(&no_html).await);
+
+        // into a named store, twice; and the package itself read back from the store
+        let store = test_store(&dir.join("store")).await;
+        assert_eq!(reader.import_dir_content("aiws", &store).await.unwrap(), content.root);
+        assert!(store.is_object_stored(&content.root, None).await.unwrap());
+        assert_eq!(reader.import_dir_content("aiws", &store).await.unwrap(), content.root);
+        let big = store.get_dir_child(&content.root, "big.bin").await.unwrap();
+        let big: FileObject = ndn_lib::load_named_obj(&store.get_object(&big).await.unwrap()).unwrap();
+        assert_eq!(big.size, 11);
+
+        let obj_id = store_pikg(&store, &path).await;
+        let named = PikgReader::open_named(store.clone(), &obj_id, Some(reader.pikg_digest()))
+            .await
+            .unwrap();
+        named.verify_all_contents().await.unwrap();
+        assert_eq!(named.read_payload_file("aiws", "big.bin").await.unwrap().unwrap(), b"hello world");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dir_sub_package_rejections() {
+        let dir = temp_dir("dir-reject");
+        let content = aiws_dir_content(&dir, false);
+        let path = build_dir_pikg(&dir, "dir.pikg", AppType::Aiws, &content).await;
+        let last_chunk = mix_chunk(b"world").to_string();
+        let html_file = {
+            let reader = PikgReader::open(&path, None).await.unwrap();
+            reader
+                .dir_files("aiws")
+                .unwrap()
+                .into_iter()
+                .find(|file| file.path == "controls/kpi/index.html")
+                .unwrap()
+                .file_obj_id
+                .to_string()
+        };
+        let sub_dir = {
+            let root: Value = serde_json::from_str(&content.objects[&content.root.to_string()]).unwrap();
+            root["body"]["controls"].as_str().unwrap().to_string()
+        };
+
+        let bad = dir.join("missing-chunk.pikg");
+        let chunk_entry = format!("{CHUNKS_PREFIX}{last_chunk}");
+        rewrite_zip(&path, &bad, |name, bytes| (name != chunk_entry).then_some(bytes), vec![]);
+        expect_invalid(PikgReader::open(&bad, None).await, "misses chunk");
+
+        let bad = dir.join("extra-chunk.pikg");
+        let stray = mix_chunk(b"stray").to_string();
+        rewrite_zip(&path, &bad, |_, bytes| Some(bytes), vec![(format!("{CHUNKS_PREFIX}{stray}"), b"stray".to_vec())]);
+        expect_invalid(PikgReader::open(&bad, None).await, "belongs to no dir sub package");
+
+        let bad = dir.join("wrong-object.pikg");
+        let object_entry = format!("{OBJECTS_PREFIX}{html_file}.json");
+        rewrite_zip(&path, &bad, |name, bytes| {
+            if name == object_entry {
+                let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+                value["name"] = Value::String("other.html".to_string());
+                Some(serde_json::to_vec(&value).unwrap())
+            } else {
+                Some(bytes)
+            }
+        }, vec![]);
+        expect_invalid(PikgReader::open(&bad, None).await, "failed obj id recheck");
+
+        let bad = dir.join("missing-object.pikg");
+        let object_entry = format!("{OBJECTS_PREFIX}{sub_dir}.json");
+        rewrite_zip(&path, &bad, |name, bytes| (name != object_entry).then_some(bytes), vec![]);
+        expect_invalid(PikgReader::open(&bad, None).await, "misses object");
+
+        let bad = dir.join("deflated-chunk.pikg");
+        rewrite_zip_with(&path, &bad, |_, bytes| Some(bytes), vec![], true);
+        expect_invalid(PikgReader::open(&bad, None).await, "must be stored");
+
+        let bad = dir.join("unknown-format.pikg");
+        rewrite_zip(&path, &bad, |name, bytes| {
+            if name == PACKAGE_META_ENTRY {
+                let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+                for (_, entry) in value["content_index"].as_object_mut().unwrap().iter_mut() {
+                    entry["format"] = Value::String("zip".to_string());
+                }
+                Some(serde_json::to_vec(&value).unwrap())
+            } else {
+                Some(bytes)
+            }
+        }, vec![]);
+        expect_invalid(PikgReader::open(&bad, None).await, "unknown content format");
+
+        // same length, other bytes: the structure holds, the content does not
+        let bad = dir.join("tampered-chunk.pikg");
+        rewrite_zip(&path, &bad, |name, bytes| {
+            if name == chunk_entry {
+                Some(b"WORLD".to_vec())
+            } else {
+                Some(bytes)
+            }
+        }, vec![]);
+        let reader = PikgReader::open(&bad, None).await.unwrap();
+        let err = reader.verify_all_contents().await.unwrap_err();
+        assert!(err.to_string().contains("does not match its id"), "{err}");
+        assert!(reader.read_payload_file("aiws", "big.bin").await.is_err());
+        let store = test_store(&dir.join("store")).await;
+        assert!(reader.import_dir_content("aiws", &store).await.is_err());
+        assert!(!store.is_object_stored(&content.root, None).await.unwrap_or(false));
+        // the store already holding the good chunk, or the whole dir, does not make the bad copy acceptable
+        let seeded = test_store(&dir.join("seeded")).await;
+        seeded.put_chunk(&mix_chunk(b"world"), b"world").await.unwrap();
+        let err = reader.import_dir_content("aiws", &seeded).await.unwrap_err();
+        assert!(err.to_string().contains("does not match its id"), "{err}");
+        let good = PikgReader::open(&path, None).await.unwrap();
+        good.import_dir_content("aiws", &seeded).await.unwrap();
+        assert!(seeded.is_object_stored(&content.root, None).await.unwrap());
+        assert!(reader.import_dir_content("aiws", &seeded).await.is_err());
+
+        let web = build_dir_pikg(&dir, "web-dir.pikg", AppType::Web, &content).await;
+        expect_invalid(PikgReader::open(&web, None).await, "only aiws packages");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn entry_limits_and_unknown_entries() {
+        let fixture = build_fixture();
+        let pikg_path = build_valid_pikg(&fixture).await;
+
+        let ok = fixture.dir.join("unknown-entry.pikg");
+        rewrite_zip(&pikg_path, &ok, |_, bytes| Some(bytes), vec![("assets/readme.txt".to_string(), b"hi".to_vec())]);
+        PikgReader::open(&ok, None).await.unwrap();
+
+        let bad = fixture.dir.join("too-many.pikg");
+        let extra = (0..PIKG_MAX_ENTRIES).map(|i| (format!("assets/{i}"), Vec::new())).collect();
+        rewrite_zip(&pikg_path, &bad, |_, bytes| Some(bytes), extra);
+        expect_invalid(PikgReader::open(&bad, None).await, "too many entries");
+
+        // a dir package may go past 4096
+        let tree = fixture.dir.join("many");
+        std::fs::create_dir_all(&tree).unwrap();
+        for i in 0..2100 {
+            std::fs::write(tree.join(format!("f{i}.txt")), format!("file {i}")).unwrap();
+        }
+        let content = PikgDirContent::from_local_dir(&tree, "aiws").unwrap();
+        let path = build_dir_pikg(&fixture.dir, "many.pikg", AppType::Aiws, &content).await;
+        let reader = PikgReader::open(&path, None).await.unwrap();
+        assert!(open_archive(&PikgSource::File(path.clone())).unwrap().len() > PIKG_MAX_ENTRIES);
+        reader.verify_all_contents().await.unwrap();
+        assert_eq!(reader.dir_files("aiws").unwrap().len(), 2100);
+
+        let _ = std::fs::remove_dir_all(&fixture.dir);
+    }
+
+    #[tokio::test]
+    async fn attached_objects_are_checked_and_kept() {
+        let fixture = build_fixture();
+        let path = fixture.dir.join("attached.pikg");
+        let proof = serde_json::json!({"content_id": "pkg:01", "curator": "did:bns:curator"});
+        let (builder, proof_id) = PikgBuilder::new()
+            .app_doc(&fixture.app_doc)
+            .unwrap()
+            .add_attached_object(ndn_lib::OBJ_TYPE_INCLUSION_PROOF, &proof)
+            .unwrap();
+        let (builder, _) = builder.add_package_meta_value(fixture.meta_value.clone()).unwrap();
+        builder
+            .add_payload_file("web", fixture.payload_path.clone())
+            .unwrap()
+            .write_to(&path)
+            .await
+            .unwrap();
+        let reader = PikgReader::open(&path, None).await.unwrap();
+        assert_eq!(reader.attached_object_ids(), vec![proof_id.clone()]);
+        let body = reader.read_object(&proof_id).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), proof);
+        let plain = PikgReader::open(&build_valid_pikg(&fixture).await, None).await.unwrap();
+        assert!(plain.attached_object_ids().is_empty());
+
+        let bad = fixture.dir.join("tampered-attached.pikg");
+        let entry = format!("{OBJECTS_PREFIX}{}.json", proof_id.to_string());
+        rewrite_zip(&path, &bad, |name, bytes| {
+            if name == entry { Some(br#"{"content_id":"pkg:02"}"#.to_vec()) } else { Some(bytes) }
+        }, vec![]);
+        expect_invalid(PikgReader::open(&bad, None).await, "failed obj id recheck");
+
+        let bad = fixture.dir.join("misnamed-object.pikg");
+        rewrite_zip(&path, &bad, |_, bytes| Some(bytes), vec![("objects/proof.json".to_string(), b"{}".to_vec())]);
+        expect_invalid(PikgReader::open(&bad, None).await, "not named by an object id");
+
+        let _ = std::fs::remove_dir_all(&fixture.dir);
+    }
+
+    #[tokio::test]
+    async fn html_controls_in_a_tar_gz_aiws_package() {
+        let dir = temp_dir("aiws-html");
+        let owner = DID::from_str("did:bns:tester").unwrap();
+        for (html, expect) in [(true, crate::pikg_trust::PikgContentClass::SandboxedCode), (false, crate::pikg_trust::PikgContentClass::NoCode)] {
+            let kind = if html { "html" } else { "composite" };
+            let manifest = format!(r#"{{"manifest_version":5,"purpose":"aiws","controls":[{{"kind":"{kind}"}}],"workspace_templates":[]}}"#);
+            let payload = make_tar_gz(&dir, &format!("aiws-{kind}.tar.gz"), &[("aiws-manifest.json", manifest.as_bytes())]);
+            let mut meta = PackageMeta::new("all.aiws.kpi.tester.bns.did", "0.1.0", "tester", &owner, None);
+            meta.size = std::fs::metadata(&payload).unwrap().len();
+            meta.content = format!("sha256:{}", sha256_file_hex(&payload).unwrap());
+            let meta_value = serde_json::to_value(&meta).unwrap();
+            let (meta_obj_id, _) = build_named_object_by_json(ndn_lib::OBJ_TYPE_PKG, &meta_value);
+            let mut desc = SubPkgDesc::new("all.aiws.kpi.tester.bns.did#0.1.0");
+            desc.pkg_objid = Some(meta_obj_id);
+            let app_doc = AppDoc::builder(AppType::Aiws, "kpi", "0.1.0", "tester", &owner).aiws_pkg(desc).build().unwrap();
+            let path = dir.join(format!("{kind}.pikg"));
+            let (builder, _) = PikgBuilder::new().app_doc(&app_doc).unwrap().add_package_meta_value(meta_value).unwrap();
+            builder.add_payload_file("aiws", payload).unwrap().write_to(&path).await.unwrap();
+            let reader = PikgReader::open(&path, None).await.unwrap();
+            let trust = crate::pikg_trust::assess_reader(&reader, crate::pikg_trust::PikgSourceKind::Message, "devtest").await.unwrap();
+            assert_eq!(trust.content_class, expect);
+            let risk = if html { crate::pikg_trust::PikgRiskLevel::High } else { crate::pikg_trust::PikgRiskLevel::Low };
+            assert_eq!(trust.risk_level, risk);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The packages the build puts into rootfs (preinstalled Apps, Jarvis, aiws packages) and the samples the tests
+    /// ship open and verify; build outputs not built yet are skipped.
+    #[tokio::test]
+    async fn repository_packages_open_and_verify() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut checked = Vec::new();
+        for dir in [
+            "rootfs/data/cache",
+            "rootfs/libexec/buckyos-agent/aiws-packages",
+            "apps/jarvis_agent/dapp_dist",
+            "apps/sys_test/dapp_dist",
+            "apps/text_editor/dapp_dist",
+            "../test/skills_pikg_sample/dapp_dist",
+        ] {
+            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("pikg") {
+                    continue;
+                }
+                let reader = PikgReader::open(&path, None)
+                    .await
+                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                reader
+                    .verify_all_contents()
+                    .await
+                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                let digests: Vec<String> = reader.inspection().package_meta.content_index.keys().cloned().collect();
+                for digest in digests {
+                    reader
+                        .verify_package_archive(&digest)
+                        .await
+                        .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                }
+                checked.push(path.display().to_string());
+            }
+        }
+        eprintln!("checked {} packages: {checked:?}", checked.len());
+    }
+
+    /// The shared vectors (F6): every package `vectors.json` lists opens and verifies, or is rejected, as it says.
+    #[tokio::test]
+    async fn shared_vectors() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/app_installer_test/pikg_samples/vectors");
+        let listing = base.join("vectors.json");
+        let Ok(text) = std::fs::read_to_string(&listing) else {
+            eprintln!("skipped: {} does not exist yet", listing.display());
+            return;
+        };
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let vectors = doc.get("vectors").unwrap_or(&doc).as_array().expect("vectors.json lists vectors").clone();
+        assert!(!vectors.is_empty());
+        let missing: Vec<&str> = vectors
+            .iter()
+            .filter_map(|vector| vector["file"].as_str())
+            .filter(|file| !base.join(file).exists())
+            .collect();
+        if !missing.is_empty() {
+            eprintln!("skipped: vectors not generated yet ({} missing, e.g. {})", missing.len(), missing[0]);
+            return;
+        }
+        let mut failures = Vec::new();
+        for vector in vectors {
+            let file = vector["file"].as_str().unwrap();
+            let expect = vector["expect"].as_str().unwrap();
+            let result = match PikgReader::open(&base.join(file), None).await {
+                Ok(reader) => reader.verify_all_contents().await.map(|_| reader),
+                Err(err) => Err(err),
+            };
+            match (expect, result) {
+                ("accept", Ok(reader)) => {
+                    let inspection = reader.inspection();
+                    if let Some(app_type) = vector["app_type"].as_str() {
+                        let actual = serde_json::to_value(inspection.app_doc.get_app_type()).unwrap();
+                        if actual != app_type {
+                            failures.push(format!("{file}: app_type {actual}, expected {app_type}"));
+                        }
+                    }
+                    if let Some(signed) = vector["signed"].as_bool() {
+                        if inspection.signature.is_some() != signed {
+                            failures.push(format!("{file}: signed is {}", inspection.signature.is_some()));
+                        }
+                    }
+                    if let Some(did) = vector["signer_did"].as_str() {
+                        if inspection.signature.as_ref().map(|s| s.signer_did.as_str()) != Some(did) {
+                            failures.push(format!("{file}: signer is not {did}"));
+                        }
+                    }
+                    if let Some(key) = vector["public_key"].as_str() {
+                        if inspection.signature.as_ref().map(|s| s.public_key.as_str()) != Some(key) {
+                            failures.push(format!("{file}: signing key is not {key}"));
+                        }
+                    }
+                    if let Some(id) = vector["app_doc_object_id"].as_str() {
+                        if inspection.app_doc_object_id.to_string() != id {
+                            failures.push(format!("{file}: app_doc_object_id {}", inspection.app_doc_object_id.to_string()));
+                        }
+                    }
+                    if let Some(digest) = vector["pikg_digest"].as_str() {
+                        if digest.strip_prefix("sha256:").unwrap_or(digest) != inspection.pikg_digest {
+                            failures.push(format!("{file}: pikg_digest {}", inspection.pikg_digest));
+                        }
+                    }
+                    let attached: Vec<String> = reader.attached_object_ids().iter().map(ObjId::to_string).collect();
+                    let expected_attached: Option<Vec<String>> = match vector.get("attached_objects") {
+                        Some(list) => Some(serde_json::from_value(list.clone()).unwrap()),
+                        None if file == "attached-object.pikg" => Some({
+                            let mut archive = open_archive(&PikgSource::File(base.join(file))).unwrap();
+                            let mut ids: Vec<String> = (0..archive.len())
+                                .filter_map(|index| {
+                                    let name = archive.by_index_raw(index).unwrap().name().to_string();
+                                    name.strip_prefix(OBJECTS_PREFIX)?.strip_suffix(".json").map(str::to_string)
+                                })
+                                .collect();
+                            ids.sort();
+                            ids
+                        }),
+                        None => None,
+                    };
+                    if let Some(expected) = expected_attached {
+                        if attached != expected {
+                            failures.push(format!("{file}: attached objects {attached:?}, expected {expected:?}"));
+                        }
+                    }
+                    if file == "attached-object.pikg" && attached.is_empty() {
+                        failures.push(format!("{file}: no attached object found"));
+                    }
+                    // a dir sub package rebuilt here from its files has the id `buckyos pikg build` gave it
+                    for entry in inspection.package_meta.content_index.values() {
+                        if entry.format != PIKG_CONTENT_FORMAT_DIR {
+                            continue;
+                        }
+                        let tree = temp_dir("vector-tree");
+                        for dir_file in reader.dir_files(&entry.sub_pkg_name).unwrap() {
+                            let bytes = reader.read_payload_file(&entry.sub_pkg_name, &dir_file.path).await.unwrap().unwrap();
+                            let path = tree.join(&dir_file.path);
+                            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                            std::fs::write(path, bytes).unwrap();
+                        }
+                        let rebuilt = PikgDirContent::from_local_dir(&tree, &entry.sub_pkg_name).unwrap();
+                        if rebuilt.root.to_string() != entry.digest {
+                            failures.push(format!("{file}: rebuilt dir is {}, the package says {}", rebuilt.root.to_string(), entry.digest));
+                        }
+                        let _ = std::fs::remove_dir_all(&tree);
+                    }
+                }
+                ("reject", Err(_)) => {}
+                ("accept", Err(err)) => failures.push(format!("{file}: rejected: {err}")),
+                ("reject", Ok(_)) => failures.push(format!("{file}: accepted, expected a rejection ({})", vector["stage"])),
+                (other, _) => failures.push(format!("{file}: unknown expectation {other}")),
+            }
+        }
+        assert!(failures.is_empty(), "vector mismatches:\n{}", failures.join("\n"));
     }
 
     fn base64_url_encode(data: &[u8]) -> String {

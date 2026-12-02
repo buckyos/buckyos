@@ -1291,8 +1291,12 @@ pub struct AppDeletionManifest {
 pub struct AppUninstallTaskResult {
     pub app_instance_id: crate::AppInstanceId,
     pub data_disposition: AppDataDisposition,
+    /// What the nodes that ran the App removed (paths relative to their `BUCKYOS_ROOT`), per their removal reports.
     pub deleted_paths: Vec<String>,
     pub completed_at: u64,
+    /// Nodes that had not reported the removal when the task finished; they carry it out when they next converge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removal_pending_nodes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

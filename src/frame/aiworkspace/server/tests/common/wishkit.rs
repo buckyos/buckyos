@@ -91,9 +91,14 @@ pub fn find_deno() -> String {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(&name)).find(|p| p.is_file())).expect("deno is needed for wish tests").display().to_string()
 }
 
+/// Alice as an administrator on her command line (`tok-cli`: a `buckyos` session targets `app:buckycli@<user>`).
+pub fn cli_identity() -> Value {
+    json!({ "principal": "alice", "app_id": "app:buckycli@alice", "admin": true })
+}
+
 impl Srv {
     pub async fn start(dir: tempfile::TempDir, model: Arc<ScriptedModel>) -> Srv {
-        Self::start_with(dir, model, json!({ "tok-alice": { "principal": "alice" } })).await
+        Self::start_with(dir, model, json!({ "tok-alice": { "principal": "alice" }, "tok-cli": cli_identity() })).await
     }
 
     /// `tokens`: `{ token: { principal, class? } }`; `rpc` calls as `tok-alice`.
@@ -115,6 +120,7 @@ impl Srv {
         let mut state = AppState::new(svc, Arc::new(tokens), limits, None, cfg);
         Arc::get_mut(&mut state).unwrap().contacts = contacts;
         let _ = state.ndm_gateway.set(nfs.base.clone());
+        aiworkspace_server::ext::load_preinstalled(&state).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, build_router(state)).await.unwrap() });
@@ -133,6 +139,14 @@ impl Srv {
             params["workspace_id"] = json!(self.ws);
         }
         let v: Value = self.http.post(&self.base).json(&json!({ "method": method, "params": params, "sys": [SEQ.fetch_add(1, Ordering::SeqCst), "tok-alice"] })).send().await.unwrap().json().await.unwrap();
+        assert!(v.get("error").is_none(), "{method}: {v}");
+        v["result"].clone()
+    }
+
+    /// `method` as alice's administrator command line (`tok-cli`: a `buckyos` session, `app:buckycli@alice`), what
+    /// installs a package file.
+    pub async fn cli(&self, method: &str, params: Value) -> Value {
+        let v = self.call_as("tok-cli", method, params).await;
         assert!(v.get("error").is_none(), "{method}: {v}");
         v["result"].clone()
     }
