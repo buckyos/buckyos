@@ -305,7 +305,14 @@ impl Store {
         let state = root.join(STATE);
         validate_path(&state)?;
         match private_dir(&state) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                #[cfg(windows)]
+                match crate::windows_permissions::adopt_private_dir(&state) {
+                    // Unelevated: the checks below refuse it as before.
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                    other => other?,
+                }
+            }
             other => other?,
         }
         #[cfg(unix)]

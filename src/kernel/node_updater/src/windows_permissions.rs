@@ -9,7 +9,8 @@ use windows_sys::Win32::{
             GetNamedSecurityInfoW,
             SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
         },
-        EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, IsWellKnownSid,
+        EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        GetSecurityDescriptorOwner, GetTokenInformation, IsWellKnownSid,
         LookupPrivilegeValueW, SetFileSecurityW, SetSecurityDescriptorControl, TokenUser,
         WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
@@ -28,6 +29,18 @@ fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+/// A SID as text, such as `S-1-5-18`.
+unsafe fn sid_string(sid: PSID) -> io::Result<String> {
+    let mut text: *mut u16 = ptr::null_mut();
+    if ConvertSidToStringSidW(sid, &mut text) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+    let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+    LocalFree(text.cast());
+    Ok(value)
+}
+
 /// The account of this process's token as a string SID. An elevated
 /// administrator's token still names the desktop user.
 fn token_user_sid() -> io::Result<String> {
@@ -42,15 +55,41 @@ fn token_user_sid() -> io::Result<String> {
         if GetTokenInformation(token.0, TokenUser, data.as_mut_ptr().cast(), size, &mut size) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let sid = (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        let mut text: *mut u16 = ptr::null_mut();
-        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+        sid_string((*data.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+const LOCAL_SYSTEM: &str = "S-1-5-18";
+
+/// Owned by and open to `user` as well as SYSTEM and Administrators.
+struct PrivateDescriptor(PSECURITY_DESCRIPTOR);
+
+impl PrivateDescriptor {
+    fn new(user: &str) -> io::Result<Self> {
+        let sddl = wide(OsStr::new(&format!(
+            "O:{user}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{user})"
+        )));
+        let mut descriptor = ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
             return Err(io::Error::last_os_error());
         }
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text.cast());
-        Ok(value)
+        Ok(Self(descriptor))
+    }
+}
+
+impl Drop for PrivateDescriptor {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.0);
+        }
     }
 }
 
@@ -59,35 +98,60 @@ fn token_user_sid() -> io::Result<String> {
 /// the directory and the files created in it to the Administrators group, out
 /// of reach of the same user's unelevated client.
 pub fn private_dir(path: &Path) -> io::Result<()> {
+    let descriptor = PrivateDescriptor::new(&token_user_sid()?)?;
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    if unsafe { CreateDirectoryW(wide(path.as_os_str()).as_ptr(), &attrs) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives a directory an earlier version made with `private_dir` to the user of
+/// this process, under the rules `private_dir` uses now. Made by the elevated
+/// installer, it belonged to the Administrators group and the same user's
+/// unelevated client could not open it. Only an elevated process can move it;
+/// the files in it take the new rules from the directory. Left alone under
+/// SYSTEM, which is no desktop user.
+pub fn adopt_private_dir(path: &Path) -> io::Result<()> {
     let user = token_user_sid()?;
-    let acl = wide(OsStr::new(&format!(
-        "O:{user}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{user})"
-    )));
-    let mut descriptor = ptr::null_mut();
+    if user == LOCAL_SYSTEM {
+        return Ok(());
+    }
+    adopt_as(path, &user)
+}
+
+fn adopt_as(path: &Path, user: &str) -> io::Result<()> {
+    let current = Security::read(path)?;
+    let wanted = PrivateDescriptor::new(user)?;
     unsafe {
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            acl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            ptr::null_mut(),
-        ) == 0
+        let (mut owner, mut dacl, mut present, mut defaulted) =
+            (ptr::null_mut(), ptr::null_mut(), 0, 0);
+        if GetSecurityDescriptorOwner(wanted.0, &mut owner, &mut defaulted) == 0
+            || GetSecurityDescriptorDacl(wanted.0, &mut present, &mut dacl, &mut defaulted) == 0
         {
             return Err(io::Error::last_os_error());
         }
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        let result = CreateDirectoryW(wide(path.as_os_str()).as_ptr(), &attrs);
-        let error = if result == 0 {
-            Some(io::Error::last_os_error())
-        } else {
-            None
-        };
-        LocalFree(descriptor);
-        error.map_or(Ok(()), Err)
+        if EqualSid(current.owner, owner) != 0 {
+            return Ok(());
+        }
+        let code = SetNamedSecurityInfoW(
+            wide(path.as_os_str()).as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            owner,
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        );
+        if code != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
     }
+    Ok(())
 }
 
 struct Security {
@@ -335,5 +399,59 @@ mod tests {
         copy_dacl(&source, &target).unwrap();
         let copied = Security::read(&target).unwrap();
         assert!(copied.auto_inherited && !copied.protected);
+    }
+
+    fn ace_sids(dacl: *mut ACL) -> Vec<String> {
+        let mut sids = Vec::new();
+        unsafe {
+            for i in 0..(*dacl).AceCount {
+                let mut ace = ptr::null_mut();
+                assert_ne!(GetAce(dacl, i.into(), &mut ace), 0);
+                let sid = (&raw mut (*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                sids.push(sid_string(sid).unwrap());
+            }
+        }
+        sids
+    }
+
+    #[test]
+    fn adopts_a_state_directory_an_elevated_installer_left_to_administrators() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        // How earlier versions made it when elevated, without SYSTEM so the
+        // test means the same under SYSTEM as under an administrator.
+        let old = wide(OsStr::new("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"));
+        unsafe {
+            let mut descriptor = ptr::null_mut();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    old.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    ptr::null_mut(),
+                ),
+                0
+            );
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            assert_ne!(CreateDirectoryW(wide(state.as_os_str()).as_ptr(), &attrs), 0);
+            LocalFree(descriptor);
+        }
+        std::fs::write(state.join("lock"), "").unwrap();
+        let user = token_user_sid().unwrap();
+        assert!(!ace_sids(Security::read(&state.join("lock")).unwrap().dacl).contains(&user));
+
+        adopt_as(&state, &user).unwrap();
+        let adopted = Security::read(&state).unwrap();
+        assert_eq!(unsafe { sid_string(adopted.owner) }.unwrap(), user);
+        assert!(adopted.protected);
+        check_private_state(&state).unwrap();
+        // The file already in it is open to the user through its directory.
+        assert!(ace_sids(Security::read(&state.join("lock")).unwrap().dacl).contains(&user));
+        // Already the user's: nothing to do.
+        adopt_as(&state, &user).unwrap();
     }
 }

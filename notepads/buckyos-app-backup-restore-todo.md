@@ -806,3 +806,46 @@ owner：“导入的时候如有需要，可以要求 owner 签名”（10.3 第
 仍没做的：客户端界面在 macOS / Windows 上的全流程（V7）；中途重启（V8）；Windows 上以客户端用户（而不是 SYSTEM）运行 node_updater；macOS 上经 LaunchAgent（图形登录）启动；T0-1 的安装包属主核对只看了这两台：113 的 `C:\BuckyOS` 继承 “Authenticated Users: Modify”，114 的根目录属于登录用户。
 
 测试 VM 的状态变化：113 原来的 test.buckyos.io Zone（devtest，build261122）和 114 原来的 Lite Zone（test.buckyos.io，build261026）都被重置了，只留了身份备份（113：`C:\bk\dv\idbk\`，114：`~/dv/idbk/`）；两台都有 11-05 的 `clean-import` 快照可以回滚。现在 113 跑的是从 macOS 恢复来的 alice Zone（build261201），114 的 alice 数据在但已停止。
+
+### 10.9 12-01 第三轮：V7 客户端全流程、V8 中途重启
+
+两台测试 VM 都换成 test.buckyos.io（devtest）的 Zone，node_updater 用本树在 VM 上原生编译。客户端界面由 e2e 脚本驱动（Windows 走 WebView2 的 CDP，macOS 走测试构建里的脚本通道），身份用助记词 `test … junk` 第 0 号导入。系统的选文件夹对话框不打桩，从宿主机经 VM 控制台按键操作：Windows 输入路径、回车、Tab 到“选择文件夹”再空格；macOS 用 Cmd+Shift+G 输入路径再回车。V8 在 Windows 上以 SYSTEM、在 macOS 上以登录用户直接跑 node_updater（macOS 的重启是 `shutdown -r now`，之后在控制台登录，因为 Lite 随图形登录启动）；V7 全部由客户端以登录用户（不提权）运行 node_updater，这是 V2、V8 都没覆盖到的。
+
+| 项目 | Windows 113（full） | macOS 114（Lite） |
+| --- | --- | --- |
+| V7 导出，不勾“保持停止” | 过：试算给出大小、剩余空间和预计用时，托盘显示维护中，结束后 BuckyOS 重新运行，记住了上次备份 | 过 |
+| V7 导出，勾“保持停止” | 第一次不过（见下面第 2 条），修好后过：90 秒后 node_daemon 仍为 0，计划任务为停用 | 过：90 秒后仍停着 |
+| V7 空节点上恢复 | 过：命令行 `reset` 后从客户端恢复，本机、外网验收都过 | 过：恢复的是 Windows 的 full 备份，客户端在同一次解锁里重签设备文档，装好后 `support_container: false` |
+| V7 已激活节点走三步向导 | 过：跳过备份、重置（旧身份存到 `~/buckyos_backup`）、恢复、两次验收 | 过 |
+| V7 操作中退出客户端再打开 | 过：6 GB 导出复制中走客户端自己的退出（`quit_confirmed`），node_updater 继续，备份完整（`inspect --deep` 可恢复），BuckyOS 重新运行 | 过：3 GB，同上 |
+| V8 导出中重启 | 过：开机后 BuckyOS 由登录启动项拉起，目录里没有 `backup.json`，重新导出成功 | 过：6 GB 复制到 525 MB 时 `shutdown -r`，登录后 BuckyOS 随登录项起来（已激活、没有未完成的操作），半截目录里没有 `backup.json`；重新导出 32 秒完成，`inspect --deep` 可恢复 |
+| V8 导出中手工启动 | 修好后过：返回 `source_changed`（原来是 `migration_failed`，见下面第 4 条） | 过：复制中 `launchctl bootstrap` + `kickstart`，返回 `source_changed`，没留下半截备份 |
+| V8 导入中重启 | 过：BuckyOS 以未激活状态起来，客户端提示未完成，重新导入成功 | 过：复制到 3.2 GB 时重启，登录后 BuckyOS 以未激活状态起来（3182 在监听），状态 `pending=restore`；新开的客户端弹出“上次恢复没做完”，点“完成它”直接进恢复页；从客户端重新导入成功，本机、外网验收都过 |
+| V8 重置中重启 | 过：再跑一次做完 | 过：进入 `delete` 时杀掉进程再重启，登录后状态 `residual`、`pending=reset`；再跑一次做完，节点为空，身份备份是第一次那份（完整） |
+
+**这一轮发现并修好的（buckyos `ed8bdff5e`、`3af67efc8`，客户端 `8990664` 已由 owner 提交；其余未提交）：**
+
+1. **Windows 上客户端拿不到 node_updater 的锁**（os error 5，停在 `lock`）：`.node-updater` 状态目录由提权的安装程序建，属主是 Administrators，DACL 里的 `OW` 于是只给了管理员组，不提权的客户端进不去。`windows_permissions::private_dir` 改为属主是当前令牌的用户，并显式给这个用户一条完全控制。已有的安装：owner 定（10.10-1）由提权运行的 node_updater 接管，见第 7 条。
+2. **Windows 上停不住 BuckyOS**：安装程序以管理员身份注册保活计划任务 `BuckyOSNodeDaemonKeepAlive`，登录用户对它只有读权限；不提权的 `schtasks /Change /DISABLE` 返回“拒绝访问”，`node_control` 只记一条 warn 就往下走，保活任务一分钟内把 node_daemon 拉回来。影响“保持停止”、长导出（复制中途被拉起）、导入和重置，也影响托盘的“停止”。修法：
+   - 安装程序（`pve-pack-system/installer/windows.ps1` 与 `package-kit/win_pkg/scripts/buckyos_postinstall.ps1` 的同一段 `SHARED NODE TASK`）注册后给这个用户加一条完全控制；`Register-ScheduledTask -Force` 覆盖注册会保留原有权限，所以只在没有这一条时才加。113 上实测：加了之后用户能停用、启用；用 `Set-ScheduledTask` 把运行级别改成“最高权限”被拒，`schtasks /RL HIGHEST` 停在要口令，不构成绕过 UAC。
+   - `node_control::node_stop`（buckyos-api 和客户端的副本）：停用计划任务或 `systemctl stop` 失败时写进新字段 `autostart_left_on`；`node_updater` 的 `live::stop` 见到它就返回 `not_stopped`（结果里带 `autostart_left_on`），不再和保活任务赛跑。客户端为它单独给出文案“这台电脑上 BuckyOS 的自动启动关不掉……重新运行一次安装程序后再试”（9 种语言）。113 上用旧安装程序的权限实测：导出被拒、页面显示这句话、没有半截备份。
+3. **恢复后的两项验收都显示“另一个备份或恢复正在进行”**（客户端，未提交）：导入完成后页面不等结果就去读状态（`void refreshStatus()`），紧接着的两次 `verify` 都撞上客户端“一次只跑一个 node_updater”。`session.runOperation` 改为先等本页正在进行的状态读取结束；新增 `session.test.ts`（去掉这行会失败）。命令行重跑 `verify` 本机、外网都是成功，说明恢复本身没问题。
+4. 导出中服务被启动时报 `migration_failed`（被锁的 sled 文件 os error 33，停在 `scan`）：复制出错且发现服务在跑时返回 `source_changed`，其它 I/O 错误返回 `io_failed`；导出、导入的复制阶段补上 `copy` 进度。
+5. Windows 原生跑 node_updater 单测：两条用例的数据是 Unix 才成立的（测试自己开着 SQLite 不关，Windows 删不掉；名字里带 `:` 在 Windows 上建不出来），已改；Windows 原生 41 + 1 + 3 全过，Linux 也过。
+6. 客户端加了测试用的 `data-testid`（重置完成后的“下一步”、验收的问题和失败提示），未提交。
+7. **已有 Windows 安装的 `.node-updater`**（10.10-1，未提交）：`Store::open` 碰到已存在的状态目录时调 `windows_permissions::adopt_private_dir`：属主不是当前令牌的用户就把属主和 DACL 换成 `private_dir` 现在的规则（`SetNamedSecurityInfoW` 同时把新的可继承项推给目录里已有的文件）；SYSTEM 不接管（不是桌面用户）；不提权时拿不到权限，`PermissionDenied` 照旧由后面的检查拒绝。安装、升级时安装程序以提权的登录用户跑 `migrate`，会经过这里。新单测 `adopts_a_state_directory_an_elevated_installer_left_to_administrators`（Windows 原生 42 + 1 + 3 全过）。113 实测：把目录换回旧安装程序的样子（`O:BA`，只有 SY/BA/OW）后，不提权的 `export --dry-run` 停在 `lock`（os error 5）；以提权的登录用户跑一次后目录属主变成登录用户、`lock` 文件继承到这个用户的权限，不提权再跑成功。
+8. **验收里被跳过的地址**（10.10-2，客户端，未提交）：每类显示 `通过 / 检查了的`（不再把跳过的算进分母），有跳过时卡片下另起一行“跳过 N 个备份时就已失效的地址，比如过期或撤销的分享。”（`node_backup.verify.skipped`，9 种语言）；`view.test.ts` 加了用例。114 上从客户端恢复后显示“Shared links 3 / 3”和这一行。
+
+**观察到、没改的：**
+- 导入后 BuckyOS 启动期间托盘短暂显示“出错”：托盘把启动中（Yellow）有意显示成警告，下一次刷新就好，不是备份恢复的问题。
+- 操作中退出再打开：两台上导出都在重新打开前就结束了，没观察到“另一个程序正在处理”的提示和托盘在这期间的样子；重新打开的客户端不知道这次备份（“上次备份：还没有”），因为记录它的是发起导出的那个客户端。
+- Windows：停服后重启电脑，计划任务保持停用，直到下一次启动 BuckyOS；登录启动项照常在登录时拉起（与 macOS 登录项一致，K2 的既定行为）。
+- 本地编译的 node_updater 没有版本环境变量，报的 build 是 `0+build261201`，只影响测试显示。
+
+**测试 VM 现状**：113 的 test.buckyos.io 已从 Windows 备份恢复、BuckyOS 已停（计划任务停用），`.node-updater` 是经第 7 条接管后的样子；114 的 test.buckyos.io 是 V8 导入中重启后从客户端重新导入的、正在运行（同一身份只在 114 上跑）。113 的保活任务已是新安装程序给的权限。测试用的大文件已删。
+
+### 10.10 要 owner 定的事（第三轮）
+
+1. ~~已有 Windows 安装的 `.node-updater` 属主~~：owner 定 a（提权运行的 node_updater 改成登录用户），已实施，见 10.9 第 7 条。
+2. ~~“分享链接 3 / 4”的显示~~：owner 定改，已实施，见 10.9 第 8 条。
+3. **安装程序的改动在 pve-pack-system 和它的 package-kit 子模块（buckyos-pack-installer）里**，两处必须一致；package-kit 要先提交，再在 pve-pack-system 更新子模块。
