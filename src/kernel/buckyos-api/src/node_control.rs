@@ -998,6 +998,10 @@ pub struct NodeStopReport {
     pub stopped_processes: Vec<String>,
     pub stopped_containers: Vec<String>,
     pub host_service_actions: Vec<String>,
+    /// The host's automatic start could not be turned off (why): the processes
+    /// are stopped, but the service manager or keepalive task will start them
+    /// again. Callers that need BuckyOS to stay down must not go on.
+    pub autostart_left_on: Option<String>,
     pub remaining: Vec<String>,
     pub actions: Vec<String>,
 }
@@ -3265,19 +3269,23 @@ fn stop_host_service(host: &NodeHostControlState, report: &mut NodeStopReport) {
                 .service_unit_name
                 .clone()
                 .unwrap_or_else(|| "buckyos.service".to_string());
-            run_quiet(
-                "systemctl",
-                &["stop", &unit],
-                &mut report.host_service_actions,
-            );
+            if let Err(e) = run_must("systemctl", &["stop", &unit], &mut report.host_service_actions) {
+                report.host_service_actions.push(format!("warn: {e}"));
+                report.autostart_left_on = Some(e);
+            }
         }
         (NodePlatform::Windows, NodeHostControlModel::ScheduledLauncher) => {
+            // An install whose task the user's own processes may not change
+            // (registered elevated without granting them) refuses here.
             if let Some(task) = &host.scheduled_task_name {
-                run_quiet(
+                if let Err(e) = run_must(
                     "schtasks",
                     &["/Change", "/TN", task, "/DISABLE"],
                     &mut report.host_service_actions,
-                );
+                ) {
+                    report.host_service_actions.push(format!("warn: {e}"));
+                    report.autostart_left_on = Some(e);
+                }
             }
         }
         _ => {

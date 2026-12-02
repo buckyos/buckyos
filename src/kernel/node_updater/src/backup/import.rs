@@ -124,6 +124,7 @@ fn copy_in(
     ui: &Ui,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
+    ui.phase("copy");
     let owners = Owners::new(manifest);
     let mut order: Vec<&IndexEntry> = index
         .iter()
@@ -312,7 +313,13 @@ pub fn run(layout: &Layout, args: &Args, report: &mut crate::Report, ui: &Ui) ->
         ui.phase("clean");
         reset::wipe(layout, &|_| true)?;
         ui.allow_cancel(true);
-        copy_in(&inspected.backup, &inspected.index, layout, manifest, ui, &mut warnings)?;
+        copy_in(&inspected.backup, &inspected.index, layout, manifest, ui, &mut warnings).map_err(|e| {
+            if e.downcast_ref::<Refusal>().is_some() {
+                e
+            } else {
+                refuse("io_failed", format!("{e:#}"))
+            }
+        })?;
         ui.allow_cancel(false);
         reset::reseed(layout)?;
         ui.phase("convert");

@@ -110,9 +110,16 @@ fn activated() -> Node {
     write(&root.join("local/did_docs/doc.json"), "cache");
     write(&root.join("logs/node_daemon/x.log"), "log");
     write(&root.join("data/home/alice/agents/a1/.cache/npm/x"), "cache");
-    let conn = rusqlite::Connection::open(root.join("data/home/alice/app.db")).unwrap();
+    // A database whose last write is still in its WAL: copied while the writer
+    // keeps it open, so the node's copy is not held open (Windows cannot delete it).
+    let writer = base.join("writer");
+    fs::create_dir_all(&writer).unwrap();
+    let conn = rusqlite::Connection::open(writer.join("app.db")).unwrap();
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(v TEXT); INSERT INTO t VALUES('in the wal');")
         .unwrap();
+    for name in ["app.db", "app.db-wal"] {
+        fs::copy(writer.join(name), root.join("data/home/alice").join(name)).unwrap();
+    }
     std::mem::forget(conn);
     #[cfg(unix)]
     std::os::unix::fs::symlink("文件 é.txt", root.join("data/home/alice/link")).unwrap();
@@ -340,6 +347,21 @@ fn cancelled_or_changed_exports_leave_no_backup() {
 
 #[test]
 fn names_other_systems_cannot_store_stop_the_export_before_anything_is_copied() {
+    // Windows cannot hold the name at all (`:` names an alternate data stream).
+    #[cfg(not(windows))]
+    names_written_on_unix_are_checked();
+    let windows = export::unportable_names(
+        ["data/home/alice/a:b.txt", "data/x/Readme", "data/x/README", "data/x/CON.txt"].into_iter(),
+        &[portable_name_rule("R1"), portable_name_rule("R2"), portable_name_rule("R3"), portable_name_rule("R4")],
+        true,
+    );
+    let paths: Vec<_> = windows.iter().map(|v| v["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["data/home/alice/a:b.txt", "data/x/README", "data/x/CON.txt"]);
+    assert_eq!(windows[1]["conflict"], "data/x/Readme");
+}
+
+#[cfg(not(windows))]
+fn names_written_on_unix_are_checked() {
     let node = activated();
     write(&node.root.join("data/home/alice/a:b.txt"), "colon");
     let dest = node.base.join("dest");
@@ -358,14 +380,6 @@ fn names_other_systems_cannot_store_stop_the_export_before_anything_is_copied() 
     assert_eq!(status, "success", "{} {:?}", r.reason, r.extra);
     let backup = PathBuf::from(r.extra["backup"]["path"].as_str().unwrap());
     assert!(!read_json(&backup.join(MANIFEST)).unwrap()["validated"].as_bool().unwrap());
-    let windows = export::unportable_names(
-        ["data/home/alice/a:b.txt", "data/x/Readme", "data/x/README", "data/x/CON.txt"].into_iter(),
-        &[portable_name_rule("R1"), portable_name_rule("R2"), portable_name_rule("R3"), portable_name_rule("R4")],
-        true,
-    );
-    let paths: Vec<_> = windows.iter().map(|v| v["path"].as_str().unwrap()).collect();
-    assert_eq!(paths, ["data/home/alice/a:b.txt", "data/x/README", "data/x/CON.txt"]);
-    assert_eq!(windows[1]["conflict"], "data/x/Readme");
 }
 
 fn portable_name_rule(code: &str) -> buckyos_api::portable_name::Rule {
