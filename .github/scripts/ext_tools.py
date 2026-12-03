@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Keep ext-core's facts in one piece and resolve its release (ExtTools TODO section 3.10, T2a / T2b).
+"""Keep ext-core's facts in one piece and resolve the packages a release seeds (ExtTools TODO section 3.10, T2a / T2b).
 
-check-table   the paios container requirements, section 6.4 table B <-> ext-manifest.json provides <-> what the build pins,
-              and the manifest's online items <-> the build's versions and pins
-resolve       the release manifest of the pinned version from R2, every tar checked with HEAD, as bin/ext-tools/ext_tools.json
+check-table   ext-core: the paios container requirements, section 6.4 table B <-> ext-manifest.json provides <-> what the
+              build pins, and the manifest's online items <-> the build's versions and pins
+resolve       the packages a release seeds (ext-core, ext-fonts, ext-llm), each at the version its
+              publish/exttool/<package>/ext-manifest.json names: its release manifest from R2, every tar checked with HEAD,
+              all in one bin/ext-tools/ext_tools.json. A package without that release fails, naming the workflow that
+              publishes it. --package (with --version) resolves only that package.
 latest        latest.json of a release, for ext-core-latest and R2
 """
 import argparse
@@ -15,7 +18,12 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-EXT_CORE = ROOT / "publish" / "exttool" / "ext-core"
+EXTTOOL = ROOT / "publish" / "exttool"
+EXT_CORE = EXTTOOL / "ext-core"
+# The packages a release seeds, and the workflow that publishes each.
+SEEDED = {"ext-core": "ext-core.yml", "ext-fonts": "ext-fonts.yml", "ext-llm": "ext-llm.yml"}
+# Packages whose payloads carry third-party builds: each payload has a corresponding source archive next to it.
+WITH_SOURCES = {"ext-core"}
 TABLE_DOC = ROOT / "doc" / "app_service" / "paios\u5bb9\u5668\u9700\u6c42.md"
 SCHEMA = "buckyos.ext-tools/v1"
 PLATFORMS = ("linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "windows-x86_64")
@@ -97,36 +105,61 @@ def head_size(url):
         return int(response.headers.get("Content-Length", -1))
 
 
-def resolve(version, base_url, fetch=fetch_json, head=head_size):
-    """`fetch` and `head` raising means the version is not released, and a main build must then fail."""
-    release = fetch(f"{base_url}/ext-tools/ext-core/{version}/manifest.json")
+class NotReleased(ValueError):
+    pass
+
+
+def resolve_package(name, version, base_url, fetch=fetch_json, head=head_size):
+    """`fetch` and `head` raising means the version is not released."""
+    release = fetch(f"{base_url}/ext-tools/{name}/{version}/manifest.json")
     if release.get("schema") != SCHEMA:
-        raise ValueError(f"{version}: schema is {release.get('schema')}")
-    package = release["packages"]["ext-core"]
+        raise ValueError(f"schema is {release.get('schema')}")
+    package = release["packages"][name]
     if package.get("version") != version:
-        raise ValueError(f"{version}: the release says {package.get('version')}")
+        raise ValueError(f"the release says {package.get('version')}")
     missing = [p for p in PLATFORMS if p not in package["platforms"]]
     if missing:
-        raise ValueError(f"{version}: no payload for {', '.join(missing)}")
-    for name, entry in package["platforms"].items():
-        source = entry.get("corresponding_source")
-        if not isinstance(source, dict):
-            raise ValueError(f"{version}/{name}: no corresponding source archive")
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", source.get("manifest_sha256", "")):
-            raise ValueError(f"{version}/{name}: no valid source manifest checksum")
-        for artifact in (entry, source):
+        raise ValueError(f"no payload for {', '.join(missing)}")
+    for platform, entry in package["platforms"].items():
+        artifacts = [entry]
+        if name in WITH_SOURCES:
+            source = entry.get("corresponding_source")
+            if not isinstance(source, dict):
+                raise ValueError(f"{platform}: no corresponding source archive")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", source.get("manifest_sha256", "")):
+                raise ValueError(f"{platform}: no valid source manifest checksum")
+            artifacts.append(source)
+        for artifact in artifacts:
             path = artifact.get("path", "")
-            if not path.startswith(f"ext-tools/ext-core/{version}/{name}/") or ".." in path.split("/"):
-                raise ValueError(f"{version}/{name}: invalid artifact path: {path}")
+            if not path.startswith(f"ext-tools/{name}/{version}/{platform}/") or ".." in path.split("/"):
+                raise ValueError(f"{platform}: invalid artifact path: {path}")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("sha256", "")):
-                raise ValueError(f"{version}/{name}: invalid artifact checksum")
+                raise ValueError(f"{platform}: invalid artifact checksum")
             if not isinstance(artifact.get("size"), int) or artifact["size"] <= 0:
-                raise ValueError(f"{version}/{name}: invalid artifact size")
+                raise ValueError(f"{platform}: invalid artifact size")
             artifact["url"] = f"{base_url.rstrip('/')}/{path}"
             size = head(artifact["url"])
             if size != artifact["size"]:
                 raise ValueError(f"{artifact['url']}: {size} bytes, the release says {artifact['size']}")
-    return release
+    return package
+
+
+def resolve(versions, base_url, fetch=fetch_json, head=head_size):
+    """package -> version, as one pin file. Any package not released raises NotReleased, a line for each, and a main
+    build must then fail."""
+    packages, errors = {}, []
+    for name, version in versions.items():
+        try:
+            packages[name] = resolve_package(name, version, base_url, fetch, head)
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as error:
+            errors.append(f"{name} {version} is not released: {error}. Publish it ({SEEDED[name]}) before pinning this version.")
+    if errors:
+        raise NotReleased("\n".join(errors))
+    return {"schema": SCHEMA, "packages": packages}
+
+
+def manifest_version(name):
+    return json.loads((EXTTOOL / name / "ext-manifest.json").read_text())["version"]
 
 
 def latest_of(version, release):
@@ -139,7 +172,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-table")
     resolve_parser = commands.add_parser("resolve")
-    resolve_parser.add_argument("--version")
+    resolve_parser.add_argument("--package", action="append", choices=sorted(SEEDED), help="default: every package a release seeds")
+    resolve_parser.add_argument("--version", help="with one --package: this version instead of its ext-manifest.json's")
     resolve_parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     resolve_parser.add_argument("--output", type=Path, required=True)
     latest_parser = commands.add_parser("latest")
@@ -159,11 +193,14 @@ def main():
         release = json.loads(args.manifest.read_text())
         args.output.write_text(json.dumps(latest_of(args.version, release), indent=2) + "\n")
         return 0
-    version = args.version or json.loads((EXT_CORE / "ext-manifest.json").read_text())["version"]
+    names = args.package or list(SEEDED)
+    if args.version and len(names) != 1:
+        resolve_parser.error("--version takes one --package")
+    versions = {name: args.version or manifest_version(name) for name in names}
     try:
-        release = resolve(version, args.base_url)
-    except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
-        print(f"ext-core {version} is not released: {error}. Publish it (ext-core.yml) before raising the version.", file=sys.stderr)
+        release = resolve(versions, args.base_url)
+    except NotReleased as error:
+        print(error, file=sys.stderr)
         return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(release, indent=2) + "\n")

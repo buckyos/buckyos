@@ -152,7 +152,7 @@ def corresponding_source(payload: Path, dist: Path, version: str, platform: str)
 
 
 def app_id_of(app_json: Path) -> str:
-    """The AppId of the package's AppDoc DID (`did:bns:<name>` → `<name>.bns.did`): who publishes it (types.md)."""
+    """The AppId of the package's AppDoc DID (`did:bns:<name>` -> `<name>.bns.did`): who publishes it (types.md)."""
     did = json.loads(app_json.read_text())["did"]
     method, _, name = did.removeprefix("did:").partition(":")
     return f"{name}.{method}.did"

@@ -202,9 +202,11 @@ jobs:
         path: ${{ runner.temp }}/paios-images-manifest/paios_images.json
         if-no-files-found: error
   resolve-ext-tools:
-    # Release payloads carry bin/ext-tools/ext_tools.json pinning the ext-core version
-    # ext-manifest.json names. A version without a release fails the main build: publish
-    # ext-core first (ext-core.yml), then raise the version. Forks stay without a pin.
+    # Release payloads carry bin/ext-tools/ext_tools.json pinning the packages a release
+    # seeds: ext-core, ext-fonts and ext-llm, each at the version its
+    # publish/exttool/<package>/ext-manifest.json names. A version without a release fails
+    # the main build, naming the package: publish it first (ext-core.yml, ext-fonts.yml,
+    # ext-llm.yml), then raise the version. Forks stay without a pin.
     runs-on: ubuntu-24.04
     outputs:
       pinned: ${{ steps.resolve.outputs.pinned }}
@@ -222,7 +224,7 @@ jobs:
       run: |
         set -euo pipefail
         if [[ "$PINNED" != true ]]; then
-          echo "Not a buckyos/buckyos main build; payloads carry no ext-core pin."
+          echo "Not a buckyos/buckyos main build; payloads carry no ext-tools pin."
           echo "pinned=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi

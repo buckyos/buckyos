@@ -346,7 +346,7 @@ jobs:
           keep-file-fresh: false
           output-file-url: false
       - name: Verify the published binaries and corresponding sources are available
-        run: python3 .github/scripts/ext_tools.py resolve --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
+        run: python3 .github/scripts/ext_tools.py resolve --package ext-core --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
       - name: Prepare GitHub assets and source download links
         run: |
           python3 - <<'PY'

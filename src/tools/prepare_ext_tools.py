@@ -81,7 +81,7 @@ def ready(out: Path, version: str | None, platform: str) -> bool:
 
 
 def app_id_of(app_json: Path) -> str:
-    """The AppId of a package's AppDoc DID (`did:bns:<name>` → `<name>.bns.did`), recorded so a seed names its publisher."""
+    """The AppId of a package's AppDoc DID (`did:bns:<name>` -> `<name>.bns.did`), recorded so a seed names its publisher."""
     did = json.loads(app_json.read_text())["did"]
     method, _, name = did.removeprefix("did:").partition(":")
     return f"{name}.{method}.did"

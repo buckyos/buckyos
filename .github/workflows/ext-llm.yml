@@ -1,0 +1,181 @@
+name: ext-llm Release
+
+# Builds the inference engine package of local models, ext-llm (publish/exttool/ext-llm),
+# and, on a release tag or an explicit dispatch, publishes it:
+#   ext-llm-v<version>   immutable
+# and mirrors it to R2 (ext-tools/ext-llm/<version>/), next to ext-core and ext-fonts.
+# The package carries no engine: every llama.cpp build, and the CUDA runtime a CUDA build
+# needs, is an online item a node downloads from the llama.cpp release on GitHub. The gate
+# is every online item of every platform downloading from the manifest's address with the
+# manifest's size and SHA256 and unpacking into <item>/bin/ as a node does it, every
+# llama.cpp build (llama-*) having llama-server there, and the Linux x86_64 CPU build
+# running. Any failure publishes nothing.
+# Pull requests and plain dispatches only build and upload workflow artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in ext-manifest.json
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'ext-llm-v*'
+  pull_request:
+    paths:
+      - 'publish/exttool/ext-llm/**'
+      - '.github/workflows/ext-llm.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ext-llm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Manifest and the engine table agree; every build downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m unittest discover -s publish/exttool/ext-llm -p 'test_*.py'
+      - id: version
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("publish/exttool/ext-llm/ext-manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - name: The tag names the version
+        if: startsWith(github.ref, 'refs/tags/ext-llm-v')
+        run: test "$GITHUB_REF_NAME" = "ext-llm-v${{ steps.version.outputs.version }}"
+      # One item at a time into online/ of a tools directory, as a node does it, then removed: the CUDA runtimes are
+      # several GB unpacked.
+      - name: Download every build as a node does, from the manifest's addresses
+        run: |
+          set -euo pipefail
+          python3 publish/exttool/ext-llm/build.py --out "$RUNNER_TEMP/payload"
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "publish/exttool/ext-core")
+          import place_online
+          temp = Path(os.environ["RUNNER_TEMP"])
+          tools = temp / "tools"
+          manifest = json.loads(Path("publish/exttool/ext-llm/ext-manifest.json").read_text())
+          for platform in manifest["platforms"]:
+              for item in manifest["online"]:
+                  if platform not in item["platforms"]:
+                      continue
+                  name = f"{item['id']} for {platform}"
+                  try:
+                      place_online.place(temp / "payload" / platform, tools, platform, item["id"])
+                  except Exception as error:
+                      sys.exit(f"{name}: {error}")
+                  bin_dir = tools / "online" / item["id"] / "bin"
+                  server = bin_dir / ("llama-server.exe" if platform.startswith("windows") else "llama-server")
+                  if not bin_dir.is_dir() or not any(bin_dir.iterdir()):
+                      sys.exit(f"{name}: nothing in online/{item['id']}/bin")
+                  if item["id"].startswith("llama-") and not server.is_file():
+                      sys.exit(f"{name}: no online/{item['id']}/bin/{server.name}, where node_daemon starts it")
+                  if platform == "linux-x86_64" and item["id"] == "llama-cpu":
+                      subprocess.run([str(server), "--version"], check=True)
+                  shutil.rmtree(tools / "online" / item["id"])
+                  print(f"{name}: {item['platforms'][platform]['size_bytes']} bytes, sha256 and layout as the manifest says", flush=True)
+          PY
+
+  pikg:
+    name: Package and manifest
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: One .pikg with every payload
+        working-directory: publish/exttool/ext-llm
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 build.py --archive --dist "$RUNNER_TEMP/dist"
+          npx --yes buckyos@latest --non-interactive pikg doctor dapp_meta --catalog ..
+          npx --yes buckyos@latest --non-interactive pikg build dapp_meta
+          rm -rf payload
+          npx --yes buckyos@latest --non-interactive pikg pack dapp_dist
+          mv "dapp_dist/ext-llm-$VERSION.pikg" "$RUNNER_TEMP/dist/"
+          python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-llm-$VERSION.pikg"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ext-llm-release
+          path: |
+            ${{ runner.temp }}/dist/ext-llm-*.tar.gz
+            ${{ runner.temp }}/dist/ext-llm-*.pikg
+            ${{ runner.temp }}/dist/manifest.json
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [check, pikg]
+    if: >-
+      startsWith(github.ref, 'refs/tags/ext-llm-v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: ext-llm-release
+          path: ${{ runner.temp }}/dist
+      - name: A version does not change
+        run: |
+          set -euo pipefail
+          if gh release view "ext-llm-v$VERSION" --json assets --jq '.assets | length' 2>/dev/null | grep -qv '^0$'; then
+            echo "::error::ext-llm-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
+            exit 1
+          fi
+      - name: Lay the files out for R2
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
+          r2 = Path(os.environ["RUNNER_TEMP"]) / "r2"
+          package = json.loads((dist / "manifest.json").read_text())["packages"]["ext-llm"]
+          for entry in list(package["platforms"].values()) + [package["pikg"]]:
+              target = r2 / entry["path"]
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(dist / entry["file"], target)
+          shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-llm" / os.environ["VERSION"] / "manifest.json")
+          PY
+      - name: Mirror to R2
+        uses: ryand56/r2-upload-action@latest
+        with:
+          r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
+          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          r2-bucket: buckyos-installer
+          source-dir: ${{ runner.temp }}/r2/ext-tools
+          destination-dir: ext-tools
+          multipart-concurrent: false
+          keep-file-fresh: false
+          output-file-url: false
+      - name: The release is what build-all pins
+        run: python3 .github/scripts/ext_tools.py resolve --package ext-llm --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
+      - name: Publish ext-llm-v${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each llama.cpp build, and the CUDA runtime a CUDA build needs, is an online item a node downloads from the llama.cpp release on GitHub. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
+          gh release create "ext-llm-v$VERSION" --target "$GITHUB_SHA" --title "ext-llm $VERSION" --notes "$notes" --latest=false ext-llm-*.tar.gz ext-llm-*.pikg manifest.json
