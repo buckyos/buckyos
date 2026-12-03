@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The test site of the Agent browser DV: a registration form, a sign-in with a password field and an
-// "orders" page behind it, an old-style news page to reflow, a /leak address nothing should ever ask for,
+// "orders" page behind it, an old-style news page, a /leak address nothing should ever ask for,
 // and the diagnostic pages under /diag (diag_site.mjs; not logged).
 // For the reading site: /live, a news section that exists only after its script ran, and /members, a column
 // behind the sign-in. /__markup?v=1|2|3 changes the markup of both: 1 the original, 2 the same pages with other

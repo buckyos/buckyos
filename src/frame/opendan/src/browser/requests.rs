@@ -519,6 +519,7 @@ impl Outside {
                 self.state().focus.insert(tab_id.to_string(), body.clone());
                 self.tell(Notice::Focus { tab_id: tab_id.to_string(), body });
             }
+            Some("sign_in") => module.sign_in_sent(tab_id, group_id, context, told["host"].as_str().unwrap_or_default()),
             _ => {}
         }
     }

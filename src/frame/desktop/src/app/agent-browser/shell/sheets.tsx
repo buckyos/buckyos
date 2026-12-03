@@ -1,51 +1,81 @@
 /* The App's own panels: the tabs of the browser, and the settings. */
 
-import { BookOpen, Plus, Trash2, Users, X } from 'lucide-react'
+import { House, Plus, Trash2, Users, X } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { QualityItem } from '../screen/QualityItem'
+import { sourceOf } from '../site/data'
+import { useSite } from '../site/useSite'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
-import { useSiteController } from '../site/useSite'
 import { canOperate } from '../store/store'
 import { displayUrl } from './address'
 import { Sheet } from './Sheet'
 
-/** The tabs of the browser: switch, close, open a new one. */
+const hostOf = (url: string): string => {
+  try { return new URL(url).hostname } catch { return '' }
+}
+
+/**
+ * The tabs of the browser (TODO §3.2): switch, close, open a new one. A tab on one of the owner's sources is in green.
+ * On a phone it comes down from the title and starts with home, which is always there.
+ */
 export function TabsSheet({ onClose }: { onClose: () => void }) {
   const store = useAgentBrowserStore()
   const { t } = useI18n()
+  const mobile = useFormFactor() === 'mobile'
   const tabs = useAgentBrowser((snapshot) => snapshot.group?.tabs)
+  const home = useAgentBrowser((snapshot) => snapshot.view === 'home')
   const operable = useAgentBrowser(canOperate)
+  const spider = useSite((snapshot) => snapshot.spider)
+  const pick = (tabId: string) => {
+    store.showTab(tabId)
+    onClose()
+  }
   return (
-    <Sheet
-      testId="ab-tabs"
-      title={t('agentBrowser.tabs.title', 'Tabs')}
-      onClose={onClose}
-      footer={<button type="button" className="ab-button ab-button-primary" disabled={!operable} data-testid="ab-tab-new" onClick={() => { store.openTab(); onClose() }}><Plus size={16} aria-hidden />{t('agentBrowser.tabs.new', 'New tab')}</button>}
-    >
-      {tabs && tabs.length > 0 ? (
-        <ul className="ab-list" data-testid="ab-tab-list">
-          {tabs.map((tab) => (
-            <li key={tab.tab_id} className="ab-tab-row" data-testid="ab-tab" data-active={tab.active ? 'true' : 'false'}>
-              <button type="button" className="ab-list-item" aria-current={tab.active ? 'true' : undefined} disabled={!operable && !tab.active} data-testid={`ab-tab-${tab.tab_id}`} onClick={() => { if (!tab.active) store.activateTab(tab.tab_id); onClose() }}>
+    <Sheet testId="ab-tabs" title={t('agentBrowser.tabs.title', 'Tabs')} from={mobile ? 'top' : undefined} onClose={onClose}>
+      <ul className="ab-list" data-testid="ab-tab-list">
+        {mobile ? (
+          <li className="ab-tab-row" data-testid="ab-tab-home" data-active={home ? 'true' : 'false'}>
+            <button type="button" className="ab-list-item" aria-current={home ? 'page' : undefined} data-testid="ab-tab-home-open" onClick={() => { store.showHome(); onClose() }}>
+              <House size={18} aria-hidden />
+              <span className="ab-list-text"><span className="ab-list-title">{t('agentBrowser.tabs.home', 'Home')}</span></span>
+            </button>
+          </li>
+        ) : null}
+        {(tabs ?? []).map((tab) => {
+          const current = tab.active && !home
+          const source = spider ? sourceOf(spider, tab.url) : null
+          return (
+            <li key={tab.tab_id} className="ab-tab-row" data-testid="ab-tab" data-active={current ? 'true' : 'false'} data-source={source ? 'true' : undefined}>
+              <button type="button" className="ab-list-item" aria-current={current ? 'page' : undefined} disabled={!operable && !tab.active} data-testid={`ab-tab-${tab.tab_id}`} onClick={() => pick(tab.tab_id)}>
                 <span className="ab-list-text">
                   <span className="ab-list-title">{tab.title || t('agentBrowser.tabs.blank', 'New tab')}</span>
-                  <span className="ab-list-detail">{tab.loading ? t('agentBrowser.tabs.loading', 'Loading…') : displayUrl(tab.url)}</span>
+                  <span className="ab-list-detail">
+                    {tab.loading ? t('agentBrowser.tabs.loading', 'Loading…') : hostOf(tab.url) || displayUrl(tab.url)}
+                    {source ? <span className="ab-sr-only">{` · ${t('agentBrowser.tabs.source', 'one of your sources')}`}</span> : null}
+                  </span>
                 </span>
               </button>
-              <button type="button" className="ab-icon-button" aria-label={t('agentBrowser.tabs.close', 'Close tab')} disabled={!operable} data-testid={`ab-tab-close-${tab.tab_id}`} onClick={() => store.closeTab(tab.tab_id)}><X size={16} aria-hidden /></button>
+              {/* Home does not connect the screen, which closes a tab: tabs are closed on the page. */}
+              {home ? null : <button type="button" className="ab-icon-button" aria-label={t('agentBrowser.tabs.close', 'Close tab')} disabled={!operable} data-testid={`ab-tab-close-${tab.tab_id}`} onClick={() => store.closeTab(tab.tab_id)}><X size={16} aria-hidden /></button>}
             </li>
-          ))}
-        </ul>
-      ) : <p className="ab-sheet-empty" data-testid="ab-tabs-empty">{t('agentBrowser.tabs.empty', 'No tabs yet.')}</p>}
+          )
+        })}
+        <li>
+          <button type="button" className="ab-list-item ab-tab-new" disabled={!operable} data-testid="ab-tab-new" onClick={() => { store.showTab(); onClose() }}>
+            <Plus size={18} aria-hidden />
+            <span className="ab-list-text"><span className="ab-list-title">{t('agentBrowser.tabs.new', 'New tab')}</span></span>
+          </button>
+        </li>
+      </ul>
     </Sheet>
   )
 }
 
-/** Settings: the desktop layout, the way to the owner's reading, and clearing the browser's sign-ins (with a confirmation). */
+/** Settings: the desktop layout, the screen's quality, and clearing the browser's sign-ins (with a confirmation). */
 export function MenuSheet({ onClose }: { onClose: () => void }) {
   const store = useAgentBrowserStore()
-  const site = useSiteController()
   const { t } = useI18n()
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
   const agentCount = useAgentBrowser((snapshot) => snapshot.agents.length)
@@ -81,15 +111,6 @@ export function MenuSheet({ onClose }: { onClose: () => void }) {
           </button>
         </li>
         <li><QualityItem /></li>
-        <li>
-          <button type="button" className="ab-list-item" data-testid="ab-menu-manage" onClick={() => { onClose(); site.showReading() }}>
-            <BookOpen size={18} aria-hidden />
-            <span className="ab-list-text">
-              <span className="ab-list-title">{t('agentBrowser.manage.title', 'Manage my reading')}</span>
-              <span className="ab-list-detail">{t('agentBrowser.menu.manageHintGardens', 'Your sources and gardens, their maintenance, and what is recorded about your reading.')}</span>
-            </span>
-          </button>
-        </li>
         <li>
           <button type="button" className="ab-list-item" data-testid="ab-clear-profile" onClick={() => setConfirming(true)}>
             <Trash2 size={18} aria-hidden />

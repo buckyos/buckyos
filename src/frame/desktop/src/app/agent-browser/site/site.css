@@ -1,23 +1,11 @@
-/* Agent Browser: home mode — the reading (its sources and gardens), the notes over it, the ways to start it. */
-.ab-home, .ab-home-site { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--cp-surface-opaque); }
-.ab-home[hidden], .ab-home-site[hidden] { display: none; }
+/* Agent Browser: the reading on home — the notes about it, its rows, the ways to start it, its sheets. */
+.ab-home { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--cp-surface-opaque); }
+.ab-home[hidden] { display: none; }
 
-/* The reading: two blocks, one column at any width */
-.ab-reading { flex: 1 1 0; min-height: 0; overflow-y: auto; width: 100%; max-width: 640px; margin: 0 auto; padding: 4px 8px 24px; overscroll-behavior: contain; }
-.ab-reading-notes:empty { display: none; }
-.ab-reading-notes { margin: 4px 0 8px; }
-.ab-reading-notes .ab-site-note:first-child { border-top: 0; }
-.ab-reading-block { padding: 8px 0 12px; }
-.ab-reading-block + .ab-reading-block { border-top: 1px solid var(--cp-border); }
-.ab-reading-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 2px 4px 10px; }
-.ab-reading-head h2 { flex: 1; min-width: 0; font-size: 17px; font-weight: 650; }
-.ab-reading-head .ab-button { min-height: 36px; padding: 0 12px; font-size: 13px; }
 .ab-reading-sub { margin-top: 10px; }
 .ab-reading-subhead { display: flex; align-items: center; gap: 8px; padding-right: 2px; }
 .ab-reading-subhead .ab-list-heading { flex: 1; min-width: 0; }
 .ab-reading-empty { padding: 4px 10px 8px; color: var(--cp-muted); font-size: 13px; line-height: 1.5; }
-.ab-reading-more { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--cp-border); }
-.ab-reading-more svg, .ab-garden-row > svg { flex: none; color: var(--cp-muted); }
 .ab-link-button { min-height: 36px; padding: 0 10px; border-radius: 10px; color: var(--cp-accent); font-size: 13px; font-weight: 600; }
 .ab-link-button:hover { background: var(--ab-hover); }
 
@@ -40,14 +28,13 @@
 .ab-list-item.ab-start-point { align-items: flex-start; min-height: 64px; padding: 12px; border: 1px solid var(--cp-border); }
 .ab-list.ab-start-points { gap: 8px; }
 .ab-start-point svg { flex: none; margin-top: 2px; color: var(--cp-accent); }
-.ab-start-point .ab-list-detail, .ab-choice .ab-list-detail { white-space: normal; line-height: 1.4; }
+.ab-start-point .ab-list-detail { white-space: normal; line-height: 1.4; }
 .ab-recommended { margin-bottom: 6px; }
 .ab-recommended-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 4px 4px 4px 10px; }
 .ab-recommended-row .ab-button { min-height: 36px; padding: 0 12px; font-size: 13px; }
 .ab-sheet .ab-recommended { margin: 0 0 10px; }
 
 /* A garden */
-.ab-list-item.ab-garden-row { min-height: 56px; padding: 8px 10px; }
 .ab-garden-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in srgb, var(--cp-success) 14%, transparent); color: var(--cp-success); object-fit: cover; }
 .ab-list-item.ab-source-check { align-items: flex-start; padding: 8px 10px; }
 .ab-source-check > .ab-check { margin-top: 2px; }
@@ -67,15 +54,6 @@
 .ab-source-raw { font-family: var(--cp-mono, ui-monospace, monospace); }
 .ab-remove-gardens { margin: 0 8px 6px; padding: 10px 12px; border-radius: 10px; background: var(--ab-wash); font-size: 13px; line-height: 1.5; }
 .ab-remove-gardens ul { margin-top: 4px; padding-left: 18px; list-style: disc; }
-
-/* Reflow beside the address (a desktop; on a phone it is in the title row's menu), and what it offers */
-.ab-button.ab-reflow-button { min-height: 40px; padding: 0 12px; border-color: transparent; background: color-mix(in srgb, var(--cp-accent) 12%, transparent); color: var(--cp-accent); font-weight: 600; }
-.ab-button.ab-reflow-button:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-accent) 20%, transparent); }
-.ab-list-item.ab-choice { align-items: flex-start; min-height: 60px; padding: 10px; }
-.ab-choice svg { flex: none; margin-top: 2px; color: var(--cp-muted); }
-.ab-choice[data-first='true'] { background: color-mix(in srgb, var(--cp-accent) 10%, transparent); }
-.ab-choice[data-first='true'] svg { color: var(--cp-accent); }
-.ab-choice[data-first='true'] .ab-list-title { font-weight: 600; }
 
 /* A website to tick in the bookmarks */
 .ab-check { flex: none; position: relative; width: 20px; height: 20px; border: 1.5px solid var(--cp-muted); border-radius: 6px; }

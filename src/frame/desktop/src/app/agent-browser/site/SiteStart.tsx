@@ -1,11 +1,10 @@
 /* Where the reading starts (and what "add a website" offers later): a recommended source with one press, importing
- * the bookmarks of another browser, opening a website to add it from there, or telling the Agent in the conversation
- * what to read. */
+ * the bookmarks of another browser, opening a website to add it from there with "＋", or telling the Agent in the
+ * conversation what to read. */
 
 import { BookmarkPlus, Globe, MessageSquare, Plus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { usePickFiles } from '../../../sysdlg/select/pickFiles'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
@@ -15,7 +14,7 @@ import { useSite, useSiteController } from './useSite'
 
 const PICKER_ID = 'agent-browser-bookmarks'
 
-/** The websites of a bookmarks file: the owner ticks the ones to read (none to begin with); they are added one at a time. */
+/** The websites of a bookmarks file: the owner ticks the ones to read (none to begin with); each is asked of the Agent. */
 function BookmarkSheet({ sites, onClose }: { sites: BookmarkSite[]; onClose: () => void }) {
   const controller = useSiteController()
   const { t } = useI18n()
@@ -30,7 +29,7 @@ function BookmarkSheet({ sites, onClose }: { sites: BookmarkSite[]; onClose: () 
     return next
   })
   const add = () => {
-    controller.queueAdds(sites.filter((item) => chosen.has(item.host)).map(({ url, title }) => ({ url, title })))
+    void controller.queueAdds(sites.filter((item) => chosen.has(item.host)).map(({ url, title }) => ({ url, title })))
     onClose()
   }
   return (
@@ -95,13 +94,10 @@ function useStartPoints(onChosen?: () => void): { list: ReactNode; over: ReactNo
       setPicking(false)
     }
   }
-  // Reflow is beside the address on a desktop, in the title row's "more" menu on a phone.
-  const openHint = useFormFactor() === 'mobile'
-    ? t('agentBrowser.site.start.openHintPhone', 'Go to a website you read, then choose Reflow in the ⋯ menu.')
-    : t('agentBrowser.site.start.openHint', 'Go to a website you read, then press Reflow beside its address.')
+  const openHint = t('agentBrowser.site.start.openHint', 'Go to a website you read, then press “＋” at the end of its address.')
   const points = [
     { id: 'bookmarks', icon: <BookmarkPlus size={20} aria-hidden />, title: t('agentBrowser.site.start.bookmarks', 'Import bookmarks'), detail: t('agentBrowser.site.start.bookmarksHint', 'Pick the websites to read from the bookmarks file of another browser.'), run: () => void importBookmarks() },
-    { id: 'open', icon: <Globe size={20} aria-hidden />, title: t('agentBrowser.site.start.open', 'Open a website'), detail: openHint, run: () => { onChosen?.(); store.setMode('page') } },
+    { id: 'open', icon: <Globe size={20} aria-hidden />, title: t('agentBrowser.site.start.open', 'Open a website'), detail: openHint, run: () => { onChosen?.(); store.showPage() } },
     { id: 'chat', icon: <MessageSquare size={20} aria-hidden />, title: t('agentBrowser.site.start.chat', 'Tell {{name}}', { name }), detail: t('agentBrowser.site.start.chatHint', 'Say in the conversation which websites you want to read.'), run: () => { onChosen?.(); store.setChatOpen(true) } },
   ]
   const list = (

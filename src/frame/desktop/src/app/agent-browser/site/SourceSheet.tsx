@@ -5,7 +5,7 @@
 import { Globe, LogIn, Pause, Play, RotateCw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { formatMoment } from '../reflow/useReflow'
+import { formatMoment } from './format'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { jobOf, maintainedBy, type SourceAction } from './controller'

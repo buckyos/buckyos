@@ -408,3 +408,56 @@ async fn the_inbox_is_searched_and_topic_tags_fill_the_thread() {
     assert_eq!(ids(&net.rpc("lin", "reading.list", json!({ "list": thread, "since": later + 60_000 })).await), Vec::<String>::new());
     assert!(net.try_rpc("jarvis", "reading.opened", json!({ "home": "lin", "obj_id": rain })).await.unwrap_err().contains("homestation.agentNotAllowed"));
 }
+
+/// BK3: everything one source brought in, wherever it is now (the Inbox, the default Feed, a
+/// Thread), newest arrival first and paged; a corrected version replaces the earlier one; other
+/// sources stay out; only the owner asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_lists_everything_it_brought_in() {
+    let net = Net::new_zones_with_agents(&["lin"], &[], &[], &[], &[], &[("lin", "jarvis")]).await;
+    let lin = net.n("lin");
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+    let id = |v: Value| v["obj_id"].as_str().unwrap().to_string();
+    let signs = id(capture(&net, "jarvis", "lin", "Ohtani signs again", "s1", None).await);
+    pause().await;
+    let rain = id(capture(&net, "jarvis", "lin", "Rain in Tokyo", "s2", None).await);
+    pause().await;
+    let talk = id(capture(&net, "jarvis", "lin", "Ohtani interview", "s3", None).await);
+    pause().await;
+    let elsewhere = id(net.rpc("jarvis", "capture.put", json!({ "home": "lin", "object": shell(&lin.did, "A blog post", "b1", None), "spider": spider("blog-y", "00000000000000b1") })).await);
+    pause().await;
+    let thread = net.rpc("lin", "threads.create", json!({ "query": "Rain", "name": "Weather", "rule": { "when": { "keywords_any": ["rain"] } } })).await["thread"]["id"].as_str().unwrap().to_string();
+    net.rpc("lin", "rules.put", json!({ "rule": { "list": "feed", "when": { "keywords_any": ["interview"] } } })).await;
+    let fixed = id(capture(&net, "jarvis", "lin", "Ohtani signs again (corrected)", "s4", Some(&signs)).await);
+
+    let items = |page: &Value| page["items"].as_array().unwrap().iter().map(|i| i["obj_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let news = json!({ "kind": "spider", "id": "news-x" });
+    let first = net.rpc("lin", "sources.items", json!({ "source": news, "limit": 2 })).await;
+    assert_eq!(items(&first), vec![fixed.clone(), talk.clone()], "newest first, the replaced version gone: {first}");
+    assert_eq!((first["total"].as_i64(), first["source"].clone()), (Some(3), json!({ "kind": "spider", "id": "news-x", "title": "news-x news" })));
+    assert_eq!(first["items"][0]["lists"], json!([]), "only in the Inbox");
+    assert_eq!(first["items"][1]["lists"], json!([{ "id": "feed" }]));
+    assert!(first["items"][0]["at"].as_i64().unwrap() > first["items"][1]["at"].as_i64().unwrap());
+    let cards: Vec<&str> = first["cards"].as_array().unwrap().iter().map(|c| c["item"]["objId"].as_str().unwrap()).collect();
+    assert_eq!(cards, vec![fixed.as_str(), talk.as_str()]);
+    let cursor = first["nextCursor"].as_str().unwrap().to_string();
+    let second = net.rpc("lin", "sources.items", json!({ "source": news, "cursor": cursor, "limit": 2 })).await;
+    assert_eq!(items(&second), vec![rain.clone()]);
+    assert_eq!(second["items"][0]["lists"], json!([{ "id": thread, "name": "Weather" }]));
+    assert_eq!(second["nextCursor"], Value::Null);
+    assert_eq!(items(&net.rpc("lin", "sources.items", json!({ "source": news })).await), vec![fixed, talk, rain]);
+
+    let blog = net.rpc("lin", "sources.items", json!({ "source": { "kind": "spider", "id": "blog-y" } })).await;
+    assert_eq!((items(&blog), blog["source"]["title"].as_str()), (vec![elsewhere], Some("blog-y news")));
+    let none = net.rpc("lin", "sources.items", json!({ "source": { "kind": "spider", "id": "nothing-here" } })).await;
+    assert_eq!((none["items"].clone(), none["total"].as_i64(), none["source"]["title"].clone()), (json!([]), Some(0), Value::Null));
+    assert_eq!(net.rpc("lin", "sources.items", json!({ "source": { "kind": "homestation", "id": "news-x" } })).await["total"], 0, "a Spider id is not a HomeStation source");
+
+    let refused = |e: Result<Value, String>| e.unwrap_err();
+    let e = refused(net.try_rpc("lin", "sources.items", json!({ "source": { "kind": "rss", "id": "news-x" } })).await);
+    assert!(e.starts_with("bad_request") && e.contains("homestation.sources.kind"), "{e}");
+    let e = refused(net.try_rpc("lin", "sources.items", json!({ "source": news, "cursor": "later" })).await);
+    assert!(e.contains("homestation.sources.cursor"), "{e}");
+    let e = refused(net.try_rpc("jarvis", "sources.items", json!({ "home": "lin", "source": news })).await);
+    assert!(e.contains("homestation.agentNotAllowed"), "{e}");
+}

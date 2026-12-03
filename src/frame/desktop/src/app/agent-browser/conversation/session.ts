@@ -69,20 +69,9 @@ export async function sendToBrowserSession(text: string, conversation: Conversat
   await conversation.hub.send(conversation.context, session.id, { content: text, attachments: [] }, undefined)
 }
 
-/** DG2: what the Agent is told after `hand_to_agent`: to go on from the page, which page that is, and what the owner added. */
-function handToAgentText(event: HandoverEvent): string {
-  const lines = [translate('agentBrowser.handover.continue', 'Please continue from the current page.')]
-  if (event.url && event.url !== 'about:blank') {
-    if (event.title) lines.push(translate('agentBrowser.handover.page', 'Page: {{title}}').replace('{{title}}', () => event.title))
-    lines.push(translate('agentBrowser.handover.url', 'URL: {{url}}').replace('{{url}}', () => event.url))
-  }
-  const note = event.note.trim()
-  return note ? `${lines.join('\n')}\n\n${note}` : lines.join('\n')
-}
-
-/** DG2 / DG3: the message that wakes the Agent after the page was handed to it or handed back. */
+/** DG3: the message that wakes the Agent after the page was handed back. */
 export async function afterHandover(event: HandoverEvent, conversation: ConversationContext | null): Promise<void> {
-  const text = event.kind === 'hand_to_agent' ? handToAgentText(event) : event.note.trim()
+  const text = event.note.trim()
   if (!text) return
   if (!conversation) throw Error('conversation_unavailable')
   await sendToBrowserSession(text, conversation)

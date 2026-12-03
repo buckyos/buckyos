@@ -511,7 +511,10 @@ impl StateService {
                     ))),
                     _ => {}
                 }
-                self.post_control(who, &sid, ControlCommand::Stop { reason, scope }).await
+                let stopped = self.post_control(who, &sid, ControlCommand::Stop { reason, scope }).await?;
+                // Its command is killed without releasing: the browser it held is free now.
+                self.browser.end_session(&sid);
+                Ok(stopped)
             }
             "session.route_group" => {
                 let sid: String = param(params, "sid")?;
@@ -732,7 +735,7 @@ fn authorize_agent_method(
     // What another Agent may do on this one, reading included, stops at what is this Agent's own.
     if is_own_only(method) && mode.is_some() && caller.app_id().as_str() != target_app_id {
         return Err(RPCErrors::NoPermission(format!(
-            "{method} is the owner's and this Agent's own: what the owner looked at in an Agent's browser is not told to another Agent"
+            "{method} is the owner's and this Agent's own: what the owner did in an Agent's browser (the pages looked at, the sites signed in to) is not another Agent's"
         )));
     }
     if mode != Some(AgentPermissionMode::ReadOnly) || is_read(method) {
@@ -784,9 +787,12 @@ fn is_owner_only(method: &str) -> bool {
 }
 
 /// Methods of an Agent no other Agent of the owner calls, whatever its permission mode: the owner's, and the Agent's
-/// own. What the owner looked at in its browser.
+/// own. What the owner did in its browser: the pages looked at, the sites signed in to, what the browser keeps.
 fn is_own_only(method: &str) -> bool {
-    method == "browser.visits"
+    matches!(
+        method,
+        "browser.visits" | "browser.sign_ins" | "browser.sign_in_report" | "browser.sign_out_site" | "browser.storage"
+    )
 }
 
 fn is_read(method: &str) -> bool {
@@ -859,9 +865,10 @@ fn is_read(method: &str) -> bool {
             | "runtimes.impact"
             | "loader.status"
             | "browser.status"
-            | "browser.reflow_state"
             | "browser.page_hint"
             | "browser.visits"
+            | "browser.sign_ins"
+            | "browser.storage"
             | "sync.list"
             | "sync.get"
             | "sync.runs"
@@ -908,6 +915,8 @@ fn is_operation(method: &str) -> bool {
             | "browser.background_run"
             | "browser.visits_set_enabled"
             | "browser.visits_clear"
+            | "browser.sign_in_report"
+            | "browser.sign_out_site"
             | "browser.screen"
             | "sync.put"
             | "sync.set_enabled"
@@ -1078,7 +1087,7 @@ mod permission_tests {
             "session.work_tree", "ui.conversation",
             "home.summary", "memory.overview", "memory.list", "memory.read", "deliveries.recent",
             "agent.profile", "usage.models", "ui.bindings", "home.workspaces", "loader.status", "runtimes.settings", "runtimes.impact",
-            "browser.status", "browser.reflow_state", "browser.page_hint", "sync.list", "sync.get", "sync.runs",
+            "browser.status", "browser.page_hint", "sync.list", "sync.get", "sync.runs",
         ] {
             for target in [OWN_APP, OTHER_APP] {
                 assert!(authorize(Some(AgentPermissionMode::ReadOnly), method, target), "{method}");
@@ -1101,7 +1110,7 @@ mod permission_tests {
             "session.decide", "session.post", "goals.activate", "goals.post",
             // Using its own browser is the Agent's own ability, whatever it may do to the owner's files.
             "browser.ensure", "browser.acquire", "browser.renew", "browser.release", "browser.request_handover",
-            "browser.background_run",
+            "browser.background_run", "browser.sign_in_report", "browser.sign_out_site",
             // Its sync tasks are the Agent's own work: it writes, tries and runs them.
             "sync.put", "sync.set_enabled", "sync.delete", "sync.try", "sync.run",
         ] {
@@ -1189,19 +1198,25 @@ mod permission_tests {
         }
     }
 
-    /// What the owner looked at in an Agent's browser is read by the owner and by that Agent, by no other Agent.
+    /// What the owner did in an Agent's browser (the pages looked at, the sites signed in to, what the browser
+    /// keeps) is the owner's and that Agent's, no other Agent's.
     #[test]
     fn only_the_agent_itself_reads_what_its_owner_looked_at() {
+        let own = ["browser.visits", "browser.sign_ins", "browser.sign_in_report", "browser.sign_out_site", "browser.storage"];
         for mode in [Some(AgentPermissionMode::ReadOnly), Some(AgentPermissionMode::ReadWrite)] {
-            assert!(authorize(mode, "browser.visits", OWN_APP), "its own ({mode:?})");
-            assert!(!authorize(mode, "browser.visits", OTHER_APP), "another Agent's ({mode:?})");
+            for method in own {
+                assert!(authorize(mode, method, OWN_APP), "{method}: its own ({mode:?})");
+                assert!(!authorize(mode, method, OTHER_APP), "{method}: another Agent's ({mode:?})");
+            }
             // What else is read of another Agent's browser stays readable.
-            for method in ["browser.status", "browser.page_hint", "browser.reflow_state"] {
+            for method in ["browser.status", "browser.page_hint"] {
                 assert!(authorize(mode, method, OTHER_APP), "{method} ({mode:?})");
             }
         }
         // The Agent's own App identity without a permission record, and an App of the owner that is no Agent.
-        assert!(authorize(None, "browser.visits", OWN_APP) && authorize(None, "browser.visits", OTHER_APP));
+        for method in own {
+            assert!(authorize(None, method, OWN_APP) && authorize(None, method, OTHER_APP), "{method}");
+        }
     }
 
     #[test]
@@ -1273,8 +1288,9 @@ mod permission_tests {
         for method in [
             "browser.status", "browser.ensure", "browser.acquire", "browser.renew", "browser.release",
             "browser.request_handover", "browser.take_over", "browser.hand_back", "browser.hand_to_agent",
-            "browser.bind_default", "browser.upload", "browser.download_export", "browser.clear_profile", "browser.reflow_state",
+            "browser.bind_default", "browser.upload", "browser.download_export", "browser.clear_profile",
             "browser.background_run", "browser.page_hint", "browser.visits", "browser.visits_set_enabled", "browser.visits_clear",
+            "browser.sign_ins", "browser.sign_in_report", "browser.sign_out_site", "browser.storage",
         ] {
             assert!(is_read(method) != is_operation(method), "{method} is read or an operation");
             assert!(!is_read(method) || !is_owner_only(method), "{method}");

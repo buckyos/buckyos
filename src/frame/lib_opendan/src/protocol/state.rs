@@ -817,6 +817,10 @@ pub enum PauseSource {
     /// Its Goal's period budget (or the agent's background total) ran out;
     /// resumed when the period resets.
     Budget,
+    /// It waits for the earlier tasks of a conversation that runs its Work
+    /// one task at a time; resumed when the task before it succeeded (or by
+    /// hand).
+    Queue,
 }
 
 impl PauseSource {
@@ -827,6 +831,7 @@ impl PauseSource {
             PauseSource::Interrupted => "interrupted",
             PauseSource::Goal => "goal",
             PauseSource::Budget => "budget",
+            PauseSource::Queue => "queue",
         }
     }
 }

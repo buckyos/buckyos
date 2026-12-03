@@ -173,6 +173,13 @@ pub struct FollowPatch {
     pub last: Option<FollowLast>,
 }
 
+/// A source `sources.items` lists: `spider` (a Spider source id) or `homestation` (one of HomeStation's own).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SourceRef {
+    pub kind: String,
+    pub id: String,
+}
+
 const MAX_PREFS: usize = 500;
 
 /// Five numeric cron fields: `*`, `n`, `a-b`, each with an optional `/step`, and lists of them; no names, no `@daily`.
@@ -1020,6 +1027,89 @@ impl Station {
                 Ok(json!({ "items": items }))
             })
             .await
+    }
+
+    /// `sources.items`: what one source brought in, still in the Inbox or in any list, newest
+    /// arrival first. A Spider source is the `source` of a `spider` path, a HomeStation source the
+    /// `subscription_id` of a pull path; the cursor is `<arrived_at>:<obj_id>` of the page's last item.
+    pub async fn source_items(&self, source: SourceRef, cursor: Option<String>, limit: usize) -> HsResult<Value> {
+        let (path, label) = match source.kind.as_str() {
+            "spider" => ("json_extract(p.value, '$.transport')='spider' AND json_extract(p.value, '$.source')=?2", "source_title"),
+            "homestation" => ("json_extract(p.value, '$.subscription_id')=?2", "label"),
+            other => return Err(bad(format!("homestation.sources.kind: spider or homestation, not {other}"))),
+        };
+        if source.id.trim().is_empty() {
+            return Err(bad("homestation.sources.id: empty"));
+        }
+        let (after_at, after_id) = match cursor.as_deref().filter(|c| !c.is_empty()) {
+            None => (i64::MAX, String::new()),
+            Some(c) => c
+                .split_once(':')
+                .and_then(|(at, id)| Some((at.parse::<i64>().ok()?, id.to_string())))
+                .ok_or_else(|| bad("homestation.sources.cursor"))?,
+        };
+        let names: HashMap<String, String> = self.settings().await?.threads.into_iter().map(|t| (t.id, t.name)).collect();
+        let SourceRef { kind, id } = source;
+        let (kind2, id2) = (kind.clone(), id.clone());
+        let (items, total, next, title) = self
+            .db
+            .call(move |c| {
+                let kept = format!(
+                    "c.owner=?1 AND EXISTS (SELECT 1 FROM json_each(c.source_paths) p WHERE {path})
+                     AND (c.selection!='dropped' OR EXISTS (SELECT 1 FROM reading r WHERE r.owner=?1 AND r.obj_id=c.obj_id))"
+                );
+                let total: i64 = c.query_row(&format!("SELECT COUNT(*) FROM candidates c WHERE {kept}"), params![c.owner, id], |r| r.get(0))?;
+                let mut stmt = c.prepare(&format!(
+                    "SELECT c.obj_id, c.arrived_at FROM candidates c WHERE {kept} AND (c.arrived_at<?3 OR (c.arrived_at=?3 AND c.obj_id>?4))
+                     ORDER BY c.arrived_at DESC, c.obj_id LIMIT ?5"
+                ))?;
+                let mut rows = stmt
+                    .query_map(params![c.owner, id, after_at, after_id, limit as i64 + 1], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let next = (rows.len() > limit).then(|| rows[limit - 1].clone()).map(|(obj_id, at)| format!("{at}:{obj_id}"));
+                rows.truncate(limit);
+                let mut in_lists = c.prepare("SELECT list FROM reading WHERE owner=?1 AND obj_id=?2 ORDER BY list<>'feed', admitted_at")?;
+                let mut items = Vec::new();
+                for (obj_id, at) in rows {
+                    let lists: Vec<Value> = in_lists
+                        .query_map(params![c.owner, obj_id], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_iter()
+                        .map(|list| match names.get(&list) {
+                            Some(name) => json!({ "id": list, "name": name }),
+                            None => json!({ "id": list }),
+                        })
+                        .collect();
+                    items.push(json!({ "obj_id": obj_id, "at": at, "lists": lists }));
+                }
+                let named: Option<String> = if kind2 == "homestation" {
+                    c.query_row("SELECT name FROM sources WHERE owner=?1 AND id=?2", params![c.owner, id], |r| r.get(0)).optional()?
+                } else {
+                    None
+                };
+                let title = match named {
+                    Some(name) => Some(name),
+                    None => c
+                        .query_row(
+                            &format!(
+                                "SELECT json_extract(p.value, '$.{label}') FROM candidates c, json_each(c.source_paths) p
+                                 WHERE c.owner=?1 AND {path} ORDER BY c.arrived_at DESC LIMIT 1"
+                            ),
+                            params![c.owner, id],
+                            |r| r.get::<_, Option<String>>(0),
+                        )
+                        .optional()?
+                        .flatten(),
+                };
+                Ok((items, total, next, title))
+            })
+            .await?;
+        let ids = items.iter().filter_map(|i| i["obj_id"].as_str().map(str::to_string)).collect();
+        let cards = self.cards(ids, crate::audience::Reader::Owner).await?;
+        Ok(json!({
+            "source": { "kind": kind, "id": id2, "title": title },
+            "items": items, "total": total, "nextCursor": next, "cards": cards,
+        }))
     }
 
     /// `threads.delete`: the Thread, the rules of its list and the list itself; `feed` is untouched.

@@ -309,7 +309,7 @@ export class MockNotifyBackend implements NotifyBackend {
 
   async list(query: NotifyListQuery) {
     const views = Object.values(this.load()).map(notify => this.viewOf(notify))
-      .filter(view => (!query.status || query.status.includes(view.status)) && (!query.agent_did || view.source.agent_did === query.agent_did) && (!query.goal_id || view.source.goal_id === query.goal_id))
+      .filter(view => (!query.status || query.status.includes(view.status)) && (!query.kind || view.kind === query.kind) && (!query.agent_did || view.source.agent_did === query.agent_did) && (!query.session_id || view.source.session_id === query.session_id) && (!query.goal_id || view.source.goal_id === query.goal_id))
       .sort((a, b) => b.created_at_ms - a.created_at_ms)
     return views.slice(0, query.limit ?? 50)
   }
@@ -386,6 +386,15 @@ export class MockNotifyBackend implements NotifyBackend {
     const now = Date.now()
     Object.assign(task, { phase: 'Terminal', outcome: 'Succeeded', revision: task.revision + 1, completedAt: now, committedBy: `${by}|${via}`, result: { kind: 'human', action: answer.dismiss ? NOTIFY_ACTION_DISMISS : 'answer', values: { ...(answer.option ? { option: answer.option } : {}), ...(answer.text ? { text: answer.text } : {}) }, submitted_by: by, submitted_at: now } })
     this.save(state, notifyId)
+  }
+
+  /** An Agent asks (`ask_user`): an open `input` answered in words. Returns its id. */
+  ask(source: NotifySource, title: string): string {
+    const state = this.load()
+    const id = `nt-ask-${Object.keys(state).length + 1}`
+    state[id] = seedNotify({ id, kind: 'input', category: 'agent', title, source, minutesAgo: 0 }, Date.now())
+    this.save(state, id)
+    return id
   }
 
   /** The sender or the sweeper closes it: `expired`, or canceled with a reason. */

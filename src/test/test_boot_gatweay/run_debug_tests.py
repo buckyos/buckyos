@@ -100,7 +100,7 @@ def build_typical_node_gateway_info(*, remote_app: bool) -> dict:
                 "service_id": "control-panel",
                 "selector": control_panel_selector,
             },
-            "reflow": {
+            "share": {
                 "service_id": "nfs-server",
                 "selector": build_selector(("ood1", 4110, 10)),
             },
@@ -423,14 +423,12 @@ def assertions_for_case(case_name: str):
             control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:10262"),
             request_header_equals("X-Forwarded-Proto", "https"),
         ]
-    if case_name == "req_reflow_host_ok":
+    if case_name == "req_share_host_ok":
         return [
             control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:4110"),
-            request_header_equals("X-Forwarded-Host", "reflow.test.buckyos.io"),
+            request_header_equals("X-Forwarded-Host", "share.test.buckyos.io"),
             request_header_equals("X-Forwarded-Proto", "https"),
         ]
-    if case_name == "req_reflow_sso_callback_ok":
-        return [control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:10262")]
     if case_name == "req_public_host_ok":
         return [control_matches({"return"}, exact_value="server buckyos_public_web")]
     if case_name == "req_public_web_dir_ok":

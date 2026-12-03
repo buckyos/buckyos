@@ -79,7 +79,7 @@ function PageFrame({ title, windowId, root, editsAppearance = false }: { title: 
   }), [editsAppearance, store, windowId])
   useEffect(() => { standaloneFrame.setTitle(title) }, [title])
   const header = drawsHeader
-    ? { title: chrome.header.title ?? title, subtitle: null, title_menu: [], list: null, search: null, second_row: null, ...chrome.header, menu: chrome.menu, back: chrome.canGoBack }
+    ? { title: chrome.header.title ?? title, subtitle: null, title_menu: [], title_panel: null, list: null, search: null, second_row: null, ...chrome.header, menu: chrome.menu, back: chrome.canGoBack }
     : { title: chrome.header.title ?? title, back: chrome.canGoBack }
   const headerKey = JSON.stringify(header)
   useEffect(() => { standaloneFrame.setHeader(JSON.parse(headerKey)) }, [headerKey])

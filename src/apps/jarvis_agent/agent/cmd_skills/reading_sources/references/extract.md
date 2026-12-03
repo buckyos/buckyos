@@ -16,7 +16,7 @@ Start from the nearest sample in `/opt/buckyos/bin/opendan/buckyos-agent/site-so
 #### source.json: what to decide
 
 - `id`: the host with dots as dashes (`news.example.com` → `news-example-com`), plus a word for one section of a site. It names the job (`src-<id>`), the feed and the directory: never change it later.
-- `match`: the addresses that belong to this source — exact lower-case hosts (the apex and `www.` are different hosts) and an optional `path` pattern with `*`. A matching address the owner opens in Agent Browser shows that source.
+- `match`: the addresses that belong to this source — exact lower-case hosts (the apex and `www.` are different hosts) and an optional `path` pattern with `*`. Agent Browser marks a tab at a matching address as that source, and its + then opens the source's articles instead of adding the website again.
 - `lang` (BCP 47 of the originals), `kind` (`news` 30 minutes, `blog` 6 hours, `forum` 1 hour between syncs), `needs` (`http`; `browser`; `login`, 6 hours).
 - `every_secs`, `max_new` (20), `keep_days` (30), `comments` (10): leave them out for the defaults. `comments: 0` when the site has none or the owner does not want them. Never sync more often than the kind's default unless the owner asked.
 - `check`: only when the defaults reject what is right for this source, with the reason in `NOTES.md`.

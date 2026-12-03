@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buckyos, getRuntimeEnvironment } from 'buckyos'
-import { appFrameName, AppFrameHost, HEADER_V2_CAPABILITY, TRANSFER_CAPABILITY, type HeaderState } from 'buckyos/app-frame'
+import { appFrameName, AppFrameHost, HEADER_V2_CAPABILITY, HEADER_V3_CAPABILITY, TRANSFER_CAPABILITY, type HeaderState } from 'buckyos/app-frame'
 import { contentDescriptor, isOpenRequest, type OpenRequest } from 'buckyos/content'
 import { desktopUIStore, useDesktopRuntime, useFormFactor } from '../../models/DesktopUIDataModel'
 import { useZoneAccent } from '../../desktop/appearance/accent'
@@ -92,7 +92,7 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     const frame = new AppFrameHost({ target: () => iframe.current?.contentWindow ?? null, origin,
       init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor, launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
         ...(mobile ? { insets: windowInsets } : {}),
-        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY] : [])] },
+        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY, HEADER_V3_CAPABILITY] : [])] },
       ...transfer.callbacks,
       onHeader: (next) => setHeader(next),
       onScroll: (scroll) => chromeStore?.scrolled(windowId, scroll),

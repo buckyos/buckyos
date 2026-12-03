@@ -114,7 +114,7 @@ export function FeedCard({ objId, variant = 'feed', mode = 'standard', footer, r
               <span>{t('homestation.stats.verifiedLikes', '{{n}} verified locally', { n: formatCount(view.stats.likes) })}</span>
             </p>
           ) : null}
-          {variant === 'feed' || variant === 'saved' || variant === 'thread' ? <ActionBar view={view} onComment={open} showScope={false} /> : null}
+          {variant === 'feed' || variant === 'saved' || variant === 'thread' || variant === 'source' ? <ActionBar view={view} onComment={open} showScope={false} /> : null}
           {(variant === 'published' || variant === 'profile' || variant === 'visitor') && item.contentType !== 'reaction' && item.object.comment_type !== 'repost' ? <ReadOnlyCounts view={view} /> : null}
           {footer}
         </div>

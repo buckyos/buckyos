@@ -31,6 +31,34 @@ export interface MockSeed {
   gardens?: MockGarden[]
   /** The rows of HomeStation's `sources.list`. */
   homestation?: Array<Record<string, unknown>>
+  /** The rows of HomeStation's `threads.list` (`ThreadSummary`): the ones with `follow` are papers. */
+  threads?: Array<Record<string, unknown>>
+  /** The owner's notifications of the Agent browser, put among MessageHub's mock notifications (mock/home.ts). */
+  notifies?: MockNotify[]
+  /** `browser.sign_ins` of each Agent (by id). */
+  signIns?: Record<string, MockSignIn[]>
+}
+
+/** A notification an Agent sent with a link into its browser. */
+export interface MockNotify {
+  id: string
+  title: string
+  message?: string
+  /** `/?agent_browser=…` */
+  link: string
+  minutesAgo?: number
+  /** `read`: the owner looked at it already. */
+  status?: 'open' | 'read'
+}
+
+/** A record of `browser.sign_ins` (Agent browser product upgrade TODO K2). */
+export interface MockSignIn {
+  host: string
+  state: 'pending' | 'signed_in' | 'signed_out'
+  account?: string | null
+  minutesAgo?: number
+  via?: 'form' | 'handover'
+  url?: string
 }
 
 export const mockSeed: MockSeed = (window as { __agentBrowserMockSeed?: MockSeed }).__agentBrowserMockSeed ?? {}

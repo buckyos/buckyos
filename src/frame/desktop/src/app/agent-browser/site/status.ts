@@ -1,6 +1,6 @@
 /* What a source is doing, in one line: the Agent's sources in the list of the reading and in a source's sheet, and HomeStation's own. */
 
-import { formatMoment } from '../reflow/useReflow'
+import { formatMoment } from './format'
 import type { DisplayState, Feed, SpiderSource } from './data'
 import type { GardenAudience, HomeStationSource } from './services'
 

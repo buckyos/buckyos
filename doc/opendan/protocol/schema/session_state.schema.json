@@ -1841,6 +1841,13 @@
             "budget"
           ],
           "type": "string"
+        },
+        {
+          "description": "It waits for the earlier tasks of a conversation that runs its Work one task at a time; resumed when the task before it succeeded (or by hand).",
+          "enum": [
+            "queue"
+          ],
+          "type": "string"
         }
       ]
     },

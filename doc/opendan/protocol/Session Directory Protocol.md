@@ -198,7 +198,7 @@ Schema：`schema/session_state.schema.json`。
   "one_line_status": "…", "last_error": null,   // Turn 开着时是实时一句话（调用带 intent 就是 intent，否则 running <tool> / waiting for N task(s) …），Turn 关闭、结束时写结局句
   "pending_decision": null, "stop_requested": false,
   "turn_stop_requested": false,                // 只停当前 Turn（control(stop, scope = turn)，或 Goal Session 收到的任何 stop），false 时省略
-  "paused": { "source": "user", "at_ms": 0, "reason": "…", "by": "…", "in_run": true },   // 暂停：不再推理，直到 resume（缺省省略）。source：user（control(pause)）| parent（父 Session 被暂停）| interrupted（宿主重启时它正在工作，§10）| goal（它的 Goal 休眠了），见 Session Control Protocol §5；in_run：暂停打断了 Turn 内的 run
+  "paused": { "source": "user", "at_ms": 0, "reason": "…", "by": "…", "in_run": true },   // 暂停：不再推理，直到 resume（缺省省略）。source：user（control(pause)）| parent（父 Session 被暂停）| interrupted（宿主重启时它正在工作，§10）| goal（它的 Goal 休眠了）| budget（它的 Goal 预算用完了）| queue（一次只做一件的对话里排队，§7.1），见 Session Control Protocol §5；in_run：暂停打断了 Turn 内的 run
   "resume_run": false,                         // resume 之后，被暂停在 Turn 内的 run 从检查点接着推理（运行时清除；false 时省略）
   "retry": { "attempts": 2, "since_ms": 0, "not_before_ms": 0, "applied_input_seq": 3 },   // live run 连续停在可重试错误：已排的重试次数、第一次的时刻、下次推理不早于、当时 run 收到的批次数（缺省省略），见 §7“run 的预算”
   "goal": null | {                             // Goal Session：它拥有的 Goal State 与进行中的 Activation，见下

@@ -310,6 +310,7 @@ impl Station {
             }
 
             "sources.list" => self.list_sources().await?,
+            "sources.items" => self.source_items(arg(p, "source")?, opt(p, "cursor")?, opt::<usize>(p, "limit")?.unwrap_or(20).clamp(1, 50)).await?,
             "sources.resolve" => json!(self.resolve_source_input(&arg::<String>(p, "kind")?, &arg::<String>(p, "text")?).await?),
             "sources.follow" => json!(self.follow_resolution(arg::<SourceResolution>(p, "resolution")?).await?),
             "sources.unfollow" => json!(self.unfollow(&arg::<String>(p, "sourceId")?).await?),

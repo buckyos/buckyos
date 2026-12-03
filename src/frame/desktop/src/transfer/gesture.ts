@@ -1,7 +1,6 @@
-/* What the Shell's transfer UI is doing (剪贴板规范 §5, §7): a drag from the Shell's handle, choosing a destination
- * by tapping (or from a list), "Paste desktop object…", and the result notice. The handle captures the pointer, so
- * the Shell sees every move and the release itself; windows are hit by the browser's own hit test of the topmost
- * visible element, so a covered window never receives anything. */
+/* What the Shell's transfer UI is doing (剪贴板规范 §5, §7): on a phone, "Send to another app…" (choose the App from
+ * a list, switch to it, confirm there) and "Paste desktop object…", and the result notice. The desktop title bar no
+ * longer has a drag handle or window menu for this (owner 12-02: nobody knew how to use them). */
 import { desktopUIStore } from '../models/DesktopUIDataModel'
 import { desktopTransfers, type TransferOffer } from './records'
 import {
@@ -10,22 +9,13 @@ import {
 } from './shell'
 import { subscribeWindowTransferTargets, windowTransferTarget, type TransferPoint, type TransferProbeAnswer } from './targets'
 
-/** The phone layout of the desktop (DesktopRoute): one window at a time, the others are not loaded. */
-export const isPhoneLayout = (): boolean => typeof matchMedia === 'function' && matchMedia('(max-width:768px)').matches
 /** How long a window the Shell switched to may take to load and connect before it can be asked. */
 const SWITCH_TIMEOUT = 15000
 
-export interface TransferHit {
-  windowId: string
-  /** The window's box on screen (for the outline). */
-  rect: { left: number; top: number; width: number; height: number }
-  at: TransferPoint
-}
-
 interface Base { op: ShellTransfer; count: number; sourceApp: string }
 export type TransferGesture =
-  | (Base & { mode: 'drag'; x: number; y: number; hit?: TransferHit; answer?: TransferProbeAnswer | null; probing: boolean })
-  | (Base & { mode: 'choose'; hover?: TransferHit; refused?: string; returnFocus: HTMLElement | null; /** One window at a time: choose from the list, then switch. */ phone: boolean })
+  /** One window at a time: choose the App from the list, then switch to it. */
+  | (Base & { mode: 'choose'; returnFocus: HTMLElement | null })
   | (Base & { mode: 'paste'; windowId: string; answer?: TransferProbeAnswer | null; probing: boolean; returnFocus: HTMLElement | null })
   | (Base & { mode: 'delivering'; windowId: string })
   | (Base & { mode: 'switching'; windowId: string })
@@ -54,21 +44,6 @@ const set = (next: TransferGesture | null) => { gesture = next; emit() }
 
 export function dismissNotice(): void { notice = null; emit() }
 function show(n: Omit<TransferNotice, 'id'>): void { notice = { ...n, id: ++noticeId }; emit() }
-
-/** The window under a point: the topmost element there that is not the Shell's transfer layer, if it belongs to a
- * window that is not minimized. Its point is in the window's content box, or its focus over the title bar. */
-export function hitWindow(x: number, y: number): TransferHit | undefined {
-  const top = document.elementsFromPoint(x, y).find((el) => !el.closest('[data-transfer-layer]'))
-  const node = top?.closest<HTMLElement>('[data-window-id]')
-  const windowId = node?.dataset.windowId
-  if (!node || !windowId) return undefined
-  const record = desktopUIStore.getSnapshot().runtime.windows.find((w) => w.id === windowId)
-  if (!record || record.state === 'minimized') return undefined
-  const box = node.getBoundingClientRect()
-  const content = node.querySelector<HTMLElement>('[data-window-content]')?.getBoundingClientRect()
-  const inside = content && x >= content.left && x < content.right && y >= content.top && y < content.bottom
-  return { windowId, rect: { left: box.left, top: box.top, width: box.width, height: box.height }, at: inside ? { x: x - content.left, y: y - content.top } : 'focus' }
-}
 
 const countOf = (op: ShellTransfer) => op.items.length
 
@@ -123,144 +98,19 @@ function start(offer: TransferOffer | undefined): Base | undefined {
   return op ? { op, count: countOf(op), sourceApp: op.sourceApp } : undefined
 }
 
-// ─── Drag from the handle ───
+// ─── Send to another app… (phone) ───
 
-/**
- * Pointer down on a window's handle: the handle captures the pointer. A move beyond a few pixels is a drag (probe the
- * window under the pointer, deliver on release); a release without one is a tap, which starts choosing.
- */
-export function startHandleGesture(windowId: string, event: PointerEvent, handle: HTMLElement): void {
-  const offer = liveOfferOf(windowId)
-  if (!offer || event.button !== 0) return
-  try { handle.setPointerCapture(event.pointerId) } catch { return }
-  const origin = { x: event.clientX, y: event.clientY }
-  let base: Base | undefined
-  let released = false
-  let frame = 0
-  let latest = origin
-  let inFlight = false
-  let probedKey = ''
-  let wanted: TransferHit | undefined
-  /** Bumped when a window's registration changes: an answer asked for before that no longer counts. */
-  let epoch = 0
-  const keyOf = (hit: TransferHit) => `${hit.windowId}:${typeof hit.at === 'string' ? hit.at : `${Math.round(hit.at.x / 8)},${Math.round(hit.at.y / 8)}`}`
-  // One probe at a time; when it answers, the window under the pointer by then is probed if it moved on.
-  const probe = () => {
-    if (!base || gesture?.mode !== 'drag' || gesture.op !== base.op || inFlight) return
-    const hit = wanted
-    if (!hit || hit.windowId === base.op.sourceWindowId) { probedKey = ''; return }
-    const key = keyOf(hit)
-    if (key === probedKey) return
-    inFlight = true
-    set({ ...gesture, probing: true })
-    const op = base.op
-    const asked = epoch
-    void probeTransfer(op, hit.windowId, hit.at).then((outcome) => {
-      inFlight = false
-      if (gesture?.mode !== 'drag' || gesture.op !== op || outcome.seq !== op.seq) return
-      if (asked !== epoch) { probe(); return }
-      probedKey = key
-      set({ ...gesture, probing: false, ...(gesture.hit?.windowId === outcome.windowId ? { answer: outcome.ok ? outcome.answer : null } : {}) })
-      if (wanted && keyOf(wanted) !== key) probe()
-    })
-  }
-  const update = () => {
-    frame = 0
-    if (!base || gesture?.mode !== 'drag' || gesture.op !== base.op) return
-    wanted = hitWindow(latest.x, latest.y)
-    if (wanted?.windowId === base.op.sourceWindowId) wanted = undefined
-    set({ ...gesture, x: latest.x, y: latest.y, hit: wanted, ...(wanted?.windowId !== gesture.hit?.windowId ? { answer: undefined } : {}) })
-    if (!wanted) probedKey = ''
-    probe()
-  }
-  const onMove = (e: PointerEvent) => {
-    if (e.pointerId !== event.pointerId) return
-    latest = { x: e.clientX, y: e.clientY }
-    if (!base) {
-      if (Math.hypot(latest.x - origin.x, latest.y - origin.y) < 6) return
-      base = start(offer)
-      if (!base) return finish()
-      set({ ...base, mode: 'drag', x: latest.x, y: latest.y, probing: false })
-    }
-    if (!frame) frame = requestAnimationFrame(update)
-  }
-  const onUp = (e: PointerEvent) => {
-    if (e.pointerId !== event.pointerId) return
-    released = true
-    finish()
-    if (!base) { startChoosing(windowId, handle); return }
-    if (gesture?.mode !== 'drag' || gesture.op !== base.op) return
-    const hit = hitWindow(e.clientX, e.clientY)
-    if (!hit || hit.windowId === base.op.sourceWindowId) { cancelGesture(); return }
-    void deliver(base.op, hit.windowId, hit.at, base)
-  }
-  const abort = () => { finish(); if (base && gesture?.op === base.op) cancelGesture() }
-  const onCancel = (e: PointerEvent) => { if (e.pointerId === event.pointerId) abort() }
-  // Capture lost before the release (another gesture took over, the element went away) cancels; after a normal
-  // release it only cleans up.
-  const onLost = (e: PointerEvent) => { if (e.pointerId === event.pointerId && !released) abort() }
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); abort() } }
-  const onBlur = () => abort()
-  // The window under the pointer reloaded or went away: its earlier answer no longer counts.
-  const stopTargets = subscribeWindowTransferTargets(() => {
-    epoch += 1
-    probedKey = ''
-    if (base && gesture?.mode === 'drag' && gesture.op === base.op) set({ ...gesture, answer: undefined })
-    probe()
-  })
-  function finish() {
-    stopTargets()
-    if (frame) cancelAnimationFrame(frame)
-    handle.removeEventListener('pointermove', onMove)
-    handle.removeEventListener('pointerup', onUp)
-    handle.removeEventListener('pointercancel', onCancel)
-    handle.removeEventListener('lostpointercapture', onLost)
-    window.removeEventListener('keydown', onKey, true)
-    window.removeEventListener('blur', onBlur)
-    try { if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId) } catch { /* gone */ }
-  }
-  handle.addEventListener('pointermove', onMove)
-  handle.addEventListener('pointerup', onUp)
-  handle.addEventListener('pointercancel', onCancel)
-  handle.addEventListener('lostpointercapture', onLost)
-  window.addEventListener('keydown', onKey, true)
-  window.addEventListener('blur', onBlur)
-  // Esc must reach the Shell even when the keyboard focus was inside an App's frame.
-  handle.focus({ preventScroll: true })
-  event.preventDefault()
-}
-
-// ─── Tap, then tap a destination (or choose it from the list) ───
-
-/** Starts choosing a destination for the window's live selection: a tap on a window, or one of the listed windows. */
-export function startChoosing(windowId: string, returnFocus: HTMLElement | null, phone = isPhoneLayout()): void {
+/** Starts choosing the App to send the window's live selection to, from the list of the other windows. */
+export function startChoosing(windowId: string, returnFocus: HTMLElement | null): void {
   const base = start(liveOfferOf(windowId))
-  if (base) set({ ...base, mode: 'choose', returnFocus, phone })
+  if (base) set({ ...base, mode: 'choose', returnFocus })
 }
 
-/** Hover feedback while choosing (a mouse; a finger has no hover). */
-export function hoverChoice(x: number, y: number): void {
-  if (gesture?.mode !== 'choose') return
-  const hit = hitWindow(x, y)
-  if (hit?.windowId !== gesture.hover?.windowId) set({ ...gesture, hover: hit && hit.windowId !== gesture.op.sourceWindowId ? hit : undefined })
-}
-
-/** The user picked a destination: at a point (a tap) or a window's focus (the list, the keyboard). */
-export async function chooseDestination(windowId: string, at: TransferPoint): Promise<void> {
+/** The user picked the window to send to. */
+export async function chooseDestination(windowId: string): Promise<void> {
   const current = gesture
   if (current?.mode !== 'choose' || windowId === current.op.sourceWindowId) return
-  if (current.phone) return sendToWindow(current, windowId)
-  const outcome = await probeTransfer(current.op, windowId, at)
-  if (gesture !== current) return
-  if (!outcome.ok) { set({ ...current, refused: windowId }); return }
-  desktopUIStore.focusWindow(windowId)
-  await deliver(current.op, windowId, at, current)
-}
-
-export function chooseAt(x: number, y: number): void {
-  const hit = hitWindow(x, y)
-  if (!hit) { cancelGesture(); return }
-  void chooseDestination(hit.windowId, hit.at)
+  return sendToWindow(current, windowId)
 }
 
 /**

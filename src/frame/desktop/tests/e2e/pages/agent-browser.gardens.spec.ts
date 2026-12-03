@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
-import { HN, NIKKEI, SPIDER_KEY, YAHOO, asks, gardenId, grant, noHorizontalScroll, openApp, opened, put, recordAsks, seed, setGardens, shot, sourceRow, spiderNow, spiderObjects, type Garden } from '../fixtures/agentBrowserSite'
+import { HN, NIKKEI, SPIDER_KEY, YAHOO, asks, gardenId, grant, moment, noHorizontalScroll, openApp, opened, put, recordAsks, seed, setGardens, shot, spiderNow, spiderObjects, type Garden } from '../fixtures/agentBrowserSite'
 
 /**
- * The gardens at home on a phone (Spider–garden split TODO §3.11), on the mock runtime: the owner's garden Apps
- * (AppDoc `categories` with `garden`, doc/pikg/types.md) joined with the grants of `spider.json`, each opened as its App, the sources it reads changed
- * by the owner directly (K2, with `If-Match`), who can open it shown and changed in its App settings, and a new one
- * asked of the Agent in the fixed format (K17).
+ * The gardens at home on a phone (Spider–garden split TODO §3.11; Agent browser product upgrade TODO §3.6 block 3), on
+ * the mock runtime: the owner's garden Apps (AppDoc `categories` with `garden`, doc/pikg/types.md) joined with the
+ * grants of `spider.json`, each opened as its App, the sources it reads changed from its ⋯ by the owner directly (K2,
+ * with `If-Match`), who can open it shown and changed in its App settings, and a new one asked of the Agent in the
+ * fixed format (K17).
  */
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
@@ -23,21 +24,28 @@ const GARDENS: Garden[] = [
 
 const objects = () => spiderObjects((spider) => { spider.gardens = { [NEWS]: grant('日本新闻', [YAHOO]) } })
 const garden = (page: Page, id: string) => page.locator(`[data-testid="ab-garden"][data-garden="${id}"]`)
+/** What a garden reads and who can open it: its ⋯. */
+const more = (page: Page, id: string) => page.locator(`[data-testid="ab-garden-more"][data-garden="${id}"]`)
+const sourceMore = (page: Page, id: string) => page.locator(`[data-testid="ab-source-more"][data-source="${id}"]`)
 const check = (page: Page, source: string) => page.locator(`[data-testid="ab-garden-sources-source"][data-source="${source}"]`)
 
-test('the gardens at home: each with what it reads; one opens as its App, its sources are the owner’s to change, and who can open it shows', async ({ page }, testInfo) => {
+test('the gardens at home: each with its last update; one opens as its App, its sources are the owner’s to change from ⋯, and who can open it shows', async ({ page }, testInfo) => {
   await seed(page, { spider: objects(), gardens: GARDENS })
   await openApp(page)
   const list = page.getByTestId('ab-garden')
   await expect(list).toHaveCount(2)
+  // The newest article published by a source it reads is when it was updated.
   await expect(garden(page, NEWS)).toContainText('日本新闻')
-  await expect(garden(page, NEWS)).toContainText('Reads 雅虎日本')
-  await expect(garden(page, TECH)).toContainText('Reads no source yet')
+  await expect(garden(page, NEWS)).toContainText(`Secret garden · Updated ${await moment(page, 1764001800000)}`)
+  await expect(garden(page, TECH)).toContainText('Nothing published yet')
   await noHorizontalScroll(page)
-  await page.getByTestId('ab-home-gardens').scrollIntoViewIfNeeded()
+  await page.getByTestId('ab-home-cards').scrollIntoViewIfNeeded()
   await shot(page, testInfo, 'home-gardens')
 
+  // The row is the garden: its App opens.
   await garden(page, NEWS).tap()
+  expect(await opened(page)).toEqual([`garden:${NEWS}`])
+  await more(page, NEWS).tap()
   const sheet = page.getByTestId('ab-garden-sheet')
   await expect(sheet).toHaveAccessibleName('日本新闻')
   await expect(page.getByTestId('ab-garden-address')).toContainText('garden-news.mock.buckyos.io')
@@ -51,7 +59,7 @@ test('the gardens at home: each with what it reads; one opens as its App, its so
   // Opening the garden and its App settings are the App's and the Desktop's: nothing is asked of the Agent.
   await page.getByTestId('ab-garden-open').tap()
   await page.getByTestId('ab-garden-settings').tap()
-  expect(await opened(page)).toEqual([`garden:${NEWS}`, `settings:${NEWS}`])
+  expect(await opened(page)).toEqual([`garden:${NEWS}`, `garden:${NEWS}`, `settings:${NEWS}`])
 
   // One more source, and one that needs the owner's sign-in: only then the owner says whether visitors read it too.
   await check(page, HN).tap()
@@ -73,10 +81,9 @@ test('the gardens at home: each with what it reads; one opens as its App, its so
   expect(spider.topics).toEqual(['国际'])
   expect(spider.updated_by).toBe('did:bns:alice')
   await page.getByTestId('ab-garden-sheet-close').tap()
-  await expect(garden(page, NEWS)).toContainText('Reads 雅虎日本, Hacker News, 日经')
 
   // A garden that was never granted anything gets its grant, with the App's title.
-  await garden(page, TECH).tap()
+  await more(page, TECH).tap()
   await expect(page.getByTestId('ab-garden-audience')).toHaveText('Specific people or groups')
   await check(page, HN).tap()
   await page.getByTestId('ab-garden-save').tap()
@@ -91,7 +98,7 @@ test('the gardens at home: each with what it reads; one opens as its App, its so
 test('a website for one garden is asked of the Agent with the garden; one the owner reads already is ticked instead', async ({ page }) => {
   await seed(page, { spider: objects(), gardens: GARDENS })
   await openApp(page)
-  await garden(page, NEWS).tap()
+  await more(page, NEWS).tap()
   const url = page.getByTestId('ab-garden-add-url')
   await url.fill('www3.nhk.or.jp/news/')
   await page.getByTestId('ab-garden-add').tap()
@@ -113,7 +120,7 @@ test('a website for one garden is asked of the Agent with the garden; one the ow
 test('removing a source says which gardens read it', async ({ page }, testInfo) => {
   await seed(page, { spider: spiderObjects((spider) => { spider.gardens = { [NEWS]: grant('日本新闻', [YAHOO, HN]), [TECH]: grant('Tech weekly', [HN]) } }), gardens: GARDENS })
   await openApp(page)
-  await sourceRow(page, HN).tap()
+  await sourceMore(page, HN).tap()
   await expect(page.getByTestId('ab-source-gardens')).toHaveText('日本新闻, Tech weekly')
   await page.getByTestId('ab-source-remove').tap()
   const gardens = page.getByTestId('ab-source-remove-gardens')
@@ -124,7 +131,7 @@ test('removing a source says which gardens read it', async ({ page }, testInfo) 
   await page.getByTestId('ab-source-remove-cancel').tap()
   // A source no garden reads says nothing of gardens.
   await page.getByTestId('ab-source-sheet-close').tap()
-  await sourceRow(page, NIKKEI).tap()
+  await sourceMore(page, NIKKEI).tap()
   await page.getByTestId('ab-source-remove').tap()
   await expect(page.getByTestId('ab-source-remove-confirm')).toBeVisible()
   await expect(gardens).toHaveCount(0)
@@ -211,8 +218,8 @@ test('the gardens follow the language', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
   await seed(page, { spider: objects(), gardens: GARDENS })
   await openApp(page)
-  await expect(garden(page, NEWS)).toContainText('读 雅虎日本')
-  await garden(page, NEWS).tap()
+  await expect(garden(page, NEWS)).toContainText('秘密花园 · 更新于')
+  await more(page, NEWS).tap()
   await expect(page.getByTestId('ab-garden-audience')).toHaveText('只有我')
   await expect(page.getByTestId('ab-garden-settings')).toHaveText('App 设置')
 })

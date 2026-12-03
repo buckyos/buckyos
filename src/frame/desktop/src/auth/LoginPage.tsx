@@ -139,15 +139,9 @@ function useDidErrorText(code: string): string | null {
 }
 
 /** The system service whose pages live on the origin of `address`, when the Zone login can hand its own session
- * over to it: an AI Workspace on `aiws-<id>.<zone>`, the personal site and reflow pages nfs-server serves on
- * `reflow.<zone>` (Personal Site Protocol §7). */
-function handoffService(address: string): 'aiworkspace' | 'nfs-server' | null {
-  if (isZoneWorkspaceUrl(address)) return 'aiworkspace'
-  if (!URL.canParse(address)) return null
-  const url = new URL(address)
-  const { protocol, host } = window.location
-  const reflow = url.host === `reflow.${host}` || url.host === `reflow-${host}`
-  return reflow && url.protocol === protocol && !url.username && !url.password ? 'nfs-server' : null
+ * over to it: an AI Workspace on `aiws-<id>.<zone>`. */
+function handoffService(address: string): 'aiworkspace' | null {
+  return isZoneWorkspaceUrl(address) ? 'aiworkspace' : null
 }
 
 /** On failure, the DID callback wraps its original return page in another /login URL. */
@@ -219,7 +213,7 @@ const LoginPage = () => {
     return () => { live = false }
   }, [redirectUrl])
 
-  // A page on a Workspace's own origin (`aiws-<id>.<zone>`, AI Workspace T4-8) or on `reflow.<zone>` sent its
+  // A page on a Workspace's own origin (`aiws-<id>.<zone>`, AI Workspace T4-8) sent its
   // visitor here: someone already signed in on this host is handed over through the Control Panel's launch — the
   // one-time callback on that origin signs them in there — without seeing the form. Anyone else signs in as usual.
   const [handoff, setHandoff] = useState(service !== null && !didErrorText)

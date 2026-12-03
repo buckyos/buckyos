@@ -74,7 +74,7 @@ const load = Date.now()
 let n = 0
 function report() {
   fetch('/report', { method: 'POST', keepalive: true, body: JSON.stringify({ ...s, load, n: ++n, text: $('text').value, area: $('area').value, pick: $('pick').value, chk: $('chk').checked, cookie: document.cookie,
-    scrollY: Math.round(scrollY), innerWidth, ua: navigator.userAgent, touch: navigator.maxTouchPoints, active: document.activeElement && document.activeElement.id, url: location.href }) }).catch(() => {})
+    scrollY: Math.round(scrollY), innerWidth, origin: [screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight], ua: navigator.userAgent, touch: navigator.maxTouchPoints, active: document.activeElement && document.activeElement.id, url: location.href }) }).catch(() => {})
 }
 for (const id of ['text', 'area']) {
   $(id).addEventListener('input', report)
@@ -128,7 +128,8 @@ async function startSite(): Promise<Site> {
     get state() { return site.state },
     get hits() { return site.hits },
     reset() { site.state = {}; site.hits.length = 0 },
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    // The Agent's browser keeps its tabs' connections open.
+    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() }),
   }
 }
 
@@ -210,21 +211,38 @@ async function openBrowser(page: Page) {
   await expect(root).toBeVisible()
   if ((await root.getAttribute('data-agent')) !== AGENT) await page.getByTestId(`ab-agent-${AGENT}`).click()
   await expect(root).toHaveAttribute('data-agent', AGENT)
-  // The App opens at home, which does not connect the browser's screen.
-  await page.getByTestId('ab-mode-page').click()
-  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open', { timeout: 40_000 })
+  await showPage(page)
   // What an earlier run left waiting.
   await page.waitForTimeout(800)
   const picker = page.getByTestId('window-dialog').filter({ has: page.getByTestId('select-dialog') })
-  if (await picker.count()) await picker.getByRole('button', { name: 'Close dialog' }).click()
+  if (await picker.count()) await picker.getByRole('button', { name: /^(Close dialog|关闭对话框)$/ }).click()
   for (const id of ['ab-file-cancel', 'ab-download-dismiss']) {
     while (await page.getByTestId(id).count()) { await page.getByTestId(id).first().click(); await page.waitForTimeout(200) }
   }
   if (await page.getByTestId('ab-dialog').count()) await page.getByTestId('ab-dialog-accept').click()
 }
 
+const onPhone = async (page: Page) => (await page.getByTestId('agent-browser').getAttribute('data-form-factor')) === 'mobile'
+/** The address field: the App's own on a desktop, the second row of the shell's title row on a phone. */
+const addressOf = async (page: Page) => (await onPhone(page)) ? page.getByTestId('mobile-header-address').locator('input') : page.getByTestId('ab-address-input')
+
+/** The browser's page rather than home (the App opens at home when the browser has no page; home does not connect the screen). */
+async function showPage(page: Page) {
+  const root = page.getByTestId('agent-browser')
+  await expect(root).not.toHaveAttribute('data-view', 'pending', { timeout: 40_000 })
+  if ((await root.getAttribute('data-view')) === 'home') {
+    // A phone has no home button: a new tab from the tabs the title pulls down.
+    if (await onPhone(page)) {
+      await page.getByTestId('mobile-header-title-button').tap()
+      await page.getByTestId('ab-tab-new').tap()
+    } else await page.getByTestId('ab-home-button').click()
+  }
+  await expect(root).toHaveAttribute('data-view', 'page')
+  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open', { timeout: 40_000 })
+}
+
 async function browse(page: Page, address: string) {
-  const input = page.getByTestId('ab-address-input')
+  const input = await addressOf(page)
   await input.click()
   await input.fill(address)
   await input.press('Enter')
@@ -237,18 +255,26 @@ async function openForm(page: Page, site: Site) {
   site.reset()
   await browse(page, `${site.url}/`)
   await expect.poll(() => site.state.url).toBe(`${site.url}/`)
-  for (let left = 12; left > 0 && Number(await page.getByTestId('ab-tabs-count').innerText()) > 1; left--) {
-    const count = Number(await page.getByTestId('ab-tabs-count').innerText())
-    await page.getByTestId('ab-tabs-button').click()
-    await page.locator('[data-testid="ab-tab"][data-active="false"]').first().locator('button[data-testid^="ab-tab-close-"]').click()
-    await expect(page.getByTestId('ab-tabs-count')).toHaveText(String(count - 1))
-    await page.getByTestId('ab-tabs-close').click()
+  // The other tabs an earlier run left (on a phone the tabs come down from the title).
+  const phone = await onPhone(page)
+  if (!phone && Number(await page.getByTestId('ab-tabs-count').innerText()) <= 1) return
+  await page.getByTestId(phone ? 'mobile-header-title-button' : 'ab-tabs-button').click()
+  const tabs = page.getByTestId('ab-tabs')
+  const others = tabs.locator('[data-testid="ab-tab"][data-active="false"]')
+  for (let left = 12; left > 0 && (await others.count()) > 0; left--) {
+    const count = await others.count()
+    await others.first().locator('button[data-testid^="ab-tab-close-"]').click()
+    await expect(others).toHaveCount(count - 1)
   }
+  await page.getByTestId('ab-tabs-close').click()
+  await expect(tabs).toHaveCount(0)
 }
 
 /** A point of the remote page (its CSS pixels) as a point of this window. */
 async function onScreen(page: Page, id: string): Promise<{ x: number; y: number }> {
-  const point = at(id)
+  // A browser with a display shows its whole window: the page starts below its own tab strip and toolbar.
+  const [left, top] = display === 'virtual' ? (site.state.origin as [number, number] | undefined) ?? [0, 0] : [0, 0]
+  const point = { x: at(id).x + left, y: at(id).y + top }
   const [width, height] = ((await page.getByTestId('ab-screen-surface').getAttribute('data-viewport')) ?? '1x1').split('x').map(Number)
   const box = (await page.getByTestId('ab-screen-canvas').boundingBox())!
   return { x: box.x + (point.x / width) * box.width, y: box.y + (point.y / height) * box.height }
@@ -268,10 +294,13 @@ async function pickerHome(page: Page) {
 }
 
 let site: Site
+/** `browser.status`'s `display`: `virtual` shows the browser's whole window (ABP §3.6), `headless` only the page. */
+let display = 'headless'
 test.beforeAll(async ({ request }) => {
   const { session_token: token } = await apiLogin(request)
   const status = await browserRpc(request, String(token), 'browser.status', {}).catch((error: Error): Json => ({ error: error.message }))
   test.skip(!status.available || !status.enabled, `the browser of ${AGENT} is not available: ${JSON.stringify(status).slice(0, 200)}`)
+  display = String(status.display ?? 'headless')
   site = await startSite()
 })
 test.afterAll(async () => { await site?.close() })
@@ -315,6 +344,7 @@ test('a page is browsed: address, link, back and forward, reload, tabs, a window
 })
 
 test('typing reaches the page: keys, whole text, an input method composing; select, dialogs, a refused permission', async ({ browser, request }) => {
+  test.skip(display === 'virtual', 'a browser with a display draws its own select, dialogs and permission prompts, and the input method is the display\'s (ABP §3.6)')
   const { context, page } = await signIn(browser, request)
   await openBrowser(page)
   await openForm(page, site)
@@ -383,6 +413,7 @@ test('typing reaches the page: keys, whole text, an input method composing; sele
 })
 
 test('files: from the Zone and from this device into the page; a download saved to the Zone', async ({ browser, request }) => {
+  test.setTimeout(240_000)
   const stamp = Date.now().toString(36)
   const home = `/home/${owner}`
   const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -437,13 +468,14 @@ test('files: from the Zone and from this device into the page; a download saved 
     await page.reload()
     await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 40_000 })
     await openFromAllApps(page, 'agent-browser')
-    await page.getByTestId('ab-mode-page').click()
+    // The browser has its page: the App opens on it.
+    await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page', { timeout: 40_000 })
     await expect(page.getByTestId('ab-file-chooser')).toBeVisible({ timeout: 40_000 })
     await page.waitForTimeout(1500)
     await expect(picker).toHaveCount(0)
     await page.getByTestId('ab-file-choose').click()
     await expect(picker).toBeVisible()
-    await page.getByTestId('window-dialog').filter({ has: picker }).getByRole('button', { name: 'Close dialog' }).click()
+    await page.getByTestId('window-dialog').filter({ has: picker }).getByRole('button', { name: /^(Close dialog|关闭对话框)$/ }).click()
     await expect(page.getByTestId('ab-file-chooser')).toHaveCount(0)
   } finally {
     for (const name of [...zoneFiles.map((file) => file.name), saved]) await files.remove(home, name)
@@ -457,24 +489,32 @@ test('files: from the Zone and from this device into the page; a download saved 
   }
 })
 
-test('handover: view only while the Agent operates; take over, hand back, done, a request to take over, a lease that runs out', async ({ browser, request }) => {
+test('who operates: view only while the Agent operates; pause and take over, let it continue, done, a request to take over, a lease that runs out', async ({ browser, request }) => {
   test.setTimeout(240_000)
   const { context, page, token } = await signIn(browser, request)
   await openBrowser(page)
   await openForm(page, site)
-  const status = page.getByTestId('ab-status')
+  // `data-agent-state` is the avatar's state: `agent` (blue ring), `held` (yellow), `idle`.
+  const root = page.getByTestId('agent-browser')
+  const avatar = page.getByTestId('ab-agent')
   const session = 'dv-no-such-session' // every session, also one the service does not know, works in the one group
-  /** Hands back without the message that would wake the Agent. */
+  const menu = async (item: 'pause' | 'continue') => {
+    await avatar.click()
+    await page.getByTestId('ab-agent-menu').getByTestId(`ab-agent-${item}`).click()
+  }
+  /** Lets the Agent continue without the message that would wake it. */
   const handBack = async () => {
-    await page.getByTestId('ab-hand-back').click()
-    await page.getByTestId('ab-handover-note').fill('')
-    await page.getByTestId('ab-handover-confirm').click()
-    await expect(status).toHaveAttribute('data-user-hold', 'false')
+    await menu('continue')
+    await page.getByTestId('ab-continue-note').fill('')
+    await page.getByTestId('ab-continue-confirm').click()
+    await expect(root).not.toHaveAttribute('data-agent-state', 'held')
   }
 
+  // What an earlier run left held.
+  await browserRpc(request, token, 'browser.hand_back', { group_id: 'default' })
   const lease = await browserRpc(request, token, 'browser.acquire', { session_id: session })
   expect(lease.group_id).toBe('default')
-  await expect(status).toHaveAttribute('data-controller', 'agent')
+  await expect(root).toHaveAttribute('data-agent-state', 'agent')
   await expect(page.getByTestId('ab-screen-readonly')).toBeVisible()
   await expect(page.getByTestId('ab-address-input')).toHaveAttribute('readonly', '')
   await press(page, 'count')
@@ -482,8 +522,9 @@ test('handover: view only while the Agent operates; take over, hand back, done, 
   await page.waitForTimeout(600)
   expect(site.state.count).toBe(0)
 
-  await page.getByTestId('ab-take-over').click()
-  await expect(status).toHaveAttribute('data-user-hold', 'true')
+  // No work session behind the lease: pausing is taking the page over.
+  await menu('pause')
+  await expect(root).toHaveAttribute('data-agent-state', 'held')
   await expect(page.getByTestId('ab-screen-readonly')).toHaveCount(0)
   expect(await refusal(browserRpc(request, token, 'browser.acquire', { session_id: session }))).toContain('user_in_control')
   expect(await refusal(browserRpc(request, token, 'browser.renew', { lease_id: lease.lease_id }))).toContain('lease_lost')
@@ -492,23 +533,22 @@ test('handover: view only while the Agent operates; take over, hand back, done, 
 
   await handBack()
   const second = await browserRpc(request, token, 'browser.acquire', { session_id: session })
-  await expect(status).toHaveAttribute('data-controller', 'agent')
+  await expect(root).toHaveAttribute('data-agent-state', 'agent')
   await browserRpc(request, token, 'browser.release', { lease_id: second.lease_id, state: 'done', note: 'DV: 做完了' })
-  await expect(status).toHaveAttribute('data-agent-state', 'done')
-  await expect(status).toContainText('DV: 做完了')
+  await expect(root).toHaveAttribute('data-agent-state', 'idle')
 
   await browserRpc(request, token, 'browser.request_handover', { session_id: session, reason: 'password', note: 'DV: 请输入密码' })
-  await expect(status).toHaveAttribute('data-agent-state', 'waiting_takeover')
-  await expect(status).toContainText('DV: 请输入密码')
+  await expect(root).toHaveAttribute('data-agent-state', 'held')
+  await expect(avatar).toHaveAttribute('title', /DV: 请输入密码/)
   await press(page, 'count')
   await expect.poll(() => site.state.count).toBe(2)
   await handBack()
-  await expect(status).toHaveAttribute('data-agent-state', 'idle')
+  await expect(root).toHaveAttribute('data-agent-state', 'idle')
 
   // A lease nobody renews: the user operates again after its 60 seconds.
   const last = await browserRpc(request, token, 'browser.acquire', { session_id: session })
-  await expect(status).toHaveAttribute('data-controller', 'agent')
-  await expect(status).toHaveAttribute('data-controller', 'user', { timeout: 90_000 })
+  await expect(root).toHaveAttribute('data-agent-state', 'agent')
+  await expect(root).toHaveAttribute('data-agent-state', 'idle', { timeout: 90_000 })
   expect(await refusal(browserRpc(request, token, 'browser.release', { lease_id: last.lease_id }))).toContain('lease_lost')
   await context.close()
 })
@@ -518,7 +558,8 @@ test('the browser conversation: a session with the source mark, bound the first 
   await openBrowser(page)
   await openForm(page, site)
   expect((await browserRpc(request, token, 'browser.status', {})).groups.map((item: Json) => item.group_id)).toEqual(['default'])
-  await page.getByTestId('ab-chat-toggle').click()
+  // Nobody operates: the avatar opens the conversation.
+  await page.getByTestId('ab-agent').click()
   const conversation = page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')
   await expect(conversation).toBeVisible({ timeout: 30_000 })
   const session = (await conversation.getAttribute('data-session'))!
@@ -527,10 +568,9 @@ test('the browser conversation: a session with the source mark, bound the first 
   expect(marks).toContainEqual(expect.objectContaining({ key: 'ui.source', value: 'agent-browser' }))
   expect(await refusal(browserRpc(request, token, 'browser.status', { group_id: session }))).toContain('no_such_group')
 
-  // The next visit (a link to the Agent's browser in conversation mode) finds the same conversation and binds nothing new.
-  await page.goto(`${base}/?agent_browser=${AGENT}&mode=chat`)
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'chat', { timeout: 40_000 })
-  await expect(page.getByTestId('ab-chat-panel').getByTestId('ab-conversation')).toHaveAttribute('data-session', session, { timeout: 30_000 })
+  // The next visit (a link to the Agent's browser with its conversation open) finds the same conversation and binds nothing new.
+  await page.goto(`${base}/?agent_browser=${AGENT}&chat=1`)
+  await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toHaveAttribute('data-session', session, { timeout: 40_000 })
   expect((await browserRpc(request, token, 'browser.status', {})).default_session_id).toBe(session)
   await context.close()
 })
@@ -601,11 +641,14 @@ test('clearing the sign-ins signs the website out; the tabs come back', async ({
 })
 
 test('on a phone: the phone layout, taps, the keyboard input and Chinese, a select; the desktop site scaled to the width', async ({ browser, request }) => {
+  test.skip(display === 'virtual', 'a browser with a display does not emulate a phone (ABP §3.6)')
   const phone = devices['Pixel 7']
   const { context, page } = await signIn(browser, request, { viewport: phone.viewport, userAgent: phone.userAgent, deviceScaleFactor: phone.deviceScaleFactor, isMobile: true, hasTouch: true })
   await openBrowser(page)
   const desktopSite = async (on: boolean) => {
-    await page.getByTestId('ab-menu-button').tap()
+    // On a phone the settings are in the "more" menu of the shell's title row.
+    await page.getByTestId('mobile-header-more').tap()
+    await page.getByRole('menuitem', { name: 'Browser settings' }).tap()
     if ((await page.getByTestId('ab-desktop-site').getAttribute('aria-checked')) !== String(on)) await page.getByTestId('ab-desktop-site').tap()
     await page.getByTestId('ab-menu-close').tap()
   }

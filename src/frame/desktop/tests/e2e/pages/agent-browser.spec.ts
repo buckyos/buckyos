@@ -63,11 +63,12 @@ async function openApp(page: Page) {
   await expect(page.getByTestId('agent-browser')).toBeVisible()
 }
 
-/** Picks the Agent and goes to its browser's screen: the App opens in home mode, which does not connect it. */
+/** Picks the Agent and goes to its browser's screen: a browser with no page yet opens at home, which does not connect it. */
 async function enterAgent(page: Page, agentId = AGENT) {
   await page.getByTestId(`ab-agent-${agentId}`).click()
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-agent', agentId)
-  await page.getByTestId('ab-mode-page').click()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
+  await page.getByTestId('ab-home-button').click()
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
 }
 
@@ -113,24 +114,27 @@ test('opens from All apps, asks whose browser, and shows the page of the address
   await expect(picker.getByTestId('ab-agent-assistant.alice')).toContainText('BuckyOS Assistant')
   await page.getByTestId(`ab-agent-${AGENT}`).click()
 
-  // The App opens at home, which needs no browser: the screen is not connected and the browser is not started.
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'home')
-  await expect(page.getByTestId('ab-home')).toHaveAttribute('data-status', 'absent')
-  await expect(page.getByTestId('ab-status')).toHaveAttribute('data-controller', 'user')
+  // The browser has no page yet, so the App opens at home, which needs no browser: the screen is not connected and the
+  // browser is not started.
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
+  await expect(page.getByTestId('ab-home')).toBeVisible()
+  await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'idle')
   expect(await rpcCalls(page, 'browser.status')).not.toHaveLength(0)
   expect(await rpcCalls(page, 'browser.ensure')).toHaveLength(0)
   expect(await received(page, 'hello')).toHaveLength(0)
   await expect(page.getByTestId('ab-screen')).toHaveCount(0)
 
-  // The Agent's browser in original page mode, an empty address, no tab yet; nothing lists tasks or conversations.
-  await page.getByTestId('ab-mode-page').click()
+  // Home again shows the Agent's browser: an empty address, no tab yet.
+  await page.getByTestId('ab-home-button').click()
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
   await expect(page.getByTestId('ab-agent-name')).toHaveText('CodeAssistant')
-  await expect(page.getByTestId('ab-identity').getByRole('button')).toHaveCount(0)
   await expect(page.getByTestId('ab-address-input')).toHaveValue('')
   await expect(page.getByTestId('ab-screen-empty')).toContainText('CodeAssistant')
-  await expect(page.getByTestId('ab-status')).toHaveAttribute('data-controller', 'user')
+  await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'idle')
+  // Back, forward and reload are always there, greyed out with nowhere to go.
+  await expect(page.getByTestId('ab-back')).toBeDisabled()
+  await expect(page.getByTestId('ab-forward')).toBeDisabled()
   const hello = await received(page, 'hello')
   expect(hello).toHaveLength(1)
   expect(hello[0].message).toMatchObject({ token: 'mock-session-token', group_id: 'default', viewport: { mobile: false } })
@@ -262,7 +266,10 @@ test('tabs: a page’s new window is a tab of the browser, tabs switch and close
   await expect(tabs).toHaveCount(2)
   await tabs.nth(1).getByRole('button', { name: 'Close tab' }).click()
   await tabs.nth(0).getByRole('button', { name: 'Close tab' }).click()
-  await expect(page.getByTestId('ab-tabs-empty')).toBeVisible()
+  await expect(tabs).toHaveCount(0)
+  await expect(page.getByTestId('ab-tab-new')).toBeVisible()
+  // On a desktop the Home button is home's way in: the tabs do not list it.
+  await expect(page.getByTestId('ab-tab-home')).toHaveCount(0)
   await page.getByTestId('ab-tabs-close').click()
   await expect(page.getByTestId('ab-screen-empty')).toBeVisible()
   await expect(page.getByTestId('ab-tabs-count')).toHaveText('0')
@@ -313,24 +320,24 @@ test('JS dialogs are shown by the App and answered', async ({ page }) => {
   expect((await received(page, 'respond')).map((entry) => entry.message.result)).toEqual([{ accept: true }, { accept: false }, { accept: true, prompt_text: 'Bob' }])
 })
 
-test('who operates: the page is view only while the Agent operates; take over, hand back, hand to the Agent', async ({ page }) => {
+test('who operates: the avatar’s ring and menu; the page is view only while the Agent operates', async ({ page }) => {
   await openBrowser(page)
-  const status = page.getByTestId('ab-status')
-  await expect(status).toHaveAttribute('data-agent-state', 'idle')
-  await expect(status.getByTestId('ab-status-operator')).toHaveText('You are operating')
-  await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is idle')
-  await expect(status.getByTestId('ab-hand-to-agent')).toBeVisible()
+  const avatar = page.getByTestId('ab-agent')
+  await expect(avatar).toHaveAttribute('data-state', 'idle')
+  await expect(avatar).toHaveAccessibleName('CodeAssistant: idle')
+  await expect(avatar).toHaveAttribute('title', 'CodeAssistant is idle. The page is yours.')
+  await expect(page.getByTestId('ab-status-bar-task')).toHaveText('Idle')
 
   // The Agent takes the lease: input is refused before it leaves, and the page says so.
   await agentSide(page, 'agentAcquire')
-  await expect(status).toHaveAttribute('data-controller', 'agent')
-  await expect(status).toHaveAttribute('data-agent-state', 'working')
-  await expect(status.getByTestId('ab-status-operator')).toHaveText('CodeAssistant is operating')
+  await expect(avatar).toHaveAttribute('data-state', 'agent')
+  await expect(avatar).toHaveAccessibleName('CodeAssistant: operating the browser')
   await expect(page.getByTestId('ab-screen-readonly')).toHaveText('CodeAssistant is operating · view only')
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-readonly', 'true')
+  await expect(page.getByTestId('ab-status-bar-task')).toHaveText('CodeAssistant is operating · page view only')
   const before = (await received(page, 'input')).length
   await press(page, 'alert')
-  await expect(page.getByTestId('ab-toast')).toHaveText('CodeAssistant is operating. Take over to use the page.')
+  await expect(page.getByTestId('ab-toast')).toHaveText('CodeAssistant is operating. Press the avatar to pause or stop it.')
   await page.keyboard.type('x')
   await page.mouse.wheel(0, 200)
   await expect(page.getByTestId('ab-address-input')).toHaveAttribute('readonly', '')
@@ -340,75 +347,144 @@ test('who operates: the page is view only while the Agent operates; take over, h
   expect((await received(page, 'input')).length).toBe(before)
   await expect(page.getByTestId('ab-dialog')).toHaveCount(0)
 
-  // Take over: the lease is gone, the user operates, and the Agent cannot come back until the page is handed back.
-  await status.getByTestId('ab-take-over').click()
-  await expect(status).toHaveAttribute('data-controller', 'user')
-  await expect(status).toHaveAttribute('data-user-hold', 'true')
-  await expect(status.getByTestId('ab-status-operator')).toHaveText('You have taken over')
+  // Pressed while the Agent operates, the avatar opens the task's menu: what it does, then three ways.
+  await avatar.click()
+  const menu = page.getByTestId('ab-agent-menu')
+  await expect(menu.getByTestId('ab-agent-menu-status')).toHaveText('CodeAssistant is operating. The page is view only.')
+  await expect(menu.getByRole('menuitem')).toHaveCount(3)
+  await expect(menu.getByTestId('ab-agent-pause')).toContainText('Pause and take over')
+  await expect(menu.getByTestId('ab-agent-stop')).toContainText('Stop and take over')
+  await expect(menu.getByTestId('ab-agent-chat')).toContainText('Open the conversation')
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+
+  // Without a work session (the conversation's own Turn) pausing takes the page: the Agent cannot come back until it is let continue.
+  await avatar.click()
+  await menu.getByTestId('ab-agent-pause').click()
+  await expect(avatar).toHaveAttribute('data-state', 'held')
   await expect(page.getByTestId('ab-screen-readonly')).toHaveCount(0)
   expect((await rpcCalls(page, 'browser.take_over')).map((call) => call.params)).toEqual([{ group_id: 'default' }])
   expect(await agentSide(page, 'agentAcquire')).toBe(false)
   await press(page, 'alert')
   await page.getByTestId('ab-dialog-accept').click()
   await expect.poll(async () => (await mockPage(page))?.dialog).toBe('alert:ok')
+  await expect(page.getByTestId('ab-status-bar-task')).toHaveText('You have taken over')
 
-  // Handing the page back or to the Agent first shows the message that wakes it (agent-browser.conversation.spec.ts).
-  await status.getByTestId('ab-hand-back').click()
-  await page.getByTestId('ab-handover-confirm').click()
-  await expect(status).toHaveAttribute('data-user-hold', 'false')
+  // While the owner holds the page: let the Agent continue, stop the task, the conversation.
+  await avatar.click()
+  await expect(menu.getByTestId('ab-agent-menu-status')).toHaveText('You have taken over the page. CodeAssistant goes on when you let it continue.')
+  await expect(menu.getByRole('menuitem')).toHaveText([/Let CodeAssistant continue/, /Stop the task/, /Open the conversation/])
+  await menu.getByTestId('ab-agent-continue').click()
+  await expect(page.getByTestId('ab-continue-note')).toHaveValue('I am done here, please continue.')
+  await page.getByTestId('ab-continue-confirm').click()
+  await expect(avatar).toHaveAttribute('data-state', 'idle')
   expect((await rpcCalls(page, 'browser.hand_back')).map((call) => call.params)).toEqual([{ group_id: 'default' }])
 
-  // The Agent asks for the user (a password): the strip says why, and "Hand back" returns the page.
+  // The Agent asks for the owner (a password): yellow, and the menu says why.
   await agentSide(page, 'agentAcquire')
   await agentSide(page, 'agentRequestHandover', 'password', 'the bank login')
-  await expect(status).toHaveAttribute('data-agent-state', 'waiting_takeover')
-  await expect(status.getByTestId('ab-status-operator')).toHaveText('CodeAssistant asks you to take over')
-  await expect(status.getByTestId('ab-status-agent')).toHaveText('It needs you to enter a password · the bank login')
-  await status.getByTestId('ab-hand-back').click()
-  await page.getByTestId('ab-handover-confirm').click()
-  await expect(status).toHaveAttribute('data-agent-state', 'idle')
+  await expect(avatar).toHaveAttribute('data-state', 'held')
+  await avatar.click()
+  await expect(menu.getByTestId('ab-agent-menu-status')).toHaveText('CodeAssistant asks you to take over: It needs you to enter a password · the bank login')
+  // "Stop the task" with the page held lets the hold go: the page is the owner's, the Agent is idle.
+  await menu.getByTestId('ab-agent-stop').click()
+  await expect(avatar).toHaveAttribute('data-state', 'idle')
   expect(await rpcCalls(page, 'browser.hand_back')).toHaveLength(2)
 
-  // The other states of the Agent each have their own text.
-  await agentSide(page, 'agentAcquire')
-  await agentSide(page, 'agentRelease', 'done', 'ordered 2 tickets')
-  await expect(status).toHaveAttribute('data-agent-state', 'done')
-  await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant has finished · ordered 2 tickets')
+  // "Stop and take over" without a work session (the browser conversation's UI session holds the browser): its Turn is
+  // stopped (a UI session is never stopped whole), and the page taken from its lease, which outlives the stop.
+  const uiSession = `mock-ui-browser-${AGENT}`
+  await agentSide(page, 'agentAcquire', uiSession)
+  await expect(avatar).toHaveAttribute('data-state', 'agent')
+  await avatar.click()
+  await menu.getByTestId('ab-agent-stop').click()
+  await expect(avatar).toHaveAttribute('data-state', 'idle')
+  expect((await rpcCalls(page, 'session.stop')).at(-1)?.params).toEqual({ sid: uiSession, scope: 'turn' })
+  expect((await rpcCalls(page, 'browser.take_over')).length).toBe(2)
+  expect(await rpcCalls(page, 'browser.hand_back')).toHaveLength(3)
+
+  // Stuck is red; pressed, the avatar opens the conversation, as it does when idle or asking.
   await agentSide(page, 'agentAcquire')
   await agentSide(page, 'agentRelease', 'stuck', 'the form rejects the date')
-  await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is stuck · the form rejects the date')
-  await status.getByTestId('ab-hand-to-agent').click()
-  await page.getByTestId('ab-handover-confirm').click()
-  await expect(status).toHaveAttribute('data-agent-state', 'idle')
-  expect((await rpcCalls(page, 'browser.hand_to_agent')).map((call) => call.params)).toEqual([{ group_id: 'default' }])
-  // A question of the Agent is answered in the conversation, which comes up over the page.
+  await expect(avatar).toHaveAttribute('data-state', 'stuck')
+  await expect(avatar).toHaveAttribute('title', 'CodeAssistant is stuck: the form rejects the date')
   await agentSide(page, 'agentAsk', true)
-  await expect(status).toHaveAttribute('data-agent-state', 'waiting_answer')
-  await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is waiting for your answer · answer in the conversation')
-  await status.getByTestId('ab-answer').click()
+  await expect(avatar).toHaveAttribute('data-state', 'asking')
+  await avatar.click()
   await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
+  await avatar.click()
+  await expect(page.getByTestId('ab-chat-sheet')).toHaveCount(0)
 })
 
-test('the three modes switch; home and chat leave the stage to their panels', async ({ page }) => {
+test('home toggles with the page, which stays where it was; an address entered at home opens in the browser', async ({ page }) => {
   await openBrowser(page)
-  await expect(page.getByRole('tab').first()).toHaveText('Home')
-  await expect(page.getByRole('tab', { name: 'Page' })).toHaveAttribute('aria-selected', 'true')
-  await page.getByTestId('ab-mode-home').click()
+  const home = page.getByTestId('ab-home-button')
+  await home.click()
   await expect(page.getByTestId('ab-home')).toBeVisible()
+  await expect(home).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByTestId('ab-screen')).toHaveCount(0)
+  // At home the address is empty, forward is greyed out and back returns to the page.
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('')
+  await expect(page.getByTestId('ab-forward')).toBeDisabled()
+  await expect(page.getByTestId('ab-back')).toBeEnabled()
   // Home does not need the screen; who operates still shows, from `browser.status`.
-  await expect(page.getByTestId('ab-status')).toHaveAttribute('data-controller', 'user')
   await agentSide(page, 'agentAcquire')
-  await expect(page.getByTestId('ab-status')).toHaveAttribute('data-controller', 'agent', { timeout: 10_000 })
+  await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'agent', { timeout: 10_000 })
+  await agentSide(page, 'agentRelease')
+  await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'idle', { timeout: 10_000 })
 
-  await page.getByTestId('ab-mode-chat').click()
-  await expect(page.getByTestId('ab-chat-panel')).toBeVisible()
-  await expect(page.getByTestId('ab-address')).toHaveCount(0)
-  await page.getByTestId('ab-mode-page').click()
+  await page.getByTestId('ab-back').click()
   await expect(page.getByTestId('ab-screen-canvas')).toBeVisible()
-  await expect(page.getByTestId('ab-screen-readonly')).toBeVisible()
   await expect(page.getByTestId('ab-address-input')).toHaveValue('example.com')
+  await home.click()
+  await expect(page.getByTestId('ab-home')).toBeVisible()
+  await home.click()
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('example.com')
+
+  // An address entered at home is opened in the browser, which leaves home.
+  await home.click()
+  const navs = (await received(page, 'nav')).length
+  const input = page.getByTestId('ab-address-input')
+  await input.click()
+  await input.fill('news.example.org/today')
+  await input.press('Enter')
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
+  await expect(page.getByTestId('ab-home')).toBeHidden()
+  await expect.poll(async () => (await received(page, 'nav')).slice(navs).map((entry) => entry.message)).toEqual([{ type: 'nav', action: 'url', url: 'https://news.example.org/today' }])
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('news.example.org/today')
+
+  // The tabs from home: a new tab, or another tab, is opened on the page once the screen is there; closing is on the page.
+  const tabMessages = (await received(page, 'tab')).length
+  await home.click()
+  await page.getByTestId('ab-tabs-button').click()
+  await expect(page.getByTestId('ab-tabs').getByRole('button', { name: 'Close tab' })).toHaveCount(0)
+  await page.getByTestId('ab-tab-new').click()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
+  await expect(page.getByTestId('ab-tabs-count')).toHaveText('2')
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('')
+  await home.click()
+  await page.getByTestId('ab-tabs-button').click()
+  await page.getByTestId('ab-tabs').getByTestId('ab-tab').first().getByRole('button').click()
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('news.example.org/today')
+  expect((await received(page, 'tab')).slice(tabMessages).map((entry) => entry.message.action)).toEqual(['open', 'activate'])
+})
+
+test('the desktop top narrows: the Agent’s name goes first, then the address takes a row of its own', async ({ page }) => {
+  await openBrowser(page)
+  const top = page.getByTestId('ab-top')
+  await expect(top).toHaveAttribute('data-layout', 'row')
+  await expect(page.getByTestId('ab-agent-name')).toBeVisible()
+  const win = page.getByTestId('window-agent-browser')
+  await win.evaluate((el) => { el.style.width = '640px' })
+  await expect(top).toHaveAttribute('data-layout', 'compact')
+  await expect(page.getByTestId('ab-agent-name')).toHaveCount(0)
+  await expect(page.getByTestId('ab-agent')).toBeVisible()
+  await win.evaluate((el) => { el.style.width = '500px' })
+  await expect(top).toHaveAttribute('data-layout', 'stacked')
+  await expect(top.getByTestId('ab-address')).toHaveCount(0)
+  await expect(page.getByTestId('ab-address-input')).toHaveValue('example.com')
+  await expect(top.getByTestId('ab-tabs-button')).toBeVisible()
 })
 
 test('a file for the page comes from the Zone or this device; a download is saved to the Zone', async ({ page }) => {
@@ -505,22 +581,22 @@ test('a browser that is turned off or missing is explained, and comes back witho
   await openApp(page)
   await page.evaluate((agent) => (window as unknown as MockWindow).__agentBrowserMock.setAvailability(agent, { available: false, unavailable: 'chromium was not found in /opt/buckyos/tools' }), AGENT)
   await page.getByTestId(`ab-agent-${AGENT}`).click()
-  // Home is there without a browser; the screen of the original page says why there is none.
-  await expect(page.getByTestId('ab-site-start')).toBeVisible()
-  await page.getByTestId('ab-mode-page').click()
+  // Home is there without a browser; the page says why there is none.
+  await expect(page.getByTestId('ab-home')).toBeVisible()
+  await page.getByTestId('ab-home-button').click()
   const notice = page.getByTestId('ab-unavailable')
   await expect(notice).toHaveAttribute('data-reason', 'no_package')
   await expect(notice).toContainText('The browser is not available on CodeAssistant')
   await expect(notice).toContainText('ext-core')
-  await expect(page.getByTestId('ab-unavailable-detail')).toHaveText('chromium was not found in /opt/buckyos/tools')
+  await expect(notice.getByTestId('ab-unavailable-detail')).toHaveText('chromium was not found in /opt/buckyos/tools')
   expect(await received(page, 'hello')).toHaveLength(0)
 
   await page.evaluate((agent) => (window as unknown as MockWindow).__agentBrowserMock.setAvailability(agent, { available: true, enabled: false, unavailable: null }), AGENT)
-  await page.getByTestId('ab-status-retry').click()
+  await notice.getByTestId('ab-status-retry').click()
   await expect(notice).toHaveAttribute('data-reason', 'disabled')
 
   await page.evaluate((agent) => (window as unknown as MockWindow).__agentBrowserMock.setAvailability(agent, { enabled: true }), AGENT)
-  await page.getByTestId('ab-status-retry').click()
+  await notice.getByTestId('ab-status-retry').click()
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   await browse(page, 'example.com')
 })
@@ -543,10 +619,12 @@ test('the App’s text follows the language', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
   await openBrowser(page)
   await expect(page.getByTestId('window-agent-browser')).toContainText('Agent 浏览器')
-  await expect(page.getByRole('tab')).toHaveText(['首页', '原始页面', '对话'])
-  await expect(page.getByTestId('ab-status-operator')).toHaveText('你在操作')
-  await expect(page.getByTestId('ab-hand-to-agent')).toHaveText('交给 Agent')
+  await expect(page.getByTestId('ab-home-button')).toHaveAccessibleName('主页')
+  await expect(page.getByTestId('ab-plus')).toHaveAccessibleName('给 CodeAssistant 交代任务')
+  await expect(page.getByTestId('ab-agent')).toHaveAccessibleName('CodeAssistant：空闲')
+  await expect(page.getByTestId('ab-status-bar-task')).toHaveText('空闲')
   await agentSide(page, 'agentAcquire')
-  await expect(page.getByTestId('ab-take-over')).toHaveText('接手')
   await expect(page.getByTestId('ab-screen-readonly')).toHaveText('CodeAssistant 正在操作 · 只读')
+  await page.getByTestId('ab-agent').click()
+  await expect(page.getByTestId('ab-agent-menu').getByRole('menuitem')).toHaveText([/暂停交还/, /停止交还/, /打开聊天框/])
 })

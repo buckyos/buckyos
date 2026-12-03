@@ -14,7 +14,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 | 来源（source） | 主人长期阅读的一个网站或它的一个栏目。`<source>` 是它的 id：`[a-z0-9-]`，1–48 个字符，不以 `-` 开头或结尾；缺省取主主机名的 `<site>`（Agent Browser Protocol §5.1） |
 | 保留来源 `_found` | 不属于任何来源、一次性收进来的网页（搜索找到的一篇，`site capture`，§5.7）。它不在 `spider.json` 的 `sources[]` 里，没有来源包和作业，不能授权给花园；只有文章和 `feed/_found.json` 用这个名字 |
 | 来源包 | 取一个来源的程序和它的说明，一个目录（§4） |
-| 文章 | 收录的一篇内容。`<article>` 是规范化网址（Agent Browser Protocol §5.1）SHA-256 的前 16 个十六进制字符，和一期的 `<page>` 同一算法、同一组向量 |
+| 文章 | 收录的一篇内容。`<article>` 就是规范化网址的 `<page>`（Agent Browser Protocol §5.1）：SHA-256 的前 16 个十六进制字符，向量在 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json) |
 | 花园 | 主人自己的一个 `static-web` 或 `script` App，按 `spider.json` 的 `gardens` 读授权给它的来源（§3.1、§6） |
 | 维护者 | 现在维护这个库的 Agent 和它的 Goal（Spider 维护 Goal），记在 `spider.json` 的 `maintainer` |
 
@@ -44,7 +44,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 - 写入顺序保证读的人不会看到半成品：图片、Markdown、文章先写，`feed/<source>.json` 后写；文章写完才送进 HomeStation（§5.4），它准备资源时按 ObjId 取得到 `wraps`、`cover`、`media`。
 - `_data/a/`、`_data/md/`、`_data/img/` 下的对象写入时带过期时间（`fetched_at` 加 181 天；图片每次被再次引用时顺延）。作业按保留期删得更早，过期只是兜底：来源被移除、换了维护者、删不掉之后留下的对象靠它清掉。
 - `_data/` 下的 JSON 是 UTF-8、对象在最外层、带 `schema` 字段（`_read/` 下的文件是上报的数组原样）。时间一律是毫秒时间戳（FeedObject 里的 `iat` 除外，它是秒）。
-- 原来的重排桶 `user/control-panel/<用户>/reflow` 只剩一期的兜底页（Agent Browser Protocol §5）。二期个人站的数据（`index.html`、`_app/`、`_data/site.json`、`_data/events.json`）不迁移，没有人再读。
+- 原来的重排桶 `user/control-panel/<用户>/reflow` 随重排下线（2026-12-02）不再使用：新激活的 Zone 不再声明它，已有 Zone 里的兜底页和二期个人站的数据（`index.html`、`_app/`、`_data/site.json`、`_data/events.json`）不迁移、不专门清理，没有人再读。
 
 ## 3. 数据
 
@@ -78,7 +78,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 - `language` 是库的语言（BCP 47），译文用它。`owner_did` 是主人的 DID，FeedObject 的 `publisher` 取它。
 - `topics` 是归类用的标签表，至多 16 个；文章的 `tags` 只会是其中的值。
 - `sources[]`：
-  - `match[]` 同一期的匹配规则（`host`、可选的通配 `path`）：一个网址属于第一个匹配它的来源。
+  - `match[]` 是 Agent Browser Protocol §5.1 的匹配规则（`host`、可选的通配 `path`）：一个网址属于第一个匹配它的来源。
   - `kind`：`news | blog | forum`；`needs`：`http | browser | login`（§4.1）。
   - `job`：这个来源的 Goal 作业 id，`src-<source>`。`version`：桶里 `_src/<source>/` 的当前版本。
   - `every_secs`、`max_new`、`keep_days`、`comments`：同步间隔（≥ 300）、一次最多发布的新文章、文章保留天数、每篇收的评论数（0 关闭，至多 10）。缺省按 `kind`：新闻 1800、博客 21600、论坛 3600；`needs` 是 `login` 时缺省 21600；`max_new` 20、`keep_days` 30、`comments` 10。读过的文章保留 180 天，HomeStation 还 hold 着的不删（§5.4）。
@@ -279,7 +279,7 @@ interface RawArticle {
 
 ## 5. `site` 命令
 
-`src/tools/buckyos-agent/commands/site.ts`。输出和退出码同 `reflow`：stdout 一行 AgentToolResult；0 完成，1 参数或包不合法，2 服务拒绝或失败，4 超时，5 本地文件错误。**作为 Goal 作业运行时（环境里有 `OPENDAN_JOB_RUN_ID`）`site sync`、`site reading --compact`、`site hs-sources` 的 stdout 最后一行改为作业的结果行** `{ "summary", "kind"?, "metrics" }`（Agent State Protocol §9.9）。
+`src/tools/buckyos-agent/commands/site.ts`。输出：stdout 一行 AgentToolResult；退出码 0 完成，1 参数或包不合法，2 服务拒绝或失败，4 超时，5 本地文件错误。**作为 Goal 作业运行时（环境里有 `OPENDAN_JOB_RUN_ID`）`site sync`、`site reading --compact`、`site hs-sources` 的 stdout 最后一行改为作业的结果行** `{ "summary", "kind"?, "metrics" }`（Agent State Protocol §9.9）。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -310,7 +310,7 @@ Spider 维护 Goal 的作业：
 - HomeStation 的来源：`… job put hs-sources --dir <目录> --command "site hs-sources" --every 1800`。
 - 后两个的 `<目录>` 里要有一个文件（比如一份写明这个作业做什么的 README）：空目录装不成作业。
 
-只读权限的 Agent 写不进桶，不能维护这个库：写操作回 `permission_denied`，说明同 `reflow`。
+只读权限的 Agent 写不进桶，不能维护这个库：写操作回 `permission_denied`，说明里请它把做好的东西留在工作目录并报告。
 
 ### 5.1 `site sync` 的步骤
 
@@ -448,4 +448,4 @@ Spider 维护 Goal 的作业：
 - 花园只经 HomeStation 的读取接口 `/home/<user>/garden/<AppInstanceId>/…` 读数据：`sources.json`、`feed/<source>.json`（§3.2）、`a/<article>.json`（§3.3）、`img/<sha256>.<ext>`、`events.json`（§3.5）、`POST _read`（§3.6）。路径、判定、跨域见 HomeStation 协议与实现。新文章进库后花园直接读到，不用发新版本。
 - 文本一律按文本渲染（`textContent`）；链接只放 `http(s)`，“看原文”和没收录的链接在新标签页打开；界面文字跟 `garden.json` 的 `language`。
 - 阅读上报只有主人的会话才发，`spider.json` 的 `reading.enabled` 为假时不报，失败不影响阅读。
-- `reflow.<zone>` 不再显示 Spider 库，二期个人站页面和 App 之间的消息（`site.*`）也没有了（Agent Browser Protocol §5）。
+- Spider 库没有自己的页面：二期个人站的页面和它与 App 之间的消息（`site.*`）已经没有了，重排主机 `reflow.<zone>` 也已下线。

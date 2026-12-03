@@ -1,4 +1,4 @@
-/* What the shell leaves to the conversation side (APP7, DG2, DG3, RF4), implemented in conversation/. The shell
+/* What the shell leaves to the conversation side (APP7, DG3, RF4), implemented in conversation/. The shell
  * works without an entry and shows the matching control only when it is set. */
 
 import type { MessageHubStore } from '../messagehub/store'
@@ -15,18 +15,16 @@ export interface ConversationContext {
 }
 
 export interface HandoverEvent {
-  kind: 'hand_back' | 'hand_to_agent'
+  kind: 'hand_back'
   agent: BrowserAgent
   /** The group as the kRPC call returned it. */
   group: BrowserGroup
-  url: string
-  title: string
-  /** What the owner wrote: added to the "continue from this page" message of `hand_to_agent`, the whole message of `hand_back`; empty sends nothing after a hand back. */
+  /** The whole message that tells the Agent to go on; empty sends nothing. */
   note: string
 }
 
 export interface AgentBrowserExtensions {
-  /** DG2 / DG3: runs after `browser.hand_back` / `browser.hand_to_agent` succeeded — the message that wakes the Agent is sent here. */
+  /** DG3: runs after `browser.hand_back` succeeded when no work session holds the task — the message that wakes the Agent is sent here. */
   afterHandover?: (event: HandoverEvent, context: ConversationContext | null) => Promise<void>
   /** RF4: sends `text` as an ordinary message to the browser conversation (found or started first), which wakes the Agent. */
   askAgent?: (request: { text: string }, context: ConversationContext) => Promise<void>

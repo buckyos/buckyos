@@ -34,6 +34,6 @@ Use `agent-browser --help` or `agent-browser <command> --help` for syntax. Exit 
 | Switched off for this agent | Owner set `[loader.browser] enabled = false`. |
 | Cannot reach the Agent Service | Service unavailable. Report this and stop. |
 
-Sources: `$BUCKYOS_ROOT/tools/store/ext-core/browser/agent-browser.mjs`, buckyos-agent's `commands/reflow.ts` and `commands/site.ts` with `lib/reflow.ts` and `lib/site/`, and the repository's `doc/opendan/protocol/Agent Browser Protocol.md` and `Personal Site Protocol.md`.
+Sources: `$BUCKYOS_ROOT/tools/store/ext-core/browser/agent-browser.mjs`, buckyos-agent's `commands/site.ts` with `lib/site/` (and `lib/reflow.ts`, the address rules of the sources), and the repository's `doc/opendan/protocol/Agent Browser Protocol.md` and `Personal Site Protocol.md`.
 
-Previous verification (ext-core 1.3.0, 2026-11-15): script against Chromium with a stand-in service, form, missing-field question, password handover and reflow against a Zone. Chromium's pre-download message was checked on the payload. Node download was untested. Shared tabs and browser conversation had Agent Service tests only.
+Previous verification (ext-core 1.3.0, 2026-11-15): script against Chromium with a stand-in service, form, missing-field question and password handover against a Zone. Chromium's pre-download message was checked on the payload. Node download was untested. Shared tabs and browser conversation had Agent Service tests only.

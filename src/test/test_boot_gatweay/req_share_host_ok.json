@@ -1,0 +1,16 @@
+{
+  "input": {
+    "REQ": {
+      "path": "/s/sh_0123456789abcdef",
+      "host": "share.test.buckyos.io",
+      "url": "https://share.test.buckyos.io/s/sh_0123456789abcdef",
+      "X-Forwarded-Host": "www.test.buckyos.io"
+    },
+    "REQ_target_port": "443"
+  },
+  "id": "server:node_gateway:main",
+  "output": [
+    "REQ",
+    "RESP"
+  ]
+}

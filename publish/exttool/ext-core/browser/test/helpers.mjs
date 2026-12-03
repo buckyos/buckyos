@@ -310,6 +310,18 @@ export async function startAgentService(chromium) {
       group.handover = { reason: params.reason, note: params.note ?? null, at_ms: Date.now() };
       return { group_id: groupId };
     },
+    'browser.sign_in_report'(params) {
+      const host = new URL(params.host.includes('://') ? params.host : `https://${params.host}`).hostname;
+      if (host === 'pending.example' && !params.signed_in) return null;
+      return {
+        host,
+        state: params.signed_in ? 'signed_in' : 'signed_out',
+        account: params.account ?? 'earlier@example.com',
+        signed_in_at_ms: 1,
+        checked_at_ms: Date.now(),
+        via: 'form',
+      };
+    },
   };
 
   const server = http.createServer(async (request, response) => {

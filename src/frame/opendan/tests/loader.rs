@@ -21,6 +21,7 @@ use libopendan::protocol::*;
 use libopendan::runner::RunnerOptions;
 use libopendan::state::krpc::{KrpcTransport, StateTransport};
 use libopendan::state::{connect, AgentStateClient, ConnectOptions, StateLocator};
+use libopendan::lock::Acquire;
 use libopendan::{OpenDanError, SessionDir, SessionTemplate};
 use llm_context::deps::{LlmClient, LlmInferenceRequest};
 use llm_context::error::{LLMComputeError, ProviderFailure};
@@ -3241,9 +3242,9 @@ async fn the_agents_browser_is_served_over_krpc() {
         ("browser.upload", json!({ "request_id": "r", "zone_path": "/x" }), "no_such_request"),
         ("browser.upload", json!({ "zone_path": "/x" }), "invalid_argument"),
         ("browser.download_export", json!({ "download_id": "d" }), "no_such_download"),
-        ("browser.reflow_state", json!({ "url": "about:blank" }), "invalid_argument"),
-        // The reflow library is a bucket of the owner's Zone: this Loader runs outside one.
-        ("browser.reflow_state", json!({ "url": "https://example.com" }), "other"),
+        ("browser.sign_in_report", json!({ "host": "a.example" }), "invalid_argument"),
+        ("browser.sign_in_report", json!({ "host": "a.example/login", "signed_in": true }), "invalid_argument"),
+        ("browser.sign_out_site", json!({ "host": "" }), "invalid_argument"),
         ("browser.nope", json!({}), "invalid_argument"),
     ] {
         let error = rpc_wire(port, method, params).await.unwrap_err();
@@ -3604,6 +3605,14 @@ async fn taking_the_browser_over_is_told_to_the_browser_conversation() {
     assert_eq!(agent_state().await, "working", "an agent at work is shown working");
     rpc(port, "browser.release", json!({ "lease_id": lease["lease_id"], "state": "done" })).await.unwrap();
     assert_eq!(agent_state().await, "waiting_answer", "the open question comes before how the last lease ended");
+    // The Work ends with its question open: nobody waits for that answer.
+    let holder = HolderInfo { runner_id: "rn-test".into(), principal: "app:other@alice".into(), host: None, pid: std::process::id(), runtime_id: None };
+    let Acquire::Acquired(lease) = work.acquire(holder).unwrap() else { panic!("the work's lease") };
+    let mut ended = loader.agent.sessions().lookup(work.sid()).await.unwrap().unwrap().status;
+    ended.rev += 1;
+    ended.run_state = RunState::Finished;
+    loader.agent.sessions().report_state(&lease, work.sid(), ended).await.unwrap();
+    assert_eq!(agent_state().await, "done", "a question of a Work that ended");
     notify.cancel(&question.notify_id, "answered in the test").await.unwrap();
     notify.cancel(&other.notify_id, "answered in the test").await.unwrap();
     assert_eq!(agent_state().await, "done");

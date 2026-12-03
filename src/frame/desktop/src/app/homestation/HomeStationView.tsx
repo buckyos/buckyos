@@ -28,6 +28,7 @@ import { FeedPreferences } from './prefs/FeedPreferences'
 import { MyPublications } from './publish/MyPublications'
 import { PublishPage } from './publish/PublishPage'
 import { SavedList } from './saved/SavedList'
+import { SourceFeedsPage } from './source/SourceFeedsPage'
 import { SourceManager } from './source/SourceManager'
 import { DraftsPage } from './drafts/DraftsPage'
 import { MentionsPage } from './mentions/MentionsPage'
@@ -105,6 +106,8 @@ function PageContent({ page, query, onQueryChange, readingMode, onReadingModeCha
       return <ThreadPage key={page.id} id={page.id} />
     case 'thread-wizard':
       return <ThreadWizard key={`${page.threadId ?? ''}:${page.topic ?? ''}`} page={page} />
+    case 'source':
+      return <SourceFeedsPage key={`${page.source.kind}:${page.source.id}`} source={page.source} />
     default:
       return <p className="p-4 text-sm">{t('homestation.state.unknownPage', 'Unknown page')}</p>
   }
@@ -138,6 +141,14 @@ function ProfileHeader() {
   return <PageHeader title={t('homestation.nav.profile', 'My homepage')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} actions={actions} menu={menu} />
 }
 
+/** The pages a launch opens on, over the feed: the composer (once a work card is ready), a source's items, the wizard. */
+function launchPages(launch: HomeStationLaunch | undefined): HsPage[] {
+  if (!launch || awaitsWorkCard(launch)) return [{ name: 'feed' }]
+  if ('source' in launch) return [{ name: 'feed' }, { name: 'source', source: launch.source }]
+  if ('newThread' in launch) return [{ name: 'feed' }, { name: 'thread-wizard', follow: !!launch.newThread.follow }]
+  return [{ name: 'feed' }, { name: 'publish' }]
+}
+
 export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {}) {
   const { t } = useI18n()
   // Phone or desktop is the shell's call (a phone has the host's title row and the floating tab bar).
@@ -146,7 +157,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
   const inTab = standalone?.presentation === 'tab'
   /** The BuckyOS client's tab has the client's own navigation instead. */
   const tabBar = !isDesktop && !inTab
-  const [pages, setPages] = useState<HsPage[]>(() => (launch && !awaitsWorkCard(launch) ? [{ name: 'feed' }, { name: 'publish' }] : [{ name: 'feed' }]))
+  const [pages, setPages] = useState<HsPage[]>(() => launchPages(launch))
   const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
   const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
   const [query, setQuery] = useState<ReadingQuery>(DEFAULT_QUERY)

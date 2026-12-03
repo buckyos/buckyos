@@ -79,11 +79,10 @@ pub struct ValidatedTokenClaims {
 }
 
 const SYSTEM_LOGIN_TARGETS: &[&str] =
-    &["control-panel", "kernel", "system-config", "aiworkspace", "nfs-server", "msg-center"];
+    &["control-panel", "kernel", "system-config", "aiworkspace", "msg-center"];
 /// System services a Control Panel user session may be delegated to without a password (the Desktop opening a
-/// page on the service's own origin): AI Workspace pages live on `aiws-<id>.<zone>` (内核架构改进 D21), the
-/// reflow pages of the Agent Browser on nfs-server's `reflow.<zone>` (Agent Browser Protocol §5.4).
-const SYSTEM_DELEGATION_TARGETS: &[&str] = &["aiworkspace", "nfs-server"];
+/// page on the service's own origin): AI Workspace pages live on `aiws-<id>.<zone>` (内核架构改进 D21).
+const SYSTEM_DELEGATION_TARGETS: &[&str] = &["aiworkspace"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -868,15 +867,13 @@ mod tests {
 
     #[test]
     fn pages_on_a_services_own_origin_sign_in_by_delegation() {
-        for service in ["aiworkspace", "nfs-server"] {
-            assert!(is_system_login_target(service), "{service}");
-            assert!(is_system_delegation_target(service), "{service}");
-        }
+        assert!(is_system_login_target("aiworkspace"));
+        assert!(is_system_delegation_target("aiworkspace"));
         for service in ["control-panel", "kernel", "system-config", "messagehub"] {
             assert!(is_system_login_target(service), "{service}");
             assert!(!is_system_delegation_target(service), "{service}");
         }
-        for service in ["verify-hub", "scheduler", "opendan"] {
+        for service in ["verify-hub", "scheduler", "opendan", "nfs-server"] {
             assert!(!is_system_login_target(service), "{service}");
             assert!(!is_system_delegation_target(service), "{service}");
         }

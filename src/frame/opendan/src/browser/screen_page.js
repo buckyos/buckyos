@@ -124,4 +124,50 @@
   };
   for (const type of ['focusin', 'focusout']) document.addEventListener(type, () => setTimeout(report, 0), true);
   report();
+
+  // ---- sign-in: a form with a password in it is sent (submitted, its
+  // button pressed, Enter in it). Whether a password field has anything in
+  // it is all that is looked at, never what.
+  const typed = new Set();
+  const isPassword = (el) => el instanceof HTMLInputElement && el.type === 'password';
+  const shown = (el) => el.isConnected && el.checkVisibility({ visibilityProperty: true })
+    && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+  // A field typed in stays one when a "show password" button makes it text.
+  const passwordField = (el) => el instanceof HTMLInputElement && (el.type === 'password' || typed.has(el)) && shown(el);
+  const origin = (event) => (event.composedPath ? event.composedPath()[0] : event.target);
+  for (const type of ['focusin', 'input']) document.addEventListener(type, (event) => {
+    const el = origin(event);
+    if (isPassword(el)) typed.add(el);
+  }, true);
+  const filled = (scope) => {
+    for (const el of typed) if (!el.isConnected) typed.delete(el);
+    const fields = new Set([...scope.querySelectorAll('input[type=password]'), ...typed]);
+    for (const el of fields) {
+      const within = scope instanceof Document ? el.ownerDocument === scope : scope.contains(el);
+      if (within && passwordField(el) && el.value !== '') return true;
+    }
+    return false;
+  };
+  const sent = () => say({ kind: 'sign_in', host: location.hostname });
+  document.addEventListener('submit', (event) => {
+    if (event.target instanceof HTMLFormElement && filled(event.target)) sent();
+  }, true);
+  const BUTTONS = 'button, input[type=submit], input[type=image], input[type=button], [role=button]';
+  document.addEventListener('click', (event) => {
+    if (event.button !== 0) return;
+    const control = event.composedPath().find((node) => node instanceof Element && node.matches(BUTTONS));
+    if (!control) return;
+    const scope = control.form || control.closest('form') || control.getRootNode();
+    if (filled(scope)) sent();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    const el = origin(event);
+    if (event.key !== 'Enter' || !(el instanceof HTMLInputElement)) return;
+    if (filled(el.form || el.closest('form') || el.getRootNode())) sent();
+  }, true);
+  // How many password fields this document shows (the service asks).
+  globalThis.__opendanPasswords = () => {
+    for (const el of typed) if (!el.isConnected) typed.delete(el);
+    return [...typed].filter(passwordField).length;
+  };
 })();

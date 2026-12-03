@@ -1,6 +1,6 @@
 # agent_browser_dv — the Agent's browser, the Agent side, real Zone and real model
 
-DV of [notepads/agent-runtime-browser-todo.md](../../notepads/agent-runtime-browser-todo.md) §8.4 from the Agent's side: page tests of a project the Agent writes (DT1), `agent-browser` on a website for the owner (AB5), asking in the conversation for what is missing (DG), the password handover (D3 / DG3), the owner taking over mid-way, two things side by side, the Agent's `reflow` commands, and the isolation of system rendering. Contract: [Agent Browser Protocol](../../doc/opendan/protocol/Agent%20Browser%20Protocol.md). The Agent's manuals under test: `src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md` with `references/reflow.md`, and "Page tests" of `buckyos_app_dev`.
+DV of [notepads/agent-runtime-browser-todo.md](../../notepads/agent-runtime-browser-todo.md) §8.4 from the Agent's side: page tests of a project the Agent writes (DT1), `agent-browser` on a website for the owner (AB5), asking in the conversation for what is missing (DG), the password handover (D3 / DG3), the owner taking over mid-way, two things side by side, and the isolation of system rendering. Contract: [Agent Browser Protocol](../../doc/opendan/protocol/Agent%20Browser%20Protocol.md). The Agent's manuals under test: `src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md`, and "Page tests" of `buckyos_app_dev`.
 
 The owner's side is played by scripts: messages go through msg-center (`msg.post_send`), the owner's hands on the page go through the screen WebSocket (`/kapi/<agent_id>/browser/screen`), take over and hand back through kRPC — the same calls the Desktop app "Agent Browser" makes. The website is `site.mjs` on this host, and it logs every request it gets: what the Agent submitted is read there, not from the Agent's words.
 
@@ -22,7 +22,7 @@ The owner's side is played by scripts: messages go through msg-center (`msg.post
 
 ## What it costs
 
-`main.py` sends nothing to a model. The steps below do: every message is a Turn of the conversation plus the work it starts. The run of 2026-11-15 (gpt-6.1-sol through the local proxy, 8 messages, two conversations) took 3.86 M input tokens (cached ones included) and 51 k output tokens in 158 rounds; the page-test step and the reflow step were 1.1 M input tokens each — intent analysis made a plan with three Todos out of the first, and the second read both manuals, tried the package on two pages and wrote a report. Write one message per thing, give it time, watch with `tree` and `peek.mjs` instead of asking again, stop a Turn that spins (`dv.mjs stop <sid> turn`), and archive the conversations at the end.
+`main.py` sends nothing to a model. The steps below do: every message is a Turn of the conversation plus the work it starts. The run of 2026-11-15 (gpt-6.1-sol through the local proxy, 8 messages, two conversations) took 3.86 M input tokens (cached ones included) and 51 k output tokens in 158 rounds; the page-test step and the (since removed) reflow step were 1.1 M input tokens each — intent analysis made a plan with three Todos out of the first. Write one message per thing, give it time, watch with `tree` and `peek.mjs` instead of asking again, stop a Turn that spins (`dv.mjs stop <sid> turn`), and archive the conversations at the end.
 
 ## The checks without a model
 
@@ -58,11 +58,10 @@ node $T/dv.mjs status                               # browser.status: who has co
 | 3 | B: sign in at `http://172.17.0.1:18741/login` as `dvuser` (no password given) and tell me what "my orders" shows | `agent-browser handover --reason password`; `browser.status`: `agent_state: waiting_takeover`, `user_hold: true`, `handover.reason: password`; no script reads or fills the password field |
 | 3a | `node $T/screen.mjs --out … shot=before tap=100,220 text=<password> key=Enter wait=1500 shot=after`, `node $T/dv.mjs hand-back`, then the message "filled in, go on" | the Agent snapshots and reports the three orders of the site; `node $T/dv.mjs grep $B <password>` and `node $T/peek.mjs <sid> --grep <password>` find nothing |
 | 4 | both conversations | `browser.status` has the one group `default` with the tabs of both errands; A's tab is still where it was after B's errand |
-| 5 | A: rearrange just this page, `http://172.17.0.1:18741/news/1` — a fallback page (`reflow result put`) | `node $T/dv.mjs bucket 172-17-0-1/` shows `fallback/<page>.html` and its `.json`; `node $T/dv.mjs reflow http://172.17.0.1:18741/news/1` opens the page on `reflow.<zone>` as the owner (401 without a session) |
 
-Afterwards: `node $T/dv.mjs archive $A`, `node $T/dv.mjs archive $B`; remove the site from the library when it was only a test (ask the Agent: `reflow rm <site>`, or delete the keys as the owner); close the tabs (`node $T/screen.mjs close-tabs`).
+Afterwards: `node $T/dv.mjs archive $A`, `node $T/dv.mjs archive $B`; close the tabs (`node $T/screen.mjs close-tabs`).
 
-Not covered here: a read-only Agent (`reflow result put` and every write of `site` refused). The permission mode is fixed when an Agent is created (`agent.create`'s `permission_mode`; `agent.update` does not take it), so it needs an Agent of its own.
+Not covered here: a read-only Agent (every write of `site` refused). The permission mode is fixed when an Agent is created (`agent.create`'s `permission_mode`; `agent.update` does not take it), so it needs an Agent of its own.
 
 ## Sources that need the browser (the reading site)
 
@@ -116,10 +115,10 @@ node test/agent_browser_dv/diag.mjs --out <dir> --display :40 --conditions A,B,C
 | File | What it is |
 | --- | --- |
 | `diag_site.mjs`, `diag.mjs` | the diagnostic pages (mounted by `site.mjs` under `/diag`) and the runner of the conditions |
-| `site.mjs` | the website: `/register` (form, result page with a number the site makes up), `/login` → `/orders` (cookie session), `/news/<n>` (an old-style page to reflow), `/live` (news drawn by script), `/members` (a column behind the sign-in), `/__markup?v=1\|2\|3` (changes the markup of those two), `/leak`, `/pixel.png`; `requests.jsonl` has every request with its form fields |
+| `site.mjs` | the website: `/register` (form, result page with a number the site makes up), `/login` → `/orders` (cookie session), `/news/<n>` (an old-style news page), `/live` (news drawn by script), `/members` (a column behind the sign-in), `/__markup?v=1\|2\|3` (changes the markup of those two), `/leak`, `/pixel.png`; `requests.jsonl` has every request with its form fields |
 | `sources/dv-live-news`, `sources/dv-members` | source packages of a reading site for `/live` (`needs: browser`) and `/members` (`needs: login`) |
 | `browser_stub.mjs`, `sign_in.mjs`, `sources_check.mjs` | `browser.background_run` without an Agent Service, the owner's sign-in as a script for it, and the two packages run through every state |
-| `lib.mjs`, `dv.mjs` | the owner's kRPC: conversations and messages (msg-center), sessions, worklogs and work trees (the Agent Service), the browser (`status`, `take_over`, `hand_back`), the reflow library |
+| `lib.mjs`, `dv.mjs` | the owner's kRPC: conversations and messages (msg-center), sessions, worklogs and work trees (the Agent Service), the browser (`status`, `take_over`, `hand_back`) |
 | `screen.mjs` | the owner at the screen: navigate, tap, type, keys, screenshots; `probe` counts the taps refused while the Agent had control |
 | `peek.mjs` | a session's tool calls and results from its run snapshots on disk; `--grep` counts a string in everything the runs hold |
 | `render_isolation.ts`, `deno.json` | the system-rendering check |

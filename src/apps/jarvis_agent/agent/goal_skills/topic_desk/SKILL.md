@@ -73,7 +73,7 @@ Decide:
    - A source whose items this Topic gets (`site status`: its last sync) has not synced for more than half of the time between issues, and that goal is of this Agent (`maintainer.agent` is `$OPENDAN_AGENT_DID`): `agent-session goal job run src-<source> --goal <maintainer.goal_id> --wait 300`, then `$MAT` again. Another Agent's: wait for its own sync.
    - A website that keeps writing about the Topic and would be worth following for good (a beat reporter, a club's own news) may become a source, `SOURCES_PER_WEEK` at most for all Topics (`$DESKS/sources.jsonl`). Never one the owner removed: one you added that `site source list` no longer has was removed (also a message to this goal says so); mark it in `sources.jsonl` with `"removed":true` and never add it again. Never a site that needs a sign-in or the browser.
      - With a maintainer goal of this Agent: make the package in a work session — `agent-session create-worksession --title "<site> source" --objective "Make a reading source package for <home URL> as the manual reading_sources describes (copy a sample, write extract.ts, site try with fixtures and live), and put it into the library with: site source put <dir> --state active --for \"<Thread name>\" --goal $OPENDAN_GOAL_ID. Do not install jobs." --msg "<why this site, two pages of it you read>" --behavior work_simple --cmd-skill reading_sources --report final`. Its maintainer goal installs it, syncs it and tells the owner; you only add the line to `sources.jsonl` when the work reports it put.
-     - Without one: one notification instead, `agent-session notify send --title "Add <site> to your reading?" --message "<why, for <Thread name>; open it in Agent Browser and add it as a reading source>" --url "/?agent_browser=$OPENDAN_AGENT_DID&mode=home" --key "suggest-source:$T:<site host>"`.
+     - Without one: one notification instead, `agent-session notify send --title "Add <site> to your reading?" --message "<why, for <Thread name>; the link opens it in Agent Browser, where + adds it as a reading source>" --url "/?agent_browser=$OPENDAN_AGENT_DID&url=<its home URL, URL-encoded>" --key "suggest-source:$T:<site host>"`.
 3. **A one-off search**, `MAX_SEARCHES` at most per update, `MAX_CAPTURES` pages captured at most:
    - First the model's own search: `agent_tool xllm --web-search "Find reports from the last <days> days on <the Topic, in its language>, <what you miss>. List at most 5 pages, one per line: URL, title, date, why it matters."` Exit 1 with `web search unavailable` (or `no_candidate_model`): the model cannot search; do not try it again in this update.
    - Then the browser: `agent-browser run "$TS/search.mjs" --arg url="https://html.duckduckgo.com/html/?q=<words, URL-encoded>"` answers the result links (`results: [{url, title}]`); `https://www.bing.com/search?q=…` when the first gives nothing. No results and a `text` that asks for a captcha or says "unusual traffic": that engine is blocked for this update; never solve a captcha, never hand over for one, try the other engine once, then stop searching. Each results page is a search.
@@ -116,9 +116,9 @@ Changing what is on the canvas — yours, the owner's, a friend's — is allowed
 1. `$HS threads.set_follow '{"id":"'$T'","patch":{"last":{"at":<now ms>,"key":"<key>","canvas_id":"<root_id>","url":"<url>","title":"<title>"}}}'`. `homestation.threads.notFollowed`: the owner stopped following meanwhile; record the line, tell nobody, and do no more for this Topic.
 2. Append the line to `log.jsonl`.
 3. Tell the owner:
-   - an issue: one notification, `agent-session notify send --title "<Thread name>: <the issue's title>" --message "<two sentences: what is in it; the answer to a question someone asked>" --url "<url>" --key "paper:$T:<key>"`;
-   - a living update: only for news that matters to them, and once a day at most: `--key "paper:$T:<yyyymmdd>"`; otherwise nothing (they see it on the canvas).
-   The key makes a retry the same notification.
+   - an issue: one notification, `agent-session notify send --title "<Thread name>: <the issue's title>" --message "<two sentences: what is in it; the answer to a question someone asked>" --url "/?agent_browser=$OPENDAN_AGENT_DID&thread=$T" --key "paper:$T:<key>"`;
+   - a living update: only for news that matters to them, and once a day at most: the same with `--key "paper:$T:<yyyymmdd>"`; otherwise nothing (they see it on the canvas).
+   The key makes a retry the same notification. The link opens Agent Browser, which lists it among its notifications and opens the Topic's latest canvas.
 
 ## Notes
 
@@ -176,7 +176,7 @@ SH
 cd "$OPENDAN_SESSION_DIR" && T=$T K=$K sh -x "issue-$K.sh"
 $HS threads.set_follow '{"id":"'$T'","patch":{"paper":{"workspace_id":"<ws>","folder":"'$T'"},"last":{"at":'$(date +%s%3N)',"key":"'$K'","canvas_id":"<root_id>","url":"<url>","title":"大谷翔平早报 · 11月30日"}}}'
 echo '{"key":"'$K'","at":'$(date +%s%3N)',"mode":"issue","canvas":"<root_id>","url":"<url>","objects":["cyfeed:…"],"searches":1,"captured":["cyfeed:…"]}' >> "$DESK/log.jsonl"
-agent-session notify send --title "大谷翔平：11月30日早报" --message "<two sentences>" --url "<url>" --key "paper:$T:$K"
+agent-session notify send --title "大谷翔平：11月30日早报" --message "<two sentences>" --url "/?agent_browser=$OPENDAN_AGENT_DID&thread=$T" --key "paper:$T:$K"
 ```
 
 The script runs again as it is: the folders and the canvas come back with `created: false`, a replaced paragraph is replaced by the same text, a Block with an id is written once, a removed one stays removed.
@@ -184,7 +184,7 @@ The script runs again as it is: the folders and the canvas come back with `creat
 ## Before you report
 
 - [ ] The reason's key has exactly one line in `log.jsonl`: made (with `canvas`, `url`, `objects`) or `skipped` with its reason.
-- [ ] Made: `follow.last` written back (and `follow.paper` the first time); the canvas read back (`buckyos aiws cat <canvas>`: no placeholder left); one notification with the key `paper:<thread>:<key>` (living: only for news, one a day).
+- [ ] Made: `follow.last` written back (and `follow.paper` the first time); the canvas read back (`buckyos aiws cat <canvas>`: no placeholder left); one notification with the key `paper:<thread>:<key>` and the link `/?agent_browser=<this Agent>&thread=<thread>` (living: only for news, one a day).
 - [ ] Skipped: no canvas, no notification; searched first (or both ways blocked, logged as `search_blocked`).
 - [ ] Searches ≤ 3, captures ≤ 3, at most one new source this week, none the owner removed; every capture tagged `topic:<thread>`.
 - [ ] Nothing from a source behind the owner's sign-in on the paper; no picture under 400 wide or of unknown width.

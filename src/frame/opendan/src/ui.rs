@@ -946,6 +946,7 @@ impl UiModule {
         }
         if to_session.is_some() && to_session == self.browser.default_session() {
             libopendan::template::add_own_cmd_skills(&mut spec, &[crate::browser::sessions::CMD_SKILL]);
+            libopendan::template::set_serial_work(&mut spec);
         }
         let sd = create_session(
             &self.sessions_dir,

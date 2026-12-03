@@ -1218,7 +1218,7 @@ AI Center、Files、Task Center、Workflow 和 Control Panel 管理面板属于 
 | users-agents | `/self`；`/?entity=<用户或 Agent>` |
 | my-network | `/requests`；`/?entity=<DID>`；`/add-friend?input=…`、`/join-group?input=…` |
 | my-content | `/<页签>`（`links`、`apps`、`public`、`sites`）；`?share=<分享 id>` |
-| agent-browser | `/?agent=<Agent>&mode=page\|reflow\|chat` |
+| agent-browser | `/?agent=<Agent>[&mode=home\|page][&url=…][&chat=1][&upgrade=…][&source=…][&garden=…][&thread=…]`（2026-12-02 起，见 notepads/agent-browser-product-upgrade-todo.md §3.9） |
 | agent-setup | `/?source=jarvis_guide\|users_agents&agent_id=…` |
 | workflow | `/?definition=<id>`、`/?run=<id>`、`/prompt` |
 | preview | `/?open=<内容引用>&session=…`（写法同 Zone 根域的 `/?open=`，不用 `intent`） |

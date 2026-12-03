@@ -31,6 +31,7 @@ import type {
   SavedItem,
   SourceResolution,
   ShareTarget,
+  SourceItemsPage,
   SourceView,
   StatsViewKey,
   StreamChange,
@@ -182,6 +183,8 @@ export interface HomeStationStore {
   unfollow(sourceId: string): Promise<'removed' | 'friend_basis'>
   pauseSource(sourceId: string, paused: boolean): Promise<void>
   listSources(): Promise<{ sources: SourceView[] }>
+  /** Everything one source brought in (`sources.items`): the Inbox and every reading list, newest arrival first. */
+  listSourceItems(source: { kind: 'spider' | 'homestation'; id: string }, cursor?: string | null): Promise<SourceItemsPage>
 
   listThreads(): Promise<ThreadSummary[]>
   getThread(id: string): Promise<ThreadDetail | null>

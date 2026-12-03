@@ -85,7 +85,6 @@ pub const STANDARD_TOOLS: &[BaselineTool] = &[
     tool("import_office", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("import_table", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("materialize_resource", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
-    tool("reflow", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("resume_aicc_task", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("site", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     helper("llm_understand_media", ToolCategory::Media, AGENT_TOOL_SOURCE, "agent_tool"),

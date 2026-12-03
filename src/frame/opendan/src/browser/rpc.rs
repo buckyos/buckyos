@@ -208,7 +208,6 @@ pub async fn call(browser: &Arc<BrowserModule>, who: &str, token: Option<&str>, 
             browser.usable()?;
             super::transfer::export(browser, token, &text(params, "download_id")?).await
         }
-        "browser.reflow_state" => browser.reflow_state(token, &text(params, "url")?).await,
         "browser.background_run" => {
             let script_path = text(params, "script_path")?;
             let url = param::<Option<String>>(params, "url")?.filter(|url| !url.trim().is_empty());
@@ -231,6 +230,13 @@ pub async fn call(browser: &Arc<BrowserModule>, who: &str, token: Option<&str>, 
             browser.visits_clear()?;
             Ok(json!({}))
         }
+        "browser.sign_ins" => Ok(browser.signed_in()),
+        "browser.sign_in_report" => {
+            let account = param::<Option<String>>(params, "account")?;
+            browser.sign_in_report(&text(params, "host")?, param(params, "signed_in")?, account)
+        }
+        "browser.sign_out_site" => browser.sign_out_site(&text(params, "host")?).await,
+        "browser.storage" => Ok(browser.storage().await),
         other => Err(BrowserError::invalid(format!("unknown method `{other}`"))),
     }
 }

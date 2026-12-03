@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { EntryUrl, ObjId } from './protocol/feed'
 import type { DraftMode, ReaderIdentity } from './datamodel/types'
+import type { HomeStationSource } from './launch'
 import type { ViewPerspective } from './types'
 
 export type HsPage =
@@ -23,8 +24,11 @@ export type HsPage =
   | { name: 'versions'; objId: ObjId }
   /** An AI Thread: its sentence, status and list (SR6). */
   | { name: 'thread'; id: string }
-  /** The AI Thread wizard: new, from a recommended topic (`topic`), or re-run for a Thread's new sentence (`threadId`). */
-  | { name: 'thread-wizard'; threadId?: string; topic?: string }
+  /** The AI Thread wizard: new, from a recommended topic (`topic`), or re-run for a Thread's new sentence (`threadId`);
+   * `follow`: its “Follow up” part starts open (a new Thread for a pictorial). */
+  | { name: 'thread-wizard'; threadId?: string; topic?: string; follow?: boolean }
+  /** Everything one source brought in, wherever it is now (BK3). */
+  | { name: 'source'; source: HomeStationSource }
 
 export interface HsNav {
   page: HsPage

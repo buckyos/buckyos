@@ -34,7 +34,8 @@
 | 待读 Feed（筛选、Topic、搜索、四种阅读模式；读图模式是瀑布流；自己的正文、转发、引用转发也在里面，理由 `own`）；Topic 行先列 AI Thread 的 chip，最后一个 chip 是“＋ AI Thread” | `feed/FeedPage.tsx`、`feed/MasonryFeed.tsx`、`FilterBar.tsx`、`ImmersiveMode.tsx`；视频与动图的唯一播放控制器 `feed/playback.ts` | `listReading`、`listThreads` |
 | AI Thread 页（原句可改、状态、删除；列表每条的出处行“来自 <来源> · <命中理由>”、“已更正”、“不相关”） | `thread/ThreadPage.tsx`（页面 `thread {id}`） | `getThread`、`listThread`、`removeThreadItem`、`deleteThread` |
 | 持续跟进（交给 Agent 出画报：每天几点出一期 / 有进展就更新同一张、一句补充；之后显示出刊方式、最新一期或上次更新和链接、修改、停止跟进；没有 Agent 时按钮不可用并说明） | `thread/FollowSection.tsx`（Thread 页页头里的一块和它打开的单页） | `setThreadFollow` |
-| AI Thread 向导（一句话 → 推荐的关键词 / 排除词 / 来源可勾掉、是否让 Agent 逐条判断、即时命中预览 → 建立；改原句时重走一遍） | `thread/ThreadWizard.tsx`（页面 `thread-wizard {threadId?, topic?}`） | `draftThread`、`testRule`、`createThread`、`updateThread`、`putRule`、`recommendedTopics` |
+| AI Thread 向导（一句话 → 推荐的关键词 / 排除词 / 来源可勾掉、是否让 Agent 逐条判断、即时命中预览、新建时可一并“交给 Agent 持续跟进” → 建立；改原句时重走一遍） | `thread/ThreadWizard.tsx`（页面 `thread-wizard {threadId?, topic?, follow?}`；持续跟进的选项与 Thread 页共用 `thread/FollowSection.tsx` 的 `FollowFields`） | `draftThread`、`testRule`、`createThread`、`updateThread`、`putRule`、`recommendedTopics`、`setThreadFollow` |
+| 一个来源的全部对象（「Agent 浏览器」源站列表点一行进来；Inbox 加各待读列表，新的在前；卡片上一行“在待读动态流和 <Thread> 里” / “只在 Inbox 里”；加载更多） | `source/SourceFeedsPage.tsx`（页面 `source {source}`） | `listSourceItems` |
 | 首次初始化：从推荐话题开始（空 Feed 下方；第一次有 Spider 对象时在 Feed 顶部，可关掉） | `thread/ThreadStarter.tsx` | `recommendedTopics`、`peekSyncStatus().spider` |
 | 内容详情 + 评论区（长文阅读器 `article/ArticleReader.tsx`；旧版本评论标“针对第 n 版”） | `detail/ItemDetail.tsx`、`detail/CommentSection.tsx` | `getWrappedBody`、`listComments`、`peekCard`、`listVersions` |
 | 编辑历史（版本列表、任意两版对比） | `detail/VersionHistory.tsx`（页面 `versions`） | `listVersions`、`getItem` |
@@ -268,6 +269,7 @@ interface ThreadPage extends ReadingPage { meta: Record<ObjId, ReadingMeta> }
   - 修改时整个替换：原样带回 `paper`、`last`；时区沿用原来的；Agent 设的 cron 只改分和时，后三段保留（单页注明），分或时不是单个数字的 cron 保存后改成每天一次（单页注明）。
 - **打开记录**：主人打开条目详情时 `markOpened` → `reading.opened {obj_id}`（只记第一次），HomeStation Goal 据此知道哪些还没看过。
 - **路由**：Thread 页和向导与其他页面一样只在应用内的导航栈里，没有 URL（应用内页面都没有 URL，只有门户有）。图标栏和底栏把它们算在“首页”下；向导页在手机上不显示底栏（同发布页）。
+- **启动参数**（`launch.ts`，Agent 浏览器产品调整 BK3、BK4）：`{source: {kind, id, title?}}` 打开 Feed → 来源页（`openHomeStationSource`）；`{newThread: {follow: true}}` 打开 Feed → 向导，“交给 Agent 持续跟进”已勾上并展开（`openHomeStationNewThread`，Agent 浏览器的“添加画报”）。建立时先 `threads.create` 再 `threads.set_follow`，后一步失败时 Thread 照样建好并提示到它的页面上再按“持续跟进”。独立页面的地址（`launchPath.ts`）：`/homestation/?source=<id>&source_kind=<kind>&title=<title>`、`/homestation/?new=thread&follow=1`；没有 `/?homestation=` 形式的 Desktop 链接。
 
 ---
 
@@ -417,6 +419,7 @@ Store 的选择（`store/createStore.ts`）：设置了开发覆盖（见 §11�
 | `resolveSourceInput`、`follow`、`unfollow`、`pauseSource`、`listSources` | `sources.resolve {kind: 'follow' \| 'url', text}`、`sources.follow {resolution}`、`sources.unfollow {sourceId}`、`sources.pause {sourceId, paused}`、`sources.list`（只读 `sources`） | |
 | `listThreads`、`getThread`、`recommendedTopics`、`draftThread` | `threads.list`、`threads.get {id}`、`threads.recommended`、`threads.draft {query \| topic, lang}` | K8 |
 | `listThread` | `reading.list {list: <thread id>, query: {filter: 'all', topicId: null, search: '', showFiltered: false}, cursor, limit: 8}` | 结果多 `meta`（K7）和 `cards` |
+| `listSourceItems` | `sources.items {source: {kind: 'spider' \| 'homestation', id}, cursor, limit: 8}` | 协议 §5.13；结果的 `obj_id` 换成 `objId`，`source.title` 是页面标题（启动参数带的 `title` 只在它回来以前用），`cards` 写进卡片缓存 |
 | `testRule`、`putRule` | `rules.test {rule}`、`rules.put {rule}` | K6；`hits[].pending` 见协议 §5.13 |
 | `createThread`、`updateThread`、`deleteThread`、`removeThreadItem` | `threads.create {query, name?, rule}`、`threads.update {id, name?, query?}`、`threads.delete {id}`、`threads.remove_item {id, obj_id}` | 写完通知 `threads`、`reading` |
 | `setThreadFollow` | `threads.set_follow {id, follow \| null}` → `{thread}` | 整个替换（C3）；写完通知 `threads`。Goal 写回的 `patch` 由服务端合并，界面经 `ui.versions` 的 `threads` 重取 |

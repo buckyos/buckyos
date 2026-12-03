@@ -27,13 +27,13 @@ export function useWindowNames(): (windowId: string | undefined) => { app: strin
   }, [apps, runtime.windows, appText])
 }
 
-/** Which transfer controls a window's title bar shows: the handle (focused window with a live selection) and the
- * window menu (a window that can receive). */
-export function useWindowTransferControls(windowId: string, isFront: boolean): { handle: boolean; menu: boolean } {
+/** Which transfer commands a window has: sending (focused window with a live selection) and receiving (a window that
+ * can receive). */
+function useWindowTransferControls(windowId: string, isFront: boolean): { send: boolean; receive: boolean } {
   const records = useSyncExternalStore(desktopTransfers.subscribe, desktopTransfers.getVersion)
   const targets = useSyncExternalStore(subscribeWindowTransferTargets, windowTransferTargetsVersion)
   // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputed when records or registrations change
-  return useMemo(() => ({ handle: isFront && !!liveOfferOf(windowId), menu: !!windowTransferTarget(windowId) }), [windowId, isFront, records, targets])
+  return useMemo(() => ({ send: isFront && !!liveOfferOf(windowId), receive: !!windowTransferTarget(windowId) }), [windowId, isFront, records, targets])
 }
 
 /** The transfer commands of the window in front, for the phone's app menu (no title bar there): "Send to another
@@ -47,7 +47,7 @@ export function useFrontWindowTransferCommands(): Array<{ key: string; labelKey:
   const pending = useMemo(() => !!front && hasPendingOffer(front.id), [front, records])
   if (!front) return []
   return [
-    ...(controls.handle ? [{ key: 'send', labelKey: 'transfer.send', run: (from: HTMLElement | null) => startChoosing(front.id, from, true) }] : []),
-    ...(controls.menu && pending ? [{ key: 'paste', labelKey: 'transfer.pasteDesktop', run: (from: HTMLElement | null) => startPaste(front.id, from) }] : []),
+    ...(controls.send ? [{ key: 'send', labelKey: 'transfer.send', run: (from: HTMLElement | null) => startChoosing(front.id, from) }] : []),
+    ...(controls.receive && pending ? [{ key: 'paste', labelKey: 'transfer.pasteDesktop', run: (from: HTMLElement | null) => startPaste(front.id, from) }] : []),
   ]
 }

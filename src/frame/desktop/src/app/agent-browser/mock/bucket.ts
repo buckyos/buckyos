@@ -1,7 +1,7 @@
 /* A bucket of the mock runtime, kept in this page: the same `LibraryStore` calls as the websdk's bucket client, with
  * ETags and `If-Match`. The reflow bucket (mock/reflow.ts) and the Spider library (mock/spider.ts) are one each. */
 
-import type { LibraryStore } from '../reflow/library'
+import type { LibraryStore } from '../site/urls'
 
 export interface MockBucket {
   store: LibraryStore

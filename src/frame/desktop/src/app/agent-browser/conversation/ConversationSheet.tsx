@@ -6,8 +6,8 @@ import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { ThingConversation } from './ThingConversation'
 
 /**
- * The conversation pulled up over the stage (home and original page modes), closed by default: from the bottom on
- * a phone, at the side of a wide window. The page stays usable beside it; the phone's Back puts it away.
+ * The browser conversation, closed by default: beside the stage on a desktop, where the page stays usable, and up
+ * from the bottom over it on a phone, whose Back puts it away.
  */
 export function ConversationSheet() {
   const store = useAgentBrowserStore()

@@ -24,6 +24,7 @@ import type {
   SavedItem,
   ShareTarget,
   SourceResolution,
+  SourceItemsPage,
   SourceView,
   StreamChange,
   SyncStatus,
@@ -577,6 +578,12 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
     async listSources() {
       const { sources } = await call<{ sources: SourceView[] }>('sources.list')
       return { sources }
+    },
+    async listSourceItems(source, cursor) {
+      const page = await call<{ source: { title: string | null }; items: { obj_id: ObjId; at: number; lists: { id: string; name?: string }[] }[]; total: number; nextCursor: string | null; cards: CardView[] }>(
+        'sources.items', { source: { kind: source.kind, id: source.id }, cursor: cursor ?? null, limit: READING_PAGE })
+      putCards(page.cards)
+      return { title: page.source.title, total: page.total, items: page.items.map(item => ({ objId: item.obj_id, at: item.at, lists: item.lists })), nextCursor: page.nextCursor } satisfies SourceItemsPage
     },
 
     listThreads: () => call<{ threads: ThreadSummary[] }>('threads.list').then(result => result.threads),

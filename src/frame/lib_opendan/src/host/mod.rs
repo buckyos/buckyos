@@ -5,6 +5,7 @@
 
 pub mod goals;
 pub mod maintenance;
+pub mod queue;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -169,6 +170,8 @@ pub struct ChildDriver {
     /// When a sub session waiting for an answer without a queue was looked
     /// at last.
     checked: Arc<Mutex<HashMap<String, Instant>>>,
+    /// The Work of conversations that run one task at a time.
+    queues: Arc<queue::SerialQueues>,
 }
 
 impl ChildDriver {
@@ -179,6 +182,7 @@ impl ChildDriver {
             running: Arc::new(Mutex::new(HashMap::new())),
             results: Arc::new(Mutex::new(HashMap::new())),
             checked: Arc::new(Mutex::new(HashMap::new())),
+            queues: Arc::new(queue::SerialQueues::default()),
         }
     }
 
@@ -262,7 +266,9 @@ impl ChildDriver {
 
     /// One look at the registry: every sub session of `roots` (transitively)
     /// that this identity drives, is not finished and is not being driven
-    /// gets a drive. `true`: something is running or was started.
+    /// gets a drive — after the queues of the conversations that run one
+    /// task at a time told their Work what to wait for ([`queue`]). `true`:
+    /// something is running or was started.
     pub async fn tick(&self, roots: &[String]) -> Result<bool> {
         self.reap();
         let mut parents: Vec<String> = roots.to_vec();
@@ -278,6 +284,7 @@ impl ChildDriver {
                 }
             }
         }
+        self.queues.look(self.host.agent.as_ref(), &self.host.who, &descendants).await;
         for e in descendants.into_iter().rev() {
             if e.driver.principal != self.host.who {
                 continue;
@@ -791,6 +798,8 @@ pub struct Supervisor {
     /// hosted from now on are advanced as they are.
     recovered: std::sync::atomic::AtomicBool,
     started_at_ms: u64,
+    /// The Work of conversations that run one task at a time.
+    queues: queue::SerialQueues,
 }
 
 impl Supervisor {
@@ -806,6 +815,7 @@ impl Supervisor {
             goals: None,
             recovered: std::sync::atomic::AtomicBool::new(false),
             started_at_ms: crate::now_ms(),
+            queues: queue::SerialQueues::default(),
         })
     }
 
@@ -909,9 +919,28 @@ impl Supervisor {
                 driver: entry.driver.principal,
             });
         }
+        // A Work of a conversation that runs one task at a time is told
+        // whether to wait before it is driven.
+        if entry.kind == SessionKind::Work && entry.status.run_state != RunState::Finished {
+            self.advance_queues(std::slice::from_ref(&entry)).await;
+        }
         let sd = SessionDir::open(&entry.location)?;
         self.start(sd, &entry.class, reason, false);
         Ok(())
+    }
+
+    /// The queues of the conversations of the unfinished Work among
+    /// `entries` ([`queue`]): what they told is driven now. Not in the first
+    /// look after a start, which marks what the restart interrupted.
+    async fn advance_queues(&self, entries: &[RegistryEntry]) {
+        if !self.recovered() {
+            return;
+        }
+        for e in self.queues.look(self.host.agent.as_ref(), &self.host.who, entries).await {
+            if let Ok(sd) = SessionDir::open(&e.location) {
+                self.start(sd, &e.class, "queue", false);
+            }
+        }
     }
 
     pub async fn stop(&self, sid: &str) -> Result<()> {
@@ -955,10 +984,12 @@ impl Supervisor {
     }
 
     /// One look at the registry: sessions this identity drives that are not
-    /// hosted and can be advanced get a serving loop. The first look after
-    /// a start finds what the restart interrupted: a session that was
-    /// working is paused as interrupted by its own drive and waits for a
-    /// `resume`; everything else goes on as it is.
+    /// hosted and can be advanced get a serving loop, after the queues of
+    /// the conversations that run one task at a time told their Work what to
+    /// wait for ([`queue`]). The first look after a start finds what the
+    /// restart interrupted: a session that was working is paused as
+    /// interrupted by its own drive and waits for a `resume`; everything
+    /// else goes on as it is.
     pub async fn tick(&self) -> Result<()> {
         let r = self.scan().await;
         if r.is_ok() {
@@ -984,6 +1015,7 @@ impl Supervisor {
                 ..Default::default()
             })
             .await?;
+        self.advance_queues(&entries).await;
         for e in entries {
             if e.unreachable {
                 continue;

@@ -40,16 +40,21 @@ export interface Upgrade { id: string; state: string; decided_at?: number; [fiel
 export interface Grant { title: string; sources: string[]; login: boolean; granted_at: number; granted_by: string }
 export interface SpiderJson { schema: string; sources: Source[]; upgrades: Upgrade[]; reading?: { enabled: boolean }; maintainer: { agent: string; goal_id: string } | null; gardens: Record<string, Grant>; [field: string]: unknown }
 export interface Garden { app_id: string; name?: string; categories?: string[]; title: string; version?: string; audience?: string; users?: number }
-export interface Seed { spider?: Record<string, string>; readOnly?: string[]; hints?: Record<string, string>; gardens?: Garden[]; homestation?: Array<Record<string, unknown>> }
+export interface Seed { spider?: Record<string, string>; readOnly?: string[]; hints?: Record<string, string>; gardens?: Garden[]; homestation?: Array<Record<string, unknown>>; threads?: Thread[]; notifies?: Notify[]; signIns?: Record<string, SignIn[]> }
 interface Ask { text: string }
 interface MockControl {
   rpc: Array<{ method: string; params: Record<string, unknown> }>
   log: Array<{ message: { type: string; url?: string } }>
-  reflow: { extensions: { askAgent?: (request: Ask) => Promise<void> }; keys(prefix?: string): string[]; opened(): number }
+  extensions: { askAgent?: (request: Ask) => Promise<void> }
   site: { read(key: string): string | null; put(key: string, text: string | null): void; keys(prefix?: string): string[]; setGardens(list: Garden[]): void; opened(): string[] }
   manage: { failJob(jobId: string, kind: string, summary: string): void; job(goalId: string, jobId: string): { enabled: boolean } | null; visits(agentId: string): { enabled: boolean; visits: unknown[] } }
+  tasks: { add(agentId: string, title: string): string; succeed(agentId: string, sid?: string): void; fail(agentId: string, sid?: string): void; ask(agentId: string, waiting?: boolean, sid?: string): void; list(agentId: string): Array<{ sid: string; state: string; paused: string | null }> }
+  home: { signIn(agentId: string, host: string, via?: 'form' | 'handover'): void; report(agentId: string, host: string, signedIn: boolean, account?: string): unknown; signIns(agentId: string): Array<{ host: string; state: string; account: string | null }>; setStorage(agentId: string, sizes: { profile: number; downloads: number }): void; setTokens(agentId: string, used: { today: number; week: number }): void; notify(item: Notify): Promise<void> }
 }
 export type MockWindow = { __agentBrowserMock: MockControl; __agentBrowserMockSeed?: Seed; __asked?: Ask[] }
+export interface Notify { id: string; title: string; message?: string; link: string; minutesAgo?: number; status?: 'open' | 'read' }
+export interface SignIn { host: string; state: 'pending' | 'signed_in' | 'signed_out'; account?: string; minutesAgo?: number; via?: string; url?: string }
+export interface Thread { id: string; name: string; follow?: Record<string, unknown> | null; [field: string]: unknown }
 
 /** The shared samples as the library holds them, maintained by the mock Agent with one of its Goals, no garden granted; `change` adjusts `spider.json`. */
 export function spiderObjects(change: (spider: SpiderJson) => void = () => undefined): Record<string, string> {
@@ -95,10 +100,16 @@ export async function recordAsks(page: Page, available = true) {
   await page.evaluate((on) => {
     const host = window as unknown as MockWindow
     host.__asked ??= []
-    if (on) host.__agentBrowserMock.reflow.extensions.askAgent = async (request) => { host.__asked!.push({ text: request.text }) }
-    else delete host.__agentBrowserMock.reflow.extensions.askAgent
+    if (on) host.__agentBrowserMock.extensions.askAgent = async (request) => { host.__asked!.push({ text: request.text }) }
+    else delete host.__agentBrowserMock.extensions.askAgent
   }, available)
 }
+
+/** The blocks of home in the order they show (top to bottom, then left to right). */
+export const blockOrder = (page: Page) => page.locator('.ab-block').evaluateAll((blocks) => blocks
+  .map((block) => ({ name: block.getAttribute('data-block'), box: block.getBoundingClientRect() }))
+  .sort((a, b) => a.box.left - b.box.left || a.box.top - b.box.top)
+  .map((block) => block.name))
 
 /** The App on the mock Agent's browser on a phone, as it opens: at home. `link`: opened by a Desktop link; `again`: the Agent is remembered from before. */
 export async function openApp(page: Page, link = '', again = false) {
@@ -110,17 +121,16 @@ export async function openApp(page: Page, link = '', again = false) {
   }
   const app = page.getByTestId('agent-browser')
   await expect(app).toHaveAttribute('data-agent', AGENT)
-  if (await app.getAttribute('data-mode') === 'home') await expect(home(page)).not.toHaveAttribute('data-status', 'loading')
+  if (await app.getAttribute('data-view') === 'home') await expect(home(page)).not.toHaveAttribute('data-status', 'loading')
   await recordAsks(page)
 }
 
 export const addressInput = (page: Page) => page.getByTestId('mobile-header-address').locator('input')
-const MODE_LABEL = { home: 'Home', page: 'Page', chat: 'Chat' } as const
-
-export async function chooseMode(page: Page, mode: keyof typeof MODE_LABEL) {
+/** Home, from the tabs the title pulls down (on a phone there is no home button). */
+export async function goHome(page: Page) {
   await page.getByTestId('mobile-header-title-button').tap()
-  await page.getByRole('menuitem', { name: MODE_LABEL[mode], exact: true }).tap()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', mode)
+  await page.getByTestId('ab-tab-home-open').tap()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
 }
 
 export async function openMenu(page: Page) {
@@ -142,7 +152,7 @@ export async function browse(page: Page, address: string) {
   await input.tap()
   await input.fill(address)
   await input.press('Enter')
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
   await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
   await expect(input).toHaveValue(address.replace(/^https:\/\//, '').replace(/\/$/, ''))
 }

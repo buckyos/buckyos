@@ -37,6 +37,7 @@ import type {
   SavedItem,
   ShareTarget,
   SourceResolution,
+  SourceItemsPage,
   SourceView,
   StatsViewKey,
   StreamChange,
@@ -1363,6 +1364,26 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     async listSources(): Promise<{ sources: SourceView[] }> {
       await delay()
       return { sources: db.sources.map(source => ({ ...source })) }
+    },
+    async listSourceItems(source: { kind: 'spider' | 'homestation'; id: string }, cursor?: string | null): Promise<SourceItemsPage> {
+      return guarded('source-items', () => {
+        // Spider objects carry their source id; HomeStation's own sources are named in why an item is in the feed.
+        const spider = source.kind === 'spider' ? db.inbox.filter(item => item.source.id === source.id) : []
+        const ids = source.kind === 'spider'
+          ? spider.map(item => item.objId)
+          : db.reading.filter(entry => entry.reason.refs.some(ref => ref.kind === 'source' && ref.id === source.id)).map(entry => entry.objId)
+        const rows = ids
+          .filter(objId => !db.replaced.has(objId))
+          .map(objId => ({
+            objId,
+            at: db.objects.get(objId)!.object.iat * 1000,
+            lists: [...(db.reading.some(entry => entry.objId === objId) ? [{ id: 'feed' }] : []), ...threadMock.threadsOf(objId)],
+          }))
+          .sort((left, right) => right.at - left.at)
+        const { slice, nextCursor } = pageAfter(rows, cursor, row => row.objId, PAGE_SIZE)
+        const title = source.kind === 'spider' ? spider[0]?.source.title ?? null : db.sources.find(entry => entry.id === source.id)?.name ?? null
+        return { title, total: rows.length, items: slice, nextCursor }
+      })
     },
 
     listThreads: () => guarded('threads', () => threadMock.listThreads()),

@@ -203,7 +203,7 @@ test('a client that draws the header of this version gets all of it, and the pag
   await page.setViewportSize({ width: 390, height: 844 })
   await inClient(page, { init: { shellCapabilities: ['app.open', 'content.open', 'beforeClose', 'back', 'header.v2'], insets: { top: 100, bottom: 34 } } })
   await page.goto('/app/settings')
-  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ title: 'Settings', back: false, subtitle: null, second_row: null, menu: [] }))
+  await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({ title: 'Settings', back: false, subtitle: null, title_panel: null, second_row: null, menu: [] }))
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--buckyos-inset-top').trim())).toBe('100px')
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--buckyos-inset-bottom').trim())).toBe('34px')
   // No title row of the page's own.

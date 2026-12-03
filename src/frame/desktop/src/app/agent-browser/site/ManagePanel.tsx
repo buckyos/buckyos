@@ -44,7 +44,7 @@ export function ManagePanel({ tab }: { tab: ManageTab }) {
   const controller = useSiteController()
   const { t } = useI18n()
   const mobile = useFormFactor() === 'mobile'
-  const shown = useAgentBrowser((snapshot) => snapshot.mode === 'home')
+  const shown = useAgentBrowser((snapshot) => snapshot.view === 'home')
   const close = useCallback(() => controller.closeManage(), [controller])
   useMobileBackHandler(close)
   const labels: Record<ManageTab, string> = {

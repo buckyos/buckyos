@@ -34,7 +34,7 @@ const FIXED_SERVICE_WEIGHT: u32 = 100;
 const DEFAULT_REQUIRED_CPU_MHZ: u32 = 50;
 const DEFAULT_REQUIRED_MEMORY: u64 = 32 * 1024 * 1024;
 /// `<host>.<zone>` origins nfs-server serves by itself; each is a reserved host name.
-pub(crate) const NFS_SERVER_HOSTS: [&str; 3] = ["share", "s3", "reflow"];
+pub(crate) const NFS_SERVER_HOSTS: [&str; 2] = ["share", "s3"];
 
 /// Account records with an unknown `type` join no group: they are skipped
 /// with a warning instead of falling back to an ordinary user.
@@ -1255,7 +1255,6 @@ pub(crate) async fn update_node_gateway_info(
                 // `share.<zone>/s/{token}`: share links served by nfs-server (its own
                 // origin, apart from the Desktop), see notepads/done/share-content-mgr-tech-design-todo.md.
                 // `s3.<zone>`: the S3 compatible endpoint of application object buckets.
-                // `reflow.<zone>/<key>`: the signed-in user's reflow pages (Agent Browser Protocol §5.4).
                 if let Some(selector) = selector.as_ref() {
                     for host in NFS_SERVER_HOSTS {
                         node_gateway_info.app_info.insert(
@@ -2510,7 +2509,6 @@ fn validate_beta22_app_state(input: &HashMap<String, String>) -> Result<()> {
         "messagehub".to_string(),
         "share".to_string(),
         "s3".to_string(),
-        "reflow".to_string(),
         // every AI Workspace's own origin folds onto this entry (`aiws-<id>.<zone>`)
         "aiws".to_string(),
     ]);

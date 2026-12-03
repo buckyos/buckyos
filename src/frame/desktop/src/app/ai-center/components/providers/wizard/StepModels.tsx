@@ -28,6 +28,9 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
   const allIds = models.map((model) => model.id)
   const selected = new Set(draft.selected_inventory_models ?? allIds)
   const selectedCount = allIds.filter((id) => selected.has(id)).length
+  const discovers = profile?.discovery_behavior_id !== 'catalog-only'
+  const provider = profile?.display_name ?? ''
+  const warnNoneSelected = selectedCount === 0 && !discovers
 
   const applySelection = (next: Set<string>) => {
     onUpdate({ selected_inventory_models: allIds.filter((id) => next.has(id)) })
@@ -42,6 +45,15 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
 
   return (
     <div className="max-w-lg">
+      {discovers && (
+        <p className="mb-3 text-sm" style={{ color: 'var(--cp-text)' }}>
+          {t(
+            'aiCenter.wizard.discoveredModelsNote',
+            'Models {{provider}} lists for this account are found in the next step and published automatically. They are not shown here.',
+            { provider },
+          )}
+        </p>
+      )}
       <div
         className="rounded-xl p-4"
         style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}
@@ -49,13 +61,21 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
-              {t('aiCenter.wizard.selectModels', 'Models to publish')}
+              {discovers
+                ? t('aiCenter.wizard.extraModels', 'Extra models')
+                : t('aiCenter.wizard.selectModels', 'Models to publish')}
             </div>
             <p className="mt-1 text-xs" style={{ color: 'var(--cp-muted)' }}>
-              {t(
-                'aiCenter.wizard.selectModelsHint',
-                'The provider cannot reliably report account entitlement for these models. Only selected models become routable.',
-              )}
+              {discovers
+                ? t(
+                  'aiCenter.wizard.extraModelsHint',
+                  '{{provider}} can’t tell whether this account may use these models. Choose the ones to publish.',
+                  { provider },
+                )
+                : t(
+                  'aiCenter.wizard.selectModelsHint',
+                  'The provider cannot reliably report account entitlement for these models. Only selected models become routable.',
+                )}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -108,16 +128,24 @@ export function StepModels({ draft, profile, onUpdate }: StepModelsProps) {
 
         <div
           className="mt-3 flex items-center gap-2 text-xs"
-          style={{ color: selectedCount === 0 ? 'var(--cp-warning)' : 'var(--cp-muted)' }}
+          style={{ color: warnNoneSelected ? 'var(--cp-warning)' : 'var(--cp-muted)' }}
         >
-          {selectedCount === 0 && <CircleAlert size={14} className="shrink-0" />}
-          {selectedCount === 0
-            ? t('aiCenter.wizard.noModelSelected', 'No model selected: this provider will not be routable.')
-            : t(
-              'aiCenter.wizard.modelsSelected',
-              '{{count}} of {{total}} models will join the inventory.',
-              { count: selectedCount, total: allIds.length },
-            )}
+          {warnNoneSelected && <CircleAlert size={14} className="shrink-0" />}
+          {discovers
+            ? selectedCount === 0
+              ? t('aiCenter.wizard.noExtraModelSelected', 'None of these will be published. Models found automatically are not affected.')
+              : t(
+                'aiCenter.wizard.extraModelsSelected',
+                '{{count}} of {{total}} extra models will be published.',
+                { count: selectedCount, total: allIds.length },
+              )
+            : selectedCount === 0
+              ? t('aiCenter.wizard.noModelSelected', 'No model selected: this provider will not be routable.')
+              : t(
+                'aiCenter.wizard.modelsSelected',
+                '{{count}} of {{total}} models will join the inventory.',
+                { count: selectedCount, total: allIds.length },
+              )}
         </div>
       </div>
     </div>

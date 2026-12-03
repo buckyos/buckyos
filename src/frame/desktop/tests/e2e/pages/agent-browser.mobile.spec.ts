@@ -39,16 +39,10 @@ const received = (page: Page, type: string) =>
 const inputs = async (page: Page, kind: string) => (await received(page, 'input')).filter((entry) => entry.message.kind === kind)
 const mockPage = (page: Page) => page.evaluate((agent) => (window as unknown as MockWindow).__agentBrowserMock.page(agent), AGENT)
 
-/* On a phone the shell's one title row carries the App's top (proposals/mobile-app-frame/TODO.md T4.2): the Agent,
- * the mode in the title's menu, the address as the second row, the page's controls in the "more" menu. */
+/* On a phone the shell's one title row carries the App's top (agent-browser-product-upgrade TODO §3.2): the Agent as
+ * the title, the tabs pulled down from it, the address as the second row with the "+" at its end, forward, reload and
+ * the settings in the "more" menu. */
 const addressInput = (page: Page) => page.getByTestId('mobile-header-address').locator('input')
-const MODE_LABEL = { home: 'Home', page: 'Page', chat: 'Chat' } as const
-
-async function chooseMode(page: Page, mode: keyof typeof MODE_LABEL) {
-  await page.getByTestId('mobile-header-title-button').tap()
-  await page.getByRole('menuitem', { name: MODE_LABEL[mode], exact: true }).tap()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', mode)
-}
 
 async function openMenu(page: Page) {
   await page.getByTestId('mobile-header-more').tap()
@@ -75,9 +69,10 @@ async function openBrowser(page: Page) {
   await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
   await openFromAllApps(page, 'agent-browser')
   await page.getByTestId(`ab-agent-${AGENT}`).tap()
-  await chooseMode(page, 'page')
-  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
+  // The browser has no page yet: the App opens at home, and an address entered there opens in the browser.
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
   await enterAddress(page, 'example.com')
+  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
   await expect(addressInput(page)).toHaveValue('example.com')
 }
@@ -160,22 +155,33 @@ test('on a phone the page is laid out for the phone, touches reach it, and the o
   await expect(page.getByTestId('ab-screen-readonly')).toBeVisible()
   await expect(page.getByTestId('ab-keyboard')).toHaveCount(0)
   await page.touchscreen.tap(field.screen.x, field.screen.y)
-  await expect(page.getByTestId('ab-toast')).toContainText('Take over')
+  await expect(page.getByTestId('ab-toast')).toHaveText('CodeAssistant is operating. Press the avatar to pause or stop it.')
   await page.waitForTimeout(200)
   expect((await received(page, 'input')).length).toBe(sent)
-  await page.getByTestId('ab-take-over').tap()
-  await expect(page.getByTestId('ab-status')).toHaveAttribute('data-user-hold', 'true')
-  await expect(page.getByTestId('ab-hand-back')).toBeInViewport()
+  // The avatar floats at the stage's bottom right; its menu comes up from the bottom.
+  const fab = page.getByTestId('ab-agent-fab')
+  await expect(fab).toHaveAttribute('data-state', 'agent')
+  await expect(fab).toBeInViewport()
+  const stage = await page.getByTestId('ab-stage').boundingBox()
+  const at = await fab.boundingBox()
+  expect(Math.round((at?.x ?? 0) + (at?.width ?? 0))).toBeGreaterThan(Math.round((stage?.x ?? 0) + (stage?.width ?? 0)) - 40)
+  await fab.tap()
+  const menu = page.getByTestId('ab-agent-menu')
+  await expect(menu.getByRole('menuitem')).toHaveText([/Pause and take over/, /Stop and take over/, /Open the conversation/])
+  await menu.getByTestId('ab-agent-pause').tap()
+  await expect(fab).toHaveAttribute('data-state', 'held')
+  await expect(page.getByTestId('ab-screen-readonly')).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
-test('on a phone the shell\'s title row is the App\'s only top: the Agent, the mode, the address, the page\'s Back and controls', async ({ page }) => {
+test('on a phone the shell\'s title row is the App\'s only top: the Agent, the tabs, the address with the “+”, the page\'s Back and controls', async ({ page }) => {
   await openBrowser(page)
-  // One title row: inside the window there is no second one (the App's own top and address rows are gone).
+  // One title row: inside the window there is no second one (the App's own top, address rows and status bar are gone).
   const content = page.locator('[data-window-content]')
   await expect(content.getByTestId('agent-browser')).toBeVisible()
   await expect(content.getByTestId('ab-top')).toHaveCount(0)
   await expect(content.getByTestId('ab-address')).toHaveCount(0)
+  await expect(content.getByTestId('ab-status-bar')).toHaveCount(0)
   await expect(content.getByRole('banner')).toHaveCount(0)
   const header = page.getByTestId('mobile-app-header')
   await expect(header).toHaveCount(1)
@@ -191,15 +197,31 @@ test('on a phone the shell\'s title row is the App\'s only top: the Agent, the m
   await expect(page.getByTestId('mobile-header-second-row')).toHaveAttribute('data-kind', 'address')
   await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
 
-  // The mode is the title's menu, with the one on marked.
-  await page.getByTestId('mobile-header-title-button').tap()
-  await expect(page.getByRole('menuitem')).toHaveText(['Home', 'Page', 'Chat'])
-  await expect(page.getByRole('menuitem', { name: 'Page', exact: true })).toHaveClass(/Mui-selected/)
-  await page.getByRole('menuitem', { name: 'Chat', exact: true }).tap()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'chat')
-  await expect(page.getByTestId('mobile-header-second-row')).toHaveCount(0)
-  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Chat')
-  await chooseMode(page, 'page')
+  // The title pulls the tabs down from the top: home first (always there), the tabs, a new tab last.
+  const title = page.getByTestId('mobile-header-title-button')
+  await expect(title).toHaveAttribute('data-panel', 'closed')
+  await title.tap()
+  const tabs = page.getByTestId('ab-tabs')
+  await expect(tabs).toBeVisible()
+  await expect(title).toHaveAttribute('data-panel', 'open')
+  await expect(page.getByTestId('ab-tabs-layer')).toHaveAttribute('data-from', 'top')
+  const rows = tabs.getByRole('listitem')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.first()).toHaveText('Home')
+  await expect(rows.first().getByRole('button', { name: 'Close tab' })).toHaveCount(0)
+  await expect(tabs.getByTestId('ab-tab')).toHaveAttribute('data-active', 'true')
+  await expect(rows.last()).toHaveText('New tab')
+  const panel = await tabs.boundingBox()
+  expect(Math.round(panel?.y ?? -1)).toBeLessThanOrEqual(Math.round(app?.y ?? 0) + 1)
+  // Home from the tabs: the address is empty and the row's Back goes back to the page.
+  await page.getByTestId('ab-tab-home-open').tap()
+  await expect(tabs).toHaveCount(0)
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
+  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Home')
+  await expect(addressInput(page)).toHaveValue('')
+  await page.getByTestId('mobile-header-back').tap()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
+  await expect(addressInput(page)).toHaveValue('example.com')
 
   // An address sent from the title row opens in the page; the page's Back is the row's Back.
   await enterAddress(page, 'example.org')
@@ -210,12 +232,20 @@ test('on a phone the shell\'s title row is the App\'s only top: the Agent, the m
   await expect(addressInput(page)).toHaveValue('example.com')
   await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
 
-  // The page's other controls are the App's part of the "more" menu, before the shell's own items.
+  // Forward, reload and the settings are the App's part of the "more" menu, before the shell's own items.
   const menu = await openMenu(page)
-  await expect(menu.locator('[data-menu-source="app"]')).toHaveText(['Forward', 'Reload', 'Tabs: 1', 'Reflow', 'Browser settings'])
+  await expect(menu.locator('[data-menu-source="app"]')).toHaveText(['Forward', 'Reload', 'Browser settings'])
   await menu.getByRole('menuitem', { name: 'Forward' }).tap()
   await expect(addressInput(page)).toHaveValue('example.org')
   expect((await received(page, 'nav')).map((entry) => entry.message.action)).toEqual(['url', 'back', 'forward'])
+
+  // The "+" at the end of the address row: what can be done for this website.
+  await page.getByRole('button', { name: 'Give CodeAssistant a task' }).tap()
+  await expect(page.getByTestId('ab-plus-sheet')).toBeVisible()
+  await expect(page.getByTestId('ab-plus-page')).toContainText('example.org')
+  await expect(page.getByTestId('ab-plus-choices').getByRole('button')).toHaveCount(2)
+  await page.getByLabel('Status bar').getByRole('button', { name: 'Back' }).tap()
+  await expect(page.getByTestId('ab-plus-sheet')).toHaveCount(0)
 })
 
 test('on a phone panels come up from the bottom and the Back key closes them', async ({ page }) => {
@@ -243,12 +273,14 @@ test('on a phone panels come up from the bottom and the Back key closes them', a
   await page.getByTestId('ab-dialog-accept').tap()
   await expect.poll(async () => (await mockPage(page))?.dialog).toBe('alert:ok')
 
-  await chooseMenu(page, 'Tabs: 1')
+  await page.getByTestId('mobile-header-title-button').tap()
   await page.getByTestId('ab-tab-new').tap()
-  const menu = await openMenu(page)
-  await expect(menu.getByRole('menuitem', { name: 'Tabs: 2' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(menu).toHaveCount(0)
+  await expect(page.getByTestId('ab-tabs')).toHaveCount(0)
+  await expect(addressInput(page)).toHaveValue('')
+  await page.getByTestId('mobile-header-title-button').tap()
+  await expect(page.getByTestId('ab-tabs').getByTestId('ab-tab')).toHaveCount(2)
+  await page.getByTestId('mobile-header-title-button').tap()
+  await expect(page.getByTestId('ab-tabs')).toHaveCount(0)
 })
 
 test('desktop site on a phone: scaled to the width, a tap clicks, a drag scrolls, two fingers zoom the view', async ({ page }) => {

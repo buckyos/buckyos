@@ -2,8 +2,11 @@ import type { TaskText, TaskTone } from '../tasks/taskView'
 
 export type WorkState = 'queued' | 'running' | 'needs_input' | 'paused' | 'succeeded' | 'failed' | 'stopped'
 export type WorkShape = 'simple' | 'plan' | 'explore'
-/** Why a session is paused: the owner paused it, its parent was paused, the host restarted while it worked, or its Goal is dormant. */
-export type PauseSource = 'user' | 'parent' | 'interrupted' | 'goal'
+/**
+ * Why a session is paused: the owner paused it, its parent was paused, the host restarted while it worked, its Goal is
+ * dormant, or it waits for the tasks before it (a conversation that does one task at a time).
+ */
+export type PauseSource = 'user' | 'parent' | 'interrupted' | 'goal' | 'queue'
 export type TodoStatus = 'pending' | 'running' | 'blocked' | 'completed' | 'failed' | 'timeout' | 'stopped' | 'cancelled'
 
 export interface WorkModelUsage { model: string; input_tokens: number; output_tokens: number }
@@ -29,6 +32,8 @@ export interface WorkCard {
   finished_at_ms: number | null
   state: WorkState
   line: string
+  /** Turns the host opened for it: 0 for one that never started (queued, or taken off the queue). */
+  turns?: number
   usage: WorkUsage
   model: string | null
   subtree_usage: WorkUsage | null
@@ -46,7 +51,7 @@ export interface WorkCards { agent_did: string; session_id: string; task_id: str
 
 const STATES: readonly WorkState[] = ['queued', 'running', 'needs_input', 'paused', 'succeeded', 'failed', 'stopped']
 const SHAPES: readonly WorkShape[] = ['simple', 'plan', 'explore']
-const PAUSE_SOURCES: readonly PauseSource[] = ['user', 'parent', 'interrupted', 'goal']
+const PAUSE_SOURCES: readonly PauseSource[] = ['user', 'parent', 'interrupted', 'goal', 'queue']
 /** Levels of sessions a work tree lists under the session it is read for. */
 export const WORK_TREE_DEPTH = 4
 const ENDED_TODOS: readonly string[] = ['completed', 'failed', 'timeout', 'stopped', 'cancelled']
@@ -78,6 +83,7 @@ function parseCard(value: unknown, nested: boolean, tree?: number): WorkCard | n
     finished_at_ms: typeof card.finished_at_ms === 'number' ? card.finished_at_ms : null,
     state: card.state as WorkState,
     line: text(card.line),
+    turns: count(card.turns),
     usage: parseUsage(card.usage) ?? { input_tokens: 0, output_tokens: 0, rounds: 0, models: [] },
     model: typeof card.model === 'string' ? card.model : null,
     subtree_usage: parseUsage(card.subtree_usage),
@@ -131,8 +137,8 @@ export function interruptedRoots(cards: readonly WorkCard[]): WorkCard[] {
 export function workControls(card: Pick<WorkCard, 'state' | 'paused'>): { pause: boolean; resume: boolean; stop: boolean } {
   if (isWorkFinished(card.state)) return { pause: false, resume: false, stop: false }
   const paused = card.state === 'paused'
-  // A session paused with its Goal resumes when the Goal is woken.
-  return { pause: !paused, resume: paused && card.paused !== 'goal', stop: true }
+  // A session paused with its Goal resumes when the Goal is woken; a queued one when the tasks before it are done.
+  return { pause: !paused, resume: paused && card.paused !== 'goal' && card.paused !== 'queue', stop: true }
 }
 
 /** A `session.work_cards` answer, or null when it is not one (cards that do not parse are dropped). */
@@ -203,6 +209,7 @@ const PAUSED_LINES: Record<PauseSource, string> = {
   parent: 'messagehub.work.line.pausedParent',
   interrupted: 'messagehub.work.line.interrupted',
   goal: 'messagehub.work.line.pausedGoal',
+  queue: 'messagehub.work.line.pausedQueue',
 }
 
 const DEFAULT_LINES: Partial<Record<WorkState, string>> = {

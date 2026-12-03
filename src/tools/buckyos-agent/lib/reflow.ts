@@ -1,15 +1,8 @@
-// The reflow library: in a user's bucket `user/control-panel/<user>/reflow`,
-// per site, the fallback pages made for single pages of it
-// (`<site>/fallback/<page>.html` and its `.json`). Rules:
-// doc/opendan/protocol/Agent Browser Protocol.md §5.1. The Agent Service
-// follows the same ones; both sides are checked against
-// doc/opendan/protocol/fixtures/reflow_vectors.json. The Spider library is in a
-// bucket of HomeStation's: lib/site/.
-
-export const REFLOW_APP = "control-panel";
-export const REFLOW_BUCKET = "reflow";
-export const FALLBACK_SCHEMA = "buckyos.reflow.fallback/1";
-const FALLBACK_DIR = "fallback";
+// The address rules the Spider library (lib/site/) and the Desktop's Agent
+// Browser share: the normalized URL, `<site>`, `<page>` (an article's id) and
+// the match rules of a source. Rules: doc/opendan/protocol/Agent Browser
+// Protocol.md §5.1; both sides are checked against
+// doc/opendan/protocol/fixtures/reflow_vectors.json.
 
 export class ReflowError extends Error {
   constructor(message: string) {
@@ -18,7 +11,7 @@ export class ReflowError extends Error {
   }
 }
 
-// ── §5.1: site, normalized URL, page ───────────────────────────────────────
+// ── site, normalized URL, page ─────────────────────────────────────────────
 
 export interface ReflowAddress {
   /** The normalized URL. */
@@ -41,10 +34,6 @@ export function siteOfHost(host: string): string {
   return site.includes("-") ? site : `${site}-host`;
 }
 
-export function isSite(value: string): boolean {
-  return /^[a-z0-9_-]+$/.test(value) && value.includes("-");
-}
-
 /** WHATWG serialization without fragment and credentials; http(s) only. */
 export function normalizeUrl(
   input: string,
@@ -56,7 +45,7 @@ export function normalizeUrl(
     throw new ReflowError(`not a URL: ${input}`);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ReflowError(`only http(s) pages are reflowed: ${input}`);
+    throw new ReflowError(`not an http(s) page: ${input}`);
   }
   url.hash = "";
   url.username = "";
@@ -118,11 +107,7 @@ export function rulesMatch(
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-/** The type a file is served with on `reflow.<zone>`. */
+/** The web type of a file by its extension: what it is stored in a bucket and served with. */
 export function contentTypeOf(name: string): string {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   switch (ext) {
@@ -168,186 +153,7 @@ export function contentTypeOf(name: string): string {
   }
 }
 
-// ── The library in the bucket ──────────────────────────────────────────────
-
-/** The part of the websdk `BucketClient` the library uses. */
-export interface LibraryStore {
-  listObjects(
-    bucketId: string,
-    req: { prefix?: string; delimiter?: string; start_after?: string },
-  ): Promise<{
-    items: { key: string }[];
-    common_prefixes: string[];
-    next_start_after?: string;
-  }>;
-  fetchObject(bucketId: string, key: string): Promise<Response>;
-  putBytes(
-    bucketId: string,
-    key: string,
-    body: Uint8Array | string,
-    options?: { contentType?: string },
-  ): Promise<unknown>;
-  delete(bucketId: string, key: string): Promise<unknown>;
-}
-
-export function libraryBucketId(ownerUserId: string): string {
-  return `user/${REFLOW_APP}/${ownerUserId}/${REFLOW_BUCKET}`;
-}
-
 export function errorCode(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : undefined;
-}
-
-async function readJson(
-  store: LibraryStore,
-  bucketId: string,
-  key: string,
-): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await store.fetchObject(bucketId, key);
-  } catch (err) {
-    if (errorCode(err) === "no_such_key") return undefined;
-    throw err;
-  }
-  try {
-    return JSON.parse(await response.text());
-  } catch {
-    return undefined;
-  }
-}
-
-async function listKeys(
-  store: LibraryStore,
-  bucketId: string,
-  prefix: string,
-): Promise<string[]> {
-  const keys: string[] = [];
-  let startAfter: string | undefined;
-  do {
-    const page = await store.listObjects(bucketId, {
-      prefix,
-      ...(startAfter ? { start_after: startAfter } : {}),
-    });
-    keys.push(...page.items.map((item) => item.key));
-    startAfter = page.next_start_after;
-  } while (startAfter);
-  return keys;
-}
-
-export interface Made {
-  made_at: number;
-  made_by: string;
-  source_url: string;
-}
-
-/** What the library has for one URL: what `browser.reflow_state` answers. */
-export interface LibraryState {
-  url: string;
-  site: string;
-  page: string;
-  fallback: Made | null;
-  /** The page to show, relative to `https://reflow.<zone>/`. */
-  view: string | null;
-}
-
-function madeOf(value: unknown): Made | null {
-  if (
-    !isRecord(value) || typeof value.made_at !== "number" ||
-    typeof value.made_by !== "string" || typeof value.source_url !== "string"
-  ) {
-    return null;
-  }
-  return { made_at: value.made_at, made_by: value.made_by, source_url: value.source_url };
-}
-
-/** The key of the fallback page of an address; also its address on `https://reflow.<zone>/`. */
-export function fallbackKey(address: ReflowAddress): string {
-  return `${address.site}/${FALLBACK_DIR}/${address.page}.html`;
-}
-
-export async function libraryState(
-  store: LibraryStore,
-  bucketId: string,
-  address: ReflowAddress,
-): Promise<LibraryState> {
-  const { site, page } = address;
-  const fallback = madeOf(await readJson(store, bucketId, `${site}/${FALLBACK_DIR}/${page}.json`));
-  return { url: address.url, site, page, fallback, view: fallback ? fallbackKey(address) : null };
-}
-
-export interface SiteEntry {
-  site: string;
-  /** How many fallback pages the library keeps for it. */
-  pages: number;
-}
-
-/** The sites that have fallback pages. */
-export async function listSites(
-  store: LibraryStore,
-  bucketId: string,
-): Promise<SiteEntry[]> {
-  const sites: string[] = [];
-  let startAfter: string | undefined;
-  do {
-    const page = await store.listObjects(bucketId, {
-      delimiter: "/",
-      ...(startAfter ? { start_after: startAfter } : {}),
-    });
-    sites.push(...page.common_prefixes.map((prefix) => prefix.slice(0, -1)).filter(isSite));
-    startAfter = page.next_start_after;
-  } while (startAfter);
-  const entries: SiteEntry[] = [];
-  for (const site of sites) {
-    const pages = (await listKeys(store, bucketId, `${site}/${FALLBACK_DIR}/`))
-      .filter((key) => key.endsWith(".html")).length;
-    if (pages) entries.push({ site, pages });
-  }
-  return entries;
-}
-
-/** Removes everything the library keeps for `site`. */
-export async function removeSite(
-  store: LibraryStore,
-  bucketId: string,
-  site: string,
-): Promise<number> {
-  if (!isSite(site)) throw new ReflowError(`not a site name: ${site}`);
-  const keys = await listKeys(store, bucketId, `${site}/`);
-  for (const key of keys) await store.delete(bucketId, key);
-  return keys.length;
-}
-
-export interface FallbackReport {
-  key: string;
-  state: LibraryState;
-}
-
-/** Keeps the `.html` file as the fallback page of one address. */
-export async function putFallback(
-  store: LibraryStore,
-  bucketId: string,
-  address: ReflowAddress,
-  file: string,
-  madeBy: string,
-  now: number = Date.now(),
-): Promise<FallbackReport> {
-  const name = file.toLowerCase();
-  if (!name.endsWith(".html") && !name.endsWith(".htm")) {
-    throw new ReflowError(
-      `${file}: a fallback page is a .html file. A website the user keeps reading is a source of the reading site instead: site --help`,
-    );
-  }
-  const key = fallbackKey(address);
-  await store.putBytes(bucketId, key, await Deno.readFile(file), {
-    contentType: contentTypeOf(key),
-  });
-  await store.putBytes(
-    bucketId,
-    `${address.site}/${FALLBACK_DIR}/${address.page}.json`,
-    JSON.stringify({ schema: FALLBACK_SCHEMA, source_url: address.url, made_at: now, made_by: madeBy }),
-    { contentType: "application/json" },
-  );
-  return { key, state: await libraryState(store, bucketId, address) };
 }

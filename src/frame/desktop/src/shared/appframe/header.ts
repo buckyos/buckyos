@@ -48,6 +48,9 @@ export interface HeaderModel {
   zone: { name: string; color?: string } | null
   /** Non-empty: the whole title is a button that opens this menu. */
   titleMenu: HeaderMenuItem[]
+  /** The title is a button that only tells the App (`{ kind: 'title' }`), which pulls down its own panel; `open`: the
+   * panel is down. It wins over `titleMenu`, which is then empty. */
+  titlePanel: { open: boolean } | null
   search: { placeholder: string; value: string } | null
   /** The App's items, a separator, then the host's. Empty: no "more" button. */
   menu: HeaderMenuEntry[]
@@ -83,7 +86,8 @@ export function headerModel(header: HeaderState, context: HeaderContext): Header
     title: header.title?.trim() || context.fallbackTitle,
     subtitle: header.subtitle?.trim() || null,
     zone: context.zone ?? null,
-    titleMenu: header.title_menu ?? [],
+    titleMenu: header.title_panel ? [] : header.title_menu ?? [],
+    titlePanel: header.title_panel ? { open: header.title_panel.open === true } : null,
     search: header.search ? { placeholder: header.search.placeholder ?? '', value: header.search.value ?? '' } : null,
     menu: menuEntries(header.menu ?? [], context.systemMenu ?? []),
     minimize: context.minimize !== false,

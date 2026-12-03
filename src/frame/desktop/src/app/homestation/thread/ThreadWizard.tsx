@@ -7,6 +7,8 @@ import { useHsNav, type HsPage } from '../navContext'
 import { useHomeStationStore } from '../store/context'
 import { ColumnBody, ErrorState, ListSkeleton, PageHeader } from '../ui/primitives'
 import { useToast } from '../ui/toastContext'
+import { followDraft, followInput, type FollowDraft } from './follow'
+import { FollowFields } from './FollowSection'
 import { useRecommendedTopics, whenOf } from './model'
 import { topicTitle } from './recommended'
 
@@ -65,9 +67,29 @@ function Preview({ result, testing }: { result: RuleTestResult | null; testing: 
   )
 }
 
+/** “Follow up” of a new Thread: off, or how the Agent's pictorial of it comes out (`threads.set_follow` once it exists). */
+function WizardFollow({ on, onToggle, draft, onChange, invalid, keywordOnly }: { on: boolean; onToggle: (on: boolean) => void; draft: FollowDraft; onChange: (draft: FollowDraft) => void; invalid: boolean; keywordOnly: boolean }) {
+  const { t } = useI18n()
+  return (
+    <section className="mt-6" data-testid="hs-wizard-follow" data-state={keywordOnly ? 'no-agent' : on ? 'on' : 'off'}>
+      <label className="flex items-start gap-2 text-[15px] leading-[22px]">
+        <input type="checkbox" className="mt-[5px] h-4 w-4 flex-shrink-0" checked={on && !keywordOnly} disabled={keywordOnly} onChange={event => onToggle(event.target.checked)} data-testid="hs-wizard-follow-toggle" />
+        <span>
+          {t('homestation.follow.wizardToggle', 'Hand it to your Agent to follow up')}
+          <span className="block text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
+            {keywordOnly ? t('homestation.follow.needAgent', 'Following up needs an Agent. Add one in Users & Agents first.') : t('homestation.follow.hint', 'Your Agent turns what this Thread finds into a pictorial in AI Workspace.')}
+          </span>
+        </span>
+      </label>
+      {on && !keywordOnly ? <div className="mt-4 pl-6"><FollowFields draft={draft} current={null} invalid={invalid} onChange={onChange} /></div> : null}
+    </section>
+  )
+}
+
 /**
  * The AI Thread wizard (SR6, §3.7): one sentence → recommended keywords and sources (each can be turned off)
  * with a live preview from `rules.test` → `threads.create`. A Thread's new sentence goes through it again (`threadId`).
+ * A new Thread can be handed to the Agent here too; `follow` opens that part (BK4).
  */
 export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-wizard' }> }) {
   const { t, locale } = useI18n()
@@ -92,6 +114,9 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
   const [existing, setExisting] = useState<ListRule | null>(null)
   const [loadingThread, setLoadingThread] = useState(!!editing)
   const lastDraft = useRef<{ query: string } | { topic: string } | null>(null)
+  const [follow, setFollow] = useState(!!page.follow)
+  const [followChoice, setFollowChoice] = useState(() => followDraft(null))
+  const [followInvalid, setFollowInvalid] = useState(false)
 
   const loadDraft = useCallback((input: { query: string } | { topic: string }) => {
     lastDraft.current = input
@@ -179,6 +204,10 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
 
   const confirm = async () => {
     if (!canConfirm) return
+    if (!editing && follow && criterion && !followInput(followChoice, null)) {
+      setFollowInvalid(true)
+      return
+    }
     setBusy(true)
     try {
       if (editing) {
@@ -188,7 +217,10 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
         nav.back()
       } else {
         const created = await store.createThread({ query, ...(name.trim() ? { name: name.trim() } : {}), rule: { when, ...(ruleScan ? { scan: ruleScan } : {}) } })
-        toast({ text: t('homestation.threads.created', 'Thread created with {{n}} items.', { n: created.backfilled }), tone: 'success' })
+        const handOver = follow && criterion ? followInput(followChoice, null) : null
+        const followed = handOver ? await store.setThreadFollow(created.thread.id, handOver).then(() => true, () => false) : false
+        if (handOver && !followed) toast({ text: t('homestation.follow.wizardFailed', 'Thread created, but it could not be handed to your Agent. Try “Follow up” on its page.'), tone: 'warning' })
+        else toast({ text: followed ? t('homestation.follow.wizardCreated', 'Thread created with {{n}} items and handed to your Agent.', { n: created.backfilled }) : t('homestation.threads.created', 'Thread created with {{n}} items.', { n: created.backfilled }), tone: 'success' })
         nav.navigate({ name: 'thread', id: created.thread.id }, { reset: true })
       }
     } catch {
@@ -223,6 +255,7 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
               data-testid="hs-wizard-sentence"
             />
             <p className="hs-section-note">{t('homestation.threads.sentenceNote', 'The wizard suggests keywords and sources from it. You can turn any of them off before the Thread is created.')}</p>
+            {follow && !editing ? <p className="hs-section-note" data-testid="hs-wizard-follow-lead">{t('homestation.follow.wizardLead', 'Your Agent will turn what it finds into a pictorial in AI Workspace. You choose how it comes out in the next step.')}</p> : null}
             {!editing && recommended.data?.length ? (
               <div className="mt-6">
                 <p className="text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('homestation.threads.orTopic', 'Or start from a recommended topic')}</p>
@@ -289,6 +322,8 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
             )}
 
             {!hasCondition ? <p className="hs-note is-warning mt-6" role="alert">{t('homestation.threads.needCondition', 'Keep at least one keyword or source.')}</p> : <Preview result={preview} testing={testing} />}
+
+            {editing ? null : <WizardFollow on={follow} onToggle={setFollow} draft={followChoice} onChange={next => { setFollowChoice(next); setFollowInvalid(false) }} invalid={followInvalid} keywordOnly={!criterion} />}
 
             <div className="hs-sticky-actions">
               {hasCondition && preview ? (

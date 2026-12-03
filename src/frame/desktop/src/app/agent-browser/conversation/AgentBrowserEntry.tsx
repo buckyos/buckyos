@@ -40,7 +40,7 @@ export function AgentBrowserEntry({ agentDid, agentName, sessionId, hintTaskId, 
   const value = browser.value
   const own = value?.status.default_session_id === sessionId
   if (!value || (!own && !operating(value.status))) return null
-  // What the Agent is doing is on the original page; otherwise the App opens at home.
+  // What the Agent is doing is on the page; otherwise the App opens as it would (the last page, or home).
   const open = () => { openAgentBrowser({ agent: value.agent.agentId, ...(operating(value.status) ? { mode: 'page' as const } : {}) }) }
   return (
     <div className="flex items-center gap-2 rounded-xl bg-[color:color-mix(in_srgb,var(--cp-accent)_10%,transparent)] px-3 py-2 text-[13px]" role="status" data-testid="agent-browser-entry" data-state={own ? 'session' : 'working'}>

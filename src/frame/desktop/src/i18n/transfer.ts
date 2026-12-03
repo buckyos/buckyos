@@ -1,7 +1,5 @@
-/** Content delivered through the Shell between windows (剪贴板规范 §5): the drag handle, "Paste desktop object…". */
+/** Content delivered through the Shell between windows (剪贴板规范 §5): "Send to another app…", "Paste desktop object…". */
 export const transferEn: Record<string, string> = {
-  'transfer.handle.label': 'Drag to another app: {{count}} selected in {{app}}',
-  'transfer.windowMenu': 'Window menu',
   'transfer.pasteDesktop': 'Paste desktop object…',
   'transfer.pasteDesktop.title': 'Paste desktop object',
   'transfer.pasteDesktop.from': 'From {{app}}: {{count}} selected',
@@ -11,13 +9,10 @@ export const transferEn: Record<string, string> = {
   'transfer.checking': 'Checking…',
   'transfer.notAccepted': '{{app}} can’t take this here',
   'transfer.choose.title': 'Choose where to put {{count}} selected in {{app}}',
-  'transfer.choose.hint': 'Tap a window, or choose one here',
   'transfer.choose.list': 'Choose the app to send it to',
   'transfer.send': 'Send to another app…',
   'transfer.choose.window': '{{window}} — {{app}}',
   'transfer.choose.none': 'No other open window takes content',
-  'transfer.preview.other': 'Drop on another window',
-  'transfer.preview.count': '{{count}} selected in {{app}}',
   'transfer.result.done': 'Done in {{app}}: {{count}} delivered',
   'transfer.result.accepted': '{{app}} took {{count}}. Finish there.',
   'transfer.result.partial': '{{app}}: {{done}} delivered, {{failed}} not delivered',
@@ -33,8 +28,6 @@ export const transferEn: Record<string, string> = {
 }
 
 export const transferZh: Record<string, string> = {
-  'transfer.handle.label': '拖到其他应用：{{app}} 中已选 {{count}} 项',
-  'transfer.windowMenu': '窗口菜单',
   'transfer.pasteDesktop': '粘贴桌面对象…',
   'transfer.pasteDesktop.title': '粘贴桌面对象',
   'transfer.pasteDesktop.from': '来自 {{app}}：已选 {{count}} 项',
@@ -44,13 +37,10 @@ export const transferZh: Record<string, string> = {
   'transfer.checking': '正在确认…',
   'transfer.notAccepted': '{{app}} 不能在这里接收',
   'transfer.choose.title': '选择把 {{app}} 中已选的 {{count}} 项放到哪里',
-  'transfer.choose.hint': '轻触一个窗口，或在这里选择',
   'transfer.choose.list': '选择要发送到的应用',
   'transfer.send': '发送到其他应用…',
   'transfer.choose.window': '{{window}} — {{app}}',
   'transfer.choose.none': '没有其他可接收内容的窗口',
-  'transfer.preview.other': '放到另一个窗口',
-  'transfer.preview.count': '{{app}} 中已选 {{count}} 项',
   'transfer.result.done': '已在 {{app}} 完成：交付 {{count}} 项',
   'transfer.result.accepted': '{{app}} 已接收 {{count}} 项，请在那里完成',
   'transfer.result.partial': '{{app}}：交付 {{done}} 项，{{failed}} 项未交付',

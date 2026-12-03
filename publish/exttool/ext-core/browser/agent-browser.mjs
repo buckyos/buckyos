@@ -31,6 +31,8 @@ const HELP = {
                                                  ask the user to take over
   agent-browser done [--note <text>]             report the job finished; control returns to the user
   agent-browser stuck --note <text>              report being stuck; control returns to the user
+  agent-browser signin <host> --account <who> | --out
+                                                 record whether the user is signed in to a site, and as whom
   agent-browser env                              environment for a project with its own Playwright version
   agent-browser version                          versions of the browser and of playwright-core
 
@@ -101,6 +103,16 @@ Reports the job in the browser as finished; control returns to the user.`,
   stuck: `agent-browser stuck --note <text>
 
 Reports that the job cannot go on, with what is in the way; control returns to the user.`,
+
+  signin: `agent-browser signin <host> --account <who>
+agent-browser signin <host> --out
+
+Records what you found on a site the user signed in to in the browser. The Agent Service notices a sign-in by
+itself and lists the site as pending until you check it (browser.sign_ins); you never sign in yourself.
+  --account <who>  the site shows the user signed in, as <who>: the name or address it shows
+  --out            the site shows nobody signed in: a pending site is forgotten, a signed-in one is signed out
+<host> is the site's host name (accounts.example.com), or an address on it. Takes no lease and works while the user
+has control.`,
 
   env: `agent-browser env
 
@@ -521,6 +533,21 @@ async function report(state, argv) {
   print(`reported ${state} (group ${lease.group_id})`);
 }
 
+async function signin(argv) {
+  const { values, positionals } = parse(argv, { account: { type: 'string' }, out: { type: 'boolean' } });
+  if (positionals.length !== 1) throw usage('signin takes one site: its host name');
+  if ((values.account !== undefined) === Boolean(values.out)) throw usage('signin takes either --account <who> or --out');
+  if (values.account !== undefined && !values.account.trim()) throw usage('--account names whom the site shows signed in');
+  const host = positionals[0];
+  const signedIn = values.account !== undefined;
+  const record = await rpc()('browser.sign_in_report', { host, signed_in: signedIn, account: signedIn ? values.account.trim() : undefined });
+  if (!record) {
+    print(`${host}: not signed in; no longer listed`);
+  } else {
+    print(`${record.host}: ${record.state.replace('_', ' ')}${record.account ? ` as ${record.account}` : ''}`);
+  }
+}
+
 function shellQuote(text) {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
@@ -657,6 +684,7 @@ const COMMANDS = {
   handover,
   done: (argv) => report('done', argv),
   stuck: (argv) => report('stuck', argv),
+  signin,
   env,
   version,
   'background-run': backgroundRun,

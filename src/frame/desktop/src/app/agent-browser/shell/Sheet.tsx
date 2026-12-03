@@ -4,16 +4,18 @@ import { useMobileBackHandler } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 
 /**
- * A panel over the App: slides up from the bottom on a phone, a centred card on a wide window. Escape, the phone's
- * Back and a press outside close it; `modal` panels (a page's dialog) only close through their own buttons.
+ * A panel over the App: slides up from the bottom on a phone (down from the top with `from="top"`), a centred card on a
+ * wide window. Escape, the phone's Back and a press outside close it; `modal` panels (a page's dialog) only close
+ * through their own buttons.
  */
-export function Sheet({ title, onClose, children, footer, testId, modal = false }: {
+export function Sheet({ title, onClose, children, footer, testId, modal = false, from }: {
   title: string
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
   testId: string
   modal?: boolean
+  from?: 'top'
 }) {
   const { t } = useI18n()
   const panelRef = useRef<HTMLElement>(null)
@@ -32,7 +34,7 @@ export function Sheet({ title, onClose, children, footer, testId, modal = false 
     return () => window.removeEventListener('keydown', onKey, true)
   }, [close])
   return (
-    <div className="ab-sheet-layer" data-testid={`${testId}-layer`} onClick={modal ? undefined : close}>
+    <div className="ab-sheet-layer" data-testid={`${testId}-layer`} data-from={from} onClick={modal ? undefined : close}>
       <section ref={panelRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="ab-sheet" data-testid={testId} onClick={(event) => event.stopPropagation()}>
         <header className="ab-sheet-head">
           <h2>{title}</h2>

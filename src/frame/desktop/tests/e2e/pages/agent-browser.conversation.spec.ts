@@ -2,10 +2,10 @@ import { expect, test, type Page } from '@playwright/test'
 import { openFromAllApps } from '../fixtures/desktop'
 
 /**
- * The conversation side of the Agent browser (APP7, APP8, DG2–DG4, D35) on the mock Agent Service and the MessageHub
+ * The conversation side of the Agent browser (APP7, APP8, DG3, DG4, D35) on the mock Agent Service and the MessageHub
  * mock: the browser conversation is one MessageHub session with the Agent, started in the App with the source mark
- * the first time it is needed and bound with `browser.bind_default`; handing the page over and asking for a reflowed
- * page wake the Agent with a message there. The Agent's side is played through `window.__agentBrowserMock` and
+ * the first time it is needed and bound with `browser.bind_default`; a task from the "+" and letting the Agent
+ * continue wake it with a message there. The Agent's side is played through `window.__agentBrowserMock` and
  * `window.__messageHubMock`.
  */
 
@@ -77,7 +77,7 @@ async function enterAgent(page: Page) {
   await openFromAllApps(page, 'agent-browser')
   await page.getByTestId(`ab-agent-${AGENT}`).click()
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-agent', AGENT)
-  await page.getByTestId('ab-mode-page').click()
+  await page.getByTestId('ab-home-button').click()
   await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
 }
 
@@ -109,6 +109,20 @@ async function elementAt(page: Page, element: MockElement) {
 
 const composer = (page: Page) => page.getByTestId('message-composer').getByRole('textbox', { name: 'Message CodeAssistant…' })
 
+/** The avatar's menu item, opened from the avatar (while the Agent operates or the owner holds the page). */
+async function agentMenu(page: Page, item: 'pause' | 'stop' | 'continue' | 'chat') {
+  await page.getByTestId('ab-agent').click()
+  await page.getByTestId('ab-agent-menu').getByTestId(`ab-agent-${item}`).click()
+}
+
+/** A task from the "+" for the page on the screen. */
+async function giveTask(page: Page, note: string) {
+  await page.getByTestId('ab-plus').click()
+  await page.getByTestId('ab-plus-task').click()
+  await page.getByTestId('ab-task-note').fill(note)
+  await page.getByTestId('ab-task-confirm').click()
+}
+
 test.describe('in a window', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
 
@@ -119,10 +133,10 @@ test.describe('in a window', () => {
     await agentSays(page, DOCS, 'The API docs are ready for review.')
     const before = (await sessionsOfAgent(page)).map((session) => session.id)
 
-    // Closed by default, and nothing is started or bound for browsing alone.
+    // Closed by default, and nothing is started or bound for browsing alone. The idle Agent's avatar opens it.
     await expect(page.getByTestId('ab-chat-sheet')).toHaveCount(0)
     expect(await bound(page)).toEqual([])
-    const toggle = page.getByTestId('ab-chat-toggle')
+    const toggle = page.getByTestId('ab-agent')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await toggle.click()
     const sheet = page.getByTestId('ab-chat-sheet')
@@ -136,9 +150,11 @@ test.describe('in a window', () => {
     await expect(sheet.getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
     await expect(sheet.getByTestId('conversation-history')).toContainText('Tell CodeAssistant what you want done.')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    // The page stays on the stage beside it, in the size it had.
+    // The page stays usable on the stage beside it: the stage narrows instead of being covered.
     await expect(page.getByTestId('ab-screen-canvas')).toBeVisible()
-    expect(await page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.log.filter((entry) => entry.message.type === 'viewport').length)).toBe(0)
+    const stage = await page.getByTestId('ab-stage').boundingBox()
+    const side = await sheet.boundingBox()
+    expect(Math.round((stage?.x ?? 0) + (stage?.width ?? 0))).toBeLessThanOrEqual(Math.round(side?.x ?? -1))
 
     await composer(page).fill('Find the changelog page')
     await composer(page).press('Enter')
@@ -149,16 +165,16 @@ test.describe('in a window', () => {
 
     await page.getByTestId('ab-chat-sheet-close').click()
     await expect(sheet).toHaveCount(0)
-    // A message that arrives while it is closed shows on the way in.
+    // A message that arrives while it is closed shows on the avatar.
     await agentSays(page, browser, 'The changelog is at /changes.')
-    await expect(page.getByTestId('ab-chat-unread')).toBeVisible()
+    await expect(page.getByTestId('ab-agent-unread')).toBeVisible()
 
-    // Conversation mode: the same conversation is the stage; nothing is started or bound again.
-    await page.getByTestId('ab-mode-chat').click()
-    const panel = page.getByTestId('ab-chat-panel')
+    // Opened again, it is the same conversation; nothing is started or bound again.
+    await toggle.click()
+    const panel = page.getByTestId('ab-chat-sheet')
     await expect(panel.getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
     await expect(panel.getByTestId('conversation-history')).toContainText('The changelog is at /changes.')
-    await expect(toggle).toHaveCount(0)
+    await expect(page.getByTestId('ab-agent-unread')).toHaveCount(0)
     expect(await bound(page)).toEqual([browser])
     expect((await sessionsOfAgent(page)).filter((session) => !before.includes(session.id))).toHaveLength(1)
 
@@ -178,82 +194,75 @@ test.describe('in a window', () => {
     // Two sessions carry the mark: the latest active one is taken.
     await agentSays(page, DOCS, 'Older.')
     await agentSays(page, ASKING, 'Newer.')
-    await page.getByTestId('ab-chat-toggle').click()
+    await page.getByTestId('ab-agent').click()
     await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toHaveAttribute('data-session', ASKING)
     expect(await bound(page)).toEqual([ASKING])
     // Bound, it stays the one even when the other is more recent; nothing new is started.
     await agentSays(page, DOCS, 'Newest.')
     await page.getByTestId('ab-chat-sheet-close').click()
-    await page.getByTestId('ab-mode-chat').click()
-    await expect(page.getByTestId('ab-chat-panel').getByTestId('ab-conversation')).toHaveAttribute('data-session', ASKING)
+    await page.getByTestId('ab-agent').click()
+    await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toHaveAttribute('data-session', ASKING)
     expect(await bound(page)).toEqual([ASKING])
     expect((await sessionsOfAgent(page)).some((session) => session.title === 'Browser')).toBe(false)
   })
 
-  test('handing the page to the Agent tells it in the browser conversation where to go on and what to do', async ({ page }) => {
+  test('a task from the “+” is sent to the browser conversation with the page it starts from; a free Agent gets the page first', async ({ page }) => {
     await openBrowser(page)
     await agentSays(page, DOCS, 'What can I do for you?')
 
-    await page.getByTestId('ab-hand-to-agent').click()
-    const ask = page.getByTestId('ab-hand-to-agent-sheet')
-    await expect(ask).toHaveAccessibleName('Hand to CodeAssistant')
-    await expect(ask.getByTestId('ab-handover-page')).toHaveText('example.comexample.com')
-    // Leaving the question leaves the page with the user.
-    await ask.getByTestId('ab-handover-cancel').click()
+    await page.getByTestId('ab-plus').click()
+    await page.getByTestId('ab-plus-task').click()
+    const ask = page.getByTestId('ab-task-sheet')
+    await expect(ask).toHaveAccessibleName('A task for CodeAssistant')
+    await expect(ask.getByTestId('ab-task-page')).toHaveText('example.comexample.com')
+    // Nothing written, nothing to send; leaving it leaves the page with the owner.
+    await expect(ask.getByTestId('ab-task-confirm')).toBeDisabled()
+    await ask.getByTestId('ab-task-cancel').click()
     await expect(ask).toHaveCount(0)
     expect(await rpcCalls(page, 'browser.hand_to_agent')).toEqual([])
 
-    await page.getByTestId('ab-hand-to-agent').click()
-    await ask.getByTestId('ab-handover-note').fill('Book two tickets for Friday')
-    await ask.getByTestId('ab-handover-confirm').click()
+    await giveTask(page, 'Book two tickets for Friday')
     await expect(ask).toHaveCount(0)
     await expect.poll(() => rpcCalls(page, 'browser.hand_to_agent')).toEqual([{ group_id: 'default' }])
     // There was no browser conversation: it is started for the message, after the page changed hands.
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
     expect(browser).not.toBe(DOCS)
-    await expect.poll(() => sent(page, browser)).toEqual(['Please continue from the current page.\nPage: example.com\nURL: https://example.com\n\nBook two tickets for Friday'])
+    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\n\nBook two tickets for Friday'])
     const order = await page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.rpc.map((call) => call.method).filter((method) => method === 'browser.hand_to_agent' || method === 'browser.bind_default'))
     expect(order).toEqual(['browser.hand_to_agent', 'browser.bind_default'])
     expect(await sent(page, DOCS)).toEqual([])
 
     // The owner sees the message in the conversation.
-    await page.getByTestId('ab-chat-toggle').click()
+    await page.getByTestId('ab-agent').click()
     await expect(page.getByTestId('ab-chat-sheet').getByTestId('conversation-history')).toContainText('Book two tickets for Friday')
     await page.getByTestId('ab-chat-sheet-close').click()
-
-    // Nothing added: the Agent is still told which page to go on from, in the same conversation.
-    await page.getByTestId('ab-hand-to-agent').click()
-    await ask.getByTestId('ab-handover-confirm').click()
-    await expect.poll(async () => (await sent(page, browser)).at(-1)).toBe('Please continue from the current page.\nPage: example.com\nURL: https://example.com')
-    expect(await bound(page)).toEqual([browser])
   })
 
-  test('a password: the Agent waits for the user to take over; handing back sends “Done, please continue.” to the browser conversation', async ({ page }) => {
+  test('a password: the Agent waits for the owner to take over; letting it continue sends “Done, please continue.” to the browser conversation', async ({ page }) => {
     await openBrowser(page)
-    await page.getByTestId('ab-chat-toggle').click()
+    await page.getByTestId('ab-agent').click()
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
     await page.getByTestId('ab-chat-sheet-close').click()
     await agentSays(page, browser, 'I am logging in to the bank.')
-    const status = page.getByTestId('ab-status')
+    const avatar = page.getByTestId('ab-agent')
 
     await agentSide(page, 'agentAcquire')
     await agentSide(page, 'agentRequestHandover', 'password', 'the bank login')
-    await expect(status).toHaveAttribute('data-agent-state', 'waiting_takeover')
-    await expect(status.getByTestId('ab-status-operator')).toHaveText('CodeAssistant asks you to take over')
-    await expect(status.getByTestId('ab-status-agent')).toHaveText('It needs you to enter a password · the bank login')
-    // The page is the user's until it is handed back.
+    await expect(avatar).toHaveAttribute('data-state', 'held')
+    await expect(avatar).toHaveAttribute('title', 'CodeAssistant asks you to take over: It needs you to enter a password · the bank login')
+    // The page is the owner's until the Agent is let continue.
     await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-operable', 'true')
     expect(await agentSide(page, 'agentAcquire')).toBe(false)
 
-    await status.getByTestId('ab-hand-back').click()
-    const ask = page.getByTestId('ab-hand-back-sheet')
-    await expect(ask).toHaveAccessibleName('Hand back to CodeAssistant')
-    await expect(ask.getByTestId('ab-handover-note')).toHaveValue('Done, please continue.')
+    await agentMenu(page, 'continue')
+    const ask = page.getByTestId('ab-continue-sheet')
+    await expect(ask).toHaveAccessibleName('Let CodeAssistant continue')
+    await expect(ask.getByTestId('ab-continue-note')).toHaveValue('Done, please continue.')
     expect(await rpcCalls(page, 'browser.hand_back')).toEqual([])
-    await ask.getByTestId('ab-handover-confirm').click()
-    await expect(status).toHaveAttribute('data-agent-state', 'idle')
+    await ask.getByTestId('ab-continue-confirm').click()
+    await expect(avatar).toHaveAttribute('data-state', 'idle')
     expect(await rpcCalls(page, 'browser.hand_back')).toEqual([{ group_id: 'default' }])
     await expect.poll(() => sent(page, browser)).toEqual(['Done, please continue.'])
     expect(await bound(page)).toEqual([browser])
@@ -261,56 +270,57 @@ test.describe('in a window', () => {
     // The message can be changed before it is sent.
     await agentSide(page, 'agentAcquire')
     await agentSide(page, 'agentRequestHandover', 'captcha')
-    await expect(status.getByTestId('ab-status-agent')).toHaveText('It needs you to pass a verification')
-    await status.getByTestId('ab-hand-back').click()
-    await ask.getByTestId('ab-handover-note').fill('Solved it, the code was 4711')
-    await ask.getByTestId('ab-handover-confirm').click()
+    await expect(avatar).toHaveAttribute('title', 'CodeAssistant asks you to take over: It needs you to pass a verification')
+    await agentMenu(page, 'continue')
+    await ask.getByTestId('ab-continue-note').fill('Solved it, the code was 4711')
+    await ask.getByTestId('ab-continue-confirm').click()
     await expect.poll(() => sent(page, browser)).toEqual(['Done, please continue.', 'Solved it, the code was 4711'])
 
-    // After taking over on one's own the default differs; an emptied message hands back without waking the Agent.
+    // After pausing on one's own the default differs; an emptied message gives the page back without waking the Agent.
     await agentSide(page, 'agentAcquire')
-    await status.getByTestId('ab-take-over').click()
-    await expect(status).toHaveAttribute('data-user-hold', 'true')
-    await status.getByTestId('ab-hand-back').click()
-    await expect(ask.getByTestId('ab-handover-note')).toHaveValue('I am done here, please continue.')
-    await ask.getByTestId('ab-handover-note').fill('')
-    await expect(ask.getByTestId('ab-handover-empty')).toHaveText('Without a message CodeAssistant is not told to go on.')
-    await ask.getByTestId('ab-handover-confirm').click()
-    await expect(status).toHaveAttribute('data-user-hold', 'false')
+    await agentMenu(page, 'pause')
+    await expect(avatar).toHaveAttribute('data-state', 'held')
+    await agentMenu(page, 'continue')
+    await expect(ask.getByTestId('ab-continue-note')).toHaveValue('I am done here, please continue.')
+    await ask.getByTestId('ab-continue-note').fill('')
+    await expect(ask.getByTestId('ab-continue-empty')).toHaveText('Without a message CodeAssistant only gets the page back.')
+    await ask.getByTestId('ab-continue-confirm').click()
+    await expect(avatar).toHaveAttribute('data-state', 'idle')
     expect(await rpcCalls(page, 'browser.hand_back')).toHaveLength(3)
     await page.waitForTimeout(200)
     expect(await sent(page, browser)).toHaveLength(2)
   })
 
-  test('the handover messages and the browser conversation’s name follow the language', async ({ page }) => {
+  test('the messages and the browser conversation’s name follow the language; the task message stays English', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
     await openBrowser(page)
     await agentSays(page, DOCS, '我去登录银行。')
-    const status = page.getByTestId('ab-status')
+    const avatar = page.getByTestId('ab-agent')
 
-    await page.getByTestId('ab-hand-to-agent').click()
-    const hand = page.getByTestId('ab-hand-to-agent-sheet')
-    await expect(hand).toHaveAccessibleName('交给 CodeAssistant')
-    await hand.getByTestId('ab-handover-note').fill('订两张周五的票')
-    await hand.getByTestId('ab-handover-confirm').click()
+    await page.getByTestId('ab-plus').click()
+    await expect(page.getByTestId('ab-plus-task')).toContainText('让 CodeAssistant 在这个网站上办一件事')
+    await page.getByTestId('ab-plus-task').click()
+    await expect(page.getByTestId('ab-task-sheet')).toHaveAccessibleName('交给 CodeAssistant 的任务')
+    await expect(page.getByTestId('ab-task-confirm')).toHaveText('交给 CodeAssistant')
+    await page.getByTestId('ab-task-note').fill('订两张周五的票')
+    await page.getByTestId('ab-task-confirm').click()
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
-    await expect.poll(() => sent(page, browser)).toEqual(['从当前页面接着做。\n页面：example.com\n网址：https://example.com\n\n订两张周五的票'])
+    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\n\n订两张周五的票'])
     expect((await sessionsOfAgent(page)).find((session) => session.id === browser)?.title).toBe('浏览器')
 
     await agentSide(page, 'agentAcquire')
     await agentSide(page, 'agentRequestHandover', 'password', '网银登录')
-    await expect(status.getByTestId('ab-status-operator')).toHaveText('CodeAssistant 请你接手')
-    await expect(status.getByTestId('ab-status-agent')).toHaveText('需要你输入密码 · 网银登录')
-    await status.getByTestId('ab-hand-back').click()
-    const back = page.getByTestId('ab-hand-back-sheet')
-    await expect(back.getByTestId('ab-handover-note')).toHaveValue('填好了，继续')
-    await back.getByTestId('ab-handover-confirm').click()
+    await expect(avatar).toHaveAttribute('title', 'CodeAssistant 请你接手：需要你输入密码 · 网银登录')
+    await agentMenu(page, 'continue')
+    const back = page.getByTestId('ab-continue-sheet')
+    await expect(back.getByTestId('ab-continue-note')).toHaveValue('填好了，继续')
+    await back.getByTestId('ab-continue-confirm').click()
     await expect.poll(async () => (await sent(page, browser)).at(-1)).toBe('填好了，继续')
 
     await agentSide(page, 'agentAsk', true)
-    await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant 在等你回答 · 到对话里回答')
-    await status.getByTestId('ab-answer').click()
+    await expect(avatar).toHaveAttribute('title', 'CodeAssistant 在聊天框里等你回答。')
+    await avatar.click()
     await expect(page.getByTestId('ab-chat-sheet')).toHaveAccessibleName('和 CodeAssistant 的对话')
   })
 
@@ -319,19 +329,20 @@ test.describe('in a window', () => {
     await page.goto(`/?scenario=normal&agent_browser=${AGENT}`)
     const app = page.getByTestId('agent-browser')
     await expect(app).toHaveAttribute('data-agent', AGENT)
-    await expect(app).toHaveAttribute('data-mode', 'home')
+    // No page in the browser yet: the link opens at home.
+    await expect(app).toHaveAttribute('data-view', 'home')
     await expect(page.getByTestId('ab-agent-picker')).toHaveCount(0)
-    await page.getByTestId('ab-mode-page').click()
+    await page.getByTestId('ab-home-button').click()
     await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
     // The link is consumed: a reload does not open the App again.
     expect(new URL(page.url()).search).toBe('?scenario=normal')
 
-    // The service reports the open question of the browser conversation (DG4): the strip sends the user there.
+    // The service reports the open question of the browser conversation (DG4): the avatar turns yellow and opens it.
     await agentSide(page, 'agentAsk', true)
-    const status = page.getByTestId('ab-status')
-    await expect(status).toHaveAttribute('data-agent-state', 'waiting_answer')
-    await expect(status.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is waiting for your answer · answer in the conversation')
-    await status.getByTestId('ab-answer').click()
+    const avatar = page.getByTestId('ab-agent')
+    await expect(avatar).toHaveAttribute('data-state', 'asking')
+    await expect(avatar).toHaveAttribute('title', 'CodeAssistant is waiting for your answer in the conversation.')
+    await avatar.click()
     const sheet = page.getByTestId('ab-chat-sheet')
     // "Docs Cleanup" was started here: it is the browser conversation.
     await expect(sheet.getByTestId('ab-conversation')).toHaveAttribute('data-session', ASKING)
@@ -344,20 +355,19 @@ test.describe('in a window', () => {
     await expect(sheet.getByTestId('composer-answer')).toHaveCount(0)
     await expect.poll(async () => (await sent(page, ASKING)).at(-1)).toBe('docs/ only')
     await agentSide(page, 'agentAsk', false)
-    await expect(status).toHaveAttribute('data-agent-state', 'idle')
-    await expect(status.getByTestId('ab-hand-to-agent')).toBeVisible()
+    await expect(avatar).toHaveAttribute('data-state', 'idle')
   })
 
-  test('a link with the Agent’s DID opens conversation mode on the browser conversation; a session it names is ignored', async ({ page }) => {
-    await page.goto(`/?scenario=normal&agent_browser=${encodeURIComponent(CODER)}&group=${DOCS}&mode=chat`)
+  test('a link with the Agent’s DID and `chat=1` opens the browser conversation; a session it names is ignored', async ({ page }) => {
+    await page.goto(`/?scenario=normal&agent_browser=${encodeURIComponent(CODER)}&group=${DOCS}&chat=1`)
     const app = page.getByTestId('agent-browser')
     await expect(app).toHaveAttribute('data-agent', AGENT)
-    await expect(app).toHaveAttribute('data-mode', 'chat')
+    await expect(app).toHaveAttribute('data-view', 'home')
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
     expect(browser).not.toBe(DOCS)
-    await expect(page.getByTestId('ab-chat-panel').getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
-    await expect(page.getByTestId('ab-chat-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
+    await expect(page.getByTestId('ab-agent')).toHaveAttribute('aria-expanded', 'true')
     expect(new URL(page.url()).search).toBe('?scenario=normal')
   })
 
@@ -370,34 +380,38 @@ test.describe('in a window', () => {
     await enterAgent(page)
     await browse(page, 'example.com')
 
-    // No question about a message that cannot be sent: the page is handed over at once, and the App says the Agent was not told.
-    await page.getByTestId('ab-hand-to-agent').click()
-    await expect(page.getByTestId('ab-hand-to-agent-sheet')).toHaveCount(0)
-    await expect.poll(() => rpcCalls(page, 'browser.hand_to_agent')).toEqual([{ group_id: 'default' }])
-    await expect(page.getByTestId('ab-toast')).toHaveText('The page was handed over, but the message to the Agent was not sent. Tell it in the conversation.')
+    // A task that cannot be sent leaves the page with the owner, and the App says so.
+    await giveTask(page, 'Book two tickets for Friday')
+    await expect(page.getByTestId('ab-toast')).toHaveText('The task was not sent. Try again, or tell CodeAssistant in the conversation.')
+    expect(await rpcCalls(page, 'browser.hand_to_agent')).toEqual([])
+    // The page still changes hands; the App says the Agent was not told.
     await agentSide(page, 'agentAcquire')
-    await page.getByTestId('ab-take-over').click()
-    await page.getByTestId('ab-hand-back').click()
-    await expect(page.getByTestId('ab-status')).toHaveAttribute('data-user-hold', 'false')
+    await agentMenu(page, 'pause')
+    await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'held')
+    await agentMenu(page, 'continue')
+    await page.getByTestId('ab-continue-confirm').click()
+    await expect(page.getByTestId('ab-toast')).toHaveText('The page went back, but the message to the Agent was not sent. Tell it in the conversation.')
+    await expect(page.getByTestId('ab-agent')).toHaveAttribute('data-state', 'idle')
     expect(await bound(page)).toEqual([])
 
-    await page.getByTestId('ab-chat-toggle').click()
+    await page.getByTestId('ab-agent').click()
     const unavailable = page.getByTestId('ab-conversation-unavailable')
     await expect(unavailable).toContainText('Your conversations cannot be reached right now.')
     await page.evaluate((owner) => (window as unknown as { __messageHubMock: { revokedOwners: Set<string> } }).__messageHubMock.revokedOwners.delete(owner), SELF)
     await unavailable.getByTestId('ab-conversation-unavailable-retry').click()
     await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toBeVisible()
     expect(await bound(page)).toHaveLength(1)
-    // With the conversations back, handing over asks for the message again.
+    // With the conversations back, a task is sent.
     await page.getByTestId('ab-chat-sheet-close').click()
-    await page.getByTestId('ab-hand-to-agent').click()
-    await expect(page.getByTestId('ab-hand-to-agent-sheet')).toBeVisible()
+    await giveTask(page, 'Book two tickets for Friday')
+    const [browser] = await bound(page)
+    await expect.poll(async () => (await sent(page, browser)).at(-1)).toContain('Please do this task in my browser.')
   })
 
   test('MessageHub’s Agent panel: the browser conversation always opens the browser, another conversation only while the Agent operates it', async ({ page }) => {
     await page.goto('/?scenario=normal')
     await enterAgent(page)
-    await page.getByTestId('ab-chat-toggle').click()
+    await page.getByTestId('ab-agent').click()
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
     await page.getByTestId('ab-chat-sheet-close').click()
@@ -418,8 +432,8 @@ test.describe('in a window', () => {
     const app = page.getByTestId('agent-browser')
     await expect(app).toHaveAttribute('data-agent', AGENT)
     // Opened again, the App finds the same conversation: nothing is started or bound.
-    await page.getByTestId('ab-mode-chat').click()
-    await expect(page.getByTestId('ab-chat-panel').getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
+    await page.getByTestId('ab-agent').click()
+    await expect(page.getByTestId('ab-chat-sheet').getByTestId('ab-conversation')).toHaveAttribute('data-session', browser)
     expect(await bound(page)).toEqual([browser])
 
     const raise = async (id: string) => {
@@ -449,21 +463,15 @@ test.describe('in a window', () => {
     await expect(entry).toContainText('CodeAssistant is using the browser')
     await entry.getByTestId('agent-browser-entry-open').click()
     await expect(app).toHaveAttribute('data-agent', AGENT)
+    // What the Agent is doing is on the page: the App opens there.
+    await expect(app).toHaveAttribute('data-view', 'page')
     await expect(page.getByTestId('ab-screen-readonly')).toBeVisible()
-    await page.getByTestId('ab-mode-page').click()
     await expect(page.getByTestId('ab-address-input')).toHaveValue('api.example.org')
   })
 })
 
-/* On a phone the shell's one title row carries the App's top (proposals/mobile-app-frame/TODO.md T4.2): the mode in
- * the title's menu, the address as the second row. */
+/* On a phone the shell's one title row carries the App's top: the Agent as the title, the address as the second row. */
 const phoneAddress = (page: Page) => page.getByTestId('mobile-header-address').locator('input')
-
-async function chooseModeOnPhone(page: Page, label: 'Home' | 'Page' | 'Chat') {
-  await page.getByTestId('mobile-header-title-button').tap()
-  await page.getByRole('menuitem', { name: label, exact: true }).tap()
-  await expect(page.getByRole('menuitem')).toHaveCount(0)
-}
 
 async function browseOnPhone(page: Page, address: string) {
   const input = phoneAddress(page)
@@ -482,18 +490,18 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
     await openFromAllApps(page, 'agent-browser')
     await page.getByTestId(`ab-agent-${AGENT}`).tap()
-    await chooseModeOnPhone(page, 'Page')
-    await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
+    // An address entered at home opens in the browser.
     await browseOnPhone(page, 'example.com')
+    await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   }
 
-  test('the conversation comes up from the bottom over the page and goes away again; in conversation mode it is the stage', async ({ page }) => {
+  test('the floating avatar brings the conversation up from the bottom over the page, and it goes away again', async ({ page }) => {
     await seedMarks(page, [DOCS])
     await openOnPhone(page)
     await agentSays(page, DOCS, 'Ready when you are.')
     const sheet = page.getByTestId('ab-chat-sheet')
     await expect(sheet).toHaveCount(0)
-    await page.getByTestId('ab-chat-toggle').tap()
+    await page.getByTestId('ab-agent-fab').tap()
     await expect(sheet.getByTestId('conversation-history')).toContainText('Ready when you are.')
     const stage = await page.getByTestId('ab-stage').boundingBox()
     if (!stage) throw new Error('no stage')
@@ -515,20 +523,15 @@ test.describe('on a phone', () => {
     // The phone's Back puts it away; so does its own button.
     await page.getByLabel('Status bar').getByRole('button', { name: 'Back' }).tap()
     await expect(sheet).toHaveCount(0)
-    await page.getByTestId('ab-chat-toggle').tap()
+    await page.getByTestId('ab-agent-fab').tap()
     await expect(sheet).toBeVisible()
-    await page.getByTestId('ab-chat-sheet-close').tap()
-    await expect(sheet).toHaveCount(0)
-    await expect(page.getByTestId('ab-screen-canvas')).toBeVisible()
-
-    await chooseModeOnPhone(page, 'Chat')
-    const panel = page.getByTestId('ab-chat-panel')
-    await expect(panel.getByTestId('ab-conversation')).toHaveAttribute('data-session', DOCS)
-    expect(await panel.boundingBox()).toEqual(await page.getByTestId('ab-stage').boundingBox())
-    await expect(page.getByTestId('ab-chat-toggle')).toHaveCount(0)
+    await expect(sheet.getByTestId('ab-conversation')).toHaveAttribute('data-session', DOCS)
     await composer(page).fill('Go ahead')
     await page.getByTestId('message-composer').getByRole('button', { name: 'Send' }).tap()
     await expect.poll(async () => (await sent(page, DOCS)).at(-1)).toBe('Go ahead')
+    await page.getByTestId('ab-chat-sheet-close').tap()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.getByTestId('ab-screen-canvas')).toBeVisible()
   })
 
   test('pressing a text field of the page brings up the keyboard input; pressing elsewhere puts it away', async ({ page }) => {

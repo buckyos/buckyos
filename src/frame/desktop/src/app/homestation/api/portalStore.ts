@@ -194,6 +194,7 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     unfollow: () => readOnly(),
     pauseSource: () => readOnly(),
     listSources: () => readOnly(),
+    listSourceItems: () => readOnly(),
 
     listThreads: () => Promise.resolve([]),
     getThread: () => Promise.resolve(null),

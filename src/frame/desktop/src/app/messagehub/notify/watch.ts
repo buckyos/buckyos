@@ -17,7 +17,9 @@ export type NotifyReadFailure = 'missing' | 'denied' | 'error'
 /** The `notify.list` filters used; newest first. */
 export interface NotifyListQuery {
   status?: NotifyView['status'][]
+  kind?: NotifyView['kind']
   agent_did?: string
+  session_id?: string
   goal_id?: string
   limit?: number
 }

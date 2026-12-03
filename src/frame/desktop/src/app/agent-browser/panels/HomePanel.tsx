@@ -1,22 +1,29 @@
-/* Home mode: the owner's reading — the sources and the gardens — and a page tidied by itself when the owner opened
- * one. Nothing here needs the browser: the reading is read from the owner's Spider library and the Zone's services. */
+/* Home (Agent browser product upgrade TODO §3.6): drawn by the App, not a tab of the browser, and showing it neither
+ * starts the browser nor connects the screen. Six blocks — news and status, the Agent's to-dos, papers and gardens,
+ * websites signed in to, sources, stats. On a wide window the state (news and status, stats) is a narrow column beside
+ * the entries; on a narrow one, one column in that order. */
 
 import { X } from 'lucide-react'
 import { useEffect } from 'react'
-import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
+import { useHomeController } from '../home/useHome'
+import { CardsBlock } from '../home/CardsBlock'
+import { SignInsBlock } from '../home/SignInsBlock'
+import { SourcesBlock } from '../home/SourcesBlock'
+import { StatsBlock } from '../home/StatsBlock'
+import { StatusBlock } from '../home/StatusBlock'
+import { TasksBlock } from '../home/TasksBlock'
 import type { SiteNotice } from '../site/controller'
 import { GardenSheet } from '../site/GardenSheet'
 import { ManagePanel } from '../site/ManagePanel'
 import { NewGardenSheet } from '../site/NewGardenSheet'
-import { ReadingHome } from '../site/ReadingHome'
 import { StartSheet } from '../site/SiteStart'
 import { SourceSheet } from '../site/SourceSheet'
 import { UpgradeSheet } from '../site/UpgradeSheet'
 import { useSite, useSiteController } from '../site/useSite'
 import { useAgentBrowser } from '../store/context'
-import { ReflowPanel } from './ReflowPanel'
 import '../site/site.css'
+import '../home/home.css'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -35,6 +42,8 @@ function noticeText(t: Translate, notice: SiteNotice, name: string): string {
       return t('agentBrowser.site.notice.removeUnsent', '{{name}} could not be asked to remove {{detail}}: the conversation is not available right now.', variables)
     case 'garden_unsent':
       return t('agentBrowser.site.notice.gardenUnsent', '{{name}} could not be asked to build {{detail}}: the conversation is not available right now.', variables)
+    case 'check_unsent':
+      return t('agentBrowser.home.notice.checkUnsent', '{{name}} could not be asked to check {{detail}}: the conversation is not available right now.', variables)
     case 'action_failed':
       return notice.detail ? t('agentBrowser.site.notice.actionFailed', 'That did not work: {{detail}}', variables) : t('agentBrowser.site.notice.actionFailedPlain', 'That did not work. Try again.')
   }
@@ -56,32 +65,39 @@ function Notice() {
   )
 }
 
-/** `hidden`: another mode is on the stage; what was being read stays where it was for the way back. */
+/** `hidden`: the page is on the stage; home stays where it was for the way back. */
 export function HomePanel({ hidden }: { hidden: boolean }) {
   const site = useSiteController()
-  const { t } = useI18n()
+  const home = useHomeController()
   const status = useSite((snapshot) => snapshot.status)
-  const place = useSite((snapshot) => snapshot.place)
   const sheet = useSite((snapshot) => snapshot.sheet)
   const manage = useSite((snapshot) => snapshot.manage)
+  // Home's own reads follow it being shown; subscribing keeps its controller following the Agent.
+  useEffect(() => home.subscribe(() => undefined), [home])
   useEffect(() => {
     site.setShown(!hidden)
-    return () => site.setShown(false)
-  }, [site, hidden])
-  const tidied = place.kind === 'page'
+    home.setShown(!hidden)
+    return () => {
+      site.setShown(false)
+      home.setShown(false)
+    }
+  }, [site, home, hidden])
   const closeSheet = () => site.openSheet(null)
   return (
-    <div className="ab-home" hidden={hidden} data-testid="ab-home" data-status={status} data-place={place.kind}>
-      {tidied ? <ReflowPanel /> : null}
-      <div className="ab-home-site" hidden={tidied}>
-        {status === 'loading' ? <div className="ab-message" data-testid="ab-site-loading"><LoadingOrb size={36} /></div>
-          : status === 'failed' ? (
-            <div className="ab-message" role="alert" data-testid="ab-site-failed">
-              <p className="ab-message-title">{t('agentBrowser.site.failed.titleSources', 'Your reading sources could not be read')}</p>
-              <p className="ab-message-detail">{t('agentBrowser.site.failed.hint', 'Check your connection to the Zone, then try again.')}</p>
-              <button type="button" className="ab-button" data-testid="ab-site-retry" onClick={() => void site.load()}>{t('common.retry')}</button>
-            </div>
-          ) : <ReadingHome />}
+    <div className="ab-home" hidden={hidden} data-testid="ab-home" data-status={status}>
+      <div className="ab-homeview" data-testid="ab-home-view">
+        <div className="ab-home-columns">
+          <div className="ab-home-narrow">
+            <StatusBlock />
+            <StatsBlock />
+          </div>
+          <div className="ab-home-wide">
+            <TasksBlock />
+            <CardsBlock />
+            <SignInsBlock />
+            <SourcesBlock />
+          </div>
+        </div>
       </div>
       {manage ? <ManagePanel tab={manage} /> : null}
       <Notice />

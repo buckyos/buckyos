@@ -1,15 +1,15 @@
 # Agent Browser Protocol
 
-Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`、屏幕 WebSocket、本机文件上传、`agent-browser` 的入口、重排库里兜底页的规则（原站 Spider 另见 [Spider Library Protocol](<Personal Site Protocol.md>)）。设计依据见 [Agent 浏览器实施 TODO](<../../../notepads/agent-runtime-browser-todo.md>) §5。
+Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`、屏幕 WebSocket、本机文件上传、`agent-browser` 的入口、网址规则、「Agent 浏览器」App 的外壳和它写给 Agent 的消息（Spider 库另见 [Spider Library Protocol](<Personal Site Protocol.md>)）。设计依据见 [Agent 浏览器实施 TODO](<../../../notepads/agent-runtime-browser-todo.md>) §5、[Agent 浏览器产品调整](<../../../notepads/agent-browser-product-upgrade-todo.md>) §3。
 
-消费方：Desktop 的「Agent 浏览器」App（`src/frame/desktop/src/app/agent-browser/`）、`agent-browser` 命令（`publish/exttool/ext-core/browser/`）、`reflow` 命令（`src/tools/buckyos-agent/commands/reflow.ts`）、nfs-server 的 `reflow.<zone>` 主机。
+消费方：Desktop 的「Agent 浏览器」App（`src/frame/desktop/src/app/agent-browser/`）、`agent-browser` 命令（`publish/exttool/ext-core/browser/`）、`site` 命令的网址规则（`src/tools/buckyos-agent/lib/reflow.ts`）。
 
 ## 1. 名词
 
 | 名词 | 含义 |
 | --- | --- |
 | 组（group） | 浏览器的标签页。每个 Agent 只有一个组，`group_id` 固定为 `default`：Agent 的每个会话操作的都是它，用户在「Agent 浏览器」里看的、操作的也是它。字段和参数里的 `group_id` 保留，取值只会是 `default` |
-| 浏览器会话 | owner 和这个 Agent 的一个 MessageHub 会话：用户在「Agent 浏览器」里和 Agent 说话的地方，和浏览器有关的话都在这里说（交接、重排的请求）。用 `browser.bind_default` 绑定，它的 id 是 `default_session_id`。写给会话的记录（§2.4）投给它，它的 UI Session 带 `browser` 手册 |
+| 浏览器会话 | owner 和这个 Agent 的一个 MessageHub 会话：用户在「Agent 浏览器」里和 Agent 说话的地方，和浏览器有关的话都在这里说（交接、交办的任务、加入源站这些请求）。用 `browser.bind_default` 绑定，它的 id 是 `default_session_id`。写给会话的记录（§2.4）投给它，它的 UI Session 带 `browser` 手册 |
 | 标签页（tab） | `tab_id` 是 CDP 的 target id |
 | 操作方（controller） | `user` 或 `agent`。Agent 持有有效租约、用户又没有接手时是 `agent`，其他时候是 `user` |
 | 租约（lease） | Agent 操作浏览器的凭据，默认 60 秒，靠 `browser.renew` 续。可以同时有几个租约（一个 UI Session 和它的 Work 会话、或几个会话各跑一条命令），只要有一个有效，操作方就是 `agent` |
@@ -17,7 +17,7 @@ Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`�
 
 服务端把会话换成组：哪个 `session_id` 都是 `default`（登记表里没有的也是）。
 
-浏览器会话怎么来：MessageHub 里和 Agent 的会话都是具名会话（id 是 msg-center 生成的），没有稳定的“默认会话”，所以由 App 建一个、绑定上。App 第一次要用到它时（打开对话面板、交给 Agent、交还后发消息、请 Agent 重排）在这个 Agent 名下带来源标记（owner 自己的会话 UI 状态里键 `ui.source`，值 `agent-browser`）的会话里找：已绑定的那个还在、也带标记就用它，否则取带标记的里最近活跃的，都没有就新建一个（标题“浏览器”，带标记；有会话的标记读不出来时不新建，报失败让用户重试）；`default_session_id` 不是它时调 `browser.bind_default`。没绑定之前浏览照常，只是没有会话收记录。
+浏览器会话怎么来：MessageHub 里和 Agent 的会话都是具名会话（id 是 msg-center 生成的），没有稳定的“默认会话”，所以由 App 建一个、绑定上。App 第一次要用到它时（打开对话框、交办任务、让 Agent 继续时带话、检查登录）在这个 Agent 名下带来源标记（owner 自己的会话 UI 状态里键 `ui.source`，值 `agent-browser`）的会话里找：已绑定的那个还在、也带标记就用它，否则取带标记的里最近活跃的，都没有就新建一个（标题“浏览器”，带标记；有会话的标记读不出来时不新建，报失败让用户重试）；`default_session_id` 不是它时调 `browser.bind_default`。没绑定之前浏览照常，只是没有会话收记录。
 
 浏览器会话的 UI Session：服务端建 UI Session 时，它对应的 MessageHub 会话（`channels.outbound.to_session`）就是 `default_session_id` 的话，手册在模板的默认集合之外加上 `browser`（记在会话配置的 `extensions.opendan.cmd_skills`，提示词重新冻结时也带上）；Agent 没有这本手册、手册关着、或运行时达不到它的基线时，照常在冻结时去掉。别的会话不加。绑定改到一个已经有 UI Session、而它的手册里没有 `browser` 的会话时，服务端把那个 UI Session 归档（同 `/new`），这个会话的下一条消息开出的 UI Session 就有了；它正在跑一个 Turn 或有没结束的 Work 时不归档，等它以后开新的 UI Session。
 
@@ -106,7 +106,7 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | --- | --- |
 | `waiting_takeover` | Agent 调了 `request_handover`，用户还没交还 |
 | `working` | Agent 持有有效租约 |
-| `waiting_answer` | 没有租约，浏览器会话里有 Agent 提出、用户还没回答的问题：这个 Agent 发出的、还开着的 `input` 通知（`ask_user`），来源是浏览器会话（它的 UI Session，或从它开出的 Work、Goal）。别的会话里的问题不算：App 让用户到浏览器会话里回答。没绑定浏览器会话时不会是这个值 |
+| `waiting_answer` | 没有租约，浏览器会话里有 Agent 提出、用户还没回答的问题：这个 Agent 发出的、还开着的 `input` 通知（`ask_user`），来源是浏览器会话（它的 UI Session，或从它开出的 Work、Goal），提问的会话还没结束（结束了的 Work 留下的问题没有人在等）。别的会话里的问题不算：App 让用户到浏览器会话里回答。没绑定浏览器会话时不会是这个值 |
 | `done`、`stuck` | Agent 最近一次 `release` 带的 `state`。出现新的租约、接手、交还时清掉 |
 | `idle` | 其他 |
 
@@ -129,24 +129,28 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | `browser.upload` | `{request_id, zone_path, done?}` | `{}` | owner |
 | `browser.download_export` | `{download_id}` | `{obj_id, name, size}` | owner |
 | `browser.clear_profile` | `{}` | `{}` | owner |
-| `browser.reflow_state` | `{url}` | `{url, site, page, fallback, view}`，见 §5.3 | owner、Agent |
 | `browser.background_run` | `{script_path, url?, args?, timeout_s?}` | `{data}`，见 §7.1 | owner、Agent |
 | `browser.page_hint` | `{}` | `{hint, url, title}`，见 §7.2 | owner、Agent |
 | `browser.visits` | `{since_ms?}` | `{enabled, visits}`，见 §7.3 | owner、这个 Agent 自己 |
 | `browser.visits_set_enabled` | `{enabled}` | `{enabled}` | owner |
 | `browser.visits_clear` | `{}` | `{}` | owner |
+| `browser.sign_ins` | `{}` | `{sign_ins}`，见 §7.4 | owner、这个 Agent 自己 |
+| `browser.sign_in_report` | `{host, signed_in, account?}` | 更新后的那条或 `null`，见 §7.4 | owner、这个 Agent 自己 |
+| `browser.sign_out_site` | `{host}` | `{cookies}`，见 §7.4 | owner、这个 Agent 自己 |
+| `browser.storage` | `{}` | `{profile_bytes, downloads_bytes, measured_at_ms}`，见 §7.5 | owner、这个 Agent 自己 |
 
 - `status` 不启动浏览器。`ensure` 没在运行就启动。`acquire` 也会启动（等于先 `ensure`）；用户接手着的时候先回 `user_in_control`，不为此启动浏览器。
 - `cdp_url` 给 `chromium.connectOverCDP` 用，是这个服务上这个租约的入口：`<OPENDAN_BROWSER_RPC>/browser/cdp/<lease_id>`（§2.5）。Playwright 先读它的 `json/version`，再连上它给的 WebSocket（`…/browser/cdp/<lease_id>/devtools/browser`），服务端把消息原样转给浏览器。`json/list` 原样转发浏览器自己的标签页列表（`agent-browser` 连不上时用它找出因为弹框没人回应而卡住的标签页；列表里的地址是浏览器自己的端口，只用于这种诊断）。只收本机回环地址上的连接；租约无效时回 `lease_lost`。租约一结束（`release`、过期、`take_over`、`request_handover`、浏览器停掉），这个租约的连接立刻被服务端关掉：正在执行的命令马上失败，之后的命令到不了浏览器，用户接手时不用等 Agent 停手。服务端没有 `OPENDAN_BROWSER_RPC` 时（测试）`cdp_url` 是浏览器自己的 `http://127.0.0.1:<端口>`。这只是让交接干净，不是安全边界：同一个运行环境里自己去找浏览器端口的进程拦不住。
 - `active_tab_id` 是当前的标签页，没有标签页时为 `null`。`acquire` 不替 Agent 开标签页。
 - 再次 `acquire`（同一个会话或别的会话）得到另一个租约，原来的照旧有效：几个会话同时操作的是同一组标签页。`renew`、`release` 用到已经过期或被作废的租约回 `lease_lost`（`release` 带的 `state` 这时不生效）。浏览器停掉或崩溃时，所有租约作废。
 - `request_handover` 作废全部租约，并置 `user_hold`。
+- `session.stop {sid}` 作废 `sid` 持有的全部租约（§5.2），别的会话的租约不变。
 - `take_over` 作废租约，置 `user_hold`。`hand_back`、`hand_to_agent` 清 `user_hold` 和 `handover`。两者只差写给会话的记录（§2.4）。
 - `bind_default` 把浏览器会话绑定到一个 MessageHub 会话，落盘在 `groups.json`。只改 `default_session_id`：标签页、租约、接手都不变。重复绑定同一个会话没有效果。改了绑定时，新绑定的会话已有的、手册里没有 `browser` 的 UI Session 按 §1 归档。`session_id` 是 `default` 或以 `_` 开头时回 `invalid_argument`。
 - `groups.json` 只存 `default` 一组。加载时别的组（每个会话一组时的旧文件）的标签页和接手状态都不恢复。
-- `clear_profile` 停掉浏览器，删除用户数据目录和缓存目录（下载目录不动）。标签页还在，下次启动时重开，登录状态没有了。它不重新启动浏览器：App 清除之后接着调 `browser.ensure`。
+- `clear_profile` 停掉浏览器，删除用户数据目录和缓存目录（下载目录不动），登录过的网站（§7.4）的记录一起删掉。标签页还在，下次启动时重开，登录状态没有了。它不重新启动浏览器：App 清除之后接着调 `browser.ensure`。
 - 没人处理的 JS 弹框由服务端立刻关掉：弹框所在的组没有人在看、操作方也不是 Agent 时，`beforeunload` 按“离开”处理，其他按取消处理。有人在看的留给屏幕（§3.4）；操作方是 Agent 的留给 Agent 的 Playwright，租约结束时还开着的照上面关掉。开着的弹框会卡住它的页面，也会卡住任何一个 `connectOverCDP`，不分组。
-- “owner”一列的方法在 `is_owner_only` 里（屏幕的握手和上传按同样的规则校验，方法名是 `browser.screen`、`browser.upload`）。“Agent”一列的方法 owner 也能调；Agent 自己的 App 身份不论对 owner 目录是只读还是读写都调得通。主人名下别的 Agent 按 Agent Service 通用的规则：读写权限的都能调，只读权限的只能调 `status`、`reflow_state`、`page_hint`。`browser.visits` 例外（`is_own_only`）：别的 Agent 不论权限都被拒，只有 owner 和这个 Agent 自己调得通。
+- “owner”一列的方法在 `is_owner_only` 里（屏幕的握手和上传按同样的规则校验，方法名是 `browser.screen`、`browser.upload`）。“Agent”一列的方法 owner 也能调；Agent 自己的 App 身份不论对 owner 目录是只读还是读写都调得通。主人名下别的 Agent 按 Agent Service 通用的规则：读写权限的都能调，只读权限的只能调 `status`、`page_hint`。主人在浏览器里做了什么的几个方法例外（`is_own_only`）：`visits`、`sign_ins`、`sign_in_report`、`sign_out_site`、`storage`，别的 Agent 不论权限都被拒，只有 owner 和这个 Agent 自己调得通（这个 Agent 是只读权限时也能调 `sign_in_report`、`sign_out_site`，同 `acquire`）。
 
 ### 2.3 错误
 
@@ -161,7 +165,7 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | `no_such_group`、`no_such_tab`、`no_such_request`、`no_such_download` | 引用的对象不存在 |
 | `too_many_tabs` | 超过 `max_tabs` |
 | `upload_too_large` | 上传超过上限 |
-| `other` | 上面都不是的失败。重排库（桶）读不了时是它：`message` 是 `reflow library: <bucket_id>/<key>: <桶的错误码>: <说明>`，桶的错误码照原样（`permission_denied`、`bucket_not_found`、`token_invalid` 等），连不上 nfs-server 时是连接的错误（§5.3） |
+| `other` | 上面都不是的失败 |
 
 ### 2.4 写给会话的记录
 
@@ -188,6 +192,7 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 - 连接看得见浏览器里所有的标签页。本组的标签页是 `acquire` 返回的 `tabs`、这次连接里新开的、以及它们弹出的窗口。对别组的标签页只做一件事：在上下文上挂一个弹框监听，让 Playwright 不去自动关闭它们的弹框。
 - 本组的标签页在连接期间开着焦点模拟（`Emulation.setFocusEmulationEnabled`，随 CDP 会话结束而撤销），所以排在别的标签页后面时也能操作。`screenshot` 会先把标签页切到它所在窗口的最前面。
 - 新标签页用 `Target.createTarget {url: "about:blank", newWindow: true}` 开在单独的窗口里，不挤占别的窗口的前台标签页。
+- `signin` 不取租约，直接调 `browser.sign_in_report`（§7.4）。
 - 连接时任何一个标签页上有没人处理的 JS 弹框，新的 CDP 会话都附着不上去，`connectOverCDP` 会等到超时（30 秒）。超时后命令报错，并列出没有回应的标签页。
 
 ## 3. 屏幕
@@ -393,90 +398,83 @@ Agent Service 在自己的进程环境里设 `OPENDAN_BROWSER_RPC`，值是本�
 | 503 | `browser_unavailable` | 这个 Agent 没有浏览器；正文另带 `unavailable_code`（§2.3） |
 | 500 | `other` | 写盘失败 |
 
-## 5. 重排
+## 5. 网址规则和 App
 
-用户的重排桶和 `reflow.<zone>` 上只有**兜底页**（“只整理这一页”）：Agent 为一个网址做的一张一次性的页面。本节说的是它，以及它的桶、网址规则和主机。
+### 5.1 网址规则
 
-主人长期阅读的网站是 **Spider 库**：由来源程序定时取回、翻译，送进 HomeStation，花园 App 经 HomeStation 读。它在 HomeStation 的桶里，不在 `reflow.<zone>` 上显示；数据、来源包、`site` 命令见 [Spider Library Protocol](<Personal Site Protocol.md>)。网址的规范化、`<page>` 和匹配规则两边共用（§5.1）。
+Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源按网址匹配，「Agent 浏览器」App 判断一个网址属于哪个源站，用的是同一套规则。重排已经删除：用户的重排桶、`reflow.<zone>` 主机、兜底页（“只整理这一页”）、`browser.reflow_state` 和 `reflow` 命令都没有了，桶里留下的对象不迁移，也没人再读。
 
-一期按网址的**包**（`manifest.json`、`refresh.mjs`、`index.html`、`results/<page>.json`、`preference.json`，`reflow put / get / refresh`，`browser.reflow_refresh`、`browser.reflow_action`，页面消息 `reflow.action`、`reflow.refresh`、`reflow.updated`）在二期删掉了。桶里已有的这些对象没有人再读，`reflow rm <site>` 会连它们一起删。
-
-### 5.1 桶和 key
-
-桶 `user/control-panel/<用户>/reflow`，由 control-panel 声明（`buckyos_api::CONTROL_PANEL_REFLOW_BUCKET`：用户桶、`app_data`、配额 8192 MiB、不开版本）。声明只在激活时写进 system-config，已有的 Zone 要手工补：把 `services/control-panel/spec` 里的 `spec_config.buckets.reflow.quota_mib` 改成 `8192`（没有这一项就加 `"reflow": {"kind":"data","data_policy":"app_data","quota_mib":8192}`）；nfs-server 60 秒内重读，下次访问这个用户的桶时生效，不用重启。
-
-| key | 内容 |
-| --- | --- |
-| `<site>/fallback/<page>.html`、`<site>/fallback/<page>.json` | 兜底页和它的元信息 |
-
-二期个人重排站留在这个桶里的 `index.html`、`_app/**`、`_data/**`、`_read/**`、`_src/**` 不迁移，主机也不再显示（§5.4）。
-
-- 只有 `http`、`https` 的网址有重排。别的 scheme、解析不了的网址、主机名里有 `a-z`、`0-9`、`.`、`_`、`-` 以外字符的网址（IPv6 字面量在内）都没有。
+- 只有 `http`、`https` 的网址适用。别的 scheme、解析不了的网址、主机名里有 `a-z`、`0-9`、`.`、`_`、`-` 以外字符的网址（IPv6 字面量在内）都不在规则之内。
 - 规范化网址：按 WHATWG URL 解析后再序列化，去掉片段、用户名和密码。序列化的结果是：scheme 和主机名小写，默认端口去掉，空路径是 `/`，`.` 和 `..` 段折叠，非 ASCII 字符写成百分号编码。查询串原样保留，参数不排序。JS 的 `URL` 和 Rust 的 `url` crate 都这样实现，下面的向量在 Deno 和 `url` 2.5.8 上核对过。
-- `<site>`：规范化网址的主机名（不带端口，去掉末尾的点），点换成短横线；换完不含短横线的加后缀 `-host`。`www.facebook.com` → `www-facebook-com`，`localhost` → `localhost-host`。`<site>` 总带短横线，所以不会和网关按路径分流的前缀（`kapi`、`bucket`、`home` 等）相同。
-- 不同的主机名可能得到同一个 `<site>`（`a-b.com` 和 `a.b.com`）。兜底页按 `<page>` 存，不会混。
+- `<site>`：规范化网址的主机名（不带端口，去掉末尾的点），点换成短横线；换完不含短横线的加后缀 `-host`。`www.facebook.com` → `www-facebook-com`，`localhost` → `localhost-host`。不同的主机名可能得到同一个 `<site>`（`a-b.com` 和 `a.b.com`）。
 - `<page>`：规范化网址（UTF-8）的 SHA-256 的前 16 个十六进制字符，小写。
 - 匹配规则（Spider 库 `spider.json` 的 `sources[].match` 用它）：`host` 是小写的主机名，不带端口；`path` 以 `/` 开头，是通配：`*` 匹配任意一段字符（含 `/`，也可以是空的），其余字符按原样比较，区分大小写，要从头到尾对上；省略等于 `/*`。比较的是规范化网址的主机名（去掉末尾的点）和序列化之后的路径（百分号编码的形式），不含查询串。
-- 这些算法有一份共用的测试向量 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json)：`normalize` 是一组 `{url, normalized, site, page}`，`invalid` 是没有重排的网址，`match` 是一组 `{manifest_match, url, matches}`（字段名是一期留下的，内容就是上面的匹配规则）。`reflow` 和 `site` 命令（`src/tools/buckyos-agent/lib/reflow.ts`）的测试用它，Agent Service 用 `normalize` 和 `invalid` 核对，Desktop 的 App 也按它实现。
+- 这些算法有一份共用的测试向量 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json)（文件名和字段名是一期留下的）：`normalize` 是一组 `{url, normalized, site, page}`，`invalid` 是不在规则之内的网址，`match` 是一组 `{manifest_match, url, matches}`。`site` 命令（`src/tools/buckyos-agent/lib/reflow.ts`）的测试用它，Desktop 的 App（`site/urls.ts`）按它实现、在 e2e（`agent-browser.urls.spec.ts`）里核对。
 
-### 5.2 兜底页
+### 5.2 App 的外壳
 
-- 一张自成一体的 `.html`：`reflow result put <网址> <page.html>` 把它存成 `<site>/fallback/<page>.html`（带 `text/html` 的类型），同一个网址原来那张被替换。只读权限的 Agent 写不进桶，回 `permission_denied`。
-- 元信息 `<site>/fallback/<page>.json`：`{ "schema": "buckyos.reflow.fallback/1", "source_url", "made_at", "made_by" }`。`source_url` 是规范化网址，`made_at` 是毫秒时间戳，`made_by` 是 Agent 的 DID。
-- 页面把取回的内容按文本渲染，不当 HTML 插入；不引外部脚本。
-- `reflow match <网址>` 给出 `{url, site, page, fallback, view}`（同 §5.3），`reflow ls` 列出有兜底页的站点，`reflow rm <site>` 删掉 `<site>/` 下的一切。
+舞台上只有两样：网页（屏幕，§3）和主页（App 自己画）。和 Agent 说话在对话框里，不再是一个模式。
 
-### 5.3 kRPC
+- 启动参数：`agent`、`mode`（`home` | `page`）、`url`、`chat`、`upgrade`、`source`、`garden`、`thread`。链接写成 `/?agent_browser=<agent>[&mode=home|page][&url=…][&chat=1][&upgrade=…][&source=…][&garden=…][&thread=…]`。不带 `mode` 时打开上次的网页（连上浏览器，看到的是上次的当前标签页）；浏览器里一个标签页都没有、或浏览器不可用时显示主页。`url` 一律在浏览器里打开。`chat=1`：打开时带着对话框。`upgrade`（打开升级面板）、`source`（到 HomeStation 看这个源站的全部 Feed）、`garden`（打开这个花园 App）、`thread`（打开这个画报最新一期的画布）由主页读到数据后处理，带了它们 App 先显示主页。
+- 主页不启动浏览器、不连屏幕、不调 `browser.ensure`：浏览器停着、不可用时照常能看。它显示通知与系统情况、Agent 待办（§5.3）、画报和花园、登录过的网站（§7.4）、源站、统计（存储用 §7.5）。来源的同步时间、需要登录、升级请求、来源管理读的是 Spider 桶里的 `_data`（Spider Library Protocol §3）；来源的暂停、恢复、立即同步由 App 用主人的会话直接调 `goals.job_set_enabled`、`goals.job_run`（Agent State Protocol §9.9），不经过 Agent。在主页的地址栏输入地址，就在浏览器里打开它并离开主页。
+- 「＋」（桌面在地址栏尾部，手机在地址行尾）只管交办新任务。有网页时先出一张列表，两项：“让 Agent 在这个网站上办一件事”（写一句话，发 §5.4 的第一条消息）、“把本站加入源站”（发加入源站的消息；网站已是源站时这一项是“已是源站”，按下去到 HomeStation 看它的 Feed；正在加入的不能重复加）。哪一项在前由 `browser.page_hint`（§7.2）决定：`task` 时办事在前，其他时候加入源站在前。在主页、空白标签页时直接是办事的输入框，任务不带网页。确认按钮写明会发生什么：Agent 空闲时“交给 Agent”，忙时“加入队列”。
+- 交办时 Agent 空闲、队列里没有等着的：先 `browser.hand_to_agent`，再发消息，网页交到 Agent 手里。Agent 在做一件时只发消息，任务排队（§5.3），网页不换手，主人接着用。
+- 对话框的内容是浏览器会话。桌面在舞台右侧，网页留在旁边可以继续用；手机从底部拉出。
 
-`browser.reflow_state {url}` 返回：
+**头像。** 桌面在顶栏，和 Agent 的名字是同一个可点区域；手机是舞台右下角的浮动按钮。边框的颜色是 Agent 操作浏览器的状态。“在操作”按任务算：浏览器会话里有运行中的任务（`session.work_tree`，§5.3），不看租约（一件任务的两条命令之间租约是放掉的）。
 
-```jsonc
-{
-  "url": "<规范化网址>", "site": "www-example-com", "page": "0123456789abcdef",
-  "fallback": null,    // { "made_at", "made_by", "source_url" }：有兜底页
-  "view": null         // 有兜底页时是 "<site>/fallback/<page>.html"（相对 reflow.<zone>）
-}
-```
+| 状态 | 判定 | 边框 | 点头像 |
+| --- | --- | --- | --- |
+| 空闲 | 没有运行中的任务，`user_hold` 为假 | 无 | 打开对话框 |
+| Agent 在操作 | 有一件任务在运行 | `--cp-accent`，缓慢闪动 | 菜单：暂停交还、停止交还、打开聊天框 |
+| 主人接手着 | `user_hold`：任务被暂停交还，或 Agent 请主人接手（登录、验证码） | `--cp-warning` | 菜单：让 Agent 继续、停止任务、打开聊天框 |
+| Agent 在等回答 | `agent_state` 是 `waiting_answer` | `--cp-warning` | 打开对话框，在那里回答 |
+| 卡住了 | `agent_state` 是 `stuck` | `--cp-danger` | 打开对话框，Agent 在那里说了卡在哪 |
 
-- `fallback` 取自 `<site>/fallback/<page>.json` 里的这三个字段；文件不在、不是 JSON 或缺字段时是 `null`。只读这一个 key，Agent Service 不往桶里写任何东西。
-- 不需要浏览器：不启动它，模块关着（`enabled = false`）、这个节点没装 ext-core、浏览器还没下载好时也照常返回，已经做好的页面照样能显示。
-- 桶用调用者的令牌读，走 nfs-server 的 `/bucket/v1`。调用者没带令牌时（本机调试，回环地址上的调用）用 Agent Service 自己的身份。读不了时回 `code: other`，`message` 是 `reflow library: <bucket_id>/<key>: <桶的错误码>: <说明>`。
-- `url` 没有重排（§5.1）时回 `invalid_argument`。
+颜色不是唯一的表达：悬停提示和读屏文字写明状态，菜单最上面一行写谁在操作、Agent 在做什么、为什么请主人接手。
 
-### 5.4 `reflow.<zone>` 主机
+菜单项用的都是已有的方法。`sid` 是运行中那件任务的 Work 会话（浏览器会话的当前任务，MessageHub 工作卡片上暂停 / 停止按的那一个）：
 
-- 地址 `https://reflow.<zone>/<site>/<key 的其余部分>`，由 nfs-server 提供（`reflow-<zone>` 这种写法网关也送到同一处）。路径按段做百分号解码后就是登录用户的重排桶里的 key。第一段必须是一个 `<site>`（小写的 `a-z`、`0-9`、`_`、`-`，含 `-`）：`/`、`/index.html`、`/_data/…` 这类回 404。以 `/` 结尾的路径补 `index.html`；`/<site>` 这样不带斜杠的路径，在 `<site>/index.html` 存在时回 307 到 `/<site>/`。路径里有 `.`、`..`、空段或 `\` 的回 404。
-- 只读：`GET` 和 `HEAD`，其他方法（包括二期的 `POST /_read`）回 405。nfs-server 的其他接口在这个主机上都不应答。网关按路径分流的前缀（`/kapi/*`、`/bucket/*`、`/ndn/*`、`/ndm/*`、`/nfs/v1/*`、`/s3/*`、`/home/*`、`/sso_callback`、`/sso_refresh`、`/sso_logout` 等）在这个主机上照旧先被分走。
-- 响应：`Content-Type` 是文件存进桶时声明的类型；没有 `Content-Disposition`，没有 CSP；有 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `ETag`；`Cache-Control` 默认是 `private, no-cache`。支持 `If-None-Match` 和 `Range`。
-- 登录：用户是谁由这个主机上的会话决定。App 调 control-panel 的 `auth.prepare_app_launch { service_id: "nfs-server", redirect_url: "https://reflow.<zone>/<view>" }`，得到 `{ status: "ready", callback_url }`，把 iframe 指到 `callback_url`（`https://reflow.<zone>/sso_callback?nonce=…&redirect_url=…`，一次性，60 秒内有效）。control-panel 在这个主机上种下会话 cookie，再跳到 `redirect_url`。
-- nfs-server 在这个主机上只认这种会话：用户会话，目标是 `System(nfs-server)`，放在 cookie 或 `Authorization: Bearer` 里都行。读到的总是会话所属用户自己的桶。没有、过期，或者是别的会话（Desktop 自己的、App 的、Agent 的）：导航请求（`GET`、`Accept` 含 `text/html`）得到一小段登录用的 HTML（`Cache-Control: no-store`，每个地址拿到的都是同一份），它先试 `POST /sso_refresh`，不成就去 Zone 的登录页（`<当前协议>//<zone>/login?redirect_url=<当前地址>`）再回来；同一个标签页里同一个地址 10 秒内第二次拿到它时只显示一个去登录页的链接。别的请求回 401 纯文本。
-- 会话 cookie 15 分钟过期，刷新令牌 7 天。App 每次给 iframe 换地址都重新走一遍 `prepare_app_launch`。页面自己取文件遇到 401 时，先 `POST /sso_refresh`（同源，control-panel 会重新种下 cookie），再重试一次。
-- 这种会话只用来打开重排页：在 nfs-server 的文件、桶和上传接口上，带着它的 Bearer 被拒，cookie 按匿名处理。
-- 兜底页：`https://reflow.<zone>/<site>/fallback/<page>.html`。
-
-### 5.5 兜底页和 App 的消息
-
-兜底页在 App 的 iframe 里。页面 `window.parent.postMessage(消息, '*')`；App 只收自己那个 iframe 的窗口发来、并且来源是 `https://reflow.<zone>` 的消息，两样都校验。
-
-| 方向 | 消息 | 含义 |
+| 项 | 调用，按顺序 | 结果 |
 | --- | --- | --- |
-| 页面 → App | `{ "type": "reflow.ready" }` | 页面画完了（可以不发：iframe 的 `load` 事件也算） |
-| 页面 → App | `{ "type": "reflow.open", "url": "<网址>" }` | 打开一个链接 |
-| 页面 → App | `{ "type": "reflow.source" }` | 切回原始页面 |
+| 暂停交还 | `session.pause {sid}` → `browser.take_over {group_id: "default"}` | Work 暂停，网页归主人（`user_hold`）。主人做完 Agent 做不了的一步后按“让 Agent 继续” |
+| 停止交还、停止任务 | `session.stop {sid, scope: "session"}` → 主人接手着时 `browser.hand_back` | Work 结束成 `stopped`，网页归主人，`user_hold` 为假，头像回到空闲；队列停住（§5.3） |
+| 让 Agent 继续 | `browser.hand_back` → Work 有没关的问题时回答它（`notify.list {kind: input, session_id: sid}` 里最新的一条，答主人写的话，没写就答 `Done. Go on.`；更早还开着的几条 dismiss），没有问题而主人写了话时 `session.post {sid, text}` → 主人暂停过时 `session.resume {sid}` | 网页回到 Agent 手里，Work 接着做，先重新读页面 |
+| 打开聊天框 | — | 打开对话框，任务照常 |
 
-- `reflow.open` 的 `url` 是 `http`、`https` 的网址；相对网址按这一页的原网址解析，别的 scheme 忽略。App 按这个顺序处理：有兜底页就显示兜底页；否则在原始页面模式打开原站。不为它请 Agent。
-- `reflow.source`：切到原始页面模式，在浏览器里打开这一页的 `source_url`。
+服务端的行为，也就是顺序为什么这样：
 
-### 5.6 App 里的重排
+- `session.pause` 是一条控制输入，在 Work 的下一个检查点（一轮推理或一次工具调用结束）才生效，正在执行的命令（比如一条 `agent-browser run`）不会因此停下。`browser.take_over` 立刻作废全部租约、关掉 Agent 到浏览器的连接，正在执行的 `agent-browser` 命令马上以退出码 5 结束，Work 于是走到检查点、按暂停停下。先暂停再接手：反过来的话，Agent 拿到“被切断”的结果还会再推理一步。
+- `session.stop` 立刻打断 Work 正在执行的命令：工具的进程组收到 `SIGKILL`，`agent-browser` 来不及 `release`。所以服务端在 `session.stop`（任何 `scope`）投递成功后，立刻作废这个会话持有的全部租约、关掉它到浏览器的连接，操作方马上回到 `user`，不等租约过期。主人接手着时 `user_hold` 还在，停止后 `hand_back` 清掉它。
+- `take_over`、`hand_back` 写给浏览器会话的 `[browser]` 记录是半订阅（§2.4）：不叫醒 UI Session 的模型，只在它下一次有输入时呈现；Work 会话不收这些记录。
+- 让 Agent 继续时先 `hand_back`：先 `resume` 的话，Work 的下一条命令会因为 `user_in_control`（退出码 4）失败。主人写的话在 `resume` 之前 `post`：会话暂停着时输入只排着，恢复后第一个检查点就读到。
+- Work 在主人接手时按手册用 `ask_user` 等（Agent 请主人登录、输验证码）：这时只 `post` 会让它接着做，但问题一直开着，`agent_state` 停在 `waiting_answer`，头像一直是“在问你”。所以有问题时回答问题，答案就是 Work 收到的输入，不再另外 `post`。
 
-App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
+### 5.3 浏览器会话的任务一次一个
 
-- `home` 不连屏幕，不调 `browser.ensure`：浏览器停着、不可用时照常能看。它显示 Spider 库的来源和主人的花园，或在 iframe 里显示一张兜底页；来源的同步时间、需要登录、升级请求、来源管理读的是 Spider 桶里的 `_data`（Spider Library Protocol §3）。
-- `page` 模式地址栏旁有“重排”。按顺序判断：有兜底页或正在制作时显示它；网址属于某个来源的 `match` 时切到 `home`、打开那个来源；正在加入时切到 `home`；否则弹出三个选择：加入阅读、请 Agent 在这一页办事、只整理这一页。`home` 模式带 `url` 启动时同样判断。花园是独立的 App，不在这里显示文章页。哪一项排在最前由 `browser.page_hint`（§7.2）决定：`task` 时“办事”在前，其他时候“加入阅读”在前。
-- 加入阅读、新建秘密花园、同意升级、只整理这一页、移除来源，都是 App 往浏览器会话发一条**固定格式的英文消息**（`src/frame/desktop/src/app/agent-browser/site/messages.ts`，不随界面语言；`browser` 手册逐字引用第一行）。只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。
-- 只整理这一页：发出消息后显示“正在制作”，定时查 `browser.reflow_state`，出现 `view` 就显示。同一个网址只请一次，直到主人明确要求重做。
-- 来源的暂停、恢复、立即同步由 App 用主人的会话直接调 `goals.job_set_enabled`、`goals.job_run`（Agent State Protocol §9.9），不经过 Agent。
-- 启动参数：`agent`、`mode`、`url`、`upgrade`（升级请求的 id）。通知里的链接形如 `/?agent_browser=<agent>&mode=home&upgrade=<id>`。
+按「＋」交办、在主页“添加一条”、检查登录、加入源站，App 都是往浏览器会话发一条消息（§5.4），发出去就算入队；Agent 收到后起一个 Work 会话去做。Agent Service 保证这些 Work 一次只推进一件。队列在服务端：App 关了照常推进，各台设备看到的是同一个队列。实现在 libopendan 的宿主。
+
+- 标记：浏览器会话的 UI Session 创建时（和加 `browser` 手册同一处，§1），服务端在会话配置的 `extensions.opendan` 里写 `"serial_work": true`。宿主只看这个标记。
+- 管的是这个 UI Session 的直接子会话中 `kind = Work`、由本宿主驱动的；更深的子会话照旧。
+- 当前任务：没结束、不是因排队而暂停的 Work 里创建最早的一件（开始了没开始都算；主人暂停着的也算，它还没结束）。其余没结束、还没开始、没被暂停的，宿主发一条暂停，来源是 `queue`，不让它开第一轮。
+- 没有当前任务时，看开始过的、已结束的 Work 里结束最晚的一件：没有这样一件，或它是 `succeeded`，就恢复因排队而暂停的里创建最早的一件；它是 `failed` 或 `stopped`，**队列停住**，等主人在主页待办里按“继续”。什么也没做就被停止的不算，不让队列停住：没开始就停的（删掉的排队任务），和第一轮推理还没做完就停的（Agent 发现交错了马上收回、重交一件；卡片上 `turns ≥ 1`、`usage.rounds = 0`）。
+- `session.work_tree` 里排队中的卡片是 `state: "paused"`、`paused: "queue"`；从没被驱动过的可能是 `queued`。App 两种都显示“排队中”。
+- App 一侧：删掉一件排队的，调 `session.stop {sid, scope: "session"}`（从没开始的 Work 也会被驱动到结束成 `stopped`，不开第一轮）。队列停住时的“继续”，对因排队而暂停的里创建最早的一件调 `session.resume {sid}`。主页待办读 `ui.conversation` 的 `session.work_tree`。
+- Agent 一侧：这类消息一律起 Work 去做，UI 会话只回一句收到或排队；不用自己等前一件，排队由 Agent Service 做。主人在对话框里直接说的事如果起了 Work，也排进同一个队列。
+
+### 5.4 写给浏览器会话的固定消息
+
+只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。消息不随界面语言变，`browser` 手册逐字引用第一行；定义在 `src/frame/desktop/src/app/agent-browser/site/messages.ts`。格式：第一行英文固定句，下面 `Name: value` 行（没有值的行省略），主人写的话放在空一行之后，可以多行。
+
+| 用途 | 第一行 | 下面的行 |
+| --- | --- | --- |
+| 办一件事（「＋」的第一项、主页“添加一条”） | `Please do this task in my browser.` | `URL:`、`Title:`（当前网页，没有就省略）；主人写的话 |
+| 检查登录身份（主页“登录过的网站”行上的“检查”） | `Please check which account I am signed in with on this website.` | `Site: <host>`、`URL: <这条的 url>`（没有时 `https://<host>/`） |
+| 加入源站、新建秘密花园、同意升级、移除来源 | 见 `messages.ts` | 见 `messages.ts` |
+
+- 办一件事：Agent 起一个 Work（带 `browser` 手册）去做，从 `URL` 开始（浏览器已在别处时先打开它）。
+- 检查登录身份：Agent 起一个 Work，打开这个网站看一次页面（必要时截图给模型看），用 `agent-browser signin` 报结果（§7.4）；不读不填密码框。Agent 请主人登录、主人交还之后，Agent 重新读页面时也顺带做一次，用同一个命令报。
+- “只整理这一页”已删除。
 
 ## 6. 配置和目录
 
@@ -484,7 +482,7 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
-| `enabled` | `true` | 关掉后所有 `browser.*`（`status`、`reflow_state` 和浏览记录的 `visits`、`visits_set_enabled`、`visits_clear` 除外）回 `browser_unavailable`（`unavailable_code` 是 `disabled`），进程环境里也不设 `OPENDAN_BROWSER_RPC` |
+| `enabled` | `true` | 关掉后所有 `browser.*`（`status`、浏览记录的 `visits`、`visits_set_enabled`、`visits_clear`，登录过的网站的 `sign_ins`、`sign_in_report`，和 `storage` 除外）回 `browser_unavailable`（`unavailable_code` 是 `disabled`），进程环境里也不设 `OPENDAN_BROWSER_RPC` |
 | `idle_stop_secs` | `600` | 没有人看、没有租约，超过这个时间停掉浏览器。停之前把各组标签页的网址存下来，下次启动时重开 |
 | `max_tabs` | `12` | 所有组的标签页总数上限。服务端到了上限不再开（`too_many_tabs`）；别处开出来的超出上限的标签页会被立刻关掉 |
 | `display` | `auto` | `virtual`：有窗口地跑在虚拟显示器上；`headless`：无头；`auto`：Linux 上是 `virtual`，其他平台是 `headless`（macOS、Windows 的显示器还没做）。`virtual` 而没有 `Xvnc` 时报 `no_display`，不改成无头 |
@@ -492,7 +490,7 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 | `visits` | `true` | 浏览记录（§7.3）的缺省开关；主人在 App 里改过之后以改的为准 |
 | `background_idle_stop_secs` | `60` | 浏览器只是为后台任务（§7.1）启动的、任务跑完后又没有别的事时，过这么久停掉 |
 
-这个节点上没有浏览器可以启动时，模块报“不可用”（`browser.status` 的 `available: false`，`browser.reflow_state` 和浏览记录的三个方法（§7.3）照常，其他方法回 `browser_unavailable`），Agent Service 的其他功能照常。分两种，`unavailable_code` 不同（§2.1）：
+这个节点上没有浏览器可以启动时，模块报“不可用”（`browser.status` 的 `available: false`，浏览记录的三个方法（§7.3）、`sign_ins`、`sign_in_report`（§7.4）和 `storage`（§7.5）照常，其他方法回 `browser_unavailable`），Agent Service 的其他功能照常。分两种，`unavailable_code` 不同（§2.1）：
 
 - 工具目录里没有 `chromium` 启动器（`no_package`）：这个节点没装 ext-core。
 - 启动器在，浏览器本体不在（`not_downloaded`）。浏览器（Chrome for Testing）是 ext-core 的在线项 `chromium`：不随包分发，包装好以后由节点从官方地址下载到工具目录的 `online/chromium/`，状态记在旁边的 `online/chromium.json`（`state`：`downloading`、`ready`、`failed`；没有这个文件就是还没下载）。记录是 `ready` 并且目录在才算下载好。下载失败后不会自动重试，管理员在“设置 > 扩展工具”里再次触发。
@@ -505,6 +503,7 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 | --- | --- | --- |
 | 用户数据、缓存、下载、等着交给页面的上传文件 | `${BUCKYOS_INSTANCE_VOLUME}/browser/{profile,cache,downloads,uploads}` | `<AgentRoot>/.cache/browser/{profile,cache,downloads,uploads}` |
 | 各组的标签页 | `<AgentRoot>/state/browser/groups.json` | 同左 |
+| 浏览记录（§7.3）、登录过的网站（§7.4） | `<AgentRoot>/state/browser/{visits.jsonl,visits.json,sign_ins.json}` | 同左 |
 | 浏览器本体（ext-core 的在线项，节点上只有一份，各 Agent 共用，只读）和它的下载记录 | `/opt/buckyos/tools/online/chromium/`、`/opt/buckyos/tools/online/chromium.json` | `$BUCKYOS_ROOT/tools/online/chromium/`、`$BUCKYOS_ROOT/tools/online/chromium.json` |
 
 环境变量 `OPENDAN_BROWSER_DIR` 可以指定第一行的位置（入口脚本在容器里设它）。`OPENDAN_CHROMIUM` 可以指定浏览器的可执行文件（调试和测试用）：设了就直接启动它，不看在线项；指的文件不存在，按 `no_package` 报。不设时在工具目录（`$BUCKYOS_ROOT/tools/bin`、`$BUCKYOS_ROOT/bin/agent-tools`）里找 `chromium` 启动器，启动的也是它（启动器再去执行 `online/chromium/` 里的浏览器）；在线项按启动器的位置找：`<启动器所在目录>/../online/chromium{,.json}`。`OPENDAN_AGENT_BROWSER` 同样指定 `agent-browser`（后台任务由它执行，§7.1），不设时在同一组工具目录里找 `agent-browser`；找不到时只有 `browser.background_run` 回 `browser_unavailable`（不带 `unavailable_code`）。
@@ -523,9 +522,9 @@ App 有三个模式：`home`（缺省）、`page`（原始页面）、`chat`。
 - Chromium 的崩溃处理进程（`chrome_crashpad_handler`，两个）会脱离浏览器的进程组，父进程变成 1 号进程。浏览器启动时带一个环境变量 `OPENDAN_BROWSER_MARK=<每次启动不同的值>`，它启动的进程都继承；服务端在启动后和停止前按这个变量找出不在进程组里的进程，记下进程号和启动时间，停止或崩溃时一并结束、回收。只回收这两类记下来的进程（进程组里的、带标记的），回收前核对启动时间，不会回收别的子进程。
 - 崩溃或被杀：把当时的标签页存下来，1 秒后重启并重开，连续崩溃时间隔加倍；连续 5 次起不来就不再自动重启，等下一次 `ensure` / `acquire`。
 
-## 7. 后台任务、页面提示、浏览记录
+## 7. 后台任务、页面提示、浏览记录、登录过的网站、存储占用
 
-Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）用到的三样。
+前三样是 Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）和 App 的「＋」用的，后两样是 App 主页用的。
 
 ### 7.1 `browser.background_run`
 
@@ -557,7 +556,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）用到的�
 
 ### 7.2 `browser.page_hint`
 
-主人点“重排”时，App 用它决定默认选项。不用模型：服务端在当前标签页里数一下。
+主人按「＋」时，App 用它决定列表里哪一项在前（§5.2）。不用模型：服务端在当前标签页里数一下。
 
 返回 `{ "hint": "reading" | "task" | "unknown", "url", "title" }`：
 
@@ -590,3 +589,44 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）用到的�
 - 文件每 30 秒有变化才重写，服务退出、改开关时也写；保留期按 `last_at_ms` 算，超过 5000 条时去掉最久没看的。`visits_clear` 删掉 `visits.jsonl`，开关不变。`since_ms` 给了就只返回 `last_at_ms` 不早于它的。
 - 这三个方法不需要浏览器：模块关着（`enabled = false`）、节点上没有浏览器时照常。`[loader.browser] enabled = false` 时自然没有新的记录。
 
+### 7.4 登录过的网站
+
+Agent 用了主人哪些网站的登录。登录总是主人在这个浏览器里做的，Agent 不读也不填密码框；服务端按固定规则认出一次登录，记成**待定**（`pending`），Agent 看过页面后报告登录成没成、登录的是谁。
+
+记录在 `<AgentRoot>/state/browser/sign_ins.json`，`{ "sign_ins": [ … ] }`，一条：
+
+```jsonc
+{ "host": "accounts.example.com",   // 小写的主机名，不带端口和末尾的点
+  "state": "pending",                 // pending | signed_in | signed_out
+  "account": null,                    // Agent 读到的账号（网站上显示的名字或地址），至多 200 个字符
+  "signed_in_at_ms": 1796270190075,   // 认出这次登录的时间
+  "checked_at_ms": null,              // 最近一次身份检查的时间
+  "via": "form",                      // form | handover | check
+  "url": "https://accounts.example.com/home" }  // 认出时标签页显示的网页（http(s) 的才记，没有是 null），检查在这里看：很多网站的首页不显示账号
+```
+
+**认出登录**。和主流浏览器决定弹“记住密码”是同一个时机。Chromium 自己的这个信号 DevTools 拿不到（协议里没有密码管理的事件或命令），所以服务端自己判：
+
+- 页面脚本（§3.4 注入每个文档的那段，在自己的隔离环境里）看到一次“发送”：一个表单提交了，或按了一个按钮（`button`、`input[type=submit|image|button]`、`[role=button]`），或在输入框里按了回车；并且它所在的表单（不在表单里时是整个文档或那个影子根）里有一个可见的、有内容的密码框。密码框是 `type=password` 的输入框，以及用户在里面输入过、后来被页面切成明文显示的那个。只看框里有没有内容，不读内容。脚本告诉服务端这个文档的主机名。
+- 服务端随后每 0.5 秒看一次这个标签页：在加载就不算数；不在加载时数可见的密码框（页面上的、打开的影子根里的、同源 iframe 里的，加上用户输入过、切成明文还显示着的）。连续 3 秒是 0 → 记这个主机 `pending`，`via: "form"`；标签页关掉了（登录窗口自己关）也记。发送后 30 秒内没走到这一步（密码框一直在，或又回来了）→ 不记。同一个标签页再发送一次就从头看。
+- 记的是输入密码的那个文档的主机。跨站登录（在 `accounts.example.com` 输密码，再跳回 `www.example.com`）记前一个，和浏览器存密码时认的一样；跳回的那个网站这样认不出来。
+- 服务端自己的组（`_` 开头，§1）里的标签页不记。不同源的 iframe 里的登录表单现在认不出来（页面脚本到不了它们的文档）。
+- 接手：Agent 请主人接手（`request_handover`，`reason` 不论）时，服务端记下当前标签页的主机；主人交还（`hand_back` 或 `hand_to_agent`）时，接手期间如果没有按上面认出过登录（扫码、通行密钥、短信验证码），记这个主机 `pending`，`via: "handover"`。交还时还在看的标签页，等它们有了结果再判断。
+- 同一个主机再次认出：`signed_in_at_ms` 更新，`state` 回到 `pending`，`account`、`checked_at_ms` 清空。
+
+实测（Chrome for Testing 159，无头）：表单提交后跳到没有密码框的页面、页面内登录（表单藏起再移除）、跨站跳回，都在发送后约 3.5 秒记下；输错密码（跳回带错误的登录页，或页面里藏起一秒后带着错误再显示）、密码被切成明文显示而没登录成，都不记。真实网站 the-internet.herokuapp.com、practicetestautomation.com、saucedemo.com 的对、错两种情况结果相同（3.5–4.2 秒）。
+
+方法（owner 和这个 Agent 自己能调，§2.2；`sign_ins`、`sign_in_report` 不需要浏览器，模块关着也照常）：
+
+- `browser.sign_ins {}` → `{ "sign_ins": [ … ] }`，按 `signed_in_at_ms` 新的在前。
+- `browser.sign_in_report { host, signed_in, account? }`：身份检查的结果。`host` 是主机名，或这个网站上的一个 `http(s)` 地址（取它的主机）；不是时回 `invalid_argument`。“这条”先按主机名找，找不到时把两边开头的 `www.` 去掉再比（报 `example.com` 对上 `www.example.com` 那条，反过来也一样），记录里的主机名不变。`signed_in: true`：这条（没有就新建，`via: "check"`、`signed_in_at_ms` 是现在）改成 `signed_in`，记 `account`（去掉两端空白；空的当没有）和 `checked_at_ms`。`false`：`pending` 的删掉；`signed_in` 的改成 `signed_out`，`account` 留着，记 `checked_at_ms`；没有这条就什么也不做。返回更新后的那条，删掉了或没有时是 `null`。
+- `browser.sign_out_site { host }` → `{ "cookies": n }`：删掉浏览器里这个网站的数据（等同浏览器的“清除网站数据”），再删掉这条记录。
+  - cookie：浏览器里域是这个主机、它的上级域（会发给它的）或它的子域的 cookie 全部删掉（`Storage.getCookies` 之后逐个 `Network.deleteCookies`，有分区键的带上）。`n` 是删掉的个数。删上级域的 cookie 会让同一上级域下别的网站也退出登录。
+  - 存储：`https://<host>`、`http://<host>`，以及打开着的标签页里这个主机带端口的 origin，各做一次 `Storage.clearDataForOrigin {storageTypes: "all"}`：localStorage、sessionStorage（打开着的标签页里的也清掉）、IndexedDB、Cache Storage、Service Worker 都在内。
+  - 这两个命令要在页面的 CDP 会话里发（浏览器级的会话不认 `Network.deleteCookies`，`clearDataForOrigin` 回内部错误）：借一个已附着的标签页，没有就开一个 `_site` 组的空白标签页，用完关掉。浏览器没在运行时为它启动，按后台任务的方式（不重开存下来的标签页，过 `background_idle_stop_secs` 停掉，§7.1）。已打开的页面内存里的登录状态，要刷新后才看得出来。
+- `browser.clear_profile` 同时删掉这份记录。
+- `agent-browser signin <host> --account "<who>"`（登录着，账号是 `<who>`）、`agent-browser signin <host> --out`（没登录）调 `browser.sign_in_report`（ext-core 1.3.6 起）。不取租约，主人接手着时也能用；两个开关只能给一个，不给或都给是用法错误（退出码 2）。
+
+### 7.5 存储占用
+
+`browser.storage {}` → `{ "profile_bytes", "downloads_bytes", "measured_at_ms" }`：用户数据目录加缓存目录、下载目录（§6）里文件的字节数，不跟符号链接。按需在后台线程里算，结果缓存 60 秒（`measured_at_ms` 是算的时间），`clear_profile` 之后重新算。不启动浏览器，模块关着也照常。owner 和这个 Agent 自己能调（§2.2）。Spider 库的大小由 App 自己从桶里数。

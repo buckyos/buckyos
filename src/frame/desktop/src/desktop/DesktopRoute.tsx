@@ -290,7 +290,7 @@ export function DesktopRoute() {
     if (isSettingsPage(page)) openSettings(page)
   }, [snap.status, searchParams, setSearchParams])
 
-  // A link to an Agent's browser (`?agent_browser=<agent>[&mode=<mode>][&route=…][&url=…][&upgrade=<id>]`: the Agent home, a conversation's Agent panel, a notification of the personal site; the `group` of an older link is dropped).
+  // A link to an Agent's browser (`?agent_browser=<agent>[&mode=home|page][&url=…][&chat=1][&upgrade=…][&source=…][&garden=…][&thread=…]`: the Agent home, a conversation's Agent panel, a notification of the personal site; the `group` of an older link is dropped).
   const agentBrowserLinkHandled = useRef(false)
   useEffect(() => {
     const launch = agentBrowserLaunchFromParams(searchParams)

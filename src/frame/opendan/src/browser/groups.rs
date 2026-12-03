@@ -379,6 +379,18 @@ impl Groups {
         changed
     }
 
+    /// End every lease `session_id` holds: the session was stopped, and its
+    /// command was killed before it could release. Returns how many ended.
+    pub fn end_session(&mut self, session_id: &str) -> usize {
+        let mut ended = 0;
+        for group in self.groups.values_mut() {
+            let before = group.leases.len();
+            group.leases.retain(|l| l.session_id != session_id);
+            ended += before - group.leases.len();
+        }
+        ended
+    }
+
     /// Whether `lease_id` is a lease that has not ended.
     pub fn lease_valid(&self, lease_id: &str, now_ms: u64) -> bool {
         self.groups.values().any(|g| !g.user_hold && g.leases.iter().any(|l| l.lease_id == lease_id && l.expires_at_ms > now_ms))
@@ -714,6 +726,19 @@ mod tests {
         assert_eq!(g.controller(DEFAULT_GROUP, T0 + 1_003), Controller::Agent);
         g.release(&b.lease_id, None, T0 + 1_004).unwrap();
         assert_eq!(g.controller(DEFAULT_GROUP, T0 + 1_005), Controller::User);
+    }
+
+    #[test]
+    fn a_stopped_session_lets_go_of_the_browser_at_once() {
+        let mut g = Groups::new(12);
+        let ui = g.acquire(DEFAULT_GROUP, "ui-1", T0).unwrap();
+        g.acquire(DEFAULT_GROUP, "work-1", T0 + 1).unwrap();
+        g.acquire(DEFAULT_GROUP, "work-1", T0 + 2).unwrap();
+        assert_eq!(g.end_session("work-1"), 2);
+        assert_eq!(g.end_session("work-1"), 0);
+        assert!(g.lease_valid(&ui.lease_id, T0 + 3), "another session's lease stays");
+        assert_eq!(g.end_session("ui-1"), 1);
+        assert_eq!(g.controller(DEFAULT_GROUP, T0 + 4), Controller::User);
     }
 
     #[test]

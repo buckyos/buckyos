@@ -17,9 +17,9 @@
 //! - [`screen`]: a screen connection; [`input`]: what the user does as
 //!   input commands; [`requests`]: what a page shows outside itself;
 //!   [`transfer`]: uploads and downloads.
-//! - [`reflow`]: what the owner's reflow library has for an address.
 //! - [`background`]: what the service itself runs in a tab of its own.
 //! - [`hint`]: what kind of page the user looks at; [`visits`]: which pages they looked at.
+//! - [`sign_ins`]: the sites the owner signed in to; [`storage`]: the room the browser takes.
 //!
 //! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
 
@@ -33,7 +33,6 @@ pub mod identity;
 pub mod input;
 pub mod process;
 pub mod proxy;
-pub mod reflow;
 pub mod requests;
 pub mod rfb;
 pub mod rpc;
@@ -41,6 +40,8 @@ pub mod screen;
 #[cfg(test)]
 mod screen_tests;
 pub mod sessions;
+pub mod sign_ins;
+pub mod storage;
 #[cfg(test)]
 mod tests;
 pub mod transfer;
@@ -119,8 +120,6 @@ pub struct Tuning {
     pub agent_browser: Option<PathBuf>,
     /// How long a background run waits for its turn in the browser.
     pub background_queue_wait: Duration,
-    /// The owner's reflow library (default: the one of the Zone the service runs in).
-    pub reflow_library: Option<reflow::Library>,
     /// The waits of a screen connection.
     pub screen: screen::Timing,
     /// What one uploaded file may be at most, in bytes.
@@ -140,7 +139,6 @@ impl Default for Tuning {
             lease_ttl_ms: groups::LEASE_TTL_MS,
             agent_browser: None,
             background_queue_wait: Duration::from_secs(300),
-            reflow_library: None,
             screen: screen::Timing::default(),
             upload_limit: transfer::UPLOAD_LIMIT,
             zone: None,
@@ -226,9 +224,10 @@ pub struct BrowserModule {
     shared: Mutex<Shared>,
     revision: watch::Sender<u64>,
     closed: AtomicBool,
-    reflow: reflow::Reflow,
     background: background::Background,
     visits: Mutex<visits::Visits>,
+    sign_ins: Mutex<sign_ins::SignIns>,
+    storage: storage::Storage,
     /// What pages show outside themselves, for the screens.
     outside: requests::Outside,
     /// The tabs whose frames are being taken.
@@ -283,6 +282,7 @@ impl BrowserModule {
         groups.load(&groups_file);
         let written = groups.to_json();
         let visits = visits::Visits::open(groups_file.parent().expect("groups.json has a directory"), cfg.visits);
+        let sign_ins = sign_ins::SignIns::open(groups_file.parent().expect("groups.json has a directory"));
         let outside = requests::Outside::new(&tuning.dirs.clone().unwrap_or_else(|| BrowserDirs::of(&deps.agent_root)), tuning.screen.dialog);
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -316,9 +316,10 @@ impl BrowserModule {
             }),
             revision: watch::channel(0).0,
             closed: AtomicBool::new(false),
-            reflow: reflow::Reflow::default(),
             background: background::Background::default(),
             visits: Mutex::new(visits),
+            sign_ins: Mutex::new(sign_ins),
+            storage: storage::Storage::default(),
             outside,
             casts: screen::Casts::default(),
             proxies: Arc::new(proxy::Proxies::default()),
@@ -1421,6 +1422,18 @@ impl BrowserModule {
         }
     }
 
+    /// `session.stop` of a session that held the browser: its leases end now,
+    /// not when they run out, so the page is back with the user at once.
+    pub fn end_session(&self, session_id: &str) {
+        let ended = self.shared().groups.end_session(session_id);
+        if ended > 0 {
+            log::info!("browser: {ended} lease(s) of stopped session {session_id} ended");
+            self.bump();
+            self.cut_agent();
+            self.close_unattended_dialogs();
+        }
+    }
+
     /// Whether `lease_id` is a lease of the agent that has not ended.
     pub fn lease_valid(&self, lease_id: &str) -> bool {
         self.shared().groups.lease_valid(lease_id, now_ms())
@@ -1455,6 +1468,7 @@ impl BrowserModule {
     pub async fn request_handover(&self, reason: &str, note: Option<String>) -> Result<(), BrowserError> {
         self.usable()?;
         let note = note.filter(|n| !n.trim().is_empty());
+        self.sign_in_asked();
         self.shared().groups.request_handover(DEFAULT_GROUP, reason, note, now_ms());
         self.bump();
         self.cut_agent();
@@ -1478,6 +1492,9 @@ impl BrowserModule {
         };
         self.bump();
         self.cut_agent();
+        if matches!(what, Handed::HandBack | Handed::HandToAgent) {
+            self.sign_in_handed_back();
+        }
         let event = sessions::record(what, page.as_ref().map(|t| (t.url.as_str(), t.title.as_str())));
         let (agent, default_session) = (self.deps.agent.as_ref(), self.default_session());
         if let Some(sid) = sessions::post_record(agent, self.deps.owner_did.as_deref(), default_session.as_deref(), who, event).await {
@@ -1505,7 +1522,8 @@ impl BrowserModule {
     }
 
     /// `browser.clear_profile`: stop the browser and delete its logins,
-    /// site data and cache. The tabs are opened again at the next start.
+    /// site data and cache, and the sign-ins known of. The tabs are opened
+    /// again at the next start.
     pub async fn clear_profile(&self) -> Result<(), BrowserError> {
         self.usable()?;
         let mut life = self.life.lock().await;
@@ -1517,6 +1535,8 @@ impl BrowserModule {
                 Err(e) => return Err(BrowserError::new("other", format!("remove {}: {e}", dir.display()))),
             }
         }
+        self.sign_ins().clear();
+        self.storage_changed().await;
         log::info!("browser: profile {} cleared", self.dirs.profile.display());
         Ok(())
     }

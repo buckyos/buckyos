@@ -1,13 +1,15 @@
-import { expect, test } from '@playwright/test'
-import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, addressInput, asks, browse, chooseMenu, chooseMode, home, moment, noHorizontalScroll, openApp, opened, openMenu, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
+import { expect, test, type Page } from '@playwright/test'
+import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, addressInput, asks, blockOrder, home, moment, noHorizontalScroll, openApp, opened, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 
 /**
- * Home mode of the Agent browser on a phone: the owner's reading (Spider–garden split TODO §3.11) on the mock runtime.
- * The sources are the shared samples of doc/opendan/protocol/fixtures/site/, put into the mock Spider library before
- * the App opens (`window.__agentBrowserMockSeed`), with HomeStation's own sources and the real recommended list. The
- * specs play the Agent's side by writing the library (`window.__agentBrowserMock.site`) and replace `askAgent` to see
- * what the Agent is asked. The gardens are agent-browser.gardens.spec.ts.
+ * Home of the Agent browser on a phone (Agent browser product upgrade TODO §3.6) on the mock runtime: its six blocks —
+ * news and status, the Agent's to-dos, papers and gardens, websites signed in to, sources, stats. The sources are the
+ * shared samples of doc/opendan/protocol/fixtures/site/, put into the mock Spider library before the App opens
+ * (`window.__agentBrowserMockSeed`), with HomeStation's own sources and threads, the Agent browser's notifications and
+ * the browser's sign-ins. The specs play the Agent's side by writing the library (`window.__agentBrowserMock.site`),
+ * the tasks (`.tasks`) and the sign-ins (`.home`), and replace `askAgent` to see what the Agent is asked. The gardens
+ * are agent-browser.gardens.spec.ts, managing the sources agent-browser.manage.spec.ts.
  */
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
@@ -18,104 +20,296 @@ const HOMESTATION = [
   { id: 'src-paused', name: 'Paused Weekly', kind: 'rss', url: 'https://weekly.example.org/rss', basis: ['active'], notify: 'unsupported', paused: true },
   { id: 'src-alice', name: 'Alice', kind: 'person', did: 'did:bns:alice2', basis: ['friend'], notify: 'acknowledged', paused: false },
 ]
+const LINK = `/?agent_browser=${AGENT}`
+const block = (page: Page, name: string) => page.getByTestId(`ab-home-${name}`)
+const mock = <T,>(page: Page, run: (control: MockWindow['__agentBrowserMock'], agent: string) => T) =>
+  page.evaluate(([source, agent]) => (new Function('control', 'agent', `return (${source})(control, agent)`))((window as unknown as MockWindow).__agentBrowserMock, agent), [run.toString(), AGENT] as const) as Promise<Awaited<T>>
 
-test('home opens without the browser: with no source yet it offers the recommended ones and three other ways, and the gardens', async ({ page }, testInfo) => {
+test('home opens without the browser: six blocks, on a phone one column in their order, with what each has when there is nothing yet', async ({ page }, testInfo) => {
   await seed(page, {})
   await openApp(page)
   const app = page.getByTestId('agent-browser')
-  await expect(app).toHaveAttribute('data-mode', 'home')
-  // One title row: the Agent with the mode in its menu, and the address; the App draws no top of its own.
-  await expect(page.locator('[data-window-content]').getByTestId('ab-top')).toHaveCount(0)
-  await expect(page.getByTestId('mobile-header-title')).toHaveText('CodeAssistant')
-  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('Home')
-  await page.getByTestId('mobile-header-title-button').tap()
-  await expect(page.getByRole('menuitem')).toHaveText(['Home', 'Page', 'Chat'])
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('menuitem')).toHaveCount(0)
+  await expect(app).toHaveAttribute('data-view', 'home')
   await expect(home(page)).toHaveAttribute('data-status', 'absent')
-  const sources = page.getByTestId('ab-home-sources')
-  await expect(sources.getByRole('heading', { level: 2 })).toHaveText('Sources')
-  const start = sources.getByTestId('ab-site-start')
+  expect(await blockOrder(page)).toEqual(['status', 'tasks', 'cards', 'signins', 'sources', 'stats'])
+  await expect(page.locator('.ab-block h2')).toHaveText(['News and status', 'Stats', 'To-dos of CodeAssistant', 'Papers and secret gardens', 'Websites signed in to', 'Sources'])
+
+  // News and status: the browser is stopped and starts when needed; no news.
+  await expect(page.getByTestId('ab-browser-state')).toHaveAttribute('data-state', 'stopped')
+  await expect(page.getByTestId('ab-browser-state')).toContainText('It starts when you open a page or CodeAssistant needs it.')
+  await expect(page.getByTestId('ab-notifies-empty')).toBeVisible()
+  // To-dos, cards and sign-ins say what they are for.
+  await expect(page.getByTestId('ab-tasks-empty')).toContainText('Press “＋” on a page to hand CodeAssistant a task there')
+  await expect(page.getByTestId('ab-cards-empty')).toContainText('A secret garden is a reading website of your own')
+  await expect(page.getByTestId('ab-paper-new')).toHaveAccessibleName('Add a paper')
+  await expect(page.getByTestId('ab-garden-new')).toHaveAccessibleName('Add a secret garden')
+  await expect(page.getByTestId('ab-signins-empty')).toBeVisible()
+  await expect(page.getByTestId('ab-signins-intro')).toContainText('one with a QR code or a passkey is noticed only then')
+  // The sources: the recommended ones and three other ways.
+  const start = block(page, 'sources').getByTestId('ab-site-start')
   await expect(start).toContainText('Their articles go to your HomeStation and into the gardens you make.')
-  // The recommended sources of recommended.json, each with its topic, one press to add.
-  const offered = start.getByTestId('ab-recommended-source')
-  await expect(offered).toHaveCount(recommended().sources.length)
-  await expect(offered.first()).toHaveAttribute('data-source', recommended().sources[0].id)
+  await expect(start.getByTestId('ab-recommended-source')).toHaveCount(recommended().sources.length)
   await expect(start.locator(`[data-testid="ab-recommended-source"][data-source="${HN}"]`)).toContainText(preset(HN).topic)
   await expect(start.getByTestId('ab-start-points').getByRole('button')).toHaveText([/Import bookmarks/, /Open a website/, /Tell CodeAssistant/])
   await expect(page.getByTestId('ab-homestation-sources')).toHaveCount(0)
-  // The gardens: none yet, what one is, and a new one.
-  await expect(page.getByTestId('ab-gardens-empty')).toContainText('A garden is a reading website of your own')
-  await expect(page.getByTestId('ab-garden-new')).toHaveText('New secret garden')
   await expect(page.getByTestId('ab-home-maintenance')).toBeVisible()
+  await expect(page.getByTestId('ab-home-records')).toBeVisible()
+  // The stats: no article, the Agent's tokens, the storage.
+  await expect(page.getByTestId('ab-stat-feeds')).toHaveAttribute('data-value', '0/0')
+  await expect(page.getByTestId('ab-stat-tokens')).toHaveAttribute('data-value', '12480/86200')
+  await expect(page.getByTestId('ab-stat-tokens')).toContainText('12.5K today · 86.2K in 7 days')
   await expect(addressInput(page)).toHaveValue('')
-  await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
-  await expect(page.getByTestId('ab-status-agent')).toHaveText('CodeAssistant is idle')
   await noHorizontalScroll(page)
   await shot(page, testInfo, 'home-empty')
 
-  // Nothing started the browser, connected its screen or wrote to the Agent.
+  // Nothing started the browser, connected its screen or wrote to the Agent; home read what it shows.
   expect(await rpc(page, 'browser.status')).not.toHaveLength(0)
+  expect(await rpc(page, 'browser.sign_ins')).not.toHaveLength(0)
+  expect(await rpc(page, 'browser.storage')).not.toHaveLength(0)
   expect(await rpc(page, 'browser.ensure')).toEqual([])
   expect(await page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.log.length)).toBe(0)
   expect(await asks(page)).toEqual([])
   await expect(page.getByTestId('ab-screen')).toHaveCount(0)
 
-  // A task is given in the conversation, which comes up over home; so does "tell the Agent what to read".
-  await page.getByTestId('ab-give-task').tap()
-  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
-  await page.getByTestId('ab-chat-sheet-close').tap()
-  await page.getByTestId('ab-start-chat').tap()
-  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
-  await page.getByTestId('ab-chat-sheet-close').tap()
-  expect(await rpc(page, 'browser.ensure')).toEqual([])
-
-  // "Open a website" and an address entered at home are the browser's: only now is it started.
+  // "Open a website" is the browser's: only now is it started.
   await page.getByTestId('ab-start-open').tap()
-  await expect(app).toHaveAttribute('data-mode', 'page')
-  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
+  await expect(app).toHaveAttribute('data-view', 'page')
   expect(await rpc(page, 'browser.ensure')).toHaveLength(1)
-  await chooseMode(page, 'home')
-  await browse(page, 'example.com')
-  await expect.poll(async () => page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.log.filter((entry) => entry.message.type === 'tab').map((entry) => entry.message.url))).toEqual(['https://example.com'])
 })
 
-test('a recommended source is one press: the Agent is asked to install it as it is, and it waits, is prepared, then is a source', async ({ page }, testInfo) => {
+test('news: the Agent browser’s own notifications, newest first; one opens what it is about and is read', async ({ page }, testInfo) => {
+  // Home reads the news again every 30 seconds.
+  test.setTimeout(90_000)
+  await seed(page, {
+    spider: spiderObjects(),
+    gardens: [{ app_id: 'garden-news', categories: ['web', 'garden'], title: '日本新闻' }],
+    threads: [{ id: 'th-paper', name: 'Morning paper', follow: { mode: 'issue', template: 'paper', kind: 'topic', since: 1764000000000, last: { at: 1764003600000, key: 'k1', canvas_id: 'cv-1', url: '/aiworkspace/cv-1', title: 'Issue 3' } } }],
+    notifies: [
+      { id: 'n-source', title: 'Hacker News is added', message: 'Its first articles are in HomeStation.', link: `${LINK}&source=${HN}`, minutesAgo: 5 },
+      { id: 'n-garden', title: 'Your garden 日本新闻 is built', link: `${LINK}&garden=garden-news`, minutesAgo: 30, status: 'read' },
+      { id: 'n-paper', title: 'Morning paper: issue 3', link: `${LINK}&thread=th-paper`, minutesAgo: 60 },
+      { id: 'n-upgrade', title: 'Hacker News needs an upgrade', link: `${LINK}&upgrade=hn-comments-layout`, minutesAgo: 90 },
+      { id: 'n-other', title: 'Something of another App', link: '/?app=messagehub', minutesAgo: 1 },
+    ],
+  })
+  await openApp(page)
+  const rows = page.getByTestId('ab-notify')
+  await expect(rows).toHaveCount(4)
+  expect(await rows.evaluateAll((items) => items.map((item) => `${item.getAttribute('data-notify')}:${item.getAttribute('data-status')}`))).toEqual(['n-source:open', 'n-garden:read', 'n-paper:open', 'n-upgrade:open'])
+  await expect(rows.first()).toContainText('Its first articles are in HomeStation.')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'home-news')
+
+  // Each opens where it is: HomeStation with the source's feeds, the garden's App, the paper's latest issue, the request.
+  await rows.nth(0).tap()
+  await expect(rows.nth(0)).toHaveAttribute('data-status', 'read')
+  await rows.nth(1).tap()
+  await rows.nth(2).tap()
+  await expect.poll(() => opened(page)).toEqual([`source:spider:${HN}`, 'garden:garden-news@alice', 'paper:th-paper'])
+  await rows.nth(3).tap()
+  await expect(page.getByTestId('ab-upgrade-sheet')).toContainText('Hacker News 的评论页改版了')
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+  expect(await rpc(page, 'browser.ensure')).toEqual([])
+
+  // One that arrives later shows when home reads again.
+  await mock(page, (control) => control.home.notify({ id: 'n-new', title: 'Nikkei could not be added', link: '/?agent_browser=codeassistant&source=www-nikkei-com' }))
+  await expect(rows.first()).toHaveAttribute('data-notify', 'n-new', { timeout: 40_000 })
+})
+
+test('to-dos: the task being done, what it waits for, the queue in turn; a failed one stops the queue until the owner continues', async ({ page }, testInfo) => {
+  await seed(page, {})
+  await openApp(page)
+  // The tasks are the browser conversation's: it is started the first time the owner opens it.
+  await expect(page.getByTestId('ab-tasks-empty')).toBeVisible()
+  await page.getByTestId('ab-agent-fab').tap()
+  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
+  await expect.poll(async () => (await rpc(page, 'browser.bind_default')).length).toBeGreaterThan(0)
+  await page.getByTestId('ab-chat-sheet-close').tap()
+  await mock(page, (control, agent) => {
+    control.tasks.add(agent, 'Read the morning news')
+    control.tasks.add(agent, 'Compare two laptops')
+    control.tasks.add(agent, 'Book a table')
+  })
+  const current = page.getByTestId('ab-task-current')
+  await expect(current).toContainText('Read the morning news', { timeout: 10_000 })
+  const queued = page.getByTestId('ab-task-queued')
+  await expect(queued).toHaveCount(2)
+  await expect(queued).toHaveText([/Compare two laptops/, /Book a table/])
+  // The Agent asks: the owner answers in the conversation.
+  await mock(page, (control, agent) => control.tasks.ask(agent))
+  await expect(page.getByTestId('ab-task-answer')).toBeVisible({ timeout: 10_000 })
+  await expect(current).toHaveAttribute('data-tone', 'attention')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'home-tasks')
+  await page.getByTestId('ab-task-answer').tap()
+  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
+  await page.getByTestId('ab-chat-sheet-close').tap()
+  // A waiting one is taken off the queue.
+  await queued.nth(1).getByTestId('ab-task-remove').tap()
+  await expect(queued).toHaveCount(1)
+
+  // The task fails: the queue stops, and goes on when the owner says so.
+  await mock(page, (control, agent) => control.tasks.fail(agent))
+  const halted = page.getByTestId('ab-task-halted')
+  await expect(halted).toContainText('The queue stopped: “Read the morning news” failed', { timeout: 10_000 })
+  await expect(halted).toContainText('1 waiting. They start only when you continue.')
+  await expect(current).toHaveCount(0)
+  await shot(page, testInfo, 'home-tasks-halted')
+  await page.getByTestId('ab-task-continue').tap()
+  await expect(current).toContainText('Compare two laptops', { timeout: 10_000 })
+  await expect(halted).toHaveCount(0)
+  // Stopping the one being done.
+  await page.getByTestId('ab-task-stop').tap()
+  await expect(current).toHaveCount(0, { timeout: 10_000 })
+
+  // "Add" gives a task without a page.
+  await page.getByTestId('ab-task-add').tap()
+  await expect(page.getByTestId('ab-task-sheet')).toBeVisible()
+  await expect(page.getByTestId('ab-task-page')).toHaveCount(0)
+  await page.getByTestId('ab-task-cancel').tap()
+  expect(await rpc(page, 'browser.ensure')).toEqual([])
+})
+
+test('papers and gardens are one list, newest update first; a paper opens its latest issue, a garden its App', async ({ page }, testInfo) => {
+  const feed = sample('feed') as { status: Record<string, unknown> }
+  await seed(page, {
+    spider: { ...spiderObjects((spider) => { spider.gardens = { 'garden-news@alice': { title: '日本新闻', sources: [YAHOO], login: false, granted_at: 1764000000000, granted_by: 'did:bns:alice' } } }), [`_data/feed/${YAHOO}.json`]: JSON.stringify({ ...feed, status: { ...feed.status, published_at: 1764002000000 } }) },
+    gardens: [{ app_id: 'garden-news', categories: ['web', 'garden'], title: '日本新闻' }, { app_id: 'garden-tech', categories: ['web', 'garden'], title: 'Tech weekly' }],
+    threads: [
+      { id: 'th-paper', name: 'Morning paper', follow: { mode: 'issue', since: 1764000000000, last: { at: 1764003600000, url: '/aiworkspace/cv-1', title: 'Issue 3' } } },
+      { id: 'th-living', name: 'Lakers season', follow: { mode: 'living', since: 1764000000000, last: { at: 1764001000000, url: '/aiworkspace/cv-2' } } },
+      { id: 'th-new', name: 'Fresh paper', follow: { mode: 'issue', since: 1764000000000 } },
+      { id: 'th-plain', name: 'Just a topic', follow: null },
+    ],
+  })
+  await openApp(page)
+  const cards = block(page, 'cards').locator('[data-testid="ab-garden"], [data-testid="ab-paper"]')
+  expect(await cards.evaluateAll((items) => items.map((item) => item.getAttribute('data-paper') ?? item.getAttribute('data-garden')))).toEqual(['th-paper', 'garden-news@alice', 'th-living', 'th-new', 'garden-tech@alice'])
+  await expect(cards.nth(0)).toContainText(`Paper · Latest issue ${await moment(page, 1764003600000)}`)
+  await expect(cards.nth(0)).toContainText('Issue 3')
+  await expect(cards.nth(1)).toContainText(`Secret garden · Updated ${await moment(page, 1764002000000)}`)
+  await expect(cards.nth(2)).toContainText(`Paper · Updated ${await moment(page, 1764001000000)}`)
+  await expect(cards.nth(3)).toContainText('No issue yet')
+  await expect(cards.nth(3)).toBeDisabled()
+  await expect(cards.nth(4)).toContainText('Nothing published yet')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'home-cards')
+  await cards.nth(0).tap()
+  await cards.nth(1).tap()
+  await page.getByTestId('ab-paper-new').tap()
+  await expect.poll(() => opened(page)).toEqual(['paper:th-paper', 'garden:garden-news@alice', 'new_paper'])
+  // What a garden reads is changed from ⋯.
+  await page.locator('[data-testid="ab-garden-more"][data-garden="garden-news@alice"]').tap()
+  await expect(page.getByTestId('ab-garden-sheet')).toHaveAccessibleName('日本新闻')
+  await page.getByTestId('ab-garden-sheet-close').tap()
+  await page.getByTestId('ab-garden-new').tap()
+  await expect(page.getByTestId('ab-new-garden-sheet')).toBeVisible()
+  expect(await asks(page)).toEqual([])
+})
+
+test('websites signed in to: what each is, the sources using it; a pending one is checked by the Agent, one is signed out of, all are cleared', async ({ page }, testInfo) => {
+  await seed(page, {
+    spider: spiderObjects(),
+    signIns: {
+      [AGENT]: [
+        { host: 'login.yahoo.co.jp', state: 'signed_in', account: 'alice@yahoo.co.jp', minutesAgo: 60 * 26 },
+        { host: 'www.nikkei.com', state: 'pending', minutesAgo: 5, via: 'handover', url: 'https://www.nikkei.com/mypage' },
+        { host: 'github.com', state: 'signed_out', account: 'alice', minutesAgo: 60 * 24 * 9 },
+      ],
+    },
+  })
+  await openApp(page)
+  const rows = page.getByTestId('ab-signin')
+  expect(await rows.evaluateAll((items) => items.map((item) => `${item.getAttribute('data-host')}:${item.getAttribute('data-state')}`))).toEqual(['www.nikkei.com:pending', 'login.yahoo.co.jp:signed_in', 'github.com:signed_out'])
+  const yahoo = page.locator('[data-testid="ab-signin"][data-host="login.yahoo.co.jp"]')
+  const nikkei = page.locator('[data-testid="ab-signin"][data-host="www.nikkei.com"]')
+  await expect(yahoo.getByTestId('ab-signin-state')).toHaveText('Signed in as alice@yahoo.co.jp')
+  // A host of the same website (yahoo.co.jp) is the sign-in the source uses.
+  await expect(yahoo.getByTestId('ab-signin-sources')).toHaveText('Used by 雅虎日本')
+  await expect(nikkei.getByTestId('ab-signin-state')).toHaveText('Not checked yet')
+  await expect(nikkei.getByTestId('ab-signin-sources')).toHaveText('Used by 日经')
+  await expect(page.locator('[data-testid="ab-signin"][data-host="github.com"]').getByTestId('ab-signin-sources')).toHaveCount(0)
+  await expect(page.getByTestId('ab-signin-check')).toHaveCount(1)
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'home-signins')
+
+  // "Check" asks the Agent in the fixed format, on the page the sign-in was noticed on; its report makes the row green.
+  await nikkei.getByTestId('ab-signin-check').tap()
+  expect(await asks(page)).toEqual(['Please check which account I am signed in with on this website.\nSite: www.nikkei.com\nURL: https://www.nikkei.com/mypage'])
+  await expect(nikkei.getByTestId('ab-signin-state')).toHaveText('CodeAssistant is asked to check it')
+  await mock(page, (control, agent) => control.home.report(agent, 'www.nikkei.com', true, 'alice@nikkei'))
+  await expect(nikkei).toHaveAttribute('data-state', 'signed_in', { timeout: 40_000 })
+  await expect(nikkei.getByTestId('ab-signin-state')).toHaveText('Signed in as alice@nikkei')
+
+  // Signing out of one says which sources lose it.
+  await yahoo.getByTestId('ab-signin-out').tap()
+  const confirm = page.getByTestId('ab-signout-confirm')
+  await expect(confirm).toHaveAccessibleName('Sign out of login.yahoo.co.jp?')
+  await expect(page.getByTestId('ab-signout-sources').locator('li')).toHaveText(['雅虎日本'])
+  await shot(page, testInfo, 'home-signout-confirm')
+  await page.getByTestId('ab-signout-accept').tap()
+  await expect(confirm).toHaveCount(0)
+  expect(await rpc(page, 'browser.sign_out_site')).toEqual([{ host: 'login.yahoo.co.jp' }])
+  await expect(yahoo).toHaveCount(0)
+
+  // Clearing every sign-in clears the browser's profile.
+  await page.getByTestId('ab-signins-clear').tap()
+  await page.getByTestId('ab-signins-clear-accept').tap()
+  await expect(rows).toHaveCount(0)
+  await expect(page.getByTestId('ab-signins-empty')).toBeVisible()
+  expect(await rpc(page, 'browser.clear_profile')).toHaveLength(1)
+
+  // The records are opened from here.
+  await page.getByTestId('ab-home-records').tap()
+  await expect(page.getByTestId('ab-manage')).toBeVisible()
+})
+
+test('a recommended source is one press: the Agent is asked at once, and home shows it as being added until it is a source', async ({ page }, testInfo) => {
   await seed(page, {})
   await openApp(page)
   const row = page.locator(`[data-testid="ab-recommended-source"][data-source="${HN}"]`)
   await row.getByTestId('ab-recommended-add').tap()
-  expect(await asks(page)).toEqual([['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`].join('\n')])
   const add = page.getByTestId('ab-site-add')
   await expect(add).toHaveAttribute('data-state', 'asked')
-  await expect(add).toContainText(`Asked CodeAssistant to add ${preset(HN).title}`)
   await expect(row).toHaveAttribute('data-taken', 'pending')
   await expect(row.getByTestId('ab-recommended-add')).toBeDisabled()
-  await shot(page, testInfo, 'home-preset-asked')
-  // Another one waits for its turn.
+  // Another is asked at once too: nothing waits in the App.
   await page.locator(`[data-testid="ab-recommended-source"][data-source="${YAHOO}"]`).getByTestId('ab-recommended-add').tap()
   await expect(add).toHaveCount(2)
-  await expect(add.nth(1)).toHaveAttribute('data-state', 'queued')
-  expect(await asks(page)).toHaveLength(1)
+  await expect(add.nth(1)).toHaveAttribute('data-state', 'asked')
+  expect(await asks(page)).toEqual([
+    ['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`].join('\n'),
+    ['Please add this website as a reading source.', `Title: ${preset(YAHOO).title}`, `Preset: ${YAHOO}`].join('\n'),
+  ])
+  await shot(page, testInfo, 'home-preset-asked')
 
-  // The Work copied the sample package: the source is prepared, then synced once; the next one goes out.
+  // The Work copied the sample package: it is a source, and no longer being added.
   const spider = JSON.parse(spiderObjects((value) => { value.sources = []; value.upgrades = [] })[SPIDER_KEY]) as { sources: Source[] }
-  const hn: Source = { id: HN, title: 'Hacker News', home_url: 'https://news.ycombinator.com/', match: [{ host: 'news.ycombinator.com' }], needs: 'http', job: `src-${HN}`, state: 'preparing', note: null }
-  spider.sources.push(hn)
+  spider.sources.push({ id: HN, title: 'Hacker News', home_url: 'https://news.ycombinator.com/', match: [{ host: 'news.ycombinator.com' }], needs: 'http', job: `src-${HN}`, state: 'preparing', note: null })
   await put(page, SPIDER_KEY, spider)
-  await expect(add.first()).toHaveAttribute('data-state', 'preparing', { timeout: 10_000 })
-  await expect(add.first()).toContainText('CodeAssistant is preparing Hacker News')
-  await expect(sourceRow(page, HN)).toHaveAttribute('data-state', 'preparing')
-  hn.state = 'active'
-  await put(page, SPIDER_KEY, spider)
-  await put(page, `_data/feed/${HN}.json`, { ...sample('feed'), source: HN, items: [], status: { ...(sample('feed').status as object), pending: null } })
-  await expect(add).toHaveCount(1, { timeout: 10_000 })
-  await expect(sourceRow(page, HN)).toHaveAttribute('data-state', 'ok')
-  await expect.poll(async () => (await asks(page))[1]).toBe(['Please add this website as a reading source.', `Title: ${preset(YAHOO).title}`, `Preset: ${YAHOO}`].join('\n'))
+  await expect(sourceRow(page, HN)).toHaveAttribute('data-state', 'preparing', { timeout: 10_000 })
+  await expect(add).toHaveCount(1)
   await expect(page.getByTestId('ab-site-start')).toHaveCount(0)
 })
 
-test('the sources at home: what each is doing, a source opened with its sign-in and its upgrade request, HomeStation’s own as they are', async ({ page }, testInfo) => {
+test('a request that cannot be sent says so and goes out when the owner tries again; the owner can stop waiting', async ({ page }) => {
+  await seed(page, {})
+  await openApp(page)
+  await recordAsks(page, false)
+  await page.locator(`[data-testid="ab-recommended-source"][data-source="${HN}"]`).getByTestId('ab-recommended-add').tap()
+  const add = page.getByTestId('ab-site-add')
+  await expect(add).toHaveAttribute('data-state', 'unsent')
+  await expect(page.getByTestId('ab-site-notice')).toHaveAttribute('data-kind', 'add_unsent')
+  await page.getByTestId('ab-site-notice-dismiss').tap()
+  await recordAsks(page)
+  await page.getByTestId('ab-site-add-retry').tap()
+  await expect(add).toHaveAttribute('data-state', 'asked')
+  expect(await asks(page)).toEqual([['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`].join('\n')])
+  await page.getByTestId('ab-site-add-remove').tap()
+  await expect(add).toHaveCount(0)
+})
+
+test('the sources at home: what each is doing; one opens its feeds in HomeStation, ⋯ manages it; HomeStation’s own as they are', async ({ page }, testInfo) => {
   const feed = sample('feed') as { status: Record<string, unknown>; updated_at: number }
   await seed(page, {
     readOnly: [AGENT],
@@ -123,11 +317,9 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
     spider: {
       ...spiderObjects((spider) => {
         spider.maintainer = { agent: 'did:bns:assistant.alice', goal_id: 'g-1' }
-        // Two were put in by a goal that follows a topic: one says which, one does not.
         Object.assign(spider.sources.find((source) => source.id === HN)!, { added_by: 'goal:g-home', added_for: '湖人赛季' })
         spider.sources.find((source) => source.id === NIKKEI)!.added_by = 'goal:g-home'
       }),
-      // Nikkei was added in the end, and needs the owner to sign in.
       [`_data/feed/${NIKKEI}.json`]: JSON.stringify({ ...feed, source: NIKKEI, items: [], status: { ...feed.status, state: 'needs_login', pending: null, login_url: 'https://www.nikkei.com/login', error: { kind: 'auth', message: 'the session expired', at: 1764001800000 } } }),
     },
   })
@@ -139,53 +331,32 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
   await expect(sourceRow(page, HN)).toContainText('Not updated until you decide on the upgrade')
   await expect(sourceRow(page, NIKKEI)).toContainText('Could not be added: 正文需要订阅，只能取到列表')
   await expect(sourceRow(page, HN).getByTestId('ab-source-added')).toHaveText('Added by an Agent for 湖人赛季')
-  await expect(sourceRow(page, NIKKEI).getByTestId('ab-source-added')).toHaveText('Added by an Agent')
   await expect(sourceRow(page, YAHOO).getByTestId('ab-source-added')).toHaveCount(0)
-  // At the top: who maintains the sources, and that this Agent cannot.
   await expect(page.getByTestId('ab-site-maintainer')).toContainText('Your sources are maintained by BuckyOS Assistant, not by CodeAssistant.')
   await expect(page.getByTestId('ab-site-read-only')).toContainText('CodeAssistant has read-only access')
-  // HomeStation's own website and RSS sources, read-only: fetched, failing since the last success, paused. People are not listed.
+  // HomeStation's own website and RSS sources: fetched, failing since the last success, paused. People are not listed.
   const fetched = page.getByTestId('ab-homestation-source')
   await expect(page.getByTestId('ab-homestation-sources').getByRole('heading')).toHaveText('Fetched by HomeStation')
   expect(await fetched.evaluateAll((rows) => rows.map((row) => `${row.getAttribute('data-source')}:${row.getAttribute('data-tone')}`))).toEqual(['src-techcrunch:ok', 'src-hn:failed', 'src-paused:idle'])
-  await expect(fetched.nth(0)).toContainText(`RSS · Fetched ${await moment(page, 1764001800000)}`)
   await expect(fetched.nth(1)).toContainText('Website · Cannot fetch it: Rate limited (HTTP 429)')
-  await expect(fetched.nth(2)).toContainText('Paused')
-  await expect(fetched.first().locator('button')).toHaveCount(0)
   await noHorizontalScroll(page)
   await shot(page, testInfo, 'home-sources')
-  await page.getByTestId('ab-homestation-open').tap()
-  expect(await opened(page)).toEqual(['homestation'])
 
-  // One source: what it is doing, which gardens read it, what waits.
+  // A row shows what the source brought, in HomeStation; HomeStation's own rows too.
   await sourceRow(page, YAHOO).tap()
+  await fetched.nth(0).tap()
+  await page.getByTestId('ab-homestation-open').tap()
+  await expect.poll(() => opened(page)).toEqual([`source:spider:${YAHOO}`, 'source:homestation:src-techcrunch', 'homestation'])
+
+  // ⋯ is what can be done about it.
+  await page.locator(`[data-testid="ab-source-more"][data-source="${YAHOO}"]`).tap()
   const sheet = page.getByTestId('ab-source-sheet')
   await expect(sheet).toHaveAccessibleName('雅虎日本')
-  await expect(page.getByTestId('ab-source-gardens')).toHaveText('None reads it yet')
   await expect(page.getByTestId('ab-source-pending')).toHaveText('2 new articles wait for translation: today’s budget is used up')
-  await shot(page, testInfo, 'source-sheet')
   await page.getByTestId('ab-source-sheet-close').tap()
-
-  // The Agent got Nikkei working; it now waits for the owner's sign-in, which is done on the original site.
-  const spider = await spiderNow(page)
-  spider.sources.find((source) => source.id === NIKKEI)!.state = 'active'
-  await put(page, SPIDER_KEY, spider)
-  await chooseMenu(page, 'Reload')
-  await expect(sourceRow(page, NIKKEI)).toHaveAttribute('data-state', 'needs_login')
-  await expect(sourceRow(page, NIKKEI)).toContainText('Needs you to sign in on the original site')
-  await sourceRow(page, NIKKEI).tap()
-  await expect(page.getByTestId('ab-source-state')).toContainText(`Synced ${await moment(page, 1764001800000)}`)
-  await page.getByTestId('ab-source-sign-in').tap()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
-  await expect(addressInput(page)).toHaveValue('www.nikkei.com/login')
-
-  // A source with an open upgrade request shows it, whatever its feed says; it opens the request.
-  await chooseMode(page, 'home')
-  await sourceRow(page, HN).tap()
+  await page.locator(`[data-testid="ab-source-more"][data-source="${HN}"]`).tap()
   await expect(sheet.getByTestId('ab-site-upgrade')).toContainText('Hacker News 的评论页改版了')
-  await expect(sheet.getByTestId('ab-source-added')).toHaveText('Added by an Agent for 湖人赛季')
   await sheet.getByTestId('ab-site-upgrade-open').tap()
-  await expect(page.getByTestId('ab-upgrade-sheet')).toContainText('评论改成按需加载')
   await expect(page.getByTestId('ab-upgrade-accept')).toBeDisabled()
   await page.getByTestId('ab-upgrade-sheet-close').tap()
 
@@ -195,167 +366,24 @@ test('the sources at home: what each is doing, a source opened with its sign-in 
   await expect(page.getByTestId('ab-site-maintainer')).toHaveCount(0)
 })
 
-test('Reflow on a page the owner has opens it at home; on any other it offers three choices, ordered by what the page looks like', async ({ page }, testInfo) => {
-  await seed(page, { spider: spiderObjects(), hints: { 'forms.example.org': 'task' } })
-  await openApp(page)
-  const app = page.getByTestId('agent-browser')
-  const reflow = () => chooseMenu(page, 'Reflow')
-  await chooseMode(page, 'page')
-  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
-  // No page, no reflow.
-  const menu = await openMenu(page)
-  await expect(menu.getByRole('menuitem', { name: 'Tabs: 0' })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Reflow' })).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  await expect(menu).toHaveCount(0)
-
-  // A page of a source's website: home, with that source open.
-  await browse(page, 'https://news.yahoo.co.jp/categories/it')
-  for (const [name, control] of [['address', addressInput(page)], ['more', page.getByTestId('mobile-header-more')]] as const) {
-    const box = await control.boundingBox()
-    expect(box && box.x >= 0 && box.x + box.width <= 390, name).toBe(true)
-  }
-  await openMenu(page)
-  await shot(page, testInfo, 'page-reflow-button')
-  await menu.getByRole('menuitem', { name: 'Reflow' }).tap()
-  await expect(app).toHaveAttribute('data-mode', 'home')
-  await expect(page.getByTestId('ab-source-sheet')).toHaveAccessibleName('雅虎日本')
-  await expect(page.getByTestId('ab-reflow-sheet')).toHaveCount(0)
-  expect(await rpc(page, 'browser.page_hint')).toEqual([])
-  expect(await asks(page)).toEqual([])
-  await page.getByTestId('ab-source-sheet-close').tap()
-
-  // A page that reads like an article: adding the website comes first.
-  await chooseMode(page, 'page')
-  await browse(page, 'https://news.example.net/story/7')
-  await reflow()
-  const choices = page.getByTestId('ab-reflow-choices')
-  await expect(choices).toHaveAttribute('data-hint', 'reading')
-  await expect(choices.getByRole('button')).toHaveText([/Add to my reading/, /Ask CodeAssistant to do something here/, /Tidy this page only/])
-  await expect(page.getByTestId('ab-reflow-choice-add')).toHaveAttribute('data-first', 'true')
-  await expect(page.getByTestId('ab-reflow-choice-add')).toContainText('new articles go to your HomeStation and your gardens')
-  await expect(page.getByTestId('ab-reflow-page')).toContainText('news.example.net/story/7')
-  expect(await rpc(page, 'browser.page_hint')).toEqual([{}])
-  await noHorizontalScroll(page)
-  await shot(page, testInfo, 'reflow-choices-reading')
-  // "Tidy this page only" asks first, with room for a line to the Agent; nothing is sent before the owner confirms.
-  await page.getByTestId('ab-reflow-choice-tidy').tap()
-  await expect(page.getByTestId('ab-tidy-sheet')).toHaveAccessibleName('Tidy this page only')
-  await expect(page.getByTestId('ab-tidy-page')).toContainText('news.example.net/story/7')
-  await page.getByTestId('ab-tidy-cancel').tap()
-  expect(await asks(page)).toEqual([])
-
-  // A page with a form to fill in: handing it to the Agent comes first, and is the handover of the page.
-  await browse(page, 'https://forms.example.org/licence')
-  await reflow()
-  await expect(choices).toHaveAttribute('data-hint', 'task')
-  await expect(choices.getByRole('button')).toHaveText([/Ask CodeAssistant to do something here/, /Add to my reading/, /Tidy this page only/])
-  await page.getByTestId('ab-reflow-choice-task').tap()
-  await expect(page.getByTestId('ab-hand-to-agent-sheet')).toBeVisible()
-  await expect(page.getByTestId('ab-handover-page')).toContainText('forms.example.org/licence')
-  await page.getByTestId('ab-handover-note').fill('Renew my licence')
-  await page.getByTestId('ab-handover-confirm').tap()
-  await expect.poll(() => rpc(page, 'browser.hand_to_agent')).toEqual([{ group_id: 'default' }])
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
-
-  // Anything else: adding comes first.
-  await browse(page, 'https://shop.example.org/')
-  await reflow()
-  await expect(choices).toHaveAttribute('data-hint', 'unknown')
-  await expect(page.getByTestId('ab-reflow-choice-add')).toHaveAttribute('data-first', 'true')
-})
-
-test('adding a website asks the Agent once in the fixed format; home shows it waiting, then being prepared, then as a source', async ({ page }, testInfo) => {
-  await seed(page, { spider: spiderObjects() })
-  await openApp(page)
-  const app = page.getByTestId('agent-browser')
-  await browse(page, 'https://www3.nhk.or.jp/news/')
-  await chooseMenu(page, 'Reflow')
-  await page.getByTestId('ab-reflow-choice-add').tap()
-  const sheet = page.getByTestId('ab-add-sheet')
-  await expect(sheet).toHaveAccessibleName('Add www3.nhk.or.jp to your reading')
-  await expect(sheet).toContainText('its articles go to your HomeStation and to the gardens you choose')
-  await expect(page.getByTestId('ab-add-page')).toContainText('www3.nhk.or.jp/news')
-  await page.getByTestId('ab-add-note').fill('Only the science and culture sections')
-  await shot(page, testInfo, 'add-sheet')
-  await page.getByTestId('ab-add-confirm').tap()
-
-  // Home, with the request shown over the sources.
-  await expect(app).toHaveAttribute('data-mode', 'home')
-  await expect(home(page)).toHaveAttribute('data-place', 'reading')
-  const add = page.getByTestId('ab-site-add')
-  await expect(add).toHaveAttribute('data-state', 'asked')
-  await expect(add).toContainText('Asked CodeAssistant to add www3.nhk.or.jp')
-  await expect(add).toContainText('It shows in your sources when the first articles are ready.')
-  expect(await asks(page)).toEqual([[
-    'Please add this website as a reading source.',
-    'URL: https://www3.nhk.or.jp/news/',
-    'Title: www3.nhk.or.jp',
-    'Note: Only the science and culture sections',
-  ].join('\n')])
-  await noHorizontalScroll(page)
-  await shot(page, testInfo, 'home-add-asked')
-
-  // The same website is not asked for twice while it is pending: Reflow on it goes back to home.
-  await chooseMode(page, 'page')
-  await browse(page, 'https://www3.nhk.or.jp/news/html/20261125/k1.html')
-  await chooseMenu(page, 'Reflow')
-  await expect(app).toHaveAttribute('data-mode', 'home')
-  await expect(page.getByTestId('ab-reflow-sheet')).toHaveCount(0)
-  await expect(add).toHaveCount(1)
-  expect(await asks(page)).toHaveLength(1)
-  // It survives closing the App, and is not asked for again.
-  await openApp(page, '', true)
-  await expect(add).toHaveAttribute('data-state', 'asked')
-
-  // The Work wrote the source as `preparing`: the App sees it by itself.
-  const spider = await spiderNow(page)
-  const nhk: Source = { ...spider.sources[0], id: 'www3-nhk-or-jp', title: 'NHK 新闻', home_url: 'https://www3.nhk.or.jp/news/', match: [{ host: 'www3.nhk.or.jp' }], job: 'src-www3-nhk-or-jp', state: 'preparing', note: null }
-  spider.sources.push(nhk)
-  await put(page, SPIDER_KEY, spider)
-  await expect(add).toHaveAttribute('data-state', 'preparing', { timeout: 10_000 })
-  await expect(add).toContainText('CodeAssistant is preparing NHK 新闻')
-  await expect(sourceRow(page, 'www3-nhk-or-jp')).toContainText('Being prepared: its first sync is under way.')
-  await shot(page, testInfo, 'home-add-preparing')
-
-  // Handed over and synced once: the request is done, and the source is in the list with its state.
-  nhk.state = 'active'
-  await put(page, SPIDER_KEY, spider)
+test('what needs the owner is over home: a source waiting for the owner’s sign-in opens its sign-in page in the browser', async ({ page }) => {
   const feed = sample('feed') as { status: Record<string, unknown> }
-  await put(page, '_data/feed/www3-nhk-or-jp.json', { ...feed, source: 'www3-nhk-or-jp', items: [], status: { ...feed.status, pending: null } })
-  await expect(add).toHaveCount(0, { timeout: 10_000 })
-  await expect(sourceRow(page, 'www3-nhk-or-jp')).toHaveAttribute('data-state', 'ok')
-
-  // A website the reading has is not asked for at all: Reflow on it opens its source.
-  await chooseMode(page, 'page')
-  await browse(page, 'https://www3.nhk.or.jp/news/html/20261126/k2.html')
-  await chooseMenu(page, 'Reflow')
-  await expect(page.getByTestId('ab-source-sheet')).toHaveAccessibleName('NHK 新闻')
-  expect(await asks(page)).toEqual([])
-})
-
-test('a request that cannot be sent says so and goes out when the owner tries again; the owner can stop waiting', async ({ page }) => {
+  await seed(page, {
+    spider: {
+      ...spiderObjects((spider) => { spider.sources.find((source) => source.id === NIKKEI)!.state = 'active' }),
+      [`_data/feed/${NIKKEI}.json`]: JSON.stringify({ ...feed, source: NIKKEI, items: [], status: { ...feed.status, state: 'needs_login', pending: null, login_url: 'https://www.nikkei.com/login' } }),
+    },
+  })
   await openApp(page)
-  await recordAsks(page, false)
-  await browse(page, 'https://blog.example.net/')
-  await chooseMenu(page, 'Reflow')
-  await page.getByTestId('ab-reflow-choice-add').tap()
-  await page.getByTestId('ab-add-confirm').tap()
-  // With no source yet, what is being added shows with the ways to start.
-  await expect(page.getByTestId('ab-site-start')).toBeVisible()
-  const add = page.getByTestId('ab-site-add')
-  await expect(add).toHaveAttribute('data-state', 'unsent')
-  await expect(page.getByTestId('ab-site-notice')).toHaveAttribute('data-kind', 'add_unsent')
-  await page.getByTestId('ab-site-notice-dismiss').tap()
-  await recordAsks(page)
-  await page.getByTestId('ab-site-add-retry').tap()
-  await expect(add).toHaveAttribute('data-state', 'asked')
-  expect(await asks(page)).toEqual(['Please add this website as a reading source.\nURL: https://blog.example.net/\nTitle: blog.example.net'])
-  await page.getByTestId('ab-site-add-remove').tap()
-  await expect(add).toHaveCount(0)
+  const login = block(page, 'status').getByTestId('ab-site-login')
+  await expect(login).toContainText('日经')
+  await expect(block(page, 'status').getByTestId('ab-site-upgrade')).toHaveAttribute('data-upgrade', 'hn-comments-layout')
+  await login.getByTestId('ab-site-login-open').tap()
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
+  await expect(addressInput(page)).toHaveValue('www.nikkei.com/login')
 })
 
-test('bookmarks are imported from a file of the Zone: one entry per website, none ticked, added one at a time', async ({ page }, testInfo) => {
+test('bookmarks are imported from a file of the Zone: one entry per website, none ticked, each asked of the Agent', async ({ page }, testInfo) => {
   const bookmarks = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
 <TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
@@ -374,11 +402,11 @@ test('bookmarks are imported from a file of the Zone: one entry per website, non
   await seed(page, { spider: spiderObjects() })
   await openApp(page)
   await putZoneFile(page, '/home/Documents/bookmarks.html', Buffer.from(bookmarks), 'text/html')
-  // There are sources already: "Add a website" offers the recommended ones and the same three ways.
   await page.getByTestId('ab-source-add').tap()
   const start = page.getByTestId('ab-start-sheet')
   await expect(start).toBeVisible()
   await expect(start.locator(`[data-testid="ab-recommended-source"][data-source="${YAHOO}"]`)).toHaveAttribute('data-taken', 'added')
+  await expect(start).toContainText('Go to a website you read, then press “＋” at the end of its address.')
   await page.getByTestId('ab-start-bookmarks').tap()
   await pickZone(selectDialog(page), '/home/Documents/bookmarks.html')
 
@@ -387,12 +415,9 @@ test('bookmarks are imported from a file of the Zone: one entry per website, non
   await expect(rows).toHaveCount(4)
   expect(await rows.evaluateAll((items) => items.map((item) => item.getAttribute('data-host')))).toEqual(['www3.nhk.or.jp', 'news.yahoo.co.jp', 'www.itmedia.co.jp', 'arstechnica.com'])
   expect(await rows.evaluateAll((items) => items.map((item) => item.getAttribute('aria-checked')))).toEqual(['false', 'false', 'false', 'false'])
-  // What the reading has cannot be added again; several bookmarks of one website are one entry.
   await expect(rows.nth(1)).toBeDisabled()
   await expect(rows.nth(1)).toContainText('Already in your reading')
   await expect(rows.nth(2)).toContainText('Bookmarks: 2')
-  await expect(rows.nth(0)).toContainText('NHK ニュース')
-  await expect(page.getByTestId('ab-bookmarks-add')).toBeDisabled()
   await rows.nth(0).tap()
   await rows.nth(2).tap()
   await expect(page.getByTestId('ab-bookmarks-add')).toHaveText('Add selected: 2')
@@ -402,31 +427,22 @@ test('bookmarks are imported from a file of the Zone: one entry per website, non
   await expect(sheet).toHaveCount(0)
   await expect(start).toHaveCount(0)
 
-  // One request at a time: the first is asked, the second waits for its turn.
+  // Each is asked of the Agent, one message after the other; both show as being added.
   const adds = page.getByTestId('ab-site-add')
   await expect(adds).toHaveCount(2)
-  await expect(adds.nth(0)).toHaveAttribute('data-state', 'asked')
-  await expect(adds.nth(1)).toHaveAttribute('data-state', 'queued')
-  await expect(adds.nth(1)).toContainText('www.itmedia.co.jp waits for its turn')
-  expect(await asks(page)).toEqual(['Please add this website as a reading source.\nURL: https://www3.nhk.or.jp/news/\nTitle: NHK ニュース'])
-  await shot(page, testInfo, 'home-add-queue')
-
-  // The first one is being prepared: the second still waits. Once the first is past that (here: it failed), the second goes out.
+  await expect(adds.nth(1)).toHaveAttribute('data-state', 'asked')
+  await expect.poll(() => asks(page)).toEqual([
+    'Please add this website as a reading source.\nURL: https://www3.nhk.or.jp/news/\nTitle: NHK ニュース',
+    'Please add this website as a reading source.\nURL: https://www.itmedia.co.jp/\nTitle: www.itmedia.co.jp',
+  ])
+  await shot(page, testInfo, 'home-adds')
+  // One became a source (here: one that failed): it is a source row, no longer being added.
   const spider = await spiderNow(page)
-  const nhk: Source = { ...spider.sources[0], id: 'www3-nhk-or-jp', title: 'NHK', home_url: 'https://www3.nhk.or.jp/news/', match: [{ host: 'www3.nhk.or.jp' }], state: 'preparing', note: null }
-  spider.sources.push(nhk)
-  await put(page, SPIDER_KEY, spider)
-  await expect(adds.nth(0)).toHaveAttribute('data-state', 'preparing', { timeout: 10_000 })
-  await expect(adds.nth(1)).toHaveAttribute('data-state', 'queued')
-  expect(await asks(page)).toHaveLength(1)
-  nhk.state = 'failed'
-  nhk.note = 'the site refuses automated requests'
+  spider.sources.push({ ...spider.sources[0], id: 'www3-nhk-or-jp', title: 'NHK', home_url: 'https://www3.nhk.or.jp/news/', match: [{ host: 'www3.nhk.or.jp' }], state: 'failed', note: 'the site refuses automated requests' })
   await put(page, SPIDER_KEY, spider)
   await expect(sourceRow(page, 'www3-nhk-or-jp')).toContainText('Could not be added: the site refuses automated requests', { timeout: 10_000 })
-  await expect.poll(async () => (await asks(page))[1]).toBe('Please add this website as a reading source.\nURL: https://www.itmedia.co.jp/\nTitle: www.itmedia.co.jp')
   await expect(adds).toHaveCount(1)
   await expect(adds.nth(0)).toHaveAttribute('data-key', 'www-itmedia-co-jp')
-  await expect(adds.nth(0)).toHaveAttribute('data-state', 'asked')
 })
 
 test('an upgrade request is answered from its link: "Upgrade" asks the Agent in the fixed format and records it, "Not now" only records it', async ({ page }, testInfo) => {
@@ -435,12 +451,10 @@ test('an upgrade request is answered from its link: "Upgrade" asks the Agent in 
       spider.upgrades.push({ id: 'translate-model', title: '翻译模型要换', summary: '现在的翻译模型下月停用，建议换成同一家的新版本。', file: 'upgrades/2026-11-25-translate-model.md', goal_id: GOAL, opened_at: 1764003000000, state: 'open' })
     }),
   })
-  // The notification's link: home, with the request open.
-  await openApp(page, `&agent_browser=${AGENT}&mode=home&upgrade=hn-comments-layout`)
+  await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-layout`)
   expect(new URL(page.url()).search).toBe('?scenario=normal')
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
   const sheet = page.getByTestId('ab-upgrade-sheet')
-  await expect(sheet).toBeVisible()
-  await expect(sheet).toContainText('Hacker News')
   await expect(sheet).toContainText('Hacker News 的评论页改版了')
   await expect(sheet).toContainText('评论改成按需加载，现在只能取到前 3 条。要改成用浏览器取，或者不再收评论。')
   await noHorizontalScroll(page)
@@ -460,19 +474,15 @@ test('an upgrade request is answered from its link: "Upgrade" asks the Agent in 
   const accepted = spider.upgrades.find((upgrade) => upgrade.id === 'hn-comments-layout')!
   expect(accepted.state).toBe('accepted')
   expect(accepted.decided_at).toBeGreaterThanOrEqual(before)
-  // The rest of the file is as it was.
   expect(spider.sources).toHaveLength(3)
-  expect(spider.schema).toBe('buckyos.spider/1')
   expect(spider.gardens).toEqual({})
   expect(spider.updated_by).toBe('did:bns:alice')
-  // The source is no longer waiting for the owner.
   await expect(sourceRow(page, HN)).not.toHaveAttribute('data-state', 'needs_upgrade')
 
-  // A request about no single source shows over the sources; "Not now" writes nothing to the Agent.
-  const note = page.getByTestId('ab-home-reading').getByTestId('ab-site-upgrade')
+  // A request about no single source shows with what needs the owner; "Not now" writes nothing to the Agent.
+  const note = block(page, 'status').getByTestId('ab-site-upgrade')
   await expect(note).toHaveAttribute('data-upgrade', 'translate-model')
   await expect(note).toContainText('翻译模型要换')
-  await shot(page, testInfo, 'home-upgrade-note')
   await note.getByTestId('ab-site-upgrade-open').tap()
   await page.getByTestId('ab-upgrade-dismiss').tap()
   await expect(sheet).toHaveCount(0)
@@ -486,7 +496,6 @@ test('an answer is written into spider.json as it is now: what the Agent wrote m
   await seed(page, { spider: spiderObjects() })
   await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-layout`)
   await expect(page.getByTestId('ab-upgrade-sheet')).toBeVisible()
-  // The Goal changed a parameter after the App read the file.
   const spider = await spiderNow(page)
   spider.topics = ['国际', '科技']
   await put(page, SPIDER_KEY, spider)
@@ -497,76 +506,112 @@ test('an answer is written into spider.json as it is now: what the Agent wrote m
   expect(now.upgrades[0].state).toBe('dismissed')
 })
 
-test('a link opens home where it says: the source of an address, or the original page', async ({ page }) => {
+test('a link opens where it says: a source’s feeds from home, or an address in the browser', async ({ page }) => {
   await seed(page, { spider: spiderObjects() })
-  await openApp(page, `&agent_browser=${AGENT}&url=${encodeURIComponent('https://news.yahoo.co.jp/articles/0a1b2c3d4e5f')}`)
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'home')
-  await expect(page.getByTestId('ab-source-sheet')).toHaveAccessibleName('雅虎日本')
+  await openApp(page, `&agent_browser=${AGENT}&source=${YAHOO}`)
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
+  await expect.poll(() => opened(page)).toEqual([`source:spider:${YAHOO}`])
   expect(await rpc(page, 'browser.ensure')).toEqual([])
 
-  // A sign-in page a notification links to: original page mode on that address.
-  await openApp(page, `&agent_browser=${AGENT}&mode=page&url=${encodeURIComponent('https://www.nikkei.com/login')}`)
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
+  await openApp(page, `&agent_browser=${AGENT}&url=${encodeURIComponent('https://www.nikkei.com/login')}`)
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
   await expect(addressInput(page)).toHaveValue('www.nikkei.com/login')
+})
+
+test('the stats: what the sources brought today and in 7 days, how their syncs went, the tokens and the storage', async ({ page }, testInfo) => {
+  const now = Date.now()
+  const feed = sample('feed') as { items: Array<Record<string, unknown>>; status: Record<string, unknown> }
+  const items = [now - 60_000, now - 120_000, now - 3 * 86_400_000, now - 20 * 86_400_000].map((at, index) => ({ ...feed.items[0], id: `item-${index}`, fetched_at: at }))
+  await seed(page, {
+    spider: {
+      ...spiderObjects(),
+      [`_data/feed/${YAHOO}.json`]: JSON.stringify({ ...feed, items }),
+      [`_data/feed/${NIKKEI}.json`]: JSON.stringify({ ...feed, source: NIKKEI, items: [], status: { ...feed.status, state: 'failed', pending: null } }),
+    },
+  })
+  await openApp(page)
+  await mock(page, (control, agent) => {
+    control.home.setTokens(agent, { today: 1_500, week: 2_250_000 })
+    control.home.setStorage(agent, { profile: 1_000_000, downloads: 0 })
+  })
+  const today = await page.evaluate(() => new Date().setHours(0, 0, 0, 0))
+  const todays = [now - 60_000, now - 120_000].filter((at) => at >= today).length
+  await expect(page.getByTestId('ab-stat-feeds')).toHaveAttribute('data-value', `${todays}/3`)
+  await expect(page.getByTestId('ab-stat-syncs')).toHaveAttribute('data-value', '1/1')
+  await expect(page.getByTestId('ab-stat-syncs')).toContainText('1 fine · 1 failed')
+  await expect(page.getByTestId('ab-stat-task')).toBeVisible()
+  await page.getByTestId('ab-stats-more').locator('summary').tap()
+  await expect(page.getByTestId('ab-stats-sources').locator('li')).toHaveCount(3)
+  await expect(page.getByTestId('ab-stats-sources').locator(`li[data-source="${YAHOO}"]`)).toContainText(`${todays} · 3`)
+  await expect(page.getByTestId('ab-stats-storage')).toContainText('Browser profile')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'home-stats')
 })
 
 test('home follows the language', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
-  await seed(page, { homestation: HOMESTATION })
+  await seed(page, { homestation: HOMESTATION, signIns: { [AGENT]: [{ host: 'www.nikkei.com', state: 'pending' }] } })
   await openApp(page)
-  await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('首页')
-  await page.getByTestId('mobile-header-title-button').tap()
-  await expect(page.getByRole('menuitem')).toHaveText(['首页', '原始页面', '对话'])
-  await page.keyboard.press('Escape')
-  await expect(page.getByTestId('ab-home-sources').getByRole('heading', { level: 2 })).toHaveText('来源')
+  await expect(page.locator('.ab-block h2')).toHaveText(['通知与状态', '统计', 'CodeAssistant 的待办', '画报和秘密花园', '登录过的网站', '来源'])
+  await expect(page.getByTestId('ab-browser-state')).toContainText('浏览器停着')
+  await expect(page.getByTestId('ab-signin-state')).toHaveText('待定：还没有检查')
+  await expect(page.getByTestId('ab-signin-check')).toHaveText('检查')
   await expect(page.getByTestId('ab-site-start')).toContainText('文章进你的 HomeStation')
-  await expect(page.getByTestId('ab-recommended').getByRole('heading')).toHaveText('推荐的来源')
   await expect(page.locator(`[data-testid="ab-recommended-source"][data-source="${HN}"]`)).toContainText(preset(HN, 'zh-CN').topic)
   await expect(page.getByTestId('ab-start-points').getByRole('button')).toHaveText([/导入书签/, /打开网站/, /告诉 CodeAssistant/])
   await expect(page.getByTestId('ab-homestation-sources').getByRole('heading')).toHaveText('HomeStation 抓取')
-  await expect(page.getByTestId('ab-home-gardens').getByRole('heading', { level: 2 })).toHaveText('花园')
-  await expect(page.getByTestId('ab-garden-new')).toHaveText('新建秘密花园')
-  await expect(page.getByTestId('ab-give-task')).toHaveText('交代任务')
+  await expect(page.getByTestId('ab-garden-new')).toHaveText('秘密花园')
+  await expect(page.getByTestId('ab-garden-new')).toHaveAccessibleName('添加秘密花园')
 })
 
 test.describe('in a window', () => {
   test.use({ viewport: { width: 1280, height: 860 }, hasTouch: false, isMobile: false })
 
-  const LINK = `/?agent_browser=${AGENT}&mode=home&upgrade=hn-comments-layout`
+  test('home is two columns: the state beside the entries', async ({ page }, testInfo) => {
+    await seed(page, { spider: spiderObjects() })
+    await page.goto(`/app/agent-browser?agent=${AGENT}`)
+    await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
+    await expect(home(page)).toHaveAttribute('data-status', 'ready')
+    expect(await blockOrder(page)).toEqual(['status', 'stats', 'tasks', 'cards', 'signins', 'sources'])
+    const narrow = await block(page, 'status').boundingBox()
+    const wide = await block(page, 'tasks').boundingBox()
+    expect(narrow!.width).toBeLessThan(wide!.width)
+    expect(Math.abs(narrow!.y - wide!.y)).toBeLessThan(40)
+    await shot(page, testInfo, 'home-window')
+  })
 
   test('the App’s own page (a browser tab, the BuckyOS client) opens where its address says', async ({ page }) => {
     await seed(page, { spider: spiderObjects() })
-    await page.goto(`/app/agent-browser?agent=${AGENT}&mode=home&upgrade=hn-comments-layout`)
+    await page.goto(`/app/agent-browser?agent=${AGENT}&upgrade=hn-comments-layout`)
     await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-agent', AGENT)
     await expect(page.getByTestId('ab-upgrade-sheet')).toContainText('Hacker News 的评论页改版了')
-    await page.goto(`/app/agent-browser?agent=${AGENT}&mode=page&url=${encodeURIComponent('https://www.nikkei.com/login')}`)
-    await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'page')
+    await page.goto(`/app/agent-browser?agent=${AGENT}&url=${encodeURIComponent('https://www.nikkei.com/login')}`)
+    await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page')
     await expect(page.getByTestId('ab-address-input')).toHaveValue('www.nikkei.com/login')
   })
 
   test('a notification’s link to the App opens the App’s page from MessageHub’s own page, not the Desktop in its place', async ({ page }) => {
+    const link = `${LINK}&upgrade=hn-comments-layout`
     await page.context().addInitScript((given) => { (window as unknown as MockWindow).__agentBrowserMockSeed = given }, { spider: spiderObjects() })
     const session = `/messagehub?entityId=${encodeURIComponent('did:web:zone.buckyos.mock')}&sessionId=${encodeURIComponent('sysnotify:app')}`
     await page.goto(session)
     await expect(page.getByTestId('conversation-history')).toBeVisible()
-    // The Goal's notification carries the Desktop link of the upgrade request (TODO §4.4).
-    await page.evaluate((link) => {
+    await page.evaluate((given) => {
       type Notify = { view: { source: { link?: string } } }
       const backend = (window as unknown as { __messageHubMockNotify: { record(id: string): [Record<string, Notify>, Notify]; save(state: Record<string, Notify>, id: string): void } }).__messageHubMockNotify
       const [state, notify] = backend.record('nt-app-backup')
-      notify.view.source.link = link
+      notify.view.source.link = given
       backend.save(state, 'nt-app-backup')
-    }, LINK)
+    }, link)
     await page.goto(session)
-    const link = page.locator('[data-testid="notify-card"][data-notify-id="nt-app-backup"]').getByTestId('notify-link')
-    await expect(link).toHaveAttribute('href', LINK)
+    const anchor = page.locator('[data-testid="notify-card"][data-notify-id="nt-app-backup"]').getByTestId('notify-link')
+    await expect(anchor).toHaveAttribute('href', link)
     const opening = page.waitForEvent('popup')
-    await link.click()
+    await anchor.click()
     const tab = await opening
     await expect(tab.getByTestId('agent-browser')).toHaveAttribute('data-agent', AGENT)
     expect(new URL(tab.url()).pathname).toBe('/app/agent-browser')
     await expect(tab.getByTestId('ab-upgrade-sheet')).toBeVisible()
-    // MessageHub's page stayed where it was.
     expect(new URL(page.url()).pathname).toBe('/messagehub')
   })
 })

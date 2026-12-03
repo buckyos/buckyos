@@ -4,7 +4,7 @@
  * request, a source paused or resumed, the reading records switched on or off, which sources a garden may read; and
  * the reading records cleared. Samples: doc/opendan/protocol/fixtures/site/. */
 
-import { normalizeUrl, rulesMatch, type Library, type MatchRule } from '../reflow/library'
+import { normalizeUrl, rulesMatch, type Library, type MatchRule } from './urls'
 
 export const SPIDER_KEY = '_data/spider.json'
 export const READING_KEY = '_data/reading.json'
@@ -72,6 +72,8 @@ export interface FeedStatus {
   state: FeedState
   /** The last check that passed, new articles or not. */
   checked_at: number | null
+  /** The last sync that published new articles. */
+  published_at: number | null
   error: { kind: string; message: string; at: number } | null
   /** Articles that were fetched and are not published yet. */
   pending: { count: number; reason: string; message: string } | null
@@ -81,6 +83,8 @@ export interface FeedStatus {
 export interface Feed {
   status: FeedStatus
   updated_at: number
+  /** When each article in the feed was fetched (its newest 100 at most), newest first. */
+  fetched: number[]
 }
 
 export interface SpiderFile {
@@ -145,11 +149,13 @@ function parseFeed(value: unknown): Feed | null {
     status: {
       state: status.state === 'ok' || status.state === 'failed' || status.state === 'needs_login' ? status.state : 'preparing',
       checked_at: moment(status.checked_at),
+      published_at: moment(status.published_at),
       error,
       pending,
       login_url: text(status.login_url) || null,
     },
     updated_at: moment(value.updated_at) ?? 0,
+    fetched: (Array.isArray(value.items) ? value.items : []).flatMap((item) => (isRecord(item) && moment(item.fetched_at) !== null ? [item.fetched_at as number] : [])),
   }
 }
 

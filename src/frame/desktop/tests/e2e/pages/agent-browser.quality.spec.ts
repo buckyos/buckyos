@@ -23,8 +23,8 @@ const received = (page: Page, type: string) =>
 const slowDown = (page: Page, bytesPerSecond: number | null) =>
   page.evaluate((rate) => { (window as unknown as MockWindow).__agentBrowserMock.network.bytesPerSecond = rate }, bytesPerSecond)
 
-/* On a phone the shell's one title row carries the App's top (proposals/mobile-app-frame/TODO.md T4.2): the mode in
- * the title's menu, the address as the second row, the settings in the "more" menu. */
+/* On a phone the shell's one title row carries the App's top: the address as the second row, the settings in the
+ * "more" menu. */
 async function openSettings(page: Page) {
   await page.getByTestId('mobile-header-more').tap()
   await page.getByRole('menuitem', { name: 'Browser settings' }).tap()
@@ -37,13 +37,13 @@ async function openBrowser(page: Page, again = false) {
   await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
   await openFromAllApps(page, 'agent-browser')
   if (!again) await page.getByTestId(`ab-agent-${AGENT}`).tap()
-  await page.getByTestId('mobile-header-title-button').tap()
-  await page.getByRole('menuitem', { name: 'Page', exact: true }).tap()
-  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
+  // No page in the browser yet: the App opens at home, and the address entered there opens in the browser.
+  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
   const address = page.getByTestId('mobile-header-address').locator('input')
   await address.tap()
   await address.fill('example.com')
   await address.press('Enter')
+  await expect(page.getByTestId('ab-screen')).toHaveAttribute('data-status', 'open')
   await expect(page.getByTestId('ab-screen-canvas')).toHaveAttribute('data-seq', /\d+/)
 }
 

@@ -7,77 +7,22 @@ import { formatDateTime } from '../datamodel/format'
 import type { Thread, ThreadFollow } from '../datamodel/types'
 import { useHomeStationStore } from '../store/context'
 import { useToast } from '../ui/toastContext'
+import { browserZone, clock, cronTime, followDraft, followInput, TEMPLATES, type FollowDraft, type FollowInput, type TemplateName } from './follow'
 
-type FollowInput = Omit<ThreadFollow, 'since'>
-
-/** The pictorial templates offered here: picking one picks the mode, and the kind comes with it (§3.6). */
-const TEMPLATES = {
-  morning: { mode: 'issue', kind: 'reading', icon: Newspaper },
-  season: { mode: 'living', kind: 'reading', icon: Layers },
-} as const
-type TemplateName = keyof typeof TEMPLATES
-
-const pad = (n: number) => String(n).padStart(2, '0')
-const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
-
-/** Minute and hour of a cron when each is one number, and the other three fields. */
-function cronTime(cron: string): { hour: number; minute: number; rest: string } | null {
-  const [minute = '', hour = '', ...rest] = cron.trim().split(/\s+/)
-  if (!/^\d{1,2}$/.test(minute) || !/^\d{1,2}$/.test(hour) || rest.length !== 3) return null
-  return { hour: Number(hour), minute: Number(minute), rest: rest.join(' ') }
-}
-
-function clock(hour: number, minute: number, locale: string) {
-  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(Date.UTC(2000, 0, 1, hour, minute))
-}
-
-function templateOf(follow: ThreadFollow | null): TemplateName {
-  if (follow && follow.template in TEMPLATES) return follow.template as TemplateName
-  return follow?.mode === 'living' ? 'season' : 'morning'
-}
-
-/**
- * The follow-up sheet: the template is the mode (“every day at …” or “one pictorial, updated”), plus one sentence for
- * the Agent. An edit keeps where the pictorial is and its latest issue; the time zone is the browser's for a new one.
- */
-function FollowBody({ controls, current }: { controls: WindowDialogControls<FollowInput>; current: ThreadFollow | null }) {
+/** How it comes out (the template is the mode), the time of an issue, and one sentence for the Agent. */
+export function FollowFields({ draft, current, invalid, onChange }: { draft: FollowDraft; current: ThreadFollow | null; invalid: boolean; onChange: (draft: FollowDraft) => void }) {
   const { t } = useI18n()
-  const [template, setTemplate] = useState<TemplateName>(() => templateOf(current))
   const parsed = current?.schedule ? cronTime(current.schedule.cron) : null
-  const [time, setTime] = useState(parsed ? `${pad(parsed.hour)}:${pad(parsed.minute)}` : '07:00')
-  const [prefs, setPrefs] = useState(current?.prefs ?? '')
-  const [invalid, setInvalid] = useState(false)
   const zone = current?.schedule?.timezone ?? browserZone()
-  const choice = TEMPLATES[template]
-  const issue = choice.mode === 'issue'
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    const [hour, minute] = time.split(':').map(Number)
-    if (issue && !(Number.isInteger(hour) && Number.isInteger(minute))) {
-      setInvalid(true)
-      return
-    }
-    controls.close({
-      mode: choice.mode,
-      template,
-      kind: choice.kind,
-      ...(issue ? { schedule: { cron: `${minute} ${hour} ${parsed?.rest ?? '* * *'}`, timezone: zone } } : {}),
-      ...(prefs.trim() ? { prefs: prefs.trim() } : {}),
-      ...(current?.paper ? { paper: current.paper } : {}),
-      ...(current?.last ? { last: current.last } : {}),
-    })
-  }
-
+  const issue = TEMPLATES[draft.template].mode === 'issue'
   return (
-    <form className="hs-root text-[15px] leading-[22px]" noValidate onSubmit={submit} data-testid="hs-follow-sheet">
-      <p style={{ color: 'var(--hs-text-2)' }}>{t('homestation.follow.sheetLead', 'Your Agent reads what this Thread finds, looks for more, and lays it out as a pictorial in AI Workspace. You and your Agent can both edit it.')}</p>
-      <h3 className="hs-section-title mt-5">{t('homestation.follow.choice', 'How it comes out')}</h3>
+    <>
+      <h3 className="hs-section-title">{t('homestation.follow.choice', 'How it comes out')}</h3>
       <div className="mt-2 flex flex-col gap-2" role="radiogroup" aria-label={t('homestation.follow.choice', 'How it comes out')}>
         {(Object.keys(TEMPLATES) as TemplateName[]).map(name => {
           const Icon = TEMPLATES[name].icon
           return (
-            <button key={name} type="button" role="radio" aria-checked={template === name} className="hs-follow-option" onClick={() => setTemplate(name)} data-testid={`hs-follow-template-${name}`}>
+            <button key={name} type="button" role="radio" aria-checked={draft.template === name} className="hs-follow-option" onClick={() => onChange({ ...draft, template: name })} data-testid={`hs-follow-template-${name}`}>
               <Icon size={20} className="mt-[1px] flex-shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">{name === 'morning' ? t('homestation.follow.morning', 'A new issue every day') : t('homestation.follow.season', 'One pictorial, updated as news comes')}</span>
@@ -90,7 +35,7 @@ function FollowBody({ controls, current }: { controls: WindowDialogControls<Foll
       {issue ? (
         <label className="mt-4 block">
           <span className="mb-2 block text-[13px] font-medium">{t('homestation.follow.time', 'Time')}</span>
-          <input type="time" className="hs-input" style={{ width: 'auto' }} value={time} required onChange={event => { setTime(event.target.value); setInvalid(false) }} data-testid="hs-follow-time" />
+          <input type="time" className="hs-input" style={{ width: 'auto' }} value={draft.time} required onChange={event => onChange({ ...draft, time: event.target.value })} data-testid="hs-follow-time" />
           <span className="hs-section-note block">{t('homestation.follow.timeZone', 'Time zone: {{zone}}', { zone })}</span>
           {current?.schedule && parsed && parsed.rest !== '* * *' ? <span className="hs-section-note block">{t('homestation.follow.cronKept', 'The days stay as set before ({{cron}}); only the time changes here.', { cron: current.schedule.cron })}</span> : null}
           {current?.schedule && !parsed ? <span className="hs-section-note block">{t('homestation.follow.cronReplaced', 'Now on the schedule “{{cron}}”. Saving makes it every day at the time above.', { cron: current.schedule.cron })}</span> : null}
@@ -99,8 +44,32 @@ function FollowBody({ controls, current }: { controls: WindowDialogControls<Foll
       {invalid ? <p className="mt-2 text-[13px]" role="alert" style={{ color: 'var(--hs-danger-ink)' }}>{t('homestation.follow.needTime', 'Pick a time.')}</p> : null}
       <label className="mt-4 block">
         <span className="mb-2 block text-[13px] font-medium">{t('homestation.follow.prefs', 'Anything your Agent should keep in mind? (optional)')}</span>
-        <textarea className="hs-input resize-none" rows={2} maxLength={500} value={prefs} onChange={event => setPrefs(event.target.value)} placeholder={t('homestation.follow.prefsPlaceholder', 'e.g. Mostly results and injuries, no transfer rumors')} data-testid="hs-follow-prefs-input" />
+        <textarea className="hs-input resize-none" rows={2} maxLength={500} value={draft.prefs} onChange={event => onChange({ ...draft, prefs: event.target.value })} placeholder={t('homestation.follow.prefsPlaceholder', 'e.g. Mostly results and injuries, no transfer rumors')} data-testid="hs-follow-prefs-input" />
       </label>
+    </>
+  )
+}
+
+/**
+ * The follow-up sheet: the template is the mode (“every day at …” or “one pictorial, updated”), plus one sentence for
+ * the Agent. An edit keeps where the pictorial is and its latest issue; the time zone is the browser's for a new one.
+ */
+function FollowBody({ controls, current }: { controls: WindowDialogControls<FollowInput>; current: ThreadFollow | null }) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(() => followDraft(current))
+  const [invalid, setInvalid] = useState(false)
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    const input = followInput(draft, current)
+    if (input) controls.close(input)
+    else setInvalid(true)
+  }
+
+  return (
+    <form className="hs-root text-[15px] leading-[22px]" noValidate onSubmit={submit} data-testid="hs-follow-sheet">
+      <p style={{ color: 'var(--hs-text-2)' }}>{t('homestation.follow.sheetLead', 'Your Agent reads what this Thread finds, looks for more, and lays it out as a pictorial in AI Workspace. You and your Agent can both edit it.')}</p>
+      <div className="mt-5"><FollowFields draft={draft} current={current} invalid={invalid} onChange={next => { setDraft(next); setInvalid(false) }} /></div>
       <div className="mt-6 flex justify-end gap-2">
         <button type="button" className="hs-btn" onClick={() => controls.dismiss()}>{t('common.cancel', 'Cancel')}</button>
         <button type="submit" className="hs-btn is-primary" data-testid="hs-follow-save">{current ? t('homestation.follow.save', 'Save') : t('homestation.follow.start', 'Start following')}</button>

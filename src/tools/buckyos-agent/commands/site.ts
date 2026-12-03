@@ -1,5 +1,5 @@
 // site — the Spider library of the user this Agent works for.
-// 配方骨架同 reflow.ts：库在 HomeStation 声明的用户桶 `user/homestation/<user>/spider` 里，
+// 配方骨架同 gen_image.ts：库在 HomeStation 声明的用户桶 `user/homestation/<user>/spider` 里，
 // 规则见 doc/opendan/protocol/Personal Site Protocol.md（Spider Library Protocol），读写和流水线在 lib/site/。
 
 import { portableName } from "buckyos";

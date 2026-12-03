@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { AGENT, chooseMenu, chooseMode, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, asks, moment, noHorizontalScroll, openApp, put, rpc, sample, seed, shot, sourceRow as row, spiderNow, spiderObjects, stored, type MockWindow } from '../fixtures/agentBrowserSite'
+import { AGENT, chooseMenu, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, asks, moment, noHorizontalScroll, openApp, put, rpc, sample, seed, shot, sourceRow as row, spiderNow, spiderObjects, stored, type MockWindow } from '../fixtures/agentBrowserSite'
 
 /**
  * The Agent's sources at home and "manage" on a phone, on the mock runtime: the sources with their states and what the
@@ -27,6 +27,8 @@ function managedObjects(): Record<string, string> {
   return objects
 }
 
+/** What can be done about a source: its ⋯ (the row itself shows its feeds in HomeStation). */
+const more = (page: Page, id: string) => page.locator(`[data-testid="ab-source-more"][data-source="${id}"]`)
 const states = (page: Page) => page.getByTestId('ab-source').evaluateAll((rows) => rows.map((item) => `${item.getAttribute('data-source')}:${item.getAttribute('data-state')}`))
 
 async function openManage(page: Page, tab: 'goal' | 'records') {
@@ -50,7 +52,7 @@ test('the sources are listed at home with what each is doing; syncing and pausin
   await shot(page, testInfo, 'home-sources-managed')
 
   // One website: what it is doing, when its job ran and runs next, and what can be done.
-  await row(page, YAHOO).tap()
+  await more(page, YAHOO).tap()
   const sheet = page.getByTestId('ab-source-sheet')
   await expect(sheet).toHaveAccessibleName('雅虎日本')
   await expect(page.getByTestId('ab-source-last-run')).toContainText('done')
@@ -69,7 +71,7 @@ test('the sources are listed at home with what each is doing; syncing and pausin
   await expect(row(page, YAHOO)).toContainText(`Synced ${await moment(page, checked)}`)
 
   // Pause: the job is switched off, then `spider.json` says the source is paused; resume is the reverse.
-  await row(page, YAHOO).tap()
+  await more(page, YAHOO).tap()
   await page.getByTestId('ab-source-pause').tap()
   await expect(row(page, YAHOO)).toHaveAttribute('data-state', 'paused')
   expect(await rpc(page, 'goals.job_set_enabled')).toEqual([{ goal_id: GOAL, job_id: `src-${YAHOO}`, enabled: false }])
@@ -84,7 +86,7 @@ test('the sources are listed at home with what each is doing; syncing and pausin
   await page.getByTestId('ab-source-sheet-close').tap()
 
   // A website that waits for a sign-in: once the owner signed in on the original site, the same run tries again.
-  await row(page, 'members-example-org').tap()
+  await more(page, 'members-example-org').tap()
   await expect(page.getByTestId('ab-source-actions').getByRole('button')).toHaveText(['Sign in on the original site', 'I have signed in — try again', 'Pause', 'Open the original site', 'Remove from my sources…'])
   await expect(page.getByTestId('ab-source-sync')).toHaveText('I have signed in — try again')
   await page.getByTestId('ab-source-sync').tap()
@@ -93,13 +95,13 @@ test('the sources are listed at home with what each is doing; syncing and pausin
 
   // A run that fails says why, in the service's words.
   await page.evaluate((job) => (window as unknown as MockWindow).__agentBrowserMock.manage.failJob(job, 'program', 'the list is empty'), `src-${BLOG}`)
-  await row(page, BLOG).tap()
+  await more(page, BLOG).tap()
   await page.getByTestId('ab-source-resume').tap()
   await expect(row(page, BLOG)).toHaveAttribute('data-state', 'ok')
   await page.getByTestId('ab-source-sync').tap()
   await page.getByTestId('ab-source-sheet-close').tap()
   await expect(row(page, BLOG)).toHaveAttribute('data-state', 'failed', { timeout: 15_000 })
-  await row(page, BLOG).tap()
+  await more(page, BLOG).tap()
   await expect(page.getByTestId('ab-source-last-run')).toContainText('failed')
   await expect(page.getByTestId('ab-source-last-run')).toContainText('the list is empty')
   await expect(page.getByTestId('ab-source-sync')).toHaveText('Try again')
@@ -113,7 +115,7 @@ test('the sources are listed at home with what each is doing; syncing and pausin
 test('removing a website is asked of the Agent once, in the fixed format; a website that was not added can be tried again', async ({ page }, testInfo) => {
   await seed(page, { spider: managedObjects() })
   await openApp(page)
-  await row(page, HN).tap()
+  await more(page, HN).tap()
   await page.getByTestId('ab-source-remove').tap()
   const confirm = page.getByTestId('ab-source-remove-confirm')
   await expect(confirm).toHaveAccessibleName('Remove Hacker News?')
@@ -130,7 +132,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
     'URL: https://news.ycombinator.com/',
   ].join('\n')])
   // It is not asked for twice, also after the App was opened again.
-  await row(page, HN).tap()
+  await more(page, HN).tap()
   await expect(page.getByTestId('ab-source-remove')).toBeDisabled()
   await expect(page.getByTestId('ab-source-remove')).toHaveText('CodeAssistant was asked to remove it')
   await page.getByTestId('ab-source-sheet-close').tap()
@@ -144,7 +146,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
   await expect(row(page, HN)).toHaveCount(0)
 
   // A website that could not be added has no job: trying again is the Agent's, with the message of the first time.
-  await row(page, NIKKEI).tap()
+  await more(page, NIKKEI).tap()
   await expect(page.getByTestId('ab-source-actions').getByRole('button')).toHaveText(['Ask CodeAssistant to try adding it again', 'Open the original site', 'Remove from my sources…'])
   await page.getByTestId('ab-source-retry').tap()
   await expect(page.getByTestId('ab-site-notice')).toHaveAttribute('data-kind', 'add_again')
@@ -155,7 +157,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
 test('sources another Agent maintains, or nobody yet, are listed but not changed from here', async ({ page }) => {
   await seed(page, { spider: spiderObjects((spider) => { spider.maintainer = { agent: 'did:bns:assistant.alice', goal_id: 'g-1' } }) })
   await openApp(page)
-  await row(page, YAHOO).tap()
+  await more(page, YAHOO).tap()
   const note = page.getByTestId('ab-source-sheet').getByTestId('ab-manage-maintainer')
   await expect(note).toHaveAttribute('data-maintainer', 'other')
   await expect(note).toContainText('Your sources are maintained by BuckyOS Assistant.')
@@ -171,7 +173,7 @@ test('sources another Agent maintains, or nobody yet, are listed but not changed
   await put(page, SPIDER_KEY, spider)
   await page.getByTestId('mobile-header-back').tap()
   await chooseMenu(page, 'Reload')
-  await row(page, YAHOO).tap()
+  await more(page, YAHOO).tap()
   await expect(note).toHaveAttribute('data-maintainer', 'none')
   await expect(note).toContainText('No Agent maintains reading sources for you yet.')
   await page.getByTestId('ab-source-sheet-close').tap()
@@ -186,11 +188,6 @@ test('sources another Agent maintains, or nobody yet, are listed but not changed
 test('the maintenance Goal: its jobs with their last and next run, its recent changes, and the Goal itself as a conversation', async ({ page }, testInfo) => {
   await seed(page, { spider: managedObjects() })
   await openApp(page)
-  // The menu goes to the reading, whatever is on the stage.
-  await chooseMode(page, 'chat')
-  await chooseMenu(page, 'Browser settings')
-  await page.getByTestId('ab-menu-manage').tap()
-  await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-mode', 'home')
   await openManage(page, 'goal')
   const tab = page.getByTestId('ab-manage-goal')
   await expect(tab).toHaveAttribute('data-goal', GOAL)
@@ -232,7 +229,7 @@ test('the maintenance Goal: its jobs with their last and next run, its recent ch
   await expect(tab).toBeVisible()
   await page.getByTestId('mobile-header-back').tap()
   await expect(page.getByTestId('ab-manage')).toHaveCount(0)
-  await expect(page.getByTestId('ab-home-reading')).toBeVisible()
+  await expect(page.getByTestId('ab-home-view')).toBeVisible()
 })
 
 test('records: what is recorded is said plainly, shown, switched off and cleared by the owner', async ({ page }, testInfo) => {
@@ -301,9 +298,6 @@ test('records: what is recorded is said plainly, shown, switched off and cleared
 
 test('without a source there is no reading record, and the browsing records are still the owner’s to see and clear', async ({ page }) => {
   await openApp(page)
-  await chooseMode(page, 'chat')
-  await chooseMenu(page, 'Browser settings')
-  await page.getByTestId('ab-menu-manage').tap()
   await expect(page.getByTestId('ab-site-start')).toBeVisible()
   await openManage(page, 'records')
   await expect(page.getByTestId('ab-reading-switch')).toBeDisabled()

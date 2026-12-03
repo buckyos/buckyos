@@ -101,8 +101,12 @@ pub struct WorkCard {
     pub created_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub state: CardState,
+    /// Turns it opened (0: it never started — still queued, or stopped
+    /// before its first Turn).
+    pub turns: u64,
     /// ≤ [`CARD_LINE_MAX`]; empty where the viewer says it in its own words
-    /// (queued, needs input, paused or stopped without a reason).
+    /// (queued, needs input, paused by its queue or without a reason,
+    /// stopped without a reason).
     pub line: String,
     pub usage: CardUsage,
     /// The model of the last successful Round, as the provider reported it.
@@ -243,6 +247,7 @@ fn line_of(state: CardState, sd: &SessionDir, st: &SessionState) -> String {
         CardState::Paused => st
             .paused
             .as_ref()
+            .filter(|p| p.source != PauseSource::Queue)
             .and_then(|p| p.reason.as_deref())
             .map(first_line)
             .unwrap_or_default(),
@@ -304,6 +309,7 @@ pub fn work_card(entry: &RegistryEntry, children: &[RegistryEntry]) -> Result<Wo
         created_at_ms: cfg.session.created_at_ms,
         finished_at_ms: st.finished_at_ms.filter(|_| st.is_finished()),
         state,
+        turns: st.turn_seq,
         line: line_of(state, &sd, &st),
         usage,
         model,

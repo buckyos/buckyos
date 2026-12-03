@@ -1,11 +1,11 @@
 /* The reading services in the mock runtime (site/services.ts): the Spider library kept in this page (read and written
- * by the same code as on a Zone), and the garden Apps and HomeStation's own sources of the seed (mock/site.ts); the
- * recommended sources are the built-in ones. What the App opens (a garden, its settings, HomeStation) is recorded
- * instead, for the specs. */
+ * by the same code as on a Zone), and the garden Apps, HomeStation's own sources and the papers of the seed
+ * (mock/site.ts); the recommended sources are the built-in ones. What the App opens (a garden, its settings,
+ * HomeStation, a source's feeds, a new paper, a paper's canvas) is recorded instead, for the specs. */
 
 import { fetchCurrentAccount } from '../../../api/account'
-import type { Library } from '../reflow/library'
-import { appName, isGardenApp, loadRecommended, parseHomeStationSources, type GardenApp, type ReadingServices } from '../site/services'
+import type { Library } from '../site/urls'
+import { appName, isGardenApp, loadRecommended, parseHomeStationSources, parsePapers, type GardenApp, type ReadingServices } from '../site/services'
 import { mockBucket } from './bucket'
 import { mockSeed, type MockGarden } from './site'
 
@@ -26,7 +26,8 @@ const library: Library = { store: spider.store, bucketId: BUCKET, userId: 'mock'
 
 let gardens: MockGarden[] = structuredClone(mockSeed.gardens ?? [])
 let homestation: Array<Record<string, unknown>> = structuredClone(mockSeed.homestation ?? [])
-/** What the App opened, in order: `garden:<id>`, `settings:<id>`, `homestation`. */
+let threads: Array<Record<string, unknown>> = structuredClone(mockSeed.threads ?? [])
+/** What the App opened, in order: `garden:<id>`, `settings:<id>`, `homestation`, `source:<kind>:<id>`, `new_paper`, `paper:<id>`. */
 const opened: string[] = []
 
 async function user(): Promise<string> {
@@ -48,6 +49,10 @@ export const mockReadingServices: ReadingServices = {
     await ready()
     return { ...library, userId: await user() }
   },
+  async libraryBytes() {
+    await ready()
+    return (await spider.store.listObjects(BUCKET, {})).items.reduce((sum, item) => sum + item.size, 0)
+  },
   async gardens() {
     await wait()
     const owner = await user()
@@ -62,6 +67,10 @@ export const mockReadingServices: ReadingServices = {
     await wait()
     return parseHomeStationSources({ sources: homestation })
   },
+  async papers() {
+    await wait()
+    return parsePapers({ threads })
+  },
   recommended: loadRecommended,
   openGarden(garden) {
     opened.push(`garden:${garden.id}`)
@@ -71,6 +80,15 @@ export const mockReadingServices: ReadingServices = {
   },
   openHomeStation() {
     opened.push('homestation')
+  },
+  openSource(source) {
+    opened.push(`source:${source.kind}:${source.id}`)
+  },
+  newPaper() {
+    opened.push('new_paper')
+  },
+  openPaper(paper) {
+    if (paper.last?.url) opened.push(`paper:${paper.id}`)
   },
 }
 
@@ -89,6 +107,10 @@ export const mockSpiderControl = {
   },
   setHomeStation(rows: Array<Record<string, unknown>>) {
     homestation = structuredClone(rows)
+  },
+  /** The rows of HomeStation's `threads.list`, as the HomeStation Goal leaves them after an issue. */
+  setThreads(rows: Array<Record<string, unknown>>) {
+    threads = structuredClone(rows)
   },
   opened: () => [...opened],
 }

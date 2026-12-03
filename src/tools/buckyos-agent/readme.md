@@ -55,28 +55,6 @@ ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seco
 - 退出码：0 已提问（pending）或已回答；1 参数错误或不在 run 的工具调用里；2 发送失败、找不到收件人、被拒绝或撤销；
   4 已过期。
 
-## 兜底页 `reflow`
-
-`commands/reflow.ts`（规则与读写在 `lib/reflow.ts`）：单个网页“只整理这一页”的兜底页，存在用户的重排桶
-`user/control-panel/<owner>/reflow` 里（`<site>/fallback/<页面>.html` 和同名的 `.json`），在 `https://reflow.<zone>/` 上显示。协议见
-[`doc/opendan/protocol/Agent Browser Protocol.md`](../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md) §5。主人长期阅读的网站不在这里做：
-那是 Spider 库的来源，见下一节的 `site`。
-
-```bash
-reflow match <url>                    # 站点、页面、已有的兜底页、该显示哪一页
-reflow ls                             # 有兜底页的站点
-reflow rm <site>                      # 删除这个站点下的全部内容
-reflow result put <url> <page.html>   # 把这份 .html 存成这个网址的兜底页
-```
-
-- 站点名、规范化网址、页面散列、匹配规则和 Agent Service（Rust）共用一份测试向量：
-  `doc/opendan/protocol/fixtures/reflow_vectors.json`，`lib/reflow_test.ts` 用它。`spider.json` 里来源的 `match` 用的是同一套匹配规则
-  （`rulesMatch`），文章 id 就是这里的页面散列。
-- `reflow match` 的 `detail` 是 `{ url, site, page, fallback, view }`，和 Agent Service 的 `browser.reflow_state` 同一形状；`view` 是相对
-  `https://reflow.<zone>/` 的路径，没有兜底页时是 `null`。
-- 只读权限的 Agent 写不了这个桶：`rm`、`result put` 以 `permission_denied` 失败。
-- 退出码：0 完成；1 参数错误；2 服务拒绝或失败；5 本地文件错误（如 `result put` 的文件不存在）。
-
 ## Spider 库与秘密花园 `site`
 
 `commands/site.ts`（数据、流水线在 `lib/site/`，翻译用的模型调用在 `lib/model.ts`）：一个用户一个 Spider 库，在 HomeStation 为这个用户声明的桶
@@ -115,6 +93,8 @@ site reading [--compact] | visits [--days 7]
   | `solidot-org` | 中文短讯：`check.min_chars` 调低，正文末尾的出处网址变成文章的链接 |
 
   `extract.ts` 不 import 包外的东西：解析用 `ctx.html / ctx.xml / ctx.feed / ctx.blocks`，失败用全局的 `SiteError`。
+- **网址规则**（`lib/reflow.ts`，文件名是重排留下的）：规范化网址、`<site>`、页面散列（就是文章 id）和来源 `match` 的匹配规则（`rulesMatch`），
+  和 Desktop 的 Agent 浏览器（`site/urls.ts`）共用一份测试向量 `doc/opendan/protocol/fixtures/reflow_vectors.json`（`lib/reflow_test.ts`）。
 - **推荐来源**：`site-sources/recommended.json`（`buckyos.spider.recommended/1`）列出上面六个样板和它们的话题、语言、`needs`、每个话题的推荐
   关键词。Agent 浏览器的推荐来源列表读它（选了的发 `Preset: <id>`，Work 直接复制样板、`site try --limit 1`、安装，不探索）；HomeStation 用
   `include_str!` 编进去，给 AI Thread 的推荐向导用（`lib/site/recommended_test.ts` 核对清单和目录一致）。

@@ -13,7 +13,7 @@ export function HomeStationRoute() {
   useEffect(() => {
     if (!launch) return
     const url = new URL(window.location.href)
-    for (const name of ['new', 'compose']) url.searchParams.delete(name)
+    for (const name of ['new', 'follow', 'compose', 'source', 'source_kind', 'title']) url.searchParams.delete(name)
     window.history.replaceState(window.history.state, '', url)
   }, [launch])
   const parsed = homeStationLaunchSchema.safeParse(launch?.payload)

@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {
   Archive, Check, Copy, Download, Edit3, ExternalLink, FilePlus, Filter, FolderPlus, Info, Link, ListChecks, LogOut,
   Pin, Plus, RefreshCw, Search, Send, Settings, Share2, Star, Trash2, Upload, X, type LucideIcon,
@@ -11,6 +12,9 @@ const icons: Record<string, LucideIcon> = {
   upload: Upload, open: ExternalLink, 'external-link': ExternalLink, settings: Settings, info: Info, search: Search,
   filter: Filter, select: ListChecks, star: Star, pin: Pin, archive: Archive, check: Check, close: X, logout: LogOut,
 }
+
+/** Whether `HeaderMenuIcon` draws something for this icon. */
+export const hasHeaderIcon = (icon: string | undefined) => Boolean(menuImage(icon) || (icon && icon in icons))
 
 export function HeaderMenuIcon({ icon, size = 16 }: { icon?: string; size?: number }) {
   const image = menuImage(icon)

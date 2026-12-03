@@ -1,10 +1,9 @@
-/* Text of the Agent Browser's conversation side: the conversation panel, the handover messages and the entries from other apps. */
+/* Text of the Agent Browser's conversation side: the conversation, letting the Agent continue, and the entries from other apps. */
 
 export const agentBrowserConversationEn: Record<string, string> = {
   'agentBrowser.session.title': 'Browser',
 
   'agentBrowser.chat.with': 'Conversation with {{name}}',
-  'agentBrowser.chat.open': 'Open the conversation',
   'agentBrowser.chat.close': 'Close the conversation',
   'agentBrowser.chat.unread': 'New messages',
   'agentBrowser.chat.loading': 'Opening the conversation…',
@@ -15,22 +14,15 @@ export const agentBrowserConversationEn: Record<string, string> = {
   'agentBrowser.chat.input': 'Message {{name}}…',
   'agentBrowser.chat.readOnly': 'Nothing can be sent in this conversation.',
 
-  'agentBrowser.handover.continue': 'Please continue from the current page.',
-  'agentBrowser.handover.page': 'Page: {{title}}',
-  'agentBrowser.handover.url': 'URL: {{url}}',
-  'agentBrowser.handToAgent.title': 'Hand to {{name}}',
-  'agentBrowser.handToAgent.body': '{{name}} continues from the page you are on.',
-  'agentBrowser.handToAgent.noPage': 'No page is open yet. Tell {{name}} what to do.',
-  'agentBrowser.handToAgent.note': 'What should it do? (optional)',
-  'agentBrowser.handToAgent.confirm': 'Hand over',
-  'agentBrowser.handBack.title': 'Hand back to {{name}}',
-  'agentBrowser.handBack.body': '{{name}} gets the page back together with this message, and goes on.',
-  'agentBrowser.handBack.message': 'Message to {{name}}',
-  'agentBrowser.handBack.default': 'Done, please continue.',
-  'agentBrowser.handBack.defaultOwn': 'I am done here, please continue.',
-  'agentBrowser.handBack.empty': 'Without a message {{name}} is not told to go on.',
-  'agentBrowser.operator.answerHint': 'answer in the conversation',
-  'agentBrowser.error.message_not_sent': 'The page was handed over, but the message to the Agent was not sent. Tell it in the conversation.',
+  'agentBrowser.continue.title': 'Let {{name}} continue',
+  'agentBrowser.continue.body': '{{name}} gets the page back and goes on from the page as it is now, with this message.',
+  'agentBrowser.continue.message': 'Message to {{name}}',
+  'agentBrowser.continue.default': 'Done, please continue.',
+  'agentBrowser.continue.defaultOwn': 'I am done here, please continue.',
+  'agentBrowser.continue.empty': 'Without a message {{name}} only gets the page back.',
+  'agentBrowser.continue.confirm': 'Continue',
+
+  'agentBrowser.error.message_not_sent': 'The page went back, but the message to the Agent was not sent. Tell it in the conversation.',
 
   'agentBrowser.entry.session': 'This is the conversation of {{name}}’s browser',
   'agentBrowser.entry.open': 'Open browser',
@@ -42,7 +34,6 @@ export const agentBrowserConversationZh: Record<string, string> = {
   'agentBrowser.session.title': '浏览器',
 
   'agentBrowser.chat.with': '和 {{name}} 的对话',
-  'agentBrowser.chat.open': '打开对话',
   'agentBrowser.chat.close': '收起对话',
   'agentBrowser.chat.unread': '有新消息',
   'agentBrowser.chat.loading': '正在打开对话…',
@@ -53,22 +44,15 @@ export const agentBrowserConversationZh: Record<string, string> = {
   'agentBrowser.chat.input': '发消息给 {{name}}…',
   'agentBrowser.chat.readOnly': '这个对话里不能发消息。',
 
-  'agentBrowser.handover.continue': '从当前页面接着做。',
-  'agentBrowser.handover.page': '页面：{{title}}',
-  'agentBrowser.handover.url': '网址：{{url}}',
-  'agentBrowser.handToAgent.title': '交给 {{name}}',
-  'agentBrowser.handToAgent.body': '{{name}} 会从你现在的页面接着做。',
-  'agentBrowser.handToAgent.noPage': '还没有打开网页。告诉 {{name}} 要做什么。',
-  'agentBrowser.handToAgent.note': '要它做什么？（可不填）',
-  'agentBrowser.handToAgent.confirm': '交给它',
-  'agentBrowser.handBack.title': '交还给 {{name}}',
-  'agentBrowser.handBack.body': '页面交还给 {{name}}，这句话同时发给它，它会接着做。',
-  'agentBrowser.handBack.message': '发给 {{name}} 的话',
-  'agentBrowser.handBack.default': '填好了，继续',
-  'agentBrowser.handBack.defaultOwn': '我操作完了，继续',
-  'agentBrowser.handBack.empty': '不写的话，{{name}} 不会接到继续的通知。',
-  'agentBrowser.operator.answerHint': '到对话里回答',
-  'agentBrowser.error.message_not_sent': '页面已经交接，但给 Agent 的消息没发出去。到对话里再跟它说一遍。',
+  'agentBrowser.continue.title': '让 {{name}} 继续',
+  'agentBrowser.continue.body': '网页还给 {{name}}，这句话一起发给它，它从网页现在的样子接着做。',
+  'agentBrowser.continue.message': '发给 {{name}} 的话',
+  'agentBrowser.continue.default': '填好了，继续',
+  'agentBrowser.continue.defaultOwn': '我操作完了，继续',
+  'agentBrowser.continue.empty': '不写的话，{{name}} 只拿回网页。',
+  'agentBrowser.continue.confirm': '继续',
+
+  'agentBrowser.error.message_not_sent': '网页已经还回去，但给 Agent 的消息没发出去。到聊天框里再跟它说一遍。',
 
   'agentBrowser.entry.session': '这是 {{name}} 的浏览器的对话',
   'agentBrowser.entry.open': '打开浏览器',

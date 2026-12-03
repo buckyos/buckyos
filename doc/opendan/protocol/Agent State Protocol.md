@@ -64,7 +64,7 @@
               "report_brief": "≤500 字", "pending_decision": null,
               "needs_input": false,   // run_state = waiting 且只有别人的输入能推动它（没有在跟的 task / 子 Session，不是 Goal Session）；父据此区分“子在等回答”
               "turn_open": false,
-              "paused": "user",       // 暂停着：不再推理，值是来源 user | parent | interrupted | goal（state.json `paused.source` 的投影，Session Control Protocol §5）；没有暂停时省略
+              "paused": "user",       // 暂停着：不再推理，值是来源 user | parent | interrupted | goal | budget | queue（state.json `paused.source` 的投影，Session Control Protocol §5）；没有暂停时省略
               "retry_not_before_ms": 0,   // 可重试错误的退避期：此刻之前不推理（state.json `retry.not_before_ms` 的投影，缺省省略）；宿主据此不去驱动退避中的子 Session
               "activity": { "summary": "…", "touching": [], "heartbeat_ms": 0 },
               "last_runner": { "runner_id": "…", "host": "…", "pid": 0, "lock_epoch": 0, "at_ms": 0 },

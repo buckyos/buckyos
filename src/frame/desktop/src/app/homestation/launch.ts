@@ -1,8 +1,23 @@
 import { createContext } from 'react'
 import { z } from 'zod'
+import { desktopUIStore } from '../../models/DesktopUIDataModel'
+
+export const HOMESTATION_APP_ID = 'homestation'
+
+/** A source whose items HomeStation lists (`sources.items`): a Spider source id, or one of HomeStation's own sources. */
+export const homeStationSourceSchema = z.object({
+  kind: z.enum(['spider', 'homestation']),
+  id: z.string().min(1).max(256),
+  /** Its name, shown until HomeStation answers with its own. */
+  title: z.string().min(1).max(500).optional(),
+})
+
+export type HomeStationSource = z.infer<typeof homeStationSourceSchema>
 
 /** Launch parameters of HomeStation: a new post, empty or pre-filled by the system share dialog (`sysdlg/share`, with its
- * share record `shareId`) or by AI Workspace's “发布到 HomeStation” (`work`, no share record). */
+ * share record `shareId`) or by AI Workspace's “发布到 HomeStation” (`work`, no share record); everything one source
+ * brought in (`source`, the Agent browser's source list); the AI Thread wizard (`newThread`, with `follow` its
+ * “Follow up” part open: the Agent browser's “add a pictorial”). */
 export const homeStationLaunchSchema = z.union([z.object({ newPost: z.literal(true) }), z.object({
   compose: z.object({
     shareId: z.string().min(1).optional(),
@@ -15,7 +30,7 @@ export const homeStationLaunchSchema = z.union([z.object({ newPost: z.literal(tr
      * composer opens, unless `link.cover` is already there. */
     work: z.object({ workspaceId: z.string().min(1), surfaceId: z.string().min(1).optional() }).optional(),
   }),
-})])
+}), z.object({ source: homeStationSourceSchema }), z.object({ newThread: z.object({ follow: z.boolean().optional() }) })])
 
 export type HomeStationLaunch = z.infer<typeof homeStationLaunchSchema>
 export type HomeStationCompose = Extract<HomeStationLaunch, { compose: unknown }>['compose']
@@ -27,3 +42,17 @@ export function awaitsWorkCard(launch: HomeStationLaunch | undefined): launch is
 
 /** The pending pre-filled post: full composers start from it until a post is published. */
 export const ComposePrefillContext = createContext<{ peek: () => HomeStationCompose | null; clear: () => void }>({ peek: () => null, clear: () => {} })
+
+function openHomeStation(payload: HomeStationLaunch) {
+  desktopUIStore.openAppWindow(HOMESTATION_APP_ID, { launch: { requestId: crypto.randomUUID(), payload } })
+}
+
+/** Everything one source brought into HomeStation (its Inbox and every reading list), newest first. */
+export function openHomeStationSource(source: HomeStationSource): void {
+  openHomeStation({ source })
+}
+
+/** The AI Thread wizard with “Follow up” open: a Thread the Agent turns into a pictorial. */
+export function openHomeStationNewThread(): void {
+  openHomeStation({ newThread: { follow: true } })
+}

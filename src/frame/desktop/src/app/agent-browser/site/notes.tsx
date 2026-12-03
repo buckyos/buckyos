@@ -1,11 +1,11 @@
-/* What concerns the reading as a whole, at the top of home: websites and gardens being added, upgrade requests about
- * no single source, who maintains the sources and whether this Agent can. */
+/* What home says about the reading besides its lists: what needs the owner (upgrade requests, sources waiting for a
+ * sign-in), websites and gardens being added, who maintains the sources and whether this Agent can. */
 
 import { X } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
-import { sourceOfAdd, type PendingAdd, type PendingGarden } from './controller'
-import { openUpgrades, type Upgrade } from './data'
+import { maintainedBy, sourceOfAdd, type PendingAdd, type PendingGarden } from './controller'
+import { displayState, type Upgrade } from './data'
 import { useSite, useSiteController } from './useSite'
 
 export function UpgradeNote({ upgrade }: { upgrade: Upgrade }) {
@@ -23,29 +23,20 @@ export function UpgradeNote({ upgrade }: { upgrade: Upgrade }) {
   )
 }
 
-function AddNote({ add }: { add: PendingAdd }) {
+/** A website the Agent was asked to add, until it is a source; one whose request could not be sent is tried again by the owner. */
+export function AddNote({ add }: { add: PendingAdd }) {
   const site = useSiteController()
   const { t } = useI18n()
   const agents = useAgentBrowser((snapshot) => snapshot.agents)
   const source = useSite((snapshot) => sourceOfAdd(snapshot.spider, add))
   const name = agents.find((agent) => agent.agentId === add.agentId)?.name ?? add.agentId
-  const state = add.failed ? 'unsent' : source ? 'preparing' : add.state
-  const main = source
-    ? t('agentBrowser.site.add.preparing', '{{name}} is preparing {{site}}', { name, site: source.title })
-    : add.state === 'asked'
-      ? t('agentBrowser.site.add.asked', 'Asked {{name}} to add {{site}}', { name, site: add.host })
-      : t('agentBrowser.site.add.queued', '{{site}} waits for its turn', { site: add.host })
-  const sub = add.failed
-    ? t('agentBrowser.site.add.unsent', 'The request could not be sent.')
-    : add.state === 'asked'
-      ? t('agentBrowser.site.add.waitingSource', 'It shows in your sources when the first articles are ready. You can keep reading.')
-      : t('agentBrowser.site.add.queuedHint', 'Websites are added one at a time.')
+  if (source) return null
   return (
-    <div className="ab-site-note" data-tone={add.failed ? 'failed' : add.state === 'asked' ? 'busy' : 'idle'} role="status" data-testid="ab-site-add" data-key={add.key} data-state={state}>
+    <div className="ab-site-note" data-tone={add.failed ? 'failed' : 'busy'} role="status" data-testid="ab-site-add" data-key={add.key} data-state={add.failed ? 'unsent' : 'asked'}>
       <span className="ab-site-dot" aria-hidden />
       <div className="ab-site-text">
-        <p className="ab-site-main">{main}</p>
-        <p className="ab-site-sub">{sub}</p>
+        <p className="ab-site-main">{t('agentBrowser.site.add.asked', 'Asked {{name}} to add {{site}}', { name, site: add.host })}</p>
+        <p className="ab-site-sub">{add.failed ? t('agentBrowser.site.add.unsent', 'The request could not be sent.') : t('agentBrowser.site.add.waitingSource', 'It shows in your sources when the first articles are ready. You can keep reading.')}</p>
       </div>
       {add.failed ? <button type="button" className="ab-button" data-testid="ab-site-add-retry" onClick={() => site.retryAdd(add.key)}>{t('common.retry')}</button> : null}
       <button type="button" className="ab-icon-button" aria-label={t('agentBrowser.site.add.remove', 'Stop waiting for {{site}}', { site: add.host })} data-testid="ab-site-add-remove" onClick={() => site.removeAdd(add.key)}><X size={16} aria-hidden /></button>
@@ -71,21 +62,51 @@ export function GardenNote({ garden }: { garden: PendingGarden }) {
   )
 }
 
-/** What concerns all of the sources: websites being added, upgrade requests about no single source, and who can maintain them. */
-export function SiteNotes() {
+/**
+ * What needs the owner: the open upgrade requests of the maintenance Goal, and the sources that wait for the owner's
+ * sign-in on the original site (signed in here when this Agent's browser is the one that syncs them).
+ */
+export function OwnerNotes() {
+  const store = useAgentBrowserStore()
+  const { t } = useI18n()
+  const agent = useAgentBrowser((snapshot) => snapshot.agent)
+  const spider = useSite((snapshot) => snapshot.spider)
+  const feeds = useSite((snapshot) => snapshot.feeds)
+  if (!spider) return null
+  const mine = maintainedBy(spider, agent) === 'this'
+  const signIns = spider.sources.filter((source) => displayState(spider, source, feeds[source.id] ?? null) === 'needs_login')
+  return (
+    <>
+      {spider.upgrades.filter((upgrade) => upgrade.state === 'open').map((upgrade) => <UpgradeNote key={upgrade.id} upgrade={upgrade} />)}
+      {signIns.map((source) => {
+        const login = feeds[source.id]?.status.login_url || source.home_url
+        return (
+          <div key={source.id} className="ab-site-note" data-tone="attention" data-testid="ab-site-login" data-source={source.id}>
+            <span className="ab-site-dot" aria-hidden />
+            <div className="ab-site-text">
+              <p className="ab-site-main">{source.title}</p>
+              <p className="ab-site-sub">{t('agentBrowser.site.needsLogin', 'Needs you to sign in on the original site')}</p>
+            </div>
+            {mine && login ? <button type="button" className="ab-button" data-testid="ab-site-login-open" onClick={() => store.openInPage(login)}>{t('agentBrowser.home.signIn', 'Sign in')}</button> : null}
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
+/** Who maintains the sources, when it is not this Agent, and whether this Agent can keep any. */
+export function SourceNotes() {
   const store = useAgentBrowserStore()
   const { t } = useI18n()
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
   const agents = useAgentBrowser((snapshot) => snapshot.agents)
   const spider = useSite((snapshot) => snapshot.spider)
-  const adds = useSite((snapshot) => snapshot.adds)
   if (!agent) return null
   const maintainer = spider?.maintainer && spider.maintainer.agent !== agent.agentDid ? spider.maintainer.agent : null
   const other = maintainer ? agents.find((item) => item.agentDid === maintainer) : undefined
   return (
     <>
-      {adds.map((add) => <AddNote key={add.key} add={add} />)}
-      {spider ? openUpgrades(spider, null).map((upgrade) => <UpgradeNote key={upgrade.id} upgrade={upgrade} />) : null}
       {maintainer ? (
         <div className="ab-site-note" data-tone="idle" data-testid="ab-site-maintainer">
           <span className="ab-site-dot" aria-hidden />

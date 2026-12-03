@@ -4,7 +4,7 @@
 
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { normalizeUrl, siteOfHost } from '../reflow/library'
+import { normalizeUrl, siteOfHost } from './urls'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser } from '../store/context'
 import { SourceChecks } from './GardenSheet'

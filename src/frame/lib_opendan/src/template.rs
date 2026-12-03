@@ -174,6 +174,25 @@ pub fn add_own_cmd_skills(spec: &mut SessionSpec, names: &[&str]) {
     }
 }
 
+/// A conversation whose Work runs one task at a time
+/// (`extensions.opendan.serial_work`): its host starts the next only after
+/// the one before it succeeded ([`crate::host::queue`]).
+pub fn serial_work(extensions: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    extensions
+        .get(OPENDAN_EXTENSION)
+        .and_then(|o| o.get("serial_work"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Make the session of `spec` run its Work one task at a time ([`serial_work`]).
+pub fn set_serial_work(spec: &mut SessionSpec) {
+    let opendan = spec.extensions.entry(OPENDAN_EXTENSION.to_string()).or_insert_with(|| json!({}));
+    if let Some(o) = opendan.as_object_mut() {
+        o.insert("serial_work".to_string(), json!(true));
+    }
+}
+
 impl SessionTemplate {
     /// The built-in templates: `work`, `ui`, `goal`.
     pub fn builtin(class: &str) -> Option<Self> {

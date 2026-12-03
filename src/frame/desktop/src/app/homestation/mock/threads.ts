@@ -303,6 +303,10 @@ export function createThreadMock(db: MockDb, options: { keywordOnly: boolean; se
       entry.thread = { ...entry.thread, follow: follow ? { ...follow, since } : null, updated_at: now() }
       return { ...entry.thread }
     },
+    /** The Threads whose list holds the item. */
+    threadsOf(objId: ObjId): { id: string; name: string }[] {
+      return threads.filter(entry => entry.items.some(item => item.objId === objId)).map(entry => ({ id: entry.thread.id, name: entry.thread.name }))
+    },
     removeThreadItem(id: string, objId: ObjId) {
       const entry = threads.find(candidate => candidate.thread.id === id)
       if (!entry) return

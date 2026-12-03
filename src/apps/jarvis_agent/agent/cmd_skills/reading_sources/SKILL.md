@@ -75,13 +75,24 @@ A job installs the whole directory: nothing but the package may be in `sources/<
 #### What you may not do, and what to do instead
 
 - A site that refuses programs or sells its articles is not got around: no faked browser identity, no paywall or sign-in wall bypass, no borrowed accounts. Take what it gives every reader: when only headlines and leads are open, make it a list-only source (`check.min_chars` lowered, why in `NOTES.md`) whose "read the original" goes to the site — and say so in `SOURCES.md` and in your report, so the owner is told before they rely on it.
-- A source behind the owner's sign-in reads with the cookies in the Agent's browser, never with a password or an exported cookie. The owner signs in themselves: `agent-browser open <login page>`, `agent-browser handover --reason password --note "<site>: sign in"`, then `ask_user "<answer when you have signed in and handed the browser back>"`. Tell them it syncs every 6 hours and stops when the sign-in ends.
+- A source behind the owner's sign-in reads with the cookies in the Agent's browser, never with a password or an exported cookie. The owner signs in themselves: `agent-browser open <login page>`, `agent-browser handover --reason password --note "<site>: sign in"`, then `ask_user "<answer when you have signed in and let me continue>"`. Back in control, read the page again (`agent-browser snapshot`) and report what it shows: `agent-browser signin <host of the login page> --account "<the account the page shows>"`, or `agent-browser signin <host> --out` when the sign-in did not work. Tell them it syncs every 6 hours and stops when the sign-in ends.
 - Part of the task does not work: hand over what works. Each source that does not: `site source put sources/<source> --state failed --note "<why, in the owner's language>"`, no job, the reason and what you tried in `SOURCES.md` and in the report. The owner can retry it later.
 - Pausing and removing sources, which sources a garden reads, and gardens themselves are the owner's: change them only when the task says so.
 
 #### Upgrades
 
 An upgrade (`Upgrade:`, `File:`, `Goal:` in the task) starts from the goal's note: read the file; the source it speaks of is in the workspace. Repair or rebuild there, record new fixtures, try, install as above (`goal job put` keeps a stopped job stopped: `agent-session goal job enable src-<source> --goal <goal_id>`, since the goal stopped it when it asked), `site upgrade close <id>`, and revise the goal when what it keeps changed. An upgrade that takes over a source HomeStation cannot fetch is a new source like any other; the owner removes the old one in HomeStation.
+
+#### Tell the owner
+
+When the work ends, one notification for each website the task asked to add (its `URL` or `Preset`, a `New` line of a garden), in the owner's language. Agent Browser's home lists them; the link of an added one opens its articles in HomeStation:
+
+```sh
+agent-session notify send --title "<source title> added to your reading sources" --message "<what it gives: full text, list only, with their sign-in; where its articles go>" --key "source:<source>:added" --url "/?agent_browser=$OPENDAN_AGENT_DID&source=<source>"
+agent-session notify send --title "<site> could not be added to your reading sources" --message "<why, one sentence>" --key "source:<host>:failed" --url "/?agent_browser=$OPENDAN_AGENT_DID"
+```
+
+The first for a source whose first sync ran `ok`; the second for a website that did not become one (put as `failed`, or never put), `<host>` the host of its address. An upgrade, and a package only put into the library for a goal (the task says not to install jobs), get none: the conversation, or that goal's maintainer, tells the owner.
 
 #### Report
 

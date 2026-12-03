@@ -544,7 +544,7 @@ export function ScreenView() {
         <button
           type="button"
           className="ab-screen-keyboard"
-          style={{ bottom: overlap + 12 }}
+          style={overlap > 0 ? { bottom: overlap + 12 } : undefined}
           aria-label={typing ? t('agentBrowser.screen.hideKeyboard', 'Hide keyboard') : t('agentBrowser.screen.showKeyboard', 'Show keyboard')}
           aria-pressed={typing}
           data-testid="ab-keyboard"

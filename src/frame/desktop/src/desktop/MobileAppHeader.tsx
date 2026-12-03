@@ -1,21 +1,23 @@
 /* ── The phone's one title row (TODO.md §3.1–§3.3) ──
  *
  * Drawn by the host above the App in front: ( avatar | back · list? )   title ▾ / subtitle   ( search? · more · minimize ),
- * and an optional second row (tabs, a path, an address). Two buttons on the left share one capsule, the right ones
- * always do; the title is centred, in a capsule of its own on an immersive row. `immersive` floats glass controls over the App's content,
- * which runs to the top of the screen; `standard` is one opaque block the content starts below. The App fills it with
- * `useMobileHeader` / `useWindowMenu` (in-process) or `frame.setHeader` (iframe and client pages).
+ * and an optional second row (tabs, a path, an address with an action at its end). The title opens the App's title
+ * menu, or only tells the App when it pulls down a panel of its own. Two buttons on the left share one capsule, the
+ * right ones always do; the title is centred, in a capsule of its own on an immersive row. `immersive` floats glass
+ * controls over the App's content, which runs to the top of the screen; `standard` is one opaque block the content
+ * starts below. The App fills it with `useMobileHeader` / `useWindowMenu` (in-process) or `frame.setHeader` (iframe and
+ * client pages).
  */
 
 import { Divider, Menu, MenuItem } from '@mui/material'
 import clsx from 'clsx'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Globe, Lock, Minus, PanelLeft, Search, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { HeaderEvent, HeaderSecondRow } from 'buckyos/app-frame'
+import type { HeaderAction, HeaderEvent, HeaderSecondRow } from 'buckyos/app-frame'
 import { useI18n } from '../i18n/provider'
 import type { HeaderKind, HeaderModel } from '../shared/appframe/header'
 import { headerMetrics } from '../shared/appframe/metrics'
-import { HeaderMenuIcon } from './headerIcons'
+import { hasHeaderIcon, HeaderMenuIcon } from './headerIcons'
 import { UserAvatar } from './TaskbarParts'
 import type { CurrentUser } from './taskbarHooks'
 import { connectionTone, type ConnectionState } from './shell'
@@ -246,9 +248,10 @@ function PathRow({ items, onItem }: { items: Extract<HeaderSecondRow, { kind: 'p
   )
 }
 
-function AddressRow({ row, onSubmit, onFocusChange }: {
+function AddressRow({ row, onSubmit, onAction, onFocusChange }: {
   row: Extract<HeaderSecondRow, { kind: 'address' }>
   onSubmit: (value: string) => void
+  onAction: (id: string) => void
   onFocusChange: (focused: boolean) => void
 }) {
   const { t } = useI18n()
@@ -282,8 +285,28 @@ function AddressRow({ row, onSubmit, onFocusChange }: {
         onBlur={() => { setDraft(null); onFocusChange(false) }}
         className="h-full min-w-0 flex-1 bg-transparent text-[14px] text-[color:var(--cp-text)] outline-none placeholder:text-[color:var(--cp-muted)]"
       />
+      {row.action ? <AddressAction action={row.action} onAction={onAction} /> : null}
       {row.loading ? <span aria-hidden="true" className="mobile-header-progress absolute inset-x-4 bottom-0 h-0.5 overflow-hidden rounded-full" /> : null}
     </form>
+  )
+}
+
+/** The App's button at the end of the address row: its icon alone when the host has it, else its label. */
+function AddressAction({ action, onAction }: { action: HeaderAction; onAction: (id: string) => void }) {
+  const icon = hasHeaderIcon(action.icon)
+  return (
+    <button
+      type="button"
+      aria-label={icon ? action.label : undefined}
+      data-testid="mobile-header-address-action"
+      onClick={() => onAction(action.id)}
+      className={clsx(
+        '-mr-1.5 inline-flex h-8 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-text)] active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]',
+        icon ? 'w-8' : 'max-w-[40%] px-2.5 text-[13px] font-medium',
+      )}
+    >
+      {icon ? <HeaderMenuIcon icon={action.icon} size={19} /> : <span className="truncate">{action.label}</span>}
+    </button>
   )
 }
 
@@ -311,7 +334,9 @@ function SecondRow({ kind, row, hidden, onEvent }: { kind: HeaderKind; row: Head
     >
       {row.kind === 'tabs' ? <TabsRow items={row.items} onItem={onItem} /> : null}
       {row.kind === 'path' ? <PathRow items={row.items} onItem={onItem} /> : null}
-      {row.kind === 'address' ? <AddressRow row={row} onSubmit={(value) => onEvent({ kind: 'address', value })} onFocusChange={setPinned} /> : null}
+      {row.kind === 'address' ? (
+        <AddressRow row={row} onSubmit={(value) => onEvent({ kind: 'address', value })} onAction={(id) => onEvent({ kind: 'address_action', id })} onFocusChange={setPinned} />
+      ) : null}
     </div>
   )
 }
@@ -363,6 +388,7 @@ export function MobileAppHeader({
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
   const searchOpen = searching && model.search !== null
   const hasTitleMenu = model.titleMenu.length > 0
+  const { titlePanel } = model
   const subtitle = [model.zone?.name, model.subtitle].filter(Boolean).join(' · ')
   const minimize = Boolean(model.minimize && onMinimize)
   const capsuleCount = (model.search !== null ? 1 : 0) + (model.menu.length > 0 ? 1 : 0) + (minimize ? 1 : 0)
@@ -379,7 +405,13 @@ export function MobileAppHeader({
     <>
       <span className="flex min-w-0 max-w-full items-center justify-center gap-1">
         <span className="truncate text-[15px] font-semibold leading-[18px] text-[color:var(--cp-text)]" data-testid="mobile-header-title">{model.title}</span>
-        {hasTitleMenu ? <ChevronDown size={16} aria-hidden className="shrink-0 text-[color:var(--cp-muted)]" /> : null}
+        {hasTitleMenu || titlePanel ? (
+          <ChevronDown
+            size={16}
+            aria-hidden
+            className={clsx('shrink-0 text-[color:var(--cp-muted)] transition-transform duration-200 motion-reduce:transition-none', titlePanel?.open ? 'rotate-180' : null)}
+          />
+        ) : null}
       </span>
       {subtitle ? (
         <span className="flex min-w-0 max-w-full items-center justify-center gap-1 text-xs leading-[15px] text-[color:var(--cp-muted)]" data-testid="mobile-header-subtitle">
@@ -436,13 +468,14 @@ export function MobileAppHeader({
                 </HeaderCapsule>
               )}
             </div>
-            {hasTitle && hasTitleMenu ? (
+            {hasTitle && (hasTitleMenu || titlePanel) ? (
               <button
                 type="button"
-                aria-haspopup="menu"
-                aria-expanded={Boolean(titleAnchor)}
+                aria-haspopup={titlePanel ? undefined : 'menu'}
+                aria-expanded={titlePanel ? titlePanel.open : Boolean(titleAnchor)}
                 data-testid="mobile-header-title-button"
-                onClick={(event) => setTitleAnchor(event.currentTarget)}
+                data-panel={titlePanel ? (titlePanel.open ? 'open' : 'closed') : undefined}
+                onClick={(event) => { if (titlePanel) onEvent({ kind: 'title' }); else setTitleAnchor(event.currentTarget) }}
                 className={clsx(titleClass, 'active:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)]')}
                 style={titleStyle}
               >

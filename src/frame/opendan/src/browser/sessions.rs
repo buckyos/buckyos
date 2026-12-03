@@ -37,9 +37,11 @@ pub async fn ui_session_of(agent: &dyn AgentStateClient, owner_did: Option<&str>
 
 /// Whether the agent waits in the browser conversation for an answer of
 /// the user: a question it asked there or in a Work of it (`ask_user`: an
-/// `input` notification) is still open. A session's own `needs_input` does
-/// not say this: it is set for every conversation that waits for its next
-/// message, and not for a session that waits on a question it asked.
+/// `input` notification) is still open, and the session that asked has not
+/// ended (a question left open by a finished Work waits for nobody). A
+/// session's own `needs_input` does not say this: it is set for every
+/// conversation that waits for its next message, and not for a session that
+/// waits on a question it asked.
 pub async fn waiting_answer(agent: &dyn AgentStateClient, default_session: Option<&str>) -> bool {
     let (Some(notify), Some(default_session)) = (agent.notifies(), default_session) else { return false };
     let request = buckyos_api::NotifyListReq {
@@ -59,9 +61,15 @@ pub async fn waiting_answer(agent: &dyn AgentStateClient, default_session: Optio
         if question.source.conversation.is_none() && question.source.session_id.is_some() {
             libopendan::notify::complete_notify_source(agent, &mut question.source).await;
         }
-        if question.source.conversation.as_ref().and_then(|c| c.to_session.as_deref()) == Some(default_session) {
-            return true;
+        if question.source.conversation.as_ref().and_then(|c| c.to_session.as_deref()) != Some(default_session) {
+            continue;
         }
+        if let Some(sid) = question.source.session_id.as_deref() {
+            if matches!(agent.sessions().lookup(sid).await, Ok(Some(entry)) if entry.status.run_state == RunState::Finished) {
+                continue;
+            }
+        }
+        return true;
     }
     false
 }

@@ -46,8 +46,11 @@ const emptySnapshot: WindowChromeSnapshot = { canGoBack: false, header: {}, menu
 const GLOBAL = ''
 
 const headerFieldOf: Record<HeaderEvent['kind'], keyof HeaderState> = {
-  search: 'search', item: 'second_row', address: 'second_row', title: 'title_menu', list: 'list', menu: 'menu',
+  search: 'search', item: 'second_row', address: 'second_row', address_action: 'second_row', title: 'title_menu', list: 'list', menu: 'menu',
 }
+
+/** The part of the header an event comes from: a title without an entry is the title panel's. */
+const fieldOfEvent = (event: HeaderEvent): keyof HeaderState => (event.kind === 'title' && event.id === undefined ? 'title_panel' : headerFieldOf[event.kind])
 
 function definedFields(state: HeaderState): HeaderState {
   return Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined)) as HeaderState
@@ -175,7 +178,7 @@ export class WindowChromeStore {
 
   /** Hands an event of the title row to the registration that put the part used into the header. */
   dispatch(windowId: string, event: HeaderEvent) {
-    const field = headerFieldOf[event.kind]
+    const field = fieldOfEvent(event)
     const from = this.coverSeq(windowId)
     const owner = (this.windows.get(windowId)?.header ?? []).findLast((slot) => slot.seq >= from && slot.value.state[field] !== undefined)
     owner?.value.onEvent?.(event)
@@ -240,10 +243,11 @@ export function useMobileBackHandler(handler: (() => void) | null) {
 }
 
 /**
- * What this window puts into the phone's title row (TODO.md §4.1): title, subtitle, title menu, list button, search,
- * second row. `null` takes the registration back. Events of the parts this call set come to `onEvent`; registrations
- * mounted later override the fields they set. `cover`: a page over the whole window (a viewer) — the row shows only
- * this and what mounts after it, not the header and menu entries of the page under it.
+ * What this window puts into the phone's title row (TODO.md §4.1): title, subtitle, title menu or title panel, list
+ * button, search, second row (an address row may end with an action). `null` takes the registration back. Events of
+ * the parts this call set come to `onEvent`; registrations mounted later override the fields they set. `cover`: a page
+ * over the whole window (a viewer) — the row shows only this and what mounts after it, not the header and menu entries
+ * of the page under it.
  */
 export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEventHandler, options?: { cover?: boolean }) {
   const store = useContext(ChromeStoreContext)

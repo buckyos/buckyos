@@ -267,7 +267,7 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 - 版本锁在各自构建脚本顶部：`build_aios` 的 `NODE_VERSION`、`DENO_VERSION`（核心层自己钉死的 Deno）；`publish/exttool/ext-core/build.sh` 顶部的官方归档版本，SHA256 在同目录 `sources.sha256`；conda-forge 那组由同目录 `conda-env.yml` 声明、`conda-lock.yml` 锁定。
 - 非官方来源（Agent 自装、用户在 host 上自备、第三方扩展包）不在本表；它们由 runtime 的 `tools_check` 按实际探测记录（`provided_by: agent | system`）。
 
-**表 A：核心层（standard，`baseline::STANDARD_TOOLS`，32 条）** 随系统发布，三种形态（容器、Desktop Lite、node-daemon host）都必须有；依赖的 Deno、TS 源码与 SDK 由 launcher 钉在 `$BUCKYOS_ROOT` 下的绝对路径，不走 PATH。
+**表 A：核心层（standard，`baseline::STANDARD_TOOLS`，33 条）** 随系统发布，三种形态（容器、Desktop Lite、node-daemon host）都必须有；依赖的 Deno、TS 源码与 SDK 由 launcher 钉在 `$BUCKYOS_ROOT` 下的绝对路径，不走 PATH。
 
 | 命令 | 是什么 | 支持的场景（为什么要装） |
 | --- | --- | --- |
@@ -279,7 +279,6 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 | `ask_user` | 经 notify 向用户提问 | work / goal 需要人答时 |
 | `import_office`、`import_table` | 把 Office 文档 / 表格导入为对象 | 文档与数据导入、知识整理 |
 | `materialize_resource` | 把对象 / URL 物化成本地文件 | 任何要把 `obj://`、附件落成文件再加工的步骤 |
-| `reflow` | 用户重排库（桶 `user/control-panel/<user>/reflow`）里的兜底页：按网址查、列出、删除、存一张“只整理这一页”的页面 | Agent 浏览器的 `browser` 手册（[Agent Browser Protocol](../opendan/protocol/Agent%20Browser%20Protocol.md) §5）。只依赖 SDK，不依赖表 B 的浏览器 |
 | `site` | 用户的 Spider 库（HomeStation 的桶 `user/homestation/<user>/spider`）：来源包的试跑 / 安装 / 同步并送进 HomeStation、花园的授权与本机预览、HomeStation 的筛选规则与来源状态、升级请求、阅读汇总；`site sync`、`site reading --compact`、`site hs-sources` 也是 Goal 作业跑的程序 | `reading_sources`、`garden_build`、goal skill `spider_ops`、`inbox_scan`、`browser`（[Spider Library Protocol](../opendan/protocol/Personal%20Site%20Protocol.md)）。解析用随命令分发的 `vendor/linkedom.mjs`，不联网下载；缩图用表 B 的 `magick`，没有时存原图；`needs` 为 `browser` / `login` 的来源要常驻浏览器 |
 | `resume_aicc_task` | 续接异步 AICC 任务 | `aigc_*` 的长任务跟进 |
 | `llm_understand_media` | 看图、读文档（PDF…）、听音视频，结果是文本 | `ui_core` 的媒体理解；`aigc_image` 的结果检查 |

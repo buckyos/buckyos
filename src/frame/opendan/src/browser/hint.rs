@@ -1,6 +1,6 @@
 //! `browser.page_hint` ([Agent Browser Protocol] §7.2): whether the page the
-//! user looks at is one to read or one to do something on — what the app
-//! offers first when the user asks for a reflow. No model: the page is
+//! user looks at is one to read or one to do something on — which item the
+//! app's ＋ list puts first. No model: the page is
 //! counted ([`PageFacts`], by `hint_page.js`) and the counts are judged
 //! ([`classify`]).
 //!

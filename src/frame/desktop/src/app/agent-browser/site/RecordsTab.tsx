@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { formatMoment } from '../reflow/useReflow'
+import { formatMoment } from './format'
 import { displayUrl } from '../shell/address'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser } from '../store/context'

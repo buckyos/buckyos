@@ -1,24 +1,30 @@
 /* The App's state: the user's Agents, the Agent being looked at, the screen of its browser, its browser
- * conversation, and the requests the page raised outside itself. One screen channel at a time; while there is none
- * (home mode, browser unavailable) the browser's state comes from `browser.status`, which does not start it. */
+ * conversation and its tasks, and the requests the page raised outside itself. One screen channel at a time; while
+ * there is none (home shown, browser unavailable) the browser's state comes from `browser.status`, which does not
+ * start it. */
 
 import type { LocalFile, SelectedContent, ZoneContent } from 'buckyos/content'
+import { parseWorkTree } from '../../../components/conversation/worksessions/model'
+import { parseUiConversation } from '../../messagehub/agentpanel/model'
 import { getMessageHubStore, type MessageHubStore } from '../../messagehub/store'
 import type { MessageHubContext, Session } from '../../messagehub/types'
 import { getBrowserBackend, type BrowserAgent, type BrowserBackend } from '../api/backend'
 import { ScreenChannel, type ChannelFailure, type ChannelStatus } from '../api/channel'
 import { browserErrorCode, DEFAULT_GROUP } from '../api/types'
-import type { BrowserGroup, BrowserStatus, RequestResult, ScreenFocus, ScreenFrame, ScreenInput, ScreenRequest, ScreenState, ScreenUpstream } from '../api/types'
+import type { BrowserGroup, BrowserStatus, PageHint, RequestResult, ScreenFocus, ScreenFrame, ScreenInput, ScreenRequest, ScreenState, ScreenUpstream } from '../api/types'
 import { subscribeBrowserSession } from '../conversation/session'
 import { agentBrowserExtensions, type ConversationContext } from '../extensions'
-import type { AgentBrowserLaunch, BrowserMode } from '../launch'
-import { normalizeUrl } from '../reflow/library'
+import type { AgentBrowserLaunch, BrowserView, HomeLaunch } from '../launch'
+import { getHomeServices } from '../home/services'
+import { CONTINUE_ANSWER, taskMessage } from '../site/messages'
+import { normalizeUrl } from '../site/urls'
 import { rememberedQuality, rememberQuality, type QualityChoice, type TierName } from '../screen/quality'
 import { viewportFor, type Size } from '../screen/viewport'
 import { toNavigableUrl } from '../shell/address'
+import { agentFree, browserTasksOf, pausedByOwner, type BrowserTasks } from '../tasks/model'
 
 export type Phase = 'loading' | 'error' | 'empty' | 'pick' | 'agent'
-export type PendingAction = 'take_over' | 'hand_back' | 'hand_to_agent' | 'clear_profile'
+export type PendingAction = 'clear_profile' | 'task'
 export interface Notice { id: number; kind: 'agent_in_control' | 'offline' | 'failed' | 'profile_cleared'; code?: string }
 
 export interface AgentBrowserSnapshot {
@@ -33,9 +39,14 @@ export interface AgentBrowserSnapshot {
   conversations: 'loading' | 'ready' | 'unavailable'
   /** The browser conversation as MessageHub has it: the bound one (`default_session_id`), or the one found for it since. */
   session: Session | null
-  /** The browser conversation is pulled up over the stage (home and original page modes). */
+  /** The browser conversation is open beside the stage (a desktop) or over it (a phone). */
   chatOpen: boolean
-  mode: BrowserMode
+  /** What the stage shows (TODO §3.1): the App's home, or the browser's page. */
+  view: BrowserView
+  /** The view is decided by the first `browser.status` (the last page, or home without one); the stage waits until then. */
+  viewPending: boolean
+  /** The browser conversation's tasks; null until read, or while there is no browser conversation. */
+  tasks: BrowserTasks | null
   desktopSite: boolean
   /** How clear the screen's frames are: the user's choice, and the tier the screen asks for now (null without one). */
   screenQuality: QualityChoice
@@ -55,9 +66,12 @@ export interface AgentBrowserSnapshot {
   pending: PendingAction | null
 }
 
+type PageRequest = { kind: 'url'; url: string } | { kind: 'tab'; tabId: string } | { kind: 'new_tab' }
+
 const AGENT_KEY = 'buckyos.agent-browser.agent'
 const DESKTOP_SITE_KEY = 'buckyos.agent-browser.desktop-site'
 const STATUS_POLL_MS = 5000
+const TASKS_POLL_MS = 5000
 const VIEWPORT_DEBOUNCE_MS = 120
 const NOTICE_MS = 2600
 /** How long a stopped browser is given to come back by itself (the service restarts one that crashed) before the App starts it. */
@@ -87,7 +101,7 @@ export const canOperate = (snapshot: AgentBrowserSnapshot): boolean => snapshot.
 
 export class AgentBrowserStore {
   private snapshot: AgentBrowserSnapshot = {
-    phase: 'loading', agents: [], agent: null, browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, mode: 'home',
+    phase: 'loading', agents: [], agent: null, browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, view: 'home', viewPending: false, tasks: null,
     desktopSite: remembered(DESKTOP_SITE_KEY) === '1', screenQuality: rememberedQuality(), screenTier: null, screenStatus: 'idle', screenFailure: null, screenAttempts: 0, state: null,
     group: null, pageFocus: null, restartFailed: false, requests: [], notice: null, pending: null,
   }
@@ -103,15 +117,17 @@ export class AgentBrowserStore {
   private screenSize: Size | null = null
   private stageSize: Size | null = null
   private pollTimer = 0
+  private tasksTimer = 0
+  private tasksKey = ''
   private viewportTimer = 0
   private noticeTimer = 0
   private restartTimer = 0
   private noticeId = 0
   private pressedAt = -Infinity
-  /** Where the launch asked to open, until home took it. */
+  /** What the launch asked of home, until home took it. */
   private launch: AgentBrowserLaunch | null = null
-  /** The address original page mode was entered for, until the screen is connected and takes it. */
-  private pendingUrl: string | null = null
+  /** What the page was shown for (an address, a tab), until the screen is connected and takes it. */
+  private pendingPage: PageRequest | null = null
   private epoch = 0
   private run = 0
   private disposed = false
@@ -143,7 +159,10 @@ export class AgentBrowserStore {
       if (agents.length === 0) { this.update({ phase: 'empty', agents }); return }
       const wanted = launch?.agent ?? remembered(AGENT_KEY)
       const agent = agents.find((item) => item.agentId === wanted || item.agentDid === wanted) ?? (agents.length === 1 ? agents[0] : null)
-      this.update({ agents, mode: launch?.mode ?? 'home' })
+      // What home handles shows home first; an address is the browser's; otherwise the first `browser.status` decides.
+      const forHome = !!(launch?.upgrade || launch?.source || launch?.garden || launch?.thread)
+      const view: BrowserView | null = launch?.mode ?? (forHome ? 'home' : launch?.url ? 'page' : null)
+      this.update({ agents, view: view ?? 'home', viewPending: view === null })
       if (agent) this.enter(agent)
       else this.update({ phase: 'pick' })
     } catch {
@@ -155,11 +174,13 @@ export class AgentBrowserStore {
     void this.start(this.launch ?? undefined)
   }
 
-  /** What a launch names for home (`url`, `upgrade`), once. */
-  takeLaunch(): Pick<AgentBrowserLaunch, 'url' | 'upgrade'> {
+  /** What a launch names for home (`upgrade`, `source`, `garden`, `thread`), once. */
+  takeLaunch(): HomeLaunch {
     const launch = this.launch
     this.launch = null
-    return launch ? { url: launch.url, upgrade: launch.upgrade } : {}
+    if (!launch) return {}
+    const { upgrade, source, garden, thread } = launch
+    return { ...(upgrade ? { upgrade } : {}), ...(source ? { source } : {}), ...(garden ? { garden } : {}), ...(thread ? { thread } : {}) }
   }
 
   selectAgent(agentId: string) {
@@ -179,25 +200,28 @@ export class AgentBrowserStore {
     this.closeChannel()
     window.clearInterval(this.pollTimer)
     this.pollTimer = 0
+    window.clearInterval(this.tasksTimer)
+    this.tasksTimer = 0
+    this.tasksKey = ''
     this.stopHub?.()
     this.stopHub = null
     this.hubContext = null
     this.sessionId = null
-    this.pendingUrl = null
-    this.update({ browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, state: null, group: null, pageFocus: null, restartFailed: false, requests: [], pending: null })
+    this.pendingPage = null
+    this.update({ browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, tasks: null, state: null, group: null, pageFocus: null, restartFailed: false, requests: [], pending: null })
   }
 
   private enter(agent: BrowserAgent) {
     this.leave()
     remember(AGENT_KEY, agent.agentId)
     this.update({ phase: 'agent', agent })
-    // A launch into original page mode with an address is the browser's to open (a sign-in page a notification links to).
-    if (this.launch?.mode === 'page' && this.launch.url) {
-      this.pendingUrl = this.launch.url
-      this.launch = null
-    }
+    // An address of a launch is opened in the browser (a sign-in page a notification links to); `chat` opens the conversation.
+    if (this.launch?.url) this.pendingPage = { kind: 'url', url: this.launch.url }
+    if (this.launch?.chat) this.update({ chatOpen: true })
+    if (this.launch) this.launch = { ...this.launch, url: undefined, chat: undefined }
     void this.refreshStatus()
     void this.enterHub()
+    this.tasksTimer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void this.refreshTasks() }, TASKS_POLL_MS)
   }
 
   // ── The browser conversation ──
@@ -221,10 +245,12 @@ export class AgentBrowserStore {
         if (agentId !== this.snapshot.agent?.agentId) return
         this.sessionId = sessionId
         this.refreshSession()
+        void this.refreshTasks()
       })
       this.stopHub = () => { unsubscribe(); stopSync(); stopFound() }
       this.update({ conversations: 'ready' })
       this.refreshSession()
+      void this.refreshTasks()
     } catch {
       // The browser alone stays usable.
       if (!this.disposed && epoch === this.epoch) this.update({ conversations: 'unavailable' })
@@ -272,42 +298,96 @@ export class AgentBrowserStore {
     try {
       const browser = await backend.call<BrowserStatus>(agent, 'browser.status', {})
       if (epoch !== this.epoch) return
-      this.update({ browser, browserError: false, ...(this.channel?.status === 'open' ? {} : { group: browser.groups[0] ?? null }) })
+      const group = browser.groups[0] ?? null
+      // Opened without a view: the last page when the browser has one, else home.
+      const decided = this.snapshot.viewPending ? { viewPending: false, view: (browser.enabled && browser.available && (group?.tabs.length ?? 0) > 0 ? 'page' : 'home') as BrowserView } : {}
+      this.update({ browser, browserError: false, ...decided, ...(this.channel?.status === 'open' ? {} : { group }) })
       this.refreshSession()
     } catch {
       if (epoch !== this.epoch) return
-      this.update({ browserError: true })
+      this.update({ browserError: true, ...(this.snapshot.viewPending ? { viewPending: false, view: 'home' as const } : {}) })
     }
     this.syncChannel()
   }
 
+  // ── Tasks ──
+
+  /**
+   * The browser conversation's tasks: its current UI Session (`ui.conversation`) and the work sessions under it
+   * (`session.work_tree`, finished ones included, which say whether the queue is stopped). Read while the App is seen.
+   */
+  async refreshTasks() {
+    const { agent, browser } = this.snapshot
+    const backend = this.backend
+    const context = this.hubContext
+    const sessionId = this.sessionId ?? browser?.default_session_id ?? null
+    if (!agent || !backend || !context) return
+    if (!sessionId) { if (this.snapshot.tasks) this.setTasks(null); return }
+    const epoch = this.epoch
+    try {
+      const conversation = parseUiConversation(await backend.call<unknown>(agent, 'ui.conversation', { peer_did: context.ownerDid, session_id: sessionId }))
+      if (epoch !== this.epoch) return
+      const uiSid = conversation?.current?.session_id
+      if (!uiSid) { this.setTasks(null); return }
+      const tree = parseWorkTree(await backend.call<unknown>(agent, 'session.work_tree', { sid: uiSid }))
+      if (epoch !== this.epoch || !tree || tree.session_id !== uiSid) return
+      this.setTasks(browserTasksOf(uiSid, tree))
+    } catch {
+      // The tasks keep what was read last.
+    }
+  }
+
+  private setTasks(tasks: BrowserTasks | null) {
+    const key = JSON.stringify(tasks)
+    if (key === this.tasksKey) return
+    this.tasksKey = key
+    this.update({ tasks })
+  }
+
   // ── Screen ──
 
-  setMode(mode: BrowserMode) {
-    if (mode === this.snapshot.mode) return
-    if (mode !== 'page') this.pendingUrl = null
-    this.update({ mode, ...(mode === 'chat' ? { chatOpen: false } : {}) })
+  /** Home on the stage; the screen is let go (home does not need the browser). */
+  showHome() {
+    if (this.snapshot.view === 'home' && !this.snapshot.viewPending) return
+    this.pendingPage = null
+    this.update({ view: 'home', viewPending: false })
     this.syncChannel()
   }
 
-  /** Original page mode with the browser on `url`: the address is sent once the screen is connected. */
+  /** The browser's page on the stage, where it was. */
+  showPage() {
+    if (this.snapshot.view === 'page' && !this.snapshot.viewPending) return
+    this.update({ view: 'page', viewPending: false })
+    this.syncChannel()
+  }
+
+  /** The page with the browser on `url`: the address is sent once the screen is connected. */
   openInPage(url: string) {
-    this.pendingUrl = url
-    this.setMode('page')
+    this.pendingPage = { kind: 'url', url }
+    this.showPage()
+    this.openPending()
+  }
+
+  /** The page with one of the browser's tabs (`tabId`) or a new one: from home it is done once the screen is connected. */
+  showTab(tabId?: string) {
+    this.pendingPage = tabId ? { kind: 'tab', tabId } : { kind: 'new_tab' }
+    this.showPage()
     this.openPending()
   }
 
   private openPending() {
-    const url = this.pendingUrl
-    const { mode, screenStatus, state } = this.snapshot
-    if (!url || mode !== 'page' || screenStatus !== 'open' || !state) return
-    this.pendingUrl = null
-    if (!sameAddress(state.url, url)) this.navigate(url)
+    const request = this.pendingPage
+    const { view, viewPending, screenStatus, state } = this.snapshot
+    if (!request || view !== 'page' || viewPending || screenStatus !== 'open' || !state) return
+    this.pendingPage = null
+    if (request.kind === 'url') { if (!sameAddress(state.url, request.url)) this.navigate(request.url) }
+    else if (request.kind === 'new_tab') this.openTab()
+    else if (state.active_tab_id !== request.tabId) this.activateTab(request.tabId)
   }
 
-  /** Pulls the browser conversation up over the page, or puts it away; in conversation mode it is the stage already. */
+  /** Opens the browser conversation, or puts it away. */
   setChatOpen(chatOpen: boolean) {
-    if (chatOpen !== this.snapshot.chatOpen && this.snapshot.mode !== 'chat') this.update({ chatOpen })
+    if (chatOpen !== this.snapshot.chatOpen) this.update({ chatOpen })
   }
 
   setDesktopSite(desktopSite: boolean) {
@@ -352,10 +432,10 @@ export class AgentBrowserStore {
 
   private syncChannel() {
     if (this.disposed) return
-    const { phase, agent, mode, desktopSite } = this.snapshot
+    const { phase, agent, view, viewPending, desktopSite } = this.snapshot
     const backend = this.backend
     const size = this.screenSize ?? this.stageSize
-    const wanted = phase === 'agent' && !!agent && !!backend && browserUsable(this.snapshot) && mode !== 'home' && !!size && size.width > 0 && size.height > 0
+    const wanted = phase === 'agent' && !!agent && !!backend && browserUsable(this.snapshot) && view === 'page' && !viewPending && !!size && size.width > 0 && size.height > 0
     if (!wanted || !agent || !backend || !size) {
       this.closeChannel()
       this.syncPolling()
@@ -562,47 +642,227 @@ export class AgentBrowserStore {
 
   // ── Handover ──
 
-  private async groupAction(method: 'take_over' | 'hand_back' | 'hand_to_agent'): Promise<BrowserGroup | null> {
-    const { agent, pending } = this.snapshot
+  private async groupCall(method: 'take_over' | 'hand_back' | 'hand_to_agent'): Promise<BrowserGroup> {
+    const { agent } = this.snapshot
     const backend = this.backend
-    if (!agent || !backend || pending) return null
-    this.update({ pending: method })
+    if (!agent || !backend) throw Error('no Agent')
+    const group = await backend.call<BrowserGroup>(agent, `browser.${method}`, { group_id: DEFAULT_GROUP })
+    if (agent === this.snapshot.agent) this.update({ group })
+    return group
+  }
+
+  // ── Tasks (K10) ──
+
+  private async session(method: 'session.pause' | 'session.resume' | 'session.stop' | 'session.post', params: Record<string, unknown>) {
+    const { agent } = this.snapshot
+    const backend = this.backend
+    if (!agent || !backend) throw Error('no Agent')
+    await backend.call(agent, method, params)
+  }
+
+  /**
+   * Runs one of the owner's operations on the tasks, one at a time, on the tasks as they are now (read again first, so
+   * a pause a moment ago is seen); the tasks and the browser are read again after it.
+   */
+  private async taskAction<T>(run: () => Promise<T>, failed: T): Promise<T> {
+    if (!this.snapshot.agent || !this.backend || this.snapshot.pending) return failed
+    this.update({ pending: 'task' })
     try {
-      const group = await backend.call<BrowserGroup>(agent, `browser.${method}`, { group_id: DEFAULT_GROUP })
-      if (agent === this.snapshot.agent) this.update({ group })
-      return group
-    } catch (error) {
-      this.notify('failed', browserErrorCode(error) ?? undefined)
-      return null
+      await this.refreshTasks()
+      return await run()
     } finally {
       this.update({ pending: null })
+      void this.refreshTasks()
+      if (!this.channel) void this.refreshStatus()
     }
   }
 
-  takeOver() {
-    return this.groupAction('take_over')
-  }
-
-  /** `note`: the message that wakes the Agent (DG3); empty hands back without one. */
-  async handBack(note = '') {
-    await this.handover('hand_back', note)
-  }
-
-  /** `note`: what the owner adds to "continue from this page" (DG2). */
-  async handToAgent(note = '') {
-    await this.handover('hand_to_agent', note)
-  }
-
-  private async handover(kind: 'hand_back' | 'hand_to_agent', note: string) {
-    const { agent, state } = this.snapshot
-    const group = await this.groupAction(kind)
-    if (!group || !agent) return
-    const tab = group.tabs.find((item) => item.active)
-    try {
-      await agentBrowserExtensions.afterHandover?.({ kind, agent, group, url: tab?.url ?? state?.url ?? '', title: tab?.title ?? state?.title ?? '', note }, this.conversationContext())
-    } catch {
-      this.notify('failed', 'message_not_sent')
+  /** The way to the browser conversation (found or started first); null when it cannot be reached. */
+  private async messenger(): Promise<((text: string) => Promise<boolean>) | null> {
+    const send = agentBrowserExtensions.askAgent
+    const context = await this.whenConversation()
+    if (!send || !context) return null
+    return async (text) => {
+      try {
+        await send({ text }, context)
+        return true
+      } catch {
+        return false
+      }
     }
+  }
+
+  /** A fixed message to the browser conversation (K6), such as the check of a website's sign-in. */
+  async askAgent(text: string): Promise<boolean> {
+    const send = await this.messenger()
+    return send ? send(text) : false
+  }
+
+  /**
+   * A task for the Agent (K6 "Please do this task in my browser."): sent to the browser conversation, which queues it
+   * behind the one being done. When the Agent is free and nothing waits, the page is handed to it first; a task that
+   * cannot be sent leaves the page where it is.
+   */
+  giveTask({ url = '', title = '', note }: { url?: string; title?: string; note: string }): Promise<boolean> {
+    return this.taskAction(async () => {
+      const send = await this.messenger()
+      if (!send) {
+        this.notify('failed', 'task_unsent')
+        return false
+      }
+      if (agentFree(this.snapshot) && browserUsable(this.snapshot)) {
+        try {
+          await this.groupCall('hand_to_agent')
+        } catch (error) {
+          this.notify('failed', browserErrorCode(error) ?? undefined)
+          return false
+        }
+      }
+      if (await send(taskMessage({ url, title, note }))) return true
+      this.notify('failed', 'task_unsent')
+      return false
+    }, false)
+  }
+
+  /** Takes a waiting task off the queue (`session.stop`); a task stopped before it started does not stop the queue. */
+  removeTask(sid: string): Promise<void> {
+    return this.taskAction(async () => {
+      try {
+        await this.session('session.stop', { sid, scope: 'session' })
+      } catch (error) {
+        this.notify('failed', browserErrorCode(error) ?? undefined)
+      }
+    }, undefined)
+  }
+
+  /** The queue stopped after a task that failed or was stopped: its first waiting task goes on. */
+  continueQueue(): Promise<void> {
+    return this.taskAction(async () => {
+      const queued = this.snapshot.tasks?.queued ?? []
+      const next = queued.find((task) => task.state === 'paused') ?? queued[0]
+      if (!next) return
+      try {
+        await this.session('session.resume', { sid: next.sid })
+      } catch (error) {
+        this.notify('failed', browserErrorCode(error) ?? undefined)
+      }
+    }, undefined)
+  }
+
+  /**
+   * "Pause and take over": the task is paused first (`session.pause`), then the page is taken (`browser.take_over`), so
+   * the Agent does not reason one more step about a command cut off under it. When the page cannot be taken the task is
+   * resumed again. A task done in the conversation's own Turn (no work session) only has the page taken.
+   */
+  pauseTask(): Promise<void> {
+    return this.taskAction(async () => {
+      const current = this.snapshot.tasks?.current
+      if (!current) {
+        try { await this.groupCall('take_over') } catch (error) { this.notify('failed', browserErrorCode(error) ?? undefined) }
+        return
+      }
+      try {
+        await this.session('session.pause', { sid: current.sid })
+      } catch (error) {
+        this.notify('failed', browserErrorCode(error) ?? undefined)
+        return
+      }
+      try {
+        await this.groupCall('take_over')
+      } catch {
+        try {
+          await this.session('session.resume', { sid: current.sid })
+          this.notify('failed', 'pause_not_taken')
+        } catch {
+          this.notify('failed', 'pause_half')
+        }
+      }
+    }, undefined)
+  }
+
+  /**
+   * "Stop and take over" (and "Stop the task" while the owner holds the page): the task is stopped (`session.stop` of
+   * its work session; without one, the Turn of the session holding the browser, or of the conversation — a UI session
+   * is only ever stopped by the Turn), then the page is the owner's without a hold: taken from the Agent if it still
+   * has it (its lease outlives the stop), and the hold let go.
+   */
+  stopTask(): Promise<void> {
+    return this.taskAction(async () => {
+      const { tasks, group } = this.snapshot
+      const current = tasks?.current
+      const sid = current?.sid ?? group?.lease?.session_id ?? tasks?.uiSid
+      if (sid) {
+        try {
+          await this.session('session.stop', { sid, scope: current ? 'session' : 'turn' })
+        } catch (error) {
+          this.notify('failed', browserErrorCode(error) ?? undefined)
+          return
+        }
+      }
+      try {
+        let now = this.snapshot.group
+        if (now?.controller === 'agent') now = await this.groupCall('take_over')
+        if (now?.user_hold) await this.groupCall('hand_back')
+      } catch {
+        this.notify('failed', 'stop_half')
+      }
+    }, undefined)
+  }
+
+  /**
+   * "Let the Agent continue": the page goes back (`browser.hand_back`); the question the task waits on (`ask_user`, as
+   * its manual says while the owner has the page) is answered with what the owner wrote, or `CONTINUE_ANSWER`, and any
+   * other open one of it dismissed — without a question, what the owner wrote is posted to the task (`session.post`,
+   * before its first step once resumed); and the task the owner paused is resumed (`session.resume`). Without a work
+   * session it is the hand back of the conversation's Turn, with the message in the conversation.
+   */
+  resumeTask(note: string): Promise<void> {
+    return this.taskAction(async () => {
+      const current = this.snapshot.tasks?.current ?? null
+      let group: BrowserGroup
+      try {
+        group = await this.groupCall('hand_back')
+      } catch (error) {
+        this.notify('failed', browserErrorCode(error) ?? undefined)
+        return
+      }
+      if (!current) {
+        const agent = this.snapshot.agent
+        try {
+          if (agent) await agentBrowserExtensions.afterHandover?.({ kind: 'hand_back', agent, group, note }, this.conversationContext())
+        } catch {
+          this.notify('failed', 'message_not_sent')
+        }
+        return
+      }
+      // A message that cannot be posted does not keep the task paused: the page is already back.
+      let posted = true
+      const text = note.trim()
+      try {
+        const services = await getHomeServices()
+        const [asked, ...others] = await services.questions(current.sid)
+        if (asked) {
+          await services.answer(asked, { text: text || CONTINUE_ANSWER })
+          for (const id of others) await services.answer(id, { dismiss: true }).catch(() => undefined)
+        } else if (text) await this.session('session.post', { sid: current.sid, text })
+      } catch {
+        posted = false
+      }
+      if (pausedByOwner(current)) {
+        try {
+          await this.session('session.resume', { sid: current.sid })
+        } catch {
+          try {
+            await this.groupCall('take_over')
+            this.notify('failed', 'resume_failed')
+          } catch {
+            this.notify('failed', 'resume_half')
+          }
+          return
+        }
+      }
+      if (!posted) this.notify('failed', 'message_not_sent')
+    }, undefined)
   }
 
   // ── Settings ──
@@ -623,6 +883,17 @@ export class AgentBrowserStore {
       return false
     } finally {
       this.update({ pending: null })
+    }
+  }
+
+  /** What the page under the "+" looks like (`browser.page_hint`, which starts no browser). */
+  async pageHint(): Promise<PageHint['hint']> {
+    const { agent } = this.snapshot
+    if (!agent || !this.backend) return 'unknown'
+    try {
+      return (await this.backend.call<PageHint>(agent, 'browser.page_hint', {})).hint
+    } catch {
+      return 'unknown'
     }
   }
 

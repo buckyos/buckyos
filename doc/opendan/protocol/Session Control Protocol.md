@@ -1,6 +1,6 @@
 # Session Control Protocol（Session 控制）
 
-版本 3 · 2026-10-03；2026-10-11 增加 `stop.scope`、`goal_skills` 与 Goal Session 的结束；2026-11-10 汇总已实现的 pause / resume、控制作用域与级联规则，校正取消确认及终态拒绝说明；同日增加 §9（owner 从用户角度给出的有效语义与控制的对应）和 §8 的宿主重启恢复现状，并把 owner 对 §9 五处待定的裁决写进 §9.2；同日 owner 确认了 §9.2 里的三条推定，按代码核对后修正了“正在工作”的判定，并补了 §9.3（核对出的缺口）。版本 4 · 2026-11-10：[Agent UI 升级 TODO](../../../notepads/agent-ui-upgrade-todo.md) 的 SC0–SC11 实施后回写 §3–§8：所有 Session 都有控制队列；`stop.scope` 增加 `archive`，Session 范围的 stop 按会话类型分派；新增 `retract`；暂停带来源；宿主重启后正在工作的 Session 停在“异常中断”，手工恢复。
+版本 3 · 2026-10-03；2026-10-11 增加 `stop.scope`、`goal_skills` 与 Goal Session 的结束；2026-11-10 汇总已实现的 pause / resume、控制作用域与级联规则，校正取消确认及终态拒绝说明；同日增加 §9（owner 从用户角度给出的有效语义与控制的对应）和 §8 的宿主重启恢复现状，并把 owner 对 §9 五处待定的裁决写进 §9.2；同日 owner 确认了 §9.2 里的三条推定，按代码核对后修正了“正在工作”的判定，并补了 §9.3（核对出的缺口）。版本 4 · 2026-11-10：[Agent UI 升级 TODO](../../../notepads/agent-ui-upgrade-todo.md) 的 SC0–SC11 实施后回写 §3–§8：所有 Session 都有控制队列；`stop.scope` 增加 `archive`，Session 范围的 stop 按会话类型分派；新增 `retract`；暂停带来源；宿主重启后正在工作的 Session 停在“异常中断”，手工恢复。2026-12-02：暂停来源增加 `queue`，§7.1 一次只做一件的对话（`serial_work`，浏览器会话，[Agent 浏览器产品调整 TODO](../../../notepads/agent-browser-product-upgrade-todo.md) BK5）。
 
 本文是 Session 控制语义的统一入口，由 `libopendan` 的 `src/protocol/input.rs::ControlCommand`、`src/runner/{inputs,drive,outcome,goal}.rs` 反写。输入信封与消费规则见 [Session Input Protocol](<Session Input Protocol.md>)，持久字段、提交与恢复见 [Session Directory Protocol](<Session Directory Protocol.md>)，Goal 对象及授权见 [Agent State Protocol](<Agent State Protocol.md>) §9。架构约束见 [Session 架构设计 §12.12](<../OpenDAN Agent Session架构设计.md#1212-宿主装载运行状态与中断>)。
 
@@ -94,13 +94,14 @@ worklog 不改写：被撤回的 Turn 已执行的步骤都留在历史里。Tur
 | `interrupted` | 宿主重启时它正在工作（§8）。不经过队列，由驱动者在重启后的第一次驱动里写入 | 手工 `resume`，级联到同一次中断的子 Session；或停止 |
 | `goal` | 它的 Goal 休眠了（`reason = goal <id> is dormant`，§7） | Goal 唤醒时由宿主 resume；也可以单独 resume |
 | `budget` | 它的 Goal 本周期的预算或 Agent 的后台总量用完了（`reason = goal <id> used up its budget of the period`，[Agent State Protocol](<Agent State Protocol.md>) §9.4） | 周期重置时由宿主 resume；也可以单独 resume |
+| `queue` | 它是一个“一次只做一件”的对话（`serial_work`）的 Work，前面还有没结束的任务，宿主在它开第一轮之前暂停了它（`reason = queued: this conversation runs one task at a time`，§7.1） | 前一件成功后由宿主 resume；队列停着时由主人 resume（界面上的“继续”）；也可以单独 resume |
 
-来源由驱动者认定，不是 `pause` 的字段：`reason` 等于父级级联的那一句且这个 Session 确有这个父 Session 时是 `parent`；等于 Goal 休眠的那一句且它确由这个 Goal 派生时是 `goal`；等于 Goal 预算用完的那一句且它确由这个 Goal 派生时是 `budget`；其余是 `user`。暂停的效果对各种来源相同：
+来源由驱动者认定，不是 `pause` 的字段：`reason` 等于父级级联的那一句且这个 Session 确有这个父 Session 时是 `parent`；等于 Goal 休眠的那一句且它确由这个 Goal 派生时是 `goal`；等于 Goal 预算用完的那一句且它确由这个 Goal 派生时是 `budget`；等于排队的那一句且它是有父 Session 的 Work 时是 `queue`；其余是 `user`。暂停的效果对各种来源相同：
 
 - 不打开新 Turn，不产生 tick；到达的 msg / event 留在队列，所跟 task 的结束留待恢复后处理。
 - 运行中的 run 在下一个推理边界，即在飞调用返回并写入检查点后，以中断原因 `session paused` 挂起。run 保留检查点，Turn 保持打开；记录 `worklog outcome.kind = paused`，暂停标记 `in_run = true`。
 - 已经交出的外部 task 按其执行器 / OS 进程语义继续；暂停 Session 不等于暂停这些进程。
-- 登记表的 `status.paused` 是来源（`user \| parent \| interrupted \| goal \| budget`），没有暂停时缺省；暂停中的 Session 不报 `needs_input`。已暂停时再次 pause 不覆盖原暂停标记，记录 `applied = false`。
+- 登记表的 `status.paused` 是来源（`user \| parent \| interrupted \| goal \| budget \| queue`），没有暂停时缺省；暂停中的 Session 不报 `needs_input`。已暂停时再次 pause 不覆盖原暂停标记，记录 `applied = false`。
 
 `resume` 清除 `state.paused`。Turn 内暂停的 run 通过 `state.resume_run` 从检查点继续，与崩溃恢复共用恢复路径；Turn 之间暂停的 Session 由积压输入或下一次有效运行机会打开新 Turn。未暂停的 Session 收到 resume 时记录 `applied = false`。pause / resume 都不重新打开已结束的 Session（§2）。
 
@@ -129,6 +130,18 @@ Goal Session 的终止由 Goal 生命周期驱动，不是另一个 `ControlComm
 | Session pause | 对未结束的子 Session 投递 pause，reason 为 `parent session <sid> was paused`（来源 `parent`）。 |
 | Session resume | 只在这个 Session 自己是暂停的时候才往下级联。恢复两种子 Session：暂停 reason 匹配该父级级联原因的；这个 Session 的暂停来源是 `interrupted` 时，来源同为 `interrupted` 的。不唤醒原先独立暂停的子 Session，也不带动父级。 |
 | Goal 派生的 Work（`origin.goal`） | Goal 归档或不存在时托管进程停止它，不因创建它的 epoch 结束而停止。Goal 休眠时托管进程对未结束、没有暂停的派生 Work 投递 pause（reason `goal <id> is dormant`，来源 `goal`）；Goal 回到 `active` 时只 resume 来源是 `goal` 的。Work 的暂停照常级联到它自己的子 Session。归属见 Agent State Protocol §9.3。 |
+
+### 7.1 一次只做一件的对话（`serial_work`）
+
+会话配置里 `extensions.opendan.serial_work = true` 的 Session（Agent Service 建浏览器会话的 UI Session 时写，和它自带的 `browser` 手册写在同一处，所以 `ui.rotate` / `/new` 之后的下一代同样带着；读写在 `template.rs` 的 `serial_work` / `set_serial_work`），它直接创建、由同一个宿主驱动的 Work 一次只推进一件，后来的排队（Agent 浏览器 TODO §3.4，Q5、Q18、Q20）。更深的子 Session、别的宿主驱动的 Work 不受影响。规则在 `host/queue.rs` 的 `plan`，由宿主在推进这些 Work 之前执行：Supervisor 每次扫描登记表时（重启后的第一次扫描除外）、`ensure_task` 驱动一个 Work 之前、ChildDriver 每次 tick 时。它只投 `pause` / `resume`，原因是固定的两句，与 Goal 的休眠、预算同一种做法：
+
+- **进行中**：没结束、不是因排队暂停，并且开过 Turn（`turn_seq > 0`），或被别的来源暂停着（主人暂停、重启中断）的 Work。有进行中的，其余还没开始、也没暂停的 Work 一律暂停（`reason = queued: this conversation runs one task at a time`，来源 `queue`）。暂停在它的第一次驱动里、开第一轮之前生效（§2：控制先于输入处理），所以它不开第一轮。
+- **没有进行中的**：在等的 Work（因排队暂停的，和还没被暂停的新 Work）按创建时间排，最早的一件接着做：它是因排队暂停的就投 `resume`（`reason = its turn came: the task before it succeeded`），是新 Work 就不动；其余新 Work 暂停。
+- **队列停着**：做过事、已经结束的 Work 里结束最晚的一件是 `failed` 或 `stopped`，并且有因排队暂停的 Work 在它结束之前就已创建（它结束时就在等），这时不 resume 任何一件，新交来的也暂停、排在后面。主人对其中一件发 `resume`（界面上的“继续”，按创建最早的那件）后，从这件接着做，它成功后队列照常往下走。
+- 失败、停止时没有在等的任务，就什么也不留下：下一件交来时照常立刻开始。“做过事”指开过 Turn，停止的还要做完过一轮推理（`usage.jsonl` 里有一行，卡片的 `usage.rounds ≥ 1`）：没开过 Turn 就结束的（从队列里删掉的），和第一轮推理还没做完就被停止的（Agent 发现交错了马上收回；停止会丢掉在途的推理，只记 `rounds_interrupted`），都不算“最后做的一件”，不让队列停住。失败的照旧算：没推理成就失败，多半是模型出了问题，下一件也会一样。
+- **删除排队中的一件**：对它发 `stop(scope=session)`（`session.stop`）。停止先于暂停闸门（§5），它以 `stopped` 结束，`turn_seq` 仍是 0，不推理。
+- **宿主重启**：因排队暂停的 Work 已经暂停，不会被标成 `interrupted`；`/resume` 只恢复 `interrupted` 的，不动排队的。被中断的那件算进行中，它被恢复、成功之后队列才往下走。重启后第一次扫描不执行这些规则，留给它标记中断。
+- **界面看到的**（`session.work_tree` 的卡片）：排队中的是 `state = paused`、`paused = queue`、`line` 为空串（界面用自己的文案说“排队中”）；还没被驱动过的新 Work 可能是 `queued`。卡片的 `turns` 是它开过的 Turn 数，`0` 表示从没开始，界面靠它、`usage.rounds` 和 `finished_at_ms` 认出让队列停住的那件（做过事、结束最晚、`failed` / `stopped`）。
 
 级联的起点必须是一个暂停着的 Session：对没有暂停的 Session 发 resume 记 `applied = false`，不往下走。父 Session 没有中断、子 Session 中断了的时候（空闲的对话名下有中断的 Work），由调用方找出中断的 Session 里父级没有中断的那些，逐个发 resume；宿主的 `/resume` 和界面的“全部恢复”都这么做。
 

@@ -103,9 +103,11 @@ Deno.test("a broken source wakes the goal once per version, a stale one once unt
   const auth = await run(T0, [job("src-news", { status: "failed", kind: "auth", failures: 1 })], null);
   assertEquals([auth.run, auth.notify?.title, auth.notify?.url], [false, "NEWS: sign-in needed", "/?agent_browser=&mode=page&url=https%3A%2F%2Fnews.example.com%2F"]);
   assertEquals((await run(T0 + HOUR, [job("src-news", { status: "failed", kind: "auth", failures: 2 })], auth.state)).notify, undefined, "once per episode");
+  const authNoHome = await run(T0, [job("src-blog", { version: 2, status: "failed", kind: "auth", failures: 1 })], null);
+  assertEquals([authNoHome.notify?.title, authNoHome.notify?.url], ["BLOG: sign-in needed", "/?agent_browser="]);
 
   const noModel = await run(T0, [job("src-news", { metrics: { published: 0, pending: 8, pending_reason: "translate_config" } })], null);
-  assertEquals(noModel.notify?.title, "Reading sources: no model for translation");
+  assertEquals([noModel.notify?.title, noModel.notify?.url], ["Reading sources: no model for translation", "/?agent_browser="]);
   const other = await run(T0, [job("site-reading", { status: "failed", failures: 3, kind: "program", summary: "bad" })], null);
   assertEquals([other.run, other.reason], [true, "job site-reading v1 failed 3 times in a row: program bad"]);
 });

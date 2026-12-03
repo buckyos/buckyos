@@ -846,6 +846,113 @@ async fn the_owners_switch_of_the_visits_comes_before_the_configuration() {
     assert_eq!(again.visited(None)["enabled"], true);
 }
 
+/// The sites the owner signs in to: noticed by the module, checked by the
+/// agent, forgotten with the profile (the form rule itself against a real
+/// browser: `real::sign_ins_follow_the_forms_the_user_sends`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_ins_are_noticed_checked_and_forgotten() {
+    let b = Bench::new(section(12, 600), |_| {}).await;
+    let m = &b.module;
+    let call = |method: &'static str, params: Value| async move { rpc::call(m, OWNER, None, method, &params).await };
+    let listed = || {
+        m.sign_ins().list().into_iter().map(|s| (s.host, serde_json::to_value(s.state).unwrap(), serde_json::to_value(s.via).unwrap())).collect::<Vec<_>>()
+    };
+    let item = |host: &str, state: &str, via: &str| (host.to_string(), json!(state), json!(via));
+    let sent = |tab_id: &str, host: &str| {
+        let payload = json!({ "kind": "sign_in", "host": host }).to_string();
+        b.fake.tell(tab_id, "Runtime.bindingCalled", json!({ "name": "__opendanScreen", "executionContextId": 7, "payload": payload }));
+    };
+
+    // Nothing is known, and the browser is not started to tell.
+    assert_eq!(call("browser.sign_ins", json!({})).await.unwrap(), json!({ "sign_ins": [] }));
+    assert!(b.fake.pid().is_none());
+
+    // A sign-in window sends its form and closes itself: the site is pending.
+    let popup = m.open_tab(DEFAULT_GROUP, Some("https://accounts.example/signin")).await.unwrap();
+    m.tab_session(&popup.tab_id).await.unwrap();
+    sent(&popup.tab_id, "Accounts.Example");
+    until("the tab is watched", || m.sign_ins().watching.contains_key(&popup.tab_id)).await;
+    b.fake.close(&popup.tab_id);
+    until("the sign-in is noticed", || !listed().is_empty()).await;
+    assert_eq!(listed(), vec![item("accounts.example", "pending", "form")]);
+    // A form sent in a tab of the module's own is nobody's sign-in.
+    let own = {
+        let _expected = m.expect_tabs("_job");
+        let own = b.fake.open("https://job.example/", None);
+        until("the module's tab is seen", || m.tab(&own).is_some()).await;
+        own
+    };
+    m.tab_session(&own).await.unwrap();
+    sent(&own, "job.example");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!m.sign_ins().watching.contains_key(&own));
+
+    // The agent checks it.
+    let checked = call("browser.sign_in_report", json!({ "host": "https://accounts.example/home", "signed_in": true, "account": "  bob@example.com " })).await.unwrap();
+    assert_eq!((&checked["host"], &checked["state"], &checked["account"]), (&json!("accounts.example"), &json!("signed_in"), &json!("bob@example.com")));
+    assert!(checked["checked_at_ms"].is_u64() && checked["signed_in_at_ms"].is_u64());
+
+    // Asked to take over (a code by mail, a passkey), the user sends no form: handed back, the site of the tab
+    // the agent asked on is pending.
+    let tab = m.open_tab(DEFAULT_GROUP, Some("https://bank.example/login?next=/")).await.unwrap();
+    m.tab_session(&tab.tab_id).await.unwrap();
+    m.request_handover("other", None).await.unwrap();
+    b.fake.set_page(&tab.tab_id, "https://www.bank.example/account", "Account");
+    m.hand(OWNER, Handed::HandBack).await.unwrap();
+    until("the handover is noted", || listed().len() == 2).await;
+    assert_eq!(listed()[0], item("bank.example", "pending", "handover"));
+    // Taken over without being asked: nothing.
+    m.hand(OWNER, Handed::TakeOver).await.unwrap();
+    m.hand(OWNER, Handed::HandBack).await.unwrap();
+    // Asked, and the user signs in with a form meanwhile: that sign-in is the one.
+    let shop = m.open_tab(DEFAULT_GROUP, Some("https://shop.example/")).await.unwrap();
+    m.tab_session(&shop.tab_id).await.unwrap();
+    m.request_handover("password", None).await.unwrap();
+    let login = m.open_tab(DEFAULT_GROUP, Some("https://id.shop.example/")).await.unwrap();
+    m.tab_session(&login.tab_id).await.unwrap();
+    sent(&login.tab_id, "id.shop.example");
+    until("the form is watched", || m.sign_ins().watching.contains_key(&login.tab_id)).await;
+    m.hand(OWNER, Handed::HandToAgent).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.fake.close(&login.tab_id);
+    until("the form sign-in is noticed", || listed().len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        listed(),
+        vec![item("id.shop.example", "pending", "form"), item("bank.example", "pending", "handover"), item("accounts.example", "signed_in", "form")]
+    );
+
+    // Not signed in after all: a pending site goes, a checked one is signed out.
+    assert_eq!(call("browser.sign_in_report", json!({ "host": "bank.example", "signed_in": false })).await.unwrap(), Value::Null);
+    let out = call("browser.sign_in_report", json!({ "host": "accounts.example", "signed_in": false })).await.unwrap();
+    assert_eq!((&out["state"], &out["account"]), (&json!("signed_out"), &json!("bob@example.com")));
+    for params in [json!({ "host": "accounts.example/x", "signed_in": true }), json!({ "host": "a.example" }), json!({ "signed_in": true })] {
+        assert_eq!(call("browser.sign_in_report", params.clone()).await.unwrap_err().code, "invalid_argument", "{params}");
+    }
+
+    // What `sign_ins.json` holds.
+    let file = b.root.join("state").join("browser").join("sign_ins.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let first = saved["sign_ins"][0].as_object().unwrap();
+    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), vec!["account", "checked_at_ms", "host", "signed_in_at_ms", "state", "via"]);
+    assert_eq!(saved["sign_ins"].as_array().unwrap().len(), 2);
+
+    // The room the browser takes: measured when asked, at most once a minute.
+    std::fs::create_dir_all(&m.dirs().downloads).unwrap();
+    std::fs::write(m.dirs().downloads.join("a.pdf"), "0123456789").unwrap();
+    let storage = call("browser.storage", json!({})).await.unwrap();
+    assert_eq!(storage["downloads_bytes"], 10);
+    assert!(storage["profile_bytes"].is_u64() && storage["measured_at_ms"].is_u64(), "{storage}");
+    std::fs::write(m.dirs().downloads.join("b.pdf"), "01234").unwrap();
+    assert_eq!(call("browser.storage", json!({})).await.unwrap(), storage);
+
+    // Clearing the profile forgets them, and what was measured.
+    m.clear_profile().await.unwrap();
+    assert!(listed().is_empty() && !file.exists());
+    assert_eq!(call("browser.storage", json!({})).await.unwrap()["downloads_bytes"], 15);
+    m.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------
 // A real Chromium (`OPENDAN_CHROMIUM`)
 // ---------------------------------------------------------------------------
@@ -1289,5 +1396,182 @@ mod real {
         m.release(&lease.lease_id, Some(AgentState::Done), None).unwrap();
         m.shutdown().await;
         until("the processes are gone", || processes_of(&m.dirs().profile).is_empty()).await;
+    }
+
+    /// Types into a field as a user does: focus, then text from the keyboard.
+    async fn type_in(m: &BrowserModule, tab_id: &str, selector: &str, text: &str) {
+        eval(m, tab_id, &format!("document.querySelector({selector:?}).focus(), 1")).await;
+        m.tab_send(tab_id, "Input.insertText", json!({ "text": text })).await.unwrap();
+    }
+
+    /// A click with the mouse in the middle of an element.
+    async fn press(m: &BrowserModule, tab_id: &str, selector: &str) {
+        let at = eval(m, tab_id, &format!("(() => {{ const el = document.querySelector({selector:?}); el.scrollIntoView({{ block: 'center' }}); const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")).await;
+        for kind in ["mousePressed", "mouseReleased"] {
+            let event = json!({ "type": kind, "x": at[0], "y": at[1], "button": "left", "clickCount": 1 });
+            m.tab_send(tab_id, "Input.dispatchMouseEvent", event).await.unwrap();
+        }
+    }
+
+    async fn enter(m: &BrowserModule, tab_id: &str) {
+        for (kind, text) in [("keyDown", "\r"), ("keyUp", "")] {
+            let event = json!({ "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13, "text": text });
+            m.tab_send(tab_id, "Input.dispatchKeyEvent", event).await.unwrap();
+        }
+    }
+
+    /// How long until `host` is pending (`None`: not within `within`).
+    async fn signed_in(m: &BrowserModule, host: &str, within: Duration) -> Option<Duration> {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if m.sign_ins().list().iter().any(|s| s.host == host && s.state == sign_ins::SignInState::Pending) {
+                return Some(started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    }
+
+    /// The form rule against a real browser: a form sent and a page without
+    /// a password field after is a sign-in; a password field that stays or
+    /// comes back is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs OPENDAN_CHROMIUM"]
+    async fn sign_ins_follow_the_forms_the_user_sends() {
+        let form = |action: &str, button: &str| format!("<form method=post action={action}><input name=user autocomplete=username> <input type=password name=pw autocomplete=current-password> {button}</form>");
+        let app = "<title>App</title><div id=box><input id=user> <input id=pw type=password> <div role=button id=go>Sign in</div></div><p id=msg></p>\
+            <script>go.onclick = () => { box.hidden = true; msg.textContent = 'Signing in'; setTimeout(() => { \
+            if (pw.value === 'right') { box.remove(); msg.textContent = 'Welcome'; } else { box.hidden = false; msg.textContent = 'Wrong password'; } }, 1000); };</script>";
+        let site = pages(vec![
+            ("/login", format!("<title>Sign in</title>{}", form("/home", "<button>Sign in</button>"))),
+            ("/home", "<title>Home</title><p>Welcome</p>".into()),
+            ("/wrong", format!("<title>Sign in</title>{}", form("/wrong-again", "<button>Sign in</button>"))),
+            ("/wrong-again", format!("<title>Sign in</title><p>Wrong password</p>{}", form("/wrong-again", "<button>Sign in</button>"))),
+            ("/app", app.to_string()),
+            ("/sso", format!("<title>Single sign-on</title>{}", form("/sso-back", "<input type=submit value=Continue>"))),
+            ("/sso-back", "<title>Back</title><script>location.replace(location.href.replace('//localhost:', '//127.0.0.1:').replace('/sso-back', '/home'))</script>".into()),
+            ("/peek", "<title>Peek</title><form onsubmit='event.preventDefault()'><input type=password id=pw> <button type=button id=eye onclick=\"pw.type = pw.type === 'password' ? 'text' : 'password'\">Show</button> <button id=go>Sign in</button></form>".into()),
+        ])
+        .await;
+        let other = site.replace("127.0.0.1", "localhost");
+        let r = real(section(12, 600), |_| {});
+        let m = &r.module;
+        let tab = m.open_tab(DEFAULT_GROUP, None).await.unwrap();
+        m.outside.prepared(&tab.tab_id).await;
+        let t = &tab.tab_id;
+        let host = "127.0.0.1";
+        let quiet = Duration::from_millis(sign_ins::SETTLED_MS + 5000);
+
+        // A wrong password: the form comes back with the next page.
+        go(m, t, &format!("{site}/wrong")).await;
+        type_in(m, t, "[name=user]", "bob").await;
+        type_in(m, t, "[name=pw]", "wrong").await;
+        enter(m, t).await;
+        assert_eq!(signed_in(m, host, quiet).await, None, "a wrong password");
+        assert!(eval(m, t, "location.pathname").await == "/wrong-again");
+
+        // A form sent, and a page without a password field after (Enter in the field).
+        go(m, t, &format!("{site}/login")).await;
+        type_in(m, t, "[name=user]", "bob").await;
+        type_in(m, t, "[name=pw]", "right").await;
+        enter(m, t).await;
+        let took = signed_in(m, host, quiet).await.expect("signed in with a form and a navigation");
+        eprintln!("form and navigation: pending after {took:?}");
+        let noticed = m.sign_ins().list()[0].clone();
+        assert_eq!(noticed.via, sign_ins::Via::Form);
+        assert!(noticed.url.as_deref().is_some_and(|url| !url.ends_with("/login")), "the page after the form: {:?}", noticed.url);
+        m.sign_ins().remove(host);
+
+        // In the page, without a navigation: the fields go while it checks, and come back with an error.
+        go(m, t, &format!("{site}/app")).await;
+        type_in(m, t, "#pw", "wrong").await;
+        press(m, t, "#go").await;
+        assert_eq!(signed_in(m, host, quiet).await, None, "a wrong password in the page");
+        assert_eq!(eval(m, t, "msg.textContent").await, "Wrong password");
+        // ... and go for good.
+        go(m, t, &format!("{site}/app")).await;
+        type_in(m, t, "#pw", "right").await;
+        press(m, t, "#go").await;
+        let took = signed_in(m, host, quiet).await.expect("signed in within the page");
+        eprintln!("in the page: pending after {took:?}");
+        m.sign_ins().remove(host);
+
+        // A password shown as text by the page's button is still a password field.
+        go(m, t, &format!("{site}/peek")).await;
+        type_in(m, t, "#pw", "secret").await;
+        press(m, t, "#eye").await;
+        press(m, t, "#go").await;
+        assert_eq!(eval(m, t, "pw.type").await, "text");
+        assert_eq!(signed_in(m, host, quiet).await, None, "the password is shown, not gone");
+
+        // Sent to another site that sends the browser back: the site the password was typed on.
+        go(m, t, &format!("{other}/sso")).await;
+        type_in(m, t, "[name=pw]", "right").await;
+        press(m, t, "[type=submit]").await;
+        let took = signed_in(m, "localhost", quiet).await.expect("signed in across sites");
+        eprintln!("across sites: pending after {took:?}");
+        assert_eq!(eval(m, t, "location.href").await, format!("{site}/home"));
+        assert!(m.sign_ins().list().iter().all(|s| s.host != host));
+        m.shutdown().await;
+    }
+
+    /// Signing out of a site deletes what the browser keeps of it, and of
+    /// nothing else; the browser is started for it when it does not run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs OPENDAN_CHROMIUM"]
+    async fn signing_out_of_a_site_deletes_what_the_browser_keeps_of_it() {
+        let site = pages(vec![("/home", "<title>Home</title><p>home</p>".into())]).await;
+        let other = site.replace("127.0.0.1", "localhost");
+        let r = real(section(12, 600), |_| {});
+        let m = &r.module;
+        let mine = m.open_tab(DEFAULT_GROUP, None).await.unwrap();
+        let theirs = m.open_tab(DEFAULT_GROUP, None).await.unwrap();
+        go(m, &mine.tab_id, &format!("{site}/home")).await;
+        go(m, &theirs.tab_id, &format!("{other}/home")).await;
+        let keep = "document.cookie = 'sid=1; path=/'; localStorage.setItem('k', 'v'); sessionStorage.setItem('k', 'v'); 1";
+        eval(m, &mine.tab_id, keep).await;
+        eval(m, &theirs.tab_id, keep).await;
+        let cdp = m.cdp().unwrap();
+        let cookie = |name: &str, domain: &str| json!({ "name": name, "value": "1", "domain": domain, "path": "/", "secure": true, "expires": (now_ms() / 1000 + 3600) as f64 });
+        let set = [cookie("parent", ".example.com"), cookie("own", "a.example.com"), cookie("sub", ".x.a.example.com"), cookie("sibling", "b.example.com"), cookie("kept", "keep.example")];
+        cdp.send(None, "Storage.setCookies", json!({ "cookies": set })).await.unwrap();
+        let cookies = || async {
+            let all = m.cdp().unwrap().send(None, "Storage.getCookies", json!({})).await.unwrap();
+            let mut names: Vec<String> = all["cookies"].as_array().unwrap().iter().map(|c| format!("{}@{}", c["name"].as_str().unwrap(), c["domain"].as_str().unwrap())).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(cookies().await.len(), 7);
+        m.sign_ins().record("127.0.0.1", None, sign_ins::Via::Form, now_ms());
+        m.sign_ins().record("a.example.com", None, sign_ins::Via::Handover, now_ms());
+
+        let out = rpc::call(m, OWNER, None, "browser.sign_out_site", &json!({ "host": "127.0.0.1" })).await.unwrap();
+        assert_eq!(out, json!({ "cookies": 1 }));
+        assert_eq!(eval(m, &mine.tab_id, "[document.cookie, localStorage.length]").await, json!(["", 0]));
+        assert_eq!(eval(m, &theirs.tab_id, "[document.cookie, localStorage.length, sessionStorage.length]").await, json!(["sid=1", 1, 1]));
+        eprintln!("the open tab's sessionStorage after signing out: {}", eval(m, &mine.tab_id, "sessionStorage.length").await);
+        assert_eq!(m.sign_ins().list().iter().map(|s| s.host.as_str()).collect::<Vec<_>>(), vec!["a.example.com"]);
+
+        // A site with a domain: the cookies sent to it and those of its subdomains.
+        let out = rpc::call(m, OWNER, None, "browser.sign_out_site", &json!({ "host": "a.example.com" })).await.unwrap();
+        assert_eq!(out, json!({ "cookies": 3 }));
+        assert_eq!(cookies().await, vec!["kept@keep.example", "sibling@b.example.com", "sid@localhost"]);
+        assert!(m.sign_ins().list().is_empty());
+
+        // The browser does not run: it is started for it, without the tabs it had, and stops again soon.
+        {
+            let mut life = m.life.lock().await;
+            m.stop(&mut life, "the test stops it").await;
+        }
+        assert!(!m.running());
+        let out = rpc::call(m, OWNER, None, "browser.sign_out_site", &json!({ "host": "keep.example" })).await.unwrap();
+        assert_eq!(out, json!({ "cookies": 1 }));
+        assert!(m.running() && m.shared().dormant);
+        assert!(m.group(DEFAULT_GROUP).tabs.is_empty() && m.group("_site").tabs.is_empty(), "{:?}", m.group("_site").tabs);
+        assert_eq!(cookies().await, vec!["sibling@b.example.com"], "the session cookie of localhost is gone with the browser");
+
+        let storage = m.storage().await;
+        assert!(storage["profile_bytes"].as_u64().unwrap() > 100_000, "{storage}");
+        m.shutdown().await;
     }
 }

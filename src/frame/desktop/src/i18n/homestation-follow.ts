@@ -37,6 +37,10 @@ export const homeStationFollowEn: Record<string, string> = {
   'homestation.follow.prefsPlaceholder': 'e.g. Mostly results and injuries, no transfer rumors',
   'homestation.follow.start': 'Start following',
   'homestation.follow.save': 'Save',
+  'homestation.follow.wizardToggle': 'Hand it to your Agent to follow up',
+  'homestation.follow.wizardLead': 'Your Agent will turn what it finds into a pictorial in AI Workspace. You choose how it comes out in the next step.',
+  'homestation.follow.wizardCreated': 'Thread created with {{n}} items and handed to your Agent.',
+  'homestation.follow.wizardFailed': 'Thread created, but it could not be handed to your Agent. Try “Follow up” on its page.',
 }
 
 export const homeStationFollowZh: Record<string, string> = {
@@ -75,4 +79,8 @@ export const homeStationFollowZh: Record<string, string> = {
   'homestation.follow.prefsPlaceholder': '例如：多写比赛结果和伤病，不要转会传闻',
   'homestation.follow.start': '开始跟进',
   'homestation.follow.save': '保存',
+  'homestation.follow.wizardToggle': '交给 Agent 持续跟进',
+  'homestation.follow.wizardLead': 'Agent 会把它找到的内容做成 AI 工作区里的画报，下一步选怎么出。',
+  'homestation.follow.wizardCreated': 'Thread 已建立，收进 {{n}} 条，并已交给 Agent。',
+  'homestation.follow.wizardFailed': 'Thread 已建立，但没能交给 Agent。可以在它的页面上按“持续跟进”再试。',
 }

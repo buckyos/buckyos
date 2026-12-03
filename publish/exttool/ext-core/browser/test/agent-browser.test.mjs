@@ -347,12 +347,32 @@ test('handover gives the user control; done and stuck report the state', async (
   assert.equal(service.group('default').agent_state, 'stuck');
 });
 
+test('signin records what the Agent found on a site, without a lease', async () => {
+  service.group('default').user_hold = true;
+  const signed = await agentBrowser(['signin', 'https://Accounts.Example.com/home', '--account', ' alice@example.com ']);
+  assert.equal(signed.code, 0, signed.stderr);
+  assert.equal(signed.stdout, 'accounts.example.com: signed in as alice@example.com\n');
+  assert.deepEqual(called('browser.sign_in_report')[0].params, { host: 'https://Accounts.Example.com/home', signed_in: true, account: 'alice@example.com' });
+  const out = await agentBrowser(['signin', 'accounts.example.com', '--out']);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.stdout, 'accounts.example.com: signed out as earlier@example.com\n');
+  assert.deepEqual(called('browser.sign_in_report')[1].params, { host: 'accounts.example.com', signed_in: false });
+  const forgotten = await agentBrowser(['signin', 'pending.example', '--out']);
+  assert.equal(forgotten.stdout, 'pending.example: not signed in; no longer listed\n');
+  assert.equal(called('browser.acquire').length, 0);
+  for (const args of [['signin', 'a.example'], ['signin', 'a.example', '--out', '--account', 'x'], ['signin', '--out'], ['signin', 'a.example', '--account', ' ']]) {
+    const bad = await agentBrowser(args);
+    assert.equal(bad.code, 2, args.join(' '));
+  }
+  assert.equal(called('browser.sign_in_report').length, 3);
+});
+
 test('version, env and help need no Agent Service', async () => {
   const none = { OPENDAN_BROWSER_RPC: '', OPENDAN_SESSION_ID: '' };
   const version = await agentBrowser(['version'], none);
   assert.equal(version.code, 0, version.stderr);
   assert.match(version.stdout, /^chromium \d+\.\d+\.\d+\.\d+ \(revision \d+\)\nplaywright-core \d+\.\d+\.\d+\n$/);
-  for (const args of [['--help'], ['run', '--help'], ['background-run', '--help']]) {
+  for (const args of [['--help'], ['run', '--help'], ['background-run', '--help'], ['signin', '--help']]) {
     const help = await agentBrowser(args, none);
     assert.equal(help.code, 0);
     assert.match(help.stdout, /^agent-browser/);

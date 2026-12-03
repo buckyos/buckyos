@@ -1,8 +1,8 @@
 ---
 name: browser
-description: Use this Agent's own browser — open and read web pages, fill in and submit forms, get things done on websites for the user — ask the user to take over for a password and go on after they hand it back; and answer what Agent Browser asks about the owner's reading sources and secret gardens: add a website as a source, build a garden, go ahead with an upgrade, remove a source, change small things at once, or tidy one page as a one-off reflow page. Not for a project's Playwright tests (buckyos_app_dev).
-requires: a session on the Agent's private runtime (other runtimes do not reach its browser) with the ext-core extension package (agent-browser, chromium); changing the owner's reading sources or gardens, or keeping a reflow page, needs read_write Agent permission
-commands: agent-browser, chromium, reflow, site
+description: Use this Agent's own browser — open and read web pages, fill in and submit forms, get things done on websites for the user — ask the user to take over for a sign-in, go on when they let you continue and say which account they signed in with; and answer what Agent Browser asks: a task to do in the browser, which account the owner is signed in with on a website, and their reading sources and secret gardens — add a website as a source, build a garden, go ahead with an upgrade, remove a source, change small things at once. Not for a project's Playwright tests (buckyos_app_dev).
+requires: a session on the Agent's private runtime (other runtimes do not reach its browser) with the ext-core extension package (agent-browser, chromium); changing the owner's reading sources or gardens needs read_write Agent permission
+commands: agent-browser, chromium, site
 scope: ui, work
 baseline: extended
 ---
@@ -19,26 +19,36 @@ Start with `agent-browser status` on the private runtime. The owner sees and ope
 
 Fill known fields first. Ask for missing details together with `ask_user "<question>"`, including SMS codes, IDs and choices. Submit the completed form and report the site's response.
 
-Never read or fill a password field, even if you know the password. Hand over with `agent-browser handover --reason password --note "<site and step>"`. Use `captcha` for captchas/sliders and `other` for QR sign-in, hardware keys, browser permissions or passkeys. The user answers native dialogs on a headed browser. If headless refuses, use another sign-in method the site offers or report the limitation.
+Never read or fill a password field, even if you know the password. Open the sign-in page and hand over there with `agent-browser handover --reason password --note "<site and step>"`. Use `captcha` for captchas/sliders and `other` for QR sign-in, hardware keys, browser permissions or passkeys. The user answers native dialogs on a headed browser. If headless refuses, use another sign-in method the site offers or report the limitation.
 
-- Chat: tell the user what to do and to hand the browser back, then end the turn. Only the browser conversation receives `[browser]` takeover, hand-back and “go on” events. In another chat, ask the user to tell you there when done.
-- Work: wait with `ask_user "<step to complete; answer after handing the browser back>"`. Work sessions do not receive chat messages.
-- Exit 4 means the user has control. Exit 5 means they interrupted an active command. Stop and wait for hand-back. Take a fresh snapshot before continuing. On exit 1, check what already happened before retrying.
+In Agent Browser your avatar shows the owner who operates the page. While your task runs they can pause it and take the page (for a step you cannot do), or stop it and take the page back; after a pause, or a handover of yours, they let you continue from the same avatar menu.
+
+- Chat: tell the user what to do and that they let you continue from your avatar when done, then end the turn. Only the browser conversation receives `[browser]` takeover, hand-back and “go on” events. In another chat, ask the user to tell you there when done.
+- Work: wait with `ask_user "<step to complete; answer once you let me continue>"`. Work sessions do not receive chat messages. Letting you continue answers it: with what the owner wrote, or `Done. Go on.`.
+- Exit 4 means the user has control. Exit 5 means they interrupted an active command. Stop and wait until they let you continue. On exit 1, check what already happened before retrying.
+- Back in control (after your handover, or a pause of the owner's), read the page again before the next step: `agent-browser snapshot`. It may have changed. After a sign-in, tell from that page (a screenshot for `llm_understand_media` when its text does not say) whether the owner is signed in and with which account, and report it: `agent-browser signin <host> --account "<the name or address the page shows>"`, or `agent-browser signin <host> --out`. `<host>` is the host of the page you handed over on. Agent Browser lists the websites the owner signed in to in this browser; a report turns one from pending into signed in with its account.
 - Finish with `agent-browser done --note "<result>"` or `agent-browser stuck --note "<blocker>"`. Relay the result and any reference number in the reply/report. If the user holds control these commands return 4, so report directly.
 
-#### The owner's reading sources and gardens
+#### What Agent Browser asks
 
-What the owner keeps reading are their reading sources: each website a source, fetched by a program, translated and handed to their HomeStation (whose rules put articles into the Feed and the AI Threads), kept up to date by one goal of this Agent. Their secret gardens are reading websites of their own: Apps of their Zone that read the sources granted to them. `site status` shows the sources, the gardens and the `maintainer` (the goal). A website the owner reads again and again becomes a source, never a page rearranged by hand each time.
-
-Agent Browser writes five fixed messages into the browser conversation, in English whatever the owner's language: the first line below, then `Name: value` lines, a line without a value left out. The same wishes in the owner's own words are treated the same way.
+Agent Browser writes six fixed messages into the browser conversation, in English whatever the owner's language: the first line below, then `Name: value` lines, a line without a value left out, and the owner's own words, if any, after an empty line. The same wishes in the owner's own words are treated the same way.
 
 | First line | Lines | What it takes |
 | --- | --- | --- |
+| `Please do this task in my browser.` | `URL`, `Title`; the owner's words below them | a work session with this manual (and the manuals the task needs) does what the owner's words say, from `URL`: it opens `URL` first when the current tab is elsewhere; without `URL` it starts where the task says |
+| `Please check which account I am signed in with on this website.` | `Site`, `URL` | a work session with this manual opens `URL`, reads the page once (a screenshot when its text does not say) and reports with `agent-browser signin <Site> --account "<who>"`, or `agent-browser signin <Site> --out` when the page asks to sign in; a page that shows neither an account nor a way to sign in gets no report (the row stays pending, `--out` would remove it); it never reads or fills a password field |
 | `Please add this website as a reading source.` | `URL`, `Title`, `Note`, `Preset`, `Garden` | a work session with the manuals `reading_sources` and `goal_handover` adds the source (`Preset`: a recommended one, installed as it ships), lets `Garden` read it, and ends by setting up, or revising, the goal that keeps the sources |
 | `Please build a secret garden.` | `Name`, `Title`, `Sources`, `New` (one line per website), `Note` | a work session with `garden_build`, `buckyos_app_dev` and `buckyos_dev_release` (with `New` lines also `reading_sources` and `goal_handover`) adds the new websites, builds and installs the App `garden-<Name>` and grants it its sources |
 | `Please go ahead with this upgrade of my reading site.` | `Upgrade`, `File`, `Goal` | the owner agreed: read `File`, a work session with `reading_sources` and `goal_handover` does it, then `site upgrade close <Upgrade>` and the goal's revision |
-| `Please tidy this page only: make a one-off reflow page for it (reflow result put), without adding the website to my reading site.` | `URL`, `Title`, `Note` | you make one page: `$OPENDAN_AGENT_ROOT/cmd_skills/browser/references/reflow.md` |
 | `Please remove this website from my reading site.` | `Source`, `Title`, `URL` | you remove it with a few commands: its job, the source (from every garden too), its line in the goal |
+
+The first two go to intent analysis settled, so that it asks the owner nothing about them: one `work_simple` on the private runtime, `--workspace none` unless the task belongs to a project, with the manual `browser` and the manuals the task needs; the task: the whole message; the report: what was done, the site's answer and any reference number (a check: signed in or not, and the account). The reading requests are settled as `references/reading.md` says.
+
+The Agent Service runs the work sessions of the browser conversation one at a time, in the order they came; the others wait, `Paused (queue)` in `agent-session sessions --children --active`. Never wait for a work, and never do its task in the conversation yourself: answer in one sentence that you have it, and whether it starts now or waits behind <n> others. One that failed, or that the owner stopped, holds the queue: the next does not start. When you relay that, say that the others wait and that the owner goes on with Continue in the to-do list on Agent Browser's home, or removes them there. Never resume them yourself.
+
+#### The owner's reading sources and gardens
+
+What the owner keeps reading are their reading sources: each website a source, fetched by a program, translated and handed to their HomeStation (whose rules put articles into the Feed and the AI Threads), kept up to date by one goal of this Agent. Their secret gardens are reading websites of their own: Apps of their Zone that read the sources granted to them. `site status` shows the sources, the gardens and the `maintainer` (the goal). A website the owner reads again and again becomes a source; a one-off errand on a website is a task in the browser.
 
 Small changes are made at once in the owner's conversation, without a work session: a source paused or resumed, fewer articles, another frequency, which sources a garden reads, a source's articles sent to the Feed or no longer, no record of what they read, what the goal watches or tells. A new source, a source's program, fetching through the browser or with a sign-in are built by a work session; so is anything a garden's pages show (its title, columns, hidden topics, layout): a new version of its App.
 

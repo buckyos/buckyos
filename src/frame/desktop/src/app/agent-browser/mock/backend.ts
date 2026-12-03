@@ -8,12 +8,14 @@ import { getMockEntityDid } from '../../messagehub/mock/data'
 import { ownReadyAgents, toBrowserAgent, type BrowserAgent, type BrowserBackend } from '../api/backend'
 import type { ScreenSocket } from '../api/channel'
 import { DEFAULT_GROUP, VIEWPORT_MAX, VIEWPORT_MIN } from '../api/types'
+import { agentBrowserExtensions } from '../extensions'
 import type { AgentState, BrowserGroup, BrowserStatus, BrowserTab, HandoverReason, PageHint, RequestResult, ScreenDownstream, ScreenInput, ScreenRequest, ScreenState, ScreenUpstream, UnavailableCode, Viewport } from '../api/types'
 import { MOCK_PAGE_HEIGHT, mockElementAt, mockPageRects, mockSelectOptions, newMockPage, renderMockPage, type MockElement, type MockPage } from './page'
+import { mockClearSignIns, mockHomeCall, mockHomeControl } from './home'
 import { mockManageCall, mockManageControl } from './manage'
-import { mockReflowControl, mockReflowState } from './reflow'
 import { mockSeed } from './site'
 import { mockSpiderControl } from './spider'
+import { mockTasksCall, mockTasksControl } from './tasks'
 
 const TOKEN = 'mock-session-token'
 const MAX_TABS = 12
@@ -600,15 +602,14 @@ function call(agentId: string, method: string, params: Record<string, unknown>):
     case 'browser.clear_profile': {
       const browser = requireUsable(agentId)
       browser.signedIn = false
+      mockClearSignIns(agentId)
       for (const group of browser.groups.values()) repaint(agentId, group.id)
       return {}
     }
     case 'browser.page_hint':
       return pageHint(agentId)
-    case 'browser.reflow_state':
-      return mockReflowState(params)
     default: {
-      const answer = mockManageCall(agentId, method, params)
+      const answer = mockManageCall(agentId, method, params) ?? mockTasksCall(agentId, method, params) ?? mockHomeCall(agentId, method, params)
       if (answer === undefined) throw new MockError('invalid_argument', `unknown method ${method}`)
       return answer
     }
@@ -642,11 +643,16 @@ const control = {
   uploads,
   network,
   rects: mockPageRects,
-  reflow: mockReflowControl,
   /** The Spider library, the garden Apps and HomeStation's sources, as whoever maintains them writes them (mock/spider.ts). */
   site: mockSpiderControl,
   /** The jobs of the sources' maintenance Goal and the record of browsed pages (mock/manage.ts). */
   manage: mockManageControl,
+  /** The browser conversation's tasks: the queue, pausing and stopping (mock/tasks.ts). */
+  tasks: mockTasksControl,
+  /** What the shell leaves to the conversation side: a spec replaces `askAgent` to see what the Agent is asked. */
+  extensions: agentBrowserExtensions,
+  /** What the new home reads besides the reading: notifications, sign-ins, stats (mock/home.ts). */
+  home: mockHomeControl,
   page(agentId: string) {
     const tab = activeTab(groupOf(agentId, DEFAULT_GROUP))
     return tab ? { ...tab.page, signedIn: browserOf(agentId).signedIn } : null

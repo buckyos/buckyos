@@ -12,7 +12,7 @@ const root: HeaderContext = { kind: 'immersive', fallbackTitle: 'Files', mainWin
 Deno.test('an App that says nothing: its name, the avatar on its main window, minimize, no more menu', () => {
   assertEquals(headerModel({}, root), {
     kind: 'immersive', lead: 'avatar', leadMinimizes: false, list: null, title: 'Files', subtitle: null, zone: null,
-    titleMenu: [], search: null, menu: [], minimize: true, secondRow: null,
+    titleMenu: [], titlePanel: null, search: null, menu: [], minimize: true, secondRow: null,
   })
 })
 
@@ -45,6 +45,16 @@ Deno.test('an empty second row, subtitle or list is none; an address row is kept
   assertEquals([model.subtitle, model.list, model.secondRow], [null, null, null])
   assertEquals(headerModel({ second_row: { kind: 'address', value: '' } }, root).secondRow, { kind: 'address', value: '' })
   assertEquals(menuEntries([], [{ id: 'close', label: 'Close' }]).map((entry) => entry.source), ['system'])
+})
+
+Deno.test('a title panel wins over the title menu; the address row keeps its action', () => {
+  const titleMenu = [{ id: 'all', label: 'All' }]
+  const action = { id: 'add', label: 'Add', icon: 'plus' }
+  const open = headerModel({ title_menu: titleMenu, title_panel: { open: true }, second_row: { kind: 'address', value: 'a.example', action } }, root)
+  assertEquals([open.titlePanel, open.titleMenu, open.secondRow], [{ open: true }, [], { kind: 'address', value: 'a.example', action }])
+  assertEquals(headerModel({ title_panel: {} }, root).titlePanel, { open: false })
+  const removed = headerModel({ title_menu: titleMenu, title_panel: null }, root)
+  assertEquals([removed.titlePanel, removed.titleMenu.map((item) => item.id)], [null, ['all']])
 })
 
 Deno.test('the header kind is immersive unless standard is declared', () => {

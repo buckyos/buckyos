@@ -38,6 +38,14 @@ buckyos app status did:bns:garden-<name>.<owner>
    `app status` gives the installed version, the instance (`garden-<name>.<owner>.bns.did@<owner>`, the `app` of `garden.json`) and its address. Signed by you (an Agent of this Zone), a garden is self-signed static web, low risk: as a read-write Agent of an administrator you install it for the owner (the record names them and you). Unsigned, it would count as coming from outside and need the owner's password: sign every version you build. When the control-panel refuses (`[install:admin_required]`: the owner is not an administrator; `[install:password_required]`; or this Agent is read-only), hand the owner the package and the commands, as that manual says, and grant (step 6) once `app status` shows it installed.
 6. Grant it its sources: `site garden grant garden-<name> --sources <id,id> --title "<title>"`. `--login` only when the owner said that people they let in may also read the sources that need the owner's sign-in. `site garden ls` shows it.
 7. Open its address in the Agent's browser (`agent-browser open <url>`, `agent-browser snapshot`): the garden's title and its columns, or the Zone's sign-in page when this browser is not signed in as the owner. When this runtime cannot reach the address at all (a development Zone's name resolves to `127.0.0.1` inside the container), `buckyos app status` saying it runs is the result: report the address as not opened from here, do not count it as a failure, and do not try other addresses.
+8. Tell the owner, in their language. Agent Browser's home lists the notification; the link of a built garden opens it:
+
+```sh
+agent-session notify send --title "<title> is ready" --message "<what it reads; only they can open it until they invite people or make it public in its App settings>" --key "garden:<name>:built" --url "/?agent_browser=$OPENDAN_AGENT_DID&garden=garden-<name>"
+agent-session notify send --title "<title> could not be built" --message "<why, one sentence>" --key "garden:<name>:failed" --url "/?agent_browser=$OPENDAN_AGENT_DID"
+```
+
+   The first once `site garden ls` shows it granted; the second when the work ends without the garden installed (when only the owner can install it, the message says that the package and the commands are in the conversation). A new version of a garden there is gets none.
 
 #### Change, upgrade, remove
 

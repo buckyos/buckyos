@@ -60,7 +60,7 @@ Another goal of this Agent (HomeStation's, following a topic) may put a source p
 2. `site source get <source> sources/<source>` into the workspace (an empty directory; move an older copy aside first), read its `NOTES.md`, then `site try sources/<source> --fixtures --no-translate` and `site try sources/<source> --no-translate --limit 1`.
 3. It passes: install it as any source (`goal job put src-<source> --dir sources/<source> --command "site sync <source> --dir {dir}" --every <its every_secs> --timeout 600 --title "<title>"`), `goal job run src-<source> --wait`, `site status`, and a line in your notes. A new package of a source you run already goes the same way: its job gets the new version.
 4. It does not pass, or it fetches more than twice as often as its package says, or through the browser or a sign-in: do not install it. `site config set sources.<source>.state '"failed"'` and `site config set sources.<source>.note '"<why, one line>"'`: the goal that added it sees that in `site status`.
-5. Installed and added by another goal: one notification, `agent-session notify send --title "<source title> added to your reading sources" --message "<for what: its added_for, else the other goal's title; how often it syncs>. Remove it in Agent Browser's sources if you do not want it." --key "added:$OPENDAN_GOAL_ID:<source>:<version>" --url "/?agent_browser=$OPENDAN_AGENT_DID&mode=home"`.
+5. Installed and added by another goal: one notification, `agent-session notify send --title "<source title> added to your reading sources" --message "<for what: its added_for, else the other goal's title; how often it syncs>. Remove it from the sources on Agent Browser's home if you do not want it." --key "added:$OPENDAN_GOAL_ID:<source>:<version>" --url "/?agent_browser=$OPENDAN_AGENT_DID&source=<source>"` (the link opens its articles in HomeStation).
 
 You cannot revise your own definition: the source is in your notes and your report; the next work session of the owner's that changes the sources revises the goal.
 
@@ -89,7 +89,7 @@ What the owner sees, what the system may do and what it costs all stay as they a
 
 1. Write `upgrades/<yyyy-mm-dd>-<name>.md` in the workspace as goal skill `goal_delivery` says (what happened and how you know, what it affects, what you suggest, what happens otherwise, the draft of the task, ending with revising this goal). `<name>`: lower-case letters, digits and `-`, not used before (`site upgrade list`).
 2. `site upgrade open <name> --title "<one line>" --summary "<what happened; what you suggest>" --file "$OPENDAN_WORKSPACE_DIR/upgrades/<yyyy-mm-dd>-<name>.md" --source <source> --goal <goal_id>`, title and summary in the owner's language: the source shows as needing an upgrade, with "Upgrade" and "Not now". Leave `--source` out for a matter of no source of the library.
-3. One notification: `agent-session notify send --title "<one line>" --message "<two sentences>" --key "upgrade:<goal_id>:<name>" --url "/?agent_browser=$OPENDAN_AGENT_DID&mode=home&upgrade=<name>"`.
+3. One notification: `agent-session notify send --title "<one line>" --message "<two sentences>" --key "upgrade:<goal_id>:<name>" --url "/?agent_browser=$OPENDAN_AGENT_DID&upgrade=<name>"` (the link opens the request in Agent Browser).
 4. Stop that source's job, `agent-session goal job disable src-<source>`: no more failing runs. What it published stays readable; every other source goes on.
 5. One line in `pending` with the file's path.
 
@@ -101,7 +101,7 @@ When the check says the reading changed: `site reading --days 7` (what was opene
 
 - Everything you find is a suggestion; nothing is changed or added silently. Gardens are the owner's Apps: you never change their code, versions, grants or who may open them.
 - A website they keep visiting that is not a source (`site match <url>` says neither), or a source they never open: put it as an upgrade request ("Add <site>?", "Drop <source>?").
-- A garden that could serve them better (a source they read a lot that no garden shows, a garden nobody opens): say it in your report, and at most one notification a week for all of it (`--key "suggest:$OPENDAN_GOAL_ID:<yyyy-ww>"`); the owner starts a work session if they want the change.
+- A garden that could serve them better (a source they read a lot that no garden shows, a garden nobody opens): say it in your report, and at most one notification a week for all of it (`--key "suggest:$OPENDAN_GOAL_ID:<yyyy-ww>" --url "/?agent_browser=$OPENDAN_AGENT_DID"`); the owner starts a work session if they want the change.
 - Both records are the owner's private ones. To the owner, in a note or a notification, say no more than the site or the garden ("you often read example.com"): never a page's address or title, never how long or when. Nothing of them goes anywhere else.
 
 ## Notifications

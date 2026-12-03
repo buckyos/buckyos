@@ -8,7 +8,7 @@ import { expandOpenPath, isOpenRequest, parseSystemOpen, type OpenBinding } from
 import { isAppPath } from 'buckyos/open-app'
 import type { AppDefinition, WindowLaunch } from '../models/ui'
 import { desktopCatalogIdForLogicalApp } from './backend-apps'
-import { agentBrowserLaunchParams, agentBrowserLaunchSchema } from './agent-browser/launch'
+import { agentBrowserLaunchParams, agentBrowserLaunchQuery, agentBrowserLaunchSchema } from './agent-browser/launch'
 import { agentSetupLaunchSchema } from './agent-setup/launch'
 import { aiCenterLaunchSchema } from './ai-center/launch'
 import { appServiceLaunchSchema } from './app-service/launch'
@@ -105,7 +105,7 @@ const pages: Readonly<Record<string, AppPages>> = {
     payload: (_name, params) => given(params, ['agent', ...agentBrowserLaunchParams]),
     path: (payload) => {
       const launch = agentBrowserLaunchSchema.safeParse(payload)
-      return launch.success ? appPath('', launch.data) : undefined
+      return launch.success ? appPath('', agentBrowserLaunchQuery(launch.data)) : undefined
     },
   },
   'agent-setup': {
@@ -130,12 +130,17 @@ const pages: Readonly<Record<string, AppPages>> = {
   homestation: {
     payload: (_name, params) => {
       if (params.get('new') === 'post') return { newPost: true }
+      if (params.get('new') === 'thread') return { newThread: { follow: params.get('follow') === '1' } }
+      if (params.get('source')) return { source: { kind: params.get('source_kind'), id: params.get('source'), ...(params.get('title') ? { title: params.get('title') } : {}) } }
       try { return { compose: JSON.parse(params.get('compose') ?? '') } } catch { return undefined }
     },
     path: (payload) => {
       const launch = homeStationLaunchSchema.safeParse(payload)
       if (!launch.success) return undefined
-      return 'newPost' in launch.data ? appPath('', { new: 'post' }) : appPath('', { compose: JSON.stringify(launch.data.compose) })
+      if ('newPost' in launch.data) return appPath('', { new: 'post' })
+      if ('newThread' in launch.data) return appPath('', { new: 'thread', follow: launch.data.newThread.follow ? '1' : undefined })
+      if ('source' in launch.data) return appPath('', { source: launch.data.source.id, source_kind: launch.data.source.kind, title: launch.data.source.title })
+      return appPath('', { compose: JSON.stringify(launch.data.compose) })
     },
   },
   messagehub: {

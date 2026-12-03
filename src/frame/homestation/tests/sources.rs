@@ -104,6 +104,12 @@ async fn spider_private_captures_and_share() {
     assert_eq!(card["item"]["capturedFrom"], "127.0.0.1");
     assert_eq!(card["canRepost"], false);
     assert_eq!(card["repostBlockedReason"], "private_capture");
+    // BK3: the source lists both items once, the snapshot in place of the card it replaced.
+    let source = json!({ "kind": "homestation", "id": added[0]["id"] });
+    let listed = net.rpc("bob", "sources.items", json!({ "source": source })).await;
+    assert_eq!((listed["total"].as_i64(), listed["source"]["title"].clone()), (Some(2), added[0]["name"].clone()), "{listed}");
+    let item = listed["items"].as_array().unwrap().iter().find(|i| i["obj_id"] == card["item"]["objId"]).unwrap();
+    assert_eq!(item["lists"], json!([{ "id": "feed" }]));
     // Selection replaced the link card by a snapshot-wrapping object (§18.1 step 4).
     assert_eq!(card["item"]["contentType"], "article");
     assert_eq!(card["item"]["wrappedFile"]["mime"], "text/html");

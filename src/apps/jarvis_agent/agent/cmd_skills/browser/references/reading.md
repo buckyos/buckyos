@@ -7,17 +7,17 @@ Work on the sources and the gardens runs in the reading workspace: the registere
 #### Add a website
 
 1. `site match <URL>`: an address a source already has is an answer ("it is one of your sources: <source>"), not work; with `Garden`, letting that garden read it is a small change (below).
-2. A work session of this conversation that is still adding sources takes the next one: `agent-session post <sid> --msg "<the whole message>"`. One at a time: they write the same workspace and the same goal.
+2. Two works must not write the same workspace and the same goal at once. In the browser conversation every request is a work session of its own, and the Agent Service runs them one at a time. In another conversation, a work session of it that is still adding sources takes the next one: `agent-session post <sid> --msg "<the whole message>"`.
 3. Otherwise hand the message to intent analysis, with this settled so that it asks the owner nothing about it:
    - one `work_simple` on the private runtime, in the reading workspace, with the manuals `reading_sources` and `goal_handover`;
    - the task: add this website as a source (`URL`, `Title`, the owner's `Note` in their words, `Preset` and `Garden` when given; set up the library first when `site status` says there is none), and end by setting up the goal that keeps the sources, or by revising the maintainer goal when it is this Agent's;
    - the report: `result.goal_id`, each source with its state, what it gives (full text, list only, behind the owner's sign-in), whether its articles go to the Feed, what failed and why.
 4. Ask the owner only what changes the source: which section of a large site, when the note leaves it open.
-5. Reply that it shows among their sources as being set up and that you tell them when the first articles are in HomeStation. When the work ends, relay what the source gives and what failed; a source the site sells or refuses to programs comes as list only, and the owner hears that from you.
+5. Reply in one sentence: it shows among the sources on Agent Browser's home as being set up (in the browser conversation: from now, or after <n> other tasks), and a notification tells them when it is in. When the work ends, relay what the source gives and what failed; a source the site sells or refuses to programs comes as list only, and the owner hears that from you.
 
 #### Build a garden
 
-Hand the message to intent analysis, settled: one `work_simple` on the private runtime, in the reading workspace, with the manuals `garden_build`, `buckyos_app_dev` and `buckyos_dev_release`, and with `New` lines also `reading_sources` and `goal_handover`; the task: the whole message — add the `New` websites as sources first (ending, as above, with the goal that keeps the sources), then build and install the App `garden-<Name>` and let it read `Sources` and the new ones; the report: `result.app`, `version`, `url`, the sources it reads, what failed. Reply that it is being built, and that only they can open it until they invite people or make it public in its App settings.
+Hand the message to intent analysis, settled: one `work_simple` on the private runtime, in the reading workspace, with the manuals `garden_build`, `buckyos_app_dev` and `buckyos_dev_release`, and with `New` lines also `reading_sources` and `goal_handover`; the task: the whole message — add the `New` websites as sources first (ending, as above, with the goal that keeps the sources), then build and install the App `garden-<Name>` and let it read `Sources` and the new ones; the report: `result.app`, `version`, `url`, the sources it reads, what failed. Reply that it is being built and a notification tells them when it is ready, and that only they can open it until they invite people or make it public in its App settings.
 
 A garden's title, columns, hidden topics or layout ("leave sports out of my garden"): the same work with `garden_build`, `buckyos_app_dev` and `buckyos_dev_release`, the task naming the garden (`site garden ls`) and what the owner wants; it installs a new version.
 

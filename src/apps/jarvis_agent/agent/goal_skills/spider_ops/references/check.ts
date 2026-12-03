@@ -160,7 +160,7 @@ export default async function check(ctx: Ctx, state: State | null) {
     if (last?.kind === "auth") {
       if (source.told !== "auth" && !notify) {
         const def = await readJson(`${jobDir(job)}/versions/${job.version}/source.json`);
-        const url = typeof def?.home_url === "string" ? `&mode=page&url=${encodeURIComponent(def.home_url)}` : "&mode=home";
+        const url = typeof def?.home_url === "string" ? `&mode=page&url=${encodeURIComponent(def.home_url)}` : "";
         notify = {
           notify: {
             title: TEXT.login_title(typeof def?.title === "string" ? def.title : id),
@@ -291,7 +291,7 @@ export default async function check(ctx: Ctx, state: State | null) {
   if (!noModel && published) next.no_model_told = undefined;
   if (noModel && !next.no_model_told && !notify) {
     notify = {
-      notify: { title: TEXT.model_title, message: TEXT.model_message, url: `/?agent_browser=${encodeURIComponent(AGENT)}&mode=home`, level: "normal" },
+      notify: { title: TEXT.model_title, message: TEXT.model_message, url: `/?agent_browser=${encodeURIComponent(AGENT)}`, level: "normal" },
       mark: () => next.no_model_told = true,
     };
   }

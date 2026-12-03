@@ -1,14 +1,10 @@
-/* Text of the Agent Browser's home mode: the reading sources and the gardens, adding websites, the Reflow choices, upgrade requests, and managing the reading. */
+/* Text of the Agent Browser's reading on home: the sources and the gardens, adding websites, upgrade requests, and managing the reading. */
 
 export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.add.asked': 'Asked {{name}} to add {{site}}',
   'agentBrowser.site.add.confirm': 'Add',
   'agentBrowser.site.add.note': 'Anything {{name}} should know? (optional)',
-  'agentBrowser.site.add.preparing': '{{name}} is preparing {{site}}',
-  'agentBrowser.site.add.queued': '{{site}} waits for its turn',
-  'agentBrowser.site.add.queuedHint': 'Websites are added one at a time.',
   'agentBrowser.site.add.remove': 'Stop waiting for {{site}}',
-  'agentBrowser.site.add.title': 'Add {{site}} to your reading',
   'agentBrowser.site.add.unsent': 'The request could not be sent.',
 
   'agentBrowser.site.addFailed': 'Could not be added: {{note}}',
@@ -41,21 +37,12 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.pending.translateBudget': '{{count}} new articles wait for translation: today’s budget is used up',
   'agentBrowser.site.pending.translateConfig': '{{count}} new articles wait for translation: no model is available for it',
 
-  'agentBrowser.site.reflow.add': 'Add to my reading',
-  'agentBrowser.site.reflow.button': 'Reflow',
-  'agentBrowser.site.reflow.task': 'Ask {{name}} to do something here',
-  'agentBrowser.site.reflow.taskHint': 'Hand it this page and say what you want done.',
-  'agentBrowser.site.reflow.tidy': 'Tidy this page only',
-  'agentBrowser.site.reflow.tidyHint': 'A version of just this page that is easy to read on your phone.',
-  'agentBrowser.site.reflow.title': 'Reflow',
-
   'agentBrowser.site.start.bookmarks': 'Import bookmarks',
   'agentBrowser.site.start.bookmarksHint': 'Pick the websites to read from the bookmarks file of another browser.',
   'agentBrowser.site.start.chat': 'Tell {{name}}',
   'agentBrowser.site.start.chatHint': 'Say in the conversation which websites you want to read.',
   'agentBrowser.site.start.open': 'Open a website',
-  'agentBrowser.site.start.openHint': 'Go to a website you read, then press Reflow beside its address.',
-  'agentBrowser.site.start.openHintPhone': 'Go to a website you read, then choose Reflow in the ⋯ menu.',
+  'agentBrowser.site.start.openHint': 'Go to a website you read, then press “＋” at the end of its address.',
   'agentBrowser.site.start.pickBookmarks': 'Choose a bookmarks file (HTML)',
   'agentBrowser.site.start.sheetTitle': 'Add a website',
 
@@ -74,9 +61,6 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.notice.actionFailedPlain': 'That did not work. Try again.',
   'agentBrowser.site.notice.addAgain': '{{name}} was asked to try adding {{detail}} again.',
   'agentBrowser.site.notice.removeUnsent': '{{name}} could not be asked to remove {{detail}}: the conversation is not available right now.',
-
-  'agentBrowser.site.tidy.body': '{{name}} makes a version of this one page that is easy to read on your phone. It shows in Home when it is done; the website is not added to your reading.',
-  'agentBrowser.site.tidy.confirm': 'Tidy it',
 
   'agentBrowser.manage.back': 'Back to reading',
 
@@ -161,7 +145,6 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.manage.via.goal_session': 'by the Goal itself',
   'agentBrowser.manage.via.opendan': 'by the system',
 
-
   // The sources and the gardens (Spider–garden split TODO §3.11)
   'agentBrowser.manage.goal.hintSources': 'Open it to read what {{name}} did for your sources, and to tell it what should change.',
   'agentBrowser.manage.noMaintainerSources': 'No Agent maintains reading sources for you yet. Once {{name}} has added a website, it is managed here.',
@@ -176,8 +159,6 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.manage.source.noGarden': 'None reads it yet',
   'agentBrowser.manage.source.removeSource': 'Remove from my sources…',
   'agentBrowser.manage.source.signIn': 'Sign in on the original site',
-  'agentBrowser.menu.manageHintGardens': 'Your sources and gardens, their maintenance, and what is recorded about your reading.',
-  'agentBrowser.site.add.bodySource': '{{name}} collects this website as one of your sources and keeps it up to date: its articles go to your HomeStation and to the gardens you choose. Getting it ready takes a few minutes; you can go on reading meanwhile.',
   'agentBrowser.site.add.waitingSource': 'It shows in your sources when the first articles are ready. You can keep reading.',
   'agentBrowser.site.failed.titleSources': 'Your reading sources could not be read',
   'agentBrowser.site.garden.access': 'Who can open it',
@@ -195,15 +176,11 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.garden.needsLogin': 'Needs your sign-in',
   'agentBrowser.site.garden.noSources': 'You have no sources yet. Add websites below.',
   'agentBrowser.site.garden.open': 'Open',
-  'agentBrowser.site.garden.reads': 'Reads {{sources}}',
-  'agentBrowser.site.garden.readsNothing': 'Reads no source yet',
   'agentBrowser.site.garden.save': 'Save',
   'agentBrowser.site.garden.settings': 'App settings',
   'agentBrowser.site.garden.sources': 'Sources it reads',
   'agentBrowser.site.garden.version': 'Version {{version}}',
   'agentBrowser.site.garden.waiting': 'It shows here once its App is installed. {{name}} tells you in the conversation how it goes.',
-  'agentBrowser.site.gardens.empty': 'A garden is a reading website of your own: the sources you choose, laid out as you like, for you or the people you invite.',
-  'agentBrowser.site.gardens.title': 'Gardens',
   'agentBrowser.site.gardens.unavailable': 'Your Apps could not be read, so your gardens are not shown.',
   'agentBrowser.site.homestation.failing': 'Cannot fetch it: {{reason}}',
   'agentBrowser.site.homestation.fetched': 'Fetched {{time}}',
@@ -213,8 +190,6 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.homestation.title': 'Fetched by HomeStation',
   'agentBrowser.site.homestation.website': 'Website',
   'agentBrowser.site.listSeparator': ', ',
-  'agentBrowser.site.more.maintenance': 'The Goal that keeps your sources up to date, and its jobs',
-  'agentBrowser.site.more.records': 'What is recorded about your reading',
   'agentBrowser.site.newGarden.body': 'A garden is a reading website of your own, made of the sources you choose. {{name}} builds it as an App of your Zone; only you can open it until you invite people.',
   'agentBrowser.site.newGarden.nameHint': 'Part of its address. Lower case letters, digits and dashes.',
   'agentBrowser.site.newGarden.nameInvalid': 'Use lower case letters, digits and dashes, at most 32.',
@@ -232,7 +207,6 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.site.readOnlySources': '{{name}} has read-only access, so it cannot keep reading sources: it cannot save what it collects.',
   'agentBrowser.site.recommended.add': 'Add {{site}}',
   'agentBrowser.site.recommended.title': 'Recommended to start with',
-  'agentBrowser.site.reflow.addHintSource': '{{name}} keeps collecting {{site}}: new articles go to your HomeStation and your gardens.',
   'agentBrowser.site.sources.title': 'Sources',
   'agentBrowser.site.start.hintSources': '{{name}} reads the websites you choose, in your language. Their articles go to your HomeStation and into the gardens you make. Start with a few websites:',
   'agentBrowser.site.start.other': 'Or',
@@ -243,11 +217,7 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.add.asked': '已请 {{name}} 接入 {{site}}',
   'agentBrowser.site.add.confirm': '加入',
   'agentBrowser.site.add.note': '有什么要告诉 {{name}} 的？（可选）',
-  'agentBrowser.site.add.preparing': '{{name}} 正在准备 {{site}}',
-  'agentBrowser.site.add.queued': '{{site}} 正在排队',
-  'agentBrowser.site.add.queuedHint': '网站逐个接入。',
   'agentBrowser.site.add.remove': '不再等待 {{site}}',
-  'agentBrowser.site.add.title': '把 {{site}} 加入阅读',
   'agentBrowser.site.add.unsent': '请求没有发出去。',
 
   'agentBrowser.site.addFailed': '接入没有成功：{{note}}',
@@ -280,21 +250,12 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.pending.translateBudget': '{{count}} 篇新文章在等翻译：今日翻译额度已用完',
   'agentBrowser.site.pending.translateConfig': '{{count}} 篇新文章在等翻译：没有可用的翻译模型',
 
-  'agentBrowser.site.reflow.add': '加入我的阅读',
-  'agentBrowser.site.reflow.button': '重排',
-  'agentBrowser.site.reflow.task': '请 {{name}} 在这里办事',
-  'agentBrowser.site.reflow.taskHint': '把这一页交给它，并说明要办什么。',
-  'agentBrowser.site.reflow.tidy': '只整理这一页',
-  'agentBrowser.site.reflow.tidyHint': '只把这一页整理成适合手机阅读的版本。',
-  'agentBrowser.site.reflow.title': '重排',
-
   'agentBrowser.site.start.bookmarks': '导入书签',
   'agentBrowser.site.start.bookmarksHint': '从其他浏览器的书签文件里挑选要读的网站。',
   'agentBrowser.site.start.chat': '告诉 {{name}}',
   'agentBrowser.site.start.chatHint': '在对话里说想看哪些网站。',
   'agentBrowser.site.start.open': '打开网站',
-  'agentBrowser.site.start.openHint': '打开常看的网站，再点地址旁的「重排」。',
-  'agentBrowser.site.start.openHintPhone': '打开常看的网站，再在「⋯」菜单里选「重排」。',
+  'agentBrowser.site.start.openHint': '打开常看的网站，再按地址栏尾部的「＋」。',
   'agentBrowser.site.start.pickBookmarks': '选择书签文件（HTML）',
   'agentBrowser.site.start.sheetTitle': '添加网站',
 
@@ -313,9 +274,6 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.notice.actionFailedPlain': '没有成功。请重试。',
   'agentBrowser.site.notice.addAgain': '已请 {{name}} 再接入一次 {{detail}}。',
   'agentBrowser.site.notice.removeUnsent': '没能请 {{name}} 移除 {{detail}}：对话暂时不可用。',
-
-  'agentBrowser.site.tidy.body': '{{name}} 会把这一页整理成适合手机阅读的版本，做好后在首页显示；这个网站不会加入你的阅读。',
-  'agentBrowser.site.tidy.confirm': '整理',
 
   'agentBrowser.manage.back': '回到阅读',
 
@@ -400,7 +358,6 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.manage.via.goal_session': '由目标自己',
   'agentBrowser.manage.via.opendan': '由系统',
 
-
   // The sources and the gardens (Spider–garden split TODO §3.11)
   'agentBrowser.manage.goal.hintSources': '打开它，可以看 {{name}} 为你的来源做了什么，也可以告诉它要改什么。',
   'agentBrowser.manage.noMaintainerSources': '还没有 Agent 为你维护阅读来源。{{name}} 接入一个网站之后，就在这里管理。',
@@ -415,8 +372,6 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.manage.source.noGarden': '还没有花园读它',
   'agentBrowser.manage.source.removeSource': '从我的来源移除…',
   'agentBrowser.manage.source.signIn': '到原站登录',
-  'agentBrowser.menu.manageHintGardens': '你的来源和花园、它们的维护，以及记下的阅读情况。',
-  'agentBrowser.site.add.bodySource': '{{name}} 会把这个网站作为你的来源持续收集：文章进你的 HomeStation，也进你选的花园。准备需要几分钟，期间你可以继续阅读。',
   'agentBrowser.site.add.waitingSource': '第一批文章准备好后会出现在来源里。你可以继续阅读。',
   'agentBrowser.site.failed.titleSources': '读不到你的阅读来源',
   'agentBrowser.site.garden.access': '谁能打开',
@@ -434,15 +389,11 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.garden.needsLogin': '需要你登录',
   'agentBrowser.site.garden.noSources': '你还没有来源。可以在下面加网站。',
   'agentBrowser.site.garden.open': '打开',
-  'agentBrowser.site.garden.reads': '读 {{sources}}',
-  'agentBrowser.site.garden.readsNothing': '还没有读任何来源',
   'agentBrowser.site.garden.save': '保存',
   'agentBrowser.site.garden.settings': 'App 设置',
   'agentBrowser.site.garden.sources': '它读的来源',
   'agentBrowser.site.garden.version': '版本 {{version}}',
   'agentBrowser.site.garden.waiting': '它的 App 装好后会出现在这里。{{name}} 会在对话里告诉你进展。',
-  'agentBrowser.site.gardens.empty': '花园是你自己的阅读网站：你选的来源，按你喜欢的样子排版，给你自己或你邀请的人看。',
-  'agentBrowser.site.gardens.title': '花园',
   'agentBrowser.site.gardens.unavailable': '读不到你的 App，暂时显示不了你的花园。',
   'agentBrowser.site.homestation.failing': '抓取不到：{{reason}}',
   'agentBrowser.site.homestation.fetched': '抓取于 {{time}}',
@@ -452,8 +403,6 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.homestation.title': 'HomeStation 抓取',
   'agentBrowser.site.homestation.website': '网站',
   'agentBrowser.site.listSeparator': '、',
-  'agentBrowser.site.more.maintenance': '让来源保持更新的目标，以及它的作业',
-  'agentBrowser.site.more.records': '记下的阅读情况',
   'agentBrowser.site.newGarden.body': '花园是你自己的阅读网站，由你选的来源组成。{{name}} 把它做成你 Zone 里的一个 App；在你邀请别人之前，只有你能打开。',
   'agentBrowser.site.newGarden.nameHint': '是它地址的一部分。用小写字母、数字和连字符。',
   'agentBrowser.site.newGarden.nameInvalid': '只能用小写字母、数字和连字符，最多 32 个。',
@@ -471,7 +420,6 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.site.readOnlySources': '{{name}} 只有只读权限，不能维护阅读来源：它保存不了收集到的内容。',
   'agentBrowser.site.recommended.add': '加入 {{site}}',
   'agentBrowser.site.recommended.title': '推荐的来源',
-  'agentBrowser.site.reflow.addHintSource': '{{name}} 会持续收集 {{site}}，新文章进你的 HomeStation 和花园。',
   'agentBrowser.site.sources.title': '来源',
   'agentBrowser.site.start.hintSources': '{{name}} 替你看你选的网站，译成你的语言。文章进你的 HomeStation，也进你建的花园。先加几个网站：',
   'agentBrowser.site.start.other': '或者',

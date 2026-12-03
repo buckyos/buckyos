@@ -241,6 +241,7 @@ pub fn lines(i: &BackgroundInput) -> Vec<BackgroundLine> {
             };
             let state = match a.paused {
                 Some(PauseSource::Interrupted) => "interrupted by a restart, waits to be resumed",
+                Some(PauseSource::Queue) => "queued, waits for the tasks before it",
                 Some(_) => "paused",
                 None => a.run_state.as_str(),
             };

@@ -1,8 +1,10 @@
 /* What the owner's reading is made of besides the browser, as the App reads it: the Spider library in HomeStation's
  * bucket `user/homestation/<user>/spider` (Spider–garden split TODO §3.12 K1), the garden Apps the owner installed
  * (K12, `apps.list`, by the `garden` category) and who can use each (App availability), the sources HomeStation fetches by itself (`sources.list`
- * of the owner's HomeStation, §3.10) and the recommended sources (K15). On a Zone these are the services themselves;
- * in the mock runtime, mock/spider.ts. Everything above this file is the same code in both. */
+ * of the owner's HomeStation, §3.10), the papers (HomeStation threads handed to the Agent, `threads.list`) and the
+ * recommended sources (K15); and where the App sends the owner for them (a garden, a source's feeds or a new paper in
+ * HomeStation, a paper's latest canvas). On a Zone these are the services themselves; in the mock runtime,
+ * mock/spider.ts. Everything above this file is the same code in both. */
 
 import { bucket, buckyos } from 'buckyos'
 import { fetchCurrentAccount } from '../../../api/account'
@@ -13,9 +15,10 @@ import { isMockRuntime } from '../../../runtime'
 import { pickLocalized, type LocalizedText } from '../../../shared/presentation/model'
 import { backendAppText } from '../../backend-apps'
 import { homeStationTransport } from '../../homestation/api/transport'
-import { openAppRequest } from '../../openApp'
+import { openHomeStationNewThread, openHomeStationSource } from '../../homestation/launch'
+import { openAppAddress, openAppRequest } from '../../openApp'
 import { availabilityEntries, availabilityPreset, type AvailabilityPreset } from '../../app-service/availability'
-import type { Library } from '../reflow/library'
+import type { Library } from './urls'
 import { parseRecommended, type Recommended } from './recommended'
 
 export const SPIDER_APP = 'homestation'
@@ -56,14 +59,37 @@ export interface HomeStationSource {
   lastError: { at: number; reason: string } | null
 }
 
+/** A HomeStation thread the owner handed to the Agent to follow (`thread.follow`): a paper, made on AI Workspace canvases. */
+export interface Paper {
+  /** The thread id. */
+  id: string
+  title: string
+  /** `issue`: a new canvas per issue; `living`: one canvas updated as news comes. */
+  mode: 'issue' | 'living'
+  /** The latest issue or update; null before the first. */
+  last: { at: number; url: string | null; title: string } | null
+  since: number
+}
+
+/** A source as HomeStation lists its feeds: the Agent's (`spider`, its id in `spider.json`) or HomeStation's own. */
+export interface FeedSource {
+  kind: 'spider' | 'homestation'
+  id: string
+  title?: string
+}
+
 export interface ReadingServices {
   /** The Spider library. */
   library(): Promise<Library>
+  /** What the Spider library takes up in its bucket. */
+  libraryBytes(): Promise<number>
   /** The garden Apps the owner installed. */
   gardens(): Promise<GardenApp[]>
   audience(garden: GardenApp): Promise<GardenAudience>
   /** HomeStation's own website and RSS sources; empty when the owner's HomeStation has none. */
   homeStationSources(): Promise<HomeStationSource[]>
+  /** The owner's papers; empty when the owner's HomeStation has none. */
+  papers(): Promise<Paper[]>
   recommended(): Promise<Recommended>
   /** Opens the garden App. */
   openGarden(garden: GardenApp): void
@@ -71,6 +97,12 @@ export interface ReadingServices {
   openGardenSettings(garden: GardenApp): void
   /** HomeStation, where its own sources are managed. */
   openHomeStation(): void
+  /** HomeStation with every feed of one source. */
+  openSource(source: FeedSource): void
+  /** HomeStation's thread wizard, set to hand the new thread to the Agent. */
+  newPaper(): void
+  /** The canvas of a paper's latest issue. */
+  openPaper(paper: Paper): void
 }
 
 /** The name a new garden gets from the template: `garden-<name>`, `<name>` of `[a-z0-9-]`, 1–32 characters (K12). */
@@ -109,6 +141,23 @@ export function parseHomeStationSources(value: unknown): HomeStationSource[] {
   })
 }
 
+/** The threads of `threads.list` that are handed to the Agent. */
+export function parsePapers(value: unknown): Paper[] {
+  const rows = isRecord(value) && Array.isArray(value.threads) ? value.threads : []
+  return rows.filter(isRecord).flatMap((row): Paper[] => {
+    const follow = row.follow
+    if (typeof row.id !== 'string' || !isRecord(follow)) return []
+    const last = isRecord(follow.last) && moment(follow.last.at) !== null ? follow.last : null
+    return [{
+      id: row.id,
+      title: typeof row.name === 'string' && row.name ? row.name : row.id,
+      mode: follow.mode === 'living' ? 'living' : 'issue',
+      last: last ? { at: last.at as number, url: typeof last.url === 'string' && last.url ? last.url : null, title: typeof last.title === 'string' ? last.title : '' } : null,
+      since: moment(follow.since) ?? 0,
+    }]
+  })
+}
+
 function gardenOf(app: AppSummary, userId: string, zoneHost: string): GardenApp | null {
   if (app.owner_user_id !== userId || !isGardenApp(app)) return null
   const host = app.web_hosts.map((item) => item.trim()).find(Boolean)
@@ -139,6 +188,11 @@ const zoneServices: ReadingServices = {
     const user = await userId()
     return { store: buckyos.getBucketClient(), bucketId: bucket.userBucketId(SPIDER_APP, user, SPIDER_BUCKET), userId: user }
   },
+  async libraryBytes() {
+    // What the bucket's objects take up, deduplicated, with what only its snapshots keep: the bucket's usage as its quota counts it.
+    const info = await buckyos.getBucketClient().stat(bucket.userBucketId(SPIDER_APP, await userId(), SPIDER_BUCKET))
+    return info.unique_bytes + info.snapshot_only_bytes
+  },
   async gardens() {
     const [user, { data, error }] = await Promise.all([userId(), fetchAppList()])
     if (!data) throw error ?? Error('apps.list failed')
@@ -154,6 +208,10 @@ const zoneServices: ReadingServices = {
     const transport = homeStationTransport()
     return transport ? parseHomeStationSources(await transport.call('sources.list')) : []
   },
+  async papers() {
+    const transport = homeStationTransport()
+    return transport ? parsePapers(await transport.call('threads.list')) : []
+  },
   recommended: loadRecommended,
   openGarden(garden) {
     const reply = openAppRequest({ app: garden.id })
@@ -164,6 +222,16 @@ const zoneServices: ReadingServices = {
   },
   openHomeStation() {
     desktopUIStore.openAppWindow('homestation')
+  },
+  openSource(source) {
+    openHomeStationSource(source)
+  },
+  newPaper() {
+    openHomeStationNewThread()
+  },
+  openPaper(paper) {
+    const url = paper.last?.url
+    if (url && !openAppAddress(url)) window.open(url, '_blank', 'noopener')
   },
 }
 

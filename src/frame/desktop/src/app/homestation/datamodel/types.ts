@@ -299,6 +299,21 @@ export interface ThreadPage extends ReadingPage {
   meta: Record<ObjId, ReadingMeta>
 }
 
+/** An item of `sources.items` (BK3): when it reached HomeStation and the reading lists it is in now (none: only the Inbox). */
+export interface SourceItem {
+  objId: ObjId
+  at: number
+  lists: { id: string; name?: string }[]
+}
+
+/** One page of everything a source brought in, newest arrival first; `title` is the source's name as HomeStation knows it. */
+export interface SourceItemsPage {
+  title: string | null
+  total: number
+  items: SourceItem[]
+  nextCursor: string | null
+}
+
 export interface CandidatePage {
   entries: CandidateEntry[]
   nextCursor: string | null
