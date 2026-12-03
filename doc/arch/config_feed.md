@@ -196,7 +196,7 @@ let mut rx = feed.subscribe();      // watch::Receiver<u64>，值是 generation
 
 ### 8.4 用 `cyfs-dir` 发布
 
-`aimeta.buckyos.org` 由 systemd 服务 `aimeta-gateway` 运行 cyfs-gateway，直接在 443 提供 HTTPS，80 重定向至 HTTPS。内建 ACME 通过 GoDaddy DNS-01 签发和续期，TLS 栈加载证书。`cyfs-dir` 以 `local-link` 模式在域名根路径发布 `/srv/aimeta/feed`。网关配置在源站的 `/etc/aimeta/gateway.yaml`。GoDaddy 权威 DNS 看见挑战记录后，`acme.dns_providers.dns-api.propagation_delay_secs` 配置为 630 秒，覆盖该区 600 秒的负缓存，再提交 CA 验证。服务需要在 `items/`、`stable/` 中写入 `.cyobj`，发布命令只更新普通文件并保留目录权限。
+`aimeta.buckyos.org` 由 systemd 服务 `aimeta-gateway` 运行 cyfs-gateway，直接在 443 提供 HTTPS，80 重定向至 HTTPS。内建 ACME 通过 GoDaddy DNS-01 签发和续期，TLS 栈加载证书。`cyfs-dir` 以 `local-link` 模式在域名根路径发布 `/srv/aimeta/feed`。网关配置在源站的 `/etc/aimeta/gateway.yaml`。GoDaddy 权威 DNS 看见挑战记录后，`acme.dns_providers.dns-api.propagation_delay_secs` 配置为 630 秒，覆盖该区 600 秒的负缓存，再提交 CA 验证。服务需要在 `items/`、`stable/` 中写入 `.cyobj`，发布命令只更新普通文件并保留目录权限。`GET`/`HEAD /ndn/*` 由网关转给同机的 `aimeta-models`（本地模型权重的下载服务，`127.0.0.1:18990`，见 [本地模型](../aicc/local_models.md) §5.1.1）；改网关配置前先备份到 `/root/backups/aimeta-gateway-config/`，`gateway.yaml` 与 `gateway-public.yaml`、`gateway-loopback.yaml` 保持同样的路由。
 
 ### 8.5 命令
 

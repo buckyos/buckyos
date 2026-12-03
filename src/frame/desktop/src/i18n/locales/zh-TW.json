@@ -1930,7 +1930,7 @@
   "app22.approvedPlan": "已批准計劃與應用快照",
   "app22.assigned": "由系統分配",
   "app22.authConfirm": "授權此計劃",
-  "app22.authReason": "授權已檢查的 {{name}} 安裝計劃。Mock 密碼：prototype-admin。",
+  "app22.authReason": "授權已檢查的 {{name}} 安裝計劃。",
   "app22.authorize": "管理員授權",
   "app22.autoStart": "部署後自動啟動",
   "app22.background": "後臺執行",

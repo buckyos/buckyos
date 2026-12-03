@@ -686,7 +686,10 @@ impl TokenRates {
             .checked_sub(video_out)?;
         [
             (text_in, self.input_token),
-            (read, self.cache_input_token),
+            // A price without a cache rate charges cache reads as input
+            // (doc/aicc/aicc_api设计.md §3.4): local engines report a prompt
+            // cache hit on nearly every call.
+            (read, self.cache_input_token.or(self.input_token)),
             (write_short, self.cache_write_input_token),
             (write_1h, self.cache_write_1h_input_token),
             (text_out, self.output_token),
@@ -6605,8 +6608,10 @@ mod billing_boundary_tests {
         assert!(input_only.completion_cost(&usage).is_none());
         usage.output_tokens = Some(0);
         assert_eq!(input_only.completion_cost(&usage).unwrap().amount, 100.0);
+        // Cache reads without a cache rate are input; writes, dearer than
+        // input, have no such fallback.
         usage.cache_read_input_tokens = Some(10);
-        assert!(input_only.completion_cost(&usage).is_none());
+        assert_eq!(input_only.completion_cost(&usage).unwrap().amount, 100.0);
         usage.cache_read_input_tokens = None;
         usage.cache_write_input_tokens = Some(10);
         assert!(input_only.completion_cost(&usage).is_none());

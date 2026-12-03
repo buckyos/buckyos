@@ -111,6 +111,15 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 
 同样的输入（含 `SOURCE_DATE_EPOCH`）得到同样的对象 id。
 
+### 5.1.1 官方下载服务
+
+官方下载服务在 `https://aimeta.buckyos.org/ndn/`（前缀 `/ndn`），和 AICC 的官方订阅同一台源站（`doc/arch/config_feed.md` §8.4）：
+
+- systemd 服务 `aimeta-models` 以用户 `aimeta-models` 运行 `/opt/aimeta/ndn-dir-serve`（cyfs-ndn 的 `ndn-dir-serve` 示例，`x86_64-unknown-linux-musl` 静态编译），根目录 `/srv/aimeta-models`，named store 在 `/var/lib/aimeta-models/store`，只听 `127.0.0.1:18990`，每 300 秒重新扫描，日志 `/var/lib/aimeta-models/serve.log`。
+- 网关 `aimeta-gateway` 的 `public_feed` 把 `GET`/`HEAD /ndn/*` 原样转给它（`match ${REQ.path} "/ndn/*" && return "forward http://127.0.0.1:18990";`），其余路径照旧 404。
+- 现在只放了 `qwen3.5-4b`（3.4 GB）。源站磁盘约 76 GB、内存 2 GB，27B（17 GB）、35B-A3B（20 GB）没放，所以预装的 `local-models` 订阅里也只有 4B。
+- 加一个模型：本机跑第 2 步（`--prefix https://aimeta.buckyos.org/ndn --serve-root <暂存目录> --only <名字>`），把暂存目录 rsync 到源站的新目录，核对 SHA256 后整体 `mv` 进 `/srv/aimeta-models/`（文件 `root:root 0644`，目录归 `aimeta-models`，扫描器要在目录旁写 `.cyobj`）；不要直接往根目录里传，扫描器会把没传完的文件对象化。下一次扫描（或 `systemctl restart aimeta-models`）后用 `curl https://aimeta.buckyos.org/ndn/<PackageMeta id>?resp=raw` 确认，再做第 4 步。
+
 订阅条目（`ModelAppFeedItem`）：`{"schema_version":1,"app_did":…,"app_doc":{…},"package_meta":{…}}`。校验（`local_models::feed::parse_model_app`）：AppDoc 有效、类型是 `model`、`app_did` 一致、`package_meta` 的 id 等于 `pkg_list.model.pkg_objid`、`model` 段有效、`content` 是 `cydir`。这个命名空间不设本地层，管理员不能手工加没签名的模型 App；开发和测试用 config_feed 的本机测试文件（`doc/arch/config_feed.md` §9）。
 
 ### 5.2 安装
@@ -174,7 +183,7 @@ node_daemon 的运行时 `Model`：
     "context_length":16384,
     "buckyos":{"app_id":"qwen3-5-4b-q4-k-m.buckyos.bns.did","catalog":{"driver":"qwen","id":"qwen3.5-4b"},
       "variant":"q4_k_m","mode":"chat","engine":"llama.cpp",
-      "protocols":[{"client":"openai-chat-completions","api_type":"llm","path":"/chat/completions"}],
+      "protocols":[{"client":"legacy-openai-chat-completions","api_type":"llm","path":"/chat/completions"}],
       "unsupported_features":["web_search"],"state":"stopped"}}]}
   ```
 
@@ -220,13 +229,13 @@ node_daemon 的运行时 `Model`：
 
 ## 10. 接入 AICC
 
-- Known Provider `buckyos-local`（`local_inference`，`driver_metadata/known-providers/buckyos-local.known-provider.json`），默认 `base_url` 是 `http://127.0.0.1:3180/kapi/local-models/v1`，默认客户端 `openai-chat-completions`，另挂 `openai-embeddings` 和 `rerank`，按 `standard-models` 发现模型，Bearer key。配套的 Provider Rules（`providers/buckyos-local.provider.json`）只管思考档位：`reasoning-none` 发 `reasoning_effort:"none"`，`reasoning-thinking` 什么都不发（llama-server 默认就思考）；llama-server 只有开和关两档，目录里别的档位记为不可用。AI Center 添加 Provider 的向导不列它，`local` 实例显示为系统管理。
+- Known Provider `buckyos-local`（`local_inference`，`driver_metadata/known-providers/buckyos-local.known-provider.json`），默认 `base_url` 是 `http://127.0.0.1:3180/kapi/local-models/v1`，默认客户端 `legacy-openai-chat-completions`（本地推理服务的口径：输出上限发 `max_tokens`，思考内容按 `reasoning_content` 来回传，多轮对话里带回上一轮的思考），另挂 `openai-embeddings` 和 `rerank`，按 `standard-models` 发现模型，Bearer key。配套的 Provider Rules（`providers/buckyos-local.provider.json`）只管思考档位：`reasoning-none` 发 `reasoning_effort:"none"`，`reasoning-thinking` 什么都不发（llama-server 默认就思考）；llama-server 只有开和关两档，目录里别的档位记为不可用。AI Center 添加 Provider 的向导不列它，`local` 实例显示为系统管理。
 - 从 `/models` 读的只有 `object`、`data[].id`、`data[].object`、`ETag` 和上下文长度（`context_length`、`max_model_len`、`max_context_length` 取第一个正数）。上下文长度同时封顶这个模型的 `max_context_tokens` 和 `max_output_tokens`（和目录取小），所以 `context_length` 必须是单个请求能用的窗口，即 `ctx_size / parallel`。`buckyos` 对象只给我们自己的界面和排查用。
 - 启动时发现失败（入口没起来、key 不对）而且开了自动同步时，实例照样登记、没有模型：5 秒后重试，逐次加倍到 5 分钟，第一次成功就重建路由。`local-models` 开始服务后主动调一次 `provider.refresh_models("local")`，不等重试。
 - 错误消息是 `provider local: <原因>`，原因保留根因（拒绝连接、超时、重置），不带 URL；详情里有 `provider_instance_name`、`http_status`、`request_id`、`retry_after_ms`、`provider_code`。
 - AICC 一侧只有一个实例 `local`：`local-models` 第一次启动时生成 key，调 `provider.add`（`timeout_ms: 900000`）；已存在就不动。模型装上、卸掉、换引擎以后调 `provider.refresh_models`。`/models` 列的是已安装而不是已加载的模型，所以实例退出不会让库存变空。
 - 精确模型名是 `<served_name>@local`，例如 `qwen3.5-4b@local`，另有 `qwen3.5-4b:reasoning-none@local` 和 `qwen3.5-4b:reasoning-thinking@local`。窗口 16384 时，`llm.fallback`、`llm.find`、`llm.summarize`、`llm.translate`、`vision.caption` 路由到 `:reasoning-thinking`，`llm.swift` 路由到 `:reasoning-none`；`llm.vision`、`llm.media` 要 32768 的窗口。引擎不进标识，换引擎不改名字。
-- 价格不做特殊处理：管理员在价格页给 `local` 配价格（可以是 0）。没有价格项时，按用量付费的用户类型用不了没定价的模型，除非策略把 `local` 的 `price_coefficient` 设成 0。价格要带缓存读取的单价（`cache_input_token`）：llama-server 每次都报提示缓存命中（`cache_read_input_tokens`），只配了输入、输出单价时，带缓存 token 的调用照常放行，但结算成 `unpriced`、扣 0（AICC 通用规则：用量里有某一项而价格没有这一项的单价，就算不出费用）。本机 DV 实测：只配输入、输出时扣 0；补上缓存单价后按 4×输入 + 14×缓存 + 3×输出扣费。
+- 价格不做特殊处理：管理员在价格页给 `local` 配价格（可以是 0）。没有价格项时，按用量付费的用户类型用不了没定价的模型，除非策略把 `local` 的 `price_coefficient` 设成 0。llama-server 每次都报提示缓存命中（`cache_read_input_tokens`）；价格里没有缓存读取的单价（`cache_input_token`）时，这部分按输入单价算（AICC 通用规则，[API 设计](aicc_api设计.md) §3.4）。本机 DV 实测：只配输入、输出时按 4×输入 + 14×缓存 + 3×输出 扣费，缓存按输入单价；另配缓存单价时缓存按它算。
 
 ## 11. 引擎
 

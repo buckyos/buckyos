@@ -1,4 +1,11 @@
 {
   "namespace": "local-models",
-  "items": []
+  "items": [
+    {
+      "kind": "model_app",
+      "id": "did:bns:qwen3-5-4b-q4-k-m.buckyos",
+      "content_obj_id": "cfgcontent:90552bbd0b0ccbfb956eb9f2c86390e82b586d95d418463e0a000954941f795e",
+      "iat": 1796326415
+    }
+  ]
 }

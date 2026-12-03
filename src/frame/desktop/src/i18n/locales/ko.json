@@ -1955,7 +1955,7 @@
   "app22.approvedPlan": "승인된 계획 및 애플리케이션 스냅샷",
   "app22.assigned": "시스템에 의해 할당됨",
   "app22.authConfirm": "이 계획을 승인합니다.",
-  "app22.authReason": "{{name}}에 대한 검토된 설치 계획을 인증합니다. 모의 암호: prototype-admin.",
+  "app22.authReason": "{{name}}에 대한 검토된 설치 계획을 인증합니다.",
   "app22.authorize": "관리자 권한",
   "app22.autoStart": "배포 후 자동으로 시작",
   "app22.background": "백그라운드에서 실행",

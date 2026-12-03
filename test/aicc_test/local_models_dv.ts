@@ -10,7 +10,7 @@
 //   install <app did>              apps.inspect + apps.submit, then follows apps.install.status to the end
 //   follow <task id>               follows an install task again (after a restart)
 //   provider [name]                AICC's provider.list entry for the instance (default local)
-//   config get <key> | set <key> <value>   system-config as the admin (set uses the sudo grant)
+//   config get <key> | list <key> | set <key> <value>   system-config as the admin (set uses the sudo grant)
 //   user-create <user> <pw> | user-delete <user>   a normal account (sudo) for the pricing check
 //   as <user> <pw> chat <exact model> | as <user> <pw> <aicc method> [json]   the same with that user's session
 //   aicc <method> [json] [--sudo]  an AICC management call as the admin (price.*, credit.*)
@@ -295,10 +295,12 @@ switch (command) {
     if (args[0] === "get") {
       const got = await call(sc, "sys_config_get", { key: args[1] }) as Any;
       console.log(typeof got?.value === "string" ? got.value : show(got));
+    } else if (args[0] === "list") {
+      console.log(show(await call(sc, "sys_config_list", { key: args[1] })));
     } else if (args[0] === "set") {
       console.log(show(await call(sc, "sys_config_set", { key: args[1], value: args[2] }, await sudoToken())));
     } else {
-      throw new Error("config get <key> | config set <key> <value>");
+      throw new Error("config get <key> | config list <key> | config set <key> <value>");
     }
     break;
   }
@@ -340,8 +342,8 @@ switch (command) {
   case "uninstall":
     // App management offers retain or delete; the model page always sends delete.
     const started = await call(cp, "apps.uninstall", { selector: args[0], data_disposition: args[1] ?? "delete", idempotency_key: `lm-dv-${Date.now()}` }, await sudoToken()) as Any;
+    // `apps.install.status` reads install tasks only; check the result with `status`.
     console.log(show(started));
-    if (started?.task_id) await follow(started.task_id);
     break;
   case "watch":
     await watch(Number(args[0] ?? 60));

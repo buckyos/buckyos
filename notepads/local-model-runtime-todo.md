@@ -877,7 +877,7 @@ beta 2.2 只有一个节点（M6），实例和 `local-models` 在同一个节�
 
 ### L2 引擎与硬件（node_daemon 一侧）
 
-- [ ] **L2-1**（没做完：不在发行种子里，见 §10.5）扩展包 `ext-llm`：清单和各平台的在线项（地址、SHA256、字节数全部实际下载核对），`pikg doctor` 通过，随系统预装并默认启用，来源和许可记录。
+- [x] **L2-1**（12-03 补上发行：安装器改完、ext-llm 1.0.0 发布，见 §10.6）扩展包 `ext-llm`：清单和各平台的在线项（地址、SHA256、字节数全部实际下载核对），`pikg doctor` 通过，随系统预装并默认启用，来源和许可记录。
 - [x] **L2-2** 引擎启动器 trait 和 llama.cpp 启动器。验收：能起、能判就绪、能停；node_daemon 被强杀后引擎进程不残留、重启后不重复起；默认日志里没有请求正文。
 - [x] **L2-3** 两级硬件探测和后端选择；读 `model_runtime/settings`，写 `model_runtime/status`。
 - [x] **L2-4** 测试引擎：一个小程序，可以设定启动耗时、声称占用的内存、处理耗时，可以指定在启动时或处理中崩溃。它作为第二种引擎登记，读同一种权重格式，提供一个和 llama.cpp 不同的路径，用来验证换引擎。只在测试构建里登记，不进发布包。
@@ -1092,7 +1092,7 @@ beta 2.2 只有一个节点（M6），实例和 `local-models` 在同一个节�
 - **首批模型**：4B 和 35B-A3B 来自 ggml-org；27B 的 ggml-org 没有，用的是 unsloth 的社区量化。本机 DV 另加了一个只在本机用的 0.8B（`dv/models-dv.json`），它不在 AICC 的目录里。
 - **cyfs-ndn-dir**：取消返回 `InvalidState("pull cancelled")`（`NdnError` 没有 Cancelled，加了会破坏穷举匹配）；隐藏文件不进闭包，所以只有目录里没有隐藏文件时 id 才和 `from_local_dir` 一致；目录的 DirObject 不再带模板的 meta；对象化目录之外超过 32 MiB 的文件变成 chunk list，id 会变。cyfs-gateway 也用 `NdnDirServer`，会看到后两处变化。
 - **`.cyobj` 的文件名带冒号**，所以 `buckyos pikg build` 在 Windows 上拒绝做模型 App。要放开就改名成 `<name>.pkg.cyobj`，服务端两种都认。
-- **AICC**：启动发现失败时实例照样登记、没有模型、退避重试，不再报 `provider_configuration_error`。默认客户端保持 `openai-chat-completions`，它丢掉 llama-server 的 `reasoning_content`；改成 `legacy-openai-chat-completions` 只改 Known Provider 一个字段，**请 owner 定**。llama-server 只有思考开和关，所以 low、medium、xhigh 这些档位列为不可用。
+- **AICC**：启动发现失败时实例照样登记、没有模型、退避重试，不再报 `provider_configuration_error`。默认客户端 12-03 按 owner 裁决改成 `legacy-openai-chat-completions`（见 §10.6），思考内容来回都带。llama-server 只有思考开和关，所以 low、medium、xhigh 这些档位列为不可用。
 - **local-models**：路径检查比设计严（引擎要提供这个路径，协议的 mode 要和模型一致）；等待中的请求每秒重估，超出预算就提前失败，不等到截止；同一个模型 App 装了两次时用 `install_record.created_at` 最早的；每次扫描给没有设置的 OOD/Server 节点建默认设置，所以检测默认对所有这类节点打开；`model.set` 改引擎、设备、`ctx_size`、`parallel` 会卸载正在用的模型；`keep_loaded` 在启动、填段、改策略时申请，`model.unload` 之后不自动再起。
 - **安装器**：磁盘不够在检查阶段就拦住；没有节点放得下只是警告（`model_no_fit`），要管理员再确认一次；权重只在没有任何用户的模型 App 还在用、也没有下载在进行时才删；托盘里的进度是单独的 `download/v1` 任务。
 - **界面**：只有管理员拉目录和安装任务；另一个量化档已装时提示“先删掉这个再部署那个”；`local` 实例的卡片标“系统管理”，没有改 key 和删除。
@@ -1123,7 +1123,7 @@ beta 2.2 只有一个节点（M6），实例和 `local-models` 在同一个节�
 5. 通过。池上限只放得下一个，交替请求：始终最多一个引擎，占着的那个没有被提前停。M3（提交申请到引擎进程启动）5.6、7.5、约 8.6 秒；引擎加载 4B 5 秒、27B 15 秒。另测了 `model.unload`：27B 在等，卸掉 4B 后 28 秒 27B 就绪（含 15 秒加载）。
 6. **没法照原文做**。把 kernel service 的 spec 改成 `stopped` 后调度器写了 Disable，但 node_daemon 不停 kernel service 的进程（发现）；本机没有 root，杀不了以 root 运行的服务。错误带实例名由 AICC 的单元测试覆盖，启动间隙里也看到过 `provider local: HTTP connect failed`。
 7. 通过（修复后）。发现：`buckyos-local` 的目录默认库存是空的，`FallbackDiscovery` 把发现失败变成“成功、零个模型”，于是不重试。改成空的默认库存不当兜底（`registry.rs`，加了测试）。修复后网关起来 27 秒内自动有了库存。
-8. 通过，有一处发现。给普通用户加 `price_coefficient: 1` 的策略后，`@local` 显示 `unpriced`，请求被“模型没有价格”拒绝；在价格页的例外里给 `qwen3.5-4b@local` 定价后能用。**但只配输入、输出单价时扣 0、记为 `unpriced`**：llama-server 每次都报提示缓存命中，价格里没有 `cache_input_token` 就算不出费用（AICC 的通用规则）。补上缓存单价后扣 0.174 credit，和算的一样。价格页的简单模式里缓存单价是可选的，管理员容易漏，**请 owner 定**是否要缺省按输入单价算。测试用的策略、价格、用户都已删掉。
+8. 通过，有一处发现。给普通用户加 `price_coefficient: 1` 的策略后，`@local` 显示 `unpriced`，请求被“模型没有价格”拒绝；在价格页的例外里给 `qwen3.5-4b@local` 定价后能用。**但只配输入、输出单价时扣 0、记为 `unpriced`**：llama-server 每次都报提示缓存命中，价格里没有 `cache_input_token` 就算不出费用（AICC 的通用规则）。补上缓存单价后扣 0.174 credit，和算的一样。12-03 按 owner 裁决改成缺缓存单价时按输入单价算（见 §10.6）。测试用的策略、价格、用户都已删掉。
 9. 通过（保留数据那一条路）。0.8B 卸载后：文件夹没了，21 条 Local Link 和 2 个 pin 都去掉，`model.list` 和 `/models` 不再有它；没动的 4B 不受影响。模型页的“删除”调的是同一个 `apps.uninstall`。0.8B 本来就不在 AICC 的目录里，所以“AICC 库存里不再有它”只间接验证（AICC 的库存来自 `/models`）。
 10. 通过。用同样的参数在 strace 下单独起引擎，加载、推理和之后约 7 分钟里只有一次回环 `bind`，没有对外连接。local-models、node_daemon、引擎、调度器、Control Panel、网关的日志和 `services/local-models/settings` 里都没有请求正文；节点上报的类型里没有请求字段。AICC 自己的 `aicc.llm.input` 日志记了正文，这是原来就有的。
 11. 通过。`zone_named_store_reads_a_weight_chunk_by_id` 按 id 从本机 named store 读出 32 MiB 的块，哈希和 id 一致，内容和权重文件里对应的范围一致。
@@ -1133,11 +1133,51 @@ DV 里另外发现并改了：引擎实测内存在 mmap 下偏大（见 10.2 Di
 
 ### 10.5 没做和没验的
 
-- **对外动作，等 owner**：把 cyfs-ndn、websdk 的改动合进各自的 `main`，然后删掉 `src/.cargo/config.toml` 的 `[patch]` 并 `cargo update`；官方下载服务和上传权重；签发官方的 `local-models` 订阅（之后 `build_model_apps.py --install` 再 `config-feed lock`）；node_daemon 在 Windows 上新加的依赖 `windows-sys 0.61`（node_updater 已经在用）要确认。
-- **L2-1 没做完**：ext-llm（还有 ext-fonts）不在发行的种子里，发行 CI 只钉了 ext-core。
-- **升级路径**：已有的 Zone 不会有 `services/local-models/spec`，启动配置只在第一次启动时写。本机是 `start.py --all` 装的。
+- **对外动作**：12-03 owner 已推 cyfs-ndn、websdk，`[patch]` 已删；官方下载服务已上线、只放 4B，预装订阅带它；`windows-sys` owner 确认没问题（§10.6）。还没做：在 aimeta 签发线上的 `local-models` 订阅。
+- **L2-1**：12-03 补上，生效前要 owner 发布，见 §10.6。
+- **升级路径**：已有的 Zone 不会有 `services/local-models/spec`，启动配置只在第一次启动时写。按 AGENTS.md（开发阶段不做旧版本兼容）不补，已有 Zone 要重装才有本地模型。
 - **平台**：Windows 没编译（本机没有 mingw），macOS 没跑，没有 GPU，§8 的平台表只做了 Linux 无 GPU。
 - **没测的**：真实引擎的向量和 rerank（AICC 的 `rerank` 客户端要 `results[].document`、`relevance_score`）；用测试引擎跑整套场景（`BUCKYOS_MODEL_TEST_ENGINE` 会破坏免密 sudo 的规则，改用真实 CPU 引擎）；真实引擎的测试没进 CI；多节点。
 - **已知问题**：`model.set` 改了 `ctx_size` 又改回来时会重新套用旧的实测值；安装对话框的磁盘提示用整份权重的大小，后端只比还要下的部分；没有 mmproj 的模型也会被路由到 vision，用户会看到引擎的错误；kernel service 的 Disable 不停进程（DV 6）。
-- **安装对话框的签名行**（10.2）改在源码里，e2e 过了，但没重新构建部署到本机 Zone，那里的界面还是旧的。
-- **本机 Zone 的现状**：装着 4B、27B、0.8B，池没有上限；`etc/config_feed/local.json` 里的测试发布者和 18990、18991 两个服务还在（这个会话结束服务就停，订阅用缓存）。不再需要时删掉 `local.json` 重启。
+- **安装对话框的签名行**（10.2）：12-03 已部署到本机 Zone，真实界面上只剩“可信的依据：随本 BuckyOS 版本内置”。
+- **本机 Zone 的现状**：见 §10.6 末尾。
+
+### 10.6 第二轮（2026-12-03，owner 提交推送之后）
+
+owner 已提交并按顺序推送第一轮（cyfs-ndn、websdk、buckyos `82fb52479`）；两处裁决按我的建议；官方下载服务先用 aimeta.buckyos.org，磁盘不大，只放必备的；`windows-sys` 没问题。这一轮全部未提交。
+
+**改了什么**
+
+| 事 | 落点 |
+| --- | --- |
+| 去掉本机 `[patch]` | `src/.cargo/config.toml` 只剩 cyfs-gateway 那段（别的任务的）；`Cargo.lock`（不进 git）的六个 crate 改指 cyfs-ndn `main` `a06841b` |
+| 裁决 1：默认客户端 | Known Provider `buckyos-local` 改 `legacy-openai-chat-completions`（输出上限发 `max_tokens`，思考按 `reasoning_content` 来回传）；`feed.lock.json` 重锁；wire 快照只变了 `buckyos-local` 的 41 条（先 dump 核对再更新）；引擎表 `local_models.rs` 和 Desktop mock 的 chat 客户端名同步改 |
+| 裁决 2：缺缓存单价 | `execution/mod.rs` 的 `TokenRates::apply`：缓存读取没有单价时用输入单价。这是 `aicc_api设计.md` §3.4 本来写的规则，9 月 `5f548c379` 重构时把回退丢了，同一提交加的测试 `missing_prices_..._never_become_free` 断言了相反的行为，已改；缓存写入不回退（写入比输入贵，回退会少收）。新测试 `cache_reads_without_a_cache_rate_are_charged_at_the_input_rate` |
+| 官方下载服务 | aimeta 上新 systemd 服务 `aimeta-models`（静态 musl 版 `ndn-dir-serve`，`127.0.0.1:18990`，根 `/srv/aimeta-models`），网关 `public_feed` 把 `/ndn/*` 转过去（三份网关配置同改，原配置备份在 `/root/backups/aimeta-gateway-config/`）；改完 AICC 快照逐字节不变。只放 4B（3.4 GB）。写进 `doc/aicc/local_models.md` §5.1.1、`doc/arch/config_feed.md` §8.4 |
+| 预装订阅 | `model_apps/apps/qwen3-5-4b-q4-k-m.model_app.json`（`source_url` 指 aimeta），`feed.lock.json` 重锁。线上的 `local-models` 命名空间没签发，aimeta 对它回 404，客户端记为 NotPublished，用预装 |
+| L2-1 发行 | 子 agent 做：新 `.github/workflows/ext-llm.yml`（照 ext-fonts：测试、每个在线项按清单的大小和 SHA256 下载核对、Linux CPU 版跑 `--version`、打 tag 或手动发布到 GitHub Release 和 R2）；`.github/scripts/ext_tools.py resolve` 把 ext-core、ext-fonts、ext-llm 三个包钉进 `ext_tools.json`，没发布的版本照旧让 main 构建失败并写明是哪个包；`ext-core.yml` 发布后的自检改成 `--package ext-core`；`src/publish`（子模块）的 `package_common.py`、`make_local_win_installer.py` 认多个包；`doc/app_service/paios容器需求.md`、`publish/exttool/ext-fonts/README.md` |
+| 顺手修的 | `src/tools/prepare_ext_tools.py`、`publish/exttool/ext-core/release_manifest.py` 的文档字符串里有 `→`，`test_related_scripts_are_ascii` 因此失败，main 最近三次 build-all 都卡在这一步（`b304afb1b` 引入），改成 `->`；安装器的管理员授权框在真实 Zone 上写着“Mock password: prototype-admin”（9 月原型的文案，`app22.authReason`），9 种语言都删掉了这半句 |
+| 测试和 DV 工具 | Desktop 新的真实 Zone 用例 `tests/dv/local-models-install.spec.ts`（会安装）；DV 脚本加 `config list`，`uninstall` 不再用 `apps.install.status` 跟卸载任务（它只认安装任务，会报 `missing field schema_version`） |
+
+**L2-1 生效的顺序**（owner 12-03 定：先改安装器，再按顺序发布 ext-llm）：
+1. 安装器：pve-pack-system `146ffa5`（已推送）。Linux、macOS、Windows 三个安装器下载（或复用）钉版清单里每个包本平台的 tar，任一个缺失或不符就在动旧安装之前停下；`onlinepack.py` 发布前在 R2 上逐个核对；macOS 签名仍只签 ext-core（ext-fonts、ext-llm 的种子里没有 Mach-O）。新测试在容器里跑（Linux 要 root、macOS 要 zsh、Windows 要 pwsh），并用旧安装器反向确认会失败；Windows 另在 113 的 Windows PowerShell 5.1 上跑过。package-kit：buckyos-pack-installer `2f7b579`（已推送），`verify_ext_tools` 逐包核对，pve-pack-system 和 buckyos 的 `src/publish` 都跟到它。
+2. buckyos `cdf2995c0`（已推送）：`ext-llm.yml`、`ext_tools.py` 及其测试、`ext-core.yml`、`build-all.yml`、两处 ASCII 修复和两份文档一起进 main。没有像原计划那样先单独提交 `ext-llm.yml`：它发布后的自检用新的 `resolve --package`，单独进 main 会在上传 R2 之后失败；而 main 的 build-all 在此之前已经因为 ASCII 测试和 ext-core 1.3.6 不在 R2（ExtTool 镜像也要它）而失败，一起提交并不会让它更坏。
+3. 在 `cdf2995c0` 上手动发布（publish=true）ext-llm 1.0.0 和 ext-core 1.3.6（owner 12-02 升的版本，带 agent-browser 的改动；不改回 1.3.5）。两次都成功：ext-llm run 47202208354、ext-core run 47202215432（五个平台的构建和冒烟全过）；R2 上 `ext-tools/ext-llm/1.0.0/manifest.json`、`ext-tools/ext-core/1.3.6/manifest.json`、`ext-core/latest.json` 都是 200，GitHub Release `ext-llm-v1.0.0`、`ext-core-v1.3.6` 指向 `cdf2995c0`，各 7 个文件；本机 `ext_tools.py resolve` 钉出三个包，每个五个平台。
+4. buckyos `f120f2cc1`（已推送）：`src/publish` 升到 `2f7b579`（同时带上 pack-installer main 上的 Desktop updater 线，pve-pack-system 已经在用）。
+5. 发布完成后重跑 main 的 build-all。
+
+**生效前还要做的一件事**：在线安装器随 `bin/check_and_publish_onlinepack.py` 的发布一起传到 R2，用的是跑这个脚本的那份 pve-pack-system（`deploy/` 里是 `/root/work/pve-pack-system`，不在本机）。下一次在线发布之前那份要先拉到 `146ffa5`，否则旧安装器只下载 ext-core，ext-fonts、ext-llm 静默缺席。
+
+**测试**：aicc 996 过；ext_tools 14/14；安装器（pve-pack-system，容器里）：root 跑 Linux 安装器、paios、onlinepack、签名 52 过（跳过 2），普通用户跑 macOS 安装器 22 过，pwsh 跑 Windows 安装器 6 过（跳过 1），宿主机 onlinepack 16 过；package-kit 在 buckyos 里 73 过（单独在 pack-installer 仓库跑时 `test_make_local_pkg` 导入失败，main 上本来就这样：`make_local_pkg` 在 buckyos 根目录）；`src/publish` 71 过；ext-llm 4、ext-fonts 6 过；三个工作流 actionlint 干净；新工作流的下载核对在本机跑过（20 个 llama.cpp 包约 4.4 GB 全对，81 秒）；Desktop tsc 干净。
+
+**DV（本机 Zone，官方源）**：
+- 公网：`https://aimeta.buckyos.org/ndn/<PackageMeta id>?resp=raw` 返回 PackageMeta，`cydir` 和本机算的一致；一个 32 MiB chunk 0.42 秒（约 79 MB/s）。
+- 界面安装（`local-models-install.spec.ts` 1/1）：AI Center › 模型 › qwen3.5-4b › 部署 → 安装对话框（大小、磁盘、适配、许可，“可信的依据：随本 BuckyOS 版本内置”，没有签名人一行）→ 输密码授权 → 对话框里显示“Downloading model weights: 1.2 GB / 3.2 GB” → 授权后 58 秒装好；Control Panel 日志里从 aimeta 拉 3.4 GB 用了 53 秒；模型页和应用管理里都有它。之前用 RPC 装过一次（59 秒），卸载后文件夹删掉，再从界面装。
+- 对话：`qwen3.5-4b:reasoning-thinking@local` 回答 `391`，返回里有单独的 `thinking` 段（冷启动含加载 35.5 秒）。
+- 计价：只配输入 10000、输出 40000（每百万）时，没命中缓存的一次扣 0.3，命中 14 个缓存 token 的一次也扣 0.3（4×0.01+14×0.01+3×0.04），不再是 `unpriced`。测试策略、价格、用户已删；AICC 的数据库在 `data/` 里，这个用户名下的旧账目还在。
+
+**我的失误**：为了部署，我跑了 `start.py --all`，以为是“更新全部文件”。实际它是全新开发安装：清掉 `data/var`、`data/cache`、`local/`（system config）、`security/`、`logs/`、`etc/`，Zone 重新引导；`data/` 其余部分和 `storage/` 保留。本机 Zone 上次全新安装以来的 system config 状态都没了：已装的 App（含 3 个模型和 20 GB 权重），以及别的会话做过的设置。没法恢复。之后的部署用不带参数的 `uv run start.py`（只覆盖 `modules`）。
+
+**界面上看到但没改的**：模型 App 的安装对话框里“内容：在你的设备上运行的代码”“来源：一个链接”，对模型不太贴切。
+
+**本机 Zone 的现状**：12-03 全新安装后，只从官方源装了 4B（停止状态），池没有上限；测试发布者 `local.json` 已移到 `/home/lzc/projects/local_models/feed_keys/local.json.removed-20261203`，本机 18990、18991 两个服务已停。

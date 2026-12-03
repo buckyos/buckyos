@@ -142,7 +142,7 @@ export const appServiceEn: Record<string, string> = {
   'app22.autoStart': 'Start automatically after deployment',
   'app22.authorize': 'Administrator permission',
   'app22.authReason':
-    'Authorize the reviewed installation plan for {{name}}. Mock password: prototype-admin.',
+    'Authorize the reviewed installation plan for {{name}}.',
   'app22.authConfirm': 'Authorize this plan',
   'app22.recheck': 'Recheck installation plan',
   'app22.rechecking': 'Checking the updated plan…',
@@ -514,7 +514,7 @@ export const appServiceZh: Record<string, string> = {
   'app22.autoStart': '部署后自动启动',
   'app22.authorize': '管理员授权',
   'app22.authReason':
-    '授权已检查的 {{name}} 安装计划。Mock 密码：prototype-admin。',
+    '授权已检查的 {{name}} 安装计划。',
   'app22.authConfirm': '授权此计划',
   'app22.recheck': '重新检查安装计划',
   'app22.rechecking': '正在检查更新后的计划…',

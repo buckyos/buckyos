@@ -114,14 +114,14 @@ const backend = (name: string, state: BackendStatus['build_state'], probe: Backe
 const LLAMA: Omit<LmEngineView, 'node'> = {
   id: 'llama.cpp', display_name: 'llama.cpp', version: 'b12774', formats: ['gguf'],
   protocols: [
-    { client: 'openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' },
+    { client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' },
     { client: 'openai-embeddings', api_type: 'embedding', path: '/embeddings', mode: 'embedding' },
     { client: 'openai-rerank', api_type: 'rerank', path: '/rerank', mode: 'rerank' },
   ],
 }
 const TEST_ENGINE: Omit<LmEngineView, 'node'> = {
   id: 'test-engine', display_name: 'Test engine', version: '1', formats: ['test'],
-  protocols: [{ client: 'openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' }],
+  protocols: [{ client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' }],
 }
 
 export class MockLocalModelsWorld {

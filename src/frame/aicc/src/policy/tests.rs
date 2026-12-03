@@ -3,7 +3,7 @@ use super::pricing::{
 };
 use super::*;
 use buckyos_api::{AiCost, AiUsage, CreditChargeStatus, CreditPriceSource, ModelPolicy, ProviderPolicy};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn model(exact: &str, driver: &str, origin: &str) -> InventoryModel {
     let (model_part, provider) = exact.rsplit_once('@').unwrap();
@@ -463,6 +463,46 @@ fn c12_unit_prices_charge_images_and_seconds() {
     let mut context = crate::matching::MatchContext::new();
     context.insert("/quality".into(), json!("hd"));
     assert_eq!(crate::call::matched_rule_amount(&ruled, &context), Some(3.0));
+}
+
+#[test]
+fn cache_reads_without_a_cache_rate_are_charged_at_the_input_rate() {
+    let charge = |pricing: Value| {
+        let entry = price("exact:qwen3.5-4b@local", pricing);
+        let pinned = PinnedCreditPrice {
+            kind: PinnedCreditKind::Credit {
+                entry_key: entry.entry_key.clone(),
+                snapshot: crate::execution::PinnedPricingSnapshot::from_pricing(
+                    &entry.pricing,
+                    None,
+                    std::time::SystemTime::now(),
+                )
+                .unwrap()
+                .unwrap(),
+            },
+            provider_coefficient: 1.0,
+            model_coefficient: 1.0,
+        };
+        // llama-server's usage in the local-models DV: 18 prompt tokens, 14 of them cached.
+        let usage = AiUsage {
+            input_tokens: Some(18),
+            output_tokens: Some(3),
+            total_tokens: Some(21),
+            cache_read_input_tokens: Some(14),
+            ..AiUsage::default()
+        };
+        pinned.charge(&usage, None)
+    };
+    // Per million: 4 × 0.01 + 14 × 0.01 + 3 × 0.04 Credit.
+    assert_eq!(
+        charge(json!({"input_token": 10_000, "output_token": 40_000})),
+        (300_000, CreditChargeStatus::Charged)
+    );
+    // A cache rate of its own still wins: 4 × 0.01 + 14 × 0.001 + 3 × 0.04.
+    assert_eq!(
+        charge(json!({"input_token": 10_000, "output_token": 40_000, "cache_input_token": 1_000})),
+        (174_000, CreditChargeStatus::Charged)
+    );
 }
 
 #[test]

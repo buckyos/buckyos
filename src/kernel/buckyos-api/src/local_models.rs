@@ -593,7 +593,7 @@ pub const BACKEND_METAL: &str = "metal";
 pub const BACKEND_CPU: &str = "cpu";
 
 const LLAMA_PROTOCOLS: &[EngineProtocol] = &[
-    EngineProtocol { client: "openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
+    EngineProtocol { client: "legacy-openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
     EngineProtocol { client: "openai-embeddings", api_type: "embedding", path: "/embeddings", mode: ModelMode::Embedding },
     EngineProtocol { client: "rerank", api_type: "rerank", path: "/rerank", mode: ModelMode::Rerank },
 ];
@@ -617,8 +617,8 @@ const LLAMA_BUILDS: &[EngineBuild] = &[
 ];
 
 const TEST_ENGINE_PROTOCOLS: &[EngineProtocol] = &[
-    EngineProtocol { client: "openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
-    EngineProtocol { client: "openai-chat-completions", api_type: "llm", path: "/test/echo", mode: ModelMode::Chat },
+    EngineProtocol { client: "legacy-openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
+    EngineProtocol { client: "legacy-openai-chat-completions", api_type: "llm", path: "/test/echo", mode: ModelMode::Chat },
 ];
 
 const TEST_ENGINE_BUILDS: &[EngineBuild] = &[

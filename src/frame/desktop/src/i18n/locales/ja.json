@@ -1930,7 +1930,7 @@
   "app22.approvedPlan": "承認されたプランとアプリのスナップショットです。",
   "app22.assigned": "システムによって割り当てられた",
   "app22.authConfirm": "このプランを認証します",
-  "app22.authReason": "{{name}} のための検証済みのインストール計画を認証します。モックパスワード: prototype-admin。",
+  "app22.authReason": "{{name}} のための検証済みのインストール計画を認証します。",
   "app22.authorize": "管理者権限",
   "app22.autoStart": "デプロイ後に自動的に起動します。",
   "app22.background": "バックグラウンドで実行",

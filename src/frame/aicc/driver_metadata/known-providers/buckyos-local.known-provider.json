@@ -8,7 +8,7 @@
       "provider_profile_id": "buckyos-local",
       "display_name": "BuckyOS local models",
       "base_url": "http://127.0.0.1:3180/kapi/local-models/v1",
-      "protocol_adapter_id": "openai-chat-completions",
+      "protocol_adapter_id": "legacy-openai-chat-completions",
       "extra_protocol_adapters": [
         { "id": "openai-embeddings" },
         { "id": "rerank" }

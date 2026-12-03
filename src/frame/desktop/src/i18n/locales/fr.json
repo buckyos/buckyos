@@ -1955,7 +1955,7 @@
   "app22.approvedPlan": "Plan et aperçu de l’application approuvés",
   "app22.assigned": "Attribué par le système",
   "app22.authConfirm": "Autoriser ce plan",
-  "app22.authReason": "Autoriser le plan d'installation révisé pour {{name}}. Mock password: prototype-admin.",
+  "app22.authReason": "Autoriser le plan d'installation révisé pour {{name}}.",
   "app22.authorize": "Autorisation administrateur",
   "app22.autoStart": "Démarrer automatiquement après le déploiement",
   "app22.background": "Exécution en arrière-plan.",

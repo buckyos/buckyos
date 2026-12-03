@@ -1955,7 +1955,7 @@
   "app22.approvedPlan": "Genehmigter Plan und Anwendungs-Snapshot",
   "app22.assigned": "Zuweisen durch das System",
   "app22.authConfirm": "Diese Planung autorisieren",
-  "app22.authReason": "Genehmigen Sie den überprüften Installationsplan für {{name}}. Mock-Passwort: prototype-admin.",
+  "app22.authReason": "Genehmigen Sie den überprüften Installationsplan für {{name}}.",
   "app22.authorize": "Administratorberechtigung",
   "app22.autoStart": "Starten Sie automatisch nach dem Ausführen",
   "app22.background": "Im Hintergrund ausführen",
