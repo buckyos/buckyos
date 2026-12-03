@@ -8,7 +8,7 @@ import { App, activeView, handleBack, headerEvent, mobileHeader } from './ui/App
 import { deliverToEditor, offeredSelection, probeAnswer, type OfferedSelection } from './platform/transfer.ts'
 import { Workspace, dirty } from './model/workspace.ts'
 import { APP_ID, AppData } from './fs/appData.ts'
-import { NfspDocumentStore } from './fs/documentStore.ts'
+import { isMissing, NfspDocumentStore } from './fs/documentStore.ts'
 import { BufferStore } from './fs/bufferStore.ts'
 import { RecoveryStore } from './fs/recoveryStore.ts'
 import { LocalStore } from './fs/localStore.ts'
@@ -203,7 +203,11 @@ async function start(): Promise<void> {
       const paths = [...new Set([...workspace!.documents.values()].flatMap(d => d.source?.kind === 'cyfs-path' ? [d.source.path.slice(0, d.source.path.lastIndexOf('/'))] : []))].sort()
       if (paths.join('|') === watchKey) return
       watchKey = paths.join('|'); watch?.close()
-      const tokens = (await Promise.all(paths.map(path => client.list(path, { limit: 1 })))).flatMap(l => l.watch_token ? [l.watch_token] : [])
+      const listings = await Promise.all(paths.map(path => client.list(path, { limit: 1 }).catch(error => {
+        if (isMissing(error)) return undefined
+        throw error
+      })))
+      const tokens = listings.flatMap(list => list?.watch_token ? [list.watch_token] : [])
       if (!tokens.length) return
       watch = client.watch({ tokens })
       try { for await (const _event of watch) await workspace!.checkDisk() }

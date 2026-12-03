@@ -59,6 +59,8 @@ everything but NDM uploads and bucket downloads works (the Rust tests). The Desk
 
 Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace update/structure access, binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The per-asset limit is `max_asset_bytes` (32 MiB), including each leaf of a directory; an audio or video asset (by the sniffed media type) may be up to `max_media_bytes` (2 GiB, 控件机制 TODO Q16) and is played by Range from `asset.stream_url` (`services/aiworkspace/settings` holds both). Such an upload is the browser's multi-chunk FileObject: a self-contained `doc.export` lists it as missing (packages carry single chunks only).
 
+Apart from the viewer (the preview dialog, a video or sound played after an explicit “play”), the Desktop never downloads an asset's original to show it (Preview 用途档 TODO 第二期, `notepads/preview-renditions-todo.md`): it asks `asset.grant_preview` to hand the assets on screen to its own App session at nfs-server and then shows the Preview Pipeline's renditions (`repr` by `obj_id`) — the still for the size shown (ladder 320 / 640 / 1280 / 2048) of a picture Block or a video's / PDF's poster (`ui/media/AssetMedia.tsx`; a presentation stage the largest), of a table cell's or projected node's picture and an HTML Block's snapshot (`ui/extensions/AssetBlobImage.tsx`), of a directory row (`ui/directory/parts.tsx`) and of a home card's cover (`ui/home/CoverPicture.tsx`); the inline rendition (≤720p MP4) of a broadcast video (`ui/media/BroadcastMedia.tsx`: its poster while it is prepared, and where there is none the viewer taps to play the original) and of an animated GIF on screen. The original stands in only where the Pipeline cannot help: an SVG, a picture of at most 256 KiB, a node without a Pipeline, a session that hands nothing over (a guest, offline, a print page, which shows its packaged files). The hooks are `ui/media/rendition.ts` (`useAssetStill`, `useAssetInline`), the reader and grants `ui/media/previewGrant.ts`, the source `ui/media/source.ts`; extensions ask with HTML host API 7 (“Manifest 5 and 6, HTML host API 5 to 7” below).
+
 Directory roots and descendants become `buckyos.container` folders, and files become AssetRefs in one normal business commit. A canvas import also creates corresponding groups and asset cells. Online imports may be cancelled; after failure or refresh, reselecting the source uses NDM deduplication. There is no offline upload queue or automatic recovery of browser File handles. FileList-based folder pickers cannot enumerate empty folders; callers with an explicit directory tree can preserve them through the SDK. draw.io and workspace ZIP retain their format validation, while image replacement and generated snapshots use the same asset stage/commit semantics.
 
 Table data (表格数据导入, `notepads/done/aiworkspace-table-import-todo.md`) is imported on the client: [import-table/](import-table/README.md) turns pasted HTML / TSV, CSV, xlsx and SQLite into a TableSource (header, field names, inferred types including `currency`, values in their stored form) and commits `entity.create` + `table.insert_records` (≤ 500 records / 1 MiB each) as **one Commit per import**, whatever its size: the client sends a Commit larger than one request in parts (`doc.stage`, see “Commit size” below). The service adds nothing for it: every value is checked by the usual write rules. The Desktop's wizard and the Agent command `import_table` (src/tools/buckyos-agent) run the same module.
@@ -606,7 +608,7 @@ and builds Alice's control keeps `author_did` Alice's. `def_id` stays the short 
 | `ident` | `{ author_did, name }` (required) |
 | `kind` | `declarative` \| `html` \| `composite` (required). A composite has no `accepts` / `allow_no_source` (it is a container, not a Cell) and no `host_api` (it runs no code) |
 | `title` / `description` | ≤ 256 / ≤ 4000 characters (`title` required) |
-| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, up to 6, `HTML_API_LATEST`; the declarative interpreter is version 1) |
+| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, up to 7, `HTML_API_LATEST`; the declarative interpreter is version 1) |
 | `events` | (version 3) `{ <name>: { title?, description?, params? } }`: the control's public events (next section, “Events and actions”); a composite declares its events in `composition.json` |
 | `actions` | (version 4) `[{ id, title, icon?, modes?, needs?, run }]`, ≤ 16: what the host offers on an instance's near toolbar (see “Manifest 4” below) |
 | `accepts`, `allow_no_source`, `default_size` | as on the definition: data types the main source may have, whether a Cell may have no source, `{ w, h }` |
@@ -802,7 +804,11 @@ Who installs a package file follows rule A (PIKG round 2, every landing side): t
 `mode: dev` — from the own command line of a Zone administrator (a `buckyos` session, `app:buckycli@<user>`, counts as
 confirmed with the password), or by a read-write Agent of an administrator for its owner when the package is not `high`
 risk (`approved_by` the owner, `acting_agent` the Agent's DID; `source` is what the Agent says of the file, default
-`cli`, so a package it got from a message or a link is assessed as one). A `high` one is refused with
+`cli`). An Agent cannot lower the risk by naming the source: a package nobody in the Zone signed (unsigned, or a
+stranger's signature) counts as coming from outside when an Agent installs it, here or through the installer
+(`acting_agent`), so one with HTML controls is `high`; one signed by an Agent of the Zone is self-signed (the Agent signs
+what it packed with `buckyos pikg sign <pikg> --as-agent`). Signers are classified as the front door does
+(`classify_signer_resolving`). A `high` one is refused with
 `[install:password_required] …` (data: `owner`, `pkg_id`, `risk_level`, `security_level`) and the owner installs it. A
 read-only Agent (`[install:session_not_allowed]`), the Agent of a user who is not an administrator
 (`[install:admin_required]`) and any other session install none. `ext.uninstall` of a package file's entry by an Agent
@@ -995,10 +1001,10 @@ declared one; `ui/extensions/htmlRuntime.ts`, `bridge.ts`):
 | `aiws.onConfig(cb) → unsubscribe` | the instance's `config` as it changes (also refreshes `aiws.context.config`) |
 | `aiws.serverNow()` | the service clock (`ws.time`, calibrated by half the shortest of three round trips) |
 | `aiws.userState.get(key)` / `set(key, value)` | this person's state of this Block, key `block:<entity_id>/<key>` (`[A-Za-z0-9_.:-]{1,64}`) |
-| `aiws.mediaUrl(binding, member?)` | a Range-playable address of a bound audio / video asset or of a member of a bound directory (`asset.stream_url`; a blob URL when no stream address is available) |
+| `aiws.mediaUrl(binding, member?)` | a Range-playable address of a bound audio / video asset or of a member of a bound directory (`asset.stream_url`; a blob URL when no stream address is available); host API 7 adds `options` for a rendition instead (below) |
 | `aiws.on('action:<id>', handler)` | a declared action forwarded by the host (`forward`) |
 
-### Manifest 5 and 6, HTML host API 5 and 6
+### Manifest 5 and 6, HTML host API 5 to 7
 
 - **Manifest 5** (控件 on_bind TODO, `notepads/aiworkspace-control-on-bind-todo.md` §2.6, §2.9): `component.json` may declare
   `on_bind` (what a control binds when it is placed) and `on_init_control` (what runs after its children are placed). A
@@ -1006,8 +1012,16 @@ declared one; `ui/extensions/htmlRuntime.ts`, `bridge.ts`):
   `on_init_control` `{ require: "children" }` / `{ then: { action } }`, at most 16 each); an HTML control writes `"script"`
   and handles them in its script (`check_script_events`), which needs `host_api` 5 or above.
 - **HTML host API 5** (`HTML_BIND_API`): `aiws.on('bind')` and `aiws.on('init_control')` run before the Block is placed.
-- **HTML host API 6** (`HTML_API_LATEST`): `aiws.query(sql, params?)`, one SQL SELECT over the logical tables (核心 API
+- **HTML host API 6**: `aiws.query(sql, params?)`, one SQL SELECT over the logical tables (核心 API
   调整 R17); 5 and older have no `aiws.query`. Hosts run every version from 2 on.
+- **HTML host API 7** (`HTML_API_LATEST`; the Desktop host's `htmlRuntime.ts` `HTML_API_VERSION`; Preview 用途档 TODO 第二期): renditions
+  instead of originals. `aiws.mediaUrl(binding, member?, { purpose: 'thumbnail', width, height })` is the still for that
+  box in CSS px (a picture, a video's or PDF's poster, else the Pipeline's frame or first page);
+  `aiws.mediaUrl(binding, member?, { purpose: 'inline' })` is the inline rendition of a video or an animated GIF (≤720p
+  MP4), waited for up to 20 s. Either answers `null` where there is none now: show your own still (an inline rendition
+  still being prepared may be ready when asked again). `aiws.input(name).bytes({ purpose: 'thumbnail', width, height })`
+  is that still's bytes (`null` without one). Without options both are the original as in 6, and a definition declaring
+  6 or older ignores the options.
 - **Manifest 6**: the package manifest's template entries carry `category` (previous section); `component.json` gains nothing.
 
 ### Source upgrades and migrations (`ext.upgrade`, Q30)
@@ -2012,6 +2026,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `session.task`, `session.claim`, `session.respond`, `session.review`, `session.publish`, `session.react`, `session.feed_sample` | experimental | see “Presentation sessions” |
 | `session.events`, `session.watch`, `session.replay`, `session.post`, `session.list_posts`, `session.delete_post` | experimental | see “Presentation sessions” |
 | `asset.stream_url` | stable | `object_id` (read access as for the asset route; an uploader its own staged upload) → `url` (`/kapi/aiworkspace/stream/<token>`, 6 h), `media_type`, `size`, `expires_at` |
+| `asset.grant_preview` | experimental | `object_ids` (at most 64; read access to each as for the asset route) → `granted` (handed to the caller's own App session in the content store, nfs-server `bucket.grant_holdings`, so that session asks nfs-server for their renditions, `repr` by `obj_id`: a still of the size shown, an inline video), `refused`, `holder` (false: the session names no App and nothing was handed over; the original stands in). Preview 用途档 TODO 第二期 |
 | `diag.list_unretained`, `diag.verify_refs` | internal | |
 
 How each method is authorized (权限需求 R21): dispatch enforces the generic checks (who may own, the owner, membership,
@@ -2136,6 +2151,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ext.create_from_template` | experimental | may own (unrestricted account or service) |
 | `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`) |
 | `asset.stream_url` | stable | the session's roles and links |
+| `asset.grant_preview` | experimental | read access to each asset as for the asset route; only those are handed to the caller's own App session |
 | `session.create` | experimental | the session's roles and links |
 | `session.list` | experimental | the session's roles and links |
 | `session.list_mine` | experimental | the session's roles and links |

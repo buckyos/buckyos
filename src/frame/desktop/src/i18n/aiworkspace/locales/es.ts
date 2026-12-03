@@ -3598,6 +3598,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': 'Elegir un vídeo o un audio',
   'aiworkspace.broadcast.noSurface': 'Este control no está en un lienzo',
   'aiworkspace.broadcast.tapToPlay': 'Toca para reproducir',
+  'aiworkspace.broadcast.playOriginal': 'Reproducir el vídeo original',
   'aiworkspace.todo.title': 'Tareas',
   'aiworkspace.todo.mode': 'Mostrar como',
   'aiworkspace.todo.mode.list': 'Lista',

@@ -11,6 +11,8 @@ import { useLoad, useOutlineVersion, useStore, useVersion } from '../../state/ho
 import { useAiwsText } from '../../useAiwsText'
 import { ControlPanel, type AnchorRect } from '../controls/data/ControlPopover'
 import { mediaKindOf, type MediaKind } from '../media/kinds'
+import { sessionAssetReader } from '../media/previewGrant'
+import { useAssetStill, useShownBox } from '../media/rendition'
 import { assetSource } from '../media/source'
 import { useOverlayMounted } from '../shell/popover'
 import { usePhone } from '../shell/shellContext'
@@ -281,51 +283,35 @@ export function ExistingDialog({ exclude, check, onAdd, onClose }: { exclude: Re
 // ---- row pictures
 
 const KIND_ICON: Record<MediaKind, LucideIcon> = { image: ImageIcon, video: Film, audio: Music, pdf: FileText, file: FileIcon }
-/** Pictures up to this size are drawn as thumbnails; larger ones (and everything else) show their kind's icon. */
-const THUMB_MAX_BYTES = 8 * 1024 * 1024
-const thumbs = new Map<string, Promise<string>>()
 
-function thumbUrl(read: () => Promise<Blob>, objectId: string, mediaType: string): Promise<string> {
-  let url = thumbs.get(objectId)
-  if (!url) {
-    url = read().then((blob) => URL.createObjectURL(blob.type === mediaType ? blob : new Blob([blob], { type: mediaType })))
-    url.catch(() => thumbs.delete(objectId))
-    thumbs.set(objectId, url)
-    // a bounded cache: the oldest pictures go (their URLs with them)
-    if (thumbs.size > 240) {
-      const [oldest, pending] = thumbs.entries().next().value as [string, Promise<string>]
-      thumbs.delete(oldest)
-      void pending.then((u) => URL.revokeObjectURL(u), () => undefined)
-    }
-  }
-  return url
-}
-
-/** The picture of a row: a picture file's thumbnail once it is on screen, else its kind's icon; a folder icon (a linked
- * directory has its own). */
+/** The picture of a row: once it is on screen, the Pipeline's still of a picture, a video or a PDF for the thumb's box
+ * (Preview 用途档 TODO 第二期: the 320 step), cached by the Preview client; its kind's icon until then, or when there is
+ * none; a folder icon (a linked directory has its own). */
 export function Thumb({ kind, member, name }: { kind: Entry['kind']; member?: FileMember; name: string }) {
   const store = useStore()
   const ref = useRef<HTMLSpanElement>(null)
-  const [url, setUrl] = useState<string | null>(null)
   const media = member ? mediaKindOf(member.media_type, name) : 'file'
-  const objectId = member?.object_id
-  const wanted = kind === 'file' && media === 'image' && Boolean(objectId) && (member?.size ?? 0) <= THUMB_MAX_BYTES
+  const wanted = kind === 'file' && Boolean(member?.object_id) && (media === 'image' || media === 'video' || media === 'pdf')
+  const [seen, setSeen] = useState(false)
   useEffect(() => {
     const el = ref.current
-    if (!wanted || !el || !objectId) return
-    let live = true
+    if (!wanted || seen || !el) return
     const observer = new IntersectionObserver((records) => {
       if (!records.some((r) => r.isIntersecting)) return
       observer.disconnect()
-      thumbUrl(() => store.session.fetchAsset(objectId), objectId, member?.media_type ?? 'image/png').then((u) => { if (live) setUrl(u) }, () => undefined)
+      setSeen(true)
     })
     observer.observe(el)
-    return () => { live = false; observer.disconnect() }
-  }, [wanted, objectId, store, member?.media_type])
+    return () => observer.disconnect()
+  }, [wanted, seen])
+  const measured = useShownBox(ref)
+  const facts = wanted && member ? { object_id: member.object_id, media_type: member.media_type, file_name: name, size: member.size } : null
+  // a video's frame drawn here would read the whole file: without the Pipeline's, the icon stays
+  const still = useAssetStill(sessionAssetReader(store.session), facts, name, seen ? measured : null, media === 'image' ? undefined : { allowOriginal: false })
   const Icon = kind === 'file' ? KIND_ICON[media] : kind === 'dir' ? FolderSymlink : Folder
   return (
-    <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? media : 'folder'}`} aria-hidden="true">
-      {url ? <img src={url} alt="" draggable={false} /> : <Icon size={22} />}
+    <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? media : 'folder'}`} aria-hidden="true" data-thumb={wanted ? still.status : undefined}>
+      {still.status === 'ready' ? <img src={still.url} alt="" draggable={false} decoding="async" /> : <Icon size={22} />}
     </span>
   )
 }

@@ -3492,6 +3492,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': '동영상 또는 오디오 선택',
   'aiworkspace.broadcast.noSurface': '이 컨트롤은 캔버스에 없습니다',
   'aiworkspace.broadcast.tapToPlay': '탭하여 재생',
+  'aiworkspace.broadcast.playOriginal': '원본 동영상 재생',
   'aiworkspace.todo.title': '할 일',
   'aiworkspace.todo.mode': '표시 방식',
   'aiworkspace.todo.mode.list': '목록',

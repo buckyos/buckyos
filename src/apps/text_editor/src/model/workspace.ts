@@ -111,7 +111,10 @@ export class Workspace {
               const buffer = this.abandoned.find(b => b.header.bufferId === tab.bufferId)
               if (buffer && !await this.buffers.active(buffer)) await this.restoreBuffer(buffer)
               else if (tab.source) await this.open({ requestId: crypto.randomUUID(), source: tab.source }, false, false)
-            } catch (e) { this.notify(String(e)) }
+            } catch (e) {
+              // A clean tab whose file was removed has nothing left to restore.
+              if (tab.bufferId || !(e instanceof Problem && e.failure.category === 'not-found')) this.notify(String(e))
+            }
           }
         }
         this.activeGroup = saved.activeGroup; this.session = saved.session; this.sidebar = saved.sidebar && !matchMedia('(max-width: 719px)').matches; this.sidebarWidth = saved.sidebarWidth; this.outlineRatio = saved.outlineRatio
@@ -335,7 +338,17 @@ export class Workspace {
     if (session?.kind === 'list') this.items = session.items.map(i => item(i.source, i.title ?? sourceKey(i.source).split('/').pop()!))
     else if (session?.kind === 'container' && session.container.kind === 'cyfs-path') {
       const path = session.container.path
-      this.items = (await this.store.list(path)).filter(e => e.target.kind === 'file').sort((a, b) => a.name.localeCompare(b.name)).map(e => item({ kind: 'cyfs-path', path: `${path.replace(/\/$/, '')}/${e.name}` }, e.name))
+      try {
+        const entries = await this.store.list(path)
+        if (this.session !== session) return
+        this.items = entries.filter(e => e.target.kind === 'file').sort((a, b) => a.name.localeCompare(b.name)).map(e => item({ kind: 'cyfs-path', path: `${path.replace(/\/$/, '')}/${e.name}` }, e.name))
+      } catch (error) {
+        if (this.session !== session) return
+        if (!isMissing(error)) throw error
+        // The sidebar can outlive its directory in a saved session or a desktop open request.
+        this.session = { kind: 'single' }
+        this.items = []
+      }
     } else this.items = []
     this.emit()
   }

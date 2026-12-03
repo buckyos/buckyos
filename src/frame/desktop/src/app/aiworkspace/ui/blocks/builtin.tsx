@@ -253,7 +253,7 @@ function AssetStatic(context: RenderContext) {
   return (
     <div className="aiws-block-static aiws-block-asset">
       <AssetCell entityId={context.source.entity_id} fit={fitOf(context)} readOnly={bare || context.readOnlyReason !== null || context.mode !== 'edit'} bare={bare}
-        media={{ cellId: context.cell.entity_id, onActivate: bare && context.mode === 'edit' ? context.activateEditor : undefined, print }} />
+        media={{ cellId: context.cell.entity_id, onActivate: bare && context.mode === 'edit' ? context.activateEditor : undefined, print, stage: context.mode === 'show' }} />
     </div>
   )
 }
@@ -263,7 +263,7 @@ function AssetView(context: RenderContext) {
   if (!context.source) return null
   return (
     <div className="aiws-block-static aiws-block-asset" data-testid="aiws-asset-view">
-      <AssetCell entityId={context.source.entity_id} fit={fitOf(context)} readOnly bare={bare} media={{ cellId: context.cell.entity_id }} />
+      <AssetCell entityId={context.source.entity_id} fit={fitOf(context)} readOnly bare={bare} media={{ cellId: context.cell.entity_id, stage: context.mode === 'show' }} />
     </div>
   )
 }
@@ -275,7 +275,7 @@ function AssetEditor(context: RenderContext) {
   return (
     <div className="aiws-block-static aiws-block-asset">
       <AssetCell entityId={context.source.entity_id} fit={fitOf(context)} readOnly={bare || context.readOnlyReason !== null} bare={bare}
-        media={{ cellId: context.cell.entity_id, activated: bare, onDone: bare ? context.deactivateEditor : undefined }} />
+        media={{ cellId: context.cell.entity_id, activated: bare, onDone: bare ? context.deactivateEditor : undefined, stage: context.mode === 'show' }} />
     </div>
   )
 }

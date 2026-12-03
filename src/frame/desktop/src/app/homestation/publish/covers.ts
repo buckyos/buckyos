@@ -4,6 +4,7 @@
 
 import { articleCoverFile } from '../covers/article'
 import { embeddedAudioCover, filesCoverFile } from '../covers/media'
+import { coverPictureKey, type CoverPicture } from '../covers/picture'
 import type { ArticleCoverData, FilesCoverKind } from '../covers/templates'
 import type { PublishInput } from '../datamodel/inputs'
 import type { DraftMode } from '../datamodel/types'
@@ -15,7 +16,7 @@ export interface CoverContext {
   mode: DraftMode
   input: PublishInput
   existing?: ComposerSeed['cover']
-  article: { choice: ArticleCoverChoice; data: Omit<ArticleCoverData, 'picture'>; pictureUrl?: string }
+  article: { choice: ArticleCoverChoice; data: Omit<ArticleCoverData, 'picture'>; picture?: CoverPicture }
   frame: FrameCapture | null
   localFile: (attachmentId: string) => File | undefined
   countLabel: (kind: FilesCoverKind, total: number) => string
@@ -34,11 +35,11 @@ async function attempt(make: () => Promise<File | null>, upload: (file: File) =>
 export async function makeCover(context: CoverContext): Promise<ObjId | undefined> {
   const { mode, input, existing } = context
   if (mode === 'article') {
-    const { choice, data, pictureUrl } = context.article
+    const { choice, data, picture } = context.article
     if (choice.kind === 'current') return existing?.object
     if (choice.kind === 'own') return choice.object
-    const key = `article:${choice.template}:${data.title}:${data.summary}:${pictureUrl ?? ''}`
-    return attempt(() => articleCoverFile(choice.template, data, pictureUrl), file => context.upload(file, key))
+    const key = `article:${choice.template}:${data.title}:${data.summary}:${picture ? coverPictureKey(picture) : ''}`
+    return attempt(() => articleCoverFile(choice.template, data, picture), file => context.upload(file, key))
   }
   if (input.link) return undefined
   const kept = existing && existing.key === coverKey(input, mode) ? existing.object : undefined

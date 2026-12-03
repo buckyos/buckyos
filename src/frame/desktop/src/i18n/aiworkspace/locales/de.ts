@@ -3594,6 +3594,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': 'Video oder Ton auswählen',
   'aiworkspace.broadcast.noSurface': 'Dieses Steuerelement befindet sich nicht auf einem Canvas',
   'aiworkspace.broadcast.tapToPlay': 'Zum Abspielen tippen',
+  'aiworkspace.broadcast.playOriginal': 'Originalvideo abspielen',
   'aiworkspace.todo.title': 'Aufgaben',
   'aiworkspace.todo.mode': 'Anzeigen als',
   'aiworkspace.todo.mode.list': 'Liste',

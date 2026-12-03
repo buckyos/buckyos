@@ -141,7 +141,7 @@ skill 包装到 owner 是 Zone 管理员的 Agent 上。谁能装：owner 自己
 buckyos skill install <x.pikg | https://…> --agent <agent_id>
 ```
 
-Agent 用的也是这条命令（它自己的身份，非交互要加 `--yes`）。被拒时 CLI 的错误码：风险等级高 → `PASSWORD_REQUIRED`，同时给出 owner 要执行的命令，Agent 把它交给 owner 确认；只读 Agent、owner 不是管理员 → `PERMISSION_DENIED`。Agent 卸包按安装时记下的风险等级判断，目录和草稿装的 skill 没有包的等级，算“高”。记录里 `approved_by` 是 owner，Agent 装的另记 `acting_agent`（Agent 的 DID）。
+Agent 用的也是这条命令（它自己的身份，非交互要加 `--yes`）。Agent 来装时，没人签名（或签名人不认识）的包不管说是从哪里来的，都按“从外面来”算，风险等级是高；Agent 先用自己的私钥签它写的包：`buckyos pikg sign <pikg> --as-agent`（Zone 用这个 Agent 的私钥签，本 Zone 的 Agent 签的包算自签，风险等级是低），再装签过的文件。被拒时 CLI 的错误码：风险等级高 → `PASSWORD_REQUIRED`，同时给出 owner 要执行的命令，Agent 把它交给 owner 确认；只读 Agent、owner 不是管理员 → `PERMISSION_DENIED`。Agent 卸包按安装时记下的风险等级判断，目录和草稿装的 skill 没有包的等级，算“高”。记录里 `approved_by` 是 owner，Agent 装的另记 `acting_agent`（Agent 的 DID）。
 
 网址来源由 CLI 下载后做离线校验，再走同一份安装计划与确认，来源记为 `link`（没签名的包从网址来，风险等级是高）。CLI 不再把包拆开发给 Agent：它先经 Control Panel 把包放进 Zone（`apps.staging.finalize`），Agent 自己从 named store 读包、用 PIKG reader 校验、算安全等级和风险等级（`skills.install_plan` / `skills.install` 的 `pikg: {content_obj_id, pikg_digest}`）。包最大 64 MiB。
 

@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Layers, LayoutDashboard, Loader2, Shapes } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { usePreviewThumbnail } from '../../../../components/preview/thumbnail'
 import type { WindowDialogControls } from '../../../../desktop/windows/dialogs'
 import { useI18n } from '../../../../i18n/provider'
 import { formatDateTime } from '../../datamodel/format'
@@ -28,26 +29,17 @@ function useWorkList(attempt: number): Listing {
   return loaded?.attempt === attempt ? loaded.listing : { state: 'loading' }
 }
 
+/** The box of `.hs-aiws-thumb`, in CSS px. */
+const THUMB_EDGE = 48
+
+/** A workspace's cover in its row: the Pipeline's still of the icon's size (320), not the whole picture. */
 function CoverThumb({ source, item }: { source: Connected; item: AiwsWorkItem }) {
-  const [url, setUrl] = useState<string | null>(null)
   const cover = item.cover
-  useEffect(() => {
-    if (!cover) return
-    let live = true
-    let made: string | null = null
-    source.aiws.coverPicture(source.client, item.workspaceId, cover).then((blob) => {
-      made = URL.createObjectURL(blob)
-      if (live) setUrl(made)
-      else URL.revokeObjectURL(made)
-    }, () => {})
-    return () => {
-      live = false
-      if (made) URL.revokeObjectURL(made)
-    }
-  }, [source, item.workspaceId, cover])
+  const ref = useMemo(() => (cover ? source.aiws.coverSource(source.client, item.workspaceId, cover) : null), [source, item.workspaceId, cover])
+  const thumb = usePreviewThumbnail(ref, { width: THUMB_EDGE, height: THUMB_EDGE })
   return (
     <span className="hs-aiws-thumb" aria-hidden="true">
-      {url ? <img src={url} alt="" draggable={false} /> : <LayoutDashboard size={20} />}
+      {thumb.status === 'ready' ? <img src={thumb.thumbnail.url} alt="" draggable={false} data-thumb={thumb.thumbnail.via} /> : <LayoutDashboard size={20} />}
     </span>
   )
 }

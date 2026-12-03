@@ -19,6 +19,13 @@
  *   v6 (核心 API 调整 R17): query(sql, params?) — one SQL SELECT over the Workspace's tables, run by the service
  *       (`doc.query { sql }`; a table is named by its path, `FROM "/data/销售"`); 5 and older have no query: their
  *       `aiws.query` rejects. Reading a binding (`input(name).rows/fields`) needs no SQL and works offline
+ *   v7 (Preview 用途档 TODO 第二期): renditions instead of originals — mediaUrl(binding, member?, { purpose: 'thumbnail',
+ *       width, height }) is a still for that box in CSS px (a picture, a video's or PDF's poster, else the Preview
+ *       Pipeline's frame or first page), mediaUrl(…, { purpose: 'inline' }) the inline rendition of a video or an
+ *       animated GIF (≤720p MP4), waited for up to 20 s; either answers null where there is none now (show your own
+ *       still; an inline rendition still being prepared may be ready when asked again). input(name).bytes({ purpose:
+ *       'thumbnail', width, height }) is that still's bytes (null without one). Without options both are the original,
+ *       as in 6; a definition declaring 6 or older ignores the options
  *   locale: the host's language when the iframe starts ('en', 'zh-CN', …; also the document's `lang`),
  *       so an extension can show its own text in it; a language the extension has no text for should
  *       read English, as the host does.
@@ -31,8 +38,8 @@ import type { Json, Operation } from '../../api/types'
 import { aiwsT, currentAiwsLocale } from '../../i18n'
 
 /** The host API versions this host runs (Q19: newer versions only add members); the newest is what it speaks. */
-export const HTML_API_VERSIONS = [2, 3, 4, 5, 6] as const
-export const HTML_API_VERSION = 6
+export const HTML_API_VERSIONS = [2, 3, 4, 5, 6, 7] as const
+export const HTML_API_VERSION = 7
 /** A definition that names no version was written for API 2. */
 export const HTML_API_DEFAULT = 2
 /** The version an HTML definition runs on, or null when this host is older than it (Q33: shown as its snapshot). */
@@ -66,8 +73,8 @@ export interface HostBridge {
   emit?: (name: string, params: Record<string, Json>) => Promise<{ handled: boolean; event_id: string | null }>
   /** v4: this person's own state of the Block (H4). */
   userState?: (action: 'get' | 'set', key: string, value: Json | null) => Promise<Json>
-  /** v4: a Range-playable address of a bound medium (H6). */
-  mediaUrl?: (binding: string, member: string | null) => Promise<Json>
+  /** v4: a Range-playable address of a bound medium (H6); v7: a rendition of it (`options.purpose`), or null. */
+  mediaUrl?: (binding: string, member: string | null, options?: Json) => Promise<Json>
 }
 
 export interface HtmlSource { html: string; css?: string; js?: string; api_version?: number }
@@ -108,7 +115,8 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       fields: function(){ return q('fields'); },
       markdown: function(){ return q('markdown'); },
       props: function(){ return q('props'); },
-      bytes: function(){ return q('bytes').then(function(a){ return new Uint8Array(a); }); },
+      ${version >= 7 ? `bytes: function(opts){ return q('bytes', opts || null).then(function(a){ return a == null ? null : new Uint8Array(a); }); },`
+        : `bytes: function(){ return q('bytes').then(function(a){ return new Uint8Array(a); }); },`}
       text: function(){ return q('bytes').then(function(a){ return new TextDecoder().decode(new Uint8Array(a)); }); }
     };
   }
@@ -164,7 +172,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       get: function(key){ return call('userState', { action: 'get', key: String(key), value: null }); },
       set: function(key, value){ return call('userState', { action: 'set', key: String(key), value: value === undefined ? null : value }); }
     },
-    mediaUrl: function(binding, member){ return call('mediaUrl', { binding: String(binding), member: member == null ? null : String(member) }); },` : ''}
+    mediaUrl: function(binding, member${version >= 7 ? ', options' : ''}){ return call('mediaUrl', { binding: String(binding), member: member == null ? null : String(member)${version >= 7 ? ', options: options == null ? null : options' : ''} }); },` : ''}
     batch: function(fn, label){
       return call('batch', { action: 'begin', id: null, label: label || '' }).then(function(id){
         var prev = currentBatch; currentBatch = id;
@@ -342,7 +350,8 @@ export class HtmlRuntime {
       case 'snapshot':
         await this.bridge.snapshot(String(p.data_url ?? ''))
         return null
-      case 'input': return need(this.bridge.input)(String(p.name ?? ''), String(p.what ?? ''), p.args ?? null)
+      // what `bytes` is asked with (a rendition) is host API 7
+      case 'input': return need(this.bridge.input)(String(p.name ?? ''), String(p.what ?? ''), p.what === 'bytes' && this.version < 7 ? null : p.args ?? null)
       case 'outline': return need(this.bridge.outline)(String(p.what ?? '') as 'resolve' | 'outline' | 'find', p.args ?? null)
       case 'write': return need(this.bridge.write)(String(p.kind ?? ''), String(p.name ?? ''), p.args ?? null, typeof p.batch === 'string' ? p.batch : null)
       case 'batch': return need(this.bridge.batch)(String(p.action ?? '') as 'begin' | 'end' | 'abort', typeof p.id === 'string' ? p.id : null, typeof p.label === 'string' ? p.label : undefined)
@@ -359,7 +368,7 @@ export class HtmlRuntime {
         return need(this.bridge.userState)(p.action === 'set' ? 'set' : 'get', String(p.key ?? ''), p.value ?? null)
       case 'mediaUrl':
         if (this.version < 4) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
-        return need(this.bridge.mediaUrl)(String(p.binding ?? ''), typeof p.member === 'string' ? p.member : null)
+        return need(this.bridge.mediaUrl)(String(p.binding ?? ''), typeof p.member === 'string' ? p.member : null, this.version >= 7 ? p.options ?? null : null)
       case 'asset': {
         const got = await need(this.bridge.asset)(String(p.name ?? ''))
         return { bytes: Array.from(got.bytes), media_type: got.media_type }

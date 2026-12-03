@@ -72,6 +72,8 @@ export class PrintSession implements WorkspaceSession {
   async whenApplied() { /* the head is fixed */ }
   async serverTime() { return null }
   async assetStreamUrl(objectId: string) { return printAssetUrl(objectId) }
+  /** A print package carries the originals. */
+  async grantPreview() { return [] }
 
   async outline(): Promise<EntityEnvelope[]> {
     return (JSON.parse(engine(() => this.replica.outline())) as { entities: EntityEnvelope[] }).entities

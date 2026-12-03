@@ -218,6 +218,45 @@ test('primary window restores a kept workspace; secondary window starts empty', 
   await page.screenshot({ path: '/tmp/text-editor-workspace.png', fullPage: true })
 })
 
+test('a new file opens after the previous session folder was deleted', async ({ page, request }) => {
+  await open(page)
+  await expect.poll(() => page.evaluate(async () => {
+    const saved = await (window as any).editorWorkspace?.local.get('workspace')
+    return saved?.session?.container?.path
+  })).toBe('cyfs:///home/test-user/notes')
+  await page.goto('about:blank')
+
+  const nfsp = 'http://127.0.0.1:3260/nfs/v1'
+  const { result: { session } } = await (await request.post(`${nfsp}/hello`, { data: { args: {} } })).json()
+  const deleted = await request.post(`${nfsp}/delete`, { data: {
+    session, seq: 1, at: { realm: 'dfs', path: '/home/test-user' }, args: { name: 'notes', recursive: true },
+  } })
+  expect((await deleted.json()).ok).toBe(true)
+  const fresh = '/home/test-user/fresh.txt'
+  await request.post('http://127.0.0.1:3260/test/modify', { data: { path: fresh, text: 'A different document' } })
+  await page.goto('/?src=' + encodeURIComponent('cyfs://' + fresh))
+  await expect(page.locator('.cm-content')).toHaveText('A different document')
+  await expect(page.getByRole('option', { name: 'fresh.txt', exact: true })).toBeVisible()
+  await expect(page.getByRole('status')).toHaveCount(0)
+})
+
+test('a desktop open request succeeds when its file exists and its session folder is gone', async ({ page }) => {
+  await page.goto('/tests/harness/shell.html')
+  const editor = page.frameLocator('#app')
+  await expect(editor.locator('.cm-content')).toContainText('Hello')
+  const reply = await page.evaluate(() => {
+    const source = { kind: 'cyfs-path', path: 'cyfs:///home/test-user/notes/other.txt' }
+    return (window as any).host.open({
+      requestId: crypto.randomUUID(), source, session: {
+        kind: 'container', current: source, container: { kind: 'cyfs-path', path: 'cyfs:///home/test-user/gone' },
+      },
+    })
+  })
+  expect(reply.accepted).toBe(true)
+  await expect(editor.locator('.cm-content')).toContainText('Other file')
+  await expect(editor.getByRole('status')).toHaveCount(0)
+})
+
 test('expired sign-in shows a banner that can be muted and clears when the session returns', async ({ page }) => {
   await open(page); await replace(page, '# Still editable while signed out')
   await page.evaluate(() => { const w = (window as any).editorWorkspace; w.sessionLost = true; w.emit() })

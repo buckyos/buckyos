@@ -42,7 +42,7 @@ rust = "config::applications"
 owner = "scheduler"
 areas = ["kv/system/app_registry", "kv/users/*/apps/*/install_record", "kv/users/*/agents/*/spec", "kv/users/*/agents/*/install_record"]
 schema = "registry 1, app 4, agent 1"
-audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs"]
+audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs"]
 depends = ["system-config"]
 
 [[reader]]

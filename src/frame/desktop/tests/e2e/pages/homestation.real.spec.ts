@@ -452,3 +452,76 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await expect(grid.locator('img')).toHaveCount(0)
   })
 })
+
+/** What the page asks the node's Preview Pipeline (`repr`): the purpose, a still's ladder step, the answer's state. */
+function reprAsks(page: Page) {
+  const asks: { purpose: string; edge?: number; state?: string }[] = []
+  page.on('requestfinished', async request => {
+    if (!new URL(request.url()).pathname.endsWith('/nfs/v1/repr')) return
+    const body = request.postDataJSON() as { args?: Record<string, unknown> }
+    const args = (body.args ?? body) as { purpose?: string; max_edge?: number }
+    const answer = await (await request.response())?.json().catch(() => null) as { result?: { state?: string } } | null
+    asks.push({ purpose: String(args.purpose), edge: args.max_edge, state: answer?.result?.state })
+  })
+  return asks
+}
+
+const fixture = (name: string) => join(import.meta.dirname, '../../../../nfs_server/tests/fixtures/preview', name)
+
+test.describe('HomeStation renditions on the homestation service (devnet), 1280 × 800 at 2×', () => {
+  test.skip(!process.env.HS_REAL_E2E, 'run through playwright.homestation.config.ts')
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
+
+  test('a long read’s picture is asked at the size the reader shows it, at 2048 in the editor', async ({ page }) => {
+    const nfs = await routeToNfsServer(page)
+    const hello = await (await page.request.post(`${nfs}/nfs/v1/hello`, { data: { args: {} } })).json()
+    test.skip(!hello.result.repr?.thumbnail_edges, 'the node has no thumbnail ladder')
+    const asks = reprAsks(page)
+    await page.goto(`/homestation?${DEV}&fbData=nfsp`)
+    await acceptTermsIfAsked(page)
+    await page.getByTestId('hs-publish-open').click()
+    await page.getByTestId('hs-publish-mode-article').click()
+    const title = `A grid study (${Date.now().toString(36)})`
+    await page.getByTestId('hs-article-title').fill(title)
+    await page.getByTestId('hs-article-editor').click()
+    await page.keyboard.type('A portrait grid, taken on a phone.')
+    await page.keyboard.press('Enter')
+    await page.getByTestId('hs-article-image-file').setInputFiles(fixture('portrait_grid.heic'))
+    await expect(page.getByTestId('hs-article-image')).toHaveAttribute('data-status', 'uploaded', { timeout: 30_000 })
+    await page.getByTestId('hs-publish-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
+
+    await openFromMore(page, 'hs-nav-published')
+    await card(page, title).first().getByText(title).first().click()
+    const picture = page.getByTestId('hs-article-body').getByTestId('hs-article-picture').locator('img')
+    await expect(picture).toHaveAttribute('data-thumb', 'pipeline', { timeout: 30_000 })
+    // the step for the measured box at 2×: the smallest of the node's ladder at least 80 % of it
+    const shown = Number(await picture.getAttribute('data-edge'))
+    const step = (hello.result.repr.thumbnail_edges as number[]).find(edge => edge >= shown * 2 * 0.8) ?? 2048
+    expect(step).toBeGreaterThan(640)
+    expect(asks).toContainEqual(expect.objectContaining({ purpose: 'thumbnail', edge: step }))
+
+    await page.getByTestId('hs-detail').getByTestId('hs-card-more').click()
+    await page.getByRole('menuitem', { name: /Edit/ }).click()
+    await expect(page.getByTestId('hs-article-editor').getByTestId('hs-article-image').locator('img')).toHaveAttribute('data-thumb', 'pipeline', { timeout: 30_000 })
+    expect(asks).toContainEqual(expect.objectContaining({ purpose: 'thumbnail', edge: 2048 }))
+    // the cover templates around it: the 1280 step
+    await expect(page.getByTestId('hs-article-cover-image')).toBeEnabled()
+    await expect.poll(() => asks.filter(ask => ask.edge === 1280).length, { timeout: 30_000 }).toBeGreaterThan(0)
+  })
+
+  test('a video’s inline clip is asked for as soon as its upload finishes', async ({ page }) => {
+    const nfs = await routeToNfsServer(page)
+    const hello = await (await page.request.post(`${nfs}/nfs/v1/hello`, { data: { args: {} } })).json()
+    test.skip(!hello.result.repr?.profiles?.includes('inline-video'), 'the node makes no inline clips')
+    const asks = reprAsks(page)
+    await page.goto(`/homestation?${DEV}&fbData=nfsp`)
+    await acceptTermsIfAsked(page)
+    await page.getByTestId('hs-publish-open').click()
+    await page.getByTestId('hs-publish-file').setInputFiles(fixture('h264_aac.mov'))
+    await expect(page.getByTestId('hs-publish-attachment').filter({ hasText: 'h264_aac.mov' })).toHaveAttribute('data-status', 'uploaded', { timeout: 30_000 })
+    await expect.poll(() => asks.filter(ask => ask.purpose === 'inline'), { timeout: 15_000 }).toEqual([
+      expect.objectContaining({ purpose: 'inline', state: expect.stringMatching(/^(processing|completed)$/) }),
+    ])
+  })
+})

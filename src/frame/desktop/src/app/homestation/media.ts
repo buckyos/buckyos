@@ -1,5 +1,8 @@
 import { bucketObjectRef, resolveBucketSource } from '../../components/preview/bucketSource'
 import { registerPreviewSourceResolver } from '../../components/preview/hostSources'
+import { ensureRuntimeProfile } from '../../components/preview/mediaTypes'
+import { ensurePreviewProvider } from '../../components/preview/provider'
+import { pipelineSourceOf } from '../../components/preview/thumbnail'
 import { PreviewError, type ContentRef, type ResolvedPreviewSource } from '../../components/preview/types'
 import { homeStationTransport, personalContentHome } from './api/transport'
 import { mockAttachmentFile } from './mock/attachments'
@@ -30,6 +33,31 @@ export function fileSourceRef(objId: ObjId, file: ndn.FileObjectJson | undefined
     ? { objId, name: file?.name ?? alt ?? objId, reference: objId, alt, file, url: transport.contentUrl(objId), personalHome: personalContentHome }
     : { objId, name: mockAttachmentFile(objId)?.name ?? `${alt ?? file?.name ?? 'image'}.svg`, reference: objId, alt, file }
   return { kind: HOMESTATION_FILE_SOURCE, value }
+}
+
+/** A box (CSS px) for which the Pipeline gives the ladder step `edge` (320 / 640 / 1280 / 2048) on this screen. */
+export function stepBox(edge: number): { width: number; height: number } {
+  const side = edge / (window.devicePixelRatio || 1)
+  return { width: side, height: side }
+}
+
+/**
+ * Starts the inline rendition (≤720p MP4) of a video just uploaded for a post, so the first reader of the feed does not
+ * wait for its transcode: one `repr`, not followed — the node finishes the work by itself and keeps it for every App
+ * (the result is keyed by the content, whichever binding the post reads it from). Never in the way: failures are dropped.
+ */
+export function prepareInlineClip(objId: ObjId, name: string) {
+  void (async () => {
+    const provider = await ensurePreviewProvider()
+    const { known } = await pipelineSourceOf(provider, fileSourceRef(objId, undefined, name), new AbortController().signal)
+    const runtime = await ensureRuntimeProfile()
+    await provider.ensurePreviewWork({
+      source: known,
+      mediaType: known.mediaTypeHints[0],
+      runtimeProfile: { ...runtime, acceptTypes: ['video'] },
+      targetProfile: { purpose: 'inline', viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 }, quality: 'balanced' },
+    })
+  })().catch(() => {})
 }
 
 function cancelled(error: unknown, signal?: AbortSignal): boolean {

@@ -5,8 +5,8 @@ import clsx from 'clsx'
 import { ImagePlus, Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { loadPicture } from '../covers/draw'
 import { captureFrame, firstLitFrame, seekTo } from '../covers/media'
+import { previewCoverPicture, type CoverPicture } from '../covers/picture'
 import { ARTICLE_TEMPLATES, PICTURE_TEMPLATES, drawArticleCover, type ArticleCoverData, type ArticleCoverTemplate } from '../covers/templates'
 import type { ndn } from 'buckyos'
 import { MediaThumb } from '../MediaThumb'
@@ -22,13 +22,13 @@ const PREVIEW_HEIGHT = 450
 const THUMB_WIDTH = 120
 const THUMB_HEIGHT = 90
 
-function TemplateCanvas({ template, data, pictureUrl, width, height, className }: { template: ArticleCoverTemplate; data: Omit<ArticleCoverData, 'picture'>; pictureUrl?: string; width: number; height: number; className?: string }) {
+function TemplateCanvas({ template, data, picture: source, width, height, className }: { template: ArticleCoverTemplate; data: Omit<ArticleCoverData, 'picture'>; picture?: CoverPicture; width: number; height: number; className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const { title, summary, author, hue } = data
   useEffect(() => {
     let cancelled = false
     const timer = window.setTimeout(async () => {
-      const picture = pictureUrl && PICTURE_TEMPLATES.includes(template) ? await loadPicture(pictureUrl) : null
+      const picture = source && PICTURE_TEMPLATES.includes(template) ? await previewCoverPicture(source) : null
       const context = canvas.current?.getContext('2d')
       if (cancelled || !context) return
       context.clearRect(0, 0, width, height)
@@ -38,15 +38,15 @@ function TemplateCanvas({ template, data, pictureUrl, width, height, className }
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [template, title, summary, author, hue, pictureUrl, width, height])
+  }, [template, title, summary, author, hue, source, width, height])
   return <canvas ref={canvas} width={width} height={height} className={className} />
 }
 
-export function ArticleCoverPicker({ choice, onChoice, data, pictureUrl, current, onOwnFile }: {
+export function ArticleCoverPicker({ choice, onChoice, data, picture, current, onOwnFile }: {
   choice: ArticleCoverChoice
   onChoice: (choice: ArticleCoverChoice) => void
   data: Omit<ArticleCoverData, 'picture'>
-  pictureUrl?: string
+  picture?: CoverPicture
   current?: { object: ObjId; file?: ndn.FileObjectJson }
   onOwnFile: (file: File) => void
 }) {
@@ -62,7 +62,7 @@ export function ArticleCoverPicker({ choice, onChoice, data, pictureUrl, current
     <section className="mt-5" aria-label={t('homestation.compose.cover.label', 'Cover')} data-testid="hs-article-cover">
       <p className="hs-compose-label">{t('homestation.compose.cover.label', 'Cover')}</p>
       <div className="hs-compose-cover-preview" data-choice={choice.kind === 'template' ? choice.template : choice.kind}>
-        {choice.kind === 'template' ? <TemplateCanvas template={choice.template} data={data} pictureUrl={pictureUrl} width={PREVIEW_WIDTH} height={PREVIEW_HEIGHT} className="h-full w-full" /> : null}
+        {choice.kind === 'template' ? <TemplateCanvas template={choice.template} data={data} picture={picture} width={PREVIEW_WIDTH} height={PREVIEW_HEIGHT} className="h-full w-full" /> : null}
         {choice.kind === 'own' ? <img src={choice.url} alt="" className="h-full w-full object-cover" /> : null}
         {choice.kind === 'current' && current ? <MediaThumb objId={current.object} file={current.file} className="h-full w-full object-cover" /> : null}
         {choice.kind === 'own' && choice.status === 'uploading' ? <span className="hs-compose-cover-busy"><Loader2 size={18} className="animate-spin" /></span> : null}
@@ -75,10 +75,10 @@ export function ArticleCoverPicker({ choice, onChoice, data, pictureUrl, current
           </button>
         ) : null}
         {ARTICLE_TEMPLATES.map(template => {
-          const needsPicture = PICTURE_TEMPLATES.includes(template) && !pictureUrl
+          const needsPicture = PICTURE_TEMPLATES.includes(template) && !picture
           return (
             <button key={template} type="button" role="radio" aria-checked={choice.kind === 'template' && choice.template === template} disabled={needsPicture} title={needsPicture ? t('homestation.compose.cover.needsPicture', 'Add a picture to the article first') : undefined} className="hs-compose-cover-option" onClick={() => onChoice({ kind: 'template', template })} data-testid={`hs-article-cover-${template}`}>
-              <TemplateCanvas template={template} data={data} pictureUrl={pictureUrl} width={THUMB_WIDTH * 2} height={THUMB_HEIGHT * 2} className="hs-compose-cover-thumb" />
+              <TemplateCanvas template={template} data={data} picture={picture} width={THUMB_WIDTH * 2} height={THUMB_HEIGHT * 2} className="hs-compose-cover-thumb" />
               <span>{names[template]}</span>
             </button>
           )

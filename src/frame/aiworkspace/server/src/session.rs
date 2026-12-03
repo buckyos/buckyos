@@ -270,6 +270,7 @@ pub async fn handle(state: &Arc<AppState>, method: &str, p: &Value, caller: Call
             return blocking(move || st.with_ws(&w, |ws| aiworkspace_store::session::feed_sample(ws, &c, &f, public))).await;
         }
         "asset.stream_url" => return crate::stream::stream_url(state, &caller, p).await,
+        "asset.grant_preview" => return crate::stream::grant_preview(state, &caller, p).await,
         _ => {}
     }
     let sid = s(p, "session_id")?.to_string();

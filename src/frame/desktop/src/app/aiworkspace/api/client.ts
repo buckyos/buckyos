@@ -160,6 +160,10 @@ export class AiwsClient {
   }
   /** A Range-playable address of an asset (控件机制 TODO G17, H6): media play while they load. */
   assetStreamUrl(ws: Ws, object_id: string) { return this.call<Result<{ url: string }>>('asset.stream_url', { ...ws, object_id }) }
+  /** Assets handed to the caller's App session for their renditions (Preview 用途档 TODO 第二期): `repr` by `obj_id`. */
+  assetGrantPreview(ws: Ws, object_ids: string[]) {
+    return this.call<Result<{ granted: string[]; refused: string[]; holder: boolean }>>('asset.grant_preview', { ...ws, object_ids })
+  }
   /** The service's clock (控件机制 TODO G16): unix ms when it answered. */
   wsTime() { return this.call<Result<{ server_ms: number }>>('ws.time', {}) }
   /** `after_acl_rev`: wake also once the permissions moved past it (权限需求 R4); the answer carries `acl_rev`. */

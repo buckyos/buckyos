@@ -3613,6 +3613,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': 'Выберите видео или аудио',
   'aiworkspace.broadcast.noSurface': 'Этого элемента управления нет на холсте',
   'aiworkspace.broadcast.tapToPlay': 'Нажмите, чтобы воспроизвести',
+  'aiworkspace.broadcast.playOriginal': 'Воспроизвести исходное видео',
   'aiworkspace.todo.title': 'Задачи',
   'aiworkspace.todo.mode': 'Показывать как',
   'aiworkspace.todo.mode.list': 'Список',

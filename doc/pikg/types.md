@@ -39,7 +39,7 @@
 **谁能改装了什么（规则 A，owner 12-01 定只有管理员能装，12-02 补上“用户的 Agent 替用户做事”）。** 装、升级、回退、重新配置、卸载、上架和下架、扩展工具的导入和启用、Agent 模板的登记、删除和更新、aiws 包文件和 skill 包的安装与删除，都按同一条规则：
 
 - Zone 管理员在 Control Panel 会话里做，改动要 sudo（Desktop 的密码框，后端在提交时校验）；或者管理员自己的命令行（算 sudo）。
-- 管理员的**读写** Agent 替主人做，不要密码，前提是包的风险等级（§7，落地方用 `pikg_trust` 算）不是 `high`。`high` 的被拒（`[install:password_required] … ask <owner> to confirm …`），主人在安装对话框或命令行用密码装。手里没有包的动作（卸载、回退、重新配置、下架、删模板、停用扩展工具）按安装时记录的风险等级（`PikgInstallRecord.risk_level`）算，没有记录按 `high`；卸载时删除数据（`data_disposition: delete`）总要密码。Agent 的主人必须是管理员。
+- 管理员的**读写** Agent 替主人做，不要密码，前提是包的风险等级（§7，落地方用 `pikg_trust` 按 Agent 算：没人签或签名人不认识的包按“从外面来”算）不是 `high`。`high` 的被拒（`[install:password_required] … ask <owner> to confirm …`），主人在安装对话框或命令行用密码装。手里没有包的动作（卸载、回退、重新配置、下架、删模板、停用扩展工具）按安装时记录的风险等级（`PikgInstallRecord.risk_level`）算，没有记录按 `high`；卸载时删除数据（`data_disposition: delete`）总要密码。Agent 的主人必须是管理员。
 - 只读 Agent 不能装（`[install:session_not_allowed]`），由主人或主人的另一个 Agent 替它装。
 - 其余一律拒绝：`[install:admin_required]`（不是管理员，或者是非管理员的 Agent）、`[install:session_not_allowed]`（App 会话、设备身份、受限会话、只读 Agent）。
 
@@ -147,7 +147,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 | --- | --- | --- |
 | 系统 | `system` | 随系统带来的包、预装的包。不走这张表 |
 | 可信签名 | `trusted` | `APPDOC.jwt` 验签通过，并且：签名人的 DID 在本 Zone 的发布者信任表里、签名用的公钥是这一条的公钥之一、`pikg` 领域的信用大于 0；或者签名人是 AppDoc 的 `controller`，这个 DID 有权威的解析证据，解析出的公钥就是签名用的公钥 |
-| 自签 | `self_signed` | 验签通过，签名人是本 Zone 的用户，DID 和公钥都对得上 |
+| 自签 | `self_signed` | 验签通过，签名人是本 Zone 的用户或用户的 Agent（AgentSpec 里 AgentDocument 的公钥），DID 和公钥都对得上 |
 | 朋友的签名 | `friend` | 验签通过，签名人在安装者的联系人里；联系人记了公钥时公钥也要相同 |
 | 不认识的签名 | `stranger` | 验签通过，以上都不是 |
 | 无签名（开发） | `unsigned` | 包里没有 `APPDOC.jwt` |
@@ -187,6 +187,10 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 | 不含代码 | 低 | 低 | 低 | 低 | 低 | 低 |
 
 来源（`PikgSourceKind`）：`zone_file`（安装者在 Zone 里选的文件）、`upload`（从设备上传）、`message`（消息附件）、`link`（`/sysdlg/app_installer?identifier=…` 链接、jump 动作）、`cli`、`shelf`（自己上架的货架）、`system`。包是从消息附件或者链接来的，并且无签名或签名人不认识，风险等级提一档；不含代码的仍然是低（`risk_level_of`）。
+
+**Agent 来装时，没人担保的包按“从外面来”算**（owner 12-02 定）。来源是调用者自己说的，Agent 可以把来源说低。所以 Agent 来装（规则 A 的第 3 种人）时，无签名或签名人不认识（`unsigned`、`stranger`）的包，不管说的来源是什么，都按消息附件或链接来算：带代码的提一档（`web`、带 `html` 控件的 `aiws`、`agent_skills` 从中变高，要主人的密码；在节点上执行代码的本来就是高），不含代码的仍然是低（`risk_level_for(class, level, source, actor)`；`PikgTrust.for_actor`，这时 `counted_as_outside: true`，记录里的来源仍是声明的那个）。记录的风险等级是按实际来装的那个人算的；管理员自己装、命令行装不变。
+
+Agent 做出来的包由 Agent 自己签：`buckyos pikg sign <pikg> --as-agent` 调 control_panel 的 `agent.sign_app_doc { app_doc }`，Control Panel 用调用的这个 Agent 自己的私钥（`users/<owner>/agents/<agent>/key`，Agent 的运行时读不到）签出 `APPDOC.jwt`（`kid` 是 Agent 的 DID，`jwk` 是它的公钥），从不用别的 Agent 的私钥；只读 Agent 和不是 Agent 的会话被拒。本 Zone 的 Agent 签的包算自签（`SignerDirectory.agents`），所以 Agent 签过的花园、App、skill 包它自己能装（自签的 `web`、`agent_skills` 是低，自签的节点代码是中）。签名就是担保：Agent 只签自己做的包，收到的包不签；每次签名记日志。
 
 **两个等级用来做的事：**
 

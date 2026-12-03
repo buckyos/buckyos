@@ -30,7 +30,7 @@ function ImageValue({ entity }: { entity: EntityEnvelope }) {
   if (read.error) return <span>{t('aiworkspace.table.ref.unavailable')}</span>
   const payload = read.data?.content.payload
   if (!payload) return null
-  return <span className="aiws-cell-image"><AssetBlobImage key={payload.object_id} objectId={payload.object_id} mediaType={entity.media_type!} alt={payload.file_name ?? entity.title ?? ''} /></span>
+  return <span className="aiws-cell-image"><AssetBlobImage key={payload.object_id} objectId={payload.object_id} mediaType={entity.media_type!} alt={payload.file_name ?? entity.title ?? ''} name={payload.file_name} size={payload.size} /></span>
 }
 
 export function ReferenceDisplay({ field, value, print }: { field: ValueDef; value: Json | undefined; print?: boolean }) {

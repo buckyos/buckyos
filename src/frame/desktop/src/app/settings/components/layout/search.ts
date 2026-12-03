@@ -144,6 +144,8 @@ export const settingsSearchTerms: Record<SettingsPage, ReadonlyArray<readonly [s
     ["settings.configFeed.sources", "Subscription addresses"],
     ["settings.configFeed.trust", "Trust"],
     ["settings.configFeed.keys", "Signing keys"],
+    ["settings.configFeed.packagePublishers", "Trusted package publishers (pikg)"],
+    ["settings.configFeed.packagesTrusted", "Trusted package signer"],
   ],
   'developer': [
     ["settings.developer.diagnostics", "System Diagnostics"],

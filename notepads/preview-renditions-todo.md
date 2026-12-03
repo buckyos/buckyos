@@ -38,11 +38,11 @@ nfs_server 的 `repr` / `get_repr`（`src/frame/nfs_server/src/preview/`）已�
 | 9 | HomeStation 长文编辑器 `article/images.ts`、`ArticleEditor.tsx`；封面模板 `publish/CoverPicker.tsx`、`covers/draw.ts` | 正文图片用原图；同一张原图要为 5 个画布各解码一次 | 1280 档（编辑器正文可用 2048） |
 | 10 | HomeStation `MediaThumb` 的失败回退 | 管线失败时退回原图 | 只有节点没有管线（`no-pipeline`）时才退回原图；转换失败时显示图标 |
 | 11 | AI Workspace 扩展接口 `ui/extensions/bridge.ts` 的 `mediaUrl` / `bytes` | 扩展只能拿到原文件 | 接口增加用途档参数 |
-| — | 长文阅读器 `article/ArticleReader.tsx` | 正文通栏显示 640 档，宽屏和高 DPI 屏上偏软 | 1280 或 2048 档 |
+| — | 长文阅读器 `article/ArticleReader.tsx` | 第一期之后 `MediaThumb` 已按实测框取档，正文通栏在手机和高 DPI 屏上取 1280 或 2048 档；这一行无需再改（第二期复核） | — |
 
 不改的：查看器（Preview、HomeStation 详情页、沉浸模式、点开后的播放）属于 A；本地还没上传的文件（输入框、发布器里的预览）管线够不着；直播舞台的视频（`session/media.tsx`）是所有人同看一路的实时内容，暂按 A 处理，以后可以考虑自适应码率。
 
-AI Workspace 的图片全部经 `session.fetchAsset`（`asset/<ws>/<obj>`）整个下载，从不经过 Preview 管线。要按原则修改，先得让 AI Workspace 的资产能作为 `repr` 的来源：`args.source.obj_id`，或者给资产绑定桶并签发令牌。这一步属于第二期。
+AI Workspace 的图片全部经 `session.fetchAsset`（`asset/<ws>/<obj>`）整个下载，从不经过 Preview 管线。要按原则修改，先得让 AI Workspace 的资产能作为 `repr` 的来源：`args.source.obj_id`，或者给资产绑定桶并签发令牌。这一步属于第二期，第二期选了 `obj_id`（见 §6）。
 
 ## 2. 用途档设计
 
@@ -79,12 +79,12 @@ AI Workspace 的图片全部经 `session.fetchAsset`（`asset/<ws>/<obj>`）整�
 - [x] P4 HomeStation：视频卡和 MediaStrip 改用内嵌视频档，没有时不自动播放；`MediaThumb` 按实际尺寸选档，回退规则按 §1.2 第 10 项。
 - [x] P5 聊天：`InlineImage` 改用 1280 档的显示图，动图改用内嵌视频档；原图只在点开时加载。
 
-**第二期：AI Workspace 与其他（待排期）**
+**第二期：AI Workspace 与其他（12-02 已实施，未提交，见 §6）**
 
-- [ ] AI Workspace 资产接入 `repr` 来源（先确认是用 `obj_id` 还是桶绑定），然后处理 §1.2 的 2、3、5、6、8 项以及扩展接口。
-- [ ] 壁纸按屏幕选档（第 7 项）。
-- [ ] 长文编辑器、封面模板和阅读器（第 9 项和最后一行）。
-- [ ] 视频发布时预先生成内嵌档，第一个看的人不用等转换（可选）。
+- [x] AI Workspace 资产接入 `repr` 来源（用 `obj_id`，由 AI Workspace 把资产授权给调用者的 App 会话），然后处理 §1.2 的 2、3、5、6、8 项以及扩展接口。
+- [x] 壁纸按屏幕选档（第 7 项）。
+- [x] 长文编辑器、封面模板和阅读器（第 9 项和最后一行）。
+- [x] 视频发布时预先生成内嵌档，第一个看的人不用等转换（可选；只做了本机上传的视频）。
 
 ## 4. 我替 owner 做的取舍
 
@@ -93,7 +93,7 @@ AI Workspace 的图片全部经 `session.fetchAsset`（`asset/<ws>/<obj>`）整�
 3. 静图的档位是 320、640、1280、2048 四档，客户端允许最多 1.25 倍的放大，以免为了小差距跳到大一档。
 4. 很小的原图（≤256 KiB）和 SVG 直接用原图。
 
-## 5. 第一期实施记录（12-02，未提交）
+## 5. 第一期实施记录（12-02，已提交 `fe7a75898`）
 
 涉及三个仓库：buckyos（`src/frame/nfs_server`、`src/frame/desktop`）和 buckyos-websdk（`src/nfsp.ts`，已重建 `dist`）。发布顺序与以往相同：websdk 先发版，再合入 buckyos。websdk 只新增了可选字段；旧客户端不发 `max_edge`，也不请求 `inline`，所以不受影响。
 
@@ -127,3 +127,50 @@ AI Workspace 的图片全部经 `session.fetchAsset`（`asset/<ws>/<obj>`）整�
 
 **联调**：用 12-02 重新构建的 devnet（进程内运行新的 nfs_server，会声明 `thumbnail_edges` 和 `inline-video`）跑真实后端的 HomeStation 测试，16 项通过 15 项，HEIC 照片一项走的是新管线；失败的“mute choices”换新二进制后照样失败，是原有问题。devnet 的种子数据里没有视频，所以内嵌视频还没有与真实节点联调过。真实 Zone 和手机真机都还没测。
 
+## 6. 第二期实施记录（12-02，未提交）
+
+涉及两个仓库：buckyos（`src/frame/aiworkspace`、`src/frame/desktop`、文档与手册）和 buckyos-websdk（`src/aiws_ext.ts`）。发布顺序同前：websdk 先发版，再合入 buckyos。
+
+**来源：`obj_id` 加授权**（没有用桶绑定）
+
+- AI Workspace 的资产本来就是 NDM 里的 FileObject，nfs_server 的 `repr { source: { obj_id } }` 按 `holds()` 或 RBAC 授权。打印包和 MessageHub 用的也是这条路，所以不再给资产建桶。
+- 新方法 `asset.grant_preview { workspace_id, object_ids }`（`server/src/stream.rs`，实验级）：一次最多 64 个；每个 id 都按资产路由的规则（`can_read_asset`）判断能否读，能读的经 `grant_holdings` 交给调用者自己的 App 会话（与打印包相同，永久有效），答复 `{ granted, refused, holder }`。会话没有 App（只有用户令牌）时 `holder: false`，什么也不交。README 的方法表和授权表已更新。
+- 客户端：`WorkspaceSession.grantPreview`（离线副本只在在线时转发，打印页面回答空）。`ui/media/previewGrant.ts` 把 16 ms 内的请求合成一批（每批 ≤64），已交出的在页面内记住，被拒的下次再问。`sessionAssetReader` 和 `transportAssetReader` 分别对应已打开的 Workspace 和没打开的（首页封面、HomeStation 选作品）。
+- `ui/media/source.ts`：`describePreviewSource` 先授权，不读原文件；没授权成功（访客、离线、开发后端、调用失败）就不给 `pipelineObjectId`，按第一期的规则由原图代替。`ui/media/rendition.ts`：`useAssetStill`（打印包优先，框为 null 时不请求）、`useAssetInline`、`useShownBox`、`STAGE_BOX`。`renditionUrl.ts` 是给扩展接口用的 Promise 形式。
+
+**各处现在在手机上下载什么**
+
+- 第 2 项 广播视频 `BroadcastMedia.tsx`：跟随广播播放的是 ≤720p 内嵌档，加一张海报静图；没有内嵌档时显示海报和“播放原视频”，点了才拉原片的流。时长相同，所以锚点不用换算。音频不变。
+- 第 3 项 图片块 `AssetMedia.tsx`：按块的实测尺寸取 640 或 1280 档，舞台（`show` 模式）取 2048；视频和 PDF 的海报也按块取档。GIF 显示首帧，在屏幕上时把内嵌片段叠在上面播放，系统要求减少动态效果时只显示首帧。原图只在“播放”和“预览”时读，或者原图能代替时（≤256 KiB、SVG、没有管线）。
+- 第 5 项 `AssetBlobImage.tsx`（表格单元格、投影视图）：按格子尺寸取档，一般是 320；视频显示静图加播放标记，不再整个下载。
+- 第 6 项 目录 `directory/parts.tsx`：行进入屏幕后取 320 档；图片、视频、PDF 都有静图，取不到就显示类型图标。去掉了 8 MiB 上限和自己的缓存。
+- 第 8 项 封面：Workspace 首页卡片和封面对话框（`home/CoverPicture.tsx`）、HomeStation 作品选择（`publish/aiws/WorkDialogs.tsx`，48 px）都取 320 档。
+- 第 11 项 扩展接口（HTML 宿主 API 7）：`aiws.mediaUrl(binding, member?, { purpose: 'thumbnail', width, height })` 给出这个框的静图，`{ purpose: 'inline' }` 给出内嵌档，最多等 20 秒；`aiws.input(name).bytes({ purpose: 'thumbnail', … })` 给出静图的字节。暂时没有时都答 `null`。不带参数时仍是原文件；声明 6 及以下的定义会忽略参数。服务端 `HTML_API_LATEST` 和 websdk 的 `AIWS_HTML_API_VERSION` 都升到 7，websdk 的校验接受 `host_api` 7，脚手架默认写 7。README、`doc/workspace/kernel/05`、`12` 和手册 `aiworkspace_template_dev/references/controls.md` 已同步。
+- 第 7 项 壁纸 `desktop/wallpaper/store.ts`：`fill`、`fit`、`stretch` 按屏幕尺寸取档（最大 2048），`fit` 的模糊底图用同一张；`center`、`tile`、`panorama` 仍用原图；GIF 一律用静帧，`center` 时按图片自身的尺寸取档。屏幕尺寸跨档时重新取（防抖 400 ms）。取到的静图地址在 localStorage 里保留 2 小时，下次启动直接用；它加载失败时重新取一次，再失败才退回原图。
+- 第 9 项 长文编辑器和封面模板（HomeStation）：编辑器里已有的图片（编辑旧文章、草稿、Zone 文件）取 2048 档，本机插入的图片继续用本机副本；模板预览取 1280 档，每张图只解码一次，5 个画布共用；上传的封面（1200×900）从 2048 档画。阅读器不用改，理由见 §1.2 最后一行。
+- 预先生成内嵌档：本机上传视频成功后发一次 `repr inline`，不轮询，由节点自己做完。
+
+**实施中替 owner 做的取舍（补充 §4）**
+
+9. 来源用 `obj_id` 加授权，授权和打印包一样永久有效。授权放在描述阶段：授权不成时由原图代替，而不是报错。代价是小原图也要先走一次（批量的）授权调用。
+10. 壁纸的 `center`、`tile`、`panorama` 保留原图，因为前两种按像素显示，全景要跨多页。壁纸转换失败时退回原图，而不是像别处那样显示错误，因为桌面没有壁纸比显示一个图标更糟。4K 桌面也只取到 2048（目标用户用手机）。
+11. 广播视频没有内嵌档时不自动拉原片，要观众点“播放原视频”。访客（链接进入的公开课观众）拿不到授权，所以要多点一次。
+12. 流式页和数据源视图里图片按自身尺寸显示，不放大，所以取档时去掉 1.25 倍的放大余量（框乘以 max(1, 1.25/DPR)），以免图片比栏窄。
+13. 目录、表格单元格和投影视图里的视频，不在浏览器里从原片截帧（`allowOriginal: false`）；没有管线给的帧就显示图标。
+14. 扩展 API 7 的内嵌档最多等 20 秒；交给扩展的静图地址复制成单独的 blob URL，在页面存续期间有效，以免 Preview 缓存淘汰后失效。
+15. 预先生成只对本机上传的视频做。从 Zone 文件选的视频，发布前 `/ref`、`/save` 答 404，拿不到；GIF 附件也不预先生成。mock 模式下同样会发这个请求。
+
+**测试**
+
+- Rust：`cargo test -p aiworkspace --test print --test contract --test ext` 全部通过，其中 `print.rs` 新增 `assets_are_handed_to_the_caller_for_their_renditions`，覆盖授权和拒绝、只交给调用者、无 App 的令牌、超过 64 个、参数不是数组。`cargo test -p aiworkspace-store` 只有 `session.rs` 的 `a_registry_from_before_gets_the_speaking_columns` 失败；这是公开课发言表的升级用例，store 本次没有改动。
+- websdk：`tests/aiws_ext.test.ts` 16 项通过，1 项失败。失败的 `pre-checks component.json against its folder` 在 HEAD 上同样失败：它仍把 `manifest_version` 6 当作“比客户端新”。脚手架那一行的同类过期期望顺手改了。
+- Desktop：`tsc`（app 和 node 两份配置）和 eslint（41 个改动文件）通过。Deno 壁纸测试 14 项全部通过，新增 3 项。AI Workspace i18n 检查有 3 项失败，都不涉及本次改动的区域，属于原有问题。
+- AI Workspace e2e（真实后端、独立 nfs_server、mock Preview）：新增 `renditions.spec.ts` 6 项全部通过（RD-01…06：画布静图和小图原图、GIF 片段与减少动态效果、广播内嵌档与“播放原视频”、目录、首页封面、扩展 API 7 与 6 的对照）。相关的 19 个 spec 共 153 项：142 项通过，6 项跳过，5 项失败。其中 `basics:60`、`home:376`（手机首页）、`offline:218` 在 HEAD 上同样失败；`offline:274`、`offline:307` 单独重跑时通过。把 `HTML_API_LATEST` 升到 7 后，用重新构建的后端跑 `renditions`、`extensions`、`media` 三个 spec，24 项全部通过。
+- HomeStation（mock）：93 项通过 92 项，失败的 `compose:389` 是已知问题，`compose:206` 在 HEAD 上同样不稳定。真实 devnet：18 项通过 16 项，一项是已知的“mute choices”，另一项是冷启动超时，重跑通过。新增的用例在 `homestation.compose`、`homestation.aiws`、`homestation.real` 三个文件里。
+
+**没做或没验证的**
+
+- 真实 Zone 和手机真机都没测。“授权 → 按 `obj_id` 请求 `repr`”这条链由两段测试分别证明：nfs_server 已有的 holdings → `repr` 用例，以及本次 AI Workspace 的授权用例。两段没有连起来跑过。
+- 从 Zone 选的视频不预先生成内嵌档，GIF 附件也不。
+- websdk 的改动没有提交，也没有发版。
+- 可改进：`components/preview/inlineVideo.ts` 可以导出一个 Promise 形式的 `ensurePreviewInlineVideo`，共享缓存，这样 `renditionUrl.ts` 不必再写一遍轮询。

@@ -11,6 +11,7 @@ import { WorkflowRunStatus, type WorkflowRunOutput } from 'buckyos'
 import { READY_EXPRESSION } from '@print/package'
 import { defaultPaper, paperOf, type Paper } from '@print/page'
 import { resolveNdmSource } from '../../../../components/preview/ndmSource'
+import type { ContentRef } from '../../../../components/preview/types'
 import { AiwsClient, unwrap } from '../../api/client'
 import { resolveTransport } from '../../api/transport'
 import type { AstNode, EntityEnvelope, KeyedContent, RichTextContent, ShowPathPayload, WorkspaceInfo } from '../../api/types'
@@ -19,6 +20,8 @@ import { workspacePageUrl } from '../../links'
 import { pathsOf, playable, resolveSteps } from '../../presentation/model'
 import { OutlineModel } from '../../state/outline'
 import { formatPageDate } from '../controls/pdfframe/context'
+import { transportAssetReader } from '../media/previewGrant'
+import { assetSourceOf } from '../media/source'
 import { PAGE_DEFINITION, pageRuns } from '../print/generate'
 import { SURFACES_ROOT } from '../surfaces/tree'
 
@@ -116,6 +119,11 @@ export async function describeWork(work: Work, surfaceId: string | null): Promis
   const summary = text || (surface ? work.info.title : all.map(titleOf).join(' · '))
   const cover = work.info.settings?.cover ?? null
   return { url, title: surface ? titleOf(surface) : work.info.title, summary, cover: cover ? { object_id: cover.object_id, media_type: cover.media_type } : null }
+}
+
+/** A workspace's cover as a Preview source: a list shows the Pipeline's still of its size, not the whole picture. */
+export function coverSource(client: AiwsClient, workspaceId: string, cover: { object_id: string; media_type: string }): ContentRef {
+  return assetSourceOf(transportAssetReader(client.transport, workspaceId), { object_id: cover.object_id, media_type: cover.media_type }, 'cover')
 }
 
 /** The bytes of a workspace's cover. */

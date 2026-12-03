@@ -90,6 +90,8 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   /** Offline there is no service clock to ask: the device's own is all there is. */
   async serverTime() { return null }
   async assetStreamUrl() { return null }
+  /** Renditions come from the Zone: only while it is reachable (offline the originals in the replica stand in). */
+  async grantPreview(objectIds: string[]) { return this.isLive() ? this.direct.grantPreview(objectIds) : [] }
   readonly workspaceId: string
   readonly sessionId: string
   readonly offline: OfflineControls

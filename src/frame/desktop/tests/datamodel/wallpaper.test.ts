@@ -265,3 +265,105 @@ Deno.test('a bucket picture refused as a plain load (no usable cookie) is fetche
     Object.assign(globals, saved)
   }
 })
+
+/** A page of a 400 × 800 CSS-px phone at 2×; pictures load unless their URL says `bad`. */
+function phonePage(storage = new MemoryStorage()) {
+  const globals = globalThis as Record<string, unknown>
+  const saved = { window: globals.window, Image: globals.Image }
+  globals.window = { localStorage: storage, addEventListener: () => {}, innerWidth: 400, innerHeight: 800, devicePixelRatio: 2, screen: { width: 400, height: 800 } }
+  globals.Image = class {
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    set src(url: string) {
+      setTimeout(() => (url.includes('bad') ? this.onerror?.() : this.onload?.()), 0)
+    }
+  }
+  return { storage, restore: () => Object.assign(globals, saved) }
+}
+
+function stillIo(asked: Array<{ ref: string; box: { width: number; height: number } }>, originals: string[], still = (n: number) => `/bucket/v1/preview-cache/still-${n}?token=t`) {
+  const original = (ref: string) => `/bucket/v1/user/control-panel/alice/wallpapers/${ref.split('/').pop()}`
+  const io: WallpaperIo = {
+    upload: () => Promise.reject(new Error('not used')),
+    urlNow: (ref) => { originals.push(ref); return original(ref) },
+    url: (ref) => { originals.push(ref); return Promise.resolve(original(ref)) },
+    fetchWithToken: () => Promise.resolve(null),
+    rendition: (ref, box) => { asked.push({ ref, box }); return Promise.resolve(still(asked.length)) },
+  }
+  return io
+}
+
+async function settle(check: () => boolean) {
+  for (let i = 0; i < 40 && !check(); i++) await new Promise((done) => setTimeout(done, 5))
+}
+
+Deno.test('a picture scaled to the screen is drawn as the still of the screen\'s step, kept for the next start', async () => {
+  const page = phonePage()
+  try {
+    const asked: Array<{ ref: string; box: { width: number; height: number } }> = []
+    const originals: string[] = []
+    const store = new WallpaperStore(stillIo(asked, originals))
+    const stop = store.subscribe(() => {})
+    store.applyAccount({ ...defaultAccountWallpaper, fit: 'fill', image: { ref: REF, width: 4000, height: 3000, name: 'a.jpg' } })
+    assertEquals(store.getSnapshot().url, null, 'nothing drawn while the still is asked for (never the original)')
+    await settle(() => store.getSnapshot().url !== null)
+    assertEquals(store.getSnapshot().url, '/bucket/v1/preview-cache/still-1?token=t', 'the still')
+    assertEquals(asked, [{ ref: REF, box: { width: 400, height: 800 } }], 'for the screen')
+    assertEquals(originals, [], 'the original is not read')
+    stop()
+    // the next start paints the kept still at once
+    const next = new WallpaperStore(stillIo(asked, originals))
+    assertEquals(next.getSnapshot().url, '/bucket/v1/preview-cache/still-1?token=t', 'kept')
+    assertEquals(asked.length, 1, 'not asked again')
+  } finally {
+    page.restore()
+  }
+})
+
+Deno.test('center and tile draw the original, a GIF its still at its own size; changing the fit follows', async () => {
+  const page = phonePage()
+  try {
+    const asked: Array<{ ref: string; box: { width: number; height: number } }> = []
+    const originals: string[] = []
+    const store = new WallpaperStore(stillIo(asked, originals))
+    const stop = store.subscribe(() => {})
+    store.applyAccount({ ...defaultAccountWallpaper, fit: 'center', image: { ref: REF, width: 1200, height: 800, name: 'a.jpg' } })
+    assertEquals(store.getSnapshot().url, `/bucket/v1/user/control-panel/alice/wallpapers/${KEY}`, 'pixel for pixel: the original')
+    assertEquals(asked, [], 'no still asked')
+    store.setPreferences({ fit: 'fit' })
+    await settle(() => store.getSnapshot().url?.includes('still') ?? false)
+    assertEquals(store.getSnapshot().url, '/bucket/v1/preview-cache/still-1?token=t', 'fit to the screen: a still')
+    store.setPreferences({ fit: 'stretch' })
+    await new Promise((done) => setTimeout(done, 20))
+    assertEquals(asked.length, 1, 'the same step: not asked again')
+    store.setPreferences({ fit: 'tile' })
+    await settle(() => !(store.getSnapshot().url?.includes('still') ?? true))
+    assertEquals(store.getSnapshot().url, `/bucket/v1/user/control-panel/alice/wallpapers/${KEY}`, 'tiles: the original again')
+    const gif = REF.replace('.jpg', '.gif')
+    store.applyAccount({ ...defaultAccountWallpaper, fit: 'center', image: { ref: gif, width: 600, height: 300, name: 'a.gif' } })
+    await settle(() => asked.length === 2 && store.getSnapshot().url !== null)
+    assertEquals(asked[1], { ref: gif, box: { width: 300, height: 150 } }, 'a GIF: its still at its own size')
+    assertEquals(store.getSnapshot().url, '/bucket/v1/preview-cache/still-2?token=t', 'drawn')
+    stop()
+  } finally {
+    page.restore()
+  }
+})
+
+Deno.test('a kept still that no longer loads is asked for again', async () => {
+  const storage = new MemoryStorage()
+  storage.setItem('buckyos.desktop.wallpaper.v2', JSON.stringify({ ...defaultAccountWallpaper, fit: 'fill', image: { ref: REF, width: 4000, height: 3000, name: 'a.jpg' } }))
+  storage.setItem('buckyos.desktop.wallpaper.rendition.v1', JSON.stringify({ ref: REF, box: '1280', url: '/bucket/v1/preview-cache/bad?token=old', at: Date.now() }))
+  const page = phonePage(storage)
+  try {
+    const asked: Array<{ ref: string; box: { width: number; height: number } }> = []
+    const store = new WallpaperStore(stillIo(asked, []))
+    assertEquals(store.getSnapshot().url, '/bucket/v1/preview-cache/bad?token=old', 'painted at once from the kept still')
+    const stop = store.subscribe(() => {})
+    await settle(() => store.getSnapshot().url?.includes('still-1') ?? false)
+    assertEquals(store.getSnapshot().url, '/bucket/v1/preview-cache/still-1?token=t', 'a fresh still')
+    stop()
+  } finally {
+    page.restore()
+  }
+})

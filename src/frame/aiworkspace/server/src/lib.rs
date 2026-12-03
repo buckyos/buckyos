@@ -481,7 +481,7 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         show::handle(&state, &method, &params, show::Auth::Token(token)).await
     } else if method.starts_with("show.") {
         show::handle(&state, &method, &params, show::Auth::Session(caller.clone().expect("authenticated above"))).await
-    } else if method.starts_with("session.") || method == "asset.stream_url" {
+    } else if method.starts_with("session.") || method == "asset.stream_url" || method == "asset.grant_preview" {
         session::handle(&state, &method, &params, caller.clone().expect("authenticated above"), link).await
     } else if method == "proc.tool" {
         let ws = params.get("workspace_id").and_then(Value::as_str).map(str::to_string);

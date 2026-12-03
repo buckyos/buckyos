@@ -3313,6 +3313,7 @@ const text: Record<string, string> = {
   "aiworkspace.broadcast.choose": "اختر فيديو أو صوت",
   "aiworkspace.broadcast.noSurface": "هذا التحكم ليس على اللوحة.",
   "aiworkspace.broadcast.tapToPlay": "اضغط للعب",
+  "aiworkspace.broadcast.playOriginal": "تشغيل الفيديو الأصلي",
   "aiworkspace.todo.title": "المهام المقررة",
   "aiworkspace.todo.mode": "اعرض ك",
   "aiworkspace.todo.mode.list": "قائمة",

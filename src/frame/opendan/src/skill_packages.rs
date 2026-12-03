@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use buckyos_api::pikg::PikgReader;
-use buckyos_api::pikg_trust::{PikgRiskLevel, PikgSourceKind, PikgSourceRecord, PikgTrust};
+use buckyos_api::pikg_trust::{
+    assess, classify_signer_resolving, PikgRiskLevel, PikgSecurityLevel, PikgSourceKind, PikgSourceRecord, PikgTrust, SignerDirectory,
+};
 use buckyos_api::PikgActorKind;
 use libopendan::protocol::SkillInstallRecord;
 use libopendan::skills::{SkillFinding, SkillPackage, MAX_SKILL_PIKG_BYTES};
@@ -82,10 +84,28 @@ impl Drop for Scratch {
     }
 }
 
+/// Who a package's signer is to an installer (pikg types §3.13): the Zone's publisher trust table, its users and
+/// their Agents, the installer's contacts.
+#[async_trait]
+pub trait SignerLookup: Send + Sync {
+    async fn directory(&self, installer: &str) -> SignerDirectory;
+}
+
+/// The Zone's, read as this Agent's runtime (what it may not read is left out, which only lowers a level).
+pub struct ZoneSigners;
+
+#[async_trait]
+impl SignerLookup for ZoneSigners {
+    async fn directory(&self, installer: &str) -> SignerDirectory {
+        buckyos_api::pikg_trust::signer_directory_for(installer).await
+    }
+}
+
 /// Read, check and assess a staged skill PIKG. `installer` is the user the levels are assessed for (who a "friend" is);
 /// `actor` who installs it (an Agent rates a package nobody here signed as coming from outside).
 pub async fn read(
     fetcher: &dyn PikgFetcher,
+    signers: &dyn SignerLookup,
     pikg: &PikgRef,
     source: PikgSourceRecord,
     installer: Option<&str>,
@@ -101,17 +121,25 @@ pub async fn read(
     let file = scratch.0.join("package.pikg");
     fetcher.fetch(&obj, &file).await?;
     let reader = PikgReader::open(&file, Some(&pikg.pikg_digest)).await.map_err(|e| invalid(e.to_string()))?;
-    let trust = trust_of(&reader, source.kind, installer, actor).await?;
+    let trust = trust_of(&reader, signers, source.kind, installer, actor).await;
     libopendan::skills::read_pikg(&reader, &scratch.0.join("payload"), trust, source).await
 }
 
 /// The levels of pikg types §3.13 for a skill package (a text that guides an Agent): who signed it is looked up in the
-/// Zone's publisher trust table, among the Zone's users and their Agents, and the installer's contacts; the risk is the
-/// one of the actor who installs it.
-async fn trust_of(reader: &PikgReader, source: PikgSourceKind, installer: Option<&str>, actor: PikgActorKind) -> Result<PikgTrust, OpenDanError> {
-    buckyos_api::pikg_trust::assess_reader(reader, source, installer.unwrap_or_default(), actor)
-        .await
-        .map_err(|e| OpenDanError::InvalidArgument(format!("skill package: {e}")))
+/// Zone's publisher trust table, among the Zone's users and their Agents, and the installer's contacts (as the front
+/// door does, `classify_signer_resolving`); the risk is the one of the actor who installs it.
+async fn trust_of(reader: &PikgReader, signers: &dyn SignerLookup, source: PikgSourceKind, installer: Option<&str>, actor: PikgActorKind) -> PikgTrust {
+    let inspection = reader.inspection();
+    let (level, trusted_by) = match inspection.signature.as_ref() {
+        None => (PikgSecurityLevel::Unsigned, None),
+        Some(signer) => {
+            let directory = signers.directory(installer.unwrap_or_default()).await;
+            classify_signer_resolving(Some(signer), &inspection.app_doc.controller.to_string(), directory).await
+        }
+    };
+    assess(&inspection.app_doc, false, level, inspection.signature.clone(), source)
+        .with_trusted_by(trusted_by)
+        .for_actor(actor)
 }
 
 /// A refusal of an Agent's install of a skill package nobody here signed gets the way out: the Agent signs what it
@@ -218,6 +246,37 @@ pub(crate) mod test_pikgs {
         hex::encode(Sha256::digest(std::fs::read(sample()).unwrap()))
     }
 
+    /// The sample signed by `did` with `pem` (what `buckyos pikg sign --as-agent` makes of it), written into `dir`; its
+    /// path and digest.
+    pub async fn signed_sample(dir: &Path, did: &str, pem: &str) -> (PathBuf, String) {
+        use sha2::{Digest, Sha256};
+        let reader = PikgReader::open(&sample(), None).await.unwrap();
+        let inspection = reader.inspection();
+        let mut builder = buckyos_api::pikg::PikgBuilder::new().app_doc(&inspection.app_doc).unwrap();
+        for value in inspection.package_meta.package_objects.values() {
+            builder = builder.add_package_meta_value(value.clone()).unwrap().0;
+        }
+        for (digest, entry) in &inspection.package_meta.content_index {
+            let payload = dir.join(&entry.path);
+            reader.copy_content_to_file(digest, &payload).await.unwrap();
+            builder = builder.add_payload_file(entry.sub_pkg_name.clone(), &payload).unwrap();
+        }
+        let path = dir.join("signed.pikg");
+        builder.sign(did, pem).unwrap().write_to(&path).await.unwrap();
+        let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
+        (path, digest)
+    }
+
+    /// A Zone whose signer directory is fixed.
+    pub struct FixedSigners(pub SignerDirectory);
+
+    #[async_trait]
+    impl SignerLookup for FixedSigners {
+        async fn directory(&self, _installer: &str) -> SignerDirectory {
+            self.0.clone()
+        }
+    }
+
     /// The staged object is a copy of a local file.
     pub struct LocalPikgs(pub PathBuf);
 
@@ -257,7 +316,7 @@ mod tests {
         let fetcher = LocalPikgs(sample());
         let source = PikgSourceRecord { kind: PikgSourceKind::ZoneFile, note: Some("from Downloads".into()), ..Default::default() };
         let reference = PikgRef { content_obj_id: STAGED.into(), pikg_digest: digest() };
-        let package = read(&fetcher, &reference, source.clone(), None, PikgActorKind::Admin).await.unwrap();
+        let package = read(&fetcher, &ZoneSigners, &reference, source.clone(), None, PikgActorKind::Admin).await.unwrap();
         assert_eq!((package.package.as_str(), package.version.as_str()), ("hello-skills", "0.1.0"));
         let facts = package.pikg.unwrap();
         assert_eq!(facts.app_id, "hello-skills.devtest.bns.did");
@@ -268,7 +327,7 @@ mod tests {
 
         // an Agent installing it: nobody here signed it, so it counts as from outside (high), and the refusal says how
         // to sign what it wrote
-        let by_agent = read(&fetcher, &reference, source.clone(), None, PikgActorKind::Agent).await.unwrap().pikg.unwrap();
+        let by_agent = read(&fetcher, &ZoneSigners, &reference, source.clone(), None, PikgActorKind::Agent).await.unwrap().pikg.unwrap();
         assert_eq!(by_agent.trust.risk_level, buckyos_api::pikg_trust::PikgRiskLevel::High);
         assert!(by_agent.trust.counted_as_outside);
         let writer = ActingAgent { did: "did:web:jarvis.test.buckyos.io".into(), read_only: false };
@@ -279,9 +338,9 @@ mod tests {
         assert!(!with_signing_hint(plain, Some(&facts.trust)).message.contains("pikg sign"), "a person's assessment needs no signature");
 
         let other = PikgRef { content_obj_id: STAGED.into(), pikg_digest: "00".repeat(32) };
-        assert!(read(&fetcher, &other, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.unwrap_err().to_string().contains("digest mismatch"));
+        assert!(read(&fetcher, &ZoneSigners, &other, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.unwrap_err().to_string().contains("digest mismatch"));
         let chunk = PikgRef { content_obj_id: "mix256:00".into(), pikg_digest: digest() };
-        assert!(read(&fetcher, &chunk, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.is_err(), "only a FileObject is a staged package");
+        assert!(read(&fetcher, &ZoneSigners, &chunk, PikgSourceRecord::default(), None, PikgActorKind::Admin).await.is_err(), "only a FileObject is a staged package");
         assert!(PikgRef::of(&serde_json::json!({ "pikg": { "content_obj_id": STAGED } })).is_err(), "the digest is part of the reference");
         assert!(PikgRef::of(&serde_json::json!({ "draft": "x" })).unwrap().is_none());
     }

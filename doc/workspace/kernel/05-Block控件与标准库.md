@@ -72,14 +72,14 @@ HTML 代码在编辑模式下不随打开文档自动运行：显示静态快照
 
 宿主 API 采用明确版本。新宿主维持已支持旧 API 的语义；定义升级不能静默改变已有实例的属性、绑定或用户内容。兼容升级保留实例覆盖；不兼容升级通过显式迁移，失败保留最后可用修订。
 
-当前宿主运行 HTML host API 2、3、4、5，新版本只增加成员。host API 5（需要 `manifest_version` 5）在页面上不加成员，只让控件在脚本里决定自己的绑定（见下文“放置控件时的绑定”）。host API 4（需要 `manifest_version` 4）增加：
+当前宿主运行 HTML host API 2 至 7，新版本只增加成员。host API 5（需要 `manifest_version` 5）在页面上不加成员，只让控件在脚本里决定自己的绑定（见下文“放置控件时的绑定”）。host API 4（需要 `manifest_version` 4）增加：
 
 | 成员 | 作用 |
 | --- | --- |
 | `aiws.onConfig(cb)` | 实例属性变化时推给运行中的 HTML，同时刷新 `aiws.context.config`；生命周期中的“输入变化”包括实例属性 |
 | `aiws.serverNow()` | 上述可信时间 |
 | `aiws.userState.get/set` | 本人私有状态，键位于 `block:<entity_id>/` 命名空间，与控件的个人视图同一条通道 |
-| `aiws.mediaUrl(binding, member?)` | 绑定的音视频资产（或绑定目录的一个成员）可 Range 播放的流式地址（`asset.stream_url`），不必整块读成字节 |
+| `aiws.mediaUrl(binding, member?, options?)` | 绑定的音视频资产（或绑定目录的一个成员）可 Range 播放的流式地址（`asset.stream_url`），不必整块读成字节。host API 7 起可带 `options` 改取派生档：`{ purpose: 'thumbnail', width, height }` 是按这个 CSS 像素框取的静图（图片本身，视频或 PDF 的海报，没有海报时是 Preview 管线取的帧或首页）；`{ purpose: 'inline' }` 是视频或动图的内嵌视频档（≤720p MP4），最多等 20 秒。两者在暂时没有时答 `null`：扩展显示自己的静图（内嵌档还在生成的，过一会儿再问可能就有了）。`input(name).bytes({ purpose: 'thumbnail', width, height })` 同理给出静图的字节。不带 `options` 仍是原文件；声明 6 及以下的定义忽略 `options` |
 | `aiws.on('action:<id>', …)` | 接收宿主转来的声明动作（见下节的 `forward`） |
 
 用到全部这些成员的例子是 [control-examples](../control-examples/README.md) 的“一起听”。

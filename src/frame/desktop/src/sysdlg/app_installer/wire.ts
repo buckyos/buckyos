@@ -44,6 +44,8 @@ export interface PikgTrust {
   source: PikgSourceKind
   risk_items: string[]
   trusted_by?: PikgTrustedBy | null
+  /** An Agent acts and nobody here signed the package: its risk counts it as coming from outside. */
+  counted_as_outside?: boolean
 }
 
 export type PikgVersionDecision = 'install' | 'satisfied' | 'upgrade' | 'dev_overwrite' | 'rollback_to_previous'

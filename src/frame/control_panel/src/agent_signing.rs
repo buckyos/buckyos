@@ -8,7 +8,9 @@ use crate::agent_mgr::{AgentKv, ZoneKv};
 use crate::app_install_frontdoor::session_agent;
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
-use buckyos_api::{agent_key_path, agent_spec_key, AgentId, AgentPermissionMode, AgentSpec, AppDoc};
+use buckyos_api::{
+    agent_key_path, agent_spec_key, AgentId, AgentPermissionMode, AgentSpec, AppDoc,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -44,19 +46,30 @@ pub(crate) fn signing_agent(principal: &RpcAuthPrincipal) -> Result<(AgentId, St
             principal.owner_user_id
         )));
     }
-    let did = name_lib::DID::from_str(&agent).map_err(|_| refused(format!("`{agent}` is not an Agent DID")))?;
+    let did = name_lib::DID::from_str(&agent)
+        .map_err(|_| refused(format!("`{agent}` is not an Agent DID")))?;
     let agent_id = AgentId::from_agent_did(&did).map_err(refused)?;
     Ok((agent_id, principal.owner_user_id.clone()))
 }
 
 /// `app_doc` signed with the key of the Agent this spec describes: the key must be the one its AgentDocument names.
-pub(crate) fn sign_as_agent(spec: &AgentSpec, private_key_pem: &str, app_doc: &Value) -> Result<AgentSignature, RPCErrors> {
-    let invalid = |message: String| RPCErrors::ReasonError(format!("{SIGN_APP_DOC_METHOD}: {message}"));
+pub(crate) fn sign_as_agent(
+    spec: &AgentSpec,
+    private_key_pem: &str,
+    app_doc: &Value,
+) -> Result<AgentSignature, RPCErrors> {
+    let invalid =
+        |message: String| RPCErrors::ReasonError(format!("{SIGN_APP_DOC_METHOD}: {message}"));
     let public_key = spec
         .agent_doc
         .get_default_key()
         .and_then(|jwk| name_lib::get_x_from_jwk(&jwk).ok())
-        .ok_or_else(|| invalid(format!("the AgentDocument of {} names no Ed25519 key", spec.agent_did.to_string())))?;
+        .ok_or_else(|| {
+            invalid(format!(
+                "the AgentDocument of {} names no Ed25519 key",
+                spec.agent_did.to_string()
+            ))
+        })?;
     let signer_did = spec.agent_did.to_string();
     let jwt = buckyos_api::pikg::sign_app_doc_jwt(app_doc, &signer_did, private_key_pem)
         .map_err(|error| invalid(error.to_string()))?;
@@ -67,7 +80,11 @@ pub(crate) fn sign_as_agent(spec: &AgentSpec, private_key_pem: &str, app_doc: &V
             "the key kept for {signer_did} is not the one its AgentDocument names; nothing was signed"
         )));
     }
-    Ok(AgentSignature { jwt, signer_did, public_key })
+    Ok(AgentSignature {
+        jwt,
+        signer_did,
+        public_key,
+    })
 }
 
 /// The signature of `app_doc` by the Agent `agent_id` of `owner`, with the key kept for it.
@@ -77,7 +94,11 @@ pub(crate) async fn agent_signature(
     agent_id: &AgentId,
     app_doc: &Value,
 ) -> Result<AgentSignature, RPCErrors> {
-    let unavailable = || refused(format!("{agent_id} is not an Agent of {owner} that can sign"));
+    let unavailable = || {
+        refused(format!(
+            "{agent_id} is not an Agent of {owner} that can sign"
+        ))
+    };
     let spec_key = agent_spec_key(owner, agent_id);
     let spec: AgentSpec = match kv.get(&spec_key).await? {
         Some((raw, _)) => serde_json::from_str(&raw).map_err(|_| unavailable())?,
@@ -89,7 +110,10 @@ pub(crate) async fn agent_signature(
     {
         return Err(unavailable());
     }
-    let (private_key_pem, _) = kv.get(&agent_key_path(owner, agent_id)).await?.ok_or_else(unavailable)?;
+    let (private_key_pem, _) = kv
+        .get(&agent_key_path(owner, agent_id))
+        .await?
+        .ok_or_else(unavailable)?;
     sign_as_agent(&spec, &private_key_pem, app_doc)
 }
 
@@ -107,9 +131,14 @@ impl ControlPanelServer {
             .params
             .get("app_doc")
             .filter(|value| value.is_object())
-            .ok_or_else(|| RPCErrors::ParseRequestError("app_doc (the object of APPDOC.json) is required".to_string()))?;
-        let parsed: AppDoc = serde_json::from_value(app_doc.clone())
-            .map_err(|error| RPCErrors::ParseRequestError(format!("app_doc is not an AppDoc: {error}")))?;
+            .ok_or_else(|| {
+                RPCErrors::ParseRequestError(
+                    "app_doc (the object of APPDOC.json) is required".to_string(),
+                )
+            })?;
+        let parsed: AppDoc = serde_json::from_value(app_doc.clone()).map_err(|error| {
+            RPCErrors::ParseRequestError(format!("app_doc is not an AppDoc: {error}"))
+        })?;
         let kv = ZoneKv::connect().await?;
         let signature = agent_signature(&kv, &owner, &agent_id, app_doc).await?;
         log::info!(
@@ -120,7 +149,10 @@ impl ControlPanelServer {
             parsed.app_did().to_string()
         );
         Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::to_value(&signature).map_err(|error| RPCErrors::ReasonError(error.to_string()))?),
+            RPCResult::Success(
+                serde_json::to_value(&signature)
+                    .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
+            ),
             req.seq,
         ))
     }
@@ -130,7 +162,9 @@ impl ControlPanelServer {
 mod tests {
     use super::*;
     use crate::agent_mgr::tests::MemoryKv;
-    use buckyos_api::{AgentServiceBinding, AppId, AppInstanceId, AppType, TokenPrincipalKind, UserType};
+    use buckyos_api::{
+        AgentServiceBinding, AppId, AppInstanceId, AppType, TokenPrincipalKind, UserType,
+    };
     use buckyos_kit::KVAction;
     use name_lib::{AgentDocument, DID};
     use std::collections::HashMap;
@@ -143,8 +177,10 @@ mod tests {
         let agent_id = AgentId::parse(host).unwrap();
         let agent_did = agent_id.agent_did();
         let agent_doc = AgentDocument::new(agent_did.clone(), DID::new("bns", owner), public_key);
-        let (agent_doc_object_id, _) =
-            ndn_lib::build_named_object_by_json("agentdoc", &serde_json::to_value(&agent_doc).unwrap());
+        let (agent_doc_object_id, _) = ndn_lib::build_named_object_by_json(
+            "agentdoc",
+            &serde_json::to_value(&agent_doc).unwrap(),
+        );
         let spec = AgentSpec {
             schema_version: buckyos_api::AGENT_SPEC_SCHEMA_VERSION,
             agent_id: agent_id.clone(),
@@ -155,7 +191,8 @@ mod tests {
                 schema_version: buckyos_api::AGENT_SPEC_SCHEMA_VERSION,
                 agent_did,
                 agent_doc_object_id,
-                target_app_instance_id: AppInstanceId::new(AppId::parse(host).unwrap(), owner).unwrap(),
+                target_app_instance_id: AppInstanceId::new(AppId::parse(host).unwrap(), owner)
+                    .unwrap(),
                 service_name: "agent".to_string(),
                 generation: 1,
             },
@@ -176,14 +213,24 @@ mod tests {
             keys.insert(host, name_lib::get_x_from_jwk(&jwk).unwrap());
             let spec = spec_of(OWNER, host, jwk);
             let agent_id = AgentId::parse(host).unwrap();
-            actions.insert(agent_spec_key(OWNER, &agent_id), KVAction::Create(serde_json::to_string(&spec).unwrap()));
-            actions.insert(agent_key_path(OWNER, &agent_id), KVAction::Create(private_key));
+            actions.insert(
+                agent_spec_key(OWNER, &agent_id),
+                KVAction::Create(serde_json::to_string(&spec).unwrap()),
+            );
+            actions.insert(
+                agent_key_path(OWNER, &agent_id),
+                KVAction::Create(private_key),
+            );
         }
         kv.exec_tx(actions, None).await.unwrap();
         keys
     }
 
-    fn agent_session(host: &str, kind: TokenPrincipalKind, mode: AgentPermissionMode) -> RpcAuthPrincipal {
+    fn agent_session(
+        host: &str,
+        kind: TokenPrincipalKind,
+        mode: AgentPermissionMode,
+    ) -> RpcAuthPrincipal {
         RpcAuthPrincipal {
             username: if kind == TokenPrincipalKind::Agent {
                 AgentId::parse(host).unwrap().agent_did().to_string()
@@ -209,28 +256,50 @@ mod tests {
         use sha2::{Digest, Sha256};
         tokio::fs::create_dir_all(root).await.unwrap();
         let payload = root.join("web.tar.gz");
-        let mut archive = tar::Builder::new(GzEncoder::new(std::fs::File::create(&payload).unwrap(), Compression::default()));
+        let mut archive = tar::Builder::new(GzEncoder::new(
+            std::fs::File::create(&payload).unwrap(),
+            Compression::default(),
+        ));
         let mut header = tar::Header::new_gnu();
         header.set_size(5);
         header.set_mode(0o644);
         header.set_cksum();
-        archive.append_data(&mut header, "index.html", &b"hello"[..]).unwrap();
+        archive
+            .append_data(&mut header, "index.html", &b"hello"[..])
+            .unwrap();
         archive.into_inner().unwrap().finish().unwrap();
         let bytes = tokio::fs::read(&payload).await.unwrap();
         let owner = DID::new("bns", OWNER);
-        let mut meta = package_lib::PackageMeta::new("all.web.site.alice.bns.did", "0.1.0", OWNER, &owner, None);
+        let mut meta = package_lib::PackageMeta::new(
+            "all.web.site.alice.bns.did",
+            "0.1.0",
+            OWNER,
+            &owner,
+            None,
+        );
         meta.size = bytes.len() as u64;
-        meta.content = ChunkId::from_mix_hash_result(bytes.len() as u64, &Sha256::digest(&bytes), ChunkType::Mix256).to_string();
+        meta.content = ChunkId::from_mix_hash_result(
+            bytes.len() as u64,
+            &Sha256::digest(&bytes),
+            ChunkType::Mix256,
+        )
+        .to_string();
         let meta_value = serde_json::to_value(meta).unwrap();
         let (meta_id, _) = build_named_object_by_json(OBJ_TYPE_PKG, &meta_value);
         let mut desc = buckyos_api::SubPkgDesc::new("all.web.site.alice.bns.did#0.1.0");
         desc.pkg_objid = Some(meta_id);
-        let app = AppDoc::builder(AppType::Web, "site", "0.1.0", OWNER, &owner).web_pkg(desc).build().unwrap();
+        let app = AppDoc::builder(AppType::Web, "site", "0.1.0", OWNER, &owner)
+            .web_pkg(desc)
+            .build()
+            .unwrap();
         (app, meta_value, payload)
     }
 
     /// The site packaged with `jwt` as its `APPDOC.jwt`, read back with the system reader.
-    async fn signed_package(root: &std::path::Path, jwt: &str) -> crate::pikg::PikgResult<crate::pikg::PikgReader> {
+    async fn signed_package(
+        root: &std::path::Path,
+        jwt: &str,
+    ) -> crate::pikg::PikgResult<crate::pikg::PikgReader> {
         let (app, meta_value, payload) = site(root).await;
         let (builder, _) = crate::pikg::PikgBuilder::new()
             .app_doc(&app)
@@ -239,7 +308,11 @@ mod tests {
             .add_package_meta_value(meta_value)
             .unwrap();
         let path = root.join("site.pikg");
-        builder.add_payload_file("web", &payload).unwrap().write_to(&path).await?;
+        builder
+            .add_payload_file("web", &payload)
+            .unwrap()
+            .write_to(&path)
+            .await?;
         crate::pikg::PikgReader::open(&path, None).await
     }
 
@@ -250,20 +323,40 @@ mod tests {
         for kind in [TokenPrincipalKind::App, TokenPrincipalKind::Agent] {
             let writer = agent_session(WRITER, kind, AgentPermissionMode::ReadWrite);
             let (agent_id, owner) = signing_agent(&writer).unwrap();
-            assert_eq!((agent_id.as_str(), owner.as_str()), (WRITER, OWNER), "{kind:?}");
-            let root = std::env::temp_dir().join(format!("r7-agent-sign-{}", uuid::Uuid::new_v4().simple()));
+            assert_eq!(
+                (agent_id.as_str(), owner.as_str()),
+                (WRITER, OWNER),
+                "{kind:?}"
+            );
+            let root = std::env::temp_dir()
+                .join(format!("r7-agent-sign-{}", uuid::Uuid::new_v4().simple()));
             let doc = serde_json::to_value(site(&root).await.0).unwrap();
             let signature = agent_signature(&kv, &owner, &agent_id, &doc).await.unwrap();
-            assert_eq!(signature.signer_did, AgentId::parse(WRITER).unwrap().agent_did().to_string());
+            assert_eq!(
+                signature.signer_did,
+                AgentId::parse(WRITER).unwrap().agent_did().to_string()
+            );
             assert_eq!(signature.public_key, keys[WRITER], "the writer's own key");
-            assert_ne!(signature.public_key, keys[HELPER], "never the other Agent's key");
+            assert_ne!(
+                signature.public_key, keys[HELPER],
+                "never the other Agent's key"
+            );
 
             let (claims, verified) = buckyos_api::pikg::verify_app_doc_jwt(&signature.jwt).unwrap();
             assert_eq!(claims, doc);
-            assert_eq!((verified.signer_did.as_str(), verified.public_key.as_str()), (signature.signer_did.as_str(), keys[WRITER].as_str()));
+            assert_eq!(
+                (verified.signer_did.as_str(), verified.public_key.as_str()),
+                (signature.signer_did.as_str(), keys[WRITER].as_str())
+            );
             let reader = signed_package(&root, &signature.jwt).await.unwrap();
             let read = reader.inspection().signature.clone().unwrap();
-            assert_eq!(read, buckyos_api::pikg_trust::PikgSignature { signer_did: signature.signer_did.clone(), public_key: keys[WRITER].clone() });
+            assert_eq!(
+                read,
+                buckyos_api::pikg_trust::PikgSignature {
+                    signer_did: signature.signer_did.clone(),
+                    public_key: keys[WRITER].clone()
+                }
+            );
             let _ = tokio::fs::remove_dir_all(root).await;
         }
     }
@@ -271,13 +364,19 @@ mod tests {
     #[tokio::test]
     async fn read_only_agents_and_other_sessions_sign_nothing() {
         for kind in [TokenPrincipalKind::App, TokenPrincipalKind::Agent] {
-            let error = signing_agent(&agent_session(WRITER, kind, AgentPermissionMode::ReadOnly)).unwrap_err().to_string();
+            let error = signing_agent(&agent_session(WRITER, kind, AgentPermissionMode::ReadOnly))
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("read-only Agent"), "{error}");
             let mut restricted = agent_session(WRITER, kind, AgentPermissionMode::ReadWrite);
             restricted.session.is_external = true;
             assert!(signing_agent(&restricted).is_err());
         }
-        let mut user = agent_session(WRITER, TokenPrincipalKind::User, AgentPermissionMode::ReadWrite);
+        let mut user = agent_session(
+            WRITER,
+            TokenPrincipalKind::User,
+            AgentPermissionMode::ReadWrite,
+        );
         user.agent_permission_mode = None;
         user.authenticated_app_id = "app:buckycli@alice".to_string();
         user.is_user_session = true;
@@ -292,13 +391,23 @@ mod tests {
         let writer = AgentId::parse(WRITER).unwrap();
         let helper = AgentId::parse(HELPER).unwrap();
         // the helper's key kept under the writer's name: the writer's AgentDocument names another key
-        let helper_key = kv.get(&agent_key_path(OWNER, &helper)).await.unwrap().unwrap().0;
-        let swapped = HashMap::from([(agent_key_path(OWNER, &writer), KVAction::Update(helper_key))]);
+        let helper_key = kv
+            .get(&agent_key_path(OWNER, &helper))
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        let swapped =
+            HashMap::from([(agent_key_path(OWNER, &writer), KVAction::Update(helper_key))]);
         kv.exec_tx(swapped, None).await.unwrap();
-        let root = std::env::temp_dir().join(format!("r7-agent-key-{}", uuid::Uuid::new_v4().simple()));
+        let root =
+            std::env::temp_dir().join(format!("r7-agent-key-{}", uuid::Uuid::new_v4().simple()));
         let doc = serde_json::to_value(site(&root).await.0).unwrap();
         let _ = tokio::fs::remove_dir_all(&root).await;
-        let error = agent_signature(&kv, OWNER, &writer, &doc).await.unwrap_err().to_string();
+        let error = agent_signature(&kv, OWNER, &writer, &doc)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("nothing was signed"), "{error}");
         // bob has no such Agent
         assert!(agent_signature(&kv, "bob", &writer, &doc).await.is_err());

@@ -257,7 +257,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     article: {
       choice: articleCover,
       data: { title: article.title.trim(), summary: articleSummary(article), author: owner.name, hue: owner.hue },
-      pictureUrl: article.sources.map(src => images.resolve(src)).find(image => image?.status === 'uploaded')?.url,
+      picture: images.coverPicture(article.sources),
     },
     frame: frame.current,
     localFile: attachments.localFile,
@@ -494,7 +494,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const videoFile = video ? attachments.localFile(video.id) : undefined
   const work = values.category === 'work'
   const count = mode === 'article' ? article.text.length : values.text.length
-  const pictureUrl = article.sources.map(src => images.resolve(src)).find(image => image?.status === 'uploaded')?.url
+  const coverPicture = images.coverPicture(article.sources)
 
   const fileInputs = (
     <>
@@ -685,7 +685,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
               cover={articleCover}
               onCover={setArticleCover}
               coverData={{ title: article.title.trim(), summary: articleSummary(article), author: owner.name, hue: owner.hue }}
-              pictureUrl={pictureUrl}
+              picture={coverPicture}
               currentCover={seed.cover && seed.mode === 'article' ? { object: seed.cover.object, file: seed.cover.file } : undefined}
               onOwnCover={file => void ownCover(file)}
               onOpenAiws={openAiws}

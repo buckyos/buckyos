@@ -701,6 +701,20 @@ pub async fn aiws_has_html_controls(reader: &crate::pikg::PikgReader) -> bool {
         })
 }
 
+/// `load_signer_directory` within a few seconds; after that, the publisher trust table only.
+pub async fn signer_directory_for(installer_user_id: &str) -> SignerDirectory {
+    match tokio::time::timeout(DIRECTORY_TIMEOUT, load_signer_directory(installer_user_id)).await {
+        Ok(directory) => directory,
+        Err(_) => {
+            log::warn!("signer directory for {installer_user_id} took too long; using the publisher table only");
+            SignerDirectory {
+                publishers: load_publisher_table().await,
+                ..Default::default()
+            }
+        }
+    }
+}
+
 /// The security level of a package for one installer (G3, `classify_signer_resolving`) and why it is trusted.
 pub async fn security_level_of(
     reader: &crate::pikg::PikgReader,
@@ -710,21 +724,7 @@ pub async fn security_level_of(
     let Some(signer) = inspection.signature.as_ref() else {
         return (PikgSecurityLevel::Unsigned, None);
     };
-    let directory = match tokio::time::timeout(
-        DIRECTORY_TIMEOUT,
-        load_signer_directory(installer_user_id),
-    )
-    .await
-    {
-        Ok(directory) => directory,
-        Err(_) => {
-            log::warn!("signer directory for {installer_user_id} took too long; using the publisher table only");
-            SignerDirectory {
-                publishers: load_publisher_table().await,
-                ..Default::default()
-            }
-        }
-    };
+    let directory = signer_directory_for(installer_user_id).await;
     classify_signer_resolving(
         Some(signer),
         &inspection.app_doc.controller.to_string(),

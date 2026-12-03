@@ -3492,6 +3492,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': '動画または音声を選択',
   'aiworkspace.broadcast.noSurface': 'このコントロールはキャンバス上にありません',
   'aiworkspace.broadcast.tapToPlay': 'タップして再生',
+  'aiworkspace.broadcast.playOriginal': '元の動画を再生',
   'aiworkspace.todo.title': 'ToDo',
   'aiworkspace.todo.mode': '表示形式',
   'aiworkspace.todo.mode.list': 'リスト',

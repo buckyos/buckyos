@@ -35,7 +35,7 @@ function Snapshot(context: RenderContext & { label?: string }) {
   return (
     <div className="aiws-html-static" data-testid={`aiws-html-static-${context.cell.entity_id}`}>
       {snapshot?.object_id
-        ? <AssetBlobImage objectId={snapshot.object_id} mediaType={snapshot.media_type} alt={context.payload.title ?? t('aiworkspace.extension.snapshotAlt')} />
+        ? <AssetBlobImage objectId={snapshot.object_id} mediaType={snapshot.media_type} size={snapshot.size} alt={context.payload.title ?? t('aiworkspace.extension.snapshotAlt')} />
         : <div className="aiws-html-placeholder">{context.label ?? t('aiworkspace.extension.html.title')}<div className="aiws-muted">{t('aiworkspace.extension.html.noSnapshot')}</div></div>}
     </div>
   )
@@ -132,7 +132,7 @@ function HtmlPrint(context: RenderContext) {
     return (
       <div className="aiws-html-print" style={box}>
         {snapshot?.object_id
-          ? <div className="aiws-html-static"><AssetBlobImage objectId={snapshot.object_id} mediaType={snapshot.media_type} alt={context.payload.title ?? ''} /></div>
+          ? <div className="aiws-html-static"><AssetBlobImage objectId={snapshot.object_id} mediaType={snapshot.media_type} size={snapshot.size} alt={context.payload.title ?? ''} /></div>
           : <div className="aiws-html-placeholder">{source?.title ?? context.payload.title ?? t('aiworkspace.extension.html.title')}<div className="aiws-muted">{t('aiworkspace.printrender.unprintable')}</div></div>}
       </div>
     )

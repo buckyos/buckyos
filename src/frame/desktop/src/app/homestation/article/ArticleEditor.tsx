@@ -23,7 +23,7 @@ import { useHomeStationStore } from '../store/context'
 import { MentionMenu } from '../ui/MentionTextarea'
 import { MENTION_QUERY, mentionCandidates, type MentionPick } from '../ui/mentions'
 import { historyPlugin, redo, undo } from './history'
-import { pictureName, type ArticleImages } from './images'
+import { pictureName, type ArticleImages, type ShownPicture } from './images'
 import { looksLikeMarkdown, fromMarkdown } from './markdown'
 import { IMAGE_PREFIX, articleSchema as schema, safeHref } from './schema'
 
@@ -269,8 +269,12 @@ export function ArticleEditor({ apiRef, initial, images, onChange, onMention, on
           const render = () => {
             const { t: translate } = latest.current
             const entry = images.resolve(String(node.attrs.src))
-            if (img.getAttribute('src') !== (entry?.url ?? '')) img.setAttribute('src', entry?.url ?? '')
-            img.alt = String(node.attrs.alt ?? '')
+            const shown: ShownPicture = entry ? images.shown(entry) : {}
+            if (shown.url) {
+              if (img.getAttribute('src') !== shown.url) img.setAttribute('src', shown.url)
+            } else img.removeAttribute('src')
+            img.alt = shown.failed ? translate('preview.error.unsupported') : String(node.attrs.alt ?? '')
+            img.dataset.thumb = !entry ? 'none' : shown.failed ? 'error' : shown.via ?? 'loading'
             dom.dataset.status = entry?.status ?? 'failed'
             dom.dataset.name = String(node.attrs.src).slice(IMAGE_PREFIX.length)
             note.textContent = entry?.status === 'uploading'

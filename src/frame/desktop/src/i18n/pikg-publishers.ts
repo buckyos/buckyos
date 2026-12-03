@@ -9,6 +9,7 @@ const messages: Record<string, [string, string]> = {
   'settings.configFeed.addKnownDomain': ['Add {{domain}}', '添加 {{domain}}'],
   'settings.configFeed.packagesTrusted': ['Trusted package signer', '可信的软件包签名人'],
   'settings.configFeed.packagesHint': ['The same table decides whose package signatures are trusted: the domain pikg.', '同一张表也决定信任谁签名的软件包：领域 pikg。'],
+  'settings.configFeed.packagePublishers': ['Trusted package publishers (pikg)', '可信的软件包发布者（pikg）'],
   'appInstaller.trustedBy': ['Trusted because', '可信的依据'],
   'appInstaller.trustedBy.publisher_table': ['Publisher trust table of this Zone', '本 Zone 的发布者信任表'],
   'appInstaller.trustedBy.origin.default': ['built in', '系统内置'],

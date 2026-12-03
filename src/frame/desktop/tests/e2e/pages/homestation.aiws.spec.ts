@@ -261,6 +261,38 @@ test.describe('HomeStation × AI Workspace', () => {
     await expect(link.locator('.hs-compose-link-cover')).toHaveCount(1)
   })
 
+  test('the work list shows a cover as the Pipeline’s still of its icon, not the whole picture; the card still copies the original', async ({ page, context }) => {
+    const fake: Fake = { calls: [], cover: true }
+    await fakeAiws(context, fake)
+    await context.addInitScript(() => Object.assign(window, { __mockPreviewPlans: { cover: ['thumbnail'] } }))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/homestation?new=post')
+    await expect(page.getByTestId('hs-publish-attach-work')).toBeVisible()
+    await page.evaluate(async () => {
+      const providers = '/src/components/preview/provider.ts'
+      const media = '/src/components/preview/mediaTypes.ts'
+      const { ensurePreviewProvider, registerPreviewProvider } = await import(providers) as typeof import('../../../src/components/preview/provider')
+      const { thumbnailEdge } = await import(media) as typeof import('../../../src/components/preview/mediaTypes')
+      const base = await ensurePreviewProvider()
+      const asked: string[] = []
+      Object.assign(window, { __asked: asked })
+      registerPreviewProvider({ ...base, ensurePreviewWork: (request) => {
+        asked.push(`${request.source.displayName}@${thumbnailEdge(request.targetProfile.viewport)}`)
+        return base.ensurePreviewWork(request)
+      } })
+    })
+    await page.getByTestId('hs-publish-attach-work').click()
+    const icon = page.getByTestId('hs-aiws-picker').getByTestId('hs-aiws-work').locator('img')
+    await expect(icon).toHaveAttribute('data-thumb', 'pipeline')
+    expect(await page.evaluate(() => (window as never as { __asked: string[] }).__asked)).toEqual(['cover@320'])
+    expect(fake.calls.filter((call) => call.startsWith('asset '))).toEqual([])
+    // the post's own copy of the cover is the original
+    await page.getByTestId('hs-aiws-work').click()
+    await page.getByTestId('hs-aiws-whole').click()
+    await expect(page.getByTestId('hs-publish-link').locator('.hs-compose-link-cover')).toHaveCount(1)
+    expect(fake.calls).toContain('asset ws_2611abcd/cover-1')
+  })
+
   test('on a phone the picker is a bottom sheet; the whole workspace without any cover attaches as a title card', async ({ page, context }) => {
     const fake: Fake = { calls: [] }
     await fakeAiws(context, fake)

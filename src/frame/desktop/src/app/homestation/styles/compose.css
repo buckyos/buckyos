@@ -502,6 +502,14 @@
   background: var(--hs-chip-bg);
 }
 
+/* a picture whose still is on its way, or couldn't be made (its alt says so) */
+.hs-article-figure img:not([src]) {
+  min-height: 120px;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--cp-muted);
+}
+
 .hs-article-figure figcaption {
   margin-top: 6px;
   font-size: 13px;

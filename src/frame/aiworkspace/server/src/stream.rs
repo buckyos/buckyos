@@ -54,6 +54,54 @@ pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> Ws
     Ok(json!({ "ok": true, "url": format!("{HTTP_PATH}/stream/{token}"), "media_type": media_type, "size": size, "expires_at": format_utc_ms(now + STREAM_TTL_MS) }))
 }
 
+/// At most this many assets in one `asset.grant_preview`.
+pub const GRANT_PREVIEW_MAX: usize = 64;
+
+/// `asset.grant_preview { workspace_id, object_ids }` (Preview 用途档 TODO 第二期): the assets among `object_ids` the caller
+/// reads (as for `GET …/asset/…`) are handed to the caller's own App session in the content store (nfs-server
+/// `bucket.grant_holdings`), so that session may ask nfs-server for their renditions — a still of a picture's size, an
+/// inline video (`repr` by `obj_id`) — instead of downloading the original. → `granted` (handed over), `refused` (not
+/// readable here); a session that names no App has no content-store session to receive them (`granted: []`,
+/// `holder: false`), and the original stands in. As with the print package, what was handed over stays readable to that
+/// session by its id.
+pub async fn grant_preview(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<Value> {
+    let ws = p.get("workspace_id").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("workspace_id required"))?.to_string();
+    let mut ids: Vec<String> = p
+        .get("object_ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| WsError::invalid_op("object_ids must be an array of strings"))?
+        .iter()
+        .map(|v| v.as_str().map(str::to_string).ok_or_else(|| WsError::invalid_op("object_ids must be an array of strings")))
+        .collect::<WsResult<_>>()?;
+    ids.sort();
+    ids.dedup();
+    if ids.len() > GRANT_PREVIEW_MAX {
+        return Err(WsError::invalid_op(format!("at most {GRANT_PREVIEW_MAX} object_ids at a time")));
+    }
+    let (st, c) = (state.clone(), caller.clone());
+    blocking(move || {
+        let (readable, refused): (Vec<String>, Vec<String>) = st.with_ws(&ws, |w| {
+            let mut split = (Vec::new(), Vec::new());
+            for id in ids {
+                if ndn_lib::ObjId::new(&id).is_ok() && w.can_read_asset(&c, &id)? {
+                    split.0.push(id);
+                } else {
+                    split.1.push(id);
+                }
+            }
+            Ok(split)
+        })?;
+        let Some(app) = c.app_id.as_deref() else {
+            return Ok(json!({ "ok": true, "granted": [], "refused": refused, "holder": false }));
+        };
+        if !readable.is_empty() {
+            st.svc.objects.grant_holdings(&c.principal, app, &readable)?;
+        }
+        Ok(json!({ "ok": true, "granted": readable, "refused": refused, "holder": true }))
+    })
+    .await
+}
+
 /// `bytes=a-b` / `bytes=a-` / `bytes=-n` within `size`.
 fn range(headers: &HeaderMap, size: u64) -> Option<Result<(u64, u64), ()>> {
     let v = headers.get(header::RANGE)?.to_str().ok()?;

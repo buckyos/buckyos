@@ -3600,6 +3600,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': 'Choisir une vidéo ou un son',
   'aiworkspace.broadcast.noSurface': 'Ce contrôle n\'est pas sur un canevas',
   'aiworkspace.broadcast.tapToPlay': 'Touchez pour lire',
+  'aiworkspace.broadcast.playOriginal': 'Lire la vidéo originale',
   'aiworkspace.todo.title': 'Tâches',
   'aiworkspace.todo.mode': 'Afficher en tant que',
   'aiworkspace.todo.mode.list': 'Liste',

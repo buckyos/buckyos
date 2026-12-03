@@ -27,7 +27,8 @@ impl Srv {
         let nfs = nfs::Nfs::start(dir).await;
         let svc = Service::open(&dir.join("data"), nfs.objects().await).unwrap();
         let tokens: StaticTokens = serde_json::from_value(json!({ "tokens": {
-            "tok-alice": { "principal": "alice", "app_id": APP }, "tok-bob": { "principal": "bob", "app_id": "app:control-panel@bob" } } }))
+            "tok-alice": { "principal": "alice", "app_id": APP }, "tok-bob": { "principal": "bob", "app_id": "app:control-panel@bob" },
+            "tok-alice-plain": { "principal": "alice" } } }))
         .unwrap();
         let state = AppState::new(svc, Arc::new(tokens), Limits { web_dir: web, ..Limits::default() }, None, WishConfig::default());
         let _ = state.ndm_gateway.set(nfs.base.clone());
@@ -129,4 +130,47 @@ async fn printing_without_a_renderer_or_without_export_is_refused() {
     frame["frame_id"] = json!("frame1");
     let r = srv.call("tok-alice", "print.package", frame).await;
     assert_eq!(r["error"]["sub_code"], "PRINT_FRAME_UNUSABLE", "{r}");
+}
+
+/// `asset.grant_preview` (Preview 用途档 TODO 第二期): the assets the caller reads go to its App session, so that session asks
+/// nfs-server for their renditions by `obj_id`; the rest are refused, and a session without an App holds nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn assets_are_handed_to_the_caller_for_their_renditions() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Srv::start(dir.path(), None).await;
+    let created = srv.call("tok-alice", "ws.create", json!({ "title": "Pictures" })).await;
+    let (ws, epoch) = (created["workspace_id"].as_str().unwrap().to_string(), created["epoch"].as_str().unwrap().to_string());
+    let put = srv.nfs.put("alice", "assets", &format!("{ws}/upload/a.png"), vec![7u8; 4096]).await;
+    let staged = srv.call("tok-alice", "asset.import_object", json!({ "workspace_id": ws, "bucket_id": put["bucket_id"], "key": put["key"] })).await;
+    let obj = staged["object_id"].as_str().unwrap().to_string();
+    let r = srv.call("tok-alice", "doc.commit", json!({ "protocol_version": "1.2", "workspace_id": ws, "epoch": epoch, "idempotency_key": "pic",
+        "operations": [{ "op": "entity.create", "entity_id": "pic", "type_id": "buckyos.asset-ref", "parent_id": "data", "order_key": "a",
+                         "payload": { "object_id": obj, "file_name": "a.png" } }] })).await;
+    assert_eq!(r["status"], "accepted", "{r}");
+    let holder = nfs_server::ndm::Principal::new("alice".into(), "app:control-panel".into(), APP.into(), None);
+    assert!(!nfs_server::ndm::holds(&srv.nfs.state, &holder, &obj));
+
+    let unknown = "chunk:0000000000000000000000000000000000000000000000000000000000000000";
+    let r = srv.call("tok-alice", "asset.grant_preview", json!({ "workspace_id": ws, "object_ids": [obj, unknown, obj, "not an id"] })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["granted"], json!([obj]));
+    assert_eq!(r["holder"], true);
+    let mut refused: Vec<String> = serde_json::from_value(r["refused"].clone()).unwrap();
+    refused.sort();
+    assert_eq!(refused, vec![unknown.to_string(), "not an id".to_string()]);
+    assert!(nfs_server::ndm::holds(&srv.nfs.state, &holder, &obj));
+    let other = nfs_server::ndm::Principal::new("bob".into(), "app:control-panel".into(), "app:control-panel@bob".into(), None);
+    assert!(!nfs_server::ndm::holds(&srv.nfs.state, &other, &obj));
+
+    // not a member: the Workspace does not exist for bob
+    let r = srv.call("tok-bob", "asset.grant_preview", json!({ "workspace_id": ws, "object_ids": [obj] })).await;
+    assert_eq!(r["error"]["code"], "NOT_FOUND", "{r}");
+    assert!(!nfs_server::ndm::holds(&srv.nfs.state, &other, &obj));
+    // a session naming no App: nothing to hand over to
+    let r = srv.call("tok-alice-plain", "asset.grant_preview", json!({ "workspace_id": ws, "object_ids": [obj] })).await;
+    assert_eq!((r["ok"].as_bool(), r["holder"].as_bool(), r["granted"].clone()), (Some(true), Some(false), json!([])), "{r}");
+    // bounded, and typed
+    let many: Vec<String> = (0..65).map(|i| format!("chunk:{i:064x}")).collect();
+    assert_eq!(srv.call("tok-alice", "asset.grant_preview", json!({ "workspace_id": ws, "object_ids": many })).await["error"]["code"], "INVALID_OPERATION");
+    assert_eq!(srv.call("tok-alice", "asset.grant_preview", json!({ "workspace_id": ws, "object_ids": obj })).await["error"]["code"], "INVALID_OPERATION");
 }

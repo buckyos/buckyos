@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::records::{self, AgentRecords};
-use crate::skill_packages::{agent_may, recorded_risk, ActingAgent, PikgFetcher, PikgRef, ZonePikgs};
+use crate::skill_packages::{agent_may, recorded_risk, ActingAgent, PikgFetcher, PikgRef, SignerLookup, ZonePikgs, ZoneSigners};
 use buckyos_api::pikg_trust::PikgSourceRecord;
 use libopendan::skills::SkillPackage;
 
@@ -90,6 +90,8 @@ pub struct Home {
     records: Arc<dyn AgentRecords>,
     /// Where a staged skill PIKG is read from (the Zone's named store).
     pikgs: Arc<dyn PikgFetcher>,
+    /// Who a skill PIKG's signer is (the Zone's publishers, users and their Agents, the installer's contacts).
+    signers: Arc<dyn SignerLookup>,
     /// `None` outside a zone, like `desktop_url` (the zone desktop, where
     /// MessageHub is): there is no message system to link to.
     owner_did: Option<String>,
@@ -115,6 +117,7 @@ impl Home {
         Self {
             records,
             pikgs: Arc::new(ZonePikgs),
+            signers: Arc::new(ZoneSigners),
             owner_did,
             desktop_url,
             usage: Mutex::new(HashMap::new()),
@@ -124,6 +127,12 @@ impl Home {
     #[cfg(test)]
     fn with_pikgs(mut self, pikgs: Arc<dyn PikgFetcher>) -> Self {
         self.pikgs = pikgs;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_signers(mut self, signers: Arc<dyn SignerLookup>) -> Self {
+        self.signers = signers;
         self
     }
 
@@ -468,7 +477,7 @@ impl Home {
                 Some(v) => serde_json::from_value(v.clone()).map_err(|e| OpenDanError::InvalidArgument(format!("param `source`: {e}")))?,
             };
             let actor = if caller.agent.is_some() { PikgActorKind::Agent } else { PikgActorKind::Admin };
-            let package = crate::skill_packages::read(self.pikgs.as_ref(), &pikg, source, caller.user, actor).await?;
+            let package = crate::skill_packages::read(self.pikgs.as_ref(), self.signers.as_ref(), &pikg, source, caller.user, actor).await?;
             return Ok((package, None));
         }
         let package = serde_json::from_value(params.get("package").cloned().unwrap_or(Value::Null))
@@ -905,7 +914,8 @@ mod tests {
 mod skill_packages_by_agents {
     use super::*;
     use crate::records::LocalRecords;
-    use crate::skill_packages::test_pikgs::{digest, sample, LocalPikgs, STAGED};
+    use crate::skill_packages::test_pikgs::{digest, sample, signed_sample, FixedSigners, LocalPikgs, STAGED};
+    use buckyos_api::pikg_trust::{SignerDirectory, ZoneAgentSigner};
     use buckyos_api::pikg_trust::PikgRiskLevel;
     use libopendan::FsAgentStateClient;
 
@@ -926,6 +936,19 @@ mod skill_packages_by_agents {
         let agent = FsAgentStateClient::open(dir.path().join("agent"), did, None, None).unwrap();
         let home = Home::new(Arc::new(LocalRecords::memory()), None, None).with_pikgs(Arc::new(LocalPikgs(sample())));
         Target { _dir: dir, agent, home }
+    }
+
+    /// A target whose staged package is the sample signed by `signer`, an Agent of alice's whose key the Zone knows.
+    async fn target_with_signed(did: &str, signer: &str) -> (Target, Value) {
+        let mut t = target(did);
+        let (pem, jwk) = name_lib::generate_ed25519_key_pair();
+        let (path, signed_digest) = signed_sample(t._dir.path(), signer, &pem).await;
+        let agents = vec![ZoneAgentSigner { did: signer.to_string(), owner_user_id: OWNER.to_string(), public_key: jwk["x"].as_str().unwrap().to_string() }];
+        t.home = Home::new(Arc::new(LocalRecords::memory()), None, None)
+            .with_pikgs(Arc::new(LocalPikgs(path)))
+            .with_signers(Arc::new(FixedSigners(SignerDirectory { agents, ..Default::default() })));
+        let params = json!({ "pikg": { "content_obj_id": STAGED, "pikg_digest": signed_digest }, "source": { "kind": "zone_file" } });
+        (t, params)
     }
 
     fn root(t: &Target) -> std::path::PathBuf {
@@ -1004,13 +1027,28 @@ mod skill_packages_by_agents {
         assert!(message.contains(OWNER) && message.contains("password"), "the Agent is told whom to hand it to: {message}");
         assert!(installed(&t).is_none());
 
-        // Not high (unsigned, from a Zone file): the Agent installs it for its owner, and the record says both.
-        let medium = plan(&t, &staged("zone_file"), &itself).await.unwrap();
-        assert_eq!(medium["pikg"]["trust"]["risk_level"], "medium");
-        assert!(blockers(&medium).is_empty());
-        install(&t, &staged("zone_file"), &itself).await.unwrap();
+        // Unsigned, from a Zone file as the Agent says: nobody here signed it, so for an Agent it counts as coming from
+        // outside — high, and the Agent is told to sign what it wrote.
+        let unsigned = plan(&t, &staged("zone_file"), &itself).await.unwrap();
+        assert_eq!((unsigned["pikg"]["trust"]["risk_level"].as_str(), unsigned["pikg"]["trust"]["counted_as_outside"].as_bool()), (Some("high"), Some(true)));
+        assert_eq!(blockers(&unsigned), ["password_required"]);
+        let message = refused(install(&t, &staged("zone_file"), &itself).await);
+        assert!(message.contains("buckyos pikg sign <pikg> --as-agent"), "{message}");
+        assert!(installed(&t).is_none());
+        // The owner's own session rates the same file medium, as before.
+        let by_owner = plan(&t, &staged("zone_file"), &owner(true)).await.unwrap();
+        assert_eq!(by_owner["pikg"]["trust"]["risk_level"], "medium");
+
+        // Signed by an Agent of the Zone (the Agent signed what it wrote): self-signed, low; the Agent installs it for
+        // its owner, and the record says both.
+        let (t, signed) = target_with_signed(ITSELF, ITSELF).await;
+        let low = plan(&t, &signed, &itself).await.unwrap();
+        assert_eq!((low["pikg"]["trust"]["security_level"].as_str(), low["pikg"]["trust"]["risk_level"].as_str()), (Some("self_signed"), Some("low")), "{low}");
+        assert!(blockers(&low).is_empty());
+        install(&t, &signed, &itself).await.unwrap();
         let record = installed(&t).unwrap();
-        assert_eq!((record.app_id.as_str(), record.risk_level), (APP_ID, PikgRiskLevel::Medium));
+        assert_eq!((record.app_id.as_str(), record.risk_level), (APP_ID, PikgRiskLevel::Low));
+        assert_eq!(record.signer_did.as_deref(), Some(ITSELF));
         assert_eq!(record.approved_by, OWNER, "the owner approves through their Agent");
         assert_eq!(record.acting_agent.as_deref(), Some(ITSELF));
         assert_eq!(last_audit_by(&t), ITSELF);
@@ -1025,9 +1063,9 @@ mod skill_packages_by_agents {
     #[tokio::test]
     async fn another_agent_of_the_owner_installs_onto_a_read_only_agent() {
         // What the target may do to the owner's files does not matter: its skills are its AgentRoot's.
-        let t = target(ITSELF);
+        let (t, signed) = target_with_signed(ITSELF, HELPER).await;
         let helper = agent(HELPER, false, true);
-        install(&t, &staged("cli"), &helper).await.unwrap();
+        install(&t, &signed, &helper).await.unwrap();
         let record = installed(&t).unwrap();
         assert_eq!(record.acting_agent.as_deref(), Some(HELPER));
         assert_eq!(record.approved_by, OWNER);

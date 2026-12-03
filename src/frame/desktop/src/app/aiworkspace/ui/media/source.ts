@@ -1,16 +1,23 @@
 /* Workspace assets as Preview sources (多媒体对象 §4.3): the Preview component reads an asset through a host Source
- * Resolver (`aiworkspace-asset`). The source carries the reader of its Workspace's session, so it resolves wherever the
- * component is mounted; the bytes come from the asset route like a picture's. */
+ * Resolver (`aiworkspace-asset`). The source carries the reader of its Workspace (its session's, or a transport's for a
+ * Workspace without one open), so it resolves wherever the component is mounted; the bytes come from the asset route
+ * like a picture's. For its renditions (Preview 用途档 TODO 第二期: a still of the size shown, an inline video) the source
+ * is described without reading it, and the asset is handed to this page's content-store session first
+ * (`previewGranted`): one that cannot be handed over has no Pipeline input, so its original stands in. */
 
 import { registerPreviewSourceResolver } from '../../../../components/preview/hostSources'
-import { PreviewError, type ContentRef, type PreviewSessionContext, type PreviewSessionItemInput, type ResolvedPreviewSource } from '../../../../components/preview/types'
+import { PreviewError, type ContentRef, type PreviewPipelineSource, type PreviewSessionContext, type PreviewSessionItemInput, type ResolvedPreviewSource } from '../../../../components/preview/types'
 import type { ReadOk } from '../../api/session'
 import type { AssetContent, EntityEnvelope } from '../../api/types'
 import { TransportError } from '../../api/transport'
 import type { WorkspaceStore } from '../../state/store'
 import { assetMediaType } from './kinds'
+import { previewGranted, sessionAssetReader, type AssetReader } from './previewGrant'
 
 export const AIWORKSPACE_ASSET_SOURCE = 'aiworkspace-asset'
+
+/** What a source needs of an asset: an AssetRef's payload, a directory member, a cover. */
+export interface AssetFacts { object_id: string; media_type?: string; file_name?: string; size?: number }
 
 export interface AssetSourceValue {
   workspace_id: string
@@ -19,18 +26,28 @@ export interface AssetSourceValue {
   /** Display name and copyable reference (Preview's extension-ref convention). */
   name: string
   reference: string
+  size?: number
   /** Not part of the source's identity (functions do not serialize). */
   read: () => Promise<Blob>
+  /** Handed to this page's content-store session for renditions; false where it cannot be. */
+  grant: () => Promise<boolean>
 }
 
-export function assetSource(store: WorkspaceStore, payload: AssetContent['payload'], name: string): ContentRef {
+/** An asset of the Workspace `store` shows. */
+export function assetSource(store: WorkspaceStore, payload: AssetFacts, name: string): ContentRef {
+  return assetSourceOf(sessionAssetReader(store.session), payload, name)
+}
+
+/** An asset read by `reader` (`transportAssetReader` for a Workspace without a session open here). */
+export function assetSourceOf(reader: AssetReader, asset: AssetFacts, name: string): ContentRef {
   if (!installed) {
     installed = true
-    registerPreviewSourceResolver(AIWORKSPACE_ASSET_SOURCE, { resolvePreviewSource: resolveAsset })
+    registerPreviewSourceResolver(AIWORKSPACE_ASSET_SOURCE, { resolvePreviewSource: resolveAsset, describePreviewSource: describeAsset })
   }
   const value: AssetSourceValue = {
-    workspace_id: store.session.workspaceId, object_id: payload.object_id, media_type: assetMediaType(payload.media_type, payload.file_name),
-    name, reference: payload.object_id, read: () => store.session.fetchAsset(payload.object_id),
+    workspace_id: reader.workspaceId, object_id: asset.object_id, media_type: assetMediaType(asset.media_type, asset.file_name ?? name),
+    name, reference: asset.object_id, ...(typeof asset.size === 'number' ? { size: asset.size } : {}),
+    read: () => reader.read(asset.object_id), grant: () => previewGranted(reader, asset.object_id),
   }
   return { kind: AIWORKSPACE_ASSET_SOURCE, value }
 }
@@ -46,16 +63,39 @@ function failure(error: unknown): PreviewError {
   return new PreviewError('INTERNAL', 'The file could not be loaded', { detail, retryable: true })
 }
 
-async function resolveAsset(source: ContentRef): Promise<ResolvedPreviewSource> {
+function valueOf(source: ContentRef): AssetSourceValue {
   const value = (source as { value?: AssetSourceValue }).value
   if (!value || typeof value.object_id !== 'string' || typeof value.read !== 'function') throw new PreviewError('INVALID_SOURCE', 'Invalid workspace file')
+  return value
+}
+
+function facts(source: ContentRef, value: AssetSourceValue): PreviewPipelineSource {
+  return {
+    originalSource: source, sourceObjectId: value.object_id, inputObjectId: value.object_id, displayName: value.name, size: value.size,
+    objectType: 'file', mediaTypeHints: [value.media_type],
+  }
+}
+
+/** Without reading it: a thumbnail or an inline video asks the Pipeline with this, and reads only to fall back. */
+async function describeAsset(source: ContentRef): Promise<PreviewPipelineSource> {
+  const value = valueOf(source)
+  const granted = typeof value.grant === 'function' && await value.grant()
+  return { ...facts(source, value), pipelineObjectId: granted ? async () => value.object_id : undefined }
+}
+
+async function resolveAsset(source: ContentRef): Promise<ResolvedPreviewSource> {
+  const value = valueOf(source)
   let blob: Blob
   try { blob = await value.read() } catch (error) { throw failure(error) }
   // the asset route serves types it does not list as octet-stream
   const typed = blob.type === value.media_type ? blob : new Blob([blob], { type: value.media_type })
   return {
-    originalSource: source, sourceObjectId: value.object_id, displayName: value.name, size: typed.size, objectType: 'file',
-    mediaTypeHints: [value.media_type], readRef: { kind: 'blob', blob: typed },
+    ...facts(source, value), size: typed.size, readRef: { kind: 'blob', blob: typed },
+    // the viewer converts what this browser cannot show (a HEIC photo, an Office file) once the asset is handed over
+    pipelineObjectId: async () => {
+      if (typeof value.grant === 'function' && await value.grant()) return value.object_id
+      throw new PreviewError('UNSUPPORTED', 'Converted previews need a Zone account')
+    },
   }
 }
 

@@ -3,6 +3,7 @@
  * what this browser can show or play. */
 
 import { detectRuntimeProfile, extensionOf, mediaTypeFromExtension, stripMediaTypeParams } from '../../../../components/preview/mediaTypes'
+import type { AssetFacts } from './source'
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'pdf' | 'file'
 
@@ -48,4 +49,9 @@ export function fileBadge(mediaType: string, fileName: string | undefined): stri
   if (ext) return ext.toUpperCase()
   const sub = mediaType.split('/')[1] ?? ''
   return (sub.replace(/^x-/, '').split(/[.+-]/)[0] || 'FILE').toUpperCase()
+}
+
+/** The stored poster of a video, a PDF or a sound (a JPEG the browser drew when the file was inserted). */
+export function posterFacts(posterId: string | undefined, name: string): AssetFacts | null {
+  return posterId ? { object_id: posterId, media_type: 'image/jpeg', file_name: `${name.replace(/\.[^.]*$/, '')}.poster.jpg` } : null
 }

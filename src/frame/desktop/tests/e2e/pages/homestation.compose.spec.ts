@@ -404,3 +404,115 @@ test.describe('HomeStation composer on a phone', () => {
     expect(errors).toEqual([])
   })
 })
+
+/**
+ * HomeStation files on a node with a Preview Pipeline: originals that are too large to stand in for their stills (the
+ * mock resolves them as bytes in memory, which would), and each ask of the Pipeline recorded as `name:purpose@step`.
+ */
+async function recordPipeline(page: Page) {
+  await page.evaluate(async () => {
+    const sources = '/src/components/preview/hostSources.ts'
+    const providers = '/src/components/preview/provider.ts'
+    const media = '/src/components/preview/mediaTypes.ts'
+    const { previewSourceResolverFor, registerPreviewSourceResolver } = await import(sources) as typeof import('../../../src/components/preview/hostSources')
+    const { ensurePreviewProvider, registerPreviewProvider } = await import(providers) as typeof import('../../../src/components/preview/provider')
+    const { thumbnailEdge } = await import(media) as typeof import('../../../src/components/preview/mediaTypes')
+    const resolver = previewSourceResolverFor('homestation-file')!
+    registerPreviewSourceResolver('homestation-file', {
+      resolvePreviewSource: resolver.resolvePreviewSource,
+      async describePreviewSource(source) {
+        const value = (source as { value: { objId: string; name: string } }).value
+        const type = value.name.endsWith('.webm') ? 'video/webm' : 'image/png'
+        return { originalSource: source, sourceObjectId: value.objId, inputObjectId: value.objId, displayName: value.name, size: 4_000_000, objectType: 'file', mediaTypeHints: [type] }
+      },
+    })
+    const base = await ensurePreviewProvider()
+    const asked: string[] = []
+    Object.assign(window, { __asked: asked })
+    registerPreviewProvider({
+      ...base,
+      ensurePreviewWork(request) {
+        const { purpose, viewport } = request.targetProfile
+        asked.push(`${request.source.displayName}:${purpose}${purpose === 'thumbnail' ? `@${thumbnailEdge(viewport)}` : ''}`)
+        return base.ensurePreviewWork(request)
+      },
+    })
+  })
+}
+
+const asked = (page: Page) => page.evaluate(() => [...(window as never as { __asked: string[] }).__asked].sort())
+
+test.describe('HomeStation composer renditions on a 1280 px screen at 2×', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
+
+  test('P1 P2 an edited long read shows its picture as the 2048 still; the cover templates share one 1280 still, the cover is drawn from the 2048 one', async ({ page }) => {
+    const errors = trackErrors(page)
+    // Pictures drawn on a canvas are decoded (`decode()`); one shown in an <img> is not.
+    await page.addInitScript(() => {
+      const decodes: string[] = []
+      Object.assign(window, { __decodes: decodes, __mockPreviewPlans: { 'beds.png': ['thumbnail'] } })
+      const decode = HTMLImageElement.prototype.decode
+      HTMLImageElement.prototype.decode = function (this: HTMLImageElement) {
+        decodes.push(this.src)
+        return decode.call(this)
+      }
+    })
+    const decodes = () => page.evaluate(() => (window as never as { __decodes: string[] }).__decodes.length)
+    await openHomeStation(page)
+    await page.getByTestId('hs-publish-open').click()
+    await page.getByTestId('hs-publish-mode-article').click()
+    await page.getByTestId('hs-article-title').fill('Beds after a week')
+    await page.getByTestId('hs-article-editor').click()
+    await page.keyboard.type('Both boxes are full now.')
+    await page.keyboard.press('Enter')
+    await page.getByTestId('hs-article-image-file').setInputFiles({ name: 'beds.png', mimeType: 'image/png', buffer: PNG })
+    await expect(page.getByTestId('hs-article-image')).toHaveAttribute('data-status', 'uploaded')
+    // a picture of this device is shown from its own copy
+    await expect(page.getByTestId('hs-article-image').locator('img')).toHaveAttribute('data-thumb', 'local')
+    await page.getByTestId('hs-publish-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
+
+    await recordPipeline(page)
+    const before = await decodes()
+    await openFromMore(page, 'hs-nav-published')
+    await card(page, 'Beds after a week').first().getByText('Beds after a week').first().click()
+    await expect(page.getByTestId('hs-article-body')).toHaveAttribute('data-state', 'ready')
+    await page.getByTestId('hs-detail').getByTestId('hs-card-more').click()
+    await page.getByRole('menuitem', { name: /Edit/ }).click()
+    const picture = page.getByTestId('hs-article-editor').getByTestId('hs-article-image').locator('img')
+    await expect(picture).toHaveAttribute('data-thumb', 'pipeline', { timeout: 15_000 })
+    await expect(picture).toHaveAttribute('src', /^blob:/)
+    await expect(page.getByTestId('hs-article-cover-image')).toBeEnabled()
+    await expect.poll(() => asked(page), { timeout: 15_000 }).toEqual(['beds.png:thumbnail@1280', 'beds.png:thumbnail@2048'])
+    await expect.poll(decodes).toBe(before + 1)
+    // the five template canvases redraw as the title changes, from the same decoded still
+    for (const title of ['Beds after one week', 'Beds after week one', 'The beds after week one']) {
+      await page.getByTestId('hs-article-title').fill(title)
+      await page.waitForTimeout(250)
+    }
+    expect(await decodes()).toBe(before + 1)
+
+    await page.getByTestId('hs-article-cover-image').click()
+    await page.getByTestId('hs-publish-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'New version published' })).toBeVisible()
+    // the uploaded 1200 × 900 cover is drawn from the editor's 2048 still: nothing more is asked, one more decode
+    expect(await asked(page)).toEqual(['beds.png:thumbnail@1280', 'beds.png:thumbnail@2048'])
+    expect(await decodes()).toBe(before + 2)
+    expect(errors).toEqual([])
+  })
+
+  test('F2 a video’s inline clip is asked for once its upload finishes, before anyone reads the post', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await recordPipeline(page)
+    await page.getByTestId('hs-publish-open').click()
+    await page.getByTestId('hs-publish-text').fill('Sunset, inline clip made at upload')
+    await page.getByTestId('hs-publish-file').setInputFiles({ name: 'sunset.webm', mimeType: 'video/webm', buffer: WEBM })
+    await expect(page.getByTestId('hs-publish-attachment').filter({ hasText: 'sunset.webm' })).toHaveAttribute('data-status', 'uploaded')
+    await expect.poll(() => asked(page)).toEqual(['sunset.webm:inline'])
+    await page.getByTestId('hs-publish-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
+    expect(await asked(page)).toEqual(['sunset.webm:inline'])
+    expect(errors).toEqual([])
+  })
+})

@@ -5,10 +5,15 @@
  * device clock says. It plays by Range from the asset's stream address (no whole download). A viewer's own pause and
  * mute stay on their device, "Back to live" returns; the end holds the last frame unless `config.<loop>` is on. Who may
  * change the composite starts and pauses the broadcast, makes their own position the broadcast's, and changes the video
- * — the asset and a fresh anchor in one Commit, so nobody sees the new video at the old position. */
+ * — the asset and a fresh anchor in one Commit, so nobody sees the new video at the old position.
+ *
+ * A video plays by itself here, so it plays the Preview Pipeline's inline rendition (≤720p MP4, Preview 用途档 TODO 第二期;
+ * same duration, so the anchor applies unchanged), never the original: while it is prepared the poster shows; where
+ * there is none (no ffmpeg on the node, offline) the poster stays with "play the original", which switches this viewer
+ * to the original stream only on that tap. A sound plays its own stream (there is no audio rendition). */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Pause, Play, Radio, RotateCcw, Upload, Volume2, VolumeX } from 'lucide-react'
+import { Film, Pause, Play, Radio, RotateCcw, Upload, Volume2, VolumeX } from 'lucide-react'
 import { compositeOf, type CompositionMedia } from '@controls/composite'
 import type { Json, KeyedContent, Operation } from '../../api/types'
 import { aiwsT } from '../../i18n'
@@ -21,6 +26,9 @@ import { mediaBlockSize, stageMediaFile } from './stage'
 import { createOp } from '../blocks/ops'
 import { randomId } from '../../api/ids'
 import { useFilePicker } from '../shell/filePicker'
+import { posterFacts } from './kinds'
+import { sessionAssetReader } from './previewGrant'
+import { useAssetInline, useAssetStill, useShownBox } from './rendition'
 
 export interface Anchor { pos_ms: number; at_ms: number; playing: boolean }
 
@@ -80,8 +88,10 @@ export async function placeBroadcast(store: WorkspaceStore, compositeId: string,
   })
 }
 
-export function BroadcastMedia({ assetId, objectId, kind, name, compositeId, media, config }: {
+export function BroadcastMedia({ assetId, objectId, mediaType, size, poster, kind, name, compositeId, media, config }: {
   assetId: string; objectId: string; kind: 'video' | 'audio'; name: string; compositeId: string; media: CompositionMedia; config: Record<string, unknown>
+  /** The asset's facts (its inline rendition is asked by them) and a video's stored poster. */
+  mediaType: string; size?: number; poster?: string
 }) {
   const { t } = useAiwsText()
   const store = useStore()
@@ -91,20 +101,33 @@ export function BroadcastMedia({ assetId, objectId, kind, name, compositeId, med
   const canRun = Boolean(composite?.capabilities.includes('update'))
   const anchor = anchorOf(config[media.anchor])
   const loop = media.loop ? config[media.loop] === true : false
-  const [url, setUrl] = useState<string | null>(null)
+  const [stream, setStream] = useState<{ objectId: string; url: string } | null>(null)
+  // a viewer who asked for the original (the video has no inline rendition here)
+  const [original, setOriginal] = useState<string | null>(null)
   const [own, setOwn] = useState(false)
   const [muted, setMuted] = useState(true)
   const [blocked, setBlocked] = useState(false)
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null)
+  const reader = sessionAssetReader(store.session)
+  const video = kind === 'video'
+  const facts = { object_id: objectId, media_type: mediaType, file_name: name, size }
+  const inline = useAssetInline(reader, video ? facts : null, name, video && original !== objectId)
+  const screen = useRef<HTMLDivElement>(null)
+  const shown = useShownBox(screen)
+  const posterOf = video ? posterFacts(poster, name) : null
+  const still = useAssetStill(reader, posterOf, posterOf?.file_name ?? name, shown)
+  const streamed = !video || original === objectId
   useEffect(() => {
+    if (!streamed) return
     let live = true
     void store.session.assetStreamUrl(objectId).then(async (u) => {
       // offline (no stream address): the bytes, as a picture's
       const src = u ?? URL.createObjectURL(await store.session.fetchAsset(objectId))
-      if (live) setUrl(src)
+      if (live) setStream({ objectId, url: src })
     })
     return () => { live = false }
-  }, [store, objectId])
+  }, [store, objectId, streamed])
+  const url = streamed ? (stream?.objectId === objectId ? stream.url : null) : inline.status === 'ready' ? inline.url : null
   // following the broadcast: seek beyond 400 ms off, nudge the rate between 80 and 400 ms, pause with it
   useEffect(() => {
     const el = ref.current
@@ -150,11 +173,21 @@ export function BroadcastMedia({ assetId, objectId, kind, name, compositeId, med
     const file = await picker.file(kind === 'video' ? 'video/*' : 'audio/*')
     if (file) await replace(file).catch((error: unknown) => store.notify('error', String(error instanceof Error ? error.message : error)))
   }
-  if (!url) return <div className="aiws-muted aiws-media-loading">{aiwsT('aiworkspace.session.media.loading')}</div>
-  const common = { ref, src: url, preload: 'auto' as const, playsInline: true, muted, controls: own, 'data-testid': `aiws-broadcast-${assetId}`, 'aria-label': name }
+  if (!url && !video) return <div className="aiws-muted aiws-media-loading">{aiwsT('aiworkspace.session.media.loading')}</div>
+  const common = { ref, src: url ?? undefined, preload: 'auto' as const, playsInline: true, muted, controls: own, 'data-testid': `aiws-broadcast-${assetId}`, 'aria-label': name }
+  const rendition = !video ? undefined : streamed ? 'original' : inline.status
   return (
-    <div className={`aiws-media-player aiws-broadcast is-${kind}`} data-role="editor" data-live={own ? 'false' : 'true'} data-playing={anchor?.playing ? 'true' : 'false'} onPointerDown={(e) => e.stopPropagation()}>
-      {kind === 'video' ? <video {...common} /> : <audio {...common} />}
+    <div ref={screen} className={`aiws-media-player aiws-broadcast is-${kind}`} data-role="editor" data-live={own ? 'false' : 'true'} data-playing={anchor?.playing ? 'true' : 'false'} data-rendition={rendition}
+      onPointerDown={(e) => e.stopPropagation()}>
+      {!video ? <audio {...common} />
+        : url ? <video {...common} />
+          : still.status === 'ready' ? <img className="aiws-broadcast-poster" src={still.url} alt={name} draggable={false} decoding="async" data-testid="aiws-broadcast-poster" />
+            : <span className="aiws-broadcast-poster is-empty" role="img" aria-label={name}><Film size={28} aria-hidden="true" /></span>}
+      {video && !url && inline.status === 'unavailable' && (
+        <button type="button" className="aiws-broadcast-original" data-testid="aiws-broadcast-original" onClick={() => setOriginal(objectId)}>
+          <Play size={14} aria-hidden="true" />{t('aiworkspace.broadcast.playOriginal')}
+        </button>
+      )}
       <div className="aiws-broadcast-bar">
         {!own ? (
           <span className="aiws-broadcast-live" data-testid="aiws-broadcast-live"><Radio size={13} aria-hidden="true" />{anchor?.playing ? t('aiworkspace.broadcast.live') : t('aiworkspace.broadcast.paused')}</span>
@@ -165,7 +198,7 @@ export function BroadcastMedia({ assetId, objectId, kind, name, compositeId, med
           onClick={() => { setMuted(!muted); setBlocked(false); if (ref.current?.paused && anchor?.playing && !own) void ref.current.play().catch(() => setBlocked(true)) }}>
           {muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
         </button>
-        {!own && <button type="button" data-testid="aiws-broadcast-own" title={t('aiworkspace.broadcast.ownHint')} onClick={() => { setOwn(true); ref.current?.pause() }}><Pause size={13} aria-hidden="true" /></button>}
+        {!own && url && <button type="button" data-testid="aiws-broadcast-own" title={t('aiworkspace.broadcast.ownHint')} onClick={() => { setOwn(true); ref.current?.pause() }}><Pause size={13} aria-hidden="true" /></button>}
         {canRun && (
           <>
             <span className="aiws-broadcast-sep" />

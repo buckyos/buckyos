@@ -117,6 +117,22 @@ export async function fetchWallpaperWithToken(ref: string): Promise<string | nul
   }
 }
 
+/**
+ * The Preview Pipeline's still of the picture for a `box` of CSS px on this screen (Preview 用途档 TODO 第二期: a
+ * wallpaper takes the ladder step of the screen, at most 2048; a GIF its first frame). Null where the original stands
+ * in: a small picture, a node without a Pipeline, a failed conversion (the desktop keeps its picture), the mock runtime.
+ */
+export async function wallpaperRendition(ref: string, box: { width: number; height: number }): Promise<string | null> {
+  if (isMockRuntime()) return null
+  try {
+    const { ensurePreviewThumbnail } = await import('../components/preview/thumbnail')
+    const still = await ensurePreviewThumbnail({ kind: 'bucket-object', url: ref }, box)
+    return still.via === 'pipeline' ? still.url : null
+  } catch {
+    return null
+  }
+}
+
 /** A URL the page can draw the picture from; the bucket's is immutable (the key is its hash). */
 export async function wallpaperUrl(ref: string): Promise<string | null> {
   if (isMockRuntime()) {

@@ -7,6 +7,7 @@ import type { UseFormReturn } from 'react-hook-form'
 import { attachmentKindOf, attachmentKindOfFile } from '../api/fileKind'
 import { releaseAttachmentImport } from '../api/transport'
 import type { AttachmentInput, PublishInput } from '../datamodel/inputs'
+import { prepareInlineClip } from '../media'
 import { useHomeStationStore } from '../store/context'
 import { prepareForUpload } from './privacy'
 
@@ -52,6 +53,8 @@ export function useAttachments(form: UseFormReturn<PublishInput>, onLocation: (f
     try {
       const object = await store.uploadAttachment(file, kind, { signal: controller.signal, onProgress: (loaded, total) => update(id, { progress: total ? Math.min(99, Math.round(loaded / total * 100)) : 0 }) })
       update(id, { status: 'uploaded', object, progress: 100 })
+      // the feed plays a video's inline clip: its transcode starts now rather than when the first reader scrolls to it
+      if (kind === 'video' && !Array.isArray(file)) prepareInlineClip(object, (file as File).name)
     } catch (error) {
       update(id, { status: controller.signal.aborted ? 'cancelled' : 'failed', error: error instanceof Error ? error.message : String(error) })
     }

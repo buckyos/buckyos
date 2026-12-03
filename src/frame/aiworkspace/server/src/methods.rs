@@ -180,6 +180,7 @@ pub const METHODS: &[MethodSpec] = &[
     m("ext.create_from_template", "experimental", &[MayOwn]),
     m("ext.add_from_template", "experimental", &[MayOwn, Entity(Cap::Structure, "parent_id"), OPS]),
     m("asset.stream_url", "stable", &[SESSION_ROLE]),
+    m("asset.grant_preview", "experimental", &[Handler("read access to each asset as for the asset route; only those are handed to the caller's own App session")]),
     m("session.create", "experimental", &[SESSION_ROLE]),
     m("session.list", "experimental", &[SESSION_ROLE]),
     m("session.list_mine", "experimental", &[SESSION_ROLE]),

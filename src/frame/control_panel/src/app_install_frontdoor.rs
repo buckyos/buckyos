@@ -413,9 +413,10 @@ pub(crate) async fn has_html_controls(reader: &PikgReader) -> bool {
     }
 }
 
-/// Who the signer is, as the installer knows them (G3).
+/// Who the signer is, as the installer knows them (G3): the publisher trust table, the Zone's users and their Agents,
+/// the installer's contacts.
 async fn signer_directory(installer_user_id: &str) -> SignerDirectory {
-    buckyos_api::pikg_trust::load_signer_directory(installer_user_id).await
+    buckyos_api::pikg_trust::signer_directory_for(installer_user_id).await
 }
 
 const GARDEN_SCHEMA: &str = "buckyos.garden/1";

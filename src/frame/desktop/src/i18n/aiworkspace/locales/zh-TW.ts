@@ -3492,6 +3492,7 @@ const text: Record<string, string> = {
   'aiworkspace.broadcast.choose': '選擇影片或音訊',
   'aiworkspace.broadcast.noSurface': '這個控制項不在畫布上',
   'aiworkspace.broadcast.tapToPlay': '點一下播放',
+  'aiworkspace.broadcast.playOriginal': '播放原影片',
   'aiworkspace.todo.title': '待辦事項',
   'aiworkspace.todo.mode': '顯示為',
   'aiworkspace.todo.mode.list': '清單',

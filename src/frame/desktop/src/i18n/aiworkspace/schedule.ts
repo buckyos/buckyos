@@ -82,6 +82,7 @@ export const en: Record<string, string> = {
   'aiworkspace.broadcast.choose': 'Choose a video or sound',
   'aiworkspace.broadcast.noSurface': 'This control is not on a canvas',
   'aiworkspace.broadcast.tapToPlay': 'Tap to play',
+  'aiworkspace.broadcast.playOriginal': 'Play the original video',
 
   'aiworkspace.todo.title': 'To-do',
   'aiworkspace.todo.mode': 'Show as',
@@ -321,6 +322,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.broadcast.choose': '选择视频或音频',
   'aiworkspace.broadcast.noSurface': '这个控件不在画布上',
   'aiworkspace.broadcast.tapToPlay': '点一下播放',
+  'aiworkspace.broadcast.playOriginal': '播放原视频',
 
   'aiworkspace.todo.title': '待办',
   'aiworkspace.todo.mode': '显示为',

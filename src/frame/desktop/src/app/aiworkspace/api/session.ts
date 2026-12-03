@@ -167,6 +167,10 @@ export interface WorkspaceSession {
   serverTime(): Promise<{ server_ms: number; rtt_ms: number } | null>
   /** An address that plays an asset by Range (G17, H6); null where there is none (offline). */
   assetStreamUrl(objectId: string): Promise<string | null>
+  /** Hands these assets to this page's content-store session (`asset.grant_preview`, Preview 用途档 TODO 第二期), so it
+   * asks nfs-server for their renditions (`repr` by `obj_id`): the ids handed over. Empty where there is no such session
+   * (a guest, a development backend, offline, a print page) or the call failed: the originals stand in. */
+  grantPreview(objectIds: string[]): Promise<string[]>
 
   outline(): Promise<EntityEnvelope[]>
   read<C>(entityId: string, selector?: Selector): Promise<ReadOk<C>>
@@ -381,6 +385,12 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
 
   async assetStreamUrl(objectId: string) {
     try { return unwrap(await this.client.assetStreamUrl(this.ws, objectId)).url } catch { return null }
+  }
+
+  async grantPreview(objectIds: string[]) {
+    const transport = this.client.transport
+    if (objectIds.length === 0 || transport.mode !== 'zone' || await transport.isGuest()) return []
+    try { return unwrap(await this.client.assetGrantPreview(this.ws, objectIds)).granted } catch { return [] }
   }
 
   async serverTime() {

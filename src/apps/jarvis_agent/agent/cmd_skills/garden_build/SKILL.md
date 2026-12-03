@@ -26,15 +26,16 @@ cd gardens/<name> && grep -rl '{{' dapp_meta web/garden.json | xargs sed -i 's/{
 
 3. Edit `web/garden.json`: `language` (the owner's, for the interface), `columns` (the sources grouped and ordered as the note asks, titles in the owner's language), `params`. Change code only for what the note asks and the parameters cannot do: read `$OPENDAN_AGENT_ROOT/cmd_skills/garden_build/references/template.md` first. Write what the owner asked and what you made of it into `gardens/<name>/NOTES.md`.
 4. Look at every kind of page at phone width, with the data it will read: the template reference ("Look at a page"). After a change of code, run the template's tests there too.
-5. Package and install it as `buckyos_dev_release` says (a first install of an unsigned local package):
+5. Package it, sign it with your own Agent key, and install it as `buckyos_dev_release` says (a first install of a local package):
 
 ```sh
 cd gardens/<name> && buckyos pikg build ./dapp_meta && buckyos pikg pack ./dapp_dist
+buckyos pikg sign dapp_dist/garden-<name>-<version>.pikg --as-agent
 # install dapp_dist/garden-<name>-<version>.pikg as buckyos_dev_release says, then:
 buckyos app status did:bns:garden-<name>.<owner>
 ```
 
-   `app status` gives the installed version, the instance (`garden-<name>.<owner>.bns.did@<owner>`, the `app` of `garden.json`) and its address. A garden is static web, so even unsigned it is not high risk: as a read-write Agent of an administrator you install it for the owner (the record names them and you). When the control-panel refuses (`[install:admin_required]`: the owner is not an administrator; `[install:password_required]`; or this Agent is read-only), hand the owner the package and the commands, as that manual says, and grant (step 6) once `app status` shows it installed.
+   `app status` gives the installed version, the instance (`garden-<name>.<owner>.bns.did@<owner>`, the `app` of `garden.json`) and its address. Signed by you (an Agent of this Zone), a garden is self-signed static web, low risk: as a read-write Agent of an administrator you install it for the owner (the record names them and you). Unsigned, it would count as coming from outside and need the owner's password: sign every version you build. When the control-panel refuses (`[install:admin_required]`: the owner is not an administrator; `[install:password_required]`; or this Agent is read-only), hand the owner the package and the commands, as that manual says, and grant (step 6) once `app status` shows it installed.
 6. Grant it its sources: `site garden grant garden-<name> --sources <id,id> --title "<title>"`. `--login` only when the owner said that people they let in may also read the sources that need the owner's sign-in. `site garden ls` shows it.
 7. Open its address in the Agent's browser (`agent-browser open <url>`, `agent-browser snapshot`): the garden's title and its columns, or the Zone's sign-in page when this browser is not signed in as the owner. When this runtime cannot reach the address at all (a development Zone's name resolves to `127.0.0.1` inside the container), `buckyos app status` saying it runs is the result: report the address as not opened from here, do not count it as a failure, and do not try other addresses.
 

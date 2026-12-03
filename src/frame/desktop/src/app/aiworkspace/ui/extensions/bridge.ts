@@ -18,6 +18,9 @@ import type { WorkspaceStore } from '../../state/store'
 import { modePolicy, type CanvasMode } from '../blocks/registry'
 import { submitProps } from '../blocks/ops'
 import { isComposite, isFixedComposite, slotRefusal } from '../controls/composite/model'
+import { sessionAssetReader } from '../media/previewGrant'
+import { assetInlineUrl, assetStillUrl, type StillFacts } from '../media/renditionUrl'
+import type { ShownBox } from '../media/rendition'
 import type { HostBridge } from './htmlRuntime'
 
 export interface BridgeTarget {
@@ -51,6 +54,21 @@ export function writeAllowed(store: WorkspaceStore, mode: CanvasMode, interactiv
   // `append` alone: the records a person submits (控件机制 TODO G20); the service decides which those are
   const caps = store.outline.get(entityId)?.capabilities ?? []
   return mode === 'view' && interactive && (caps.includes('update') || caps.includes('append'))
+}
+
+/** A rendition asked of `mediaUrl` / `bytes` (host API 7): null for the original. */
+function renditionOf(options: Json | null | undefined, allowInline: boolean): { purpose: 'thumbnail'; box: ShownBox } | { purpose: 'inline' } | null {
+  if (options === null || options === undefined) return null
+  const o = (typeof options === 'object' && !Array.isArray(options) ? options : {}) as Record<string, Json>
+  if (o.purpose === undefined || o.purpose === null) return null
+  if (o.purpose === 'inline' && allowInline) return { purpose: 'inline' }
+  const size = (v: Json | undefined) => (typeof v === 'number' && Number.isFinite(v) && v >= 1 ? Math.min(Math.round(v), 8192) : null)
+  const width = size(o.width)
+  const height = size(o.height)
+  if (o.purpose === 'thumbnail' && width !== null && height !== null) return { purpose: 'thumbnail', box: { width, height } }
+  throw new Error(allowInline
+    ? "aiws.mediaUrl(binding, member?, options?): options are { purpose: 'thumbnail', width, height } (CSS px) or { purpose: 'inline' } (host API 7)"
+    : "aiws.input(name).bytes(options?): options are { purpose: 'thumbnail', width, height } (CSS px) (host API 7)")
 }
 
 function plain(field: FieldDef, v: Json | undefined): Json | undefined {
@@ -452,7 +470,13 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
           return Object.fromEntries(rec.content.schema.properties.map((p) => [p.name, plain({ ...p, field_id: p.key, def_rev: 0, type_rev: 0, values_rev: 0 } as FieldDef, rec.content.props[p.key]) ?? null]))
         }
         case 'bytes': {
-          const asset = await store.session.read<KeyedContent<{ object_id: string }>>(b.entity_id)
+          const asset = await store.session.read<KeyedContent<StillFacts>>(b.entity_id)
+          // host API 7: the bytes of the still for a box instead of the whole file (null without one)
+          const wanted = renditionOf(args, false)
+          if (wanted?.purpose === 'thumbnail') {
+            const url = await assetStillUrl(sessionAssetReader(store.session), asset.content.payload, asset.content.payload.file_name ?? asset.name ?? b.entity_id, wanted.box)
+            return url ? Array.from(new Uint8Array(await (await fetch(url)).arrayBuffer())) : null
+          }
           const blob = await store.session.fetchAsset(asset.content.payload.object_id)
           return Array.from(new Uint8Array(await blob.arrayBuffer()))
         }
@@ -517,12 +541,22 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       store.userState.set(full, value)
       return null
     },
-    mediaUrl: async (name, member) => {
+    mediaUrl: async (name, member, options) => {
       const b = binding(name)
-      const read = await store.session.read<{ payload: { object_id?: string; members?: Record<string, { object_id?: string }> } }>(b.entity_id)
+      const read = await store.session.read<{ payload: Partial<StillFacts> & { members?: Record<string, Partial<StillFacts>> } }>(b.entity_id)
       const payload = read.content.payload
-      const objectId = member !== null ? payload.members?.[member]?.object_id : payload.object_id
-      if (!objectId) throw new Error(aiwsT('aiworkspace.extension.noMedia', { name: member ?? name }))
+      const file = member !== null ? payload.members?.[member] : payload
+      const objectId = file?.object_id
+      if (!file || !objectId) throw new Error(aiwsT('aiworkspace.extension.noMedia', { name: member ?? name }))
+      // host API 7: a rendition instead of the original — null where there is none now
+      const wanted = renditionOf(options, true)
+      if (wanted) {
+        const facts: StillFacts = { ...file, object_id: objectId }
+        const shown = member ?? file.file_name ?? read.name ?? b.entity_id
+        return wanted.purpose === 'thumbnail'
+          ? assetStillUrl(sessionAssetReader(store.session), facts, shown, wanted.box)
+          : assetInlineUrl(sessionAssetReader(store.session), facts, shown)
+      }
       const url = await store.session.assetStreamUrl(objectId)
       return url ?? URL.createObjectURL(await store.session.fetchAsset(objectId))
     },

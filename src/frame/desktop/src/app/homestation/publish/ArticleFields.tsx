@@ -7,6 +7,7 @@ import type { RefObject } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { ArticleEditor, type ArticleEditorApi } from '../article/ArticleEditor'
 import type { ArticleImages } from '../article/images'
+import type { CoverPicture } from '../covers/picture'
 import type { ArticleCoverData } from '../covers/templates'
 import type { ndn } from 'buckyos'
 import type { ObjId } from '../protocol/feed'
@@ -14,7 +15,7 @@ import type { MentionPick } from '../ui/mentions'
 import { ArticleCoverPicker, type ArticleCoverChoice } from './CoverPicker'
 import { SUMMARY_FROM_BODY, type ArticleState } from './seed'
 
-export function ArticleFields({ article, onArticle, onDoc, initialDoc, editorKey, images, apiRef, onMention, onNotice, prepareImage, cover, onCover, coverData, pictureUrl, currentCover, onOwnCover, onOpenAiws, disabled }: {
+export function ArticleFields({ article, onArticle, onDoc, initialDoc, editorKey, images, apiRef, onMention, onNotice, prepareImage, cover, onCover, coverData, picture, currentCover, onOwnCover, onOpenAiws, disabled }: {
   article: ArticleState
   onArticle: (patch: Partial<ArticleState>) => void
   onDoc: (doc: PMNode) => void
@@ -28,7 +29,7 @@ export function ArticleFields({ article, onArticle, onDoc, initialDoc, editorKey
   cover: ArticleCoverChoice
   onCover: (choice: ArticleCoverChoice) => void
   coverData: Omit<ArticleCoverData, 'picture'>
-  pictureUrl?: string
+  picture?: CoverPicture
   currentCover?: { object: ObjId; file?: ndn.FileObjectJson }
   onOwnCover: (file: File) => void
   onOpenAiws: () => void
@@ -76,7 +77,7 @@ export function ArticleFields({ article, onArticle, onDoc, initialDoc, editorKey
           data-testid="hs-article-summary"
         />
       </label>
-      <ArticleCoverPicker choice={cover} onChoice={onCover} data={coverData} pictureUrl={pictureUrl} current={currentCover} onOwnFile={onOwnCover} />
+      <ArticleCoverPicker choice={cover} onChoice={onCover} data={coverData} picture={picture} current={currentCover} onOwnFile={onOwnCover} />
     </div>
   )
 }

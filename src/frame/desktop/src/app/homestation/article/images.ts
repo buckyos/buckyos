@@ -1,19 +1,31 @@
 /* The pictures of a long read being written: each is a file of the article's `cydir` (`images/<name>`), uploaded as
- * its own object as soon as it is inserted. The editor shows a picture from its local copy while it uploads. */
+ * its own object as soon as it is inserted. The editor shows a picture from its local copy (also once uploaded), and one
+ * the article already has (an edited post, a draft, a Zone file) as the Preview Pipeline's still at the long-read
+ * editor's step, 2048, rather than its original. Only what is shown changes: the post refers to the original objects. */
 
 import type { ndn } from 'buckyos'
-import { mediaUrl } from '../media'
+import { ensurePreviewThumbnail } from '../../../components/preview/thumbnail'
+import type { CoverPicture } from '../covers/picture'
+import { fileSourceRef, stepBox } from '../media'
 import type { ObjId } from '../protocol/feed'
 import { IMAGE_PREFIX, articleImageName } from './schema'
 
 export interface ArticleImage {
   name: string
-  url: string
+  /** A copy on this device (inserted or pasted here); none for a picture the article already has. */
+  url?: string
   status: 'uploading' | 'uploaded' | 'failed'
   object?: ObjId
   file?: ndn.FileObjectJson
   error?: string
 }
+
+/** What the editor shows of a picture: `url` once there is one; `failed` when its still couldn't be made. */
+export interface ShownPicture { url?: string; via?: string; failed?: boolean }
+
+const EDITOR_EDGE = 2048
+
+interface Still extends ShownPicture { controller: AbortController }
 
 const EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/svg+xml': 'svg' }
 
@@ -29,6 +41,8 @@ export class ArticleImages {
   private readonly images = new Map<string, ArticleImage>()
   private readonly listeners = new Set<() => void>()
   private readonly blobUrls: string[] = []
+  private readonly stills = new Map<ObjId, Still>()
+  private readonly covers = new Map<string, CoverPicture>()
   private readonly upload: (file: File) => Promise<ObjId>
   private version = 0
 
@@ -62,7 +76,7 @@ export class ArticleImages {
   addExisting(name: string, object: ObjId, file?: ndn.FileObjectJson): string {
     const known = this.images.get(name)
     const unique = known && known.object !== object ? this.uniqueName(name) : name
-    this.images.set(unique, { name: unique, object, file, status: 'uploaded', url: mediaUrl(object, file, unique) })
+    this.images.set(unique, { name: unique, object, file, status: 'uploaded' })
     this.changed()
     return `${IMAGE_PREFIX}${unique}`
   }
@@ -117,6 +131,42 @@ export class ArticleImages {
     return name ? this.images.get(name) : undefined
   }
 
+  /** The local copy, else the object's still (asked for once, then shared by every view of it). */
+  shown(image: ArticleImage): ShownPicture {
+    if (image.url) return { url: image.url, via: 'local' }
+    if (!image.object) return {}
+    const object = image.object
+    let still = this.stills.get(object)
+    if (!still) {
+      const made: Still = { controller: new AbortController() }
+      still = made
+      this.stills.set(object, made)
+      ensurePreviewThumbnail(fileSourceRef(object, image.file, image.name), stepBox(EDITOR_EDGE), made.controller.signal).then(
+        thumbnail => {
+          made.url = thumbnail.url
+          made.via = thumbnail.via
+          this.changed()
+        },
+        () => {
+          if (made.controller.signal.aborted) return
+          made.failed = true
+          this.changed()
+        },
+      )
+    }
+    return { url: still.url, via: still.via, failed: still.failed }
+  }
+
+  /** The first picture of the body that is in the article, for the cover templates (the same value while it is). */
+  coverPicture(sources: string[]): CoverPicture | undefined {
+    const image = sources.map(src => this.resolve(src)).find(entry => entry?.status === 'uploaded')
+    if (!image) return undefined
+    const key = `${image.name}\n${image.url ?? ''}\n${image.object ?? ''}`
+    let picture = this.covers.get(key)
+    if (!picture) this.covers.set(key, (picture = { local: image.url, object: image.object, file: image.file, name: image.name }))
+    return picture
+  }
+
   /** What the body's pictures add to the publish input, and what still holds it back. */
   summarize(sources: string[]): { images: { name: string; object: ObjId }[]; uploading: number; failed: number } {
     const images: { name: string; object: ObjId }[] = []
@@ -135,5 +185,7 @@ export class ArticleImages {
   dispose() {
     for (const url of this.blobUrls) URL.revokeObjectURL(url)
     this.blobUrls.length = 0
+    for (const still of this.stills.values()) still.controller.abort()
+    this.stills.clear()
   }
 }
