@@ -417,6 +417,7 @@ fn discovery(model_id: &str) -> ProviderDiscoverySnapshot {
                 video_output_token: None,
             }),
             video: None,
+            max_context_tokens: None,
         }],
     }
 }
@@ -1394,6 +1395,64 @@ async fn disabled_auto_sync_keeps_initial_discovery_without_periodic_task() {
     manager.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_provider_that_is_not_answering_yet_is_kept_and_retried_on_backoff() {
+    let store = Arc::new(MemoryStore::default());
+    let scripted = Arc::new(ScriptedDiscovery::new(
+        [
+            Err("HTTP connect failed: Connection refused".into()),
+            Err("HTTP connect failed: Connection refused".into()),
+        ],
+        discovery("gpt-test"),
+    ));
+    let (manager, discovery) = manager(store, scripted.clone());
+    let executable = manager.start(instance("late"), discovery).await.unwrap();
+    assert!(executable.current_inventory().await.models.is_empty());
+    assert_eq!(
+        executable.current_inventory().await.health,
+        ProviderHealthState::Unavailable
+    );
+    assert_eq!(executable.health().await.consecutive_failures, 1);
+    assert!(manager.registry().await.get("late").is_some());
+
+    // The profile refreshes hourly; the retries follow its 10 ms backoff.
+    let published = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let published = manager.registry().await.get("late").unwrap();
+            if !published.current_inventory().await.models.is_empty() {
+                break published;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(scripted.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        published.current_inventory().await.health,
+        ProviderHealthState::Healthy
+    );
+    assert_eq!(published.health().await.consecutive_failures, 0);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_provider_without_inventory_or_periodic_refresh_fails_to_start() {
+    let store = Arc::new(MemoryStore::default());
+    let scripted = Arc::new(ScriptedDiscovery::new(
+        [Err("offline".into())],
+        discovery("gpt-test"),
+    ));
+    let (manager, discovery) = manager(store, scripted);
+    let mut config = instance("manual");
+    config.auto_sync_models = false;
+    assert!(matches!(
+        manager.start(config, discovery).await,
+        Err(ProviderError::Discovery(_))
+    ));
+    assert!(manager.registry().await.get("manual").is_none());
+}
+
 #[test]
 fn instance_rules_exclude_models_before_inventory_publication() {
     let mut config = instance("filtered");
@@ -1653,6 +1712,7 @@ fn backoff_is_bounded_and_fingerprint_is_order_independent() {
             deprecated: false,
             pricing: None,
             video: None,
+            max_context_tokens: None,
         },
     ];
     let mut second = first.clone();
@@ -2478,7 +2538,8 @@ async fn changed_instance_rules_do_not_restore_stale_cached_models() {
         exclude_models: BTreeSet::from(["gpt-test".into()]),
         ..Default::default()
     });
-    assert!(second.start(config, failed).await.is_err());
+    let executable = second.start(config, failed).await.unwrap();
+    assert!(executable.current_inventory().await.models.is_empty());
     second.shutdown().await;
 }
 

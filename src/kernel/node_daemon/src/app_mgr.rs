@@ -145,6 +145,10 @@ impl RunItemControl for AppRunItem {
         "app_service"
     }
 
+    fn deploys_in_background(&self) -> bool {
+        self.app_instance_config.node_execution_spec.app_type == AppType::Model
+    }
+
     async fn deploy(&self, _params: Option<&Vec<String>>) -> Result<()> {
         match self.app_loader.deploy().await {
             Ok(()) => Ok(()),

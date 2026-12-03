@@ -276,7 +276,7 @@ export const appDocCandidateSchema = z
       .optional(),
     version: z.string().min(1),
     version_tag: z.string().optional(),
-    app_type: z.enum(['dapp', 'web', 'agent', 'service']),
+    app_type: z.enum(['dapp', 'web', 'agent', 'service', 'model']),
     owner: hostnameDidSchema,
     controller: hostnameDidSchema,
     author: hostnameDidSchema,

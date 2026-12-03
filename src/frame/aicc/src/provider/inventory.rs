@@ -446,6 +446,10 @@ pub(crate) struct DiscoveredModel {
     /// Video output facts the channel's own catalog reports for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<crate::video::DiscoveredVideoFacts>,
+    /// The context window the channel serves this model with; it only
+    /// narrows the Model Driver's `max_context_tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -612,6 +616,7 @@ pub(crate) fn catalog_only_inventory(
             deprecated: false,
             pricing: None,
             video: None,
+            max_context_tokens: None,
         })
         .collect::<Vec<_>>();
     Some(ProviderDiscoverySnapshot {
@@ -968,6 +973,7 @@ impl InventoryBuilder {
                             deprecated: false,
                             pricing: None,
                             video: None,
+                            max_context_tokens: None,
                         });
                     }
                     continue;
@@ -994,6 +1000,7 @@ impl InventoryBuilder {
                         deprecated: false,
                         pricing: None,
                         video: None,
+                        max_context_tokens: None,
                     });
                 }
             }
@@ -1257,6 +1264,9 @@ impl InventoryBuilder {
             for feature in &discovered.unsupported_features {
                 capabilities.remove(feature);
             }
+            if let Some(window) = discovered.max_context_tokens {
+                narrow_context_window(&mut capabilities, window);
+            }
             api_types.sort_by_key(|api_type| api_type.typed_method());
             if discovered.availability != ModelAvailability::Available || discovered.deprecated {
                 api_types.clear();
@@ -1410,6 +1420,22 @@ impl InventoryBuilder {
             unmatched_models,
             unavailable_presets,
         })
+    }
+}
+
+/// A model served with a smaller window than its Model Driver declares keeps
+/// the smaller one; neither its input nor its output can exceed it.
+fn narrow_context_window(capabilities: &mut BTreeMap<String, Value>, window: u64) {
+    for (name, insert) in [("max_context_tokens", true), ("max_output_tokens", false)] {
+        match capabilities.get(name).map(Value::as_u64) {
+            Some(Some(current)) => {
+                capabilities.insert(name.into(), Value::from(current.min(window)));
+            }
+            None if insert => {
+                capabilities.insert(name.into(), Value::from(window));
+            }
+            _ => {}
+        }
     }
 }
 

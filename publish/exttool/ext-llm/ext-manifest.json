@@ -1,0 +1,105 @@
+{
+  "schema": "buckyos.ext_tools/1",
+  "id": "ext-llm",
+  "version": "1.0.0",
+  "requires": [],
+  "conflicts": [],
+  "online": [
+    {
+      "id": "llama-cpu",
+      "version": "b12774",
+      "desc": "llama.cpp server, CPU build",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-x64.tar.gz", "sha256": "ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034dbb", "size_bytes": 23454685, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "linux-aarch64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-arm64.tar.gz", "sha256": "068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214", "size_bytes": 19014279, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "darwin-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-x64.tar.gz", "sha256": "0368e3dbdae70065a928c130aa235efc84090bb7817c3267998f00df4e6ed862", "size_bytes": 12619002, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip", "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836", "size_bytes": 25288075, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "llama-vulkan",
+      "version": "b12774",
+      "desc": "llama.cpp server, Vulkan build (AMD, Intel and NVIDIA GPUs; needs the system's Vulkan driver)",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-vulkan-x64.tar.gz", "sha256": "75b7044df1232bd5bc78ffc753f14a5a44d9f3b5c67228b6103705c57084d02d", "size_bytes": 37166104, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "linux-aarch64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-vulkan-arm64.tar.gz", "sha256": "e5023727501802ee7692396cf2a018790bb2f0acf989d8c8964bb44ea2b25c7b", "size_bytes": 30138118, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip", "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22", "size_bytes": 39160850, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "llama-cuda12",
+      "version": "b12774",
+      "desc": "llama.cpp server, CUDA 12 build (NVIDIA; CUDA 12.8 on Linux, 12.4 on Windows); runs with cudart-cuda12",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz", "sha256": "0b21de91989e04e7cca05a320b1c075046ce427b59256ba51038df61e52bd5fe", "size_bytes": 220356732, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cuda-12.4-x64.zip", "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3", "size_bytes": 357985904, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "cudart-cuda12",
+      "version": "b12774",
+      "desc": "CUDA 12 runtime libraries for llama-cuda12",
+      "license": "NVIDIA CUDA runtime libraries (cudart, cuBLAS) as the llama.cpp project publishes them beside its CUDA builds (ggml-org/llama.cpp, release b12774), under NVIDIA's CUDA Toolkit EULA, which lets applications ship them. This package neither carries nor redistributes them: the node downloads them from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz", "sha256": "b8fd3ce0bf1a3f437bcd2b2df81e635828d58f3c9f0606faddbe813d56589590", "size_bytes": 594377009, "format": "tar.gz", "rename": [["cudart-llama-b12774-bin-ubuntu-cuda-12.8-x64", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-bin-win-cuda-12.4-x64.zip", "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "size_bytes": 391443627, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "llama-cuda13",
+      "version": "b12774",
+      "desc": "llama.cpp server, CUDA 13.5 build (NVIDIA); runs with cudart-cuda13",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz", "sha256": "15ffe2e6ab20d9383d22ce96e1376a05966b343c3b23e8b4294a602318b5274f", "size_bytes": 225744161, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "linux-aarch64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-cuda-13.5-arm64.tar.gz", "sha256": "3f654b5d2043a6706af30a506fe732dd8a13e01dcb006a0ba54bf767df7fcca9", "size_bytes": 220732422, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cuda-13.5-x64.zip", "sha256": "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f", "size_bytes": 226955179, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "cudart-cuda13",
+      "version": "b12774",
+      "desc": "CUDA 13.5 runtime libraries for llama-cuda13",
+      "license": "NVIDIA CUDA runtime libraries (cudart, cuBLAS) as the llama.cpp project publishes them beside its CUDA builds (ggml-org/llama.cpp, release b12774), under NVIDIA's CUDA Toolkit EULA, which lets applications ship them. This package neither carries nor redistributes them: the node downloads them from that release.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz", "sha256": "bf83f2f5c3a0885fd99b3910cf69997d62976fd6b81b9a8e1230d6f698306bf5", "size_bytes": 444078957, "format": "tar.gz", "rename": [["cudart-llama-b12774-bin-ubuntu-cuda-13.5-x64", "bin"]]},
+        "linux-aarch64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-b12774-bin-ubuntu-cuda-13.5-arm64.tar.gz", "sha256": "1037bcd9fafa31d1d348cba306af4150da2fdb642fe2535c776a1e89bfac744e", "size_bytes": 559874054, "format": "tar.gz", "rename": [["cudart-llama-b12774-bin-ubuntu-cuda-13.5-arm64", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/cudart-llama-bin-win-cuda-13.5-x64.zip", "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", "size_bytes": 426314199, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "llama-rocm",
+      "version": "b12774",
+      "desc": "llama.cpp server, ROCm 10.0 build (AMD GPUs)",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release. The ROCm/HIP libraries the archive bundles keep AMD's licenses.",
+      "auto": false,
+      "platforms": {
+        "linux-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-rocm-10.0-x64.tar.gz", "sha256": "3d77aaa712a3253b0fc4c892bc1a1430d90dc7a103c11c7cb80c2a20cee9921d", "size_bytes": 274916227, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]},
+        "windows-x86_64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-rocm-10.0-x64.zip", "sha256": "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0", "size_bytes": 284696439, "format": "zip", "into": "bin"}
+      }
+    },
+    {
+      "id": "llama-metal",
+      "version": "b12774",
+      "desc": "llama.cpp server, Metal build (Apple Silicon)",
+      "license": "llama.cpp is MIT (LICENSE in the archive), released on GitHub by the ggml authors (ggml-org/llama.cpp, release b12774). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "darwin-arm64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-arm64.tar.gz", "sha256": "70311c4751ed3221e63f47769327dd088d7400f76dcfb81c66ec843db165814d", "size_bytes": 16889601, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]}
+      }
+    }
+  ],
+  "provides": [],
+  "platforms": ["linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "windows-x86_64"],
+  "license": "The package's own files (ext-manifest.json, store/ext-llm/NOTICE.md) are AGPL-3.0-only. It carries no engine: each build of llama.cpp, and the CUDA runtime it needs, is an online item the node downloads from the llama.cpp release on GitHub, under its own license (see each item)",
+  "desc": "Inference engine builds for local models: llama.cpp b12774 for CPU, Vulkan, CUDA 12 / 13, ROCm and Metal. Each build is an online item: nothing is downloaded until a node deploys a model that needs it, or an administrator asks for it"
+}

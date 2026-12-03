@@ -400,7 +400,12 @@ impl BuiltinProviderRegistry {
             }
         };
         let configured_fallback = configured_inventory.is_some();
-        let fallback_inventory = configured_inventory.or(default_inventory);
+        // A catalog default with no models is no fallback: it would turn "the Provider did not answer" into "the
+        // Provider has no models", so neither the start-up retry nor a caller's refresh would see the failure. Every
+        // Provider with rules but no `static_inventory_models` gets such an empty default (buckyos-local, zone-aicc,
+        // vllm-omni... which may well start after AICC).
+        let fallback_inventory =
+            configured_inventory.or(default_inventory.filter(|inventory| !inventory.models.is_empty()));
         let Some(inventory) = fallback_inventory else {
             return Ok(primary);
         };
@@ -830,6 +835,7 @@ mod tests {
         assert_eq!(
             profile_ids,
             BTreeSet::from([
+                "buckyos-local",
                 "claude",
                 "custom",
                 "deepseek",
@@ -1115,7 +1121,7 @@ mod tests {
     fn metadata_source_manager_supplies_all_builtin_catalogs_to_registry() {
         let registry = registry();
         let files = load_builtin_metadata().unwrap();
-        assert_eq!(files.len(), 48);
+        assert_eq!(files.len(), 50);
         assert_eq!(
             files
                 .iter()
@@ -1128,14 +1134,14 @@ mod tests {
                 .iter()
                 .filter(|file| file.kind == CatalogKind::KnownProvider)
                 .count(),
-            15
+            16
         );
         assert_eq!(
             files
                 .iter()
                 .filter(|file| file.kind == CatalogKind::ProviderRules)
                 .count(),
-            17
+            18
         );
         assert_eq!(
             files
@@ -1410,6 +1416,52 @@ mod tests {
             ),
             crate::resource::ResourceInputForm::UrlOnly
         );
+    }
+
+    #[tokio::test]
+    async fn machine_discovery_with_an_empty_catalog_default_reports_the_failure() {
+        // DV: AICC came up before local-models; discovery of `local` fell back to the empty catalog default, reported
+        // success with no models, and nothing retried for 15 minutes.
+        let registry = registry();
+        let binding = registry
+            .resolve(BuiltinProviderRequest {
+                provider_profile_id: "buckyos-local",
+                protocol_adapter_id: "openai-chat-completions",
+                auth_mode: ProviderAuthMode::ApiKey,
+                credential_kind: None,
+                configured_inventory: None,
+            })
+            .unwrap();
+        assert!(binding.profile.default_inventory.as_ref().is_some_and(|i| i.models.is_empty()));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/kapi/local-models/v1", closed.local_addr().unwrap());
+        drop(closed);
+        let instance = ProviderInstanceConfig {
+            provider_instance_name: "local".to_owned(),
+            provider_profile_id: "buckyos-local".to_owned(),
+            protocol_adapter_id: "openai-chat-completions".to_owned(),
+            base_url,
+            operation_base_urls: BTreeMap::new(),
+            credential: CredentialReference { reference: "secret://local".to_owned() },
+            credential_kind: None,
+            provider_rules_id: Some("buckyos-local".to_owned()),
+            region: None,
+            workspace: None,
+            account: None,
+            request_timeout: std::time::Duration::from_secs(5),
+            auto_sync_models: true,
+            instance_rules: None,
+        };
+        let credential = crate::provider::ResolvedCredential::bearer("secret://local", "key").unwrap();
+        let result = binding
+            .discovery
+            .discover(&crate::provider::DiscoveryContext {
+                profile: &binding.profile,
+                instance: &instance,
+                credential: &credential,
+            })
+            .await;
+        assert!(result.is_err(), "an unreachable Provider must not look like one with no models: {result:?}");
     }
 
     #[test]

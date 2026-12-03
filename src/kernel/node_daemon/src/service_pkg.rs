@@ -1065,6 +1065,12 @@ fn spawn_detached_with(
     Ok(pid)
 }
 
+/// A child started elsewhere (a model engine) that the main loop reaps like
+/// the detached ones.
+pub(crate) fn track_detached_child(pid: u32) {
+    DETACHED_CHILDREN.lock().unwrap().insert(pid);
+}
+
 /// Detached service processes whose `Child` was dropped; nothing else waits
 /// for them, so the main loop reaps exactly these pids.
 static DETACHED_CHILDREN: std::sync::Mutex<std::collections::BTreeSet<u32>> =

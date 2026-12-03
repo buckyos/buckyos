@@ -235,6 +235,8 @@ pub trait InstallStageDriver: Send + Sync {
     async fn reconcile_cleanup(&self) -> Result<(), InstallError> {
         Ok(())
     }
+    /// A cancellation was asked for: stop the work of a stage that is still running (a download).
+    fn abort_running(&self, _task_id: &str) {}
     /// Once the installation is active: the record of rule 3 and the Repo actions of L1. Returns the id of the
     /// `installed` action (the record's `proof_id`). Failing it does not undo the installation.
     async fn record_installation(
@@ -1229,6 +1231,7 @@ impl InstallEngine {
             tasks: &self.canceling,
             task_id: task_id.to_string(),
         };
+        self.driver.abort_running(task_id);
         let view = self.store.load(task_id).await?;
         if view.status == InstallTaskStatus::Canceled {
             return self

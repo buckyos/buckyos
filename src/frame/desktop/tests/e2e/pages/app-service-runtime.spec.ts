@@ -113,6 +113,12 @@ test('a native script uses its process evidence without acquiring Docker state',
   expect(item.serviceInfo.endpoint).toBe('https://systest.test.buckyos.io')
 })
 
+test('a model App keeps its own runtime type: local-models runs it, not the node daemon', async ({ page }) => {
+  const item = await map(page, summary({ runtime_type: 'model', web_hosts: [] }))
+  expect(item.runtime).toMatchObject({ type: 'model', docker: null })
+  expect(item.docker).toBeNull()
+})
+
 test('fresh gateway evidence makes a static web app running while its desired state is new', async ({ page }) => {
   const item = await map(page, summary({ runtime_type: 'web', state: 'new' }), webSnapshot(webEvidence()))
   expect(item.status).toBe('running')

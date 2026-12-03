@@ -129,14 +129,14 @@ API Token creation sends the selected `policy_id` and billing `kind` to `api_tok
 
 模型页以 `datamodel/model-catalog.ts` 的 `ModelCatalog` 为读取契约，`ModelCardView` 为派生视图，替代旧 LocalModel 占位页。厂商身份为 Model Driver ID，模型身份为 `(vendorId, id)`，不使用渠道模型名或 exact model 字符串解析身份。已知厂商展示友好名称，新增厂商回退展示 ID。
 
-- `CatalogModel.metadata`：defaults 合并后的全部 Model Driver 语义，详情完整保留；`local_deployable === true` 才进入可本地部署筛选。
-- `CatalogModel.providers`：当前启用 Provider 的库存关联，按 instance 去重，保留本地标记及所有 exact model/variant。`available` 为非空，`local` 为至少一项 `local: true`，不等同于健康或额度判断。
+- `CatalogModel.metadata`：defaults 合并后的全部 Model Driver 语义，详情完整保留；`local_deployable` 只是 AICC 的元数据，卡片的 `deployable/local` 不读它（见下节）。
+- `CatalogModel.providers`：当前启用 Provider 的库存关联，按 instance 去重，保留本地标记及所有 exact model/variant。`available` 为非空，不等同于健康或额度判断。
 - `CatalogSpec.members`：已知模型名、规格 effort selector、家族成员权重和 `active`。未物化成员展示默认权重，空规格默认保留。规格以厂商 header 中的紧凑卡片展示，尽量同行排列，窄屏自动换行；点击后在下方展开成员，同一厂商一次展开一个规格，再次点击收起。成员名称可打开同一详情。
 - `ModelFilters`：由 `modelFiltersSchema`（Zod）定义；`query` 默认空字符串，无长度限制，仅做本地匹配；`available/deployable/local` 默认 false，通过 react-hook-form 管理。关键词忽略大小写和首尾空格，匹配厂商、模型 ID、规格 ID、API 类型；三个状态条件取交集。
 
 目录为有界元数据集合，一次 `models.list` 获取，详情/筛选/规格展开无额外 RPC，无分页。模型 ID 以 numeric locale 排序，统计数字基于完整目录，结果数字基于筛选。SWR 缓存查询结果，30 秒轮询、窗口聚焦、Provider 更新后的 snapshot version 变化和手动刷新均可更新状态；单次目录读取不依赖首页的 usage 或 trace 成功。
 
-状态：首次读取显示 loading；首次失败显示 error/retry；后续刷新失败保留旧目录并显示错误；成功但零元数据显示空目录；筛选无结果有独立提示和清除入口。详情用 MUI Dialog 处理焦点、Esc、遮罩关闭和窄屏布局。本地部署入口当前禁用并解释后续开放，已存在本地 Provider 时展示已部署，不模拟安装进度。
+状态：首次读取显示 loading；首次失败显示 error/retry；后续刷新失败保留旧目录并显示错误；成功但零元数据显示空目录；筛选无结果有独立提示和清除入口。详情用 MUI Dialog 处理焦点、Esc、遮罩关闭和窄屏布局。本地部署见下节。
 
 字段稳定性：身份、providers 关联和规格成员结构是前后端共同契约；metadata 字段可扩展；`llm.additional_specs` 声明额外规格及对应 effort/weight，搜索和模型详情覆盖全部绑定，规格成员来自服务端目录；搜索状态和派生计数属于 UI 实现。新增 `local_deployable` 与 `models.list.catalog` 是本次用户授权的 breaking-change 数据定义更新，无旧结构回退，无新增依赖。
 
@@ -151,6 +151,27 @@ deno test --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/mo
 ```
 
 厂商名旁的按钮控制整个厂商内容的展开/收起，默认展开，收起时仅保留厂商名、模型数量与按钮。模型卡片仅在 `deployable` 为 true 时显示一个本地部署图标：未部署为下载图标，`local` 为 true 时为点亮的本地图标，不再重复显示底部部署标记。
+
+## Local models
+
+本地模型（`notepads/local-model-runtime-todo.md` §4.12）读 `local-models` 服务（kRPC `/kapi/local-models`），类型在 `datamodel/local-models.ts`，与 `buckyos-api/src/local_models.rs` 一一对应（snake_case，无旧结构回退）。
+
+- 读取：`hooks/use-local-models.ts`。`model.list` 每 5 秒；`catalog.list` 每 30 秒、安装任务（task manager 的 `app.install/v1`，只取 `app_type: model`）每 2 秒有下载时 / 15 秒无下载时，这两项只有管理员读。`hardware.get` / `engine.list` 只在“硬件与引擎”面板打开时读。服务不可达（transport、HTTP 404/502/503/504）记为 `unavailable`：不显示任何“可部署/已部署”，部署按钮禁用并说明原因。
+- 卡片：`deployable` = `catalog.list` 里有这个 `(driver, id)`，`local` = `model.list` 里有；下载中的模型卡片显示百分比。
+- 详情“本地部署”：每个量化一行，按能运行的优先、同类大的优先，再未检查、再哪里都放不下；每行写每个节点的适配结论（§4.6 文案）。部署打开 `/sysdlg/app_installer?identifier=<App DID>`；同一模型已装另一个量化（`sibling_installed`）时不能部署，提示先删除。
+- 已装列表：状态（下载中来自安装任务）、等待谁及预计时间、失败原因、引擎、设备/节点、占用内存、最近使用；设置里换引擎（`needs_format` 时说明要换哪种格式的模型）、空闲退出分钟（整数，至少 1）、常驻、立即加载/卸载、删除（确认里写释放的磁盘，走 `apps.uninstall`）。
+- 硬件与引擎面板：每节点开关、设备、各内存池给本地模型的上限（GB，空为不限）、引擎后端探测结果、重新探测、手选后端。
+- 安装对话框（`sysdlg/app_installer/ModelFlow.tsx`）：大小、剩余磁盘、需要的内存、各节点适配、许可；无配置项。磁盘不够（`size.exceeded` / `(disk_full)`）阻止安装；`model_no_fit` 只警告，要再确认一次。信任来源 `config_feed` 写出签名者，`preinstalled` 写“随这个 BuckyOS 版本内置”。
+- Provider：`buckyos-local` 的实例 `local` 由 `local-models` 注册，添加 Provider 向导不列它；Provider 页标为系统管理，不能改密钥或删除，链到模型页。
+- 应用管理：模型 App 不进启动器，类型为“模型”，没有打开/启停/回滚/重新配置，状态在 AI Center 看；卸载照常。
+
+Mock：`mock/local-models.ts`，`?lmScenario=gpu`（默认：12 GB GPU，部分放入、等待中带预计时间、常驻、失败带原因）、`cpu`（无 GPU，后端不可用的原因）、`unavailable`。Mock 安装器不认识模型 App，e2e 用 `window.__mockLocalModels.startInstall(did)` 开始下载。
+
+```sh
+deno test --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/local-models.test.ts
+pnpm exec playwright test --config playwright.aicc.config.ts aicc-local-models.spec.ts
+pnpm exec playwright test tests/e2e/pages/app-installer-real.spec.ts -g "model App"
+```
 
 ## Playground
 

@@ -40,8 +40,10 @@ members = [
     "./frame/aiworkspace/server",
     "./frame/aiworkspace/wasm",
     "./frame/homestation",
+    "./frame/local_models",
 
-    "./test/test_rbac"
+    "./test/test_rbac",
+    "./test/model_engine_stub"
 ]
 
 exclude = [

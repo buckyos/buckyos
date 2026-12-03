@@ -1,0 +1,153 @@
+import {
+  appsInFormats, bestFit, catalogKey, displayState, engineChoices, idleMinutesToSecs, idleSecsToMinutes, installTaskFor,
+  limitGbToMb, localPresence, reservedMb, runsSomewhere, secondsUntil, siblingOf, variantsFor,
+  type LmCatalogEntry, type LmModelState, type LmNodeFit, type ModelPool,
+} from '../../src/app/ai-center/datamodel/local-models.ts'
+import { MockLocalModelsError, MockLocalModelsWorld } from '../../src/app/ai-center/mock/local-models.ts'
+
+function assert(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message)
+}
+
+function assertEquals<T>(actual: T, expected: T, message: string) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+}
+
+function throws(work: () => unknown, code: string, message: string) {
+  try {
+    work()
+  } catch (error) {
+    assert(error instanceof MockLocalModelsError && error.code === code, `${message}: wrong error ${String(error)}`)
+    return
+  }
+  throw new Error(`${message}: did not throw`)
+}
+
+const fit = (node_id: string, f: LmNodeFit['fit']): LmNodeFit => ({ node_id, fit: f, need_mb: 1000 })
+
+function entry(variant: string, size: number, fits: LmNodeFit[], extra: Partial<LmCatalogEntry> = {}): LmCatalogEntry {
+  return {
+    app_did: `did:bns:m-${variant}.buckyos`, app_id: `m-${variant}.buckyos.bns.did`, show_name: `M ${variant}`, version: '1.0.0',
+    catalog: { driver: 'qwen', id: 'm' }, variant, format: 'gguf', mode: 'chat', size_bytes: size,
+    license: { name: 'Apache-2.0' }, engines: ['llama.cpp'], fits, origin: 'preinstalled', ...extra,
+  }
+}
+
+Deno.test('the best fit over the nodes; unknown when no node reported', () => {
+  assertEquals(bestFit([]), null, 'no node')
+  assertEquals(bestFit([fit('a', 'no_fit'), fit('b', 'partial'), fit('c', 'cpu')]), 'partial', 'GPU partial beats CPU only')
+  assertEquals(bestFit([fit('a', 'cpu'), fit('b', 'gpu')]), 'gpu', 'any GPU fit wins')
+  assertEquals(runsSomewhere([fit('a', 'no_fit')]), false, 'fits nowhere')
+  assertEquals(runsSomewhere([]), null, 'not checked')
+})
+
+Deno.test('quantizations list those that run first, largest first, then unchecked, then those that fit nowhere', () => {
+  const items = [
+    entry('q4', 10, [fit('a', 'gpu')]),
+    entry('q8', 30, [fit('a', 'no_fit')]),
+    entry('q6', 20, [fit('a', 'partial')]),
+    entry('fp16', 60, []),
+    entry('other', 99, [fit('a', 'gpu')], { catalog: { driver: 'qwen', id: 'other' } }),
+  ]
+  assertEquals(variantsFor(items, { driver: 'qwen', id: 'm' }).map((item) => item.variant), ['q6', 'q4', 'fp16', 'q8'], 'order')
+})
+
+Deno.test('cards: deployable from catalog.list, local from model.list', () => {
+  const presence = localPresence({ items: [entry('q4', 1, [])], feed_generation: 1 }, null)
+  assert(presence.deployable.has('qwen/m') && presence.installed.size === 0, 'catalog only')
+  assertEquals(catalogKey({ driver: 'qwen', id: 'm' }), 'qwen/m', 'key')
+  assertEquals(localPresence(null, null).deployable.size, 0, 'nothing read')
+})
+
+Deno.test('every backend state has a display state, downloading comes from the install task', () => {
+  const states: LmModelState[] = ['stopped', 'waiting', 'starting', 'ready', 'busy', 'stopping', 'failed']
+  assertEquals(states.map(displayState), ['not_loaded', 'waiting', 'loading', 'ready', 'in_use', 'unloading', 'failed'], 'mapping')
+  const tasks = [{ task_id: 't1', app_did: 'did:bns:x.buckyos', percent: 40, cancellable: true }]
+  assertEquals(installTaskFor(tasks, 'did:bns:x.buckyos')?.task_id, 't1', 'task by DID')
+  assertEquals(installTaskFor(tasks, 'did:bns:y.buckyos'), null, 'no task')
+})
+
+Deno.test('idle exit is whole minutes, at least one; smaller values are refused, not raised', () => {
+  assertEquals(idleMinutesToSecs('5'), 300, 'five minutes')
+  assertEquals(idleMinutesToSecs(' 1 '), 60, 'the minimum')
+  assertEquals(idleMinutesToSecs('0'), null, 'zero')
+  assertEquals(idleMinutesToSecs('0.5'), null, 'fraction')
+  assertEquals(idleMinutesToSecs('-3'), null, 'negative')
+  assertEquals(idleMinutesToSecs(''), null, 'empty')
+  assertEquals(idleSecsToMinutes(90), 2, 'rounded for display')
+})
+
+Deno.test('pool limit field: GB to MiB, empty clears it, beyond the pool is refused', () => {
+  const pool: ModelPool = { name: 'gpu0', kind: 'gpu', total_mb: 12288, reserved_mb: 512, capacity_mb: 11776, device: 'gpu0' }
+  assertEquals(limitGbToMb('8', pool), 8192, '8 GB')
+  assertEquals(limitGbToMb('', pool), undefined, 'no limit')
+  assertEquals(limitGbToMb('13', pool), null, 'more than the device has')
+  assertEquals(limitGbToMb('abc', pool), null, 'not a number')
+  assertEquals(limitGbToMb('0', pool), null, 'zero')
+})
+
+Deno.test('reserved memory, ETA, siblings and the model Apps an engine needs', () => {
+  assertEquals(reservedMb({ reservations: [] }), null, 'nothing held')
+  assertEquals(reservedMb({ reservations: [{ pool: 'gpu0', mb: 11776 }, { pool: 'mem', mb: 6424 }] }), 18200, 'split')
+  assertEquals(secondsUntil(1000, 900_000), 100, 'ahead')
+  assertEquals(secondsUntil(1000, 2_000_000), 0, 'never negative')
+  const items = [entry('q4', 1, []), entry('q8', 2, [], { sibling_installed: 'm-q4.buckyos.bns.did' }), entry('t', 1, [], { format: 'test' })]
+  assertEquals(siblingOf(items, items[1])?.variant, 'q4', 'sibling by AppId')
+  assertEquals(siblingOf(items, items[0]), null, 'no sibling')
+  assertEquals(appsInFormats(items, { driver: 'qwen', id: 'm' }, ['test']).map((item) => item.variant), ['t'], 'format match')
+  const engines = { nodes: [{ node_id: 'a', engines: [
+    { id: 'test-engine', display_name: 'Test engine', version: '1', formats: ['test'], protocols: [] },
+    { id: 'llama.cpp', display_name: 'llama.cpp', version: 'b12774', formats: ['gguf'], protocols: [] },
+  ] }, { node_id: 'b', engines: [{ id: 'llama.cpp', display_name: 'llama.cpp', version: 'b12774', formats: ['gguf'], protocols: [] }] }] }
+  assertEquals(engineChoices(engines, 'llama.cpp').map((engine) => engine.id), ['llama.cpp', 'test-engine'], 'current first, once each')
+})
+
+Deno.test('mock GPU Zone: partial fit, a model waiting with an ETA, keep_loaded, failed with reason', () => {
+  const world = new MockLocalModelsWorld('gpu')
+  const catalog = world.catalog().items
+  const fitOf = (catalogId: string, variant: string) => catalog.find((item) => item.catalog.id === catalogId && item.variant === variant)!.fits[0].fit
+  assertEquals([fitOf('qwen3.5-4b', 'q4_k_m'), fitOf('qwen3.5-27b', 'q4_k_m'), fitOf('qwen3.5-27b', 'q8_0')], ['gpu', 'partial', 'no_fit'], 'fits on a 12 GB GPU')
+  assert(catalog.find((item) => item.catalog.id === 'qwen2.5-coder-32b' && item.variant === 'q8_0')?.sibling_installed === 'qwen2-5-coder-32b-q4-k-m.buckyos.bns.did', 'one quantization per model')
+  const models = world.models().models
+  const waiting = models.find((model) => model.state === 'waiting')!
+  assert(waiting.waiting?.blockers[0].served_name === 'qwen2.5-coder-32b' && waiting.waiting.eta_at !== undefined, 'blocker and ETA')
+  assert(models.some((model) => model.settings.load_policy === 'keep_loaded' && model.state === 'ready'), 'kept loaded')
+  assert(models.some((model) => model.state === 'failed' && model.reason?.includes('exited')), 'failed with a reason')
+  const busy = models.find((model) => model.state === 'busy')!
+  assertEquals(busy.reservations.map((item) => item.pool), ['gpu0', 'mem'], 'partial placement spans GPU and memory')
+})
+
+Deno.test('mock GPU Zone: actions', () => {
+  const world = new MockLocalModelsWorld('gpu')
+  const failed = world.models().models.find((model) => model.state === 'failed')!
+  throws(() => world.setModel({ app_id: failed.app_id, idle_exit_secs: 30 }), 'invalid_param', 'idle under a minute')
+  assertEquals(world.setModel({ app_id: failed.app_id, engine: 'test-engine' }).needs_format, ['test'], 'an engine that cannot read gguf')
+  world.load({ app_id: failed.app_id })
+  assertEquals(world.models().models.find((model) => model.app_id === failed.app_id)?.state, 'starting', 'loading')
+  const busy = world.models().models.find((model) => model.state === 'busy')!
+  world.unload({ app_id: busy.app_id })
+  const after = world.models().models
+  assertEquals(after.find((model) => model.app_id === busy.app_id)?.state, 'stopped', 'unloaded')
+  assert(!after.some((model) => model.state === 'waiting'), 'the waiting model starts once memory is free')
+  world.setDevice({ node_id: 'ood1', pool: 'gpu0', limit_mb: 4096 })
+  assertEquals(world.hardware().nodes[0].status?.pools.find((pool) => pool.name === 'gpu0')?.capacity_mb, 4096, 'limit caps capacity')
+  world.setDevice({ node_id: 'ood1', pool: 'gpu0' })
+  assertEquals(world.hardware().nodes[0].status?.pools.find((pool) => pool.name === 'gpu0')?.limit_mb, undefined, 'no limit_mb clears it')
+  world.selectEngine({ node_id: 'ood1', engine: 'llama.cpp', backend: 'cpu', detect: false })
+  assertEquals(world.hardware().nodes[0].status?.engines['llama.cpp'].selected, 'cpu', 'backend chosen')
+  world.setDevice({ node_id: 'ood1', enabled: false })
+  assertEquals(world.catalog().items[0].fits, [], 'a disabled node is not a candidate')
+  world.uninstall(`${busy.app_id}@alice`)
+  assert(!world.models().models.some((model) => model.app_id === busy.app_id), 'uninstalled')
+})
+
+Deno.test('mock CPU Zone and an unavailable service', () => {
+  const cpu = new MockLocalModelsWorld('cpu')
+  assertEquals(cpu.models().models, [], 'nothing installed')
+  assertEquals(cpu.hardware().nodes[0].status?.devices, [], 'no GPU')
+  const backends = cpu.hardware().nodes[0].status!.engines['llama.cpp'].backends
+  assertEquals(backends.find((item) => item.backend === 'cuda')?.reason, 'No NVIDIA driver found', 'reason for an unusable backend')
+  assertEquals(cpu.catalog().items.find((item) => item.catalog.id === 'qwen3.5-27b' && item.variant === 'q4_k_m')?.fits[0].fit, 'cpu', 'CPU tier')
+  const down = new MockLocalModelsWorld('unavailable')
+  throws(() => down.models(), 'transport', 'unreachable')
+})

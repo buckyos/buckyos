@@ -614,6 +614,7 @@ impl ProductionInstallDriver {
         let pikg_reader = self.open_candidate_pikg(data).await?;
         let pikg_inspection: Option<&PikgInspection> =
             pikg_reader.as_ref().map(|reader| reader.inspection());
+        crate::model_apps::ensure_package_meta(&app_doc).await?;
         let mut inspection = build_install_plan(
             PlannerInput {
                 app_doc: &app_doc,
@@ -873,6 +874,7 @@ impl InstallStageDriver for ProductionInstallDriver {
                 .unwrap_or_else(|| default_install_params(&app_doc, data.request.policy))
         });
 
+        crate::model_apps::ensure_package_meta(&app_doc).await?;
         let mut inspection = build_install_plan(
             PlannerInput {
                 app_doc: &app_doc,
@@ -939,6 +941,7 @@ impl InstallStageDriver for ProductionInstallDriver {
                 &mut inspection,
             );
         }
+        crate::model_apps::complete_inspection(&mut inspection).await;
         Ok(Some(inspection))
     }
 
@@ -991,7 +994,11 @@ impl InstallStageDriver for ProductionInstallDriver {
                 .with_action(buckyos_api::InstallUserAction::ConnectNetwork));
             }
             for content in &missing {
-                self.download_missing_content(view, content).await?;
+                if content.content_id.starts_with("cydir:") {
+                    self.pull_model_weights(view, data, persisted_plan, content).await?;
+                } else {
+                    self.download_missing_content(view, content).await?;
+                }
             }
             let refreshed = self.rebuild_plan(data).await?;
             if refreshed.plan.plan_fingerprint != persisted_plan.plan_fingerprint {
@@ -1043,6 +1050,11 @@ impl InstallStageDriver for ProductionInstallDriver {
             .retain_plan(&named_store, persisted_plan, false)
             .await
             .map_err(|error| retain_error(InstallStage::Acquire, error))?;
+        inspection.status.model = data
+            .state
+            .plan_status
+            .as_ref()
+            .and_then(|status| status.model.clone());
         Ok(inspection.status)
     }
 
@@ -1476,6 +1488,10 @@ impl InstallStageDriver for ProductionInstallDriver {
         self.rollback_impl(view, data).await
     }
 
+    fn abort_running(&self, task_id: &str) {
+        crate::model_apps::abort_pull(task_id);
+    }
+
     async fn release_staging(
         &self,
         view: &InstallTaskView,
@@ -1835,6 +1851,13 @@ impl ContentLocator for NamedStoreContentLocator {
             }
             return ContentLocation::Missing;
         }
+        // a `dir` payload is present only with its whole closure (every file, chunk list and chunk)
+        if obj_id.is_dir_object() {
+            return match named_store.is_object_stored(&obj_id, None).await {
+                Ok(true) => ContentLocation::NamedStore,
+                _ => ContentLocation::Missing,
+            };
+        }
         match named_store.is_object_exist(&obj_id).await {
             Ok(true) => ContentLocation::NamedStore,
             _ => ContentLocation::Missing,
@@ -1920,6 +1943,47 @@ async fn download_object_by_id(
 impl ProductionInstallDriver {
     /// 下载单个缺失内容：Source 顺序尝试，全部失败才报错；
     /// 无论从哪个 Source 取得，最终都按同一 ObjId 验证（内容寻址）。
+    /// The `dir` payload of a model App: its weights, pulled into the weights cache.
+    async fn pull_model_weights(
+        &self,
+        view: &InstallTaskView,
+        data: &AppInstallTaskData,
+        plan: &InstallPlan,
+        content: &InspectedContent,
+    ) -> Result<(), InstallError> {
+        let planned = plan
+            .required_contents
+            .iter()
+            .find(|planned| planned.content_id == content.content_id)
+            .ok_or_else(|| {
+                InstallError::new(
+                    InstallStage::Acquire,
+                    InstallErrorCode::PlanStale,
+                    false,
+                    format!("`{}` is not part of the approved plan", content.content_id),
+                )
+            })?;
+        let package_meta_id = planned.package_meta_id.as_ref().ok_or_else(|| {
+            InstallError::new(
+                InstallStage::Acquire,
+                InstallErrorCode::InvalidPackage,
+                false,
+                format!("`{}` has no PackageMeta", content.content_id),
+            )
+        })?;
+        crate::model_apps::pull_weights(crate::model_apps::WeightsPull {
+            install_task_id: &view.id,
+            creator_user_id: &data.request.creator_user_id,
+            creator_app_id: &data.request.creator_app_id,
+            show_name: &plan.app.show_name,
+            content_id: &content.content_id,
+            size: planned.size.unwrap_or(0),
+            package_meta_id,
+            sources: &content.sources,
+        })
+        .await
+    }
+
     async fn download_missing_content(
         &self,
         view: &InstallTaskView,
@@ -2017,7 +2081,10 @@ async fn own_script_facts_for_install(
 fn deployable_type(app_type: buckyos_api::AppType) -> bool {
     matches!(
         app_type,
-        buckyos_api::AppType::Web | buckyos_api::AppType::AppService | buckyos_api::AppType::Agent
+        buckyos_api::AppType::Web
+            | buckyos_api::AppType::AppService
+            | buckyos_api::AppType::Agent
+            | buckyos_api::AppType::Model
     )
 }
 

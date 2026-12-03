@@ -19,6 +19,7 @@ mod app_shelf;
 mod app_staging;
 mod ext_tools_mgr;
 mod main_agent;
+mod model_apps;
 mod buckets;
 mod cluster_mgr;
 mod config_feed_settings;
@@ -1624,6 +1625,8 @@ pub async fn start_control_panel_service() -> anyhow::Result<()> {
     })?;
     // Agent 运行时 App 的本地 AppDoc 授权只在内存中，恢复安装任务前先重新注册。
     agent_mgr::register_agent_runtime_authorities().await;
+    // Model Apps resolve through the `local-models` feed: registered before install tasks resume.
+    model_apps::start_model_app_feed().await;
     // 启动安装任务恢复循环；正常路径由业务 RPC 直接执行，TaskManager
     // 启动扫描/低频 sweep 恢复重启前或异常遗漏的非终态安装事务。
     control_panel_server.install_runner.start();

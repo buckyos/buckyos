@@ -11,7 +11,7 @@ export type AppState =
   | 'deleted'
   | 'unknown'
 
-export type AppRuntimeType = 'service' | 'dapp' | 'web' | 'agent'
+export type AppRuntimeType = 'service' | 'dapp' | 'web' | 'agent' | 'model'
 export type AppId = string & { readonly __appId: unique symbol }
 export type AppInstanceId = string & { readonly __appInstanceId: unique symbol }
 export type AvailabilityMatchType =

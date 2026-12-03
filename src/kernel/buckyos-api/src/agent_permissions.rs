@@ -300,6 +300,7 @@ mod tests {
             expected_instance_count: 1,
             state: ServiceState::Running,
             spec_config: crate::ServiceSpecConfig::default(),
+            model: None,
         };
         (owner, spec)
     }

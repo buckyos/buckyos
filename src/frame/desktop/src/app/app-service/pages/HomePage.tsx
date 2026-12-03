@@ -182,7 +182,7 @@ function AppCard({
             {serviceText(service).summary}
           </p>
         </div>
-        <StatusBadge service={service} />
+        {service.runtime.type !== 'model' && <StatusBadge service={service} />}
       </div>
 
       <div
@@ -190,6 +190,7 @@ function AppCard({
         style={{ borderColor: 'var(--cp-border)', color: 'var(--cp-muted)' }}
       >
         <span className="min-w-0 truncate">
+          {service.runtime.type === 'model' ? `${t('app22.runtimeType.model')} · ` : ''}
           {service.serviceInfo.node ??
             t('appService.home.localNode', 'Local node')}{' '}
           · v{service.version}

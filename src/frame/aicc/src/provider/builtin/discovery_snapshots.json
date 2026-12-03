@@ -14,6 +14,21 @@
       }
     ]
   },
+  "buckyos-local|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /kapi/local-models/v1/models HTTP/1.1"
+      }
+    ]
+  },
   "claude|*|discovery": {
     "outcome": {
       "models": 0

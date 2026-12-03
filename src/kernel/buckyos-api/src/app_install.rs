@@ -715,6 +715,9 @@ pub struct InstallPlanStatus {
     /// An upgrade of a running app service or Agent runtime: the service stops while the new version starts (I11).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupts_service: bool,
+    /// A `model` App: weight size, disk space, memory fit per node, license (`local_models.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::ModelInspectInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1769,7 +1772,7 @@ pub enum PikgLandingKind {
 impl PikgLandingKind {
     pub fn of(app_type: crate::AppType) -> Option<Self> {
         match app_type {
-            crate::AppType::Web | crate::AppType::AppService => Some(Self::App),
+            crate::AppType::Web | crate::AppType::AppService | crate::AppType::Model => Some(Self::App),
             crate::AppType::Agent => Some(Self::AgentTemplate),
             crate::AppType::Aiws => Some(Self::Aiws),
             crate::AppType::ExtTools => Some(Self::ExtTools),

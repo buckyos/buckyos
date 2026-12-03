@@ -1330,6 +1330,7 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
                     deprecated: false,
                     pricing: None,
                     video: None,
+                    max_context_tokens: None,
                 })
                 .collect(),
         },
@@ -1428,6 +1429,132 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
         candidates.sort();
         assert_eq!(candidates, expected, "{path}");
     }
+}
+
+#[test]
+fn buckyos_local_qwen_keeps_its_served_window_and_both_reasoning_presets() {
+    use crate::provider::{DiscoveredModel, InventoryBuilder, ModelAvailability};
+
+    let catalog = crate::settings::MetadataSources {
+        builtin: crate::settings::load_builtin_metadata().unwrap(),
+        ..Default::default()
+    }
+    .build_snapshot(
+        crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
+        &Default::default(),
+    )
+    .unwrap();
+    let providers = builtin_provider_registry(&catalog).unwrap();
+    let profile = providers
+        .profiles()
+        .find(|profile| profile.provider_profile_id == "buckyos-local")
+        .unwrap();
+    let config = ProviderInstanceConfig {
+        provider_instance_name: "local".into(),
+        provider_profile_id: "buckyos-local".into(),
+        protocol_adapter_id: "openai-chat-completions".into(),
+        base_url: "http://127.0.0.1:3180/kapi/local-models/v1".into(),
+        operation_base_urls: BTreeMap::new(),
+        credential: CredentialReference {
+            reference: "secret://local".into(),
+        },
+        credential_kind: Some(CredentialKind::Bearer),
+        provider_rules_id: Some("buckyos-local".into()),
+        region: None,
+        workspace: None,
+        account: None,
+        request_timeout: Duration::from_secs(900),
+        auto_sync_models: true,
+        instance_rules: None,
+    };
+    let registry = |window: u64| {
+        let inventory = InventoryBuilder::build(
+            profile,
+            &config,
+            ProviderDiscoverySnapshot {
+                revision: None,
+                discovered_at_ms: 1,
+                health: ProviderHealthState::Healthy,
+                models: vec![DiscoveredModel {
+                    provider_model_id: "qwen3.5-4b".into(),
+                    api_types: None,
+                    supported_features: None,
+                    unsupported_features: BTreeSet::new(),
+                    identity: None,
+                    variants: None,
+                    remote_methods: None,
+                    availability: ModelAvailability::Available,
+                    deprecated: false,
+                    pricing: None,
+                    video: None,
+                    max_context_tokens: Some(window),
+                }],
+            },
+            &catalog,
+            &providers.codecs(),
+        )
+        .unwrap();
+        assert!(inventory.unmatched_models.is_empty());
+        assert!(inventory.unavailable_presets.is_empty());
+        let model = &inventory.models[0];
+        assert_eq!(model.capabilities["max_context_tokens"], window);
+        assert_eq!(model.capabilities["max_output_tokens"], window);
+        crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()])
+    };
+    let routes = |registry: &crate::model::ModelRegistry| {
+        [
+            ("llm.fallback", buckyos_api::ApiType::Llm),
+            ("llm.find", buckyos_api::ApiType::Llm),
+            ("llm.summarize", buckyos_api::ApiType::Llm),
+            ("llm.swift", buckyos_api::ApiType::Llm),
+            ("llm.translate", buckyos_api::ApiType::Llm),
+            ("llm.vision", buckyos_api::ApiType::Llm),
+            ("llm.media", buckyos_api::ApiType::Llm),
+            ("vision.caption", buckyos_api::ApiType::VisionCaption),
+        ]
+        .into_iter()
+        .filter_map(|(path, api_type)| {
+            let candidates = registry.resolve_candidates(path, api_type).ok()?;
+            let exact = candidates
+                .candidates
+                .into_iter()
+                .map(|candidate| candidate.model.exact_model.to_string())
+                .collect::<Vec<_>>();
+            (!exact.is_empty()).then(|| format!("{path} -> {}", exact.join(",")))
+        })
+        .collect::<Vec<_>>()
+    };
+
+    let served = registry(16384);
+    let mut exact = served
+        .model_views()
+        .into_iter()
+        .map(|view| view.exact_model)
+        .collect::<Vec<_>>();
+    exact.sort();
+    assert_eq!(
+        exact,
+        [
+            "qwen3.5-4b:reasoning-none@local",
+            "qwen3.5-4b:reasoning-thinking@local",
+            "qwen3.5-4b@local",
+        ]
+    );
+    // llm.vision and llm.media ask for a 32K window.
+    assert_eq!(
+        routes(&served),
+        [
+            "llm.fallback -> qwen3.5-4b:reasoning-thinking@local",
+            "llm.find -> qwen3.5-4b:reasoning-thinking@local",
+            "llm.summarize -> qwen3.5-4b:reasoning-thinking@local",
+            "llm.swift -> qwen3.5-4b:reasoning-none@local",
+            "llm.translate -> qwen3.5-4b:reasoning-thinking@local",
+            "vision.caption -> qwen3.5-4b:reasoning-thinking@local",
+        ]
+    );
+    let routes = routes(&registry(32768));
+    assert!(routes.contains(&"llm.vision -> qwen3.5-4b:reasoning-thinking@local".to_owned()));
+    assert!(routes.contains(&"llm.media -> qwen3.5-4b:reasoning-thinking@local".to_owned()));
 }
 
 #[test]

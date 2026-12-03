@@ -1032,6 +1032,8 @@ const PROCESS_KILL_BASELINE: &[&str] = &[
     "control-panel",
     "control_panel",
     "aicc",
+    "local-models",
+    "local_models",
     "task_manager",
     "task-manager",
     "kmsg",

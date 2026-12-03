@@ -60,6 +60,8 @@ mod aicc_usage_log;
 mod aicc_video;
 mod app_availability;
 mod app_doc;
+pub mod local_models;
+pub use local_models::*;
 pub mod object_extensions;
 pub mod owner_record_ref;
 pub mod owner_resource;
@@ -529,6 +531,7 @@ mod tests {
             },
             run_mode: crate::AppRunMode::Container,
             removal: None,
+            model: None,
         };
         let raw = serde_json::to_string(&config).expect("serialize app_instance_config");
 

@@ -12,6 +12,8 @@ mod zone_route_builder;
 
 #[cfg(test)]
 mod scheduler_test;
+#[cfg(test)]
+mod model_pass_test;
 
 use jsonwebtoken::jwk::Jwk;
 use log::*;
@@ -137,6 +139,8 @@ async fn create_init_list_by_template(
         .add_aiworkspace()
         .await?
         .add_homestation()
+        .await?
+        .add_local_models()
         .await?
         .add_workflow()
         .await?

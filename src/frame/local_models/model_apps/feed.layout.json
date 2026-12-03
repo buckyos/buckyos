@@ -1,0 +1,6 @@
+{
+  "namespace": "local-models",
+  "kinds": [
+    { "kind": "model_app", "dir": "apps", "suffix": ".model_app.json", "id_field": "app_did" }
+  ]
+}

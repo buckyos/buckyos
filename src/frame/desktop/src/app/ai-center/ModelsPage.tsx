@@ -12,6 +12,12 @@ import { CreditPriceBadge, ExactModelLabel, LimitStatusDot, StatusDot } from './
 import { useMyModelPrices } from './hooks/use-policy-api'
 import { isPositiveCredit, modelLimitStatus, type EffectiveModel, type LimitStatus, type PolicyEffectiveResponse } from './datamodel/policy'
 import type { AICenterPage } from './components/layout/nav'
+import { useOpenPikgInstaller } from '../../sysdlg/app_installer/open'
+import { useLocalModels, type LocalModelsView } from './hooks/use-local-models'
+import { catalogKey, localPresence, type LmCatalogEntry } from './datamodel/local-models'
+import { LocalModelsSection } from './components/models/LocalModelsSection'
+import { LocalDeployment } from './components/models/LocalDeployment'
+import { HardwarePanel } from './components/models/HardwarePanel'
 import {
   defaultModelFilters, filterModelCatalog, modelCard, modelFiltersSchema, vendorNames,
   type ModelCardView, type ModelFilters,
@@ -48,8 +54,16 @@ export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => vo
   const { register, control, reset } = useForm<ModelFilters>({ resolver: zodResolver(modelFiltersSchema), defaultValues: defaultModelFilters })
   const filters = useWatch({ control }) as ModelFilters
   const [selected, setSelected] = useState<{ vendor: string; model: string } | null>(null)
-  const vendors = useMemo(() => data ? filterModelCatalog(data, filters) : [], [data, filters])
-  const allModels = useMemo(() => data?.vendors.flatMap((vendor) => vendor.models.map((model) => modelCard(model, vendor.id))) ?? [], [data])
+  const [hardwareOpen, setHardwareOpen] = useState(false)
+  const lm = useLocalModels()
+  const openInstaller = useOpenPikgInstaller()
+  const presence = useMemo(() => localPresence(lm.catalog, lm.models), [lm.catalog, lm.models])
+  const downloads = useMemo(() => new Map(lm.tasks.flatMap((task) => {
+    const entry = lm.catalog?.items.find((item) => item.app_did === task.app_did)
+    return entry ? [[catalogKey(entry.catalog), task.percent] as const] : []
+  })), [lm.tasks, lm.catalog])
+  const vendors = useMemo(() => data ? filterModelCatalog(data, filters, presence) : [], [data, filters, presence])
+  const allModels = useMemo(() => data?.vendors.flatMap((vendor) => vendor.models.map((model) => modelCard(model, vendor.id, presence))) ?? [], [data, presence])
   const selectedModel = allModels.find((model) => model.vendorId === selected?.vendor && model.id === selected.model)
   const stats = [
     [t('aiCenter.models.known'), allModels.length],
@@ -59,6 +73,14 @@ export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => vo
   ] as const
   const showModel = (vendor: string, model: string) => setSelected({ vendor, model })
   const prices = useMyModelPrices()
+  const install = async (launch: Parameters<typeof openInstaller>[0]) => {
+    setSelected(null)
+    await openInstaller(launch).catch(() => undefined)
+    await lm.refresh()
+  }
+  const deploy = (entry: LmCatalogEntry) => void install({ identifier: entry.app_did })
+  const viewTask = (taskId: string) => void install({ taskId })
+  const showLocal = lm.isAdmin === true || lm.unavailable || (lm.models?.models.length ?? 0) > 0
 
   return (
     <div className="flex min-w-0 flex-col gap-5" style={{ color: 'var(--cp-text)' }}>
@@ -82,6 +104,9 @@ export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => vo
           </div>
         ))}
       </div>
+
+      {showLocal && <LocalModelsSection lm={lm} onOpenHardware={() => setHardwareOpen(true)} onViewTask={viewTask} />}
+      {hardwareOpen && <HardwarePanel lm={lm} onClose={() => setHardwareOpen(false)} />}
 
       <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-3" role="search">
         <label className="flex min-h-10 items-center gap-3 rounded-lg px-3 transition-colors focus-within:border-[color:var(--cp-accent)]" style={surface}>
@@ -123,20 +148,21 @@ export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => vo
           <p className="font-medium">{t(allModels.length ? 'aiCenter.models.noMatches' : 'aiCenter.models.empty')}</p>
           <p className="mt-2 text-sm" style={muted}>{t(allModels.length ? 'aiCenter.models.noMatchesHint' : 'aiCenter.models.emptyHint')}</p>
         </div>}
-        {vendors.map((vendor) => <VendorSection key={vendor.id} vendor={vendor} showModel={showModel} prices={prices} />)}
+        {vendors.map((vendor) => <VendorSection key={vendor.id} vendor={vendor} showModel={showModel} prices={prices} downloads={downloads} />)}
       </>}
       <Dialog open={!!selectedModel} onClose={() => setSelected(null)} maxWidth="md" fullWidth aria-labelledby="model-detail-title"
         slotProps={{ paper: { sx: { bgcolor: 'var(--cp-surface-opaque)', backgroundImage: 'none', color: 'var(--cp-text)', border: '1px solid var(--aic-line)', boxShadow: '0 16px 48px rgba(0,0,0,0.18)', borderRadius: 4, margin: 2, width: 'calc(100% - 32px)' } }, backdrop: { sx: { backgroundColor: 'rgba(0,0,0,0.32)' } } }}>
-        {selectedModel && <ModelDetails model={selectedModel} prices={prices.models} onClose={() => setSelected(null)} />}
+        {selectedModel && <ModelDetails model={selectedModel} prices={prices.models} lm={lm} onDeploy={deploy} onViewTask={viewTask} onClose={() => setSelected(null)} />}
       </Dialog>
     </div>
   )
 }
 
-function VendorSection({ vendor, showModel, prices }: {
+function VendorSection({ vendor, showModel, prices, downloads }: {
   vendor: ReturnType<typeof filterModelCatalog>[number]
   showModel: (vendor: string, model: string) => void
   prices: ReturnType<typeof useMyModelPrices>
+  downloads: Map<string, number | null>
 }) {
   const { t } = useI18n()
   const sectionId = useId()
@@ -194,20 +220,21 @@ function VendorSection({ vendor, showModel, prices }: {
         </> : <p className="py-2 text-xs" style={muted}>{t('aiCenter.models.emptySpec')}</p>}
       </div>}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2 2xl:grid-cols-3">
-        {vendor.models.map((model) => <ModelCard key={model.id} model={model} marks={modelMarks(model.providers.flatMap((provider) => provider.exact_models), prices.models, prices.effective)} onClick={() => showModel(vendor.id, model.id)} />)}
+        {vendor.models.map((model) => <ModelCard key={model.id} model={model} marks={modelMarks(model.providers.flatMap((provider) => provider.exact_models), prices.models, prices.effective)}
+          download={downloads.get(catalogKey({ driver: vendor.id, id: model.id }))} onClick={() => showModel(vendor.id, model.id)} />)}
       </div>
     </div>
   </section>
 }
 
-function ModelCard({ model, marks, onClick }: { model: ModelCardView; marks: ModelMarks; onClick: () => void }) {
+function ModelCard({ model, marks, download, onClick }: { model: ModelCardView; marks: ModelMarks; download: number | null | undefined; onClick: () => void }) {
   const { t, locale } = useI18n()
   const context = model.metadata.capabilities?.max_context_tokens
   return <button type="button" onClick={onClick} data-testid="model-card" data-model={model.id} data-available={model.available} data-local={model.local}
     className="aic-card flex min-w-0 flex-col gap-3 p-4 text-left transition-colors hover:bg-[color:var(--cp-surface-2)]">
     <div className="flex w-full items-start justify-between gap-3">
       <span className="aic-id min-w-0 text-sm font-medium">{model.id}</span>
-      {model.deployable && <span role="img" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md" title={t(model.local ? 'aiCenter.models.local' : 'aiCenter.models.deployable')} aria-label={t(model.local ? 'aiCenter.models.local' : 'aiCenter.models.deployable')}
+      {(model.deployable || model.local) && <span role="img" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md" title={t(model.local ? 'aiCenter.models.local' : 'aiCenter.models.deployable')} aria-label={t(model.local ? 'aiCenter.models.local' : 'aiCenter.models.deployable')}
         style={{ color: model.local ? 'var(--cp-text)' : 'var(--cp-muted)', background: 'var(--cp-surface-2)' }}>
         {model.local ? <Monitor size={14} strokeWidth={1.5} /> : <Download size={14} strokeWidth={1.5} />}
       </span>}
@@ -224,6 +251,10 @@ function ModelCard({ model, marks, onClick }: { model: ModelCardView; marks: Mod
       </span>
       {marks.limit && <LimitStatusDot status={marks.limit} />}
     </div>
+    {download !== undefined && <span className="flex items-center gap-1.5 text-xs" data-testid="model-card-download">
+      <Loader2 size={12} strokeWidth={1.5} className="animate-spin" />
+      {download === null ? t('aiCenter.local.state.downloading') : t('aiCenter.local.download.percent', undefined, { percent: Math.round(download) })}
+    </span>}
     {(marks.price || marks.lowBalance) && <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
       {marks.price && <CreditPriceBadge price={marks.price} />}
       {marks.lowBalance && <StatusDot testId="model-credit-low" tone="error" label={t('aiCenter.models.creditLow', 'Your AI Credit is used up')} />}
@@ -231,7 +262,14 @@ function ModelCard({ model, marks, onClick }: { model: ModelCardView; marks: Mod
   </button>
 }
 
-function ModelDetails({ model, prices, onClose }: { model: ModelCardView; prices: Map<string, EffectiveModel>; onClose: () => void }) {
+function ModelDetails({ model, prices, lm, onDeploy, onViewTask, onClose }: {
+  model: ModelCardView
+  prices: Map<string, EffectiveModel>
+  lm: LocalModelsView
+  onDeploy: (entry: LmCatalogEntry) => void
+  onViewTask: (taskId: string) => void
+  onClose: () => void
+}) {
   const { t } = useI18n()
   const llm = model.metadata.llm
   const facts = [
@@ -261,13 +299,7 @@ function ModelDetails({ model, prices, onClose }: { model: ModelCardView; prices
         {prices.get(exact) && <CreditPriceBadge price={prices.get(exact)!.price} />}
       </div>)}
     </div>)}</div> : <p className="text-sm" style={muted}>{t('aiCenter.models.noProviders')}</p>}
-    {model.deployable && <div className="aic-inset mt-5 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-sm font-medium">{t('aiCenter.models.localDeployment')}</span>
-        {model.local ? <span className="flex items-center gap-2 text-sm"><span className="aic-dot" data-tone="ok" />{t('aiCenter.models.local')}</span>
-          : <button type="button" disabled className="aic-btn"><Download size={16} strokeWidth={1.5} />{t('aiCenter.models.deploy')}</button>}
-      </div>
-      {!model.local && <p className="mt-2 text-xs leading-5" style={muted}>{t('aiCenter.models.deployHint')}</p>}
-    </div>}
+    <LocalDeployment catalog={{ driver: model.vendorId, id: model.id }} lm={lm} aiccDeployable={model.metadata.local_deployable === true} onDeploy={onDeploy} onViewTask={onViewTask} />
     <details className="mt-5 rounded-lg" style={surface}>
       <summary className="min-h-11 cursor-pointer px-3 py-3 text-sm">{t('aiCenter.models.allMetadata')}</summary>
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all px-3 pb-3 text-xs leading-5" style={muted}>{JSON.stringify(model.metadata, null, 2)}</pre>

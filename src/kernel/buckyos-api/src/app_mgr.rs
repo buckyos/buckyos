@@ -371,6 +371,9 @@ pub struct AppServiceSpec {
     // pub install_time: u64,//安装时间
     // pub last_start_time: u64,//最后一次启动时间
     pub spec_config: ServiceSpecConfig,
+    /// Run settings of a `model` App (written by local-models; `local_models.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::ModelSpecSection>,
 }
 
 impl AppServiceSpec {
@@ -487,6 +490,9 @@ pub struct AppServiceInstanceConfig {
     /// Set by the scheduler when the App is uninstalled: what node_daemon removes once the instance is stopped (M4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<crate::AppRemovalRequest>,
+    /// Pool reservations of a `model` App instance, written by the scheduler (`local_models.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::ModelInstanceAlloc>,
 }
 impl AppServiceInstanceConfig {
     pub fn new(node_id: &str, app_config: &AppServiceSpec) -> Result<AppServiceInstanceConfig> {
@@ -502,6 +508,7 @@ impl AppServiceInstanceConfig {
             deployment: app_config.deployment.clone(),
             run_mode: AppRunMode::Container,
             removal: None,
+            model: None,
         })
     }
 

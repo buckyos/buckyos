@@ -301,6 +301,7 @@ mod wp08d_tests {
                 deprecated: false,
                 pricing: None,
                 video: None,
+                max_context_tokens: None,
             }],
         }
     }

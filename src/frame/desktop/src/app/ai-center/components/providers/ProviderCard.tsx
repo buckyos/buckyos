@@ -1,7 +1,7 @@
 import { Network, Zap, Cpu, Globe, Cloud, Server } from 'lucide-react'
 import { StatusBadge } from '../shared/StatusBadge'
 import { LongField } from '../shared/LongField'
-import { isManagedSnProvider, type AuthStatus, type ProviderView } from '../../../../api/aicc_mgr'
+import { isLocalModelsProvider, isManagedSnProvider, type AuthStatus, type ProviderView } from '../../../../api/aicc_mgr'
 import { useI18n } from '../../../../i18n/provider'
 
 const providerIcons: Record<string, typeof Network> = {
@@ -33,7 +33,7 @@ export function ProviderCard({ provider, selected, onClick }: ProviderCardProps)
   const Icon = providerIcons[provider.config.provider_type] ?? Server
   const modelCount = provider.status.discovered_models.length
   const degradedCount = provider.status.discovered_models.filter((m) => m.health.status !== 'available').length
-  const managedSn = isManagedSnProvider(provider)
+  const managed = isManagedSnProvider(provider) || isLocalModelsProvider(provider)
   const statusVariant = !provider.config.enabled
     ? 'unknown'
     : provider.config.marked_faulty
@@ -62,7 +62,7 @@ export function ProviderCard({ provider, selected, onClick }: ProviderCardProps)
           mono
           copyable={false}
         />
-        {managedSn && (
+        {managed && (
           <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
             {t('aiCenter.providers.systemManaged', 'System managed')}
           </span>

@@ -94,6 +94,26 @@ class PrepareExtToolsTest(unittest.TestCase):
         self.assertEqual(len(list(self.out.glob("ext-fonts-*.tar.gz"))), 1)
         self.assertTrue(tool.ready(self.out, "1.2.3", "linux-x86_64"))
 
+    def test_the_engine_package_is_seeded_beside_the_others_and_downloads_nothing(self):
+        tool.from_local(self.out, self.payload(), "linux-x86_64")
+        tool.add_fonts(self.out, "linux-x86_64")
+        tool.add_llm(self.out, "linux-x86_64")
+        pin = json.loads((self.out / "ext_tools.json").read_text())
+        self.assertEqual(sorted(pin["packages"]), ["ext-core", "ext-fonts", "ext-llm"])
+        llm = pin["packages"]["ext-llm"]
+        self.assertEqual(llm["app_id"], "ext-llm.buckyos.bns.did")
+        self.assertEqual(llm["manifest"]["provides"], [])
+        self.assertTrue(llm["manifest"]["online"] and all(not item["auto"] for item in llm["manifest"]["online"]))
+        entry = llm["platforms"]["linux-x86_64"]
+        tar = self.out / entry["file"]
+        self.assertEqual(entry["sha256"], "sha256:" + hashlib.sha256(tar.read_bytes()).hexdigest())
+        with tarfile.open(tar) as archive:
+            self.assertEqual(sorted(archive.getnames()), ["ext-manifest.json", "store", "store/ext-llm", "store/ext-llm/NOTICE.md"])
+        tool.add_llm(self.out, "linux-x86_64")
+        again = json.loads((self.out / "ext_tools.json").read_text())["packages"]["ext-llm"]["platforms"]["linux-x86_64"]
+        self.assertEqual(again, entry, "the same bytes every time")
+        self.assertEqual(len(list(self.out.glob("ext-llm-*.tar.gz"))), 1)
+
     def test_no_request_carries_the_default_user_agent(self):
         seen = []
 

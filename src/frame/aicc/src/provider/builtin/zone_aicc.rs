@@ -511,6 +511,11 @@ pub(crate) fn provider_view_snapshot(
                 deprecated: false,
                 pricing: credit_pricing(&base.credit_price, currency),
                 video: None,
+                max_context_tokens: base
+                    .capabilities
+                    .get("max_context_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|window| *window > 0),
             }
         })
         .collect::<Vec<_>>();
@@ -612,6 +617,7 @@ pub(super) fn snapshot_samples(catalog: &crate::catalog::CatalogSnapshot) -> Vec
                 deprecated: false,
                 pricing: None,
                 video: None,
+                max_context_tokens: None,
             });
     }
     picked.into_values().collect()

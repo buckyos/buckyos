@@ -42,6 +42,9 @@ modules:
   homestation:
     type: rust
     name: homestation
+  local_models:
+    type: rust
+    name: local_models
   repo_service:
     type: rust
     name: repo_service
@@ -120,6 +123,7 @@ apps:
       nfs_server: bin/nfs-server/
       aiworkspace: bin/aiworkspace/
       homestation: bin/homestation/
+      local_models: bin/local-models/
       repo_service: bin/repo-service/
       node_active: bin/node-active/
       aicc: bin/aicc/

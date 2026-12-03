@@ -45,7 +45,8 @@ fn load_app_service_spec(
 }
 
 /// How `node_id` runs an instance of `app_config`: an Agent as
-/// [`agent_run_mode`] says; an App with a script package in a container
+/// [`agent_run_mode`] says; a model App natively (node_daemon's `Model`
+/// runtime starts its engine); an App with a script package in a container
 /// where the node has a container runtime, else natively; any other App in
 /// a container.
 pub fn app_run_mode(
@@ -54,8 +55,10 @@ pub fn app_run_mode(
     app_config: &AppServiceSpec,
     input_config: &HashMap<String, String>,
 ) -> AppRunMode {
-    if app_config.app_doc.get_app_type() == AppType::Agent {
-        return agent_run_mode(node_id, app_config, input_config);
+    match app_config.app_doc.get_app_type() {
+        AppType::Agent => return agent_run_mode(node_id, app_config, input_config),
+        AppType::Model => return AppRunMode::Native,
+        _ => {}
     }
     if app_config.app_doc.pkg_list.script.is_some() && !node_info.support_container {
         return AppRunMode::Native;
@@ -88,7 +91,12 @@ fn build_app_service_config(
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     result_config.run_mode = run_mode;
     let has_script_pkg = app_config.app_doc.pkg_list.script.is_some();
-    if run_mode == AppRunMode::Native {
+    if app_config.app_doc.get_app_type() == AppType::Model {
+        // The weights are the only package; the engine comes from the node's ext-llm.
+        if !app_config.app_doc.pkg_list.others.contains_key(MODEL_SUB_PKG_KEY) {
+            return Err(anyhow::anyhow!("a model App needs its model package"));
+        }
+    } else if run_mode == AppRunMode::Native {
         // The node's own OpenDAN runs the Agent package and its own Deno a
         // script package: no image needed.
         if app_config.app_doc.get_app_type() == AppType::Agent {
@@ -130,6 +138,48 @@ fn build_app_service_config(
     result_config.service_ports_config = instance_service_ports;
 
     return Ok(result_config);
+}
+
+/// The node config entry of a model App instance: native, started or stopped as the model
+/// pass decided, the engine port, and the allocation carrying the node's copy of the spec's
+/// `model` section with `requested_at` zeroed, so a new request does not rewrite it.
+pub fn model_instance_config(
+    node_id: &str,
+    app_config: &AppServiceSpec,
+    node_info: &DeviceInfo,
+    alloc: &ModelInstanceAlloc,
+    running: bool,
+) -> Result<AppServiceInstanceConfig> {
+    let section = app_config
+        .model
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("model App {} has no model section", app_config.app_instance_id))?;
+    let ports = model_service_ports(app_config.app_index);
+    let mut config =
+        build_app_service_config(node_id, app_config, node_info, ports, AppRunMode::Native)?;
+    config.target_state = if running {
+        ServiceInstanceState::Started
+    } else {
+        ServiceInstanceState::Stopped
+    };
+    let mut alloc = alloc.clone();
+    alloc.spec = Some(ModelSpecSection {
+        requested_at: 0,
+        ..section.clone()
+    });
+    config.model = Some(alloc);
+    Ok(config)
+}
+
+/// Drops an instance's node config entry.
+pub fn drop_app_instance(replica_key: &ReplicaKey) -> Result<HashMap<String, KVAction>> {
+    let app_instance_id = replica_key
+        .app_instance_id()
+        .ok_or_else(|| anyhow::anyhow!("app replica must use an AppInstanceId key"))?;
+    Ok(HashMap::from([(
+        format!("nodes/{}/config", replica_key.node_id),
+        KVAction::SetByJsonPath(HashMap::from([(format!("/apps/{app_instance_id}"), None)])),
+    )]))
 }
 
 // pub fn alloc_app_service_port(app_index:u16,service_name:&str,expose_port:Option<u16>)->u16 {
@@ -182,20 +232,41 @@ pub fn instance_app_service(
         "will instance_app_service app_config: {},service_ports: {:?}",
         app_instance_id, new_instance.service_ports
     );
-    let app_service_config = build_app_service_config(
-        new_instance.node_id.as_str(),
-        &app_config,
-        &node_info,
-        new_instance.service_ports.clone(),
-        app_run_mode(new_instance.node_id.as_str(), node_info, &app_config, input_config),
-    )?;
+    let app_service_config = if app_config.app_doc.get_app_type() == AppType::Model {
+        let alloc = new_instance
+            .model
+            .as_ref()
+            .and_then(|model| model.alloc.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("model App instance {} has no allocation", app_instance_id))?;
+        let config = model_instance_config(
+            new_instance.node_id.as_str(),
+            &app_config,
+            node_info,
+            alloc,
+            new_instance.state == InstanceState::Running,
+        )?;
+        // The entry carries the engine key: log the decision, not the entry.
+        info!(
+            "will instance model app {} on {}: target={:?} reservations={:?}",
+            app_instance_id, new_instance.node_id, config.target_state, alloc.reservations
+        );
+        config
+    } else {
+        let config = build_app_service_config(
+            new_instance.node_id.as_str(),
+            &app_config,
+            &node_info,
+            new_instance.service_ports.clone(),
+            app_run_mode(new_instance.node_id.as_str(), node_info, &app_config, input_config),
+        )?;
+        info!(
+            "will instance_app_service app_service_config: {}",
+            serde_json::to_string(&config).unwrap()
+        );
+        config
+    };
 
     let mut set_action = HashMap::new();
-    let instance_config_str = serde_json::to_string(&app_service_config).unwrap();
-    info!(
-        "will instance_app_service app_service_config: {}",
-        instance_config_str
-    );
     set_action.insert(
         format!("/apps/{app_instance_id}"),
         Some(serde_json::to_value(&app_service_config).unwrap()),

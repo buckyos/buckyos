@@ -157,6 +157,7 @@ const BUILTIN_PROVIDER_NAMES: Array<[ProviderType, string, string, string, strin
   ['doubao-agent-plan', 'Doubao (Volcengine Ark Agent Plan)', 'https://ark.cn-beijing.volces.com/api/plan/v3', 'openai-responses', ['doubao-media', 'doubao-speech']],
   ['bailian', '阿里云百炼', 'https://{workspace}.{region}.maas.aliyuncs.com/compatible-mode/v1', 'bailian-responses', ['legacy-openai-chat-completions', 'bailian-media']],
   ['zone-aicc', 'BuckyOS AICC', 'https://<zone>/kapi/aicc', 'aicc-krpc'],
+  ['buckyos-local', 'BuckyOS local models', 'http://127.0.0.1:3180/kapi/local-models/v1', 'openai-chat-completions', ['openai-embeddings', 'rerank']],
 ]
 
 const PROVIDER_INFLUENCE_ORDER = new Map<ProviderType, number>(
@@ -2849,6 +2850,13 @@ function providerDisplayName(providerType: ProviderType, instanceName: string): 
 export function isManagedSnProvider(provider: ProviderView): boolean {
   return provider.config.provider_profile_id === 'sn'
     && provider.config.auth_mode === 'dynamic_login'
+}
+
+/** The Known Provider of the Zone's own model Apps: its one instance (`local`) is registered by `local-models`. */
+export const LOCAL_MODELS_PROVIDER_PROFILE = 'buckyos-local'
+
+export function isLocalModelsProvider(provider: ProviderView): boolean {
+  return provider.config.provider_profile_id === LOCAL_MODELS_PROVIDER_PROFILE
 }
 
 function inferPricingMode(models: ModelMetadata[]): PricingMode {

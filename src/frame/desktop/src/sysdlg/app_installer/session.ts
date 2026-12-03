@@ -1,4 +1,5 @@
 import { isPrivilegedUserType } from '../../api/user_type'
+import { bestFit } from '../../app/ai-center/datamodel/local-models'
 import type { InspectSource } from './rpc'
 import type { PikgLandingKind, PikgSourceRef, StagedPikg, WireInspection } from './wire'
 
@@ -26,8 +27,27 @@ export function landingKind(inspection: WireInspection): PikgLandingKind {
 export function kindLabelKey(inspection: WireInspection): string {
   const kind = landingKind(inspection)
   if (kind !== 'app') return `appInstaller.kind.${kind}`
-  return inspection.plan.app_doc.app_type === 'web' ? 'appInstaller.kind.web' : 'appInstaller.kind.dapp'
+  const type = inspection.plan.app_doc.app_type
+  return type === 'web' ? 'appInstaller.kind.web' : type === 'model' ? 'appInstaller.kind.model' : 'appInstaller.kind.dapp'
 }
+
+/** A model App (`app_type: model`): its own confirmation page, no launcher icon, managed in AI Center. */
+export const isModelApp = (inspection: WireInspection) => inspection.plan.app_doc.app_type === 'model'
+
+/** The installer marks a model App's issues with these codes at the end of its (English) text. */
+const isDiskFullIssue = (issue: string) => issue.endsWith('(disk_full)')
+const isModelNoFitWarning = (warning: string) => warning.endsWith('(model_no_fit)')
+
+/** Not enough free disk for the weights still to download: blocks (`size_exceeded`, a `(disk_full)` target issue). */
+export const modelDiskShort = (inspection: WireInspection) => isModelApp(inspection)
+  && (inspection.size?.exceeded === true || (inspection.status.target_issues ?? []).some(isDiskFullIssue))
+
+/** No node has the memory to run it: a warning only, confirmed a second time (P4). */
+export const modelNoFit = (inspection: WireInspection) => isModelApp(inspection)
+  && ((inspection.status.warnings ?? []).some(isModelNoFitWarning) || bestFit(inspection.status.model?.fits ?? []) === 'no_fit')
+
+/** Issues and warnings the model page says in its own words. */
+export const modelOwnIssue = (inspection: WireInspection, text: string) => isModelApp(inspection) && (isDiskFullIssue(text) || isModelNoFitWarning(text))
 
 export function appIdOf(inspection: WireInspection): string {
   return inspection.plan.app_instance_id.split('@')[0] || inspection.plan.app.did
@@ -51,6 +71,8 @@ export function packageBlockers(inspection: WireInspection): string[] {
   if (rejection) reasons.add(`version_${rejection.code}`)
   else if (inspection.blockers?.includes('version_rejected')) reasons.add('version_rejected')
   if (inspection.size?.exceeded) reasons.add('size_exceeded')
+  // A model App's size limit is the free disk: the model page says so itself.
+  if (isModelApp(inspection)) reasons.delete('size_exceeded')
   return [...reasons]
 }
 

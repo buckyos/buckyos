@@ -4,7 +4,7 @@ import type { InstallInput } from './schemas'
 export type TaskId = string
 export type ServiceLayer = 'app' | 'system' | 'kernel'
 export type AppServiceViewStatus = 'loading' | 'ready' | 'error'
-export type RuntimeType = 'docker' | 'script' | 'web' | 'agent' | 'unknown'
+export type RuntimeType = 'docker' | 'script' | 'web' | 'agent' | 'model' | 'unknown'
 export type AppServiceStatus =
   | 'installing'
   | 'deploying'

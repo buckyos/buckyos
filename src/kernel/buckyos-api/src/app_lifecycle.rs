@@ -343,7 +343,7 @@ impl AppPreviousVersion {
 /// An upgrade of a running app service or Agent runtime stops the old instance before the new one starts (the node
 /// prepares the new image or package first, then replaces the container). A static web App switches its directory.
 pub fn upgrade_interrupts_service(app_type: AppType, running: bool) -> bool {
-    running && matches!(app_type, AppType::AppService | AppType::Agent)
+    running && matches!(app_type, AppType::AppService | AppType::Agent | AppType::Model)
 }
 
 // ---------------------------------------------------------------------------

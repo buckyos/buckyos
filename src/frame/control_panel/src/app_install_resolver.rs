@@ -329,7 +329,7 @@ impl NameClientAppResolver {
         }
     }
 
-    fn map_evidence(choice: &name_client::Choice) -> DidEvidenceLevel {
+    pub(crate) fn map_evidence(choice: &name_client::Choice) -> DidEvidenceLevel {
         if choice.report.is_published || choice.source.tier == name_client::SourceTier::Authority {
             DidEvidenceLevel::Anchored
         } else {

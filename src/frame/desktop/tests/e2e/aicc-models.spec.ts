@@ -49,8 +49,7 @@ test('catalog cards, specifications, details and combined filters', async ({ pag
   await page.getByRole('textbox').fill('QWEN3.5')
   await expect(page.getByTestId('model-card')).toHaveCount(1)
   await page.getByTestId('model-card').click()
-  await expect(page.getByRole('button', { name: 'Deploy locally', exact: true })).toBeDisabled()
-  await expect(page.getByRole('dialog')).toContainText('future release')
+  await expect(page.getByRole('button', { name: 'Deploy q4_k_m', exact: true })).toBeEnabled()
   await page.keyboard.press('Escape')
   await page.getByRole('textbox').fill('no-such-model')
   await expect(page.getByText('No matching models', { exact: true })).toBeVisible()
@@ -70,28 +69,24 @@ test('catalog remains browsable without providers', async ({ page }) => {
   await expect(page.getByTestId('model-card')).toHaveCount(0)
 })
 
-test('refresh lights the local indicator only after local inventory appears', async ({ page }) => {
+test('local and deployable follow local-models, not AICC providers or metadata', async ({ page }) => {
   await page.route('**/src/app/ai-center/mock/model-catalog.ts*', (route) => route.fulfill({
     contentType: 'application/javascript',
     body: `export function mockModelCatalog() {
-      return { revision: 1, vendors: [{ id: 'qwen', revision: 1, specs: [], models: [{
-        id: 'qwen3.5-27b', metadata: {local_deployable: true},
-        providers: globalThis.localProviderReady ? [{id: 'local-engine', local: true, exact_models: ['alias@local-engine']}] : []
-      }] }] };
+      return { revision: 1, vendors: [{ id: 'qwen', revision: 1, specs: [], models: [
+        { id: 'qwen3.5-27b', metadata: {}, providers: [{id: 'local-engine', local: true, exact_models: ['alias@local-engine']}] },
+        { id: 'not-in-local-models', metadata: {local_deployable: true}, providers: [] },
+      ] }] };
     }`,
   }))
   await openModels(page)
-  const card = page.getByTestId('model-card')
-  await expect(card).toHaveAttribute('data-local', 'false')
-  await expect(card).toHaveAttribute('data-available', 'false')
-  await expect(card.getByRole('img', { name: 'Locally deployable', exact: true })).toBeVisible()
-  await page.evaluate(() => { (globalThis as unknown as { localProviderReady: boolean }).localProviderReady = true })
-  await page.getByRole('button', { name: 'Refresh model catalog', exact: true }).click()
-  await expect(card).toHaveAttribute('data-local', 'true')
+  const card = page.locator('[data-model="qwen3.5-27b"]')
   await expect(card).toHaveAttribute('data-available', 'true')
-  await expect(card.getByRole('img', { name: 'Deployed locally', exact: true })).toBeVisible()
-  await page.getByRole('checkbox', { name: 'Deployed locally only', exact: true }).check()
-  await expect(card).toHaveCount(1)
+  await expect(card).toHaveAttribute('data-local', 'false')
+  await expect(card.getByRole('img', { name: 'Locally deployable', exact: true })).toBeVisible()
+  await expect(page.locator('[data-model="not-in-local-models"]').getByRole('img')).toHaveCount(0)
+  await page.getByRole('checkbox', { name: 'Locally deployable only', exact: true }).check()
+  await expect(page.getByTestId('model-card')).toHaveCount(1)
 })
 
 test.describe('touch viewport', () => {
@@ -124,7 +119,7 @@ test('loading, error retry and empty catalog states', async ({ page }) => {
     }`,
   }))
   await openModels(page)
-  await expect(page.getByRole('status')).toContainText('Loading model catalog')
+  await expect(page.getByRole('status').filter({ hasText: 'Loading model catalog' })).toBeVisible()
   await page.evaluate(() => (globalThis as unknown as { rejectCatalog: () => void }).rejectCatalog())
   await expect(page.getByRole('alert')).toContainText('Could not refresh')
   await page.getByRole('button', { name: 'Retry', exact: true }).click()

@@ -280,6 +280,7 @@ function Stop-LegacyBuckyProcesses {
       "nfs_server",
       "aiworkspace",
       "homestation",
+      "local_models",
       "repo-service",
       "repo_service",
       "control-panel",

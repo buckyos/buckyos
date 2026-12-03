@@ -1,0 +1,105 @@
+{
+  "version": "1.0.0",
+  "source_date_epoch": 1796256000,
+  "models": [
+    {
+      "show_name": "Qwen3.5 4B (Q4_K_M)",
+      "weights_dir": "qwen3.5-4b-q4_k_m",
+      "model": {
+        "schema": "buckyos.model/1",
+        "catalog": { "driver": "qwen", "id": "qwen3.5-4b" },
+        "variant": "q4_k_m",
+        "format": "gguf",
+        "mode": "chat",
+        "files": [
+          { "role": "model", "name": "Qwen3.5-4B-Q4_K_M.gguf" },
+          { "role": "mmproj", "name": "mmproj-Qwen3.5-4B-Q8_0.gguf" }
+        ],
+        "mem_mb": { "base": 4300, "per_1k_ctx": 32 },
+        "defaults": { "ctx_size": 16384, "parallel": 1 },
+        "license": { "name": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0" },
+        "upstream": [
+          {
+            "name": "Qwen3.5-4B-Q4_K_M.gguf",
+            "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf",
+            "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+            "size": 3032091584
+          },
+          {
+            "name": "mmproj-Qwen3.5-4B-Q8_0.gguf",
+            "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/mmproj-Qwen3.5-4B-Q8_0.gguf",
+            "sha256": "5a5ba634d46f9888599963bfc52194eadf099e1efdbee46d71957d911cf62654",
+            "size": 366894560
+          }
+        ],
+        "origin": "ggml-org/Qwen3.5-4B-GGUF@8d43d974 (GGUF conversion by the llama.cpp project); base model Qwen/Qwen3.5-4B@851bf6e8, Apache-2.0"
+      }
+    },
+    {
+      "show_name": "Qwen3.5 27B (Q4_K_M)",
+      "weights_dir": "qwen3.5-27b-q4_k_m",
+      "model": {
+        "schema": "buckyos.model/1",
+        "catalog": { "driver": "qwen", "id": "qwen3.5-27b" },
+        "variant": "q4_k_m",
+        "format": "gguf",
+        "mode": "chat",
+        "files": [
+          { "role": "model", "name": "Qwen3.5-27B-Q4_K_M.gguf" },
+          { "role": "mmproj", "name": "mmproj-F16.gguf" }
+        ],
+        "mem_mb": { "base": 17900, "per_1k_ctx": 72 },
+        "defaults": { "ctx_size": 16384, "parallel": 1 },
+        "license": { "name": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0" },
+        "upstream": [
+          {
+            "name": "Qwen3.5-27B-Q4_K_M.gguf",
+            "url": "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/3221f178a6b842d04f1fb42f1c413534adcc0a6a/Qwen3.5-27B-Q4_K_M.gguf",
+            "sha256": "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
+            "size": 16740812704
+          },
+          {
+            "name": "mmproj-F16.gguf",
+            "url": "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/3221f178a6b842d04f1fb42f1c413534adcc0a6a/mmproj-F16.gguf",
+            "sha256": "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217",
+            "size": 927607040
+          }
+        ],
+        "origin": "community quantization unsloth/Qwen3.5-27B-GGUF@3221f178 (no official or ggml-org GGUF exists); base model Qwen/Qwen3.5-27B@81a287ca, Apache-2.0"
+      }
+    },
+    {
+      "show_name": "Qwen3.6 35B-A3B (Q4_K_M)",
+      "weights_dir": "qwen3.6-35b-a3b-q4_k_m",
+      "model": {
+        "schema": "buckyos.model/1",
+        "catalog": { "driver": "qwen", "id": "qwen3.6-35b-a3b" },
+        "variant": "q4_k_m",
+        "format": "gguf",
+        "mode": "chat",
+        "files": [
+          { "role": "model", "name": "Qwen3.6-35B-A3B-Q4_K_M.gguf" },
+          { "role": "mmproj", "name": "mmproj-Qwen3.6-35B-A3B-Q8_0.gguf" }
+        ],
+        "mem_mb": { "base": 21200, "per_1k_ctx": 22 },
+        "defaults": { "ctx_size": 16384, "parallel": 1 },
+        "license": { "name": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0" },
+        "upstream": [
+          {
+            "name": "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+            "url": "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a/Qwen3.6-35B-A3B-Q4_K_M.gguf",
+            "sha256": "f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8",
+            "size": 20542732576
+          },
+          {
+            "name": "mmproj-Qwen3.6-35B-A3B-Q8_0.gguf",
+            "url": "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a/mmproj-Qwen3.6-35B-A3B-Q8_0.gguf",
+            "sha256": "904cbf8c8e876220066ab3bf676c7efa40f3da372276fdaf8b01d2fb2a37a51d",
+            "size": 614194304
+          }
+        ],
+        "origin": "ggml-org/Qwen3.6-35B-A3B-GGUF@52f9f9b8 (GGUF conversion by the llama.cpp project); base model Qwen/Qwen3.6-35B-A3B@345d467b, Apache-2.0"
+      }
+    }
+  ]
+}

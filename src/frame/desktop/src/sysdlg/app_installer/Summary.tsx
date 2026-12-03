@@ -2,7 +2,7 @@ import { Package } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { TrustPanel } from './TrustPanel'
 import { formatBytes, localized, Notice, Row } from './ui'
-import { kindLabelKey, landingKind, packageBlockers, type InspectedPackage } from './session'
+import { kindLabelKey, landingKind, modelOwnIssue, packageBlockers, type InspectedPackage } from './session'
 import type { PikgLandingKind } from './wire'
 
 /**
@@ -22,6 +22,7 @@ export function PackageSummary({ pkg, expectKind, mayInstall }: { pkg: Inspected
   const installed = landing?.installed ?? (upgradeFrom ? { version: upgradeFrom.version, app_doc_object_id: upgradeFrom.object_id } : null)
   const decision = landing?.version_decision ?? (upgradeFrom ? 'upgrade' : null)
   const rejection = landing?.version_rejection
+  const warnings = (inspection.status.warnings ?? []).filter(warning => !modelOwnIssue(inspection, warning))
   return (
     <div className="space-y-4">
       <header className="flex items-start gap-3">
@@ -86,8 +87,8 @@ export function PackageSummary({ pkg, expectKind, mayInstall }: { pkg: Inspected
           ))}
         </section>
       ) : null}
-      {inspection.status.warnings?.length ? (
-        <ul className="space-y-1 text-xs text-[var(--cp-muted)]">{inspection.status.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+      {warnings.length ? (
+        <ul className="space-y-1 text-xs text-[var(--cp-muted)]">{warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
       ) : null}
       <details data-testid="app-installer-identity" className="rounded-xl border border-[var(--cp-border)] px-4">
         <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">{t('app22.check.identity')}</summary>

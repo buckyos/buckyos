@@ -122,6 +122,9 @@ pub enum PikgTrustBasis {
     /// The signer is the AppDoc controller (or the App DID of an identifier install) and its DID resolves with
     /// authoritative evidence to the signing key.
     Resolution,
+    /// An identifier install whose AppDoc came from a signed config_feed namespace (`domain`): `publisher` is the
+    /// DID that signed the snapshot, or `preinstalled` for the copy built into BuckyOS (model Apps, `local-models`).
+    ConfigFeed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,7 +147,8 @@ pub struct PikgTrustedBy {
 
 pub fn content_class_of(app_type: AppType, has_html_controls: bool) -> PikgContentClass {
     match app_type {
-        AppType::AppService | AppType::Agent | AppType::ExtTools | AppType::Service => {
+        // model: weights are parsed by a third-party engine running as node_daemon (local-model-runtime-todo §4.3)
+        AppType::AppService | AppType::Agent | AppType::ExtTools | AppType::Service | AppType::Model => {
             PikgContentClass::NodeCode
         }
         AppType::Web => PikgContentClass::SandboxedCode,

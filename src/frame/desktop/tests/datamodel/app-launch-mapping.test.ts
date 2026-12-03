@@ -112,6 +112,23 @@ Deno.test('unknown Web apps use their AppSpec host and the iframe window contrac
   assertEquals(app.manifest.contentPadding, 'none', 'iframe content padding')
 })
 
+Deno.test('a model App never gets a launcher icon: AI Center manages it', () => {
+  const [model, notes] = buildAuthorizedAppDefinitions([], [
+    summary({
+      app_id: 'qwen3-5-4b-q4-k-m.buckyos.bns.did' as AppSummary['app_id'],
+      app_instance_id: 'qwen3-5-4b-q4-k-m.buckyos.bns.did@alice' as AppSummary['app_instance_id'],
+      app_did: 'did:bns:qwen3-5-4b-q4-k-m.buckyos',
+      runtime_type: 'model',
+      show_name: 'Qwen3.5 4B · Q4_K_M',
+      web_hosts: [],
+    }),
+    summary(),
+  ])
+
+  assertEquals([model.id, model.manifest.showInLauncher], ['qwen3-5-4b-q4-k-m.buckyos.bns.did@alice', false], 'model App is hidden from the launcher')
+  assertEquals(notes.manifest.showInLauncher, undefined, 'a dapp keeps the default')
+})
+
 Deno.test('owner-qualified app instances use a short logical display name', () => {
   const app = buildAuthorizedAppDefinitions([], [
     summary({

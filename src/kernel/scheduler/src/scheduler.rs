@@ -126,7 +126,10 @@ fun_instance 将调度原语从命令式的"在某节点执行某脚本"降级�
 #[warn(unused, unused_mut, dead_code)]
 use anyhow::Result;
 use buckyos_api::{
-    AppInstanceId, ServiceInstanceState, ServiceState, SystemServiceId, BASE_APP_PORT,
+    alloc_still_valid, choose_node, model_engine_port, plan_activations, AppInstanceId,
+    LedgerApp, ModelInstanceAlloc, ModelPool, NodeChoice, NodePools, PoolCap,
+    ServiceInstanceState, ServiceState, SystemServiceId, BASE_APP_PORT,
+    MODEL_ENGINE_SERVICE_NAME,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use log::*;
@@ -300,7 +303,44 @@ pub struct ServiceSpec {
     pub network_affinity: Option<String>,
 
     pub service_ports_config: HashMap<String, u16>,
+    /// Set for a `model` App: only the model pass places and starts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelAppSpec>,
 }
+
+/// A `model` App spec as the model pass sees it.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ModelAppSpec {
+    /// From the spec's `model` section; None until local-models fills it.
+    #[serde(default)]
+    pub demand: Option<ModelDemand>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ModelDemand {
+    pub need_mb: u64,
+    pub device: String,
+    /// When local-models asked for running: first come first served.
+    pub requested_at: u64,
+}
+
+/// A node's `model_runtime`: the pools of its `status`, `enabled` of its `settings`.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct NodeModelRuntime {
+    pub enabled: bool,
+    pub pools: Vec<ModelPool>,
+}
+
+/// An instance of a `model` App.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ModelReplica {
+    /// The node config entry's allocation, without the spec copy.
+    #[serde(default)]
+    pub alloc: Option<ModelInstanceAlloc>,
+    /// The node config entry is what the spec asks for (the entry is rewritten otherwise).
+    pub in_sync: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum OPTaskBody {
     NodeInitBaseService,
@@ -379,6 +419,9 @@ pub struct NodeItem {
 
     pub resources: HashMap<String, NodeResource>,
     pub op_tasks: Vec<OPTask>,
+    /// Model pools live here, not in `resources` (thunk_runner reads those as its capacity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_runtime: Option<NodeModelRuntime>,
 }
 
 #[derive(PartialEq, Clone, Debug, Serialize, Deserialize)]
@@ -434,9 +477,8 @@ pub struct ReplicaInstance {
     pub last_update_time: u64,
     pub state: InstanceState,
     pub service_ports: HashMap<String, u16>,
-}
-
-impl ReplicaInstance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelReplica>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -534,6 +576,8 @@ pub enum SchedulerAction {
     UpdateInstance(ReplicaKey, ReplicaInstance),
     RemoveInstance(String, ReplicaKey),
     UpdateServiceInfo(String, ServiceInfo),
+    /// Drops the instance's node config entry (a suspended model instance moved to another node).
+    DropInstance(ReplicaKey),
 }
 pub fn parse_spec_id(spec_id: &str) -> Result<(String, String)> {
     if let Ok(app_instance_id) = spec_id.parse::<AppInstanceId>() {
@@ -663,6 +707,7 @@ impl NodeScheduler {
             let spec_actions = self.schedule_spec_change()?;
             actions.extend(spec_actions);
         }
+        actions.extend(self.schedule_models());
         // Step3. 优化instance的资源使用
 
         // Step4. 计算service_info
@@ -830,6 +875,9 @@ impl NodeScheduler {
                 Some(spec) => spec.clone(),
                 None => continue,
             };
+            if spec_snapshot.model.is_some() && spec_snapshot.state != ServiceSpecState::Deleted {
+                continue;
+            }
             match spec_snapshot.state {
                 ServiceSpecState::New | ServiceSpecState::Deployed => {
                     let new_instances =
@@ -939,6 +987,7 @@ impl NodeScheduler {
                         || spec.node_affinity != last_spec.node_affinity
                         || spec.need_container != last_spec.need_container
                         || spec.network_affinity != last_spec.network_affinity
+                        || spec.model != last_spec.model
                     {
                         return true;
                     }
@@ -946,12 +995,18 @@ impl NodeScheduler {
             }
         }
 
-        false
+        let model_runtime =
+            |scheduler: &NodeScheduler, id: &String| scheduler.nodes.get(id).and_then(|n| n.model_runtime.clone());
+        self.nodes
+            .keys()
+            .chain(last.nodes.keys())
+            .any(|id| model_runtime(self, id) != model_runtime(last, id))
     }
 
     fn has_app_instances_to_resume(&self) -> bool {
         self.specs.values().any(|spec| {
             spec.spec_type.is_app_like()
+                && spec.model.is_none()
                 && matches!(
                     spec.state,
                     ServiceSpecState::New | ServiceSpecState::Deployed
@@ -1052,6 +1107,194 @@ impl NodeScheduler {
         );
         reconciled_instances.extend(new_instances);
         Ok(reconciled_instances)
+    }
+
+    /// The model pass (`local-model-runtime-todo.md` §4.7), every round and apart from the
+    /// generic path: binds each `model` App spec to a node by pool capacity, rebinds a
+    /// suspended instance whose allocation no longer holds, keeps its node config entry in
+    /// step with the spec, suspends stopped ones and starts requested ones, first come first
+    /// served, when the node's ledger has room. Nothing here fails the round.
+    fn schedule_models(&mut self) -> Vec<SchedulerAction> {
+        let mut model_nodes: Vec<NodePools> = self
+            .nodes
+            .values()
+            .filter(|node| {
+                node.state == NodeState::Ready
+                    && matches!(node.node_type, NodeType::OOD | NodeType::Server)
+            })
+            .filter_map(|node| {
+                let runtime = node.model_runtime.as_ref()?;
+                Some(NodePools {
+                    node_id: node.id.clone(),
+                    enabled: runtime.enabled,
+                    pools: runtime.pools.iter().map(PoolCap::from).collect(),
+                })
+            })
+            .collect();
+        model_nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        let pools_of = |node_id: &str| {
+            model_nodes
+                .iter()
+                .find(|node| node.node_id == node_id && node.enabled)
+                .map(|node| node.pools.clone())
+        };
+
+        let mut specs: Vec<(ServiceSpec, Option<ModelDemand>)> = self
+            .specs
+            .values()
+            .filter(|spec| spec.state != ServiceSpecState::Deleted)
+            .filter_map(|spec| Some((spec.clone(), spec.model.as_ref()?.demand.clone())))
+            .collect();
+        specs.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+
+        let mut actions = Vec::new();
+        let mut written: Vec<ReplicaKey> = Vec::new();
+        for (spec, demand) in &specs {
+            // Like the generic path: a stopped spec suspends, other states leave a running one be.
+            let must_stop = spec.state == ServiceSpecState::Disable || demand.is_none();
+            let mut keys: Vec<(bool, ReplicaKey)> = self
+                .replica_instances
+                .values()
+                .filter(|i| i.spec_id == spec.id && i.state != InstanceState::Deleted)
+                .map(|i| (i.state != InstanceState::Running, i.replica_key.clone()))
+                .collect();
+            keys.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.node_id.cmp(&b.1.node_id)));
+            for (_, extra) in keys.iter().skip(1) {
+                if let Some(instance) = self.replica_instances.get_mut(extra) {
+                    if instance.state == InstanceState::Running {
+                        instance.state = InstanceState::Suspended;
+                        written.push(extra.clone());
+                    }
+                }
+            }
+            let Some(demand) = demand else {
+                if let Some((_, key)) = keys.first() {
+                    let instance = self.replica_instances.get_mut(key).unwrap();
+                    if instance.state == InstanceState::Running {
+                        instance.state = InstanceState::Suspended;
+                        written.push(key.clone());
+                    }
+                }
+                continue;
+            };
+            let Some((_, key)) = keys.first().cloned() else {
+                match choose_node(&model_nodes, demand.need_mb, &demand.device) {
+                    Some(choice) => match model_replica(spec, demand, &choice) {
+                        Ok(instance) => {
+                            info!("model app {} bound to {} ({:?})", spec.id, choice.node_id, choice.placement.tier);
+                            written.push(instance.replica_key.clone());
+                            self.replica_instances.insert(instance.replica_key.clone(), instance);
+                        }
+                        Err(error) => warn!("model app {} cannot be bound: {}", spec.id, error),
+                    },
+                    None => info!(
+                        "model app {} ({} MiB, device {}) fits no node, retry next round",
+                        spec.id, demand.need_mb, demand.device
+                    ),
+                }
+                continue;
+            };
+            let instance = self.replica_instances.get_mut(&key).unwrap();
+            if instance.state == InstanceState::Running && must_stop {
+                instance.state = InstanceState::Suspended;
+                written.push(key.clone());
+            }
+            let alloc_holds = instance
+                .model
+                .as_ref()
+                .and_then(|m| m.alloc.as_ref())
+                .zip(pools_of(&instance.node_id))
+                .is_some_and(|(alloc, pools)| {
+                    alloc_still_valid(&pools, alloc, demand.need_mb, &demand.device)
+                });
+            if instance.state != InstanceState::Running && !alloc_holds {
+                let Some(choice) = choose_node(&model_nodes, demand.need_mb, &demand.device) else {
+                    info!("model app {} no longer fits its allocation nor any node", spec.id);
+                    continue;
+                };
+                let rebound = match model_replica(spec, demand, &choice) {
+                    Ok(rebound) => rebound,
+                    Err(error) => {
+                        warn!("model app {} cannot be rebound: {}", spec.id, error);
+                        continue;
+                    }
+                };
+                info!("model app {} rebound {} -> {} ({:?})", spec.id, key.node_id, choice.node_id, choice.placement.tier);
+                if rebound.replica_key != key {
+                    self.replica_instances.remove(&key);
+                    written.retain(|k| k != &key);
+                    actions.push(SchedulerAction::DropInstance(key.clone()));
+                }
+                written.push(rebound.replica_key.clone());
+                self.replica_instances.insert(rebound.replica_key.clone(), rebound);
+            } else if instance.model.as_ref().is_some_and(|m| !m.in_sync) {
+                written.push(key.clone());
+            }
+        }
+
+        let mut node_ids: Vec<String> = self
+            .replica_instances
+            .values()
+            .filter(|i| specs.iter().any(|(spec, _)| spec.id == i.spec_id))
+            .map(|i| i.node_id.clone())
+            .collect();
+        node_ids.sort();
+        node_ids.dedup();
+        for node_id in node_ids {
+            let Some(pools) = pools_of(&node_id) else { continue };
+            let mut ledger = Vec::new();
+            for instance in self.replica_instances.values() {
+                if instance.node_id != node_id {
+                    continue;
+                }
+                let Some((spec, Some(demand))) = specs.iter().find(|(spec, _)| spec.id == instance.spec_id) else {
+                    continue;
+                };
+                let Some(alloc) = instance.model.as_ref().and_then(|m| m.alloc.as_ref()) else {
+                    continue;
+                };
+                let running = instance.state == InstanceState::Running;
+                if !running && !alloc_still_valid(&pools, alloc, demand.need_mb, &demand.device) {
+                    continue;
+                }
+                ledger.push(LedgerApp {
+                    app_id: spec.id.clone(),
+                    reservations: alloc.reservations.clone(),
+                    running,
+                    wants_running: running || spec.state == ServiceSpecState::Deployed,
+                    requested_at: demand.requested_at,
+                });
+            }
+            for spec_id in plan_activations(&pools, &ledger) {
+                let Some(instance) = self
+                    .replica_instances
+                    .values_mut()
+                    .find(|i| i.node_id == node_id && i.spec_id == spec_id)
+                else {
+                    continue;
+                };
+                info!("model app {} activated on {}", spec_id, node_id);
+                instance.state = InstanceState::Running;
+                instance.last_update_time = 0;
+                written.push(instance.replica_key.clone());
+            }
+        }
+
+        written.sort_by_key(|key| key.to_string());
+        written.dedup();
+        for key in written {
+            let Some(app_index) = self.specs.get(&key.spec_id()).map(|spec| spec.app_index) else {
+                continue;
+            };
+            if let Some(instance) = self.replica_instances.get_mut(&key) {
+                if let Some(model) = instance.model.as_mut() {
+                    model.in_sync = true;
+                }
+                instance.service_ports = model_service_ports(app_index);
+                actions.push(SchedulerAction::InstanceReplica(instance.clone()));
+            }
+        }
+        actions
     }
 
     // 辅助函数
@@ -1160,6 +1403,7 @@ impl NodeScheduler {
                 last_update_time: buckyos_get_unix_timestamp(),
                 state: InstanceState::Running,
                 service_ports: service_ports.clone(),
+                model: None,
             });
         }
         Ok(instances)
@@ -1230,4 +1474,30 @@ impl NodeScheduler {
 
         score
     }
+}
+
+/// A model App instance serves one port, its engine's, inside the App's port block.
+pub fn model_service_ports(app_index: u16) -> HashMap<String, u16> {
+    HashMap::from([(MODEL_ENGINE_SERVICE_NAME.to_string(), model_engine_port(app_index))])
+}
+
+/// A new, suspended instance of the model App `spec` where `choice` places it.
+fn model_replica(spec: &ServiceSpec, demand: &ModelDemand, choice: &NodeChoice) -> Result<ReplicaInstance> {
+    Ok(ReplicaInstance {
+        node_id: choice.node_id.clone(),
+        spec_id: spec.id.clone(),
+        res_limits: HashMap::new(),
+        replica_key: ReplicaKey::for_spec(spec, choice.node_id.clone())?,
+        last_update_time: 0,
+        state: InstanceState::Suspended,
+        service_ports: model_service_ports(spec.app_index),
+        model: Some(ModelReplica {
+            alloc: Some(ModelInstanceAlloc::from_placement(
+                &choice.placement,
+                demand.need_mb,
+                &demand.device,
+            )),
+            in_sync: true,
+        }),
+    })
 }

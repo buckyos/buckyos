@@ -260,6 +260,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discovery_reads_the_window_each_model_is_served_with() {
+        let transport = FakeTransport::response(
+            StatusCode::OK,
+            HeaderMap::new(),
+            json!({
+                "object": "list",
+                "data": [
+                    {"id": "a", "object": "model", "context_length": 16384},
+                    {"id": "b", "object": "model", "max_model_len": 32768},
+                    {"id": "c", "object": "model", "max_context_length": 8192},
+                    {"id": "d", "object": "model", "context_length": 0},
+                    {"id": "e", "object": "model", "context_length": "16k"},
+                    {"id": "f", "object": "model"}
+                ]
+            }),
+        );
+        let discovery = OpenAiCompatibleModelsDiscovery::with_transport(false, transport);
+        let profile = openai_profile();
+        let instance = instance();
+        let credential = ResolvedCredential::bearer("secret://openai/main", "secret").unwrap();
+        let snapshot = discovery
+            .discover(&context(&profile, &instance, &credential))
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot
+                .models
+                .iter()
+                .map(|model| (model.provider_model_id.as_str(), model.max_context_tokens))
+                .collect::<Vec<_>>(),
+            [
+                ("a", Some(16384)),
+                ("b", Some(32768)),
+                ("c", Some(8192)),
+                ("d", None),
+                ("e", None),
+                ("f", None)
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn rejects_wrong_profile_fields_and_official_errors() {
         let transport = FakeTransport::response(
             StatusCode::UNAUTHORIZED,
@@ -317,6 +359,7 @@ mod tests {
                     deprecated: false,
                     pricing: None,
                     video: None,
+                    max_context_tokens: None,
                 })
                 .collect(),
             },

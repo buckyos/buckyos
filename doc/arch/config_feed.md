@@ -1,6 +1,6 @@
 # config_feed：签名配置订阅
 
-> AICC 使用命名空间 `aicc`。官方订阅地址是 `https://aimeta.buckyos.org`，稳定通道是 `stable`。
+> AICC 使用命名空间 `aicc`，本地模型（Control Panel 的安装器、`local-models` 服务）使用命名空间 `local-models`（[本地模型](../aicc/local_models.md) §5.1，源目录 `src/frame/local_models/model_apps/`，没有本地层）。官方订阅地址是 `https://aimeta.buckyos.org`，稳定通道是 `stable`。
 > 来源：[AICC 配置订阅更新 TODO](../../notepads/aicc-config-subscription-todo.md) §1、§3–§5、§13。两者不一致时以代码为准。
 
 ## 0. 定位

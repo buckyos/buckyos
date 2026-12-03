@@ -1,0 +1,13 @@
+[package]
+license-file.workspace = true
+license.workspace = true
+name = "model_engine_stub"
+version.workspace = true
+edition = "2021"
+publish = false
+description = "The test engine of local models: takes llama-server's flags, answers like it. Never in a release."
+
+[dependencies]
+tokio = { workspace = true }
+axum = { workspace = true }
+serde_json = { workspace = true }

@@ -114,22 +114,7 @@ impl ControlPanelServer {
             supersedes: None,
             message: None,
         };
-        let task = match client.create_delegated_task(request.clone()).await {
-            // A task-manager older than this control-panel has not seeded the
-            // revision yet; control-panel publishes it, so it can do that itself.
-            Err(error) if task_mgr_error_code(&error) == Some(TASK_ERR_SCHEMA_NOT_FOUND) => {
-                let definition = builtin_task_schemas()
-                    .into_iter()
-                    .find(|schema| {
-                        schema.schema_id == DOWNLOAD_TASK_SCHEMA_ID
-                            && schema.schema_version == DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION
-                    })
-                    .ok_or(error)?;
-                client.register_task_schema(definition).await?;
-                client.create_delegated_task(request).await?
-            }
-            result => result?,
-        };
+        let task = create_notify_download_task(&client, request).await?;
         if task.phase != TaskPhase::Terminal {
             let should_spawn = self
                 .running_download_tasks
@@ -209,7 +194,9 @@ impl ControlPanelServer {
         let mut count = 0;
         for (task_id, user_id) in interrupted {
             // A download this process already runs is not interrupted.
-            if self.running_download_tasks.lock().await.contains(&task_id) {
+            if self.running_download_tasks.lock().await.contains(&task_id)
+                || crate::model_apps::is_weights_download_task(&task_id)
+            {
                 continue;
             }
             if let Some(user) = home_segment(&user_id) {
@@ -283,6 +270,29 @@ impl ControlPanelServer {
             }
         }
         self.running_download_tasks.lock().await.remove(&task_id);
+    }
+}
+
+/// Creates a `download/v1` task of the revision that asks for system notifications (the tray lists it).
+pub(crate) async fn create_notify_download_task(
+    client: &TaskManagerClient,
+    request: CreateDelegatedTaskReq,
+) -> Result<Task, RPCErrors> {
+    match client.create_delegated_task(request.clone()).await {
+        // A task-manager older than this control-panel has not seeded the
+        // revision yet; control-panel publishes it, so it can do that itself.
+        Err(error) if task_mgr_error_code(&error) == Some(TASK_ERR_SCHEMA_NOT_FOUND) => {
+            let definition = builtin_task_schemas()
+                .into_iter()
+                .find(|schema| {
+                    schema.schema_id == DOWNLOAD_TASK_SCHEMA_ID
+                        && schema.schema_version == DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION
+                })
+                .ok_or(error)?;
+            client.register_task_schema(definition).await?;
+            client.create_delegated_task(request).await
+        }
+        result => result,
     }
 }
 
@@ -468,7 +478,7 @@ async fn report_progress(
     Err("task progress is changing too quickly".to_string())
 }
 
-fn envelope(task: &Task) -> RunnerWriteEnvelope {
+pub(crate) fn envelope(task: &Task) -> RunnerWriteEnvelope {
     RunnerWriteEnvelope {
         task_id: task.task_id.clone(),
         app_instance_id: None,
@@ -477,7 +487,7 @@ fn envelope(task: &Task) -> RunnerWriteEnvelope {
     }
 }
 
-fn cancel_requested(task: &Task) -> bool {
+pub(crate) fn cancel_requested(task: &Task) -> bool {
     task.pending_control
         .as_ref()
         .is_some_and(|control| control.action == TaskControlAction::Cancel)
@@ -644,7 +654,7 @@ fn percent_decode(value: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;

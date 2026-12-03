@@ -3,6 +3,7 @@
  * reads it. Mirrors `buckyos_api::app_install` and `buckyos_api::pikg_trust`; fields the dialog does not use are left
  * out and kept as they came (a plan goes back to the server exactly as it was received).
  */
+import type { ModelInspectInfo } from '../../app/ai-center/datamodel/local-models'
 
 /** Where a package lands; the dialog routes to one confirmation page per kind (TODO §3.6). */
 export type PikgLandingKind = 'app' | 'agent_template' | 'aiws' | 'ext_tools' | 'agent_skills'
@@ -26,9 +27,12 @@ export interface PikgSignature {
   public_key: string
 }
 
-/** Why a signature is `trusted` (Rule B): an entry of the Zone's publisher trust table, or resolution evidence. */
+/**
+ * Why a signature is `trusted` (Rule B): an entry of the Zone's publisher trust table, resolution evidence, or a signed
+ * config_feed that carries the AppDoc (`publisher`: the DID that signed the snapshot, or `preinstalled`).
+ */
 export interface PikgTrustedBy {
-  via: 'publisher_table' | 'resolution'
+  via: 'publisher_table' | 'resolution' | 'config_feed'
   publisher: string
   kid?: string
   origin?: 'default' | 'system' | 'local_test'
@@ -221,6 +225,8 @@ export interface WirePlanStatus {
   new_permissions?: WirePermission[]
   /** I11: upgrading a running app service or Agent runtime stops it while the new version starts. */
   interrupts_service?: boolean
+  /** A model App: download size, free disk, license and how it fits each node (`ModelInspectInfo`). */
+  model?: ModelInspectInfo
 }
 
 /** `apps.inspect` / `apps.plan.recompute` (with the additions of the freeze, all optional until the server has them). */

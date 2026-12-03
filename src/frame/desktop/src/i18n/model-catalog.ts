@@ -40,8 +40,6 @@ const messages: Record<string, [string, string]> = {
   providers: ['Connected providers', '已接入的 Provider'],
   noProviders: ['No provider is connected to this model yet.', '此模型尚未接入 Provider。'],
   localDeployment: ['Local deployment', '本地部署'],
-  deploy: ['Deploy locally', '部署到本地'],
-  deployHint: ['This model supports local deployment. One-click deployment will be available in a future release.', '此模型支持本地部署，一键部署功能将在后续版本开放。'],
   allMetadata: ['All Model Driver metadata', '全部 Model Driver 元数据'],
 }
 

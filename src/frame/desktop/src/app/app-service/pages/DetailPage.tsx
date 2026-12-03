@@ -22,7 +22,7 @@ import {
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
-import { useFormFactor } from '../../../models/DesktopUIDataModel'
+import { desktopUIStore, useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useServiceText } from '../useServiceText'
 import { callControlPanel } from '../../../api/user_mgr'
 import { AppIcon } from '../../../components/DesktopVisuals'
@@ -826,7 +826,7 @@ function ManageSection({
               </button>
             )}
           </ManageRow>
-          <ManageRow
+          {service.runtime.type !== 'model' && <ManageRow
             testId="app-service-manage-reconfigure"
             title={t('appServiceManage.reconfigure.title')}
             hint={launcher.canReconfigure ? t('appServiceManage.reconfigure.hint') : t('appServiceManage.reconfigure.unavailable')}
@@ -834,8 +834,8 @@ function ManageSection({
             <button type="button" disabled={!offered('reconfigure') || !launcher.canReconfigure} onClick={() => void reconfigure()} className={buttonBase} style={quietButton} data-testid="app-service-reconfigure">
               {t('appServiceManage.reconfigure.start')}
             </button>
-          </ManageRow>
-          {state?.rollbackVersion && (
+          </ManageRow>}
+          {state?.rollbackVersion && service.runtime.type !== 'model' && (
             <ManageRow testId="app-service-manage-rollback" title={t('appServiceManage.rollback.title', undefined, { version: state.rollbackVersion })} hint={t('appServiceManage.rollback.hint')}>
               <button type="button" disabled={!offered('rollback')} onClick={() => void rollback()} className={buttonBase} style={quietButton} data-testid="app-service-rollback">
                 {t('appServiceManage.rollback.start')}
@@ -922,6 +922,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
   const canStart = canRun('start')
   const canStop = canRun('stop')
   const canRestart = canRun('restart')
+  const isModel = service.runtime.type === 'model'
   const runLifecycle = async (verb: LifecycleVerb) => {
     if (!service.app_instance_id) return
     const id = service.app_instance_id
@@ -977,7 +978,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
               >
                 {serviceText(service).title}
               </h1>
-              <StateValue state={runtimeStatus(service.runtime)} />
+              {!isModel && <StateValue state={runtimeStatus(service.runtime)} />}
             </div>
             <p
               className="mt-1 max-w-2xl text-sm leading-6"
@@ -1014,6 +1015,17 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
               ? t('appService.detail.hideLogs', 'Hide log')
               : t('appService.detail.openLogs', 'Open log')}
           </button>
+          {isModel ? (
+            <button
+              type="button"
+              onClick={() => desktopUIStore.openAppWindow('ai-center', { launch: { requestId: crypto.randomUUID(), payload: { page: 'models' } } })}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold"
+              style={{ background: 'var(--cp-accent)', color: 'var(--cp-surface)' }}
+              data-testid="app-service-open-models"
+            >
+              {t('appInstaller.model.openModels')}
+            </button>
+          ) : <>
           <button
             type="button"
             disabled={!canStart}
@@ -1058,6 +1070,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
               {t('appServiceManage.action.restart')}
             </button>
           )}
+          </>}
         </div>
       </header>
 
@@ -1098,9 +1111,9 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
         </section>
       )}
 
-      {(ownsInstance || currentUser?.userType === 'admin') && service.app_instance_id && <SharePolicySetting appInstanceId={service.app_instance_id} />}
-      {ownsInstance && service.app_instance_id && <AvailabilitySetting appInstanceId={service.app_instance_id} />}
-      {ownsInstance && service.app_instance_id && <AppLoginSwitch appInstanceId={service.app_instance_id} />}
+      {!isModel && (ownsInstance || currentUser?.userType === 'admin') && service.app_instance_id && <SharePolicySetting appInstanceId={service.app_instance_id} />}
+      {!isModel && ownsInstance && service.app_instance_id && <AvailabilitySetting appInstanceId={service.app_instance_id} />}
+      {!isModel && ownsInstance && service.app_instance_id && <AppLoginSwitch appInstanceId={service.app_instance_id} />}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
         <section>
@@ -1124,7 +1137,7 @@ export function DetailPage({ serviceId, onNavigate }: DetailPageProps) {
               >
                 {t('appService.detail.appStatus', 'Application')}
               </span>
-              <StateValue state={runtimeStatus(service.runtime)} />
+              {service.runtime.type !== 'model' && <StateValue state={runtimeStatus(service.runtime)} />}
             </div>
             <div className="mt-3">
               <RuntimeSummary service={service} />

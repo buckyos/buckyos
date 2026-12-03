@@ -1538,6 +1538,23 @@ pub(crate) fn unavailable_trigger(failure: &ProviderStartFailure) -> Option<&'st
 }
 
 /// The error of a request whose backup also failed: both causes.
+/// A Provider's failure as the caller sees it: the instance that answered
+/// is named in the message and in `details.provider_instance_name`.
+fn provider_failure(error: ProtocolError, provider_instance_name: &str) -> AiccError {
+    let mut error = AiccError::from(error);
+    error.message = format!("provider {provider_instance_name}: {}", error.message);
+    let mut details = match error.details.take() {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    details.insert(
+        "provider_instance_name".into(),
+        Value::String(provider_instance_name.to_owned()),
+    );
+    error.details = Some(Value::Object(details));
+    error
+}
+
 pub(crate) fn with_original_failure(
     original: Option<(String, AiccError)>,
     mut error: AiccError,
@@ -2067,7 +2084,7 @@ impl ExecutionEngine {
                 Err(AttemptFailure::Provider(failure)) => {
                     let trigger = unavailable_trigger(&failure);
                     let consumed = failure.error.usage.clone();
-                    let mut error: AiccError = failure.error.into();
+                    let mut error = provider_failure(failure.error, &call.provider_instance_name);
                     if failure.provider_accepted {
                         error.code = AiccErrorCode::ProviderError;
                     }
@@ -2419,7 +2436,8 @@ impl ExecutionEngine {
                     Ok(NativeTaskPoll::Failed(error)) => {
                         self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
                             .await;
-                        return self.finish_failure(task_id, error.into()).await;
+                        let error = provider_failure(error, &binding.provider_instance_name);
+                        return self.finish_failure(task_id, error).await;
                     }
                     Err(error) => {
                         let materialization_error =
@@ -2649,7 +2667,8 @@ impl ExecutionEngine {
                 Err(error) => {
                     self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
                         .await;
-                    return self.finish_failure(task_id, error.into()).await;
+                    let error = provider_failure(error, &binding.provider_instance_name);
+                    return self.finish_failure(task_id, error).await;
                 }
             }
         }
@@ -4354,7 +4373,10 @@ pub(crate) mod tests {
             );
             assert_eq!(events[1].1["task_id"], events[0].1["task_id"]);
             assert_eq!(events[1].1["error"]["code"], "provider_error");
-            assert_eq!(events[1].1["error"]["message"], "provider denied request");
+            assert_eq!(
+                events[1].1["error"]["message"],
+                "provider primary: provider denied request"
+            );
             assert_eq!(
                 events[1].1["provider_instance_name"],
                 if mode == "stream" {
@@ -4986,7 +5008,11 @@ pub(crate) mod tests {
         assert_eq!(receipt.state, ExecutionState::Failed);
         let error = receipt.error.unwrap();
         assert_eq!(error.code, AiccErrorCode::ProviderError);
-        assert_eq!(error.message, "stream Provider rejected the request");
+        assert_eq!(
+            error.message,
+            "provider primary: stream Provider rejected the request"
+        );
+        assert_eq!(error.details.unwrap()["provider_instance_name"], "primary");
         assert!(usage.writes.lock().unwrap().is_empty());
         assert_eq!(tasks.failed.lock().unwrap().len(), 1);
     }
@@ -5385,6 +5411,35 @@ pub(crate) mod tests {
         let starts = providers.starts.lock().unwrap();
         assert!(starts.iter().all(|model| model == "model@primary"));
         assert_eq!(starts.len(), 20, "each request retries the same model once");
+    }
+
+    #[tokio::test]
+    async fn a_provider_failure_names_the_instance_and_keeps_the_http_status() {
+        let providers = Arc::new(FakeProviders::default());
+        providers
+            .plans
+            .lock()
+            .unwrap()
+            .push_back(StartPlan::Failure(ProviderStartFailure::before_accept(
+                ProtocolError::new(
+                    ProtocolErrorKind::Authentication,
+                    "OpenAI HTTP 401 Unauthorized authentication_error: Invalid API Key",
+                )
+                .with_provider_code(Some("401".into()))
+                .with_http_status(401),
+                false,
+            )));
+        let (engine, _, _, _) = make_engine(providers);
+        let receipt = engine.execute(request(call("local"))).await.unwrap();
+        assert_eq!(receipt.state, ExecutionState::Failed);
+        let error = receipt.error.unwrap();
+        assert_eq!(
+            error.message,
+            "provider local: OpenAI HTTP 401 Unauthorized authentication_error: Invalid API Key"
+        );
+        let details = error.details.unwrap();
+        assert_eq!(details["provider_instance_name"], "local");
+        assert_eq!(details["http_status"], 401);
     }
 
     #[tokio::test]

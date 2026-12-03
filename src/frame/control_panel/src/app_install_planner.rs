@@ -176,10 +176,14 @@ fn validate_permission_selection(app_doc: &AppDoc, install_params: &InstallParam
 // ---------------------------------------------------------------------------
 
 pub async fn build_install_plan(
-    input: PlannerInput<'_>,
+    mut input: PlannerInput<'_>,
     locator: &dyn ContentLocator,
 ) -> Result<InstallInspection, InstallError> {
     let app_doc = input.app_doc;
+    // A model App is started on demand by local-models, never at install (local-model-runtime-todo §4.6).
+    if app_doc.get_app_type() == buckyos_api::AppType::Model {
+        input.install_params.auto_start = false;
+    }
     let snapshot = input.snapshot;
     let app_instance_id = AppInstanceId::from_app_did(&snapshot.app_did, &input.owner_user_id)
         .map_err(|error| {
@@ -490,12 +494,17 @@ pub async fn build_install_plan(
                     estimated_download_bytes =
                         estimated_download_bytes.saturating_add(size.unwrap_or(0));
                 }
+                let format = if ObjId::new(&content_id).is_ok_and(|id| id.is_dir_object()) {
+                    "dir"
+                } else {
+                    "archive"
+                };
                 required_contents.push(PlannedContent {
                     content_id: content_id.clone(),
                     sub_pkg_name: Some(package.sub_pkg_name.clone()),
                     package_meta_id: Some(meta_id.clone()),
                     expected_docker_image_digest: None,
-                    format: Some("archive".to_string()),
+                    format: Some(format.to_string()),
                     size,
                 });
                 inspected_contents.push(InspectedContent {
@@ -604,6 +613,7 @@ pub async fn build_install_plan(
             upgrade_from: None,
             new_permissions: Vec::new(),
             interrupts_service: false,
+            model: None,
         },
     })
 }
@@ -758,6 +768,73 @@ mod tests {
             [home.clone(), notify]
         );
         assert_eq!(inherited_permissions(&[home.clone()], &doc, &doc), [home]);
+    }
+
+    /// A model App: the weights are a `dir` payload of the PackageMeta the feed brought, and the App is never
+    /// started by its installation, whatever the caller asked.
+    #[tokio::test]
+    async fn a_model_app_plans_its_weights_as_a_dir_and_does_not_start() {
+        struct Known(std::collections::BTreeMap<String, Value>);
+        #[async_trait]
+        impl ContentLocator for Known {
+            async fn locate(&self, content_id: &str) -> ContentLocation {
+                if self.0.contains_key(content_id) {
+                    ContentLocation::NamedStore
+                } else {
+                    ContentLocation::Missing
+                }
+            }
+            async fn load_json(&self, content_id: &str) -> Option<Value> {
+                self.0.get(content_id).cloned()
+            }
+        }
+        let owner = name_lib::DID::new("bns", "buckyos");
+        let weights = "cydir:5a4d8c3a6b7f0e1d2c3b4a5968778695a4b3c2d1e0f9e8d7c6b5a49382716051";
+        let mut meta = PackageMeta::new("all.model.tiny-q8-0.buckyos.bns.did", "1.0.0", "buckyos", &owner, None);
+        meta.size = 6144;
+        meta.content = weights.to_string();
+        let (meta_id, _) = meta.gen_obj_id();
+        let app_doc = AppDoc::builder(buckyos_api::AppType::Model, "tiny-q8-0", "1.0.0", "buckyos", &owner)
+            .other_pkg(
+                buckyos_api::MODEL_SUB_PKG_KEY,
+                SubPkgDesc::new("all.model.tiny-q8-0.buckyos.bns.did#1.0.0").package_meta_object_id(meta_id.clone()),
+            )
+            .build()
+            .unwrap();
+        let app_doc_object_id = app_doc.gen_obj_id().0;
+        let snapshot: DidResolutionSnapshot = serde_json::from_value(serde_json::json!({
+            "app_did": app_doc.app_did(), "doc_type": "app", "app_doc_object_id": app_doc_object_id,
+            "document_status": "Active",
+        }))
+        .unwrap();
+        let mut install_params = default_install_params(&app_doc, InstallPolicy::Normal);
+        install_params.auto_start = true;
+        let known = Known([(meta_id.to_string(), serde_json::to_value(&meta).unwrap())].into_iter().collect());
+        let inspection = build_install_plan(
+            PlannerInput {
+                app_doc: &app_doc,
+                app_doc_object_id,
+                snapshot: &snapshot,
+                policy: InstallPolicy::Normal,
+                plan_use: InstallPlanUse::FreshInstall,
+                task_id: "install-1".to_string(),
+                owner_user_id: "alice".to_string(),
+                target: macos_target("aarch64"),
+                install_params,
+                pikg: None,
+            },
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(!inspection.plan.install_params.auto_start);
+        let planned = inspection.plan.required_contents.iter().find(|content| content.content_id == weights).unwrap();
+        assert_eq!((planned.format.as_deref(), planned.size), (Some("dir"), Some(6144)));
+        assert_eq!(planned.package_meta_id.as_ref(), Some(&meta_id));
+        let located = inspection.status.contents.iter().find(|content| content.content_id == weights).unwrap();
+        assert_eq!(located.location, ContentLocation::Missing);
+        assert_eq!(inspection.status.estimated_download_bytes, 6144);
+        assert!(inspection.status.target_issues.is_empty(), "{:?}", inspection.status.target_issues);
     }
 
     #[test]

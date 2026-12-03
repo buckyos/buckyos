@@ -11,7 +11,7 @@ import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Switch } from '../shared/Switch'
 import { ProviderImpactList } from './ProviderImpactList'
 import { LongField } from '../shared/LongField'
-import { isManagedSnProvider, isSettingsRevisionConflict, type AuthStatus, type ModelMetadata, type ProviderSetupCatalog, type ProviderView } from '../../../../api/aicc_mgr'
+import { isLocalModelsProvider, isManagedSnProvider, isSettingsRevisionConflict, type AuthStatus, type ModelMetadata, type ProviderSetupCatalog, type ProviderView } from '../../../../api/aicc_mgr'
 import { providerProtocolClients } from '../../../../api/custom_provider_rules'
 
 type TFn = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
@@ -74,9 +74,11 @@ interface ProviderDetailPanelProps {
   routingWeight: number
   onDeleted: () => void
   onBack?: () => void
+  /** The `local` Provider of the Zone's model Apps: where they are managed. */
+  onOpenLocalModels?: () => void
 }
 
-export function ProviderDetailPanel({ provider, routingWeight, onDeleted, onBack }: ProviderDetailPanelProps) {
+export function ProviderDetailPanel({ provider, routingWeight, onDeleted, onBack, onOpenLocalModels }: ProviderDetailPanelProps) {
   return (
     <ProviderDetailPanelBody
       key={provider.config.provider_instance_name}
@@ -84,11 +86,12 @@ export function ProviderDetailPanel({ provider, routingWeight, onDeleted, onBack
       routingWeight={routingWeight}
       onDeleted={onDeleted}
       onBack={onBack}
+      onOpenLocalModels={onOpenLocalModels}
     />
   )
 }
 
-function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }: ProviderDetailPanelProps) {
+function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, onOpenLocalModels }: ProviderDetailPanelProps) {
   const { t, locale } = useI18n()
   const store = useAICCStore()
   const isMobile = useFormFactor() === 'mobile'
@@ -125,6 +128,9 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
 
   const { config, status, account, inventory } = provider
   const managedSn = isManagedSnProvider(provider)
+  const localModels = isLocalModelsProvider(provider)
+  // Registered by the system (SN activation, `local-models`): no key to change, nothing to delete.
+  const managed = managedSn || localModels
   const models = status.discovered_models
   const degradedCount = models.filter((m) => m.health.status === 'degraded').length
   const quotaWarningCount = models.filter((m) => m.health.quota_state === 'near_limit' || m.health.quota_state === 'exhausted').length
@@ -325,7 +331,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
   useWindowMenu(isMobile ? [
     ...(config.enabled ? [{ id: 'refresh', icon: 'refresh', label: refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models') }] : []),
     { id: 'toggle', label: config.enabled ? t('aiCenter.providers.disable', 'Disable Provider') : t('aiCenter.providers.enable', 'Enable Provider') },
-    ...(managedSn ? [] : [
+    ...(managed ? [] : [
       { id: 'key', icon: 'edit', label: t('aiCenter.providers.updateKey', 'Update Key') },
       { id: 'delete', icon: 'delete', label: t('aiCenter.providers.delete', 'Delete'), danger: true },
     ]),
@@ -375,12 +381,12 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
                   onClick={() => runAction('toggle')}
                   disabled={updatingEnabled}
                 />
-                {!managedSn && <MenuAction
+                {!managed && <MenuAction
                   icon={<ShieldCheck size={14} />}
                   label={t('aiCenter.providers.updateKey', 'Update Key')}
                   onClick={() => runAction('key')}
                 />}
-                {!managedSn && <MenuAction
+                {!managed && <MenuAction
                   icon={<Trash2 size={14} />}
                   label={t('aiCenter.providers.delete', 'Delete')}
                   onClick={() => runAction('delete')}
@@ -432,9 +438,14 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
           {config.enabled
             ? managedSn
               ? t('aiCenter.providers.snManaged', 'SN Router is managed automatically from this Zone SN activation and configuration.')
+              : localModels
+              ? t('aiCenter.providers.localManaged')
               : t('aiCenter.providers.enabledNotice', 'This Provider participates in model routing.')
             : t('aiCenter.providers.disabledNotice', 'This Provider is disabled and does not participate in model routing.')}
         </span>
+        {localModels && onOpenLocalModels && <button type="button" className="aic-link" onClick={onOpenLocalModels} data-testid="provider-open-local-models">
+          {t('aiCenter.providers.openLocalModels')}
+        </button>}
       </InlineNotice>
       {config.marked_faulty && (
         <InlineNotice tone="warning">
@@ -623,7 +634,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
         </div>
       )}
 
-      {!managedSn && <UpdateKeyDialog
+      {!managed && <UpdateKeyDialog
         open={showKeyDialog}
         apiKey={apiKeyDraft}
         error={keyError}
@@ -643,7 +654,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack }:
         }}
       />}
 
-      {!managedSn && <ConfirmDialog
+      {!managed && <ConfirmDialog
         open={confirmDelete}
         title={t('aiCenter.providers.deleteTitle', 'Delete Provider')}
         message={t('aiCenter.providers.deleteConfirm', 'Are you sure you want to delete this provider? This action cannot be undone.')}

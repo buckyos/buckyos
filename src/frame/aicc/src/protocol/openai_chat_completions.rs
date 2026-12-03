@@ -1178,40 +1178,12 @@ pub(super) fn normalize_vision_output(output: &mut ProtocolOutput, api_type: Api
 }
 
 fn decode_error_response(response: HttpResponse) -> ProtocolError {
-    let parsed: Option<Value> = serde_json::from_slice(&response.body).ok();
-    let provider_type = parsed
-        .as_ref()
-        .and_then(|value| value.pointer("/error/type"))
-        .and_then(Value::as_str);
-    // OpenAI sends `"code": null` for most request errors; that is no code.
-    let provider_code = parsed
-        .as_ref()
-        .and_then(|value| value.pointer("/error/code"))
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| value.to_string())
-        });
-    let provider_message = parsed
-        .as_ref()
-        .and_then(|value| value.pointer("/error/message"))
-        .and_then(Value::as_str)
-        .unwrap_or("Chat Completions request failed");
-    let label = provider_code.as_deref().or(provider_type);
-    let message = label.map_or_else(
-        || provider_message.to_string(),
-        |label| format!("OpenAI {label}: {provider_message}"),
-    );
-    let kind = super::openai_error_kind(
-        provider_code.as_deref(),
-        super::protocol_error_kind_from_http_status(response.status),
-    );
-    ProtocolError::new(kind, message)
-        .with_provider_code(provider_code)
-        .with_request_id(Some(response.request_id))
-        .with_retry_after(response.retry_after)
+    super::openai_responses::openai_http_error(
+        response.status,
+        &response.body,
+        &response.request_id,
+        response.retry_after,
+    )
 }
 
 fn is_event_stream(headers: &HeaderMap) -> bool {
@@ -1351,7 +1323,11 @@ fn apply_stream_chunk(
             .and_then(Value::as_str)
             .unwrap_or("Chat Completions stream failed");
         let code = error.get("code").and_then(Value::as_str);
-        let label = code.or_else(|| error.get("type").and_then(Value::as_str));
+        let numeric_code = error.get("code").filter(|code| code.is_number());
+        let label = code
+            .or_else(|| error.get("type").and_then(Value::as_str))
+            .map(str::to_owned)
+            .or_else(|| numeric_code.map(Value::to_string));
         let message = label.map_or_else(
             || message.to_string(),
             |label| format!("OpenAI {label}: {message}"),
@@ -2503,7 +2479,32 @@ mod tests {
             .unwrap();
         let error = codec().decode(response).await.unwrap_err();
         assert_eq!(error.provider_code, None);
-        assert_eq!(error.message, "OpenAI invalid_request_error: audio is too long");
+        assert_eq!(error.http_status, Some(400));
+        assert_eq!(
+            error.message,
+            "OpenAI HTTP 400 Bad Request invalid_request_error: audio is too long"
+        );
+
+        // llama.cpp's server sends the HTTP status as a numeric code.
+        let response = ProtocolContractHarness::default()
+            .response(
+                StatusCode::UNAUTHORIZED,
+                &[],
+                Bytes::from_static(
+                    br#"{"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}"#,
+                ),
+                "request-numeric-code",
+                UNIX_EPOCH,
+            )
+            .unwrap();
+        let error = codec().decode(response).await.unwrap_err();
+        assert_eq!(error.kind, ProtocolErrorKind::Authentication);
+        assert_eq!(error.provider_code.as_deref(), Some("401"));
+        assert_eq!(error.http_status, Some(401));
+        assert_eq!(
+            error.message,
+            "OpenAI HTTP 401 Unauthorized authentication_error: Invalid API Key"
+        );
     }
 
     #[tokio::test]

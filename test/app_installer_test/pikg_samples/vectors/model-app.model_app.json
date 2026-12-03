@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:vector-model-q4-k-m.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:vector-model-q4-k-m.buckyos",
+    "name": "vector-model-q4-k-m",
+    "version": "0.1.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1800000000,
+    "last_update_time": 1800000000,
+    "exp": 1957680000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.vector-model-q4-k-m.buckyos.bns.did#0.1.0",
+        "pkg_objid": "pkg:fc5a5cc9c800bc23dad322a1fd3539f0a22e5af82db47c02df1eee7afc0542ab",
+        "source_url": "http://127.0.0.1:3180/ndn/models/pkg:fc5a5cc9c800bc23dad322a1fd3539f0a22e5af82db47c02df1eee7afc0542ab",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "vector-model-q4-k-m",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.vector-model-q4-k-m.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1800000000,
+    "last_update_time": 1800000000,
+    "size": 3004,
+    "content": "cydir:ede5e0df49010845941491ee6a1d88b69c1fd3056117f1bc0d2408de77d5beba",
+    "version": "0.1.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "vector.model"
+      },
+      "variant": "q4_k_m",
+      "format": "gguf",
+      "mode": "chat",
+      "files": [
+        {
+          "role": "model",
+          "name": "vector-q4_k_m.gguf"
+        }
+      ],
+      "mem_mb": {
+        "base": 100,
+        "per_1k_ctx": 4
+      },
+      "defaults": {
+        "ctx_size": 4096,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "vector-q4_k_m.gguf",
+          "url": "https://example.org/vector/vector-q4_k_m.gguf",
+          "sha256": "c8230447868d0a69109103b48165b0c50c698f32ce9bfe57bfb414d140fbc248",
+          "size": 3004
+        }
+      ],
+      "origin": "shared PIKG vector"
+    }
+  }
+}

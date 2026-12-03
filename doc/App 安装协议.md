@@ -73,7 +73,7 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
     },
     "version": { "type": "string", "minLength": 1 },
     "version_tag": { "type": "string" },
-    "app_type": { "enum": ["service", "dapp", "web", "agent", "agent_skills", "aiws", "ext_tools"] },
+    "app_type": { "enum": ["service", "dapp", "web", "agent", "agent_skills", "aiws", "ext_tools", "model"] },
     "owner": { "$ref": "#/$defs/did" },
     "controller": { "$ref": "#/$defs/did" },
     "author": { "$ref": "#/$defs/did" },
@@ -292,6 +292,7 @@ Serde/default 规则：
 - `agent_skills`：只有 `agent_skills` 子包。它不是 App：装到某个 Agent 上，由该 Agent 的服务落地（`skills.install_plan`、`skills.install`），不进入 AppRegistry。
 - `aiws`：只有 `aiws` 子包，内容是 AIWS bundle（控件和模板），子包可以是 `tar.gz` 或 `dir` 形式。它不是 App：`apps.submit` 核对计划指纹后转给 aiworkspace 的 `ext.install`，装进用户的库，不建 AppSpec、不进入 AppRegistry。
 - `ext_tools`：只有 `ext_tools_<os>_<arch>` 子包（[PIKG 格式 §5.1](pikg/format.md)）。它不是 App：`apps.submit` 拒绝，不进入 AppRegistry；导入用 `ext_tools.import`，由管理员为 Zone 启用。
+- `model`：权重模型（[本地模型](aicc/local_models.md)）。只有 `model` 子包，内容是权重目录的 `cydir`（PIKG `dir` 形式，根目录名 `model`），只按引用（`source_url` 指向下载服务），没有 `.pikg`；只有这个类型能有 `pkg_list.model`。它是 App：走 `apps.inspect` / `apps.submit`，建 AppSpec（以 `stopped` 创建）、进入 AppRegistry，由调度器的模型一段放置、`local-models` 申请和释放资源；不暴露主机名、不申请权限；不支持回退。AppDoc 和 PackageMeta 由 config_feed 的 `local-models` 命名空间发布，可信来自订阅源的签名。
 
 每种类型落到哪里、怎么检查和提交、谁能装、版本规则、卸载删什么留什么，以及花园、画报这类建立在类型之上的标准，统一在 [PIKG 类型登记表](pikg/types.md)。
 

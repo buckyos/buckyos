@@ -47,6 +47,7 @@
 | 4110 | nfs-server | /nfs/v1 (zone 级协议路径) |
 | 4120 | aiworkspace | kapi/aiworkspace |
 | 4130 | homestation | kapi/homestation，/home/ (zone 级协议路径：发表流、投递入口、对象) |
+| 4140 | local-models | kapi/local-models，kapi/local-models/v1（推理入口，Bearer） |
 
 ## 应用服务端口（app service）
 

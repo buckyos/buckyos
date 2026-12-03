@@ -118,6 +118,7 @@ impl ProviderDiscovery for AnthropicModelsDiscovery {
                     deprecated: false,
                     pricing: None,
                     video: None,
+                    max_context_tokens: None,
                 });
             }
 

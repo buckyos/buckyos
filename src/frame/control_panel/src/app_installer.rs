@@ -140,7 +140,17 @@ pub(crate) fn register_app_doc_authority(
     let name_client = name_client::get_name_client().ok_or_else(|| {
         RPCErrors::ReasonError("name client unavailable for local App authority".to_string())
     })?;
-    // 本机 locker(hosts 语义):本 Zone 的 App Document 在本进程内闭环解析。
+    lock_app_doc(name_client, app_did, app_doc_value, scope);
+    Ok(())
+}
+
+/// 本机 locker(hosts 语义):本 Zone 的 App Document 在本进程内闭环解析。
+pub(crate) fn lock_app_doc(
+    name_client: &name_client::NameClient,
+    app_did: &name_lib::DID,
+    app_doc_value: Value,
+    scope: &str,
+) {
     name_client.lock_document(
         app_did.clone(),
         name_client::DidDocType::Custom(crate::app_install_resolver::APP_DID_DOC_TYPE.to_string()),
@@ -150,7 +160,13 @@ pub(crate) fn register_app_doc_authority(
             ..Default::default()
         },
     );
-    Ok(())
+}
+
+pub(crate) fn unlock_app_doc(name_client: &name_client::NameClient, app_did: &name_lib::DID) {
+    name_client.unlock_document(
+        app_did,
+        name_client::DidDocType::Custom(crate::app_install_resolver::APP_DID_DOC_TYPE.to_string()),
+    );
 }
 
 fn task_data_value<T: Serialize>(data: T) -> Result<Value, RPCErrors> {
@@ -230,7 +246,7 @@ impl AppInstaller {
     }
 
     fn should_wait_for_instance(spec: &AppServiceSpec) -> bool {
-        spec.app_doc.get_app_type() != AppType::Web
+        !matches!(spec.app_doc.get_app_type(), AppType::Web | AppType::Model)
             && spec.enable
             && spec.expected_instance_count > 0
             && spec.state != ServiceState::Stopped
@@ -857,9 +873,13 @@ impl AppInstaller {
             .await?;
         let owner = request.app_instance_id.owner_user_id();
         let app_id = request.app_instance_id.app_id().as_str();
+        let weights = crate::model_apps::weights_of_spec(&spec).await;
         crate::buckets::PackageBuckets::zone()
             .release(owner, app_id, None)
             .await?;
+        if let Some(content) = weights {
+            crate::model_apps::release_weights_unless_used(&content).await;
+        }
         crate::buckets::release_app_buckets(
             owner,
             app_id,
@@ -1603,7 +1623,7 @@ impl ControlPanelServer {
     ) -> Result<(), RPCErrors> {
         if !matches!(
             inspection.plan.app_doc.get_app_type(),
-            AppType::Web | AppType::AppService
+            AppType::Web | AppType::AppService | AppType::Model
         ) {
             return Ok(());
         }
@@ -4110,6 +4130,7 @@ mod submit_action_tests {
             expected_instance_count: 1,
             state: ServiceState::New,
             spec_config: buckyos_api::ServiceSpecConfig::default(),
+            model: None,
         };
         let key = buckyos_api::user_app_spec_key("alice", spec.app_id());
         for state in [

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The seed payloads of ext-core and ext-fonts for this machine: rootfs/bin/ext-tools/ (ExtTools TODO section 3.10, T2d).
+"""The seed payloads of ext-core, ext-fonts and ext-llm for this machine: rootfs/bin/ext-tools/ (ExtTools TODO section 3.10, T2d).
 
 node_daemon unpacks them into $BUCKYOS_ROOT/tools the first time, on a developer's machine as on an installed one. This
 script only gets the files there, and ext-core only when it is not there yet:
@@ -12,7 +12,8 @@ script only gets the files there, and ext-core only when it is not there yet:
                                           there (not of one the Zone asked for)
 
 ext-fonts, the font package, carries no font (its fonts are online items an administrator downloads), so it is built
-here from publish/exttool/ext-fonts every time, whichever way ext-core came or did not.
+here from publish/exttool/ext-fonts every time, whichever way ext-core came or did not. So is ext-llm, the inference
+engines of local models, from publish/exttool/ext-llm: its builds are online items a node downloads when it needs one.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from pathlib import Path
 SRC_DIR = Path(__file__).resolve().parent.parent
 MANIFEST = SRC_DIR.parent / "publish" / "exttool" / "ext-core" / "ext-manifest.json"
 FONTS_BUILD = SRC_DIR.parent / "publish" / "exttool" / "ext-fonts" / "build.py"
+LLM_BUILD = SRC_DIR.parent / "publish" / "exttool" / "ext-llm" / "build.py"
 DEFAULT_OUT = SRC_DIR / "rootfs" / "bin" / "ext-tools"
 PIN_FILE = "ext_tools.json"
 PIN_SCHEMA = "buckyos.ext-tools/v1"
@@ -168,6 +170,28 @@ def add_fonts(out: Path, platform: str, build_script: Path = FONTS_BUILD) -> Non
     (out / PIN_FILE).write_text(json.dumps(pin, indent=2) + "\n")
 
 
+def add_llm(out: Path, platform: str, build_script: Path = LLM_BUILD) -> None:
+    """ext-llm, the inference engines of local models, the way ext-fonts is seeded: its engine builds are online items."""
+    spec = importlib.util.spec_from_file_location("ext_llm_build", build_script)
+    llm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(llm)
+    manifest = llm.manifest()
+    out.mkdir(parents=True, exist_ok=True)
+    pin = json.loads((out / PIN_FILE).read_text()) if (out / PIN_FILE).is_file() else {"schema": PIN_SCHEMA, "packages": {}}
+    pin["packages"].pop("ext-llm", None)
+    for old in out.glob("ext-llm-*.tar.gz"):
+        old.unlink()
+    if platform in manifest["platforms"]:
+        name = llm.tar_name(manifest["version"], platform)
+        with tempfile.TemporaryDirectory() as temporary:
+            payload = Path(temporary) / platform
+            llm.write_payload(payload, platform)
+            llm.write_tar(payload, out / name)
+        entry = {"file": name, "sha256": sha256_of(out / name), "size": (out / name).stat().st_size}
+        pin["packages"]["ext-llm"] = {"version": manifest["version"], "app_id": app_id_of(build_script.parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": {platform: entry}}
+    (out / PIN_FILE).write_text(json.dumps(pin, indent=2) + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--latest", action="store_true")
@@ -179,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     platform = args.platform or current_platform()
     status = prepare_core(args, platform)
     add_fonts(args.out, platform)
+    add_llm(args.out, platform)
     return status
 
 

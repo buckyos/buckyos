@@ -165,9 +165,9 @@ Request 为 `{}`。服务从同一个 runtime snapshot 返回当前库存、Mode
 
 规格来自 Driver 的 `specs`，其成员由 LLM metadata 生成；空规格保留。`target` 包含规格选定的 effort。已物化的成员显示逻辑树当前权重（`active: true`），未物化的成员显示建树默认权重 `1.0`（`active: false`）。此权重是规格到模型家族的权重，不是功能目录到规格的权重，也不承诺路由一定可执行。
 
-Model Driver v2 的 exact rule、有限 pattern 和 defaults 新增可选布尔值 `local_deployable`，exact/pattern 值覆盖 defaults，缺省表示尚未声明本地部署能力。本次依据仓库既有权重模型记录为 Qwen 的七个明确权重型号补充 `true`；不按厂商或名称在前端推断。此字段不代表已经安装，也不创建 Provider。
+Model Driver v2 的 exact rule、有限 pattern 和 defaults 新增可选布尔值 `local_deployable`，exact/pattern 值覆盖 defaults，缺省表示尚未声明本地部署能力。目前 Qwen 的八个权重型号标了 `true`；不按厂商或名称在前端推断。此字段只表示“有公开权重、可以本地跑”，不代表已经发布了模型 App、更不代表已经安装，也不创建 Provider。
 
-WebUI 的 `fetchModelCatalog()` 只读取此方法的 `catalog`，独立于 usage 查询。页面提供只读部署入口并注明功能尚未开放；本版本没有部署 RPC、下载任务或虚拟成功状态。
+WebUI 的 `fetchModelCatalog()` 只读取此方法的 `catalog`，独立于 usage 查询。能装哪些本地模型、装了没有、状态如何不在这里：它们来自 `local-models` 服务的 `catalog.list` / `model.list`（[本地模型](local_models.md) §9），“部署”打开系统安装对话框，走 Control Panel 的 `apps.inspect` / `apps.submit`，AICC 不提供部署 RPC。装好的模型经 Provider 实例 `local` 进入本方法的 `models[]`。
 
 ### 4.2 `provider.validate`
 
@@ -414,6 +414,10 @@ Response：
 - refresh 成功后将返回的 inventory 写入 `ModelRegistry`，再触发 route 目录刷新。
 - 前端随后会 `refresh()`，因此第一版不必在响应里返回完整 inventory。
 - 找不到 provider 时返回 `provider_not_found`。
+- 只改了能力（例如发现到的上下文长度）的手动刷新也重建路由。
+- 本地模型的实例 `local` 由 `local-models` 服务登记和刷新（[本地模型](local_models.md) §10）：它开始服务后调一次，模型装上、卸掉、换引擎以后再调。
+
+**启动时发现失败的实例。** 开了 `auto_sync_models`、没有上一次成功的库存、启动时的发现失败是 Discovery 或 Credential 类错误（对方没起来、key 不对）时，实例照样登记、没有模型，5 秒后重试，逐次加倍到 5 分钟；第一次成功就重建路由。配置错误、没开自动同步时仍在启动时报错。这样的实例显示为“已登记、没有模型、带最近一次错误”，不是 `provider_configuration_error`。Provider Rules 里没有 `static_inventory_models` 的 Provider（`buckyos-local`、`zone-aicc`、`vllm-omni` 等）没有可退回的静态库存：发现失败就是失败，不会变成“成功、没有模型”，所以启动时的重试和调用方的 `provider.refresh_models` 都能看到它。
 
 ### 4.7 `usage.query`
 

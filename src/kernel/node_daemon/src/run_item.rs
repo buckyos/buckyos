@@ -42,6 +42,12 @@ pub trait RunItemControl: Send + Sync {
         "run_item"
     }
     async fn deploy(&self, params: Option<&Vec<String>>) -> Result<()>;
+    /// `deploy` only starts the work and returns; `get_state` says `Deploying`
+    /// until it is done. Such an item is deployed whatever its target, and
+    /// started in a later round, never right after `deploy`.
+    fn deploys_in_background(&self) -> bool {
+        false
+    }
     //async fn remove(&self, params: Option<&RunItemParams>) -> Result<()>;
     //return new version
     //async fn update(&self, params: &Option<RunItemParams>) -> Result<String>;
@@ -73,6 +79,16 @@ pub async fn ensure_run_item_state(
                     );
                     debug!("{} is already running, do nothing!", item_name);
                     Ok(())
+                }
+                ServiceInstanceState::NotExist if item.deploys_in_background() => {
+                    deploy_run_item(
+                        item,
+                        item_name.as_str(),
+                        item_kind,
+                        &target_state,
+                        &current_state,
+                    )
+                    .await
                 }
                 ServiceInstanceState::NotExist => {
                     warn!("{} not exist,deploy and start it!", item_name);
@@ -210,6 +226,16 @@ pub async fn ensure_run_item_state(
                     )
                     .await?;
                     Ok(())
+                }
+                ServiceInstanceState::NotExist if item.deploys_in_background() => {
+                    deploy_run_item(
+                        item,
+                        item_name.as_str(),
+                        item_kind,
+                        &target_state,
+                        &current_state,
+                    )
+                    .await
                 }
                 ServiceInstanceState::NotExist => {
                     //warn!("{} not exist,deploy it!", item_name);

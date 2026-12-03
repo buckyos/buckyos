@@ -245,5 +245,12 @@
     "stage": "object-graph",
     "app_type": "web",
     "note": "an objects/ entry whose JSON does not hash to its name"
+  },
+  {
+    "file": "reject-model-app.pikg",
+    "expect": "reject",
+    "stage": "appdoc",
+    "app_type": "model",
+    "note": "a complete .pikg of a model App (dir sub package, objects, chunk): a model App never comes as a .pikg"
   }
 ]

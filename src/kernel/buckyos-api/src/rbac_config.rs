@@ -328,6 +328,7 @@ g, system:buckycli, kernel
 g, system:task-manager, system
 g, system:kmsg, system
 g, system:control-panel, system
+g, system:local-models, system
 
 g, system:repo-service, frame
 g, system:aicc, frame

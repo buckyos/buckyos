@@ -684,6 +684,12 @@ fn validate_discovery(discovery: &ProviderDiscoverySnapshot) -> ProviderResult<(
                 model.provider_model_id
             )));
         }
+        if model.max_context_tokens == Some(0) {
+            return Err(ProviderError::DiscoveryResponse(format!(
+                "provider model `{}` has an empty context window",
+                model.provider_model_id
+            )));
+        }
         if let Some(pricing) = &model.pricing {
             crate::catalog::validate_pricing(&model.provider_model_id, pricing)
                 .map_err(|error| ProviderError::DiscoveryResponse(error.to_string()))?;

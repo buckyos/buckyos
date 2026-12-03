@@ -145,6 +145,7 @@ $buckyos_root/data/home/$username/Documents => c:/users/alice/Documents
 - `/bucket/v1` 把 HTML、脚本这类会执行的内容当附件下发，要在浏览器里运行的页面不从这里读。
 - 仍然使用目录的只有：`/tmp/buckyos/<svc>` 与 cache 分区里可重建的派生物、处理期间的临时文件、用户文件夹（Desktop、Downloads、Files 里的用户目录）、
   Agent 的电脑（AgentRoot、Session 工作目录、`runs/`）、内核层（system-config、`security/`、kmsg 队列）和传统应用的兼容数据目录。
+- 本地模型的权重：`$BUCKYOS_ROOT/data/cache/local-models/weights/<cydir 十六进制>/`，上游原名的文件（[本地模型](aicc/local_models.md) §4）。必须是文件，因为引擎（llama-server）按路径打开；放在 cache 分区，因为它随时可以从下载服务重新取；目录按内容 id 命名，权重不变的升级不重下。文件同时以 Local Link 登记进节点的 named store、由安装器 pin 住，不占第二份磁盘；卸载时安装器删掉文件、Local Link 和 pin。
 
 ## 文件名规则
 

@@ -225,6 +225,7 @@ impl ProviderDiscovery for OpenRouterDiscovery {
                         parse_pricing(model.pricing)?
                     },
                     video: None,
+                    max_context_tokens: None,
                 },
             );
         }

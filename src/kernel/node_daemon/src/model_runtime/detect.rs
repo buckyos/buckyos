@@ -1,0 +1,628 @@
+//! Hardware detection and engine builds (§4.5), only on a node whose `model_runtime/settings` exists.
+//!
+//! Level 1 needs no engine: OS, arch and memory; on Linux the GPUs of `/sys/class/drm` and `nvidia-smi`; Apple Silicon
+//! has a unified GPU; on Windows `nvidia-smi` and the display adapters of the registry (an Intel GPU there counts as
+//! unified, and nothing of it is tested on real hardware yet). It gives the pools and the auto order of backends.
+//!
+//! Level 2 runs the engine's `--list-devices` once a build is on the node: when a model is first deployed with it, or
+//! when the administrator bumps `detect_seq` (which may download the selected build). With `auto` a build that cannot
+//! be had or does not work gives way to the next, down to `cpu`, and each step's reason goes into the status; a backend
+//! the administrator picked does not give way. Online items are asked for through `nodes/<node>/ext_tools_online/<item>`
+//! and only ever downloaded by the ext-tools reconciler.
+
+use super::engine::{EngineDevice, EngineLauncher};
+use super::{now_ms, ModelEnv};
+use buckyos_api::ext_tools_install::{ExtToolsOnlineEntry, ToolsRoot};
+use buckyos_api::*;
+use log::{info, warn};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+const LIST_DEVICES_TIMEOUT: Duration = Duration::from_secs(60);
+const ITEM_POLL: Duration = Duration::from_secs(2);
+/// A request nothing picks up (the reconciler is not running) fails after this long.
+const ITEM_UNANSWERED: Duration = Duration::from_secs(300);
+/// A failed download is asked for again at most this often.
+const ITEM_RETRY_MS: u64 = 10 * 60 * 1000;
+const NVIDIA_SMI_QUERY: &[&str] = &["--query-gpu=index,name,memory.total,driver_version,pci.bus_id", "--format=csv,noheader,nounits"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Hardware {
+    pub platform: String,
+    pub mem_mb: u64,
+    pub devices: Vec<ModelDevice>,
+}
+
+impl Hardware {
+    pub(crate) fn has_unified_gpu(&self) -> bool {
+        self.devices.iter().any(|d| d.unified)
+    }
+    fn nvidia_driver(&self) -> Option<&str> {
+        self.devices.iter().filter(|d| d.vendor == GpuVendor::Nvidia).find_map(|d| d.driver_version.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NvidiaGpu {
+    pub index: u32,
+    pub name: String,
+    pub vram_mb: u64,
+    pub driver: String,
+    pub bus: String,
+}
+
+pub(crate) fn parse_nvidia_smi(output: &str) -> Vec<NvidiaGpu> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+            if fields.len() < 5 {
+                return None;
+            }
+            Some(NvidiaGpu {
+                index: fields[0].parse().ok()?,
+                name: fields[1].to_string(),
+                vram_mb: fields[2].parse().ok()?,
+                driver: fields[3].to_string(),
+                bus: fields[4].to_string(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DrmCard {
+    pub vendor: GpuVendor,
+    pub device_id: String,
+    pub vram_mb: Option<u64>,
+    pub bus: Option<String>,
+}
+
+fn vendor_of_pci(id: &str) -> GpuVendor {
+    match id.trim().trim_start_matches("0x").to_ascii_lowercase().as_str() {
+        "10de" => GpuVendor::Nvidia,
+        "1002" => GpuVendor::Amd,
+        "8086" => GpuVendor::Intel,
+        "106b" => GpuVendor::Apple,
+        _ => GpuVendor::Other,
+    }
+}
+
+/// The GPUs of `<sys>/class/drm/card<N>/device` (connectors like `card0-DP-1` skipped).
+pub(crate) fn read_drm(sys: &Path) -> Vec<DrmCard> {
+    let Ok(entries) = std::fs::read_dir(sys.join("class/drm")) else {
+        return Vec::new();
+    };
+    let mut cards: Vec<(u32, DrmCard)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(index) = name.strip_prefix("card").and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let device = entry.path().join("device");
+        let read = |file: &str| std::fs::read_to_string(device.join(file)).ok().map(|s| s.trim().to_string());
+        let Some(vendor) = read("vendor") else {
+            continue;
+        };
+        let vram_mb = read("mem_info_vram_total").and_then(|v| v.parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
+        let bus = std::fs::canonicalize(&device).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+        cards.push((index, DrmCard { vendor: vendor_of_pci(&vendor), device_id: read("device").unwrap_or_default(), vram_mb, bus }));
+    }
+    cards.sort_by_key(|(index, _)| *index);
+    cards.into_iter().map(|(_, card)| card).collect()
+}
+
+/// `MatchingDeviceId|DriverDesc|HardwareInformation.qwMemorySize` lines of the display adapter class in the registry.
+pub(crate) fn parse_windows_adapters(output: &str) -> Vec<(GpuVendor, String, Option<u64>)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.trim().splitn(3, '|');
+            let id = fields.next()?.to_ascii_lowercase();
+            let name = fields.next()?.trim().to_string();
+            let vendor = id.split("ven_").nth(1).map(|v| vendor_of_pci(&v[..v.len().min(4)]))?;
+            let vram = fields.next().and_then(|v| v.trim().parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
+            Some((vendor, name, vram))
+        })
+        .collect()
+}
+
+fn same_bus(a: &str, b: &str) -> bool {
+    let tail = |s: &str| {
+        let s = s.trim().to_ascii_lowercase();
+        s[s.len().saturating_sub(7)..].to_string()
+    };
+    tail(a) == tail(b)
+}
+
+/// One list of GPUs (`gpu0`, `gpu1`, … NVIDIA first, in nvidia-smi's order), out of what each source saw.
+pub(crate) fn merge_devices(platform: &str, nvidia: &[NvidiaGpu], drm: &[DrmCard], windows: &[(GpuVendor, String, Option<u64>)]) -> Vec<ModelDevice> {
+    let mut devices = Vec::new();
+    let mut push = |vendor, name: String, vram_mb: Option<u64>, unified: bool, driver: Option<String>| {
+        let id = format!("gpu{}", devices.len());
+        devices.push(ModelDevice { id, vendor, name, vram_mb: if unified { None } else { vram_mb }, unified, driver_version: driver });
+    };
+    for gpu in nvidia {
+        push(GpuVendor::Nvidia, gpu.name.clone(), Some(gpu.vram_mb), false, Some(gpu.driver.clone()));
+    }
+    if platform == "darwin-arm64" {
+        push(GpuVendor::Apple, "Apple Silicon GPU".to_string(), None, true, None);
+    }
+    for card in drm {
+        if card.vendor == GpuVendor::Nvidia && (card.bus.as_deref().is_some_and(|b| nvidia.iter().any(|g| same_bus(&g.bus, b))) || !nvidia.is_empty()) {
+            continue;
+        }
+        let label = match card.vendor {
+            GpuVendor::Nvidia => "NVIDIA GPU",
+            GpuVendor::Amd => "AMD GPU",
+            GpuVendor::Intel => "Intel GPU",
+            GpuVendor::Apple => "Apple GPU",
+            GpuVendor::Other => "GPU",
+        };
+        let name = if card.device_id.is_empty() { label.to_string() } else { format!("{label} ({})", card.device_id) };
+        // An Intel GPU without memory of its own, or any GPU whose memory the driver does not tell, shares system memory.
+        let unified = card.vram_mb.is_none() && card.vendor != GpuVendor::Nvidia;
+        push(card.vendor, name, card.vram_mb, unified, None);
+    }
+    for (vendor, name, vram) in windows {
+        if *vendor == GpuVendor::Nvidia && !nvidia.is_empty() || *vendor == GpuVendor::Other {
+            continue;
+        }
+        let unified = *vendor == GpuVendor::Intel || vram.is_none();
+        push(*vendor, name.clone(), *vram, unified, None);
+    }
+    devices
+}
+
+pub(crate) fn pools_for(mem_mb: u64, devices: &[ModelDevice], limits: &BTreeMap<String, u64>) -> Vec<ModelPool> {
+    let mut pools = vec![make_pool(POOL_MEM, PoolKind::Mem, mem_mb, limits.get(POOL_MEM).copied(), None)];
+    for device in devices.iter().filter(|d| !d.unified) {
+        if let Some(vram) = device.vram_mb {
+            pools.push(make_pool(&device.id, PoolKind::Gpu, vram, limits.get(&device.id).copied(), Some(device.id.clone())));
+        }
+    }
+    pools
+}
+
+async fn run_text(program: &str, args: &[&str]) -> Option<String> {
+    let command = super::engine::EngineCommand {
+        program: PathBuf::from(program),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env: Vec::new(),
+    };
+    super::process::run_to_end(&command, Duration::from_secs(20)).await.ok()
+}
+
+pub(crate) async fn detect_hardware() -> Hardware {
+    let platform = current_platform();
+    let mem_mb = {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        system.total_memory() >> 20
+    };
+    let nvidia = run_text("nvidia-smi", NVIDIA_SMI_QUERY).await.map(|out| parse_nvidia_smi(&out)).unwrap_or_default();
+    let drm = if cfg!(target_os = "linux") { read_drm(Path::new("/sys")) } else { Vec::new() };
+    let windows = if cfg!(windows) {
+        let script = r"Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}|{2}' -f $_.MatchingDeviceId, $_.DriverDesc, $_.'HardwareInformation.qwMemorySize' }";
+        run_text("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]).await.map(|out| parse_windows_adapters(&out)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Hardware { devices: merge_devices(&platform, &nvidia, &drm, &windows), platform, mem_mb }
+}
+
+/// Memory an engine process takes: its resident memory and what nvidia-smi says it holds on the GPUs (MiB).
+pub(crate) async fn measure_process_mb(pid: i32, nvidia: bool) -> Option<u64> {
+    let rss = {
+        let mut system = sysinfo::System::new();
+        let sys_pid = sysinfo::Pid::from_u32(pid as u32);
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
+        system.process(sys_pid)?.memory() >> 20
+    };
+    let mut gpu = 0;
+    if nvidia {
+        if let Some(out) = run_text("nvidia-smi", &["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).await {
+            gpu = parse_compute_apps(&out, pid);
+        }
+    }
+    Some(rss + gpu)
+}
+
+pub(crate) fn parse_compute_apps(output: &str, pid: i32) -> u64 {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (p, mb) = line.split_once(',')?;
+            (p.trim().parse::<i32>().ok()? == pid).then(|| mb.trim().parse::<u64>().ok()).flatten()
+        })
+        .sum()
+}
+
+// ---------------------------------------------------------------------------
+// builds
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub build: &'static EngineBuild,
+    /// Why it cannot be used here without trying (driver too old, no driver).
+    pub skip: Option<String>,
+}
+
+fn version_pair(v: &str) -> Option<(u32, u32)> {
+    let mut parts = v.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next().unwrap_or("0").parse().ok()?))
+}
+
+fn driver_skip(build: &EngineBuild, hardware: &Hardware) -> Option<String> {
+    let min = build.min_driver?;
+    match hardware.nvidia_driver() {
+        None => Some(format!("{}: no NVIDIA driver (nvidia-smi) on this node", build.id)),
+        Some(have) if version_pair(have) < version_pair(min) => Some(format!("{}: NVIDIA driver {have} is older than the {min} it needs", build.id)),
+        Some(_) => None,
+    }
+}
+
+/// The builds a deploy tries, in order: the auto chain, or only the requested backend's.
+pub(crate) fn candidate_builds(engine: &'static EngineDesc, hardware: &Hardware, requested: &str) -> Result<Vec<Candidate>, String> {
+    let platform = hardware.platform.as_str();
+    let backends: Vec<&str> = if requested == DEVICE_AUTO { auto_backend_order(platform, &hardware.devices) } else { vec![requested] };
+    let mut out = Vec::new();
+    for backend in backends {
+        for build in engine.builds.iter().filter(|b| (b.platform == platform || b.platform == "*") && b.backend == backend) {
+            out.push(Candidate { build, skip: driver_skip(build, hardware) });
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("{} has no {requested} build for {platform}", engine.id));
+    }
+    Ok(out)
+}
+
+/// Engine devices for the pools: `gpu0` → `CUDA0`. By name or vendor, then in order.
+pub(crate) fn map_devices(devices: &[ModelDevice], engine: &[EngineDevice]) -> BTreeMap<String, String> {
+    let mut free: Vec<&EngineDevice> = engine.iter().collect();
+    let mut map = BTreeMap::new();
+    for device in devices.iter().filter(|d| !d.unified && d.vram_mb.is_some()) {
+        let keyword = match device.vendor {
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Amd => "amd",
+            GpuVendor::Intel => "intel",
+            GpuVendor::Apple => "apple",
+            GpuVendor::Other => "",
+        };
+        let name = device.name.to_lowercase();
+        let pick = free
+            .iter()
+            .position(|e| e.desc.to_lowercase().contains(&name))
+            .or_else(|| free.iter().position(|e| !keyword.is_empty() && e.desc.to_lowercase().contains(keyword)))
+            .or(if free.is_empty() { None } else { Some(0) });
+        if let Some(index) = pick {
+            map.insert(device.id.clone(), free.remove(index).name.clone());
+        }
+    }
+    map
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Probe {
+    pub usable: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub engine_devices: Vec<String>,
+    #[serde(default)]
+    pub devices: BTreeMap<String, String>,
+    pub detect_seq: u64,
+    /// Versions of the online items it ran from.
+    #[serde(default)]
+    pub versions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Probes {
+    #[serde(default)]
+    pub builds: BTreeMap<String, Probe>,
+    /// The `detect_seq` the last detection run answered.
+    #[serde(default)]
+    pub answered_seq: u64,
+}
+
+impl ModelEnv {
+    fn probes_path(&self) -> PathBuf {
+        self.state_dir().join("probes.json")
+    }
+    pub(crate) fn probes(&self) -> Probes {
+        std::fs::read_to_string(self.probes_path()).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
+    }
+    fn update_probes(&self, change: impl FnOnce(&mut Probes)) {
+        let _guard = self.file_lock.lock().unwrap();
+        let mut probes = self.probes();
+        change(&mut probes);
+        if let Err(error) = super::write_json(&self.probes_path(), &probes) {
+            warn!("model runtime: {error}");
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedBuild {
+    pub build: String,
+    pub backend: String,
+    pub binary: PathBuf,
+    pub lib_dirs: Vec<PathBuf>,
+    pub devices: BTreeMap<String, String>,
+    pub requested: String,
+    pub detect_seq: u64,
+}
+
+/// What the online items of a build look like here.
+fn items_state(entries: &BTreeMap<String, ExtToolsOnlineEntry>, items: &[&str]) -> BuildState {
+    let states: Vec<Option<ExtToolsOnlineState>> = items.iter().map(|i| entries.get(*i).map(|e| e.status.state)).collect();
+    if states.iter().all(|s| *s == Some(ExtToolsOnlineState::Ready)) {
+        BuildState::Ready
+    } else if states.contains(&Some(ExtToolsOnlineState::Downloading)) {
+        BuildState::Downloading
+    } else if states.contains(&Some(ExtToolsOnlineState::Failed)) {
+        BuildState::Failed
+    } else {
+        BuildState::NotDownloaded
+    }
+}
+
+/// The online items of a build in place: their directories, first the one with the engine. Asks the reconciler for
+/// the missing ones and waits for them.
+async fn ensure_items(env: &ModelEnv, node_id: &str, items: &[&str]) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    let tools = ToolsRoot::new(env.tools_root());
+    let mut asked_at: BTreeMap<String, std::time::Instant> = BTreeMap::new();
+    loop {
+        let entries = tools.online();
+        let mut waiting = false;
+        for item in items {
+            let entry = entries.get(*item).ok_or_else(|| {
+                format!("no active extension package declares the engine build `{item}` here: is {EXT_LLM_PACKAGE_ID} installed and enabled on this node?")
+            })?;
+            match entry.status.state {
+                ExtToolsOnlineState::Ready => {}
+                ExtToolsOnlineState::Downloading => waiting = true,
+                state => {
+                    waiting = true;
+                    let last = env.item_requests.lock().unwrap().get(*item).copied();
+                    let pending = last.is_some_and(|ms| entry.request_ms < ms);
+                    if pending {
+                        if last.is_some_and(|ms| now_ms() > ms + ITEM_UNANSWERED.as_millis() as u64) {
+                            return Err(format!("nothing answered the download request of {item} in {}s", ITEM_UNANSWERED.as_secs()));
+                        }
+                        continue;
+                    }
+                    if let Some(at) = asked_at.get(*item) {
+                        if state == ExtToolsOnlineState::Missing {
+                            if at.elapsed() > ITEM_UNANSWERED {
+                                return Err(format!("{item} is still missing after its download request was answered"));
+                            }
+                            continue;
+                        }
+                    }
+                    if state == ExtToolsOnlineState::Failed && last.is_some_and(|ms| now_ms() < ms + ITEM_RETRY_MS) {
+                        let error = entry.status.error.clone().unwrap_or_else(|| "the download failed".to_string());
+                        return Err(format!("downloading {item} failed: {error}"));
+                    }
+                    request_item(env, node_id, item, &entry.package).await?;
+                    asked_at.insert(item.to_string(), std::time::Instant::now());
+                }
+            }
+        }
+        if !waiting {
+            let dirs = items.iter().map(|item| env.tools_root().join("online").join(item)).collect();
+            let versions = items.iter().map(|item| format!("{item}@{}", entries[*item].version)).collect();
+            return Ok((dirs, versions));
+        }
+        tokio::time::sleep(ITEM_POLL).await;
+    }
+}
+
+async fn request_item(env: &ModelEnv, node_id: &str, item: &str, package: &str) -> Result<(), String> {
+    let request_ms = now_ms();
+    let request = ExtToolsOnlineRequest { package: package.to_string(), request_ms, by: "node-daemon:model-runtime".to_string() };
+    let body = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+    env.zone.set(&ext_tools_online_request_key(node_id, item), &body).await.map_err(|e| format!("ask for {item}: {e}"))?;
+    env.item_requests.lock().unwrap().insert(item.to_string(), request_ms);
+    info!("model runtime: asked for the engine build item {item} of {package}");
+    Ok(())
+}
+
+/// Level 2 for one build: the engine lists its devices. A GPU backend that sees none does not count.
+async fn probe_build(launcher: &dyn EngineLauncher, build: &EngineBuild, binary: &Path, lib_dirs: &[PathBuf], hardware: &Hardware) -> Result<(Vec<EngineDevice>, BTreeMap<String, String>), String> {
+    if !binary.is_file() {
+        return Err(format!("{}: no engine at {}", build.id, binary.display()));
+    }
+    let output = super::process::run_to_end(&launcher.list_devices(binary, lib_dirs), LIST_DEVICES_TIMEOUT)
+        .await
+        .map_err(|e| format!("{}: {e}", build.id))?;
+    let devices = launcher.parse_devices(&output);
+    if build.backend != BACKEND_CPU && devices.is_empty() {
+        return Err(format!("{}: the engine sees no {} device", build.id, build.backend));
+    }
+    let map = map_devices(&hardware.devices, &devices);
+    Ok((devices, map))
+}
+
+/// The build a model of `engine` runs with on this node, in place and checked with the engine.
+pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engine_id: &str) -> Result<ResolvedBuild, String> {
+    let engine = engine_desc(engine_id).ok_or_else(|| format!("unknown engine `{engine_id}`"))?;
+    let launcher = env.launcher(engine_id).ok_or_else(|| format!("the engine `{engine_id}` is not offered on this node"))?;
+    let lock = env.engine_lock(engine_id);
+    let _guard = lock.lock().await;
+    let settings = env.settings(node_id).await;
+    let hardware = env.hardware(settings.detect_seq).await;
+    let requested = settings.backend_for(engine_id).to_string();
+    let explicit = requested != DEVICE_AUTO;
+    let chain = candidate_builds(engine, &hardware, &requested)?;
+    let mut reasons = Vec::new();
+    for candidate in chain {
+        let build = candidate.build;
+        let outcome = async {
+            if let Some(skip) = &candidate.skip {
+                return Err(skip.clone());
+            }
+            let known = env.probes().builds.get(build.id).cloned();
+            if let Some(probe) = known.as_ref().filter(|p| !p.usable && p.detect_seq == settings.detect_seq) {
+                return Err(probe.reason.clone().unwrap_or_else(|| format!("{} did not work here", build.id)));
+            }
+            let (dirs, versions) = if build.online_items.is_empty() { (Vec::new(), Vec::new()) } else { ensure_items(env, node_id, build.online_items).await? };
+            let item_dir = dirs.first().cloned().unwrap_or_default();
+            let binary = launcher.binary(&item_dir);
+            let lib_dirs: Vec<PathBuf> = dirs.iter().skip(1).map(|d| d.join("bin")).collect();
+            if let Some(probe) = known.filter(|p| p.usable && p.detect_seq == settings.detect_seq && p.versions == versions) {
+                return Ok((binary, lib_dirs, probe.devices));
+            }
+            match probe_build(launcher.as_ref(), build, &binary, &lib_dirs, &hardware).await {
+                Ok((devices, map)) => {
+                    let probe = Probe { usable: true, reason: None, engine_devices: devices.iter().map(|d| d.name.clone()).collect(), devices: map.clone(), detect_seq: settings.detect_seq, versions };
+                    env.update_probes(|p| {
+                        p.builds.insert(build.id.to_string(), probe);
+                    });
+                    Ok((binary, lib_dirs, map))
+                }
+                Err(reason) => {
+                    let probe = Probe { usable: false, reason: Some(reason.clone()), detect_seq: settings.detect_seq, versions, ..Probe::default() };
+                    env.update_probes(|p| {
+                        p.builds.insert(build.id.to_string(), probe);
+                    });
+                    Err(reason)
+                }
+            }
+        }
+        .await;
+        match outcome {
+            Ok((binary, lib_dirs, devices)) => {
+                if !reasons.is_empty() {
+                    info!("model runtime: {engine_id} runs with {} here; {}", build.id, reasons.join("; "));
+                }
+                return Ok(ResolvedBuild { build: build.id.to_string(), backend: build.backend.to_string(), binary, lib_dirs, devices, requested, detect_seq: settings.detect_seq });
+            }
+            Err(reason) if explicit => return Err(format!("{engine_id} with the {requested} backend the administrator chose: {reason}")),
+            Err(reason) => {
+                warn!("model runtime: {engine_id}: {reason}; trying the next backend");
+                reasons.push(reason);
+            }
+        }
+    }
+    Err(format!("no build of {engine_id} works on this node: {}", reasons.join("; ")))
+}
+
+/// The node's `model_runtime/status` as of now.
+pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &ModelRuntimeSettings, answered_seq: u64) -> ModelRuntimeStatus {
+    let probes = env.probes();
+    let entries = ToolsRoot::new(env.tools_root()).online();
+    let mut engines = BTreeMap::new();
+    for engine in ENGINES.iter().filter(|e| env.launcher(e.id).is_some()) {
+        let requested = settings.backend_for(engine.id).to_string();
+        let mut status = EngineNodeStatus { requested: requested.clone(), ..EngineNodeStatus::default() };
+        let chain = match candidate_builds(engine, hardware, &requested) {
+            Ok(chain) => chain,
+            Err(reason) => {
+                status.reason = Some(reason);
+                engines.insert(engine.id.to_string(), status);
+                continue;
+            }
+        };
+        let mut reasons = Vec::new();
+        for candidate in chain {
+            let build = candidate.build;
+            let probe = probes.builds.get(build.id).filter(|p| p.detect_seq == settings.detect_seq);
+            let build_state = items_state(&entries, build.online_items);
+            let item_error = build.online_items.iter().find_map(|i| entries.get(*i).and_then(|e| e.status.error.clone()));
+            let (probe_state, reason) = match (&candidate.skip, probe) {
+                (Some(skip), _) => (ProbeState::Unusable, Some(skip.clone())),
+                (None, Some(p)) if !p.usable => (ProbeState::Unusable, p.reason.clone()),
+                (None, Some(_)) => (ProbeState::Usable, None),
+                (None, None) => (ProbeState::Candidate, if build_state == BuildState::Failed { item_error } else { None }),
+            };
+            if let Some(reason) = &reason {
+                reasons.push(reason.clone());
+            }
+            if status.selected.is_none() && probe_state != ProbeState::Unusable {
+                status.selected = Some(build.backend.to_string());
+            }
+            status.backends.push(BackendStatus {
+                backend: build.backend.to_string(),
+                build: build.id.to_string(),
+                build_state,
+                probe: probe_state,
+                reason,
+                engine_devices: probe.map(|p| p.engine_devices.clone()).unwrap_or_default(),
+            });
+        }
+        if !reasons.is_empty() {
+            status.reason = Some(reasons.join("; "));
+        }
+        engines.insert(engine.id.to_string(), status);
+    }
+    ModelRuntimeStatus {
+        schema: MODEL_RUNTIME_STATUS_SCHEMA.to_string(),
+        platform: hardware.platform.clone(),
+        devices: hardware.devices.clone(),
+        pools: pools_for(hardware.mem_mb, &hardware.devices, &settings.pool_limits_mb),
+        engines,
+        detect_seq: answered_seq,
+        enabled: settings.enabled,
+    }
+}
+
+const DETECT_TICK: Duration = Duration::from_secs(15);
+
+/// One round: settings → hardware → status, written only when it changed; a new `detect_seq` starts level 2.
+pub(crate) async fn detect_round(env: &Arc<ModelEnv>, node_id: &str) {
+    let Some(raw) = env.zone.get(&model_runtime_settings_key(node_id)).await else {
+        return;
+    };
+    let settings: ModelRuntimeSettings = match serde_json::from_str(&raw) {
+        Ok(settings) => settings,
+        Err(error) => {
+            warn!("model runtime: {}: {error}", model_runtime_settings_key(node_id));
+            return;
+        }
+    };
+    *env.settings.lock().unwrap() = Some(settings.clone());
+    let hardware = env.hardware(settings.detect_seq).await;
+    let answered = env.probes().answered_seq;
+    if settings.enabled && settings.detect_seq > answered && !env.detecting.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let (env2, node, seq) = (env.clone(), node_id.to_string(), settings.detect_seq);
+        tokio::spawn(async move {
+            for engine in ENGINES.iter().filter(|e| env2.launcher(e.id).is_some()) {
+                match ensure_engine_build(&env2, &node, engine.id).await {
+                    Ok(build) => info!("model runtime: {} checked: {} works here", engine.id, build.build),
+                    Err(error) => warn!("model runtime: {} checked: {error}", engine.id),
+                }
+            }
+            env2.update_probes(|p| p.answered_seq = p.answered_seq.max(seq));
+            env2.detecting.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    let answered = if settings.enabled { settings.detect_seq.min(env.probes().answered_seq) } else { settings.detect_seq };
+    let status = build_status(env, &hardware, &settings, answered);
+    if env.last_status.lock().unwrap().as_ref() == Some(&status) {
+        return;
+    }
+    match serde_json::to_string(&status) {
+        Ok(body) => match env.zone.set(&model_runtime_status_key(node_id), &body).await {
+            Ok(()) => *env.last_status.lock().unwrap() = Some(status),
+            Err(error) => warn!("model runtime: write the status: {error}"),
+        },
+        Err(error) => warn!("model runtime: {error}"),
+    }
+}
+
+/// Runs for the life of the node.
+pub(crate) fn spawn_detector(env: Arc<ModelEnv>, node_id: String) {
+    tokio::spawn(async move {
+        loop {
+            detect_round(&env, &node_id).await;
+            tokio::time::sleep(DETECT_TICK).await;
+        }
+    });
+}

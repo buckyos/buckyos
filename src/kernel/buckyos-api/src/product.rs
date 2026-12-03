@@ -168,6 +168,8 @@ pub enum AppExecutionForm {
     AiwsControls,
     /// Extension tools (`pkg_list.ext_tools_<os>_<arch>`): installed on a node by its reconciler, never a running App.
     ExtTools,
+    /// Model weights (`pkg_list.model`, a `cydir`): read by an inference engine node_daemon runs natively.
+    Model,
     /// A package key the product cannot classify.
     Unknown,
 }
@@ -187,6 +189,7 @@ pub fn app_execution_forms(app_doc: &AppDoc) -> BTreeSet<AppExecutionForm> {
                     "script" => AppExecutionForm::Script,
                     crate::AIWS_SUB_PKG => AppExecutionForm::AiwsControls,
                     _ if crate::is_ext_tools_sub_pkg(&key) => AppExecutionForm::ExtTools,
+                    crate::MODEL_SUB_PKG_KEY => AppExecutionForm::Model,
                     _ if key.ends_with("_app") => AppExecutionForm::NativeBinary,
                     _ => AppExecutionForm::Unknown,
                 }
@@ -232,6 +235,8 @@ pub enum AppAdmission {
     OwnScript,
     /// An `aiws` package a user submits: it goes into their AI Workspace control library (no AppSpec, nothing runs).
     AiwsLibrary,
+    /// A `model` App (weights only): every edition runs it, on demand, through `local-models`.
+    Model,
 }
 
 /// Why the product does not run an app. Callers match on the variant, never
@@ -492,6 +497,12 @@ impl ProductProfile {
                 return Err(AdmissionDenied::MixedPackages(forms.into_iter().collect()));
             }
             return Err(AdmissionDenied::ExtToolsPackage);
+        }
+        if forms.contains(&AppExecutionForm::Model) || app_doc.app_type == AppType::Model {
+            if forms.len() != 1 || app_doc.app_type != AppType::Model {
+                return Err(AdmissionDenied::MixedPackages(forms.into_iter().collect()));
+            }
+            return Ok(AppAdmission::Model);
         }
         if caps == &ProductCapabilities::full() {
             return Ok(AppAdmission::Unrestricted);
@@ -824,6 +835,35 @@ mod tests {
                 assert_eq!(profile.admit_app(&controls, origin), Err(AdmissionDenied::AiwsOrigin));
             }
         }
+    }
+
+    #[test]
+    fn model_apps_run_in_every_edition_and_take_nothing_else() {
+        let model = app_doc(
+            "qwen3-5-4b-q4-k-m",
+            "model",
+            "1.0.0",
+            json!({ "model": {
+                "pkg_id": "all.model.qwen3-5-4b-q4-k-m.buckyos.bns.did#1.0.0",
+                "pkg_objid": "pkg:d0e3ae4d030ef2ad25d0c9b37af6b095e04cd389ef4c0226f41a00ca5450da9b"
+            }}),
+        );
+        assert_eq!(app_execution_forms(&model).into_iter().collect::<Vec<_>>(), vec![AppExecutionForm::Model]);
+        for profile in [ProductProfile::full(), lite()] {
+            for origin in [AdmissionOrigin::User, AdmissionOrigin::Preinstall, AdmissionOrigin::Deployed] {
+                assert_eq!(profile.admit_app(&model, origin), Ok(AppAdmission::Model));
+            }
+        }
+        let mixed = app_doc(
+            "weights-and-web",
+            "model",
+            "1.0.0",
+            json!({
+                "model": pkg("all.model.weights-and-web.buckyos.bns.did", "1.0.0"),
+                "web": pkg("all.web.weights-and-web.buckyos.bns.did", "1.0.0"),
+            }),
+        );
+        assert!(matches!(ProductProfile::full().admit_app(&mixed, AdmissionOrigin::User), Err(AdmissionDenied::MixedPackages(_))));
     }
 
     #[test]

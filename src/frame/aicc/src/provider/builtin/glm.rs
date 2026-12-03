@@ -150,6 +150,7 @@ mod tests {
                 deprecated: false,
                 pricing: None,
                 video: None,
+                max_context_tokens: None,
             }],
         };
         let inventory = InventoryBuilder::build(

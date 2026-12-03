@@ -212,7 +212,8 @@ impl PackageBuckets {
             let content_id = ObjId::new(&content.content_id).map_err(|error| {
                 RPCErrors::ReasonError(format!("payload id `{}`: {error}", content.content_id))
             })?;
-            let file = if content_id.is_file_object() {
+            // a `dir` payload (model weights) is bound as its cydir: the bucket pins the closure recursively
+            let file = if content_id.is_file_object() || content_id.is_dir_object() {
                 store
                     .is_object_stored(&content_id, None)
                     .await
@@ -553,6 +554,50 @@ pub(crate) mod tests {
             .unwrap();
         assert!(buckets.packages.list("").await.unwrap().is_empty());
         assert!(buckets.objects.list("").await.unwrap().is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Model weights (a `dir` payload) are bound as their `cydir`, once its whole closure is stored.
+    #[tokio::test]
+    async fn a_dir_payload_is_bound_as_its_cydir() {
+        use buckyos_api::PlannedContent;
+        let root = std::env::temp_dir().join(format!("cp-packages-dir-{}", uuid::Uuid::new_v4().simple()));
+        let store = crate::app_staging::tests::test_named_store(&root.join("store")).await;
+        let buckets = PackageBuckets {
+            objects: Box::new(MemoryBucket::new(CONTROL_PANEL_PACKAGE_OBJECTS_BUCKET)),
+            packages: Box::new(MemoryBucket::new(CONTROL_PANEL_PACKAGES_BUCKET)),
+        };
+        let tree = root.join("weights");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("tiny.gguf"), b"GGUF tiny weights".repeat(32)).unwrap();
+        let content = buckyos_api::pikg::PikgDirContent::from_local_dir(&tree, "model").unwrap();
+        let mut plan = fixture::plan();
+        plan.required_contents = vec![PlannedContent {
+            content_id: content.root.to_string(),
+            sub_pkg_name: Some("model".into()),
+            package_meta_id: None,
+            expected_docker_image_digest: None,
+            format: Some("dir".into()),
+            size: Some(content.total_size),
+        }];
+        for (id, text) in &content.objects {
+            store.put_object(&ObjId::new(id).unwrap(), text).await.unwrap();
+        }
+        assert!(buckets.retain_plan(&store, &plan, true).await.is_err(), "the chunks are not there yet");
+
+        for (id, (path, offset, length)) in &content.chunks {
+            let bytes = std::fs::read(path).unwrap();
+            let chunk = ChunkId::new(id).unwrap();
+            store
+                .put_chunk(&chunk, &bytes[*offset as usize..(*offset + *length) as usize])
+                .await
+                .unwrap();
+        }
+        buckets.retain_plan(&store, &plan, true).await.unwrap();
+        let key = format!("alice/{}/0.1.2/{}", plan.app_instance_id.app_id(), content.root.to_string());
+        let binding = buckets.packages.get(&key, None).await.unwrap().unwrap();
+        assert_eq!(binding.obj_id.as_deref(), Some(content.root.to_string().as_str()));
         drop(store);
         let _ = std::fs::remove_dir_all(root);
     }

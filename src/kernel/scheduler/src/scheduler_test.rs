@@ -38,6 +38,7 @@ fn create_test_node(
         support_container: true,
         resources: HashMap::new(),
         op_tasks: vec![],
+        model_runtime: None,
     }
 }
 
@@ -58,6 +59,7 @@ fn create_test_service_spec(id: &str) -> ServiceSpec {
         network_affinity: None,
         app_index: 0,
         service_ports_config: HashMap::new(),
+        model: None,
     }
 }
 
@@ -84,6 +86,7 @@ fn create_test_replica_instance(
         last_update_time,
         state,
         service_ports: HashMap::new(),
+        model: None,
     }
 }
 
@@ -254,6 +257,7 @@ fn test_create_pod_instance() {
         network_affinity: None,
         app_index: 0,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);
@@ -317,6 +321,7 @@ fn test_pod_state_change() {
         network_affinity: None,
         app_index: 10,
         service_ports_config: HashMap::new(),
+        model: None,
     };
     let pod2 = ServiceSpec {
         id: "pod2".to_string(),
@@ -334,6 +339,7 @@ fn test_pod_state_change() {
         network_affinity: None,
         app_index: 12,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod1);
@@ -415,6 +421,7 @@ fn test_app_disable_updates_instance_instead_of_removing_it() {
         network_affinity: None,
         app_index: 11,
         service_ports_config: HashMap::new(),
+        model: None,
     });
 
     scheduler.add_replica_instance(ReplicaInstance {
@@ -430,6 +437,7 @@ fn test_app_disable_updates_instance_instead_of_removing_it() {
         last_update_time: buckyos_get_unix_timestamp(),
         state: InstanceState::Running,
         service_ports: HashMap::new(),
+        model: None,
     });
 
     let actions = scheduler.schedule_spec_change().unwrap();
@@ -465,6 +473,7 @@ fn test_create_pod_instance_no_suitable_node() {
         network_affinity: None,
         app_index: 10,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);
@@ -505,6 +514,7 @@ fn test_node_and_network_affinity() {
         network_affinity: Some("zone3".to_string()),
         app_index: 12,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);

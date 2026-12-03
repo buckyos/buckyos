@@ -45,6 +45,16 @@ fn validate_install_target(
     }
 }
 
+fn carried_model_section(
+    current_spec: Option<&AppServiceSpec>,
+    app_doc: &AppDoc,
+) -> Option<ModelSpecSection> {
+    if app_doc.get_app_type() != AppType::Model {
+        return None;
+    }
+    current_spec.and_then(|spec| spec.model.clone())
+}
+
 fn execution_owns_installation(
     execution: &InstallPlanExecutionRecord,
     spec: &AppServiceSpec,
@@ -604,6 +614,10 @@ impl SchedulerServer {
                     ServiceState::Stopped
                 },
                 spec_config: spec_config.clone(),
+                model: carried_model_section(
+                    current_spec.as_ref().map(|(spec, _)| spec),
+                    &record.plan.app_doc,
+                ),
             };
             let install_record_key = install_record_key(
                 &record.plan.owner_user_id,

@@ -75,6 +75,7 @@ fn craete_node_item_by_device_info(device_name: &str, device_info: &DeviceInfo) 
         gpu_tflops: device_info.gpu_tflops.unwrap_or(0.0) as f32,
         resources: HashMap::new(),
         op_tasks: vec![],
+        model_runtime: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn create_service_spec_by_app_config(
 ) -> ServiceSpec {
     let spec_state = ServiceSpecState::from(app_config.state.clone());
     let is_agent = app_config.app_doc.get_app_type() == AppType::Agent;
+    let is_model = app_config.app_doc.get_app_type() == AppType::Model;
     // The zone owner's Agent on its host-native runtime: its Agent Service
     // runs natively on that node, without a container.
     let native_node = is_agent
@@ -101,6 +103,8 @@ fn create_service_spec_by_app_config(
     // whichever its node offers (`app_run_mode`); any other App needs one.
     let need_container = if is_agent {
         native_node.is_none()
+    } else if is_model {
+        false
     } else {
         app_config.app_doc.pkg_list.script.is_none()
     };
@@ -122,6 +126,13 @@ fn create_service_spec_by_app_config(
         node_affinity: native_node.as_deref().map(node_label),
         network_affinity: None,
         service_ports_config: service_ports_config,
+        model: is_model.then(|| ModelAppSpec {
+            demand: app_config.model.as_ref().map(|model| ModelDemand {
+                need_mb: model.need_mb,
+                device: model.device.clone(),
+                requested_at: model.requested_at,
+            }),
+        }),
     }
 }
 
@@ -147,7 +158,57 @@ fn create_service_spec_by_service_config(
         node_affinity: None,
         network_affinity: None,
         service_ports_config: service_ports_config,
+        model: None,
     }
+}
+
+/// `nodes/<node>/model_runtime/{status,settings}` → the node's model runtime. A node with
+/// no status, or with a document that does not parse, takes no model App.
+fn node_model_runtime(
+    status: Option<&String>,
+    settings: Option<&String>,
+    node_id: &str,
+) -> Option<NodeModelRuntime> {
+    let status: buckyos_api::ModelRuntimeStatus = match serde_json::from_str(status?) {
+        Ok(status) => status,
+        Err(error) => {
+            warn!("skip model runtime of {node_id}: bad status: {error}");
+            return None;
+        }
+    };
+    let enabled = match settings.map(|raw| serde_json::from_str::<buckyos_api::ModelRuntimeSettings>(raw)) {
+        None => true,
+        Some(Ok(settings)) => settings.enabled,
+        Some(Err(error)) => {
+            warn!("skip model runtime of {node_id}: bad settings: {error}");
+            return None;
+        }
+    };
+    Some(NodeModelRuntime { enabled, pools: status.pools })
+}
+
+/// Whether a model App instance's node config entry is what its spec asks for now.
+fn model_entry_in_sync(
+    node_id: &str,
+    entry: &buckyos_api::AppServiceInstanceConfig,
+    device_list: &HashMap<String, DeviceInfo>,
+    input_config: &HashMap<String, String>,
+) -> bool {
+    let spec_id = entry.node_execution_spec.app_instance_id.to_string();
+    let (Ok(spec), Some(alloc), Some(device)) = (
+        get_app_spec_by_spec_id(&spec_id, input_config),
+        entry.model.as_ref(),
+        device_list.get(node_id),
+    ) else {
+        return true;
+    };
+    if spec.model.is_none() {
+        return true;
+    }
+    let running = entry.target_state == buckyos_api::ServiceInstanceState::Started;
+    crate::app::model_instance_config(node_id, &spec, device, alloc, running)
+        .map(|desired| &desired == entry)
+        .unwrap_or(true)
 }
 
 pub fn create_scheduler_by_system_config(
@@ -156,6 +217,7 @@ pub fn create_scheduler_by_system_config(
     let mut scheduler_ctx = NodeScheduler::new_empty(1);
     let mut device_list: HashMap<String, DeviceInfo> = HashMap::new();
     let mut reported_instances = Vec::new();
+    let mut model_entries = Vec::new();
     for (key, value) in input_config.iter() {
         //add node
         if key.starts_with("devices/") && key.ends_with("/info") {
@@ -246,12 +308,21 @@ pub fn create_scheduler_by_system_config(
                 e
             })?;
             for (app_instance_id, app_config) in node_config.apps.iter() {
-                let app_config_str = app_config.to_string();
-                info!(
-                    "add app instance:{},{}",
-                    format!("{} @ {}", app_instance_id, node_id),
-                    app_config_str.as_str()
-                );
+                let is_model = app_config.node_execution_spec.app_type == AppType::Model;
+                if is_model {
+                    // The entry carries the engine key.
+                    info!(
+                        "add model app instance:{} @ {} target={:?}",
+                        app_instance_id, node_id, app_config.target_state
+                    );
+                } else {
+                    let app_config_str = app_config.to_string();
+                    info!(
+                        "add app instance:{},{}",
+                        format!("{} @ {}", app_instance_id, node_id),
+                        app_config_str.as_str()
+                    );
+                }
 
                 //let node_install_config = app_config.node_install_config.as_ref().unwrap();
 
@@ -270,7 +341,17 @@ pub fn create_scheduler_by_system_config(
                     last_update_time: 0,
                     state: InstanceState::from(app_config.target_state.clone()),
                     service_ports: app_config.service_ports_config.clone(),
+                    model: is_model.then(|| ModelReplica {
+                        alloc: app_config.model.clone().map(|mut alloc| {
+                            alloc.spec = None;
+                            alloc
+                        }),
+                        in_sync: true,
+                    }),
                 };
+                if is_model {
+                    model_entries.push((instance.replica_key.clone(), app_config.clone()));
+                }
                 scheduler_ctx.add_replica_instance(instance);
             }
         }
@@ -305,8 +386,27 @@ pub fn create_scheduler_by_system_config(
                 last_update_time: instance_info.last_update_time,
                 state: InstanceState::from(instance_info.state.clone()),
                 service_ports: instance_info.service_ports.clone(),
+                model: None,
             };
             reported_instances.push(instance);
+        }
+    }
+
+    for node in scheduler_ctx.nodes.values_mut() {
+        node.model_runtime = node_model_runtime(
+            input_config.get(&buckyos_api::model_runtime_status_key(&node.id)),
+            input_config.get(&buckyos_api::model_runtime_settings_key(&node.id)),
+            &node.id,
+        );
+    }
+    for (replica_key, entry) in model_entries {
+        let in_sync = model_entry_in_sync(&replica_key.node_id, &entry, &device_list, input_config);
+        if let Some(model) = scheduler_ctx
+            .replica_instances
+            .get_mut(&replica_key)
+            .and_then(|instance| instance.model.as_mut())
+        {
+            model.in_sync = in_sync;
         }
     }
 
@@ -438,6 +538,7 @@ pub(crate) fn schedule_action_to_tx_actions(
                         last_update_time: 0,
                         state: InstanceState::Deleted,
                         service_ports: HashMap::new(),
+                        model: None,
                     }
                 });
             match service_spec.spec_type {
@@ -477,6 +578,11 @@ pub(crate) fn schedule_action_to_tx_actions(
                     result.extend(update_action);
                 }
             }
+        }
+        SchedulerAction::DropInstance(replica_key) => {
+            need_update_gateway_node_list.insert(replica_key.node_id.clone());
+            info!("will drop app instance: {}", replica_key);
+            result.extend(drop_app_instance(replica_key)?);
         }
         SchedulerAction::UpdateServiceInfo(spec_id, service_info) => {
             if should_skip_app_service_info_deletion(spec_id.as_str(), service_info, input_config)?
@@ -568,6 +674,10 @@ fn reconcile_app_instance_specs(
                     continue;
                 }
             };
+            // The model pass owns a model App's entry, rewriting it whole when stale.
+            if desired_spec.app_doc.get_app_type() == AppType::Model {
+                continue;
+            }
 
             let desired_execution_spec = desired_spec
                 .to_node_execution_spec()
@@ -916,7 +1026,7 @@ fn parse_sdk_version(app_spec: &AppServiceSpec) -> u32 {
 
 fn is_non_sdk_container_app_service(app_spec: &AppServiceSpec) -> bool {
     app_spec.app_doc.selector_type != SelectorType::Static
-        && app_spec.app_doc.get_app_type() != AppType::Agent
+        && !matches!(app_spec.app_doc.get_app_type(), AppType::Agent | AppType::Model)
         && app_spec.app_doc.sdk_version.is_none()
 }
 
@@ -2625,6 +2735,7 @@ pub(crate) mod app_lifecycle_tests {
             expected_instance_count: 1,
             state: ServiceState::Running,
             spec_config,
+            model: None,
         }
     }
 
@@ -2735,6 +2846,7 @@ pub(crate) mod app_lifecycle_tests {
                 expected_instance_count: 1,
                 state: ServiceState::New,
                 spec_config: ServiceSpecConfig::default(),
+                model: None,
             };
             let mut doc = DeviceDocument::new("node1", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
             doc.support_container = node_has_containers;
@@ -3148,6 +3260,7 @@ fn content_registry_action(input: &HashMap<String, String>) -> Option<(String, K
         if parts.len() != 5 || parts[0] != "users" || parts[2] != "apps" || parts[4] != "spec" { continue; }
         let Ok(spec) = serde_json::from_str::<AppServiceSpec>(value) else { continue; };
         if !spec.enable || matches!(spec.state, ServiceState::Deleted | ServiceState::Stopped | ServiceState::Stopping) { continue; }
+        if spec.app_doc.get_app_type() == AppType::Model { continue; }
         if let Err(error) = buckyos_api::validate_content_handlers(&spec.app_doc) {
             log::warn!("invalid content handlers at {key}: {error}");
             continue;
@@ -3208,6 +3321,17 @@ mod content_registry_tests {
     }
 }
 
+fn is_model_action(action: &SchedulerAction, scheduler_ctx: &NodeScheduler) -> bool {
+    let spec_id = match action {
+        SchedulerAction::InstanceReplica(instance) => instance.spec_id.clone(),
+        SchedulerAction::DropInstance(replica_key) => replica_key.spec_id(),
+        _ => return false,
+    };
+    scheduler_ctx
+        .get_service_spec(&spec_id)
+        .is_some_and(|spec| spec.model.is_some())
+}
+
 pub(crate) async fn build_schedule_plan(
     input_system_config: &HashMap<String, String>,
     is_boot: bool,
@@ -3250,13 +3374,21 @@ pub(crate) async fn build_schedule_plan(
     let mut need_update_gateway_node_list: HashSet<String> = HashSet::new();
     let mut need_update_rbac = false;
     for action in action_list {
-        let new_tx_actions = schedule_action_to_tx_actions(
+        let new_tx_actions = match schedule_action_to_tx_actions(
             &action,
             &scheduler_ctx,
             &device_list,
             input_system_config,
             &mut need_update_gateway_node_list,
-        )?;
+        ) {
+            Ok(tx) => tx,
+            // A model App that cannot be written this round does not hold up the others.
+            Err(error) if is_model_action(&action, &scheduler_ctx) => {
+                warn!("skip model app action {:?}: {}", action, error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         extend_kv_action_map(&mut tx_actions, &new_tx_actions);
     }
 

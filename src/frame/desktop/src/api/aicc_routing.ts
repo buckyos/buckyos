@@ -96,7 +96,7 @@ class RpcRoutingApi implements RoutingApi {
     const [{ data, error }, agents] = await Promise.all([fetchAppList(), agentApps()])
     if (error) throw error
     const apps = (data?.apps ?? [])
-      .filter((app) => app.runtime_type !== 'agent')
+      .filter((app) => app.runtime_type !== 'agent' && app.runtime_type !== 'model')
       .map((app) => ({ app_id: String(app.app_id), label: app.show_name || app.name || String(app.app_id), agent: false }))
     return sortApps([...apps, ...agents])
   }

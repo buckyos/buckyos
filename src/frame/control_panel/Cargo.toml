@@ -57,6 +57,7 @@ named_store = { workspace = true }
 ndn-toolkit = { workspace = true }
 buckyos-api = { path = "../../kernel/buckyos-api" }
 config_feed = { path = "../../kernel/config_feed" }
+local_models = { path = "../local_models" }
 
 [dev-dependencies]
 openssl = { workspace = true }

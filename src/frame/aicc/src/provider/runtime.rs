@@ -329,7 +329,12 @@ impl ProviderRuntime {
     }
 
     async fn run(self: Arc<Self>, mut stop_rx: watch::Receiver<bool>) {
-        let mut delay = self.profile.refresh.interval;
+        let failures = self.health.read().await.consecutive_failures;
+        let mut delay = if failures == 0 {
+            self.profile.refresh.interval
+        } else {
+            exponential_backoff(&self.profile.refresh, failures)
+        };
         loop {
             tokio::select! {
                 changed = stop_rx.changed() => {
@@ -727,6 +732,20 @@ impl ProviderRuntimeManager {
                         &self.codecs,
                         Some(runtime.discovery.as_ref()),
                     )?),
+                    // A Provider that is not answering yet (it may start after
+                    // AICC) is kept with no models and retried by its refresh
+                    // loop, like one that fell back to its last inventory.
+                    None if config.auto_sync_models && retried_on_schedule(&discovery_error) => {
+                        log::warn!(
+                            "provider {} has no inventory yet; retrying discovery: {}",
+                            config.provider_instance_name,
+                            discovery_error
+                        );
+                        let mut placeholder =
+                            empty_inventory(&profile, &config, catalog.target_revision_seq());
+                        placeholder.health = ProviderHealthState::Unavailable;
+                        Arc::new(placeholder)
+                    }
                     None => return Err(discovery_error),
                 },
                 Err(_) => return Err(discovery_error),
@@ -986,6 +1005,15 @@ fn validate_inventory_identity(
         ));
     }
     Ok(())
+}
+
+/// Failures of the Provider's answer, which a later attempt may not repeat;
+/// a configuration error fails the same way every time.
+fn retried_on_schedule(error: &ProviderError) -> bool {
+    matches!(
+        ProviderRefreshFailure::from_error(error),
+        ProviderRefreshFailure::Discovery | ProviderRefreshFailure::Credential
+    )
 }
 
 fn empty_inventory(

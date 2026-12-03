@@ -1424,8 +1424,13 @@ async fn node_main(
 
     let node_apps: Vec<AppServiceInstanceConfig> = node_config.apps.values().cloned().collect();
     let node_apps = &node_apps;
-    let app_stream = stream::iter(node_config.apps);
-    let app_task = app_stream.for_each_concurrent(4, |(app_id_with_name, app_cfg)| async move {
+    crate::model_runtime::sweep(
+        &crate::model_runtime::ModelEnv::production(),
+        node_host_name,
+        node_apps,
+    )
+    .await;
+    let run_app = |(app_id_with_name, app_cfg): (AppInstanceId, AppServiceInstanceConfig)| async move {
         let app_run_item = AppRunItem::new(&app_id_with_name, app_cfg.clone());
 
         if app_sessions.is_lost(&app_id_with_name) {
@@ -1453,7 +1458,18 @@ async fn node_main(
                 return NodeDaemonErrors::SystemConfigError(app_id_with_name.to_string());
             });
         app_run_item.carry_out_removal(node_apps).await;
-    });
+    };
+    let (model_apps, other_apps): (Vec<_>, Vec<_>) = node_config
+        .apps
+        .into_iter()
+        .partition(|(_, app)| app.node_execution_spec.app_type == AppType::Model);
+    let app_task = stream::iter(other_apps).for_each_concurrent(4, &run_app);
+    // Model engines hold memory pools: what stops this round is stopped before anything starts.
+    let model_task = crate::model_runtime::stops_then_starts(
+        model_apps,
+        |(_, app)| app.target_state != ServiceInstanceState::Started,
+        &run_app,
+    );
 
     if is_desktop {
         let mut skip_app_ids = app_ids;
@@ -1463,7 +1479,7 @@ async fn node_main(
         });
     }
 
-    tokio::join!(kernel_task, app_task);
+    tokio::join!(kernel_task, app_task, model_task);
     Ok(true)
 }
 
@@ -1509,6 +1525,7 @@ async fn node_daemon_main_loop(
     is_desktop: bool,
 ) -> Result<()> {
     crate::ext_tools::spawn_reconciler(node_host_name.to_string());
+    crate::model_runtime::spawn_detector(node_host_name.to_string());
     let mut loop_step = 0;
     let mut last_register_time = 0;
     let mut node_gateway_config_id: Option<ObjId> = None;

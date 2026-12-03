@@ -1,4 +1,5 @@
 import { defaultModelFilters, filterModelCatalog, modelCard, type ModelCatalog } from '../../src/app/ai-center/datamodel/model-catalog.ts'
+import type { LocalPresence } from '../../src/app/ai-center/datamodel/local-models.ts'
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
@@ -17,19 +18,28 @@ const catalog: ModelCatalog = {
   }],
 }
 
-Deno.test('status derives from provider presence separately from local deployment metadata', () => {
-  const models = catalog.vendors[0].models.map((model) => modelCard(model, 'future-vendor'))
+// `local-models`: the catalog of model Apps says what can be deployed, `model.list` what is installed.
+const presence: LocalPresence = {
+  deployable: new Set(['future-vendor/local', 'future-vendor/unconnected']),
+  installed: new Set(['future-vendor/local']),
+}
+
+Deno.test('availability comes from providers, local and deployable from local-models, not from AICC metadata', () => {
+  const models = catalog.vendors[0].models.map((model) => modelCard(model, 'future-vendor', presence))
   assert(models[0].available && !models[0].local && !models[0].deployable, 'remote presence must not imply local support')
-  assert(models[1].available && models[1].local && models[1].deployable, 'local inventory lights both indicators')
+  assert(models[1].available && models[1].local && models[1].deployable, 'an installed model App lights both indicators')
   assert(!models[2].available && !models[2].local && models[2].deployable, 'deployable is independent of availability')
+  const unread = catalog.vendors[0].models.map((model) => modelCard(model, 'future-vendor'))
+  assert(unread.every((model) => !model.local && !model.deployable), 'without local-models nothing is local or deployable, whatever the metadata says')
 })
 
 Deno.test('filters intersect, search is case insensitive and empty specs survive without status filters', () => {
-  const query = (filters: Partial<typeof defaultModelFilters>) => filterModelCatalog(catalog, { ...defaultModelFilters, ...filters })
+  const query = (filters: Partial<typeof defaultModelFilters>) => filterModelCatalog(catalog, { ...defaultModelFilters, ...filters }, presence)
   assert(query({ query: '  FUTURE-VENDOR  ' })[0].models.length === 3, 'unknown vendors stay searchable')
   assert(query({ query: 'image' })[0].models[0].id === 'cloud', 'capability search')
   assert(query({ available: true })[0].models.length === 2, 'available inventory')
-  assert(query({ deployable: true })[0].models.length === 2, 'deployment metadata')
+  assert(query({ deployable: true })[0].models.length === 2, 'catalog of model Apps')
+  assert(query({ local: true })[0].models.length === 1, 'installed model Apps')
   assert(query({ available: true, deployable: true, local: true })[0].models[0].id === 'local', 'combined filters')
   assert(query({ query: 'empty-spec' })[0].specs.length === 1, 'empty specification search')
   assert(query({ available: true })[0].specs.length === 0, 'status filters hide empty specifications')

@@ -297,6 +297,7 @@ fn catalog_model(provider_model_id: String) -> DiscoveredModel {
         deprecated: false,
         pricing: None,
         video: None,
+        max_context_tokens: None,
     }
 }
 
@@ -458,6 +459,13 @@ pub(super) async fn discover_model_ids(
             )));
         }
         let mut model = catalog_model(id.into());
+        // Where OpenAI-compatible servers state the window they serve:
+        // `context_length` (OpenRouter style), `max_model_len` (vLLM),
+        // `max_context_length` (LM Studio).
+        model.max_context_tokens = ["context_length", "max_model_len", "max_context_length"]
+            .into_iter()
+            .filter_map(|field| item.get(field).and_then(serde_json::Value::as_u64))
+            .find(|window| *window > 0);
         if with_status
             && matches!(
                 item.get("status").and_then(serde_json::Value::as_str),

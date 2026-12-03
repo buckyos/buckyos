@@ -36,13 +36,7 @@ pub async fn download_object_to_named_store(
         objid: objid.clone(),
         download_options: download_options.clone(),
     };
-    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-    download_worker_sender()
-        .send((job, result_tx))
-        .map_err(|_| "download worker unavailable".to_string())?;
-    result_rx
-        .await
-        .map_err(|_| "download worker dropped the job".to_string())?
+    run_on_ndn_worker(move || run_download_job(job)).await?
 }
 
 struct DownloadJob {
@@ -51,16 +45,34 @@ struct DownloadJob {
     download_options: DownloadTaskOptions,
 }
 
-type DownloadJobEnvelope = (
-    DownloadJob,
-    tokio::sync::oneshot::Sender<Result<CyfsPullResult, String>>,
-);
+type LocalJob = Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> + Send>;
 
-fn download_worker_sender() -> &'static tokio::sync::mpsc::UnboundedSender<DownloadJobEnvelope> {
-    static SENDER: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<DownloadJobEnvelope>> =
+/// Runs `job` on the single-thread LocalSet worker the NDN client futures (not `Send`) need, and returns its output.
+pub(crate) async fn run_on_ndn_worker<T, F, Fut>(job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = T> + 'static,
+{
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let job: LocalJob = Box::new(move || {
+        Box::pin(async move {
+            let _ = result_tx.send(job().await);
+        })
+    });
+    download_worker_sender()
+        .send(job)
+        .map_err(|_| "download worker unavailable".to_string())?;
+    result_rx
+        .await
+        .map_err(|_| "download worker dropped the job".to_string())
+}
+
+fn download_worker_sender() -> &'static tokio::sync::mpsc::UnboundedSender<LocalJob> {
+    static SENDER: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<LocalJob>> =
         std::sync::OnceLock::new();
     SENDER.get_or_init(|| {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<DownloadJobEnvelope>();
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<LocalJob>();
         std::thread::Builder::new()
             .name("cp-ndn-download".to_string())
             .spawn(move || {
@@ -70,11 +82,8 @@ fn download_worker_sender() -> &'static tokio::sync::mpsc::UnboundedSender<Downl
                     .expect("ndn download runtime init must succeed");
                 let local_set = tokio::task::LocalSet::new();
                 local_set.block_on(&runtime, async move {
-                    while let Some((job, result_tx)) = receiver.recv().await {
-                        tokio::task::spawn_local(async move {
-                            let result = run_download_job(job).await;
-                            let _ = result_tx.send(result);
-                        });
+                    while let Some(job) = receiver.recv().await {
+                        tokio::task::spawn_local(job());
                     }
                 });
             })

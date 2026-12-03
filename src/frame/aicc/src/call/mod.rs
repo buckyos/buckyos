@@ -2975,6 +2975,7 @@ mod tests {
         assert_eq!(
             actual_profiles,
             std::collections::BTreeSet::from([
+                "buckyos-local",
                 "claude",
                 "deepseek",
                 "doubao",

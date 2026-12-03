@@ -305,6 +305,11 @@ pub(crate) fn is_package_method(method: &str) -> bool {
 /// The levels of a plan resolved from an identifier (no package in hand): trusted when the resolver's evidence is
 /// anchored, otherwise as unsigned.
 pub(crate) fn identifier_trust(plan: &buckyos_api::InstallPlan, source: PikgSourceKind) -> PikgTrust {
+    // a model App's AppDoc is vouched for by the signed `local-models` feed
+    if let Some(trusted_by) = crate::model_apps::feed_trusted_by(&plan.app.did, &plan.app.object_id) {
+        return assess(&plan.app_doc, false, PikgSecurityLevel::Trusted, None, source)
+            .with_trusted_by(Some(trusted_by));
+    }
     let anchored = matches!(plan.resolution.evidence, Some(buckyos_api::DidEvidenceLevel::Anchored));
     let level = if anchored {
         PikgSecurityLevel::Trusted
@@ -751,13 +756,26 @@ impl ControlPanelServer {
             }
             _ => (None, None),
         };
-        let quota = self.staging_store.quota().await;
-        let limit = buckyos_api::pikg_size_limit(kind, quota.principal_quota_bytes);
-        let bytes = facts.size.unwrap_or(0);
-        let size = PikgSizeCheck {
-            bytes,
-            limit_bytes: limit,
-            exceeded: bytes > limit,
+        let size = match inspection.status.model.as_ref() {
+            // a model App: the weights against the free space where they land (§4.3), no staging quota
+            Some(model) => {
+                let blocked = inspection.status.target_issues.iter().any(|issue| issue.ends_with("(disk_full)"));
+                PikgSizeCheck {
+                    bytes: model.size_bytes,
+                    limit_bytes: model.disk_free_bytes.unwrap_or(u64::MAX),
+                    exceeded: blocked,
+                }
+            }
+            None => {
+                let quota = self.staging_store.quota().await;
+                let limit = buckyos_api::pikg_size_limit(kind, quota.principal_quota_bytes);
+                let bytes = facts.size.unwrap_or(0);
+                PikgSizeCheck {
+                    bytes,
+                    limit_bytes: limit,
+                    exceeded: bytes > limit,
+                }
+            }
         };
         let caller_is_admin = principal.user_type.is_privileged();
         let actor = inspect_actor(principal, facts.trust.risk_level);
@@ -1057,6 +1075,12 @@ impl ControlPanelServer {
     ) -> Result<::kRPC::RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
         let (spec, record) = self.installation_and_record_for_change(&req, principal).await?;
+        if spec.app_doc.get_app_type() == buckyos_api::AppType::Model {
+            return Err(RPCErrors::ReasonError(format!(
+                "{} is a model App: it keeps no previous version to go back to",
+                spec.app_instance_id
+            )));
+        }
         let previous = record.previous.ok_or_else(|| {
             RPCErrors::ReasonError(format!(
                 "{} has no previous version to go back to",

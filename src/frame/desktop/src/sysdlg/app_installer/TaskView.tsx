@@ -16,11 +16,13 @@ const permissionLabel = (item: WirePermission, notify: string) =>
  * (cancel before the commit point, retry, approving a task that waits for approval — an upgrade asking for new
  * permissions, M2). Retrying may give a new task id; the view follows it.
  */
-export function TaskView({ taskId, onFollow, onBackground, onOpenApp }: {
+export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenModels }: {
   taskId: string
   onFollow: (taskId: string) => void
   onBackground: () => void
   onOpenApp?: (appInstanceId: string) => void
+  /** A model App has no window: "Open in AI Center" in place of "Open app". */
+  onOpenModels?: () => void
 }) {
   const { t } = useI18n()
   const approve = useApproval()
@@ -173,7 +175,9 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp }: {
         {approval ? (
           <Button primary disabled={busy} testId="app-installer-approve" onClick={() => void confirm(approval.plan_fingerprint)}>{t('appInstaller.task.approve', 'Approve and continue')}</Button>
         ) : null}
-        {outcome === 'Succeeded' && snapshot?.app_instance_id && onOpenApp ? (
+        {outcome === 'Succeeded' && snapshot?.plan?.app_doc.app_type === 'model' ? (
+          onOpenModels ? <Button primary testId="app-installer-open-models" onClick={onOpenModels}>{t('appInstaller.model.openModels')}</Button> : null
+        ) : outcome === 'Succeeded' && snapshot?.app_instance_id && onOpenApp ? (
           <Button primary onClick={() => onOpenApp(snapshot.app_instance_id!)}>{t('appInstaller.done.openApp', 'Open app')}</Button>
         ) : null}
       </Footer>

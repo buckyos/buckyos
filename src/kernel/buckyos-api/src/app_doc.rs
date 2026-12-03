@@ -47,6 +47,8 @@ pub enum AppType {
     ExtTools,
     /// skill 包（`pkg_list.agent_skills`）：装到某个 Agent 上，由该 Agent 的服务落地（`skills.install_plan` / `skills.install`）。
     AgentSkills,
+    /// 权重模型（`pkg_list.model`，内容是 `cydir`，见 `local_models.rs`）：只按标识安装，原生运行一个推理引擎，不进桌面。
+    Model,
 }
 
 impl TryFrom<&str> for AppType {
@@ -61,6 +63,7 @@ impl TryFrom<&str> for AppType {
             "aiws" => AppType::Aiws,
             "ext_tools" => AppType::ExtTools,
             "agent_skills" => AppType::AgentSkills,
+            "model" => AppType::Model,
             _ => return Err("Invalid app doc type"),
         })
     }
@@ -76,6 +79,7 @@ impl fmt::Display for AppType {
             AppType::Aiws => "aiws",
             AppType::ExtTools => "ext_tools",
             AppType::AgentSkills => "agent_skills",
+            AppType::Model => "model",
         };
         write!(f, "{}", value)
     }
@@ -329,7 +333,7 @@ pub fn derived_selector_for_key(key: &str) -> Option<PackageSelector> {
         "amd64_apple_app" => Some(PackageSelector::for_platform("macos", "x86_64")),
         "aarch64_apple_app" => Some(PackageSelector::for_platform("macos", "aarch64")),
         // 平台无关内容：空 selector 匹配所有目标。
-        "web" | "agent" | "agent_skills" | "script" | AIWS_SUB_PKG => {
+        "web" | "agent" | "agent_skills" | "script" | AIWS_SUB_PKG | crate::MODEL_SUB_PKG_KEY => {
             Some(PackageSelector::default())
         }
         _ => crate::ext_tools_platform_of_key(key).map(|p| PackageSelector::for_platform(p.os, p.arch)),
@@ -1349,8 +1353,12 @@ impl AppDocBuilder {
         let has_agent = self.pkg_list.agent.is_some();
         let has_agent_skills = self.pkg_list.agent_skills.is_some();
         let has_aiws = self.pkg_list.others.contains_key(AIWS_SUB_PKG);
+        let has_model = self.pkg_list.others.contains_key(crate::MODEL_SUB_PKG_KEY);
 
         let mut errors: Vec<String> = vec![];
+        if has_model && self.app_type != AppType::Model {
+            errors.push("`pkg_list.model` belongs to a `model` App (change AppType)".to_string());
+        }
         if has_aiws && self.app_type != AppType::Aiws {
             errors.push("`pkg_list.aiws` belongs to an `aiws` package (change AppType)".to_string());
         }
@@ -1442,6 +1450,15 @@ impl AppDocBuilder {
                 }
                 if let Some(key) = self.pkg_list.others.keys().find(|k| crate::ext_tools_platform_of_key(k).is_none()) {
                     errors.push(format!("ext_tools package has an unknown sub package `{key}` (one of `ext_tools_<os>_<arch>`)"));
+                }
+            }
+            AppType::Model => {
+                let other_keys = self.pkg_list.others.keys().any(|k| k != crate::MODEL_SUB_PKG_KEY);
+                if !has_model {
+                    errors.push("model App must include `pkg_list.model`".to_string());
+                }
+                if has_docker || has_script || has_web || has_native_app || has_agent || has_agent_skills || has_aiws || other_keys {
+                    errors.push("model App must contain only `pkg_list.model`".to_string());
                 }
             }
             AppType::AgentSkills => {

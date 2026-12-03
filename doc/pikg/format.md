@@ -129,7 +129,7 @@ reader 的验证，任何一条不过都拒绝整个包（阶段 `signature`）�
 - 两个 `dir` 子包可以共用对象和 chunk，同一个 entry 只放一次。
 - 用了 `dir` 的包，entry 上限是 100000（§1）。
 
-哪种类型的子包接受 `dir` 由 [类型登记表](types.md#2-下层落地形式) 定。这一版只有 `aiws` 接受；别的类型的子包用 `dir`，reader 拒绝。App 的子包在节点上要解成目录运行，仍只收 `tar.gz`。
+哪种类型的子包接受 `dir` 由 [类型登记表](types.md#2-下层落地形式) 定。这一版只有 `aiws` 接受；别的类型的子包用 `dir`，reader 拒绝。`model` 类型（权重模型）的子包也是 `dir` 形式、根目录名 `model`，但它从不进 `.pikg`：内容只按引用（`source_url` 指向下载服务），reader 遇到 `model` 类型直接拒绝，见 [类型登记表 §2](types.md#2-下层落地形式)。App 的子包在节点上要解成目录运行，仍只收 `tar.gz`。
 
 这种形式直接带来的好处是安装更快：落地方按对象和 chunk 写进 named store，已经有的跳过。包文件本身仍是完整自包含的；下载时只取缺的部分需要安装器能按对象从网络取内容，那不属于容器。
 
@@ -282,7 +282,7 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 
 ## 6. 回归入口
 
-- [共用样例与拒绝向量](../../test/app_installer_test/pikg_samples/vectors/)：`vectors.json` 列出每个文件和期望的结论（接受，或在哪个阶段拒绝）。每种类型一个最小样例、一个 `dir` 子包的样例、一个签名的样例，以及签名错、claims 与 JSON 不一致、`dir` 闭包缺 chunk、多余的 chunk、不认识的子包形式、非 `aiws` 类型用 `dir`、重复 entry 等拒绝向量。Rust 和 TypeScript 的测试读同一份，结论必须相同。
+- [共用样例与拒绝向量](../../test/app_installer_test/pikg_samples/vectors/)：`vectors.json` 列出每个文件和期望的结论（接受，或在哪个阶段拒绝）。每种类型一个最小样例、一个 `dir` 子包的样例、一个签名的样例，以及签名错、claims 与 JSON 不一致、`dir` 闭包缺 chunk、多余的 chunk、不认识的子包形式、非 `aiws` 类型用 `dir`、重复 entry 等拒绝向量。Rust 和 TypeScript 的测试读同一份，结论必须相同。`model` 没有 `.pikg`：`model_apps.json` 列出它的样例（订阅条目、`cydir` 闭包和权重目录 `model-app-weights/`），拒绝向量 `reject-model-app.pikg` 是一个完整的模型 App `.pikg`；Rust（`local_models::feed` 的 `shared_model_app_sample`、`buckyos-api` 的 `shared_vectors`）和 TypeScript（`cli/tests/pikg_vectors_test.ts`）都检查。
 - [PIKG CLI tests](https://github.com/buckyos/buckyos-websdk/blob/main/cli/tests/pikg_test.ts)：离线闭环、篡改、Docker image 固定与命令 schema。
 - [Rust `pikg.rs`](../../src/kernel/buckyos-api/src/pikg.rs) 的 `pikg::tests`：容器拒绝、对象 / hash / digest、签名、staging 和解包安全；[`pikg_trust.rs`](../../src/kernel/buckyos-api/src/pikg_trust.rs)：风险表、版本规则、签名人分类。
 - [Rust `ext_tools.rs`](../../src/kernel/buckyos-api/src/ext_tools.rs)：扩展包清单、payload 布局。

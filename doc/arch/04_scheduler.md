@@ -113,6 +113,17 @@ schedule_loop(is_boot):
 - action → service_info 的写回发生在 `src/kernel/scheduler/src/service.rs` 的 `update_service_info()`。
 - action → node_gateway_config 的重建发生在 `src/kernel/scheduler/src/system_config_agent.rs` 的 `update_node_gateway_config()`（会遍历 `scheduler_ctx.service_infos`）。
 
+## 模型 App（本地模型）的一段
+
+`app_type` 为 `model` 的 App 不走上面的通用放置，由 `scheduler.rs` 的 `schedule_models()` 每轮单独处理（规则和 [本地模型 §6](../aicc/local_models.md) 一致，纯函数在 `buckyos-api` 的 `local_models.rs`）：
+
+- **输入**：spec 的 `model` 段（`local-models` 写）、节点的 `nodes/<n>/model_runtime/status` 和 `settings`（池的容量放在 `NodeItem.model_runtime`，不放 `resources`）、实例配置里的 `model` 分配。
+- **绑定**：spec 有 `model` 段、还没有实例时，在 `choose_node` 选出的节点上建一个挂起的实例；放不下就不建，下一轮再试，不影响别的 App。只在实例挂起、原来的放法不再成立时重新绑定，不搬运行中的实例。
+- **激活**：按节点、按池记账，`plan_activations` 按 `requested_at` 先来先得、不抢占。spec 是 `running` 才启动，`stopped` 就挂起；`New` 不启动。
+- **写回**：`nodes/<n>/config` 的 `apps.<实例>` 整项写，带 `model` 分配（档、各池预留、spec `model` 段的副本，`requested_at` 置 0），引擎端口在 `service_ports_config.engine`（`model_engine_port`）。一项写失败只跳过并告警。
+- 通用流程不碰模型 App，只有卸载照常走移除。安装执行器在重装和升级时保留 spec 原来的 `model` 段。
+- 回归：`model_pass_test.rs`；`testdata/no_model_rounds.golden.json` 保证没有模型 App 时写下的键值和改动前一样。
+
 ## 端口分配 + 实例上报 -> service_info 的管线（必须显式理解）
 
 这是 BuckyOS 在家庭/边缘环境里最关键、也最容易被误解的一条链路（范式来源：`new_doc/ref/notepads/scheduler.md`）。

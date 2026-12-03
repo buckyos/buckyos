@@ -519,14 +519,9 @@ impl HttpTransport {
             }
         };
 
+        let timeout = request.timeout.unwrap_or(self.config.request_timeout);
         let response = builder.send().await.map_err(|error| {
-            let kind = if error.is_timeout() {
-                ProtocolErrorKind::Timeout
-            } else {
-                ProtocolErrorKind::Transport
-            };
-            ProtocolError::new(kind, "HTTP request failed")
-                .with_request_id(Some(request_id.clone()))
+            request_failure(&error, timeout).with_request_id(Some(request_id.clone()))
         })?;
         let status = response.status();
         let headers = response.headers().clone();
@@ -581,12 +576,16 @@ impl HttpTransport {
                             }
                         } else {
                             *ended = true;
-                            Some(Err(ProtocolError::new(
-                                ProtocolErrorKind::Transport,
-                                "HTTP response stream disconnected",
-                            )
-                            .with_request_id(Some(request_id))
-                            .with_retry_after(retry_after)))
+                            let error = chunk.err().map(|error| response_failure(&error));
+                            Some(Err(error
+                                .unwrap_or_else(|| {
+                                    ProtocolError::new(
+                                        ProtocolErrorKind::Transport,
+                                        "HTTP response stream disconnected",
+                                    )
+                                })
+                                .with_request_id(Some(request_id))
+                                .with_retry_after(retry_after)))
                         }
                     };
                     futures_util::future::ready(result)
@@ -599,6 +598,45 @@ impl HttpTransport {
             retry_after,
         })
     }
+}
+
+/// A request that got no response, with its root cause (refused, reset,
+/// name resolution, TLS) but never the URL, whose query may hold a secret.
+fn request_failure(error: &reqwest::Error, timeout: Duration) -> ProtocolError {
+    if error.is_timeout() {
+        let message = if error.is_connect() {
+            "HTTP connect timed out".to_owned()
+        } else {
+            format!("HTTP request timed out after {timeout:?}")
+        };
+        return ProtocolError::new(ProtocolErrorKind::Timeout, message);
+    }
+    let stage = if error.is_connect() {
+        "HTTP connect failed"
+    } else {
+        "HTTP request failed"
+    };
+    ProtocolError::new(ProtocolErrorKind::Transport, with_root_cause(stage, error))
+}
+
+fn response_failure(error: &reqwest::Error) -> ProtocolError {
+    if error.is_timeout() {
+        return ProtocolError::new(ProtocolErrorKind::Timeout, "HTTP response timed out");
+    }
+    ProtocolError::new(
+        ProtocolErrorKind::Transport,
+        with_root_cause("HTTP response stream disconnected", error),
+    )
+}
+
+fn with_root_cause(stage: &str, error: &reqwest::Error) -> String {
+    let Some(mut cause) = std::error::Error::source(error) else {
+        return stage.to_owned();
+    };
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    format!("{stage}: {cause}")
 }
 
 pub(crate) fn encode_json<T: Serialize>(
@@ -998,7 +1036,32 @@ mod tests {
         request.timeout = Some(Duration::from_millis(10));
         let error = transport.send(request).await.unwrap_err();
         assert_eq!(error.kind, ProtocolErrorKind::Timeout);
+        assert_eq!(error.message, "HTTP request timed out after 10ms");
         assert!(!format!("{error:?}").contains("query-secret"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_names_its_cause_without_the_url() {
+        let address = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let transport = HttpTransport::new(HttpTransportConfig::default()).unwrap();
+        let request = HttpRequest::new(
+            Method::GET,
+            format!("http://{address}/?secret=query-secret"),
+        );
+        let error = transport.send(request).await.unwrap_err();
+        assert_eq!(error.kind, ProtocolErrorKind::Transport);
+        assert!(
+            error.message.starts_with("HTTP connect failed: ")
+                && error.message.to_ascii_lowercase().contains("refused"),
+            "{}",
+            error.message
+        );
+        assert!(!format!("{error:?}").contains("query-secret"));
+        assert!(!error.message.contains(&address.to_string()));
     }
 }

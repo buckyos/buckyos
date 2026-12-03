@@ -8,6 +8,7 @@
 //! entry; `AICC_WIRE_SNAPSHOT_DUMP=<file>` writes the full contents for
 //! diffing and `AICC_WIRE_SNAPSHOT_UPDATE=1` rewrites the golden file.
 
+use super::inventory_snapshot_tests::sample_model_ids;
 use super::registry::{BuiltinProviderRegistry, CUSTOM_PROVIDER_PROFILE_ID};
 use super::*;
 use crate::call::{CallResolver, ProviderCallTarget};
@@ -111,46 +112,8 @@ fn discovered(id: &str) -> DiscoveredModel {
         deprecated: false,
         pricing: None,
         video: None,
+        max_context_tokens: None,
     }
-}
-
-/// Model IDs an endpoint of this Provider could list: every ID its rules
-/// name, plus the origin IDs of the model driver that shares its name.
-fn sample_model_ids(catalog: &CatalogSnapshot, profile_id: &str, rules_id: &str) -> Vec<String> {
-    let mut ids = BTreeSet::new();
-    if let Some(rules) = catalog.provider_rules(rules_id) {
-        ids.extend(rules.models.iter().map(|rule| rule.id.clone()));
-        ids.extend(rules.static_inventory_models.iter().cloned());
-        ids.extend(rules.model_driver_overrides.keys().cloned());
-    }
-    let driver_id = match profile_id {
-        "doubao" | "doubao-agent-plan" => "doubao",
-        "bailian" => "qwen",
-        other => other,
-    };
-    for driver in catalog.model_drivers() {
-        if driver.model_driver_id == driver_id {
-            ids.extend(driver.models.iter().map(|model| model.id.clone()));
-        }
-        if profile_id == "openrouter" {
-            let vendor = match driver.model_driver_id.as_str() {
-                "claude" => "anthropic",
-                "gemini" => "google",
-                "kimi" => "moonshotai",
-                "glm" => "z-ai",
-                "xai" => "x-ai",
-                "mistral" => "mistralai",
-                other => other,
-            };
-            ids.extend(
-                driver
-                    .models
-                    .iter()
-                    .map(|model| format!("{vendor}/{}", model.id)),
-            );
-        }
-    }
-    ids.into_iter().collect()
 }
 
 fn resource(kind: &str) -> Value {

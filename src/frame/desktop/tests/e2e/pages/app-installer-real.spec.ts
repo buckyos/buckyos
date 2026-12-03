@@ -389,3 +389,100 @@ test.describe('phone', () => {
     await page.screenshot({ path: 'test-results/pkg-c/installer-phone-plan.png', fullPage: true })
   })
 })
+
+// A model App (local models §4.12): size, free disk, fit per node and license; nothing to configure; "won't start"
+// warns and asks again, too little disk blocks.
+const MODEL_DID = 'did:bns:qwen3-5-27b-q4-k-m.buckyos'
+const GiB = 1024 ** 3
+const modelInfo = (fit: string, extra: { need_mb?: number; disk_free_bytes?: number } = {}) => ({
+  size_bytes: 16.7 * GiB, disk_free_bytes: 120 * GiB, catalog: { driver: 'qwen', id: 'qwen3.5-27b' }, variant: 'q4_k_m',
+  license: { name: 'Apache-2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' }, need_mb: 18200, ...extra,
+  fits: [{ node_id: 'ood1', fit, need_mb: extra.need_mb ?? 18200 }],
+})
+const feedTrust = (publisher: string) => ({
+  security_level: 'trusted', signer: null, content_class: 'node_code', risk_level: 'medium', source: 'link', risk_items: ['executes_on_node'],
+  trusted_by: { via: 'config_feed', publisher, domain: 'local-models' },
+})
+function modelInspection(model: Record<string, unknown>, extra: { status?: Record<string, unknown>; top?: Record<string, unknown>; publisher?: string } = {}) {
+  const base = inspection('planfp:model', { high_risk_params: {}, trust: feedTrust(extra.publisher ?? 'preinstalled') }, 'model', {})
+  return {
+    ...base,
+    ...extra.top,
+    plan: {
+      ...base.plan, app_instance_id: 'qwen3-5-27b-q4-k-m.buckyos.bns.did@alice', selected_packages: [],
+      app: { did: MODEL_DID, object_id: 'appdoc:qwen', show_name: 'Qwen3.5 27B · Q4_K_M', version: '1.0.0' },
+      app_doc: { did: MODEL_DID, version: '1.0.0', app_type: 'model', show_name: 'Qwen3.5 27B · Q4_K_M', author: 'did:bns:buckyos', pkg_list: {} },
+    },
+    status: { plan_fingerprint: 'planfp:model', readiness: { ...ready, install: 'CONTENT_DOWNLOAD_REQUIRED' }, model, ...extra.status },
+  }
+}
+const NO_FIT_WARNING = 'no device of this Zone has enough memory to run this model (about 37500 MiB): it can be installed, but will not start until memory is freed or added (model_no_fit)'
+const DISK_FULL_ISSUE = 'not enough disk space for the model weights: 16.7 GB to download, 2 GB free (disk_full)'
+const modelTask = { task_id: 't-model', task_phase: 'Terminal', task_outcome: 'Succeeded', app_name: 'Qwen3.5 27B · Q4_K_M', app_version: '1.0.0', app_instance_id: 'qwen3-5-27b-q4-k-m.buckyos.bns.did@alice', commit_point: 'NodeConfigPublished', plan: { app_doc: { app_type: 'model' }, target: { node_id: 'ood1', os: 'linux', arch: 'amd64' }, app: { version: '1.0.0' } } }
+
+test('a model App: size, free disk, fit and license, no options; installed it opens AI Center, not an app', async ({ page }, testInfo) => {
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.inspect': return modelInspection(modelInfo('partial'))
+      case 'apps.submit': return { action: 'fresh_install', task_id: 't-model', app_instance_id: 'qwen3-5-27b-q4-k-m.buckyos.bns.did@alice', plan_fingerprint: 'planfp:model', version_decision: 'install' }
+      case 'apps.install.status': return modelTask
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { identifier: MODEL_DID })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-package-kind')).toContainText('Model')
+  await expect(page.getByTestId('app-installer-model-size')).toContainText('16.7 GB')
+  await expect(page.getByTestId('app-installer-model-disk')).toContainText('120 GB')
+  await expect(page.getByTestId('app-installer-model-fit')).toContainText('Runs, but slower')
+  await expect(page.getByTestId('app-installer-model-license').getByRole('link')).toHaveAttribute('href', 'https://www.apache.org/licenses/LICENSE-2.0')
+  await expect(page.getByTestId('app-installer-trusted-by')).toContainText('Built into this BuckyOS release')
+  await expect(page.getByTestId('app-installer-signer')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('model-installer-desktop.png'), fullPage: true })
+  await expect(page.getByTestId('app-installer-configure')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-target')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-model-no-fit')).toHaveCount(0)
+  await page.getByTestId('app-installer-model-install').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-open-models')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open app' })).toHaveCount(0)
+  const submit = calls.find(call => call.method === 'apps.submit')!
+  expect(submit.sessionToken).toBe('sudo-token')
+  expect(submit.params.approved_plan_fingerprint).toBe('planfp:model')
+  expect(submit.params.install_params).toBeUndefined()
+})
+
+test('a model App that fits no node warns and asks again; too little disk blocks', async ({ page }, testInfo) => {
+  let current = modelInspection(modelInfo('no_fit', { need_mb: 37500 }), { status: { warnings: [NO_FIT_WARNING] }, publisher: 'did:bns:buckyos' })
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.inspect': return current
+      case 'apps.submit': return { action: 'fresh_install', task_id: 't-model', app_instance_id: 'x', plan_fingerprint: 'planfp:model', version_decision: 'install' }
+      case 'apps.install.status': return modelTask
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { identifier: MODEL_DID })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-model-no-fit')).toContainText('won’t start')
+  await expect(page.getByTestId('app-installer-model-fit')).toContainText('it won’t start even if installed')
+  await expect(page.getByTestId('app-installer-trusted-by')).toContainText('Signed by did:bns:buckyos via the official model feed')
+  await expect(page.getByText('(model_no_fit)')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+  await page.screenshot({ path: testInfo.outputPath('model-installer-phone-no-fit.png'), fullPage: true })
+  await page.getByTestId('app-installer-model-install').click()
+  await expect(page.getByTestId('app-installer-model-confirm-no-fit')).toContainText('needs about 36.6 GB of memory')
+  expect(methods(calls)).not.toContain('apps.submit')
+  await page.getByTestId('app-installer-model-install-anyway').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-open-models')).toBeVisible()
+
+  current = modelInspection(modelInfo('gpu', { disk_free_bytes: 2 * GiB }), {
+    status: { target_issues: [DISK_FULL_ISSUE], readiness: { ...ready, target: 'NOT_READY', install: 'UNSUPPORTED_TARGET' } },
+    top: { size: { bytes: 16.7 * GiB, limit_bytes: 2 * GiB, exceeded: true }, blockers: ['size_exceeded'] },
+  })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-model-disk-short')).toContainText('16.7 GB is needed and 2 GB is free')
+  await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
+  await expect(page.getByTestId('app-installer-blockers')).toHaveCount(0)
+  await expect(page.getByText('(disk_full)')).toHaveCount(0)
+})

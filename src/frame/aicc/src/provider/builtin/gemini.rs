@@ -237,6 +237,7 @@ impl ModelObject {
             deprecated: false,
             pricing: None,
             video: None,
+            max_context_tokens: None,
         })
     }
 }
@@ -579,6 +580,7 @@ mod tests {
                         deprecated: false,
                         pricing: None,
                         video: None,
+                        max_context_tokens: None,
                     })
                     .collect(),
             },
@@ -650,6 +652,7 @@ mod tests {
                         deprecated: false,
                         pricing: None,
                         video: None,
+                        max_context_tokens: None,
                     }],
                 },
                 &catalog,
@@ -903,6 +906,7 @@ mod tests {
                         deprecated: false,
                         pricing: None,
                         video: None,
+                        max_context_tokens: None,
                     }],
                 },
                 &catalog,
@@ -1009,6 +1013,7 @@ mod tests {
                         deprecated: false,
                         pricing: None,
                         video: None,
+                        max_context_tokens: None,
                     }],
                 },
                 &catalog,

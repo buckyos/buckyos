@@ -14,7 +14,7 @@ export function sameDeployment(left: AppDeploymentIdentity | null | undefined, r
 }
 
 function runtimeType(summary: AppSummary, snapshot?: AppInstallationStatus | null): RuntimeType {
-  if (summary.runtime_type === 'web' || summary.runtime_type === 'agent') return summary.runtime_type
+  if (summary.runtime_type === 'web' || summary.runtime_type === 'agent' || summary.runtime_type === 'model') return summary.runtime_type
   const spec = snapshot?.desired_spec
   const packages = spec?.packages?.length
     ? spec.packages.map(pkg => pkg.sub_pkg_name)

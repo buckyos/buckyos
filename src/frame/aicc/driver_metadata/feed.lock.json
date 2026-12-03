@@ -9,6 +9,12 @@
     },
     {
       "kind": "known_provider",
+      "id": "buckyos-local",
+      "content_obj_id": "cfgcontent:8d3dab9d892aa6807ed5f64ac185e52744901e94358eaaa66b9ac287c5780af4",
+      "iat": 1796292901
+    },
+    {
+      "kind": "known_provider",
       "id": "claude",
       "content_obj_id": "cfgcontent:b2249dc03da4c2c464651207e4145d031996d383e84c1e5faa894995cd569579",
       "iat": 1795974861
@@ -264,6 +270,12 @@
       "id": "bailian",
       "content_obj_id": "cfgcontent:971659f2e2ec39fec831170767b9fcfc8859014a68b72d170a514886ea4b5c19",
       "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "buckyos-local",
+      "content_obj_id": "cfgcontent:277ba81e8a4cd3b9060cf732461f0b286a9e1bf6ab2ae28bde8e1c95e87d9202",
+      "iat": 1796292901
     },
     {
       "kind": "provider_rules",

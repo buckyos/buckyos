@@ -65,6 +65,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
             provider={selectedProvider}
             routingWeight={routingView.provider_weights[selectedProvider.config.provider_instance_name] ?? 1}
             onBack={closeMobileDetail}
+            onOpenLocalModels={() => navigate('models')}
             onDeleted={() => {
               setShowMobileDetail(false)
               setSelectedId(providers.length > 1 ? providers[0].config.id : null)
@@ -119,6 +120,7 @@ export function ProvidersPage({ navigate }: ProvidersPageProps) {
           <ProviderDetailPanel
             provider={selectedProvider}
             routingWeight={routingView.provider_weights[selectedProvider.config.provider_instance_name] ?? 1}
+            onOpenLocalModels={() => navigate('models')}
             onDeleted={() => {
               const remaining = providers.filter((p) => p.config.id !== selectedId)
               setSelectedId(remaining.length > 0 ? remaining[0].config.id : null)

@@ -1,6 +1,6 @@
 import { CheckCircle2, CircleAlert, CircleDashed, Cloud, Loader2, RefreshCw } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
-import type { KnownProviderProfile, ProviderSetupCatalog, ProviderType, ProviderView } from '../../../../../api/aicc_mgr'
+import { LOCAL_MODELS_PROVIDER_PROFILE, type KnownProviderProfile, type ProviderSetupCatalog, type ProviderType, type ProviderView } from '../../../../../api/aicc_mgr'
 
 interface StepChooseTypeProps {
   selected: ProviderType | null
@@ -61,7 +61,8 @@ export function StepChooseType({ selected, onSelect, providers, catalog, loading
   const { t } = useI18n()
   if (loading) return <div className="flex min-h-48 items-center justify-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}><Loader2 className="animate-spin" size={18} />{t('aiCenter.wizard.loadingCatalog', 'Loading provider catalog...')}</div>
   if (error) return <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm" style={{ color: 'var(--aic-ink-error)' }}><span>{t('aiCenter.wizard.catalogFailed', 'Could not load provider catalog.')}</span><button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4" style={{ border: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}><RefreshCw size={16} />{t('common.retry', 'Retry')}</button></div>
-  const profiles = catalog?.providers ?? []
+  // `local-models` registers the Zone's local Provider itself: it is not one to add.
+  const profiles = (catalog?.providers ?? []).filter((profile) => profile.provider_profile_id !== LOCAL_MODELS_PROVIDER_PROFILE)
   if (profiles.length === 0) return <div className="flex min-h-48 items-center justify-center text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.emptyCatalog', 'No provider profiles are available.')}</div>
   const choices = groupedChoices(profiles)
   return <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">

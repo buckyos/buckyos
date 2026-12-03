@@ -1,0 +1,38 @@
+[package]
+license-file.workspace = true
+license.workspace = true
+name = "local_models"
+version.workspace = true
+edition = "2021"
+authors = ["BuckyOS DAO"]
+
+[lib]
+name = "local_models"
+path = "src/lib.rs"
+
+[[bin]]
+name = "local_models"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+buckyos-api = { path = "../../kernel/buckyos-api" }
+buckyos-http-server = { workspace = true }
+buckyos-kit = { workspace = true }
+bytes = { workspace = true }
+config_feed = { path = "../../kernel/config_feed" }
+http = { workspace = true }
+http-body-util = { workspace = true }
+kRPC = { workspace = true }
+log = { workspace = true }
+name-lib = { workspace = true }
+ndn-lib = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }

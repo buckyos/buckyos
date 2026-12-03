@@ -1942,9 +1942,16 @@ pub(super) fn openai_http_error(
         .chars()
         .take(512)
         .collect();
+    // A numeric code (llama.cpp sends the HTTP status) says less than the type.
+    let numeric_code = value
+        .as_ref()
+        .and_then(|value| value.pointer("/error/code").or_else(|| value.get("code")))
+        .is_some_and(Value::is_number);
     let label = provider_code
         .as_deref()
+        .filter(|_| !numeric_code)
         .or(provider_type)
+        .or(provider_code.as_deref())
         .unwrap_or("http_error");
     ProtocolError::new(
         super::openai_error_kind(

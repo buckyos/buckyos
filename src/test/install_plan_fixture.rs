@@ -73,6 +73,7 @@ pub fn installation(plan: &InstallPlan, generation: u64) -> (AppServiceSpec, Ins
         expected_instance_count: 1,
         state: ServiceState::New,
         spec_config: plan.service_spec_config.clone(),
+        model: None,
     };
     let installed = InstallRecord {
         schema_version: APP_INSTALL_SCHEMA_VERSION,

@@ -15,6 +15,11 @@ const RISK_TONE: Record<PikgRiskLevel, Tone> = { low: 'ok', medium: 'warn', high
 /** Which publisher table entry, or which resolution evidence, made the signature trusted (Rule B). */
 function TrustedBy({ trustedBy }: { trustedBy: PikgTrustedBy }) {
   const { t } = useI18n()
+  if (trustedBy.via === 'config_feed') {
+    return trustedBy.publisher === 'preinstalled'
+      ? <>{t('appInstaller.trustedBy.preinstalled')}</>
+      : <span style={{ overflowWrap: 'anywhere' }}>{t('appInstaller.trustedBy.configFeed', undefined, { publisher: trustedBy.publisher })}</span>
+  }
   if (trustedBy.via === 'resolution') {
     return (
       <>
@@ -99,9 +104,11 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
           <span className="inline-flex items-center gap-2"><Dot tone={LEVEL_TONE[trust.security_level]} />{t(`appInstaller.security.${trust.security_level}`, trust.security_level)}</span>
           {trust.trusted_by ? null : <span className="mt-1 block text-xs leading-5 text-[var(--cp-muted)]">{t(`appInstaller.security.${trust.security_level}.hint`, '')}</span>}
         </Row>
-        <Row label={t('appInstaller.trust.signer', 'Signed by')} testId="app-installer-signer">
-          {trust.signer ? <code className="break-all text-xs">{trust.signer.signer_did}</code> : <span className="text-[var(--cp-muted)]">{t('appInstaller.trust.noSigner', 'Not signed')}</span>}
-        </Row>
+        {trust.trusted_by?.via === 'config_feed' ? null : (
+          <Row label={t('appInstaller.trust.signer', 'Signed by')} testId="app-installer-signer">
+            {trust.signer ? <code className="break-all text-xs">{trust.signer.signer_did}</code> : <span className="text-[var(--cp-muted)]">{t('appInstaller.trust.noSigner', 'Not signed')}</span>}
+          </Row>
+        )}
         {trust.security_level === 'trusted' && trust.trusted_by ? (
           <Row label={t('appInstaller.trustedBy', 'Trusted because')} testId="app-installer-trusted-by">
             <span data-via={trust.trusted_by.via}><TrustedBy trustedBy={trust.trusted_by} /></span>

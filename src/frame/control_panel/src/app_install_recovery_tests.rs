@@ -326,6 +326,7 @@ struct RecoveryDriver {
     cleanup_fails: AtomicBool,
     observe_store: Option<Arc<MemoryStore>>,
     prepare_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    aborted: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -432,6 +433,9 @@ impl InstallStageDriver for RecoveryDriver {
         }
         Ok(())
     }
+    fn abort_running(&self, task_id: &str) {
+        self.aborted.lock().unwrap().push(task_id.to_string());
+    }
     async fn release_mutation(
         &self,
         _: &InstallTaskView,
@@ -477,6 +481,7 @@ fn waiting_fixture(
         cleanup_fails: AtomicBool::new(false),
         observe_store: Some(store.clone()),
         prepare_gate: None,
+        aborted: Mutex::new(Vec::new()),
     });
     (store, driver)
 }
@@ -497,6 +502,16 @@ async fn cancellation_cannot_report_a_completed_task_as_canceled() {
         assert_eq!(driver.released.load(Ordering::SeqCst), 0);
         assert_eq!(driver.mutations_released.load(Ordering::SeqCst), 0);
     }
+}
+
+/// A cancellation stops what a stage still runs (a model App's weight download) before it settles the task.
+#[tokio::test]
+async fn cancellation_aborts_the_running_stage_work() {
+    let (store, driver) = waiting_fixture(InstallTaskStatus::Paused, true);
+    let engine = InstallEngine::new(store.clone(), driver.clone());
+    engine.cancel("install-1", "alice", "desktop", false, false).await.unwrap();
+    assert_eq!(store.0.lock().unwrap().status, InstallTaskStatus::Canceled);
+    assert_eq!(*driver.aborted.lock().unwrap(), vec!["install-1".to_string()]);
 }
 
 #[tokio::test]
@@ -669,6 +684,7 @@ async fn force_cancel_does_not_cross_scheduler_commit_boundary() {
         cleanup_fails: AtomicBool::new(false),
         observe_store: Some(store.clone()),
         prepare_gate: None,
+        aborted: Mutex::new(Vec::new()),
     });
     let engine = InstallEngine::new(store.clone(), driver.clone());
     let error = engine
@@ -700,6 +716,7 @@ async fn unavailable_scheduler_keeps_task_recoverable_across_runner_restart() {
         cleanup_fails: AtomicBool::new(false),
         observe_store: None,
         prepare_gate: None,
+        aborted: Mutex::new(Vec::new()),
     });
     let store = MemoryStore::new();
     let engine = InstallEngine::new(store.clone(), driver.clone());
@@ -748,6 +765,7 @@ async fn prepare_cancellation_uses_scheduler_commit_point() {
             cleanup_fails: AtomicBool::new(false),
             observe_store: None,
             prepare_gate: None,
+            aborted: Mutex::new(Vec::new()),
         });
         let store = MemoryStore::new();
         let engine = InstallEngine::new(store.clone(), driver);
@@ -779,6 +797,7 @@ async fn cancel_during_prepare_cannot_be_overwritten_by_late_runner() {
         cleanup_fails: AtomicBool::new(false),
         observe_store: None,
         prepare_gate: Some((entered.clone(), resume.clone())),
+        aborted: Mutex::new(Vec::new()),
     });
     let store = MemoryStore::new();
     let engine = Arc::new(InstallEngine::new(store.clone(), driver));

@@ -1,4 +1,5 @@
 // Shared PIKG vectors (F6/D3): one small valid package per type and a set of packages both readers must refuse.
+// A model App has no .pikg: model_apps.json lists its sample (feed item, cydir closure, the weight file) instead.
 // The TypeScript test (buckyos-websdk cli/tests/pikg_vectors_test.ts) and the Rust test (buckyos-api) read
 // vectors.json and check every file.
 //
@@ -345,11 +346,73 @@ try {
   payload[payload.length - 1] ^= 1
   await reject('reject-payload-digest.pikg', 'web', 'content', await zip(replace(webEntries, 'web.tar.gz', payload)), 'a tar.gz payload whose bytes do not match content_index')
   await reject('reject-object-id.pikg', 'web', 'object-graph', await zip([...webEntries, { name: `objects/${proofId}.json`, bytes: json({ ...proof, rank: 51 }) }]), 'an objects/ entry whose JSON does not hash to its name')
+  // ---- model App (local-model-runtime-todo §4.3): no .pikg. A sample (feed item + cydir closure) and a .pikg both readers refuse ----
+  const modelProject = join(work, 'vmodel')
+  const modelWeights = join(work, 'vmodel-weights')
+  await Deno.mkdir(modelProject, { recursive: true })
+  await Deno.mkdir(modelWeights)
+  const weightBytes = new TextEncoder().encode(`GGUF${'vector weights '.repeat(200)}`)
+  await Deno.writeFile(join(modelWeights, 'vector-q4_k_m.gguf'), weightBytes)
+  await cli(modelProject, ['--non-interactive', 'pikg', 'init', '.', '--name', 'vector-model-q4-k-m', '--owner', 'did:bns:buckyos', '--kind', 'model', '--source', 'http://127.0.0.1:3180/ndn/models'])
+  const modelMetaPath = join(modelProject, 'dapp_meta', 'pikg.json')
+  const modelMeta = JSON.parse(await Deno.readTextFile(modelMetaPath))
+  modelMeta.sub_pkgs.model.model = {
+    schema: 'buckyos.model/1',
+    catalog: { driver: 'qwen', id: 'vector.model' },
+    variant: 'q4_k_m',
+    format: 'gguf',
+    mode: 'chat',
+    files: [{ role: 'model', name: 'vector-q4_k_m.gguf' }],
+    mem_mb: { base: 100, per_1k_ctx: 4 },
+    defaults: { ctx_size: 4096, parallel: 1 },
+    license: { name: 'Apache-2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' },
+    upstream: [{ name: 'vector-q4_k_m.gguf', url: 'https://example.org/vector/vector-q4_k_m.gguf', sha256: pikg.sha256Hex(weightBytes), size: weightBytes.length }],
+    origin: 'shared PIKG vector',
+  }
+  await Deno.writeTextFile(modelMetaPath, JSON.stringify(modelMeta, null, 2))
+  const modelBuilt = await cli(modelProject, ['pikg', 'build', '--content-dir', modelWeights])
+  const modelDist = join(modelProject, 'dapp_dist')
+  const modelItem = JSON.parse(await Deno.readTextFile(join(modelDist, 'vector-model-q4-k-m.model_app.json')))
+  const modelClosure = JSON.parse(await Deno.readTextFile(join(modelDist, 'model.closure.json')))
+  const modelSamples = [{
+    feed_item: 'model-app.model_app.json',
+    closure: 'model-app.closure.json',
+    app_did: modelItem.app_did,
+    app_doc_object_id: String(modelBuilt.app_doc_object_id),
+    package_meta_id: String(modelBuilt.package_meta_id),
+    content: String(modelBuilt.content),
+    size: Number(modelBuilt.size),
+    weights_dir: 'model-app-weights',
+    note: 'model App: AppDoc + weight PackageMeta (config_feed local-models item) and the cydir closure of model-app-weights/ (one small weight file); the Rust side parses the item and rebuilds the closure from the folder',
+  }]
+  const weightChunk = pikg.mixChunkId(weightBytes.length, pikg.sha256Hex(weightBytes))
+  const weightClosure = pikg.buildDirClosure('model', [{ path: 'vector-q4_k_m.gguf', size: weightBytes.length, chunks: [weightChunk] }])
+  if (weightClosure.root !== modelBuilt.content) throw new Error(`model closure ${weightClosure.root} is not the built ${modelBuilt.content}`)
+  await reject('reject-model-app.pikg', 'model', 'appdoc', await zip([
+    { name: 'APPDOC.json', bytes: json(modelItem.app_doc) },
+    {
+      name: 'PACKAGE_META.json',
+      bytes: json({
+        '@schema': pkgMeta['@schema'],
+        app_doc_id: pikg.appDocObjectId(modelItem.app_doc),
+        package_objects: { [String(modelBuilt.package_meta_id)]: modelItem.package_meta },
+        content_index: { [weightClosure.root]: { sub_pkg_name: 'model', path: `objects/${weightClosure.root}.json`, format: 'dir', size: weightClosure.totalSize, digest: weightClosure.root } },
+      }),
+    },
+    ...[...weightClosure.objects].map(([id, value]) => ({ name: `objects/${id}.json`, bytes: new TextEncoder().encode(pikg.canonicalObjectJson(value)) })),
+    { name: `chunks/${weightChunk}`, bytes: weightBytes },
+  ]), 'a complete .pikg of a model App (dir sub package, objects, chunk): a model App never comes as a .pikg')
+
   for (const entry of Deno.readDirSync(HERE)) {
     if (entry.name.endsWith('.pikg')) Deno.removeSync(join(HERE, entry.name))
   }
   for (const vector of vectors) await Deno.copyFile(join(OUT, vector.file), join(HERE, vector.file))
   await Deno.writeTextFile(join(HERE, 'vectors.json'), `${JSON.stringify(vectors, null, 2)}\n`)
+  await Deno.writeTextFile(join(HERE, 'model-app.model_app.json'), `${JSON.stringify(modelItem, null, 2)}\n`)
+  await Deno.writeTextFile(join(HERE, 'model-app.closure.json'), `${JSON.stringify(modelClosure, null, 2)}\n`)
+  await Deno.mkdir(join(HERE, 'model-app-weights'), { recursive: true })
+  await Deno.writeFile(join(HERE, 'model-app-weights', 'vector-q4_k_m.gguf'), weightBytes)
+  await Deno.writeTextFile(join(HERE, 'model_apps.json'), `${JSON.stringify(modelSamples, null, 2)}\n`)
   console.log(`${vectors.length} vectors`)
 } finally {
   await Deno.remove(work, { recursive: true })

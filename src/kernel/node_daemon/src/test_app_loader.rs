@@ -581,7 +581,7 @@ fn package_matches_platform(key: &str, platform: PlatformTarget) -> bool {
     }
 }
 
-fn build_test_app_spec(app_doc: AppDoc, spec_config: ServiceSpecConfig) -> AppServiceSpec {
+pub(crate) fn build_test_app_spec(app_doc: AppDoc, spec_config: ServiceSpecConfig) -> AppServiceSpec {
     let app_instance_id = AppInstanceId::from_app_did(app_doc.app_did(), "alice").unwrap();
     let app_doc_value = serde_json::to_value(&app_doc).unwrap();
     let (app_doc_object_id, _) =
@@ -627,6 +627,7 @@ fn build_test_app_spec(app_doc: AppDoc, spec_config: ServiceSpecConfig) -> AppSe
         expected_instance_count: 1,
         state: ServiceState::Running,
         spec_config,
+        model: None,
     }
 }
 

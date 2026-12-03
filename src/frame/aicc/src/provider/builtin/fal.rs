@@ -193,6 +193,7 @@ mod tests {
             deprecated: false,
             pricing: None,
             video: None,
+            max_context_tokens: None,
         }
     }
 

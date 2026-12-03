@@ -43,6 +43,7 @@ fn discovered(id: &str) -> DiscoveredModel {
         deprecated: false,
         pricing: None,
         video: None,
+        max_context_tokens: None,
     }
 }
 
@@ -65,6 +66,15 @@ pub(super) fn sample_model_ids(
     for driver in catalog.model_drivers() {
         if driver.model_driver_id == driver_id {
             ids.extend(driver.models.iter().map(|model| model.id.clone()));
+        }
+        if profile_id == "buckyos-local" {
+            ids.extend(
+                driver
+                    .models
+                    .iter()
+                    .filter(|model| model.local_deployable == Some(true))
+                    .map(|model| model.id.clone()),
+            );
         }
         if profile_id == "openrouter" {
             let vendor = match driver.model_driver_id.as_str() {

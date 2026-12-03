@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { catalogKey, type LocalPresence } from './local-models'
 
 export interface CatalogModel {
   id: string
@@ -55,22 +56,24 @@ export const vendorNames: Record<string, string> = {
   typesafe: 'TypeSafe', minimax: 'MiniMax', doubao: 'Doubao', cohere: 'Cohere', fal: 'fal',
 }
 
-export function modelCard(model: CatalogModel, vendorId: string): ModelCardView {
+/** `local` and `deployable` come from `local-models` (`model.list`, `catalog.list`), not from AICC metadata. */
+export function modelCard(model: CatalogModel, vendorId: string, presence?: LocalPresence): ModelCardView {
+  const key = catalogKey({ driver: vendorId, id: model.id })
   return {
     ...model,
     vendorId,
     available: model.providers.length > 0,
-    local: model.providers.some((provider) => provider.local),
-    deployable: model.metadata.local_deployable === true,
+    local: presence?.installed.has(key) ?? false,
+    deployable: presence?.deployable.has(key) ?? false,
   }
 }
 
-export function filterModelCatalog(catalog: ModelCatalog, filters: ModelFilters) {
+export function filterModelCatalog(catalog: ModelCatalog, filters: ModelFilters, presence?: LocalPresence) {
   const query = filters.query.trim().toLocaleLowerCase()
   const hasStatusFilter = filters.available || filters.deployable || filters.local
   return catalog.vendors.map((vendor) => {
     const vendorMatches = `${vendor.id} ${vendorNames[vendor.id] ?? ''}`.toLocaleLowerCase().includes(query)
-    const models = vendor.models.map((model) => modelCard(model, vendor.id)).filter((model) => {
+    const models = vendor.models.map((model) => modelCard(model, vendor.id, presence)).filter((model) => {
       const matches = vendorMatches || [model.id, model.metadata.llm?.spec,
         ...(model.metadata.llm?.additional_specs ?? []).map((binding) => binding.spec),
         ...(model.metadata.api_types ?? [])]

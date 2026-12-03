@@ -103,8 +103,8 @@ export function createBackendAppDefinitionMapper(catalog: AppDefinition[], optio
       ? `${options.protocol ?? 'https:'}//${webHosts[0]}.${options.zoneHost}/`
       : undefined
     const iconUrl = resolveImageReference(summary.app_icon_url, iconBase) ?? definition.iconUrl
-    // An Agent's constructed App opens from that Agent's entries, never as a launcher icon.
-    const hiddenFromLauncher = summary.runtime_type === 'agent'
+    // An Agent's constructed App opens from that Agent's entries, a model App from AI Center: never as a launcher icon.
+    const hiddenFromLauncher = summary.runtime_type === 'agent' || summary.runtime_type === 'model'
     return {
       ...definition,
       ...(hiddenFromLauncher ? { manifest: { ...definition.manifest, showInLauncher: false } } : {}),

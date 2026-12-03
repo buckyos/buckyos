@@ -625,6 +625,29 @@ impl SystemConfigBuilder {
         Ok(self)
     }
 
+    pub async fn add_local_models(&mut self) -> Result<&mut Self> {
+        let service_doc = AppDoc::builder(
+            buckyos_api::AppType::Service,
+            buckyos_api::LOCAL_MODELS_UNIQUE_ID,
+            env!("CARGO_PKG_VERSION"),
+            "did:bns:buckyos",
+            &name_lib::DID::new("bns", "buckyos"),
+        )
+        .show_name("Local Models Service")
+        .selector_type(buckyos_api::SelectorType::Single)
+        .build()
+        .map_err(|e| anyhow!("local-models doc: {e}"))?;
+        let config = build_kernel_service_spec(
+            buckyos_api::LOCAL_MODELS_UNIQUE_ID,
+            buckyos_api::LOCAL_MODELS_SERVICE_PORT,
+            1,
+            service_doc,
+        )
+        .await?;
+        self.insert_json("services/local-models/spec", &config)?;
+        Ok(self)
+    }
+
     pub fn append_policy(&mut self, policy: &str) -> Result<&mut Self> {
         let policy_str = self.entries.get("system/rbac/policy");
         if policy_str.is_none() {

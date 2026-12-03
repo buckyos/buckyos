@@ -167,7 +167,8 @@ impl RetainedVersions {
         if let InstallSourceIdentity::Pikg { pikg_digest, .. } = &plan.source_identity {
             digests.push(pikg_digest.clone());
         }
-        if let Some(previous) = &record.previous {
+        // a model App keeps no previous version: its weights may take tens of GB (§4.6, no rollback)
+        if let Some(previous) = record.previous.as_ref().filter(|_| plan.app_doc.get_app_type() != AppType::Model) {
             versions.push(previous.app.version.clone());
             digests.extend(previous.pikg_digest.clone());
         }
@@ -233,6 +234,10 @@ impl ProductionInstallDriver {
                 reconcile_execution(&scheduler, plan, InstallStage::Activate, false).await?;
             if record.state == InstallPlanExecutionState::Completed {
                 let installed = load_install_record(plan).await;
+                let replaced_weights = match RetainedVersions::of(plan, installed.as_ref()) {
+                    Some(_) => crate::model_apps::replaced_weights(plan, installed.as_ref()).await,
+                    None => None,
+                };
                 if let Some(retained) = RetainedVersions::of(plan, installed.as_ref()) {
                     if let Err(error) = crate::buckets::PackageBuckets::zone()
                         .release_except(
@@ -248,6 +253,9 @@ impl ProductionInstallDriver {
                             plan.app_instance_id
                         );
                     }
+                }
+                if let Some(content) = replaced_weights {
+                    crate::model_apps::release_weights_unless_used(&content).await;
                 }
                 return Ok(InstallTaskResult {
                     install_record_key: Some(install_record_key(
@@ -513,6 +521,10 @@ pub(crate) fn build_install_config(
                 }
             }
         }
+    }
+    // a model's engine listens on loopback only; requests reach it through the local-models entry
+    if app_doc.get_app_type() == AppType::Model {
+        config.expose_config.clear();
     }
     if app_doc.get_app_type() == AppType::Web && !config.expose_config.contains_key("www") {
         config.expose_config.insert(

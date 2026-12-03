@@ -237,6 +237,7 @@ fn provider_inventory_changed(
         || before.metadata_applied_seq != refreshed.metadata_applied_seq
         || before.inventory_revision != refreshed.inventory_revision
         || before.health != refreshed.health
+        || before.models != refreshed.models
 }
 
 #[async_trait]

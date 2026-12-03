@@ -33,7 +33,9 @@ export function RuntimeSummary({ service }: { service: AppServiceItem }) {
                 valid ? runtime.web_accessible : 'UNKNOWN',
               ],
             ]
-          : runtime.type === 'agent'
+          : runtime.type === 'model'
+            ? []
+            : runtime.type === 'agent'
             ? [
                 [
                   'app22.agentEnvironment',
@@ -66,6 +68,9 @@ export function RuntimeSummary({ service }: { service: AppServiceItem }) {
           </div>
         ))}
       </dl>
+      {runtime.type === 'model' && (
+        <p className="mt-3 text-xs leading-5" data-testid="app-service-model-hint">{t('appService.model.managedHint')}</p>
+      )}
       {runtime.type === 'agent' && runtime.agent_bindings !== null && (
         <p className="mt-3 text-xs leading-5">
           {runtime.agent_bindings === 0

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 
@@ -186,6 +186,9 @@ pub(crate) enum RuntimeType {
     /// BuckyOS Desktop Lite): one of the product's preinstalled ones or a
     /// user's own.
     NativeScript,
+    /// A `model` App: an inference engine process of this node
+    /// (`model_runtime`).
+    Model,
     Vm,
 }
 
@@ -288,7 +291,7 @@ pub(crate) struct AppDeploymentObservation {
 }
 
 impl AppDeploymentObservation {
-    fn without_container(state: ServiceInstanceState) -> Self {
+    pub(crate) fn without_container(state: ServiceInstanceState) -> Self {
         Self {
             state,
             health: DeploymentHealth::Unknown,
@@ -298,7 +301,7 @@ impl AppDeploymentObservation {
         }
     }
 
-    fn native(
+    pub(crate) fn native(
         state: ServiceInstanceState,
         health: DeploymentHealth,
         deployment_error: Option<DeploymentError>,
@@ -399,6 +402,8 @@ pub struct AppLoader {
     native_deno_override: Option<PathBuf>,
     /// Tests: the product profile (else the installed one).
     product_override: Option<ProductProfile>,
+    /// Tests: the model runtime (else the node's).
+    model_env_override: Option<Arc<crate::model_runtime::ModelEnv>>,
 }
 
 impl AppLoader {
@@ -425,6 +430,7 @@ impl AppLoader {
             native_state_root_override: None,
             native_deno_override: None,
             product_override: None,
+            model_env_override: None,
         }
     }
 
@@ -443,6 +449,7 @@ impl AppLoader {
             native_state_root_override: None,
             native_deno_override: None,
             product_override: None,
+            model_env_override: None,
         }
     }
 
@@ -486,6 +493,12 @@ impl AppLoader {
     pub(crate) fn with_native_script(mut self, deno: impl Into<PathBuf>, state_root: impl Into<PathBuf>) -> Self {
         self.native_deno_override = Some(deno.into());
         self.native_state_root_override = Some(state_root.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_model_env(mut self, env: Arc<crate::model_runtime::ModelEnv>) -> Self {
+        self.model_env_override = Some(env);
         self
     }
 
@@ -546,6 +559,13 @@ impl AppLoader {
                     self.prepare_exttool_volume().await?;
                 }
             }
+            RuntimeType::Model => {
+                // Returns at once: the engine build and the weights are looked for in the background.
+                let env = self.model_env();
+                crate::model_runtime::ModelInstance::new(&env, self.model_config()?)
+                    .deploy()
+                    .await?;
+            }
             RuntimeType::Vm => {
                 return Err(ControlRuntItemErrors::NotSupport(
                     "vm runtime is reserved but not implemented".to_string(),
@@ -573,6 +593,12 @@ impl AppLoader {
             RuntimeType::Agent => self.start_agent().await,
             RuntimeType::NativeAgent => self.start_native_agent().await,
             RuntimeType::NativeScript => self.start_native_script().await,
+            RuntimeType::Model => {
+                let env = self.model_env();
+                crate::model_runtime::ModelInstance::new(&env, self.model_config()?)
+                    .start()
+                    .await
+            }
             RuntimeType::Vm => Err(ControlRuntItemErrors::NotSupport(
                 "vm runtime is reserved but not implemented".to_string(),
             )),
@@ -596,6 +622,12 @@ impl AppLoader {
                 process.stop().await?;
                 process.clear_failure();
                 Ok(())
+            }
+            RuntimeType::Model => {
+                let env = self.model_env();
+                crate::model_runtime::ModelInstance::new(&env, self.model_config()?)
+                    .stop()
+                    .await
             }
             RuntimeType::Vm => Err(ControlRuntItemErrors::NotSupport(
                 "vm runtime is reserved but not implemented".to_string(),
@@ -648,7 +680,13 @@ impl AppLoader {
             RuntimeType::NativeScript => {
                 return self.observe_native(self.script_pkg_id()).await;
             }
-            _ => {}
+            RuntimeType::Model => {
+                let env = self.model_env();
+                return crate::model_runtime::ModelInstance::new(&env, self.model_config()?)
+                    .observe()
+                    .await;
+            }
+            RuntimeType::Docker | RuntimeType::HostScript | RuntimeType::Agent | RuntimeType::Vm => {}
         }
         let mut worker = None;
         let desc = match runtime {
@@ -691,7 +729,7 @@ impl AppLoader {
                 ));
                 desc
             }
-            RuntimeType::NativeAgent | RuntimeType::NativeScript | RuntimeType::Vm => {
+            RuntimeType::NativeAgent | RuntimeType::NativeScript | RuntimeType::Model | RuntimeType::Vm => {
                 return Err(ControlRuntItemErrors::NotSupport(
                     "vm runtime is reserved but not implemented".to_string(),
                 ));
@@ -844,6 +882,10 @@ impl AppLoader {
                 vec![CommandSpec::new("kill", ["<recorded process group>"])]
             }
             (RuntimeType::NativeScript, ControlOperation::Status) => Vec::new(),
+            (RuntimeType::Model, ControlOperation::Stop) => {
+                vec![CommandSpec::new("kill", ["<recorded engine process group>"])]
+            }
+            (RuntimeType::Model, _) => Vec::new(),
             (RuntimeType::Vm, _) => {
                 return Err(ControlRuntItemErrors::NotSupport(
                     "vm runtime is reserved but not implemented".to_string(),
@@ -1023,6 +1065,9 @@ impl AppLoader {
 
     fn resolve_runtime(&self) -> Result<RuntimeType> {
         let app_type = self.effective_app_type();
+        if app_type == AppType::Model {
+            return Ok(RuntimeType::Model);
+        }
         let has_docker = self.docker_image_desc().is_some();
         let has_host_script = self.host_script_pkg_id().is_some();
         let has_agent_pkg = self.agent_pkg_id().is_some();
@@ -1553,7 +1598,30 @@ impl AppLoader {
             Ok(RuntimeType::NativeAgent | RuntimeType::NativeScript) => {
                 self.native_process().failure().map(|failure| failure.error)
             }
-            _ => None,
+            Ok(RuntimeType::Model) => match &self.config {
+                LoaderConfig::Service(config) => {
+                    crate::model_runtime::ModelInstance::new(&self.model_env(), config).failure()
+                }
+                LoaderConfig::Local(_) => None,
+            },
+            Ok(RuntimeType::Docker | RuntimeType::HostScript | RuntimeType::Agent | RuntimeType::Vm)
+            | Err(_) => None,
+        }
+    }
+
+    fn model_env(&self) -> Arc<crate::model_runtime::ModelEnv> {
+        self.model_env_override
+            .clone()
+            .unwrap_or_else(crate::model_runtime::ModelEnv::production)
+    }
+
+    fn model_config(&self) -> Result<&AppServiceInstanceConfig> {
+        match &self.config {
+            LoaderConfig::Service(config) => Ok(config),
+            LoaderConfig::Local(_) => Err(ControlRuntItemErrors::NotSupport(format!(
+                "model app {} runs only as a service instance",
+                self.app_id
+            ))),
         }
     }
 
@@ -3935,10 +4003,21 @@ impl AppLoader {
             completed_at: 0,
         };
         let runtime = self.resolve_runtime().ok();
-        let uses_docker = runtime
-            .as_ref()
-            .is_some_and(|runtime| !matches!(runtime, RuntimeType::NativeAgent | RuntimeType::NativeScript));
-        if uses_docker {
+        let uses_docker = runtime.as_ref().is_some_and(|runtime| {
+            !matches!(
+                runtime,
+                RuntimeType::NativeAgent | RuntimeType::NativeScript | RuntimeType::Model
+            )
+        });
+        if runtime == Some(RuntimeType::Model) {
+            let LoaderConfig::Service(config) = &self.config else {
+                unreachable!("a model app is always a service instance");
+            };
+            let env = self.model_env();
+            report
+                .errors
+                .extend(crate::model_runtime::ModelInstance::new(&env, config).remove().await);
+        } else if uses_docker {
             let container = self.container_name();
             match self
                 .run_docker(&["rm".to_string(), "-f".to_string(), container.clone()])

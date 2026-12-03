@@ -8,7 +8,7 @@
 
 - **包**：一个 `.pikg` 文件。**类型**：AppDoc 的 `app_type`。
 - **落地**：包的内容进入它起作用的地方。**落地方**：负责落地的服务。
-- **App 类**：`web`、`dapp`，走七阶段 Installer，产生用户的 AppInstance。**非 App 类**：`agent`（模板）、`agent_skills`、`aiws`、`ext_tools`。
+- **App 类**：`web`、`dapp`、`model`，走七阶段 Installer，产生用户的 AppInstance。`model` 没有 `.pikg`（§2 的补充）。**非 App 类**：`agent`（模板）、`agent_skills`、`aiws`、`ext_tools`。
 - **前门**：control_panel 的 `apps.staging.*`、`apps.inspect`、`apps.submit`。
 
 装一个包只有两个入口：命令行（参数里已经带了全部信息），和系统统一的安装对话框 `sysdlg/app_installer`。打开任何 `.pikg` 都进这个对话框，对话框先检查，再按类型进各自的确认页。各应用页面里的入口（Add Agent 向导、设置里的扩展工具、AIWS 的“导入 .pikg”、Skills 页）都拉起这个对话框。不经过包的操作不算装包：把自己工作区的控件存进库、安装 Agent 起草的 skill 草稿。
@@ -26,6 +26,7 @@
 | agent | 秘密花园 | `web` | `garden`（§9.1） | 有 |
 | agent | 画报模板 | `aiws` | 模板分类 `paper`（§9.2） | 有 |
 | 系统扩展 | 扩展工具 | `ext_tools` | — | 有 |
+| 本地模型 | 权重模型（一个模型的一个量化档） | `model` | — | 有，没有 `.pikg`，[本地模型](../aicc/local_models.md) |
 | aiws | 控件（`declarative`、`html`、`composite`） | `aiws` | — | 有 |
 | aiws | 模板 | `aiws` | 模板分类 `workspace`、`canvas`，以及登记过的标准分类（§9.3） | 有 |
 | aiws | 数据源 | `aiws` | — | 下一轮，[定义稿](drafts/data-source-package.md) |
@@ -55,6 +56,7 @@
 | `agent_skills` | `agent_skills` | `tar.gz` | `SKILL.md` 的 front matter | 单个 Agent | 这个 Agent 的服务（opendan） | 管理员，并且是这个 Agent 的 owner |
 | `aiws` | `aiws` | `tar.gz` 或 `dir` | `aiws-manifest.json`、`component.json`、模板快照 | 用户的库（Agent 用主人的库） | aiworkspace | 管理员或其读写 Agent（§2 规则 A） |
 | `ext_tools` | `ext_tools_<os>_<arch>`，每个平台一个 | `tar.gz` | `ext-manifest.json`（`buckyos.ext_tools/1`） | Zone，每个节点 | Repo + Scheduler + node_daemon | 管理员或其读写 Agent（§2 规则 A） |
+| `model` | `model` | `dir`，只按引用，不进 `.pikg` | 权重子包 PackageMeta 的 `model` 段（`buckyos.model/1`） | Zone：一个 AppInstance，调度器绑到一个节点；权重在这个节点的 cache 分区 | control_panel + Scheduler + node_daemon + local-models | 管理员或其读写 Agent（§2 规则 A） |
 
 `service` 不是包类型：它没有 `.pikg`，只保留在 AppDoc 的 `app_type` 取值里，表示系统内置服务的发布元数据。
 
@@ -68,6 +70,7 @@
 | `agent` | `apps.inspect`（`landing.kind: agent_template`） | `apps.submit`：先核对指纹，再登记模板 | 再登记同一个 AppId 的更高版本。开了自动更新的 Agent 重建 runtime；钉住版本的 Agent 可以手动“更新到新模板”，更新前列出新增、更新、因为 Agent 自己改过而保留、删除四类。Agent 自己改过的文件不覆盖 |
 | `agent_skills` | 对话框里 `apps.inspect`（`landing.kind: agent_skills`）看包；然后这个 Agent 的 `skills.install_plan`（带要检查的 runtime） | 这个 Agent 的 `skills.install`，带 `plan_digest` | 同一个 AppId 的更高版本；计划列出新增、替换、移除，新版本不再包含的 skill 被移除 |
 | `aiws` | `apps.inspect`（`landing.kind: aiws`） | `apps.submit`：先核对指纹，再转 aiworkspace 的 `ext.install`（`installer` 模式），装进所选用户的库（缺省是调用者） | 版本更高；库里每个用户每个包只留一个版本。工作区里已经引入的定义另由 `ext.upgrade` 逐个升 |
+| `model` | `apps.inspect`，从标识（App DID）检查；另给 `status.model`（`ModelInspectInfo`：大小、cache 分区剩余空间、估算内存、每个节点的适配判断、许可）；没有节点放得下只是警告 `model_no_fit` | `apps.submit`，和 `web`、`dapp` 一样带指纹；`auto_start` 恒为 false，spec 以 `stopped` 创建 | 版本更高。不保留上一个版本，`apps.rollback` 拒绝；权重没变不重新下载，变了下载新的、删掉旧的；spec 的 `model` 段保留（`served_name`、key、管理员的设置） |
 | `ext_tools` | `apps.inspect`（`landing.kind: ext_tools`）；启用前 `ext_tools.plan` | `ext_tools.import { staging_handle }` 原样存进 Repo（staging handle 绑定那一份字节）；启用是第二步，`ext_tools.set_desired` | 管理员把期望版本改高，只在同一个 AppId 内选版本 |
 
 命令行入口：`web`、`dapp` 第一次安装是 `buckyos app fetch <pikg> --plan <file>` 再 `app install <pikg> --plan <file>`，已经装了的再 `app install <pikg>`（不带 `--plan`）就是升级；`agent`、`aiws` 是 `buckyos app install <pikg>`，装进库，不要计划文件；`buckyos skill install <pikg> --agent <agent_id>`；`buckyos ext-tools import <pikg>` 然后 `enable`。`app install` 遇到 `ext_tools`、`agent_skills` 包时拒绝（`EXT_TOOLS_NOT_AN_APP`、`SKILLS_NOT_AN_APP`），并指出该用的命令。`buckyos aiws library install <pikg>` 直接调 aiworkspace 的 `ext.install`（`dev` 模式），装进调用者自己的库：管理员的命令行，或者管理员的读写 Agent 替主人装进主人的库（§2 规则 A：不是 `high` 的不要密码，`high` 的返回 `[install:password_required]`）；aiworkspace 自己判断调用者是不是管理员和 Agent 的权限模式。Agent 把自己工作区的控件和模板存进库用 `aiws ext-export --install` / `template export --install`，不经过包，不受这条规则限制。
@@ -80,6 +83,12 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 - Desktop 自带的四个工作区模板是客户端代码，不是库里的模板，在“按模板新建”里单独一组。
 - 控件升级用的迁移规则可以随包走：清单里控件条目的 `migrations: [{from, to, …}]`；`ext.upgrade` 缺省用包里 `from` 等于工作区所持版本的那一条。
 - `dir` 形式的子包里单个文件超过 32 MiB 时拒绝安装：aiworkspace 的存储只收单 chunk 的文件。
+
+**model 的补充。** 权重模型是一个类型为 `model` 的 App（[本地模型](../aicc/local_models.md) §2）。它没有 `.pikg`：AppDoc 和权重子包的 PackageMeta 由 config_feed 的 `local-models` 命名空间发布，权重放在下载服务上，安装器按 `pkg_list.model.source_url` 取 PackageMeta，再用 `CyfsNdnClient::pull_dir_resumable` 取 `cydir` 的闭包（可续传，按 chunk 校验）到 `$BUCKYOS_ROOT/data/cache/local-models/weights/<cydir 十六进制>/`，以 Local Link 登记进 named store 并 pin 住。
+
+- 两份 reader 遇到 `model` 类型的 AppDoc 一律拒绝（阶段 `appdoc`）；`buckyos pikg pack` 拒绝（`MODEL_APP_HAS_NO_PIKG`），`buckyos pikg build --kind model` 产出 AppDoc、PackageMeta、它的 `.cyobj` 和订阅条目。
+- 可信的依据是订阅源：`trusted_by` 是 `{"via": "config_feed", "publisher": <发布者 DID> | "preinstalled"}`，安全等级 `trusted`；没签名的条目不登记。
+- 只有 `model` 类型能有 `pkg_list.model`，`model` 类型也只能有这一个子包；`dir` 形式对它开放，但内容不进容器。
 
 **ext_tools 的补充。** 目录按（清单 `id`，AppId）分组；同一个 `id` 有两个发布者时标成冲突，导入要显式确认，启用另一个发布者的包要显式替换。期望状态仍按 `id` 记（一个节点的 tools 目录每个 `id` 只能有一个包），AppId 是记录里的字段。随系统发布带来的种子在目录和状态里标成 `seed`；种子比已装的版本新时设置页提示升级，管理员确认后各节点从自己的种子安装，从不自动换。Repo 里的包：本机 named store 没有这份内容的节点先请 repo-service `serve` 给自己（它在 nfs-server 里把这个包的对象授权给该节点，[Repo v2](<../repo_service/Repo v2.md>) §3.4），再从 nfs-server 逐块把整个 `.pikg` 拷进本机 named store，然后照常安装。
 
@@ -119,6 +128,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 | `aiws` | 整包 256 MiB，bundle 最多 4096 个文件；模板的 `meta` 4 KiB | aiworkspace `store/src/library.rs` |
 | `agent_skills` | 64 MiB。Agent 的服务按包的引用自己读包，不再经过 1 MiB 的 kRPC 请求体 | opendan |
 | `ext_tools` | staging 的配额。更大的东西（Chromium、字体）做成在线项，节点自己从上游下载（[format.md §5.1](format.md#51-扩展工具包)） | 前门 |
+| `model` | 权重的总字节数不超过 cache 分区的剩余空间：检查时超了是阻塞原因 `size_exceeded`（原因以 `(disk_full)` 结尾），下载前再查一次 | 前门；control_panel `model_apps.rs` |
 
 ## 6. 新增类型的门槛
 
@@ -170,7 +180,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 
 | 类别 | 值 | 哪些包 |
 | --- | --- | --- |
-| 在节点上执行代码 | `node_code` | `dapp`（script、docker）、`agent` 模板、`ext_tools` |
+| 在节点上执行代码 | `node_code` | `dapp`（script、docker）、`agent` 模板、`ext_tools`、`model`（权重本身不是代码，但由以 root 运行的第三方引擎解析） |
 | 在受限的环境里执行代码 | `sandboxed_code` | `web`（浏览器里，自己的来源）、带 `html` 控件的 `aiws`（浏览器里的 iframe）；数据源的同步程序（下一轮，只能访问声明过的主机） |
 | 指导 Agent 做事的文本 | `agent_text` | `agent_skills` |
 | 不含代码 | `no_code` | 不带 `html` 控件的 `aiws`（`declarative`、`composite` 控件，模板）；素材包（下一轮） |
@@ -255,6 +265,7 @@ Agent 做出来的包由 Agent 自己签：`buckyos pikg sign <pikg> --as-agent`
 | `agent` 模板 | `users/{owner}/agent_templates/{app_id}`，包绑在 `zone/control-panel/_/agent_templates`；内置模板在 `system/install_settings.agent_templates` | 删除模板：`agent.template.delete`（规则 A：管理员，Desktop 上要 sudo；管理员的读写 Agent 按模板记录的风险等级）；`buckyos agent template-delete <template_id>`，Desktop 的 Add Agent 向导和 Users & Agents 的 Agent 模板页 | 模板登记 | 仍被 Agent 使用时拒绝。已经创建的 Agent 和它们的 runtime 不受影响 |
 | `agent_skills` | 这个 Agent 的 AgentRoot：`cmd_skills/`、`plan_skills/`、`goal_skills/` 下的文件，`.meta/skills.json` 里每个包一条 | `skills.remove { app_id }` 删一个包带来的全部 skill（`buckyos skill uninstall <app_id>`），`skills.remove { kind, name }` 删一个（`skill remove`） | 这个包带来的 skill 目录、记录、禁用状态，移出 UI 集合；被它替换的内置 skill 当场从 Agent 包恢复，钉住模板版本时也恢复 | 模板带来的和 Agent 自己写的 skill 不能这样删，只能禁用 |
 | `aiws` | 用户的库：`library.sqlite` 里的包记录，桶 `user/aiworkspace/<owner>/library`（key `<pkg_id>/<version>/<path>`） | `ext.uninstall` | 库里这个包的控件和模板 | 已经引入工作区的定义和实例、按模板建出来的工作区和画布：它们有自己的副本 |
+| `model` | 同 `web`、`dapp` 的 spec 和安装记录（没有 `previous`）；spec 的 `model` 段由 `local-models` 写 | `apps.uninstall` | 停掉实例，节点清理它的 `model_runtime/models/<AppId>`；没有别的用户的模型 App 还用、也没有下载在进行时，删掉权重文件、Local Link 记录和 pin | spec（标成 Deleted）、安装记录；引擎构建（属于扩展包 `ext-llm`） |
 | `ext_tools` | Repo 里的包；期望状态 `system/ext_tools/desired/<id>`；节点状态 `nodes/<node>/ext_tools/<id>`；节点上 `$BUCKYOS_ROOT/tools/installs/<id>.json` | 停用：`ext_tools.set_desired`（`buckyos ext-tools disable`）；还有启用的包依赖它时拒绝 | 节点上的启动器、指针、全部版本目录，以及不再被任何包声明的在线项 | Repo 里的包；期望记录标成停用 |
 
 skill 的 `references/`、plan skill、goal skill 不冻结进会话，只有点名的 work skill 的 `SKILL.md` 正文会冻结：升级或卸载 skill 包会影响进行中的会话。是否冻结另议。

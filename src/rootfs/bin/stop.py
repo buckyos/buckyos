@@ -247,6 +247,7 @@ def kill_all():
     kill_process("nfs_server")
     kill_process("aiworkspace")
     kill_process("homestation")
+    kill_process("local_models")
     kill_process("repo-service")
     kill_process("repo_service")
     kill_process("control-panel")

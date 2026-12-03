@@ -1080,6 +1080,11 @@ impl PikgReader {
 
         let app_doc: AppDoc = serde_json::from_value(app_doc_value.clone())
             .map_err(|err| invalid(format!("app document schema invalid: {err}")))?;
+        if app_doc.get_app_type() == AppType::Model {
+            return Err(invalid(
+                "a `model` App has no .pikg file: it is installed by its identifier (AppDoc from the `local-models` feed)",
+            ));
+        }
         let (app_doc_object_id, _) = canonical_object(OBJ_TYPE_APP_DOC, &app_doc_value)?;
 
         // 6. PACKAGE_META.json（必需，@schema 承载格式版本）。
@@ -3109,6 +3114,32 @@ mod tests {
             .await
             .unwrap();
         path
+    }
+
+    /// A `model` App is installed by its identifier only: a `.pikg` carrying a model AppDoc is refused.
+    #[tokio::test]
+    async fn a_model_app_doc_in_a_pikg_is_rejected() {
+        let dir = temp_dir("model-pikg");
+        let tree = dir.join("weights");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("tiny.gguf"), b"GGUF tiny weights").unwrap();
+        let content = PikgDirContent::from_local_dir(&tree, crate::MODEL_SUB_PKG_KEY).unwrap();
+        let owner = DID::from_str("did:bns:buckyos").unwrap();
+        let mut meta = PackageMeta::new("all.model.tiny-q8-0.buckyos.bns.did", "1.0.0", "buckyos", &owner, None);
+        meta.size = content.total_size;
+        meta.content = content.root.to_string();
+        let meta_value = serde_json::to_value(&meta).unwrap();
+        let (meta_obj_id, _) = build_named_object_by_json(ndn_lib::OBJ_TYPE_PKG, &meta_value);
+        let mut desc = SubPkgDesc::new("all.model.tiny-q8-0.buckyos.bns.did#1.0.0");
+        desc.pkg_objid = Some(meta_obj_id);
+        let app_doc = AppDoc::builder(AppType::Model, "tiny-q8-0", "1.0.0", "buckyos", &owner)
+            .other_pkg(crate::MODEL_SUB_PKG_KEY, desc)
+            .build()
+            .unwrap();
+        let path = dir.join("model.pikg");
+        let (builder, _) = PikgBuilder::new().app_doc(&app_doc).unwrap().add_package_meta_value(meta_value).unwrap();
+        builder.add_dir_content(crate::MODEL_SUB_PKG_KEY, content).unwrap().write_to(&path).await.unwrap();
+        expect_invalid(PikgReader::open(&path, None).await, "has no .pikg file");
     }
 
     #[tokio::test]

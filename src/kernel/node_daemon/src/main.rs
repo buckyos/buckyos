@@ -15,6 +15,7 @@ mod host_account;
 mod kernel_mgr; // support manager kernel service (run in native, run for system)
 mod kevent_server;
 mod local_app_mgr;
+mod model_runtime;
 mod node_daemon;
 mod node_executor_host;
 mod native_app;

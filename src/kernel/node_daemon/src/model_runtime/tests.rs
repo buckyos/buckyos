@@ -1,0 +1,889 @@
+use super::detect::*;
+use super::engine::*;
+use super::*;
+use crate::app_loader::AppLoader;
+use crate::app_mgr::AppRunItem;
+use crate::run_item::{ensure_run_item_state, RunItemControl, RunItemTargetState};
+use name_lib::DID;
+use named_store::ChunkLocalInfo;
+use ndn_lib::{ChunkId, DirObject, FileObject, ObjId};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// detection, command line, pools (pure)
+// ---------------------------------------------------------------------------
+
+fn nvidia(index: u32, name: &str, vram_mb: u64, driver: &str) -> ModelDevice {
+    ModelDevice { id: format!("gpu{index}"), vendor: GpuVendor::Nvidia, name: name.to_string(), vram_mb: Some(vram_mb), unified: false, driver_version: Some(driver.to_string()) }
+}
+
+fn host(platform: &str, devices: Vec<ModelDevice>) -> Hardware {
+    Hardware { platform: platform.to_string(), mem_mb: 32768, devices }
+}
+
+#[test]
+fn nvidia_smi_lines_become_gpus() {
+    let out = "0, NVIDIA GeForce RTX 3060, 12288, 580.95.05, 00000000:01:00.0\n1, NVIDIA RTX A4000, 16376, 580.95.05, 00000000:02:00.0\n\nNo devices were found\n";
+    let gpus = parse_nvidia_smi(out);
+    assert_eq!(gpus.len(), 2);
+    assert_eq!(gpus[0], NvidiaGpu { index: 0, name: "NVIDIA GeForce RTX 3060".into(), vram_mb: 12288, driver: "580.95.05".into(), bus: "00000000:01:00.0".into() });
+    let devices = merge_devices("linux-x86_64", &gpus, &[], &[]);
+    assert_eq!(devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["gpu0", "gpu1"]);
+    assert_eq!(devices[1].vram_mb, Some(16376));
+}
+
+#[test]
+fn drm_cards_give_the_vendor_and_dedicated_memory() {
+    let sys = tempfile::tempdir().unwrap();
+    let card = |name: &str, files: &[(&str, &str)]| {
+        let device = sys.path().join("class/drm").join(name).join("device");
+        fs::create_dir_all(&device).unwrap();
+        for (file, body) in files {
+            fs::write(device.join(file), body).unwrap();
+        }
+    };
+    card("card0", &[("vendor", "0x1002\n"), ("device", "0x73bf\n"), ("mem_info_vram_total", "17163091968\n")]);
+    card("card1", &[("vendor", "0x8086\n"), ("device", "0x46a6\n")]);
+    fs::create_dir_all(sys.path().join("class/drm/card0-DP-1")).unwrap();
+    fs::create_dir_all(sys.path().join("class/drm/renderD128/device")).unwrap();
+    let cards = read_drm(sys.path());
+    assert_eq!(cards.len(), 2);
+    assert_eq!((cards[0].vendor, cards[0].vram_mb), (GpuVendor::Amd, Some(16368)));
+    assert_eq!((cards[1].vendor, cards[1].vram_mb), (GpuVendor::Intel, None));
+
+    let devices = merge_devices("linux-x86_64", &[], &cards, &[]);
+    assert_eq!(devices[0].id, "gpu0");
+    assert!(!devices[0].unified && devices[0].vram_mb == Some(16368));
+    assert!(devices[1].unified && devices[1].vram_mb.is_none(), "an integrated GPU shares system memory");
+    assert_eq!(auto_backend_order("linux-x86_64", &devices), vec!["vulkan", "cpu"]);
+
+    let pools = pools_for(32768, &devices, &BTreeMap::from([("gpu0".to_string(), 8000)]));
+    assert_eq!(pools, vec![make_pool(POOL_MEM, PoolKind::Mem, 32768, None, None), make_pool("gpu0", PoolKind::Gpu, 16368, Some(8000), Some("gpu0".into()))]);
+    assert_eq!((pools[0].capacity_mb, pools[1].capacity_mb), (32768 - 8192, 8000));
+}
+
+#[test]
+fn an_nvidia_card_is_counted_once_and_an_igpu_has_no_pool() {
+    let gpus = parse_nvidia_smi("0, NVIDIA GeForce RTX 3060, 12288, 570.86.10, 00000000:01:00.0");
+    let drm = vec![
+        DrmCard { vendor: GpuVendor::Nvidia, device_id: "0x2504".into(), vram_mb: None, bus: Some("0000:01:00.0".into()) },
+        DrmCard { vendor: GpuVendor::Intel, device_id: "0x4680".into(), vram_mb: None, bus: Some("0000:00:02.0".into()) },
+    ];
+    let devices = merge_devices("linux-x86_64", &gpus, &drm, &[]);
+    assert_eq!(devices.len(), 2);
+    assert_eq!((devices[0].vendor, devices[0].driver_version.as_deref()), (GpuVendor::Nvidia, Some("570.86.10")));
+    assert!(devices[1].unified);
+    assert_eq!(pools_for(65536, &devices, &BTreeMap::new()).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mem", "gpu0"]);
+    assert_eq!(auto_backend_order("linux-x86_64", &devices), vec!["cuda", "vulkan", "cpu"]);
+}
+
+#[test]
+fn windows_adapters_come_from_the_registry_lines() {
+    let out = "PCI\\VEN_1002&DEV_73BF&SUBSYS_0E3A1002|AMD Radeon RX 6800|17163091968\nPCI\\VEN_8086&DEV_46A6|Intel(R) Iris(R) Xe Graphics|134217728\nROOT\\BasicDisplay|Microsoft Basic Display Adapter|\n";
+    let adapters = parse_windows_adapters(out);
+    assert_eq!(adapters, vec![(GpuVendor::Amd, "AMD Radeon RX 6800".to_string(), Some(16368)), (GpuVendor::Intel, "Intel(R) Iris(R) Xe Graphics".to_string(), Some(128))]);
+    let devices = merge_devices("windows-x86_64", &[], &[], &adapters);
+    assert!(!devices[0].unified && devices[0].vram_mb == Some(16368));
+    assert!(devices[1].unified, "Intel on Windows counts as unified");
+}
+
+#[test]
+fn list_devices_output_none_and_gpus() {
+    assert!(parse_llama_devices("load_backend: loaded RPC backend\nAvailable devices:\n  (none)\n").is_empty());
+    let out = "ggml_cuda_init: found 1 CUDA devices:\n  Device 0: NVIDIA GeForce RTX 3060, compute capability 8.6\nAvailable devices:\n  CUDA0: NVIDIA GeForce RTX 3060 (12288 MiB, 11807 MiB free)\n  Vulkan0: llvmpipe (LLVM 15.0.7, 256 bits) (32000 MiB, 32000 MiB free)\n";
+    assert_eq!(parse_llama_devices(out), vec![EngineDevice { name: "CUDA0".into(), desc: "NVIDIA GeForce RTX 3060".into(), total_mb: Some(12288) }]);
+}
+
+#[test]
+fn the_llama_server_command_line() {
+    let lib = [PathBuf::from("/t/online/cudart-cuda13/bin")];
+    let spec = LaunchSpec {
+        binary: Path::new("/t/online/llama-cuda13/bin/llama-server"),
+        lib_dirs: &lib,
+        model: Path::new("/w/model.gguf"),
+        mmproj: Some(Path::new("/w/mmproj.gguf")),
+        port: 10024,
+        api_key_file: Path::new("/k/x.key"),
+        alias: "qwen3.5-4b",
+        ctx_size: 16384,
+        parallel: 2,
+        device: EngineDeviceArg::Named("CUDA0".into()),
+        mode: ModelMode::Chat,
+        root: Path::new("/opt/buckyos"),
+    };
+    let command = llama::LlamaCpp.command(&spec);
+    assert_eq!(command.program, PathBuf::from("/t/online/llama-cuda13/bin/llama-server"));
+    assert_eq!(
+        command.args,
+        "--model /w/model.gguf --mmproj /w/mmproj.gguf --host 127.0.0.1 --port 10024 --api-key-file /k/x.key --alias qwen3.5-4b --ctx-size 16384 --parallel 2 --device CUDA0 --offline --no-ui --load-mode dio"
+            .split(' ')
+            .collect::<Vec<_>>()
+    );
+    assert!(command.env.contains(&("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string())));
+    let (var, value) = command.env.iter().find(|(k, _)| k.ends_with("PATH")).unwrap();
+    assert!(value.starts_with("/t/online/cudart-cuda13/bin"), "{var}={value}");
+
+    let embed = llama_server_args(&LaunchSpec { mmproj: None, device: EngineDeviceArg::None, mode: ModelMode::Embedding, ..spec });
+    assert!(embed.windows(2).any(|w| w == ["--device", "none"]));
+    assert_eq!(embed.last().map(String::as_str), Some("--embeddings"));
+    assert!(!embed.contains(&"--mmproj".to_string()));
+    let rerank = llama_server_args(&LaunchSpec { mmproj: None, device: EngineDeviceArg::EngineDefault, mode: ModelMode::Rerank, ..spec });
+    assert!(!rerank.contains(&"--device".to_string()), "a unified GPU: the engine's own choice");
+    assert_eq!(rerank.last().map(String::as_str), Some("--rerank"));
+    assert_eq!(llama::LlamaCpp.list_devices(spec.binary, &lib).args, ["--list-devices"]);
+}
+
+#[test]
+fn builds_follow_the_hardware_and_the_driver() {
+    let llama = engine_desc(ENGINE_LLAMA_CPP).unwrap();
+    let ids = |hw: &Hardware, requested: &str| {
+        candidate_builds(llama, hw, requested).map(|c| c.iter().map(|c| (c.build.id, c.skip.is_some())).collect::<Vec<_>>())
+    };
+    let rtx = host("linux-x86_64", vec![nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "575.57.08")]);
+    assert_eq!(
+        ids(&rtx, DEVICE_AUTO).unwrap(),
+        vec![("linux-x86_64-cuda13", true), ("linux-x86_64-cuda12", false), ("linux-x86_64-vulkan", false), ("linux-x86_64-cpu", false)]
+    );
+    let skip = candidate_builds(llama, &rtx, DEVICE_AUTO).unwrap()[0].skip.clone().unwrap();
+    assert!(skip.contains("575.57.08") && skip.contains("580.65"), "{skip}");
+    let new_driver = host("linux-x86_64", vec![nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "580.95.05")]);
+    assert_eq!(ids(&new_driver, DEVICE_AUTO).unwrap()[0], ("linux-x86_64-cuda13", false));
+    let mut no_driver = rtx.clone();
+    no_driver.devices[0].driver_version = None;
+    assert!(ids(&no_driver, DEVICE_AUTO).unwrap()[..2].iter().all(|(_, skipped)| *skipped));
+    assert_eq!(ids(&rtx, BACKEND_VULKAN).unwrap(), vec![("linux-x86_64-vulkan", false)], "a picked backend has no fallback");
+    assert_eq!(ids(&rtx, BACKEND_ROCM).unwrap(), vec![("linux-x86_64-rocm", false)]);
+    assert!(ids(&rtx, BACKEND_METAL).unwrap_err().contains("no metal build for linux-x86_64"));
+    assert_eq!(ids(&host("linux-x86_64", vec![]), DEVICE_AUTO).unwrap(), vec![("linux-x86_64-cpu", false)]);
+    let mac = host("darwin-arm64", vec![ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple".into(), vram_mb: None, unified: true, driver_version: None }]);
+    assert_eq!(ids(&mac, DEVICE_AUTO).unwrap(), vec![("darwin-arm64-metal", false)]);
+    assert!(pools_for(mac.mem_mb, &mac.devices, &BTreeMap::new()).len() == 1, "unified memory: one pool");
+}
+
+#[test]
+fn pools_map_to_engine_devices_by_name() {
+    let devices = vec![
+        nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "580.95.05"),
+        ModelDevice { id: "gpu1".into(), vendor: GpuVendor::Intel, name: "Intel GPU (0x4680)".into(), vram_mb: None, unified: true, driver_version: None },
+    ];
+    let engine = vec![
+        EngineDevice { name: "Vulkan0".into(), desc: "Intel(R) UHD Graphics 770 (ADL-S GT1)".into(), total_mb: Some(16000) },
+        EngineDevice { name: "Vulkan1".into(), desc: "NVIDIA GeForce RTX 3060".into(), total_mb: Some(12288) },
+    ];
+    assert_eq!(map_devices(&devices, &engine), BTreeMap::from([("gpu0".to_string(), "Vulkan1".to_string())]));
+    assert!(map_devices(&devices, &[]).is_empty());
+}
+
+#[test]
+fn compute_apps_memory_of_one_process() {
+    assert_eq!(parse_compute_apps("1234, 5120\n999, 100\n1234, 20\n", 1234), 5140);
+    assert_eq!(parse_compute_apps("No running processes found\n", 1234), 0);
+}
+
+#[test]
+fn the_status_of_a_host_without_a_gpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), None, None);
+    let hardware = host("linux-x86_64", vec![]);
+    let status = build_status(&env, &hardware, &ModelRuntimeSettings::default(), 0);
+    assert_eq!(status.schema, MODEL_RUNTIME_STATUS_SCHEMA);
+    assert_eq!(status.pools, vec![make_pool(POOL_MEM, PoolKind::Mem, 32768, None, None)]);
+    assert_eq!(status.engines.keys().collect::<Vec<_>>(), [ENGINE_LLAMA_CPP], "no test engine unless asked for");
+    let llama = &status.engines[ENGINE_LLAMA_CPP];
+    assert_eq!((llama.requested.as_str(), llama.selected.as_deref()), (DEVICE_AUTO, Some(BACKEND_CPU)));
+    assert_eq!(llama.backends.len(), 1);
+    assert_eq!((llama.backends[0].build.as_str(), llama.backends[0].build_state, llama.backends[0].probe), ("linux-x86_64-cpu", BuildState::NotDownloaded, ProbeState::Candidate));
+
+    let with_test = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), Some(PathBuf::from("/x/stub")), None);
+    let settings = ModelRuntimeSettings { backends: BTreeMap::from([(ENGINE_LLAMA_CPP.to_string(), BACKEND_METAL.to_string())]), ..Default::default() };
+    let status = build_status(&with_test, &hardware, &settings, 0);
+    assert!(status.engines[ENGINE_LLAMA_CPP].reason.as_deref().unwrap().contains("no metal build"));
+    assert_eq!(status.engines[ENGINE_TEST].selected.as_deref(), Some(BACKEND_CPU));
+}
+
+/// What this machine's status says (run with --nocapture to see it).
+#[tokio::test]
+async fn this_machine_is_detected() {
+    let hardware = detect_hardware().await;
+    assert_eq!(hardware.platform, current_platform());
+    assert!(hardware.mem_mb > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let env = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), None, None);
+    let status = build_status(&env, &hardware, &ModelRuntimeSettings::default(), 0);
+    assert_eq!(status.pools[0].name, POOL_MEM);
+    println!("{}", serde_json::to_string_pretty(&status).unwrap());
+}
+
+#[tokio::test]
+async fn every_stop_of_a_round_ends_before_a_start_begins() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let items = vec![("a", true, 300u64), ("b", false, 10), ("c", true, 100), ("d", false, 10)];
+    stops_then_starts(items, |(_, stop, _)| *stop, |(name, _, ms)| {
+        let log = log.clone();
+        async move {
+            log.lock().unwrap().push(format!("begin {name}"));
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            log.lock().unwrap().push(format!("end {name}"));
+        }
+    })
+    .await;
+    let log = log.lock().unwrap().clone();
+    let at = |entry: &str| log.iter().position(|e| e == entry).unwrap();
+    for stop in ["end a", "end c"] {
+        for start in ["begin b", "begin d"] {
+            assert!(at(stop) < at(start), "{log:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the runtime with the test engine
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct MemZone {
+    values: Mutex<BTreeMap<String, String>>,
+    store: Option<NamedDataMgr>,
+}
+
+impl MemZone {
+    fn value(&self, key: &str) -> Option<String> {
+        self.values.lock().unwrap().get(key).cloned()
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelZone for MemZone {
+    async fn get(&self, key: &str) -> Option<String> {
+        self.value(key)
+    }
+    async fn set(&self, key: &str, value: &str) -> std::result::Result<(), String> {
+        self.values.lock().unwrap().insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+    async fn delete(&self, key: &str) -> std::result::Result<(), String> {
+        self.values.lock().unwrap().remove(key);
+        Ok(())
+    }
+    async fn named_store(&self) -> std::result::Result<NamedDataMgr, String> {
+        self.store.clone().ok_or_else(|| "no named store".to_string())
+    }
+}
+
+/// The test engine, built into a target dir of its own so that a running `cargo test` does not wait on itself.
+fn stub() -> PathBuf {
+    static STUB: OnceLock<PathBuf> = OnceLock::new();
+    STUB.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let target = exe.ancestors().nth(3).unwrap().join("model-engine-stub");
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "--quiet", "-p", "model_engine_stub"])
+            .env("CARGO_TARGET_DIR", &target)
+            .current_dir(&workspace)
+            .status()
+            .expect("build the test engine");
+        assert!(status.success(), "building model_engine_stub failed");
+        let path = target.join("debug").join(if cfg!(windows) { "model_engine_stub.exe" } else { "model_engine_stub" });
+        assert!(path.is_file(), "{}", path.display());
+        path
+    })
+    .clone()
+}
+
+async fn store_at(path: &Path) -> NamedDataMgr {
+    use named_store::{NamedLocalStore, StoreLayout, StoreTarget};
+    let local = NamedLocalStore::get_named_store_by_path(path.to_path_buf()).await.unwrap();
+    let store_id = local.store_id().to_string();
+    let store = NamedDataMgr::new();
+    store.register_store(Arc::new(tokio::sync::Mutex::new(local))).await;
+    let target = StoreTarget { store_id, device_did: String::new(), capacity: None, used: None, readonly: false, enabled: true, weight: 1 };
+    store.add_layout(StoreLayout::new(1, vec![target], 0, 0)).await;
+    store
+}
+
+fn chunk_of(bytes: &[u8]) -> ChunkId {
+    use sha2::{Digest, Sha256};
+    ChunkId::from_mix_hash_result(bytes.len() as u64, &Sha256::digest(bytes), ndn_lib::ChunkType::Mix256)
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+struct Fixture {
+    _dir: TempDir,
+    root: PathBuf,
+    zone: Arc<MemZone>,
+    env: Arc<ModelEnv>,
+    store: NamedDataMgr,
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let store = store_at(&root.join("store")).await;
+    let zone = Arc::new(MemZone { values: Mutex::default(), store: Some(store.clone()) });
+    let env = ModelEnv::new(root.clone(), zone.clone(), Some(stub()), Some(host(&current_platform(), vec![])));
+    Fixture { _dir: dir, root, zone, env, store }
+}
+
+impl Fixture {
+    /// The files in the named store the way the installer leaves them: Local Links into files of a weights dir, and
+    /// the `cydir` (`linked: false` puts the chunks into the store instead).
+    async fn weights(&self, name: &str, files: &[(&str, &[u8])], linked: bool) -> String {
+        let mut dir = DirObject::new(Some("model".to_string()));
+        for (file, bytes) in files {
+            let path = self.root.join("weights").join(name).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            let chunk = chunk_of(bytes);
+            if linked {
+                let (qcid, metadata) = ndn_lib::calculate_qcid_from_file_with_metadata(&path).await.unwrap();
+                let info = ChunkLocalInfo::new(path.to_string_lossy().to_string(), qcid.to_string(), &metadata, None);
+                self.store.add_chunk_by_link_to_local_file(&chunk, bytes.len() as u64, &info).await.unwrap();
+            } else {
+                self.store.put_chunk(&chunk, bytes).await.unwrap();
+            }
+            let object = FileObject::new(file.to_string(), bytes.len() as u64, chunk.to_string());
+            let (file_id, file_body) = ndn_lib::NamedObject::gen_obj_id(&object);
+            self.store.put_object(&file_id, &file_body).await.unwrap();
+            dir.add_file(file.to_string(), serde_json::to_value(&object).unwrap(), bytes.len() as u64).unwrap();
+        }
+        let (id, body) = dir.gen_obj_id().unwrap();
+        self.store.put_object(&id, &body).await.unwrap();
+        id.to_string()
+    }
+
+    fn knobs(&self, value: serde_json::Value) {
+        write_json(&self.env.state_dir().join("test-engine.json"), &value).unwrap();
+    }
+
+    fn item(&self, config: &AppServiceInstanceConfig) -> AppRunItem {
+        let id = config.node_execution_spec.app_instance_id.to_string();
+        AppRunItem { app_instance_config: config.clone(), app_loader: AppLoader::new_for_service(&id, config.clone()).with_model_env(self.env.clone()) }
+    }
+
+    fn instance<'a>(&'a self, config: &'a AppServiceInstanceConfig) -> ModelInstance<'a> {
+        ModelInstance::new(&self.env, config)
+    }
+
+    fn report(&self, config: &AppServiceInstanceConfig) -> Option<ModelNodeReport> {
+        let key = model_runtime_model_key("ood1", &config.node_execution_spec.app_instance_id.app_id().to_string());
+        self.zone.value(&key).map(|raw| serde_json::from_str(&raw).unwrap())
+    }
+
+    fn record(&self, config: &AppServiceInstanceConfig) -> Option<process::EngineRecord> {
+        process::load_record(&self.env.engines_dir(), &config.node_execution_spec.app_instance_id.runtime_key())
+    }
+}
+
+fn model_config(name: &str, content: &str, port: u16, target: ServiceInstanceState) -> AppServiceInstanceConfig {
+    let owner = DID::new("bns", "alice");
+    let doc = AppDoc::builder(AppType::Model, name, "1.0.0", "alice", &owner)
+        .other_pkg(MODEL_SUB_PKG_KEY, SubPkgDesc::new(format!("model.{name}.alice.bns.did#1.0.0")).package_meta_object_id(ObjId::new_by_raw("pkg".to_string(), vec![7; 32])))
+        .build()
+        .unwrap();
+    let spec = crate::test_app_loader::build_test_app_spec(doc, ServiceSpecConfig::default());
+    let mut config = AppServiceInstanceConfig::new("ood1", &spec).unwrap();
+    config.target_state = target;
+    config.run_mode = AppRunMode::Native;
+    config.service_ports_config = HashMap::from([(MODEL_ENGINE_SERVICE_NAME.to_string(), port)]);
+    let model = ModelSpecSection {
+        content: content.to_string(),
+        format: "gguf".to_string(),
+        mode: ModelMode::Chat,
+        files: vec![ModelFile { role: MODEL_FILE_ROLE_MODEL.to_string(), name: "model.gguf".to_string() }],
+        catalog: ModelCatalogRef::default(),
+        variant: "q4_0".to_string(),
+        engine: ENGINE_TEST.to_string(),
+        device: DEVICE_AUTO.to_string(),
+        served_name: name.to_string(),
+        need_mb: 64,
+        ctx_size: 4096,
+        parallel: 2,
+        api_key: format!("key-of-{name}"),
+        requested_at: 0,
+    };
+    let reservations = vec![PoolReservation { pool: POOL_MEM.to_string(), mb: 64 }];
+    config.model = Some(ModelInstanceAlloc { tier: PlacementTier::Cpu, reservations, need_mb: 64, device: DEVICE_AUTO.to_string(), spec: Some(model) });
+    config
+}
+
+fn with_target(config: &AppServiceInstanceConfig, target: ServiceInstanceState) -> AppServiceInstanceConfig {
+    AppServiceInstanceConfig { target_state: target, ..config.clone() }
+}
+
+async fn until<F, Fut>(what: &str, seconds: u64, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+async fn state(item: &AppRunItem) -> ServiceInstanceState {
+    item.get_state(None).await.unwrap()
+}
+
+async fn chat(port: u16, key: &str) -> Option<(u16, String)> {
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+    let response = client
+        .post(format!("http://127.0.0.1:{port}/chat/completions"))
+        .bearer_auth(key)
+        .json(&serde_json::json!({"model": "x", "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .ok()?;
+    Some((response.status().as_u16(), response.text().await.ok()?))
+}
+
+fn gone(pid: i32) -> bool {
+    crate::service_pkg::reap_detached_children();
+    crate::service_pkg::read_process_identity(pid).is_none()
+}
+
+/// Deployed while stopped, in the background; started, it is `starting` (not ready, not healthy) until the engine's
+/// `/health` says so; then ready with its memory measured, serving with its key, and stopped on purpose.
+#[tokio::test]
+async fn a_model_is_deployed_while_stopped_and_is_not_ready_before_its_engine() {
+    let f = fixture().await;
+    let cydir = f.weights("m1", &[("model.gguf", b"GGUF weights of m1")], true).await;
+    let port = free_port();
+    let stopped = model_config("m1", &cydir, port, ServiceInstanceState::Stopped);
+    f.knobs(serde_json::json!({"m1": {"startup_ms": 1500, "claimed_mb": 48}}));
+
+    let item = f.item(&stopped);
+    let began = Instant::now();
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(2), "deploy returns at once");
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    let report = f.report(&stopped).unwrap();
+    assert_eq!((report.state, report.engine.as_str(), report.backend.as_deref()), (ModelNodeState::Deployed, ENGINE_TEST, Some(BACKEND_CPU)));
+    assert!(f.record(&stopped).is_none(), "deployed, not started");
+    let local = f.instance(&stopped).load();
+    assert_eq!(local.deployed.unwrap().model, f.root.join("weights/m1/model.gguf"));
+
+    let started = with_target(&stopped, ServiceInstanceState::Started);
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let record = f.record(&started).expect("engine started");
+    let observed = f.instance(&started).observe().await.unwrap();
+    assert_eq!((observed.state, observed.health), (ServiceInstanceState::Started, DeploymentHealth::Unknown));
+    assert_eq!(f.report(&started).unwrap().state, ModelNodeState::Starting, "loading is not ready");
+
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let report = f.report(&started).unwrap();
+    assert_eq!(report.state, ModelNodeState::Ready);
+    assert!(report.measured_mb.unwrap() >= 48, "{report:?}");
+    assert!(report.last_ready_at >= report.last_start_at && report.last_start_at > 0);
+    let (status, body) = chat(port, "key-of-m1").await.unwrap();
+    assert_eq!(status, 200);
+    assert!(body.contains("test-engine m1: ok"), "{body}");
+    assert_eq!(chat(port, "wrong").await.unwrap().0, 401);
+    let key_file = f.env.keys_dir().join(format!("{}.key", started.node_execution_spec.app_instance_id.runtime_key()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&key_file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let log = fs::read_to_string(&record.log).unwrap();
+    assert!(!log.contains("hi\"") && !log.contains("key-of-m1"), "no request body or key in the log: {log}");
+
+    let item = f.item(&stopped);
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
+    assert!(gone(record.pid));
+    assert!(f.record(&stopped).is_none() && !key_file.exists());
+    assert_eq!(f.report(&stopped).unwrap().state, ModelNodeState::Stopped);
+}
+
+/// A deploy that waits (here on the engine build) holds neither the round nor another instance.
+#[tokio::test]
+async fn a_slow_deploy_does_not_hold_another_instance() {
+    let f = fixture().await;
+    let ready = f.weights("ready", &[("model.gguf", b"weights of ready")], true).await;
+    let slow = f.weights("slow", &[("model.gguf", b"weights of slow")], true).await;
+    let b = model_config("ready", &ready, free_port(), ServiceInstanceState::Stopped);
+    ensure_run_item_state(&f.item(&b), RunItemTargetState::Stopped).await.unwrap();
+    until("b deployed", 20, || async { state(&f.item(&b)).await == ServiceInstanceState::Stopped }).await;
+
+    let build = f.env.engine_lock(ENGINE_TEST);
+    let held = build.lock().await;
+    let a = model_config("slow", &slow, free_port(), ServiceInstanceState::Started);
+    let began = Instant::now();
+    ensure_run_item_state(&f.item(&a), RunItemTargetState::Running).await.unwrap();
+    assert_eq!(state(&f.item(&a)).await, ServiceInstanceState::Deploying);
+    let b = with_target(&b, ServiceInstanceState::Started);
+    ensure_run_item_state(&f.item(&b), RunItemTargetState::Running).await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(3), "neither call waited for the deploy");
+    assert!(f.record(&b).is_some_and(|r| r.alive()), "the other instance started meanwhile");
+    assert!(f.record(&a).is_none());
+    assert_eq!(f.report(&a).unwrap().state, ModelNodeState::Deploying);
+
+    drop(held);
+    until("a deployed", 20, || async { state(&f.item(&a)).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&f.item(&a), RunItemTargetState::Running).await.unwrap();
+    assert!(f.record(&a).is_some_and(|r| r.alive()));
+    for config in [&a, &b] {
+        f.instance(config).stop().await.unwrap();
+    }
+}
+
+/// No weights in the named store, or chunks that are not files of this node: the deploy fails, says why, and is not
+/// tried again right away.
+#[tokio::test]
+async fn weights_the_named_store_lacks_fail_the_deploy_with_a_reason() {
+    let f = fixture().await;
+    let (absent, _) = DirObject::new(Some("model".to_string())).gen_obj_id().map(|(id, body)| (id.to_string(), body)).unwrap();
+    let mut other = DirObject::new(Some("model".to_string()));
+    other.add_file("model.gguf".to_string(), serde_json::to_value(FileObject::new("model.gguf".into(), 3, chunk_of(b"abc").to_string())).unwrap(), 3).unwrap();
+    let absent = if absent == other.gen_obj_id().unwrap().0.to_string() { unreachable!() } else { other.gen_obj_id().unwrap().0.to_string() };
+    let config = model_config("lost", &absent, free_port(), ServiceInstanceState::Started);
+    let item = f.item(&config);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("the deploy to fail", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let reason = f.report(&config).unwrap().reason.unwrap();
+    assert!(reason.contains("not complete in this node's named store"), "{reason}");
+    let observed = f.instance(&config).observe().await.unwrap();
+    assert_eq!(observed.state, ServiceInstanceState::NotExist);
+    assert_eq!(observed.deployment_error.unwrap().code, ERR_DEPLOY);
+    let again = ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap_err().to_string();
+    assert!(again.contains("not complete"), "backs off with the reason: {again}");
+    assert!(f.record(&config).is_none());
+
+    let copied = f.weights("copied", &[("model.gguf", b"chunks in the store, no file")], false).await;
+    let config = model_config("copied", &copied, free_port(), ServiceInstanceState::Stopped);
+    ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+    until("the deploy to fail", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let reason = f.report(&config).unwrap().reason.unwrap();
+    assert!(reason.contains("is not linked to a file on this node"), "{reason}");
+}
+
+/// An engine that dies while loading is a start failure: reported with its log, never started again while the target
+/// stays started; once stopped, the next start is a fresh one.
+#[tokio::test]
+async fn a_crash_on_start_is_reported_and_not_restarted() {
+    let f = fixture().await;
+    let cydir = f.weights("bad", &[("model.gguf", b"weights of bad")], true).await;
+    let port = free_port();
+    let started = model_config("bad", &cydir, port, ServiceInstanceState::Started);
+    f.knobs(serde_json::json!({"bad": {"startup_ms": 200, "crash_on_start": true}}));
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let pid = f.record(&started).unwrap().pid;
+    until("the crash", 20, || async { gone(pid) }).await;
+
+    let observed = f.instance(&started).observe().await.unwrap();
+    assert_eq!((observed.state, observed.health), (ServiceInstanceState::Exited, DeploymentHealth::Unhealthy));
+    let failure = observed.deployment_error.unwrap();
+    assert_eq!(failure.code, ERR_START);
+    assert!(failure.message.contains("crashing on start"), "{}", failure.message);
+    let report = f.report(&started).unwrap();
+    assert_eq!((report.state, report.failures), (ModelNodeState::Failed, 1));
+    assert!(report.reason.unwrap().contains("before it was ready"));
+    for _ in 0..3 {
+        assert!(ensure_run_item_state(&item, RunItemTargetState::Running).await.is_err());
+        assert!(f.record(&started).is_none(), "not started again");
+    }
+    assert_eq!(f.report(&started).unwrap().failures, 1);
+    assert_eq!(item.app_loader.native_failure().unwrap().code, ERR_START);
+
+    let stopped = with_target(&started, ServiceInstanceState::Stopped);
+    ensure_run_item_state(&f.item(&stopped), RunItemTargetState::Stopped).await.unwrap();
+    assert_eq!(state(&f.item(&stopped)).await, ServiceInstanceState::Stopped);
+    f.knobs(serde_json::json!({}));
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    assert_eq!(f.report(&started).unwrap().failures, 0);
+    f.instance(&started).stop().await.unwrap();
+}
+
+/// A crash after ready backs off and starts again, as a native app does.
+#[tokio::test]
+async fn a_crash_while_running_restarts_after_the_backoff() {
+    let f = fixture().await;
+    let cydir = f.weights("flaky", &[("model.gguf", b"weights of flaky")], true).await;
+    let port = free_port();
+    let started = model_config("flaky", &cydir, port, ServiceInstanceState::Started);
+    f.knobs(serde_json::json!({"flaky": {"crash_in_request": true}}));
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let pid = f.record(&started).unwrap().pid;
+    assert!(chat(port, "key-of-flaky").await.is_none(), "it died in the request");
+    until("the crash", 20, || async { gone(pid) }).await;
+    let observed = f.instance(&started).observe().await.unwrap();
+    assert_eq!(observed.deployment_error.unwrap().code, ERR_EXITED);
+    let backoff = ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap_err().to_string();
+    assert!(backoff.contains("starts again in"), "{backoff}");
+    f.knobs(serde_json::json!({}));
+    until("the restart", 15, || async { ensure_run_item_state(&item, RunItemTargetState::Running).await.is_ok() && f.record(&started).is_some() }).await;
+    until("ready again", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    assert_eq!(f.report(&started).unwrap().state, ModelNodeState::Ready);
+    f.instance(&started).stop().await.unwrap();
+}
+
+/// An instance that left this node (uninstalled, or rebound elsewhere while stopped) loses its engine, its state and
+/// its report; uninstalling does the same and leaves the weights.
+#[tokio::test]
+async fn an_instance_that_left_the_node_is_stopped_and_forgotten() {
+    let f = fixture().await;
+    let cydir = f.weights("gone", &[("model.gguf", b"weights of gone")], true).await;
+    let started = model_config("gone", &cydir, free_port(), ServiceInstanceState::Started);
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let pid = f.record(&started).unwrap().pid;
+    sweep(&f.env, "ood1", &[started.clone()]).await;
+    assert!(!gone(pid), "still on the node: untouched");
+    sweep(&f.env, "ood1", &[]).await;
+    assert!(gone(pid));
+    assert!(f.report(&started).is_none() && f.record(&started).is_none());
+    assert!(f.instance(&started).load().deployed.is_none());
+
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let pid = f.record(&started).unwrap().pid;
+    assert!(f.instance(&started).remove().await.is_empty());
+    assert!(gone(pid) && f.report(&started).is_none());
+    assert!(f.root.join("weights/gone/model.gguf").is_file(), "the weights belong to the installer");
+}
+
+/// An engine record of another node_daemon whose engine still runs (possible on macOS): that engine is stopped and the
+/// instance starts once, bound to this node_daemon.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_engine_of_an_earlier_node_daemon_is_replaced_not_doubled() {
+    let f = fixture().await;
+    let cydir = f.weights("left", &[("model.gguf", b"weights of left")], true).await;
+    let port = free_port();
+    let started = model_config("left", &cydir, port, ServiceInstanceState::Started);
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+
+    use std::os::unix::process::CommandExt;
+    let mut old = std::process::Command::new(stub()).args(["--port", &port.to_string(), "--alias", "left"]).stdout(std::process::Stdio::null()).process_group(0).spawn().unwrap();
+    let old_pid = old.id() as i32;
+    let identity = crate::service_pkg::read_process_identity(old_pid).unwrap();
+    let record = process::EngineRecord {
+        pid: old_pid,
+        start_time: identity.start_time,
+        owner_pid: 1,
+        owner_start: 0,
+        app_id: "left".into(),
+        engine: ENGINE_TEST.into(),
+        backend: BACKEND_CPU.into(),
+        port,
+        started_at: 1,
+        ready_at: 1,
+        log: f.root.join("old.log"),
+    };
+    process::save_record(&f.env.engines_dir(), &started.node_execution_spec.app_instance_id.runtime_key(), &record).unwrap();
+    assert_eq!(state(&item).await, ServiceInstanceState::Stopped, "not this node_daemon's: stopped and forgotten");
+    let _ = old.wait();
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let new = f.record(&started).unwrap();
+    assert!(new.owned() && new.pid != old_pid);
+    assert_eq!(f.report(&started).unwrap().failures, 0, "not a crash");
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    f.instance(&started).stop().await.unwrap();
+}
+
+const HELPER_ENV: &str = "MODEL_RUNTIME_TEST_HELPER";
+
+/// Not a test: the node_daemon that gets killed in `an_engine_dies_with_a_killed_node_daemon_and_starts_once_after`.
+#[tokio::test]
+#[ignore = "run by another test"]
+async fn helper_node_daemon_that_gets_killed() {
+    let Ok(args) = std::env::var(HELPER_ENV) else {
+        return;
+    };
+    let [root, cydir, port]: [&str; 3] = args.split('|').collect::<Vec<_>>().try_into().unwrap();
+    let env = ModelEnv::new(PathBuf::from(root), Arc::new(MemZone::default()), Some(stub()), Some(host(&current_platform(), vec![])));
+    let config = model_config("orphan", cydir, port.parse().unwrap(), ServiceInstanceState::Started);
+    ModelInstance::new(&env, &config).start().await.unwrap();
+    fs::write(Path::new(root).join("helper.started"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(120)).await;
+}
+
+/// A killed node_daemon takes its engine with it (the parent-death signal); the next one finds the record of a dead
+/// engine, does not count it as a crash, and starts one engine.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_engine_dies_with_a_killed_node_daemon_and_starts_once_after() {
+    let f = fixture().await;
+    let cydir = f.weights("orphan", &[("model.gguf", b"weights of orphan")], true).await;
+    let port = free_port();
+    let started = model_config("orphan", &cydir, port, ServiceInstanceState::Started);
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "model_runtime::tests::helper_node_daemon_that_gets_killed", "--ignored", "--nocapture", "--test-threads=1"])
+        .env(HELPER_ENV, format!("{}|{cydir}|{port}", f.root.display()))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the helper's engine", 60, || async { f.root.join("helper.started").exists() }).await;
+    let engine = f.record(&started).unwrap();
+    assert_eq!(engine.owner_pid, helper.id() as i32);
+    assert!(engine.alive());
+    helper.kill().unwrap();
+    let _ = helper.wait();
+    until("the engine to die with it", 10, || async { !engine.alive() }).await;
+
+    assert_eq!(state(&item).await, ServiceInstanceState::Stopped);
+    assert!(f.record(&started).is_none());
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let port_arg = port.to_string();
+    let engines = fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
+        .filter(|cmdline| {
+            let args: Vec<String> = cmdline.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            args.first().is_some_and(|a| a.ends_with("model_engine_stub")) && args.contains(&port_arg)
+        })
+        .count();
+    assert_eq!(engines, 1, "one engine on port {port}");
+    assert_eq!(f.report(&started).unwrap().failures, 0);
+    f.instance(&started).stop().await.unwrap();
+}
+
+/// The real thing: the CPU build of llama-server through the launcher, with the 0.8B GGUF. By hand:
+/// `cargo test -p node_daemon real_llama_server -- --ignored --nocapture --test-threads=1`
+/// (`MODEL_RUNTIME_LLAMA_SERVER` / `MODEL_RUNTIME_GGUF` override the defaults below).
+#[tokio::test]
+#[ignore = "needs llama-server b12774 and a GGUF on this machine"]
+async fn real_llama_server_runs_through_the_launcher() {
+    let binary = std::env::var_os("MODEL_RUNTIME_LLAMA_SERVER").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from("/tmp/claude-1000/-home-lzc-projects/4b183a6c-bbf5-4ae8-885d-11dd11eaa6c2/scratchpad/dl/llama-cpu/llama-b12774/llama-server")
+    });
+    let gguf_dir = std::env::var_os("MODEL_RUNTIME_GGUF").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home/lzc/projects/local_models/gguf/qwen3.5-0.8b-q4_0"));
+    let model = fs::read_dir(&gguf_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "gguf") && !p.file_name().unwrap().to_string_lossy().starts_with("mmproj"))
+        .expect("a GGUF");
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = llama::LlamaCpp;
+
+    let listed = process::run_to_end(&launcher.list_devices(&binary, &[]), Duration::from_secs(60)).await.unwrap();
+    let devices = launcher.parse_devices(&listed);
+    println!("--list-devices: {devices:?}");
+
+    let key_file = dir.path().join("engine.key");
+    fs::write(&key_file, "real-key").unwrap();
+    let port = free_port();
+    let log = dir.path().join("logs/real.log");
+    let command = launcher.command(&LaunchSpec {
+        binary: &binary,
+        lib_dirs: &[],
+        model: &model,
+        mmproj: None,
+        port,
+        api_key_file: &key_file,
+        alias: "qwen3.5-0.8b",
+        ctx_size: 2048,
+        parallel: 1,
+        device: EngineDeviceArg::None,
+        mode: ModelMode::Chat,
+        root: dir.path(),
+    });
+    let identity = process::spawn_bound(&command, &log).unwrap();
+    let began = Instant::now();
+    let mut saw_loading = false;
+    loop {
+        match launcher.readiness(port).await {
+            Readiness::Ready => break,
+            Readiness::Loading => saw_loading = true,
+            Readiness::NotListening => {}
+        }
+        assert!(crate::service_pkg::process_identity_is_current(&identity), "llama-server exited: {}", log_tail(&log));
+        assert!(began.elapsed() < Duration::from_secs(180), "not ready in 180s");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("ready in {:?} (saw loading: {saw_loading})", began.elapsed());
+    let secret = "zebra-quokka-7731";
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(120)).build().unwrap();
+    let body = serde_json::json!({"model": "qwen3.5-0.8b", "max_tokens": 16, "chat_template_kwargs": {"enable_thinking": false},
+        "messages": [{"role": "user", "content": format!("Say only the word yes. {secret}")}]});
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let denied = client.post(&url).json(&body).send().await.unwrap();
+    assert_eq!(denied.status().as_u16(), 401);
+    let answer: serde_json::Value = client.post(&url).bearer_auth("real-key").json(&body).send().await.unwrap().json().await.unwrap();
+    println!("answer: {}", answer["choices"][0]["message"]["content"]);
+    assert_eq!(answer["model"], "qwen3.5-0.8b");
+    let rss = detect::measure_process_mb(identity.pid, false).await.unwrap();
+    println!("resident: {rss} MiB");
+    crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
+    assert!(gone(identity.pid));
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(!text.contains(secret) && !text.contains("real-key"), "the log holds no request body and no key");
+}
+
+#[tokio::test]
+async fn weights_are_found_through_local_links() {
+    let f = fixture().await;
+    let cydir = f.weights("w", &[("model.gguf", b"weights of w"), ("mmproj.gguf", b"projector of w")], true).await;
+    let mut config = model_config("w", &cydir, 1, ServiceInstanceState::Stopped);
+    let spec = config.model.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.files.push(ModelFile { role: MODEL_FILE_ROLE_MMPROJ.to_string(), name: "mmproj.gguf".to_string() });
+    let files = weights::locate(&f.store, spec).await.unwrap();
+    assert_eq!(files.model, f.root.join("weights/w/model.gguf"));
+    assert_eq!(files.mmproj, Some(f.root.join("weights/w/mmproj.gguf")));
+}
+
+/// DV (N8): this node's named store reads a weight chunk by its id. Needs a Zone with model weights installed:
+/// `LM_DV_CHUNK=mix256:… [BUCKYOS_ROOT=/opt/buckyos] cargo test -p node_daemon zone_named_store -- --ignored --nocapture`
+/// (a chunk id from the store's `chunk_items` whose `local_path` is under `data/cache/local-models/weights/`).
+#[tokio::test]
+#[ignore]
+async fn zone_named_store_reads_a_weight_chunk_by_id() {
+    use std::collections::HashMap;
+    use std::io::{Read, Seek, SeekFrom};
+    let chunk = std::env::var("LM_DV_CHUNK").expect("LM_DV_CHUNK=<chunk id>");
+    let root = PathBuf::from(std::env::var("BUCKYOS_ROOT").unwrap_or_else(|_| "/opt/buckyos".into()));
+    let store = named_store::NamedDataMgr::get_store_mgr(&root.join("storage").join("named_store.json"), &HashMap::new())
+        .await
+        .expect("open the Zone's named store");
+    let chunk_id = ChunkId::new(&chunk).unwrap();
+    let data = store.get_chunk_data(&chunk_id).await.expect("read the chunk by id");
+    assert_eq!(Some(data.len() as u64), chunk_id.get_length(), "length in the id");
+    let again = ndn_lib::ChunkHasher::new(Some(chunk_id.chunk_type.to_string().as_str()))
+        .unwrap()
+        .calc_mix_chunk_id_from_bytes(&data)
+        .unwrap();
+    assert_eq!(again.to_string(), chunk_id.to_string(), "the bytes hash back to the id");
+    // The same bytes sit in the weight file at the Local Link's range.
+    let (state, _) = store.query_chunk_state(&chunk_id).await.unwrap();
+    println!("{chunk}: {} bytes read by id, hash checks; state {state:?}", data.len());
+    if let named_store::ChunkStoreState::LocalLink(info) = state {
+        let mut file = std::fs::File::open(&info.path).unwrap();
+        let range = info.range.clone().expect("a range");
+        file.seek(SeekFrom::Start(range.start)).unwrap();
+        let mut on_disk = vec![0u8; (range.end - range.start) as usize];
+        file.read_exact(&mut on_disk).unwrap();
+        assert!(on_disk == data, "the file range holds the same bytes");
+        println!("  = {} [{}..{})", info.path, range.start, range.end);
+    }
+}
