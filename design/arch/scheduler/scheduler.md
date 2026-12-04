@@ -336,7 +336,7 @@ Step2 当前只处理两种 spec 状态：
 
 ## 相关文档
 
-- 对外架构说明：`design/arch/04_scheduler.md`
+- 对外架构说明：`doc/zh_CN/kernel-scheduler.md`
 - 当前代码的最终真相：`src/kernel/scheduler/src/scheduler.rs`
 - 下一阶段方向：`design/arch/使用function_instance实现分布式调度器.md`
 - 持久交接 / 队列语义的归属：`design/task_mgr/task_dispatch_center.md`（§1.1.1

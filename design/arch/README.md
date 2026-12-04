@@ -24,13 +24,13 @@
 - `BNS 去中心的名字系统.md`
 
 2) 启动与激活（Secure Boot / ZoneBootConfig / OOD 连接）
-- `02_boot_and_activation.md`
+- 已由对外文档 [内核流程：启动引导](../../doc/zh_CN/flow-boot.md) 取代
 
 3) 系统配置：system-config（KV Source of Truth）
-- `03_system_config.md`
+- 已由对外文档 [内核：system-config](../../doc/zh_CN/kernel-system-config.md) 取代
 
 4) 调度：scheduler（确定性调度 + 写回 node_config / service_info / rbac）
-- `04_scheduler.md`
+- 已由对外文档 [内核：调度器](../../doc/zh_CN/kernel-scheduler.md) 与 [内核流程：调度器的驱动力](../../doc/zh_CN/flow-scheduler-loop.md) 取代
 
 5) 服务安装与升级：pkg-system / repo-server / pkg-env / node-daemon
 - `05_delivery_pkg_system.md`

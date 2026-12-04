@@ -852,7 +852,7 @@ uv run src/test/test_boot_gatweay/run_debug_tests.py
 
 - `design/arch/gateway/Zone集群化.md`
 - `design/arch/gateway/zone-boot-config与zone-gateway.md`
-- `design/arch/02_boot_and_activation.md`
+- `doc/zh_CN/flow-boot.md`
 - `design/arch/06_network_and_gateways.md`
 - `design/arch/09_pitfalls.md`
 - cyfs-gateway `doc/rtcp.md`

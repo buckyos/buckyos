@@ -32,8 +32,8 @@
 
 ## 2. system-config：Service 生命周期的“唯一真相源”
 
-`design/arch/03_system_config.md` 把 system-config 定义为 Zone 的 KV 真相源。
-对 Service 生命周期来说，你最需要记住的是这些关键 KV 路径（同样来自 `design/arch/04_scheduler.md` 的整理）：
+`doc/zh_CN/kernel-system-config.md` 把 system-config 定义为 Zone 的 KV 真相源。
+对 Service 生命周期来说，你最需要记住的是这些关键 KV 路径（同样来自 `doc/zh_CN/kernel-scheduler.md` 的整理）：
 
 - `services/<service>/spec`：服务的“意图”（应该跑什么、怎么跑）
 - `nodes/<node_id>/config`：scheduler 写给 node-daemon 的“执行计划”（本机应该拉起哪些实例、目标状态是什么）
@@ -59,7 +59,7 @@
 
 ### 3.3. scheduler 推导：把意图翻译成 node_config + service_info
 
-scheduler 的定位是“确定性的状态推导器”（`design/arch/04_scheduler.md`）：
+scheduler 的定位是“确定性的状态推导器”（`doc/zh_CN/kernel-scheduler.md`）：
 
 - 输入：system-config dump（全量状态快照）
 - 输出：一组调度动作，并写回 system-config
@@ -87,7 +87,7 @@ node-daemon 是“节点收敛器”（`design/arch/05_delivery_pkg_system.md`�
 
 ### 4.1. 端口不是固定的：ServiceInstanceReportInfo 才是事实
 
-`design/arch/04_scheduler.md` 特别强调了一个容易踩坑的点：
+`doc/zh_CN/kernel-scheduler.md` 特别强调了一个容易踩坑的点：
 
 - scheduler 在 node_config 里给端口更多是 hint
 - 实例启动时按“先到先得” bind，最终端口由实例决定

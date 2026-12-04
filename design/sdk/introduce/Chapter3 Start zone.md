@@ -40,7 +40,7 @@
 
 ### 2.1. 激活的落盘结果（非常关键）
 
-根据当前实现（`design/arch/02_boot_and_activation.md` 对代码的归纳），激活阶段会写入这些关键文件：
+根据当前实现（`doc/zh_CN/flow-boot.md` 对代码的归纳），激活阶段会写入这些关键文件：
 
 - `security/<device host>/authentication.private.pem`：本设备 Ed25519 私钥（`src/kernel/buckyos-api/src/device_identity.rs`）
 - `node_identity.json`：设备与 Zone/Owner 的绑定信息（`src/kernel/node_daemon/src/active_server.rs`）
@@ -51,7 +51,7 @@
 
 ### 2.2. NodeIdentityConfig（最小视图）
 
-代码里写入的最小字段视图（节选自 `design/arch/02_boot_and_activation.md`）：
+代码里写入的最小字段视图（节选自 `doc/zh_CN/flow-boot.md`）：
 
 ```rust
 let node_identity = NodeIdentityConfig {
@@ -89,7 +89,7 @@ let node_identity = NodeIdentityConfig {
 也就是说：
 
 - ZoneBootConfig 的“存储/传输形态”可能是 JWT
-- 但 node-daemon 传递给 scheduler 的形态，是 `ZoneDocument` 的 JSON 字符串（见 `design/arch/02_boot_and_activation.md` 的归纳）
+- 但 node-daemon 传递给 scheduler 的形态，是 `ZoneDocument` 的 JSON 字符串（见 `doc/zh_CN/flow-boot.md` 的归纳）
 
 ### 3.2. 离线/调试模式：从本地文件绕开解析
 
@@ -108,7 +108,7 @@ let node_identity = NodeIdentityConfig {
 
 ### 4.1. system-config：为什么它是“真相源”
 
-`design/arch/03_system_config.md` 给 system-config 的定位非常直接：它承载 `boot/config`、service spec、node_config、RBAC 模型与策略、调度快照等，并为 scheduler/node-daemon 提供批量 dump。
+`doc/zh_CN/kernel-system-config.md` 给 system-config 的定位非常直接：它承载 `boot/config`、service spec、node_config、RBAC 模型与策略、调度快照等，并为 scheduler/node-daemon 提供批量 dump。
 
 实现锚点：
 
@@ -122,7 +122,7 @@ let node_identity = NodeIdentityConfig {
 - 入口：`src/kernel/scheduler/src/main.rs`（`--boot` / `do_boot_scheduler()`）
 - 关键约束：如果 `boot/config` 已存在，`--boot` 会失败（避免覆盖已初始化的 Zone）
 
-在 `design/arch/02_boot_and_activation.md` 里，这条链路被总结为：
+在 `doc/zh_CN/flow-boot.md` 里，这条链路被总结为：
 
 1) 激活落盘（etc）
 2) node-daemon 启动，解析 ZoneBootConfig
@@ -134,7 +134,7 @@ let node_identity = NodeIdentityConfig {
 
 这点非常容易被忽略：
 
-- scheduler `--boot` 在写入 KV 并完成一次 boot 调度后，会调用 `system_config_client.refresh_trust_keys()`（`design/arch/02_boot_and_activation.md` 指向 `src/kernel/scheduler/src/main.rs`）
+- scheduler `--boot` 在写入 KV 并完成一次 boot 调度后，会调用 `system_config_client.refresh_trust_keys()`（`doc/zh_CN/flow-boot.md` 指向 `src/kernel/scheduler/src/main.rs`）
 - system-config 服务侧会在 `handle_refresh_trust_keys()` 中读取 `boot/config`，把 owner key / verify-hub public key 加入信任列表（`src/kernel/sys_config_service/src/main.rs`）
 
 因此，`boot/config` 的缺失/不完整会导致大量看起来“无关”的权限错误（token 校验失败 / NoPermission），这也是排障时经常遇到的根因。
@@ -143,7 +143,7 @@ let node_identity = NodeIdentityConfig {
 
 当 `boot/config` 写入完成后，系统进入常态循环：
 
-- scheduler 周期性 dump system-config → 推导调度动作 → 事务写回（`design/arch/04_scheduler.md`，实现锚点 `src/kernel/scheduler/src/system_config_agent.rs`）
+- scheduler 周期性 dump system-config → 推导调度动作 → 事务写回（`doc/zh_CN/kernel-scheduler.md`，实现锚点 `src/kernel/scheduler/src/system_config_agent.rs`）
 - node-daemon 周期性读取 `nodes/<node>/config` 并收敛本机状态（安装/部署/启动/停止/升级）
 - cyfs-gateway 提供 NodeGateway 的一致入口（默认 `http://127.0.0.1:3180/kapi/<service>`，详见 `design/arch/06_network_and_gateways.md` 与 `design/arch/08_api_runtime.md`）
 

@@ -1887,7 +1887,7 @@ planning → running → validating → waiting_confirmation → applying → su
 5. `src/kernel/buckyos-api/src/rbac_config.rs`：`g, system:aiworkspace, frame`。
 6. `node_control.rs` 的 `PROCESS_KILL_BASELINE`；`src/stop.py`、`src/rootfs/bin/stop.py`、`stop.ps1`、`stop_osx.sh`。
 7. `src/rootfs/bin/aiworkspace/kernel_pkg.toml`；根 `.gitignore`。
-8. `design/port_usage.md`。端口：**4120**（已确认；核查时未被任何内核/框架代码引用）。
+8. `sdk/zh_CN/enterprise/paths-and-ports.md`（原 `design/port_usage.md`）。端口：**4120**（已确认；核查时未被任何内核/框架代码引用）。
 9. 网关：使用通用 `/kapi/aiworkspace` 规则，不需要改 `boot_gateway.yaml`。
 
 已有 zone 不会自动获得新服务的 spec，DV 环境需按既有做法重建或手写 system_config 键。

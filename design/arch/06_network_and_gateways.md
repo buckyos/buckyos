@@ -125,7 +125,7 @@ rtcp 默认端口是 2980（TCP），且是“强身份”的：两端都要信�
 - 设备之间的访问优先直连；不通则尝试中转（SN / 特定 ZoneGateway/OOD）；成功后保持 tunnel，后续访问路径会更稳定。
 
 参考：
-- `new_doc/arch/02_boot_and_activation.md`
+- `doc/zh_CN/flow-boot.md`
 - `new_doc/ref/notepads/再次整理zone-boot-config与zone-gateway.md`
 
 ## NodeFinder：局域网 UDP 2980 discovery（boot/multi-OOD 的补位机制）

@@ -1,0 +1,288 @@
+# 给用户发通知
+
+应用有事要告诉用户，或者要用户做个决定时，可以通过消息中心 msg-center 给用户发一条系统通知。这篇写给应用开发者，讲通知是什么、和普通消息有什么不同、`notify.send` 的参数、用户在哪里看到通知、应用发通知要声明的权限，以及 TypeScript 和 Rust 的用法。读完你应当能让应用给自己的用户发通知、向用户提问并拿到回答。应用怎么登录、怎么拿到 msg-center 的客户端，见 [BuckyOS Runtime](runtime.md)。
+
+## 通知是什么
+
+一条通知是 msg-center 投给某个 Zone 用户的一件事。它有两类：
+
+| `kind` | 用途 | 状态看哪里 |
+| --- | --- | --- |
+| `notice` | 告诉用户一件事，不需要回答 | msg-center 里这条通知的记录：已读、已忽略 |
+| `input` | 向用户提问，等用户回答 | 系统为它创建的一个人工任务（任务管理服务 TaskMgr 里分配给用户的任务）；回答就是任务的结果 |
+
+每条通知有一个 ID（`nt-` 开头）和一个状态。发送方可以随时读取状态、等待回答，或者撤销它。
+
+### 和消息的区别
+
+MessageHub（消息中心的界面）里的普通消息是人、Agent、群之间的对话，有上下文，用户可以接着回复。通知不一样：
+
+- 应用的通知不进入任何对话。它出现在“系统通知”里，那里不能打字，用户只能在通知卡片上确认、忽略或回答。
+- 通知有明确的状态，发送方能查到用户有没有处理、怎么回答的。
+- 同一件事用同一个幂等键（`idempotency_key`）发，不会重复打扰用户。
+- 用户可以按应用关掉通知。
+
+所以通知适合“需要用户知道或决定的事”：备份完成了、同步遇到冲突要用户选、某项任务需要用户确认。想让用户和 Agent 讨论问题，用[在应用里嵌入和 Agent 的对话](app-conversation-embed.md)。
+
+## 用户在哪里看到
+
+- MessageHub 的“系统通知”。它按来源分成三个会话：“待办”（`todo`，系统服务派给用户的事）、“智能体”（`agent`，Agent 发的）和“应用通知”（`app`）。第三方应用发的通知都在“应用通知”里。每条通知是一张卡片，显示应用的 AppId、`source.operation`、标题和正文，`source.link` 显示成“打开相关页面”的链接。`notice` 的卡片可以忽略，`input` 的卡片上可以直接选择或填写回答。
+- 每条通知有一个链接 `https://<Zone 域名>/messagehub?notify=<通知 ID>`，就是返回结果里的 `url`，打开后定位到这张卡片。应用可以把它放在自己的页面里。
+- 手机布局的主屏顶部有一个铃铛，它的数字包括还没处理（`open`）的通知，点开可以看到列表。
+- “设置 → 通知”里列出声明了要发通知的应用，用户可以逐个关掉。
+
+通知具体投到哪里、算不算未读，由系统决定，可能随版本变化，应用不要依赖。现在应用发的通知只在“应用通知”里放一条记录：`level` 为 `quiet` 时这条记录直接是已读，其他等级是未读。
+
+## 发送：`notify.send`
+
+msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了，请求是这样的：
+
+```json
+{
+  "to_user": "alice",
+  "kind": "input",
+  "level": "normal",
+  "prompt": { "title": "是否覆盖旧版本？", "message": "目标目录里已有同名文件。", "controls": [] },
+  "source": { "operation": "同步文件夹 Photos", "link": "https://sync.test.buckyos.io/conflicts/42" },
+  "expires_at_ms": 1796383000000,
+  "idempotency_key": "sync:conflict:42"
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `to_user` | 是 | 目标用户的 Zone 用户 ID。应用只能通知自己的用户：应用服务是实例的所有者，网页里是当前登录的用户 |
+| `kind` | 是 | `notice` 或 `input` |
+| `level` | 否 | `quiet`、`normal`、`timely`、`urgent`，缺省 `normal`。表示希望多强地触达用户，具体怎么做由系统决定 |
+| `prompt` | 是 | 标题、正文和控件，见下文。必须有标题；没有 `title` 时用 `message` 当标题，超过 200 个字符的部分截掉 |
+| `source` | 否 | 这条通知从哪里来。应用常用的是 `operation`（一句话说明这是为了什么）和 `link`（应用里和这件事有关的页面）。`source.app_id` 由 msg-center 按调用方的身份填写，应用填的值会被覆盖 |
+| `category` | 否 | 不用填。msg-center 按调用方推导，应用的通知总是 `app`；填了别的值会被拒绝 |
+| `expires_at_ms` | 否 | 截止时间（Unix 毫秒）。到期后 `notice` 被归档，`input` 的任务被撤销，状态变成 `expired`。msg-center 每 30 秒检查一次。不填就不过期 |
+| `idempotency_key` | 是 | 幂等键。同一个调用方用同一个键再发，返回的是第一次创建的那条通知，内容不同也一样，不会重复投递。发送中途失败时，用同一个键重发就能从断点继续 |
+
+`prompt` 的格式和人工任务的提问相同（`HumanTaskPrompt`）：
+
+- `notice` 不需要控件，`controls` 留空；填了也会被清掉。
+- `input` 的约定：有选项时放一个 `id` 为 `option` 的单选控件，要用户写字时放一个 `id` 为 `text` 的文本框。SDK 的 `inputPrompt()`（Rust 是 `input_prompt()`）按这个约定生成。`controls` 为空的 `input` 会得到一个文本框。
+
+返回的是这条通知的视图 `NotifyView`，常用的字段：
+
+```json
+{
+  "notify_id": "nt-9fe8e5c1da654fa59f8180f37d6df953",
+  "url": "https://test.buckyos.io/messagehub?notify=nt-9fe8e5c1da654fa59f8180f37d6df953",
+  "to_user": "alice",
+  "kind": "input", "category": "app", "level": "normal",
+  "status": "answered",
+  "source": { "app_id": "notes.alice.bns.did" },
+  "task_id": "t-…",
+  "result": { "action": "answer", "values": { "option": "yes" }, "submitted_by": "alice", "committed_by": "alice|system:control-panel" }
+}
+```
+
+状态：
+
+| 状态 | `notice` | `input` |
+| --- | --- | --- |
+| `open` | 还没处理 | 等待回答 |
+| `read` | 用户读过，或者被确认（`ack`） | 不会出现 |
+| `answered` | 不会出现 | 已回答（`result.action` 为 `answer`） |
+| `dismissed` | 被忽略 | 用户选择了忽略（`result.action` 为 `dismiss`） |
+| `expired` | 过期 | 过期，任务被撤销 |
+| `canceled` | 被发送方撤销 | 任务因为其他原因被撤销，原因在 `closed_reason` |
+
+`open` 和 `read` 表示还没结束，其余四个是最终状态。
+
+## 读取、等待和撤销
+
+| 方法 | 作用 |
+| --- | --- |
+| `notify.get {notify_id}` | 读取一条通知的当前状态 |
+| `notify.list {…}` | 列出用户的通知，按创建时间倒序。可选的过滤条件有 `status`（数组）、`kind`、`category`、`app_id`、`agent_did`、`session_id`、`goal_id`、`since_ms`；分页用 `limit`（缺省 50，最多 200）和返回的 `next_cursor` |
+| `notify.cancel {notify_id, reason?}` | 撤销自己发的通知。`input` 的任务以撤销结束；已经结束的通知保持原样 |
+| `notify.ack {notify_id}` | 把一条 `notice` 标为已读 |
+| `notify.dismiss {notify_id}` | 忽略一条 `notice` |
+
+`input` 不能 `ack` 或 `dismiss`，它的回答是提交给 TaskMgr 的任务结果，先提交的生效。用户在卡片上回答时就是这样提交的。
+
+等待回答要给截止时间：SDK 的 `waitNotify()`（Rust 是 `runtime.wait_notify()`）先读一次状态，然后每隔 0.5 秒、逐次加倍、最长 30 秒轮询，通知结束或过了截止时间就返回最后的视图。给它一个 kevent（内核事件通知）客户端时，任务一有变化就会提前醒来。
+
+另外三个方法 `notify.summary`（角标计数）、`notify.list_apps`、`notify.set_app`（按应用的开关）只给系统自己的页面用，应用调用会得到 `NoPermission`。
+
+## 应用的通知权限
+
+### 声明
+
+应用要在 `app.json` 的 `permissions` 里声明下面这一项，才能发通知：
+
+```json
+{ "scope_path": "msg-center/notify", "required": false, "actions": ["write"], "exp": null }
+```
+
+服务端只看 `scope_path` 和 `exp`（过期时间，`null` 表示一直有效）。`app.json` 的其他写法见[静态网页应用](app-static-web.md)。
+
+- 安装时，这一项默认是批准的，即使 `required` 为 `false`。在桌面里安装时，用户会在权限列表里看到“给你发通知”，可以取消勾选。
+- 升级到第一个声明它的版本时，同样默认批准，不需要再确认。
+- 装好之后，用户在“设置 → 通知”里按应用开关。用户没有动过开关时，以安装时是否批准为准。开关保存在 msg-center 里，应用自己改不了。
+
+### 发送时的检查
+
+应用（应用服务，或者浏览器里打开的应用页面）调用 `notify.send` 时：
+
+| 情况 | 结果 |
+| --- | --- |
+| 没有声明、声明已过期，或者应用已经不在了 | 错误码 `NOTIFY_NOT_DECLARED` |
+| 用户关掉了这个应用的通知 | 错误码 `NOTIFY_DISABLED`，`data.app_instance_id` 是应用实例 ID |
+| 通知别的用户 | `NoPermission` |
+
+读取、列出、撤销、`ack`、`dismiss` 不受开关影响。收到 `NOTIFY_DISABLED` 时不要重试，那是用户的选择；需要的话，在应用自己的界面里告诉用户通知已关闭。
+
+### 应用以用户的身份操作通知
+
+应用对通知的读取和处理，是以它所属用户的身份进行的：
+
+- 应用可以读取、列出这个用户的全部通知，不只是自己发的，也包括别的应用和 Agent 发的；
+- 可以确认或忽略这个用户的任何 `notice`；
+- 只能撤销自己发的通知；
+- 可以向 TaskMgr 提交 `input` 的回答。
+
+所以 `result.committed_by` 很重要：它记录了是谁提交的回答，格式是 `<用户>|<来源>`。用户在 MessageHub 的卡片上回答时，它是 `<用户>|system:control-panel`；应用自己提交时是 `<用户>|app:<应用实例 ID>`。系统的身份和权限模型见[权限与隐私](../../doc/zh_CN/permission-and-privacy.md)。
+
+## 用法
+
+### TypeScript
+
+浏览器里的应用页面、Node.js 或 Deno 写的脚本应用都用 SDK 的 `MsgCenterClient`。下面是网页里的例子：
+
+```ts
+import { buckyos, inputPrompt, waitNotify, NOTIFY_ERR_DISABLED } from 'buckyos'
+
+await buckyos.initBuckyOS('sync.example.bns.did')
+const account = await buckyos.getAccountInfo()
+if (!account) throw new Error('not signed in')
+const msgCenter = buckyos.getMsgCenterClient()
+
+// 告诉用户一件事
+try {
+  await msgCenter.notifySend({
+    to_user: account.user_id,
+    kind: 'notice',
+    prompt: { title: '同步完成', message: 'Photos 文件夹已同步。' },
+    source: { operation: '同步文件夹 Photos', link: `${location.origin}/history` },
+    idempotency_key: 'sync:done:2026-12-04',
+  })
+} catch (error) {
+  if ((error as { code?: string }).code === NOTIFY_ERR_DISABLED) console.info('用户关掉了本应用的通知')
+  else throw error
+}
+
+// 向用户提问，最多等 1 小时
+const deadline = Date.now() + 3_600_000
+const view = await msgCenter.notifySend({
+  to_user: account.user_id,
+  kind: 'input',
+  prompt: inputPrompt('是否覆盖旧版本？', '目标目录里已有同名文件。', [
+    { value: 'yes', label: '覆盖' },
+    { value: 'no', label: '保留' },
+  ]),
+  expires_at_ms: deadline,
+  idempotency_key: 'sync:conflict:42',
+})
+const done = await waitNotify(msgCenter, view.notify_id, deadline, { kevent: buckyos.getKEventClient() })
+if (done.status === 'answered') {
+  console.log('用户选择了', done.result?.values?.option)
+} else {
+  await msgCenter.notifyCancel(view.notify_id, 'no_longer_needed')
+}
+```
+
+类型和 Rust 同名同字段（snake_case）。`MsgCenterClient` 上的方法是 `notifySend`、`notifyGet`、`notifyList`、`notifyAck`、`notifyDismiss`、`notifyCancel`。常用的辅助函数：
+
+- `inputPrompt(title, message, options, allowText = false)`：按约定生成 `input` 的提问；
+- `waitNotify(msgCenter, notifyId, deadlineMs, { kevent? })`：等到结束或截止；
+- `isNotifyClosed(status)`：状态是不是最终状态；
+- `promptOptions(prompt)`、`validateNotifyAnswer(answer, prompt)`、`answerNotify(msgCenter, taskMgr, notifyId, answer)`：给自己做回答界面的系统页面用，一般应用用不到；
+- 常量 `NOTIFY_ERR_NOT_DECLARED`、`NOTIFY_ERR_DISABLED`。
+
+### Rust
+
+应用服务进程里，Runtime 初始化并登录之后（见 [BuckyOS Runtime](runtime.md)）：
+
+```rust
+use buckyos_api::*;
+
+async fn ask_owner(owner: &str, now_ms: u64) -> std::result::Result<(), RPCErrors> {
+    let runtime = get_buckyos_api_runtime()?;
+    let msg_center = runtime.get_msg_center_client().await?;
+
+    // 告诉用户一件事
+    let notice = NotifySendReq::notice(owner, "同步完成", "Photos 文件夹已同步。", "sync:done:2026-12-04");
+    match msg_center.notify_send(notice).await {
+        Err(e) if e.detail().is_some_and(|d| d.code == NOTIFY_ERR_DISABLED) => {
+            println!("用户关掉了本应用的通知");
+        }
+        other => {
+            other?;
+        }
+    }
+
+    // 向用户提问，最多等 1 小时
+    let deadline = now_ms + 3_600_000;
+    let mut ask = NotifySendReq::input(
+        owner,
+        "是否覆盖旧版本？",
+        "目标目录里已有同名文件。",
+        vec![HumanPromptOption::new("yes", "覆盖"), HumanPromptOption::new("no", "保留")],
+        false,
+        "sync:conflict:42",
+    );
+    ask.expires_at_ms = Some(deadline);
+    let view = msg_center.notify_send(ask).await?;
+    let view = runtime.wait_notify(&view.notify_id, deadline).await?;
+    if view.status == NotifyStatus::Answered {
+        let option = view.result.as_ref().and_then(|r| r.option());
+        println!("用户选择了 {:?}", option);
+    } else {
+        msg_center
+            .notify_cancel(&view.notify_id, Some("no_longer_needed".to_string()))
+            .await?;
+    }
+    Ok(())
+}
+```
+
+应用服务的 `owner` 就是实例的所有者，即环境变量 `BUCKYOS_OWNER_USER_ID`。Rust 这边还有 `input_prompt()`、`prompt_options()`、`NotifyAnswer` 和 `runtime.answer_notify()`，含义与 TypeScript 的同名函数相同。
+
+## 不要这样用
+
+- 不要把“已发出”“已读”当成“已回答”。`input` 的回答只看 `status` 和 `result`。
+- 不要写没有截止时间的等待循环。`waitNotify` / `wait_notify` 一定要给截止时间，最好和 `expires_at_ms` 一致。
+- 不要自己另存一份通知状态，需要时用 `notify.get` 查。
+- 不要用通知代替对话。应用的通知不会出现在任何对话历史里。
+- 不要为同一件事每次换一个幂等键，用户会收到很多条重复的通知。
+- 不要在通知里放只该本应用看到的内容。同一用户的其他应用也能读到这些通知。
+- 收到 `NOTIFY_DISABLED` 后不要重试。
+
+## 对应实现
+
+- `src/kernel/buckyos-api/src/msg_notify.rs`：请求、视图、状态、错误码、`NotifySendReq::notice` / `input`、`input_prompt`
+- `src/kernel/buckyos-api/src/msg_center_client.rs`：Rust 的 `notify_send` 等客户端方法
+- `src/kernel/buckyos-api/src/runtime.rs`：`wait_notify`、`answer_notify`
+- `src/kernel/buckyos-api/src/taskdata.rs`：`HumanTaskPrompt`、`HumanPromptOption`
+- `src/kernel/buckyos-api/src/permission.rs`：`APP_PERMISSION_NOTIFY`（`msg-center/notify`）
+- `src/kernel/buckyos-api/src/rbac_config.rs`：`obj://msg-center/notify` 的权限策略
+- `src/frame/msg_center/src/notify.rs`：`notify.*` 的实现：调用方身份、发送、投递、状态、过期检查
+- `src/frame/msg_center/src/notify_apps.rs`：应用的声明检查和用户开关
+- `src/frame/control_panel/src/app_install_planner.rs`：安装和升级时默认批准通知权限
+- `src/frame/control_panel/src/app_installer.rs`：升级时通知权限不要求重新确认
+- `../buckyos-websdk/src/msg_center_client.ts`：TypeScript 的 `notifySend` 等方法、`inputPrompt`、`waitNotify`、`answerNotify`
+- `src/frame/desktop/src/app/messagehub/notify/`：MessageHub 的通知卡片
+- `src/frame/desktop/src/desktop/tray/TrayButtons.tsx`：手机布局的通知铃铛
+- `src/frame/desktop/src/app/settings/pages/NotificationsPage.tsx`：“设置 → 通知”
+
+## 深入阅读
+
+以下是中文的内部设计文档，可能滞后于实现，以代码为准。
+
+- [System Notify：App 通知用户的接口](<../../design/message_hub/System Notify.md>)
+- [Message Center](<../../design/message_hub/Message Center.md>)

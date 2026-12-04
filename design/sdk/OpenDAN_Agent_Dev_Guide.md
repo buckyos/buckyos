@@ -88,7 +88,7 @@ work skill 是一类事的命令手册，纯文本（`SKILL.md` 加可选的 `re
 - Agent 一侧只有 `agent-session skill list [--kind work|plan|goal] [--scope ui|work] [--all] [--stats] [--json]`、`skill status [--runtime <id>]`、`skill revise <name> --file <新 SKILL.md> --reason <原因>` 和 `skill add <name> --file <SKILL.md> --reason <原因>`。`add` 只给内置 Goal `self_improve` 的 Goal Session 和它派的 Work 用：装上它为自己做的工具写的手册（来源 `local`，只允许 `scope: work`，校验同安装）。`revise` 只改来源为 `local` / `imported` 的手册的正文与 `description`，旧文本留在 `<目录>/<name>/revisions/<ms>.md`；改 `scope` / `commands` / `baseline` / `platforms`，或改来源为 `package` / `installed` 的手册，都要走草稿。用户要求安装或删除时，Agent 告诉用户到 Skills 页或用 `buckyos skill install <source> --agent <agent_id>`，不代为执行；用户要把手册加进对话时同样只给出 `buckyos skill ui-add <name> --agent <agent_id>`。
 - 草稿：除上面的 `skill add` 外，Agent 产出的 skill 一律是 `$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/`，布局同 skill 包，外加 `draft.json`（来源与摘要、拆分说明、命令核验结果、风险说明）。来源有两个：`skill_import` 行为（owner 用 `buckyos skill import` 或 Skills 页交来的文本落在 `skills_drafts/.inbox/<id>/source.md`；对话里用户说“把这段做成 skill”时由意图分析创建同样的 Work，带手册 `skill_authoring`），以及内置 Goal `self_improve` 的手册职责（`agent.toml [session.goal.self_improve]`，按 `skills_state.json` 的使用记录读近期 Work，修正手册、提炼新手册、建议禁用；owner 在 Skills 页逐项开关职责）。owner 在 Skills 页查看后确认安装，或 `buckyos skill install --draft <slug> --agent <agent_id>`；装上的草稿来源记为 `imported`。
 - 使用记录由宿主在冻结时计数（`usage["work:<name>"]`，没有手册的 Work 记在 `usage["none"]`），report 不带 skill 字段。
-- 编写与发行：见 [skill 开发快速上手](skill-dev-quickstart.md)。
+- 编写与发行：见 [Skills](../../sdk/zh_CN/app-skills.md)。
 - 维护：手册是对应功能的交付物，改 CLI / 协议 / 运行路径时同步更新，见仓库根 `AGENTS.md` 的“cmd_skills 联动维护”。
 
 ## 3. xllm 是最小可用层

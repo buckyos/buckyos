@@ -25,7 +25,7 @@
 
 - 开发普通 App：[快速入门](../sdk/app-dev-quickstart.md)，结合 [Installer 样例](../../test/app_installer_test/pikg_samples/README.md)。
 - 开发 Agent：[Agent 手册](../../src/apps/jarvis_agent/agent/cmd_skills/opendan_agent_dev/SKILL.md) 与 [Jarvis](../../src/apps/jarvis_agent/README.md)。
-- 独立 skill 包：[skill 开发快速上手](../sdk/skill-dev-quickstart.md) 与 [最小样例](../../test/skills_pikg_sample/README.md)。
+- 独立 skill 包：[Skills](../../sdk/zh_CN/app-skills.md) 与 [最小样例](../../test/skills_pikg_sample/README.md)。
 - AI Workspace 控件与模板包：`buckyos pikg init --kind aiws-controls [--composite]` 生成带一个 declarative（或 composite）控件的骨架；从 Workspace 导出用 `buckyos aiws ext-export --pikg`，Agent 手册见 [`aiworkspace_template_dev/references/controls.md`](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/controls.md)。
 - 扩展工具包：`buckyos pikg init --kind ext-tools` 生成本机平台的骨架，`pikg doctor --catalog <目录>` 校验；官方包样例 [ext-core](../../publish/exttool/ext-core)。
 - 运行安装测试：[Installer DV](../../test/app_installer_test/README.md)。带日期旧结果已移出当前步骤。

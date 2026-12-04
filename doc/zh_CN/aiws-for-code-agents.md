@@ -1,0 +1,180 @@
+# AiWorkspace：给 code agent 的更高抽象
+
+这是一篇观点文章。它的论点是：让 code agent（会写代码的 Agent）从零写一个“能跑的应用”已经很容易，难的是部署、数据、权限、协作和长期维护；AiWorkspace 把这些部分做成了平台能力，code agent 面对的是更高一层的抽象，只需要产出更少、更可靠的东西。读者是在 BuckyOS 上开发应用的开发者，以及设计 Agent 工作方式的人。读完以后，你应该知道一个典型的小应用在 AiWorkspace 里拆成哪几样产物，每一样由平台的哪个机制兜底，以及这条路不适合哪些场景。
+
+AiWorkspace 本身的机制见 [AiWorkspace](aiworkspace.md)，这里只引用论证需要的部分。
+
+## 能跑的应用不等于能用的应用
+
+给一个 code agent 一句“做一个团队任务板，能统计每人工时，每周出一段总结”，几分钟后它就能交出一个前端、一个后端、一个数据库 schema，本地跑起来没有问题。
+
+接下来才是真正的工作：
+
+- 部署：要一台服务器、一个域名、证书、进程守护、日志。
+- 数据：要设计表、写迁移脚本、做备份；字段改名、加约束时，已有数据怎么办。
+- 权限：要登录、要区分谁能看、谁能改、谁只能提交自己那一条。
+- 协作：两个人同时改同一条记录，后写的是否覆盖先写的。
+- AI：每周的总结要调模型，模型的密钥放哪里，费用记在谁头上，失败了怎么重试。
+- 维护：几个月后要改一个统计口径，写这段代码的 Agent 早已不记得当时的上下文；依赖升级以后旧代码还能不能跑。
+
+每一项通常意味着 code agent 要再写一层代码，而它写下的每一行都要有人维护。代码越多，出错的地方越多，后来接手的 Agent 要读的东西也越多。
+
+## 换一种产出物
+
+AiWorkspace 的做法是改变 code agent 的产出物：不是一个应用，而是一份工作区里的几样东西。
+
+| 传统应用里的一层 | 在 AiWorkspace 里由谁负责 | code agent 要产出的 |
+| --- | --- | --- |
+| 服务器、域名、证书、进程 | 用户自己的 Zone 和系统服务 `aiworkspace` | 无 |
+| 数据库、事务、迁移、备份 | 工作区的表和 Commit | 表的字段定义 |
+| 登录、权限 | 按路径的权限条目 | 几条权限规则（可选） |
+| 多人编辑、冲突 | Commit 的合并规则、富文本 CRDT | 无 |
+| 前端界面 | 标准控件；不够时写扩展控件 | 一个声明文件，或一个只和宿主说话的 HTML 控件 |
+| 业务逻辑、定时汇总 | 许愿格 | 一段需求，或一个几十行的宏 |
+| 调用模型 | 发起者自己的 AICC 账户 | 宏里的一次 `aiws.ai.complete` |
+| 分发 | PIKG 包、模板 | 一次导出 |
+
+下面逐项说明这些产物为什么更少、更可靠。
+
+## 数据：字段定义代替数据库代码
+
+在工作区里，表就是数据库。Agent 建表是提交一次 `entity.create` 操作（`doc.commit`），也可以导入一份现成的表格（Agent 命令 `import_table`），或者放一个标准控件让它新建；之后加字段、写数据、查询都可以用命令行，例如：
+
+```bash
+buckyos aiws table field-add "/data/tasks" --name hours --type number --workspace $WS
+buckyos aiws sql 'SELECT "owner", sum("hours") FROM "/data/tasks" GROUP BY 1' --workspace $WS
+```
+
+字段的类型、必填、唯一、默认值由内核在每次写入时校验，不管写入来自界面、Agent、导入还是控件。货币字段带币种，金额是精确小数；待办和日历有内核登记的标准表 `buckyos.todo@1`、`buckyos.calendar@1`，业务规则（如开始时间不晚于结束时间）由内核检查。Agent 不需要写校验代码，也写不出绕过校验的数据。
+
+改结构不需要迁移脚本：`table.migrate_field` 按规则转换已有的值，并报告哪些值转换不了。每次写入都是一个 Commit，带幂等键；覆盖类的修改要带上读到的版本，别人已经改过就冲突，不会静默覆盖。Agent 写错了，`doc.undo` 可以撤销。
+
+这意味着 Agent 在数据层的产出只剩字段定义，而“数据是否一致”由平台保证。
+
+## 界面：多数时候不用写
+
+很多场景下标准控件就够了。待办和日历是带公开契约的官方控件，Agent 一条命令就能把它放到画布上：
+
+```bash
+buckyos aiws place todo --workspace $WS --surface <画布>
+```
+
+放置时按控件声明的绑定决定数据（待办没有自己的 `on_bind`，走默认规则）：工作区里没有待办表就新建一张，只有一张就直接绑上，有多张就要求调用方指定。新建的表、控件和绑定在同一个 Commit 里。
+
+需要自定义界面时，最简单的是声明式控件，它不执行任何代码。`src/frame/aiworkspace/examples/hello-controls/` 里的计数卡只有两个文件：`component.json` 声明它接受一张表作为 `tasks` 绑定、有 `label` 和 `accent` 两个属性；`declarative.json` 写三行：
+
+```json
+{ "kind": "metric", "label": "Tasks", "bind": "tasks.count" },
+{ "kind": "value",  "label": "Hours", "bind": "tasks.sum:hours" },
+{ "kind": "bar",    "label": "By status", "bind": "tasks.status" }
+```
+
+确实需要脚本时写 HTML 控件，但脚本只和宿主对象 `aiws` 说话：
+
+```js
+aiws.input('task').props().then(render)                              // 读绑定的记录
+aiws.watch('task', () => aiws.input('task').props().then(render))    // 别人改了就重画
+done.onclick = () => aiws.record('task').set({ status: 'done' })     // 写入经过宿主
+```
+
+写入经过宿主，所以权限、锁、撤销、冲突检测都由宿主处理，以当前用户的身份执行；控件代码里不用写 token，也不用写 API 地址。
+
+构建是事务性的：`buckyos aiws build <目录>` 成功就是一次 Commit，画布上所有实例立即使用新实现；失败什么都不提交，并给出带文件、行号的诊断。如果新接口会破坏现有实例（例如把必填绑定改了名），构建失败并列出受影响的实例。Agent 拿到的是一个明确的错误，而不是上线后才发现的故障。
+
+## 逻辑：需求变成可以复跑的宏
+
+“每周按人汇总工时并写一段总结”在传统应用里是一个后端任务、一个定时器、一段调模型的代码。在 AiWorkspace 里，它是一个许愿格：
+
+1. 分析：模型读工作区，确定输入（任务表的哪些字段）、输出（一张汇总表、一段文字）和验收检查，形成任务契约。
+2. 编码：按契约写宏并试运行，检查通过才保存。
+3. 运行：之后每次只执行保存的宏，没有模型循环。
+
+宏是一个很小的 JavaScript 模块，边界由宿主强制：
+
+```js
+export default async function main(aiws) {
+  aiws.declare({ inputs: { tasks: ['owner', 'hours'] }, ai: { complete: { max_calls: 1, max_tokens: 1000 } } })
+  const { rows } = await aiws.sql('SELECT "owner", sum("hours") AS "hours" FROM tasks GROUP BY 1 ORDER BY 2 DESC')
+  aiws.result.table('by_owner', rows, { key: ['owner'], fields: { owner: 'text', hours: 'number' } })
+  aiws.facts({ total: rows.reduce((s, r) => s + r.hours, 0) })
+  const { text } = await aiws.ai.complete({ prompt: `用两句话总结：${JSON.stringify(rows)}。只引用给出的数字。` })
+  aiws.result.text('summary', text)
+}
+```
+
+这几十行代码之所以可靠，是因为它能做的事很少：
+
+- 只能读声明过的输入和字段。字段在编码时按 ID 固定，表或字段改名不影响运行；声明的字段被删除或改了类型，许愿格显示“需要编码”，而不是读到空值后算错。
+- 集合计算交给 `aiws.sql`，在这次运行的快照上执行，有时间和行数上限。
+- 不能访问 Zone 外的网络，不能读时钟，不能直接写工作区。结果交给宿主，阶段结束时由服务规划成一个 Commit 写入，并记下依据的输入版本。
+- AI 调用有声明的上限，答案按内容缓存；文本里出现的数字如果既不在 `aiws.facts` 里也不在结果表里，会提示用户。
+- 验收检查（`aiws.check`）由分析阶段定级别：错误级不通过，这次运行什么都不写。
+
+输入数据变了，结果显示为过期（`doc.freshness`），用户再点一次运行即可。运行记录保存在许愿格里，不满意可以回滚。Agent 的产出从“一个服务”缩小成“一段经过验证、边界清楚的程序”。
+
+## 外部数据：取数和用数分开
+
+需要外部数据时，取数和用数被分成两件事。工作区里的数据源是一张带 `source` 的表：它对人和 Block 只读，只有刷新能写，每次刷新是一个 Commit。外部网站需要登录、翻页、解析，就由 Agent 写一个同步任务，把结果按 `aiws.sync.v1` 格式写到 `/home/<owner>/agents/<agent_id>/sync/<task_id>/out.json`，数据源指向这个文件。记录按主键得到稳定的 ID，刷新删掉或改变类型的字段会被报告出来，读它们的许愿格随之回到“需要编码”。
+
+这样，抓取的脆弱性被关在同步任务里，失败时工作区保留上一次有效的数据；消费数据的宏仍然是确定的、离线可验证的。
+
+## 权限与协作：不必自己写
+
+权限是工作区的属性，不是应用代码的一部分。条目按路径给出或拒绝 `read`、`append`、`update`、`delete`、`structure`、`run` 等能力，主体可以是单个用户或 Agent、工作区里定义的逻辑组（成员可以是 BuckyOS 用户组、带某个标签的联系人等），或 `@guest`、`@all` 这样的固定组。几个常见需求都有现成的机制：
+
+- 报名表、投票：把一个文本字段声明为 `submitter`，服务自动填入提交者；只有追加权的人只能改、删自己那一条。
+- 只让别人运行、不让别人改：给 `run` 能力。宏运行时的身份不超过触发者，还可以用 `acl.bind_macro` 绑定一个组作为上限。
+- 分享：管理者为一个逻辑组建分享入口（`ws.create_entry`，经系统邀请时用 `ws.issue_share`），对方通过入口加入（`ws.join_entry`）。入口可以给读、批注、编辑，不能用这种方式分享 `manage` 或 `run`。
+
+多人同时编辑由 Commit 的合并规则处理：追加类操作自动合并，覆盖类操作按版本检测冲突，富文本用 CRDT 合并。多人同时刷新同一个许愿格，只有一个结果被接受。这些都不需要 Agent 写一行代码。
+
+## 部署：在用户自己的 Zone 里
+
+工作区运行在用户自己的 Zone 里，没有一个需要 Agent 去部署和看护的服务端。数据留在用户的存储里，AI 调用记在发起运行的用户自己的 AICC 账户上（托管运行由他自己的 Agent 执行，同样记在他名下），开发者不需要替用户保管模型密钥，也不需要为用户的用量付钱。
+
+分发也是文档级的：`buckyos aiws ext-export … --pikg` 把控件打成 PIKG 包，`buckyos aiws template export` 把画布、数据结构和控件打成模板。别人装进自己的控件库，用 `template create` 得到一个属于自己的工作区。复制过去的许愿格用对方 Zone 的模型执行：宏里写的是用途（如 `llm.code`），由对方的 AICC 路由到实际模型。所以复现的目标是流程能执行、输出结构符合约定，而不是逐字相同。
+
+## 维护：产物小，升级显式
+
+几个月以后要改统计口径，接手的 Agent 要读的是：表的字段定义、许愿格的任务契约和几十行宏、控件的 `component.json` 和 `AGENT.md`。这些都在工作区里，可以用 `buckyos aiws cat`、`read`、`stat` 读到，不依赖原作者的会话记录。
+
+升级是显式的：
+
+- 工作区保存它用到的控件定义和源码快照，系统或控件库升级不会悄悄改变已有文档。
+- `buckyos aiws ext-upgrade` 把库里的新版本引入工作区，接口收窄时可以带迁移规则，`--dry-run` 先列出每个实例要改什么。
+- 多人改同一个控件时，`pull` 拿到基线，`build` 发现基线已过期就以 `BUILD_BASE_STALE` 拒绝，要求先合并，像 git 一样不静默覆盖。
+- 宏不再适配输入时，许愿格自己报告原因（`NEEDS_CODING` 带具体字段），重新编码从现有宏出发。
+
+## 代价与边界
+
+这种抽象有它的边界，选择之前要清楚：
+
+- 它适合以数据为中心的工作：表单、报表、看板、日程、资料整理、内容生产流程。高并发的公共服务、实时游戏、需要自定义网络协议的程序，不适合放进工作区。
+- 宏不能访问 Zone 外的网络，单次 SQL 查询限 2 秒和 5000 行。外部数据只能经数据源和同步任务进来。
+- 许愿格目前只在显式触发时运行，没有由数据变化驱动的自动重算；带凭据的托管同步、通过扩展包贡献数据源适配器和导入器，都还是规划（见 [AiWorkspace](aiworkspace.md) 的“尚未实现的部分”）。
+- 平台承担的越多，Agent 能自由发挥的越少：数据只能按工作区的操作和校验写入，界面要按宿主的契约写。这是有意的取舍：限制换来的是可审计和可撤销。
+- HTML 控件按约定只通过宿主读写，但它和工作区页面同源运行，iframe 不是安全边界。所以 HTML 代码要由有 `manage` 权限的人写入或确认信任，别人打开时才会自动运行（见 [AiWorkspace](aiworkspace.md#权限)）。能用声明式控件就不写 HTML。
+
+工作区不是唯一的选择。需要自己的后端进程、要移植已有程序时，BuckyOS 也支持其他类型的应用，见 [App 类型：应该开发哪一种](../../sdk/zh_CN/app-types.md)。但对“一个团队任务板”这类需求，让 code agent 产出一份工作区，而不是一个应用，它要写的东西少得多，写下的东西也更容易被下一个 Agent 读懂和接手。
+
+## 对应实现
+
+- `src/frame/aiworkspace/examples/hello-controls/`：文中引用的声明式控件、HTML 控件和组合控件示例
+- `src/frame/aiworkspace/aiws/`：宏的宿主与编写指南（`README.md`）、标准控件契约（`contracts/`）
+- `src/frame/aiworkspace/core/`：内核：表的校验与标准表（`standard.rs`）、字段迁移、权限（`access.rs`）、新鲜度
+- `src/frame/aiworkspace/store/src/ext.rs`：控件构建、基线检查、打包、安装、升级
+- `src/frame/aiworkspace/server/src/source.rs`：数据源刷新与同步任务
+- `src/frame/aiworkspace/server/src/wish/`、`src/frame/aiworkspace/store/src/wish/`：许愿格的编排与运行记录
+- `src/frame/desktop/src/app/aiworkspace/`：浏览器执行器（`executor/`）与控件宿主（`ui/extensions/`）
+- `src/tools/buckyos-agent/commands/import_table.ts`：Agent 的表格导入命令
+- `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令行与放置流程
+- `../buckyos-websdk/src/aiws_bind.ts`：放置时的默认绑定规则
+
+## 深入阅读
+
+以下是中文的内部设计文档，可能滞后于实现，以代码为准。
+
+- [BuckyOS AI Workspace 分层架构](<../../design/workspace/BuckyOS AI Workspace 分层架构.md>)：两种 AI（搭建工作区的 Agent 与许愿格）的分工、克隆后应保留什么
+- [Block、组合控件与标准库](../../design/workspace/kernel/05-Block控件与标准库.md)
+- [任务执行与 AI](../../design/workspace/kernel/08-任务执行与AI.md)
+- [扩展包、导入与模板](../../design/workspace/kernel/09-扩展包导入与模板.md)

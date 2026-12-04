@@ -72,7 +72,7 @@
 | `src/kernel/node_daemon/src/kevent_server.rs` | daemon 已托管 `/kapi/kevent` HTTP | 可复用 listener，不复用其信任假设 |
 | `src/frame/agent_tool/src/runtime/mod.rs` | `AgentRuntime` 有 descriptor/open/describe_interrupted；registry 只构造 native/remote_ssh | `remote_node` 作为新 kind，Node 实现由宿主注入 |
 | `src/frame/agent_tool/src/llm_bash.rs`、`tasks.rs` | `BashRunner::start` → `CommandHandle{wait, progress, kill, detach}`，auto shell 走进程内 task manager | Command Stream 客户端要实现远端 CommandHandle |
-| `src/kernel/node_daemon/src/boot.rs`、`design/arch/02_boot_and_activation.md` | 设备在 `node_identity` 里保存激活时的 owner key；Zone 不可达时从 DNS TXT 取 `ZoneBootConfig`（含 `owner`/`owner_key`/`extra_info`）并用该 key 验签 | 恢复声明的发现与验证机制**已存在**，本文只定义声明内容 |
+| `src/kernel/node_daemon/src/boot.rs`、`doc/zh_CN/flow-boot.md` | 设备在 `node_identity` 里保存激活时的 owner key；Zone 不可达时从 DNS TXT 取 `ZoneBootConfig`（含 `owner`/`owner_key`/`extra_info`）并用该 key 验签 | 恢复声明的发现与验证机制**已存在**，本文只定义声明内容 |
 | `cyfs-gateway/doc/rtcp/rtcp.md`、`rtcp rely.md` | Tunnel 上多路 Stream，每流独立 AEAD key；透明中转保持端到端点对点语义；tunnel key epoch 24 h 后需重建 | Command Stream 直接跑在 RTCP Stream 上；中转不需要在应用层复制流 |
 | `BuckyOS Security Arch.md` §4.4 | Client Device 用 Administrator 签名的设备描述符证明身份 | 轻量客户端的设备身份已有路径 |
 | `src/kernel/node_daemon/src/app_loader.rs`、`buckyos-api/src/runtime.rs`、`verify_hub/src/main.rs` | 设备签发的 App LoginAssertion 换取 App session；App token 的 sub 是 owner，target 是完整 AppInstance；既有 RBAC 按 sub 与 target.authorization_key() 判定 | token 不能直接当 AgentDID；按 §7.2 显式映射、校验 binding，保留原 claims 做 RBAC 并按 Agent 检查 profile |
@@ -321,7 +321,7 @@ scheduler check_node_op_tasks 读取观测状态 → 写回 TaskMgr → 从 conf
 ```
 
 候选方案的考虑：
-- 与 app/service 一样，Node Config 是期望状态、节点上报是观测状态，scheduler 收敛二者，符合 `04_scheduler.md` 的模型。
+- 与 app/service 一样，Node Config 是期望状态、节点上报是观测状态，scheduler 收敛二者，符合 `doc/zh_CN/kernel-scheduler.md` 的模型。
 - 节点不扫描 TaskMgr 领活；图中的 scheduler 写回以 §6.2 的 runner 归属方案成立为前提。若保留 workflow 为 runner，需改为由 workflow 接收回报并提交结果。
 - kevent 只是加速通道，不是真相源（dispatch center §6.1 同样原则）。
 
@@ -518,7 +518,7 @@ Executor（Recovery 态）                 恢复端点（HTTPS 等）
 
 ### 9.2 远程声明的发现与验证
 
-复用 ZoneBootConfig 机制（02_boot_and_activation.md）：声明放在 DNS TXT 的 ZoneBootConfig `extra_info.recovery` 或同机制的独立记录，由 owner key 签名；设备用激活时固化在 `node_identity` 的 owner key 验签。声明内容（建议）：
+复用 ZoneBootConfig 机制（`doc/zh_CN/flow-boot.md`）：声明放在 DNS TXT 的 ZoneBootConfig `extra_info.recovery` 或同机制的独立记录，由 owner key 签名；设备用激活时固化在 `node_identity` 的 owner key 验签。声明内容（建议）：
 
 ```json
 { "round": "<uuid>", "scope": { "zone": true } | { "devices": ["<did>"] }, "endpoint": "https://...", "iat": 0, "exp": 0, "wait_secs": 86400 }

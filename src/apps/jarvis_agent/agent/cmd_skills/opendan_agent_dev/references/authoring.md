@@ -62,4 +62,4 @@ const rpc = new buckyos.kRPCClient(`${Deno.env.get("BUCKYOS_TOOL_ENDPOINT")}/kap
 console.log(JSON.stringify(await rpc.call("<method>", {})));
 ```
 
-Print JSON on stdout and use nonzero exit for failure. Consult `/opt/buckyos/libexec/buckyos-tool/cli/modules/*.ts` for methods and params. Skills ship no executables. See `design/sdk/skill-dev-quickstart.md` for drafts and `buckyos pikg init --kind agent-skills` for a skills package.
+Print JSON on stdout and use nonzero exit for failure. Consult `/opt/buckyos/libexec/buckyos-tool/cli/modules/*.ts` for methods and params. Skills ship no executables. See `sdk/app-skills.md` for drafts and `buckyos pikg init --kind agent-skills` for a skills package.

@@ -1,0 +1,396 @@
+# AiWorkspace 扩展
+
+AiWorkspace（AI 工作区，代码里简称 aiws）是人和 Agent 一起编辑的结构化工作区：一个工作区里有画布（工作区里的一页）、表格、富文本等数据，画布上摆着各种控件（工作区里可以安装、组合的界面元素）。AiWorkspace 扩展就是你自己写的控件。这篇写给要给 AiWorkspace 写控件的开发者，读完你会知道：三种控件分别是什么、源码目录怎么组织、怎么在自己的工作区里构建和调试、怎么导出打包给别人用，以及怎么把画布做成模板。
+
+AiWorkspace 本身的设计见 [AiWorkspace](../../doc/zh_CN/aiworkspace.md)。
+
+## 控件扩展是什么
+
+一个扩展控件分两部分：
+
+- 定义：控件的实现，由一个源码目录构建而来，保存在工作区里。定义里带着这次构建的源码快照。
+- 实例：画布上的一个 Block，引用某个定义，只保存它自己的覆盖项：属性（`config`）、绑定的数据（`bindings`）和事件处理（`on`）。
+
+改了源码重新构建，所有引用这个定义的实例立刻按新实现显示，实例自己的属性、绑定和位置不变。
+
+扩展控件不是服务：安装控件包不会创建应用实例、不会启动任何进程。HTML 控件的代码在打开工作区的人的浏览器里运行；控件要写数据时，通过宿主提供的接口写，权限检查、冲突处理和撤销都由宿主负责。
+
+每个控件有一个身份 `<author_did>#<name>`，例如 `did:bns:alice#hello-kpi`。`name` 是 `[a-z0-9][a-z0-9._-]{0,63}`，整个身份最长 128 字节。`author_did` 只是标签，系统不验证它；真要证明作者是谁，靠控件包的签名。别人拉取、修改、重新构建你的控件，身份里的作者仍然是你。
+
+从写到复用的整体流程：
+
+```mermaid
+flowchart LR
+  S["源码目录"] -->|aiws build| D["工作区里的定义"]
+  D -->|插入| I["画布上的实例"]
+  D -->|ext-export| P[".pikg 控件包"]
+  P -->|安装| L["用户的控件库"]
+  D -->|ext-export --install| L
+  L -->|ext-import| D2["其他工作区里的定义"]
+```
+
+## 三种控件
+
+| 种类 | 实现 | 运行什么 | 适合 |
+| --- | --- | --- | --- |
+| 声明式（`declarative`） | 一个 JSON 文件，列出要显示的条目 | 不运行代码，宿主解释 | 指标卡、统计条、简单列表 |
+| HTML（`html`） | HTML、CSS、JavaScript | 在查看者浏览器的 iframe 里运行，通过宿主对象 `aiws` 读写数据；要受信任才自动运行 | 自定义的交互和展示 |
+| 组合（`composite`） | 一个布局描述：槽位、外框、事件 | 不运行代码；子元素是画布上真实的 Block | 把多个 Block 排成一个面板 |
+
+能用声明式就用声明式：不运行代码，不需要信任。需要自定义交互时用 HTML。需要把别的控件或富文本排在一个框里时用组合。
+
+## 示例
+
+仓库里有两组示例，建议边读边对照：
+
+- `src/frame/aiworkspace/examples/hello-controls/`：一个完整的控件包。场景是一张任务表 `tasks`（字段 `title`、`status`、`hours`、`owner`）：
+  - `controls/hello-kpi/`：声明式，显示任务数、工时合计、按状态的分布；
+  - `controls/hello-card/`：HTML，把一条任务显示成卡片，点“Done”把状态改成 `done` 并发出事件 `completed`，带一个图片资源；
+  - `controls/hello-board/`：组合，带标题的面板，里面一列 `hello-card`，依赖 `hello-card`，把卡片的 `completed` 冒泡成自己的 `card_done`；
+  - `templates/team-board.template.json`：模板条目的样子；
+  - `aiws-manifest.json`：包清单。
+- `src/frame/aiworkspace/examples/control-examples/`：四个用到较新能力的控件：电视屏（`tv-screen`，按服务时钟同步播放的媒体槽）、限时可见（`time-limited`，槽位在首次打开后一段时间内可见）、照片投票（`photo-vote`，投影、放置时选择或创建数据表、初始化动作）、一起听（`listen-together`，HTML 控件自己决定绑定、动作转发、个人状态）。
+
+## 源码目录
+
+一个控件是一个目录，以 `hello-card` 为例：
+
+```
+hello-card/
+├── component.json    接口：身份、种类、属性、绑定、事件、入口文件
+├── view.html         入口（HTML 控件）
+├── style.css
+├── behavior.js
+├── check.svg         资源
+├── AGENT.md          给 Agent 看的自述
+└── .aiws-build.json  客户端私有：上次构建或拉取的基线
+```
+
+规则：
+
+- 最多 64 个文件，可以有子目录，文件名就是相对路径（如 `icons/check.svg`）。
+- 以 `.` 开头的文件和目录是客户端私有的，不进快照。
+- 目录里的每个文件都进源码快照，不管 `component.json` 有没有提到；`component.json` 提到但不存在的文件会让构建失败。
+
+### component.json
+
+| 键 | 说明 |
+| --- | --- |
+| `manifest_version` | 必填，`1` 到 `6`，见下文 |
+| `ident` | 必填，`{ "author_did", "name" }` |
+| `kind` | 必填，`declarative`、`html` 或 `composite` |
+| `title`、`description` | 标题（必填，最多 256 字符）、说明（最多 4000 字符） |
+| `host_api` | HTML 控件写给哪个版本的宿主接口，默认 2，最高 7 |
+| `accepts`、`allow_no_source`、`default_size` | 主数据源可以是什么类型、是否允许没有数据源、默认尺寸 `{ w, h }`。组合控件没有前两项 |
+| `config_schema` | 实例属性，JSON Schema 的子集：`type`、`enum`、`default`、`required`、`title`、`description`、`minimum`、`maximum`、`minLength`、`maxLength`，以及嵌套用的 `properties`、`items`。用了其他关键字构建会失败。Desktop 按它生成实例的属性表单 |
+| `bindings` | 命名的数据输入：`{ "<名字>": { "accepts", "required", "title", "description" } }`，名字是 `[a-z][a-z0-9_]{0,31}`，最多 32 个 |
+| `events` | 控件对外发出的事件（见“事件和动作”） |
+| `actions` | 实例工具栏上的动作，最多 16 个 |
+| `entry` | 入口：声明式是一个 JSON 文件名；HTML 是 `{ "html", "css", "js" }`；组合是 `composition.json` |
+| `assets` | 随源码带的资源文件，进快照和包，但不内联进定义 |
+| `catalog` | 在插入目录里怎么显示：`{ "group", "icon", "description" }` |
+| `agent` | 给 Agent 的 Markdown 自述文件名，最大 64 KiB |
+| `deps` | 依赖的其他控件身份，最多 32 个 |
+
+入口文件、`AGENT.md` 会内联进定义，整个定义不超过 512 KiB。
+
+`manifest_version` 是这个文件格式的版本，新版本只增加可选的键。用到哪项能力，就至少写到那个版本，否则构建会提示你升高版本号：
+
+| 版本 | 增加的能力 |
+| --- | --- |
+| 1 | 声明式和 HTML 控件 |
+| 2 | 组合控件、`deps` |
+| 3 | `events`、HTML `host_api: 3`、声明式的按钮、组合控件的事件和 `grid` 布局 |
+| 4 | `actions`、HTML `host_api: 4`、组合控件的投影、媒体槽、限时可见 |
+| 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、HTML `host_api: 5`、`6` |
+| 6 | 包清单里模板的 `category`；`component.json` 没有新增 |
+
+## 声明式控件
+
+入口是一个 JSON 文件，例如 `hello-kpi` 的 `declarative.json`：
+
+```json
+{ "layout": "stack", "items": [
+  { "kind": "metric", "label": "Tasks", "bind": "tasks.count" },
+  { "kind": "value",  "label": "Hours", "bind": "tasks.sum:hours" },
+  { "kind": "bar",    "label": "By status", "bind": "tasks.status" } ] }
+```
+
+- `layout`：`stack`（纵向）或 `row`（横向）。
+- 条目种类：`text`、`value`、`metric`、`bar`、`list`、`badge`、`button`（`manifest_version` 3 起，`{ "kind": "button", "label", "emit", "params" }` 发出一个事件）。
+- `bind` 表达式：前缀是 `bindings` 里声明的名字，后面是 `count`（行数）、`sum:<字段>`、`avg:<字段>`、`min:<字段>`、`max:<字段>`，或一个字段名；`props.<键>` 读一条记录的属性。`bar` 按字段分组计数，`list` 可以用 `limit` 限制条数。
+- `format`：`text`、`number`、`percent`、`currency`。
+- `view.items`：查看模式下改用的另一组条目。
+- `inspector`：属性面板里的可编辑项，种类有 `text`、`number`、`select`、`boolean`、`color`。
+
+宿主解释这些条目，不执行任何代码。
+
+## HTML 控件
+
+`component.json` 里写 `kind: "html"`、`host_api` 和 `entry: { "html", "css", "js" }`。控件在查看者浏览器的 iframe 里运行，只跟宿主对象 `aiws` 打交道。`hello-card` 的 `behavior.js` 里用到的基本写法：
+
+```js
+aiws.input('task').props().then(render)                            // 读绑定的记录
+aiws.watch('task', () => aiws.input('task').props().then(render))  // 数据变化时跟着更新
+done.onclick = () => aiws.record('task').set({ status: 'done' })   // 写数据经过宿主
+aiws.ready()                                                       // 告诉宿主已经准备好
+```
+
+宿主等待 `aiws.ready()` 最多 8 秒；每次调用宿主接口最多等 20 秒。
+
+### 宿主接口
+
+宿主同时支持 2 到 7 的所有版本，控件按自己声明的 `host_api` 使用：
+
+| 版本 | 增加的成员 |
+| --- | --- |
+| 2 | `aiws.bindings`、`aiws.input(name)`（读行、字段、Markdown、属性、字节）、`aiws.watch`、`aiws.table(name).upsert` / `setColumn`、`aiws.record(name).set`、`aiws.text(name).setMarkdown`、`aiws.createBlock`、`aiws.batch`、`aiws.asset(name)`、`aiws.context.config`、`aiws.notify`、`aiws.ready` |
+| 3 | `aiws.emit(name, params)`、`aiws.context.interactive`（是否运行态）、`aiws.createBlock` 的 `parent` / `slot` |
+| 4 | `aiws.onConfig`、`aiws.serverNow()`（服务时钟）、`aiws.userState.get` / `set`（每个人自己的状态）、`aiws.mediaUrl`（可拖动播放的音视频地址）、`aiws.on('action:<id>')` |
+| 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
+| 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
+| 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
+
+宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
+
+### 资源
+
+图片、字体、数据文件写进 `assets`，放在同一目录。运行时用 `aiws.asset(name)` 取得一个 blob URL；`name` 必须在 `assets` 里。资源随源码快照和包走，不内联进定义。
+
+### 运行和信任
+
+iframe 只隔离样式和崩溃，不是安全边界：控件代码和工作区页面同源运行。信任规则见 [AiWorkspace：权限](../../doc/zh_CN/aiworkspace.md#权限)，对开发者来说有三点：
+
+- 构建 HTML 控件、把它从控件库引入工作区，都需要工作区的管理（`manage`）权限，这样写进去的定义是受信任的。
+- 查看者的浏览器只自动运行受信任的 HTML 控件；不受信任的，只有查看者手动启动才运行。
+- 用模板加进来的 HTML 控件，包的风险等级低、或者操作的人管理这个定义时直接受信任；否则要等有管理权限的人在“工作区控件”里点“信任这个控件”。
+
+## 组合控件
+
+组合控件的入口是 `composition.json`，只描述布局，不运行代码。`hello-board` 的例子：
+
+```json
+{
+  "layout": { "algorithm": "stack", "direction": "column", "spacing": "{{config.gap}}", "padding": 12 },
+  "slots": {
+    "header": { "max": 1, "accepts": ["richtext", "shape"], "placement": "top", "title": "Header" },
+    "cards": { "accepts": ["cell:did:bns:alice#hello-card", "richtext"], "min": 0, "placement": "stack", "title": "Cards" }
+  },
+  "events": { "card_done": { "from": { "slot": "cards", "event": "completed" }, "title": "A card was completed" } },
+  "chrome": { "background": "{{config.background}}", "radius": 12, "title": { "text": "{{config.title}}", "slot": "header" }, "empty": "Drop task cards here" }
+}
+```
+
+- `layout`：宿主自带的算法，`stack`（方向、间距、内边距）、`fixed`（子元素保留自己的坐标）或 `grid`（`columns` 1 到 12、`gap`）。不从包里加载算法。
+- `slots`：最多 16 个。`accepts` 写收什么：`cell:<身份>`（某个控件的实例）、`richtext` 这样的视图类型，或 `container`；`min` 是插入时创建几个、`max` 是上限；`placement` 是 `top`、`stack`、`bottom` 或 `free`。
+- `chrome`：背景、圆角、边框、标题、空状态文字。
+- 字符串里的 `{{config.<键>}}` 取实例属性，没设置就用 `config_schema` 的默认值。
+- `events`：把某个槽位里子控件的事件冒泡成组合控件自己的事件。
+
+实例是一个容器，槽位里的内容是画布上真实的 Block，可以单独选中、批注、被 Agent 寻址，各自带一个 `slot` 字段。改布局或外框后重新构建，已有面板重新排布，用户内容不会重建。
+
+组合控件用到的其他控件写在 `component.json` 的 `deps` 里。构建时每个依赖必须已经在同一个工作区里（否则报 `DEP_MISSING`），被依赖的定义不能删除，导出时自动一起带上。
+
+`manifest_version` 4 起，组合控件还可以有投影（`projections`：把绑定的表、目录等按模板展开成只读的显示元素）、媒体槽（`media`）和限时可见的槽位（`visible`）；`control-examples` 里有完整用法。
+
+## 事件和动作
+
+控件在 `component.json` 的 `events` 里声明事件（最多 16 个，参数类型有 `string`、`number`、`boolean`、`object`、`entity`）。HTML 控件用 `aiws.emit` 发出，声明式控件用 `button` 发出，组合控件冒泡子控件的事件。
+
+实例在自己的 `on` 里给事件绑定处理（每个事件一个，或最多 4 个）：
+
+| 处理 | 作用 |
+| --- | --- |
+| `{ "kind": "write", "target", "what", "args" }` | 写实例绑定的数据：`recordSet`、`upsert` 或 `setMarkdown` |
+| `{ "kind": "wish", "wish_id", "inputs" }` | 运行一个许愿格（写下要求、由 Agent 执行并写回结果的格子）的下一步 |
+| `{ "kind": "open", "target" }` | 打开一个绑定或实体 |
+| `{ "kind": "notify", "text" }` | 本地提示 |
+
+字符串里可以用 `{{event.<参数>}}` 和 `{{config.<键>}}`。在 Desktop 里，选中控件后属性面板的“交互”一节可以编辑这些处理。
+
+画布有设计态和运行态，用工具栏上的 ▶ / ✎ 切换。设计态下点击是选中和移动，事件不执行，Block 角上提示“未执行”；运行态下点击才执行，执行者就是点击的人，用他的权限，一个事件的所有 `write` 合成一次可撤销的提交。重新构建、刷新、其他端收到同步都不会重放事件。HTML 控件在用户第一次在其中点击或按键之前不能发出事件。
+
+`actions`（`manifest_version` 4 起）是实例工具栏上的按钮，每个是 `{ id, title, icon, modes, needs, run }`。`run` 的处理除了上面四种，还有 `config`（改实例自己的属性）和 `forward`（交给运行中的 HTML 控件，它用 `aiws.on('action:<id>')` 接收）。
+
+## 在自己的工作区里开发和调试
+
+下面用 `buckyos` CLI 演示；Desktop（WebUI）里有对应的界面。CLI 的安装和登录见[搭建开发环境](dev-environment.md)。
+
+### 准备一个开发用的工作区
+
+```bash
+buckyos aiws ws-ensure ext-dev --title "控件开发"
+```
+
+返回的 `workspace_id`（形如 `ws_…`）在后面的命令里用 `--workspace` 传入，下文记作 `$WS`。同名工作区已经存在时直接返回它。
+
+### 新建源码目录
+
+两种方式：
+
+- Desktop：打开工作区，主菜单“插入”里的“工作区控件…”，点“新建控件…”，填名字、选种类和作者 DID，点“创建并构建”。Desktop 在你的 home 里建好骨架（`/home/<你>/AI Workspace/<工作区>/controls/<名字>/`），立即构建，并在画布上放一个测试实例。画布上选中几个 Block 后用“定义为控件…”，可以直接生成一个组合控件。
+- CLI：在一个新目录里生成包骨架，样例是声明式控件（`aiws/controls/hello/` 下有 `component.json`、`declarative.json`、`AGENT.md`），加 `--composite` 则样例是组合控件：
+
+  ```bash
+  mkdir hello && cd hello
+  buckyos pikg init . --owner did:bns:alice --kind aiws-controls --source ./aiws
+  ```
+
+### 构建
+
+```bash
+buckyos aiws build ./aiws/controls/hello --workspace $WS
+```
+
+- 本地目录的文件随请求上传；单次超过 4 MiB 时，最大的几个文件先上传到你的 `exports` 应用对象桶再按引用传。目录也可以是 Zone 里的路径，例如 `"/home/alice/AI Workspace/Demo/controls/kpi-card"`。
+- 成功是一次提交：定义、源码快照和构建记录一起写入，画布上所有实例立刻更新。结果里有定义的 `def_entity_id` 和身份 `ident`，同时写进目录里的 `.aiws-build.json`。
+- 失败时什么都不提交，返回 `BUILD_FAILED` 和诊断列表，每条有 `file`、`line`、`col`、`severity`、`message`，必要时还有 `code`、受影响的实例 `instances` 和依赖它的定义 `dependents`。
+- `--dry-run` 只检查不提交。`--watch` 跟着 Zone 里的目录，文件变化时自动重新构建，相当于 Desktop 的“保存即构建”；本地目录不支持 `--watch`，改完自己再执行一次 `build`。
+- 定义默认放在工作区的 `data/extensions` 文件夹，`--folder` 可以换。
+
+### 放到画布上
+
+Desktop：插入目录的扩展页签里选这个控件，按 `config_schema` 和 `bindings` 生成的表单填好属性、选好数据，确定。
+
+CLI：
+
+```bash
+buckyos aiws place did:bns:alice#hello-kpi --workspace $WS --surface <画布 id> --bind "tasks=<表的实体 id>"
+```
+
+不给 `--bind` 时按默认规则选数据（见 [AiWorkspace：控件与组合](../../doc/zh_CN/aiworkspace.md#控件与组合)）：工作区里只有一份能接受的数据就直接绑上；有多份、需要人来选时以 `NEEDS_UI` 失败，并说明要给哪个绑定。
+
+### 修改和多人协作
+
+- 改源码后重新构建，所有实例按新实现显示。
+- 如果改动收窄了实例依赖的接口（例如重命名绑定、删除实例在用的槽位或事件），构建失败并列出受影响的实例。这时用 `--migration <文件>` 给出迁移，格式和升级时相同（见“安装与复用”）。
+- 别人也要改这个控件时，先拉取：`buckyos aiws pull <def_entity_id> --workspace $WS --out ./hello-kpi --local`，得到工作区里的源码快照和基线。改完再构建。
+- 如果在你拉取之后又有人构建过，你的构建会被拒绝（`REVISION_CONFLICT`，原因 `BUILD_BASE_STALE`），提示先拉取再合并。确实要覆盖时加 `--force`。Desktop 的控件详情里有对应的“构建”“拉取”按钮。
+
+### 构建仓库里的示例
+
+把 `src/frame/aiworkspace/examples/hello-controls/controls/` 复制到自己的目录，按依赖顺序构建：先 `hello-kpi`、`hello-card`，再 `hello-board`（它依赖 `hello-card`）。`control-examples` 也一样，例如 `buckyos aiws build <目录>/tv-screen --workspace $WS`。
+
+## 导出与打包
+
+构建进工作区的控件可以导出成一个 bundle，再打成 `.pikg` 包（BuckyOS 的包格式）：
+
+```bash
+buckyos aiws ext-export <定义 id>,<定义 id> --workspace $WS --out ./pack \
+  --name hello-controls --version 0.1.0 --owner did:bns:alice --pikg
+```
+
+- 导出的是工作区里已构建的版本，不是你本地还没构建的修改。依赖的控件自动带上，同一个控件只带一次。
+- 在 `./pack/aiws/` 下写出 `aiws-manifest.json` 和 `controls/<目录>/`；加 `--pikg` 再在 `./pack` 里打成包。`--migrations` 把各控件从旧版本升级的迁移写进清单。
+- 加 `--install` 同时存进你自己的控件库，不需要管理员，也不经过安装流程；库里的 `pkg_id` 就是 `--name`（这里是 `hello-controls`）。自己开发、在自己的几个工作区之间复用，这样最简单。
+- Desktop：“工作区控件”里勾选控件，点“导出所选（n）…”，可以选“设为对我所有工作区可用”“把 bundle 写到我的 home”“生成 .pikg”。
+
+包清单 `aiws-manifest.json` 的主要内容：`manifest_version`、`purpose: "aiws"`、宿主接口版本 `host_api`、`controls`（每项有 `ident`、`name`、`kind`、`version`、`digest`、`dir`、`title`、`deps`、`migrations`）和 `workspace_templates`。`digest` 是控件目录内容的摘要：把目录里每个文件的 `[相对路径, 内容的 sha256 十六进制]` 按路径排序成 JSON 数组，再取这个 JSON 的 sha256。
+
+不要手工修改 bundle 里的文件：`digest` 对不上时打包会失败（`INVALID_PACKAGE: ... the files do not match the manifest digest`）。要改就改源码、重新构建、重新导出。
+
+`pikg build` 只检查控件摘要、不重新计算，也不接受源码目录里的 `.aiws-build.json`，所以在源码目录里构建过或改过源码之后，要用 `ext-export --pikg` 打包。只有对 `pikg init` 生成后没动过的骨架，或者 `ext-export` 导出的 bundle，才能直接用 PIKG 工具打包。例如 `ext-export` 不加 `--pikg` 导出到 `./pack` 以后，在 `./pack` 里执行：
+
+```bash
+buckyos pikg init . --name hello-controls --owner did:bns:alice --kind aiws-controls --source ./aiws
+buckyos pikg build dapp_meta
+buckyos pikg pack dapp_dist
+buckyos pikg info dapp_dist/hello-controls-0.1.0.pikg
+```
+
+`pikg info` 里 `app_type` 是 `aiws`，包里只有一个 `aiws` 子包。包最大 256 MiB、最多 4096 个文件。发布前用 `buckyos pikg sign` 签名；未签名的包在安装时风险等级更高。
+
+## 安装与复用
+
+### 控件库
+
+每个用户有自己的控件库，存放装好的控件包。Agent 没有自己的库，用它所有者的库。系统预装的控件包在每个用户的库里都有。
+
+- 安装包文件由 Zone 管理员完成：
+  - Desktop 的“工作区控件”里点“导入 .pikg 文件…”。
+  - `buckyos app install ./hello-controls-0.1.0.pikg`：经控制面板安装。用控制面板的会话时要先 sudo（[搭建开发环境](dev-environment.md)里换来的就是 sudo 会话），否则报 `SUDO_REQUIRED`。
+  - `buckyos aiws library install <文件>`：直接装进自己的库，只接受管理员用 `buckyos` 命令行自己登录得到的会话（会话目标是 `buckycli@<用户>`）；控制面板的会话会以 `PERMISSION_DENIED`（`install:session_not_allowed`）被拒绝。
+  - 管理员的可读写 Agent 也能安装，但包的风险等级高时（例如通过消息或链接拿到的、未签名又带 HTML 控件的包）会以 `PASSWORD_REQUIRED` 失败，需要交给所有者用密码确认。
+- 用 `ext-export --install` 或 `template export --install` 存进来的，是你自己工作区里的控件，任何用户都可以这样做（见“导出与打包”）。
+- 安装控件包不创建应用实例、不启动服务，`app list` 里看不到它。
+- 版本按语义化版本处理：同版本不同内容、更低版本都会被拒绝，更高版本是升级。
+- 查看：`buckyos aiws library list`，列出每个包的版本、来源、风险等级、谁批准的，以及包里的控件、依赖和模板。删除：`buckyos aiws library remove <pkg_id>`。
+
+### 引入工作区
+
+```bash
+buckyos aiws ext-import <pkg_id>#did:bns:alice#hello-board --workspace $WS
+```
+
+`<pkg_id>` 从 `library list` 里取：装包文件得到的形如 `hello-controls.alice.bns.did`，用 `--install` 存进来的就是导出时的名字，如 `hello-controls`。只点名 `hello-board` 也会先把它依赖的 `hello-card` 一起引入，一次提交完成；工作区里已经有同一身份的控件时直接用那一份。Desktop 里是“工作区控件”的“从本机库添加…”。
+
+引入后没有源码目录。想改就 `pull` 到自己的目录，改完构建进自己的工作区；身份仍是原作者的，来源信息保留。
+
+跨 Zone 时，先在控件所在的 Zone 用 `buckyos aiws library bundle <pkg_id> --out bundle.json` 导出控件和字节，再在目标工作区所在的 Zone 用 `buckyos aiws ext-import --bundle bundle.json --workspace <工作区 id>` 引入。工作区里已经有同一控件时，默认保留原来的版本（结果是 `satisfied`）；加 `--upgrade` 才用 bundle 里的新版本升级。
+
+### 升级
+
+库里装了新版本，已经引入的工作区不会自动跟着变。在工作区里升级：
+
+```bash
+buckyos aiws ext-upgrade <定义 id> --workspace $WS [--migration m.json] [--dry-run] [--force]
+```
+
+Desktop 的控件详情里会出现“升级…”。
+
+- 版本和来源相同时什么都不做。
+- 引入后又在本地构建过的，返回 `EXT_LOCAL_CHANGES` 并列出差异，加 `--force` 才覆盖。
+- 新版本收窄了接口时，按实例判断是否兼容，不兼容的列进诊断；给出迁移后在同一次提交里改写每个实例。迁移可以重命名、删除、补默认值（属性和绑定），重命名、移动槽位，重命名、删除事件，例如 `{ "did:bns:alice#hello-kpi": { "bindings": { "rename": { "tasks": "items" } } } }`。作者也可以把迁移写进包清单，升级时默认使用。
+- 同包里它依赖的控件一起升级，依赖在前。实例的覆盖项和内容都保留。
+
+## 模板
+
+模板是一份工作区或画布的快照，随控件包发布。它包括选中的画布、画布引用的数据、用到的控件定义（含依赖和源码快照）和指定的数据。
+
+导出模板：Desktop 主菜单“画布”里的“保存为模板…”，或者：
+
+```bash
+buckyos aiws template export --workspace $WS --surfaces <画布 id> --id team-board --title "Team task board" \
+  --param team_name:string:Team --reset tasks --out ./tpl --name team-kit --pikg --install
+```
+
+- `--category`：`workspace`（默认，用来新建一个工作区）、`canvas` 或 `paper`（加进已有的工作区）。
+- `--param name:type[:default]`：创建时要填的参数，类型是 `string`、`number` 或 `boolean`，模板里用 `{{params.<名字>}}` 引用。
+- `--reset`：新建时清空这些表的行。
+- `--data`：额外带上的数据实体；`--meta`：附加信息。
+- `--install`：同时存进你自己的控件库，`pkg_id` 是 `--name`。
+
+导出结果是 `templates/<id>/`（`snapshot.json`、`objects/`、`chunks/`）加上清单里 `workspace_templates` 的一项，控件随包。装包本身不会创建工作区。使用：
+
+```bash
+buckyos aiws template list
+buckyos aiws template create team-kit#team-board --title "我们组" --param team_name=Infra
+buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surfaces --seed s1   # canvas、paper 类：加进已有工作区
+```
+
+每次新建都得到一个独立的工作区，之后控件包升级不会影响它。加进已有工作区时按 `--seed` 重新分配 id，同一个种子再执行一次不会重复添加。
+
+## 给 Agent 写的自述
+
+`AGENT.md` 告诉 Agent 这个控件是做什么的、什么时候用、绑定什么数据、属性和事件的含义。Agent 没有 Desktop，靠 CLI 和这份自述使用控件：从库里找到控件、读自述、引入工作区、放到画布上。HTML 控件如果自己决定绑定（`on_bind: "script"`），要在自述里写清楚 `place` 时该给哪些 `--bind`。写法参照示例里每个控件目录下的 `AGENT.md`。
+
+## 对应实现
+
+- `src/frame/aiworkspace/README.md`：“Extension controls”一节，扩展控件的完整契约
+- `src/frame/aiworkspace/schemas/`：`component.schema.json`、`composition.schema.json`、`block-def.schema.json`、`aiws-manifest.schema.json`、`template.schema.json`、`migration.schema.json`
+- `src/frame/aiworkspace/server/src/ext.rs`、`src/frame/aiworkspace/store/src/ext.rs`：`ext.*` 方法：构建、导出、打包、安装、引入、升级、模板
+- `src/frame/aiworkspace/core/src/types.rs`：定义实体的校验、`manifest_version`、HTML 代码的信任标记
+- `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
+- `src/frame/aiworkspace/examples/`：示例控件
+- `src/frame/desktop/src/app/aiworkspace/ui/extensions/`：Desktop 一侧：声明式解释器（`declarative.tsx`）、HTML 运行时和宿主接口（`htmlRuntime.ts`、`bridge.ts`）、事件与动作（`events.ts`、`actions.ts`）、“工作区控件”对话框（`ExtensionsDialog.tsx`）、定义为控件（`DefineControlDialog.tsx`）、保存为模板（`SaveTemplateDialog.tsx`）
+- `src/frame/desktop/src/i18n/aiworkspace/ext.ts`：上述界面的文字
+- `../buckyos-websdk/src/aiws_ext.ts`：源码检查、内容摘要、构建文件打包、骨架生成
+- `../buckyos-websdk/cli/modules/aiws.ts`、`../buckyos-websdk/cli/modules/aiws_place.ts`：`buckyos aiws` 命令
+- `../buckyos-websdk/cli/modules/pikg.ts`：`buckyos pikg` 命令（`--kind aiws-controls`）
+- `src/frame/control_panel/src/app_install_frontdoor.rs`：`app install` 的安装规则（谁能装、何时要 sudo）
+
+## 深入阅读
+
+以下是中文的内部设计文档，可能滞后于实现，以代码为准。
+
+- [BuckyOS AI Workspace 扩展实现思路](<../../design/workspace/BuckyOS AI Workspace 扩展实现思路.md>)

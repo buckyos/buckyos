@@ -63,7 +63,7 @@ Beta2.2 应作为后续覆盖升级的第一份正式数据基线。凡升级后
 
 **兼容策略：** 保持身份和密钥不变；允许变更容器格式与路径，但需原子迁移并验证原身份仍可签名、验签及启动。签名文档不能直接改字段后保留旧签名；没有签发权时必须保留原文及对应验证能力。
 
-依据：[device_identity.rs](../../src/kernel/buckyos-api/src/device_identity.rs)、[激活持久化](../../src/kernel/node_daemon/src/active_server.rs)、[Identity Manager](../../../buckyos-base/src/name-client/src/identity_mgr.rs)。已有说明：[启动与激活](02_boot_and_activation.md)、[身份与 RBAC](07_identity_and_rbac.md)、[身份与证书管理](../../../buckyos-base/doc/did-identity-certificate-manager.md)。需补成完整磁盘格式和恢复契约。
+依据：[device_identity.rs](../../src/kernel/buckyos-api/src/device_identity.rs)、[激活持久化](../../src/kernel/node_daemon/src/active_server.rs)、[Identity Manager](../../../buckyos-base/src/name-client/src/identity_mgr.rs)。已有说明：[内核流程：启动引导](../../doc/zh_CN/flow-boot.md)、[身份与 RBAC](07_identity_and_rbac.md)、[身份与证书管理](../../../buckyos-base/doc/did-identity-certificate-manager.md)。需补成完整磁盘格式和恢复契约。
 
 ### F02 system-config 存储与 key 空间
 

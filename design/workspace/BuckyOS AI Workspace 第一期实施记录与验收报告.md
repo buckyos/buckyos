@@ -22,7 +22,7 @@
 | 协议目录（与代码有一致性测试） | `schemas/operations.json`、`schemas/error-codes.json`、`schemas/commit-request.schema.json` |
 | 贯穿样例（Commit 序列） | `fixtures/project-workspace/commits.json` |
 | 跨语言向量 | `fixtures/vectors/object-ids.json` |
-| 系统接入 | `src/Cargo.toml`、`src/bucky_project.yaml`、`kernel/buckyos-api/src/{aiworkspace_client.rs,lib.rs,rbac_config.rs,node_control.rs}`、`kernel/scheduler/src/{system_config_builder.rs,main.rs}`、`stop.py`、`rootfs/bin/{stop.py,stop.ps1,stop_osx.sh,aiworkspace/kernel_pkg.toml}`、`.gitignore`、`design/port_usage.md` |
+| 系统接入 | `src/Cargo.toml`、`src/bucky_project.yaml`、`kernel/buckyos-api/src/{aiworkspace_client.rs,lib.rs,rbac_config.rs,node_control.rs}`、`kernel/scheduler/src/{system_config_builder.rs,main.rs}`、`stop.py`、`rootfs/bin/{stop.py,stop.ps1,stop_osx.sh,aiworkspace/kernel_pkg.toml}`、`.gitignore`、`design/port_usage.md`（现为 `sdk/zh_CN/enterprise/paths-and-ports.md`） |
 | 契约回写 | 第一期文档 §11；详细设计附录“决策记录”2026-10-05 各行 |
 
 ## 3. M1 必须回答的八个问题
