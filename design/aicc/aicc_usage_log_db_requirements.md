@@ -76,6 +76,7 @@ Table: `aicc_usage_event`
 | `finance_snapshot_json` | TEXT | YES | Optional provider/server reported finance snapshot. Non-authoritative. |
 | `created_at_ms` | INTEGER | NO | Event creation time in Unix milliseconds. |
 | `fallback_from` | TEXT | YES | Set when the usecase's "when unavailable" policy replaced the selected model: the exact model that failed. `provider_model` is the model that actually ran ([aicc_router.md §9.3](aicc_router.md#93-不可用时策略on_unavailable)). |
+| `origin_zone` | TEXT | YES | Set only on events imported by `credit.import` from another Zone's AICC: that Zone's DID. Events written here leave it empty ([aicc_user_policy.md §5.1](aicc_user_policy.md)). |
 | metered dimensions | BIGINT / DOUBLE PRECISION | YES | One column per other metered field of `usage_json`, named as the `AiUsage` field: `cache_read_input_tokens`, `cache_write_input_tokens`, `cache_write_1h_input_tokens`, `reasoning_tokens`, `audio_input_tokens`, `audio_output_tokens`, `image_input_tokens`, `image_output_tokens`, `video_input_tokens`, `video_output_tokens`, `image_units`, `reference_images`, `characters` (BIGINT); `audio_seconds`, `video_seconds`, `compute_seconds`, `megapixels` (DOUBLE PRECISION). Filled from `usage_json` on write (schema 7); events written before keep them only in `usage_json`. The column list is `usage_dimensions` in `frame/aicc/src/storage/mod.rs`. |
 
 Indexes:
@@ -138,8 +139,9 @@ Array filter fields use exact multi-value matching. Empty arrays mean no filter 
   - `groups`: only one page of grouped rows; requires `group_by`, no `time_bucket`
   - `page` and `groups` let a dashboard load its list, totals and breakdowns as separate requests, so paging one does not recompute the others
 - pagination for raw events
-  - `limit`
+  - `limit` (default 100, maximum 1000)
   - `cursor`
+  - `sort_order`: `desc` (default, newest first) or `asc` (oldest first). Events are ordered by `created_at_ms`, and events with the same time by `event_id`, both in the same direction, so a page boundary inside equal timestamps neither repeats nor skips an event. A cursor belongs to the order it was issued in: passing it with the other order is `InvalidCursor`. `total_count` does not depend on the order.
 - pagination for grouped rows (every mode that returns them)
   - `group_limit` (default and maximum 1000) and `group_offset`
   - groups are ordered by total tokens, then requests (both descending), then their values; `next_group_offset` is set while more groups remain
@@ -160,6 +162,22 @@ Output:
 - `next_group_offset` when more groups are available
 - `total` is absent in the `page` and `groups` modes
 - zero events return an empty `finance_totals` with `finance_complete=true`
+
+Paging all events of a range in time order (`output_mode: "page"` with `sort_order: "asc"`), for example to export or reconcile them:
+
+```json
+{ "time_range": { "kind": "explicit", "start_time_ms": 1764547200000, "end_time_ms": 1764633600000 },
+  "output_mode": "page", "sort_order": "asc", "limit": 500 }
+```
+
+The response carries the oldest 500 events, `total_count` and, while more remain, `next_cursor`. The next page repeats the same request with that cursor:
+
+```json
+{ "time_range": { "kind": "explicit", "start_time_ms": 1764547200000, "end_time_ms": 1764633600000 },
+  "output_mode": "page", "sort_order": "asc", "limit": 500, "cursor": "<next_cursor of the previous page>" }
+```
+
+Paging stops when a response has no `next_cursor`. The filters and the time range must stay the same across pages; the explicit range is half-open, `[start_time_ms, end_time_ms)`, so a relative range (`last_1d`) moves between pages and suits a list a person scrolls, not an export. Without `sort_order` the same requests page newest first.
 
 Required common queries:
 

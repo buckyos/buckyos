@@ -34,6 +34,8 @@ pub mod policy_methods {
     pub const CREDIT_RECHARGE: &str = "credit.recharge";
     pub const CREDIT_RECHARGE_GET: &str = "credit.recharge.get";
     pub const CREDIT_ADJUST: &str = "credit.adjust";
+    pub const CREDIT_EXPORT: &str = "credit.export";
+    pub const CREDIT_IMPORT: &str = "credit.import";
 
     pub fn is_policy_method(method: &str) -> bool {
         method.starts_with("policy.") || method.starts_with("price.") || method.starts_with("credit.")
@@ -44,9 +46,9 @@ pub mod policy_methods {
 pub const AICC_ON_BEHALF_OF_PARAM: &str = "on_behalf_of";
 /// RBAC resource a system service needs (`write`) to send `on_behalf_of`.
 pub const AICC_ON_BEHALF_OF_RESOURCE: &str = "obj://aicc/on_behalf_of";
-/// RBAC resource (`write`) of `credit.recharge`, `credit.recharge.get` and
-/// `credit.adjust`: the admin role by default, a payment gateway by a grant
-/// appended to `system/rbac/policy`.
+/// RBAC resource (`write`) of `credit.recharge`, `credit.recharge.get`,
+/// `credit.adjust`, `credit.export` and `credit.import`: the admin role by
+/// default, a payment gateway by a grant appended to `system/rbac/policy`.
 pub const AICC_CREDIT_RECHARGE_RESOURCE: &str = "obj://aicc/credit/recharge";
 /// Share of a limit at which it is shown as near its limit.
 pub const QUOTA_NEAR_LIMIT_PERCENT: u64 = 80;
@@ -836,9 +838,14 @@ pub struct PriceUpdateRequest {
 pub enum CreditEntryKind {
     Recharge,
     Adjust,
+    /// The balance moved to another Zone's AICC (`credit.export` with a
+    /// `transfer_id`); neither a recharge nor a charge.
+    TransferOut,
+    /// A balance moved in from another Zone's AICC (`credit.import`).
+    TransferIn,
 }
 
-/// A recharge or an adjustment.
+/// A recharge, an adjustment or one side of a balance transfer.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CreditEntry {
@@ -855,6 +862,10 @@ pub struct CreditEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub created_at_ms: i64,
+    /// The Zone (its DID) whose AICC wrote the entry, when that is not this
+    /// Zone: it came with the user's data (`credit.import`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_zone: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -909,6 +920,10 @@ pub struct CreditCharge {
     pub amount: String,
     pub status: CreditChargeStatus,
     pub settled_at_ms: i64,
+    /// The Zone (its DID) whose AICC settled the charge, when that is not
+    /// this Zone (`credit.import`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_zone: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1031,6 +1046,94 @@ pub struct CreditRechargeGetResponse {
     pub entry: Option<CreditEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<CreditAccount>,
+}
+
+/// `credit.export`: one page of a user's Credit data, found by the DID the
+/// account is bound to (its own DID or a DID bound by an administrator).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreditExportRequest {
+    pub did: String,
+    /// Also move the balance out: the first call with this id writes a
+    /// `transfer_out` entry that takes the balance to zero; the same id
+    /// again returns that transfer (idempotency key, up to 128 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_id: Option<String>,
+    /// `next_cursor` of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Records per page, default 500, at most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// A balance moved out by `credit.export`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CreditTransfer {
+    pub transfer_id: String,
+    /// What the target adds: the balance before the transfer (negative for
+    /// a debt).
+    pub amount: String,
+    pub created_at_ms: i64,
+}
+
+/// One record of an export page. Every record names its `origin_zone`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CreditExportRecord {
+    Entry(CreditEntry),
+    Charge(CreditCharge),
+    Usage(crate::AiccUsageEvent),
+}
+
+/// The answer of `credit.export` and, unchanged, the request of
+/// `credit.import`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreditExport {
+    pub did: String,
+    /// The exporting Zone (its DID).
+    pub source_zone: String,
+    /// The account in the exporting Zone.
+    pub user_id: String,
+    pub exported_at_ms: i64,
+    /// Balance in the exporting Zone after the transfer.
+    pub balance: String,
+    /// Present on every page of an export with a `transfer_id` that moved
+    /// a non-zero balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<CreditTransfer>,
+    /// Entries, then charges, then usage events, each oldest first.
+    pub records: Vec<CreditExportRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+pub type CreditImportRequest = CreditExport;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreditImportResponse {
+    /// The account here the DID is bound to.
+    pub user_id: String,
+    pub inserted: u64,
+    /// Imported records replaced by a newer copy (a charge whose usage
+    /// arrived late).
+    pub updated: u64,
+    /// Records already here.
+    pub skipped: u64,
+    /// Ids of records whose idempotency key here belongs to another record;
+    /// they were not imported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// The `transfer_in` entry of the page's transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<CreditEntry>,
+    /// The transfer had already been imported; nothing was added.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transfer_replayed: bool,
+    pub account: CreditAccount,
 }
 
 /// One limit that refused a call.

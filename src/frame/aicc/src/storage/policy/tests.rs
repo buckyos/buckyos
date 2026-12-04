@@ -292,6 +292,7 @@ async fn schema_five_preserves_existing_policy_id_version_and_subject() {
     .into_iter()
     .map(str::to_owned)
     .chain(crate::storage::drop_usage_dimension_columns())
+    .chain(crate::storage::drop_origin_zone_columns())
     {
         db.pool.execute(sql.as_str()).await.unwrap();
     }

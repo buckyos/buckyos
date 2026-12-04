@@ -344,6 +344,11 @@ export class MockPolicyWorld {
       this.balances.set(user, { micro: balance - amount, updated: at })
       this.charges.push({ attempt_id: this.id('att_'), task_id: this.id('task_'), user_id: user, app_id: app, provider_instance_name: exact.slice(exact.lastIndexOf('@') + 1), exact_model: exact, admitted_at_ms: at - 2000, tokens, amount: formatCreditMicro(amount), status, settled_at_ms: at })
     }
+    // alice moved here from another Zone (credit.import): her bill there came along, and her balance moved once.
+    const otherZone = 'did:web:us01.example'
+    this.entries.push({ entry_id: this.id('ce_'), user_id: 'alice', kind: 'recharge', amount: '20', balance_after: '20', recharge_id: 'rc-us01-1', operator: 'admin', created_at_ms: now - 40 * 24 * HOUR, origin_zone: otherZone })
+    this.entries.push({ entry_id: this.id('ce_'), user_id: 'alice', kind: 'transfer_out', amount: '-20', balance_after: '0', recharge_id: 'switch-1', operator: 'admin', created_at_ms: now - 35 * 24 * HOUR, origin_zone: otherZone })
+    entry('alice', 'transfer_in', 20_000_000n, now - 35 * 24 * HOUR)
     entry('alice', 'recharge', 150_000_000n, now - 20 * 24 * HOUR, 'Initial')
     // Historical usage is independent of the current policy catalog.
     charge('alice', 'aiworkspace', 'gpt-5.1@openai-main', 182_000, 0n, now - 3 * HOUR, 'free')

@@ -84,7 +84,14 @@ fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
     db.execute("UPDATE aicc_schema_meta SET schema_version=7", [])
         .unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
-    db.execute("UPDATE aicc_schema_meta SET schema_version=8", [])
+    // Version 8 lacks the custody of a voice, version 9 the origin Zone of
+    // imported records; AICC adds them on open.
+    for version in [8, 9] {
+        db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [version])
+            .unwrap();
+        assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    }
+    db.execute("UPDATE aicc_schema_meta SET schema_version=10", [])
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(err.unsupported && err.module == "aicc");

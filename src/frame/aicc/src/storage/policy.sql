@@ -18,13 +18,13 @@ CREATE TABLE IF NOT EXISTS aicc_credit_account (
 CREATE TABLE IF NOT EXISTS aicc_credit_entry (
  entry_id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, kind TEXT NOT NULL,
  amount_micro BIGINT NOT NULL, balance_after_micro BIGINT NOT NULL, external_ref_json TEXT,
- operator TEXT NOT NULL, note TEXT, created_at_ms BIGINT NOT NULL);
+ operator TEXT NOT NULL, note TEXT, created_at_ms BIGINT NOT NULL, origin_zone TEXT);
 CREATE INDEX IF NOT EXISTS idx_aicc_credit_entry_user_time ON aicc_credit_entry(user_id, created_at_ms);
 CREATE TABLE IF NOT EXISTS aicc_credit_charge (
  attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, usage_event_id TEXT, user_id TEXT NOT NULL, app_id TEXT,
  operator_id TEXT, provider_instance_name TEXT NOT NULL, exact_model TEXT NOT NULL,
  admitted_at_ms BIGINT NOT NULL, tokens BIGINT NOT NULL, credit_micro BIGINT NOT NULL, status TEXT NOT NULL,
- pricing_json TEXT NOT NULL, settled_at_ms BIGINT NOT NULL);
+ pricing_json TEXT NOT NULL, settled_at_ms BIGINT NOT NULL, origin_zone TEXT);
 CREATE INDEX IF NOT EXISTS idx_aicc_credit_charge_user_time ON aicc_credit_charge(user_id, settled_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_credit_charge_task ON aicc_credit_charge(task_id);
 CREATE TABLE IF NOT EXISTS aicc_quota_counter (

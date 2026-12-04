@@ -175,6 +175,16 @@ test('AI Credit: balances, recharge once with a preview, adjustment with a reaso
   await expect(ledger.getByTestId('ledger-item').first()).toHaveAttribute('data-type', 'recharge')
   await expect(ledger.locator('[data-testid="ledger-item"][data-type="charge"]')).toHaveCount(3)
   await page.screenshot({ path: testInfo.outputPath('credit-ledger.png'), fullPage: true })
+
+  // Records imported with another Zone's data name that Zone; the balance moved in once.
+  await ledger.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'alice', exact: true }).click()
+  await expect(ledger.locator('[data-testid="ledger-item"][data-type="transfer_in"]')).toContainText('Moved from another Zone')
+  const moved = ledger.locator('[data-testid="ledger-item"][data-type="transfer_out"]')
+  await expect(moved).toContainText('Moved to another Zone')
+  await expect(moved).toContainText('Recorded in did:web:us01.example')
+  await expect(ledger.locator('[data-testid="ledger-item"][data-type="transfer_in"]')).not.toContainText('Recorded in')
+  await page.screenshot({ path: testInfo.outputPath('credit-ledger-moved.png'), fullPage: true })
   expect(errors).toEqual([])
 })
 

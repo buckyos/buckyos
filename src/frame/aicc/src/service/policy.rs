@@ -15,7 +15,9 @@ use crate::storage::{ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteE
 use buckyos_api::{
     format_credit_micro, parse_credit_micro, policy_methods, AiccPolicy, AiccPolicyView,
     CreditAccount, CreditAccountGetRequest, CreditAccountListRequest, CreditAccountListResponse,
-    CreditAdjustRequest, CreditChargeStatus, CreditEntryKind, CreditEntryResponse,
+    CreditAdjustRequest, CreditChargeStatus, CreditEntryKind, CreditEntryResponse, CreditExport,
+    CreditExportRecord, CreditExportRequest, CreditImportRequest, CreditImportResponse,
+    CreditTransfer,
     CreditInsufficientDetails, CreditLedgerListRequest, CreditLedgerListResponse,
     CreditPriceState, CreditRechargeGetRequest, CreditRechargeGetResponse, CreditRechargeRequest,
     EffectiveLimit, EffectiveModel, LimitResource, LimitStatus, LimitUnit, ModelCreditPrice,
@@ -132,7 +134,13 @@ pub(crate) trait PolicyPort: Send + Sync {
 pub(crate) struct PolicyService {
     storage: Arc<AiccStorage>,
     directory: Arc<dyn UserDirectory>,
+    /// This Zone's DID; read from the runtime when not set.
+    zone: Option<String>,
 }
+
+/// Records of a `credit.export` page by default and at most.
+const EXPORT_PAGE: u32 = 500;
+const MAX_EXPORT_PAGE: u32 = 1_000;
 
 const MAX_REQUEST_ID_LEN: usize = 128;
 const MAX_NOTE_LEN: usize = 500;
@@ -381,7 +389,24 @@ fn effective_limit(
 
 impl PolicyService {
     pub(crate) fn new(storage: Arc<AiccStorage>, directory: Arc<dyn UserDirectory>) -> Self {
-        Self { storage, directory }
+        Self {
+            storage,
+            directory,
+            zone: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_zone(mut self, zone: &str) -> Self {
+        self.zone = Some(zone.to_string());
+        self
+    }
+
+    fn local_zone(&self) -> Result<String, RPCErrors> {
+        match &self.zone {
+            Some(zone) => Ok(zone.clone()),
+            None => Ok(get_buckyos_api_runtime()?.zone_id.to_string()),
+        }
     }
 
     pub(super) fn storage(&self) -> &AiccStorage {
@@ -1520,6 +1545,150 @@ impl PolicyService {
         .await
     }
 
+    /// The account a DID stands for here (design/aicc/aicc_user_policy.md
+    /// §5.1); the DID comes back in its canonical form.
+    async fn account_by_did(&self, did: &str) -> Result<(String, String), RPCErrors> {
+        let did = name_lib::DID::from_str(did.trim())
+            .map_err(|_| invalid("did is not a DID"))?
+            .to_string();
+        let user_id = self
+            .directory
+            .account_by_did(&did)
+            .await?
+            .ok_or_else(|| invalid("no account of this Zone is bound to the DID"))?;
+        if PolicySubject::parse(&user_id).is_some_and(|subject| matches!(subject, PolicySubject::Token(_))) {
+            return Err(invalid("no account of this Zone is bound to the DID"));
+        }
+        self.account_of(&user_id).await?;
+        Ok((did, user_id))
+    }
+
+    fn valid_transfer_id(id: &str) -> Result<(), RPCErrors> {
+        // `<id>:in` keys the receiving side.
+        if id.trim().is_empty() || id.len() > MAX_REQUEST_ID_LEN - 3 {
+            return Err(invalid("transfer_id is invalid"));
+        }
+        Ok(())
+    }
+
+    /// One page of a user's Credit data; with a transfer id the balance
+    /// moves out first.
+    async fn export(
+        &self,
+        caller: &AuthorizedCaller,
+        request: CreditExportRequest,
+    ) -> Result<CreditExport, RPCErrors> {
+        let (did, user_id) = self.account_by_did(&request.did).await?;
+        let zone = self.local_zone()?;
+        let now = now_i64();
+        let transfer = match request.transfer_id.as_deref() {
+            None => None,
+            Some(transfer_id) => {
+                Self::valid_transfer_id(transfer_id)?;
+                self.storage
+                    .credit_transfer_out(&user_id, transfer_id, &did, &Self::operator(caller), now)
+                    .await
+                    .map_err(write_error)?
+                    .map(|entry| -> Result<CreditTransfer, RPCErrors> {
+                        let moved = parse_credit_micro(&entry.amount)
+                            .ok_or_else(|| storage_unavailable("credit_account"))?;
+                        Ok(CreditTransfer {
+                            transfer_id: transfer_id.to_string(),
+                            amount: format_credit_micro(-moved),
+                            created_at_ms: entry.created_at_ms,
+                        })
+                    })
+                    .transpose()?
+            }
+        };
+        let limit = request.limit.unwrap_or(EXPORT_PAGE).clamp(1, MAX_EXPORT_PAGE) as usize;
+        let (records, next_cursor) = self
+            .storage
+            .credit_export_page(&user_id, &zone, request.cursor.as_deref(), limit)
+            .await
+            .map_err(|error| match error {
+                StorageError::InvalidCursor => invalid("the cursor is invalid"),
+                error => {
+                    log::warn!("credit export of {user_id} failed: {error}");
+                    storage_unavailable("credit_account")
+                }
+            })?;
+        let (balance, _) = self.balance(&user_id).await?;
+        Ok(CreditExport {
+            did,
+            source_zone: zone,
+            user_id,
+            exported_at_ms: now,
+            balance: format_credit_micro(balance),
+            transfer,
+            records,
+            next_cursor,
+        })
+    }
+
+    /// Import one export page of another Zone into the account its DID
+    /// stands for here.
+    async fn import(
+        &self,
+        caller: &AuthorizedCaller,
+        page: CreditImportRequest,
+    ) -> Result<CreditImportResponse, RPCErrors> {
+        if page.records.len() > MAX_EXPORT_PAGE as usize {
+            return Err(invalid("an import page holds at most 1000 records"));
+        }
+        if page.source_zone.trim().is_empty() || page.user_id.trim().is_empty() {
+            return Err(invalid("source_zone and user_id are required"));
+        }
+        if let Some(transfer) = &page.transfer {
+            Self::valid_transfer_id(&transfer.transfer_id)?;
+            parse_credit_micro(&transfer.amount)
+                .filter(|amount| *amount != 0)
+                .ok_or_else(|| invalid("the transfer amount is a non-zero signed amount"))?;
+        }
+        for record in &page.records {
+            let (amounts, id) = match record {
+                CreditExportRecord::Entry(entry) => {
+                    (vec![&entry.amount, &entry.balance_after], &entry.entry_id)
+                }
+                CreditExportRecord::Charge(charge) => (vec![&charge.amount], &charge.attempt_id),
+                CreditExportRecord::Usage(event) => {
+                    (event.credit.iter().collect(), &event.event_id)
+                }
+            };
+            if id.trim().is_empty()
+                || amounts
+                    .iter()
+                    .any(|amount| parse_credit_micro(amount).is_none())
+            {
+                return Err(invalid(format!("record `{id}` is invalid")));
+            }
+        }
+        let (_, user_id) = self.account_by_did(&page.did).await?;
+        let zone = self.local_zone()?;
+        let outcome = self
+            .storage
+            .credit_import_page(&user_id, &zone, &page, &Self::operator(caller), now_i64())
+            .await
+            .map_err(|error| match error {
+                PolicyWriteError::Storage(StorageError::InvalidRecord(message)) => invalid(message),
+                error => write_error(error),
+            })?;
+        let (transfer, transfer_replayed) = match outcome.transfer {
+            Some((entry, replayed)) => (Some(entry), replayed),
+            None => (None, false),
+        };
+        Ok(CreditImportResponse {
+            account: Self::account_view(&user_id, (outcome.balance_micro, outcome.updated_at_ms)),
+            user_id,
+            inserted: outcome.inserted,
+            updated: outcome.updated,
+            skipped: outcome.skipped,
+            conflicts: outcome.conflicts,
+            transfer,
+            transfer_replayed,
+        })
+    }
+
     async fn recharge_get(
         &self,
         request: CreditRechargeGetRequest,
@@ -1642,6 +1811,12 @@ impl PolicyPort for PolicyService {
             }
             policy_methods::CREDIT_ADJUST => {
                 to_value(self.adjust(caller, parse(params, method)?).await?)
+            }
+            policy_methods::CREDIT_EXPORT => {
+                to_value(self.export(caller, parse(params, method)?).await?)
+            }
+            policy_methods::CREDIT_IMPORT => {
+                to_value(self.import(caller, parse(params, method)?).await?)
             }
             _ => Err(RPCErrors::UnknownMethod(method.to_string())),
         }

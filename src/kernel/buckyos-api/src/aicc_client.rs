@@ -6094,6 +6094,23 @@ impl AiccClient {
         self.policy_call(policy_methods::POLICY_STATUS, &request).await
     }
 
+    /// One page of a user's Credit data, found by DID; with a `transfer_id`
+    /// the balance also moves out (design/aicc/aicc_user_policy.md §5.1).
+    pub async fn credit_export(
+        &self,
+        request: crate::CreditExportRequest,
+    ) -> std::result::Result<crate::CreditExport, RPCErrors> {
+        self.policy_call(policy_methods::CREDIT_EXPORT, &request).await
+    }
+
+    /// Import a page `credit_export` returned by another Zone's AICC.
+    pub async fn credit_import(
+        &self,
+        request: &crate::CreditImportRequest,
+    ) -> std::result::Result<crate::CreditImportResponse, RPCErrors> {
+        self.policy_call(policy_methods::CREDIT_IMPORT, request).await
+    }
+
     /// One `api_token.*` method (see [`crate::api_token_methods`]).
     pub async fn api_token_call<Req, Resp>(
         &self,

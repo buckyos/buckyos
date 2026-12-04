@@ -418,8 +418,9 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
 }
 /// AICC migrates these versions on first open. Current databases must already
 /// contain the reusable policy definitions and entity assignments, the usage
-/// dimension columns and the personal voice table.
-const AICC_SELF_UPGRADED_SCHEMAS: [i64; 5] = [3, 4, 5, 6, 7];
+/// dimension columns, the personal voice tables with the custody of a voice,
+/// and the origin Zone of imported usage, entries and charges.
+const AICC_SELF_UPGRADED_SCHEMAS: [i64; 7] = [3, 4, 5, 6, 7, 8, 9];
 const AICC_SCHEMA_MARKER: &str = "SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'";
 
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
@@ -452,7 +453,7 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 ],
             )?),
         };
-        verify_schema(ctx, &db, 8, Some(AICC_SCHEMA_MARKER), schema)?;
+        verify_schema(ctx, &db, 10, Some(AICC_SCHEMA_MARKER), schema)?;
     }
     Ok(())
 }
