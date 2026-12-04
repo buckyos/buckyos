@@ -6,10 +6,14 @@ name: ext-llm Release
 # and mirrors it to R2 (ext-tools/ext-llm/<version>/), next to ext-core and ext-fonts.
 # The package carries no engine: every llama.cpp build, the CUDA runtime a CUDA build needs,
 # and mlx-serve (MLX models on Apple Silicon), is an online item a node downloads from its
-# project's release on GitHub. The gate is every online item of every platform downloading
+# project's release on GitHub. What a Linux payload carries besides the manifest is libgomp
+# (GCC's OpenMP runtime, which every Linux llama.cpp build loads and a minimal system lacks),
+# Ubuntu's build with its license; a release publishes its corresponding source (Ubuntu's
+# gcc-10 source package) next to the payloads. The gate is every online item of every platform downloading
 # from the manifest's address with the manifest's size and SHA256 and unpacking into
 # <item>/bin/ as a node does it, every llama.cpp build (llama-*) having llama-server there
-# and mlx-serve having mlx-serve, the Linux x86_64 CPU build running, and node_daemon's
+# and mlx-serve having mlx-serve, the Linux x86_64 CPU build running, also on a system
+# without libgomp with the payload's lib/, and node_daemon's
 # real-engine test passing on that build with the smallest model. Any failure publishes
 # nothing. mlx-serve itself only runs on a Mac (macOS 26.2+): that half of the engine
 # consistency check (engine_check.py) is run there by hand.
@@ -123,6 +127,26 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" \
             https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf
           echo "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf  $RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" | sha256sum -c -
+      # The runner has libgomp (with gcc); ubuntu:24.04 does not, like a cloud image. There the build runs with the
+      # payload's lib/ on its library path, as node_daemon runs it, and answers.
+      - name: The CPU build on a system without libgomp, with the payload's lib/
+        run: |
+          set -euo pipefail
+          llama="$RUNNER_TEMP/tools/online/llama-cpu"
+          lib="$RUNNER_TEMP/payload/linux-x86_64/store/ext-llm/lib"
+          if docker run --rm -v "$llama:/llama:ro" ubuntu:24.04 /llama/bin/llama-server --version; then
+            echo "::error::ubuntu:24.04 has libgomp: this check checks nothing" >&2
+            exit 1
+          fi
+          docker run -d --name no-libgomp -p 127.0.0.1:18089:8080 -v "$llama:/llama:ro" -v "$lib:/ext-llm-lib:ro" \
+            -v "$RUNNER_TEMP/gguf:/gguf:ro" -e LD_LIBRARY_PATH=/ext-llm-lib ubuntu:24.04 \
+            /llama/bin/llama-server --model /gguf/Qwen3.5-0.8B-Q4_0.gguf --host 0.0.0.0 --port 8080 --device none --ctx-size 2048
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:18089/health >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:18089/v1/chat/completions -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}' \
+            | python3 -c 'import json, sys; body = json.load(sys.stdin); print(body["choices"][0]["message"]["content"]); assert body["usage"]["completion_tokens"] > 0 and body["choices"][0]["message"]["content"].strip()'
+          docker exec no-libgomp grep -q /ext-llm-lib/libgomp.so.1 /proc/1/maps
+          docker rm -f no-libgomp
       - name: node_daemon's real-engine test
         working-directory: ./src
         env:
@@ -166,6 +190,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dist/ext-llm-*.tar.gz
             ${{ runner.temp }}/dist/ext-llm-*.pikg
+            ${{ runner.temp }}/dist/gcc-10_*
             ${{ runner.temp }}/dist/manifest.json
           compression-level: 0
           if-no-files-found: error
@@ -206,7 +231,7 @@ jobs:
           dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
           r2 = Path(os.environ["RUNNER_TEMP"]) / "r2"
           package = json.loads((dist / "manifest.json").read_text())["packages"]["ext-llm"]
-          for entry in list(package["platforms"].values()) + [package["pikg"]]:
+          for entry in list(package["platforms"].values()) + [package["pikg"]] + package["sources"]:
               target = r2 / entry["path"]
               target.parent.mkdir(parents=True, exist_ok=True)
               shutil.copy2(dist / entry["file"], target)
@@ -230,5 +255,5 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
-          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
-          gh release create "ext-llm-v$VERSION" --target "$GITHUB_SHA" --title "ext-llm $VERSION" --notes "$notes" --latest=false ext-llm-*.tar.gz ext-llm-*.pikg manifest.json
+          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. The Linux payloads carry libgomp (GCC's OpenMP runtime, GPL-3.0 with the GCC Runtime Library Exception), Ubuntu's build; the gcc-10_* files are its corresponding source, Ubuntu's source package. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
+          gh release create "ext-llm-v$VERSION" --target "$GITHUB_SHA" --title "ext-llm $VERSION" --notes "$notes" --latest=false ext-llm-*.tar.gz ext-llm-*.pikg gcc-10_* manifest.json

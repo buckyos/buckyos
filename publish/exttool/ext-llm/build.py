@@ -5,12 +5,15 @@ The package carries no engine. Each build of llama.cpp, the CUDA runtime a CUDA 
 Apple Silicon), is an online item of ext-manifest.json: a node downloads the upstream's own release archive into <tools>/online/<item>/ when it deploys a
 model that needs that build, or when an administrator asks for it. Every item unpacks to <item>/bin/, so a node finds
 llama-server at online/<item>/bin/llama-server[.exe] and a runtime's libraries in online/<item>/bin/. What the payload
-holds is the manifest and a notice. Every platform has the same payload but for the line of the notice that names it
-(a PIKG takes no two sub-packages with one digest), and a build gives the same bytes every time.
+holds is the manifest and a notice, and on Linux libgomp (GOMP below). The notice names the platform (a PIKG takes no
+two sub-packages with one digest), and a build gives the same bytes every time.
 
   build.py                       payload/<platform>/
   build.py --archive             and dist/ext-llm-<version>-<platform>.tar.gz
-  build.py release --pikg <file> dist/manifest.json of a release: per platform the file, sha256, size and R2 path
+  build.py release --pikg <file> dist/manifest.json of a release: per platform the file, sha256, size and R2 path; and
+                                 libgomp's corresponding source in dist/
+
+Downloads (libgomp and its source, pinned by SHA256) are kept in .cache/ ($EXT_LLM_CACHE).
 """
 from __future__ import annotations
 
@@ -19,14 +22,48 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tarfile
+import urllib.request
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "ext-manifest.json"
 PACKAGE = "ext-llm"
 SCHEMA = "buckyos.ext-tools/v1"
+CACHE = Path(os.environ.get("EXT_LLM_CACHE") or HERE / ".cache")
+R2 = "https://buckyos-installer.tbudr.top/ext-tools/ext-llm"
+
+# libgomp.so.1, GCC's OpenMP runtime: every Linux build of llama.cpp loads it and a minimal system (a cloud image, a
+# container) lacks it, so a Linux payload carries one in store/ext-llm/lib/, which node_daemon puts on the engines'
+# library path (model_runtime/detect.rs `build_lib_dirs`). It is Ubuntu 20.04's build of GCC 10.5, unchanged: it needs
+# glibc 2.17, has the OpenMP symbols llama.cpp uses (GOMP_4.5, OMP_1.0), and its package unpacks with the standard
+# library (xz). GPL-3.0 with the GCC Runtime Library Exception 3.1: the texts are in LICENSES/libgomp/ (from the GCC
+# 10.5.0 source), and a release publishes the corresponding source, Ubuntu's source package, next to the payloads.
+GOMP_PACKAGE = "libgomp1 10.5.0-1ubuntu1~20.04"
+GOMP = {
+    "linux-x86_64": {
+        "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/libgomp1_10.5.0-1ubuntu1~20.04_amd64.deb",
+        "sha256": "1748606410f62d406588ff7c84ec6e0664cca48d7ecac0b539fecd51ac2219bd",
+        "member": "usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0",
+    },
+    "linux-aarch64": {
+        "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/gcc-10/libgomp1_10.5.0-1ubuntu1~20.04_arm64.deb",
+        "sha256": "8d2c8b1cda22249a8deb105ee274d622315026f7394be31ddc94073c30b82378",
+        "member": "usr/lib/aarch64-linux-gnu/libgomp.so.1.0.0",
+    },
+}
+GOMP_SOURCE_PACKAGE = "gcc-10 10.5.0-1ubuntu1~20.04"
+GOMP_SOURCE = [
+    {"url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/gcc-10_10.5.0-1ubuntu1~20.04.dsc",
+     "sha256": "74c66739e1b4e5d6add5d8ab8f37f8509cbb5a08052827c88805fa397ea4382e"},
+    {"url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/gcc-10_10.5.0.orig.tar.gz",
+     "sha256": "57aee1976fee1f8d4b89ee7c40e4421fd7382590faeba9a2b1edd79ab8f7b2ee"},
+    {"url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-10/gcc-10_10.5.0-1ubuntu1~20.04.debian.tar.xz",
+     "sha256": "c28ebc634208673949953344b3df402537c595a22df7496978f9e697c01b4ffe"},
+]
+GOMP_LICENSES = HERE / "LICENSES" / "libgomp"
 
 
 def manifest() -> dict:
@@ -34,6 +71,7 @@ def manifest() -> dict:
 
 
 def notice(m: dict, platform: str) -> str:
+    gomp = GOMP.get(platform)
     lines = [
         f"# ext-llm {m['version']} for {platform}",
         "",
@@ -42,7 +80,7 @@ def notice(m: dict, platform: str) -> str:
         "project's own release on GitHub, and checks it against the SHA256 given here. BuckyOS does not distribute these",
         "builds. Each comes under its own license.",
         "",
-        "The files of this package (ext-manifest.json and this notice) are BuckyOS's, AGPL-3.0-only.",
+        "ext-manifest.json and this notice are BuckyOS's, AGPL-3.0-only." + (" lib/ and LICENSES/ are libgomp's (last section)." if gomp else ""),
         "",
     ]
     for item in m["online"]:
@@ -50,7 +88,59 @@ def notice(m: dict, platform: str) -> str:
         if source is None:
             continue
         lines += [f"## {item['id']} {item['version']}", "", item["desc"], "", f"- {source['url']}", f"- sha256 {source['sha256']}", f"- {item['license']}", ""]
+    if gomp:
+        lines += [
+            "## libgomp 10.5.0 (lib/libgomp.so.1)",
+            "",
+            "GCC's OpenMP runtime. Every Linux build of llama.cpp above loads it and a minimal system lacks it, so this",
+            "package carries it; node_daemon puts lib/ on the engines' library path. It is Ubuntu's build, unchanged:",
+            f"{GOMP_PACKAGE}, {gomp['url']}, sha256 {gomp['sha256']}.",
+            "It comes under the GNU General Public License version 3 with the GCC Runtime Library Exception version 3.1,",
+            "whose texts are in LICENSES/libgomp/.",
+            "",
+            f"Its corresponding source is Ubuntu's source package {GOMP_SOURCE_PACKAGE}, published with this release of",
+            "ext-llm:",
+            "",
+        ]
+        for source in GOMP_SOURCE:
+            name = source["url"].rsplit("/", 1)[-1]
+            lines += [f"- {R2}/{m['version']}/source/{name}", f"  sha256 {source['sha256']}, also at {source['url']}"]
+        lines.append("")
     return "\n".join(lines)
+
+
+def fetch(url: str, sha256: str) -> Path:
+    """A pinned download, kept in the cache under its SHA256."""
+    target = CACHE / f"{sha256}-{url.rsplit('/', 1)[-1]}"
+    if target.is_file() and sha256_of(target) == sha256:
+        return target
+    CACHE.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    with urllib.request.urlopen(url, timeout=600) as response, partial.open("wb") as out:
+        shutil.copyfileobj(response, out)
+    actual = sha256_of(partial)
+    if actual != sha256:
+        partial.unlink()
+        raise ValueError(f"{url}: sha256 {actual}, expected {sha256}")
+    partial.replace(target)
+    return target
+
+
+def deb_file(deb: Path, member: str) -> bytes:
+    """One file of a .deb: an ar archive around data.tar.xz."""
+    data = deb.read_bytes()
+    if not data.startswith(b"!<arch>\n"):
+        raise SystemExit(f"{deb}: not a .deb")
+    offset = 8
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        name = header[:16].decode().strip().rstrip("/")
+        size = int(header[48:58].decode().strip())
+        if name == "data.tar.xz":
+            with tarfile.open(fileobj=io.BytesIO(data[offset + 60:offset + 60 + size]), mode="r:xz") as tar:
+                return tar.extractfile("./" + member).read()
+        offset += 60 + size + (size & 1)
+    raise SystemExit(f"{deb}: no data.tar.xz")
 
 
 def write_payload(dest: Path, platform: str) -> None:
@@ -61,6 +151,11 @@ def write_payload(dest: Path, platform: str) -> None:
     store.mkdir(parents=True)
     shutil.copyfile(MANIFEST, dest / "ext-manifest.json")
     (store / "NOTICE.md").write_text(notice(m, platform), encoding="utf-8")
+    gomp = GOMP.get(platform)
+    if gomp:
+        (store / "lib").mkdir()
+        (store / "lib" / "libgomp.so.1").write_bytes(deb_file(fetch(gomp["url"], gomp["sha256"]), gomp["member"]))
+        shutil.copytree(GOMP_LICENSES, store / "LICENSES" / "libgomp")
 
 
 def write_tar(payload: Path, target: Path) -> None:
@@ -100,7 +195,11 @@ def release(dist: Path, pikg: Path | None) -> dict:
             raise SystemExit(f"{tar}: missing; run build.py --archive first")
         sha = sha256_of(tar)
         platforms[platform] = {"file": tar.name, "sha256": f"sha256:{sha}", "size": tar.stat().st_size, "path": f"ext-tools/{PACKAGE}/{version}/{platform}/{sha}.tar.gz"}
-    package = {"version": version, "manifest": m, "platforms": platforms}
+    package = {"version": version, "manifest": m, "platforms": platforms, "sources": []}
+    for source in GOMP_SOURCE:
+        name = source["url"].rsplit("/", 1)[-1]
+        shutil.copyfile(fetch(source["url"], source["sha256"]), dist / name)
+        package["sources"].append({"file": name, "sha256": f"sha256:{source['sha256']}", "size": (dist / name).stat().st_size, "path": f"ext-tools/{PACKAGE}/{version}/source/{name}", "for": "libgomp"})
     if pikg is not None:
         sha = sha256_of(pikg)
         package["pikg_digest"] = f"sha256:{sha}"

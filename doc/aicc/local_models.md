@@ -96,6 +96,7 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 | --- | --- | --- |
 | `$BUCKYOS_ROOT/data/cache/local-models/weights/<cydir 的十六进制 id>/` | 权重文件，上游原名 | 在 cache 分区：可以从下载服务重新取。目录按内容 id 命名，权重不变的升级不会重下。同时以 Local Link 登记在节点的 named store 里，不占第二份磁盘。卸载时安装器删掉文件、Local Link 记录和 pin |
 | `$BUCKYOS_ROOT/tools/online/<在线项>/` | 引擎构建 | 属于扩展包 `ext-llm`，卸载模型不删 |
+| `$BUCKYOS_ROOT/tools/store/ext-llm/lib/` | `libgomp.so.1`（只在 Linux） | `ext-llm` 包本身带的。llama.cpp 的 Linux 构建都要加载 GCC 的 OpenMP 运行库，最小安装的系统（云镜像、容器）没有。用的是 Ubuntu 20.04 编的 GCC 10.5（要求 glibc 2.17），原样放进来；许可是 GPL-3.0 加 GCC 运行库例外，许可文本在同目录的 `LICENSES/`，对应源码（Ubuntu 的 gcc-10 源码包）随 `ext-llm` 的版本发在 R2 和 GitHub Release |
 | `local-models` 的数据目录 | config_feed 的订阅缓存 | 由 config_feed 自己管 |
 
 `local-models` 不建数据库，也没有只在内存里的真相：装了哪些模型看 system-config 里类型是 `model` 的 App，哪个在运行看 spec 和实例配置。服务重启后从这些键恢复，正在运行的模型 idle 计时从重启那一刻重新开始。

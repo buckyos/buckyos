@@ -354,7 +354,7 @@ pub(crate) struct Probe {
     #[serde(default)]
     pub devices: BTreeMap<String, String>,
     pub detect_seq: u64,
-    /// Versions of the online items it ran from.
+    /// What it holds for besides the detection: [`build_versions`].
     #[serde(default)]
     pub versions: Vec<String>,
 }
@@ -410,9 +410,34 @@ fn items_state(entries: &BTreeMap<String, ExtToolsOnlineEntry>, items: &[&str]) 
     }
 }
 
+/// What a probe of a build holds for, besides one detection: the versions of its online items and of ext-llm, whose
+/// `lib/` a Linux build loads too ([`build_lib_dirs`]). An upgrade of either probes the build again, so a build that
+/// failed for want of a library works once a package that carries it is in place.
+pub(crate) fn build_versions(items: &[&str], item_version: impl Fn(&str) -> Option<String>, package_version: Option<&str>) -> Vec<String> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut versions: Vec<String> = items.iter().filter_map(|item| item_version(item).map(|v| format!("{item}@{v}"))).collect();
+    if let Some(version) = package_version {
+        versions.push(format!("{EXT_LLM_PACKAGE_ID}@{version}"));
+    }
+    versions
+}
+
+/// The libraries a build loads besides its own, in front of the system's: the `bin/` of its other online items (a CUDA
+/// runtime) and, for a Linux build, the `lib/` ext-llm carries: `libgomp.so.1`, GCC's OpenMP runtime, which every Linux
+/// build of llama.cpp loads and a minimal system (a cloud image, a container) lacks.
+pub(crate) fn build_lib_dirs(tools_root: &Path, platform: &str, item_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = item_dirs.iter().skip(1).map(|d| d.join("bin")).collect();
+    if !item_dirs.is_empty() && platform.starts_with("linux-") {
+        dirs.push(tools_root.join("store").join(EXT_LLM_PACKAGE_ID).join("lib"));
+    }
+    dirs
+}
+
 /// The online items of a build in place: their directories, first the one with the engine. Asks the reconciler for
 /// the missing ones and waits for them.
-async fn ensure_items(env: &ModelEnv, node_id: &str, items: &[&str]) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+async fn ensure_items(env: &ModelEnv, node_id: &str, items: &[&str]) -> Result<Vec<PathBuf>, String> {
     let tools = ToolsRoot::new(env.tools_root());
     let mut asked_at: BTreeMap<String, std::time::Instant> = BTreeMap::new();
     loop {
@@ -453,9 +478,7 @@ async fn ensure_items(env: &ModelEnv, node_id: &str, items: &[&str]) -> Result<(
             }
         }
         if !waiting {
-            let dirs = items.iter().map(|item| env.tools_root().join("online").join(item)).collect();
-            let versions = items.iter().map(|item| format!("{item}@{}", entries[*item].version)).collect();
-            return Ok((dirs, versions));
+            return Ok(items.iter().map(|item| env.tools_root().join("online").join(item)).collect());
         }
         tokio::time::sleep(ITEM_POLL).await;
     }
@@ -505,15 +528,19 @@ pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engi
             if let Some(skip) = &candidate.skip {
                 return Err(skip.clone());
             }
-            let known = env.probes().builds.get(build.id).cloned();
-            if let Some(probe) = known.as_ref().filter(|p| !p.usable && p.detect_seq == settings.detect_seq) {
+            let tools = ToolsRoot::new(env.tools_root());
+            let package_version = tools.install_record(EXT_LLM_PACKAGE_ID).map(|r| r.version);
+            let entries = tools.online();
+            let versions = build_versions(build.online_items, |i| entries.get(i).map(|e| e.version.clone()), package_version.as_deref());
+            let known = env.probes().builds.get(build.id).cloned().filter(|p| p.detect_seq == settings.detect_seq && p.versions == versions);
+            if let Some(probe) = known.as_ref().filter(|p| !p.usable) {
                 return Err(probe.reason.clone().unwrap_or_else(|| format!("{} did not work here", build.id)));
             }
-            let (dirs, versions) = if build.online_items.is_empty() { (Vec::new(), Vec::new()) } else { ensure_items(env, node_id, build.online_items).await? };
+            let dirs = if build.online_items.is_empty() { Vec::new() } else { ensure_items(env, node_id, build.online_items).await? };
             let item_dir = dirs.first().cloned().unwrap_or_default();
             let binary = launcher.binary(&item_dir);
-            let lib_dirs: Vec<PathBuf> = dirs.iter().skip(1).map(|d| d.join("bin")).collect();
-            if let Some(probe) = known.filter(|p| p.usable && p.detect_seq == settings.detect_seq && p.versions == versions) {
+            let lib_dirs = build_lib_dirs(&env.tools_root(), build.platform, &dirs);
+            if let Some(probe) = known {
                 return Ok((binary, lib_dirs, probe.devices));
             }
             match probe_build(launcher.as_ref(), build, &binary, &lib_dirs, &hardware).await {
@@ -554,7 +581,9 @@ pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engi
 /// The node's `model_runtime/status` as of now.
 pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &ModelRuntimeSettings, answered_seq: u64) -> ModelRuntimeStatus {
     let probes = env.probes();
-    let entries = ToolsRoot::new(env.tools_root()).online();
+    let tools = ToolsRoot::new(env.tools_root());
+    let entries = tools.online();
+    let package_version = tools.install_record(EXT_LLM_PACKAGE_ID).map(|r| r.version);
     let mut engines = BTreeMap::new();
     for engine in ENGINES.iter().filter(|e| env.launcher(e.id).is_some()) {
         let requested = settings.backend_for(engine.id).to_string();
@@ -570,7 +599,8 @@ pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &Model
         let mut reasons = Vec::new();
         for candidate in chain {
             let build = candidate.build;
-            let probe = probes.builds.get(build.id).filter(|p| p.detect_seq == settings.detect_seq);
+            let versions = build_versions(build.online_items, |i| entries.get(i).map(|e| e.version.clone()), package_version.as_deref());
+            let probe = probes.builds.get(build.id).filter(|p| p.detect_seq == settings.detect_seq && p.versions == versions);
             let build_state = items_state(&entries, build.online_items);
             let item_error = build.online_items.iter().find_map(|i| entries.get(*i).and_then(|e| e.status.error.clone()));
             let (probe_state, reason) = match (&candidate.skip, probe) {

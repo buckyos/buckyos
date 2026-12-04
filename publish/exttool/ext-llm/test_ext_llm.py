@@ -1,11 +1,13 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -86,11 +88,17 @@ class EngineCheckTests(unittest.TestCase):
         import engine_check
 
         class Args:
-            binary, model, mmproj, ctx_size, cpu = "bin", "model", "mmproj", 4096, True
+            binary, model, mmproj, ctx_size, cpu, device, lib_dir = "bin", "model", "mmproj", 4096, True, None, ["/t/store/ext-llm/lib"]
 
         with tempfile.TemporaryDirectory() as home:
             command, env = engine_check.engine_command(engine, Args, 1234, "key", Path(home))
         return {a for a in command if a.startswith("--")}, env
+
+    def test_the_lib_dirs_go_in_front_of_the_library_path(self):
+        for engine in ("llama", "mlx"):
+            _, env = self.flags(engine)
+            var = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+            self.assertTrue(env[var].startswith("/t/store/ext-llm/lib"), env[var])
 
     def test_the_command_lines_are_node_daemons(self):
         runtime = ROOT / "src" / "kernel" / "node_daemon" / "src" / "model_runtime"
@@ -108,20 +116,63 @@ class EngineCheckTests(unittest.TestCase):
 
 
 class PayloadTests(unittest.TestCase):
-    def test_a_payload_is_the_manifest_and_a_notice_the_same_bytes_every_time(self):
+    def test_a_payload_is_the_manifest_a_notice_and_on_linux_libgomp_the_same_bytes_every_time(self):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
+            version = build.manifest()["version"]
             digests = []
             for run in ("a", "b"):
                 build.main(["--out", str(temp / run / "payload"), "--dist", str(temp / run / "dist"), "--archive"])
-                tar = temp / run / "dist" / build.tar_name(build.manifest()["version"], "linux-x86_64")
-                digests.append(hashlib.sha256(tar.read_bytes()).hexdigest())
+                digests.append([hashlib.sha256((temp / run / "dist" / build.tar_name(version, p)).read_bytes()).hexdigest() for p in PLATFORMS])
             self.assertEqual(digests[0], digests[1])
-            with tarfile.open(tar) as archive:
+            self.assertEqual(len(set(digests[0])), len(PLATFORMS), "no two platforms have one digest")
+            with tarfile.open(temp / "a" / "dist" / build.tar_name(version, "darwin-arm64")) as archive:
                 self.assertEqual(sorted(archive.getnames()), ["ext-manifest.json", "store", "store/ext-llm", "store/ext-llm/NOTICE.md"])
-            notice = (temp / "a" / "payload" / "darwin-arm64" / "store" / "ext-llm" / "NOTICE.md").read_text()
+            with tarfile.open(temp / "a" / "dist" / build.tar_name(version, "linux-x86_64")) as archive:
+                self.assertEqual(sorted(archive.getnames()), [
+                    "ext-manifest.json", "store", "store/ext-llm", "store/ext-llm/LICENSES", "store/ext-llm/LICENSES/libgomp",
+                    "store/ext-llm/LICENSES/libgomp/COPYING.RUNTIME", "store/ext-llm/LICENSES/libgomp/COPYING3",
+                    "store/ext-llm/NOTICE.md", "store/ext-llm/lib", "store/ext-llm/lib/libgomp.so.1",
+                ])
+            payload = temp / "a" / "payload"
+            for platform, machine in (("linux-x86_64", 62), ("linux-aarch64", 183)):
+                lib = (payload / platform / "store" / "ext-llm" / "lib" / "libgomp.so.1").read_bytes()
+                self.assertEqual(lib[:4], b"\x7fELF")
+                self.assertEqual(int.from_bytes(lib[18:20], "little"), machine, f"{platform}: the ELF is for its CPU")
+                self.assertIn(b"libgomp.so.1\x00", lib, "the soname llama.cpp's libraries ask for")
+                notice = (payload / platform / "store" / "ext-llm" / "NOTICE.md").read_text()
+                self.assertIn("GCC Runtime Library Exception", notice)
+                self.assertIn(f"{build.R2}/{version}/source/gcc-10_10.5.0.orig.tar.gz", notice)
+            notice = (payload / "darwin-arm64" / "store" / "ext-llm" / "NOTICE.md").read_text()
             self.assertIn("llama-metal", notice)
             self.assertNotIn("llama-cuda13", notice, "a platform's notice lists only its own builds")
+            self.assertNotIn("libgomp", notice)
+
+            # The source (84 MB) is not downloaded here: its pins are checked by the next test, the release by CI.
+            def fetch(url, sha256):
+                (temp / "source").mkdir(exist_ok=True)
+                fake = temp / "source" / url.rsplit("/", 1)[-1]
+                fake.write_bytes(b"source")
+                return fake
+
+            with mock.patch.object(build, "fetch", fetch):
+                build.main(["release", "--dist", str(temp / "a" / "dist")])
+            package = json.loads((temp / "a" / "dist" / "manifest.json").read_text())["packages"]["ext-llm"]
+            self.assertEqual([s["file"] for s in package["sources"]], [s["url"].rsplit("/", 1)[-1] for s in build.GOMP_SOURCE])
+            for source in package["sources"]:
+                self.assertTrue((temp / "a" / "dist" / source["file"]).is_file())
+                self.assertEqual(source["path"], f"ext-tools/ext-llm/{version}/source/{source['file']}")
+
+    def test_the_published_source_is_what_the_source_package_names(self):
+        dsc, *files = build.GOMP_SOURCE
+        text = build.fetch(dsc["url"], dsc["sha256"]).read_text()
+        block = text.split("Checksums-Sha256:")[1].split("\n\n")[0]
+        listed = {name: sha for sha, _, name in re.findall(r"^ ([0-9a-f]{64}) (\d+) (\S+)$", block, re.M)}
+        self.assertEqual(listed, {f["url"].rsplit("/", 1)[-1]: f["sha256"] for f in files})
+        self.assertIn("Source: gcc-10", text)
+        self.assertIn("Version: 10.5.0-1ubuntu1~20.04", text)
+        for gomp in build.GOMP.values():
+            self.assertIn("_10.5.0-1ubuntu1~20.04_", gomp["url"], "the binaries are of that source package")
 
 
 if __name__ == "__main__":

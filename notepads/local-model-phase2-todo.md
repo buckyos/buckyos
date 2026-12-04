@@ -833,6 +833,27 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
    - 安装器依赖 `libgomp1`；
    - `ext-llm` 自带 `libgomp.so.1`（GCC 运行库例外，可以再分发）；
    - node_daemon 认出这个错误，提示装 `libgomp1`。
+
+   **已改（owner 选第二种，`ext-llm` 1.1.1）**：
+   - **包里带什么。** Linux 的 payload 带 `store/ext-llm/lib/libgomp.so.1`，以及 `LICENSES/libgomp/` 里的 GPL-3.0 和 GCC 运行库例外原文。
+     - 这个库是 Ubuntu 20.04 的 `libgomp1 10.5.0-1ubuntu1~20.04`，原样放进来，`build.py` 按 SHA256 钉住。
+     - 选它的原因：要求 glibc 2.17，b12774 用到的符号（GOMP_4.5、OMP_1.0）它都有；deb 用 xz 压缩，标准库就能解开。
+   - **对应源码。** 是 Ubuntu 的 gcc-10 源码包（`.dsc`、`orig.tar.gz`、`debian.tar.xz`），也钉了 SHA256。
+     - `build.py release` 把源码放进 dist，release 的 manifest 多一个 `sources` 列表。
+     - CI 把源码和 payload 一起传到 R2 的 `ext-tools/ext-llm/<版本>/source/`，也挂到 GitHub Release 上。
+     - NOTICE 写明这两个地址和 Ubuntu 的原址。
+   - **node_daemon 怎么用。** Linux 构建的库路径最后加上 `<tools>/store/ext-llm/lib`（`detect.rs` 的 `build_lib_dirs`）。
+     - 探测结果现在按“在线项版本 + `ext-llm` 版本”记（`build_versions`），失败的探测也一样。
+     - 所以缺库失败过的节点，升级 `ext-llm` 以后会重新探测，不用等下一轮检测。
+     - 节点状态里的探测结果也按版本对，不再显示旧的失败。
+   - **CI。** real-engine 作业多一步：在没有 libgomp 的 `ubuntu:24.04` 容器里，只挂 payload 的 `lib/`，跑 CPU 构建并答一个请求，再确认进程加载的正是这个 `libgomp.so.1`。
+     - 容器里要是本来就有 libgomp，这一步会报错，免得它什么都没测。
+     - 本机按同样的命令跑过：0.8B 答出了内容，`/proc/1/maps` 里是 `/ext-llm-lib/libgomp.so.1`。
+   - **种子。** 开发机的种子（`prepare_ext_tools.py`）在 Linux 上第一次会从 Ubuntu 的源下载这个 100 KB 的 deb，缓存在 `publish/exttool/ext-llm/.cache/`。
+     - 下载失败时保留原来的种子，脚本返回 1。这和 ext-core 下不到时的处理一样。
+   - `engine_check.py` 加了 `--lib-dir`，可以照 node_daemon 的方式带上这个目录。
+   - 测试：ext-llm 7 个、`prepare_ext_tools` 7 个、model_runtime 30 个、`.github/scripts` 50 个，全过。
+   - **还要做：** 先打 tag `ext-llm-v1.1.1` 发版，再推 `main`。build-all 按 `ext-manifest.json` 的版本取 release，没发版就会失败。
 9. **Vulkan 跑在 NVIDIA 卡上时，实测内存漏掉了显存。** 原来 node_daemon 只对 CUDA 构建查 `nvidia-smi`。Vulkan 跑 4B 只量到 794 MiB 常驻，3.1 GB 显存没算进去；这次运行服务过一个请求后，`local-models` 就会把预留降到 794 MiB。其实 `nvidia-smi --query-compute-apps` 也会列出 Vulkan 进程（类型 `C+G`）。
    - 已改：GPU 构建都查 `nvidia-smi`，同样最多一分钟一次。查不到这个进程时（ROCm、别家显卡上的 Vulkan、没有 `nvidia-smi`）不报读数，预留保持估算，不再用常驻内存把它压低。
    - 改后 Vulkan 量到 3884 MiB。

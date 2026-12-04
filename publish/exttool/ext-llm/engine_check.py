@@ -52,6 +52,10 @@ def engine_command(engine: str, args, port: int, key: str, home: Path) -> tuple[
     """node_daemon's command line for the engine (keep in step with model_runtime/engine.rs and mlx.rs)."""
     ctx = str(args.ctx_size)
     env = dict(os.environ)
+    if args.lib_dir:
+        # In front of what is there, as node_daemon does (model_runtime/engine.rs `library_path_env`).
+        var = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        env[var] = os.pathsep.join(args.lib_dir + ([env[var]] if env.get(var) else []))
     if engine == "llama":
         key_file = home / "engine.key"
         key_file.write_text(key)
@@ -277,6 +281,8 @@ def main(argv=None) -> int:
             p.add_argument("--mmproj")
             p.add_argument("--cpu", action="store_true", help="--device none, as node_daemon runs the CPU build")
             p.add_argument("--device", help="--device <name>, as node_daemon names the GPU it chose (CUDA0, Vulkan0)")
+        p.add_argument("--lib-dir", action="append", default=[],
+                       help="a directory node_daemon puts on the engine's library path: a CUDA runtime's bin/, ext-llm's lib/ (libgomp) on Linux")
         p.add_argument("--ctx-size", type=int, default=8192)
         p.add_argument("--vision", action="store_true")
         p.add_argument("--load-timeout", type=int, default=300)

@@ -14,6 +14,7 @@ script only gets the files there, and ext-core only when it is not there yet:
 ext-fonts, the font package, carries no font (its fonts are online items an administrator downloads), so it is built
 here from publish/exttool/ext-fonts every time, whichever way ext-core came or did not. So is ext-llm, the inference
 engines of local models, from publish/exttool/ext-llm: its builds are online items a node downloads when it needs one.
+On Linux it carries libgomp, which its build downloads from Ubuntu's archive once.
 """
 from __future__ import annotations
 
@@ -177,18 +178,23 @@ def add_llm(out: Path, platform: str, build_script: Path = LLM_BUILD) -> None:
     spec.loader.exec_module(llm)
     manifest = llm.manifest()
     out.mkdir(parents=True, exist_ok=True)
-    pin = json.loads((out / PIN_FILE).read_text()) if (out / PIN_FILE).is_file() else {"schema": PIN_SCHEMA, "packages": {}}
-    pin["packages"].pop("ext-llm", None)
-    for old in out.glob("ext-llm-*.tar.gz"):
-        old.unlink()
-    if platform in manifest["platforms"]:
-        name = llm.tar_name(manifest["version"], platform)
-        with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
+        # Built before the seed there was goes: a build that cannot download libgomp leaves it.
+        built = None
+        if platform in manifest["platforms"]:
+            name = llm.tar_name(manifest["version"], platform)
             payload = Path(temporary) / platform
             llm.write_payload(payload, platform)
-            llm.write_tar(payload, out / name)
-        entry = {"file": name, "sha256": sha256_of(out / name), "size": (out / name).stat().st_size}
-        pin["packages"]["ext-llm"] = {"version": manifest["version"], "app_id": app_id_of(build_script.parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": {platform: entry}}
+            built = Path(temporary) / name
+            llm.write_tar(payload, built)
+        pin = json.loads((out / PIN_FILE).read_text()) if (out / PIN_FILE).is_file() else {"schema": PIN_SCHEMA, "packages": {}}
+        pin["packages"].pop("ext-llm", None)
+        for old in out.glob("ext-llm-*.tar.gz"):
+            old.unlink()
+        if built:
+            shutil.move(built, out / name)
+            entry = {"file": name, "sha256": sha256_of(out / name), "size": (out / name).stat().st_size}
+            pin["packages"]["ext-llm"] = {"version": manifest["version"], "app_id": app_id_of(build_script.parent / "dapp_meta" / "app.json"), "manifest": manifest, "platforms": {platform: entry}}
     (out / PIN_FILE).write_text(json.dumps(pin, indent=2) + "\n")
 
 
@@ -203,7 +209,11 @@ def main(argv: list[str] | None = None) -> int:
     platform = args.platform or current_platform()
     status = prepare_core(args, platform)
     add_fonts(args.out, platform)
-    add_llm(args.out, platform)
+    try:
+        add_llm(args.out, platform)
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        print(f"ext-llm for {platform} could not be built: {error}", file=sys.stderr)
+        return 1
     return status
 
 

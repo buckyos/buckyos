@@ -1,7 +1,7 @@
 {
   "schema": "buckyos.ext_tools/1",
   "id": "ext-llm",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "requires": [],
   "conflicts": [],
   "online": [
