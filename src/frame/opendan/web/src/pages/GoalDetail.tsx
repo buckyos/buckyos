@@ -39,7 +39,7 @@ import {
   type MaintenanceState,
   type SkillsState,
 } from '../model'
-import { Badge, Dot, Empty, ErrorBox, Fields, Mono, Note, PageHead, Panel, Pre, Sid, Tag, Time } from '../ui'
+import { Badge, ConfirmDialog, Dot, Empty, ErrorBox, Fields, Mono, Note, PageHead, Panel, Pre, Sid, Tag, Time, type ConfirmRequest } from '../ui'
 import { JobsPanel } from './GoalJobs'
 import { NextOpportunity, SkipReason } from './Goals'
 
@@ -120,6 +120,7 @@ function GoalDialog({ spec, onClose, onDone }: { spec: DialogSpec; onClose: () =
 /** `dutiesOff`: the self improvement Goal is off because every duty of it is. */
 function Operations({ goal, schedule, dutiesOff, onDone }: { goal: GoalDefinition; schedule?: GoalSchedule | null; dutiesOff: boolean; onDone: () => void }) {
   const [spec, setSpec] = useState<DialogSpec | null>(null)
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [done, setDone] = useState('')
   const ext = goalExtension(goal)
   const builtin = Boolean(ext?.builtin)
@@ -227,6 +228,26 @@ function Operations({ goal, schedule, dutiesOff, onDone }: { goal: GoalDefinitio
             {t('opReopen')}
           </button>
         )}
+        {ended && !builtin && (
+          <button
+            className="btn text-bad"
+            data-testid="goal-delete"
+            onClick={() =>
+              setConfirm({
+                title: t('opDeleteTitle', vars),
+                detail: t('opDeleteHint'),
+                confirmLabel: t('opDelete'),
+                danger: true,
+                run: async () => {
+                  await dataModel.deleteGoal(id)
+                  window.location.hash = '#/'
+                },
+              })
+            }
+          >
+            {t('opDelete')}
+          </button>
+        )}
         {builtin && live && <span className="text-xs text-mute">{t('opArchiveBuiltinHint')}</span>}
       </div>
       {done && (
@@ -234,6 +255,7 @@ function Operations({ goal, schedule, dutiesOff, onDone }: { goal: GoalDefinitio
           {t('opDone', { what: done })}
         </Note>
       )}
+      {confirm && <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />}
       {spec && (
         <GoalDialog
           spec={spec}

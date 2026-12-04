@@ -8,8 +8,9 @@
 use crate::app_install_engine::{InstallTaskStatus, InstallTaskStore, TaskMgrInstallStore};
 use buckyos_api::pikg_trust::{PikgTrustBasis, PikgTrustedBy};
 use buckyos_api::{
-    estimate_need_mb, fit_class, get_buckyos_api_runtime, model_runtime_status_key, pool_caps, weights_dir_name,
-    ActorRef, AppDoc, AppServiceSpec, AppType, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskRequest,
+    default_engine_for, deploy_options, engine_desc, estimate_need_mb, fit_class, get_buckyos_api_runtime,
+    model_runtime_status_key, pool_caps, weights_dir_name, ActorRef, AppId, DeployVariant, LmEngineChoice,
+    LocalModelsSettings, LOCAL_MODELS_SETTINGS_KEY, AppDoc, AppServiceSpec, AppType, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskRequest,
     DownloadTaskResult, InstallError, InstallErrorCode, InstallInspection, InstallPlan, InstallPlanStatus,
     InstallReadiness, InstallRecord, InstallStage, LmNodeFit, ModelInspectInfo, ModelPackageInfo,
     ModelRuntimeStatus, ReadinessState, StorageDomain, TaskDataProgress, CONTROL_PANEL_SERVICE_NAME, DEVICE_AUTO,
@@ -288,15 +289,19 @@ fn bytes_on_disk(dir: &Path) -> u64 {
         .sum()
 }
 
-/// The model part of `apps.inspect` (§4.6 "资源够不够").
+/// The model part of `apps.inspect` (§4.6 "资源够不够"). `download_bytes`: what is not on the disk yet, the number
+/// the disk check uses.
 pub(crate) fn inspect_info(
     weights: &PlanWeights,
     disk_free_bytes: Option<u64>,
     nodes: &[(String, ModelRuntimeStatus)],
+    download_bytes: u64,
 ) -> ModelInspectInfo {
     let need_mb = estimate_need_mb(weights.model.mem_mb.as_ref(), weights.size, weights.model.defaults.ctx_size);
     ModelInspectInfo {
         size_bytes: weights.size,
+        download_bytes,
+        engine: None,
         disk_free_bytes,
         catalog: weights.model.catalog.clone(),
         variant: weights.model.variant.clone(),
@@ -314,9 +319,43 @@ pub(crate) fn inspect_info(
     }
 }
 
+/// The engine the install dialog shows: the one chosen in the model page (`deploy.prepare` wrote it into the
+/// `local-models` settings) if it can run these weights, else the one `local-models` will pick (§4.8).
+pub(crate) fn engine_choice(
+    app_did: &str,
+    app_id: &str,
+    weights: &PlanWeights,
+    need_mb: u64,
+    chosen: Option<&str>,
+    nodes: &[(String, ModelRuntimeStatus)],
+) -> Option<LmEngineChoice> {
+    let model = &weights.model;
+    let variant = DeployVariant {
+        app_did: app_did.to_string(),
+        app_id: app_id.to_string(),
+        variant: model.variant.clone(),
+        format: model.format.clone(),
+        mode: model.mode,
+        size_bytes: weights.size,
+        need_mb,
+    };
+    let nodes: Vec<(String, Option<ModelRuntimeStatus>)> =
+        nodes.iter().map(|(node, status)| (node.clone(), Some(status.clone()))).collect();
+    let options = deploy_options(std::slice::from_ref(&variant), &nodes, false);
+    let chosen = chosen.and_then(engine_desc).filter(|e| !e.test_only && e.serves(&model.format, model.mode));
+    let (engine, was_chosen) = match chosen {
+        Some(engine) => (engine.id.to_string(), true),
+        None => (default_engine_for(&options, app_did, &model.format, model.mode)?, false),
+    };
+    let desc = engine_desc(&engine)?;
+    let backend = options.iter().filter(|o| o.engine == engine).find(|o| o.available).and_then(|o| o.backend.clone());
+    Some(LmEngineChoice { engine, display_name: desc.display_name.to_string(), backend, chosen: was_chosen })
+}
+
 /// Puts `info` into the plan status: not enough disk for the bytes still to download blocks the installation;
 /// no node with enough memory is a warning only (P4).
-pub(crate) fn apply_inspect_info(status: &mut InstallPlanStatus, info: ModelInspectInfo, missing_bytes: u64) {
+pub(crate) fn apply_inspect_info(status: &mut InstallPlanStatus, info: ModelInspectInfo) {
+    let missing_bytes = info.download_bytes;
     if let Some(free) = info.disk_free_bytes.filter(|free| missing_bytes > *free) {
         status.target_issues.push(format!(
             "not enough disk space for the model weights: {} to download, {} free (disk_full)",
@@ -378,8 +417,22 @@ pub(crate) async fn complete_inspection(inspection: &mut InstallInspection) {
         .any(|content| content.content_id == weights.content && content.location == buckyos_api::ContentLocation::Missing);
     let dir = weights_dir_in(&weights_root(), &weights.content);
     let missing_bytes = if missing { weights.size.saturating_sub(bytes_on_disk(&dir)) } else { 0 };
-    let info = inspect_info(&weights, disk_free_bytes(&weights_root()), &node_runtime_statuses().await);
-    apply_inspect_info(&mut inspection.status, info, missing_bytes);
+    let nodes = node_runtime_statuses().await;
+    let mut info = inspect_info(&weights, disk_free_bytes(&weights_root()), &nodes, missing_bytes);
+    let app_did = inspection.plan.app_doc.app_did();
+    if let Ok(app_id) = AppId::from_app_did(app_did) {
+        let settings = local_models_settings().await;
+        let chosen = settings.as_ref().and_then(|s| s.models.get(app_id.as_str())).and_then(|m| m.engine.as_deref());
+        info.engine = engine_choice(&app_did.to_string(), app_id.as_str(), &weights, info.need_mb, chosen, &nodes);
+    }
+    apply_inspect_info(&mut inspection.status, info);
+}
+
+async fn local_models_settings() -> Option<LocalModelsSettings> {
+    let runtime = get_buckyos_api_runtime().ok()?;
+    let client = runtime.get_system_config_client().await.ok()?;
+    let value = client.get(LOCAL_MODELS_SETTINGS_KEY).await.ok()?;
+    serde_json::from_str(&value.value).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -864,6 +917,7 @@ mod tests {
         ModelRuntimeStatus {
             schema: buckyos_api::MODEL_RUNTIME_STATUS_SCHEMA.to_string(),
             platform: "linux-x86_64".to_string(),
+            os_version: None,
             devices: Vec::new(),
             pools: vec![buckyos_api::make_pool("mem", buckyos_api::PoolKind::Mem, mem_mb, None, None)],
             engines: Default::default(),
@@ -906,6 +960,7 @@ mod tests {
             &w,
             Some(10_000_000_000),
             &[("big".to_string(), node(64_000, true)), ("off".to_string(), node(64_000, false))],
+            2_500_000_000,
         );
         assert_eq!(info.size_bytes, 2_500_000_000);
         assert_eq!(info.need_mb, 3000 + 50 * 16384 / 1000 + 1);
@@ -918,29 +973,49 @@ mod tests {
         // no estimate in the PackageMeta: size × 1.2 + 1 GiB
         let mut plain = weights(1024 * 1024 * 1000);
         plain.model = model(None);
-        assert_eq!(inspect_info(&plain, None, &[]).need_mb, 1000 + 200 + 1024);
+        assert_eq!(inspect_info(&plain, None, &[], 0).need_mb, 1000 + 200 + 1024);
     }
 
     #[test]
     fn a_full_disk_blocks_and_no_fit_only_warns() {
         let w = weights(5_000);
         let mut blocked = status();
-        apply_inspect_info(&mut blocked, inspect_info(&w, Some(4_000), &[]), 5_000);
+        apply_inspect_info(&mut blocked, inspect_info(&w, Some(4_000), &[], 5_000));
         assert_eq!(blocked.readiness.install, InstallReadiness::UnsupportedTarget);
         assert!(blocked.target_issues[0].contains("disk_full"), "{:?}", blocked.target_issues);
         assert_eq!(blocked.model.as_ref().unwrap().disk_free_bytes, Some(4_000));
 
         // already downloaded: nothing to fit on the disk
         let mut present = status();
-        apply_inspect_info(&mut present, inspect_info(&w, Some(4_000), &[]), 0);
+        apply_inspect_info(&mut present, inspect_info(&w, Some(4_000), &[], 0));
         assert!(present.target_issues.is_empty());
 
+        // half downloaded: only the rest has to fit, and the dialog shows that number
+        let mut half = status();
+        apply_inspect_info(&mut half, inspect_info(&w, Some(4_000), &[], 2_500));
+        assert!(half.target_issues.is_empty());
+        assert_eq!(half.model.as_ref().unwrap().download_bytes, 2_500);
+
         let mut tight = status();
-        apply_inspect_info(&mut tight, inspect_info(&w, Some(1 << 40), &[("small".to_string(), node(512, true))]), 5_000);
+        apply_inspect_info(&mut tight, inspect_info(&w, Some(1 << 40), &[("small".to_string(), node(512, true))], 5_000));
         assert_eq!(tight.readiness.install, InstallReadiness::ContentDownloadRequired);
         assert!(tight.target_issues.is_empty());
         assert!(tight.warnings.iter().any(|warning| warning.contains("model_no_fit")), "{:?}", tight.warnings);
         assert_eq!(tight.model.as_ref().unwrap().fits[0].fit, FitClass::NoFit);
+    }
+
+    #[test]
+    fn the_install_dialog_shows_the_chosen_engine_else_the_recommended_one() {
+        let w = weights(2_500_000_000);
+        let nodes = [("ood1".to_string(), node(64_000, true))];
+        let recommended = engine_choice("did:bns:qwen", "qwen", &w, 3000, None, &nodes).unwrap();
+        assert_eq!((recommended.engine.as_str(), recommended.chosen), ("llama.cpp", false));
+        assert_eq!(recommended.display_name, "llama.cpp");
+        let chosen = engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("llama.cpp"), &nodes).unwrap();
+        assert!(chosen.chosen);
+        let unusable = engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("mlx"), &nodes).unwrap();
+        assert_eq!((unusable.engine.as_str(), unusable.chosen), ("llama.cpp", false), "mlx cannot read gguf");
+        assert_eq!(engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("test"), &nodes).unwrap().engine, "llama.cpp");
     }
 
     #[test]

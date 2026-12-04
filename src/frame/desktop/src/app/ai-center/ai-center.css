@@ -364,6 +364,43 @@ textarea:where(.aic-field) { padding: 8px 12px; }
   box-shadow: inset 0 0 0 1px var(--aic-line);
 }
 
+.aic-tag[data-tone='accent'] {
+  color: var(--aic-ink-accent);
+  background: var(--aic-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cp-accent) 28%, transparent);
+}
+
+/* One choice of a few (an engine): a radio card; the checked one takes the selection tint, an unusable one is greyed
+   but its reason stays readable. */
+:where(.aic-choice) {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+.aic-choice {
+  background: var(--cp-surface);
+  border: 1px solid var(--aic-line);
+  cursor: pointer;
+  transition: background-color 150ms var(--aic-ease), border-color 150ms var(--aic-ease);
+}
+
+.aic-choice > input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--cp-accent);
+}
+
+.aic-choice:hover:not([aria-disabled='true']) { background: var(--aic-hover); }
+.aic-choice:has(> input:checked) { background: var(--aic-selected); border-color: color-mix(in srgb, var(--cp-accent) 40%, transparent); }
+.aic-choice:has(> input:focus-visible) { outline: 2px solid var(--cp-accent); outline-offset: 2px; }
+.aic-choice[aria-disabled='true'] { cursor: default; background: var(--cp-surface-2); }
+.aic-choice[aria-disabled='true'] .aic-choice-title { color: var(--cp-muted); }
+
 /* ---------- Tables ---------- */
 
 .aic-table {

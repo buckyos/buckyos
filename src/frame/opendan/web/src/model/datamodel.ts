@@ -140,6 +140,7 @@ export interface OpenDanDataModel {
   setGoalStatus(goalId: string, status: GoalStatus, reason?: string): Promise<GoalDefinition>
   reopenGoal(goalId: string, reason: string, freshState?: boolean): Promise<GoalDefinition>
   restartGoal(goalId: string, reason: string, carryState?: boolean): Promise<GoalDefinition>
+  deleteGoal(goalId: string): Promise<{ goal_id: string; sessions: string[] }>
   /** Fails with kind `goal_conflict` when the Goal is no longer at `expected_revision`. A `schedule` keeps its `check`. */
   reviseGoal(goalId: string, request: GoalRevise): Promise<GoalDefinition>
   /** The check script, the timetable and the context; not a content revision. */

@@ -203,21 +203,22 @@ impl OperationCodec for RerankCodec {
                     .get("index")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| ProtocolError::invalid_response("rerank index is missing"))?;
-                let document = result
-                    .get("document")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| ProtocolError::invalid_response("rerank document is missing"))?;
                 let score = result
                     .get("relevance_score")
                     .and_then(Value::as_f64)
                     .filter(|score| score.is_finite())
                     .ok_or_else(|| ProtocolError::invalid_response("rerank score is invalid"))?;
-                Ok(json!({
+                let mut out = json!({
                     "index": index,
                     "id": index.to_string(),
                     "score": score,
-                    "document": {"id":index.to_string(),"text":document.get("text")}
-                }))
+                });
+                // Optional: Cohere sends it only with `return_documents`, llama-server never; the caller matches the
+                // results to its documents by `index`.
+                if let Some(document) = result.get("document").and_then(Value::as_object) {
+                    out["document"] = json!({"id":index.to_string(),"text":document.get("text")});
+                }
+                Ok(out)
             })
             .collect::<ProtocolResultValue<Vec<_>>>()?;
         let usage = value.get("usage").map(|usage| AiUsage {
@@ -705,6 +706,28 @@ mod tests {
         assert_eq!(output.value["results"][0]["index"], 0);
         assert_eq!(output.value["results"][0]["score"], 0.98);
         assert_eq!(output.usage.unwrap().request_units, Some(1));
+
+        // llama-server's `/v1/rerank` (and Cohere without `return_documents`): no `document`, only the index.
+        let ProtocolExecution::Immediate(output) = registry
+            .decode(
+                RERANK_ADAPTER_ID,
+                OPENROUTER_RERANK_OPERATION_ID,
+                ApiType::Rerank,
+                HttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: Bytes::from_static(br#"{"model":"qwen3-reranker-0.6b","object":"list","usage":{"prompt_tokens":20,"total_tokens":20},"results":[{"index":1,"relevance_score":0.91},{"index":0,"relevance_score":-3.2}]}"#),
+                    request_id: "rerank-2".to_owned(),
+                    retry_after: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate rerank output")
+        };
+        assert_eq!(output.value["results"][0], json!({"index": 1, "id": "1", "score": 0.91}));
+        assert!(output.value["results"][1].get("document").is_none());
     }
 
     #[tokio::test]

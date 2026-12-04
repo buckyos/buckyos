@@ -15,6 +15,8 @@
 //   as <user> <pw> chat <exact model> | as <user> <pw> <aicc method> [json]   the same with that user's session
 //   aicc <method> [json] [--sudo]  an AICC management call as the admin (price.*, credit.*)
 //   chat <logical model> [opts]    helper.llm_chat through AICC; opts: --local-only, --max <tokens>, --text <prompt>
+//   options <driver> <catalog id>  deploy.options for a catalog model (engine × variant × node, the recommended one)
+//   prepare <app did> <engine>     deploy.prepare: the engine to use once the model App is installed
 //   set <app id> <json>            model.set { app_id, ...json }
 //   load <app id> | unload <app id>
 //   device <node> <json>           device.set { node_id, ...json }
@@ -328,6 +330,12 @@ switch (command) {
     break;
   case "set":
     console.log(show(await call(lm, "model.set", { app_id: args[0], ...JSON.parse(args[1]) })));
+    break;
+  case "options":
+    console.log(show(await call(lm, "deploy.options", { catalog: { driver: args[0], id: args[1] } })));
+    break;
+  case "prepare":
+    console.log(show(await call(lm, "deploy.prepare", { app_did: args[0], engine: args[1] })));
     break;
   case "load":
   case "unload":

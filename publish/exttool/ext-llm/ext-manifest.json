@@ -1,7 +1,7 @@
 {
   "schema": "buckyos.ext_tools/1",
   "id": "ext-llm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "requires": [],
   "conflicts": [],
   "online": [
@@ -96,10 +96,20 @@
       "platforms": {
         "darwin-arm64": {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-macos-arm64.tar.gz", "sha256": "70311c4751ed3221e63f47769327dd088d7400f76dcfb81c66ec843db165814d", "size_bytes": 16889601, "format": "tar.gz", "rename": [["llama-b12774", "bin"]]}
       }
+    },
+    {
+      "id": "mlx-serve",
+      "version": "v26.11.4",
+      "desc": "mlx-serve, a native MLX server (Apple Silicon, macOS 26.2 or later), for models in MLX format",
+      "license": "mlx-serve is MIT (LICENSE in the archive), released on GitHub by David Dalcu (ddalcu/mlx-serve, release v26.11.4); the parts of other projects it incorporates keep their own licenses, listed in the archive's NOTICE (with LICENSE-APACHE-2.0). This package neither carries nor redistributes it: the node downloads it from that release.",
+      "auto": false,
+      "platforms": {
+        "darwin-arm64": {"url": "https://github.com/ddalcu/mlx-serve/releases/download/v26.11.4/mlx-serve-bin-macos-arm64.tar.gz", "sha256": "2079e8649b4a25aed267bf43117ef23b026c833453f0cdd0eff2d328aa1e0832", "size_bytes": 98362127, "format": "tar.gz", "rename": [["mlx-serve-macos-arm64", "bin"]]}
+      }
     }
   ],
   "provides": [],
   "platforms": ["linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "windows-x86_64"],
-  "license": "The package's own files (ext-manifest.json, store/ext-llm/NOTICE.md) are AGPL-3.0-only. It carries no engine: each build of llama.cpp, and the CUDA runtime it needs, is an online item the node downloads from the llama.cpp release on GitHub, under its own license (see each item)",
-  "desc": "Inference engine builds for local models: llama.cpp b12774 for CPU, Vulkan, CUDA 12 / 13, ROCm and Metal. Each build is an online item: nothing is downloaded until a node deploys a model that needs it, or an administrator asks for it"
+  "license": "The package's own files (ext-manifest.json, store/ext-llm/NOTICE.md) are AGPL-3.0-only. It carries no engine: each build of llama.cpp, the CUDA runtime it needs, and mlx-serve, is an online item the node downloads from its project's release on GitHub, under its own license (see each item)",
+  "desc": "Inference engine builds for local models: llama.cpp b12774 for CPU, Vulkan, CUDA 12 / 13, ROCm and Metal, and mlx-serve v26.11.4 for MLX models on Apple Silicon. Each build is an online item: nothing is downloaded until a node deploys a model that needs it, or an administrator asks for it"
 }

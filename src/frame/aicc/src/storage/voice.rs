@@ -1,6 +1,10 @@
 //! Personal voices (notepads/aicc-audio-tts-personal-voice-todo.md): one row
-//! per issued `voice_ref`. The voice itself lives on the device; the row binds
-//! the reference to its owner, the model and the device that extracted it.
+//! per issued `voice_ref`, binding the reference to its owner, the model and
+//! the device that serves it. Where the voice is kept follows the model's
+//! protocol client (local-model-phase2-todo §4.4): a device that stores
+//! voices (vLLM-Omni) keeps the extracted voice; for one that takes the
+//! recording with every request (llama-server) AICC keeps the recording and
+//! its transcript here until the voice is deleted.
 
 use super::*;
 
@@ -39,6 +43,50 @@ impl VoiceState {
     }
 }
 
+/// Who keeps the voice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceCustody {
+    /// The device: `backend_voice` names it there.
+    Device,
+    /// AICC: the recording is in `aicc_voice_sample`.
+    Aicc,
+}
+
+impl VoiceCustody {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Aicc => "aicc",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "device" => Self::Device,
+            "aicc" => Self::Aicc,
+            _ => return None,
+        })
+    }
+}
+
+/// A recording AICC keeps for a voice.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct VoiceSample {
+    pub mime: String,
+    pub audio_b64: String,
+    pub reference_text: String,
+}
+
+impl std::fmt::Debug for VoiceSample {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VoiceSample")
+            .field("mime", &self.mime)
+            .field("audio_b64_len", &self.audio_b64.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VoiceRecord {
     pub voice_ref: String,
@@ -53,11 +101,13 @@ pub(crate) struct VoiceRecord {
     pub origin_model_id: String,
     /// `scheme://host:port` of the device that holds the voice.
     pub device_origin: String,
-    /// The name the device stores the voice under.
+    /// The name the device stores the voice under (unique; unused when AICC
+    /// keeps the voice).
     pub backend_voice: String,
     pub state: VoiceState,
     pub created_at_ms: i64,
     pub revoked_at_ms: Option<i64>,
+    pub custody: VoiceCustody,
 }
 
 fn voice_from_row(row: &AnyRow) -> StorageResult<VoiceRecord> {
@@ -78,6 +128,11 @@ fn voice_from_row(row: &AnyRow) -> StorageResult<VoiceRecord> {
             .ok_or_else(|| StorageError::InvalidRecord(format!("unknown voice state {state}")))?,
         created_at_ms: row.try_get("created_at_ms")?,
         revoked_at_ms: row.try_get("revoked_at_ms")?,
+        custody: {
+            let custody: String = row.try_get("custody")?;
+            VoiceCustody::parse(&custody)
+                .ok_or_else(|| StorageError::InvalidRecord(format!("unknown voice custody {custody}")))?
+        },
     })
 }
 
@@ -88,8 +143,8 @@ impl AiccStorage {
         let sql = self.sql(
             "INSERT INTO aicc_voice
              (voice_ref,tenant_id,user_id,name,exact_model,provider_instance_name,provider_model_id,
-              model_driver_id,origin_model_id,device_origin,backend_voice,state,created_at_ms,revoked_at_ms)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+              model_driver_id,origin_model_id,device_origin,backend_voice,state,created_at_ms,revoked_at_ms,custody)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
         );
         sqlx::query(&sql)
             .bind(&record.voice_ref)
@@ -105,8 +160,50 @@ impl AiccStorage {
             .bind(&record.backend_voice)
             .bind(VoiceState::Pending.as_str())
             .bind(record.created_at_ms)
+            .bind(record.custody.as_str())
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Keeps the recording of a pending voice AICC keeps.
+    pub(crate) async fn insert_voice_sample(
+        &self,
+        voice_ref: &str,
+        sample: &VoiceSample,
+        now_ms: i64,
+    ) -> StorageResult<()> {
+        let sql = self.sql(
+            "INSERT INTO aicc_voice_sample (voice_ref,mime,audio_b64,reference_text,created_at_ms)
+             VALUES (?,?,?,?,?)",
+        );
+        sqlx::query(&sql)
+            .bind(voice_ref)
+            .bind(&sample.mime)
+            .bind(&sample.audio_b64)
+            .bind(&sample.reference_text)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn voice_sample(&self, voice_ref: &str) -> StorageResult<Option<VoiceSample>> {
+        let sql = self.sql("SELECT mime,audio_b64,reference_text FROM aicc_voice_sample WHERE voice_ref=?");
+        let Some(row) = sqlx::query(&sql).bind(voice_ref).fetch_optional(&self.pool).await? else {
+            return Ok(None);
+        };
+        Ok(Some(VoiceSample {
+            mime: row.try_get("mime")?,
+            audio_b64: row.try_get("audio_b64")?,
+            reference_text: row.try_get("reference_text")?,
+        }))
+    }
+
+    /// Drops the recording of a deleted voice.
+    pub(crate) async fn remove_voice_sample(&self, voice_ref: &str) -> StorageResult<()> {
+        let sql = self.sql("DELETE FROM aicc_voice_sample WHERE voice_ref=?");
+        sqlx::query(&sql).bind(voice_ref).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -249,7 +346,37 @@ mod tests {
             state: VoiceState::Pending,
             created_at_ms: 10,
             revoked_at_ms: None,
+            custody: VoiceCustody::Device,
         }
+    }
+
+    #[tokio::test]
+    async fn a_kept_recording_lives_as_long_as_its_voice() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
+        let storage = AiccStorage::open(&connection, RdbBackend::Sqlite)
+            .await
+            .unwrap();
+        let voice = VoiceRecord { custody: VoiceCustody::Aicc, ..record("vref_k", "aicc_k") };
+        storage.insert_pending_voice(&voice).await.unwrap();
+        let sample = VoiceSample {
+            mime: "audio/wav".into(),
+            audio_b64: "UklGRg==".into(),
+            reference_text: "Good morning.".into(),
+        };
+        storage.insert_voice_sample("vref_k", &sample, 10).await.unwrap();
+        assert!(storage.insert_voice_sample("vref_k", &sample, 11).await.is_err(), "one recording per voice");
+        assert!(storage.activate_voice("vref_k").await.unwrap());
+        let stored = storage.voice("vref_k").await.unwrap().unwrap();
+        assert_eq!(stored.custody, VoiceCustody::Aicc);
+        assert_eq!(storage.voice_sample("vref_k").await.unwrap(), Some(sample.clone()));
+        assert!(!format!("{sample:?}").contains("UklGRg"), "the recording is not printed");
+
+        storage.revoke_voice("vref_k", "alice", "alice", 20).await.unwrap().unwrap();
+        storage.remove_voice_sample("vref_k").await.unwrap();
+        storage.mark_voice_device_cleared("vref_k").await.unwrap();
+        assert_eq!(storage.voice_sample("vref_k").await.unwrap(), None);
+        assert_eq!(storage.voice("vref_k").await.unwrap().unwrap().state, VoiceState::Deleted);
     }
 
     #[tokio::test]

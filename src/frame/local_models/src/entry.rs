@@ -3,7 +3,7 @@
 
 use crate::service::{derive_state, EntryError, Lease, LocalModels};
 use buckyos_api::{
-    engine_desc, LOCAL_MODELS_INFER_PATH, LOCAL_MODELS_KNOWN_PROVIDER, LM_ERR_ENGINE_FAILED, LM_ERR_INVALID_API_KEY,
+    engine_desc, model_unsupported_features, FEATURE_WEB_SEARCH, LOCAL_MODELS_INFER_PATH, LOCAL_MODELS_KNOWN_PROVIDER, LM_ERR_ENGINE_FAILED, LM_ERR_INVALID_API_KEY,
     LM_ERR_MODEL_NOT_INSTALLED, LM_ERR_UNSUPPORTED_ENDPOINT, LM_MAX_BODY_BYTES,
 };
 use buckyos_http_server::{ServerError, ServerErrorCode};
@@ -167,20 +167,20 @@ impl LocalModels {
             return Err(EntryError::new(404, LM_ERR_MODEL_NOT_INSTALLED, format!("no installed model is named `{model}`")));
         };
         let section = spec.model.as_ref().unwrap();
-        let supported = engine_desc(&section.engine)
-            .and_then(|e| e.protocol_for_path(&path))
-            .is_some_and(|p| p.mode == section.mode);
-        if !supported {
+        let engine_path = engine_desc(&section.engine)
+            .filter(|e| e.protocol_for_path(&path).is_some_and(|p| p.mode == section.mode))
+            .map(|e| e.engine_path(&path));
+        let Some(engine_path) = engine_path else {
             return Err(EntryError::new(
                 404,
                 LM_ERR_UNSUPPORTED_ENDPOINT,
                 format!("{model} runs on {} which does not serve {path}", section.engine),
             ));
-        }
+        };
         let app_id = spec.app_id.clone();
         drop(snap);
         let lease = self.acquire(&app_id).await?;
-        self.forward(lease, &parts, &path, body).await
+        self.forward(lease, &parts, &engine_path, body).await
     }
 
     async fn forward(
@@ -244,13 +244,17 @@ impl LocalModels {
                 let st = self.state.lock().unwrap();
                 derive_state(spec, snap.instance(spec), st.models.get(&spec.app_id))
             };
-            let protocols: Vec<Value> = engine_desc(&m.engine)
+            let engine = engine_desc(&m.engine);
+            let protocols: Vec<Value> = engine
                 .map(|e| {
                     e.protocols_for_mode(m.mode)
                         .map(|p| json!({"client": p.client, "api_type": p.api_type, "path": p.path}))
                         .collect()
                 })
                 .unwrap_or_default();
+            let unsupported = engine
+                .map(|e| model_unsupported_features(e, &m.format, m.mode, &m.files))
+                .unwrap_or_else(|| vec![FEATURE_WEB_SEARCH.to_string()]);
             data.push(json!({
                 "id": m.served_name,
                 "object": "model",
@@ -265,7 +269,7 @@ impl LocalModels {
                     "mode": m.mode,
                     "engine": m.engine,
                     "protocols": protocols,
-                    "unsupported_features": ["web_search"],
+                    "unsupported_features": unsupported,
                     "state": state,
                 },
             }));

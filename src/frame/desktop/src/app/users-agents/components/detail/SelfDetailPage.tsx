@@ -8,6 +8,7 @@ import { SocialAccountsSection } from '../sections/SocialAccountsSection'
 import { InfoFieldsSection } from '../sections/InfoFieldsSection'
 import { DIDDocumentSection } from '../sections/DIDDocumentSection'
 import { SecuritySection } from '../sections/SecuritySection'
+import { AiMaterialsSection } from '../sections/AiMaterialsSection'
 import { SELF_EDITABLE_INFO_KEYS } from '../../datamodel/transforms'
 import { errorMessage } from '../../../agent-setup/model'
 import { ImagePicker } from '../../../../presentation/ImagePicker'
@@ -172,6 +173,8 @@ export function SelfDetailPage() {
       />
 
       <DIDDocumentSection document={self.didDocument} />
+
+      <AiMaterialsSection />
 
       {avatarOpen ? (
         <AvatarDialog

@@ -1,9 +1,19 @@
 //! Personal voices (notepads/aicc-audio-tts-personal-voice-todo.md).
 //!
-//! `audio.voice.create` reads the owner's recording with the owner's rights
-//! and uploads it, with its transcript, to the local device that serves the
-//! chosen model; the device extracts and keeps the voice. AICC keeps only the
-//! binding: owner, model, model version and device. A `voice.voice_ref` in
+//! `audio.voice.create` reads the owner's recording with the owner's rights.
+//! Who keeps the voice follows the protocol client the chosen model speaks
+//! through (local-model-phase2-todo §4.4):
+//!
+//! - `legacy-openai-audio` (vLLM-Omni): the recording and its transcript are
+//!   uploaded to the local device, which extracts and keeps the voice; AICC
+//!   keeps only the binding.
+//! - `llama-server-tts` (the Zone's own local models): the device keeps no
+//!   voices, so AICC keeps the recording (WAV or MP3, at most 30 seconds) and
+//!   the transcript until the voice is deleted, and puts them into every
+//!   request.
+//!
+//! The binding is the same for both: owner, model, model version and device.
+//! A `voice.voice_ref` in
 //! `audio.tts` then pins the route to that model on that device: logical
 //! paths, fallbacks and an explicit `exact_model` all go through the same
 //! check before any narration leaves AICC, and the binding is read again
@@ -13,10 +23,12 @@ use super::*;
 use crate::protocol::{
     decode_voice_create, decode_voice_delete, encode_voice_create, encode_voice_delete,
     CodecContext, CodecLimits, HttpRequest, HttpResponse, HttpTransport, ProtocolError,
-    VoiceUpload, LEGACY_OPENAI_AUDIO_ADAPTER_ID,
+    VoiceUpload, LEGACY_OPENAI_AUDIO_ADAPTER_ID, LLAMA_SERVER_TTS_ADAPTER_ID, SPEAKER_REF_B64,
+    SPEAKER_REF_TEXT,
 };
 use crate::runtime::{RuntimeProvider, RuntimeSnapshot};
-use crate::storage::{VoiceRecord, VoiceState};
+use crate::storage::{VoiceCustody, VoiceRecord, VoiceSample, VoiceState};
+use base64::Engine as _;
 use buckyos_api::{
     ApiType, AudioVoiceCreateRequest, AudioVoiceDeleteResponse, AudioVoiceInfo,
     AudioVoiceListResponse, ModelRequirement, ProviderInstanceType, VOICE_REF_PREFIX,
@@ -25,6 +37,8 @@ use rand::RngCore;
 
 /// Largest recording a voice is registered from (the vLLM-Omni upload limit).
 const VOICE_SAMPLE_MAX_BYTES: usize = 10 * 1024 * 1024;
+/// Longest recording AICC keeps for a voice (it goes with every request).
+const KEPT_SAMPLE_MAX_SECONDS: f64 = 30.0;
 /// A registration still pending after this long was interrupted.
 const VOICE_PENDING_TIMEOUT_MS: i64 = 30 * 60 * 1000;
 /// Prefix of the names AICC stores voices under on a device.
@@ -109,6 +123,7 @@ struct VoiceTarget<'a> {
     provider: &'a RuntimeProvider,
     model: &'a crate::model::RegisteredModel,
     origin: String,
+    custody: VoiceCustody,
 }
 
 /// Why `exact_model` cannot hold a personal voice, or where it lives.
@@ -148,13 +163,19 @@ fn voice_target<'a>(
         .providers
         .get(name)
         .ok_or("the Provider instance is not running")?;
-    let clients = provider.profile.protocol_clients();
-    if clients.default != LEGACY_OPENAI_AUDIO_ADAPTER_ID
-        && !clients
-            .extras
-            .iter()
-            .any(|client| client == LEGACY_OPENAI_AUDIO_ADAPTER_ID)
-    {
+    // The client the model speaks through decides who keeps the voice.
+    let client = model
+        .operations
+        .get(&crate::protocol::api_type_name(ApiType::AudioTextToSpeech))
+        .and_then(|binding| binding.split_once('/'))
+        .map(|(client, _)| client)
+        .ok_or("the model has no speech operation")?;
+    let custody = match client {
+        LEGACY_OPENAI_AUDIO_ADAPTER_ID => VoiceCustody::Device,
+        LLAMA_SERVER_TTS_ADAPTER_ID => VoiceCustody::Aicc,
+        _ => return Err("the model's protocol client takes no personal voices"),
+    };
+    if !provider.profile.protocol_clients().contains(client) {
         return Err("the Provider does not take voice uploads");
     }
     let origin = device_origin(&provider.config.base_url).ok_or("the Provider URL is invalid")?;
@@ -162,6 +183,34 @@ fn voice_target<'a>(
         provider,
         model,
         origin,
+        custody,
+    })
+}
+
+/// A recording AICC keeps: WAV or MP3 (what the engine decodes and AICC can
+/// measure), at most 30 seconds.
+fn kept_sample(audio: &[u8], reference_text: &str) -> Result<VoiceSample, RPCErrors> {
+    let refused = || {
+        inference_error(
+            AiccErrorCode::ResourceInvalid,
+            "reference_audio must be a WAV or MP3 recording of at most 30 seconds",
+        )
+    };
+    let facts = crate::media::probe(audio).map_err(|_| refused())?;
+    if !matches!(
+        facts.container,
+        crate::media::MediaContainer::Wav | crate::media::MediaContainer::Mp3
+    ) {
+        return Err(refused());
+    }
+    match facts.duration_seconds {
+        Some(seconds) if seconds > 0.0 && seconds <= KEPT_SAMPLE_MAX_SECONDS => {}
+        _ => return Err(refused()),
+    }
+    Ok(VoiceSample {
+        mime: facts.container.mime().to_owned(),
+        audio_b64: base64::engine::general_purpose::STANDARD.encode(audio),
+        reference_text: reference_text.to_owned(),
     })
 }
 
@@ -429,7 +478,10 @@ impl RuntimeInferencePort {
         }
         let target = voice_target(snapshot.as_ref(), &request.exact_model)
             .map_err(|cause| voice_target_refused(&request.exact_model, cause))?;
-        let context = self.voice_context(&target).await?;
+        let context = match target.custody {
+            VoiceCustody::Device => Some(self.voice_context(&target).await?),
+            VoiceCustody::Aicc => None,
+        };
         let request_id = request.trace_id.clone().unwrap_or_else(next_inference_id);
         // Read with the caller's rights before anything is recorded or sent.
         let (audio, mime) = self
@@ -456,6 +508,10 @@ impl RuntimeInferencePort {
             state: VoiceState::Pending,
             created_at_ms: now_ms() as i64,
             revoked_at_ms: None,
+            custody: target.custody,
+        };
+        let Some(context) = context else {
+            return self.keep_voice(record, &audio, &request.reference_text).await;
         };
         self.storage
             .insert_pending_voice(&record)
@@ -525,6 +581,74 @@ impl RuntimeInferencePort {
         Ok(voice_info(&record))
     }
 
+    /// Registers a voice whose recording AICC keeps: nothing goes to the
+    /// device until the voice speaks.
+    async fn keep_voice(
+        &self,
+        record: VoiceRecord,
+        audio: &[u8],
+        reference_text: &str,
+    ) -> Result<AudioVoiceInfo, RPCErrors> {
+        let sample = kept_sample(audio, reference_text)?;
+        self.storage
+            .insert_pending_voice(&record)
+            .await
+            .map_err(storage_failed)?;
+        let kept = self
+            .storage
+            .insert_voice_sample(&record.voice_ref, &sample, record.created_at_ms)
+            .await;
+        if let Err(error) = kept {
+            let _ = self.storage.remove_pending_voice(&record.voice_ref).await;
+            return Err(storage_failed(error));
+        }
+        if !self
+            .storage
+            .activate_voice(&record.voice_ref)
+            .await
+            .map_err(storage_failed)?
+        {
+            return Err(inference_error(
+                AiccErrorCode::InternalError,
+                "the voice registration was interrupted",
+            ));
+        }
+        log::info!(
+            "aicc.voice.create: voice_ref={} exact_model={} kept_by=aicc sample_bytes={}",
+            record.voice_ref,
+            record.exact_model,
+            audio.len()
+        );
+        Ok(voice_info(&record))
+    }
+
+    /// What a voice adds to the resolved parameters of a speech call: the
+    /// device's name for it, or the recording and transcript AICC keeps.
+    pub(super) async fn voice_parameters(
+        &self,
+        voice: &VoiceRecord,
+    ) -> Result<Vec<(String, Value)>, RPCErrors> {
+        match voice.custody {
+            // The name the device keeps the voice under; never the reference.
+            VoiceCustody::Device => Ok(vec![(
+                "voice".to_owned(),
+                Value::String(voice.backend_voice.clone()),
+            )]),
+            VoiceCustody::Aicc => {
+                let sample = self
+                    .storage
+                    .voice_sample(&voice.voice_ref)
+                    .await
+                    .map_err(storage_failed)?
+                    .ok_or_else(voice_unavailable)?;
+                Ok(vec![
+                    (SPEAKER_REF_B64.to_owned(), Value::String(sample.audio_b64)),
+                    (SPEAKER_REF_TEXT.to_owned(), Value::String(sample.reference_text)),
+                ])
+            }
+        }
+    }
+
     pub(super) async fn list_voices(
         &self,
         caller: &AuthorizedCaller,
@@ -580,7 +704,16 @@ impl RuntimeInferencePort {
     }
 
     async fn finish_voice_removal(&self, record: &VoiceRecord) -> bool {
-        match self.clear_device_voice(record).await {
+        let cleared = match record.custody {
+            VoiceCustody::Device => self.clear_device_voice(record).await,
+            VoiceCustody::Aicc => self
+                .storage
+                .remove_voice_sample(&record.voice_ref)
+                .await
+                .map(|_| true)
+                .map_err(|error| error.to_string()),
+        };
+        match cleared {
             Ok(true) => {
                 let cleared = match record.state {
                     VoiceState::Pending => {
@@ -674,6 +807,12 @@ fn check_voice_options(
 fn check_voice_device(snapshot: &RuntimeSnapshot, record: &VoiceRecord) -> Result<(), RPCErrors> {
     let target = voice_target(snapshot, &record.exact_model)
         .map_err(|cause| voice_device_unavailable(record, cause))?;
+    if target.custody != record.custody {
+        return Err(voice_device_unavailable(
+            record,
+            "the model now keeps voices another way; register the voice again",
+        ));
+    }
     let identity = &target.model.identity;
     if identity.provider_model_id != record.provider_model_id
         || identity.model_driver_id != record.model_driver_id
@@ -691,4 +830,48 @@ fn check_voice_device(snapshot: &RuntimeSnapshot, record: &VoiceRecord) -> Resul
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    /// A silent 16 kHz mono 16-bit WAV of `seconds`.
+    fn wav(seconds: u32) -> Vec<u8> {
+        let data = 16_000 * 2 * seconds;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&16_000u32.to_le_bytes());
+        out.extend_from_slice(&32_000u32.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data.to_le_bytes());
+        out.resize(out.len() + data as usize, 0);
+        out
+    }
+
+    #[test]
+    fn aicc_keeps_a_short_recording_with_its_transcript_and_refuses_the_rest() {
+        let audio = wav(30);
+        let sample = kept_sample(&audio, "Good morning.").unwrap();
+        assert_eq!(sample.mime, "audio/wav");
+        assert_eq!(sample.reference_text, "Good morning.");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&sample.audio_b64)
+                .unwrap(),
+            audio
+        );
+        for refused in [wav(31), wav(0), b"not audio at all".to_vec()] {
+            let error = kept_sample(&refused, "Good morning.").unwrap_err();
+            assert!(format!("{error:?}").contains("at most 30 seconds"), "{error:?}");
+        }
+    }
 }

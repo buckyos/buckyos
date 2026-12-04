@@ -2,7 +2,7 @@
 // `buckyos_api::local_models` (snake_case JSON; a Rust `Option` skipped when None is an optional field here), plus the
 // pure helpers the Models page, the installed list, the hardware panel and the installer dialog share.
 
-export type ModelMode = 'chat' | 'embedding' | 'rerank'
+export type ModelMode = 'chat' | 'embedding' | 'rerank' | 'tts'
 export type FitClass = 'gpu' | 'partial' | 'cpu' | 'no_fit'
 export type LoadPolicy = 'on_demand' | 'keep_loaded'
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'apple' | 'other'
@@ -10,6 +10,8 @@ export type PoolKind = 'mem' | 'gpu'
 export type BuildState = 'not_downloaded' | 'downloading' | 'ready' | 'failed'
 export type ProbeState = 'candidate' | 'usable' | 'unusable'
 export type LmModelState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'busy' | 'stopping' | 'failed'
+export type LmUnavailable = 'platform' | 'os_version' | 'node_disabled' | 'not_detected' | 'engine_unusable'
+export type LmRecommendReason = 'only_choice' | 'better_fit' | 'faster_here' | 'more_features' | 'default'
 
 export const LM_METHOD_HARDWARE_GET = 'hardware.get'
 export const LM_METHOD_ENGINE_LIST = 'engine.list'
@@ -20,10 +22,18 @@ export const LM_METHOD_MODEL_LIST = 'model.list'
 export const LM_METHOD_MODEL_SET = 'model.set'
 export const LM_METHOD_MODEL_LOAD = 'model.load'
 export const LM_METHOD_MODEL_UNLOAD = 'model.unload'
+export const LM_METHOD_DEPLOY_OPTIONS = 'deploy.options'
+export const LM_METHOD_DEPLOY_PREPARE = 'deploy.prepare'
 
 export const MODEL_IDLE_EXIT_MIN_SECS = 60
 export const POOL_MEM = 'mem'
 export const DEVICE_AUTO = 'auto'
+export const ENGINE_LLAMA_CPP = 'llama.cpp'
+export const ENGINE_MLX = 'mlx'
+/** Display names and the lowest OS a build loads on, from the engine table (`buckyos_api::ENGINES`), for views without a node report. */
+export const ENGINE_NAMES: Record<string, string> = { [ENGINE_LLAMA_CPP]: 'llama.cpp', [ENGINE_MLX]: 'MLX (mlx-serve)' }
+export const ENGINE_MIN_OS: Record<string, string> = { [ENGINE_MLX]: '26.2' }
+export const BACKEND_LABELS: Record<string, string> = { cuda: 'CUDA', rocm: 'ROCm', vulkan: 'Vulkan', metal: 'Metal', cpu: 'CPU' }
 
 export interface ModelCatalogRef { driver: string; id: string }
 export interface ModelLicense { name: string; url?: string }
@@ -55,6 +65,8 @@ export interface BackendStatus {
   probe: ProbeState
   reason?: string
   engine_devices?: string[]
+  /** Bytes the build still needs to download here; 0 once ready. */
+  download_bytes?: number
 }
 
 export interface EngineNodeStatus {
@@ -67,6 +79,8 @@ export interface EngineNodeStatus {
 export interface ModelRuntimeStatus {
   schema: string
   platform: string
+  /** macOS `26.2`; absent where unknown. */
+  os_version?: string
   devices: ModelDevice[]
   pools: ModelPool[]
   engines: Record<string, EngineNodeStatus>
@@ -127,9 +141,41 @@ export interface LmCatalogEntry {
   installed_app_instances?: string[]
   sibling_installed?: string
   origin: string
+  /** One per engine × node for this model App (`deploy_options`). */
+  options?: LmDeployOption[]
 }
 
 export interface LmCatalogResult { items: LmCatalogEntry[]; feed_generation: number }
+
+/** One engine × variant × node of a catalog model (§4.8); exactly one per catalog model is `recommended`. */
+export interface LmDeployOption {
+  engine: string
+  engine_name: string
+  app_did: string
+  app_id: string
+  variant: string
+  format: string
+  node_id: string
+  backend?: string
+  fit: FitClass
+  need_mb: number
+  size_bytes: number
+  /** Engine bytes still to download on this node before the first start; 0 when present. */
+  engine_download_bytes: number
+  unsupported_features?: string[]
+  available: boolean
+  unavailable?: LmUnavailable
+  /** Platforms (`platform`) or the OS version (`os_version`) the option needs. */
+  requires?: string
+  detail?: string
+  recommended: boolean
+  reason?: LmRecommendReason
+}
+
+export interface LmDeployOptionsRequest { catalog: ModelCatalogRef }
+export interface LmDeployOptionsResult { options: LmDeployOption[] }
+export interface LmDeployPrepareRequest { app_did: string; engine: string }
+export interface LmDeployPrepareResult { app_did: string; app_id: string; engine: string }
 
 export interface LmBlocker { served_name: string; app_id: string; release_at?: number }
 export interface LmWaitInfo { blockers: LmBlocker[]; eta_at?: number }
@@ -188,12 +234,24 @@ export interface LmModelRef { app_id: string }
 /** `apps.inspect` `status.model` of a model App (Control Panel). */
 export interface ModelInspectInfo {
   size_bytes: number
+  /** Bytes of the weights not on this Zone's disk yet: what the disk check compares. */
+  download_bytes: number
+  /** The engine it will run on: chosen in the model page, else the recommended one. */
+  engine?: LmEngineChoice
   disk_free_bytes?: number
   catalog: ModelCatalogRef
   variant: string
   license: ModelLicense
   need_mb: number
   fits: LmNodeFit[]
+}
+
+export interface LmEngineChoice {
+  engine: string
+  display_name: string
+  backend?: string
+  /** Chosen in the model page (`deploy.prepare`) rather than recommended. */
+  chosen: boolean
 }
 
 /** A running install of a model App, read from TaskMgr and `apps.install.status` (not a `local-models` type). */
@@ -336,3 +394,90 @@ export function limitGbToMb(input: string, pool: ModelPool): number | undefined 
 }
 
 export const mbToGb = (mb: number) => Math.round((mb / 1024) * 10) / 10
+
+/** Dotted versions compared part by part (`26.10` ≥ `26.2`); null when either is missing or not a version. */
+export function osVersionAtLeast(version: string | undefined, min: string): boolean | null {
+  const parse = (text: string | undefined) => (text && /^\d+(\.\d+)*$/.test(text.trim()) ? text.trim().split('.').map(Number) : null)
+  const have = parse(version)
+  const need = parse(min)
+  if (!have || !need) return null
+  for (let i = 0; i < Math.max(have.length, need.length); i += 1) {
+    const diff = (have[i] ?? 0) - (need[i] ?? 0)
+    if (diff !== 0) return diff > 0
+  }
+  return true
+}
+
+/** One engine of a catalog model as the engine row shows it, summed over its variants and nodes. */
+export interface EngineChoiceView {
+  engine: string
+  engine_name: string
+  available: boolean
+  /** The recommended option is on this engine. */
+  recommended: boolean
+  reason?: LmRecommendReason
+  /** Why it cannot be used, from its first option, when none is available. */
+  unavailable?: LmUnavailable
+  requires?: string
+  detail?: string
+  node_id: string
+  backend?: string
+}
+
+/** Engines of a catalog model's options: the recommended one first, then the usable ones, then the rest, in option order. */
+export function engineViews(options: readonly LmDeployOption[]): EngineChoiceView[] {
+  const views = new Map<string, EngineChoiceView>()
+  for (const option of options) {
+    const view = views.get(option.engine)
+    if (!view) {
+      views.set(option.engine, {
+        engine: option.engine, engine_name: option.engine_name, available: option.available, recommended: option.recommended, reason: option.reason,
+        unavailable: option.available ? undefined : option.unavailable, requires: option.requires, detail: option.detail, node_id: option.node_id, backend: option.backend,
+      })
+      continue
+    }
+    if (option.recommended) Object.assign(view, { recommended: true, reason: option.reason })
+    if (option.available && !view.available) {
+      Object.assign(view, { available: true, unavailable: undefined, requires: undefined, detail: undefined, node_id: option.node_id, backend: option.backend })
+    }
+    if (option.recommended) Object.assign(view, { node_id: option.node_id, backend: option.backend })
+  }
+  const rank = (view: EngineChoiceView) => (view.recommended ? 0 : view.available ? 1 : 2)
+  return [...views.values()].map((view, index) => ({ view, index })).sort((a, b) => rank(a.view) - rank(b.view) || a.index - b.index).map(({ view }) => view)
+}
+
+/** The engine the row starts on: the installed variant's, else the recommended one, else the first usable, else the first. */
+export function initialEngine(views: readonly EngineChoiceView[], installedEngine?: string): string | null {
+  if (installedEngine && views.some((view) => view.engine === installedEngine)) return installedEngine
+  return (views.find((view) => view.recommended) ?? views.find((view) => view.available) ?? views[0])?.engine ?? null
+}
+
+/** A variant on one engine: its catalog entry with the fits of that engine's options, and the option to deploy with. */
+export interface EngineVariant {
+  entry: LmCatalogEntry
+  /** The available option on the best node, else the first one. */
+  option: LmDeployOption
+}
+
+/** The variants an engine reads, ordered as `variantsFor` orders them, with that engine's per-node fits. */
+export function variantsOnEngine(items: readonly LmCatalogEntry[], ref: ModelCatalogRef, options: readonly LmDeployOption[], engine: string): EngineVariant[] {
+  const mine = options.filter((option) => option.engine === engine)
+  const byDid = new Map<string, LmDeployOption[]>()
+  for (const option of mine) byDid.set(option.app_did, [...(byDid.get(option.app_did) ?? []), option])
+  const entries = items
+    .filter((entry) => byDid.has(entry.app_did))
+    .map((entry) => ({
+      ...entry,
+      fits: byDid.get(entry.app_did)!.filter((option) => option.available).map((option) => ({ node_id: option.node_id, fit: option.fit, need_mb: option.need_mb })),
+    }))
+  return variantsFor(entries, ref).map((entry) => {
+    const list = byDid.get(entry.app_did)!
+    const usable = list.filter((option) => option.available).sort((a, b) => FIT_RANK[a.fit] - FIT_RANK[b.fit])
+    return { entry, option: usable.find((option) => option.recommended) ?? usable[0] ?? list[0] }
+  })
+}
+
+/** Local TTS models a personal voice can be registered on: not shadowed, the larger first. */
+export function localTtsModels(models: readonly LmModelEntry[]): LmModelEntry[] {
+  return models.filter((model) => model.mode === 'tts' && !model.shadowed).sort((a, b) => b.size_bytes - a.size_bytes || a.served_name.localeCompare(b.served_name))
+}

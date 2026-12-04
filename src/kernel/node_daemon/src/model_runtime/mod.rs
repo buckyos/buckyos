@@ -15,6 +15,7 @@
 mod detect;
 mod engine;
 mod llama;
+mod mlx;
 mod process;
 mod test_engine;
 mod weights;
@@ -161,6 +162,10 @@ impl ModelEnv {
     fn keys_dir(&self) -> PathBuf {
         self.state_dir().join("keys")
     }
+    /// `$HOME` of an engine that writes under it, one empty directory per instance.
+    fn homes_dir(&self) -> PathBuf {
+        self.state_dir().join("homes")
+    }
     fn log_dir(&self) -> PathBuf {
         self.root.join(LOG_DIR)
     }
@@ -168,6 +173,7 @@ impl ModelEnv {
     pub(crate) fn launcher(&self, engine_id: &str) -> Option<Arc<dyn EngineLauncher>> {
         match engine_id {
             ENGINE_LLAMA_CPP => Some(Arc::new(llama::LlamaCpp)),
+            ENGINE_MLX => Some(Arc::new(mlx::MlxServe)),
             ENGINE_TEST => self.test_engine.clone().map(|program| Arc::new(test_engine::TestEngine { program }) as Arc<dyn EngineLauncher>),
             _ => None,
         }
@@ -293,6 +299,10 @@ impl<'a> ModelInstance<'a> {
 
     fn key_file(&self) -> PathBuf {
         self.env.keys_dir().join(format!("{}.key", self.key))
+    }
+
+    fn home_dir(&self) -> PathBuf {
+        self.env.homes_dir().join(&self.key)
     }
 
     fn log_path(&self) -> PathBuf {
@@ -426,8 +436,8 @@ impl<'a> ModelInstance<'a> {
         if self.env.launcher(engine.id).is_none() {
             return Err(format!("the engine `{}` is not offered on this node", engine.id));
         }
-        if !engine.reads_format(&spec.format) {
-            return Err(format!("{} does not read {} weights", engine.id, spec.format));
+        if !engine.serves(&spec.format, spec.mode) {
+            return Err(format!("{} does not serve {} weights as a {:?} model", engine.id, spec.format, spec.mode));
         }
         let build = detect::ensure_engine_build(self.env, &self.config.node_id, engine.id).await?;
         let store = self.env.zone.named_store().await?;
@@ -521,9 +531,10 @@ impl<'a> ModelInstance<'a> {
         if !port_free(port) {
             return Err(self.fail_start(ERR_PORT_CONFLICT, format!("the engine port 127.0.0.1:{port} is in use")).await);
         }
-        let missing = std::iter::once(&deployed.model).chain(deployed.mmproj.as_ref()).find(|p| !p.is_file());
+        let directory = format_is_directory(&spec.format);
+        let missing = std::iter::once(&deployed.model).chain(deployed.mmproj.as_ref()).find(|p| if directory { !p.is_dir() } else { !p.is_file() });
         if let Some(missing) = missing {
-            let message = format!("the weight file {} is gone; deploying again", missing.display());
+            let message = format!("the weights {} are gone; deploying again", missing.display());
             self.update(|m| m.deployed = None);
             return Err(exec_error("start", message));
         }
@@ -534,6 +545,11 @@ impl<'a> ModelInstance<'a> {
             Ok(path) => path,
             Err(message) => return Err(self.fail_start(ERR_START, message).await),
         };
+        let home = self.home_dir();
+        let _ = fs::remove_dir_all(&home);
+        if let Err(e) = fs::create_dir_all(&home) {
+            return Err(self.fail_start(ERR_START, format!("create {}: {e}", home.display())).await);
+        }
         let command = launcher.command(&LaunchSpec {
             binary: &deployed.binary,
             lib_dirs: &deployed.lib_dirs,
@@ -541,6 +557,8 @@ impl<'a> ModelInstance<'a> {
             mmproj: deployed.mmproj.as_deref(),
             port,
             api_key_file: &key_file,
+            api_key: &spec.api_key,
+            home: &home,
             alias: &spec.served_name,
             ctx_size: spec.ctx_size,
             parallel: spec.parallel,
@@ -580,6 +598,8 @@ impl<'a> ModelInstance<'a> {
             m.report.engine = spec.engine.clone();
             m.report.backend = Some(deployed.backend.clone());
             m.report.last_start_at = now;
+            // Only this run's measurement counts: the last run may have had another context size.
+            m.report.measured_mb = None;
         })
         .await;
         Ok(())
@@ -602,6 +622,7 @@ impl<'a> ModelInstance<'a> {
             });
         }
         let _ = fs::remove_file(self.key_file());
+        let _ = fs::remove_dir_all(self.home_dir());
         self.failures().clear_failure();
         let local = self.update(|m| m.start_failed = None);
         self.publish(&local.report).await;
@@ -648,7 +669,7 @@ impl<'a> ModelInstance<'a> {
                         m.report.state = ModelNodeState::Ready;
                         m.report.reason = None;
                         m.report.last_ready_at = now;
-                        m.report.measured_mb = measured.or(m.report.measured_mb);
+                        m.report.measured_mb = measured;
                         m.report.failures = 0;
                     })
                     .await;

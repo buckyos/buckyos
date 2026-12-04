@@ -1004,6 +1004,74 @@ async fn archive_stops_the_session_and_its_work() {
     h.shutdown().await;
 }
 
+/// Deleting a Goal: refused to its own session, while it is live and for a
+/// built-in one; once archived and ended, it goes with its Goal Session and
+/// its Work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ended_goal_is_deleted_with_its_sessions() {
+    let env = Env::new();
+    let root = env.root.clone();
+    let llm = ScriptedLlm::new(move |req, _| {
+        if !is_goal_req(req) {
+            return work_reply(req, &root.join("released"));
+        }
+        if act(req) == 1 && this_result(req, "r1").is_none() {
+            create_work(&root, &session_id_of(req), "short work", "w1").unwrap();
+            return report(json!({ "decision": "created_work" }));
+        }
+        no_action()
+    });
+    std::fs::write(env.root.join("released"), "").unwrap();
+    let h = hosted(&env, llm);
+    let mut req = goal_req("deletable");
+    req.schedule.start_on_create = true;
+    let g = h.agent.goals().create(&req, &owner()).await.unwrap();
+    let mut breq = goal_req("built in");
+    breq.extensions.insert("opendan".into(), json!({ "builtin": "test_builtin" }));
+    let b = h.agent.goals().create(&breq, &owner()).await.unwrap();
+    h.until("work done", |h| {
+        let works = works_of(h, &g.goal_id);
+        !works.is_empty() && works.iter().all(|w| w.status.run_state == RunState::Finished)
+    })
+    .await;
+    let me = GoalCaller::from_session(APP, &g.session.sid);
+    assert!(matches!(h.agent.goals().delete(&g.goal_id, &me).await, Err(OpenDanError::Forbidden(_))));
+    assert!(matches!(h.sup.goal_delete(&g.goal_id, &owner()).await, Err(OpenDanError::GoalConflict(_))));
+    let archive = GoalStatusChange {
+        status: GoalStatus::Archived,
+        reason: Some("no longer needed".into()),
+        evidence: None,
+    };
+    for id in [&g.goal_id, &b.goal_id] {
+        h.agent.goals().set_status(id, &archive, &owner()).await.unwrap();
+    }
+    h.until("ended", |h| {
+        [&g.goal_id, &b.goal_id].iter().all(|id| h.goal_now(id).epochs[0].ended_at_ms.is_some())
+    })
+    .await;
+    assert!(matches!(h.sup.goal_delete(&b.goal_id, &owner()).await, Err(OpenDanError::Forbidden(_))));
+    let mut sessions: Vec<String> = works_of(&h, &g.goal_id).into_iter().map(|w| w.session_id).collect();
+    sessions.push(g.session.sid.clone());
+    sessions.sort();
+    let mut deleted = h.sup.goal_delete(&g.goal_id, &owner()).await.unwrap();
+    deleted.sessions.sort();
+    assert_eq!(deleted.sessions, sessions);
+    h.tick().await;
+    assert!(h.agent.goals().get(&g.goal_id).await.unwrap().is_none());
+    assert_eq!(h.agent.goals().list().await.unwrap().iter().map(|x| &x.goal_id).collect::<Vec<_>>(), vec![&b.goal_id]);
+    for sid in &sessions {
+        assert!(h.agent.sessions().lookup(sid).await.unwrap().is_none(), "{sid}");
+    }
+    let left: Vec<String> = std::fs::read_dir(env.agent_root.join("state").join("goals"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(left, vec![b.goal_id.clone()]);
+    assert!(matches!(h.sup.goal_delete(&g.goal_id, &owner()).await, Err(OpenDanError::NotFound(_))));
+    h.shutdown().await;
+}
+
 /// V13: a Goal Session archives its own Goal (recorded as its own change);
 /// the owner reopens it: a new epoch keeps the Goal State and starts with a
 /// `reopened` Activation.

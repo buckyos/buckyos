@@ -52,9 +52,11 @@ async fn start_stub() -> Arc<Stub> {
     });
     let app = axum::Router::new()
         .route("/health", axum::routing::get(health))
+        .route("/v1/chat/completions", axum::routing::post(infer))
+        .route("/v1/embeddings", axum::routing::post(infer))
+        .route("/v1/audio/speech", axum::routing::post(infer))
         .route("/chat/completions", axum::routing::post(infer))
         .route("/test/echo", axum::routing::post(infer))
-        .route("/embeddings", axum::routing::post(infer))
         .with_state(stub.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -295,10 +297,12 @@ struct Model {
     variant: &'static str,
     need_mb: u64,
     installed_at: u64,
+    mode: &'static str,
+    mmproj: bool,
 }
 
 fn model(app_id: &'static str, need_mb: u64) -> Model {
-    Model { app_id, owner: "alice", catalog: app_id, variant: "q4_k_m", need_mb, installed_at: 1 }
+    Model { app_id, owner: "alice", catalog: app_id, variant: "q4_k_m", need_mb, installed_at: 1, mode: "chat", mmproj: false }
 }
 
 fn spec_key(owner: &str, app_id: &str) -> String {
@@ -341,6 +345,7 @@ impl Harness {
                 ModelRuntimeStatus {
                     schema: buckyos_api::MODEL_RUNTIME_STATUS_SCHEMA.to_string(),
                     platform: "linux-x86_64".to_string(),
+                    os_version: None,
                     devices: Vec::new(),
                     pools: vec![ModelPool {
                         name: "mem".into(),
@@ -387,7 +392,8 @@ impl Harness {
             "content": format!("cydir:{}{}", m.app_id.len(), m.variant),
             "model": {
                 "schema": "buckyos.model/1", "catalog": {"driver": "qwen", "id": m.catalog}, "variant": m.variant,
-                "format": "gguf", "files": [{"role": "model", "name": "model.gguf"}],
+                "format": "gguf", "mode": m.mode,
+                "files": if m.mmproj { json!([{"role": "model", "name": "model.gguf"}, {"role": "mmproj", "name": "mmproj.gguf"}]) } else { json!([{"role": "model", "name": "model.gguf"}]) },
                 "mem_mb": {"base": m.need_mb}, "defaults": {"ctx_size": 16384, "parallel": 2},
                 "license": {"name": "apache-2.0"}
             }
@@ -516,7 +522,7 @@ fn defaults(idle: u64, deadline: u64, load: u64) -> LocalModelsDefaults {
 }
 
 fn idle(secs: u64) -> ModelEntrySettings {
-    ModelEntrySettings { idle_exit_secs: Some(secs), load_policy: LoadPolicy::OnDemand }
+    ModelEntrySettings { idle_exit_secs: Some(secs), load_policy: LoadPolicy::OnDemand, engine: None }
 }
 
 /// Loads `app_id` with one request and waits until it is ready.
@@ -562,36 +568,142 @@ async fn cold_model_one_request_shared_by_all_waiters() {
         let r = task.await.unwrap();
         assert_eq!(r.status, 200, "{}", r.json);
         assert_eq!(r.json["engine"], ENGINE_LLAMA_CPP);
+        assert_eq!(r.json["path"], "/v1/chat/completions", "llama.cpp is reached under /v1");
     }
     assert_eq!(h.requests("qwen"), 1);
     assert_eq!(h.stub("qwen").hits.load(Ordering::SeqCst), 6);
 }
 
 #[tokio::test]
-async fn idle_exit_then_a_request_during_stopping_gets_a_new_request() {
+async fn a_loaded_model_stays_past_its_idle_time_while_nobody_wants_its_memory() {
     let h = Harness::new(16_000, defaults(300, 840, 600), &[]).await;
     h.install(model("qwen", 4000)).await;
     warm(&h, "qwen").await;
 
-    h.pause(true);
-    h.advance(299);
+    h.advance(300);
     tokio::time::sleep(Duration::from_millis(60)).await;
-    assert!(h.spec("alice", "qwen").running, "stopped before idle_exit_secs");
-    h.advance(1);
-    until("idle exit", || !h.spec("alice", "qwen").running).await;
-    assert_eq!(h.entry_of("qwen").await.state, LmModelState::Stopping);
+    assert!(h.spec("alice", "qwen").running, "nobody waits: no reason to unload");
+    h.advance(10_000);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(h.spec("alice", "qwen").running);
+    let r = chat(&h.svc, "qwen").await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(h.requests("qwen"), 1, "served without loading again");
+}
+
+#[tokio::test]
+async fn an_idle_model_yields_to_a_waiter_and_a_late_request_gets_a_new_request() {
+    let h = Harness::new(10_000, defaults(300, 840, 600), &[]).await;
+    h.install(model("a", 6000)).await;
+    h.install(model("b", 6000)).await;
+    warm(&h, "a").await;
+    h.filled("alice", "b").await;
+
+    h.pause(true);
+    h.advance(300);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(h.spec("alice", "a").running, "past idle, but nobody waited yet");
+    let b = tokio::spawn({
+        let svc = h.svc.clone();
+        async move { chat(&svc, "b").await }
+    });
+    until("a releases for b", || !h.spec("alice", "a").running).await;
+    assert_eq!(h.entry_of("a").await.state, LmModelState::Stopping);
 
     let late = tokio::spawn({
         let svc = h.svc.clone();
-        async move { chat(&svc, "qwen").await }
+        async move { chat(&svc, "a").await }
     });
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(!late.is_finished());
-    assert_eq!(h.requests("qwen"), 1, "no request while the old instance is stopping");
+    assert_eq!(h.requests("a"), 1, "no request while the old instance is stopping");
     h.pause(false);
+    let r = b.await.unwrap();
+    assert_eq!(r.status, 200, "{}", r.json);
+
+    // b now holds the pool and is not idle yet: a waits (Q7) until b's idle time, then b yields.
+    until("a requested again", || h.requests("a") == 2).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(!late.is_finished() && h.spec("alice", "b").running, "b is not idle long enough");
+    h.advance(300);
     let r = late.await.unwrap();
     assert_eq!(r.status, 200, "{}", r.json);
-    assert_eq!(h.requests("qwen"), 2);
+    assert!(!h.spec("alice", "b").running, "b released for a");
+}
+
+#[tokio::test]
+async fn a_waiter_on_another_pool_does_not_unload_the_model() {
+    let h = Harness::new(10_000, defaults(300, 840, 600), &[]).await;
+    h.cp.w.lock().unwrap().statuses.get_mut(NODE).unwrap().pools.push(ModelPool {
+        name: "gpu0".into(),
+        kind: PoolKind::Gpu,
+        total_mb: 8000,
+        reserved_mb: 0,
+        limit_mb: None,
+        capacity_mb: 8000,
+        device: Some("gpu0".into()),
+    });
+    h.install(model("cpu", 6000)).await;
+    h.install(model("gpu", 6000)).await;
+    h.install(model("waiter", 6000)).await;
+    for (app, device) in [("cpu", "mem"), ("gpu", "gpu0"), ("waiter", "gpu0")] {
+        h.filled("alice", app).await;
+        let set = LmModelSetRequest { app_id: app.into(), device: Some(device.into()), ..Default::default() };
+        assert!(h.svc.model_set(set).await.unwrap().ok);
+    }
+    warm(&h, "cpu").await;
+    warm(&h, "gpu").await;
+
+    h.advance(300);
+    let w = tokio::spawn({
+        let svc = h.svc.clone();
+        async move { chat(&svc, "waiter").await }
+    });
+    let r = w.await.unwrap();
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(!h.spec("alice", "gpu").running, "the model on the wanted pool yielded");
+    assert!(h.spec("alice", "cpu").running, "the model on another pool stays");
+}
+
+#[tokio::test]
+async fn a_tts_model_serves_speech_only_and_models_report_what_they_lack() {
+    let h = Harness::new(16_000, defaults(300, 840, 600), &[]).await;
+    h.install(Model { mode: "tts", ..model("tts", 4400) }).await;
+    h.install(Model { mmproj: true, ..model("seeing", 4000) }).await;
+    h.install(model("blind", 4000)).await;
+    let tts = h.filled("alice", "tts").await;
+    assert_eq!((tts.mode, tts.engine.as_str()), (buckyos_api::ModelMode::Tts, ENGINE_LLAMA_CPP));
+    h.filled("alice", "seeing").await;
+    h.filled("alice", "blind").await;
+
+    let speech = call(&h.svc, "POST", "/audio/speech", KEY, json!({"model": "tts", "input": "hi", "speaker_ref_b64": "UklGRg=="})).await;
+    assert_eq!(speech.status, 200, "{}", speech.json);
+    assert_eq!(speech.json["path"], "/v1/audio/speech");
+    let chat_on_tts = chat(&h.svc, "tts").await;
+    assert_eq!((chat_on_tts.status, code(&chat_on_tts)), (404, "unsupported_endpoint"));
+    let speech_on_chat = call(&h.svc, "POST", "/audio/speech", KEY, json!({"model": "blind", "input": "hi"})).await;
+    assert_eq!((speech_on_chat.status, code(&speech_on_chat)), (404, "unsupported_endpoint"));
+
+    let models = call(&h.svc, "GET", "/models", KEY, Value::Null).await;
+    let features = |id: &str| {
+        models.json["data"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["buckyos"]["unsupported_features"].clone()
+    };
+    assert_eq!(features("blind"), json!(["vision", "web_search"]));
+    assert_eq!(features("seeing"), json!(["web_search"]));
+    assert_eq!(features("tts"), json!(["web_search"]));
+}
+
+#[tokio::test]
+async fn the_engine_chosen_at_deploy_time_is_used_when_the_spec_is_filled() {
+    let chosen = ModelEntrySettings { engine: Some(ENGINE_TEST.into()), ..Default::default() };
+    let unusable = ModelEntrySettings { engine: Some("mlx".into()), ..Default::default() };
+    let h = Harness::new(16_000, defaults(300, 840, 600), &[("picked", chosen), ("wrong", unusable)]).await;
+    h.install(model("picked", 4000)).await;
+    h.install(model("plain", 4000)).await;
+    h.install(model("wrong", 4000)).await;
+    assert_eq!(h.filled("alice", "picked").await.engine, ENGINE_TEST);
+    assert_eq!(h.filled("alice", "plain").await.engine, ENGINE_LLAMA_CPP, "recommended: the test engine is never offered");
+    assert_eq!(h.filled("alice", "wrong").await.engine, ENGINE_LLAMA_CPP, "mlx cannot read gguf: the choice is ignored");
 }
 
 #[tokio::test]
@@ -612,7 +724,7 @@ async fn busy_pool_beyond_the_budget_fails_fast_with_the_holder() {
 
 #[tokio::test]
 async fn keep_loaded_holder_means_insufficient_memory() {
-    let keep = ModelEntrySettings { idle_exit_secs: None, load_policy: LoadPolicy::KeepLoaded };
+    let keep = ModelEntrySettings { idle_exit_secs: None, load_policy: LoadPolicy::KeepLoaded, engine: None };
     let h = Harness::new(10_000, defaults(300, 840, 600), &[("a", keep)]).await;
     h.install(model("a", 6000)).await;
     h.install(model("b", 6000)).await;
@@ -765,8 +877,20 @@ async fn restart_keeps_running_models_and_restarts_idle_timers() {
     let r = chat(&h.svc, "qwen").await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert_eq!(h.requests("qwen"), 1, "served without a new request");
-    h.advance(300);
-    until("idle exit after restart", || !h.spec("alice", "qwen").running).await;
+
+    h.install(model("big", 13_000)).await;
+    h.filled("alice", "big").await;
+    let big = tokio::spawn({
+        let svc = h.svc.clone();
+        async move { chat(&svc, "big").await }
+    });
+    until("big requested", || h.spec("alice", "big").running).await;
+    h.advance(299);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(h.spec("alice", "qwen").running, "not idle long enough since its last use (Q7)");
+    h.advance(1);
+    until("qwen released for big", || !h.spec("alice", "qwen").running).await;
+    assert_eq!(big.await.unwrap().status, 200);
 }
 
 #[tokio::test]
@@ -804,9 +928,9 @@ async fn new_model_app_is_filled_and_listed() {
 #[tokio::test]
 async fn two_variants_and_a_double_install() {
     let h = Harness::new(32_000, defaults(300, 840, 600), &[]).await;
-    h.install(Model { app_id: "q4", owner: "alice", catalog: "qwen3.5-4b", variant: "q4_k_m", need_mb: 4000, installed_at: 1 }).await;
-    h.install(Model { app_id: "q8", owner: "alice", catalog: "qwen3.5-4b", variant: "q8_0", need_mb: 6000, installed_at: 2 }).await;
-    h.install(Model { app_id: "q4", owner: "bob", catalog: "qwen3.5-4b", variant: "q4_k_m", need_mb: 4000, installed_at: 5 }).await;
+    h.install(Model { app_id: "q4", owner: "alice", catalog: "qwen3.5-4b", variant: "q4_k_m", need_mb: 4000, installed_at: 1, mode: "chat", mmproj: false }).await;
+    h.install(Model { app_id: "q8", owner: "alice", catalog: "qwen3.5-4b", variant: "q8_0", need_mb: 6000, installed_at: 2, mode: "chat", mmproj: false }).await;
+    h.install(Model { app_id: "q4", owner: "bob", catalog: "qwen3.5-4b", variant: "q4_k_m", need_mb: 4000, installed_at: 5, mode: "chat", mmproj: false }).await;
     assert_eq!(h.filled("alice", "q4").await.served_name, "qwen3.5-4b");
     assert_eq!(h.filled("alice", "q8").await.served_name, "qwen3.5-4b-q8_0");
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -859,8 +983,7 @@ async fn measured_beyond_the_pool_is_insufficient_memory_not_a_wait() {
         ModelNodeReport { state: ModelNodeState::Ready, measured_mb: Some(20_000), updated_at: T0, ..Default::default() },
     );
     until("need_mb from the measurement", || h.spec("alice", "qwen").model.unwrap().need_mb == 20_000).await;
-    h.advance(300);
-    until("idle exit", || !h.spec("alice", "qwen").running).await;
+    h.svc.model_unload(buckyos_api::LmModelRef { app_id: "qwen".into() }).await.unwrap();
     until("instance stopped", || !h.cp.w.lock().unwrap().instances.values().any(|i| i.started)).await;
     assert_eq!(
         h.cp.w.lock().unwrap().instances.values().next().and_then(|i| i.alloc.as_ref()).map(|a| a.need_mb),

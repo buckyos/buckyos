@@ -32,6 +32,8 @@ const NVIDIA_SMI_QUERY: &[&str] = &["--query-gpu=index,name,memory.total,driver_
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Hardware {
     pub platform: String,
+    /// The OS version, where a build needs a minimum one (macOS: `sw_vers -productVersion`).
+    pub os_version: Option<String>,
     pub mem_mb: u64,
     pub devices: Vec<ModelDevice>,
 }
@@ -211,11 +213,21 @@ pub(crate) async fn detect_hardware() -> Hardware {
     } else {
         Vec::new()
     };
-    Hardware { devices: merge_devices(&platform, &nvidia, &drm, &windows), platform, mem_mb }
+    let os_version = if cfg!(target_os = "macos") {
+        run_text("sw_vers", &["-productVersion"]).await.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    } else {
+        sysinfo::System::os_version()
+    };
+    Hardware { devices: merge_devices(&platform, &nvidia, &drm, &windows), platform, os_version, mem_mb }
 }
 
-/// Memory an engine process takes: its resident memory and what nvidia-smi says it holds on the GPUs (MiB).
+/// Memory an engine process takes: its resident memory and what nvidia-smi says it holds on the GPUs (MiB). On macOS
+/// its physical footprint instead: the resident memory there leaves out what Metal holds (mlx-serve with a 4B model:
+/// 1.2 GB resident, 2.7 GB footprint).
 pub(crate) async fn measure_process_mb(pid: i32, nvidia: bool) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    let rss = phys_footprint(pid)? >> 20;
+    #[cfg(not(target_os = "macos"))]
     let rss = {
         let mut system = sysinfo::System::new();
         let sys_pid = sysinfo::Pid::from_u32(pid as u32);
@@ -229,6 +241,20 @@ pub(crate) async fn measure_process_mb(pid: i32, nvidia: bool) -> Option<u64> {
         }
     }
     Some(rss + gpu)
+}
+
+/// `ri_phys_footprint` of `proc_pid_rusage(RUSAGE_INFO_V2)`, what Activity Monitor shows as Memory (bytes).
+#[cfg(target_os = "macos")]
+pub(crate) fn phys_footprint(pid: i32) -> Option<u64> {
+    extern "C" {
+        fn proc_pid_rusage(pid: libc::c_int, flavor: libc::c_int, buffer: *mut libc::c_void) -> libc::c_int;
+    }
+    const RUSAGE_INFO_V2: libc::c_int = 2;
+    // rusage_info_v2: a 16-byte uuid, then 64-bit fields: user time, system time, package idle wakeups, interrupt
+    // wakeups, pageins, wired size, resident size, physical footprint, … (18 in all). A larger buffer does no harm.
+    let mut info = [0u64; 32];
+    let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
+    (rc == 0).then_some(info[9])
 }
 
 pub(crate) fn parse_compute_apps(output: &str, pid: i32) -> u64 {
@@ -258,6 +284,13 @@ fn version_pair(v: &str) -> Option<(u32, u32)> {
 }
 
 fn driver_skip(build: &EngineBuild, hardware: &Hardware) -> Option<String> {
+    if let Some(min) = build.min_os {
+        match hardware.os_version.as_deref() {
+            Some(have) if os_version_at_least(have, min) => {}
+            Some(have) => return Some(format!("{}: the OS is {have}, it needs {min} or later", build.id)),
+            None => return Some(format!("{}: needs OS {min} or later, and the OS version is unknown", build.id)),
+        }
+    }
     let min = build.min_driver?;
     match hardware.nvidia_driver() {
         None => Some(format!("{}: no NVIDIA driver (nvidia-smi) on this node", build.id)),
@@ -548,10 +581,18 @@ pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &Model
             if status.selected.is_none() && probe_state != ProbeState::Unusable {
                 status.selected = Some(build.backend.to_string());
             }
+            let download_bytes = build
+                .online_items
+                .iter()
+                .filter_map(|i| entries.get(*i))
+                .filter(|e| e.status.state != ExtToolsOnlineState::Ready)
+                .map(|e| e.source.size_bytes)
+                .sum();
             status.backends.push(BackendStatus {
                 backend: build.backend.to_string(),
                 build: build.id.to_string(),
                 build_state,
+                download_bytes,
                 probe: probe_state,
                 reason,
                 engine_devices: probe.map(|p| p.engine_devices.clone()).unwrap_or_default(),
@@ -565,6 +606,7 @@ pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &Model
     ModelRuntimeStatus {
         schema: MODEL_RUNTIME_STATUS_SCHEMA.to_string(),
         platform: hardware.platform.clone(),
+        os_version: hardware.os_version.clone(),
         devices: hardware.devices.clone(),
         pools: pools_for(hardware.mem_mb, &hardware.devices, &settings.pool_limits_mb),
         engines,

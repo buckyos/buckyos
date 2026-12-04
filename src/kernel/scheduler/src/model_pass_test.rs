@@ -374,6 +374,7 @@ fn put_model_runtime(input: &mut HashMap<String, String>, node_id: &str, pools: 
     let status = ModelRuntimeStatus {
         schema: MODEL_RUNTIME_STATUS_SCHEMA.to_string(),
         platform: "linux-x86_64".to_string(),
+        os_version: None,
         devices: Vec::new(),
         pools,
         engines: BTreeMap::new(),

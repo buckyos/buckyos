@@ -6,7 +6,7 @@ import { Modal } from '../shared/Modal'
 import { Switch } from '../shared/Switch'
 import { useLocalHardware, type LocalModelsView } from '../../hooks/use-local-models'
 import {
-  DEVICE_AUTO, limitGbToMb, mbToGb, POOL_MEM,
+  DEVICE_AUTO, ENGINE_MIN_OS, limitGbToMb, mbToGb, osVersionAtLeast, POOL_MEM,
   type BackendStatus, type EngineNodeStatus, type LmEngineView, type LmNodeHardware, type ModelPool,
 } from '../../datamodel/local-models'
 import { mbBytes } from './local-format'
@@ -63,7 +63,10 @@ function NodeHardware({ node, engines, lm, multiple, onChanged }: {
   const engineIds = [...new Set([...engines.map((engine) => engine.id), ...Object.keys(status?.engines ?? {})])]
 
   return <section aria-label={node.node_id} className="flex flex-col gap-4" data-testid="local-hardware-node" data-node={node.node_id}>
-    {(multiple || status) && <p className="text-xs" style={muted}><span className="aic-id">{node.node_id}</span>{status ? ` · ${status.platform}` : ''}</p>}
+    {(multiple || status) && <p className="text-xs" style={muted} data-testid="local-hardware-platform">
+      <span className="aic-id">{node.node_id}</span>{status ? ` · ${status.platform}` : ''}
+      {status?.os_version ? ` · ${status.platform.startsWith('darwin') ? t('aiCenter.local.hw.macos', undefined, { version: status.os_version }) : status.os_version}` : ''}
+    </p>}
     <div className="flex items-center justify-between gap-3">
       <span className="text-sm">{t('aiCenter.local.hw.enabled')}</span>
       <Switch checked={enabled} disabled={busy} label={t('aiCenter.local.hw.enabled')} testId="local-hardware-enabled"
@@ -95,7 +98,7 @@ function NodeHardware({ node, engines, lm, multiple, onChanged }: {
         <h4 className="aic-section-title mb-2">{t('aiCenter.local.hw.engines')}</h4>
         <div className="flex flex-col gap-3">
           {engineIds.map((id) => <EngineBlock key={id} nodeId={node.node_id} engine={engines.find((item) => item.id === id)} id={id}
-            status={status.engines[id] ?? engines.find((item) => item.id === id)?.node} disabled={busy}
+            status={status.engines[id] ?? engines.find((item) => item.id === id)?.node} osVersion={status.os_version} disabled={busy}
             onSelect={(backend) => call(() => lm.api.selectEngine({ node_id: node.node_id, engine: id, backend, detect: false }))}
             onDetect={() => call(() => lm.api.selectEngine({ node_id: node.node_id, engine: id, detect: true }))} />)}
         </div>
@@ -135,11 +138,13 @@ function PoolLimit({ pool, label, disabled, onSave }: { pool: ModelPool; label: 
   </form>
 }
 
-function EngineBlock({ id, engine, status, disabled, onSelect, onDetect, nodeId }: {
+function EngineBlock({ id, engine, status, osVersion, disabled, onSelect, onDetect, nodeId }: {
   id: string
   nodeId: string
   engine: LmEngineView | undefined
   status: EngineNodeStatus | undefined
+  /** The node's OS version: an engine whose build needs a newer one says so in place of the raw reason. */
+  osVersion: string | undefined
   disabled: boolean
   onSelect: (backend: string) => Promise<void>
   onDetect: () => Promise<void>
@@ -148,6 +153,8 @@ function EngineBlock({ id, engine, status, disabled, onSelect, onDetect, nodeId 
   const [detecting, setDetecting] = useState(false)
   const selectId = `engine-backend-${nodeId}-${id}`
   const backends = status?.backends ?? []
+  const minOs = ENGINE_MIN_OS[id]
+  const osTooOld = minOs !== undefined && osVersionAtLeast(osVersion, minOs) === false
 
   return <div className="aic-inset flex flex-col gap-3 px-3 py-2.5" data-testid="local-hardware-engine" data-engine={id}>
     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -157,7 +164,9 @@ function EngineBlock({ id, engine, status, disabled, onSelect, onDetect, nodeId 
           <span className="aic-dot" data-tone={status?.selected ? 'ok' : 'error'} />
           {status?.selected ? t('aiCenter.local.hw.using', undefined, { backend: status.selected }) : t('aiCenter.local.hw.noBackend')}
         </p>
-        {status?.reason && <p className="aic-ink-error mt-0.5 break-words text-xs">{status.reason}</p>}
+        {osTooOld
+          ? <p className="aic-ink-error mt-0.5 break-words text-xs" data-testid="local-hardware-engine-os">{t('aiCenter.local.hw.needsOs', undefined, { min: minOs, version: osVersion ?? '' })}</p>
+          : status?.reason && <p className="aic-ink-error mt-0.5 break-words text-xs">{status.reason}</p>}
       </div>
       <button type="button" className="aic-btn aic-btn-ghost aic-q-touch" data-size="sm" disabled={disabled}
         onClick={() => { setDetecting(true); void onDetect() }}>
@@ -176,22 +185,25 @@ function EngineBlock({ id, engine, status, disabled, onSelect, onDetect, nodeId 
       </select>
     </label>
     {backends.length > 0 && <ul className="flex flex-col divide-y text-xs" style={{ borderColor: 'var(--aic-line)' }}>
-      {backends.map((backend) => <BackendRow key={backend.backend} backend={backend} />)}
+      {backends.map((backend) => <BackendRow key={backend.backend} backend={backend} osTooOld={osTooOld} />)}
     </ul>}
   </div>
 }
 
-function BackendRow({ backend }: { backend: BackendStatus }) {
-  const { t } = useI18n()
+function BackendRow({ backend, osTooOld }: { backend: BackendStatus; osTooOld: boolean }) {
+  const { t, locale } = useI18n()
   const tone = backend.probe === 'usable' ? 'ok' : backend.probe === 'unusable' ? 'error' : 'muted'
   return <li className="flex flex-col gap-0.5 py-2" style={{ borderColor: 'var(--aic-line)' }} data-testid="local-hardware-backend" data-backend={backend.backend} data-probe={backend.probe}>
     <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
       <span className="aic-id font-medium">{backend.backend}</span>
       <span className="flex items-center gap-1.5"><span className="aic-dot" data-tone={tone} />{t(`aiCenter.local.hw.probe.${backend.probe}`)}</span>
       <span style={muted}>· {t(`aiCenter.local.hw.build.${backend.build_state}`)}</span>
+      {backend.build_state !== 'ready' && (backend.download_bytes ?? 0) > 0 && <span style={muted} data-testid="local-hardware-backend-size">
+        · {t('aiCenter.local.hw.build.size', undefined, { size: formatBytes(backend.download_bytes!, locale) })}
+      </span>}
       {backend.engine_devices?.length ? <span className="aic-id" style={muted}>· {backend.engine_devices.join(', ')}</span> : null}
     </p>
-    {backend.probe === 'unusable' && <>
+    {backend.probe === 'unusable' && !osTooOld && <>
       {backend.reason && <p className="break-words">{backend.reason}</p>}
       {ADVICE.has(backend.backend) && <p style={muted}>{t(`aiCenter.local.hw.advice.${backend.backend}`)}</p>}
     </>}

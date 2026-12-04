@@ -3,7 +3,10 @@
   "schema_version": 1,
   "schema_revision": 2,
   "provider_profile_id": "buckyos-local",
-  "models": [],
+  "models": [
+    { "id": "qwen3-tts-12hz-1.7b-base", "operations": { "audio.tts": "llama-server-tts/audio.speech" } },
+    { "id": "qwen3-tts-12hz-0.6b-base", "operations": { "audio.tts": "llama-server-tts/audio.speech" } }
+  ],
   "patterns": [],
   "variants": [
     {
@@ -16,7 +19,7 @@
       "model_driver": "qwen",
       "variant": "reasoning-thinking",
       "match": { "variant": "reasoning-thinking" },
-      "provider_options": {}
+      "provider_options": { "enable_thinking": true }
     }
   ]
 }

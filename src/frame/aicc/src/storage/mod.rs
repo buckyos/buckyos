@@ -27,13 +27,13 @@ mod policy;
 mod routing;
 mod voice;
 pub(crate) use api_token::ApiTokenRecord;
-pub(crate) use voice::{VoiceRecord, VoiceState};
+pub(crate) use voice::{VoiceCustody, VoiceRecord, VoiceSample, VoiceState};
 pub(crate) use policy::{
     new_policy_id, ChargeOutcome, CounterState, CreditEntryDraft, PolicyWriteError,
 };
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 8;
+const STORAGE_SCHEMA_VERSION: i64 = 9;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -361,11 +361,12 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 7, which
+    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 8, which
     /// are upgraded once (version 3 loses its token quota and visibility
     /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings;
     /// earlier usage events keep their metered fields in `usage_json` only;
-    /// version 7 gains the personal voice table).
+    /// version 7 gains the personal voice table; version 8 the custody of a
+    /// voice and the recordings AICC keeps).
     async fn init_schema(&self) -> StorageResult<()> {
         let mut connection = self.pool.acquire().await?;
         self.init_schema_on(&mut connection).await
@@ -414,7 +415,7 @@ impl AiccStorage {
             };
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
-                Some(version @ 3..=7) => self.upgrade(&mut transaction, version).await?,
+                Some(version @ 3..=8) => self.upgrade(&mut transaction, version).await?,
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -455,7 +456,13 @@ impl AiccStorage {
                     .await?;
             }
         }
-        // Version 8 adds the personal voices.
+        // Version 9 records who keeps a voice; version 8 voices live on their device.
+        if version == 8 {
+            transaction
+                .execute("ALTER TABLE aicc_voice ADD COLUMN custody TEXT NOT NULL DEFAULT 'device'")
+                .await?;
+        }
+        // Version 8 adds the personal voices, version 9 the kept recordings.
         for statement in voice::VOICE_SCHEMA
             .split(';')
             .map(str::trim)
@@ -4385,6 +4392,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.total.unwrap().total_requests, 1);
+    }
+
+    #[tokio::test]
+    async fn schema_8_voices_stay_on_their_device_and_gain_the_kept_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
+        {
+            let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+            for statement in [
+                "DROP TABLE aicc_voice",
+                "DROP TABLE aicc_voice_sample",
+                "CREATE TABLE aicc_voice (
+                 voice_ref TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT,
+                 exact_model TEXT NOT NULL, provider_instance_name TEXT NOT NULL, provider_model_id TEXT NOT NULL,
+                 model_driver_id TEXT NOT NULL, origin_model_id TEXT NOT NULL, device_origin TEXT NOT NULL,
+                 backend_voice TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+                 created_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT)",
+                "CREATE INDEX idx_aicc_voice_owner ON aicc_voice(tenant_id, user_id, created_at_ms)",
+                "CREATE INDEX idx_aicc_voice_state ON aicc_voice(state, created_at_ms)",
+                "INSERT INTO aicc_voice VALUES ('vref_old','alice','alice',NULL,'tts@vllm','vllm','tts','qwen',
+                 'qwen3-tts-12hz-1.7b-base','http://127.0.0.1:8091','aicc_old','active',1,NULL)",
+                "UPDATE aicc_schema_meta SET schema_version=8 WHERE schema_key='aicc'",
+            ] {
+                sqlx::query(statement).execute(&storage.pool).await.unwrap();
+            }
+            storage.pool.close().await;
+        }
+        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+        let version: i64 =
+            sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
+                .fetch_one(&storage.pool)
+                .await
+                .unwrap();
+        assert_eq!(version, STORAGE_SCHEMA_VERSION);
+        let old = storage.voice("vref_old").await.unwrap().unwrap();
+        assert_eq!((old.custody, old.state), (VoiceCustody::Device, VoiceState::Active));
+        assert_eq!(storage.voice_sample("vref_old").await.unwrap(), None);
     }
 
     #[tokio::test]

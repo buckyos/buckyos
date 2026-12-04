@@ -217,6 +217,76 @@ AICC 一侧在 main 上，后端在分支 `feature/qwen3-tts-server`（`47da7534
 4. **Python 引擎的环境由它自己构建、分发。** 我们不走这条：owner 要尽量不依赖 Python（§4.5）。
 5. **MLX 上的结构化输出和图片。** LM Studio 靠 Outlines 和 `mlx-vlm`；我们选的 mlx-serve 原生就有（§4.6）。
 
+### 3.6 W0 核对结果（2026-12-03 实测）
+
+**W0-1 llama.cpp 跑 Qwen3-TTS（b12774，本机 24 核 CPU，llama-server 8 线程）**
+
+- 启动参数和对话模型完全一样：`--model`、`--mmproj`、`--ctx-size 4096`、`--parallel 1`、`--device none`、`--load-mode dio`，不需要 TTS 专用的开关（`--tts-lang`、`--tts-voice` 是可选的默认值）。
+- `/v1/audio/speech` 和 `/audio/speech` 是同一个处理（转给 `/tts`）。收 `input`、`lang`（`zh`、`en`、`de`、`it`、`pt`、`es`、`ja`、`ko`、`fr`、`ru`）、`seed`、`speaker_ref_b64`、`speaker_ref_text`，`response_format` 只有 `wav`、`pcm`。参考录音由 miniaudio 解码，只认 WAV、MP3、FLAC。输出 24 kHz 单声道 WAV。`voice` 和 `speaker_ref` 不能同时给。
+- 并发：`--parallel 1` 时第二个请求在引擎里排队；定为 1。
+- 默认日志里没有 `input`、逐字稿和录音（两个模型的日志里查过参考文字和 base64 的开头）。
+- 实测（带参考录音和逐字稿的克隆，英文、日文各一句约 6 秒）：
+
+| 模型 | 就绪 | 实时率（英 / 日） | 常驻内存 | 11-30 Python 版 |
+| --- | --- | --- | --- | --- |
+| 0.6B Base | 约 5 秒 | 2.19 / 2.15 | 4.1 GiB | 实时率 4.5–5 |
+| 1.7B Base | 约 3 秒 | 2.76 / 2.86 | 6.9 GiB | 实时率约 6，9.2 GB |
+
+  llama.cpp 比 Python 版快一倍多、占得少，§4.10 的退路用不上。`mem_mb` 按 ctx 4096 取 0.6B 4400、1.7B 7100。**没人听过**：克隆效果要 owner 听，样本在开发机 `/home/lzc/projects/local_models/tts-test/icl_{en,ja}.wav`（0.6B）、`icl17_{en,ja}.wav`（1.7B）。RTX 3060 上的数据在 §8 的 GPU DV 里量。
+
+**W0-2 转换**
+
+- b12774 的 `convert_hf_to_gguf.py`：`<目录> --outtype bf16 --outfile <名字>.gguf`，再 `<目录> --mmproj --outtype bf16 --outfile mmproj-<名字>.gguf`。依赖：`torch==2.11.0`（CPU 版）、`transformers==4.57.6`、`numpy~=2.2.6`、`sentencepiece`、`protobuf<5`、`safetensors`，`gguf` 用仓库里的 `gguf-py`。会打出 “Transformers does not recognize qwen3_tts” 的警告，不影响。
+- 两遍转换逐字节相同（0.6B、1.7B 各转两遍，`cmp` 一致）。
+- 大小：0.6B 说话模型 1,210,844,480 字节、mmproj 760,588,192 字节，共约 1.97 GB；1.7B 3,472,593,984 和 840,288,032，共约 4.31 GB。
+- 上游钉的提交：`Qwen/Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc`、`Qwen/Qwen3-TTS-12Hz-1.7B-Base@fd4b254389122332181a7c3db7f27e918eec64e3`。
+
+**W0-3、W0-4 mlx-serve（Mac M4 16 GB，macOS 27.2.1，v26.11.4，`mlx-community/Qwen3.5-4B-MLX-4bit@32f3e8ec`；对照 llama-server b12774 Metal、Q4_K_M + mmproj Q8_0，都是 ctx 16384）**
+
+| 项 | llama-server | mlx-serve | 结论 |
+| --- | --- | --- | --- |
+| 路径 | `/chat/completions`、`/v1/...` 都有；**`/embeddings` 是它自己的列表格式**，`/v1/embeddings` 才是 OpenAI 格式 | 只有 `/v1/...` | 两个引擎都在引擎表里写路径前缀 `/v1`（llama.cpp 的向量顺带修好） |
+| 请求里的 `model` | 不管 | 不管，原样回显 | **不需要“发给引擎的模型名”** |
+| 思考开关 | 默认思考；`reasoning_effort: none` 和 `chat_template_kwargs.enable_thinking: false` 关；顶层 `enable_thinking` 不认 | **默认不思考**；`reasoning_effort: none`、顶层 `enable_thinking: false` 关；`enable_thinking: true`、`reasoning_effort: low/medium/high` 开 | 唯一的差别。`buckyos-local` 的 `reasoning-thinking` 变体现在什么都不发，改成显式发 `enable_thinking: true`（两边都对）；Provider Rules 的改动，不按引擎分支 |
+| 思考内容 | `reasoning_content`（流式在 `delta.reasoning_content`） | 同 | 一样 |
+| 工具调用、工具结果的下一轮 | 标准 `tool_calls`，`finish_reason: tool_calls` | 同 | 一样 |
+| JSON Schema、`json_object` | 能用 | 能用 | 一样 |
+| 图片（Qwen3.5 4B） | 能用（要 mmproj） | 能用（MLX 目录里带视觉权重） | 一样 |
+| `usage` | `prompt_tokens_details.cached_tokens` | 同 | 一样 |
+| 流式结尾 | `finish_reason` 一块、`choices: []` 带 `usage` 一块、`[DONE]` | 同；中间每块带 `"usage": null`（AICC 已经当没有） | 一样 |
+| 超出上下文 | 400，`type: exceed_context_size_error` | 400，`invalid_request_error` | AICC 只认 `code: context_length_exceeded`，两个都落到普通的 400，一样 |
+| 错误的 key、没有 key | 401 | 401（`--api-key-strict` 时本机也要 key） | 一样；V6 的风险没有了 |
+| 不给 `max_tokens` | 不限 | **默认只生成 100 个**（`--max-tokens`） | 启动器传 `--max-tokens <ctx_size>` |
+| 就绪 | `GET /health` | `GET /health`（不要 key） | 一样 |
+| 加载 | 8 秒 | 4 秒 | |
+| 速度（1867 个 token 的提示，生成约 350 个） | 提示 390 tok/s，生成 27.5 tok/s | 提示 419 tok/s，生成 38 tok/s | **MLX 生成快约 38%**，提示差不多。量化相近（Q4_K_M 对 MLX 4bit 分组 64），按 V3 在 `darwin-arm64` 上写 `preferred_on` |
+| 内存 | footprint 4.3 GB，RSS 4.0 GB | footprint 2.7 GB，RSS 1.2 GB，它自己报 `bytes_resident` 3.03 GB | macOS 上 RSS 不含 Metal 的内存，node_daemon 的实测对 mlx-serve 偏小，要改用 `phys_footprint` |
+| 加载前检查 | 无 | 按 GPU 可用内存（16 GB 机器上 `wired limit` 12.1 GB，默认给系统留 1/8）检查，放不下拒绝加载 | 留着它的检查，和我们的账各管各 |
+| 其它接口 | — | 只给 `--model` 时仍有 `/v1/embeddings`、`/v1/messages`、`/v1/responses`、`/api/tags`、`/api/chat`、首页；`/v1/load-model`、`/api/pull` 按名字找不到时 404；生图、语音回 400（没有对应模型） | 入口只放行引擎表里的路径 |
+| 日志 | 不记正文 | **默认 `info` 级别把用户消息写进日志**；`--log-level warn` 时日志为空 | 启动器传 `--log-level warn` |
+| 对外连接 | — | 启动、加载、推理、空闲期间只有回环上的监听（`lsof`、`nettop` 字节数 0）；`HOME` 指向空目录时什么都不写 | 照 §4.6 设 `HF_ENDPOINT`，`--no-plugins` |
+| SIGTERM | 0.3 秒 | 1.5–2.1 秒（`--shutdown-persist-secs 0`，SSD 缓存默认就是关的） | 宽限照旧 |
+
+另外：mlx-serve 没有 `--api-key-file`，key 用 `--api-key-env <变量名>` 从环境变量读（不进命令行）；`--max-concurrent` 对应我们的 `parallel`；推理期间它阻止 Mac 空闲睡眠。
+
+**W0-5 AICC**
+
+- `aicc.llm.input` 只记 `ApiType::Llm`，`audio.tts` 不记。TTS 是即时调用，解析后的参数（录音放在这里）不进执行记录（只有原生异步任务的恢复描述会存参数）。
+- 录音格式：引擎只认 WAV、MP3、FLAC；AICC 的 `media::probe` 认 WAV、MP3 并量时长。注册时收 WAV 或 MP3、时长不超过 30 秒、原样保存；Desktop 录音在浏览器里转成 24 kHz 单声道 WAV；命令行遇到别的格式用 ffmpeg 转。
+- 存储 8 → 9：`aicc_voice` 加保存方（`device` / `aicc`），新表按 `voice_ref` 存录音和逐字稿。升级路径照现有的写法从 8 接上，不迁旧数据。
+- 合成时 AICC 保存的音色把录音（base64）和逐字稿放进解析后的参数，`llama-server-tts` 客户端写进 `speaker_ref_b64`、`speaker_ref_text`；语言照旧由 `QwenTtsVoiceRefV1` 解析成 Qwen 的名字（`English`），客户端换回代码（`en`）。
+- 能力的名字：图片输入是 `vision`，JSON Schema 是 `json_schema`（目录里模型 `capabilities` 的键，库存按 `unsupported_features` 删的就是它们）。
+
+**W0-6 第一期的两个已知问题**
+
+- **实测值。** node_daemon 的上报把上一次运行的 `measured_mb` 一直带着（`measured.or(旧值)`），新的一次启动时也不清。从新的分配到它第一次就绪之间，`local-models` 看到的是“新分配的设置 + 上一次运行的实测值”，两者对得上就写进 `need_mb`。例：ctx 4096 跑过（实测 A），改成 32768 跑过（实测 B），再改回 4096：新的分配是 4096，上报里还是 B，于是 4096 的 `need_mb` 变成 B，分配随之失效、重新放置。修法在 node_daemon：启动时清掉实测值，就绪时只报这一次的。
+- **磁盘。** 对话框“下载”一行显示整份权重的大小，磁盘不够的判断还看通用的 `size.exceeded`（也按整份算）；后端只比还没下载的字节数。修法：后端在模型信息里给出还要下载的字节数，对话框只用它和后端的 `(disk_full)`。
+
+**W0-7 向量、重排**
+
+- 向量：`Qwen/Qwen3-Embedding-0.6B-GGUF@370f27d7`，官方，Apache-2.0，`Qwen3-Embedding-0.6B-Q8_0.gguf` 639,150,592 字节。`/v1/embeddings` 返回 OpenAI 格式，1024 维。
+- 重排：Qwen 没有官方 GGUF；`ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF@a02f48bb`（llama.cpp 官方组织，Apache-2.0，`qwen3-reranker-0.6b-q8_0.gguf` 639,153,184 字节）。`/rerank`、`/v1/rerank` 只返回 `index` 和 `relevance_score`，**没有 `document`**，`return_documents: true` 也没有。AICC 的 `rerank` 客户端现在缺 `document` 就报错，改成 `document` 可有可无（Cohere 不要 `return_documents` 时也不返回），调用方按 `index` 对回去。
+
 ## 4. 方案
 
 ### 4.1 总体
@@ -500,28 +570,28 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 
 ### W0 核对（先做，结论写回 §3）
 
-- [ ] **W0-1** llama.cpp 跑 Qwen3-TTS（b12774）：启动参数；`/v1/audio/speech` 是否收 `speaker_ref_b64`、`speaker_ref_text`，`lang` 收什么值，收哪些录音格式；同时处理几个请求；默认日志里有没有 `input`。在本机 CPU 和 RTX 3060 上量 1.7B、0.6B 的加载时间、实时率、内存和显存，和 11-30 的 Python 版对比；英文、日文各听一遍克隆效果。
-- [ ] **W0-2** 转换：用 b12774 的 `convert_hf_to_gguf.py` 把两个 Base 转成 bf16 GGUF 和带编码器的 mmproj，转两遍逐字节比；记下转换要的 Python 依赖；大小。
-- [ ] **W0-3** mlx-serve 的协议（在 `192.168.1.183` 上，v26.11.4，`qwen3.5-4b` 的 MLX 4bit）：先列出 AICC 的 `legacy-openai-chat-completions` 客户端对 llama-server 实际发和读哪些字段（思考开关、思考内容、工具调用、输出上限、`usage` 里的缓存 token、流式的结尾、错误格式），再逐项看 mlx-serve 怎么回；`--model` 下请求里的 `model` 怎么处理、`/v1/models` 的 id 是什么（决定要不要“发给引擎的模型名”）；JSON Schema 和图片在 Qwen3.5 4B 上是不是真能用；GPU 可用内存的上限、它自己的加载前检查和实测占用；和 llama.cpp Metal 在同一模型、同等量化下的首字延迟和生成速度（V3 的推荐）。
-- [ ] **W0-4** mlx-serve 的边界（同一台 Mac）：`--api-key-strict` 能不能让本机请求也要 key；有没有 `/health`；只给 `--model` 时，`/v1/load-model`、`/api/pull`、生图这些接口还在不在、能不能关；不开局域网共享时，启动、加载、推理、空闲 10 分钟里有没有对外连接（`lsof`、`nettop`），设了 `HF_ENDPOINT` 后会不会去下载；`--log-file` 指定后日志里有没有请求正文；收到 SIGTERM 多久退出（它默认最多等 45 秒写 SSD 缓存，`--shutdown-persist-secs`）。
-- [ ] **W0-5** AICC：`local` 下对话模型和 TTS 模型各自选到对的客户端；音色记录加“AICC 保存”要改的地方（`voice.rs`、存储、DV 脚本）；录音转格式用什么（AICC 现有的音频处理）；`aicc.llm.input` 日志对 `audio.tts` 记什么；图片输入、JSON Schema 在 AICC 的能力表里叫什么名字（入口要报的就是它）。
-- [ ] **W0-6** 复现第一期的已知问题：`model.set` 改 `ctx_size` 再改回后 `need_mb` 变成什么、为什么错；安装对话框的磁盘提示和后端检查各用哪个数。
-- [ ] **W0-7**（V10 选 a 时）向量、重排模型：Qwen3-Embedding-0.6B、Qwen3-Reranker-0.6B 有没有官方 GGUF 和许可；llama-server `/rerank` 的返回里有没有 AICC 的 `rerank` 客户端要的 `results[].document`。
+- [x] **W0-1** llama.cpp 跑 Qwen3-TTS（b12774）：启动参数；`/v1/audio/speech` 是否收 `speaker_ref_b64`、`speaker_ref_text`，`lang` 收什么值，收哪些录音格式；同时处理几个请求；默认日志里有没有 `input`。在本机 CPU 和 RTX 3060 上量 1.7B、0.6B 的加载时间、实时率、内存和显存，和 11-30 的 Python 版对比；英文、日文各听一遍克隆效果。
+- [x] **W0-2** 转换：用 b12774 的 `convert_hf_to_gguf.py` 把两个 Base 转成 bf16 GGUF 和带编码器的 mmproj，转两遍逐字节比；记下转换要的 Python 依赖；大小。
+- [x] **W0-3** mlx-serve 的协议（在 `192.168.1.183` 上，v26.11.4，`qwen3.5-4b` 的 MLX 4bit）：先列出 AICC 的 `legacy-openai-chat-completions` 客户端对 llama-server 实际发和读哪些字段（思考开关、思考内容、工具调用、输出上限、`usage` 里的缓存 token、流式的结尾、错误格式），再逐项看 mlx-serve 怎么回；`--model` 下请求里的 `model` 怎么处理、`/v1/models` 的 id 是什么（决定要不要“发给引擎的模型名”）；JSON Schema 和图片在 Qwen3.5 4B 上是不是真能用；GPU 可用内存的上限、它自己的加载前检查和实测占用；和 llama.cpp Metal 在同一模型、同等量化下的首字延迟和生成速度（V3 的推荐）。
+- [x] **W0-4** mlx-serve 的边界（同一台 Mac）：`--api-key-strict` 能不能让本机请求也要 key；有没有 `/health`；只给 `--model` 时，`/v1/load-model`、`/api/pull`、生图这些接口还在不在、能不能关；不开局域网共享时，启动、加载、推理、空闲 10 分钟里有没有对外连接（`lsof`、`nettop`），设了 `HF_ENDPOINT` 后会不会去下载；`--log-file` 指定后日志里有没有请求正文；收到 SIGTERM 多久退出（它默认最多等 45 秒写 SSD 缓存，`--shutdown-persist-secs`）。
+- [x] **W0-5** AICC：`local` 下对话模型和 TTS 模型各自选到对的客户端；音色记录加“AICC 保存”要改的地方（`voice.rs`、存储、DV 脚本）；录音转格式用什么（AICC 现有的音频处理）；`aicc.llm.input` 日志对 `audio.tts` 记什么；图片输入、JSON Schema 在 AICC 的能力表里叫什么名字（入口要报的就是它）。
+- [x] **W0-6** 复现第一期的已知问题：`model.set` 改 `ctx_size` 再改回后 `need_mb` 变成什么、为什么错；安装对话框的磁盘提示和后端检查各用哪个数。
+- [x] **W0-7**（V10 选 a 时）向量、重排模型：Qwen3-Embedding-0.6B、Qwen3-Reranker-0.6B 有没有官方 GGUF 和许可；llama-server `/rerank` 的返回里有没有 AICC 的 `rerank` 客户端要的 `results[].document`。
 
 ### W1 TTS（llama.cpp）
 
-- [ ] **W1-1** buckyos-api：`ModelMode::Tts`；llama.cpp 的 TTS 协议；选引擎的条件加“有这个模式的协议”。
-- [ ] **W1-2** node_daemon：llama.cpp 启动器按 W0-1 加 TTS 的参数；真实引擎的 `#[ignore]` 测试（CPU 上 0.6B 带参考录音合成一句；无 key 401；日志里没有正文）。
-- [ ] **W1-3** 入口：`tts` 模式的路径检查；`/models` 带 TTS 模型。
+- [x] **W1-1** buckyos-api：`ModelMode::Tts`；llama.cpp 的 TTS 协议；选引擎的条件加“有这个模式的协议”。
+- [x] **W1-2** node_daemon：llama.cpp 启动器按 W0-1 加 TTS 的参数；真实引擎的 `#[ignore]` 测试（CPU 上 0.6B 带参考录音合成一句；无 key 401；日志里没有正文）。
+- [x] **W1-3** 入口：`tts` 模式的路径检查；`/models` 带 TTS 模型。
 - [ ] **W1-4** 权重：`build_model_apps.py` 加转换这一步；`models.json` 加两个 Base；订阅源、预装、`feed.lock.json`。
 
 ### W2 AICC
 
-- [ ] **W2-1** 协议客户端 `llama-server-tts`：合成请求、参考录音和逐字稿、语言；测试和快照。
-- [ ] **W2-2** 音色由 AICC 保存（V2）：注册、合成、删除；存储 8 → 9；两种音色并存。
-- [ ] **W2-3** `buckyos-local` 挂 `llama-server-tts`；Provider Rules 加两个 TTS 模型（`audio.tts → audio.speech`）；快照、生成文档、`config-feed lock`。
-- [ ] **W2-4** 每个模型不支持的特性：入口的 `/models` 按模型算（引擎表里引擎不支持的，加上模型自己缺的，例如没有 `mmproj` 就没有图片输入）；AICC 的 `standard-models` 发现读 `buckyos.unsupported_features`（`openai_responses_compatible.rs:292`），库存按它去掉能力。修掉第一期“没有 mmproj 也被路由到图片”。测试：没有 mmproj 的模型不进图片用途，有的照旧进；快照只变 `buckyos-local` 的条目。
-- [ ] **W2-5**（只在 W0-3 发现字段有差别时）AICC 的 `legacy-openai-chat-completions` 客户端对这些差别做通用的宽容（例如思考内容两种字段名都认），不按引擎分支；快照、测试。
+- [x] **W2-1** 协议客户端 `llama-server-tts`：合成请求、参考录音和逐字稿、语言；测试和快照。
+- [x] **W2-2** 音色由 AICC 保存（V2）：注册、合成、删除；存储 8 → 9；两种音色并存。
+- [x] **W2-3** `buckyos-local` 挂 `llama-server-tts`；Provider Rules 加两个 TTS 模型（`audio.tts → audio.speech`）；快照、生成文档、`config-feed lock`。
+- [x] **W2-4** 每个模型不支持的特性：入口的 `/models` 按模型算（引擎表里引擎不支持的，加上模型自己缺的，例如没有 `mmproj` 就没有图片输入）；AICC 的 `standard-models` 发现读 `buckyos.unsupported_features`（`openai_responses_compatible.rs:292`），库存按它去掉能力。修掉第一期“没有 mmproj 也被路由到图片”。测试：没有 mmproj 的模型不进图片用途，有的照旧进；快照只变 `buckyos-local` 的条目。
+- [x] ~~**W2-5**（只在 W0-3 发现字段有差别时）AICC 的 `legacy-openai-chat-completions` 客户端对这些差别做通用的宽容（例如思考内容两种字段名都认），不按引擎分支；快照、测试。~~ 不需要：W0-3 没有发现字段上的差别（§3.6）。
 
 ### W3（删除）
 
@@ -529,17 +599,17 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 
 ### W4 MLX 引擎
 
-- [ ] **W4-1** buckyos-api：目录格式、引擎上的路径前缀、发给引擎的模型名（W0-3 说要才加）、不支持的特性、`preferred_on`（V3）、构建的最低系统版本；PackageMeta 按格式校验；`mlx` 进引擎表，只列对话的路径。
-- [ ] **W4-2** node_daemon：`weights::locate` 的目录形式；`LaunchSpec` 加权重目录；mlx-serve 的启动器（`--host 127.0.0.1`、key 文件、`--ctx-size`、`--log-file`、`HF_ENDPOINT`，按 W0-4 关掉能关的）、探测（macOS 版本、`--version`）、停止的宽限（按 W0-4 的结果）。
-- [ ] **W4-3** 入口：路径前缀、发给引擎的模型名（只换 JSON 体的 `model` 这一个字段；别的引擎请求体逐字节不变）；引擎表里没有的路径 404。
+- [x] **W4-1** buckyos-api：目录格式、引擎上的路径前缀、发给引擎的模型名（W0-3 说要才加）、不支持的特性、`preferred_on`（V3）、构建的最低系统版本；PackageMeta 按格式校验；`mlx` 进引擎表，只列对话的路径。
+- [x] **W4-2** node_daemon：`weights::locate` 的目录形式；`LaunchSpec` 加权重目录；mlx-serve 的启动器（`--host 127.0.0.1`、key 文件、`--ctx-size`、`--log-file`、`HF_ENDPOINT`，按 W0-4 关掉能关的）、探测（macOS 版本、`--version`）、停止的宽限（按 W0-4 的结果）。
+- [x] **W4-3** 入口：路径前缀、发给引擎的模型名（只换 JSON 体的 `model` 这一个字段；别的引擎请求体逐字节不变）；引擎表里没有的路径 404。
 - [ ] **W4-4** 引擎一致性测试（`ext-llm`）：同一组请求对 llama-server 和 mlx-serve 各跑一遍，比结构和错误码；`ext-llm.yml` 在 Linux 上只跑 llama-server 那一半（mlx-serve 只能在 Mac 上跑），Mac 上手工跑全部。
 - [ ] **W4-5** `ext-llm`：mlx-serve 的在线项（`darwin-arm64`，GitHub Release 的归档，钉 SHA256 和字节数，`license` 写 MIT 和归档里的 `NOTICE`）；`ext-llm.yml` 发布前下载核对。
 - [ ] **W4-6** 权重：`qwen3.5-4b` 的 MLX 档（V5），`models.json`、订阅源。
 
 ### W5 部署选项和推荐（`local-models`）
 
-- [ ] **W5-1** 纯函数和单测（§8 的每条规则）。
-- [ ] **W5-2** `deploy.options`、`deploy.prepare`；`catalog.list` 带选项；填 `model` 段时按“记下的、推荐的、第一个”取引擎；`model.list` 带引擎。
+- [x] **W5-1** 纯函数和单测（§8 的每条规则）。
+- [x] **W5-2** `deploy.options`、`deploy.prepare`；`catalog.list` 带选项；填 `model` 段时按“记下的、推荐的、第一个”取引擎；`model.list` 带引擎。
 
 ### W6 界面
 
@@ -549,8 +619,8 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 
 ### W7 第一期留下的（§4.12）
 
-- [ ] **W7-1** 回收策略（V9）：`service.rs:713-722` 过了 `idle_exit_secs` 后，只在同一个池上有别的模型在等时才停；单测覆盖“没人等就留着”“有人等就让出”“没到时间有人等也不让”（Q7）；`doc/aicc/local_models.md` 里 idle 的说法跟着改。
-- [ ] **W7-2** `model.set` 改回 `ctx_size` 后套用旧实测值（按 W0-6 的结论改 `apply_measured`），先写一个修复前失败的测试。
+- [x] **W7-1** 回收策略（V9）：`service.rs:713-722` 过了 `idle_exit_secs` 后，只在同一个池上有别的模型在等时才停；单测覆盖“没人等就留着”“有人等就让出”“没到时间有人等也不让”（Q7）；`doc/aicc/local_models.md` 里 idle 的说法跟着改。
+- [x] **W7-2** `model.set` 改回 `ctx_size` 后套用旧实测值（按 W0-6 的结论改 `apply_measured`），先写一个修复前失败的测试。
 - [ ] **W7-3** 安装对话框的磁盘提示用后端检查的那个数。
 - [ ] **W7-4** 安装对话框对 `model` 类型的文案（内容、来源），9 种语言；和 W6-1 的“推理引擎”一行同一处。
 - [ ] **W7-5** Windows：在 113 上编译 `node_daemon`、`local_models`，CPU 上部署 4B 对话一次（§8）。

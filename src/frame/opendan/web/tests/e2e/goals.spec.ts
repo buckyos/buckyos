@@ -194,6 +194,25 @@ test('an archived goal offers reopen and a live one archive with a reason', asyn
   await expect(ops.getByRole('button', { name: 'Reopen' })).toBeVisible()
 })
 
+test('an archived goal is deleted; a live or built-in one offers no delete', async ({ page }) => {
+  await open(page, `#/goal/${TIDY}`)
+  await expect(page.getByTestId('goal-operations').getByRole('button', { name: 'Archive' })).toBeVisible()
+  await expect(page.getByTestId('goal-delete')).toHaveCount(0)
+  await page.goto(`/?data=mock&lang=en#/goal/${BUILTIN}`)
+  await expect(page.getByTestId('goal-operations')).toBeVisible()
+  await expect(page.getByTestId('goal-delete')).toHaveCount(0)
+
+  const errors = await open(page, `#/goal/${ARCHIVED}`)
+  await page.getByTestId('goal-delete').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('cannot be undone')
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  const goals = page.getByTestId('goals')
+  await expect(goals.getByRole('listitem')).toHaveCount(3)
+  await expect(goals.getByTestId(`goal-${ARCHIVED}`)).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('the goals section reads in Chinese', async ({ page }) => {
   await page.goto('/?data=mock&lang=zh')
   const goals = page.getByTestId('goals')

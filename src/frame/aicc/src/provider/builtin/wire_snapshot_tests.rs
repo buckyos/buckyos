@@ -864,13 +864,17 @@ impl ProfileRun<'_> {
                 return None;
             }
         };
-        // The voice service names the device's copy of a personal voice.
+        // The voice service names the device's copy of a personal voice, or
+        // hands over the recording AICC keeps for a client that takes one.
         if let AiccCall::AudioTextToSpeech(request) = call {
             if request.voice.voice_ref.is_some() {
-                lowered
-                    .input
-                    .resolved_parameters
-                    .insert("voice".into(), json!("aicc_snapshot_voice"));
+                let parameters = &mut lowered.input.resolved_parameters;
+                if lowered.protocol_adapter_id == crate::protocol::LLAMA_SERVER_TTS_ADAPTER_ID {
+                    parameters.insert(crate::protocol::SPEAKER_REF_B64.into(), json!("UklGRg=="));
+                    parameters.insert(crate::protocol::SPEAKER_REF_TEXT.into(), json!("hello there"));
+                } else {
+                    parameters.insert("voice".into(), json!("aicc_snapshot_voice"));
+                }
             }
         }
         snapshot.coverage.insert(format!(

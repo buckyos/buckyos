@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { FitLines } from '../../app/ai-center/components/models/local-format'
+import { BACKEND_LABELS } from '../../app/ai-center/datamodel/local-models'
 import { submit, toInstallerError, type InstallerCallError } from './rpc'
 import { isSatisfied, modelDiskShort, modelNoFit, modelOwnIssue, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
 import { Button, CallError, Footer, formatBytes, Notice, Row } from './ui'
@@ -12,9 +13,10 @@ import type { WireSubmitResult } from './wire'
 const READY_INSTALLS = new Set(['OFFLINE_READY', 'CONTENT_DOWNLOAD_REQUIRED'])
 
 /**
- * A model App (§4.12): download size, free disk, how it fits each node and its license. Nothing to configure: engine
- * and device are chosen by `local-models`, and a model exposes nothing and mounts nothing. A model that fits no node
- * can still be installed after a second confirmation (P4: warn, don't block); too little disk blocks.
+ * A model App (§4.12): what still downloads, free disk, the inference engine (chosen in the model page, else the
+ * recommended one), how it fits each node and its license. Nothing to configure: a model exposes nothing and mounts
+ * nothing. A model that fits no node can still be installed after a second confirmation (P4: warn, don't block); too
+ * little disk for what still downloads (the backend's `(disk_full)`) blocks.
  */
 export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   pkg: InspectedPackage
@@ -37,7 +39,9 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   useMobileBackHandler(confirmNoFit && !busy ? () => setConfirmNoFit(false) : null)
 
   const satisfied = isSatisfied(inspection)
-  const size = model?.size_bytes ?? inspection.status.estimated_download_bytes
+  const size = model?.download_bytes ?? inspection.status.estimated_download_bytes
+  const total = model?.size_bytes
+  const engine = model?.engine
   const diskShort = modelDiskShort(inspection)
   const issues = [...(inspection.status.target_issues ?? []), ...(inspection.status.config_issues ?? [])].filter(issue => !modelOwnIssue(inspection, issue))
   const blocked = diskShort || issues.length > 0 || !READY_INSTALLS.has(inspection.status.readiness.install) || packageBlockers(inspection).length > 0
@@ -80,12 +84,22 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
     <div className="space-y-5" data-testid="app-installer-model">
       {satisfied ? <Notice tone="ok" testId="app-installer-satisfied" title={t('app22.satisfied')}>{t('app22.satisfiedBody')}</Notice> : null}
       <dl className="rounded-xl bg-[var(--cp-surface-2)] px-4">
-        <Row label={t('appInstaller.model.download')} testId="app-installer-model-size">{formatBytes(size ?? null, locale)}</Row>
+        <Row label={t('appInstaller.model.download')} testId="app-installer-model-size">
+          {total !== undefined && size !== undefined && size < total
+            ? t('appInstaller.model.downloadOf', undefined, { size: formatBytes(size, locale), total: formatBytes(total, locale) })
+            : formatBytes(size ?? null, locale)}
+        </Row>
         <Row label={t('appInstaller.model.diskFree')} testId="app-installer-model-disk">
           <span className={diskShort ? 'text-[var(--cp-danger)]' : ''}>{model?.disk_free_bytes !== undefined ? formatBytes(model.disk_free_bytes, locale) : t('appInstaller.model.diskUnknown')}</span>
         </Row>
+        {engine ? <Row label={t('appInstaller.model.engine')} testId="app-installer-model-engine">
+          <span data-engine={engine.engine} data-chosen={engine.chosen}>
+            {engine.display_name}{engine.backend ? ` · ${BACKEND_LABELS[engine.backend] ?? engine.backend}` : ''}
+            {engine.chosen ? null : <span className="ml-2 text-xs text-[var(--cp-muted)]">{t('appInstaller.model.engineRecommended')}</span>}
+          </span>
+        </Row> : null}
         {model ? <Row label={t('appInstaller.model.memory')}>{formatBytes(model.need_mb * 1024 * 1024, locale)}</Row> : null}
-        <Row label={t('appInstaller.model.fit')} testId="app-installer-model-fit"><FitLines fits={model?.fits ?? []} /></Row>
+        <Row label={t('appInstaller.model.fit')} testId="app-installer-model-fit"><FitLines fits={model?.fits ?? []} backend={engine?.backend} /></Row>
         {model ? <Row label={t('appInstaller.model.license')} testId="app-installer-model-license">
           {model.license.url
             ? <a className="inline-flex items-center gap-1 underline" href={model.license.url} target="_blank" rel="noopener noreferrer"

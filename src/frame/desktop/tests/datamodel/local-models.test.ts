@@ -1,7 +1,7 @@
 import {
-  appsInFormats, bestFit, catalogKey, displayState, engineChoices, idleMinutesToSecs, idleSecsToMinutes, installTaskFor,
-  limitGbToMb, localPresence, reservedMb, runsSomewhere, secondsUntil, siblingOf, variantsFor,
-  type LmCatalogEntry, type LmModelState, type LmNodeFit, type ModelPool,
+  appsInFormats, bestFit, catalogKey, displayState, engineChoices, engineViews, idleMinutesToSecs, idleSecsToMinutes, initialEngine, installTaskFor,
+  limitGbToMb, localPresence, localTtsModels, osVersionAtLeast, reservedMb, runsSomewhere, secondsUntil, siblingOf, variantsFor, variantsOnEngine,
+  type LmCatalogEntry, type LmDeployOption, type LmModelState, type LmNodeFit, type ModelPool,
 } from '../../src/app/ai-center/datamodel/local-models.ts'
 import { MockLocalModelsError, MockLocalModelsWorld } from '../../src/app/ai-center/mock/local-models.ts'
 
@@ -150,4 +150,70 @@ Deno.test('mock CPU Zone and an unavailable service', () => {
   assertEquals(cpu.catalog().items.find((item) => item.catalog.id === 'qwen3.5-27b' && item.variant === 'q4_k_m')?.fits[0].fit, 'cpu', 'CPU tier')
   const down = new MockLocalModelsWorld('unavailable')
   throws(() => down.models(), 'transport', 'unreachable')
+})
+
+const option = (engine: string, variant: string, extra: Partial<LmDeployOption> = {}): LmDeployOption => ({
+  engine, engine_name: engine === 'mlx' ? 'MLX (mlx-serve)' : engine, app_did: `did:bns:m-${variant}.buckyos`, app_id: `m-${variant}.buckyos.bns.did`, variant,
+  format: engine === 'mlx' ? 'mlx' : 'gguf', node_id: 'a', fit: 'gpu', need_mb: 1000, size_bytes: 1, engine_download_bytes: 0, available: true, recommended: false, ...extra,
+})
+
+Deno.test('OS versions compare part by part; unknown is null', () => {
+  assertEquals([osVersionAtLeast('26.2', '26.2'), osVersionAtLeast('26.10', '26.2'), osVersionAtLeast('15.6', '26.2'), osVersionAtLeast('26.2.1', '26.2')], [true, true, false, true], 'compare')
+  assertEquals([osVersionAtLeast(undefined, '26.2'), osVersionAtLeast('beta', '26.2')], [null, null], 'unknown')
+})
+
+Deno.test('the engine row: recommended first, usable next, unusable with its reason; starts on the installed, else the recommended', () => {
+  const options = [
+    option('llama.cpp', 'q4', { backend: 'metal' }),
+    option('mlx', 'mlx4', { recommended: true, reason: 'faster_here', backend: 'metal', engine_download_bytes: 98 }),
+    option('test-engine', 't', { available: false, unavailable: 'engine_unusable', detail: 'gone' }),
+  ]
+  const views = engineViews(options)
+  assertEquals(views.map((view) => [view.engine, view.available, view.recommended]), [['mlx', true, true], ['llama.cpp', true, false], ['test-engine', false, false]], 'order')
+  assertEquals(views[0].reason, 'faster_here', 'reason')
+  assertEquals(views[2].detail, 'gone', 'why not')
+  assertEquals(initialEngine(views), 'mlx', 'recommended')
+  assertEquals(initialEngine(views, 'llama.cpp'), 'llama.cpp', 'the installed variant\'s engine')
+  const linux = engineViews([option('llama.cpp', 'q4'), option('mlx', 'mlx4', { available: false, unavailable: 'platform', requires: 'darwin-arm64' })])
+  assertEquals([linux[1].unavailable, linux[1].requires, initialEngine(linux)], ['platform', 'darwin-arm64', 'llama.cpp'], 'no recommendation: the first usable')
+})
+
+Deno.test('variants on an engine: only those it reads, with that engine\'s fits, in the usual order', () => {
+  const items = [entry('q4', 10, []), entry('q8', 20, []), entry('mlx4', 9, [], { format: 'mlx' })]
+  const options = [
+    option('llama.cpp', 'q4', { fit: 'gpu' }), option('llama.cpp', 'q8', { fit: 'no_fit' }),
+    option('mlx', 'mlx4', { available: false, unavailable: 'platform', requires: 'darwin-arm64' }),
+  ]
+  const llama = variantsOnEngine(items, { driver: 'qwen', id: 'm' }, options, 'llama.cpp')
+  assertEquals(llama.map(({ entry: item }) => [item.variant, item.fits.map((fit) => fit.fit)]), [['q4', ['gpu']], ['q8', ['no_fit']]], 'llama.cpp variants')
+  const mlx = variantsOnEngine(items, { driver: 'qwen', id: 'm' }, options, 'mlx')
+  assertEquals(mlx.map(({ entry: item, option: chosen }) => [item.variant, item.fits.length, chosen.available]), [['mlx4', 0, false]], 'unusable engine: the variant with no fit')
+})
+
+Deno.test('mock: options per Zone (Linux GPU, Mac, old Mac), prepare, and the engine a new install gets', () => {
+  const gpu = new MockLocalModelsWorld('gpu')
+  const linux = gpu.deployOptions({ catalog: { driver: 'qwen', id: 'qwen3.5-27b' } }).options
+  const mlx = linux.find((item) => item.engine === 'mlx')!
+  assertEquals([mlx.available, mlx.unavailable, mlx.requires], [false, 'platform', 'darwin-arm64'], 'MLX needs Apple silicon')
+  const best = linux.find((item) => item.recommended)!
+  assertEquals([best.engine, best.variant, best.reason], ['llama.cpp', 'q6_k', 'only_choice'], 'llama.cpp recommended on Linux')
+  assertEquals(gpu.catalog().items.find((item) => item.variant === 'mlx-4bit' && item.catalog.id === 'qwen3.5-27b')?.options?.length, 1, 'catalog carries the options')
+
+  const mac = new MockLocalModelsWorld('mac')
+  const macOptions = mac.deployOptions({ catalog: { driver: 'qwen', id: 'qwen3.5-27b' } }).options
+  const recommended = macOptions.find((item) => item.recommended)!
+  assertEquals([recommended.engine, recommended.reason, recommended.engine_download_bytes > 0, recommended.backend], ['mlx', 'faster_here', true, 'metal'], 'MLX faster on a Mac')
+  assertEquals(mac.hardware().nodes[0].status?.os_version, '26.3', 'macOS version reported')
+  assertEquals(mac.engines().nodes[0].engines.map((engine) => engine.id), ['llama.cpp', 'mlx'], 'engine.list lists MLX on a Mac')
+  mac.deployPrepare({ app_did: 'did:bns:qwen3-5-27b-q4-k-m.buckyos', engine: 'llama.cpp' })
+  assertEquals(mac.preparedEngines(), { 'qwen3-5-27b-q4-k-m.buckyos.bns.did': 'llama.cpp' }, 'prepare remembers the engine')
+  throws(() => mac.deployPrepare({ app_did: 'did:bns:qwen3-5-27b-q4-k-m.buckyos', engine: 'mlx' }), 'invalid_param', 'MLX cannot read GGUF')
+
+  const old = new MockLocalModelsWorld('mac-old')
+  const oldMlx = old.deployOptions({ catalog: { driver: 'qwen', id: 'qwen3.5-27b' } }).options.find((item) => item.engine === 'mlx')!
+  assertEquals([oldMlx.available, oldMlx.unavailable, oldMlx.requires], [false, 'os_version', '26.2'], 'old macOS: MLX needs 26.2')
+  assertEquals(old.hardware().nodes[0].status?.engines.mlx.backends[0].probe, 'unusable', 'reported as unusable')
+
+  const tts = localTtsModels(gpu.models().models)
+  assertEquals(tts.map((model) => model.exact_model), ['qwen3-tts-12hz-1.7b-base@local'], 'the installed TTS model')
 })

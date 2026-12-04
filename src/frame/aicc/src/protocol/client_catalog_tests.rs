@@ -32,6 +32,11 @@ const CLIENTS: &[(&str, &str, &str)] = &[
         "A 标准，生态口径",
         "vLLM-Omni 语音口径",
     ),
+    (
+        "llama-server-tts",
+        "A 标准，生态口径",
+        "llama.cpp 语音口径",
+    ),
     ("gemini-interactions", "B 官方独有", "Google"),
     ("aicc-krpc", "B 官方独有", "BuckyOS"),
     ("bailian-responses", "方言", "阿里云百炼"),

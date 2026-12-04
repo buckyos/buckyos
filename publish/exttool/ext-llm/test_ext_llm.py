@@ -16,12 +16,16 @@ PLATFORMS = ["linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "
 LOCAL_MODELS_RS = ROOT / "src" / "kernel" / "buckyos-api" / "src" / "local_models.rs"
 
 
-def llama_builds():
-    """(platform, [online items]) of every llama.cpp build in the engine table."""
+def engine_builds():
+    """(platform, [online items]) of every build in the engine table: llama.cpp's and mlx-serve's (the test engine's
+    builds are not shipped)."""
     text = LOCAL_MODELS_RS.read_text(encoding="utf-8")
-    block = text[text.index("const LLAMA_BUILDS"):]
-    block = block[: block.index("];")]
-    return [(platform, re.findall(r'"([a-z0-9-]+)"', items)) for platform, items in re.findall(r'platform: "([^"]+)",[^}]*online_items: &\[([^\]]*)\]', block)]
+    builds = []
+    for table in ("const LLAMA_BUILDS", "const MLX_BUILDS"):
+        block = text[text.index(table):]
+        block = block[: block.index("];")]
+        builds += [(platform, re.findall(r'"([a-z0-9-]+)"', items)) for platform, items in re.findall(r'platform: "([^"]+)",[^}]*online_items: &\[([^\]]*)\]', block)]
+    return builds
 
 
 class ManifestTests(unittest.TestCase):
@@ -40,14 +44,20 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(app["name"], m["id"])
         self.assertEqual(pikg["pikg_file"], f"ext-llm-{m['version']}.pikg")
 
-    def test_every_build_comes_from_the_pinned_llama_cpp_release_and_lands_in_bin(self):
+    def test_every_build_comes_from_its_pinned_upstream_release_and_lands_in_bin(self):
+        # The engine, its pinned release and where that release is: mlx-serve is the MLX engine (Apple Silicon only),
+        # every other item is a build of llama.cpp or a runtime a CUDA build needs.
+        upstream = {"mlx-serve": ("v26.11.4", "ddalcu/mlx-serve")}
         for item in self.manifest["online"]:
             with self.subTest(item=item["id"]):
                 self.assertFalse(item["auto"], "nothing is downloaded without a model or an administrator asking")
-                self.assertEqual(item["version"], "b12774")
+                version, repo = upstream.get(item["id"], ("b12774", "ggml-org/llama.cpp"))
+                self.assertEqual(item["version"], version)
+                if item["id"] == "mlx-serve":
+                    self.assertEqual(list(item["platforms"]), ["darwin-arm64"], "MLX runs on Apple Silicon only")
                 for platform, source in item["platforms"].items():
                     self.assertIn(platform, PLATFORMS)
-                    self.assertRegex(source["url"], r"^https://github\.com/ggml-org/llama\.cpp/releases/download/b12774/[^/]+\.(zip|tar\.gz)$")
+                    self.assertRegex(source["url"], rf"^https://github\.com/{re.escape(repo)}/releases/download/{re.escape(version)}/[^/]+\.(zip|tar\.gz)$")
                     self.assertEqual(source["format"], "zip" if source["url"].endswith(".zip") else "tar.gz")
                     self.assertRegex(source["sha256"], r"^[0-9a-f]{64}$")
                     self.assertGreater(source["size_bytes"], 0)
@@ -61,7 +71,7 @@ class ManifestTests(unittest.TestCase):
     def test_the_engine_table_and_the_package_name_the_same_items(self):
         items = {item["id"]: item for item in self.manifest["online"]}
         used = set()
-        for platform, needed in llama_builds():
+        for platform, needed in engine_builds():
             for item in needed:
                 used.add(item)
                 self.assertIn(item, items, f"{platform}: the engine table needs {item}")

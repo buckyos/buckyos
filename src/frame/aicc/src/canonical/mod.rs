@@ -629,6 +629,15 @@ pub(crate) fn qwen_tts_language(tag: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// The language code of a Qwen3-TTS language name (`ja` for `Japanese`), as
+/// llama-server's `lang` takes it.
+pub(crate) fn qwen_tts_language_code(name: &str) -> Option<&'static str> {
+    QWEN_TTS_LANGUAGES
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(name))
+        .map(|(code, _)| *code)
+}
+
 /// The registered voice is the speaker; only the language is chosen per
 /// request. A Base model takes no style or instructions.
 fn resolve_qwen_voice_ref(requirement: &CanonicalFieldRequirement) -> ResolvedCanonicalField {

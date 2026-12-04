@@ -42,7 +42,7 @@ pub use connect::{
 };
 pub use fs_client::{AgentLayout, FsAgentStateClient};
 pub use goals::{
-    ActivationQuery, CallerKind, GoalCaller, GoalCheckChange, GoalCreate, GoalReopen, GoalRestart, GoalRevise,
+    ActivationQuery, CallerKind, GoalCaller, GoalCheckChange, GoalCreate, GoalDeleted, GoalReopen, GoalRestart, GoalRevise,
     GoalStatusChange, GoalStore,
 };
 pub use krpc::{KrpcAgentStateClient, KrpcTransport, StateTransport};

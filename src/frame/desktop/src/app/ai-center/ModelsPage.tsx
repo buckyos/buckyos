@@ -19,7 +19,7 @@ import { LocalModelsSection } from './components/models/LocalModelsSection'
 import { LocalDeployment } from './components/models/LocalDeployment'
 import { HardwarePanel } from './components/models/HardwarePanel'
 import {
-  defaultModelFilters, filterModelCatalog, modelCard, modelFiltersSchema, vendorNames,
+  defaultModelFilters, filterModelCatalog, isVoiceCloneModel, modelCard, modelFiltersSchema, vendorNames,
   type ModelCardView, type ModelFilters,
 } from './datamodel/model-catalog'
 
@@ -288,6 +288,7 @@ function ModelDetails({ model, prices, lm, onDeploy, onViewTask, onClose }: {
     <div className="mb-5">
       <WeightFactorControl subject={{ kind: 'model_factor', vendor: model.vendorId, model: model.id, factor: 1 }} label={model.id} />
     </div>
+    {isVoiceCloneModel(model) && <p className="aic-notice mb-5 text-[13px]" data-testid="model-voice-note">{t('aiCenter.models.voiceClone')}</p>}
     <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       {facts.map(([label, value]) => <div key={label}><dt className="text-xs" style={muted}>{label}</dt><dd className="mt-1 break-all text-sm">{value}</dd></div>)}
     </dl>

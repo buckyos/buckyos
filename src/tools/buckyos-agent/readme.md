@@ -267,6 +267,8 @@ deno run --config /opt/buckyos/bin/opendan/buckyos-agent/deno.json \
 `gen_image` / `edit_image` / `inpaint_image` / `upscale_image` / `remove_bg`
 `ocr_image` / `caption_image` / `detect_image` / `segment_image`
 `text_to_speech` / `speech_to_text` / `gen_music` / `enhance_audio`
+`voice list|create|delete`（用户自己的声音：录音由 AICC 保存到删除为止，只交给本地的音色克隆模型；
+非 WAV/MP3 的本地录音用 ffmpeg 转成 24 kHz 单声道 WAV，宿主在 PATH 上找到 ffmpeg 时 OpenDAN 才放行）
 `gen_video` / `edit_video` / `extend_video` / `upscale_video`
 `ai_provider list|health` / `ai_quota` / `materialize_resource`
 

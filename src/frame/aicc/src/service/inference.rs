@@ -1280,11 +1280,11 @@ impl InferencePort for RuntimeInferencePort {
             )
             .await?;
             if let Some(voice) = &routed.voice {
-                // The name the device keeps the voice under; never the reference.
-                primary
-                    .input
-                    .resolved_parameters
-                    .insert("voice".to_owned(), Value::String(voice.backend_voice.clone()));
+                // The device's name for the voice, or the recording AICC keeps;
+                // never the reference.
+                for (name, value) in self.voice_parameters(voice).await? {
+                    primary.input.resolved_parameters.insert(name, value);
+                }
             }
             primary
         };

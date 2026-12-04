@@ -23,7 +23,9 @@
 // Environment: VOICE_DV_DIR (output, required), VOICE_DV_REFERENCE (wav),
 // VOICE_DV_REFERENCE_TEXT, VOICE_DV_KEY_A / VOICE_DV_KEY_B (device API keys),
 // VOICE_DV_URL_A / VOICE_DV_URL_B, VOICE_DV_PEER_USER / VOICE_DV_PEER_PASSWORD,
-// VOICE_DV_CLOUD_TTS (a preset-voice exact model, default the Gemini one).
+// VOICE_DV_CLOUD_TTS (a preset-voice exact model, default the Gemini one),
+// VOICE_DV_EXACT_MODEL (the voice-cloning model; with a local one, skip
+// `providers` and stop the model App for `isolate`).
 
 import { buckyos, ndm, ndm_proxy } from "buckyos";
 import { initTestRuntime } from "../test_helpers/buckyos_client.ts";
@@ -39,7 +41,8 @@ const DIR = env("VOICE_DV_DIR");
 const MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base";
 const DEVICE_A = "voice-device-a";
 const DEVICE_B = "voice-device-b";
-const EXACT_A = `${MODEL_ID}@${DEVICE_A}`;
+// VOICE_DV_EXACT_MODEL: the Zone's own model instead of device A, e.g. qwen3-tts-12hz-0.6b-base@local (local-model phase 2).
+const EXACT_A = env("VOICE_DV_EXACT_MODEL", `${MODEL_ID}@${DEVICE_A}`);
 const CLOUD_TTS = env("VOICE_DV_CLOUD_TTS", "gemini-2.5-flash-preview-tts@gemini-default");
 const NARRATION = {
   en: { text: "When she blew out the candles, everyone started clapping.", language: "en-US" },

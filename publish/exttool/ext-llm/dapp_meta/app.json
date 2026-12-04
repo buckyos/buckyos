@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:ext-llm.buckyos",
   "name": "ext-llm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "owner": "did:bns:buckyos",
   "author": "did:bns:buckyos",
   "show_name": "BuckyOS inference engines for local models",

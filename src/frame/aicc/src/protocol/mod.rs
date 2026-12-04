@@ -18,6 +18,7 @@ mod fal_queue;
 mod gemini;
 mod gemini_generate_content;
 mod glm_video;
+mod llama_server_tts;
 mod minimax_media;
 mod openai_audio_ecosystem;
 mod openai_chat_completions;
@@ -46,7 +47,7 @@ pub(crate) use crate::error::{
     ProtocolResultValue,
 };
 pub(crate) use binding::{
-    resolve_binding, BindingQuery, BindingRef, BindingResolveError,
+    api_type_name, resolve_binding, BindingQuery, BindingRef, BindingResolveError,
     ProtocolClientSet,
 };
 pub(crate) use aicc_krpc::{AICC_ATTEMPT_KEY_PARAMETER, AICC_KRPC_ADAPTER_ID, AICC_UPSTREAM_BASE_URL_PARAMETER};
@@ -109,6 +110,9 @@ pub(crate) use openai_responses::{
 pub(crate) use openai_audio_ecosystem::{
     decode_voice_create, decode_voice_delete, encode_voice_create, encode_voice_delete,
     legacy_openai_audio_adapter, VoiceUpload, LEGACY_OPENAI_AUDIO_ADAPTER_ID,
+};
+pub(crate) use llama_server_tts::{
+    llama_server_tts_adapter, LLAMA_SERVER_TTS_ADAPTER_ID, SPEAKER_REF_B64, SPEAKER_REF_TEXT,
 };
 pub(crate) use openrouter_media::{OPENROUTER_IMAGES_OPERATION_ID, OPENROUTER_MUSIC_OPERATION_ID};
 pub(crate) use provider_state::{

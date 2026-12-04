@@ -57,6 +57,12 @@ export const vendorNames: Record<string, string> = {
 }
 
 /** `local` and `deployable` come from `local-models` (`model.list`, `catalog.list`), not from AICC metadata. */
+/** A voice-cloning TTS model (`audio.tts.voice_clone`): personal voices are made on it, from recordings up to 30 seconds. */
+export function isVoiceCloneModel(model: Pick<CatalogModel, 'metadata'>): boolean {
+  const mounts = model.metadata.logical_mounts
+  return (model.metadata.api_types ?? []).includes('audio.tts') && Array.isArray(mounts) && mounts.includes('audio.tts.voice_clone')
+}
+
 export function modelCard(model: CatalogModel, vendorId: string, presence?: LocalPresence): ModelCardView {
   const key = catalogKey({ driver: vendorId, id: model.id })
   return {

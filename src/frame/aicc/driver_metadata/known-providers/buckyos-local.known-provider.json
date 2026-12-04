@@ -11,7 +11,8 @@
       "protocol_adapter_id": "legacy-openai-chat-completions",
       "extra_protocol_adapters": [
         { "id": "openai-embeddings" },
-        { "id": "rerank" }
+        { "id": "rerank" },
+        { "id": "llama-server-tts" }
       ],
       "discovery_behavior_id": "standard-models",
       "provider_rules_id": "buckyos-local",

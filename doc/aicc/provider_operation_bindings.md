@@ -15,6 +15,7 @@ bailian|bailian-responses|vision.ocr|responses.create
 bailian|legacy-openai-chat-completions|llm|chat.completions.create
 bailian|legacy-openai-chat-completions|vision.caption|chat.completions.create
 bailian|legacy-openai-chat-completions|vision.ocr|chat.completions.create
+buckyos-local|llama-server-tts|audio.tts|audio.speech
 claude|claude-messages|llm|messages.create
 claude|claude-messages|vision.caption|messages.create
 claude|claude-messages|vision.ocr|messages.create
