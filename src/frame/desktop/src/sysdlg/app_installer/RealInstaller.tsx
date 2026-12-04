@@ -199,9 +199,10 @@ export function RealInstaller({ launch, onResult, onTaskCreated, page = false, s
         return [closeWith(result)]
     }
   }
-  const openSkills = (agentAppInstanceId: string | null, result: PikgInstalledResult) => {
-    if (!agentAppInstanceId || !openAppRequest({ app: agentAppInstanceId, path: '/#/skills' }).ok) desktopUIStore.setSnackbar(t('appInstaller.done.skillsUnavailable', 'The Agent’s page could not be opened.'))
+  const openSkills = (agentAppInstanceId: string | null, result: PikgInstalledResult): boolean => {
+    if (!agentAppInstanceId || !openAppRequest({ app: agentAppInstanceId, path: '/#/skills' }).ok) return false
     onResult(result)
+    return true
   }
 
   const renderPackage = (pkg: InspectedPackage) => {

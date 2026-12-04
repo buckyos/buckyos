@@ -1,6 +1,7 @@
 /* ── Confirmation summary before `agent.create` ── */
 
 import { useState } from 'react'
+import { Star } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import type { CurrentAccount } from '../../api/account'
 import type { AgentRuntimeOffer, AgentTemplate, UserTunnelBinding } from '../../api/user_mgr'
@@ -18,6 +19,7 @@ export function ConfirmPage({
   host,
   onHost,
   extraRuntimes,
+  becomesMain,
 }: {
   draft: AgentSetupDraft
   bio: string
@@ -29,6 +31,8 @@ export function ConfirmPage({
   host: AgentRuntimeOffer | null
   onHost: boolean
   extraRuntimes: AgentRuntimeOffer[]
+  /** The user has no main Agent yet: this one becomes it. */
+  becomesMain: boolean
 }) {
   const { t } = useI18n()
   const [roleOpen, setRoleOpen] = useState(false)
@@ -42,6 +46,14 @@ export function ConfirmPage({
 
   return (
     <div className="space-y-4" data-testid="agent-setup-confirm">
+      {becomesMain ? (
+        <Section testId="agent-setup-confirm-main">
+          <p className="flex items-start gap-2 text-sm text-[color:var(--cp-text)]">
+            <Star size={16} className="mt-0.5 shrink-0 text-[color:var(--cp-accent)]" />
+            {t('agentSetup.confirm.becomesMain')}
+          </p>
+        </Section>
+      ) : null}
       <Section title={t('agentSetup.confirm.identity')}>
         <div className="mb-3 flex items-center gap-3">
           <AgentAvatar name={name} src={draft.avatar ?? avatarFallback} size={48} />
@@ -128,7 +140,7 @@ export function ConfirmPage({
             ]}
           />
         ) : (
-          <p className="text-sm text-[color:var(--cp-text)]">{t('agentSetup.confirm.noChannel')}</p>
+          <SummaryRows rows={[[t('agentSetup.confirm.channelType'), 'Message Center']]} />
         )}
       </Section>
     </div>

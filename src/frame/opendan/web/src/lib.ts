@@ -1,6 +1,8 @@
-import { ago, lang } from './i18n'
+import { useState, type MouseEvent } from 'react'
+import { ago, lang, t } from './i18n'
 import useSWR, { type RevalidatorOptions, type SWRConfiguration, type SWRResponse } from 'swr'
 import { OpenDanError } from './model'
+import { openInSystem } from './pickFile'
 import type { AgentProfile, GoalDefinition, GoalSchedule, OpendanGoalExtension, RegistryEntry, UiBinding } from './model'
 
 export const REFRESH_MS = 4000
@@ -66,14 +68,23 @@ const mailboxSession = (routeKey?: string): string | null => {
   }
 }
 
+/** A page of another App: its page (`OpenAppRequest.path`) and the address of its own full page. */
+export interface AppLink {
+  app: string
+  path: string
+  href: string
+}
+
 /**
  * Where a conversation lives in MessageHub. Without a session: the owner's
  * default session with the agent. The owner's own conversations open in
  * their own view; a conversation the agent has with someone else (or in a
  * group) opens as the agent's, observed. `null`: no message system (outside
- * a zone), or the session is not bound to a conversation.
+ * a zone), or the session is not bound to a conversation. The parameters are
+ * in the order MessageHub reports the page it shows, so a window already
+ * showing the conversation is only brought to the front.
  */
-export const messageHubHref = (profile: AgentProfile, entry?: RegistryEntry, binding?: UiBinding): string | null => {
+export const messageHubLink = (profile: AgentProfile, entry?: RegistryEntry, binding?: UiBinding): AppLink | null => {
   if (!profile.desktop_url) return null
   const params = new URLSearchParams()
   if (!entry) {
@@ -84,13 +95,26 @@ export const messageHubHref = (profile: AgentProfile, entry?: RegistryEntry, bin
     params.set('entityId', profile.agent_did)
     params.set('sessionId', binding.to_session ?? `dm:${profile.agent_did}`)
   } else {
-    params.set('ownerDid', profile.agent_did)
-    params.set('mode', 'observe')
     params.set('entityId', binding.to)
     const session = mailboxSession(entry.route_key) ?? binding.to_session
     if (session) params.set('sessionId', session)
+    params.set('ownerDid', profile.agent_did)
+    params.set('mode', 'observe')
   }
-  return `${profile.desktop_url}/messagehub?${params}`
+  return { app: 'messagehub', path: `/?${params}`, href: `${profile.desktop_url}/messagehub?${params}` }
+}
+
+/** A plain click on a link to another App opens it where this page is ({@link openInSystem}); a click that asks for a
+ * new tab or window keeps the link's own way. `error`: the system could not open it (the link opened in a new tab). */
+export function useAppLink() {
+  const [error, setError] = useState<Error | null>(null)
+  const open = (link: AppLink) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    setError(null)
+    void openInSystem(link.app, link.path, link.href).then((code) => setError(code ? new Error(t('openAppFailed', { code })) : null))
+  }
+  return { error, open }
 }
 
 export const goalHref = (goalId: string) => `#/goal/${encodeURIComponent(goalId)}`

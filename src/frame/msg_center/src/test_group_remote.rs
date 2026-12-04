@@ -2273,3 +2273,72 @@ async fn expired_cross_zone_invitations_are_not_listed() {
         .is_empty());
     assert_eq!(lookup_state(&zones.local, &bob()).await, None);
 }
+
+/// Zone B's sessions, where `bobs_agent()` is Bob's Agent.
+struct WithBobsAgent(crate::test_cross_zone::ZoneVerifier);
+
+fn bobs_agent() -> DID {
+    user("bobs-agent", "b.example")
+}
+
+#[async_trait::async_trait]
+impl crate::owner_session::SessionTokenVerifier for WithBobsAgent {
+    async fn authorize(&self, token: &str, resource: &str, action: &str) -> Result<(), RPCErrors> {
+        self.0.authorize(token, resource, action).await
+    }
+    async fn verify(&self, raw: &str) -> Result<RPCSessionToken, RPCErrors> {
+        self.0.verify(raw).await
+    }
+    async fn resolve_user_did(&self, id: &str) -> Result<DID, RPCErrors> {
+        self.0.resolve_user_did(id).await
+    }
+    async fn zone_agent(
+        &self,
+        did: &DID,
+    ) -> Result<Option<crate::owner_session::ZoneAgentInfo>, RPCErrors> {
+        Ok((*did == bobs_agent()).then(|| crate::owner_session::ZoneAgentInfo {
+            owner: bob(),
+            allow_group: true,
+        }))
+    }
+    async fn sso_settings(&self) -> Result<buckyos_api::SsoSettings, RPCErrors> {
+        self.0.sso_settings().await
+    }
+    async fn authorize_imported_attachment(
+        &self,
+        token: &str,
+        id: &ndn_lib::ObjId,
+    ) -> Result<bool, RPCErrors> {
+        self.0.authorize_imported_attachment(token, id).await
+    }
+}
+
+/// The host does not know whose Agent a member of another Zone is: the Agent's Zone accepts
+/// for it only while the owner's own binding of the group is active.
+#[tokio::test]
+async fn an_agent_accepts_a_remote_group_only_after_its_owner_joined() {
+    let zones = two_zones().await;
+    create(&zones).await;
+    zones
+        .local
+        .set_token_verifier(Arc::new(WithBobsAgent(crate::test_cross_zone::ZoneVerifier(ZONE_B.x))));
+    zones.local.register_local_recipients([bobs_agent()]);
+    let for_agent = invite(&zones, &alice(), &bobs_agent()).await;
+    let accept_for_agent =
+        json!({"invitation_id":for_agent["invite_id"],"member_did":bobs_agent()});
+    let owner_not_member = |result: Result<Value, RPCErrors>| {
+        matches!(result, Err(RPCErrors::NoPermission(reason)) if reason == "agent_owner_not_member")
+    };
+    assert!(owner_not_member(
+        rpc(&zones.local, &bob(), "group.accept_invitation", accept_for_agent.clone()).await
+    ));
+    assert!(owner_not_member(
+        rpc(&zones.local, &bobs_agent(), "group.request_join", json!({})).await
+    ));
+
+    let for_bob = invite(&zones, &alice(), &bob()).await;
+    assert_eq!(accept(&zones.local, &bob(), &for_bob).await.unwrap()["state"], "active");
+    assert!(!owner_not_member(
+        rpc(&zones.local, &bob(), "group.accept_invitation", accept_for_agent).await
+    ));
+}

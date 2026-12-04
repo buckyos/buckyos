@@ -333,6 +333,7 @@ Invited → Included → Left / Removed
 - **成员一方同意**：
   - 同 Zone 用户：msg-center 投递邀请时查接收者作用域的 Contact Mgr。邀请人是好友（`target_box = INBOX`）→ 自动接受；陌生人（`REQUEST_BOX`）→ 邀请进入 REQUEST_BOX，等本人在 UI 接受；被屏蔽（`DROP`）→ 不投递、不接受，邀请记录保持 `Invited` 直到过期。
   - Agent：只自动接受其 owner（AgentDocument.owner）发出的邀请；其他人的邀请投递给 owner 确认（owner 收到的邀请卡带 `member_did = <agent did>`），owner 用 `group.accept_invitation { group_did, invitation_id, member_did }` 代为接受。owner 的好友也不能直接触发 Agent 自动入群。确认只代表 Agent 一方同意，群一方的审批规则不变。
+  - Agent 只能成为 owner 也是 `Active` 成员的群的成员，否则以 `agent_owner_not_member` 拒绝：owner 不在群里时，其他人的邀请直接拒绝，不再投递给 owner；Agent 自己 `accept_invitation` / `request_join`、审批 Agent 的申请时同样检查；Agent 建群时初始成员要含 owner，并在建群时自动接受。群托管在别的 Zone 时，由 Agent 所在 Zone 按 owner 自己对这个群的加入记录（`joined` 绑定未停止，或配置了路由）判断，在联系 host 之前拒绝。owner 退出或被移除时，他名下本 Zone 的 Agent 在同一事务里一起变为 `Left`，各发布一条 `entity.member_left_with_owner`（actor 为 owner，subject 为 Agent）；Agent 是群主时不随之退出。
   - 跨 Zone 成员的自动接受保留 TODO（§4.2）。
   - 转让群主不自动接受，必须目标成员本人确认（§6.2）。
 - **请求认证**：同 Zone 用登录 token。跨 Zone 沿用 BuckyOS DID Document 的身份与认证授权语义，关系信任和准入由 Contact Mgr 决定，再查群成员表（或 Guest 记录）（§4.2）。
@@ -761,7 +762,7 @@ pub enum AllowedClients {
 ### 6.2 邀请与申请
 
 - **邀请**：由具有 `group.invite_member` 能力的操作者发起。成员记录为 `Invited`，记录 `invited_by`，带有效期；并向被邀请者的个人 INBOX 发送邀请（`kind = operation`）。邀请到期变为 `Expired`，邀请者可以撤回（`Revoked`）。`group.invite_member` 返回 `state`：`invited`（等待本人接受）、`active` / `pending_admin_approval`（同 Zone 成员一方已自动接受）。
-- **邀请的接收**：被邀请者一侧的同意按 §2.4 由 Contact Mgr 决定：邀请人是好友，则由接收者的 Zone 自动接受；陌生人发来的邀请进入 REQUEST_BOX，等本人确认，不直接打扰用户；被屏蔽的邀请人不投递、不接受。Agent 只自动接受其 owner 发出的邀请，其他邀请交给 owner 确认。Guest 邀请（§6.5.1）同样如此。
+- **邀请的接收**：被邀请者一侧的同意按 §2.4 由 Contact Mgr 决定：邀请人是好友，则由接收者的 Zone 自动接受；陌生人发来的邀请进入 REQUEST_BOX，等本人确认，不直接打扰用户；被屏蔽的邀请人不投递、不接受。Agent 只自动接受其 owner 发出的邀请，其他邀请交给 owner 确认；owner 不是群的 `Active` 成员时，其他人的邀请以 `agent_owner_not_member` 拒绝（§2.4）。Guest 邀请（§6.5.1）同样如此。
 - **邀请链接**：具有 `group.invite_member` 能力的操作者可以创建邀请链接：
 
   ```rust
@@ -777,7 +778,7 @@ pub enum AllowedClients {
   ```
 
   持有者携带 token 申请加入（`group.request_join { invite }`，§11.1 `join?invite=`），视为管理员事先批准，直接进入 `Active`（`require_approval = true` 时进入 `PendingAdminApproval`），得到 `Member` 角色。链接过期、用尽或被撤销后失效；创建者失去 `group.invite_member` 能力或离开群时，其创建的链接一并失效。`blocked` 的 DID 不能使用链接。
-- **接受邀请**（`group.accept_invitation { group_did, invitation_id }`）：只有被邀请者本人可以接受（Agent 由其 owner 带 `member_did` 代为接受）。`invitation_id` 必填，防止误接受过期后重新发出的另一份邀请，不匹配返回 `invitation-mismatch`。接受即接受邀请中的角色。审批按邀请人区分：邀请人在接受时仍具有 `group.approve_member` 能力（Owner / Admin），直接进入 `Active`；否则进入 `PendingAdminApproval`，并向具有审批能力的成员发送待审批通知（带 `invited_by`）。
+- **接受邀请**（`group.accept_invitation { group_did, invitation_id }`）：只有被邀请者本人可以接受（Agent 由其 owner 带 `member_did` 代为接受，owner 此时必须已是 `Active` 成员）。`invitation_id` 必填，防止误接受过期后重新发出的另一份邀请，不匹配返回 `invitation-mismatch`。接受即接受邀请中的角色。审批按邀请人区分：邀请人在接受时仍具有 `group.approve_member` 能力（Owner / Admin），直接进入 `Active`；否则进入 `PendingAdminApproval`，并向具有审批能力的成员发送待审批通知（带 `invited_by`）。
 - **主动申请**（`group.request_join`，不带邀请链接）：`join_policy = Open` 直接进入 `Active`；`RequestAndApprove` 进入 `PendingAdminApproval`，并向具有审批能力的成员的个人 INBOX 发送待审批通知；`InviteOnly` 以 `invite-required` 拒绝。
 - **审批**：只能把 `PendingAdminApproval` 推进到 `Active`。不能复活 `Left` / `Removed` 的成员，也不能绕过 `blocked`。
 - **拒绝**：状态变为 `Rejected`，并通知申请人。
@@ -791,6 +792,7 @@ pub enum AllowedClients {
 - **退出群**（`group.leave`）：由成员本人发起，状态变为 `Left`，发布 `entity.member_left`。Owner 必须先转让 Owner 才能退群。
 - **移除**（`group.remove_member`）：状态变为 `Removed`，发布 `entity.member_removed`，并以群的身份向被移除者发送通知（§5.4）。被移除者此后不能再读群消息，但应当收到这条通知。
 - 以上两种情况，成员都同时失去全部 Session 的有效成员资格。已经投影到成员本地的历史不会被删除。
+- 退出或被移除的成员名下本 Zone 的 Agent 在同一事务里一起变为 `Left`，各发布一条 `entity.member_left_with_owner`（actor 为 owner）；Agent 是群主时不随之退出（§2.4）。
 - **归档群**（`group.archive`）：所有 Session 不再接受新消息，历史仍按规则可读。
 - **删除群**（`group.delete`）：只有 Owner 可以执行。host 在默认 Session 发布 `entity.group_deleted`，成员 Zone 经变更流得知后停止同步；host 随后删除群数据，为 `group_did` 保留墓碑，不再用它创建新群。
 
@@ -1187,7 +1189,7 @@ beta 2.2 不需要兼容，直接删除即可。删除后，dispatch 每次写�
 - 建群权限：Zone RBAC 把 `obj://msg-center/group` 的 `create` 同时授予 `users` 和 `admin`，群内操作由成员资格、角色与能力控制（2026-10-01，§4.2）。
 - 取消成员 proof：成为群成员或 Session Guest 只看群一方和成员一方的同意（2026-10-01，§2.4）。
 - 外部平台用户的同意方式：由 tunnel 的 transport 身份提交 `attestation` 参数（`member_did` + 平台来源事件），不再伪装成 proof 对象（原 #7，§2.4）。
-- Agent 入群：只自动接受其 owner 发出的邀请，其他邀请由 owner 确认；owner 的好友也不能直接触发自动入群（2026-10-01，§2.4）。
+- Agent 入群：只自动接受其 owner 发出的邀请，其他邀请由 owner 确认；owner 的好友也不能直接触发自动入群（2026-10-01，§2.4）。Agent 只能加入 owner 也在的群（`agent_owner_not_member`），owner 退群或被移除时其 Agent 一起离开（2026-12-03，§2.4）。
 - 跨 Zone 认证复用 BuckyOS DID Document 的身份与认证授权语义，关系信任由 Contact Mgr 管理（2026-10-01，§4.2）。自动绑定与跨 Zone 会话支持后台推送、补拉和续期（§5.4）。
 - Guest 不入群，以 Session Guest 身份加入具体 Session，Session 成员列表可以是群成员的超集（§2.3.2）。
 - 信任模型：self-host 即全听群主的，消息默认由群主背书；需要强证明时用 MsgObject 的 JWT 签名形式，这是协议级能力（§1.5）。

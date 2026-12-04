@@ -3,6 +3,7 @@ import { fetchUserDetail } from '../../../api/user_mgr'
 import type { ConversationMemoryMode } from '../../../components/conversation/backendTypes'
 import type { NotifyView } from '../notify/model'
 import { groupErrorCode } from '../../../components/conversation/model/groupNotice'
+import { AGENT_OWNER_NOT_MEMBER, isAgentOwnerNotMember } from '../groupModel'
 import { accountDidOf } from '../../../shared/controlPanel/account.ts'
 import type {
   Contact,
@@ -326,6 +327,7 @@ export const updateGroupMemberState = (groupDid: DID, sessionId: string | undefi
 
 /** The host's reason code (`capability-denied`, `invitation-mismatch`, …) carried in an RPC error. */
 export function groupErrorReason(error: unknown): string {
+  if (isAgentOwnerNotMember(error)) return AGENT_OWNER_NOT_MEMBER
   const reason = groupErrorCode(error)
   if (reason === 'unknown' && error instanceof MessageHubApiError && error.kind === 'unavailable') return 'unavailable'
   return reason

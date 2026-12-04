@@ -1,5 +1,4 @@
 import {
-  Alert,
   Button,
   Divider,
   Menu,
@@ -62,6 +61,7 @@ import { useCurrentUser } from './taskbarHooks'
 import { touchSlop, useBackdropMenuGesture, useLauncherGesture, type LauncherCell } from './launcherGesture'
 import { DesktopWidgetRenderer } from './widgets/WidgetRenderer'
 import { isResizableWidget, widgetSizeLimits } from './widgets/catalog'
+import { ShellFailureDialog } from './ShellFailureDialog'
 import { WidgetResizeFrame } from './WidgetResizeFrame'
 import { AddToDesktopDialog } from './AddToDesktopDialog'
 import { openDesktopFile, showFolderInFiles } from './desktopFolderActions'
@@ -237,6 +237,7 @@ export function DesktopRoute() {
     (searchParams.get('scenario') as MockScenario | null) ?? 'normal'
   const [scenario] = useState<MockScenario>(initialScenario)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
   const currentUser = useCurrentUser()
   const launchHandled = useRef(false)
   useEffect(() => {
@@ -259,7 +260,7 @@ export function DesktopRoute() {
     for (const name of ['open-app', 'path', 'window', 'mode']) params.delete(name)
     setSearchParams(params, { replace: true })
     const reply = request && openAppRequest(request)
-    if (reply && !reply.ok) store.setSnackbar(t('webFrame.unableToOpen', undefined, { app: request.app }))
+    if (reply && !reply.ok) store.setFailure(t('webFrame.unableToOpen', undefined, { app: request.app }))
   }, [snap.status, searchParams, setSearchParams, store, t])
 
   // The Agent setup wizard comes back here after a sign-in (`?agent_setup=<source>[&agent_id=]`).
@@ -407,7 +408,6 @@ export function DesktopRoute() {
   const { runtimeContainer, windowAppearance } = appearance
   const {
     activityLog,
-    snackbar,
     isSystemSidebarOpen,
     isTaskbarPinned,
     selectedItemId,
@@ -520,16 +520,6 @@ export function DesktopRoute() {
       // The client opens the App in a view of its own.
       if (inMobileClient) {
         openStandaloneWindow(app, {})
-        return
-      }
-
-      if (app.manifest.placement === 'new-container' || app.tier === 'external') {
-        logActivity(
-          t('activity.external', 'Requested new-container launch for {{name}}', {
-            name: appText(app).title,
-          }),
-        )
-        store.setSnackbar(t('external.body'))
         return
       }
 
@@ -657,12 +647,13 @@ export function DesktopRoute() {
     if (isLoggingOut) return
 
     setIsLoggingOut(true)
+    setLogoutError(null)
     try {
       if (!await store.prepareLogout()) { setIsLoggingOut(false); return }
       await signOutToLogin()
     } catch (error) {
       console.error('[logout] failed:', error)
-      store.setSnackbar(t('shell.logoutFailed', 'Log out failed. Please try again.'))
+      setLogoutError(t('shell.logoutFailed', 'Log out failed. Please try again.'))
       setIsLoggingOut(false)
     }
   }, [isLoggingOut, store, t])
@@ -884,6 +875,7 @@ export function DesktopRoute() {
                     connectionState={connectionState}
                     deadZone={resolvedDeadZone}
                     isLoggingOut={isLoggingOut}
+                    logoutError={logoutError}
                     onClose={closeSidebar}
                     onCloseAppWindows={handleCloseAppWindows}
                     onLogout={handleLogout}
@@ -923,6 +915,7 @@ export function DesktopRoute() {
                   apps={apps}
                   connectionState={connectionState}
                   isLoggingOut={isLoggingOut}
+                  logoutError={logoutError}
                   onActivateApp={handleActivateTaskbarApp}
                   onClose={closeSidebar}
                   onCloseAppWindows={handleCloseAppWindows}
@@ -1199,22 +1192,7 @@ export function DesktopRoute() {
         />
       ) : null}
       <OpenWithHost />
-      <Alert
-        severity="success"
-        closeText={t('common.close')}
-        onClose={() => store.setSnackbar(null)}
-        sx={{
-          display: snackbar ? 'flex' : 'none',
-          position: 'fixed',
-          bottom: 20,
-          right: 20,
-          zIndex: 2000,
-          bgcolor: 'var(--cp-surface)',
-          color: 'var(--cp-text)',
-        }}
-      >
-        {snackbar && (typeof snackbar === 'string' ? snackbar : t(snackbar.key))}
-      </Alert>
+      <ShellFailureDialog />
     </main>
   )
 }

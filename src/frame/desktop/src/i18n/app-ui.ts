@@ -1,6 +1,5 @@
 const messages = {
   "shell.bootstrapFailed": ["BuckyOS failed to start", "BuckyOS 启动失败"],
-  "shell.settingsSaved": ["Settings saved", "设置已保存"],
   "aiCenter.playground.signInToUpload": ["Sign in to upload a resource", "请登录后上传资源"],
   "aiCenter.quota.warningSummary": ["{{near}} near the limit, {{exhausted}} exhausted", "{{near}} 项接近上限，{{exhausted}} 项已用尽"],
   "aiCenter.rules.modelPlaceholder": ["manufacturer/model", "厂商/模型"],
@@ -120,8 +119,6 @@ const messages = {
   "studio.rule": ["Rule", "规则"],
   "webFrame.forceClose": ["App is not responding. Force close?", "应用无响应，是否强制关闭？"],
   "webFrame.unableToOpen": ["Unable to open {{app}}", "无法打开 {{app}}"],
-  "webFrame.unableToOpenWith": ["Unable to open with {{app}}", "无法使用 {{app}} 打开"],
-  "webFrame.useDefault": ["The selected app is unavailable. Using the default app.", "所选应用不可用，将使用默认应用。"],
 }
 
 const guestMessages = {

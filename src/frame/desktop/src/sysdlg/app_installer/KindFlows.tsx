@@ -257,7 +257,8 @@ export function AiwsFlow({ pkg, mayInstall, onInstalled, doneActions }: FlowProp
  * `agent_skills` (§3.6, row 3): first one of the caller's own Agents, then that Agent's plan (each skill, what it
  * replaces, the commands it misses, its risk), then the install. The Agent's service reads the staged package (XS1).
  */
-export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, doneActions, onOpenSkills }: FlowProps & { onOpenSkills?: (agentAppInstanceId: string | null, result: PikgInstalledResult) => void }) {
+/** `onOpenSkills` is false when the Agent's page could not be opened: the installer stays and says so. */
+export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, doneActions, onOpenSkills }: FlowProps & { onOpenSkills?: (agentAppInstanceId: string | null, result: PikgInstalledResult) => boolean }) {
   const { t } = useI18n()
   const alive = useAlive()
   const [agents, setAgents] = useState<OwnAgent[] | null>(null)
@@ -266,6 +267,7 @@ export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, done
   const [busy, setBusy] = useState<'plan' | 'install' | null>(null)
   const [error, setError] = useState<InstallerCallError | null>(null)
   const [done, setDone] = useState<PikgInstalledResult | null>(null)
+  const [openFailed, setOpenFailed] = useState(false)
   const ref = pkg.staged?.content_obj_id ? { content_obj_id: pkg.staged.content_obj_id, pikg_digest: pkg.staged.pikg_digest } : null
   useMobileBackHandler(plan && !busy && !done ? () => setPlan(null) : null)
   useEffect(() => {
@@ -312,8 +314,10 @@ export function SkillsFlow({ pkg, mayInstall, userId, agentId, onInstalled, done
     const appInstanceId = agents?.find(item => item.agent_id === agent)?.app_instance_id ?? null
     return <DoneView title={t('appInstaller.skills.done', 'Skills installed on {{agent}}', { agent: agentName })} actions={[
       ...doneActions(done),
-      ...(onOpenSkills ? [{ label: t('appInstaller.done.openSkills', 'Open Skills page'), primary: true, testId: 'app-installer-done-open-skills', run: () => onOpenSkills(appInstanceId, done) }] : []),
-    ]} />
+      ...(onOpenSkills ? [{ label: t('appInstaller.done.openSkills', 'Open Skills page'), primary: true, testId: 'app-installer-done-open-skills', run: () => { if (!onOpenSkills(appInstanceId, done)) setOpenFailed(true) } }] : []),
+    ]}>
+      {openFailed ? <Notice tone="danger" testId="app-installer-skills-open-failed">{t('appInstaller.done.skillsUnavailable', 'The Agent’s page could not be opened.')}</Notice> : null}
+    </DoneView>
   }
   if (!ref) return <Notice tone="danger" testId="app-installer-skills-unavailable">{t('appInstaller.skills.noPackage', 'This package was not staged as a file in the Zone, so an Agent cannot read it. Open it from a file.')}</Notice>
   if (plan) {

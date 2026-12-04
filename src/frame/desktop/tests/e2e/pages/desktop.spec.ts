@@ -1127,8 +1127,14 @@ test('phone home swipes its pages sideways: dots under them, the document stays 
   await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-workflow')).toBeVisible()
 })
 
+/** No Agent yet, so My Agent is the setup guide rather than the main Agent. */
+async function withoutAgents(page: Page) {
+  await page.addInitScript(() => window.localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({ agents: [] })))
+}
+
 test('phone: My Agent opens the setup wizard below the title row', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
+  await withoutAgents(page)
   await page.goto('/?scenario=normal')
   const guide = page.getByTestId('desktop-app-agent-guide')
   await expect(guide).toHaveAttribute('title', 'My Agent')
@@ -1243,6 +1249,7 @@ async function asClientTab(page: Page) {
 test('phone client Home tab: the client draws the row, the page pads for its bars, opens Apps through it and searches', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await asClientTab(page)
+  await withoutAgents(page)
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('desktop-pages')).toBeVisible()
   await expect(page.getByTestId('mobile-home-header')).toHaveCount(0)

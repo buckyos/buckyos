@@ -343,7 +343,7 @@ function AddWorkspace({ refresh }: { refresh: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button className="tap border border-line text-xs" onClick={() => setOpen(true)} data-testid="workspace-add">
+      <button className="tap-ghost" onClick={() => setOpen(true)} data-testid="workspace-add">
         <Plus size={14} />
         {t('workspaceAdd')}
       </button>

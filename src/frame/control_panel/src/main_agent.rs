@@ -1,14 +1,15 @@
 //! `user.main_agent.get|set` (notepads/spider-garden-split-todo.md K14): the user's main Agent, the one that hosts
 //! the user's HomeStation Goal. The choice is `users/<user>/main_agent` (`{agent_id}`); without one, or once the
-//! chosen Agent is gone, it is the user's earliest created Agent (ties by `agent_id`). An Agent counts while its
-//! install record is neither removed nor failed.
+//! chosen Agent is gone, it is the user's earliest created read-write Agent (ties by `agent_id`). An Agent counts
+//! while its install record is neither removed nor failed. The main Agent is read-write and is not deleted
+//! (notepads/personal-agent-main-agent-home-ui-todo.md A1, A2).
 
 use crate::agent_mgr::{get_value, list_records, reason, AgentKv, ZoneKv};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    user_main_agent_key, AgentId, AgentInstallRecord, AgentInstallState, AuthTarget, MainAgentView,
-    TokenPrincipalKind,
+    agent_spec_key, user_main_agent_key, AgentId, AgentInstallRecord, AgentInstallState, AgentPermissionMode,
+    AgentSpec, AuthTarget, MainAgentView, TokenPrincipalKind,
 };
 use buckyos_kit::KVAction;
 use serde::{Deserialize, Serialize};
@@ -41,18 +42,63 @@ async fn agents_of(kv: &dyn AgentKv, user_id: &str) -> Result<Vec<AgentInstallRe
         .collect())
 }
 
+/// The permission mode is in the AgentSpec, or in the install record until the spec is written.
+async fn read_write(kv: &dyn AgentKv, user_id: &str, record: &AgentInstallRecord) -> bool {
+    let spec = get_value::<AgentSpec>(kv, &agent_spec_key(user_id, &record.agent_id)).await;
+    spec.as_ref()
+        .or(record.pending_spec.as_ref())
+        .is_some_and(|spec| spec.permission_mode == AgentPermissionMode::ReadWrite)
+}
+
 pub(crate) async fn main_agent_of(kv: &dyn AgentKv, user_id: &str) -> Result<MainAgentView, RPCErrors> {
-    let agents = agents_of(kv, user_id).await?;
+    let mut agents = agents_of(kv, user_id).await?;
     if let Some(chosen) = get_value::<Chosen>(kv, &user_main_agent_key(user_id)).await {
         if let Some(record) = agents.iter().find(|r| r.agent_id.as_str() == chosen.agent_id) {
             return Ok(view(record, true));
         }
     }
-    Ok(agents
-        .iter()
-        .min_by(|a, b| (a.created_at, a.agent_id.as_str()).cmp(&(b.created_at, b.agent_id.as_str())))
-        .map(|record| view(record, false))
-        .unwrap_or_default())
+    agents.sort_by(|a, b| (a.created_at, a.agent_id.as_str()).cmp(&(b.created_at, b.agent_id.as_str())));
+    for record in &agents {
+        if read_write(kv, user_id, record).await {
+            return Ok(view(record, false));
+        }
+    }
+    Ok(MainAgentView::default())
+}
+
+/// `main_agent_read_only` when the main Agent would be read-only: `agent_id` is made `mode`, or (`None`) a new
+/// Agent is created as `mode` for a user who has no main Agent, so it becomes the main Agent.
+pub(crate) async fn require_writable_main(
+    kv: &dyn AgentKv,
+    user_id: &str,
+    agent_id: Option<&AgentId>,
+    mode: AgentPermissionMode,
+) -> Result<(), RPCErrors> {
+    if mode == AgentPermissionMode::ReadWrite
+        || main_agent_of(kv, user_id).await?.agent_id.as_deref() != agent_id.map(AgentId::as_str)
+    {
+        return Ok(());
+    }
+    Err(reason(
+        "main_agent_read_only",
+        match agent_id {
+            Some(agent_id) => format!(
+                "{agent_id} is the main Agent of {user_id} and stays read-write: make another Agent the main Agent first"
+            ),
+            None => format!("{user_id} has no main Agent, so the new Agent becomes it and must be read-write"),
+        },
+    ))
+}
+
+/// `main_agent_undeletable` for the main Agent: another Agent is made the main Agent before it is deleted.
+pub(crate) async fn require_not_main(kv: &dyn AgentKv, user_id: &str, agent_id: &AgentId) -> Result<(), RPCErrors> {
+    if main_agent_of(kv, user_id).await?.agent_id.as_deref() == Some(agent_id.as_str()) {
+        return Err(reason(
+            "main_agent_undeletable",
+            format!("{agent_id} is the main Agent of {user_id}: make another Agent the main Agent before deleting it"),
+        ));
+    }
+    Ok(())
 }
 
 /// `agent_id: null` goes back to the default.
@@ -65,8 +111,12 @@ pub(crate) async fn set_main_agent(
     let action = match agent_id {
         None => KVAction::Remove,
         Some(agent_id) => {
-            if !agents_of(kv, user_id).await?.iter().any(|r| &r.agent_id == agent_id) {
+            let agents = agents_of(kv, user_id).await?;
+            let Some(record) = agents.iter().find(|r| &r.agent_id == agent_id) else {
                 return Err(reason("agent_not_found", format!("{agent_id} is not an Agent of {user_id}")));
+            };
+            if !read_write(kv, user_id, record).await {
+                return Err(reason("main_agent_read_only", format!("{agent_id} is read-only: the main Agent is read-write")));
             }
             let raw = serde_json::to_string(&Chosen { agent_id: agent_id.to_string() })
                 .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
@@ -158,6 +208,7 @@ impl ControlPanelServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_mgr::new_agent_spec;
     use crate::exclusive_invite::tests::MemKv;
     use crate::PrincipalSession;
     use buckyos_api::{
@@ -174,7 +225,21 @@ mod tests {
     }
 
     fn put_agent(kv: &MemKv, owner: &str, name: &str, created_at: u64, state: AgentInstallState) -> AgentId {
+        put_agent_as(kv, owner, name, created_at, state, AgentPermissionMode::ReadWrite)
+    }
+
+    fn put_agent_as(
+        kv: &MemKv,
+        owner: &str,
+        name: &str,
+        created_at: u64,
+        state: AgentInstallState,
+        mode: AgentPermissionMode,
+    ) -> AgentId {
         let id = agent(name);
+        let (_, public_key) = name_lib::generate_ed25519_key_pair();
+        let owner_did = DID::from_str(&format!("did:web:{owner}.{ZONE}")).unwrap();
+        let spec = new_agent_spec(&id, owner, owner_did, serde_json::from_value(public_key).unwrap(), mode).unwrap();
         let record = AgentInstallRecord {
             schema_version: AGENT_SPEC_SCHEMA_VERSION,
             agent_id: id.clone(),
@@ -187,7 +252,7 @@ mod tests {
             last_error: None,
             idempotency_key: name.into(),
             request_fingerprint: name.into(),
-            pending_spec: None,
+            pending_spec: Some(spec),
             runtime_task_id: None,
             tunnel_state: Default::default(),
             template_id: "jarvis".into(),
@@ -200,6 +265,16 @@ mod tests {
         };
         kv.put(&agent_install_record_key(owner, &id), &record);
         id
+    }
+
+    /// The spec is written (bound) with `mode`, as `agent.update {permission_mode}` leaves it.
+    fn bind_as(kv: &MemKv, owner: &str, id: &AgentId, mode: AgentPermissionMode) {
+        let key = agent_install_record_key(owner, id);
+        let mut record: AgentInstallRecord = kv.read(&key);
+        let mut spec = record.pending_spec.take().unwrap();
+        spec.permission_mode = mode;
+        kv.put(&agent_spec_key(owner, id), &spec);
+        kv.put(&key, &record);
     }
 
     fn principal(user: &str, kind: TokenPrincipalKind, user_type: UserType, app: &str) -> RpcAuthPrincipal {
@@ -250,6 +325,27 @@ mod tests {
         assert_eq!((main.agent_id.as_deref(), main.explicit), (Some(a.as_str()), false));
         assert!(!kv.has(&user_main_agent_key("alice")));
         set_main_agent(&kv, "carol", None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_only_agent_is_never_the_main_agent() {
+        let kv = MemKv::default();
+        let reader = put_agent_as(&kv, "alice", "reader", 10, AgentInstallState::Provisioning, AgentPermissionMode::ReadOnly);
+        assert_eq!(main_agent_of(&kv, "alice").await.unwrap(), MainAgentView::default());
+        let first = put_agent(&kv, "alice", "first", 20, AgentInstallState::Ready);
+        let second = put_agent(&kv, "alice", "second", 30, AgentInstallState::Ready);
+        assert_eq!(main_agent_of(&kv, "alice").await.unwrap().agent_id.as_deref(), Some(first.as_str()));
+        let refused = set_main_agent(&kv, "alice", Some(&reader)).await.unwrap_err().to_string();
+        assert!(refused.contains("main_agent_read_only:"), "{refused}");
+        assert!(!kv.has(&user_main_agent_key("alice")));
+
+        // `second` is chosen, then the earliest one is made read-only: back to the default, it is skipped.
+        set_main_agent(&kv, "alice", Some(&second)).await.unwrap();
+        bind_as(&kv, "alice", &first, AgentPermissionMode::ReadOnly);
+        let main = set_main_agent(&kv, "alice", None).await.unwrap();
+        assert_eq!((main.agent_id.as_deref(), main.explicit), (Some(second.as_str()), false));
+        let refused = set_main_agent(&kv, "alice", Some(&first)).await.unwrap_err().to_string();
+        assert!(refused.contains("main_agent_read_only:"), "{refused}");
     }
 
     #[tokio::test]

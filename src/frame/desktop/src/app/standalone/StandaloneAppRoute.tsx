@@ -11,7 +11,7 @@ import { pathOfLaunch } from '../launchPath'
 import { systemAppAddress } from './address'
 import { hasStandalonePage } from './catalog'
 import { standaloneFrame } from './frame'
-import { closeStandalonePage, openStandaloneWindow } from './host'
+import { closeStandalonePage, forwardedAppAddress, openStandaloneWindow } from './host'
 import { pageLaunch } from './pageLaunch'
 import { StandalonePage, SystemAppContent } from './StandalonePage'
 
@@ -20,13 +20,25 @@ const APP_ROUTE = /^\/app\/([^/]+)/
 export function StandaloneAppRoute() {
   const { appId = '' } = useParams()
   const location = useLocation()
-  if (!hasStandalonePage(appId)) return <Navigate to="/" replace />
+  const path = `${location.pathname.replace(APP_ROUTE, '') || '/'}${location.search}${location.hash}`
+  if (!hasStandalonePage(appId)) return <ForwardedApp appId={appId} path={path} />
   // An app that has a route of its own is shown there.
-  if (!APP_ROUTE.test(systemAppAddress(appId))) {
-    const rest = location.pathname.replace(APP_ROUTE, '')
-    return <Navigate to={systemAppAddress(appId, `${rest || '/'}${location.search}${location.hash}`)} replace />
-  }
+  if (!APP_ROUTE.test(systemAppAddress(appId))) return <Navigate to={systemAppAddress(appId, path)} replace />
   return appId === AGENT_GUIDE_APP_ID ? <AgentGuidePage /> : <SystemAppPage key={appId} appId={appId} />
+}
+
+/** An app without a page of its own: an installed App goes to its own site, any other to the desktop's window. */
+function ForwardedApp({ appId, path }: { appId: string; path: string }) {
+  useEffect(() => {
+    let live = true
+    void forwardedAppAddress(appId, path).then((address) => { if (live) window.location.replace(address) })
+    return () => { live = false }
+  }, [appId, path])
+  return (
+    <main className="flex h-dvh items-center justify-center bg-[color:var(--cp-bg)]" aria-busy="true">
+      <LoadingOrb size={44} />
+    </main>
+  )
 }
 
 function SystemAppPage({ appId }: { appId: string }) {

@@ -2336,6 +2336,163 @@ async fn agents_with_group_chat_disabled_refuse_every_invitation() {
     );
 }
 
+fn owner_not_member(result: Result<Value>) -> bool {
+    matches!(result, Err(kRPC::RPCErrors::NoPermission(reason)) if reason == "agent_owner_not_member")
+}
+
+/// `member()` hosts an open group that `owner()` is not in yet.
+async fn create_by_member(c: &MessageCenter) {
+    call(
+        c,
+        &member(),
+        "group.create",
+        json!({"idempotency_key":"create","configuration":{"membership":{"join_policy":"open"}}}),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_joins_only_a_group_its_owner_is_in() {
+    let (c, _tmp, _) = center().await;
+    c.set_token_verifier(verifier(true));
+    create_by_member(&c).await;
+    assert!(owner_not_member(
+        call(&c, &member(), "group.invite_member", json!({"member_did":agent()})).await
+    ));
+    assert!(owner_not_member(
+        call(&c, &agent(), "group.request_join", json!({})).await
+    ));
+    let state = c.groups.load(&group()).await.unwrap().unwrap();
+    assert!(!state.members.contains_key(&agent().to_string()));
+    assert!(notices(&c, &owner(), &member(), MailboxKind::RequestBox)
+        .await
+        .is_empty());
+
+    call(&c, &owner(), "group.request_join", json!({}))
+        .await
+        .unwrap();
+    let invited = call(
+        &c,
+        &member(),
+        "group.invite_member",
+        json!({"member_did":agent()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(invited["state"], "invited");
+    assert!(notices(&c, &owner(), &member(), MailboxKind::RequestBox)
+        .await
+        .iter()
+        .any(|n| n["action"] == "invite" && n["data"]["member_did"] == json!(agent())));
+    let accepted = call(
+        &c,
+        &owner(),
+        "group.accept_invitation",
+        json!({"invitation_id":invited["invite_id"],"member_did":agent()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(accepted["state"], "active");
+    let joined = call(&c, &private_agent(), "group.request_join", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(joined["state"], "active");
+}
+
+#[tokio::test]
+async fn an_agent_creates_a_group_only_with_its_owner_in_it() {
+    let (c, _tmp, _) = center().await;
+    assert!(owner_not_member(
+        call(&c, &agent(), "group.create", json!({"idempotency_key":"alone"})).await
+    ));
+    assert!(owner_not_member(
+        call(
+            &c,
+            &agent(),
+            "group.create",
+            json!({"idempotency_key":"others","invitations":[{"member_did":member()}]}),
+        )
+        .await
+    ));
+    assert!(c.groups.load(&group()).await.unwrap().is_none());
+
+    c.contact_mgr
+        .update_contact(
+            agent(),
+            ContactPatch {
+                access_level: Some(AccessGroupLevel::Allow),
+                ..Default::default()
+            },
+            Some(owner()),
+        )
+        .await
+        .unwrap();
+    call(
+        &c,
+        &agent(),
+        "group.create",
+        json!({"idempotency_key":"with-owner","invitations":[{"member_did":owner()}]}),
+    )
+    .await
+    .unwrap();
+    let state = c.groups.load(&group()).await.unwrap().unwrap();
+    assert_eq!(state.role(&agent()), Some(GroupRole::Owner));
+    assert_eq!(state.role(&owner()), Some(GroupRole::Member));
+}
+
+#[tokio::test]
+async fn agents_leave_a_group_with_their_owner() {
+    let (c, _tmp, _) = center().await;
+    c.set_token_verifier(verifier(true));
+    create_by_member(&c).await;
+    for d in [owner(), agent(), private_agent()] {
+        call(&c, &d, "group.request_join", json!({}))
+            .await
+            .unwrap();
+    }
+    call(&c, &owner(), "group.leave", json!({})).await.unwrap();
+    let state = c.groups.load(&group()).await.unwrap().unwrap();
+    for d in [agent(), private_agent()] {
+        assert_eq!(state.members[&d.to_string()].state, MemberStatus::Left);
+    }
+    let followed: Vec<_> = state
+        .changes
+        .iter()
+        .filter(|change| change.action() == Some("entity.member_left_with_owner"))
+        .collect();
+    assert_eq!(followed.len(), 2);
+    for change in followed {
+        let id = ndn_lib::ObjId::new(change.data["message"]["obj_id"].as_str().unwrap()).unwrap();
+        let event = c.load_message(&id).await.unwrap();
+        let data = serde_json::to_value(&event.content.machine.unwrap().data).unwrap();
+        assert_eq!(data["actor_did"], json!(owner()));
+        assert_eq!(data["subject_did"], json!(change.subject));
+    }
+
+    call(&c, &owner(), "group.request_join", json!({}))
+        .await
+        .unwrap();
+    call(&c, &agent(), "group.request_join", json!({}))
+        .await
+        .unwrap();
+    call(
+        &c,
+        &member(),
+        "group.remove_member",
+        json!({"member_did":owner()}),
+    )
+    .await
+    .unwrap();
+    let state = c.groups.load(&group()).await.unwrap().unwrap();
+    assert_eq!(state.members[&owner().to_string()].state, MemberStatus::Removed);
+    assert_eq!(state.members[&agent().to_string()].state, MemberStatus::Left);
+    assert_eq!(state.role(&member()), Some(GroupRole::Owner));
+    assert!(owner_not_member(
+        call(&c, &agent(), "group.request_join", json!({})).await
+    ));
+}
+
 /// What the group says comes from the group: a member who blocked the one who acted hears it,
 /// in the group's session, with no private conversation from that person. Only a block of the
 /// group itself stops it.

@@ -158,6 +158,8 @@ interface MockState {
   app_availability?: Record<string, AppAvailabilityPolicy>
   /** `user.did_binding.*`: DIDs of other Zones that sign in as an account. */
   did_bindings?: { did: string; user_id: string; created_by: string; created_at: number }[]
+  /** `user.main_agent.set`: the explicit choice per user. */
+  main_agents?: Record<string, string>
 }
 
 type MockSession =
@@ -336,6 +338,23 @@ function requireAdmin(state: MockState) {
 
 function liveAgents(state: MockState) {
   return state.agents.filter((agent) => agent.install.state !== 'removed')
+}
+
+/** `user.main_agent.get`: the explicit choice while it counts, else the earliest read-and-write Agent. */
+function mainAgentOf(state: MockState, userId: string): { agent_id: string | null; did: string | null; explicit: boolean } {
+  const own = state.agents.filter((agent) => agent.owner_user_id === userId && agent.install.state !== 'failed' && agent.install.state !== 'removed')
+  const chosen = own.find((agent) => agent.agent_id === state.main_agents?.[userId])
+  if (chosen) return { agent_id: chosen.agent_id, did: chosen.agent_did, explicit: true }
+  const first = own
+    .filter((agent) => agent.permission_mode === 'read_write')
+    .sort((a, b) => a.install.created_at - b.install.created_at || a.agent_id.localeCompare(b.agent_id))[0]
+  return first ? { agent_id: first.agent_id, did: first.agent_did, explicit: false } : { agent_id: null, did: null, explicit: false }
+}
+
+function mainAgentUser(state: MockState, params: Record<string, unknown>) {
+  const userId = typeof params.user_id === 'string' && params.user_id.trim() ? params.user_id.trim() : state.account.user_id
+  if (userId !== state.account.user_id && !isAdmin(state.account)) throw new MockRpcError(`NoPermission: ${state.account.user_id} may not use the main Agent of ${userId}`)
+  return userId
 }
 
 function nameTaken(state: MockState, name: string): 'reserved' | 'user_exists' | 'agent_exists' | 'host_taken' | null {
@@ -911,6 +930,9 @@ function createAgent(state: MockState, params: Record<string, unknown>) {
     return { agent_id: existing.agent_id, agent_did: existing.agent_did, status: { ...existing.install } }
   }
   if (request.allow_other_users) throw new MockRpcError('sharing_unsupported: sharing an Agent with other users is not available yet')
+  if (permissionMode === 'read_only' && mainAgentOf(state, state.account.user_id).agent_id === null) {
+    throw new MockRpcError('main_agent_read_only: the first Agent becomes the main Agent and must read and write')
+  }
   const check = checkName(state, String(request.name ?? ''))
   if (!check.available) {
     if (check.reason === 'invalid') throw new MockRpcError(`invalid_name: ${check.message ?? ''}`)
@@ -944,7 +966,7 @@ function createAgent(state: MockState, params: Record<string, unknown>) {
     },
     settings: {
       ...defaultSettings(),
-      allow_group: Boolean(request.allow_group),
+      allow_group: request.allow_group !== false,
       homestation: request.homestation !== false,
       auto_share_results: request.auto_share_results !== false,
       role_supplement: request.role_supplement ?? '',
@@ -1842,6 +1864,9 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       if (typeof params.template_auto_update === 'boolean') agent.settings.template_auto_update = params.template_auto_update
       if (typeof params.role_supplement === 'string') agent.settings.role_supplement = params.role_supplement.trim()
       if (params.permission_mode === 'read_write' || params.permission_mode === 'read_only') {
+        if (params.permission_mode === 'read_only' && mainAgentOf(state, agent.owner_user_id).agent_id === agent.agent_id) {
+          throw new MockRpcError('main_agent_read_only: make another Agent the main Agent before making this one read-only')
+        }
         if (params.permission_mode !== agent.permission_mode && !agent.settings.template_auto_update && templateBinding(state, agent).update_available) {
           throw new MockRpcError('template_update_required: changing the permission mode rebuilds the Agent from its template; update the template first')
         }
@@ -1849,6 +1874,23 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       }
       if ('runtimes' in params || 'default_runtime_id' in params) applyRuntimeChanges(state, agent, params.runtimes, params.default_runtime_id)
       return toEntry(state, agent)
+    }
+    case 'user.main_agent.get':
+      return mainAgentOf(state, mainAgentUser(state, params))
+    case 'user.main_agent.set': {
+      const userId = mainAgentUser(state, params)
+      const others = { ...state.main_agents }
+      delete others[userId]
+      if (params.agent_id === null) {
+        state.main_agents = others
+        return mainAgentOf(state, userId)
+      }
+      const agentId = stringParam(params, 'agent_id')
+      const agent = state.agents.find((item) => item.agent_id === agentId && item.owner_user_id === userId && item.install.state !== 'failed' && item.install.state !== 'removed')
+      if (!agent) throw new MockRpcError(`agent_not_found: ${agentId} is not an Agent of ${userId}`)
+      if (agent.permission_mode === 'read_only') throw new MockRpcError(`main_agent_read_only: ${agentId} is read-only; a main Agent must read and write`)
+      state.main_agents = { ...others, [userId]: agentId }
+      return mainAgentOf(state, userId)
     }
     case 'agent.profile.get':
       return { profile: { ...findAgent(state, stringParam(params, 'agent_id')).profile } }
@@ -1862,6 +1904,9 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     }
     case 'agent.delete': {
       const agent = findAgent(state, stringParam(params, 'agent_id'))
+      if (mainAgentOf(state, agent.owner_user_id).agent_id === agent.agent_id) {
+        throw new MockRpcError('main_agent_undeletable: make another Agent the main Agent before deleting this one')
+      }
       state.agents = state.agents.filter((item) => item !== agent)
       return { ok: true }
     }

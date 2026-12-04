@@ -215,6 +215,7 @@ function userTypeLabelKey(userType: string) {
 
 export function PermissionsPage({
   draft,
+  becomesMain,
   update,
   account,
   owner,
@@ -223,6 +224,8 @@ export function PermissionsPage({
   onReloadRuntimes,
 }: {
   draft: AgentSetupDraft
+  /** The user has no main Agent yet: this one becomes it and must read and write. */
+  becomesMain: boolean
   update: (patch: Partial<AgentSetupDraft>) => void
   account: CurrentAccount
   owner: ObjectPresentation
@@ -268,11 +271,17 @@ export function PermissionsPage({
             <OptionCard
               testId="agent-setup-permission-read-only"
               selected={draft.permissionMode === 'read_only'}
+              disabled={becomesMain}
               onSelect={() => update({ permissionMode: 'read_only' })}
               title={t('agentSetup.permission.read_only')}
               description={t('agentSetup.permission.readOnlyHint')}
             />
           </div>
+          {becomesMain ? (
+            <p className="text-[12px] leading-5 text-[color:var(--cp-text)]" data-testid="agent-setup-permission-main">
+              {t('agentSetup.permission.mainRequired')}
+            </p>
+          ) : null}
           <div className="flex items-start gap-2 text-[12px] leading-5 text-[color:var(--cp-muted)]">
             <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[color:var(--cp-accent)]" />
             <p>{t('agentSetup.permission.agentRoot')}</p>

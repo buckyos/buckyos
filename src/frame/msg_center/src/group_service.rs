@@ -46,6 +46,7 @@ fn within(window: Option<u64>, start: u64, now: u64) -> bool {
     window.is_none_or(|w| w > 0 && now.saturating_sub(start) <= w)
 }
 const AGENT_GROUP_DISABLED: &str = "agent_group_disabled";
+const AGENT_OWNER_NOT_MEMBER: &str = "agent_owner_not_member";
 /// Public (no session): the guest entry of a hosted group (contract §8.4).
 pub(crate) const METHOD_GROUP_DESCRIBE_ENTRY: &str = "group.describe_entry";
 const JOIN_METHODS: &[&str] = &[
@@ -686,12 +687,15 @@ impl MessageCenter {
                 }
             }
         }
-        if JOIN_METHODS.contains(&method) {
-            self.require_group_enabled_agent(&actor.did).await?;
-        }
         let mut tx = self.groups.begin(&group).await?;
         if tx.state.lifecycle == "deleted" {
             return Err(missing());
+        }
+        if matches!(method, "group.accept_invitation" | "group.request_join") {
+            self.require_agent_owner_member(&actor.did, &group, Some(&tx.state))
+                .await?;
+        } else if JOIN_METHODS.contains(&method) {
+            self.require_group_enabled_agent(&actor.did).await?;
         }
         let key = optional::<String>(&p, "idempotency_key")?;
         if matches!(
@@ -852,35 +856,64 @@ impl MessageCenter {
     }
 
     /// A zone Agent takes part in groups only while its `allow_group` setting
-    /// is on; other members are not restricted here.
-    pub(crate) async fn require_group_enabled_agent(&self, d: &DID) -> Result<()> {
+    /// is on; other members are not restricted here. Returns a zone Agent's owner.
+    pub(crate) async fn require_group_enabled_agent(&self, d: &DID) -> Result<Option<DID>> {
         if d.method == "msgtunnel" || !self.is_local_recipient(d) {
-            return Ok(());
+            return Ok(None);
         }
         match self.token_verifier.get().zone_agent(d).await? {
             Some(agent) if !agent.allow_group => Err(denied(AGENT_GROUP_DISABLED)),
-            _ => Ok(()),
+            agent => Ok(agent.map(|agent| agent.owner)),
         }
+    }
+
+    /// A zone Agent becomes a member only of a group its owner is an active
+    /// member of: `hosted` is the state of a group hosted here; for a group
+    /// hosted elsewhere the owner's own joined binding of `group` tells.
+    /// Returns a zone Agent's owner.
+    pub(crate) async fn require_agent_owner_member(
+        &self,
+        d: &DID,
+        group: &DID,
+        hosted: Option<&GroupState>,
+    ) -> Result<Option<DID>> {
+        let Some(owner) = self.require_group_enabled_agent(d).await? else {
+            return Ok(None);
+        };
+        let joined = match hosted {
+            Some(g) => g.role(&owner).is_some(),
+            None => matches!(self.joined_group_route(&owner, group).await, Ok(Some(_))),
+        };
+        if !joined {
+            return Err(denied(AGENT_OWNER_NOT_MEMBER));
+        }
+        Ok(Some(owner))
     }
 
     /// The invited member's side of the consent: same-Zone users answer by
     /// their Contact Mgr policy towards the inviter; agents refuse every
-    /// invitation while `allow_group` is off, otherwise accept their owner's
-    /// invitations and send anyone else's to the owner for confirmation;
-    /// remote members still confirm explicitly (cross-Zone auto-accept is a
-    /// TODO). Returns the decision and who receives the invitation notice.
-    async fn member_consent(&self, inviter: &DID, d: &DID) -> Result<(MemberConsent, DID)> {
+    /// invitation while `allow_group` is off or their owner is not in the
+    /// group, otherwise accept their owner's invitations and send anyone
+    /// else's to the owner for confirmation; remote members still confirm
+    /// explicitly (cross-Zone auto-accept is a TODO). Returns the decision and
+    /// who receives the invitation notice.
+    async fn member_consent(
+        &self,
+        g: &GroupState,
+        inviter: &DID,
+        d: &DID,
+    ) -> Result<(MemberConsent, DID)> {
         if d.method == "msgtunnel" || !self.is_local_recipient(d) {
             return Ok((MemberConsent::Ask, d.clone()));
         }
-        if let Some(agent) = self.token_verifier.get().zone_agent(d).await? {
-            if !agent.allow_group {
-                return Err(denied(AGENT_GROUP_DISABLED));
-            }
-            return Ok(if agent.owner == *inviter {
+        if let Some(owner) = self
+            .require_agent_owner_member(d, &g.group_did, Some(g))
+            .await?
+        {
+            return Ok(if owner == *inviter {
                 (MemberConsent::Accept, d.clone())
             } else {
-                (MemberConsent::Ask, agent.owner)
+                (MemberConsent::Ask, owner)
             });
         }
         let access = self
@@ -1060,6 +1093,8 @@ impl MessageCenter {
         for i in optional::<Vec<Value>>(&p, "invitations")?.unwrap_or_default() {
             self.invite_group_member(&mut tx, a, &i).await?;
         }
+        self.require_agent_owner_member(&a.did, &did, Some(&tx.state))
+            .await?;
         tx.state.validate_config_refs(&c)?;
         let mut result = json!({"group_did":did,"revision":c.revision});
         Self::attach_hook_secrets(&mut result, hook_secrets);
@@ -1728,7 +1763,7 @@ impl MessageCenter {
             json!([]),
         )
         .await?;
-        let (consent, recipient) = self.member_consent(&a.did, &d).await?;
+        let (consent, recipient) = self.member_consent(&tx.state, &a.did, &d).await?;
         if consent == MemberConsent::Accept {
             let invitee = GroupActor {
                 did: d.clone(),
@@ -2001,6 +2036,48 @@ impl MessageCenter {
             json!([]),
         )
         .await
+    }
+    /// The zone Agents of a member who left or was removed leave with them
+    /// (`entity.member_left_with_owner`, the owner as actor). An Agent that
+    /// owns the group stays: the owner must transfer first.
+    async fn agents_leave_with_owner(
+        &self,
+        tx: &mut GroupTransaction<'_>,
+        owner: &DID,
+    ) -> Result<()> {
+        let agents: Vec<DID> = tx
+            .state
+            .members
+            .values()
+            .filter(|m| {
+                m.state == MemberStatus::Active
+                    && m.entity_kind == "agent"
+                    && m.member_did != tx.state.owner
+                    && self.is_local_recipient(&m.member_did)
+            })
+            .map(|m| m.member_did.clone())
+            .collect();
+        let by = GroupActor {
+            did: owner.clone(),
+            client: None,
+            remote: false,
+        };
+        for agent in agents {
+            if self.token_verifier.get().agent_owner(&agent).await?.as_ref() != Some(owner) {
+                continue;
+            }
+            tx.state.members.get_mut(&agent.to_string()).unwrap().state = MemberStatus::Left;
+            self.group_event(
+                tx,
+                &by,
+                None,
+                "entity.member_left_with_owner",
+                Some(agent),
+                json!([]),
+            )
+            .await?;
+        }
+        Ok(())
     }
     /// A configuration edit that changes no rule semantics (hook secret
     /// rotation): new revision, history entry and an empty change event.
@@ -2387,6 +2464,8 @@ impl MessageCenter {
                     return Err(denied("member-not-pending"));
                 }
                 if method == "group.approve_member" {
+                    self.require_agent_owner_member(&d, &tx.state.group_did, Some(&tx.state))
+                        .await?;
                     self.activate_member(tx, a, &d).await?;
                 } else {
                     tx.state.members.get_mut(&d.to_string()).unwrap().state =
@@ -2442,6 +2521,7 @@ impl MessageCenter {
                     self.notify_group_member(tx, a, &d, "removed", json!({}))
                         .await?;
                 }
+                self.agents_leave_with_owner(tx, &d).await?;
                 Ok(json!({"ok":true}))
             }
             "group.update_member_role" => {

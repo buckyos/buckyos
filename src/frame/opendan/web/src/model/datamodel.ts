@@ -29,6 +29,7 @@ import type {
   RuntimeExtTools,
   KnownWorkspace,
   LoaderStatus,
+  MsgTunnel,
   ProfilePatch,
   RegistryEntry,
   RouteGroup,
@@ -71,7 +72,11 @@ export interface OpenDanDataModel {
   loaderStatus(): Promise<LoaderStatus>
 
   profile(): Promise<AgentProfile>
-  setProfile(patch: ProfilePatch): Promise<AgentProfile>
+  setProfile(current: AgentProfile, patch: ProfilePatch): Promise<AgentProfile>
+  msgTunnel(): Promise<MsgTunnel>
+  /** Checks the token with Telegram first: fails with kind `telegram_bot_invalid`, `owner_identity_missing`, … */
+  setMsgTunnel(current: MsgTunnel, botToken: string): Promise<MsgTunnel>
+  removeMsgTunnel(current: MsgTunnel): Promise<MsgTunnel>
   /** `null`: the service does not record usage by model. */
   usageModels(): Promise<UsageByModel | null>
   uiBindings(): Promise<UiBinding[]>

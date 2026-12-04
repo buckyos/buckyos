@@ -9,6 +9,7 @@
 use crate::app_installer::{register_app_doc_authority, AppInstaller, InternalInstall};
 use crate::buckets::{BucketKeys, ZoneBucket};
 use crate::image_data_url::{validate_image_data_url, MAX_AVATAR_PX};
+use crate::main_agent::{require_not_main, require_writable_main};
 use crate::pikg::{preferred_archive_name, PikgBuilder, PikgReader};
 use crate::pre_install_reconciler::{
     canonical_pikg_path, INSTALL_SETTINGS_KEY, PREINSTALL_PIKG_DIR,
@@ -25,11 +26,11 @@ use buckyos_api::{
     AgentInstallRecord, AgentInstallState, AgentMsgTunnelSettings, AgentPermissionMode,
     AgentProfile, AgentRuntimeInfo, AgentServiceBinding, AgentSettings, AgentSpec, GroupChatSettings,
     AgentTemplateConfig, AgentTemplateRecord, AgentTemplateSource, AgentTunnelState,
-    AppDataDisposition, AppDoc, AppId, AppInstallTaskData, AppInstanceId, AppRegistry,
+    AppDataDisposition, AppDoc, AppId, AppInstallTaskData, AppInstanceId, AppRegistry, AuthTarget,
     AppServiceSpec, AppType, AppUpdateTaskData, DeploymentError, InstallError, InstallErrorCode, InstallInspection,
     InstallSource, InstallSourceIdentity, InstallStage, PermissionItem, PikgStagingPurpose,
     PreInstallPlanSeed, ServiceInstanceReportInfo, SystemConfigClient, SystemConfigError, SystemInstallSettings, TaskOutcome,
-    TaskPhase, UserPrivateProfile, UserType, AGENT_SPEC_SCHEMA_VERSION, APP_INSTALL_TASK_SCHEMA_ID,
+    TaskPhase, TokenPrincipalKind, UserPrivateProfile, UserType, AGENT_SPEC_SCHEMA_VERSION, APP_INSTALL_TASK_SCHEMA_ID,
     APP_PERMISSION_USER_HOME, APP_REGISTRY_KEY, APP_UNINSTALL_TASK_SCHEMA_ID,
     APP_UPDATE_TASK_SCHEMA_ID, CONTROL_PANEL_AGENT_TEMPLATES_BUCKET, MSG_CENTER_SERVICE_NAME,
 };
@@ -1201,7 +1202,7 @@ pub(crate) async fn build_agent_runtime_pikg(
     })
 }
 
-fn new_agent_spec(
+pub(crate) fn new_agent_spec(
     agent_id: &AgentId,
     owner: &str,
     owner_did: DID,
@@ -1416,7 +1417,7 @@ impl AgentCreateRequest {
                 .unwrap_or_default()
                 .trim()
                 .to_string(),
-            allow_group: flag("allow_group", false)?,
+            allow_group: flag("allow_group", true)?,
             allow_other_users: flag("allow_other_users", false)?,
             template_id: required("template_id")?,
             template_auto_update: flag("template_auto_update", true)?,
@@ -1656,6 +1657,54 @@ pub(crate) async fn begin_agent_removal(
         .map(|key| (key, KVAction::Remove))
         .collect();
         if commit_record(kv, owner, &record, version, actions)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Err(reason(
+        "agent_busy",
+        "the Agent changed concurrently; try again",
+    ))
+}
+
+/// `agent.delete`. Cancelling a creation is not a deletion: `agent.create.cancel`
+/// goes to `begin_agent_removal` directly.
+pub(crate) async fn delete_agent(
+    kv: &dyn AgentKv,
+    owner: &str,
+    agent_id: &AgentId,
+    now: u64,
+) -> Result<(), RPCErrors> {
+    require_not_main(kv, owner, agent_id).await?;
+    begin_agent_removal(kv, owner, agent_id, now).await
+}
+
+/// After creation the install record shows whether a message tunnel is bound;
+/// during creation the tunnel step sets it.
+async fn record_tunnel_state(
+    kv: &dyn AgentKv,
+    owner: &str,
+    agent_id: &AgentId,
+    bound: bool,
+    now: u64,
+) -> Result<(), RPCErrors> {
+    let state = if bound {
+        AgentTunnelState::Bound
+    } else {
+        AgentTunnelState::None
+    };
+    for _ in 0..3 {
+        let Some((mut record, version)) = load_record(kv, owner, agent_id).await? else {
+            return Ok(());
+        };
+        if record.state != AgentInstallState::Ready || record.tunnel_state == state {
+            return Ok(());
+        }
+        record.tunnel_state = state;
+        record.updated_at = now;
+        if commit_record(kv, owner, &record, version, HashMap::new())
             .await?
             .is_some()
         {
@@ -2602,6 +2651,27 @@ fn agent_key(owner: &str, agent_id: &AgentId) -> String {
     format!("{owner}/{agent_id}")
 }
 
+/// An App session changes only the Agent it is (`app:<agent_id>@<owner>`).
+fn require_own_agent_for_app(
+    principal: &RpcAuthPrincipal,
+    agent_id: &AgentId,
+) -> Result<(), RPCErrors> {
+    if principal.principal_kind != TokenPrincipalKind::App {
+        return Ok(());
+    }
+    match AuthTarget::from_canonical_key(&principal.authenticated_app_id) {
+        Ok(AuthTarget::App { app_instance_id })
+            if app_instance_id.app_id().as_str() == agent_id.as_str() =>
+        {
+            Ok(())
+        }
+        _ => Err(RPCErrors::NoPermission(format!(
+            "{} may change only its own Agent's message tunnels",
+            principal.authenticated_app_id
+        ))),
+    }
+}
+
 impl ControlPanelServer {
     fn require_agent_creator(
         principal: Option<&RpcAuthPrincipal>,
@@ -3471,6 +3541,7 @@ impl ControlPanelServer {
                 ));
             }
         }
+        require_writable_main(&kv, &owner, None, request.permission_mode).await?;
 
         let agent_id = AgentNameIndex::load(&kv, &runtime.zone_id)
             .await?
@@ -3803,6 +3874,7 @@ impl ControlPanelServer {
                 .await?
                 .ok_or_else(|| reason("agent_busy", "the Agent is still being created"))?;
             if spec.permission_mode != mode {
+                require_writable_main(&kv, &owner, Some(&agent_id), mode).await?;
                 if record.state != AgentInstallState::Ready || record.runtime_task_id.is_some() {
                     return Err(reason(
                         "agent_busy",
@@ -3960,7 +4032,7 @@ impl ControlPanelServer {
         let agent_id = Self::param_agent_id(&req)?;
         let kv = ZoneKv::connect().await?;
         let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, true).await?;
-        begin_agent_removal(&kv, &owner, &agent_id, buckyos_get_unix_timestamp()).await?;
+        delete_agent(&kv, &owner, &agent_id, buckyos_get_unix_timestamp()).await?;
         info!(
             "Agent {agent_id} removal requested by {}",
             principal.username
@@ -3990,6 +4062,7 @@ impl ControlPanelServer {
         let bot_token = optional_text(req.params.get("bot_token"))
             .ok_or_else(|| RPCErrors::ParseRequestError("Missing bot_token".to_string()))?;
         validate_bot_token(&bot_token)?;
+        require_own_agent_for_app(principal, &agent_id)?;
         let kv = ZoneKv::connect().await?;
         let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
         if !Self::owner_has_telegram(&kv, &owner).await {
@@ -4023,6 +4096,7 @@ impl ControlPanelServer {
             None,
         )
         .await?;
+        record_tunnel_state(&kv, &owner, &agent_id, true, buckyos_get_unix_timestamp()).await?;
         if let Err(error) = reload_msg_center().await {
             warn!("msg-center reload after binding {agent_id} tunnel failed: {error}");
         }
@@ -4045,6 +4119,7 @@ impl ControlPanelServer {
         let principal = Self::require_rpc_principal(principal)?;
         let agent_id = Self::param_agent_id(&req)?;
         let platform = Self::require_param_str(&req, "platform")?;
+        require_own_agent_for_app(principal, &agent_id)?;
         let kv = ZoneKv::connect().await?;
         let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
         let key = agent_settings_key(&owner, &agent_id);
@@ -4064,6 +4139,14 @@ impl ControlPanelServer {
         kv.exec_tx(
             HashMap::from([(key, KVAction::Update(to_json(&settings)?))]),
             None,
+        )
+        .await?;
+        record_tunnel_state(
+            &kv,
+            &owner,
+            &agent_id,
+            !settings.msg_tunnels.is_empty(),
+            buckyos_get_unix_timestamp(),
         )
         .await?;
         if let Err(error) = reload_msg_center().await {
@@ -4740,6 +4823,17 @@ pub(crate) mod tests {
             params["permission_mode"] = invalid;
             assert!(AgentCreateRequest::parse(&params).is_err());
         }
+    }
+
+    #[test]
+    fn a_new_agent_may_join_groups_unless_told_otherwise() {
+        let request = AgentCreateRequest::parse(&json!({
+            "idempotency_key": "groups",
+            "name": "xiaobai",
+            "template_id": "bundled:jarvis.buckyos.bns.did",
+        }))
+        .unwrap();
+        assert!(request.allow_group && request.settings().allow_group);
     }
 
     #[tokio::test]
@@ -5831,6 +5925,94 @@ pub(crate) mod tests {
                 "start_uninstall spec_present=false after=t-uninstall",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_main_agent_stays_read_write_and_is_not_deleted() {
+        use AgentPermissionMode::{ReadOnly, ReadWrite};
+        let ops = FakeOps::new();
+        let kv = &ops.kv;
+        let refused = require_writable_main(kv, OWNER, None, ReadOnly).await.unwrap_err().to_string();
+        assert!(refused.contains("main_agent_read_only:"), "{refused}");
+        require_writable_main(kv, OWNER, None, ReadWrite).await.unwrap();
+
+        let first = reserve(&ops, "xiaobai", None).await;
+        let second = reserve(&ops, "xiaohei", None).await;
+        require_writable_main(kv, OWNER, None, ReadOnly).await.unwrap();
+        let refused = require_writable_main(kv, OWNER, Some(&first), ReadOnly).await.unwrap_err().to_string();
+        assert!(refused.contains("main_agent_read_only:"), "{refused}");
+        require_writable_main(kv, OWNER, Some(&first), ReadWrite).await.unwrap();
+        require_writable_main(kv, OWNER, Some(&second), ReadOnly).await.unwrap();
+
+        let refused = delete_agent(kv, OWNER, &first, 2).await.unwrap_err().to_string();
+        assert!(refused.contains("main_agent_undeletable:"), "{refused}");
+        assert_eq!(ops.record(&first).state, AgentInstallState::Provisioning);
+        delete_agent(kv, OWNER, &second, 2).await.unwrap();
+        assert_eq!(ops.record(&second).state, AgentInstallState::Removed);
+
+        // Cancelling the creation of the first, main, Agent is not a deletion.
+        assert!(cancel_allowed(&ops.record(&first)));
+        begin_agent_removal(kv, OWNER, &first, 3).await.unwrap();
+        assert_eq!(ops.record(&first).state, AgentInstallState::Removed);
+        assert_eq!(crate::main_agent::main_agent_of(kv, OWNER).await.unwrap().agent_id, None);
+
+        // To replace the main Agent, another one is made main first.
+        let old = reserve(&ops, "xiaolan", None).await;
+        let new = reserve(&ops, "xiaolv", None).await;
+        crate::main_agent::set_main_agent(kv, OWNER, Some(&new)).await.unwrap();
+        delete_agent(kv, OWNER, &old, 4).await.unwrap();
+        assert!(delete_agent(kv, OWNER, &new, 4).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_changed_after_creation_shows_in_the_record() {
+        let ops = FakeOps::new();
+        let agent_id = reserve(&ops, "xiaobai", None).await;
+        record_tunnel_state(&ops.kv, OWNER, &agent_id, true, 2).await.unwrap();
+        assert_eq!(ops.record(&agent_id).tunnel_state, AgentTunnelState::None, "creation sets it");
+        ops.submits
+            .lock()
+            .unwrap()
+            .push_back(Ok(RuntimeSubmit::Satisfied(built("0.7.0"))));
+        install_runtime(&ops, &agent_id);
+        assert!(drive_agent_step(&ops, OWNER, &agent_id).await.unwrap());
+        assert!(drive_agent_step(&ops, OWNER, &agent_id).await.unwrap());
+        report_loaded(&ops, &agent_id);
+        ops.drive(&agent_id).await;
+        assert_eq!(ops.record(&agent_id).state, AgentInstallState::Ready);
+        record_tunnel_state(&ops.kv, OWNER, &agent_id, true, 3).await.unwrap();
+        assert_eq!(ops.record(&agent_id).tunnel_state, AgentTunnelState::Bound);
+        record_tunnel_state(&ops.kv, OWNER, &agent_id, false, 4).await.unwrap();
+        assert_eq!(ops.record(&agent_id).tunnel_state, AgentTunnelState::None);
+    }
+
+    #[test]
+    fn an_app_session_changes_only_its_own_agents_tunnels() {
+        let agent_id = AgentId::parse("xiaobai.test.buckyos.io").unwrap();
+        let caller = |kind: TokenPrincipalKind, app: &str| RpcAuthPrincipal {
+            username: OWNER.into(),
+            owner_user_id: OWNER.into(),
+            authenticated_app_id: app.into(),
+            user_type: UserType::Admin,
+            owner_did: String::new(),
+            is_user_session: kind == TokenPrincipalKind::User,
+            is_control_panel_session: false,
+            principal_kind: kind,
+            agent_permission_mode: Some(AgentPermissionMode::ReadWrite),
+            session: crate::PrincipalSession::default(),
+        };
+        let own = caller(TokenPrincipalKind::App, "app:xiaobai.test.buckyos.io@devtest");
+        assert!(require_own_agent_for_app(&own, &agent_id).is_ok());
+        for other in [
+            "app:xiaohei.test.buckyos.io@devtest",
+            "app:buckyos_filebrowser@devtest",
+            "system:control-panel",
+        ] {
+            let app = caller(TokenPrincipalKind::App, other);
+            assert!(require_own_agent_for_app(&app, &agent_id).is_err(), "{other}");
+        }
+        let user = caller(TokenPrincipalKind::User, "app:buckycli@devtest");
+        assert!(require_own_agent_for_app(&user, &agent_id).is_ok());
     }
 
     #[tokio::test]

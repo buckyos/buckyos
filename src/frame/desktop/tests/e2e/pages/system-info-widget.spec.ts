@@ -211,7 +211,10 @@ test('a failed folder write is reported and reconciled, without leaving a fake w
   await page.getByTestId('settings-add-system-info').click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   await expect(page.getByTestId('settings-add-system-info')).toBeEnabled()
-  await expect(page.getByText('The Desktop folder could not be changed.')).toBeVisible()
+  const failure = page.getByTestId('shell-failure-dialog')
+  await expect(failure).toContainText('The Desktop folder could not be changed.')
+  await failure.getByRole('button', { name: 'Close' }).click()
+  await expect(failure).toHaveCount(0)
 })
 
 test('removing a card deletes its descriptor and does not add it back on reload', async ({ page }) => {

@@ -8,6 +8,7 @@ import {
   canCancelCreation,
   classifyAgentError,
   computeAgentGuideState,
+  agentSetupSourceOf,
   extraRuntimeOffers,
   creationStepPhases,
   isTelegramBotToken,
@@ -18,6 +19,7 @@ import {
   applyTemplateToDraft,
   pickTemplate,
   runsOnHost,
+  withMainAgentRule,
 } from '../../src/app/agent-setup/model.ts'
 import { agentStateToStatus, toAgentEntity } from '../../src/app/users-agents/datamodel/transforms.ts'
 import { createBackendAppDefinitionMapper, launcherDefinitions, withAccountBuiltins } from '../../src/app/backend-apps.ts'
@@ -75,22 +77,24 @@ Deno.test('display name is the nickname, else the user name', () => {
   assertEquals(agentDisplayName(entry({ display_name: '', profile: { display_name: '  ' } })), 'xiaobai', 'blank nickname falls back to the user name')
 })
 
-Deno.test('the desktop guide follows only the caller\'s own guide Agent', () => {
-  assertEquals(computeAgentGuideState([], 'devtest').kind, 'none', 'nothing created')
-  const others = entry({ owner_user_id: 'bob' })
-  assertEquals(computeAgentGuideState([others], 'devtest').kind, 'none', 'another user\'s Agent never links my guide')
+Deno.test('the desktop guide follows the caller\'s main Agent', () => {
+  const main = 'xiaobai.test.buckyos.io'
+  assertEquals(computeAgentGuideState([], 'devtest', null).kind, 'none', 'nothing created')
+  assertEquals(computeAgentGuideState([entry({ owner_user_id: 'bob' })], 'devtest', main).kind, 'none', 'another user\'s Agent never links my guide')
   const fromUsersAgents = entry({ settings: { ...entry().settings, desktop_entry: null } })
-  assertEquals(computeAgentGuideState([fromUsersAgents], 'devtest').kind, 'none', 'an Agent created elsewhere does not take the guide')
-  assertEquals(computeAgentGuideState([entry({}, { state: 'provisioning', step: 'runtime' })], 'devtest').kind, 'creating', 'in progress')
-  assertEquals(computeAgentGuideState([entry({}, { state: 'bound', step: 'start' })], 'devtest').kind, 'creating', 'bound is still creating')
-  assertEquals(computeAgentGuideState([entry({}, { state: 'failed', step: 'runtime' })], 'devtest').kind, 'failed', 'failed')
-  assertEquals(computeAgentGuideState([entry({}, { state: 'removed' })], 'devtest').kind, 'none', 'a removed Agent returns the guide')
+  assertEquals(computeAgentGuideState([fromUsersAgents], 'devtest', main).kind, 'linked', 'an Agent created in Users and Agents links the guide once it is main')
+  assertEquals(computeAgentGuideState([entry()], 'devtest', null).kind, 'none', 'a ready Agent that is not main does not take the guide')
+  assertEquals(computeAgentGuideState([entry({}, { state: 'provisioning', step: 'runtime' })], 'devtest', main).kind, 'creating', 'main in progress')
+  assertEquals(computeAgentGuideState([entry({}, { state: 'bound', step: 'start' })], 'devtest', main).kind, 'creating', 'bound is still creating')
   const stopped = entry({ runtime: { app_instance_id: 'x@devtest', app_host_name: 'x', has_web: true, state: 'stopped' } })
-  assertEquals(computeAgentGuideState([stopped], 'devtest').kind, 'linked', 'a stopped Agent stays linked')
+  assertEquals(computeAgentGuideState([stopped], 'devtest', main).kind, 'linked', 'a stopped Agent stays linked')
   const failedOld = entry({ agent_id: 'old' }, { state: 'failed', created_at: 50 })
-  const ready = entry({}, { created_at: 10 })
-  const linked = computeAgentGuideState([failedOld, ready], 'devtest')
-  assertEquals(linked.kind === 'linked' ? linked.agent.agent_id : null, ready.agent_id, 'a ready Agent wins over a failed one')
+  const failedNew = entry({ agent_id: 'new', settings: { ...entry().settings, desktop_entry: null } }, { state: 'failed', created_at: 60 })
+  const failed = computeAgentGuideState([failedOld, failedNew], 'devtest', null)
+  assertEquals(failed.kind === 'failed' ? failed.agent.agent_id : null, 'new', 'without a main Agent the latest failure shows, whatever its entry')
+  const linked = computeAgentGuideState([failedNew, entry({}, { created_at: 10 })], 'devtest', main)
+  assertEquals(linked.kind === 'linked' ? linked.agent.agent_id : null, main, 'a main Agent wins over a failure')
+  assertEquals([agentSetupSourceOf(entry()), agentSetupSourceOf(fromUsersAgents)], ['jarvis_guide', 'users_agents'], 'the status opens with the Agent\'s own wizard entry')
 })
 
 Deno.test('an Agent home is its App Web entry, else its details', () => {
@@ -109,6 +113,8 @@ Deno.test('agent errors are classified by their contract prefix anywhere in the 
   assertEquals(classifyAgentError(new Error('RPC call error: Failed due to reason: invalid_bot_token: bad')).kind, 'invalid_bot_token', 'bot token')
   assertEquals(classifyAgentError(new Error('RPC call error: Failed due to reason: template_invalid: broken')).kind, 'template_unavailable', 'template invalid')
   assertEquals(classifyAgentError(new Error('RPC call error: Failed due to reason: agent_not_found: x')).kind, 'not_found', 'deleted agent')
+  assertEquals(classifyAgentError(new Error('RPC call error: Failed due to reason: main_agent_read_only: first')).kind, 'main_agent_read_only', 'main must read and write')
+  assertEquals(classifyAgentError(new Error('RPC call error: Failed due to reason: main_agent_undeletable: switch first')).kind, 'main_agent_undeletable', 'main cannot be deleted')
 })
 
 Deno.test('names, tokens and Owner identities are validated like the contract', () => {
@@ -162,7 +168,7 @@ Deno.test('a template fills only an untouched bio, and the create request follow
     permission_mode: 'read_write',
     runtimes: { host: null },
     default_runtime_id: 'container',
-    allow_group: false,
+    allow_group: true,
     allow_other_users: false,
     homestation: true,
     auto_share_results: true,
@@ -173,7 +179,11 @@ Deno.test('a template fills only an untouched bio, and the create request follow
   }, 'request')
   const plain = buildAgentCreateRequest({ ...newAgentSetupDraft('users_agents', 'k2'), name: 'b', templateId: 't', permissionMode: 'read_only' }, 'ignored')
   assertEquals(plain.permission_mode, 'read_only', 'read-only choice is sent to the backend')
-  assertEquals(['desktop_entry' in plain, 'msg_tunnel' in plain], [false, false], 'Add Agent sends no desktop entry and a skipped channel sends no tunnel')
+  assertEquals(['desktop_entry' in plain, 'msg_tunnel' in plain], [false, false], 'Add Agent sends no desktop entry and Message Center alone sends no tunnel')
+  const fresh = newAgentSetupDraft('users_agents', 'k3')
+  assertEquals([fresh.channel, fresh.allowGroup], ['none', true], 'new drafts use Message Center alone and may join groups')
+  assertEquals(buildAgentCreateRequest({ ...fresh, name: 'c', templateId: 't', permissionMode: 'read_only' }, '', null, null, true).permission_mode, 'read_write', 'the first Agent becomes main and reads and writes')
+  assertEquals(withMainAgentRule({ permissionMode: 'read_only' as const }, false).permissionMode, 'read_only', 'later Agents keep their choice')
 })
 
 Deno.test('host creation follows the offer and preserves an explicit opt-out', () => {

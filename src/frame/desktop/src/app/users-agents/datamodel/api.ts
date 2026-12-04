@@ -16,7 +16,6 @@ import {
   mockLocalUsers,
   mockSelf,
 } from '../mock/seed'
-import { mockMainAgents } from '../mock/mainAgent'
 import type {
   AgentEntity,
   LocalUserEntity,
@@ -218,7 +217,7 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
       ...(typeof profile.bio === 'string' ? { bio: profile.bio } : {}),
     },
     agents,
-    mainAgents: mockMainAgents(agents),
+    mainAgents: await loadMainAgents(agents),
     localUsers: toVisibleLocalUserEntities(usersResult.data.users, new Map(), account?.user_id ?? base.self.id, now)
       .map((user) => {
         const seed = base.localUsers.find((item) => item.id === user.id)

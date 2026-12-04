@@ -5,7 +5,7 @@ import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { confirmGroupAction } from '../../components/conversation/confirmDialog'
 import { friendlyDidName } from './api/projection'
 import { InviteFailures } from './GroupDialogs'
-import { formatInviteLink, GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, inviteBlocked, MAX_HISTORY_BEFORE_JOIN, participating, sortGroupMembers } from './groupModel'
+import { formatInviteLink, GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, groupFailureText, inviteBlocked, MAX_HISTORY_BEFORE_JOIN, participating, sortGroupMembers } from './groupModel'
 import { groupErrorText } from '../../components/conversation/model/groupNotice'
 import { useNetworkDialogs } from '../../components/network/dialogs'
 import { hubButtonClass, hubInputClass, hubPrimaryButtonClass } from '../../components/conversation/DialogFocus'
@@ -108,7 +108,7 @@ export function GroupPanel({ entity, context }: { entity: Entity; context: Messa
   const run = async (operation: () => Promise<unknown>) => {
     if (pending) return
     setPending(true); setError('')
-    try { await operation() } catch (failure) { setError(groupErrorText(t, failure)) } finally { setPending(false) }
+    try { await operation() } catch (failure) { setError(groupFailureText(t, failure)) } finally { setPending(false) }
   }
   const runConfirmed = (operation: () => Promise<unknown>, confirm?: { title: string; body: string; confirm: string }) => {
     void (async () => { if (confirm && !await confirmGroupAction(dialog, t, confirm)) return; await run(operation) })()

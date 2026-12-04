@@ -1,4 +1,4 @@
-/* ── Step 3: optional external message channel ── */
+/* ── Step 3: message channel; Message Center alone is the default ── */
 
 import { useState } from 'react'
 import { Alert, Button, CircularProgress, TextField } from '@mui/material'
@@ -48,6 +48,13 @@ export function ChannelPage({
     <div className="space-y-4">
       <Section title={t('agentSetup.channel.title')} description={t('agentSetup.channel.description')}>
         <div className="space-y-3" role="radiogroup" aria-label={t('agentSetup.channel.title')}>
+          <OptionCard
+            testId="agent-setup-channel-none"
+            selected={!telegramSelected}
+            onSelect={() => update({ channel: 'none' })}
+            title={t('agentSetup.channel.messageCenter')}
+            description={t('agentSetup.channel.messageCenterHint')}
+          />
           <OptionCard
             testId="agent-setup-channel-telegram"
             selected={telegramSelected}

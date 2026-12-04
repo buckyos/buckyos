@@ -2,7 +2,7 @@ import { useState } from 'react'
 import clsx from 'clsx'
 import { ChevronRight, Plus, Server } from 'lucide-react'
 import { lang, ago, t, type TextKey } from '../i18n'
-import { sessionHref, useQuery } from '../lib'
+import { sessionHref, useAppLink, useQuery, type AppLink } from '../lib'
 import {
   dataModel,
   type ComputerAccess,
@@ -11,7 +11,7 @@ import {
   type RuntimeImpact,
   type RuntimeSettings,
 } from '../model'
-import { isExpired, isReadOnly, mayHoldWorkspaces, outerTarget, runtimeAvailability, runtimeRole, settingIdOf, type RuntimeRole } from '../runtimes'
+import { isExpired, isReadOnly, mayHoldWorkspaces, runtimeAvailability, runtimeRole, settingIdOf, type RuntimeRole } from '../runtimes'
 import { Dialog, HomeShell } from '../shell'
 import { ErrorBox } from '../ui'
 
@@ -138,9 +138,11 @@ function AddRuntime() {
   const [open, setOpen] = useState(false)
   const profile = useQuery(['agent.profile'], () => dataModel.profile())
   const desktop = profile.data?.desktop_url
+  const app = useAppLink()
+  const catalog: AppLink | null = desktop ? { app: 'settings', path: '/agent-runtimes', href: `${desktop}/?settings=agent-runtimes` } : null
   return (
     <>
-      <button className="tap border border-line text-xs" onClick={() => setOpen(true)} data-testid="runtime-add">
+      <button className="tap-ghost" onClick={() => setOpen(true)} data-testid="runtime-add">
         <Plus size={14} />
         {t('runtimeAdd')}
       </button>
@@ -148,10 +150,11 @@ function AddRuntime() {
         <Dialog title={t('runtimeAdd')} busy={false} onClose={() => setOpen(false)} testId="runtime-add-dialog"
           footer={<>
             <button type="button" className="tap flex-1 border border-line" onClick={() => setOpen(false)}>{t('close')}</button>
-            {desktop && <a className="tap flex-1 bg-accent text-panel" href={`${desktop}/?settings=agent-runtimes`} target={outerTarget} data-testid="runtime-add-open">{t('runtimeAddOpen')}</a>}
+            {catalog && <a className="tap flex-1 bg-accent text-panel" href={catalog.href} onClick={app.open(catalog)} data-testid="runtime-add-open">{t('runtimeAddOpen')}</a>}
           </>}>
           <p className="my-3 text-sm text-mute">{t('runtimeAddHint')}</p>
           {!desktop && <p className="mb-3 text-sm text-mute">{t('runtimeAddNoDesktop')}</p>}
+          <ErrorBox error={app.error} />
         </Dialog>
       )}
     </>

@@ -97,6 +97,7 @@ export function MobileTaskbar({
   connectionState,
   deadZone,
   isLoggingOut = false,
+  logoutError = null,
   onClose,
   onCloseAppWindows,
   onLogout,
@@ -113,6 +114,7 @@ export function MobileTaskbar({
   connectionState: ConnectionState
   deadZone: LayoutState['deadZone']
   isLoggingOut?: boolean
+  logoutError?: string | null
   onClose: () => void
   onCloseAppWindows: (appId: string) => void
   onLogout: () => void | Promise<void>
@@ -333,6 +335,7 @@ export function MobileTaskbar({
             connectionState={connectionState}
             hoverProps={profileCard.hoverProps}
             isLoggingOut={isLoggingOut}
+            logoutError={logoutError}
             onLogout={() => {
               void onLogout()
             }}

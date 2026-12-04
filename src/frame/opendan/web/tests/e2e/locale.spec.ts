@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 test('the standalone agent page honors a regional language override', async ({ page }) => {
   await page.goto('/?data=mock&lang=zh-Hant-HK')
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-TW')
-  await expect(page.getByRole('link', { name: /詳細設定/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: '設定', exact: true })).toBeVisible()
 })
 
 test('the agent window follows Desktop language changes without losing navigation', async ({ page }) => {

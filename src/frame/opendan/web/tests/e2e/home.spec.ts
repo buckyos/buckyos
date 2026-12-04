@@ -8,13 +8,40 @@ const WORK_PENDING = 'work-5c8e17aa'
 const WORK_FAILED = 'work-e02b66f4'
 const CHECK = 'work-20261101-4'
 
-const open = async (page: Page) => {
+const open = async (page: Page, query = '') => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto('/?data=mock')
+  await page.goto(`/?data=mock${query}`)
   await expect(page.getByTestId('data-source')).toHaveText('data: mock')
   return errors
 }
+
+const centerX = (box: { x: number; width: number }) => box.x + box.width / 2
+
+/** The card's actions sit in one row, none wrapped onto a second line; of three the primary one is widest, two share
+ * the row equally. */
+const expectActionsInOneRow = async (page: Page, count: number) => {
+  const actions = page.getByTestId('agent-actions').getByRole('link')
+  await expect(actions).toHaveCount(count)
+  const boxes = await Promise.all((await actions.all()).map(async (a) => (await a.boundingBox())!))
+  for (const box of boxes) {
+    expect(box.y).toBe(boxes[0].y)
+    expect(box.height).toBe(44)
+  }
+  if (count === 3) expect(boxes[0].width).toBeGreaterThan(boxes[1].width)
+  expect(Math.abs(boxes[1].width - boxes[count - 1].width)).toBeLessThanOrEqual(1)
+  if (count === 2) expect(Math.abs(boxes[0].width - boxes[1].width)).toBeLessThanOrEqual(1)
+  const row = (await page.getByTestId('agent-actions').boundingBox())!
+  expect(boxes[count - 1].x + boxes[count - 1].width).toBeLessThanOrEqual(row.x + row.width)
+}
+
+const inShell = async (page: Page, query = '') => {
+  await page.goto(`/tests/harness/shell.html?data=mock&lang=en${query}`)
+  await page.waitForFunction(() => (window as unknown as { frameReady?: boolean }).frameReady === true)
+  return page.frameLocator('#app')
+}
+
+const appOpens = (page: Page) => page.evaluate(() => (window as unknown as { appOpens: unknown[] }).appOpens)
 
 test('Desktop Lite shows one native runtime with private and owner roles', async ({ page }) => {
   await page.goto('/?data=mock&runtime=native')
@@ -45,20 +72,91 @@ test('home shows the agent card and the work overview', async ({ page }) => {
   await expect(card.getByRole('heading', { name: 'Jarvis' })).toBeVisible()
   await expect(card).toContainText('Your personal agent')
   await expect(card.getByTestId('agent-did')).toHaveText(AGENT)
-  await expect(card.getByRole('link', { name: /Detailed settings/ })).toHaveAttribute('href', '#/agent')
+  await expect(card.getByRole('button', { name: 'Edit profile' })).toBeVisible()
+  await expect(card.getByTestId('open-default-session')).toHaveAccessibleName('Open session')
+  await expect(card.getByTestId('open-agent-browser')).toHaveAccessibleName('Browser')
+  await expect(card.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '#/agent')
+  // A profile header across the page: the avatar, name, introduction and DID on the card's centre line.
+  const middle = centerX((await card.boundingBox())!)
+  for (const part of [card.locator('img, div[aria-hidden]').first(), card.getByRole('heading', { name: 'Jarvis' }), card.getByRole('button', { name: 'Copy DID' })]) {
+    expect(Math.abs(centerX((await part.boundingBox())!) - middle)).toBeLessThanOrEqual(1)
+  }
+  expect((await card.boundingBox())!.width).toBeGreaterThan((await page.getByTestId('session-list').boundingBox())!.width)
+  await expectActionsInOneRow(page, 3)
 
   const overview = page.getByTestId('work-overview')
   await expect(overview.getByTestId('stat-working')).toContainText('1')
   await expect(overview.getByTestId('stat-waiting')).toContainText('1')
   await expect(overview.getByTestId('stat-failed')).toContainText('1')
   await expect(overview.getByTestId('stat-total')).toContainText('5')
+  // The model usage is one line, the most used model and its total, until it is opened.
+  const summary = overview.getByTestId('model-summary')
+  await expect(summary).toContainText('claude-sonnet-5-5')
+  await expect(summary).toContainText('4.1M')
   const models = overview.getByTestId('model-row')
   await expect(models).toHaveCount(3)
+  await expect(models.first()).toBeHidden()
+  await expect(overview.getByText(/^Recorded since/)).toBeHidden()
+  await summary.click()
+  await expect(models.first()).toBeVisible()
   await expect(models.first()).toContainText('claude-sonnet-5-5')
   await expect(models.first()).toContainText('45k')
   await expect(models.first()).toContainText('660k')
   await expect(models.first()).toContainText('4.1M')
+  await expect(overview.getByText(/^Recorded since/)).toBeVisible()
   expect(errors).toEqual([])
+})
+
+test('outside a zone the card opens the latest conversation and has no browser', async ({ page }) => {
+  const errors = await open(page, '&zone=off')
+  const card = page.getByTestId('agent-card')
+  await expect(card.getByTestId('open-agent-browser')).toHaveCount(0)
+  await expectActionsInOneRow(page, 2)
+  await expect(card.getByTestId('open-default-session')).toHaveAttribute('href', `#/session/${UI}`)
+  await card.getByTestId('open-default-session').click()
+  await expect(page.getByTestId('session-summary')).toContainText(UI)
+  expect(errors).toEqual([])
+})
+
+test('in a Desktop window the card and the session list ask the shell to open MessageHub', async ({ page }) => {
+  const app = await inShell(page)
+  const card = app.getByTestId('agent-card')
+  await card.getByTestId('open-default-session').click()
+  await expect.poll(() => appOpens(page)).toEqual([{ app: 'messagehub', path: `/?entityId=${encodeURIComponent(AGENT)}` }])
+  await app.getByTestId(`home-session-${UI}`).getByRole('link').click()
+  await expect.poll(async () => (await appOpens(page))[1]).toEqual({
+    app: 'messagehub',
+    path: `/?entityId=${encodeURIComponent(AGENT)}&sessionId=${encodeURIComponent(`dm:${AGENT}`)}`,
+  })
+  await card.getByTestId('open-agent-browser').click()
+  await expect.poll(async () => (await appOpens(page))[2]).toEqual({ app: 'agent-browser', path: `/?agent=${encodeURIComponent(AGENT)}` })
+  await app.getByTestId('runtime-add').click()
+  await app.getByTestId('runtime-add-open').click()
+  await expect.poll(async () => (await appOpens(page))[3]).toEqual({ app: 'settings', path: '/agent-runtimes' })
+  await app.getByTestId('runtime-add-dialog').getByRole('button', { name: 'Close' }).click()
+  // Nothing was left: the WebUI stays on its home page.
+  await expect(card).toBeVisible()
+  await expect(card.getByRole('alert')).toHaveCount(0)
+
+  // When the system cannot open it, the link's own page opens in a new tab and the card says why.
+  await page.context().route('https://test.buckyos.io/**', (route) => route.fulfill({ body: 'desktop' }))
+  await page.evaluate(() => { (window as unknown as { appOpenReply: unknown }).appOpenReply = { ok: false, code: 'not_found' } })
+  const popup = page.waitForEvent('popup')
+  await card.getByTestId('open-default-session').click()
+  expect((await popup).url()).toBe(`https://test.buckyos.io/messagehub?entityId=${encodeURIComponent(AGENT)}`)
+  await expect(card.getByRole('alert')).toContainText('not_found')
+})
+
+test('in a tab of its own the card opens MessageHub’s own page in a tab, not the Desktop', async ({ page }) => {
+  await open(page)
+  // `vite dev` is its own system entry.
+  const system = new URL(page.url()).origin
+  await page.context().route(`${system}/app/**`, (route) => route.fulfill({ body: 'messagehub' }))
+  const popup = page.waitForEvent('popup')
+  await page.getByTestId('open-default-session').click()
+  const tab = await popup
+  await expect.poll(() => tab.url()).toBe(`${system}/app/messagehub?entityId=${encodeURIComponent(AGENT)}`)
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
 test('home previews the workspaces used most recently; the page keeps every registration', async ({ page }) => {
@@ -284,6 +382,12 @@ test('adding a runtime leads to the Desktop catalog', async ({ page }) => {
   await open(page)
   const runtimes = page.getByTestId('known-runtimes')
   await expect(runtimes).toContainText('Settings > Agent Runtimes')
+  // The add actions are text buttons: no frame, no ground until pointed at, still a finger's height.
+  for (const add of [runtimes.getByTestId('runtime-add'), page.getByTestId('workspaces').getByTestId('workspace-add')]) {
+    await expect(add).toHaveCSS('border-top-width', '0px')
+    await expect(add).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
   await runtimes.getByTestId('runtime-add').click()
   const dialog = page.getByTestId('runtime-add-dialog')
   await expect(dialog).toContainText('assigned to an agent there')
@@ -316,7 +420,8 @@ test('relocation keeps identity and exposes errors without hiding the registrati
 test('sessions open in MessageHub when they are conversations, else on their detail page', async ({ page }) => {
   await open(page)
   const list = page.getByTestId('session-list')
-  await expect(list.getByTestId('open-default-session')).toHaveAttribute(
+  await expect(list.getByTestId('open-default-session')).toHaveCount(0)
+  await expect(page.getByTestId('agent-card').getByTestId('open-default-session')).toHaveAttribute(
     'href',
     `https://test.buckyos.io/messagehub?entityId=${encodeURIComponent(AGENT)}`,
   )
@@ -373,12 +478,77 @@ test('the profile is edited from the card', async ({ page }) => {
   await expect(card.locator('img')).toHaveAttribute('src', /^data:image\/jpeg/)
 })
 
+test('the Telegram channel is bound, replaced and unbound from Edit profile, apart from Save', async ({ page }) => {
+  await open(page)
+  await page.getByTestId('agent-card').getByRole('button', { name: 'Edit profile' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit profile' })
+  const channel = dialog.getByTestId('channel-telegram')
+  await expect(channel.getByTestId('channel-state')).toHaveText('Not bound')
+  await expect(channel).toContainText('through a bot you create')
+  await channel.getByRole('button', { name: 'Bind' }).click()
+  const token = channel.getByLabel('Bot Token')
+  await expect(token).toHaveAttribute('type', 'password')
+  await expect(channel).toContainText('From @BotFather')
+  await token.fill('12345:short')
+  await expect(channel).toContainText('does not look like a Telegram bot token')
+  await expect(channel.getByRole('button', { name: 'Bind' })).toBeDisabled()
+  await token.fill('404012345:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
+  await channel.getByRole('button', { name: 'Bind' }).click()
+  await expect(channel.getByRole('alert')).toContainText('Telegram did not accept this Bot Token')
+  await token.fill('7012345678:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw')
+  // Enter binds the channel; it does not save (or close) the profile.
+  await token.press('Enter')
+  await expect(channel.getByTestId('channel-bot')).toHaveText('@7012345678')
+  await expect(channel.getByTestId('channel-state')).toHaveText('Bound')
+  await expect(dialog).toBeVisible()
+  await expect(channel.getByLabel('Bot Token')).toHaveCount(0)
+
+  await channel.getByRole('button', { name: 'Replace' }).click()
+  await channel.getByLabel('Bot Token').fill('7099999999:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw')
+  await channel.getByRole('button', { name: 'Bind' }).click()
+  await expect(channel.getByTestId('channel-bot')).toHaveText('@7099999999')
+
+  await channel.getByRole('button', { name: 'Unbind' }).click()
+  await expect(channel).toContainText('Unbind @7099999999?')
+  await channel.getByRole('button', { name: 'Cancel' }).click()
+  await expect(channel.getByTestId('channel-bot')).toHaveText('@7099999999')
+  await channel.getByRole('button', { name: 'Unbind' }).click()
+  await channel.getByRole('group', { name: 'Unbind' }).getByRole('button', { name: 'Unbind' }).click()
+  await expect(channel.getByTestId('channel-bot')).toHaveCount(0)
+  await expect(channel.getByTestId('channel-state')).toHaveText('Not bound')
+  await expect(channel.getByRole('button', { name: 'Bind' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+})
+
+test('without a Telegram identity the channel says why and leads to the owner\'s profile', async ({ page }) => {
+  const app = await inShell(page, '&tunnel=no-identity')
+  await app.getByTestId('agent-card').getByRole('button', { name: 'Edit profile' }).click()
+  const channel = app.getByTestId('channel-telegram')
+  await expect(channel).toContainText('cannot tell which Telegram messages come from you')
+  await expect(channel.getByRole('button', { name: 'Bind' })).toHaveCount(0)
+  await channel.getByRole('link', { name: 'Add it' }).click()
+  await expect.poll(() => appOpens(page)).toEqual([{ app: 'users-agents', path: '/self' }])
+  await channel.getByRole('button', { name: 'Check again' }).click()
+  await expect(channel.getByRole('button', { name: 'Bind' })).toBeVisible()
+})
+
+test('outside a zone Edit profile has no message channel', async ({ page }) => {
+  await open(page, '&zone=off')
+  await page.getByTestId('agent-card').getByRole('button', { name: 'Edit profile' }).click()
+  await expect(page.getByRole('dialog', { name: 'Edit profile' }).getByLabel('Name')).toBeVisible()
+  await expect(page.getByTestId('channel-section')).toHaveCount(0)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true })
 
   test('home fits the screen', async ({ page }) => {
     await open(page)
     await expect(page.getByTestId('model-row')).toHaveCount(3)
+    await expectActionsInOneRow(page, 3)
+    // The overview is a row of numbers and one line of model usage.
+    expect((await page.getByTestId('work-overview').boundingBox())!.height).toBeLessThanOrEqual(160)
     await page.getByTestId(`home-session-${UI}`).getByRole('button', { name: /Show sub sessions/ }).click()
     await expect(page.getByTestId(`home-session-${WORK_RUNNING}`)).toBeVisible()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)

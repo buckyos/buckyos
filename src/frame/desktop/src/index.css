@@ -240,6 +240,25 @@ a {
 .desktop-resize-handle[data-edge='sw'] { left: 0; top: 100%; cursor: nesw-resize; }
 .desktop-resize-handle[data-edge='w'] { left: 0; top: 50%; cursor: ew-resize; }
 
+/* The others could not make room: said on the widget itself, until the next drag. */
+.desktop-resize-note {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  box-shadow: 0 0 0 1px var(--cp-border), 0 4px 12px color-mix(in srgb, var(--cp-shadow) 16%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+
 /* A finger needs a larger target than the dot it sees. */
 @media (pointer: coarse) {
   .desktop-resize-handle {

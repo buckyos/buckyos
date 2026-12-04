@@ -100,6 +100,18 @@ body {
   .tap {
     @apply inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-medium disabled:opacity-50;
   }
+  /* A quiet action beside a heading: accent text, ground only under the pointer or the keyboard focus. */
+  .tap-ghost {
+    @apply tap px-3 text-accent transition-colors duration-150 hover:bg-hover focus-visible:bg-hover;
+  }
+  /* One line: a label that does not fit beside its icon drops to a second line, which is clipped (the link keeps its
+     name in aria-label). */
+  .tap-fit {
+    @apply h-11 min-w-0 flex-wrap content-start overflow-hidden px-3;
+  }
+  .tap-fit > * {
+    @apply flex h-11 shrink-0 items-center whitespace-nowrap;
+  }
   .input {
     @apply min-h-7 rounded-lg border border-line bg-panel px-2 py-1 text-xs text-fg transition-colors duration-150 placeholder:text-mute focus:border-accent focus:outline-none;
   }

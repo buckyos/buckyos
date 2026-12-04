@@ -4,7 +4,7 @@
  * as the top document of one of the BuckyOS client's windows, through the client.
  */
 
-import { Alert, useMediaQuery } from '@mui/material'
+import { useMediaQuery } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useZoneReachable } from '../../api/useZoneReachable'
@@ -12,6 +12,7 @@ import { signOutToLogin } from '../../auth/signOut'
 import { AccountAppearanceSync } from '../../desktop/appearance/AccountAppearanceSync'
 import { MobileAppHeader } from '../../desktop/MobileAppHeader'
 import { MobileTaskbar } from '../../desktop/MobileTaskbar'
+import { ShellFailureDialog } from '../../desktop/ShellFailureDialog'
 import { useSafeAreaInsets } from '../../desktop/safeArea'
 import { mobileHeaderKind } from '../../desktop/shell'
 import { MobileNavProvider, MobileWindowScope, useWindowChrome, useWindowChromeStore } from '../../desktop/windows/MobileNavContext'
@@ -173,22 +174,6 @@ function PageScroll({ windowId, root }: { windowId: string; root: HTMLElement | 
   return null
 }
 
-function PageSnackbar() {
-  const { t } = useI18n()
-  const { snackbar } = useDesktopUISnapshot().runtime
-  if (!snackbar) return null
-  return (
-    <Alert
-      severity="info"
-      closeText={t('common.close')}
-      onClose={() => desktopUIStore.setSnackbar(null)}
-      sx={{ position: 'fixed', bottom: 20, right: 20, left: { xs: 20, sm: 'auto' }, zIndex: 2000, bgcolor: 'var(--cp-surface)', color: 'var(--cp-text)' }}
-    >
-      {typeof snackbar === 'string' ? snackbar : t(snackbar.key)}
-    </Alert>
-  )
-}
-
 export function SystemAppContent({ appId, windowId, launch, onClose }: { appId: string; windowId?: string; launch?: WindowLaunch; onClose?: () => void }) {
   const snap = useDesktopUISnapshot()
   const { locale, setLocale } = useI18n()
@@ -296,7 +281,7 @@ export function StandalonePage({ appId, launch, routed = false, title, editsAppe
               {children({ app, windowId, launch: record?.launch })}
             </StandaloneBody>
             <OpenWithHost />
-            <PageSnackbar />
+            <ShellFailureDialog />
           </AppPathContext.Provider>
         </MobileWindowScope>
       </MobileNavProvider>

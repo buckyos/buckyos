@@ -566,6 +566,10 @@ export interface AgentProfile {
   bio: string
   owner_did: string | null
   desktop_url: string | null
+  /** The control panel's id of this Agent; null outside a Zone. */
+  zone_agent_id: string | null
+  /** A read-only Agent's runtime may not write its profile: the owner's own session asks the control panel. */
+  read_only: boolean
   editable: boolean
 }
 
@@ -573,6 +577,22 @@ export interface ProfilePatch {
   display_name?: string
   avatar?: string
   bio?: string
+}
+
+export type MsgTunnelState = 'none' | 'pending' | 'bound' | 'failed' | 'skipped'
+
+// The agent's external message channel (only Telegram for now). The bot token
+// is never read back. A bot is bound only for an owner whose profile has a
+// Telegram account. A read-only agent's runtime may not change its channel:
+// the owner's own session asks the control panel for it (`agent_id`).
+export interface MsgTunnel {
+  agent_id: string
+  platform: 'telegram'
+  /** The bound bot's Telegram id; null: no bot is bound. */
+  bot_account_id: string | null
+  state: MsgTunnelState
+  owner_identity: boolean
+  read_only: boolean
 }
 
 export interface TokenCount {
