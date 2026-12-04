@@ -71,7 +71,7 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
       ...(request.windowPath !== undefined ? { window: request.windowPath } : {}),
       ...(request.mode ? { mode: request.mode } : {}),
     }).then((reply) => {
-      if (!reply.ok) desktopUIStore.setSnackbar(translateNow('webFrame.unableToOpen').replace('{{app}}', () => appTitleNow(app)))
+      if (!reply.ok) desktopUIStore.setFailure(translateNow('webFrame.unableToOpen').replace('{{app}}', () => appTitleNow(app)))
     })
     return app.id
   }

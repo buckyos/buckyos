@@ -246,6 +246,7 @@ export function ProfileCard({
   connectionState,
   hoverProps,
   isLoggingOut,
+  logoutError,
   onLogout,
   onOpenAccount,
   runtimeContainer,
@@ -256,6 +257,8 @@ export function ProfileCard({
   connectionState: ConnectionState
   hoverProps: ReturnType<typeof useHoverCard>['hoverProps']
   isLoggingOut: boolean
+  /** Why the last sign-out failed, shown under the button that tried it. */
+  logoutError: string | null
   onLogout: () => void
   /** Opens where the account is managed; absent when that app is not installed. */
   onOpenAccount?: () => void
@@ -335,6 +338,11 @@ export function ProfileCard({
           {isLoggingOut ? t('shell.loggingOut', 'Logging out...') : t('shell.logout', 'Log out')}
         </button>
       </div>
+      {logoutError ? (
+        <p role="alert" className="px-4 pb-3 text-right text-[12px] leading-4 text-[color:var(--cp-danger)]" data-testid="taskbar-logout-error">
+          {logoutError}
+        </p>
+      ) : null}
     </TaskbarCard>
   )
 }

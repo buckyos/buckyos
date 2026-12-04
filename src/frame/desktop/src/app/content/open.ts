@@ -46,7 +46,6 @@ export async function openContent(request: PreviewOpenRequest, options: { handle
   // In a window of the BuckyOS client the client knows which windows are open.
   if (!options.handlerKey && desktopUIStore.isStandalone() && standaloneFrame.openContent({ source: request.source, session: request.session }, { newWindow: options.newWindow ?? request.newWindow, hints: { name: options.name, mime: options.mime, size: options.size } })) return null
   const candidates = (await contentHandlers(request, options)).filter(plan => !options.exclude || !handlerOfApp(plan, options.exclude))
-  if (options.handlerKey && !candidates.some(p => p.handlerKey === options.handlerKey)) desktopUIStore.setSnackbar(translateNow('webFrame.useDefault'))
   const selected = candidates.find(p => p.handlerKey === options.handlerKey) ?? candidates[0]
   if (!selected || selected.binding.entry.type === 'builtin') return openPreview({ ...request, newWindow: options.newWindow ?? request.newWindow })
   const open: OpenRequest = { requestId: crypto.randomUUID(), source: request.source, session: request.session,
@@ -64,7 +63,7 @@ export async function openContent(request: PreviewOpenRequest, options: { handle
       try {
         const result = await frame.host.open(open)
         if (result.accepted) { desktopUIStore.focusWindow(window.id); return window.id }
-        if (result.fallback === 'preview') { desktopUIStore.setSnackbar(translateNow('webFrame.unableToOpenWith').replace('{{app}}', () => handlerLabel(selected))); return openPreview(request) }
+        if (result.fallback === 'preview') return openPreview(request)
       } catch { continue }
     }
   }

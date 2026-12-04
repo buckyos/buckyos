@@ -13,7 +13,7 @@
  * │  5. 小部件布局配置 (widgetLayout)                          │
  * ├─────────────────────────────────────────────────────────┤
  * │  本地运行时瞬态 (runtime) — 不持久化、不同步                  │
- * │  windows / snackbar / contextMenu / grid spec / ...     │
+ * │  windows / failure / contextMenu / grid spec / ...      │
  * └─────────────────────────────────────────────────────────┘
  *
  * Initialisation:
@@ -135,8 +135,8 @@ export interface DesktopRuntimeState {
   windows: WindowRecord[]
   /** 活动日志 */
   activityLog: string[]
-  /** Snackbar 提示信息 */
-  snackbar: string | { key: string } | null
+  /** 没有就地位置可显示的失败（Desktop 文件夹写入、应用链接），由 ShellFailureDialog 弹出 */
+  failure: string | null
   /** 系统侧边栏是否展开（桌面端即左侧 taskbar 是否划出） */
   isSystemSidebarOpen: boolean
   /** 桌面端 taskbar 是否锁定常驻（持久化到 localStorage） */
@@ -488,7 +488,7 @@ export class DesktopUIStore {
       runtime: {
         windows: [],
         activityLog: [],
-        snackbar: null,
+        failure: null,
         isSystemSidebarOpen: false,
         isTaskbarPinned: readJson<boolean>(desktopTaskbarPinnedStorageKey) === true,
         taskbarAppIds: readTaskbarAppIds(),
@@ -957,7 +957,7 @@ export class DesktopUIStore {
       } catch (error) {
         this.desktopFolderWriteFailed = true
         console.warn('desktop: Desktop folder write failed', error)
-        this.update({ runtime: { snackbar: translateNow('desktop.folder.saveFailed', 'The Desktop folder could not be changed.') } })
+        this.update({ runtime: { failure: translateNow('desktop.folder.saveFailed', 'The Desktop folder could not be changed.') } })
       }
     })
     this.desktopFolderWriteQueue = run
@@ -1148,9 +1148,13 @@ export class DesktopUIStore {
     if (!app) return
     this.lastViewportBounds = opts.viewportBounds
 
+    // An app without a web page of its own: its details in App Service, as the installer's "Open" does.
     if (app.manifest.placement === 'new-container' || app.tier === 'external') {
-      opts.logActivity?.(`Requested new-container launch for ${appId}`)
-      this.update({ runtime: { snackbar: `External app: ${appId}` } })
+      this.openAppWindow('app-service', {
+        viewportBounds: opts.viewportBounds,
+        launch: { requestId: crypto.randomUUID(), payload: { page: 'detail', serviceId: app.id } },
+      })
+      opts.logActivity?.(`Opened the details of ${appId}`)
       return
     }
 
@@ -1679,11 +1683,7 @@ export class DesktopUIStore {
     this.handleGridDragStop(page.id, { i: itemId, x: item.x, y: item.y, w: item.w, h: item.h }, target)
     const placed = this.snapshot.resolvedLayout?.pages.find((entry) => entry.id === page.id)?.items.find((entry) => entry.id === itemId)
     if (!placed || placed.x === undefined || placed.y === undefined) return null
-    const after = { x: placed.x, y: placed.y, w: placed.w, h: placed.h }
-    if (after.w !== target.w || after.h !== target.h) {
-      this.update({ runtime: { snackbar: translateNow('desktop.resize.noRoom', 'There is no room on this page for that size.') } })
-    }
-    return after
+    return { x: placed.x, y: placed.y, w: placed.w, h: placed.h }
   }
 
   /** Saves part of a widget's own settings (a note's text, a player's folder) into its `.widget` file. */
@@ -1783,7 +1783,6 @@ export class DesktopUIStore {
         windowAppearance: nextWindowAppearance,
         deadZone: nextDeadZone,
       },
-      runtime: { snackbar: { key: 'shell.settingsSaved' } },
     })
 
     if (this.snapshot.formFactor === 'desktop') {
@@ -1809,8 +1808,8 @@ export class DesktopUIStore {
   // Simple setters for transient UI state (runtime)
   // ========================================================================
 
-  setSnackbar(msg: string | null) {
-    this.update({ runtime: { snackbar: msg } })
+  setFailure(message: string | null) {
+    this.update({ runtime: { failure: message } })
   }
 
   setSelectedItemId(id: string | null) {

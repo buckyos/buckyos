@@ -1,5 +1,6 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { calcGridColWidth, calcGridItemPosition, type PositionParams } from 'react-grid-layout/core'
+import { useI18n } from '../i18n/provider'
 import { resizeGridRect, type GridRect, type ResizeEdges } from '../models/layout'
 import type { WidgetSize } from './widgets/catalog'
 
@@ -25,7 +26,8 @@ function sameRect(a: GridRect, b: GridRect) {
 /**
  * The handles of a widget being resized (its menu's "Resize"). Dragging one moves that edge or corner a whole cell
  * at a time, within the widget's own size limits; the tile follows, and the size is kept when the handle is let go.
- * Only the axes the widget can change get handles.
+ * Only the axes the widget can change get handles. When the others cannot make room, the widget keeps its size and
+ * says so inside the frame until the next drag.
  */
 export function WidgetResizeFrame({
   cell,
@@ -43,6 +45,8 @@ export function WidgetResizeFrame({
   /** Commits the cells the handle was let go on; returns where the widget ended up (others may not make room). */
   onResize: (next: GridRect) => GridRect | null
 }) {
+  const { t } = useI18n()
+  const [noRoom, setNoRoom] = useState(false)
   const latest = useRef({ cell, grid, limits, lockPaging, onResize })
   useEffect(() => {
     latest.current = { cell, grid, limits, lockPaging, onResize }
@@ -61,6 +65,7 @@ export function WidgetResizeFrame({
     event.stopPropagation()
     const item = event.currentTarget.closest<HTMLElement>('.react-grid-item')
     if (!item) return
+    setNoRoom(false)
     const { cell: start, grid: params, limits: bounds } = latest.current
     const pointerId = event.pointerId
     const origin = { x: event.clientX, y: event.clientY }
@@ -98,7 +103,9 @@ export function WidgetResizeFrame({
       latest.current.lockPaging(false)
       delete item.dataset.resizing
       // The cells the store kept: the new ones, or the old ones when the others could not make room.
-      draw(commit && !sameRect(rect, start) ? latest.current.onResize(rect) ?? start : start)
+      const kept = commit && !sameRect(rect, start) ? latest.current.onResize(rect) : null
+      draw(kept ?? start)
+      if (kept && (kept.w !== rect.w || kept.h !== rect.h)) setNoRoom(true)
     }
     const onUp = (upEvent: PointerEvent) => {
       if (upEvent.pointerId === pointerId) finish(true)
@@ -127,6 +134,11 @@ export function WidgetResizeFrame({
           onPointerDown={startResize(handle)}
         />
       ))}
+      {noRoom ? (
+        <p className="desktop-resize-note" role="status" data-testid={`desktop-resize-no-room-${itemId}`}>
+          {t('desktop.resize.noRoom', 'There is no room on this page for that size.')}
+        </p>
+      ) : null}
     </div>
   )
 }

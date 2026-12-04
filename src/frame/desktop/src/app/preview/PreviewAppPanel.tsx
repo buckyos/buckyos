@@ -78,7 +78,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
   useEffect(() => {
     if (!installLaunch || !payload || autoInstalled.current === payload.requestId) return
     autoInstalled.current = payload.requestId
-    void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setSnackbar(String(error)))
+    void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setFailure(String(error)))
   }, [installLaunch, openPikgInstaller, payload])
   // In a page's own preview (onClose) the page keeps its title row and the toolbar names the item.
   useMobileHeader(isMobile && !onClose && shown ? { title: shown.title, subtitle: shown.subtitle || null } : null)
@@ -126,7 +126,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
     (request: PreviewShareRequest) => {
       const params = shareParamsOf(request.item.source, request.item.title)
       if (!params) {
-        desktopUIStore.setSnackbar(t('previewApp.share.unavailable', 'Only files in your Zone can be shared; {{name}} is not one, so it cannot be shared from here.', { name: request.item.title }))
+        desktopUIStore.setFailure(t('previewApp.share.unavailable', 'Only files in your Zone can be shared; {{name}} is not one, so it cannot be shared from here.', { name: request.item.title }))
         return
       }
       // The dialog layer takes no focus: keys must not reach the preview behind it (Esc would close the window).
@@ -144,7 +144,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
             label: t('previewApp.action.install', 'Install…'),
             icon: <PackagePlus size={16} />,
             placement: 'toolbar' as const,
-            onInvoke: () => { void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setSnackbar(String(error))) },
+            onInvoke: () => { void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setFailure(String(error))) },
           }]
         : []),
       {

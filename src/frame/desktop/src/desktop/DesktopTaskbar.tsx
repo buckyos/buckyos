@@ -123,6 +123,7 @@ export function DesktopTaskbar({
   apps,
   connectionState,
   isLoggingOut = false,
+  logoutError = null,
   onActivateApp,
   onClose,
   onCloseAppWindows,
@@ -144,6 +145,7 @@ export function DesktopTaskbar({
   apps: DesktopAppItem[]
   connectionState: ConnectionState
   isLoggingOut?: boolean
+  logoutError?: string | null
   /** A taskbar app button was clicked: open, raise or minimize the app. */
   onActivateApp: (appId: string) => void
   onClose: () => void
@@ -427,6 +429,7 @@ export function DesktopTaskbar({
           connectionState={connectionState}
           hoverProps={profileCard.hoverProps}
           isLoggingOut={isLoggingOut}
+          logoutError={logoutError}
           onLogout={() => {
             void onLogout()
           }}

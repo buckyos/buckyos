@@ -81,8 +81,8 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each launch the window is given
   }, [requested])
   useEffect(() => {
-    if (unopenable && request) { desktopUIStore.setSnackbar(t('webFrame.unableToOpenWith', undefined, { app: title })); openPreview({ source: request.source, session: request.session }) }
-  }, [unopenable, request, title, t])
+    if (unopenable && request) openPreview({ source: request.source, session: request.session })
+  }, [unopenable, request])
   useEffect(() => {
     if (!origin || !windowId || !frameUrl) return
     const { request, themeMode, accent, locale, formFactor, windowInsets } = latest.current
@@ -156,5 +156,5 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
   })
   if (!src) return <p>{t('webFrame.unableToOpen', undefined, { app: title })}</p>
   if (!frameUrl) return <AppLaunchStatus outcome={appLaunch.outcome} title={title} onRetry={appLaunch.retry} />
-  return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) { desktopUIStore.setSnackbar(t('webFrame.unableToOpenWith', undefined, { app: title })); openPreview({ source: request.source, session: request.session }) } }} />
+  return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) openPreview({ source: request.source, session: request.session }) }} />
 }

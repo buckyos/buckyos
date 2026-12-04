@@ -190,7 +190,7 @@ test.describe('Preview App', () => {
     await page.keyboard.press('Escape')
     await preview.hover()
     await toolbar.getByTestId('content-preview-share').click()
-    await expect(page.getByText(/note\.txt is not one, so it cannot be shared from here/)).toBeVisible()
+    await expect(page.getByTestId('shell-failure-dialog')).toContainText(/note\.txt is not one, so it cannot be shared from here/)
     await expect(page.getByTestId('share-dialog')).toHaveCount(0)
   })
 
