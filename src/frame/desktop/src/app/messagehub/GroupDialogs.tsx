@@ -2,8 +2,8 @@ import { useRef, useState, type FormEvent } from 'react'
 import { useI18n } from '../../i18n/provider'
 import { PeoplePicker } from '../../components/network/PeoplePicker'
 import { peoplePickerInputSchema, type PickedPerson } from '../../components/network/schemas'
-import { defaultGroupName, GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT } from './groupModel'
-import { groupErrorText, isAgentGroupDisabled } from '../../components/conversation/model/groupNotice'
+import { defaultGroupName, GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, groupFailureText } from './groupModel'
+import { isAgentGroupDisabled } from '../../components/conversation/model/groupNotice'
 import { AgentGroupSettingsLink } from './AgentGroupSettingsLink'
 import { DialogFocus, hubButtonClass, hubInputClass, hubPrimaryButtonClass } from '../../components/conversation/DialogFocus'
 import { useMessageHubStore } from './store'
@@ -24,7 +24,7 @@ export function CreateGroupForm({ context, initialMembers = [], onCreated, onCan
     if (busy.current || !finalName) return
     busy.current = true; setPending(true); setError(''); setGroupDisabledAgents([])
     try { onCreated(await store.createGroup(context, { name: finalName, members: members.map(member => member.did) })) } catch (failure) {
-      setError(groupErrorText(t, failure))
+      setError(groupFailureText(t, failure))
       if (isAgentGroupDisabled(failure)) setGroupDisabledAgents(members.filter(member => member.kind === 'agent'))
     } finally { busy.current = false; setPending(false) }
   }
@@ -48,7 +48,7 @@ export function CreateGroupForm({ context, initialMembers = [], onCreated, onCan
 export function InviteFailures({ failures, nameOf, onClose }: { failures: Array<{ did: string; reason: string }>; nameOf: (did: string) => string; onClose: () => void }) {
   const { t } = useI18n()
   return <DialogFocus onCancel={onClose}><div className="space-y-4" data-testid="invite-failures">
-    <ul role="alert" className="space-y-1 text-sm text-[color:var(--cp-danger)]">{failures.map(item => <li key={item.did}>{nameOf(item.did)}: {groupErrorText(t, new Error(item.reason))}{isAgentGroupDisabled(item.reason) ? <div><AgentGroupSettingsLink agentDid={item.did} name={nameOf(item.did)} /></div> : null}</li>)}</ul>
+    <ul role="alert" className="space-y-1 text-sm text-[color:var(--cp-danger)]">{failures.map(item => <li key={item.did}>{nameOf(item.did)}: {groupFailureText(t, new Error(item.reason))}{isAgentGroupDisabled(item.reason) ? <div><AgentGroupSettingsLink agentDid={item.did} name={nameOf(item.did)} /></div> : null}</li>)}</ul>
     <div className="flex justify-end"><button type="button" data-autofocus className={hubButtonClass} onClick={onClose}>{t('messagehub.close')}</button></div>
   </div></DialogFocus>
 }

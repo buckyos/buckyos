@@ -6,6 +6,12 @@
 //!   nickname, avatar and a short introduction, the agent's `profile`
 //!   record in the zone (the same one the control panel edits). Without a
 //!   nickname the agent is called by its user name.
+//! - `agent.msg_tunnel` / `agent.msg_tunnel_set {platform, bot_token}` /
+//!   `agent.msg_tunnel_remove {platform}`: the agent's Telegram channel,
+//!   kept by the control panel (`agent.get`, `agent.set_msg_tunnel`,
+//!   `agent.remove_msg_tunnel`, asked with the agent's own session), and
+//!   whether the owner's profile has the Telegram account a bot serves. The
+//!   bot token goes in and never comes back.
 //! - `usage.models`: tokens by model over the last hour, the last 24 hours
 //!   and in total, summed from the sessions' `usage.jsonl`.
 //! - `ui.bindings`: the conversation each UI session is bound to.
@@ -13,7 +19,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use buckyos_api::{AgentId, AgentProfile, PikgActorKind};
+use buckyos_api::{load_agent_permission_mode, AgentId, AgentPermissionMode, AgentProfile, PikgActorKind};
 use libopendan::protocol::*;
 use libopendan::state::AgentStateClient;
 use libopendan::{fsutil, OpenDanError, SessionDir};
@@ -144,6 +150,8 @@ impl Home {
             .and_then(|did| AgentId::from_agent_did(&did).ok())
             .map(|id| profile.resolved_display_name(&id))
             .unwrap_or_else(|| agent.agent_id().to_string());
+        let zone_agent_id = self.owner_did.as_ref().and_then(|_| panel_agent_id(agent).ok());
+        let read_only = zone_agent_id.is_some() && runtime_read_only().await;
         Ok(json!({
             "agent_did": agent.agent_did(),
             "agent_id": agent.agent_id(),
@@ -152,6 +160,8 @@ impl Home {
             "bio": profile.bio.unwrap_or_default(),
             "owner_did": self.owner_did,
             "desktop_url": self.desktop_url,
+            "zone_agent_id": zone_agent_id,
+            "read_only": read_only,
         }))
     }
 
@@ -163,6 +173,31 @@ impl Home {
         records::set_profile(self.records.as_ref(), &profile)
             .await
             .map_err(store_err)
+    }
+
+    /// The agent's Telegram channel as the control panel keeps it, and whether the owner's profile names the Telegram
+    /// account a bot serves. The bot token stays with the control panel.
+    pub async fn msg_tunnel(&self, agent: &dyn AgentStateClient) -> Result<Value, OpenDanError> {
+        let agent_id = panel_agent_id(agent)?;
+        let entry = control_panel("agent.get", json!({ "agent_id": agent_id })).await?;
+        let owner = entry["owner_user_id"].as_str().unwrap_or_default();
+        Ok(tunnel_view(&agent_id, &entry, owner_has_telegram(owner).await?))
+    }
+
+    /// Binds the Telegram bot of `bot_token` (checked with Telegram by the control panel), replacing a bound one.
+    pub async fn set_msg_tunnel(&self, agent: &dyn AgentStateClient, params: &Value) -> Result<Value, OpenDanError> {
+        let platform = telegram_param(params)?;
+        let bot_token = required(params, "bot_token")?;
+        let agent_id = panel_agent_id(agent)?;
+        control_panel("agent.set_msg_tunnel", json!({ "agent_id": agent_id, "platform": platform, "bot_token": bot_token })).await?;
+        self.msg_tunnel(agent).await
+    }
+
+    pub async fn remove_msg_tunnel(&self, agent: &dyn AgentStateClient, params: &Value) -> Result<Value, OpenDanError> {
+        let platform = telegram_param(params)?;
+        let agent_id = panel_agent_id(agent)?;
+        control_panel("agent.remove_msg_tunnel", json!({ "agent_id": agent_id, "platform": platform })).await?;
+        self.msg_tunnel(agent).await
     }
 
     fn session_usage(&self, entry: &RegistryEntry) -> Vec<UsageRecord> {
@@ -838,6 +873,83 @@ async fn enable_through_control_panel(runtime_id: &str) -> Result<(), OpenDanErr
         .map_err(|e| failed(e.to_string()))
 }
 
+const TELEGRAM: &str = "telegram";
+
+/// The agent as the control panel names it (`agent_id` of its `agent.*` methods).
+fn panel_agent_id(agent: &dyn AgentStateClient) -> Result<String, OpenDanError> {
+    parse_did(agent.agent_did())
+        .ok()
+        .and_then(|did| AgentId::from_agent_did(&did).ok())
+        .map(|id| id.to_string())
+        .ok_or_else(|| OpenDanError::InvalidArgument(format!("{} has no message channel: it is not an Agent of a zone", agent.agent_did())))
+}
+
+fn telegram_param(params: &Value) -> Result<&'static str, OpenDanError> {
+    match required(params, "platform")?.as_str() {
+        TELEGRAM => Ok(TELEGRAM),
+        other => Err(OpenDanError::InvalidArgument(format!("platform `{other}`: only telegram is supported"))),
+    }
+}
+
+/// A call to the control panel with this agent's own session. Its reasons keep their code (`owner_identity_missing:
+/// …`), which the WebUI words for the owner.
+async fn control_panel(method: &str, params: Value) -> Result<Value, OpenDanError> {
+    let failed = |e: String| OpenDanError::Other(format!("control panel {method}: {e}"));
+    let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| failed(e.to_string()))?;
+    let client = runtime.get_zone_service_krpc_client("control-panel").await.map_err(|e| failed(e.to_string()))?;
+    client.call(method, params).await.map_err(|e| failed(e.to_string()))
+}
+
+/// Whether this runtime is a read-only Agent's, as its AgentSpec says: such a runtime does not write the agent's
+/// profile, its owner asks the control panel (`agent.profile.set`). False when it cannot be told.
+async fn runtime_read_only() -> bool {
+    let Ok(runtime) = buckyos_api::get_buckyos_api_runtime() else { return false };
+    let Ok(instance) = runtime.get_app_instance_id() else { return false };
+    let Ok(client) = runtime.get_system_config_client().await else { return false };
+    matches!(load_agent_permission_mode(client.as_ref(), &instance).await, Ok(Some(AgentPermissionMode::ReadOnly)))
+}
+
+/// Whether the owner's profile (`users/<owner>/profile`, its system contact) names a Telegram account.
+async fn owner_has_telegram(owner: &str) -> Result<bool, OpenDanError> {
+    let failed = |e: String| OpenDanError::Other(format!("owner profile: {e}"));
+    let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| failed(e.to_string()))?;
+    let client = runtime.get_system_config_client().await.map_err(|e| failed(e.to_string()))?;
+    match client.get(&format!("users/{owner}/profile")).await {
+        Ok(v) => Ok(has_telegram_account(&serde_json::from_str(&v.value).map_err(|e| failed(e.to_string()))?)),
+        Err(buckyos_api::SystemConfigError::KeyNotFound(_)) => Ok(false),
+        Err(e) => Err(failed(e.to_string())),
+    }
+}
+
+fn has_telegram_account(profile: &Value) -> bool {
+    serde_json::from_value::<buckyos_api::UserContactSettings>(profile["private_extra"]["system_contact"].clone())
+        .is_ok_and(|contact| {
+            contact.bindings.iter().any(|b| {
+                let account = b.account_id.trim();
+                b.platform == TELEGRAM && !account.strip_prefix("user:").unwrap_or(account).trim().is_empty()
+            })
+        })
+}
+
+/// The channel of an `agent.get` entry (whose tunnels never carry the token). `read_only`: the agent's own session may
+/// not change it; the owner's session asks the control panel itself.
+fn tunnel_view(agent_id: &str, entry: &Value, owner_identity: bool) -> Value {
+    let bot = entry["settings"]["msg_tunnels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["platform"] == TELEGRAM)
+        .and_then(|t| t["bot_account_id"].as_str());
+    json!({
+        "agent_id": agent_id,
+        "platform": TELEGRAM,
+        "bot_account_id": bot,
+        "state": entry["install"]["tunnel_state"].as_str().unwrap_or("none"),
+        "owner_identity": owner_identity,
+        "read_only": entry["permission_mode"] == "read_only",
+    })
+}
+
 /// Where the home page reads its agent root from (for re-projection).
 pub fn agent_root_of(agent: &dyn AgentStateClient) -> Option<std::path::PathBuf> {
     agent.agent_root().map(|p| p.to_path_buf())
@@ -905,6 +1017,48 @@ mod tests {
             assert!(matches!(home.set_profile(&bad).await, Err(OpenDanError::InvalidArgument(_))), "{bad}");
         }
         assert_eq!(records::profile(records.as_ref()).await.unwrap(), stored, "a refused edit changes nothing");
+    }
+
+    #[test]
+    fn the_channel_is_read_from_the_control_panel_entry_without_its_token() {
+        let entry = json!({
+            "owner_user_id": "bob",
+            "permission_mode": "read_only",
+            "settings": { "msg_tunnels": [{ "platform": "telegram", "bot_account_id": "7012345678", "bot_token": "1:secret" }] },
+            "install": { "tunnel_state": "bound" },
+        });
+        let view = tunnel_view("jarvis-bob", &entry, true);
+        assert_eq!(
+            view,
+            json!({
+                "agent_id": "jarvis-bob",
+                "platform": "telegram",
+                "bot_account_id": "7012345678",
+                "state": "bound",
+                "owner_identity": true,
+                "read_only": true,
+            })
+        );
+        let unbound = tunnel_view("jarvis-bob", &json!({ "permission_mode": "read_write", "settings": { "msg_tunnels": [] } }), false);
+        assert_eq!(unbound["bot_account_id"], Value::Null);
+        assert_eq!(unbound["state"], "none");
+        assert_eq!(unbound["read_only"], false);
+
+        assert_eq!(telegram_param(&json!({ "platform": "telegram" })).unwrap(), "telegram");
+        for bad in [json!({}), json!({ "platform": "lark" }), json!({ "platform": 1 })] {
+            assert!(matches!(telegram_param(&bad), Err(OpenDanError::InvalidArgument(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_owner_identity_is_a_telegram_account_in_the_system_contact() {
+        let profile = |bindings: Value| json!({ "private_extra": { "system_contact": { "bindings": bindings } } });
+        assert!(has_telegram_account(&profile(json!([{ "platform": "telegram", "account_id": "42" }]))));
+        assert!(has_telegram_account(&profile(json!([{ "platform": "telegram", "account_id": "user:42" }]))));
+        assert!(!has_telegram_account(&profile(json!([{ "platform": "telegram", "account_id": " user: " }]))));
+        assert!(!has_telegram_account(&profile(json!([{ "platform": "lark", "account_id": "42" }]))));
+        assert!(!has_telegram_account(&json!({ "private_extra": {} })));
+        assert!(!has_telegram_account(&json!({})));
     }
 }
 

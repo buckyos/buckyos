@@ -299,7 +299,7 @@ pub fn user_main_agent_key(user_id: &str) -> String {
 }
 
 /// The user's main Agent: the one the user chose while it exists, else the earliest created
-/// (ties by `agent_id`); `None` when the user has no Agent.
+/// read-write Agent (ties by `agent_id`); `None` when the user has none.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct MainAgentView {
     pub agent_id: Option<String>,

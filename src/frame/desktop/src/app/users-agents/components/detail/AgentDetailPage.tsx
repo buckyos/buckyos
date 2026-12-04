@@ -3,12 +3,12 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Chip, CircularProgress, Switch } from '@mui/material'
-import { Bot, Home, Layers, MessageSquare, Radio, Settings2, Star, Trash2, UserRound } from 'lucide-react'
+import { Bot, Home, Layers, MessageSquare, Radio, Settings2, Star, Trash2, UserRound, UserRoundPlus } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { getMessageHubStore } from '../../../messagehub/store'
 import { openAgentSetup } from '../../../agent-setup/launch'
-import { errorMessage, statusTime } from '../../../agent-setup/model'
+import { classifyAgentError, errorMessage, statusTime } from '../../../agent-setup/model'
 import { fetchAgentRuntimeDirectory, type AgentRuntimeOffer } from '../../../../api/user_mgr'
 import { AGENT_RUNTIMES_SETTINGS_PAGE } from '../../../settings/components/layout/navigation'
 import { openSettings } from '../../../settings/launch'
@@ -69,12 +69,20 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [directory, setDirectory] = useState<{ agentId: string; runtimes: AgentRuntimeOffer[] } | null>(null)
-  const { agents, mainAgents } = useUsersAgentsSnapshot()
+  const { agents, mainAgents, self, canCreateAgents } = useUsersAgentsSnapshot()
   const [mainPending, setMainPending] = useState(false)
   const [mainError, setMainError] = useState<string | null>(null)
   const mainChoice = mainAgents[agent.ownerUserId]
   const isMain = mainChoice?.agentId === agent.id
   const mainName = agents.find((item) => item.id === mainChoice?.agentId)?.displayName ?? mainChoice?.agentId
+  const readOnly = agent.permissionMode === 'read_only'
+  const otherReadWrite = agents.some((item) =>
+    item.id !== agent.id &&
+    item.ownerUserId === agent.ownerUserId &&
+    item.permissionMode === 'read_write' &&
+    item.install?.state !== 'failed' &&
+    item.install?.state !== 'removed')
+  const canCreateReplacement = canCreateAgents && self.id === agent.ownerUserId
   const runtimes = Object.entries(agent.settings?.runtimes ?? {})
   const hasRuntimes = runtimes.length > 0
   useEffect(() => {
@@ -127,7 +135,11 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
     setMainError(null)
     const error = await store.setMainAgent(agent.ownerUserId, agent.id)
     setMainPending(false)
-    if (error) setMainError(t('usersAgents.agent.mainFailed', undefined, { detail: errorMessage(error) }))
+    if (error) {
+      setMainError(classifyAgentError(error).kind === 'main_agent_read_only'
+        ? t('usersAgents.agent.mainReadOnly')
+        : t('usersAgents.agent.mainFailed', undefined, { detail: errorMessage(error) }))
+    }
   }
 
   const remove = async () => {
@@ -136,7 +148,10 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
     const error = await store.deleteAgent(agent.id)
     setDeleting(false)
     if (error) {
-      setDeleteError(t('usersAgents.agent.deleteFailed', undefined, { detail: errorMessage(error) }))
+      setConfirmDelete(false)
+      setDeleteError(classifyAgentError(error).kind === 'main_agent_undeletable'
+        ? t('agentSetup.submitError.main_agent_undeletable')
+        : t('usersAgents.agent.deleteFailed', undefined, { detail: errorMessage(error) }))
       return
     }
     onRemoved?.()
@@ -209,8 +224,11 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
                 ? t('usersAgents.agent.mainOther', undefined, { name: mainName })
                 : t('usersAgents.agent.mainNone')}
           </p>
+          {!isMain && readOnly ? (
+            <p className="mt-1 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="agent-main-read-only">{t('usersAgents.agent.mainReadOnly')}</p>
+          ) : null}
           {mainError ? <Alert severity="error" className="mt-2">{mainError}</Alert> : null}
-          {!isMain && ready ? (
+          {!isMain && ready && !readOnly ? (
             <Button
               className="mt-3"
               size="small"
@@ -352,7 +370,29 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
         <h3 className="font-display text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('usersAgents.agent.deleteTitle')}</h3>
         <p className="mt-1 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.agent.deleteHint')}</p>
         {deleteError ? <Alert severity="error" className="mt-2">{deleteError}</Alert> : null}
-        {confirmDelete ? (
+        {isMain ? (
+          <div className="mt-3 space-y-2" data-testid="agent-delete-main">
+            <p className="text-sm" style={{ color: 'var(--cp-text)' }}>
+              {t(otherReadWrite ? 'usersAgents.agent.deleteMainSwitch' : 'usersAgents.agent.deleteMainReplace')}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="small" color="error" variant="outlined" disabled startIcon={<Trash2 size={14} />}>
+                {t('usersAgents.agent.deleteAction')}
+              </Button>
+              {!otherReadWrite && canCreateReplacement ? (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<UserRoundPlus size={14} />}
+                  onClick={() => openAgentSetup({ source: 'users_agents' })}
+                  data-testid="agent-delete-main-create"
+                >
+                  {t('usersAgents.agent.createReplacement')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : confirmDelete ? (
           <div className="mt-3 space-y-2">
             <p className="text-sm" style={{ color: 'var(--cp-text)' }}>{t('usersAgents.agent.deleteConfirm', undefined, { name: agent.displayName })}</p>
             {hasRuntimes ? (

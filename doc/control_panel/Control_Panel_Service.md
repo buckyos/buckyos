@@ -162,9 +162,9 @@ Agent identity 与承载它的 runtime App 是两个独立对象：
 
 由 `agent_mgr` 管理。Zone Owner、Admin 与普通 User 都只能为自己创建 Agent，Limited 被拒绝（`limited_user`）。创建 Agent = 基于 Agent 模板构造一个独立 App（AppDID = AgentDID，AppId = AgentId，实例 `<agent_id>@<owner>`）并以创建者身份安装，再写入绑定到它的 AgentSpec。记录在 `users/{owner}/agents/{agent_id}/{spec,key,install_record,settings,profile,info}`；`install_record` 是创建状态的唯一真相，后台驱动按 `runtime → bind → tunnel → start` 推进并可恢复。产品行为见 `product/users_and_agents/BuckyOS Agent的初始化流程PRD.md`。错误以 `ReasonError("<code>: …")` 返回。
 
-`agent.create` 的可选字段 `permission_mode` 为 `read_write`（默认）或 `read_only`。Add Agent 向导默认选择读写，用户可选择只读；该选择保存到 `AgentSpec.permission_mode`，并在 `agent.list` / `agent.get` 的 Agent 条目顶层返回。构造 App 和安装批准中的 `user/home` 权限分别使用 `actions: ["read", "write"]` 或 `["read"]`；创建重试和模板自动更新沿用该 Agent 的选择。授权范围以创建者为准，不接受客户端指定其他 Owner。
+`agent.create` 的可选字段 `permission_mode` 为 `read_write`（默认）或 `read_only`。Add Agent 向导默认选择读写，用户可选择只读；用户还没有主 Agent 时新建的 Agent 会成为主 Agent，只能是 `read_write`（否则 `main_agent_read_only`）；该选择保存到 `AgentSpec.permission_mode`，并在 `agent.list` / `agent.get` 的 Agent 条目顶层返回。构造 App 和安装批准中的 `user/home` 权限分别使用 `actions: ["read", "write"]` 或 `["read"]`；创建重试和模板自动更新沿用该 Agent 的选择。授权范围以创建者为准，不接受客户端指定其他 Owner。
 
-Agent 按所选模式使用 Owner 的权限；只读模式限制用户数据写入，Agent 自己的 `agent_root` 始终可读写，以保存 Session、记忆、工作区、技能和运行状态。该字段是创建授权，不放在可由 Agent 修改的 `settings` 或 `agent.toml` 中；`agent.update` 不提供权限模式切换。
+Agent 按所选模式使用 Owner 的权限；只读模式限制用户数据写入，Agent 自己的 `agent_root` 始终可读写，以保存 Session、记忆、工作区、技能和运行状态。该字段是创建授权，不放在可由 Agent 修改的 `settings` 或 `agent.toml` 中；就绪后用 `agent.update {permission_mode}` 切换，按模板重建构造 App，主 Agent 不能改为只读。
 
 权限页同时提供 Host runtime 开关。Zone Owner 在节点 `executor.enabled` 与 `owner_agents.enabled` 均开启时默认启用 `host`，可手动关闭。`agent.create` 的 `runtimes` / `default_runtime_id` 与 `agent.update` 使用相同格式：`runtimes: {"host": {"enabled": true, "computer": "none"}}, default_runtime_id: "host"` 表示启用；`runtimes: {"host": null}, default_runtime_id: "container"` 表示关闭。省略字段时按节点策略初始化，显式选择覆盖默认值，并参与幂等指纹；设置与创建预留记录原子保存，重试不重新开启。runtime 目标来自服务端目录，`computer` 不能超过节点授权，创建请求不修改节点策略。
 
@@ -174,15 +174,15 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 |---|---|
 | `agent.check_name` | 名称检查（与 `user.create` 共用）：DNS 标签、保留名、用户名、任何用户名下的 AgentId（含进行中）、已分配的 App/实例主机名；不可用时给出建议名 |
 | `agent.list_templates` | 系统内置模板（`system/install_settings.agent_templates`）与调用者用 CLI 安装的模板（`users/{owner}/agent_templates/*`）；`template_id` 为 `bundled:<app_id>` / `installed:<app_id>` |
-| `agent.create` | 以 `idempotency_key` 幂等；`permission_mode` 默认 `read_write`，可选 `read_only`；`runtimes` / `default_runtime_id` 保存用户的 runtime 选择；写入保留记录后立即返回状态，后台构造并安装 App、绑定 AgentSpec、校验并绑定 Telegram Bot（可选）、等待 OpenDAN 写入 `info`，同步 msg-center 联系人后才进入 `ready` |
+| `agent.create` | 以 `idempotency_key` 幂等；`permission_mode` 默认 `read_write`，可选 `read_only`（没有主 Agent 时为 `main_agent_read_only`）；`allow_group` 默认 `true`；`runtimes` / `default_runtime_id` 保存用户的 runtime 选择；写入保留记录后立即返回状态，后台构造并安装 App、绑定 AgentSpec、校验并绑定 Telegram Bot（可选）、等待 OpenDAN 写入 `info`，同步 msg-center 联系人后才进入 `ready` |
 | `agent.create.status` / `agent.create.retry` / `agent.create.cancel` | 查询创建状态；从失败步骤继续（`skip_tunnel` 放弃通道完成创建）；写入 spec 前取消 |
 | `agent.list` / `agent.get` | 本人名下（Admin 为全部）的 Agent，包括进行中与失败的创建；settings 中不含 Bot Token |
-| `agent.update` | 修改 `allow_group`、`homestation`、`auto_share_results`、`runtimes`、`default_runtime_id` |
+| `agent.update` | 修改 `allow_group`、`homestation`、`auto_share_results`、`runtimes`、`default_runtime_id`、`permission_mode`；把主 Agent 改为 `read_only` 返回 `main_agent_read_only` |
 | `agent.runtime_directory` | 列出向调用者开放的节点及授权目录/能力；传 `agent_id` 时同时返回该 Agent 的选择；`closed` 表示节点 executor 或 owner 策略被关闭 |
 | `agent.profile.get` / `agent.profile.set` | `{display_name, avatar, bio}`，显示名称回退为 Agent 用户名 |
-| `agent.delete` | 先删身份记录，再刷新 RBAC、通知 msg-center、卸载构造 App，最后释放名字 |
-| `agent.set_msg_tunnel` / `agent.remove_msg_tunnel` | 读写 `settings.msg_tunnels`（本期最多一个 Telegram Bot） |
-| `user.main_agent.get` / `user.main_agent.set` | 用户的主 Agent（HomeStation Goal 在它里面，[Agent State Protocol](../opendan/protocol/Agent%20State%20Protocol.md) §9.7）。`get {user_id?}` → `{agent_id, did, explicit}`：本人、Admin、这个用户自己的 Agent（App 会话，只读、只能读它主人的）可以调；`set {user_id?, agent_id}` 只有本人或 Admin，`agent_id` 须是这个用户的 Agent，`null` 回到缺省，返回同 `get`。选择存在 `users/{uid}/main_agent`（`{agent_id}`）；没有选择或选的那个已删除、创建失败时，取 `install_record.created_at` 最早的 Agent（同时创建的按 `agent_id`），都没有时三项为 `null` / `false`。删除或创建失败的 Agent 不算 |
+| `agent.delete` | 先删身份记录，再刷新 RBAC、通知 msg-center、卸载构造 App，最后释放名字。主 Agent 返回 `main_agent_undeletable`（Admin 删别人的也一样），先把另一个 Agent 设为主 Agent；`agent.create.cancel` 不受此限 |
+| `agent.set_msg_tunnel` / `agent.remove_msg_tunnel` | 读写 `settings.msg_tunnels`（本期最多一个 Telegram Bot）。本人、Admin 可调；App 会话只能改它自己这个 Agent（`app:<agent_id>@<owner>`）。Agent 就绪后，绑定成功时 `install_record.tunnel_state` 置为 `bound`，去掉最后一个通道时置为 `none` |
+| `user.main_agent.get` / `user.main_agent.set` | 用户的主 Agent（HomeStation Goal 在它里面，[Agent State Protocol](../opendan/protocol/Agent%20State%20Protocol.md) §9.7）。`get {user_id?}` → `{agent_id, did, explicit}`：本人、Admin、这个用户自己的 Agent（App 会话，只读、只能读它主人的）可以调；`set {user_id?, agent_id}` 只有本人或 Admin，`agent_id` 须是这个用户的读写 Agent（只读的返回 `main_agent_read_only`），`null` 回到缺省，返回同 `get`。选择存在 `users/{uid}/main_agent`（`{agent_id}`）；没有选择或选的那个已删除、创建失败时，取 `install_record.created_at` 最早的读写 Agent（同时创建的按 `agent_id`；权限模式取 `spec`，还没写 spec 的取 `install_record.pending_spec`），都没有时三项为 `null` / `false`。删除或创建失败的 Agent 不算。主 Agent 必须读写、不能删除：不能改为只读、没有主 Agent 时不能新建只读 Agent（`main_agent_read_only`），`agent.delete` 拒绝（`main_agent_undeletable`）|
 
 无论是否配置 Telegram，进入 `ready` 前都完成 msg-center 的 Owner 与 Agent 联系人同步，确保创建完成后第一条消息能进入 Agent 的收件箱。已绑定 Telegram 时沿用 `tunnel` 步骤完成的同步，其余情况在 `start` 步骤同步；后者失败时创建状态为 `failed`，`last_error.code = msg_center_reload_failed` 且可重试。恢复服务后调用 `agent.create.retry` 从失败步骤继续，保留已安装实例与 Agent 身份。
 

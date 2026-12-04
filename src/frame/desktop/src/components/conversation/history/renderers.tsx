@@ -793,7 +793,7 @@ function DateSeparator({ date }: { date: Date }) {
 }
 
 const knownActions = new Set([
-  'entity.member_joined', 'entity.member_left', 'entity.member_removed', 'session.title_changed', 'session.member_state_changed', 'session.shared_state_changed',
+  'entity.member_joined', 'entity.member_left', 'entity.member_left_with_owner', 'entity.member_removed', 'session.title_changed', 'session.member_state_changed', 'session.shared_state_changed',
   'entity.group_created', 'entity.member_invited', 'entity.invite_revoked', 'entity.invite_expired', 'entity.member_requested', 'entity.member_rejected', 'entity.member_role_changed',
   'entity.owner_changed', 'entity.group_archived', 'entity.group_deleted', 'entity.config_changed', 'session.created', 'session.archived', 'session.deleted',
   'entity.moderation_changed', 'entity.invite_link_created', 'entity.invite_link_revoked', 'session.member_added', 'session.member_removed', 'session.member_left', 'session.guest_invited', 'session.rules_changed',

@@ -1,5 +1,16 @@
 import { z } from 'zod'
+import { groupErrorText } from '../../components/conversation/model/groupNotice'
 import type { GroupMember, GroupRole, GroupSessionParticipant } from './types'
+
+/** The host's `agent_owner_not_member`: an Agent joins only a group its owner is in. */
+export const AGENT_OWNER_NOT_MEMBER = 'agent-owner-not-member'
+
+export const isAgentOwnerNotMember = (error: unknown) => /agent[-_]owner[-_]not[-_]member/.test(error instanceof Error ? error.message : String(error))
+
+/** `groupErrorText` that also explains `agent-owner-not-member`. */
+export function groupFailureText(t: Parameters<typeof groupErrorText>[0], error: unknown): string {
+  return isAgentOwnerNotMember(error) ? t(`messagehub.groupError.${AGENT_OWNER_NOT_MEMBER}`) : groupErrorText(t, error)
+}
 
 export const GROUP_MEMBER_LIMIT = 100
 /** `SessionRules.history_before_join` when the stored configuration predates it (the host's default). */

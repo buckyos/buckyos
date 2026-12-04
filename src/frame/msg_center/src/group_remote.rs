@@ -407,7 +407,7 @@ impl MessageCenter {
         {
             return Err(denied("agent-owner-required"));
         }
-        self.require_group_enabled_agent(&member).await?;
+        self.require_agent_owner_member(&member, group, None).await?;
         if !self.is_hosted_identity(&member) {
             return Err(denied("remote-group-auth-failed"));
         }
@@ -475,7 +475,7 @@ impl MessageCenter {
             None => None,
         };
         let member = actor.did.clone();
-        self.require_group_enabled_agent(&member).await?;
+        self.require_agent_owner_member(&member, group, None).await?;
         let _guard = self.groups.join_locks.lock(&member, group).await;
         let route = self.resolve_group_route(&member, group, true).await?;
         let mut saved = self.load_group_binding(&member, group).await?;
@@ -567,7 +567,8 @@ impl MessageCenter {
 
     async fn resume_group_binding(&self, mut binding: JoinedGroupBinding) -> Result<Value> {
         let route = binding.route(self);
-        self.require_group_enabled_agent(&binding.owner_did).await?;
+        self.require_agent_owner_member(&binding.owner_did, &binding.group_did, None)
+            .await?;
         if let Some(request) = binding.pending_request.clone() {
             let query: Vec<(&str, String)> = request
                 .invite

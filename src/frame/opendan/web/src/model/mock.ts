@@ -15,6 +15,7 @@ import type {
   KnownRuntime,
   KnownWorkspace,
   MemoryEntry,
+  MsgTunnel,
   RuntimeImpact,
   RuntimeSettings,
   RegistryEntry,
@@ -754,6 +755,8 @@ const delay = () => new Promise((resolve) => window.setTimeout(resolve, 60))
  * `runtime=native`: Desktop Lite. `scene=restart`: sessions the host's restart interrupted. `memory=busy`: the
  * consolidation holds Memory; `memory=empty`: nothing remembered, no consolidation goal. `goals=many`: more active
  * goals than the list thinks wise; `goals=off`: the built-in goal is switched off in the agent's configuration.
+ * `zone=off`: outside a zone (no Desktop, no MessageHub). `tunnel=bound`: a Telegram bot is bound;
+ * `tunnel=no-identity`: the owner's profile has no Telegram account until it is checked again.
  */
 export const createMockDataModel = (params = new URLSearchParams()): OpenDanDataModel => {
   const nativeRuntime = params.get('runtime') === 'native'
@@ -1035,10 +1038,22 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     display_name: 'Jarvis',
     avatar: null,
     bio: 'Your personal agent. I keep an eye on your files and get things done while you are away.',
-    owner_did: OWNER,
-    desktop_url: 'https://test.buckyos.io',
+    owner_did: params.get('zone') === 'off' ? null : OWNER,
+    desktop_url: params.get('zone') === 'off' ? null : 'https://test.buckyos.io',
+    zone_agent_id: params.get('zone') === 'off' ? null : 'jarvis.test.buckyos.io',
+    read_only: false,
     editable: true,
   }
+  const tunnelScene = params.get('tunnel')
+  let tunnel: MsgTunnel = {
+    agent_id: profile.agent_id,
+    platform: 'telegram',
+    bot_account_id: tunnelScene === 'bound' ? '7012345678' : null,
+    state: tunnelScene === 'bound' ? 'bound' : 'skipped',
+    owner_identity: tunnelScene !== 'no-identity',
+    read_only: false,
+  }
+  let tunnelReads = 0
   const tokens = (input: number, output: number) => ({ input, output, total: input + output })
   let worklogSeq = 1000
 
@@ -1258,12 +1273,35 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       return { ...profile }
     },
 
-    setProfile: async (patch) => {
+    setProfile: async (_current, patch) => {
       await delay()
       if (patch.display_name !== undefined) profile.display_name = patch.display_name.trim() || 'jarvis'
       if (patch.bio !== undefined) profile.bio = patch.bio.trim()
       if (patch.avatar !== undefined) profile.avatar = patch.avatar || null
       return { ...profile }
+    },
+
+    msgTunnel: async () => {
+      await delay()
+      tunnelReads += 1
+      if (tunnelScene === 'no-identity' && tunnelReads > 1) tunnel.owner_identity = true
+      return { ...tunnel }
+    },
+
+    setMsgTunnel: async (_current, botToken) => {
+      await delay()
+      if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(botToken)) throw new OpenDanError('other', 'invalid_bot_token: a Telegram bot token looks like `123456:ABC-def_123`')
+      if (!tunnel.owner_identity) throw new OpenDanError('other', 'owner_identity_missing: add your Telegram account to your profile before binding a Telegram bot')
+      if (botToken.startsWith('4040')) throw new OpenDanError('other', 'telegram_bot_invalid: Unauthorized')
+      tunnel = { ...tunnel, bot_account_id: botToken.split(':')[0], state: 'bound' }
+      return { ...tunnel }
+    },
+
+    removeMsgTunnel: async () => {
+      await delay()
+      if (!tunnel.bot_account_id) throw new OpenDanError('other', 'tunnel_not_found: the agent has no telegram tunnel')
+      tunnel = { ...tunnel, bot_account_id: null, state: 'none' }
+      return { ...tunnel }
     },
 
     usageModels: async () => {

@@ -22,6 +22,7 @@ import {
   useAgentNameCheck,
   useAgentRuntimeDirectory,
   useAgentTemplates,
+  useBecomesMainAgent,
   useOwnProfile,
   useProductInfo,
   writeStoredDraft,
@@ -43,6 +44,7 @@ import {
   runsOnHost,
   templatesForLoader,
   usableImageUrl,
+  withMainAgentRule,
   type AgentSetupDraft,
   type AgentSetupPage,
   type AgentSetupSource,
@@ -224,6 +226,8 @@ function WizardBody({
   const directory = runtimeDirectory.state.status === 'ready' ? runtimeDirectory.state.directory : null
   const host = directory?.runtimes.find((offer) => offer.runtime_id === 'host') ?? null
   const ownProfile = useOwnProfile(account.user_id)
+  const mainAgent = useBecomesMainAgent(account.user_id)
+  const becomesMain = mainAgent.becomesMain
   const product = useProductInfo()
   // From the desktop guide an untouched `jarvis` follows the suggestion the name check returns.
   const nameCheck = useAgentNameCheck(draft.name, statusAgentId === null, (result) => {
@@ -246,7 +250,8 @@ function WizardBody({
     [templates.state],
   )
   const selectedTemplate = pickTemplate(compatibleTemplates, draft.templateId)
-  const effectiveDraft = selectedTemplate ? applyTemplateToDraft(draft, selectedTemplate) : draft
+  const ruledDraft = withMainAgentRule(draft, becomesMain)
+  const effectiveDraft = selectedTemplate ? applyTemplateToDraft(ruledDraft, selectedTemplate) : ruledDraft
   const templateIcon = usableImageUrl(selectedTemplate?.icon)
   const displayName = draftDisplayName(effectiveDraft)
   const telegramIdentity = ownProfile.state.status === 'ready' ? ownerChannelBinding(ownProfile.state.detail, 'telegram') : null
@@ -275,7 +280,7 @@ function WizardBody({
     if (submitting || runtimeDirectory.state.status !== 'ready') return
     setSubmitting(true)
     setSubmitError(null)
-    const request = buildAgentCreateRequest({ ...effectiveDraft, channel }, botToken, host, directory)
+    const request = buildAgentCreateRequest({ ...effectiveDraft, channel }, botToken, host, directory, becomesMain)
     const { data, error } = await createAgent(request)
     setSubmitting(false)
     if (data) {
@@ -303,6 +308,12 @@ function WizardBody({
     if (classified.kind === 'owner_identity_missing') {
       setDraft((current) => ({ ...current, ...freshKey, page: 'channel' }))
       ownProfile.reload()
+      setSubmitError(classified)
+      return
+    }
+    if (classified.kind === 'main_agent_read_only') {
+      setDraft((current) => ({ ...current, ...freshKey, page: 'permissions' }))
+      mainAgent.reload()
       setSubmitError(classified)
       return
     }
@@ -363,7 +374,7 @@ function WizardBody({
   }
 
   const nameReady = nameCheck.state.status === 'checked' && nameCheck.state.result.available
-  const tokenReady = channel === 'telegram' && isTelegramBotToken(botToken)
+  const channelReady = channel === 'none' || isTelegramBotToken(botToken)
   const relogHere = () => relogin(source, null)
 
   const yes = t('agentSetup.yes')
@@ -376,7 +387,7 @@ function WizardBody({
     [t('agentSetup.loader.label'), 'OpenDAN'],
     [t('agentSetup.template.label'), selectedTemplate ? `${selectedTemplate.show_name || selectedTemplate.name} v${selectedTemplate.version}` : '-'],
     [t('agentSetup.template.autoUpdate'), effectiveDraft.templateAutoUpdate ? yes : no],
-    [t('agentSetup.confirm.channel'), t('agentSetup.summary.channelOptional')],
+    [t('agentSetup.confirm.channel'), t('agentSetup.summary.channelNext')],
   ]
 
   const back = pageIndex > 0 ? (
@@ -411,7 +422,8 @@ function WizardBody({
     case 'permissions':
       body = (
         <PermissionsPage
-          draft={draft}
+          draft={ruledDraft}
+          becomesMain={becomesMain}
           update={update}
           account={account}
           host={host}
@@ -454,23 +466,7 @@ function WizardBody({
           onBotTokenChange={setBotToken}
         />
       )
-      footer = (
-        <>
-          {back}
-          <span className="flex-1" />
-          <Button
-            variant="outlined"
-            data-testid="agent-setup-skip-channel"
-            onClick={() => {
-              setBotToken('')
-              setDraft((current) => ({ ...current, channel: 'none', page: 'confirm' }))
-            }}
-          >
-            {t('agentSetup.channel.skip')}
-          </Button>
-          {next(tokenReady, 'confirm')}
-        </>
-      )
+      footer = <>{back}{next(channelReady, 'confirm')}</>
       break
     case 'confirm':
       body = (
@@ -498,6 +494,7 @@ function WizardBody({
             host={host}
             onHost={runsOnHost(effectiveDraft, host, directory)}
             extraRuntimes={chosenExtraRuntimes(effectiveDraft, directory)}
+            becomesMain={becomesMain}
           />
         </>
       )

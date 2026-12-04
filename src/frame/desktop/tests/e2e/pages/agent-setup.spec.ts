@@ -15,6 +15,17 @@ async function seedMock(page: Page, state: Record<string, unknown>) {
   }, [MOCK_KEY, JSON.stringify(state)] as const)
 }
 
+/** No Agent yet: My Agent is a guide and the next Agent becomes the main Agent. */
+const NO_AGENTS = { agents: [] }
+
+async function openAddAgentWizard(page: Page) {
+  await page.getByTestId('desktop-app-users-agents').click()
+  await page.getByTestId('window-users-agents').getByTestId('users-agents-add-agent').click()
+  const wizard = page.getByTestId('window-agent-setup')
+  await expect(wizard).toBeVisible()
+  return wizard
+}
+
 async function openGuideWizard(page: Page) {
   await page.getByTestId('desktop-app-agent-guide').click()
   const wizard = page.getByTestId('window-agent-setup')
@@ -32,6 +43,7 @@ test.describe('Agent setup wizard', () => {
   test('desktop Jarvis guide: create “小白” and the entry turns into the Agent', async ({ page }) => {
     const consoleErrors: string[] = []
     page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+    await seedMock(page, NO_AGENTS)
     await page.goto('/?scenario=normal')
 
     const guide = page.getByTestId('desktop-app-agent-guide')
@@ -58,6 +70,9 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-owner')).toContainText('alice')
     await expect(wizard.getByTestId('agent-setup-permission-read-write').getByRole('radio')).toBeChecked()
     await expect(wizard.getByTestId('agent-setup-permission-read-only').getByRole('radio')).not.toBeChecked()
+    // The first Agent becomes the main Agent, which must read and write.
+    await expect(wizard.getByTestId('agent-setup-permission-read-only').getByRole('radio')).toBeDisabled()
+    await expect(wizard.getByTestId('agent-setup-permission-main')).toContainText('it becomes your main Agent')
     await expect(wizard.getByTestId('agent-setup-permission')).toContainText('always has read and write access to its own working directory')
     // A Windows host: the Agent runs there by default, natively, without its container.
     await expect(wizard.getByTestId('agent-setup-runtime-host').getByRole('radio')).toBeChecked()
@@ -65,7 +80,7 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-host-runtime')).toContainText('/home/alice')
     await expect(wizard.getByTestId('agent-setup-sharing')).toContainText('Not supported yet')
     await expect(wizard.getByRole('switch', { name: 'Allow other users to use this Agent' })).toBeDisabled()
-    await expect(wizard.getByRole('switch', { name: 'Allow this Agent to join group chats' })).not.toBeChecked()
+    await expect(wizard.getByRole('switch', { name: 'Allow this Agent to join group chats' })).toBeChecked()
     // Social: HomeStation page and automatic sharing are on by default; sharing follows the page.
     const homestation = wizard.getByRole('switch', { name: 'Give this Agent a HomeStation page' })
     const autoShare = wizard.getByRole('switch', { name: 'Share results automatically' })
@@ -92,17 +107,23 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-required-done')).not.toContainText('has been created')
     await nextPage(wizard)
 
-    // Step 3: no Owner Telegram identity; Lark is not supported; skip.
-    await expect(wizard.getByText('Bind an external message channel (optional)')).toBeVisible()
+    // Step 3: Message Center alone is the default, not a skipped step; Telegram needs the Owner identity; Lark is not supported.
+    await expect(wizard.getByRole('heading', { name: 'Message channel' })).toBeVisible()
+    await expect(wizard.getByTestId('agent-setup-channel-none').getByRole('radio')).toBeChecked()
     await expect(wizard.getByTestId('agent-setup-identity-missing')).toBeVisible()
     await expect(wizard.getByTestId('agent-setup-channel-telegram').getByRole('radio')).toBeDisabled()
     await expect(wizard.getByTestId('agent-setup-channel-lark').getByRole('radio')).toBeDisabled()
     await expect(wizard.getByTestId('agent-setup-channel-lark')).toContainText('Not supported yet')
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await expect(wizard.getByTestId('agent-setup-skip-channel')).toHaveCount(0)
+    await expect(wizard).not.toContainText(/skip|optional/i)
+    await expect(wizard.getByTestId('agent-setup-next')).toBeEnabled()
+    await nextPage(wizard)
 
     // Confirmation, then the status panel.
     await expect(wizard.getByTestId('agent-setup-confirm-name')).toHaveText('小白')
-    await expect(wizard.getByTestId('agent-setup-confirm-channel')).toContainText('None')
+    await expect(wizard.getByTestId('agent-setup-confirm-main')).toContainText('This Agent becomes your main Agent')
+    await expect(wizard.getByTestId('agent-setup-confirm-channel')).toContainText('Message Center')
+    await expect(wizard.getByTestId('agent-setup-confirm-channel')).not.toContainText('None')
     await expect(wizard.getByTestId('agent-setup-confirm-runtime')).toContainText('Alice’s computer')
     await expect(wizard.getByTestId('agent-setup-confirm-permission')).toContainText('Read and write (default)')
     const social = wizard.getByTestId('agent-setup-confirm-social')
@@ -145,6 +166,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('choosing the container survives reload and creates a container-only Agent', async ({ page }) => {
+    await seedMock(page, NO_AGENTS)
     await page.goto('/?scenario=normal')
     let wizard = await openGuideWizard(page)
     await nextPage(wizard)
@@ -155,7 +177,7 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-runtime-container').getByRole('radio')).toBeChecked()
     await nextPage(wizard)
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     await expect(wizard.getByTestId('agent-setup-confirm-runtime')).toContainText('The Agent container')
     await wizard.getByTestId('agent-setup-create').click()
     await expect(wizard.getByTestId('agent-setup-status')).toBeVisible()
@@ -169,8 +191,9 @@ test.describe('Agent setup wizard', () => {
   for (const scenario of ['closed', 'uninitialized', 'non-owner'] as const) {
     test(`host access is unavailable for ${scenario}`, async ({ page }) => {
       await seedMock(page, scenario === 'closed' ? {
+        ...NO_AGENTS,
         runtime_offers: [{ runtime_id: 'host', kind: 'node', node_id: 'desktop', name: 'Closed host', closed: true, computer: 'none', baseline: 'standard' }],
-      } : scenario === 'uninitialized' ? { runtime_offers: [] } : {
+      } : scenario === 'uninitialized' ? { ...NO_AGENTS, runtime_offers: [] } : {
         account: { user_id: 'bob', user_name: 'Bob', user_type: 'user', did: 'did:bns:bob' },
       })
       await page.goto('/?scenario=normal')
@@ -183,7 +206,7 @@ test.describe('Agent setup wizard', () => {
   }
 
   test('a failed host lookup requires a retry before continuing', async ({ page }) => {
-    await seedMock(page, { runtime_directory_error: 'runtime directory unavailable' })
+    await seedMock(page, { ...NO_AGENTS, runtime_directory_error: 'runtime directory unavailable' })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await nextPage(wizard)
@@ -214,7 +237,10 @@ test.describe('Agent setup wizard', () => {
       return true
     }, MOCK_KEY)).toBe(true)
 
-    const wizard = await openGuideWizard(page)
+    // BuckyOS Assistant stays the main Agent, so the new one can be deleted.
+    const wizard = await openAddAgentWizard(page)
+    await wizard.getByTestId('agent-setup-name').fill('jarvis')
+    await expect(wizard.getByTestId('agent-setup-name-available')).toBeVisible()
     await nextPage(wizard)
     const extras = wizard.getByTestId('agent-setup-extra-runtimes')
     await expect(extras).not.toContainText('Old box')
@@ -226,7 +252,7 @@ test.describe('Agent setup wizard', () => {
     await free.getByRole('checkbox').check()
     await nextPage(wizard)
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     await expect(wizard.getByTestId('agent-setup-confirm-runtime')).toContainText('Build box')
     await wizard.getByTestId('agent-setup-create').click()
     await expect(page.getByTestId('agent-setup-status-success')).toBeVisible({ timeout: 15_000 })
@@ -239,8 +265,10 @@ test.describe('Agent setup wizard', () => {
     })
     await page.getByTestId('agent-setup-close').click()
 
-    await page.getByTestId('desktop-app-agent-guide').click()
-    const detail = page.getByTestId('window-users-agents').getByTestId('agent-detail')
+    const users = page.getByTestId('window-users-agents')
+    await users.getByText('jarvis', { exact: true }).click()
+    const detail = users.getByTestId('agent-detail')
+    await expect(detail).toHaveAttribute('data-agent-id', 'jarvis.alice')
     await expect(detail.getByTestId('agent-runtime')).toContainText('Alice’s computer · node · on')
     await expect(detail.getByTestId('agent-runtime')).toContainText('Build box · device · on')
     await detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' }).click()
@@ -259,6 +287,7 @@ test.describe('Agent setup wizard', () => {
 
   test('a Linux host defaults to the container and the owner may choose the host', async ({ page }) => {
     await seedMock(page, {
+      ...NO_AGENTS,
       runtime_offers: [{
         runtime_id: 'host', kind: 'node', node_id: 'ood1', node_did: 'did:dev:ood1', device_type: 'ood', name: 'ood1',
         os: 'linux', workdir_roots: ['/home/alice'], closed: false, computer: 'none', baseline: 'standard',
@@ -273,7 +302,7 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-host-runtime')).toContainText('/home/alice')
     await nextPage(wizard)
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     await expect(wizard.getByTestId('agent-setup-confirm-runtime')).toContainText('runs natively there')
     await wizard.getByTestId('agent-setup-create').click()
     await expect(wizard.getByTestId('agent-setup-status')).toBeVisible()
@@ -284,7 +313,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('without a container node the Agent runs on the host, with no choice', async ({ page }) => {
-    await seedMock(page, { container_available: false })
+    await seedMock(page, { ...NO_AGENTS, container_available: false })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await nextPage(wizard)
@@ -311,7 +340,8 @@ test.describe('Agent setup wizard', () => {
   test('read-only permissions survive a reload and are used to create the Agent', async ({ page }) => {
     await seedMock(page, { step_ms: 250 })
     await page.goto('/?scenario=normal')
-    let wizard = await openGuideWizard(page)
+    // BuckyOS Assistant is the main Agent, so another one may be read-only.
+    let wizard = await openAddAgentWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('reader')
     await expect(wizard.getByTestId('agent-setup-name-available')).toBeVisible()
     await nextPage(wizard)
@@ -319,15 +349,17 @@ test.describe('Agent setup wizard', () => {
     await expect(wizard.getByTestId('agent-setup-permission-read-write').getByRole('radio')).not.toBeChecked()
 
     await page.reload()
-    wizard = await openGuideWizard(page)
+    wizard = await openAddAgentWizard(page)
     await expect(wizard.getByTestId('agent-setup-permission-read-only').getByRole('radio')).toBeChecked()
+    await expect(wizard.getByTestId('agent-setup-permission-main')).toHaveCount(0)
     await nextPage(wizard)
     await expect(wizard.getByTestId('agent-setup-runtime-summary')).toContainText('Read only')
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     const permission = wizard.getByTestId('agent-setup-confirm-permission')
     await expect(permission).toContainText('Read only')
     await expect(permission).toContainText('always has read and write access to its own working directory')
+    await expect(wizard.getByTestId('agent-setup-confirm-main')).toHaveCount(0)
     await wizard.getByTestId('agent-setup-create').click()
     await expect(wizard.getByTestId('agent-setup-status-success')).toBeVisible({ timeout: 15_000 })
     expect(await page.evaluate((key) => {
@@ -337,7 +369,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('Telegram needs the Owner identity; it is added on the profile and re-checked without losing the draft', async ({ page }) => {
-    await seedMock(page, { step_ms: 250 })
+    await seedMock(page, { ...NO_AGENTS, step_ms: 250 })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('tgbot')
@@ -379,7 +411,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('a failed channel binding can be finished without the channel', async ({ page }) => {
-    await seedMock(page, { step_ms: 250, user_bindings: [{ platform: 'telegram', account_id: '4242424242' }] })
+    await seedMock(page, { ...NO_AGENTS, step_ms: 250, user_bindings: [{ platform: 'telegram', account_id: '4242424242' }] })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('tgfail')
@@ -395,13 +427,13 @@ test.describe('Agent setup wizard', () => {
     await expect(failure).toContainText('binding the Telegram channel failed', { timeout: 15_000 })
     await expect(wizard.locator('[data-step="tunnel"]')).toHaveAttribute('data-phase', 'failed')
     await expect(wizard.getByTestId('agent-setup-tunnel-reason')).toContainText('Bot Token is invalid')
-    await wizard.getByRole('button', { name: 'Finish without the channel' }).click()
+    await wizard.getByRole('button', { name: 'Finish without binding the channel' }).click()
     await expect(wizard.getByTestId('agent-setup-status-success')).toBeVisible({ timeout: 15_000 })
     await expect(wizard.locator('[data-step="tunnel"]')).toHaveAttribute('data-phase', 'skipped')
   })
 
   test('a failed creation can be cancelled and the draft comes back', async ({ page }) => {
-    await seedMock(page, { step_ms: 250 })
+    await seedMock(page, { ...NO_AGENTS, step_ms: 250 })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('fail-runtime')
@@ -410,7 +442,7 @@ test.describe('Agent setup wizard', () => {
     await nextPage(wizard)
     await nextPage(wizard)
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     await wizard.getByTestId('agent-setup-create').click()
     await expect(wizard.getByTestId('agent-setup-status-failure')).toBeVisible({ timeout: 15_000 })
     await expect(wizard.getByTestId('agent-setup-status-error')).toContainText('image pull timed out')
@@ -422,6 +454,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('the draft survives a reload and templates refresh after a CLI install', async ({ page }) => {
+    await seedMock(page, NO_AGENTS)
     await page.goto('/?scenario=normal')
     let wizard = await openGuideWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('keeper')
@@ -458,7 +491,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('from the guide an untaken suggestion replaces a taken “jarvis”', async ({ page }) => {
-    await seedMock(page, { user_names: ['alice', 'bob', 'jarvis'] })
+    await seedMock(page, { ...NO_AGENTS, user_names: ['alice', 'bob', 'jarvis'] })
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await expect(wizard.getByTestId('agent-setup-name')).toHaveValue('alice-jarvis')
@@ -467,6 +500,7 @@ test.describe('Agent setup wizard', () => {
   })
 
   test('a name taken before submit sends the user back to the user name, keeping the rest', async ({ page }) => {
+    await seedMock(page, NO_AGENTS)
     await page.goto('/?scenario=normal')
     const wizard = await openGuideWizard(page)
     await wizard.getByTestId('agent-setup-name').fill('racer')
@@ -475,7 +509,7 @@ test.describe('Agent setup wizard', () => {
     await nextPage(wizard)
     await nextPage(wizard)
     await nextPage(wizard)
-    await wizard.getByTestId('agent-setup-skip-channel').click()
+    await nextPage(wizard)
     await page.evaluate((key) => {
       const state = JSON.parse(window.localStorage.getItem(key) ?? '{}')
       state.user_names = [...(state.user_names ?? ['alice']), 'racer']
@@ -591,10 +625,11 @@ test.describe('Agent details and group chats', () => {
     await expect(form).toHaveCount(0)
 
     await hub.getByRole('button', { name: 'Close' }).first().click()
-    await detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' }).click()
-    await expect(detail.getByText('Delete “BuckyOS Assistant”? This cannot be undone.')).toBeVisible()
-    await detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' }).click()
-    await expect(users.getByTestId('agent-detail')).toHaveCount(0)
-    await expect(users.getByText('BuckyOS Assistant')).toHaveCount(0)
+    // The only Agent is the main Agent: it cannot be deleted; a new one has to replace it first.
+    const remove = detail.getByTestId('agent-delete')
+    await expect(remove.getByRole('button', { name: 'Delete Agent' })).toBeDisabled()
+    await expect(remove.getByTestId('agent-delete-main')).toContainText('To replace it, create a new Agent and make it the main Agent, then delete this one.')
+    await remove.getByTestId('agent-delete-main-create').click()
+    await expect(page.getByTestId('window-agent-setup')).toBeVisible()
   })
 })

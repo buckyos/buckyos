@@ -14,7 +14,8 @@ import { bubbleStyle, bubbleWidthClass, type MessageRenderContext } from '../../
 import { FallbackMessage, MessageFooter, MessageRow } from '../../components/conversation/history/renderers'
 import { effectiveContent, messageObjId } from '../../components/conversation/history/relations'
 import { parseFriendNotice } from '../../components/conversation/model/friendNotice'
-import { groupErrorCode, groupErrorText, isAgentGroupDisabled, parseGroupNotice } from '../../components/conversation/model/groupNotice'
+import { groupErrorCode, isAgentGroupDisabled, parseGroupNotice } from '../../components/conversation/model/groupNotice'
+import { groupFailureText } from './groupModel'
 import { messageNotify, type MessageObject } from '../../components/conversation/model/msgobj'
 import { AgentGroupSettingsLink } from './AgentGroupSettingsLink'
 import { NotifyCard } from './notify/NotifyCard'
@@ -117,7 +118,7 @@ export function GroupNoticeMessage({ message, context }: { message: MessageObjec
   const run = (operation: ((message: MessageObject) => Promise<void>) | undefined, doneKey: string) => {
     if (!operation || state === 'pending') return
     setState('pending'); setError(''); setAgentGroupDisabled(false)
-    void operation(message).then(() => { setState('done'); setOutcome(doneKey) }, failure => { setState('idle'); setError(groupErrorText(t, failure)); setErrorReason(groupErrorCode(failure)); setAgentGroupDisabled(isAgentGroupDisabled(failure)) })
+    void operation(message).then(() => { setState('done'); setOutcome(doneKey) }, failure => { setState('idle'); setError(groupFailureText(t, failure)); setErrorReason(groupErrorCode(failure)); setAgentGroupDisabled(isAgentGroupDisabled(failure)) })
   }
   const forAgent = invitation?.memberDid && invitation.memberDid !== context.selfDid ? nameOf(invitation.memberDid) : undefined
   const line = invitation ? (forAgent ? t('messagehub.group.invitedAgent', undefined, { name: inviter, agent: forAgent }) : t('messagehub.group.invitedBy', undefined, { name: inviter }))

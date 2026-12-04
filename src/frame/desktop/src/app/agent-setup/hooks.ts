@@ -13,7 +13,8 @@ import {
   type AgentTemplate,
   type UserDetail,
 } from '../../api/user_mgr'
-import { onOwnProfileChanged } from './events'
+import { fetchMainAgent } from '../users-agents/datamodel/api'
+import { onAgentsChanged, onOwnProfileChanged } from './events'
 import {
   agentSetupDraftKey,
   classifyAgentError,
@@ -206,4 +207,25 @@ export function useProductInfo() {
     return () => { cancelled = true }
   }, [])
   return product
+}
+
+/**
+ * Whether the next Agent becomes the user's main Agent (they have none yet), so it must read and write.
+ * A failed read leaves it unlocked and the backend decides.
+ */
+export function useBecomesMainAgent(userId: string) {
+  const [becomesMain, setBecomesMain] = useState(false)
+  const [version, setVersion] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchMainAgent(userId).then((main) => {
+      if (!cancelled && main) setBecomesMain(main.agentId === null)
+    })
+    return () => { cancelled = true }
+  }, [userId, version])
+
+  useEffect(() => onAgentsChanged(() => setVersion((value) => value + 1)), [])
+
+  return { becomesMain, reload: () => setVersion((value) => value + 1) }
 }

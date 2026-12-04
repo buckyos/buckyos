@@ -1,4 +1,4 @@
-import { AppFrameClient, embedderOrigin, originInZone, type AppInstallerParams, type AppInstallerResult } from 'buckyos/app-frame'
+import { AppFrameClient, embedderOrigin, originInZone, type AppInstallerParams, type AppInstallerResult, type AppOpenErrorCode, type AppOpenReply } from 'buckyos/app-frame'
 import { SystemDialogError, type ContentSelector, type ZoneContent } from 'buckyos/content'
 import { NfspClient } from 'buckyos/nfsp'
 import { lang, setLanguage } from './i18n'
@@ -96,6 +96,19 @@ export async function pickFile(accept: ContentSelector[] = []): Promise<File | n
   const item = result.items[0]
   if (item.origin === 'local') return item.kind === 'file' ? item.file : null
   return readZoneFile(item)
+}
+
+/**
+ * Opens a page of another App of the Zone where this page is: a window of the Desktop (or of the BuckyOS client) that
+ * embeds it, else what the system opens from a tab of its own. When the system cannot, `fallback` opens in a new tab
+ * and the code says why; null when it opened.
+ */
+export async function openInSystem(app: string, path: string, fallback: string): Promise<AppOpenErrorCode | null> {
+  const client = await startAppFrame()
+  const reply: AppOpenReply = client ? await client.openApp({ app, path }) : { ok: false, code: 'unsupported' }
+  if (reply.ok) return null
+  window.open(fallback, '_blank', 'noopener')
+  return reply.code
 }
 
 /**

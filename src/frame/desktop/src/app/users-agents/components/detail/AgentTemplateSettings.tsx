@@ -13,8 +13,8 @@ import {
   type AgentTemplatePlanItem,
   type AgentTemplateUpdatePlan,
 } from '../../../../api/user_mgr'
-import { errorMessage } from '../../../agent-setup/model'
-import { useUsersAgentsStore } from '../../hooks/use-users-agents-store'
+import { classifyAgentError, errorMessage } from '../../../agent-setup/model'
+import { useUsersAgentsSnapshot, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import type { AgentEntity } from '../../datamodel/types'
 
 const GROUPS = ['added', 'updated', 'kept', 'removed'] as const
@@ -144,6 +144,8 @@ function TemplateUpdatePanel({
 export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
   const { t } = useI18n()
   const store = useUsersAgentsStore()
+  const { mainAgents } = useUsersAgentsSnapshot()
+  const isMain = mainAgents[agent.ownerUserId]?.agentId === agent.id
   const ready = agent.install?.state === 'ready'
   const template = agent.template
   const follows = agent.settings?.template_auto_update !== false
@@ -183,7 +185,9 @@ export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
     const detail = errorMessage(failure)
     setError(detail.includes('template_update_required')
       ? t('agentTemplates.agent.templateUpdateRequired')
-      : t('agentTemplates.agent.updateFailed', undefined, { detail }))
+      : classifyAgentError(failure).kind === 'main_agent_read_only'
+        ? t('usersAgents.agent.mainMustReadWrite')
+        : t('agentTemplates.agent.updateFailed', undefined, { detail }))
   }
 
   const done = (message: string) => {
@@ -268,9 +272,10 @@ export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
           sx={{ minWidth: 220 }}
         >
           <MenuItem value="read_write">{t('agentSetup.permission.read_write')}</MenuItem>
-          <MenuItem value="read_only">{t('agentSetup.permission.read_only')}</MenuItem>
+          <MenuItem value="read_only" disabled={isMain && agent.permissionMode === 'read_write'}>{t('agentSetup.permission.read_only')}</MenuItem>
         </TextField>
         <p className="text-[12px] leading-5 text-[color:var(--cp-muted)]">{t('agentTemplates.agent.permissionHint')}</p>
+        {isMain ? <p className="text-[12px] leading-5 text-[color:var(--cp-muted)]" data-testid="agent-permission-main">{t('usersAgents.agent.mainMustReadWrite')}</p> : null}
       </div>
 
       <div className="space-y-1">

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import clsx from 'clsx'
 import {
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   Globe,
@@ -10,21 +11,25 @@ import {
   Minus,
   Pencil,
   Plus,
+  Send,
   Settings,
   Trash2,
 } from 'lucide-react'
 import { useSWRConfig } from 'swr'
+import { systemOpenAppUrl } from 'buckyos/open-app'
 import { lang, ago, t, type TextKey } from '../i18n'
-import { didName, fmtTokens, messageHubHref, sessionHref, useQuery } from '../lib'
+import { didName, fmtTokens, messageHubLink, sessionHref, useAppLink, useQuery, type AppLink } from '../lib'
 import {
   dataModel,
   type AgentProfile,
   type ModelUsage,
+  type MsgTunnel,
+  type MsgTunnelState,
   type RegistryEntry,
   type UiBinding,
 } from '../model'
 import { pickFile } from '../pickFile'
-import { outerTarget, pauseLabel, topInterrupted } from '../runtimes'
+import { pauseLabel, topInterrupted } from '../runtimes'
 import { Dialog } from '../shell'
 import { ErrorBox } from '../ui'
 import { GoalList } from './Goals'
@@ -37,6 +42,7 @@ const AVATAR_SIZE = 192
 const NAME_MAX = 64
 const BIO_MAX = 500
 const TOP_MODELS = 3
+const TELEGRAM_BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{30,}$/
 
 function Avatar({ profile, src, className }: { profile: AgentProfile; src?: string | null; className?: string }) {
   const image = src === undefined ? profile.avatar : src
@@ -64,6 +70,142 @@ const toAvatar = async (file: File): Promise<string> => {
   ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE)
   bitmap.close()
   return canvas.toDataURL('image/jpeg', 0.85)
+}
+
+const TUNNEL_STATE: Record<MsgTunnelState, { key: TextKey; tone: string }> = {
+  none: { key: 'channelStateNone', tone: 'text-mute' },
+  skipped: { key: 'channelStateNone', tone: 'text-mute' },
+  pending: { key: 'channelStatePending', tone: 'text-warn' },
+  bound: { key: 'channelStateBound', tone: 'text-ok' },
+  failed: { key: 'channelStateFailed', tone: 'text-bad' },
+}
+
+// The control panel's reasons (`<code>: <detail>`), in the owner's words.
+const CHANNEL_ERRORS: [string, TextKey][] = [
+  ['owner_identity_missing', 'channelErrIdentity'],
+  ['telegram_bot_invalid', 'channelErrBot'],
+  ['invalid_bot_token', 'channelErrBot'],
+  ['telegram_unreachable', 'channelErrUnreachable'],
+  ['tunnel_not_found', 'channelErrNotFound'],
+]
+
+const channelError = (error: unknown): unknown => {
+  const message = error instanceof Error ? error.message : String(error)
+  const known = CHANNEL_ERRORS.find(([code]) => message.includes(code))
+  return known ? new Error(t(known[1])) : error
+}
+
+/** The Telegram channel: bound, changed and removed at once, apart from the profile's Save. */
+function ChannelSection({ profile }: { profile: AgentProfile }) {
+  const tunnel = useQuery(['agent.msg_tunnel'], () => dataModel.msgTunnel(), false)
+  const app = useAppLink()
+  const [entering, setEntering] = useState(false)
+  const [token, setToken] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const current = tunnel.data
+  const valid = TELEGRAM_BOT_TOKEN_PATTERN.test(token.trim())
+  const run = async (action: () => Promise<MsgTunnel>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await tunnel.mutate(await action(), { revalidate: false })
+      setEntering(false)
+      setToken('')
+      setConfirming(false)
+    } catch (e) {
+      setError(channelError(e))
+      if (e instanceof Error && e.message.includes('owner_identity_missing')) await tunnel.mutate()
+    } finally {
+      setBusy(false)
+    }
+  }
+  const bind = () => {
+    if (current && valid) void run(() => dataModel.setMsgTunnel(current, token.trim()))
+  }
+  const ownProfile: AppLink | null = profile.desktop_url
+    ? { app: 'users-agents', path: '/self', href: systemOpenAppUrl(new URL(profile.desktop_url).origin, { app: 'users-agents', path: '/self' }) }
+    : null
+  const state = current && TUNNEL_STATE[current.state]
+
+  return (
+    <section className="mb-4" data-testid="channel-section">
+      <h4 className="mb-1 text-sm text-mute">{t('channelTitle')}</h4>
+      <div className="rounded-xl border border-line px-3 py-2" data-testid="channel-telegram">
+        <div className="flex min-h-9 items-center gap-2">
+          <Send size={16} className="shrink-0 text-mute" />
+          <span className="font-medium">Telegram</span>
+          {current?.bot_account_id && <span className="min-w-0 truncate text-sm" data-testid="channel-bot">@{current.bot_account_id}</span>}
+          {state && <span className={clsx('ml-auto shrink-0 text-xs', state.tone)} data-testid="channel-state">{t(state.key)}</span>}
+        </div>
+        <ErrorBox error={tunnel.error} />
+        {!current ? (
+          !tunnel.error && <p className="py-1 text-sm text-mute">{t('loading')}</p>
+        ) : confirming ? (
+          <div role="group" aria-label={t('channelUnbind')}>
+            <p className="py-1 text-sm">{t('channelUnbindConfirm', { bot: current.bot_account_id ?? '' })}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="tap px-3" disabled={busy} onClick={() => setConfirming(false)}>{t('cancel')}</button>
+              <button type="button" className="tap bg-bad px-3 text-on-primary" disabled={busy} onClick={() => void run(() => dataModel.removeMsgTunnel(current))}>
+                {t('channelUnbind')}
+              </button>
+            </div>
+          </div>
+        ) : entering ? (
+          <div>
+            <label className="block text-sm text-mute">
+              {t('channelBotToken')}
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                className="mt-1 block min-h-11 w-full rounded-xl border border-line bg-bg px-3 font-mono text-base text-fg"
+                value={token}
+                aria-invalid={Boolean(token.trim()) && !valid}
+                onChange={(e) => setToken(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return
+                  e.preventDefault()
+                  bind()
+                }}
+              />
+            </label>
+            <p className={clsx('mt-1 text-xs', token.trim() && !valid ? 'text-bad' : 'text-mute')}>
+              {t(token.trim() && !valid ? 'channelBotTokenInvalid' : 'channelBotTokenHint')}
+            </p>
+            <div className="mt-1 flex justify-end gap-2">
+              <button type="button" className="tap px-3" disabled={busy} onClick={() => { setEntering(false); setToken('') }}>{t('cancel')}</button>
+              <button type="button" className="tap bg-accent px-3 text-panel" disabled={busy || !valid} onClick={bind}>{t('channelBind')}</button>
+            </div>
+          </div>
+        ) : !current.owner_identity && !current.bot_account_id ? (
+          <div>
+            <p className="py-1 text-sm text-mute">{t('channelIdentityMissing')}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="tap px-3" disabled={tunnel.isValidating} onClick={() => void tunnel.mutate()}>{t('channelRecheck')}</button>
+              {ownProfile && (
+                <a href={ownProfile.href} onClick={app.open(ownProfile)} className="tap px-3 text-accent" data-testid="channel-open-profile">
+                  {t('channelOpenProfile')}
+                </a>
+              )}
+            </div>
+          </div>
+        ) : current.bot_account_id ? (
+          <div className="flex justify-end gap-2">
+            <button type="button" className="tap px-3" disabled={busy} onClick={() => setEntering(true)}>{t('channelReplace')}</button>
+            <button type="button" className="tap px-3 text-bad" disabled={busy} onClick={() => setConfirming(true)}>{t('channelUnbind')}</button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 py-1 text-sm text-mute">{t('channelTelegramHint')}</p>
+            <button type="button" className="tap shrink-0 px-3 text-accent" onClick={() => setEntering(true)}>{t('channelBind')}</button>
+          </div>
+        )}
+        <ErrorBox error={error ?? app.error} />
+      </div>
+    </section>
+  )
 }
 
 function ProfileDialog({ profile, onClose }: { profile: AgentProfile; onClose: () => void }) {
@@ -100,7 +242,7 @@ function ProfileDialog({ profile, onClose }: { profile: AgentProfile; onClose: (
     try {
       // Unchanged fields are not sent: a name that is only the fallback
       // (the agent's user name) stays a fallback.
-      const saved = await dataModel.setProfile({
+      const saved = await dataModel.setProfile(profile, {
         ...(name.trim() !== profile.display_name ? { display_name: name.trim() } : {}),
         ...(bio.trim() !== profile.bio ? { bio: bio.trim() } : {}),
         ...(avatar !== profile.avatar ? { avatar: avatar ?? '' } : {}),
@@ -164,6 +306,7 @@ function ProfileDialog({ profile, onClose }: { profile: AgentProfile; onClose: (
             onChange={(e) => setBio(e.target.value)}
           />
         </label>
+        {profile.desktop_url && <ChannelSection profile={profile} />}
         <ErrorBox error={error} />
         <div className="flex gap-2">
           <button type="button" className="tap flex-1 border border-line" onClick={onClose} disabled={busy}>
@@ -178,9 +321,14 @@ function ProfileDialog({ profile, onClose }: { profile: AgentProfile; onClose: (
   )
 }
 
-function AgentCard({ profile }: { profile: AgentProfile }) {
+/**
+ * The agent as a profile: who it is, and the three ways on from here. Opening a session goes to MessageHub where this
+ * page is (a Desktop window, the BuckyOS client); outside a Zone, to the latest conversation's detail page.
+ */
+function AgentCard({ profile, latestUi }: { profile: AgentProfile; latestUi?: RegistryEntry }) {
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  const app = useAppLink()
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(profile.agent_did)
@@ -190,56 +338,64 @@ function AgentCard({ profile }: { profile: AgentProfile }) {
       // no clipboard here (insecure origin); the DID stays selectable
     }
   }
+  const hub = messageHubLink(profile)
+  const sessionTarget = hub?.href ?? (latestUi ? sessionHref(latestUi.session_id) : undefined)
+  const did = encodeURIComponent(profile.agent_did)
+  const browser: AppLink | null = profile.desktop_url
+    ? { app: 'agent-browser', path: `/?agent=${did}`, href: `${profile.desktop_url}/?agent_browser=${did}` }
+    : null
   return (
-    <section className="card overflow-hidden" data-testid="agent-card">
-      <div className="flex items-start gap-4 p-4">
-        <Avatar profile={profile} className="h-16 w-16 text-2xl" />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold leading-tight">{profile.display_name}</h1>
-          <p className={clsx('mt-1 line-clamp-3 whitespace-pre-line text-sm', profile.bio ? 'text-fg' : 'text-mute')}>
-            {profile.bio || t('noBio')}
-          </p>
-        </div>
-        {profile.editable && (
-          <button className="tap -mr-2 -mt-1 px-3 text-accent" onClick={() => setEditing(true)} aria-label={t('editProfile')}>
-            <Pencil size={16} />
-            <span className="hidden sm:inline">{t('edit')}</span>
-          </button>
-        )}
-      </div>
-      <div className="border-t border-line">
-        <button className="flex min-h-11 w-full items-center gap-3 px-4 text-left" onClick={() => void copy()} aria-label={t('copyDid')}>
-          <span className="shrink-0 text-xs font-medium text-mute">DID</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" data-testid="agent-did">{profile.agent_did}</span>
-          <span className="flex shrink-0 items-center gap-1 text-xs text-mute">
-            {copied ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
-            {copied && t('copied')}
-          </span>
+    <section className="card relative overflow-hidden" data-testid="agent-card">
+      {profile.editable && (
+        <button className="tap absolute right-1 top-1 w-11 px-0 text-mute hover:text-accent" onClick={() => setEditing(true)} aria-label={t('editProfile')} title={t('editProfile')}>
+          <Pencil size={18} />
         </button>
-        <a href="#/agent" className="flex min-h-12 items-center gap-3 border-t border-line px-4">
-          <Settings size={18} className="shrink-0 text-mute" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium">{t('settings')}</span>
-            <span className="block truncate text-xs text-mute">{t('settingsHint')}</span>
-          </span>
-          <ChevronRight size={18} className="shrink-0 text-mute" />
+      )}
+      <div className="flex flex-col items-center px-4 pt-6 text-center">
+        <Avatar profile={profile} className="h-20 w-20 text-3xl sm:h-24 sm:w-24 sm:text-4xl" />
+        <h1 className="mt-3 max-w-full truncate text-xl font-semibold leading-tight">{profile.display_name}</h1>
+        <p className={clsx('mt-1 line-clamp-3 max-w-prose whitespace-pre-line text-sm', profile.bio ? 'text-fg' : 'text-mute')}>
+          {profile.bio || t('noBio')}
+        </p>
+        <button
+          className="mt-2 inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full bg-soft px-3 text-xs text-mute"
+          onClick={() => void copy()}
+          aria-label={t('copyDid')}
+          title={t('copyDid')}
+        >
+          <span className="min-w-0 truncate font-mono" data-testid="agent-did">{profile.agent_did}</span>
+          {copied ? <Check size={14} className="shrink-0 text-ok" /> : <Copy size={14} className="shrink-0" />}
+          {copied && <span className="shrink-0">{t('copied')}</span>}
+        </button>
+      </div>
+      <div className="flex gap-2 p-4" data-testid="agent-actions">
+        <a
+          href={sessionTarget}
+          onClick={hub ? app.open(hub) : undefined}
+          aria-label={t('openSession')}
+          aria-disabled={!sessionTarget}
+          data-testid="open-default-session"
+          className={clsx('tap tap-fit bg-accent text-panel', browser ? 'flex-[2]' : 'flex-1', !sessionTarget && 'pointer-events-none opacity-50')}
+        >
+          <MessageCircle size={18} />
+          <span>{t('openSession')}</span>
         </a>
-        {profile.desktop_url && (
-          <a
-            href={`${profile.desktop_url}/?agent_browser=${encodeURIComponent(profile.agent_did)}`}
-            target={outerTarget}
-            className="flex min-h-12 items-center gap-3 border-t border-line px-4"
-            data-testid="open-agent-browser"
-          >
-            <Globe size={18} className="shrink-0 text-mute" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium">{t('agentBrowser')}</span>
-              <span className="block truncate text-xs text-mute">{t('agentBrowserHint')}</span>
-            </span>
-            <ChevronRight size={18} className="shrink-0 text-mute" />
+        {browser && (
+          <a href={browser.href} onClick={app.open(browser)} aria-label={t('agentBrowser')} data-testid="open-agent-browser" className="tap tap-fit flex-1 bg-soft">
+            <Globe size={18} />
+            <span>{t('agentBrowser')}</span>
           </a>
         )}
+        <a href="#/agent" aria-label={t('settings')} data-testid="open-settings" className="tap tap-fit flex-1 bg-soft">
+          <Settings size={18} />
+          <span>{t('settings')}</span>
+        </a>
       </div>
+      {app.error && (
+        <div className="px-4">
+          <ErrorBox error={app.error} />
+        </div>
+      )}
       {editing && <ProfileDialog profile={profile} onClose={() => setEditing(false)} />}
     </section>
   )
@@ -272,9 +428,9 @@ const sessionStatus = (e: RegistryEntry): { key: TextKey; tone: string } => {
 
 function Stat({ label, value, tone, testId }: { label: string; value: number | undefined; tone?: string; testId: string }) {
   return (
-    <div className="rounded-xl bg-soft px-3 py-2.5" data-testid={testId}>
-      <div className={clsx('text-2xl font-semibold tabular-nums leading-tight', tone)}>{value ?? '–'}</div>
-      <div className="text-xs text-mute">{label}</div>
+    <div className={clsx('flex min-w-0 items-baseline justify-center gap-1.5', value === 0 && 'opacity-50')} data-testid={testId}>
+      <span className={clsx('text-lg font-semibold tabular-nums', value ? tone : 'text-mute')}>{value ?? '–'}</span>
+      <span className="truncate text-xs text-mute">{label}</span>
     </div>
   )
 }
@@ -304,38 +460,46 @@ function ModelRow({ usage, max }: { usage: ModelUsage; max: number }) {
 function Overview({ entries }: { entries?: RegistryEntry[] }) {
   const usage = useQuery(['usage.models'], () => dataModel.usageModels())
   const models = usage.data?.models.slice(0, TOP_MODELS) ?? []
+  const top = models[0]
   return (
-    <section className="card p-4" data-testid="work-overview">
-      <h2 className="mb-3 text-base font-semibold">{t('overview')}</h2>
-      <div className="grid grid-cols-4 gap-2">
+    <section className="card px-4 py-3" data-testid="work-overview">
+      <h2 className="mb-1 text-base font-semibold">{t('overview')}</h2>
+      <div className="grid grid-cols-4 gap-2 py-1">
         <Stat testId="stat-working" label={t('working')} value={entries?.filter(isWorking).length} tone="text-accent" />
         <Stat testId="stat-waiting" label={t('waiting')} value={entries?.filter(isWaiting).length} tone="text-warn" />
         <Stat testId="stat-failed" label={t('failed')} value={entries?.filter(isFailed).length} tone="text-bad" />
         <Stat testId="stat-total" label={t('total')} value={entries?.length} />
       </div>
-
-      <div data-testid="model-usage">
-        <div className="mt-4 grid grid-cols-[minmax(0,1fr)_3.5rem_3.5rem_3.75rem] gap-x-2 text-xs text-mute">
-          <span className="font-medium">{t('topModels')}</span>
-          <span className="text-right">{t('lastHour')}</span>
-          <span className="text-right">{t('lastDay')}</span>
-          <span className="text-right">{t('allTime')}</span>
-        </div>
-        <ErrorBox error={usage.error} />
-        {models.length ? (
-          <div className="divide-y divide-line">
-            {models.map((m) => (
-              <ModelRow key={m.model} usage={m} max={models[0].all.total} />
-            ))}
-          </div>
+      <ErrorBox error={usage.error} />
+      <div className="mt-1 border-t border-line" data-testid="model-usage">
+        {top ? (
+          <details className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm [&::-webkit-details-marker]:hidden" data-testid="model-summary">
+              <span className="shrink-0 text-xs text-mute">{t('modelUsage')}</span>
+              <span className="min-w-0 flex-1 truncate font-medium" title={top.model}>{top.model.split('@')[0]}</span>
+              <span className="shrink-0 tabular-nums">{fmtTokens(top.all.total)} <span className="text-xs text-mute">{t('tokens')}</span></span>
+              <ChevronDown size={16} className="shrink-0 text-mute transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_3.5rem_3.75rem] gap-x-2 text-xs text-mute">
+              <span className="font-medium">{t('topModels')}</span>
+              <span className="text-right">{t('lastHour')}</span>
+              <span className="text-right">{t('lastDay')}</span>
+              <span className="text-right">{t('allTime')}</span>
+            </div>
+            <div className="divide-y divide-line">
+              {models.map((m) => (
+                <ModelRow key={m.model} usage={m} max={top.all.total} />
+              ))}
+            </div>
+            {usage.data?.since_ms != null && (
+              <p className="pb-1 text-xs text-mute">
+                {t('usageSince', { date: new Date(usage.data.since_ms).toLocaleDateString(lang) })} · {t('tokens')}
+              </p>
+            )}
+          </details>
         ) : (
-          <p className="py-3 text-sm text-mute">
+          <p className="flex min-h-11 items-center text-sm text-mute">
             {usage.isLoading ? t('loading') : usage.data === null ? t('usageUnsupported') : t('noUsage')}
-          </p>
-        )}
-        {usage.data?.since_ms != null && (
-          <p className="text-xs text-mute">
-            {t('usageSince', { date: new Date(usage.data.since_ms).toLocaleDateString(lang) })} · {t('tokens')}
           </p>
         )}
       </div>
@@ -434,6 +598,7 @@ function SessionRow({
   bindings,
   open,
   toggle,
+  openLink,
 }: {
   entry: RegistryEntry
   depth: number
@@ -442,11 +607,12 @@ function SessionRow({
   bindings: Map<string, UiBinding>
   open: Set<string>
   toggle: (sid: string) => void
+  openLink: ReturnType<typeof useAppLink>['open']
 }) {
   const kids = tree.children.get(entry.session_id) ?? []
   const expanded = open.has(entry.session_id)
   const binding = bindings.get(entry.session_id)
-  const hub = messageHubHref(profile, entry, binding)
+  const hub = messageHubLink(profile, entry, binding)
   const status = sessionStatus(entry)
   const kind = KIND_LABEL[entry.kind]
   const line = entry.kind === 'ui' ? entry.status.one_line_status : entry.status.one_line_status || entry.status.report_brief
@@ -468,8 +634,8 @@ function SessionRow({
           <span className="w-10 shrink-0" />
         )}
         <a
-          href={hub ?? sessionHref(entry.session_id)}
-          target={hub ? outerTarget : undefined}
+          href={hub?.href ?? sessionHref(entry.session_id)}
+          onClick={hub ? openLink(hub) : undefined}
           title={t(hub ? 'opensMessageHub' : 'opensDetail')}
           data-target={hub ? 'messagehub' : 'detail'}
           className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pr-2 active:bg-soft"
@@ -489,7 +655,7 @@ function SessionRow({
       {expanded && (
         <ul>
           {kids.map((c) => (
-            <SessionRow key={c.session_id} entry={c} depth={depth + 1} tree={tree} profile={profile} bindings={bindings} open={open} toggle={toggle} />
+            <SessionRow key={c.session_id} entry={c} depth={depth + 1} tree={tree} profile={profile} bindings={bindings} open={open} toggle={toggle} openLink={openLink} />
           ))}
         </ul>
       )}
@@ -497,25 +663,22 @@ function SessionRow({
   )
 }
 
-function SessionList({ entries, profile, loading, bindings, bindingError }: {
+function SessionList({ entries, tree, profile, loading, bindings, bindingError }: {
   entries?: RegistryEntry[]
+  tree: Tree
   profile: AgentProfile
   loading: boolean
   bindings: Map<string, UiBinding>
   bindingError?: unknown
 }) {
-  const tree = useMemo(() => toTree(entries ?? []), [entries])
   const [open, setOpen] = useState<Set<string>>(new Set())
+  const app = useAppLink()
   const toggle = (sid: string) =>
     setOpen((previous) => {
       const next = new Set(previous)
       if (!next.delete(sid)) next.add(sid)
       return next
     })
-  // Outside a zone there is no MessageHub: the default conversation is the
-  // latest UI session, shown on its detail page.
-  const latestUi = tree.roots.find((e) => e.kind === 'ui')
-  const defaultHref = messageHubHref(profile) ?? (latestUi ? sessionHref(latestUi.session_id) : undefined)
   return (
     <section className="card p-4" data-testid="session-list">
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -524,21 +687,11 @@ function SessionList({ entries, profile, loading, bindings, bindingError }: {
           {entries && <span className="ml-1.5 text-sm font-normal text-mute">{tree.roots.length}</span>}
         </h2>
       </div>
-      <a
-        href={defaultHref}
-        target={profile.desktop_url ? outerTarget : undefined}
-        aria-disabled={!defaultHref}
-        data-testid="open-default-session"
-        className={clsx('tap mb-2 w-full bg-accent text-panel', !defaultHref && 'pointer-events-none opacity-50')}
-      >
-        <MessageCircle size={18} />
-        {t('openDefault')}
-      </a>
-      <ErrorBox error={bindingError} />
+      <ErrorBox error={bindingError ?? app.error} />
       {tree.roots.length ? (
         <ul className="-mx-2 divide-y divide-line">
           {tree.roots.map((e) => (
-            <SessionRow key={e.session_id} entry={e} depth={0} tree={tree} profile={profile} bindings={bindings} open={open} toggle={toggle} />
+            <SessionRow key={e.session_id} entry={e} depth={0} tree={tree} profile={profile} bindings={bindings} open={open} toggle={toggle} openLink={app.open} />
           ))}
         </ul>
       ) : (
@@ -553,15 +706,16 @@ export default function HomePage() {
   const sessions = useQuery(['sessions.query'], () => dataModel.sessions())
   const bindingList = useQuery(['ui.bindings'], () => dataModel.uiBindings())
   const bindings = useMemo(() => new Map((bindingList.data ?? []).map((b) => [b.session_id, b])), [bindingList.data])
+  const tree = useMemo(() => toTree(sessions.data ?? []), [sessions.data])
   return (
     <div className="home mx-auto max-w-5xl">
       <ErrorBox error={profile.error ?? sessions.error} />
       {profile.data ? (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <Interrupted entries={sessions.data ?? []} bindings={bindings} refresh={() => sessions.mutate()} />
+          <AgentCard profile={profile.data} latestUi={tree.roots.find((e) => e.kind === 'ui')} />
           <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
             <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-              <AgentCard profile={profile.data} />
               <Overview entries={sessions.data} />
               <MemoryCard />
               <GoalList />
@@ -569,7 +723,7 @@ export default function HomePage() {
               <WorkspaceList entries={sessions.data} />
               <RuntimeList />
             </div>
-            <SessionList entries={sessions.data} profile={profile.data} loading={sessions.isLoading} bindings={bindings} bindingError={bindingList.error} />
+            <SessionList entries={sessions.data} tree={tree} profile={profile.data} loading={sessions.isLoading} bindings={bindings} bindingError={bindingList.error} />
           </div>
         </div>
       ) : (

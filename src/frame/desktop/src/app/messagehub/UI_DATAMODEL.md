@@ -1124,7 +1124,7 @@ Reader 的三种实现：
 纯规则在 `groupModel.ts`（邀请链接、成员排序）、`components/conversation/model/groupNotice.ts`（通知解析、错误码、编辑窗口）和 `components/conversation/history/relations.ts`（消息关系折叠）；
 store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup / updateGroupProfile / inviteGroupMembers / removeGroupMember / approveGroupMember / rejectGroupMember / updateGroupMemberRole / moderateGroupMember / transferGroupOwner / cancelGroupOwnerTransfer / acceptGroupOwnerTransfer / createGroupInviteLink / revokeGroupInviteLink / requestGroupJoin / leaveGroup / deleteGroup / groupInvitation / acceptGroupInvitation / manageGroupSession / groupSessionMembers / ensureGroupSessionMembers / addGroupSessionMembers / removeGroupSessionMember / leaveGroupSession / inviteGroupSessionGuest / acceptGroupSessionInvitation / readReceipt`。
 
-**信任与同意**：入群不需要成员签名的 proof，只看群一方（Owner / Admin 的邀请、邀请链接、`join_policy`）和成员一方（本人在卡片上接受；好友邀请由 msg-center 自动接受；Agent 只自动接受其 owner 的邀请，其他人的邀请由 owner 代为接受）是否同意。请求认证只用登录 token。
+**信任与同意**：入群不需要成员签名的 proof，只看群一方（Owner / Admin 的邀请、邀请链接、`join_policy`）和成员一方（本人在卡片上接受；好友邀请由 msg-center 自动接受；Agent 只自动接受其 owner 的邀请，其他人的邀请由 owner 代为接受）是否同意。Agent 只能加入 owner 也在的群：host 以 `agent_owner_not_member` 拒绝时，建群、邀请失败列表、邀请卡片和群面板都显示 `messagehub.groupError.agent-owner-not-member`（`groupFailureText`）；选人器的候选不带 Agent 的 owner，不预先置灰。owner 退群或被移除时其 Agent 一起离开，时间线显示 `entity.member_left_with_owner`。请求认证只用登录 token。
 
 - **群目录**：self 视角加载 `group.list_by_member`（`items` 为本 Zone 托管，`joined` 为远端托管且未停止的群），`GroupDoc.profile.name` 作为群名。Agent 观察不加载，也不做任何群写入。
 - **会话键**：host 为本地成员写入登记行（`registered`、`origin = 'group'`、`peer_did = group DID`），`session_id` 是规范 MailboxAddress：默认 Session 为裸群 DID，具名 Session 为 `<group_did>/<编码后的 session_id>`。`groupSessionKey / groupSessionId` 负责互转。

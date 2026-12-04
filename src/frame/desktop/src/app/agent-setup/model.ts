@@ -37,25 +37,21 @@ export type AgentGuideState =
   | { kind: 'failed'; agent: AgentEntry }
   | { kind: 'linked'; agent: AgentEntry }
 
-const guidePriority: Record<string, number> = { ready: 0, bound: 1, provisioning: 2, failed: 3 }
+/** The caller's main Agent decides what the guide shows and opens; without one, their latest failed creation. */
+export function computeAgentGuideState(agents: readonly AgentEntry[], userId: string, mainAgentId: string | null): AgentGuideState {
+  const own = agents.filter((agent) => agent.owner_user_id === userId)
+  const main = mainAgentId ? own.find((agent) => agent.agent_id === mainAgentId) : undefined
+  if (main?.install?.state === 'ready') return { kind: 'linked', agent: main }
+  if (main?.install?.state === 'provisioning' || main?.install?.state === 'bound') return { kind: 'creating', agent: main }
+  const failed = own
+    .filter((agent) => agent.install?.state === 'failed')
+    .sort((a, b) => (b.install.created_at ?? 0) - (a.install.created_at ?? 0))[0]
+  return failed ? { kind: 'failed', agent: failed } : { kind: 'none' }
+}
 
-/** The caller's own Agent created from the desktop guide decides what the guide shows and opens. */
-export function computeAgentGuideState(agents: readonly AgentEntry[], userId: string): AgentGuideState {
-  const candidates = agents
-    .filter((agent) =>
-      agent.owner_user_id === userId &&
-      agent.settings?.desktop_entry === JARVIS_GUIDE_ENTRY &&
-      agent.install?.state in guidePriority,
-    )
-    .sort((a, b) =>
-      guidePriority[a.install.state] - guidePriority[b.install.state] ||
-      (b.install.created_at ?? 0) - (a.install.created_at ?? 0),
-    )
-  const agent = candidates[0]
-  if (!agent) return { kind: 'none' }
-  if (agent.install.state === 'ready') return { kind: 'linked', agent }
-  if (agent.install.state === 'failed') return { kind: 'failed', agent }
-  return { kind: 'creating', agent }
+/** The wizard entry an Agent was created from, so its status opens with its own draft. */
+export function agentSetupSourceOf(entry: AgentEntry): AgentSetupSource {
+  return entry.settings?.desktop_entry === JARVIS_GUIDE_ENTRY ? 'jarvis_guide' : 'users_agents'
 }
 
 /** Where an Agent's home is: the constructed App's Web entry, else its Users and Agents details. */
@@ -81,6 +77,8 @@ export type AgentErrorKind =
   | 'agent_busy'
   | 'cancel_unavailable'
   | 'agent_slot_occupied'
+  | 'main_agent_read_only'
+  | 'main_agent_undeletable'
   | 'not_found'
   | 'session_expired'
   | 'network'
@@ -103,6 +101,8 @@ const errorPrefixes: Array<[AgentErrorKind, RegExp]> = [
   ['agent_busy', /agent_busy:\s*(.*)$/is],
   ['cancel_unavailable', /cancel_unavailable:\s*(.*)$/is],
   ['agent_slot_occupied', /agent_slot_occupied:\s*(.*)$/is],
+  ['main_agent_read_only', /main_agent_read_only:\s*(.*)$/is],
+  ['main_agent_undeletable', /main_agent_undeletable:\s*(.*)$/is],
   ['not_found', /agent_not_found:\s*(.*)$/is],
 ]
 
@@ -265,7 +265,7 @@ export function newAgentSetupDraft(source: AgentSetupSource, idempotencyKey: str
     permissionMode: 'read_write',
     hostRuntimeEnabled: null,
     extraRuntimeIds: [],
-    allowGroup: false,
+    allowGroup: true,
     homestation: true,
     autoShareResults: true,
     templateId: null,
@@ -369,11 +369,17 @@ export function runsOnHost(draft: AgentSetupDraft, host: AgentRuntimeOffer | nul
   return draft.hostRuntimeEnabled ?? directory?.host_by_default ?? true
 }
 
+/** The user's first Agent becomes their main Agent, which must read and write. */
+export function withMainAgentRule<T extends Pick<AgentSetupDraft, 'permissionMode'>>(draft: T, becomesMain: boolean): T {
+  return becomesMain && draft.permissionMode !== 'read_write' ? { ...draft, permissionMode: 'read_write' } : draft
+}
+
 export function buildAgentCreateRequest(
   draft: AgentSetupDraft,
   botToken: string,
   host: AgentRuntimeOffer | null = null,
   directory: RuntimeChoiceDirectory = null,
+  becomesMain = false,
 ): AgentCreateRequest {
   const displayName = draft.displayName.trim()
   const bio = draft.bio.trim()
@@ -387,7 +393,7 @@ export function buildAgentCreateRequest(
       ...(bio ? { bio } : {}),
     },
     role_supplement: draft.roleSupplement.trim(),
-    permission_mode: draft.permissionMode,
+    permission_mode: withMainAgentRule(draft, becomesMain).permissionMode,
     runtimes: {
       [HOST_RUNTIME_ID]: enableHost ? { enabled: true } : null,
       ...Object.fromEntries(chosenExtraRuntimes(draft, directory).map((offer) => [offer.runtime_id, { enabled: true }])),

@@ -41,8 +41,8 @@ for (const viewport of [{ name: 'desktop', width: 1100, height: 720 }, { name: '
     await page.setViewportSize(viewport)
     for (const app of await systemApps(page)) {
       await page.goto(app.path)
-      // The guide goes on to the setup wizard.
-      const shown = app.id === 'agent-guide' ? 'agent-setup' : app.id
+      // The guide goes on to the main Agent's page.
+      const shown = app.id === 'agent-guide' ? 'users-agents' : app.id
       await expect(page.getByTestId(`standalone-${shown}`), app.id).toBeVisible({ timeout: 30_000 })
       await expect(page, app.id).not.toHaveTitle(/^(alice|BuckyOS)$/)
       await expectNoShell(page)

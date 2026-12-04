@@ -97,6 +97,16 @@ export const createKrpcDataModel = (): OpenDanDataModel => {
     }
   }
 
+  // The Control Panel with the owner's own session, for what a read-only agent's runtime may not ask it.
+  const controlPanel = async (method: string, params: Record<string, unknown>): Promise<void> => {
+    const client = new buckyos.kRPCClient('/kapi/control-panel/', null, null, { sessionTokenProvider: sessionToken })
+    try {
+      await client.call<unknown, Record<string, unknown>>(method, params)
+    } catch (error) {
+      throw toError(error)
+    }
+  }
+
   // A service older than the home page answers `unknown method`.
   const optional = async <T>(method: string, fallback: () => T | Promise<T>): Promise<T> => {
     try {
@@ -122,10 +132,29 @@ export const createKrpcDataModel = (): OpenDanDataModel => {
           bio: '',
           owner_did: null,
           desktop_url: null,
+          zone_agent_id: null,
+          read_only: false,
           editable: false,
         }
       }).then((p) => ({ ...p, editable: p.editable ?? true })),
-    setProfile: (patch) => call<AgentProfile>('agent.profile_set', { ...patch }).then((p) => ({ ...p, editable: true })),
+    setProfile: async (current, patch) => {
+      if (!current.read_only || !current.zone_agent_id) return call<AgentProfile>('agent.profile_set', { ...patch }).then((p) => ({ ...p, editable: true }))
+      await controlPanel('agent.profile.set', { agent_id: current.zone_agent_id, ...patch })
+      return call<AgentProfile>('agent.profile').then((p) => ({ ...p, editable: true }))
+    },
+    msgTunnel: () => call('agent.msg_tunnel'),
+    setMsgTunnel: async (current, botToken) => {
+      const params = { platform: current.platform, bot_token: botToken }
+      if (!current.read_only) return call('agent.msg_tunnel_set', params)
+      await controlPanel('agent.set_msg_tunnel', { agent_id: current.agent_id, ...params })
+      return call('agent.msg_tunnel')
+    },
+    removeMsgTunnel: async (current) => {
+      const params = { platform: current.platform }
+      if (!current.read_only) return call('agent.msg_tunnel_remove', params)
+      await controlPanel('agent.remove_msg_tunnel', { agent_id: current.agent_id, ...params })
+      return call('agent.msg_tunnel')
+    },
     usageModels: () => optional('usage.models', () => null),
     uiBindings: () => optional('ui.bindings', () => []),
     workspaces: () => call('home.workspaces'),

@@ -16,8 +16,10 @@
 //! - `session.work_tree {sid, unfinished_only?}`, `ui.conversation {peer_did,
 //!   session_id?}`: what a conversation's side panel shows.
 //! - `loader.status`: hosting state, modules, recent errors.
-//! - `agent.profile`, `agent.profile_set`, `usage.models`, `ui.bindings`:
-//!   the home page ([`crate::home`]).
+//! - `agent.profile`, `agent.profile_set`, `agent.msg_tunnel`,
+//!   `agent.msg_tunnel_set`, `agent.msg_tunnel_remove`, `usage.models`,
+//!   `ui.bindings`: the home page ([`crate::home`]). The message channel is
+//!   the owner's: no Agent binds or unbinds one.
 //! - `goals.*` of the facade, plus `goals.activate` / `goals.post` (a run
 //!   opportunity / a message for a Goal); a Goal changed here is reconciled
 //!   by the host right away.
@@ -580,6 +582,9 @@ impl StateService {
                 self.home.set_profile(params).await?;
                 self.home.profile(self.agent.as_ref()).await
             }
+            "agent.msg_tunnel" => self.home.msg_tunnel(self.agent.as_ref()).await,
+            "agent.msg_tunnel_set" => self.home.set_msg_tunnel(self.agent.as_ref(), params).await,
+            "agent.msg_tunnel_remove" => self.home.remove_msg_tunnel(self.agent.as_ref(), params).await,
             "usage.models" => self.home.usage_models(self.agent.as_ref()).await,
             "ui.bindings" => self.home.ui_bindings(self.agent.as_ref()).await,
             "home.workspaces" => self.home.workspaces(self.agent.as_ref()).await,
@@ -728,6 +733,8 @@ fn authorize_agent_method(
             format!("{method} is the owner's: watching an Agent's browser, taking it over and handing it back is what its user does (the Agent Browser app)")
         } else if method.starts_with("sync.") {
             format!("{method} is the owner's: an Agent never handles the credentials of a sync task (the owner enters them in the data source's properties)")
+        } else if method.starts_with("agent.msg_tunnel") {
+            format!("{method} is the owner's: an Agent does not bind or unbind its message channel (Edit profile on the Agent's home page)")
         } else {
             format!("{method} is the owner's: an Agent does not change which skills an Agent has (the Skills page, or `buckyos skill` as the owner)")
         }));
@@ -761,8 +768,8 @@ fn is_package_method(method: &str) -> bool {
 
 /// Methods only the owner calls (never an Agent's own App identity): which skills the Agent has (but a skill package,
 /// [`is_package_method`]), deleting what the Agent remembers (cognitions change only through consolidation; an Agent
-/// does not delete them on the owner's behalf), and the user's side of the Agent's browser (`browser.screen` is the
-/// screen's handshake, not a kRPC method).
+/// does not delete them on the owner's behalf), the user's side of the Agent's browser (`browser.screen` is the
+/// screen's handshake, not a kRPC method) and the Agent's message channel (a bot token is a credential).
 fn is_owner_only(method: &str) -> bool {
     matches!(
         method,
@@ -783,6 +790,8 @@ fn is_owner_only(method: &str) -> bool {
             | "browser.visits_clear"
             | "browser.screen"
             | "sync.set_secret"
+            | "agent.msg_tunnel_set"
+            | "agent.msg_tunnel_remove"
     )
 }
 
@@ -853,6 +862,7 @@ fn is_read(method: &str) -> bool {
             | "session.work_tree"
             | "ui.conversation"
             | "agent.profile"
+            | "agent.msg_tunnel"
             | "usage.models"
             | "ui.bindings"
             | "home.workspaces"
@@ -887,6 +897,8 @@ fn is_operation(method: &str) -> bool {
             | "session.decide"
             | "session.post"
             | "agent.profile_set"
+            | "agent.msg_tunnel_set"
+            | "agent.msg_tunnel_remove"
             | "runtimes.settings_set"
             | "runtimes.remove"
             | "skills.status"
@@ -1086,7 +1098,7 @@ mod permission_tests {
             "goals.schedule", "goals.stats", "goals.jobs", "goals.job_runs", "goals.job_log", "goals.check_script", "memory.status", "notify.state", "notify.list", "session.read", "session.worklog", "session.work_cards",
             "session.work_tree", "ui.conversation",
             "home.summary", "memory.overview", "memory.list", "memory.read", "deliveries.recent",
-            "agent.profile", "usage.models", "ui.bindings", "home.workspaces", "loader.status", "runtimes.settings", "runtimes.impact",
+            "agent.profile", "agent.msg_tunnel", "usage.models", "ui.bindings", "home.workspaces", "loader.status", "runtimes.settings", "runtimes.impact",
             "browser.status", "browser.page_hint", "sync.list", "sync.get", "sync.runs",
         ] {
             for target in [OWN_APP, OTHER_APP] {
@@ -1185,6 +1197,8 @@ mod permission_tests {
             "browser.visits_set_enabled", "browser.visits_clear",
             // The credentials of a sync task are entered by the owner only.
             "sync.set_secret",
+            // So is a message channel's bot token: an Agent neither binds nor unbinds its channel.
+            "agent.msg_tunnel_set", "agent.msg_tunnel_remove",
         ] {
             for mode in [Some(AgentPermissionMode::ReadOnly), Some(AgentPermissionMode::ReadWrite)] {
                 for target in [OWN_APP, OTHER_APP] {

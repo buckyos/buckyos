@@ -1,10 +1,10 @@
-/* ── Desktop Jarvis guide entry (PRD §9) ──
+/* ── Desktop My Agent entry (PRD §9) ──
  *
- * The `agent-guide` desktop item stays a guide until the signed-in user's own
- * Agent created from it (settings.desktop_entry == "jarvis_guide") is ready;
- * then it shows that Agent's name and avatar and opens its home. State comes
- * from `agent.list` and is refreshed on focus, after the wizard closes, when
- * an Agent changes, and every 30 seconds.
+ * The `agent-guide` desktop item follows the signed-in user's main Agent
+ * (`user.main_agent.get`): once it is ready the item shows its name and avatar
+ * and opens its home; without one it is a guide again. State comes from
+ * `agent.list` and the main Agent, refreshed on focus, after the wizard
+ * closes, when an Agent changes, and every 30 seconds.
  */
 
 import { fetchCurrentAccount } from '../../api/account'
@@ -13,6 +13,7 @@ import { fetchAgentList, type AgentEntry } from '../../api/user_mgr'
 import { desktopUIStore } from '../../models/DesktopUIDataModel'
 import { isMockRuntime } from '../../runtime'
 import { openUsersAgents } from '../users-agents/launch'
+import { fetchMainAgent } from '../users-agents/datamodel/api'
 import { onAgentsChanged } from './events'
 import { openAgentSetup } from './launch'
 import {
@@ -20,6 +21,7 @@ import {
   AGENT_SETUP_APP_ID,
   agentDisplayName,
   agentHomeTarget,
+  agentSetupSourceOf,
   computeAgentGuideState,
   usableImageUrl,
   type AgentGuideState,
@@ -78,10 +80,10 @@ class AgentGuideController {
     if (!this.guideShown()) return this.state
     const account = await fetchCurrentAccount().catch(() => null)
     if (!account || !userTypeCanCreateAgents(account.user_type)) return this.state
-    const { data } = await fetchAgentList()
+    const [{ data }, main] = await Promise.all([fetchAgentList(), fetchMainAgent(account.user_id)])
     // A failed read keeps the last known entry rather than flipping it back to the guide.
-    if (!data) return this.state
-    const state = computeAgentGuideState(data.agents, account.user_id)
+    if (!data || !main) return this.state
+    const state = computeAgentGuideState(data.agents, account.user_id, main.agentId)
     this.state = state
     desktopUIStore.setAgentGuidePresentation(
       state.kind === 'linked'
@@ -99,7 +101,7 @@ class AgentGuideController {
         return
       case 'creating':
       case 'failed':
-        openAgentSetup({ source: 'jarvis_guide', agent_id: state.agent.agent_id })
+        openAgentSetup({ source: agentSetupSourceOf(state.agent), agent_id: state.agent.agent_id })
         return
       case 'linked':
         await openAgentHome(state.agent)

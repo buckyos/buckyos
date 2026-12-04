@@ -1,13 +1,15 @@
 /* ── Where a page that shows one app alone sends what the desktop's windows do ── */
 
 import { buckyos } from 'buckyos'
-import { appWindowId } from 'buckyos/open-app'
+import { appWindowId, systemOpenAppUrl } from 'buckyos/open-app'
+import { fetchAppList } from '../../api/app_mgr'
+import { fetchDesktopPayload } from '../../mock/provider'
 import { desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
 import { translateNow } from '../../i18n/translate'
 import { appTitleNow } from '../../presentation/appText'
 import { currentZoneHost } from '../../presentation/zone'
 import { isMockRuntime } from '../../runtime'
-import { desktopCatalogIdForLogicalApp } from '../backend-apps'
+import { createBackendAppDefinitionMapper, desktopCatalogIdForLogicalApp } from '../backend-apps'
 import { pathOfLaunch } from '../launchPath'
 import { agentGuide } from '../agent-setup/guide'
 import { AGENT_GUIDE_APP_ID } from '../agent-setup/model'
@@ -24,6 +26,21 @@ function webAppAddress(app: DesktopAppItem, path: string | undefined): string | 
   if (!host) return null
   const zone = isMockRuntime() ? 'localhost' : buckyos.getZoneHostName()
   return new URL(path ?? '/', `${window.location.protocol}//${host}.${zone}${window.location.port ? `:${window.location.port}` : ''}`).href
+}
+
+/** The installed App an id names (its AppId or AppInstanceId), as the desktop lists it. */
+async function installedApp(appId: string): Promise<DesktopAppItem | undefined> {
+  const apps = isMockRuntime()
+    ? (await fetchDesktopPayload({ formFactor: 'desktop', scenario: 'normal' })).apps
+    : (await fetchAppList()).data?.apps.map(createBackendAppDefinitionMapper([])) ?? []
+  return apps.find((app) => app.id === appId || app.logicalAppId === appId || app.appInstanceId === appId)
+}
+
+/** Where the address of an app without a page of its own goes: an installed App's own site, else the desktop, which
+ * opens the app in a window. */
+export async function forwardedAppAddress(appId: string, path: string): Promise<string> {
+  const app = await installedApp(appId).catch(() => undefined)
+  return (app && webAppAddress(app, path)) ?? systemOpenAppUrl(window.location.origin, path === '/' ? { app: appId } : { app: appId, path })
 }
 
 /**

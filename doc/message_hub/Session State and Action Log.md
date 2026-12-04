@@ -200,6 +200,7 @@ interface ActionLogData {
 | `entity.member_joined` | 群 entity | actor = 执行动作的人（有依据时）；subject = 加入者 | “Bob 加入群聊” |
 | `entity.member_left` | 群 entity | 自愿退出时 actor = subject | “Bob 退出群聊” |
 | `entity.member_removed` | 群 entity | actor = 管理员；subject = 被移除者 | “Alice 将 Bob 移出群聊”，不能伪装成主动退出 |
+| `entity.member_left_with_owner` | 群 entity | actor = 退出或被移除的 owner；subject = 其 Agent | “Jarvis 随主人 Bob 离开了群聊” |
 | `entity.profile_changed` | entity | actor = 修改者 | 群名 / 实体全局名称变化，不改各 Session 标题 |
 | `entity.group_created` | 群 entity | actor = 创建者 | “Alice 创建了群” |
 | `entity.config_changed` | 群 entity | actor = 修改者 | 公开配置字段的 before/after，按可见性过滤 |

@@ -103,3 +103,26 @@ test('a window keeps to what its App declares: size, buttons and no resizing', a
   const after = (await win.boundingBox())!
   expect([Math.round(after.width), Math.round(after.height)]).toEqual([480, 360])
 })
+
+test('an open MessageHub window is brought to the front and switched to the session asked for', async ({ page }) => {
+  const coder = 'did:buckyos:agent:codeassistant'
+  await openNotes(page)
+  const hub = page.getByTestId('window-messagehub')
+  const notes = page.getByTestId('window-notes-fixture')
+  const zIndex = (win: typeof hub) => win.evaluate((el) => Number(getComputedStyle(el).zIndex))
+  const openSession = (session: string) => openFrom(page, { app: 'messagehub', path: `/?entityId=${encodeURIComponent(coder)}&sessionId=${session}` })
+  const activeSession = async () => {
+    if (!(await hub.getByTestId('session-sidebar').isVisible())) await hub.getByRole('button', { name: 'Sessions', exact: true }).click()
+    return hub.locator('[data-testid="session-row"]:has(button[aria-current="true"])')
+  }
+
+  await openSession('session-coder-2')
+  await expect(await activeSession()).toHaveAttribute('data-session-id', 'session-coder-2')
+  await page.getByTestId('window-drag-notes-fixture').click({ position: { x: 100, y: 10 } })
+  await expect.poll(async () => (await zIndex(notes)) > (await zIndex(hub))).toBe(true)
+
+  await openSession('session-coder-1')
+  await expect.poll(async () => (await zIndex(hub)) > (await zIndex(notes))).toBe(true)
+  await expect(await activeSession()).toHaveAttribute('data-session-id', 'session-coder-1')
+  await expect(hub).toHaveCount(1)
+})

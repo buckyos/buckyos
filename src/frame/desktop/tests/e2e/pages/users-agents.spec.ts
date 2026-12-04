@@ -266,14 +266,14 @@ test('Agent detail opens an explicit read-only owner view in a desktop window', 
   await expect(hub.getByRole('dialog')).toHaveCount(0)
 })
 
-test('Agent detail shows the main Agent and makes another one main', async ({ page }) => {
+test('Agent detail shows the main Agent, makes another one main, and only then deletes the old one', async ({ page }) => {
   await page.addInitScript(() => {
-    const agent = (id: string, name: string, display: string, createdAt: number) => ({
+    const agent = (id: string, name: string, display: string, createdAt: number, mode = 'read_write') => ({
       agent_id: `${id}.alice`,
       agent_did: `did:bns:${id}.alice`,
       owner_user_id: 'alice',
       owner_did: 'did:bns:alice',
-      permission_mode: 'read_write',
+      permission_mode: mode,
       name,
       profile: { display_name: display },
       settings: {
@@ -292,18 +292,35 @@ test('Agent detail shows the main Agent and makes another one main', async ({ pa
       installed: true,
     })
     localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({
-      agents: [agent('helper', 'helper', 'Helper', 200), agent('assistant', 'assistant', 'BuckyOS Assistant', 100)],
+      // The earliest Agent is read-only, so it is never the main Agent.
+      agents: [agent('helper', 'helper', 'Helper', 200), agent('assistant', 'assistant', 'BuckyOS Assistant', 100), agent('reader', 'reader', 'Reader', 50, 'read_only')],
     }))
   })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
+  // My Agent opens the main Agent.
+  const guide = page.getByTestId('desktop-app-agent-guide')
+  await expect(guide).toHaveAttribute('title', 'BuckyOS Assistant')
   await page.getByTestId('desktop-app-users-agents').click()
   const win = page.getByTestId('window-users-agents')
   await win.getByText('BuckyOS Assistant', { exact: true }).click()
   const detail = win.getByTestId('agent-detail')
   await expect(detail).toHaveAttribute('data-agent-id', 'assistant.alice')
   await expect(detail.getByTestId('agent-main-badge')).toHaveText('Main Agent')
-  await expect(detail.getByTestId('agent-main-state')).toHaveText('This is the main Agent: it was created first.')
+  await expect(detail.getByTestId('agent-main-state')).toHaveText('This is the main Agent: it is the first read-and-write Agent created.')
+  await expect(detail.getByTestId('agent-set-main')).toHaveCount(0)
+  // The main Agent is neither deleted nor made read-only.
+  await expect(detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' })).toBeDisabled()
+  await expect(detail.getByTestId('agent-delete-main')).toContainText('Make another Agent the main Agent first, then delete this one.')
+  await expect(detail.getByTestId('agent-delete-main-create')).toHaveCount(0)
+  await expect(detail.getByTestId('agent-permission-main')).toContainText('The main Agent must read and write.')
+  await detail.getByTestId('agent-permission-mode').locator('..').getByRole('combobox').click()
+  await expect(page.getByRole('option', { name: 'Read only' })).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+
+  await win.getByText('Reader', { exact: true }).click()
+  await expect(detail).toHaveAttribute('data-agent-id', 'reader.alice')
+  await expect(detail.getByTestId('agent-main-read-only')).toHaveText('A read-only Agent cannot be the main Agent.')
   await expect(detail.getByTestId('agent-set-main')).toHaveCount(0)
 
   await win.getByText('Helper', { exact: true }).click()
@@ -314,7 +331,13 @@ test('Agent detail shows the main Agent and makes another one main', async ({ pa
   await expect(detail.getByTestId('agent-main-badge')).toBeVisible()
   await expect(detail.getByTestId('agent-main-state')).toHaveText('This is the main Agent.')
 
+  // The icon follows at once.
+  await expect(guide).toHaveAttribute('title', 'Helper')
+
   await win.getByText('BuckyOS Assistant', { exact: true }).click()
   await expect(detail.getByTestId('agent-main-state')).toHaveText('The main Agent is Helper.')
   await expect(detail.getByTestId('agent-set-main')).toBeVisible()
+  await detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' }).click()
+  await detail.getByTestId('agent-delete').getByRole('button', { name: 'Delete Agent' }).click()
+  await expect(win.getByText('BuckyOS Assistant', { exact: true })).toHaveCount(0)
 })
