@@ -728,7 +728,7 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 | Desktop（子 agent 做的） | AI Center 部署区的引擎一行和推荐、按引擎过滤的档、引擎下载量、`deploy.prepare` 后开安装对话框；安装对话框的“推理引擎”、剩余下载量、模型的内容和来源文案；硬件面板的 MLX；个人资料页“AI 素材 → 我的声音”；mock 加 `mac`、`mac-old` 场景；9 种语言；e2e 含 390px |
 | 文档和手册 | `doc/aicc/local_models.md`（§2.3、§5、§7–§11）；个人音色 TODO 的第二期说明；第一期 §4.13 九项注明去向；`aigc_audio`、`buckyos_admin/references/providers.md`、buckyos-agent readme |
 
-提交情况：owner 12-03 又提交了 `bd47a86d2`、`4be1f9ad6`（本地 main，未推送），下面这些已在其中；§10.7 的改动未提交。原来没提交的：`ext-llm.yml`、`engine_check.py`、`test_ext_llm.py`、`buckyos-local.provider.json`、AICC 的 `feed.lock.json` 和两份快照、`local_models.md`、三份 notepads、`providers.md`、Desktop 的录音截断改动（§10.2 第 8 条）、§10.4 的两处修复、`personal_voice_dv.ts` 的 `VOICE_DV_ROUND`。
+提交情况：owner 12-03 提交了 `bd47a86d2`、`4be1f9ad6`，下面这些已在其中；§10.7 的改动在 `f62efe3fa`、`cc7f698ce`、`8950929e2`。12-04 都已推送。owner 提交前没提交的有：`ext-llm.yml`、`engine_check.py`、`test_ext_llm.py`、`buckyos-local.provider.json`、AICC 的 `feed.lock.json` 和两份快照、`local_models.md`、三份 notepads、`providers.md`、Desktop 的录音截断改动（§10.2 第 8 条）、§10.4 的两处修复、`personal_voice_dv.ts` 的 `VOICE_DV_ROUND`。
 
 ### 10.2 我替 owner 做的决定（请过目）
 
@@ -853,7 +853,10 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
      - 下载失败时保留原来的种子，脚本返回 1。这和 ext-core 下不到时的处理一样。
    - `engine_check.py` 加了 `--lib-dir`，可以照 node_daemon 的方式带上这个目录。
    - 测试：ext-llm 7 个、`prepare_ext_tools` 7 个、model_runtime 30 个、`.github/scripts` 50 个，全过。
-   - **还要做：** 先打 tag `ext-llm-v1.1.1` 发版，再推 `main`。build-all 按 `ext-manifest.json` 的版本取 release，没发版就会失败。
+   - **发版（12-04 已做）。** 先发版再推 main，因为 build-all 按 `ext-manifest.json` 的版本取 release，没发版就会失败。
+     - tag `ext-llm-v1.1.1` 指向 `8950929e2`。run 47304046274 里，检查、真实引擎（含没有 libgomp 的容器那一步）、打包、R2 镜像、build-all 的 resolve 都过了。
+     - 最后的 `gh release create` 又回了 `HTTP 403`，和 1.1.0 一样，原因还没查清。Release 是我用这次运行的产物手工建的，共 10 个文件；`manifest.json` 和 R2 上的逐字节相同。
+     - 之后推了 main（`c673d695e`），Build All（run 47305932000）全过。
 9. **Vulkan 跑在 NVIDIA 卡上时，实测内存漏掉了显存。** 原来 node_daemon 只对 CUDA 构建查 `nvidia-smi`。Vulkan 跑 4B 只量到 794 MiB 常驻，3.1 GB 显存没算进去；这次运行服务过一个请求后，`local-models` 就会把预留降到 794 MiB。其实 `nvidia-smi --query-compute-apps` 也会列出 Vulkan 进程（类型 `C+G`）。
    - 已改：GPU 构建都查 `nvidia-smi`，同样最多一分钟一次。查不到这个进程时（ROCm、别家显卡上的 Vulkan、没有 `nvidia-smi`）不报读数，预留保持估算，不再用常驻内存把它压低。
    - 改后 Vulkan 量到 3884 MiB。
