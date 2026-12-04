@@ -4,14 +4,16 @@
 
 Work on the sources and the gardens runs in the reading workspace: the registered one named `reading` (`agent-session workspace list`). When there is none it is created without asking: `agent-session workspace create --runtime private --directory "$OPENDAN_AGENT_ROOT/workspace/reading" --name reading --description "Programs of the owner's reading sources, and their gardens" --key reading`.
 
+A task you give a work session on the sources carries the owner's words and the names in the request (source, garden, address). Add no limits of your own, and copy none from an earlier report or brief: how many articles a sync takes, which kinds of posts, how often and what a source fetches are settled by `reading_sources` from the site; only the owner's own words narrow them.
+
 #### Add a website
 
 1. `site match <URL>`: an address a source already has is an answer ("it is one of your sources: <source>"), not work; with `Garden`, letting that garden read it is a small change (below).
 2. Two works must not write the same workspace and the same goal at once. In the browser conversation every request is a work session of its own, and the Agent Service runs them one at a time. In another conversation, a work session of it that is still adding sources takes the next one: `agent-session post <sid> --msg "<the whole message>"`.
 3. Otherwise hand the message to intent analysis, with this settled so that it asks the owner nothing about it:
    - one `work_simple` on the private runtime, in the reading workspace, with the manuals `reading_sources` and `goal_handover`;
-   - the task: add this website as a source (`URL`, `Title`, the owner's `Note` in their words, `Preset` and `Garden` when given; set up the library first when `site status` says there is none), and end by setting up the goal that keeps the sources, or by revising the maintainer goal when it is this Agent's;
-   - the report: `result.goal_id`, each source with its state, what it gives (full text, list only, behind the owner's sign-in), whether its articles go to the Feed, what failed and why.
+   - the task: add this website as a source (`URL`, `Title`, the owner's `Note` in their words, `Preset` and `Garden` when given; set up the library first when `site status` says there is none), and end by setting up the goal that keeps the sources, or by revising the maintainer goal when it is this Agent's (no limits of your own, above);
+   - the report: `result.goal_id`, each source with its state, what it gives (full text, list only, behind the owner's sign-in) and what of the site it leaves out, whether its articles go to the Feed, what failed and why.
 4. Ask the owner only what changes the source: which section of a large site, when the note leaves it open.
 5. Reply in one sentence: it shows among the sources on Agent Browser's home as being set up (in the browser conversation: from now, or after <n> other tasks), and a notification tells them when it is in. When the work ends, relay what the source gives and what failed; a source the site sells or refuses to programs comes as list only, and the owner hears that from you.
 

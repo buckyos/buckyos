@@ -333,8 +333,21 @@ fn log_tail(dirs: &BrowserDirs) -> String {
 /// A browser this profile was left with by a process that ended without
 /// stopping it still holds the profile: it is ended, and the profile's lock
 /// (which names a host and a pid: a container gets a new host name every
-/// time it is recreated) is removed.
+/// time it is recreated) is removed. On Windows the lock names nobody: the
+/// browser and its helpers are the processes started with the profile.
 fn release_profile(dirs: &BrowserDirs) {
+    #[cfg(windows)]
+    {
+        let profile = format!("--user-data-dir={}", dirs.profile.display());
+        let left = end_processes_with(&profile);
+        if !left.is_empty() {
+            log::warn!("browser: profile {} is held by a browser left behind (pids {left:?}); ending it", dirs.profile.display());
+            let until = Instant::now() + Duration::from_secs(3);
+            while !end_processes_with(&profile).is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
     #[cfg(unix)]
     if let Ok(owner) = std::fs::read_link(dirs.profile.join("SingletonLock")) {
         let pid = owner.to_string_lossy().rsplit('-').next().and_then(|p| p.parse::<i32>().ok());
@@ -358,6 +371,34 @@ fn release_profile(dirs: &BrowserDirs) {
     for name in ["SingletonLock", "SingletonCookie", "SingletonSocket", PORT_FILE] {
         let _ = std::fs::remove_file(dirs.profile.join(name));
     }
+}
+
+/// End the processes that have `arg` among their arguments: the pids of those
+/// still there.
+#[cfg(windows)]
+fn end_processes_with(arg: &str) -> Vec<u32> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new().with_cmd(UpdateKind::Always));
+    system
+        .processes()
+        .values()
+        .filter(|process| process.cmd().iter().any(|a| a.to_string_lossy().eq_ignore_ascii_case(arg)))
+        .map(|process| {
+            let pid = process.pid().as_u32();
+            // Not `Process::kill`: it starts a `taskkill` for each process.
+            unsafe {
+                let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !handle.is_null() {
+                    TerminateProcess(handle, 1);
+                    CloseHandle(handle);
+                }
+            }
+            pid
+        })
+        .collect()
 }
 
 async fn spawn(exe: &Path, dirs: &BrowserDirs, no_sandbox: bool, shown: &Shown, port: u16) -> Result<Launched, String> {
@@ -553,16 +594,15 @@ pub fn reap_group(pgid: u32) {
 
 #[cfg(windows)]
 pub mod job {
-    //! The browser's process tree as a Job Object (the way `agent_tool`
-    //! ends a shell command's tree).
+    //! The browser's process tree as a Job Object that ends the tree when its
+    //! last handle closes. That handle is this service's (not inheritable): a
+    //! service that is killed takes its browser with it.
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> *mut std::ffi::c_void;
-        fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
-        fn TerminateJobObject(job: *mut std::ffi::c_void, exit_code: u32) -> i32;
-        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
-    }
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
 
     pub struct Job(usize);
 
@@ -572,23 +612,26 @@ pub mod job {
             if job.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
-            let assigned = child
-                .raw_handle()
-                .ok_or_else(|| std::io::Error::other("the browser ended before it was assigned to a job"))
-                .and_then(|process| {
-                    if unsafe { AssignProcessToJobObject(job, process as _) } == 0 {
-                        Err(std::io::Error::last_os_error())
-                    } else {
-                        Ok(())
-                    }
-                });
-            match assigned {
-                Ok(()) => Ok(Self(job as usize)),
-                Err(e) => {
-                    unsafe { CloseHandle(job) };
-                    Err(e)
-                }
+            let job = Self(job as usize);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let limited = unsafe {
+                SetInformationJobObject(
+                    job.0 as _,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of_val(&limits) as u32,
+                )
+            };
+            if limited == 0 {
+                return Err(std::io::Error::last_os_error());
             }
+            let process =
+                child.raw_handle().ok_or_else(|| std::io::Error::other("the browser ended before it was assigned to a job"))?;
+            if unsafe { AssignProcessToJobObject(job.0 as _, process as _) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(job)
         }
 
         pub fn terminate(&self) {
@@ -600,6 +643,79 @@ pub mod job {
         fn drop(&mut self) {
             unsafe { CloseHandle(self.0 as _) };
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+    /// A process that lives a minute with the profile among its arguments, as a browser does.
+    fn holder(profile: &Path) -> std::process::Child {
+        std::process::Command::new("powershell.exe")
+            .raw_arg(format!("-NoProfile -NonInteractive -Command \"Start-Sleep 60 #\" \"--user-data-dir={}\"", profile.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn ended_within(child: &mut std::process::Child, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    #[test]
+    fn a_browser_left_on_the_profile_is_ended_and_no_other() {
+        let root = tempfile::tempdir().unwrap();
+        let (mine, other) = (BrowserDirs::at(root.path().join("mine")), BrowserDirs::at(root.path().join("other")));
+        let (mut left, mut unrelated) = (holder(&mine.profile), holder(&other.profile));
+        release_profile(&mine);
+        assert!(ended_within(&mut left, Duration::from_secs(5)), "the browser left on the profile is ended");
+        assert!(!ended_within(&mut unrelated, Duration::from_millis(500)), "the browser of another profile is left alone");
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_tree_ends_with_its_job() {
+        let mut child = tokio::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "ping", "-n", "60", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(buckyos_api::windows_background_creation_flags())
+            .spawn()
+            .unwrap();
+        let job = job::Job::of(&child).unwrap();
+        let shell = sysinfo::Pid::from_u32(child.id().unwrap());
+        let until = Instant::now() + Duration::from_secs(10);
+        let ping = loop {
+            let mut system = sysinfo::System::new();
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All);
+            let found = system.processes().values().find(|p| p.parent() == Some(shell) && p.name().eq_ignore_ascii_case("PING.EXE"));
+            if let Some(ping) = found {
+                break ping.pid().as_u32();
+            }
+            assert!(Instant::now() < until, "the shell starts ping");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let ping = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, ping) };
+        assert!(!ping.is_null(), "ping is still there to be watched");
+        drop(job);
+        let ended = unsafe { WaitForSingleObject(ping, 5000) };
+        unsafe { CloseHandle(ping) };
+        assert_eq!(ended, WAIT_OBJECT_0, "the shell's child ends with the job");
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("the shell ends with the job").unwrap();
     }
 }
 
