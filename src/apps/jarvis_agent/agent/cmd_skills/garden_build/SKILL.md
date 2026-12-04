@@ -25,7 +25,7 @@ cd gardens/<name> && grep -rl '{{' dapp_meta web/garden.json | xargs sed -i 's/{
 ```
 
 3. Edit `web/garden.json`: `language` (the owner's, for the interface), `columns` (the sources grouped and ordered as the note asks, titles in the owner's language), `params`. Change code only for what the note asks and the parameters cannot do: read `$OPENDAN_AGENT_ROOT/cmd_skills/garden_build/references/template.md` first. Write what the owner asked and what you made of it into `gardens/<name>/NOTES.md`.
-4. Look at every kind of page at phone width, with the data it will read: the template reference ("Look at a page"). After a change of code, run the template's tests there too.
+4. Look at every kind of page at phone width, with the data it will read: the template reference ("Look at a page"). The template's tests are for a change of code (in `web/` other than `garden.json`, or in `test/`): then run them as that reference says ("Code"). A copy with only its placeholders, `garden.json` and `NOTES.md` changed goes on to step 5 without them: the template's tests ran where the template was made.
 5. Package it, sign it with your own Agent key, and install it as `buckyos_dev_release` says (a first install of a local package):
 
 ```sh
@@ -50,7 +50,7 @@ agent-session notify send --title "<title> could not be built" --message "<why, 
 #### Change, upgrade, remove
 
 - What it reads is not a version: `site garden ls`, then `site garden grant <app> --sources <the whole new list>` (`--login` again when it had it); `site garden revoke <app>` reads nothing.
-- Its title, columns, parameters or code: a new version. Change `gardens/<name>/`, look again, run the tests, raise `version` in `dapp_meta/app.json` and `pikg_file` in `dapp_meta/pikg.json` with it, build, pack, and install it as a local new version (`buckyos_dev_release`); `buckyos app status` shows the new version. Nothing is lost: the App holds no data.
+- Its title, columns, parameters or code: a new version. Change `gardens/<name>/`, look again (and run the tests after a change of code, step 4), raise `version` in `dapp_meta/app.json` and `pikg_file` in `dapp_meta/pikg.json` with it, build, pack, and install it as a local new version (`buckyos_dev_release`); `buckyos app status` shows the new version. Nothing is lost: the App holds no data.
 - No copy in this workspace (another Agent built it): say so, and rebuild it from the template with its name, its title and columns of the sources it reads (`site garden ls`), at a version above the installed one (`buckyos app status`).
 - `site garden grant` says the App "does not declare itself a garden": it was built before gardens declared their category. Add `"garden"` to `categories` in its `dapp_meta/app.json` and install it as a new version, then grant again.
 - A goal's suggestion about a garden is the owner's to take up: change it only when this work's task asks for it.
