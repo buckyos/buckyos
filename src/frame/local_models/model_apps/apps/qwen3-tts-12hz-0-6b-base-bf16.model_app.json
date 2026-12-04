@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:qwen3-tts-12hz-0-6b-base-bf16.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:qwen3-tts-12hz-0-6b-base-bf16.buckyos",
+    "name": "qwen3-tts-12hz-0-6b-base-bf16",
+    "version": "1.0.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "exp": 1953936000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.qwen3-tts-12hz-0-6b-base-bf16.buckyos.bns.did#1.0.0",
+        "pkg_objid": "pkg:9ccda6a609066d038a3c6d60100e1671513789a0ac074af1451346e2e649a3ff",
+        "source_url": "https://aimeta.buckyos.org/ndn/pkg:9ccda6a609066d038a3c6d60100e1671513789a0ac074af1451346e2e649a3ff",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "Qwen3-TTS 0.6B Base (BF16)",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.qwen3-tts-12hz-0-6b-base-bf16.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "size": 1971432672,
+    "content": "cydir:55299b2ad758920170b0bd763f245201f7fdb375e2f12d1098d3d7f97b17cd4f",
+    "version": "1.0.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "qwen3-tts-12hz-0.6b-base"
+      },
+      "variant": "bf16",
+      "format": "gguf",
+      "mode": "tts",
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3-TTS-12Hz-0.6B-Base-BF16.gguf"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-Qwen3-TTS-12Hz-0.6B-Base-BF16.gguf"
+        }
+      ],
+      "mem_mb": {
+        "base": 3950,
+        "per_1k_ctx": 110
+      },
+      "defaults": {
+        "ctx_size": 4096,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/config.json",
+          "sha256": "2e714c787c8edb98b05432685cddb634add2de4d4e645f653d68251ef72ba011",
+          "size": 4494
+        },
+        {
+          "name": "generation_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/generation_config.json",
+          "sha256": "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa",
+          "size": 245
+        },
+        {
+          "name": "merges.txt",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/merges.txt",
+          "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+          "size": 1671839
+        },
+        {
+          "name": "model.safetensors",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/model.safetensors",
+          "sha256": "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6",
+          "size": 1829344272
+        },
+        {
+          "name": "preprocessor_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/preprocessor_config.json",
+          "sha256": "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119",
+          "size": 127
+        },
+        {
+          "name": "speech_tokenizer/config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/speech_tokenizer/config.json",
+          "sha256": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167",
+          "size": 2336
+        },
+        {
+          "name": "speech_tokenizer/configuration.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/speech_tokenizer/configuration.json",
+          "sha256": "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd",
+          "size": 76
+        },
+        {
+          "name": "speech_tokenizer/model.safetensors",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/speech_tokenizer/model.safetensors",
+          "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
+          "size": 682293092
+        },
+        {
+          "name": "speech_tokenizer/preprocessor_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/speech_tokenizer/preprocessor_config.json",
+          "sha256": "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb",
+          "size": 234
+        },
+        {
+          "name": "tokenizer_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/tokenizer_config.json",
+          "sha256": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
+          "size": 7344
+        },
+        {
+          "name": "vocab.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/resolve/5d83992436eae1d760afd27aff78a71d676296fc/vocab.json",
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "size": 2776833
+        }
+      ],
+      "origin": "converted by BuckyOS from Qwen/Qwen3-TTS-12Hz-0.6B-Base@5d839924 with llama.cpp b12774 convert_hf_to_gguf.py (`--outtype bf16`; `--mmproj --outtype bf16`, the speech tokenizer with its encoder); reproducible, see `convert`; Apache-2.0"
+    }
+  }
+}

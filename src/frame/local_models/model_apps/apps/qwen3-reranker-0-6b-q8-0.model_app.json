@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:qwen3-reranker-0-6b-q8-0.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:qwen3-reranker-0-6b-q8-0.buckyos",
+    "name": "qwen3-reranker-0-6b-q8-0",
+    "version": "1.0.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "exp": 1953936000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.qwen3-reranker-0-6b-q8-0.buckyos.bns.did#1.0.0",
+        "pkg_objid": "pkg:798da57fc2814e1990da256dc2eb4832b9a029d602871e2747273ffc5d7036d0",
+        "source_url": "https://aimeta.buckyos.org/ndn/pkg:798da57fc2814e1990da256dc2eb4832b9a029d602871e2747273ffc5d7036d0",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "Qwen3 Reranker 0.6B (Q8_0)",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.qwen3-reranker-0-6b-q8-0.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "size": 639153184,
+    "content": "cydir:ab049eb400a309b79ea17211787ee58ab66b6985ce746e4bc76dc6bd2c14f0ed",
+    "version": "1.0.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "qwen3-reranker-0.6b"
+      },
+      "variant": "q8_0",
+      "format": "gguf",
+      "mode": "rerank",
+      "files": [
+        {
+          "role": "model",
+          "name": "qwen3-reranker-0.6b-q8_0.gguf"
+        }
+      ],
+      "mem_mb": {
+        "base": 750,
+        "per_1k_ctx": 110
+      },
+      "defaults": {
+        "ctx_size": 8192,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "qwen3-reranker-0.6b-q8_0.gguf",
+          "url": "https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/resolve/a02f48bb4f057028298c21fa033da2b30d7742d5/qwen3-reranker-0.6b-q8_0.gguf",
+          "sha256": "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48",
+          "size": 639153184
+        }
+      ],
+      "origin": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF@a02f48bb (GGUF conversion by the llama.cpp project; Qwen publishes no GGUF of the reranker); base model Qwen/Qwen3-Reranker-0.6B, Apache-2.0"
+    }
+  }
+}

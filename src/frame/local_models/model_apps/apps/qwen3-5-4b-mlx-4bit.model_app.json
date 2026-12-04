@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:qwen3-5-4b-mlx-4bit.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:qwen3-5-4b-mlx-4bit.buckyos",
+    "name": "qwen3-5-4b-mlx-4bit",
+    "version": "1.0.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "exp": 1953936000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.qwen3-5-4b-mlx-4bit.buckyos.bns.did#1.0.0",
+        "pkg_objid": "pkg:eca004b2575d2be17baddbf9eda5e53a009442e4130844495971cf7dac111a5b",
+        "source_url": "https://aimeta.buckyos.org/ndn/pkg:eca004b2575d2be17baddbf9eda5e53a009442e4130844495971cf7dac111a5b",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "Qwen3.5 4B (MLX 4-bit)",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.qwen3-5-4b-mlx-4bit.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "size": 3061131350,
+    "content": "cydir:b1cf27e34cc1aa1a0445d4c656671ac0c0fc8679d4b2bb5c6e9b6003d3afc62e",
+    "version": "1.0.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "qwen3.5-4b"
+      },
+      "variant": "mlx-4bit",
+      "format": "mlx",
+      "mode": "chat",
+      "files": [],
+      "mem_mb": {
+        "base": 3100,
+        "per_1k_ctx": 32
+      },
+      "defaults": {
+        "ctx_size": 16384,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "README.md",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/README.md",
+          "sha256": "49c0a725bdd22705d2d34b93cfe20463b673e3339ce4de8b81a340c05cfef5bc",
+          "size": 2273
+        },
+        {
+          "name": "chat_template.jinja",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/chat_template.jinja",
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+          "size": 7756
+        },
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/config.json",
+          "sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
+          "size": 3366
+        },
+        {
+          "name": "model.safetensors",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/model.safetensors",
+          "sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+          "size": 3034300695
+        },
+        {
+          "name": "model.safetensors.index.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/model.safetensors.index.json",
+          "sha256": "52e534c41f7b97708329c85f762e5882bf48bd5955a422c6ae74eba321e6048a",
+          "size": 101944
+        },
+        {
+          "name": "preprocessor_config.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/preprocessor_config.json",
+          "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+          "size": 390
+        },
+        {
+          "name": "processor_config.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/processor_config.json",
+          "sha256": "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
+          "size": 1300
+        },
+        {
+          "name": "tokenizer.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/tokenizer.json",
+          "sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+          "size": 19989343
+        },
+        {
+          "name": "tokenizer_config.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/tokenizer_config.json",
+          "sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
+          "size": 1139
+        },
+        {
+          "name": "video_preprocessor_config.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/video_preprocessor_config.json",
+          "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+          "size": 385
+        },
+        {
+          "name": "vocab.json",
+          "url": "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3/vocab.json",
+          "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+          "size": 6722759
+        }
+      ],
+      "origin": "community conversion mlx-community/Qwen3.5-4B-MLX-4bit@32f3e8ec (4-bit, group size 64, vision weights included); base model Qwen/Qwen3.5-4B, Apache-2.0"
+    }
+  }
+}

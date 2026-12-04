@@ -3,9 +3,39 @@
   "items": [
     {
       "kind": "model_app",
+      "id": "did:bns:qwen3-5-4b-mlx-4bit.buckyos",
+      "content_obj_id": "cfgcontent:c61ddd207cae21b7a5c6e12f23351e947a035980db7db8c04bfaa76f4a2b801b",
+      "iat": 1796366074
+    },
+    {
+      "kind": "model_app",
       "id": "did:bns:qwen3-5-4b-q4-k-m.buckyos",
       "content_obj_id": "cfgcontent:90552bbd0b0ccbfb956eb9f2c86390e82b586d95d418463e0a000954941f795e",
       "iat": 1796326415
+    },
+    {
+      "kind": "model_app",
+      "id": "did:bns:qwen3-embedding-0-6b-q8-0.buckyos",
+      "content_obj_id": "cfgcontent:804cb2acbda24ece40e6a6a21f9314200f8f4416d7823b0d866c78f4cac18af3",
+      "iat": 1796366074
+    },
+    {
+      "kind": "model_app",
+      "id": "did:bns:qwen3-reranker-0-6b-q8-0.buckyos",
+      "content_obj_id": "cfgcontent:4c8ea81ef777d2465961b33cd04e3f7c64ca95ad12785f9fe22ba84da97d148b",
+      "iat": 1796366074
+    },
+    {
+      "kind": "model_app",
+      "id": "did:bns:qwen3-tts-12hz-0-6b-base-bf16.buckyos",
+      "content_obj_id": "cfgcontent:dfcfa38baacf59373549aec0913ec92a73ddf85d7602dfcebf1096472f570a42",
+      "iat": 1796366074
+    },
+    {
+      "kind": "model_app",
+      "id": "did:bns:qwen3-tts-12hz-1-7b-base-bf16.buckyos",
+      "content_obj_id": "cfgcontent:21112685a82b5d2131dff70ae057256ac552db7a71ffca7e67ed6c806796a8f6",
+      "iat": 1796366074
     }
   ]
 }
