@@ -25,7 +25,8 @@
 // VOICE_DV_URL_A / VOICE_DV_URL_B, VOICE_DV_PEER_USER / VOICE_DV_PEER_PASSWORD,
 // VOICE_DV_CLOUD_TTS (a preset-voice exact model, default the Gemini one),
 // VOICE_DV_EXACT_MODEL (the voice-cloning model; with a local one, skip
-// `providers` and stop the model App for `isolate`).
+// `providers` and stop the model App for `isolate`), VOICE_DV_ROUND (a label
+// that makes a repeated `speak` send new requests rather than replay).
 
 import { buckyos, ndm, ndm_proxy } from "buckyos";
 import { initTestRuntime } from "../test_helpers/buckyos_client.ts";
@@ -43,6 +44,7 @@ const DEVICE_A = "voice-device-a";
 const DEVICE_B = "voice-device-b";
 // VOICE_DV_EXACT_MODEL: the Zone's own model instead of device A, e.g. qwen3-tts-12hz-0.6b-base@local (local-model phase 2).
 const EXACT_A = env("VOICE_DV_EXACT_MODEL", `${MODEL_ID}@${DEVICE_A}`);
+const ROUND = env("VOICE_DV_ROUND", "");
 const CLOUD_TTS = env("VOICE_DV_CLOUD_TTS", "gemini-2.5-flash-preview-tts@gemini-default");
 const NARRATION = {
   en: { text: "When she blew out the candles, everyone started clapping.", language: "en-US" },
@@ -249,7 +251,8 @@ async function phaseSpeak() {
     // deno-lint-ignore no-explicit-any
     } as any);
     check(`${which}: usecase path resolves to the bound model`, route.selected_exact_model === EXACT_A, route.selected_exact_model);
-    const key = `voice-dv-${which}-${voiceRef.slice(-8)}`;
+    // VOICE_DV_ROUND makes a repeated `speak` (after an unload or a reinstall) send new requests instead of replaying.
+    const key = `voice-dv-${which}-${voiceRef.slice(-8)}${ROUND ? `-${ROUND}` : ""}`;
     const spoken = await speak(aicc, voiceRef, which, route.selected_exact_model, key);
     const path = `${DIR}/narration_${which}.wav`;
     await Deno.writeFile(path, await readObject(spoken.objId));
