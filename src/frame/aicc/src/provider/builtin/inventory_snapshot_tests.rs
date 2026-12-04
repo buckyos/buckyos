@@ -116,6 +116,18 @@ fn profile_inventory(
     credential_kind: Option<CredentialKind>,
     region: Option<&str>,
 ) -> ProviderInventorySnapshot {
+    profile_inventory_of(catalog, registry, profile_id, credential_kind, region, None)
+}
+
+/// The inventory of a profile from `models` instead of its samples.
+fn profile_inventory_of(
+    catalog: &CatalogSnapshot,
+    registry: &BuiltinProviderRegistry,
+    profile_id: &str,
+    credential_kind: Option<CredentialKind>,
+    region: Option<&str>,
+    models: Option<Vec<DiscoveredModel>>,
+) -> ProviderInventorySnapshot {
     let default_adapter = registry
         .profiles()
         .find(|profile| profile.provider_profile_id == profile_id)
@@ -188,6 +200,7 @@ fn profile_inventory(
         )
     };
     let discovery = match &binding.profile.default_inventory {
+        _ if models.is_some() => samples(models.unwrap()),
         Some(inventory) if binding.profile.discovery_mode == DiscoveryMode::CatalogOnly => {
             inventory.clone()
         }
@@ -661,4 +674,50 @@ async fn builtin_provider_discovery_requests_are_stable() {
     }
     let golden = std::fs::read_to_string(golden_file).unwrap_or_default();
     assert_eq!(rendered.trim(), golden.trim(), "discovery requests changed");
+}
+
+/// A BuckyOS local model reports what its engine cannot do (`buckyos.unsupported_features`): a chat model deployed
+/// without its `mmproj` cannot see, so it neither claims vision nor serves an image-reading API; one with it does.
+/// The TTS, embedding and reranker models speak through `llama-server-tts`, `openai-embeddings` and `rerank`.
+#[test]
+fn local_models_lose_what_their_engine_lacks_and_reach_their_clients() {
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let local = |id: &str, unsupported: &[&str]| DiscoveredModel {
+        unsupported_features: unsupported.iter().map(|f| (*f).to_owned()).collect(),
+        ..discovered(id)
+    };
+    let models = |inventory: &ProviderInventorySnapshot| {
+        inventory
+            .models
+            .iter()
+            .map(|m| (m.provider_model_id.clone(), m.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let seeing = profile_inventory_of(&catalog, &registry, "buckyos-local", None, None, Some(vec![
+        local("qwen3.5-4b", &["web_search"]),
+        local("qwen3-tts-12hz-0.6b-base", &["web_search"]),
+        local("qwen3-embedding-0.6b", &[]),
+        local("qwen3-reranker-0.6b", &[]),
+    ]));
+    let seeing = models(&seeing);
+    let chat = &seeing["qwen3.5-4b"];
+    assert_eq!(chat.capabilities.get("vision"), Some(&json!(true)));
+    assert!(chat.api_types.contains(&ApiType::VisionCaption));
+    let tts = &seeing["qwen3-tts-12hz-0.6b-base"];
+    assert_eq!(tts.api_types, vec![ApiType::AudioTextToSpeech]);
+    assert_eq!(tts.operations.get("audio.tts").map(String::as_str), Some("llama-server-tts/audio.speech"));
+    assert_eq!(seeing["qwen3-embedding-0.6b"].api_types, vec![ApiType::EmbeddingText]);
+    assert!(seeing["qwen3-embedding-0.6b"].operations["embedding.text"].starts_with("openai-embeddings/"));
+    assert_eq!(seeing["qwen3-reranker-0.6b"].api_types, vec![ApiType::Rerank]);
+    assert!(seeing["qwen3-reranker-0.6b"].operations["rerank"].starts_with("rerank/"));
+
+    let blind = profile_inventory_of(&catalog, &registry, "buckyos-local", None, None, Some(vec![
+        local("qwen3.5-4b", &["vision", "web_search"]),
+    ]));
+    let blind = &models(&blind)["qwen3.5-4b"];
+    assert_eq!(blind.capabilities.get("vision"), None);
+    assert_eq!(blind.api_types, vec![ApiType::Llm]);
+    assert!(!blind.operations.contains_key("vision.caption"));
+    assert!(blind.logical_mounts.iter().all(|mount| !mount.starts_with("vision")), "{:?}", blind.logical_mounts);
 }

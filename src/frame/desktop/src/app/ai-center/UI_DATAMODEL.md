@@ -154,23 +154,26 @@ deno test --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/mo
 
 ## Local models
 
-本地模型（`notepads/local-model-runtime-todo.md` §4.12）读 `local-models` 服务（kRPC `/kapi/local-models`），类型在 `datamodel/local-models.ts`，与 `buckyos-api/src/local_models.rs` 一一对应（snake_case，无旧结构回退）。
+本地模型（`notepads/local-model-runtime-todo.md` §4.12，第二期 `notepads/local-model-phase2-todo.md` §4.8/§4.9/§4.12）读 `local-models` 服务（kRPC `/kapi/local-models`），类型在 `datamodel/local-models.ts`，与 `buckyos-api/src/local_models.rs` 一一对应（snake_case，无旧结构回退）。
 
 - 读取：`hooks/use-local-models.ts`。`model.list` 每 5 秒；`catalog.list` 每 30 秒、安装任务（task manager 的 `app.install/v1`，只取 `app_type: model`）每 2 秒有下载时 / 15 秒无下载时，这两项只有管理员读。`hardware.get` / `engine.list` 只在“硬件与引擎”面板打开时读。服务不可达（transport、HTTP 404/502/503/504）记为 `unavailable`：不显示任何“可部署/已部署”，部署按钮禁用并说明原因。
 - 卡片：`deployable` = `catalog.list` 里有这个 `(driver, id)`，`local` = `model.list` 里有；下载中的模型卡片显示百分比。
-- 详情“本地部署”：每个量化一行，按能运行的优先、同类大的优先，再未检查、再哪里都放不下；每行写每个节点的适配结论（§4.6 文案）。部署打开 `/sysdlg/app_installer?identifier=<App DID>`；同一模型已装另一个量化（`sibling_installed`）时不能部署，提示先删除。
-- 已装列表：状态（下载中来自安装任务）、等待谁及预计时间、失败原因、引擎、设备/节点、占用内存、最近使用；设置里换引擎（`needs_format` 时说明要换哪种格式的模型）、空闲退出分钟（整数，至少 1）、常驻、立即加载/卸载、删除（确认里写释放的磁盘，走 `apps.uninstall`）。
-- 硬件与引擎面板：每节点开关、设备、各内存池给本地模型的上限（GB，空为不限）、引擎后端探测结果、重新探测、手选后端。
-- 安装对话框（`sysdlg/app_installer/ModelFlow.tsx`）：大小、剩余磁盘、需要的内存、各节点适配、许可；无配置项。磁盘不够（`size.exceeded` / `(disk_full)`）阻止安装；`model_no_fit` 只警告，要再确认一次。信任来源 `config_feed` 写出签名者，`preinstalled` 写“随这个 BuckyOS 版本内置”。
+- 详情“本地部署”：先是引擎一行（`deploy.options`，管理员打开详情时读一次；读到前用 `catalog.list` 每个 App 带的 `options`），只有一个引擎也显示。推荐的排第一并默认选中，标“推荐”和原因（`reason`）；用不了的置灰写原因（`platform` 只要 darwin-arm64 时写“需要 Apple 芯片的 Mac”，`os_version` 写需要的 macOS 版本，`node_disabled` / `not_detected` / `engine_unusable`）。已装一个量化时默认选它的引擎（`settings.engine`）。下面是所选引擎能读的量化，每个量化一行，按能运行的优先、同类大的优先，再未检查、再哪里都放不下；每行写每个节点的适配结论（§4.6 文案，适配取这个引擎的 `fit`，Metal 上的 `cpu` 写“在 Apple 芯片的 GPU 上运行（共享内存）”）、大小、许可，引擎还没下载时写“第一次使用时还要下载引擎（约 X）”。部署先 `deploy.prepare {app_did, engine}` 记下引擎（失败就地显示），再打开 `/sysdlg/app_installer?identifier=<App DID>`；同一模型已装另一个量化（`sibling_installed`）时，换哪个引擎都不能部署，提示先删除。语音克隆模型（`audio.tts` + `audio.tts.voice_clone`）的详情写“用于个人声音，录音最长 30 秒”。
+- 已装列表：状态（下载中来自安装任务）、等待谁及预计时间、失败原因、引擎（`settings.engine` · 后端，如 “llama.cpp · CUDA”）、设备/节点；TTS 模型不写上下文长度，写“语音 · 用于个人声音”、占用内存、最近使用；设置里换引擎（`needs_format` 时说明要换哪种格式的模型）、空闲退出分钟（整数，至少 1）、常驻、立即加载/卸载、删除（确认里写释放的磁盘，走 `apps.uninstall`）。
+- 硬件与引擎面板：每节点开关、设备（macOS 节点写版本）、各内存池给本地模型的上限（GB，空为不限）、引擎后端探测结果和没下载时的下载大小、重新探测、手选后端。macOS 低于引擎要求（MLX 要 26.2）时写“需要 macOS 26.2 或更高，这台是 X”，不显示原始原因。
+- 安装对话框（`sysdlg/app_installer/ModelFlow.tsx`）：还要下载的大小（`model.download_bytes`，比 `size_bytes` 小时写“共 X，其余已在 Zone 上”）、剩余磁盘、推理引擎（`model.engine`：名称 · 后端，没在模型页选过的标“推荐”）、需要的内存、各节点适配、许可；无配置项。磁盘不够只看后端的 `(disk_full)`（它比较的是 `download_bytes`），不看整个包的 `size.exceeded`；`model_no_fit` 只警告，要再确认一次。信任面板对模型 App 不用通用的 `content_class` / `source` 文案：内容写“模型权重，不含可执行代码，由系统的推理引擎运行”，来源（`config_feed` 时）写“模型订阅”，AppDoc 的 `pkg_list.model.source_url` 有主机名时加“权重从 <host> 下载”。信任来源 `config_feed` 写出签名者，`preinstalled` 写“随这个 BuckyOS 版本内置”。
 - Provider：`buckyos-local` 的实例 `local` 由 `local-models` 注册，添加 Provider 向导不列它；Provider 页标为系统管理，不能改密钥或删除，链到模型页。
 - 应用管理：模型 App 不进启动器，类型为“模型”，没有打开/启停/回滚/重新配置，状态在 AI Center 看；卸载照常。
 
-Mock：`mock/local-models.ts`，`?lmScenario=gpu`（默认：12 GB GPU，部分放入、等待中带预计时间、常驻、失败带原因）、`cpu`（无 GPU，后端不可用的原因）、`unavailable`。Mock 安装器不认识模型 App，e2e 用 `window.__mockLocalModels.startInstall(did)` 开始下载。
+Mock：`mock/local-models.ts`，`?lmScenario=gpu`（默认：12 GB GPU，部分放入、等待中带预计时间、常驻、失败带原因、装着 Qwen3-TTS 1.7B；MLX 因平台不可用）、`cpu`（无 GPU，后端不可用的原因，没有 TTS 模型）、`mac`（Apple 芯片、macOS 26.3，MLX 推荐且还没下载）、`mac-old`（macOS 15.6，MLX 因系统版本不可用）、`unavailable`。引擎选择与 Rust 相同：能用 → 适配 → `preferred_on` 平台 → 不支持的特性少 → 引擎表顺序 → 大的优先。Mock 安装器不认识模型 App，e2e 用 `window.__mockLocalModels.startInstall(did)` 开始下载，`window.__mockLocalModels.prepared()` 读 `deploy.prepare` 记下的引擎。
+
+“我的声音”（Users & Agents 个人页的“AI 素材”，`users-agents/components/sections/AiMaterialsSection.tsx`）读 `model.list` 里 `mode: tts` 的模型（`localTtsModels`，大的在前），声音用 WebSDK 的 `audio.voice.list/create/delete`；见 `users-agents/datamodel/voice.ts`。
 
 ```sh
-deno test --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/local-models.test.ts
+deno test --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/local-models.test.ts tests/datamodel/my-voice.test.ts
 pnpm exec playwright test --config playwright.aicc.config.ts aicc-local-models.spec.ts
 pnpm exec playwright test tests/e2e/pages/app-installer-real.spec.ts -g "model App"
+pnpm exec playwright test tests/e2e/pages/self-my-voice.spec.ts
 ```
 
 ## Playground

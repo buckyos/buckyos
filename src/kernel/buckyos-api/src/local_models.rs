@@ -39,7 +39,16 @@ pub const EXT_LLM_PACKAGE_ID: &str = "ext-llm";
 /// Weight files: `$BUCKYOS_ROOT/<this>/<cydir hex>/<upstream file name>` (cache partition, re-downloadable).
 pub const MODEL_WEIGHTS_CACHE_DIR: &str = "data/cache/local-models/weights";
 pub const ENGINE_LLAMA_CPP: &str = "llama.cpp";
+pub const ENGINE_MLX: &str = "mlx";
 pub const ENGINE_TEST: &str = "test-engine";
+pub const MODEL_FORMAT_GGUF: &str = "gguf";
+/// An MLX safetensors directory: the engine gets the whole weight directory.
+pub const MODEL_FORMAT_MLX: &str = "mlx";
+/// What the entry reports in `/models` for every local model.
+pub const FEATURE_WEB_SEARCH: &str = "web_search";
+/// AICC capability names the entry reports as unsupported.
+pub const FEATURE_VISION: &str = "vision";
+pub const FEATURE_JSON_SCHEMA: &str = "json_schema";
 pub const POOL_MEM: &str = "mem";
 pub const DEVICE_AUTO: &str = "auto";
 const BASE_APP_PORT: u32 = 10000;
@@ -84,6 +93,12 @@ pub enum ModelMode {
     Chat,
     Embedding,
     Rerank,
+    Tts,
+}
+
+/// Formats an engine reads as a whole directory, not one `model` file.
+pub fn format_is_directory(format: &str) -> bool {
+    format == MODEL_FORMAT_MLX
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -178,16 +193,14 @@ impl ModelPackageInfo {
         if self.variant.trim().is_empty() || self.format.trim().is_empty() {
             return Err("model.variant and model.format are required".to_string());
         }
-        if !self.files.iter().any(|f| f.role == MODEL_FILE_ROLE_MODEL) {
+        let directory = format_is_directory(&self.format);
+        if !directory && !self.files.iter().any(|f| f.role == MODEL_FILE_ROLE_MODEL) {
             return Err("model.files needs a file with role `model`".to_string());
         }
         for file in &self.files {
-            if file.name.is_empty()
-                || file.name.contains('/')
-                || file.name.contains('\\')
-                || file.name == "."
-                || file.name == ".."
-            {
+            let invalid_part = |part: &str| part.is_empty() || part == "." || part == ".." || part.contains('\\');
+            let invalid = if directory { file.name.split('/').any(invalid_part) } else { file.name.contains('/') || invalid_part(&file.name) };
+            if invalid {
                 return Err(format!("model.files has an invalid name `{}`", file.name));
             }
         }
@@ -448,6 +461,9 @@ pub struct BackendStatus {
     /// Devices the engine listed (`--list-devices`), e.g. `CUDA0`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engine_devices: Vec<String>,
+    /// Bytes the build's online items still need to download here; 0 once ready.
+    #[serde(default)]
+    pub download_bytes: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -476,6 +492,9 @@ pub struct ModelRuntimeStatus {
     pub schema: String,
     /// ext-tools platform name: `linux-x86_64`, `windows-x86_64`, `darwin-arm64`, …
     pub platform: String,
+    /// The OS version builds check `min_os` against (macOS `26.2`); None where unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
     #[serde(default)]
     pub devices: Vec<ModelDevice>,
     #[serde(default)]
@@ -536,7 +555,7 @@ pub struct EngineProtocol {
     pub client: &'static str,
     /// AICC api type.
     pub api_type: &'static str,
-    /// Path under the entry prefix (and on the engine), e.g. `/chat/completions`.
+    /// Path under the entry prefix, e.g. `/chat/completions`; on the engine it is `path_prefix + path`.
     pub path: &'static str,
     pub mode: ModelMode,
 }
@@ -551,6 +570,8 @@ pub struct EngineBuild {
     pub online_items: &'static [&'static str],
     /// Minimum NVIDIA driver (major.minor) for CUDA builds.
     pub min_driver: Option<&'static str>,
+    /// Minimum OS version (`26.2` = macOS 26.2) the build's binaries load on.
+    pub min_os: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,6 +582,12 @@ pub struct EngineDesc {
     pub protocols: &'static [EngineProtocol],
     /// JSON body field (or multipart form field) that names the model.
     pub model_field: &'static str,
+    /// Prepended to a protocol path on the engine (an address only: the body is forwarded unchanged).
+    pub path_prefix: &'static str,
+    /// AICC capability names (`vision`, `json_schema`, …) no model on this engine has.
+    pub unsupported_features: &'static [&'static str],
+    /// Platforms where this engine measured faster than the others for the same model (§4.8 rule 3).
+    pub preferred_on: &'static [&'static str],
     /// Pinned upstream version.
     pub version: &'static str,
     pub builds: &'static [EngineBuild],
@@ -577,6 +604,13 @@ impl EngineDesc {
     }
     pub fn protocols_for_mode(&self, mode: ModelMode) -> impl Iterator<Item = &EngineProtocol> + '_ {
         self.protocols.iter().filter(move |p| p.mode == mode)
+    }
+    pub fn serves(&self, format: &str, mode: ModelMode) -> bool {
+        self.reads_format(format) && self.protocols_for_mode(mode).next().is_some()
+    }
+    /// The path on the engine for an entry path.
+    pub fn engine_path(&self, path: &str) -> String {
+        format!("{}{path}", self.path_prefix)
     }
     pub fn builds_for<'a>(&'a self, platform: &'a str) -> impl Iterator<Item = &'a EngineBuild> + 'a {
         self.builds.iter().filter(move |b| b.platform == platform || b.platform == "*")
@@ -596,24 +630,33 @@ const LLAMA_PROTOCOLS: &[EngineProtocol] = &[
     EngineProtocol { client: "legacy-openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
     EngineProtocol { client: "openai-embeddings", api_type: "embedding", path: "/embeddings", mode: ModelMode::Embedding },
     EngineProtocol { client: "rerank", api_type: "rerank", path: "/rerank", mode: ModelMode::Rerank },
+    EngineProtocol { client: "llama-server-tts", api_type: "audio.tts", path: "/audio/speech", mode: ModelMode::Tts },
 ];
 
 const LLAMA_BUILDS: &[EngineBuild] = &[
-    EngineBuild { id: "linux-x86_64-cuda13", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65") },
-    EngineBuild { id: "linux-x86_64-cuda12", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("570.26") },
-    EngineBuild { id: "linux-x86_64-rocm", platform: "linux-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None },
-    EngineBuild { id: "linux-x86_64-vulkan", platform: "linux-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None },
-    EngineBuild { id: "linux-x86_64-cpu", platform: "linux-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None },
-    EngineBuild { id: "linux-aarch64-cuda13", platform: "linux-aarch64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65") },
-    EngineBuild { id: "linux-aarch64-vulkan", platform: "linux-aarch64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None },
-    EngineBuild { id: "linux-aarch64-cpu", platform: "linux-aarch64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None },
-    EngineBuild { id: "windows-x86_64-cuda13", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.88") },
-    EngineBuild { id: "windows-x86_64-cuda12", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("551.61") },
-    EngineBuild { id: "windows-x86_64-rocm", platform: "windows-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None },
-    EngineBuild { id: "windows-x86_64-vulkan", platform: "windows-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None },
-    EngineBuild { id: "windows-x86_64-cpu", platform: "windows-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None },
-    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["llama-metal"], min_driver: None },
-    EngineBuild { id: "darwin-x86_64-cpu", platform: "darwin-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None },
+    EngineBuild { id: "linux-x86_64-cuda13", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None },
+    EngineBuild { id: "linux-x86_64-cuda12", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("570.26"), min_os: None },
+    EngineBuild { id: "linux-x86_64-rocm", platform: "linux-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None },
+    EngineBuild { id: "linux-x86_64-vulkan", platform: "linux-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
+    EngineBuild { id: "linux-x86_64-cpu", platform: "linux-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
+    EngineBuild { id: "linux-aarch64-cuda13", platform: "linux-aarch64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None },
+    EngineBuild { id: "linux-aarch64-vulkan", platform: "linux-aarch64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
+    EngineBuild { id: "linux-aarch64-cpu", platform: "linux-aarch64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
+    EngineBuild { id: "windows-x86_64-cuda13", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.88"), min_os: None },
+    EngineBuild { id: "windows-x86_64-cuda12", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("551.61"), min_os: None },
+    EngineBuild { id: "windows-x86_64-rocm", platform: "windows-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None },
+    EngineBuild { id: "windows-x86_64-vulkan", platform: "windows-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
+    EngineBuild { id: "windows-x86_64-cpu", platform: "windows-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
+    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["llama-metal"], min_driver: None, min_os: None },
+    EngineBuild { id: "darwin-x86_64-cpu", platform: "darwin-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
+];
+
+const MLX_PROTOCOLS: &[EngineProtocol] = &[
+    EngineProtocol { client: "legacy-openai-chat-completions", api_type: "llm", path: "/chat/completions", mode: ModelMode::Chat },
+];
+
+const MLX_BUILDS: &[EngineBuild] = &[
+    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["mlx-serve"], min_driver: None, min_os: Some("26.2") },
 ];
 
 const TEST_ENGINE_PROTOCOLS: &[EngineProtocol] = &[
@@ -622,7 +665,7 @@ const TEST_ENGINE_PROTOCOLS: &[EngineProtocol] = &[
 ];
 
 const TEST_ENGINE_BUILDS: &[EngineBuild] = &[
-    EngineBuild { id: "test-cpu", platform: "*", backend: BACKEND_CPU, online_items: &[], min_driver: None },
+    EngineBuild { id: "test-cpu", platform: "*", backend: BACKEND_CPU, online_items: &[], min_driver: None, min_os: None },
 ];
 
 pub const ENGINES: &[EngineDesc] = &[
@@ -632,8 +675,25 @@ pub const ENGINES: &[EngineDesc] = &[
         formats: &["gguf"],
         protocols: LLAMA_PROTOCOLS,
         model_field: "model",
+        path_prefix: "/v1",
+        unsupported_features: &[],
+        preferred_on: &[],
         version: "b12774",
         builds: LLAMA_BUILDS,
+        test_only: false,
+    },
+    EngineDesc {
+        id: ENGINE_MLX,
+        display_name: "MLX (mlx-serve)",
+        formats: &[MODEL_FORMAT_MLX],
+        protocols: MLX_PROTOCOLS,
+        model_field: "model",
+        path_prefix: "/v1",
+        unsupported_features: &[],
+        // W0-3: Qwen3.5 4B generates about 38% faster than llama.cpp Metal on an M4.
+        preferred_on: &["darwin-arm64"],
+        version: "v26.11.4",
+        builds: MLX_BUILDS,
         test_only: false,
     },
     EngineDesc {
@@ -642,6 +702,9 @@ pub const ENGINES: &[EngineDesc] = &[
         formats: &["gguf"],
         protocols: TEST_ENGINE_PROTOCOLS,
         model_field: "model",
+        path_prefix: "",
+        unsupported_features: &[],
+        preferred_on: &[],
         version: "1",
         builds: TEST_ENGINE_BUILDS,
         test_only: true,
@@ -652,9 +715,38 @@ pub fn engine_desc(id: &str) -> Option<&'static EngineDesc> {
     ENGINES.iter().find(|e| e.id == id)
 }
 
-/// Engines that read `format`, production engines first; test engines only when `with_test`.
-pub fn engines_for_format(format: &str, with_test: bool) -> Vec<&'static EngineDesc> {
-    ENGINES.iter().filter(|e| e.reads_format(format) && (with_test || !e.test_only)).collect()
+/// Engines that read `format` and speak a protocol of `mode`, in table order; test engines only when `with_test`.
+pub fn engines_for(format: &str, mode: ModelMode, with_test: bool) -> Vec<&'static EngineDesc> {
+    ENGINES.iter().filter(|e| e.serves(format, mode) && (with_test || !e.test_only)).collect()
+}
+
+/// What a model cannot do on `engine`, for the entry's `/models` (AICC drops these capabilities):
+/// web search everywhere, what the engine lacks, and image input for a file-format chat model
+/// without an `mmproj` file.
+pub fn model_unsupported_features(engine: &EngineDesc, format: &str, mode: ModelMode, files: &[ModelFile]) -> Vec<String> {
+    let mut features: Vec<String> = std::iter::once(FEATURE_WEB_SEARCH)
+        .chain(engine.unsupported_features.iter().copied())
+        .map(str::to_string)
+        .collect();
+    if mode == ModelMode::Chat && !format_is_directory(format) && !files.iter().any(|f| f.role == MODEL_FILE_ROLE_MMPROJ) {
+        features.push(FEATURE_VISION.to_string());
+    }
+    features.sort();
+    features.dedup();
+    features
+}
+
+/// `26.2` ≥ `26.2.0`; numeric components, missing ones are 0.
+pub fn os_version_at_least(version: &str, min: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (have, want) = (parts(version), parts(min));
+    for i in 0..have.len().max(want.len()) {
+        let (h, w) = (have.get(i).copied().unwrap_or(0), want.get(i).copied().unwrap_or(0));
+        if h != w {
+            return h > w;
+        }
+    }
+    true
 }
 
 /// Auto order of backends for a node's hardware (level-1 detection).
@@ -967,6 +1059,9 @@ pub struct ModelEntrySettings {
     pub idle_exit_secs: Option<u64>,
     #[serde(default)]
     pub load_policy: LoadPolicy,
+    /// The engine chosen at deploy time (`deploy.prepare`); used when the model's spec is filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 /// `services/local-models/settings`.
@@ -1003,6 +1098,8 @@ pub const LM_METHOD_MODEL_LIST: &str = "model.list";
 pub const LM_METHOD_MODEL_SET: &str = "model.set";
 pub const LM_METHOD_MODEL_LOAD: &str = "model.load";
 pub const LM_METHOD_MODEL_UNLOAD: &str = "model.unload";
+pub const LM_METHOD_DEPLOY_OPTIONS: &str = "deploy.options";
+pub const LM_METHOD_DEPLOY_PREPARE: &str = "deploy.prepare";
 
 /// Params of methods that may target one node; None = every node.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -1114,6 +1211,9 @@ pub struct LmCatalogEntry {
     pub sibling_installed: Option<String>,
     /// Origin of the feed item: preinstalled | publisher:<did> | local:<layer>.
     pub origin: String,
+    /// Deploy options of this model App (`deploy_options`), one per engine × node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<LmDeployOption>,
 }
 
 /// `catalog.list` result.
@@ -1248,6 +1348,12 @@ pub struct LmModelRef {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ModelInspectInfo {
     pub size_bytes: u64,
+    /// Bytes of the weights not yet on this Zone's disk: what the disk check compares.
+    #[serde(default)]
+    pub download_bytes: u64,
+    /// The engine the model will run on: chosen at deploy time, else the recommended one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<LmEngineChoice>,
     /// Free space where the weights land (`data/cache`); None if unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_free_bytes: Option<u64>,
@@ -1261,6 +1367,276 @@ pub struct ModelInspectInfo {
 }
 
 // entry error codes (OpenAI error body `{"error":{"code","message","type"}}`)
+/// The engine shown in the install dialog.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmEngineChoice {
+    pub engine: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Chosen in the model page (`deploy.prepare`) rather than recommended.
+    #[serde(default)]
+    pub chosen: bool,
+}
+
+// ---------------------------------------------------------------------------
+// deploy options and the recommendation (§4.8)
+// ---------------------------------------------------------------------------
+
+/// One model App (variant) of a catalog model, as `deploy_options` needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeployVariant {
+    pub app_did: String,
+    pub app_id: String,
+    pub variant: String,
+    pub format: String,
+    pub mode: ModelMode,
+    pub size_bytes: u64,
+    pub need_mb: u64,
+}
+
+/// Why an option cannot be used.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LmUnavailable {
+    /// The engine has no build for this node's platform (`requires`: the platforms it has).
+    Platform,
+    /// The node's OS is older than the build needs (`requires`: the version).
+    OsVersion,
+    /// The node turned local models off.
+    NodeDisabled,
+    /// The node has not reported its hardware yet.
+    NotDetected,
+    /// Every build was probed and none works here (`detail`: the engine's reason).
+    EngineUnusable,
+}
+
+/// Why the recommended option won.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LmRecommendReason {
+    /// No other engine can run it here.
+    OnlyChoice,
+    /// More of it fits on the GPU than with the other engines.
+    BetterFit,
+    /// The engine measured faster on this platform.
+    FasterHere,
+    /// Fewer unsupported features (images, JSON Schema, …).
+    MoreFeatures,
+    /// Even on all counts; the first engine of the table.
+    Default,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmDeployOption {
+    pub engine: String,
+    pub engine_name: String,
+    pub app_did: String,
+    pub app_id: String,
+    pub variant: String,
+    pub format: String,
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    pub fit: FitClass,
+    pub need_mb: u64,
+    pub size_bytes: u64,
+    /// Engine bytes still to download on this node before the first start; 0 when present.
+    pub engine_download_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_features: Vec<String>,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<LmUnavailable>,
+    /// Platforms (`Platform`) or OS version (`OsVersion`) the option requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<LmRecommendReason>,
+}
+
+/// `deploy.options` params: the catalog model whose variants to compare.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmDeployOptionsRequest {
+    pub catalog: ModelCatalogRef,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LmDeployOptionsResult {
+    pub options: Vec<LmDeployOption>,
+}
+
+/// `deploy.prepare` params: remember `engine` for the model App before it is installed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmDeployPrepareRequest {
+    pub app_did: String,
+    pub engine: String,
+}
+
+/// What the system install dialog is opened with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmDeployPrepareResult {
+    pub app_did: String,
+    pub app_id: String,
+    pub engine: String,
+}
+
+fn fit_rank(fit: FitClass) -> u8 {
+    match fit {
+        FitClass::Gpu => 0,
+        FitClass::Partial => 1,
+        FitClass::Cpu => 2,
+        FitClass::NoFit => 3,
+    }
+}
+
+/// The backend an engine would use on a node: the selected one, else the first not known unusable.
+fn engine_backend(status: &EngineNodeStatus) -> Option<&BackendStatus> {
+    status.selected_backend().or_else(|| status.backends.iter().find(|b| b.probe != ProbeState::Unusable))
+}
+
+/// Every engine × variant × node, unusable ones with the reason, and exactly one recommended per
+/// catalog model when anything is usable (§4.8). `nodes` are the nodes' `model_runtime` status
+/// (None before the first detection) and whether local models are enabled there.
+pub fn deploy_options(variants: &[DeployVariant], nodes: &[(String, Option<ModelRuntimeStatus>)], with_test: bool) -> Vec<LmDeployOption> {
+    let mut options = Vec::new();
+    for variant in variants {
+        for engine in engines_for(&variant.format, variant.mode, with_test) {
+            for (node_id, status) in nodes {
+                let mut option = LmDeployOption {
+                    engine: engine.id.to_string(),
+                    engine_name: engine.display_name.to_string(),
+                    app_did: variant.app_did.clone(),
+                    app_id: variant.app_id.clone(),
+                    variant: variant.variant.clone(),
+                    format: variant.format.clone(),
+                    node_id: node_id.clone(),
+                    backend: None,
+                    fit: FitClass::NoFit,
+                    need_mb: variant.need_mb,
+                    size_bytes: variant.size_bytes,
+                    engine_download_bytes: 0,
+                    unsupported_features: engine.unsupported_features.iter().map(|f| f.to_string()).collect(),
+                    available: false,
+                    unavailable: None,
+                    requires: None,
+                    detail: None,
+                    recommended: false,
+                    reason: None,
+                };
+                let Some(status) = status else {
+                    option.unavailable = Some(LmUnavailable::NotDetected);
+                    options.push(option);
+                    continue;
+                };
+                option.fit = fit_class(&pool_caps(status), variant.need_mb, DEVICE_AUTO);
+                let builds: Vec<&EngineBuild> = engine.builds_for(&status.platform).collect();
+                if builds.is_empty() {
+                    let mut platforms: Vec<&str> = engine.builds.iter().map(|b| b.platform).collect();
+                    platforms.dedup();
+                    option.unavailable = Some(LmUnavailable::Platform);
+                    option.requires = Some(platforms.join(","));
+                } else if let Some(min) = builds.iter().filter_map(|b| b.min_os).find(|min| {
+                    status.os_version.as_deref().is_some_and(|v| !os_version_at_least(v, min))
+                }) {
+                    option.unavailable = Some(LmUnavailable::OsVersion);
+                    option.requires = Some(min.to_string());
+                } else if !status.enabled {
+                    option.unavailable = Some(LmUnavailable::NodeDisabled);
+                } else {
+                    match status.engines.get(engine.id) {
+                        Some(engine_status) => match engine_backend(engine_status) {
+                            Some(backend) => {
+                                option.available = true;
+                                option.backend = Some(backend.backend.clone());
+                                option.engine_download_bytes =
+                                    if backend.build_state == BuildState::Ready { 0 } else { backend.download_bytes };
+                            }
+                            None => {
+                                option.unavailable = Some(LmUnavailable::EngineUnusable);
+                                option.detail = engine_status.reason.clone().or_else(|| engine_status.backends.iter().find_map(|b| b.reason.clone()));
+                            }
+                        },
+                        None => option.unavailable = Some(LmUnavailable::NotDetected),
+                    }
+                }
+                options.push(option);
+            }
+        }
+    }
+    let platforms: BTreeMap<&str, &str> = nodes
+        .iter()
+        .filter_map(|(node, status)| status.as_ref().map(|s| (node.as_str(), s.platform.as_str())))
+        .collect();
+    recommend(&mut options, &platforms);
+    options
+}
+
+fn engine_order(id: &str) -> usize {
+    ENGINES.iter().position(|e| e.id == id).unwrap_or(usize::MAX)
+}
+
+fn preferred_here(option: &LmDeployOption, nodes_platform: &BTreeMap<&str, &str>) -> bool {
+    let platform = nodes_platform.get(option.node_id.as_str()).copied().unwrap_or_default();
+    engine_desc(&option.engine).is_some_and(|e| e.preferred_on.contains(&platform))
+}
+
+fn recommend(options: &mut [LmDeployOption], platforms: &BTreeMap<&str, &str>) {
+    let best_of = |filter: &dyn Fn(&LmDeployOption) -> bool| {
+        (0..options.len())
+            .filter(|&i| options[i].available && filter(&options[i]))
+            .min_by(|&a, &b| compare_options(&options[a], &options[b], platforms))
+    };
+    let Some(best) = best_of(&|_| true) else {
+        return;
+    };
+    let engine = options[best].engine.clone();
+    let reason = match best_of(&|o| o.engine != engine) {
+        None => LmRecommendReason::OnlyChoice,
+        Some(rival) => {
+            let (a, b) = (&options[best], &options[rival]);
+            if fit_rank(a.fit) != fit_rank(b.fit) {
+                LmRecommendReason::BetterFit
+            } else if preferred_here(a, platforms) != preferred_here(b, platforms) {
+                LmRecommendReason::FasterHere
+            } else if a.unsupported_features.len() != b.unsupported_features.len() {
+                LmRecommendReason::MoreFeatures
+            } else {
+                LmRecommendReason::Default
+            }
+        }
+    };
+    options[best].recommended = true;
+    options[best].reason = Some(reason);
+}
+
+/// The engine to fill a model's spec with when nothing was chosen (§4.8): the recommended option
+/// for this variant, else the first engine that serves it.
+pub fn default_engine_for(options: &[LmDeployOption], app_did: &str, format: &str, mode: ModelMode) -> Option<String> {
+    let mine: Vec<&LmDeployOption> = options.iter().filter(|o| o.app_did == app_did).collect();
+    mine.iter()
+        .find(|o| o.recommended)
+        .or_else(|| mine.iter().find(|o| o.available))
+        .map(|o| o.engine.clone())
+        .or_else(|| engines_for(format, mode, false).first().map(|e| e.id.to_string()))
+}
+
+/// Orders options best first by §4.8: usable, fit, the engine's platform preference, fewer
+/// unsupported features, the engine table order, then the bigger variant.
+fn compare_options(a: &LmDeployOption, b: &LmDeployOption, platforms: &BTreeMap<&str, &str>) -> std::cmp::Ordering {
+    b.available
+        .cmp(&a.available)
+        .then(fit_rank(a.fit).cmp(&fit_rank(b.fit)))
+        .then(preferred_here(b, platforms).cmp(&preferred_here(a, platforms)))
+        .then(a.unsupported_features.len().cmp(&b.unsupported_features.len()))
+        .then(engine_order(&a.engine).cmp(&engine_order(&b.engine)))
+        .then(b.size_bytes.cmp(&a.size_bytes))
+}
+
 pub const LM_ERR_INVALID_API_KEY: &str = "invalid_api_key"; // 401
 pub const LM_ERR_MODEL_NOT_INSTALLED: &str = "model_not_installed"; // 404
 pub const LM_ERR_UNSUPPORTED_ENDPOINT: &str = "unsupported_endpoint"; // 404
@@ -1449,12 +1825,195 @@ mod tests {
 
     #[test]
     fn the_engine_table_reads_gguf() {
-        assert_eq!(engines_for_format("gguf", false).len(), 1);
-        assert_eq!(engines_for_format("gguf", true).len(), 2);
+        assert_eq!(engines_for("gguf", ModelMode::Chat, false).len(), 1);
+        assert_eq!(engines_for("gguf", ModelMode::Chat, true).len(), 2);
         let llama = engine_desc(ENGINE_LLAMA_CPP).unwrap();
         assert!(llama.protocol_for_path("/chat/completions").is_some());
+        assert_eq!(llama.engine_path("/embeddings"), "/v1/embeddings");
         assert!(llama.builds_for("linux-x86_64").any(|b| b.backend == BACKEND_CPU));
         assert_eq!(auto_backend_order("darwin-arm64", &[]), vec![BACKEND_METAL, BACKEND_CPU]);
+    }
+
+    #[test]
+    fn engines_are_chosen_by_format_and_mode() {
+        let ids = |format, mode| engines_for(format, mode, false).iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids("gguf", ModelMode::Tts), vec![ENGINE_LLAMA_CPP]);
+        assert!(ids("gguf", ModelMode::Tts).iter().all(|id| *id != ENGINE_TEST));
+        assert_eq!(engines_for("gguf", ModelMode::Tts, true).len(), 1, "the test engine has no tts protocol");
+        assert_eq!(ids("mlx", ModelMode::Chat), vec![ENGINE_MLX]);
+        assert!(ids("mlx", ModelMode::Embedding).is_empty());
+        let tts = engine_desc(ENGINE_LLAMA_CPP).unwrap().protocol_for_path("/audio/speech").unwrap();
+        assert_eq!((tts.mode, tts.client), (ModelMode::Tts, "llama-server-tts"));
+        assert!(engine_desc(ENGINE_MLX).unwrap().protocol_for_path("/load-model").is_none());
+    }
+
+    fn info(format: &str, files: &[(&str, &str)]) -> ModelPackageInfo {
+        ModelPackageInfo {
+            schema: MODEL_PACKAGE_SCHEMA.into(),
+            catalog: ModelCatalogRef { driver: "qwen".into(), id: "qwen3.5-4b".into() },
+            variant: "4bit".into(),
+            format: format.into(),
+            mode: ModelMode::Chat,
+            files: files.iter().map(|(role, name)| ModelFile { role: role.to_string(), name: name.to_string() }).collect(),
+            mem_mb: None,
+            defaults: ModelRunDefaults::default(),
+            license: ModelLicense { name: "Apache-2.0".into(), url: String::new() },
+            upstream: Vec::new(),
+            origin: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_directory_format_needs_no_model_file_and_may_nest() {
+        assert!(info("mlx", &[]).validate().is_ok());
+        assert!(info("mlx", &[("file", "sub/config.json")]).validate().is_ok());
+        assert!(info("mlx", &[("file", "../x")]).validate().is_err());
+        assert!(info("gguf", &[]).validate().is_err());
+        assert!(info("gguf", &[("model", "a/b.gguf")]).validate().is_err());
+    }
+
+    #[test]
+    fn unsupported_features_follow_the_engine_and_the_files() {
+        let llama = engine_desc(ENGINE_LLAMA_CPP).unwrap();
+        let with = [ModelFile { role: "model".into(), name: "m.gguf".into() }, ModelFile { role: "mmproj".into(), name: "p.gguf".into() }];
+        assert_eq!(model_unsupported_features(llama, "gguf", ModelMode::Chat, &with), vec!["web_search"]);
+        assert_eq!(model_unsupported_features(llama, "gguf", ModelMode::Chat, &with[..1]), vec!["vision", "web_search"]);
+        assert_eq!(model_unsupported_features(engine_desc(ENGINE_MLX).unwrap(), "mlx", ModelMode::Chat, &[]), vec!["web_search"]);
+        assert!(os_version_at_least("27.2.1", "26.2") && os_version_at_least("26.2", "26.2.0"));
+        assert!(!os_version_at_least("15.7", "26.2") && !os_version_at_least("26.1.9", "26.2"));
+    }
+
+    fn backend(id: &str, ready: bool, download: u64) -> BackendStatus {
+        BackendStatus {
+            backend: id.into(),
+            build: id.into(),
+            build_state: if ready { BuildState::Ready } else { BuildState::NotDownloaded },
+            probe: ProbeState::Candidate,
+            reason: None,
+            engine_devices: Vec::new(),
+            download_bytes: download,
+        }
+    }
+
+    fn node_status(platform: &str, os: Option<&str>, pools: Vec<ModelPool>, engines: &[(&str, Vec<BackendStatus>)]) -> ModelRuntimeStatus {
+        ModelRuntimeStatus {
+            schema: MODEL_RUNTIME_STATUS_SCHEMA.into(),
+            platform: platform.into(),
+            os_version: os.map(str::to_string),
+            devices: Vec::new(),
+            pools,
+            engines: engines
+                .iter()
+                .map(|(id, backends)| (id.to_string(), EngineNodeStatus { requested: DEVICE_AUTO.into(), selected: None, reason: None, backends: backends.clone() }))
+                .collect(),
+            detect_seq: 0,
+            enabled: true,
+        }
+    }
+
+    fn variant(app: &str, format: &str, mode: ModelMode, size_gb: u64, need_mb: u64) -> DeployVariant {
+        DeployVariant {
+            app_did: format!("did:bns:{app}"),
+            app_id: app.into(),
+            variant: app.into(),
+            format: format.into(),
+            mode,
+            size_bytes: size_gb << 30,
+            need_mb,
+        }
+    }
+
+    fn mac(os: &str, mlx_ready: bool) -> (String, Option<ModelRuntimeStatus>) {
+        let status = node_status(
+            "darwin-arm64",
+            Some(os),
+            vec![make_pool(POOL_MEM, PoolKind::Mem, 16384, None, None)],
+            &[(ENGINE_LLAMA_CPP, vec![backend(BACKEND_METAL, true, 0)]), (ENGINE_MLX, vec![backend(BACKEND_METAL, mlx_ready, 98_362_127)])],
+        );
+        ("mac".to_string(), Some(status))
+    }
+
+    fn recommended(options: &[LmDeployOption]) -> &LmDeployOption {
+        let picked: Vec<&LmDeployOption> = options.iter().filter(|o| o.recommended).collect();
+        assert_eq!(picked.len(), 1, "{options:#?}");
+        picked[0]
+    }
+
+    #[test]
+    fn on_apple_silicon_mlx_is_recommended_for_being_faster() {
+        let variants = [variant("q4", "gguf", ModelMode::Chat, 3, 4500), variant("mlx4", "mlx", ModelMode::Chat, 3, 4800)];
+        let options = deploy_options(&variants, &[mac("27.2.1", false)], false);
+        assert_eq!(options.len(), 2);
+        assert!(options.iter().all(|o| o.available && o.fit == FitClass::Cpu));
+        let best = recommended(&options);
+        assert_eq!((best.engine.as_str(), best.reason), (ENGINE_MLX, Some(LmRecommendReason::FasterHere)));
+        assert_eq!(best.engine_download_bytes, 98_362_127, "mlx-serve is not downloaded yet");
+        let gguf = options.iter().find(|o| o.engine == ENGINE_LLAMA_CPP).unwrap();
+        assert_eq!(gguf.engine_download_bytes, 0);
+        let options = deploy_options(&variants, &[mac("27.2.1", true)], false);
+        assert_eq!(options.iter().find(|o| o.engine == ENGINE_MLX).unwrap().engine_download_bytes, 0);
+    }
+
+    #[test]
+    fn without_a_platform_preference_the_engine_with_fewer_gaps_wins() {
+        let mut a = LmDeployOption {
+            engine: ENGINE_MLX.into(), engine_name: String::new(), app_did: "a".into(), app_id: "a".into(), variant: "a".into(), format: "mlx".into(),
+            node_id: "n".into(), backend: None, fit: FitClass::Cpu, need_mb: 1, size_bytes: 1, engine_download_bytes: 0,
+            unsupported_features: vec!["vision".into()], available: true, unavailable: None, requires: None, detail: None, recommended: false, reason: None,
+        };
+        let mut b = a.clone();
+        b.engine = ENGINE_LLAMA_CPP.into();
+        b.unsupported_features.clear();
+        let mut options = vec![a.clone(), b.clone()];
+        recommend(&mut options, &BTreeMap::from([("n", "linux-x86_64")]));
+        assert_eq!((recommended(&options).engine.as_str(), recommended(&options).reason), (ENGINE_LLAMA_CPP, Some(LmRecommendReason::MoreFeatures)));
+        a.unsupported_features.clear();
+        b.unsupported_features.clear();
+        let mut options = vec![a, b];
+        recommend(&mut options, &BTreeMap::from([("n", "linux-x86_64")]));
+        assert_eq!((recommended(&options).engine.as_str(), recommended(&options).reason), (ENGINE_LLAMA_CPP, Some(LmRecommendReason::Default)));
+    }
+
+    #[test]
+    fn on_nvidia_llama_cpp_cuda_is_recommended_and_mlx_needs_apple_silicon() {
+        let status = node_status(
+            "linux-x86_64",
+            None,
+            vec![make_pool(POOL_MEM, PoolKind::Mem, 65536, None, None), make_pool("gpu0", PoolKind::Gpu, 12288, None, Some("gpu0".into()))],
+            &[(ENGINE_LLAMA_CPP, vec![backend(BACKEND_CUDA, false, 600_000_000), backend(BACKEND_CPU, true, 0)])],
+        );
+        let variants = [variant("q4", "gguf", ModelMode::Chat, 3, 4500), variant("mlx4", "mlx", ModelMode::Chat, 3, 4800)];
+        let options = deploy_options(&variants, &[("n".into(), Some(status))], false);
+        let best = recommended(&options);
+        assert_eq!((best.engine.as_str(), best.backend.as_deref(), best.fit), (ENGINE_LLAMA_CPP, Some(BACKEND_CUDA), FitClass::Gpu));
+        assert_eq!(best.reason, Some(LmRecommendReason::OnlyChoice));
+        assert_eq!(best.engine_download_bytes, 600_000_000);
+        let mlx = options.iter().find(|o| o.engine == ENGINE_MLX).unwrap();
+        assert_eq!((mlx.available, mlx.unavailable, mlx.requires.as_deref()), (false, Some(LmUnavailable::Platform), Some("darwin-arm64")));
+    }
+
+    #[test]
+    fn an_old_macos_has_no_mlx() {
+        let variants = [variant("q4", "gguf", ModelMode::Chat, 3, 4500), variant("mlx4", "mlx", ModelMode::Chat, 3, 4800)];
+        let options = deploy_options(&variants, &[mac("15.7.1", false)], false);
+        let mlx = options.iter().find(|o| o.engine == ENGINE_MLX).unwrap();
+        assert_eq!((mlx.available, mlx.unavailable, mlx.requires.as_deref()), (false, Some(LmUnavailable::OsVersion), Some("26.2")));
+        assert_eq!(recommended(&options).engine, ENGINE_LLAMA_CPP);
+    }
+
+    #[test]
+    fn the_biggest_variant_that_fits_and_tts_only_on_llama_cpp() {
+        let variants = [variant("small", "gguf", ModelMode::Chat, 1, 2000), variant("big", "gguf", ModelMode::Chat, 5, 7000), variant("huge", "gguf", ModelMode::Chat, 30, 40000)];
+        let options = deploy_options(&variants, &[mac("27.2.1", true)], false);
+        assert_eq!(recommended(&options).app_id, "big");
+        let tts = [variant("tts", "gguf", ModelMode::Tts, 2, 4400)];
+        let options = deploy_options(&tts, &[mac("27.2.1", true)], true);
+        assert_eq!(options.iter().map(|o| o.engine.as_str()).collect::<Vec<_>>(), vec![ENGINE_LLAMA_CPP]);
+        assert_eq!(default_engine_for(&options, "did:bns:tts", "gguf", ModelMode::Tts).as_deref(), Some(ENGINE_LLAMA_CPP));
+        assert_eq!(default_engine_for(&[], "did:bns:x", "mlx", ModelMode::Chat).as_deref(), Some(ENGINE_MLX));
+        let undetected = deploy_options(&tts, &[("n".into(), None)], false);
+        assert_eq!((undetected[0].available, undetected[0].unavailable), (false, Some(LmUnavailable::NotDetected)));
+        assert!(undetected.iter().all(|o| !o.recommended));
     }
 
     #[test]

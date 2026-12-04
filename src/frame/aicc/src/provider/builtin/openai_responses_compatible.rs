@@ -459,6 +459,18 @@ pub(super) async fn discover_model_ids(
             )));
         }
         let mut model = catalog_model(id.into());
+        // What a BuckyOS local model cannot do on the engine it runs on
+        // (`/kapi/local-models/v1/models`: `buckyos.unsupported_features`).
+        if let Some(features) = item
+            .pointer("/buckyos/unsupported_features")
+            .and_then(serde_json::Value::as_array)
+        {
+            model.unsupported_features = features
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
         // Where OpenAI-compatible servers state the window they serve:
         // `context_length` (OpenRouter style), `max_model_len` (vLLM),
         // `max_context_length` (LM Studio).

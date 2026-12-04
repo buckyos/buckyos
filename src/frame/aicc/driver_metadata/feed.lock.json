@@ -10,8 +10,8 @@
     {
       "kind": "known_provider",
       "id": "buckyos-local",
-      "content_obj_id": "cfgcontent:68f4c5a34e2468caf60b5ea3976965da24f32d3d815868fcde25a853d77734d4",
-      "iat": 1796325978
+      "content_obj_id": "cfgcontent:8cd62fdd29bde25fd84daa7f0af68bcfa3843158e24eb91c5b95a256ab125899",
+      "iat": 1796358559
     },
     {
       "kind": "known_provider",
@@ -178,8 +178,8 @@
     {
       "kind": "model_driver",
       "id": "qwen",
-      "content_obj_id": "cfgcontent:969313b8c466cab0cdb0b2e7b6c77517a3b102964f9a6ce708edb33aadce2839",
-      "iat": 1796113151
+      "content_obj_id": "cfgcontent:29d8c46bafc1fa6b600a3d24185e9bd4d21d69b85131e67330cb0a491b396c71",
+      "iat": 1796358559
     },
     {
       "kind": "model_driver",
@@ -274,8 +274,8 @@
     {
       "kind": "provider_rules",
       "id": "buckyos-local",
-      "content_obj_id": "cfgcontent:277ba81e8a4cd3b9060cf732461f0b286a9e1bf6ab2ae28bde8e1c95e87d9202",
-      "iat": 1796292901
+      "content_obj_id": "cfgcontent:3d7533082b2cfb9724c92ccfe2da5180d05195e4439064a1d856b84b4152ff2a",
+      "iat": 1796358559
     },
     {
       "kind": "provider_rules",

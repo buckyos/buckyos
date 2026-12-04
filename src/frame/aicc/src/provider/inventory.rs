@@ -1264,6 +1264,20 @@ impl InventoryBuilder {
             for feature in &discovered.unsupported_features {
                 capabilities.remove(feature);
             }
+            // A model that cannot see takes no image-reading API either (a
+            // local model deployed without its `mmproj`).
+            if discovered.unsupported_features.contains("vision") {
+                let vision = [
+                    ApiType::VisionOcr,
+                    ApiType::VisionCaption,
+                    ApiType::VisionDetect,
+                    ApiType::VisionSegment,
+                ];
+                api_types.retain(|api_type| !vision.contains(api_type));
+                for api_type in vision {
+                    operations.remove(&crate::protocol::api_type_name(api_type));
+                }
+            }
             if let Some(window) = discovered.max_context_tokens {
                 narrow_context_window(&mut capabilities, window);
             }

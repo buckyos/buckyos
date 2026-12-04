@@ -19,10 +19,16 @@ pub(crate) enum EngineDeviceArg {
 pub(crate) struct LaunchSpec<'a> {
     pub binary: &'a Path,
     pub lib_dirs: &'a [PathBuf],
+    /// The model file, or for a directory format (`mlx`) the weights directory.
     pub model: &'a Path,
     pub mmproj: Option<&'a Path>,
     pub port: u16,
+    /// The key in a file only the node's user reads (`--api-key-file`).
     pub api_key_file: &'a Path,
+    /// The same key, for an engine that only takes it from its environment.
+    pub api_key: &'a str,
+    /// An empty directory of this instance for an engine that writes under `$HOME`.
+    pub home: &'a Path,
     pub alias: &'a str,
     pub ctx_size: u32,
     pub parallel: u32,
@@ -59,7 +65,10 @@ pub(crate) enum Readiness {
 pub(crate) trait EngineLauncher: Send + Sync {
     /// The engine binary in the build's first online item (`<tools>/online/<item>`).
     fn binary(&self, item_dir: &Path) -> PathBuf;
+    /// The level-2 probe: the engine lists its devices (`--list-devices`); an engine without such a listing shows it
+    /// runs here instead (`--version`).
     fn list_devices(&self, binary: &Path, lib_dirs: &[PathBuf]) -> EngineCommand;
+    /// The devices in the probe's output; none means a GPU build does not work here.
     fn parse_devices(&self, output: &str) -> Vec<EngineDevice>;
     fn command(&self, spec: &LaunchSpec<'_>) -> EngineCommand;
     async fn readiness(&self, port: u16) -> Readiness {
@@ -138,6 +147,9 @@ pub(crate) fn llama_server_args(spec: &LaunchSpec<'_>) -> Vec<String> {
         ModelMode::Chat => {}
         ModelMode::Embedding => args.push("--embeddings".to_string()),
         ModelMode::Rerank => args.push("--rerank".to_string()),
+        // Qwen3-TTS takes the chat model's command line (W0-1): the talker as `--model`, the speech tokenizer as
+        // `--mmproj`; the voice and language come with each request.
+        ModelMode::Tts => {}
     }
     args
 }

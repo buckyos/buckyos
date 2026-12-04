@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import useSWR from 'swr'
 import { useViewerIsAdmin } from '../../settings/hooks/use-viewer-is-admin'
 import { getLocalModelsApi, LocalModelsError, type LocalModelsApi } from '../api/local-models'
-import type { LmCatalogResult, LmEngineListResult, LmHardwareResult, LmModelListResult, LocalInstallTask } from '../datamodel/local-models'
+import type { LmCatalogResult, LmDeployOptionsResult, LmEngineListResult, LmHardwareResult, LmModelListResult, LocalInstallTask, ModelCatalogRef } from '../datamodel/local-models'
 
 export const LM_KEYS = {
   catalog: 'local-models:catalog',
@@ -10,6 +10,7 @@ export const LM_KEYS = {
   tasks: 'local-models:install-tasks',
   hardware: 'local-models:hardware',
   engines: 'local-models:engines',
+  deployOptions: 'local-models:deploy-options',
 } as const
 
 export interface LocalModelsView {
@@ -81,4 +82,14 @@ export function useLocalHardware(active: boolean) {
   const hardware = useSWR<LmHardwareResult>(active ? LM_KEYS.hardware : null, () => api.hardware(), { refreshInterval: 5000, keepPreviousData: true, shouldRetryOnError: false })
   const engines = useSWR<LmEngineListResult>(active ? LM_KEYS.engines : null, () => api.engines(), { refreshInterval: 5000, keepPreviousData: true, shouldRetryOnError: false })
   return { hardware, engines }
+}
+
+/** `deploy.options` of one catalog model, read when its detail opens (administrators). */
+export function useDeployOptions(catalog: ModelCatalogRef, active: boolean) {
+  const api = getLocalModelsApi()
+  return useSWR<LmDeployOptionsResult>(active ? [LM_KEYS.deployOptions, catalog.driver, catalog.id] : null, () => api.deployOptions({ catalog }), {
+    keepPreviousData: false,
+    shouldRetryOnError: false,
+    revalidateOnFocus: false,
+  })
 }

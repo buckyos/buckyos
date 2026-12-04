@@ -42,8 +42,8 @@ export const HELP = `Usage: text_to_speech <text> [output_audio] [options]
 
 Options:
   --lang <language_tag>
-  --voice-ref <vref_...>  speak with a personal voice registered with audio.voice.create;
-                          only the model and device it was registered on are used
+  --voice-ref <vref_...>  speak with the user's own voice (see: voice list, voice create);
+                          only the model it was registered on is used
   --gender <male|female|neutral>
   --style <bright|upbeat|informative|firm|excitable|youthful|breezy|easy_going|breathy|clear|smooth|gravelly|soft|even|mature|forward|friendly|casual|gentle|lively|knowledgeable|warm>
   --instructions <text>

@@ -38,6 +38,7 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 | `legacy-openai-chat-completions` | A 标准，生态口径 | OpenAI 兼容生态 | `openai` | `openai-chat-completions` | 是 | `chat.completions.create` |
 | `legacy-claude-messages` | A 标准，生态口径 | Anthropic 兼容生态 | `claude` | `claude-messages` | 是 | `messages.create` |
 | `legacy-openai-audio` | A 标准，生态口径 | vLLM-Omni 语音口径 | `openai` | `openai-audio` | 否 | `audio.speech` |
+| `llama-server-tts` | A 标准，生态口径 | llama.cpp 语音口径 | `openai` | `openai-audio` | 否 | `audio.speech` |
 | `gemini-interactions` | B 官方独有 | Google | `gemini` | — | 否 | `interactions.background`<br>`interactions.create` |
 | `aicc-krpc` | B 官方独有 | BuckyOS | `aicc` | — | 否 | `agent.computer_use`<br>`audio.asr`<br>`audio.caption`<br>`audio.enhance`<br>`audio.music`<br>`audio.tts`<br>`chat.completions.create`<br>`decision.evaluate`<br>`embedding.multimodal`<br>`embedding.text`<br>`image.bg_remove`<br>`image.img2img`<br>`image.inpaint`<br>`image.upscale`<br>`images.generate`<br>`rerank`<br>`vision.caption`<br>`vision.detect`<br>`vision.ocr`<br>`vision.segment` |
 | `bailian-responses` | 方言 | 阿里云百炼 | `openai` | `openai-responses` | 否 | `responses.create` |

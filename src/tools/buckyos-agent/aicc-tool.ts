@@ -29,6 +29,7 @@ import * as extend_video from "./commands/extend_video.ts";
 import * as upscale_video from "./commands/upscale_video.ts";
 import * as ai_provider from "./commands/ai_provider.ts";
 import * as ai_quota from "./commands/ai_quota.ts";
+import * as voice from "./commands/voice.ts";
 import * as materialize_resource from "./commands/materialize_resource.ts";
 import * as resume_aicc_task from "./commands/resume_aicc_task.ts";
 import * as import_table from "./commands/import_table.ts";
@@ -61,6 +62,7 @@ const COMMANDS: Record<string, Command> = {
   upscale_video,
   ai_provider,
   ai_quota,
+  voice,
   materialize_resource,
   resume_aicc_task,
   import_table,

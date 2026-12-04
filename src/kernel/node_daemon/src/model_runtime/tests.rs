@@ -19,7 +19,7 @@ fn nvidia(index: u32, name: &str, vram_mb: u64, driver: &str) -> ModelDevice {
 }
 
 fn host(platform: &str, devices: Vec<ModelDevice>) -> Hardware {
-    Hardware { platform: platform.to_string(), mem_mb: 32768, devices }
+    Hardware { platform: platform.to_string(), os_version: None, mem_mb: 32768, devices }
 }
 
 #[test]
@@ -105,6 +105,8 @@ fn the_llama_server_command_line() {
         mmproj: Some(Path::new("/w/mmproj.gguf")),
         port: 10024,
         api_key_file: Path::new("/k/x.key"),
+        api_key: "secret-key",
+        home: Path::new("/h/x"),
         alias: "qwen3.5-4b",
         ctx_size: 16384,
         parallel: 2,
@@ -131,7 +133,50 @@ fn the_llama_server_command_line() {
     let rerank = llama_server_args(&LaunchSpec { mmproj: None, device: EngineDeviceArg::EngineDefault, mode: ModelMode::Rerank, ..spec });
     assert!(!rerank.contains(&"--device".to_string()), "a unified GPU: the engine's own choice");
     assert_eq!(rerank.last().map(String::as_str), Some("--rerank"));
+    let tts = llama_server_args(&LaunchSpec { mode: ModelMode::Tts, ..spec });
+    assert_eq!(tts, command.args, "a TTS model takes the chat command line: talker and speech tokenizer (W0-1)");
     assert_eq!(llama::LlamaCpp.list_devices(spec.binary, &lib).args, ["--list-devices"]);
+    assert!(!command.args.iter().chain(command.env.iter().map(|(_, v)| v)).any(|a| a.contains("secret-key")), "llama-server reads the key file");
+}
+
+#[test]
+fn the_mlx_serve_command_line() {
+    let spec = LaunchSpec {
+        binary: Path::new("/t/online/mlx-serve/bin/mlx-serve"),
+        lib_dirs: &[],
+        model: Path::new("/w/qwen3.5-4b-mlx"),
+        mmproj: None,
+        port: 10024,
+        api_key_file: Path::new("/k/x.key"),
+        api_key: "secret-key",
+        home: Path::new("/h/x"),
+        alias: "qwen3.5-4b",
+        ctx_size: 16384,
+        parallel: 2,
+        device: EngineDeviceArg::EngineDefault,
+        mode: ModelMode::Chat,
+        root: Path::new("/opt/buckyos"),
+    };
+    let command = mlx::MlxServe.command(&spec);
+    assert_eq!(command.program, PathBuf::from("/t/online/mlx-serve/bin/mlx-serve"));
+    assert_eq!(
+        command.args.join(" "),
+        "--model /w/qwen3.5-4b-mlx --host 127.0.0.1 --port 10024 --api-key-env BUCKYOS_ENGINE_KEY --api-key-strict --ctx-size 16384 \
+         --max-tokens 16384 --max-concurrent 2 --log-file off --log-level warn --no-plugins --shutdown-persist-secs 0"
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    assert!(!command.args.iter().any(|a| a.contains("secret-key")), "the key is not on the command line");
+    let env: BTreeMap<_, _> = command.env.iter().cloned().collect();
+    assert_eq!(env.get(mlx::MLX_KEY_ENV).map(String::as_str), Some("secret-key"));
+    assert_eq!(env.get("HOME").map(String::as_str), Some("/h/x"));
+    assert_eq!(env.get("HF_ENDPOINT").map(String::as_str), Some("http://127.0.0.1:9"));
+    assert_eq!(mlx::MlxServe.binary(Path::new("/t/online/mlx-serve")), PathBuf::from("/t/online/mlx-serve/bin/mlx-serve"));
+    assert_eq!(mlx::MlxServe.list_devices(spec.binary, &[]).args, ["--version"]);
+    let version = "[mem] MLX buffer-pool cap 2048 MB (was 15564 MB)\nmlx-serve 26.11.4 (fast)\nmlx 0.32.5\n";
+    assert_eq!(mlx::MlxServe.parse_devices(version), vec![EngineDevice { name: "Metal".into(), desc: "mlx-serve 26.11.4 (fast)".into(), total_mb: None }]);
+    assert!(mlx::MlxServe.parse_devices("dyld: Library not loaded: @rpath/libmlx.dylib\n").is_empty(), "a binary that does not run is no device");
 }
 
 #[test]
@@ -159,6 +204,17 @@ fn builds_follow_the_hardware_and_the_driver() {
     let mac = host("darwin-arm64", vec![ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple".into(), vram_mb: None, unified: true, driver_version: None }]);
     assert_eq!(ids(&mac, DEVICE_AUTO).unwrap(), vec![("darwin-arm64-metal", false)]);
     assert!(pools_for(mac.mem_mb, &mac.devices, &BTreeMap::new()).len() == 1, "unified memory: one pool");
+
+    let mlx = engine_desc(ENGINE_MLX).unwrap();
+    let mlx_ids = |hw: &Hardware| candidate_builds(mlx, hw, DEVICE_AUTO).map(|c| c.iter().map(|c| (c.build.id, c.skip.clone())).collect::<Vec<_>>());
+    let macos = |version: Option<&str>| Hardware { os_version: version.map(str::to_string), ..mac.clone() };
+    assert_eq!(mlx_ids(&macos(Some("27.2.1"))).unwrap(), vec![("darwin-arm64-metal", None)]);
+    assert_eq!(mlx_ids(&macos(Some("26.2"))).unwrap()[0].1, None);
+    let old = mlx_ids(&macos(Some("15.6"))).unwrap()[0].1.clone().unwrap();
+    assert!(old.contains("15.6") && old.contains("26.2"), "{old}");
+    assert!(mlx_ids(&macos(None)).unwrap()[0].1.is_some(), "an unknown version is not taken as new enough");
+    assert_eq!(ids(&macos(Some("15.6")), DEVICE_AUTO).unwrap(), vec![("darwin-arm64-metal", false)], "llama.cpp Metal has no minimum");
+    assert!(mlx_ids(&rtx).unwrap_err().contains("linux-x86_64"));
 }
 
 #[test]
@@ -189,7 +245,8 @@ fn the_status_of_a_host_without_a_gpu() {
     let status = build_status(&env, &hardware, &ModelRuntimeSettings::default(), 0);
     assert_eq!(status.schema, MODEL_RUNTIME_STATUS_SCHEMA);
     assert_eq!(status.pools, vec![make_pool(POOL_MEM, PoolKind::Mem, 32768, None, None)]);
-    assert_eq!(status.engines.keys().collect::<Vec<_>>(), [ENGINE_LLAMA_CPP], "no test engine unless asked for");
+    assert_eq!(status.engines.keys().collect::<Vec<_>>(), [ENGINE_LLAMA_CPP, ENGINE_MLX], "no test engine unless asked for");
+    assert!(status.engines[ENGINE_MLX].reason.as_deref().unwrap().contains("no auto build for linux-x86_64"));
     let llama = &status.engines[ENGINE_LLAMA_CPP];
     assert_eq!((llama.requested.as_str(), llama.selected.as_deref()), (DEVICE_AUTO, Some(BACKEND_CPU)));
     assert_eq!(llama.backends.len(), 1);
@@ -802,6 +859,8 @@ async fn real_llama_server_runs_through_the_launcher() {
         mmproj: None,
         port,
         api_key_file: &key_file,
+        api_key: "real-key",
+        home: dir.path(),
         alias: "qwen3.5-0.8b",
         ctx_size: 2048,
         parallel: 1,
@@ -841,6 +900,86 @@ async fn real_llama_server_runs_through_the_launcher() {
     assert!(!text.contains(secret) && !text.contains("real-key"), "the log holds no request body and no key");
 }
 
+/// Qwen3-TTS on the CPU build of llama-server through the launcher: the 0.6B Base clones a reference recording, the
+/// key is required, and the log has neither the text, the transcript nor the recording. By hand:
+/// `cargo test -p node_daemon real_llama_server_speaks -- --ignored --nocapture --test-threads=1`
+/// (`MODEL_RUNTIME_LLAMA_SERVER`, `MODEL_RUNTIME_TTS_GGUF` (the dir of the talker and its `mmproj-`),
+/// `MODEL_RUNTIME_TTS_REF` (a WAV) and `MODEL_RUNTIME_TTS_REF_TEXT` override the defaults below).
+#[tokio::test]
+#[ignore = "needs llama-server b12774, the Qwen3-TTS GGUFs and a reference WAV on this machine"]
+async fn real_llama_server_speaks_with_a_reference_voice() {
+    let var = |name: &str, default: &str| std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(default));
+    let binary = var("MODEL_RUNTIME_LLAMA_SERVER", "/tmp/claude-1000/-home-lzc-projects/4b183a6c-bbf5-4ae8-885d-11dd11eaa6c2/scratchpad/dl/llama-cpu/llama-b12774/llama-server");
+    let gguf_dir = var("MODEL_RUNTIME_TTS_GGUF", "/home/lzc/projects/local_models/tts-gguf/run1-0.6b");
+    let reference = var("MODEL_RUNTIME_TTS_REF", "/home/lzc/projects/local_models/tts-test/ref_made.wav");
+    let transcript = std::env::var("MODEL_RUNTIME_TTS_REF_TEXT").unwrap_or_else(|_| {
+        "Good morning. This is a short recording of my own voice, read slowly and clearly, so that the system can learn how I sound.".to_string()
+    });
+    let ggufs: Vec<PathBuf> = fs::read_dir(&gguf_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "gguf")).collect();
+    let is_mmproj = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("mmproj");
+    let model = ggufs.iter().find(|p| !is_mmproj(p)).expect("the talker GGUF");
+    let mmproj = ggufs.iter().find(|p| is_mmproj(p)).expect("the mmproj GGUF");
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = llama::LlamaCpp;
+    let key_file = dir.path().join("engine.key");
+    fs::write(&key_file, "real-key").unwrap();
+    let port = free_port();
+    let log = dir.path().join("logs/tts.log");
+    let command = launcher.command(&LaunchSpec {
+        binary: &binary,
+        lib_dirs: &[],
+        model,
+        mmproj: Some(mmproj),
+        port,
+        api_key_file: &key_file,
+        api_key: "real-key",
+        home: dir.path(),
+        alias: "qwen3-tts-12hz-0.6b-base",
+        ctx_size: 4096,
+        parallel: 1,
+        device: EngineDeviceArg::None,
+        mode: ModelMode::Tts,
+        root: dir.path(),
+    });
+    let identity = process::spawn_bound(&command, &log).unwrap();
+    let began = Instant::now();
+    while launcher.readiness(port).await != Readiness::Ready {
+        assert!(crate::service_pkg::process_identity_is_current(&identity), "llama-server exited: {}", log_tail(&log));
+        assert!(began.elapsed() < Duration::from_secs(180), "not ready in 180s");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("ready in {:?}", began.elapsed());
+    let recording = fs::read(&reference).unwrap();
+    use base64::Engine as _;
+    let recording_b64 = base64::engine::general_purpose::STANDARD.encode(&recording);
+    let text = "The quick brown fox, zebra-quokka-7731, jumps over the lazy dog.";
+    let body = serde_json::json!({"model": "qwen3-tts-12hz-0.6b-base", "input": text, "lang": "en", "response_format": "wav", "seed": 42,
+        "speaker_ref_b64": recording_b64, "speaker_ref_text": transcript});
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(600)).build().unwrap();
+    let url = format!("http://127.0.0.1:{port}/v1/audio/speech");
+    assert_eq!(client.post(&url).json(&body).send().await.unwrap().status().as_u16(), 401);
+    let started = Instant::now();
+    let response = client.post(&url).bearer_auth("real-key").json(&body).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let wav = response.bytes().await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap());
+    let seconds = (wav.len() - 44) as f64 / (rate as f64 * 2.0);
+    println!("{seconds:.2}s of {rate} Hz audio in {elapsed:?} (real-time factor {:.2})", elapsed.as_secs_f64() / seconds);
+    assert_eq!(rate, 24_000);
+    assert!(seconds > 1.5, "{seconds}");
+    let footprint = detect::measure_process_mb(identity.pid, false).await.unwrap();
+    println!("resident: {footprint} MiB");
+    crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
+    assert!(gone(identity.pid));
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(!logged.contains("zebra-quokka-7731"), "no text in the log");
+    assert!(!logged.contains("learn how I sound"), "no transcript in the log");
+    assert!(!logged.contains(&recording_b64[..64]) && !logged.contains("real-key"), "no recording and no key in the log");
+}
+
 #[tokio::test]
 async fn weights_are_found_through_local_links() {
     let f = fixture().await;
@@ -851,6 +990,76 @@ async fn weights_are_found_through_local_links() {
     let files = weights::locate(&f.store, spec).await.unwrap();
     assert_eq!(files.model, f.root.join("weights/w/model.gguf"));
     assert_eq!(files.mmproj, Some(f.root.join("weights/w/mmproj.gguf")));
+}
+
+/// A directory format is its whole `cydir`: every file at its relative path under one root, subdirectories too.
+#[tokio::test]
+async fn directory_weights_are_one_root() {
+    let f = fixture().await;
+    let files: &[(&str, &[u8])] = &[("config.json", b"{}"), ("model.safetensors", b"tensors"), ("tokenizer.json", b"tok")];
+    let nested = f.weights("mlx/sub", &[("a.json", b"nested")], true).await;
+    let mut dir = DirObject::new(Some("model".to_string()));
+    for (file, bytes) in files {
+        let path = f.root.join("weights/mlx").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let chunk = chunk_of(bytes);
+        let (qcid, metadata) = ndn_lib::calculate_qcid_from_file_with_metadata(&path).await.unwrap();
+        let info = ChunkLocalInfo::new(path.to_string_lossy().to_string(), qcid.to_string(), &metadata, None);
+        f.store.add_chunk_by_link_to_local_file(&chunk, bytes.len() as u64, &info).await.unwrap();
+        let object = FileObject::new(file.to_string(), bytes.len() as u64, chunk.to_string());
+        let (file_id, file_body) = ndn_lib::NamedObject::gen_obj_id(&object);
+        f.store.put_object(&file_id, &file_body).await.unwrap();
+        dir.add_file(file.to_string(), serde_json::to_value(&object).unwrap(), bytes.len() as u64).unwrap();
+    }
+    dir.add_directory("sub".to_string(), ObjId::new(&nested).unwrap(), 6).unwrap();
+    let (id, body) = dir.gen_obj_id().unwrap();
+    f.store.put_object(&id, &body).await.unwrap();
+
+    let mut config = model_config("mlx", &id.to_string(), 1, ServiceInstanceState::Stopped);
+    let spec = config.model.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.format = MODEL_FORMAT_MLX.to_string();
+    spec.files.clear();
+    let found = weights::locate(&f.store, spec).await.unwrap();
+    assert_eq!((found.model, found.mmproj), (f.root.join("weights/mlx"), None));
+
+    // `sub` is linked somewhere else: not one directory.
+    let elsewhere = f.weights("other", &[("a.json", b"elsewhere")], true).await;
+    let mut split = DirObject::new(Some("model".to_string()));
+    split.add_file("config.json".to_string(), serde_json::to_value(FileObject::new("config.json".into(), 2, chunk_of(b"{}").to_string())).unwrap(), 2).unwrap();
+    split.add_directory("sub".to_string(), ObjId::new(&elsewhere).unwrap(), 9).unwrap();
+    let (split_id, split_body) = split.gen_obj_id().unwrap();
+    f.store.put_object(&split_id, &split_body).await.unwrap();
+    spec.content = split_id.to_string();
+    let error = weights::locate(&f.store, spec).await.unwrap_err();
+    assert!(error.contains("not at that path") || error.contains("more than one directory"), "{error}");
+}
+
+/// A new run reports only its own measurement: from its start until it is ready there is none, so `local-models`
+/// never pairs the new allocation with the last run's memory (W0-6).
+#[tokio::test]
+async fn a_restart_reports_no_measurement_of_the_last_run() {
+    let f = fixture().await;
+    let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+    let started = model_config("m", &cydir, free_port(), ServiceInstanceState::Started);
+    let stopped = with_target(&started, ServiceInstanceState::Stopped);
+    f.knobs(serde_json::json!({"m": {"claimed_mb": 40}}));
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    assert!(f.report(&started).unwrap().measured_mb.unwrap() >= 40);
+    ensure_run_item_state(&f.item(&stopped), RunItemTargetState::Stopped).await.unwrap();
+
+    f.knobs(serde_json::json!({"m": {"startup_ms": 3000}}));
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let report = f.report(&started).unwrap();
+    assert_eq!((report.state, report.measured_mb), (ModelNodeState::Starting, None), "the last run's 40 MiB is gone");
+    until("ready again", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let measured = f.report(&started).unwrap().measured_mb.unwrap();
+    assert!(measured < 40, "this run's own: {measured}");
+    f.instance(&started).stop().await.unwrap();
 }
 
 /// DV (N8): this node's named store reads a weight chunk by its id. Needs a Zone with model weights installed:

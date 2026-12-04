@@ -6,7 +6,7 @@
 use crate::control::{Clock, ControlPlane, CpError, InstanceView, SpecView};
 use crate::feed::ModelAppEntry;
 use buckyos_api::{
-    alloc_still_valid, choose_node, earliest_available, engines_for_format, estimate_need_mb, model_engine_port, pool_caps,
+    alloc_still_valid, choose_node, earliest_available, engines_for, estimate_need_mb, model_engine_port, pool_caps,
     served_name_for, Availability, LmBlocker, LmModelState, LoadPolicy, LocalModelsSettings,
     ModelNodeReport, ModelNodeState, ModelPackageInfo, ModelRuntimeStatus, ModelSpecSection, NodePools, Occupant,
     PoolCap, PoolReservation, DEVICE_AUTO, LOCAL_MODELS_SETTINGS_SCHEMA,
@@ -149,6 +149,11 @@ impl Snapshot {
     /// Some node reports this engine (test engines are offered only there).
     pub fn reports_engine(&self, engine: &str) -> bool {
         self.statuses.values().any(|s| s.engines.contains_key(engine))
+    }
+
+    /// The model nodes as `deploy_options` takes them.
+    pub fn deploy_nodes(&self) -> Vec<(String, Option<ModelRuntimeStatus>)> {
+        self.nodes.iter().map(|node| (node.clone(), self.statuses.get(node).cloned())).collect()
     }
 }
 
@@ -630,6 +635,25 @@ impl LocalModels {
         Estimate { availability, node_id: Some(node_id), wanted, blockers }
     }
 
+    /// Models holding memory that a requested model is waiting for: it cannot be placed now and shares their pools.
+    fn held_from_waiters(&self, snap: &Snapshot, now: u64) -> BTreeSet<String> {
+        let mut held = BTreeSet::new();
+        for spec in snap.served() {
+            if !spec.running || snap.instance(spec).is_some_and(|i| i.started) {
+                continue;
+            }
+            let wanted = self.state.lock().unwrap().models.get(&spec.app_id).is_some_and(|rt| rt.waiters > 0 || rt.requesting);
+            if !wanted {
+                continue;
+            }
+            let est = self.estimate(snap, spec, now);
+            if est.availability != Availability::Now {
+                held.extend(est.blockers.into_iter().map(|b| b.app_id));
+            }
+        }
+        held
+    }
+
     pub(crate) fn describe_wait(&self, spec: &SpecView, est: &Estimate, now: u64) -> String {
         let name = served_name_of(spec);
         let need = spec.model.as_ref().map(|m| m.need_mb).unwrap_or(0);
@@ -673,6 +697,7 @@ impl LocalModels {
         };
         let load_timeout = self.settings().defaults.load_timeout_secs;
         let now = self.clock.now();
+        let wanted_back = self.held_from_waiters(&snap, now);
         for spec in snap.served() {
             let section = spec.model.as_ref().unwrap();
             let name = &section.served_name;
@@ -719,7 +744,9 @@ impl LocalModels {
                     && (rt.ready || (!started && !rt.manual))
                 {
                     let since = *rt.idle_since.get_or_insert(now);
-                    stop_idle = now >= since + idle;
+                    // A loaded model stays past its idle time until another model waits for its memory (V9);
+                    // a request that never started is withdrawn.
+                    stop_idle = now >= since + idle && (!rt.ready || wanted_back.contains(&spec.app_id));
                 }
             }
             if let Some(reason) = fail {
@@ -742,7 +769,7 @@ impl LocalModels {
                 }
             }
             if stop_idle {
-                log::info!("{name}: unused for {idle} s, releasing it");
+                log::info!("{name}: unused for {idle} s and its memory is wanted, releasing it");
                 if let Err(e) = self.write_running(&spec.key, false).await {
                     log::warn!("{name}: idle release failed: {e}");
                 }
@@ -854,7 +881,7 @@ impl LocalModels {
         unfilled.sort_by(|a, b| install_order(a).cmp(&install_order(b)).then_with(|| a.app_id.cmp(&b.app_id)));
         let mut changed = false;
         for spec in unfilled {
-            match self.fill(spec, &taken).await {
+            match self.fill(snap, spec, &taken).await {
                 Ok(name) => {
                     taken.push(name);
                     changed = true;
@@ -873,14 +900,34 @@ impl LocalModels {
         changed
     }
 
-    async fn fill(&self, spec: &SpecView, taken: &[String]) -> Result<String, String> {
+    async fn fill(&self, snap: &Snapshot, spec: &SpecView, taken: &[String]) -> Result<String, String> {
         let pkg = spec.pkg_objid.as_deref().ok_or("the AppDoc pins no weight PackageMeta (pkg_list.model.pkg_objid)")?;
         let meta = self.package_meta(pkg).await?;
         let info = &meta.info;
-        let engine = engines_for_format(&info.format, false)
-            .first()
-            .map(|e| e.id)
-            .ok_or_else(|| format!("no engine reads the `{}` format", info.format))?;
+        // Chosen at deploy time, else recommended, else the first engine that serves it (§4.8).
+        let chosen = self
+            .settings()
+            .models
+            .get(&spec.app_id)
+            .and_then(|m| m.engine.clone())
+            .filter(|e| buckyos_api::engine_desc(e).is_some_and(|d| d.serves(&info.format, info.mode)));
+        let engine = match chosen {
+            Some(engine) => engine,
+            None => {
+                let variant = buckyos_api::DeployVariant {
+                    app_did: spec.app_did.clone(),
+                    app_id: spec.app_id.clone(),
+                    variant: info.variant.clone(),
+                    format: info.format.clone(),
+                    mode: info.mode,
+                    size_bytes: meta.size_bytes,
+                    need_mb: meta.need_mb(info.defaults.ctx_size),
+                };
+                let options = buckyos_api::deploy_options(&[variant], &snap.deploy_nodes(), false);
+                buckyos_api::default_engine_for(&options, &spec.app_did, &info.format, info.mode)
+                    .ok_or_else(|| format!("no engine serves the `{}` format in {:?} mode", info.format, info.mode))?
+            }
+        };
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let served_name = served_name_for(&info.catalog.id, &info.variant, &taken);
         let section = ModelSpecSection {
@@ -927,8 +974,8 @@ impl LocalModels {
                     model.catalog = meta.info.catalog.clone();
                     model.variant = meta.info.variant.clone();
                     model.need_mb = meta.need_mb(model.ctx_size);
-                    if !buckyos_api::engine_desc(&model.engine).is_some_and(|e| e.reads_format(&model.format)) {
-                        if let Some(engine) = engines_for_format(&model.format, false).first() {
+                    if !buckyos_api::engine_desc(&model.engine).is_some_and(|e| e.serves(&model.format, model.mode)) {
+                        if let Some(engine) = engines_for(&model.format, model.mode, false).first() {
                             model.engine = engine.id.to_string();
                         }
                     }

@@ -38,9 +38,12 @@ export const isModelApp = (inspection: WireInspection) => inspection.plan.app_do
 const isDiskFullIssue = (issue: string) => issue.endsWith('(disk_full)')
 const isModelNoFitWarning = (warning: string) => warning.endsWith('(model_no_fit)')
 
-/** Not enough free disk for the weights still to download: blocks (`size_exceeded`, a `(disk_full)` target issue). */
+/**
+ * Not enough free disk for the weights still to download: blocks. Only the backend's own check (`(disk_full)`, which
+ * compares `model.download_bytes`) counts; the generic `size.exceeded` compares the whole package and is not used.
+ */
 export const modelDiskShort = (inspection: WireInspection) => isModelApp(inspection)
-  && (inspection.size?.exceeded === true || (inspection.status.target_issues ?? []).some(isDiskFullIssue))
+  && (inspection.status.target_issues ?? []).some(isDiskFullIssue)
 
 /** No node has the memory to run it: a warning only, confirmed a second time (P4). */
 export const modelNoFit = (inspection: WireInspection) => isModelApp(inspection)

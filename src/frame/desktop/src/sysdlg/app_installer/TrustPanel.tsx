@@ -2,6 +2,17 @@ import { useI18n } from '../../i18n/provider'
 import { Dot, Row, toneColor, type Tone } from './ui'
 import type { PikgRiskLevel, PikgSecurityLevel, PikgTrustedBy, WireInspection, WirePermission } from './wire'
 
+/** The host the weights of a model App download from (`pkg_list.model.source_url`), if it names one. */
+function modelSourceHost(inspection: WireInspection): string | null {
+  const url = inspection.plan.app_doc.pkg_list?.model?.source_url
+  if (!url) return null
+  try {
+    return new URL(url).host || null
+  } catch {
+    return null
+  }
+}
+
 const LEVEL_TONE: Record<PikgSecurityLevel, Tone> = {
   system: 'ok',
   trusted: 'ok',
@@ -67,6 +78,10 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
     )
   }
   const doc = inspection.plan.app_doc
+  // A model App is weights run by the system's inference engine, from the model subscription: not "code that runs on
+  // your devices" from "a link", which is what its generic content class and source say.
+  const model = doc.app_type === 'model'
+  const host = model ? modelSourceHost(inspection) : null
   const params = {
     container_param: inspection.high_risk_params?.container_param ?? doc.service_config_tips?.container_param ?? null,
     start_param: inspection.high_risk_params?.start_param ?? doc.service_config_tips?.start_param ?? null,
@@ -92,6 +107,8 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
             <pre className="mt-1 whitespace-pre-wrap break-all rounded-lg bg-[var(--cp-surface-2)] p-2 text-xs">{params[item] ?? '—'}</pre>
           </>
         )
+      case 'executes_on_node':
+        return t(model ? 'appInstaller.risk.executes_on_node_model' : 'appInstaller.risk.executes_on_node')
       default:
         return t(`appInstaller.risk.${item}`, item)
     }
@@ -114,16 +131,18 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
             <span data-via={trust.trusted_by.via}><TrustedBy trustedBy={trust.trusted_by} /></span>
           </Row>
         ) : null}
-        <Row label={t('appInstaller.trust.content', 'Contents')}>
-          {t(`appInstaller.content.${trust.content_class}`, trust.content_class)}
+        <Row label={t('appInstaller.trust.content', 'Contents')} testId="app-installer-content">
+          {model ? t('appInstaller.content.model') : t(`appInstaller.content.${trust.content_class}`, trust.content_class)}
         </Row>
         <Row label={t('appInstaller.trust.risk', 'Risk level')} testId="app-installer-risk-level">
           <span className="inline-flex items-center gap-2 font-semibold" style={{ color: trust.risk_level === 'low' ? undefined : toneColor(RISK_TONE[trust.risk_level]) }}>
             <Dot tone={RISK_TONE[trust.risk_level]} />{t(`appInstaller.riskLevel.${trust.risk_level}`, trust.risk_level)}
           </span>
         </Row>
-        <Row label={t('appInstaller.trust.source', 'Came from')}>
-          {t(`appInstaller.sourceKind.${trust.source}`, trust.source)}
+        <Row label={t('appInstaller.trust.source', 'Came from')} testId="app-installer-source">
+          {model && trust.trusted_by?.via === 'config_feed'
+            ? <span style={{ overflowWrap: 'anywhere' }}>{host ? t('appInstaller.sourceKind.modelFeedHost', undefined, { host }) : t('appInstaller.sourceKind.modelFeed')}</span>
+            : t(`appInstaller.sourceKind.${trust.source}`, trust.source)}
         </Row>
       </dl>
       {high && trust.risk_items.length > 0 ? (

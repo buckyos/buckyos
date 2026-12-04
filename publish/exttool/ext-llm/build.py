@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the payloads of ext-llm, the inference engine package of local models (notepads/local-model-runtime-todo.md 4.5).
 
-The package carries no engine. Each build of llama.cpp, and the CUDA runtime a CUDA build needs, is an online item of
-ext-manifest.json: a node downloads the upstream's own release archive into <tools>/online/<item>/ when it deploys a
+The package carries no engine. Each build of llama.cpp, the CUDA runtime a CUDA build needs, and mlx-serve (MLX models on
+Apple Silicon), is an online item of ext-manifest.json: a node downloads the upstream's own release archive into <tools>/online/<item>/ when it deploys a
 model that needs that build, or when an administrator asks for it. Every item unpacks to <item>/bin/, so a node finds
 llama-server at online/<item>/bin/llama-server[.exe] and a runtime's libraries in online/<item>/bin/. What the payload
 holds is the manifest and a notice. Every platform has the same payload but for the line of the notice that names it
@@ -38,7 +38,7 @@ def notice(m: dict, platform: str) -> str:
         f"# ext-llm {m['version']} for {platform}",
         "",
         "This package carries no engine. Each build below is an online item: a node downloads it, when it deploys a local",
-        "model that needs it or when an administrator asks for it, from the address given here, which is the llama.cpp",
+        "model that needs it or when an administrator asks for it, from the address given here, which is the engine",
         "project's own release on GitHub, and checks it against the SHA256 given here. BuckyOS does not distribute these",
         "builds. Each comes under its own license.",
         "",

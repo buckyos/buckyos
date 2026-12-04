@@ -15,14 +15,18 @@ const CODER = 'qwen2-5-coder-32b-q4-k-m.buckyos.bns.did'
 const WAITING = 'qwen3-6-35b-a3b-q4-k-m.buckyos.bns.did'
 const KEPT = 'qwen3-5-4b-q4-k-m.buckyos.bns.did'
 const FAILED = 'qwen3-embedding-4b-q8-0.buckyos.bns.did'
+const TTS = 'qwen3-tts-12hz-1-7b-base-bf16.buckyos.bns.did'
+const prepared = (page: Page) => page.evaluate(() => (window as unknown as { __mockLocalModels: { prepared: () => Record<string, string> } }).__mockLocalModels.prepared())
 
 test('installed list: states with who a model waits for, failure reasons, load, unload and settings', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   await openModels(page)
   const list = page.getByTestId('local-models')
-  await expect(list.getByTestId('local-model-row')).toHaveCount(4)
+  await expect(list.getByTestId('local-model-row')).toHaveCount(5)
   await expect(row(page, CODER)).toHaveAttribute('data-state', 'in_use')
+  await expect(row(page, CODER)).toContainText('llama.cpp · CUDA')
+  await expect(row(page, TTS).getByTestId('local-model-tts')).toHaveText('Speech · used for personal voices')
   await expect(row(page, CODER)).toContainText('Requests running: 1')
   await expect(row(page, CODER)).toContainText('NVIDIA GeForce RTX 3060 + CPU (system memory) on ood1')
   await expect(row(page, CODER)).toContainText('11.5 GB GPU + 9.5 GB system memory')
@@ -65,7 +69,7 @@ test('installed list: states with who a model waits for, failure reasons, load, 
   await page.getByLabel('Password', { exact: true }).fill('prototype-admin')
   await page.getByRole('button', { name: 'Delete', exact: true }).last().click()
   await expect(row(page, FAILED)).toHaveCount(0)
-  await expect(list.getByTestId('local-model-row')).toHaveCount(3)
+  await expect(list.getByTestId('local-model-row')).toHaveCount(4)
   expect(errors).toEqual([])
 })
 
@@ -83,6 +87,18 @@ test('deploy from a model: quantizations by fit, one per model, Deploy opens the
   await page.keyboard.press('Escape')
 
   await page.locator('[data-model="qwen3.5-27b"]').click()
+  // The engine row: llama.cpp recommended (the only usable engine here), MLX greyed with the reason.
+  const engines = page.getByTestId('local-engine')
+  await expect(engines).toHaveCount(2)
+  const llama = page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]')
+  await expect(llama.getByRole('radio', { name: 'llama.cpp' })).toBeChecked()
+  await expect(llama.getByTestId('local-engine-recommended')).toHaveText('Recommended')
+  await expect(llama.getByTestId('local-engine-reason')).toHaveText('The only engine that can run this model here.')
+  await expect(llama).toContainText('Runs with CUDA')
+  const mlx = page.locator('[data-testid="local-engine"][data-engine="mlx"]')
+  await expect(mlx.getByRole('radio', { name: 'MLX (mlx-serve)' })).toBeDisabled()
+  await expect(mlx.getByTestId('local-engine-unavailable')).toHaveText('Needs a Mac with Apple silicon.')
+  await expect(page.getByTestId('local-variants-heading')).toContainText('Quantizations llama.cpp can run.')
   const variants = page.getByTestId('local-variant')
   await expect(variants).toHaveCount(3)
   expect(await variants.evaluateAll((items) => items.map((item) => item.getAttribute('data-variant')))).toEqual(['q6_k', 'q4_k_m', 'q8_0'])
@@ -94,6 +110,8 @@ test('deploy from a model: quantizations by fit, one per model, Deploy opens the
   await deploy.click()
   await expect(page.getByRole('dialog', { name: /model detail/i })).toHaveCount(0)
   await expect(page.getByTestId('app-installer-dialog')).toBeVisible()
+  // Deploy remembered the engine (`deploy.prepare`) before the installer opened.
+  expect(await prepared(page)).toEqual({ 'qwen3-5-27b-q4-k-m.buckyos.bns.did': 'llama.cpp' })
   // The prototype installer does not install model Apps: the download the Zone would start is started here.
   await page.evaluate(() => (window as unknown as { __mockLocalModels: { startInstall: (did: string) => string } }).__mockLocalModels.startInstall('did:bns:qwen3-5-27b-q4-k-m.buckyos'))
   await page.getByTestId('app-installer-dialog').getByRole('button', { name: 'Close' }).first().click()
@@ -101,9 +119,9 @@ test('deploy from a model: quantizations by fit, one per model, Deploy opens the
   await expect(page.locator('[data-testid="local-model-row"][data-state="downloading"]')).toBeVisible()
   await expect(page.getByTestId('local-model-download-message')).toContainText('Downloading weights')
   await expect(page.locator('[data-model="qwen3.5-27b"]')).toHaveAttribute('data-local', 'true', { timeout: 20_000 })
-  await expect(page.getByTestId('local-models').getByTestId('local-model-row')).toHaveCount(5)
+  await expect(page.getByTestId('local-models').getByTestId('local-model-row')).toHaveCount(6)
   await page.getByRole('checkbox', { name: 'Deployed locally only', exact: true }).check()
-  await expect(page.getByTestId('model-card')).toHaveCount(2)
+  await expect(page.getByTestId('model-card')).toHaveCount(3)
 })
 
 test('hardware & engines: devices, memory for local models, backends, detect again, turning a node off', async ({ page }, testInfo) => {
@@ -190,14 +208,104 @@ test('the local Provider is registered by local-models: not offered in Add Provi
   await expect(page.getByRole('button', { name: /BuckyOS local models/ })).toHaveCount(0)
 })
 
+test('a Mac: MLX recommended because it is faster here, its engine download, switching to llama.cpp, deploy with the chosen engine', async ({ page }, testInfo) => {
+  await openModels(page, 'mac')
+  await page.locator('[data-model="qwen3.5-27b"]').click()
+  const mlx = page.locator('[data-testid="local-engine"][data-engine="mlx"]')
+  const llama = page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]')
+  await expect(mlx.getByRole('radio', { name: 'MLX (mlx-serve)' })).toBeChecked()
+  await expect(mlx.getByTestId('local-engine-recommended')).toBeVisible()
+  await expect(mlx.getByTestId('local-engine-reason')).toHaveText('Generates faster on this kind of device.')
+  await expect(mlx).toContainText('Runs with Metal')
+  await expect(llama.getByTestId('local-engine-recommended')).toHaveCount(0)
+  // Only what MLX reads: the MLX 4-bit weights, with the engine still to download on first use.
+  const variants = page.getByTestId('local-variant')
+  expect(await variants.evaluateAll((items) => items.map((item) => item.getAttribute('data-variant')))).toEqual(['mlx-4bit'])
+  await expect(variants.first().getByTestId('local-variant-engine-download')).toHaveText('First use also downloads the engine (about 93.8 MB).')
+  await expect(variants.first()).toContainText('Runs on the Apple silicon GPU (shared memory)')
+  await page.getByTestId('local-deployment').screenshot({ path: testInfo.outputPath('local-engines-mac-desktop.png') })
+
+  await llama.getByRole('radio', { name: 'llama.cpp' }).check()
+  expect(await variants.evaluateAll((items) => items.map((item) => item.getAttribute('data-variant')))).toEqual(['q6_k', 'q4_k_m', 'q8_0'])
+  await expect(variants.first().getByTestId('local-variant-engine-download')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Deploy q4_k_m', exact: true }).click()
+  await expect(page.getByTestId('app-installer-dialog')).toBeVisible()
+  expect(await prepared(page)).toEqual({ 'qwen3-5-27b-q4-k-m.buckyos.bns.did': 'llama.cpp' })
+  await page.evaluate(() => (window as unknown as { __mockLocalModels: { startInstall: (did: string) => string } }).__mockLocalModels.startInstall('did:bns:qwen3-5-27b-q4-k-m.buckyos'))
+  await page.getByTestId('app-installer-dialog').getByRole('button', { name: 'Close' }).first().click()
+  const installed = page.locator('[data-testid="local-model-row"][data-app-id="qwen3-5-27b-q4-k-m.buckyos.bns.did"]')
+  await expect(installed).toContainText('llama.cpp', { timeout: 20_000 })
+
+  // One quantization per model: with q4_k_m installed, the MLX weights say to uninstall it first.
+  await page.locator('[data-model="qwen3.5-27b"]').click()
+  await expect(llama.getByRole('radio', { name: 'llama.cpp' })).toBeChecked()
+  await mlx.getByRole('radio', { name: 'MLX (mlx-serve)' }).check()
+  await expect(page.locator('[data-variant="mlx-4bit"]').getByTestId('local-variant-sibling')).toHaveText('Uninstall the installed q4_k_m first to deploy this one.')
+  await expect(page.getByTestId('local-deployment').getByRole('button', { name: /^Deploy/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  await page.getByTestId('local-hardware-open').click()
+  const panel = page.getByRole('dialog', { name: 'Hardware & engines' })
+  await expect(panel.getByTestId('local-hardware-platform')).toContainText('darwin-arm64 · macOS 26.3')
+  const engine = panel.locator('[data-testid="local-hardware-engine"][data-engine="mlx"]')
+  await expect(engine).toContainText('MLX (mlx-serve)v26.11.4')
+  await expect(engine.locator('[data-backend="metal"]')).toContainText('Not downloaded')
+  await expect(engine.getByTestId('local-hardware-backend-size')).toContainText('93.8 MB to download')
+})
+
+test('an older macOS: MLX is greyed with the version it needs, here and in the hardware panel', async ({ page }) => {
+  await openModels(page, 'mac-old')
+  await page.locator('[data-model="qwen3.5-27b"]').click()
+  const mlx = page.locator('[data-testid="local-engine"][data-engine="mlx"]')
+  await expect(mlx.getByRole('radio')).toBeDisabled()
+  await expect(mlx.getByTestId('local-engine-unavailable')).toHaveText('Needs macOS 26.2 or later.')
+  await expect(page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]').getByTestId('local-engine-reason')).toHaveText('The only engine that can run this model here.')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('local-hardware-open').click()
+  const engine = page.getByRole('dialog', { name: 'Hardware & engines' }).locator('[data-testid="local-hardware-engine"][data-engine="mlx"]')
+  await expect(engine.getByTestId('local-hardware-engine-os')).toHaveText('Needs macOS 26.2 or later; this Mac has 15.6.')
+  await expect(engine).not.toContainText('Metal needs a Mac with Apple silicon.')
+})
+
+test('a TTS model: the detail says it is for personal voices, recordings up to 30 seconds', async ({ page }) => {
+  await openModels(page)
+  await page.locator('[data-model="qwen3-tts-12hz-1.7b-base"]').click()
+  await expect(page.getByTestId('model-voice-note')).toHaveText('Used for personal voices: each voice is made from a recording of up to 30 seconds (Profile › AI materials › My voice).')
+  await expect(page.locator('[data-testid="local-variant"][data-variant="bf16"]').getByTestId('local-variant-installed')).toContainText('Installed')
+  await expect(page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]').getByRole('radio')).toBeChecked()
+})
+
 test.describe('phone', () => {
   test.use({ hasTouch: true })
+
+  test('the engine row on a Mac fits 390px: MLX recommended, llama.cpp chosen, deploy opens the installer', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openModels(page, 'mac', true)
+    await page.locator('[data-model="qwen3.5-27b"]').tap()
+    const mlx = page.locator('[data-testid="local-engine"][data-engine="mlx"]')
+    await expect(mlx.getByTestId('local-engine-recommended')).toHaveText('推荐')
+    await expect(mlx.getByTestId('local-engine-reason')).toHaveText('在这类设备上生成得更快。')
+    await expect(page.getByTestId('local-variant-engine-download')).toContainText('第一次使用时还要下载引擎')
+    const dialog = page.getByRole('dialog')
+    expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    const box = await page.getByTestId('local-engines').boundingBox()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    await page.getByTestId('local-engines').scrollIntoViewIfNeeded()
+    await expect(page.locator('.MuiDialog-container')).toHaveCSS('opacity', '1')
+    await page.screenshot({ path: testInfo.outputPath('local-engines-mac-phone.png'), animations: 'disabled' })
+    await page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]').tap()
+    await expect(page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]').getByRole('radio')).toBeChecked()
+    await page.getByRole('button', { name: '部署 q4_k_m', exact: true }).tap()
+    await expect(page.getByTestId('app-installer-dialog')).toBeVisible()
+    expect(await prepared(page)).toEqual({ 'qwen3-5-27b-q4-k-m.buckyos.bns.did': 'llama.cpp' })
+  })
 
   test('the list, its settings, a model’s quantizations and the hardware panel fit 375px', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await openModels(page, 'gpu', true)
     const main = page.locator('main').filter({ has: page.getByTestId('local-models') }).last()
-    await expect(page.getByTestId('local-model-row')).toHaveCount(4)
+    await expect(page.getByTestId('local-model-row')).toHaveCount(5)
     await row(page, KEPT).getByRole('button', { name: 'Qwen3.5 4B · Q4_K_M 的设置', exact: true }).tap()
     await expect(row(page, KEPT).getByTestId('local-model-settings')).toBeVisible()
     expect(await main.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)

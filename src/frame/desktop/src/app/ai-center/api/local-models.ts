@@ -10,6 +10,8 @@ import { taskStatus } from '../../../sysdlg/app_installer/rpc'
 import { MockLocalModelsError, mockLocalModelsWorld } from '../mock/local-models'
 import {
   LM_METHOD_CATALOG_LIST,
+  LM_METHOD_DEPLOY_OPTIONS,
+  LM_METHOD_DEPLOY_PREPARE,
   LM_METHOD_DEVICE_SET,
   LM_METHOD_ENGINE_LIST,
   LM_METHOD_ENGINE_SELECT,
@@ -19,6 +21,10 @@ import {
   LM_METHOD_MODEL_SET,
   LM_METHOD_MODEL_UNLOAD,
   type LmCatalogResult,
+  type LmDeployOptionsRequest,
+  type LmDeployOptionsResult,
+  type LmDeployPrepareRequest,
+  type LmDeployPrepareResult,
   type LmDeviceSetRequest,
   type LmEngineListResult,
   type LmEngineSelectRequest,
@@ -68,6 +74,10 @@ export interface LocalModelsApi {
   setModel(request: LmModelSetRequest): Promise<LmModelSetResult>
   load(ref: LmModelRef): Promise<void>
   unload(ref: LmModelRef): Promise<void>
+  /** Every engine × variant × node of one catalog model, one of them recommended (admin). */
+  deployOptions(request: LmDeployOptionsRequest): Promise<LmDeployOptionsResult>
+  /** Remembers the engine for a model App before it is installed (admin). */
+  deployPrepare(request: LmDeployPrepareRequest): Promise<LmDeployPrepareResult>
   /** Model App installs under way, with their progress. */
   installTasks(): Promise<LocalInstallTask[]>
   /** Uninstalls the model App (`apps.uninstall`, data deleted); the task, when the Zone started one. */
@@ -100,6 +110,8 @@ class RpcLocalModelsApi implements LocalModelsApi {
   setModel(request: LmModelSetRequest) { return this.call<LmModelSetResult>(LM_METHOD_MODEL_SET, params(request)) }
   async load(ref: LmModelRef) { await this.call(LM_METHOD_MODEL_LOAD, params(ref)) }
   async unload(ref: LmModelRef) { await this.call(LM_METHOD_MODEL_UNLOAD, params(ref)) }
+  deployOptions(request: LmDeployOptionsRequest) { return this.call<LmDeployOptionsResult>(LM_METHOD_DEPLOY_OPTIONS, params(request)) }
+  deployPrepare(request: LmDeployPrepareRequest) { return this.call<LmDeployPrepareResult>(LM_METHOD_DEPLOY_PREPARE, params(request)) }
 
   async installTasks(): Promise<LocalInstallTask[]> {
     const page = await buckyos.getTaskManagerClient().listTasks({ schema_id: 'app.install/v1', newest_first: true, limit: 20 })
@@ -147,6 +159,8 @@ class MockLocalModelsApi implements LocalModelsApi {
   setModel(request: LmModelSetRequest) { return this.run(() => this.world.setModel(request)) }
   async load(ref: LmModelRef) { await this.run(() => this.world.load(ref)) }
   async unload(ref: LmModelRef) { await this.run(() => this.world.unload(ref)) }
+  deployOptions(request: LmDeployOptionsRequest) { return this.run(() => this.world.deployOptions(request)) }
+  deployPrepare(request: LmDeployPrepareRequest) { return this.run(() => this.world.deployPrepare(request)) }
   installTasks() { return this.run(() => this.world.installTasks()) }
   uninstall(appInstanceId: string) { return this.run(() => this.world.uninstall(appInstanceId)) }
 }
@@ -157,7 +171,10 @@ export function getLocalModelsApi(): LocalModelsApi {
   if (!api) {
     api = isMockRuntime() ? new MockLocalModelsApi() : new RpcLocalModelsApi()
     // The e2e tests start a mock download as the installer would (`window.__mockLocalModels.startInstall(did)`).
-    if (isMockRuntime()) (globalThis as { __mockLocalModels?: unknown }).__mockLocalModels = { startInstall: (did: string) => mockLocalModelsWorld().startInstall(did) }
+    if (isMockRuntime()) (globalThis as { __mockLocalModels?: unknown }).__mockLocalModels = {
+      startInstall: (did: string) => mockLocalModelsWorld().startInstall(did),
+      prepared: () => mockLocalModelsWorld().preparedEngines(),
+    }
   }
   return api
 }

@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use buckyos_api::{
     get_buckyos_api_runtime, token_principal_kind, TokenPrincipalKind, UserSettings, LM_METHOD_CATALOG_LIST,
     LM_METHOD_DEVICE_SET, LM_METHOD_ENGINE_LIST, LM_METHOD_ENGINE_SELECT, LM_METHOD_HARDWARE_GET, LM_METHOD_MODEL_LIST,
-    LM_METHOD_MODEL_LOAD, LM_METHOD_MODEL_SET, LM_METHOD_MODEL_UNLOAD, LOCAL_MODELS_INFER_PATH,
+    LM_METHOD_DEPLOY_OPTIONS, LM_METHOD_DEPLOY_PREPARE, LM_METHOD_MODEL_LOAD, LM_METHOD_MODEL_SET, LM_METHOD_MODEL_UNLOAD,
+    LOCAL_MODELS_INFER_PATH,
 };
 use buckyos_http_server::{serve_http_by_rpc_handler, HttpServer, ServerResult, StreamInfo};
 use kRPC::{RPCErrors, RPCHandler, RPCRequest, RPCResponse, RPCResult};
@@ -97,6 +98,8 @@ pub async fn dispatch(svc: &Arc<LocalModels>, method: &str, p: Value, caller: &C
         LM_METHOD_MODEL_SET => result(svc.model_set(params(p)?).await),
         LM_METHOD_MODEL_LOAD => result(svc.model_load(params(p)?).await),
         LM_METHOD_MODEL_UNLOAD => result(svc.model_unload(params(p)?).await),
+        LM_METHOD_DEPLOY_OPTIONS => result(svc.deploy_options(params(p)?).await),
+        LM_METHOD_DEPLOY_PREPARE => result(svc.deploy_prepare(params(p)?).await),
         _ => Err(RPCErrors::UnknownMethod(method.to_string())),
     }
 }

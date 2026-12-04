@@ -3,7 +3,8 @@
 use crate::control::SpecView;
 use crate::service::{derive_state, served_name_of, LmError, LocalModels, Snapshot};
 use buckyos_api::{
-    engine_desc, engines_for_format, estimate_need_mb, fit_class, Availability, AppId, LmCatalogEntry,
+    deploy_options, engine_desc, engines_for, estimate_need_mb, DeployVariant, LmDeployOption, LmDeployOptionsRequest,
+    LmDeployOptionsResult, LmDeployPrepareRequest, LmDeployPrepareResult, fit_class, Availability, AppId, LmCatalogEntry,
     LmCatalogResult, LmDeviceSetRequest, LmEngineListResult, LmEngineProtocolView, LmEngineSelectRequest,
     LmEngineView, LmHardwareResult, LmModelEntry, LmModelListResult, LmModelRef, LmModelSetRequest,
     LmModelSetResult, LmModelSettingsView, LmModelState, LmNodeEngines, LmNodeFit, LmNodeHardware, LmNodeQuery,
@@ -48,7 +49,11 @@ impl LocalModels {
             let status = self.cp.runtime_status(&node).await?;
             let engines = ENGINES
                 .iter()
-                .filter(|e| !e.test_only || status.as_ref().is_some_and(|s| s.engines.contains_key(e.id)))
+                .filter(|e| match &status {
+                    Some(s) if e.test_only => s.engines.contains_key(e.id),
+                    Some(s) => e.builds_for(&s.platform).next().is_some(),
+                    None => !e.test_only,
+                })
                 .map(|e| LmEngineView {
                     id: e.id.to_string(),
                     display_name: e.display_name.to_string(),
@@ -123,12 +128,75 @@ impl LocalModels {
         self.node_hardware(&node).await
     }
 
+    /// Deploy options of every variant of `catalog` (§4.8).
+    fn options_for(&self, snap: &Snapshot, catalog: &ModelCatalogRef) -> Vec<LmDeployOption> {
+        let (_, entries) = self.catalog.entries();
+        let variants: Vec<DeployVariant> = entries
+            .iter()
+            .filter(|e| e.model.catalog == *catalog)
+            .map(|e| DeployVariant {
+                app_did: e.app_did.to_string(),
+                app_id: AppId::from_app_did(&e.app_did).map(|a| a.as_str().to_string()).unwrap_or_default(),
+                variant: e.model.variant.clone(),
+                format: e.model.format.clone(),
+                mode: e.model.mode,
+                size_bytes: e.size_bytes,
+                need_mb: estimate_need_mb(e.model.mem_mb.as_ref(), e.size_bytes, e.model.defaults.ctx_size),
+            })
+            .collect();
+        deploy_options(&variants, &snap.deploy_nodes(), snap.reports_engine(buckyos_api::ENGINE_TEST))
+    }
+
+    pub async fn deploy_options(&self, req: LmDeployOptionsRequest) -> Result<LmDeployOptionsResult, LmError> {
+        let snap = self.fresh().await?;
+        Ok(LmDeployOptionsResult { options: self.options_for(&snap, &req.catalog) })
+    }
+
+    /// Remembers the engine for a model App not installed yet; filling its spec uses it.
+    pub async fn deploy_prepare(&self, req: LmDeployPrepareRequest) -> Result<LmDeployPrepareResult, LmError> {
+        let snap = self.fresh().await?;
+        let (_, entries) = self.catalog.entries();
+        let entry = entries
+            .iter()
+            .find(|e| e.app_did.to_string() == req.app_did)
+            .ok_or_else(|| LmError::NotFound(format!("{} is not in the local-models catalog", req.app_did)))?;
+        let desc = engine_desc(&req.engine).ok_or_else(|| LmError::Invalid(format!("unknown engine `{}`", req.engine)))?;
+        if desc.test_only && !snap.reports_engine(desc.id) {
+            return Err(LmError::Invalid(format!("engine `{}` is not installed on any node", req.engine)));
+        }
+        if !desc.serves(&entry.model.format, entry.model.mode) {
+            return Err(LmError::Invalid(format!(
+                "{} cannot run {} (`{}` format, {:?})",
+                desc.display_name, req.app_did, entry.model.format, entry.model.mode
+            )));
+        }
+        let app_id = AppId::from_app_did(&entry.app_did)
+            .map(|a| a.as_str().to_string())
+            .map_err(|e| LmError::Invalid(format!("{}: {e}", req.app_did)))?;
+        let key = app_id.clone();
+        let engine = req.engine.clone();
+        self.update_settings(move |s| {
+            s.models.entry(key).or_insert_with(ModelEntrySettings::default).engine = Some(engine);
+        })
+        .await?;
+        log::info!("{app_id}: will run on {}", req.engine);
+        Ok(LmDeployPrepareResult { app_did: req.app_did, app_id, engine: req.engine })
+    }
+
     pub async fn catalog_list(&self) -> Result<LmCatalogResult, LmError> {
         let snap = self.fresh().await?;
         let (feed_generation, entries) = self.catalog.entries();
         let served = snap.served();
+        let mut options: Vec<LmDeployOption> = Vec::new();
+        let mut catalogs: Vec<&ModelCatalogRef> = Vec::new();
+        for entry in &entries {
+            if !catalogs.contains(&&entry.model.catalog) {
+                catalogs.push(&entry.model.catalog);
+                options.extend(self.options_for(&snap, &entry.model.catalog));
+            }
+        }
         let mut items = Vec::new();
-        for entry in entries {
+        for entry in &entries {
             let app_did = entry.app_did.to_string();
             let app_id = AppId::from_app_did(&entry.app_did).map(|a| a.as_str().to_string()).unwrap_or_default();
             let info = &entry.model;
@@ -160,7 +228,7 @@ impl LocalModels {
                 mode: info.mode,
                 size_bytes: entry.size_bytes,
                 license: info.license.clone(),
-                engines: engines_for_format(&info.format, true)
+                engines: engines_for(&info.format, info.mode, true)
                     .into_iter()
                     .filter(|e| !e.test_only || snap.reports_engine(e.id))
                     .map(|e| e.id.to_string())
@@ -169,6 +237,7 @@ impl LocalModels {
                 installed_app_instances,
                 sibling_installed,
                 origin: entry.origin.clone(),
+                options: options.iter().filter(|o| o.app_did == entry.app_did.to_string()).cloned().collect(),
             });
         }
         Ok(LmCatalogResult { items, feed_generation })
@@ -302,6 +371,9 @@ impl LocalModels {
             let desc = engine_desc(engine).ok_or_else(|| LmError::Invalid(format!("unknown engine `{engine}`")))?;
             if desc.test_only && !snap.reports_engine(engine) {
                 return Err(LmError::Invalid(format!("engine `{engine}` is not installed on any node")));
+            }
+            if desc.reads_format(&section.format) && !desc.serves(&section.format, section.mode) {
+                return Err(LmError::Invalid(format!("{} has no {:?} protocol", desc.display_name, section.mode)));
             }
             if !desc.reads_format(&section.format) {
                 return Ok(LmModelSetResult {

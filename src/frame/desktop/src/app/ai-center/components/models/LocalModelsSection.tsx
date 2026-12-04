@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Switch } from '../shared/Switch'
 import { useLocalHardware, type LocalModelsView } from '../../hooks/use-local-models'
 import {
-  appsInFormats, displayState, engineChoices, idleMinutesToSecs, idleSecsToMinutes, isLoadedOrPending, STATE_TONE,
+  appsInFormats, BACKEND_LABELS, displayState, ENGINE_NAMES, engineChoices, idleMinutesToSecs, idleSecsToMinutes, isLoadedOrPending, STATE_TONE,
   type LmHardwareResult, type LmModelEntry, type LocalInstallTask,
 } from '../../datamodel/local-models'
 import { devicesText, reservedText } from './local-format'
@@ -96,7 +96,7 @@ function LocalModelRow({ entry, lm, hardware }: { entry: LmModelEntry; lm: Local
     ? devicesText(entry.reservations, hardware, entry.node_id, t)
     : entry.settings.device === 'auto' ? t('aiCenter.local.device.auto') : entry.settings.device
   const meta = [
-    [t('aiCenter.local.meta.engine'), entry.backend ? `${entry.settings.engine} · ${entry.backend}` : entry.settings.engine],
+    [t('aiCenter.local.meta.engine'), [ENGINE_NAMES[entry.settings.engine] ?? entry.settings.engine, entry.backend ? BACKEND_LABELS[entry.backend] ?? entry.backend : null].filter(Boolean).join(' · ')],
     [t('aiCenter.local.meta.device'), entry.node_id && entry.reservations.length ? t('aiCenter.local.device.onNode', undefined, { device, node: entry.node_id }) : device],
     [t('aiCenter.local.meta.reserved'), reservedText(entry.reservations, t, locale)],
     [t('aiCenter.local.meta.lastUsed'), entry.last_used_at ? formatRelative(entry.last_used_at, locale) : t('aiCenter.local.lastUsed.never')],
@@ -107,6 +107,7 @@ function LocalModelRow({ entry, lm, hardware }: { entry: LmModelEntry; lm: Local
       <div className="min-w-0 flex-1">
         <p className="break-words text-sm font-medium">{entry.show_name}</p>
         <p className="aic-id mt-0.5 text-xs" style={muted}>{entry.served_name} · {entry.variant}</p>
+        {entry.mode === 'tts' && <p className="mt-0.5 text-xs" style={muted} data-testid="local-model-tts">{t('aiCenter.local.list.tts')}</p>}
       </div>
       <span className="flex min-h-6 items-center gap-1.5 text-[13px]" data-testid="local-model-state">
         <span className="aic-dot" data-tone={STATE_TONE[state]} />{t(`aiCenter.local.state.${state}`)}

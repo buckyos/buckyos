@@ -2,7 +2,11 @@
 //   gpu (default)  one node with an RTX 3060 (12 GB) and 32 GB of memory: a model in use, one waiting for it with an
 //                  ETA, one kept loaded, one failed with a reason; the 27B fits partly on the GPU, its Q8 nowhere.
 //   cpu            one node without a GPU (32 GB): nothing installed yet; CUDA and Vulkan unusable with reasons.
+//   mac            a Mac with an M4 Pro (48 GB unified memory) on macOS 26.3: MLX is recommended (faster here) and its
+//                  engine is not downloaded yet; llama.cpp runs on Metal.
+//   mac-old        the same Mac on macOS 15.6: MLX needs 26.2, so only llama.cpp can be used.
 //   unavailable    the service does not answer.
+// The gpu Zone also has Qwen3-TTS 1.7B installed (personal voices), and MLX shown as needing Apple silicon.
 // Model App installs and uninstalls are mocked here too, so the page, its list and its cards stay consistent.
 import type {
   BackendStatus,
@@ -10,6 +14,11 @@ import type {
   FitClass,
   LmCatalogEntry,
   LmCatalogResult,
+  LmDeployOption,
+  LmDeployOptionsRequest,
+  LmDeployOptionsResult,
+  LmDeployPrepareRequest,
+  LmDeployPrepareResult,
   LmDeviceSetRequest,
   LmEngineListResult,
   LmEngineSelectRequest,
@@ -22,12 +31,16 @@ import type {
   LmModelSetResult,
   LmNodeHardware,
   LocalInstallTask,
+  ModelMode,
   ModelPool,
+  ModelRuntimeStatus,
   PoolKind,
   PoolReservation,
 } from '../datamodel/local-models'
+import { osVersionAtLeast } from '../datamodel/local-models'
 
-export type LocalModelsScenario = 'gpu' | 'cpu' | 'unavailable'
+export type LocalModelsScenario = 'gpu' | 'cpu' | 'mac' | 'mac-old' | 'unavailable'
+const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'mac', 'mac-old', 'unavailable']
 
 export class MockLocalModelsError extends Error {
   readonly code: string
@@ -79,12 +92,28 @@ const VARIANTS: Variant[] = [
   { catalog: 'qwen3.5-4b', variant: 'test', show: 'Qwen3.5 4B · test format', size: 0.1 * GB, need: 600, format: 'test' },
   { catalog: 'qwen3.6-35b-a3b', variant: 'q4_k_m', show: 'Qwen3.6 35B-A3B · Q4_K_M', size: 21.4 * GB, need: 23000 },
   { catalog: 'qwen3-embedding-4b', variant: 'q8_0', show: 'Qwen3 Embedding 4B · Q8_0', size: 4.3 * GB, need: 5200, mode: 'embedding' },
+  { catalog: 'qwen3.5-27b', variant: 'mlx-4bit', show: 'Qwen3.5 27B · MLX 4-bit', size: 15.1 * GB, need: 17000, format: 'mlx' },
+  { catalog: 'qwen3.5-4b', variant: 'mlx-4bit', show: 'Qwen3.5 4B · MLX 4-bit', size: 2.5 * GB, need: 3100, format: 'mlx' },
+  { catalog: 'qwen3-tts-12hz-1.7b-base', variant: 'bf16', show: 'Qwen3-TTS 1.7B Base · BF16', size: 4.3 * GB, need: 7100, mode: 'tts' },
+  { catalog: 'qwen3-tts-12hz-0.6b-base', variant: 'bf16', show: 'Qwen3-TTS 0.6B Base · BF16', size: 1.9 * GB, need: 4400, mode: 'tts' },
 ]
+
+/** The engine table (`buckyos_api::ENGINES`) as far as the mock needs it. */
+interface MockEngine {
+  view: Omit<LmEngineView, 'node'>
+  modes: ModelMode[]
+  platforms: string[]
+  minOs?: string
+  preferredOn: string[]
+  /** Bytes of its build to download where it is not downloaded yet. */
+  downloadBytes: number
+}
 
 const appName = (v: Variant) => `${v.catalog}-${v.variant}`.toLowerCase().replace(/[^a-z0-9]/g, '-')
 const appDid = (v: Variant) => `did:bns:${appName(v)}.buckyos`
 const appId = (v: Variant) => `${appName(v)}.buckyos.bns.did`
 const variantOf = (id: string) => VARIANTS.find((v) => appId(v) === id || appDid(v) === id)!
+const serves = (engine: MockEngine, v: Variant) => engine.view.formats.includes(v.format ?? 'gguf') && engine.modes.includes(v.mode ?? 'chat')
 
 interface Installed {
   variant: Variant
@@ -102,13 +131,14 @@ interface Installed {
 
 interface Download { variant: Variant; task: string; startedAt: number; canceled: boolean }
 
-const backend = (name: string, state: BackendStatus['build_state'], probe: BackendStatus['probe'], reason?: string, devices?: string[]): BackendStatus => ({
+const backend = (name: string, state: BackendStatus['build_state'], probe: BackendStatus['probe'], reason?: string, devices?: string[], build = `linux-x86_64-${name}`, downloadBytes = 0): BackendStatus => ({
   backend: name,
-  build: `llama.cpp-b12774-${name}-linux-x86_64`,
+  build,
   build_state: state,
   probe,
   ...(reason ? { reason } : {}),
   ...(devices ? { engine_devices: devices } : {}),
+  download_bytes: state === 'ready' ? 0 : downloadBytes,
 })
 
 const LLAMA: Omit<LmEngineView, 'node'> = {
@@ -116,13 +146,26 @@ const LLAMA: Omit<LmEngineView, 'node'> = {
   protocols: [
     { client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' },
     { client: 'openai-embeddings', api_type: 'embedding', path: '/embeddings', mode: 'embedding' },
-    { client: 'openai-rerank', api_type: 'rerank', path: '/rerank', mode: 'rerank' },
+    { client: 'rerank', api_type: 'rerank', path: '/rerank', mode: 'rerank' },
+    { client: 'llama-server-tts', api_type: 'audio.tts', path: '/audio/speech', mode: 'tts' },
   ],
+}
+const MLX: Omit<LmEngineView, 'node'> = {
+  id: 'mlx', display_name: 'MLX (mlx-serve)', version: 'v26.11.4', formats: ['mlx'],
+  protocols: [{ client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' }],
 }
 const TEST_ENGINE: Omit<LmEngineView, 'node'> = {
   id: 'test-engine', display_name: 'Test engine', version: '1', formats: ['test'],
   protocols: [{ client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' }],
 }
+const MLX_DOWNLOAD = 98_362_127
+const MLX_MIN_OS = '26.2'
+const ENGINE_TABLE: MockEngine[] = [
+  { view: LLAMA, modes: ['chat', 'embedding', 'rerank', 'tts'], platforms: ['linux-x86_64', 'linux-aarch64', 'windows-x86_64', 'darwin-arm64', 'darwin-x86_64'], preferredOn: [], downloadBytes: 61_000_000 },
+  { view: MLX, modes: ['chat'], platforms: ['darwin-arm64'], minOs: MLX_MIN_OS, preferredOn: ['darwin-arm64'], downloadBytes: MLX_DOWNLOAD },
+  { view: TEST_ENGINE, modes: ['chat'], platforms: ['*'], preferredOn: [], downloadBytes: 0 },
+]
+const FIT_ORDER: Record<FitClass, number> = { gpu: 0, partial: 1, cpu: 2, no_fit: 3 }
 
 export class MockLocalModelsWorld {
   readonly scenario: LocalModelsScenario
@@ -135,6 +178,9 @@ export class MockLocalModelsWorld {
   private downloads: Download[] = []
   private generation = 3
   private taskSeq = 0
+  private mlxDownloadedAt: number | null = null
+  /** Engines remembered by `deploy.prepare`, by AppId. */
+  private prepared: Record<string, string> = {}
 
   constructor(scenario: LocalModelsScenario) {
     this.scenario = scenario
@@ -146,7 +192,16 @@ export class MockLocalModelsWorld {
       { variant: find('qwen3.6-35b-a3b', 'q4_k_m'), state: 'waiting', engine: 'llama.cpp', idle: 300, policy: 'on_demand', lastUsed: now - 86400, inFlight: 0, waitingFor: appId(find('qwen2.5-coder-32b', 'q4_k_m')) },
       { variant: find('qwen3.5-4b', 'q4_k_m'), state: 'ready', engine: 'llama.cpp', backend: 'cuda', idle: 600, policy: 'keep_loaded', lastUsed: now - 3600, inFlight: 0 },
       { variant: find('qwen3-embedding-4b', 'q8_0'), state: 'failed', reason: 'llama-server exited with code 1: unknown model architecture \'qwen3emb\'', engine: 'llama.cpp', idle: 300, policy: 'on_demand', inFlight: 0 },
+      { variant: find('qwen3-tts-12hz-1.7b-base', 'bf16'), state: 'stopped', engine: 'llama.cpp', idle: 300, policy: 'on_demand', lastUsed: now - 7200, inFlight: 0 },
     ]
+  }
+
+  private get mac() { return this.scenario === 'mac' || this.scenario === 'mac-old' }
+  private get platform() { return this.mac ? 'darwin-arm64' : 'linux-x86_64' }
+  private get osVersion() { return this.scenario === 'mac' ? '26.3' : this.scenario === 'mac-old' ? '15.6' : undefined }
+  /** Engines this node reports: those with a build for its platform (`engine.list`), the test engine on the gpu Zone. */
+  private nodeEngines(): MockEngine[] {
+    return ENGINE_TABLE.filter((engine) => (engine.view.id === TEST_ENGINE.id ? this.scenario === 'gpu' : engine.platforms.includes(this.platform)))
   }
 
   private check() {
@@ -154,6 +209,7 @@ export class MockLocalModelsWorld {
   }
 
   private pools(): ModelPool[] {
+    if (this.mac) return [pool('mem', 'mem', 49152, undefined, this.limits.mem)]
     const memTotal = 32768
     return this.scenario === 'gpu'
       ? [pool('gpu0', 'gpu', 12288, 'gpu0', this.limits.gpu0), pool('mem', 'mem', memTotal, undefined, this.limits.mem)]
@@ -162,7 +218,16 @@ export class MockLocalModelsWorld {
 
   private engineStatus(engine: string): EngineNodeStatus {
     const requested = this.backendChoice[engine] ?? 'auto'
-    if (engine === TEST_ENGINE.id) return { requested, selected: 'cpu', backends: [{ backend: 'cpu', build: 'test-engine-1', build_state: 'ready', probe: 'usable' }] }
+    if (engine === TEST_ENGINE.id) return { requested, selected: 'cpu', backends: [{ backend: 'cpu', build: 'test-cpu', build_state: 'ready', probe: 'usable', download_bytes: 0 }] }
+    if (engine === MLX.id) {
+      const tooOld = osVersionAtLeast(this.osVersion, MLX_MIN_OS) === false
+      const state: BackendStatus['build_state'] = this.mlxDownloadedAt === null ? 'not_downloaded' : Date.now() - this.mlxDownloadedAt > 1200 ? 'ready' : 'downloading'
+      const metal = tooOld
+        ? backend('metal', 'not_downloaded', 'unusable', `darwin-arm64-metal: the OS is ${this.osVersion}, it needs ${MLX_MIN_OS} or later`, undefined, 'darwin-arm64-metal', MLX_DOWNLOAD)
+        : backend('metal', state, state === 'ready' ? 'usable' : 'candidate', undefined, state === 'ready' ? ['Apple M4 Pro'] : undefined, 'darwin-arm64-metal', MLX_DOWNLOAD)
+      return { requested, ...(tooOld ? { reason: `no build of mlx works on this node: ${metal.reason}` } : { selected: 'metal' }), backends: [metal] }
+    }
+    if (this.mac) return { requested, selected: 'metal', backends: [backend('metal', 'ready', 'usable', undefined, ['MTL0'], 'darwin-arm64-metal')] }
     const vulkanReady = this.vulkanDownloadedAt !== null && Date.now() - this.vulkanDownloadedAt > 1200
     const backends = this.scenario === 'gpu'
       ? [
@@ -229,7 +294,7 @@ export class MockLocalModelsWorld {
     const now = Date.now()
     for (const download of this.downloads.filter((item) => !item.canceled && now - item.startedAt > 4000)) {
       if (!this.installed.some((item) => item.variant === download.variant)) {
-        this.installed.push({ variant: download.variant, state: 'stopped', engine: download.variant.format === 'test' ? 'test-engine' : 'llama.cpp', idle: 300, policy: 'on_demand', inFlight: 0 })
+        this.installed.push({ variant: download.variant, state: 'stopped', engine: this.engineFor(download.variant), idle: 300, policy: 'on_demand', inFlight: 0 })
       }
     }
     this.downloads = this.downloads.filter((item) => !item.canceled && now - item.startedAt <= 4000)
@@ -241,10 +306,13 @@ export class MockLocalModelsWorld {
       node_id: NODE,
       status: {
         schema: 'buckyos.model_runtime.status/1',
-        platform: 'linux-x86_64',
-        devices: this.scenario === 'gpu' ? [{ id: 'gpu0', vendor: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vram_mb: 12288, unified: false, driver_version: '580.95' }] : [],
+        platform: this.platform,
+        ...(this.osVersion ? { os_version: this.osVersion } : {}),
+        devices: this.scenario === 'gpu'
+          ? [{ id: 'gpu0', vendor: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vram_mb: 12288, unified: false, driver_version: '580.95' }]
+          : this.mac ? [{ id: 'gpu0', vendor: 'apple', name: 'Apple M4 Pro', unified: true }] : [],
         pools: this.pools(),
-        engines: { 'llama.cpp': this.engineStatus('llama.cpp'), ...(this.scenario === 'gpu' ? { 'test-engine': this.engineStatus('test-engine') } : {}) },
+        engines: Object.fromEntries(this.nodeEngines().map((engine) => [engine.view.id, this.engineStatus(engine.view.id)])),
         detect_seq: this.detectSeq,
         enabled: this.enabled,
       },
@@ -260,8 +328,7 @@ export class MockLocalModelsWorld {
 
   engines(): LmEngineListResult {
     this.check()
-    const engines = [LLAMA, ...(this.scenario === 'gpu' ? [TEST_ENGINE] : [])]
-    return { nodes: [{ node_id: NODE, engines: engines.map((engine) => ({ ...engine, node: this.engineStatus(engine.id) })) }] }
+    return { nodes: [{ node_id: NODE, engines: this.nodeEngines().map(({ view }) => ({ ...view, node: this.engineStatus(view.id) })) }] }
   }
 
   selectEngine(request: LmEngineSelectRequest) {
@@ -273,6 +340,7 @@ export class MockLocalModelsWorld {
     if (request.detect) {
       this.detectSeq += 1
       if (this.scenario === 'gpu' && this.vulkanDownloadedAt === null) this.vulkanDownloadedAt = Date.now()
+      if (this.scenario === 'mac' && this.mlxDownloadedAt === null) this.mlxDownloadedAt = Date.now()
     }
     return { ok: true }
   }
@@ -294,6 +362,10 @@ export class MockLocalModelsWorld {
   catalog(): LmCatalogResult {
     this.check()
     this.finishDownloads()
+    const options = new Map<string, LmDeployOption[]>()
+    for (const catalogId of new Set(VARIANTS.map((v) => v.catalog))) {
+      for (const option of this.optionsFor(catalogId)) options.set(option.app_did, [...(options.get(option.app_did) ?? []), option])
+    }
     const items = VARIANTS.map((v): LmCatalogEntry => {
       const installed = this.installed.some((item) => item.variant === v)
       const sibling = this.installed.find((item) => item.variant !== v && item.variant.catalog === v.catalog)
@@ -308,14 +380,85 @@ export class MockLocalModelsWorld {
         mode: v.mode ?? 'chat',
         size_bytes: v.size,
         license: LICENSE,
-        engines: v.format === 'test' ? ['test-engine'] : ['llama.cpp'],
+        engines: ENGINE_TABLE.filter((engine) => serves(engine, v)).map((engine) => engine.view.id),
         fits: this.fits(v),
         ...(installed ? { installed_app_instances: [`${appId(v)}@alice`] } : {}),
         ...(sibling ? { sibling_installed: appId(sibling.variant) } : {}),
         origin: 'preinstalled',
+        options: options.get(appDid(v)) ?? [],
       }
     })
     return { items, feed_generation: this.generation }
+  }
+
+  private status(): ModelRuntimeStatus {
+    return this.hardware().nodes[0].status!
+  }
+
+  /** `deploy_options` (§4.8): each variant × engine that reads it × node, why not when unusable, one recommended. */
+  private optionsFor(catalogId: string): LmDeployOption[] {
+    const status = this.status()
+    const options: LmDeployOption[] = []
+    for (const v of VARIANTS.filter((item) => item.catalog === catalogId)) {
+      for (const engine of ENGINE_TABLE.filter((item) => serves(item, v) && (item.view.id !== TEST_ENGINE.id || this.scenario === 'gpu'))) {
+        const option: LmDeployOption = {
+          engine: engine.view.id, engine_name: engine.view.display_name, app_did: appDid(v), app_id: appId(v), variant: v.variant, format: v.format ?? 'gguf',
+          node_id: NODE, fit: fitOn(status.pools, v.need), need_mb: v.need, size_bytes: v.size, engine_download_bytes: 0, unsupported_features: ['web_search'],
+          available: false, recommended: false,
+        }
+        const engineStatus = status.engines[engine.view.id]
+        const selected = engineStatus?.backends.find((item) => item.backend === engineStatus.selected)
+        if (!engine.platforms.includes('*') && !engine.platforms.includes(status.platform)) Object.assign(option, { unavailable: 'platform', requires: engine.platforms.join(',') })
+        else if (engine.minOs && osVersionAtLeast(status.os_version, engine.minOs) === false) Object.assign(option, { unavailable: 'os_version', requires: engine.minOs })
+        else if (!status.enabled) option.unavailable = 'node_disabled'
+        else if (!engineStatus) option.unavailable = 'not_detected'
+        else if (!selected) Object.assign(option, { unavailable: 'engine_unusable', detail: engineStatus.reason ?? engineStatus.backends.find((item) => item.reason)?.reason })
+        else Object.assign(option, { available: true, backend: selected.backend, engine_download_bytes: selected.build_state === 'ready' ? 0 : selected.download_bytes ?? 0 })
+        options.push(option)
+      }
+    }
+    const preferred = (option: LmDeployOption) => ENGINE_TABLE.find((engine) => engine.view.id === option.engine)!.preferredOn.includes(status.platform)
+    const order = (option: LmDeployOption) => ENGINE_TABLE.findIndex((engine) => engine.view.id === option.engine)
+    const compare = (a: LmDeployOption, b: LmDeployOption) => Number(b.available) - Number(a.available) || FIT_ORDER[a.fit] - FIT_ORDER[b.fit]
+      || Number(preferred(b)) - Number(preferred(a)) || order(a) - order(b) || b.size_bytes - a.size_bytes
+    const usable = options.filter((option) => option.available).sort(compare)
+    const best = usable[0]
+    if (best) {
+      const rival = usable.find((option) => option.engine !== best.engine)
+      best.recommended = true
+      best.reason = !rival ? 'only_choice' : FIT_ORDER[best.fit] !== FIT_ORDER[rival.fit] ? 'better_fit' : preferred(best) !== preferred(rival) ? 'faster_here' : 'default'
+    }
+    return options
+  }
+
+  /** The engine a newly installed model gets (§4.8): the one `deploy.prepare` remembered, else the recommended one, else the first that reads it. */
+  private engineFor(v: Variant): string {
+    const remembered = this.prepared[appId(v)]
+    if (remembered) return remembered
+    const mine = this.optionsFor(v.catalog).filter((option) => option.app_did === appDid(v))
+    return (mine.find((option) => option.recommended) ?? mine.find((option) => option.available) ?? mine[0])?.engine ?? LLAMA.id
+  }
+
+  deployOptions(request: LmDeployOptionsRequest): LmDeployOptionsResult {
+    this.check()
+    if (request.catalog.driver !== 'qwen') return { options: [] }
+    return { options: this.optionsFor(request.catalog.id) }
+  }
+
+  deployPrepare(request: LmDeployPrepareRequest): LmDeployPrepareResult {
+    this.check()
+    const v = VARIANTS.find((item) => appDid(item) === request.app_did)
+    if (!v) throw new MockLocalModelsError('not_found', `${request.app_did} is not in the local-models catalog`)
+    const engine = ENGINE_TABLE.find((item) => item.view.id === request.engine)
+    if (!engine) throw new MockLocalModelsError('invalid_param', `unknown engine \`${request.engine}\``)
+    if (!serves(engine, v)) throw new MockLocalModelsError('invalid_param', `${engine.view.display_name} cannot run ${request.app_did}`)
+    this.prepared[appId(v)] = engine.view.id
+    return { app_did: request.app_did, app_id: appId(v), engine: engine.view.id }
+  }
+
+  /** Engines `deploy.prepare` remembered, by AppId (for the e2e tests). */
+  preparedEngines(): Record<string, string> {
+    return { ...this.prepared }
   }
 
   models(): LmModelListResult {
@@ -338,7 +481,7 @@ export class MockLocalModelsWorld {
       throw new MockLocalModelsError('invalid_param', 'idle_exit_secs must be at least 60')
     }
     if (request.engine !== undefined) {
-      const engine = [LLAMA, TEST_ENGINE].find((candidate) => candidate.id === request.engine)
+      const engine = [LLAMA, MLX, TEST_ENGINE].find((candidate) => candidate.id === request.engine)
       if (!engine) throw new MockLocalModelsError('invalid_param', `unknown engine ${request.engine}`)
       const format = item.variant.format ?? 'gguf'
       if (!engine.formats.includes(format)) return { ok: false, needs_format: [...engine.formats], model: this.entryOf(item) }
@@ -425,7 +568,7 @@ let world: MockLocalModelsWorld | null = null
 
 export function mockLocalModelsWorld(): MockLocalModelsWorld {
   const raw = new URLSearchParams(globalThis.location?.search ?? '').get('lmScenario')
-  const scenario: LocalModelsScenario = raw === 'cpu' || raw === 'unavailable' ? raw : 'gpu'
+  const scenario: LocalModelsScenario = SCENARIOS.find((item) => item === raw) ?? 'gpu'
   if (!world || world.scenario !== scenario) world = new MockLocalModelsWorld(scenario)
   return world
 }

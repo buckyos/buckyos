@@ -87,6 +87,7 @@ pub const STANDARD_TOOLS: &[BaselineTool] = &[
     tool("materialize_resource", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("resume_aicc_task", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("site", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
+    tool("voice", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     helper("llm_understand_media", ToolCategory::Media, AGENT_TOOL_SOURCE, "agent_tool"),
     tool("caption_image", ToolCategory::Media, AGENT_TOOLS_SOURCE),
     tool("detect_image", ToolCategory::Media, AGENT_TOOLS_SOURCE),
@@ -698,11 +699,20 @@ fn run_deno_command(root: &Path, name: &str, args: &[std::ffi::OsString], env: V
         .arg("--config")
         .arg(tool.join("deno.json"))
         .args(["--allow-net", "--allow-read", "--allow-write", "--allow-env", "--unsafely-ignore-certificate-errors"]);
-    // `site` scales pictures with ext-core's `magick`: the one program these commands may start, when the host has it.
+    // The only programs these commands may start, when the host has them: ext-core's `magick` (`site` scales
+    // pictures) and `ffmpeg` (`voice` converts a recording that is not WAV or MP3).
     let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.into()).or_else(|| std::env::var_os("PATH"));
-    let magick = format!("magick{}", std::env::consts::EXE_SUFFIX);
-    if let Some(magick) = path.and_then(|p| std::env::split_paths(&p).map(|d| d.join(&magick)).find(|p| p.is_file())) {
-        cmd.arg(format!("--allow-run={}", magick.display()));
+    let allowed: Vec<String> = ["magick", "ffmpeg"]
+        .iter()
+        .filter_map(|program| {
+            let file = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+            let path = path.as_ref()?;
+            std::env::split_paths(path).map(|d| d.join(&file)).find(|p| p.is_file())
+        })
+        .map(|p| p.display().to_string())
+        .collect();
+    if !allowed.is_empty() {
+        cmd.arg(format!("--allow-run={}", allowed.join(",")));
     }
     cmd.arg(tool.join("aicc-tool.ts"));
     if name != "aicc-tool" {

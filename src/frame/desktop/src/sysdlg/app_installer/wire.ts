@@ -175,7 +175,7 @@ export interface WireAppDoc {
   controller?: string
   author?: string
   categories?: string[]
-  pkg_list?: Record<string, { pkg_id?: string; required?: boolean; docker_image_name?: string; selector?: { os?: string; arch?: string } }>
+  pkg_list?: Record<string, { pkg_id?: string; required?: boolean; docker_image_name?: string; selector?: { os?: string; arch?: string }; source_url?: string }>
   permissions?: WirePermission[]
   presentation?: { title?: Record<string, string>; summary?: Record<string, string>; description?: Record<string, string>; icons?: Record<string, string> }
   sdk_version?: string

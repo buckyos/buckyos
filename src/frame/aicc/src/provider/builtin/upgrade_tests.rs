@@ -1171,6 +1171,34 @@ async fn volcengine_ark_discovery_reads_only_the_channel_status() {
         .all(|model| model.availability == ModelAvailability::Available));
 }
 
+#[tokio::test]
+async fn local_models_discovery_reads_what_each_model_cannot_do() {
+    let body = json!({"object":"list","data":[
+        {"object":"model","id":"qwen3.5-4b","context_length":16384,
+         "buckyos":{"engine":"llama.cpp","unsupported_features":["vision","web_search"]}},
+        {"object":"model","id":"other"}
+    ]});
+    let request = HttpRequest::new(
+        reqwest::Method::GET,
+        "http://127.0.0.1:3180/kapi/local-models/v1/models",
+    );
+    let (models, _) = openai_responses_compatible::discover_model_ids(
+        &ModelsHttp(body),
+        request,
+        "buckyos-local",
+        false,
+    )
+    .await
+    .unwrap();
+    let model = |id: &str| models.iter().find(|model| model.provider_model_id == id).unwrap();
+    assert_eq!(
+        model("qwen3.5-4b").unsupported_features,
+        BTreeSet::from(["vision".to_owned(), "web_search".to_owned()])
+    );
+    assert_eq!(model("qwen3.5-4b").max_context_tokens, Some(16384));
+    assert!(model("other").unsupported_features.is_empty());
+}
+
 #[test]
 fn claude_account_models_are_matched_with_every_declared_preset() {
     let catalog = catalog();
