@@ -1,4 +1,4 @@
-//! Extension tool packages (`app_type = ext_tools`, doc/pikg/format.md §5): tools every Agent of a machine shares.
+//! Extension tool packages (`app_type = ext_tools`, design/pikg/format.md §5): tools every Agent of a machine shares.
 //! A package is a PIKG with one payload per platform, each a tree for `$BUCKYOS_ROOT/tools` and an `ext-manifest.json`
 //! at its root. It is never an App: no AppSpec, no service; a node's reconciler installs it from the Zone's desired state.
 
@@ -472,7 +472,7 @@ pub struct ExtToolsVersionRef {
 }
 
 /// The administrator's choice for one package, under its manifest `id`: the one name a tools root has room for.
-/// `app_id` says whose package of that name it is (doc/pikg/types.md §3.4).
+/// `app_id` says whose package of that name it is (design/pikg/types.md §3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtToolsDesired {
     /// Empty: written before AppIds were recorded; it then matches any publisher's package of the id.
@@ -501,7 +501,7 @@ pub struct ExtToolsDesired {
     /// The version this one replaced: the one version “back to the previous version” goes to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<ExtToolsVersionRef>,
-    /// Rule 3 (doc/pikg/types.md): who approved it, at which security and risk level, from where.
+    /// Rule 3 (design/pikg/types.md): who approved it, at which security and risk level, from where.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<PikgInstallRecord>,
 }
@@ -633,7 +633,7 @@ pub struct ExtToolsCatalogEntry {
     /// The FileObject the Repo pins; empty for the seed.
     #[serde(default)]
     pub content_id: String,
-    /// Whose package it is (doc/pikg/types.md §3.4). Empty: published before AppIds were kept with it.
+    /// Whose package it is (design/pikg/types.md §3.4). Empty: published before AppIds were kept with it.
     #[serde(default)]
     pub app_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

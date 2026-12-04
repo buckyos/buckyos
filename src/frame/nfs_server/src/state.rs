@@ -103,7 +103,7 @@ impl AppState {
     }
 }
 
-/// Once per filedb, the zone-shared areas of doc/path_usage.md: the library is
+/// Once per filedb, the zone-shared areas of design/path_usage.md: the library is
 /// shared by all zone users, publish is what `public.<zone>` already serves.
 /// They are ordinary records afterwards, so the owner may change them.
 fn seed_default_acls(config: &ServerConfig, db: &FileDb, acls: &AclTable) -> NfsResult<()> {

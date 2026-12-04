@@ -1,4 +1,4 @@
-//! Calls into another Zone's system services (doc/arch/verify-hub/跨Zone登录断言契约.md §7):
+//! Calls into another Zone's system services (design/arch/verify-hub/跨Zone登录断言契约.md §7):
 //! log in at the Target verify-hub with a signed assertion, keep the Target's token pair per
 //! (Zone, service, principal), and carry requests over RTCP (the local gateway's SOCKS entry)
 //! or, when RTCP does not connect, plain HTTPS. Calls within the local Zone use its gateway.

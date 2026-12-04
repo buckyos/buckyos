@@ -1,6 +1,6 @@
 # Task Dispatch Center 设计
 
-> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`doc/task_mgr/task-mgr 2.0.md` 是当前
+> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`design/task_mgr/task-mgr 2.0.md` 是当前
 > 总规范）。本文描述的是 1.x 实现，仅作为历史实现输入保留；其中与 2.0 冲突的协议、
 > 状态与数据模型描述一律以 2.0 文档和当前代码为准。
 
@@ -22,8 +22,8 @@
     （见 §10「影响入口」尾项）
 - 目标读者：TaskMgr / OpenDAN / Workflow / buckyos-api 开发者
 - 相关文档：
-  - `doc/task_mgr/task_mgr.md`（TaskMgr 边界与数据模型）
-  - `doc/opendan/Agent Task Executor.md`（首个 Dispatch Target 的接收侧设计）
+  - `design/task_mgr/task_mgr.md`（TaskMgr 边界与数据模型）
+  - `design/opendan/Agent Task Executor.md`（首个 Dispatch Target 的接收侧设计）
   - `notepads/task-dispatch-center-todo.md`（历史决策与 beta2.2 收敛记录）
 
 > 版本说明：原计划 Dispatcher 与 Workflow 同版本交付。由于 OpenDAN 的外部委托
@@ -50,7 +50,7 @@ Caller
 ```
 
 Dispatcher 只管理**接收之前**的交接生命周期。接收之后，业务 Task 完全归 Target 所有，
-遵循 TaskMgr 的"谁创建，谁执行；谁拥有，谁更新"范式（`doc/task_mgr/task_mgr.md` §7）。
+遵循 TaskMgr 的"谁创建，谁执行；谁拥有，谁更新"范式（`design/task_mgr/task_mgr.md` §7）。
 从执行语义看，Dispatcher 只是以可持久、可鉴权、可离线交接的方式调用 Executor 的
 operation 接口，并拿回它创建的 `target_task_id`；它不是包在 Task 外面的重试型
 supervisor。该 Task 一经创建就是 TaskMgr 的标准 Task，状态、进度、暂停、恢复和终态规则
@@ -111,7 +111,7 @@ Scheduler 需要状态管理时以 TaskMgr 为支撑，不自建存储或队列�
 投递端是有意的存根（receipt 的 `next_step: "external dispatcher should bind task
 to runner/node"` 即此边界的自白），当前全仓无调用方。若随 workflow 版本复活，
 正确拼法是 Scheduler 出 placement 建议 + Dispatcher 做持久交接，不把存根补成
-第二套交接协议（另见 `doc/arch/scheduler/scheduler.md`）。
+第二套交接协议（另见 `design/arch/scheduler/scheduler.md`）。
 
 ### 1.2 使用门槛
 
@@ -804,7 +804,7 @@ Caller-owned step/mirror task (可选)
 
 ## 9. 首个 Target：OpenDAN `agent.delegate/v1`
 
-接收侧完整设计见 `doc/opendan/Agent Task Executor.md`。Dispatcher 视角的对接要点：
+接收侧完整设计见 `design/opendan/Agent Task Executor.md`。Dispatcher 视角的对接要点：
 
 - 每个可委托 Agent 注册为独立 Target（`target_id` = Agent DID/稳定 ID），
   `owner_app_id = opendan`；不注册"整个 OpenDAN"这种无法区分目标的通用 Target。

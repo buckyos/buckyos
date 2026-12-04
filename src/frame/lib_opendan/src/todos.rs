@@ -1,4 +1,4 @@
-//! The TodoList of a plan session (`doc/opendan/Agent TodoList.md`): where it
+//! The TodoList of a plan session (`design/opendan/Agent TodoList.md`): where it
 //! is stored, how a ready Todo becomes a work session of its own (the host
 //! dispatches every Todo whose prerequisites completed, nobody asks for it),
 //! how a work session's committed state maps to its attempt, how an update

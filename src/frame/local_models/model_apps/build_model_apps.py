@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the official model Apps listed in models.json (doc/aicc/local_models.md §5.1).
+"""Build the official model Apps listed in models.json (design/aicc/local_models.md §5.1).
 
 For each model: `buckyos pikg init/build --kind model` over the local weights folder, giving the
 AppDoc, the weight PackageMeta (+ its .cyobj) and the `local-models` feed item. Optionally lay out

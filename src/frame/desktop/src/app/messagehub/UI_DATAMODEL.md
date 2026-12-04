@@ -5,7 +5,7 @@
 - 模块位置：`src/frame/desktop/src/app/messagehub`
 - 上游文档：
   - PRD：`product/message_hub/MessageHub_Web_UI_PRD.md` v0.3
-  - 状态与日志：`doc/message_hub/Session State and Action Log.md` v0.1（目标契约，待实现）
+  - 状态与日志：`design/message_hub/Session State and Action Log.md` v0.1（目标契约，待实现）
   - 原型现状盘点：`product/message_hub/MessageHub_Current_UI_Model_Data.md` v0.3
   - 后端数据模型：`src/kernel/buckyos-api/src/msg_center_client.rs`、`src/frame/msg_center/src/`
 - 下游用途：`integrate-ui-datamodel-with-backend`
@@ -515,7 +515,7 @@ Agent 观察则连展示配置、已读、草稿都不能写入。后续代 Agen
 #### 3.3.5 整体状态与成员状态（后端目标；原型已模拟）
 
 完整 schema、权限与持久化规则统一定义在
-[Session State 与 Action Log](../../../../../../doc/message_hub/Session%20State%20and%20Action%20Log.md)。
+[Session State 与 Action Log](../../../../../../design/message_hub/Session%20State%20and%20Action%20Log.md)。
 
 - `SessionSharedState`：逻辑会话的共享标题 / 说明等，由有权限者修改。
 - `SessionMemberState`：成员 DID 在指定会话中的昵称等，默认每位成员可改自己的允许字段。
@@ -780,7 +780,7 @@ Action Log 是已确认变化的历史记录，按普通持久消息进入 Sessi
 
 #### 3.5.4 Agent 回复：可编辑气泡、任务区与消息详情（2026-10-04）
 
-协议见 `doc/message_hub/Message Center.md` §2.1.1。UI 侧约定：
+协议见 `design/message_hub/Message Center.md` §2.1.1。UI 侧约定：
 
 **有效内容（`components/conversation/history/relations.ts`）**
 
@@ -892,7 +892,7 @@ UI Turn 建出 work session 后，气泡附属 UI 以 work session 为主：`ren
 
 #### 3.5.6 系统通知：notify 投影、“系统通知”实体与 `?notify=` 深链（2026-10-11）
 
-来源：`notepads/done/opendan-agent-notify-todo.md` §3.1、§3.3、§3.4（N7）；接口契约 `doc/message_hub/System Notify.md`、`buckyos-api/src/msg_notify.rs`。
+来源：`notepads/done/opendan-agent-notify-todo.md` §3.1、§3.3、§3.4（N7）；接口契约 `design/message_hub/System Notify.md`、`buckyos-api/src/msg_notify.rs`。
 
 **消息与状态**
 
@@ -1120,7 +1120,7 @@ Reader 的三种实现：
 
 ### 3.7 Self-host Group v2（2026-10-01 接入）
 
-依据 `doc/message_hub/Self-Host-Groupv2.md`、`src/frame/msg_center/doc/group-v2-backend.md` 与 2026-10-01 的「取消成员 proof」契约（`notepads/done/messagehub-group-v2-todo.md` §2.2）。
+依据 `design/message_hub/Self-Host-Groupv2.md`、`src/frame/msg_center/doc/group-v2-backend.md` 与 2026-10-01 的「取消成员 proof」契约（`notepads/done/messagehub-group-v2-todo.md` §2.2）。
 纯规则在 `groupModel.ts`（邀请链接、成员排序）、`components/conversation/model/groupNotice.ts`（通知解析、错误码、编辑窗口）和 `components/conversation/history/relations.ts`（消息关系折叠）；
 store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup / updateGroupProfile / inviteGroupMembers / removeGroupMember / approveGroupMember / rejectGroupMember / updateGroupMemberRole / moderateGroupMember / transferGroupOwner / cancelGroupOwnerTransfer / acceptGroupOwnerTransfer / createGroupInviteLink / revokeGroupInviteLink / requestGroupJoin / leaveGroup / deleteGroup / groupInvitation / acceptGroupInvitation / manageGroupSession / groupSessionMembers / ensureGroupSessionMembers / addGroupSessionMembers / removeGroupSessionMember / leaveGroupSession / inviteGroupSessionGuest / acceptGroupSessionInvitation / readReceipt`。
 
@@ -2015,7 +2015,7 @@ Agent 的控制同样调它自己的 OpenDAN 服务：`session.stop {sid, scope:
     若开放人工重投，需另定按目标授权、幂等及 duplicate_risk 处理，不能用 post_send 整条重发替代。
 
 本节列出真实接入依赖，不要求本次文档更新实现这些能力，也不把待实现能力当成新 RPC。
-共同设计边界见 [Message Center §5](../../../../../../doc/message_hub/Message%20Center.md)。
+共同设计边界见 [Message Center §5](../../../../../../design/message_hub/Message%20Center.md)。
 
 ### 9.4 接入验收条件（2026-09-07 执行记录）
 

@@ -2,7 +2,7 @@
 //! 给 orchestrator 用的 task tracker 包装。
 //!
 //! 这一层只负责"workflow service 私有的、task_manager 不理解的"语义状态
-//! （[doc/workflow/workflow service.md §0.1 第 4 条](../../../../doc/workflow/workflow%20service.md)）：
+//! （[design/workflow/workflow service.md §0.1 第 4 条](../../../../design/workflow/workflow%20service.md)）：
 //! Definition 编译态、Run 节点拓扑/输出/活跃集、事件流、Amendment 版本链。
 //! Run / Step / Thunk 的 status / progress / payload 由 orchestrator 通过
 //! [`WorkflowTaskTracker`] 写到 task_manager，本层不重复持久化。

@@ -21,7 +21,7 @@
 - 部署态基础策略：`src/rootfs/etc/scheduler/boot.template.toml`
 - 引导期账户/默认应用：`src/kernel/scheduler/src/system_config_builder.rs`
 - 登录校验：`src/kernel/verify_hub/src/main.rs`
-- App 数据路径约定：`doc/path_usage.md`、`src/kernel/node_daemon/src/app_loader.rs`
+- App 数据路径约定：`design/path_usage.md`、`src/kernel/node_daemon/src/app_loader.rs`
 
 ---
 
@@ -269,18 +269,18 @@ session token 带显式 `target_kind` 与 `token_use`。App target 同时绑定 
 
 ### 6.2 数据路径隔离（ENFORCED）
 
-容器内 App 的可写永久数据区固定为（`src/kernel/node_daemon/src/app_loader.rs`、`doc/path_usage.md`）：
+容器内 App 的可写永久数据区固定为（`src/kernel/node_daemon/src/app_loader.rs`、`design/path_usage.md`）：
 
 ```
 /home/<owner_user_id>/.local/share/<app_id>/      # 容器视角
 $BUCKYOS_ROOT/data/home/<owner_user_id>/.local/share/<app_id>/   # 宿主视角
 ```
 
-`owner_user_id` 由 loader 烘焙进挂载路径与环境变量（`BUCKYOS_OWNER_USER_ID`/`BUCKYOS_APP_ID`/`BUCKYOS_DATA_DIR`）及容器 label，挂载默认 `ro`、显式 `:rw` 才可写，且被限制在 `BUCKYOS_ROOT` 内 → App **无法**从容器里写入另一个用户的数据区。Files/DFS 侧则是**共享物理根 + ACL 隔离**（不再按用户名切物理根，见 `doc/control_panel/SPEC.context.md`）。
+`owner_user_id` 由 loader 烘焙进挂载路径与环境变量（`BUCKYOS_OWNER_USER_ID`/`BUCKYOS_APP_ID`/`BUCKYOS_DATA_DIR`）及容器 label，挂载默认 `ro`、显式 `:rw` 才可写，且被限制在 `BUCKYOS_ROOT` 内 → App **无法**从容器里写入另一个用户的数据区。Files/DFS 侧则是**共享物理根 + ACL 隔离**（不再按用户名切物理根，见 `design/control_panel/SPEC.context.md`）。
 
 ### 6.3 RBAC（ENFORCED，App 无需自己判）
 
-App 访问 system-config / kRPC 资源时，服务端 `BuckyOSRuntime::enforce()` 透明执行权限判断（`src/kernel/buckyos-api/src/runtime.rs`），失败返回 `NoPermission`。`app` 角色按 `{app}` 模板隔离（只能动自己 `apps/{app}/*` 子树）。App **声明**所需权限用 `PermissionItem`，以 `scope_path` 标识 RBAC 资源路径（如 `kapi/aicc`、`user/home`、`zone/library`、`wan`，见 `src/kernel/buckyos-api/src/permission.rs`、`doc/App 安装协议.md`），超出默认沙箱的需安装时用户显式授权，批准结果写入 `AppServiceSpec.permission`。
+App 访问 system-config / kRPC 资源时，服务端 `BuckyOSRuntime::enforce()` 透明执行权限判断（`src/kernel/buckyos-api/src/runtime.rs`），失败返回 `NoPermission`。`app` 角色按 `{app}` 模板隔离（只能动自己 `apps/{app}/*` 子树）。App **声明**所需权限用 `PermissionItem`，以 `scope_path` 标识 RBAC 资源路径（如 `kapi/aicc`、`user/home`、`zone/library`、`wan`，见 `src/kernel/buckyos-api/src/permission.rs`、`design/App 安装协议.md`），超出默认沙箱的需安装时用户显式授权，批准结果写入 `AppServiceSpec.permission`。
 
 ### 6.4 Agent 创建授权
 
@@ -317,6 +317,6 @@ Control Panel 的 RPC、Desktop HTTP 写入口与 NFS `share.*` 写入口也校�
 
 - [`07_identity_and_rbac.md`](07_identity_and_rbac.md)：token / trust keys / enforce 底层机制。
 - [`BuckyOS Security Arch.md`](../BuckyOS%20Security%20Arch.md)：L0–L3 用户分层与 S0–S3 软件分层的概念模型（本文给出其代码映射与落地差距）。
-- `doc/arch/verify-hub/rbac.md`、`doc/arch/verify-hub/Login机制设计.md`：RBAC 与登录/sudo 的设计稿（含未实现部分）。
+- `design/arch/verify-hub/rbac.md`、`design/arch/verify-hub/Login机制设计.md`：RBAC 与登录/sudo 的设计稿（含未实现部分）。
 - `product/users_and_agents/Users_Agents_PRD.md`：Users & Agents 产品形态（联系人/群组/Agent），非 RBAC 角色定义。
-- `doc/path_usage.md`、`doc/app安装协议.md`：App 数据路径与 manifest 权限/挂载声明。
+- `design/path_usage.md`、`doc/app安装协议.md`：App 数据路径与 manifest 权限/挂载声明。

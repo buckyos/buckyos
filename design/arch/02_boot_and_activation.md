@@ -20,7 +20,7 @@
 - `<zone host>.zone_lkgs.json`：本次签出的 Zone Document，作为 Last Known Good State，首次启动按 Warm Restart 走（见 `BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md` §14.1）。
 - 上传的证书：`local/identity/<域名>/`、`local/identity/_.<域名>/` 和 `security/` 的同名目录，`renewal.manager` 为 `manual`。
 - `node_device_config.json`：DeviceConfig 的 JSON 形式，供启动阶段读取（`src/kernel/node_daemon/src/active_server.rs`）。
-- `host_account.json` 保存 owner 在激活时为 Agent 指定的 OS 账号，仅 Linux root node_daemon 提供。文件格式为 `{"schema":"buckyos.host_account.v1","account":"alice"}`，未指定账号时省略该文件。账号权限见 `doc/arch/node_exector.md` §4.2。
+- `host_account.json` 保存 owner 在激活时为 Agent 指定的 OS 账号，仅 Linux root node_daemon 提供。文件格式为 `{"schema":"buckyos.host_account.v1","account":"alice"}`，未指定账号时省略该文件。账号权限见 `design/arch/node_exector.md` §4.2。
 
 注意：激活阶段不会写入 `boot/config`；`boot/config` 由首次启动时的 scheduler `--boot` 路径生成（`src/kernel/scheduler/src/main.rs`）。
 

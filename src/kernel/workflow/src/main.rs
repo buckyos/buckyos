@@ -4,7 +4,7 @@
 //! [`RunStore`] / orchestrator / function registry / local thunk runner /
 //! task tracker，把 kRPC 请求路由到 [`WorkflowRpcHandler`]。
 //!
-//! 设计参考 [doc/workflow/workflow service.md](../../../../doc/workflow/workflow%20service.md)
+//! 设计参考 [design/workflow/workflow service.md](../../../../design/workflow/workflow%20service.md)
 //! 与 notepads/llm-media-pipeline-workflow-todo.md。
 
 mod adapters;

@@ -26,4 +26,4 @@ tools:
 
 Use `executor_list`, copy `executor_id`, `generation`, `store_id`, then choose `profile_id` from `profiles` for `executor_call`. Query/cancel an accepted operation by `operation_call_id`. After reconnection rediscover the generation and retain the original store. An unknown outcome or invalid locator requires inspection before another execution.
 
-Linux targets expose commands/files. Windows commands use PowerShell 7 or Windows PowerShell. Desktop operations on native Windows/macOS use the separate SDK Computer protocol (`doc/arch/agent_daemon.md`). For remote commands inspect `buckyos command describe executor exec` / `buckyos command describe executor query` or `src/frame/agent_tool/src/runtime/executor.rs`.
+Linux targets expose commands/files. Windows commands use PowerShell 7 or Windows PowerShell. Desktop operations on native Windows/macOS use the separate SDK Computer protocol (`design/arch/agent_daemon.md`). For remote commands inspect `buckyos command describe executor exec` / `buckyos command describe executor query` or `src/frame/agent_tool/src/runtime/executor.rs`.

@@ -687,7 +687,7 @@ impl TokenRates {
         [
             (text_in, self.input_token),
             // A price without a cache rate charges cache reads as input
-            // (doc/aicc/aicc_api设计.md §3.4): local engines report a prompt
+            // (design/aicc/aicc_api设计.md §3.4): local engines report a prompt
             // cache hit on nearly every call.
             (read, self.cache_input_token.or(self.input_token)),
             (write_short, self.cache_write_input_token),
@@ -1292,7 +1292,7 @@ pub(crate) enum AttemptSettlement {
 pub(crate) type SettledCharge = (i64, buckyos_api::CreditChargeStatus);
 
 /// User policy admission of each upstream attempt
-/// (doc/aicc/aicc_user_policy.md §4).
+/// (design/aicc/aicc_user_policy.md §4).
 #[async_trait]
 pub(crate) trait AdmissionPort: Send + Sync {
     /// Check visibility, price, limits and balance without writing anything,
@@ -1498,7 +1498,7 @@ enum AttemptFailure {
 
 /// The usecase's "when unavailable" policy, asked by the engine when the
 /// selected model failed in a way that lets it take over
-/// (doc/aicc/aicc_router.md §9.2–§9.3).
+/// (design/aicc/aicc_router.md §9.2–§9.3).
 #[async_trait]
 pub(crate) trait UnavailableFallback: Send + Sync {
     /// The backup call for `failed`, ready to execute; `Ok(None)` when the

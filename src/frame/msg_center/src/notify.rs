@@ -1,4 +1,4 @@
-//! System Notify (`notify.*`, `doc/message_hub/System Notify.md`).
+//! System Notify (`notify.*`, `design/message_hub/System Notify.md`).
 //!
 //! A notification is a `kind = notify` message. Its home record is written
 //! straight into the user's INBOX, in the owner session of its category

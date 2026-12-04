@@ -1,5 +1,5 @@
 // The data of the Spider library, as the Spider Library Protocol
-// (doc/opendan/protocol/Personal Site Protocol.md) states it. Samples: test/opendan/fixtures/site/.
+// (design/opendan/protocol/Personal Site Protocol.md) states it. Samples: test/opendan/fixtures/site/.
 
 export const SPIDER_SCHEMA = "buckyos.spider/1";
 export const FEED_SCHEMA = "buckyos.site.feed/1";

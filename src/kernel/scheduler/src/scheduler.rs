@@ -29,7 +29,7 @@ NodeScheduler — 纯函数式、平台无关的服务调度器
 - `ServiceInfo`   — 调度器基于存活的 Instance 计算出的服务访问信息
     - SingleInstance（单实例）| RandomCluster（多实例集群，带权重）
 - `OPTask`        — 运维任务定义（将在未来版本中被 Function Instance 取代，
-    详见 doc/arch/使用function_instance实现分布式调度器.md）
+    详见 design/arch/使用function_instance实现分布式调度器.md）
 - `SchedulerAction` — 调度器输出的动作枚举
 
 ## Schedule Loop（已实现，见 system_config_agent.rs::schedule_loop）
@@ -120,7 +120,7 @@ fun_instance 将调度原语从命令式的"在某节点执行某脚本"降级�
 本调度器的纯函数式设计（确定性输入→确定性输出）与 fun_instance 模型天然契合，
 届时主要变化集中在调度原语和执行器层，调度核心逻辑保持不变。
 
-详细设计见：doc/arch/使用function_instance实现分布式调度器.md
+详细设计见：design/arch/使用function_instance实现分布式调度器.md
 
 */
 #[warn(unused, unused_mut, dead_code)]

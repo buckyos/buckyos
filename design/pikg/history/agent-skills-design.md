@@ -8,4 +8,4 @@
 
 ## 原始稿追溯
 
-- [doc/opendan/Agent元能力/Agent Skill.md](https://github.com/buckyos/buckyos/blob/e8543cc9aaf288c0d4d9dadefc0a66bade637c18/doc/opendan/Agent%E5%85%83%E8%83%BD%E5%8A%9B/Agent%20Skill.md)
+- [design/opendan/Agent元能力/Agent Skill.md](https://github.com/buckyos/buckyos/blob/e8543cc9aaf288c0d4d9dadefc0a66bade637c18/doc/opendan/Agent%E5%85%83%E8%83%BD%E5%8A%9B/Agent%20Skill.md)

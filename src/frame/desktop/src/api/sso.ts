@@ -1,4 +1,4 @@
-/* ── Hybrid SSO calls of Control Panel (contract doc/arch/verify-hub/混合SSO技术契约.md) ──
+/* ── Hybrid SSO calls of Control Panel (contract design/arch/verify-hub/混合SSO技术契约.md) ──
  *
  * Expected outcomes come back as `status` envelopes, denials as `AccessDenial`; nothing here reads
  * error text. Public methods go without a session token (the visitor may hold none), session

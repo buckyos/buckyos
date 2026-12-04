@@ -2,7 +2,7 @@
 //! `AgentEvent{source: object:<object>}` posted through the registry.
 //!
 //! The subscription's `object` is an `obj://` URL; its kevent key is
-//! `/obj/<host>/<path>/<event>` (doc/key url.md §7), every event of the object
+//! `/obj/<host>/<path>/<event>` (design/key url.md §7), every event of the object
 //! when `event` is empty or `*`. Event data fields used when present: `seq`,
 //! `summary`, `data_ref`; the event name is the last key segment.
 

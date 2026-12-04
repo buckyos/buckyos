@@ -111,7 +111,7 @@ export function bailRuntimeError(tool: string, err: unknown): never {
   );
 }
 
-/** AICC user policy refusals (doc/aicc/aicc_user_policy.md §6). */
+/** AICC user policy refusals (design/aicc/aicc_user_policy.md §6). */
 const AICC_REFUSAL_CODES = [
   "quota_exhausted",
   "credit_insufficient",

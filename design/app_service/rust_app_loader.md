@@ -327,7 +327,7 @@ Docker App 和 Agent/Script Worker 默认将宿主 `$BUCKYOS_ROOT/etc/` 只读�
 AppService runtime 读取 `machine.json` 中的 bridge 与 HTTPS 策略，缺文件使用默认机器策略。
 `start_config.json`、开发 CA 私钥和私有 boot 模板存放于不挂载的 `security/`。
 宿主 `etc/` 中仍有 `start_config.json`、`ca_key.pem` 或基础模板含 PEM 私钥时拒绝挂载，须先迁走这些文件并恢复公开基础模板。
-已有容器需通过 recreate 流程重建以获得新挂载，单纯 `docker restart` 不更新挂载；路径说明见 `doc/path_usage.md`。
+已有容器需通过 recreate 流程重建以获得新挂载，单纯 `docker restart` 不更新挂载；路径说明见 `design/path_usage.md`。
 
 ## 9.1.1 Worker 镜像（paios/aios、paios/exttool）
 

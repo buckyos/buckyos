@@ -112,14 +112,14 @@
 
 后续实现测试或修改 AICC 协议时，需要同步检查：
 
-- `doc/aicc/aicc_api设计.md`
-- `doc/aicc/aicc_router.md`
-- `doc/aicc/aicc 逻辑模型目录.md`
-- `doc/aicc/maintenance/krpc_aicc_calling_guide.md`
-- `doc/aicc/maintenance/update_aicc_settings_via_system_config.md`
-- `doc/aicc/aicc_provider_plan.md`
-- `doc/aicc/aicc_usage_log_db_requirements.md`
-- `doc/aicc/maintenance/aicc_maintenance_roles.md`
+- `design/aicc/aicc_api设计.md`
+- `design/aicc/aicc_router.md`
+- `design/aicc/aicc 逻辑模型目录.md`
+- `design/aicc/maintenance/krpc_aicc_calling_guide.md`
+- `design/aicc/maintenance/update_aicc_settings_via_system_config.md`
+- `design/aicc/aicc_provider_plan.md`
+- `design/aicc/aicc_usage_log_db_requirements.md`
+- `design/aicc/maintenance/aicc_maintenance_roles.md`
 - `src/kernel/buckyos-api/src/aicc_client.rs`
 - `src/frame/aicc/src`
 - `test/aicc_test`
@@ -150,5 +150,5 @@
 8. 是否避免记录密钥、token、原始 prompt 和原始文件内容。
 9. 是否在失败时输出足够诊断信息。
 10. 是否更新需求追踪矩阵或 manifest。
-11. 是否需要同步更新 `doc/aicc` 其它协议文档。
+11. 是否需要同步更新 `design/aicc` 其它协议文档。
 12. 是否会引入新的依赖；如需要，应先单独确认。

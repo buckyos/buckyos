@@ -1,4 +1,4 @@
-/* 流式页交互改进 (doc/workspace/流式页交互改进.md): the page as a document — handles, insertion where the user is,
+/* 流式页交互改进 (design/workspace/流式页交互改进.md): the page as a document — handles, insertion where the user is,
  * keyboard; rich text without an editing step (shortcuts, `/`, format bubble, Markdown paste); the Markdown source
  * ("notepad") mode and its block-level sync; the table as a database grid. Real backend, sample workspace. */
 

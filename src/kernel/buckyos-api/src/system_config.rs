@@ -440,7 +440,7 @@ impl SystemConfigValue {
 }
 
 impl SystemConfigClient {
-    /// The Zone default device (`system/default_device`, doc/key url.md §3), if set.
+    /// The Zone default device (`system/default_device`, design/key url.md §3), if set.
     pub async fn default_device(&self) -> SytemConfigResult<Option<String>> {
         match self.get(crate::DEFAULT_DEVICE_KEY).await {
             Ok(value) => Ok(serde_json::from_str::<String>(&value.value).ok().filter(|d| !d.is_empty())),

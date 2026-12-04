@@ -1,5 +1,5 @@
 > **状态（2026-07-16）**：App 安装协议已升级到 v0.5，真相源为
-> [doc/App 安装协议.md](../App%20安装协议.md)（§14.0 为已冻结实现基线），
+> [design/App 安装协议.md](../App%20安装协议.md)（§14.0 为已冻结实现基线），
 > Control Panel 侧实现说明见
 > [Control_Panel_Service.md §5](../control_panel/Control_Panel_Service.md)。
 > 本文的 §3.2/§4 中 `apps.install(app_id, version)`、`resolve_repo_app_release`
@@ -172,7 +172,7 @@ Control Panel 通过 `AppInstaller`（`src/frame/control_panel/src/app_installer
 | `get_app_service_spec(app_id)` | 查询当前 spec。 | AppServiceSpec | - |
 | `get_app_service_instance_config(app_id)` | 查询实例状态（ServiceInstanceReportInfo）。 | ServiceInstanceReportInfo | - |
 
-**调度器视角**（`doc/arch/scheduler.md`）：输入 `users/*/apps|agents/*/spec`（非 Static app）；Step2 处理 `New`→选点+InstanceReplica、`Deleted`→RemoveInstance；输出写入 `nodes/{node}/config.apps`；node-daemon 读 config 收敛实例。
+**调度器视角**（`design/arch/scheduler.md`）：输入 `users/*/apps|agents/*/spec`（非 Static app）；Step2 处理 `New`→选点+InstanceReplica、`Deleted`→RemoveInstance；输出写入 `nodes/{node}/config.apps`；node-daemon 读 config 收敛实例。
 
 ---
 

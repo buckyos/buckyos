@@ -28,7 +28,7 @@ import { openExternalUrl } from "../../utils/external";
 import { ErrorAlert, Section, StatusDot, StatusLine, mono, type Tone } from "../ui";
 import { formatRecord } from "./RecordCard";
 
-const PROVIDER_GUIDE_URL = "https://github.com/buckyos/buckyos/blob/main/doc/user/dns-providers";
+const PROVIDER_GUIDE_URL = "https://github.com/buckyos/buckyos/blob/main/design/user/dns-providers";
 
 export type DnsFields = Record<string, Record<string, string>>;
 

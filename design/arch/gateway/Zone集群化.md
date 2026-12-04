@@ -1,8 +1,8 @@
 # Zone 的集群化
 
-本文回答 `doc/arch/gateway/readme.md` 中提出的问题：在家庭和个人集群环境中，设备 IP、网络位置和公网可达性都会变化，Gateway 应如何让 Zone 先可用、再持续优化访问路径。
+本文回答 `design/arch/gateway/readme.md` 中提出的问题：在家庭和个人集群环境中，设备 IP、网络位置和公网可达性都会变化，Gateway 应如何让 Zone 先可用、再持续优化访问路径。
 
-本文偏思路介绍，具体数据结构、生成规则和实现阶段见 `doc/arch/gateway/boot_gateway的配置生成.md`。
+本文偏思路介绍，具体数据结构、生成规则和实现阶段见 `design/arch/gateway/boot_gateway的配置生成.md`。
 
 本文聚焦"Node 之间集群化"的拓扑问题。Client Device（笔记本、手机等不承载服务的设备）走的是另一条访问路径，详见本文"Client Device 的访问路径"一节。
 
@@ -339,9 +339,9 @@ BuckyOS 配置层不应手写 IP 级别的 `ipv4 > ipv6` 或 LAN 地址竞速逻
 
 ## 与其它文档的关系
 
-- `doc/arch/gateway/zone-boot-config与zone-gateway.md`：解释 ZoneBootConfig、ZoneGateway、SN、域名和访问路径组合。
-- `doc/arch/gateway/boot_gateway的配置生成.md`：定义 boot 阶段 gateway 配置、DeviceInfo 网络观测和 per-node route candidate 的具体生成逻辑。
-- `doc/arch/gateway/service selector.md`：定义 Service Selector 的边界，即只在已配置 Provider 和 URL 集合内做选择。
-- `doc/arch/gateway/服务的多链路选择.md`：展开 DeviceInfo、直连、中转、Gateway Probe 和业务调度的多链路模型。
+- `design/arch/gateway/zone-boot-config与zone-gateway.md`：解释 ZoneBootConfig、ZoneGateway、SN、域名和访问路径组合。
+- `design/arch/gateway/boot_gateway的配置生成.md`：定义 boot 阶段 gateway 配置、DeviceInfo 网络观测和 per-node route candidate 的具体生成逻辑。
+- `design/arch/gateway/service selector.md`：定义 Service Selector 的边界，即只在已配置 Provider 和 URL 集合内做选择。
+- `design/arch/gateway/服务的多链路选择.md`：展开 DeviceInfo、直连、中转、Gateway Probe 和业务调度的多链路模型。
 
 一句话总结：Zone 集群化不是让 Gateway 自动猜测全网拓扑，而是让 Boot、scheduler、Gateway、Tunnel 各自只解决一层问题；先用少量关键路径保证可达，再用显式 route candidate 持续优化访问路径。

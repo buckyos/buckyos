@@ -16,7 +16,7 @@
 
 ## 约定（K12）
 
-- **App**：名字 `garden-<name>`，`<name>` 取 `[a-z0-9-]`，1–32 个字符；形态 `static-web`；AppDoc 的 owner 是主人自己；AppDoc 的 `categories` 是 `["web", "garden"]`。认一个 App 是不是花园看 `garden` 这个分类，不看名字（Agent 浏览器的花园列表、`site garden grant`）；这是建立在 `web` 类型上的标准，登记在 [PIKG 类型登记表](../../../../doc/pikg/types.md)，安装时检查 `web/garden.json` 在不在。
+- **App**：名字 `garden-<name>`，`<name>` 取 `[a-z0-9-]`，1–32 个字符；形态 `static-web`；AppDoc 的 owner 是主人自己；AppDoc 的 `categories` 是 `["web", "garden"]`。认一个 App 是不是花园看 `garden` 这个分类，不看名字（Agent 浏览器的花园列表、`site garden grant`）；这是建立在 `web` 类型上的标准，登记在 [PIKG 类型登记表](../../../../design/pikg/types.md)，安装时检查 `web/garden.json` 在不在。
 - **`web/garden.json`**：
 
   | 字段 | 含义 |
@@ -32,7 +32,7 @@
 
 - **基址**：`home` 不为空时用它；否则是页面自己的源加 `/home/<user>/garden/<app>/`（`user`、`app` 做 `encodeURIComponent`）。网关把任何主机上的 `/home/*` 都转给 HomeStation，所以同源就能读，不用跨域预检。`site preview` 把 `home` 改写成预览服务自己的基址。
 - **数据只来自读取接口**（K10）：`sources.json`（来源和显示状态，以及 `reading`：这位访客的阅读记不记）、`feed/<source>.json`、`a/<article>.json`、`img/<sha256>.<ext>`、`events.json`。JSON 先取浏览器缓存里的、再取网络的。
-- **会话**：页面在本 App 主机上 `POST /sso_refresh`（浏览器 SDK `getAccountInfo()` 用的同一个协议，`doc/sdk/SSO.md`），拿到令牌就以 `Authorization: Bearer` 读接口，页面可见时每 10 分钟续一次；拿不到就匿名读。令牌被拒（401）先续一次再读，续不上就匿名读；匿名也被拒时重载一次页面，让 App 主机带去登录。
+- **会话**：页面在本 App 主机上 `POST /sso_refresh`（浏览器 SDK `getAccountInfo()` 用的同一个协议，`design/sdk/SSO.md`），拿到令牌就以 `Authorization: Bearer` 读接口，页面可见时每 10 分钟续一次；拿不到就匿名读。令牌被拒（401）先续一次再读，续不上就匿名读；匿名也被拒时重载一次页面，让 App 主机带去登录。
 - **路由**：查询串，`/` 首页、`?s=<source>` 来源页、`?a=<article>` 文章页、`?e=<event>` 事件页；站内跳转用 History API。
 - **独立 App**：不嵌在 Agent 浏览器的 iframe 里，没有页面和 App 之间的消息。“看原文”和没收录的链接在新标签页打开（`target="_blank" rel="noopener noreferrer"`）。
 - **阅读上报**：只有主人的会话、并且 `sources.json` 的 `reading` 为真时才报（HomeStation 只对主人给真，主人在 `spider.json` 关了阅读记录时也是假）。文章页可见超过 2 秒，在隐藏或离开时把一条记录（Personal Site Protocol §3.6 的五个字段）发往 `<基址>_read`：`fetch` 带 `keepalive`、`Authorization`，正文是 `application/json` 的 Blob，不用字符串。失败不影响阅读。

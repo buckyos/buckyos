@@ -796,7 +796,7 @@ async fn interpret_outcome(
             next.kind = FinishKind::Error;
             let mut retry = is_retryable_error(&error);
             next.error = Some(match &error {
-                // doc/aicc/aicc_user_policy.md §6: the session learns only
+                // design/aicc/aicc_user_policy.md §6: the session learns only
                 // that the Agent is limited; limits and balances stay with its owner.
                 // Other refusals (no model can serve the request, unsupported
                 // parameters, a denied caller, credentials) are ordinary errors.

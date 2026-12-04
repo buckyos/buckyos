@@ -50,7 +50,7 @@
 | 历史保留：`base_seq` 下界、历史引用资源保留 30 天、`retentions` 账本（snapshot／export／clone／staged）、服务级 GC | store `workspace.rs` | 归档保留种类 `session`，不受 30 天回收 |
 | 板书落盘格式：ink Cell v1（`view.type=ink`，`points{x,y,t,p?,…}`，单段 ≤60 KiB，每笔 ≤8 段） | core `types.rs::validate_ink` | 直接作为板书轨道的采样与保存格式，不另定 |
 | 授权主体：`public`、用户、`group:`、`contact:`、`guest:`（浏览器自声明 `gt_` 令牌）；能力按实体子树并集，无 deny、无行级 | core `access.rs`、store `workspace.rs` | 新增参与者 scope：参与者所有 + 显式授权列表（Q07） |
-| 混合 SSO：External＝已认证但本 Zone 无账号的 DID；Session Only Member 设计已写、排在 SSO 之后 | verify-hub、`doc/message_hub/Session Only Member 设计.md` | Zone 用户与 External 可互动；`guest:` 能否互动由房间开关决定（§4、Q03） |
+| 混合 SSO：External＝已认证但本 Zone 无账号的 DID；Session Only Member 设计已写、排在 SSO 之后 | verify-hub、`design/message_hub/Session Only Member 设计.md` | Zone 用户与 External 可互动；`guest:` 能否互动由房间开关决定（§4、Q03） |
 | Source 模型：`source{ kind: url \| workspace, mode: live \| fixed }`，带 Source 的实体只由刷新写入（`SOURCE_READ_ONLY`，origin `source`），Block 绑定经 `watch(name)` 跟随变化 | core `types.rs::validate_source`、store `source.rs` | 新 kind `session`：本场数据以 feed 实体暴露，Session 服务直接写入（§5.3） |
 | 发布与独立域名：`ws.publish`、`/kapi/aiworkspace/pub/…`、`aiws-<id>.<zonehost>` 子域路由；Desktop SPA 仍在 Zone 主机、SSO cookie 待定（T4-8 部分） | server `source.rs`、`boot_gateway.yaml` | 公共端 v1 只渲染内置 Block／Block-control，live HTML 扩展等 T4-8 完成（Q06） |
 | HTML 扩展：同源 iframe，明确不是安全边界 | desktop `ui/extensions/htmlRuntime.ts` | 公共端与回放中的扩展只渲染静态快照／受控状态 |

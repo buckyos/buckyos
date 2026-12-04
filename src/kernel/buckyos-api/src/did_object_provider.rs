@@ -170,7 +170,7 @@ pub struct ObjectKind {
     /// Properties worth reading for a summary (`x-buckyos:summary_props`).
     pub summary: Vec<String>,
     /// The service publishes the object at `https://<zone>/<same path>` too: that URL
-    /// is its default Object URL across zones (doc/key url.md §6).
+    /// is its default Object URL across zones (design/key url.md §6).
     pub same_path_https: bool,
     pub require_profile_access: bool,
 }

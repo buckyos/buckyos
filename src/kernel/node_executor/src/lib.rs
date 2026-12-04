@@ -1,5 +1,5 @@
 //! Node Executor: device-local execution of authorized Command Stream
-//! operations (doc/arch/node_exector.md). Embedded by node_daemon (form A);
+//! operations (design/arch/node_exector.md). Embedded by node_daemon (form A);
 //! the same crate is meant for the standalone/embedded Agent Daemon.
 
 mod auth;

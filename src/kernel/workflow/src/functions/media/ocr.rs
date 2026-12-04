@@ -1,5 +1,5 @@
 //! `media.ocr_pages`: re-reads page images with tesseract where the text layer
-//! is missing or does not match the page (doc/llm_context/LLM Understand
+//! is missing or does not match the page (design/llm_context/LLM Understand
 //! Media.md §4.6.5). The function produces facts only: the OCR text, its
 //! confidence and how it compares with the text layer. Which text a reader
 //! uses is the reader's rule, so changing that rule never invalidates this

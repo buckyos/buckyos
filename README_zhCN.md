@@ -14,7 +14,7 @@ BuckyOS 是一个开源的个人 AI 操作系统，将你的设备、应用、�
 - **OpenDAN 与 Jarvis**：OpenDAN 是基于 Rust 的 Agent Runtime，支持可配置的会话类别与行为循环、记忆和工作区工具、消息与事件路由、任务委派，以及请求人工输入。Jarvis 是系统内置的 Agent 模板，以带版本号的 `.pikg` 应用包交付，提示词、行为配置和翻译资源位于 [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent)。
 - **AI Compute Center（AICC）**：提供服务商与模型管理、逻辑模型路由、用量日志，以及文本和媒体能力的适配器。桌面中的 AI Center 提供相应的管理界面。
 - **Workflow 与 Task Manager**：支持工作流定义与运行、计划任务、任务进度与控制，以及人工审批或介入。Workflow 和 OpenDAN 与 Task Manager、`kevent` 集成，交换任务状态更新。
-- **应用交付与 SDK/CLI**：支持 `.pikg` 包、经过校验的安装计划、按用户区分的应用实例和网关路由。打包、安装、Agent/skill 与设计资料见 [PIKG 文档总览](doc/pikg/README.md)。TypeScript SDK 与 `buckyos` CLI 一起构建并随系统分发；Rust 服务使用 `buckyos-api`。
+- **应用交付与 SDK/CLI**：支持 `.pikg` 包、经过校验的安装计划、按用户区分的应用实例和网关路由。打包、安装、Agent/skill 与设计资料见 [PIKG 文档总览](design/pikg/README.md)。TypeScript SDK 与 `buckyos` CLI 一起构建并随系统分发；Rust 服务使用 `buckyos-api`。
 - **系统基础设施**：`system-config`、调度器和 `node-daemon` 管理系统目标状态与部署；`verify-hub` 和 RBAC 负责登录与授权。`kmsg` 和 `kevent` 提供消息与事件通知，`repo-service` 和命名对象存储支持内容交付。
 - **开发工作流**：包含各平台的构建与打包流水线、本地开发验证（DV）测试，以及 [`harness/`](harness/README.md) 中的贡献者指南。
 
@@ -44,7 +44,7 @@ cd buckyos
 
 需要开发 SDK/CLI 时，可在同一父目录执行 `git clone --branch main https://github.com/buckyos/buckyos-websdk.git`。该仓库是可选的；缺少时构建会使用 npm 已发布的 `buckyos@latest`。
 
-构建需要稳定版 Rust 工具链、当前平台的 C/C++ 构建工具、Python 3.12+、`uv`、Node.js 及 npm 和 pnpm，以及 Deno。容器应用需要 Docker，Windows 可直接使用 [WSL containers](doc/windows_wslc.md)，无需安装 Docker Desktop。当前 CI 使用 Node.js 24、pnpm 10.13.1 和 Deno 2.9.2。
+构建需要稳定版 Rust 工具链、当前平台的 C/C++ 构建工具、Python 3.12+、`uv`、Node.js 及 npm 和 pnpm，以及 Deno。容器应用需要 Docker，Windows 可直接使用 [WSL containers](design/windows_wslc.md)，无需安装 Docker Desktop。当前 CI 使用 Node.js 24、pnpm 10.13.1 和 Deno 2.9.2。
 
 可以先查看并运行 [`devenv.py`](devenv.py)，安装当前平台的基础依赖：
 
@@ -88,7 +88,7 @@ uv run start.py --all
 uv run check.py
 ```
 
-`--all` 使用 `dev` 配置：Owner 为 `devtest`，Zone 为 `test.buckyos.io`，身份已预先配置，无需手工激活或 SN 中转。在开发机上访问 `http://test.buckyos.io`，并确保该域名及应用子域名解析到本地运行环境。应用开发步骤与测试登录信息见[应用开发指南](doc/sdk/app-dev-quickstart.md)。
+`--all` 使用 `dev` 配置：Owner 为 `devtest`，Zone 为 `test.buckyos.io`，身份已预先配置，无需手工激活或 SN 中转。在开发机上访问 `http://test.buckyos.io`，并确保该域名及应用子域名解析到本地运行环境。应用开发步骤与测试登录信息见[应用开发指南](design/sdk/app-dev-quickstart.md)。
 
 **首次安装并通过界面激活：**
 
@@ -158,12 +158,12 @@ SN 配置生成已移至 `cyfs-gateway/src/make_sn_config.ts`；BuckyOS 的 `mak
 
 ### 了解更多 BuckyOS 内容
 
-- [架构与核心概念](doc/arch/README.md)
-- [应用开发快速入门](doc/sdk/app-dev-quickstart.md)
-- [Rust API Runtime](doc/sdk/buckyos-api-runtime.md)
-- [OpenDAN Agent 开发](doc/sdk/OpenDAN_Agent_Dev_Guide.md)
+- [架构与核心概念](design/arch/README.md)
+- [应用开发快速入门](design/sdk/app-dev-quickstart.md)
+- [Rust API Runtime](design/sdk/buckyos-api-runtime.md)
+- [OpenDAN Agent 开发](design/sdk/OpenDAN_Agent_Dev_Guide.md)
 - [源码目录与 SDK/CLI 构建](src/readme.md)
-- [运行时目录](doc/path_usage.md)
+- [运行时目录](design/path_usage.md)
 - [贡献者工作流](harness/README.md)与[仓库开发约定](AGENTS.md)
 
 ## 下一代 GPL：创建全新开源协作模型

@@ -8,7 +8,7 @@
 
 ## 1. 目标
 
-本文基于 `doc/aicc` 目录下的 AICC 设计文档，制定 AICC 模块的分层测试验收方案。目标是在不依赖真实模型、不产生不可控费用的前提下，先用确定性的 Mock 模型覆盖协议、路由、任务、资源、配置、异常和安全语义；再通过 gateway 访问由 `buckyos-devkit` 临时启动的 group 环境，使用真实模型完成端到端验收，并在验收结束后清理该临时环境。
+本文基于 `design/aicc` 目录下的 AICC 设计文档，制定 AICC 模块的分层测试验收方案。目标是在不依赖真实模型、不产生不可控费用的前提下，先用确定性的 Mock 模型覆盖协议、路由、任务、资源、配置、异常和安全语义；再通过 gateway 访问由 `buckyos-devkit` 临时启动的 group 环境，使用真实模型完成端到端验收，并在验收结束后清理该临时环境。
 
 验收方案需要覆盖：
 
@@ -28,19 +28,19 @@
 
 主要依据：
 
-- `doc/aicc/aicc_api设计.md`
-- `doc/aicc/aicc_router.md`
-- `doc/aicc/aicc 逻辑模型目录.md`
-- `doc/aicc/aicc_requirements.md`
-- `doc/aicc/aicc_provider_plan.md`
-- `doc/aicc/maintenance/krpc_aicc_calling_guide.md`
-- `doc/aicc/maintenance/update_aicc_settings_via_system_config.md`
-- `doc/aicc/aicc_usage_log_db_requirements.md`
-- `doc/aicc/maintenance/how_to_add_provider.md`
-- `doc/aicc/driver_metadata_schema.md`
-- `doc/aicc/maintenance/aicc_maintenance_roles.md`
+- `design/aicc/aicc_api设计.md`
+- `design/aicc/aicc_router.md`
+- `design/aicc/aicc 逻辑模型目录.md`
+- `design/aicc/aicc_requirements.md`
+- `design/aicc/aicc_provider_plan.md`
+- `design/aicc/maintenance/krpc_aicc_calling_guide.md`
+- `design/aicc/maintenance/update_aicc_settings_via_system_config.md`
+- `design/aicc/aicc_usage_log_db_requirements.md`
+- `design/aicc/maintenance/how_to_add_provider.md`
+- `design/aicc/driver_metadata_schema.md`
+- `design/aicc/maintenance/aicc_maintenance_roles.md`
 
-`doc/aicc/maintenance/` 下的文档只作为维护场景和当前实现参考；验收目标必须回到根目录需求、设计、协议和 schema 文档确认，不能由维护参考单独派生新的设计约束。
+`design/aicc/maintenance/` 下的文档只作为维护场景和当前实现参考；验收目标必须回到根目录需求、设计、协议和 schema 文档确认，不能由维护参考单独派生新的设计约束。
 
 关键协议约束：
 

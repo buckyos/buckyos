@@ -1,4 +1,4 @@
-/* Connectors (doc/workspace/连接线实现方案讨论.md §11 CN01–CN16; 标准对象的交互改进 §6, §9 OX16/OX17): drawing lines
+/* Connectors (design/workspace/连接线实现方案讨论.md §11 CN01–CN16; 标准对象的交互改进 §6, §9 OX16/OX17): drawing lines
  * from connection handles and with the connector tool, snapping, end / bend / segment / label handles, lines
  * following their targets, deletion, copy and paste, flow pages, view mode, and the geometry itself. */
 

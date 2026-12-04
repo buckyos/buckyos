@@ -1,5 +1,5 @@
 //! App Installer 的 Resolve 层：identifier 归一化 + `(App DID, "app")` 解析
-//! 适配与 candidate 绑定校验（doc/App 安装协议.md §2、§9）。
+//! 适配与 candidate 绑定校验（design/App 安装协议.md §2、§9）。
 //!
 //! 生产实现只是 name-client `resolve_did_ex` 的 adapter：验证算法（expected
 //! owner、doc_hash、iat 时刻 key、valid_iat）全部由 name-client 完成，

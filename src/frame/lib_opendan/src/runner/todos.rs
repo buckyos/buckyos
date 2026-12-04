@@ -1,4 +1,4 @@
-//! The session's TodoList on the runner side (`doc/opendan/Agent TodoList.md`
+//! The session's TodoList on the runner side (`design/opendan/Agent TodoList.md`
 //! §2): the work sessions' committed state written back and the ready Todos
 //! dispatched at every batch boundary (the scheduling point of the host:
 //! the plan never asks for a dispatch), the compact view and the end of a

@@ -24,7 +24,7 @@ import { parseRecommended, type Recommended } from './recommended'
 export const SPIDER_APP = 'homestation'
 export const SPIDER_BUCKET = 'spider'
 
-/** A garden App the owner installed: its AppDoc `categories` declare `garden` (doc/pikg/types.md). */
+/** A garden App the owner installed: its AppDoc `categories` declare `garden` (design/pikg/types.md). */
 export interface GardenApp {
   /** Its AppInstanceId (`<app_id>@<user>`): the key of its grant in `spider.json`. */
   id: string
@@ -108,7 +108,7 @@ export interface ReadingServices {
 /** The name a new garden gets from the template: `garden-<name>`, `<name>` of `[a-z0-9-]`, 1–32 characters (K12). */
 export const GARDEN_APP = /^garden-[a-z0-9-]{1,32}$/
 
-/** The category a garden App declares in its AppDoc, after `web` (doc/pikg/types.md). */
+/** The category a garden App declares in its AppDoc, after `web` (design/pikg/types.md). */
 export const GARDEN_CATEGORY = 'garden'
 
 /** Whether an App is a garden: by what its AppDoc declares, not by its name. */

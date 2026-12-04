@@ -1,7 +1,7 @@
 //! Signed configuration subscription: items are Named Objects, publishers
 //! sign snapshots with keys pinned in a trust table, sources are plain HTTP
 //! addresses, and the merged result is kept locally. See
-//! `doc/arch/config_feed.md`.
+//! `design/arch/config_feed.md`.
 
 mod consumer;
 mod error;

@@ -1665,7 +1665,7 @@ fn part_mime(conn: &Conn, id: &str) -> HsResult<Option<String>> {
     Ok(file.get("mime").and_then(Value::as_str).map(str::to_string))
 }
 
-/* ── bucket bindings of the owner's entries (doc/homestation/HomeStation Durable Data Schema.md) ── */
+/* ── bucket bindings of the owner's entries (design/homestation/HomeStation Durable Data Schema.md) ── */
 
 impl Station {
     /// One of this user's buckets, `user/homestation/<user>/<name>`.

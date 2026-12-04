@@ -9,7 +9,7 @@
 //! has anything in it is looked at. Kept in
 //! `<AgentRoot>/state/browser/sign_ins.json`.
 //!
-//! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
+//! [Agent Browser Protocol]: ../../../../../design/opendan/protocol/Agent%20Browser%20Protocol.md
 
 use std::collections::HashMap;
 use std::net::IpAddr;

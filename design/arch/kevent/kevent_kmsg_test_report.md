@@ -227,7 +227,7 @@ OpenDAN 调用方定向证据存在前置编译问题：当前 Windows workspace
 | D-05 / D-06 | kmsg `max_messages`、`retention_seconds` 和权限字段当前未形成完整可验证约束；建议明确这些字段是生产契约还是预留字段。 |
 | D-08 | `/kapi/kmsg` 当前以 POST/kRPC 为可用入口，GET 拉模型不可用；建议修正文档或补实现。 |
 | D-09 | 本轮 restart 中 subscription 为 `preserved`，但 crash 级 cursor 可靠性仍需设计确认。 |
-| D-10 | `doc/arch/kmsg.md` 未完整覆盖当前公开 API，包括 `read_message`、权限 bool 和绝对路径 QueueUrn 透传规则，建议后续补文档。 |
+| D-10 | `design/arch/kmsg.md` 未完整覆盖当前公开 API，包括 `read_message`、权限 bool 和绝对路径 QueueUrn 透传规则，建议后续补文档。 |
 | UF-04 / UF-05 | OpenDAN `session_event_pump` 和 AgentRuntime task inbox 已有源码级契约，但当前定向 crate 测试被 `agent-did-object-lib` 编译问题阻塞；建议先修复 workspace 编译，再补跑对应证据。 |
 | DV-07 | `kevent_kmsg/task_mgr` smoke 已通过；TaskMgr 旧 sqlite schema 缺失列问题本轮按测试环境恢复处理，未改源码。建议在测试环境指引里说明：旧环境可通过备份并重建 `task-mgr-main.db` 快速恢复，并单独确认是否补启动期迁移。 |
 

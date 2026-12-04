@@ -305,7 +305,7 @@ impl RuntimeBackend for ProviderRuntimeBackend {
             })
             .collect();
         // A Provider that has not caught up keeps routing on its last
-        // inventory (doc/aicc/aicc_router.md §9): only models the new
+        // inventory (design/aicc/aicc_router.md §9): only models the new
         // metadata no longer knows leave the registry.
         let mut inventories = Vec::new();
         for instance in providers.list() {

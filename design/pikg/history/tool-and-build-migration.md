@@ -24,4 +24,4 @@ capability handshake、identity rotation、版本化 DV artifact、`pikg env-*` 
 ## 原始稿追溯
 
 - [notepads/buckyos-sdk-tool-distribution-todo.md](https://github.com/buckyos/buckyos/blob/35f00c252b6ef1cefb24cbe1fb84537936bcba09/notepads/buckyos-sdk-tool-distribution-todo.md)
-- [doc/CI/module_build_type_and_format.md](https://github.com/buckyos/buckyos/blob/3ee48781eec1ed5a8941b756a1f8d298e14d0803/doc/CI/module_build_type_and_format.md)
+- [design/CI/module_build_type_and_format.md](https://github.com/buckyos/buckyos/blob/3ee48781eec1ed5a8941b756a1f8d298e14d0803/doc/CI/module_build_type_and_format.md)

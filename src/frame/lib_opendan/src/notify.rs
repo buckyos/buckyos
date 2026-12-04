@@ -1,4 +1,4 @@
-//! System Notify on the agent side (`doc/message_hub/System Notify.md`).
+//! System Notify on the agent side (`design/message_hub/System Notify.md`).
 //!
 //! A host gives a [`NotifyHost`]: in a zone it is msg-center's `notify.*`
 //! (OpenDAN Loader), [`LocalNotify`] keeps notifications as files of the

@@ -1,5 +1,5 @@
 //! Durable user policies, price list and Credit ledger
-//! (doc/aicc/aicc_user_policy.md §5).
+//! (design/aicc/aicc_user_policy.md §5).
 //!
 //! Admission never writes. Settlement writes one charge per upstream
 //! attempt, moves the user's balance and adds the charge to the counters the

@@ -1,4 +1,4 @@
-//! AICC's metadata is a `config_feed` namespace (doc/arch/config_feed.md):
+//! AICC's metadata is a `config_feed` namespace (design/arch/config_feed.md):
 //! the files under `driver_metadata/` are the preinstalled items, the local
 //! directory (900) and system-config (1000) are local layers, and the merged
 //! set becomes the `CatalogSnapshot` whose target revision is the feed's

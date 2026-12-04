@@ -9,7 +9,7 @@
 > 1. 本文件旧版（node_Executor 需求）：执行 Scheduler 下发的 ThunkObject（Function Instance）。
 > 2. `notepads/done/node-agent-runtime-todo.md`（2026-10-13）：Agent 在指定 Node 上执行 shell/文件工具的 `remote_node` 运行时。
 > 3. `notepads/done/BuckyOS Node Executor设计思路.md`（2026-10-18）：两种执行模式、轻量 Agent Daemon、最终恢复通道。
-> 相关文档：`doc/BuckyOS 系统故障的诊断和恢复(beta3).md`（故障分层、第二诊断链路、Agent 修复前置条件）、`doc/arch/Reset & Unbind.md`（物理控制权、Headless）、`doc/arch/BuckyOS Security Arch.md`（L0–L3 用户层级、S0–S3 软件层级、Client Device）、`doc/task_mgr/task_mgr.md`（谁创建谁执行）、`doc/workflow/executor list.md`（func:: / optask::）、`cyfs-gateway/doc/rtcp/rtcp.md` 与 `rtcp rely.md`。
+> 相关文档：`design/BuckyOS 系统故障的诊断和恢复(beta3).md`（故障分层、第二诊断链路、Agent 修复前置条件）、`design/arch/Reset & Unbind.md`（物理控制权、Headless）、`design/arch/BuckyOS Security Arch.md`（L0–L3 用户层级、S0–S3 软件层级、Client Device）、`design/task_mgr/task_mgr.md`（谁创建谁执行）、`design/workflow/executor list.md`（func:: / optask::）、`cyfs-gateway/doc/rtcp/rtcp.md` 与 `rtcp rely.md`。
 
 ---
 
@@ -64,7 +64,7 @@
 | `src/kernel/buckyos-api/src/thunk_object.rs` | 已定义 `FunctionType{ExecPkg, Script(lang), OPTask(lang), Operator}`、`FunctionObject`（content/is_pure/timeout/requirements/affinity/params_type/result_type）、`ThunkObject{fun_id, params, metadata}`、`ThunkExecutionResult` 与状态枚举；`params_type` 仍有迁移标准 JSON Schema 的 TODO | 已有类型骨架，完整执行契约尚未定稿；来源①后置，不提前冻结字段语义 |
 | `src/kernel/scheduler/src/thunk_runner.rs` | `DefaultThunkRunner::run_thunk` 做参数初步检查、选节点并返回 `Dispatched` 回执；默认 ObjId 检查只判断字符串非空；`ExternalTaskThunkDispatchBackend` 只返回 `"next_step": "external dispatcher should bind task to runner/node"`，**没有把 thunk 真正送到节点** | 后续需补对象校验与执行闭环，首期不接通此 backend |
 | `src/kernel/scheduler/src/scheduler.rs` | 有 `OPTask{id, creator_id, body, max_timeout_sec, status, start_time}`；`check_node_op_tasks` 是空实现 | OPTask 状态回收的位置已预留 |
-| `doc/task_mgr/task_mgr.md` §5.7、§7 | `scheduler.dispatch_thunk` 只有 schema、无生产者；beta2.2 起 TaskMgr 不含调度语义，"谁创建，谁执行" | 节点不能靠扫描 TaskMgr 领活；结果回写要经任务 owner |
+| `design/task_mgr/task_mgr.md` §5.7、§7 | `scheduler.dispatch_thunk` 只有 schema、无生产者；beta2.2 起 TaskMgr 不含调度语义，"谁创建，谁执行" | 节点不能靠扫描 TaskMgr 领活；结果回写要经任务 owner |
 | `src/kernel/workflow/src/task_tracker.rs`、`src/kernel/task_manager/src/server.rs` | workflow 的 Thunk 子任务绑定 workflow 为 executor；TaskMgr 校验结果写入者是否为绑定的 runner | 后续若由 scheduler 写回，需先定义执行权交接；旧 workflow 文档的回报链路不能直接作为实现契约 |
 | `src/kernel/node_daemon/src/node_daemon.rs` | 约 5 秒一轮收敛；`NodeConfig{node_id, node_did, kernel, apps, frame_services, state}`；Unix 上 `reap_exited_children_nonblocking` 做全局 `waitpid(-1)` | 需要新增 config 段；全局 waitpid 与 worker 的 Child 冲突，是前置修复 |
 | `src/kernel/node_daemon/src/app_loader.rs` | 部分 Worker 仍把宿主 `$BUCKYOS_ROOT/storage/` 以 rw 挂入容器；Agent 已有独立 storage 映射 | **Executor 的私有状态不能依赖全局 storage/ 的访问隔离** |
@@ -72,7 +72,7 @@
 | `src/kernel/node_daemon/src/kevent_server.rs` | daemon 已托管 `/kapi/kevent` HTTP | 可复用 listener，不复用其信任假设 |
 | `src/frame/agent_tool/src/runtime/mod.rs` | `AgentRuntime` 有 descriptor/open/describe_interrupted；registry 只构造 native/remote_ssh | `remote_node` 作为新 kind，Node 实现由宿主注入 |
 | `src/frame/agent_tool/src/llm_bash.rs`、`tasks.rs` | `BashRunner::start` → `CommandHandle{wait, progress, kill, detach}`，auto shell 走进程内 task manager | Command Stream 客户端要实现远端 CommandHandle |
-| `src/kernel/node_daemon/src/boot.rs`、`doc/arch/02_boot_and_activation.md` | 设备在 `node_identity` 里保存激活时的 owner key；Zone 不可达时从 DNS TXT 取 `ZoneBootConfig`（含 `owner`/`owner_key`/`extra_info`）并用该 key 验签 | 恢复声明的发现与验证机制**已存在**，本文只定义声明内容 |
+| `src/kernel/node_daemon/src/boot.rs`、`design/arch/02_boot_and_activation.md` | 设备在 `node_identity` 里保存激活时的 owner key；Zone 不可达时从 DNS TXT 取 `ZoneBootConfig`（含 `owner`/`owner_key`/`extra_info`）并用该 key 验签 | 恢复声明的发现与验证机制**已存在**，本文只定义声明内容 |
 | `cyfs-gateway/doc/rtcp/rtcp.md`、`rtcp rely.md` | Tunnel 上多路 Stream，每流独立 AEAD key；透明中转保持端到端点对点语义；tunnel key epoch 24 h 后需重建 | Command Stream 直接跑在 RTCP Stream 上；中转不需要在应用层复制流 |
 | `BuckyOS Security Arch.md` §4.4 | Client Device 用 Administrator 签名的设备描述符证明身份 | 轻量客户端的设备身份已有路径 |
 | `src/kernel/node_daemon/src/app_loader.rs`、`buckyos-api/src/runtime.rs`、`verify_hub/src/main.rs` | 设备签发的 App LoginAssertion 换取 App session；App token 的 sub 是 owner，target 是完整 AppInstance；既有 RBAC 按 sub 与 target.authorization_key() 判定 | token 不能直接当 AgentDID；按 §7.2 显式映射、校验 binding，保留原 claims 做 RBAC 并按 Agent 检查 profile |
@@ -279,7 +279,7 @@ Executor 是系统服务时可具有被授予的系统能力；嵌入普通 App 
 | 副作用与实例语义 | `is_pure` 进 hash 决定缓存资格（与 Step `idempotent` 分离）；thunk ID 只由 `fun_id + params` 决定；一次执行以 `execution_id = <run_id>/<node_id>/<attempt>` 标识，回执按它去重；同一 thunk 允许在多个 Run 同时执行（不做 single-flight）；取消 = 置标志 + kill/wait 子进程 + 清理临时目录 | 跨节点唯一派发记录、丢回执后的重试不在另一节点再次执行 |
 | 任务归属与回报 | workflow 既是 Task creator 也是 runner：创建 `workflow/thunk` Task，runner 更新 queued / running / 终态；`requested_by` 随 TaskData 展示 | scheduler 与 workflow 谁绑定 TaskMgr runner、TaskId 类型统一 |
 
-以下候选方案仍是分布式路径的设计输入，与 `doc/workflow/executor list.md §7` 的“后续”范围一致。
+以下候选方案仍是分布式路径的设计输入，与 `design/workflow/executor list.md §7` 的“后续”范围一致。
 
 ### 6.1 三条路径的脚本执行能力对比
 
@@ -745,7 +745,7 @@ cargo check --workspace
 ## 16. 与来源文档的关系
 
 - 本文发布后，`notepads/done/node-agent-runtime-todo.md` 与 `notepads/done/BuckyOS Node Executor设计思路.md` 降为历史输入；与本文冲突处以本文为准。本次已将 TODO §6–§8 中仍适用的操作归属、持久 starting、崩溃窗口、输出游标、store_id 和墓碑规则纳入 §7/§11；不沿用 S2S peer 绑定、离线 spool/queued 恢复或 node_daemon 依赖 libopendan 的旧方案。CodeAgent 固化 wire 编码与 DTO 时遵循本次裁决，不能重新选择这些语义。
-- Thunk 的后置范围与 `doc/workflow/executor list.md` 的后续阶段方向一致；本文 §6.3–6.6 保留旧执行器方案作比较输入，待 §6.2 定稿后更新，不作为首期实施契约。
+- Thunk 的后置范围与 `design/workflow/executor list.md` 的后续阶段方向一致；本文 §6.3–6.6 保留旧执行器方案作比较输入，待 §6.2 定稿后更新，不作为首期实施契约。
 - `BuckyOS 系统故障的诊断和恢复(beta3).md` §10.3 的第二诊断链路由本文 §9 具体化；该文 §11 的 Agent 修复前置条件对本文来源①的 OPTask 与来源②的修复类命令同样适用。
 - `Reset & Unbind.md` §2.3 的物理控制权要求对应本文 §9.1 本地触发；§7.1 对远程擦除的保守态度同样适用于远程恢复脚本的能力边界。
 

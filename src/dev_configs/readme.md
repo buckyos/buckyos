@@ -1,6 +1,6 @@
 # Overview of the `dev_configs` Directory
 
-This directory holds the VM-based distributed test environments driven by `buckyos-devtest` (from `buckyos-devkit`). The full workflow, troubleshooting notes and test cases are in [doc/CI/基于VM的开发环境构造.md](../../doc/CI/基于VM的开发环境构造.md).
+This directory holds the VM-based distributed test environments driven by `buckyos-devtest` (from `buckyos-devkit`). The full workflow, troubleshooting notes and test cases are in [design/CI/基于VM的开发环境构造.md](../../design/CI/基于VM的开发环境构造.md).
 
 - `<group>.json`: one workspace group (a typical topology). `nodes` maps node id -> VM config (template, disk, init/instance commands, apps and their params); `app_configs` can pull app definitions from sibling repos.
 - `apps/<app>.json`: how an app is built on the host, pushed, installed, started and stopped on a node.

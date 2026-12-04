@@ -40,7 +40,7 @@ export interface AppSummary {
   availability_match: AvailabilityMatch | null
   /** The AppDoc package name. */
   name?: string | null
-  /** AppDoc `categories`: the `app_type` first, then the standards it declares (`garden`, doc/pikg/types.md). */
+  /** AppDoc `categories`: the `app_type` first, then the standards it declares (`garden`, design/pikg/types.md). */
   categories?: string[] | null
   show_name: string | null
   /** AppDoc `presentation` text, each a language → text map; null when the document has none. */

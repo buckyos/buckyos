@@ -1,6 +1,6 @@
 # Agent 元能力思考
 
-> 本文综合三篇前置思考——[Agent 世界元能力.md](../doc/opendan/Agent%20世界元能力.md)（外向：如何与世界发生关系）、[think-about-self-improve.md](think-about-self-improve.md)（内向：如何维护自己的内部状态）、[Agent Self-Improve.md](../doc/opendan/Agent%20Self-Improve.md)（深向：如何从历史中持续改进自己）——并在三者之上做一次结构性收敛。
+> 本文综合三篇前置思考——[Agent 世界元能力.md](../design/opendan/Agent%20世界元能力.md)（外向：如何与世界发生关系）、[think-about-self-improve.md](think-about-self-improve.md)（内向：如何维护自己的内部状态）、[Agent Self-Improve.md](../design/opendan/Agent%20Self-Improve.md)（深向：如何从历史中持续改进自己）——并在三者之上做一次结构性收敛。
 >
 > 目标不是再写一篇设计规格，而是回答两个问题：
 > 1. **边界问题**：Agent 的"世界认知"和"自我状态"到底各是什么，界在哪里。
@@ -364,7 +364,7 @@ self-improve 是一个**后台的、反思性的、独立于 UI Session 的 LLM 
 10. 自我模型/能力自信                          ◐ Self-Improve 稿 BlockList/能力自信模型（C2）
 ```
 
-前八根是外向+内向的代谢底座。第 9、10 根是**更高层**的承重柱：早期的 memory/世界两稿没建，但 [Agent Self-Improve.md](../doc/opendan/Agent%20Self-Improve.md) 已经把它们作为 **Level 0（Value System）** 和 **能力自信模型 / BlockList** 引入。下面把它们的定位和那条"膜"的纪律对齐。
+前八根是外向+内向的代谢底座。第 9、10 根是**更高层**的承重柱：早期的 memory/世界两稿没建，但 [Agent Self-Improve.md](../design/opendan/Agent%20Self-Improve.md) 已经把它们作为 **Level 0（Value System）** 和 **能力自信模型 / BlockList** 引入。下面把它们的定位和那条"膜"的纪律对齐。
 
 ## C1. 目标 / 价值 / 优先级 = Self-Improve 的 Level 0，且它就是边界膜本身
 

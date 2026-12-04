@@ -14,7 +14,7 @@ pub const MAX_DEPTH: usize = 128;
 
 /// Validates a single path segment (an entry name). This is the loose check for
 /// names that may already exist; a new name in the Zone also has to pass
-/// `check_new_name` or be given by `batch_name` / `NameSet` (doc/path_usage.md
+/// `check_new_name` or be given by `batch_name` / `NameSet` (design/path_usage.md
 /// "文件名规则").
 pub fn validate_name(name: &str) -> NfsResult<()> {
     if name.is_empty() || name == "." || name == ".." {

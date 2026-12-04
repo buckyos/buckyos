@@ -14,7 +14,7 @@ The current source tree targets **Beta2.2 / 0.7.0**, with the official launch pl
 - **OpenDAN and Jarvis**: OpenDAN is the Rust agent runtime, supporting configurable session classes and behavior loops, memory and workspace tools, message/event routing, delegated tasks, and requests for human input. Jarvis is the built-in Agent template, packaged as a versioned `.pikg` application; its prompts, behaviors, and translations live in [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent).
 - **AI Compute Center (AICC)**: provider and model management, logical model routing, usage logging, and adapters for text and media capabilities. AI Center exposes these controls in the desktop.
 - **Workflow and Task Manager**: workflow definitions and runs, scheduled tasks, task progress/control, and human approval or intervention. Workflow and OpenDAN integrate with Task Manager and `kevent` to exchange task updates.
-- **Application delivery and SDK/CLI**: `.pikg` packages, validated installation plans, per-user application instances, and gateway routing. Start with the [PIKG documentation index](doc/pikg/README.md). The TypeScript SDK and `buckyos` CLI are built together and bundled into the system; Rust services use `buckyos-api`.
+- **Application delivery and SDK/CLI**: `.pikg` packages, validated installation plans, per-user application instances, and gateway routing. Start with the [PIKG documentation index](design/pikg/README.md). The TypeScript SDK and `buckyos` CLI are built together and bundled into the system; Rust services use `buckyos-api`.
 - **System infrastructure**: `system-config`, the scheduler, and `node-daemon` manage desired state and deployment; `verify-hub` and RBAC handle login and authorization. `kmsg` and `kevent` provide messaging and event notification, while `repo-service` and named-object storage support content delivery.
 - **Development workflow**: platform build/packaging pipelines, local development verification (DV) tests, and contributor guidance under [`harness/`](harness/README.md).
 
@@ -45,7 +45,7 @@ cd buckyos
 
 To develop the SDK/CLI locally, also clone `buckyos-websdk` alongside these repositories with `git clone --branch main https://github.com/buckyos/buckyos-websdk.git`. This checkout is optional; without it, the build uses the published npm package `buckyos@latest`.
 
-The build needs a stable Rust toolchain and platform C/C++ build tools, Python 3.12+, `uv`, Node.js with npm and pnpm, and Deno. Container applications need Docker, or [WSL containers on Windows](doc/windows_wslc.md) without Docker Desktop. The current CI uses Node.js 24, pnpm 10.13.1, and Deno 2.9.2.
+The build needs a stable Rust toolchain and platform C/C++ build tools, Python 3.12+, `uv`, Node.js with npm and pnpm, and Deno. Container applications need Docker, or [WSL containers on Windows](design/windows_wslc.md) without Docker Desktop. The current CI uses Node.js 24, pnpm 10.13.1, and Deno 2.9.2.
 
 To bootstrap the platform dependencies, inspect and run [`devenv.py`](devenv.py):
 
@@ -89,7 +89,7 @@ uv run start.py --all
 uv run check.py
 ```
 
-`--all` selects the `dev` configuration: Owner `devtest`, Zone `test.buckyos.io`, and a preconfigured identity, without manual activation or an SN relay. Open `http://test.buckyos.io` on the development machine, with that domain and its app subdomains resolving to the local runtime. For application development and the test login, see the [app development guide](doc/sdk/app-dev-quickstart.md).
+`--all` selects the `dev` configuration: Owner `devtest`, Zone `test.buckyos.io`, and a preconfigured identity, without manual activation or an SN relay. Open `http://test.buckyos.io` on the development machine, with that domain and its app subdomains resolving to the local runtime. For application development and the test login, see the [app development guide](design/sdk/app-dev-quickstart.md).
 
 **First installation with interactive activation:**
 
@@ -159,12 +159,12 @@ SN configuration generation has moved to `cyfs-gateway/src/make_sn_config.ts`; `
 
 ### Learn More About BuckyOS
 
-- [Architecture and core concepts](doc/arch/README.md)
-- [Application development quickstart](doc/sdk/app-dev-quickstart.md)
-- [Rust API runtime](doc/sdk/buckyos-api-runtime.md)
-- [OpenDAN agent development](doc/sdk/OpenDAN_Agent_Dev_Guide.md)
+- [Architecture and core concepts](design/arch/README.md)
+- [Application development quickstart](design/sdk/app-dev-quickstart.md)
+- [Rust API runtime](design/sdk/buckyos-api-runtime.md)
+- [OpenDAN agent development](design/sdk/OpenDAN_Agent_Dev_Guide.md)
 - [Source tree and SDK/CLI build](src/readme.md)
-- [Runtime directories](doc/path_usage.md)
+- [Runtime directories](design/path_usage.md)
 - [Contributor workflow](harness/README.md) and [repository guidelines](AGENTS.md)
 
 ## The Next Generation of GPL: A New Open Source Collaboration Model

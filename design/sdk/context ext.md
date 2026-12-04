@@ -2,8 +2,8 @@
 
 > 文档状态：Draft v0.1
 > 日期：2026-09-04
-> 上游需求：`product/bucky_file/BuckyOS Preview App-Component PRD.md`（Preview Pipeline 扩展注册与匹配、Full App、Open With）、`doc/ai-canvas/BuckyOS AI Canvas PRD.md`（表格内 AI 单元格、自定义交互块）、`product/bucky_file/filebrowser_PRD.md`（图标视图、右侧 Meta 面板）。
-> 关联协议：`doc/App 安装协议.md`（AppDoc v1、`system/app_registry`、真相与投影）、`doc/key url.md`（`cyfs://` / `obj://` / `buckyos://`）。
+> 上游需求：`product/bucky_file/BuckyOS Preview App-Component PRD.md`（Preview Pipeline 扩展注册与匹配、Full App、Open With）、`design/ai-canvas/BuckyOS AI Canvas PRD.md`（表格内 AI 单元格、自定义交互块）、`product/bucky_file/filebrowser_PRD.md`（图标视图、右侧 Meta 面板）。
+> 关联协议：`design/App 安装协议.md`（AppDoc v1、`system/app_registry`、真相与投影）、`design/key url.md`（`cyfs://` / `obj://` / `buckyos://`）。
 
 ---
 
@@ -156,7 +156,7 @@ schema:https://buckyos.ai/schema/canvas-chart-v1.json
 
 ### 6.1 真相与投影
 
-沿用 `doc/App 安装协议.md` §4 的“真相与投影”模型：
+沿用 `design/App 安装协议.md` §4 的“真相与投影”模型：
 
 ```text
 AppDoc.content_handlers            # 开发者声明（签名、随版本冻结、进入 AppDoc ObjectId）
@@ -488,7 +488,7 @@ type CellWidgetMessage =
 
 | 模块 | 变更 |
 |---|---|
-| AppDoc v1 schema（`doc/App 安装协议.md` §2.1） | 新增可选根字段 `content_handlers`（本文 §6.2），进入 ObjectId；PIKG canonical 输出必须显式序列化 |
+| AppDoc v1 schema（`design/App 安装协议.md` §2.1） | 新增可选根字段 `content_handlers`（本文 §6.2），进入 ObjectId；PIKG canonical 输出必须显式序列化 |
 | Installer / Scheduler | 安装、升级、卸载时 CAS 更新 `system/content_registry`；执行 §6.3 的校验；投影失败 fail closed 但不阻断 App 安装（该 App 的 Handler 全部不生效并记录诊断） |
 | SystemConfig / RBAC | 新增 key `system/content_registry`（仅 Scheduler 可写，用户可读）、`users/{user}/content_defaults`（用户可读写）；RBAC policy 追加对应 `obj://config/...` 规则 |
 | buckyos-api | 新增 `ContentRegistryClient`（§7.1），Rust 与 Web SDK 同接口；Web 端可缓存注册表并订阅变更 |

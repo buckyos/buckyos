@@ -269,7 +269,7 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 
 ## 5. App 安装协议 (App Installer Protocol)
 
-真相源：[doc/App 安装协议.md](../App%20安装协议.md)（Draft v0.5，§14.0 为已冻结实现基线）。实现分布：
+真相源：[design/App 安装协议.md](../App%20安装协议.md)（Draft v0.5，§14.0 为已冻结实现基线）。实现分布：
 [app_install_engine.rs](../../src/frame/control_panel/src/app_install_engine.rs)（可恢复状态机）、
 [app_install_resolver.rs](../../src/frame/control_panel/src/app_install_resolver.rs)（`(App DID, "app")` 解析适配）、
 [app_install_planner.rs](../../src/frame/control_panel/src/app_install_planner.rs)（不可变 InstallPlan 与动态 Inspection）、

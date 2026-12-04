@@ -153,5 +153,5 @@ a Zone object or inline bytes, its transcript) and use the returned
 `voice_ref` in `audio.tts` (`voice.voice_ref`, or `text_to_speech --voice-ref`).
 AICC sends the recording and transcript only to this server, and the narration
 of a personal-voice request only to the instance the voice was registered on.
-Contract: `doc/aicc/aicc_api设计.md` §10.5. End-to-end check:
+Contract: `design/aicc/aicc_api设计.md` §10.5. End-to-end check:
 `test/aicc_test/personal_voice_dv.ts`.

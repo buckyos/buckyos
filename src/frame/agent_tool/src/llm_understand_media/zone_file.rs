@@ -1,5 +1,5 @@
 //! System URLs and Zone paths as media: the ways the system names a file
-//! besides an object id (doc/key url.md) — `cyfs:///<path>` and its common
+//! besides an object id (design/key url.md) — `cyfs:///<path>` and its common
 //! misspellings, `cyfs://<objid>/`, `file://`, `obj://dfs/<path>`, and the path
 //! Files shows (`/home/<owner>/…`).
 //!

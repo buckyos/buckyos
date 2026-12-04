@@ -568,7 +568,7 @@ impl Analysis<'_> {
 }
 
 /// `details.media_decision` / `pipeline_trace` / `coverage` /
-/// `media_preprocess` (doc/llm_context/LLM Understand Media.md §4.7); a
+/// `media_preprocess` (design/llm_context/LLM Understand Media.md §4.7); a
 /// downscale or uncovered pages are also appended to the output for the
 /// calling agent.
 fn attach_pipeline_details(

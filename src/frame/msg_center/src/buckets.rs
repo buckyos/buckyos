@@ -1,5 +1,5 @@
 //! What msg-center writes to the named store is retained by its buckets
-//! (`doc/message_hub/Message Center Durable Data Schema.md`, Storage
+//! (`design/message_hub/Message Center Durable Data Schema.md`, Storage
 //! Strategy). A stored message is bound in `zone/msg-center/_/messages`
 //! (`<msg_id>`) and each of its file attachments in
 //! `zone/msg-center/_/attachments` (`<session>/<msg_id>/<n>`), in one call,

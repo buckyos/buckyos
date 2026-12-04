@@ -96,7 +96,7 @@
     ],
     "route53": [
       "Dans Route 53, ouvrez votre zone hébergée et copiez son ID.",
-      "Dans IAM, choisissez « Policies » > « Create policy » > « JSON » et collez la politique de doc/user/dns-providers/route53.md du dépôt BuckyOS ; elle n’autorise que cette zone et les noms écrits par BuckyOS.",
+      "Dans IAM, choisissez « Policies » > « Create policy » > « JSON » et collez la politique de design/user/dns-providers/route53.md du dépôt BuckyOS ; elle n’autorise que cette zone et les noms écrits par BuckyOS.",
       "Créez un utilisateur IAM sans accès à la console et attachez-lui cette politique.",
       "Ouvrez l’utilisateur, puis « Security credentials » > « Create access key » > « Other », et copiez les deux valeurs ; la clé d’accès secrète n’est affichée qu’une fois."
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "Dans la console RAM, ouvrez « Identities » > « Users » > « Create User » et choisissez l’accès par AccessKey permanente.",
-      "Donnez à l’utilisateur la politique personnalisée de doc/user/dns-providers/alidns.md du dépôt BuckyOS ; elle n’autorise que votre domaine.",
+      "Donnez à l’utilisateur la politique personnalisée de design/user/dns-providers/alidns.md du dépôt BuckyOS ; elle n’autorise que votre domaine.",
       "Copiez l’AccessKey ID et l’AccessKey Secret ; le secret n’est affiché qu’une fois.",
       "N’ajoutez pas de politique d’accès réseau, car l’adresse du nœud peut changer."
     ],

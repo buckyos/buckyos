@@ -4,7 +4,7 @@
 //! counted ([`PageFacts`], by `hint_page.js`) and the counts are judged
 //! ([`classify`]).
 //!
-//! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
+//! [Agent Browser Protocol]: ../../../../../design/opendan/protocol/Agent%20Browser%20Protocol.md
 
 use std::time::Duration;
 

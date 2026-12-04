@@ -1,5 +1,5 @@
 //! Standalone mode stands in for the zone's verify-hub on `/kapi/verify-hub`: other zones' stations
-//! sign their owners in with a cross-zone assertion (doc/arch/verify-hub/跨Zone登录断言契约.md §4),
+//! sign their owners in with a cross-zone assertion (design/arch/verify-hub/跨Zone登录断言契约.md §4),
 //! judged by the same custody rule against the declared directory, and get a session of this zone
 //! for HomeStation. Tokens are JWTs signed with the zone key.
 

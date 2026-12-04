@@ -42,7 +42,7 @@ pub(crate) struct AiccSettings {
     #[serde(default)]
     pub providers: Vec<ProviderSettings>,
     /// The administrator's routing: the usecase layer, weights and
-    /// commands (doc/aicc/aicc_router.md §11).
+    /// commands (design/aicc/aicc_router.md §11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<AiccRouteOverlay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

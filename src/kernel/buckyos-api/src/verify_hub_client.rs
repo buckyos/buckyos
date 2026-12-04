@@ -372,7 +372,7 @@ pub enum DelegateUserSessionResult {
     AccessDenied,
 }
 
-// ─── hybrid SSO (doc/arch/verify-hub/混合SSO技术契约.md §5, §9) ─────────────
+// ─── hybrid SSO (design/arch/verify-hub/混合SSO技术契约.md §5, §9) ─────────────
 
 /// `login_by_exclusive_invite`: Control Panel only; the browser never calls it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -533,7 +533,7 @@ pub struct ResourceSessionRequest {
     pub parent_session: Option<String>,
 }
 
-/// `login_by_cross_zone_assertion` (doc/arch/verify-hub/跨Zone登录断言契约.md §4): public;
+/// `login_by_cross_zone_assertion` (design/arch/verify-hub/跨Zone登录断言契约.md §4): public;
 /// a device of another Zone presents a signed assertion for its user or Agent. Empty
 /// `scopes` asks for every scope the assertion's target allows. Answers a `TokenPair`;
 /// refusals are `CrossZoneLoginError` codes.

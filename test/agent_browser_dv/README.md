@@ -1,6 +1,6 @@
 # agent_browser_dv — the Agent's browser, the Agent side, real Zone and real model
 
-DV of [notepads/agent-runtime-browser-todo.md](../../notepads/agent-runtime-browser-todo.md) §8.4 from the Agent's side: page tests of a project the Agent writes (DT1), `agent-browser` on a website for the owner (AB5), asking in the conversation for what is missing (DG), the password handover (D3 / DG3), the owner taking over mid-way, two things side by side, and the isolation of system rendering. Contract: [Agent Browser Protocol](../../doc/opendan/protocol/Agent%20Browser%20Protocol.md). The Agent's manuals under test: `src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md`, and "Page tests" of `buckyos_app_dev`.
+DV of [notepads/agent-runtime-browser-todo.md](../../notepads/agent-runtime-browser-todo.md) §8.4 from the Agent's side: page tests of a project the Agent writes (DT1), `agent-browser` on a website for the owner (AB5), asking in the conversation for what is missing (DG), the password handover (D3 / DG3), the owner taking over mid-way, two things side by side, and the isolation of system rendering. Contract: [Agent Browser Protocol](../../design/opendan/protocol/Agent%20Browser%20Protocol.md). The Agent's manuals under test: `src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md`, and "Page tests" of `buckyos_app_dev`.
 
 The owner's side is played by scripts: messages go through msg-center (`msg.post_send`), the owner's hands on the page go through the screen WebSocket (`/kapi/<agent_id>/browser/screen`), take over and hand back through kRPC — the same calls the Desktop app "Agent Browser" makes. The website is `site.mjs` on this host, and it logs every request it gets: what the Agent submitted is read there, not from the Agent's words.
 
@@ -65,7 +65,7 @@ Not covered here: a read-only Agent (every write of `site` refused). The permiss
 
 ## Sources that need the browser (the reading site)
 
-The test site has two sections made for the reading site ([Personal Site Protocol](../../doc/opendan/protocol/Personal%20Site%20Protocol.md)): `/live`, news pages that are empty until their own script ran, and `/members`, a column behind the sign-in (`/login`, the same session as `/orders`). `sources/` has a source package for each, both written for the site at `http://172.17.0.1:18741` (the Docker bridge address: the same from this host and from an Agent's container):
+The test site has two sections made for the reading site ([Personal Site Protocol](../../design/opendan/protocol/Personal%20Site%20Protocol.md)): `/live`, news pages that are empty until their own script ran, and `/members`, a column behind the sign-in (`/login`, the same session as `/orders`). `sources/` has a source package for each, both written for the site at `http://172.17.0.1:18741` (the Docker bridge address: the same from this host and from an Agent's container):
 
 | Package | `needs` | How it reads |
 | --- | --- | --- |

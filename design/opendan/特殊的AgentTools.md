@@ -18,7 +18,7 @@ OpenDAN 里的 Agent Tool 在工程上由 `agent_tool` crate 的 `AgentToolManag
 
 > **这些工具依赖 session 的可变状态**（session id、订阅句柄、`Weak<AIAgent>`、消息队列），无状态的 CLI 进程根本拿不到这些上下文。所以它们只能由 Session 层在创建 session 的时候手工注册到当前 session 的 ToolManager 上。
 
-参见 [Agent Actions.md §0.2-0.3](doc/opendan/Agent%20Actions.md)：Action 准入原则的"必须走 session 内存"这条，本质上就是在筛选哪些工具必须"特殊"。
+参见 [Agent Actions.md §0.2-0.3](design/opendan/Agent%20Actions.md)：Action 准入原则的"必须走 session 内存"这条，本质上就是在筛选哪些工具必须"特殊"。
 
 ## 2. Function 还是 Action？
 
@@ -29,7 +29,7 @@ OpenDAN 里的 Agent Tool 在工程上由 `agent_tool` crate 的 `AgentToolManag
 
 原则上两者可互换：所有 function 都能改写成 action，反之亦然。但工程上：
 
-- Behavior 模式下的固化 Action 集合是 **prompt-coupled** 的——LLM 在提示词模板里见过的标签才会输出。所以 Action 集合不能跟着 ToolManager 自动膨胀，必须手工跟提示词同步维护（见 [Agent Actions.md §0.1](doc/opendan/Agent%20Actions.md)）。
+- Behavior 模式下的固化 Action 集合是 **prompt-coupled** 的——LLM 在提示词模板里见过的标签才会输出。所以 Action 集合不能跟着 ToolManager 自动膨胀，必须手工跟提示词同步维护（见 [Agent Actions.md §0.1](design/opendan/Agent%20Actions.md)）。
 - 走 Function 路线只需要在创建 session 时调一次 `register_typed_tool`，不需要改提示词模板；适合 Behavior 之外、走 free-form LLM 推理的场景。
 
 实操上同一个能力会在两个通道各注册一次，看运行场景被哪个入口先命中。
@@ -40,7 +40,7 @@ OpenDAN 里的 Agent Tool 在工程上由 `agent_tool` crate 的 `AgentToolManag
 
 ### 3.1 事件订阅类
 
-在 [`opendan/src/buildin_tool.rs`](src/frame/opendan/src/buildin_tool.rs) 实现，入口函数 `register_event_subscription_tools`。两者都是 `CallingConventions::LLM`；同名的 XML 标签由 Behavior 模式作为 Action 暴露（见 [Agent Actions.md §1.6-1.7](doc/opendan/Agent%20Actions.md)）。
+在 [`opendan/src/buildin_tool.rs`](src/frame/opendan/src/buildin_tool.rs) 实现，入口函数 `register_event_subscription_tools`。两者都是 `CallingConventions::LLM`；同名的 XML 标签由 Behavior 模式作为 Action 暴露（见 [Agent Actions.md §1.6-1.7](design/opendan/Agent%20Actions.md)）。
 
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
@@ -73,15 +73,15 @@ OpenDAN 里的 Agent Tool 在工程上由 `agent_tool` crate 的 `AgentToolManag
 
 ### 3.3 关于 Action 集合
 
-完整的 v2 Action 7 件集合（`shell` / `read` / `write_file` / `edit_file` / `sendmsg` / `subscribe_event` / `unsubscribe_event`）以及 actions 外的 `<report>` LastState 标签已经在 [Agent Actions.md](doc/opendan/Agent%20Actions.md) 单独定稿。本文不重复 Action 部分；这里只列出"被 Session 层手工注册、没有 CLI 化身"的工具——这才是把"特殊"四个字落到代码上的判定标准。
+完整的 v2 Action 7 件集合（`shell` / `read` / `write_file` / `edit_file` / `sendmsg` / `subscribe_event` / `unsubscribe_event`）以及 actions 外的 `<report>` LastState 标签已经在 [Agent Actions.md](design/opendan/Agent%20Actions.md) 单独定稿。本文不重复 Action 部分；这里只列出"被 Session 层手工注册、没有 CLI 化身"的工具——这才是把"特殊"四个字落到代码上的判定标准。
 
 ## 4. 增加新特殊工具的检查表
 
-新加一个特殊工具前，先按 [Agent Actions.md §0.3 准入原则](doc/opendan/Agent%20Actions.md) 自查：
+新加一个特殊工具前，先按 [Agent Actions.md §0.3 准入原则](design/opendan/Agent%20Actions.md) 自查：
 
 1. **能不能做成 shim？** 4 层 PATH overlay 已经能覆盖绝大多数"调一个能力"的需求。能做 shim 就别开特殊工具。
 2. **是否真的需要 session 内存？** 如果工具内部不需要 `Weak<AIAgent>` / `source_session_id` / 任何挂在 session 上的句柄，它就不应该"特殊"——把它做成普通本地工具，由 `build_default_tool_manager` 统一注册即可。
-3. **要不要进 `<actions>` 提示词？** 如果决定走 Action 通道，必须同步：注册时加上 `CallingConventions::ACTION` 位、给 Behavior 提示词模板加上 XML 示例、在 [Agent Actions.md §1](doc/opendan/Agent%20Actions.md) 的固化集合表里登记。
+3. **要不要进 `<actions>` 提示词？** 如果决定走 Action 通道，必须同步：注册时加上 `CallingConventions::ACTION` 位、给 Behavior 提示词模板加上 XML 示例、在 [Agent Actions.md §1](design/opendan/Agent%20Actions.md) 的固化集合表里登记。
 4. **注册时机：** 在 `AIAgent::create_session` 里跟 `register_event_subscription_tools` / `register_worksession_tools` 类比，新增一个 `register_xxx_tools(&tools, Arc::downgrade(&self), &session_id)` 调用。不要塞进 `build_default_tool_manager`——那里只放与 session 无关的本地工具。
 
 

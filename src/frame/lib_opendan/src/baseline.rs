@@ -233,7 +233,7 @@ pub fn required_commands(level: RuntimeBaseline, overlay: bool) -> Vec<&'static 
 
 /// Where the tools of an Agent keep what they download (ExtTools TODO §3.6): its own directory, so that nothing lands in the
 /// account's global caches, npm prefix or interpreters. `HOME` stays; the Agent runs as the account it was given.
-/// `llm_understand_media` unpacks long documents there too (doc/llm_context/LLM Understand Media.md §4.7).
+/// `llm_understand_media` unpacks long documents there too (design/llm_context/LLM Understand Media.md §4.7).
 pub fn tool_cache_env(cache: &Path) -> Vec<(String, String)> {
     [
         ("DENO_DIR", "deno-cache"),

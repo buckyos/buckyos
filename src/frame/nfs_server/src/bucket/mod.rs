@@ -1,4 +1,4 @@
-//! Loader of the application object buckets (doc/arch/应用对象桶 Bucket 设计.md
+//! Loader of the application object buckets (design/arch/应用对象桶 Bucket 设计.md
 //! §14.1). The model lives in cyfs-ndn `bucket_store`; this module opens the
 //! `bucket-index` instance, turns verified sessions into callers, answers the
 //! identity policy (RBAC, first layer), creates declared buckets from app

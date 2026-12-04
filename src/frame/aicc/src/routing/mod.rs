@@ -135,7 +135,7 @@ pub(crate) struct RouteDecision {
     pub trace: RoutingTrace,
 }
 
-/// How the usecase table decided a route (doc/aicc/aicc_router.md §11).
+/// How the usecase table decided a route (design/aicc/aicc_router.md §11).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct UsecaseTrace {
     pub usecase: String,
@@ -1069,7 +1069,7 @@ fn scheduler_weights(
 
 fn default_weights(profile: &AiccSchedulerProfile) -> AiccSchedulerProfileWeights {
     // Price never ranks candidates: it only decides `not_pricier`, the
-    // cost ceiling and what is shown (doc/aicc/aicc_router.md §10.4).
+    // cost ceiling and what is shown (design/aicc/aicc_router.md §10.4).
     let values = match profile {
         AiccSchedulerProfile::LatencyFirst => (0.0, 0.5, 0.0, 0.5),
         AiccSchedulerProfile::QualityFirst => (0.7, 0.3, 0.0, 0.0),

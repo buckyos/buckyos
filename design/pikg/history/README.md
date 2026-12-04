@@ -15,7 +15,7 @@
 | `notepads/preinstall-app-pikg-control-panel-todo.md` | [安装协议](../../App%20安装协议.md) / [生命周期职责](../../app_service/BuckyOS%20App基础设施职责边界.md) | [installer-and-preinstall.md](installer-and-preinstall.md) |
 | `notepads/buckyos-sdk-tool-distribution-todo.md` | [SDK 分发](https://github.com/buckyos/buckyos-websdk/blob/main/doc/distribution.md) / [Module 集成](../../CI/module_build_type_and_format.md) | [tool-and-build-migration.md](tool-and-build-migration.md) |
 | `notepads/service_config_tips + permissions 实用配置指南.md` | [App 配置](../../sdk/app-package-config.md) / [生命周期职责](../../app_service/BuckyOS%20App基础设施职责边界.md) | [app-config-and-publication.md](app-config-and-publication.md) |
-| `doc/opendan/Agent元能力/Agent Skill.md` | [OpenDAN 指南](../../sdk/OpenDAN_Agent_Dev_Guide.md) / [PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) | [agent-skills-design.md](agent-skills-design.md) |
+| `design/opendan/Agent元能力/Agent Skill.md` | [OpenDAN 指南](../../sdk/OpenDAN_Agent_Dev_Guide.md) / [PIKG CLI](https://github.com/buckyos/buckyos-websdk/blob/main/doc/modules/pikg.md) | [agent-skills-design.md](agent-skills-design.md) |
 
 旧生命周期文档与 Module 设计文档保留原路径，正文已改写为当前职责/集成规则；其中迁移、签名发布和计划验收内容分别归入上表对应摘要。旧 Installer README 的日期记录独立存为 [2026-08 DV 记录](installer-dv-2026-08.md)。
 

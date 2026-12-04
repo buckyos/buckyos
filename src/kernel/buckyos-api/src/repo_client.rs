@@ -172,7 +172,7 @@ pub fn repo_service_default_rdb_instance_config() -> RdbInstanceConfig {
 }
 
 /// Zone bucket retaining pinned contents: `zone/repo-service/_/packages`
-/// (doc/repo_service/Repo Service Durable Data Schema.md).
+/// (design/repo_service/Repo Service Durable Data Schema.md).
 pub const REPO_SERVICE_PACKAGES_BUCKET: &str = "packages";
 /// App pool limit of the repo-service buckets (D17).
 pub const REPO_SERVICE_STORAGE_QUOTA_MIB: u64 = 32 * 1024;

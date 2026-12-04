@@ -3,7 +3,7 @@
 //
 // Business results always travel in `result` (`{ ok, ... }` or the three-state
 // commit result); the kRPC error channel only carries protocol-level failures.
-// See doc/workspace and src/frame/aiworkspace/README.md.
+// See design/workspace and src/frame/aiworkspace/README.md.
 
 use ::kRPC::kRPC;
 use serde::{Deserialize, Serialize};
@@ -30,11 +30,11 @@ pub fn is_aiworkspace_host_label(label: &str) -> bool {
 /// App pool of the service's `app_data` and `temp` buckets per user (D17).
 pub const AIWORKSPACE_STORAGE_QUOTA_MIB: u64 = 16_384;
 
-/// The per-user buckets the service declares in `services/aiworkspace/spec` (doc/workspace
+/// The per-user buckets the service declares in `services/aiworkspace/spec` (design/workspace
 /// `BuckyOS AiWorkspace Durable Data Schema.md`): `assets` (uploaded and generated files),
 /// `objects` (one retention DirObject per snapshot / generated version), `exports` (packages,
 /// replicas, fixed publications and uploaded packages; 7 days).
-/// The Object URL of an AI Workspace Reference (D10 → doc/key url.md §6): the
+/// The Object URL of an AI Workspace Reference (D10 → design/key url.md §6): the
 /// default `obj://aiworkspace/<ws>/entities/<entity_id>` for a live reference
 /// without selector; `mode=fixed`, `selector` and `version` go into the query as
 /// canonical JSON, so one Reference has exactly one URL. `zone` stays out of the
@@ -132,7 +132,7 @@ pub struct AiWorkspaceSettings {
     pub traffic_quota_bytes: Option<u64>,
 }
 
-/// Wish execution settings (doc/workspace 许愿格详细设计 §13.3). Models are AICC selectors (logical
+/// Wish execution settings (design/workspace 许愿格详细设计 §13.3). Models are AICC selectors (logical
 /// names such as `llm.code`, or exact `model@provider`). The service runs no model and no program: every
 /// stage executes on an executor (the browser, or an Agent), which gets these as the stage's budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]

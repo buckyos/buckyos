@@ -1,7 +1,7 @@
 # TaskManager 服务（TaskMgr 2.0）
 
 TaskMgr 2.0 子系统：为整个 BuckyOS 提供统一、稳定、可寻址的 `Task` 抽象。
-总设计规范见 `doc/task_mgr/task-mgr 2.0.md`。
+总设计规范见 `design/task_mgr/task-mgr 2.0.md`。
 
 一个 Task 从"已承诺处理"到"由机器或人完成"始终是同一个公开对象
 （`/tasks/{task_id}`），不因分发、换 Runner、等待授权或暂停而切换。

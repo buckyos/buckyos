@@ -1,4 +1,4 @@
-//! App Installer beta 2.2 共享协议类型（真相源：doc/App 安装协议.md）。
+//! App Installer beta 2.2 共享协议类型（真相源：design/App 安装协议.md）。
 //!
 //! 本模块只定义跨进程共享的语义状态：安装来源/策略/Stage、DID 解析快照、
 //! InstallPlan/readiness、VerificationReport、结构化错误、安装记录与面向
@@ -1076,7 +1076,7 @@ pub struct InstallApproval {
     pub approved_at: u64,
     #[serde(default)]
     pub auto_confirmed: bool,
-    /// The Agent that approved it for `approved_by` (rule A, doc/pikg/types.md §3).
+    /// The Agent that approved it for `approved_by` (rule A, design/pikg/types.md §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_agent: Option<String>,
 }
@@ -1281,7 +1281,7 @@ pub struct InstallRecord {
     /// stage it again (I9). Written by the front door when the installation is activated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pikg_obj_id: Option<ObjId>,
-    /// Rule 3 (doc/pikg/types.md): who approved what, at which levels, from where. Written by the front door
+    /// Rule 3 (design/pikg/types.md): who approved what, at which levels, from where. Written by the front door
     /// when the installation is activated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pikg: Option<crate::pikg_trust::PikgInstallRecord>,
@@ -1755,7 +1755,7 @@ pub struct PikgApprover {
 }
 
 // ---------------------------------------------------------------------------
-// apps.inspect additions (doc/pikg/types.md, rules 1 and 6)
+// apps.inspect additions (design/pikg/types.md, rules 1 and 6)
 // ---------------------------------------------------------------------------
 
 /// Where a package lands (the lower table of the type registry).
@@ -1911,7 +1911,7 @@ pub struct PikgInspectSummary {
     pub contents: Option<Value>,
 }
 
-/// Size limits of each landing kind (doc/pikg/types.md §size). App and ext_tools packages are bounded by the
+/// Size limits of each landing kind (design/pikg/types.md §size). App and ext_tools packages are bounded by the
 /// staging quota of one principal.
 pub fn pikg_size_limit(kind: PikgLandingKind, staging_principal_quota: u64) -> u64 {
     const MIB: u64 = 1024 * 1024;

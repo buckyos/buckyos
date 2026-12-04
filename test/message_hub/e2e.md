@@ -231,7 +231,7 @@ bob 屏蔽 devtest，devtest 再发一条消息；然后 bob 恢复联系。
 
 ## 5. 群聊任务（devtest × bob × alice）
 
-背景资料：[Self-Host-Groupv2.md](../../doc/message_hub/Self-Host-Groupv2.md)。用户可见的规则以它为准，例如：
+背景资料：[Self-Host-Groupv2.md](../../design/message_hub/Self-Host-Groupv2.md)。用户可见的规则以它为准，例如：
 
 - 好友拉人入群会自动加入；
 - 群里的消息由群统一排序；

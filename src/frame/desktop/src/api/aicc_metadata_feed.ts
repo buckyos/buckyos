@@ -1,4 +1,4 @@
-/* ── AICC metadata through the configuration subscription (doc/arch/config_feed.md) ──
+/* ── AICC metadata through the configuration subscription (design/arch/config_feed.md) ──
  *
  * `metadata_feed.status`, `metadata_feed.check_now` (admin) and `metadata_items.list`. The feed
  * part is `config_feed::FeedStatus` / `CheckReport` / `ItemSummary` as serialized by Rust

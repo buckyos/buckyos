@@ -1,5 +1,5 @@
 // The visitor's session on this App's host, the way the browser SDK gets it (`buckyos.getAccountInfo()`,
-// `getCurrentIdentity()`; doc/sdk/SSO.md): `POST /sso_refresh` on the page's own host answers with the session token
+// `getCurrentIdentity()`; design/sdk/SSO.md): `POST /sso_refresh` on the page's own host answers with the session token
 // and whom it speaks for, or 401 when there is no session. The SDK itself is an npm package for a bundler, and the
 // page has no build step. The token goes to the read API as `Authorization: Bearer`; without one the garden is read
 // anonymously.

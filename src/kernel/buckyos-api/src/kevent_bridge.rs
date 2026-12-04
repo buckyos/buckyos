@@ -5,7 +5,7 @@
 //! the host's shared ring buffer (anything running in a container) use this
 //! transport as their *only* global-event channel.
 //!
-//! Connection model (see doc/arch/kevent/kevent.md §5.4):
+//! Connection model (see design/arch/kevent/kevent.md §5.4):
 //!
 //! * The wire protocol is strictly ordered request/response with no request
 //!   id, so a connection may carry only one in-flight request at a time.

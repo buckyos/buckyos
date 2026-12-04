@@ -1,6 +1,6 @@
 # 画报模板标准（`category: paper`）
 
-建立在 aiws 模板之上的一个标准（[PIKG 类型登记表 §9.2](../../../../doc/pikg/types.md#92-paper)）。系统自带的 `paper` 包按它做；别人做的画报模板也按它做，并在清单的模板条目里声明 `category: "paper"`。模板本身的格式见 [README “Workspace templates”](../README.md) 和 [template.schema.json](template.schema.json)；Agent 怎么用它出一期画报，见手册 `goal_skills/topic_desk/references/paper.md`（`src/apps/jarvis_agent/agent/` 下）。
+建立在 aiws 模板之上的一个标准（[PIKG 类型登记表 §9.2](../../../../design/pikg/types.md#92-paper)）。系统自带的 `paper` 包按它做；别人做的画报模板也按它做，并在清单的模板条目里声明 `category: "paper"`。模板本身的格式见 [README “Workspace templates”](../README.md) 和 [template.schema.json](template.schema.json)；Agent 怎么用它出一期画报，见手册 `goal_skills/topic_desk/references/paper.md`（`src/apps/jarvis_agent/agent/` 下）。
 
 ## 1. 画报模板是什么
 

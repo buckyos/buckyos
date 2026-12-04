@@ -1,4 +1,4 @@
-/* AI Workspace media assets (doc/workspace/BuckyOS AI Workspace 多媒体对象.md): embedded covers and the kind helpers.
+/* AI Workspace media assets (design/workspace/BuckyOS AI Workspace 多媒体对象.md): embedded covers and the kind helpers.
  *
  *   deno test --no-check --allow-env --allow-read --node-modules-dir=manual --unstable-sloppy-imports tests/datamodel/aiworkspace-media.test.ts */
 

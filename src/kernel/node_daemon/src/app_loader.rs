@@ -513,7 +513,7 @@ impl AppLoader {
     /// instance volume is preserved for later diagnosis.
     #[expect(
         dead_code,
-        reason = "doc/app_service/paios容器需求.md §5.8/§7.5: nothing enables Safe Mode yet"
+        reason = "design/app_service/paios容器需求.md §5.8/§7.5: nothing enables Safe Mode yet"
     )]
     pub(crate) fn with_safe_mode(mut self, safe_mode: bool) -> Self {
         self.safe_mode = safe_mode;

@@ -1,5 +1,5 @@
 //! Media representation pipeline on the workflow service
-//! (doc/llm_context/LLM Understand Media.md §4.5–§4.8,
+//! (design/llm_context/LLM Understand Media.md §4.5–§4.8,
 //! notepads/llm-media-pipeline-workflow-todo.md T4).
 //!
 //! The agent never converts media itself: a conversion is a run of a system

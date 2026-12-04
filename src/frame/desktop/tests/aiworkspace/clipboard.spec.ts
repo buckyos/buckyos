@@ -1,4 +1,4 @@
-/* The canvas and the system clipboard (doc/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §3, §7, §8): a Block copy
+/* The canvas and the system clipboard (design/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §3, §7, §8): a Block copy
  * leaves readable text on the system clipboard and pastes back only through its handle; text copied elsewhere after it
  * is pasted as that text (a text Block), never as the earlier Block; Zone references pasted or dropped take the path of
  * a dropped file (a PDF asks "as a file / its pages"); a Zone address asks "file or text"; a file dropped on a

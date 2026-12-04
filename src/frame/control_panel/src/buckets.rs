@@ -1,4 +1,4 @@
-//! The buckets control-panel declares (doc/control_panel/Control Panel Durable Data Schema.md):
+//! The buckets control-panel declares (design/control_panel/Control Panel Durable Data Schema.md):
 //! installed app packages, Agent templates and PIKG staging live in zone buckets of the
 //! service; an uninstalled app instance's own buckets are released through nfs-server.
 

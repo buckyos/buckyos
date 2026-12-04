@@ -429,7 +429,7 @@ pub const METHOD_MSG_PREPARE_SAVE_ATTACHMENT: &str = "msg.prepare_save_attachmen
 pub const METHOD_MSG_ATTACHMENT_TICKET: &str = "msg.attachment_ticket";
 
 /// Buckets the scheduler declares in `services/msg-center/spec`
-/// (`doc/message_hub/Message Center Durable Data Schema.md`, Storage Strategy).
+/// (`design/message_hub/Message Center Durable Data Schema.md`, Storage Strategy).
 pub fn msg_center_bucket_decls() -> HashMap<String, crate::bucket_client::BucketDecl> {
     use crate::bucket_client::{BucketDecl, BucketKind, BucketScope, DataPolicy};
     let decl = |kind, data_policy, scope, max_objects| BucketDecl {
@@ -668,7 +668,7 @@ impl MailboxAddress {
         format!("{}/contacts", self.owner_resource())
     }
 
-    /// Object events of a change in this mailbox's `box_kind` box (doc/key url.md §7): the session's
+    /// Object events of a change in this mailbox's `box_kind` box (design/key url.md §7): the session's
     /// `/obj/msg-center/owners/<owner>/sessions/<session_id>/<box>` (when it fits a kevent id) and the
     /// owner's session collection `/obj/msg-center/owners/<owner>/sessions/<box>` — both objects declare it.
     pub fn box_event_ids(&self, box_kind: MailboxKind) -> Vec<String> {

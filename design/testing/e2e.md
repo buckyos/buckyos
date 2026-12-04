@@ -24,7 +24,7 @@ OpenDAN WebUI 在 `src/frame/opendan/web` 下另有三套配置：默认 [playwr
 
 ## 服务与模型链路
 
-[AICC E2E 需求](../../test/aicc_test/acceptance/aicc_e2e_test_requirements.md) 与 [当前验收工具](../../test/aicc_test/acceptance/README.md) 是 T1/T1.5/T2 的入口：T1 测路由和系统行为，T1.5 测独立官方协议 Mock，T2 测获准真实 Provider 的矩阵。`acceptance:preflight`、`acceptance:self-test` 和 Deno 类型检查验证工具及契约，不等于执行真实 Gateway 用例。`doc/aicc/maintenance/acceptance` 保留旧 L1–L4 拆分资料，发生冲突时按当前规范和 runner 处理。
+[AICC E2E 需求](../../test/aicc_test/acceptance/aicc_e2e_test_requirements.md) 与 [当前验收工具](../../test/aicc_test/acceptance/README.md) 是 T1/T1.5/T2 的入口：T1 测路由和系统行为，T1.5 测独立官方协议 Mock，T2 测获准真实 Provider 的矩阵。`acceptance:preflight`、`acceptance:self-test` 和 Deno 类型检查验证工具及契约，不等于执行真实 Gateway 用例。`design/aicc/maintenance/acceptance` 保留旧 L1–L4 拆分资料，发生冲突时按当前规范和 runner 处理。
 
 [Jarvis Media DV](../../test/jarvis_media_dv/README.md) 是 T3 消息与多模态任务入口，默认 msg-center，Telegram 需要额外配置。真实模型或外部消息发送的前置和授权按该套件及 [AICC 执行技能](../../harness/SKILLS/aicc-e2e-test/SKILL.md) 处理；缺失能力或凭据应明确跳过，不能变成通过。
 

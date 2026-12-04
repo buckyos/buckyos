@@ -81,7 +81,7 @@ pub fn resolve_path_from_root(root: &Path, raw_path: &str) -> Result<PathBuf, Ag
 }
 
 /// The names in `path` that break the file name rules (R1-R6 of
-/// `buckyos_api::portable_name`, doc/path_usage.md "文件名规则"), each with the
+/// `buckyos_api::portable_name`, design/path_usage.md "文件名规则"), each with the
 /// path up to and including it. The caller checks which of them a write would
 /// create: names that already exist stay usable.
 pub fn unportable_names(

@@ -100,9 +100,9 @@ cut.
 The manifest fields of an online item (`online[]`: `id`, `version`, `desc`,
 `license`, `auto`, and per platform `url`, `sha256`, `size_bytes`, `format`,
 `into`, `rename`, `overlay`) and `needs` on the commands that cannot run
-without it are specified in `doc/pikg/format.md` §5.1; what a node does with
+without it are specified in `design/pikg/format.md` §5.1; what a node does with
 them (layout, record, the one automatic download, asking again) is in
-`doc/app_service/paios容器需求.md` §6.4. A command with `needs` has its probe
+`design/app_service/paios容器需求.md` §6.4. A command with `needs` has its probe
 and smoke skipped while its item is not on the node. Once it is, the smoke runs
 with `xagent runtime ext-tools check <runtime id> --full` (Agent side), and also when a later version of the package is
 checked in `<tools>/staging/<name>/`: a launcher has to find

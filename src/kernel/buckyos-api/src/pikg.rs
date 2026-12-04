@@ -1,6 +1,6 @@
 //! pikg（Personal AI Package）读取、索引、校验与打包。
 //!
-//! 真相源：doc/App 安装协议.md §4 与 §14.0 D1/D2。本模块只负责包格式与
+//! 真相源：design/App 安装协议.md §4 与 §14.0 D1/D2。本模块只负责包格式与
 //! 内容一致性（Document Syntax Validity / Package Integrity），不做 DID
 //! 信任判断，不自动写 RepoService/NamedStore，不掺部署逻辑：
 //! - 包内 App Document 永远是 candidate，Reader 不赋予任何发布状态；

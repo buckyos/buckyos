@@ -1,4 +1,4 @@
-/* ── Configuration subscription settings of Control Panel (doc/arch/config_feed.md §2–§3) ──
+/* ── Configuration subscription settings of Control Panel (design/arch/config_feed.md §2–§3) ──
  *
  * `config_feed.publishers.get/set` (`system/publisher_trust`) and `config_feed.sources.get/set`
  * (`system/config_feed/sources`), admin only. `set` writes the whole stored document: an entry

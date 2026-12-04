@@ -5,9 +5,9 @@
 - 目标读者：buckyos-api（rdb_mgr）、Scheduler（system_config_builder）、Control Panel 安装器、
   所有持有 RDB instance 的内核/Frame 服务
 - 相关文档：
-  - `doc/path_usage.md`：RootFS 各目录的语义、备份和卸载规则（分区划分的唯一依据）
-  - `doc/task_mgr/task-mgr 2.0.md` §15.2：第一个明确需要多分区的调用方（Storage Domain）
-  - `doc/arch/internet级别的OLTP.md`：为什么服务状态优先回归 RDB
+  - `design/path_usage.md`：RootFS 各目录的语义、备份和卸载规则（分区划分的唯一依据）
+  - `design/task_mgr/task-mgr 2.0.md` §15.2：第一个明确需要多分区的调用方（Storage Domain）
+  - `design/arch/internet级别的OLTP.md`：为什么服务状态优先回归 RDB
 
 ## 1. 背景
 
@@ -34,7 +34,7 @@ pub struct RdbInstanceConfig {
 `aicc-usage-log`，全部落在 `data/` 下。
 
 **问题：`data/` 不是唯一正确的位置。** RootFS 已经把持久化目录按“这份数据要不要跟着用户走”
-分开（`doc/path_usage.md`）：
+分开（`design/path_usage.md`）：
 
 - `$buckyos_root/data/**`：用户/Zone 数据，跟随用户数据备份/恢复迁移。
 - `$buckyos_root/local/**`：本机系统数据，卸载即删除，备份恢复/换机/软重置后通常整体丢失
@@ -43,7 +43,7 @@ pub struct RdbInstanceConfig {
 - `$buckyos_root/storage/**`：与物理磁盘绑定的内核基础设施存储，卸载不删除。
 
 但凡通过 rdb_mgr 拿连接串的服务，今天只能把所有状态一律写进用户数据区。第一个被卡住的是
-TaskMgr 2.0（`doc/task_mgr/task-mgr 2.0.md` §15.2/§15.4）：它需要 `task-mgr-main` 落在 `data/`、
+TaskMgr 2.0（`design/task_mgr/task-mgr 2.0.md` §15.2/§15.4）：它需要 `task-mgr-main` 落在 `data/`、
 `task-mgr-main` 的另一份库落在 `local/`，两边同一份 schema；`task-dispatcher-main` 这种纯运行期调度状态
 整体应该在 `local/`。这不是 TaskMgr 特有的诉求——消息、日志、索引、投递队列都有同样的问题。
 
@@ -70,7 +70,7 @@ TaskMgr 2.0（`doc/task_mgr/task-mgr 2.0.md` §15.2/§15.4）：它需要 `task-
 
 | Partition | 逻辑含义 | 内核/Frame 服务 base dir | 备份恢复 | 卸载/软重置 |
 | --- | --- | --- | --- | --- |
-| `user_data`（默认） | 用户/Zone 数据，服务替用户保存的长期事实 | `$buckyos_root/data/{appid}`（App：`data/{user}/{appid}`） | 跟随用户数据走 | 按 `doc/path_usage.md` 的规则保留或删除 |
+| `user_data`（默认） | 用户/Zone 数据，服务替用户保存的长期事实 | `$buckyos_root/data/{appid}`（App：`data/{user}/{appid}`） | 跟随用户数据走 | 按 `design/path_usage.md` 的规则保留或删除 |
 | `local` | 本机系统数据，只对当前 host-node 有意义 | `$buckyos_root/local/{service}`（`$buckyos_service_local_data`） | 不带走，恢复后可能整体缺失 | 随 `local/` 一起删除 |
 | `cache` | 可随时重建的派生数据（索引、物化视图、统计） | `$buckyos_root/data/cache/{service}`（App：`data/cache/{user}/{appid}`） | 不带走 | 删除 |
 | `storage` | 内核基础设施持久存储，为 dRDB 预留 | `$buckyos_root/storage/{appid}` | 不带走 | 不随普通卸载删除 |
@@ -253,7 +253,7 @@ postgres 多分区示例：
 - 调用方：`task_manager/src/task_store.rs` 当前显式打开 `user_data`（TaskMgr 按 StorageDomain
   路由两份 store 时复用同一 API）、`task_manager/src/dispatcher/dispatch_db.rs` 改到 `local`；
   `msg_box_db.rs`、`repo_db.rs`、`aicc_usage_log_db.rs` 保持 `user_data` 并显式化。
-- `doc/path_usage.md`：把“RDB instance 按分区落盘”写进目录职责表，卸载/软重置章节同步说明
+- `design/path_usage.md`：把“RDB instance 按分区落盘”写进目录职责表，卸载/软重置章节同步说明
   各分区的库怎么处理。
 
 ## 9. 实施决策与后续项
@@ -262,7 +262,7 @@ postgres 多分区示例：
    `data/{user}/{appid}`），不改成 `$buckyos_service_data` 的 `data/var/{service}`。
 2. `cache` 统一使用 `data/cache/{service}`；App 按 owner 隔离为
    `data/cache/{user}/{appid}`。不沿用 `runtime.get_cache_folder()` 的旧 `cache/**` 路径。
-3. 当前 spec 没有 `disk_id`，且 `doc/path_usage.md` 把卸载保留的内核基础设施定义在
+3. 当前 spec 没有 `disk_id`，且 `design/path_usage.md` 把卸载保留的内核基础设施定义在
    `$buckyos_root/storage`，因此 `storage` 先解析为 `storage/{appid}`。未来 dRDB 引入按物理盘
    放置时，需要独立增加 disk/res_pool 元信息和迁移设计，不能复用旧的
    `get_lcoal_storage_folder()` 把 storage 数据写入 `local/`。

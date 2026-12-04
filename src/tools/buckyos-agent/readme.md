@@ -60,8 +60,8 @@ ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seco
 `commands/site.ts`（数据、流水线在 `lib/site/`，翻译用的模型调用在 `lib/model.ts`）：一个用户一个 Spider 库，在 HomeStation 为这个用户声明的桶
 `user/homestation/<owner>/spider` 里（`_data/`、`_src/`、`_read/`）。它没有页面：每篇文章经 `capture.put` 送进主人 HomeStation 的 Inbox，由
 HomeStation 的规则分进待读列表；花园（主人自己的 App）经 HomeStation 的读取接口 `/home/<user>/garden/<AppInstanceId>/…` 读授权给它的来源。
-契约是 [`doc/opendan/protocol/Personal Site Protocol.md`](../../../doc/opendan/protocol/Personal%20Site%20Protocol.md)（Spider Library Protocol），
-HomeStation 一侧见 [`doc/homestation/HomeStation 协议与实现.md`](../../../doc/homestation/HomeStation%20协议与实现.md)，共用样例在
+契约是 [`design/opendan/protocol/Personal Site Protocol.md`](../../../design/opendan/protocol/Personal%20Site%20Protocol.md)（Spider Library Protocol），
+HomeStation 一侧见 [`design/homestation/HomeStation 协议与实现.md`](../../../design/homestation/HomeStation%20协议与实现.md)，共用样例在
 `test/opendan/fixtures/site/`。`site --help` 列出全部子命令、来源包的格式和退出码。
 
 ```bash
@@ -184,7 +184,7 @@ HomeStation Goal 的 Topic 画报（goal skill `topic_desk`，用法在它的 `r
 
 ## AICC Agent CLI Tools
 
-实现见 `aicc-tool.ts` + `commands/*.ts`，需求文档：[`doc/aicc/aicc_agent_cli_tools.md`](../../../doc/aicc/aicc_agent_cli_tools.md)。
+实现见 `aicc-tool.ts` + `commands/*.ts`，需求文档：[`design/aicc/aicc_agent_cli_tools.md`](../../../design/aicc/aicc_agent_cli_tools.md)。
 
 ### 给 Agent: 为什么源码长这样
 
@@ -274,7 +274,7 @@ deno run --config /opt/buckyos/bin/opendan/buckyos-agent/deno.json \
 
 每个命令的 `--help` 列出参数。
 
-`gen_video` 对应统一的 `video.generate`（协议见 `doc/aicc/video_generation.md`）：文本、首尾帧
+`gen_video` 对应统一的 `video.generate`（协议见 `design/aicc/video_generation.md`）：文本、首尾帧
 （`--first-frame/--last-frame`）、参考图/视频/音频（可重复的 `--ref-image/--ref-video/--ref-audio <id>=<素材>`，
 `--clip`、`--with-audio` 细化参考片段）都是同一请求的 `conditions`，提示词用 `@{id}` 引用素材；输出规格
 （`--duration/--aspect/--short-edge|--size/--fps/--audio/--format`）进入 `output`。逻辑模型走
@@ -305,7 +305,7 @@ CLI 始终将 `AgentToolResult` JSON 写到 stdout（与 `src/frame/agent_tool` 
 
 ### 环境变量
 
-在 OpenDAN 中，工具使用运行时注入的受限 AppClient session token，并通过宿主机 NodeGateway 访问系统服务。本地独立运行时仍需私钥（默认搜索路径 `~/.buckyos`、`/opt/buckyos/etc` 等）。容器内 `buckyos` 命令另读 node-daemon 注入的 `BUCKYOS_TOOL_ENDPOINT`（见 `doc/arch/11_env_contract.md`），本工具不读该变量。
+在 OpenDAN 中，工具使用运行时注入的受限 AppClient session token，并通过宿主机 NodeGateway 访问系统服务。本地独立运行时仍需私钥（默认搜索路径 `~/.buckyos`、`/opt/buckyos/etc` 等）。容器内 `buckyos` 命令另读 node-daemon 注入的 `BUCKYOS_TOOL_ENDPOINT`（见 `design/arch/11_env_contract.md`），本工具不读该变量。
 
 - `BUCKYOS_APP_ID`（默认 `buckyos-agent`，兼容 `BUCKYOS_TEST_APP_ID`）
 - `BUCKYOS_APPCLIENT_SESSION_TOKEN`：OpenDAN 注入的 AppClient session token；设置后启用容器内访问方式

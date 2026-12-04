@@ -134,7 +134,7 @@ fn builtin_llm_token_limits_are_positive_and_missing_limits_are_documented() {
     .collect();
     assert_eq!(
         missing, documented,
-        "Check official model limits and doc/aicc/driver_metadata_review_20260926.md"
+        "Check official model limits and design/aicc/driver_metadata_review_20260926.md"
     );
 }
 

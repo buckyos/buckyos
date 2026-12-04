@@ -1,6 +1,6 @@
 //! The desktop ComputerUse Driver (macOS 14+, Windows) shared by the
 //! standalone Agent Daemon (form B) and node-daemon's desktop mode (form
-//! A-desktop, doc/arch/node_exector.md §4.2): one implementation, one
+//! A-desktop, design/arch/node_exector.md §4.2): one implementation, one
 //! input-coordination lock per user session, so both daemons on the same
 //! machine exclude each other instead of each driving the desktop.
 //! Linux has no desktop Driver: `capabilities()` reports unsupported.

@@ -1,4 +1,4 @@
-//! PIKG staging (doc/App 安装协议.md D5): between finalize and install a PIKG is a
+//! PIKG staging (design/App 安装协议.md D5): between finalize and install a PIKG is a
 //! FileObject in the named store, bound in control-panel's `pikg_staging` temp bucket
 //! under its opaque handle. The binding carries the staging metadata and expires with
 //! it; an install task that leases the handle keeps it. Only externally dropped files

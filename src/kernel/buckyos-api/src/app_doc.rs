@@ -209,7 +209,7 @@ pub struct ServiceConfigTips {
     pub external_mount_points: HashMap<PathBuf, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub rdb_instances: HashMap<String, RdbInstanceConfig>,
-    /// Application object buckets (doc/arch/应用对象桶 Bucket 设计.md §4.3).
+    /// Application object buckets (design/arch/应用对象桶 Bucket 设计.md §4.3).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub buckets: HashMap<String, bucket_store::BucketDecl>,
     /// App pool limit over the app_data + temp buckets; required when any is declared (D17).
@@ -1431,7 +1431,7 @@ impl AppDocBuilder {
                 self.service_config_tips = ServiceConfigTips::default();
             }
             AppType::Aiws => {
-                // one bundle of controls and nothing that runs (doc/pikg/format.md §5, aiworkspace README “Extension controls”)
+                // one bundle of controls and nothing that runs (design/pikg/format.md §5, aiworkspace README “Extension controls”)
                 let other_keys = self.pkg_list.others.keys().any(|k| k != AIWS_SUB_PKG);
                 if !has_aiws {
                     errors.push("aiws package must include `pkg_list.aiws`".to_string());
@@ -1440,7 +1440,7 @@ impl AppDocBuilder {
                     errors.push("aiws package must contain only `pkg_list.aiws` (no docker, script, web, native or Agent packages)".to_string());
                 }
             }
-            // one payload per platform and nothing that runs (doc/pikg/format.md §5)
+            // one payload per platform and nothing that runs (design/pikg/format.md §5)
             AppType::ExtTools => {
                 if has_docker || has_script || has_web || has_native_app || has_agent || has_agent_skills || has_aiws {
                     errors.push("ext_tools package must contain only `pkg_list.ext_tools_<os>_<arch>` (no docker, script, web, native, Agent or aiws packages)".to_string());

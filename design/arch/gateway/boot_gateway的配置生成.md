@@ -1,6 +1,6 @@
 # Boot Gateway 配置生成逻辑
 
-本文档定义 BuckyOS boot 阶段 gateway 配置、Boot 后网络观测上报，以及 scheduler 按节点生成 RTCP route 的规则。`doc/arch/gateway/Zone集群化.md` 解释整体思路，本文偏实际设计，用于指导下一步实现。
+本文档定义 BuckyOS boot 阶段 gateway 配置、Boot 后网络观测上报，以及 scheduler 按节点生成 RTCP route 的规则。`design/arch/gateway/Zone集群化.md` 解释整体思路，本文偏实际设计，用于指导下一步实现。
 
 cyfs-gateway 上游已经完成 group forward 和 tunnel URL 状态查询后，BuckyOS 侧的重点是生成显式 route candidates，并把它们交给 cyfs-gateway 执行转发、失败降级和状态判断。
 
@@ -850,11 +850,11 @@ uv run src/test/test_boot_gatweay/run_debug_tests.py
 
 修改实现时必须同步检查：
 
-- `doc/arch/gateway/Zone集群化.md`
-- `doc/arch/gateway/zone-boot-config与zone-gateway.md`
-- `doc/arch/02_boot_and_activation.md`
-- `doc/arch/06_network_and_gateways.md`
-- `doc/arch/09_pitfalls.md`
+- `design/arch/gateway/Zone集群化.md`
+- `design/arch/gateway/zone-boot-config与zone-gateway.md`
+- `design/arch/02_boot_and_activation.md`
+- `design/arch/06_network_and_gateways.md`
+- `design/arch/09_pitfalls.md`
 - cyfs-gateway `doc/rtcp.md`
 - cyfs-gateway `doc/forward机制升级需求.md`
 - cyfs-gateway `doc/tunnel_mgr基于url状态查询需求.md`

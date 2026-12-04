@@ -77,7 +77,7 @@ const SN_REPORT_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(
 
 // Zone Document 的 Boot 阶段解析（resolve + accept 状态机、Last Known Good
 // State、smooth upgrade 检查）在 zone_boot_resolve.rs，设计依据
-// doc/arch/BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md。
+// design/arch/BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md。
 
 async fn load_node_gateway_config(
     node_host_name: &str,

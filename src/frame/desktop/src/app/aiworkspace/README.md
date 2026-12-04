@@ -1,11 +1,11 @@
 # AI Workspace — Desktop app (phase one + phase two UI framework + UI improvement + standard object interaction + connectors + presentation + handwriting)
 
 Front end of the `aiworkspace` service (`src/frame/aiworkspace`). Design:
-`doc/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md` ("the design" below),
-`doc/workspace/BuckyOS AI Workspace 第二期规划.md` (the UI framework: data-source and canvas modes, Blocks,
-wishes) and `doc/workspace/BuckyOS AI Workspace UI改进.md` (the floating canvas chrome, see "UI improvement"). App id `aiworkspace`, panel `AIWorkspaceAppPanel.tsx`. The demos originated from the retired Canvas prototype;
+`design/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md` ("the design" below),
+`design/workspace/BuckyOS AI Workspace 第二期规划.md` (the UI framework: data-source and canvas modes, Blocks,
+wishes) and `design/workspace/BuckyOS AI Workspace UI改进.md` (the floating canvas chrome, see "UI improvement"). App id `aiworkspace`, panel `AIWorkspaceAppPanel.tsx`. The demos originated from the retired Canvas prototype;
 its source directory and Desktop entry have been removed. Current test routing is in
-[BuckyOS E2E](../../../../../../doc/testing/e2e.md).
+[BuckyOS E2E](../../../../../../design/testing/e2e.md).
 
 There is **no mock backend**. In the Desktop's mock runtime the app says so and stays empty unless the
 dev override below points it at a real backend process.
@@ -78,7 +78,7 @@ richtext/
   inputRules.ts           Markdown shortcuts while typing (# - 1. > ``` --- ** * ~~ `), Backspace undoes one
   slash.ts, placeholder.ts  the `/` command plugin; empty-text / empty-line hints
   markdownSource.ts       Markdown source ("notepad") mode: segments per top-level block, block-level apply, rebase
-  EditorMenus.tsx         `/` menu, format bubble, MarkdownSourceEditor (doc/workspace/流式页交互改进.md §3–§4)
+  EditorMenus.tsx         `/` menu, format bubble, MarkdownSourceEditor (design/workspace/流式页交互改进.md §3–§4)
   drafts.ts, loro.ts
 state/outline.ts          OutlineModel: the two trees kept up to date from the change stream's operations (no full
                           re-read on a move); per-entity subscriptions for Blocks
@@ -115,7 +115,7 @@ ui/
                           (rename / icon / delete pre-check), icons.tsx (preset canvas icons), FlowSurface +
                           flowOps.ts (the page as a document: handles, drag, insert after, continue writing), layout.ts,
                           tools.tsx (near toolbar, context menu, inspector); pdfImport.ts + ImportPdfDialog.tsx +
-                          pdfImportRequest.ts (PDF pages → a new canvas with a presentation path, doc/workspace/BuckyOS
+                          pdfImportRequest.ts (PDF pages → a new canvas with a presentation path, design/workspace/BuckyOS
                           AI Workspace PDF 导入与放映方案讨论.md; the converter is ../aiworkspace/import-pdf, `@pdf/*`)
   import/                 table data import (notepads/done/aiworkspace-table-import-todo.md; the importer is
                           ../aiworkspace/import-table, `@table/*`): tableImportRequest.ts (request sink: source, ask /
@@ -139,7 +139,7 @@ ink/                      pen handwriting (notepads/aiworkspace-handwriting-todo
                           input.ts (one stroke per pointer), paint.ts (the live layer), book.ts (decoded strokes, strokes
                           waiting for their Blocks, writing and erasing), inkBlock.tsx (the `ink` Block), InkBar.tsx,
                           prefs.ts (`ui:ink`)
-  media/                  media assets (doc/workspace/BuckyOS AI Workspace 多媒体对象.md): kinds.ts, poster.ts
+  media/                  media assets (design/workspace/BuckyOS AI Workspace 多媒体对象.md): kinds.ts, poster.ts
                           (poster and facts of a file: video frame, PDF first page via pdfDoc.ts — pdf.js with the CMaps and
                           standard fonts the build serves under aiworkspace/pdfjs/ —, audio cover via
                           audioCover.ts), stage.ts (file + poster upload, Block size), source.ts (Preview Source
@@ -350,7 +350,7 @@ own origin, i.e. its own OPFS, service worker and localStorage.
 - **Freshness** comes from `doc.freshness` (core) and is shown identically on wish Blocks, result Blocks, the data
   tree and the detail panels.
 
-## UI improvement (doc/workspace/BuckyOS AI Workspace UI改进.md)
+## UI improvement (design/workspace/BuckyOS AI Workspace UI改进.md)
 
 - **What opens.** The usual way is a browser tab of its own: `https://<zone host>/workspace` (the list) or
   `https://aiws-<id>.<zone host>/<workspace slug>/<surface slug>?id=<surface>&block=<block>` (one workspace on its own origin, also the share link; the
@@ -416,7 +416,7 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   the items' keys; "视图 ▸ 自定义工具栏…" (`ui/customize/`) edits a shared layer. App mode: every zone hidden and locked —
   `structure` / `manage` keep a collapsed ⋯ top left (`ui/framework/AppModeEntry.tsx`), alerts stay.
 
-## Standard object interaction (doc/workspace/标准对象的交互改进.md, S1–S3)
+## Standard object interaction (design/workspace/标准对象的交互改进.md, S1–S3)
 
 - **Object = content, host = state.** A canvas frame (`.aiws-frame-block`) draws nothing: each type draws its own
   look (notes a coloured sheet, wishes a card, text straight on the canvas). `BlockDefinition.chrome` only says
@@ -450,7 +450,7 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   when a replica cannot replay a commit) stops the session with "please refresh" (`VERSION_MISMATCH`), keeping
   what is pending.
 
-## Connectors (doc/workspace/连接线实现方案讨论.md; 标准对象的交互改进 §6, S4)
+## Connectors (design/workspace/连接线实现方案讨论.md; 标准对象的交互改进 §6, S4)
 
 - **Data**: a Cell with `view.type = connector`. The placement is the box around the two stored ends (`w` / `h` may
   be 0) and `flip` says which corner is which; `start` / `end` are null (a coordinate) or `{ entity_id, anchor }`
@@ -484,7 +484,7 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   keeps only bindings inside the copied set; flow pages neither show nor accept lines; a line drawn to blank
   canvas offers the "next object" (note, text, shape, wish) bound to its end.
 
-## Block-controls and mind maps (doc/workspace/脑图对象方案讨论.md; notepads/done/aiworkspace-mindmap-todo.md)
+## Block-controls and mind maps (design/workspace/脑图对象方案讨论.md; notepads/done/aiworkspace-mindmap-todo.md)
 
 - **Registry** (`ui/controls/registry.ts`): a `ContainerDefinition` per control kind — attributes (`configSchema`),
   child rules, the named layout (`layout.solve`, from the shared `@controls/*` module), the `Chrome` drawn in the
@@ -791,7 +791,7 @@ sent by reference (`assetUploader`, Q22).
   `offline-handwriting.spec.ts` (H10). Pens are CDP pointer events with pressure, fingers CDP touches; a second pen
   and cancels are synthetic events. Real devices are not verified (the TODO's device matrix).
 
-## Presentation (doc/workspace/BuckyOS AI Workspace 第三期规划.md)
+## Presentation (design/workspace/BuckyOS AI Workspace 第三期规划.md)
 
 ```text
 presentation/

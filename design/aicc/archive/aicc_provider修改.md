@@ -11,7 +11,7 @@
 
 ## 1. 结论摘要
 
-`doc/aicc/aicc_router.md` 已经把新版 AICC 路由定义为“Provider inventory + logical_mounts + 多候选调度”的模型。当前代码里也已经有一部分新版基础结构：
+`design/aicc/aicc_router.md` 已经把新版 AICC 路由定义为“Provider inventory + logical_mounts + 多候选调度”的模型。当前代码里也已经有一部分新版基础结构：
 
 - `src/frame/aicc/src/model_types.rs` 已有 `ProviderInventory`、`ModelMetadata`、`ModelCapabilities`、`ModelPricing`、`ModelHealth`、`ProviderType`。
 - `src/frame/aicc/src/model_registry.rs` 已有 `ModelRegistry::apply_inventory()`，支持按 provider instance 全量替换 inventory，并从 `logical_mounts` 生成 default items。
@@ -29,7 +29,7 @@
 
 ## 2. 文档要求对照
 
-来自 `doc/aicc/aicc_router.md` 的关键要求：
+来自 `design/aicc/aicc_router.md` 的关键要求：
 
 - Provider instance 以 `provider_instance_name` 为唯一 ID；精确模型名为 `<provider_model_id>@<provider_instance_name>`。
 - Provider 通过 inventory/metadata 声明模型列表、`logical_mounts`、`capabilities`、`attributes`、`pricing`、`health`。
@@ -358,8 +358,8 @@ review 后进入实现阶段时，建议至少验证：
 
 可能联动：
 
-- `doc/aicc/maintenance/how_to_add_provider.md`：新增 provider 指南需要从 alias 注册改成 inventory 声明。
-- `doc/aicc/AICC.md`：旧 `ModelCatalog` alias 设计需要改为新版 inventory + logical tree。
+- `design/aicc/maintenance/how_to_add_provider.md`：新增 provider 指南需要从 alias 注册改成 inventory 声明。
+- `design/aicc/AICC.md`：旧 `ModelCatalog` alias 设计需要改为新版 inventory + logical tree。
 - `src/frame/aicc/tests/*`：大量测试仍基于 `ModelCatalog` 和 string provider_type，需要直接迁移。
 - `src/frame/desktop/src/app/ai-center/*`：如果 UI 展示 provider type、models、health，后续应对接 inventory/metadata。
 

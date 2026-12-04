@@ -1,4 +1,4 @@
-//! Cross-Zone authentication (doc/arch/verify-hub/跨Zone登录断言契约.md): the signed login
+//! Cross-Zone authentication (design/arch/verify-hub/跨Zone登录断言契约.md): the signed login
 //! assertion a device presents to another Zone's verify-hub, and the one custody rule every
 //! service uses to decide whether a signing device may speak for a user or Agent DID.
 

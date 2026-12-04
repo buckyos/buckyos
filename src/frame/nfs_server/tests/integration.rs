@@ -1285,7 +1285,7 @@ async fn paths_through_a_file_are_named_not_internal() {
     assert_eq!(again["existed"], true);
 }
 
-// ---------- file name rules (doc/path_usage.md "文件名规则") ----------
+// ---------- file name rules (design/path_usage.md "文件名规则") ----------
 
 fn rules_of(v: &Value) -> Value {
     assert_eq!(v["error"]["reason"], "unportable_name", "{}", v);

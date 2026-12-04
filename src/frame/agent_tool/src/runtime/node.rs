@@ -1,5 +1,5 @@
 //! `remote_node`: shell and file tools executed by a Node Executor over a
-//! Command Stream (doc/arch/node_exector.md §7). The host injects the
+//! Command Stream (design/arch/node_exector.md §7). The host injects the
 //! connector (stream + App session token); every tool call is one remote
 //! operation whose locator is persisted in the run before it is sent.
 

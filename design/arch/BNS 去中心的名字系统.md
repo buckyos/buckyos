@@ -20,9 +20,9 @@
 | `src/kernel/node_active/active_lib.ts` | 激活时生成设备 key，并构造 `did:dev:<device_public_key.x>` |
 | `src/make_config.ts` | 开发环境的 Owner、Device 和 Zone 身份配置构造入口 |
 | `src/rootfs/local/did_docs/*.doc.json` | 构建时缓存的内置 AppDoc / DID doc |
-| `doc/arch/gateway/zone-boot-config与zone-gateway.md` | DNS TXT `BOOT` / `PKX` / `DEV` 与 ZoneBootConfig 的详细设计 |
-| `doc/arch/02_boot_and_activation.md` | activation -> ZoneBootConfig -> `boot/config` -> trust keys 的启动主链路 |
-| `doc/arch/07_identity_and_rbac.md` | verify-hub、session token、trust keys、RBAC 的当前实现说明 |
+| `design/arch/gateway/zone-boot-config与zone-gateway.md` | DNS TXT `BOOT` / `PKX` / `DEV` 与 ZoneBootConfig 的详细设计 |
+| `design/arch/02_boot_and_activation.md` | activation -> ZoneBootConfig -> `boot/config` -> trust keys 的启动主链路 |
+| `design/arch/07_identity_and_rbac.md` | verify-hub、session token、trust keys、RBAC 的当前实现说明 |
 
 当前 `ZoneDidResolver` 支持两个 HTTP 形态：
 

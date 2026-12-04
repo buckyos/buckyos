@@ -1,4 +1,4 @@
-//! Portable file names (doc/path_usage.md "文件名规则"). A name BuckyOS writes into a
+//! Portable file names (design/path_usage.md "文件名规则"). A name BuckyOS writes into a
 //! Zone data area must be storable unchanged on Linux, macOS and Windows, so a backup
 //! made on one host restores on another without renaming anything.
 //!

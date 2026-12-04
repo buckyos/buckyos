@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-// Files on the system clipboard and in drags (doc/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §2.2, §3, §6): Copy and
+// Files on the system clipboard and in drags (design/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §2.2, §3, §6): Copy and
 // Cut write Zone references with readable names and links plus a desktop record's handle; Paste reads only what the
 // current paste carries.
 

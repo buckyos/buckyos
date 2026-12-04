@@ -310,7 +310,7 @@ mod tests {
     }
 }
 
-/// Object events of the Agent's sessions (`obj://<agent-id>/sessions/<sid>`, doc/key url.md §7): `changed` on every
+/// Object events of the Agent's sessions (`obj://<agent-id>/sessions/<sid>`, design/key url.md §7): `changed` on every
 /// reported state change, `finished` once when a session finishes; what `ctl subscribe` and the kevent bridge follow.
 pub struct SessionEvents {
     pub client: Arc<buckyos_api::KEventClient>,

@@ -3,11 +3,11 @@
 - 状态：beta 2.2 目标设计；现有实现尚未全部满足本文要求
 - 目标读者：OpenDAN Runtime、Task Dispatcher、TaskMgr、Workflow、TaskCenter 集成开发者
 - 相关文档：
-  - `doc/task_mgr/task_mgr.md`
-  - `doc/task_mgr/task_dispatch_center.md`
-  - `doc/task_mgr/task data schema.md`
-  - `doc/opendan/OpenDAN Long Task & Sub-Agent.md`
-  - `doc/opendan/Agent 协作.md`
+  - `design/task_mgr/task_mgr.md`
+  - `design/task_mgr/task_dispatch_center.md`
+  - `design/task_mgr/task data schema.md`
+  - `design/opendan/OpenDAN Long Task & Sub-Agent.md`
+  - `design/opendan/Agent 协作.md`
 - 共享协议：
   - `src/kernel/buckyos-api/src/task_dispatcher.rs`
   - `src/kernel/buckyos-api/src/taskdata.rs`
@@ -444,7 +444,7 @@ TaskData 使用 `buckyos-api::AgentDelegateTaskData`。关键 request 示例：
 - `progress`、`route`、`blocker`、`human_input`、`result`、`error` 由 OpenDAN 更新。
 - 内部创建的任务可以没有 `dispatch_id`，但仍必须设置 `target_agent_id`。
 
-`doc/task_mgr/task data schema.md` 必须与共享 Rust 类型同步，不能保留缺少
+`design/task_mgr/task data schema.md` 必须与共享 Rust 类型同步，不能保留缺少
 `dispatch_id`、`target_agent_id`、`context_refs` 或 `constraints` 的旧 schema。
 
 ## 8. Executor 与 WorkSession
@@ -716,7 +716,7 @@ owner-only recovery，方向正确，但还不能作为本文定义的标准 Exe
 
 1. owner recovery 从固定短周期轮询改为直接唤醒 + 启动扫描 + 低频 indexed backstop。
 2. 若多 Agent 共用 app id，补充按 target Agent 的可索引恢复数据，避免反序列化全部 TaskData。
-3. 同步 `doc/task_mgr/task data schema.md`、共享 API 文档和 TaskCenter 交互文档。
+3. 同步 `design/task_mgr/task data schema.md`、共享 API 文档和 TaskCenter 交互文档。
 
 ## 15. 验证与验收
 

@@ -722,7 +722,7 @@ pub(crate) struct AuthorizedCaller {
     pub principal: CallerPrincipal,
     /// Set for a caller that came through an API Token or a cross-Zone login
     /// (another AICC, or other software): exact models only, no streaming,
-    /// no routing for it (doc/aicc/aicc_user_policy.md §8).
+    /// no routing for it (design/aicc/aicc_user_policy.md §8).
     pub external: Option<ExternalVia>,
 }
 

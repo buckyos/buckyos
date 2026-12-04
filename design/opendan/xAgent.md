@@ -2,7 +2,7 @@
 
 - 状态：v0.4（2026-10-03）；xagent CLI 与 C4–C16 的库内扩展已实施并通过库级与进程级验收（§11.4）。后移项与实施中发现的设计问题见 §11.3、§11.5。
 - 位置：`src/frame/lib_opendan`（二进制 `xagent`，替代 `examples/session.rs`），主文件名是xagent.rs
-- 依据：[Agent Session SDK 实现计划](<./Agent Session SDK 实现计划.md>) v0.10、[长任务与执行体 RFC](<./OpenDAN Long Task & Sub-Agent.md>)、[LLM Context readme](../llm_context/readme.md)、[xllm Rust SDK 参考](../llm_context/xllm_rust_sdk.md)、`doc/opendan/protocol/`
+- 依据：[Agent Session SDK 实现计划](<./Agent Session SDK 实现计划.md>) v0.10、[长任务与执行体 RFC](<./OpenDAN Long Task & Sub-Agent.md>)、[LLM Context readme](../llm_context/readme.md)、[xllm Rust SDK 参考](../llm_context/xllm_rust_sdk.md)、`design/opendan/protocol/`
 - 读者：实施 xagent CLI 的开发者与 Code Agent；实现基线为 `5ef122a2`（输入与 Turn Loop）及 `b9d7fbbe`（媒体降级与实施记录补充），并对照当前仓库的 `libopendan` / `agent_tool` 源码。实施时先检查基线之后的相关变更。
 - 输入设计 Review：2026-10-03，确定三类受控输入 `on_init / on_input / on_context_switch` 与输入前装配的 `semi_subscription_snapshot`（半订阅快照）；模板、装配及提交规则见 §6.2 / §6.4 / §9.5，实施清单见 [输入与 Turn Loop TODO](../../notepads/done/lib-opendan-input-and-turn-loop-todo.md)。
 
@@ -58,7 +58,7 @@ xagent : AgentSession ──InputBus──► 输入批次 ──commit──►
 ### 1.4 验证方式：目标设计优先
 
 - §9 的伪代码是目标设计；它与现有 `drive.rs` 的差距逐条列在 §11，实施就是消差距。
-- 每个实验（§10）都写明"验证哪条边界、什么现象算设计问题"。发现设计问题时的处理顺序：改本文 → 改协议 Spec（`doc/opendan/protocol/`）→ 改代码 → 重生成 fixtures。不允许为了让实验通过往 Runner 里加特例。
+- 每个实验（§10）都写明"验证哪条边界、什么现象算设计问题"。发现设计问题时的处理顺序：改本文 → 改协议 Spec（`design/opendan/protocol/`）→ 改代码 → 重生成 fixtures。不允许为了让实验通过往 Runner 里加特例。
 - xagent 按 §8 实现命令面，复用 `examples/session.rs` 的构造 helper、身份环境和 bin 包装逻辑；旧 CLI 的 schema 导出与工具子命令迁入后，更新调用它的测试、脚本和文档，再删除旧入口。
 
 ### 1.5 实施基线与复用入口

@@ -2,10 +2,10 @@
 
 Backend of BuckyOS HomeStation. One service serves every user of the zone (like Message Center): each user has
 an own home `https://<zone>/home/<user>` (stream, inbox, reading pipeline, private state: its own rows of the
-service's one database and its own buckets), and the zone keeps a zone feed list at `/home/~zone`. Design: [架构设计](<../../../doc/homestation/BuckyOS HomeStation 架构设计.md>) v0.7;
+service's one database and its own buckets), and the zone keeps a zone feed list at `/home/~zone`. Design: [架构设计](<../../../design/homestation/BuckyOS HomeStation 架构设计.md>) v0.7;
 wire formats, endpoints, kRPC methods and implementation choices:
-[协议与实现](<../../../doc/homestation/HomeStation 协议与实现.md>); tables, buckets, keys and who binds what:
-[Durable Data Schema](<../../../doc/homestation/HomeStation Durable Data Schema.md>). The Desktop app is `src/frame/desktop/src/app/homestation`.
+[协议与实现](<../../../design/homestation/HomeStation 协议与实现.md>); tables, buckets, keys and who binds what:
+[Durable Data Schema](<../../../design/homestation/HomeStation Durable Data Schema.md>). The Desktop app is `src/frame/desktop/src/app/homestation`.
 
 ```text
 src/host.rs         the zone service: users → stations (opened on use), DID lookup, zone feed reads, portal kRPC

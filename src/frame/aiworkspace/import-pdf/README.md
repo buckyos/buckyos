@@ -1,6 +1,6 @@
 # import-pdf — PDF pages as editable canvas objects
 
-Implements [PDF 导入与放映方案](../../../../doc/workspace/BuckyOS%20AI%20Workspace%20PDF%20导入与放映方案讨论.md) §3–§5. A
+Implements [PDF 导入与放映方案](../../../../design/workspace/BuckyOS%20AI%20Workspace%20PDF%20导入与放映方案讨论.md) §3–§5. A
 dependency-free TypeScript module like `../import-drawio` (whose `PagePlan`, `buildOperations` and `ImportReport` it
 reuses): pdf.js is handed in, never imported, so the Desktop (Vite alias `@pdf/*`) and Deno run the same code. Files
 import each other with explicit `.ts` extensions.
@@ -81,4 +81,4 @@ worker for the two synchronous qcms resource reads. Vite serves and emits WASM, 
 under `aiworkspace/pdfjs/wasm/` and the DeviceCMYK profile and licence under `aiworkspace/pdfjs/iccs/`, outside the service-worker precache.
 
 The synthetic fixture, browser fidelity checks and result evidence are described in
-[PDF fidelity testing](../../../../doc/testing/pdf-import-fidelity.md). No user document is needed.
+[PDF fidelity testing](../../../../design/testing/pdf-import-fidelity.md). No user document is needed.

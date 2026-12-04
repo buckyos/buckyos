@@ -4,7 +4,7 @@
 //! node_daemon converges on that. A package's online items are downloaded by the nodes themselves; from here the
 //! administrator can only ask a node to try again.
 //!
-//! A package is its AppId (doc/pikg/types.md §3.4). The desired state is kept under the manifest `id`, the one name a
+//! A package is its AppId (design/pikg/types.md §3.4). The desired state is kept under the manifest `id`, the one name a
 //! node's tools root has room for, and records whose package of that name it is: versions are chosen within that AppId,
 //! and another publisher's package of the same id takes its place only when the administrator confirms it (rule 4).
 

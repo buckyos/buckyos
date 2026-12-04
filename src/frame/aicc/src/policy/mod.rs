@@ -1,4 +1,4 @@
-//! User policy evaluation (doc/aicc/aicc_user_policy.md §2).
+//! User policy evaluation (design/aicc/aicc_user_policy.md §2).
 //!
 //! Pure functions over the stored policies, the price list and the current
 //! inventory: who may see which Provider / Model, which coefficients and time

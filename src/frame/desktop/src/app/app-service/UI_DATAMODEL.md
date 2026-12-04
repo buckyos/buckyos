@@ -2,7 +2,7 @@
 
 更新：2026-12-02；源码复核基线：`fe7a75898`。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
 
-依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../doc/App%20安装协议.md)、[PIKG 类型登记](../../../../../../doc/pikg/types.md)。从本目录到仓库根是六层。真实模式的单一事实来源是 `src/sysdlg/app_installer/wire.ts`（后端的返回形状，计划原样回送）和 [data/types.ts](./data/types.ts)（管理操作的视图类型）；原型的是 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)。
+依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../design/App%20安装协议.md)、[PIKG 类型登记](../../../../../../design/pikg/types.md)。从本目录到仓库根是六层。真实模式的单一事实来源是 `src/sysdlg/app_installer/wire.ts`（后端的返回形状，计划原样回送）和 [data/types.ts](./data/types.ts)（管理操作的视图类型）；原型的是 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)。
 
 ## 1. 结构与入口
 

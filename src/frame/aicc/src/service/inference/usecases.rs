@@ -1,5 +1,5 @@
 //! The usecase table, the user layer, routing groups and App bindings
-//! (doc/aicc/aicc_router.md §11–§12).
+//! (design/aicc/aicc_router.md §11–§12).
 
 use super::*;
 use crate::routing::usecase::UsecaseCells;
@@ -119,7 +119,7 @@ pub(crate) fn apply_usecase_set(
 }
 
 impl RuntimeInferencePort {
-    /// Check one layer entry (doc/aicc/aicc_router.md §11.1): the usecase
+    /// Check one layer entry (design/aicc/aicc_router.md §11.1): the usecase
     /// exists; only the zone layer locks or switches the fallback LLM; the
     /// model exists, has the usecase's API type, meets its requirements and
     /// is visible to the caller. A usecase a logical tree update removed
@@ -580,7 +580,7 @@ impl RuntimeInferencePort {
     }
 
     /// Every usecase of the Zone before and after `inventory` is added
-    /// (`provider.validate`, doc/aicc/aicc_router.md §11.4).
+    /// (`provider.validate`, design/aicc/aicc_router.md §11.4).
     pub(crate) async fn coverage_preview(
         &self,
         caller: &AuthorizedCaller,

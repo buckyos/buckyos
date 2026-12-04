@@ -61,14 +61,14 @@
 
 后续实现测试或修改 AICC 协议时，需要同步检查：
 
-- `doc/aicc/aicc_api设计.md`
-- `doc/aicc/aicc_router.md`
-- `doc/aicc/aicc 逻辑模型目录.md`
-- `doc/aicc/maintenance/krpc_aicc_calling_guide.md`
-- `doc/aicc/maintenance/update_aicc_settings_via_system_config.md`
-- `doc/aicc/aicc_provider_plan.md`
-- `doc/aicc/aicc_usage_log_db_requirements.md`
-- `doc/aicc/maintenance/aicc_maintenance_roles.md`
+- `design/aicc/aicc_api设计.md`
+- `design/aicc/aicc_router.md`
+- `design/aicc/aicc 逻辑模型目录.md`
+- `design/aicc/maintenance/krpc_aicc_calling_guide.md`
+- `design/aicc/maintenance/update_aicc_settings_via_system_config.md`
+- `design/aicc/aicc_provider_plan.md`
+- `design/aicc/aicc_usage_log_db_requirements.md`
+- `design/aicc/maintenance/aicc_maintenance_roles.md`
 - `src/kernel/buckyos-api/src/aicc_client.rs`
 - `src/frame/aicc/src`
 - `test/aicc_test`

@@ -1,4 +1,4 @@
-//! Shared model of hybrid SSO (doc/arch/verify-hub/混合SSO技术契约.md): session
+//! Shared model of hybrid SSO (design/arch/verify-hub/混合SSO技术契约.md): session
 //! ceilings carried in signed claims, the D-4 denial codes, the current
 //! identity response, Zone SSO settings, exclusive invites and share entries.
 
@@ -32,7 +32,7 @@ pub enum AuthMethod {
     /// from Control Panel (self-host-group-extension TODO EXT-09).
     AppAccessToken,
     /// A device of another Zone vouched for its user or Agent with a signed assertion
-    /// (doc/arch/verify-hub/跨Zone登录断言契约.md).
+    /// (design/arch/verify-hub/跨Zone登录断言契约.md).
     CrossZoneAssertion,
 }
 

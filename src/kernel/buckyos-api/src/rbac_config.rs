@@ -260,7 +260,7 @@ p, agent,obj://msg-center/objects,read,allow
 p, agent,obj://msg-center/group_inbox/*,read,allow
 p, agent,obj://msg-center/notify,read|write,allow
 
-# Service object roots (doc/key url.md §4.1). Per-object owner, share and public
+# Service object roots (design/key url.md §4.1). Per-object owner, share and public
 # rules stay with each service after this coarse layer.
 p, users, obj://aiworkspace/*, read|list|query|subscribe|write|create, allow
 p, admin, obj://aiworkspace/*, read|list|query|subscribe|write|create, allow
@@ -276,7 +276,7 @@ p, users, obj://opendan, read|list|query, allow
 p, admin, obj://opendan, read|list|query, allow
 p, agent, obj://opendan, read|list|query, allow
 
-# Zone default device (doc/key url.md §3).
+# Zone default device (design/key url.md §3).
 p, users, obj://config/system/default_device, read, allow
 p, app, obj://config/system/default_device, read, allow
 p, agent, obj://config/system/default_device, read, allow

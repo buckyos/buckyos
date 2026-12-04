@@ -1638,7 +1638,7 @@ pub enum AiccErrorCode {
 }
 
 impl AiccErrorCode {
-    /// User policy refusals (doc/aicc/aicc_user_policy.md).
+    /// User policy refusals (design/aicc/aicc_user_policy.md).
     pub fn is_policy_refusal(self) -> bool {
         matches!(
             self,
@@ -1729,7 +1729,7 @@ impl AiccError {
 
     /// Every AICC error travels as a detailed kRPC error: the wire carries
     /// `code` beside the text and the whole error as `data`, so every client
-    /// branches on `code` (doc/aicc/frozen_user_api.md) instead of parsing text.
+    /// branches on `code` (design/aicc/frozen_user_api.md) instead of parsing text.
     pub fn to_krpc_error(&self) -> RPCErrors {
         RPCErrors::Detailed(RPCErrorDetail {
             code: self.code.as_str().to_string(),
@@ -2171,7 +2171,7 @@ pub struct AiccRouteOverlay {
     #[serde(default, skip_serializing_if = "is_default_aicc_policy_config")]
     pub policy: AiccPolicyConfig,
     /// The administrator layer of the usecase table
-    /// (doc/aicc/aicc_router.md §11).
+    /// (design/aicc/aicc_router.md §11).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub usecases: BTreeMap<String, crate::AiccUsecaseRoute>,
 }
@@ -3111,7 +3111,7 @@ pub struct RouteResolveRequest {
     pub estimated_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_output_tokens: Option<u64>,
-    /// A routing group of the caller's quota user (doc/aicc/aicc_router.md §12).
+    /// A routing group of the caller's quota user (design/aicc/aicc_router.md §12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_group: Option<String>,
 }
@@ -3235,7 +3235,7 @@ pub struct LlmChatHelperRequest {
     pub idempotency_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_options: Option<AiTaskOptions>,
-    /// A routing group of the caller's quota user (doc/aicc/aicc_router.md §12).
+    /// A routing group of the caller's quota user (design/aicc/aicc_router.md §12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_group: Option<String>,
 }
@@ -3476,7 +3476,7 @@ pub struct TextToImageHelperRequest {
     pub idempotency_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_options: Option<AiTaskOptions>,
-    /// A routing group of the caller's quota user (doc/aicc/aicc_router.md §12).
+    /// A routing group of the caller's quota user (design/aicc/aicc_router.md §12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_group: Option<String>,
 }
@@ -3855,7 +3855,7 @@ fn image_field_error(message: String, field: &str, expected: Option<Value>, actu
 }
 
 /// Settles image size spellings once at the contract entry (see
-/// doc/aicc/aicc_api设计.md): every `size` becomes its canonical spelling,
+/// design/aicc/aicc_api设计.md): every `size` becomes its canonical spelling,
 /// `aspect_ratio` must be `W:H` and is kept as written, and a pixel size whose
 /// shape differs from `aspect_ratio` by more than 5% is rejected. K tiers and
 /// `auto` name no shape, so they never conflict.
@@ -5875,7 +5875,7 @@ pub struct MetadataProviderStatus {
 }
 
 /// `metadata_feed.status`: the AICC namespace of the configuration
-/// subscription (doc/arch/config_feed.md) and the Providers' convergence.
+/// subscription (design/arch/config_feed.md) and the Providers' convergence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataFeedStatus {

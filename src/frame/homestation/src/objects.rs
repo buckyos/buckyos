@@ -285,7 +285,7 @@ enum Buckets {
 }
 
 /// File contents and objects of the zone, and the users' HomeStation buckets that retain them
-/// (doc/homestation/HomeStation Durable Data Schema.md). Writes to the named store happen
+/// (design/homestation/HomeStation Durable Data Schema.md). Writes to the named store happen
 /// only together with a bucket binding.
 pub struct Storage {
     named: Named,

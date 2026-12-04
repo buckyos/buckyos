@@ -1,5 +1,5 @@
 //! The personal usecase layer, routing groups, App bindings scoped to their owner,
-//! and Zone-wide assignments to individual users (doc/aicc/aicc_router.md §11–§12).
+//! and Zone-wide assignments to individual users (design/aicc/aicc_router.md §11–§12).
 
 use super::policy::new_policy_id;
 use super::*;

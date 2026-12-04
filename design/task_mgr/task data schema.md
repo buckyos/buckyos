@@ -1,6 +1,6 @@
 # Task Data Schema
 
-> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`doc/task_mgr/task-mgr 2.0.md` 是当前
+> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`design/task_mgr/task-mgr 2.0.md` 是当前
 > 总规范）。本文描述的是 1.x 实现，仅作为历史实现输入保留；其中与 2.0 冲突的协议、
 > 状态与数据模型描述一律以 2.0 文档和当前代码为准。
 
@@ -518,7 +518,7 @@ msg-center 为 `input` 类系统通知创建的人工任务（HumanSet，assigne
 }
 ```
 
-结果是 `TaskDataResult::Human`：`{"kind": "human", "action": "answer | dismiss", "values": {"option"?, "text"?}, "submitted_by": "<user>", "submitted_at": <ms>}`，提交时带 `expected_revision`，先到先得。代答（Agent 在会话里替用户回答）另写 task note `notify_proxy`：`answered by <agent> in session <sid> after input <key>`。带 `input.notify` 的任务由 MessageHub 处理（`/messagehub?notify=<id>`），TaskCenter 首页不为它生成 approve / reject 卡片。契约见 `doc/message_hub/System Notify.md`。
+结果是 `TaskDataResult::Human`：`{"kind": "human", "action": "answer | dismiss", "values": {"option"?, "text"?}, "submitted_by": "<user>", "submitted_at": <ms>}`，提交时带 `expected_revision`，先到先得。代答（Agent 在会话里替用户回答）另写 task note `notify_proxy`：`answered by <agent> in session <sid> after input <key>`。带 `input.notify` 的任务由 MessageHub 处理（`/messagehub?notify=<id>`），TaskCenter 首页不为它生成 approve / reject 卡片。契约见 `design/message_hub/System Notify.md`。
 
 ## `opendan.async_tool`
 

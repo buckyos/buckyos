@@ -1,6 +1,6 @@
 # SN（Super Node）
 
-本文配合 `doc/arch/gateway/readme.md`、`doc/arch/gateway/Zone集群化.md` 与 `doc/arch/gateway/zone-boot-config与zone-gateway.md` 阅读，回答三个问题：
+本文配合 `design/arch/gateway/readme.md`、`design/arch/gateway/Zone集群化.md` 与 `design/arch/gateway/zone-boot-config与zone-gateway.md` 阅读，回答三个问题：
 
 1. SN 为什么存在，它解决了什么问题？
 2. 在 Zone 集群化的不同阶段，SN 的角色如何定义、如何演化？

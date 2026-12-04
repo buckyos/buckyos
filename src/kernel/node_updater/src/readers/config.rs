@@ -108,7 +108,7 @@ fn require(ctx: &Context, key: &str, actual: u32, target: u32) -> Result<(), Fai
 }
 
 /// The configuration subscription's trust table, source list, node-local
-/// test file and AICC's feed state (doc/arch/config_feed.md).
+/// test file and AICC's feed state (design/arch/config_feed.md).
 pub(super) fn config_feed(ctx: &mut Context) -> Result<(), Failure> {
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {

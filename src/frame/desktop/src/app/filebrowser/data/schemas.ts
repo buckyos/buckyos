@@ -22,7 +22,7 @@ const RULE_MESSAGES: Partial<Record<portableName.Rule, string>> = {
 
 /**
  * Path-segment names: entries, folders, and Collection groups. Every host
- * must be able to store them (buckyos doc/path_usage.md "文件名规则",
+ * must be able to store them (buckyos design/path_usage.md "文件名规则",
  * `portableName.check`), so a name the user types that breaks a rule is
  * refused with that rule. Surrounding spaces are trimmed and the name is put
  * in NFC (R6): neither is something the user can see to fix.

@@ -416,7 +416,7 @@ objective = "explore unknown territory"
 # ─── prompt 渲染:当前实现是简单 `{var}` 替换 ───────────────
 # `on_init` / `on_behavior_switch` 通过 `llm_context::PromptRenderEngine` 渲染
 # (upon `{{ var }}` + OpenDAN `__VAR__` / `__ENV__` / `__INCLUDE__`)。完整变量契约见
-# `doc/opendan/Agent Enviroment.md` §15.1。提示词内联在 toml 多行字符串里
+# `design/opendan/Agent Enviroment.md` §15.1。提示词内联在 toml 多行字符串里
 # ——一个 behavior 的提示词是一个整体,不拆文件;长内容需要外置时用
 # `__INCLUDE($paths.agent_root/<file>)__`。
 [prompt]

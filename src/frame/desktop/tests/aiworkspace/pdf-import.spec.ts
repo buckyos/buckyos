@@ -1,4 +1,4 @@
-/* PDF import (doc/workspace/BuckyOS AI Workspace PDF 导入与放映方案讨论.md §10 P0): a three-page PDF of mixed
+/* PDF import (design/workspace/BuckyOS AI Workspace PDF 导入与放映方案讨论.md §10 P0): a three-page PDF of mixed
  * proportions (a coloured slide with text, a picture and a box; a slide whose Chinese text uses a predefined CMap and
  * a font the file does not embed; a portrait page) imported from the main menu becomes one new canvas with three page
  * groups and a presentation path; its text is editable, its picture an asset, and the show crops each step to its

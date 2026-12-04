@@ -3,7 +3,7 @@
  * ui-session state.
  *
  * beta2.2 split the legacy single `msg_records` table into two tables that
- * mirror the frozen data model (`doc/message_hub/Message Center.md` §2/§6):
+ * mirror the frozen data model (`design/message_hub/Message Center.md` §2/§6):
  *
  *   mailbox_records   MailboxRecord — an owner's reference to one MsgObject
  *                     (INBOX / SENT / GROUP_INBOX / REQUEST_BOX, RecipientState)

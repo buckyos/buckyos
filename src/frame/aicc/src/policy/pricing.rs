@@ -1,4 +1,4 @@
-//! Credit price list (doc/aicc/aicc_user_policy.md §3): prices by Provider
+//! Credit price list (design/aicc/aicc_user_policy.md §3): prices by Provider
 //! independent model identity or exact model, administrator Credit rates of
 //! Provider cost currencies, and the Credit amount of one usage.
 

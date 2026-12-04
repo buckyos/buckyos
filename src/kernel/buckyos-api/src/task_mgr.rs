@@ -1,6 +1,6 @@
 //! TaskMgr 2.0 shared protocol layer.
 //!
-//! Design: `doc/task_mgr/task-mgr 2.0.md`. This module carries the shared
+//! Design: `design/task_mgr/task-mgr 2.0.md`. This module carries the shared
 //! types, the durable schema DDL, the kRPC request/response payloads, the
 //! `TaskManagerClient` and the server-side handler trait for the Task Core
 //! half of the TaskMgr 2.0 subsystem. The Dispatch Center protocol lives in

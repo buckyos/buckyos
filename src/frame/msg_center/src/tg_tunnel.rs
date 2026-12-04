@@ -2251,7 +2251,7 @@ impl BotApiTgGateway {
     }
 
     /// The attachment's own name under the file name rules (`portable_name::fix`,
-    /// doc/path_usage.md), so a Chinese or Japanese name survives; empty when there
+    /// design/path_usage.md), so a Chinese or Japanese name survives; empty when there
     /// is none, and the caller names it from the message.
     fn sanitize_file_name(raw: &str) -> String {
         let trimmed = raw.trim();

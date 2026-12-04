@@ -29,4 +29,4 @@ pnpm run generate:pikg-samples
 构建本地镜像，再交给 `npx buckyos pikg build/pack/info`；该流程不依赖运行中的
 BuckyOS、Control Panel 或身份。Docker 构建在基础镜像未缓存时可能访问 registry；`pikg build/pack/info` 本身不拉取镜像。
 
-`content-open-handler` 的独立构建和验收见其 [README](content-open-handler/README.md)；独立 skill 包见 [skills_pikg_sample](../../skills_pikg_sample/README.md)，不要用普通 App Installer 安装。完整资料见 [PIKG 文档总览](../../../doc/pikg/README.md)。
+`content-open-handler` 的独立构建和验收见其 [README](content-open-handler/README.md)；独立 skill 包见 [skills_pikg_sample](../../skills_pikg_sample/README.md)，不要用普通 App Installer 安装。完整资料见 [PIKG 文档总览](../../../design/pikg/README.md)。

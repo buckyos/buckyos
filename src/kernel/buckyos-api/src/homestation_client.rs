@@ -16,11 +16,11 @@ pub const HOMESTATION_PROTOCOL_PREFIX: &str = "/home/";
 pub const HOMESTATION_HOST_PREFIX: &str = "homestation";
 
 /// The one database of the service: every user's home (rows carry the `owner` username) and
-/// the zone feed list. Schema in doc/homestation/HomeStation Durable Data Schema.md.
+/// the zone feed list. Schema in design/homestation/HomeStation Durable Data Schema.md.
 pub const HOMESTATION_RDB_INSTANCE_ID: &str = "homestation-main";
 pub const HOMESTATION_RDB_SCHEMA_VERSION: u64 = 4;
 
-/// `user/homestation/<user>/<name>` buckets (doc/homestation/HomeStation Durable Data Schema.md).
+/// `user/homestation/<user>/<name>` buckets (design/homestation/HomeStation Durable Data Schema.md).
 /// Files of the user's published entries, key `<namespace>/<entry key>/<version>/<n>`.
 pub const HOMESTATION_BUCKET_PUBLISHED: &str = "published";
 /// Object versions of the user's published entries, key `<namespace>/<entry key>/<version>`.

@@ -6,7 +6,7 @@
 
 AICC 的 Task Manager 任务结果已经持久保存生成结果、最终模型及 provider 返回的续接信息。本设计只增加从视频内容标识到原 Task Manager 任务的反向索引，使同一视频在重新上传、对象 ID 改变或会话清理后，仍能读取原任务结果并恢复原生续接。索引不重复保存 provider handle、模型或任务结果。
 
-相关接口与实现见 `doc/aicc/aicc_api设计.md`、`src/frame/aicc/src/aicc.rs` 和 `src/kernel/buckyos-api/src/taskdata.rs`。
+相关接口与实现见 `design/aicc/aicc_api设计.md`、`src/frame/aicc/src/aicc.rs` 和 `src/kernel/buckyos-api/src/taskdata.rs`。
 
 ## 2. Data Classification
 

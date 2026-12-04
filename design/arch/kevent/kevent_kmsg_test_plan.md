@@ -47,8 +47,8 @@
 
 本方案只基于当前工作区实际存在的文档和代码设计测试，不引用已删除或工作区不存在的资料。重点参考：
 
-- `doc/arch/kevent.md`
-- `doc/arch/kmsg.md`
+- `design/arch/kevent.md`
+- `design/arch/kmsg.md`
 - `src/kernel/buckyos-api/src/kevent_client.rs`
 - `src/kernel/buckyos-api/src/kevent_ringbuffer.rs`
 - `src/kernel/buckyos-api/src/msg_queue.rs`
@@ -57,11 +57,11 @@
 - `src/kernel/node_daemon/src/kevent_server.rs`
 - `src/test/test_boot_gatweay/*`
 - `test/run.py`
-- `doc/arch/system_events.md`
-- `doc/arch/task_mgr.md`
-- `doc/control_panel/ARCHITECTURE.context.md`
-- `doc/message_hub/Message Tunnel Design.md`
-- `doc/opendan/Agent Task Executor.md`
+- `design/arch/system_events.md`
+- `design/arch/task_mgr.md`
+- `design/control_panel/ARCHITECTURE.context.md`
+- `design/message_hub/Message Tunnel Design.md`
+- `design/opendan/Agent Task Executor.md`
 - `doc/agent_tool/build-in agent-tool手册.md`
 - `src/frame/msg_center/src/msg_center.rs`
 - `src/frame/control_panel/src/message_hub.rs`
@@ -613,7 +613,7 @@ uv run test/run.py -p kevent_kmsg/dv
 
 本测试方案不能面向源码实现细节来设计，也不能把“当前代码怎么写的”直接当成正确行为。测试的判断基准按优先级排列如下：
 
-1. `doc/arch/kevent.md` 和 `doc/arch/kmsg.md` 中定义的定位、语义、协议和边界。
+1. `design/arch/kevent.md` 和 `design/arch/kmsg.md` 中定义的定位、语义、协议和边界。
 2. BuckyOS 生产环境中 kevent / kmsg 应承担的角色：kevent 是尽力通知通道，kmsg 是可靠数据通道。
 3. 模块公开 API、服务入口、调用方使用方式所体现的契约。
 4. 当前源码实现。
@@ -640,7 +640,7 @@ uv run test/run.py -p kevent_kmsg/dv
 | R-02 | kevent 错误码与 HTTP status | 检查非法 eventid/pattern、reader 关闭、daemon 不可用、非法 JSON 是否返回可解释错误，而不是 panic 或 500。 | 高 | HTTP/native 测试断言错误码、status 和响应体。 |
 | R-03 | kevent 数据大小限制一致性 | 文档建议 event data 可到 64KB，但 shared ring slot 当前约 2KB，需要确认生产路径是否可能丢失或失败。 | 高 | 构造 1KB、2KB 附近、超过 slot、接近 64KB 的事件，分别验证 local/service/shared ring/HTTP 路径行为。 |
 | R-04 | kevent 尽力通知行为是否可解释 | 事件允许丢，但不能表现为卡死、坏数据、重复广播风暴或资源泄漏。 | 高 | overflow、peer 防环路、stream 断开清理、daemon restart 场景验证。 |
-| R-05 | kmsg 文档接口与实际 API 对齐 | `doc/arch/kmsg.md` 是基础接口说明，当前 `buckyos-api/src/msg_queue.rs` 增加了权限字段和 `read_message`，需要确认这些行为是否应成为正式对外约定。 | 中高 | 模块测试和报告中列出文档缺口或实现扩展。 |
+| R-05 | kmsg 文档接口与实际 API 对齐 | `design/arch/kmsg.md` 是基础接口说明，当前 `buckyos-api/src/msg_queue.rs` 增加了权限字段和 `read_message`，需要确认这些行为是否应成为正式对外约定。 | 中高 | 模块测试和报告中列出文档缺口或实现扩展。 |
 | R-06 | kmsg 配置字段是否真正生效 | `max_messages`、`retention_seconds`、权限字段等配置若当前未实现，需明确是缺陷、未完成还是文档未定义。 | 高 | 创建带配置的 queue 后写入超过限制、跨 app/user 场景检查；若未实现，在报告中标记设计/实现偏差。 |
 | R-07 | kmsg 可靠性边界 | kmsg 是可靠数据通道，持久化、cursor、ack、重启恢复不能只按当前 happy path 测试。 | 高 | reopen、delete/compact 后 fetch、auto_commit=false 重复读取、commit_ack 后推进。 |
 | R-08 | kevent + kmsg 协作退化路径 | 不能只验证收到 kevent 的快路径，还要验证 kevent 丢失/重启/断流时 kmsg 轮询兜底仍能保证功能。 | 高 | 组合测试中同时覆盖 event-driven 和 polling fallback。 |
@@ -653,16 +653,16 @@ uv run test/run.py -p kevent_kmsg/dv
 
 | 编号 | 模块 | 偏差说明 | 依据 | 状态 | 初步判断 | 验证方式 / 剩余验证 |
 | --- | --- | --- | --- | --- | --- | --- |
-| D-01 | kevent | 文档建议 `data` 字段大小上限可为 64KB，`KEventClient` 也按 64KB 校验；但 shared ringbuffer 单 slot 只有 2048 bytes，且写入的是序列化后的完整 `Event`，因此 2KB 左右以上的 global event 在 shared-ring 路径可能失败。 | `doc/arch/kevent.md` 提到 64KB；`kevent_client.rs` 有 `MAX_EVENT_DATA_SIZE_BYTES = 64 * 1024`；`kevent_ringbuffer.rs` 有 `SLOT_DATA_SIZE = 2048`。 | 已静态确认 | 明确的设计/实现冲突。需要决定是降低文档/API 上限，还是调整 shared ring 传输策略。 | 增加 1KB、2KB、4KB、64KB event 的 local/service/shared ring/HTTP publish 测试，记录各路径行为。 |
-| D-02 | kevent | 文档描述 Node Daemon 通过全 mesh TCP 长连接向所有 peer 广播 global event；当前代码有 `KEventPeerPublisher` 抽象、in-process 测试、container 级和 QEMU/KVM VM 级 native framed 单向投递测试，但 `node_daemon/src/kevent_server.rs` 未看到 peer 连接建立、维护和配置加载。 | `doc/arch/kevent.md` 的 peer daemon 协议和 `remote_peers` 设计；当前 node_daemon kevent server 只启动 HTTP、native TCP 和 shared-ring importer。`test/kevent_kmsg/peer_container` 与 `test/kevent_kmsg/peer_vm` 可验证手工配置 peer 后的单向 framed 投递。 | 部分验证，仍疑似未完整实现 | 生产跨节点自动 peer mesh 能力疑似未落地。 | 已有 container 和 QEMU/KVM VM harness 验证单向 framed peer 投递；剩余验证是完整 `ood1 + node1` BuckyOS DV，确认 node-daemon 是否自动建立和维护 peer 连接。 |
-| D-03 | kevent | 文档说外部 Light SDK 连接任意 daemon 发布事件后应广播到所有 peer；container 和 QEMU/KVM VM harness 已验证“外部 client -> node_a -> node_b”单向可达，但完整任意 daemon / 全 mesh 语义仍依赖 D-02。 | `doc/arch/kevent.md` 说明 Light SDK 只需连接任意 Daemon；当前只有本地 service/HTTP/native publish 路径。harness 显示 framed `PublishGlobal` 到接收端后 `ingress_node` 会变成接收端。 | 部分验证，仍疑似设计语义未完整落地 | 依赖 D-02；当前 framed 协议还不能清晰表达 peer 转发语义。 | 使用 `uv run test/run.py -p kevent_kmsg/peer_container` 和 `uv run test/run.py -p kevent_kmsg/peer_vm` 作为单向可达证据；剩余验证是 peer publish 协议确认和完整双节点 BuckyOS DV。 |
-| D-04 | kevent | 文档的错误码列表只有 `INVALID_EVENTID`、`INVALID_PATTERN`、`DAEMON_UNAVAILABLE`、`TIMER_INVALID_TARGET`、`TIMER_NOT_FOUND`；当前实现额外有 `NOT_SUPPORTED`、`READER_CLOSED`，且 `pull_event` 对不存在 reader 返回 `Ok(None)`，`update_reader` 对不存在 reader 返回 `READER_CLOSED`，生命周期错误语义不一致。 | `doc/arch/kevent.md` 错误码章节；`kevent_client.rs` 的 `KEventError`；`service.rs` 的 `pull_event` / `update_reader`。 | 已静态确认 | 文档与实现不一致，且 API 行为需要统一。 | 模块测试固定关闭/不存在 reader 的 pull/update/remove 行为；报告中建议统一错误语义或补文档。 |
-| D-05 | kevent | 文档强调 EventBus 是尽力通知、无匹配 reader 时静默丢弃；当前 service 在 mirror 到 shared ring 失败时可能让 HTTP publish / external publish 返回错误。这对超大事件是好事还是违反尽力通知语义，需要设计确认。 | `doc/arch/kevent.md` 的尽力通知和静默丢弃语义；`service.rs` 的 `mirror_to_shared_ring` 返回错误链路。 | 待测试验证 | 设计语义不够精确，尤其是“非法/过大事件”是否应失败。 | 构造过大事件，分别验证 publish 返回、reader 接收、日志。 |
-| D-06 | kmsg | 文档和 API 都定义了 `max_messages`、`retention_seconds`，但当前 sled 实现仅保存 config，未在 post/fetch/read 或后台维护中执行最大条数和过期清理。 | `doc/arch/kmsg.md` 的 `QueueConfig`；`msg_queue.rs` 的字段；`sled_msg_queue.rs` 只读取 `sync_write`，未使用 `max_messages` / `retention_seconds`。 | 已静态确认 | 明确的设计/实现冲突。 | 创建 `max_messages=3` / `retention_seconds=1` 的队列，写入和等待后验证 stats/read 是否裁剪。 |
-| D-07 | kmsg | 文档包含 `PermissionDenied` 和权限控制说明；当前 API 增加 `other_app_can_read/write`、`other_user_can_read/write`，但 sled 实现所有 handler 都忽略 `RPCContext`，没有权限校验。 | `doc/arch/kmsg.md` 的权限说明；`msg_queue.rs` 的权限字段；`sled_msg_queue.rs` handler 参数均为 `_ctx`。 | 已静态确认 | 明确的设计/实现冲突或未完成项。 | DV 或 handler test 构造不同 user/app context，验证是否按 config 拒绝读写。 |
-| D-08 | kmsg | kevent 文档把 kmsg 描述为“拉模型（HTTP GET）”，但当前 kmsg HTTP 服务只接受 POST，并通过 kRPC handler 提供 `fetch_messages` / `read_message`。 | `doc/arch/kevent.md` 多处写 kMsgQueue 拉模型（HTTP GET）；`sled_msg_queue.rs` 的 `HttpServer` 只接受 `Method::POST`。 | 已静态确认 | 文档和现实现状不一致。该项先作为当前行为记录和文档偏差，不作为默认测试失败项。 | DV 中记录 POST 可用和 GET 当前 status；报告建议确认最终协议是 HTTP GET 还是 kRPC POST。 |
-| D-09 | kmsg | `sync_write` 当前只在 create/update/post/delete_message_before 等路径触发 flush；订阅状态变化如 subscribe、unsubscribe、fetch auto_commit、commit_ack、seek 没有按 queue config flush。若 `sync_write` 代表 WAL/可靠队列状态，则 cursor 可靠性不足。 | `doc/arch/kmsg.md` 将 `sync_write` 描述为 Write-Ahead-Log 语义；`sled_msg_queue.rs` 中 cursor 更新路径无 flush。 | 已静态确认 | 需要设计确认；对 at-least-once 重启恢复有生产风险。 | sync_write=true 队列中 fetch/ack 后 reopen，验证 cursor 是否稳定；进一步需要 crash 级验证。 |
-| D-10 | kmsg | `doc/arch/kmsg.md` 描述的是基础 trait，没有包含当前公开 API 中的 `read_message`、权限 bool、绝对路径 QueueUrn 透传规则等扩展。 | `doc/arch/kmsg.md` 与 `msg_queue.rs` 差异。 | 文档需补充 | 文档落后于实现，不一定是代码错误，但测试计划和报告要明确当前契约来源。 | 在测试报告里列出“文档未覆盖但当前 API 暴露”的能力，建议补文档。 |
+| D-01 | kevent | 文档建议 `data` 字段大小上限可为 64KB，`KEventClient` 也按 64KB 校验；但 shared ringbuffer 单 slot 只有 2048 bytes，且写入的是序列化后的完整 `Event`，因此 2KB 左右以上的 global event 在 shared-ring 路径可能失败。 | `design/arch/kevent.md` 提到 64KB；`kevent_client.rs` 有 `MAX_EVENT_DATA_SIZE_BYTES = 64 * 1024`；`kevent_ringbuffer.rs` 有 `SLOT_DATA_SIZE = 2048`。 | 已静态确认 | 明确的设计/实现冲突。需要决定是降低文档/API 上限，还是调整 shared ring 传输策略。 | 增加 1KB、2KB、4KB、64KB event 的 local/service/shared ring/HTTP publish 测试，记录各路径行为。 |
+| D-02 | kevent | 文档描述 Node Daemon 通过全 mesh TCP 长连接向所有 peer 广播 global event；当前代码有 `KEventPeerPublisher` 抽象、in-process 测试、container 级和 QEMU/KVM VM 级 native framed 单向投递测试，但 `node_daemon/src/kevent_server.rs` 未看到 peer 连接建立、维护和配置加载。 | `design/arch/kevent.md` 的 peer daemon 协议和 `remote_peers` 设计；当前 node_daemon kevent server 只启动 HTTP、native TCP 和 shared-ring importer。`test/kevent_kmsg/peer_container` 与 `test/kevent_kmsg/peer_vm` 可验证手工配置 peer 后的单向 framed 投递。 | 部分验证，仍疑似未完整实现 | 生产跨节点自动 peer mesh 能力疑似未落地。 | 已有 container 和 QEMU/KVM VM harness 验证单向 framed peer 投递；剩余验证是完整 `ood1 + node1` BuckyOS DV，确认 node-daemon 是否自动建立和维护 peer 连接。 |
+| D-03 | kevent | 文档说外部 Light SDK 连接任意 daemon 发布事件后应广播到所有 peer；container 和 QEMU/KVM VM harness 已验证“外部 client -> node_a -> node_b”单向可达，但完整任意 daemon / 全 mesh 语义仍依赖 D-02。 | `design/arch/kevent.md` 说明 Light SDK 只需连接任意 Daemon；当前只有本地 service/HTTP/native publish 路径。harness 显示 framed `PublishGlobal` 到接收端后 `ingress_node` 会变成接收端。 | 部分验证，仍疑似设计语义未完整落地 | 依赖 D-02；当前 framed 协议还不能清晰表达 peer 转发语义。 | 使用 `uv run test/run.py -p kevent_kmsg/peer_container` 和 `uv run test/run.py -p kevent_kmsg/peer_vm` 作为单向可达证据；剩余验证是 peer publish 协议确认和完整双节点 BuckyOS DV。 |
+| D-04 | kevent | 文档的错误码列表只有 `INVALID_EVENTID`、`INVALID_PATTERN`、`DAEMON_UNAVAILABLE`、`TIMER_INVALID_TARGET`、`TIMER_NOT_FOUND`；当前实现额外有 `NOT_SUPPORTED`、`READER_CLOSED`，且 `pull_event` 对不存在 reader 返回 `Ok(None)`，`update_reader` 对不存在 reader 返回 `READER_CLOSED`，生命周期错误语义不一致。 | `design/arch/kevent.md` 错误码章节；`kevent_client.rs` 的 `KEventError`；`service.rs` 的 `pull_event` / `update_reader`。 | 已静态确认 | 文档与实现不一致，且 API 行为需要统一。 | 模块测试固定关闭/不存在 reader 的 pull/update/remove 行为；报告中建议统一错误语义或补文档。 |
+| D-05 | kevent | 文档强调 EventBus 是尽力通知、无匹配 reader 时静默丢弃；当前 service 在 mirror 到 shared ring 失败时可能让 HTTP publish / external publish 返回错误。这对超大事件是好事还是违反尽力通知语义，需要设计确认。 | `design/arch/kevent.md` 的尽力通知和静默丢弃语义；`service.rs` 的 `mirror_to_shared_ring` 返回错误链路。 | 待测试验证 | 设计语义不够精确，尤其是“非法/过大事件”是否应失败。 | 构造过大事件，分别验证 publish 返回、reader 接收、日志。 |
+| D-06 | kmsg | 文档和 API 都定义了 `max_messages`、`retention_seconds`，但当前 sled 实现仅保存 config，未在 post/fetch/read 或后台维护中执行最大条数和过期清理。 | `design/arch/kmsg.md` 的 `QueueConfig`；`msg_queue.rs` 的字段；`sled_msg_queue.rs` 只读取 `sync_write`，未使用 `max_messages` / `retention_seconds`。 | 已静态确认 | 明确的设计/实现冲突。 | 创建 `max_messages=3` / `retention_seconds=1` 的队列，写入和等待后验证 stats/read 是否裁剪。 |
+| D-07 | kmsg | 文档包含 `PermissionDenied` 和权限控制说明；当前 API 增加 `other_app_can_read/write`、`other_user_can_read/write`，但 sled 实现所有 handler 都忽略 `RPCContext`，没有权限校验。 | `design/arch/kmsg.md` 的权限说明；`msg_queue.rs` 的权限字段；`sled_msg_queue.rs` handler 参数均为 `_ctx`。 | 已静态确认 | 明确的设计/实现冲突或未完成项。 | DV 或 handler test 构造不同 user/app context，验证是否按 config 拒绝读写。 |
+| D-08 | kmsg | kevent 文档把 kmsg 描述为“拉模型（HTTP GET）”，但当前 kmsg HTTP 服务只接受 POST，并通过 kRPC handler 提供 `fetch_messages` / `read_message`。 | `design/arch/kevent.md` 多处写 kMsgQueue 拉模型（HTTP GET）；`sled_msg_queue.rs` 的 `HttpServer` 只接受 `Method::POST`。 | 已静态确认 | 文档和现实现状不一致。该项先作为当前行为记录和文档偏差，不作为默认测试失败项。 | DV 中记录 POST 可用和 GET 当前 status；报告建议确认最终协议是 HTTP GET 还是 kRPC POST。 |
+| D-09 | kmsg | `sync_write` 当前只在 create/update/post/delete_message_before 等路径触发 flush；订阅状态变化如 subscribe、unsubscribe、fetch auto_commit、commit_ack、seek 没有按 queue config flush。若 `sync_write` 代表 WAL/可靠队列状态，则 cursor 可靠性不足。 | `design/arch/kmsg.md` 将 `sync_write` 描述为 Write-Ahead-Log 语义；`sled_msg_queue.rs` 中 cursor 更新路径无 flush。 | 已静态确认 | 需要设计确认；对 at-least-once 重启恢复有生产风险。 | sync_write=true 队列中 fetch/ack 后 reopen，验证 cursor 是否稳定；进一步需要 crash 级验证。 |
+| D-10 | kmsg | `design/arch/kmsg.md` 描述的是基础 trait，没有包含当前公开 API 中的 `read_message`、权限 bool、绝对路径 QueueUrn 透传规则等扩展。 | `design/arch/kmsg.md` 与 `msg_queue.rs` 差异。 | 文档需补充 | 文档落后于实现，不一定是代码错误，但测试计划和报告要明确当前契约来源。 | 在测试报告里列出“文档未覆盖但当前 API 暴露”的能力，建议补文档。 |
 | D-11 | kevent 调用方 | `msg_center` 当前发布 `/msg_center/{owner}/box_{box}_{owner}/changed`，OpenDAN 订阅 inbox 类 box id，control_panel 订阅 inbox/outbox box id。如果未来 msg_center path 或 box id 变化，两个消费方容易静默失效。 | `msg_center.rs` 的 `build_box_changed_event_id`；`message_hub.rs` 的 chat stream patterns；`msg_center_pump.rs` 的 `build_msg_center_event_patterns`。 | 已静态确认风险 | 不是当前实现 bug，但属于调用方约定脆弱点，应固化测试。 | 增加事件生产方和消费方 pattern 兼容性最小验证，验证所有消费方 pattern 能匹配 msg_center 当前发布路径。 |
 
 ## 14. 附录：测试方案维护原则

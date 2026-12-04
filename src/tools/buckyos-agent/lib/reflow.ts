@@ -1,6 +1,6 @@
 // The address rules the Spider library (lib/site/) and the Desktop's Agent
 // Browser share: the normalized URL, `<site>`, `<page>` (an article's id) and
-// the match rules of a source. Rules: doc/opendan/protocol/Agent Browser
+// the match rules of a source. Rules: design/opendan/protocol/Agent Browser
 // Protocol.md §5.1; both sides are checked against
 // test/opendan/fixtures/reflow_vectors.json.
 

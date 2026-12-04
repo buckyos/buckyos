@@ -1,6 +1,6 @@
 //! Task Dispatch Center 2.0 shared protocol layer.
 //!
-//! Design: `doc/task_mgr/task-mgr 2.0.md` §11. The Dispatch Center is the
+//! Design: `design/task_mgr/task-mgr 2.0.md` §11. The Dispatch Center is the
 //! internal durable-queue module of the TaskMgr 2.0 subsystem: it freezes a
 //! DispatchPlan, creates the single public Task up front (via the Task Core
 //! trusted control plane), then mechanically delivers work to registered

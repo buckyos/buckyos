@@ -1,5 +1,5 @@
 /* The online items of extension packages, as Settings › Extension tools and the Agent Browser show them: what a
- * package only declares and each node downloads from the upstream (doc/app_service/paios容器需求.md §6.4). */
+ * package only declares and each node downloads from the upstream (design/app_service/paios容器需求.md §6.4). */
 
 import type { ExtToolsOnlineStatus, ExtToolsPackage, ExtToolsStatusResponse } from '../../../api/settings'
 import type { useI18n } from '../../../i18n/provider'

@@ -22,7 +22,7 @@
 > * AICC **不重新设计**系统已有的：RPC 框架（krpc）、任务生命周期管理（TaskMgr）、事件/日志队列（MsgQueue）。
 > * AICC 只需要：在长任务场景下**生成/关联 task_id**，并将进度与输出写入系统既有的任务事件通道（具体格式/存储/订阅语义以系统组件为准）。
 
-> **Beta 2.2 breaking-change 基线**：AICC 对外接口拆成控制面、typed inference 数据面和 Helper 三层，不保留 legacy all-in-one method、旧字段或兼容别名。Provider 渠道、线上协议和模型语义分别由 Provider Profile、Protocol Adapter 和 Model Driver 表达。最新协议以 `doc/aicc/aicc_api设计.md`、`doc/aicc/provider_profile_schema.md` 和 `doc/aicc/driver_metadata_schema.md` 为准。
+> **Beta 2.2 breaking-change 基线**：AICC 对外接口拆成控制面、typed inference 数据面和 Helper 三层，不保留 legacy all-in-one method、旧字段或兼容别名。Provider 渠道、线上协议和模型语义分别由 Provider Profile、Protocol Adapter 和 Model Driver 表达。最新协议以 `design/aicc/aicc_api设计.md`、`design/aicc/provider_profile_schema.md` 和 `design/aicc/driver_metadata_schema.md` 为准。
 
 ---
 
@@ -185,7 +185,7 @@ Provider mapping 可以确定 ModelUID，但不能修改实际调用使用的 `p
 
 > 这里不讨论 krpc 的通用机制与 JSON 传输细节，只描述 **AICC 的方法语义与字段含义**。
 
-AICC 对外最核心的方法是控制面 `route.resolve` 与数据面 typed inference（`chat.completions.create` / `images.generate`），外加 `helper.*` 组合层；详见 `doc/aicc/aicc_api设计.md`。`cancel` 仍按下文语义工作。
+AICC 对外最核心的方法是控制面 `route.resolve` 与数据面 typed inference（`chat.completions.create` / `images.generate`），外加 `helper.*` 组合层；详见 `design/aicc/aicc_api设计.md`。`cancel` 仍按下文语义工作。
 
 公开调用必须使用以下入口之一：
 
@@ -195,7 +195,7 @@ AICC 对外最核心的方法是控制面 `route.resolve` 与数据面 typed inf
 
 ### 4.1 请求/响应
 
-请求与响应结构以 `doc/aicc/aicc_api设计.md` 和 `doc/aicc/maintenance/krpc_aicc_calling_guide.md` 为准。不要发送 `method: "complete"`；该名称只存在于内部执行链路和历史资料中。
+请求与响应结构以 `design/aicc/aicc_api设计.md` 和 `design/aicc/maintenance/krpc_aicc_calling_guide.md` 为准。不要发送 `method: "complete"`；该名称只存在于内部执行链路和历史资料中。
 
 **要点**：
 

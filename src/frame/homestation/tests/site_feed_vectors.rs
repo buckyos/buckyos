@@ -1,4 +1,4 @@
-//! The FeedObject shell of a personal-site article (`doc/opendan/protocol/Personal Site Protocol.md` §3.4):
+//! The FeedObject shell of a personal-site article (`design/opendan/protocol/Personal Site Protocol.md` §3.4):
 //! the vectors `src/tools/buckyos-agent/lib/site/feed.ts` is checked against give the same verdict and ObjId here.
 
 use homestation::protocol::{obj_id_of, validate_feed_object, FeedObject, OBJ_TYPE_FEED};

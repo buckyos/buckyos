@@ -2,7 +2,7 @@
 //! in a zone) for every user's home and the zone feed list. Each station works on its own
 //! rows: [`Db::for_owner`] gives a handle whose [`Conn`] carries the owner (username) that
 //! every user-table statement filters and writes. Schema: `buckyos_api::HOMESTATION_RDB_SCHEMA_SQLITE`,
-//! doc/homestation/HomeStation Durable Data Schema.md. All access goes through `Db::call`, which
+//! design/homestation/HomeStation Durable Data Schema.md. All access goes through `Db::call`, which
 //! runs on the blocking pool.
 
 use crate::error::{HsError, HsResult};

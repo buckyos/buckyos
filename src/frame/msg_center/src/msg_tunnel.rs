@@ -2,7 +2,7 @@
 //! Delivery executor registry.
 //!
 //! `DeliveryExecutor` is the shared interface both transport families
-//! implement (see `doc/message_hub/Message Tunnel Design.md` §2):
+//! implement (see `design/message_hub/Message Tunnel Design.md` §2):
 //!
 //! - MessageHub — native zone↔zone transport for shareable DIDs;
 //! - MessageTunnel — external platform adapters (Telegram/Email/Lark…)

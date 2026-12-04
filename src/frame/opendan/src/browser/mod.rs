@@ -21,7 +21,7 @@
 //! - [`hint`]: what kind of page the user looks at; [`visits`]: which pages they looked at.
 //! - [`sign_ins`]: the sites the owner signed in to; [`storage`]: the room the browser takes.
 //!
-//! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
+//! [Agent Browser Protocol]: ../../../../../design/opendan/protocol/Agent%20Browser%20Protocol.md
 
 pub mod background;
 pub mod cdp;

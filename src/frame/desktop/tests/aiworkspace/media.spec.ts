@@ -1,4 +1,4 @@
-/* Media assets (doc/workspace/BuckyOS AI Workspace 多媒体对象.md): a video, a sound, a PDF and another file dropped on
+/* Media assets (design/workspace/BuckyOS AI Workspace 多媒体对象.md): a video, a sound, a PDF and another file dropped on
  * a free canvas get their poster or card, play in place or open the preview. The media are made by the test (the video
  * by the browser's MediaRecorder). Screenshots go to test-results/aiworkspace-media/. */
 

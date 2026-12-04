@@ -9,7 +9,7 @@
 3. 通过各 Provider instance 的线上模型完成其支持的 API type 推理。
 4. 通过 message-tunnel、MessageHub、msg-center 和 Jarvis 完成真实多模态、多轮消息任务。
 
-本文是测试需求文档，不规定唯一的 runner 实现方式。当前 T1/T1.5/T2 的 case manifest、Mock Provider、fixture、报告器和执行脚本见 [验收工具](README.md)，T3 见 [Jarvis Media DV](../../jarvis_media_dv/README.md)。[maintenance/acceptance](../../../doc/aicc/maintenance/acceptance/README.md) 保留旧 L1–L4 设计拆分，仅用于历史追溯，不能替代当前分层与 runner。
+本文是测试需求文档，不规定唯一的 runner 实现方式。当前 T1/T1.5/T2 的 case manifest、Mock Provider、fixture、报告器和执行脚本见 [验收工具](README.md)，T3 见 [Jarvis Media DV](../../jarvis_media_dv/README.md)。[maintenance/acceptance](../../../design/aicc/maintenance/acceptance/README.md) 保留旧 L1–L4 设计拆分，仅用于历史追溯，不能替代当前分层与 runner。
 
 ## 2. 适用范围
 
@@ -346,7 +346,7 @@ T1 Runner 必须加载 4.5 节的独立路由暴露契约，并基于 `models.li
 
 ### 7.7 Fallback 与运行时错误
 
-原则见 [aicc_router.md §9](../../../doc/aicc/aicc_router.md#9-fallback-与失败处理)。T1 用例（`test/aicc_test/acceptance/run_t1_gateway.ts`）中断言自动切换、`runtime_failover`、父目录回退的部分已于 2026-11-27 改为下列行为。
+原则见 [aicc_router.md §9](../../../design/aicc/aicc_router.md#9-fallback-与失败处理)。T1 用例（`test/aicc_test/acceptance/run_t1_gateway.ts`）中断言自动切换、`runtime_failover`、父目录回退的部分已于 2026-11-27 改为下列行为。
 
 必须覆盖：
 
@@ -586,7 +586,7 @@ T2 不覆盖同一 API type 的格式全集、多输入规模边界、参数排�
 - `audio.asr`：语音音频到文本、时间戳和 speaker 信息，后两项按官方能力判定。
 - `audio.music`：文本或参考音频到音乐音频。
 - `audio.enhance`：音频到降噪、分离、修复或增强后的音频，具体 operation 按官方能力判定；同 Provider/model 支持时可使用 `audio.tts` 前置生成物作为输入。
-- `video.generate`：文本到视频；模型不支持纯文本时使用其合同允许的最小条件（如首帧），同 Provider/model 支持时可使用 `image.txt2img` 前置生成物作为关键帧或参考图。首帧、首尾帧和参考素材的组合与限制由 T1.5 按模型合同覆盖（见 [video_generation.md](../../../doc/aicc/video_generation.md)）。
+- `video.generate`：文本到视频；模型不支持纯文本时使用其合同允许的最小条件（如首帧），同 Provider/model 支持时可使用 `image.txt2img` 前置生成物作为关键帧或参考图。首帧、首尾帧和参考素材的组合与限制由 T1.5 按模型合同覆盖（见 [video_generation.md](../../../design/aicc/video_generation.md)）。
 - `video.edit`：源视频加编辑指令到视频；同 Provider/model 支持时优先使用 `video.generate` 前置生成物作为输入。
 - `video.extend`：可续作视频及其 Provider/source operation 状态到延长视频；同 Provider/model 支持时必须使用 `video.generate` 前置生成物或其可审计 continuation source。
 - `video.upscale`：视频到高分辨率视频；同 Provider/model 支持时可使用 `video.generate` 前置生成物作为输入。
@@ -818,7 +818,7 @@ T1 的 `task.restart_recovery` 和 `config.restart_consistency` 必须通过受�
 - `service.reload_settings` 成功和失败，并验证 `buckyos-api::aicc_client` 及全部调用方只发送该 method；`reload_settings` 和错误拼写均被拒绝。
 - 非法新配置失败后继续使用旧配置。
 - Provider validate/add/update/delete/refresh models；`provider.update` 覆盖 enable/disable、base_url/credential/Profile/Adapter/discovery 修改、revision 冲突和实例停止/替换生命周期。
-- 配置订阅（[config_feed](../../../doc/arch/config_feed.md)，命名空间 `aicc`）的管理面：`metadata_feed.status`、`metadata_feed.check_now`、`metadata_items.list` 的字段、`generation` / 各 Provider `metadata_applied_seq` 状态和 RBAC（`check_now` 要求写 settings 权限）；control_panel `config_feed.publishers.get/set`、`config_feed.sources.get/set` 只接受管理员，写入前按组件的解析器校验，`version` 过期时拒绝（`config_feed_settings_conflict`）。
+- 配置订阅（[config_feed](../../../design/arch/config_feed.md)，命名空间 `aicc`）的管理面：`metadata_feed.status`、`metadata_feed.check_now`、`metadata_items.list` 的字段、`generation` / 各 Provider `metadata_applied_seq` 状态和 RBAC（`check_now` 要求写 settings 权限）；control_panel `config_feed.publishers.get/set`、`config_feed.sources.get/set` 只接受管理员，写入前按组件的解析器校验，`version` 过期时拒绝（`config_feed_settings_conflict`）。
 - 多 instance 独立更新与删除。
 - Provider 停止、禁用、删除、reload 替换和 AICC 服务退出都必须向对应库存刷新定时任务循环发送幂等 `Stop` 事件并等待优雅退出；验证停止后没有新探测、孤儿定时器或迟到的 inventory/health 写入，重新启用后创建新循环并从持久 seq 继续收敛。
 - metadata 发布：用 `config-feed build` + `sign` 生成发布文件夹，由测试的静态服务（或本机 `cyfs-dir`）发布；测试发布者的公钥和地址写进节点本地 `etc/config_feed/local.json`（本机测试文件）或经 control_panel 写进 `system/publisher_trust`、`system/config_feed/sources`。调用 `metadata_feed.check_now` 后，`metadata_feed.status` 显示这个地址成功、这个发布者已接受的快照，`metadata_items.list` 里改过的项来源变为该发布者；未信任或信用为负的发布者、kid 不符、错命名空间或通道、快照回退、同 `iat` 不同内容、ObjId 与内容不符都被拒收，生效配置和 `generation` 不变。

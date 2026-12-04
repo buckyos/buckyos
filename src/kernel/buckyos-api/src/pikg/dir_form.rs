@@ -1,4 +1,4 @@
-//! The `dir` form of a sub package (doc/pikg/format.md): the content is a DirObject; every object of its closure is
+//! The `dir` form of a sub package (design/pikg/format.md): the content is a DirObject; every object of its closure is
 //! an entry `objects/<objid>.json` and every chunk a stored entry `chunks/<chunk id>`.
 
 use super::{canonical_object, invalid, io_err, open_archive, read_entry_limited, PikgResult, PikgSource};

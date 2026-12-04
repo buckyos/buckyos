@@ -382,7 +382,7 @@ servers:
                 # /home/~zone/...（Zone 汇总列表），原样转发；鉴权由服务自己做。
                 global SERVICE_ID="homestation";
               elif match $REQ.path "/kapi/dfs/*" then
-                # DFS 的 DID Object Provider（obj://dfs/<path>，doc/key url.md §4.1）：
+                # DFS 的 DID Object Provider（obj://dfs/<path>，design/key url.md §4.1）：
                 # nfs-server 承接，与 cyfs:///<path> 同一资源、同一路径 ACL。
                 global SERVICE_ID="nfs-server";
               elif match $REQ.path "/kapi/task-dispatcher*" then

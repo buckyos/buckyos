@@ -54,7 +54,7 @@ pnpm run test:models
   - 裸 `xxx@provider`：来自 provider inventory 的 level-1 mount（`logical_mounts`）。
   - `[ref: name → llm.xxx]  (w=权重)`：来自 `SessionConfig.logical_tree` 的 level-2 item，
     指向另一个 logical path。AICC 启动 / reload 时按
-    `doc/aicc/aicc 逻辑模型目录.md` 第 4 节、由 `default_logical_tree.rs` **逐字**
+    `design/aicc/aicc 逻辑模型目录.md` 第 4 节、由 `default_logical_tree.rs` **逐字**
     构造 `llm.plan` / `llm.code` / `llm.swift` / `llm.reason` / `llm.vision` /
     `llm.long` / `llm.fallback` 7 个 LLM level-2 节点（含 `opus` / `qwen_max` /
     `deepseek` / `kimi` / `glm` / `grok` 等 item，即便当前 zone 没装对应 provider 也保留）。

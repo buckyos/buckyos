@@ -1,4 +1,4 @@
-//! AICC API Tokens (doc/aicc/aicc_user_policy.md §8): one row per token,
+//! AICC API Tokens (design/aicc/aicc_user_policy.md §8): one row per token,
 //! keeping only the sha256 of its secret.
 
 use super::*;

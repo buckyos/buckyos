@@ -434,7 +434,7 @@ export async function withExhaustedProviderQuota<T>(session: Pick<GatewaySession
   finally { await session.aicc.call("quota.rule.delete", { rule_id: created.rule.rule_id, expected_version: created.rule.version }); }
 }
 
-// The caller's own usecase layer (doc/aicc/aicc_router.md §11-§12): set the
+// The caller's own usecase layer (design/aicc/aicc_router.md §11-§12): set the
 // model and/or "when unavailable" policy of one usecase while `execute` runs,
 // then clear both cells.
 export async function withUsecaseRoute<T>(
@@ -3080,7 +3080,7 @@ async function runCases(
     return `${rejected ? "invalid update rejected" : "invalid update restored"}; original Provider remained callable after rollback`;
   });
 
-  // ── Configuration subscription (doc/arch/config_feed.md): a test publisher signs
+  // ── Configuration subscription (design/arch/config_feed.md): a test publisher signs
   // a publish folder with `config-feed`, a static server serves it, the publisher
   // key and source go into the node-local test file (or system-config through
   // Control Panel), and every step goes through `metadata_feed.check_now`. ──

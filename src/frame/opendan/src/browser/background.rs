@@ -5,7 +5,7 @@
 //! and the agent go on in their tabs. One run works in the browser at a
 //! time; the others wait their turn.
 //!
-//! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
+//! [Agent Browser Protocol]: ../../../../../design/opendan/protocol/Agent%20Browser%20Protocol.md
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

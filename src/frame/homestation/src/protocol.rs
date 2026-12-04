@@ -1,7 +1,7 @@
 //! Cross-node objects of the HomeStation architecture (v0.6 §5, §16.5, E01–E17) and the
 //! rules every receiver applies before trusting them. Wire names follow the architecture
 //! examples; implementation choices for the items left open in §21 are listed in
-//! `doc/homestation/HomeStation 协议与实现.md`.
+//! `design/homestation/HomeStation 协议与实现.md`.
 
 use ndn_lib::{build_named_object_by_json, ObjId};
 use serde::{Deserialize, Serialize};
@@ -422,7 +422,7 @@ impl HomeRef {
         Self { zone: zone.trim_end_matches('.').to_ascii_lowercase(), user: user.to_string() }
     }
 
-    /// `https://<zone>/home/<user>`: the default Object URL, also across zones (doc/key url.md §6).
+    /// `https://<zone>/home/<user>`: the default Object URL, also across zones (design/key url.md §6).
     pub fn base(&self) -> String {
         format!("https://{}/home/{}", self.zone, self.user)
     }

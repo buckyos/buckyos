@@ -418,7 +418,7 @@ impl PolicyService {
     }
 
     /// Models a Credit-billed caller cannot use for lack of a price
-    /// (doc/aicc/aicc_user_policy.md: no price is not free).
+    /// (design/aicc/aicc_user_policy.md: no price is not free).
     pub(crate) async fn unpriced_models(
         &self,
         snapshot: &crate::runtime::RuntimeSnapshot,

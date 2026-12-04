@@ -5666,7 +5666,7 @@ impl AiccLlmClient {
     }
 
     /// The model a routed request lands on must search by itself: AICC never
-    /// switches models (doc/aicc/aicc_router.md §9), and requiring
+    /// switches models (design/aicc/aicc_router.md §9), and requiring
     /// `web_search` would route past the usecase's own model to one that
     /// can. So the route is resolved as it would be without web search, and
     /// a model that cannot search fails the call.
@@ -5708,7 +5708,7 @@ impl AiccLlmClient {
 }
 
 /// `ProviderFailure::Refused.code` of the AICC refusals
-/// (doc/aicc/aicc_user_policy.md §6); also the `RunErrorRecord.kind` hosts read.
+/// (design/aicc/aicc_user_policy.md §6); also the `RunErrorRecord.kind` hosts read.
 pub const REFUSED_QUOTA_EXHAUSTED: &str = "quota_exhausted";
 /// The user's AI Credit balance is used up (not a Provider account balance).
 pub const REFUSED_CREDIT_INSUFFICIENT: &str = "credit_insufficient";
@@ -5725,7 +5725,7 @@ pub const REFUSED_POLICY_DENIED: &str = "policy_denied";
 /// 401 / 403): a run paused on it resumes once the credential is fixed.
 pub const REFUSED_CREDENTIALS: &str = "credentials";
 
-/// A refusal under the user's AI policy (doc/aicc/aicc_user_policy.md §6):
+/// A refusal under the user's AI policy (design/aicc/aicc_user_policy.md §6):
 /// a limit, the Credit balance or the visibility of a model, as opposed to a
 /// request no configured model can serve or a denied caller.
 pub fn is_user_policy_refusal(code: &str) -> bool {
@@ -5738,7 +5738,7 @@ pub fn is_user_policy_refusal(code: &str) -> bool {
     )
 }
 
-/// AICC 的拒绝：用户策略（doc/aicc/aicc_user_policy.md §6）、没有能服务这个请求的
+/// AICC 的拒绝：用户策略（design/aicc/aicc_user_policy.md §6）、没有能服务这个请求的
 /// 模型、模型不支持所请求的操作或参数、调用方被拒绝；原样重试不会成功，即使标了
 /// `retriable`。暂不可用的策略状态可以稍后重试。
 fn aicc_refusal(code: AiccErrorCode) -> Option<ProviderFailure> {
@@ -12155,7 +12155,7 @@ there]]></write_file>
                 assert_eq!(record.kind, reason);
                 let condition = record.condition.unwrap();
                 assert!(condition.contains(hint), "{reason}: {condition}");
-                // AICC never switches models (doc/aicc/aicc_router.md §9).
+                // AICC never switches models (design/aicc/aicc_router.md §9).
                 assert!(!condition.contains("automatic"), "{reason}: {condition}");
             }
             assert!(!is_user_policy_refusal(reason));

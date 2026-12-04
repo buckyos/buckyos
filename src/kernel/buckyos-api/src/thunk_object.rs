@@ -1,7 +1,7 @@
 //! FunctionObject / ThunkObject contract.
 //!
 //! Object hashes only cover the fields that decide "same input, same result"
-//! (doc/workflow/wokflow engine.md, notepads/llm-media-pipeline-workflow-todo.md §2.3):
+//! (design/workflow/wokflow engine.md, notepads/llm-media-pipeline-workflow-todo.md §2.3):
 //!
 //! - [`FunctionObject`] (`func:<hex>`): how the result is computed and the call
 //!   contract. Descriptive and scheduling fields live in [`FunctionRegistration`],

@@ -1,4 +1,4 @@
-//! The `logical_tree` catalog (doc/aicc/aicc 逻辑模型目录.md): checks of the
+//! The `logical_tree` catalog (design/aicc/aicc 逻辑模型目录.md): checks of the
 //! file on its own, checks against the Model Drivers of the same snapshot,
 //! and the registry inputs it gives.
 //!

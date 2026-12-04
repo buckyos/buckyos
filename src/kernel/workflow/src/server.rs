@@ -1,6 +1,6 @@
 //! kRPC 入口分发与各 method 的真正实现。
 //!
-//! 方法清单与 [doc/workflow/workflow service.md](../../../../doc/workflow/workflow%20service.md) §3
+//! 方法清单与 [design/workflow/workflow service.md](../../../../design/workflow/workflow%20service.md) §3
 //! 严格对齐：
 //!
 //! - §3.1 Definition：`submit_definition` / `get_definition` / `list_definitions` /

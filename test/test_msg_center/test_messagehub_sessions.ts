@@ -187,7 +187,7 @@ try {
 
   console.log("7. object access route");
   // The route serves attachments read through a message (and hosted group messages); a
-  // private message's own id is no attachment (doc/message_hub/Message Center.md).
+  // private message's own id is no attachment (design/message_hub/Message Center.md).
   const objectUrl = `https://${zoneHost}/kapi/msg-center/objects/${encodeURIComponent(String(sent.msg_id))}`;
   const unauthenticated = await fetch(objectUrl);
   await unauthenticated.body?.cancel();

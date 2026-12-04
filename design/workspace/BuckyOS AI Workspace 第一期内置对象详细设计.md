@@ -1887,14 +1887,14 @@ planning → running → validating → waiting_confirmation → applying → su
 5. `src/kernel/buckyos-api/src/rbac_config.rs`：`g, system:aiworkspace, frame`。
 6. `node_control.rs` 的 `PROCESS_KILL_BASELINE`；`src/stop.py`、`src/rootfs/bin/stop.py`、`stop.ps1`、`stop_osx.sh`。
 7. `src/rootfs/bin/aiworkspace/kernel_pkg.toml`；根 `.gitignore`。
-8. `doc/port_usage.md`。端口：**4120**（已确认；核查时未被任何内核/框架代码引用）。
+8. `design/port_usage.md`。端口：**4120**（已确认；核查时未被任何内核/框架代码引用）。
 9. 网关：使用通用 `/kapi/aiworkspace` 规则，不需要改 `boot_gateway.yaml`。
 
 已有 zone 不会自动获得新服务的 spec，DV 环境需按既有做法重建或手写 system_config 键。
 
 ### 8.3 存储位置与数据库库
 
-- 路径规范（`doc/path_usage.md` L74–99、L136–145）：软重置会删除服务数据与缓存分区，保留 `user_data`（`data/$appid`）与 `storage`。Workspace 文档是用户数据，必须放在软重置保留的位置。`runtime.get_data_folder()` 对内核/框架服务返回 `$ROOT/data/<app_id>`，与 `user_data` 分区一致。**建议**：文档库放在 `runtime.get_data_folder()/workspaces/`。注意 `buckyos-kit` 的 `get_buckyos_service_data_dir()` 返回的是 `data/var/<name>`（会被软重置清除），不要用它存文档。
+- 路径规范（`design/path_usage.md` L74–99、L136–145）：软重置会删除服务数据与缓存分区，保留 `user_data`（`data/$appid`）与 `storage`。Workspace 文档是用户数据，必须放在软重置保留的位置。`runtime.get_data_folder()` 对内核/框架服务返回 `$ROOT/data/<app_id>`，与 `user_data` 分区一致。**建议**：文档库放在 `runtime.get_data_folder()/workspaces/`。注意 `buckyos-kit` 的 `get_buckyos_service_data_dir()` 返回的是 `data/var/<name>`（会被软重置清除），不要用它存文档。
 - 仓库中 rusqlite（0.32.1，bundled）与 sqlx 并存。实现技能要求 rusqlite 调用走 `spawn_blocking`、开 WAL。交付清单倾向结构化数据使用系统 RDB 实例（sqlx，由 scheduler spec 声明）。
 - 【已确认 2026-10-04】每个 Workspace 一个文件夹，内含 rusqlite 管理的 `doc.sqlite` 与 `local.sqlite`（§4.1）；不使用系统 RDB 实例，没有服务级数据库。这与交付清单“结构化数据使用系统 RDB 实例”的一般建议不同，理由是文件夹即文档的可迁移单元，且写执行者需要对单写连接做精确事务控制和一致性备份。
 

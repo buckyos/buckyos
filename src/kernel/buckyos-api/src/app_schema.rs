@@ -844,7 +844,7 @@ pub struct AgentTemplateRecord {
     pub bucket_key: String,
     pub bucket_version: u64,
     pub installed_at: u64,
-    /// Rule 3 (doc/pikg/types.md): who approved it, the levels, the source.
+    /// Rule 3 (design/pikg/types.md): who approved it, the levels, the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pikg: Option<crate::pikg_trust::PikgInstallRecord>,
 }

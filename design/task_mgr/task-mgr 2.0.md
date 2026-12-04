@@ -5,12 +5,12 @@
 - 兼容性：beta 2.2 breaking change，不提供旧 TaskMgr/Dispatcher 协议兼容层
 - 目标读者：TaskMgr、Task Dispatch Center、Scheduler、Workflow、OpenDAN、Task Center UI 开发者
 - 相关文档：
-  - `doc/task_mgr/task_mgr.md`：当前 TaskMgr 1.x 实现说明
-  - `doc/task_mgr/task_dispatch_center.md`：当前 beta 2.2 Dispatcher 实现与历史决策记录；不是
+  - `design/task_mgr/task_mgr.md`：当前 TaskMgr 1.x 实现说明
+  - `design/task_mgr/task_dispatch_center.md`：当前 beta 2.2 Dispatcher 实现与历史决策记录；不是
     TaskMgr 2.0 的并列规范，2.0 语义以本文为准
-  - `doc/task_mgr/task data schema.md`：当前 TaskData 类型资产；2.0 实施时迁移为 Task Schema
-  - `doc/arch/scheduler/scheduler.md`：Scheduler 的纯决策、原子写回和无自有队列边界
-  - `doc/arch/rdb_mgr 数据分区改进需求.md`：§15.2 Storage Domain 依赖的 rdb_mgr 分区能力
+  - `design/task_mgr/task data schema.md`：当前 TaskData 类型资产；2.0 实施时迁移为 Task Schema
+  - `design/arch/scheduler/scheduler.md`：Scheduler 的纯决策、原子写回和无自有队列边界
+  - `design/arch/rdb_mgr 数据分区改进需求.md`：§15.2 Storage Domain 依赖的 rdb_mgr 分区能力
 
 ## 1. 设计目标
 
@@ -870,7 +870,7 @@ Dispatcher 不根据 caller 类型切换协议，同一个 frozen DispatchPlan �
 delivery redelivery 的工作才进入 Dispatcher。Task Core 对 Dispatcher 保持零依赖；Dispatcher
 通过 Task Core API 创建和绑定标准 Task。
 
-Scheduler 的硬边界来自 `doc/arch/scheduler/scheduler.md`：Scheduler 是算法型轻状态组件，
+Scheduler 的硬边界来自 `design/arch/scheduler/scheduler.md`：Scheduler 是算法型轻状态组件，
 每轮基于 frozen system-config snapshot 做纯内存推导，并把全部决策以单笔 `exec_tx` 原子写回。
 Scheduler 不拥有队列、lease、redelivery、恢复扫描或独占持久状态；崩溃只停止产生新决策，
 已经执行的动作和已排队的 Task 不受影响。
@@ -1500,7 +1500,7 @@ System domain 的 Task 也读它做校验。已发布的 schema 行不可变（�
   - `local` 分区：System domain，`$buckyos_root/local/task-manager/task-mgr-main.db`。
   一份声明覆盖两个分区，从配置上就杜绝了两边 DDL 或版本漂移。
 - `rdb_mgr` 当前只解析 `$appdata` 和 `$instance` 两个占位符，且一个 instance 只能落在 `data/`。
-  本设计依赖 `doc/arch/rdb_mgr 数据分区改进需求.md`：instance 声明 `partitions`，按分区解析出
+  本设计依赖 `design/arch/rdb_mgr 数据分区改进需求.md`：instance 声明 `partitions`，按分区解析出
   `$partdata`（`local` 分区等价于 `get_buckyos_service_local_data_dir(service_name)`），
   `task-mgr-main` 一份声明同时覆盖 `user_data` 和 `local`。不能用写死的绝对路径代替，那会破坏
   `BUCKYOS_ROOT` 的可配置性和单元测试隔离。
@@ -1930,7 +1930,7 @@ Task 行不是账本真相源，也不负责配额扣减。父 Task 聚合子 Ta
   `workflow.run` 撞名，run tree 因此保留 `workflow.run_tree/v1`。`TaskDataType::ALL` 与
   `builtin_task_schemas()` 的覆盖关系有测试守护，新增 TaskDataType 忘记登记会直接失败。
 - Storage Domain（§15.2）：`buckyos-api/src/rdb_mgr.rs` 按
-  `doc/arch/rdb_mgr 数据分区改进需求.md` 支持数据分区；
+  `design/arch/rdb_mgr 数据分区改进需求.md` 支持数据分区；
   `buckyos-api/src/task_mgr.rs` 增加 `StorageDomain`、instance 的 `partitions` 声明和
   `default_storage_domain`；`task_manager/src/task_store.rs` 同时打开两个同 schema 的 pool 并按
   domain 路由；`server.rs` 推导并冻结 domain、拒绝跨 domain 的 parent、按 domain 归并 list 查询；
@@ -1940,7 +1940,7 @@ Task 行不是账本真相源，也不负责配额扣减。父 Task 聚合子 Ta
   深链接。
 - Scheduler 不新增 store、队列或恢复协议；如接入异步 thunk 或批量动作，仅输出 frozen
   DispatchPlan 并调用 Dispatcher。
-- 本文是 TaskMgr 2.0 的总规范；`doc/task_mgr/task_mgr.md`、`task_dispatch_center.md`、
+- 本文是 TaskMgr 2.0 的总规范；`design/task_mgr/task_mgr.md`、`task_dispatch_center.md`、
   `task data schema.md` 仅作为 1.x/beta 2.2 实现输入，实施后标记为历史版本或拆成不重复定义
   2.0 语义的实现说明。
 

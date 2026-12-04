@@ -28,7 +28,7 @@ pub const MANIFEST_FILE: &str = "aiws-manifest.json";
 pub const AIWS_SUB_PACKAGE: &str = "aiws";
 /// Files of one package (all controls).
 pub const MAX_PACKAGE_FILES: usize = 4096;
-/// Unpacked bytes of one package (doc/pikg/types.md: the `aiws` limit, the whole package and its payload).
+/// Unpacked bytes of one package (design/pikg/types.md: the `aiws` limit, the whole package and its payload).
 pub const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 /// A template's `category` (manifest 6, N2): a whole Workspace (with its permission design; only for a new one), a
 /// canvas (added into an existing Workspace), or a registered standard built on canvases.
@@ -49,7 +49,7 @@ pub struct Package {
     pub author: String,
     pub manifest: Value,
     pub files: BTreeMap<String, Vec<u8>>,
-    /// What rule 3 records for a package file (doc/pikg/types.md); `None` for a Workspace's own controls and templates
+    /// What rule 3 records for a package file (design/pikg/types.md); `None` for a Workspace's own controls and templates
     /// saved into its owner's library, which is no package install.
     pub record: Option<PikgInstallRecord>,
     /// The AppDoc's object id of a package file: what “the same content” means for it (rule 4).
@@ -254,7 +254,7 @@ fn pikg_err(e: PikgError) -> WsError {
     }
 }
 
-/// Read an `aiws` PIKG (doc/pikg/format.md) through the system reader (`PikgReader`: structure, limits, signature,
+/// Read an `aiws` PIKG (design/pikg/format.md) through the system reader (`PikgReader`: structure, limits, signature,
 /// payload digests), then what only a control package has: `app_type: aiws` with exactly one sub-package `aiws`
 /// (nothing to run), and the bundle inside it — a `tar.gz` payload, or a `dir` one (P6) whose objects and chunks go
 /// into the named store, what is there already skipped. The record (rule 3) is the caller's.
@@ -406,7 +406,7 @@ impl Library {
     }
 
     /// Record a package for `owner` (`ext.install`): verify it, store its files, index it. Versions follow rule 4
-    /// (doc/pikg/types.md): the same version with the same content (the AppDoc's object id; a Workspace's own entry:
+    /// (design/pikg/types.md): the same version with the same content (the AppDoc's object id; a Workspace's own entry:
     /// its content digest) is `satisfied`, with other content refused; a higher version is an upgrade replacing the
     /// lower; a lower one is refused.
     pub fn install(&self, owner: &str, pkg: Package, now_ms: i64) -> WsResult<Value> {

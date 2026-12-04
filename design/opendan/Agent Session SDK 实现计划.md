@@ -290,7 +290,7 @@ src/frame/libopendan/
 
 ## 4. Agent Session 目录协议（libOpenDAN::session）
 
-> 本节与 §5 就是本期要先定稿的目录结构协议（V1）。字段级 Spec（`doc/opendan/protocol/Session Directory Protocol.md` 等）在 Rust 实现之后反写（L6，V6）。
+> 本节与 §5 就是本期要先定稿的目录结构协议（V1）。字段级 Spec（`design/opendan/protocol/Session Directory Protocol.md` 等）在 Rust 实现之后反写（L6，V6）。
 
 ### 4.1 目录结构
 
@@ -1651,7 +1651,7 @@ V1 / V6：协议是**目录结构 + 提交顺序 + 锁语义 + 输入消息格�
 | T3 | Runtime | 否 | native / remote_node | native |
 | T4 | kRPC 服务端、DID Object 宿主 | — | 随 OpenDAN 改造 | — |
 
-- **反写的 Spec**（L6）：`doc/opendan/protocol/` 下的 `Session Directory Protocol.md`、`Agent State Protocol.md`、`Lease Protocol.md`、`Session Input Protocol.md`，以及由 `protocol/` 的类型导出的 JSON Schema。
+- **反写的 Spec**（L6）：`design/opendan/protocol/` 下的 `Session Directory Protocol.md`、`Agent State Protocol.md`、`Lease Protocol.md`、`Session Input Protocol.md`，以及由 `protocol/` 的类型导出的 JSON Schema。
 - **fixtures** 由 Rust 实现生成（黄金目录），每种语言都要断言“解析结果 + 下一步动作”一致。覆盖以下场景：
   - 新建 work session；
   - 位于 AgentRoot 之外的 session；
@@ -1793,7 +1793,7 @@ V1 / V6：协议是**目录结构 + 提交顺序 + 锁语义 + 输入消息格�
 
 ### L6 反写 Spec 与 fixtures（V6）
 
-- **交付**：`doc/opendan/protocol/` 下的 Spec（§11）、由 `protocol/` 类型导出的 JSON Schema、由 Rust 实现生成的 fixtures。
+- **交付**：`design/opendan/protocol/` 下的 Spec（§11）、由 `protocol/` 类型导出的 JSON Schema、由 Rust 实现生成的 fixtures。
 - **验收**：Spec 与实现逐字段一致；fixtures 覆盖 §11 列出的场景；可以交给 buckyos-websdk 的 ts-runner 开发。
 
 依赖关系：L0 → L1 → L2 → L3 → {L4, L5} → L6；LX 与 L1 / L2 并行，是 L3 的前置。
@@ -2019,6 +2019,6 @@ def self_improve_start_conditions(c) -> bool:              # 启动条件检查�
 - **`agent_tool_cli_dev`**：改为依赖 libopendan，支持 `OPENDAN_SESSION_DIR` / `OPENDAN_INPUT_QUEUE`；同时修复两个现有问题：
   - `get_session` 读取的是旧路径；
   - CLI 直接改写 `.meta/session.json`，与内存中的 meta 竞争。
-- **`agent-did-object-lib::AgentRuntimeAdapter`**（目前是桩）：删除。Agent 自身对象按 2026-10-29 裁决 D5 以 agent-id 为 authority（`obj://<agent-id>/sessions/<sid>` 等，见 `doc/key url.md` §4.2），走通用 did_object 路径，由 OpenDAN 的 DID Object Provider 提供；`agent://` scheme 与 `agent://self` 不再保留。
+- **`agent-did-object-lib::AgentRuntimeAdapter`**（目前是桩）：删除。Agent 自身对象按 2026-10-29 裁决 D5 以 agent-id 为 authority（`obj://<agent-id>/sessions/<sid>` 等，见 `design/key url.md` §4.2），走通用 did_object 路径，由 OpenDAN 的 DID Object Provider 提供；`agent://` scheme 与 `agent://self` 不再保留。
 - **清理旧数据**：执行 `remove_open_dan_data.sh`。
 - **DV 验证**：`uv run src/check.py`、`./debug_jarvis.sh`，再用新增的 DV case（`uv run test/run.py -p <case>`）覆盖 A-04、A-11。

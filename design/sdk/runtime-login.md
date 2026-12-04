@@ -2,7 +2,7 @@
 
 本文从 SDK 使用者视角说明 `BuckyOSRuntime::login()` 到底做了什么、verify-hub 签发的 token 怎么用，以及登录相关错误通常来自哪里。
 
-如果只关心 Web SSO 的页面跳转、cookie 和 `/sso_refresh`，先读 `doc/sdk/SSO.md`。本文关注更底层的 API runtime：Rust service、AppClient、Frame/Kernel service，以及这些进程怎么拿到能调用系统服务的 `session_token`。
+如果只关心 Web SSO 的页面跳转、cookie 和 `/sso_refresh`，先读 `design/sdk/SSO.md`。本文关注更底层的 API runtime：Rust service、AppClient、Frame/Kernel service，以及这些进程怎么拿到能调用系统服务的 `session_token`。
 
 ## 先记住三件事
 

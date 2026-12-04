@@ -1,6 +1,6 @@
 # Self-host Group v2 后台接口
 
-本目录实现 [Self-Host-Groupv2.md](../../../../doc/message_hub/Self-Host-Groupv2.md) 的默认单 host 后台。持久化格式见 [group-v2-storage.md](group-v2-storage.md)。实现不恢复 v1 GroupMgr、subgroup、递归群展开或收益归属。
+本目录实现 [Self-Host-Groupv2.md](../../../../design/message_hub/Self-Host-Groupv2.md) 的默认单 host 后台。持久化格式见 [group-v2-storage.md](group-v2-storage.md)。实现不恢复 v1 GroupMgr、subgroup、递归群展开或收益归属。
 
 ## 入口与认证
 

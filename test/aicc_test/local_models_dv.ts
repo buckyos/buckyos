@@ -1,4 +1,4 @@
-// Local models DV (notepads/local-model-runtime-todo.md §8, "本机 Zone DV"; doc/aicc/local_models.md).
+// Local models DV (notepads/local-model-runtime-todo.md §8, "本机 Zone DV"; design/aicc/local_models.md).
 //
 // Drives a real Zone step by step, as the admin (devtest by default):
 //

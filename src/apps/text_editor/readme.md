@@ -2,8 +2,8 @@
 
 > 文档状态：v0.5（已实现）
 > 日期：2026-10-06（v0.2：增加文件缓冲区与恢复区；§15 记录已确认决策。v0.3：覆盖时提供“覆盖 / 覆盖并保留冲突副本”两个选项）；2026-10-23 v0.4（issue #675：编辑区内嵌系统 Preview §7.6、系统“打开方式”选择器 §7.3、关闭不再等待服务端 §7.4、保存创建缺失目录与分阶段错误 §8.7、焦点/标题回环修复 §7.2）；2026-10-26 v0.5（缓冲区与恢复区从 NFSP App 数据目录改为 App 自己的对象桶 `user/<appid>/<user>/{buffers,recovery}`，§8.2、§8.6、§8.8）
-> 上游需求：[BuckyOS Preview App / Component PRD](../../../product/bucky_file/BuckyOS%20Preview%20App-Component%20PRD.md)（§4 非目标、§8 支持级别、§10.6“使用专用应用打开”、§11 Session Context、§23.8 第 10 项）、[内容扩展机制 Content Extension](../../../doc/sdk/context%20ext.md)（`open` 意图、Content Registry、调用模型）
-> 关联协议：[App 安装协议](../../../doc/App%20安装协议.md)（AppDoc v1、预装）、[路径约定](../../../doc/path_usage.md)（App 数据区）、NFSP（`cyfs-ndn/doc/NamedFileSystem_Protocol_v0.md`、[nfs_server 产品设计](../../../product/bucky_file/nfs_server.md)、`src/frame/nfs_server/README.md`）
+> 上游需求：[BuckyOS Preview App / Component PRD](../../../product/bucky_file/BuckyOS%20Preview%20App-Component%20PRD.md)（§4 非目标、§8 支持级别、§10.6“使用专用应用打开”、§11 Session Context、§23.8 第 10 项）、[内容扩展机制 Content Extension](../../../design/sdk/context%20ext.md)（`open` 意图、Content Registry、调用模型）
+> 关联协议：[App 安装协议](../../../design/App%20安装协议.md)（AppDoc v1、预装）、[路径约定](../../../design/path_usage.md)（App 数据区）、NFSP（`cyfs-ndn/doc/NamedFileSystem_Protocol_v0.md`、[nfs_server 产品设计](../../../product/bucky_file/nfs_server.md)、`src/frame/nfs_server/README.md`）
 > 读者：BuckyOS 系统 / Desktop / buckyos-websdk / nfs_server 开发者，以及按本文实施的 Code Agent
 
 ---
@@ -88,7 +88,7 @@ Text Editor 本质上是一个**网络编辑器**：它编辑的文件位于 Zon
 | 版本标识 | 文件 `etag = "<size>-<mtime>"`，mtime 精度为整秒；读端点返回 `ETag: W/"<size>-<mtime>"`（格式与 stat 不同，需要归一化）；未锚定文件的 ref（`nh_…`）在 inode 变化后返回 `STALE`（410） | `namespace.rs`、`server.rs`、`handle.rs` |
 | 变更通知 | `GET /nfs/v1/watch` SSE，按**目录** watch_token 推送 `container_changed`；没有文件级事件；旁路修改靠 Reconciler 扫描（BuckyOS 模式 30 s） | `server.rs`、`watch.rs`、`reconciler.rs` |
 | 鉴权 | NFSP 控制面只要求 `hello` 会话，读端点与上传端点不校验身份；`grant` 签发的 token 没有任何地方校验；没有按 App 的访问范围 | `server.rs`、nfs_server README |
-| App 数据区 | `/home/$user/.local/share/$appid` ↔ `cyfs:///home/$user/.local/share/$appid`，是 App 有读写权限的永久数据区，卸载时用户可选删除；本编辑器不使用它，自己的数据放在对象桶（§8.2） | `doc/path_usage.md` |
+| App 数据区 | `/home/$user/.local/share/$appid` ↔ `cyfs:///home/$user/.local/share/$appid`，是 App 有读写权限的永久数据区，卸载时用户可选删除；本编辑器不使用它，自己的数据放在对象桶（§8.2） | `design/path_usage.md` |
 | 点目录 | nfs_server 只跳过 `data/` 下以 `.` 开头的一级导出根，home 内的 `.local` 可以正常寻址；`mkdir` 只建一级 | `src/frame/nfs_server/src/config.rs`、`mutate.rs` |
 | 网关 | 任意主机上的 `/nfs/v1/*`、`/kapi/*` 路径路由优先于 App 路由，所以 App 页面可以同源调用 NFSP 与 kRPC | `src/rootfs/etc/boot_gateway.yaml` |
 | 浏览器登录 | static-web App 只需 `initBuckyOS(appId)` + `login()`；sys_test 作为 iframe 嵌入桌面且使用同一流程，是可用先例 | `buckyos-websdk/src/sdk_core.ts`、`src/apps/sys_test/web/index.ts` |
@@ -518,7 +518,7 @@ sequenceDiagram
 | `window.setTitle` | `{ title, dirty? }` | Shell 更新窗口标题；`dirty` 在标题前显示未保存标记 |
 | `window.requestClose` | `{}` | App 已完成自己的确认流程，请求关闭窗口 |
 | `content.open` | `{ request: { source, session?, mode? }, target: "default"\|"preview"\|"chooser", newWindow?, hints?: { name?, mime?, size? } }` | 请求 Shell 用解析结果 / Preview / 系统“打开方式”选择器打开内容。Shell 补全 `origin`（发起 App 与窗口），每个窗口每 10 s 最多 5 次。它只让 Shell 打开窗口，不授予任何数据访问。`chooser` 由系统列出候选、处理选择并启动应用，**不再提供发起 App 自己的任何 handler**（`text` 与 `any-as-text` 都按 AppId 排除，系统内没有 Text Editor 专用分支）；取消、无候选、启动失败都不改变发起 App 的状态。App 不维护应用列表、不拼 App URL。SDK：`AppFrameClient.openContent(request, target, { hints })`；未嵌入时用构造参数 `systemOrigin` 在新标签页打开 `systemOpenUrl()` 生成的 Zone 根域入口（`/?open=&intent=&name=&mime=&size=&from=<AppId>`，Desktop 用 `parseSystemOpen()` 解析） |
-| `sysdlg.open` | `{ path: "sysdlg/select", params: SelectDialogParams }`，带 `id` | 请求 Shell 在本窗口上画系统对话框，目前名单里只有文件选择器。Shell 校验 `path` 和 `params` 后以 `sysdlg.openResult`（带 `replyTo`）应答：`{ ok: true, result }` 或 `{ ok: false, code }`，`code` 为 `unsupported` / `invalid_params` / `busy`。一个窗口同时只有一个；用户操作没有时限，请求不设超时。Shell 在 `frame.init.shellCapabilities` 里以 `"sysdlg/select"` 声明支持。SDK 入口是 `AppFrameClient.selectContent()`，契约见 `doc/desktop/BuckyOS 系统对话框实现方案.md` |
+| `sysdlg.open` | `{ path: "sysdlg/select", params: SelectDialogParams }`，带 `id` | 请求 Shell 在本窗口上画系统对话框，目前名单里只有文件选择器。Shell 校验 `path` 和 `params` 后以 `sysdlg.openResult`（带 `replyTo`）应答：`{ ok: true, result }` 或 `{ ok: false, code }`，`code` 为 `unsupported` / `invalid_params` / `busy`。一个窗口同时只有一个；用户操作没有时限，请求不设超时。Shell 在 `frame.init.shellCapabilities` 里以 `"sysdlg/select"` 声明支持。SDK 入口是 `AppFrameClient.selectContent()`，契约见 `design/desktop/BuckyOS 系统对话框实现方案.md` |
 | `transfer.connect` 与 `transfer.*` | `transfer.connect { documentId }` 带一个 `MessagePort` | `transfer.v1`：经 Shell 与其他 App 交付内容（剪贴板规范 §5）。双方都声明该能力后，App 在 `frame.init` 之后用精确的 Shell origin 交出端口，其余 `transfer.*` 消息（`offer`/`cancel`，Shell 发来的 `probe`/`read`/`deliver`/`status`/`cancel` 及 `…Result`）都走这个端口；重载或导航后 Shell 废弃旧端口。SDK：`AppFrameClient` 的 `transfer` 处理器与 `offerTransfer()` / `withdrawTransfer()`。编辑器提供选中的文字，没有选区时提供打开的 Zone 文件；接收文字（插入落点或光标处）和 Zone 文件（在新标签打开） |
 
 ### 7.4 关闭守卫
@@ -601,7 +601,7 @@ sequenceDiagram
 
 “未保存”的含义是“缓冲区与文件不一致”，不再是“只存在于内存”。
 
-三层里只有用户文件是文件系统语义的数据（用户以文件夹组织、其他程序按路径打开）；缓冲区与恢复区是编辑器替用户生成的工作数据，按 `doc/arch/应用对象桶 Bucket 设计.md` 放在 App 自己声明的桶里，不再写 `.local/share/<app_id>/`：
+三层里只有用户文件是文件系统语义的数据（用户以文件夹组织、其他程序按路径打开）；缓冲区与恢复区是编辑器替用户生成的工作数据，按 `design/arch/应用对象桶 Bucket 设计.md` 放在 App 自己声明的桶里，不再写 `.local/share/<app_id>/`：
 
 | 桶 | bucket_id | kind / data_policy | key | 写入方 |
 |---|---|---|---|---|
@@ -781,7 +781,7 @@ interface RecoveryEntry {
 
 **入口与操作。** “恢复区”面板可从起始页、标签栏溢出菜单和冲突通知进入，按源文件分组、时间倒序。每个条目可以：打开（只读）、对比当前文件（P1）、恢复到原位置（打开原文件，把内容替换为存档内容并标记未保存，再由用户保存，走正常冲突流程）、另存为、删除。
 
-**保留策略。** `conflict-reload`、`conflict-overwrite`、`deleted-close` 永不自动删除；`discarded`、`taken-over` 默认保留 7 天（可设置）。面板显示恢复区总大小并提供“清空”（需确认）。空间计入用户配额（`doc/path_usage.md`：用户存储配额由 res_pool 管理）。
+**保留策略。** `conflict-reload`、`conflict-overwrite`、`deleted-close` 永不自动删除；`discarded`、`taken-over` 默认保留 7 天（可设置）。面板显示恢复区总大小并提供“清空”（需确认）。空间计入用户配额（`design/path_usage.md`：用户存储配额由 res_pool 管理）。
 
 **边界。**
 
@@ -1042,7 +1042,7 @@ macOS 上非保留键用 `⌘` 替代 `Ctrl`；`⌥` 组合在 macOS 输入时�
 
 - **分享入口**：编辑器经 App Frame 发 `share.request{ sources }`（新增消息，P2），由系统通用分享窗口（`product/BuckyOS Sys Dlg.md` 的 `sysdlg/share`）处理。分享对象是不可变快照：`ShareContentMgr` 把内容发布为 ObjId 并设置 `public | token_required | encrypted` 策略，而不是把活文件暴露出去。
 - **批注不写入原文件**：批注是独立的 overlay 对象，锚定到被批注快照的 ObjId，使用 W3C Web Annotation 风格的双选择器：`TextQuoteSelector{ exact, prefix, suffix }` + `TextPositionSelector{ start, end }`。位置用于快速定位，引文用于在内容变化后重新锚定。
-- **存储候选**：AI Workspace 的 `buckyos.annotation` overlay（`doc/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md` §3.7，已有 `shared` / `user:<x>` 作用域和 `comment` 权限，文本范围锚点已预留但未实现），或 msg-center 会话线程。NFSP `user` meta 不合适：没有按用户隔离、不能删除、没有 CAS。
+- **存储候选**：AI Workspace 的 `buckyos.annotation` overlay（`design/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md` §3.7，已有 `shared` / `user:<x>` 作用域和 `comment` 权限，文本范围锚点已预留但未实现），或 msg-center 会话线程。NFSP `user` meta 不合适：没有按用户隔离、不能删除、没有 CAS。
 - **编辑器侧**：接收方以只读“批注模式”打开快照，选中文本添加批注；所有者在活文件视图中按引文重新锚定后显示批注，锚定失败的批注集中列为“已失效”。
 - **实时协同**（可能的 P2+）：仓库已有 Loro CRDT，可作为协同编辑的基础。它是独立课题，不在本文范围；届时文件缓冲区可以演进为协同文档的本地副本。
 
@@ -1056,7 +1056,7 @@ Text Editor 推动的全部系统改动。每项都是通用能力，任何第�
 
 | 编号 | 模块 | 改动 | 阶段 |
 |---|---|---|---|
-| S1 | `buckyos-api` `app_doc.rs` + `doc/App 安装协议.md` | AppDoc 与 `AppDocWire` 增加可选 `content_handlers`（进入 ObjectId），实现 §5.3 校验；取消 `web` App 清空 `permissions` 的规则 | P0 |
+| S1 | `buckyos-api` `app_doc.rs` + `design/App 安装协议.md` | AppDoc 与 `AppDocWire` 增加可选 `content_handlers`（进入 ObjectId），实现 §5.3 校验；取消 `web` App 清空 `permissions` 的规则 | P0 |
 | S2 | scheduler | 从 AppServiceSpec 派生 `system/content_registry`（§5.4），附加系统内建 Preview 条目；内容不变不写 | P0 |
 | S3 | `rbac_config.rs` | `system/content_registry` 用户 / App 只读；`users/{user}/content_defaults` 用户读、仅系统 Shell App 写 | P0 |
 | S4 | control_panel `pre_install_reconciler` / `app_installer` | 种子对应 AppServiceSpec 为 `Deleted` 时记为 `user_removed` 终态：不报错、不重装，种子版本升级也不重装（§4.4） | P0 |

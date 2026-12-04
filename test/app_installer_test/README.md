@@ -1,6 +1,6 @@
 # app_installer_test
 
-打包输入及各样例边界见 [PIKG samples](pikg_samples/README.md)，协议、命令和其他资料见 [PIKG 文档总览](../../doc/pikg/README.md)。带日期的旧 DV 结论已移至 [历史记录](../../doc/pikg/history/installer-dv-2026-08.md)，当前运行需重新验证。
+打包输入及各样例边界见 [PIKG samples](pikg_samples/README.md)，协议、命令和其他资料见 [PIKG 文档总览](../../design/pikg/README.md)。带日期的旧 DV 结论已移至 [历史记录](../../design/pikg/history/installer-dv-2026-08.md)，当前运行需重新验证。
 
 独立工程示例，直接通过 `package.json` 从 npm 安装最新的 `buckyos`：
 

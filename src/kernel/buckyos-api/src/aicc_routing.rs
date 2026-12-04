@@ -1,5 +1,5 @@
 //! The usecase table, its layers and routing groups
-//! (doc/aicc/aicc_router.md §11–§12).
+//! (design/aicc/aicc_router.md §11–§12).
 //!
 //! A usecase (`llm.code`, `image.txt2img`, ...) routes to one exact model.
 //! Each cell — the model and what happens when its Provider is unavailable —

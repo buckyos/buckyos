@@ -24,4 +24,4 @@
 ## 原始稿追溯
 
 - [notepads/service_config_tips + permissions 实用配置指南.md](https://github.com/buckyos/buckyos/blob/b50d757f71cd0ad57bef6292c6df102197e8bd2d/notepads/service_config_tips%20%2B%20permissions%20%E5%AE%9E%E7%94%A8%E9%85%8D%E7%BD%AE%E6%8C%87%E5%8D%97.md)
-- [doc/app_service/BuckyOS App基础设施职责边界.md](https://github.com/buckyos/buckyos/blob/aea412165c5dbe4eb2484f278430b42d8e068e8b/doc/app_service/BuckyOS%20App%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD%E8%81%8C%E8%B4%A3%E8%BE%B9%E7%95%8C.md)
+- [design/app_service/BuckyOS App基础设施职责边界.md](https://github.com/buckyos/buckyos/blob/aea412165c5dbe4eb2484f278430b42d8e068e8b/doc/app_service/BuckyOS%20App%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD%E8%81%8C%E8%B4%A3%E8%BE%B9%E7%95%8C.md)

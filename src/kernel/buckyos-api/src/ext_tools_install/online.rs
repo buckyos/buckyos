@@ -1,4 +1,4 @@
-//! Online items (doc/app_service/paios容器需求.md §6.4): what a package only declares. Its `ext-manifest.json` names the
+//! Online items (design/app_service/paios容器需求.md §6.4): what a package only declares. Its `ext-manifest.json` names the
 //! upstream's archive for each platform, and a node downloads that after the package is installed. The bytes never pass
 //! through a package, a seed or the Repo. An item lives at `online/<id>/`, its record at `online/<id>.json`, both outside
 //! the version directories.

@@ -96,7 +96,7 @@
     ],
     "route53": [
       "Route 53 でホストゾーンを開き、ホストゾーン ID をコピーします。",
-      "IAM の「Policies」>「Create policy」>「JSON」に、BuckyOS リポジトリの doc/user/dns-providers/route53.md にあるポリシーを貼り付けます。このゾーンと BuckyOS が書くレコード名だけを許可します。",
+      "IAM の「Policies」>「Create policy」>「JSON」に、BuckyOS リポジトリの design/user/dns-providers/route53.md にあるポリシーを貼り付けます。このゾーンと BuckyOS が書くレコード名だけを許可します。",
       "コンソールにログインできない IAM ユーザーを作成し、そのポリシーを付けます。",
       "ユーザーの「Security credentials」>「Create access key」>「Other」で作成し、2 つの値をコピーします。シークレットアクセスキーの表示は一度だけです。"
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "RAM コンソールで「Identities」>「Users」>「Create User」を開き、永続的な AccessKey によるアクセスを選びます。",
-      "BuckyOS リポジトリの doc/user/dns-providers/alidns.md にあるカスタムポリシーをユーザーに付けます。自分のドメインだけを許可します。",
+      "BuckyOS リポジトリの design/user/dns-providers/alidns.md にあるカスタムポリシーをユーザーに付けます。自分のドメインだけを許可します。",
       "AccessKey ID と AccessKey Secret をコピーします。Secret の表示は一度だけです。",
       "ネットワークアクセスの制限ポリシーは設定しないでください。ノードのアドレスは変わることがあります。"
     ],

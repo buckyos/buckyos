@@ -1,4 +1,4 @@
-/* Presentation (doc/workspace/BuckyOS AI Workspace 第三期规划.md §15 P3-01…P3-19): presentation paths and their editor,
+/* Presentation (design/workspace/BuckyOS AI Workspace 第三期规划.md §15 P3-01…P3-19): presentation paths and their editor,
  * the stage of a non-public show (transitions, keys, free browsing, marks, operable Blocks in the clone), the show lock,
  * the prompter link and the guide — against the real backend. The workspace is the M0 fixture
  * (src/frame/aiworkspace/fixtures/presentation/commits.json): two free Surfaces, frame1 → frame2 → viewport1 →

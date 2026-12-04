@@ -1,4 +1,4 @@
-/* The wire types of doc/opendan/protocol/Agent Browser Protocol.md: kRPC `browser.*` (§2) and the screen (§3). */
+/* The wire types of design/opendan/protocol/Agent Browser Protocol.md: kRPC `browser.*` (§2) and the screen (§3). */
 
 export type Controller = 'user' | 'agent'
 export type AgentState = 'idle' | 'working' | 'waiting_answer' | 'waiting_takeover' | 'done' | 'stuck'

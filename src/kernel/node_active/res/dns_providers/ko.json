@@ -96,7 +96,7 @@
     ],
     "route53": [
       "Route 53에서 호스팅 영역을 열고 호스팅 영역 ID를 복사하세요.",
-      "IAM에서 \"Policies\" > \"Create policy\" > \"JSON\"을 열고 BuckyOS 저장소의 doc/user/dns-providers/route53.md에 있는 정책을 붙여 넣으세요. 이 영역과 BuckyOS가 쓰는 레코드 이름만 허용합니다.",
+      "IAM에서 \"Policies\" > \"Create policy\" > \"JSON\"을 열고 BuckyOS 저장소의 design/user/dns-providers/route53.md에 있는 정책을 붙여 넣으세요. 이 영역과 BuckyOS가 쓰는 레코드 이름만 허용합니다.",
       "콘솔에 로그인할 수 없는 IAM 사용자를 만들고 이 정책을 연결하세요.",
       "사용자의 \"Security credentials\" > \"Create access key\" > \"Other\"에서 두 값을 복사하세요. 비밀 액세스 키는 한 번만 표시됩니다."
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "RAM 콘솔에서 \"Identities\" > \"Users\" > \"Create User\"를 열고 영구 AccessKey 접근을 선택하세요.",
-      "BuckyOS 저장소의 doc/user/dns-providers/alidns.md에 있는 사용자 지정 정책을 부여하세요. 내 도메인만 허용합니다.",
+      "BuckyOS 저장소의 design/user/dns-providers/alidns.md에 있는 사용자 지정 정책을 부여하세요. 내 도메인만 허용합니다.",
       "AccessKey ID와 AccessKey Secret을 복사하세요. Secret은 한 번만 표시됩니다.",
       "네트워크 접근 제한 정책은 추가하지 마세요. 노드의 주소가 바뀔 수 있습니다."
     ],

@@ -115,7 +115,7 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 npx buckyos --profile dv --session-token-file ./.dv-session-token app status did:bns:app1.devtest
 ```
 
-首次安装需要 `fetch` 生成的计划；若返回 `PLAN_INPUT_REQUIRED`，按命令 schema 用 `--input` 补齐目标和配置后重新生成。安装策略由包的安全等级决定（`doc/pikg/types.md` §7）：未签名的开发包按“无签名（开发）”装，确认摘要里能看到安全等级和风险等级，不需要再传 `--policy`。
+首次安装需要 `fetch` 生成的计划；若返回 `PLAN_INPUT_REQUIRED`，按命令 schema 用 `--input` 补齐目标和配置后重新生成。安装策略由包的安全等级决定（`design/pikg/types.md` §7）：未签名的开发包按“无签名（开发）”装，确认摘要里能看到安全等级和风险等级，不需要再传 `--policy`。
 
 安装命令默认等待任务完成，但 CLI 默认超时只有 30 秒：Docker 应用安装通常更久，超时会以退出码 8 `TIMEOUT` 返回而任务继续执行，所以上面加了 `--timeout 10m`。`app status` 等命令按 App DID（`did:bns:<name>.<owner>`）或实例 ID（`app1.devtest.bns.did@devtest`）选择应用；只写 `app1` 会被解释成 `did:bns:app1` 而找不到。
 

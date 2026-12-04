@@ -40,7 +40,7 @@ The user will provide:
 
 # Output
 
-Generate a **Durable Data Schema Document** in Markdown format containing all sections listed below. The document should be placed at the service's `doc/` directory or alongside the protocol doc.
+Generate a **Durable Data Schema Document** in Markdown format containing all sections listed below. The document should be placed in the service's internal design directory `design/<module>/` (internal design documents are Chinese, not translated, and may lag behind the code), alongside the protocol doc.
 
 ---
 
@@ -90,7 +90,7 @@ For each durable data item, specify the storage approach:
 
 ### Object / Unstructured → Buckets
 
-Bytes and immutable objects go to the named store; **retention is expressed by binding them into an application object bucket** (`doc/arch/应用对象桶 Bucket 设计.md`; rules in `notepads/done/bucket-migration-todo.md` §1). For each item state:
+Bytes and immutable objects go to the named store; **retention is expressed by binding them into an application object bucket** (`design/arch/应用对象桶 Bucket 设计.md`; rules in `notepads/done/bucket-migration-todo.md` §1). For each item state:
 
 - **Bucket**: `user/<appid>/<user>/<name>` or `zone/<appid>/_/<name>`; declared in `install_config.buckets` (apps) or `spec_config.buckets` in `scheduler/src/system_config_builder.rs` (services).
 - **kind**: `data` (FileObject / DirObject: uploads, images, artifacts) or `object` (messages, posts, app objects).
@@ -235,7 +235,7 @@ Below is a minimal example for a hypothetical "TaskQueue" service:
 ## 1. Overview
 
 Service: TaskQueue
-Protocol: See `doc/task_queue_protocol.md`
+Protocol: See `design/task_mgr/task_queue_protocol.md`
 
 TaskQueue persists task definitions, execution state, and completion history.
 Tasks must survive restarts and upgrades; execution results are retained

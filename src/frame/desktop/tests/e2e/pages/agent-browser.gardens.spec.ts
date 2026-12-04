@@ -3,7 +3,7 @@ import { HN, NIKKEI, SPIDER_KEY, YAHOO, asks, gardenId, grant, moment, noHorizon
 
 /**
  * The gardens at home on a phone (Spider–garden split TODO §3.11; Agent browser product upgrade TODO §3.6 block 3), on
- * the mock runtime: the owner's garden Apps (AppDoc `categories` with `garden`, doc/pikg/types.md) joined with the
+ * the mock runtime: the owner's garden Apps (AppDoc `categories` with `garden`, design/pikg/types.md) joined with the
  * grants of `spider.json`, each opened as its App, the sources it reads changed from its ⋯ by the owner directly (K2,
  * with `If-Match`), who can open it shown and changed in its App settings, and a new one asked of the Agent in the
  * fixed format (K17).

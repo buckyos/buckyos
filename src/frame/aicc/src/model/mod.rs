@@ -192,7 +192,7 @@ pub(crate) struct LogicalModelDefinition {
     pub scheduler_profile: AiccSchedulerProfile,
     pub route_policy: AiccPolicyConfig,
     pub user_visible_tier: Option<String>,
-    /// A row of the usecase table (doc/aicc/aicc_router.md §11).
+    /// A row of the usecase table (design/aicc/aicc_router.md §11).
     pub usecase: bool,
     /// With the fallback LLM on, `llm.fallback` serves this usecase while
     /// it has no model (the usecase table does this, not the registry).

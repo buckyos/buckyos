@@ -1,6 +1,6 @@
 // site — the Spider library of the user this Agent works for.
 // 配方骨架同 gen_image.ts：库在 HomeStation 声明的用户桶 `user/homestation/<user>/spider` 里，
-// 规则见 doc/opendan/protocol/Personal Site Protocol.md（Spider Library Protocol），读写和流水线在 lib/site/。
+// 规则见 design/opendan/protocol/Personal Site Protocol.md（Spider Library Protocol），读写和流水线在 lib/site/。
 
 import { portableName } from "buckyos";
 import { agentServiceAccess, callAgentService, serviceError } from "../lib/agent_service.ts";
@@ -64,7 +64,7 @@ language and handed to the user's HomeStation, whether or not anything is
 running. Gardens (the user's own garden Apps) read the sources granted to
 them through HomeStation. Everything is in the user's bucket
 user/homestation/<user>/spider; the contract is
-doc/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
+design/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
 
   site init [--language ..] [--topics a,b,c] [--owner-did <did>]
                                     make the library (spider.json); one that exists is left as it is
@@ -464,7 +464,7 @@ export function gardenInstanceId(input: string, owner: { user: string; did: stri
   return id;
 }
 
-/** What a garden App declares in its AppDoc `categories`, after `web` (doc/pikg/types.md). */
+/** What a garden App declares in its AppDoc `categories`, after `web` (design/pikg/types.md). */
 export const GARDEN_CATEGORY = "garden";
 
 /** A row of control-panel `apps.list`, as far as `site garden` looks at it. */

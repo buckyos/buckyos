@@ -947,7 +947,7 @@ with default config files.
 
 实现 MUST 将包版本转换为 rpm 可接受的 `Version` / `Release`，但产物文件名仍使用外层解析出的 `{version}`。
 
-rpm 构建环境参考 `doc/CI/ubuntu_2404_rpm_build_env.md`。Ubuntu 24.04 打包机至少安装：
+rpm 构建环境参考 `design/CI/ubuntu_2404_rpm_build_env.md`。Ubuntu 24.04 打包机至少安装：
 
 ```bash
 sudo apt install -y rpm rpm2cpio rpmlint cpio file

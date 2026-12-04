@@ -1,7 +1,7 @@
 /**
  * TaskMgr kevent gateway smoke (DV-07): a task mutation is published as the kevent
  * `/obj/taskmgr/<task_id>/changed`, and a child's mutation also as the root's
- * `/obj/taskmgr/<root_id>/tree` (buckyos doc/key url.md §7). Both are subscribed through
+ * `/obj/taskmgr/<root_id>/tree` (buckyos design/key url.md §7). Both are subscribed through
  * the Zone gateway `/kapi/kevent/stream`.
  *
  * Env: BUCKYOS_TEST_ZONE_HOST (test.buckyos.io), BUCKYOS_TEST_ADMIN_USER (devtest),
@@ -58,7 +58,7 @@ async function createTask(name: string, parentId?: string): Promise<JsonRecord> 
   });
 }
 
-/** `obj://taskmgr/<task_id>` kevent key (doc/key url.md §7). */
+/** `obj://taskmgr/<task_id>` kevent key (design/key url.md §7). */
 function taskEventId(taskId: string, event: "changed" | "tree"): string {
   const segment = /^[A-Za-z0-9_-]+$/.test(taskId) && !taskId.startsWith("x")
     ? taskId

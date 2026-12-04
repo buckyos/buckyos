@@ -572,8 +572,8 @@ Workspace 服务可以作为经过授权的服务调用中介。例如，以服�
 | T5-2 | **已实施（2026-10-23）** Mesh 类对象“进入编辑即取锁”约定与 `LOCK_REQUIRED` 界面 | D02 | 前端对象编辑器 | e2e |
 | T5-3 | **已实施（2026-10-23）** 公式只读显示：前端对 `$formula` 值求值显示，不写回；物化按钮生成 Commit 与 derived 记录 | D18 | 前端 Table / 对象编辑器 | `doc.read` 返回公式文本，UI 显示结果 |
 | T5-4 | **已实施（2026-10-23）** 复制画布 = 同画布语义；`data.pin` 入口（拖入数据面板） | D05 | 前端 | e2e |
-| T5-5 | **已实施（2026-10-23，手册示例未在 DV 实跑）** cmd_skills 与文档：`aiworkspace_template_dev` 恢复并覆盖新建 / 导出导入 / 引用 / 运行 / 发布；README 协议表与 `doc/workspace` 各期文档回写“已实施”标注 | AGENTS.md | `src/apps/jarvis_agent/agent/cmd_skills/`、README、本文第十二节 | 手册示例在 DV 可执行 |
-| T5-6 | **已实施（2026-10-23）** 验收报告：按 §11.2 列出每条场景的测试名或 DV 证据，未覆盖项明示 | §11.2 | `doc/workspace/…验收报告.md` | 报告与测试名一一对应 |
+| T5-5 | **已实施（2026-10-23，手册示例未在 DV 实跑）** cmd_skills 与文档：`aiworkspace_template_dev` 恢复并覆盖新建 / 导出导入 / 引用 / 运行 / 发布；README 协议表与 `design/workspace` 各期文档回写“已实施”标注 | AGENTS.md | `src/apps/jarvis_agent/agent/cmd_skills/`、README、本文第十二节 | 手册示例在 DV 可执行 |
+| T5-6 | **已实施（2026-10-23）** 验收报告：按 §11.2 列出每条场景的测试名或 DV 证据，未覆盖项明示 | §11.2 | `design/workspace/…验收报告.md` | 报告与测试名一一对应 |
 
 **不在本 TODO 范围**（§13.7）：当前用户 Agent 的托管执行、后端公式求值、公开演示房间持久化与回放、函数对象、配额数值与计费、Agent 与 XL Agent 分类、Guest 自带 Endpoint 与跨 Zone AICC。
 

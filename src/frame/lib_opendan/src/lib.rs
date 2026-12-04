@@ -1,6 +1,6 @@
 //! libOpenDAN — advance a Session as an Agent, outside the OpenDAN process.
 //!
-//! See `doc/opendan/Agent Session SDK 实现计划.md`. The **protocol** is the
+//! See `design/opendan/Agent Session SDK 实现计划.md`. The **protocol** is the
 //! session directory layout, the commit order, the lock semantics, the input
 //! message format and xllm's run directory; everything else here (Agent State
 //! client, runtime, runner) is the Rust reference implementation.

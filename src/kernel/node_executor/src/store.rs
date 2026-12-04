@@ -1,4 +1,4 @@
-//! Private operation ledger (doc/arch/node_exector.md §11).
+//! Private operation ledger (design/arch/node_exector.md §11).
 //!
 //! ```text
 //! <root>/meta.json                 {schema_version, node_did, store_id}

@@ -905,7 +905,7 @@ pub(crate) struct PricingBasisRef {
 }
 
 /// The default logical tree (`logical-tree/default.logical-tree.json`,
-/// doc/aicc/aicc 逻辑模型目录.md): the task nodes, which of them are
+/// design/aicc/aicc 逻辑模型目录.md): the task nodes, which of them are
 /// usecases, and the factory overlay. The whole tree is one item, updated
 /// as a whole; `catalog/logical_tree.rs` validates it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -926,7 +926,7 @@ pub(crate) struct LogicalTask {
     pub path: String,
     pub api_type: buckyos_api::ApiType,
     /// A row of the usecase table, shown in the order of `tasks`
-    /// (doc/aicc/aicc_router.md §11).
+    /// (design/aicc/aicc_router.md §11).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usecase: bool,
     /// The one edge to the fallback LLM: with it turned on, `llm.fallback`

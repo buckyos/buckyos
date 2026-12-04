@@ -562,7 +562,7 @@ pub fn event_frame_payload(
 }
 
 /// kevent key of a subscribed object event, by the shared object-event rule
-/// (`/obj/<host>/<path...>/<event>`, doc/key url.md §7); keys over the kevent
+/// (`/obj/<host>/<path...>/<event>`, design/key url.md §7); keys over the kevent
 /// limits fall back to a hash of the object.
 pub fn encode_object_event_id(object: &str, event: &str) -> String {
     let event = buckyos_api::kevent_segment(event);

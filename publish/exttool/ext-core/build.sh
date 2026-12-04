@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the payloads of ext-core (doc/pikg/format.md section 5.1, ExtTools TODO section 3.10) into payload/<platform>/ and, with
+# Build the payloads of ext-core (design/pikg/format.md section 5.1, ExtTools TODO section 3.10) into payload/<platform>/ and, with
 # --archive, dist/ext-core-<version>-<platform>.tar.gz plus dist/manifest.json.
 # Every build also writes the matching corresponding-source archive to dist/.
 #

@@ -1,11 +1,11 @@
 # aiworkspace — AI Workspace artifact management service
 
 Backend of the BuckyOS AI Workspace (phase one kernel, phase two structure). Design:
-[第一期核心架构设计与验证](<../../../doc/workspace/BuckyOS AI Workspace 第一期核心架构设计与验证.md>),
-[第一期内置对象详细设计](<../../../doc/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md>) (called "the design" below) and
-[第二期规划](<../../../doc/workspace/BuckyOS AI Workspace 第二期规划.md>) (the two trees, wishes, dependency records, freshness) and
-[许愿格详细设计](<../../../doc/workspace/BuckyOS AI  Workspace 许愿格详细设计.md>) v0.2 (the real wish executor, W0–W4) and
-[第三期规划](<../../../doc/workspace/BuckyOS AI Workspace 第三期规划.md>) v0.2 (Frames, Viewports, presentation paths, non-public shows).
+[第一期核心架构设计与验证](<../../../design/workspace/BuckyOS AI Workspace 第一期核心架构设计与验证.md>),
+[第一期内置对象详细设计](<../../../design/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md>) (called "the design" below) and
+[第二期规划](<../../../design/workspace/BuckyOS AI Workspace 第二期规划.md>) (the two trees, wishes, dependency records, freshness) and
+[许愿格详细设计](<../../../design/workspace/BuckyOS AI  Workspace 许愿格详细设计.md>) v0.2 (the real wish executor, W0–W4) and
+[第三期规划](<../../../design/workspace/BuckyOS AI Workspace 第三期规划.md>) v0.2 (Frames, Viewports, presentation paths, non-public shows).
 
 ```text
 core/      aiworkspace-core   pure logic, builds for wasm32-unknown-unknown (no tokio/fs/sqlite/clock/random);
@@ -422,7 +422,7 @@ of entry in the reader's language.
 
 ## Notices (System Notify, `notepads/buckyos-app-system-client-todo.md` N8)
 
-The service tells Zone users of two things through msg-center `notify.send` (`doc/message_hub/System Notify.md`), as
+The service tells Zone users of two things through msg-center `notify.send` (`design/message_hub/System Notify.md`), as
 `system:aiworkspace`; `store/src/notices.rs` finds them, `server/src/notices.rs` decides who is told and sends, once a minute
 over every Workspace but the copies shows and sessions run on. Standalone mode has no msg-center: nothing is sent.
 
@@ -449,7 +449,7 @@ Texts are English: the service has no language of the recipient.
 
 ## Connector (连接线方案 C1)
 
-Design: [连接线实现方案讨论](<../../../doc/workspace/连接线实现方案讨论.md>) §4, §6, §8.3. A connector is a Cell with
+Design: [连接线实现方案讨论](<../../../design/workspace/连接线实现方案讨论.md>) §4, §6, §8.3. A connector is a Cell with
 `view.type = "connector"` (`view.version` 1): a line from the top-left to the bottom-right corner of its placement
 box, mirrored by `flip`. Its own payload keys, each a separate version cell, are refused on any other view:
 
@@ -484,7 +484,7 @@ It may carry `title` (the label text), `config` (appearance, ≤ 64 KiB, not ins
 
 ## Block-controls (脑图方案, `notepads/done/aiworkspace-mindmap-todo.md` M0)
 
-Design: [脑图对象方案讨论](<../../../doc/workspace/脑图对象方案讨论.md>) v0.4. A **control** is a BlockTree container
+Design: [脑图对象方案讨论](<../../../design/workspace/脑图对象方案讨论.md>) v0.4. A **control** is a BlockTree container
 whose `kind` is a control id (`mindmap`; `composite` — the host of every composite extension control, see
 “Composite controls” below; the data controls `todo` and `calendar`, see “Data controls” at the end of this
 section; and `pdf-frame`, see “PDF Frame” there; the list is `controls/core.json`, read by the core with `include_str!` and by the
@@ -568,7 +568,7 @@ instance itself is never printed as content.
 
 ## Extension controls (扩展控件 P0 + P1, `notepads/done/aiworkspace-extension-p0-todo.md`, `notepads/done/aiworkspace-extension-p1-todo.md`)
 
-Design: [扩展实现思路](<../../../doc/workspace/BuckyOS AI Workspace 扩展实现思路.md>) v0.9 (D6 edit → build, A1–A7,
+Design: [扩展实现思路](<../../../design/workspace/BuckyOS AI Workspace 扩展实现思路.md>) v0.9 (D6 edit → build, A1–A7,
 Q15–Q25). A **control** of this section is a Block definition (`buckyos.block-def`) whose source lives in its
 developer's home folder and is **built** into a Workspace: a render control (`kind` `declarative` or `html`, its
 instances are Cells) or, since P1, a **composite** (`kind: composite`, its instances are containers laying out real
@@ -789,7 +789,7 @@ sub-folder is its relative path): an installer recomputes it from the files. `de
 `LIBRARY_PACKAGE_INVALID` (`library.rs` `verify_bundle`; the CLI's `pikg build` / `pack` / `info` check the same).
 `workspace_templates` (manifest_version 3) lists Workspace templates carried under `templates/<id>/` (next section,
 “Workspace templates”); from manifest_version 6 every entry carries a `category`: `workspace`, `canvas` or `paper`
-([PIKG 类型登记表 §9.3](../../../doc/pikg/types.md#93-aiws-模板分类), a `paper` template follows
+([PIKG 类型登记表 §9.3](../../../design/pikg/types.md#93-aiws-模板分类), a `paper` template follows
 [schemas/paper-template.md](schemas/paper-template.md)). The PIKG side: AppDoc `app_type: "aiws"`, exactly one sub-package `pkg_list.aiws` (payload
 `aiws.tar.gz` = the bundle), no docker / web / native packages; the package id is the AppId of the AppDoc `did`, its
 version the AppDoc `version`. The payload is a `tar.gz` of the bundle, or (P6) a `dir` sub-package — a DirObject with
@@ -1163,7 +1163,7 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
     already, the same. Without `id_seed` every call adds another copy.
 - **Upgrades do not follow (M18).** A Workspace or canvas made from a template keeps what it was made from: a newer
   version of the package changes only what is made afterwards, never re-applies or merges into what exists
-  ([PIKG 类型登记表 §9.3](../../../doc/pikg/types.md#93-aiws-模板分类)). Controls that came with a template carry no package provenance
+  ([PIKG 类型登记表 §9.3](../../../design/pikg/types.md#93-aiws-模板分类)). Controls that came with a template carry no package provenance
   and are not offered upgrades.
 - **The Desktop's own templates (M19).** The four templates of the Desktop's “New from template” (sample, demos) are
   built-in client code (`desktop/src/app/aiworkspace/ui/shell` `TEMPLATES`, `createSampleWorkspace` / `createDemoWorkspace`),
@@ -1412,7 +1412,7 @@ returns it as `opened_at`.
 
 ## Storage
 
-Durable data schema: [BuckyOS AiWorkspace Durable Data Schema](<../../../doc/workspace/BuckyOS AiWorkspace Durable Data Schema.md>).
+Durable data schema: [BuckyOS AiWorkspace Durable Data Schema](<../../../design/workspace/BuckyOS AiWorkspace Durable Data Schema.md>).
 
 ```text
 <data>/workspaces/<workspace_id>/doc.sqlite     the portable document (design §4.2)
@@ -1838,7 +1838,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | table-source (standard) | `standard::check_records` (end of `plan_commit`; records noted by `insert_records`, `set_values`, `unset_values`, `restore_records`) | schema | per record, on the Commit's final values: required fields; a timed event has `start` (and no dates), an all-day one `start_date` (and no times); `end` / `end_date` not before the start; `order` an order key; the `ext` keys with a meaning (RRULE subset, `exdate`, `recurrence_id` never with `rrule`, `tz`, `reminders`, …) |
 | richtext | `plan_richtext::create` / `apply_update` | primitive | document conforms to `buckyos.richtext.basic.v1`, block ids unique, CRDT update applies to a known base |
 | richtext | `entity_refs` (`richtext_ref_edge`) | reference | `object_embed` / `object_link` targets are indexed as references; existence judged by the planner's `check_ref_target` |
-| asset | `validate_asset` | primitive | `object_id` is a `type:hex` object id; `media_type` / `size` come from the verified content, never the client; `image { width, height }`; `poster` (an uploaded PNG / JPEG / WebP / GIF asset picturing the content: a video frame, a PDF's first page, a cover), `duration_ms`, `page_count` (positive integers); a new `object_id` without new values drops `image`, `poster`, `duration_ms`, `page_count` (`ASSET_CONTENT_KEYS`; doc/workspace/BuckyOS AI Workspace 多媒体对象.md) |
+| asset | `validate_asset` | primitive | `object_id` is a `type:hex` object id; `media_type` / `size` come from the verified content, never the client; `image { width, height }`; `poster` (an uploaded PNG / JPEG / WebP / GIF asset picturing the content: a video frame, a PDF's first page, a cover), `duration_ms`, `page_count` (positive integers); a new `object_id` without new values drops `image`, `poster`, `duration_ms`, `page_count` (`ASSET_CONTENT_KEYS`; design/workspace/BuckyOS AI Workspace 多媒体对象.md) |
 | asset | `validate_asset` (object lookup) | reference | the object was uploaded and verified (`DEPENDENCY_UNAVAILABLE`); import tolerates a listed but missing object |
 | container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |
 | container | `container_primitive` (`content_folder_id`) | reference | a Surface's content folder exists, is a folder and sits under `canvas-content` |

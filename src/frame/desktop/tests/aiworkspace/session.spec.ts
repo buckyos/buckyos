@@ -1,4 +1,4 @@
-/* Presentation sessions (doc/workspace/BuckyOS AI Workspace 第四期规划.md §10, P4-02/P4-05/P4-06/P4-14/P4-16/P4-17)
+/* Presentation sessions (design/workspace/BuckyOS AI Workspace 第四期规划.md §10, P4-02/P4-05/P4-06/P4-14/P4-16/P4-17)
  * against the real backend: a room on the workspace's own host, the presenter's commands confirmed and followed by
  * an audience member, a guest who only watches, a public display; a choice question asked, answered and published; a
  * comment over the stage; the end, the save and the replay with a comment. The third phase's presentation fixture is

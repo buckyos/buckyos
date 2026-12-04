@@ -7,7 +7,7 @@
 //! `<AgentRoot>/state/browser/visits.jsonl`, one line each; whether they are
 //! recorded at all is the owner's switch, kept beside it in `visits.json`.
 //!
-//! [Agent Browser Protocol]: ../../../../../doc/opendan/protocol/Agent%20Browser%20Protocol.md
+//! [Agent Browser Protocol]: ../../../../../design/opendan/protocol/Agent%20Browser%20Protocol.md
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

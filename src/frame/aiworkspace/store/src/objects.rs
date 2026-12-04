@@ -1,5 +1,5 @@
 //! The Workspaces' objects: bytes and NamedObjects live in the zone's named store, and what a Workspace
-//! keeps is a binding in one of the service's application object buckets (doc/workspace
+//! keeps is a binding in one of the service's application object buckets (design/workspace
 //! `BuckyOS AiWorkspace Durable Data Schema.md`). Ids and encodings are those of ndn-lib (`type:hex`).
 //!
 //! The store is synchronous like the rest of this crate: every named-store or bucket call runs on one

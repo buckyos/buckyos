@@ -32,8 +32,8 @@
 
 ## 2. system-config：Service 生命周期的“唯一真相源”
 
-`doc/arch/03_system_config.md` 把 system-config 定义为 Zone 的 KV 真相源。
-对 Service 生命周期来说，你最需要记住的是这些关键 KV 路径（同样来自 `doc/arch/04_scheduler.md` 的整理）：
+`design/arch/03_system_config.md` 把 system-config 定义为 Zone 的 KV 真相源。
+对 Service 生命周期来说，你最需要记住的是这些关键 KV 路径（同样来自 `design/arch/04_scheduler.md` 的整理）：
 
 - `services/<service>/spec`：服务的“意图”（应该跑什么、怎么跑）
 - `nodes/<node_id>/config`：scheduler 写给 node-daemon 的“执行计划”（本机应该拉起哪些实例、目标状态是什么）
@@ -46,7 +46,7 @@
 
 ### 3.1. 分发面 ready：先把“能跑的内容”准备好
 
-在 BuckyOS 里，“交付与升级”是主链路的一部分（`doc/arch/05_delivery_pkg_system.md`）：
+在 BuckyOS 里，“交付与升级”是主链路的一部分（`design/arch/05_delivery_pkg_system.md`）：
 
 - repo-server 负责同步 pkg-index-db（meta-index-db / `meta_index.db`），并把目标版本准备成 ready
 - ready 的语义是“Zone 内分发面准备完成”，而不是“某个节点拉到了镜像”
@@ -59,7 +59,7 @@
 
 ### 3.3. scheduler 推导：把意图翻译成 node_config + service_info
 
-scheduler 的定位是“确定性的状态推导器”（`doc/arch/04_scheduler.md`）：
+scheduler 的定位是“确定性的状态推导器”（`design/arch/04_scheduler.md`）：
 
 - 输入：system-config dump（全量状态快照）
 - 输出：一组调度动作，并写回 system-config
@@ -71,7 +71,7 @@ scheduler 的定位是“确定性的状态推导器”（`doc/arch/04_scheduler
 
 ### 3.4. node-daemon 收敛：安装/部署/启动
 
-node-daemon 是“节点收敛器”（`doc/arch/05_delivery_pkg_system.md`）：
+node-daemon 是“节点收敛器”（`design/arch/05_delivery_pkg_system.md`）：
 
 - 读取 `nodes/<node_id>/config`
 - 对每个 RunItem 执行收敛：NotExist → deploy → start / stop / restart
@@ -87,7 +87,7 @@ node-daemon 是“节点收敛器”（`doc/arch/05_delivery_pkg_system.md`）�
 
 ### 4.1. 端口不是固定的：ServiceInstanceReportInfo 才是事实
 
-`doc/arch/04_scheduler.md` 特别强调了一个容易踩坑的点：
+`design/arch/04_scheduler.md` 特别强调了一个容易踩坑的点：
 
 - scheduler 在 node_config 里给端口更多是 hint
 - 实例启动时按“先到先得” bind，最终端口由实例决定
@@ -100,7 +100,7 @@ node-daemon 是“节点收敛器”（`doc/arch/05_delivery_pkg_system.md`）�
 
 ### 4.2. 访问路径选择：兼容优先，其次性能
 
-运行时（`doc/arch/08_api_runtime.md`）把访问方式分成三层：
+运行时（`design/arch/08_api_runtime.md`）把访问方式分成三层：
 
 1) 公网/通用：`https://$zone_host/kapi/<service_name>`（典型：AppClient）
 2) 最大兼容：`http://127.0.0.1:3180/kapi/<service_name>`（NodeGateway；典型：AppService）
@@ -126,7 +126,7 @@ node-daemon 是“节点收敛器”（`doc/arch/05_delivery_pkg_system.md`）�
 
 ## 6. 再生：升级触发与 deploy loop 的边界
 
-升级在 BuckyOS 里有两类触发（`doc/arch/05_delivery_pkg_system.md`）：
+升级在 BuckyOS 里有两类触发（`design/arch/05_delivery_pkg_system.md`）：
 
 1) node_config 指定精确版本：升级/降级都是目标状态变更
 2) node_config 指定非精确版本：由 pkg-index-db 最新版本变化触发（latest / semver range）

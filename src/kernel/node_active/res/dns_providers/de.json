@@ -96,7 +96,7 @@
     ],
     "route53": [
       "Öffnen Sie in Route 53 Ihre gehostete Zone und kopieren Sie deren ID.",
-      "Wählen Sie in IAM „Policies“ > „Create policy“ > „JSON“ und fügen Sie die Richtlinie aus doc/user/dns-providers/route53.md im BuckyOS-Repository ein; sie erlaubt nur diese Zone und die Namen, die BuckyOS schreibt.",
+      "Wählen Sie in IAM „Policies“ > „Create policy“ > „JSON“ und fügen Sie die Richtlinie aus design/user/dns-providers/route53.md im BuckyOS-Repository ein; sie erlaubt nur diese Zone und die Namen, die BuckyOS schreibt.",
       "Legen Sie einen IAM-Benutzer ohne Konsolenzugriff an und hängen Sie diese Richtlinie an.",
       "Öffnen Sie beim Benutzer „Security credentials“ > „Create access key“ > „Other“ und kopieren Sie beide Werte; der geheime Zugriffsschlüssel wird nur einmal angezeigt."
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "Öffnen Sie in der RAM-Konsole „Identities“ > „Users“ > „Create User“ und wählen Sie den Zugriff mit permanentem AccessKey.",
-      "Geben Sie dem Benutzer die benutzerdefinierte Richtlinie aus doc/user/dns-providers/alidns.md im BuckyOS-Repository; sie erlaubt nur Ihre Domain.",
+      "Geben Sie dem Benutzer die benutzerdefinierte Richtlinie aus design/user/dns-providers/alidns.md im BuckyOS-Repository; sie erlaubt nur Ihre Domain.",
       "Kopieren Sie AccessKey ID und AccessKey Secret; das Secret wird nur einmal angezeigt.",
       "Legen Sie keine Netzwerkzugriffsrichtlinie fest, weil sich die Adresse des Knotens ändern kann."
     ],

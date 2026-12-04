@@ -1063,7 +1063,7 @@ impl Workspace {
         add_usage(&self.doc, category, bytes)
     }
 
-    /// A bucket of this Workspace's owner (doc/workspace `BuckyOS AiWorkspace Durable Data Schema.md`).
+    /// A bucket of this Workspace's owner (design/workspace `BuckyOS AiWorkspace Durable Data Schema.md`).
     pub fn bucket(&self, name: &str) -> WsResult<String> {
         bucket_id(&self.owner()?.unwrap_or_default(), name)
     }

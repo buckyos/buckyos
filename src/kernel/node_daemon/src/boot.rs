@@ -1,6 +1,6 @@
 // Boot 阶段的角色识别、LAN OOD 发现、boot route 生成与 system-config 入口选择。
 //
-// 设计参考 doc/arch/gateway/boot_gateway的配置生成.md `角色启动流程` 章节。
+// 设计参考 design/arch/gateway/boot_gateway的配置生成.md `角色启动流程` 章节。
 // 三个角色（OOD / 非 OOD ZoneGateway / 普通 Node）流程虽不同，但下面的工具
 // 都可被复用，差异只在调用顺序与目标。
 

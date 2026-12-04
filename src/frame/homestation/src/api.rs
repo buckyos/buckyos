@@ -1,6 +1,6 @@
 //! Owner kRPC (`/kapi/homestation`): the application capabilities of §17.4 for the Desktop
 //! app, and the evaluation service for other apps and Agents (§6.4). Method table in
-//! `doc/homestation/HomeStation 协议与实现.md` §4.
+//! `design/homestation/HomeStation 协议与实现.md` §4.
 
 use crate::audience::{AudienceSpec, Reader};
 use crate::auth::Caller;

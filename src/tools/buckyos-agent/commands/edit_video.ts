@@ -1,5 +1,5 @@
 // edit_video — video.edit
-// Doc: aicc_agent_cli_tools.md §6.2, protocol doc/aicc/video_generation.md
+// Doc: aicc_agent_cli_tools.md §6.2, protocol design/aicc/video_generation.md
 // 改写已有视频（换风格、换元素）；结构与 gen_video 一致，只是输入是一段视频。
 
 import { ndm_proxy } from "buckyos";

@@ -2,7 +2,7 @@
 //!
 //! The layer above xllm: xllm advances one LLMContext run to an outcome,
 //! xagent loads (or creates) an Agent Session and advances it until a Turn
-//! closes, or serves it. Design: `doc/opendan/xAgent.md`.
+//! closes, or serves it. Design: `design/opendan/xAgent.md`.
 //!
 //! The same executable is wrapped as `agent-session` in every session's
 //! `.runtime/bin`: commands run by `shell` use it to reach their session
@@ -525,7 +525,7 @@ fn parse_subscription(spec: &str) -> R<Subscription> {
         }
         "object" => {
             let (object, event) = rest.split_once('#').unwrap_or((rest, ""));
-            // Events of an object are its kevents in this Zone (doc/key url.md §7): an `obj://` URL, kept in its
+            // Events of an object are its kevents in this Zone (design/key url.md §7): an `obj://` URL, kept in its
             // canonical form; another Zone's objects have no event channel here yet.
             let object = buckyos_api::parse_object_url(object)
                 .map_err(|e| bad(format!("`{spec}`: {e}")))?
@@ -1862,7 +1862,7 @@ fn skill_line(s: &SkillMeta, stats: bool) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// todo — the session's TodoList (doc/opendan/Agent TodoList.md)
+// todo — the session's TodoList (design/opendan/Agent TodoList.md)
 // ---------------------------------------------------------------------------
 
 fn todo_fail(e: agent_tool::AgentToolError) -> Fail {

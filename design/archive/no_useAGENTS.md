@@ -60,8 +60,8 @@ uv run test/run.py -p <test_name>
 - **`src/test/`**: 可以独立运行，不依赖DV环境的测试
 - **`src/test/`**：在DV环境(test.buckyos.io)里运行的测试
 - **`doc/`**：工程文档目录，描述了系统的设计与实现（实现部分偶尔会落后于代码)
-- **`doc/arch`**：
-- **`doc/sdk`**：
+- **`design/arch`**：
+- **`design/sdk`**：
 - **`doc/<module_name>`**
 - **`product/`**：产品需求与规划文档，给人看的，基本不与具体实现相关
 - **`proposals/`**：重要:正在推进中的开发任务，包含了书面记录的任务Spec和分工
@@ -79,7 +79,7 @@ BuckyOS运行时目录默认在 /opt/buckyos/ 或 %APPDATA%\buckyos (Windows). �
 - **`$BUCKYOS_ROOT/etc`**:配置目录
 - **`$BUCKYOS_ROOT/data/home/devtest/.local/share/jarvis`**: Agent Jarvis在DV环境下的的root dir
 
-通过阅读 `doc/path_usage.md` 可以得到更详细的信息
+通过阅读 `design/path_usage.md` 可以得到更详细的信息
 
 ## 处理规则
 

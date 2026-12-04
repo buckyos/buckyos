@@ -1,4 +1,4 @@
-//! The front door of every package (doc/pikg/types.md): who may install (§3.7, I4), the security and risk levels
+//! The front door of every package (design/pikg/types.md): who may install (§3.7, I4), the security and risk levels
 //! (rule 6, §3.13), the version rule (rule 4), the record (rule 3), and what `apps.inspect` adds so the installer
 //! dialog can show any type of package before it is routed to its landing side.
 
@@ -428,7 +428,7 @@ const GARDEN_SCHEMA: &str = "buckyos.garden/1";
 const PAPER_ISSUE_ROLES: &[&str] = &["hd", "lead", "s1-title", "s1-i1", "analysis"];
 const PAPER_LIVING_ROLES: &[&str] = &["hd", "latest", "u1-title", "u1-i1"];
 
-/// N7 (doc/pikg/types.md §9): the minimal detector of each standard a package declares, and of each standard whose
+/// N7 (design/pikg/types.md §9): the minimal detector of each standard a package declares, and of each standard whose
 /// required things a package carries without declaring it (`declared: false`). Detectors report; they never block.
 pub(crate) async fn detect_standards(reader: Option<&PikgReader>, app_doc: &AppDoc) -> Vec<PikgStandardCheck> {
     let mut standards = Vec::new();

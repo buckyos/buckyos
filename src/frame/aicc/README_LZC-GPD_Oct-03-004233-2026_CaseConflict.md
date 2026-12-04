@@ -16,7 +16,7 @@
 4. `call`、`runtime`、`api`
 5. `service`、`lib.rs`、`main.rs`
 
-依赖方向以 `doc/aicc/internal_module_architecture.md` 为准。增加反向依赖或跨 owner 引入公共 contract 时必须由对应 owner 和集成人共同评审。
+依赖方向以 `design/aicc/internal_module_architecture.md` 为准。增加反向依赖或跨 owner 引入公共 contract 时必须由对应 owner 和集成人共同评审。
 
 ## 最小验证
 

@@ -14,7 +14,7 @@
 - **websdk / CLI（M3）**：共享模块 `src/aiws_ext.ts`（Desktop 与 CLI 共用：收集源码、build / pull / watch、bundle 导出与校验、内容摘要、骨架）；`AiWorkspaceClient` 补 `getChanges / waitChanges / exportDoc / assetImportObject / controls* / ext*`；CLI `aiws build|pull|ext-export|library|ext-import`；PIKG 新 kind `aiws-controls`（`pikg init` 写骨架，`build / pack / info` 用与服务相同的规则校验 bundle）。
 - **PIKG / Installer（M4）**：Rust `AppType::Aiws`（`pkg_list.aiws` 唯一、无其它子包）、product 准入（任何版本只接受用户提交进库）、`app_submit_route` 新路由 `RegisterAiwsPackage` → control-panel 校验 staged PIKG 后以 `mode: installer` 调 `ext.install`；不建 AppSpec、不起服务。
 - **Desktop（M5）**：“工作区控件”对话框（主菜单“插入 → 扩展控件 → 工作区控件…”、插入目录扩展页签、数据源详情三个入口）：列表、详情（身份、版本、来源、最近构建、命名输入、实例）、编辑控件源码（无工作副本先 pull，再用“文件”打开）、构建、拉取、保存即构建（watch）、移除（被引用时禁用）、新建控件（home 骨架 + 立即构建）、从本机库添加、导出（全局可用 / bundle 写入 home）；插入目录对控件按 `config_schema`（A7 子集）与 `bindings` 生成初始化表单（只存覆盖，必填与 schema 校验）；declarative 解释器认 `<binding>.<expr>`（Q18）；手机只读。
-- **手册（M6）**：`aiworkspace_template_dev.md` 新增 “Controls: develop, build, export, reuse”，`aiworkspace_run.md` 补 HTML 结果 / 控件的 `bindings`，`buckyos_app_dev.md` 加 `aiws-controls` kind，`buckyos_dev_release.md` 加 `aiws` 包的安装结果；PIKG 文档（buckyos `doc/pikg/{format,README}.md`、websdk `doc/modules/pikg.md`）加 `aiws` 类型。
+- **手册（M6）**：`aiworkspace_template_dev.md` 新增 “Controls: develop, build, export, reuse”，`aiworkspace_run.md` 补 HTML 结果 / 控件的 `bindings`，`buckyos_app_dev.md` 加 `aiws-controls` kind，`buckyos_dev_release.md` 加 `aiws` 包的安装结果；PIKG 文档（buckyos `design/pikg/{format,README}.md`、websdk `doc/modules/pikg.md`）加 `aiws` 类型。
 
 ## 2. 交付物
 
@@ -29,7 +29,7 @@
 | websdk / CLI | `src/aiws_ext.ts`、`src/aiworkspace_client.ts`、`src/{index,node}.ts`、`package.json` / `vite.config.ts`（子路径 `buckyos/aiws_ext`）；`cli/modules/{aiws,pikg,pikg_protocol,share}.ts`；测试 `tests/aiws_ext.test.ts`（6）、`cli/tests/{aiws_test,pikg_test}.ts`（+4） |
 | Desktop | `ui/extensions/{ExtensionsDialog,InstanceForm}.tsx`、`ui/extensions/{controlSources,controls,extEvents}.ts`、`ui/extensions/declarative.tsx`（命名绑定）、`ui/canvas/{InsertCatalog.tsx,catalog.ts,CanvasView.tsx}`、`ui/sources/DataDetail.tsx`、`ui/shell/{MainMenu.tsx,WorkspaceShell.tsx,shellContext.ts}`、`api/{client,session,types}.ts`、`offline/replicaSession.ts`、`state/outline.ts`；文案 `i18n/aiworkspace/ext.ts`（en + zh）及 `canvas/data/shell.ts` |
 | Desktop 测试 | `tests/aiworkspace/extensions.spec.ts`（e2e）、`tests/dv/aiworkspace.extensions.spec.ts`（真实 Zone）、`tests/aiworkspace/start-backend.mjs`（`library` 桶）、`tests/datamodel/aiworkspace-i18n.test.ts`（新区域） |
-| 手册与文档 | `src/apps/jarvis_agent/agent/cmd_skills/{aiworkspace_template_dev,aiworkspace_run,buckyos_app_dev,buckyos_dev_release}/SKILL.md`；`doc/pikg/{format,README}.md`；websdk `doc/modules/pikg.md`；设计文档 §8 状态 |
+| 手册与文档 | `src/apps/jarvis_agent/agent/cmd_skills/{aiworkspace_template_dev,aiworkspace_run,buckyos_app_dev,buckyos_dev_release}/SKILL.md`；`design/pikg/{format,README}.md`；websdk `doc/modules/pikg.md`；设计文档 §8 状态 |
 
 ## 3. 实现中的调整
 

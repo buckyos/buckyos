@@ -1,6 +1,6 @@
 /**
  * The Agent browser on a real Zone: original page mode and handover
- * (notepads/agent-runtime-browser-todo.md §8.4, doc/opendan/protocol/Agent Browser Protocol.md §1–§4):
+ * (notepads/agent-runtime-browser-todo.md §8.4, design/opendan/protocol/Agent Browser Protocol.md §1–§4):
  *
  *   BUCKYOS_TEST_ZONE_HOST=test.buckyos.io BUCKYOS_TEST_ADMIN_PASSWORD=… BUCKYOS_TEST_BROWSER_AGENT=webby.test.buckyos.io \
  *     pnpm exec playwright test --config=playwright.dv.config.ts tests/dv/agent-browser.spec.ts

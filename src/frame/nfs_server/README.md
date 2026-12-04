@@ -262,7 +262,7 @@ manifest 可带 `auto_bind: { bucket_id, key, content_type?, metadata?, tags?, e
 
 ## 应用对象桶
 
-模型与规则在 cyfs-ndn `bucket_store`（设计：`doc/arch/应用对象桶 Bucket 设计.md`），本服务是它的宿主（`src/bucket/`）：
+模型与规则在 cyfs-ndn `bucket_store`（设计：`design/arch/应用对象桶 Bucket 设计.md`），本服务是它的宿主（`src/bucket/`）：
 
 - 索引：`bucket-index` RDB 实例（scheduler 在 `services/nfs-server/spec` 登记，sqlite，`$BUCKYOS_ROOT/data/nfs-server/bucket-index.db`）；独立模式在 `--data-dir/bucket-index.db`。
 - 桶只来自声明：`users/<user>/apps/<appid>/spec` 或 `services/<appid>/spec` 的 `spec_config.buckets` 与 `storage_quota_mib`，访问时懒建、每分钟同步声明值，不再声明的桶标记 `orphaned_at` 保留。独立模式用 `--bucket-specs <json>`（`{appid: {buckets, storage_quota_mib}}`）。
@@ -388,7 +388,7 @@ Office / ODF / RTF / iWork 文档;RAW 等图片;EPUB、ipynb、Markdown)由 nfs_
 
 ## 文件名规则
 
-规则、两种处理方式和函数见 [path_usage.md](../../../doc/path_usage.md)“文件名规则”。这里是 nfs-server 的做法（实现在 `fsutil.rs`）：
+规则、两种处理方式和函数见 [path_usage.md](../../../design/path_usage.md)“文件名规则”。这里是 nfs-server 的做法（实现在 `fsutil.rs`）：
 
 - 新名字才检查。按名字找已有条目（list、resolve、read、delete、move 的源名字、写已有文件）仍只用宽松的 `validate_name`。
 - 用户输入的新名字拒绝：`mkdir`（两种形式，路径形式只查要新建的那几段）、`move` 的目标名（原目录内只改大小写不算撞名）。

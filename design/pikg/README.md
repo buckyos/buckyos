@@ -50,21 +50,21 @@
 
 ### 协议、集成与关联指南
 
-- [doc/App 安装协议.md](../../doc/App%20%E5%AE%89%E8%A3%85%E5%8D%8F%E8%AE%AE.md)
-- [doc/CI/module_build_type_and_format.md](../../doc/CI/module_build_type_and_format.md)
-- [doc/app_service/BuckyOS App基础设施职责边界.md](../../doc/app_service/BuckyOS%20App%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD%E8%81%8C%E8%B4%A3%E8%BE%B9%E7%95%8C.md)
-- [doc/arch/10_user_lifecycle_and_permissions.md](../../doc/arch/10_user_lifecycle_and_permissions.md)
-- [doc/arch/beta2.2-data-compatibility.md](../../doc/arch/beta2.2-data-compatibility.md)
-- [doc/arch/system_config_reference.md](../../doc/arch/system_config_reference.md)
-- [doc/control_panel/Control_Panel_Service.md](../../doc/control_panel/Control_Panel_Service.md)
-- [doc/opendan/Agent元能力/基于Agent元能力的Agent Runtime设计.md](../../doc/opendan/Agent%E5%85%83%E8%83%BD%E5%8A%9B/%E5%9F%BA%E4%BA%8EAgent%E5%85%83%E8%83%BD%E5%8A%9B%E7%9A%84Agent%20Runtime%E8%AE%BE%E8%AE%A1.md)
-- [doc/pikg/format.md](../../doc/pikg/format.md)
-- [doc/pikg/types.md](../../doc/pikg/types.md)
-- [doc/sdk/OpenDAN_Agent_Dev_Guide.md](../../doc/sdk/OpenDAN_Agent_Dev_Guide.md)
-- [doc/sdk/app-dev-quickstart.md](../../doc/sdk/app-dev-quickstart.md)
-- [doc/sdk/app-package-config.md](../../doc/sdk/app-package-config.md)
-- [doc/sdk/buckyos-deploy.md](../../doc/sdk/buckyos-deploy.md)
-- [doc/sdk/context ext.md](../../doc/sdk/context%20ext.md)
+- [design/App 安装协议.md](../App%20%E5%AE%89%E8%A3%85%E5%8D%8F%E8%AE%AE.md)
+- [design/CI/module_build_type_and_format.md](../CI/module_build_type_and_format.md)
+- [design/app_service/BuckyOS App基础设施职责边界.md](../app_service/BuckyOS%20App%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD%E8%81%8C%E8%B4%A3%E8%BE%B9%E7%95%8C.md)
+- [design/arch/10_user_lifecycle_and_permissions.md](../arch/10_user_lifecycle_and_permissions.md)
+- [design/arch/beta2.2-data-compatibility.md](../arch/beta2.2-data-compatibility.md)
+- [design/arch/system_config_reference.md](../arch/system_config_reference.md)
+- [design/control_panel/Control_Panel_Service.md](../control_panel/Control_Panel_Service.md)
+- [design/opendan/Agent元能力/基于Agent元能力的Agent Runtime设计.md](../opendan/Agent%E5%85%83%E8%83%BD%E5%8A%9B/%E5%9F%BA%E4%BA%8EAgent%E5%85%83%E8%83%BD%E5%8A%9B%E7%9A%84Agent%20Runtime%E8%AE%BE%E8%AE%A1.md)
+- [design/pikg/format.md](format.md)
+- [design/pikg/types.md](types.md)
+- [design/sdk/OpenDAN_Agent_Dev_Guide.md](../sdk/OpenDAN_Agent_Dev_Guide.md)
+- [design/sdk/app-dev-quickstart.md](../sdk/app-dev-quickstart.md)
+- [design/sdk/app-package-config.md](../sdk/app-package-config.md)
+- [design/sdk/buckyos-deploy.md](../sdk/buckyos-deploy.md)
+- [design/sdk/context ext.md](../sdk/context%20ext.md)
 
 ### 应用、Agent 手册与样例
 
@@ -85,9 +85,9 @@
 
 ### 产品、交互与讨论设计
 
-- [doc/opendan/Agent配置改进.md](../../doc/opendan/Agent%E9%85%8D%E7%BD%AE%E6%94%B9%E8%BF%9B.md)
-- [doc/control_panel/BuckyOS 内容分享，发布，上线功能讨论记录.md](../../doc/control_panel/BuckyOS%20%E5%86%85%E5%AE%B9%E5%88%86%E4%BA%AB%EF%BC%8C%E5%8F%91%E5%B8%83%EF%BC%8C%E4%B8%8A%E7%BA%BF%E5%8A%9F%E8%83%BD%E8%AE%A8%E8%AE%BA%E8%AE%B0%E5%BD%95.md)
-- [doc/control_panel/BuckyOS 的分享_发布_上线 功能的产品设计.md](../../doc/control_panel/BuckyOS%20%E7%9A%84%E5%88%86%E4%BA%AB_%E5%8F%91%E5%B8%83_%E4%B8%8A%E7%BA%BF%20%E5%8A%9F%E8%83%BD%E7%9A%84%E4%BA%A7%E5%93%81%E8%AE%BE%E8%AE%A1.md)
+- [design/opendan/Agent配置改进.md](../opendan/Agent%E9%85%8D%E7%BD%AE%E6%94%B9%E8%BF%9B.md)
+- [design/control_panel/BuckyOS 内容分享，发布，上线功能讨论记录.md](../control_panel/BuckyOS%20%E5%86%85%E5%AE%B9%E5%88%86%E4%BA%AB%EF%BC%8C%E5%8F%91%E5%B8%83%EF%BC%8C%E4%B8%8A%E7%BA%BF%E5%8A%9F%E8%83%BD%E8%AE%A8%E8%AE%BA%E8%AE%B0%E5%BD%95.md)
+- [design/control_panel/BuckyOS 的分享_发布_上线 功能的产品设计.md](../control_panel/BuckyOS%20%E7%9A%84%E5%88%86%E4%BA%AB_%E5%8F%91%E5%B8%83_%E4%B8%8A%E7%BA%BF%20%E5%8A%9F%E8%83%BD%E7%9A%84%E4%BA%A7%E5%93%81%E8%AE%BE%E8%AE%A1.md)
 - [product/BuckyOS Sys Dlg.md](../../product/BuckyOS%20Sys%20Dlg.md)
 - [product/app_service/BuckyOS_App_Service_PRD.md](../../product/app_service/BuckyOS_App_Service_PRD.md)
 - [product/control_panel/ShareContentMgr_PRD.md](../../product/control_panel/ShareContentMgr_PRD.md)
@@ -106,12 +106,12 @@
 
 ### 历史参考
 
-- [doc/pikg/history/README.md](../../doc/pikg/history/README.md)
-- [doc/pikg/history/agent-skills-design.md](../../doc/pikg/history/agent-skills-design.md)
-- [doc/pikg/history/app-config-and-publication.md](../../doc/pikg/history/app-config-and-publication.md)
-- [doc/pikg/history/installer-and-preinstall.md](../../doc/pikg/history/installer-and-preinstall.md)
-- [doc/pikg/history/installer-dv-2026-08.md](../../doc/pikg/history/installer-dv-2026-08.md)
-- [doc/pikg/history/tool-and-build-migration.md](../../doc/pikg/history/tool-and-build-migration.md)
+- [design/pikg/history/README.md](history/README.md)
+- [design/pikg/history/agent-skills-design.md](history/agent-skills-design.md)
+- [design/pikg/history/app-config-and-publication.md](history/app-config-and-publication.md)
+- [design/pikg/history/installer-and-preinstall.md](history/installer-and-preinstall.md)
+- [design/pikg/history/installer-dv-2026-08.md](history/installer-dv-2026-08.md)
+- [design/pikg/history/tool-and-build-migration.md](history/tool-and-build-migration.md)
 
 ### 仓库入口与协作规则
 

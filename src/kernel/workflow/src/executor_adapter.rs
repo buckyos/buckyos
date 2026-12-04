@@ -11,7 +11,7 @@
 //! adapter 不感知 workflow 的状态机细节（缓存、重试、map shard），它只负责把
 //! `(executor, input)` 映射成 `Result<Value>`。
 //!
-//! 对应文档：`doc/workflow/executor list.md`。
+//! 对应文档：`design/workflow/executor list.md`。
 use crate::error::WorkflowResult;
 use crate::types::ExecutorRef;
 use async_trait::async_trait;

@@ -19,11 +19,11 @@
 
 本文是实施 tracker，不替代需求和设计规范。发生冲突时，按下列优先级处理：
 
-1. `doc/aicc/` 根目录中标记为 Beta 2.2 目标规范的文档；
+1. `design/aicc/` 根目录中标记为 Beta 2.2 目标规范的文档；
 2. 本文 Gate 0 已签字冻结的决策；
 3. 当前分支代码，仅用于识别调用面和删除范围，不作为新实现语义依据；
-4. `doc/aicc/maintenance/`，仅作维护和验收参考；
-5. `doc/aicc/archive/`，不作为实现依据。
+4. `design/aicc/maintenance/`，仅作维护和验收参考；
+5. `design/aicc/archive/`，不作为实现依据。
 
 2026-09-25 价格边界修订：全部 builtin Model Driver 已移除 `model_pricing`，价格只来自 Provider，缺失时保持 unknown。下文 WP-08 等实现记录中有关 Model Driver 原厂价格的描述仅代表当时状态，不能作为恢复价格兜底的依据。schema、catalog 编译、inventory fallback、价格来源展示和相关测试的删除/调整仍待 Review 后实施，目标规则见 [Provider Schema §7](provider_profile_schema.md#7-价格优先级)。
 

@@ -7,7 +7,7 @@ Service: `nfs-server`, module `src/frame/nfs_server/src/share/` (ShareContentMgr
 A share is a snapshot of a file or folder (an immutable FileObject / DirObject
 in the node named store) plus its link policy, app delivery, audit and access
 statistics. The records live in nfs-server's filedb (`filedb.sqlite`, opened by
-path; design `doc/arch/应用对象桶 Bucket 设计.md` §14.1 keeps it there). The
+path; design `design/arch/应用对象桶 Bucket 设计.md` §14.1 keeps it there). The
 snapshot is retained by nfs-server's own zone bucket while the share is active.
 Protocol: `share.*` NFSP methods (`src/frame/nfs_server/README.md`).
 

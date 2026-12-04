@@ -1,6 +1,6 @@
 // Boot 阶段 Zone Document 的 resolve 与 accept。
 //
-// 设计依据 doc/arch/BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md：
+// 设计依据 design/arch/BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md：
 //  - Resolve 是发现，Accept 是 Boot 状态机决策（§5 / §17.1）；
 //  - First Boot：resolve 失败或结果不可接受 => Boot Failed（§8.1）；
 //  - Warm Restart：失败 / 不可平滑演进 => 忽略新结果，

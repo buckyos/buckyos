@@ -1,4 +1,4 @@
-//! Form A of the Node Executor (doc/arch/node_exector.md): node_daemon hands
+//! Form A of the Node Executor (design/arch/node_exector.md): node_daemon hands
 //! the scheduler snapshot to the embedded executor and keeps the gateway
 //! device ACL in step with the same snapshot.
 
@@ -160,7 +160,7 @@ async fn load_executor_config(node_host_name: &str) -> Result<Option<ExecutorCon
     }
 }
 
-/// Form A-desktop (doc/arch/node_exector.md §4.2): node_daemon runs as the
+/// Form A-desktop (design/arch/node_exector.md §4.2): node_daemon runs as the
 /// logged-in user in that user's interactive session, so it executes as
 /// that user and can drive the desktop. Decided from the process, not the
 /// installer: the Desktop build, a platform with a desktop Driver, and not

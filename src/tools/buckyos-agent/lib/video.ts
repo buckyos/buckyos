@@ -1,6 +1,6 @@
 // Shared pieces of the video commands: repeatable condition flags, the
 // `output` spec flags, and picking the one generated video from a result.
-// Protocol: doc/aicc/video_generation.md.
+// Protocol: design/aicc/video_generation.md.
 
 import type { buckyos } from "buckyos";
 

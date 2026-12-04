@@ -1,6 +1,6 @@
 # TaskMgr 架构与实现说明
 
-> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`doc/task_mgr/task-mgr 2.0.md` 是当前
+> **历史版本（beta2.2 起）**：TaskMgr 2.0 已实施（`design/task_mgr/task-mgr 2.0.md` 是当前
 > 总规范）。本文描述的是 1.x 实现，仅作为历史实现输入保留；其中与 2.0 冲突的协议、
 > 状态与数据模型描述一律以 2.0 文档和当前代码为准。
 
@@ -801,7 +801,7 @@ Service 收到经过认证和授权的业务请求
 
 任何调用者仅通过 `create_task` 构造 `task_type = app.install` 等高权限业务形态的数据，只会得到一条属于自己的普通任务记录：没有 runner 列、没有 runner 查询、没有 inbox 事件，任何执行器都不会因此被驱动。
 
-需要在 Target 离线时持久保留请求、异步领取、lease、幂等交接的场景，属于 Task Dispatch Center（设计见 `doc/task_mgr/task_dispatch_center.md`，与 task-manager 同进程但独立 store/RPC/授权），不属于 TaskMgr。
+需要在 Target 离线时持久保留请求、异步领取、lease、幂等交接的场景，属于 Task Dispatch Center（设计见 `design/task_mgr/task_dispatch_center.md`，与 task-manager 同进程但独立 store/RPC/授权），不属于 TaskMgr。
 
 ### 7.1 内置下载执行器
 
@@ -969,4 +969,4 @@ TaskMgr 不理解每种业务任务的完整 schema。业务模块应把结构�
 4. `list_tasks_by_time_range` 当前先按 app/type 查库，再在内存中过滤时间范围；数据量变大后应下推到 SQL。
 5. `delete_task` 依赖数据库外键级联删除子任务；当前不会发布删除事件。
 6. `update_task_data` 是整体替换，和 `update_task` 的 merge patch 语义不同，新代码需要明确选择。
-7. beta2.2 已删除 runner 派发语义（`runner` 字段、`idx_task_runner_status`、`/task_mgr/runner/{runner}/task_ready`、按 runner 的查询）。需要持久、异步、可离线交接工作的场景由 Task Dispatch Center 承接（设计见 `doc/task_mgr/task_dispatch_center.md`，实施已提前，不绑定 Workflow 版本），不会回到 TaskMgr。
+7. beta2.2 已删除 runner 派发语义（`runner` 字段、`idx_task_runner_status`、`/task_mgr/runner/{runner}/task_ready`、按 runner 的查询）。需要持久、异步、可离线交接工作的场景由 Task Dispatch Center 承接（设计见 `design/task_mgr/task_dispatch_center.md`，实施已提前，不绑定 Workflow 版本），不会回到 TaskMgr。

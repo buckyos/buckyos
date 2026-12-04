@@ -1,4 +1,4 @@
-//! Command Stream wire format (doc/arch/node_exector.md §7.3).
+//! Command Stream wire format (design/arch/node_exector.md §7.3).
 //!
 //! A frame is `kind:u8 | len:u32be | payload`. Control frames (kind 1) carry
 //! one JSON message; data frames (kind 2) carry

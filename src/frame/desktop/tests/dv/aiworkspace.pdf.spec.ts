@@ -1,4 +1,4 @@
-/* PDF import on a real Zone (doc/workspace/BuckyOS AI Workspace PDF 导入与放映方案讨论.md §10): the Desktop as the
+/* PDF import on a real Zone (design/workspace/BuckyOS AI Workspace PDF 导入与放映方案讨论.md §10): the Desktop as the
  * Zone serves it — pdf.js with the CMaps and standard fonts under aiworkspace/pdfjs/, pictures and rasters uploaded
  * through NDM, the pages committed through the gateway — for a made deck (mixed page sizes, a predefined CMap, a
  * blend-mode raster), the Chromium-printed slides fixture (gradient, SVG drawing, embedded CJK fonts) and, when the

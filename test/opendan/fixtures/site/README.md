@@ -1,6 +1,6 @@
 # Spider 库的共用样例
 
-契约见 [Spider Library Protocol](<../../../../doc/opendan/protocol/Personal Site Protocol.md>)。TS（`src/tools/buckyos-agent/lib/site/`）、花园模板、Desktop 的 mock、Rust 的测试读同一份，改契约时一起改。
+契约见 [Spider Library Protocol](<../../../../design/opendan/protocol/Personal Site Protocol.md>)。TS（`src/tools/buckyos-agent/lib/site/`）、花园模板、Desktop 的 mock、Rust 的测试读同一份，改契约时一起改。
 
 | 文件 | 是什么 |
 | --- | --- |

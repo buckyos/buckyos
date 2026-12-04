@@ -9,8 +9,8 @@ requests, group subscriptions, idempotency results, tunnel recovery cursors, and
 UI session state in the platform-provided RDB instance. Message objects and
 attachments are content-addressed in the named store and retained by
 msg-center's buckets (§3). The corresponding behavior and RPC model are described in
-`doc/message_hub/Message Center.md` and
-`doc/message_hub/Message Tunnel Design.md`.
+`design/message_hub/Message Center.md` and
+`design/message_hub/Message Tunnel Design.md`.
 
 ## 2. Data Classification
 

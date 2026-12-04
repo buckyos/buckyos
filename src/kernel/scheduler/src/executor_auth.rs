@@ -1,4 +1,4 @@
-//! Node Executor authorization snapshot (doc/arch/node_exector.md §5.4–5.6).
+//! Node Executor authorization snapshot (design/arch/node_exector.md §5.4–5.6).
 //!
 //! `nodes/<node>/settings.executor` (administrator input) plus the
 //! authoritative device, AgentSpec, AgentSettings and App records become

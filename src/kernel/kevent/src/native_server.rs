@@ -1,4 +1,4 @@
-//! Server side of the native TCP protocol (doc/arch/kevent/kevent.md §5.4.1).
+//! Server side of the native TCP protocol (design/arch/kevent/kevent.md §5.4.1).
 //!
 //! node-daemon hosts this; it lives here so both ends of the protocol —
 //! and the tests that exercise reconnection — sit next to each other.

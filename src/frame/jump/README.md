@@ -1,6 +1,6 @@
 # jump
 
-`https://jump.buckyos.org`（可由 Zone 设置 `system/sso/settings.jump_base_url` 覆盖）的静态页面。第三方网页不知道用户的 Zone 时，把用户带到 jump，由用户选择或沿用自己的 Zone，再跳到该 Zone 上同一路径的 action 页面。契约见 [混合 SSO 技术契约](<../../../doc/arch/verify-hub/混合SSO技术契约.md>) §11 与 TODO SSO-11.1。
+`https://jump.buckyos.org`（可由 Zone 设置 `system/sso/settings.jump_base_url` 覆盖）的静态页面。第三方网页不知道用户的 Zone 时，把用户带到 jump，由用户选择或沿用自己的 Zone，再跳到该 Zone 上同一路径的 action 页面。契约见 [混合 SSO 技术契约](<../../../design/arch/verify-hub/混合SSO技术契约.md>) §11 与 TODO SSO-11.1。
 
 - 登记的 action 与路径：`app_installer → /sysdlg/app_installer`（`jump-core.js` 的 `ACTION_PATHS`，与 WebSDK `JUMP_ACTION_PATHS` 保持一致）。未登记路径显示“不支持的操作”。
 - 参数只放 fragment（不进入 jump 的 HTTP 请求），jump 去掉自己的候选参数 `zone` 后作为 query 带到 `https://<zone><action path>?<params>`，由目标 Zone 页面按登记的参数表校验（`app_installer` 接受 `identifier`、`ref`、`options` 或 `task_id`）。fragment 对页面脚本可见，不能放凭据；jump 不接收、不保存任何 token、secret 或私钥。

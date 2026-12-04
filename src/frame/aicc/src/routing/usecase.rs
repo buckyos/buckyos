@@ -1,4 +1,4 @@
-//! The usecase table (doc/aicc/aicc_router.md §11).
+//! The usecase table (design/aicc/aicc_router.md §11).
 //!
 //! A usecase routes to one exact model. Each of its two cells — the model and
 //! what to do when that model's Provider is unavailable — comes from the
@@ -235,7 +235,7 @@ pub(crate) struct FallbackSearch<'a> {
 }
 
 /// The backup model `policy` gives when the Provider of `failed` is
-/// unavailable (doc/aicc/aicc_router.md §9.3). The failed Provider and every
+/// unavailable (design/aicc/aicc_router.md §9.3). The failed Provider and every
 /// Provider marked faulty count as disabled; the backup must meet the same
 /// request and usecase requirements. `Ok(None)`: the policy has no model.
 pub(crate) fn unavailable_fallback<Q: QuotaSource>(

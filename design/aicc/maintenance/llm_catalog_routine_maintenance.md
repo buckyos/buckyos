@@ -95,7 +95,7 @@ T1 / T1.5 / T2 按 [验收 README](acceptance/README.md) 执行；需要 Zone �
 
 ### 2.7 记录
 
-在 `doc/aicc/driver_metadata_review_<YYYYMMDD>.md` 记录：日期 / 提交、核对范围与官方结论表（含 URL）、新增 / 修改 / 退役项目、用途覆盖变化、兜底 LLM 选型表与依据、有效配置来源与 revision、验证命令与结果、未验证渠道、回退办法（回滚对应 JSON 与 revision）。无变更也记录已检查范围。
+在 `design/aicc/driver_metadata_review_<YYYYMMDD>.md` 记录：日期 / 提交、核对范围与官方结论表（含 URL）、新增 / 修改 / 退役项目、用途覆盖变化、兜底 LLM 选型表与依据、有效配置来源与 revision、验证命令与结果、未验证渠道、回退办法（回滚对应 JSON 与 revision）。无变更也记录已检查范围。
 
 ## 3. 消费方与手册
 

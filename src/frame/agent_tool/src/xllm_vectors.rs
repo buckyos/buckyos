@@ -1,4 +1,4 @@
-//! Shared conformance vectors of xllm (`doc/llm_context/xllm_ts_runtime.md`
+//! Shared conformance vectors of xllm (`design/llm_context/xllm_ts_runtime.md`
 //! §7): every case is computed here from the functions xllm runs, written to
 //! `src/frame/llm_context/tests/vectors/` with `XLLM_VECTORS_REGEN=1` and
 //! compared with the files otherwise. The TypeScript port consumes copies of

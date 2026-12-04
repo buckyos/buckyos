@@ -1,4 +1,4 @@
-//! What every landing side of a pikg shares (doc/pikg/types.md): the security level (who signed it),
+//! What every landing side of a pikg shares (design/pikg/types.md): the security level (who signed it),
 //! the content class (what kind of code it carries), the risk level computed from both plus the
 //! source, the version rule (rule 4) and the minimum record fields (rule 3).
 
@@ -170,7 +170,7 @@ fn bump(level: PikgRiskLevel) -> PikgRiskLevel {
     }
 }
 
-/// The risk table (doc/pikg/types.md): content class × security level, then one step up for an
+/// The risk table (design/pikg/types.md): content class × security level, then one step up for an
 /// unsigned package that came from a message or a link (no-code stays low).
 pub fn risk_level_of(
     class: PikgContentClass,
@@ -330,7 +330,7 @@ impl ZoneAgentSigner {
 }
 
 /// The effective publisher trust table for packages: config_feed's defaults, then the stored `system/publisher_trust`
-/// replacing whole entries by `did` (doc/arch/config_feed.md §2). The node-local test layer is not used.
+/// replacing whole entries by `did` (design/arch/config_feed.md §2). The node-local test layer is not used.
 pub fn publisher_table(stored: Option<&TrustDocument>) -> Vec<EffectivePublisher> {
     EffectiveSettings::compose(
         config_feed::default_publishers(),

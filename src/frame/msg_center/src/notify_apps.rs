@@ -1,4 +1,4 @@
-//! Which Apps may notify a user (`doc/message_hub/System Notify.md` §4): an
+//! Which Apps may notify a user (`design/message_hub/System Notify.md` §4): an
 //! App declares [`APP_PERMISSION_NOTIFY`] in its AppDoc, and the user turns
 //! Apps off one by one. Without a choice of the user's the App is as the
 //! installation approved it.

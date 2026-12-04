@@ -4,7 +4,7 @@ import { closeSelect, pickLocal, pickZone, selectDialog, selectGoto } from '../f
 
 /**
  * The Agent browser on the mock Agent Service (src/app/agent-browser/mock): the App speaks the wire format of
- * doc/opendan/protocol/Agent Browser Protocol.md to it, and the specs read what the service received from
+ * design/opendan/protocol/Agent Browser Protocol.md to it, and the specs read what the service received from
  * `window.__agentBrowserMock`, which also plays the Agent's side (lease, release, handover request).
  */
 

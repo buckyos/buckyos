@@ -14,8 +14,8 @@ gen_image "A precise product photo of a matte black desk lamp." result.png
 相关协议：
 
 - `src/kernel/buckyos-api/src/aicc_client.rs`
-- `doc/aicc/aicc_api设计.md`
-- `doc/aicc/maintenance/krpc_aicc_calling_guide.md`
+- `design/aicc/aicc_api设计.md`
+- `design/aicc/maintenance/krpc_aicc_calling_guide.md`
 
 ---
 

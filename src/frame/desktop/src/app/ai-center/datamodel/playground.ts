@@ -38,7 +38,7 @@ const aspect = select('aspect_ratio', ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2
 const quality = select('quality', ['auto', 'standard', 'hd', 'low', 'medium', 'high'])
 const resolution = (key = 'resolution', required = false) => select(key, ['480p', '720p', '1080p', '4k'], required)
 const duration = num('duration_seconds', 0.1, undefined, 0.1)
-// video.generate / video.edit `output` (doc/aicc/video_generation.md): a size is either a short edge or an exact width × height.
+// video.generate / video.edit `output` (design/aicc/video_generation.md): a size is either a short edge or an exact width × height.
 const videoOutput = object('output', [{ ...duration, max: 600 }, select('aspect_ratio', ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']), object('size', [num('short_edge', 16, 8192), num('width', 16, 8192), num('height', 16, 8192)]), num('fps', 1, 240), select('audio', ['auto', 'generate', 'none']), select('media_type', ['video/mp4', 'video/webm', 'video/quicktime'])])
 const timeRange = object('time_range', [{ ...num('start_seconds', 0, undefined, 0.1), required: true }, { ...num('end_seconds', 0.1, undefined, 0.1), required: true }])
 const conditionId = text('id', true)
@@ -67,7 +67,7 @@ export const PLAYGROUND_APIS: Record<ApiType, PlaygroundApi> = {
   decision: { method: 'decision.evaluate', fields: [structuredText('state'), array('questions', question, true)] },
   rerank: { method: 'rerank', fields: [text('query', true), array('documents', object('', [text('id', true), text('text'), resource('resource', 'text/*,application/pdf', false), json('metadata')], true), true), num('n', 1), bool('return_documents')] },
   'image.txt2img': { method: 'images.generate', fields: [prompt, text('negative_prompt'), num('n', 1), aspect, select('size', ['256x256', '512x512', '1024x1024', '1536x1024', '1024x1536']), quality, select('style', ['natural', 'vivid']), num('seed'), output] },
-  // Image-to-image takes its size in `output.size` (doc/aicc/aicc_api设计.md).
+  // Image-to-image takes its size in `output.size` (design/aicc/aicc_api设计.md).
   'image.img2img': { method: 'image.img2img', fields: [array('images', resource(''), true), prompt, text('negative_prompt'), aspect, quality, num('seed'), num('strength', 0, 1, 0.05), output] },
   'image.inpaint': { method: 'image.inpaint', fields: [resource('image'), resource('mask'), prompt, select('mask_semantics', ['white_area_is_edit_area', 'black_area_is_edit_area', 'alpha_zero_is_edit_area']), output] },
   'image.upscale': { method: 'image.upscale', fields: [resource('image'), num('scale', 1, 16), num('target_width', 1), num('target_height', 1), bool('preserve_faces'), output] },

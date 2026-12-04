@@ -7,7 +7,7 @@
 | 组件类别 | `llm_*` 受控旁路工具（封装层提供，非开放 fork 原语） |
 | 实现位置 | agent 旁路：[src/frame/agent_tool/src/llm_understand_media.rs](src/frame/agent_tool/src/llm_understand_media.rs)、[llm_understand_media/pipeline.rs](src/frame/agent_tool/src/llm_understand_media/pipeline.rs)；系统内置管线：[src/kernel/workflow/src/functions/media/](src/kernel/workflow/src/functions/media/) 与 [src/kernel/workflow/defs/](src/kernel/workflow/defs/) |
 | 依赖前置 | `LLMContext` waist、xllm run（`XllmTask` / `XllmRun`）、`AiContent`、`ResourceRef::NamedObject`、`ndn_lib::ObjId`；workflow service（内核服务，与 scheduler 同级，不可达视为系统故障）及其 `media.*` 系统定义；`buckyos_api::MediaManifest` |
-| 需求来源 | 本文档 v0.3 的设计，加上开发者对 Agent runtime baseline 应携带哪些工具的思考（2026-11-05 Review）；[paios 容器需求 §6.4](doc/app_service/paios容器需求.md) 是当前 baseline 清单，作为可用性约束引用 |
+| 需求来源 | 本文档 v0.3 的设计，加上开发者对 Agent runtime baseline 应携带哪些工具的思考（2026-11-05 Review）；[paios 容器需求 §6.4](design/app_service/paios容器需求.md) 是当前 baseline 清单，作为可用性约束引用 |
 | 状态 | 代码已完成，未提交。Workflow 侧（§4.5）：真实 Zone 上 DV WF-DV-009~015 通过。Agent 侧（§4.6–§4.8）：以真实 Agent 身份在宿主机运行新版 helper，图片、PDF、DOCX、视频通路通过；容器内的完整 Session 未跑（镜像未重建）。 |
 
 ---
@@ -31,12 +31,12 @@
 | 视觉能力标识 | `features::VISION = "vision"`、`ModelRequirement.vision`（AICC 能力标识；当前 LLMContext 桥接层尚未透传 vision requirement） | [aicc_client.rs:1364](src/kernel/buckyos-api/src/aicc_client.rs#L1364)、[aicc_client.rs:1650](src/kernel/buckyos-api/src/aicc_client.rs#L1650) |
 | 模型策略 | `ModelPolicy` 当前只承载 preferred / fallbacks / temperature / max_completion_tokens / provider_options；`ModelRequirement` 由 `AiccLlmClient` 根据工具调用与 JSON 输出生成 | [llm_context/src/request.rs](src/frame/llm_context/src/request.rs)、[xllm.rs:5393](src/frame/agent_tool/src/xllm.rs#L5393) |
 | Workflow DSL | `buckyos_api::workflow_dsl::WorkflowDefinition` / `StepDefinition` / `ControlNodeDefinition` | [workflow_dsl.rs](src/kernel/buckyos-api/src/workflow_dsl.rs)、[src/kernel/workflow/src/dsl.rs](src/kernel/workflow/src/dsl.rs) |
-| Workflow executor 表达 | `ExecutorRef` 支持 `service::` / `http::` / `appservice::` / `operator::` / `func::` 与 `/agent/` / `/skill/` / `/tool/` 语义路径 | [workflow_types.rs](src/kernel/buckyos-api/src/workflow_types.rs)、[doc/workflow/executor list.md](doc/workflow/executor%20list.md) |
+| Workflow executor 表达 | `ExecutorRef` 支持 `service::` / `http::` / `appservice::` / `operator::` / `func::` 与 `/agent/` / `/skill/` / `/tool/` 语义路径 | [workflow_types.rs](src/kernel/buckyos-api/src/workflow_types.rs)、[design/workflow/executor list.md](design/workflow/executor%20list.md) |
 | 共享表示缓存（转换产物） | workflow service 的 Step cache：`step_cache_key = hash(thunk_obj_id, 工具指纹)`，索引在 service-local SQLite（`data/srv/workflow/workflow.db`），结果 / manifest 为 Named Object，产物在 workflow zone 桶 `artifacts`（temp，30 天）；活动 Run 按 principal 合并（ensure） | [src/kernel/workflow/src/cache_index.rs](src/kernel/workflow/src/cache_index.rs)、[persistence.rs](src/kernel/workflow/src/persistence.rs)、[orchestrator.rs](src/kernel/workflow/src/orchestrator.rs) |
 | 转换函数 | 十二个 `media.*` Native FunctionObject（capabilities、probe、fit_image、extract_pdf_text、render_pdf_pages、ocr_pages、extract_frames、extract_audio、to_pdf、build_catalog，以及系统渲染用的 page_to_pdf、page_snapshot，后两个本工具不用），由 `/tool/media.<fn>@1` 引用 | [src/kernel/workflow/src/functions/media/mod.rs](src/kernel/workflow/src/functions/media/mod.rs) |
-| 转换工具探测 | workflow 宿主启动时探测 poppler / ffmpeg / soffice（三平台查找，版本进指纹）；缺工具时对应步骤 Failed(`tools_missing`)，是部署缺陷而非正常降级（基线见 [doc/workflow/media tool baseline.md](doc/workflow/media%20tool%20baseline.md)） | [functions/media/tools.rs](src/kernel/workflow/src/functions/media/tools.rs) |
+| 转换工具探测 | workflow 宿主启动时探测 poppler / ffmpeg / soffice（三平台查找，版本进指纹）；缺工具时对应步骤 Failed(`tools_missing`)，是部署缺陷而非正常降级（基线见 [design/workflow/media tool baseline.md](design/workflow/media%20tool%20baseline.md)） | [functions/media/tools.rs](src/kernel/workflow/src/functions/media/tools.rs) |
 | Office / 表格的 Agent 命令 | `import_office`（docx / pptx → Blocks）、`import_table`（csv / xlsx / sqlite → TableSources）。它们是 Agent 手册命令，媒体管线不使用（TODO D9） | [import_office.ts](src/tools/buckyos-agent/commands/import_office.ts)、[import_table.ts](src/tools/buckyos-agent/commands/import_table.ts) |
-| 媒体工具基线（可用性约束） | workflow 宿主和 paios 镜像都要满足同一份清单（poppler、ffmpeg、LibreOffice、字体、locale）；官方命令清单仍以 paios 文档为入口 | [doc/workflow/media tool baseline.md](doc/workflow/media%20tool%20baseline.md)、[paios 容器需求 §6.4](doc/app_service/paios容器需求.md) |
+| 媒体工具基线（可用性约束） | workflow 宿主和 paios 镜像都要满足同一份清单（poppler、ffmpeg、LibreOffice、字体、locale）；官方命令清单仍以 paios 文档为入口 | [design/workflow/media tool baseline.md](design/workflow/media%20tool%20baseline.md)、[paios 容器需求 §6.4](design/app_service/paios容器需求.md) |
 
 > 当前实现（2026-11-05 核对）：Agent 经 `shell` 运行 helper 命令；工具进程解析 locator，按 §4.6 选路，确需转换时创建 `media.<family>` Run 并等到它结束，再以 xllm run 做模型分析。音频走 AICC `audio.asr` 转写后进模型；视频与 Office 文档一律经 workflow 转换；PDF 在协议接受 Document、不超过 20 MiB 且不超过 20 页时直传。模型选路由 `LLM_UNDERSTAND_MEDIA_{IMAGE,VIDEO,AUDIO}_MODEL` / `LLM_UNDERSTAND_MEDIA_MODEL` 环境变量与内置默认别名决定（默认 `llm.vision`，音频 `llm.chat`），§4.4 的 TOML 路由表尚未实现。内置提示词要求 `Do not call tools`。
 
@@ -77,7 +77,7 @@
 
 - **最小内核极小**：识别 MIME → 选模型 → 把文件（或转写文本）直接发给模型 → 产出报告。这条路只依赖 AICC 和模型本身。
 - **确需转换只有一条路**：经 workflow。agent 没有本地缩图、抽帧、转 PDF 的备用通道，也不因 workflow 或工具的故障退回它们。
-- **缺基线工具是部署缺陷**：对应步骤以 `tools_missing` 失败并列出缺项，不是正常降级（裁决 R3，清单见 [media tool baseline](doc/workflow/media%20tool%20baseline.md)）。错误要具体：失败的步骤、错误码、缺的工具。
+- **缺基线工具是部署缺陷**：对应步骤以 `tools_missing` 失败并列出缺项，不是正常降级（裁决 R3，清单见 [media tool baseline](design/workflow/media%20tool%20baseline.md)）。错误要具体：失败的步骤、错误码、缺的工具。
 - **尽力不等于静默**：每次调用在 `details` 里记录走了哪条路、为什么（§4.6.4）；局部抽样不能声称完整阅读（§4.7）。
 - **先探测再承诺**：工具描述与 cmd_skills 只描述当前形态真正具备的能力，不把"有工具时能做"写成"总能做"。
 
@@ -117,7 +117,7 @@ agent_tool llm_understand_media --media <json | locator> [--goal <text>] [option
 - **首选**：`NamedObject { obj_id: ObjId }`——content-addressed、跨 zone/peer 可寻址、可由 `ndn_lib` GC 模型统一管理。工具只读 FileObject 和内容头部（4 KiB）做 probe，不整文件读入；模型阶段也用这个引用，由 AICC 自己读取（§4.3）。
 - **可接受**：`Url { url, mime_hint }`——当媒体来源是远端 HTTP(S) 且 buckyos 这一侧不需要长期持有该资源时；但调用方需自承"URL 过期 / 跨设备失效"风险，本工具不为其增引用计数。也接受 `data:` URL。下载流式写入临时文件，用完删除，上限 512 MiB。
 - **可接受（本机产物）**：`{kind: "local_file", path}`——上一步 shell 产出的文件。它没有 NDN 身份；工具只探测大小和头部，确需转换时才冻结为对象（§4.8.3），直传不上传（超过 AICC 内联上限 4 MiB 时除外），上限 512 MiB。
-- **可接受（Zone 文件）**：系统里其他常用的文件写法，免得模型先报一次错再改写（2026-11-07）。实现在 `agent_tool/src/llm_understand_media/zone_file.rs`，URL 语法沿用 `buckyos_api::parse_object_url`（`doc/key url.md`）：
+- **可接受（Zone 文件）**：系统里其他常用的文件写法，免得模型先报一次错再改写（2026-11-07）。实现在 `agent_tool/src/llm_understand_media/zone_file.rs`，URL 语法沿用 `buckyos_api::parse_object_url`（`design/key url.md`）：
   - `cyfs:///<path>`、当前 Zone 的 `cyfs://<zone>/<path>`、`obj://dfs/<path>`、`dfs:///<path>`，以及按 Desktop 的宽松读法补全的 `cyfs://home/…`（缺第三个斜杠）和重复斜杠：都是 `$BUCKYOS_ROOT/data/<path>`，按 `local_file` 处理。Agent 容器把 owner 的 home 挂在宿主机相同路径，宿主机上的 runtime 能看到整个 data 根目录；本 runtime 没有挂载的 Zone 文件直接拒绝，错误里列出查找过的本地路径和 owner home 的位置，不走 nfs-server 读取。
   - `/home/<rest>` 不是文件时，再到 owner 的 home 里找 `/home/<owner>/<rest>`（提示词把 owner 的 home 叫 `home`）；找到后在 `details.media_source` 写明实际读取的 `cyfs:///…`，并在输出末尾附一行说明。
   - 本机不存在的裸绝对路径，如果第一级目录是 data 根目录下的目录，就按 Files 显示的 Zone 路径解释（与 `buckyos share` 接受的路径一致）；本机存在的路径仍优先按本机文件读。
@@ -384,7 +384,7 @@ model = "llm.video"
 | `media.page_to_pdf` | `content_id`（一份 HTML，或根目录带 `index.html` 的 zip，按文件头区分）、`paper`（`A3` / `A4` / `A5` / `Letter` / `<宽>x<高>mm`）、`landscape`、`margin_mm`、`background`、`header_html?`、`footer_html?`、`wait_ready?`、`wait_ms?` | `{pdf_content_id, pdf_obj_id, pages}`（和 `to_pdf` 同一个结果类型 `media.derived_pdf`） | page-render（无头 Chromium；Browser lane 并发 1，隔离运行、没有网络）；指纹加 `env/fonts` |
 | `media.page_snapshot` | `content_id`（同上）、`viewport_width`、`viewport_height`、`scale`、`wait_ready?`、`wait_ms?` | `{image_content_id, image_obj_id, width, height}`：整页的 PNG，宽是视口宽乘 `scale` | 同上 |
 
-`page_to_pdf`、`page_snapshot` 属于系统渲染（[Agent 浏览器 TODO §5.7](notepads/agent-runtime-browser-todo.md)），由系统定义 `media.page` 引用，`llm_understand_media` 不使用，列在这里是为了函数清单完整。隔离方式见 [媒体工具基线 §3.1](doc/workflow/media%20tool%20baseline.md)。
+`page_to_pdf`、`page_snapshot` 属于系统渲染（[Agent 浏览器 TODO §5.7](notepads/agent-runtime-browser-todo.md)），由系统定义 `media.page` 引用，`llm_understand_media` 不使用，列在这里是为了函数清单完整。隔离方式见 [媒体工具基线 §3.1](design/workflow/media%20tool%20baseline.md)。
 
 共同约定：
 
@@ -408,7 +408,7 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
 - `LocalThunkRunner`：`schedule_thunk` 只做有界入队（`max_queue` 64）即返回；执行任务按 lane 取槽，默认 Light 8、Image 2、Pdf 2、Video 1、Office 1、Browser 1。
 - 资源上限（`ExecutionLimits` 默认值，超限返回 `resource_limit`）：输入 512 MiB、200 页、64 帧、单页 4096² 像素、累计 200 × 2048² 像素、累计输出 2 GiB、临时盘 4 GiB、排队 300 秒、执行 900 秒。
 - 执行前校验：环境指纹与投递时一致（否则 `environment_changed`）、`requirements` 的工具存在（否则 `tools_missing`，details 列出缺项与搜索路径）、params 通过 `params_schema`、`CheckByRunner` 内容可读；结果通过 `result_schema` 才回灌与写缓存。
-- 输入读取：poppler / soffice 把内容落到执行临时目录。ffprobe / ffmpeg 读标准 NDN URL `/ndn/<file_id>?hint={"token":"bkt_..."}`（HTTP + Range，不落临时文件）：FileObject 绑定在 `zone/workflow/zone/scratch` 的 `inputs/<execution_id>`，令牌只读这一个 key，有效期到 deadline 后 60 秒，执行结束时撤销并解绑，崩溃靠过期兜底；限定 `-format_whitelist`（不含 hls / dash / concat）与 `-protocol_whitelist`；令牌不进日志、错误 details、Task 数据和 manifest。这部分见 TODO T2d 与 [Bucket 设计 §21](doc/arch/应用对象桶%20Bucket%20设计.md) N17，WF-DV-014 通过。
+- 输入读取：poppler / soffice 把内容落到执行临时目录。ffprobe / ffmpeg 读标准 NDN URL `/ndn/<file_id>?hint={"token":"bkt_..."}`（HTTP + Range，不落临时文件）：FileObject 绑定在 `zone/workflow/zone/scratch` 的 `inputs/<execution_id>`，令牌只读这一个 key，有效期到 deadline 后 60 秒，执行结束时撤销并解绑，崩溃靠过期兜底；限定 `-format_whitelist`（不含 hls / dash / concat）与 `-protocol_whitelist`；令牌不进日志、错误 details、Task 数据和 manifest。这部分见 TODO T2d 与 [Bucket 设计 §21](design/arch/应用对象桶%20Bucket%20设计.md) N17，WF-DV-014 通过。
 - deadline 取 Run `guards.max_duration`、Step `guards.timeout`、函数 `timeout` 中最早者；超时或取消时 kill 并 wait 外部进程、清理 `data/cache/workflow/exec/<execution_id>` 临时目录、释放槽后才发失败回执。
 - 回执按 `execution_id = <run_id>/<node_id>/<attempt>` 关联；重复、迟到、终态后的回执被拒绝，不复活 Run、不写缓存。
 - 重启：SQLite 记录执行 epoch 与活动执行；新实例把旧 epoch 的本地执行置 `interrupted` 并清理临时目录，不触碰其他任务。

@@ -1,5 +1,5 @@
 // gen_video — video.generate (helper.video_generate for a logical model)
-// Doc: aicc_agent_cli_tools.md §6.1, protocol doc/aicc/video_generation.md
+// Doc: aicc_agent_cli_tools.md §6.1, protocol design/aicc/video_generation.md
 // 单 artifact 输出配方。文本、首尾帧、参考图/视频/音频都是同一个请求的
 // conditions；视频类调用通常阻塞较久——靠 callAicc 内部对 task-manager
 // 轮询即可，CLI 不需要做额外处理。

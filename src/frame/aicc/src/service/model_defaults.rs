@@ -207,7 +207,7 @@
 //
 // 默认逻辑树的数据（任务节点、用途、功能到规格的权重、媒体家族权重、兜底 LLM 的边）
 // 是配置项 logical_tree/default：driver_metadata/logical-tree/default.logical-tree.json，
-// 随配置订阅整体更新（doc/aicc/aicc 逻辑模型目录.md）。上面的契约约束这份数据；
+// 随配置订阅整体更新（design/aicc/aicc 逻辑模型目录.md）。上面的契约约束这份数据；
 // 2026-11-29 从 Rust 常量导出时的完整树和各权重的依据（[初始值]、榜单分数等）
 // 记录在该文档的附录里。
 

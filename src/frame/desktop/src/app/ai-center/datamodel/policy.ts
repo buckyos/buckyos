@@ -1,4 +1,4 @@
-// AICC user policies, the Credit price list and Credit accounts (buckyos doc/aicc/aicc_user_policy.md,
+// AICC user policies, the Credit price list and Credit accounts (buckyos design/aicc/aicc_user_policy.md,
 // notepads/aicc-user-policy-credit-todo.md). Wire types are the websdk mirror of buckyos-api
 // `aicc_quota.rs`; the helpers here only format, edit and compare drafts: the service evaluates every
 // policy and decides every call.

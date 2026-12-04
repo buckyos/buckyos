@@ -527,7 +527,7 @@ pub struct ContactChangedEvent {
     pub updated_at_ms: u64,
 }
 
-/// `/obj/msg-center/owners/<owner>/contacts/changed` (doc/key url.md §7).
+/// `/obj/msg-center/owners/<owner>/contacts/changed` (design/key url.md §7).
 pub fn contact_changed_event_id(owner: &DID) -> String {
     crate::obj_event_key("msg-center", &["owners", &owner.to_string(), "contacts"], "changed")
 }

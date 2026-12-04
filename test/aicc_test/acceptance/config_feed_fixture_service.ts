@@ -1,4 +1,4 @@
-// Publisher side of the configuration subscription (doc/arch/config_feed.md §8–§9):
+// Publisher side of the configuration subscription (design/arch/config_feed.md §8–§9):
 // a test publisher with its own key builds and signs a publish folder with the
 // `config-feed` CLI, and a plain static HTTP server serves it to AICC. Nothing
 // here talks to AICC; see config_feed_transaction.ts for that.

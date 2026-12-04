@@ -1,4 +1,4 @@
-//! Application object buckets (doc/arch/应用对象桶 Bucket 设计.md). The lib
+//! Application object buckets (design/arch/应用对象桶 Bucket 设计.md). The lib
 //! (`bucket_store`, cyfs-ndn) owns the model; nfs-server hosts it: kRPC
 //! `bucket.*` at `/kapi/nfs-server`, the data plane at `/bucket/v1/...`.
 

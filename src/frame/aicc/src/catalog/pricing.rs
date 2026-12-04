@@ -1,5 +1,5 @@
 //! Ratio prices: a Model Driver's relative pricing times a Provider's price
-//! basis (doc/aicc/provider_pricing_sources.md).
+//! basis (design/aicc/provider_pricing_sources.md).
 
 use super::*;
 

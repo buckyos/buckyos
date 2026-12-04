@@ -592,7 +592,7 @@ fn validate_url(value: &str) -> Result<String, RPCErrors> {
 }
 
 /// A single path segment that follows the file name rules (`portable_name::fix`,
-/// doc/path_usage.md), not hidden, at most `MAX_FILENAME_BYTES`.
+/// design/path_usage.md), not hidden, at most `MAX_FILENAME_BYTES`.
 fn sanitize_filename(value: &str) -> Option<String> {
     let cleaned = value.trim().trim_start_matches('.').trim();
     if cleaned.is_empty() {

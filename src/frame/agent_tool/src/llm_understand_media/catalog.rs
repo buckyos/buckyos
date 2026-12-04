@@ -1,4 +1,4 @@
-//! The catalog of a long document as a local directory (doc/llm_context/LLM
+//! The catalog of a long document as a local directory (design/llm_context/LLM
 //! Understand Media.md §4.7, "Agent 侧目录"). The long-lived copy is the
 //! workflow step cache in the Named Store; this directory unpacks it where the
 //! Agent's own tools reach (`ls`, `grep`, `cat`, cropping a page image) and can

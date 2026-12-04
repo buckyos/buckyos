@@ -1,6 +1,6 @@
 //! What happens to an installed App after its install task: whether the nodes deployed and run it (I6), the version an
 //! upgrade replaced (I9, I11), what uninstall removes on each node (M4), the state of its DID document (M5), and the
-//! packages an administrator put on the Zone's shelf (L2). See doc/pikg/types.md and the App Service PRD §9–§10.
+//! packages an administrator put on the Zone's shelf (L2). See design/pikg/types.md and the App Service PRD §9–§10.
 
 use crate::{
     AppDataDisposition, AppId, AppInstanceId, AppScheduledInstanceStatus, AppType, DeploymentError,

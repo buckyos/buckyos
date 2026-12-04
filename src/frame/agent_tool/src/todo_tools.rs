@@ -1,4 +1,4 @@
-//! Session TodoList — the records and their rules (`doc/opendan/Agent TodoList.md`).
+//! Session TodoList — the records and their rules (`design/opendan/Agent TodoList.md`).
 //!
 //! The TodoList of a plan session is its persistent decision basis: what is
 //! to be done, in which order (`after`), how each attempt ran in a work

@@ -228,7 +228,7 @@ pub fn probe_default() -> ToolEnvironment {
 }
 
 /// The package whose fontconfig setup (fonts, rules, and the font package it takes in) the tools of the extension
-/// packages share, and the package whose online items are fonts (doc/app_service/paios容器需求.md §6.4).
+/// packages share, and the package whose online items are fonts (design/app_service/paios容器需求.md §6.4).
 pub const FONT_RULES_PACKAGE: &str = "ext-core";
 pub const FONT_PACKAGE: &str = "ext-fonts";
 

@@ -58,9 +58,9 @@ description: 在 BuckyOS 中选用或接入 TypeSafe Jev System One 决策模型
 
 | 任务 | 权威入口 |
 |---|---|
-| 通过 AICC 使用 Jev | `doc/aicc/decision_api.md`：`decision.evaluate`、路由、公共请求和渠道映射 |
+| 通过 AICC 使用 Jev | `design/aicc/decision_api.md`：`decision.evaluate`、路由、公共请求和渠道映射 |
 | 验证 AICC 接入或真实 Provider | `harness/SKILLS/aicc-e2e-test/SKILL.md`：正常 ZoneGateway、执行授权、用量预算与留证 |
-| Canvas 的语义复核设计 | `doc/ai-canvas/e2e/semantic-evaluation.md`：目标、检查点与判定边界 |
+| Canvas 的语义复核设计 | `design/ai-canvas/e2e/semantic-evaluation.md`：目标、检查点与判定边界 |
 | Canvas 的独立评估工具 | `test/canvas_e2e/README.md`：准备、真实调用、重放和凭据配置 |
 
 独立测试评估器调用供应商 API，与验证 AICC 的鉴权、路由、计费路径是不同的测试范围；

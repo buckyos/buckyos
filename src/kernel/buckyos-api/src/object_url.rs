@@ -1,5 +1,5 @@
 //! 系统 URL 的纯函数层：语法归一化、`obj://` host 段校验、RBAC 资源 key、对象事件 kevent key、
-//! path DID。规范是 `doc/key url.md` 第一部分；websdk `object_url.ts` 实现同一规则，两端共用
+//! path DID。规范是 `design/key url.md` 第一部分；websdk `object_url.ts` 实现同一规则，两端共用
 //! `testdata/object_url_vectors.json`。需要 I/O 的发现（Card、服务查询、挂载映射）不在这里。
 
 use std::collections::BTreeMap;
@@ -451,7 +451,7 @@ pub fn object_endpoint(url: &ObjectUrl, origin: &str, current_zone: Option<&str>
 }
 
 /// `<origin>/ndn/<obj_id>[?hint=...]`, the plain-HTTP read of a named object
-/// (doc/arch/应用对象桶 Bucket 设计.md §4.6.5). The hint is canonical and encoded
+/// (design/arch/应用对象桶 Bucket 设计.md §4.6.5). The hint is canonical and encoded
 /// here; such a URL is built when a request needs it and never stored: it may hold a token.
 pub fn ndn_read_url(origin: &str, obj_id: &str, hint: Option<&ndn_lib::NdnHint>) -> String {
     let origin = origin.trim_end_matches('/');

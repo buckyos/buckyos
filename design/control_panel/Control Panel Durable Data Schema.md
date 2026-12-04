@@ -6,7 +6,7 @@ Service: `control-panel`（`src/frame/control_panel`，Desktop WebUI 在 `src/fr
 
 Control Panel 是 Zone 写操作的收口服务（[Control_Panel_Service.md](Control_Panel_Service.md)）。它的结构化记录全部在 system-config KV；对象本体（已安装 App 的包、Agent 模板 PIKG、安装中的 PIKG、账号壁纸）在 named store，由本服务声明的应用对象桶表达保留（[应用对象桶 Bucket 设计](../arch/应用对象桶%20Bucket%20设计.md)）。本服务不在 `data/`、`srv/` 下自建业务目录。
 
-App 安装协议见 [doc/App 安装协议.md](../App%20安装协议.md)；桶的 kRPC / 数据面见 nfs-server `bucket.*`。
+App 安装协议见 [design/App 安装协议.md](../App%20安装协议.md)；桶的 kRPC / 数据面见 nfs-server `bucket.*`。
 
 ## 2. Data Classification
 

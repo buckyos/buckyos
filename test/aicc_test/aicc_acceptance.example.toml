@@ -146,7 +146,7 @@ ndn_gateway_control_url = "http://127.0.0.1:13451"
 ndn_system_root = "/opt/buckyos"
 # Optional public ZoneGateway base used only for Provider-downloadable NDN fixture URLs.
 ndn_public_gateway_url = ""
-# T1 configuration subscription cases (doc/arch/config_feed.md): $BUCKYOS_ROOT of the AICC node,
+# T1 configuration subscription cases (design/arch/config_feed.md): $BUCKYOS_ROOT of the AICC node,
 # where etc/config_feed/local.json and etc/aicc/driver_metadata/local live.
 system_root = "/opt/buckyos"
 # local_test writes the test publisher and source into etc/config_feed/local.json on that node;

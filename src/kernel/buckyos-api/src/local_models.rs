@@ -1,4 +1,4 @@
-//! Local model infrastructure (notepads/local-model-runtime-todo.md, doc/aicc/local_models.md).
+//! Local model infrastructure (notepads/local-model-runtime-todo.md, design/aicc/local_models.md).
 //!
 //! A weight model is a standard App of type `model`. This module holds what the
 //! `local-models` service, the scheduler, node_daemon and Control Panel share:

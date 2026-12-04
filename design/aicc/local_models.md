@@ -55,7 +55,7 @@ FileObject 的形态：`name` 是 `all.model.<AppId>`，`content` 是权重目�
 
 ### 2.3 权重内容
 
-`cydir` 加它的闭包，用 PIKG 的 `dir` 形式（`doc/pikg/format.md` §2.1）：根目录名是子包的键 `model`；每个文件一个 `cyfile`，超过 32 MiB 的文件是一个 chunk list，chunk 是不超过 32 MiB 的 `mix256`；对象里的时间是 0，同一份文件在任何机器上得到同一个 id。文件名保留上游的原名。
+`cydir` 加它的闭包，用 PIKG 的 `dir` 形式（`design/pikg/format.md` §2.1）：根目录名是子包的键 `model`；每个文件一个 `cyfile`，超过 32 MiB 的文件是一个 chunk list，chunk 是不超过 32 MiB 的 `mix256`；对象里的时间是 0，同一份文件在任何机器上得到同一个 id。文件名保留上游的原名。
 
 格式有两种：`gguf` 是文件格式，`files` 按角色列出文件（`model` 必须有，`mmproj` 可选），引擎拿到的是一个文件；`mlx` 是目录格式（Hugging Face 上 MLX 仓库的原样，可以有子目录），`files` 可以为空，引擎拿到的是整个权重目录。模式（`mode`）有 `chat`、`embedding`、`rerank`、`tts`。
 
@@ -116,14 +116,14 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 
 ### 5.1.1 官方下载服务
 
-官方下载服务在 `https://aimeta.buckyos.org/ndn/`（前缀 `/ndn`），和 AICC 的官方订阅同一台源站（`doc/arch/config_feed.md` §8.4）：
+官方下载服务在 `https://aimeta.buckyos.org/ndn/`（前缀 `/ndn`），和 AICC 的官方订阅同一台源站（`design/arch/config_feed.md` §8.4）：
 
 - systemd 服务 `aimeta-models` 以用户 `aimeta-models` 运行 `/opt/aimeta/ndn-dir-serve`（cyfs-ndn 的 `ndn-dir-serve` 示例，`x86_64-unknown-linux-musl` 静态编译），根目录 `/srv/aimeta-models`，named store 在 `/var/lib/aimeta-models/store`，只听 `127.0.0.1:18990`，每 300 秒重新扫描，日志 `/var/lib/aimeta-models/serve.log`。
 - 网关 `aimeta-gateway` 的 `public_feed` 把 `GET`/`HEAD /ndn/*` 原样转给它（`match ${REQ.path} "/ndn/*" && return "forward http://127.0.0.1:18990";`），其余路径照旧 404。
 - 现在只放了 `qwen3.5-4b`（3.4 GB）。源站磁盘约 76 GB、内存 2 GB，27B（17 GB）、35B-A3B（20 GB）没放，所以预装的 `local-models` 订阅里也只有 4B。第二期的五个（Qwen3-TTS 0.6B / 1.7B 约 2 GB / 4.3 GB，向量、重排各约 0.6 GB，MLX 4B 约 3 GB）已在 `models.json`，上传后再进订阅。
 - 加一个模型：本机跑第 2 步（`--prefix https://aimeta.buckyos.org/ndn --serve-root <暂存目录> --only <名字>`），把暂存目录 rsync 到源站的新目录，核对 SHA256 后整体 `mv` 进 `/srv/aimeta-models/`（文件 `root:root 0644`，目录归 `aimeta-models`，扫描器要在目录旁写 `.cyobj`）；不要直接往根目录里传，扫描器会把没传完的文件对象化。下一次扫描（或 `systemctl restart aimeta-models`）后用 `curl https://aimeta.buckyos.org/ndn/<PackageMeta id>?resp=raw` 确认，再做第 4 步。
 
-订阅条目（`ModelAppFeedItem`）：`{"schema_version":1,"app_did":…,"app_doc":{…},"package_meta":{…}}`。校验（`local_models::feed::parse_model_app`）：AppDoc 有效、类型是 `model`、`app_did` 一致、`package_meta` 的 id 等于 `pkg_list.model.pkg_objid`、`model` 段有效、`content` 是 `cydir`。这个命名空间不设本地层，管理员不能手工加没签名的模型 App；开发和测试用 config_feed 的本机测试文件（`doc/arch/config_feed.md` §9）。
+订阅条目（`ModelAppFeedItem`）：`{"schema_version":1,"app_did":…,"app_doc":{…},"package_meta":{…}}`。校验（`local_models::feed::parse_model_app`）：AppDoc 有效、类型是 `model`、`app_did` 一致、`package_meta` 的 id 等于 `pkg_list.model.pkg_objid`、`model` 段有效、`content` 是 `cydir`。这个命名空间不设本地层，管理员不能手工加没签名的模型 App；开发和测试用 config_feed 的本机测试文件（`design/arch/config_feed.md` §9）。
 
 ### 5.2 安装
 

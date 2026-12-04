@@ -96,7 +96,7 @@
     ],
     "route53": [
       "In Route 53, open your hosted zone and copy its hosted zone ID.",
-      "In IAM, choose \"Policies\" > \"Create policy\" > \"JSON\" and paste the policy from doc/user/dns-providers/route53.md in the BuckyOS repository; it allows only this zone and the names BuckyOS writes.",
+      "In IAM, choose \"Policies\" > \"Create policy\" > \"JSON\" and paste the policy from design/user/dns-providers/route53.md in the BuckyOS repository; it allows only this zone and the names BuckyOS writes.",
       "Create an IAM user without console access and attach that policy.",
       "Open the user, then \"Security credentials\" > \"Create access key\" > \"Other\", and copy both values; the secret access key is shown only once."
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "In the RAM console, open \"Identities\" > \"Users\" > \"Create User\" and choose access with a permanent AccessKey.",
-      "Give the user the custom policy from doc/user/dns-providers/alidns.md in the BuckyOS repository; it allows only your domain.",
+      "Give the user the custom policy from design/user/dns-providers/alidns.md in the BuckyOS repository; it allows only your domain.",
       "Copy the AccessKey ID and the AccessKey Secret; the secret is shown only once.",
       "Do not add a network access policy, because the node's address can change."
     ],

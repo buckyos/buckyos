@@ -1,4 +1,4 @@
-/* 标准对象的交互改进 (doc/workspace/标准对象的交互改进.md §9): object states, hover affordances, the Miro-style
+/* 标准对象的交互改进 (design/workspace/标准对象的交互改进.md §9): object states, hover affordances, the Miro-style
  * selection box with rotation, the icon near toolbar, in-place editing, locking and the version check. */
 
 import { devices, type Page } from '@playwright/test'

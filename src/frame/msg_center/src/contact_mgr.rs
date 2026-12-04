@@ -32,7 +32,7 @@ struct ContactStore {
     group_subscribers: HashMap<DID, Vec<DID>>,
     /// Tombstone map: merged-away source DID -> current canonical DID. Lets old
     /// `MsgObject.from/to` and old session peer DIDs still resolve after a merge
-    /// without rewriting history. See doc/message_hub/Contact Mgr.md (merge).
+    /// without rewriting history. See design/message_hub/Contact Mgr.md (merge).
     alias_index: HashMap<DID, DID>,
 }
 

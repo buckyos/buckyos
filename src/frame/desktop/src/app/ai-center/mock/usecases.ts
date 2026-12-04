@@ -1,4 +1,4 @@
-// The usecase table of the mock runtime (doc/aicc/aicc_router.md §11–§12): the Zone default, each user's layer,
+// The usecase table of the mock runtime (design/aicc/aicc_router.md §11–§12): the Zone default, each user's layer,
 // routing groups and App bindings, evaluated the way the service does where the UI can observe it — the highest
 // layer that sets a cell decides unless the Zone default locked it, a layer model that is missing or unsuitable is
 // skipped, LLM usecases without a model fall back to the fallback LLM when it is on, and the "when unavailable"

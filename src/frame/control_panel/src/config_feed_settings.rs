@@ -1,4 +1,4 @@
-//! Configuration subscription settings (doc/arch/config_feed.md §2–§3): the
+//! Configuration subscription settings (design/arch/config_feed.md §2–§3): the
 //! publisher trust table at `system/publisher_trust` and the source list at
 //! `system/config_feed/sources`, shared by every service that uses
 //! `config_feed`. Both are whole documents whose entries replace the defaults

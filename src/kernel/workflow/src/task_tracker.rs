@@ -1,5 +1,5 @@
 //! 把 Workflow Run / Step / Map shard / Thunk 的执行单元同步为
-//! task_manager 的任务树（详见 doc/workflow/workflow service.md §6.3）。
+//! task_manager 的任务树（详见 design/workflow/workflow service.md §6.3）。
 //!
 //! 设计原则：
 //! - workflow 写"语义性"字段（哪个节点、第几 attempt、subject 引用、prompt、

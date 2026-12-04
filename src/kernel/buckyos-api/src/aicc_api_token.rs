@@ -1,5 +1,5 @@
 //! AICC as a Provider of another AICC, and API Tokens
-//! (notepads/aicc-zone-aicc-provider-todo.md, doc/aicc/aicc_user_policy.md §8).
+//! (notepads/aicc-zone-aicc-provider-todo.md, design/aicc/aicc_user_policy.md §8).
 //!
 //! An API Token is issued and checked by AICC itself. A group token is an
 //! independent user with a quota policy reference and its own

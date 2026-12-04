@@ -11,7 +11,7 @@ IMAGE_NAME="${IMAGE_NAME:-}"
 VERSION_FILE="$SRC_DIR/VERSION"
 VERSION_TAG="${VERSION_TAG:-}"
 SUPPORTED_ARCHES=("amd64" "aarch64")
-# Only what is not an extension package's (doc/app_service/paios容器需求.md §6.3):
+# Only what is not an extension package's (design/app_service/paios容器需求.md §6.3):
 # every command an Agent has beyond the core layer, LibreOffice headless and its
 # fonts included, comes from ext-core on the node's tools volume (§6.4 table B).
 # No compile toolchain — Crafter is deferred. bash and rsync are Linux-only and

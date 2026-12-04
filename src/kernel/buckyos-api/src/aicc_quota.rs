@@ -1,5 +1,5 @@
 //! AICC user policy, Credit price list and Credit accounts
-//! (doc/aicc/aicc_user_policy.md).
+//! (design/aicc/aicc_user_policy.md).
 //!
 //! A policy is what an administrator (or a user, for their own Apps) grants
 //! and limits: Provider / Model visibility, price coefficients and time

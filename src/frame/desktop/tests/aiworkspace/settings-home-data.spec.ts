@@ -1,4 +1,4 @@
-/* The UI framework's data layer against the real backend (doc/workspace/BuckyOS AI Workspace UI 框架PRD.md §4.6, §9,
+/* The UI framework's data layer against the real backend (design/workspace/BuckyOS AI Workspace UI 框架PRD.md §4.6, §9,
  * §12; K4, K6, K7): the Workspace's shared settings (written by managers, carried by a Clone), personal preferences
  * that follow a person from one Workspace origin to another (§15 #10), the home page's fields of `ws.list` (the open
  * record comes from opening the Workspace page), and the public lecture catalogue listing a room the caller never

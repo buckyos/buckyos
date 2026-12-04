@@ -700,7 +700,7 @@ capture entries, listing keys and context, then revalidate the context before su
 completion reconciles only captured tab revisions; successful entity moves/deletions also remove
 those IDs from unchanged source-tab selections, without clearing newer selections.
 
-Copy, Cut and drags follow the desktop clipboard spec (`doc/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md`,
+Copy, Cut and drags follow the desktop clipboard spec (`design/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md`,
 `data/transfer.ts`): they write the Zone reference list with names and `cyfs://` links to the system clipboard or the
 drag, plus the handle of a desktop transfer record that holds the captured entries
 (`application/vnd.buckyos-files.entries+json`). There is no window clipboard state: a pending cut is the record

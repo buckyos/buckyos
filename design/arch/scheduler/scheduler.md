@@ -67,7 +67,7 @@ scheduler 是算法型组件：输入基本只有 system_config dump，输出是
 时合法、但执行资源不够需要排队”，而排队逻辑不能上抛给调用方，所以分发者必然
 自带持久队列——队列的实现细节不是算法型 scheduler 该关心的点。持久交接语义由
 Task Dispatch Center 承担（task-manager 进程内的独立模块，
-`doc/task_mgr/task_dispatch_center.md` §1.1.1 记录了这条边界的完整论证）。
+`design/task_mgr/task_dispatch_center.md` §1.1.1 记录了这条边界的完整论证）。
 
 层次上：TaskMgr 是 scheduler 的底层组件——长程任务可持久化是分布式系统的根本
 需求，两者都在内核最底座。scheduler 是系统里所有“我想做一件事、不关心谁做、你
@@ -336,8 +336,8 @@ Step2 当前只处理两种 spec 状态：
 
 ## 相关文档
 
-- 对外架构说明：`doc/arch/04_scheduler.md`
+- 对外架构说明：`design/arch/04_scheduler.md`
 - 当前代码的最终真相：`src/kernel/scheduler/src/scheduler.rs`
-- 下一阶段方向：`doc/arch/使用function_instance实现分布式调度器.md`
-- 持久交接 / 队列语义的归属：`doc/task_mgr/task_dispatch_center.md`（§1.1.1
+- 下一阶段方向：`design/arch/使用function_instance实现分布式调度器.md`
+- 持久交接 / 队列语义的归属：`design/task_mgr/task_dispatch_center.md`（§1.1.1
   记录了 scheduler 与 Dispatcher 的边界原理与崩溃契约对比）

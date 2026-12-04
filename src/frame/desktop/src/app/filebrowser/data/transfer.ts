@@ -1,4 +1,4 @@
-/* Files on the clipboard and in drags (doc/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §2.2, §2.3, §3, §6).
+/* Files on the clipboard and in drags (design/desktop/BuckyOS 剪贴板管理与拖拽支持规范.md §2.2, §2.3, §3, §6).
  *
  * A copy, cut or drag writes the Zone reference list with its readable representations (names, `cyfs://` links) for
  * every App, plus the handle of a desktop record that holds the captured entries for Files itself: a cut moves on paste

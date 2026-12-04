@@ -11,7 +11,7 @@ knows (`objects`), the proofs around them (`proofs`), purchase receipts
 `repo-service-main` (`buckyos_api::REPO_SERVICE_RDB_INSTANCE_ID`). The bytes of a
 pinned content stay in the node's named store and are retained by a binding in
 the zone bucket `zone/repo-service/_/packages`. Behavior and RPC model:
-`doc/repo_service/Repo v2.md`; bucket model: `doc/arch/应用对象桶 Bucket 设计.md`.
+`design/repo_service/Repo v2.md`; bucket model: `design/arch/应用对象桶 Bucket 设计.md`.
 
 ## 2. Data Classification
 
@@ -82,7 +82,7 @@ in the named store, otherwise logged.
 
 ### Table: `proofs`, `receipts`
 
-Unchanged; see `doc/repo_service/Repo v2.md` §4.2–4.3.
+Unchanged; see `design/repo_service/Repo v2.md` §4.2–4.3.
 
 ### Table: `pending_announces`
 

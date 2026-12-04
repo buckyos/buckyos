@@ -1,6 +1,6 @@
 //! LLMContext — narrow-waist primitive for bounded LLM execution.
 //!
-//! See `doc/llm_context/LLM Context 设计.md` for the full design. This crate
+//! See `design/llm_context/LLM Context 设计.md` for the full design. This crate
 //! only runs the loop: inference, dispatching tool calls, pairing their
 //! results back into the history, deciding where to stop and how to resume,
 //! and when to checkpoint. Tasks, tool result envelopes, prompt templates and

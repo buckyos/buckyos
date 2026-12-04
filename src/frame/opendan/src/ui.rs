@@ -204,7 +204,7 @@ pub struct OutboundTexts {
     pub turn_failed: Option<String>,
     /// Sent instead of `turn_failed` when the AI service refused the Turn
     /// under the owner's AI policy, where others read it: no limit or
-    /// balance (doc/aicc/aicc_user_policy.md §6).
+    /// balance (design/aicc/aicc_user_policy.md §6).
     pub ai_quota_limited: Option<String>,
     /// The same refusal told to the owner in a direct chat: where to look.
     pub ai_quota_limited_owner: Option<String>,

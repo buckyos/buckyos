@@ -1,4 +1,4 @@
-//! Attachments and buckets (doc/homestation/HomeStation Durable Data Schema.md): an upload bound
+//! Attachments and buckets (design/homestation/HomeStation Durable Data Schema.md): an upload bound
 //! in the user's `scratch` bucket is registered, a publication binds its version in `entries`
 //! and its files in `published`, the audience reads them, a withdrawal unbinds both; a reader's
 //! prepared copy of another publisher's post is kept in `following` / `following-entries` with

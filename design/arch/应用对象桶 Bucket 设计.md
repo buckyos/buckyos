@@ -151,7 +151,7 @@ https://$zone/bucket/v1/<bucket_id>/<key>      HTTP 数据面（§12.2）
 https://s3.$zone/<s3-bucket-name>/<key>        S3 兼容面（§12.3）
 ```
 
-`obj://bucket/...` 遵守 `doc/key url.md` 中 `obj://$service/...` 的约定，可直接作为 RBAC policy 的 resource。
+`obj://bucket/...` 遵守 `design/key url.md` 中 `obj://$service/...` 的约定，可直接作为 RBAC policy 的 resource。
 
 ### 4.3 在应用包里声明【已定 D7】
 
@@ -217,7 +217,7 @@ obj://bucket/<scope>/<appid>/<owner>/<name>/avatar.png   单 key
 | 其他 App / 其他用户 | 无；靠第二层显式授权 |
 | 匿名 / 分享链接 / 外部用户 | 无桶级身份权限；只能持能力令牌（§4.4.5）或经 ShareContentMgr / HomeStation，完整规则见 §4.6 |
 
-Casbin policy 片段示例（占位符语义同 `doc/key url.md`）：
+Casbin policy 片段示例（占位符语义同 `design/key url.md`）：
 
 ```text
 p, users, obj://bucket/user/*/{users}/*,           list|read|write|delete|manage, allow
@@ -386,7 +386,7 @@ bucket.list_access_tokens { bucket_id }
 | 对象级 `expires_at` | 拒绝 | 允许 | 拒绝 | 允许 | 必填 | 允许 |
 | Binding `origin` | 可选 | 可选 | **必填** | **必填** | 可选 | 可选 |
 
-`origin` 的形状：`{ author: DID, source: https:// / cyfs:// / obj:// 地址（跨 Zone 来源如 HomeStation 入口用 https，doc/key url.md §6）, collected_at, proof?: jwt 或 cyinc 或 cypath }`。桶服务只校验形状与 `author` 是合法 DID，不验签；验签是读取方在需要时按 CYFS 协议做的事。
+`origin` 的形状：`{ author: DID, source: https:// / cyfs:// / obj:// 地址（跨 Zone 来源如 HomeStation 入口用 https，design/key url.md §6）, collected_at, proof?: jwt 或 cyinc 或 cypath }`。桶服务只校验形状与 `author` 是合法 DID，不验签；验签是读取方在需要时按 CYFS 协议做的事。
 
 #### 4.5.4 Files 投影【已定 D11】
 
@@ -418,7 +418,7 @@ cyfs:///home/<user>/Apps/<App 显示名>/<桶名>/<key 按 / 展开>
 
 ### 4.6 Public Zone 视角的权限
 
-§4.4 站在桶的内部，回答"谁能动这个桶"。本节站在 Zone 外面，回答"一个没有本 Zone 账号的人，拿到 Zone 的一条标准 URL（`doc/key url.md`），能读到什么，由谁决定"。
+§4.4 站在桶的内部，回答"谁能动这个桶"。本节站在 Zone 外面，回答"一个没有本 Zone 账号的人，拿到 Zone 的一条标准 URL（`design/key url.md`），能读到什么，由谁决定"。
 
 Public Zone 不是新的资源类型，也不只是 `public.<zone>` 这个主机名，而是从 Zone 外看到的全部标准 URL。本节不改变 D10：桶仍然不可公开。
 
@@ -464,7 +464,7 @@ Public Zone 不是新的资源类型，也不只是 `public.<zone>` 这个主机
 
 | # | 不变量 | 【现状】 |
 | --- | --- | --- |
-| Z1 | **默认不可达。** 没有公开入口的内容，Zone 外读不到。ObjId、`bucket_id`、key、`node_id` 都只是名字，不授权（`doc/key url.md` §1） | 成立 |
+| Z1 | **默认不可达。** 没有公开入口的内容，Zone 外读不到。ObjId、`bucket_id`、key、`node_id` 都只是名字，不授权（`design/key url.md` §1） | 成立 |
 | Z2 | **一条 URL 只有一个裁决者。** 由 URL 所属的服务判权；网关只路由，named store 不做策略。`public.<zone>` 是例外：放进目录就是公开 | 成立 |
 | Z3 | **公开属于入口，不属于桶或对象。** 同一 ObjId 可以同时在私有桶和公开入口里。撤销只撤这一个入口；别的入口还在，已经被取走的字节也收不回来 | 成立 |
 | Z4 | **授权沿对象图向下。** 对 root 的授权只延伸到它的依赖（FileObject → ChunkList → Chunk，DirObject → 子项），不能横向读别的 ObjId。入口可以只公开描述、不公开内容（如付费视频） | HomeStation 的 `object_grants` 和分享的快照解析已按此实现 |
@@ -509,7 +509,7 @@ cyfs-ndn 的 `NdnDirServer` 和 `NamedStoreMgrHttpGateway` 不判权，都没有
 GET | HEAD https://$zone/ndn/<obj_id>[/@/<inner_path>][?hint=<hint>]
 ```
 
-`hint` 是 URL 编码后的规范化 JSON（`doc/key url.md` §6），字段都可选，总长不超过 2 KiB。只接受规范形式（键排序、无空白、无未知字段），其他写法返回 400，这样同一个对象只有一种 URL 形式；构造用 `ndn_lib::NdnHint`、`buckyos_api::ndn_read_url`、websdk `objectUrl.ndnReadUrl`：
+`hint` 是 URL 编码后的规范化 JSON（`design/key url.md` §6），字段都可选，总长不超过 2 KiB。只接受规范形式（键排序、无空白、无未知字段），其他写法返回 400，这样同一个对象只有一种 URL 形式；构造用 `ndn_lib::NdnHint`、`buckyos_api::ndn_read_url`、websdk `objectUrl.ndnReadUrl`：
 
 ```json
 { "path": "<root_obj_id>/@/content/@/3", "token": "bkt_..." }
@@ -801,7 +801,7 @@ pin 在前、索引在后：崩溃只会留下"有 pin 无索引"的多余保留
 
 用户 UI 展示"应用 X 保留 12.3 GiB，本周 +800 MiB"用的是 `unique_bytes` 与日增量；系统 UI 的"磁盘已用"来自 named store。两者不相等是预期，不要在界面上强行对齐。
 
-【现状】系统今天没有任何按应用或用户的 named data 用量统计（`owned_bytes` / `logical_size` 列存在但无人聚合）；控制面板的存储空间页需求（`doc/control_panel/BuckyOS 的分享_发布_上线 功能的产品设计.md` §16）尚未实现。Bucket 的 `unique_bytes` 是这页的第一手数据源。
+【现状】系统今天没有任何按应用或用户的 named data 用量统计（`owned_bytes` / `logical_size` 列存在但无人聚合）；控制面板的存储空间页需求（`design/control_panel/BuckyOS 的分享_发布_上线 功能的产品设计.md` §16）尚未实现。Bucket 的 `unique_bytes` 是这页的第一手数据源。
 
 ### 8.2 两级配额：桶配额 + 资源池配额
 
@@ -1377,7 +1377,7 @@ Bucket 把保留表达成 pin，但 pin 要有效果，依赖 named store 侧几
 - [x] **N8 接入 nfs-server 和网关。** `src/frame/nfs_server/src/ndn/`、`/ndn/{*path}`、`boot_gateway.yaml`。公开桶除了声明进 `nfs_server_bucket_decls`，nfs-server 也自己补声明，已有 Zone 不用重建 spec。
   - 日志核对：cyfs-gateway 的访问日志（`cyfs-gateway-lib/src/server/http_server.rs`，INFO）原来记录完整的 path 和 query，真实 Zone 上跑 DV 时查到 67 行 `bkt_`。已改为 `?<redacted>`，Referer 同样处理，**这是 cyfs-gateway 仓库的改动，要单独提交和发布**。修复后重跑：网关、nfs-server、workflow 日志里都没有 `bkt_`（修复前那份网关日志还在，里面的令牌最多 1 小时后过期）。nfs-server 没有记录 URL 的中间件。`CyfsNdnClient` 的错误和回调 URL 去掉了 query，reqwest 错误用 `without_url()`。
   - **未处理：** 分享链接的 token 在路径里（`/s/<token>`），网关访问日志仍会记录；这不是 query，这次没有改。
-  - 文档：`doc/key url.md`、`nfs_server/README.md`、`cyfs-ndn/doc/bucket_store.md`、§4.6.2、RBAC 文档已更新。
+  - 文档：`design/key url.md`、`nfs_server/README.md`、`cyfs-ndn/doc/bucket_store.md`、§4.6.2、RBAC 文档已更新。
   - 验证：`cargo test -p nfs_server -- --test-threads=1` 通过；`knowing_an_object_id_reads_nothing` 确认未公开的 ObjId 匿名和带任何会话都是 404，`a_token_reads_only_the_current_binding_of_its_key` 覆盖令牌路径。
 - [x] **N9 标准工具验收（真实 Zone）。** 用例在 `test/nfs_server_test/ndn_dv.ts`（已加入 `pnpm test`）和 `ndn_browser.mjs`。
   - 验证：本机 dev Zone，`cd test/nfs_server_test && pnpm run ndn`，12 项全部通过。172 MB、moov 在文件尾的 MP4，经 `https://test.buckyos.io`（Zone 网关）和 `http://127.0.0.1:3180`（NodeGateway）各跑一次：`curl -r 0-1`、`-r -100`、`-I`，跨 32 MiB 边界的 Range 和整文件都与原文件逐字节一致，超范围 416，无令牌 404；`ffprobe`、`ffmpeg -ss 5` 通过。Chromium `<video>` 拖动通过（只经 Zone 网关）。HomeStation 公开条目：发布后匿名可读，收窄和撤回后 404。
@@ -1392,7 +1392,7 @@ Bucket 把保留表达成 pin，但 pin 要有效果，依赖 named store 侧几
   - 验证：`the_public_cache_only_takes_what_a_real_download_proved`：`source` 只提供 FileObject、不提供 chunk 时，本地已有 chunk 也不绑定；要求凭据时不绑定；超限淘汰最旧的 key。`a_source_is_another_zones_plain_ndn_url` 覆盖 URL 规则。**成功路径用的是 HTTP 本地源**（真实入口只接受公网 HTTPS，测试调用 `pull_and_bind`），入口的校验和真实下载没有连起来跑过。
 - [x] **N12 匿名出口限速（D25）。** 默认 32 MiB/s，整个 nfs-server 共用，`services/nfs-server/settings` 的 `ndn_anonymous_bytes_per_sec`，0 关闭；1 秒突发。`public_cache_app_mib` 默认 4096。
   - 验证：`anonymous_egress_is_limited_and_token_reads_are_not`。
-- [x] **N13 HomeStation 接入。** `publish_version`、状态变化、`set_audience` 后 `sync_public_provision`；启动时 `reconcile_public_provision`。`doc/homestation/HomeStation 协议与实现.md` 已更新。
+- [x] **N13 HomeStation 接入。** `publish_version`、状态变化、`set_audience` 后 `sync_public_provision`；启动时 `reconcile_public_provision`。`design/homestation/HomeStation 协议与实现.md` 已更新。
   - 验证：`a_public_entrys_files_stop_being_public_with_it`；真实 Zone 上 `ndn_dv.ts` 从 NDM 上传到发布、收窄、撤回全流程通过，真实鉴权下的 `requested_by` 持有校验也走到了。
 - [x] **N14 §6.4 第 (d) 条。** `publicly_provided`。验证：`publicly_provided_objects_can_be_bound_directly`。
 

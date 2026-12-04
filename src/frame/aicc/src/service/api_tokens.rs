@@ -1,4 +1,4 @@
-//! `api_token.*` (doc/aicc/aicc_user_policy.md §8): AICC issues and checks
+//! `api_token.*` (design/aicc/aicc_user_policy.md §8): AICC issues and checks
 //! its own API Tokens. A group token is an independent user `token:<id>`; a
 //! sub-account token belongs to a user and charges that user.
 

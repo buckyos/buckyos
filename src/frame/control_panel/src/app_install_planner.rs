@@ -1,5 +1,5 @@
 //! Inspect Stage：从已解析 App Document + 目标 Node + 安装参数生成
-//! `InstallPlan`（doc/App 安装协议.md §3.2、§4.5、§11.4）。
+//! `InstallPlan`（design/App 安装协议.md §3.2、§4.5、§11.4）。
 //!
 //! 硬规则：
 //! - target os/arch 来自用户选中的目标 Node 信息，禁止用 Control Panel
