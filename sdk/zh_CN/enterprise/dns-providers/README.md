@@ -1,6 +1,6 @@
 # DNS API：各家服务商的 token 怎么申请
 
-激活时使用自有域名，DNS 选“DNS API”，需要你在 DNS 服务商那里申请一个 token。节点用它写 DNS 记录、签发和续期证书。
+激活时使用自有域名，DNS 选“DNS API”，需要你在 DNS 服务商那里申请一个 token。节点用它写 DNS 记录、签发和续期证书。激活页的步骤见 [企业部署指南](../deploy.md#激活页的四步)。
 
 这里每家一页。填到激活页的字段名与各家后台的叫法一致。
 
@@ -50,7 +50,7 @@
 2. 打开 Desktop 的“设置”>“Zone 配置”，在“域名与证书”里点“更换 token”，填新的。需要 Zone 所有者登录并输入密码确认。
 3. 确认检测通过后，再到服务商后台删除旧的。
 
-token 失效或续期失败时，系统会通知所有者。证书一直申请不下来时会停止申请，解决原因后在“设置”>“集群管理”里点“重新申请”。
+token 失效或续期失败时，系统会通知所有者。证书一直申请不下来时会停止申请，解决原因后在“设置”>“Zone 配置”>“域名与证书”里点“重新申请”。
 
 ## 没有做的服务商
 
@@ -60,4 +60,12 @@ token 失效或续期失败时，系统会通知所有者。证书一直申请�
 | Squarespace（原 Google Domains） | 没有公开的 DNS API | 用“SN 托管” |
 | お名前.com、ムームードメイン、Xserver ドメイン | 普通用户没有可用的 DNS API | 用“SN 托管” |
 
-有自己证书的也可以用“手工管理”，见[商用证书怎么买、怎么上传](../自备证书.md)。
+有自己证书的也可以用“手工管理”，见 [自备证书](../custom-cert.md)。
+
+## 对应实现
+
+- `src/kernel/node_active/res/dns_providers/`：激活页上各家服务商字段的显示名
+- `src/kernel/node_daemon/src/domain/`：DNS 记录的计划、写入与检测，token 存放在 `security/dns_credentials/`
+- `../cyfs-gateway/src/components/cyfs-dns-provider/`：各家 DNS API 的客户端和服务商清单（`table.rs`）
+- `src/frame/desktop/src/app/settings/components/domain/`：Desktop 的“域名与证书”，更换 token 和重新申请
+

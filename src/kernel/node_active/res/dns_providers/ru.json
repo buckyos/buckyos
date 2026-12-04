@@ -96,7 +96,7 @@
     ],
     "route53": [
       "В Route 53 откройте свою зону и скопируйте её Hosted zone ID.",
-      "В IAM выберите «Policies» > «Create policy» > «JSON» и вставьте политику из design/user/dns-providers/route53.md в репозитории BuckyOS: она разрешает только эту зону и имена, которые пишет BuckyOS.",
+      "В IAM выберите «Policies» > «Create policy» > «JSON» и вставьте политику из sdk/enterprise/dns-providers/route53.md в репозитории BuckyOS: она разрешает только эту зону и имена, которые пишет BuckyOS.",
       "Создайте пользователя IAM без доступа к консоли и прикрепите к нему эту политику.",
       "У пользователя откройте «Security credentials» > «Create access key» > «Other» и скопируйте оба значения: Secret access key показывается один раз."
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "В консоли RAM откройте «Identities» > «Users» > «Create User» и выберите доступ по постоянному AccessKey.",
-      "Дайте пользователю политику из design/user/dns-providers/alidns.md в репозитории BuckyOS: она разрешает только ваш домен.",
+      "Дайте пользователю политику из sdk/enterprise/dns-providers/alidns.md в репозитории BuckyOS: она разрешает только ваш домен.",
       "Скопируйте AccessKey ID и AccessKey Secret: Secret показывается один раз.",
       "Не задавайте политику сетевого доступа: адрес узла может меняться."
     ],

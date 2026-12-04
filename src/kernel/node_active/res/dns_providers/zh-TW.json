@@ -96,7 +96,7 @@
     ],
     "route53": [
       "在 Route 53 開啟你的託管區域，複製託管區域 ID。",
-      "在 IAM 按「Policies」>「Create policy」>「JSON」，貼上 BuckyOS 儲存庫 design/user/dns-providers/route53.md 裡的政策，它只允許這個託管區域和 BuckyOS 要寫的記錄名稱。",
+      "在 IAM 按「Policies」>「Create policy」>「JSON」，貼上 BuckyOS 儲存庫 sdk/zh_CN/enterprise/dns-providers/route53.md 裡的政策，它只允許這個託管區域和 BuckyOS 要寫的記錄名稱。",
       "建立一個不能登入主控台的 IAM 使用者，附加這個政策。",
       "開啟這個使用者的「Security credentials」>「Create access key」>「Other」，複製兩個值，私密存取金鑰只顯示一次。"
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "在 RAM 控制台開啟「身份管理」>「用户」>「创建用户」，存取方式選永久 AccessKey。",
-      "給這個使用者授權 BuckyOS 儲存庫 design/user/dns-providers/alidns.md 裡的自訂政策，它只允許你的網域。",
+      "給這個使用者授權 BuckyOS 儲存庫 sdk/zh_CN/enterprise/dns-providers/alidns.md 裡的自訂政策，它只允許你的網域。",
       "複製 AccessKey ID 和 AccessKey Secret，Secret 只顯示一次。",
       "不要設定網路存取限制政策，因為節點的公網位址可能變動。"
     ],

@@ -32,7 +32,7 @@
 
 | 字段 | 填什么 |
 | --- | --- |
-| Region | 第 1 步用的入口 |
+| 区域 | 第 1 步用的入口 |
 | Application key | AK |
 | Application secret | AS |
 | Consumer key | CK |

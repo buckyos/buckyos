@@ -28,7 +28,13 @@ import { openExternalUrl } from "../../utils/external";
 import { ErrorAlert, Section, StatusDot, StatusLine, mono, type Tone } from "../ui";
 import { formatRecord } from "./RecordCard";
 
-const PROVIDER_GUIDE_URL = "https://github.com/buckyos/buckyos/blob/main/design/user/dns-providers";
+const PROVIDER_GUIDE_BASE = "https://github.com/buckyos/buckyos/blob/main/sdk";
+
+// The guides exist in English, Chinese and French; other languages get English.
+const guideLanguageDir = (language: string) =>
+  language.startsWith("zh") ? "zh_CN/" : language.startsWith("fr") ? "fr/" : "";
+const providerGuideUrl = (id: string, language: string) =>
+  `${PROVIDER_GUIDE_BASE}/${guideLanguageDir(language)}enterprise/dns-providers/${id}.md`;
 
 export type DnsFields = Record<string, Record<string, string>>;
 
@@ -50,7 +56,7 @@ type Props = {
 };
 
 const DnsApiPanel = ({ setup, state, plan, fields, onFields, onState, onApplied }: Props) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [providers, setProviders] = useState<DnsProviderInfo[] | null>(null);
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [replaceToken, setReplaceToken] = useState(false);
@@ -207,7 +213,7 @@ const DnsApiPanel = ({ setup, state, plan, fields, onFields, onState, onApplied 
             <Button
               variant="text"
               endIcon={<ExternalLink size={16} strokeWidth={1.75} />}
-              onClick={() => void openExternalUrl(`${PROVIDER_GUIDE_URL}/${provider.id}.md`)}
+              onClick={() => void openExternalUrl(providerGuideUrl(provider.id, i18n.language))}
             >
               {t("dns_token_guide")}
             </Button>

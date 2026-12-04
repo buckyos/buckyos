@@ -18,7 +18,7 @@
 
 | 字段 | 填什么 |
 | --- | --- |
-| API Key | `Public Prefix.Secret`，两段用英文句点连起来 |
+| API Key（前缀.Secret） | `Public Prefix.Secret`，两段用英文句点连起来 |
 
 ## 权限建议
 

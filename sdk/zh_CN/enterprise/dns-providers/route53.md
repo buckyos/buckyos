@@ -65,9 +65,9 @@
 
 | 字段 | 填什么 |
 | --- | --- |
-| Access key ID | 第 5 步的 Access key ID |
-| Secret access key | 第 5 步的 Secret access key |
-| Hosted zone ID | 第 1 步记下的值，可以不填 |
+| 访问密钥 ID（Access key ID） | 第 5 步的 Access key ID |
+| 秘密访问密钥（Secret access key） | 第 5 步的 Secret access key |
+| 托管区 ID（Hosted zone ID） | 第 1 步记下的值，可以不填 |
 
 ## 权限建议
 

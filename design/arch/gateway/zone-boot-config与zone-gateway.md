@@ -283,7 +283,7 @@ resolve_did是cyfs://名字系统的关键函数，在其实现里，会根据di
 | 手工 | 自己写3条记录，自己更换证书 | 检测记录 | 只能上传 | `wan`可用；其它接入方式要子域名 |
 | DNS API | 给一个DNS服务商的token | 写记录、写证书挑战、续期、修复缺失的记录 | 自动签发（默认）或上传 | `wan`可用；其它接入方式要子域名，DNS在Cloudflare的除外 |
 
-服务商名单、申请token的步骤和权限建议见 [design/user/dns-providers](../../user/dns-providers/README.md)。
+服务商名单、申请token的步骤和权限建议见 [sdk/zh_CN/enterprise/dns-providers](../../../sdk/zh_CN/enterprise/dns-providers/README.md)。
 
 ##### B1.1 记录
 

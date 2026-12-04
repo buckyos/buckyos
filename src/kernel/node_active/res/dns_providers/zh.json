@@ -96,7 +96,7 @@
     ],
     "route53": [
       "在 Route 53 打开你的托管区，复制托管区 ID。",
-      "在 IAM 里点“Policies”>“Create policy”>“JSON”，粘贴 BuckyOS 仓库 design/user/dns-providers/route53.md 里的策略，它只允许这个托管区和 BuckyOS 要写的记录名。",
+      "在 IAM 里点“Policies”>“Create policy”>“JSON”，粘贴 BuckyOS 仓库 sdk/zh_CN/enterprise/dns-providers/route53.md 里的策略，它只允许这个托管区和 BuckyOS 要写的记录名。",
       "创建一个不能登录控制台的 IAM 用户，附加这条策略。",
       "打开这个用户的“Security credentials”>“Create access key”>“Other”，复制两个值，秘密访问密钥只显示一次。"
     ],
@@ -183,7 +183,7 @@
     ],
     "alidns": [
       "在 RAM 控制台打开“身份管理”>“用户”>“创建用户”，访问方式选“使用永久AccessKey访问”。",
-      "给这个用户授权 BuckyOS 仓库 design/user/dns-providers/alidns.md 里的自定义策略，它只允许你的域名。",
+      "给这个用户授权 BuckyOS 仓库 sdk/zh_CN/enterprise/dns-providers/alidns.md 里的自定义策略，它只允许你的域名。",
       "复制 AccessKey ID 和 AccessKey Secret，Secret 只显示一次。",
       "不要设置网络访问限制策略，因为节点的公网地址可能变化。"
     ],

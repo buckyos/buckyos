@@ -34,9 +34,9 @@
 
 | 字段 | CloudDNS | DNS（Legacy API） |
 | --- | --- | --- |
-| 客户编号 | 不填 | 你的 netcup 客户编号 |
+| 客户编号（只用于 Legacy API） | 不填 | 你的 netcup 客户编号 |
 | API Key | 第 3 步的 key | 第 2 步的 Legacy API Key |
-| Legacy API Password | 不填 | 第 3 步的密码 |
+| Legacy API Password（只用于 Legacy API） | 不填 | 第 3 步的密码 |
 
 域名以后迁到 CloudDNS 的，要换成 CloudDNS 的 API Key。
 

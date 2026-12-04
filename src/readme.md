@@ -5,7 +5,7 @@
 本仓库自有代码采用 `AGPL-3.0-only`，第三方组件保留原许可。构建入口会将根目录
 `LICENSE`、`NOTICE`、源码版本记录及发行说明生成到 `rootfs/licenses/buckyos/`；
 安装器将其保留在运行时目录。扩展工具另带与二进制匹配的源码包。
-详见[许可证与发行材料](../doc/licensing.md)。
+详见[许可证与发行材料](../doc/zh_CN/licensing.md)。
 
 ## 开发构建中的 SDK/CLI 更新
 
