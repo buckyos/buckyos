@@ -229,6 +229,7 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 - `provider.update` 的 `marked_faulty: true | false` 手工标记故障，`provider.list` 的实例带 `marked_faulty`。被标记的 Provider 仍参与路由，但不再收到请求：有“不可用时”策略的用途直接改用备选，其余立即返回 `no_provider_available`（`details.reason = "marked_faulty"`）。
 - `provider.validate` 的 `usecase_coverage` 列出整个 Zone 每个用途在加上这个 Provider 前后的模型与覆盖状态（取代 `routing_candidates`）。
 - `usage.query` 的用量事件带 `fallback_from`（被策略替换掉的精确模型），过滤条件 `fallback_only` 只看这类用量。
+- `usage.query` 的事件页按时间排序：`sort_order` 为 `desc`（默认）或 `asc`，时间相同按 `event_id`，同一方向；`total_count` 与顺序无关，游标不能跨顺序使用。翻页示例见 [aicc_usage_log_db_requirements.md §7](aicc_usage_log_db_requirements.md#7-query-requirements)。迁入的用量事件带 `origin_zone`。
 - metadata 经[配置订阅](../arch/config_feed.md)（命名空间 `aicc`）更新：`metadata_feed.status` 返回生效配置的 `generation`、组件状态 `feed`（各订阅地址、各发布者、冲突与错误）和各 Provider 的 `metadata_applied_seq` / `routable` / `last_error`；`metadata_feed.check_now`（写 settings 权限）立即拉取并合成，返回 `report` 与新的状态；`metadata_items.list` 列出每个 `(kind, id)` 的来源（`preinstalled` / `publisher` / `local`）、信用、`iat` 和被遮住的候选。信用表与订阅地址是系统配置，由 control_panel 的 `config_feed.publishers.*` / `config_feed.sources.*` 读写，不在 AICC 里改；修改在下一次拉取或 `check_now` 时生效。字段见 [aicc-mgr.md §4.8](aicc-mgr.md#48-metadata_feedstatus--metadata_feedcheck_now--metadata_itemslist)。
 - `events.list` 的路由事件：`unavailable_fallback`、`provider_marked_faulty`、`provider_fault_cleared`、`usecase_model_missing`、`usecase_model_recovered`、`usecase_updated`。
 

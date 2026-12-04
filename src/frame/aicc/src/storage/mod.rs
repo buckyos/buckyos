@@ -10,7 +10,7 @@ use buckyos_api::{
     ai_methods, get_rdb_instance, AiUsage, AiccError, AiccErrorCode, AiccRouteTraceEvent,
     AiccUsageEvent, Money, QueryRouteTraceRequest, QueryRouteTraceResponse, QueryUsageRequest,
     QueryUsageResponse, RdbBackend, UsageAggregate, UsageBucketedRow, UsageGroupedRow,
-    UsageQueryFilters, UsageQueryGroup, UsageQueryOutputMode, UsageQueryTimeRange,
+    UsageQueryFilters, UsageQueryGroup, UsageQueryOutputMode, UsageQueryTimeRange, UsageSortOrder,
     AICC_USAGE_LOG_RDB_INSTANCE_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub(crate) use policy::{
 };
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 9;
+const STORAGE_SCHEMA_VERSION: i64 = 10;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -110,6 +110,15 @@ fn usage_dimensions(usage: &AiUsage) -> [(&'static str, UsageDimension); 17] {
         ("compute_seconds", Amount(*compute_seconds)),
         ("megapixels", Amount(*megapixels)),
     ]
+}
+
+/// Turns the usage and Credit tables back into their version 9 layout.
+#[cfg(test)]
+fn drop_origin_zone_columns() -> Vec<String> {
+    ["aicc_usage_event", "aicc_credit_entry", "aicc_credit_charge"]
+        .into_iter()
+        .map(|table| format!("ALTER TABLE {table} DROP COLUMN origin_zone"))
+        .collect()
 }
 
 /// Turns the current usage table back into its version 6 layout.
@@ -361,12 +370,13 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 8, which
+    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 9, which
     /// are upgraded once (version 3 loses its token quota and visibility
     /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings;
     /// earlier usage events keep their metered fields in `usage_json` only;
     /// version 7 gains the personal voice table; version 8 the custody of a
-    /// voice and the recordings AICC keeps).
+    /// voice and the recordings AICC keeps; version 9 the origin Zone of
+    /// imported usage, entries and charges).
     async fn init_schema(&self) -> StorageResult<()> {
         let mut connection = self.pool.acquire().await?;
         self.init_schema_on(&mut connection).await
@@ -415,7 +425,7 @@ impl AiccStorage {
             };
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
-                Some(version @ 3..=8) => self.upgrade(&mut transaction, version).await?,
+                Some(version @ 3..=9) => self.upgrade(&mut transaction, version).await?,
                 Some(version) => {
                     return Err(StorageError::UnsupportedSchema(format!(
                         "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
@@ -461,6 +471,18 @@ impl AiccStorage {
             transaction
                 .execute("ALTER TABLE aicc_voice ADD COLUMN custody TEXT NOT NULL DEFAULT 'device'")
                 .await?;
+        }
+        // Version 10 records the Zone an imported record came from. Version 3
+        // has no Credit tables yet: the policy schema above created them.
+        transaction
+            .execute("ALTER TABLE aicc_usage_event ADD COLUMN origin_zone TEXT")
+            .await?;
+        if version >= 4 {
+            for table in ["aicc_credit_entry", "aicc_credit_charge"] {
+                transaction
+                    .execute(format!("ALTER TABLE {table} ADD COLUMN origin_zone TEXT").as_str())
+                    .await?;
+            }
         }
         // Version 8 adds the personal voices, version 9 the kept recordings.
         for statement in voice::VOICE_SCHEMA
@@ -1052,11 +1074,44 @@ impl AiccStorage {
             subjects: completion.subjects,
             created_at_ms: completion.created_at_ms,
             fallback_from: completion.fallback_from,
+            origin_zone: None,
         };
         self.write_usage(&event).await
     }
 
     async fn write_usage(&self, e: &AiccUsageEvent) -> StorageResult<UsageWriteOutcome> {
+        let mut tx = self.pool.begin().await?;
+        let inserted = self.insert_usage(&mut tx, e).await?;
+        if inserted {
+            let subject_sql = self.sql(
+                "INSERT INTO aicc_usage_event_subject (event_id,subject,created_at_ms) VALUES (?,?,?)
+                 ON CONFLICT DO NOTHING",
+            );
+            for subject in &e.subjects {
+                sqlx::query(&subject_sql)
+                    .bind(&e.event_id)
+                    .bind(subject)
+                    .bind(e.created_at_ms)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(if inserted {
+            UsageWriteOutcome::Inserted
+        } else {
+            UsageWriteOutcome::Duplicate
+        })
+    }
+
+    /// Insert one usage event unless a row with its id, its task or its
+    /// idempotency key exists; `true` when inserted. The subjects are the
+    /// caller's to write.
+    pub(super) async fn insert_usage(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Any>,
+        e: &AiccUsageEvent,
+    ) -> StorageResult<bool> {
         if [
             &e.event_id,
             &e.tenant_id,
@@ -1096,14 +1151,13 @@ impl AiccStorage {
             "event_id,tenant_id,user_id,caller_app_id,task_id,trace_id,idempotency_key,method,capability,
            request_model,provider_instance_name,provider_model,input_tokens,output_tokens,total_tokens,
            request_units,usage_json,finance_snapshot_json,finance_amount,finance_currency,finance_valid,
-           operator_id,attribution_json,credit_micro,credit_status,created_at_ms,fallback_from",
+           operator_id,attribution_json,credit_micro,credit_status,created_at_ms,fallback_from,origin_zone",
         );
         for (name, _) in &dimensions {
             columns.push(',');
             columns.push_str(name);
         }
-        let values = vec!["?"; 27 + dimensions.len()].join(",");
-        let mut tx = self.pool.begin().await?;
+        let values = vec!["?"; 28 + dimensions.len()].join(",");
         let sql = self.sql(&format!(
             "INSERT INTO aicc_usage_event ({columns}) VALUES ({values}) ON CONFLICT DO NOTHING"
         ));
@@ -1139,7 +1193,8 @@ impl AiccStorage {
             .bind(credit_micro)
             .bind(e.credit_status.map(|status| status.as_str()))
             .bind(e.created_at_ms)
-            .bind(&e.fallback_from);
+            .bind(&e.fallback_from)
+            .bind(&e.origin_zone);
         for (_, dimension) in dimensions {
             insert = match dimension {
                 UsageDimension::Count(value) => insert.bind(opt_i64(value)?),
@@ -1149,28 +1204,8 @@ impl AiccStorage {
                 }
             };
         }
-        let result = insert.execute(&mut *tx).await?;
-        let inserted = result.rows_affected() == 1;
-        if inserted {
-            let subject_sql = self.sql(
-                "INSERT INTO aicc_usage_event_subject (event_id,subject,created_at_ms) VALUES (?,?,?)
-                 ON CONFLICT DO NOTHING",
-            );
-            for subject in &e.subjects {
-                sqlx::query(&subject_sql)
-                    .bind(&e.event_id)
-                    .bind(subject)
-                    .bind(e.created_at_ms)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(if inserted {
-            UsageWriteOutcome::Inserted
-        } else {
-            UsageWriteOutcome::Duplicate
-        })
+        let result = insert.execute(&mut **tx).await?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn claim_execution(&self, initial: &ExecutionRecord) -> StorageResult<IdempotencyClaim> {
@@ -1435,7 +1470,12 @@ impl AiccStorage {
                     from_i64(count)?
                 }
             });
-            let cursor = req.cursor.as_deref().map(decode_cursor).transpose()?;
+            let order = req.sort_order.unwrap_or_default();
+            let cursor = req
+                .cursor
+                .as_deref()
+                .map(|cursor| decode_usage_cursor(cursor, order))
+                .transpose()?;
             let page_limit = limit(req.limit);
             let mut query = usage_query(
                 "SELECT u.*, (SELECT e.state FROM aicc_execution_record e
@@ -1444,10 +1484,13 @@ impl AiccStorage {
                 start,
                 end,
                 &req.filters,
-                cursor.as_ref(),
+                cursor.as_ref().map(|cursor| (cursor, order)),
             );
             query
-                .push(" ORDER BY created_at_ms DESC,event_id DESC LIMIT ")
+                .push(match order {
+                    UsageSortOrder::Asc => " ORDER BY created_at_ms ASC,event_id ASC LIMIT ",
+                    UsageSortOrder::Desc => " ORDER BY created_at_ms DESC,event_id DESC LIMIT ",
+                })
                 .push_bind((page_limit + 1) as i64);
             let rows = query.build().fetch_all(&self.pool).await?;
             let has_more = rows.len() > page_limit;
@@ -1460,9 +1503,10 @@ impl AiccStorage {
                 raw.push(event);
             }
             if has_more {
-                next_cursor = Some(encode_cursor(
+                next_cursor = Some(encode_usage_cursor(
                     raw[page_limit - 1].created_at_ms,
                     &raw[page_limit - 1].event_id,
+                    order,
                 ));
             }
             self.load_usage_subjects(&mut raw).await?;
@@ -1921,6 +1965,7 @@ fn usage_from_row(row: AnyRow) -> StorageResult<AiccUsageEvent> {
         subjects: Vec::new(),
         created_at_ms: row.try_get("created_at_ms")?,
         fallback_from: row.try_get("fallback_from")?,
+        origin_zone: row.try_get("origin_zone")?,
     })
 }
 
@@ -2050,7 +2095,7 @@ fn usage_query(
     start: i64,
     end: i64,
     filters: &UsageQueryFilters,
-    cursor: Option<&(i64, String)>,
+    cursor: Option<(&(i64, String), UsageSortOrder)>,
 ) -> QueryBuilder<'static, Any> {
     let mut query = QueryBuilder::<Any>::new(select);
     query
@@ -2097,13 +2142,17 @@ fn usage_query(
         }
         separated.push_unseparated("))");
     }
-    if let Some((timestamp, id)) = cursor {
+    if let Some(((timestamp, id), order)) = cursor {
+        let after = match order {
+            UsageSortOrder::Asc => ">",
+            UsageSortOrder::Desc => "<",
+        };
         query
-            .push(" AND (created_at_ms<")
+            .push(format!(" AND (created_at_ms{after}"))
             .push_bind(*timestamp)
             .push(" OR (created_at_ms=")
             .push_bind(*timestamp)
-            .push(" AND event_id<")
+            .push(format!(" AND event_id{after}"))
             .push_bind(id.clone())
             .push("))");
     }
@@ -2420,6 +2469,30 @@ fn limit(value: Option<u32>) -> usize {
 fn encode_cursor(timestamp: i64, id: &str) -> String {
     URL_SAFE_NO_PAD.encode(format!("{timestamp}\0{id}"))
 }
+/// A cursor of the event page; an ascending one is marked so that it is
+/// refused by a query in the other order instead of skipping events.
+fn encode_usage_cursor(timestamp: i64, id: &str, order: UsageSortOrder) -> String {
+    match order {
+        UsageSortOrder::Desc => encode_cursor(timestamp, id),
+        UsageSortOrder::Asc => URL_SAFE_NO_PAD.encode(format!("{ASC_CURSOR_MARK}{timestamp}\0{id}")),
+    }
+}
+fn decode_usage_cursor(value: &str, order: UsageSortOrder) -> StorageResult<(i64, String)> {
+    match order {
+        UsageSortOrder::Desc => decode_cursor(value),
+        UsageSortOrder::Asc => {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(value)
+                .map_err(|_| StorageError::InvalidCursor)?;
+            let text = String::from_utf8(bytes).map_err(|_| StorageError::InvalidCursor)?;
+            let rest = text
+                .strip_prefix(ASC_CURSOR_MARK)
+                .ok_or(StorageError::InvalidCursor)?;
+            decode_cursor(&URL_SAFE_NO_PAD.encode(rest))
+        }
+    }
+}
+const ASC_CURSOR_MARK: &str = "asc\0";
 fn decode_cursor(value: &str) -> StorageResult<(i64, String)> {
     let bytes = URL_SAFE_NO_PAD
         .decode(value)
@@ -2611,6 +2684,7 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .chain(drop_usage_dimension_columns())
+            .chain(["ALTER TABLE aicc_usage_event DROP COLUMN origin_zone".to_string()])
             {
                 sqlx::query(&statement).execute(&storage.pool).await.unwrap();
             }
@@ -3400,6 +3474,7 @@ mod tests {
             subjects: Vec::new(),
             created_at_ms: 10_000,
             fallback_from: None,
+            origin_zone: None,
         }
     }
 
@@ -3796,6 +3871,7 @@ mod tests {
             output_mode: UsageQueryOutputMode::SummaryAndEvents,
             limit: Some(1),
             cursor: None,
+            sort_order: None,
             zone_wide: false,
         };
         let first = db.query_usage(&request, 20_000).await.unwrap();
@@ -4018,6 +4094,7 @@ mod tests {
             output_mode: UsageQueryOutputMode::Events,
             limit: None,
             cursor: None,
+            sort_order: None,
             zone_wide: false,
         };
         let response = db.query_usage(&request, 12_000).await.unwrap();
@@ -4072,6 +4149,7 @@ mod tests {
                         output_mode: UsageQueryOutputMode::Events,
                         limit: None,
                         cursor: None,
+                        sort_order: None,
                         zone_wide: false,
                     },
                     20_000,
@@ -4305,7 +4383,7 @@ mod tests {
                 .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
                 .await
                 .unwrap();
-            for statement in drop_usage_dimension_columns() {
+            for statement in drop_usage_dimension_columns().into_iter().chain(drop_origin_zone_columns()) {
                 sqlx::query(&statement).execute(&storage.pool).await.unwrap();
             }
             sqlx::query("UPDATE aicc_schema_meta SET schema_version=6 WHERE schema_key='aicc'")
@@ -4365,6 +4443,9 @@ mod tests {
                 .execute(&storage.pool)
                 .await
                 .unwrap();
+            for statement in drop_origin_zone_columns() {
+                sqlx::query(&statement).execute(&storage.pool).await.unwrap();
+            }
             sqlx::query("UPDATE aicc_schema_meta SET schema_version=7 WHERE schema_key='aicc'")
                 .execute(&storage.pool)
                 .await
@@ -4414,8 +4495,12 @@ mod tests {
                 "INSERT INTO aicc_voice VALUES ('vref_old','alice','alice',NULL,'tts@vllm','vllm','tts','qwen',
                  'qwen3-tts-12hz-1.7b-base','http://127.0.0.1:8091','aicc_old','active',1,NULL)",
                 "UPDATE aicc_schema_meta SET schema_version=8 WHERE schema_key='aicc'",
-            ] {
-                sqlx::query(statement).execute(&storage.pool).await.unwrap();
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(drop_origin_zone_columns())
+            {
+                sqlx::query(&statement).execute(&storage.pool).await.unwrap();
             }
             storage.pool.close().await;
         }
@@ -4567,6 +4652,143 @@ mod tests {
                 .and_then(Value::as_str),
             Some("trace-1")
         );
+    }
+
+    #[tokio::test]
+    async fn schema_9_gains_the_origin_zone_keeping_usage_and_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
+        {
+            let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+            storage
+                .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
+                .await
+                .unwrap();
+            storage
+                .apply_credit_entry(CreditEntryDraft {
+                    user_id: "alice",
+                    request_id: "pay-1",
+                    kind: buckyos_api::CreditEntryKind::Recharge,
+                    amount_micro: 2_000_000,
+                    note: None,
+                    external_ref: None,
+                    operator: "admin",
+                    now_ms: 7,
+                })
+                .await
+                .unwrap();
+            for statement in drop_origin_zone_columns() {
+                sqlx::query(&statement).execute(&storage.pool).await.unwrap();
+            }
+            sqlx::query("UPDATE aicc_schema_meta SET schema_version=9 WHERE schema_key='aicc'")
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            storage.pool.close().await;
+        }
+        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+        let version: i64 =
+            sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
+                .fetch_one(&storage.pool)
+                .await
+                .unwrap();
+        assert_eq!(version, STORAGE_SCHEMA_VERSION);
+        let layout = |pool: &AnyPool| {
+            let pool = pool.clone();
+            async move {
+                let rows: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                rows.into_iter()
+                    .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
+        let entry = storage.credit_entry("pay-1").await.unwrap().unwrap();
+        assert_eq!((entry.amount.as_str(), entry.origin_zone), ("2", None));
+        let usage = storage
+            .query_usage(&usage_request(UsageQueryOutputMode::Events), 100)
+            .await
+            .unwrap();
+        assert_eq!(usage.events.len(), 1);
+        assert_eq!(usage.events[0].origin_zone, None);
+    }
+
+    /// #782: an ascending page starts at the oldest event; a timestamp
+    /// shared across a page boundary is neither repeated nor skipped; both
+    /// orders count the same events; a cursor only fits its own order.
+    #[tokio::test]
+    async fn usage_pages_in_either_order_across_equal_timestamps() {
+        let db = db().await;
+        // e1..e5: three share t=200 and straddle the 2-event pages.
+        for (id, at) in [("e1", 100), ("e3", 200), ("e2", 200), ("e4", 200), ("e5", 300)] {
+            db.write_provider_completion(completion(id, &format!("task-{id}"), &format!("idem-{id}"), at))
+                .await
+                .unwrap();
+        }
+        let mut request = QueryUsageRequest::new(UsageQueryTimeRange::Explicit {
+            start_time_ms: 100,
+            end_time_ms: 301,
+        });
+        request.output_mode = UsageQueryOutputMode::Page;
+        request.limit = Some(2);
+        let pages = |mut request: QueryUsageRequest| {
+            let db = &db;
+            async move {
+                let mut ids = Vec::new();
+                let mut counts = Vec::new();
+                loop {
+                    let page = db.query_usage(&request, 1_000).await.unwrap();
+                    counts.push(page.total_count);
+                    ids.extend(page.events.into_iter().map(|event| event.event_id));
+                    match page.next_cursor {
+                        Some(cursor) => request.cursor = Some(cursor),
+                        None => return (ids, counts),
+                    }
+                }
+            }
+        };
+        let (newest, counts) = pages(request.clone()).await;
+        assert_eq!(newest, ["e5", "e4", "e3", "e2", "e1"]);
+        assert!(counts.iter().all(|count| *count == Some(5)));
+        let mut explicit = request.clone();
+        explicit.sort_order = Some(UsageSortOrder::Desc);
+        assert_eq!(pages(explicit.clone()).await.0, newest);
+        let mut ascending = request.clone();
+        ascending.sort_order = Some(UsageSortOrder::Asc);
+        let (oldest, counts) = pages(ascending.clone()).await;
+        assert_eq!(oldest, ["e1", "e2", "e3", "e4", "e5"]);
+        assert!(counts.iter().all(|count| *count == Some(5)));
+        // The events modes page the same way.
+        let mut events = ascending.clone();
+        events.output_mode = UsageQueryOutputMode::Events;
+        let first = db.query_usage(&events, 1_000).await.unwrap();
+        assert_eq!(first.total.unwrap().total_requests, 5);
+        assert_eq!(
+            first.events.iter().map(|event| event.event_id.as_str()).collect::<Vec<_>>(),
+            ["e1", "e2"]
+        );
+        // A cursor of one order is refused by the other.
+        let asc_cursor = db.query_usage(&ascending, 1_000).await.unwrap().next_cursor;
+        let desc_cursor = db.query_usage(&explicit, 1_000).await.unwrap().next_cursor;
+        explicit.cursor = asc_cursor;
+        assert!(matches!(
+            db.query_usage(&explicit, 1_000).await,
+            Err(StorageError::InvalidCursor)
+        ));
+        ascending.cursor = desc_cursor;
+        assert!(matches!(
+            db.query_usage(&ascending, 1_000).await,
+            Err(StorageError::InvalidCursor)
+        ));
+        // The wire name of the parameter.
+        let wire = serde_json::to_value(&events).unwrap();
+        assert_eq!(wire["sort_order"], "asc");
+        assert!(serde_json::to_value(&request).unwrap().get("sort_order").is_none());
     }
 
     #[test]

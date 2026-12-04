@@ -1091,3 +1091,311 @@ async fn ratio_prices_price_provider_cost_billing_only_after_the_first_pull() {
         assert!(!plan.price.needs_payment());
     }
 }
+
+// ── credit.export / credit.import (design/aicc/aicc_user_policy.md §5.1) ──
+
+const US: &str = "did:web:us.example";
+const JP: &str = "did:web:jp.example";
+const BOB_DID: &str = "did:web:bob.example";
+
+/// `Directory` plus the DIDs administrators bound to its accounts.
+struct DidDirectory {
+    inner: Directory,
+    bound: Vec<(&'static str, &'static str)>,
+}
+
+#[async_trait]
+impl UserDirectory for DidDirectory {
+    async fn account(&self, user_id: &str) -> Result<Option<AccountFacts>, RPCErrors> {
+        self.inner.account(user_id).await
+    }
+    async fn agent_owner(&self, agent_did: &str) -> Result<Option<(String, String)>, RPCErrors> {
+        self.inner.agent_owner(agent_did).await
+    }
+    async fn accounts(&self) -> Result<Vec<AccountFacts>, RPCErrors> {
+        self.inner.accounts().await
+    }
+    async fn defined_groups(&self) -> Result<BTreeSet<String>, RPCErrors> {
+        self.inner.defined_groups().await
+    }
+    async fn user_apps(&self, user_id: &str) -> Result<BTreeSet<String>, RPCErrors> {
+        self.inner.user_apps(user_id).await
+    }
+    async fn account_by_did(&self, did: &str) -> Result<Option<String>, RPCErrors> {
+        Ok(self.bound.iter().find(|(bound, _)| *bound == did).map(|(_, user)| user.to_string()))
+    }
+}
+
+/// A Zone of its own: `bob_account` is the account `BOB_DID` is bound to.
+async fn zone(zone: &str, admin_id: &str, bob_account: &'static str) -> (PolicyService, AuthorizedCaller) {
+    let storage = Arc::new(AiccStorage::open("sqlite::memory:", RdbBackend::Sqlite).await.unwrap());
+    let admin = account(admin_id, UserType::Admin, &[]);
+    let bob = account(bob_account, UserType::User, &[]);
+    let directory = Arc::new(DidDirectory {
+        inner: Directory { accounts: vec![admin.clone(), bob] },
+        bound: vec![(BOB_DID, bob_account)],
+    });
+    (
+        PolicyService::new(storage, directory).with_zone(zone),
+        caller(&admin, "system:control-panel"),
+    )
+}
+
+/// SN's loop: every export page imported as it is.
+async fn migrate(
+    from: (&PolicyService, &AuthorizedCaller),
+    to: (&PolicyService, &AuthorizedCaller),
+    transfer_id: &str,
+) -> (Vec<buckyos_api::CreditImportResponse>, Vec<buckyos_api::CreditExport>) {
+    let mut cursor = None;
+    let (mut imported, mut pages) = (Vec::new(), Vec::new());
+    loop {
+        let page: buckyos_api::CreditExport = ok(from.0, from.1, policy_methods::CREDIT_EXPORT,
+            json!({"did": BOB_DID, "transfer_id": transfer_id, "cursor": cursor, "limit": 2})).await;
+        imported.push(ok(to.0, to.1, policy_methods::CREDIT_IMPORT, serde_json::to_value(&page).unwrap()).await);
+        cursor = page.next_cursor.clone();
+        pages.push(page);
+        if cursor.is_none() {
+            return (imported, pages);
+        }
+    }
+}
+
+fn usage_of(user: &str, id: &str, at: i64) -> crate::storage::ProviderCompletion {
+    crate::storage::ProviderCompletion {
+        event_id: id.into(),
+        tenant_id: user.into(),
+        user_id: user.into(),
+        caller_app_id: Some("system:aicc".into()),
+        task_id: format!("task-{id}"),
+        trace_id: None,
+        idempotency_key: Some(format!("idem-{id}")),
+        method: buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE.into(),
+        capability: "llm".into(),
+        request_model: "gpt-6@openrouter".into(),
+        provider_instance_name: "openrouter".into(),
+        provider_model: "gpt-6@openrouter".into(),
+        usage: Some(AiUsage { input_tokens: Some(10), output_tokens: Some(2), total_tokens: Some(12), ..AiUsage::default() }),
+        finance_snapshot: None,
+        operator_id: None,
+        attribution: None,
+        credit: Some((3_000_000, CreditChargeStatus::Charged)),
+        subjects: vec!["type:user".into()],
+        created_at_ms: at,
+        fallback_from: None,
+    }
+}
+
+async fn balance_of(service: &PolicyService, admin: &AuthorizedCaller, user: &str) -> String {
+    let account: CreditAccount = ok(service, admin, policy_methods::CREDIT_ACCOUNT_GET, json!({"user_id": user})).await;
+    account.balance
+}
+
+async fn ledger_of(service: &PolicyService, admin: &AuthorizedCaller, user: &str) -> Vec<buckyos_api::CreditLedgerItem> {
+    let ledger: CreditLedgerListResponse =
+        ok(service, admin, policy_methods::CREDIT_LEDGER_LIST, json!({"user_id": user, "limit": 500})).await;
+    ledger.items
+}
+
+#[tokio::test]
+async fn t1_switching_zones_moves_the_balance_once_and_keeps_the_bill() {
+    // US: bob is `bob`; JP: the same DID is `robert`.
+    let us = fixture().await;
+    let us = (us.service.with_zone(US), us.admin, us.bob);
+    let us_service = PolicyService {
+        directory: Arc::new(DidDirectory {
+            inner: Directory {
+                accounts: vec![
+                    account("alice", UserType::Admin, &[]),
+                    account("bob", UserType::User, &[]),
+                ],
+            },
+            bound: vec![(BOB_DID, "bob")],
+        }),
+        ..us.0
+    };
+    let us_fixture = Fixture {
+        service: us_service,
+        admin: us.1.clone(),
+        bob: us.2.clone(),
+        sam: us.2.clone(),
+    };
+    let (jp, jp_admin) = zone(JP, "jp-admin", "robert").await;
+    start_charging(&us_fixture).await;
+    let us_service = &us_fixture.service;
+    let us_admin = &us_fixture.admin;
+    let _: CreditEntryResponse = ok(us_service, us_admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "bob", "recharge_id": "order-1", "amount": "10", "note": "card"}))
+    .await;
+    let priced = llm_call("gpt-6@openrouter", "openai", "gpt-6");
+    let usage = AiUsage { input_tokens: Some(1_000_000), output_tokens: Some(125_000), total_tokens: Some(1_125_000), ..AiUsage::default() };
+    let plan = admit(&us_fixture, &us_fixture.bob, &priced).await.unwrap();
+    us_service.settle(&plan, AttemptSettlement::Usage(usage.clone(), ApiType::Llm, None)).await.unwrap();
+    us_service.storage.write_provider_completion(usage_of("bob", "u-1", 100)).await.unwrap();
+    // A call still running when the user switches.
+    let late = us_service
+        .evaluate_call(&principal_of(&us_fixture.bob).unwrap(), None, None, &priced, "attempt-2", "task-2", "usage-2")
+        .await
+        .unwrap();
+    assert_eq!(balance_of(us_service, us_admin, "bob").await, "7");
+
+    // Switch US → JP: 4 records in pages of 2, the balance moves once.
+    let (imported, pages) = migrate((us_service, us_admin), (&jp, &jp_admin), "switch-1").await;
+    assert!(pages.len() >= 2);
+    assert!(pages.iter().all(|page| page.source_zone == US && page.user_id == "bob"));
+    assert_eq!(pages[0].transfer.as_ref().unwrap().amount, "7");
+    assert_eq!(imported.iter().map(|page| page.inserted).sum::<u64>(), 4);
+    assert_eq!(imported.iter().filter(|page| !page.transfer_replayed).count(), 1);
+    assert!(imported.iter().all(|page| page.user_id == "robert" && page.conflicts.is_empty()));
+    assert_eq!(balance_of(us_service, us_admin, "bob").await, "0");
+    assert_eq!(balance_of(&jp, &jp_admin, "robert").await, "7");
+    let jp_ledger = ledger_of(&jp, &jp_admin, "robert").await;
+    let kinds = jp_ledger
+        .iter()
+        .map(|item| match item {
+            buckyos_api::CreditLedgerItem::Entry(entry) => (format!("{:?}", entry.kind), entry.amount.clone(), entry.origin_zone.clone()),
+            buckyos_api::CreditLedgerItem::Charge(charge) => ("Charge".into(), charge.amount.clone(), charge.origin_zone.clone()),
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        kinds,
+        BTreeSet::from([
+            ("Recharge".into(), "10".into(), Some(US.into())),
+            ("Charge".into(), "3".into(), Some(US.into())),
+            ("TransferOut".into(), "-7".into(), Some(US.into())),
+            ("TransferIn".into(), "7".into(), None),
+        ])
+    );
+    let usage_here = jp
+        .storage
+        .query_usage(
+            &buckyos_api::QueryUsageRequest {
+                output_mode: buckyos_api::UsageQueryOutputMode::Events,
+                ..buckyos_api::QueryUsageRequest::new(buckyos_api::UsageQueryTimeRange::Explicit {
+                    start_time_ms: 0,
+                    end_time_ms: 1_000,
+                })
+            },
+            1_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage_here.events.len(), 1);
+    let event = &usage_here.events[0];
+    assert_eq!(
+        (event.user_id.as_str(), event.tenant_id.as_str(), event.origin_zone.as_deref(), event.idempotency_key.as_deref()),
+        ("robert", "robert", Some(US), None)
+    );
+    assert!(event.subjects.is_empty(), "group subjects of another Zone are not imported");
+
+    // An interrupted switch is simply run again: nothing doubles.
+    let (again, pages) = migrate((us_service, us_admin), (&jp, &jp_admin), "switch-1").await;
+    assert_eq!(pages[0].transfer.as_ref().unwrap().amount, "7");
+    assert!(again.iter().all(|page| page.inserted == 0 && page.transfer_replayed));
+    assert_eq!(balance_of(&jp, &jp_admin, "robert").await, "7");
+
+    // The call that was still running settles in US: the debt follows.
+    us_service.settle(&late, AttemptSettlement::Usage(usage, ApiType::Llm, None)).await.unwrap();
+    assert_eq!(balance_of(us_service, us_admin, "bob").await, "-3");
+    let (swept, pages) = migrate((us_service, us_admin), (&jp, &jp_admin), "sweep-1").await;
+    assert_eq!(pages[0].transfer.as_ref().unwrap().amount, "-3");
+    assert_eq!(swept.iter().map(|page| page.inserted).sum::<u64>(), 2, "the late charge and the sweep entry");
+    assert_eq!(balance_of(us_service, us_admin, "bob").await, "0");
+    assert_eq!(balance_of(&jp, &jp_admin, "robert").await, "4");
+
+    // A payment callback retried in JP after the switch is not credited twice.
+    let replay: CreditEntryResponse = ok(&jp, &jp_admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "robert", "recharge_id": "order-1", "amount": "10", "note": "card"}))
+    .await;
+    assert!(replay.replayed);
+    assert_eq!(replay.account.balance, "4");
+
+    // Back to US: US keeps its own records and gains JP's.
+    let _: CreditEntryResponse = ok(&jp, &jp_admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "robert", "recharge_id": "order-2", "amount": "1"}))
+    .await;
+    let (back, _) = migrate((&jp, &jp_admin), (us_service, us_admin), "switch-2").await;
+    assert_eq!(balance_of(&jp, &jp_admin, "robert").await, "0");
+    assert_eq!(balance_of(us_service, us_admin, "bob").await, "5");
+    assert!(back.iter().all(|page| page.conflicts.is_empty()));
+    let us_ledger = ledger_of(us_service, us_admin, "bob").await;
+    let from_jp = us_ledger
+        .iter()
+        .filter_map(|item| match item {
+            buckyos_api::CreditLedgerItem::Entry(entry) if entry.origin_zone.as_deref() == Some(JP) => {
+                Some(entry.recharge_id.clone().unwrap())
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        from_jp,
+        BTreeSet::from(["switch-1:in", "sweep-1:in", "order-2", "switch-2"].map(String::from))
+    );
+    let own = us_ledger
+        .iter()
+        .filter(|item| matches!(item, buckyos_api::CreditLedgerItem::Entry(entry) if entry.origin_zone.is_none()))
+        .count();
+    assert_eq!(own, 4, "order-1, switch-1, sweep-1 and switch-2:in stay local");
+}
+
+#[tokio::test]
+async fn t2_export_and_import_refuse_what_does_not_fit() {
+    let (us, us_admin) = zone(US, "alice", "bob").await;
+    let (jp, jp_admin) = zone(JP, "jp-admin", "robert").await;
+    for did in ["not a did", "did:web:nobody.example"] {
+        let error = call(&us, &us_admin, policy_methods::CREDIT_EXPORT, json!({"did": did})).await.unwrap_err();
+        assert_eq!(code(error), AiccErrorCode::InvalidRequest, "{did}");
+    }
+    let _: CreditEntryResponse = ok(&us, &us_admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "bob", "recharge_id": "order-1", "amount": "2"}))
+    .await;
+    // A zero balance moves nothing.
+    let empty: buckyos_api::CreditExport = ok(&us, &us_admin, policy_methods::CREDIT_EXPORT,
+        json!({"did": BOB_DID})).await;
+    assert!(empty.transfer.is_none());
+    assert_eq!((empty.balance.as_str(), empty.records.len()), ("2", 1));
+    let error = call(&us, &us_admin, policy_methods::CREDIT_EXPORT, json!({"did": BOB_DID, "cursor": "!!"}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::InvalidRequest);
+    // A transfer id is a recharge id's namespace too.
+    let error = call(&us, &us_admin, policy_methods::CREDIT_EXPORT, json!({"did": BOB_DID, "transfer_id": "order-1"}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::IdempotencyConflict);
+    let page: buckyos_api::CreditExport = ok(&us, &us_admin, policy_methods::CREDIT_EXPORT,
+        json!({"did": BOB_DID, "transfer_id": "switch-1"})).await;
+    // A recharge id already used here for something else is reported, not imported.
+    let _: CreditEntryResponse = ok(&jp, &jp_admin, policy_methods::CREDIT_RECHARGE, json!({
+        "user_id": "robert", "recharge_id": "order-1", "amount": "5"}))
+    .await;
+    let imported: buckyos_api::CreditImportResponse =
+        ok(&jp, &jp_admin, policy_methods::CREDIT_IMPORT, serde_json::to_value(&page).unwrap()).await;
+    assert_eq!(imported.conflicts.len(), 1);
+    assert_eq!(imported.account.balance, "7");
+    // The same transfer with another amount is refused.
+    let mut forged = page.clone();
+    forged.transfer.as_mut().unwrap().amount = "200".into();
+    let error = call(&jp, &jp_admin, policy_methods::CREDIT_IMPORT, serde_json::to_value(&forged).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::IdempotencyConflict);
+    let mut broken = page.clone();
+    broken.transfer = None;
+    if let buckyos_api::CreditExportRecord::Entry(entry) = &mut broken.records[0] {
+        entry.amount = "1e3".into();
+    }
+    let error = call(&jp, &jp_admin, policy_methods::CREDIT_IMPORT, serde_json::to_value(&broken).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::InvalidRequest);
+    // A DID not bound here cannot receive data.
+    let (eu, eu_admin) = zone("did:web:eu.example", "eu-admin", "someone").await;
+    let mut stranger = page.clone();
+    stranger.did = "did:web:carol.example".into();
+    let error = call(&eu, &eu_admin, policy_methods::CREDIT_IMPORT, serde_json::to_value(&stranger).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), AiccErrorCode::InvalidRequest);
+}

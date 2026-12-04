@@ -113,11 +113,18 @@ export function AdjustDialog(props: EntryDialogProps) {
 
 function LedgerRow({ item }: { item: CreditLedgerItem }) {
   const { t, locale } = useI18n()
+  const origin = item.origin_zone && <span className="[overflow-wrap:anywhere]">{t('aiCenter.credit.fromZone', 'Recorded in {{zone}}', { zone: item.origin_zone })}</span>
   if (item.type === 'entry') {
+    const kindLabel = {
+      recharge: t('aiCenter.credit.kind.recharge', 'Recharge'),
+      adjust: t('aiCenter.credit.kind.adjust', 'Adjustment'),
+      transfer_out: t('aiCenter.credit.kind.transfer_out', 'Moved to another Zone'),
+      transfer_in: t('aiCenter.credit.kind.transfer_in', 'Moved from another Zone'),
+    }[item.kind]
     return (
       <div data-testid="ledger-item" data-type={item.kind} className="flex flex-col gap-0.5 py-3" style={{ borderTop: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}>
         <div className="flex items-center gap-3 text-[13px] leading-5">
-          <span className="min-w-0 font-medium">{item.kind === 'recharge' ? t('aiCenter.credit.kind.recharge', 'Recharge') : t('aiCenter.credit.kind.adjust', 'Adjustment')}</span>
+          <span className="min-w-0 font-medium">{kindLabel}</span>
           <span className="ml-auto font-medium"><CreditAmount value={item.amount.startsWith('-') ? item.amount : `+${item.amount}`} /></span>
         </div>
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs" style={{ color: 'var(--cp-muted)' }}>
@@ -125,6 +132,7 @@ function LedgerRow({ item }: { item: CreditLedgerItem }) {
           <span>{item.operator}</span>
           <span>{t('aiCenter.credit.balanceAfter', 'Balance after')} <span style={{ color: 'var(--cp-text)' }}><CreditAmount value={item.balance_after} /></span></span>
           {item.note && <span className="[overflow-wrap:anywhere]">{item.note}</span>}
+          {origin}
         </div>
       </div>
     )
@@ -146,6 +154,7 @@ function LedgerRow({ item }: { item: CreditLedgerItem }) {
         {item.app_id && <span>{item.app_id}</span>}
         <span className="aic-num">{t('aiCenter.credit.tokens', 'Tokens: {{count}}', { count: item.tokens.toLocaleString(locale) })}</span>
         <StatusDot tone={item.status === 'charged' ? 'ok' : item.status === 'free' ? 'muted' : 'warning'} label={statusLabel} />
+        {origin}
       </div>
     </div>
   )

@@ -124,6 +124,27 @@
 
 **支付网关接入**（AICC 之外）：网关是管理员安装的 App 或服务，负责下单、收款、把钱换算成 Credit 数量。管理员在 `system/rbac/policy` 尾部给它加一行 `p, app:<gateway_app_id>,obj://aicc/credit/recharge,write,allow`（系统服务写 `system:<service>`）。收到支付成功回调后，用订单号作 `recharge_id` 调 `credit.recharge`，`external_ref` 记网关名、订单号、实付金额与币种（AICC 只保存）；网络失败就用同一个 `recharge_id` 重试或先 `credit.recharge.get`；退款时调 `credit.adjust`（负数）。AICC 不认识货币、不做汇率。
 
+### 5.1 迁到另一个 Zone 的 AICC
+
+用户换区域时（[sn-business#62](https://github.com/buckyos/sn-business/issues/62) 方案 A），SN 把这个用户在旧区域 AICC 的余额、账本和用量搬到新区域。两边按 DID 认人：`did` 对应本 Zone 的哪个账号，先看 native login 绑定，再看 `users/<id>/doc` 里的 DID；找不到就是参数错误。组 API Token 的账户不迁移。
+
+- `credit.export { did, transfer_id?, cursor?, limit? }`（旧区域）返回一页 `CreditExport { did, source_zone, user_id, exported_at_ms, balance, transfer?, records, next_cursor? }`。`records` 先是分录（`type: "entry"`：充值、调整、转移），再是扣费（`charge`），最后是用量事件（`usage`），每类按时间升序；`limit` 默认 500、最多 1000，`next_cursor` 为空就导完了。每条记录的 `origin_zone` 是写下它的 Zone，本地写的填本 Zone 的 DID。`balance` 是导出时的余额。
+- 带 `transfer_id` 时先转走余额：锁账户，写一条 `transfer_out` 分录（`request_id = transfer_id`，金额是余额的相反数，余额归零）。`transfer.amount` 是转走的数量，欠款时为负，欠款也一起转走。同一个 `transfer_id` 再调返回原来那笔，不再扣；余额为 0 时不写分录，也没有 `transfer`。`transfer_id` 和已有的充值单号、调整单号相撞返回 `idempotency_conflict`。
+- `credit.import`（新区域）的参数就是导出的一页，原样转发。导入的记录保留原 ID、金额和时间，`origin_zone` 记来源（来源就是本 Zone 时为空）。它们只是历史，不改余额。
+  - 已有的 `entry_id`、`event_id` 跳过。扣费有本地记录或内容相同也跳过；导入过的扣费内容变了（旧区域后来结算了 `unknown_usage`）就更新。
+  - 分录的 `request_id`（充值单号等）被本 Zone 别的分录占用，或用量的 `task_id` 撞上本 Zone 的用量时，不导入，列在 `conflicts` 里。
+- 页里带 `transfer` 时写一条 `transfer_in` 分录（`request_id = "<transfer_id>:in"`），余额加上 `amount`。同一笔转移再导入时返回 `transfer_replayed: true`，同号不同金额返回 `idempotency_conflict`。响应是 `{ user_id, inserted, updated, skipped, conflicts, transfer?, transfer_replayed, account }`。
+- 导入的用量事件改记到本 Zone 的账号，去掉 `idempotency_key`，不带调用时的 `type:*` / `group:*`，所以按用户组的统计不含迁来的历史。导入的扣费没有 `pricing_json` 和 `usage_event_id`。策略、limit 计数器、API Token、个人音色都不迁移。
+- 权限：两个方法都要 `obj://aicc/credit/recharge` 的 `write`，外部调用者不能用。
+
+SN 的做法：
+
+1. 在新区域建好和这个 DID 绑定的账号。
+2. 生成一个 `transfer_id`，循环调用：旧区域 `credit.export { did, transfer_id, cursor }`，把整页交给新区域的 `credit.import`，直到没有 `next_cursor`。每页都带同一个 `transfer_id`。中断后用同一个 `transfer_id` 从头重跑：转出不会重复，已导入的记录会跳过。
+3. 导完以后，支付回调改发新区域。导入的充值保留单号，同一单号在新区域重试时返回原记录，不会重复入账。
+4. 旧区域余额归零以后，有价格的调用被拒，免费模型仍能用；要全部停掉，由 SN 禁用旧账号。迁移时还在途的调用晚到结算，会把旧区域的余额扣成负数。导出期间到账的充值也一样：转出之前到的随余额转走，之后到的留在旧区域。所以迁移后用一个新的 `transfer_id` 再跑一遍扫尾，晚到的扣费、欠款和充值会一起搬过去。
+5. 换回原区域走同一套流程。原区域自己写的记录按原 ID 跳过，只导入在另一个区域发生的部分。
+
 ## 6. 错误码
 
 | `AiccErrorCode` | 含义 | `details` |
@@ -159,6 +180,7 @@
 | `credit.account.list` | `group?` | 管理员；全部账户（含没有账户行的，余额 0） |
 | `credit.ledger.list` | `user_id?, start_time_ms?, end_time_ms?, cursor?, limit?` | 本人；管理员可指定。充值、调整、扣费按时间倒序 |
 | `credit.recharge` / `credit.recharge.get` / `credit.adjust` | 见 §5 | `obj://aicc/credit/recharge` write |
+| `credit.export` / `credit.import` | 见 §5.1 | `obj://aicc/credit/recharge` write；外部调用者不可用 |
 | `api_token.create` | `name, policy_id, kind, expires_at_ms?, user_id?` | 选已启用且兼容的定义。`group` 为管理员签发的独立账户，`sub_account` 扣所属用户的余额。个人签发需要有效的 `provider_access`。签发与策略绑定在同一事务内，响应只返回一次 `api_key` |
 | `api_token.list` | `group_id?, user_id?, include_revoked?` | 管理员看全部；用户只看自己名下的 |
 | `api_token.revoke` | `token_id` | 管理员；子账号 token 的所有者 |
@@ -169,7 +191,7 @@
 
 ## 8. 存储
 
-`STORAGE_SCHEMA_VERSION = 7`（`storage/mod.rs`）。首次建库创建空策略目录。版本 4、5 的每条 `aicc_policy` 记录迁移为一条以原主体命名的定义及其绑定，保留原 ID、版本、内容和启用状态。版本 3 按原升级路径清理旧额度规则并保留用量历史。版本 6 到 7 只给用量表加计量维度的列（版本 3、4、5 升级时一并加上）。node_updater 允许服务自行升级版本 3 到 6，并校验版本 7 的表结构。
+`STORAGE_SCHEMA_VERSION = 10`（`storage/mod.rs`）。首次建库创建空策略目录。版本 4、5 的每条 `aicc_policy` 记录迁移为一条以原主体命名的定义及其绑定，保留原 ID、版本、内容和启用状态。版本 3 按原升级路径清理旧额度规则并保留用量历史。版本 6 到 7 只给用量表加计量维度的列（版本 3、4、5 升级时一并加上）。版本 8、9 加个人音色的表和列。版本 10 给 `aicc_usage_event`、`aicc_credit_entry`、`aicc_credit_charge` 加 `origin_zone`（§5.1），版本 3 到 9 升级时一并加上。node_updater 允许服务自行升级版本 3 到 9，并校验版本 10 的表结构。
 
 | 表 | 内容 |
 | --- | --- |
@@ -177,8 +199,8 @@
 | `aicc_policy_assignment` | 主体及其引用的定义，`UNIQUE(source, subject)` |
 | `aicc_price_entry` / `aicc_price_rate` | 价目表条目（每 token 存储）/ Credit 汇率 |
 | `aicc_credit_account` | 余额缓存（micro-Credit） |
-| `aicc_credit_entry` | 充值与调整；`request_id` 唯一 |
-| `aicc_credit_charge` | 每次上游尝试一条；`attempt_id` 唯一；`pricing_json` 存钉住的价格与系数 |
+| `aicc_credit_entry` | 充值、调整与转移（`transfer_out` / `transfer_in`）；`request_id` 唯一；迁入的记录 `origin_zone` 是来源 Zone |
+| `aicc_credit_charge` | 每次上游尝试一条；`attempt_id` 唯一；`pricing_json` 存钉住的价格与系数（迁入的记录没有）；迁入的记录 `origin_zone` 是来源 Zone |
 | `aicc_quota_counter` | 每个作用域 + 周期一行：窗口起止、已用 Credit 与 token |
 | `aicc_quota_audit` | 策略、价目表、Credit 的变更审计 |
 | `aicc_usage_event_subject` | 用量事件在调用时的 `type:*` / `group:*`，`usage.query` 的 `user_group` 分组与 `user_groups` 过滤用它（只对管理员开放）；组成员后来变化不改历史 |
@@ -188,12 +210,12 @@
 
 ## 9. 调用方
 
-- websdk：`AiccClient` 的 policy / price / credit 方法（`AICC_POLICY_METHODS`）、API Token 方法 `apiTokenCreate` / `apiTokenList` / `apiTokenRevoke`（`AICC_API_TOKEN_METHODS`）与 `providerView()`、`aiccRefusalOf`；CLI `buckyos ai policy | policy-effective | policies | prices | credit | credit-ledger | credit-recharge | credit-recharge-get | credit-adjust | token create|list|revoke`（`token create` 只在这一次输出 `bkai_…` 和两个 base URL；组 token 的充值用 `credit-recharge --user token:<id>`）。
+- websdk：`AiccClient` 的 policy / price / credit 方法（`AICC_POLICY_METHODS`，迁移是 `exportCredit` / `importCredit`，没有 CLI）、API Token 方法 `apiTokenCreate` / `apiTokenList` / `apiTokenRevoke`（`AICC_API_TOKEN_METHODS`）与 `providerView()`、`aiccRefusalOf`；CLI `buckyos ai policy | policy-effective | policies | prices | credit | credit-ledger | credit-recharge | credit-recharge-get | credit-adjust | token create|list|revoke`（`token create` 只在这一次输出 `bkai_…` 和两个 base URL；组 token 的充值用 `credit-recharge --user token:<id>`）。
 - `buckyos-agent`：`ai_quota` 输出余额与 limit 状态（`policy.status`）；AICC 失败输出 `error_code` 与 `details`。
 - xllm（Rust `agent_tool` 与 TS）：拒绝映射为 `ProviderFailure::Refused { code }`（`quota_exhausted`、`credit_insufficient`、`resource_not_permitted`、`attribution_unavailable`），不重试；`quota_unavailable` 为临时错误。
 - OpenDAN：拒绝的 Turn 以 `error.kind = "ai_quota"` 结束；私聊向 owner 发 `ai_credit_insufficient_owner` / `ai_quota_limited_owner` / `ai_resource_not_permitted_owner`，群聊只发 `ai_quota_limited`。
 - AIWorkspace：拒绝映射为子码 `AI_QUOTA_EXHAUSTED` / `AI_CREDIT_INSUFFICIENT` / `AI_RESOURCE_NOT_PERMITTED` / `AI_ATTRIBUTION_UNAVAILABLE`，协作者只看到通用文字。
-- Desktop：AI Center › 配额策略 / 价目表 / 点数页面，Usage 的 Credit 列与按用户组，Models / Playground 的价格标记与拒绝说明，首页余额与 limit 提示，Add Provider 的开放范围；策略编辑器用户侧三层的“允许对外使用”（`provider_access`）、`token:<id>` 策略，AI Center › API Token 页面（管理员选择配额策略签发独立 token，查看与撤销全部 token；用户自己的子账号 token 在 `provider_access` 打开时出现），点数页列出组 token；Users & Agents 新建账号时的“对方 DID”和账号详情里的 DID 绑定；Add Provider 的“BuckyOS AICC”（对方 Zone 免密钥 / endpoint + token），价目表的 Credit 汇率接受 `credit:<host>` 币种。
+- Desktop：AI Center › 配额策略 / 价目表 / 点数页面，Usage 的 Credit 列与按用户组，Models / Playground 的价格标记与拒绝说明，首页余额与 limit 提示，Add Provider 的开放范围；策略编辑器用户侧三层的“允许对外使用”（`provider_access`）、`token:<id>` 策略，AI Center › API Token 页面（管理员选择配额策略签发独立 token，查看与撤销全部 token；用户自己的子账号 token 在 `provider_access` 打开时出现），点数页列出组 token；点数页的账本显示转出、转入和迁入记录的来源 Zone；Users & Agents 新建账号时的“对方 DID”和账号详情里的 DID 绑定；Add Provider 的“BuckyOS AICC”（对方 Zone 免密钥 / endpoint + token），价目表的 Credit 汇率接受 `credit:<host>` 币种。
 
 ## 10. 已知限制
 

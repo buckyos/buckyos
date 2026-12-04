@@ -35,6 +35,11 @@ pub(crate) trait UserDirectory: Send + Sync {
     async fn defined_groups(&self) -> Result<BTreeSet<String>, RPCErrors>;
     /// AppIds installed for the user and AgentIds of the user's Agents.
     async fn user_apps(&self, user_id: &str) -> Result<BTreeSet<String>, RPCErrors>;
+    /// The account a DID signs in as: the account an administrator bound the
+    /// DID to, or the account whose own DID it is.
+    async fn account_by_did(&self, _did: &str) -> Result<Option<String>, RPCErrors> {
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -159,6 +164,36 @@ impl UserDirectory for SystemConfigUserDirectory {
             }
         }
         Ok(apps)
+    }
+
+    async fn account_by_did(&self, did: &str) -> Result<Option<String>, RPCErrors> {
+        let client = self.client().await?;
+        match client.get(&buckyos_api::native_login_binding_key(did)).await {
+            Ok(value) => {
+                return serde_json::from_str::<String>(&value.value)
+                    .map(Some)
+                    .map_err(to_rpc_error)
+            }
+            Err(SystemConfigError::KeyNotFound(_)) => {}
+            Err(error) => return Err(to_rpc_error(error)),
+        }
+        let users = match client.list("users").await {
+            Ok(users) => users,
+            Err(SystemConfigError::KeyNotFound(_)) => Vec::new(),
+            Err(error) => return Err(to_rpc_error(error)),
+        };
+        for user_id in users {
+            let key = format!("users/{user_id}/doc");
+            let Ok(value) = client.get(&key).await else {
+                continue;
+            };
+            if buckyos_api::user_did_from_doc_value(&key, &value.value)
+                .is_ok_and(|own| own.to_string() == did)
+            {
+                return Ok(Some(user_id));
+            }
+        }
+        Ok(None)
     }
 
     async fn defined_groups(&self) -> Result<BTreeSet<String>, RPCErrors> {

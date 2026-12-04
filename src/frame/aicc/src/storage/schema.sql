@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS aicc_usage_event (
  image_input_tokens BIGINT, image_output_tokens BIGINT, video_input_tokens BIGINT,
  video_output_tokens BIGINT, image_units BIGINT, reference_images BIGINT, characters BIGINT,
  audio_seconds DOUBLE PRECISION, video_seconds DOUBLE PRECISION, compute_seconds DOUBLE PRECISION,
- megapixels DOUBLE PRECISION);
+ megapixels DOUBLE PRECISION, origin_zone TEXT);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_time ON aicc_usage_event(created_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_tenant_time ON aicc_usage_event(tenant_id, created_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_usage_event_trace_time ON aicc_usage_event(trace_id, created_at_ms);

@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) const POLICY_SCHEMA: &str = include_str!("policy.sql");
 
 mod catalog;
+mod transfer;
 const POLICY_REVISION_KEY: &str = "policy_revision";
 const PRICE_REVISION_KEY: &str = "price_revision";
 
@@ -122,7 +123,20 @@ fn kind_name(kind: CreditEntryKind) -> &'static str {
     match kind {
         CreditEntryKind::Recharge => "recharge",
         CreditEntryKind::Adjust => "adjust",
+        CreditEntryKind::TransferOut => "transfer_out",
+        CreditEntryKind::TransferIn => "transfer_in",
     }
+}
+
+fn parse_kind(value: &str) -> Option<CreditEntryKind> {
+    [
+        CreditEntryKind::Recharge,
+        CreditEntryKind::Adjust,
+        CreditEntryKind::TransferOut,
+        CreditEntryKind::TransferIn,
+    ]
+    .into_iter()
+    .find(|kind| kind_name(*kind) == value)
 }
 
 fn policy_from_row(row: &AnyRow) -> StorageResult<AiccPolicy> {
@@ -151,11 +165,8 @@ fn entry_from_row(row: &AnyRow) -> StorageResult<CreditEntry> {
     Ok(CreditEntry {
         entry_id: row.try_get("entry_id")?,
         user_id: row.try_get("user_id")?,
-        kind: match kind.as_str() {
-            "recharge" => CreditEntryKind::Recharge,
-            "adjust" => CreditEntryKind::Adjust,
-            other => return Err(StorageError::InvalidRecord(format!("credit entry kind {other}"))),
-        },
+        kind: parse_kind(&kind)
+            .ok_or_else(|| StorageError::InvalidRecord(format!("credit entry kind {kind}")))?,
         amount: format_credit_micro(row.try_get("amount_micro")?),
         balance_after: format_credit_micro(row.try_get("balance_after_micro")?),
         recharge_id: Some(row.try_get("request_id")?),
@@ -163,6 +174,7 @@ fn entry_from_row(row: &AnyRow) -> StorageResult<CreditEntry> {
         operator: row.try_get("operator")?,
         note: row.try_get("note")?,
         created_at_ms: row.try_get("created_at_ms")?,
+        origin_zone: row.try_get("origin_zone")?,
     })
 }
 
@@ -182,6 +194,7 @@ fn charge_from_row(row: &AnyRow) -> StorageResult<CreditCharge> {
         status: CreditChargeStatus::parse(&status)
             .ok_or_else(|| StorageError::InvalidRecord(format!("charge status {status}")))?,
         settled_at_ms: row.try_get("settled_at_ms")?,
+        origin_zone: row.try_get("origin_zone")?,
     })
 }
 
@@ -548,6 +561,7 @@ impl AiccStorage {
                 operator: draft.operator.to_string(),
                 note: draft.note.map(str::to_owned),
                 created_at_ms: draft.now_ms,
+                origin_zone: None,
             },
             balance,
             false,

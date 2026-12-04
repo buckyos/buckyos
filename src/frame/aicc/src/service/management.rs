@@ -468,7 +468,11 @@ impl AiccHandler for AiccService {
             | methods::CREDIT_LEDGER_LIST => {
                 self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?
             }
-            methods::CREDIT_RECHARGE | methods::CREDIT_RECHARGE_GET | methods::CREDIT_ADJUST => {
+            methods::CREDIT_RECHARGE
+            | methods::CREDIT_RECHARGE_GET
+            | methods::CREDIT_ADJUST
+            | methods::CREDIT_EXPORT
+            | methods::CREDIT_IMPORT => {
                 self.authorize(&ctx, "write", buckyos_api::AICC_CREDIT_RECHARGE_RESOURCE)
                     .await?
             }

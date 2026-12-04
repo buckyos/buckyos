@@ -102,6 +102,10 @@ pub struct AiccUsageEvent {
     /// The exact model the usecase's "when unavailable" policy replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_from: Option<String>,
+    /// The Zone (its DID) whose AICC recorded the usage, when that is not
+    /// this Zone: the event came with a user's data (`credit.import`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_zone: Option<String>,
 }
 
 fn serialize_canonical_typed_method<S>(method: &String, serializer: S) -> Result<S::Ok, S::Error>
@@ -329,6 +333,18 @@ impl UsageQueryOutputMode {
     }
 }
 
+/// Order of the event page: by `created_at_ms`, then `event_id` in the same
+/// direction, so a page boundary inside one timestamp is still exact.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSortOrder {
+    /// Oldest first.
+    Asc,
+    /// Newest first.
+    #[default]
+    Desc,
+}
+
 /// The general query interface mandated by the requirements doc (section 7).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -352,8 +368,14 @@ pub struct QueryUsageRequest {
     pub output_mode: UsageQueryOutputMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// `next_cursor` of the previous page, from a query with the same
+    /// `sort_order`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Order of the event page; `desc` (newest first) when absent. Totals,
+    /// groups and `total_count` do not depend on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<UsageSortOrder>,
     /// Admins only: every user of the Zone instead of the caller alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub zone_wide: bool,
@@ -375,6 +397,7 @@ impl QueryUsageRequest {
             output_mode: UsageQueryOutputMode::default(),
             limit: None,
             cursor: None,
+            sort_order: None,
             zone_wide: false,
         }
     }
@@ -511,6 +534,7 @@ mod tests {
             subjects: vec!["type:user".to_string()],
             created_at_ms: 1_750_000_000_000,
             fallback_from: None,
+            origin_zone: None,
         }
     }
 
