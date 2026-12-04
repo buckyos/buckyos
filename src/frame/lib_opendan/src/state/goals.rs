@@ -236,6 +236,12 @@ pub struct GoalRestart {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalDeleted {
+    pub goal_id: String,
+    pub sessions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivationQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
@@ -266,6 +272,7 @@ pub trait GoalStore: Send + Sync {
     /// achieved / archived → active in a new epoch.
     async fn reopen(&self, goal_id: &str, req: &GoalReopen, caller: &GoalCaller)
         -> Result<GoalDefinition>;
+    async fn delete(&self, goal_id: &str, caller: &GoalCaller) -> Result<GoalDeleted>;
     /// A new epoch with a fresh context (active / paused stay as they are).
     async fn restart(&self, goal_id: &str, req: &GoalRestart, caller: &GoalCaller)
         -> Result<GoalDefinition>;
@@ -458,16 +465,27 @@ impl FsGoals {
         self.dir(goal_id).join("goal.json")
     }
 
-    fn lock(&self, goal_id: &str) -> Result<GoalLock> {
+    fn lock_new(&self, goal_id: &str) -> Result<GoalLock> {
         let dir = self.dir(goal_id);
         std::fs::create_dir_all(&dir).map_err(|e| OpenDanError::io(&dir, e))?;
-        let path = dir.join(".lock");
-        let f = std::fs::OpenOptions::new()
+        self.lock(goal_id)
+    }
+
+    fn lock(&self, goal_id: &str) -> Result<GoalLock> {
+        check_goal_id(goal_id)?;
+        let path = self.dir(goal_id).join(".lock");
+        let f = match std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
             .open(&path)
-            .map_err(|e| OpenDanError::io(&path, e))?;
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(OpenDanError::NotFound(format!("goal {goal_id}")))
+            }
+            Err(e) => return Err(OpenDanError::io(&path, e)),
+        };
         f.lock_exclusive().map_err(|e| OpenDanError::io(&path, e))?;
         Ok(GoalLock(f))
     }
@@ -762,7 +780,7 @@ impl GoalStore for FsGoals {
         check_extensions(&req.extensions, &ck)?;
         let goal_id =
             crate::ids::new_goal_id(&self.agent_did, &caller.principal, req.key.as_deref());
-        let _lock = self.lock(&goal_id)?;
+        let _lock = self.lock_new(&goal_id)?;
         if let Some(existing) = self.read(&goal_id)? {
             // The same key again: the goal it created.
             return Ok(existing);
@@ -1071,6 +1089,61 @@ impl GoalStore for FsGoals {
         self.append_change(&mut goal, change)?;
         self.write_goal(&goal)?;
         Ok(goal)
+    }
+
+    async fn delete(&self, goal_id: &str, caller: &GoalCaller) -> Result<GoalDeleted> {
+        let ck = self.caller_kind(caller).await?;
+        let lock = self.lock(goal_id)?;
+        let goal = self.must(goal_id)?;
+        if !ck.rewrites(&goal) {
+            return Err(forbidden(&format!("delete goal {goal_id}"), &ck));
+        }
+        if goal.opendan().and_then(|e| e.builtin).is_some() {
+            return Err(OpenDanError::Forbidden(format!(
+                "goal {goal_id} is built in: it is put to sleep, not deleted"
+            )));
+        }
+        if goal.status.is_live() {
+            return Err(OpenDanError::GoalConflict(format!(
+                "goal {goal_id} is {}: archive it first, then delete it",
+                goal.status.as_str()
+            )));
+        }
+        if goal.epochs.iter().any(|e| e.ended_at_ms.is_none()) {
+            return Err(OpenDanError::GoalConflict(format!(
+                "the goal session of goal {goal_id} is still ending: delete it when it has ended"
+            )));
+        }
+        let of_goal = RegistryQuery {
+            goal_id: Some(goal_id.to_string()),
+            ..Default::default()
+        };
+        let sessions = self
+            .registry
+            .with_descendants(self.registry.query(&of_goal).await?)
+            .await?;
+        let unfinished = FsRegistry::unfinished(&sessions);
+        if !unfinished.is_empty() {
+            return Err(OpenDanError::GoalConflict(format!(
+                "goal {goal_id} still has unfinished sessions: {}",
+                unfinished.join(", ")
+            )));
+        }
+        let removed = self.registry.remove(&sessions)?;
+        let dir = self.dir(goal_id);
+        let gone = self
+            .layout
+            .goals_dir()
+            .join(format!(".gone-{goal_id}-{}", crate::now_ms()));
+        if std::fs::rename(&dir, &gone).is_err() {
+            drop(lock);
+            std::fs::rename(&dir, &gone).map_err(|e| OpenDanError::io(&dir, e))?;
+        }
+        std::fs::remove_dir_all(&gone).map_err(|e| OpenDanError::io(&gone, e))?;
+        Ok(GoalDeleted {
+            goal_id: goal_id.to_string(),
+            sessions: removed,
+        })
     }
 
     async fn restart(

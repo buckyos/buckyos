@@ -207,6 +207,48 @@ pub(crate) async fn lock_posts(state_dir: &Path) -> Result<crate::lock::FileLock
 }
 
 impl FsRegistry {
+    pub(super) async fn with_descendants(&self, mut all: Vec<RegistryEntry>) -> Result<Vec<RegistryEntry>> {
+        let mut at = 0;
+        while at < all.len() {
+            for b in self.children_of(&[all[at].session_id.clone()]).await? {
+                if !all.iter().any(|e| e.session_id == b.session_id) {
+                    all.push(b);
+                }
+            }
+            at += 1;
+        }
+        Ok(all)
+    }
+
+    pub(super) fn unfinished(all: &[RegistryEntry]) -> Vec<&str> {
+        all.iter()
+            .filter(|e| e.status.run_state != RunState::Finished)
+            .map(|e| e.session_id.as_str())
+            .collect()
+    }
+
+    pub(super) fn remove(&self, all: &[RegistryEntry]) -> Result<Vec<String>> {
+        let mut deleted = Vec::new();
+        for e in all.iter().rev() {
+            let dir = Path::new(&e.location);
+            if dir.join(STATE_DIR).is_dir() {
+                std::fs::remove_dir_all(dir).map_err(|err| OpenDanError::io(dir, err))?;
+            }
+            let entry = self.layout.registry_entry(&e.session_id);
+            match std::fs::remove_file(&entry) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(OpenDanError::io(&entry, err)),
+            }
+            let _ = std::fs::remove_file(self.layout.unreachable_mark(&e.session_id));
+            let _ = std::fs::remove_file(self.layout.runtime_mark(&e.session_id));
+            self.cache.lock().expect("registry cache").remove(&e.session_id);
+            deleted.push(e.session_id.clone());
+        }
+        deleted.reverse();
+        Ok(deleted)
+    }
+
     pub(super) fn new(
         layout: AgentLayout,
         queue: Option<Arc<MsgQueueClient>>,
@@ -688,43 +730,15 @@ impl SessionRegistry for FsRegistry {
                 root.kind.as_str()
             )));
         }
-        let mut all = vec![root];
-        let mut at = 0;
-        while at < all.len() {
-            let below = self.children_of(&[all[at].session_id.clone()]).await?;
-            all.extend(below);
-            at += 1;
-        }
-        let unfinished: Vec<&str> = all
-            .iter()
-            .filter(|e| e.status.run_state != RunState::Finished)
-            .map(|e| e.session_id.as_str())
-            .collect();
+        let all = self.with_descendants(vec![root]).await?;
+        let unfinished = Self::unfinished(&all);
         if !unfinished.is_empty() {
             return Err(OpenDanError::InvalidArgument(format!(
                 "not finished yet: {} (stop them or wait, then delete)",
                 unfinished.join(", ")
             )));
         }
-        let mut deleted = Vec::new();
-        for e in all.iter().rev() {
-            let dir = Path::new(&e.location);
-            if dir.join(STATE_DIR).is_dir() {
-                std::fs::remove_dir_all(dir).map_err(|err| OpenDanError::io(dir, err))?;
-            }
-            let entry = self.layout.registry_entry(&e.session_id);
-            match std::fs::remove_file(&entry) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(OpenDanError::io(&entry, err)),
-            }
-            let _ = std::fs::remove_file(self.layout.unreachable_mark(&e.session_id));
-            let _ = std::fs::remove_file(self.layout.runtime_mark(&e.session_id));
-            self.cache.lock().expect("registry cache").remove(&e.session_id);
-            deleted.push(e.session_id.clone());
-        }
-        deleted.reverse();
-        Ok(deleted)
+        self.remove(&all)
     }
 
     async fn post_input(&self, sid: &str, input: &PostedInput) -> Result<u64> {

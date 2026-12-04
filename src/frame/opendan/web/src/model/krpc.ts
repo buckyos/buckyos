@@ -230,6 +230,7 @@ export const createKrpcDataModel = (): OpenDanDataModel => {
       call('goals.reopen', { goal_id: goalId, request: { reason, fresh_state: freshState } }),
     restartGoal: (goalId, reason, carryState = false) =>
       call('goals.restart', { goal_id: goalId, request: { reason, carry_state: carryState } }),
+    deleteGoal: (goalId) => call('goals.delete', { goal_id: goalId }),
     reviseGoal: (goalId, request) => call('goals.revise', { goal_id: goalId, request }),
     setGoalCheck: (goalId, request) => call('goals.set_check', { goal_id: goalId, request }),
     goalCheckScript: (goalId, version) => call('goals.check_script', { goal_id: goalId, ...(version != null ? { version } : {}) }),

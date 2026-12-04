@@ -1812,6 +1812,24 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       return openEpoch(g, 'restarted', reason, carryState ? 'all' : 'facts')
     },
 
+    deleteGoal: async (goalId) => {
+      await delay()
+      const g = findGoal(goalId)
+      const opendan = g.def.extensions?.opendan as { builtin?: string } | undefined
+      if (opendan?.builtin) throw new OpenDanError('forbidden', `goal ${goalId} is built in: it is put to sleep, not deleted`)
+      if (g.def.status === 'active' || g.def.status === 'paused') throw new OpenDanError('goal_conflict', `goal ${goalId} is ${g.def.status}: archive it first, then delete it`)
+      const sids = new Set((g.def.epochs ?? []).map((ep) => ep.sid))
+      const own = [...goalEntries, ...fx.entries].filter((e) => sids.has(e.session_id) || e.origin?.goal?.goal_id === goalId)
+      const all = [...own, ...own.flatMap((e) => descendants(e.session_id))].filter((e, i, list) => list.findIndex((x) => x.session_id === e.session_id) === i)
+      const open = all.filter((x) => x.status.run_state !== 'finished')
+      if (open.length) throw new OpenDanError('goal_conflict', `goal ${goalId} still has unfinished sessions: ${open.map((x) => x.session_id).join(', ')}`)
+      const sessions = all.map((x) => x.session_id)
+      fx.entries.splice(0, fx.entries.length, ...fx.entries.filter((x) => !sessions.includes(x.session_id)))
+      goalEntries.splice(0, goalEntries.length, ...goalEntries.filter((x) => !sessions.includes(x.session_id)))
+      goals.splice(goals.indexOf(g), 1)
+      return { goal_id: goalId, sessions }
+    },
+
     reviseGoal: async (goalId, request) => {
       await delay()
       const g = findGoal(goalId)

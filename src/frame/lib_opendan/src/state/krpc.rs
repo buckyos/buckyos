@@ -136,6 +136,7 @@ pub fn is_write(method: &str) -> bool {
             | "goals.set_status"
             | "goals.reopen"
             | "goals.restart"
+            | "goals.delete"
             | "goals.set_check"
             | "goals.job_put"
             | "goals.job_run"
@@ -454,6 +455,10 @@ pub async fn serve_call(
         ) {
             (Ok(id), Ok(req), Ok(c)) => agent.goals().restart(&id, &req, &c).await.and_then(out),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+        },
+        "goals.delete" => match (arg::<String>(params, "goal_id"), goal_caller(who, params)) {
+            (Ok(id), Ok(c)) => agent.goals().delete(&id, &c).await.and_then(out),
+            (Err(e), _) | (_, Err(e)) => Err(e),
         },
         "goals.set_check" => match (
             arg::<String>(params, "goal_id"),
@@ -969,6 +974,9 @@ impl GoalStore for KrpcAgentStateClient {
             json!({ "goal_id": goal_id, "request": req, "session": caller.session }),
         )
         .await
+    }
+    async fn delete(&self, goal_id: &str, caller: &GoalCaller) -> Result<GoalDeleted> {
+        self.call("goals.delete", json!({ "goal_id": goal_id, "session": caller.session })).await
     }
     async fn set_check(&self, goal_id: &str, req: &GoalCheckChange, caller: &GoalCaller) -> Result<GoalDefinition> {
         self.call(

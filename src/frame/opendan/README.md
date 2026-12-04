@@ -261,6 +261,7 @@ Agent State 门面的 `goals.*`（读：`goals.list / get / revision / changes /
 |---|---|---|
 | `goals.activate` | `{goal_id, reason?, request_id?}` | 手动运行机会（不经准入），事件 key `goal:<goal_id>:activate:<request_id>`；返回 `{index, key}` |
 | `goals.post` | `{goal_id, text, session?}` | 交给 Goal 的一条消息（Agent 自己发给自己，`delivery.from_name = "feedback from <session:… 或调用方>"`），成为一次 Activation 的输入；返回 `{index, key}` |
+| `goals.delete` | `{goal_id}` | 删除已结束的 Goal（Agent State Protocol §9.6），在宿主的 reconcile 锁内做；返回 `{goal_id, sessions}`。只有 owner 能调，Agent 只能归档 |
 
 Goal 不存在 → `not_found`；Goal 已结束（achieved / archived）→ `goal_conflict`。
 

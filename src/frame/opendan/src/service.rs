@@ -48,7 +48,7 @@ use libopendan::host::Supervisor;
 use libopendan::protocol::*;
 use libopendan::state::krpc::{error_to_wire, is_write, serve_call};
 use libopendan::session_context::{is_session_method, is_session_token, SessionService};
-use libopendan::state::AgentStateClient;
+use libopendan::state::{AgentStateClient, GoalCaller};
 use libopendan::{OpenDanError, SessionDir};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -466,6 +466,12 @@ impl StateService {
 
     async fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value, OpenDanError> {
         let who = caller.who.as_str();
+        if method == "goals.delete" {
+            let id: String = param(params, "goal_id")?;
+            let caller = GoalCaller { principal: who.to_string(), session: param(params, "session")? };
+            let deleted = self.supervisor.goal_delete(&id, &caller).await?;
+            return serde_json::to_value(deleted).map_err(|e| OpenDanError::Other(format!("encode: {e}")));
+        }
         if let Some(result) = serve_call(self.agent.as_ref(), who, method, params).await {
             if method == "sessions.post_input" && result.is_ok() {
                 if let Ok(sid) = param::<String>(params, "sid") {
@@ -733,6 +739,8 @@ fn authorize_agent_method(
             format!("{method} is the owner's: watching an Agent's browser, taking it over and handing it back is what its user does (the Agent Browser app)")
         } else if method.starts_with("sync.") {
             format!("{method} is the owner's: an Agent never handles the credentials of a sync task (the owner enters them in the data source's properties)")
+        } else if method == "goals.delete" {
+            format!("{method} is the owner's: an Agent archives a Goal, the owner deletes it (the Agent's home page)")
         } else if method.starts_with("agent.msg_tunnel") {
             format!("{method} is the owner's: an Agent does not bind or unbind its message channel (Edit profile on the Agent's home page)")
         } else {
@@ -769,7 +777,8 @@ fn is_package_method(method: &str) -> bool {
 /// Methods only the owner calls (never an Agent's own App identity): which skills the Agent has (but a skill package,
 /// [`is_package_method`]), deleting what the Agent remembers (cognitions change only through consolidation; an Agent
 /// does not delete them on the owner's behalf), the user's side of the Agent's browser (`browser.screen` is the
-/// screen's handshake, not a kRPC method) and the Agent's message channel (a bot token is a credential).
+/// screen's handshake, not a kRPC method), the Agent's message channel (a bot token is a credential) and deleting a
+/// Goal (an Agent archives its Goals; deleting one takes its history and sessions with it).
 fn is_owner_only(method: &str) -> bool {
     matches!(
         method,
@@ -779,6 +788,7 @@ fn is_owner_only(method: &str) -> bool {
             | "skills.draft_discard"
             | "skills.self_improve_set"
             | "memory.forget"
+            | "goals.delete"
             | "browser.take_over"
             | "browser.hand_back"
             | "browser.hand_to_agent"
@@ -1189,7 +1199,7 @@ mod permission_tests {
     fn no_agent_changes_which_skills_an_agent_has() {
         for method in [
             "skills.set_enabled", "skills.ui_set", "skills.import",
-            "skills.draft_discard", "skills.self_improve_set", "memory.forget",
+            "skills.draft_discard", "skills.self_improve_set", "memory.forget", "goals.delete",
             // The user's side of the browser: an Agent neither takes its browser over nor hands it to itself.
             "browser.take_over", "browser.hand_back", "browser.hand_to_agent", "browser.bind_default", "browser.upload",
             "browser.download_export", "browser.clear_profile", "browser.screen",

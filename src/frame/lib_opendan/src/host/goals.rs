@@ -32,7 +32,7 @@ use crate::goal_jobs::{JobEnv, JobFiles, JobHost};
 use crate::goal_time::Timetable;
 use crate::protocol::*;
 use crate::session::SessionDir;
-use crate::state::{ActivationQuery, GoalStore};
+use crate::state::{ActivationQuery, GoalCaller, GoalDeleted, GoalStore};
 use crate::template::GoalDefaults;
 
 use super::maintenance;
@@ -607,6 +607,15 @@ impl GoalHost {
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn delete(&self, sup: &Supervisor, goal_id: &str, caller: &GoalCaller) -> Result<GoalDeleted> {
+        let _busy = self.busy.lock().await;
+        let deleted = sup.host.agent.goals().delete(goal_id, caller).await?;
+        self.jobs.stop_goal(goal_id);
+        self.answers_checked.lock().expect("answers checked").remove(goal_id);
+        self.budget_checked.lock().expect("budget checked").remove(goal_id);
+        Ok(deleted)
     }
 
     /// Reconcile one Goal now (after a change made through the service).
@@ -1308,6 +1317,13 @@ impl Supervisor {
         match &self.goals {
             Some(g) => g.tick_one(self, goal_id).await,
             None => Ok(()),
+        }
+    }
+
+    pub async fn goal_delete(&self, goal_id: &str, caller: &GoalCaller) -> Result<GoalDeleted> {
+        match &self.goals {
+            Some(g) => g.delete(self, goal_id, caller).await,
+            None => self.host.agent.goals().delete(goal_id, caller).await,
         }
     }
 
