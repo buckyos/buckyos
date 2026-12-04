@@ -58,7 +58,8 @@ ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seco
 ## Spider 库与秘密花园 `site`
 
 `commands/site.ts`（数据、流水线在 `lib/site/`，翻译用的模型调用在 `lib/model.ts`）：一个用户一个 Spider 库，在 HomeStation 为这个用户声明的桶
-`user/homestation/<owner>/spider` 里（`_data/`、`_src/`、`_read/`）。它没有页面：每篇文章经 `capture.put` 送进主人 HomeStation 的 Inbox，由
+`user/homestation/<owner>/spider` 里（`_data/`、`_src/`、`_read/`）。它收文章，也收记录（商品、订单、活动、邮件：cyfs-ndn 的标准对象
+`cyprod`、`cyorder`、`cyevent`、`cymail`，协议 §3.7）。它没有页面：每篇文章经 `capture.put` 送进主人 HomeStation 的 Inbox，由
 HomeStation 的规则分进待读列表；花园（主人自己的 App）经 HomeStation 的读取接口 `/home/<user>/garden/<AppInstanceId>/…` 读授权给它的来源。
 契约是 [`design/opendan/protocol/Personal Site Protocol.md`](../../../design/opendan/protocol/Personal%20Site%20Protocol.md)（Spider Library Protocol），
 HomeStation 一侧见 [`design/homestation/HomeStation 协议与实现.md`](../../../design/homestation/HomeStation%20协议与实现.md)，共用样例在
@@ -70,7 +71,8 @@ site try site-sources/news-yahoo-co-jp --limit 3 --no-translate      # 不碰桶
 site try <dir> --fixtures --no-translate                             # 只用包里的 fixtures/，不联网
 site source put <dir> --state active                                 # 校验来源包，存成 _src/<id>/s<n>/，写进 spider.json
 site sync <source> --dir <dir>                                       # 完整同步一次并送进 HomeStation；作业就是它
-site capture <url> --tags topic:th-1                                 # 来源以外的一个公开网页：收成 _found 的文章，送进 HomeStation
+site capture <url> --tags topic:th-1                                 # 来源以外的一个公开网页：收成 _found 的文章（商品页、活动页收成记录），送进 HomeStation
+site things                                                          # 主人在 Agent 浏览器里看过的商品、活动收成 _found 的记录（作业 site-things）
 site source put <dir> --state active --goal <goal_id> --for "<Topic>" # Goal 为一个 Topic 加的来源（added_by、added_for）
 site garden grant garden-news --sources news-yahoo-co-jp             # 花园 garden-news 能读哪些来源（整个替换）；App 要已安装、categories 有 garden
 site rules feed news-yahoo-co-jp                                     # 这个来源的文章进 HomeStation 的默认 Feed
@@ -91,8 +93,14 @@ site reading [--compact] | visits [--days 7]
   | `npr-org` | RSS 只有导语 → 文章页：先去掉图注、播放器、提示这些页面部件再 `ctx.blocks`，标题、作者、时间取 JSON-LD |
   | `bbc-com-zhongwen` | 大站的一个栏目（`match` 带 `path`）：RSS 链接改写成要读的版本、去掉跟踪参数，图片取 `srcSet` 最大的一张 |
   | `solidot-org` | 中文短讯：`check.min_chars` 调低，正文末尾的出处网址变成文章的链接 |
+  | `shop-example` | 要登录的购物网站：购物车里的商品（JSON-LD，没有时 DOM 规则）、订单（状态、地址、付款、物流，发票存成文件），`sections` 判断拿出购物车 |
+  | `www-eventbrite-com` | 主办方的公开活动：列表页、每个活动页的 JSON-LD，介绍经 `ctx.blocks` 成 `body_blocks` |
+  | `calendar-google-com` | 主人的日历：在浏览器里找一次私密 iCal 地址，只存在 `state` 里，之后普通请求取 `.ics` |
+  | `calendar-google-com-week` | 同一个日历的周视图页：每个日程经 `ctx.read` 由模型读，答复缓存在 `state` 里 |
+  | `mail-google-com` | 邮件：取每封的原文（“显示原始邮件”）经 `ctx.mail` 解析，存原文、HTML、附件，远程图片从不去取 |
 
-  `extract.ts` 不 import 包外的东西：解析用 `ctx.html / ctx.xml / ctx.feed / ctx.blocks`，失败用全局的 `SiteError`。
+  后五个是记录的样板（站点和数据都是编的，fixtures 是手写的页面），不在推荐清单里。`extract.ts` 不 import 包外的东西：解析用
+  `ctx.html / ctx.xml / ctx.feed / ctx.blocks / ctx.jsonld / ctx.ics / ctx.mail`，失败用全局的 `SiteError`。
 - **网址规则**（`lib/reflow.ts`，文件名是重排留下的）：规范化网址、`<site>`、页面散列（就是文章 id）和来源 `match` 的匹配规则（`rulesMatch`），
   和 Desktop 的 Agent 浏览器（`site/urls.ts`）共用一份测试向量 `test/opendan/fixtures/reflow_vectors.json`（`lib/reflow_test.ts`）。
 - **推荐来源**：`site-sources/recommended.json`（`buckyos.spider.recommended/1`）列出上面六个样板和它们的话题、语言、`needs`、每个话题的推荐
@@ -118,9 +126,22 @@ site reading [--compact] | visits [--days 7]
   库里收的图片（SVG 图标、ICO、回 200 的错误页……）当场去掉这一块，不重试、不留占位，文章在这一次同步里照常发布；地址以 `.svg` 结尾的
   根本不去取（`ctx.blocks` 也不把它们和 `data:` 图片变成块）；取到了、是图片但存不下的（太大、转换失败）当场按 `missing` 发布。每去掉一张，
   日志里有一行。
+- **记录**（`lib/site/records.ts`，协议 §3.7）：`extract.ts` 返回的 `records` 在核对之后做成记录：图片、长正文、邮件原文和附件、订单的单据先存进
+  `_data/rf/`，名词经 websdk 的 `ndn.recordObjectFromJsonChecked` 校验、算 ObjId，按链（来源、`section`、身份键）定 `act`（`added` / `changed` /
+  `removed`；`removed` 只在 `sections` 写明完整列出的地方判断），组 FeedObject（标题、摘要由 en / zh / ja 的模板按差异生成，不调模型），写
+  `_data/r/<type>/<id>.json` 和 `feed/<source>.json`，商品、活动带名词（`wrapped`）送 HomeStation，订单、邮件不送。链的索引在作业的
+  `data/records.json`。一半以上的已有链只在同一个字段上变了时整批失败（`program`）。解析：`jsonld.ts`（schema.org）、`ics.ts`（iCalendar，
+  时区用 `Intl`）、`mail.ts`（`postal-mime`，`deno.json` 里 `npm:postal-mime@4.2.1`）、`read.ts`（`ctx.read`：和翻译同一个模型、同一份每日额度，
+  按名词的 JSON Schema 读一样东西；额度用完时这一次什么都不发布，结果行 `kind: "budget"`）。按类型保留：商品 180 天、订单 2 年、邮件 1 年、
+  活动结束后 1 年，HomeStation 还 hold 着的不删。产出订单、邮件、主人日历的来源 `site garden grant` 拒绝。**已知的限制**：记录的文件不带过期
+  时间，来源被移除后它的记录留在桶里；被核对拒掉的记录已经存下的文件不删。
+- **`site try` 的录放**：`--record` 把 `ctx.browser` 的答复存进 `fixtures/browser/<散列>.json`（按脚本、网址、参数），`ctx.read` 的存进
+  `fixtures/read/`；`--fixtures` 从这里答复（`recordedBrowser`、`recordedReader`），没存的抛 `program`。
+- **看过的商品和活动**：`site things`（`lib/site/things.ts`，协议 §5.8）读本 Agent 的 `browser.things`（浏览器在主人看着的页面上记下的
+  JSON-LD 节点，和浏览记录同一个开关），每页第一样收成 `_found` 的记录，`section: page`；进度记在作业目录的 `things.json`。
 - **翻译**：一篇一次 `helper.llm_chat`，模型 `llm.translate`，`json_schema`，`policy: { no_fallback: true }`。
   译文按原文块的 SHA-256 缓存在 `data/tr/<article>.json`。用量按 `xllm` 的格式追加到 `$OPENDAN_USAGE_LOG`，受 `$OPENDAN_MODEL_BUDGET` 和
-  `spider.json` 的 `limits.translate_tokens_per_day` 约束；被拒绝时不发布未翻译的文章，`feed` 的 `status.pending` 说明原因
+  `spider.json` 的 `limits.model_tokens_per_day` 约束；被拒绝时不发布未翻译的文章，`feed` 的 `status.pending` 说明原因
   （`translate_budget` / `translate_config`；译文长度对不上、模型临时出错是 `translate_failed`，连续三次同步都失败就放弃这一篇），退出码仍是 0。
 - **送进 HomeStation**（协议 §5.4）：kRPC `/kapi/homestation`，用 Agent 的会话，参数带 `home: <主人>`。只进 Inbox，不指定列表。连不上、
   被拒（只读的 Agent）、超时的记进 `hs_pending.json`，下次先补送；HomeStation 不收的对象（`bad_request`）记一行日志、不再送。都不算同步失败。
@@ -150,7 +171,9 @@ site reading [--compact] | visits [--days 7]
 - **阅读汇总**（`lib/site/reading.ts`）：花园页面经读取接口上报到 `_read/`，`site reading --compact` 把它们汇成 `reading.json`；`article` 和
   `opened_at` 相同的几条算一次打开，停留相加。作业结果行的 `metrics` 是 `{ records, opens_7d, dwell_ms_7d, articles_7d, profile }`，`profile` 是最近
   7 天按停留排的前 3 个标签和前 3 个来源（`tags:a,b,c;sources:x,y,z`，停留相同按名字排），同样的阅读得到同样的一行，检查脚本拿它比较。
-- **作业结果行**：`site sync` 的 `metrics` 是 `{ listed, new, published, rejected, images, tokens, ms, pending, pending_reason, hs_sent, hs_pending }`。宿主
+- **作业结果行**：`site sync` 的 `metrics` 是 `{ listed, new, published, rejected, images, tokens, ms, pending, pending_reason, hs_sent, hs_pending, records, read_tokens }`
+  （`records` 是写了 `act` 的记录条数，`read_tokens` 是 `ctx.read` 用掉的，算在 `tokens` 里；检查脚本范本据此每周叫醒 Goal 一次看最费模型的来源），
+  `site things` 的是 `{ pages, records, unchanged, skipped, enabled }`。宿主
   不保留退出码为 0 的运行的 `kind`，所以“翻译被拒”（`kind: "budget"`）到不了检查脚本，它看 `pending`（取到了还没发布的篇数）、`pending_reason`
   （`null` 或 `feed` 的 `pending.reason`）和 `hs_pending`。`site hs-sources` 的是 `{ sources, failing_6h, failing_3d, failing }`。汇总作业和
   `hs-sources` 的程序目录不能是空的（`goal job put` 不收空目录），放一份说明即可。
@@ -162,7 +185,9 @@ site reading [--compact] | visits [--days 7]
   显示“Agent 为 <added_for> 加的”。
 - 只读权限的 Agent 写不了这个桶：写操作以 `permission_denied` 失败。
 - 测试：`deno test -A lib/ commands/`（内存桶、假的模型和 HomeStation；`site capture` 对着 `lib/site/fixtures/capture/` 的几张网页；`news-yahoo-co-jp`、`news-web-nhk`、`news-ycombinator-com` 对着自己的 fixtures 同步，
-  另外三个样板只核对包和推荐清单，用 `site try site-sources/<id> --fixtures --no-translate` 重跑）。要渲染、要登录的
+  另外三个样板只核对包和推荐清单，用 `site try site-sources/<id> --fixtures --no-translate` 重跑；`lib/site/records_test.ts` 拿五个记录样板和
+  它们 `fixtures/variants/` 里改过的页面走验收：降价、拿出购物车、订单送达、日程改期和删除、活动取消、同一封信、版本爆炸、额度用完、HomeStation
+  连不上、保留期）。要渲染、要登录的
   来源：`node test/agent_browser_dv/sources_check.mjs`（测试站点 + 代替 Agent Service 的 `browser_stub.mjs`，要本机有 ext-core 的 Chromium）。
 
 ## AI Workspace 模板包 `aiws-packages/`

@@ -1,6 +1,6 @@
 import type { Translate } from '../datamodel/format'
 import type { EffectiveTag, FeedItemView, ReaderIdentity, ReadingEntry } from '../datamodel/types'
-import { tagDimension, tagValue, type UserStatus } from '../protocol/feed'
+import { ndn } from 'buckyos'
 import type { PreviewReaderKey } from '../store/context'
 
 export const GENERATION_TAGS = new Set(['ai_full', 'ai_assisted', 'low_quality'])
@@ -33,12 +33,12 @@ export function tagLabel(t: Translate, tag: EffectiveTag): string {
     case 'low_quality':
       return inferred ? t('homestation.tags.lowQualityInferred', 'Possibly low quality · local inference') : t('homestation.tags.lowQuality', 'Low quality')
     default:
-      return tagDimension(tag.tag) === 'topic' ? `#${tag.label}` : tagValue(tag.label)
+      return ndn.feedTagDimension(tag.tag) === 'topic' ? `#${tag.label}` : ndn.feedTagValue(tag.label)
   }
 }
 
 /** The status a post carries (F7): the preset as its ID (the system list has no labels yet) and the post's own words. */
-export function statusLabel(status: UserStatus | undefined): string {
+export function statusLabel(status: ndn.FeedUserStatus | undefined): string {
   return [status?.preset, status?.text?.trim()].filter(Boolean).join(' · ')
 }
 

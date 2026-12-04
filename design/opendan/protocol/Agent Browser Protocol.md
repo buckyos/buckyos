@@ -132,6 +132,7 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | `browser.background_run` | `{script_path, url?, args?, timeout_s?}` | `{data}`，见 §7.1 | owner、Agent |
 | `browser.page_hint` | `{}` | `{hint, url, title}`，见 §7.2 | owner、Agent |
 | `browser.visits` | `{since_ms?}` | `{enabled, visits}`，见 §7.3 | owner、这个 Agent 自己 |
+| `browser.things` | `{since_ms?}` | `{enabled, things}`，见 §7.3 | owner、这个 Agent 自己 |
 | `browser.visits_set_enabled` | `{enabled}` | `{enabled}` | owner |
 | `browser.visits_clear` | `{}` | `{}` | owner |
 | `browser.sign_ins` | `{}` | `{sign_ins}`，见 §7.4 | owner、这个 Agent 自己 |
@@ -490,7 +491,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 | `visits` | `true` | 浏览记录（§7.3）的缺省开关；主人在 App 里改过之后以改的为准 |
 | `background_idle_stop_secs` | `60` | 浏览器只是为后台任务（§7.1）启动的、任务跑完后又没有别的事时，过这么久停掉 |
 
-这个节点上没有浏览器可以启动时，模块报“不可用”（`browser.status` 的 `available: false`，浏览记录的三个方法（§7.3）、`sign_ins`、`sign_in_report`（§7.4）和 `storage`（§7.5）照常，其他方法回 `browser_unavailable`），Agent Service 的其他功能照常。分两种，`unavailable_code` 不同（§2.1）：
+这个节点上没有浏览器可以启动时，模块报“不可用”（`browser.status` 的 `available: false`，浏览记录的四个方法（§7.3）、`sign_ins`、`sign_in_report`（§7.4）和 `storage`（§7.5）照常，其他方法回 `browser_unavailable`），Agent Service 的其他功能照常。分两种，`unavailable_code` 不同（§2.1）：
 
 - 工具目录里没有 `chromium` 启动器（`no_package`）：这个节点没装 ext-core。
 - 启动器在，浏览器本体不在（`not_downloaded`）。浏览器（Chrome for Testing）是 ext-core 的在线项 `chromium`：不随包分发，包装好以后由节点从官方地址下载到工具目录的 `online/chromium/`，状态记在旁边的 `online/chromium.json`（`state`：`downloading`、`ready`、`failed`；没有这个文件就是还没下载）。记录是 `ready` 并且目录在才算下载好。下载失败后不会自动重试，管理员在“设置 > 扩展工具”里再次触发。
@@ -503,7 +504,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 | --- | --- | --- |
 | 用户数据、缓存、下载、等着交给页面的上传文件 | `${BUCKYOS_INSTANCE_VOLUME}/browser/{profile,cache,downloads,uploads}` | `<AgentRoot>/.cache/browser/{profile,cache,downloads,uploads}` |
 | 各组的标签页 | `<AgentRoot>/state/browser/groups.json` | 同左 |
-| 浏览记录（§7.3）、登录过的网站（§7.4） | `<AgentRoot>/state/browser/{visits.jsonl,visits.json,sign_ins.json}` | 同左 |
+| 浏览记录和看到的商品、活动（§7.3）、登录过的网站（§7.4） | `<AgentRoot>/state/browser/{visits.jsonl,visits.json,things.jsonl,sign_ins.json}` | 同左 |
 | 浏览器本体（ext-core 的在线项，节点上只有一份，各 Agent 共用，只读）和它的下载记录 | `/opt/buckyos/tools/online/chromium/`、`/opt/buckyos/tools/online/chromium.json` | `$BUCKYOS_ROOT/tools/online/chromium/`、`$BUCKYOS_ROOT/tools/online/chromium.json` |
 
 环境变量 `OPENDAN_BROWSER_DIR` 可以指定第一行的位置（入口脚本在容器里设它）。`OPENDAN_CHROMIUM` 可以指定浏览器的可执行文件（调试和测试用）：设了就直接启动它，不看在线项；指的文件不存在，按 `no_package` 报。不设时在工具目录（`$BUCKYOS_ROOT/tools/bin`、`$BUCKYOS_ROOT/bin/agent-tools`）里找 `chromium` 启动器，启动的也是它（启动器再去执行 `online/chromium/` 里的浏览器）；在线项按启动器的位置找：`<启动器所在目录>/../online/chromium{,.json}`。`OPENDAN_AGENT_BROWSER` 同样指定 `agent-browser`（后台任务由它执行，§7.1），不设时在同一组工具目录里找 `agent-browser`；找不到时只有 `browser.background_run` 回 `browser_unavailable`（不带 `unavailable_code`）。
@@ -524,7 +525,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 
 ## 7. 后台任务、页面提示、浏览记录、登录过的网站、存储占用
 
-前三样是 Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）和 App 的「＋」用的，后两样是 App 主页用的。
+前三样是 Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）和 App 的「＋」用的（浏览记录含看到的商品和活动），后两样是 App 主页用的。
 
 ### 7.1 `browser.background_run`
 
@@ -542,6 +543,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 
 - 脚本的默认导出：`async ({ page, request, save, url, args }) => data`。`page` 是 Playwright 页面（给了 `url` 时已经打开它，否则是空白页）；`request` 是带着浏览器上下文 cookie 的请求对象（`page.context().request`），能不渲染取到就不渲染；`save.image(网址)` 把一张图片取回来变成 `data:` 引用。返回值必须能序列化成 JSON，至多 8 MiB。
 - 没给 `url` 时脚本拿到的 `url` 是 `undefined`，没给 `args`（或给的是 `null`）时 `args` 是 `{}`；脚本没有返回值时 `data` 是 `null`。
+- 文件（发票、收据、附件）也经返回值带回：`request` 带着登录态取到字节，转成 base64 放进返回值；一张页面要整份留下时用 MHTML（`page.context().newCDPSession(page)` 后 `Page.captureSnapshot {format: "mhtml"}`）。都算在 8 MiB 里，服务端不另开通道（Spider 库的记录文件见 Spider Library Protocol）。
 - 页面动作（定位、等待）的默认超时是 `timeout_s` 的三分之一，最长 15 秒，脚本可以逐次另给；页面跳转的超时是 `timeout_s`。这样页面改版、选择器落空时，错误说的是哪一个选择器没等到，而且不用等满整次任务的时间。
 - `save.image(网址)`：相对网址按页面地址解析；带着浏览器上下文的 cookie 和 `Referer` 取回；长边缩到 1280 以内，转成 JPEG（质量 0.8，透明处填白），返回 `data:image/jpeg;base64,…`。SVG 原样转成 `data:`，`data:` 网址原样返回。
 - 脚本只用给它的这一个标签页。它自己再开的标签页（`page.context().newPage()`）不归 `_job`：会出现在 `default` 组里，任务结束也不会被关掉。要同时取几个地址用 `request`。
@@ -587,7 +589,13 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 - `count`：被看着的页面换成这个地址时加一。同一个地址只换了查询串或片段不算；从别的地址、别的标签页回来，或者条件重新成立（交还之后、有人重新来看）算。`first_at_ms` 是第一次到达的时间，`last_at_ms` 是最后一次被看着的时间。`dwell_ms` 两次判断之间至多算 30 秒（时钟跳变、服务停顿不算成阅读）。
 - `title` 是这个地址最近一次读到的标题，至多 300 个字符，可以是空串。页面没有自己的标题时浏览器拿地址（连同查询串）当标题，这样的标题不记；所以带查询串或片段的网址，标题读起来就是它的地址时留空。页面自己的标题原样记，网站把搜索词写进标题时它会在里面。
 - 文件每 30 秒有变化才重写，服务退出、改开关时也写；保留期按 `last_at_ms` 算，超过 5000 条时去掉最久没看的。`visits_clear` 删掉 `visits.jsonl`，开关不变。`since_ms` 给了就只返回 `last_at_ms` 不早于它的。
-- 这三个方法不需要浏览器：模块关着（`enabled = false`）、节点上没有浏览器时照常。`[loader.browser] enabled = false` 时自然没有新的记录。
+- 这几个方法不需要浏览器：模块关着（`enabled = false`）、节点上没有浏览器时照常。`[loader.browser] enabled = false` 时自然没有新的记录。
+
+**看到的商品和活动**（`browser.things`）。同样的条件、同一个开关下，被记的页面上有 schema.org `Product` / `Event` 的 JSON-LD 时，把这几个节点记下来，给 Spider 库做成记录（`site things`，Spider Library Protocol 的 `_found`，`section: page`）。没有 JSON-LD 的页面不记。
+
+- 当前标签页到达一个地址后，服务端在下一次整理时对它求值一段固定脚本（`Runtime.evaluate`，只读，5 秒内没答复就算了），不阻塞整理；什么都没读到的页面再问两次（页面的脚本晚些才写 JSON-LD），之后到再次到达这个地址才问。脚本取顶层、数组、`@graph`、`mainEntity` 里类型是 `Product`、`ProductModel`、`IndividualProduct`、`ProductGroup`、`Event` 和各种 `*Event`、`Festival`、`Hackathon`、`CourseInstance` 的节点，不进列表的条目（`itemListElement`：那是列表页摆出来的，不是主人在看的）；答复时标签页已经换了地址就丢掉。
+- 记录是 `{ "url", "title", "lang"?, "site_name"?, "at_ms", "nodes" }`：`url` 同浏览记录（不含查询串和片段）；`lang` 是页面的 `lang`，`site_name` 是 `og:site_name`，`title` 至多 300 个字符；`nodes` 按页面里的顺序，合起来至多 64 KiB，放不下的丢掉。同一个地址只留最新的一条。
+- 存在 `<AgentRoot>/state/browser/things.jsonl`，一行一条，有新的就重写；保留 90 天、至多 2000 条。`browser.things {since_ms?}` 返回 `{ "enabled", "things": [...] }`，按 `at_ms` 从旧到新，只要比 `since_ms` 晚的，至多 500 条（多了留最新的）；谁能调同 `browser.visits`。`visits_clear` 一起删掉 `things.jsonl`。节点里可能有页面写进去的任何东西，读的一方按数据对待。
 
 ### 7.4 登录过的网站
 

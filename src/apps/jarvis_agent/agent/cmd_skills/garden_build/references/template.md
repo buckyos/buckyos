@@ -1,6 +1,6 @@
 # A garden's pages
 
-A garden is the copy `gardens/<name>/` of the default template: `dapp_meta/` (AppDoc and package), `web/` (the pages, packed as they are: no build step), `test/` (Playwright, against `site preview`). `web/garden.json` defines it; `app.js`, `article.js` and `session.js` draw it from HomeStation's read API. The template's `README.md` names every file and convention: read it before changing code.
+A garden is the copy `gardens/<name>/` of the default template: `dapp_meta/` (AppDoc and package), `web/` (the pages, packed as they are: no build step), `test/` (Playwright, against `site preview`). `web/garden.json` defines it; `app.js`, `article.js` and `session.js` draw it from HomeStation's read API. The template's `README.md` names every file and convention: read it before changing code. A feed lists articles (`type: "article"`) and may also list records — products and events a source follows; a garden shows articles only, so code of your own that reads `items` keeps that filter.
 
 #### Look at a page
 

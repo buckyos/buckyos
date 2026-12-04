@@ -63,7 +63,7 @@ export function coverOf(view: CardView): TileCover {
     case 'files':
       return { kind: 'files', items: visual.media, ratio: 1 }
     default:
-      return textCover(visual)
+      return visual.cover ? { kind: 'image', part: visual.cover, ratio: ratioOf(visual.cover, 4 / 3) } : textCover(visual)
   }
 }
 

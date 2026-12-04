@@ -71,7 +71,7 @@ fn check_partial(conn: &crate::db::Conn, content: &ContentInput, input: &Value) 
     if content.text.trim().chars().count() > crate::publish::MAX_TEXT_CHARS {
         return Err(bad("homestation.validation.textTooLong"));
     }
-    if content.attachments.len() > MAX_MEDIA_PARTS {
+    if content.attachments.len() > FEED_MAX_MEDIA_PARTS {
         return Err(bad("homestation.validation.tooManyAttachments"));
     }
     if let Some(article) = &content.article {
@@ -88,7 +88,7 @@ fn check_partial(conn: &crate::db::Conn, content: &ContentInput, input: &Value) 
     crate::publish::validate_tag_input(&content.tags)?;
     crate::publish::validate_mention_input(&content.mentions)?;
     if let Some(status) = crate::publish::user_status_of(&content.user_status) {
-        validate_user_status(&status).map_err(|_| bad("homestation.validation.statusTooLong"))?;
+        validate_feed_user_status(&status).map_err(|_| bad("homestation.validation.statusTooLong"))?;
     }
     if let Some(audience) = input.get("audience").filter(|a| !a.is_null()) {
         let audience: crate::audience::AudienceSpec = serde_json::from_value(audience.clone()).map_err(|e| bad(format!("draft audience: {e}")))?;

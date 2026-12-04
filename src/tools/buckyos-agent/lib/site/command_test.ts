@@ -1,4 +1,4 @@
-import { SiteBucket } from "./store.ts";
+import { feedProblems, SiteBucket } from "./store.ts";
 import { assert, assertEquals, assertFails, fixture, memoryStore, tempDir } from "./testing.ts";
 import { feedKey, SPIDER_KEY } from "./types.ts";
 import type { Feed, Spider } from "./types.ts";
@@ -14,6 +14,7 @@ import {
   grantGarden,
   HELP,
   notAGarden,
+  privateRecords,
   siteStatus,
   syncOutcome,
 } from "../../commands/site.ts";
@@ -67,6 +68,7 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
       "site rules rm <id>", "site rules feed <source>",
       "site capture <url> [--file <page>] [--tags a,b] [--no-translate]", "_found", "--for ..] [--goal <goal_id>]",
       "site capture => program | auth | transient",
+      "site things [--days 7]", "metrics { pages, records, unchanged, skipped, enabled }", "--command \"site things\"",
     ]
   ) assert(HELP.includes(form), `the help does not mention: ${form}`);
   for (const gone of ["site template", "site events", "site supplement", "reflow.<zone>", "site.json", "--title .. ] [--language"]) {
@@ -92,6 +94,7 @@ Deno.test("site --help lists every subcommand of the contract; bad arguments exi
     [["garden", "revoke"], "expected: site garden"],
     [["garden", "move", "x"], "expected: site garden"],
     [["hs-sources", "x"], "expected: site hs-sources"],
+    [["things", "x"], "expected: site things"],
     [["rules"], "expected: site rules"],
     [["rules", "put"], "expected: site rules"],
     [["rules", "move", "r-1"], "expected: site rules"],
@@ -180,6 +183,28 @@ Deno.test("site try runs a package from its fixtures into a directory laid out l
     assertEquals(await Deno.stat(`${out}/_job/hs_pending.json`).catch(() => null), null, "site try hands nothing to HomeStation");
   } finally {
     await Deno.remove(out, { recursive: true });
+  }
+});
+
+Deno.test("site try --fixtures runs the record samples offline: the browser's and the model's answers are kept with them", async () => {
+  const expected: Record<string, string[]> = {
+    "shop-example": ["added product", "added product", "added order"],
+    "www-eventbrite-com": ["added event"],
+    "calendar-google-com": ["added event", "added event", "added event", "added event"],
+    "calendar-google-com-week": ["added event", "added event", "added event"],
+    "mail-google-com": ["added email", "added email"],
+  };
+  for (const [id, acts] of Object.entries(expected)) {
+    const out = await tempDir();
+    try {
+      const ran = await site(["try", `${SOURCES}${id}`, "--fixtures", "--no-translate", "--out", out]);
+      assertEquals([ran.code, ran.result.status], [0, "success"], `${id}: ${ran.stderr}`);
+      const records = ran.result.detail.records as { act: string; type: string }[];
+      assertEquals(records.map((r) => `${r.act} ${r.type}`), acts, ran.result.summary);
+      assertEquals(feedProblems(JSON.parse(await Deno.readTextFile(`${out}/${feedKey(id)}`))), [], id);
+    } finally {
+      await Deno.remove(out, { recursive: true });
+    }
   }
 });
 
@@ -283,10 +308,11 @@ Deno.test("as a Goal job a failed start still ends with the job's result line", 
 const report = (patch: Partial<SyncReport> = {}): SyncReport => ({
   ok: true,
   summary: "news-example-com: 8 listed, 2 new, 2 published",
-  metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0 },
+  metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0, records: 0, read_tokens: 0 },
   status: { state: "ok", checked_at: 1, published_at: 1, error: null, pending: null, login_url: null },
   published: [],
   rejected: [],
+  records: [],
   requests: 7,
   not_modified: 0,
   removed: 0,
@@ -297,7 +323,7 @@ Deno.test("site sync: the job's result line as a Goal job, an AgentToolResult el
   assertEquals(syncOutcome(report(), true, "mock-mt"), {
     result: {
       summary: "news-example-com: 8 listed, 2 new, 2 published",
-      metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0 },
+      metrics: { listed: 8, new: 2, published: 2, rejected: 0, images: 3, tokens: 4200, ms: 61000, pending: 0, pending_reason: null, hs_sent: 2, hs_pending: 0, records: 0, read_tokens: 0 },
     },
     exitCode: 0,
   });
@@ -339,10 +365,10 @@ Deno.test("site config reads any field and changes only the ones that are the us
   set("sources.news-ycombinator-com.state", "paused");
   set("sources.news-ycombinator-com.every_secs", 7200);
   set("reading.enabled", false);
-  set("limits.translate_tokens_per_day", 500000);
+  set("limits.model_tokens_per_day", 500000);
   set("maintainer", null);
   assertEquals(
-    [spider.language, spider.topics, spider.sources[1].state, spider.sources[1].every_secs, spider.reading.enabled, spider.limits.translate_tokens_per_day, spider.maintainer],
+    [spider.language, spider.topics, spider.sources[1].state, spider.sources[1].every_secs, spider.reading.enabled, spider.limits.model_tokens_per_day, spider.maintainer],
     ["ja", ["国际"], "paused", 7200, false, 500000, null],
   );
   for (const path of ["title", "columns", "template.params.per_column", "gardens", "gardens.garden-news.alice.bns.did@alice", "owner_did", "schema", "sources", "sources.news-yahoo-co-jp.id", "sources.news-yahoo-co-jp.version", "sources.news-yahoo-co-jp.match", "upgrades", "updated_at", "reading"]) {
@@ -422,6 +448,17 @@ Deno.test("a garden is granted the sources it may read, which must be the librar
   assertEquals(grantGarden(spider, "garden-tech.alice.bns.did@alice", { sources: [], login: false, by: "a", now: T }).garden.sources, [], "one that is there is changed");
 });
 
+Deno.test("a source that brings in orders, mails or the owner's calendar is not for a garden", () => {
+  const entry = (type: string, section: string) => ({ ...FEED.items[0], type, section, record: "0123456789abcdef" });
+  const feed = (...list: ReturnType<typeof entry>[]) => ({ ...FEED, items: [FEED.items[0], ...list] }) as Feed;
+  assertEquals(privateRecords(null), null);
+  assertEquals(privateRecords(FEED), null);
+  assertEquals(privateRecords(feed(entry("product", "listing"), entry("event", "listing"))), null);
+  assertEquals(privateRecords(feed(entry("order", "orders"))), "orders");
+  assertEquals(privateRecords(feed(entry("email", "inbox"))), "mails");
+  assertEquals(privateRecords(feed(entry("event", "calendar"))), "the user's calendar");
+});
+
 Deno.test("the help tells to give the reading job a directory with a file in it", () => {
   assert(!HELP.includes("--dir <empty dir>"), "a job is not installed from an empty directory");
   assert(HELP.includes("a directory with one file in it"), "what the directory has to be");
@@ -499,4 +536,15 @@ Deno.test("site visits asks this Agent's browser service and says when recording
   const down = await site(["visits"], { OPENDAN_BROWSER_RPC: `http://127.0.0.1:${server.addr.port}/kapi/agent`, BUCKYOS_APPCLIENT_SESSION_TOKEN: "token-1" });
   assertEquals([down.code, down.result.title], [2, "site visits => no_browser"]);
   assert(down.result.summary.includes("cannot reach the Agent Service"), down.result.summary);
+  // As a Goal job, site things says so in its result line.
+  const away = await site(["things"], { OPENDAN_BROWSER_RPC: "", BUCKYOS_APPCLIENT_SESSION_TOKEN: "" });
+  assertEquals([away.code, away.result.title], [2, "site things => no_browser"]);
+  const dir = await tempDir();
+  try {
+    const job = await site(["things"], { OPENDAN_JOB_RUN_ID: "r1", OPENDAN_BROWSER_RPC: "", BUCKYOS_APPCLIENT_SESSION_TOKEN: "" }, dir);
+    assertEquals([job.code, job.result.kind], [2, "program"]);
+    assert(job.result.summary.includes("not reachable from this runtime"), job.result.summary);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

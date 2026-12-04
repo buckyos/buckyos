@@ -98,7 +98,7 @@
 - **外部写不进主人的 HomeStation。**
   - `handle_rpc` 要求调用方就是主人（`api.rs:49`）；Agent 被路由到自己的 HomeStation（`host.rs:232`）。
   - `ingest_plain` 拒收未签名对象（`ingress.rs:549`）。
-  - `validate_feed_object`（`protocol.rs:624`）收 PSP 的外壳，共用向量在 `doc/opendan/protocol/fixtures/site/feed_object_vectors.json`。
+  - `validate_feed_object`（`protocol.rs:624`）收 PSP 的外壳，共用向量在 `doc/opendan/protocol/fixtures/site/feed_object_vectors.json`（2026-12-04 起 FeedObject 是 cyfs-ndn 的标准对象，这份向量删掉，用例挪进 cyfs-ndn 和 websdk，见 [Agent 浏览器抓取的标准对象 TODO](agent-browser-capture-objects-todo.md) N0、H1）。
 - **HTTP 路由。** 都在 `/home/{user}/…` 下：`feed`、`objects/{id}`、`chunks/{id}`、`inbox`……（`http.rs:46-58`），由 Zone 主机和 `homestation.<zone>` 转进来。
 - **分享私人抓取是“纯分享”。** `publish_share`（`publish.rs:1420`）把抓取的 `content`、`wraps`、`link`、`source` 原样以主人名义发出去。HomeStation 已有引用（`CommentType::Quote`，`protocol.rs:50`；`EntryKind::Quote`，`publish.rs:25`）。
 - **来源状态**在 `sources` 表的 `last_error`、`last_success_at`（`pull.rs:123`）。

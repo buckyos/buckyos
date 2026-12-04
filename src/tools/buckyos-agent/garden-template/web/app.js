@@ -260,11 +260,13 @@ export const language = () => str(store.get(sourcesUrl())?.data?.language) || st
 const listing = () => arr(store.get(sourcesUrl())?.data?.sources).filter((source) => ROUTE.test(`s=${source?.id}`))
 export const sourceOf = (id) => listing().find((source) => source.id === id)
 const tagsOf = (item) => arr(item.tags).filter((tag) => typeof tag === 'string')
+// The articles of a feed; its products and events (records) have no page here yet.
+const articles = (feed) => arr(feed?.data?.items).filter((item) => item?.type === 'article' && ROUTE.test(`a=${item.id}`))
 const params = () => (app.garden.params && typeof app.garden.params === 'object' ? app.garden.params : {})
 
 export function find(id) {
   for (const source of listing()) {
-    const item = arr(store.get(feedUrl(source.id))?.data?.items).find((one) => one?.id === id)
+    const item = articles(store.get(feedUrl(source.id))).find((one) => one.id === id)
     if (item) return { ...item, source: source.id }
   }
   return null
@@ -386,8 +388,8 @@ function lines(section) {
   const { home_order: order, per_column: perColumn, hide_topics: hide } = params()
   const hidden = new Set(arr(hide))
   const per = Math.min(100, Math.max(1, Math.trunc(perColumn) || 20))
-  const items = section.sources.flatMap((source) => arr(store.get(feedUrl(source.id))?.data?.items)
-    .filter((item) => ROUTE.test(`a=${item?.id}`) && !(tagsOf(item).length && tagsOf(item).every((tag) => hidden.has(tag))))
+  const items = section.sources.flatMap((source) => articles(store.get(feedUrl(source.id)))
+    .filter((item) => !(tagsOf(item).length && tagsOf(item).every((tag) => hidden.has(tag))))
     .map((item) => ({ ...item, source: source.id })))
     .sort((a, b) => timeOf(b) - timeOf(a))
   if (order === 'source') {
@@ -430,7 +432,7 @@ function home() {
   use(eventsUrl())
   const bare = listing().every((source) => {
     const feed = store.get(feedUrl(source.id))
-    return feed && feed.state !== 'error' && !arr(feed.data?.items).length
+    return feed && feed.state !== 'error' && !articles(feed).length
   })
   const parts = shown.map((section) => {
     const folded = columns.folds.get(section.id) ?? !!section.folded
@@ -511,7 +513,7 @@ function source() {
   }
   say({ title: str(one.title) })
   const feed = use(feedUrl(one.id))
-  const items = arr(feed?.data?.items).filter((item) => ROUTE.test(`a=${item?.id}`))
+  const items = articles(feed)
   return [
     bar('', title()),
     h('header', { class: 'head' }, h('h1', null, str(one.title)), outside(one.home_url, { class: 'act ext' }, host(one.home_url), icon('out'))),

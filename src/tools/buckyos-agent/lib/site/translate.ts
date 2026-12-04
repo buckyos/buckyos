@@ -96,7 +96,7 @@ function answerOf(text: string): { translations: string[]; tags: string[]; summa
 
 /**
  * `cacheDir` is the job's `data/tr`. `dailyCap` is the site's
- * `limits.translate_tokens_per_day`: the tokens the usage log has for today
+ * `limits.model_tokens_per_day`: the tokens the usage log has for today
  * (UTC) count against it. Failures are SiteErrors: `config` (no model, quota
  * or permission), `budget` (the run's or the day's tokens are used up) and
  * `transient` (this article is left for the next sync).

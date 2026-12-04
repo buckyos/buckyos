@@ -1,0 +1,12 @@
+{
+  "schema": "buckyos.site.browser/1",
+  "script": "ical-url.mjs",
+  "url": null,
+  "args": {
+    "settings": "https://calendar.google.com/calendar/u/0/r/settings",
+    "ready": "main"
+  },
+  "data": {
+    "url": "https://calendar.google.com/calendar/ical/alice%40example.com/private-0123456789abcdef0123456789abcdef/basic.ics"
+  }
+}

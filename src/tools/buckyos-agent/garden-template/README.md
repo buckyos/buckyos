@@ -31,7 +31,7 @@
   | `params` | `home_order`（`time` \| `source` \| `events`）、`per_column`（1–100）、`hide_topics`（不显示的标签）、`collapsed`（默认折叠的栏目 id） |
 
 - **基址**：`home` 不为空时用它；否则是页面自己的源加 `/home/<user>/garden/<app>/`（`user`、`app` 做 `encodeURIComponent`）。网关把任何主机上的 `/home/*` 都转给 HomeStation，所以同源就能读，不用跨域预检。`site preview` 把 `home` 改写成预览服务自己的基址。
-- **数据只来自读取接口**（K10）：`sources.json`（来源和显示状态，以及 `reading`：这位访客的阅读记不记）、`feed/<source>.json`、`a/<article>.json`、`img/<sha256>.<ext>`、`events.json`。JSON 先取浏览器缓存里的、再取网络的。
+- **数据只来自读取接口**（K10）：`sources.json`（来源和显示状态，以及 `reading`：这位访客的阅读记不记）、`feed/<source>.json`、`a/<article>.json`、`img/<sha256>.<ext>`、`events.json`。JSON 先取浏览器缓存里的、再取网络的。`feed` 里除了文章（`type: "article"`）还可能有记录（来源跟踪的商品、活动，Spider Library Protocol §3.7），花园只显示文章（`app.js` 的 `articles()`）。
 - **会话**：页面在本 App 主机上 `POST /sso_refresh`（浏览器 SDK `getAccountInfo()` 用的同一个协议，`design/sdk/SSO.md`），拿到令牌就以 `Authorization: Bearer` 读接口，页面可见时每 10 分钟续一次；拿不到就匿名读。令牌被拒（401）先续一次再读，续不上就匿名读；匿名也被拒时重载一次页面，让 App 主机带去登录。
 - **路由**：查询串，`/` 首页、`?s=<source>` 来源页、`?a=<article>` 文章页、`?e=<event>` 事件页；站内跳转用 History API。
 - **独立 App**：不嵌在 Agent 浏览器的 iframe 里，没有页面和 App 之间的消息。“看原文”和没收录的链接在新标签页打开（`target="_blank" rel="noopener noreferrer"`）。

@@ -1,6 +1,6 @@
 # Writing a source package
 
-A package is the directory `sources/<source>/`: `source.json` (what the source is), `extract.ts` (how its articles are fetched), `NOTES.md` (for whoever repairs it), `fixtures/` (real pages to test against). Everything after fetching — checking, pictures, translation, publishing, handing to HomeStation, clean-up — is the `site` command's and the same for all sources. `site --help` has every field and the whole `ctx`.
+A package is the directory `sources/<source>/`: `source.json` (what the source is), `extract.ts` (how its articles, or the things it shows, are fetched), `NOTES.md` (for whoever repairs it), `fixtures/` (real pages to test against). Everything after fetching — checking, pictures, translation, publishing, handing to HomeStation, clean-up — is the `site` command's and the same for all sources. `site --help` has every field and the whole `ctx`.
 
 Start from the nearest sample in `/opt/buckyos/bin/opendan/buckyos-agent/site-sources/` (on a node `$BUCKYOS_ROOT/libexec/buckyos-agent/site-sources/`), and read its `NOTES.md` as the model for yours:
 
@@ -12,6 +12,11 @@ Start from the nearest sample in `/opt/buckyos/bin/opendan/buckyos-agent/site-so
 | `npr-org` | a feed with teasers only, then the story page: removing the page's own furniture (captions, players, notices) before `ctx.blocks`; title, byline and time from the page's JSON-LD |
 | `bbc-com-zhongwen` | a section of a large site (`match` with a `path`); feed links rewritten to the edition read, without tracking parameters; pictures from the largest `srcSet` entry |
 | `solidot-org` | short stories in Chinese: `check.min_chars` lowered for them, source addresses at the end of the text turned into the article's links |
+| `shop-example` | things behind the owner's sign-in: the cart (products, from JSON-LD or the DOM), the orders (status, address, payment, shipments, the invoice as a file); `sections` for the cart |
+| `www-eventbrite-com` | the public events of an organizer: its listing, each event's JSON-LD, the description as `body_blocks` |
+| `calendar-google-com` | the owner's calendar from its private iCal address, found once in the browser and kept in `state` only |
+| `calendar-google-com-week` | the same calendar from its week pages, each event read by the model (`ctx.read`), answers kept in `state` |
+| `mail-google-com` | mails from their originals ("Show original"): files stored, remote pictures never fetched |
 
 #### source.json: what to decide
 
@@ -19,7 +24,7 @@ Start from the nearest sample in `/opt/buckyos/bin/opendan/buckyos-agent/site-so
 - `match`: the addresses that belong to this source — exact lower-case hosts (the apex and `www.` are different hosts) and an optional `path` pattern with `*`. Agent Browser marks a tab at a matching address as that source, and its + then opens the source's articles instead of adding the website again.
 - `lang` (BCP 47 of the originals), `kind` (`news` 30 minutes, `blog` 6 hours, `forum` 1 hour between syncs), `needs` (`http`; `browser`; `login`, 6 hours). Choose `kind` by how fast the list renews, not by what the site calls itself: a list that is new again within the hour is `news`, within a few hours `forum`, a few entries a day `blog`.
 - `every_secs`, `max_new` (20), `keep_days` (30), `comments` (10): leave them out for the defaults. `comments: 0` when the site has none or the owner does not want them. Never sync more often than the kind's default unless the owner asked.
-- `max_new` is how many new articles one sync takes. Never lower it to keep a source small or a trial short: the owner reads what the site lists, and `limits.translate_tokens_per_day` already bounds what it costs. Lower it only as far as a measured sync needs to fit its job (below), with the measurement in `NOTES.md`.
+- `max_new` is how many new articles one sync takes. Never lower it to keep a source small or a trial short: the owner reads what the site lists, and `limits.model_tokens_per_day` already bounds what it costs. Lower it only as far as a measured sync needs to fit its job (below), with the measurement in `NOTES.md`.
 - `check`: only when the defaults reject what is right for this source, with the reason in `NOTES.md`.
 
 #### extract.ts
@@ -154,7 +159,44 @@ const doc = ctx.html(got.html);
 - A site that answers a signed-out reader with 200 and a sign-in form: recognise the form in `extract.ts` and `throw new SiteError("auth", …)`.
 - On `auth` the source shows "sign-in needed" with a link to `home_url`, the goal's check tells the owner once, and the job goes on trying and recovers by itself after the sign-in. So `home_url` must lead a signed-out reader to the sign-in page.
 - A script uses the one tab it was given; several addresses in one call are fetched with `request`, within its 60 seconds.
-- `site try` on such a source uses this runtime's browser (`agent-browser status` must not say unavailable), and `--fixtures` does not replay what the browser returned: say in `NOTES.md` that its test needs the live site.
+- `site try --record` on such a source uses this runtime's browser (`agent-browser status` must not say unavailable) and keeps what each call returned in `fixtures/browser/`; `--fixtures` answers the same calls (same script, address and `args`) from there, so keep `args` free of today's date or anything else that changes from run to run.
+- A file the site gives only to the signed-in reader (an invoice, a receipt) comes back through the script: fetch it with `request`, return its bytes as base64 (`Buffer.from(await response.body()).toString("base64")`); a page to keep whole as MHTML (`const cdp = await page.context().newCDPSession(page); (await cdp.send("Page.captureSnapshot", { format: "mhtml" })).data`). All of one call stays under 8 MiB.
+
+#### Things: products, orders, events, mails
+
+Some sources are not read as articles: a shop's cart and orders, an organizer's events, the owner's calendar or mailbox. Each thing seen is a record — a product, order, event or email, the CYFS standard objects `cyprod`, `cyorder`, `cyevent`, `cymail` — and the library writes what happened to it: `added`, `changed` (a price cut, a new date, delivered), `removed` (out of the cart, gone from the calendar). `extract.ts` returns them in `records` beside `list` and `items` (which stay empty for such a source); `site --help` gives every field.
+
+```ts
+const got = await ctx.browser(null, "fetch.mjs", { url: CART });
+const doc = ctx.html(got.html);
+const records = [];
+for (const link of doc.querySelectorAll(".cart a.product")) {
+  const url = new URL(link.getAttribute("href"), CART).href;
+  const [product] = ctx.jsonld(ctx.html((await ctx.fetch(url)).text), url);
+  if (!product) throw new SiteError("program", `${url}: no Product in the page's JSON-LD`);
+  records.push({ ...product, section: "cart" });
+}
+return { list: [], items: [], records, sections: [{ section: "cart", complete: true }] };
+```
+
+- Where the data comes from, cheapest first: the page's JSON-LD (`ctx.jsonld(doc, url)`: products and events, money in minor units), a file the site offers (`ctx.ics(text)` for a calendar, `ctx.mail(raw)` for a mail's original), the page's own elements (build `data` yourself, the noun's fields as `site --help` lists them), and last the model (`ctx.read("event", element)`: one thing per call, it costs tokens every sync — keep its answers in `state` keyed by the text you gave it and ask again only for text you have not seen).
+- `section` is where it was seen: `page`, `search`, `cart`, `wishlist`, `orders`, `calendar`, `listing`, `inbox`, `sent`. Only what you return in `sections` as listed completely this time can make a thing `removed`; return a section only when you read all of it. A calendar gives its `window` (`{ from, to }`, `YYYY-MM-DD`): only events starting in it are judged. `gone: true` when the site says a thing is gone (404, delisted, deleted).
+- Leave out of `data` what changes on every visit (views, "12 left", a time shown as "3 hours ago"): when more than half the things change in one same field, the run fails as `program` naming that field.
+- Pictures go in `images` as addresses, a long description as `body_blocks` (blocks as for an article), a mail's original as `raw`, an order's invoices and receipts as `documents` (`{ kind, url }` fetched by the library, or `{ kind, content_base64, mime }` from a browser script). The library stores them and puts their file ids into the noun. A mail's HTML is kept as it came; its remote pictures are never fetched.
+- No credential goes into a record or a fixture: a calendar's private iCal address, a token in a link, stay in `state` only (the samples' `NOTES.md` show how). Orders, mails and the owner's calendar cannot be granted to a garden; products and events go to HomeStation like articles, orders and mails stay in the library.
+- How often (`every_secs`; `kind` alone does not fit such sources). A source that calls `ctx.read` uses the right-hand column:
+
+| What it follows | Without the model | With the model |
+| --- | --- | --- |
+| a cart, a wishlist | every day | every 3 days |
+| products the owner asked to watch | every day | every 3 days |
+| the owner's calendar | iCal every 30 minutes; calendar pages every 2 hours | every 6 hours |
+| public events followed (until 7 days after each ends) | every day | every 3 days |
+| orders not yet delivered, cancelled, returned or refunded (last 90 days) | every day | every 3 days |
+| mail (new ones only) | every 15 minutes | every hour |
+
+- Products and events the owner merely looked at in the Agent's browser are not a source: the job `site-things` (hand-over reference) takes them in.
+- `site try` prints each record's act; `<out>/_data/r/<type>/` holds the record files. Test changes with pages you edit by hand in `fixtures/variants/` (a lower price, a cancelled event, a cart with one thing less): put one in place of the original, `site try --fixtures`, and the act must be the one you meant.
 
 #### NOTES.md
 
@@ -170,4 +212,4 @@ Whoever repairs this later has not seen the site. Give them, as the samples do:
 
 #### Fixtures
 
-`site try <dir> --record` writes every page it fetched to `fixtures/` and their addresses to `fixtures/index.json`. Keep the feed and three articles of different shape (short, long, with pictures or a table), and cut large pages down to the part the extractor reads: a package holds at most 200 files and 20 MiB and is copied into its job. After cutting, `site try <dir> --fixtures --no-translate` must still publish the same articles.
+`site try <dir> --record` writes every page it fetched to `fixtures/` and their addresses to `fixtures/index.json`, what each `ctx.browser` call returned to `fixtures/browser/` and what `ctx.read` answered to `fixtures/read/`; strip from those answers anything private before the package is put into the library. Keep the feed and three articles of different shape (short, long, with pictures or a table), and cut large pages down to the part the extractor reads: a package holds at most 200 files and 20 MiB and is copied into its job. After cutting, `site try <dir> --fixtures --no-translate` must still publish the same articles.

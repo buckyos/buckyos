@@ -148,6 +148,13 @@ export function contentTypeOf(name: string): string {
       return "font/ttf";
     case "wasm":
       return "application/wasm";
+    case "pdf":
+      return "application/pdf";
+    case "eml":
+      return "message/rfc822";
+    case "mhtml":
+    case "mht":
+      return "multipart/related";
     default:
       return "application/octet-stream";
   }

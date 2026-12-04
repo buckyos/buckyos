@@ -55,14 +55,14 @@ impl EntryKind {
             _ => return None,
         })
     }
-    pub fn of_comment(comment_type: CommentType) -> Self {
+    pub fn of_comment(comment_type: FeedCommentType) -> Self {
         match comment_type {
-            CommentType::Text => Self::Comment,
-            CommentType::Like => Self::Like,
-            CommentType::Dislike => Self::Dislike,
-            CommentType::Bookmark => Self::Bookmark,
-            CommentType::Repost => Self::Repost,
-            CommentType::Quote => Self::Quote,
+            FeedCommentType::Text => Self::Comment,
+            FeedCommentType::Like => Self::Like,
+            FeedCommentType::Dislike => Self::Dislike,
+            FeedCommentType::Bookmark => Self::Bookmark,
+            FeedCommentType::Repost => Self::Repost,
+            FeedCommentType::Quote => Self::Quote,
         }
     }
     pub fn is_reaction(self) -> bool {
@@ -220,7 +220,7 @@ pub fn grant(conn: &Conn, obj_id: &str, entry: &str, depth: u8) -> HsResult<()> 
     let obj_id = normalize_obj_id(obj_id);
     conn.execute("INSERT OR IGNORE INTO object_grants(owner, obj_id, entry) VALUES (?3, ?1, ?2)", params![obj_id, entry, conn.owner])?;
     if let Some(obj) = get_object(conn, &obj_id)? {
-        if matches!(obj.obj_type.as_str(), OBJ_TYPE_FILE | OBJ_TYPE_DIR | ndn_lib::OBJ_TYPE_CHUNK_LIST) && depth < 128 {
+        if (matches!(obj.obj_type.as_str(), OBJ_TYPE_FILE | OBJ_TYPE_DIR | ndn_lib::OBJ_TYPE_CHUNK_LIST) || crate::objects::is_record_type(&obj.obj_type)) && depth < 128 {
             for child in crate::objects::object_dependencies(&obj_id, &crate::objects::canonical(&obj.body))? {
                 grant(conn, &child, entry, depth + 1)?;
             }
@@ -628,7 +628,7 @@ impl Station {
         next.base_on = Some(current);
         match next.content.as_mut() {
             Some(content) => content.text = Some(text),
-            None => next.content = Some(FeedContent::new(ContentType::Text, Some(text))),
+            None => next.content = Some(FeedContent::new(FeedContentType::Text, Some(text))),
         }
         let published = self
             .publish_version(NewVersion {
@@ -899,7 +899,7 @@ pub struct ContentInput {
     #[serde(default)]
     pub mentions: Vec<String>,
     #[serde(default)]
-    pub user_status: Option<UserStatus>,
+    pub user_status: Option<FeedUserStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -914,11 +914,11 @@ pub struct PublishInput {
 }
 
 /// A status worth carrying: a preset or a non-empty text.
-pub fn user_status_of(status: &Option<UserStatus>) -> Option<UserStatus> {
+pub fn user_status_of(status: &Option<FeedUserStatus>) -> Option<FeedUserStatus> {
     let status = status.as_ref()?;
     let text = status.text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let preset = status.preset.clone().filter(|p| !p.is_empty());
-    (text.is_some() || preset.is_some()).then_some(UserStatus { preset, text })
+    (text.is_some() || preset.is_some()).then_some(FeedUserStatus { preset, text })
 }
 
 /// Distinct mentioned DIDs in their order; none is `None`.
@@ -934,15 +934,15 @@ pub fn mentions_of(dids: &[String]) -> Option<FeedMentions> {
 
 pub fn validate_mention_input(dids: &[String]) -> HsResult<()> {
     let dids = mentions_of(dids).map(|m| m.dids).unwrap_or_default();
-    validate_mentions(&dids).map_err(|_| bad("homestation.validation.mentions"))
+    validate_feed_mentions(&dids).map_err(|_| bad("homestation.validation.mentions"))
 }
 
 pub fn validate_tag_input(tags: &[String]) -> HsResult<()> {
-    if tags.iter().any(|t| tag_value(t).trim().is_empty() || t.chars().count() > MAX_TAG_CHARS) {
+    if tags.iter().any(|t| feed_tag_value(t).trim().is_empty() || t.chars().count() > FEED_MAX_TAG_CHARS) {
         return Err(bad("homestation.validation.tag"));
     }
-    for (dimension, limit) in TAG_LIMITS {
-        if tags.iter().filter(|t| tag_dimension(t) == dimension).count() > limit {
+    for (dimension, limit) in FEED_TAG_LIMITS {
+        if tags.iter().filter(|t| feed_tag_dimension(t) == dimension).count() > limit {
             return Err(bad(format!("homestation.validation.tooMany.{dimension}")));
         }
     }
@@ -981,7 +981,7 @@ impl ContentInput {
         if self.text.trim().chars().count() > MAX_TEXT_CHARS {
             return Err(bad("homestation.validation.textTooLong"));
         }
-        if self.attachments.len() > MAX_MEDIA_PARTS {
+        if self.attachments.len() > FEED_MAX_MEDIA_PARTS {
             return Err(bad("homestation.validation.tooManyAttachments"));
         }
         if self.text.trim().is_empty() && self.attachments.is_empty() && self.link.is_none() && self.article.is_none() {
@@ -1013,7 +1013,7 @@ impl ContentInput {
         validate_tag_input(&self.tags)?;
         validate_mention_input(&self.mentions)?;
         if let Some(status) = user_status_of(&self.user_status) {
-            validate_user_status(&status).map_err(|_| bad("homestation.validation.statusTooLong"))?;
+            validate_feed_user_status(&status).map_err(|_| bad("homestation.validation.statusTooLong"))?;
         }
         Ok(())
     }
@@ -1290,6 +1290,8 @@ impl Station {
         let text = input.text.trim();
         let text_opt = (!text.is_empty()).then(|| text.to_string());
         let mut obj = FeedObject {
+            act: None,
+            meta: Default::default(),
             kind: FeedKind::Post,
             comment_type: None,
             publisher: self.cfg.owner.clone(),
@@ -1310,17 +1312,17 @@ impl Station {
         let audio: Vec<&Attachment> = input.attachments.iter().filter(|a| a.kind == "audio").collect();
         let images: Vec<&Attachment> = input.attachments.iter().filter(|a| a.kind == "image").collect();
         let mut content = if input.attachments.iter().any(|item| matches!(item.kind.as_str(), "file" | "dir")) {
-            let mut c = FeedContent::new(ContentType::Files, text_opt.clone());
-            c.media = input.attachments.iter().map(|item| MediaPart { object: item.object.clone().unwrap(), alt: Some(item.name.clone()) }).collect();
+            let mut c = FeedContent::new(FeedContentType::Files, text_opt.clone());
+            c.media = input.attachments.iter().map(|item| FeedMediaPart { object: item.object.clone().unwrap(), alt: Some(item.name.clone()) }).collect();
             c
         } else if let Some(article) = &input.article {
-            let mut c = FeedContent::new(ContentType::Article, text_opt.clone());
+            let mut c = FeedContent::new(FeedContentType::Article, text_opt.clone());
             c.title = Some(article.title.trim().to_string());
             c.summary = (!article.summary.trim().is_empty()).then(|| article.summary.trim().to_string());
             obj.wraps = Some(self.store_article(article).await?);
             c
         } else if let Some(link) = &input.link {
-            let content_type = if input.category.as_deref() == Some("product") { ContentType::Product } else { ContentType::Link };
+            let content_type = if input.category.as_deref() == Some("product") { FeedContentType::Product } else { FeedContentType::Link };
             let mut c = FeedContent::new(content_type, text_opt.clone());
             c.title = Some(link.title.trim().to_string());
             c.summary = (!link.summary.trim().is_empty()).then(|| link.summary.trim().to_string());
@@ -1328,21 +1330,21 @@ impl Station {
             obj.link = Some(link.url.clone());
             c
         } else if let Some(video) = video {
-            let mut c = FeedContent::new(ContentType::Video, text_opt.clone());
+            let mut c = FeedContent::new(FeedContentType::Video, text_opt.clone());
             c.title = text_opt.as_ref().map(|t| t.chars().take(80).collect());
             c.cover = images.first().and_then(|i| i.object.clone());
             obj.wraps = video.object.clone();
             c
         } else if !audio.is_empty() {
-            let mut c = FeedContent::new(ContentType::Audio, text_opt.clone());
-            c.media = audio.iter().map(|a| MediaPart { object: a.object.clone().unwrap(), alt: None }).collect();
+            let mut c = FeedContent::new(FeedContentType::Audio, text_opt.clone());
+            c.media = audio.iter().map(|a| FeedMediaPart { object: a.object.clone().unwrap(), alt: None }).collect();
             c
         } else if !images.is_empty() {
-            let mut c = FeedContent::new(ContentType::Image, text_opt.clone());
-            c.media = images.iter().map(|a| MediaPart { object: a.object.clone().unwrap(), alt: Some(a.name.clone()) }).collect();
+            let mut c = FeedContent::new(FeedContentType::Image, text_opt.clone());
+            c.media = images.iter().map(|a| FeedMediaPart { object: a.object.clone().unwrap(), alt: Some(a.name.clone()) }).collect();
             c
         } else {
-            FeedContent::new(ContentType::Text, text_opt.clone())
+            FeedContent::new(FeedContentType::Text, text_opt.clone())
         };
         if let Some(cover) = &input.cover {
             content.cover = Some(normalize_obj_id(cover));
@@ -1528,9 +1530,12 @@ impl Station {
             }
         }
         let source = feed.source.clone().expect("a capture has a source");
-        let captured = feed.content.clone().unwrap_or_else(|| FeedContent::new(ContentType::Link, None));
-        let article = share.full && captured.content_type == ContentType::Article;
-        let mut content = FeedContent::new(if article { ContentType::Article } else { ContentType::Link }, Some(share.text.trim().to_string()));
+        let captured = feed.content.clone().unwrap_or_else(|| FeedContent::new(FeedContentType::Link, None));
+        // With `full` the forward carries what the capture wraps, so it keeps the type that matches it.
+        let keeps_type = share.full
+            && matches!(captured.content_type, FeedContentType::Article | FeedContentType::Product | FeedContentType::Event);
+        let content_type = if keeps_type { captured.content_type.clone() } else { FeedContentType::Link };
+        let mut content = FeedContent::new(content_type, Some(share.text.trim().to_string()));
         content.title = captured
             .title
             .filter(|t| !t.trim().is_empty())
@@ -1546,9 +1551,11 @@ impl Station {
         if share.full {
             content.media = captured.media;
         }
-        let name = source.name.clone().or(name).map(|n| n.trim().chars().take(MAX_SOURCE_NAME).collect::<String>()).filter(|n| !n.is_empty());
+        let name = source.name.clone().or(name).map(|n| n.trim().chars().take(FEED_MAX_SOURCE_NAME).collect::<String>()).filter(|n| !n.is_empty());
         let entry = self.own_entry(EntryNamespace::Feed, &new_id("clip"));
         let obj = FeedObject {
+            act: None,
+            meta: Default::default(),
             kind: FeedKind::Post,
             comment_type: None,
             publisher: self.cfg.owner.clone(),
@@ -1560,7 +1567,7 @@ impl Station {
             references: vec![],
             tags: feed.tags.clone(),
             link: feed.link.clone().or_else(|| Some(source.original_url.clone())),
-            source: Some(FeedSource { name, ..source }),
+            source: Some(FeedSource { name, section: None, ..source }),
             publication_category: None,
             base_on: None,
             mentions: None,

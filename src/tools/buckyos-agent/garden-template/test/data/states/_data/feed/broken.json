@@ -16,6 +16,8 @@
   "items": [
     {
       "id": "e971c8da00000000",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:0000000000000000000000000000000000000000000000000000000000000000",
       "url": "https://broken.example.com/a/0",
       "title": "An article of broken",

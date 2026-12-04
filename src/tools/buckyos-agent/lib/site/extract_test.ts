@@ -335,6 +335,8 @@ Deno.test("an extractor is loaded from its package, says how it failed, and what
       list: [{ url: "https://news.example.com/a/1", title: "From the package" }],
       items: [{ url: "https://news.example.com/a/1", title: "From the package", blocks: [{ type: "p", text: "Body text." }] }],
       state: { seen: 7 },
+      records: [],
+      sections: [],
     });
     const kinds: [string, string, string][] = [
       ["auth", "auth", "sign in again"],

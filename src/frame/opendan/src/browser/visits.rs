@@ -83,7 +83,7 @@ fn kept_title(url: &str, title: &str) -> String {
 
 /// Whether the current tab of `group` is recorded: someone looks at it, the
 /// user operates the browser, and it is not the time they enter a password.
-fn recorded(watched: bool, group: &Group) -> bool {
+pub(super) fn recorded(watched: bool, group: &Group) -> bool {
     watched
         && !is_internal(&group.group_id)
         && group.controller == Controller::User
@@ -257,7 +257,8 @@ impl BrowserModule {
 
     /// `browser.visits_clear`.
     pub fn visits_clear(&self) -> Result<(), BrowserError> {
-        self.visits().clear().map_err(|e| BrowserError::new("other", format!("the visits were not cleared: {e}")))
+        self.visits().clear().map_err(|e| BrowserError::new("other", format!("the visits were not cleared: {e}")))?;
+        self.things().clear().map_err(|e| BrowserError::new("other", format!("the things seen were not cleared: {e}")))
     }
 }
 

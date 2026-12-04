@@ -1,27 +1,20 @@
-// The FeedObject shell of an article and the Markdown it wraps: Personal Site
-// Protocol §3.4. A shell is valid when HomeStation's `validate_feed_object`
-// (src/frame/homestation/src/protocol.rs) accepts it; both sides are checked
-// against test/opendan/fixtures/site/feed_object_vectors.json.
+// The FeedObject of an article and the Markdown it wraps: Personal Site Protocol
+// §3.4. The FeedObject is the CYFS standard object (cyfs-ndn `CYFS 标准对象` §18):
+// websdk's `ndn.feedObjectFromJsonChecked` checks it as HomeStation does.
 
 import { ndn } from "buckyos";
 import { SiteError } from "./types.ts";
-import type { Article, Block, FeedObject } from "./types.ts";
+import type { Article, Block, FeedObject, RawBlock } from "./types.ts";
 
 const MAX_OBJECT_BYTES = 65536;
 const MAX_INLINE_TEXT = 8000;
 const MAX_MEDIA_PARTS = 9;
-const MAX_TAGS = 16;
-const MAX_TAG_CHARS = 64;
 
 type ArticleBody = Omit<Article, "object" | "object_id">;
 
 // HomeStation counts Unicode scalar values, not UTF-16 units.
 const chars = (text: string) => Array.from(text);
 const oneLine = (text: string) => text.replace(/\s*\n\s*/g, " ").trim();
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 // ── Markdown ───────────────────────────────────────────────────────────────
 
@@ -70,6 +63,23 @@ function blockMarkdown(block: Block): string | null {
   }
 }
 
+/** Blocks as an extractor wrote them (an event's description) as Markdown; pictures are left out. */
+export function rawBlocksMarkdown(blocks: RawBlock[]): string {
+  let out = "";
+  let previous: RawBlock["type"] | undefined;
+  for (const raw of blocks) {
+    if (raw.type === "img") continue;
+    const block: Block = raw.type === "table"
+      ? { type: "table", rows: raw.rows.map((row) => row.map((cell) => ({ o: cell, t: cell }))) }
+      : { type: raw.type, text: { o: raw.text, t: raw.text } };
+    const text = blockMarkdown(block);
+    if (text === null) continue;
+    out += `${out && !(previous === "li" && raw.type === "li") ? "\n" : ""}${text}\n`;
+    previous = raw.type;
+  }
+  return out;
+}
+
 /** The translation of an article as the Markdown file its FeedObject wraps. */
 export function articleMarkdown(article: ArticleBody): string {
   let out = `# ${escapeText(oneLine(article.title.t))}\n\n原文：${article.url}\n`;
@@ -85,136 +95,31 @@ export function articleMarkdown(article: ArticleBody): string {
 
 // ── FeedObject ─────────────────────────────────────────────────────────────
 
-const isText = (value: unknown): value is string =>
-  typeof value === "string" && value.isWellFormed();
-const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+/** The message of a websdk `NdnError` without its kind. */
+export const ndnMessage = (err: unknown) => (err as Error).message.replace(/^(InvalidData|DecodeError): /, "");
 
-function isHttpUrl(value: unknown): boolean {
-  if (typeof value !== "string") return false;
+/** What is wrong with a FeedObject the Spider writes (CYFS 标准对象 §18); `null` when it is valid. */
+export function feedObjectProblem(object: unknown): string | null {
   try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "";
-  } catch {
-    return false;
+    ndn.feedObjectFromJsonChecked(object);
+    return null;
+  } catch (err) {
+    return ndnMessage(err);
   }
 }
 
-// HomeStation also takes the base32 form; a shell only holds the `type:hex` one the bucket returns.
-function refProblem(field: string, value: unknown): string | null {
-  if (typeof value === "string" && value.includes("://")) {
-    return `${field} must be an ObjId, not a URL`;
+/** The ObjId of a valid FeedObject, `cyfeed:<hex>`; a SiteError `invalid` names what is wrong with another. */
+export function checkedFeedObject(object: FeedObject): string {
+  let id: string;
+  try {
+    id = String(ndn.feedObjectFromJsonChecked(object)[1]);
+  } catch (err) {
+    throw new SiteError("invalid", ndnMessage(err));
   }
-  if (typeof value === "string" && /^[^:]+:[0-9a-fA-F]{64}$/.test(value)) return null;
-  return `${field}: invalid ObjId ${JSON.stringify(value)}`;
-}
-
-/**
- * What is wrong with a FeedObject shell; empty when it is valid. The rules of
- * HomeStation's `validate_feed_object`, for the fields a shell has.
- */
-export function feedObjectProblems(object: unknown): string[] {
-  if (!isRecord(object)) return ["a FeedObject is a JSON object"];
-  const problems: string[] = [];
-  const only = (value: Record<string, unknown>, at: string, fields: string[]) => {
-    for (const key of Object.keys(value)) {
-      if (!fields.includes(key)) problems.push(`${at}${key} is not a field of the shell`);
-    }
-  };
-  const ref = (field: string, value: unknown) => {
-    const problem = value === undefined ? null : refProblem(field, value);
-    if (problem) problems.push(problem);
-  };
-  const text = (field: string, value: unknown) => {
-    if (value !== undefined && !isText(value)) problems.push(`${field} must be text`);
-  };
-
-  only(object, "", [
-    "kind",
-    "publisher",
-    "iat",
-    "content",
-    "wraps",
-    "tags",
-    "link",
-    "source",
-    "base_on",
-  ]);
-  if (object.kind !== "post") problems.push('kind must be "post"');
-  if (!isText(object.publisher) || !object.publisher.startsWith("did:")) {
-    problems.push("publisher must be a DID");
+  if (new TextEncoder().encode(JSON.stringify(object)).length > MAX_OBJECT_BYTES) {
+    throw new SiteError("invalid", "object too large");
   }
-  if (!isCount(object.iat)) problems.push("iat must be a non-negative integer");
-  ref("wraps", object.wraps);
-  ref("base_on", object.base_on);
-
-  const content = object.content;
-  if (!isRecord(content) || content.type !== "article") {
-    problems.push('content must be { "type": "article", … }');
-  } else {
-    only(content, "content.", ["type", "title", "summary", "cover", "media"]);
-    text("content.title", content.title);
-    text("content.summary", content.summary);
-    ref("content.cover", content.cover);
-    const media = content.media === undefined ? [] : content.media;
-    if (!Array.isArray(media)) {
-      problems.push("content.media must be a list");
-    } else {
-      if (media.length > MAX_MEDIA_PARTS) problems.push(`at most ${MAX_MEDIA_PARTS} media parts`);
-      for (const part of media) {
-        if (!isRecord(part)) {
-          problems.push("content.media must list { object, alt }");
-          continue;
-        }
-        only(part, "content.media.", ["object", "alt"]);
-        ref("content.media.object", part.object ?? null);
-        text("content.media.alt", part.alt);
-      }
-    }
-    const inline = [content.title, content.summary]
-      .reduce((sum: number, value) => sum + (isText(value) ? chars(value).length : 0), 0);
-    if (inline > MAX_INLINE_TEXT) {
-      problems.push(`inline content exceeds ${MAX_INLINE_TEXT} characters`);
-    }
-  }
-
-  if (object.link !== undefined && !isHttpUrl(object.link)) {
-    problems.push("link must be an http(s) URL");
-  }
-  const source = object.source;
-  if (source !== undefined) {
-    if (!isRecord(source) || source.kind !== "web") {
-      problems.push('source must be { "kind": "web", … }');
-    } else {
-      only(source, "source.", ["kind", "original_url", "original_author", "captured_at_ms"]);
-      if (!isHttpUrl(source.original_url)) {
-        problems.push("source.original_url must be an http(s) URL");
-      }
-      text("source.original_author", source.original_author);
-      if (!isCount(source.captured_at_ms)) {
-        problems.push("source.captured_at_ms must be a non-negative integer");
-      }
-    }
-  }
-  const tags = object.tags === undefined ? [] : object.tags;
-  if (!Array.isArray(tags) || !tags.every(isText)) {
-    problems.push("tags must be a list of text");
-  } else if (tags.length > MAX_TAGS) {
-    problems.push(`at most ${MAX_TAGS} tags`);
-  } else if (tags.some((tag) => !tag.trim() || chars(tag).length > MAX_TAG_CHARS)) {
-    problems.push(`a tag has 1–${MAX_TAG_CHARS} characters`);
-  }
-
-  if (
-    !problems.length && new TextEncoder().encode(JSON.stringify(object)).length > MAX_OBJECT_BYTES
-  ) {
-    problems.push("object too large");
-  }
-  return problems;
-}
-
-/** The ObjId of a FeedObject, `cyfeed:<hex>`. */
-export function feedObjectId(object: FeedObject): string {
-  return ndn.buildNamedObjectByJson("cyfeed", object)[0].toString();
+  return id;
 }
 
 function withoutEmpty<T extends object>(value: T): T {
@@ -258,10 +163,10 @@ export function buildFeedObject(
       original_url: article.url,
       original_author: article.byline,
       captured_at_ms: article.fetched_at,
+      section: "listing" as const,
     }),
+    act: opts.baseOn ? "changed" : "added",
     ...withoutEmpty({ base_on: opts.baseOn }),
   };
-  const problems = feedObjectProblems(object);
-  if (problems.length) throw new SiteError("invalid", problems.join("; "));
-  return { object, object_id: feedObjectId(object) };
+  return { object, object_id: checkedFeedObject(object) };
 }

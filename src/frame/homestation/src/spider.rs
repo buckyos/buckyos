@@ -30,6 +30,13 @@ pub struct SpiderRef {
     pub url: String,
 }
 
+/// The noun object a capture wraps (`capture.put`'s `wrapped`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct WrappedRecord {
+    pub obj_type: String,
+    pub object: Value,
+}
+
 impl SpiderRef {
     fn check(&self) -> HsResult<()> {
         if self.source.trim().is_empty() || self.source.len() > 128 || self.source_title.chars().count() > 200 {
@@ -416,6 +423,8 @@ impl Station {
             }
         }
         let obj = FeedObject {
+            act: None,
+            meta: Default::default(),
             kind: FeedKind::Post,
             comment_type: None,
             publisher: self.cfg.owner.clone(),
@@ -425,12 +434,12 @@ impl Station {
             content: Some(FeedContent {
                 title: Some(item.title.clone()),
                 summary: (!item.summary.is_empty()).then(|| item.summary.clone()),
-                ..FeedContent::new(ContentType::Link, None)
+                ..FeedContent::new(FeedContentType::Link, None)
             }),
             wraps: None,
             references: vec![],
             tags: vec![],
-            source: Some(FeedSource { kind: source_kind.into(), original_url: link, original_author: item.author.clone(), name: None, captured_at_ms: now_ms() as u64 }),
+            source: Some(FeedSource { kind: source_kind.into(), original_url: link, original_author: item.author.clone(), name: None, section: None, captured_at_ms: now_ms() as u64 }),
             link: Some(item.link.clone()),
             publication_category: None,
             base_on: None,
@@ -480,8 +489,9 @@ impl Station {
     /// `capture.put` (K4): a FeedObject shell the owner's Spider made. It goes into the Inbox
     /// only; the reading rules decide where it ends up. With `base_on` it corrects an earlier
     /// version: that one is dropped as replaced, takes its place in every list, and hands over
-    /// its relations, event memberships and scan verdicts.
-    pub async fn capture_put(&self, object: Value, spider: SpiderRef) -> HsResult<Value> {
+    /// its relations, event memberships and scan verdicts. A capture of a record wraps a noun
+    /// object (`cyprod`, `cyevent`, …) that comes along as `wrapped` unless it is already here.
+    pub async fn capture_put(&self, object: Value, spider: SpiderRef, wrapped: Option<WrappedRecord>) -> HsResult<Value> {
         let obj: FeedObject = serde_json::from_value(object).map_err(|e| bad(format!("homestation.capture.object: {e}")))?;
         validate_feed_object(&obj).map_err(bad)?;
         if obj.publisher != self.cfg.owner {
@@ -491,6 +501,7 @@ impl Station {
             return Err(bad("homestation.capture.entry: a capture has no entry"));
         }
         spider.check()?;
+        let record = self.wrapped_record(&obj, wrapped).await?;
         let body = obj.to_value();
         if serde_json::to_vec(&body)?.len() > MAX_CAPTURE_BYTES {
             return Err(bad("homestation.capture.tooLarge: at most 64 KiB"));
@@ -526,6 +537,9 @@ impl Station {
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
+                if let Some(record) = &record {
+                    put_object(&tx, record, Some("spider"), now)?;
+                }
                 put_object(&tx, &stored, Some("spider"), now)?;
                 index_feed(&tx, &id, &obj, false)?;
                 if let Some(excerpt) = excerpt.filter(|e| !e.trim().is_empty()) {
@@ -544,6 +558,41 @@ impl Station {
         self.bump(&["candidates", "reading"]);
         let state = if replaced.is_some() { "replaced" } else { "new" };
         Ok(json!({ "obj_id": obj_id, "state": state, "replaced": replaced }))
+    }
+
+    /// The noun object a capture wraps, checked against `wraps`; `None` when it wraps none or
+    /// the record is already stored.
+    async fn wrapped_record(&self, obj: &FeedObject, wrapped: Option<WrappedRecord>) -> HsResult<Option<StoredObject>> {
+        let wraps = obj.wraps.as_deref().map(normalize_obj_id);
+        let is_record = wraps.as_deref().and_then(obj_type_of).is_some_and(|t| crate::objects::is_record_type(&t));
+        let Some(wrapped) = wrapped else {
+            if let Some(wraps) = wraps.filter(|_| is_record) {
+                if crate::objects::load_local(&self.db, &self.store, &wraps).await?.is_none() {
+                    return Err(bad("homestation.capture.wrapped: the record it wraps comes along"));
+                }
+            }
+            return Ok(None);
+        };
+        if !is_record {
+            return Err(bad("homestation.capture.wrapped: only a record wrapped by the capture"));
+        }
+        if !crate::objects::is_record_type(&wrapped.obj_type) {
+            return Err(bad("homestation.capture.wrapped: obj_type is cyprod, cyorder, cyevent or cymail"));
+        }
+        let (record_id, _) = crate::objects::check_record(&wrapped.obj_type, wrapped.object.clone()).map_err(|e| bad(format!("homestation.capture.wrapped: {e}")))?;
+        if Some(&record_id) != wraps.as_ref() {
+            return Err(bad("homestation.capture.wrapped: not the object it wraps"));
+        }
+        Ok(Some(StoredObject {
+            obj_id: record_id,
+            obj_type: wrapped.obj_type,
+            body: wrapped.object,
+            jwt: None,
+            signer: None,
+            publisher: Some(self.cfg.owner.clone()),
+            verified: true,
+            local_only: true,
+        }))
     }
 
     /// `capture.held` (K5): which of these the owner still holds: in a reading list, saved,
@@ -598,7 +647,7 @@ impl Station {
         wrapped.iat = now_s();
         wrapped.wraps = Some(snapshot);
         if let Some(content) = wrapped.content.as_mut() {
-            content.content_type = ContentType::Article;
+            content.content_type = FeedContentType::Article;
         }
         wrapped.source = Some(FeedSource { captured_at_ms: now_ms() as u64, ..source.clone() });
         let id = obj_id.to_string();

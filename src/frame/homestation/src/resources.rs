@@ -279,6 +279,8 @@ impl Station {
                     }
                     let files = crate::publish::file_parts(&feed);
                     let placeholder = FeedObject {
+                        act: None,
+                        meta: Default::default(),
                         content: None,
                         wraps: feed.wraps.clone().filter(|w| obj_type_of(w).as_deref() == Some(OBJ_TYPE_FEED)),
                         tags: vec![],

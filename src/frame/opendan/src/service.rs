@@ -810,7 +810,12 @@ fn is_owner_only(method: &str) -> bool {
 fn is_own_only(method: &str) -> bool {
     matches!(
         method,
-        "browser.visits" | "browser.sign_ins" | "browser.sign_in_report" | "browser.sign_out_site" | "browser.storage"
+        "browser.visits"
+            | "browser.things"
+            | "browser.sign_ins"
+            | "browser.sign_in_report"
+            | "browser.sign_out_site"
+            | "browser.storage"
     )
 }
 
@@ -887,6 +892,7 @@ fn is_read(method: &str) -> bool {
             | "browser.status"
             | "browser.page_hint"
             | "browser.visits"
+            | "browser.things"
             | "browser.sign_ins"
             | "browser.storage"
             | "sync.list"
@@ -1226,7 +1232,7 @@ mod permission_tests {
     /// keeps) is the owner's and that Agent's, no other Agent's.
     #[test]
     fn only_the_agent_itself_reads_what_its_owner_looked_at() {
-        let own = ["browser.visits", "browser.sign_ins", "browser.sign_in_report", "browser.sign_out_site", "browser.storage"];
+        let own = ["browser.visits", "browser.things", "browser.sign_ins", "browser.sign_in_report", "browser.sign_out_site", "browser.storage"];
         for mode in [Some(AgentPermissionMode::ReadOnly), Some(AgentPermissionMode::ReadWrite)] {
             for method in own {
                 assert!(authorize(mode, method, OWN_APP), "{method}: its own ({mode:?})");
@@ -1313,7 +1319,7 @@ mod permission_tests {
             "browser.status", "browser.ensure", "browser.acquire", "browser.renew", "browser.release",
             "browser.request_handover", "browser.take_over", "browser.hand_back", "browser.hand_to_agent",
             "browser.bind_default", "browser.upload", "browser.download_export", "browser.clear_profile",
-            "browser.background_run", "browser.page_hint", "browser.visits", "browser.visits_set_enabled", "browser.visits_clear",
+            "browser.background_run", "browser.page_hint", "browser.visits", "browser.things", "browser.visits_set_enabled", "browser.visits_clear",
             "browser.sign_ins", "browser.sign_in_report", "browser.sign_out_site", "browser.storage",
         ] {
             assert!(is_read(method) != is_operation(method), "{method} is read or an operation");

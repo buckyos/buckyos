@@ -1,5 +1,6 @@
-// One sync of one source: Spider Library Protocol §5.1. Extract, check, images,
-// translation, FeedObject shell, article, HomeStation, feed, clean-up. What was
+// One sync of one source: Spider Library Protocol §5.1. Extract, check, records
+// (records.ts), images, translation, FeedObject, article, HomeStation, feed,
+// clean-up. What was
 // fetched and not yet published waits in the job's `data/pending.json`, what
 // HomeStation did not take yet in `data/hs_pending.json`; readers never see
 // half of an article because the feed is written after everything it lists.
@@ -11,11 +12,15 @@ import { extractContext, failureOf, Net, runExtract } from "./extract.ts";
 import type { BrowserRun, Validators } from "./extract.ts";
 import { articleMarkdown, buildFeedObject } from "./feed.ts";
 import { MAX_HELD_ASK, refusedObject } from "./homestation.ts";
+import type { Capture } from "./homestation.ts";
+import type { RecordReader } from "./read.ts";
+import { cleanRecords, expiredChains, processRecords, readRecordFile } from "./records.ts";
+import type { ChainIndex, RecordAct } from "./records.ts";
 import type { HomeStation } from "./homestation.ts";
 import { downloadImage, NotAPicture, prepareImage } from "./images.ts";
 import type { Resize } from "./images.ts";
 import { articleAddress, MAX_FEED_ITEMS, SiteBucket } from "./store.ts";
-import { ARTICLE_SCHEMA, articleKey, FEED_SCHEMA, markdownKey, SiteError } from "./types.ts";
+import { ARTICLE_SCHEMA, articleKey, FEED_SCHEMA, markdownKey, RECORD_OBJ_TYPES, SiteError } from "./types.ts";
 import type {
   Article,
   Bi,
@@ -25,6 +30,8 @@ import type {
   FeedStatus,
   JobResult,
   RawArticle,
+  RecordSection,
+  RecordType,
   SourceDef,
   SourceEntry,
   Spider,
@@ -63,11 +70,15 @@ interface JobState {
  */
 type Index = Record<string, { url: string; at: number; images: string[]; obj?: string; gone?: true }>;
 
-/** One entry of `data/hs_pending.json`: a revision HomeStation has not taken yet. */
+/** One entry of `data/hs_pending.json`: a revision HomeStation has not taken yet; `record` for a record's act. */
 interface HsPending {
   article: string;
   object_id: string;
+  record?: { type: RecordType; id: string; section: RecordSection };
 }
+
+/** The records HomeStation's Inbox takes this phase (Q7): mails and orders stay in the library. */
+const TO_HOMESTATION: RecordType[] = ["product", "event"];
 
 interface StoredImage {
   key: string;
@@ -121,6 +132,8 @@ export interface SyncEnv {
   browser?: BrowserRun;
   /** The owner's HomeStation; without it nothing is handed over (site try). */
   homestation?: HomeStation | null;
+  /** The model `ctx.read` uses. */
+  reader?: RecordReader | null;
   log: (message: string) => void;
 }
 
@@ -145,6 +158,8 @@ export interface SyncReport {
     bytes: number;
   }[];
   rejected: CheckReport["rejected"];
+  /** The records' acts of this run. */
+  records: { id: string; type: RecordType; section: RecordSection; act: string; title: string; summary: string; record: string }[];
   requests: number;
   not_modified: number;
   removed: number;
@@ -385,6 +400,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     ...await readLocal<JobState>(path("state.json")),
   };
   const index = await readLocal<Index>(path("index.json")) ?? {};
+  const chains = await readLocal<ChainIndex>(path("records.json")) ?? {};
   let queue = (await readLocal<{ items: PendingItem[] }>(path("pending.json")))?.items ?? [];
   let hsQueue = (await readLocal<{ items: HsPending[] }>(path("hs_pending.json")))?.items ?? [];
   const feed: Feed = await bucket.feed(source.id) ?? {
@@ -400,7 +416,9 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     feed.items = feed.items.filter((entry) => entry.id !== item.id || entry.rev > item.rev);
     if (!feed.items.some((entry) => entry.id === item.id)) feed.items.push(item);
   }
-  for (const item of feed.items) index[item.id] ??= { url: item.url, at: item.fetched_at, images: [], obj: item.object_id };
+  for (const item of feed.items) {
+    if (item.type === "article") index[item.id] ??= { url: item.url, at: item.fetched_at, images: [], obj: item.object_id };
+  }
   for (const [url, at] of Object.entries(state.rejected)) {
     if (started - at > REJECTED_MEMORY_MS) delete state.rejected[url];
   }
@@ -417,6 +435,8 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     pending_reason: null,
     hs_sent: 0,
     hs_pending: 0,
+    records: 0,
+    read_tokens: 0,
   };
   const report: SyncReport = {
     ok: false,
@@ -425,6 +445,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     status: feed.status,
     published: [],
     rejected: [],
+    records: [],
     requests: 0,
     not_modified: 0,
     removed: 0,
@@ -436,6 +457,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     metrics.pending = feed.status.pending?.count ?? 0;
     metrics.pending_reason = feed.status.pending?.reason ?? null;
     metrics.hs_pending = hsQueue.length;
+    metrics.read_tokens = env.reader?.tokens ?? 0;
     report.requests = net.requests;
     report.not_modified = net.notModified;
     report.summary = `${source.id}: ${summary}`;
@@ -455,19 +477,16 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   // §5.4: one revision to the owner's HomeStation; false when it is to wait. Once HomeStation
   // fails in a run, the rest waits for the next run. An object it turns down is not sent again.
   let hsDown = false;
-  const toHomeStation = async (article: Article): Promise<boolean> => {
+  const hand = async (capture: Capture, what: string): Promise<boolean> => {
     if (!hs || hsDown) return false;
     try {
-      await hs.put({
-        object: article.object,
-        spider: { source: source.id, source_title: source.title, needs: source.needs, article: article.id, url: article.url },
-      });
+      await hs.put(capture);
       metrics.hs_sent += 1;
       return true;
     } catch (err) {
       const message = (err as Error)?.message ?? String(err);
       if (refusedObject(err)) {
-        env.log(`HomeStation turned down ${article.id} rev ${article.rev}: ${message}`);
+        env.log(`HomeStation turned down ${what}: ${message}`);
         return true;
       }
       hsDown = true;
@@ -475,6 +494,17 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
       return false;
     }
   };
+  const toHomeStation = (article: Article) =>
+    hand({
+      object: article.object,
+      spider: { source: source.id, source_title: source.title, needs: source.needs, article: article.id, url: article.url },
+    }, `${article.id} rev ${article.rev}`);
+  const recordToHomeStation = (act: Pick<RecordAct, "type" | "feed" | "object" | "item">) =>
+    hand({
+      object: act.feed,
+      spider: { source: source.id, source_title: source.title, needs: source.needs, article: act.item.id, url: act.item.url },
+      wrapped: { obj_type: RECORD_OBJ_TYPES[act.type], object: act.object },
+    }, `${act.type} ${act.item.id} (${act.item.act})`);
   const writeHsQueue = () => writeLocal(path("hs_pending.json"), { items: hsQueue = hsQueue.slice(-MAX_HS_PENDING) });
 
   // What HomeStation did not take last time goes first; a revision that was replaced since is not sent.
@@ -482,9 +512,22 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     const waiting = hsQueue;
     hsQueue = [];
     for (const entry of waiting) {
-      const article = hsDown ? null : await bucket.article(entry.article).catch(() => null);
-      if (hsDown) hsQueue.push(entry);
-      else if (article?.object_id === entry.object_id && !await toHomeStation(article)) hsQueue.push(entry);
+      if (hsDown) {
+        hsQueue.push(entry);
+      } else if (entry.record) {
+        const file = await readRecordFile(bucket, entry.record.type, entry.record.id).catch(() => null);
+        const version = file?.history.find((h) => h.feed_id === entry.object_id);
+        const item = feed.items.find((i) => i.id === entry.article);
+        if (version && !await recordToHomeStation({
+          type: entry.record.type,
+          feed: version.feed,
+          object: version.object,
+          item: item ?? { id: entry.article, url: version.feed.link ?? source.home_url, act: version.act } as FeedItem,
+        })) hsQueue.push(entry);
+      } else {
+        const article = await bucket.article(entry.article).catch(() => null);
+        if (article?.object_id === entry.object_id && !await toHomeStation(article)) hsQueue.push(entry);
+      }
     }
     await writeHsQueue();
   }
@@ -498,6 +541,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   const validators = structuredClone(state.validators);
   let checked: CheckReport;
   let nextExtractState: unknown;
+  let acts: RecordAct[] = [];
   try {
     const ctx = await extractContext({
       source: {
@@ -515,6 +559,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
       net,
       log: env.log,
       browser: env.browser,
+      reader: env.reader,
     });
     const extracted = await runExtract(env.dir, ctx);
     metrics.listed = extracted.list.length;
@@ -530,6 +575,25 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     report.rejected = checked.rejected;
     metrics.rejected = checked.rejected.length;
     if (checked.failure) throw new SiteError("program", checked.failure);
+    if (extracted.records?.length || extracted.sections?.length) {
+      const records = await processRecords({
+        bucket,
+        net,
+        spider,
+        source,
+        def: env.def,
+        records: extracted.records ?? [],
+        sections: extracted.sections ?? [],
+        chains,
+        now: now(),
+        resize: env.resize,
+        log: env.log,
+      });
+      acts = records.acts;
+      metrics.images += records.stored;
+      report.rejected.push(...records.rejected);
+      metrics.rejected += records.rejected.length;
+    }
     nextExtractState = extracted.state ?? null;
     if (extracted.list.length) {
       state.listed = extracted.list.length;
@@ -540,6 +604,15 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     }
   } catch (err) {
     const failure = failureOf(err);
+    // `ctx.read` found the day's model tokens used up, or no model: what it was to read waits for the next run.
+    if (failure.kind === "budget" || failure.kind === "config") {
+      if (failure.kind === "config") feed.status.error = { kind: "config", message: failure.message, at: now() };
+      feed.status.checked_at = now();
+      await writeFeed();
+      report.ok = true;
+      report.kind = "budget";
+      return finish(`budget: ${failure.message}`);
+    }
     const kind = failure.kind === "auth" || failure.kind === "transient" ? failure.kind : "program";
     feed.status.error = { kind, message: failure.message, at: now() };
     if (kind === "auth") {
@@ -568,6 +641,33 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   state.extract = nextExtractState;
   state.validators = validators;
   state.lengths = nextLengths(state.lengths, checked.accepted);
+  for (const act of acts) {
+    feed.items = feed.items.filter((entry) => entry.id !== act.item.id);
+    feed.items.push(act.item);
+    unlisted = [...unlisted.filter((entry) => entry.id !== act.item.id), act.item];
+    metrics.records += 1;
+    report.records.push({
+      id: act.item.id,
+      type: act.type,
+      section: act.section,
+      act: act.act,
+      title: act.title,
+      summary: act.item.summary,
+      record: act.record,
+    });
+    if (hs && TO_HOMESTATION.includes(act.type)) {
+      hsQueue = hsQueue.filter((entry) => entry.article !== act.item.id);
+      if (!await recordToHomeStation(act)) {
+        hsQueue.push({ article: act.item.id, object_id: act.item.object_id, record: { type: act.type, id: act.record, section: act.section } });
+      }
+    }
+  }
+  if (acts.length) {
+    feed.status.published_at = now();
+    await writeLocal(path("unlisted.json"), unlisted);
+    if (hs) await writeHsQueue();
+  }
+  await writeLocal(path("records.json"), chains);
   await writeLocal(path("pending.json"), { items: queue });
   await writeLocal(path("state.json"), state);
 
@@ -612,6 +712,8 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     }
     const listed: FeedItem = {
       id,
+      type: "article",
+      act: article.object.act ?? "added",
       object_id: article.object_id,
       url,
       title: article.title.t,
@@ -745,6 +847,14 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
         for (const key of images) inUse.add(key);
         doomed.push({ id, keys: [articleKey(id), markdownKey(id), ...images] });
       }
+      const expiredRecords = expiredChains(chains, started).slice(0, MAX_HELD_ASK);
+      if (expiredRecords.length) {
+        const cleaned = await cleanRecords(bucket, source.id, chains, expiredRecords, hs ? (ids) => hs.held(ids) : null, now(), env.log);
+        report.removed += cleaned.removed;
+        const dropped = new Set(cleaned.dropped);
+        feed.items = feed.items.filter((item) => item.type === "article" || !dropped.has(item.id));
+        await writeLocal(path("records.json"), chains);
+      }
       state.cleaned_at = started;
     } catch (err) {
       env.log(`clean-up skipped: ${(err as Error).message}`);
@@ -789,6 +899,7 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   report.ok = true;
   if (stop?.reason === "translate_budget" || stop?.reason === "translate_config") report.kind = "budget";
   const parts = [`${metrics.listed} listed`, `${metrics.new} new`, `${metrics.published} published`];
+  if (metrics.records) parts.push(`${metrics.records} record act(s)`);
   if (metrics.rejected) parts.push(`${metrics.rejected} rejected`);
   if (left.length) parts.push(`${left.length} waiting (${feed.status.pending!.reason}: ${feed.status.pending!.message})`);
   if (report.removed) parts.push(`${report.removed} old object(s) removed`);

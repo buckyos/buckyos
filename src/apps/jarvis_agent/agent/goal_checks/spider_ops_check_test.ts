@@ -187,3 +187,21 @@ Deno.test("a changed reading profile wakes the goal once a week at most", async 
   assertEquals((await run(T0 + 8 * DAY, [reading("tags:c;sources:y")], first.state)).run, true);
   assertEquals((await run(T0, [reading("tags:c;sources:y", 3)], null)).run, false, "too few opens");
 });
+
+Deno.test("the source that read most with the model in a week wakes the goal, once a week", async () => {
+  await library([]);
+  const sync = (id: string, at: number, read: number, tokens = read) => job(`src-${id}`, { at, metrics: { published: 1, read_tokens: read, tokens } });
+  let state = (await run(T0, [sync("news", T0, 0, 900), sync("blog", T0, 40_000)], null)).state;
+  state = (await run(T0 + 5 * MIN, [sync("news", T0, 0, 900), sync("blog", T0, 40_000)], state)).state;
+  assertEquals(state.spend.by.blog, { read: 40_000, tokens: 40_000, last: T0 }, "a run is counted once");
+  state = (await run(T0 + DAY, [sync("news", T0 + DAY, 0, 900), sync("blog", T0 + DAY, 70_000)], state)).state;
+  const week = await run(T0 + 7 * DAY, [sync("news", T0 + DAY, 0, 900), sync("blog", T0 + DAY, 70_000)], state);
+  assertEquals([week.run, week.reason], [true, "source blog read with the model (ctx.read) for 110000 tokens in 7 days, of 111800 the syncs used: look for a way without the model"]);
+  assertEquals([week.state.spend.from, week.state.spend.by.blog], [T0 + 7 * DAY, { read: 0, tokens: 0, last: T0 + DAY }]);
+  const quiet = await run(T0 + 14 * DAY, [sync("blog", T0 + 8 * DAY, 30_000)], week.state);
+  assertEquals([quiet.run, quiet.state.spend.from], [false, T0 + 14 * DAY], "below the threshold: a new week all the same");
+  // A notification that goes out first leaves the week as it was: the goal is woken at the next look.
+  const held = await run(T0 + 7 * DAY, [sync("blog", T0 + DAY, 70_000), job("src-news", { status: "failed", kind: "auth", failures: 1 })], state);
+  assertEquals([held.run, held.notify?.title, held.state.spend.from], [false, "NEWS: sign-in needed", T0]);
+  assertEquals((await run(T0 + 7 * DAY + 5 * MIN, [sync("blog", T0 + DAY, 70_000), job("src-news", { status: "failed", kind: "auth", failures: 1 })], held.state)).run, true);
+});

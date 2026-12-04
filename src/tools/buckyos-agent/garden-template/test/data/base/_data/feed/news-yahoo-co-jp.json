@@ -16,7 +16,9 @@
   "items": [
     {
       "id": "7eec8758d56a244a",
-      "object_id": "cyfeed:07c7fc48ed3712f625a817433efa21123f8d7c892c4d6f366580ecdd87f4566f",
+      "type": "article",
+      "act": "changed",
+      "object_id": "cyfeed:582ea679e5fc38b4c8a5ba2e5f0c6d41ef6daa60f01a89da68a31bb0d3454914",
       "url": "https://news.yahoo.co.jp/articles/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
       "title": "半导体出口新规下月生效，日本设备厂商受影响",
       "summary": "政府公布了先进制程设备的出口许可细则，多家设备厂商表示正在评估订单。",
@@ -31,6 +33,8 @@
     },
     {
       "id": "81c5e462be246971",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
       "url": "https://news.yahoo.co.jp/articles/1111111111111111111111111111111111111111",
       "title": "东京都心今冬首次降雪，交通部分延误",
@@ -45,6 +49,8 @@
     },
     {
       "id": "8064031d77568dc9",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
       "url": "https://news.yahoo.co.jp/articles/2222222222222222222222222222222222222222",
       "title": "<script>alert(1)</script> 标题里的标记只当文字显示",
@@ -56,6 +62,22 @@
       "published_at": 1763992800000,
       "fetched_at": 1764001700000,
       "rev": 1
+    },
+    {
+      "id": "5d0c3a1f2b7e9a64",
+      "type": "product",
+      "act": "changed",
+      "record": "9c1e44a0b3d2f781",
+      "section": "listing",
+      "object_id": "cyfeed:4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+      "url": "https://shopping.yahoo.co.jp/products/dji-mini-4-pro",
+      "title": "DJI Mini 4 Pro：¥106,700 → ¥99,800",
+      "summary": "价格下降",
+      "image": "_data/rf/product/9c1e44a0b3d2f781/0a0a0a0a0a0a0a0a.jpg",
+      "tags": [],
+      "published_at": null,
+      "fetched_at": 1764001760000,
+      "rev": 2
     }
   ],
   "updated_at": 1764001800000

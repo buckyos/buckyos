@@ -16,6 +16,8 @@
   "items": [
     {
       "id": "5e7a11ed00000000",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:0000000000000000000000000000000000000000000000000000000000000000",
       "url": "https://retry.example.com/a/0",
       "title": "An article of retry",

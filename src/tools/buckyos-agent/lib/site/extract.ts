@@ -1,10 +1,16 @@
 // What a source package's `extract.ts` runs in: Personal Site Protocol §4.2.
 // Polite HTTP (one User-Agent, one request a second per host, conditional
 // requests), HTML / XML through linkedom, feeds, article DOM to blocks, and the
-// Agent's browser for the sources that need it.
+// Agent's browser for the sources that need it; records from JSON-LD, iCalendar,
+// a mail's original or a model (`ctx.jsonld`, `ctx.ics`, `ctx.mail`, `ctx.read`).
 
 import { agentServiceAccess, callAgentService, serviceError } from "../agent_service.ts";
-import { SiteError } from "./types.ts";
+import { icsRecords } from "./ics.ts";
+import { jsonldRecords } from "./jsonld.ts";
+import { mailRecord } from "./mail.ts";
+import { answerToDraft, readableText } from "./read.ts";
+import type { RecordReader } from "./read.ts";
+import { RECORD_SECTIONS, RECORD_TYPES, RECORD_VIAS, SiteError } from "./types.ts";
 import type {
   Extract,
   ExtractCtx,
@@ -14,6 +20,9 @@ import type {
   RawArticle,
   RawBlock,
   RawLink,
+  RecordSection,
+  RecordType,
+  RecordVia,
   SourceDef,
   TextBlockType,
 } from "./types.ts";
@@ -452,7 +461,7 @@ export function mainElement(doc: Document): Element | null {
 /** Runs a script of the package in a background tab of the Agent's browser (Agent Browser Protocol §7.1). */
 export type BrowserRun = (params: { script_path: string; url?: string; args?: unknown }) => Promise<unknown>;
 
-const agentBrowser: BrowserRun = async (params) => {
+export const agentBrowser: BrowserRun = async (params) => {
   const access = agentServiceAccess();
   if (!access) {
     throw new SiteError(
@@ -480,6 +489,34 @@ const agentBrowser: BrowserRun = async (params) => {
   }
 };
 
+const BROWSER_SCHEMA = "buckyos.site.browser/1";
+
+/**
+ * `ctx.browser` with its answers kept in `<package>/fixtures/browser/` (`site try --record`) and given back from there
+ * (`--fixtures`, `inner` null): a source that needs a login runs offline the way it ran with the browser.
+ */
+export function recordedBrowser(dir: string, inner: BrowserRun | null): BrowserRun {
+  return async (params) => {
+    const root = await Deno.realPath(dir);
+    const script = params.script_path.startsWith(`${root}/`) ? params.script_path.slice(root.length + 1) : params.script_path;
+    const key = JSON.stringify({ script, url: params.url ?? null, args: params.args ?? null });
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    const name = Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+    const file = `${dir}/fixtures/browser/${name}.json`;
+    try {
+      const kept = JSON.parse(await Deno.readTextFile(file));
+      if (kept.schema === BROWSER_SCHEMA) return kept.data;
+    } catch {
+      // Not kept yet.
+    }
+    if (!inner) throw new SiteError("program", `no recorded answer of ${script} for ${params.url ?? "(no page)"}: run site try --record first`);
+    const data = await inner(params);
+    await Deno.mkdir(`${dir}/fixtures/browser`, { recursive: true });
+    await Deno.writeTextFile(file, `${JSON.stringify({ schema: BROWSER_SCHEMA, script, url: params.url ?? null, args: params.args ?? null, data }, null, 2)}\n`);
+    return data;
+  };
+}
+
 export interface ExtractEnv {
   source: SourceDef;
   /** The source package: `ctx.browser` scripts are relative to it. */
@@ -492,11 +529,14 @@ export interface ExtractEnv {
   net: Net;
   log: (message: string) => void;
   browser?: BrowserRun;
+  /** The model `ctx.read` uses; without one `ctx.read` fails as a configuration problem. */
+  reader?: RecordReader | null;
 }
 
 export async function extractContext(env: ExtractEnv): Promise<ExtractCtx> {
   const dom = await loadDom();
   const browser = env.browser ?? agentBrowser;
+  let reads = 0;
   return {
     source: env.source,
     state: env.state ?? null,
@@ -542,6 +582,16 @@ export async function extractContext(env: ExtractEnv): Promise<ExtractCtx> {
       });
       return data as T;
     },
+    jsonld: (doc, base) => jsonldRecords(doc, base),
+    ics: (text) => icsRecords(text),
+    mail: (raw) => mailRecord(raw),
+    async read(type, root) {
+      if (!RECORD_TYPES.includes(type)) throw new SiteError("program", `ctx.read reads ${RECORD_TYPES.join(", ")}, not ${type}`);
+      if (!env.reader) throw new SiteError("config", "ctx.read needs a model: this run has none (site try --no-translate has none either)");
+      const base = typeof root === "string" ? undefined : (root.ownerDocument as Document & { URL?: string })?.URL;
+      const answer = await env.reader.read(type, readableText(root, base), `site:${env.source.id}:read:${reads++}`);
+      return answerToDraft(type, answer, base && /^https?:/.test(base) ? base : env.source.home_url);
+    },
   };
 }
 
@@ -563,6 +613,35 @@ function rawBlockProblem(block: unknown): string | null {
     return ok ? null : "has no rows of text";
   }
   return `has the unknown type ${JSON.stringify(block.type)}`;
+}
+
+function recordProblems(value: unknown, at: string): string[] {
+  if (!isRecord(value)) return [`${at} must be an object`];
+  const problems: string[] = [];
+  if (!RECORD_TYPES.includes(value.type as RecordType)) problems.push(`${at}.type must be ${RECORD_TYPES.join(" | ")}`);
+  if (!RECORD_SECTIONS.includes(value.section as RecordSection)) problems.push(`${at}.section must be ${RECORD_SECTIONS.join(" | ")}`);
+  if (!isRecord(value.data)) problems.push(`${at}.data must be the noun's JSON object`);
+  if (value.images !== undefined && !(Array.isArray(value.images) && value.images.every(isHttpUrl))) {
+    problems.push(`${at}.images must list http(s) URLs`);
+  }
+  if (value.body_blocks !== undefined) {
+    if (!Array.isArray(value.body_blocks)) problems.push(`${at}.body_blocks must be a list of blocks`);
+    else {
+      value.body_blocks.forEach((block: unknown, i: number) => {
+        const problem = rawBlockProblem(block);
+        if (problem) problems.push(`${at}.body_blocks[${i}] ${problem}`);
+      });
+    }
+  }
+  if (value.raw !== undefined && (typeof value.raw !== "string" || value.type !== "email")) problems.push(`${at}.raw is a mail's original`);
+  if (value.documents !== undefined) {
+    const ok = Array.isArray(value.documents) && value.type === "order" &&
+      value.documents.every((d) => isRecord(d) && typeof d.kind === "string" && (isHttpUrl(d.url) || typeof d.content_base64 === "string"));
+    if (!ok) problems.push(`${at}.documents are an order's { kind, url | content_base64, … }`);
+  }
+  if (value.gone !== undefined && typeof value.gone !== "boolean") problems.push(`${at}.gone must be true or false`);
+  if (value.via !== undefined && !RECORD_VIAS.includes(value.via as RecordVia)) problems.push(`${at}.via must be ${RECORD_VIAS.join(" | ")}`);
+  return problems;
 }
 
 /** What is wrong with what an `extract` returned; empty when it follows §4.2. */
@@ -595,6 +674,18 @@ export function extractedProblems(value: unknown): string[] {
       problems.push(`${at}.links must list { url, text }`);
     }
   });
+  if (value.records !== undefined) {
+    if (!Array.isArray(value.records)) problems.push("records must be a list");
+    else value.records.forEach((record, index) => problems.push(...recordProblems(record, `records[${index}]`)));
+  }
+  if (value.sections !== undefined) {
+    const day = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const ok = Array.isArray(value.sections) && value.sections.every((s) =>
+      isRecord(s) && RECORD_SECTIONS.includes(s.section as RecordSection) && s.complete === true &&
+      (s.window === undefined || (isRecord(s.window) && day(s.window.from) && day(s.window.to) && s.window.from <= s.window.to))
+    );
+    if (!ok) problems.push("sections must list { section, complete: true, window?: { from, to } } (YYYY-MM-DD)");
+  }
   if (value.state !== undefined && new TextEncoder().encode(JSON.stringify(value.state)).length > MAX_STATE_BYTES) {
     problems.push(`state is larger than ${MAX_STATE_BYTES} bytes`);
   }
@@ -631,5 +722,11 @@ export async function runExtract(dir: string, ctx: ExtractCtx): Promise<Extracte
   }
   const problems = extractedProblems(out);
   if (problems.length) throw new SiteError("program", `${EXTRACT_FILE} returned something else: ${problems.join("; ")}`);
-  return { list: out.list, items: (out.items as RawArticle[]).slice(0, Math.max(0, ctx.limit)), state: out.state };
+  return {
+    list: out.list,
+    items: (out.items as RawArticle[]).slice(0, Math.max(0, ctx.limit)),
+    state: out.state,
+    records: out.records ?? [],
+    sections: out.sections ?? [],
+  };
 }

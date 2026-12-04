@@ -13,8 +13,10 @@
 //   once per outage, to ask the owner whether the Agent should fetch it instead;
 // - a changed reading profile (which topics and sources the owner spent most time on in the last 7 days): once a
 //   week at most, and only when at least MIN_OPENS articles were opened;
-// - another job of the goal (the reading summary, hs-sources) that failed OTHER_FAILURES times in a row: once per
-//   version.
+// - the source that read most with the model (`metrics.read_tokens`: `ctx.read`) in a week, when that was at least
+//   READ_WAKE_TOKENS: once a week at most, to look for a way without the model (JSON-LD, a file, an interface);
+// - another job of the goal (the reading summary, hs-sources, site-things) that failed OTHER_FAILURES times in a row:
+//   once per version.
 // Three things wake nobody; the check tells the owner itself, once per episode:
 // - a source that needs the owner's sign-in (kind `auth`), until it syncs again;
 // - a Zone without a model for translation (a sync's `metrics.pending_reason` is `translate_config`: articles are
@@ -40,6 +42,7 @@ const STALE_PERIODS = 3;
 const OTHER_FAILURES = 3;
 const MIN_OPENS = 5;
 const HS_WAKE_DAYS = 3;
+const READ_WAKE_TOKENS = 100_000;
 const DAY_MS = 24 * 3600 * 1000;
 const READING_EVERY_MS = 7 * DAY_MS;
 const UNKNOWN_PERIOD_SECS = 8 * 3600; // a job on a cron timetable: stale after a day
@@ -62,6 +65,8 @@ type State = {
   library?: Record<string, Library>;
   spider_at?: number;
   spider_error?: string;
+  /** What the sources' syncs spent on the model this week, by source: `ctx.read` and all, and the last run counted. */
+  spend?: { from: number; by: Record<string, { read: number; tokens: number; last: number }> };
 };
 type Notify = { title: string; message: string; url: string; level: string };
 type SpiderSource = { id: string; title?: string; state?: string; job?: string; version?: string | null; added_by?: string };
@@ -121,6 +126,7 @@ export default async function check(ctx: Ctx, state: State | null) {
     library: state?.library,
     spider_at: state?.spider_at,
     spider_error: state?.spider_error,
+    spend: { from: state?.spend?.from ?? slot, by: { ...state?.spend?.by } },
   };
   let noModel = false; // a sync fetched articles that no model could translate
   let published = false; // a sync published something: translation works
@@ -143,6 +149,12 @@ export default async function check(ctx: Ctx, state: State | null) {
       continue;
     }
     const id = job.job_id.slice("src-".length);
+    const spent = next.spend!.by[id] ??= { read: 0, tokens: 0, last: 0 };
+    if (last && last.ended_at_ms > spent.last) {
+      spent.read += Number(last.metrics?.read_tokens) || 0;
+      spent.tokens += Number(last.metrics?.tokens) || 0;
+      spent.last = last.ended_at_ms;
+    }
     if (!job.enabled) {
       next.sources![id] = { seen_at: slot };
       continue;
@@ -273,6 +285,22 @@ export default async function check(ctx: Ctx, state: State | null) {
     }
   } else {
     next.hs = state?.hs;
+  }
+
+  // Once a week: the source that read most with the model.
+  if (slot - next.spend!.from >= 7 * DAY_MS) {
+    const newWeek = () =>
+      next.spend = { from: slot, by: Object.fromEntries(Object.entries(next.spend!.by).map(([id, entry]) => [id, { read: 0, tokens: 0, last: entry.last }])) };
+    const [top, spent] = Object.entries(next.spend!.by).sort((a, b) => b[1].read - a[1].read)[0] ?? [];
+    if (top && spent.read >= READ_WAKE_TOKENS) {
+      const all = Object.values(next.spend!.by).reduce((sum, entry) => sum + entry.tokens, 0);
+      wake.push({
+        reason: `source ${top} read with the model (ctx.read) for ${spent.read} tokens in 7 days, of ${all} the syncs used: look for a way without the model`,
+        mark: newWeek,
+      });
+    } else {
+      newWeek();
+    }
   }
 
   const reading = ctx.jobs?.find((job) => job.job_id === "site-reading")?.last_run;

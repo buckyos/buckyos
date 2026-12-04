@@ -304,6 +304,17 @@ fn cut(text: &str, max: usize) -> String {
     out
 }
 
+fn notify_summary(mut body: String, lookup: &str) -> String {
+    let lookup = &lookup[..lookup.floor_char_boundary(MAX_EVENT_SUMMARY_BYTES - '…'.len_utf8())];
+    let available = MAX_EVENT_SUMMARY_BYTES - lookup.len();
+    if body.len() > available {
+        body.truncate(body.floor_char_boundary(available - '…'.len_utf8()));
+        body.push('…');
+    }
+    body.push_str(lookup);
+    body
+}
+
 /// The bus record of a notification shown in conversation `session` (the
 /// Agent INBOX session): `(key, event)` of the `_notify` subscription.
 pub fn notify_event(data: &NotifyDeliveredData, session: &str) -> (String, AgentEvent) {
@@ -335,10 +346,11 @@ pub fn notify_event(data: &NotifyDeliveredData, session: &str) -> (String, Agent
                 .join(", ")
         ));
     }
-    summary.push_str(&format!(
+    let lookup = format!(
         " — check the current state with `agent-session notify show {}`",
         data.notify_id
-    ));
+    );
+    let summary = notify_summary(summary, &lookup);
     let key = format!("notify:{}:{session}", data.notify_id);
     (
         key,
@@ -387,12 +399,12 @@ pub fn notify_closed_event(view: &NotifyView, session: &str) -> (String, AgentEv
             view.closed_reason.as_deref().map(|r| format!(" ({})", cut(r, 120))).unwrap_or_default()
         ),
     };
-    let summary = format!(
-        "[notify {}] {} — {what}; `agent-session notify show {}` has the whole question and answer",
-        view.notify_id,
-        cut(&title, 160),
+    let body = format!("[notify {}] {} — {what}", view.notify_id, cut(&title, 160));
+    let lookup = format!(
+        "; `agent-session notify show {}` has the whole question and answer",
         view.notify_id
     );
+    let summary = notify_summary(body, &lookup);
     (
         format!("notify-closed:{}:{session}", view.notify_id),
         AgentEvent {

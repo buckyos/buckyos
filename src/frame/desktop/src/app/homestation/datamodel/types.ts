@@ -1,5 +1,5 @@
 import type { ndn } from 'buckyos'
-import type { CommentType, ContentType, Did, EntryUrl, FeedObject, ObjId, PublicationCategory } from '../protocol/feed'
+import type { Did, EntryUrl, ObjId } from '../protocol/feed'
 
 export type IdentityKind = 'person' | 'site' | 'agent' | 'self'
 
@@ -56,8 +56,8 @@ export interface EmbeddedView {
 
 export interface FeedItemView {
   objId: ObjId
-  object: FeedObject
-  contentType: ContentType | 'comment' | 'reaction'
+  object: ndn.FeedObject
+  contentType: ndn.FeedContentType | 'comment' | 'reaction'
   publisher: IdentityView
   originalAuthor?: string
   capturedFrom?: string
@@ -70,7 +70,7 @@ export interface FeedItemView {
   cover?: ResolvedMedia
   wrappedFile?: ndn.FileObjectJson
   embedded?: EmbeddedView
-  category?: PublicationCategory
+  category?: ndn.FeedPublicationCategory
   createdAt: number
   isOwn: boolean
 }
@@ -186,7 +186,7 @@ export interface CommentSourcePath {
 export interface CommentView {
   objId: ObjId
   item: FeedItemView
-  commentType: CommentType
+  commentType: ndn.FeedCommentType
   targetObjId: ObjId
   onOldVersion: boolean
   targetVersion: number
@@ -324,7 +324,7 @@ export interface CandidatePage {
 
 export type ReaderIdentity = { kind: 'owner' } | { kind: 'anonymous' } | { kind: 'did'; did: Did }
 
-export type PublishedKindFilter = 'all' | 'posts' | 'comments' | 'reposts' | 'reactions' | PublicationCategory
+export type PublishedKindFilter = 'all' | 'posts' | 'comments' | 'reposts' | 'reactions' | ndn.FeedPublicationCategory
 
 export interface PublishedEntryView {
   entry: EntryUrl
@@ -332,7 +332,7 @@ export interface PublishedEntryView {
   head: EntryState
   audience: AudienceView
   task?: PublishTask
-  kind: 'post' | 'comment' | 'repost' | 'quote' | 'like' | 'bookmark'
+  kind: 'post' | 'comment' | 'repost' | 'quote' | 'like' | 'dislike' | 'bookmark'
   publishedAt: number
   /** Listed in the zone feed (§4.6). */
   zoneFeed?: boolean

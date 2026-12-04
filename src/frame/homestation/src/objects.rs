@@ -115,8 +115,45 @@ pub fn get_feed(conn: &Conn, obj_id: &str) -> HsResult<Option<FeedObject>> {
     }
 }
 
+/// The main fields of a noun object for search: a product's name and brand, an event's title
+/// and place, the item names of an order, a mail's subject and sender.
+pub fn record_search_text(kind: &str, body: &Value) -> String {
+    let at = |path: &[&str]| path.iter().try_fold(body, |v, key| v.get(key)).and_then(Value::as_str).map(str::to_string);
+    let parts: Vec<String> = match kind {
+        OBJ_TYPE_PRODUCT => [at(&["name"]), at(&["brand"])].into_iter().flatten().collect(),
+        OBJ_TYPE_EVENT => [at(&["title"]), at(&["place", "name"]), at(&["place", "address"]), at(&["place", "locality"])].into_iter().flatten().collect(),
+        OBJ_TYPE_ORDER => body
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|i| i.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+            .unwrap_or_default(),
+        OBJ_TYPE_MAIL => [at(&["subject"]), at(&["from", "name"]), at(&["from", "email"])].into_iter().flatten().collect(),
+        _ => vec![],
+    };
+    parts.join("\n")
+}
+
+/// What a Feed Object is found by: its own text and, when it wraps a stored noun object, that
+/// object's main fields.
+pub fn feed_search_text(conn: &Conn, obj: &FeedObject) -> HsResult<String> {
+    let mut text = obj.search_text();
+    if let Some(wraps) = obj.wraps.as_deref().filter(|w| obj_type_of(w).is_some_and(|t| is_record_type(&t))) {
+        if let Some(record) = get_object(conn, wraps)? {
+            let extra = record_search_text(&record.obj_type, &record.body);
+            if !extra.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&extra);
+            }
+        }
+    }
+    Ok(text)
+}
+
 /// Searchable facts of a Feed Object; `entry_valid` is the namespace check result (A46).
 pub fn index_feed(conn: &Conn, obj_id: &str, obj: &FeedObject, entry_valid: bool) -> HsResult<()> {
+    let text = feed_search_text(conn, obj)?;
     conn.execute(
         "INSERT INTO feed_index(owner, obj_id, publisher, kind, comment_type, content_type, entry, entry_valid, target, wraps, iat, category, text, tags)
          VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
@@ -132,11 +169,11 @@ pub fn index_feed(conn: &Conn, obj_id: &str, obj: &FeedObject, entry_valid: bool
             obj.content.as_ref().map(|c| c.content_type.as_str()),
             obj.entry,
             entry_valid as i64,
-            obj.comment_target(),
+            obj.comment_target_key(),
             obj.wraps.as_deref().map(normalize_obj_id),
             obj.iat as i64,
             obj.publication_category,
-            obj.search_text(),
+            text,
             serde_json::to_string(&obj.tags)?,
             conn.owner,
         ],
@@ -454,7 +491,7 @@ pub async fn load_local(db: &Db, store: &Storage, obj_id: &str) -> HsResult<Opti
         return Ok(Some(obj));
     }
     let kind = obj_type_of(&id).unwrap_or_default();
-    if kind != OBJ_TYPE_FILE && kind != OBJ_TYPE_DIR && kind != ndn_lib::OBJ_TYPE_CHUNK_LIST {
+    if kind != OBJ_TYPE_FILE && kind != OBJ_TYPE_DIR && kind != ndn_lib::OBJ_TYPE_CHUNK_LIST && !is_record_type(&kind) {
         return Ok(None);
     }
     let Some(body) = store.get_named_object(&id).await? else { return Ok(None) };
@@ -487,7 +524,30 @@ pub fn object_id(kind: &str, body: &str) -> HsResult<String> {
     if kind == ndn_lib::OBJ_TYPE_CHUNK_LIST {
         return ndn_lib::ChunkList::from_json(body).map(|list| list.gen_obj_id().0.to_string()).map_err(|e| bad(e.to_string()));
     }
+    if is_record_type(kind) {
+        return check_record(kind, serde_json::from_str(body)?).map(|(id, _)| id).map_err(bad);
+    }
     obj_id_of(kind, &serde_json::from_str(body)?).map(|(id, _)| id).map_err(bad)
+}
+
+/// The noun objects a FeedObject may wrap (`CYFS 标准对象` §19–§23).
+pub const RECORD_TYPES: [&str; 4] = [OBJ_TYPE_PRODUCT, OBJ_TYPE_ORDER, OBJ_TYPE_EVENT, OBJ_TYPE_MAIL];
+
+pub fn is_record_type(kind: &str) -> bool {
+    RECORD_TYPES.contains(&kind)
+}
+
+/// A noun object as received: its rules and canonical form. Returns its ObjId and the files it holds.
+pub fn check_record(kind: &str, value: Value) -> Result<(String, Vec<String>), String> {
+    let (id, children) = match kind {
+        OBJ_TYPE_PRODUCT => ndn_lib::ProductObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
+        OBJ_TYPE_ORDER => ndn_lib::OrderObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
+        OBJ_TYPE_EVENT => ndn_lib::EventObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
+        OBJ_TYPE_MAIL => ndn_lib::MailObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
+        other => return Err(format!("{other} is not a record type")),
+    }
+    .map_err(ndn_message)?;
+    Ok((id.to_string(), children.iter().map(ToString::to_string).collect()))
 }
 
 pub fn object_dependencies(id: &str, body: &str) -> HsResult<Vec<String>> {
@@ -502,6 +562,9 @@ pub fn object_dependencies(id: &str, body: &str) -> HsResult<Vec<String>> {
     }
     if id.obj_type == ndn_lib::OBJ_TYPE_CHUNK_LIST {
         return Ok(ndn_lib::ChunkList::from_json(body).map_err(|e| bad(e.to_string()))?.body.into_iter().map(|id| id.to_string()).collect());
+    }
+    if is_record_type(&id.obj_type) {
+        return check_record(&id.obj_type, serde_json::from_str(body)?).map(|(_, children)| children).map_err(bad);
     }
     Err(bad("unsupported attachment object type"))
 }

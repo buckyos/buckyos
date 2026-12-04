@@ -8,7 +8,7 @@
 use crate::db::{get_setting, set_setting, Conn};
 use crate::error::{bad, HsError, HsResult};
 use crate::objects::get_feed;
-use crate::protocol::normalize_obj_id;
+use crate::protocol::{normalize_obj_id, FeedObjectExt};
 use crate::selection::effective_tags;
 use crate::settings::UserSettings;
 use crate::{new_id, now_ms, Station};

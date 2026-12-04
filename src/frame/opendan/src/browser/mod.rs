@@ -42,6 +42,7 @@ mod screen_tests;
 pub mod sessions;
 pub mod sign_ins;
 pub mod storage;
+pub mod things;
 #[cfg(test)]
 mod tests;
 pub mod transfer;
@@ -226,6 +227,7 @@ pub struct BrowserModule {
     closed: AtomicBool,
     background: background::Background,
     visits: Mutex<visits::Visits>,
+    things: Mutex<things::Things>,
     sign_ins: Mutex<sign_ins::SignIns>,
     storage: storage::Storage,
     /// What pages show outside themselves, for the screens.
@@ -283,6 +285,7 @@ impl BrowserModule {
         let written = groups.to_json();
         let visits = visits::Visits::open(groups_file.parent().expect("groups.json has a directory"), cfg.visits);
         let sign_ins = sign_ins::SignIns::open(groups_file.parent().expect("groups.json has a directory"));
+        let things = things::Things::open(groups_file.parent().expect("groups.json has a directory"));
         let outside = requests::Outside::new(&tuning.dirs.clone().unwrap_or_else(|| BrowserDirs::of(&deps.agent_root)), tuning.screen.dialog);
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -318,6 +321,7 @@ impl BrowserModule {
             closed: AtomicBool::new(false),
             background: background::Background::default(),
             visits: Mutex::new(visits),
+            things: Mutex::new(things),
             sign_ins: Mutex::new(sign_ins),
             storage: storage::Storage::default(),
             outside,
@@ -1275,6 +1279,9 @@ impl BrowserModule {
         }
         self.note_visit();
         self.visits().flush(now_ms(), false);
+        if watched {
+            self.note_things();
+        }
         if self.idle().is_some() {
             let mut life = self.life.lock().await;
             if let Some(unused) = self.idle() {

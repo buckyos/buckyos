@@ -117,11 +117,11 @@ export const agentBrowserSiteEn: Record<string, string> = {
   'agentBrowser.manage.title': 'Manage my reading',
 
   'agentBrowser.manage.visits.clear': 'Clear browsing records',
-  'agentBrowser.manage.visits.clearBody': 'The list of pages you looked at in {{name}}’s browser is deleted. New pages are recorded while the switch is on.',
+  'agentBrowser.manage.visits.clearBody': 'The list of pages you looked at in {{name}}’s browser, and the products and events read from them, are deleted. New pages are recorded while the switch is on.',
   'agentBrowser.manage.visits.clearTitle': 'Clear browsing records?',
   'agentBrowser.manage.visits.count': 'Pages recorded: {{count}}',
   'agentBrowser.manage.visits.empty': 'Nothing is recorded yet.',
-  'agentBrowser.manage.visits.hint': 'The pages you look at in {{name}}’s browser while you operate it: address (without what follows “?” or “#”), title and how long. Not while you enter a password, and not while {{name}} operates.',
+  'agentBrowser.manage.visits.hint': 'The pages you look at in {{name}}’s browser while you operate it: address (without what follows “?” or “#”), title and how long, and the products and events a page describes for search engines, which {{name}} keeps in your library. Not while you enter a password, and not while {{name}} operates.',
   'agentBrowser.manage.visits.title': 'Browsing records',
   'agentBrowser.manage.visits.unavailable': '{{name}} did not answer, so its browsing records cannot be shown.',
 
@@ -330,11 +330,11 @@ export const agentBrowserSiteZh: Record<string, string> = {
   'agentBrowser.manage.title': '管理我的阅读',
 
   'agentBrowser.manage.visits.clear': '清除浏览记录',
-  'agentBrowser.manage.visits.clearBody': '你在 {{name}} 的浏览器里看过的页面列表会被删除。开关开着时会继续记新的。',
+  'agentBrowser.manage.visits.clearBody': '你在 {{name}} 的浏览器里看过的页面列表，以及从这些页面读到的商品和活动，会被删除。开关开着时会继续记新的。',
   'agentBrowser.manage.visits.clearTitle': '清除浏览记录？',
   'agentBrowser.manage.visits.count': '记下的页面：{{count}}',
   'agentBrowser.manage.visits.empty': '还没有记录。',
-  'agentBrowser.manage.visits.hint': '你操作 {{name}} 的浏览器时看过的页面：网址（不含“?”和“#”之后的部分）、标题和停留时间。你输入密码期间不记，{{name}} 操作期间也不记。',
+  'agentBrowser.manage.visits.hint': '你操作 {{name}} 的浏览器时看过的页面：网址（不含“?”和“#”之后的部分）、标题和停留时间；页面写给搜索引擎看的商品和活动信息也会记下，由 {{name}} 收进你的资料库。你输入密码期间不记，{{name}} 操作期间也不记。',
   'agentBrowser.manage.visits.title': '浏览记录',
   'agentBrowser.manage.visits.unavailable': '{{name}} 没有应答，暂时看不到它的浏览记录。',
 

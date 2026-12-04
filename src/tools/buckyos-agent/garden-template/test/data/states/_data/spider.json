@@ -378,7 +378,7 @@
     "enabled": true
   },
   "limits": {
-    "translate_tokens_per_day": 1000000
+    "model_tokens_per_day": 1000000
   },
   "maintainer": null,
   "gardens": {},

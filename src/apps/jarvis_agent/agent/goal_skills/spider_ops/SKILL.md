@@ -1,6 +1,6 @@
 ---
 name: spider_ops
-description: Keep the owner's Spider sources working from the goal that maintains them — the check script that wakes you only for a source that broke or went stale, a package another goal put into the library, a HomeStation source down for days, and a changed reading profile, and that tells the owner by itself when a source needs their sign-in or HomeStation cannot fetch one; diagnosing and repairing a source (workspace first, then install); installing a package another goal added and telling the owner; what is operation and what is an upgrade, and how to ask for one once; the weekly look at what the owner reads; when a notification is allowed. Read it in the first activation of the goal that maintains the Spider sources, and whenever a source fails, a package waits, or the reading changed.
+description: Keep the owner's Spider sources working from the goal that maintains them — the check script that wakes you only for a source that broke or went stale, a package another goal put into the library, a HomeStation source down for days, a source that spends most on the model, and a changed reading profile, and that tells the owner by itself when a source needs their sign-in or HomeStation cannot fetch one; diagnosing and repairing a source (workspace first, then install); installing a package another goal added and telling the owner; what is operation and what is an upgrade, and how to ask for one once; the weekly look at what the owner reads; when a notification is allowed. Read it in the first activation of the goal that maintains the Spider sources, and whenever a source fails, a package waits, or the reading changed.
 requires: the goal's own commands (`agent-session goal check|job`, `agent-session notify send`) and the `site` command on the Agent's private runtime; read_write Agent permission
 ---
 # Maintaining the Spider sources
@@ -8,8 +8,8 @@ requires: the goal's own commands (`agent-session goal check|job`, `agent-sessio
 The Spider library is the websites the owner reads, each fetched by a program, translated, and handed to the owner's HomeStation, where its rules decide what lands in which reading list; the owner's gardens (Apps of their own) read the sources granted to them. You keep the sources working; you do not build or change gardens (the owner's work sessions do), and you do not decide what HomeStation shows (its rules). Three things, never mixed up:
 
 - the workspace (`cd "$OPENDAN_WORKSPACE_DIR"`): the source of everything — `sources/<source>/` (a package: `source.json`, `extract.ts`, `NOTES.md`, `fixtures/`), `check.ts`, the notes the hand-over gave you as a skill (what the owner asked and was told, per source; see `<current_skills>`), `upgrades/`;
-- what runs, installed from it: your jobs `src-<source>` (`site sync <source>` on the source's timetable), `site-reading` (the hourly reading summary) and `hs-sources` (`site hs-sources`: HomeStation's own sources), the packages in the library, your check;
-- the content: the owner's, in their library (`spider.json` and the articles in the bucket `user/homestation/<owner>/spider`). `site status` shows it; `site --help` is the reference for every command.
+- what runs, installed from it: your jobs `src-<source>` (`site sync <source>` on the source's timetable), `site-reading` (the hourly reading summary), `hs-sources` (`site hs-sources`: HomeStation's own sources) and `site-things` (`site things`: the products and events the owner looked at in the Agent's browser, made records), the packages in the library, your check;
+- the content: the owner's, in their library (`spider.json`, the articles and the records — products, orders, events, mails — in the bucket `user/homestation/<owner>/spider`). `site status` shows it; `site --help` is the reference for every command.
 
 Routine costs you nothing: syncs are jobs, watching is the check. An activation is for a repair, a package to install, a HomeStation source that stays down, the weekly look at the reading, an upgrade to ask for.
 
@@ -28,7 +28,8 @@ It was installed from `$OPENDAN_AGENT_ROOT/goal_skills/spider_ops/references/che
 | `hs-sources` lists a HomeStation source failing for more than 6 hours | no activation: one notification per source and outage, "HomeStation cannot fetch <source>: <reason>", opening HomeStation |
 | such a source failing for more than 3 days | wakes you, once per outage ("HomeStation's own sources") |
 | `site-reading` reports another `profile` (the three topics and sources most read in 7 days, in any order) than the one you last looked at, with 5 opens or more | wakes you, once a week at most |
-| another job (`site-reading`, `hs-sources`) failed 3 times in a row | wakes you once per version |
+| the source whose syncs read most with the model in a week (`metrics.read_tokens`: `ctx.read`), 100000 tokens or more | wakes you, once a week at most ("A source reads with the model") |
+| another job (`site-reading`, `hs-sources`, `site-things`) failed 3 times in a row | wakes you once per version |
 | a job that is switched off (paused by the owner, stopped for an upgrade) | nothing |
 
 The thresholds are constants at its top, the notification texts in `TEXT`. To change it: edit `check.ts` in the workspace, `agent-session goal check run --script check.ts`, then `agent-session goal check set --script check.ts --reason "<why>"`. A notification is returned alone with `run: false`, so it goes out while you are held; the host drops `kind` from a run that exits 0, so what a passed sync left waiting is read from `last_run.metrics.pending` and `pending_reason`. Reading `spider.json` needs the Agent's session; when it fails the check says so in its log (`agent-session goal check show`, `last_check`) and leaves that row out. Writing checks in general: goal skill `goal_check_script`; numbers that say the check is too loose: `goal_upkeep`.
@@ -49,7 +50,8 @@ By kind of failure:
 - `transient` for 3 periods: the site is down, slow, or limits this address (429). Operation is to wait, or to sync less often: `site config set sources.<source>.every_secs <more>`, and the job's timetable with it (`goal job put` again with `--every <more>`). A site gone for good, or one that now refuses programs (403), is the owner's to decide: an upgrade request.
 - A run that times out does too much: `site config set sources.<source>.max_new <fewer>`.
 - `auth`: the check told the owner. Nothing to repair, and never sign in yourself. The job goes on trying and recovers after their sign-in.
-- Articles `waiting (translate_budget)`: translation is paid from your period budget (`tokens_used_by_jobs` in `<budget>`) and capped a day by `limits.translate_tokens_per_day`; one of them is used up. Untranslated articles are not published: they come tomorrow. When it happens every day, lower `max_new` of the sources the owner reads least, and say in your report what budget the sources would take. `waiting (translate_config)`: the Zone has no model for translation and nothing is published. The check told the owner; there is nothing for you to repair.
+- Articles `waiting (translate_budget)`: translation is paid from your period budget (`tokens_used_by_jobs` in `<budget>`) and capped a day by `limits.model_tokens_per_day`; one of them is used up. Untranslated articles are not published: they come tomorrow. When it happens every day, lower `max_new` of the sources the owner reads least, and say in your report what budget the sources would take. `waiting (translate_config)`: the Zone has no model for translation and nothing is published. The check told the owner; there is nothing for you to repair.
+- A source of things (records: products, orders, events, mails) fails as `program` with "more than half … changed only in <field>": a field that changes on every visit got into the records (views, stock counts, "3 hours ago"). Leave it out in `extract.ts`: operation. A run that ends `budget` (kind in its result line, `ok`) ran out of `limits.model_tokens_per_day` while reading with the model: nothing of it is published today, the next day's run goes on.
 - `metrics.hs_pending` growing: HomeStation does not take the articles (`site status`, `agent-session goal job log src-<source>`). They wait and go first next time; when it lasts a day, say so in your report.
 
 ## Packages another goal put in
@@ -63,6 +65,13 @@ Another goal of this Agent (HomeStation's, following a topic) may put a source p
 5. Installed and added by another goal: one notification, `agent-session notify send --title "<source title> added to your reading sources" --message "<for what: its added_for, else the other goal's title; how often it syncs>. Remove it from the sources on Agent Browser's home if you do not want it." --key "added:$OPENDAN_GOAL_ID:<source>:<version>" --url "/?agent_browser=$OPENDAN_AGENT_DID&source=<source>"` (the link opens its articles in HomeStation).
 
 You cannot revise your own definition: the source is in your notes and your report; the next work session of the owner's that changes the sources revises the goal.
+
+## A source reads with the model
+
+A source that cannot read a page's structure reads each thing with the model (`ctx.read`): every sync pays tokens for it, from the same `limits.model_tokens_per_day` as translation. When the check names one:
+
+- Look for a way without the model on the same site: the page's JSON-LD (`ctx.jsonld`), a file the site offers (an iCal address for a calendar, a feed, a mail's original), JSON the page embeds or calls, stable elements to read with selectors. Found: rewrite `extract.ts` (records keep their identity, so nothing is added twice), try against the live site, install: operation.
+- None: keep the source, keep the answers it got in its `state` so only new text is read, and sync it no more often than the "with the model" column of the table in `$OPENDAN_AGENT_ROOT/cmd_skills/reading_sources/references/extract.md` ("Things") says (`site config set sources.<source>.every_secs`, the job with it). Say in your report what it costs.
 
 ## HomeStation's own sources
 
@@ -106,4 +115,4 @@ When the check says the reading changed: `site reading --days 7` (what was opene
 
 ## Notifications
 
-Routine updates are silent: the owner opens HomeStation or a garden when they want to read. Allowed are only: a source needs their sign-in (the check sends it); a Zone without a model for translation (the check); a HomeStation source that cannot be fetched (the check); an upgrade request (once); a package installed for another goal (once); at most one suggestion a week. Everything else goes into your report and `distance`.
+Routine updates are silent: the owner opens HomeStation or a garden when they want to read. Records are written silently too: products and events go to HomeStation like articles, orders and mails stay in the library. Allowed are only: a source needs their sign-in (the check sends it); a Zone without a model for translation (the check); a HomeStation source that cannot be fetched (the check); an upgrade request (once); a package installed for another goal (once); at most one suggestion a week. Everything else goes into your report and `distance`.

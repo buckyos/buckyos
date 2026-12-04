@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 struct CommentRow {
     id: String,
     publisher: String,
-    comment_type: CommentType,
+    comment_type: FeedCommentType,
     target: String,
     entry: Option<String>,
     iat: i64,
@@ -56,7 +56,7 @@ fn comments_on(conn: &Conn, targets: &[String]) -> HsResult<Vec<CommentRow>> {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for (id, publisher, ct, target, entry, iat, valid) in rows {
-            let Some(comment_type) = ct.as_deref().and_then(CommentType::parse) else { continue };
+            let Some(comment_type) = ct.as_deref().and_then(FeedCommentType::parse) else { continue };
             out.push(CommentRow { id, publisher, comment_type, target, entry: if valid != 0 { entry } else { None }, iat });
         }
     }
@@ -123,7 +123,7 @@ pub fn stats(conn: &Conn, ctx: &ViewCtx, obj_id: &str, view: &str) -> HsResult<V
     let rows = comments_on(conn, std::slice::from_ref(&obj_id))?;
     let mut text = HashSet::new();
     let mut quotes = HashSet::new();
-    let mut keys: HashMap<CommentType, HashSet<String>> = HashMap::new();
+    let mut keys: HashMap<FeedCommentType, HashSet<String>> = HashMap::new();
     let mut contested = 0;
     for row in &rows {
         if !in_view(conn, row, view, &target_publisher, &ctx.owner)? {
@@ -139,10 +139,10 @@ pub fn stats(conn: &Conn, ctx: &ViewCtx, obj_id: &str, view: &str) -> HsResult<V
         }
         let logical = row.entry.clone().unwrap_or_else(|| row.id.clone());
         match row.comment_type {
-            CommentType::Text => {
+            FeedCommentType::Text => {
                 text.insert(logical);
             }
-            CommentType::Quote => {
+            FeedCommentType::Quote => {
                 quotes.insert(logical);
             }
             t => {
@@ -167,10 +167,10 @@ pub fn stats(conn: &Conn, ctx: &ViewCtx, obj_id: &str, view: &str) -> HsResult<V
         "asOf": synced_at.unwrap_or_else(now_ms),
         "sync": sync,
         "textComments": text.len(),
-        "likes": keys.get(&CommentType::Like).map_or(0, |k| k.len()),
-        "reposts": keys.get(&CommentType::Repost).map_or(0, |k| k.len()),
+        "likes": keys.get(&FeedCommentType::Like).map_or(0, |k| k.len()),
+        "reposts": keys.get(&FeedCommentType::Repost).map_or(0, |k| k.len()),
         "quotes": quotes.len(),
-        "bookmarks": keys.get(&CommentType::Bookmark).map_or(0, |k| k.len()),
+        "bookmarks": keys.get(&FeedCommentType::Bookmark).map_or(0, |k| k.len()),
         "contested": contested,
     });
     let claimed: Option<String> = crate::db::get_setting(conn, &format!("claimed:{obj_id}"))?;
@@ -200,7 +200,7 @@ impl Station {
         let ctx = self.view_ctx(crate::audience::Reader::Owner).await?;
         let obj_id = normalize_obj_id(obj_id);
         let view = view.to_string();
-        let filter = CommentType::parse(comment_type).ok_or_else(|| HsError::BadRequest("unknown comment type".into()))?;
+        let filter = FeedCommentType::parse(comment_type).ok_or_else(|| HsError::BadRequest("unknown comment type".into()))?;
         let collector_names: HashMap<String, String> = ctx.settings.collectors.iter().map(|c| (c.did.clone(), c.name.clone())).collect();
         self.db
             .call(move |c| {

@@ -5,7 +5,7 @@
 use crate::contacts::ContactInfo;
 use crate::error::HsResult;
 use crate::evaluation::{latest_record, overrides_for, EvalRequest, EvalTarget, RULES_PROFILE};
-use crate::objects::get_feed;
+use crate::objects::{feed_search_text, get_feed};
 use crate::protocol::*;
 use crate::publish::get_head;
 use crate::resources::ResourceState;
@@ -43,7 +43,7 @@ pub fn dimension_of_tag(tag: &str) -> &'static str {
         "ai_full" | "ai_assisted" => "generation_method",
         "low_quality" => "quality",
         "ad" => "ad",
-        _ => tag_dimension(tag),
+        _ => feed_tag_dimension(tag),
     }
 }
 
@@ -603,12 +603,12 @@ impl Station {
                     let Some(feed) = get_feed(c, &obj_id)? else { continue };
                     let reason: Value = serde_json::from_str(&reason).unwrap_or_default();
                     let code = reason.get("code").and_then(Value::as_str).unwrap_or_default();
-                    let content_type = feed.content.as_ref().map(|c| c.content_type);
+                    let content_type = feed.content.as_ref().map(|c| c.content_type.clone());
                     let matches = match query.filter.as_str() {
                         "following" => code == "followed" || code == "friend",
-                        "images" => content_type == Some(ContentType::Image),
-                        "videos" => content_type == Some(ContentType::Video),
-                        "longform" => content_type == Some(ContentType::Article),
+                        "images" => content_type == Some(FeedContentType::Image),
+                        "videos" => content_type == Some(FeedContentType::Video),
+                        "longform" => content_type == Some(FeedContentType::Article),
                         "news" => feed.source.is_some(),
                         _ => true,
                     };
@@ -622,7 +622,7 @@ impl Station {
                         }
                     }
                     if !search.is_empty() {
-                        let mut haystack = vec![feed.search_text().to_lowercase(), names.get(&feed.publisher).cloned().unwrap_or_default().to_lowercase()];
+                        let mut haystack = vec![feed_search_text(c, &feed)?.to_lowercase(), names.get(&feed.publisher).cloned().unwrap_or_default().to_lowercase()];
                         if let Some(source) = &feed.source {
                             haystack.push(source.original_author.clone().unwrap_or_default().to_lowercase());
                         }

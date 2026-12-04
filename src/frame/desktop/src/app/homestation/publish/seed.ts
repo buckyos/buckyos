@@ -5,7 +5,7 @@ import type { ndn } from 'buckyos'
 import type { HomeStationCompose } from '../launch'
 import type { AttachmentInput, EditInput, PublishInput } from '../datamodel/inputs'
 import type { AudienceSpec, CardView, DraftInput, DraftMode, DraftView, IdentityView, WrappedBody } from '../datamodel/types'
-import type { Did, ObjId } from '../protocol/feed'
+import { composeCategory, type Did, type ObjId } from '../protocol/feed'
 import { IMAGE_PREFIX } from '../article/schema'
 import type { MentionPick } from '../ui/mentions'
 
@@ -105,7 +105,7 @@ export function seedFromCard(view: CardView, body: WrappedBody | null, identity:
     audience: item.audience.spec,
     tags: object.tags ?? [],
     userStatus: content?.user_status ?? null,
-    ...(object.publication_category ? { category: object.publication_category } : {}),
+    ...(composeCategory(object.publication_category) ? { category: composeCategory(object.publication_category) } : {}),
   }
   const ready = body?.state === 'ready' ? body : null
   const article: ArticleSeed = mode === 'article'

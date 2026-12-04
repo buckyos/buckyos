@@ -18,7 +18,7 @@ import type {
 } from '../datamodel/types'
 import { EMPTY_PERSONAL } from '../datamodel/types'
 import type { ndn } from 'buckyos'
-import type { CommentType, Did, EntryUrl, FeedContent, FeedHead, FeedObject, FeedSource, ObjId, PublicationCategory } from '../protocol/feed'
+import type { Did, EntryUrl, FeedHead, ObjId } from '../protocol/feed'
 import type { TagOverride } from '../store/types'
 
 export interface MockIdentity {
@@ -33,7 +33,7 @@ export interface MockIdentity {
 
 export interface StoredObject {
   objId: ObjId
-  object: FeedObject
+  object: ndn.FeedObject
   verification: 'verified' | 'unverified' | 'wrapper_only'
   privateCapture?: boolean
 }
@@ -171,7 +171,7 @@ export function feedEntry(did: Did, key: string): EntryUrl {
   return `https://${zoneOf(did)}/home/${userOf(did)}/feed/@/${key}`
 }
 
-export function reactionEntry(did: Did, target: ObjId, type: CommentType): EntryUrl {
+export function reactionEntry(did: Did, target: ObjId, type: ndn.FeedCommentType): EntryUrl {
   return `https://${zoneOf(did)}/home/${userOf(did)}/reactions/@/${keyDigest(`${did}|${target}|${type}`)}`
 }
 
@@ -180,13 +180,13 @@ interface PostSpec {
   publisher: Did
   key?: string
   ageHours: number
-  content?: FeedContent
+  content?: ndn.FeedContent
   wraps?: ObjId
-  comment?: { type: CommentType; target: ObjId }
+  comment?: { type: ndn.FeedCommentType; target: ObjId }
   tags?: string[]
-  source?: FeedSource
+  source?: ndn.FeedSource
   link?: string
-  category?: PublicationCategory
+  category?: ndn.FeedPublicationCategory
   audience?: AudienceSpec
   verification?: StoredObject['verification']
   privateCapture?: boolean
@@ -276,7 +276,7 @@ export function seedDatabase(now: number, options: { empty?: boolean; noSpider?:
   const put = (spec: PostSpec): ObjId => {
     const objId = oid(spec.alias)
     const entry = spec.key ? (spec.comment && ['like', 'bookmark', 'repost'].includes(spec.comment.type) ? reactionEntry(spec.publisher, spec.comment.target, spec.comment.type) : feedEntry(spec.publisher, spec.key)) : undefined
-    const object: FeedObject = {
+    const object: ndn.FeedObject = {
       kind: spec.comment ? 'comment' : 'post',
       ...(spec.comment ? { comment_type: spec.comment.type } : {}),
       publisher: spec.publisher,
@@ -380,7 +380,7 @@ export function seedDatabase(now: number, options: { empty?: boolean; noSpider?:
   const b7 = put({ alias: 'bob-quote-playtest', publisher: BOB, key: 'q-0002', ageHours: 15, comment: { type: 'quote', target: d3 }, wraps: d3, content: { type: 'text', text: 'This cave biome is gorgeous. David, ship it!' } })
 
   /* ── Captures by my Spider (private, no entry) ── */
-  const captureSource = (url: string, author: string, kind: FeedSource['kind'], ageHours: number): FeedSource => ({ kind, original_url: url, original_author: author, captured_at_ms: now - ageHours * HOUR })
+  const captureSource = (url: string, author: string, kind: ndn.FeedSource['kind'], ageHours: number): ndn.FeedSource => ({ kind, original_url: url, original_author: author, captured_at_ms: now - ageHours * HOUR })
   const x1Snapshot = file('gpt5-snapshot.html', 'text/html', { size: 88_000 }, 'gpt5-article.html')
   db.bodies.set(x1Snapshot, { state: 'ready', pendingReads: 0, markdown: '# OpenAI announces GPT-5 with native multimodal reasoning\n\nOpenAI has unveiled its latest model, featuring breakthrough capabilities in multimodal reasoning, real-time tool use, and improved factual accuracy.\n\n- Native vision, audio, and code understanding in a single model\n- Real-time web browsing and tool integration\n- New fine-tuning API for enterprise customers' })
   const x1 = put({ alias: 'capture-gpt5', publisher: ME, ageHours: 1, privateCapture: true, wraps: x1Snapshot, source: captureSource('https://techcrunch.com/2026/10/08/openai-gpt5', 'Kyle Wiggers', 'rss', 1), content: { type: 'article', title: 'OpenAI announces GPT-5 with native multimodal reasoning', summary: 'The model shows a 40% improvement on complex reasoning benchmarks compared to its predecessor.', cover: file('gpt5-cover.jpg', 'image/jpeg', { width: 1200, height: 630 }) } })
@@ -440,7 +440,7 @@ export function seedDatabase(now: number, options: { empty?: boolean; noSpider?:
 
   /* ── Others' comments and reactions (records) ── */
   let recordIndex = 0
-  const record = (publisher: Did, type: CommentType, target: ObjId, ageHours: number, seen: StoredRecord['seen'], text?: string, withdrawn = false) => {
+  const record = (publisher: Did, type: ndn.FeedCommentType, target: ObjId, ageHours: number, seen: StoredRecord['seen'], text?: string, withdrawn = false) => {
     recordIndex += 1
     const alias = `record-${recordIndex}-${type}`
     const objId = text || type === 'quote'
@@ -449,7 +449,7 @@ export function seedDatabase(now: number, options: { empty?: boolean; noSpider?:
     db.records.set(objId, { objId, seen, withdrawn })
     return objId
   }
-  const crowdRecords = (target: ObjId, type: CommentType, count: number, baseAge: number) => {
+  const crowdRecords = (target: ObjId, type: ndn.FeedCommentType, count: number, baseAge: number) => {
     for (let index = 0; index < count; index += 1) {
       const did = index < crowdDids.length ? crowdDids[index] : `did:bns:reader-${index}`
       record(did, type, target, baseAge - index * 0.05, { author: index % 7 !== 3, collector: index % 3 !== 0, push: index % 5 === 0 })

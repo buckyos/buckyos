@@ -12,6 +12,8 @@
   "items": [
     {
       "id": "0efd7ca900000000",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:0000000000000000000000000000000000000000000000000000000000000000",
       "url": "https://paused.example.com/a/0",
       "title": "An article of paused",

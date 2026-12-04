@@ -80,7 +80,7 @@ async function readingSaid(sent: Sent[]) {
 const reportsIn = (sent: Sent[]) => sent.filter((one) => one.method === 'POST' && one.url.endsWith(`${API}_read`))
 
 function item(id: string, title: string, when: number, extra: Record<string, unknown> = {}) {
-  return { id, object_id: `cyfeed:${'0'.repeat(64)}`, url: `https://example.com/${id}`, title, summary: '', image: null, tags: [], published_at: when, fetched_at: when, rev: 1, ...extra }
+  return { id, type: 'article', act: 'added', object_id: `cyfeed:${'0'.repeat(64)}`, url: `https://example.com/${id}`, title, summary: '', image: null, tags: [], published_at: when, fetched_at: when, rev: 1, ...extra }
 }
 
 function feed(source: string, items: unknown[]) {

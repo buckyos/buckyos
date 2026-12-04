@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { MAX_TAG_CHARS, TAG_LIMITS, tagDimension } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { TAG_LIMITS } from '../protocol/feed'
 
 export const audienceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('public') }),
@@ -43,9 +44,9 @@ export const userStatusSchema = z.object({
   text: z.string().trim().max(40, 'homestation.validation.statusTooLong').optional(),
 })
 
-export const tagsSchema = z.array(z.string().trim().min(1).max(MAX_TAG_CHARS)).superRefine((tags, ctx) => {
+export const tagsSchema = z.array(z.string().trim().min(1).max(ndn.FEED_MAX_TAG_CHARS)).superRefine((tags, ctx) => {
   for (const dimension of ['topic', 'person', 'place'] as const) {
-    if (tags.filter(tag => tagDimension(tag) === dimension).length > TAG_LIMITS[dimension]) {
+    if (tags.filter(tag => ndn.feedTagDimension(tag) === dimension).length > TAG_LIMITS[dimension]) {
       ctx.addIssue({ code: 'custom', message: `homestation.validation.tooMany.${dimension}` })
     }
   }

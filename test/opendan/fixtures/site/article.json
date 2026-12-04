@@ -7,7 +7,7 @@
   "published_at": 1764000000000,
   "fetched_at": 1764001700000,
   "rev": 2,
-  "object_id": "cyfeed:07c7fc48ed3712f625a817433efa21123f8d7c892c4d6f366580ecdd87f4566f",
+  "object_id": "cyfeed:582ea679e5fc38b4c8a5ba2e5f0c6d41ef6daa60f01a89da68a31bb0d3454914",
   "object": {
     "kind": "post",
     "publisher": "did:bns:alice",
@@ -38,8 +38,10 @@
       "kind": "web",
       "original_url": "https://news.yahoo.co.jp/articles/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
       "original_author": "共同通信",
-      "captured_at_ms": 1764001700000
+      "captured_at_ms": 1764001700000,
+      "section": "listing"
     },
+    "act": "changed",
     "base_on": "cyfeed:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
   },
   "title": {

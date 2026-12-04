@@ -86,7 +86,7 @@ impl Station {
             }
             "reading.opened" => json!({ "opened_at": self.reading_opened(&arg::<String>(p, "obj_id")?).await? }),
             "inbox.search" => self.inbox_search(opt(p, "query")?, opt(p, "since")?, opt::<usize>(p, "limit")?.unwrap_or(20).clamp(1, 100)).await?,
-            "capture.put" => self.capture_put(arg(p, "object")?, arg(p, "spider")?).await?,
+            "capture.put" => self.capture_put(arg(p, "object")?, arg(p, "spider")?, opt(p, "wrapped")?).await?,
             "capture.held" => json!({ "held": self.capture_held(arg(p, "obj_ids")?).await? }),
 
             "rules.list" => json!({ "rules": self.list_rules(opt(p, "list")?).await? }),

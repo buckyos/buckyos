@@ -169,3 +169,64 @@ async fn source_names_and_spider_counts() {
     assert_eq!(page["meta"][&v2]["source"], "Yahoo Japan");
     assert_eq!(page["meta"][friend["objId"].as_str().unwrap()]["source"], "bob", "{}", page["meta"]);
 }
+
+fn product(site_id: &str, brand: &str) -> Value {
+    json!({
+        "site": "shop.example.com", "site_id": site_id, "url": format!("https://shop.example.com/p/{site_id}"),
+        "name": "Mini 4 Pro", "brand": brand, "offer": { "price": { "amount": 75900, "currency": "USD" } },
+    })
+}
+
+fn product_capture(publisher: &str, wraps: &str, content_type: &str) -> Value {
+    let url = "https://shop.example.com/p/A1";
+    json!({
+        "kind": "post", "publisher": publisher, "iat": homestation::now_s(),
+        "content": { "type": content_type, "title": "Mini 4 Pro" },
+        "wraps": wraps, "link": url, "act": "added",
+        "source": { "kind": "web", "original_url": url, "name": "Example Shop", "captured_at_ms": homestation::now_ms(), "section": "page" },
+    })
+}
+
+/// A record comes along with the capture that wraps it (`wrapped`): checked, stored with it,
+/// and searched by what only the record says.
+#[tokio::test(flavor = "multi_thread")]
+async fn captures_carry_their_records() {
+    let net = Net::new(&["alice"], &[]).await;
+    let alice = net.n("alice");
+    let spider = json!({ "source": "shop-example-com", "source_title": "Example Shop", "needs": "http", "article": "0123456789abcdef", "url": "https://shop.example.com/p/A1" });
+    let record = product("A1", "DJI");
+    let record_id = homestation::objects::check_record("cyprod", record.clone()).unwrap().0;
+
+    let lone = net.try_rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &record_id, "product"), "spider": spider })).await.unwrap_err();
+    assert!(lone.contains("homestation.capture.wrapped: the record it wraps comes along"), "{lone}");
+    let other = homestation::objects::check_record("cyprod", product("A2", "DJI")).unwrap().0;
+    let e = net
+        .try_rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &other, "product"), "spider": spider, "wrapped": { "obj_type": "cyprod", "object": record } }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not the object it wraps"), "{e}");
+    let e = net
+        .try_rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &record_id, "event"), "spider": spider, "wrapped": { "obj_type": "cyprod", "object": record } }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("content.type event does not match wraps cyprod"), "{e}");
+    let e = net
+        .try_rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &record_id, "product"), "spider": spider, "wrapped": { "obj_type": "cyprod", "object": product("A1", " DJI ") } }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("homestation.capture.wrapped"), "{e}");
+
+    let put = net.rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &record_id, "product"), "spider": spider, "wrapped": { "obj_type": "cyprod", "object": record } })).await;
+    assert_eq!(put["state"], "new", "{put}");
+    let capture = put["obj_id"].as_str().unwrap().to_string();
+    let seen = net.rpc("alice", "item.get", json!({ "objId": capture })).await["item"].clone();
+    assert_eq!((seen["object"]["content"]["type"].as_str(), seen["object"]["act"].as_str()), (Some("product"), Some("added")), "{seen}");
+    assert_eq!(seen["object"]["source"]["section"], "page");
+
+    let found = net.rpc("alice", "inbox.search", json!({ "query": "dji" })).await;
+    let ids: Vec<&str> = found["items"].as_array().unwrap().iter().filter_map(|i| i["obj_id"].as_str()).collect();
+    assert_eq!(ids, vec![capture.as_str()], "{found}");
+    // Stored, the record no longer has to come along.
+    let again = net.rpc("alice", "capture.put", json!({ "object": product_capture(&alice.did, &record_id, "product"), "spider": spider })).await;
+    assert!(again["obj_id"].is_string(), "{again}");
+}

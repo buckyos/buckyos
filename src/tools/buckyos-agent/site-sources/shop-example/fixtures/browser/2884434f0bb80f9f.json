@@ -1,0 +1,13 @@
+{
+  "schema": "buckyos.site.browser/1",
+  "script": "fetch.mjs",
+  "url": null,
+  "args": {
+    "url": "https://shop.example/orders"
+  },
+  "data": {
+    "status": 200,
+    "url": "https://shop.example/orders",
+    "html": "<!doctype html><html lang=\"en\"><body><h1>Your orders</h1>\n<a class=\"order\" data-id=\"112-0000001\" href=\"/orders/112-0000001\">Order 112-0000001</a>\n<a class=\"document\" data-order=\"112-0000001\" data-kind=\"invoice\" data-number=\"INV-2026-0042\" data-issued=\"2026-11-28\" href=\"/orders/112-0000001/invoice.pdf\">Invoice INV-2026-0042</a>\n</body></html>\n"
+  }
+}

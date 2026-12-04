@@ -1,4 +1,5 @@
-import { articleMarkdown, buildFeedObject, feedObjectId, feedObjectProblems } from "./feed.ts";
+import { ndn } from "buckyos";
+import { articleMarkdown, buildFeedObject, feedObjectProblem } from "./feed.ts";
 import { ARTICLE_SCHEMA, SiteError } from "./types.ts";
 import type { Article, Block, Feed, FeedObject } from "./types.ts";
 
@@ -31,13 +32,6 @@ async function fixture<T>(name: string): Promise<T> {
   );
   return JSON.parse(await Deno.readTextFile(url)) as T;
 }
-
-// The vectors HomeStation (Rust) is checked against as well.
-const VECTORS = await fixture<{
-  valid: { name: string; object: FeedObject; object_id: string }[];
-  invalid: { name: string; object: unknown; problem: string }[];
-}>("feed_object_vectors.json");
-const vector = (name: string) => VECTORS.valid.find((entry) => entry.name === name)!;
 
 const PAGE = "https://news.yahoo.co.jp/articles/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
 const OWNER = "did:bns:alice";
@@ -83,18 +77,17 @@ function article(change: Partial<ArticleBody> = {}): ArticleBody {
   };
 }
 
-Deno.test("validity and ObjId follow the shared vectors", () => {
-  for (const { name, object, object_id } of VECTORS.valid) {
-    assertEquals(feedObjectProblems(object), [], name);
-    assertEquals(feedObjectId(object), object_id, name);
-  }
-  for (const { name, object, problem } of VECTORS.invalid) {
-    const problems = feedObjectProblems(object);
-    if (problems.length !== 1 || !problems[0].includes(problem)) {
-      throw new Error(`${name}: expected ${JSON.stringify(problem)}, got ${JSON.stringify(problems)}`);
-    }
-  }
-});
+// The FeedObject is the CYFS standard object `cyfeed`: its checks and ObjId vectors are cyfs-ndn's (CYFS 标准对象 §18).
+const MINIMAL: FeedObject = {
+  kind: "post",
+  publisher: OWNER,
+  iat: 1764001700,
+  content: { type: "article", title: "半导体出口新规下月生效，日本设备厂商受影响" },
+  wraps: file(0x33),
+  link: PAGE,
+  source: { kind: "web", original_url: PAGE, captured_at_ms: 1764001700000, section: "listing" },
+  act: "added",
+};
 
 Deno.test("the sample article carries the shell built from it", async () => {
   const { object, object_id, ...body } = await fixture<Article>("article.json");
@@ -106,14 +99,13 @@ Deno.test("the sample article carries the shell built from it", async () => {
 });
 
 Deno.test("empty fields are left out, and iat is the fetch time in whole seconds", () => {
-  const minimal = vector("minimal");
   assertEquals(
     buildFeedObject(article({ fetched_at: 1764001700000 }), { ownerDid: OWNER, wraps: file(0x33) }),
-    { object: minimal.object, object_id: minimal.object_id },
+    { object: MINIMAL, object_id: String(ndn.feedObjectFromJsonChecked(MINIMAL)[1]) },
   );
   const built = buildFeedObject(article({ blocks: [MISSING] }), { ownerDid: OWNER, wraps: file(0x33) });
   assertEquals([built.object.iat, built.object.source?.captured_at_ms], [1764001700, 1764001700999]);
-  assertEquals(Object.keys(built.object), ["kind", "publisher", "iat", "content", "wraps", "link", "source"]);
+  assertEquals(Object.keys(built.object), ["kind", "publisher", "iat", "content", "wraps", "link", "source", "act"]);
   assertEquals(Object.keys(built.object.content), ["type", "title"]);
 });
 
@@ -125,6 +117,7 @@ Deno.test("a correction is a new object based on the one before", () => {
     baseOn: first.object_id,
   });
   assertEquals(second.object.base_on, first.object_id);
+  assertEquals([first.object.act, second.object.act], ["added", "changed"]);
   assertEquals(second.object_id === first.object_id, false);
   assertEquals(buildFeedObject(article(), { ownerDid: OWNER, wraps: file(0x33) }), first);
 });
@@ -175,11 +168,11 @@ Deno.test("an article whose shell does not validate is refused", () => {
   assertInvalid(() => buildFeedObject(article(), { ...opts, ownerDid: "alice" }), "publisher must be a DID");
   assertInvalid(
     () => buildFeedObject(article({ url: "about:blank" }), opts),
-    "source.original_url must be an http(s) URL",
+    "link must be an http(s) URL",
   );
   assertInvalid(
     () => buildFeedObject(article({ fetched_at: 1764001700000.5 }), opts),
-    "source.captured_at_ms must be a non-negative integer",
+    "floating point numbers are not allowed",
   );
   assertInvalid(
     () => buildFeedObject(article({ tags: Array.from({ length: 17 }, (_, i) => `t${i}`) }), opts),
@@ -191,45 +184,16 @@ Deno.test("an article whose shell does not validate is refused", () => {
   );
 });
 
-Deno.test("only the fields of a shell, with JSON values HomeStation reads, are valid", () => {
-  const base = vector("minimal").object;
-  const problemsOf = (change: Record<string, unknown>) => feedObjectProblems({ ...base, ...change });
-  assertEquals(feedObjectProblems(null), ["a FeedObject is a JSON object"]);
-  assertEquals(feedObjectProblems([base]), ["a FeedObject is a JSON object"]);
-  assertEquals(problemsOf({ entry: "did:bns:x" }), ["entry is not a field of the shell"]);
-  assertEquals(problemsOf({ nonce: "1" }), ["nonce is not a field of the shell"]);
-  assertEquals(problemsOf({ kind: "comment" }), ['kind must be "post"']);
-  assertEquals(problemsOf({ iat: -1 }), ["iat must be a non-negative integer"]);
-  assertEquals(problemsOf({ iat: 2 ** 53 }), ["iat must be a non-negative integer"]);
-  assertEquals(problemsOf({ iat: "1764001700" }), ["iat must be a non-negative integer"]);
-  assertEquals(problemsOf({ tags: null }), ["tags must be a list of text"]);
-  assertEquals(problemsOf({ tags: ["科技", 1] }), ["tags must be a list of text"]);
-  assertEquals(problemsOf({ link: [PAGE] }), ["link must be an http(s) URL"]);
-  assertEquals(problemsOf({ wraps: null }), ["wraps: invalid ObjId null"]);
-  assertEquals(problemsOf({ base_on: "cyfeed:12" }), ['base_on: invalid ObjId "cyfeed:12"']);
-  assertEquals(problemsOf({ content: { type: "text", text: "x" } }), [
-    'content must be { "type": "article", … }',
-  ]);
-  assertEquals(problemsOf({ content: { type: "article", title: 1, text: "x", media: null } }), [
-    "content.text is not a field of the shell",
-    "content.title must be text",
-    "content.media must be a list",
-  ]);
-  assertEquals(problemsOf({ content: { type: "article", media: [{ alt: "x", w: 1.5 }, "a"] } }), [
-    "content.media.w is not a field of the shell",
-    "content.media.object: invalid ObjId null",
-    "content.media must list { object, alt }",
-  ]);
-  assertEquals(problemsOf({ content: { type: "article", title: "\ud83d" } }), [
-    "content.title must be text",
-  ]);
-  assertEquals(problemsOf({ source: { kind: "rss", original_url: PAGE, captured_at_ms: 1 } }), [
-    'source must be { "kind": "web", … }',
-  ]);
-  assertEquals(problemsOf({ source: { kind: "web", original_url: PAGE, captured_at_ms: 1.5 } }), [
-    "source.captured_at_ms must be a non-negative integer",
-  ]);
-  assertEquals(problemsOf({ tags: [], content: { type: "article", media: [] } }), []);
+Deno.test("what is not a valid cyfeed is said in cyfs-ndn's words", () => {
+  const problemOf = (change: Record<string, unknown>) =>
+    feedObjectProblem(Object.fromEntries(Object.entries({ ...MINIMAL, ...change }).filter(([, v]) => v !== undefined)));
+  assertEquals(feedObjectProblem(MINIMAL), null);
+  assertEquals(feedObjectProblem(null), "a FeedObject is a JSON object");
+  assertEquals(problemOf({ act: "moved" }), "act must be one of added, changed, removed");
+  assertEquals(problemOf({ source: undefined }), "act requires source and wraps");
+  assertEquals(problemOf({ act: undefined }), "source.section is only allowed with act");
+  assertEquals(problemOf({ content: { type: "product", title: "x" } }), "content.type product does not match wraps cyfile");
+  assertEquals(problemOf({ tags: ["科技", 1] }), "invalid FeedObject: tags[1] must be a string");
 });
 
 Deno.test("the Markdown of the sample article", async () => {

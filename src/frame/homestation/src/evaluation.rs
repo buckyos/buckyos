@@ -242,7 +242,7 @@ fn rule_content(dimension: &str, ev: &Evidence, topics: &[(String, Vec<String>)]
             let mut out = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for (name, keywords) in topics {
-                for keyword in keywords.iter().chain(std::iter::once(name)).filter(|k| tag_dimension(k) == "topic") {
+                for keyword in keywords.iter().chain(std::iter::once(name)).filter(|k| feed_tag_dimension(k) == "topic") {
                     let k = lower(keyword);
                     if k.len() < 2 || !seen.insert(k.clone()) {
                         continue;
@@ -254,7 +254,7 @@ fn rule_content(dimension: &str, ev: &Evidence, topics: &[(String, Vec<String>)]
                     }
                 }
             }
-            for tag in ev.author_tags.iter().filter(|t| tag_dimension(t) == "topic") {
+            for tag in ev.author_tags.iter().filter(|t| feed_tag_dimension(t) == "topic") {
                 let k = lower(tag);
                 if seen.insert(k.clone()) {
                     out.push(assertion("topic", &k, scope, "author", "declared", None, format!("author tag '{tag}'")));
@@ -270,7 +270,7 @@ fn rule_content(dimension: &str, ev: &Evidence, topics: &[(String, Vec<String>)]
             let mut out: Vec<Assertion> = ev
                 .author_tags
                 .iter()
-                .filter(|t| tag_dimension(t) == dimension)
+                .filter(|t| feed_tag_dimension(t) == dimension)
                 .map(|t| assertion(dimension, t, scope, "author", "declared", None, format!("author tag '{t}'")))
                 .collect();
             if dimension == "person" {
@@ -647,7 +647,7 @@ impl Station {
                 if !feed.tags.is_empty() {
                     ev.checked.push("author tags".into());
                 }
-                if feed.content.as_ref().is_some_and(|c| c.content_type == ContentType::Link || c.content_type == ContentType::Product) {
+                if feed.content.as_ref().is_some_and(|c| c.content_type == FeedContentType::Link || c.content_type == FeedContentType::Product) {
                     ev.content_scope = "link_card".into();
                     ev.unchecked.push("linked page".into());
                 }
@@ -788,7 +788,7 @@ impl Station {
             answered.insert(dim.to_string());
             result.assertions.push(Assertion {
                 dimension: dim.into(),
-                tag: if tag_dimension(tag) == "topic" { tag.to_lowercase() } else { tag.to_string() },
+                tag: if feed_tag_dimension(tag) == "topic" { tag.to_lowercase() } else { tag.to_string() },
                 value: true,
                 scope: ev.content_scope.clone(),
                 source: "model".into(),

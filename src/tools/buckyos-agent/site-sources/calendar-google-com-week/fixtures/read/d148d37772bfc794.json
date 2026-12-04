@@ -1,0 +1,36 @@
+{
+  "schema": "buckyos.site.read/1",
+  "type": "event",
+  "answer": {
+    "url": null,
+    "event_id": null,
+    "summary": null,
+    "all_day": false,
+    "status": null,
+    "online_url": null,
+    "organizer": {
+      "name": "Bob",
+      "email": null,
+      "url": null
+    },
+    "performers": [],
+    "attendees": [],
+    "tickets": [],
+    "images": [],
+    "categories": [],
+    "lang": "en",
+    "title": "Planning Q1",
+    "start": "2026-12-12T18:30:00",
+    "end": "2026-12-12T20:00:00",
+    "tz": "America/Los_Angeles",
+    "attendance": "offline",
+    "place": {
+      "name": "Blue Bottle Coffee",
+      "address": "1 Ferry Building, San Francisco",
+      "locality": null,
+      "region": null,
+      "country": null,
+      "postal_code": null
+    }
+  }
+}

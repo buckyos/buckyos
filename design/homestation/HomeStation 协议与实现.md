@@ -51,7 +51,7 @@ Zone 的 Agent 也是发表者（2026-10-23）：`users/<owner>/agents/<agent_id
 
 ### 2.1 通用规则
 
-- ObjId = `<obj_type>:<hex(sha256(JCS(claims)))>`，与 ndn-lib `build_named_object_by_json` 一致；对象内引用一律写这种 hex 形式，接收时也接受 base32 并归一。对象内不允许浮点数（JCS 失败时锁定版本的 ndn-lib 会静默哈希 `{}`，因此先行拒绝）。
+- ObjId = `<obj_type>:<hex(sha256(JCS(claims)))>`，与 ndn-lib `build_named_object_by_json` 一致；对象内引用一律写这种 hex 形式，接收时也接受 base32 并归一。对象内不允许浮点数（JCS 失败时锁定版本的 ndn-lib 会静默哈希 `{}`，因此先行拒绝），`cyfile` 的媒体 meta 和 `cyevent` 的 `place.geo` 除外。
 - 签名对象以 JWT（EdDSA）承载，claims 就是对象本身，header `kid = <签名者 DID>#<key id>`。ObjId 只由 claims 计算，与是否签名无关。
 - 签名者可以是 `publisher` 本人、其 DID Document `authentication` 列出的密钥、`owner == publisher` 的设备，或发表者所在 Zone 的设备（**Zone 托管**：设备文档的 `zone_did` 与发表者的默认 Zone 相同；本 Zone 用户直接查用户表）。服务模式用 OOD 设备私钥（`<device DID>#main_key`）替 Zone 的所有用户签名；单机模式用配置中的 Zone 密钥，配置里的用户自动登记该签名者。
 - 大小上限：对象 ≤ 64 KiB（dispatch 默认值）；内联正文（text + title + summary）≤ 8000 字符；部件 ≤ 9；标签按维度：话题 16、人物 16、地点 4，每个标签 1–64 字符（前缀之后不能为空）；提及 ≤ 20 个 DID；状态文字 ≤ 40 字符、预设 ID ≤ 64 字符。
@@ -67,20 +67,15 @@ Zone 的 Agent 也是发表者（2026-10-23）：`users/<owner>/agents/<agent_id
 
 ### 2.2 Feed Object（`cyfeed`）
 
-字段沿用架构 E01–E13：`kind`、`comment_type`（`text`/`like`/`dislike`/`bookmark`/`repost`/`quote`）、`publisher`、`iat`（Unix 秒）、`nonce`、`entry`、`content`（`type`、`text`、`title`、`summary`、`cover`、`media[{object, alt}]`、`user_status{preset?, text?}`）、`wraps`、`references[{relation, object_id}]`、`tags`、`source{kind, original_url, original_author, name, captured_at_ms}`（`name`：抓取来源的显示名，引用转发的卡片用，1–120 字）、`link`、`publication_category`（`work`/`product`）、`base_on`、`mentions{dids}`。
+FeedObject 是 CYFS 标准对象（2026-12-04 冻结为 v1）：字段、值域、`act`、`content.type` 与 `wraps` 的对应、上限和结构校验以 cyfs-ndn 的《CYFS 标准对象》§18 为准，实现是 `ndn_lib::FeedObject`（`feedobj.rs`；websdk 是 `ndn.FeedObject`）。它包裹的商品、订单、活动、邮件是同一文档 §19–§23 的 `cyprod`、`cyorder`、`cyevent`、`cymail`。HomeStation 的 `protocol.rs` 直接用这些类型，只在上面加自己的扩展（`FeedObjectExt`：评论目标的键、部件、搜索文字）。
+
+HomeStation 自己的约定：
 
 - **标签维度**：`person:<名字>`、`place:<地名>` 是人物、地点标签，其余是话题。人物不要求是 HomeStation 用户；要通知某个有 DID 的人用 `mentions`，两者不混用。
-- **`mentions {dids}`**：这条发表 @ 的人（结构同 MsgObject 的 `MsgMentions`，没有 `all`），通知只看这个字段，不从正文里的 `@` 文字推断。
-- **`content.user_status {preset?, text?}`**：发表者为这条动态带的状态（`preset` 是系统固定列表的项 ID），至少有一项。
 - **长文**：`content.type = article`，`wraps` 一个 `cydir`：`index.md`（`text/markdown` 的 `cyfile`）和可选的 `images/` 子目录，其中每个文件就是发表时登记的图片 `cyfile`；正文用 `images/<文件名>` 引用它们。一个 ObjId 覆盖全篇，不受 9 个部件和内联 8000 字的限制。网页快照（§5.6）仍是包裹单个 `text/html` `cyfile` 的长文。
+- **不认识的 `content.type`**：按开放值域原样保存和投影；Desktop 的卡片和详情页按 `content` 的标题、摘要、封面显示，专门的卡片（商品、活动等）属于产品。
 
-接收方的结构校验（`validate_feed_object`，A48）：
-
-- `post` 无 `comment_type`；`comment` 必须有。
-- `wraps`、`base_on`、`cover`、`media[].object`、`references[].object_id` 必须是 ObjId，出现 `://` 即拒绝；`link` 与 `source.original_url` 必须是 http(s) URL。
-- 标签按维度限数（§2.1）；`mentions.dids` 是互不相同的 DID，至多 20 个；`user_status` 至少有 `preset` 或非空 `text`，长度在 §2.1 的上限内。
-- `text` 评论恰好一个 `comment_on` 且有正文；`like`/`dislike`/`bookmark` 恰好一个 `comment_on`、不包裹；`repost` 包裹目标；`quote` 包裹目标且有正文；`post` 自包含或包裹。
-- 评论目标：`repost`/`quote` 为 `wraps`，其余为 `comment_on`。
+接收方的结构校验（`validate_feed_object`，A48）：先做标准对象的 `validate()`（§18 的规则：闭合值域、`act` 的约束、引用是 ObjId、链接是 http(s)、标签和提及的上限、评论的形态），再做 HomeStation 的检查：`entry` 能解析成本服务认得的入口。规范 JSON ≤ 64 KiB（`MAX_OBJECT_BYTES`）。评论目标：`repost`/`quote` 为 `wraps`，其余为 `comment_on`。
 
 ### 2.3 Head（`cyfhead`）
 
@@ -346,6 +341,7 @@ RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅�
 - 接收方看到的是转发者的话和卡片（`verification: wrapper_only`，投影带 `sourceName`），点卡片去 `link`；没附全文时读不到原文，抓取本身仍只有主人可读。转发与抓取的关系记在 `capture_shares`（`item.get` 的 `sharedAs`）。
 
 **Spider 的抓取**（`capture.put`，2026-11-29）：主人的 Agent（`site sync`）把 PSP §3.4 的外壳送进 Inbox。校验 `validate_feed_object`，`publisher` 是主人、没有 `entry`、规范 JSON ≤ 64 KiB；`spider.needs` 是 `http | browser | login`，`article` 是 16 位十六进制，`url` 是 http(s)。存法同私人抓取（`local_only`、`verified`、`private_capture=1`，`objects.origin = spider`），`source_paths` 记 `{transport: 'spider', source, source_title, needs, article, url}`；正文在包裹的文本文件里时，前 4000 字补进 `feed_index.text` 供规则匹配。只进 Inbox、不加分：没有规则就进不了 `feed`。
+- **随附的名词**（2026-12-04）：外壳 `wraps` 一个 `cyprod`/`cyorder`/`cyevent`/`cymail` 时，`capture.put` 的 `wrapped: { obj_type, object }` 带上它：`obj_type` 是这四种之一，`object` 按《CYFS 标准对象》对应一章校验（规范形式），算出的 ObjId 必须等于 `wraps`，`content.type` 与 `wraps` 的对应由外壳的校验管。名词和外壳在同一个事务里存（`local_only`）；已经在本地的名词可以不再随附，不在本地又没带时拒绝（`homestation.capture.wrapped`）。搜索文字（`feed_index.text`、规则匹配、`inbox.search`）补上名词的主要字段：商品名和品牌、活动名和地点、订单里的商品名、邮件主题和发信人。`cyevent` 的 `place.geo` 是唯一允许浮点数的地方。
 - 同一个 ObjId 再送：`exists`，什么都不改。
 - 带 `base_on` 且前一版在本地（`replaced`）：前一版的候选标 `dropped/replaced`、写 `replaced_by`；它在哪些列表里，新版本就以同样的 `order_key` 替换它并标 `corrected_from`；前一版入列过的，新版本的候选也是 `admitted`；关系、事件成员和扫描结论转到新版本。前一版不在本地时按 `new` 处理，`replaced` 为 `null`。
 - `capture.held`：还在某个待读列表里，或被收藏、稍后读、点赞的对象。Spider 每天清理时跳过它们。
@@ -427,7 +423,7 @@ RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅�
   - 两种都回 `{thread}`，Thread 不存在回 `not_found: homestation.threads.notFound`，`follow` 和 `patch` 都给或都不给回 `bad_request`。写完 `ui.versions` 的 `threads` 加一。`threads.list`、`threads.get` 原样带出 `follow`。
 - **Inbox 检索** `inbox.search {query?, since?, limit?}`（画报单 §3.3）：在 Inbox 里找，即没丢弃（`selection != 'dropped'`）、现在不在任何待读列表里的候选。按到达时间新的在前，至多看 `since` 之后最新到达的 2000 条；`query` 按空白分词，每个词都要在标题、摘要、正文前 4000 字（同规则的 `feed_index.text`）或有效标签里出现（不分大小写的子串），不给就是全部。`limit` 缺省 20，至多 100。每项 `{obj_id, title, summary（至多 500 字）, source, source_title, url?, at, published_at, tags}`：`source` 是 Spider 的 source id 或 HomeStation 的来源 id，都没有时是发布者 DID；`source_title` 是来源的显示名；`url` 是对象的 `link`，没有时取 `source.original_url`；`at` 是进 Inbox 的时间（毫秒），`published_at` 是对象的 `iat`（毫秒）；`tags` 是有效标签（含 `topic:<thread id>` 这类 Goal 打的标签）。
 - **按来源列出** `sources.items {source: {kind, id}, cursor?, limit?}`（2026-12-02）：一个来源在 HomeStation 里的全部对象，不论还在 Inbox 里，还是已进了哪个待读列表。Desktop 从「Agent 浏览器」的源站列表点一行，就是用它看这个源站的全部 Feed。
-  - **来源怎么认**：来源 id 不在 FeedObject 里（外壳的 `source` 只有 `kind`、原文网址和作者，PSP §3.4），只在候选的 `source_paths`。`kind: 'spider'` 认 `capture.put` 记的 `{transport: 'spider', source: <Spider source id>, …}`（`_found` 也是一个来源）；`kind: 'homestation'` 认 HomeStation 自己的来源取回时记的 `{transport: 'pull', subscription_id: <来源 id>, …}`。规则的 `when.sources` 看的是同一处，只是它不分两种。
+  - **来源怎么认**：来源 id 不在 FeedObject 里（外壳的 `source` 只有 `kind`、原文网址、作者、来源名和 `section`，PSP §3.4），只在候选的 `source_paths`。`kind: 'spider'` 认 `capture.put` 记的 `{transport: 'spider', source: <Spider source id>, …}`（`_found` 也是一个来源）；`kind: 'homestation'` 认 HomeStation 自己的来源取回时记的 `{transport: 'pull', subscription_id: <来源 id>, …}`。规则的 `when.sources` 看的是同一处，只是它不分两种。
   - **范围**：这个来源的候选里没丢弃的（`selection != 'dropped'`），加上已在某个待读列表里的（不论 `selection`）。候选保留期清掉的不在内（列表里的不随保留期清掉，§5.6）。不按“不看”、过滤规则和 `within_days` 隐藏。
   - **顺序与翻页**：按进 HomeStation 的时间（`arrived_at`）新的在前，同一时刻按 ObjId。`limit` 缺省 20，至多 50；`nextCursor` 是不透明的字符串，翻页时原样带回，没有下一页时为 `null`。`total` 是这个来源现在的条数。
   - **每项** `{obj_id, at, lists}`：`at` 是进 HomeStation 的时间（毫秒）；`lists` 是它现在所在的待读列表，`feed` 是 `{id: 'feed'}`，Thread 是 `{id: 'th-…', name}`，`feed` 在前，空数组表示只在 Inbox。`cards` 是本页的卡片（同 `reading.list`）。

@@ -89,7 +89,7 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
     sources: [source],
     upgrades: [],
     reading: { enabled: true },
-    limits: { translate_tokens_per_day: 1_000_000 },
+    limits: { model_tokens_per_day: 1_000_000 },
     maintainer: null,
     gardens: {},
     updated_at: T0,
@@ -141,7 +141,7 @@ async function world(id = "news-example-com", options: { def?: Partial<SourceDef
       translator: createTranslator({
         model: metered,
         cacheDir: `${data}/tr`,
-        dailyCap: spider.limits.translate_tokens_per_day,
+        dailyCap: spider.limits.model_tokens_per_day,
         now: () => clock.now,
       }),
       resize: null,
@@ -445,7 +445,7 @@ Deno.test("status: one bad article is left out, remembered for a day, and the ru
 });
 
 Deno.test("translation refused by the budget: nothing untranslated is published, the next day goes on", async () => {
-  const w = await world("news-example-com", { spider: { limits: { translate_tokens_per_day: 250 } } });
+  const w = await world("news-example-com", { spider: { limits: { model_tokens_per_day: 250 } } });
   try {
     w.model.env = { log: `${w.data}/usage.jsonl`, runId: "run-1" };
     w.articles([raw(w.home, 1), raw(w.home, 2), raw(w.home, 3), raw(w.home, 4)]);
@@ -841,7 +841,7 @@ Deno.test("the sample source packages publish their fixtures", async () => {
       const source = { ...sourceEntry(sourceDef, "s1", "test", T0), state: "active" as const };
       const report = await syncSource({
         bucket: new SiteBucket(memory.store, "b"),
-        spider: { owner_did: "did:bns:alice", language: "zh-CN", topics: [], limits: { translate_tokens_per_day: 0 } } as unknown as Spider,
+        spider: { owner_did: "did:bns:alice", language: "zh-CN", topics: [], limits: { model_tokens_per_day: 0 } } as unknown as Spider,
         source,
         def: sourceDef,
         dir,

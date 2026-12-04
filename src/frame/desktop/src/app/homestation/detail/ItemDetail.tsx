@@ -136,7 +136,15 @@ function DetailBody({ view }: { view: CardView }) {
         </>
       )
     default:
-      return text
+      return (
+        <>
+          {content?.title ? <h1 className="mt-4 text-[20px] font-semibold leading-7">{content.title}</h1> : null}
+          {content?.summary ? <p className="mt-2 text-[16px] leading-6" style={{ color: 'var(--hs-text-2)' }}>{content.summary}</p> : null}
+          {item.cover ? <MediaThumb objId={item.cover.object} file={item.cover.file} className="hs-media mt-3 w-full object-cover" /> : null}
+          {text}
+          {item.object.link ? <button type="button" className="hs-btn mt-4" onClick={() => actions.openLink(item.object.link!)}>{item.object.link.replace(/^https?:\/\//, '')}</button> : null}
+        </>
+      )
   }
 }
 

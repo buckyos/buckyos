@@ -9,6 +9,8 @@ import type { FeedObject, SourceNeeds } from "./types.ts";
 export interface Capture {
   object: FeedObject;
   spider: { source: string; source_title: string; needs: SourceNeeds; article: string; url: string };
+  /** The noun the FeedObject wraps (`cyprod`, `cyevent`, …), checked and kept by HomeStation with it. */
+  wrapped?: { obj_type: string; object: unknown };
 }
 
 export interface CaptureResult {

@@ -5,7 +5,8 @@
 import { CircleDot, Hash, MapPin, UserRound, X } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { useI18n } from '../../../i18n/provider'
-import { dimensionTag, MAX_TAG_CHARS, TAG_LIMITS, tagDimension, tagValue, type TagDimension } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { dimensionTag, TAG_LIMITS, type TagDimension } from '../protocol/feed'
 import type { HomeStationStore } from '../store/types'
 import { useStoreSelector } from '../store/context'
 
@@ -27,13 +28,13 @@ function TagEntry({ dimension, tags, onAdd, onClose, idPrefix }: { dimension: Ta
   const topics = useStoreSelector(selectTopics)
   const [value, setValue] = useState('')
   const listId = useId()
-  const used = new Set(tags.filter(tag => tagDimension(tag) === dimension).map(tagValue))
+  const used = new Set(tags.filter(tag => ndn.feedTagDimension(tag) === dimension).map(ndn.feedTagValue))
   const full = used.size >= TAG_LIMITS[dimension]
   const suggestions = dimension === 'person' ? people.map(person => person.name) : dimension === 'topic' ? [...new Set(topics.flatMap(topic => [topic.name, ...topic.tags]))] : []
   const label = dimension === 'person' ? t('homestation.compose.people.add', 'Add a person') : dimension === 'place' ? t('homestation.compose.place.add', 'Add a place') : t('homestation.compose.topic.add', 'Add a topic')
   const placeholder = dimension === 'person' ? t('homestation.compose.people.placeholder', 'Who’s in it or talked about — any name') : dimension === 'place' ? t('homestation.compose.place.placeholder', 'City or landmark') : t('homestation.compose.topic.placeholder', 'A topic')
   const commit = () => {
-    const text = value.trim().slice(0, MAX_TAG_CHARS - (dimension === 'topic' ? 0 : dimension.length + 1))
+    const text = value.trim().slice(0, ndn.FEED_MAX_TAG_CHARS - (dimension === 'topic' ? 0 : dimension.length + 1))
     if (!text || full) return
     if (!used.has(text)) onAdd(dimensionTag(dimension, text))
     setValue('')
@@ -73,7 +74,7 @@ export function PostDetails({ tags, onTags, status, onStatus, idPrefix, open, on
   onOpen: (field: DetailField | null) => void
 }) {
   const { t } = useI18n()
-  const chips = tags.map(tag => ({ tag, dimension: tagDimension(tag), value: tagValue(tag) }))
+  const chips = tags.map(tag => ({ tag, dimension: ndn.feedTagDimension(tag), value: ndn.feedTagValue(tag) }))
   const order: Record<TagDimension, number> = { person: 0, place: 1, topic: 2 }
   chips.sort((left, right) => order[left.dimension] - order[right.dimension])
   const kindLabel = (dimension: TagDimension) => (dimension === 'person' ? t('homestation.compose.people.label', 'Person') : dimension === 'place' ? t('homestation.compose.place.label', 'Place') : t('homestation.compose.topic.label', 'Topic'))

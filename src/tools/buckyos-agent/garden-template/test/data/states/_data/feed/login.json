@@ -16,6 +16,8 @@
   "items": [
     {
       "id": "2d799fe800000000",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:0000000000000000000000000000000000000000000000000000000000000000",
       "url": "https://login.example.com/a/0",
       "title": "An article of login",

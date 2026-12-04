@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use common::*;
 use libopendan::notify::{
-    notify_event, LocalNotify, NotifyHost, NotifyKind, NotifyLevel,
-    NotifyListReq, NotifyStatus, NotifyView,
+    notify_closed_event, notify_event, LocalNotify, NotifyAnswer, NotifyHost, NotifyKind,
+    NotifyLevel, NotifyListReq, NotifyStatus, NotifyView,
 };
 use libopendan::protocol::*;
 use libopendan::runner::{
@@ -68,24 +68,8 @@ fn notify_deps(env: &Env, llm: Arc<ScriptedLlm>, tasks: &Arc<Tasks>) -> (RunnerD
     (deps, local)
 }
 
-/// V16: a notification shown in the conversation of a UI session is a
-/// `_notify` semi-subscription event: it opens no Turn and is shown with
-/// the next message, one line with the way to check its state.
-#[tokio::test]
-async fn ui_sessions_observe_notifications_of_their_conversation() {
-    let env = Env::new();
-    let mut spec = SessionTemplate::load("ui", None).unwrap().spec("chat");
-    spec.prompt.llm_context = json!({ "tools": { "enabled": true } });
-    spec.route_key = Some(format!("{AGENT}/dm%3Adid%3Abns%3Abob"));
-    spec.outbound = Some(OutboundBinding {
-        to: "did:bns:bob".into(),
-        to_session: None,
-        kind: "chat".into(),
-    });
-    assert!(spec.subscriptions.iter().any(|s| s.id == NOTIFY_SUBSCRIPTION));
-    let sd = env.create_work(spec).await;
-    let q = queue_of(&sd);
-    let data = buckyos_api::NotifyDeliveredData {
+fn delivered_question() -> buckyos_api::NotifyDeliveredData {
+    buckyos_api::NotifyDeliveredData {
         notify_id: "nt-1".into(),
         url: "/messagehub?notify=nt-1".into(),
         kind: NotifyKind::Input,
@@ -104,7 +88,62 @@ async fn ui_sessions_observe_notifications_of_their_conversation() {
             to_session: None,
         },
         at_ms: 1_760_000_000_000,
-    };
+    }
+}
+
+#[test]
+fn long_delivered_notification_keeps_its_lookup_within_the_event_budget() {
+    let mut data = delivered_question();
+    data.message = Some("更新📬".repeat(100));
+    let (key, event) = notify_event(&data, "dm:did:bns:bob");
+    assert_eq!(key, "notify:nt-1:dm:did:bns:bob");
+    assert!(event.summary.contains("更新📬"));
+    assert!(event
+        .summary
+        .ends_with("… — check the current state with `agent-session notify show nt-1`"));
+    PostedInput::event(APP, key, event).validate().unwrap();
+}
+
+#[tokio::test]
+async fn long_closed_notification_keeps_its_lookup_within_the_event_budget() {
+    let env = Env::new();
+    let local = LocalNotify::enable(&env.agent_root, AGENT).unwrap();
+    let question = local
+        .send(buckyos_api::NotifySendReq::input("", "回复", "", vec![], true, "long-answer"))
+        .await
+        .unwrap();
+    let answer = "同意📬".repeat(190);
+    let view = local
+        .answer(&question.notify_id, NotifyAnswer::text(&answer), None)
+        .await
+        .unwrap();
+    let (key, event) = notify_closed_event(&view, "dm:did:bns:bob");
+    assert!(event.summary.contains("同意📬"));
+    assert!(event.summary.ends_with(&format!(
+        "…; `agent-session notify show {}` has the whole question and answer", view.notify_id
+    )));
+    PostedInput::event(APP, key, event).validate().unwrap();
+    assert_eq!(view.result.unwrap().text(), Some(answer.as_str()));
+}
+
+/// V16: a notification shown in the conversation of a UI session is a
+/// `_notify` semi-subscription event: it opens no Turn and is shown with
+/// the next message, one line with the way to check its state.
+#[tokio::test]
+async fn ui_sessions_observe_notifications_of_their_conversation() {
+    let env = Env::new();
+    let mut spec = SessionTemplate::load("ui", None).unwrap().spec("chat");
+    spec.prompt.llm_context = json!({ "tools": { "enabled": true } });
+    spec.route_key = Some(format!("{AGENT}/dm%3Adid%3Abns%3Abob"));
+    spec.outbound = Some(OutboundBinding {
+        to: "did:bns:bob".into(),
+        to_session: None,
+        kind: "chat".into(),
+    });
+    assert!(spec.subscriptions.iter().any(|s| s.id == NOTIFY_SUBSCRIPTION));
+    let sd = env.create_work(spec).await;
+    let q = queue_of(&sd);
+    let data = delivered_question();
     let (key, ev) = notify_event(&data, "dm:did:bns:bob");
     post_blocking(&env.queue_dir, &q, PostedInput::event(APP, key.clone(), ev.clone()));
     // A repeat of the same delivery is the same version.

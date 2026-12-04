@@ -36,7 +36,7 @@ function world(options: { spider?: Partial<Spider> } = {}) {
     sources: [],
     upgrades: [],
     reading: { enabled: true },
-    limits: { translate_tokens_per_day: 1_000_000 },
+    limits: { model_tokens_per_day: 1_000_000 },
     maintainer: null,
     gardens: {},
     updated_at: T0,
@@ -270,4 +270,56 @@ Deno.test("_found is the only source id that starts with an underscore, and only
   const first = (patch: Record<string, unknown>) => ({ ...spider, sources: [{ ...spider.sources[0], ...patch }, ...spider.sources.slice(1)] });
   assertEquals(spiderProblems(first({ added_by: "goal:g-1", added_for: "Lakers season" })), []);
   assertEquals(spiderProblems(first({ added_for: "" })), ["sources[0].added_for must be text"]);
+});
+
+Deno.test("a product page is taken in as a record of _found: section page, handed over with the noun", async () => {
+  const w = world();
+  const SHOP = "https://shop.example/p/mini-4-pro";
+  const ld = (price: string) => `<html lang="en"><head><meta property="og:site_name" content="Shop Example">
+<script type="application/ld+json">${JSON.stringify({
+    "@type": "Product",
+    name: "DJI Mini 4 Pro",
+    sku: "CP.MA.00000735.01",
+    image: "/img/mini4.png",
+    offers: { "@type": "Offer", url: SHOP, price, priceCurrency: "USD", availability: "https://schema.org/InStock" },
+  })}</script></head><body><h1>DJI Mini 4 Pro</h1></body></html>`;
+  w.pages[SHOP] = ld("759.00");
+  w.pages["https://shop.example/img/mini4.png"] = { body: tinyPng(5), headers: { "content-type": "image/png" } };
+  const first = await w.capture(SHOP);
+  assertEquals(
+    [first.stored, first.source, first.source_title, first.title, first.record?.type, first.record?.act, first.record?.summary],
+    ["new", FOUND_SOURCE, "Shop Example", "DJI Mini 4 Pro", "product", "added", "US$759.00"],
+  );
+  assertEquals(w.requests.length, 0, "a record needs no translation");
+  const feed = w.found();
+  assertEquals(feedProblems(feed), []);
+  assertEquals(feed.items.map((item) => [item.type, item.section, item.act]), [["product", "page", "added"]]);
+  const sent = w.hs.taken()[0];
+  assertEquals([sent.wrapped?.obj_type, sent.object.source?.section, sent.spider.source], ["cyprod", "page", FOUND_SOURCE]);
+
+  w.clock.now += DAY;
+  const again = await w.capture(SHOP);
+  assertEquals([again.stored, "state" in again.homestation && again.homestation.state, w.hs.taken().length], ["unchanged", "exists", 1]);
+
+  w.pages[SHOP] = ld("699.00");
+  w.clock.now += DAY;
+  const cut = await w.capture(SHOP);
+  assertEquals([cut.stored, cut.record?.act, cut.record?.summary, cut.rev], ["revised", "changed", "US$759.00 → US$699.00", 2]);
+  assertEquals(w.found().items.length, 1);
+});
+
+Deno.test("a product handed over while HomeStation was down goes when the page is captured again", async () => {
+  const w = world();
+  const SHOP = "https://shop.example/p/filters";
+  w.pages[SHOP] = `<html><head><script type="application/ld+json">${
+    JSON.stringify({ "@type": "Product", name: "ND Filter Set", offers: { "@type": "Offer", price: "89.00", priceCurrency: "USD" } })
+  }</script></head><body></body></html>`;
+  w.hs.state.down = true;
+  const first = await w.capture(SHOP);
+  assertEquals([first.stored, "error" in first.homestation], ["new", true]);
+  w.hs.state.down = false;
+  w.clock.now += DAY;
+  const second = await w.capture(SHOP);
+  assertEquals([second.stored, "state" in second.homestation && second.homestation.state], ["unchanged", "new"]);
+  assertEquals(w.hs.taken().map((c) => [c.object.act, c.wrapped?.obj_type]), [["added", "cyprod"]]);
 });

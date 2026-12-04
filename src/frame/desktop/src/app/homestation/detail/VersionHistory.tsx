@@ -5,7 +5,8 @@ import { useI18n } from '../../../i18n/provider'
 import { shortObjId } from '../datamodel/format'
 import type { CardView, VersionInfo } from '../datamodel/types'
 import { useHsNav } from '../navContext'
-import { tagDimension, tagValue, type ObjId } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { type ObjId } from '../protocol/feed'
 import { useCardView, useHomeStationStore, useStoreRevalidate } from '../store/context'
 import { ColumnBody, EmptyState, ErrorState, ListSkeleton, PageHeader } from '../ui/primitives'
 
@@ -162,7 +163,7 @@ function VersionDiff({ from, to }: { from: ObjId; to: ObjId }) {
   const removed = [...a.attachments].filter(([objId]) => !b.attachments.has(objId))
   const tagsAdded = b.tags.filter(tag => !a.tags.includes(tag))
   const tagsRemoved = a.tags.filter(tag => !b.tags.includes(tag))
-  const tagLabel = (tag: string) => (tagDimension(tag) === 'topic' ? `#${tag}` : tagValue(tag))
+  const tagLabel = (tag: string) => (ndn.feedTagDimension(tag) === 'topic' ? `#${tag}` : ndn.feedTagValue(tag))
   const same = a.title === b.title && a.text === b.text && a.body === b.body && a.link === b.link && a.cover === b.cover && added.length === 0 && removed.length === 0 && tagsAdded.length === 0 && tagsRemoved.length === 0
   if (same) return <p className="hs-note mt-4" data-testid="hs-diff-same">{t('homestation.versions.same', 'These two versions have the same content.')}</p>
   return (

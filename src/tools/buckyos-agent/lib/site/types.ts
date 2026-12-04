@@ -6,6 +6,7 @@ export const FEED_SCHEMA = "buckyos.site.feed/1";
 export const ARTICLE_SCHEMA = "buckyos.site.article/1";
 export const READING_SCHEMA = "buckyos.site.reading/1";
 export const SOURCE_SCHEMA = "buckyos.site.source/1";
+export const RECORD_SCHEMA = "buckyos.site.record/1";
 
 /** The bucket `user/homestation/<user>/spider`, declared by HomeStation (§2). */
 export const SPIDER_APP = "homestation";
@@ -18,6 +19,13 @@ export const feedKey = (source: string) => `_data/feed/${source}.json`;
 export const articleKey = (article: string) => `_data/a/${article}.json`;
 export const markdownKey = (article: string) => `_data/md/${article}.md`;
 export const imageKey = (sha256: string, ext: string) => `_data/img/${sha256}.${ext}`;
+/** The record of one thing (§3.6): `id` is the first 16 hex characters of SHA-256 of its identity key. */
+export const recordFileKey = (type: RecordType, id: string) => `_data/r/${type}/${id}.json`;
+/**
+ * A file a record holds (a picture, a description, a mail's original or attachment, an order's document), named
+ * after its content: `dir` is the record's id (a mail without a Message-ID: its original's), `name` `<sha16>.<ext>`.
+ */
+export const recordAssetKey = (type: RecordType, dir: string, name: string) => `_data/rf/${type}/${dir}/${name}`;
 export const sourcePrefix = (source: string, version?: string) =>
   version ? `_src/${source}/${version}/` : `_src/${source}/`;
 export const READ_PREFIX = "_read/";
@@ -95,7 +103,7 @@ export interface Spider {
   sources: SourceEntry[];
   upgrades: Upgrade[];
   reading: { enabled: boolean };
-  limits: { translate_tokens_per_day: number };
+  limits: { model_tokens_per_day: number };
   maintainer: { agent: string; goal_id: string } | null;
   gardens: Record<string, Garden>;
   updated_at: number;
@@ -122,7 +130,15 @@ export interface FeedStatus {
 }
 
 export interface FeedItem {
+  /** The article id; for a record the id of its chain here (16 hex of SHA-256 of `<section>\n<identity key>`). */
   id: string;
+  /** `article`, or the type of the record. */
+  type: "article" | RecordType;
+  act: FeedAct;
+  /** The record file's id (`_data/r/<type>/<record>.json`) of a record. */
+  record?: string;
+  /** Where in the source a record was seen. */
+  section?: RecordSection;
   object_id: string;
   url: string;
   title: string;
@@ -189,12 +205,19 @@ export interface Article {
 
 // ── §3.4 the FeedObject shell ──────────────────────────────────────────────
 
+/** `act` of a FeedObject (CYFS 标准对象 §18.2): what happened to the thing it wraps. */
+export type FeedAct = "added" | "changed" | "removed";
+
+/**
+ * The FeedObject the Spider writes (cyfs-ndn `CYFS 标准对象` §18, websdk `ndn.FeedObject`): checked by
+ * `ndn.feedObjectFromJsonChecked` before it is stored.
+ */
 export interface FeedObject {
   kind: "post";
   publisher: string;
   iat: number;
   content: {
-    type: "article";
+    type: "article" | "product" | "order" | "event" | "email";
     title?: string;
     summary?: string;
     cover?: string;
@@ -207,8 +230,11 @@ export interface FeedObject {
     kind: "web";
     original_url: string;
     original_author?: string;
+    name?: string;
     captured_at_ms: number;
+    section?: RecordSection;
   };
+  act?: FeedAct;
   base_on?: string;
 }
 
@@ -288,10 +314,94 @@ export interface FeedEntry extends ListEntry {
   comments_url?: string;
 }
 
+// ── §4.2 records ───────────────────────────────────────────────────────────
+
+export type RecordType = "product" | "order" | "event" | "email";
+export const RECORD_TYPES: RecordType[] = ["product", "order", "event", "email"];
+/** The noun object of each record type (CYFS 标准对象 §20–§23). */
+export const RECORD_OBJ_TYPES: Record<RecordType, string> = {
+  product: "cyprod",
+  order: "cyorder",
+  event: "cyevent",
+  email: "cymail",
+};
+export type RecordSection =
+  | "page"
+  | "search"
+  | "cart"
+  | "wishlist"
+  | "orders"
+  | "calendar"
+  | "listing"
+  | "inbox"
+  | "sent";
+export const RECORD_SECTIONS: RecordSection[] = [
+  "page",
+  "search",
+  "cart",
+  "wishlist",
+  "orders",
+  "calendar",
+  "listing",
+  "inbox",
+  "sent",
+];
+/** How this version was read: structured data, a calendar file, a mail's original, the page's DOM, a model. */
+export type RecordVia = "jsonld" | "ics" | "mime" | "dom" | "model";
+export const RECORD_VIAS: RecordVia[] = ["jsonld", "ics", "mime", "dom", "model"];
+
+/** A document of an order as the page offers it: a file to download, or a page saved as one (MHTML). */
+export interface RawDocument {
+  kind: string;
+  number?: string;
+  issued_on?: string;
+  name?: string;
+  /** Where the file is downloaded from. */
+  url?: string;
+  /** Or the file itself (base64), e.g. a page snapshot a browser script took. */
+  content_base64?: string;
+  mime?: string;
+}
+
+/**
+ * One thing an extractor saw (§4.2). `data` is the noun object's JSON with pictures, the description and
+ * attachments still as URLs or text: the pipeline fetches them, stores them as files and fills their ObjIds in.
+ */
+export interface RawRecord {
+  type: RecordType;
+  section: RecordSection;
+  data: Record<string, unknown>;
+  /** Pictures (URLs) for the object's `images`. */
+  images?: string[];
+  /** A long description (an event's `body`), as the blocks of an article. */
+  body_blocks?: RawBlock[];
+  /** A mail's original (RFC 5322). */
+  raw?: string;
+  /** An order's invoices, receipts and the like. */
+  documents?: RawDocument[];
+  /** The source says it is gone (404, delisted, shown as deleted). */
+  gone?: boolean;
+  /** Filled by the helper that made it (`ctx.jsonld`, `ctx.ics`, `ctx.mail`, `ctx.read`); `dom` when absent. */
+  via?: RecordVia;
+}
+
+/** What a helper returns: a record without the place it was seen in. */
+export type RecordDraft = Omit<RawRecord, "section">;
+
+/** A section listed completely this time: its chains not seen now are `removed` (§6.3). */
+export interface SectionSeen {
+  section: RecordSection;
+  complete: true;
+  /** A calendar's window (`YYYY-MM-DD`, inclusive): only events whose last version starts in it are judged. */
+  window?: { from: string; to: string };
+}
+
 export interface Extracted {
   list: ListEntry[];
   items: RawArticle[];
   state?: unknown;
+  records?: RawRecord[];
+  sections?: SectionSeen[];
 }
 
 export interface FetchResult {
@@ -317,6 +427,14 @@ export interface ExtractCtx {
   feed(text: string): FeedEntry[];
   blocks(root: Element, base: string): { blocks: RawBlock[]; links: RawLink[] };
   browser<T>(url: string | null, script: string, args?: unknown): Promise<T>;
+  /** The schema.org `Product` and `Event` nodes of a page as records (`via: jsonld`). */
+  jsonld(doc: Document, base?: string): RecordDraft[];
+  /** The events of an iCalendar file (`via: ics`). */
+  ics(text: string): RecordDraft[];
+  /** A mail from its original (`via: mime`). */
+  mail(raw: string): Promise<RecordDraft>;
+  /** A model reads one thing of this type from a part of a page (`via: model`); throws `budget` when the day's tokens are used. */
+  read(type: RecordType, root: Element | string): Promise<RecordDraft>;
 }
 
 export type Extract = (ctx: ExtractCtx) => Promise<Extracted>;
@@ -339,5 +457,9 @@ export interface JobResult {
     /** Articles handed to the owner's HomeStation in this run, and those still waiting to be (§5.4). */
     hs_sent: number;
     hs_pending: number;
+    /** FeedObjects of records written in this run. */
+    records: number;
+    /** Model tokens `ctx.read` used in this run. */
+    read_tokens: number;
   };
 }

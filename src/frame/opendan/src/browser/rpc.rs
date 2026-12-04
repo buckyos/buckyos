@@ -221,6 +221,7 @@ pub async fn call(browser: &Arc<BrowserModule>, who: &str, token: Option<&str>, 
         }
         "browser.page_hint" => browser.page_hint().await,
         "browser.visits" => Ok(browser.visited(param(params, "since_ms")?)),
+        "browser.things" => Ok(browser.things_seen(param(params, "since_ms")?)),
         "browser.visits_set_enabled" => {
             let enabled = param(params, "enabled")?;
             browser.visits_set_enabled(enabled)?;

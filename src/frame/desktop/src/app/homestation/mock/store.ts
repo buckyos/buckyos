@@ -50,7 +50,8 @@ import type {
 } from '../datamodel/types'
 import { EMPTY_PERSONAL } from '../datamodel/types'
 import type { AttachmentInput, EditInput, PublishInput } from '../datamodel/inputs'
-import { commentTarget, type CommentType, type Did, type EntryUrl, type FeedContent, type FeedObject, type ObjId } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { composeCategory, type Did, type EntryUrl, type ObjId } from '../protocol/feed'
 import type { CommentList, CommentTypeFilter, EntryDebugView, HomeStationStore, LinkPreviewResult, StoreDomain, TagOverride } from '../store/types'
 import { feedEntry, fid, oid, OWNER_DID, reactionEntry, seedDatabase, userOf, zoneOf, type StoredEntry } from './data'
 import { createThreadMock } from './threads'
@@ -228,7 +229,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       ? (object.comment_type === 'like' || object.comment_type === 'bookmark' ? 'reaction' : 'comment')
       : content?.type ?? 'text'
     let embedded: EmbeddedView | undefined
-    const target = object.kind === 'comment' ? commentTarget(object) : object.wraps && db.objects.has(object.wraps) ? object.wraps : undefined
+    const target = object.kind === 'comment' ? ndn.feedCommentTarget(object) : object.wraps && db.objects.has(object.wraps) ? object.wraps : undefined
     if (target) {
       const relation: EmbeddedView['relation'] = object.comment_type === 'repost' ? 'repost' : object.comment_type === 'quote' ? 'quote' : object.kind === 'comment' ? 'comment_on' : 'wraps'
       if (!db.objects.has(target)) embedded = { relation, visibility: 'missing' }
@@ -259,7 +260,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     }
   }
 
-  function authorTags(object: FeedObject): EffectiveTag[] {
+  function authorTags(object: ndn.FeedObject): EffectiveTag[] {
     return (object.tags ?? []).map(tag => ({ tag, label: tag, source: 'author', status: 'declared', scope: 'whole_content' }))
   }
 
@@ -356,7 +357,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     for (const record of db.records.values()) {
       if (record.withdrawn) continue
       const object = db.objects.get(record.objId)?.object
-      if (!object || commentTarget(object) !== objId || !object.comment_type) continue
+      if (!object || ndn.feedCommentTarget(object) !== objId || !object.comment_type || object.comment_type === 'dislike') continue
       if (view === 'author' && !record.seen.author) continue
       if (view.startsWith('collector:') && !record.seen.collector) continue
       if (object.comment_type === 'like' || object.comment_type === 'repost' || object.comment_type === 'bookmark') {
@@ -499,7 +500,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     appendChange(entry)
   }
 
-  function createEntry(entryUrl: EntryUrl, object: FeedObject, audience: AudienceSpec, kind: StoredEntry['kind']): { objId: ObjId; entry: StoredEntry } {
+  function createEntry(entryUrl: EntryUrl, object: ndn.FeedObject, audience: AudienceSpec, kind: StoredEntry['kind']): { objId: ObjId; entry: StoredEntry } {
     runtimeCounter += 1
     const objId = oid(`runtime-${id}-${runtimeCounter}-${entryUrl}`)
     db.objects.set(objId, { objId, object: { ...object, entry: entryUrl }, verification: 'verified' })
@@ -509,7 +510,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     return { objId, entry }
   }
 
-  function newObjectVersion(entry: StoredEntry, object: FeedObject): ObjId {
+  function newObjectVersion(entry: StoredEntry, object: ndn.FeedObject): ObjId {
     runtimeCounter += 1
     const objId = oid(`runtime-${id}-${runtimeCounter}-${entry.entry}`)
     db.objects.set(objId, { objId, object: { ...object, entry: entry.entry, iat: Math.floor(now() / 1000) }, verification: 'verified' })
@@ -553,7 +554,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     db.records.set(objId, { objId, seen: { author: true, collector: !restricted, push: false }, withdrawn })
   }
 
-  function reactionToggle(target: ObjId, type: Extract<CommentType, 'like' | 'bookmark' | 'repost'>, on: boolean) {
+  function reactionToggle(target: ObjId, type: Extract<ndn.FeedCommentType, 'like' | 'bookmark' | 'repost'>, on: boolean) {
     const targetEntry = entryOfObject(target)
     const restricted = (targetEntry?.audience.kind ?? 'public') !== 'public'
     const audience: AudienceSpec = restricted && targetEntry ? { kind: 'dids', dids: [targetEntry.publisher] } : { kind: 'public' }
@@ -562,7 +563,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     let objectId: ObjId | undefined
     if (!entry) {
       if (!on) return { entryUrl, seq: 0, restricted, audience }
-      const object: FeedObject = {
+      const object: ndn.FeedObject = {
         kind: 'comment',
         comment_type: type,
         publisher: db.owner,
@@ -585,7 +586,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
     if (current.delivery === 'delivering') setPersonal(objId, { [key]: { ...current, delivery: 'delivered' } })
   }
 
-  function bodyContent(input: EditInput): Pick<FeedObject, 'content' | 'wraps' | 'link'> {
+  function bodyContent(input: EditInput): Pick<ndn.FeedObject, 'content' | 'wraps' | 'link'> {
     const text = input.text || undefined
     if (input.attachments.some(item => item.kind === 'file' || item.kind === 'dir')) return { content: { type: 'files', text, media: input.attachments.map(item => ({ object: item.object!, alt: item.name })) } }
     if (input.article) {
@@ -613,7 +614,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
   }
 
   /** What a publish or edit input fixes into the object besides the entry (mirrors `publish_input` in publish.rs). */
-  function contentFromInput(input: EditInput): Pick<FeedObject, 'content' | 'wraps' | 'link' | 'tags' | 'mentions' | 'publication_category'> {
+  function contentFromInput(input: EditInput): Pick<ndn.FeedObject, 'content' | 'wraps' | 'link' | 'tags' | 'mentions' | 'publication_category'> {
     const body = bodyContent(input)
     const content = body.content ? { ...body.content } : undefined
     if (content && input.cover) content.cover = input.cover
@@ -643,13 +644,13 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       return { ...task }
     }
     const input = stored.input
-    let object: FeedObject
+    let object: ndn.FeedObject
     if (stored.shareOf) {
       // A quote-share (K11): the user's words and a card of the capture; its full text only when asked for.
       const capture = db.objects.get(stored.shareOf)!.object
       const full = !!stored.full && !!capture.wraps
       const summary = capture.content?.summary && capture.content.summary.length > 200 ? `${capture.content.summary.slice(0, 199)}…` : capture.content?.summary
-      const content: FeedContent = { type: full && capture.content?.type === 'article' ? 'article' : 'link', text: input.text, title: capture.content?.title, ...(summary ? { summary } : {}), ...(capture.content?.cover ? { cover: capture.content.cover } : {}) }
+      const content: ndn.FeedContent = { type: full && capture.content?.type === 'article' ? 'article' : 'link', text: input.text, title: capture.content?.title, ...(summary ? { summary } : {}), ...(capture.content?.cover ? { cover: capture.content.cover } : {}) }
       object = { kind: 'post', publisher: db.owner, iat: Math.floor(now() / 1000), content, ...(full ? { wraps: capture.wraps } : {}), link: capture.link ?? capture.source?.original_url, source: capture.source, ...(capture.tags ? { tags: capture.tags } : {}) }
     } else {
       object = { kind: 'post', publisher: db.owner, iat: Math.floor(now() / 1000), ...contentFromInput(input) }
@@ -944,7 +945,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
           .sort((left, right) => right.object!.iat - left.object!.iat)
         for (const { record, object } of records) {
           if (!object || record.withdrawn || object.comment_type !== options.type) continue
-          const target = commentTarget(object)
+          const target = ndn.feedCommentTarget(object)
           if (!target || !related.has(target)) continue
           if (options.view === 'author' && !record.seen.author) continue
           if (options.view.startsWith('collector:') && !record.seen.collector) continue
@@ -1141,7 +1142,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       const view = card(objId)
       if (!view?.canRepost) throw new Error(`repost_blocked:${view?.repostBlockedReason}`)
       await delay()
-      const object: FeedObject = { kind: 'comment', comment_type: 'quote', publisher: db.owner, iat: Math.floor(now() / 1000), wraps: objId, content: { type: 'text', text }, ...(mentioned?.length ? { mentions: { dids: mentioned } } : {}) }
+      const object: ndn.FeedObject = { kind: 'comment', comment_type: 'quote', publisher: db.owner, iat: Math.floor(now() / 1000), wraps: objId, content: { type: 'text', text }, ...(mentioned?.length ? { mentions: { dids: mentioned } } : {}) }
       const { objId: created, entry } = createEntry(feedEntry(db.owner, nextKey('q')), object, audience, 'quote')
       interactionRecord(created, audience)
       const task: PublishTask = { key: `quote-${created}`, stage: 'published', entry: entry.entry, objId: created, delivery: { state: 'delivering', delivered: 0, total: deliveryTotal(audience) }, createdAt: now() }
@@ -1157,7 +1158,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       const restricted = !!target && target.audience.kind !== 'public'
       const audience: AudienceSpec = restricted ? { kind: 'dids', dids: [target!.publisher] } : db.settings.defaultAudience
       await delay()
-      const object: FeedObject = { kind: 'comment', comment_type: 'text', publisher: db.owner, iat: Math.floor(now() / 1000), content: { type: 'text', text }, references: [{ relation: 'comment_on', object_id: objId }], ...(mentioned?.length ? { mentions: { dids: mentioned } } : {}) }
+      const object: ndn.FeedObject = { kind: 'comment', comment_type: 'text', publisher: db.owner, iat: Math.floor(now() / 1000), content: { type: 'text', text }, references: [{ relation: 'comment_on', object_id: objId }], ...(mentioned?.length ? { mentions: { dids: mentioned } } : {}) }
       const { objId: created, entry } = createEntry(feedEntry(db.owner, nextKey('c')), object, audience, 'comment')
       db.records.set(created, { objId: created, seen: { author: false, collector: !restricted && audience.kind === 'public', push: false }, withdrawn: false })
       const task: PublishTask = { key: `comment-${created}`, stage: 'published', entry: entry.entry, objId: created, delivery: { state: 'delivering', delivered: 0, total: restricted ? 1 : deliveryTotal(audience) }, createdAt: now() }
@@ -1182,7 +1183,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
         const record = db.records.get(objId)
         if (record) record.withdrawn = true
         const object = db.objects.get(objId)?.object
-        const target = object ? commentTarget(object) : undefined
+        const target = object ? ndn.feedCommentTarget(object) : undefined
         if (target && object?.comment_type && object.comment_type !== 'text' && object.comment_type !== 'quote') {
           const key = object.comment_type as 'like' | 'bookmark' | 'repost'
           const state = personal(target)[key]
@@ -1220,7 +1221,7 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       const current = latestHead(entry).current
       const previous = current ? db.objects.get(current)?.object : undefined
       if (!previous || !current) return null
-      const content: FeedContent | undefined = previous.content ? { ...previous.content, text } : { type: 'text', text }
+      const content: ndn.FeedContent | undefined = previous.content ? { ...previous.content, text } : { type: 'text', text }
       const objId = newObjectVersion(entry, { ...previous, content, base_on: current })
       emit('published', 'profile', 'comments', 'reading')
       return objId
@@ -1234,8 +1235,8 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       const previous = current ? db.objects.get(current)?.object : undefined
       if (!previous || !current) return null
       const { kind, comment_type, publisher, entry: entryField, references, source, publication_category } = previous
-      const next: FeedObject = { kind, comment_type, publisher, entry: entryField, references, source, publication_category, ...contentFromInput({ ...input, category: input.category ?? publication_category }), ...(options.publicHistory ? { base_on: current } : {}), iat: 0 }
-      for (const key of Object.keys(next) as (keyof FeedObject)[]) if (next[key] === undefined) delete next[key]
+      const next: ndn.FeedObject = { kind, comment_type, publisher, entry: entryField, references, source, publication_category, ...contentFromInput({ ...input, category: input.category ?? composeCategory(publication_category) }), ...(options.publicHistory ? { base_on: current } : {}), iat: 0 }
+      for (const key of Object.keys(next) as (keyof ndn.FeedObject)[]) if (next[key] === undefined) delete next[key]
       if (!options.publicHistory) hiddenVersions.add(current)
       const objId = newObjectVersion(entry, next)
       emit('published', 'profile', 'comments', 'reading')

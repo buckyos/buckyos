@@ -80,7 +80,7 @@ Deno.test("spider.json is checked field by field", () => {
     [(s) => s.sources[1].id = s.sources[0].id, "listed twice"],
     [(s) => s.upgrades[0].state = "done" as "open", "upgrades[0].state"],
     [(s) => (s.reading as unknown as { enabled: string }).enabled = "yes", "reading.enabled"],
-    [(s) => s.limits.translate_tokens_per_day = -1, "limits"],
+    [(s) => s.limits.model_tokens_per_day = -1, "limits"],
     [(s) => s.maintainer = { agent: "", goal_id: "g" }, "maintainer"],
     [(s) => s.updated_at = 1.5, "updated_at"],
     [(s) => (s as unknown as { gardens: unknown }).gardens = [], "gardens must map"],

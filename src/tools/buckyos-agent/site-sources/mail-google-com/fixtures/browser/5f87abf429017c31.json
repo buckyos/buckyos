@@ -1,0 +1,24 @@
+{
+  "schema": "buckyos.site.browser/1",
+  "script": "originals.mjs",
+  "url": "https://mail.google.com/mail/u/0/#inbox",
+  "args": {
+    "row": "tr.zA",
+    "id": "data-legacy-message-id",
+    "original": "https://mail.google.com/mail/u/0/?view=om&permmsgid=msg-f%3A",
+    "seen": [],
+    "max": 20
+  },
+  "data": {
+    "messages": [
+      {
+        "id": "19c0a1b2c3d4e5f6",
+        "raw": "Delivered-To: alice@example.com\r\nFrom: \"Shop Example\" <orders@shop.example>\r\nTo: Alice Example <alice@example.com>\r\nSubject: Your Shop Example order 112-0000001 has shipped\r\nDate: Sun, 29 Nov 2026 16:02:11 +0000\r\nMessage-ID: <0100019c-shipped-112-0000001@mail.shop.example>\r\nList-Unsubscribe: <https://shop.example/unsubscribe/xyz>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n--mix\r\nContent-Type: multipart/related; boundary=\"rel\"\r\n\r\n--rel\r\nContent-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour order 112-0000001 has shipped with UPS, tracking 1Z999AA10123456784. Expected Thursday, December 3.\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><img src=\"cid:logo@shop.example\" alt=\"Shop Example\"><p>Your order <b>112-0000001</b> has shipped with UPS, tracking 1Z999AA10123456784.</p><p>Expected Thursday, December 3.</p><img src=\"https://track.shop.example/open/9f8e7d.gif\" width=\"1\" height=\"1\"></body></html>\r\n--alt--\r\n--rel\r\nContent-Type: image/png\r\nContent-ID: <logo@shop.example>\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\r\n--rel--\r\n--mix\r\nContent-Type: application/pdf; name=\"packing-slip-112-0000001.pdf\"\r\nContent-Disposition: attachment; filename=\"packing-slip-112-0000001.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQKJSVFT0YK\r\n--mix--\r\n"
+      },
+      {
+        "id": "19c0a1b2c3d4e5f7",
+        "raw": "From: Carol <carol@example.com>\r\nTo: alice@example.com\r\nSubject: Saturday dinner\r\nDate: Mon, 30 Nov 2026 08:15:00 -0800\r\nMessage-ID: <CAF=carol-dinner-1@mail.example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nZuni at 7 on the 19th? I booked for three.\r\n"
+      }
+    ]
+  }
+}

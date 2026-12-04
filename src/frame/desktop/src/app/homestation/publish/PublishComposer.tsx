@@ -14,7 +14,8 @@ import type { DraftMode, PublishTask } from '../datamodel/types'
 import { formatScheduled } from '../drafts/schedule'
 import { ComposePrefillContext } from '../launch'
 import { useHsNav } from '../navContext'
-import { dimensionTag, tagDimension, type Did, type EntryUrl, type ObjId } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { dimensionTag, type Did, type EntryUrl, type ObjId } from '../protocol/feed'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
 import type { HomeStationStore } from '../store/types'
 import { useRequireTerms } from '../terms/useTerms'
@@ -154,7 +155,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const [draft, setDraft] = useState(seed.draft ?? null)
 
   const attachments = useAttachments(form, found => {
-    if (!(form.getValues('tags') ?? []).some(tag => tagDimension(tag) === 'place')) setPlaceOffer(found)
+    if (!(form.getValues('tags') ?? []).some(tag => ndn.feedTagDimension(tag) === 'place')) setPlaceOffer(found)
   })
   const linkFetch = useLinkCardFetch(card => {
     form.setValue('link', card, { shouldDirty: true })
@@ -458,7 +459,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
 
   const prepareImage = useCallback(async (file: File) => {
     const prepared = await prepareForUpload(file)
-    if (prepared.hadLocation && !(form.getValues('tags') ?? []).some(tag => tagDimension(tag) === 'place')) setPlaceOffer({ kept: prepared.locationKept })
+    if (prepared.hadLocation && !(form.getValues('tags') ?? []).some(tag => ndn.feedTagDimension(tag) === 'place')) setPlaceOffer({ kept: prepared.locationKept })
     return prepared.file
   }, [form])
 

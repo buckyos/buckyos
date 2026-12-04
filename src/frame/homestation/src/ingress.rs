@@ -340,7 +340,7 @@ impl Station {
                     Ok(f) => f,
                     Err(_) => return Ok(Err("invalid-object".into())),
                 };
-                if let Some(target) = feed.comment_target() {
+                if let Some(target) = feed.comment_target_key() {
                     let t = target.clone();
                     let (mine, tracked) = self.db.call(move |c| Ok((own_version(c, &t)?, tracked_target(c, &t)?))).await?;
                     if mine || tracked {
@@ -348,7 +348,7 @@ impl Station {
                     }
                 }
                 // Being mentioned lets the object in, not into the feed (P10).
-                Ok(if preferred || relation.collector || feed.mentions(&self.cfg.owner) { Ok(level(preferred)) } else { Err("not-admitted".into()) })
+                Ok(if preferred || relation.collector || feed.mentions_did(&self.cfg.owner) { Ok(level(preferred)) } else { Err("not-admitted".into()) })
             }
             _ => Ok(Err("unsupported-object".into())),
         }
@@ -453,7 +453,7 @@ impl Station {
                     }
                 }
                 let mut is_candidate = false;
-                if let Some(target) = feed.comment_target() {
+                if let Some(target) = feed.comment_target_key() {
                     if let Some((kind, source)) = arrival2.comment_source() {
                         tx.execute(
                             "INSERT OR IGNORE INTO comment_sources(owner, comment_id, source_kind, source, seen_at) VALUES (?5, ?1, ?2, ?3, ?4)",
@@ -471,7 +471,7 @@ impl Station {
                             params![target, v.obj_id, position, now, tx.owner],
                         )?;
                     }
-                    let shows_in_feed = matches!(feed.comment_type, Some(CommentType::Repost) | Some(CommentType::Quote) | Some(CommentType::Text));
+                    let shows_in_feed = matches!(feed.comment_type, Some(FeedCommentType::Repost) | Some(FeedCommentType::Quote) | Some(FeedCommentType::Text));
                     if shows_in_feed && path.is_some() && feed.publisher != owner {
                         is_candidate = add_candidate(&tx, &v.obj_id, &feed.publisher, path.as_ref().unwrap(), false, now)?;
                     }

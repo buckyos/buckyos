@@ -1,0 +1,32 @@
+{
+  "schema": "buckyos.site.read/1",
+  "type": "event",
+  "answer": {
+    "url": null,
+    "event_id": null,
+    "summary": null,
+    "all_day": false,
+    "status": null,
+    "online_url": null,
+    "organizer": null,
+    "performers": [],
+    "attendees": [],
+    "tickets": [],
+    "images": [],
+    "categories": [],
+    "lang": "en",
+    "title": "Dinner with Carol",
+    "start": "2026-12-19T19:00:00",
+    "end": "2026-12-19T21:00:00",
+    "tz": "America/Los_Angeles",
+    "attendance": "offline",
+    "place": {
+      "name": "Zuni Cafe",
+      "address": null,
+      "locality": null,
+      "region": null,
+      "country": null,
+      "postal_code": null
+    }
+  }
+}

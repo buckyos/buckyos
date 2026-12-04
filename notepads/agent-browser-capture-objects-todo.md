@@ -1,6 +1,8 @@
 # Agent 浏览器抓取的结构化数据：新标准对象与 FeedObject（TODO）
 
-> 状态：未实施。owner 2026-12-04 在 §10 批注了 Q1–Q16，正文已按批注回写（改动最大的是 Q5：FeedObject 挪进 cyfs-ndn 并冻结，§4；Q11：订单尽量全，§5.3）。回写时新出的 Q17–Q20 owner 也已答复（都按推荐），§4 补了 owner 对 FeedObject 本质的定义。§10 没有待定的问题了，可以实施。现状核对于 2026-12-04：buckyos `bbae20d1e`、cyfs-ndn `9b64939`、buckyos-websdk `80e7333`，下文行号以这些提交为准。
+> 状态：**2026-12-04 已实施，未提交、未推送**（三个仓库）。真实 Zone 的验收（§8 第 11 条）没做，只拿公开网页离线核对了解析。实施记录、和本单不同的地方、缺口见 §12。
+>
+> 实施前：owner 2026-12-04 在 §10 批注了 Q1–Q16，正文已按批注回写（改动最大的是 Q5：FeedObject 挪进 cyfs-ndn 并冻结，§4；Q11：订单尽量全，§5.3）。回写时新出的 Q17–Q20 owner 也已答复（都按推荐），§4 补了 owner 对 FeedObject 本质的定义。§10 没有待定的问题了，可以实施。现状核对于 2026-12-04：buckyos `bbae20d1e`、cyfs-ndn `9b64939`、buckyos-websdk `80e7333`，下文行号以这些提交为准。
 >
 > 来源：owner 2026-12-04 的方向（§1.1）；[Agent 浏览器产品调整 TODO](agent-browser-product-upgrade-todo.md) §1.1 的批注“基于用户登录后读取的 email/购买记录/自己的网店 等重要个人信息的整理的产品……需要另起TODO”。
 >
@@ -8,7 +10,7 @@
 
 ## 0. 怎么用这份文档
 
-- §1 方向，§2 现状，§3 模型（名词和动词），§4 FeedObject 挪进 cyfs-ndn 并冻结，§5 四种新对象，§6 抓取侧，§7 任务，§8 顺序和验收，§9 不在本单，§10 owner 定的问题，§11 已知风险。
+- §1 方向，§2 现状，§3 模型（名词和动词），§4 FeedObject 挪进 cyfs-ndn 并冻结，§5 四种新对象，§6 抓取侧，§7 任务，§8 顺序和验收，§9 不在本单，§10 owner 定的问题，§11 已知风险，§12 实施记录。
 - 写成“推荐”的地方是我的建议，各对应 §10 的一个 Q。owner 在 §10 批注，我回写正文。Q1–Q20 都已定，正文里不再写“推荐”。
 - 对象的字段是草案，名字和上限都可以改。请先看 §3 的原则：它们定了，字段才好定。
 
@@ -272,7 +274,7 @@ ObjType 的名字是 `cyprod`、`cyorder`、`cyevent`、`cymail`（Q15）。
 ```json
 { "site": "shop.example.com", "site_id": "48213-BLK-M",
   "url": "https://shop.example.com/products/trail-jacket?variant=48213",
-  "name": "Trail Jacket", "brand": "Northpeak", "mpn": "NP-TJ-26", "gtin": "00812345678905",
+  "name": "Trail Jacket", "brand": "Northpeak", "mpn": "NP-TJ-26", "gtin": "00812345678901",
   "variant": { "Color": "Black", "Size": "M" }, "category": "Outdoor > Jackets",
   "images": ["cyfile:…"], "lang": "en", "rating_permille": 920,
   "offer": { "price": { "amount": 12900, "currency": "USD" },
@@ -635,3 +637,234 @@ owner 的答复是批注原话，原来写在每行下面，挪进了表格。
 - **冻结的信封改起来贵**：§4.3 的字段一旦冻结，再改就是 breaking change。挪进 cyfs-ndn 之前按 §4.3 逐个过，向量覆盖开放值域和 `meta` 的保留（N0）。
 - **`ctx.read` 的花费和准确性**：网页日历、网页邮件这类页面每次同步都要模型读，频率按 §6.6 放慢，额度用完就停；模型读错的字段会变成一次假的 `changed`，§6.3 的版本爆炸保护只兜得住成批的。
 - **同一封信两条链**：一个来源从“读网页”换成“取原文”时，同一封信会出现两次（§5.5）。
+
+## 12. 实施记录（2026-12-04）
+
+三个仓库都没提交。基线同本单开头。buckyos 里 `src/frame/lib_opendan/src/notify.rs` 和 `tests/notify.rs` 的改动不属于本单（同机别的会话改的），提交时别带上。
+
+### 12.1 做了什么
+
+**cyfs-ndn（N0–N4）**
+
+- **N0** `src/ndn-lib/src/feedobj.rs`：`FeedObject` v1 按 §4.3。
+  - 封闭值域（`kind`、`comment_type`、`act`）是 serde 枚举；不认识的值先在原始 JSON 上拒绝，报“must be one of …”。
+  - 开放值域（`content.type` 等）是“已知值加 `Unknown(String)`”，原样写回。
+  - 顶层多出来的字段进 flatten 的 `meta`，再序列化 ObjId 不变；嵌套的多余字段按“不是规范形式”拒绝。
+  - `validate()` 按 §4.4。`from_json_value_checked()` 的顺序同 MsgObject：拒绝浮点 → 封闭值域 → 原样算 ObjId → 解码 → 校验 → 重新序列化后比对 ObjId。
+  - 没加 `to_jwt`、`verify_*`：HomeStation 的签名、验签是通用的（`sign.rs`）。
+- **N1** 共用部分在 `record_common.rs`（Money、Party、Place、Recipient 和共用的检查）。名词：`prodobj.rs`（`cyprod`、`cyorder`）、`eventobj.rs`、`mailobj.rs`。
+  - 每种都有 `validate()`、`from_json_value_checked()`、`identity_key()`、`child_objs()`。
+  - 名词里的枚举存成 `String`，好让 TS 报一样的错误文字。
+- **N2** `KnownStandardObject` 加 `Feed`、`Product`、`Order`、`Event`、`Mail`，`get_child_objs` 返回子对象。`named_store/src/test_gc.rs` 加一个级联用例：FeedObject → `cyprod` → 图片 `cyfile` → chunk，递归 pin 保住整条。
+- **N3** 向量在 `feedobj_tests.rs`、`record_tests.rs`。设了 `NDN_OBJECT_VECTORS_DIR` 时写出 websdk 的两份：
+  - `tests/feed_object_vectors.json`：22 个合法、37 个非法，含原来 HomeStation / Spider 那份的用例。
+  - `tests/record_object_vectors.json`：19 个合法、78 个非法；合法的带 `identity_key`。
+  - 生成命令写在测试注释里：`cd cyfs-ndn/src && NDN_OBJECT_VECTORS_DIR=<websdk>/tests cargo test -p ndn-lib --lib -- feed record`。
+- **N4** 《CYFS 标准对象》：
+  - §2 的表加五行。
+  - 新 §18 FeedObject：v1 冻结、“宣告”表、值域、`act`、字段规则、校验、签名、子对象、例子。
+  - §19 共同规则，§20–§23 四种名词。原来的 PackageMeta、子对象遍历、Rust 参考顺延成 §24–§26。
+  - 《CYFS协议现有标准对象实例》加 §2.9–§2.13 五个实例，ObjId 用 sha256 核过。
+
+**buckyos-websdk（W0–W4）**
+
+- **W0** `src/feed_object.ts`：
+  - 类型：开放值域写成“已知值的联合加 `string & {}`”。
+  - 函数：`validateFeedObject`、`feedObjectFromJsonChecked`、`feedObjectId`、`feedCommentTarget`、`feedChildObjs`，以及标签和提及的检查。
+  - 检查顺序和错误文字同 Rust。解码的公共部分在 `src/internal/json_shape.ts`。
+- **W1** `src/record_objects.ts`：
+  - 四种名词和 Money / Party / Place / Recipient。
+  - `validate*`、`*FromJsonChecked`、`recordObjectFromJsonChecked`、`recordObjectId`、`recordKey`、`recordChildObjs`。
+  - 写对象用的工具：`currencyMinorUnits`（ISO 4217 小数位表）、`moneyFromDecimal`、`gtinCheckDigitOk`、`normalizeGtin`、`recordSiteOf`、`cleanLine`、`cleanPara`、`pruneEmpty`。
+  - 都经 `ndn` 命名空间导出。
+- **W2** `tests/feed_record_objects.test.ts` 读两份向量：ObjId 和身份键两边相同，拒绝的用例和理由一致，168 个用例全过。
+- **W3** `src/aiws_event_record.ts`：`eventToCalendarRecord(event, objectId, { tz })` 把 `cyevent` 换成 `buckyos.calendar@1` 的一条。
+- **W4** `pnpm run build` 已跑。`dist/` 跟着变了，新增和删除的都是构建产物。
+
+**HomeStation（H1–H6）**
+
+- **H1** `protocol.rs` 删掉自己的 FeedObject 一族，改成 `pub use ndn_lib::…`。
+  - 只属于 HomeStation 的方法放在 `FeedObjectExt`：`comment_target_key`、`content_parts`、`search_text`、`to_value`。
+  - `validate_feed_object` = `validate()` 加入口地址的检查。其余文件跟着改名（`CommentType` → `FeedCommentType` 等）。
+  - 转发（`publish_share`）：`source` 去掉 `section`；带 `full` 时保留和被包住的名词对应的 `content.type`。
+  - 删了 `tests/site_feed_vectors.rs` 和 `test/opendan/fixtures/site/feed_object_vectors.json`。
+  - 本地编译经 `src/.cargo/config.toml` 的 `[patch]` 指向旁边的 cyfs-ndn。这个文件不进 Git。
+- **H2** `capture.put` 收 `wrapped: { obj_type, object }`（`spider.rs` 的 `wrapped_record`）。
+  - 要求：类型是四种之一、和 `content.type` 对应、按 cyfs-ndn 的规则校验、ObjId 等于 `wraps`。
+  - 同一个事务里先存名词，再存 FeedObject。没带 `wrapped` 时（重送），包住的名词必须已经在库里。
+  - `objects.rs`：`load_local`、`object_dependencies`、`object_id` 认这四种（`RECORD_TYPES`、`check_record`）。转授权（`grant`）也递归进去。
+- **H3** `serde_jcs_string` 对 `cyevent` 放开浮点数，只用在 `place.geo`。
+- **H4** 搜索文字：
+  - `record_search_text` 取商品名和品牌、活动名和地点、订单里的商品名、邮件主题和发信人。
+  - `feed_search_text` = FeedObject 的文字加包住的名词的文字。建索引和 `selection.rs` 的搜索都用它。
+  - 测试：`tests/captures.rs` 加 `captures_carry_their_records`。
+- **H5** Desktop `homestation/protocol/feed.ts` 删掉自己的 FeedObject 类型，改用 websdk 的 `ndn.FeedObject` 等，`dislike` 随之有了。卡片、详情、瓦片布局遇到不认识的 `content.type`，按标题、摘要、封面显示。
+- **H6** 改了《HomeStation 协议与实现》§2.1、§2.2、§5.6，和架构 §5.3。
+
+**Spider 与 Agent 浏览器（S1–S12）**，在 `src/tools/buckyos-agent` 下（S9 的服务端在 opendan）：
+
+- **S1** `lib/site/types.ts`：
+  - 新类型：`RawRecord`、`RecordDraft`、`SectionSeen`、`RawDocument`。
+  - `Extracted` 加 `records`、`sections`；`FeedItem` 加 `type`、`act`、`record`、`section`。
+  - `extract` 的返回值在 `extract.ts` 里校验。
+- **S2–S4** 三个解析器：
+  - `lib/site/jsonld.ts`，即 `ctx.jsonld`。
+  - `lib/site/ics.ts`，即 `ctx.ics`。
+  - `lib/site/mail.ts`，即 `ctx.mail`。`deno.json` 加了 `npm:postal-mime@4.2.1`，Deno 下可用。
+- **S5–S7** `lib/site/records.ts`：
+  - 顺序：存文件 → 校验名词 → 链和 `act` → 版本爆炸的保护 → 组 FeedObject（标题、摘要的模板有 en / zh / ja）→ 写记录文件和 `feed/<source>.json`。
+  - 按类型保留和清理在 `cleanRecords`，删之前问 `capture.held`。
+  - `pipeline.ts` 把它接进 `site sync`。商品和活动带 `wrapped` 送 HomeStation；送不到的连同记录记进 `hs_pending.json`。
+  - `feed.ts` 删掉自己的校验，改用 websdk 的。文章也带 `act` 和 `section: listing`（Q4）。
+- **S8** 五个样板来源包。站点和数据都是编的，fixtures 是手写的：
+  - `shop-example`：购物车、订单、发票；没有 JSON-LD 的商品页走 DOM 规则。
+  - `www-eventbrite-com`：主办方的公开活动。
+  - `calendar-google-com`：私密 iCal 地址。
+  - `calendar-google-com-week`：网页日历，走 `ctx.read`。
+  - `mail-google-com`：原文邮件。
+
+  改过的页面在各自的 `fixtures/variants/`。`lib/site/records_test.ts` 拿它们走验收 3–8 和 10。
+- **S9** 被动记录：
+  - opendan 一侧：`src/frame/opendan/src/browser/things.rs`、`things_page.js`，kRPC `browser.things`（ABP §7.3）。
+  - Spider 一侧：`site things`（`lib/site/things.ts`），作为 Goal 作业 `site-things` 每 3600 秒跑一次。
+- **S10** `site capture`：页面主体是 `Product` / `Event`、又没有文章类的 JSON-LD 时，收成 `_found` 的记录，`section: page`（`captureRecord`）。
+- **S11** 订单的单据：`ctx.browser` 的脚本用 `request`（带浏览器的 Cookie）取下载的文件，以 base64 返回；网页单据用 CDP `Page.captureSnapshot` 存成 MHTML。例子是 `shop-example/order.mjs`。没做 PDF。
+- **S12** `lib/site/read.ts`，即 `ctx.read`：
+  - 每种名词一份严格的 JSON Schema。用翻译的同一个模型，和翻译共用 `model_tokens_per_day`。
+  - `site try --record` / `--fixtures` 录放模型的答复（`fixtures/read/`）和浏览器的答复（`fixtures/browser/`）。
+  - `metrics` 加 `records`、`read_tokens`。
+
+**手册与文档（M1–M3）**
+
+- **M1** `reading_sources`：
+  - `SKILL.md` 讲到产出记录的来源。
+  - `references/extract.md` 新的“Things”一节：`records`、`sections`、`via`，易变字段，什么时候用 `ctx.read`，按 §6.6 的表定周期，凭据不进 fixture 和记录。
+  - `references/handover.md`：`site-things` 作业。
+- **M2** `browser`：
+  - “盯这个价格”“记下这个活动”用 `site capture`。
+  - 登录来源的数据只报类别和数量。
+  - 看过的商品和活动跟着浏览记录的开关走。
+  - `references/reading.md`：移除来源后，它的记录留在库里。
+- **M3** 协议文档：
+  - PSP：§1、§2、§3.2、§3.4，新 §3.7 记录，§4、§4.2，§5 的表，§5.1–§5.4、§5.7，新 §5.8 `site things`。
+  - ABP：`browser.things`，§7.1 写单据怎么取。
+- **M3** `spider_ops`：
+  - 检查脚本范本加一条：每周看一次最费模型的来源（`read_tokens` ≥ 10 万）。
+  - SKILL 加对应的一行和“A source reads with the model”一节，加 `site-things` 作业，以及 `program`（版本爆炸）和 `budget` 两种结果。
+- **M3** 其他：
+  - `garden_build` 的 `references/template.md` 和花园模板 README：feed 里有记录，花园只显示文章。
+  - `src/tools/buckyos-agent/readme.md` 的 `site` 一节。
+  - AGENTS.md cmd_skills 表的 Spider、Agent 浏览器两行。
+
+### 12.2 和本单不同的地方
+
+**对象和向量：**
+
+- §5.2 商品例子的 `gtin` 原来是 `00812345678905`，校验位不对，已改成 `00812345678901`。错的那个进了非法向量。
+- 浮点数的向量用 `129.5`。`129.0` 经 JS 解析后是整数，看不出是浮点，所以只留在 Rust 自己的测试里。
+- 向量覆盖不到的两处小差别：Rust 的 `u32` 下标，TS 不查上限；必填字段给 `null` 时两边都拒绝，但错误文字不同。
+- W3 的 `ext.source` 多带了 `recurrence_id`：重复日程的单次改动要靠它区分。
+
+**Spider：**
+
+- 记录在 `feed/<source>.json` 里的条目 id 是链 id（`sha16(section + "\n" + 身份键)`），不是记录 id。同一个东西在购物车和订单页是两条链、两个条目。
+- FeedObject 的标题、摘要模板只做了 en / zh / ja，别的语言用 en。
+- `ics.ts`：
+  - 不是 IANA 名字的 `TZID`（Windows 的时区名等）按浮动时间处理，不带 `tz`。
+  - `LOCATION` 带数字和逗号时当地址，否则当地名。这是启发式。
+- 只产出记录的样板来源包 `kind` 写 `blog`。`kind` 只决定默认周期，所以没为记录新加一种。
+- `site try --fixtures` 现在也重放浏览器的答复（`recordedBrowser`）。原来手册说它不重放浏览器。
+- 花园模板只显示 `type: "article"` 的条目（`app.js` 的 `articles()`）。
+- 产出订单、邮件、主人日历的来源，`site garden grant` 直接拒绝（`privateRecords`），不只是不推荐。
+- `_found` 的记录没变时，也把存着的那一版再送一次 HomeStation。HomeStation 上次没收到时靠它补上。
+
+**Agent 浏览器（S9）：**
+
+- `browser.things` 写在 ABP §7.3，和浏览记录同一节；没有新开 §7.4，因为 §7.4 是登录记录。
+- 浏览器每次 housekeeping 对主人看着的页面跑一次页面脚本，不阻塞那一轮；同一页至多问 3 次。
+- 保留 90 天、至多 2000 条；`visits_clear` 一起清。
+- 被动记录每页只取第一样东西，一页一个记录；商品列表和 `itemListElement` 里的不取。
+
+**检查脚本：**
+
+- 一周的窗口从第一次看到 `read_tokens` 起算。
+- 只有真的叫醒 Goal 才开始新的一周。这一轮先发了通知、没叫醒时，窗口保留，下一轮再叫。
+
+### 12.3 验证
+
+**cyfs-ndn**
+
+- `cargo test -p ndn-lib --lib`：98 过、1 失败。失败的是 `media_meta::tests::test_real_samples`，实施前就有，见 12.6。
+- `cargo test -p named_store --lib test_gc::test_recursive_pin_on_feed…`：过。
+
+**websdk**
+
+- `npx jest tests/feed_record_objects.test.ts`：168/168。
+
+**buckyos，Rust**
+
+- `cargo test -p homestation`：21 组 98 个全过。
+- `cargo test -p opendan --lib`：`browser::things` 3 个、`service::` 11 个都过。
+- 真 Chromium 的 `browser::tests::the_products_and_events_the_owner_looks_at_are_kept`（`--ignored`）过。
+- `cargo build -p opendan` 没有新警告。
+
+**buckyos，TS 与手册**
+
+- `src/tools/buckyos-agent` 下 `deno test -A lib/ commands/`：200/200。`deno check` 干净。
+- 11 个样板 `site try <dir> --fixtures --no-translate` 都过。
+- 花园模板 Playwright 81/81。
+- `deno test -A --no-config goal_checks/spider_ops_check_test.ts` 6/6；`check.ts` 的 `deno check` 干净。
+- Desktop `tsc -p tsconfig.app.json --noEmit` 干净；HomeStation e2e 82/83，失败的一个实施前就有，见 12.6。
+
+**用公开网页离线核对解析**（这不是验收 11）：
+
+- IKEA 一个商品页 → 合法的 `cyprod`，价格、品牌、变体、评分都对。
+- Eventbrite 一个公开活动页 → 合法的 `cyevent`。它的 `streetAddress` 已经含城市，原来地址会重复，这一轮修了。
+- Google 公开的美国节假日 `.ics` → 317 个日程全部合法。
+- REI、Patagonia、B&H、Allbirds 和几个 Shopify 店对普通请求回 403 或空页面：这些店只能走浏览器。
+
+### 12.4 没做、没验证的
+
+- **验收 11（真实 Zone）没做**，没部署到 `test.buckyos.io`。
+  - 要登录的几项（Google 日历的私密地址和网页日历、Gmail 取 10 封原文），需要 owner 用测试账号在 Agent 浏览器里登录。
+  - 有历史订单的电商账号还要 owner 指定。
+  - 验收 9 的“准备资源时取得到图片和介绍”只在 HomeStation 的单元测试里验过。
+- 网页日历用真实模型走 `ctx.read` 没跑过，只有录好的答复。
+- 被动记录的页面脚本只有真 Chromium 的单元测试，假浏览器测不了；在真实 Zone 上开着浏览记录走一圈也没做。
+- 订单单据存成 PDF 没做（§7 S11 说实施时再定）。现在存的是原文件或 MHTML。
+
+### 12.5 实施时新发现的缺口
+
+- 记录文件和 `_data/rf/` 的文件不带桶的过期时间。来源被移除（`site source rm`）或换了维护者以后，它的记录留在桶里，没有兜底清理。
+- 被核对拒掉的记录，已经存下的图片、附件不删，成了孤儿文件。
+- 没有 Message-ID 的邮件，文件目录用原文的散列，和记录 id 不同。只是文件缓存命中不了，不影响结果。
+- 主办方列表里的活动结束后会从列表消失，被判成 `removed`。§6.6 的“活动结束 7 天后停”没有单独实现。
+
+### 12.6 实施前就有的失败
+
+**cyfs-ndn**
+
+- `media_meta::tests::test_real_samples`：本机 `media_samples` 目录的问题，基线上同样失败。
+- `cargo check --workspace --tests` 编 `fs_daemon` 时，`fuser` 的 build script 失败：本机没有 libfuse 开发包。加 `--exclude fs_daemon` 能过。
+
+**websdk**
+
+- file_meta 的 `dk10000.pdf` 用例：同样是本机样本的问题。
+
+**buckyos**
+
+- Desktop e2e `homestation.compose.spec.ts:389` 在手机上找 `hs-publish-open`，现在的标签栏是 `floating-tab-publish`。
+- opendan：
+  - `browser::tests::sign_ins_are_noticed_checked_and_forgotten` 稳定失败，`sign_ins.rs` 没动过。
+  - `a_background_run_that_does_not_end…` 并行时偶发失败。
+  - 默认并行跑 `cargo test -p opendan --lib` 有一批负载导致的失败，单独跑都过。
+
+### 12.7 推送顺序
+
+1. **cyfs-ndn**：提交，推送 main。
+2. **websdk**：提交（含 `dist/` 和两份向量），推送。Desktop 链接本地 websdk；`rootfs/libexec/buckyos-tool/` 是从它构建的（不进 Git）。
+3. **buckyos**：
+   1. 删掉 `src/.cargo/config.toml` 里 cyfs-ndn 那段 `[patch]`。
+   2. `cargo update -p bucket_store -p named_store -p ndn-lib -p ndn-toolkit -p s3_gateway -p package-lib -p fs_meta`。
+   3. 再跑一遍 `cargo test -p homestation`。
+   4. 提交时不带 `src/frame/lib_opendan/` 的 notify 改动。

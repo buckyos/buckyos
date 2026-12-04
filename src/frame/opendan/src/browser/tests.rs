@@ -1355,6 +1355,44 @@ mod real {
         }
     }
 
+    /// The products and events of the pages the owner looks at: the JSON-LD nodes, under the address without
+    /// query; a page without any leaves nothing, and nothing is kept while the visits are switched off.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs OPENDAN_CHROMIUM"]
+    async fn the_products_and_events_the_owner_looks_at_are_kept() {
+        let ld = r#"<title>Mini 4 Pro</title><meta property="og:site_name" content="Shop Example"><script type="application/ld+json">{"@graph":[{"@type":"BreadcrumbList"},{"@type":"WebPage","mainEntity":{"@type":"Product","name":"DJI Mini 4 Pro","offers":{"@type":"Offer","price":"759.00","priceCurrency":"USD"}}},{"@type":"ItemList","itemListElement":[{"@type":"ListItem","item":{"@type":"Product","name":"Also bought"}}]}]}</script><p>x</p>"#;
+        let late = r#"<title>Meetup</title><script>setTimeout(() => { const s = document.createElement("script"); s.type = "application/ld+json"; s.textContent = JSON.stringify({ "@type": "MusicEvent", name: "Meetup", startDate: "2026-12-12T18:30:00-08:00" }); document.head.append(s); }, 150)</script>"#;
+        let site = pages(vec![("/p", ld.into()), ("/plain", "<title>Plain</title><p>text</p>".into()), ("/e", late.into())]).await;
+        let r = real(section(12, 600), |t| t.tick = Duration::from_millis(100));
+        let m = &r.module;
+        let housekeeping = tokio::spawn(m.clone().run());
+        let tab = m.open_tab(DEFAULT_GROUP, Some("about:blank")).await.unwrap();
+        m.tab_session(&tab.tab_id).await.unwrap();
+        let viewer = m.viewer(DEFAULT_GROUP);
+        for page in ["/p?ref=SECRET", "/plain", "/e"] {
+            go(m, &tab.tab_id, &format!("{site}{page}")).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let seen = |m: &BrowserModule| m.things_seen(None)["things"].as_array().unwrap().iter().map(|t| (t["url"].as_str().unwrap().to_string(), t["nodes"].clone())).collect::<Vec<_>>();
+        let kept = seen(m);
+        assert_eq!(kept.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>(), [format!("{site}/p"), format!("{site}/e")]);
+        assert_eq!((kept[0].1.as_array().unwrap().len(), &kept[0].1[0]["name"]), (1, &json!("DJI Mini 4 Pro")), "a list's entries are what a listing offers");
+        assert_eq!(m.things_seen(None)["things"][0]["site_name"], "Shop Example");
+        assert_eq!(kept[1].1[0]["@type"], "MusicEvent", "JSON-LD drawn after the page loaded");
+
+        m.visits_set_enabled(false).unwrap();
+        go(m, &tab.tab_id, &format!("{site}/p?again")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(seen(m), kept, "switched off");
+        drop(viewer);
+        housekeeping.abort();
+        m.shutdown().await;
+        let file = std::fs::read_to_string(r.root.join("state/browser/things.jsonl")).unwrap();
+        assert!(!file.contains("SECRET") && file.lines().count() == 2, "{file}");
+        m.visits_clear().unwrap();
+        assert!(!r.root.join("state/browser/things.jsonl").exists());
+    }
+
     /// `OPENDAN_TEST_PLAYWRIGHT=<script.mjs>`: a script run as `node <script> <cdp_url>` that
     /// connects with Playwright, opens a page titled "From Playwright" and disconnects.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

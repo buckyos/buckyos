@@ -16,6 +16,8 @@
   "items": [
     {
       "id": "65cc114a00000000",
+      "type": "article",
+      "act": "added",
       "object_id": "cyfeed:0000000000000000000000000000000000000000000000000000000000000000",
       "url": "https://slow.example.com/a/0",
       "title": "An article of slow",

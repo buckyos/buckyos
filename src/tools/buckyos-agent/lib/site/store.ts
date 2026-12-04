@@ -3,7 +3,7 @@
 // with a value that does not follow §3 / §4.1.
 
 import { contentTypeOf, errorCode, normalizeUrl, pageOf, rulesMatch } from "../reflow.ts";
-import { feedObjectProblems } from "./feed.ts";
+import { feedObjectProblem } from "./feed.ts";
 import {
   ARTICLE_SCHEMA,
   articleKey,
@@ -13,6 +13,8 @@ import {
   imageKey,
   markdownKey,
   READING_KEY,
+  RECORD_SECTIONS,
+  RECORD_TYPES,
   SiteError,
   SOURCE_SCHEMA,
   SPIDER_KEY,
@@ -24,6 +26,8 @@ import type {
   Feed,
   ReadRecord,
   Reading,
+  RecordSection,
+  RecordType,
   SourceEntry,
   SourceKind,
   SourceNeeds,
@@ -150,6 +154,8 @@ const isName = (value: unknown): value is string => typeof value === "string" &&
 const isMs = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isMsOrNull = (value: unknown) => value === null || isMs(value);
 const isBi = (value: unknown) => isRecord(value) && isText(value.o) && isText(value.t);
+const isRecordAssetKey = (value: unknown) =>
+  typeof value === "string" && /^_data\/rf\/(product|order|event|email)\/[0-9a-f]{16}\/[0-9a-f]{16}\.(jpg|png|webp|gif|avif)$/.test(value);
 const isImageKey = (value: unknown) =>
   typeof value === "string" && /^_data\/img\/[0-9a-f]{64}\.[a-z0-9]+$/.test(value);
 const intIn = (value: unknown, min: number, max: number) =>
@@ -321,8 +327,8 @@ export function spiderProblems(value: unknown): string[] {
   if (!isRecord(value.reading) || typeof value.reading.enabled !== "boolean") {
     problems.push("reading.enabled must be true or false");
   }
-  if (!isRecord(value.limits) || !isMs(value.limits.translate_tokens_per_day)) {
-    problems.push("limits.translate_tokens_per_day must be a token count");
+  if (!isRecord(value.limits) || !isMs(value.limits.model_tokens_per_day)) {
+    problems.push("limits.model_tokens_per_day must be a token count");
   }
   const maintainer = value.maintainer;
   if (maintainer !== null && !(isRecord(maintainer) && isName(maintainer.agent) && isName(maintainer.goal_id))) {
@@ -384,10 +390,21 @@ export function feedProblems(value: unknown): string[] {
         return;
       }
       if (!isArticleId(item.id)) problems.push(`${at}.id must be 16 hex characters`);
+      const isArticle = item.type === "article";
+      if (!isArticle && !RECORD_TYPES.includes(item.type as RecordType)) {
+        problems.push(`${at}.type must be article | ${RECORD_TYPES.join(" | ")}`);
+      }
+      if (!["added", "changed", "removed"].includes(item.act as string)) problems.push(`${at}.act must be added | changed | removed`);
+      if (!isArticle && (!isArticleId(item.record) || !RECORD_SECTIONS.includes(item.section as RecordSection))) {
+        problems.push(`${at}: a record's entry has record (16 hex characters) and section`);
+      }
+      if (isArticle && (item.record !== undefined || item.section !== undefined)) problems.push(`${at}: an article has no record or section`);
       if (!isText(item.object_id) || !item.object_id.startsWith("cyfeed:")) problems.push(`${at}.object_id must be a cyfeed id`);
       if (!isHttpUrl(item.url)) problems.push(`${at}.url must be an http(s) URL`);
       if (!isText(item.title) || !isText(item.summary)) problems.push(`${at}.title and summary must be text`);
-      if (item.image !== null && !isImageKey(item.image)) problems.push(`${at}.image must be a _data/img/ key or null`);
+      if (item.image !== null && !(isArticle ? isImageKey(item.image) : isRecordAssetKey(item.image))) {
+        problems.push(`${at}.image must be a ${isArticle ? "_data/img/" : "_data/rf/"} key or null`);
+      }
       if (!texts(item.tags, 3)) problems.push(`${at}.tags must list at most 3 topics`);
       if (!isMsOrNull(item.published_at)) problems.push(`${at}.published_at must be a timestamp or null`);
       if (!isMs(item.fetched_at)) problems.push(`${at}.fetched_at must be a timestamp`);
@@ -429,7 +446,8 @@ export function articleProblems(value: unknown): string[] {
   if (!isMs(value.fetched_at)) problems.push("fetched_at must be a timestamp");
   if (!intIn(value.rev, 1, 1e6)) problems.push("rev must start at 1");
   if (!isText(value.object_id) || !value.object_id.startsWith("cyfeed:")) problems.push("object_id must be a cyfeed id");
-  problems.push(...feedObjectProblems(value.object).map((problem) => `object: ${problem}`));
+  const shell = feedObjectProblem(value.object);
+  if (shell) problems.push(`object: ${shell}`);
   if (!isBi(value.title) || !isBi(value.summary)) problems.push("title and summary must be { o, t }");
   if (!isText(value.byline)) problems.push("byline must be text");
   if (!texts(value.tags, 3)) problems.push("tags must list at most 3 topics");

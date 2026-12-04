@@ -33,7 +33,7 @@ impl Station {
     /// the same entry replaces the record without a second notification: an edit notifies only
     /// people it newly mentions.
     pub(crate) async fn note_mention(&self, obj_id: &str, feed: &FeedObject) -> HsResult<()> {
-        if feed.publisher == self.cfg.owner || !feed.mentions(&self.cfg.owner) {
+        if feed.publisher == self.cfg.owner || !feed.mentions_did(&self.cfg.owner) {
             return Ok(());
         }
         let key = format!("{MENTION_PREFIX}{}", feed.entry.clone().unwrap_or_else(|| obj_id.to_string()));

@@ -1,6 +1,6 @@
 ---
 name: reading_sources
-description: Add a website to the owner's reading sources — a program that fetches its articles, checked against the real pages, translated and handed to the owner's HomeStation — or a recommended source as it ships; send a source's articles to their HomeStation Feed; carry out an upgrade of a source; take the sources over from another Agent — and hand them to the goal that maintains them. For work that adds a website as a reading source, or does an upgrade the sources' goal asked for.
+description: Add a website to the owner's reading sources — a program that fetches its articles, or the things it shows the owner (products in a cart, orders, events, a calendar, mails), checked against the real pages, translated and handed to the owner's HomeStation — or a recommended source as it ships; send a source's articles to their HomeStation Feed; carry out an upgrade of a source; take the sources over from another Agent — and hand them to the goal that maintains them. For work that adds a website as a reading source, or does an upgrade the sources' goal asked for.
 requires: a work session on the Agent's private runtime in the reading workspace, started by the owner's conversation (it sets up or revises the maintaining goal); read_write Agent permission (a read-only Agent cannot write the owner's Spider library); the ext-core extension package (agent-browser, chromium) to look at pages and for sources that need the browser
 commands: site, agent-browser
 scope: work
@@ -15,12 +15,13 @@ SOURCES.md           per source: what the owner asked, what you told them, what 
 sources/<source>/    a package: source.json, extract.ts, NOTES.md, fixtures/ (and .mjs scripts for the browser)
 reading/README.md    program directory of the job site-reading: one line of text, the job runs a command
 hs-sources/README.md program directory of the job hs-sources: the same
+things/README.md     program directory of the job site-things: the same
 check.ts             the goal's check script
 upgrades/            upgrade notes the goal writes
 gardens/<name>/      the owner's gardens (manual garden_build)
 ```
 
-Pages taken in one at a time, outside any source (`site capture <url>`: a goal following a topic keeps what it found), are articles of the reserved source `_found`: no package, no job, not for gardens; the same rules as below decide what may be taken.
+Pages taken in one at a time, outside any source (`site capture <url>`: a goal following a topic keeps what it found), are articles of the reserved source `_found`: no package, no job, not for gardens; the same rules as below decide what may be taken. A product or event page taken that way is a record of `_found`, and so are the products and events the owner looked at in the Agent's browser (the job `site-things`).
 
 Paths here are relative to the workspace root: start commands there (`cd "$OPENDAN_WORKSPACE_DIR" && …`) and keep trial output in the session directory. Start with `site status`. No library yet: `site init --language <the owner's language, BCP 47> --topics <a,b,c>` (up to 16 topics in that language; articles are tagged with them). `maintainer` names another Agent: read "Taking over" in the hand-over reference first. The samples are in `/opt/buckyos/bin/opendan/buckyos-agent/site-sources/` (on a node: `$BUCKYOS_ROOT/libexec/buckyos-agent/site-sources/`); `recommended.json` there lists the recommended ones.
 
@@ -38,7 +39,7 @@ The try fails: the site changed since the sample was cut. Go on from step 2 belo
 
 #### A source, step by step
 
-1. Decide what the owner reads there from the request (`URL`, `Title`, `Note`): the whole site or one section, and what one entry there is: an article, or a post of pictures or a video with its caption. Every kind of entry the section lists is the owner's to read: a post is read as `references/extract.md` (step 3) says under "Posts that are pictures or a video", never left out for its form. `site match <url>` says whether a source has it already. Copy the nearest sample to `sources/<source>/`, write its `source.json`, and `site source put sources/<source>`: the owner sees it as being set up.
+1. Decide what the owner reads there from the request (`URL`, `Title`, `Note`): the whole site or one section, and what one entry there is: an article, or a post of pictures or a video with its caption — or a thing the site shows them (a product in their cart, an order, an event, an entry of their calendar, a mail): such a source returns records, not articles; read "Things" in the extract reference (step 3) for how, how often and what may not be kept. Every kind of entry the section lists is the owner's to read: a post is read as `references/extract.md` (step 3) says under "Posts that are pictures or a video", never left out for its form. `site match <url>` says whether a source has it already. Copy the nearest sample to `sources/<source>/`, write its `source.json`, and `site source put sources/<source>`: the owner sees it as being set up.
 2. Understand the site as a signed-out reader gets it: where the list of new articles is (and whether more come as the reader scrolls), where an article's whole text is (one page or several), its pictures, its comments. Look with plain requests (`curl -sL <url>`) and compare with what the browser shows (`agent-browser open <url>`, `agent-browser snapshot`). Then take the cheapest way that gives whole articles, in this order, stopping at the first that works: a feed or interface the site offers (RSS/Atom named in the page's `<link rel="alternate">`, JSON the page embeds or calls) → plain requests for the HTML → the Agent's browser (`"needs": "browser"`: a browser start on every sync, the last resort) → the owner's sign-in (`"needs": "login"`: only when the articles exist for signed-in readers alone).
 3. Write `extract.ts`, `NOTES.md` and fixtures: read `$OPENDAN_AGENT_ROOT/cmd_skills/reading_sources/references/extract.md`.
 4. Try it without touching the library, then read the verdict:
@@ -52,8 +53,9 @@ site try sources/<source> --limit 1 --out "$OPENDAN_SESSION_DIR/try-<source>"
    - Exit 0: the run passed the check. Each `published` line gives characters, blocks, images (`missing`: not fetched) and comments; each `rejected` line gives a reason: no title, a body shorter than the source's usual (you took the teaser or the frame), U+FFFD (wrong encoding), the same body three times (you took the page, not the article). More than half rejected, or a list that came back empty, fails the whole run (`site try => program`).
    - Coverage: a try takes 3 articles unless told otherwise; run one with `--limit <max_new>` to take what a sync takes. What the extractor skipped never reaches the check, so a clean verdict can still leave most of the site out: compare `<n> listed, <m> new, <k> published` with what the page shows a reader. Each kind of entry the source leaves out, and why, goes into `NOTES.md`, `SOURCES.md` and the report.
    - Open two articles in `<out>/_data/a/` beside the original pages: first and last paragraph, order, pictures; no navigation, related lists, cookie or subscribe text.
-   - `--record` stored the pages as fixtures; the `--fixtures` run must give the same articles offline. That is what a later repair is tested against.
-   - The third run translates one article with the library's language and topics: `model token(s)` times the articles a day must fit `limits.translate_tokens_per_day`. `waiting (translate_config: …)` means this Zone has no model for translation: nothing can be published until the administrator sets one up — report that as blocked.
+   - `--record` stored the pages as fixtures (and what the browser and the model answered); the `--fixtures` run must give the same articles offline. That is what a later repair is tested against.
+   - A source of things: each record line gives its act and what changed (`added product …`, `changed event … Moved to …`); `<out>/_data/r/` holds the record files. Never a credential in a fixture or a record.
+   - The third run translates one article with the library's language and topics: `model token(s)` times the articles a day must fit `limits.model_tokens_per_day`. `waiting (translate_config: …)` means this Zone has no model for translation: nothing can be published until the administrator sets one up — report that as blocked.
    - To see the articles as a garden shows them on a phone: `$OPENDAN_AGENT_ROOT/cmd_skills/garden_build/references/template.md` ("Look at a page"), with the template itself as the garden and `--data` this output.
 5. Install it and hand it over (below).
 
@@ -78,7 +80,7 @@ A job installs the whole directory: nothing but the package may be in `sources/<
 - A site that refuses programs or sells its articles is not got around: no faked browser identity, no paywall or sign-in wall bypass, no borrowed accounts. Take what it gives every reader: when only headlines and leads are open, make it a list-only source (`check.min_chars` lowered, why in `NOTES.md`) whose "read the original" goes to the site — and say so in `SOURCES.md` and in your report, so the owner is told before they rely on it.
 - A source behind the owner's sign-in reads with the cookies in the Agent's browser, never with a password or an exported cookie. The owner signs in themselves: `agent-browser open <login page>`, `agent-browser handover --reason password --note "<site>: sign in"`, then `ask_user "<answer when you have signed in and let me continue>"`. Back in control, read the page again (`agent-browser snapshot`) and report what it shows: `agent-browser signin <host of the login page> --account "<the account the page shows>"`, or `agent-browser signin <host> --out` when the sign-in did not work. Tell them it syncs every 6 hours and stops when the sign-in ends.
 - Part of the task does not work: hand over what works. Each source that does not: `site source put sources/<source> --state failed --note "<why, in the owner's language>"`, no job, the reason and what you tried in `SOURCES.md` and in the report. The owner can retry it later.
-- Pausing and removing sources, which sources a garden reads, and gardens themselves are the owner's: change them only when the task says so.
+- Pausing and removing sources, which sources a garden reads, and gardens themselves are the owner's: change them only when the task says so. A source of orders, mails or the owner's calendar is never granted to a garden (`site garden grant` refuses it).
 
 #### Upgrades
 

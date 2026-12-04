@@ -174,19 +174,19 @@ pub fn item_view(conn: &Conn, ctx: &ViewCtx, obj_id: &str, depth: u8) -> HsResul
     let Some(stored) = get_object(conn, &obj_id)? else { return Ok(None) };
     let Ok(feed) = serde_json::from_value::<FeedObject>(stored.body.clone()) else { return Ok(None) };
     let content_type = match feed.comment_type {
-        Some(CommentType::Like) | Some(CommentType::Bookmark) | Some(CommentType::Dislike) => "reaction".to_string(),
+        Some(FeedCommentType::Like) | Some(FeedCommentType::Bookmark) | Some(FeedCommentType::Dislike) => "reaction".to_string(),
         Some(_) => "comment".to_string(),
         None => feed.content.as_ref().map_or("text", |c| c.content_type.as_str()).to_string(),
     };
     let target = match feed.comment_type {
-        Some(_) => feed.comment_target(),
+        Some(_) => feed.comment_target_key(),
         None => feed.wraps.as_deref().map(normalize_obj_id).filter(|w| obj_type_of(w).as_deref() == Some(OBJ_TYPE_FEED)),
     };
     let embedded = match &target {
         Some(target) => {
             let relation = match feed.comment_type {
-                Some(CommentType::Repost) => "repost",
-                Some(CommentType::Quote) => "quote",
+                Some(FeedCommentType::Repost) => "repost",
+                Some(FeedCommentType::Quote) => "quote",
                 Some(_) => "comment_on",
                 None => "wraps",
             };
@@ -208,13 +208,13 @@ pub fn item_view(conn: &Conn, ctx: &ViewCtx, obj_id: &str, depth: u8) -> HsResul
         }
         None => None,
     };
-    let resolve = |part: &MediaPart| -> HsResult<Value> {
+    let resolve = |part: &FeedMediaPart| -> HsResult<Value> {
         let id = normalize_obj_id(&part.object);
         Ok(json!({ "object": id, "alt": part.alt, "file": local_file(conn, &id)? }))
     };
     let media = feed.content.as_ref().map(|c| c.media.iter().map(resolve).collect::<HsResult<Vec<_>>>()).transpose()?.unwrap_or_default();
     let cover = match feed.content.as_ref().and_then(|c| c.cover.clone()) {
-        Some(cover) => Some(resolve(&MediaPart { object: cover, alt: None })?),
+        Some(cover) => Some(resolve(&FeedMediaPart { object: cover, alt: None })?),
         None => None,
     };
     let wrapped_file = match &feed.wraps {

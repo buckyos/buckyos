@@ -2,22 +2,26 @@
 // library as an article of the reserved source `_found` and into the owner's
 // HomeStation: Spider Library Protocol §5.7. The page comes from a plain request,
 // or as the browser saved it; its text is where most text is (`mainElement`),
-// made into blocks as `ctx.blocks` does; images, translation, the FeedObject shell
-// and the article are those of a sync. The feed of `_found` lists what was taken
-// in, and its articles are cleaned up like a source's.
+// made into blocks as `ctx.blocks` does; images, translation, the FeedObject
+// and the article are those of a sync. A page whose JSON-LD says it is a product
+// or an event is taken in as a record of that thing (`section: page`) instead.
+// The feed of `_found` lists what was taken in, cleaned up like a source's.
 
 import { errorCode } from "../reflow.ts";
 import { checkBatch } from "./check.ts";
 import { decodeText, domBlocks, loadDom, mainElement, Net } from "./extract.ts";
 import { buildFeedObject } from "./feed.ts";
+import { jsonldNodes, jsonldRecords } from "./jsonld.ts";
+import { chainId, cleanRecords, expiredChains, processRecords, readRecordFile } from "./records.ts";
+import type { ChainIndex } from "./records.ts";
 import { refusedObject } from "./homestation.ts";
 import type { CaptureResult, HomeStation } from "./homestation.ts";
 import type { Resize } from "./images.ts";
 import { KEEP_READ_DAYS, sameOriginal, storeImages, writeArticle } from "./pipeline.ts";
 import type { Fetched } from "./pipeline.ts";
 import { articleAddress, feedProblems, invalid, MAX_FEED_ITEMS, SiteBucket } from "./store.ts";
-import { articleKey, FEED_SCHEMA, feedKey, FOUND_SOURCE, markdownKey, SiteError } from "./types.ts";
-import type { Article, Feed, FeedItem, RawArticle, RawBlock, SourceNeeds, Spider } from "./types.ts";
+import { articleKey, FEED_SCHEMA, feedKey, FOUND_SOURCE, markdownKey, RECORD_OBJ_TYPES, SiteError } from "./types.ts";
+import type { Article, Feed, FeedItem, RawArticle, RawBlock, RecordDraft, SourceDef, SourceEntry, SourceNeeds, Spider } from "./types.ts";
 import type { Translator } from "./translate.ts";
 
 const DAY_MS = 86_400_000;
@@ -219,6 +223,8 @@ export interface CaptureReport {
   /** Old articles of `_found` removed (or set to expire) on the way. */
   removed: number;
   homestation: CaptureResult | { error: string; refused: boolean };
+  /** The page was a product or an event: its record, and what happened to it (`null`: nothing changed). */
+  record?: { type: string; id: string; act: string | null; summary: string };
 }
 
 /** The next version of an article captured before, with more tags in its FeedObject: nothing fetched or translated anew. */
@@ -233,6 +239,8 @@ async function retag(bucket: SiteBucket, spider: Spider, previous: Article, tags
 
 const listed = (article: Article): FeedItem => ({
   id: article.id,
+  type: "article",
+  act: article.object.act ?? "added",
   object_id: article.object_id,
   url: article.url,
   title: article.title.t,
@@ -284,7 +292,7 @@ async function expiredFound(
   current: string,
   now: number,
 ): Promise<{ id: string; keys: string[] }[]> {
-  const items = (await bucket.feed(FOUND_SOURCE))?.items ?? [];
+  const items = ((await bucket.feed(FOUND_SOURCE))?.items ?? []).filter((item) => item.type === "article");
   const old = items.filter((item) => item.id !== current && now - item.fetched_at > FOUND_KEEP_DAYS * DAY_MS);
   if (!old.length) return [];
   const read = new Set(Object.keys((await bucket.reading())?.articles ?? {}));
@@ -308,6 +316,101 @@ async function expiredFound(
     plan.push({ id, keys: [articleKey(id), markdownKey(id), ...images] });
   }
   return plan;
+}
+
+/** The records of `_found` past their keeping time, as chains of the feed's entries. */
+async function expiredFoundRecords(bucket: SiteBucket, hs: HomeStation, now: number, log: (m: string) => void) {
+  const items = ((await bucket.feed(FOUND_SOURCE))?.items ?? []).filter((item) => item.type !== "article");
+  const chains: ChainIndex = Object.fromEntries(items.map((item) => [item.id, {
+    type: item.type as Exclude<FeedItem["type"], "article">,
+    record: item.record!,
+    section: item.section!,
+    last_seen_at: item.fetched_at,
+    removed: item.act === "removed",
+  }]));
+  const expired = expiredChains(chains, now);
+  if (!expired.length) return { dropped: [] as string[], removed: 0 };
+  return await cleanRecords(bucket, FOUND_SOURCE, chains, expired, (ids) => hs.held(ids), now, log);
+}
+
+/** A product or an event page as a record of `_found` (S10), and the products and events the owner looked at (S9). */
+export async function captureRecord(
+  env: Pick<CaptureEnv, "bucket" | "spider" | "net" | "resize" | "homestation" | "now" | "log">,
+  url: string,
+  site: string,
+  draft: RecordDraft,
+  needs: SourceNeeds,
+): Promise<CaptureReport> {
+  const now = (env.now ?? Date.now)();
+  const home = new URL(url).origin + "/";
+  const source = { id: FOUND_SOURCE, title: site, needs, home_url: home } as SourceEntry;
+  const outcome = await processRecords({
+    bucket: env.bucket,
+    net: env.net,
+    spider: env.spider,
+    source,
+    def: { home_url: home } as SourceDef,
+    records: [{ ...draft, section: "page" }],
+    sections: [],
+    chains: {},
+    now,
+    resize: env.resize,
+    log: env.log,
+  });
+  if (outcome.rejected.length) throw new SiteError("program", `${url}: ${outcome.rejected[0].reason}`);
+  const act = outcome.acts[0];
+  let cleaned = { dropped: [] as string[], removed: 0 };
+  try {
+    cleaned = await expiredFoundRecords(env.bucket, env.homestation, now, env.log);
+  } catch (err) {
+    env.log(`clean-up of ${FOUND_SOURCE} records skipped: ${(err as Error).message}`);
+  }
+  const dropped = new Set(cleaned.dropped);
+  let item: FeedItem | undefined = act?.item;
+  await updateFound(env.bucket, (feed) => {
+    feed.items = feed.items.filter((entry) => !dropped.has(entry.id));
+    if (act) {
+      feed.items = [...feed.items.filter((entry) => entry.id !== act.item.id), act.item];
+      feed.status.published_at = now;
+    }
+    item ??= feed.items.find((entry) => entry.type === draft.type && entry.url === (draft.data as { url?: string }).url);
+  }, now);
+  // As an article captured again, the version there is handed over again: HomeStation has it, or gets it now.
+  const version = act ?? await (async () => {
+    if (!item?.record) return null;
+    const file = await readRecordFile(env.bucket, draft.type, item.record).catch(() => null);
+    const kept = file?.history.find((entry) => entry.feed_id === item!.object_id);
+    return kept ? { type: draft.type, feed: kept.feed, object: kept.object, item } : null;
+  })();
+  let homestation: CaptureReport["homestation"] = { error: "nothing to hand over", refused: false };
+  if (version) {
+    try {
+      homestation = await env.homestation.put({
+        object: version.feed,
+        spider: { source: FOUND_SOURCE, source_title: site, needs, article: version.item.id, url: version.item.url },
+        wrapped: { obj_type: RECORD_OBJ_TYPES[version.type], object: version.object },
+      });
+    } catch (err) {
+      homestation = { error: (err as Error)?.message ?? String(err), refused: refusedObject(err) };
+    }
+  }
+  return {
+    article: item?.id ?? await chainId("page", url),
+    object_id: item?.object_id ?? "",
+    url: item?.url ?? url,
+    title: item?.title ?? "",
+    original_title: item?.title ?? "",
+    tags: [],
+    rev: item?.rev ?? 1,
+    stored: !act ? "unchanged" : act.act === "added" ? "new" : "revised",
+    source: FOUND_SOURCE,
+    source_title: site,
+    images: act ? (act.object.images?.length ?? 0) : 0,
+    missing_images: 0,
+    removed: cleaned.removed,
+    homestation,
+    record: { type: draft.type, id: item?.record ?? "", act: act?.act ?? null, summary: item?.summary ?? "" },
+  };
 }
 
 export async function captureArticle(env: CaptureEnv): Promise<CaptureReport> {
@@ -349,7 +452,18 @@ export async function captureArticle(env: CaptureEnv): Promise<CaptureReport> {
   }
 
   const page = env.page ?? await fetchPage(env.net, url);
-  const found = await pageArticle(page.html, url, absolute(page.url ?? "", url) ?? url, env.log);
+  const base = absolute(page.url ?? "", url) ?? url;
+  const doc = (await loadDom()).html(page.html);
+  const isArticle = jsonldNodes(doc).some((node) =>
+    [node["@type"]].flat().some((type) => /^(Article|NewsArticle|BlogPosting|Report|ScholarlyArticle)$/.test(String(type)))
+  );
+  const thing = isArticle ? undefined : jsonldRecords(doc, base)[0];
+  if (thing) {
+    const site = doc.querySelector('meta[property="og:site_name"]')?.getAttribute("content")?.trim() ||
+      new URL(base).hostname.replace(/^www\./, "");
+    return await captureRecord(env, url, site.slice(0, MAX_SITE_NAME), thing, env.page ? "browser" : "http");
+  }
+  const found = await pageArticle(page.html, url, base, env.log);
   if (found.paid) {
     throw new SiteError("auth", `${url}: the page says it is not free to read; pages behind a paywall are not captured`);
   }

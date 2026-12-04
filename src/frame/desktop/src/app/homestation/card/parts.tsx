@@ -34,7 +34,8 @@ import type { CardView, EffectiveTag, EmbeddedView, FeedItemView, ReadingEntry, 
 import { feedMuted, rememberPosition, setFeedMuted, useFeedMuted, usePlaybackTurn, useReducedMotion } from '../feed/playback'
 import { fileSourceRef } from '../media'
 import { MediaThumb } from '../MediaThumb'
-import { tagDimension, tagsOf } from '../protocol/feed'
+import { ndn } from 'buckyos'
+import { tagsOf } from '../protocol/feed'
 import type { HomeStationStore } from '../store/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore, useNow, useStoreSelector } from '../store/context'
@@ -534,7 +535,15 @@ export function ContentBody({ view, mode = 'standard', onOpen, clampText = true 
         </>
       )
     default:
-      return textBlock
+      // A type this card has no layout for (an order, an event, a mail, one not known yet): what `content` says.
+      return (
+        <>
+          {title ? heading(title, true) : null}
+          {content?.summary ? <p className="hs-post-text mt-1 line-clamp-3 cursor-pointer" style={{ color: 'var(--hs-text-2)' }} onClick={onOpen}>{content.summary}</p> : null}
+          {mode !== 'longform' && item.cover ? <div className="cursor-pointer" onClick={onOpen}><MediaThumb objId={item.cover.object} file={item.cover.file} className="hs-media mt-3 w-full object-cover" style={{ aspectRatio: '16 / 9' }} /></div> : null}
+          {textBlock}
+        </>
+      )
   }
 }
 
@@ -647,7 +656,7 @@ function TagChip({ tag, objId }: { tag: EffectiveTag; objId: string }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const close = useCallback(() => setAnchor(null), [])
   const generation = GENERATION_TAGS.has(tag.tag)
-  const dimension = tagDimension(tag.tag)
+  const dimension = ndn.feedTagDimension(tag.tag)
   return (
     <>
       <button

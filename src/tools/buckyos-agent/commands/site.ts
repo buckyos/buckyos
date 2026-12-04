@@ -22,7 +22,7 @@ import {
 import type { JsonValue } from "../lib/types.ts";
 import { captureArticle, savedPage } from "../lib/site/capture.ts";
 import type { CaptureReport, SavedPage } from "../lib/site/capture.ts";
-import { Net } from "../lib/site/extract.ts";
+import { agentBrowser, Net, recordedBrowser } from "../lib/site/extract.ts";
 import { describeRule, describeRuleTest, feedRule, homestation, hsSourcesReport } from "../lib/site/homestation.ts";
 import type { HomeStation, Rule } from "../lib/site/homestation.ts";
 import { findResize } from "../lib/site/images.ts";
@@ -33,6 +33,8 @@ import { PreviewError, servePreview } from "../lib/site/preview.ts";
 import type { Preview } from "../lib/site/preview.ts";
 import type { SyncReport } from "../lib/site/pipeline.ts";
 import { compactReading, recentReading } from "../lib/site/reading.ts";
+import { createReader, recordedReader } from "../lib/site/read.ts";
+import type { RecordReader } from "../lib/site/read.ts";
 import {
   articleAddress,
   displayState,
@@ -45,10 +47,12 @@ import {
 } from "../lib/site/store.ts";
 import type { SiteStore } from "../lib/site/store.ts";
 import { createTranslator } from "../lib/site/translate.ts";
+import { describeThings, takeThings } from "../lib/site/things.ts";
+import type { ThingsAnswer, ThingsReport } from "../lib/site/things.ts";
 import { describeVisits } from "../lib/site/visits.ts";
 import type { VisitsAnswer } from "../lib/site/visits.ts";
 import { FOUND_SOURCE, SiteError, SPIDER_KEY, SPIDER_SCHEMA, spiderBucketId } from "../lib/site/types.ts";
-import type { Garden, SourceEntry, SourceState, Spider, Upgrade } from "../lib/site/types.ts";
+import type { Feed, Garden, SourceEntry, SourceState, Spider, Upgrade } from "../lib/site/types.ts";
 
 const TOOL = "site";
 const DEFAULT_TIME_LIMIT_S = 480;
@@ -94,15 +98,19 @@ design/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
                                     its AppDID (did:bns:garden-news.<owner>) or, for a did:bns:
                                     owner, its name (garden-news). --login: its visitors other than
                                     the user may also read the sources that need the user's login.
-                                    At most ${MAX_GARDENS} gardens. Only when the user asked for it
+                                    At most ${MAX_GARDENS} gardens. A source that brings in orders,
+                                    mails or the user's calendar is never granted. Only when the
+                                    user asked for it
   site garden revoke <AppInstanceId>
                                     the garden reads nothing any more (also when its App is gone)
   site garden ls                    the gardens and what each may read; the user's garden Apps
                                     with no grant, and grants whose App is not a garden any more
   site try <dir> [--limit 3] [--no-translate] [--fixtures] [--record] [--out <dir>]
-                                    run the package without the bucket: extract, check, images
-                                    and translation into a local directory, and say what the
-                                    check found
+                                    run the package without the bucket: extract, check, records,
+                                    images and translation into a local directory, and say what
+                                    the check found. --fixtures: ctx.read and ctx.browser answer
+                                    with what is kept in fixtures/read/ and fixtures/browser/;
+                                    --record keeps their answers there
   site sync <source> [--dir <package>] [--time-limit <seconds>] [--no-translate]
                                     one full sync of a source; without --dir the package comes
                                     from the bucket
@@ -120,7 +128,10 @@ design/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
                                     page.content() } (or the HTML) with --file. A page behind a
                                     sign-in or a paywall fails as auth: it is not captured. Articles
                                     of _found are kept 30 days (180 when read) and as long as
-                                    HomeStation holds them
+                                    HomeStation holds them. A page whose JSON-LD says it is a
+                                    product or an event becomes a record of _found instead
+                                    (section page; the same page again: changed only when the
+                                    thing changed, e.g. its price), handed over with the record
   site preview <garden dir> [--data <dir>] [--port <n>]
                                     serve the garden's web/ on this machine, with the data of
                                     --data (what site try wrote) or of the bucket, the way
@@ -136,6 +147,12 @@ design/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
   site visits [--days 7] [--json]   what the user looked at in this Agent's browser: per host and
                                     per page (address without query, title), visits, time spent,
                                     last time; says when the user switched the recording off
+  site things [--days 7]            the products and events the user looked at in this Agent's
+                                    browser (schema.org JSON-LD of the pages, recorded with the
+                                    visits and under their switch) as records of _found, section
+                                    page, one a page, as site capture takes such a page; the first
+                                    run takes the last days, each run after from where the one
+                                    before ended
   site hs-sources [--json]          the sources the user's HomeStation fetches by itself (RSS,
                                     websites), and those failing for more than 6 hours
   site rules ls [--list feed|th-<id>] [--json]
@@ -160,23 +177,40 @@ A source package is a directory:
                   "every_secs": 1800, "max_new": 20, "keep_days": 30, "comments": 10,
                   "check": { "min_chars": 200, "median_ratio": 0.3, "max_replacement": 0.01 } }
                 the four numbers and check are optional
-  extract.ts    export default async function extract(ctx) -> { list, items, state? }
+  extract.ts    export default async function extract(ctx) -> { list, items, state?, records?, sections? }
                 ctx: source, state, limit, known(url), log(text),
                      fetch(url, { conditional?, headers? }) -> { status, url, text, notModified, headers },
                      html(text), xml(text), blocks(element, baseUrl) -> { blocks, links },
                      feed(text) -> [ { url, title, published_at?, summary?, image?, content_html?,
                                        comments_url? } ]   RSS 1.0 / 2.0 and Atom,
-                     browser(url | null, "script.mjs", args?)   only when needs is browser or login
+                     browser(url | null, "script.mjs", args?)   only when needs is browser or login,
+                     jsonld(doc, baseUrl?) -> [record]   schema.org Product / Offer / Event of a page,
+                     ics(text) -> [record]   the VEVENTs of an iCalendar file,
+                     mail(raw) -> record   a mail from its original (RFC 5322),
+                     read(type, element | text) -> record   a model reads one product | order |
+                       event | email (tokens count against limits.model_tokens_per_day; when
+                       they are used up it throws budget)
                 list: every entry the source lists now, { url, title, published_at?, summary?, image? }
                 items: the articles fetched now, at most ctx.limit, none that ctx.known(url) says
                        the library has: { url, title, lang?, published_at?, byline?, summary?,
                        blocks: [ { type: "p"|"h2"|"h3"|"quote"|"li"|"code", text } | { type: "img", url, alt? }
                                  | { type: "table", rows } ], comments?: [ { author?, at?, text } ],
                        links?: [ { url, text } ] }
+                records: what was seen as things, [ { type: "product"|"order"|"event"|"email",
+                       section: "page"|"search"|"cart"|"wishlist"|"orders"|"calendar"|"listing"|
+                       "inbox"|"sent", data (the noun's JSON: cyprod / cyorder / cyevent / cymail
+                       of CYFS 标准对象, money in minor units, pictures as URLs in images),
+                       images?, body_blocks?, raw? (a mail's original), documents? (an order's
+                       { kind, url | content_base64, number?, issued_on?, name?, mime? }),
+                       gone? (the source says it is gone), via? } ]
+                sections: [ { section, complete: true, window?: { from, to } } ]: the places listed
+                       completely this time; a thing seen there before and missing now is removed
+                       (a calendar only within window; search, orders, inbox, sent never)
                 to fail: throw new SiteError("auth" | "transient" | "program", message)
                 it imports nothing but files of the package
   fixtures/     real pages for site try --fixtures; index.json maps each URL to its file
-                (site try --record writes both)
+                (site try --record writes both); read/ and browser/ keep the answers of
+                ctx.read and ctx.browser
   NOTES.md      how the source is read, how to check it, what goes wrong
 
 A sync publishes an article only when it passed the check (a title, a body that is long enough
@@ -190,24 +224,40 @@ did not take waits in the working directory and goes first next time. The daily 
 the articles HomeStation still holds (capture.held); what the Agent may not delete is set to
 expire instead.
 
-As a Goal job (\$OPENDAN_JOB_RUN_ID is set), site sync, site reading --compact and site hs-sources
-print the job's result line { "summary", "kind"?, "metrics" } as the last line of stdout, keep
+A record is one thing (a product, an order, an event, a mail): _data/r/<type>/<id>.json keeps its
+chains (source and section), its latest version and up to 200 versions; its files are under
+_data/rf/. A sync writes a FeedObject only when something happened: added (first seen there, or
+again after it was removed), changed (the thing's ObjId changed) or removed (gone, or missing from
+a section listed completely); the feed lists them with type, act, record and section. Products
+and events are handed to HomeStation with the noun (wrapped); orders and mails stay in the
+library. When more than half of the things seen before changed in one same field, nothing is
+published and the run fails as program: leave that field out. Records are kept 180 days after
+last seen (products), 2 years (orders), a year after the event or after last seen (mails).
+
+As a Goal job (\$OPENDAN_JOB_RUN_ID is set), site sync, site reading --compact, site things and
+site hs-sources print the job's result line { "summary", "kind"?, "metrics" } as the last line of stdout, keep
 their state in the working directory, and site sync counts the model tokens in
 \$OPENDAN_USAGE_LOG and stays within \$OPENDAN_MODEL_BUDGET and the library's
-limits.translate_tokens_per_day. Elsewhere they keep their state in .site-job/ of the working
+limits.model_tokens_per_day. Elsewhere they keep their state in .site-job/ of the working
 directory.
 
   site sync               metrics { listed, new, published, rejected, images, tokens, ms,
-                          pending, pending_reason, hs_sent, hs_pending }: pending is how many
+                          pending, pending_reason, hs_sent, hs_pending, records, read_tokens }:
+                          records is how many acts of records it wrote, read_tokens the model
+                          tokens ctx.read used (part of tokens); pending is how many
                           fetched articles are not published yet, pending_reason why (null,
                           translate_budget, translate_config, translate_failed, images or time);
                           hs_sent how many HomeStation took in this run, hs_pending how many wait
                           for it; kind is auth, program or transient when the run failed, budget
-                          when it passed and translation was refused
+                          when it passed and translation or ctx.read was refused
   site reading --compact  metrics { records, opens_7d, dwell_ms_7d, articles_7d, profile };
                           profile is "tags:<a>,<b>,<c>;sources:<x>,<y>,<z>", the three most read
                           tags and sources of the last 7 days by time spent: the same line for
                           the same reading
+  site things             metrics { pages, records, unchanged, skipped, enabled }: records is how
+                          many acts it wrote; enabled is false when the user switched the
+                          recording off; kind is transient when HomeStation was not reached (the
+                          pages not taken are taken next run)
   site hs-sources         metrics { sources, failing_6h, failing_3d, failing: [ { id, title, kind,
                           since, error } ] }: failing lists at most 20 sources failing for more than
                           6 hours, longest first; since is when the source last fetched (for one
@@ -219,6 +269,8 @@ directory.
       --command "site reading --compact" --every 3600
   agent-session goal job put hs-sources --goal <goal_id> --dir <dir> \\
       --command "site hs-sources" --every 1800
+  agent-session goal job put site-things --goal <goal_id> --dir <dir> \\
+      --command "site things" --every 3600
       (<dir>: a directory with one file in it, say a README telling what the job does; a job
       is not installed from an empty directory)
 
@@ -261,7 +313,8 @@ function jobDone(result: { summary: string; kind?: string; metrics?: unknown }, 
   Deno.exit(exitCode);
 }
 
-// Every failure ends here. `job`: the command is run as a Goal job (`site sync`, `site reading --compact`, `site hs-sources`).
+// Every failure ends here. `job`: the command is run as a Goal job (`site sync`, `site reading --compact`, `site things`,
+// `site hs-sources`).
 function bail(err: unknown, context: { write?: boolean; job?: boolean } = {}): never {
   const message = err instanceof Error ? err.message : String(err);
   // A Deno file error has a `code` of its own (ENOENT); the name is what tells it from a service's.
@@ -504,6 +557,15 @@ async function listApps(runtime: AiccRuntime): Promise<unknown> {
   return await (runtime.buckyos as any).getServiceRpcClient("control-panel").call("apps.list", {});
 }
 
+/** What of a source's feed only the user may read: orders, mails, the user's own calendar (§6.5); null when none. */
+export function privateRecords(feed: Feed | null): string | null {
+  const items = feed?.items ?? [];
+  if (items.some((item) => item.type === "order")) return "orders";
+  if (items.some((item) => item.type === "email")) return "mails";
+  if (items.some((item) => item.type === "event" && item.section === "calendar")) return "the user's calendar";
+  return null;
+}
+
 /** Lets a garden App (its AppInstanceId) read `sources` instead of what it had. */
 export function grantGarden(
   spider: Spider,
@@ -526,17 +588,11 @@ export function grantGarden(
   return { id, garden };
 }
 
-// `site visits` asks this Agent's own Agent Service, which only a session on the Agent's runtime reaches.
-function noBrowser(why: string): never {
-  emitAndExit(
-    errorResult(
-      TOOL,
-      `${TOOL} visits => no_browser`,
-      `what the user looked at is kept by this Agent's own browser service, which is not reachable from this runtime: ${why}`,
-      { error: why },
-    ),
-    EXIT_AICC_FAILED,
-  );
+// `site visits` and `site things` ask this Agent's own Agent Service, which only a session on the Agent's runtime reaches.
+function noBrowser(why: string, command = "visits"): never {
+  const message = `what the user looked at is kept by this Agent's own browser service, which is not reachable from this runtime: ${why}`;
+  if (command === "things" && isJob()) jobDone({ summary: message, kind: "program" }, EXIT_AICC_FAILED);
+  emitAndExit(errorResult(TOOL, `${TOOL} ${command} => no_browser`, message, { error: why }), EXIT_AICC_FAILED);
 }
 
 /** Settles an upgrade request: `closed` once the upgrade was made, `dismissed` when the user declined it. */
@@ -640,22 +696,23 @@ export function describeSync(report: SyncReport): string {
         article.missing_images ? ` (${article.missing_images} missing)` : ""
       }, ${article.comments} comment(s)${article.tags.length ? `, tags ${article.tags.join(" ")}` : ""}`
     ),
+    ...report.records.map((record) =>
+      `  ${record.act} ${record.type} ${record.id} (${record.section}, record ${record.record}): ${record.title}${record.summary ? ` — ${record.summary}` : ""}`
+    ),
     ...report.rejected.map((entry) => `  rejected ${entry.url}: ${entry.reason}`),
     `  ${report.requests} request(s)${report.not_modified ? `, ${report.not_modified} not modified` : ""}, ${
       report.metrics.tokens
-    } model token(s), ${Math.round(report.metrics.ms / 100) / 10}s`,
+    } model token(s)${report.metrics.read_tokens ? ` (${report.metrics.read_tokens} by ctx.read)` : ""}, ${Math.round(report.metrics.ms / 100) / 10}s`,
   ].join("\n");
 }
 
 function translatorFor(runtime: AiccRuntime, spider: Spider, dataDir: string) {
   const model = new MeteredModel(aiccModel(runtime.buckyos.getAiccClient()));
+  const dailyCap = spider.limits.model_tokens_per_day;
   return {
     model,
-    translator: createTranslator({
-      model,
-      cacheDir: `${dataDir}/tr`,
-      dailyCap: spider.limits.translate_tokens_per_day,
-    }),
+    translator: createTranslator({ model, cacheDir: `${dataDir}/tr`, dailyCap }),
+    reader: createReader({ model, dailyCap }),
   };
 }
 
@@ -670,7 +727,7 @@ async function trySource(
     const { def } = await readSourcePackage(dir);
     out = options.out ?? await Deno.makeTempDir({ prefix: `site-try-${def.id}-` });
     const dataDir = `${out}/_job`;
-    for (const file of ["state.json", "pending.json", "index.json"]) await Deno.remove(`${dataDir}/${file}`).catch(() => {});
+    for (const file of ["state.json", "pending.json", "index.json", "records.json"]) await Deno.remove(`${dataDir}/${file}`).catch(() => {});
     await Deno.remove(`${out}/_data`, { recursive: true }).catch(() => {});
 
     const now = Date.now();
@@ -683,19 +740,25 @@ async function trySource(
       sources: [source],
       upgrades: [],
       reading: { enabled: false },
-      limits: { translate_tokens_per_day: 1_000_000 },
+      limits: { model_tokens_per_day: 1_000_000 },
       maintainer: null,
       gardens: {},
       updated_at: now,
       updated_by: "site try",
     };
     let translator = null;
+    let reader: RecordReader | null = null;
     if (options.translate) {
       const opened = await open();
       const real = (await opened.bucket.spider())?.spider;
       if (real) spider = { ...spider, language: real.language, owner_did: real.owner_did, topics: real.topics };
-      ({ model, translator } = translatorFor(opened.runtime, spider, dataDir));
+      ({ model, translator, reader } = translatorFor(opened.runtime, spider, dataDir));
     }
+    // Offline the answers of ctx.read are the ones kept with the fixtures; --record keeps new ones.
+    // So are the answers of ctx.browser.
+    if (options.fixtures) reader = recordedReader(`${dir}/${FIXTURES_DIR}`, null);
+    else if (options.record) reader = recordedReader(`${dir}/${FIXTURES_DIR}`, reader);
+    const browser = options.fixtures ? recordedBrowser(dir, null) : options.record ? recordedBrowser(dir, agentBrowser) : undefined;
     const bucket = new SiteBucket(dirStore(out), "local");
     await bucket.write(SPIDER_KEY, JSON.stringify(spider, null, 2));
 
@@ -712,6 +775,8 @@ async function trySource(
       dataDir,
       net,
       translator,
+      reader,
+      ...(browser ? { browser } : {}),
       resize: await findResize(),
       tokens: () => model?.tokens ?? 0,
       timeLimitMs: DEFAULT_TIME_LIMIT_S * 1000,
@@ -759,7 +824,8 @@ async function syncCommand(
     }
     const dataDir = job ? Deno.cwd() : `${Deno.cwd()}/.site-job/${sourceId}`;
     let translator = null;
-    if (options.translate) ({ model, translator } = translatorFor(runtime, spider, dataDir));
+    let reader: RecordReader | null = null;
+    if (options.translate) ({ model, translator, reader } = translatorFor(runtime, spider, dataDir));
     report = await syncSource({
       bucket,
       spider,
@@ -769,6 +835,7 @@ async function syncCommand(
       dataDir,
       net: new Net(),
       translator,
+      reader,
       resize: await findResize(),
       tokens: () => model?.tokens ?? 0,
       timeLimitMs: options.timeLimitS * 1000,
@@ -813,7 +880,13 @@ const MAX_CAPTURE_TAGS = 13;
 const MAX_TAG_CHARS = 64;
 
 export function describeCapture(report: CaptureReport): string {
-  const what = report.stored === "source"
+  const what = report.record
+    ? report.record.act
+      ? `${report.record.act} ${report.record.type} ${report.article} (record ${report.record.id}) of ${report.source} from ${report.source_title}: ${report.title}${
+        report.record.summary ? ` — ${report.record.summary}` : ""
+      }`
+      : `${report.url} was recorded already as the ${report.record.type} ${report.article}, unchanged`
+    : report.stored === "source"
     ? `${report.url} is the article ${report.article} of the source ${report.source}: it stays as it is, without new tags`
     : report.stored === "unchanged"
     ? `${report.url} was captured already: the article ${report.article} rev ${report.rev}, unchanged`
@@ -872,6 +945,57 @@ async function captureCommand(url: string, options: { file?: string; tags: strin
     emitAndExit(errorResult(TOOL, `${TOOL} capture => ${kind}`, describeCapture(report), detail), EXIT_AICC_FAILED);
   }
   done("capture", describeCapture(report), detail);
+}
+
+// ── site things (lib/site/things.ts) ───────────────────────────────────────
+
+const THINGS_STATE = "things.json";
+
+async function thingsCommand(days: number): Promise<never> {
+  const job = isJob();
+  const dir = job ? Deno.cwd() : `${Deno.cwd()}/.site-job/_things`;
+  const started = Date.now();
+  let since = started - days * 86_400_000;
+  try {
+    const kept = JSON.parse(await Deno.readTextFile(`${dir}/${THINGS_STATE}`)) as { seen_until?: unknown };
+    if (typeof kept.seen_until === "number") since = kept.seen_until;
+  } catch {
+    // the first run takes the last days
+  }
+  const access = agentServiceAccess();
+  if (!access) noBrowser("$OPENDAN_BROWSER_RPC and $BUCKYOS_APPCLIENT_SESSION_TOKEN are not both set here", "things");
+  let answer: ThingsAnswer;
+  try {
+    answer = await callAgentService<ThingsAnswer>(access.endpoint, access.token, "browser.things", { since_ms: since });
+  } catch (err) {
+    const { code, message } = serviceError(err);
+    if (!code) noBrowser(message, "things");
+    if (job) jobDone({ summary: message, kind: "transient" }, EXIT_AICC_FAILED);
+    emitAndExit(errorResult(TOOL, `${TOOL} things => ${code}`, message, { error: message, error_code: code }), EXIT_AICC_FAILED);
+  }
+  let report: ThingsReport;
+  try {
+    const { runtime, bucket } = await open();
+    report = await takeThings({
+      bucket,
+      spider: await bucket.requireSpider(),
+      net: new Net(),
+      resize: await findResize(),
+      homestation: homestationOf(runtime),
+      log,
+    }, answer.things ?? [], since);
+    await Deno.mkdir(dir, { recursive: true });
+    await Deno.writeTextFile(`${dir}/${THINGS_STATE}`, JSON.stringify({ seen_until: report.seen_until }));
+  } catch (err) {
+    bail(err, { write: true, job });
+  }
+  const enabled = answer.enabled !== false;
+  const summary = describeThings(report, enabled);
+  const acts = report.records.filter((record) => record.act).length;
+  const metrics = { pages: report.pages, records: acts, unchanged: report.records.length - acts, skipped: report.skipped.length, enabled };
+  if (job) jobDone({ summary, ...(report.transient ? { kind: "transient" } : {}), metrics }, report.transient ? EXIT_AICC_FAILED : EXIT_SUCCESS);
+  if (report.transient) emitAndExit(errorResult(TOOL, `${TOOL} things => transient`, summary, report as unknown as JsonValue), EXIT_AICC_FAILED);
+  done("things", summary, report);
 }
 
 // ── site preview (lib/site/preview.ts) ─────────────────────────────────────
@@ -993,7 +1117,7 @@ export async function run(argv: string[]): Promise<never> {
           sources: [],
           upgrades: [],
           reading: { enabled: true },
-          limits: { translate_tokens_per_day: 1_000_000 },
+          limits: { model_tokens_per_day: 1_000_000 },
           maintainer: null,
           gardens: {},
           updated_at: now,
@@ -1178,6 +1302,12 @@ export async function run(argv: string[]): Promise<never> {
           if (action === "grant") {
             const problem = notAGarden(await listApps(runtime), id);
             if (problem) throw new SiteError("invalid", problem);
+            for (const source of sources) {
+              const what = privateRecords(await bucket.feed(source).catch(() => null));
+              if (what) {
+                throw new SiteError("invalid", `${source} brings in ${what}, which only the user may read: it is not granted to a garden`);
+              }
+            }
           }
           if (action === "revoke") {
             let had = false;
@@ -1334,6 +1464,9 @@ export async function run(argv: string[]): Promise<never> {
       done("visits", shown.summary, shown.detail);
       break;
     }
+    case "things":
+      expect(0, "things [--days 7]");
+      return await thingsCommand(int("days", 1) ?? 7);
     case "hs-sources":
       expect(0, "hs-sources [--json]");
       return await hsSources();

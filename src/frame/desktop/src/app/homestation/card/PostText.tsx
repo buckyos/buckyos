@@ -3,7 +3,7 @@ import { LinkifiedText } from '../../../components/conversation/history/MessageM
 import { useI18n } from '../../../i18n/provider'
 import { didDisplayName } from '../../../presentation/model'
 import { portalHref } from '../links'
-import type { FeedObject } from '../protocol/feed'
+import type { ndn } from 'buckyos'
 import type { HomeStationStore } from '../store/types'
 import { useStoreSelector } from '../store/context'
 
@@ -18,7 +18,7 @@ interface MentionLink {
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const stop = (event: MouseEvent) => event.stopPropagation()
 
-function useMentionLinks(object: FeedObject): MentionLink[] {
+function useMentionLinks(object: ndn.FeedObject): MentionLink[] {
   const { t } = useI18n()
   const key = (object.mentions?.dids ?? []).join(' ')
   const select = useCallback((store: HomeStationStore) => (key ? key.split(' ') : []).map(did => {
@@ -36,7 +36,7 @@ function MentionAnchor({ link, children }: { link: MentionLink; children: React.
  * Post text with its @-mentions (P10): `@Name` links to that person's portal page. The object's
  * `mentions.dids` is the truth; a mention whose name the text doesn't carry gets a quiet line instead.
  */
-export function PostText({ object, text, className, onClick }: { object: FeedObject; text: string; className?: string; onClick?: (event: MouseEvent<HTMLParagraphElement>) => void }) {
+export function PostText({ object, text, className, onClick }: { object: ndn.FeedObject; text: string; className?: string; onClick?: (event: MouseEvent<HTMLParagraphElement>) => void }) {
   const { t } = useI18n()
   const links = useMentionLinks(object)
   const { nodes, missing } = useMemo(() => {
