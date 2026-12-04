@@ -22,6 +22,8 @@ export interface HomeServices {
   notifies(): Promise<ActivityNotifyItem[]>
   /** The owner has seen a notification (`notify.ack`). */
   ackNotify(notifyId: string): Promise<void>
+  /** The owner is done with a notification (`notify.dismiss`): it is archived and leaves the list. */
+  dismissNotify(notifyId: string): Promise<void>
   /** The tokens the Agent's calls used from `since` until now. */
   tokens(agentId: string, since: number): Promise<number>
   /** The questions a task waits on (`ask_user`: an `input` of its session that is not closed), newest first. */
@@ -56,6 +58,9 @@ const zoneServices: HomeServices = {
   answer: answerQuestion,
   async ackNotify(notifyId) {
     await getNotifyWatch().ack(notifyId)
+  },
+  async dismissNotify(notifyId) {
+    await getNotifyWatch().dismiss(notifyId)
   },
   async tokens(agentId, since) {
     const account = await buckyos.getAccountInfo()

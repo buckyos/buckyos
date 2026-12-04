@@ -152,6 +152,9 @@ export const mockHomeServices: HomeServices = {
   async ackNotify(notifyId) {
     await getMockNotifyBackend().ack(notifyId)
   },
+  async dismissNotify(notifyId) {
+    await getMockNotifyBackend().dismiss(notifyId)
+  },
   questions: sessionQuestions,
   answer: answerQuestion,
   async tokens(agentId, since) {

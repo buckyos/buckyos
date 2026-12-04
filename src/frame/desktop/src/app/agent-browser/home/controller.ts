@@ -217,6 +217,26 @@ export class HomeController {
 
   // ── Notifications ──
 
+  private launchOf(item: ActivityNotifyItem) {
+    if (!item.link) return null
+    try {
+      return agentBrowserLaunchFromParams(new URL(item.link, window.location.origin).searchParams)
+    } catch {
+      return null
+    }
+  }
+
+  private otherAgent(launch: { agent?: string }): boolean {
+    const { agent } = this.store.getSnapshot()
+    return !!launch.agent && !!agent && launch.agent !== agent.agentId && launch.agent !== agent.agentDid
+  }
+
+  /** Whether a notification's link opens something: another Agent's browser, or what it names here. */
+  notifyOpens(item: ActivityNotifyItem): boolean {
+    const launch = this.launchOf(item)
+    return !!launch && (this.otherAgent(launch) || !!(launch.upgrade || launch.source || launch.garden || launch.thread || launch.url || launch.chat))
+  }
+
   /**
    * The owner opens a notification: it is marked seen, and its link is followed — what it names on home (an upgrade
    * request, a source's feeds, a garden, a paper), an address in the browser, the conversation. A link to another
@@ -227,16 +247,9 @@ export class HomeController {
       this.set({ notifies: this.snapshot.notifies?.map((row) => (row.notifyId === item.notifyId ? { ...row, status: 'read' } : row)) ?? null })
       void getHomeServices().then((services) => services.ackNotify(item.notifyId)).catch(() => undefined)
     }
-    if (!item.link) return
-    let launch
-    try {
-      launch = agentBrowserLaunchFromParams(new URL(item.link, window.location.origin).searchParams)
-    } catch {
-      return
-    }
-    if (!launch) return
-    const { agent } = this.store.getSnapshot()
-    if (launch.agent && agent && launch.agent !== agent.agentId && launch.agent !== agent.agentDid) {
+    const launch = this.launchOf(item)
+    if (!launch || !item.link) return
+    if (this.otherAgent(launch)) {
       openAgentBrowserLink(item.link)
       return
     }
@@ -244,6 +257,17 @@ export class HomeController {
     if (upgrade || source || garden || thread) siteControllerOf(this.store).openLaunch({ upgrade, source, garden, thread })
     if (launch.url) this.store.openInPage(launch.url)
     if (launch.chat) this.store.setChatOpen(true)
+  }
+
+  /** "Got it": the notification is dismissed (`notify.dismiss`, archived for MessageHub too) and leaves the list. */
+  async dismissNotify(item: ActivityNotifyItem) {
+    this.set({ notifies: this.snapshot.notifies?.filter((row) => row.notifyId !== item.notifyId) ?? null })
+    try {
+      await (await getHomeServices()).dismissNotify(item.notifyId)
+    } catch (error) {
+      siteControllerOf(this.store).showNotice('action_failed', callFailure(error))
+      await this.readNotifies()
+    }
   }
 
   // ── Websites signed in to ──

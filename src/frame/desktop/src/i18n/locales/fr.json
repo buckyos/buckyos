@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "Il démarre quand vous ouvrez une page ou que {{name}} en a besoin.",
   "agentBrowser.home.notifies.empty": "Aucune notification pour l’instant. Quand un magazine paraît, qu’un jardin est créé ou qu’une source est ajoutée, cela s’affiche ici.",
   "agentBrowser.home.notifies.new": "nouveau",
+  "agentBrowser.home.notifies.gotIt": "Compris",
   "agentBrowser.home.signIn": "Se connecter",
   "agentBrowser.home.notice.checkUnsent": "Impossible de demander à {{name}} de vérifier {{detail}} : la conversation n’est pas disponible pour le moment.",
   "agentBrowser.home.tasks.title": "À faire pour {{name}}",

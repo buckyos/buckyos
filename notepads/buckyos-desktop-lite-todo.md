@@ -10,13 +10,13 @@
 
 ## 1. 产品范围与约束
 
-本任务恢复 **BuckyOS Desktop Lite**：在没有容器运行环境的电脑上，保留 Desktop、基础系统服务、产品预置的 script host app 和一个原生 Agent，并允许增加 static web app。
+本任务恢复 **BuckyOS Desktop Lite**：在没有容器运行环境的电脑上，保留 Desktop、基础系统服务、产品预置的 script host app 和一个原生 Agent，并允许增加 static web app 和用户自己开发的 Deno script host app。
 
 | 对象 | Lite 的确定行为 |
 | --- | --- |
 | 容器环境 | 安装、激活、运行、停止均不要求 Docker、OrbStack、WSL 或 wslc；也不自动安装、启动或回退到这些环境。电脑即使已安装容器工具，Lite 的能力范围也不改变。 |
 | apploader / script host app | 原生加载产品预置的 script host app。App 自己读取运行配置并处理本地监听地址与端口；不依赖容器端口映射。 |
-| 应用扩展 | 不允许新增 script host app 或 docker app；允许安装、更新、卸载 static web app。预置脚本应用的更新只能沿受控的产品清单进行，不开放任意宿主应用安装。 |
+| 应用扩展 | 拒绝 docker app 和第三方（AppDoc owner 不是安装者本人）的 script host app；允许安装、更新、卸载 static web app（可以声明自己的 `www` 入口，只用 web 路由，以决定 scope 和 `allow_guest`）和用户自己开发的 Deno script host app（靠 Deno 权限隔离，Python 入口拒绝）。预置脚本应用的更新只能沿受控的产品清单进行。 |
 | agentloader / OpenDAN | 在宿主机原生加载 AgentRootFS，运行正式 Agent Service，接入现有身份、消息、状态和工具链。 |
 | Agent 数量 | **整个 Lite 系统最多同时运行一个 Agent，且该 Agent 只有一个服务实例。** 不是每用户一个、每节点一个；同一 Agent 的多个 UI / Work / Goal Session 不计为多个 Agent。 |
 | 完整版 | 通过明确的产品模式区分。完整版原有容器应用和多 Agent 能力继续按其配置运行。 |
@@ -64,13 +64,13 @@
 主要入口：[app_installer.rs](../src/frame/control_panel/src/app_installer.rs)、[app_install_planner.rs](../src/frame/control_panel/src/app_install_planner.rs)、[app_install_engine.rs](../src/frame/control_panel/src/app_install_engine.rs)、scheduler 与 AppLoader。
 
 - [x] `apps.inspect` 给出不支持的原因；提交、执行、重试、批量更新和预装再次校验。覆盖 RPC/CLI、本地包和在线包来源，不能只隐藏 UI 按钮。
-- [x] 拒绝不在产品清单内的新 script host app、所有 docker app 及其它未开放的服务执行形态。包同时提供 script/docker/native 变体时，不能通过 runtime fallback 获得宿主执行权限。
+- [x] 拒绝第三方的 script host app（不在产品清单内、AppDoc owner 也不是安装者本人）、所有 docker app 及其它未开放的服务执行形态；用户自己开发的 Deno script host app 放行。包同时提供 script/docker/native 变体时，不能通过 runtime fallback 获得宿主执行权限。
 - [x] 保留真正 static web 的安装、升级、卸载和 Desktop 入口。按解析后的 AppDoc / execution plan 检查，而不是看到一个 `web` 子包就放行；含服务的混合包、静态包升级为脚本/容器服务都必须被拦截。
 - [x] 区分用户应用提交、产品预装与系统构造 Agent App 的内部流程，复用现有 `AppSubmitOrigin` 等来源模型。唯一 Agent 的内部部署有明确许可，不能因为“禁装 App”被一并禁止；内部来源不能被普通 RPC 参数伪造。
 - [x] scheduler 与 node-daemon 复核同一策略；直接写入不支持的 spec、启动本地 `applist.json` 或恢复旧任务时，也不运行额外脚本/容器服务。
 - [x] 保留 `build_static_web_app_host_entry`、`ensure_web_apps_installed` 和部署证据反馈：安装任务完成、网关目录路由、访问、升级内容刷新及卸载清理全部闭环。
 
-完成条件：新增 static web 可用；任何入口的新 script/docker 都在启动前被明确拒绝，既有系统服务和唯一 Agent 不受误伤。
+完成条件：新增 static web 和用户自己的 Deno script app 可用；任何入口的 docker 和第三方 script 都在启动前被明确拒绝，既有系统服务和唯一 Agent 不受误伤。
 
 ### T2 / P0：apploader 原生加载预置 script host app
 
@@ -134,7 +134,7 @@
 | 容器工具已存在 | 相同 Lite 安装在已有容器工具的环境，仍不启用容器或增加产品能力；受控测试记录确认无容器命令被调用。 |
 | 预置脚本 | 一个真实预置 App 读取配置监听实际端口，经网关访问；重启、升级、停止、崩溃恢复与日志可验证。 |
 | 端口错误 | 预先占用配置端口；App 明确失败、状态可诊断，其它服务继续工作；释放端口后按既定重试流程恢复。 |
-| 拒绝扩展 | UI/RPC/CLI、本地/在线包、重试/更新均拒绝新 script/docker 和混合包绕过；无残留运行进程或假成功任务。 |
+| 拒绝扩展 | UI/RPC/CLI、本地/在线包、重试/更新均拒绝 docker、第三方 script 和混合包绕过；无残留运行进程或假成功任务。 |
 | static web | 新增 → 安装完成 → Desktop/网关访问 → 更新看到新内容 → 卸载路由/内容回收；未启动 App 服务进程。 |
 | 原生 Agent | 正式身份登录、RootFS 持久化、MessageHub 对话、host 工具调用及至少一次可验证的产物交付；无 Agent 容器。 |
 | 单 Agent | 两个不同创建/启用请求并发时只允许一个获得运行资格；幂等重试不重复占槽；禁用/删除后正确释放；重启/恢复不出现第二实例。 |
@@ -172,7 +172,7 @@
 | T1 准入 | control-panel `product.rs`、`app_install_driver.rs`（inspect / acquire 重建计划按“已部署”语义判定）、`app_installer.rs`（submit 按真实 `AppSubmitOrigin` 判定；`apps.inspect` 按用户来源标注）、`app_install_engine.rs`（UnsupportedTarget 带原因）；scheduler `install_plan_executor.rs` 执行计划前再判一次已于 2026-10-30 撤销，任务停在 Inspect | 分类看整份 AppDoc 的包（`app_execution_forms`），web 子包、目标过滤、runtime fallback 都绕不过；拒绝原因带稳定码 `product_container_app / product_service_app / product_mixed_packages / product_agent_origin / product_preinstalled_version` |
 | T4 调度 | **2026-10-30 已撤销**，见调度器解耦 TODO。现状：`system_config_agent.rs` 对带 script 包的非 Agent 应用 `need_container=false`（删除旧 author 白名单），`app.rs` `app_run_mode` 按落点节点 `support_container` 给 container / native，已放置实例不再改写；其它（准入、`Disable`、`schedule_status`、副本上限、失败隔离）都已删除 | 不被产品运行的应用由 control-panel 在 Inspect 拒绝；Lite 节点 `support_container=false`，容器 spec 没有可选节点 |
 | T4 容器入口 | node_daemon `product.rs`、`wslc.rs`（Lite 不探测 wslc）、`paios_images.rs`（Lite 不预载）、`app_loader.rs`（Docker / HostScript / 容器 Agent / 本地 app 在 Lite 一律 `NotSupport`，观察时报 NotExist + `not_supported`）、`node_control.rs`（两仓同步，黑盒停止在 Lite 不碰 docker）、`stop.py`、`rootfs/bin/{stop.py,stop_osx.sh,stop.ps1}`、control-panel `container.action` | Lite 下 node_daemon 自动进入 desktop 模式（`--desktop_daemon` 或 Lite 任一即可），用于当前用户执行器与 owner_agents 种子 |
-| T2 原生脚本 | node_daemon `native_app.rs`（记录、日志、就绪、有界停止、退避）、`app_loader.rs`（`RuntimeType::NativeScript`）、`service_pkg.rs`（`spawn_detached_logged`、`stop_process_tree_bounded`）、`app_mgr.rs`（上报结构化失败） | 选择条件：实例 `run_mode=native` 且有 script 包，且是产品清单中的应用。节点 Deno（`libexec/buckyos-tool/runtime/deno[.exe]`）在安装包目录 `deno run --no-prompt <清单权限> <entry>`；`DENO_DIR` 在 `data/cache/<owner>/<app>/deno`；env 同容器契约换宿主值（`BUCKYOS_HOST_GATEWAY=127.0.0.1` 等）；日志 `logs/apps/<runtime_key>/native.log`；记录 `local/app_native/<runtime_key>.json`（pid+启动时间+部署+端口） |
+| T2 原生脚本 | node_daemon `native_app.rs`（记录、日志、就绪、有界停止、退避）、`app_loader.rs`（`RuntimeType::NativeScript`）、`service_pkg.rs`（`spawn_detached_logged`、`stop_process_tree_bounded`）、`app_mgr.rs`（上报结构化失败） | 选择条件：实例 `run_mode=native` 且有 script 包，且是产品清单中的应用或安装者自己的 Deno script app。节点 Deno（`libexec/buckyos-tool/runtime/deno[.exe]`）在安装包目录 `deno run --no-prompt <清单权限> <entry>`；`DENO_DIR` 在 `data/cache/<owner>/<app>/deno`；env 同容器契约换宿主值（`BUCKYOS_HOST_GATEWAY=127.0.0.1` 等）；日志 `logs/apps/<runtime_key>/native.log`；记录 `local/app_native/<runtime_key>.json`（pid+启动时间+部署+端口） |
 | T2 端口契约 | node_daemon `app_loader.rs`（`primary_service_port`、`script_inner_port`）、systest `main.ts` | 与 Agent 相同的契约：app loader 把 `BUCKYOS_SERVICE_PORT` 交给脚本 App（`www` 服务或唯一服务；原生运行是实例端口，容器里是 AppDoc `inner_port`），App 在 `0.0.0.0:$BUCKYOS_SERVICE_PORT` 监听，不再按 `run_mode` 分支；多服务应用从 `app_instance_config.service_ports_config` 取各自端口。启动前逐服务按 `0.0.0.0` 检查端口可绑定，被占用即 `port_conflict`（应用/服务/端口），不换端口、不杀占用者 |
 | T3 单 Agent | control-panel `agent_mgr.rs`（`take_agent_slot`：与身份预留同一事务 `Create system/agent_slot`；`finish_removal`：运行时 App 卸载完成后才删槽位）、scheduler（只放置槽位持有者且必须原生，2026-10-30 已撤销）、node_daemon（`check_product_admission` 启动前复核槽位；`stop_orphan_native_apps` 停掉不再属于本节点配置的原生进程）、`agent_runtimes.rs`（Lite 下 `container_available=false`，`agent.update` 把默认改成容器被拒） | 槽位不因崩溃 / 离线释放；同一 Agent 的多个 Session 不计数 |
 | T3 原生 Agent 就绪 | `observe_native`：端口可连才 Healthy，宽限 120 s 后报 `not_listening`；崩溃按退避重启 | 另修 `bin_overlay.rs` PATH 分隔符改 `split_paths`（Windows） |

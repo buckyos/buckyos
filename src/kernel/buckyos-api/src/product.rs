@@ -524,7 +524,7 @@ impl ProductProfile {
         if forms.len() == 1 && forms.contains(&AppExecutionForm::StaticWeb) {
             if app_doc.app_type != AppType::Web
                 || app_doc.selector_type != SelectorType::Static
-                || !app_doc.service_config_tips.service_endpoints.is_empty()
+                || !declares_only_its_web_entry(app_doc)
             {
                 return Err(AdmissionDenied::MixedPackages(forms.into_iter().collect()));
             }
@@ -606,6 +606,23 @@ impl ProductProfile {
         }
         Ok(AppAdmission::OwnScript)
     }
+}
+
+/// A static web App may declare its `www` entry on a web route: the gateway
+/// serves its files there, and the declaration only sets its scope and who
+/// may open it (`allow_guest`). Any other endpoint or a port route is a service.
+fn declares_only_its_web_entry(app_doc: &AppDoc) -> bool {
+    app_doc
+        .service_config_tips
+        .service_endpoints
+        .iter()
+        .all(|(name, endpoint)| {
+            name == "www"
+                && endpoint
+                    .expose
+                    .as_ref()
+                    .map_or(true, |expose| matches!(expose.route, crate::ServiceExposeRouteTips::Web))
+        })
 }
 
 /// File of a `script` package that names its entry (`{"entry": "main.ts"}`).
@@ -876,6 +893,43 @@ mod tests {
             json!({ "web": pkg("all.web.notes.buckyos.bns.did", "1.0.0") }),
         );
         assert_eq!(profile.admit_app(&web, AdmissionOrigin::User), Ok(AppAdmission::StaticWeb));
+
+        let mut private_web = web.clone();
+        private_web.service_config_tips = serde_json::from_value(json!({
+            "service_endpoints": { "www": {
+                "protocol": "http", "inner_port": 80, "required": true,
+                "expose": { "route": { "type": "web" }, "scope": "", "allow_guest": false }
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            profile.admit_app(&private_web, AdmissionOrigin::User),
+            Ok(AppAdmission::StaticWeb)
+        );
+        let mut port_web = private_web.clone();
+        port_web.service_config_tips = serde_json::from_value(json!({
+            "service_endpoints": { "www": {
+                "protocol": "http", "inner_port": 80, "required": true,
+                "expose": { "route": { "type": "port", "preferred_port": 3000 }, "scope": "" }
+            }}
+        }))
+        .unwrap();
+        assert!(matches!(
+            profile.admit_app(&port_web, AdmissionOrigin::User),
+            Err(AdmissionDenied::MixedPackages(_))
+        ));
+        let mut api_web = private_web.clone();
+        api_web.service_config_tips = serde_json::from_value(json!({
+            "service_endpoints": {
+                "www": { "protocol": "http", "inner_port": 80, "required": true },
+                "api": { "protocol": "http", "inner_port": 3000, "required": true }
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            profile.admit_app(&api_web, AdmissionOrigin::User),
+            Err(AdmissionDenied::MixedPackages(_))
+        ));
 
         let docker = app_doc(
             "filebrowser",

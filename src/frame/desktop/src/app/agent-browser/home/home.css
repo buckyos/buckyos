@@ -36,6 +36,9 @@
 .ab-notify .ab-list-title { white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
 .ab-notify[data-tone='busy'] .ab-list-title { font-weight: 600; }
 .ab-notify .ab-site-clamp { white-space: normal; }
+div.ab-notify:hover { background: none; }
+.ab-notify-row { align-items: flex-start; }
+.ab-notify-ack { flex: none; min-height: 32px; margin: 8px 4px 0 0; padding: 0 10px; font-size: 13px; }
 
 /* To-dos */
 .ab-tasks { display: flex; flex-direction: column; }
