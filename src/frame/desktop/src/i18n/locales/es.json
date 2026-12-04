@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "Se inicia cuando abres una página o cuando {{name}} lo necesita.",
   "agentBrowser.home.notifies.empty": "Aún no hay avisos. Cuando salga una revista, se cree un jardín o se añada una fuente, aparecerá aquí.",
   "agentBrowser.home.notifies.new": "nuevo",
+  "agentBrowser.home.notifies.gotIt": "Entendido",
   "agentBrowser.home.signIn": "Iniciar sesión",
   "agentBrowser.home.notice.checkUnsent": "No se pudo pedir a {{name}} que compruebe {{detail}}: la conversación no está disponible en este momento.",
   "agentBrowser.home.tasks.title": "Pendientes de {{name}}",

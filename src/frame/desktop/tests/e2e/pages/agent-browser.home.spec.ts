@@ -77,7 +77,7 @@ test('home opens without the browser: six blocks, on a phone one column in their
   expect(await rpc(page, 'browser.ensure')).toHaveLength(1)
 })
 
-test('news: the Agent browser’s own notifications, newest first; one opens what it is about and is read', async ({ page }, testInfo) => {
+test('news: the Agent browser’s own notifications, newest first; one opens what it is about and is read, “Got it” dismisses it', async ({ page }, testInfo) => {
   // Home reads the news again every 30 seconds.
   test.setTimeout(90_000)
   await seed(page, {
@@ -89,13 +89,16 @@ test('news: the Agent browser’s own notifications, newest first; one opens wha
       { id: 'n-garden', title: 'Your garden 日本新闻 is built', link: `${LINK}&garden=garden-news`, minutesAgo: 30, status: 'read' },
       { id: 'n-paper', title: 'Morning paper: issue 3', link: `${LINK}&thread=th-paper`, minutesAgo: 60 },
       { id: 'n-upgrade', title: 'Hacker News needs an upgrade', link: `${LINK}&upgrade=hn-comments-layout`, minutesAgo: 90 },
+      { id: 'n-failed', title: 'Your garden could not be built', link: LINK, minutesAgo: 120 },
       { id: 'n-other', title: 'Something of another App', link: '/?app=messagehub', minutesAgo: 1 },
     ],
   })
   await openApp(page)
   const rows = page.getByTestId('ab-notify')
-  await expect(rows).toHaveCount(4)
-  expect(await rows.evaluateAll((items) => items.map((item) => `${item.getAttribute('data-notify')}:${item.getAttribute('data-status')}`))).toEqual(['n-source:open', 'n-garden:read', 'n-paper:open', 'n-upgrade:open'])
+  await expect(rows).toHaveCount(5)
+  expect(await rows.evaluateAll((items) => items.map((item) => `${item.getAttribute('data-notify')}:${item.getAttribute('data-status')}`))).toEqual(['n-source:open', 'n-garden:read', 'n-paper:open', 'n-upgrade:open', 'n-failed:open'])
+  // One whose link names nothing to open is not a button.
+  expect(await rows.evaluateAll((items) => items.map((item) => item.tagName))).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'DIV'])
   await expect(rows.first()).toContainText('Its first articles are in HomeStation.')
   await noHorizontalScroll(page)
   await shot(page, testInfo, 'home-news')
@@ -111,9 +114,16 @@ test('news: the Agent browser’s own notifications, newest first; one opens wha
   await page.getByTestId('ab-upgrade-sheet-close').tap()
   expect(await rpc(page, 'browser.ensure')).toEqual([])
 
-  // One that arrives later shows when home reads again.
+  // "Got it" dismisses one: it leaves the list, and MessageHub's notification is dismissed too.
+  await page.locator('li', { has: page.locator('[data-notify="n-failed"]') }).getByTestId('ab-notify-ack').tap()
+  await expect(rows).toHaveCount(4)
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __messageHubMockNotify: { view(id: string): { status: string } } }).__messageHubMockNotify.view('n-failed').status)).toBe('dismissed')
+
+  // One that arrives later shows when home reads again; a dismissed one does not come back.
   await mock(page, (control) => control.home.notify({ id: 'n-new', title: 'Nikkei could not be added', link: '/?agent_browser=codeassistant&source=www-nikkei-com' }))
   await expect(rows.first()).toHaveAttribute('data-notify', 'n-new', { timeout: 40_000 })
+  await expect(rows).toHaveCount(5)
+  await expect(page.locator('[data-notify="n-failed"]')).toHaveCount(0)
 })
 
 test('to-dos: the task being done, what it waits for, the queue in turn; a failed one stops the queue until the owner continues', async ({ page }, testInfo) => {

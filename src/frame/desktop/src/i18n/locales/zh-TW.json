@@ -8393,6 +8393,7 @@
   "agentBrowser.home.browser.stoppedHint": "你開啟網頁或 {{name}} 需要時會啟動。",
   "agentBrowser.home.notifies.empty": "還沒有通知。畫報出刊、花園建好或加入來源後，會顯示在這裡。",
   "agentBrowser.home.notifies.new": "新",
+  "agentBrowser.home.notifies.gotIt": "知道了",
   "agentBrowser.home.signIn": "前往登入",
   "agentBrowser.home.notice.checkUnsent": "沒能請 {{name}} 檢查 {{detail}}：對話目前無法使用。",
   "agentBrowser.home.tasks.title": "{{name}} 的待辦",

@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "يبدأ عندما تفتح صفحة أو عندما يحتاجه {{name}}.",
   "agentBrowser.home.notifies.empty": "لا إشعارات بعد. عند صدور مجلة مصوّرة أو إنشاء حديقة أو إضافة مصدر، يظهر ذلك هنا.",
   "agentBrowser.home.notifies.new": "جديد",
+  "agentBrowser.home.notifies.gotIt": "حصلت عليه",
   "agentBrowser.home.signIn": "تسجيل الدخول",
   "agentBrowser.home.notice.checkUnsent": "تعذّر أن يُطلب من {{name}} فحص {{detail}}: المحادثة غير متاحة الآن.",
   "agentBrowser.home.tasks.title": "مهام {{name}}",

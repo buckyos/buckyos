@@ -8393,6 +8393,7 @@
   "agentBrowser.home.browser.stoppedHint": "ページを開いたときや、{{name}} が必要とするときに起動します。",
   "agentBrowser.home.notifies.empty": "お知らせはまだありません。画報の発行、ひみつの庭の完成、ソースの追加があるとここに表示されます。",
   "agentBrowser.home.notifies.new": "新着",
+  "agentBrowser.home.notifies.gotIt": "確認しました",
   "agentBrowser.home.signIn": "ログインする",
   "agentBrowser.home.notice.checkUnsent": "{{name}} に {{detail}} の確認を依頼できませんでした：会話は現在利用できません。",
   "agentBrowser.home.tasks.title": "{{name}} のやること",

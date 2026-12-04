@@ -77,7 +77,7 @@ function BrowserState() {
   )
 }
 
-/** The newest notifications of the Agent browser; one opens what it is about. */
+/** The newest notifications of the Agent browser; one opens what it is about, "Got it" dismisses it. */
 function Notifications() {
   const home = useHomeController()
   const { t, locale } = useI18n()
@@ -86,18 +86,29 @@ function Notifications() {
   if (notifies.length === 0) return <p className="ab-reading-empty" data-testid="ab-notifies-empty">{t('agentBrowser.home.notifies.empty', 'No news yet. When a paper comes out, a garden is built or a source is added, it shows here.')}</p>
   return (
     <ul className="ab-list ab-notifies" data-testid="ab-notifies">
-      {notifies.slice(0, NOTIFIES_SHOWN).map((item) => (
-        <li key={item.notifyId}>
-          <button type="button" className="ab-list-item ab-notify" data-tone={item.status === 'open' ? 'busy' : 'idle'} data-testid="ab-notify" data-notify={item.notifyId} data-status={item.status} onClick={() => home.openNotify(item)}>
-            <span className="ab-site-dot" aria-hidden />
-            <span className="ab-list-text">
-              <span className="ab-list-title">{item.title}</span>
-              {item.message ? <span className="ab-list-detail ab-site-clamp">{item.message}</span> : null}
-              <span className="ab-list-detail">{formatMoment(item.timestamp, locale)}{item.status === 'open' ? <span className="ab-sr-only">{` · ${t('agentBrowser.home.notifies.new', 'new')}`}</span> : null}</span>
-            </span>
-          </button>
-        </li>
-      ))}
+      {notifies.slice(0, NOTIFIES_SHOWN).map((item) => {
+        const row = {
+          className: 'ab-list-item ab-notify',
+          'data-tone': item.status === 'open' ? 'busy' : 'idle',
+          'data-testid': 'ab-notify',
+          'data-notify': item.notifyId,
+          'data-status': item.status,
+        }
+        const body = <>
+          <span className="ab-site-dot" aria-hidden />
+          <span className="ab-list-text">
+            <span className="ab-list-title">{item.title}</span>
+            {item.message ? <span className="ab-list-detail ab-site-clamp">{item.message}</span> : null}
+            <span className="ab-list-detail">{formatMoment(item.timestamp, locale)}{item.status === 'open' ? <span className="ab-sr-only">{` · ${t('agentBrowser.home.notifies.new', 'new')}`}</span> : null}</span>
+          </span>
+        </>
+        return (
+          <li key={item.notifyId} className="ab-card-row ab-notify-row">
+            {home.notifyOpens(item) ? <button type="button" {...row} onClick={() => home.openNotify(item)}>{body}</button> : <div {...row}>{body}</div>}
+            {item.kind === 'notice' ? <button type="button" className="ab-button ab-notify-ack" data-testid="ab-notify-ack" onClick={() => void home.dismissNotify(item)}>{t('agentBrowser.home.notifies.gotIt', 'Got it')}</button> : null}
+          </li>
+        )
+      })}
     </ul>
   )
 }

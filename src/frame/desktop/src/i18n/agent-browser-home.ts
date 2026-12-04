@@ -10,6 +10,7 @@ export const agentBrowserHomeEn: Record<string, string> = {
   'agentBrowser.home.browser.stoppedHint': 'It starts when you open a page or {{name}} needs it.',
   'agentBrowser.home.notifies.empty': 'No news yet. When a paper comes out, a garden is built or a source is added, it shows here.',
   'agentBrowser.home.notifies.new': 'new',
+  'agentBrowser.home.notifies.gotIt': 'Got it',
   'agentBrowser.home.signIn': 'Sign in',
   'agentBrowser.home.notice.checkUnsent': '{{name}} could not be asked to check {{detail}}: the conversation is not available right now.',
 
@@ -94,6 +95,7 @@ export const agentBrowserHomeZh: Record<string, string> = {
   'agentBrowser.home.browser.stoppedHint': '你打开网页或 {{name}} 需要时会启动。',
   'agentBrowser.home.notifies.empty': '还没有消息。画报出刊、花园建好、来源加入后会显示在这里。',
   'agentBrowser.home.notifies.new': '新',
+  'agentBrowser.home.notifies.gotIt': '知道了',
   'agentBrowser.home.signIn': '去登录',
   'agentBrowser.home.notice.checkUnsent': '没能请 {{name}} 检查 {{detail}}：对话暂时不可用。',
 

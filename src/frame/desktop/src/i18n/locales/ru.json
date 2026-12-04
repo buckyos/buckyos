@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "Он запустится, когда вы откроете страницу или он понадобится {{name}}.",
   "agentBrowser.home.notifies.empty": "Уведомлений пока нет. Когда выйдет журнал, будет создан сад или добавлен источник, это появится здесь.",
   "agentBrowser.home.notifies.new": "новое",
+  "agentBrowser.home.notifies.gotIt": "Понятно",
   "agentBrowser.home.signIn": "Войти",
   "agentBrowser.home.notice.checkUnsent": "Не удалось попросить {{name}} проверить {{detail}}: беседа сейчас недоступна.",
   "agentBrowser.home.tasks.title": "Дела: {{name}}",

@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "Er startet, wenn Sie eine Seite öffnen oder {{name}} ihn braucht.",
   "agentBrowser.home.notifies.empty": "Noch keine Neuigkeiten. Wenn ein Magazin erscheint, ein Garten fertig ist oder eine Quelle hinzugefügt wird, sehen Sie es hier.",
   "agentBrowser.home.notifies.new": "neu",
+  "agentBrowser.home.notifies.gotIt": "Verstanden",
   "agentBrowser.home.signIn": "Anmelden",
   "agentBrowser.home.notice.checkUnsent": "{{name}} konnte nicht gebeten werden, {{detail}} zu prüfen: Die Unterhaltung ist gerade nicht verfügbar.",
   "agentBrowser.home.tasks.title": "To-dos von {{name}}",

@@ -8392,6 +8392,7 @@
   "agentBrowser.home.browser.stoppedHint": "페이지를 열거나 {{name}}이(가) 필요할 때 시작됩니다.",
   "agentBrowser.home.notifies.empty": "아직 알림이 없습니다. 화보가 나오거나, 비밀 정원이 만들어지거나, 소스가 추가되면 여기에 표시됩니다.",
   "agentBrowser.home.notifies.new": "새 알림",
+  "agentBrowser.home.notifies.gotIt": "확인",
   "agentBrowser.home.signIn": "로그인하기",
   "agentBrowser.home.notice.checkUnsent": "{{name}}에게 {{detail}} 확인을 요청하지 못했습니다. 지금은 대화를 사용할 수 없습니다.",
   "agentBrowser.home.tasks.title": "{{name}}의 할 일",
