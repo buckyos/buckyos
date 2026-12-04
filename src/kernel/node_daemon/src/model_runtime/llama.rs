@@ -1,4 +1,4 @@
-//! The llama.cpp launcher: `llama-server` of an ext-llm build (`<tools>/online/<item>/bin/`).
+//! The llama.cpp launcher: `llama-server` of an ext-model-loader build (`<tools>/online/<item>/bin/`).
 
 use super::engine::*;
 use std::path::{Path, PathBuf};

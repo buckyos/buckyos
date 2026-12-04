@@ -37,14 +37,14 @@ class ManifestTests(unittest.TestCase):
     def test_a_package_of_online_items_that_are_engine_builds(self):
         m = self.manifest
         self.assertEqual(m["schema"], "buckyos.ext_tools/1")
-        self.assertEqual(m["id"], "ext-llm")
+        self.assertEqual(m["id"], "ext-model-loader")
         self.assertEqual(m["provides"], [], "no command: what it gives is engine builds")
         self.assertEqual(m["platforms"], PLATFORMS)
         app = json.loads((HERE / "dapp_meta" / "app.json").read_text())
         pikg = json.loads((HERE / "dapp_meta" / "pikg.json").read_text())
         self.assertEqual(app["version"], m["version"])
         self.assertEqual(app["name"], m["id"])
-        self.assertEqual(pikg["pikg_file"], f"ext-llm-{m['version']}.pikg")
+        self.assertEqual(pikg["pikg_file"], f"ext-model-loader-{m['version']}.pikg")
 
     def test_every_build_comes_from_its_pinned_upstream_release_and_lands_in_bin(self):
         # The engine, its pinned release and where that release is: mlx-serve is the MLX engine (Apple Silicon only),
@@ -88,7 +88,7 @@ class EngineCheckTests(unittest.TestCase):
         import engine_check
 
         class Args:
-            binary, model, mmproj, ctx_size, cpu, device, lib_dir = "bin", "model", "mmproj", 4096, True, None, ["/t/store/ext-llm/lib"]
+            binary, model, mmproj, ctx_size, cpu, device, lib_dir = "bin", "model", "mmproj", 4096, True, None, ["/t/store/ext-model-loader/lib"]
 
         with tempfile.TemporaryDirectory() as home:
             command, env = engine_check.engine_command(engine, Args, 1234, "key", Path(home))
@@ -98,7 +98,7 @@ class EngineCheckTests(unittest.TestCase):
         for engine in ("llama", "mlx"):
             _, env = self.flags(engine)
             var = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
-            self.assertTrue(env[var].startswith("/t/store/ext-llm/lib"), env[var])
+            self.assertTrue(env[var].startswith("/t/store/ext-model-loader/lib"), env[var])
 
     def test_the_command_lines_are_node_daemons(self):
         runtime = ROOT / "src" / "kernel" / "node_daemon" / "src" / "model_runtime"
@@ -127,23 +127,23 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(digests[0], digests[1])
             self.assertEqual(len(set(digests[0])), len(PLATFORMS), "no two platforms have one digest")
             with tarfile.open(temp / "a" / "dist" / build.tar_name(version, "darwin-arm64")) as archive:
-                self.assertEqual(sorted(archive.getnames()), ["ext-manifest.json", "store", "store/ext-llm", "store/ext-llm/NOTICE.md"])
+                self.assertEqual(sorted(archive.getnames()), ["ext-manifest.json", "store", "store/ext-model-loader", "store/ext-model-loader/NOTICE.md"])
             with tarfile.open(temp / "a" / "dist" / build.tar_name(version, "linux-x86_64")) as archive:
                 self.assertEqual(sorted(archive.getnames()), [
-                    "ext-manifest.json", "store", "store/ext-llm", "store/ext-llm/LICENSES", "store/ext-llm/LICENSES/libgomp",
-                    "store/ext-llm/LICENSES/libgomp/COPYING.RUNTIME", "store/ext-llm/LICENSES/libgomp/COPYING3",
-                    "store/ext-llm/NOTICE.md", "store/ext-llm/lib", "store/ext-llm/lib/libgomp.so.1",
+                    "ext-manifest.json", "store", "store/ext-model-loader", "store/ext-model-loader/LICENSES", "store/ext-model-loader/LICENSES/libgomp",
+                    "store/ext-model-loader/LICENSES/libgomp/COPYING.RUNTIME", "store/ext-model-loader/LICENSES/libgomp/COPYING3",
+                    "store/ext-model-loader/NOTICE.md", "store/ext-model-loader/lib", "store/ext-model-loader/lib/libgomp.so.1",
                 ])
             payload = temp / "a" / "payload"
             for platform, machine in (("linux-x86_64", 62), ("linux-aarch64", 183)):
-                lib = (payload / platform / "store" / "ext-llm" / "lib" / "libgomp.so.1").read_bytes()
+                lib = (payload / platform / "store" / "ext-model-loader" / "lib" / "libgomp.so.1").read_bytes()
                 self.assertEqual(lib[:4], b"\x7fELF")
                 self.assertEqual(int.from_bytes(lib[18:20], "little"), machine, f"{platform}: the ELF is for its CPU")
                 self.assertIn(b"libgomp.so.1\x00", lib, "the soname llama.cpp's libraries ask for")
-                notice = (payload / platform / "store" / "ext-llm" / "NOTICE.md").read_text()
+                notice = (payload / platform / "store" / "ext-model-loader" / "NOTICE.md").read_text()
                 self.assertIn("GCC Runtime Library Exception", notice)
                 self.assertIn(f"{build.R2}/{version}/source/gcc-10_10.5.0.orig.tar.gz", notice)
-            notice = (payload / "darwin-arm64" / "store" / "ext-llm" / "NOTICE.md").read_text()
+            notice = (payload / "darwin-arm64" / "store" / "ext-model-loader" / "NOTICE.md").read_text()
             self.assertIn("llama-metal", notice)
             self.assertNotIn("llama-cuda13", notice, "a platform's notice lists only its own builds")
             self.assertNotIn("libgomp", notice)
@@ -157,11 +157,11 @@ class PayloadTests(unittest.TestCase):
 
             with mock.patch.object(build, "fetch", fetch):
                 build.main(["release", "--dist", str(temp / "a" / "dist")])
-            package = json.loads((temp / "a" / "dist" / "manifest.json").read_text())["packages"]["ext-llm"]
+            package = json.loads((temp / "a" / "dist" / "manifest.json").read_text())["packages"]["ext-model-loader"]
             self.assertEqual([s["file"] for s in package["sources"]], [s["url"].rsplit("/", 1)[-1] for s in build.GOMP_SOURCE])
             for source in package["sources"]:
                 self.assertTrue((temp / "a" / "dist" / source["file"]).is_file())
-                self.assertEqual(source["path"], f"ext-tools/ext-llm/{version}/source/{source['file']}")
+                self.assertEqual(source["path"], f"ext-tools/ext-model-loader/{version}/source/{source['file']}")
 
     def test_the_published_source_is_what_the_source_package_names(self):
         dsc, *files = build.GOMP_SOURCE

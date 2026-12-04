@@ -203,10 +203,10 @@ jobs:
         if-no-files-found: error
   resolve-ext-tools:
     # Release payloads carry bin/ext-tools/ext_tools.json pinning the packages a release
-    # seeds: ext-core, ext-fonts and ext-llm, each at the version its
+    # seeds: ext-core, ext-fonts and ext-model-loader, each at the version its
     # publish/exttool/<package>/ext-manifest.json names. A version without a release fails
     # the main build, naming the package: publish it first (ext-core.yml, ext-fonts.yml,
-    # ext-llm.yml), then raise the version. Forks stay without a pin.
+    # ext-model-loader.yml), then raise the version. Forks stay without a pin.
     runs-on: ubuntu-24.04
     outputs:
       pinned: ${{ steps.resolve.outputs.pinned }}

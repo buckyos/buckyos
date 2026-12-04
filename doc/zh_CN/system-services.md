@@ -231,7 +231,7 @@ AICC 在 AI OS 里的位置，见 [AI OS 概述](aios-overview.md)。
 local-models 让 Zone 用自己的硬件跑模型。一个本地模型由两部分组成：
 
 - 权重模型（某个模型的一个量化档）是类型为 `model` 的标准 App，和其他应用一样安装、卸载。
-- 推理引擎（llama.cpp 的 `llama-server`，Apple Silicon 上还有 mlx）由扩展工具包 `ext-llm` 提供，节点用到时才下载。
+- 推理引擎（llama.cpp 的 `llama-server`，Apple Silicon 上还有 mlx）由扩展工具包 `ext-model-loader` 提供，节点用到时才下载。
 
 模型 App 的实例是某个节点上的“引擎进程加权重”，占用该节点内存池的预留量，由调度器分配、node-daemon 启动。local-models 服务本身管已安装模型的目录和运行设置、按需加载与空闲退出，以及推理入口：模型没在运行时，入口先申请资源、等实例启动再转发；模型空闲超时、且同一内存池上有别的模型在等，才让出资源。AICC 把它当成一个名为 `local` 的普通 Provider，精确模型名形如 `qwen3.5-4b@local`。
 

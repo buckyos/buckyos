@@ -145,10 +145,10 @@ class ResolveTest(unittest.TestCase):
             ext_tools.resolve_package("ext-core", "1.1.0", "https://r2", fetch=lambda url: release(), head=lambda url: 9)
         with self.assertRaisesRegex(ValueError, "the release says 1.0.0"):
             ext_tools.resolve_package("ext-core", "1.1.0", "https://r2", fetch=lambda url: release(version="1.0.0"), head=head_of)
-        elsewhere = release(version="1.0.0", name="ext-llm")
-        elsewhere["packages"]["ext-llm"]["platforms"]["linux-x86_64"]["path"] = "ext-tools/ext-fonts/1.0.0/linux-x86_64/0.tar.gz"
+        elsewhere = release(version="1.0.0", name="ext-model-loader")
+        elsewhere["packages"]["ext-model-loader"]["platforms"]["linux-x86_64"]["path"] = "ext-tools/ext-fonts/1.0.0/linux-x86_64/0.tar.gz"
         with self.assertRaisesRegex(ValueError, "linux-x86_64: invalid artifact path"):
-            ext_tools.resolve_package("ext-llm", "1.0.0", "https://r2", fetch=lambda url: elsewhere, head=head_of)
+            ext_tools.resolve_package("ext-model-loader", "1.0.0", "https://r2", fetch=lambda url: elsewhere, head=head_of)
 
     def test_sources_are_required_and_checked_before_accepting_a_release(self):
         for field, value, message in (
@@ -171,7 +171,7 @@ class ResolveTest(unittest.TestCase):
             ext_tools.resolve_package("ext-core", "1.1.0", "https://r2", fetch=lambda url: release(), head=lambda url: 10)
 
     def test_every_seeded_package_is_pinned_in_one_file(self):
-        versions = {"ext-core": "1.3.5", "ext-fonts": "1.0.0", "ext-llm": "1.0.0"}
+        versions = {"ext-core": "1.3.5", "ext-fonts": "1.0.0", "ext-model-loader": "1.0.0"}
         fetched, heads = [], []
 
         def fetch(url):
@@ -187,29 +187,29 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(pin["schema"], ext_tools.SCHEMA)
         self.assertEqual({name: package["version"] for name, package in pin["packages"].items()}, versions)
         self.assertEqual(fetched, [f"https://r2/ext-tools/{name}/{version}/manifest.json" for name, version in versions.items()])
-        self.assertEqual(pin["packages"]["ext-llm"]["platforms"]["windows-x86_64"]["url"], "https://r2/ext-tools/ext-llm/1.0.0/windows-x86_64/0.tar.gz")
+        self.assertEqual(pin["packages"]["ext-model-loader"]["platforms"]["windows-x86_64"]["url"], "https://r2/ext-tools/ext-model-loader/1.0.0/windows-x86_64/0.tar.gz")
         self.assertNotIn("corresponding_source", pin["packages"]["ext-fonts"]["platforms"]["linux-x86_64"], "a package of online items has no third-party build")
-        self.assertEqual(len(heads), len(ext_tools.PLATFORMS) * 4, "ext-core's tars and sources, one tar each for ext-fonts and ext-llm")
+        self.assertEqual(len(heads), len(ext_tools.PLATFORMS) * 4, "ext-core's tars and sources, one tar each for ext-fonts and ext-model-loader")
 
     def test_a_package_without_its_release_fails_the_build_naming_it_and_its_workflow(self):
-        versions = {"ext-core": "1.3.5", "ext-fonts": "1.0.0", "ext-llm": "1.0.0"}
+        versions = {"ext-core": "1.3.5", "ext-fonts": "1.0.0", "ext-model-loader": "1.0.0"}
 
         def fetch(url):
             name, version = url.split("/")[-3:-1]
-            if name == "ext-llm":
+            if name == "ext-model-loader":
                 raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
             return release(version=version, name=name)
 
         with self.assertRaises(ext_tools.NotReleased) as raised:
             ext_tools.resolve(versions, "https://r2", fetch=fetch, head=head_of)
-        self.assertEqual(str(raised.exception), "ext-llm 1.0.0 is not released: HTTP Error 404: Not Found. Publish it (ext-llm.yml) before pinning this version.")
+        self.assertEqual(str(raised.exception), "ext-model-loader 1.0.0 is not released: HTTP Error 404: Not Found. Publish it (ext-model-loader.yml) before pinning this version.")
 
         def fetch_none(url):
             raise urllib.error.URLError("down")
 
         with self.assertRaises(ext_tools.NotReleased) as raised:
             ext_tools.resolve(versions, "https://r2", fetch=fetch_none, head=head_of)
-        self.assertEqual([line.split(" is not released")[0] for line in str(raised.exception).splitlines()], ["ext-core 1.3.5", "ext-fonts 1.0.0", "ext-llm 1.0.0"])
+        self.assertEqual([line.split(" is not released")[0] for line in str(raised.exception).splitlines()], ["ext-core 1.3.5", "ext-fonts 1.0.0", "ext-model-loader 1.0.0"])
 
     def test_the_seeded_packages_are_in_the_tree_with_their_workflows(self):
         for name, workflow in ext_tools.SEEDED.items():

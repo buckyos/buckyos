@@ -1,4 +1,4 @@
-//! The MLX launcher: `mlx-serve` of the ext-llm item `mlx-serve` (`<tools>/online/mlx-serve/bin/`), Apple Silicon
+//! The MLX launcher: `mlx-serve` of the ext-model-loader item `mlx-serve` (`<tools>/online/mlx-serve/bin/`), Apple Silicon
 //! only. Its own defaults are not ours (local-model-phase2-todo §3.6): it listens on every address, writes its log and
 //! state under `$HOME`, logs user messages at `info`, stops generating after 100 tokens, and asks only remote callers
 //! for the key. The command line closes each of them.

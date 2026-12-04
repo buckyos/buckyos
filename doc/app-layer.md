@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/app-layer.md blob: 906575f67325d510e74e61db1f8331ee4e09342d -->
+<!-- source: doc/zh_CN/app-layer.md blob: 68ad2a5cca22aa96376c165a018a996193245025 -->
 # App layer: app categories
 
 This article describes the BuckyOS app layer from an architectural point of view: which types of apps and extension packages there are, who installs each type, where it runs, under which identity, where its permission boundaries are, and where its data goes. It is for contributors and developers who want to understand how the system hosts each kind of app. It does not teach development; to decide which kind of app to build, read [App types: which one to build](../sdk/app-types.md). That article is organized by form of development and this one by package type, and the two describe the same facts in the same way.
@@ -87,7 +87,7 @@ The scheduler decides which node an instance goes on and how it runs (`app_run_m
 | Script on the host | `dapp` scripts in the edition without containers | The node's own Deno runs them directly; only TypeScript and JavaScript are supported |
 | Agent in a Worker container | Agents | OpenDAN in the container, one container per Agent |
 | Agent on the host | In the edition without containers, the Zone owner's Agents | `bin/opendan/opendan` on the node, provided that the Agent's default execution environment is this node and that the node is open to the owner's Agents |
-| Inference engine process | `model` | node-daemon's model runtime; the engine comes from the extension package `ext-llm` |
+| Inference engine process | `model` | node-daemon's model runtime; the engine comes from the extension package `ext-model-loader` |
 
 Placement rules: app instances are placed only on OOD or Server nodes whose state is Ready; those that need containers are placed only on nodes that support containers; `model` is bound to one node by the scheduler according to the memory pool capacity of each node.
 

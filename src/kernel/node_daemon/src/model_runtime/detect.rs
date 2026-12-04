@@ -410,7 +410,7 @@ fn items_state(entries: &BTreeMap<String, ExtToolsOnlineEntry>, items: &[&str]) 
     }
 }
 
-/// What a probe of a build holds for, besides one detection: the versions of its online items and of ext-llm, whose
+/// What a probe of a build holds for, besides one detection: the versions of its online items and of ext-model-loader, whose
 /// `lib/` a Linux build loads too ([`build_lib_dirs`]). An upgrade of either probes the build again, so a build that
 /// failed for want of a library works once a package that carries it is in place.
 pub(crate) fn build_versions(items: &[&str], item_version: impl Fn(&str) -> Option<String>, package_version: Option<&str>) -> Vec<String> {
@@ -419,18 +419,18 @@ pub(crate) fn build_versions(items: &[&str], item_version: impl Fn(&str) -> Opti
     }
     let mut versions: Vec<String> = items.iter().filter_map(|item| item_version(item).map(|v| format!("{item}@{v}"))).collect();
     if let Some(version) = package_version {
-        versions.push(format!("{EXT_LLM_PACKAGE_ID}@{version}"));
+        versions.push(format!("{EXT_MODEL_LOADER_PACKAGE_ID}@{version}"));
     }
     versions
 }
 
 /// The libraries a build loads besides its own, in front of the system's: the `bin/` of its other online items (a CUDA
-/// runtime) and, for a Linux build, the `lib/` ext-llm carries: `libgomp.so.1`, GCC's OpenMP runtime, which every Linux
+/// runtime) and, for a Linux build, the `lib/` ext-model-loader carries: `libgomp.so.1`, GCC's OpenMP runtime, which every Linux
 /// build of llama.cpp loads and a minimal system (a cloud image, a container) lacks.
 pub(crate) fn build_lib_dirs(tools_root: &Path, platform: &str, item_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = item_dirs.iter().skip(1).map(|d| d.join("bin")).collect();
     if !item_dirs.is_empty() && platform.starts_with("linux-") {
-        dirs.push(tools_root.join("store").join(EXT_LLM_PACKAGE_ID).join("lib"));
+        dirs.push(tools_root.join("store").join(EXT_MODEL_LOADER_PACKAGE_ID).join("lib"));
     }
     dirs
 }
@@ -445,7 +445,7 @@ async fn ensure_items(env: &ModelEnv, node_id: &str, items: &[&str]) -> Result<V
         let mut waiting = false;
         for item in items {
             let entry = entries.get(*item).ok_or_else(|| {
-                format!("no active extension package declares the engine build `{item}` here: is {EXT_LLM_PACKAGE_ID} installed and enabled on this node?")
+                format!("no active extension package declares the engine build `{item}` here: is {EXT_MODEL_LOADER_PACKAGE_ID} installed and enabled on this node?")
             })?;
             match entry.status.state {
                 ExtToolsOnlineState::Ready => {}
@@ -529,7 +529,7 @@ pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engi
                 return Err(skip.clone());
             }
             let tools = ToolsRoot::new(env.tools_root());
-            let package_version = tools.install_record(EXT_LLM_PACKAGE_ID).map(|r| r.version);
+            let package_version = tools.install_record(EXT_MODEL_LOADER_PACKAGE_ID).map(|r| r.version);
             let entries = tools.online();
             let versions = build_versions(build.online_items, |i| entries.get(i).map(|e| e.version.clone()), package_version.as_deref());
             let known = env.probes().builds.get(build.id).cloned().filter(|p| p.detect_seq == settings.detect_seq && p.versions == versions);
@@ -583,7 +583,7 @@ pub(crate) fn build_status(env: &ModelEnv, hardware: &Hardware, settings: &Model
     let probes = env.probes();
     let tools = ToolsRoot::new(env.tools_root());
     let entries = tools.online();
-    let package_version = tools.install_record(EXT_LLM_PACKAGE_ID).map(|r| r.version);
+    let package_version = tools.install_record(EXT_MODEL_LOADER_PACKAGE_ID).map(|r| r.version);
     let mut engines = BTreeMap::new();
     for engine in ENGINES.iter().filter(|e| env.launcher(e.id).is_some()) {
         let requested = settings.backend_for(engine.id).to_string();

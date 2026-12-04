@@ -637,25 +637,25 @@ async fn weights_the_named_store_lacks_fail_the_deploy_with_a_reason() {
     assert!(reason.contains("is not linked to a file on this node"), "{reason}");
 }
 
-/// A Linux build loads the `lib/` ext-llm carries (libgomp), after its other items' `bin/`; elsewhere, and for the test
+/// A Linux build loads the `lib/` ext-model-loader carries (libgomp), after its other items' `bin/`; elsewhere, and for the test
 /// engine (no items), nothing is added.
 #[test]
-fn a_linux_build_loads_the_library_ext_llm_carries() {
+fn a_linux_build_loads_the_library_ext_model_loader_carries() {
     let tools = Path::new("/t");
     let cuda = [PathBuf::from("/t/online/llama-cuda13"), PathBuf::from("/t/online/cudart-cuda13")];
-    assert_eq!(build_lib_dirs(tools, "linux-x86_64", &cuda), vec![PathBuf::from("/t/online/cudart-cuda13/bin"), PathBuf::from("/t/store/ext-llm/lib")]);
-    assert_eq!(build_lib_dirs(tools, "linux-aarch64", &cuda[..1]), vec![PathBuf::from("/t/store/ext-llm/lib")]);
+    assert_eq!(build_lib_dirs(tools, "linux-x86_64", &cuda), vec![PathBuf::from("/t/online/cudart-cuda13/bin"), PathBuf::from("/t/store/ext-model-loader/lib")]);
+    assert_eq!(build_lib_dirs(tools, "linux-aarch64", &cuda[..1]), vec![PathBuf::from("/t/store/ext-model-loader/lib")]);
     assert!(build_lib_dirs(tools, "darwin-arm64", &[PathBuf::from("/t/online/llama-metal")]).is_empty());
     assert!(build_lib_dirs(tools, "linux-x86_64", &[]).is_empty());
 }
 
-/// A probe holds for its items' versions and ext-llm's: a build that failed for want of a library is probed again once
-/// an ext-llm that carries it is installed.
+/// A probe holds for its items' versions and ext-model-loader's: a build that failed for want of a library is probed again once
+/// an ext-model-loader that carries it is installed.
 #[test]
 fn a_probe_holds_for_the_items_and_the_package_version() {
     let item = |i: &str| (i == "llama-cpu").then(|| "b12774".to_string());
     let before = build_versions(&["llama-cpu"], item, Some("1.1.0"));
-    assert_eq!(before, vec!["llama-cpu@b12774".to_string(), "ext-llm@1.1.0".to_string()]);
+    assert_eq!(before, vec!["llama-cpu@b12774".to_string(), "ext-model-loader@1.1.0".to_string()]);
     assert_ne!(before, build_versions(&["llama-cpu"], item, Some("1.1.1")));
     assert!(build_versions(&[], item, Some("1.1.1")).is_empty(), "the test engine has no items");
 }

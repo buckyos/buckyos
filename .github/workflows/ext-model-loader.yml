@@ -1,10 +1,10 @@
-name: ext-llm Release
+name: ext-model-loader Release
 
-# Builds the inference engine package of local models, ext-llm (publish/exttool/ext-llm),
+# Builds ext-model-loader (publish/exttool/ext-model-loader), the model loader of local models: the inference engines that load model Apps,
 # and, on a release tag or an explicit dispatch, publishes it:
-#   ext-llm-v<version>   immutable
-# and mirrors it to R2 (ext-tools/ext-llm/<version>/), next to ext-core and ext-fonts.
-# The package carries no engine: every llama.cpp build, the CUDA runtime a CUDA build needs,
+#   ext-model-loader-v<version>   immutable
+# and mirrors it to R2 (ext-tools/ext-model-loader/<version>/), next to ext-core and ext-fonts.
+# The package carries no model and no engine: every llama.cpp build, the CUDA runtime a CUDA build needs,
 # and mlx-serve (MLX models on Apple Silicon), is an online item a node downloads from its
 # project's release on GitHub. What a Linux payload carries besides the manifest is libgomp
 # (GCC's OpenMP runtime, which every Linux llama.cpp build loads and a minimal system lacks),
@@ -28,17 +28,17 @@ on:
         default: false
   push:
     tags:
-      - 'ext-llm-v*'
+      - 'ext-model-loader-v*'
   pull_request:
     paths:
-      - 'publish/exttool/ext-llm/**'
-      - '.github/workflows/ext-llm.yml'
+      - 'publish/exttool/ext-model-loader/**'
+      - '.github/workflows/ext-model-loader.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ext-llm-${{ github.ref }}
+  group: ext-model-loader-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -50,18 +50,18 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-      - run: python3 -m unittest discover -s publish/exttool/ext-llm -p 'test_*.py'
+      - run: python3 -m unittest discover -s publish/exttool/ext-model-loader -p 'test_*.py'
       - id: version
-        run: echo "version=$(python3 -c 'import json; print(json.load(open("publish/exttool/ext-llm/ext-manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("publish/exttool/ext-model-loader/ext-manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
       - name: The tag names the version
-        if: startsWith(github.ref, 'refs/tags/ext-llm-v')
-        run: test "$GITHUB_REF_NAME" = "ext-llm-v${{ steps.version.outputs.version }}"
+        if: startsWith(github.ref, 'refs/tags/ext-model-loader-v')
+        run: test "$GITHUB_REF_NAME" = "ext-model-loader-v${{ steps.version.outputs.version }}"
       # One item at a time into online/ of a tools directory, as a node does it, then removed: the CUDA runtimes are
       # several GB unpacked.
       - name: Download every build as a node does, from the manifest's addresses
         run: |
           set -euo pipefail
-          python3 publish/exttool/ext-llm/build.py --out "$RUNNER_TEMP/payload"
+          python3 publish/exttool/ext-model-loader/build.py --out "$RUNNER_TEMP/payload"
           python3 - <<'PY'
           import json, os, shutil, subprocess, sys
           from pathlib import Path
@@ -69,7 +69,7 @@ jobs:
           import place_online
           temp = Path(os.environ["RUNNER_TEMP"])
           tools = temp / "tools"
-          manifest = json.loads(Path("publish/exttool/ext-llm/ext-manifest.json").read_text())
+          manifest = json.loads(Path("publish/exttool/ext-model-loader/ext-manifest.json").read_text())
           for platform in manifest["platforms"]:
               for item in manifest["online"]:
                   if platform not in item["platforms"]:
@@ -111,7 +111,7 @@ jobs:
       - name: The CPU build, placed as a node places it
         run: |
           set -euo pipefail
-          python3 publish/exttool/ext-llm/build.py --out "$RUNNER_TEMP/payload"
+          python3 publish/exttool/ext-model-loader/build.py --out "$RUNNER_TEMP/payload"
           python3 - <<'PY'
           import os, sys
           from pathlib import Path
@@ -133,19 +133,19 @@ jobs:
         run: |
           set -euo pipefail
           llama="$RUNNER_TEMP/tools/online/llama-cpu"
-          lib="$RUNNER_TEMP/payload/linux-x86_64/store/ext-llm/lib"
+          lib="$RUNNER_TEMP/payload/linux-x86_64/store/ext-model-loader/lib"
           if docker run --rm -v "$llama:/llama:ro" ubuntu:24.04 /llama/bin/llama-server --version; then
             echo "::error::ubuntu:24.04 has libgomp: this check checks nothing" >&2
             exit 1
           fi
-          docker run -d --name no-libgomp -p 127.0.0.1:18089:8080 -v "$llama:/llama:ro" -v "$lib:/ext-llm-lib:ro" \
-            -v "$RUNNER_TEMP/gguf:/gguf:ro" -e LD_LIBRARY_PATH=/ext-llm-lib ubuntu:24.04 \
+          docker run -d --name no-libgomp -p 127.0.0.1:18089:8080 -v "$llama:/llama:ro" -v "$lib:/ext-model-loader-lib:ro" \
+            -v "$RUNNER_TEMP/gguf:/gguf:ro" -e LD_LIBRARY_PATH=/ext-model-loader-lib ubuntu:24.04 \
             /llama/bin/llama-server --model /gguf/Qwen3.5-0.8B-Q4_0.gguf --host 0.0.0.0 --port 8080 --device none --ctx-size 2048
           for _ in $(seq 1 120); do curl -sf http://127.0.0.1:18089/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:18089/v1/chat/completions -H 'Content-Type: application/json' \
             -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}' \
             | python3 -c 'import json, sys; body = json.load(sys.stdin); print(body["choices"][0]["message"]["content"]); assert body["usage"]["completion_tokens"] > 0 and body["choices"][0]["message"]["content"].strip()'
-          docker exec no-libgomp grep -q /ext-llm-lib/libgomp.so.1 /proc/1/maps
+          docker exec no-libgomp grep -q /ext-model-loader-lib/libgomp.so.1 /proc/1/maps
           docker rm -f no-libgomp
       - name: node_daemon's real-engine test
         working-directory: ./src
@@ -157,7 +157,7 @@ jobs:
       # relies on (mlx-serve's half needs a Mac).
       - name: Engine consistency check, llama.cpp half
         run: >-
-          python3 publish/exttool/ext-llm/engine_check.py llama --cpu --ctx-size 4096
+          python3 publish/exttool/ext-model-loader/engine_check.py llama --cpu --ctx-size 4096
           --binary "$RUNNER_TEMP/tools/online/llama-cpu/bin/llama-server"
           --model "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf"
 
@@ -172,7 +172,7 @@ jobs:
         with:
           node-version: '24'
       - name: One .pikg with every payload
-        working-directory: publish/exttool/ext-llm
+        working-directory: publish/exttool/ext-model-loader
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
@@ -182,14 +182,14 @@ jobs:
           npx --yes buckyos@latest --non-interactive pikg build dapp_meta
           rm -rf payload
           npx --yes buckyos@latest --non-interactive pikg pack dapp_dist
-          mv "dapp_dist/ext-llm-$VERSION.pikg" "$RUNNER_TEMP/dist/"
-          python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-llm-$VERSION.pikg"
+          mv "dapp_dist/ext-model-loader-$VERSION.pikg" "$RUNNER_TEMP/dist/"
+          python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-model-loader-$VERSION.pikg"
       - uses: actions/upload-artifact@v6
         with:
-          name: ext-llm-release
+          name: ext-model-loader-release
           path: |
-            ${{ runner.temp }}/dist/ext-llm-*.tar.gz
-            ${{ runner.temp }}/dist/ext-llm-*.pikg
+            ${{ runner.temp }}/dist/ext-model-loader-*.tar.gz
+            ${{ runner.temp }}/dist/ext-model-loader-*.pikg
             ${{ runner.temp }}/dist/gcc-10_*
             ${{ runner.temp }}/dist/manifest.json
           compression-level: 0
@@ -199,7 +199,7 @@ jobs:
     name: Publish
     needs: [check, real-engine, pikg]
     if: >-
-      startsWith(github.ref, 'refs/tags/ext-llm-v') ||
+      startsWith(github.ref, 'refs/tags/ext-model-loader-v') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -213,13 +213,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
         with:
-          name: ext-llm-release
+          name: ext-model-loader-release
           path: ${{ runner.temp }}/dist
       - name: A version does not change
         run: |
           set -euo pipefail
-          if gh release view "ext-llm-v$VERSION" --json assets --jq '.assets | length' 2>/dev/null | grep -qv '^0$'; then
-            echo "::error::ext-llm-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
+          if gh release view "ext-model-loader-v$VERSION" --json assets --jq '.assets | length' 2>/dev/null | grep -qv '^0$'; then
+            echo "::error::ext-model-loader-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
             exit 1
           fi
       - name: Lay the files out for R2
@@ -230,12 +230,12 @@ jobs:
           from pathlib import Path
           dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
           r2 = Path(os.environ["RUNNER_TEMP"]) / "r2"
-          package = json.loads((dist / "manifest.json").read_text())["packages"]["ext-llm"]
+          package = json.loads((dist / "manifest.json").read_text())["packages"]["ext-model-loader"]
           for entry in list(package["platforms"].values()) + [package["pikg"]] + package["sources"]:
               target = r2 / entry["path"]
               target.parent.mkdir(parents=True, exist_ok=True)
               shutil.copy2(dist / entry["file"], target)
-          shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-llm" / os.environ["VERSION"] / "manifest.json")
+          shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-model-loader" / os.environ["VERSION"] / "manifest.json")
           PY
       - name: Mirror to R2
         uses: ryand56/r2-upload-action@latest
@@ -250,10 +250,10 @@ jobs:
           keep-file-fresh: false
           output-file-url: false
       - name: The release is what build-all pins
-        run: python3 .github/scripts/ext_tools.py resolve --package ext-llm --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
-      - name: Publish ext-llm-v${{ needs.check.outputs.version }}
+        run: python3 .github/scripts/ext_tools.py resolve --package ext-model-loader --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
+      - name: Publish ext-model-loader-v${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
-          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. The Linux payloads carry libgomp (GCC's OpenMP runtime, GPL-3.0 with the GCC Runtime Library Exception), Ubuntu's build; the gcc-10_* files are its corresponding source, Ubuntu's source package. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
-          gh release create "ext-llm-v$VERSION" --target "$GITHUB_SHA" --title "ext-llm $VERSION" --notes "$notes" --latest=false ext-llm-*.tar.gz ext-llm-*.pikg gcc-10_* manifest.json
+          notes="ext-model-loader $VERSION: the model loader of local models, the inference engines that load model Apps. It carries no model and no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. The Linux payloads carry libgomp (GCC's OpenMP runtime, GPL-3.0 with the GCC Runtime Library Exception), Ubuntu's build; the gcc-10_* files are its corresponding source, Ubuntu's source package. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader/$VERSION/manifest.json)."
+          gh release create "ext-model-loader-v$VERSION" --target "$GITHUB_SHA" --title "ext-model-loader $VERSION" --notes "$notes" --latest=false ext-model-loader-*.tar.gz ext-model-loader-*.pikg gcc-10_* manifest.json

@@ -75,6 +75,6 @@ package with ext-core: `src/tools/prepare_ext_tools.py` builds it into
 publishes a version on the tag `ext-fonts-v<version>`: the PIKG, the payloads and
 `manifest.json` on GitHub and on R2 under `ext-tools/ext-fonts/<version>/`.
 Release builds pin it too: `build-all.yml` pins the version in `ext-manifest.json`,
-next to ext-core and ext-llm, in `bin/ext-tools/ext_tools.json`
+next to ext-core and ext-model-loader, in `bin/ext-tools/ext_tools.json`
 (`.github/scripts/ext_tools.py resolve`), and a main build fails while that version
 has no release on R2. Publish a version before raising it on main.

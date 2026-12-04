@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/app-layer.md blob: 906575f67325d510e74e61db1f8331ee4e09342d -->
+<!-- source: doc/zh_CN/app-layer.md blob: 68ad2a5cca22aa96376c165a018a996193245025 -->
 # Couche applicative : catégories d’applications
 
 Cet article décrit la couche applicative de BuckyOS du point de vue de l’architecture : quels types d’applications et de paquets d’extension existent, qui installe chaque type, où il s’exécute, sous quelle identité, où passent les frontières de ses autorisations et où vont ses données. Il s’adresse aux contributeurs et aux développeurs qui veulent comprendre comment le système héberge chaque sorte d’application. Il n’enseigne pas le développement ; pour décider quelle sorte d’application développer, lisez [Types d’applications : lequel développer](../../sdk/fr/app-types.md). Cet article-là est organisé par forme de développement, celui-ci par type de paquet, et les deux décrivent les mêmes faits de la même façon.
@@ -87,7 +87,7 @@ L’ordonnanceur décide sur quel nœud va une instance et comment elle s’exé
 | Script sur l’hôte | Scripts de `dapp` dans l’édition sans conteneurs | Le Deno propre au nœud les exécute directement ; seuls TypeScript et JavaScript sont pris en charge |
 | Agent dans un conteneur Worker | Agents | OpenDAN dans le conteneur, un conteneur par Agent |
 | Agent sur l’hôte | Dans l’édition sans conteneurs, les Agents du propriétaire de la Zone | `bin/opendan/opendan` sur le nœud, à condition que le environnement d’exécution par défaut de l’Agent soit ce nœud et que le nœud soit ouvert aux Agents du propriétaire |
-| Processus de moteur d’inférence | `model` | Le runtime de modèles de node-daemon ; le moteur provient du paquet d’extension `ext-llm` |
+| Processus de moteur d’inférence | `model` | Le runtime de modèles de node-daemon ; le moteur provient du paquet d’extension `ext-model-loader` |
 
 Règles de placement : les instances d’application ne sont placées que sur des nœuds OOD ou Server dont l’état est Ready ; celles qui ont besoin de conteneurs ne sont placées que sur des nœuds qui prennent en charge les conteneurs ; `model` est lié à un nœud par l’ordonnanceur selon la capacité du pool de mémoire de chaque nœud.
 

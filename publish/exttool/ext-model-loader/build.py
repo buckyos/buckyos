@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the payloads of ext-llm, the inference engine package of local models (notepads/local-model-runtime-todo.md 4.5).
+"""Build the payloads of ext-model-loader, the model loader of local models: the inference engines that load model Apps (notepads/local-model-runtime-todo.md 4.5).
 
-The package carries no engine. Each build of llama.cpp, the CUDA runtime a CUDA build needs, and mlx-serve (MLX models on
+The package carries no model and no engine. Each build of llama.cpp, the CUDA runtime a CUDA build needs, and mlx-serve (MLX models on
 Apple Silicon), is an online item of ext-manifest.json: a node downloads the upstream's own release archive into <tools>/online/<item>/ when it deploys a
 model that needs that build, or when an administrator asks for it. Every item unpacks to <item>/bin/, so a node finds
 llama-server at online/<item>/bin/llama-server[.exe] and a runtime's libraries in online/<item>/bin/. What the payload
@@ -9,11 +9,11 @@ holds is the manifest and a notice, and on Linux libgomp (GOMP below). The notic
 two sub-packages with one digest), and a build gives the same bytes every time.
 
   build.py                       payload/<platform>/
-  build.py --archive             and dist/ext-llm-<version>-<platform>.tar.gz
+  build.py --archive             and dist/ext-model-loader-<version>-<platform>.tar.gz
   build.py release --pikg <file> dist/manifest.json of a release: per platform the file, sha256, size and R2 path; and
                                  libgomp's corresponding source in dist/
 
-Downloads (libgomp and its source, pinned by SHA256) are kept in .cache/ ($EXT_LLM_CACHE).
+Downloads (libgomp and its source, pinned by SHA256) are kept in .cache/ ($EXT_MODEL_LOADER_CACHE).
 """
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "ext-manifest.json"
-PACKAGE = "ext-llm"
+PACKAGE = "ext-model-loader"
 SCHEMA = "buckyos.ext-tools/v1"
-CACHE = Path(os.environ.get("EXT_LLM_CACHE") or HERE / ".cache")
-R2 = "https://buckyos-installer.tbudr.top/ext-tools/ext-llm"
+CACHE = Path(os.environ.get("EXT_MODEL_LOADER_CACHE") or HERE / ".cache")
+R2 = "https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader"
 
 # libgomp.so.1, GCC's OpenMP runtime: every Linux build of llama.cpp loads it and a minimal system (a cloud image, a
-# container) lacks it, so a Linux payload carries one in store/ext-llm/lib/, which node_daemon puts on the engines'
+# container) lacks it, so a Linux payload carries one in store/ext-model-loader/lib/, which node_daemon puts on the engines'
 # library path (model_runtime/detect.rs `build_lib_dirs`). It is Ubuntu 20.04's build of GCC 10.5, unchanged: it needs
 # glibc 2.17, has the OpenMP symbols llama.cpp uses (GOMP_4.5, OMP_1.0), and its package unpacks with the standard
 # library (xz). GPL-3.0 with the GCC Runtime Library Exception 3.1: the texts are in LICENSES/libgomp/ (from the GCC
@@ -73,9 +73,9 @@ def manifest() -> dict:
 def notice(m: dict, platform: str) -> str:
     gomp = GOMP.get(platform)
     lines = [
-        f"# ext-llm {m['version']} for {platform}",
+        f"# ext-model-loader {m['version']} for {platform}",
         "",
-        "This package carries no engine. Each build below is an online item: a node downloads it, when it deploys a local",
+        "This package carries no model and no engine. Each build below is an online item: a node downloads it, when it deploys a local",
         "model that needs it or when an administrator asks for it, from the address given here, which is the engine",
         "project's own release on GitHub, and checks it against the SHA256 given here. BuckyOS does not distribute these",
         "builds. Each comes under its own license.",
@@ -99,7 +99,7 @@ def notice(m: dict, platform: str) -> str:
             "whose texts are in LICENSES/libgomp/.",
             "",
             f"Its corresponding source is Ubuntu's source package {GOMP_SOURCE_PACKAGE}, published with this release of",
-            "ext-llm:",
+            "ext-model-loader:",
             "",
         ]
         for source in GOMP_SOURCE:

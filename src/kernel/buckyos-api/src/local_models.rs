@@ -35,7 +35,7 @@ pub const MODEL_IDLE_EXIT_MIN_SECS: u64 = 60;
 pub const MODEL_IDLE_EXIT_DEFAULT_SECS: u64 = 300;
 pub const MODEL_START_DEADLINE_DEFAULT_SECS: u64 = 840;
 pub const MODEL_LOAD_TIMEOUT_DEFAULT_SECS: u64 = 600;
-pub const EXT_LLM_PACKAGE_ID: &str = "ext-llm";
+pub const EXT_MODEL_LOADER_PACKAGE_ID: &str = "ext-model-loader";
 /// Weight files: `$BUCKYOS_ROOT/<this>/<cydir hex>/<upstream file name>` (cache partition, re-downloadable).
 pub const MODEL_WEIGHTS_CACHE_DIR: &str = "data/cache/local-models/weights";
 pub const ENGINE_LLAMA_CPP: &str = "llama.cpp";
@@ -566,7 +566,7 @@ pub struct EngineBuild {
     /// `linux-x86_64`, …
     pub platform: &'static str,
     pub backend: &'static str,
-    /// ext-llm online items this build needs; the first one holds the engine binary.
+    /// ext-model-loader online items this build needs; the first one holds the engine binary.
     pub online_items: &'static [&'static str],
     /// Minimum NVIDIA driver (major.minor) for CUDA builds.
     pub min_driver: Option<&'static str>,

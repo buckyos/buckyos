@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/system-services.md blob: 18549cbacb21054b03eca2c1e7ecd0ef83ccd75d -->
+<!-- source: doc/zh_CN/system-services.md blob: 27de8766cf9ce351b3a6872da5b30a4430a22750 -->
 # Services système par défaut
 
 Dans une Zone qui vient d’être activée, outre le noyau, une bonne dizaine de services système tournent par défaut : control-panel, qui gère les utilisateurs et les applications ; le service de fichiers nfs-server ; le centre de messages msg-center ; le point d’entrée des appels d’IA AICC ; etc. Le bureau BuckyOS ouvert dans un navigateur, et les interfaces « Fichiers », « MessageHub » et « Centre IA » qu’il contient, reposent tous sur ces services.
@@ -232,7 +232,7 @@ Pour la place d’AICC dans l’AI OS, voir [Présentation de l’AI OS](aios-ov
 local-models permet à la Zone de faire tourner des modèles sur son propre matériel. Un modèle local se compose de deux parties :
 
 - Le modèle de poids (une variante de quantification d’un modèle) est une App standard de type `model`, installée et désinstallée comme les autres applications.
-- Le moteur d’inférence (`llama-server` de llama.cpp, plus mlx sur Apple Silicon) est fourni par le paquet d’outils d’extension `ext-llm`, téléchargé seulement quand un nœud en a besoin.
+- Le moteur d’inférence (`llama-server` de llama.cpp, plus mlx sur Apple Silicon) est fourni par le paquet d’outils d’extension `ext-model-loader`, téléchargé seulement quand un nœud en a besoin.
 
 Une instance d’App de modèle est « un processus de moteur plus des poids » sur un nœud donné. Elle occupe une réservation dans le pool de mémoire de ce nœud ; l’ordonnanceur l’attribue et node-daemon la démarre. Le service local-models gère lui-même le catalogue et les paramètres d’exécution des modèles installés, le chargement à la demande et l’arrêt en cas d’inactivité, ainsi que le point d’entrée d’inférence : quand un modèle ne tourne pas, ce point d’entrée demande d’abord les ressources, attend le démarrage de l’instance, puis transmet la requête. Un modèle ne cède ses ressources que s’il a dépassé son délai d’inactivité et qu’un autre modèle attend sur le même pool de mémoire. AICC le traite comme un fournisseur ordinaire nommé `local` ; les noms exacts des modèles ont la forme `qwen3.5-4b@local`.
 

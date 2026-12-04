@@ -92,7 +92,7 @@ fn build_app_service_config(
     result_config.run_mode = run_mode;
     let has_script_pkg = app_config.app_doc.pkg_list.script.is_some();
     if app_config.app_doc.get_app_type() == AppType::Model {
-        // The weights are the only package; the engine comes from the node's ext-llm.
+        // The weights are the only package; the engine comes from the node's ext-model-loader.
         if !app_config.app_doc.pkg_list.others.contains_key(MODEL_SUB_PKG_KEY) {
             return Err(anyhow::anyhow!("a model App needs its model package"));
         }

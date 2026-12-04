@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/system-services.md blob: 18549cbacb21054b03eca2c1e7ecd0ef83ccd75d -->
+<!-- source: doc/zh_CN/system-services.md blob: 27de8766cf9ce351b3a6872da5b30a4430a22750 -->
 # Default system services
 
 Besides the kernel, a newly activated Zone runs more than a dozen system services by default: control-panel, which manages users and apps; the file service nfs-server; the message center msg-center; the AI entry point AICC; and others. The BuckyOS desktop opened in a browser, and the "Files", "MessageHub" and "AI Center" interfaces on it, are all backed by these services.
@@ -232,7 +232,7 @@ For AICC's place in the AI OS, see [AI OS overview](aios-overview.md).
 local-models lets the Zone run models on its own hardware. A local model has two parts:
 
 - The weights model (one quantization variant of a model) is a standard App of type `model`, installed and uninstalled like any other app.
-- The inference engine (llama.cpp's `llama-server`, and also mlx on Apple Silicon) is provided by the extension tool package `ext-llm` and downloaded only when a node needs it.
+- The inference engine (llama.cpp's `llama-server`, and also mlx on Apple Silicon) is provided by the extension tool package `ext-model-loader` and downloaded only when a node needs it.
 
 An instance of a model App is "an engine process plus weights" on some node. It takes a reservation from that node's memory pool; the scheduler allocates it and node-daemon starts it. The local-models service itself manages the catalog and run settings of installed models, on-demand loading and idle exit, and the inference entry point: when a model is not running, the entry point first requests resources, waits for the instance to start, then forwards. A model gives up its resources only when it has been idle past its timeout and another model is waiting on the same memory pool. AICC treats it as an ordinary provider named `local`; exact model names look like `qwen3.5-4b@local`.
 

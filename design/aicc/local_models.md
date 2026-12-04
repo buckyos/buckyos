@@ -7,7 +7,7 @@
 一个本地模型由两部分组成：**权重**和**推理引擎**。
 
 - 一个权重模型（通常是某个模型的一个量化档）是一个标准的 App，类型是 `model`。它有自己的 AppDoc、AppId 和 spec，走标准的应用安装流水线安装和卸载。
-- 推理引擎是一种推理程序（第一期是 llama.cpp 的 `llama-server`），以扩展包 `ext-llm` 的在线项分发，节点用到时才下载。
+- 推理引擎是一种推理程序（第一期是 llama.cpp 的 `llama-server`），以扩展包 `ext-model-loader` 的在线项分发，节点用到时才下载。`ext-model-loader` 是模型加载器：只带推理引擎（的在线项），不含模型；权重是模型 App 自己的子包。
 - 模型 App 的实例就是某个节点上的“引擎进程 + 权重”。它占用那个节点内存池里的预留量，由平台调度器（`kernel/scheduler`）分配。
 - 服务 `local-models` 管目录、运行设置和推理入口；AICC 把它当成一个普通的 Provider 实例 `local`。
 
@@ -86,7 +86,7 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 | `nodes/<节点>/model_runtime/settings` | `local-models` | `ModelRuntimeSettings`：本节点是否启用本地模型、每个引擎的后端（`auto` 或指定）、每个池给本地模型的上限、`detect_seq`（加一就让节点重新检测）。这个键存在，节点才探测硬件 |
 | `nodes/<节点>/model_runtime/status` | node_daemon | `ModelRuntimeStatus`：平台、设备、内存池（容量 = 总量 − 留给系统的余量，再和上限取小）、每个引擎的后端状态和选中的构建。调度器只读其中的内存池 |
 | `nodes/<节点>/model_runtime/models/<AppId>` | node_daemon | `ModelNodeReport`：部署/启动状态、原因、后端、实测内存、时间、失败次数 |
-| `nodes/<节点>/ext_tools_online/<在线项>` | node_daemon | 请求下载 `ext-llm` 的某个在线项 |
+| `nodes/<节点>/ext_tools_online/<在线项>` | node_daemon | 请求下载 `ext-model-loader` 的某个在线项 |
 
 内存池留给系统的默认余量：系统内存取 max(2 GiB, 25 %)，独立显卡 512 MiB（`default_pool_reserve_mb`）。Apple Silicon 和核显用系统内存，没有自己的池，只记系统内存池。
 
@@ -95,8 +95,8 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 | 位置 | 内容 | 说明 |
 | --- | --- | --- |
 | `$BUCKYOS_ROOT/data/cache/local-models/weights/<cydir 的十六进制 id>/` | 权重文件，上游原名 | 在 cache 分区：可以从下载服务重新取。目录按内容 id 命名，权重不变的升级不会重下。同时以 Local Link 登记在节点的 named store 里，不占第二份磁盘。卸载时安装器删掉文件、Local Link 记录和 pin |
-| `$BUCKYOS_ROOT/tools/online/<在线项>/` | 引擎构建 | 属于扩展包 `ext-llm`，卸载模型不删 |
-| `$BUCKYOS_ROOT/tools/store/ext-llm/lib/` | `libgomp.so.1`（只在 Linux） | `ext-llm` 包本身带的。llama.cpp 的 Linux 构建都要加载 GCC 的 OpenMP 运行库，最小安装的系统（云镜像、容器）没有。用的是 Ubuntu 20.04 编的 GCC 10.5（要求 glibc 2.17），原样放进来；许可是 GPL-3.0 加 GCC 运行库例外，许可文本在同目录的 `LICENSES/`，对应源码（Ubuntu 的 gcc-10 源码包）随 `ext-llm` 的版本发在 R2 和 GitHub Release |
+| `$BUCKYOS_ROOT/tools/online/<在线项>/` | 引擎构建 | 属于扩展包 `ext-model-loader`，卸载模型不删 |
+| `$BUCKYOS_ROOT/tools/store/ext-model-loader/lib/` | `libgomp.so.1`（只在 Linux） | `ext-model-loader` 包本身带的。llama.cpp 的 Linux 构建都要加载 GCC 的 OpenMP 运行库，最小安装的系统（云镜像、容器）没有。用的是 Ubuntu 20.04 编的 GCC 10.5（要求 glibc 2.17），原样放进来；许可是 GPL-3.0 加 GCC 运行库例外，许可文本在同目录的 `LICENSES/`，对应源码（Ubuntu 的 gcc-10 源码包）随 `ext-model-loader` 的版本发在 R2 和 GitHub Release |
 | `local-models` 的数据目录 | config_feed 的订阅缓存 | 由 config_feed 自己管 |
 
 `local-models` 不建数据库，也没有只在内存里的真相：装了哪些模型看 system-config 里类型是 `model` 的 App，哪个在运行看 spec 和实例配置。服务重启后从这些键恢复，正在运行的模型 idle 计时从重启那一刻重新开始。
@@ -166,7 +166,7 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 
 node_daemon 的运行时 `Model`：
 
-- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-llm` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。失败后退避重试（30 秒起，逐次加倍，最长 10 分钟）；失败是因为权重还不完整时（安装还在下载），退避期间每轮还会再看一眼 named store，齐了马上部署，不等退避到期。卸载后的实例条目还留在节点配置里（目标停止、带 `removal`），这样的实例不部署；重装写的是不带 `removal` 的新条目。
+- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-model-loader` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。失败后退避重试（30 秒起，逐次加倍，最长 10 分钟）；失败是因为权重还不完整时（安装还在下载），退避期间每轮还会再看一眼 named store，齐了马上部署，不等退避到期。卸载后的实例条目还留在节点配置里（目标停止、带 `removal`），这样的实例不部署；重装写的是不带 `removal` 的新条目。
 - **启动**：`llama-server --model <路径> [--mmproj <路径>] --host 127.0.0.1 --port <引擎端口> --api-key-file <临时文件> --alias <served_name> --ctx-size <N> --parallel <N> --device <设备> --offline --no-ui --load-mode dio`，向量和重排模型加 `--embeddings` / `--rerank`，TTS 模型用对话模型的命令行（说话模型是 `--model`，语音分词器是 `--mmproj`）；`mlx-serve --model <权重目录> --host 127.0.0.1 --port <引擎端口> --api-key-env BUCKYOS_ENGINE_KEY --api-key-strict --ctx-size <N> --max-tokens <N> --max-concurrent <N> --log-file off --log-level warn --no-plugins --shutdown-persist-secs 0`，`HOME` 指向模型自己的目录，`HF_ENDPOINT` 指向不可达的本机地址、`HF_HUB_OFFLINE=1`（它不自己下载），key 从环境变量读，`--api-key-strict` 让本机请求也要 key，`--max-tokens` 防止它把没给 `max_tokens` 的回答截在默认的 100 个，`--log-level warn` 防止它把用户消息写进日志；`--load-mode dio`（DirectIO）代替默认的 mmap：mmap 时常驻内存把权重文件的页又算一遍（CPU 构建已经把权重重排拷出，GPU 构建已经拷进显存），实测内存会比真实占用多一半（27B Q4_K_M：mmap 量出 27.6 GiB，实际 18.3 GiB）；DirectIO 加载速度和 mmap 相近（27B 约 13.5 秒对 10 秒），也不留页缓存；CUDA 构建把 cudart 在线项的目录加进动态库搜索路径。启动函数不等加载完。
 - **就绪**：`GET /health` 返回 200（加载中是 503），不用“端口能连上”。
 - **先停后起**：同一轮里先停要停的，再起要起的。
@@ -260,7 +260,7 @@ node_daemon 的运行时 `Model`：
 
 引擎表还写：引擎上的路径前缀（两个都是 `/v1`）、引擎缺的特性（两个都没有 `web_search`）、每个构建的最低系统版本。选引擎的条件是“读得了格式，并且有这个模式的协议”。
 
-**AICC 不分引擎。** 一个本地模型不管哪个引擎在跑，都是同一个精确模型名、同一个协议客户端、同一份 Provider Rules。引擎之间只允许两种差别：地址（路径前缀，写在引擎表里，入口照着转）和能力（`unsupported_features`，AICC 的发现读它）。字段上的差别不允许，由一致性检查把关：`publish/exttool/ext-llm/engine_check.py` 用 node_daemon 的命令行起引擎，发 AICC 的对话客户端会发的那组请求（关和开思考、流式和它的 `usage`、工具调用和工具结果、JSON Schema、图片、带回思考的历史、不给 `max_tokens`、超出上下文、错的和没有 key、缺字段），逐条对照 AICC 依赖的结构，再把两个引擎的结果并排比较。`ext-llm.yml` 在 Linux 上用 CPU 构建和最小的模型跑 llama.cpp 那一半（连同 node_daemon 的真实引擎测试）；mlx-serve 只能在 Mac 上跑，整套在 Mac 上手工跑：
+**AICC 不分引擎。** 一个本地模型不管哪个引擎在跑，都是同一个精确模型名、同一个协议客户端、同一份 Provider Rules。引擎之间只允许两种差别：地址（路径前缀，写在引擎表里，入口照着转）和能力（`unsupported_features`，AICC 的发现读它）。字段上的差别不允许，由一致性检查把关：`publish/exttool/ext-model-loader/engine_check.py` 用 node_daemon 的命令行起引擎，发 AICC 的对话客户端会发的那组请求（关和开思考、流式和它的 `usage`、工具调用和工具结果、JSON Schema、图片、带回思考的历史、不给 `max_tokens`、超出上下文、错的和没有 key、缺字段），逐条对照 AICC 依赖的结构，再把两个引擎的结果并排比较。`ext-model-loader.yml` 在 Linux 上用 CPU 构建和最小的模型跑 llama.cpp 那一半（连同 node_daemon 的真实引擎测试）；mlx-serve 只能在 Mac 上跑，整套在 Mac 上手工跑：
 
 ```bash
 python3 engine_check.py llama --binary <llama-server> --model <x.gguf> --mmproj <mmproj.gguf> --vision --out llama.json
@@ -268,6 +268,6 @@ python3 engine_check.py mlx --binary <mlx-serve> --model <mlx 目录> --vision -
 python3 engine_check.py compare llama.json mlx.json
 ```
 
-**加一个引擎**：只接原生的引擎（单个程序或它自带的库，不要 Python 环境，不自己写适配服务）。在引擎表里加一项（格式、模式和协议、路径前缀、缺的特性、构建和它们的在线项、最低系统版本、实测更快时的平台偏好），在 `ext-llm` 里加在线项（上游 GitHub Release 的归档，地址、SHA256、字节数逐个下载核对，许可写明），在 node_daemon 里写它的启动器（拼参数、列设备、判就绪、停止；它的 key、日志、对外连接要和 llama-server 一样收紧），`engine_check.py` 里加它的命令行。它答 AICC 那组请求的结构要和 llama.cpp 一样；不一样的字段先看能不能在启动参数上拉齐，再看能不能在 Provider Rules 里对两个引擎都明说（例如 `enable_thinking`），都不行就不接。
+**加一个引擎**：只接原生的引擎（单个程序或它自带的库，不要 Python 环境，不自己写适配服务）。在引擎表里加一项（格式、模式和协议、路径前缀、缺的特性、构建和它们的在线项、最低系统版本、实测更快时的平台偏好），在 `ext-model-loader` 里加在线项（上游 GitHub Release 的归档，地址、SHA256、字节数逐个下载核对，许可写明），在 node_daemon 里写它的启动器（拼参数、列设备、判就绪、停止；它的 key、日志、对外连接要和 llama-server 一样收紧），`engine_check.py` 里加它的命令行。它答 AICC 那组请求的结构要和 llama.cpp 一样；不一样的字段先看能不能在启动参数上拉齐，再看能不能在 Provider Rules 里对两个引擎都明说（例如 `enable_thinking`），都不行就不接。
 
-**升级引擎**：改引擎表的版本和 `ext-llm` 的在线项（发 `ext-llm` 的新版本，不用等系统版本），在 Mac 上跑一致性检查，重跑启动器的测试和 DV。
+**升级引擎**：改引擎表的版本和 `ext-model-loader` 的在线项（发 `ext-model-loader` 的新版本，不用等系统版本），在 Mac 上跑一致性检查，重跑启动器的测试和 DV。

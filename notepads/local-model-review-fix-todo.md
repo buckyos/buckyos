@@ -4,6 +4,8 @@
 
 来源：12-04 对本地模型八个提交（`82fb52479`、`4938aea9e`、`bd47a86d2`、`f62efe3fa`、`cc7f698ce`、`8950929e2`、`cdf2995c0`、`f120f2cc1`）的 review，按三条线看：用户（选、装、在 AICC 里可见、在任务里用）、运维（引擎和权重的构建、打包、上传、发布）、内核（调度器怎样启动一个模型实例）。
 
+推理引擎的扩展包 12-04 由 `ext-llm` 改名为 `ext-model-loader`（目录 `publish/exttool/ext-model-loader/`，工作流 `ext-model-loader.yml`，版本从 1.0.0 重新开始），本文按新名字写；旧的 notepad 和提交说明里仍是 `ext-llm`。
+
 相关文档：[本地模型](../design/aicc/local_models.md)（下称“设计文档”）；[第一期 TODO](local-model-runtime-todo.md)；[第二期 TODO](local-model-phase2-todo.md)（§10.7 是 DV 发现的问题）；[PIKG 冻结 TODO](pikg-freeze-installer-ui-todo.md) 的 M20。
 
 ## 0. 给执行者（CodeAgent）
@@ -33,7 +35,7 @@
 | --- | --- | --- | --- |
 | D1 | 新 Zone 里装好的本地模型谁都用不了：没有价格，被判为 `unpriced`（`frame/aicc/src/service/inference.rs:224`）；没有策略，回 `resource_not_permitted`。第二期 §10.7 第 13 条，至今没处理 | `local-models` 在模型 App 装好、填好 `model` 段以后，用 `price.update` 给 `exact:<served_name>@local` 定 0 价（已有价格项就不动），并让 owner 可见。这仍然是“显式配 0”，只是由系统代配。备选：保持现状，只在模型页提示“去价格页配置” | U9 |
 | D2 | AICC 对 `local` 的 503 会在同一个模型上再重试一次（`frame/aicc/src/error/mod.rs:550`、`frame/aicc/src/execution/mod.rs:1939`）。本地回 `model_load_timeout` 时已经等了 840 秒，重试再等一轮，超出 900 秒的预算；永久性的 `insufficient_memory` 也会被重试 | 做成通用规则，不为 `local` 加专用逻辑：带 `Retry-After` 且大于 `MAX_SAME_MODEL_RETRY_DELAY` 的错误不在同一个模型上重试，改为换候选；`provider_code` 是 `insufficient_memory`、`model_load_timeout` 的不重试。要回归 AICC 的快照 | U10 |
-| D3 | ext-llm 的新版本怎么到达已经装好的 Zone。这是 M20 的通用问题（`kernel/buckyos-api/src/ext_tools_install.rs:993` 的 seed 只装没有安装记录的包）。本地模型这边更急：引擎的启动参数写在 node_daemon 里，随系统升级；引擎二进制在 ext-llm 里，不随系统升级 | 先做 O1 的最小保护，不依赖这条裁决；升级通道按 M20 的方案（设置页提示、管理员确认后从种子安装）一起做 | O1(d) |
+| D3 | ext-model-loader 的新版本怎么到达已经装好的 Zone。这是 M20 的通用问题（`kernel/buckyos-api/src/ext_tools_install.rs:993` 的 seed 只装没有安装记录的包）。本地模型这边更急：引擎的启动参数写在 node_daemon 里，随系统升级；引擎二进制在 ext-model-loader 里，不随系统升级 | 先做 O1 的最小保护，不依赖这条裁决；升级通道按 M20 的方案（设置页提示、管理员确认后从种子安装）一起做 | O1(d) |
 | D4 | `local-models` 命名空间上线签发后的信任范围：`vouched()` 接受任何受信的发布者（`frame/control_panel/src/model_apps.rs:59`），`parse_model_app` 不限制 DID、所有者和 URL（`frame/local_models/src/feed.rs:46`）。管理员为 AICC 订阅信任的发布者，就能替换官方模型的权重，交给以 root 运行的引擎解析 | `parse_model_app` 要求 AppDoc 的 DID 是 `did:bns:*.buckyos`、所有者是 `did:bns:buckyos`、`source_url` 的前缀在白名单里；这个命名空间只认官方发布者。上线签发之前做完 | O5 的 URL 检查 |
 
 ## 2. 内核（K）
@@ -250,19 +252,19 @@
 
 ## 4. 运维（O）
 
-### O1 高｜ext-llm 版本和引擎表对不上时，没有任何保护（已核对）
+### O1 高｜ext-model-loader 版本和引擎表对不上时，没有任何保护（已核对）
 
 - **位置**：
   - 引擎表的版本写死在代码里（`kernel/buckyos-api/src/local_models.rs:681`、`:695`），只用来显示（`frame/local_models/src/rpc.rs:60`）。
   - `kernel/node_daemon/src/model_runtime/mod.rs:375-378` 的 `is_current` 不看在线项的版本。
   - 在线项缺失时，`build_status` 报“候选、下载 0 字节”（`detect.rs:600-623`），`deploy_options` 照样把它当可用并推荐（`local_models.rs:1549-1556`），部署时才在 `detect.rs:448` 失败。
 - **场景**：
-  - 系统升级后的 node_daemon 给 llama-server 加了旧版本不认识的参数，而老 Zone 的 ext-llm 不会升级（D3），老 Zone 上所有本地模型都起不来。
-  - 用 ext-llm 1.0.0 播种的 Zone 没有 `mlx-serve` 这一项，Mac 上仍然推荐 MLX，部署失败。
+  - 系统升级后的 node_daemon 给 llama-server 加了旧版本不认识的参数，而老 Zone 的 ext-model-loader 不会升级（D3），老 Zone 上所有本地模型都起不来。
+  - 引擎表引用了一个新的在线项，而 Zone 上的 ext-model-loader 是没有这一项的旧版本（改名前的 ext-llm 1.0.0 就没有 `mlx-serve`），Mac 上仍然推荐 MLX，部署失败。
   - 设计文档 §11 写的“升级引擎不用等系统版本”目前不成立。
 - **改法**：
-  - (a) 引擎表的每个构建写上它要求的最低在线项版本（或 ext-llm 的最低包版本）；node_daemon 在部署和 `build_status` 时比对，不满足就报 `engine_outdated`（附需要的版本），`deploy.options` 标为不可用（`unavailable: engine_outdated`）。
-  - (b) 节点的 ext-llm 里没有某个构建的在线项时，`build_status` 报不可用（`unavailable: not_in_package`），不报“候选”。
+  - (a) 引擎表的每个构建写上它要求的最低在线项版本（或 ext-model-loader 的最低包版本）；node_daemon 在部署和 `build_status` 时比对，不满足就报 `engine_outdated`（附需要的版本），`deploy.options` 标为不可用（`unavailable: engine_outdated`）。
+  - (b) 节点的 ext-model-loader 里没有某个构建的在线项时，`build_status` 报不可用（`unavailable: not_in_package`），不报“候选”。
   - (c) Deployed 记下在线项的版本（`build_versions`），版本变了在实例停着时重新部署。
   - (d) 升级通道本身等 D3。
 - **验收**：
@@ -270,17 +272,17 @@
   - buckyos-api 测试：`deploy_options` 不推荐 `engine_outdated` 的选项；
   - 设计文档 §11 改写“升级引擎”一段。
 
-### O2 中｜发行构建只按版本号钉 ext-llm，只比较文件大小（已核对）
+### O2 中｜发行构建只按版本号钉 ext-model-loader，只比较文件大小（已核对）
 
-- **位置**：`.github/scripts/ext_tools.py:112-144`。用 HEAD 比大小，不和仓库里的 `publish/exttool/ext-llm/ext-manifest.json` 比较，也不核对 sha256。
+- **位置**：`.github/scripts/ext_tools.py:112-144`。用 HEAD 比大小，不和仓库里的 `publish/exttool/ext-model-loader/ext-manifest.json` 比较，也不核对 sha256。
 - **场景**：改了 `ext-manifest.json` 里的地址或 sha256，却忘了升版本，PR 上的 CI 全绿；main 照样发 R2 上同号的旧包，而开发种子（`src/tools/prepare_ext_tools.py`）和 DV 用的是仓库里的新清单，两边测的不是同一样东西。
 - **改法**：`resolve_package` 取到 R2 上的发布清单以后，把其中每个在线项的 `url`、`sha256`、`size` 和仓库的 `ext-manifest.json` 逐项比较，不一致就失败，提示“改了清单要升版本”。ext-core、ext-fonts 同样处理。
 - **验收**：`.github/scripts/test_ext_tools.py` 加一例：清单和发布不一致时 resolve 失败。
 
-### O3 中｜改了 Rust 侧的引擎代码，不会触发 ext-llm 的检查（已核对）
+### O3 中｜改了 Rust 侧的引擎代码，不会触发 ext-model-loader 的检查（已核对）
 
-- **位置**：`.github/workflows/ext-llm.yml:32-35`，PR 只在 `publish/exttool/ext-llm/**` 和工作流本身变化时触发。
-- **改法**：PR 的触发路径加上 `src/kernel/buckyos-api/src/local_models.rs`、`src/kernel/node_daemon/src/model_runtime/**`。`test_ext_llm.py` 解析引擎表时，不要只认 `LLAMA_BUILDS`、`MLX_BUILDS` 两张表（`test_ext_llm.py:26`），按引擎表里的所有构建表来解析。
+- **位置**：`.github/workflows/ext-model-loader.yml:32-35`，PR 只在 `publish/exttool/ext-model-loader/**` 和工作流本身变化时触发。
+- **改法**：PR 的触发路径加上 `src/kernel/buckyos-api/src/local_models.rs`、`src/kernel/node_daemon/src/model_runtime/**`。`test_ext_model_loader.py` 解析引擎表时，不要只认 `LLAMA_BUILDS`、`MLX_BUILDS` 两张表（`test_ext_model_loader.py:26`），按引擎表里的所有构建表来解析。
 
 ### O4 中｜构建端和下载服务端算 cydir 的规则可能不一致（待核对）
 
@@ -316,7 +318,7 @@
 
 ### O7 低｜发布流水线（待核对）
 
-- **位置**：`.github/workflows/ext-llm.yml`：先传 R2（`:240`），后建 Release（`:254`）；判断“版本没变”只查 GitHub（`:218-224`）；`ryand56/r2-upload-action@latest` 没有钉版本，却拿着 R2 的密钥（`:241`，`build-all.yml:334` 同样）；`.pikg` 用 `npx buckyos@latest` 打包，不可复现（`:181-184`）。
+- **位置**：`.github/workflows/ext-model-loader.yml`：先传 R2（`:240`），后建 Release（`:254`）；判断“版本没变”只查 GitHub（`:218-224`）；`ryand56/r2-upload-action@latest` 没有钉版本，却拿着 R2 的密钥（`:241`，`build-all.yml:334` 同样）；`.pikg` 用 `npx buckyos@latest` 打包，不可复现（`:181-184`）。
 - **改法**：
   1. 先查 R2 上有没有这个版本，有就失败；
   2. 查清 `gh release create` 回 403 的原因（第二期 §10.7：作业声明了 `contents: write`，推的是 tag），写进本文；
@@ -325,14 +327,14 @@
 
 ### O8 低｜libgomp 的对应源码在钉版本时没有核对（待核对）
 
-- **位置**：`.github/scripts/ext_tools.py:26` 的 `WITH_SOURCES = {"ext-core"}`，没有 ext-llm；`ext-manifest.json:113` 的许可说明里没有提 libgomp。
-- **改法**：把 ext-llm 加进 `WITH_SOURCES`（发布清单的 `sources` 形式不一样，要按 1.1.1 的实际形式核对）；补上许可说明。
+- **位置**：`.github/scripts/ext_tools.py:26` 的 `WITH_SOURCES = {"ext-core"}`，没有 ext-model-loader；`ext-manifest.json:113` 的许可说明里没有提 libgomp。
+- **改法**：把 ext-model-loader 加进 `WITH_SOURCES`（发布清单的 `sources` 形式和 ext-core 不一样，要按 ext-model-loader 实际发布的清单核对）；补上许可说明。
 
 ### O9 低｜在线项的 id 是全局的（待核对）
 
-- **位置**：`kernel/buckyos-api/src/ext_tools_install/online.rs:205-216`：同一个 id，id 排序最前的包说了算；`kernel/node_daemon/src/model_runtime/detect.rs:446-482` 不检查这个在线项是不是 ext-llm 的。
-- **风险**：一个 id 排在 `ext-llm` 前面、也声明了 `llama-cpu` 的包，它的归档会以 root 身份运行。前提是管理员先装了这样的包。
-- **改法**：`ensure_items` 只认 `package == "ext-llm"` 的在线项；安装器拒绝声明“别的包已经声明过的在线项 id”的包。
+- **位置**：`kernel/buckyos-api/src/ext_tools_install/online.rs:205-216`：同一个 id，id 排序最前的包说了算；`kernel/node_daemon/src/model_runtime/detect.rs:446-482` 不检查这个在线项是不是 ext-model-loader 的。
+- **风险**：一个 id 排在 `ext-model-loader` 前面、也声明了 `llama-cpu` 的包，它的归档会以 root 身份运行。前提是管理员先装了这样的包。
+- **改法**：`ensure_items` 只认 `package == "ext-model-loader"` 的在线项；安装器拒绝声明“别的包已经声明过的在线项 id”的包。
 
 ### O10 低｜文档和代码对不上（已核对）
 
@@ -361,7 +363,7 @@
 | C：node_daemon | K3、K4、K7、U2、U3（节点侧）、O1(b)(c)、O9 | `kernel/node_daemon/src/model_runtime/` | A |
 | D：调度器 | K2（调度器侧）、K5、K8、K9、K12 | `kernel/scheduler/src/` | 无 |
 | E：Control Panel 和 Desktop | U1（界面）、U3（Desktop）、U4、U5、U6、U11 | `frame/control_panel/src/`、`frame/desktop/src/` | A；U1 的界面等 B |
-| F：脚本和 CI | O2、O3、O4、O5、O6、O7、O8 | `.github/`、`src/frame/local_models/model_apps/`、`publish/exttool/ext-llm/` | O5 的白名单等 D4 |
+| F：脚本和 CI | O2、O3、O4、O5、O6、O7、O8 | `.github/`、`src/frame/local_models/model_apps/`、`publish/exttool/ext-model-loader/` | O5 的白名单等 D4 |
 | G：AICC | U10 | `frame/aicc/src/` | D2 |
 | 最后 | O10、U7、§5 的集成测试和有模型 App 的 golden | `design/aicc/local_models.md` 等 | 前面各组 |
 

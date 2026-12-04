@@ -99,11 +99,11 @@ class PrepareExtToolsTest(unittest.TestCase):
     def test_the_engine_package_is_seeded_beside_the_others_and_downloads_no_engine(self):
         tool.from_local(self.out, self.payload(), "linux-x86_64")
         tool.add_fonts(self.out, "linux-x86_64")
-        tool.add_llm(self.out, "linux-x86_64")
+        tool.add_model_loader(self.out, "linux-x86_64")
         pin = json.loads((self.out / "ext_tools.json").read_text())
-        self.assertEqual(sorted(pin["packages"]), ["ext-core", "ext-fonts", "ext-llm"])
-        llm = pin["packages"]["ext-llm"]
-        self.assertEqual(llm["app_id"], "ext-llm.buckyos.bns.did")
+        self.assertEqual(sorted(pin["packages"]), ["ext-core", "ext-fonts", "ext-model-loader"])
+        llm = pin["packages"]["ext-model-loader"]
+        self.assertEqual(llm["app_id"], "ext-model-loader.buckyos.bns.did")
         self.assertEqual(llm["manifest"]["provides"], [])
         self.assertTrue(llm["manifest"]["online"] and all(not item["auto"] for item in llm["manifest"]["online"]))
         entry = llm["platforms"]["linux-x86_64"]
@@ -111,23 +111,23 @@ class PrepareExtToolsTest(unittest.TestCase):
         self.assertEqual(entry["sha256"], "sha256:" + hashlib.sha256(tar.read_bytes()).hexdigest())
         with tarfile.open(tar) as archive:
             names = archive.getnames()
-        self.assertIn("store/ext-llm/NOTICE.md", names)
-        self.assertIn("store/ext-llm/lib/libgomp.so.1", names, "Linux builds of llama.cpp load it")
+        self.assertIn("store/ext-model-loader/NOTICE.md", names)
+        self.assertIn("store/ext-model-loader/lib/libgomp.so.1", names, "Linux builds of llama.cpp load it")
         self.assertFalse([n for n in names if n.startswith("online")], "no engine in the seed")
-        tool.add_llm(self.out, "linux-x86_64")
-        again = json.loads((self.out / "ext_tools.json").read_text())["packages"]["ext-llm"]["platforms"]["linux-x86_64"]
+        tool.add_model_loader(self.out, "linux-x86_64")
+        again = json.loads((self.out / "ext_tools.json").read_text())["packages"]["ext-model-loader"]["platforms"]["linux-x86_64"]
         self.assertEqual(again, entry, "the same bytes every time")
-        self.assertEqual(len(list(self.out.glob("ext-llm-*.tar.gz"))), 1)
+        self.assertEqual(len(list(self.out.glob("ext-model-loader-*.tar.gz"))), 1)
 
     def test_an_engine_package_that_cannot_be_built_leaves_the_seed_there_was(self):
-        tool.add_llm(self.out, "linux-x86_64")
+        tool.add_model_loader(self.out, "linux-x86_64")
         before = (self.out / "ext_tools.json").read_text()
-        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"EXT_LLM_CACHE": cache}), \
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"EXT_MODEL_LOADER_CACHE": cache}), \
                 mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
             with self.assertRaises(urllib.error.URLError):
-                tool.add_llm(self.out, "linux-x86_64")
+                tool.add_model_loader(self.out, "linux-x86_64")
         self.assertEqual((self.out / "ext_tools.json").read_text(), before)
-        self.assertEqual(len(list(self.out.glob("ext-llm-*.tar.gz"))), 1)
+        self.assertEqual(len(list(self.out.glob("ext-model-loader-*.tar.gz"))), 1)
 
     def test_no_request_carries_the_default_user_agent(self):
         seen = []

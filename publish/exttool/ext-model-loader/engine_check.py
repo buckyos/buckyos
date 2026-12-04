@@ -2,13 +2,13 @@
 """Engine consistency check (notepads/local-model-phase2-todo.md W4-4).
 
 AICC does not tell inference engines apart (V12): a local model is one exact model name whichever engine serves it, so
-every engine of ext-llm has to answer the requests AICC's chat client (`legacy-openai-chat-completions`) sends the same
+every engine of ext-model-loader has to answer the requests AICC's chat client (`legacy-openai-chat-completions`) sends the same
 way. Engines may differ only in addresses (the engine table) and in what they can do (`unsupported_features`).
 
 This starts an engine with node_daemon's command line (model_runtime/engine.rs `llama_server_args`, model_runtime/mlx.rs)
 on a free loopback port with a fresh key, sends the request set and checks each answer against what AICC relies on.
 Each run writes a fingerprint of the answers' structure; `compare` puts two runs side by side and fails on any
-difference. The Linux half runs in ext-llm.yml with the smallest model; mlx-serve only runs on Apple Silicon
+difference. The Linux half runs in ext-model-loader.yml with the smallest model; mlx-serve only runs on Apple Silicon
 (macOS 26.2+), so the whole check is run there by hand:
 
   engine_check.py llama --binary <llama-server> --model <x.gguf> [--mmproj <mmproj.gguf>] [--out llama.json]
@@ -282,7 +282,7 @@ def main(argv=None) -> int:
             p.add_argument("--cpu", action="store_true", help="--device none, as node_daemon runs the CPU build")
             p.add_argument("--device", help="--device <name>, as node_daemon names the GPU it chose (CUDA0, Vulkan0)")
         p.add_argument("--lib-dir", action="append", default=[],
-                       help="a directory node_daemon puts on the engine's library path: a CUDA runtime's bin/, ext-llm's lib/ (libgomp) on Linux")
+                       help="a directory node_daemon puts on the engine's library path: a CUDA runtime's bin/, ext-model-loader's lib/ (libgomp) on Linux")
         p.add_argument("--ctx-size", type=int, default=8192)
         p.add_argument("--vision", action="store_true")
         p.add_argument("--load-timeout", type=int, default=300)
