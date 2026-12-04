@@ -383,3 +383,53 @@ test('TD10 inserted from the catalog: no to-do table → one is created; one →
   await expect.poll(async () => (await outline()).find((e) => e.entity_id === 'bare')?.bindings).toEqual({ items: first })
   await expect(page.getByTestId('aiws-todo-add-bare')).toBeAttached()
 })
+
+test('TD11 copied and cut onto another canvas, the control keeps its own numeric size and its table', async ({ page, api, context }) => {
+  const ws = await todoWorkspace(api, `todo-clip ${Date.now()}`)
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'second-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'second', title: 'Second' } },
+    { op: 'entity.create', entity_id: 'second', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'free' }, title: 'Second', content_folder_id: 'second-content' } },
+  ]) as { status: string }
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const todos = async (surface: string) => (await api.outline(ALICE, ws.workspace_id) as Json[])
+    .filter((e) => !e.deleted && e.kind === 'todo' && e.parent_id === surface) as { entity_id: string; placement: Json; bindings: Json }[]
+  const switchTo = async (surface: string) => {
+    await page.getByTestId('aiws-surface-switch').click()
+    await page.getByTestId(`aiws-surface-item-${surface}`).getByRole('menuitem').click()
+    await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-surface-id', surface)
+  }
+  /** Paste onto an empty spot of the canvas shown (nothing selected: not into a control; Esc would cancel a cut). */
+  const pasteOnCanvas = async () => {
+    await page.getByTestId('aiws-canvas').click({ position: { x: 1300, y: 850 } })
+    await page.keyboard.press('Control+v')
+  }
+
+  // a copy: a new control on the other canvas, as large as the original (a to-do's size is the user's, never "auto")
+  await activate(page)
+  await page.keyboard.press('Control+c')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '已复制 1 个对象' })).toBeVisible()
+  await switchTo('second')
+  await pasteOnCanvas()
+  await expect.poll(async () => (await todos('second')).length).toBe(1)
+  const [copy] = await todos('second')
+  expect(copy.entity_id).not.toBe('tl')
+  expect(copy.placement).toMatchObject({ w: 460, h: 480 })
+  expect(copy.bindings).toEqual((await todos('free'))[0].bindings)
+  await expect(page.locator(`[data-proj="${copy.entity_id}~title~a"]`)).toContainText('Write the report')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: 'INVALID_SCHEMA' })).toHaveCount(0)
+
+  // a cut: the control itself moves to the other canvas, its size kept
+  await switchTo('free')
+  await activate(page)
+  await page.keyboard.press('Control+x')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '已剪切 1 个对象' })).toBeVisible()
+  await switchTo('second')
+  await pasteOnCanvas()
+  await expect.poll(async () => (await todos('second')).map((e) => e.entity_id).sort()).toEqual([copy.entity_id, 'tl'].sort())
+  expect(await todos('free')).toHaveLength(0)
+  expect((await todos('second')).find((e) => e.entity_id === 'tl')!.placement).toMatchObject({ w: 460, h: 480 })
+  await expect(page.locator('[data-proj="tl~title~a"]')).toContainText('Write the report')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: 'INVALID_SCHEMA' })).toHaveCount(0)
+})

@@ -33,7 +33,7 @@ import { boxOf } from './connectors/geometry'
 import { isConnector } from './connectors/layout'
 import type { Point } from './geometry'
 import { isComposite, slotForDrop } from '../controls/composite/model'
-import { isCanvasContainer } from '../controls/registry'
+import { isBoxControl, isCanvasContainer } from '../controls/registry'
 import { boundsOf, topLevel, type Laid } from './layout'
 import type { Rect } from './render/camera'
 
@@ -82,9 +82,10 @@ const hasLines = (items: ClipItem[]): boolean => items.some((item) => item.ends 
 const isInk = (payload: Record<string, Json>) => (payload.view as { type?: string } | undefined)?.type === 'ink'
 const hasInk = (items: ClipItem[]): boolean => items.some((item) => isInk(item.payload) || hasInk(item.children))
 
-/** The world placement of a laid-out object, rotation included; a control by its origin (its size stays "auto"). */
+/** The world placement of a laid-out object, rotation included; a control that wraps its Blocks by its origin (its size
+ * stays "auto"), a box-sized one (to-do, calendar, PDF Frame) like a Block: the core takes "auto" only from the former. */
 function worldPlacement(l: Laid): StoredPlacement {
-  if (l.control) return { x: Math.round(l.control.origin.x), y: Math.round(l.control.origin.y), w: 'auto', h: 'auto' }
+  if (l.control && !isBoxControl(l.control.kind)) return { x: Math.round(l.control.origin.x), y: Math.round(l.control.origin.y), w: 'auto', h: 'auto' }
   return { x: Math.round(l.rect.x), y: Math.round(l.rect.y), w: Math.round(l.rect.w), h: Math.round(l.rect.h), ...(l.rotation ? { rotation: l.rotation } : {}) }
 }
 
@@ -115,8 +116,9 @@ export async function makeClip(store: WorkspaceStore, surfaceId: string, laid: M
   return { workspaceId: store.session.workspaceId, surfaceId, kind, ids, items, bounds, pastes: 0 }
 }
 
-/** Does a Block size itself inside a control (a text view, a control)? Its pasted size then stays "auto". */
-const sizesItself = (item: ClipItem) => (item.isGroup ? isControlKind(item.kind) : isTextView((item.payload.view as { type?: string } | undefined)?.type))
+/** Does a Block size itself inside a control (a text view, a control that wraps its Blocks)? Its pasted size then stays
+ * "auto"; a box-sized control keeps the size the user gave it. */
+const sizesItself = (item: ClipItem) => (item.isGroup ? isControlKind(item.kind) && !isBoxControl(item.kind) : isTextView((item.payload.view as { type?: string } | undefined)?.type))
 /** Where a Block goes inside a control: laid out ("auto" x / y), its size its own or the one it had. */
 function inControl(item: ClipItem, stored?: StoredPlacement): StoredPlacement {
   if (sizesItself(item) && (stored === undefined || stored.w === 'auto' || stored.h === 'auto')) return { x: 'auto', y: 'auto', w: 'auto', h: 'auto' }

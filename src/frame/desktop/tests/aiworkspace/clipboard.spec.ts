@@ -208,3 +208,49 @@ test('CB-06 a spreadsheet copy carries a picture of its cells: the table is past
   await expect.poll(async () => (await cellsOf(api, ws.workspace_id)).filter((e: Json) => e.view_type === 'asset').length, { timeout: 30_000 }).toBe(1)
   await expect(dialog).toHaveCount(0)
 })
+
+test('CB-07 a paste shortcut pastes once, whether its event comes at once, late (macOS: through the app menu) or never', async ({ page, context, api }) => {
+  const ws = await canvasWith(api, `cb-07 ${Date.now()}`)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const texts = async () => {
+    const cells = (await cellsOf(api, ws.workspace_id)).filter((e: Json) => e.view_type === 'richtext')
+    return Promise.all(cells.map(async (e: Json) => JSON.stringify((await api.read(ALICE, ws.workspace_id, e.source_id)).content)))
+  }
+  const count = (all: string[], text: string) => all.filter((doc) => doc.includes(text)).length
+  /** ⌘V with `clipboard` on the system clipboard and its paste event (carrying `carried`) `after` ms after the keydown,
+   * or none. A synthetic keydown: the browser does nothing for it itself. */
+  const shortcutPaste = (clipboard: string, carried: string, after: number | null) => page.evaluate(async ({ clipboard, carried, after }) => {
+    await navigator.clipboard.writeText(clipboard)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', metaKey: true, bubbles: true, cancelable: true }))
+    if (after === null) return
+    await new Promise((resolve) => setTimeout(resolve, after))
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', carried)
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+  }, { clipboard, carried, after })
+  const settle = async () => { await page.keyboard.press('Escape'); await page.keyboard.press('Escape') }
+
+  // the event right after the keydown (Windows, Linux): it is the paste, the async clipboard is not read
+  await shortcutPaste('alpha from the clipboard', 'alpha from the event', 10)
+  await expect.poll(async () => (await texts()).length).toBe(1)
+  expect(count(await texts(), 'alpha from the event')).toBe(1)
+  await settle()
+  // the same clipboard's event long after (it went through the app menu): the fallback pasted it, once
+  await shortcutPaste('beta', 'beta', 600)
+  await expect.poll(async () => (await texts()).length).toBe(2)
+  await page.waitForTimeout(1200)
+  expect(count(await texts(), 'beta')).toBe(1)
+  await settle()
+  // no event at all (Safari with nothing selected): the async clipboard
+  await shortcutPaste('gamma', '', null)
+  await expect.poll(async () => (await texts()).length).toBe(3)
+  await page.waitForTimeout(1200)
+  expect(count(await texts(), 'gamma')).toBe(1)
+  await settle()
+  // a late paste of something else is a paste of its own
+  await shortcutPaste('delta', 'epsilon', 600)
+  await expect.poll(async () => (await texts()).length).toBe(5)
+  const all = await texts()
+  expect([count(all, 'delta'), count(all, 'epsilon')]).toEqual([1, 1])
+})

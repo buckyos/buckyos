@@ -19,7 +19,7 @@ import { ALL_AUTO, fixed } from '@controls/placement'
 import { Expand, Group, Link2, Lock, LockOpen, MessageSquarePlus, Shield, SlidersHorizontal, Sparkles, Square, Ungroup } from 'lucide-react'
 import { readZoneContent, type ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, readContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
-import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer } from '../../../../transfer'
+import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
 import { describeError } from '../../api/session'
 import { randomId } from '../../api/ids'
 import type { AssetContent, AssetPayload, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
@@ -1170,11 +1170,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     desktopTransfers.withdraw(made.offer.offerId)
     store.notify('error', t('aiworkspace.canvas.clipboard.copyFailed', { reason: describeError(error) }))
   })
-  /** Copy or cut from a menu or a button, or a shortcut the browser fired no clipboard event for: the same
+  /** Copy or cut from a menu or a button, or a shortcut the browser fired no clipboard event for (`turn`): the same
    * representations through the async clipboard. */
-  const copyCommand = (kind: 'copy' | 'cut') => {
+  const copyCommand = (kind: 'copy' | 'cut', turn?: ShortcutTurn) => {
+    if (turn?.superseded) return
     const made = transferOfSelection(kind)
     if (!made) return
+    turn?.claim((event) => { if (writeTransferEvent(event.clipboardData, made.representations)) event.preventDefault(); return true })
     void copyWithCommand(made.representations).then((result) => {
       if (!result.ok) {
         desktopTransfers.withdraw(made.offer.offerId)
@@ -1297,11 +1299,20 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (text.trim()) { insertText(text, at); return }
     store.notify('info', t('aiworkspace.canvas.transfer.notAccepted'))
   }
-  /** The menu's Paste, or a shortcut the browser fired no paste event for: the system clipboard, read on request. */
-  const pasteCommand = (at: { x: number; y: number } | null) => {
+  /** The menu's Paste, or a shortcut the browser fired no paste event for (`turn`): the system clipboard, read on request. */
+  const pasteCommand = (at: { x: number; y: number } | null, turn?: ShortcutTurn) => {
     void readClipboardCommand().then((result) => {
-      if (result.ok) void pasteFrom(result.reader, at)
-      else store.notify('info', t(result.reason === 'denied' ? 'aiworkspace.canvas.clipboard.readDenied' : 'aiworkspace.canvas.clipboard.readUnsupported'))
+      if (!result.ok) {
+        if (!turn?.superseded) store.notify('info', t(result.reason === 'denied' ? 'aiworkspace.canvas.clipboard.readDenied' : 'aiworkspace.canvas.clipboard.readUnsupported'))
+        return
+      }
+      const late = (event: ClipboardEvent) => {
+        const same = sameClipboard(readTransferEvent(event.clipboardData), result.reader)
+        if (same) event.preventDefault()
+        return same
+      }
+      if (turn && !turn.claim(late)) return
+      void pasteFrom(result.reader, at)
     })
   }
   const paste: Command = {
@@ -1460,7 +1471,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         const shortcut = key === 'c' && copy.reason === null ? 'copy' : key === 'x' && cut.reason === null ? 'cut' : key === 'v' ? 'paste' : null
         if (shortcut) {
           armed.current = shortcut
-          afterShortcut(shortcut, () => { armed.current = null; if (shortcut === 'paste') pasteCommand(null); else copyCommand(shortcut) })
+          afterShortcut(shortcut, (turn) => { armed.current = null; if (shortcut === 'paste') pasteCommand(null, turn); else copyCommand(shortcut, turn) })
           return
         }
       }

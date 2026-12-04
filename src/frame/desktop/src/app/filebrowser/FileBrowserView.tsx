@@ -1648,8 +1648,8 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     const clip = cmd && !event.shiftKey && !event.altKey ? ({ c: 'copy', x: 'cut', v: 'paste' } as const)[event.key.toLowerCase() as 'c' | 'x' | 'v'] : undefined
     if (clip) {
       // The real copy / cut / paste event does the work (see the clipboard listeners); a browser that fires none for
-      // the shortcut goes through the async clipboard instead.
-      afterShortcut(clip, () => runMenuAction(pane, ctx, { type: 'action', id: clip, command: clip, label: { key: '', fallback: clip } }))
+      // the shortcut in time goes through the async clipboard instead, and its late event is then not done again.
+      afterShortcut(clip, (turn) => { if (turn.claim()) runMenuAction(pane, ctx, { type: 'action', id: clip, command: clip, label: { key: '', fallback: clip } }) })
       return
     }
     if (event.metaKey && event.key === 'Backspace') command = pane.list.capabilities.removal === 'remove-ref' ? 'remove-from-collection' : 'delete'

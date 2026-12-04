@@ -45,17 +45,85 @@ export async function readClipboardCommand(): Promise<CommandPasteResult> {
   }
 }
 
-// Some browsers (Safari with nothing selected) fire no clipboard event for Ctrl/⌘ C, X or V.
-const lastEvent = { copy: 0, cut: 0, paste: 0 }
+// Some browsers (Safari with nothing selected) fire no clipboard event for Ctrl/⌘ C, X or V; on macOS others fire it
+// late, through the application menu (Chrome, a WKWebView with an editable selection). A shortcut is done once: by its
+// event when it comes first, else by the fallback through the async clipboard, and its late event is then dropped.
+
+type ShortcutKind = 'copy' | 'cut' | 'paste'
+
+const EVENT_WAIT_MS = 120
+const LATE_MS = 1000
+
+interface PendingShortcut {
+  at: number
+  by: 'event' | 'fallback' | null
+  eventSeen: boolean
+  late?: (event: ClipboardEvent) => boolean
+}
+
+const pending: Record<ShortcutKind, PendingShortcut[]> = { copy: [], cut: [], paste: [] }
+
+const prune = (kind: ShortcutKind, now: number) => {
+  pending[kind] = pending[kind].filter((entry) => now - entry.at < LATE_MS && !(entry.eventSeen && entry.by !== null))
+}
+
+function onClipboardEvent(event: Event) {
+  const kind = event.type as ShortcutKind
+  prune(kind, performance.now())
+  const entry = pending[kind].find((e) => !e.eventSeen)
+  if (!entry) return
+  entry.eventSeen = true
+  if (entry.by === null) { entry.by = 'event'; return }
+  if (entry.late && !entry.late(event as ClipboardEvent)) return
+  event.stopImmediatePropagation()
+  if (!entry.late && kind === 'paste') event.preventDefault()
+}
+
+/** Other input after a shortcut the fallback did: a clipboard event from now on is not that shortcut's. */
+function onInput(event: Event) {
+  if (event instanceof KeyboardEvent && ['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return
+  for (const kind of ['copy', 'cut', 'paste'] as const) pending[kind] = pending[kind].filter((entry) => entry.by !== 'fallback')
+}
+
 if (typeof document !== 'undefined') {
-  for (const kind of ['copy', 'cut', 'paste'] as const) document.addEventListener(kind, () => { lastEvent[kind] = performance.now() }, true)
+  for (const kind of ['copy', 'cut', 'paste'] as const) document.addEventListener(kind, onClipboardEvent, true)
+  document.addEventListener('keydown', onInput, true)
+  document.addEventListener('pointerdown', onInput, true)
+}
+
+export interface ShortcutTurn {
+  /** The shortcut's own event came meanwhile and did it. */
+  readonly superseded: boolean
+  /** Takes the shortcut right before acting; false when superseded. `late` gets a late event of the shortcut and says
+   * whether it took it (false: the event is one of its own); without it a late paste is dropped, a late copy or cut
+   * does the browser's own. */
+  claim(late?: (event: ClipboardEvent) => boolean): boolean
 }
 
 /** From a shortcut's `keydown` (without `preventDefault()`): runs `fallback` when the browser fires no `copy`, `cut`
- * or `paste` event for it, so the shortcut still works through the async clipboard. */
-export function afterShortcut(kind: 'copy' | 'cut' | 'paste', fallback: () => void): void {
-  const at = performance.now()
-  window.setTimeout(() => { if (lastEvent[kind] < at) fallback() }, 0)
+ * or `paste` event for it in time; the fallback claims the shortcut right before it acts. */
+export function afterShortcut(kind: ShortcutKind, fallback: (turn: ShortcutTurn) => void): void {
+  const now = performance.now()
+  prune(kind, now)
+  const entry: PendingShortcut = { at: now, by: null, eventSeen: false }
+  pending[kind].push(entry)
+  const turn: ShortcutTurn = {
+    get superseded() { return entry.by === 'event' },
+    claim(late) {
+      if (entry.by === 'event') return false
+      entry.by = 'fallback'
+      entry.late = late
+      return true
+    },
+  }
+  window.setTimeout(() => { if (entry.by === null) fallback(turn) }, EVENT_WAIT_MS)
+}
+
+/** Whether two reads of the clipboard carry the same content: the same text, else both files, else the same HTML. */
+export function sameClipboard(a: TransferReader, b: TransferReader): boolean {
+  if (a.text !== undefined || b.text !== undefined) return (a.text ?? '') === (b.text ?? '')
+  if (a.files.length > 0 || b.files.length > 0) return a.files.length > 0 && b.files.length > 0
+  return (a.html ?? '') === (b.html ?? '')
 }
 
 /** The element an App's clipboard handler may claim: not an editor, field or dialog (they keep the platform's own
