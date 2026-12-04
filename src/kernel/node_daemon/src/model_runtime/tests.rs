@@ -1062,6 +1062,33 @@ async fn a_restart_reports_no_measurement_of_the_last_run() {
     f.instance(&started).stop().await.unwrap();
 }
 
+/// An engine takes more memory after its first requests (the TTS codec and the vision encoder make their buffers on
+/// first use). The run keeps its largest reading, so the next run reserves the memory the model really needs, not
+/// what it had while idle.
+#[tokio::test]
+async fn the_run_keeps_its_largest_memory_reading() {
+    let f = fixture().await;
+    let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+    let port = free_port();
+    let started = model_config("m", &cydir, port, ServiceInstanceState::Started);
+    f.knobs(serde_json::json!({"m": {"claimed_mb": 20, "request_mb": 160}}));
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let idle = f.report(&started).unwrap().measured_mb.unwrap();
+    assert!(idle < 160, "idle: {idle}");
+
+    assert_eq!(chat(port, "key-of-m").await.unwrap().0, 200);
+    until("the larger reading", 10, || async {
+        f.instance(&started).observe().await.unwrap();
+        f.report(&started).unwrap().measured_mb.unwrap() >= idle + 160
+    })
+    .await;
+    f.instance(&started).stop().await.unwrap();
+}
+
 /// DV (N8): this node's named store reads a weight chunk by its id. Needs a Zone with model weights installed:
 /// `LM_DV_CHUNK=mix256:… [BUCKYOS_ROOT=/opt/buckyos] cargo test -p node_daemon zone_named_store -- --ignored --nocapture`
 /// (a chunk id from the store's `chunk_items` whose `local_path` is under `data/cache/local-models/weights/`).

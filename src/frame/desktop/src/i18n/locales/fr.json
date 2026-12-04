@@ -8634,7 +8634,7 @@
   "usersAgents.voice.deleteBody": "Les agents ne pourront plus parler avec cette voix, et son enregistrement sera supprimé de votre Zone. Cette action est irréversible.",
   "usersAgents.voice.deleteFailed": "La voix n’a pas été supprimée : {{reason}}",
   "usersAgents.voice.createTitle": "Ajouter une voix",
-  "usersAgents.voice.readHint": "Appuyez sur « Enregistrer » et lisez le texte ci-dessous à voix haute, avec votre voix habituelle, dans un endroit calme. L’enregistrement s’arrête tout seul à {{max}} secondes.",
+  "usersAgents.voice.readHint": "Appuyez sur « Enregistrer », lisez le texte ci-dessous à voix haute, avec votre voix habituelle, dans un endroit calme, puis appuyez sur « Arrêter ». {{max}} secondes au plus.",
   "usersAgents.voice.passage": "La lumière du matin entrait par la fenêtre de la cuisine pendant que je me préparais une tasse de thé. Dehors, une voisine promenait son chien et la rue était encore calme. J’aime ces quelques minutes avant que la journée commence, quand on a le temps de réfléchir et que rien ne presse encore.",
   "usersAgents.voice.record": "Enregistrer",
   "usersAgents.voice.recordAgain": "Recommencer",
@@ -8663,6 +8663,7 @@
   "usersAgents.voice.micBusy": "Un autre enregistrement est en cours. Arrêtez-le d’abord.",
   "usersAgents.voice.recordFailed": "Échec de l’enregistrement : {{reason}}",
   "usersAgents.voice.decodeFailed": "Impossible de lire cet audio : {{reason}}",
+  "usersAgents.voice.cutOff": "L’enregistrement a atteint {{max}} secondes avant que vous appuyiez sur « Arrêter » : le texte n’est peut-être pas terminé. La voix a besoin du texte entier, mot pour mot : enregistrez à nouveau en lisant un peu plus vite, puis appuyez sur « Arrêter » à la fin.",
   "usersAgents.voice.fileTooLong": "Cet enregistrement dure {{seconds}} secondes. Une voix accepte au plus {{max}} secondes : choisissez-en un plus court, ou enregistrez.",
   "usersAgents.voice.refused": "AICC n’accepte que des enregistrements WAV ou MP3 de 30 secondes au plus. Recommencez ou choisissez un fichier plus court.",
   "usersAgents.voice.saveFailed": "La voix n’a pas été enregistrée : {{reason}}"

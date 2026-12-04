@@ -8634,7 +8634,7 @@
   "usersAgents.voice.deleteBody": "에이전트가 더 이상 이 목소리로 말할 수 없고, 녹음도 Zone에서 삭제됩니다. 되돌릴 수 없습니다.",
   "usersAgents.voice.deleteFailed": "목소리를 삭제하지 못했습니다: {{reason}}",
   "usersAgents.voice.createTitle": "목소리 추가",
-  "usersAgents.voice.readHint": "조용한 곳에서 ‘녹음’을 누르고 아래 글을 평소 목소리로 읽어 주세요. 녹음은 {{max}}초가 되면 자동으로 멈춥니다.",
+  "usersAgents.voice.readHint": "조용한 곳에서 ‘녹음’을 누르고 아래 글을 평소 목소리로 읽은 뒤 ‘정지’를 누르세요. 최대 {{max}}초입니다.",
   "usersAgents.voice.passage": "아침 햇살이 부엌 창문으로 들어오고, 나는 차 한 잔을 우렸습니다. 밖에서는 이웃이 개를 데리고 산책하고 있었고, 거리는 아직 조용했습니다. 하루가 시작되기 전의 이 몇 분이 좋습니다. 생각할 시간이 있고, 아직 서둘러 할 일도 없으니까요.",
   "usersAgents.voice.record": "녹음",
   "usersAgents.voice.recordAgain": "다시 녹음",
@@ -8663,6 +8663,7 @@
   "usersAgents.voice.micBusy": "다른 녹음이 진행 중입니다. 먼저 멈춰 주세요.",
   "usersAgents.voice.recordFailed": "녹음하지 못했습니다: {{reason}}",
   "usersAgents.voice.decodeFailed": "이 오디오를 읽을 수 없습니다: {{reason}}",
+  "usersAgents.voice.cutOff": "\"정지\"를 누르기 전에 녹음이 {{max}}초에 도달해서 글을 끝까지 읽지 못했을 수 있습니다. 목소리에는 글 전체를 한 글자도 빠짐없이 읽은 녹음이 필요합니다. 조금 더 빠르게 읽으며 다시 녹음하고, 다 읽으면 \"정지\"를 누르세요.",
   "usersAgents.voice.fileTooLong": "이 녹음은 {{seconds}}초입니다. 목소리는 최대 {{max}}초까지입니다. 더 짧은 파일을 고르거나 직접 녹음하세요.",
   "usersAgents.voice.refused": "AICC는 최대 30초의 WAV 또는 MP3 녹음만 받습니다. 다시 녹음하거나 더 짧은 파일을 고르세요.",
   "usersAgents.voice.saveFailed": "목소리를 저장하지 못했습니다: {{reason}}"

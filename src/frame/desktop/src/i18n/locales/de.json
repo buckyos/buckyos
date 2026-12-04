@@ -8634,7 +8634,7 @@
   "usersAgents.voice.deleteBody": "Agents können dann nicht mehr mit dieser Stimme sprechen, und ihre Aufnahme wird aus deiner Zone gelöscht. Das lässt sich nicht rückgängig machen.",
   "usersAgents.voice.deleteFailed": "Die Stimme wurde nicht gelöscht: {{reason}}",
   "usersAgents.voice.createTitle": "Stimme hinzufügen",
-  "usersAgents.voice.readHint": "Tippe auf „Aufnehmen“ und lies den folgenden Text an einem ruhigen Ort mit deiner normalen Stimme vor. Die Aufnahme endet nach {{max}} Sekunden von selbst.",
+  "usersAgents.voice.readHint": "Tippe auf „Aufnehmen“, lies den folgenden Text an einem ruhigen Ort mit deiner normalen Stimme vor und tippe am Ende auf „Stopp“. Höchstens {{max}} Sekunden.",
   "usersAgents.voice.passage": "Das Morgenlicht fiel durch das Küchenfenster, während ich mir eine Tasse Tee machte. Draußen ging eine Nachbarin mit ihrem Hund spazieren, und die Straße war noch still. Ich mag diese wenigen Minuten, bevor der Tag beginnt, wenn Zeit zum Nachdenken ist und noch nichts erledigt werden muss.",
   "usersAgents.voice.record": "Aufnehmen",
   "usersAgents.voice.recordAgain": "Neu aufnehmen",
@@ -8663,6 +8663,7 @@
   "usersAgents.voice.micBusy": "Eine andere Aufnahme läuft gerade. Beende sie zuerst.",
   "usersAgents.voice.recordFailed": "Aufnahme fehlgeschlagen: {{reason}}",
   "usersAgents.voice.decodeFailed": "Dieses Audio kann nicht gelesen werden: {{reason}}",
+  "usersAgents.voice.cutOff": "Die Aufnahme hat {{max}} Sekunden erreicht, bevor du auf „Stopp“ getippt hast – der Text ist vielleicht nicht vollständig. Die Stimme braucht den ganzen Text Wort für Wort: Nimm noch einmal auf, lies etwas schneller und tippe am Ende auf „Stopp“.",
   "usersAgents.voice.fileTooLong": "Diese Aufnahme ist {{seconds}} Sekunden lang. Eine Stimme braucht höchstens {{max}} Sekunden: Wähle eine kürzere oder nimm auf.",
   "usersAgents.voice.refused": "AICC nimmt nur WAV- oder MP3-Aufnahmen von höchstens 30 Sekunden an. Nimm neu auf oder wähle eine kürzere Datei.",
   "usersAgents.voice.saveFailed": "Die Stimme wurde nicht gespeichert: {{reason}}"

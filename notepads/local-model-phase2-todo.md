@@ -583,7 +583,7 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 - [x] **W1-1** buckyos-api：`ModelMode::Tts`；llama.cpp 的 TTS 协议；选引擎的条件加“有这个模式的协议”。
 - [x] **W1-2** node_daemon：llama.cpp 启动器按 W0-1 加 TTS 的参数；真实引擎的 `#[ignore]` 测试（CPU 上 0.6B 带参考录音合成一句；无 key 401；日志里没有正文）。
 - [x] **W1-3** 入口：`tts` 模式的路径检查；`/models` 带 TTS 模型。
-- [ ] **W1-4** 权重：`build_model_apps.py` 加转换这一步；`models.json` 加两个 Base；订阅源、预装、`feed.lock.json`。
+- [ ] **W1-4** 权重：`build_model_apps.py` 加转换这一步；`models.json` 加两个 Base；订阅源、预装、`feed.lock.json`。——代码和本机 DV 订阅源已做；上传 aimeta、正式订阅源和 `feed.lock.json` 待 owner（§10.6）。
 
 ### W2 AICC
 
@@ -602,9 +602,9 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 - [x] **W4-1** buckyos-api：目录格式、引擎上的路径前缀、发给引擎的模型名（W0-3 说要才加）、不支持的特性、`preferred_on`（V3）、构建的最低系统版本；PackageMeta 按格式校验；`mlx` 进引擎表，只列对话的路径。
 - [x] **W4-2** node_daemon：`weights::locate` 的目录形式；`LaunchSpec` 加权重目录；mlx-serve 的启动器（`--host 127.0.0.1`、key 文件、`--ctx-size`、`--log-file`、`HF_ENDPOINT`，按 W0-4 关掉能关的）、探测（macOS 版本、`--version`）、停止的宽限（按 W0-4 的结果）。
 - [x] **W4-3** 入口：路径前缀、发给引擎的模型名（只换 JSON 体的 `model` 这一个字段；别的引擎请求体逐字节不变）；引擎表里没有的路径 404。
-- [ ] **W4-4** 引擎一致性测试（`ext-llm`）：同一组请求对 llama-server 和 mlx-serve 各跑一遍，比结构和错误码；`ext-llm.yml` 在 Linux 上只跑 llama-server 那一半（mlx-serve 只能在 Mac 上跑），Mac 上手工跑全部。
-- [ ] **W4-5** `ext-llm`：mlx-serve 的在线项（`darwin-arm64`，GitHub Release 的归档，钉 SHA256 和字节数，`license` 写 MIT 和归档里的 `NOTICE`）；`ext-llm.yml` 发布前下载核对。
-- [ ] **W4-6** 权重：`qwen3.5-4b` 的 MLX 档（V5），`models.json`、订阅源。
+- [x] **W4-4** 引擎一致性测试（`ext-llm`）：同一组请求对 llama-server 和 mlx-serve 各跑一遍，比结构和错误码；`ext-llm.yml` 在 Linux 上只跑 llama-server 那一半（mlx-serve 只能在 Mac 上跑），Mac 上手工跑全部。
+- [x] **W4-5** `ext-llm`：mlx-serve 的在线项（`darwin-arm64`，GitHub Release 的归档，钉 SHA256 和字节数，`license` 写 MIT 和归档里的 `NOTICE`）；`ext-llm.yml` 发布前下载核对。
+- [ ] **W4-6** 权重：`qwen3.5-4b` 的 MLX 档（V5），`models.json`、订阅源。——`models.json` 的 MLX 档已加，本机 DV 订阅源里有；正式订阅源待 owner（§10.6）。
 
 ### W5 部署选项和推荐（`local-models`）
 
@@ -613,32 +613,32 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 
 ### W6 界面
 
-- [ ] **W6-1** 部署区：引擎一行和推荐、按引擎过滤的档、引擎下载量；`deploy.prepare` 后开安装对话框；对话框里的“推理引擎”。
-- [ ] **W6-2** 本地模型列表的引擎；TTS 模型的说明；硬件与引擎面板的 `mlx` 引擎。
-- [ ] **W6-3** datamodel、mock、9 种语言、e2e（手机宽度）。
+- [x] **W6-1** 部署区：引擎一行和推荐、按引擎过滤的档、引擎下载量；`deploy.prepare` 后开安装对话框；对话框里的“推理引擎”。
+- [x] **W6-2** 本地模型列表的引擎；TTS 模型的说明；硬件与引擎面板的 `mlx` 引擎。
+- [x] **W6-3** datamodel、mock、9 种语言、e2e（手机宽度）。
 
 ### W7 第一期留下的（§4.12）
 
 - [x] **W7-1** 回收策略（V9）：`service.rs:713-722` 过了 `idle_exit_secs` 后，只在同一个池上有别的模型在等时才停；单测覆盖“没人等就留着”“有人等就让出”“没到时间有人等也不让”（Q7）；`doc/aicc/local_models.md` 里 idle 的说法跟着改。
 - [x] **W7-2** `model.set` 改回 `ctx_size` 后套用旧实测值（按 W0-6 的结论改 `apply_measured`），先写一个修复前失败的测试。
-- [ ] **W7-3** 安装对话框的磁盘提示用后端检查的那个数。
-- [ ] **W7-4** 安装对话框对 `model` 类型的文案（内容、来源），9 种语言；和 W6-1 的“推理引擎”一行同一处。
-- [ ] **W7-5** Windows：在 113 上编译 `node_daemon`、`local_models`，CPU 上部署 4B 对话一次（§8）。
-- [ ] **W7-6**（V10 a）向量、重排模型 App：`models.json`、订阅源；真实引擎经 AICC 各跑一次，AICC 的 `rerank` 客户端按 W0-7 的结论对上返回格式。
-- [ ] **W7-7**（V10 b）`ext-llm.yml` 加一步：用 Linux CPU 版和最小的模型跑 node_daemon 的真实引擎测试。
-- [ ] **W7-8** node_daemon 的 kernel service Disable 不停进程：开 issue，写清第一期 DV 6 的复现步骤（V8）。
+- [x] **W7-3** 安装对话框的磁盘提示用后端检查的那个数。
+- [x] **W7-4** 安装对话框对 `model` 类型的文案（内容、来源），9 种语言；和 W6-1 的“推理引擎”一行同一处。
+- [x] **W7-5** Windows：在 113 上编译 `node_daemon`、`local_models`，CPU 上部署 4B 对话一次（§8）。——见 §10.3。
+- [x] **W7-6**（V10 a）向量、重排模型 App：`models.json`、订阅源；真实引擎经 AICC 各跑一次，AICC 的 `rerank` 客户端按 W0-7 的结论对上返回格式。——真实引擎经 AICC 已跑；正式订阅源待 owner（§10.6）。
+- [x] **W7-7**（V10 b）`ext-llm.yml` 加一步：用 Linux CPU 版和最小的模型跑 node_daemon 的真实引擎测试。
+- [ ] **W7-8** node_daemon 的 kernel service Disable 不停进程：开 issue，写清第一期 DV 6 的复现步骤（V8）。——复现了，根因在调度器而不在 node_daemon；issue 草稿在 §10.5，开 issue 待 owner。
 
 ### W8 我的声音（个人音色的入口，§4.12.4）
 
-- [ ] **W8-1** Desktop：个人资料页（`SelfDetailPage`）加“AI 素材”一组，第一项“我的声音”（V2、V11，§4.12.4）。照读的文字（9 种语言各一段，就是逐字稿）、浏览器录音（最长 30 秒，超出自动停）、从 Zone 选音频文件（系统文件选择器）、试听、同意、列表、改名、删除；没有部署本地 TTS 时的提示和链接。datamodel、mock、9 种语言、e2e（手机宽度），BuckyOS APP 里录一次。
-- [ ] **W8-2**（V11）`src/tools/buckyos-agent` 加 `voice create|list|delete`，用 websdk `aicc_client.ts` 已有的接口；`deno test`；`aigc_audio` 手册写进 `commands`。
+- [x] **W8-1** Desktop：个人资料页（`SelfDetailPage`）加“AI 素材”一组，第一项“我的声音”（V2、V11，§4.12.4）。照读的文字（9 种语言各一段，就是逐字稿）、浏览器录音（最长 30 秒，超出自动停）、从 Zone 选音频文件（系统文件选择器）、试听、同意、列表、改名、删除；没有部署本地 TTS 时的提示和链接。datamodel、mock、9 种语言、e2e（手机宽度），BuckyOS APP 里录一次。——BuckyOS APP 里还没录过（§10.3）。
+- [x] **W8-2**（V11）`src/tools/buckyos-agent` 加 `voice create|list|delete`，用 websdk `aicc_client.ts` 已有的接口；`deno test`；`aigc_audio` 手册写进 `commands`。
 
 ### W9 文档和手册
 
-- [ ] **W9-1** `doc/aicc/local_models.md`：§11 引擎表（llama.cpp 的 TTS、`mlx`），“AICC 不分引擎”的约定（引擎之间只允许地址和能力上的差别）和一致性测试（“怎样加一个引擎”按它改写，写明只接原生的引擎），`mlx` 格式，转换权重的发布步骤，部署选项和推荐，新的 kRPC，回收策略，每个模型不支持的特性。
-- [ ] **W9-2** `doc/aicc/protocol_clients.md`（`llama-server-tts`，W2-5 时客户端的宽容）；个人音色的设计文档和 TODO（音色由 AICC 保存，录音保留到删除）。
-- [ ] **W9-3** 手册：`aigc_audio`（本地个人音色由系统部署，录音最长 30 秒，`voice` 命令）；`buckyos_admin/references/providers.md`（`local` 下的 TTS、MLX、向量和重排，回收策略）。
-- [ ] **W9-4** 第一期文档 §4.13 每项后面注一句“第二期见 local-model-phase2-todo §4.12.1”；实施记录写在本文末尾。
+- [x] **W9-1** `doc/aicc/local_models.md`：§11 引擎表（llama.cpp 的 TTS、`mlx`），“AICC 不分引擎”的约定（引擎之间只允许地址和能力上的差别）和一致性测试（“怎样加一个引擎”按它改写，写明只接原生的引擎），`mlx` 格式，转换权重的发布步骤，部署选项和推荐，新的 kRPC，回收策略，每个模型不支持的特性。
+- [x] **W9-2** `doc/aicc/protocol_clients.md`（`llama-server-tts`，W2-5 时客户端的宽容）；个人音色的设计文档和 TODO（音色由 AICC 保存，录音保留到删除）。
+- [x] **W9-3** 手册：`aigc_audio`（本地个人音色由系统部署，录音最长 30 秒，`voice` 命令）；`buckyos_admin/references/providers.md`（`local` 下的 TTS、MLX、向量和重排，回收策略）。
+- [x] **W9-4** 第一期文档 §4.13 每项后面注一句“第二期见 local-model-phase2-todo §4.12.1”；实施记录写在本文末尾。
 
 ## 8. 测试与 DV
 
@@ -696,3 +696,93 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 - **回收策略让模型常驻**（V9）。没人等时模型一直占着池里的内存，别的 App 和容器用不到；以前空闲退出后它们能用。池是按“总内存减给系统留的”算的，管理员没设上限时，一个 35B 可能一直占着二十多 GB。对策是池的上限，界面和手册写明“模型会留在内存里，直到别的模型要用”。
 - **“我的声音”要录音权限。** 浏览器录音要 HTTPS 或 localhost，Zone 经网关访问时是 HTTPS；BuckyOS APP 的 WebView 要单独给麦克风权限（Android、iOS），W8-1 在 APP 里也验一遍。
 - **多节点继续推迟**（V8）。S4（AICC 所在的节点没有 GPU）这期仍然不支持，带独显的 Desktop 类型节点还是不能放模型。
+
+## 10. 实施记录（2026-12-03）
+
+### 10.1 落点
+
+| 部分 | 改了什么 |
+|---|---|
+| buckyos-api `local_models.rs` | `ModelMode::Tts`；`gguf`、`mlx` 两种格式；引擎表加 `MLX_BUILDS`（`darwin-arm64-metal`，在线项 `mlx-serve`，最低 macOS 26.2）、路径前缀 `/v1`、`preferred_on`、每个引擎缺的特性；`deploy_options` 纯函数和 §8 的单测；`LmDeployOption`（不可用原因 `platform`/`os_version`/`node_disabled`/`not_detected`/`engine_unusable`，推荐原因 `only_choice`/`better_fit`/`faster_here`/`more_features`/`default`）；`EXT_TOOLS_RESERVED_COMMANDS` 加 `voice` |
+| node_daemon `model_runtime` | TTS 的启动参数；`mlx` 的目录权重（整个 `cydir`）；`mlx.rs` 启动器（§11 的命令行、`HF_ENDPOINT` 不可达、key 走环境变量）；探测 macOS 版本和 `mlx-serve --version`；macOS 量 `phys_footprint`；新一次运行清掉上一次的实测值（W7-2）；一次运行留最大的读数（§10.4） |
+| `local-models` | 入口按引擎加路径前缀、TTS 的路径检查、`/models` 按模型报不支持的特性；`deploy.options`、`deploy.prepare`；填 `model` 段时取“记下的、推荐的、第一个能用的”引擎；回收按 V9；实测值降低预留要等这次运行服务过请求（§10.4） |
+| AICC | 协议客户端 `llama-server-tts`；音色由 AICC 保存（存储 8 → 9，录音存到删除）；`rerank` 客户端接受没有 `document` 的结果；发现读 `buckyos.unsupported_features`；`buckyos-local` 的 Provider Rules：两个 TTS 模型、`qwen3.*` 的 `enable_thinking`（§10.2 第 1 条） |
+| Control Panel | 安装对话框的模型信息带还要下的字节数和选中的引擎（W7-3） |
+| websdk | `pikg` 校验器接受 `tts` 模式和 `mlx` 目录格式；`ext_tools.ts` 的保留命令加 `voice`（要推送，§10.6） |
+| 模型 App | `models.json` 加五项（两个 TTS Base、向量、重排、4B 的 MLX 档）；`build_model_apps.py` 加转换这一步（钉 b12774 的转换脚本，转两遍逐字节比） |
+| `ext-llm` 1.1.0 | 在线项 `mlx-serve`（v26.11.4，只有 `darwin-arm64`，`auto: false`）；`test_ext_llm.py` 逐项核对上游 Release，检查脚本的命令行和 node_daemon 的启动器一致；`engine_check.py`（14 项一致性检查）；`ext-llm.yml` 加 `real-engine` 任务，发布要等它过 |
+| buckyos-agent | `voice create|list|delete`；`text_to_speech --voice-ref` 的说明；opendan 把 `voice` 列为标准工具，主机上有 `ffmpeg` 时放行它（转不是 WAV、MP3 的录音） |
+| Desktop（子 agent 做的） | AI Center 部署区的引擎一行和推荐、按引擎过滤的档、引擎下载量、`deploy.prepare` 后开安装对话框；安装对话框的“推理引擎”、剩余下载量、模型的内容和来源文案；硬件面板的 MLX；个人资料页“AI 素材 → 我的声音”；mock 加 `mac`、`mac-old` 场景；9 种语言；e2e 含 390px |
+| 文档和手册 | `doc/aicc/local_models.md`（§2.3、§5、§7–§11）；个人音色 TODO 的第二期说明；第一期 §4.13 九项注明去向；`aigc_audio`、`buckyos_admin/references/providers.md`、buckyos-agent readme |
+
+提交情况：大部分已在 `0f35aaf3c`（“fix bugs”，liuzhicong 提交）。没提交的：`ext-llm.yml`、`engine_check.py`、`test_ext_llm.py`、`buckyos-local.provider.json`、AICC 的 `feed.lock.json` 和两份快照、`local_models.md`、三份 notepads、`providers.md`、Desktop 的录音截断改动（§10.2 第 8 条）、§10.4 的两处修复、`personal_voice_dv.ts` 的 `VOICE_DV_ROUND`。
+
+### 10.2 我替 owner 做的决定（请过目）
+
+1. **裸模型名默认思考。** llama-server 对 Qwen3.5 默认开思考，mlx-serve 默认关，同一个 `qwen3.5-4b@local` 换引擎后行为会变。按“AICC 不分引擎”，在 `buckyos-local` 里明说：`qwen3.*`（只匹配带点的对话模型 id，TTS、向量、重排的 id 是 `qwen3-…`）带 `enable_thinking: true`，`reasoning-none` 加 `enable_thinking: false`。快照只多了 `buckyos-local` 里本地 Qwen 对话模型的这一个字段。真实 Zone：裸名 336 个输出 token 带思考，`:reasoning-none` 4 个 token。
+2. **`ext-llm` 升到 1.1.0**，加了在线项，没有改已有的项。
+3. **`voice create` 不指定模型时**，两个本地 TTS 都装了就用 1.7B（克隆效果好），只装一个就用那个，没有就报 `no_local_voice_model`。
+4. **新模型的内存估算**（`mem_mb`）：TTS 0.6B 3950 + 110/1k，1.7B 6650 + 110/1k（默认上下文 4096）；向量、重排各 750 + 110/1k（默认 8192）；4B MLX 3100 + 32/1k。都是按实测定的。
+5. **MLX 档的 `files` 留空**，内容就是整个目录；`upstream` 列上游的每个文件，包括 README（它是上游的许可说明所在）。
+6. **我的声音：录到 30 秒自动停的那段不让保存**（子 agent 原来是截到 30 秒照存）。逐字稿必须和录音一字不差，到点被截断的录音多半没读完，存下来就是 §10.4 那种乱说或说到 41 秒。现在提示“重新录，读快一点，读完按停止”；照读提示也从“录到 30 秒自动停止”改成“读完按停止，最长 30 秒”，9 种语言；从文件选的超过 30 秒照旧拒绝。
+7. **子 agent 的几处取舍**：没有改名（没有接口）；“同意”只在界面上（`audio.voice.create` 没有这个字段，TODO 里说“现有接口已经有”不对）；阿拉伯语界面照样给阿拉伯语的照读文字，但 Qwen3-TTS 不支持阿拉伯语；Metal 在 CPU 档位时写“在 Apple 芯片的 GPU 上运行（共享内存）”；TTS 的说明放在模型详情里，不放在部署区；引擎按推荐、可用、不可用排。
+8. **W7-8 的根因在调度器。** 见 §10.5。
+9. **实测内存留最大值**（§10.4），是对已有机制的修正，没有加新机制。
+
+### 10.3 测试与 DV
+
+**单元测试**：AICC 1004 全过；`local-models` 26；node_daemon `model_runtime` 25（另有 4 个要真实引擎的 `#[ignore]`）；`ext-llm` 5，别的 ext-tools 测试 22 + 14；buckyos-agent `voice` 2；Desktop：`pnpm check`、我的声音 e2e 5/5、AI Center 本地模型 16/16、安装器 12/12。`load_timeout_fails_the_start_and_backs_off` 在整套跑时失败过一次（它靠 30 毫秒的 sleep），单跑和再跑三遍都过，和本单无关。
+
+**本机 Zone（test.buckyos.io，CPU）**，编号对 §8：
+
+| # | 结果 |
+|---|---|
+| 1 | `deploy.options` 列出 llama.cpp（推荐）和不可用的 MLX（原因 `platform`），`deploy.prepare` 记下引擎；`apps.inspect` 带引擎、`download_bytes`、空闲磁盘。界面对着真实 Zone：4B 的部署区是“llama.cpp 推荐，唯一能跑”和灰的“MLX，需要 Apple 芯片的 Mac”，档位带下载量、内存和适配；TTS 1.7B 只有 llama.cpp 一行；本地模型列表的 TTS 写“语音，用于个人音色”。用安装对话框部署没在真实 Zone 上点（安装走的是 kRPC） |
+| 2 | 0.6B Base 注册音色（AICC 保存）；英文 3.12–3.36 秒、日文 3.52–3.92 秒，CPU 上各约 9 秒；拒绝别的 Provider 的同名模型、拒绝风格指令、拒绝不支持的语言 |
+| 3 | 卸载后第一次合成触发加载（含加载 15.9 秒），音色照常可用；Zone 重启后照常可用；卸载（`delete`）再装回同一个模型 App 后照常可用 |
+| 5 | 删除后列表里没有、引用作废 |
+| 6 | llama-server、`local-models`、AICC 的日志里没有旁白、逐字稿、录音、输入文本。`strace` 看对外连接没做（W0-4 在 Mac 上对 mlx-serve 用 `lsof`、`nettop` 看过） |
+| 7 | `personal_voice_dv.ts` 对着 `local` 跑完 register、speak、peer、delete |
+| 8 | `buckyos-agent voice create` 从 `.ogg` 注册，`text_to_speech --voice-ref` 出 3.12 秒、24 kHz 的 WAV。界面对着真实 Zone、390px：照读录音（Chromium 的假麦克风）、试听、同意、保存，列表里出现，再从界面删除；从 Zone 选文件注册和“没部署 TTS”的提示只在 mock 上验过 |
+| 12 | 向量 1024 维，相近的两句 0.78、无关的 0.27；重排经 AICC 排序正确 |
+
+没做的：#4、#9（回收在单测里覆盖，真实池上没跑）、#10（没有做一个去掉 `mmproj` 的模型 App，靠单测和快照）、#11、BuckyOS APP 里录音。
+
+**引擎一致性**（`engine_check.py`，14 项）：本机 llama.cpp CPU（4B 带 `mmproj`，含图片）14/14；Mac 上 llama.cpp Metal 14/14、mlx-serve 14/14，`compare` 两边结构一致；CI 用的 0.8B 也过。`real-engine` 任务的步骤在本机照跑：放好 CPU 构建，真实引擎测试 1.3 秒就绪、718 MiB。
+
+**Mac 全套（经 Zone 部署 MLX 档、切换验证）、RTX 3060 没做。** RTX 3060 要先关掉 `win11gamer` 再直通，需要 owner 同意。
+
+**Windows（113）**：`0f35aaf3c` 上 `cargo build -p node_daemon -p local_models` 通过；单测 buckyos-api `local_models` 21、`local-models` 25、node_daemon `model_runtime` 22（4 个 ignored）全过。真实引擎：llama.cpp b12774 的 Windows CPU 构建（从 GitHub Release 下载、核对 SHA256）经 node_daemon 的启动器跑 4B Q4_K_M（`real_llama_server_runs_through_the_launcher`）：4.0 秒就绪，对话答 "yes"，常驻 3513 MiB，停止干净。没有在 113 上装整个 Zone 走 AICC，启动器以上的部分和平台无关。
+
+### 10.4 DV 里发现的问题
+
+1. **逐字稿错了，TTS 就坏。** 第一次英文合成出了 41 秒（日文正常），直接对引擎重放也是 0.4 秒、41 秒、0.6 秒乱跳。排除了 WAV 里的 `LIST` 块、参考录音长度、模型大小，最后发现是给 `reference_en.wav` 配错了逐字稿（真的在 `reference_en.txt`）。换对以后稳定。这就是 §10.2 第 6 条的原因；手册和 `voice` 命令都写了“一字不差”。
+2. **实测内存取的是空闲时的值。** node_daemon 只在就绪那一刻量一次。Qwen3-TTS 0.6B 就绪时 2416 MiB，第一次合成后 4198 MiB；`local-models` 把 `need_mb` 改成 2416，下一次加载只预留 2416，少了 1.8 GB。图片编码器同理。改成：就绪后每次观察都再量（CUDA 最多一分钟一次），这次运行留最大的读数（大出 5%、至少 64 MiB 才换）；`local-models` 遇到更大的读数马上改，更小的要等这次运行服务过请求、手上没有请求时才改。两边各加了一个先失败的测试（桩引擎加了 `request_mb`）。真实 Zone 上：重启后空闲读数 2416 没有压低 4198；说过一句后升到 4459；卸载重装后预留 4459、实测 4458。
+3. **W7-8**：§10.5。
+4. websdk 的浏览器包（`dist/browser.mjs`）没有具名导出 `getAiccClient`，`index.d.ts` 却声明了，`tsc` 不报错，一导入 Desktop 整个白屏。子 agent 改用 `buckyos.getAiccClient()` 绕开；websdk 那边该修。
+5. `personal_voice_dv.ts` 的 `speak` 用固定的幂等键，重跑时 AICC 直接回放旧结果（44 毫秒、同一个 task），验不了“卸载后还能用”。加了 `VOICE_DV_ROUND`。
+6. `local_models_dv.ts chat` 打印的 `text` 把思考内容接在答案后面，那是脚本的显示，AICC 返回的是分开的 `text`、`thinking` 两段。
+7. 卸载请求返回任务号后的几秒里，模型还在列表上；这时再装，`apps.submit` 回 `version_decision: satisfied`、没有任务，什么也不做，几秒后卸载完成，模型就没了。再过几秒重试，才回 `APP_MUTATION_IN_PROGRESS`。不是本单的代码，记给 Control Panel：卸载进行中时安装应该一开始就回“正在变更”。
+
+### 10.5 W7-8 issue 草稿
+
+**标题**：kernel service 的 spec 改成 `stopped` 后进程不停（调度器跳过非 App 类型的 Disable）
+
+**复现**（本机 Zone，12-03，`0f35aaf3c`）：
+1. 读 `services/local-models/spec`，把 `state` 从 `running` 改成 `stopped` 写回。
+2. 调度器日志：`local-models:ServiceSpec { … spec_type: Kernel, state: Disable, … }`，但这一轮没有“will stop instance”。
+3. 98 秒后 `local_models` 进程（同一个 pid）还在；node_daemon 日志里除了 `op=status` 的探测，没有 `local-models is running,stop it!`。
+4. 写回 `running` 恢复。
+
+**原因**：`src/kernel/scheduler/src/scheduler.rs` 的 `ServiceSpecState::Disable` 分支第一句是 `if !spec_snapshot.spec_type.is_app_like() { continue; }`，而 `is_app_like()` 只认 `App`。kernel service 和 service 的 Disable 从来不会把实例置为挂起，node config 里的 `target_state` 一直是 `Started`，node_daemon 也就不会走 `run_item.rs` 里 `RunItemTargetState::Stopped` 的停止分支（那一段本身没问题）。这个判断在 `668394cfb` 之前就是 `spec_type != App`。
+
+**要定的**：kernel service 能不能被 Disable。能的话，去掉这个判断（或者对 Kernel 也置挂起），同时想清楚停掉 system-config、调度器自己这类服务的后果；不能的话，写 spec 时就拒绝 `stopped`，免得配置看起来生效了。
+
+### 10.6 等 owner 的
+
+1. 五个模型的权重上传 aimeta（§5.1.1），然后 `build_model_apps.py --prefix https://aimeta.buckyos.org/ndn --install`（TTS 要 `--sources-root`、`--llama-cpp`、`--convert-python`），再 `config-feed lock frame/local_models/model_apps`。
+2. 打 `ext-llm-v1.1.0` 的 tag，发布 1.1.0（发行构建钉它之前要先有）。
+3. 推送 websdk（`pikg` 校验器、`ext_tools.ts` 的 `voice`）。
+4. 按 §10.5 开 issue，并定 kernel service 能不能 Disable。
+5. RTX 3060 的 DV（要关 `win11gamer`）。
+6. 过目 §10.2。

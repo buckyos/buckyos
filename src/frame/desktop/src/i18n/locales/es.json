@@ -8634,7 +8634,7 @@
   "usersAgents.voice.deleteBody": "Los agentes ya no podrán hablar con esta voz y su grabación se eliminará de tu Zone. No se puede deshacer.",
   "usersAgents.voice.deleteFailed": "La voz no se eliminó: {{reason}}",
   "usersAgents.voice.createTitle": "Añadir una voz",
-  "usersAgents.voice.readHint": "Pulsa «Grabar» y lee en voz alta el texto de abajo con tu voz normal, en un lugar tranquilo. La grabación se detiene sola a los {{max}} segundos.",
+  "usersAgents.voice.readHint": "Pulsa «Grabar», lee en voz alta el texto de abajo con tu voz normal, en un lugar tranquilo, y pulsa «Detener» al terminar. Como máximo {{max}} segundos.",
   "usersAgents.voice.passage": "La luz de la mañana entraba por la ventana de la cocina mientras me preparaba una taza de té. Afuera, una vecina paseaba a su perro y la calle todavía estaba tranquila. Me gustan estos pocos minutos antes de que empiece el día, cuando hay tiempo para pensar y todavía no hay nada que hacer.",
   "usersAgents.voice.record": "Grabar",
   "usersAgents.voice.recordAgain": "Volver a grabar",
@@ -8663,6 +8663,7 @@
   "usersAgents.voice.micBusy": "Hay otra grabación en curso. Detenla primero.",
   "usersAgents.voice.recordFailed": "La grabación falló: {{reason}}",
   "usersAgents.voice.decodeFailed": "No se puede leer este audio: {{reason}}",
+  "usersAgents.voice.cutOff": "La grabación llegó a {{max}} segundos antes de que pulsaras «Detener», así que quizá el texto no esté completo. La voz necesita el texto entero, palabra por palabra: vuelve a grabar leyendo un poco más rápido y pulsa «Detener» al terminar.",
   "usersAgents.voice.fileTooLong": "Esta grabación dura {{seconds}} segundos. Una voz admite como máximo {{max}} segundos: elige una más corta o graba.",
   "usersAgents.voice.refused": "AICC solo acepta grabaciones WAV o MP3 de hasta 30 segundos. Vuelve a grabar o elige un archivo más corto.",
   "usersAgents.voice.saveFailed": "La voz no se guardó: {{reason}}"

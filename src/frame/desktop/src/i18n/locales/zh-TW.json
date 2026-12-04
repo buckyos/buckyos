@@ -8635,7 +8635,7 @@
   "usersAgents.voice.deleteBody": "Agent 將不能再用這個聲音說話，它的錄音也會從你的 Zone 上刪除。刪除後無法復原。",
   "usersAgents.voice.deleteFailed": "聲音沒有刪除：{{reason}}",
   "usersAgents.voice.createTitle": "新增聲音",
-  "usersAgents.voice.readHint": "按「錄音」，在安靜的地方用平常的聲音讀出下面這段話。錄到 {{max}} 秒會自動停止。",
+  "usersAgents.voice.readHint": "按「錄音」，在安靜的地方用平常的聲音讀出下面這段話，讀完按「停止」。最長 {{max}} 秒。",
   "usersAgents.voice.passage": "早上的陽光從廚房的窗戶照進來，我給自己泡了一杯茶。窗外，鄰居正牽著狗散步，街上還很安靜。我喜歡一天開始前的這幾分鐘，有時間想想事情，也還沒有什麼急著要做。",
   "usersAgents.voice.record": "錄音",
   "usersAgents.voice.recordAgain": "重新錄",
@@ -8664,6 +8664,7 @@
   "usersAgents.voice.micBusy": "另一段錄音正在進行，請先停止它。",
   "usersAgents.voice.recordFailed": "錄音失敗：{{reason}}",
   "usersAgents.voice.decodeFailed": "讀不了這段音訊：{{reason}}",
+  "usersAgents.voice.cutOff": "錄音到了 {{max}} 秒還沒按「停止」，這段話可能沒讀完。聲音要用一字不差的整段話：請重新錄，讀得稍快一些，讀完按「停止」。",
   "usersAgents.voice.fileTooLong": "這段錄音有 {{seconds}} 秒，一個聲音最多 {{max}} 秒。請選一段短一些的，或者直接錄音。",
   "usersAgents.voice.refused": "AICC 只接受最長 30 秒的 WAV 或 MP3 錄音。請重新錄音，或者選一段短一些的檔案。",
   "usersAgents.voice.saveFailed": "聲音沒有儲存：{{reason}}"

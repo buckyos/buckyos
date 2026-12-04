@@ -42,6 +42,9 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
   const [consent, setConsent] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The recording ran into the 30-second mark: the passage was probably not finished, and a transcript that does not
+  // match the recording word for word makes the voice speak garbled or overlong audio. It is not saved.
+  const [cutOff, setCutOff] = useState(false)
   // The system file picker is drawn in the window, under this dialog: step aside while it is open.
   const [picking, setPicking] = useState(false)
   const timers = useRef<{ tick?: number; stop?: number }>({})
@@ -97,11 +100,12 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
     }
   }
 
-  const stop = async () => {
+  const stop = async (atLimit = false) => {
     if (!recordingRef.current) return
     recordingRef.current = false
     clearTimers()
     setRecording(null)
+    setCutOff(atLimit)
     try {
       const done = await stopRecording()
       await finish(done.id)
@@ -123,6 +127,7 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
 
   const record = async () => {
     setError(null)
+    setCutOff(false)
     replaceSample(null)
     try {
       await startRecording({ channels: 1, title: t('usersAgents.voice.title') })
@@ -134,7 +139,7 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
     const startedAt = Date.now()
     setRecording({ startedAt, elapsed: 0 })
     timers.current.tick = window.setInterval(() => setRecording((current) => (current ? { ...current, elapsed: (Date.now() - current.startedAt) / 1000 } : current)), 200)
-    timers.current.stop = window.setTimeout(() => void stop(), VOICE_MAX_SECONDS * 1000)
+    timers.current.stop = window.setTimeout(() => void stop(true), VOICE_MAX_SECONDS * 1000)
   }
 
   const chooseFile = async () => {
@@ -158,6 +163,7 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
         return
       }
       setSource('file')
+      setCutOff(false)
       replaceSample({ wav: audio.wav, seconds: audio.seconds, url: URL.createObjectURL(new Blob([audio.wav as BlobPart], { type: 'audio/wav' })), fileName: file.name })
     } catch (failure) {
       setError(t('usersAgents.voice.decodeFailed', undefined, { reason: message(failure) }))
@@ -174,7 +180,7 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
   }
 
   const text = source === 'record' ? passage : transcript.trim()
-  const ready = !!sample && !!model && consent && validVoiceName(name) && text.length > 0 && text.length <= VOICE_TEXT_MAX && !recording && !converting
+  const ready = !!sample && !(source === 'record' && cutOff) && !!model && consent && validVoiceName(name) && text.length > 0 && text.length <= VOICE_TEXT_MAX && !recording && !converting
 
   const save = async () => {
     if (!sample || !ready) return
@@ -229,6 +235,9 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
                 ) : null}
               </div>
               {recording ? <LinearProgress variant="determinate" value={progress} aria-label={t('usersAgents.voice.recordingNow')} /> : null}
+              {!recording && sample && cutOff ? (
+                <Alert severity="warning" data-testid="self-voice-cut-off">{t('usersAgents.voice.cutOff', undefined, { max: VOICE_MAX_SECONDS })}</Alert>
+              ) : null}
               <Button variant="text" size="small" startIcon={<FileAudio size={14} />} disabled={busy} onClick={() => void chooseFile()} data-testid="self-voice-choose-file">
                 {t('usersAgents.voice.chooseFile')}
               </Button>

@@ -1366,7 +1366,6 @@ pub struct ModelInspectInfo {
     pub fits: Vec<LmNodeFit>,
 }
 
-// entry error codes (OpenAI error body `{"error":{"code","message","type"}}`)
 /// The engine shown in the install dialog.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LmEngineChoice {
@@ -1637,6 +1636,7 @@ fn compare_options(a: &LmDeployOption, b: &LmDeployOption, platforms: &BTreeMap<
         .then(b.size_bytes.cmp(&a.size_bytes))
 }
 
+// entry error codes (OpenAI error body `{"error":{"code","message","type"}}`)
 pub const LM_ERR_INVALID_API_KEY: &str = "invalid_api_key"; // 401
 pub const LM_ERR_MODEL_NOT_INSTALLED: &str = "model_not_installed"; // 404
 pub const LM_ERR_UNSUPPORTED_ENDPOINT: &str = "unsupported_endpoint"; // 404

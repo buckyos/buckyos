@@ -5,7 +5,8 @@
 //! then 200. `/chat/completions` and `/test/echo` want `Authorization: Bearer <key>` when a key is given.
 //!
 //! Knobs, by alias (or `*`), in `$BUCKYOS_ROOT/local/model_runtime/test-engine.json`, read again on every request:
-//! `startup_ms`, `claimed_mb` (allocated and touched once loaded), `request_ms`, `crash_on_start`, `crash_in_request`.
+//! `startup_ms`, `claimed_mb` (allocated and touched once loaded), `request_mb` (allocated by the first request and kept,
+//! as an engine makes its buffers on first use), `request_ms`, `crash_on_start`, `crash_in_request`.
 
 use axum::body::Body;
 use axum::extract::State;
@@ -59,6 +60,7 @@ fn knobs_path() -> PathBuf {
 struct Knobs {
     startup_ms: u64,
     claimed_mb: u64,
+    request_mb: u64,
     request_ms: u64,
     crash_on_start: bool,
     crash_in_request: bool,
@@ -74,6 +76,7 @@ fn knobs(alias: &str) -> Knobs {
     Knobs {
         startup_ms: num("startup_ms"),
         claimed_mb: num("claimed_mb"),
+        request_mb: num("request_mb"),
         request_ms: num("request_ms"),
         crash_on_start: flag("crash_on_start"),
         crash_in_request: flag("crash_in_request"),
@@ -84,13 +87,23 @@ struct Engine {
     alias: String,
     key: Option<String>,
     loaded: AtomicBool,
+    grown: AtomicBool,
 }
 
 fn error(status: StatusCode, message: &str, kind: &str) -> Response {
     (status, Json(json!({"error": {"code": status.as_u16(), "message": message, "type": kind}}))).into_response()
 }
 
-/// Bearer key, loaded, then the request's delay and crash knobs.
+/// Allocates `mb` MiB, touches every page so it is resident, and keeps it.
+fn claim(mb: u64) {
+    let mut memory = vec![0u8; (mb as usize) << 20];
+    for page in memory.iter_mut().step_by(4096) {
+        *page = 1;
+    }
+    Box::leak(memory.into_boxed_slice());
+}
+
+/// Bearer key, loaded, then the request's memory, delay and crash knobs.
 async fn admit(engine: &Engine, headers: &HeaderMap) -> Result<(), Response> {
     if let Some(key) = &engine.key {
         let given = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
@@ -102,6 +115,9 @@ async fn admit(engine: &Engine, headers: &HeaderMap) -> Result<(), Response> {
         return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Loading model", "unavailable_error"));
     }
     let knobs = knobs(&engine.alias);
+    if knobs.request_mb > 0 && !engine.grown.swap(true, Ordering::SeqCst) {
+        claim(knobs.request_mb);
+    }
     if knobs.request_ms > 0 {
         tokio::time::sleep(Duration::from_millis(knobs.request_ms)).await;
     }
@@ -176,7 +192,7 @@ async fn main() {
         }
     };
     println!("test engine {} listening on {}:{}", args.alias, args.host, args.port);
-    let engine = Arc::new(Engine { alias: args.alias.clone(), key: args.key.clone(), loaded: AtomicBool::new(false) });
+    let engine = Arc::new(Engine { alias: args.alias.clone(), key: args.key.clone(), loaded: AtomicBool::new(false), grown: AtomicBool::new(false) });
     let loading = engine.clone();
     tokio::spawn(async move {
         let knobs = knobs(&loading.alias);
@@ -186,11 +202,7 @@ async fn main() {
             std::process::exit(3);
         }
         if knobs.claimed_mb > 0 {
-            let mut memory = vec![0u8; (knobs.claimed_mb as usize) << 20];
-            for page in memory.iter_mut().step_by(4096) {
-                *page = 1;
-            }
-            Box::leak(memory.into_boxed_slice());
+            claim(knobs.claimed_mb);
         }
         loading.loaded.store(true, Ordering::SeqCst);
         println!("test engine {} loaded", loading.alias);

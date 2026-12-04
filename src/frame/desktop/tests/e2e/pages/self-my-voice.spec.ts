@@ -13,7 +13,6 @@ test.use({
   permissions: ['microphone'],
 })
 
-const SCREENSHOTS = '/tmp/claude-1000/s/888895027806/scratchpad/ui'
 const tone = (seconds: number) => {
   const samples = new Float32Array(Math.round(24_000 * seconds))
   for (let i = 0; i < samples.length; i += 1) samples[i] = 0.2 * Math.sin((2 * Math.PI * 220 * i) / 24_000)
@@ -59,7 +58,7 @@ test.describe('My voice', () => {
     expect(errors).toEqual([])
   })
 
-  test('record the passage: it stops by itself at 30 seconds, preview, consent, save', async ({ page }) => {
+  test('record the passage: a take that runs into 30 seconds is not saved; one stopped by hand is', async ({ page }, testInfo) => {
     await page.clock.install()
     const section = await openSelf(page)
     await section.getByTestId('self-voice-add').click()
@@ -72,17 +71,25 @@ test.describe('My voice', () => {
     await expect(dialog.getByTestId('self-voice-elapsed')).toContainText('of 0:30')
     await page.clock.runFor(1_000)
     await expect(dialog.getByTestId('self-voice-stop')).toBeVisible()
-    await page.screenshot({ path: `${SCREENSHOTS}/my-voice-recording-desktop.png` })
+    await page.screenshot({ path: testInfo.outputPath('my-voice-recording-desktop.png') })
     // Nothing is pressed: the recording ends at the 30-second mark.
     await page.clock.fastForward('00:30')
     await expect(dialog.getByTestId('self-voice-stop')).toHaveCount(0)
     await expect(dialog.getByTestId('self-voice-preview')).toBeVisible({ timeout: 15_000 })
     await expect(dialog.getByTestId('self-voice-record')).toHaveText('Record again')
     await expect(dialog.getByTestId('self-voice-name')).toHaveValue('My voice')
-    await expect(dialog.getByTestId('self-voice-save')).toBeDisabled()
+    // It ran into the limit: the passage may be unfinished, and the transcript must match the recording.
+    await expect(dialog.getByTestId('self-voice-cut-off')).toContainText('reached 30 seconds before you pressed Stop')
     await dialog.getByTestId('self-voice-consent').click()
+    await expect(dialog.getByTestId('self-voice-save')).toBeDisabled()
+
+    await dialog.getByTestId('self-voice-record').click()
+    await page.clock.runFor(12_000)
+    await dialog.getByTestId('self-voice-stop').click()
+    await expect(dialog.getByTestId('self-voice-preview')).toBeVisible({ timeout: 15_000 })
+    await expect(dialog.getByTestId('self-voice-cut-off')).toHaveCount(0)
     await expect(dialog.getByTestId('self-voice-save')).toBeEnabled()
-    await page.screenshot({ path: `${SCREENSHOTS}/my-voice-recorded-desktop.png` })
+    await page.screenshot({ path: testInfo.outputPath('my-voice-recorded-desktop.png') })
     await dialog.getByTestId('self-voice-save').click()
     await expect(dialog).toHaveCount(0)
     await expect(section.getByTestId('self-voice')).toHaveCount(2)
@@ -118,13 +125,13 @@ test.describe('My voice', () => {
     await expect(section.getByTestId('self-voice').first()).toContainText('Office voice')
   })
 
-  test('no local TTS model: says who can deploy it; an administrator can open the model page', async ({ page }) => {
+  test('no local TTS model: says who can deploy it; an administrator can open the model page', async ({ page }, testInfo) => {
     const section = await openSelf(page, 'cpu')
     await expect(section.getByTestId('self-voice-no-model')).toContainText('Ask an administrator to deploy Qwen3-TTS in AI Center’s model page.')
     await expect(section.getByTestId('self-voice-add')).toHaveCount(0)
     // The voice kept from before stays listed; its model is gone.
     await expect(section.getByTestId('self-voice').getByTestId('self-voice-model-gone')).toHaveText(' · its model is not deployed now')
-    await page.screenshot({ path: `${SCREENSHOTS}/my-voice-no-model-desktop.png` })
+    await page.screenshot({ path: testInfo.outputPath('my-voice-no-model-desktop.png') })
     await section.getByTestId('self-voice-open-models').click()
     await expect(page.getByTestId('window-ai-center').getByTestId('local-models')).toBeVisible()
   })
@@ -133,13 +140,13 @@ test.describe('My voice', () => {
 test.describe('My voice on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('the group, the list and the record dialog fit 390px', async ({ page }) => {
+  test('the group, the list and the record dialog fit 390px', async ({ page }, testInfo) => {
     const section = await openSelf(page)
     await expect(section.getByTestId('self-voice')).toHaveCount(1)
     const box = await section.boundingBox()
     expect(box!.x).toBeGreaterThanOrEqual(0)
     expect(box!.x + box!.width).toBeLessThanOrEqual(390)
-    await page.screenshot({ path: `${SCREENSHOTS}/my-voice-list-phone.png` })
+    await page.screenshot({ path: testInfo.outputPath('my-voice-list-phone.png') })
     await section.getByTestId('self-voice-add').tap()
     const dialog = page.getByTestId('self-voice-create')
     await dialog.getByTestId('self-voice-record').tap()
@@ -149,7 +156,7 @@ test.describe('My voice on a phone', () => {
     await expect(dialog.getByTestId('self-voice-preview')).toBeVisible({ timeout: 15_000 })
     const paper = page.getByRole('dialog')
     expect(await paper.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-    await page.screenshot({ path: `${SCREENSHOTS}/my-voice-recorded-phone.png` })
+    await page.screenshot({ path: testInfo.outputPath('my-voice-recorded-phone.png') })
     await dialog.getByTestId('self-voice-consent').tap()
     await dialog.getByTestId('self-voice-save').tap()
     await expect(dialog).toHaveCount(0)

@@ -2,6 +2,8 @@
 
 2026-11-30 · 已实施，未提交（实施记录见文末）
 
+> **第二期（2026-12-03，`local-model-phase2-todo.md` §4.4、§4.12.4）**：本地个人音色改成跑在 llama.cpp 上的 Qwen3-TTS 模型 App（`qwen3-tts-12hz-{0.6b,1.7b}-base@local`，协议客户端 `llama-server-tts`），由系统部署，不再要下文的 Python 后端。这条路径上**音色由 AICC 保存**：`audio.voice.create` 收 WAV 或 MP3（不超过 30 秒）和逐字稿，原样保存到删除为止，不在设备上注册；每次合成把录音（base64）和逐字稿作为 `speaker_ref_b64`、`speaker_ref_text` 发给本地模型，删除时只删 AICC 的记录。路由钉死到注册时的模型、只走本地、不换备选，这些不变。用户自己添加的 vLLM-Omni 设备照旧走下文的设备侧注册。入口：Desktop 个人资料页“AI 素材 → 我的声音”，`buckyos-agent voice list|create|delete`。下文“没做 / 待 owner”的打包一项因此不再需要；价格一项仍待定。
+
 用户在自己的设备上朗读一次指定短文。以后每次剪生活视频，剪辑工作流只需提交新旁白稿、目标语言和个人音色引用。首版覆盖英语和日语，录音、可复刻声音的特征和提交给 TTS 的旁白稿均在用户选定的设备上处理。
 
 ## 接口草案

@@ -4,12 +4,15 @@ name: ext-llm Release
 # and, on a release tag or an explicit dispatch, publishes it:
 #   ext-llm-v<version>   immutable
 # and mirrors it to R2 (ext-tools/ext-llm/<version>/), next to ext-core and ext-fonts.
-# The package carries no engine: every llama.cpp build, and the CUDA runtime a CUDA build
-# needs, is an online item a node downloads from the llama.cpp release on GitHub. The gate
-# is every online item of every platform downloading from the manifest's address with the
-# manifest's size and SHA256 and unpacking into <item>/bin/ as a node does it, every
-# llama.cpp build (llama-*) having llama-server there, and the Linux x86_64 CPU build
-# running. Any failure publishes nothing.
+# The package carries no engine: every llama.cpp build, the CUDA runtime a CUDA build needs,
+# and mlx-serve (MLX models on Apple Silicon), is an online item a node downloads from its
+# project's release on GitHub. The gate is every online item of every platform downloading
+# from the manifest's address with the manifest's size and SHA256 and unpacking into
+# <item>/bin/ as a node does it, every llama.cpp build (llama-*) having llama-server there
+# and mlx-serve having mlx-serve, the Linux x86_64 CPU build running, and node_daemon's
+# real-engine test passing on that build with the smallest model. Any failure publishes
+# nothing. mlx-serve itself only runs on a Mac (macOS 26.2+): that half of the engine
+# consistency check (engine_check.py) is run there by hand.
 # Pull requests and plain dispatches only build and upload workflow artifacts.
 
 on:
@@ -78,11 +81,61 @@ jobs:
                       sys.exit(f"{name}: nothing in online/{item['id']}/bin")
                   if item["id"].startswith("llama-") and not server.is_file():
                       sys.exit(f"{name}: no online/{item['id']}/bin/{server.name}, where node_daemon starts it")
+                  if item["id"] == "mlx-serve" and not (bin_dir / "mlx-serve").is_file():
+                      sys.exit(f"{name}: no online/mlx-serve/bin/mlx-serve, where node_daemon starts it")
                   if platform == "linux-x86_64" and item["id"] == "llama-cpu":
                       subprocess.run([str(server), "--version"], check=True)
                   shutil.rmtree(tools / "online" / item["id"])
                   print(f"{name}: {item['platforms'][platform]['size_bytes']} bytes, sha256 and layout as the manifest says", flush=True)
           PY
+
+  # node_daemon's launcher with the real engine: the Linux CPU build, placed as a node places it, and the smallest
+  # model (Qwen3.5 0.8B Q4_0, pinned to a revision and its SHA256). It starts, answers only with the key, keeps the
+  # request out of its log and stops. Most needed when llama.cpp is upgraded; not part of every dev-tests run.
+  real-engine:
+    name: node_daemon runs the CPU build with the smallest model
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free Linux runner disk space
+        run: sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: The CPU build, placed as a node places it
+        run: |
+          set -euo pipefail
+          python3 publish/exttool/ext-llm/build.py --out "$RUNNER_TEMP/payload"
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "publish/exttool/ext-core")
+          import place_online
+          temp = Path(os.environ["RUNNER_TEMP"])
+          place_online.place(temp / "payload" / "linux-x86_64", temp / "tools", "linux-x86_64", "llama-cpu")
+          PY
+      - name: The smallest model
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gguf"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" \
+            https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf
+          echo "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf  $RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" | sha256sum -c -
+      - name: node_daemon's real-engine test
+        working-directory: ./src
+        env:
+          MODEL_RUNTIME_LLAMA_SERVER: ${{ runner.temp }}/tools/online/llama-cpu/bin/llama-server
+          MODEL_RUNTIME_GGUF: ${{ runner.temp }}/gguf
+        run: cargo test -p node_daemon real_llama_server_runs_through_the_launcher -- --ignored --nocapture --test-threads=1
+      # The llama.cpp half of the engine consistency check: the answers to AICC's chat requests have the structure AICC
+      # relies on (mlx-serve's half needs a Mac).
+      - name: Engine consistency check, llama.cpp half
+        run: >-
+          python3 publish/exttool/ext-llm/engine_check.py llama --cpu --ctx-size 4096
+          --binary "$RUNNER_TEMP/tools/online/llama-cpu/bin/llama-server"
+          --model "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf"
 
   pikg:
     name: Package and manifest
@@ -119,7 +172,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [check, pikg]
+    needs: [check, real-engine, pikg]
     if: >-
       startsWith(github.ref, 'refs/tags/ext-llm-v') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)

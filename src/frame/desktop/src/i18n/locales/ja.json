@@ -8635,7 +8635,7 @@
   "usersAgents.voice.deleteBody": "エージェントはこの声で話せなくなり、録音もあなたの Zone から削除されます。元に戻せません。",
   "usersAgents.voice.deleteFailed": "声は削除されませんでした: {{reason}}",
   "usersAgents.voice.createTitle": "声を追加",
-  "usersAgents.voice.readHint": "静かな場所で「録音」を押し、下の文章をふだんの声で読み上げてください。録音は {{max}} 秒で自動的に止まります。",
+  "usersAgents.voice.readHint": "静かな場所で「録音」を押し、下の文章をふだんの声で読み上げ、読み終えたら「停止」を押してください。最長 {{max}} 秒です。",
   "usersAgents.voice.passage": "朝の光が台所の窓から差し込み、私はお茶をいれました。外では近所の人が犬の散歩をしていて、通りはまだ静かです。一日が始まる前のこの数分間が好きです。ゆっくり考える時間があって、まだ急いでやることもありません。",
   "usersAgents.voice.record": "録音",
   "usersAgents.voice.recordAgain": "録り直す",
@@ -8664,6 +8664,7 @@
   "usersAgents.voice.micBusy": "別の録音が進行中です。先に止めてください。",
   "usersAgents.voice.recordFailed": "録音に失敗しました: {{reason}}",
   "usersAgents.voice.decodeFailed": "この音声は読み込めません: {{reason}}",
+  "usersAgents.voice.cutOff": "「停止」を押す前に録音が {{max}} 秒に達したため、文章を最後まで読めていない可能性があります。声の登録には文章全体を一字一句そのまま読んだ録音が必要です。少し速めに読んで録り直し、読み終えたら「停止」を押してください。",
   "usersAgents.voice.fileTooLong": "この録音は {{seconds}} 秒あります。声に使えるのは最長 {{max}} 秒です。短いものを選ぶか、録音してください。",
   "usersAgents.voice.refused": "AICC が受け付けるのは最長 30 秒の WAV または MP3 の録音だけです。録り直すか、短いファイルを選んでください。",
   "usersAgents.voice.saveFailed": "声は保存されませんでした: {{reason}}"

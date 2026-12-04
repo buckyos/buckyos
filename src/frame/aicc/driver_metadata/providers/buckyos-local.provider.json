@@ -7,13 +7,15 @@
     { "id": "qwen3-tts-12hz-1.7b-base", "operations": { "audio.tts": "llama-server-tts/audio.speech" } },
     { "id": "qwen3-tts-12hz-0.6b-base", "operations": { "audio.tts": "llama-server-tts/audio.speech" } }
   ],
-  "patterns": [],
+  "patterns": [
+    { "match": "qwen3.*", "provider_options": { "enable_thinking": true } }
+  ],
   "variants": [
     {
       "model_driver": "qwen",
       "variant": "reasoning-none",
       "match": { "variant": "reasoning-none" },
-      "provider_options": { "reasoning_effort": "none" }
+      "provider_options": { "reasoning_effort": "none", "enable_thinking": false }
     },
     {
       "model_driver": "qwen",

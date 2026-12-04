@@ -972,6 +972,34 @@ async fn measured_memory_is_written_back() {
 }
 
 #[tokio::test]
+async fn an_idle_reading_does_not_lower_the_reservation() {
+    // DV: Qwen3-TTS read 2416 MiB when ready and 4198 MiB once it had spoken (its codec makes buffers on first use).
+    // A run that has not served a request yet may only raise `need_mb`; lowering waits until it has.
+    let h = Harness::new(16_000, defaults(300, 840, 600), &[]).await;
+    h.install(model("qwen", 4000)).await;
+    warm(&h, "qwen").await;
+    h.advance(10);
+    let report = |measured_mb: u64| ModelNodeReport {
+        state: ModelNodeState::Ready,
+        measured_mb: Some(measured_mb),
+        last_start_at: T0 + 10,
+        updated_at: T0 + 10,
+        ..Default::default()
+    };
+    h.cp.w.lock().unwrap().reports.insert("qwen".into(), report(2500));
+    h.advance(1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.spec("alice", "qwen").model.unwrap().need_mb, 4000, "this run has not served a request yet");
+    h.cp.w.lock().unwrap().reports.insert("qwen".into(), report(4700));
+    until("a larger reading counts at once", || h.spec("alice", "qwen").model.unwrap().need_mb == 4700).await;
+
+    let name = h.filled("alice", "qwen").await.served_name;
+    assert_eq!(chat(&h.svc, &name).await.status, 200);
+    h.cp.w.lock().unwrap().reports.insert("qwen".into(), report(4300));
+    until("lowered once the run has served", || h.spec("alice", "qwen").model.unwrap().need_mb == 4300).await;
+}
+
+#[tokio::test]
 async fn measured_beyond_the_pool_is_insufficient_memory_not_a_wait() {
     // DV: 27B measured more than the pool after its first run; its stopped instance kept the old, smaller allocation.
     // The entry read that allocation, said "fits now" and waited while the scheduler could not start it.

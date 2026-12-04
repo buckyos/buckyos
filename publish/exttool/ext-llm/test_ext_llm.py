@@ -79,6 +79,34 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(used, set(items), "every item is one some build needs")
 
 
+class EngineCheckTests(unittest.TestCase):
+    """engine_check.py starts each engine as node_daemon does: every flag it passes is one the launcher passes."""
+
+    def flags(self, engine):
+        import engine_check
+
+        class Args:
+            binary, model, mmproj, ctx_size, cpu = "bin", "model", "mmproj", 4096, True
+
+        with tempfile.TemporaryDirectory() as home:
+            command, env = engine_check.engine_command(engine, Args, 1234, "key", Path(home))
+        return {a for a in command if a.startswith("--")}, env
+
+    def test_the_command_lines_are_node_daemons(self):
+        runtime = ROOT / "src" / "kernel" / "node_daemon" / "src" / "model_runtime"
+        sources = {"llama": (runtime / "engine.rs").read_text(encoding="utf-8"), "mlx": (runtime / "mlx.rs").read_text(encoding="utf-8")}
+        for engine, source in sources.items():
+            flags, env = self.flags(engine)
+            launcher = set(re.findall(r'"(--[a-z-]+)"', source))
+            with self.subTest(engine=engine):
+                self.assertEqual(flags - launcher, set(), "flags node_daemon does not pass")
+                if engine == "mlx":
+                    # `--version` is the launcher's probe of the engine, not part of serving a model.
+                    self.assertEqual(launcher - flags - {"--version"}, set(), "flags node_daemon passes and the check does not")
+                    self.assertIn('pub(crate) const MLX_KEY_ENV: &str = "BUCKYOS_ENGINE_KEY"', source)
+                    self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+
+
 class PayloadTests(unittest.TestCase):
     def test_a_payload_is_the_manifest_and_a_notice_the_same_bytes_every_time(self):
         with tempfile.TemporaryDirectory() as temp:

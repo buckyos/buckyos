@@ -44,6 +44,8 @@ const LOG_DIR: &str = "logs/model_runtime";
 const LOG_CAP_BYTES: u64 = 8 << 20;
 const DEPLOY_RETRY_MIN_SECS: u64 = 30;
 const DEPLOY_RETRY_MAX_SECS: u64 = 600;
+/// A CUDA engine's memory is read through `nvidia-smi`, which starts a process: read it again at most this often.
+const CUDA_RESAMPLE_SECS: u64 = 60;
 
 pub(crate) const ERR_DEPLOY: &str = "model_deploy_failed";
 pub(crate) const ERR_START: &str = "model_start_failed";
@@ -114,6 +116,8 @@ pub(crate) struct ModelEnv {
     engine_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     deploys: Mutex<HashMap<String, DeployTask>>,
     published: Mutex<HashMap<String, ModelNodeReport>>,
+    /// When each CUDA engine's memory was last read (`CUDA_RESAMPLE_SECS`).
+    sampled_at: Mutex<HashMap<String, u64>>,
 }
 
 impl ModelEnv {
@@ -132,6 +136,7 @@ impl ModelEnv {
             engine_locks: Mutex::new(HashMap::new()),
             deploys: Mutex::new(HashMap::new()),
             published: Mutex::new(HashMap::new()),
+            sampled_at: Mutex::new(HashMap::new()),
         })
     }
 
@@ -261,6 +266,12 @@ fn deploy_key(spec: &ModelSpecSection) -> String {
     let mut files: Vec<String> = spec.files.iter().map(|f| format!("{}={}", f.role, f.name)).collect();
     files.sort();
     format!("{}|{}|{}|{:?}|{}", spec.content, spec.format, spec.engine, spec.mode, files.join(","))
+}
+
+/// A reading replaces the run's measurement only when it is clearly larger (by 5%, at least 64 MiB), so the small
+/// drift of a running engine does not rewrite the model's `need_mb` again and again.
+fn grew(measured: Option<u64>, reading: u64) -> bool {
+    measured.is_none_or(|mb| reading >= mb + (mb / 20).max(64))
 }
 
 fn deploy_retry_secs(attempts: u32) -> u64 {
@@ -605,6 +616,24 @@ impl<'a> ModelInstance<'a> {
         Ok(())
     }
 
+    /// An engine takes more memory after its first requests: the TTS codec and the vision encoder make their buffers
+    /// on first use, so the reading at ready can be well under what the model needs. A ready engine is read again on
+    /// every observation (CUDA ones at most every `CUDA_RESAMPLE_SECS`), and the run keeps its largest reading, which
+    /// is what the next run reserves.
+    async fn sample_again(&self, record: &process::EngineRecord) -> Option<u64> {
+        let nvidia = record.backend == BACKEND_CUDA;
+        if nvidia {
+            let now = buckyos_get_unix_timestamp();
+            let mut sampled = self.env.sampled_at.lock().unwrap();
+            let last = sampled.entry(self.key.clone()).or_insert(record.ready_at);
+            if now.saturating_sub(*last) < CUDA_RESAMPLE_SECS {
+                return None;
+            }
+            *last = now;
+        }
+        detect::measure_process_mb(record.pid, nvidia).await
+    }
+
     pub(crate) async fn stop(&self) -> Result<()> {
         let dir = self.env.engines_dir();
         if let Some(record) = process::load_record(&dir, &self.key) {
@@ -674,7 +703,14 @@ impl<'a> ModelInstance<'a> {
                     })
                     .await;
                 } else {
-                    self.report(|m| m.report.state = ModelNodeState::Ready).await;
+                    let sampled = self.sample_again(&record).await;
+                    self.report(|m| {
+                        m.report.state = ModelNodeState::Ready;
+                        if let Some(mb) = sampled.filter(|mb| grew(m.report.measured_mb, *mb)) {
+                            m.report.measured_mb = Some(mb);
+                        }
+                    })
+                    .await;
                 }
                 return Ok(AppDeploymentObservation::native(ServiceInstanceState::Started, DeploymentHealth::Healthy, None));
             } else {

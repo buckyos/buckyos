@@ -999,9 +999,20 @@ impl LocalModels {
         let mut changed = false;
         for spec in snap.served() {
             let section = spec.model.as_ref().unwrap();
-            let Some(measured) = snap.reports.get(&spec.app_id).and_then(|r| r.measured_mb) else { continue };
+            let Some(report) = snap.reports.get(&spec.app_id) else { continue };
+            let Some(measured) = report.measured_mb else { continue };
             if measured == 0 || measured == section.need_mb {
                 continue;
+            }
+            // An engine takes more memory on first use (the TTS codec, the vision encoder), so a reading may lower
+            // the reservation only once this run has served a request and is idle; a larger reading counts at once.
+            if measured < section.need_mb {
+                let served = self.state.lock().unwrap().models.get(&spec.app_id).is_some_and(|rt| {
+                    rt.in_flight == 0 && rt.last_used_at.is_some_and(|used| used >= report.last_start_at)
+                });
+                if !served {
+                    continue;
+                }
             }
             // Only a measurement of a run with the current settings counts.
             let Some(ran) = snap.instance(spec).and_then(|i| i.alloc.as_ref()).and_then(|a| a.spec.as_ref()) else {
