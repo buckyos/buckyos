@@ -24,7 +24,7 @@ EXT_CORE = EXTTOOL / "ext-core"
 SEEDED = {"ext-core": "ext-core.yml", "ext-fonts": "ext-fonts.yml", "ext-llm": "ext-llm.yml"}
 # Packages whose payloads carry third-party builds: each payload has a corresponding source archive next to it.
 WITH_SOURCES = {"ext-core"}
-TABLE_DOC = ROOT / "doc" / "app_service" / "paios\u5bb9\u5668\u9700\u6c42.md"
+TABLE_DOC = ROOT / "design" / "app_service" / "paios\u5bb9\u5668\u9700\u6c42.md"
 SCHEMA = "buckyos.ext-tools/v1"
 PLATFORMS = ("linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "windows-x86_64")
 DEFAULT_BASE_URL = "https://buckyos-installer.tbudr.top"
