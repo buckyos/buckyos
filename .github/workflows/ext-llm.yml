@@ -230,5 +230,5 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
-          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each llama.cpp build, and the CUDA runtime a CUDA build needs, is an online item a node downloads from the llama.cpp release on GitHub. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
+          notes="ext-llm $VERSION: the inference engine package of local models. It carries no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-llm/$VERSION/manifest.json)."
           gh release create "ext-llm-v$VERSION" --target "$GITHUB_SHA" --title "ext-llm $VERSION" --notes "$notes" --latest=false ext-llm-*.tar.gz ext-llm-*.pikg manifest.json

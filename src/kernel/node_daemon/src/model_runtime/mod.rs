@@ -44,8 +44,8 @@ const LOG_DIR: &str = "logs/model_runtime";
 const LOG_CAP_BYTES: u64 = 8 << 20;
 const DEPLOY_RETRY_MIN_SECS: u64 = 30;
 const DEPLOY_RETRY_MAX_SECS: u64 = 600;
-/// A CUDA engine's memory is read through `nvidia-smi`, which starts a process: read it again at most this often.
-const CUDA_RESAMPLE_SECS: u64 = 60;
+/// A GPU engine's memory is read through `nvidia-smi`, which starts a process: read it again at most this often.
+const GPU_RESAMPLE_SECS: u64 = 60;
 
 pub(crate) const ERR_DEPLOY: &str = "model_deploy_failed";
 pub(crate) const ERR_START: &str = "model_start_failed";
@@ -98,7 +98,9 @@ impl ModelZone for RuntimeZone {
 
 enum DeployTask {
     Running { key: String },
-    Failed { key: String, reason: String, at: u64, attempts: u32 },
+    /// `waiting_for_weights`: the weights were not complete in the named store. The backoff still holds the deploy
+    /// back, but every round looks at the store and deploys as soon as they are there.
+    Failed { key: String, reason: String, at: u64, attempts: u32, waiting_for_weights: bool },
 }
 
 /// The node's model runtime: where it keeps things, the Zone, and what it remembers between rounds.
@@ -116,7 +118,7 @@ pub(crate) struct ModelEnv {
     engine_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     deploys: Mutex<HashMap<String, DeployTask>>,
     published: Mutex<HashMap<String, ModelNodeReport>>,
-    /// When each CUDA engine's memory was last read (`CUDA_RESAMPLE_SECS`).
+    /// When each GPU engine's memory was last read through nvidia-smi (`GPU_RESAMPLE_SECS`).
     sampled_at: Mutex<HashMap<String, u64>>,
 }
 
@@ -377,27 +379,40 @@ impl<'a> ModelInstance<'a> {
 
     /// Starts the background deploy unless it is done, under way, or failed a moment ago (then its reason).
     pub(crate) async fn deploy(&self) -> Result<()> {
+        // Uninstalled: the entry stays in the node config (target stopped, `removal` set) after its weights are
+        // deleted, so deploying it again would fail every round and publish a report for a model that is gone.
+        // A reinstall writes a new entry without `removal`.
+        if self.config.removal.is_some() {
+            return Ok(());
+        }
         let spec = self.need_spec("deploy")?.clone();
         let local = self.load();
         if local.deployed.as_ref().is_some_and(|d| self.is_current(d, &spec)) {
             return Ok(());
         }
         let want = deploy_key(&spec);
-        let attempts = {
-            let mut deploys = self.env.deploys.lock().unwrap();
-            let attempts = match deploys.get(&self.key) {
-                Some(DeployTask::Running { key, .. }) if *key == want => return Ok(()),
-                Some(DeployTask::Failed { key, reason, at, attempts }) if *key == want => {
-                    if buckyos_get_unix_timestamp() < at + deploy_retry_secs(*attempts) {
-                        return Err(exec_error("deploy", reason.clone()));
-                    }
-                    *attempts
-                }
-                _ => 0,
-            };
-            deploys.insert(self.key.clone(), DeployTask::Running { key: want.clone() });
-            attempts
+        let failed = match self.env.deploys.lock().unwrap().get(&self.key) {
+            Some(DeployTask::Running { key, .. }) if *key == want => return Ok(()),
+            Some(DeployTask::Failed { key, reason, at, attempts, waiting_for_weights }) if *key == want => {
+                Some((reason.clone(), *at, *attempts, *waiting_for_weights))
+            }
+            _ => None,
         };
+        let mut attempts = 0;
+        if let Some((reason, at, tried, waiting_for_weights)) = failed {
+            let backing_off = buckyos_get_unix_timestamp() < at + deploy_retry_secs(tried);
+            if backing_off && !(waiting_for_weights && self.weights_complete(&spec).await) {
+                return Err(exec_error("deploy", reason));
+            }
+            attempts = tried;
+        }
+        {
+            let mut deploys = self.env.deploys.lock().unwrap();
+            if matches!(deploys.get(&self.key), Some(DeployTask::Running { key }) if *key == want) {
+                return Ok(());
+            }
+            deploys.insert(self.key.clone(), DeployTask::Running { key: want.clone() });
+        }
         info!("model runtime {}: deploying in the background ({} {})", self.app_id, spec.engine, spec.content);
         self.report(|m| {
             m.report.state = ModelNodeState::Deploying;
@@ -430,7 +445,9 @@ impl<'a> ModelInstance<'a> {
                 Err(reason) => {
                     warn!("model runtime {}: deploy failed: {reason}", instance.app_id);
                     let at = buckyos_get_unix_timestamp();
-                    env.deploys.lock().unwrap().insert(instance.key.clone(), DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1 });
+                    let waiting_for_weights = !instance.weights_complete(&spec).await;
+                    let failed = DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1, waiting_for_weights };
+                    env.deploys.lock().unwrap().insert(instance.key.clone(), failed);
                     instance.update(|m| {
                         m.report.state = ModelNodeState::Failed;
                         m.report.reason = Some(reason);
@@ -440,6 +457,13 @@ impl<'a> ModelInstance<'a> {
             instance.publish(&local.report).await;
         });
         Ok(())
+    }
+
+    async fn weights_complete(&self, spec: &ModelSpecSection) -> bool {
+        match self.env.zone.named_store().await {
+            Ok(store) => weights::complete(&store, spec).await,
+            Err(_) => false,
+        }
     }
 
     async fn deploy_now(&self, spec: &ModelSpecSection) -> std::result::Result<Deployed, String> {
@@ -618,20 +642,19 @@ impl<'a> ModelInstance<'a> {
 
     /// An engine takes more memory after its first requests: the TTS codec and the vision encoder make their buffers
     /// on first use, so the reading at ready can be well under what the model needs. A ready engine is read again on
-    /// every observation (CUDA ones at most every `CUDA_RESAMPLE_SECS`), and the run keeps its largest reading, which
-    /// is what the next run reserves.
+    /// every observation (a GPU build off macOS, which nvidia-smi reads, at most every `GPU_RESAMPLE_SECS`), and the run
+    /// keeps its largest reading, which is what the next run reserves.
     async fn sample_again(&self, record: &process::EngineRecord) -> Option<u64> {
-        let nvidia = record.backend == BACKEND_CUDA;
-        if nvidia {
+        if cfg!(not(target_os = "macos")) && record.backend != BACKEND_CPU {
             let now = buckyos_get_unix_timestamp();
             let mut sampled = self.env.sampled_at.lock().unwrap();
             let last = sampled.entry(self.key.clone()).or_insert(record.ready_at);
-            if now.saturating_sub(*last) < CUDA_RESAMPLE_SECS {
+            if now.saturating_sub(*last) < GPU_RESAMPLE_SECS {
                 return None;
             }
             *last = now;
         }
-        detect::measure_process_mb(record.pid, nvidia).await
+        detect::measure_process_mb(record.pid, &record.backend).await
     }
 
     pub(crate) async fn stop(&self) -> Result<()> {
@@ -691,7 +714,7 @@ impl<'a> ModelInstance<'a> {
                     let now = buckyos_get_unix_timestamp();
                     record.ready_at = now;
                     let _ = process::save_record(&dir, &self.key, &record);
-                    let measured = detect::measure_process_mb(record.pid, record.backend == BACKEND_CUDA).await;
+                    let measured = detect::measure_process_mb(record.pid, &record.backend).await;
                     self.failures().clear_failure();
                     info!("model runtime {}: ready after {}s, {} MiB", self.app_id, now.saturating_sub(record.started_at), measured.unwrap_or(0));
                     self.report(|m| {

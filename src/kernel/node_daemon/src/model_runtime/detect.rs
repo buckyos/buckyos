@@ -221,26 +221,29 @@ pub(crate) async fn detect_hardware() -> Hardware {
     Hardware { devices: merge_devices(&platform, &nvidia, &drm, &windows), platform, os_version, mem_mb }
 }
 
-/// Memory an engine process takes: its resident memory and what nvidia-smi says it holds on the GPUs (MiB). On macOS
-/// its physical footprint instead: the resident memory there leaves out what Metal holds (mlx-serve with a 4B model:
-/// 1.2 GB resident, 2.7 GB footprint).
-pub(crate) async fn measure_process_mb(pid: i32, nvidia: bool) -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    let rss = phys_footprint(pid)? >> 20;
-    #[cfg(not(target_os = "macos"))]
-    let rss = {
-        let mut system = sysinfo::System::new();
-        let sys_pid = sysinfo::Pid::from_u32(pid as u32);
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
-        system.process(sys_pid)?.memory() >> 20
-    };
-    let mut gpu = 0;
-    if nvidia {
-        if let Some(out) = run_text("nvidia-smi", &["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).await {
-            gpu = parse_compute_apps(&out, pid);
-        }
+/// Memory an engine process takes (MiB), what it holds on its GPU included. On macOS its physical footprint: the
+/// resident memory there leaves out what Metal holds (mlx-serve with a 4B model: 1.2 GB resident, 2.7 GB footprint).
+#[cfg(target_os = "macos")]
+pub(crate) async fn measure_process_mb(pid: i32, _backend: &str) -> Option<u64> {
+    Some(phys_footprint(pid)? >> 20)
+}
+
+/// Memory an engine process takes (MiB), what it holds on its GPU included: its resident memory, and for a GPU build
+/// what nvidia-smi says the process holds on the cards. nvidia-smi lists Vulkan processes as well as CUDA ones (a
+/// Vulkan llama-server with the 4B on an RTX 3060: 794 MiB resident, 3305 MiB on the card). A GPU run it does not
+/// list (ROCm, Vulkan on another maker's card, no nvidia-smi) holds memory nothing here reads: no reading, so the run
+/// does not lower what the model reserves.
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn measure_process_mb(pid: i32, backend: &str) -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    let sys_pid = sysinfo::Pid::from_u32(pid as u32);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
+    let rss = system.process(sys_pid)?.memory() >> 20;
+    if backend == BACKEND_CPU {
+        return Some(rss);
     }
-    Some(rss + gpu)
+    let out = run_text("nvidia-smi", &["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).await?;
+    Some(rss + parse_compute_apps(&out, pid)?)
 }
 
 /// `ri_phys_footprint` of `proc_pid_rusage(RUSAGE_INFO_V2)`, what Activity Monitor shows as Memory (bytes).
@@ -257,14 +260,15 @@ pub(crate) fn phys_footprint(pid: i32) -> Option<u64> {
     (rc == 0).then_some(info[9])
 }
 
-pub(crate) fn parse_compute_apps(output: &str, pid: i32) -> u64 {
+/// What one process holds on the GPUs, from `nvidia-smi --query-compute-apps`; None when it is not listed.
+pub(crate) fn parse_compute_apps(output: &str, pid: i32) -> Option<u64> {
     output
         .lines()
         .filter_map(|line| {
             let (p, mb) = line.split_once(',')?;
             (p.trim().parse::<i32>().ok()? == pid).then(|| mb.trim().parse::<u64>().ok()).flatten()
         })
-        .sum()
+        .reduce(|a, b| a + b)
 }
 
 // ---------------------------------------------------------------------------

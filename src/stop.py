@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -63,22 +64,19 @@ def _process_command(pid):
     return os.path.basename(result.stdout.strip()).lower() if result.returncode == 0 else ""
 
 
-def kill_native_apps():
-    """App processes node_daemon runs natively, from its records under
-    local/app_native (a Desktop Lite script app on the node's Deno, a native
-    Agent Service): a fresh install drops the records, so they go now."""
+def _kill_recorded(records, programs, what):
+    """Stops the process (and its process group) each JSON record's `pid` names,
+    when that pid still runs one of `programs`."""
     import signal
     import time
 
-    for record in sorted((_buckyos_root() / "local" / "app_native").glob("*.json")):
-        if record.name.endswith(".failure.json"):
-            continue
+    for record in records:
         try:
             pid = int(json.loads(record.read_text(encoding="utf-8"))["pid"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
         command = _process_command(pid)
-        if not any(name in command for name in ("deno", "opendan")):
+        if not any(name in command for name in programs):
             continue
         if system == "Windows":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
@@ -86,14 +84,35 @@ def kill_native_apps():
         else:
             try:
                 os.killpg(pid, signal.SIGTERM)
-                time.sleep(2)
-                os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except PermissionError as error:
-                print(f"native app {record.stem} (pid {pid}) not stopped: {error}")
+                print(f"{what} {record.name} (pid {pid}) not stopped: {error}")
                 continue
-        print(f"native app {record.stem} (pid {pid}) stopped")
+            time.sleep(2)
+            # Whatever is left of the group. A group already gone answers ESRCH, or on
+            # macOS EPERM while its exited leader waits to be reaped.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+        print(f"{what} {record.name} (pid {pid}) stopped")
+
+
+def kill_native_apps():
+    """App processes node_daemon runs natively, from its records under
+    local/app_native (a Desktop Lite script app on the node's Deno, a native
+    Agent Service): a fresh install drops the records, so they go now."""
+    records = [record for record in sorted((_buckyos_root() / "local" / "app_native").glob("*.json"))
+               if not record.name.endswith(".failure.json")]
+    _kill_recorded(records, ("deno", "opendan"), "native app")
+
+
+def kill_model_engines():
+    """Model engines node_daemon runs (llama-server, mlx-serve), from its records
+    under local/model_runtime/engines. On Linux and Windows an engine goes with
+    node_daemon; on macOS it outlives it (the next node_daemon stops it), so it
+    is stopped here, or it keeps the model's memory."""
+    records = sorted((_buckyos_root() / "local" / "model_runtime" / "engines").glob("*.engine.json"))
+    _kill_recorded(records, ("llama-server", "mlx-serve"), "model engine")
 
 
 def kill_devtest_containers():
@@ -333,6 +352,7 @@ def kill_all():
     kill_process("agent_tool")
     kill_process("workflow")
     kill_native_apps()
+    kill_model_engines()
     kill_buckyos_containers()
     kill_devtest_containers()
     remove_foreign_kevent_ring()

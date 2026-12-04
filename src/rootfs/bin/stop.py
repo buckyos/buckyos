@@ -1,3 +1,4 @@
+import contextlib
 import os
 import platform
 import shutil
@@ -188,22 +189,20 @@ def kill_process(name):
     else:
         print(f"{name} killed")
 
-def kill_native_apps():
-    """App processes node_daemon runs natively, from its records under
-    local/app_native (a Desktop Lite script app on the node's Deno, a native
-    Agent Service)."""
+def _kill_recorded(directory, suffix, programs, what):
+    """Stops the process (and its process group) each `*<suffix>` JSON record in
+    `directory` names by `pid`, when that pid still runs one of `programs`."""
     import json
     import signal
     import time
 
-    records = os.path.join(_installation_root(), "local", "app_native")
-    if not os.path.isdir(records):
+    if not os.path.isdir(directory):
         return
-    for name in sorted(os.listdir(records)):
-        if not name.endswith(".json") or name.endswith(".failure.json"):
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(suffix) or name.endswith(".failure.json"):
             continue
         try:
-            with open(os.path.join(records, name), encoding="utf-8") as file:
+            with open(os.path.join(directory, name), encoding="utf-8") as file:
                 pid = int(json.load(file)["pid"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -213,21 +212,42 @@ def kill_native_apps():
                                      **_windows_subprocess_kwargs()).stdout.lower()
         else:
             command = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.lower()
-        if "deno" not in command and "opendan" not in command:
+        if not any(program in command for program in programs):
             continue
+        label = name[: -len(suffix)]
         if system == "Windows":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, **_windows_subprocess_kwargs())
         else:
             try:
                 os.killpg(pid, signal.SIGTERM)
-                time.sleep(2)
-                os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except PermissionError as error:
-                print(f"native app {name[:-5]} (pid {pid}) not stopped: {error}")
+                print(f"{what} {label} (pid {pid}) not stopped: {error}")
                 continue
-        print(f"native app {name[:-5]} (pid {pid}) stopped")
+            time.sleep(2)
+            # Whatever is left of the group. A group already gone answers ESRCH, or on
+            # macOS EPERM while its exited leader waits to be reaped.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+        print(f"{what} {label} (pid {pid}) stopped")
+
+
+def kill_native_apps():
+    """App processes node_daemon runs natively, from its records under
+    local/app_native (a Desktop Lite script app on the node's Deno, a native
+    Agent Service)."""
+    _kill_recorded(os.path.join(_installation_root(), "local", "app_native"), ".json",
+                   ("deno", "opendan"), "native app")
+
+
+def kill_model_engines():
+    """Model engines node_daemon runs (llama-server, mlx-serve), from its records
+    under local/model_runtime/engines. On Linux and Windows an engine goes with
+    node_daemon; on macOS it outlives it (the next node_daemon stops it), so it
+    is stopped here, or it keeps the model's memory."""
+    _kill_recorded(os.path.join(_installation_root(), "local", "model_runtime", "engines"), ".engine.json",
+                   ("llama-server", "mlx-serve"), "model engine")
 
 
 def kill_all():
@@ -259,6 +279,7 @@ def kill_all():
     kill_process("opendan")
     kill_process("workflow")
     kill_native_apps()
+    kill_model_engines()
     kill_buckyos_containers()
     kill_devtest_containers()
 

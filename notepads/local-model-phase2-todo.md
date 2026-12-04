@@ -197,6 +197,19 @@ AICC 一侧在 main 上，后端在分支 `feature/qwen3-tts-server`（`47da7534
 
 来源：各仓库的 GitHub 接口（许可、星数、最近提交、Release 文件）和 README；mlx-serve 的 `docs/cli.md`、`docs/api.md`，以及下载的 v26.11.4 归档（文件清单、`NOTICE`、Mach-O 头里的最低系统版本）。
 
+**两个引擎的速度（12-04 实测，M4 16 GB，macOS 27）**
+
+两边都用 `qwen3.5-4b`，命令行和 node_daemon 起引擎时的一样。llama.cpp 是 b12774 Metal 构建，权重 Q4_K_M + mmproj；mlx-serve 是 v26.11.4，权重 4bit。每项跑三次取中位数，不思考。
+
+| | llama.cpp Metal | mlx-serve |
+|---|---|---|
+| 读提示（约 2470 token，每次开头都不同） | 400 token/秒 | 433 token/秒 |
+| 生成（256 token） | 28.8 token/秒 | 40.0 token/秒 |
+| 实测内存 | 约 4.5–5.0 GB | 约 3.0 GB |
+| `engine_check.py` 跑完 14 项 | 62 秒 | 36 秒 |
+
+MLX 生成快约 1.4 倍，内存省三分之一，推荐它（`faster_here`）成立。测的时候要注意：两个引擎都会复用相同的提示前缀，提示只在末尾不同时，mlx-serve 读提示能测出 1.6 万 token/秒。
+
 ### 3.5 LM Studio 怎么管引擎（2026-12-03 调研，V3）
 
 | 事项 | LM Studio | 我们（第一期加本单） |
@@ -583,7 +596,7 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 - [x] **W1-1** buckyos-api：`ModelMode::Tts`；llama.cpp 的 TTS 协议；选引擎的条件加“有这个模式的协议”。
 - [x] **W1-2** node_daemon：llama.cpp 启动器按 W0-1 加 TTS 的参数；真实引擎的 `#[ignore]` 测试（CPU 上 0.6B 带参考录音合成一句；无 key 401；日志里没有正文）。
 - [x] **W1-3** 入口：`tts` 模式的路径检查；`/models` 带 TTS 模型。
-- [ ] **W1-4** 权重：`build_model_apps.py` 加转换这一步；`models.json` 加两个 Base；订阅源、预装、`feed.lock.json`。——代码和本机 DV 订阅源已做；上传 aimeta、正式订阅源和 `feed.lock.json` 待 owner（§10.6）。
+- [x] **W1-4** 权重：`build_model_apps.py` 加转换这一步；`models.json` 加两个 Base；订阅源、预装、`feed.lock.json`。——12-03 已上传 aimeta、生成模型 App、锁定 `feed.lock.json`（§10.7）。
 
 ### W2 AICC
 
@@ -604,7 +617,7 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 - [x] **W4-3** 入口：路径前缀、发给引擎的模型名（只换 JSON 体的 `model` 这一个字段；别的引擎请求体逐字节不变）；引擎表里没有的路径 404。
 - [x] **W4-4** 引擎一致性测试（`ext-llm`）：同一组请求对 llama-server 和 mlx-serve 各跑一遍，比结构和错误码；`ext-llm.yml` 在 Linux 上只跑 llama-server 那一半（mlx-serve 只能在 Mac 上跑），Mac 上手工跑全部。
 - [x] **W4-5** `ext-llm`：mlx-serve 的在线项（`darwin-arm64`，GitHub Release 的归档，钉 SHA256 和字节数，`license` 写 MIT 和归档里的 `NOTICE`）；`ext-llm.yml` 发布前下载核对。
-- [ ] **W4-6** 权重：`qwen3.5-4b` 的 MLX 档（V5），`models.json`、订阅源。——`models.json` 的 MLX 档已加，本机 DV 订阅源里有；正式订阅源待 owner（§10.6）。
+- [x] **W4-6** 权重：`qwen3.5-4b` 的 MLX 档（V5），`models.json`、订阅源。——12-03 已上传 aimeta，进了预装订阅源（§10.7）。
 
 ### W5 部署选项和推荐（`local-models`）
 
@@ -715,7 +728,7 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 | Desktop（子 agent 做的） | AI Center 部署区的引擎一行和推荐、按引擎过滤的档、引擎下载量、`deploy.prepare` 后开安装对话框；安装对话框的“推理引擎”、剩余下载量、模型的内容和来源文案；硬件面板的 MLX；个人资料页“AI 素材 → 我的声音”；mock 加 `mac`、`mac-old` 场景；9 种语言；e2e 含 390px |
 | 文档和手册 | `doc/aicc/local_models.md`（§2.3、§5、§7–§11）；个人音色 TODO 的第二期说明；第一期 §4.13 九项注明去向；`aigc_audio`、`buckyos_admin/references/providers.md`、buckyos-agent readme |
 
-提交情况：大部分已在 `0f35aaf3c`（“fix bugs”，liuzhicong 提交）。没提交的：`ext-llm.yml`、`engine_check.py`、`test_ext_llm.py`、`buckyos-local.provider.json`、AICC 的 `feed.lock.json` 和两份快照、`local_models.md`、三份 notepads、`providers.md`、Desktop 的录音截断改动（§10.2 第 8 条）、§10.4 的两处修复、`personal_voice_dv.ts` 的 `VOICE_DV_ROUND`。
+提交情况：owner 12-03 又提交了 `bd47a86d2`、`4be1f9ad6`（本地 main，未推送），下面这些已在其中；§10.7 的改动未提交。原来没提交的：`ext-llm.yml`、`engine_check.py`、`test_ext_llm.py`、`buckyos-local.provider.json`、AICC 的 `feed.lock.json` 和两份快照、`local_models.md`、三份 notepads、`providers.md`、Desktop 的录音截断改动（§10.2 第 8 条）、§10.4 的两处修复、`personal_voice_dv.ts` 的 `VOICE_DV_ROUND`。
 
 ### 10.2 我替 owner 做的决定（请过目）
 
@@ -780,9 +793,100 @@ V11 的位置：owner 第二轮没有改，按上面的理解做。
 
 ### 10.6 等 owner 的
 
-1. 五个模型的权重上传 aimeta（§5.1.1），然后 `build_model_apps.py --prefix https://aimeta.buckyos.org/ndn --install`（TTS 要 `--sources-root`、`--llama-cpp`、`--convert-python`），再 `config-feed lock frame/local_models/model_apps`。
-2. 打 `ext-llm-v1.1.0` 的 tag，发布 1.1.0（发行构建钉它之前要先有）。
+（12-03 owner 放行了 1、2、5，结果见 §10.7。）
+
+1. 〔已做〕五个模型的权重上传 aimeta（§5.1.1），然后 `build_model_apps.py --prefix https://aimeta.buckyos.org/ndn --install`（TTS 要 `--sources-root`、`--llama-cpp`、`--convert-python`），再 `config-feed lock frame/local_models/model_apps`。
+2. 〔已做〕打 `ext-llm-v1.1.0` 的 tag，发布 1.1.0（发行构建钉它之前要先有）。
 3. 推送 websdk（`pikg` 校验器、`ext_tools.ts` 的 `voice`）。
 4. 按 §10.5 开 issue，并定 kernel service 能不能 Disable。
-5. RTX 3060 的 DV（要关 `win11gamer`）。
+5. 〔已做〕RTX 3060 的 DV（要关 `win11gamer`）。
 6. 过目 §10.2。
+
+### 10.7 owner 放行后的收尾（12-03 晚）
+
+**aimeta。** 五个模型（向量、重排、TTS 0.6B、TTS 1.7B、4B 的 MLX 档）的权重已上传，`https://aimeta.buckyos.org/ndn/<id>?resp=raw` 都回 200。`build_model_apps.py --prefix https://aimeta.buckyos.org/ndn --install` 生成了五个 `apps/*.model_app.json`，`config-feed lock` 更新了 `feed.lock.json`（都未提交）。线上 `local-models` 命名空间照旧没签发，靠预装。
+
+**ext-llm 1.1.0。** tag `ext-llm-v1.1.0` 指向 `4be1f9ad6`。本地 main 没推送，推 tag 时这两个提交跟着上去了。run 47281130239 里，检查、真实引擎、打包、R2 镜像、“build-all 钉的就是它”都过了，只有最后的 `gh release create` 回了 `HTTP 403: Resource not accessible by integration`。仓库默认 token 是 write，作业也声明了 `contents: write`，原因没查清。第一期是在 main 上 dispatch 发布的；这次是推 tag，提交不在任何分支上，可能和这个有关。
+
+我用同一次运行的产物手工建了 Release，共 7 个文件；`manifest.json` 和 R2 上的逐字节相同。发布说明里的 “each llama.cpp build” 改成了也包括 mlx-serve，`ext-llm.yml` 里同一句也改了（未提交）。GitHub 把它标成了 Latest（建的时候给了 `--latest=false`）；发行构建按版本钉，不读 Latest。
+
+**RTX 3060。** `win11gamer` 已关机。从 331 全量克隆出 VM 340 `gpu-3060-test`（Ubuntu 24.04），把 `01:00` 直通给它。
+
+- 直通：SeaBIOS + i440fx 和 q35 都卡在引导之前（磁盘零读），加 `rombar=0` 才启动。克隆后网卡 MAC 变了，而 netplan 按旧 MAC 匹配，所以补了一份按新 MAC 的配置。
+- 驱动：用 Ubuntu 的 `linux-modules-nvidia-580-server`（预编译，不用 DKMS）。当前内核 6.8.0-149 的预编译模块是 580.178，用户态却只有 580.196，版本对不上；换到 6.8.0-151 内核和对应模块后，580.196.07 正常。
+- 构建：b12774 的 `ubuntu-cuda-13.5`（加 `cudart`）和 `ubuntu-vulkan`，从 GitHub 下载，按清单核对 SHA256。真实引擎测试加了 `MODEL_RUNTIME_DEVICE` 和 `MODEL_RUNTIME_LIB_DIRS`，像 node_daemon 那样给 `--device CUDA0`/`Vulkan0`；`engine_check.py` 也加了 `--device`。
+
+经 node_daemon 启动器的结果：
+
+| | CUDA0 | Vulkan0 |
+|---|---|---|
+| 4B Q4_K_M 对话 | 3.9 秒就绪，答 “yes”，显存峰值 3211 MiB | 6.0 秒就绪，答 “yes”，显存峰值 3116 MiB |
+| TTS 1.7B Base 克隆 | 4.0 秒就绪；5.60 秒音频用 3.09 秒（实时率 0.55）；显存峰值 5679 MiB | 5.8 秒就绪；6.08 秒音频用 12.5 秒（实时率 2.06）；显存峰值 5683 MiB |
+| TTS 0.6B Base 克隆 | 实时率 0.39；显存峰值 3745 MiB | 没跑 |
+| `engine_check.py`（4B 带 mmproj，含图片） | 14/14 | 14/14；`compare` 和 CUDA 答得一致 |
+
+结论：TTS 1.7B 在 3060 的 CUDA 上快于实时，Vulkan 慢 3.7 倍左右。NVIDIA 卡推荐 CUDA 的判断成立。经整个 Zone 的切换（检测、下载 `cudart`、设备设置）没在这台上跑：这台 VM 的 BuckyOS 是旧发行版，没有 `local-models`。
+
+接 §10.4，DV 里新发现的：
+
+8. **最小安装的 Ubuntu 上，llama.cpp 的哪个构建都起不来。** b12774 的 Linux 构建（CPU、CUDA、Vulkan 都一样）需要 `libgomp.so.1`。Ubuntu 24.04 云镜像里没有它，`libgomp1` 是随 gcc 装进来的。node_daemon 依次试 CUDA → Vulkan → CPU，三个都报 “error while loading shared libraries: libgomp.so.1”，本地模型完全不能用。我没改，要 owner 在三种做法里选：
+   - 安装器依赖 `libgomp1`；
+   - `ext-llm` 自带 `libgomp.so.1`（GCC 运行库例外，可以再分发）；
+   - node_daemon 认出这个错误，提示装 `libgomp1`。
+9. **Vulkan 跑在 NVIDIA 卡上时，实测内存漏掉了显存。** 原来 node_daemon 只对 CUDA 构建查 `nvidia-smi`。Vulkan 跑 4B 只量到 794 MiB 常驻，3.1 GB 显存没算进去；这次运行服务过一个请求后，`local-models` 就会把预留降到 794 MiB。其实 `nvidia-smi --query-compute-apps` 也会列出 Vulkan 进程（类型 `C+G`）。
+   - 已改：GPU 构建都查 `nvidia-smi`，同样最多一分钟一次。查不到这个进程时（ROCm、别家显卡上的 Vulkan、没有 `nvidia-smi`）不报读数，预留保持估算，不再用常驻内存把它压低。
+   - 改后 Vulkan 量到 3884 MiB。
+   - 加了测试 `a_gpu_run_nothing_reads_is_not_measured`；`parse_compute_apps` 查不到这个进程时回 None。model_runtime 26 个全过（本机和 VM 上都过）。
+10. NVIDIA 的 Vulkan 需要 `libEGL.so.1`（`libegl1`）。只是因为我用 `--no-install-recommends` 装驱动才缺的，正常装驱动会带上，这里记一笔。
+
+VM 340 用完已停，显卡还给 `win11gamer`。
+
+**Mac（Apple Silicon，MLX）。** 测试 Mac 是 M4、16 GB、macOS 27。原来的 `/opt/buckyos` Zone 先停掉，在 `~/buckyos-dev` 另装了一个开发 Zone（`start.py --all`，cyfs-gateway 单独构建）。测完原 Zone 已恢复：重新注册 LaunchAgent 并启动。开发 Zone 留在 `~/buckyos-dev`（8.5 GB），没删。
+
+- 权重从 aimeta 下载：GGUF 3.2 GB，两次分别 125 秒和 117 秒；MLX 2.9 GB，109 秒。
+- 引擎是 ext-llm 1.1.0 的在线项：`llama-metal` b12774 和 `mlx-serve` v26.11.4（约 10 秒下完）。
+- `deploy.options`：MLX 可用且被推荐（`faster_here`），llama.cpp 也可用。
+
+切换验证用新加的 `test/aicc_test/local_switch_dv.ts`，调用方式固定为 `qwen3.5-4b@local`，不指定引擎，各轮之间 AICC 配置不动。一轮 6 项：不思考、思考、stream、工具调用、JSON Schema、图片。
+
+| 轮次 | 档 / 引擎 | 结果 | 第一个请求（含加载） | 思考题 | 实测内存 |
+|---|---|---|---|---|---|
+| 1 | GGUF / llama.cpp Metal | 6/6 | 9.6 秒 | 13.1 秒 | 4954 MiB |
+| 2 | MLX / mlx-serve | 6/6 | 6.4 秒 | 7.0 秒 | 3016 MiB（估算 3625） |
+| 3 | 删掉后重装 GGUF | 6/6 | **137.5 秒** | — | 4525 → 5040 MiB |
+| 4 | 再删再装 GGUF（第 11 条改后） | 6/6 | 4.3 秒 | 13.0 秒 | 4526 MiB |
+
+第 2 轮时，`mlx-serve` 只有一个监听 127.0.0.1 的套接字，`nettop` 显示收发都是 0 字节。
+
+**Metal 上的 TTS 0.6B Base。** 用 `personal_voice_dv.ts` 的 `register`、`speak` 两步，`VOICE_DV_EXACT_MODEL=qwen3-tts-12hz-0.6b-base@local`，全部 PASS，包括三项拒绝检查。
+
+- 英文：3.2 秒音频用 13.6 秒，含加载。
+- 日文：3.84 秒音频用 4.5 秒。
+- 两段时长和 CPU 上的参考输出一致（3.28 / 4.32 秒）。
+- 实测 3576 MiB（估算 4401）。4B 和 TTS 同时放得进 16 GB，没触发回收。
+- Mac 上没有 ffprobe，DV 用 `afinfo` 做了个替身。
+
+接着记新发现的问题：
+
+11. **删掉模型再装回来，第一个请求要等两分多钟（已改）。** 有两个原因叠在一起：
+    - **卸载后的模型实例还在被部署。** 卸载后，实例在节点配置里的条目一直留着：目标状态是停止，并带着 `removal`。没有代码删这个条目，调度器里也写着“现在没有删除中的状态”。普通 App 停着就停着，不费事；模型 App 的“停止”却是“部署好、不运行”。所以 node_daemon 每轮都去部署一个权重已被删掉的实例，失败后进入退避，还重新发布一份 Failed 报告。Mac 上删掉的 MLX 档每隔一两分钟就失败一次，一直到我改完。
+      - 改法：条目带 `removal` 的模型实例不再部署。重装会写一个全新的条目，不带 `removal`。
+      - 测试：`an_uninstalled_instance_is_not_deployed`。
+    - **权重下完了，部署还在等退避。** 安装时，实例在权重下完之前就到了节点上，部署因“权重不完整”失败，退避从 30 秒加到 60 秒、120 秒；权重下完以后，还得等退避到期才部署。
+      - 改法：因权重不完整而失败的部署，在退避期间每轮查一次命名存储，权重一齐就部署。
+      - 测试：`weights_that_arrive_end_the_backoff`。
+    - 改后重做（表里第 4 轮）：安装任务结束前 2 秒就已部署好，第一个请求 4.3 秒。部署到 Mac 后，删掉的 MLX 档不再被部署。model_runtime 测试本机 28 个、Mac 26 个，全过。
+12. **在 Mac 上，`stop.py` 不停模型引擎（已改）。** 引擎和 node_daemon 的关系因系统而异：Linux 上引擎随 node_daemon 退出（`PR_SET_PDEATHSIG`），Windows 上随作业对象退出，macOS 上则比 node_daemon 活得久，按设计由下一个 node_daemon 去停。结果 `stop.py` 停了开发 Zone，两个 `llama-server` 还占着约 7 GB。
+    - 改法：开发用和 rootfs 里的两份 `stop.py`，都按 `local/model_runtime/engines/*.engine.json` 里的记录停引擎，做法和原来停原生 App 一样。
+    - 第二步 SIGKILL 改成尽力而为：macOS 上，进程组里只剩等着被回收的进程时，`killpg` 回 EPERM，原来会误报“没停”。
+    - 加了用例 `test_a_recorded_model_engine_is_stopped_and_other_pids_are_not`，本机和 Mac 都过。Mac 上 `test_stop` 另有 5 个 wslc/容器用例失败，HEAD 的脚本也一样，跟这次改动无关。
+13. **新装的 Zone 里，装好的本地模型谁也用不了（要 owner 定）。** 我用的是 `start.py --all` 装的开发 Zone：没有任何策略，装好的本地模型也没有价格（`price.get` 把它列在 `unpriced_models` 里），连管理员调用都回 `resource_not_permitted`。DV 里的做法是：
+    - 用 `price.update` 把 `exact:qwen3.5-4b@local` 和 `exact:qwen3-tts-12hz-0.6b-base@local` 定成 0；
+    - 用 `policy.upsert` 让 devtest 能看到 `local` 下的全部模型。
+
+    这符合“免费也要显式配 0”的裁决，但用户装了本地模型却用不上。要不要在装本地模型时顺手给它定 0 价、并让 owner 可见？正式激活的 Zone 默认有没有策略，我没查。
+
+**两个引擎的一致性检查（ext-llm.yml 说 mlx-serve 这一半要在 Mac 上手工跑）。** 用 `engine_check.py`，两个引擎都带图片（`--vision`）：llama.cpp Metal 14/14，mlx-serve 14/14，`compare` 结果是 “answer alike”。速度对比写在 §3.4 末尾。
+
+Mac 上没测的：mlx-serve 下载中断后续传；macOS 低于 26.2 时 MLX 置灰（手头没有这样的机器）。
+

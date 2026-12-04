@@ -233,8 +233,20 @@ fn pools_map_to_engine_devices_by_name() {
 
 #[test]
 fn compute_apps_memory_of_one_process() {
-    assert_eq!(parse_compute_apps("1234, 5120\n999, 100\n1234, 20\n", 1234), 5140);
-    assert_eq!(parse_compute_apps("No running processes found\n", 1234), 0);
+    assert_eq!(parse_compute_apps("1234, 5120\n999, 100\n1234, 20\n", 1234), Some(5140));
+    assert_eq!(parse_compute_apps("999, 100\n", 1234), None);
+    assert_eq!(parse_compute_apps("No running processes found\n", 1234), None);
+}
+
+/// A GPU run whose card memory cannot be read (nvidia-smi absent, or not listing it: here this test process) gives no
+/// reading rather than its resident memory alone, which would lower what the model reserves. Off macOS.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_gpu_run_nothing_reads_is_not_measured() {
+    let pid = std::process::id() as i32;
+    assert!(detect::measure_process_mb(pid, BACKEND_CPU).await.is_some_and(|mb| mb > 0));
+    assert_eq!(detect::measure_process_mb(pid, BACKEND_VULKAN).await, None);
+    assert_eq!(detect::measure_process_mb(pid, BACKEND_ROCM).await, None);
 }
 
 #[test]
@@ -625,6 +637,50 @@ async fn weights_the_named_store_lacks_fail_the_deploy_with_a_reason() {
     assert!(reason.contains("is not linked to a file on this node"), "{reason}");
 }
 
+/// An uninstalled instance is not deployed again: its entry stays in the node config, stopped and carrying the
+/// removal, after the uninstall deleted its weights. (Mac DV: the deleted MLX variant failed a deploy every round.)
+#[tokio::test]
+async fn an_uninstalled_instance_is_not_deployed() {
+    let f = fixture().await;
+    let cydir = f.weights("gone", &[("model.gguf", b"weights of gone")], true).await;
+    let mut config = model_config("gone", &cydir, free_port(), ServiceInstanceState::Stopped);
+    config.removal = Some(buckyos_api::AppRemovalRequest {
+        task_id: "uninstall-1".to_string(),
+        data_disposition: buckyos_api::AppDataDisposition::Delete,
+        requested_at: 0,
+    });
+    ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(f.report(&config).is_none(), "nothing deployed, nothing reported");
+    assert!(f.env.deploys.lock().unwrap().is_empty());
+
+    config.removal = None;
+    ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+    until("deployed", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+}
+
+/// Weights still arriving are no failure to back off from: once the named store has them, the next round deploys
+/// instead of waiting out the backoff. (Mac DV: a model deleted and installed again waited four minutes, because the
+/// deleted instance had kept failing on its removed weights and the new install inherited its backoff.)
+#[tokio::test]
+async fn weights_that_arrive_end_the_backoff() {
+    let f = fixture().await;
+    let files: &[(&str, &[u8])] = &[("model.gguf", b"weights of late")];
+    // The same cydir, its objects in another store only: not yet in this node's.
+    let elsewhere = fixture().await;
+    let cydir = elsewhere.weights("late", files, true).await;
+    let config = model_config("late", &cydir, free_port(), ServiceInstanceState::Stopped);
+    let item = f.item(&config);
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
+    until("the deploy to fail", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let again = ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap_err().to_string();
+    assert!(again.contains("not complete"), "still missing: backs off with the reason: {again}");
+
+    assert_eq!(f.weights("late", files, true).await, cydir);
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
+    until("deployed", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+}
+
 /// An engine that dies while loading is a start failure: reported with its log, never started again while the target
 /// stays started; once stopped, the next start is a fresh one.
 #[tokio::test]
@@ -825,9 +881,24 @@ async fn an_engine_dies_with_a_killed_node_daemon_and_starts_once_after() {
     f.instance(&started).stop().await.unwrap();
 }
 
+/// Where a real engine test runs: system memory, unless `MODEL_RUNTIME_DEVICE` names a GPU the build lists (`CUDA0`,
+/// `Vulkan0`), as node_daemon names the one it chose; `MODEL_RUNTIME_LIB_DIRS` (a path list) is what the build's online
+/// items add to the library path, the CUDA runtime's dir for a CUDA build. The third value is the build's backend.
+fn real_engine_target() -> (Vec<PathBuf>, EngineDeviceArg, &'static str) {
+    let lib_dirs = std::env::var_os("MODEL_RUNTIME_LIB_DIRS").map(|dirs| std::env::split_paths(&dirs).collect()).unwrap_or_default();
+    match std::env::var("MODEL_RUNTIME_DEVICE") {
+        Ok(name) => {
+            let backend = if name.starts_with("CUDA") { BACKEND_CUDA } else { BACKEND_VULKAN };
+            (lib_dirs, EngineDeviceArg::Named(name), backend)
+        }
+        Err(_) => (lib_dirs, EngineDeviceArg::None, BACKEND_CPU),
+    }
+}
+
 /// The real thing: the CPU build of llama-server through the launcher, with the 0.8B GGUF. By hand:
 /// `cargo test -p node_daemon real_llama_server -- --ignored --nocapture --test-threads=1`
-/// (`MODEL_RUNTIME_LLAMA_SERVER` / `MODEL_RUNTIME_GGUF` override the defaults below).
+/// (`MODEL_RUNTIME_LLAMA_SERVER` / `MODEL_RUNTIME_GGUF` override the defaults below; a GPU build with
+/// `MODEL_RUNTIME_DEVICE`, see `real_engine_target`).
 #[tokio::test]
 #[ignore = "needs llama-server b12774 and a GGUF on this machine"]
 async fn real_llama_server_runs_through_the_launcher() {
@@ -844,9 +915,13 @@ async fn real_llama_server_runs_through_the_launcher() {
     let dir = tempfile::tempdir().unwrap();
     let launcher = llama::LlamaCpp;
 
-    let listed = process::run_to_end(&launcher.list_devices(&binary, &[]), Duration::from_secs(60)).await.unwrap();
+    let (lib_dirs, device, backend) = real_engine_target();
+    let listed = process::run_to_end(&launcher.list_devices(&binary, &lib_dirs), Duration::from_secs(60)).await.unwrap();
     let devices = launcher.parse_devices(&listed);
     println!("--list-devices: {devices:?}");
+    if let EngineDeviceArg::Named(name) = &device {
+        assert!(devices.iter().any(|d| &d.name == name), "{name} is not among {devices:?}");
+    }
 
     let key_file = dir.path().join("engine.key");
     fs::write(&key_file, "real-key").unwrap();
@@ -854,7 +929,7 @@ async fn real_llama_server_runs_through_the_launcher() {
     let log = dir.path().join("logs/real.log");
     let command = launcher.command(&LaunchSpec {
         binary: &binary,
-        lib_dirs: &[],
+        lib_dirs: &lib_dirs,
         model: &model,
         mmproj: None,
         port,
@@ -864,7 +939,7 @@ async fn real_llama_server_runs_through_the_launcher() {
         alias: "qwen3.5-0.8b",
         ctx_size: 2048,
         parallel: 1,
-        device: EngineDeviceArg::None,
+        device,
         mode: ModelMode::Chat,
         root: dir.path(),
     });
@@ -892,7 +967,7 @@ async fn real_llama_server_runs_through_the_launcher() {
     let answer: serde_json::Value = client.post(&url).bearer_auth("real-key").json(&body).send().await.unwrap().json().await.unwrap();
     println!("answer: {}", answer["choices"][0]["message"]["content"]);
     assert_eq!(answer["model"], "qwen3.5-0.8b");
-    let rss = detect::measure_process_mb(identity.pid, false).await.unwrap();
+    let rss = detect::measure_process_mb(identity.pid, backend).await.unwrap();
     println!("resident: {rss} MiB");
     crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
     assert!(gone(identity.pid));
@@ -904,7 +979,8 @@ async fn real_llama_server_runs_through_the_launcher() {
 /// key is required, and the log has neither the text, the transcript nor the recording. By hand:
 /// `cargo test -p node_daemon real_llama_server_speaks -- --ignored --nocapture --test-threads=1`
 /// (`MODEL_RUNTIME_LLAMA_SERVER`, `MODEL_RUNTIME_TTS_GGUF` (the dir of the talker and its `mmproj-`),
-/// `MODEL_RUNTIME_TTS_REF` (a WAV) and `MODEL_RUNTIME_TTS_REF_TEXT` override the defaults below).
+/// `MODEL_RUNTIME_TTS_REF` (a WAV) and `MODEL_RUNTIME_TTS_REF_TEXT` override the defaults below; a GPU build with
+/// `MODEL_RUNTIME_DEVICE`, see `real_engine_target`).
 #[tokio::test]
 #[ignore = "needs llama-server b12774, the Qwen3-TTS GGUFs and a reference WAV on this machine"]
 async fn real_llama_server_speaks_with_a_reference_voice() {
@@ -921,13 +997,14 @@ async fn real_llama_server_speaks_with_a_reference_voice() {
     let mmproj = ggufs.iter().find(|p| is_mmproj(p)).expect("the mmproj GGUF");
     let dir = tempfile::tempdir().unwrap();
     let launcher = llama::LlamaCpp;
+    let (lib_dirs, device, backend) = real_engine_target();
     let key_file = dir.path().join("engine.key");
     fs::write(&key_file, "real-key").unwrap();
     let port = free_port();
     let log = dir.path().join("logs/tts.log");
     let command = launcher.command(&LaunchSpec {
         binary: &binary,
-        lib_dirs: &[],
+        lib_dirs: &lib_dirs,
         model,
         mmproj: Some(mmproj),
         port,
@@ -937,7 +1014,7 @@ async fn real_llama_server_speaks_with_a_reference_voice() {
         alias: "qwen3-tts-12hz-0.6b-base",
         ctx_size: 4096,
         parallel: 1,
-        device: EngineDeviceArg::None,
+        device,
         mode: ModelMode::Tts,
         root: dir.path(),
     });
@@ -970,7 +1047,7 @@ async fn real_llama_server_speaks_with_a_reference_voice() {
     println!("{seconds:.2}s of {rate} Hz audio in {elapsed:?} (real-time factor {:.2})", elapsed.as_secs_f64() / seconds);
     assert_eq!(rate, 24_000);
     assert!(seconds > 1.5, "{seconds}");
-    let footprint = detect::measure_process_mb(identity.pid, false).await.unwrap();
+    let footprint = detect::measure_process_mb(identity.pid, backend).await.unwrap();
     println!("resident: {footprint} MiB");
     crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
     assert!(gone(identity.pid));

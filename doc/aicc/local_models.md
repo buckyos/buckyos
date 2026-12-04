@@ -165,13 +165,14 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 
 node_daemon 的运行时 `Model`：
 
-- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-llm` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。
+- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-llm` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。失败后退避重试（30 秒起，逐次加倍，最长 10 分钟）；失败是因为权重还不完整时（安装还在下载），退避期间每轮还会再看一眼 named store，齐了马上部署，不等退避到期。卸载后的实例条目还留在节点配置里（目标停止、带 `removal`），这样的实例不部署；重装写的是不带 `removal` 的新条目。
 - **启动**：`llama-server --model <路径> [--mmproj <路径>] --host 127.0.0.1 --port <引擎端口> --api-key-file <临时文件> --alias <served_name> --ctx-size <N> --parallel <N> --device <设备> --offline --no-ui --load-mode dio`，向量和重排模型加 `--embeddings` / `--rerank`，TTS 模型用对话模型的命令行（说话模型是 `--model`，语音分词器是 `--mmproj`）；`mlx-serve --model <权重目录> --host 127.0.0.1 --port <引擎端口> --api-key-env BUCKYOS_ENGINE_KEY --api-key-strict --ctx-size <N> --max-tokens <N> --max-concurrent <N> --log-file off --log-level warn --no-plugins --shutdown-persist-secs 0`，`HOME` 指向模型自己的目录，`HF_ENDPOINT` 指向不可达的本机地址、`HF_HUB_OFFLINE=1`（它不自己下载），key 从环境变量读，`--api-key-strict` 让本机请求也要 key，`--max-tokens` 防止它把没给 `max_tokens` 的回答截在默认的 100 个，`--log-level warn` 防止它把用户消息写进日志；`--load-mode dio`（DirectIO）代替默认的 mmap：mmap 时常驻内存把权重文件的页又算一遍（CPU 构建已经把权重重排拷出，GPU 构建已经拷进显存），实测内存会比真实占用多一半（27B Q4_K_M：mmap 量出 27.6 GiB，实际 18.3 GiB）；DirectIO 加载速度和 mmap 相近（27B 约 13.5 秒对 10 秒），也不留页缓存；CUDA 构建把 cudart 在线项的目录加进动态库搜索路径。启动函数不等加载完。
 - **就绪**：`GET /health` 返回 200（加载中是 503），不用“端口能连上”。
 - **先停后起**：同一轮里先停要停的，再起要起的。
 - **失败与崩溃**：结果和原因写进 `model_runtime/models/<AppId>`；启动失败不自己反复重启（由入口决定）；运行中崩溃按原生进程现有的退避重启。
-- **实测内存**：就绪时量一次，之后每次观察再量（CUDA 的读数要起 `nvidia-smi`，最多一分钟一次），这一次运行留最大的读数（大出 5%、至少 64 MiB 才换，免得来回改），写进 `measured_mb`。引擎第一次用时还会再要内存：Qwen3-TTS 0.6B 就绪时 2416 MiB，说过一句后 4198 MiB（语音编解码器的缓冲第一次合成才建），图片编码器也是这样。`local-models` 据此更新 spec 的 `need_mb`：读数比它大马上改；比它小，要等这一次运行服务过请求、手上没有请求时才改，否则一次只加载没用过的运行会把预留压回空闲时的值。macOS 上量 `phys_footprint`（活动监视器的“内存”），RSS 不含 Metal 的内存。
+- **实测内存**：就绪时量一次，之后每次观察再量（GPU 构建的读数要起 `nvidia-smi`，最多一分钟一次），这一次运行留最大的读数（大出 5%、至少 64 MiB 才换，免得来回改），写进 `measured_mb`。引擎第一次用时还会再要内存：Qwen3-TTS 0.6B 就绪时 2416 MiB，说过一句后 4198 MiB（语音编解码器的缓冲第一次合成才建），图片编码器也是这样。`local-models` 据此更新 spec 的 `need_mb`：读数比它大马上改；比它小，要等这一次运行服务过请求、手上没有请求时才改，否则一次只加载没用过的运行会把预留压回空闲时的值。读数是常驻内存加上进程在显卡上占的：`nvidia-smi --query-compute-apps` 既列 CUDA 进程也列 Vulkan 进程（RTX 3060 上 Vulkan 跑 4B：常驻 794 MiB，显存 3305 MiB）；GPU 构建的进程它不列时（ROCm、别家显卡上的 Vulkan、没有 `nvidia-smi`），显存读不到，就不报读数，预留保持估算。macOS 上量 `phys_footprint`（活动监视器的“内存”），RSS 不含 Metal 的内存。
 - 引擎进程以 node_daemon 的身份运行（Linux 上是 root），日志按模型分文件、限大小，默认级别下没有请求正文。
+- 引擎的去留跟着 node_daemon：Linux 上用 `PR_SET_PDEATHSIG`、Windows 上用作业对象，node_daemon 退出引擎就退出。macOS 上没有对应机制，引擎会比 node_daemon 活得久，由下一个 node_daemon 按记录停掉；`stop.py` 也按 `local/model_runtime/engines/*.engine.json` 的记录停引擎。
 
 **硬件探测**只在 `model_runtime/settings` 存在时做，分两级：不靠引擎的（OS、架构、系统内存、Linux 的 `/sys/class/drm`、`nvidia-smi`）定候选后端和池的初值，不下载任何东西；候选构建下载以后（第一次部署，或管理员点“检测”），执行 `llama-server --list-devices` 验证。后端是 `auto` 时按 `auto_backend_order`（Apple Silicon → `metal`；NVIDIA → `cuda`；AMD / Intel / NVIDIA → `vulkan`；最后 `cpu`）逐个退，每一步的原因记进 `status`；管理员指定了后端时不退，直接报错。
 

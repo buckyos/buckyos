@@ -4,8 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +54,37 @@ class StopPrivilegeTests(unittest.TestCase):
                     module.main()
                 kill_all.assert_called_once_with()
                 run.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "a POSIX process group")
+    def test_a_recorded_model_engine_is_stopped_and_other_pids_are_not(self):
+        # macOS: an engine outlives node_daemon, so stopping the node stops it from its record.
+        module = load_stop()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            engine = root / "llama-server"
+            os.symlink(shutil.which("sleep"), engine)
+            running = subprocess.Popen([str(engine), "60"], start_new_session=True)
+            bystander = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            try:
+                engines = root / "local" / "model_runtime" / "engines"
+                engines.mkdir(parents=True)
+                (engines / "a.engine.json").write_text(json.dumps({"pid": running.pid}), encoding="utf-8")
+                (engines / "b.engine.json").write_text(json.dumps({"pid": bystander.pid}), encoding="utf-8")
+                (engines / "c.engine.json").write_text("not json", encoding="utf-8")
+                # The engine's parent is gone by then; the system reaps it at once.
+                reaper = threading.Thread(target=running.wait)
+                reaper.start()
+                with patch.dict(module.os.environ, {"BUCKYOS_ROOT": temporary}), contextlib.redirect_stdout(io.StringIO()) as out:
+                    module.kill_model_engines()
+                reaper.join(timeout=10)
+                self.assertIsNotNone(running.poll())
+                self.assertIsNone(bystander.poll(), "a pid that runs no engine is left alone")
+                self.assertIn(f"model engine a.engine.json (pid {running.pid}) stopped", out.getvalue())
+            finally:
+                for process in (running, bystander):
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
 
     @unittest.skipIf(os.name == "nt", "Linux kevent ring")
     def test_only_another_users_kevent_ring_is_removed(self):

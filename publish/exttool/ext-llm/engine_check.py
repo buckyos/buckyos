@@ -62,6 +62,8 @@ def engine_command(engine: str, args, port: int, key: str, home: Path) -> tuple[
                     "--ctx-size", ctx, "--parallel", "1", "--offline", "--no-ui", "--load-mode", "dio"]
         if args.cpu:
             command += ["--device", "none"]
+        elif args.device:
+            command += ["--device", args.device]
         return command, env
     command = [args.binary, "--model", args.model, "--host", "127.0.0.1", "--port", str(port),
                "--api-key-env", "BUCKYOS_ENGINE_KEY", "--api-key-strict", "--ctx-size", ctx, "--max-tokens", ctx,
@@ -274,6 +276,7 @@ def main(argv=None) -> int:
         if engine == "llama":
             p.add_argument("--mmproj")
             p.add_argument("--cpu", action="store_true", help="--device none, as node_daemon runs the CPU build")
+            p.add_argument("--device", help="--device <name>, as node_daemon names the GPU it chose (CUDA0, Vulkan0)")
         p.add_argument("--ctx-size", type=int, default=8192)
         p.add_argument("--vision", action="store_true")
         p.add_argument("--load-timeout", type=int, default=300)

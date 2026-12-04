@@ -15,13 +15,21 @@ pub(crate) struct WeightFiles {
     pub mmproj: Option<PathBuf>,
 }
 
+/// Whether the model's `cydir` is complete in the named store: not while an install still downloads it, nor once an
+/// uninstall has deleted it.
+pub(crate) async fn complete(store: &NamedDataMgr, spec: &ModelSpecSection) -> bool {
+    match ObjId::new(&spec.content) {
+        Ok(dir) => store.is_object_stored(&dir, None).await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 pub(crate) async fn locate(store: &NamedDataMgr, spec: &ModelSpecSection) -> Result<WeightFiles, String> {
     let dir = ObjId::new(&spec.content).map_err(|e| format!("model content `{}`: {e}", spec.content))?;
     if !dir.is_dir_object() {
         return Err(format!("model content {} is not a directory object", spec.content));
     }
-    let complete = store.is_object_stored(&dir, None).await.unwrap_or(false);
-    if !complete {
+    if !complete(store, spec).await {
         return Err(format!("the weights {} are not complete in this node's named store", spec.content));
     }
     if format_is_directory(&spec.format) {
