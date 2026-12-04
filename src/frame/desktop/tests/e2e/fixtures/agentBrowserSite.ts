@@ -4,7 +4,7 @@ import { openFromAllApps } from './desktop'
 
 /**
  * The owner's reading in the Agent browser on the mock runtime, for the specs: the shared samples of
- * doc/opendan/protocol/fixtures/site/ put into the mock Spider library before the App opens
+ * test/opendan/fixtures/site/ put into the mock Spider library before the App opens
  * (`window.__agentBrowserMockSeed`), with garden Apps and HomeStation's own sources; the
  * Agent's side played by writing the library (`window.__agentBrowserMock.site`), and `askAgent` replaced by a
  * recorder to see what the Agent is asked.
@@ -21,7 +21,7 @@ export const SPIDER_KEY = '_data/spider.json'
 /** The mock's signed-in user, whose garden Apps are `<app_id>@<user>`. */
 export const USER = 'alice'
 
-const FIXTURES = new URL('../../../../../../doc/opendan/protocol/fixtures/site/', import.meta.url)
+const FIXTURES = new URL('../../../../../../test/opendan/fixtures/site/', import.meta.url)
 export const sample = (name: string) => JSON.parse(readFileSync(new URL(`${name}.json`, FIXTURES), 'utf8')) as Record<string, unknown>
 /** `recommended.json` as Desktop builds it in (K15). */
 export const recommended = () => JSON.parse(readFileSync(new URL('../../../../../tools/buckyos-agent/site-sources/recommended.json', import.meta.url), 'utf8')) as {

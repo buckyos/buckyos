@@ -8,7 +8,7 @@
 
 T2 的模型库存基准来自 Runner 直接调用 `provider_capability_baseline.json` 配置的 Provider 官方目录接口。Provider 没有可用的 API Key 目录、但有明确且当前有效的官方模型文档时，baseline 可使用 `format = frozen` 的固定模型清单，并必须记录 `checked_at` 和未实时确认的 `risk`；Runner 不会在目录失败时自动回退到冻结清单。Runner 先取得这份独立官方库存，再确定本轮每个 Provider instance，对每个选中 instance 调用 `provider.refresh_models` 直到首次成功，之后读取刷新后的 AICC `models.list` 参与双向 diff。不同 Provider 并行刷新；单个 Provider 串行有限重试并指数退避，间隔不小于该 Provider 的 `min_interval_ms`，首次成功后本轮不再主动刷新。最大尝试次数和基础间隔由 `runner.inventory_refresh_max_attempts`、`runner.inventory_refresh_retry_delay_ms` 配置；最终失败会在执行 case 前终止。官方目录抓取失败或为空时不会回退到 AICC inventory。目录请求默认复用本地 TOML 的 Provider 凭据，也可用 `official_catalog_credentials.<provider>.api_token`（或 `AICC_<PROVIDER>_CATALOG_TOKEN`）单独覆盖，凭据不会写入报告；SN 当前目录同时接受 Provider API Key 与 SSO session token；使用 API Key 时复用本地 TOML 的 Provider 凭据即可，需要独立目录身份时再配置覆盖。`provider_credentials.apply_to_aicc_settings` 只控制 Provider API token 是否同时临时注入 AICC，不影响目录认证。
 
-这组测试对应 `doc/aicc/aicc_e2e_test_requirements.md`：
+这组测试对应 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md`：
 
 - `preflight.ts`：从规范文档校验 24 个 canonical API，并检查静态 T1 case、T1.5 官方协议契约、Provider 能力基线和 fixture 完整性；不读取 AICC 实现代码或实现 metadata。
 - `mock_provider.ts`：T1 使用的通用确定性 Mock。

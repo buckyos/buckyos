@@ -1221,7 +1221,7 @@ async fn profile_run<'a>(
 }
 
 fn documented_bindings() -> BTreeSet<String> {
-    let document = include_str!("../../../../../../doc/aicc/provider_operation_bindings.md");
+    let document = include_str!("../../../provider_operation_bindings.md");
     document
         .split("<!-- BEGIN GENERATED BINDINGS -->")
         .nth(1)

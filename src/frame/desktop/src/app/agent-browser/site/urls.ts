@@ -1,7 +1,7 @@
 /* The address and match rules of the owner's Spider library as the App applies them: the normalized URL and site
  * name of an address (Agent Browser Protocol §5), the match rules a reading source states (Personal Site Protocol
  * §3.1), and the handle of the bucket the library is read from. They are the rules of the `site` command and of the
- * Agent Service; all three are checked against doc/opendan/protocol/fixtures/reflow_vectors.json. */
+ * Agent Service; all three are checked against test/opendan/fixtures/reflow_vectors.json. */
 
 export class UrlError extends Error {
   constructor(message: string) {

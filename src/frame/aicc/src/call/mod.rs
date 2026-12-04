@@ -3043,7 +3043,7 @@ mod tests {
         golden.dedup();
         let document_path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../doc/aicc/provider_operation_bindings.md"
+            "/provider_operation_bindings.md"
         );
         let document = std::fs::read_to_string(document_path).unwrap();
         if std::env::var("AICC_UPDATE_BINDINGS_DOC").is_ok_and(|value| value == "1") {

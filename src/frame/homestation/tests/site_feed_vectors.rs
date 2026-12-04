@@ -17,7 +17,7 @@ fn accept(object: &Value) -> Result<String, Refused> {
 
 #[test]
 fn site_feed_object_vectors_get_the_same_verdict_and_obj_id() {
-    let vectors: Value = serde_json::from_str(include_str!("../../../../doc/opendan/protocol/fixtures/site/feed_object_vectors.json")).unwrap();
+    let vectors: Value = serde_json::from_str(include_str!("../../../../test/opendan/fixtures/site/feed_object_vectors.json")).unwrap();
     let (valid, invalid) = (vectors["valid"].as_array().unwrap(), vectors["invalid"].as_array().unwrap());
     assert!(!valid.is_empty() && !invalid.is_empty());
     for vector in valid {

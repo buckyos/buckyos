@@ -148,7 +148,7 @@ WebUI 通过同源 `/api/opendan` 访问托管本页面的 Agent，由 zone 网�
 | `runtimes.list` / `runtimes.lookup {runtime_id}` | | `RuntimeRecord[]` / `RuntimeRecord \| null` |
 | `runtimes.register {request}` / `runtimes.update {runtime_id, request}` / `runtimes.check {runtime_id}` / `runtimes.unregister {runtime_id, expected_revision}` | 写，署名为调用方；内建 Runtime 不能取消登记 | `RuntimeRecord` / `null` |
 
-类型定义：`libopendan::protocol`（`agent_state.rs`、`state.rs`、`config.rs`、`input.rs`、`worklog.rs`、`behavior.rs`）与 `libopendan::state::{activity, perception, cognition, artifacts}`；JSON Schema 在 `doc/opendan/protocol/schema/`。
+类型定义：`libopendan::protocol`（`agent_state.rs`、`state.rs`、`config.rs`、`input.rs`、`worklog.rs`、`behavior.rs`）与 `libopendan::state::{activity, perception, cognition, artifacts}`；JSON Schema 在 `test/opendan/schema/`。
 
 ### Session 观测（只读）
 

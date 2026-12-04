@@ -5,7 +5,7 @@ description: 实现、审查或执行 BuckyOS AICC T1/T1.5/T2/T3 E2E 验收测�
 
 # AICC E2E 测试
 
-以 `doc/aicc/aicc_e2e_test_requirements.md` 作为规范性测试要求，以 `test/aicc_test/acceptance/README.md` 作为测试运行命令说明。
+以 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 作为规范性测试要求，以 `test/aicc_test/acceptance/README.md` 作为测试运行命令说明。
 
 ## CodeAgent 执行授权
 

@@ -1,5 +1,5 @@
 //! Protocol servers: standard AI APIs served by AICC itself
-//! (notepads/aicc-zone-aicc-provider-todo.md §4.5, doc/aicc/protocol_clients.md
+//! (notepads/aicc-zone-aicc-provider-todo.md §4.5, src/frame/aicc/protocol_clients.md
 //! "协议服务端").
 //!
 //! A protocol server is a protocol client turned around: it decodes an
@@ -408,7 +408,7 @@ impl ServerError {
     }
 }
 
-/// How an AICC error code is answered (`doc/aicc/protocol_clients.md`, the
+/// How an AICC error code is answered (`src/frame/aicc/protocol_clients.md`, the
 /// error table is generated from [`ALL_ERROR_CODES`] and this function).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ErrorClass {

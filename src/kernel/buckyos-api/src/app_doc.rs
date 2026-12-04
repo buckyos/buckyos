@@ -1589,12 +1589,12 @@ mod tests {
 
     #[test]
     fn appdoc_v1_golden_fixture_and_signature_are_stable() {
-        let source = include_str!("../../../../doc/fixtures/appdoc-v1.json");
-        let expected_jcs = include_str!("../../../../doc/fixtures/appdoc-v1.jcs").trim_end();
-        let expected_id = include_str!("../../../../doc/fixtures/appdoc-v1.object-id").trim();
-        let jwt = include_str!("../../../../doc/fixtures/appdoc-v1.jwt").trim();
-        let signing_key = include_str!("../../../../doc/fixtures/appdoc-v1.signing-key.pem");
-        let verifying_key = include_str!("../../../../doc/fixtures/appdoc-v1.verifying-key").trim();
+        let source = include_str!("../testdata/appdoc-v1.json");
+        let expected_jcs = include_str!("../testdata/appdoc-v1.jcs").trim_end();
+        let expected_id = include_str!("../testdata/appdoc-v1.object-id").trim();
+        let jwt = include_str!("../testdata/appdoc-v1.jwt").trim();
+        let signing_key = include_str!("../testdata/appdoc-v1.signing-key.pem");
+        let verifying_key = include_str!("../testdata/appdoc-v1.verifying-key").trim();
 
         let app_doc: AppDoc = serde_json::from_str(source).unwrap();
         let (object_id, canonical) = app_doc.gen_obj_id();
@@ -1628,7 +1628,7 @@ mod tests {
 
     #[test]
     fn appdoc_v1_accepts_base_content_metadata_and_rejects_package_meta_fields() {
-        let source = include_str!("../../../../doc/fixtures/appdoc-v1.json");
+        let source = include_str!("../testdata/appdoc-v1.json");
         let value: serde_json::Value = serde_json::from_str(source).unwrap();
 
         let mut missing = value.clone();

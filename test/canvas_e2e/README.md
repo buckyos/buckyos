@@ -9,7 +9,7 @@
 ## 已有能力
 
 `cases.mjs` 从本地浏览器导出与 UI 记录提取四个观察样本，并生成八个对照样本。
-输入须位于 `doc/ai-canvas/e2e/runs/2026-09-28/browser-journey/`，该目录由 Git 忽略，
+输入须位于 `test/canvas_e2e/runs/2026-09-28/browser-journey/`，该目录由 Git 忽略，
 需要执行 Agent 的本地证据包；仅检出仓库代码时不会自动生成样本，也不会调用供应商。
 加载时对照本地 manifest 检查 SHA-256 与文件大小。`reference.json` 存参考标签、名称、来源、
 构造方式与理由；`request.json` 只包含观察和判据，不包含标签、参考理由或历史 PASS/FAIL。

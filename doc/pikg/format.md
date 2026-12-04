@@ -286,5 +286,5 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 - [PIKG CLI tests](https://github.com/buckyos/buckyos-websdk/blob/main/cli/tests/pikg_test.ts)：离线闭环、篡改、Docker image 固定与命令 schema。
 - [Rust `pikg.rs`](../../src/kernel/buckyos-api/src/pikg.rs) 的 `pikg::tests`：容器拒绝、对象 / hash / digest、签名、staging 和解包安全；[`pikg_trust.rs`](../../src/kernel/buckyos-api/src/pikg_trust.rs)：风险表、版本规则、签名人分类。
 - [Rust `ext_tools.rs`](../../src/kernel/buckyos-api/src/ext_tools.rs)：扩展包清单、payload 布局。
-- [AppDoc golden fixtures](../fixtures/) 及 `buckyos-api` / TypeScript 的 golden identity tests：canonical identity 和 `APPDOC.jwt`。
+- [AppDoc golden fixtures](../../src/kernel/buckyos-api/testdata/) 及 `buckyos-api` / TypeScript 的 golden identity tests：canonical identity 和 `APPDOC.jwt`。
 - [Installer DV](../../test/app_installer_test/README.md)：真实安装与运行证据，不能用离线 info 代替。

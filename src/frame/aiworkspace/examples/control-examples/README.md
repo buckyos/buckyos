@@ -1,6 +1,6 @@
 # control-examples：按“拼装”原则做的四个控件
 
-> [控件机制完善 TODO](<../../../notepads/aiworkspace-control-mechanism-todo.md>) §0.4 的配套例子，2026-11-12 建立。前三个只用 `composition.json` 拼装（label、media / asset、shape 加投影），第四个走 HTML 路线。`aiws-manifest.json` 是 `manifest_version: 5`，`digest` 是按 websdk `aiwsContentDigest` 算的真值；websdk `tests/aiws_ext.test.ts` 用 `verifyBundle` 整包核对，服务端 `server/tests/ext.rs` 的 `control_examples_and_manifests` 用真实 `ext.build` 逐个构建。改了任何文件都要重算对应控件的 `digest`。权威契约仍是 aiworkspace README 与 `src/frame/aiworkspace/schemas/`。
+> [控件机制完善 TODO](<../../../../../notepads/aiworkspace-control-mechanism-todo.md>) §0.4 的配套例子，2026-11-12 建立。前三个只用 `composition.json` 拼装（label、media / asset、shape 加投影），第四个走 HTML 路线。`aiws-manifest.json` 是 `manifest_version: 5`，`digest` 是按 websdk `aiwsContentDigest` 算的真值；websdk `tests/aiws_ext.test.ts` 用 `verifyBundle` 整包核对，服务端 `server/tests/ext.rs` 的 `control_examples_and_manifests` 用真实 `ext.build` 逐个构建。改了任何文件都要重算对应控件的 `digest`。权威契约仍是 aiworkspace README 与 `src/frame/aiworkspace/schemas/`。
 
 | 控件 | 路线 | 用到的机制 | 验收（TODO §5） |
 | --- | --- | --- | --- |
@@ -12,7 +12,7 @@
 ## 怎么用
 
 ```bash
-buckyos aiws build doc/workspace/control-examples/controls/tv-screen --workspace $WS
+buckyos aiws build src/frame/aiworkspace/examples/control-examples/controls/tv-screen --workspace $WS
 ```
 
 或在 Desktop 里“插入 → 扩展控件 → 工作区控件… → 构建”这个目录。四个控件互不依赖。
@@ -29,7 +29,7 @@ buckyos aiws build doc/workspace/control-examples/controls/tv-screen --workspace
 
 ### 照片投票
 
-插入时控件的 `on_bind`（manifest 5，见 [控件 on_bind TODO](<../../../notepads/aiworkspace-control-on-bind-todo.md>)）先让你选照片目录（只有一个目录时直接用），再为这次投票新建一张投票表：一个 `text` 字段 `voter` 设 `submitter: true`（服务端填写提交者），一个 `multi_select` 字段 `picks`，`max_items: 3`。插入后自动跑一次“准备选票”，给每张照片加一个选项（选项名就是文件名）；以后加了照片，在工具栏再点一次“准备选票”。
+插入时控件的 `on_bind`（manifest 5，见 [控件 on_bind TODO](<../../../../../notepads/aiworkspace-control-on-bind-todo.md>)）先让你选照片目录（只有一个目录时直接用），再为这次投票新建一张投票表：一个 `text` 字段 `voter` 设 `submitter: true`（服务端填写提交者），一个 `multi_select` 字段 `picks`，`max_items: 3`。插入后自动跑一次“准备选票”，给每张照片加一个选项（选项名就是文件名）；以后加了照片，在工具栏再点一次“准备选票”。
 3. 运行模式下点照片就是选 / 取消；每人一条记录，只能改自己的，最多 `picks` 张。封面区是得票前 3 张，同票按目录顺序，由读取方计算，不写回。
 
 ### 一起听

@@ -21,7 +21,6 @@ on:
       - "notepads/GitActionv2.md"
       - "src/**"
       - "test/aicc_test/**"
-      - "doc/aicc/**"
 
 permissions:
   contents: read

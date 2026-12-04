@@ -18,7 +18,7 @@ use libopendan::SessionDir;
 use serde_json::{json, Value};
 
 fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/opendan/protocol/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/opendan/fixtures")
 }
 
 /// Copy a fixture into a temp dir and substitute `${FIXTURE_ROOT}`.
@@ -149,7 +149,7 @@ fn fixture_paths_fit_windows_checkout() {
                 "{}",
                 path.display()
             );
-            let repository_relative = format!("doc/opendan/protocol/fixtures/{}", relative.display());
+            let repository_relative = format!("test/opendan/fixtures/{}", relative.display());
             assert!(
                 repository_relative.encode_utf16().count() <= 210,
                 "{repository_relative}"

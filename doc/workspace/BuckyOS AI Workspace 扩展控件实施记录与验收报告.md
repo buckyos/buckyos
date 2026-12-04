@@ -137,7 +137,7 @@ DV 中发现并已修正的问题（都已重新部署后通过）：
 | 服务 | `store/src/ext.rs`（`check_composition`、`dependency_order`、`slot_cells_of`、`ext_dependents`、`narrowing` 扩到 slots、`ext_bundle_files`、合成 composite 源码）、`store/src/library.rs`、`store/src/pack.rs`（新）、`server/src/ext.rs`（`pack`、import 依赖闭包）、`server/src/lib.rs`（方法表 `ext.pack`） |
 | 服务测试 | `server/tests/ext.rs` `composite_controls_with_dependencies`；`store` 单测 `pack::tests`（2） |
 | websdk / CLI | `src/aiws_ext.ts`、`src/aiworkspace_client.ts`；`cli/modules/{aiws,pikg}.ts`；测试 `tests/aiws_ext.test.ts`（9）、`cli/tests/pikg_test.ts`（+1 composite 包） |
-| 例子 | `doc/workspace/hello-controls/{aiws-manifest.json,README.md,controls/hello-board/*,controls/hello-card/behavior.js}` |
+| 例子 | `src/frame/aiworkspace/examples/hello-controls/{aiws-manifest.json,README.md,controls/hello-board/*,controls/hello-card/behavior.js}` |
 | Desktop | `src/frame/desktop/src/app/aiworkspace/`：`ui/controls/composite/{definition.ts,Chrome.tsx,Inspector.tsx,model.ts}`、`ui/controls/registerControls.ts`、`ui/canvas/{catalog.ts,InsertCatalog.tsx,CanvasView.tsx,clipboard.ts,FlowSurface.tsx,render/RenderHost.tsx}`、`ui/extensions/{ExtensionsDialog.tsx,DefineControlDialog.tsx,controlSources.ts,bridge.ts,htmlRuntime.ts}`、`ui/shell/{dialogs.tsx,download.ts}`、`ui/sources/RelationsPanel.tsx`、`state/outline.ts`、`api/{client,session,types}.ts`、`offline/replicaSession.ts`、`aiworkspace.css`、`wasm/*`（重建）；`src/i18n/aiworkspace/{ext,wish,data}.ts`；共享 `controls/{composite.ts,composite_test.ts,solve.ts,catalog.ts,mod.ts}` 与 `aiws/controls.json`（重生成，目录加 `composite` 宿主自述）；Desktop README “Extension controls / Composite controls” |
 
 ### 8.3 与任务单的出入

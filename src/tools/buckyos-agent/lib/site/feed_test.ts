@@ -26,7 +26,7 @@ function assertInvalid(fn: () => unknown, includes: string): void {
 
 async function fixture<T>(name: string): Promise<T> {
   const url = new URL(
-    `../../../../../doc/opendan/protocol/fixtures/site/${name}`,
+    `../../../../../test/opendan/fixtures/site/${name}`,
     import.meta.url,
   );
   return JSON.parse(await Deno.readTextFile(url)) as T;

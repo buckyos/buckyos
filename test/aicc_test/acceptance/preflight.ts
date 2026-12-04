@@ -90,7 +90,7 @@ export async function runPreflight(): Promise<PreflightResult> {
     logicalEntrypoints,
   );
   const requirementsSource = await readFile(
-    join(repoRoot, "doc/aicc/aicc_e2e_test_requirements.md"),
+    join(repoRoot, "test/aicc_test/acceptance/aicc_e2e_test_requirements.md"),
     "utf8",
   );
   const sourceAssociations = parseCanonicalAssociationsFromRequirements(requirementsSource);

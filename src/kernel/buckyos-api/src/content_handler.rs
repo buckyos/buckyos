@@ -132,7 +132,7 @@ mod tests {
     fn handlers_are_part_of_identity_and_reject_unsafe_entries() {
         use ndn_lib::NamedObject;
         let mut doc: AppDoc =
-            serde_json::from_str(include_str!("../../../../doc/fixtures/appdoc-v1.json")).unwrap();
+            serde_json::from_str(include_str!("../testdata/appdoc-v1.json")).unwrap();
         let before = doc.gen_obj_id().0;
         doc.content_handlers = vec![
             json!({"handler_id":"editor","version":1,"selectors":[{"mime":"text/*"}],"intents":{"open":{"entry":{"type":"web","path":"/open?src={source}"},"priority":60}}}),

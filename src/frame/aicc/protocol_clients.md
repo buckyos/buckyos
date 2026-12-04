@@ -80,7 +80,7 @@ AICC_UPDATE_SERVER_CATALOG_DOC=1 cargo test -p aicc protocol_server_catalog_docu
 共同规则：
 
 - **入口：** 都在 `/kapi/aicc/` 下，不改网关。OpenAI 族的 base URL 是 `https://<zone>/kapi/aicc/openai/v1`。`/kapi/aicc/openai` 下的其它路径返回 404，不交给 kRPC。
-- **鉴权：** 只认 API Token：`Authorization: Bearer bkai_…`，组 token 和子账号 token 都可以；不接受会话 token 和 cookie。调用者是外部调用者，[用户策略](aicc_user_policy.md)里外部调用者的共同规则全部适用：只执行请求里的精确模型，不走路由和“不可用时”策略。
+- **鉴权：** 只认 API Token：`Authorization: Bearer bkai_…`，组 token 和子账号 token 都可以；不接受会话 token 和 cookie。调用者是外部调用者，[用户策略](../../../doc/aicc/aicc_user_policy.md)里外部调用者的共同规则全部适用：只执行请求里的精确模型，不走路由和“不可用时”策略。
 - **`model`：** 只接受精确模型名 `<provider_model_id>[:<variant>]@<provider_instance_name>`。其它值（包括 `llm.chat` 这样的用途名）、不存在的模型和无权使用的模型得到同一个 404：“The model `…` does not exist or you do not have access to it.”，不透露模型是否存在。
 - **不支持流式：** `stream: true` 返回 400，不做伪流式。
 - **不静默丢弃：** 每一层对象只接受下面写明的字段，其余字段返回 400 并在 `param` 里写明路径（例如 `messages[0].content[1].image_url.detail`）。不能映射的参数只在取默认值、等于没写时接受。`null` 等于没写。

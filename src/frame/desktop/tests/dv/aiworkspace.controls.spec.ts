@@ -1,6 +1,6 @@
 /* The control mechanism on a real Zone (notepads/aiworkspace-control-mechanism-todo.md §5): the owner's private schedule
  * (created on first use, the Agent commands and both official controls agreeing, a link landing on its record, a member
- * kept out) and the four examples of doc/workspace/control-examples built as they are in the repository — the TV screen
+ * kept out) and the four examples of src/frame/aiworkspace/examples/control-examples built as they are in the repository — the TV screen
  * with a video over 32 MiB chosen from the Zone, the time-limited control, the photo vote and listen together — with
  * the owner on the desktop and a second account on a phone. */
 
@@ -22,7 +22,7 @@ type J = any
 
 test.use({ viewport: { width: 1600, height: 1000 } })
 
-const EXAMPLES = resolve('../../../doc/workspace/control-examples/controls')
+const EXAMPLES = resolve('../aiworkspace/examples/control-examples/controls')
 const MEDIA = process.env.AIWS_DV_MEDIA_DIR ?? ''
 
 function media(name: string): Buffer {

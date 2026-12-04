@@ -4,7 +4,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 
 消费方：`site` 命令（`src/tools/buckyos-agent/commands/site.ts`、`lib/site/`）、HomeStation（读这个桶、收 FeedObject、给花园提供读取接口）、花园 App（默认模板 `src/tools/buckyos-agent/garden-template/`）、Desktop 的「Agent 浏览器」App、来源包的作者（Agent）。
 
-共用的样例在 [`fixtures/site/`](fixtures/site/)：`spider.json`、`feed.json`、`article.json`、`reading.json`、`read_batch.json`、`feed_object_vectors.json`。TS、Rust、Desktop 的测试读同一份。
+共用的样例在 [`fixtures/site/`](../../../test/opendan/fixtures/site/)：`spider.json`、`feed.json`、`article.json`、`reading.json`、`read_batch.json`、`feed_object_vectors.json`。TS、Rust、Desktop 的测试读同一份。
 
 ## 1. 名词
 
@@ -14,7 +14,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 | 来源（source） | 主人长期阅读的一个网站或它的一个栏目。`<source>` 是它的 id：`[a-z0-9-]`，1–48 个字符，不以 `-` 开头或结尾；缺省取主主机名的 `<site>`（Agent Browser Protocol §5.1） |
 | 保留来源 `_found` | 不属于任何来源、一次性收进来的网页（搜索找到的一篇，`site capture`，§5.7）。它不在 `spider.json` 的 `sources[]` 里，没有来源包和作业，不能授权给花园；只有文章和 `feed/_found.json` 用这个名字 |
 | 来源包 | 取一个来源的程序和它的说明，一个目录（§4） |
-| 文章 | 收录的一篇内容。`<article>` 就是规范化网址的 `<page>`（Agent Browser Protocol §5.1）：SHA-256 的前 16 个十六进制字符，向量在 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json) |
+| 文章 | 收录的一篇内容。`<article>` 就是规范化网址的 `<page>`（Agent Browser Protocol §5.1）：SHA-256 的前 16 个十六进制字符，向量在 [`fixtures/reflow_vectors.json`](../../../test/opendan/fixtures/reflow_vectors.json) |
 | 花园 | 主人自己的一个 `static-web` 或 `script` App，按 `spider.json` 的 `gardens` 读授权给它的来源（§3.1、§6） |
 | 维护者 | 现在维护这个库的 Agent 和它的 Goal（Spider 维护 Goal），记在 `spider.json` 的 `maintainer` |
 

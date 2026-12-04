@@ -103,7 +103,7 @@ cargo test -p libopendan -- --test-threads=1
 | `tests/session_runtime.rs` | session-runtime 与 Workspace 解耦（primary-runtime TODO）：Workspace 不选 runtime、子 Session 换 runtime 继承 Workspace、默认 cwd 与提示词里的 Workspace、cmd_skills 按声明基线 / 平台过滤与显式指定被拒、session token 与 `session.helper / task / token_refresh`（真实 `xagent`）、Session ↔ Workspace 的复制（中文路径、9 MiB、重试不重复、`--replace`、目录目标、拒绝的情形）与 `agent-session copy` |
 | `tests/outbound.rs` | 回复随 Turn 提交并沿来路发出、sink 不可达时保留并原样重发（同键同 ObjId）、被拒与路由不一致只记录不重试、没有 sink 时不产生 outbox |
 | `tests/plan_simple.rs`、`tests/plan_simple_async.rs` | plan session（真实 Jarvis 包）：类与函数契约、只读 Workspace、注入前后崩溃恢复；一口气建列表与依赖顺序、上游结束先于 plan 推理派下游、验证 Todo、上游失败 → blocked → retry、结束时停止在跑的工作、并发闸挡住与补派、用户消息 → `todo update` → work session 取入更新、`todo pause/resume/stop`、plan 暂停时输入积压与级联 |
-| `tests/fixtures.rs` | 参考实现在 `doc/opendan/protocol/fixtures` 每个场景上满足 `expected.json`；`14_input_bus` 的记录处理、拒绝原因与逐字节渲染 |
+| `tests/fixtures.rs` | 参考实现在 `test/opendan/fixtures` 每个场景上满足 `expected.json`；`14_input_bus` 的记录处理、拒绝原因与逐字节渲染 |
 | `tests/xagent_lib.rs` | 无队列 work Session 与 `prompt.initial_inputs`、`WAIT_USER_MSG` 的模板语义、`TurnClosed` / `TurnOpen`、behavior 冻结 / 补冻结 / 缺失冻结、三种 Agent State 实现结果一致、Sub Session（父等待汇报、`session:<sid>` 回填、数量与深度、交互式子提问、stop 级联、进度半订阅）、驱动者停止请求、on_context_switch 前的半订阅快照、timer bridge |
 | `tests/xagent_cli.rs` | `xagent` 可执行文件（本地 OpenAI 兼容 mock）：`new --no-run` / `run` / `post` / `ctl` / `status` / `list` / `xllm` / `schema` 的退出码与 stdout 单个 JSON、无队列投递拒绝、ui 模板等输入与同一 Turn 续答、经 `shell` 的 `agent-session create-worksession --wait`、xllm 接手后由 xagent 提交结束、第二个驱动者 Busy 与 SIGINT、`serve` |
 | `tests/notify.rs` | 系统通知（通知人 TODO §5 的 V07–V13、V15–V18）：Work 经通知提问、等待与回填（来源、截止时间、HumanInput 等待原因）；超时 / 忽略 / 撤销作为结果；stop 撤销；卸载期间被回答；没有服务时维持原报错；UI 的 `_notify` 观察不开 Turn；`agent-session notify` 发送 / 列出 / 代答 / 拒绝代答本 Session 的 / 已结束返回冲突、`xagent notify` 扮演用户；Supervisor recheck 重新装载等待中的 Work。崩溃窗口见 `tests/crash.rs` 的 `asking_through_a_notification_survives_a_crash_at_every_stage`，Goal 问题见 `tests/goal_session.rs` 的 `goal_questions_reach_the_user_and_answers_come_back` |
@@ -112,7 +112,7 @@ cargo test -p libopendan -- --test-threads=1
 | `tests/goal_replay.rs` | （`--ignored`）Goal 的真实模型样例（本机 Zone 的 AICC）：意图分析、交接、改写与升级、失败与求助、自我维护、一次 Activation 的成本 |
 | `tests/dv_kmsg.rs` | （`--ignored`）真实 kmsg 服务：幂等建队列 / 订阅、消费与累积 ack、finished 后拒绝并 ack；在 DV Test OOD 上以 root 运行 `cargo test -p libopendan --test dv_kmsg -- --ignored` |
 
-重新生成 fixtures / JSON Schema：`cargo run -p libopendan --example fixtures -- ../doc/opendan/protocol/fixtures`（在 `src/` 下执行）。
+重新生成 fixtures / JSON Schema：`cargo run -p libopendan --example fixtures -- ../test/opendan/fixtures`（在 `src/` 下执行）。
 
 生成器将超长 fixture 路径缩短为 `_files/<编号>`，并写入 `_paths.json` 映射，避免 Windows checkout 超过路径长度限制；测试加载时还原完整路径。格式见 [协议 fixtures](../../../doc/opendan/protocol/README.md#3-机器可读材料)。
 

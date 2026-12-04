@@ -187,7 +187,7 @@ Protocol 内部错误还保留 request id、retry-after 与是否可重试等信
 - [Model Driver 与逻辑模型 FS 冻结设计](frozen_model_driver_and_logical_model_fs.md)
 - [Provider 实现冻结设计](frozen_provider_implementation.md)
 - [内部模块架构](internal_module_architecture.md)
-- [Provider operation 绑定](provider_operation_bindings.md)
+- [Provider operation 绑定](../../src/frame/aicc/provider_operation_bindings.md)
 
 ## Decision typed 扩展（2026-09-25）
 

@@ -5,7 +5,7 @@ import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 /**
  * Home of the Agent browser on a phone (Agent browser product upgrade TODO §3.6) on the mock runtime: its six blocks —
  * news and status, the Agent's to-dos, papers and gardens, websites signed in to, sources, stats. The sources are the
- * shared samples of doc/opendan/protocol/fixtures/site/, put into the mock Spider library before the App opens
+ * shared samples of test/opendan/fixtures/site/, put into the mock Spider library before the App opens
  * (`window.__agentBrowserMockSeed`), with HomeStation's own sources and threads, the Agent browser's notifications and
  * the browser's sign-ins. The specs play the Agent's side by writing the library (`window.__agentBrowserMock.site`),
  * the tasks (`.tasks`) and the sign-ins (`.home`), and replace `askAgent` to see what the Agent is asked. The gardens

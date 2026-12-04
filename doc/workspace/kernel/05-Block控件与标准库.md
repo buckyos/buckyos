@@ -82,7 +82,7 @@ HTML 代码在编辑模式下不随打开文档自动运行：显示静态快照
 | `aiws.mediaUrl(binding, member?, options?)` | 绑定的音视频资产（或绑定目录的一个成员）可 Range 播放的流式地址（`asset.stream_url`），不必整块读成字节。host API 7 起可带 `options` 改取派生档：`{ purpose: 'thumbnail', width, height }` 是按这个 CSS 像素框取的静图（图片本身，视频或 PDF 的海报，没有海报时是 Preview 管线取的帧或首页）；`{ purpose: 'inline' }` 是视频或动图的内嵌视频档（≤720p MP4），最多等 20 秒。两者在暂时没有时答 `null`：扩展显示自己的静图（内嵌档还在生成的，过一会儿再问可能就有了）。`input(name).bytes({ purpose: 'thumbnail', width, height })` 同理给出静图的字节。不带 `options` 仍是原文件；声明 6 及以下的定义忽略 `options` |
 | `aiws.on('action:<id>', …)` | 接收宿主转来的声明动作（见下节的 `forward`） |
 
-用到全部这些成员的例子是 [control-examples](../control-examples/README.md) 的“一起听”。
+用到全部这些成员的例子是 [control-examples](../../../src/frame/aiworkspace/examples/control-examples/README.md) 的“一起听”。
 
 定义、运行资源及必要静态快照随工作区保存、Clone 和导出。缺失定义、未知版本、不支持的数据类型、依赖不可用和扩展被禁用应分别解释；通用只读视图保留原始数据与引用，不能靠删除未知内容完成打开。
 
@@ -179,7 +179,7 @@ slot 中的用户内容是真实 Block，具有稳定身份。修改控件背景
 | 事件的 `from { projection, role? }` | 运行态下按下该投影中这个 `role`（缺省 `body`）的节点时引发，参数为 `{ item, projection }` |
 | 事件的 `on` | 默认处理：实例没有为该事件绑定处理时执行 |
 
-例子见 [control-examples](../control-examples/README.md)：电视屏（`media`）、限时可见（`visible`、`viewer` 投影）、照片投票（`members`、`mark`、`counts` 投影与事件默认处理）。
+例子见 [control-examples](../../../src/frame/aiworkspace/examples/control-examples/README.md)：电视屏（`media`）、限时可见（`visible`、`viewer` 投影）、照片投票（`members`、`mark`、`counts` 投影与事件默认处理）。
 
 ### 布局归属与组合操作
 

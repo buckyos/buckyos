@@ -1123,7 +1123,7 @@ test("LLM acceptance exposes only the breaking-change chat method", async () => 
 
 test("canonical requirements preserve separate api_type and method value sets", async () => {
   const source = await readFile(
-    join(here, "../../../doc/aicc/aicc_e2e_test_requirements.md"),
+    join(here, "aicc_e2e_test_requirements.md"),
     "utf8",
   );
   const associations = parseCanonicalAssociationsFromRequirements(source);

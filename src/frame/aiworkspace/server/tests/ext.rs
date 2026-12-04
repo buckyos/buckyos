@@ -1029,7 +1029,7 @@ fn agents_install_package_files_under_rule_a() {
     })
 }
 
-/// The 控件机制 examples (doc/workspace/control-examples): each builds as it is and its definition carries what the hosts
+/// The 控件机制 examples (src/frame/aiworkspace/examples/control-examples): each builds as it is and its definition carries what the hosts
 /// need — the actions, the projected event with its default handler, the outline's `def_actions`; manifest 4's keys
 /// are refused below it and checked (控件机制 TODO G13, G17, G19, H2).
 #[test]
@@ -1037,7 +1037,7 @@ fn control_examples_and_manifests() {
     run_test(|| async move {
         let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
         workspace(&mut srv, "Examples").await;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../doc/workspace/control-examples/controls");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/control-examples/controls");
         let files_of = |name: &str| -> Vec<(String, String)> {
             let mut files: Vec<(String, String)> = std::fs::read_dir(root.join(name)).unwrap()
                 .map(|e| { let e = e.unwrap(); (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap()) })

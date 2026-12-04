@@ -2,7 +2,7 @@
  * (Personal Site Protocol §2–3; Spider–garden split TODO §3.12 K1, K2), read with the owner's session through the
  * bucket client. What the App writes is the owner's own: into `spider.json` (with `If-Match`) the answer to an upgrade
  * request, a source paused or resumed, the reading records switched on or off, which sources a garden may read; and
- * the reading records cleared. Samples: doc/opendan/protocol/fixtures/site/. */
+ * the reading records cleared. Samples: test/opendan/fixtures/site/. */
 
 import { normalizeUrl, rulesMatch, type Library, type MatchRule } from './urls'
 

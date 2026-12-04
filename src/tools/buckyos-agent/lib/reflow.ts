@@ -2,7 +2,7 @@
 // Browser share: the normalized URL, `<site>`, `<page>` (an article's id) and
 // the match rules of a source. Rules: doc/opendan/protocol/Agent Browser
 // Protocol.md §5.1; both sides are checked against
-// doc/opendan/protocol/fixtures/reflow_vectors.json.
+// test/opendan/fixtures/reflow_vectors.json.
 
 export class ReflowError extends Error {
   constructor(message: string) {

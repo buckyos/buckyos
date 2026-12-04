@@ -31,7 +31,7 @@ async function assertRejects(fn: () => Promise<unknown>, includes: string): Prom
 // The vectors the Desktop's Agent Browser is checked against as well.
 const VECTORS = JSON.parse(
   await Deno.readTextFile(
-    new URL("../../../../doc/opendan/protocol/fixtures/reflow_vectors.json", import.meta.url),
+    new URL("../../../../test/opendan/fixtures/reflow_vectors.json", import.meta.url),
   ),
 ) as {
   normalize: { url: string; normalized: string; site: string; page: string }[];

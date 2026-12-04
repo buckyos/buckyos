@@ -37,7 +37,7 @@
 - [`match_rule.md`](match_rule.md)
 - [`aicc_router.md`](aicc_router.md)
 - [`driver_metadata_update_protocol.md`](driver_metadata_update_protocol.md)
-- [`aicc_e2e_test_requirements.md`](aicc_e2e_test_requirements.md)
+- [`aicc_e2e_test_requirements.md`](../../test/aicc_test/acceptance/aicc_e2e_test_requirements.md)
 
 ## 2. 重建范围
 

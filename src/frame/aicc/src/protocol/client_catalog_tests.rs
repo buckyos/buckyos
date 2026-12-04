@@ -1,4 +1,4 @@
-//! Keeps `doc/aicc/protocol_clients.md` in step with the registered protocol
+//! Keeps `src/frame/aicc/protocol_clients.md` in step with the registered protocol
 //! clients. Adding, removing or reshaping a client fails this test until the
 //! catalog below and the document are updated with it.
 
@@ -109,7 +109,7 @@ fn protocol_client_catalog_document_matches_the_registry() {
     let rendered = render(&codecs, &catalog.custom_provider_adapter_ids());
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../doc/aicc/protocol_clients.md"
+        "/protocol_clients.md"
     );
     let document = std::fs::read_to_string(path).unwrap();
     let (head, rest) = document

@@ -144,7 +144,7 @@ M3.1-Flash 归 `minimax-standard`（沿用 11-16 前对 Preview 的归档，weig
 ## 7. 验证
 
 - `cargo test -p aicc --lib -- --test-threads=1`（`src/`，Windows）：790 通过、11 失败。11 个失败与改动前基线完全相同，全部在 `service::cloud_update`（5）与 `storage`（6），是本机沙箱的临时目录 / SQLite 权限问题。改动前基线为 789 通过、11 失败；新增 1 个用例。
-- `pnpm run acceptance:preflight`：通过；`pnpm run acceptance:self-test`：162/162。运行前把 `doc/aicc/aicc_e2e_test_requirements.md` 临时转为 LF，结束后从备份恢复原 CRLF 文件。
+- `pnpm run acceptance:preflight`：通过；`pnpm run acceptance:self-test`：162/162。运行前把 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 临时转为 LF，结束后从备份恢复原 CRLF 文件。
 - 新价格与关键事实另做了独立复核：Kimi highspeed 价格行和方舟 Seed / DeepSeek 价格行直接核对官方页面原始导出；MiniMax 国际/国内价格页与 qwen4-max 中英文页由第二次独立抓取确认。
 - 未执行：完整 workspace 测试、`buckyos-build.py` 构建、部署后回读、T1 / T1.5 / T2、真实 Provider 调用（费用 0）。
 

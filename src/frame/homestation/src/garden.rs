@@ -645,7 +645,7 @@ mod tests {
     fn read_batches_are_checked_whole() {
         let one = r#"[{"article":"7eec8758d56a244a","source":"news-yahoo-co-jp","opened_at":1764003000000,"dwell_ms":42000,"max_scroll":100}]"#;
         assert!(check_read_batch(one.as_bytes()).is_ok());
-        let fixture = include_str!("../../../../doc/opendan/protocol/fixtures/site/read_batch.json");
+        let fixture = include_str!("../../../../test/opendan/fixtures/site/read_batch.json");
         assert!(check_read_batch(fixture.as_bytes()).is_ok());
         for broken in [
             "[]",

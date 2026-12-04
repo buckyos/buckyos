@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const repository = fileURLToPath(new URL('../../', import.meta.url));
-export const runPath = 'doc/ai-canvas/e2e/runs/2026-09-28/browser-journey/';
+export const runPath = 'test/canvas_e2e/runs/2026-09-28/browser-journey/';
 export const rubricVersion = 'canvas-semantic-2026-09-28.1';
 export const digest = value => createHash('sha256').update(value).digest('hex');
 export const hasEvidence = () => existsSync(repository + runPath + 'manifest.json');

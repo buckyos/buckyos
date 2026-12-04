@@ -1,6 +1,6 @@
 ﻿# AICC 验收架构、执行入口与任务拆分
 
-> 历史 L1-L4 拆分资料。本目录层级不作为 Beta 2.2 发布门禁；当前验收边界和顺序以 `doc/aicc/aicc_e2e_test_requirements.md` 的 T1/T1.5/T2/T3 为准。
+> 历史 L1-L4 拆分资料。本目录层级不作为 Beta 2.2 发布门禁；当前验收边界和顺序以 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 的 T1/T1.5/T2/T3 为准。
 
 定义 L1/L2/L3/L4 架构、统一执行脚本、CI 与手工边界、里程碑、分层用例入口、执行命令和实现任务拆分。
 

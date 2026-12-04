@@ -186,7 +186,7 @@
 
 - `cargo test -p aicc --lib -- --test-threads=1`（`src/`，Windows）：789 通过、11 失败。失败全部在 `service::cloud_update` 与 `storage`（`tempfile` 目录 `PermissionDenied`、SQLite “unable to open database file”），与本轮改动无关，是本机沙箱环境问题；未在其他平台重跑。
 - 新增/修改用例全部通过：见维护手册 §2.5 列表，另有 `claude_account_models_are_matched_with_every_declared_preset`、`remaining_model_metadata_matches_official_model_cards_and_catalog`、计数断言更新。
-- `pnpm run acceptance:preflight`：通过（需把 `doc/aicc/aicc_e2e_test_requirements.md` 临时转为 LF，见手册 §2.5；运行后已恢复）。`pnpm run acceptance:self-test`：162/162（同样条件；CRLF 检出下 160/162，失败两项即该解析问题）。
+- `pnpm run acceptance:preflight`：通过（需把 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 临时转为 LF，见手册 §2.5；运行后已恢复）。`pnpm run acceptance:self-test`：162/162（同样条件；CRLF 检出下 160/162，失败两项即该解析问题）。
 - 未执行：完整 workspace 测试、`buckyos-build.py` 构建、部署后回读有效 metadata 来源与目录、T1 / T1.5 / T2、Jarvis 实际调用。真实 Provider 调用与费用为 0。
 
 ## 8. 风险与后续

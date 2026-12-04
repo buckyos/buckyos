@@ -409,7 +409,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 - `<site>`：规范化网址的主机名（不带端口，去掉末尾的点），点换成短横线；换完不含短横线的加后缀 `-host`。`www.facebook.com` → `www-facebook-com`，`localhost` → `localhost-host`。不同的主机名可能得到同一个 `<site>`（`a-b.com` 和 `a.b.com`）。
 - `<page>`：规范化网址（UTF-8）的 SHA-256 的前 16 个十六进制字符，小写。
 - 匹配规则（Spider 库 `spider.json` 的 `sources[].match` 用它）：`host` 是小写的主机名，不带端口；`path` 以 `/` 开头，是通配：`*` 匹配任意一段字符（含 `/`，也可以是空的），其余字符按原样比较，区分大小写，要从头到尾对上；省略等于 `/*`。比较的是规范化网址的主机名（去掉末尾的点）和序列化之后的路径（百分号编码的形式），不含查询串。
-- 这些算法有一份共用的测试向量 [`fixtures/reflow_vectors.json`](fixtures/reflow_vectors.json)（文件名和字段名是一期留下的）：`normalize` 是一组 `{url, normalized, site, page}`，`invalid` 是不在规则之内的网址，`match` 是一组 `{manifest_match, url, matches}`。`site` 命令（`src/tools/buckyos-agent/lib/reflow.ts`）的测试用它，Desktop 的 App（`site/urls.ts`）按它实现、在 e2e（`agent-browser.urls.spec.ts`）里核对。
+- 这些算法有一份共用的测试向量 [`fixtures/reflow_vectors.json`](../../../test/opendan/fixtures/reflow_vectors.json)（文件名和字段名是一期留下的）：`normalize` 是一组 `{url, normalized, site, page}`，`invalid` 是不在规则之内的网址，`match` 是一组 `{manifest_match, url, matches}`。`site` 命令（`src/tools/buckyos-agent/lib/reflow.ts`）的测试用它，Desktop 的 App（`site/urls.ts`）按它实现、在 e2e（`agent-browser.urls.spec.ts`）里核对。
 
 ### 5.2 App 的外壳
 

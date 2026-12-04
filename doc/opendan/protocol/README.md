@@ -35,8 +35,10 @@ Workspace 改造新增稳定 ID、Agent State 登记和不可变执行快照；�
 
 ## 3. 机器可读材料
 
-- `schema/*.schema.json`：由 `libopendan::protocol::json_schemas()` 导出，覆盖全部持久结构（`cargo run -p libopendan --bin xagent -- schema <dir>` 可重新导出）。
-- `fixtures/<NN>_<scenario>/`：由 `cargo run -p libopendan --example fixtures -- doc/opendan/protocol/fixtures` 生成的黄金目录。每个场景包含 `agent_root/`、`app/<sid>/`、`kmsg/`（开发用文件队列，语义同 kmsg）和 `expected.json`。文件里的绝对路径已替换为 `${FIXTURE_ROOT}`，使用前替换为拷贝后的场景目录。
+机器可读材料是测试数据，放在仓库的 [`test/opendan/`](<../../../test/opendan/>) 下。
+
+- [`test/opendan/schema/*.schema.json`](<../../../test/opendan/schema/>)：由 `libopendan::protocol::json_schemas()` 导出，覆盖全部持久结构（`cargo run -p libopendan --bin xagent -- schema <dir>` 可重新导出）。
+- [`test/opendan/fixtures/<NN>_<scenario>/`](<../../../test/opendan/fixtures/>)：在 `src/` 下运行 `cargo run -p libopendan --example fixtures -- ../test/opendan/fixtures` 生成的黄金目录（JSON Schema 同时写到旁边的 `schema/`）。每个场景包含 `agent_root/`、`app/<sid>/`、`kmsg/`（开发用文件队列，语义同 kmsg）和 `expected.json`。文件里的绝对路径已替换为 `${FIXTURE_ROOT}`，使用前替换为拷贝后的场景目录。
 - 为支持 Windows checkout，场景内相对路径超过 160 个 UTF-16 单元的文件保存在 `_files/<编号>`；可选的 `_paths.json` 记录「短路径 → 原始相对路径」，统一用 `/` 分隔。消费方复制场景后先按映射还原文件，再替换占位符；文件内容、协议 ID 和哈希保持原样。Rust 生成器和 fixture 测试自动处理此映射。
 - `expected.json` 的 `sessions[]` 记录解析结果（state 摘要、live_run、run.json 的门槛与在途、worklog 边界），`next` 记录符合协议的 runner 下一步必须做什么。Rust 参考实现用 `tests/fixtures.rs` 在每个场景上验证 `next`；其它语言应跑同一组断言。
 

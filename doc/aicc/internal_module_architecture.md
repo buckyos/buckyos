@@ -194,7 +194,7 @@ protocol/
     └── minimax_messages         残余待定
 ```
 
-目录表示职责，不要求每个叶子都立即拆成文件。首版只实现已经映射到 AICC ApiType 且通过合同测试的 operation。每个叶子是一个独立注册的协议客户端，只注册自己实现的 operation；当前清单以 [`protocol_clients.md`](protocol_clients.md) 为准。
+目录表示职责，不要求每个叶子都立即拆成文件。首版只实现已经映射到 AICC ApiType 且通过合同测试的 operation。每个叶子是一个独立注册的协议客户端，只注册自己实现的 operation；当前清单以 [`protocol_clients.md`](../../src/frame/aicc/protocol_clients.md) 为准。
 
 ### 4.2 基础 codec 与 dialect
 

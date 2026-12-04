@@ -62,7 +62,7 @@ ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seco
 HomeStation 的规则分进待读列表；花园（主人自己的 App）经 HomeStation 的读取接口 `/home/<user>/garden/<AppInstanceId>/…` 读授权给它的来源。
 契约是 [`doc/opendan/protocol/Personal Site Protocol.md`](../../../doc/opendan/protocol/Personal%20Site%20Protocol.md)（Spider Library Protocol），
 HomeStation 一侧见 [`doc/homestation/HomeStation 协议与实现.md`](../../../doc/homestation/HomeStation%20协议与实现.md)，共用样例在
-`doc/opendan/protocol/fixtures/site/`。`site --help` 列出全部子命令、来源包的格式和退出码。
+`test/opendan/fixtures/site/`。`site --help` 列出全部子命令、来源包的格式和退出码。
 
 ```bash
 site init --language zh-CN --topics 国际,科技,体育                     # 建 spider.json（已有就不动）
@@ -94,7 +94,7 @@ site reading [--compact] | visits [--days 7]
 
   `extract.ts` 不 import 包外的东西：解析用 `ctx.html / ctx.xml / ctx.feed / ctx.blocks`，失败用全局的 `SiteError`。
 - **网址规则**（`lib/reflow.ts`，文件名是重排留下的）：规范化网址、`<site>`、页面散列（就是文章 id）和来源 `match` 的匹配规则（`rulesMatch`），
-  和 Desktop 的 Agent 浏览器（`site/urls.ts`）共用一份测试向量 `doc/opendan/protocol/fixtures/reflow_vectors.json`（`lib/reflow_test.ts`）。
+  和 Desktop 的 Agent 浏览器（`site/urls.ts`）共用一份测试向量 `test/opendan/fixtures/reflow_vectors.json`（`lib/reflow_test.ts`）。
 - **推荐来源**：`site-sources/recommended.json`（`buckyos.spider.recommended/1`）列出上面六个样板和它们的话题、语言、`needs`、每个话题的推荐
   关键词。Agent 浏览器的推荐来源列表读它（选了的发 `Preset: <id>`，Work 直接复制样板、`site try --limit 1`、安装，不探索）；HomeStation 用
   `include_str!` 编进去，给 AI Thread 的推荐向导用（`lib/site/recommended_test.ts` 核对清单和目录一致）。

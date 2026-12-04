@@ -79,7 +79,7 @@ Provider Instance 的名称、凭据、区域和用户自定义 `base_url` 属�
 
 ### 2.1 协议客户端
 
-AICC 内部是一组协议客户端（代码里叫 Protocol Adapter，ID 是 `protocol_adapter_id`）。一个客户端实现一种 API 类型：一组 endpoint 路径、请求和响应结构、凭据放在哪个头。客户端只注册自己实现的 operation 和 codec，不把其它客户端的 operation 拷进自己名下；组合 Adapter 和 `component_adapter_ids` 已删除。全部客户端的层、协议族、基础客户端、是否对自定义开放、operation 列表和方言的残余差异见 [`protocol_clients.md`](protocol_clients.md)，该清单由测试与注册表逐项校验。
+AICC 内部是一组协议客户端（代码里叫 Protocol Adapter，ID 是 `protocol_adapter_id`）。一个客户端实现一种 API 类型：一组 endpoint 路径、请求和响应结构、凭据放在哪个头。客户端只注册自己实现的 operation 和 codec，不把其它客户端的 operation 拷进自己名下；组合 Adapter 和 `component_adapter_ids` 已删除。全部客户端的层、协议族、基础客户端、是否对自定义开放、operation 列表和方言的残余差异见 [`protocol_clients.md`](../../src/frame/aicc/protocol_clients.md)，该清单由测试与注册表逐项校验。
 
 **只有两类调整需要发版本：API 类型升级、协议客户端升级**（新增或修改客户端，包括方言；同时修改客户端清单）。其余调整都必须能靠更新配置文件完成，包括内置 Provider 的能力升级：给某家加模型、让它多用一个已有的客户端、改它的模型规则、把协议里的模型名映射到 AICC 标准模型名，都只改 `driver_metadata/*.json`，可以在线下发。模型目录可以在线更新；目录不认识的模型名就是不识别。能用配置表达的差异不得写进客户端代码。
 
@@ -105,7 +105,7 @@ derived protocol_adapter_id
 - 派生 Adapter 只覆盖差异点，未覆盖行为保持基础协议语义；
 - 删除派生 Adapter、Profile、Rules 和测试后，基础 Adapter 的代码、schema 和行为不变。
 
-当前注册的客户端及其 `protocol_family_id`、`base_adapter_id` 以 [`protocol_clients.md`](protocol_clients.md) 为准，本文不另抄一份。
+当前注册的客户端及其 `protocol_family_id`、`base_adapter_id` 以 [`protocol_clients.md`](../../src/frame/aicc/protocol_clients.md) 为准，本文不另抄一份。
 
 新接口 Adapter 与兼容 Adapter 是平级实现。兼容 Adapter 不继承新接口 Adapter，也不通过调用新接口失败后回退旧接口。两者只允许复用低层、无状态且协议中立的组件，例如 HTTP transport、SSE framing、通用 JSON/错误工具和 AICC normalized IR；endpoint path、request schema、response event、错误映射和能力声明保持各自内聚。
 
@@ -128,7 +128,7 @@ Provider Profile/Rules 必须在路由前得到一个确定的客户端和 opera
 ### 2.1.1 可执行绑定表的事实源
 
 完整的 `provider × 客户端 × api_type × operation` 关系见
-[`provider_operation_bindings.md`](provider_operation_bindings.md)，客户端一列是实际选中的客户端。
+[`provider_operation_bindings.md`](../../src/frame/aicc/provider_operation_bindings.md)，客户端一列是实际选中的客户端。
 运行时通过 `protocol_adapter.list` 返回当前注册的 Adapter、operation、API type 和执行模式；
 Provider Rules 再给出每个模型的 operation 选择。`call::tests::every_builtin_provider_operation_has_a_golden_lowering_binding`
 从这两份事实源生成、去重并校验全部内置绑定及文档（当前 132 条）。因此新增或删除绑定必须修改

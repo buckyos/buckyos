@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Longest path a fixture file may have inside its scenario, and inside the
-/// repository (`doc/opendan/protocol/fixtures/<scenario>/…`), for a Windows
+/// repository (`test/opendan/fixtures/<scenario>/…`), for a Windows
 /// checkout.
 const MAX_SCENARIO_PATH: usize = 160;
 const MAX_REPOSITORY_PATH: usize = 210;
-const REPOSITORY_PREFIX: &str = "doc/opendan/protocol/fixtures/";
+const REPOSITORY_PREFIX: &str = "test/opendan/fixtures/";
 
 /// Files whose path is too long for a Windows checkout go to `_files/<n>`,
 /// listed in `_paths.json` ([`expand`] puts them back).

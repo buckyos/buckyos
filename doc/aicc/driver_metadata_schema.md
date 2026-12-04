@@ -405,7 +405,7 @@ Model Driver 可以给精确模型写相对价格，作为各 Provider 比例价
 
 Provider Rules 与 Known Provider 支持到 `schema_revision: 2`。下表字段都要求 revision 2，revision 更低的文档带这些字段时
 catalog 构建失败。字段语义、客户端集合与绑定解析顺序见 [Provider schema](provider_profile_schema.md#21-协议客户端)
-§2.1 与 §5.2，客户端清单见 [protocol_clients.md](protocol_clients.md)。
+§2.1 与 §5.2，客户端清单见 [protocol_clients.md](../../src/frame/aicc/protocol_clients.md)。
 
 | 文档 | 字段 | 约束 |
 | --- | --- | --- |

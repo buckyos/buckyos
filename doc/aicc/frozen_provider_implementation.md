@@ -5,7 +5,7 @@
 冻结日期：2026-09-14
 
 本文冻结 Provider 的实现分解、装配路径和扩展规则。当前完整执行绑定由
-[provider_operation_bindings.md](provider_operation_bindings.md) 生成并由 golden test 校验，不在本文手抄第二份易漂移矩阵。
+[provider_operation_bindings.md](../../src/frame/aicc/provider_operation_bindings.md) 生成并由 golden test 校验，不在本文手抄第二份易漂移矩阵。
 
 ## 1. 冻结模型
 
@@ -91,7 +91,7 @@ Beta 2.2 内置 Provider Profile 基线：
 | `zone-aicc` | `aicc-krpc` | `aicc-models`（上游的 Provider 视图）；支持 API Token 与跨 Zone 动态登录（`login_profile: zone-aicc`） |
 | `custom` | 用户显式选择的、对自定义开放的客户端 | `standard-models` 或 configured/static fallback |
 
-默认 adapter 之外的客户端由各 Known Provider 的 `extra_protocol_adapters` 声明，完整客户端清单见 [protocol_clients.md](protocol_clients.md)，各 Provider 的绑定见 [provider_operation_bindings.md](provider_operation_bindings.md)。`standard-models` 按默认客户端的协议族选择 OpenAI、Claude 或 Gemini 的模型列表。
+默认 adapter 之外的客户端由各 Known Provider 的 `extra_protocol_adapters` 声明，完整客户端清单见 [protocol_clients.md](../../src/frame/aicc/protocol_clients.md)，各 Provider 的绑定见 [provider_operation_bindings.md](../../src/frame/aicc/provider_operation_bindings.md)。`standard-models` 按默认客户端的协议族选择 OpenAI、Claude 或 Gemini 的模型列表。
 
 “内置”表示行为实现和验收基线，不表示把 Provider Rules 硬编码进 Rust。每个渠道 vendor 必须有独立 `.provider.json`；每个原厂模型 vendor 必须有独立 `.model.json`。
 
@@ -166,7 +166,7 @@ Provider 停止、禁用、删除、reload 替换或服务退出时，必须先�
 4. 如需机器 discovery，实现独立 `ProviderDiscovery` 并在行为 registry 注册稳定 behavior id；
 5. Provider builtin 模块只负责无法由 catalog 表达的连接或登录行为；
 6. 增加 request/response/error/SSE/native task golden tests 和装配测试；
-7. 同步更新由测试校验的客户端清单 [protocol_clients.md](protocol_clients.md)，方言写明残余差异。
+7. 同步更新由测试校验的客户端清单 [protocol_clients.md](../../src/frame/aicc/protocol_clients.md)，方言写明残余差异。
 
 ### 7.3 修改已有 Provider
 

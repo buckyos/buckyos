@@ -9,7 +9,7 @@ use buckyos_api::HOMESTATION_BUCKET_SPIDER;
 use common::*;
 use serde_json::{json, Value};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/opendan/protocol/fixtures/site");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../test/opendan/fixtures/site");
 const YAHOO_ARTICLE: &str = "7eec8758d56a244a";
 const NIKKEI_ARTICLE: &str = "1111111111111111";
 

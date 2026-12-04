@@ -296,7 +296,7 @@ test('Q24: on a workspace\'s own host the home folder is reached too: a new cont
 
 test('aiws.asset: an HTML control takes a file of its assets as a blob URL (hello-card\'s check.svg)', async ({ page, api }) => {
   const { readFileSync, readdirSync } = await import('node:fs')
-  const dir = '../../../doc/workspace/hello-controls/controls/hello-card'
+  const dir = '../aiworkspace/examples/hello-controls/controls/hello-card'
   const ws = await api.rpc(ALICE, 'ws.create', { title: `asset ${Date.now()}` }) as { workspace_id: string; epoch: string }
   const built = await api.rpc(ALICE, 'ext.build', { workspace_id: ws.workspace_id, files: readdirSync(dir).map((name) => ({ name, base64: readFileSync(`${dir}/${name}`).toString('base64') })) }) as J
   expect(built.status, JSON.stringify(built)).toBe('accepted')

@@ -5,7 +5,7 @@ import { normalizeUrl, rulesMatch, siteOfHost, type MatchRule } from '../../../s
 /**
  * The address and match rules the App applies to the owner's Spider library (src/app/agent-browser/site/urls.ts) are
  * the rules of the `site` command and of the Agent Service: the shared vectors of
- * doc/opendan/protocol/fixtures/reflow_vectors.json say what they give. The page ids of the vectors are the reflow's,
+ * test/opendan/fixtures/reflow_vectors.json say what they give. The page ids of the vectors are the reflow's,
  * which the App no longer has.
  */
 
@@ -15,7 +15,7 @@ interface Vectors {
   match: Array<{ manifest_match: MatchRule[]; url: string; matches: boolean }>
 }
 
-const vectors = JSON.parse(readFileSync(new URL('../../../../../../doc/opendan/protocol/fixtures/reflow_vectors.json', import.meta.url), 'utf8')) as Vectors
+const vectors = JSON.parse(readFileSync(new URL('../../../../../../test/opendan/fixtures/reflow_vectors.json', import.meta.url), 'utf8')) as Vectors
 
 /** An address the library can have a source for: its normalized URL and site name, or what is wrong with it. */
 function addressOf(url: string): { normalized: string; site: string } {

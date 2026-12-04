@@ -1,5 +1,5 @@
 /* What a spec (or a hand in the console) puts in place before the App's mock is loaded:
- * `window.__agentBrowserMockSeed`. The e2e specs seed the shared samples of doc/opendan/protocol/fixtures/site/ into
+ * `window.__agentBrowserMockSeed`. The e2e specs seed the shared samples of test/opendan/fixtures/site/ into
  * the Spider library this way, and play the Agent's side after through `window.__agentBrowserMock.site`. */
 
 import type { AvailabilityPreset } from '../../app-service/availability'

@@ -1,7 +1,7 @@
 // The FeedObject shell of an article and the Markdown it wraps: Personal Site
 // Protocol §3.4. A shell is valid when HomeStation's `validate_feed_object`
 // (src/frame/homestation/src/protocol.rs) accepts it; both sides are checked
-// against doc/opendan/protocol/fixtures/site/feed_object_vectors.json.
+// against test/opendan/fixtures/site/feed_object_vectors.json.
 
 import { ndn } from "buckyos";
 import { SiteError } from "./types.ts";

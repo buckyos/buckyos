@@ -199,7 +199,7 @@ test('[ext] the CLI alone: a local control built, exported, packed, installed an
 
 // ---- P1 (notepads/done/aiworkspace-extension-p1-todo.md M6): composite controls on a Zone
 
-const HELLO = resolve('../../../doc/workspace/hello-controls/controls')
+const HELLO = resolve('../aiworkspace/examples/hello-controls/controls')
 
 /** A copy of a hello-controls control in `work`, its `check.svg` also in a sub-folder (Q23: names are relative paths). */
 function helloCopy(work: string, name: string): string {

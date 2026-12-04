@@ -12,7 +12,7 @@
 | `web/index.html` | 入口：同时取会话、`garden.json`、`app.js`，再调 `app.js` 的默认导出 `start({ garden, mount })` |
 | `web/app.js` | 数据、路由、首页、来源页；`article.js` 是文章页和事件页（点击时才加载）；`session.js` 是会话 |
 | `web/i18n.js`、`web/lang/` | 界面文字，10 种语言，每种都要有 `i18n.js` 的全部键 |
-| `test/` | Playwright 用例，对着 `site preview`（`lib/site/preview.ts`）跑；`data/base/` 里的 `spider.json`、`feed`、`7eec…` 文章是 `doc/opendan/protocol/fixtures/site/` 的副本，契约变了一起改 |
+| `test/` | Playwright 用例，对着 `site preview`（`lib/site/preview.ts`）跑；`data/base/` 里的 `spider.json`、`feed`、`7eec…` 文章是 `test/opendan/fixtures/site/` 的副本，契约变了一起改 |
 
 ## 约定（K12）
 

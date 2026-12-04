@@ -1,6 +1,6 @@
 ﻿# AICC 验收原则与设计依据
 
-> 历史 L1-L4 拆分资料。本目录层级不作为 Beta 2.2 发布门禁；当前验收边界和顺序以 `doc/aicc/aicc_e2e_test_requirements.md` 的 T1/T1.5/T2/T3 为准。
+> 历史 L1-L4 拆分资料。本目录层级不作为 Beta 2.2 发布门禁；当前验收边界和顺序以 `test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 的 T1/T1.5/T2/T3 为准。
 
 定义 AICC 验收测试的总体目标、设计依据、协议约束、优先级、确定性要求、风险处理和第一阶段边界。
 

@@ -1,4 +1,4 @@
-//! Keeps the "协议服务端" section of `doc/aicc/protocol_clients.md` in step
+//! Keeps the "协议服务端" section of `src/frame/aicc/protocol_clients.md` in step
 //! with the registered endpoints, parameter rules, finish reasons and error
 //! table. Changing any of them fails this test until the document is
 //! regenerated:
@@ -191,7 +191,7 @@ fn protocol_server_catalog_document_matches_the_registry() {
     let rendered = render();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../doc/aicc/protocol_clients.md"
+        "/protocol_clients.md"
     );
     let document = std::fs::read_to_string(path).unwrap();
     let (head, rest) = document

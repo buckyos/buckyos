@@ -26,7 +26,7 @@ export async function assertFails(fn: () => unknown, includes: string): Promise<
   throw new Error(`expected a failure with ${JSON.stringify(includes)}`);
 }
 
-export const FIXTURES = new URL("../../../../../doc/opendan/protocol/fixtures/", import.meta.url);
+export const FIXTURES = new URL("../../../../../test/opendan/fixtures/", import.meta.url);
 
 export async function fixture(name: string): Promise<unknown> {
   return JSON.parse(await Deno.readTextFile(new URL(name, FIXTURES)));

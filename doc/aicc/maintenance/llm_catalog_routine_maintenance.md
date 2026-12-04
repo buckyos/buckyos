@@ -83,7 +83,7 @@ pnpm run acceptance:preflight
 pnpm run acceptance:self-test
 ```
 
-Windows 且 `core.autocrlf=true` 时，`doc/aicc/aicc_e2e_test_requirements.md` 以 CRLF 检出，preflight 的表格正则会报 “cannot find canonical API type table”。临时把该文件转成 LF 运行，结束后 `git checkout -- doc/aicc/aicc_e2e_test_requirements.md` 恢复。
+Windows 且 `core.autocrlf=true` 时，`test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 以 CRLF 检出，preflight 的表格正则会报 “cannot find canonical API type table”。临时把该文件转成 LF 运行，结束后 `git checkout -- test/aicc_test/acceptance/aicc_e2e_test_requirements.md` 恢复。
 
 T1 / T1.5 / T2 按 [验收 README](acceptance/README.md) 执行；需要 Zone 与真实上游，未执行时在记录中标为未验证，不能用 Mock 通过代替。
 

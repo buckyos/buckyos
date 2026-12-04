@@ -970,7 +970,7 @@ n” instead of failing (Q33).
 ### Manifest 4 and HTML host API 4 (控件机制 TODO G13, G16–G22, H1–H6)
 
 `manifest_version` 4 (`types.rs` `MANIFEST_VERSION`; files of versions 1–3 read as before). Examples of everything
-below: [doc/workspace/control-examples](../../../doc/workspace/control-examples/README.md) (TV screen, time-limited,
+below: [src/frame/aiworkspace/examples/control-examples](examples/control-examples/README.md) (TV screen, time-limited,
 photo vote, listen together; built by `server/tests/ext.rs` `control_examples_and_manifest_4`).
 
 **Actions** (`component.json` `actions`, `store/src/ext.rs` `check_actions`; the build writes them into the definition's

@@ -1,4 +1,4 @@
-/* The 控件机制 examples (doc/workspace/control-examples; notepads/aiworkspace-control-mechanism-todo.md §5.3–§5.6), built
+/* The 控件机制 examples (src/frame/aiworkspace/examples/control-examples; notepads/aiworkspace-control-mechanism-todo.md §5.3–§5.6), built
  * with `ext.build` as they are in the repository and used in the Desktop: the TV screen plays where its anchor says by
  * the service's clock (also on a device whose clock is 30 s behind) and follows a pause; the time-limited control hides
  * its Blocks for the viewer once their time is up (also after a reload) and shows them marked in design mode; a photo

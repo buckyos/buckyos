@@ -324,12 +324,12 @@ AppDocObjectId = appdoc:lowercase_hex(SHA256(JCS(AppDoc body)))
 
 Golden fixture：
 
-- [`fixtures/appdoc-v1.json`](fixtures/appdoc-v1.json)
-- [`fixtures/appdoc-v1.jcs`](fixtures/appdoc-v1.jcs)
-- [`fixtures/appdoc-v1.object-id`](fixtures/appdoc-v1.object-id)
-- [`fixtures/appdoc-v1.jwt`](fixtures/appdoc-v1.jwt)：controller `did:web:publisher.example` 签的 `APPDOC.jwt`
-- [`fixtures/appdoc-v1.verifying-key`](fixtures/appdoc-v1.verifying-key)：它的公钥（JWK 的 `x`）
-- [`fixtures/appdoc-v1.signing-key.pem`](fixtures/appdoc-v1.signing-key.pem)：只供测试重签用的私钥，用它重签必须得到同样的 `appdoc-v1.jwt`
+- [`fixtures/appdoc-v1.json`](../src/kernel/buckyos-api/testdata/appdoc-v1.json)
+- [`fixtures/appdoc-v1.jcs`](../src/kernel/buckyos-api/testdata/appdoc-v1.jcs)
+- [`fixtures/appdoc-v1.object-id`](../src/kernel/buckyos-api/testdata/appdoc-v1.object-id)
+- [`fixtures/appdoc-v1.jwt`](../src/kernel/buckyos-api/testdata/appdoc-v1.jwt)：controller `did:web:publisher.example` 签的 `APPDOC.jwt`
+- [`fixtures/appdoc-v1.verifying-key`](../src/kernel/buckyos-api/testdata/appdoc-v1.verifying-key)：它的公钥（JWK 的 `x`）
+- [`fixtures/appdoc-v1.signing-key.pem`](../src/kernel/buckyos-api/testdata/appdoc-v1.signing-key.pem)：只供测试重签用的私钥，用它重签必须得到同样的 `appdoc-v1.jwt`
 
 冻结 ObjectId 是 `appdoc:39e65ed735f588cd1193d349a072f21fecde6df519402bbeb7967a61fe5d9685`。Rust serde/signature test（`app_doc.rs` 的 `appdoc_v1_golden_fixture_and_signature_are_stable`）与 TypeScript PIKG test 必须共同消费这些文件。
 
