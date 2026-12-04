@@ -34,9 +34,20 @@
 | 编号 | 问题 | 建议 | 依赖它的项 |
 | --- | --- | --- | --- |
 | D1 | 新 Zone 里装好的本地模型谁都用不了：没有价格，被判为 `unpriced`（`frame/aicc/src/service/inference.rs:224`）；没有策略，回 `resource_not_permitted`。第二期 §10.7 第 13 条，至今没处理 | `local-models` 在模型 App 装好、填好 `model` 段以后，用 `price.update` 给 `exact:<served_name>@local` 定 0 价（已有价格项就不动），并让 owner 可见。这仍然是“显式配 0”，只是由系统代配。备选：保持现状，只在模型页提示“去价格页配置” | U9 |
+> 按你的建议，我记得没有价格的意思就是免费？
 | D2 | AICC 对 `local` 的 503 会在同一个模型上再重试一次（`frame/aicc/src/error/mod.rs:550`、`frame/aicc/src/execution/mod.rs:1939`）。本地回 `model_load_timeout` 时已经等了 840 秒，重试再等一轮，超出 900 秒的预算；永久性的 `insufficient_memory` 也会被重试 | 做成通用规则，不为 `local` 加专用逻辑：带 `Retry-After` 且大于 `MAX_SAME_MODEL_RETRY_DELAY` 的错误不在同一个模型上重试，改为换候选；`provider_code` 是 `insufficient_memory`、`model_load_timeout` 的不重试。要回归 AICC 的快照 | U10 |
+> 按你的建议
 | D3 | ext-model-loader 的新版本怎么到达已经装好的 Zone。这是 M20 的通用问题（`kernel/buckyos-api/src/ext_tools_install.rs:993` 的 seed 只装没有安装记录的包）。本地模型这边更急：引擎的启动参数写在 node_daemon 里，随系统升级；引擎二进制在 ext-model-loader 里，不随系统升级 | 先做 O1 的最小保护，不依赖这条裁决；升级通道按 M20 的方案（设置页提示、管理员确认后从种子安装）一起做 | O1(d) |
+> 按你的建议，这个领域更新很快的，更新一定要顺畅(估计是所有ext tool里更新最频繁的)
 | D4 | `local-models` 命名空间上线签发后的信任范围：`vouched()` 接受任何受信的发布者（`frame/control_panel/src/model_apps.rs:59`），`parse_model_app` 不限制 DID、所有者和 URL（`frame/local_models/src/feed.rs:46`）。管理员为 AICC 订阅信任的发布者，就能替换官方模型的权重，交给以 root 运行的引擎解析 | `parse_model_app` 要求 AppDoc 的 DID 是 `did:bns:*.buckyos`、所有者是 `did:bns:buckyos`、`source_url` 的前缀在白名单里；这个命名空间只认官方发布者。上线签发之前做完 | O5 的 URL 检查 |
+> 按aimeta的复用底层的更新机制
+
+### 1.1 结论（12-04）
+
+- **D1：按建议，已定。** 没有价格不等于免费。`unpriced` 的模型对调用者不可用：逻辑路由不选它，直接调用返回 `resource_not_permitted`，`details.reason = "unpriced"`（`design/aicc/aicc_user_policy.md` §3 “状态”）。只有写成 0 价（或 0 系数），状态才是 `free`。价格和可见两件事都由系统代做，见 U9(a)。
+- **D2：按建议，已定。** U10 可以做。
+- **D3：走 `local-models` 订阅，已定（12-04）。** owner 要求更新一定要顺畅；M20 的种子方案要等系统发布，达不到。ext-model-loader 的新版本作为 `local-models` 命名空间里的一项配置发布，Zone 拿到后自动安装，不等管理员确认。签名、信用、防回退、预装兜底都用 config_feed 现成的，和 D4 一样复用底层机制。做法见 O12。M20 仍是其它扩展包的通用方案，ext-model-loader 不走它。O1 的 (a)(b)(c) 不依赖 O12，照常做。
+- **D4：复用 config_feed 的信用表，已定；原建议不做。** `local-models` 和 `aicc` 一样，信哪个发布者由信用表按领域决定（`design/arch/config_feed.md` §2）。发布者对这个领域、对 `*` 都没有信用时，它签的快照直接拒收。权重由订阅项里钉住的 `cydir` 核对，从哪个地址下载不影响内容，所以运行时不检查 `source_url`。原建议里 `parse_model_app` 对 DID、所有者、URL 前缀的限制都不做。代价要写进文档：信任一个发布者的 `local-models`（或 `*`），就是允许它给以 root 运行的推理引擎提供输入。还有一个缺口：添加发布者时默认给的是 `*`，见 O11。
 
 ## 2. 内核（K）
 
@@ -236,14 +247,30 @@
 - **位置**：`frame/local_models/src/aicc.rs:58-79`，注册成功后就再也不检查。实例被删掉，或者 AICC 那边的 key 变了，之后的 `refresh_models` 会一直失败（指数退避到 300 秒），界面上什么也看不到。
 - **改法**：`refresh` 回“实例不存在”或 401 时，重新走 `register`；后者要按当前的 key 更新 AICC 里的实例。
 
-### U9 低｜装了本地模型，却没有地方告诉用户怎样在任务里用它（依赖 D1）
+### U9 中｜装了本地模型却用不上，也没有地方告诉用户怎样在任务里用它（D1 已定）
 
-- **现状**：AI Center 的路由页可以把某个用途钉到 `…@local`（`frame/desktop/src/app/ai-center/components/usecases/UsecaseModelPicker.tsx`）；`local_first` 和 `strict_local` 只显示、不能改（`frame/desktop/src/i18n/ai-center-routing.ts:43-44`）。
-- **改法**：D1 定了以后，模型装好时在模型页给出“用在哪些用途”的入口，跳到路由页并预选这个模型。是否开放编辑 `local_first` / `strict_local`，另问 owner。
+- **现状**：
+  - 新 Zone 里装好的模型没有价格、没有可见策略，调用回 `resource_not_permitted`（D1）。
+  - AI Center 的路由页可以把某个用途钉到 `…@local`（`frame/desktop/src/app/ai-center/components/usecases/UsecaseModelPicker.tsx`）；`local_first` 和 `strict_local` 只显示、不能改（`frame/desktop/src/i18n/ai-center-routing.ts:43-44`）。
+- **改法**：
+  - (a) 服务端（B 组）：`local-models` 在模型 App 装好、`model` 段填好以后，用调 `provider.add` 的那个身份（`frame/local_models/src/aicc.rs:45`）做两件事：
+    - 用 `price.update` 给 `exact:<served_name>@local` 写 0 价；这一项已有价格就不动；
+    - 让 owner 可见：在 `user:<owner>` 层写 Provider `local` 可见；这一层对 `local` 已有设置就不动。
 
-### U10 中｜AICC 对本地 503 的同模型重试（依赖 D2）
+    记下自己写过哪些价格项；卸载模型时只删自己写的、值仍是 0 的那一项。先核对这个身份能不能改价格和策略（都只有管理员能改，`design/aicc/aicc_user_policy.md` §3）；不能就改在 Control Panel 的安装器里做，安装本来就在管理员会话里。
+  - (b) 界面（E 组）：模型装好时，在模型页给出“用在哪些用途”的入口，跳到路由页并预选这个模型。是否开放编辑 `local_first` / `strict_local`，另问 owner。
+- **验收**：
+  - local-models 单测：装好后写了 0 价和可见策略；已有的价格不覆盖；卸载只删自己写的那一项；
+  - DV：新 Zone 装一个模型，不进价格页和策略页，直接调用 `<served_name>@local` 成功。
 
-按 D2 的结论改 `frame/aicc/src/error/mod.rs` 和 `frame/aicc/src/execution/mod.rs`，加测试：带 `Retry-After: 60` 的 503 不在同一个模型上重试；`insufficient_memory` 不重试。
+### U10 中｜AICC 对本地 503 的同模型重试（D2 已定）
+
+改 `frame/aicc/src/error/mod.rs` 和 `frame/aicc/src/execution/mod.rs`，做成通用规则，不为 `local` 加专用逻辑：
+
+- 带 `Retry-After` 且大于 `MAX_SAME_MODEL_RETRY_DELAY` 的错误，不在同一个模型上重试，换下一个候选；
+- `provider_code` 是 `insufficient_memory`、`model_load_timeout` 的不重试。
+
+加测试：带 `Retry-After: 60` 的 503 不在同一个模型上重试；`insufficient_memory` 不重试。回归 AICC 的快照。
 
 ### U11 低｜轮询开销（待核对）
 
@@ -266,7 +293,7 @@
   - (a) 引擎表的每个构建写上它要求的最低在线项版本（或 ext-model-loader 的最低包版本）；node_daemon 在部署和 `build_status` 时比对，不满足就报 `engine_outdated`（附需要的版本），`deploy.options` 标为不可用（`unavailable: engine_outdated`）。
   - (b) 节点的 ext-model-loader 里没有某个构建的在线项时，`build_status` 报不可用（`unavailable: not_in_package`），不报“候选”。
   - (c) Deployed 记下在线项的版本（`build_versions`），版本变了在实例停着时重新部署。
-  - (d) 升级通道本身等 D3。
+  - (d) 升级通道：D3 定为走 `local-models` 订阅，单独成项，见 O12。
 - **验收**：
   - model_runtime 测试：在线项缺失时报不可用；版本变化后重新部署；
   - buckyos-api 测试：`deploy_options` 不推荐 `engine_outdated` 的选项；
@@ -308,7 +335,7 @@
 - **改法**：
   1. `--install` 要求 `--prefix` 是 `https://aimeta.buckyos.org/ndn`（或者加 `--allow-prefix` 明确放行）；
   2. `--only` 有不认识的名字就报错退出；
-  3. `feed.rs` 的单测检查 `apps/` 里每个条目的 `source_url` 都是 https，前缀在白名单里（白名单按 D4 的结论定）；
+  3. `feed.rs` 的单测检查仓库 `apps/` 里每个条目的 `source_url` 都以 `https://aimeta.buckyos.org/ndn` 开头。这只管官方发布的卫生，运行时不检查地址（D4：内容由 `cydir` 核对，信谁由信用表决定）；
   4. 加一个测试：`apps/` 里的条目和 `models.json` 里标了“已发布”的项一一对应（`models.json` 加 `published: true`）。
 
 ### O6 中｜发布权重以后没有自动核对，只靠手工 curl（已核对）
@@ -342,8 +369,57 @@
 
 - §5.1.1 说 aimeta 上和订阅里只有 4B，实际锁了 6 个模型；
 - §5.1 说订阅由官方在线签发，实际还没签发、只靠预装；
-- §11 的“升级引擎”一段（见 O1）；
+- §11 的“升级引擎”一段（见 O1、O12）：改成“发 ext-model-loader 的新版本，再在 `local-models` 订阅里发布它”；
 - §6 的“最多约 10 秒”：实测加上 1 秒的快照、每秒一次的轮询、探活，约 15 秒再加引擎加载；而且 node_daemon 的一轮里，模型和别的 App 是 `join!` 并行等待的，别的 App 拉镜像会拖慢模型启动。
+
+### O11 中｜添加发布者默认信任所有领域（已核对，D4 的后续）
+
+- **位置**：
+  - 设置页添加发布者的对话框，新行的领域默认是 `*`（`frame/desktop/src/app/settings/components/config-feed/PublisherDialog.tsx:30`）；可选的领域只有 `*`、`aicc`、`pikg`（`model.ts:13`），没有 `local-models`。
+  - `config-feed keygen` 打印的条目同样是 `{"*": <trust>}`（`kernel/config_feed/src/main.rs:179`）。
+- **场景**：管理员为了 AICC 的配置加了一个发布者，按默认保存，这个发布者同时得到了 `local-models` 和 `pikg` 的信用：能替换本地模型的权重，签的软件包也算可信。
+- **改法**：
+  1. 对话框的新行不预填领域，必须选一个；选 `*` 时提示它包括 `local-models`（给推理引擎提供权重）和 `pikg`（软件包签名可信）；
+  2. `KNOWN_DOMAINS` 加 `local-models`；
+  3. `keygen` 加 `--domain`，默认是 `aicc`，不再给 `*`；
+  4. 在 `design/arch/config_feed.md` §2 和设计文档 §5.1 写明信任 `local-models` 意味着什么（D4 的代价）。
+- **验收**：Desktop 的 e2e：新加的发布者不选领域就不能保存；config_feed 测试：`keygen` 默认的条目只有 `aicc`。
+
+### O12 高｜ext-model-loader 的新版本经 `local-models` 订阅到达 Zone（D3 已定）
+
+- **现状**：已装好的 Zone 只有一条路拿到 ext-model-loader 的新版本，就是管理员手工导入。种子只装没有安装记录的包（`kernel/buckyos-api/src/ext_tools_install.rs:993`），所以新版本要等一次系统发布。
+- **做法**：复用三样现成的东西，不新造通道：
+  - `local-models` 订阅：Control Panel 已经开着它，见 `frame/control_panel/src/model_apps.rs` 的 `start_model_app_feed`；
+  - 扩展包的导入：`ext_tools.import`，`frame/control_panel/src/ext_tools_mgr.rs`；
+  - 期望状态：`ext_tools.set_desired`，类型是 `kernel/buckyos-api/src/ext_tools.rs:477` 的 `ExtToolsDesired`。
+
+  具体步骤：
+  1. **发布端**：`src/frame/local_models/model_apps/feed.layout.json` 加一种 `engine_package`，一个文件一项，id 是包的 manifest id `ext-model-loader`。内容：
+     - `app_id`、`version`；
+     - `.pikg` 的下载地址：`ext-model-loader.yml` 传到 R2 的那个；
+     - `pikg_digest`：`sha256:<hex>`；
+     - `platforms`。
+
+     `ext-model-loader.yml` 发完一个版本后生成或更新这个文件，提交进仓库，再按 `design/arch/config_feed.md` §8.6 的流程 `lock`、`build`、`sign`、上传。`frame/local_models/src/feed.rs` 的使用者要认这一种（`supports`、`validate_item`），模型 App 的列表只取 `model_app`。
+  2. **预装**：这一项随 `feed.lock.json` 编进二进制，它的版本就是这次系统发布钉的种子版本，所以新 Zone 不会再下一遍。加一个测试：仓库里这一项的版本、digest 和 `publish/exttool/ext-model-loader/ext-manifest.json` 一致，CI 钉的版本也和它一致（`.github/scripts/ext_tools.py`）。
+  3. **使用端**（Control Panel）：每次订阅更新后取这一项，和 Zone 的期望状态比较：
+     - 期望状态里没有 ext-model-loader，或者版本比它旧，而且这一项不是上次已经处理过的那一版：下载 `.pikg`，核对 `pikg_digest`，检查扩展包清单（和手工导入相同），进 Repo，再写期望状态。`previous` 记旧版本；`record` 的批准人写成订阅：发布者 DID 和快照的 `iat`。
+     - 由谁担保：发布的 `.pikg` 目前没有签名（`ext-model-loader.yml` 没有签名这一步），由订阅项担保。订阅项经信用表验过签名，又钉住了 `pikg_digest`，和模型 App 用 `cydir` 钉住权重是同一个道理。包本身有签名时照常按 `pikg` 领域核对（`trust_of`），不可信就不装。
+     - 范围只限这一个包：订阅项的 id 必须是 `ext-model-loader`；`app_id` 必须和期望状态里已有的相同，没有记录时必须是官方包的 AppId（`ext_tools_seed_app_id("ext-model-loader")`，`kernel/buckyos-api/src/ext_tools_install.rs:209`）。别的包、别的发布者的同名包，都不经这条路（PIKG 规则 4）。
+     - 期望状态里的版本更新（管理员手工装了更新的）：不动。
+     - 管理员退回上一版本以后，同一项不再升级，等订阅发出更新的版本。为此要记下“上次处理过的订阅版本”。
+     - 下载失败或签名不可信：不改期望状态，在扩展工具页和 `local-models` 的状态里给出原因，下次订阅更新或“立即检查”时重试。
+  4. **节点**：node_daemon 照常收敛。正在跑的模型实例继续用旧引擎，停下后按 O1(c) 重新部署；版本和引擎表对不上时由 O1(a) 报 `engine_outdated`。
+  5. **界面**：设置页的扩展工具里，这个包标明来源是“订阅（local-models）”，并显示订阅里的最新版本。
+- **验收**：
+  - control_panel 单测：
+    - 订阅给出更新的版本，写入期望状态；
+    - 已经是这个版本或更新的版本，不动；
+    - 管理员退回以后，同一项不再升级；
+    - digest 不符、包的签名不可信、id 或 `app_id` 不对，都不写期望状态，并记下原因；
+  - 发布端测试：见第 2 步；
+  - DV：按 `design/arch/config_feed.md` §9 起一个本机测试源，发一个 1.0.1，“立即检查”后节点装上新版本；模型实例停下再起，用的是新引擎。
+- **依赖**：O1(a)(c)（版本保护和重新部署）先做。
 
 ## 5. 测试缺口（和上面的项对应）
 
@@ -359,15 +435,15 @@
 | 组 | 项 | 主要文件 | 前置 |
 | --- | --- | --- | --- |
 | A：共享类型 | K3 的报告字段、K4 的 `measured_at`、U1 的 `LmModelEntry` 字段、O1(a)(b) 的引擎表字段 | `kernel/buckyos-api/src/local_models.rs` | 无；先做，B、C、E 都依赖它 |
-| B：local-models | K1、K3、K4、K6、K10、K11、U1（服务端）、U8 | `frame/local_models/src/` | A |
+| B：local-models | K1、K3、K4、K6、K10、K11、U1（服务端）、U8、U9(a) | `frame/local_models/src/` | A |
 | C：node_daemon | K3、K4、K7、U2、U3（节点侧）、O1(b)(c)、O9 | `kernel/node_daemon/src/model_runtime/` | A |
 | D：调度器 | K2（调度器侧）、K5、K8、K9、K12 | `kernel/scheduler/src/` | 无 |
-| E：Control Panel 和 Desktop | U1（界面）、U3（Desktop）、U4、U5、U6、U11 | `frame/control_panel/src/`、`frame/desktop/src/` | A；U1 的界面等 B |
-| F：脚本和 CI | O2、O3、O4、O5、O6、O7、O8 | `.github/`、`src/frame/local_models/model_apps/`、`publish/exttool/ext-model-loader/` | O5 的白名单等 D4 |
-| G：AICC | U10 | `frame/aicc/src/` | D2 |
+| E：Control Panel 和 Desktop | U1（界面）、U3（Desktop）、U4、U5、U6、U9(b)、U11、O11、O12 的第 3、5 步 | `frame/control_panel/src/`、`frame/desktop/src/`；O11 还有 `kernel/config_feed/src/main.rs` | A；U1 的界面等 B；O12 等 C 的 O1(c) |
+| F：脚本和 CI | O2、O3、O4、O5、O6、O7、O8、O12 的第 1、2 步 | `.github/`、`src/frame/local_models/model_apps/`、`publish/exttool/ext-model-loader/` | 无 |
+| G：AICC | U10 | `frame/aicc/src/` | 无 |
 | 最后 | O10、U7、§5 的集成测试和有模型 App 的 golden | `design/aicc/local_models.md` 等 | 前面各组 |
 
-优先级：先做 K1、K2、K3 加 U1、O1(a)(b)，这几项直接决定本地模型在常见场景下能不能用；然后是 U2、U3、K4、K5、O2、O3、U4；其余的放后面。
+优先级：先做 K1、K2、K3 加 U1、U9(a)、O1(a)(b)，这几项直接决定本地模型在常见场景下能不能用；然后是 U2、U3、K4、K5、O2、O3、U4、O12；其余的放后面。
 
 ## 7. 实施记录
 
