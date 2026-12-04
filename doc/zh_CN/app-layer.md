@@ -85,7 +85,7 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 | Worker 容器里的脚本 | 带 `script` 子包的 `dapp` | 系统的 Worker 镜像（`paios/aios`）：TypeScript、JavaScript 用 Deno 运行，也支持 Python；每个实例一个容器 |
 | 宿主机上的脚本 | 没有容器的版本里的 `dapp` 脚本 | 节点自带的 Deno 直接运行，只支持 TypeScript、JavaScript |
 | Worker 容器里的 Agent | Agent | 容器里的 OpenDAN，每个 Agent 一个容器 |
-| 宿主机上的 Agent | 没有容器的版本里，Zone 所有者的 Agent | 节点上的 `bin/opendan/opendan`，前提是 Agent 的默认运行时是这个节点，且节点对所有者的 Agent 开放 |
+| 宿主机上的 Agent | 没有容器的版本里，Zone 所有者的 Agent | 节点上的 `bin/opendan/opendan`，前提是 Agent 的默认执行环境是这个节点，且节点对所有者的 Agent 开放 |
 | 推理引擎进程 | `model` | node-daemon 的模型运行时；引擎来自扩展包 `ext-llm` |
 
 放置规则：应用实例只放在状态就绪的 OOD 或 Server 类节点上；要用容器的，只放在支持容器的节点上；`model` 由调度器按各节点的内存池容量绑定到一个节点。
