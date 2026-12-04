@@ -1164,7 +1164,7 @@ owner 已提交并按顺序推送第一轮（cyfs-ndn、websdk、buckyos `82fb52
 2. buckyos `cdf2995c0`（已推送）：`ext-llm.yml`、`ext_tools.py` 及其测试、`ext-core.yml`、`build-all.yml`、两处 ASCII 修复和两份文档一起进 main。没有像原计划那样先单独提交 `ext-llm.yml`：它发布后的自检用新的 `resolve --package`，单独进 main 会在上传 R2 之后失败；而 main 的 build-all 在此之前已经因为 ASCII 测试和 ext-core 1.3.6 不在 R2（ExtTool 镜像也要它）而失败，一起提交并不会让它更坏。
 3. 在 `cdf2995c0` 上手动发布（publish=true）ext-llm 1.0.0 和 ext-core 1.3.6（owner 12-02 升的版本，带 agent-browser 的改动；不改回 1.3.5）。两次都成功：ext-llm run 47202208354、ext-core run 47202215432（五个平台的构建和冒烟全过）；R2 上 `ext-tools/ext-llm/1.0.0/manifest.json`、`ext-tools/ext-core/1.3.6/manifest.json`、`ext-core/latest.json` 都是 200，GitHub Release `ext-llm-v1.0.0`、`ext-core-v1.3.6` 指向 `cdf2995c0`，各 7 个文件；本机 `ext_tools.py resolve` 钉出三个包，每个五个平台。
 4. buckyos `f120f2cc1`（已推送）：`src/publish` 升到 `2f7b579`（同时带上 pack-installer main 上的 Desktop updater 线，pve-pack-system 已经在用）。
-5. 发布完成后重跑 main 的 build-all。
+5. 发布完成后重跑 main 的 build-all。`f120f2cc1` 的 build-all（run 47202323565）第一次失败在 resolve-ext-tools、ExtTool 镜像、resolve-paios-images 三个作业，都是因为当时 ext-core 1.3.6、ext-llm 1.0.0 还不在 R2；两个包发布后重跑失败的作业，15 个作业全部成功（含 Upload component payloads to R2）。main 从 `b304afb1b` 以来第一次构建通过。
 
 **生效前还要做的一件事**：在线安装器随 `bin/check_and_publish_onlinepack.py` 的发布一起传到 R2，用的是跑这个脚本的那份 pve-pack-system（`deploy/` 里是 `/root/work/pve-pack-system`，不在本机）。下一次在线发布之前那份要先拉到 `146ffa5`，否则旧安装器只下载 ext-core，ext-fonts、ext-llm 静默缺席。
 
