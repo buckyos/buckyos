@@ -3087,7 +3087,7 @@ async fn cmd_goal(mut a: Args) -> R<i32> {
                         }
                     }
                     let draft = match draft {
-                        Some(p) => Some(std::fs::canonicalize(&p).unwrap_or(p)),
+                        Some(p) => Some(crate::canonical_path(&p).unwrap_or(p)),
                         None => None,
                     };
                     let work = std::env::temp_dir().join("opendan-goal-checks");
